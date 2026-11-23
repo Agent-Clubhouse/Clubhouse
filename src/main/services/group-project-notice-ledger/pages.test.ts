@@ -52,6 +52,27 @@ describe('lazy immutable notice index', () => {
     expect((await fs.readdir(directory)).includes('manifest.json')).toBe(false);
   });
 
+  it('whole-root barrier invokes native sync on each validated reachable descriptor, not just a progress hook', async () => {
+    const directory = await home(); const synced = new Set<string>(); let collecting = false;
+    const index = await NoticePageIndex.open(directory, { testOpenPage: async (location, flags) => {
+      const handle = await fs.open(location, flags); const nativeSync = handle.sync.bind(handle);
+      handle.sync = () => { if (collecting) synced.add(location); return nativeSync(); };
+      return handle;
+    } });
+    const root = (await index.build(Array.from({ length: 65 }, (_, n) => ({ key: key(n), value: n }))))!;
+    const orphan = await index.set(undefined, 'synthetic-orphan', true); await index.flush(); await index.verify(root);
+    const expected = new Set<string>();
+    const references = async (ref: NoticePageRoot): Promise<void> => {
+      const location = path.join(directory, ref.digest.slice(0, 2), `${ref.digest}.json`); expected.add(location);
+      const page = JSON.parse(await fs.readFile(location, 'utf8')) as { kind: string; children?: NoticePageRoot[] };
+      if (page.kind === 'index') for (const child of page.children!) await references(child);
+    };
+    await references(root); expect(expected.size).toBe(3); collecting = true;
+    const token = await index.prepareRootBarrier([root]); expect(() => index.assertRootBarrier(token, [root])).not.toThrow();
+    expect([...synced].sort()).toEqual([...expected].sort());
+    expect(synced.has(path.join(directory, orphan.digest.slice(0, 2), `${orphan.digest}.json`))).toBe(false);
+  });
+
   it('whole-root barrier rejects cloned/cross-instance/wrong-root and post-preparation tokens', async () => {
     const directory = await home();
     const index = await NoticePageIndex.open(directory);
