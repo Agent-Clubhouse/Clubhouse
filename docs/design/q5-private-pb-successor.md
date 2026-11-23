@@ -53,7 +53,10 @@ the admitted prefix on the existing queue, selects conservative losses, and
 waits for all selected producers before reporting their original error.
 Post-preparation validation previously ran outside the poisoning boundary; an
 unexpected validator exception now poisons while preserving the original error
-and old publication. Neither finding is an observed runtime incident.
+and old publication. Record JSON/hash/frame construction uses the same typed
+validation-versus-unknown-invariant distinction; its matched encoding-fault
+control also exposed healthy admission after rejection in the earlier candidate.
+These findings are source-derived, not observed runtime incidents.
 
 ## Finite review obligations and controls
 
