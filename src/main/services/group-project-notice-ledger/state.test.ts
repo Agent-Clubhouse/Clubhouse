@@ -1,10 +1,11 @@
+import type { NoticeRecipient } from './state';
 import { describe, expect, it } from 'vitest';
 import { applyNoticeDelta, noticeCoverageDigest, noticeLegacyFloor, validateNoticeState, type NoticeDelta, type SequencedNoticeState } from './state';
 
-const recipient = { groupId: 'synthetic-group', host: null, agentId: 'synthetic-member', generation: 'generation-one' };
+const recipient: NoticeRecipient = { groupId: 'synthetic-group', host: null, agentId: 'synthetic-member', generation: 'generation-one' };
 function initialize(): SequencedNoticeState { return applyNoticeDelta(undefined, { kind: 'initialize', recipient, baseline: 0 }); }
 const scan = (seq: number): NoticeDelta => ({ kind: 'scan', through: seq, eligible: [{ seq, postId: `synthetic-post-${seq}` }] });
-const intent = (seq: number): NoticeDelta => ({ kind: 'intent', attemptId: `attempt-${seq}`, posts: [{ seq, postId: `synthetic-post-${seq}` }], startedAt: 1, handoffProcess: 'synthetic-process' });
+const intent = (seq: number): Extract<NoticeDelta, { kind: 'intent' }> => ({ kind: 'intent', attemptId: `attempt-${seq}`, posts: [{ seq, postId: `synthetic-post-${seq}` }], startedAt: 1, handoffProcess: 'synthetic-process' });
 const accepted = (seq: number): NoticeDelta => ({ kind: 'settle', attemptId: `attempt-${seq}`, outcome: 'accepted', acknowledgement: { kind: 'same-process-exact-handoff', handoffProcess: 'synthetic-process', coverageDigest: noticeCoverageDigest([{ seq, postId: `synthetic-post-${seq}` }]) } });
 
 describe('sequenced notice state', () => {

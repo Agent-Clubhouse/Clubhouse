@@ -261,7 +261,7 @@ export class NoticeJournalOwner<S, D, R, V> {
     // Intents admitted before this synchronous fence may not have published
     // their anchors yet. Drain that prefix on the ONE backend queue before
     // selecting losses; no new intent/capability is admitted while awaiting it.
-    await this.backend.inspect(() => undefined);
+    await this.backend.inspect((): void => undefined);
     const pending = new Set<Promise<unknown>>();
     for (const claim of this.claims.values()) if (claim.done) pending.add(claim.done);
     for (const anchor of this.anchors.values()) {

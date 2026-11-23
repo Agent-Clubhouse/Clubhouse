@@ -1,3 +1,4 @@
+import type { NoticeRecipient } from './state';
 /** Exact local ownership controls; no provider/runtime/catalog authority. */
 import { afterEach, describe, expect, it } from 'vitest';
 import * as fs from 'fs/promises';
@@ -5,7 +6,7 @@ import * as os from 'os';
 import * as path from 'path';
 import { NoticeJournalOwner, type NoticeJournalOptions } from './journal';
 
-const recipient = { groupId: 'synthetic-group', host: null, agentId: 'synthetic-agent', generation: 'synthetic-generation' };
+const recipient: NoticeRecipient = { groupId: 'synthetic-group', host: null, agentId: 'synthetic-agent', generation: 'synthetic-generation' };
 const installationId = '11111111-2222-3333-4444-555555555555';
 type Owner = Awaited<ReturnType<typeof NoticeJournalOwner.openLegacy>> | Awaited<ReturnType<typeof NoticeJournalOwner.openSparse>>;
 const owners: Owner[] = []; const homes: string[] = [];

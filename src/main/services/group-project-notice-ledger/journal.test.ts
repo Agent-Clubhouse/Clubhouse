@@ -1,3 +1,4 @@
+import type { NoticeRecipient } from './state';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import * as fs from 'fs/promises';
 import * as path from 'path';
@@ -11,7 +12,7 @@ import { PreparedNoticeState } from './sparse-state';
 import { noticeRecipientKey } from './state';
 import { NoticePageIndex } from './pages';
 
-const recipient = { groupId: 'synthetic-group', host: null, agentId: 'synthetic-agent', generation: 'synthetic-generation' };
+const recipient: NoticeRecipient = { groupId: 'synthetic-group', host: null, agentId: 'synthetic-agent', generation: 'synthetic-generation' };
 const installationId = '11111111-2222-3333-4444-555555555555';
 type Owner = Awaited<ReturnType<typeof NoticeJournalOwner.openLegacy>> | Awaited<ReturnType<typeof NoticeJournalOwner.openSparse>>;
 const owners: Owner[] = []; const homes: string[] = [];

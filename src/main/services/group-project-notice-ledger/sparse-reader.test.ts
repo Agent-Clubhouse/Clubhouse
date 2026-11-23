@@ -1,3 +1,4 @@
+import type { NoticeRecipient } from './state';
 import { afterEach, describe, expect, it } from 'vitest';
 import * as fs from 'fs/promises';
 import * as os from 'os';
@@ -9,7 +10,7 @@ import { noticeSequenceKey, PreparedNoticeReader, type PreparedNoticeRoots } fro
 const homes: string[] = [];
 async function home() { const directory = await fs.mkdtemp(path.join(os.tmpdir(), 'q5-sparse-reader-')); homes.push(directory); return directory; }
 afterEach(async () => { await Promise.all(homes.splice(0).map((directory) => fs.rm(directory, { recursive: true, force: true }))); });
-const recipient = { groupId: 'synthetic-group', host: null, agentId: 'synthetic-member', generation: 'generation-one' };
+const recipient: NoticeRecipient = { groupId: 'synthetic-group', host: null, agentId: 'synthetic-member', generation: 'generation-one' };
 const postId = (n: number) => `post-${String(n).padStart(6, '0')}`;
 const attemptId = (n: number) => `attempt-${String(n).padStart(6, '0')}`;
 const post = (n: number) => ({ seq: n * 2 + 1, postId: postId(n) });

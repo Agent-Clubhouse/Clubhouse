@@ -1,3 +1,4 @@
+import type { NoticeRecipient } from './state';
 /** Actual landed P1 + real private journal, with synthetic native witnesses only. */
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import * as fs from 'fs/promises';
@@ -19,7 +20,7 @@ import {
 import { NoticeJournalOwner, type NoticeLiveHandoff } from './journal';
 
 vi.mock('../log-service', () => ({ appLog: vi.fn() }));
-const recipient = { groupId: 'synthetic-group', host: null, agentId: 'synthetic-agent', generation: 'synthetic-generation' };
+const recipient: NoticeRecipient = { groupId: 'synthetic-group', host: null, agentId: 'synthetic-agent', generation: 'synthetic-generation' };
 type Journal = Awaited<ReturnType<typeof NoticeJournalOwner.openSparse>>;
 const journals: Journal[] = []; const homes: string[] = [];
 beforeEach(() => { _resetRuntimeCoordinatorForTests(); });

@@ -1,3 +1,4 @@
+import type { NoticeRecipient } from './state';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import * as fs from 'fs/promises';
 import * as os from 'os';
@@ -6,7 +7,7 @@ import { NoticeFramedJournal, type NoticePhysicalFailurePoint } from './framed-j
 import { sparseRootCodec, noticeHeaderDigest, type NoticeRootInput, type NoticeRootRecord, type NoticeRootState } from './root-codec';
 import { noticeRecipientKey } from './state';
 
-const recipient = { groupId: 'synthetic-group', host: null, agentId: 'synthetic-agent', generation: 'synthetic-generation' };
+const recipient: NoticeRecipient = { groupId: 'synthetic-group', host: null, agentId: 'synthetic-agent', generation: 'synthetic-generation' };
 const installationId = '11111111-2222-3333-4444-555555555555';
 type Store = NoticeFramedJournal<NoticeRootState, NoticeRootInput, NoticeRootRecord>;
 const stores: Store[] = []; const homes: string[] = [];

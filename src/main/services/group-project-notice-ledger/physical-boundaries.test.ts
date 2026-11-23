@@ -1,3 +1,4 @@
+import type { NoticeRecipient } from './state';
 /** Private extraction controls. Real synthetic files; no app/runtime/caller binding. */
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import * as fs from 'fs/promises';
@@ -5,14 +6,14 @@ import * as os from 'os';
 import * as path from 'path';
 import { NoticeFramedJournal, NOTICE_SEGMENT_TARGET, type NoticePhysicalFailurePoint } from './framed-journal';
 import { legacyNoticeCodec } from './legacy-codec';
-import { noticeRecipientKey, type NoticeDelta } from './state';
+import { noticeRecipientKey, type NoticeDelta, type SequencedNoticeState } from './state';
 
 const ioFault = vi.hoisted(() => ({ original: undefined as Error | undefined, injected: 0 }));
 vi.mock('fs/promises', async (importOriginal) => {
   const actual = await importOriginal<typeof import('fs/promises')>();
   return { ...actual, open: async (...args: Parameters<typeof actual.open>) => {
     const handle = await actual.open(...args);
-    if (ioFault.original && typeof args[0] === 'string' && /\/page-[a-f0-9-]+\.tmp$/.test(args[0].replaceAll('\\', '/'))) {
+    if (ioFault.original && typeof args[0] === 'string' && /\/page-[a-f0-9-]+\.tmp$/.test(args[0].split('\\').join('/'))) {
       ioFault.injected++; const original = ioFault.original;
       handle.writeFile = async () => { throw original; };
     }
@@ -20,11 +21,11 @@ vi.mock('fs/promises', async (importOriginal) => {
   } };
 });
 
-const recipient = { groupId: 'synthetic-group', host: null, agentId: 'synthetic-agent', generation: 'synthetic-generation' };
-type Store = Awaited<ReturnType<typeof open>>;
+const recipient: NoticeRecipient = { groupId: 'synthetic-group', host: null, agentId: 'synthetic-agent', generation: 'synthetic-generation' };
+type Store = NoticeFramedJournal<SequencedNoticeState, NoticeDelta, NoticeDelta>;
 const stores: Store[] = []; const homes: string[] = [];
 async function home() { const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'q5-physical-')); homes.push(dir); return dir; }
-async function open(directory: string, extra: { testFailure?: (point: NoticePhysicalFailurePoint) => void | Promise<void> } = {}) {
+async function open(directory: string, extra: { testFailure?: (point: NoticePhysicalFailurePoint) => void | Promise<void> } = {}): Promise<Store> {
   const store = await NoticeFramedJournal.open({ directory, recipientKey: noticeRecipientKey(recipient), codec: legacyNoticeCodec(recipient), ...extra });
   stores.push(store); return store;
 }

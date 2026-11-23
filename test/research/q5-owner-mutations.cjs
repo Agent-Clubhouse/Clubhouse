@@ -1,4 +1,5 @@
 // Bounded synthetic storage proofs. Mutations exist only in transpiled memory.
+/* global setImmediate */
 const fs = require('node:fs');
 const fsp = require('node:fs/promises');
 const path = require('node:path');
@@ -17,7 +18,7 @@ require.extensions['.ts'] = (m, filename) => {
     if (mode === 'ack-fence') source = replace(source, 'this.bump(anchor); this.claims.set(anchor.attemptId, claim);', '/* mutant: omit synchronous ACK ownership */');
     if (mode === 'entered-coercion') source = replace(source, '&& claim?.anchor?.entered', '&& false');
     if (mode === 'recovery-progress') source = replace(source, "if (!result.changed || after.count >= before.count || after.ids.some((id) => before.ids.includes(id))) this.backend.refuseReconciliation('Recovery did not shrink exact active coverage');", '/* mutant: omit no-progress refusal */');
-    if (mode === 'retire-fence') source = replace(source, 'await this.backend.inspect(() => undefined);', '/* mutant: select retirement before the admitted queue prefix */');
+    if (mode === 'retire-fence') source = replace(source, 'await this.backend.inspect((): void => undefined);', '/* mutant: select retirement before the admitted queue prefix */');
   }
   if (filename.endsWith(`${path.sep}pages.ts`) && mode === 'barrier-no-file-sync') source = replace(source,
     "await this.options.testFailure?.('beforeReusedSync', location);\n        await handle.sync();",

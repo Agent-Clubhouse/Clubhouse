@@ -1,3 +1,4 @@
+import type { NoticeRecipient } from './state';
 import { afterEach, describe, expect, it } from 'vitest';
 import * as fs from 'fs/promises';
 import * as os from 'os';
@@ -10,10 +11,10 @@ import { applyNoticeDelta, noticeCoverageDigest, type NoticeDelta, type Sequence
 const homes: string[] = [];
 async function home() { const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'q5-root-state-')); homes.push(dir); return dir; }
 afterEach(async () => { await Promise.all(homes.splice(0).map((dir) => fs.rm(dir, { recursive: true, force: true }))); });
-const recipient = { groupId: 'synthetic-group', host: null, agentId: 'synthetic-agent', generation: 'member-generation' };
+const recipient: NoticeRecipient = { groupId: 'synthetic-group', host: null, agentId: 'synthetic-agent', generation: 'member-generation' };
 const post = (seq: number) => ({ seq, postId: `post-${String(seq).padStart(6, '0')}` });
 const scan = (seq: number): SparseNoticeDelta => ({ kind: 'scan', through: seq, eligible: [post(seq)] });
-const intent = (seq: number): SparseNoticeDelta => ({ kind: 'intent', attemptId: `attempt-${seq}`, posts: [post(seq)], handoffProcess: 'process-one', startedAt: 1 });
+const intent = (seq: number): Extract<SparseNoticeDelta, { kind: 'intent' }> => ({ kind: 'intent', attemptId: `attempt-${seq}`, posts: [post(seq)], handoffProcess: 'process-one', startedAt: 1 });
 const ack = (seq: number): SparseNoticeDelta => ({ kind: 'settle', attemptId: `attempt-${seq}`, outcome: 'accepted', acknowledgement: { kind: 'same-process-exact-handoff', handoffProcess: 'process-one', coverageDigest: noticeCoverageDigest([post(seq)]) } });
 const initial = () => applyNoticeDelta(undefined, { kind: 'initialize', recipient, baseline: 0 });
 async function all(index: NoticePageIndex, root: NoticePageRoot | undefined) {
@@ -157,9 +158,9 @@ describe('prepared root transitions, no journal/activation/receipt authority', (
     const index = await NoticePageIndex.open(await home()); const state = PreparedNoticeState.initialize(index, recipient, 0); const header = state.preparedHeader;
     await expect(PreparedNoticeState.openPrepared(index, { ...header, future: true })).rejects.toThrow('header');
     await expect(PreparedNoticeState.openPrepared(index, { ...header, recipient: { ...recipient, future: true } })).rejects.toThrow('header');
-    await expect(state.prepare({ ...scan(1), future: true } as SparseNoticeDelta)).rejects.toThrow('fields');
-    await expect(state.prepare({ ...scan(1), future: undefined } as SparseNoticeDelta)).rejects.toThrow('fields');
-    await expect(state.prepare({ kind: 'scan', through: 1, eligible: [{ ...post(1), body: 'must-not-be-stored' }] } as SparseNoticeDelta)).rejects.toThrow('fields');
+    await expect(state.prepare({ ...scan(1), future: true } as unknown as SparseNoticeDelta)).rejects.toThrow('fields');
+    await expect(state.prepare({ ...scan(1), future: undefined } as unknown as SparseNoticeDelta)).rejects.toThrow('fields');
+    await expect(state.prepare({ kind: 'scan', through: 1, eligible: [{ ...post(1), body: 'must-not-be-stored' }] } as unknown as SparseNoticeDelta)).rejects.toThrow('fields');
     expect(state.preparedHeader).toEqual(header);
   });
 });
