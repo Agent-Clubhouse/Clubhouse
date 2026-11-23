@@ -59,6 +59,23 @@ describe('private physical publication and file-set boundaries', () => {
     expect(reopened.current?.scannedThrough).toBe(0); expect(reopened.committedRevision).toBe(revision);
   });
 
+  it('poisons an unexpected record-encoding invariant failure before IO without publishing or hiding the original error', async () => {
+    const directory = await home(); const codec = legacyNoticeCodec(recipient); const prepare = codec.prepare;
+    const original = new Error('synthetic-record-encoding-invariant'); let fail = false;
+    codec.prepare = async (current, input) => {
+      const candidate = await prepare(current, input);
+      if (candidate && fail) Object.defineProperty(candidate.record, 'toJSON', { value: () => { throw original; } });
+      return candidate;
+    };
+    const store = await NoticeFramedJournal.open({ directory, recipientKey: noticeRecipientKey(recipient), codec }); stores.push(store);
+    await store.append({ kind: 'initialize', recipient, baseline: 0 });
+    const before = { state: structuredClone(store.current), revision: store.committedRevision, position: store.committedPosition };
+    fail = true; await expect(store.append(scan(1))).rejects.toBe(original);
+    expect(store.healthy).toBe(false); expect(store.current).toEqual(before.state); expect(store.committedRevision).toBe(before.revision);
+    expect(store.committedPosition).toEqual(before.position); await store.close(); const reopened = await open(directory);
+    expect(reopened.current).toEqual(before.state); expect(reopened.committedRevision).toBe(before.revision);
+  });
+
   it('keeps no-effect validation usable but refuses a stale expected revision after an in-queue checkpoint', async () => {
     let hold = false; let arrive!: () => void; let release!: () => void;
     const held = new Promise<void>((r) => { arrive = r; }); const released = new Promise<void>((r) => { release = r; });
