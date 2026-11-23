@@ -120,6 +120,35 @@ describe.each(['legacy', 'sparse'] as const)('shared journal ownership: %s', (pr
     await expect(reopened.acknowledgeLiveHandoff(handle)).rejects.toThrow('historical');
   });
 
+  it('retirement drains already-admitted intent before releasing its anchor, with no new handoff capability', async () => {
+    let hold = false; let arrived!: () => void; let release!: () => void;
+    const held = new Promise<void>((r) => { arrived = r; }); const released = new Promise<void>((r) => { release = r; });
+    const { owner } = await initialized(profile, { testFailure: async (point) => { if (hold && point === 'beforeFinalBookkeeping') { arrived(); await released; } } });
+    await owner.append({ kind: 'scan', through: 1, eligible: [{ seq: 1, postId: 'synthetic-1' }] });
+    const revision = owner.committedRevision; hold = true;
+    const writing = owner.append({ kind: 'intent', attemptId: 'retiring-intent', posts: [{ seq: 1, postId: 'synthetic-1' }], startedAt: 1 });
+    let retirement: Promise<void> | undefined; let duplicate: Promise<void> | undefined;
+    let retirementFinished = false;
+    let captured: Promise<unknown> | undefined;
+    try {
+      await held;
+      captured = owner.captureLiveHandoff('retiring-intent').then((handle) => ({ handle }), (error: unknown) => ({ error }));
+      retirement = owner.retire(); duplicate = owner.retire();
+      void retirement.then(() => { retirementFinished = true; }, () => { retirementFinished = true; });
+      await new Promise<void>((r) => setImmediate(r));
+      expect.soft(retirementFinished).toBe(false);
+      expect(owner.admitting).toBe(false); expect(owner.retention.activeAnchors).toBe(0);
+    } finally { hold = false; release(); }
+    await writing; await Promise.all([retirement, duplicate]);
+    expect(await captured).toHaveProperty('error');
+    expect(owner.committedRevision).toBe(revision + 2); // durable intent, then one conservative retirement loss
+    expect(owner.retention).toEqual({ activeAnchors: 0, pendingClaims: 0 });
+    const state = owner.snapshot()!;
+    if ('roots' in state) { expect(state.roots.active).toBeUndefined(); expect(state.roots.ready).toBeUndefined(); expect(state.roots.attempts?.count).toBe(1); }
+    else expect(state.attempts).toMatchObject([{ attemptId: 'retiring-intent', status: 'uncertain', reason: 'handoff_unknown' }]);
+    await expect(owner.captureLiveHandoff('retiring-intent')).rejects.toThrow('admission');
+  });
+
   it('releases strong anchors on retire while keeping exact historical receipt isolated', async () => {
     const { owner } = await initialized(profile); const handle = await intent(owner, 1);
     expect(owner.tryMarkHandoffEntered(handle)).toBe('entered'); await owner.retire();
