@@ -355,13 +355,19 @@ export class NoticeFramedJournal<S, D, R> {
       }
       this.assertHealthy(); this.expectation(expectation);
       if (!prepared) return Object.freeze({ state: this.state, revision: this.revision, digest: this.digest, changed: false });
-      const envelope: RecordEnvelope<R> = { schemaVersion: 1, minWriterVersion: this.options.codec.minWriterVersion,
-        revision: this.revision + 1, previousDigest: this.digest, delta: prepared.record };
-      if (!integer(envelope.revision)) throw new NoticeLedgerValidationError('Notice revision overflow');
-      const payload = Buffer.from(JSON.stringify(envelope));
-      if (payload.length + 36 > NOTICE_DELTA_BYTES) throw new NoticeLedgerValidationError('Notice delta exceeds its byte bound');
-      const digest = hash(payload); const frame = Buffer.alloc(payload.length + 36);
-      frame.writeUInt32BE(payload.length, 0); payload.copy(frame, 4); Buffer.from(digest, 'hex').copy(frame, payload.length + 4);
+      let envelope: RecordEnvelope<R>; let digest: string; let frame: Buffer;
+      try {
+        envelope = { schemaVersion: 1, minWriterVersion: this.options.codec.minWriterVersion,
+          revision: this.revision + 1, previousDigest: this.digest, delta: prepared.record };
+        if (!integer(envelope.revision)) throw new NoticeLedgerValidationError('Notice revision overflow');
+        const payload = Buffer.from(JSON.stringify(envelope));
+        if (payload.length + 36 > NOTICE_DELTA_BYTES) throw new NoticeLedgerValidationError('Notice delta exceeds its byte bound');
+        digest = hash(payload); frame = Buffer.alloc(payload.length + 36);
+        frame.writeUInt32BE(payload.length, 0); payload.copy(frame, 4); Buffer.from(digest, 'hex').copy(frame, payload.length + 4);
+      } catch (error) {
+        if (!(error instanceof NoticeLedgerValidationError)) this.poisoned = true;
+        throw error; // telemetry-exempt: unexpected codec/encoding invariants retain failed ownership until reconciliation
+      }
       try {
         await this.unchanged();
         let targetSegment = this.segment; let targetBytes = this.segmentBytes; let priorHash = this.currentFileHash;
