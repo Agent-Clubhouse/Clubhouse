@@ -9,6 +9,7 @@ import { NoticeFramedJournal } from './framed-journal';
 import { sparseRootCodec, noticeHeaderDigest } from './root-codec';
 import { PreparedNoticeState } from './sparse-state';
 import { noticeRecipientKey } from './state';
+import { NoticePageIndex } from './pages';
 
 const recipient = { groupId: 'synthetic-group', host: null, agentId: 'synthetic-agent', generation: 'synthetic-generation' };
 const installationId = '11111111-2222-3333-4444-555555555555';
@@ -170,6 +171,46 @@ async function priorActive(directory: string, count: number) {
     return store.committedRevision;
   } finally { await store.close(); }
 }
+async function cutProcess(directory: string, fault: string, profile: 'legacy' | 'sparse') {
+  let result: { code?: unknown; stdout?: string } | undefined;
+  try { await promisify(execFile)(process.execPath, ['test/research/q5-journal-process.cjs', directory, fault, profile], { cwd: process.cwd() }); }
+  catch (error) { result = error as typeof result; }
+  expect(result?.code).toBe(77);
+  const trace = JSON.parse(result?.stdout?.trim() ?? '{}'); expect(trace).toMatchObject({ profile, fault, exit: 77 });
+  console.info('Q5 actual child cut', JSON.stringify(trace));
+}
+async function attemptState(owner: Owner, directory: string, id: string) {
+  const state = owner.snapshot()!;
+  return 'roots' in state
+    ? (await PreparedNoticeState.openPrepared(await NoticePageIndex.open(path.join(directory, 'index')), state)).lookupAttempt(id)
+    : state.attempts.find((attempt) => attempt.attemptId === id);
+}
+describe.each(['legacy', 'sparse'] as const)('real child cut and reopen: %s', (profile) => {
+  it.each(['beforeAppend', 'partial-tail', 'afterAppendBeforeSync', 'afterSync', 'beforeFinalBookkeeping', 'afterPages', 'beforeManifest', 'afterManifest'])(
+    'reconciles %s without manufacturing receipt authority or replaying old uncertain work', async (fault) => {
+      const directory = await home(); await cutProcess(directory, fault, profile);
+      const names = (await fs.readdir(directory)).filter((name) => /^journal-\d+\.log$/.test(name)).sort();
+      const partialBytes = fault === 'partial-tail' ? await fs.readFile(path.join(directory, names[names.length - 1])) : undefined;
+      const owner = await open(profile, directory); expect(owner.admitting).toBe(true);
+      const hasIntent = !['beforeAppend', 'partial-tail'].includes(fault);
+      const state = owner.snapshot()!;
+      expect(state.acceptedCount).toBe(0);
+      const previous = await attemptState(owner, directory, 'attempt-1');
+      if (hasIntent) expect(previous).toMatchObject({ status: 'uncertain' }); else expect(previous).toBeUndefined();
+      if ('roots' in state) {
+        expect(state.roots.active).toBeUndefined(); expect(state.roots.ready?.count ?? 0).toBe(hasIntent ? 0 : 1);
+      } else expect(state.pending.filter((post) => !post.attemptId)).toHaveLength(hasIntent ? 0 : 1);
+      await expect(owner.captureLiveHandoff('attempt-1')).rejects.toThrow('No exact');
+      expect(owner.retention).toEqual({ activeAnchors: 0, pendingClaims: 0 });
+      const preserved = (await fs.readdir(directory)).filter((name) => name.startsWith('incomplete-tail-'));
+      if (partialBytes) { expect(preserved).toHaveLength(1); expect((await fs.readFile(path.join(directory, preserved[0]))).equals(partialBytes)).toBe(true); }
+      else expect(preserved).toEqual([]);
+      const before = owner.committedRevision; await owner.close(); const again = await open(profile, directory);
+      expect(again.committedRevision).toBe(before); expect((await fs.readdir(directory)).filter((name) => name.startsWith('incomplete-tail-'))).toEqual(preserved);
+      const later = await intent(again, 2); expect(again.tryMarkHandoffEntered(later)).toBe('entered');
+      await again.acknowledgeLiveHandoff(later); expect(again.snapshot()!.acceptedCount).toBe(1);
+    }, 30000);
+});
 describe('root owner complete recovery', () => {
   it('bridges frozen legacy source and new canonical record bytes in both directions', async () => {
     const directory = await home();
@@ -207,4 +248,23 @@ describe('root owner complete recovery', () => {
     const recovered = await open('sparse', directory); expect(recovered.admitting).toBe(true);
     await expect(recovered.captureLiveHandoff('attempt-1')).rejects.toThrow('No exact');
   });
+
+  it('resumes after actual exit before recovery batch two without skipping the remaining active attempt', async () => {
+    const directory = await home(); const before = await priorActive(directory, 51);
+    await cutProcess(directory, 'recovery-before-second', 'sparse');
+    const raw = await NoticeFramedJournal.open({ directory, recipientKey: noticeRecipientKey(recipient), installationId, codec: sparseRootCodec(directory, recipient) });
+    try {
+      expect(raw.committedRevision).toBe(before + 1); expect(raw.current!.header.roots.active?.count).toBe(1);
+      expect((await raw.current!.prepared!.listActive({ limit: 50 })).attemptIds).toHaveLength(1);
+    } finally { await raw.close(); }
+    const owner = await open('sparse', directory); expect(owner.committedRevision).toBe(before + 2);
+    expect(owner.admitting).toBe(true); expect(owner.retention).toEqual({ activeAnchors: 0, pendingClaims: 0 });
+    const state = owner.snapshot()!; if (!('roots' in state)) throw new Error('Expected sparse profile');
+    expect(state.roots.active).toBeUndefined(); expect(state.roots.ready).toBeUndefined(); expect(state.roots.attempts?.count).toBe(51);
+    for (let seq = 1; seq <= 51; seq++) expect(await attemptState(owner, directory, `attempt-${seq}`)).toMatchObject({ status: 'uncertain' });
+    await expect(owner.captureLiveHandoff('attempt-51')).rejects.toThrow('No exact');
+    await owner.close(); const again = await open('sparse', directory); expect(again.committedRevision).toBe(before + 2);
+    const later = await intent(again, 52); expect(again.tryMarkHandoffEntered(later)).toBe('entered');
+    await again.acknowledgeLiveHandoff(later); expect(again.snapshot()!.acceptedCount).toBe(1);
+  }, 60000);
 });

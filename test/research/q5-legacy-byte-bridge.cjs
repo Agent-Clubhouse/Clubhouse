@@ -12,6 +12,7 @@ const fixture = path.join(root, 'test/research/fixtures/q5-legacy-71bd');
 const meta = JSON.parse(fs.readFileSync(path.join(fixture, 'source.json'), 'utf8'));
 const frozen = fs.readFileSync(path.join(fixture, 'journal.source.txt'));
 if (sha(frozen) !== meta.sha256) throw new Error('Frozen legacy source hash mismatch');
+for (const [name, info] of Object.entries(meta.researchFixtures)) if (sha(fs.readFileSync(path.join(fixture, name + '.source.txt'))) !== info.sha256) throw new Error(`Frozen research fixture mismatch: ${name}`);
 for (const [file, expected] of Object.entries(meta.dependencies)) if (sha(fs.readFileSync(path.join(root, file))) !== expected) throw new Error(`Frozen legacy dependency mismatch: ${file}`);
 require.extensions['.ts'] = (m, filename) => m._compile(ts.transpileModule(fs.readFileSync(filename, 'utf8'), { compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2020 } }).outputText, filename);
 const virtual = path.join(ledger, '__q5-frozen-71bd.ts');

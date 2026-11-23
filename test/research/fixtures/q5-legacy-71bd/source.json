@@ -6,5 +6,15 @@
     "src/main/services/group-project-notice-ledger/state.ts": "943dda22df6e6864335ee3c68ac481be4fa4a75f8793466ea65d9a6ac79c1fa8",
     "src/main/services/group-project-notice-ledger/intervals.ts": "6dad2906b7b8db5671047d75dd98b3817bd06eb2882f206469b75180ef61650a",
     "src/main/services/group-project-notice-ledger/durability.ts": "0e199a2f4a964f1680d8a9a5c0c3d1f8622fd51eeb5f3390fc2a6269cb4d56e9"
+  },
+  "researchFixtures": {
+    "q5-journal-process.cjs": {
+      "path": "test/research/q5-journal-process.cjs",
+      "sha256": "27aa412cc0dcf07db08b0a321faed4085557985040e17eb9a764b6a69b29e661"
+    },
+    "q5-entered-mutation.cjs": {
+      "path": "test/research/q5-entered-mutation.cjs",
+      "sha256": "0b701deb66d9a8decaa3b67cd1ccf5817804a7dd1e5b87191f852c05872428fa"
+    }
   }
 }

@@ -59,8 +59,8 @@ describe('private physical publication and file-set boundaries', () => {
     await writing; await checkpoint;
     expect(await stale).toMatchObject({ error: { code: 'notice_ledger_conflict' } });
     expect(store.healthy).toBe(true); expect(store.committedRevision).toBe(expected.revision + 1);
-    expect(store.current?.scannedThrough).toBe(1); const committed = JSON.stringify(store.current);
-    await store.close(); expect(JSON.stringify((await open(directory)).current)).toBe(committed);
+    expect(store.current?.scannedThrough).toBe(1); const committed = structuredClone(store.current);
+    await store.close(); expect((await open(directory)).current).toEqual(committed);
   });
 
   it('stages non-checkpoint segment rollover locally until final bookkeeping succeeds', async () => {
