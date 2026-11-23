@@ -258,6 +258,10 @@ export class NoticeJournalOwner<S, D, R, V> {
   /** Closes this ledger owner's admission, not a runtime generation or durable member adoption. */
   async retire(): Promise<void> {
     this.ready = false; this.retired = true;
+    // Intents admitted before this synchronous fence may not have published
+    // their anchors yet. Drain that prefix on the ONE backend queue before
+    // selecting losses; no new intent/capability is admitted while awaiting it.
+    await this.backend.inspect(() => undefined);
     const pending = new Set<Promise<unknown>>();
     for (const claim of this.claims.values()) if (claim.done) pending.add(claim.done);
     for (const anchor of this.anchors.values()) {
@@ -268,7 +272,9 @@ export class NoticeJournalOwner<S, D, R, V> {
         if (claim.kind === 'claimed') pending.add(claim.committed);
       }
     }
-    await Promise.all(pending);
+    const settled = await Promise.allSettled(pending);
+    const failure = settled.find((result): result is PromiseRejectedResult => result.status === 'rejected');
+    if (failure) throw failure.reason; // telemetry-exempt: preserve original failure after all selected losses settle
     if (this.anchors.size) this.backend.refuseReconciliation('Retired owner still retains active capability anchors');
   }
   /** Caller waits for bounded historical sources before final physical close. */
