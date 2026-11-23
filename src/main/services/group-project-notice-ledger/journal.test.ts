@@ -146,7 +146,7 @@ describe.each(['legacy', 'sparse'] as const)('shared journal ownership: %s', (pr
     const state = owner.snapshot()!;
     if ('roots' in state) { expect.soft(state.roots.active).toBeUndefined(); expect.soft(state.roots.ready).toBeUndefined(); expect(state.roots.attempts?.count).toBe(1); }
     else expect.soft(state.attempts).toMatchObject([{ attemptId: 'retiring-intent', status: 'uncertain', reason: 'handoff_unknown' }]);
-    await expect(owner.captureLiveHandoff('retiring-intent')).rejects.toThrow('admission');
+    expect(() => owner.captureLiveHandoff('retiring-intent')).toThrow('admission');
   });
 
   it('releases strong anchors on retire while keeping exact historical receipt isolated', async () => {
