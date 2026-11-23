@@ -141,11 +141,11 @@ describe.each(['legacy', 'sparse'] as const)('shared journal ownership: %s', (pr
     } finally { hold = false; release(); }
     await writing; await Promise.all([retirement, duplicate]);
     expect(await captured).toHaveProperty('error');
-    expect(owner.committedRevision).toBe(revision + 2); // durable intent, then one conservative retirement loss
-    expect(owner.retention).toEqual({ activeAnchors: 0, pendingClaims: 0 });
+    expect.soft(owner.committedRevision).toBe(revision + 2); // durable intent, then one conservative retirement loss
+    expect.soft(owner.retention).toEqual({ activeAnchors: 0, pendingClaims: 0 });
     const state = owner.snapshot()!;
-    if ('roots' in state) { expect(state.roots.active).toBeUndefined(); expect(state.roots.ready).toBeUndefined(); expect(state.roots.attempts?.count).toBe(1); }
-    else expect(state.attempts).toMatchObject([{ attemptId: 'retiring-intent', status: 'uncertain', reason: 'handoff_unknown' }]);
+    if ('roots' in state) { expect.soft(state.roots.active).toBeUndefined(); expect.soft(state.roots.ready).toBeUndefined(); expect(state.roots.attempts?.count).toBe(1); }
+    else expect.soft(state.attempts).toMatchObject([{ attemptId: 'retiring-intent', status: 'uncertain', reason: 'handoff_unknown' }]);
     await expect(owner.captureLiveHandoff('retiring-intent')).rejects.toThrow('admission');
   });
 
