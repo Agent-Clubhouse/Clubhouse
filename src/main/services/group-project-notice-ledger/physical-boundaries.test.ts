@@ -7,6 +7,19 @@ import { NoticeFramedJournal, NOTICE_SEGMENT_TARGET, type NoticePhysicalFailureP
 import { legacyNoticeCodec } from './legacy-codec';
 import { noticeRecipientKey, type NoticeDelta } from './state';
 
+const ioFault = vi.hoisted(() => ({ original: undefined as Error | undefined, injected: 0 }));
+vi.mock('fs/promises', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('fs/promises')>();
+  return { ...actual, open: async (...args: Parameters<typeof actual.open>) => {
+    const handle = await actual.open(...args);
+    if (ioFault.original && typeof args[0] === 'string' && /\/page-[a-f0-9-]+\.tmp$/.test(args[0].replaceAll('\\', '/'))) {
+      ioFault.injected++; const original = ioFault.original;
+      handle.writeFile = async () => { throw original; };
+    }
+    return handle;
+  } };
+});
+
 const recipient = { groupId: 'synthetic-group', host: null, agentId: 'synthetic-agent', generation: 'synthetic-generation' };
 type Store = Awaited<ReturnType<typeof open>>;
 const stores: Store[] = []; const homes: string[] = [];
@@ -21,6 +34,7 @@ async function initialized(extra: { testFailure?: (point: NoticePhysicalFailureP
 }
 const scan = (seq: number): NoticeDelta => ({ kind: 'scan', through: seq, eligible: [{ seq, postId: `synthetic-${seq}` }] });
 afterEach(async () => {
+  ioFault.original = undefined; ioFault.injected = 0;
   vi.restoreAllMocks();
   const closed = await Promise.allSettled(stores.splice(0).map((store) => store.close()));
   const removed = await Promise.allSettled(homes.splice(0).map((dir) => fs.rm(dir, { recursive: true, force: true })));
@@ -102,16 +116,10 @@ describe('private physical publication and file-set boundaries', () => {
     const { store, directory } = await initialized({ testFailure: (point) => { if (enabled && fault === 'manifest-rename' && point === 'beforeManifest') throw original; } });
     await store.append(scan(1)); const before = structuredClone(store.current); const manifest = await fs.readFile(path.join(directory, 'manifest.json'));
     const residue = path.join(directory, 'page-11111111-2222-3333-4444-555555555555.tmp'); const retained = Buffer.from('synthetic prior-process residue');
-    await fs.writeFile(residue, retained); const nativeOpen = fs.open; let injected = 0;
-    if (fault === 'page-write') vi.spyOn(fs, 'open').mockImplementation(async (...args: Parameters<typeof fs.open>) => {
-      const handle = await nativeOpen(...args);
-      if (typeof args[0] === 'string' && /^page-[a-f0-9-]+\.tmp$/.test(path.basename(args[0]))) {
-        injected++; vi.spyOn(handle, 'writeFile').mockRejectedValueOnce(original);
-      }
-      return handle;
-    });
-    enabled = true; await expect(store.checkpoint()).rejects.toBe(original); enabled = false; vi.restoreAllMocks();
-    expect(injected).toBe(fault === 'page-write' ? 1 : 0); expect(store.healthy).toBe(false);
+    await fs.writeFile(residue, retained);
+    if (fault === 'page-write') ioFault.original = original;
+    enabled = true; await expect(store.checkpoint()).rejects.toBe(original); enabled = false; ioFault.original = undefined;
+    expect(ioFault.injected).toBe(fault === 'page-write' ? 1 : 0); expect(store.healthy).toBe(false);
     expect(store.current).toEqual(before); expect((await fs.readFile(path.join(directory, 'manifest.json'))).equals(manifest)).toBe(true);
     expect((await fs.readdir(directory)).filter((name) => name.endsWith('.tmp'))).toEqual([path.basename(residue)]);
     expect((await fs.readFile(residue)).equals(retained)).toBe(true);
