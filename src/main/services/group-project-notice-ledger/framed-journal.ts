@@ -347,6 +347,7 @@ export class NoticeFramedJournal<S, D, R> {
         owned = structuredClone(await makeInput(this.state));
         this.assertHealthy(); this.expectation(expectation);
         prepared = await this.options.codec.prepare(this.state, owned);
+        if (prepared) this.options.codec.validate(prepared.state);
       }
       catch (error) {
         if (!(error instanceof NoticeLedgerValidationError)) this.poisoned = true;
@@ -354,7 +355,6 @@ export class NoticeFramedJournal<S, D, R> {
       }
       this.assertHealthy(); this.expectation(expectation);
       if (!prepared) return Object.freeze({ state: this.state, revision: this.revision, digest: this.digest, changed: false });
-      this.options.codec.validate(prepared.state);
       const envelope: RecordEnvelope<R> = { schemaVersion: 1, minWriterVersion: this.options.codec.minWriterVersion,
         revision: this.revision + 1, previousDigest: this.digest, delta: prepared.record };
       if (!integer(envelope.revision)) throw new NoticeLedgerValidationError('Notice revision overflow');
