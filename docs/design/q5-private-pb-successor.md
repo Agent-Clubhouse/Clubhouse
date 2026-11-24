@@ -43,10 +43,11 @@ no provider ACK mapper is introduced.
 - Append publishes revision, digest, state, segment number, segment bytes,
   current file hash and anchor invalidation in one non-yielding internal phase,
   after sync, directory barriers and final file-hash bookkeeping. No driver or
-  UI callback runs there. Unknown IO/invariant failure poisons admission; only
-  explicit no-effect validation is allowed to release a claim.
+  UI callback runs there. Unknown IO/invariant errors escaping the codecs poison
+  admission; typed no-effect validation can release a claim. The legacy wrapper
+  and unchecked inspection exceptions are described below.
 
-Two source-derived defects in the retained WIP were exposed by real held-work
+Matched source-derived defects in the retained WIP were exposed by held-work and fault
 controls and corrected here. Retirement previously selected anchors while an
 already-admitted intent was still unpublished. It now closes admission, drains
 the admitted prefix on the existing queue, selects conservative losses, and
@@ -57,6 +58,32 @@ and old publication. Record JSON/hash/frame construction uses the same typed
 validation-versus-unknown-invariant distinction; its matched encoding-fault
 control also exposed healthy admission after rejection in the earlier candidate.
 These findings are source-derived, not observed runtime incidents.
+
+## Known exceptional-path limits
+
+Publication is one non-yielding phase, not exception rollback. The physical
+backend assigns its state, revision, digest and position before calling the
+internal anchor publication callback. That callback's explicit throw path is
+capability-epoch exhaustion: settlement or recovery can assign an anchor status
+and then fail the safe-integer check while incrementing its epoch. This is
+practically unreachable in ordinary operation, but is not proved impossible.
+If it occurs, the owner is poisoned with new backend metadata and partly applied
+anchor invalidation. `current`, committed metadata getters and `snapshot()` do
+not check health, so they can expose that view. They are unchecked inspection
+surfaces under poison, not admission or receipt authority. No preflight anchor
+transaction, rollback or production behavior change is introduced here.
+
+The legacy codec intentionally wraps **every** error from its local reducer and
+recipient validator as `NoticeLedgerValidationError`, including a reducer
+programming defect such as `TypeError`. Its current reducer is copy-on-write and
+this wrapper performs no IO, so a failed preparation leaves committed state
+unchanged. The wrapper nevertheless classifies that failure as benign: the
+backend can remain healthy and the claim can be released. Thus the general
+unknown-preparation-error poison rule applies to errors that escape a codec,
+including root-profile failures; it does not describe every original error
+inside the legacy wrapper. This is a retained legacy compatibility limitation,
+not a claim that reducer defects were distinguished or that future defects are
+safe. Encoding and physical IO still have their separate failure boundaries.
 
 ## Finite review obligations and controls
 
