@@ -38,6 +38,7 @@ import { registerAppUpdateTools } from './app-update-tools';
 import { registerAnnexDeliveryTools } from './annex-delivery-tools';
 import { registerThemeTools } from './theme-tools';
 import { registerAnnexNetworkTools } from './annex-network-tools';
+import { registerAnnexStatusTools } from './annex-status-tools';
 
 export function registerClubhouseMcpTools(): void {
   registerHandoffCapacityTools();
@@ -74,5 +75,6 @@ export function registerClubhouseMcpTools(): void {
   registerAppUpdateTools();
   registerAnnexDeliveryTools();
   registerAnnexNetworkTools();
+  registerAnnexStatusTools();
   registerThemeTools();
 }

@@ -72,8 +72,13 @@ describe('the Dispatcher\'s chat', () => {
   it('is offered reading tools and start_work, and nothing that acts', () => {
     // update_agent and update_project name their target in the arguments, so a listing can't
     // check it; the call is refused (below: the chat holds no agent.display or project.display).
-    expect(names('chat')).toEqual(['get_annex_network_settings', 'get_delivery', 'inspect_helper', 'list_abilities', 'list_agents', 'list_group_projects', 'list_other_dispatchers', 'list_projects', 'list_settings', 'read_agent_config', 'read_helper_presets', 'read_memory', 'read_settings', 'search_memory', 'start_work', 'update_agent', 'update_project']);
+    expect(names('chat')).toEqual(['get_annex_link_health', 'get_annex_network_settings', 'get_annex_peer', 'get_annex_status', 'get_annex_versions', 'get_delivery', 'inspect_helper', 'list_abilities', 'list_agents', 'list_annex_discovered', 'list_annex_links', 'list_annex_peers', 'list_group_projects', 'list_other_dispatchers', 'list_projects', 'list_settings', 'read_agent_config', 'read_helper_presets', 'read_memory', 'read_settings', 'search_memory', 'start_work', 'update_agent', 'update_project']);
+    expect(names('chat')).not.toContain('probe_capacity');
+    expect(names('chat')).not.toContain('list_devices');
     expect(names('chat')).not.toContain('open_group_project_directory');
+    for (const name of ['get_annex_status', 'list_annex_peers', 'get_annex_peer', 'list_annex_links', 'get_annex_link_health', 'get_annex_versions', 'list_annex_discovered']) {
+      expect(names('dispatcher')).toContain(name);
+    }
     for (const name of ['update_agent', 'update_project']) {
       const tool = listToolGrants().find((t) => t.kind === 'global' && t.name === name)!;
       const actions = toolGrantDeclarations(tool.grant!).flatMap((d) => d.actions);

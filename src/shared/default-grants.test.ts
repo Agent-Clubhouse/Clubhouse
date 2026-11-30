@@ -153,6 +153,10 @@ describe('the Dispatcher\'s defaults (#3050, #3034)', () => {
 
   it('sees the Annex Network\'s devices, and asks before changing any; no other agent gets either (#3068)', () => {
     const app = { kind: 'app' } as const;
+    expect(mode(dispatcher, 'annex.read', app)).toBe('allow');
+    const chat = defaultGrants({ dispatcherChat: true, dispatcher: false, helper: false, orchestrates: false, crossProject: false });
+    expect(mode(chat, 'annex.read', app)).toBe('allow');
+    expect(mode(chat, 'device.read', app)).toBeUndefined();
     expect(mode(dispatcher, 'device.read', app)).toBe('allow');
     expect(mode(dispatcher, 'device.manage', app)).toBe('ask');
     for (const facts of [

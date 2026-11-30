@@ -1,8 +1,5 @@
-import type { AnnexNetworkSettingsState } from '../../../../shared/annex-network-settings';
+import { readAnnexNetworkSettings } from '../../annex-settings-status';
 import { tel } from '../../../telemetry/facade';
-import { getSettings, networkEnabled } from '../../annex-settings';
-import { annexNetworkProfile } from '../../annex-network-profile';
-import { deliveryHash } from '../../annex-delivery-store';
 import { appLog } from '../../log-service';
 import { appendSettingsAudit } from '../../settings-audit';
 import { askFirst, describeCallsForAsk } from '../ask-first';
@@ -19,20 +16,7 @@ let host: AnnexNetworkToolHost | undefined;
 let writes: Promise<unknown> = Promise.resolve();
 export function setAnnexNetworkToolHost(next: AnnexNetworkToolHost | undefined): void { host = next; }
 
-export function readAnnexNetworkSettings(env: NodeJS.ProcessEnv = process.env): AnnexNetworkSettingsState {
-  const saved = getSettings();
-  const profile = annexNetworkProfile(env, saved.loopbackOnly);
-  const state: Omit<AnnexNetworkSettingsState, 'expected_state'> = {
-    server_enabled: !!saved.enableServer,
-    client_enabled: !!saved.enableClient,
-    network_enabled: networkEnabled(saved),
-    loopback_only: !!saved.loopbackOnly,
-    effective_scope: profile.host === '127.0.0.1' ? 'loopback' : profile.host === '0.0.0.0' ? 'network' : 'selected_interface',
-    discovery_enabled: profile.advertise && (!!saved.enableClient || !!saved.enableServer),
-    process_restricted: env.CLUBHOUSE_ANNEX_LOOPBACK_ONLY === '1' || !!env.CLUBHOUSE_ANNEX_BIND_ADDRESS,
-  };
-  return { ...state, expected_state: deliveryHash(state) };
-}
+export { readAnnexNetworkSettings } from '../../annex-settings-status';
 
 const text = (message: string, isError = false): McpToolResult => ({ content: [{ type: 'text', text: message }], ...(isError && { isError: true }) });
 const WRITE_GRANT = { actions: ['settings.app.write'], target: 'app', askHandledByTool: true } as const;

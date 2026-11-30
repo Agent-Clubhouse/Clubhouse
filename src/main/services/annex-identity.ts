@@ -234,6 +234,9 @@ export function getIdentity(): AnnexIdentity | null {
  * Get the public identity info (safe to share over the network).
  * Returns null if no identity exists.
  */
+/** Status reads must never load or create identity material. */
+export function peekStatusFingerprint(): string | null { return cachedIdentity?.fingerprint ?? null; }
+
 export function getPublicIdentity(): { publicKey: string; fingerprint: string } | null {
   const identity = getIdentity();
   if (!identity) return null;

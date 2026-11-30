@@ -79,6 +79,7 @@ function dispatcherChatGrants(): Grant[] {
     structural('agent.message', SELF),
     structural('agent.wake', { kind: 'connected', onlyDispatcher: true }),
     structural('project.read', ANY_PROJECT),
+    structural('annex.read', APP),
     structural('settings.app.read', APP), structural('models.read', APP), structural('action.read', APP),
   ];
 }
@@ -159,6 +160,7 @@ export function defaultGrants(facts: GrantCallerFacts): Grant[] {
       structural('group_project.admin', ANY, 'ask'),
       // The Annex Network's devices (#3068): it sees them, and asks before it changes any.
       structural('handoff.offer', ANY, 'ask'), structural('handoff.accept', ANY, 'ask'),
+      structural('annex.read', APP),
       structural('device.read', APP), structural('device.manage', APP, 'ask'),
       structural('app.update', APP, 'ask'),
     );

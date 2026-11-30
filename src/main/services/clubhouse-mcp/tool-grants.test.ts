@@ -287,6 +287,13 @@ describe('tool grant declarations (#2967)', () => {
       get_delivery: agent.read on self
       get_annex_network_settings: settings.app.read on app
       update_annex_network_settings: settings.app.write on app
+      get_annex_status: annex.read on app
+      list_annex_peers: annex.read on app
+      get_annex_peer: annex.read on app
+      list_annex_links: annex.read on app
+      get_annex_link_health: annex.read on app
+      get_annex_versions: annex.read on app
+      list_annex_discovered: annex.read on app
       set_theme: settings.app.write on app"
     `);
   });

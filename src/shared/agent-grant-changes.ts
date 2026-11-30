@@ -339,6 +339,7 @@ export const GRANT_ACTION_LABELS: Readonly<Record<GrantAction, string>> = {
   'grant.request': 'Ask for permissions',
   'handoff.offer': 'Offer handoffs',
   'handoff.accept': 'Accept handoffs and apply work',
+  'annex.read': 'Read local Annex status',
   'device.read': 'See devices',
   'device.manage': 'Manage devices',
 };
