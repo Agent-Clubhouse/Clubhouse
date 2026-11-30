@@ -7,7 +7,8 @@ import type { DurableAgentConfig } from '../../../shared/types';
  */
 const LEGACY_PERSONA_NAMES: Readonly<Record<string, string>> = {
   'project-manager': 'Project Manager',
-  'group-project-pm': 'Group Project PM',
+  // Shown as the built-in template it maps to now (#2767); the stored id stays.
+  'group-project-pm': 'Group Project Lead',
   'qa': 'Quality Assurance',
   'ui-lead': 'UI/Design Lead',
   'quality-auditor': 'Quality Auditor',

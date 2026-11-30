@@ -14,6 +14,11 @@
  * switches to a custom copy with the same name and text, and the built-in is
  * removed (D99, `adoptRetiredBuiltins` in service.ts).
  *
+ * Retired built-ins no released build ever installed are removed from the
+ * manifest (#3958): Project manager, Developer full merge and Developer no
+ * merge. Their ids are never reused (REMOVED_IDS in the sync script), and
+ * their text stays in legacy-persona-text/ for the persona switch.
+ *
  * Built-in skills (build, test, lint, validate and the post-result skills)
  * come from the builder too: each is `builtin-text/skills/<name>/SKILL.md`,
  * delivered into the CLI's skills folder like any skill part. Like built-in
@@ -69,9 +74,6 @@ export const BUILTIN_BLOCK_IDS = {
   researcher: 'builtin-block-researcher',
   helper: 'builtin-block-helper',
   // Retired (D71).
-  projectManager: 'builtin-block-project-manager',
-  developerMerge: 'builtin-block-developer-full-merge',
-  developerPr: 'builtin-block-developer-no-merge',
   reviewer: 'builtin-block-code-reviewer',
 } as const;
 

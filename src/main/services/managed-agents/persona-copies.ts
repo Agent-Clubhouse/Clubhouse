@@ -21,6 +21,9 @@ import { BUILTIN_TEXT } from './builtin-text/index';
 import uiLeadText from './legacy-persona-text/ui-lead.md';
 import qualityAuditorText from './legacy-persona-text/quality-auditor.md';
 import docUpdaterText from './legacy-persona-text/doc-updater.md';
+import projectManagerText from './legacy-persona-text/project-manager.md';
+import developerFullMergeText from './legacy-persona-text/developer-full-merge.md';
+import developerNoMergeText from './legacy-persona-text/developer-no-merge.md';
 import { stripFrontMatter } from '../../../shared/front-matter';
 
 export interface PersonaFingerprint { first: string; length: number; sha256: string }
@@ -39,11 +42,11 @@ export type PersonaCopiesKeep = 'one' | 'none';
 /** The text each persona has in this build, by persona id: its built-in block's text, or the kept legacy text. */
 const CURRENT_PERSONA_TEXT: Record<string, string | undefined> = {
   'orchestrator': BUILTIN_TEXT['orchestrator.md'],
-  'project-manager': BUILTIN_TEXT['project-manager.md'],
+  'project-manager': projectManagerText,
   'group-project-pm': BUILTIN_TEXT['group-project-lead.md'],
   'qa': BUILTIN_TEXT['quality-assurance.md'],
-  'executor-merge': BUILTIN_TEXT['developer-full-merge.md'],
-  'executor-pr-only': BUILTIN_TEXT['developer-no-merge.md'],
+  'executor-merge': developerFullMergeText,
+  'executor-pr-only': developerNoMergeText,
   'researcher': BUILTIN_TEXT['researcher.md'],
   'judge': BUILTIN_TEXT['code-reviewer.md'],
   'workhorse': BUILTIN_TEXT['helper.md'],
@@ -63,6 +66,14 @@ export const PERSONA_BUILTIN_BLOCK: Readonly<Record<string, string>> = {
   'qa': 'builtin-block-quality-assurance',
   'researcher': 'builtin-block-researcher',
   'workhorse': 'builtin-block-helper',
+};
+
+/**
+ * What people read for a persona whose old picker name changed (#2767). The
+ * fingerprint table keeps the historical name; the id never changes.
+ */
+const PERSONA_DISPLAY_NAME: Readonly<Record<string, string>> = {
+  'group-project-pm': 'Group Project Lead',
 };
 
 export function fingerprintOf(text: string): PersonaFingerprint {
@@ -140,7 +151,7 @@ export function findPersonaCopies(text: string, table: PersonaFingerprintTable =
   }
   return [...found.entries()]
     .filter(([, copies]) => copies.length >= 2)
-    .map(([personaId, copies]) => ({ personaId, personaName: table.personas[personaId].name, copies }));
+    .map(([personaId, copies]) => ({ personaId, personaName: PERSONA_DISPLAY_NAME[personaId] ?? table.personas[personaId].name, copies }));
 }
 
 /**

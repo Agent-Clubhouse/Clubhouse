@@ -4,14 +4,11 @@ import identityHelperText from './identity-helper.md';
 import clubhouseBasicsText from './clubhouse-basics.md';
 import orchestratorText from './orchestrator.md';
 import productOwnerText from './product-owner.md';
-import projectManagerText from './project-manager.md';
 import groupProjectLeadText from './group-project-lead.md';
 import qualityAssuranceText from './quality-assurance.md';
 import developerText from './developer.md';
-import developerFullMergeText from './developer-full-merge.md';
 import pullRequestsText from './pull-requests.md';
 import mergingText from './merging.md';
-import developerNoMergeText from './developer-no-merge.md';
 import researcherText from './researcher.md';
 import codeReviewerText from './code-reviewer.md';
 import helperText from './helper.md';
@@ -33,14 +30,11 @@ export const BUILTIN_TEXT: Record<string, string> = {
   'clubhouse-basics.md': clubhouseBasicsText,
   'orchestrator.md': orchestratorText,
   'product-owner.md': productOwnerText,
-  'project-manager.md': projectManagerText,
   'group-project-lead.md': groupProjectLeadText,
   'quality-assurance.md': qualityAssuranceText,
   'developer.md': developerText,
-  'developer-full-merge.md': developerFullMergeText,
   'pull-requests.md': pullRequestsText,
   'merging.md': mergingText,
-  'developer-no-merge.md': developerNoMergeText,
   'researcher.md': researcherText,
   'code-reviewer.md': codeReviewerText,
   'helper.md': helperText,

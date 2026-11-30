@@ -30,11 +30,11 @@ export const TABLE_PATH = path.join(ROOT, 'src/main/services/managed-agents/pers
 /** Persona id → its name in the old persona picker and the files its text lived in, oldest path first. */
 export const PERSONA_SOURCES = {
   'orchestrator': { name: 'Orchestrator', files: ['src/renderer/features/personas/orchestrator.md', 'src/main/services/managed-agents/builtin-text/orchestrator.md'] },
-  'project-manager': { name: 'Project Manager', files: ['src/renderer/features/personas/project-manager.md', 'src/main/services/managed-agents/builtin-text/project-manager.md'] },
+  'project-manager': { name: 'Project Manager', files: ['src/renderer/features/personas/project-manager.md', 'src/main/services/managed-agents/legacy-persona-text/project-manager.md'] },
   'group-project-pm': { name: 'Group Project PM', files: ['src/renderer/features/personas/group-project-pm.md', 'src/main/services/managed-agents/builtin-text/group-project-lead.md'] },
   'qa': { name: 'Quality Assurance', files: ['src/renderer/features/personas/qa.md', 'src/main/services/managed-agents/builtin-text/quality-assurance.md'] },
-  'executor-merge': { name: 'Executor (Full Merge)', files: ['src/renderer/features/personas/executor-merge.md', 'src/main/services/managed-agents/builtin-text/developer-full-merge.md'] },
-  'executor-pr-only': { name: 'Executor (PR Only)', files: ['src/renderer/features/personas/executor-pr-only.md', 'src/main/services/managed-agents/builtin-text/developer-no-merge.md'] },
+  'executor-merge': { name: 'Executor (Full Merge)', files: ['src/renderer/features/personas/executor-merge.md', 'src/main/services/managed-agents/legacy-persona-text/developer-full-merge.md'] },
+  'executor-pr-only': { name: 'Executor (PR Only)', files: ['src/renderer/features/personas/executor-pr-only.md', 'src/main/services/managed-agents/legacy-persona-text/developer-no-merge.md'] },
   'researcher': { name: 'Researcher', files: ['src/renderer/features/personas/researcher.md', 'src/main/services/managed-agents/builtin-text/researcher.md'] },
   'judge': { name: 'Judge', files: ['src/renderer/features/personas/judge.md', 'src/main/services/managed-agents/builtin-text/code-reviewer.md'] },
   'workhorse': { name: 'Workhorse', files: ['src/renderer/features/personas/workhorse.md', 'src/main/services/managed-agents/builtin-text/helper.md'] },

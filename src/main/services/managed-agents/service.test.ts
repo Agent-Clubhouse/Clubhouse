@@ -114,9 +114,11 @@ describe('built-ins', () => {
     ]);
     expect(blocks.filter((b) => b.retired)).toEqual([]);
     // The cut ones are in the manifest, retired, so an install that had them can turn them into copies.
-    expect(BUILTIN_MANIFEST.blocks.filter((b) => b.retired).map((b) => b.id).sort()).toEqual([
-      BUILTIN_BLOCK_IDS.reviewer, BUILTIN_BLOCK_IDS.developerMerge, BUILTIN_BLOCK_IDS.developerPr, BUILTIN_BLOCK_IDS.projectManager,
-    ].sort());
+    // Ones no released build installed are removed (#3958).
+    expect(BUILTIN_MANIFEST.blocks.filter((b) => b.retired).map((b) => b.id)).toEqual([BUILTIN_BLOCK_IDS.reviewer]);
+    for (const id of ['builtin-block-project-manager', 'builtin-block-developer-full-merge', 'builtin-block-developer-no-merge']) {
+      expect(BUILTIN_MANIFEST.blocks.map((b) => b.id), id).not.toContain(id);
+    }
     const templates = await user(() => service.listTemplates());
     expect(templates.filter(isListed).map((t) => t.name)).toEqual([
       'Orchestrator', 'Group Project Lead', 'Quality Assurance (pull request)', 'Quality Assurance (group project)',
@@ -124,7 +126,8 @@ describe('built-ins', () => {
       'Product Owner', 'Researcher', 'Helper', 'Developer helper', 'Research helper', 'QA helper',
     ]);
     expect(templates.filter((t) => t.retired)).toEqual([]);
-    expect(builtinTemplates().filter((t) => t.retired).map((t) => t.id)).toEqual(['builtin-template-project-manager']);
+    expect(builtinTemplates().filter((t) => t.retired)).toEqual([]);
+    expect(builtinTemplates().map((t) => t.id)).not.toContain('builtin-template-project-manager');
     expect(DEFAULT_HELPER_TEMPLATE_ID).toBe('builtin-template-helper');
     expect(await service.defaultHelperTemplateId()).toBe('builtin-template-helper');
   });
