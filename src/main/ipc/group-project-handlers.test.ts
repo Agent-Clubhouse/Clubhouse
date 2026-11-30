@@ -655,8 +655,8 @@ describe('membership policy IPC (#3546)', () => {
   });
 
   it('propagates host-only refusal without trying another writer', async () => {
-    const set = vi.spyOn(membershipService, 'setAutomaticMembership').mockRejectedValue(new Error('Only the host can change automatic membership.'));
-    await expect(getHandler(IPC.GROUP_PROJECT.SET_AUTOMATIC_MEMBERSHIP)(fakeEvent, 'gp-1', { autoJoin: true, includeLinkedComputers: true })).rejects.toThrow('Only the host');
+    const set = vi.spyOn(membershipService, 'setAutomaticMembership').mockRejectedValue(new Error('Only the computer that holds this group project can change automatic membership.'));
+    await expect(getHandler(IPC.GROUP_PROJECT.SET_AUTOMATIC_MEMBERSHIP)(fakeEvent, 'gp-1', { autoJoin: true, includeLinkedComputers: true })).rejects.toThrow('Only the computer that holds this group project');
     set.mockRestore();
   });
 

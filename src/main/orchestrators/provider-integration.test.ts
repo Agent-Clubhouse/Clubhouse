@@ -907,14 +907,14 @@ describe('Provider integration tests', () => {
     ])('CopilotCli: refuses unreadable config without writing: %s', async (error) => {
       vi.mocked(fsp.readFile).mockRejectedValueOnce(error);
       await expect(new CopilotCliProvider().writeHooksConfig('/project', 'http://127.0.0.1:9999/hook'))
-        .rejects.toThrow(/Cannot read Copilot hooks.*Fix access and restart/);
+        .rejects.toThrow(/Cannot read Copilot hooks.*Fix access and wake the agent again/);
       expect(fsp.writeFile).not.toHaveBeenCalled();
     });
 
     it('CopilotCli: refuses malformed config without writing', async () => {
       vi.mocked(fsp.readFile).mockResolvedValueOnce('{broken');
       await expect(new CopilotCliProvider().writeHooksConfig('/project', 'http://127.0.0.1:9999/hook'))
-        .rejects.toThrow(/Invalid JSON.*repair.*restart/);
+        .rejects.toThrow(/Invalid JSON.*repair.*wake the agent again/);
       expect(fsp.writeFile).not.toHaveBeenCalled();
     });
   });

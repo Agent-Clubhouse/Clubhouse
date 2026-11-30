@@ -670,7 +670,7 @@ require('readline').createInterface({ input: process.stdin }).on('line', line =>
         expect(await tryStartChatAgent(params, copilot, undefined, null)).toBe('terminal');
         expect(sdk.sessions).toHaveLength(0);
         expect(toasts()[0].message).toContain(why);
-        expect(toasts()[0].message).toContain('restart the agent to try chat again');
+        expect(toasts()[0].message).toContain('sleep and wake the agent to try chat again');
         expect(toasts()[0].message).not.toMatch(/ACP/);
         const logged = vi.mocked(appLog).mock.calls.map(([, , msg, opts]) => ({ msg, meta: opts?.meta as Record<string, unknown> }));
         expect(logged.find((l) => l.msg === 'Chat driver check' && l.meta.driver === 'copilot_sdk')?.meta).toMatchObject({ ok: false, reason: expect.stringContaining(why) });
@@ -700,7 +700,7 @@ require('readline').createInterface({ input: process.stdin }).on('line', line =>
         expect(message).toContain('Update your installed Copilot CLI');
         expect(message).toContain('Protocol-3 CLIs require a Clubhouse build with @github/copilot-sdk 1.x');
         expect(message).toContain('sessions and configuration are preserved');
-        expect(message).not.toContain('restart the agent');
+        expect(message).not.toContain('try chat again');
         if (failureAt === 'cached-probe-start') {
           const configPipeline = await import('../config-pipeline');
           expect(configPipeline.restoreForAgent).toHaveBeenCalledWith(params.agentId);

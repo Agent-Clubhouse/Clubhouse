@@ -524,7 +524,7 @@ export async function writeTerminalHooksConfig(
     contents = await fsp.readFile(filePath, 'utf-8');
   } catch (err) {
     if ((err as NodeJS.ErrnoException)?.code !== 'ENOENT') {
-      throw new Error(`Cannot read hooks at ${filePath}. Fix file access and restart the agent.`);
+      throw new Error(`Cannot read hooks at ${filePath}. Fix file access and wake the agent again.`);
     }
   }
   let existing: unknown = {};
@@ -532,7 +532,7 @@ export async function writeTerminalHooksConfig(
     try {
       existing = JSON.parse(contents);
     } catch {
-      throw new Error(`Invalid JSON in hooks at ${filePath}. Repair the file and restart the agent. Clubhouse did not modify it.`);
+      throw new Error(`Invalid JSON in hooks at ${filePath}. Repair the file and wake the agent again. Clubhouse did not modify it.`);
     }
   }
   if (!existing || typeof existing !== 'object' || Array.isArray(existing)) {
@@ -558,7 +558,7 @@ export async function writeTerminalHooksConfig(
     if (!isOwnEntry(entry)) return false;
     if (!/CLUBHOUSE_AGENT_ID|CLUBHOUSE_HOOK_NONCE|X-Clubhouse-Nonce/.test(JSON.stringify(entry))) return false;
     if (!generated.some((known) => isDeepStrictEqual(known, normalize(entry)))) {
-      throw new Error(`Ambiguous Clubhouse hook at ${filePath}. Separate or review customized callbacks and restart the agent. Clubhouse did not modify it.`);
+      throw new Error(`Ambiguous Clubhouse hook at ${filePath}. Separate or review customized callbacks and wake the agent again. Clubhouse did not modify it.`);
     }
     return true;
   });

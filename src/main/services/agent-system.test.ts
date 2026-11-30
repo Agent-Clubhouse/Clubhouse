@@ -815,7 +815,7 @@ describe('agent-system', () => {
       });
       try {
         await expect(spawnAgent({ agentId: 'agent-1', projectPath: '/project', cwd: '/project', kind: 'durable', orchestrator: 'copilot-cli' }))
-          .rejects.toThrow(/repair.*restart/i);
+          .rejects.toThrow(/repair.*wake the agent again/i);
         expect(mockReadFile).toHaveBeenCalledWith(hookFile, 'utf-8');
         expect(mockPtySpawn).not.toHaveBeenCalled();
         expect(mockTryStartChatAgent).not.toHaveBeenCalled();

@@ -49,18 +49,18 @@ async function readCopilotHooksConfigUnlocked(file: string): Promise<Record<stri
     contents = await fsp.readFile(file, 'utf-8');
   } catch (err) {
     if ((err as NodeJS.ErrnoException)?.code === 'ENOENT') return null;
-    throw new Error(`Cannot read Copilot hooks at ${file}: ${err instanceof Error ? err.message : String(err)}. Fix access and restart the agent.`);
+    throw new Error(`Cannot read Copilot hooks at ${file}: ${err instanceof Error ? err.message : String(err)}. Fix access and wake the agent again.`);
   }
   let value: unknown;
   try {
     value = JSON.parse(contents);
   } catch {
-    throw new Error(`Invalid JSON in Copilot hooks at ${file}. Review and repair the file, then restart the agent. Clubhouse did not modify it.`);
+    throw new Error(`Invalid JSON in Copilot hooks at ${file}. Review and repair the file, then wake the agent again. Clubhouse did not modify it.`);
   }
   if (isLegacyClubhousePermissionsDocument(value)) return moveLegacyPermissionsAside(file, contents);
   if (isLegacyVersionOnlyDocument(value)) return repairLegacyVersionOnlyDocument(file, contents);
   if (!isCopilotHooksDocument(value) || hasUnrecognizedCopilotCallback(value)) {
-    throw new Error(`Invalid, unsupported, or conflicting Copilot hooks at ${file}. Review and repair the file, then restart the agent. Copilot hook documents require version 1 and a hooks object with valid event entries; Clubhouse allow/deny rules and unrecognized callback markers require manual review. Clubhouse did not modify it.`);
+    throw new Error(`Invalid, unsupported, or conflicting Copilot hooks at ${file}. Review and repair the file, then wake the agent again. Copilot hook documents require version 1 and a hooks object with valid event entries; Clubhouse allow/deny rules and unrecognized callback markers require manual review. Clubhouse did not modify it.`);
   }
   return value;
 }
@@ -84,7 +84,7 @@ async function repairLegacyVersionOnlyDocument(file: string, contents: string): 
         });
       }
     });
-    throw new Error(`Cannot repair legacy version-only Copilot hooks at ${file}: ${err instanceof Error ? err.message : String(err)}. Fix file access or replace it with {"version":1,"hooks":{}}, then restart the agent.`);
+    throw new Error(`Cannot repair legacy version-only Copilot hooks at ${file}: ${err instanceof Error ? err.message : String(err)}. Fix file access or replace it with {"version":1,"hooks":{}}, then wake the agent again.`);
   }
   appLog('core:orchestrator', 'warn', 'Repaired a version-only Copilot hook file left by pre-0.43 Clubhouse cleanup', { meta: { file } });
   return readCopilotHooksConfigUnlocked(file);
@@ -106,7 +106,7 @@ async function moveLegacyPermissionsAside(file: string, contents: string): Promi
     await fsp.rename(file, backup);
   } catch (err) {
     if ((err as NodeJS.ErrnoException)?.code === 'ENOENT') return readCopilotHooksConfigUnlocked(file);
-    throw new Error(`Copilot hooks at ${file} hold only allow/deny rules written by an earlier Clubhouse, which Copilot rejects, and Clubhouse could not move them aside: ${err instanceof Error ? err.message : String(err)}. Move or delete the file, then restart the agent.`);
+    throw new Error(`Copilot hooks at ${file} hold only allow/deny rules written by an earlier Clubhouse, which Copilot rejects, and Clubhouse could not move them aside: ${err instanceof Error ? err.message : String(err)}. Move or delete the file, then wake the agent again.`);
   }
   appLog('core:orchestrator', 'warn', 'Moved an invalid Copilot hook file written by an earlier Clubhouse aside', { meta: { file, backup } });
   return null;

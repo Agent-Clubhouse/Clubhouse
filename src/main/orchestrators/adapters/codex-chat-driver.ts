@@ -237,7 +237,7 @@ export class CodexChatDriver implements ChatDriver {
         handshakeOk: false,
         capabilities: MINIMAL_CHAT_CAPABILITIES,
         error: missingNode
-          ? 'Node.js was not found on the Codex launch PATH. Check your shell or profile PATH and restart the agent.'
+          ? 'Node.js was not found on the Codex launch PATH. Check your shell or profile PATH, then wake the agent again.'
           : message,
         errorCode: missingNode || spawnError ? 'spawn_failed'
           : err instanceof ProcessExitedError ? 'process_exited'

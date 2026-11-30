@@ -130,7 +130,7 @@ function copilotRecoveryHint(provider: string, driver?: ChatDriver['id'], failur
   const protocolRecovery = provider === 'copilot-cli' && driver === 'copilot_sdk' ? copilotProtocolRecovery(failures) : undefined;
   if (protocolRecovery) return `. ${protocolRecovery}`;
   return provider === 'copilot-cli' && driver === 'copilot_sdk'
-    ? '. Copilot chat failed to start. Resolve the reported problem, then restart the agent to try chat again.'
+    ? '. Copilot chat failed to start. Resolve the reported problem, then sleep and wake the agent to try chat again.'
     : '';
 }
 
