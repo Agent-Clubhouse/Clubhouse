@@ -3510,11 +3510,11 @@ async function handleGitReviewRoute(ctx: AnnexRouteContext, match: RegExpMatchAr
 async function handleGitOperationRoute(ctx: AnnexRouteContext, match: RegExpMatchArray): Promise<void> {
   if (ctx.requireMtls()) return;
   const principal = { ...ctx.principal }, server = tlsServer, generation = serverGeneration;
-  const trust = () => { const peer = annexPeers.getPeer(principal.fingerprint); return peer && JSON.stringify([annexPeers.trustOf(peer), peer.kind]); };
+  const trust = () => { const peer = findPairedPeer(principal.fingerprint); return peer && JSON.stringify([annexPeers.trustOf(peer), peer.kind]); };
   const originalTrust = trust();
   const originalConfigGeneration = agentConfig.agentConfigGeneration();
   let registrationsCurrent = true;
-  const authority = () => registrationsCurrent && tlsServer === server && serverGeneration === generation && reverseRequestLive(ctx.req)
+  const authority = () => !!originalTrust && registrationsCurrent && tlsServer === server && serverGeneration === generation && reverseRequestLive(ctx.req)
     && !ctx.res.destroyed && !isRefusal(ctx.reauthorize()) && trust() === originalTrust;
   const projectId = decodeURIComponent(match[1]);
   if (refuseDispatcherGit(ctx, projectId)) return;

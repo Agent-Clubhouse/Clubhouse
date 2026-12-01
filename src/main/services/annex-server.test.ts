@@ -4514,6 +4514,47 @@ describe('annex-server', () => {
       vi.restoreAllMocks();
     });
 
+    it.each(['root', 'agent'])('#4001 %s refuses a same-pin session pairing replacement during final discovery', async (scope) => {
+      const folder = await fsp.mkdtemp(path.join(os.tmpdir(), 'annex-session-git-'));
+      try {
+        await startServer();
+        const phone = device();
+        expect((await pair(phone, { pairingMode: 'session' })).status).toBe(200);
+        const original = annexServer.sessionOnlyPeers().find((p) => p.fingerprint === phone.fingerprint)!;
+        original.pairedAt = '2026-01-01T00:00:00.000Z';
+        expect(peers.has(phone.fingerprint)).toBe(false);
+        const project = { id: 'session-git', name: 'Session Git', path: folder, icon: '' };
+        let replaceOnDiscovery = false;
+        let replacements = 0;
+        vi.mocked(projectStore.list).mockImplementation(async () => {
+          if (replaceOnDiscovery) {
+            replaceOnDiscovery = false;
+            expect((await pair(phone, { pairingMode: 'session' })).status).toBe(200);
+            replacements++;
+            const replacement = annexServer.sessionOnlyPeers().find((p) => p.fingerprint === phone.fingerprint)!;
+            expect(replacement).not.toBe(original);
+            expect(replacement).toMatchObject({ fingerprint: original.fingerprint, publicKey: original.publicKey,
+              tlsCertificateFingerprint: original.tlsCertificateFingerprint, role: original.role });
+            expect(replacement.pairedAt).not.toBe(original.pairedAt);
+          }
+          return [project];
+        });
+        vi.mocked(agentConfigModule.listDurable).mockResolvedValue([{ id: 'selected', worktreePath: folder }] as any);
+        vi.spyOn(gitService, 'listWorktrees').mockResolvedValue([{ path: folder }] as any);
+        let effects = 0;
+        vi.spyOn(gitService, 'push').mockImplementationOnce(async (_cwd, beforeEffect) => {
+          replaceOnDiscovery = true;
+          await beforeEffect!();
+          effects++;
+          return { ok: true };
+        });
+        const body = scope === 'agent' ? { agentId: 'selected', expectedWorktreePath: folder } : {};
+        expect(await call('POST', `/api/v1/projects/${project.id}/git/push`, phone, body)).toMatchObject({ status: 500, body: { error: 'git_authorization_changed' } });
+        expect(replacements).toBe(1);
+        expect(effects).toBe(0);
+      } finally { await fsp.rm(folder, { recursive: true, force: true }); }
+    });
+
     it('refuses controller chat and sessions for a session-only phone fingerprint (#3474)', async () => {
       await startServer();
       const phone = device();
