@@ -4,7 +4,7 @@
  * counts toward.
  */
 
-import { useEffect, useId, useMemo, useState, type ReactNode } from 'react';
+import { useEffect, useId, useMemo, useRef, useState, type ReactNode } from 'react';
 import {
   AGENT_EVENT_KINDS,
   APP_EVENT_KINDS,
@@ -28,6 +28,7 @@ import {
   nextCronTimes,
   parseCron,
   suggestActionName,
+  describeAction,
   QUICK_STEP_ACCESS,
   type ActionEventKind,
   type ActionInput,
@@ -236,6 +237,10 @@ export function ActionForm({ open, action, initial, initialGroupProjectId, onClo
   useEffect(() => { if (!host) void loadOrchestrators(); }, [loadOrchestrators, host]);
   const [draft, setDraft] = useState<ActionDraft>(() => (action ? draftFrom(action) : initial ? draftFrom(initial) : newDraft()));
   const [openedDraft, setOpenedDraft] = useState(draft);
+  const [openedLifetime, setOpenedLifetime] = useState(host?.lifetime);
+  const [reviewedAction, setReviewedAction] = useState(action);
+  const [hostReview, setHostReview] = useState<{ lifetime: string; action?: ActionView }>();
+  const latestHost = useRef(host); latestHost.current = host;
   const [error, setError] = useState<string | null>(null);
   const [saving, setSaving] = useState(false);
   const [running, setRunning] = useState(false);
@@ -260,6 +265,8 @@ export function ActionForm({ open, action, initial, initialGroupProjectId, onClo
     const next = action ? draftFrom(action) : initial ? draftFrom(initial) : newDraft();
     setDraft(next);
     setOpenedDraft(next);
+    setOpenedLifetime(latestHost.current?.currentLifetime());
+    setReviewedAction(action); setHostReview(undefined);
     setError(null);
     setRunNote(null);
     setGroupOwner(action?.owner.kind === 'group_project' ? action.owner.groupProjectId : initialGroupProjectId ?? '');
@@ -271,17 +278,18 @@ export function ActionForm({ open, action, initial, initialGroupProjectId, onClo
   const cron = draft.when === 'schedule' ? draftCron(draft) : '';
   const parsedCron = cron ? parseCron(cron) : null;
   const nextRuns = parsedCron?.ok ? nextCronTimes(parsedCron.spec, Date.now(), 3) : [];
-  const owner: ActionOwner = action?.owner ?? (groupOwner ? { kind: 'group_project', groupProjectId: groupOwner } : { kind: 'user' });
+  const owner: ActionOwner = reviewedAction?.owner ?? (groupOwner ? { kind: 'group_project', groupProjectId: groupOwner } : { kind: 'user' });
 
   const save = async () => {
+    if (host && openedLifetime !== host.currentLifetime()) { setError('This draft was kept after the host connection changed. Review current host state before applying it.'); return; }
     const result = draftToInput(draft);
     if (!result.ok) { setError(result.error); return; }
     setSaving(true);
     setError(null);
     try {
       const saved = action
-        ? await api.update(action.id, result.input, action)
-        : groupOwner ? await api.create(result.input, groupOwner) : await api.create(result.input);
+        ? await api.update(action.id, result.input, reviewedAction)
+        : await api.create(result.input, groupOwner || undefined, openedLifetime);
       onSaved?.(saved);
       onClose();
     } catch (err) {
@@ -294,10 +302,11 @@ export function ActionForm({ open, action, initial, initialGroupProjectId, onClo
 
   const runNow = async () => {
     if (!action) return;
+    if (host && openedLifetime !== host.currentLifetime()) { setError('This draft was kept after the host connection changed. Review current host state before running it.'); return; }
     setRunning(true);
     setRunNote(null);
     try {
-      await api.runNow(action.id, action);
+      await api.runNow(action.id, reviewedAction);
       setRunNote('Started a run of the saved action. Its result shows on its card.');
     } catch (err) {
       // telemetry-exempt: shown in the form
@@ -353,6 +362,23 @@ export function ActionForm({ open, action, initial, initialGroupProjectId, onClo
       )}
     >
       <div className="max-h-[65vh] overflow-y-auto pr-1">
+        {host && openedLifetime !== host.lifetime && <p role="alert">Retired draft kept. Its text is separate from permission to apply it on the current host connection.</p>}
+        {host && <Button kind="ghost" onClick={async () => {
+          try {
+            const fresh = await api.review!();
+            if (fresh.lifetime !== latestHost.current?.currentLifetime()) { setError('The host connection changed during review. Read its current state again.'); return; }
+            setHostReview({ lifetime: fresh.lifetime, action: action ? fresh.actions.find(a => a.id === action.id) : undefined });
+          } catch (err) { setError(ipcErrorMessage(err)); }
+        }}>Review current host state</Button>}
+        {hostReview && <div role="dialog" aria-label="Review current host for saved draft">
+          <p>Your draft text has been kept. This fresh host read has not changed or run an Action.</p>
+          {hostReview.action ? <p>{hostReview.action.name} · {hostReview.action.enabled ? 'On' : 'Off'} · {describeAction(hostReview.action, names)}</p>
+            : <p>{action ? 'The original Action is no longer on this host.' : 'The current host targets are shown in the form.'}</p>}
+          <Button disabled={!!action && !hostReview.action} onClick={() => {
+            if (hostReview.lifetime !== latestHost.current?.currentLifetime()) { setHostReview(undefined); setError('The host connection changed after review. Read its current state again.'); return; }
+            setReviewedAction(hostReview.action); setOpenedLifetime(hostReview.lifetime); setHostReview(undefined); setError(null);
+          }}>Use this host review for the kept draft</Button><Button onClick={() => setHostReview(undefined)}>Keep draft retired</Button>
+        </div>}
         {!action && <Field label="Owner" htmlFor={`${uid}-owner`}><select id={`${uid}-owner`} className={`${selectClass} w-full`} value={groupOwner} onChange={(e) => setGroupOwner(e.target.value)}>
           <option value="">You</option>
           {groupProjects.map((p) => <option key={p.id} value={p.id}>{p.name}</option>)}

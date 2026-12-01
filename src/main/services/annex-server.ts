@@ -2,6 +2,7 @@ import { SNAPSHOT_VERSIONS, negotiateSnapshotVersion, snapshotVersionsFromQuery,
 import { AnnexActionsError } from './annex-actions';
 import { HelperSettingsError } from './annex-helper-settings';
 import { withSettingsSurface } from './settings-audit';
+import { HumanPairingLifetimes } from './annex-human-pairing';
 import { ANNEX_CLIENT_HEADER, ANNEX_SERVER_HEADER, parseAnnexClientHeader, parseAnnexClientInfo, serializeAnnexClientHeader, type AnnexClientInfo } from '../../shared/annex-client-info';
 import { localAnnexClientInfo } from './annex-client-info';
 import { annexLinkId, annexTransport, observeInboundEventSocket, type AnnexLiveLink } from './annex-link-status';
@@ -109,7 +110,7 @@ import { buildPairingUrl, pairingHosts } from './annex-pairing-url';
 import * as annexIdentity from './annex-identity';
 import * as annexPeers from './annex-peers';
 import { authorize, authorizeControlLink, isRefusal, reauthorize, refuse, stillAuthorized, type AnnexAuthRefusal, type AnnexAuthResult, type AnnexAuthorizerDeps, type AnnexCaller, type AnnexPrincipal } from './annex-authorizer';
-import { devicesChanged } from './annex-device-signal';
+import { devicesChanged, onDevicePresenceChanged } from './annex-device-signal';
 import * as projectStore from './project-store';
 import * as agentConfig from './agent-config';
 import { deleteAgent, isAgentDeleteMode } from './agent-delete';
@@ -230,6 +231,11 @@ const mobileSessionPeers = new Map<string, AnnexPeer>();
 function findPairedPeer(fingerprint: string): AnnexPeer | undefined {
   return mobileSessionPeers.get(fingerprint) ?? annexPeers.getPeer(fingerprint);
 }
+const humanPairings = new HumanPairingLifetimes((fingerprint) => {
+  const peer = findPairedPeer(fingerprint);
+  return peer ? { peer, session: mobileSessionPeers.has(fingerprint) } : undefined;
+}, annexPeers.trustOf);
+onDevicePresenceChanged(() => humanPairings.observe());
 const mobileStartingAgents = new Map<string, { cancelled: boolean }>();
 function finishMobileStart(agentId: string, start: { cancelled: boolean }): void {
   if (mobileStartingAgents.get(agentId) === start) mobileStartingAgents.delete(agentId);
@@ -3096,6 +3102,7 @@ async function handleTlsPair(req: http.IncomingMessage, res: http.ServerResponse
     closePeerSockets(fingerprint, PEER_REVOKED_CLOSE_CODE, 'peer_not_paired', true);
     networkChannel.closeFor(fingerprint);
   }
+  humanPairings.renew(fingerprint);
   if (sessionOnly) { mobileSessionPeers.set(fingerprint, pairedPeer); devicesChanged(); }
   else {
     mobileSessionPeers.delete(fingerprint);
@@ -3332,11 +3339,10 @@ async function handleHumanActionsRoute(ctx: AnnexRouteContext, match: RegExpMatc
   ctx.res.setHeader('Cache-Control', 'no-store');
   if (ctx.requireMtls()) { ctx.req.resume(); return; }
   const principal = ctx.principal, server = tlsServer, generation = serverGeneration;
-  const pairing = () => { const peer = findPairedPeer(principal.fingerprint); return JSON.stringify([peer?.pairingId, peer?.tlsCertificateFingerprint, peer?.role]); };
-  const originalPairing = pairing();
-  const owner = JSON.stringify([principal.fingerprint, principal.pin, principal.role, originalPairing, generation]);
+  const pairing = humanPairings.capture(principal.fingerprint);
+  const owner = JSON.stringify([principal.fingerprint, principal.pin, principal.role, pairing.key, generation]);
   const current = () => {
-    if (!server || server !== tlsServer || generation !== serverGeneration || pairing() !== originalPairing || !stillAuthorized(principal, authorizerDeps)) throw new AnnexActionsError('action_authorization_revoked');
+    if (!server || server !== tlsServer || generation !== serverGeneration || !pairing.current() || !stillAuthorized(principal, authorizerDeps)) throw new AnnexActionsError('action_authorization_revoked');
   };
   try {
     current();
