@@ -115,7 +115,7 @@ import { managedAgents } from '../../managed-agents';
 import { helperTemplateModel, managedHelperSetup } from '../../managed-agents/helpers';
 import { capToHolder, checkToolGrant } from '../grant-check';
 import { mcpCallAccess } from '../mcp-call-gate';
-import { forwardProjectRead } from '../../annex-agent-calls';
+import { forwardProjectRead, canContinueProjectRead } from '../../annex-agent-calls';
 import { applyTemplateGrants } from '../../agent-grants-service';
 
 // ── Results ──────────────────────────────────────────────────────────────
@@ -1570,7 +1570,16 @@ export function registerHelperTools(): void {
     (agentId, args) => guarded('list_projects', agentId, () => listProjects(agentId, args)),
     // The Dispatcher (#2536) gets it too; it is in no project, so nothing is "yours". Its chat (#3913)
     // reads it so a project with no agents is still found; project.read only, names, paths and branches.
-    { group: ['crossProject', 'dispatcher', 'dispatcherChat'], grant: LIST_PROJECTS_GRANT },
+    { group: ['crossProject', 'dispatcher', 'dispatcherChat'], grant: LIST_PROJECTS_GRANT,
+      preGrantRefusal: (args, caller) => {
+        if (args.operationId === undefined && args.requestId === undefined) return;
+        try {
+          if (typeof args.machine === 'string' && typeof args.operationId === 'string' && typeof args.requestId === 'string'
+            && canContinueProjectRead(caller, args.machine, { operationId: args.operationId, requestId: args.requestId })) return;
+        } catch { /* telemetry-exempt: unreadable original admission refuses without a prompt or lookup. */ }
+        return { refuse: true, code: 'read_unavailable', message: 'The original read handle is unavailable. No read or approval was requested.' };
+      },
+    },
   );
 
   registerGlobalTool(

@@ -218,6 +218,8 @@ export interface ToolRegistrationOptions {
   grant: ToolGrant;
   /** Gate the tool behind a tool group, or several. */
   group?: ToolGroups;
+  /** Synchronous refusal only; it cannot grant or bypass ordinary authorization. Global tools only. */
+  preGrantRefusal?: (args: Record<string, unknown>, caller: string) => { refuse: true; code: string; message: string } | undefined;
 }
 
 const INTERNAL_READ: Readonly<McpToolAnnotations> = { readOnlyHint: true, destructiveHint: false, openWorldHint: false };
@@ -536,6 +538,7 @@ const globalTools = new Map<string, {
   handler: (agentId: string, args: Record<string, unknown>) => Promise<McpToolResult>;
   grant?: ToolGrant;
   group?: ToolGroups;
+  preGrantRefusal?: ToolRegistrationOptions['preGrantRefusal'];
 }>();
 
 /** Maximum length for wire instruction strings before truncation. */
@@ -631,6 +634,7 @@ export function registerGlobalTool(
     handler,
     ...(options?.grant && { grant: options.grant }),
     ...(options?.group && { group: options.group }),
+    ...(options?.preGrantRefusal && { preGrantRefusal: options.preGrantRefusal }),
   });
   invalidateToolListCache();
 }
@@ -969,6 +973,8 @@ export async function callTool(
     if ('message' in groups) return refuse('invalid_args', groups.message);
     args = groups.args;
     const targets = await resolveArgTargets(agentId, globalTool.grant, args, groups.targets);
+    const earlyRefusal = globalTool.preGrantRefusal?.(args, agentId);
+    if (earlyRefusal?.refuse) return { content: [{ type: 'text', text: JSON.stringify({ code: earlyRefusal.code, message: earlyRefusal.message }) }], isError: true };
     let granted = checkToolGrant(agentId, globalTool.grant, args, undefined, targets);
     let closePreview: Awaited<ReturnType<typeof import('./tools/project-close-tools').previewCloseProject>> | undefined;
     if (toolName === 'close_project' && (granted.ok === true || granted.reason === 'ask_first')) {

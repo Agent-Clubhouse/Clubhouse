@@ -428,11 +428,11 @@ export interface ProjectCatalogReadContext { epoch: AnnexDeliveryEpoch; followUp
 export interface AuthorizedProjectCatalog { result: McpToolResult; assertCurrent(): void }
 
 interface ProjectReadSenderHandle {
-  callerId: string; machine: string; epoch: AnnexDeliveryEpoch; expires: number;
+  callerId: string; machine: string; machineRef: string; epoch: AnnexDeliveryEpoch; expires: number;
   current(): boolean; busy: boolean; used: boolean;
 }
 const projectReadHandles = new Map<string, ProjectReadSenderHandle>();
-const projectReadHandleKey = (callerId: string, machine: string, v: ProjectReadFollowUp) => JSON.stringify([callerId, machine, v.operationId, v.requestId]);
+const projectReadHandleKey = (callerId: string, v: ProjectReadFollowUp) => JSON.stringify([callerId, v.operationId, v.requestId]);
 let projectReadHandleTimer: ReturnType<typeof setTimeout> | undefined;
 function sweepProjectReadHandles() {
   clearTimeout(projectReadHandleTimer); projectReadHandleTimer = undefined;
@@ -444,11 +444,12 @@ function sweepProjectReadHandles() {
 /** No response/catalog variables are in the retained authority closure's scope. */
 function projectReadSourceAuthority(machine: string, owner: AgentCallTransport, authorize: () => boolean) {
   const publication = captureControllerPublication(machine);
+  const self = selfFingerprint();
   const trust = () => { const peer = annexPeers.listPeers().find(p => p.fingerprint.toLowerCase() === machine); return peer && JSON.stringify([annexPeers.trustOf(peer), peer.kind]); };
   const originalTrust = trust();
   const runOriginal = AsyncLocalStorage.snapshot();
   return { epoch: publication.epoch, current: () => {
-    try { return owner === transport && owner.connected(machine) && directMember(machine) && publication.current()
+    try { return !!self && selfFingerprint() === self && owner === transport && owner.connected(machine) && directMember(machine) && publication.current()
       && !!originalTrust && trust() === originalTrust && runOriginal(authorize); }
     catch { return false; /* telemetry-exempt: an unreadable original grant cannot continue a read. */ }
   } };
@@ -475,10 +476,8 @@ function projectReadApprovalMetadata(result: McpToolResult): { approvals: Projec
 export function canContinueProjectRead(callerId: string, machineRef: string, followUp: ProjectReadFollowUp): boolean {
   if (!validProjectReadFollowUp(followUp)) return false;
   const ref = machineRef.trim().toLowerCase();
-  const peers = annexPeers.listPeers().filter(peer => peer.fingerprint.toLowerCase() === ref || peer.alias?.toLowerCase() === ref);
-  if (!ref || peers.length !== 1) return false;
-  const held = projectReadHandles.get(projectReadHandleKey(callerId, peers[0].fingerprint.toLowerCase(), followUp));
-  return !!held && !held.busy && !held.used && held.expires > Date.now();
+  const held = projectReadHandles.get(projectReadHandleKey(callerId, followUp));
+  return !!held && (ref === held.machine || ref === held.machineRef) && !held.busy && !held.used && held.expires > Date.now() && held.current();
 }
 
 /** Explicit host catalog read. A pending handle continues only by a fresh, admitted caller request. */
@@ -489,8 +488,8 @@ export async function forwardProjectRead(callerId: string, machineRef: string, a
   const machine = matches[0].fingerprint.toLowerCase(), owner = transport;
   if (!owner) return text('The original caller or paired computer is unavailable.', true);
   sweepProjectReadHandles();
-  const held = followUp && projectReadHandles.get(projectReadHandleKey(callerId, machine, followUp));
-  if (followUp && (!held || held.busy || held.used)) return text('The original read handle is unavailable or already used. No read was resubmitted.', true);
+  const held = followUp && projectReadHandles.get(projectReadHandleKey(callerId, followUp));
+  if (followUp && (!held || held.machine !== machine || held.busy || held.used)) return text('The original read handle is unavailable or already used. No read was resubmitted.', true);
   const original = held ?? projectReadSourceAuthority(machine, owner, authorize);
   const current = () => (!held || held.expires > Date.now()) && original.current() && authorize();
   const deadline = new AbortController();
@@ -508,10 +507,10 @@ export async function forwardProjectRead(callerId: string, machineRef: string, a
       const metadata = projectReadApprovalMetadata(result);
       if (held && metadata.pending && metadata.approvals.some(handle => handle.operationId === followUp!.operationId && handle.requestId === followUp!.requestId)) held.used = false;
       if (!followUp) for (const handle of metadata.approvals) {
-        const key = projectReadHandleKey(callerId, machine, handle);
+        const key = projectReadHandleKey(callerId, handle);
         if (!projectReadHandles.has(key)) {
           if (projectReadHandles.size >= 128) throw new Error('project_read_handle_capacity');
-          projectReadHandles.set(key, { callerId, machine, epoch: original.epoch, current: original.current,
+          projectReadHandles.set(key, { callerId, machine, machineRef: ref, epoch: original.epoch, current: original.current,
             expires: Date.parse(handle.expiresAt), busy: false, used: false });
         }
       }
