@@ -4,7 +4,6 @@ import { requestRemoteShell } from '../services/remote-shell-commands';
 /**
  * IPC handlers for the Annex V2 client (controller side).
  */
-import { BrowserWindow, ipcMain } from 'electron';
 import { ipcMain, BrowserWindow } from 'electron';
 import { IPC } from '../../shared/ipc-channels';
 import * as annexClient from '../services/annex-client';
