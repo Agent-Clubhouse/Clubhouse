@@ -101,7 +101,7 @@ export function withoutActor<T extends object>(input: T): Omit<T, 'actor'> {
 }
 
 function remoteValue<T>(remote: ManagedResult<T>): T {
-  if (!remote.ok) throw new ManagedError(remote.code, remote.message ?? remote.code);
+  if (remote.ok === false) throw new ManagedError(remote.code, remote.message ?? remote.code);
   return remote.value;
 }
 
