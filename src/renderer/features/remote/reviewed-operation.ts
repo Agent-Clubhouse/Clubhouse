@@ -11,7 +11,7 @@ export class ReviewedOperationError extends Error {
 }
 /** The host's coded refusal inside an IPC error message, or undefined. Nothing else from the message is kept. */
 export const refusalCode = (error: unknown): string | undefined =>
-  (error instanceof Error ? error.message : '').match(/\b(?:agent_icon|folder_setting)_[a-z_]{1,80}\b/)?.[0];
+  (error instanceof Error ? error.message : '').match(/\b(?:agent_icon|folder_setting|checkpoint)_[a-z_]{1,80}\b/)?.[0];
 
 export async function runReviewedOperation<A extends ReviewedAdmission, R extends ReviewedReceipt>(steps: {
   review(): Promise<A>;
@@ -68,6 +68,9 @@ const REASONS: Record<string, string> = {
 };
 function reasonText(code?: string): string {
   if (!code) return '';
-  const reason = code.replace(/^(agent_icon|folder_setting)_/, '');
+  if (code === 'checkpoint_busy') return ' because an agent is working in this folder; wait for it to finish';
+  if (code === 'checkpoint_unavailable') return ' because that checkpoint action is no longer available';
+  if (code === 'checkpoint_too_large') return ' because the checkpoint result exceeds the host response limit';
+  const reason = code.replace(/^(agent_icon|folder_setting|checkpoint)_/, '');
   return REASONS[reason] ?? '';
 }

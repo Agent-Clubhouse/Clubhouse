@@ -23,6 +23,41 @@ const settle = async (operations: AnnexHostOperations<unknown, unknown, unknown>
 };
 
 describe('AnnexHostOperations', () => {
+  it.each(['agent_icon', 'folder_setting'])('keeps %s receipt JSON byte-identical when no feature result is supplied', async (prefix) => {
+    const adapter: HostOperationAdapter<unknown, Subject, Subject> = {
+      parse: () => ({ id: 'a' }),
+      prepare: async () => ({ subject: { id: 'a' }, summary: { id: 'a' }, close: async () => undefined, apply: async () => ({ applied: true }) }),
+    };
+    const operations = new AnnexHostOperations(prefix, adapter);
+    const a = await operations.admit('owner', {}, current);
+    await operations.submit('owner', commit(a), current);
+    const receipt = await settle(operations as never, 'owner', a.operation);
+    expect(JSON.stringify(receipt)).toBe(JSON.stringify({ operation: a.operation, subject: { id: 'a' }, state: 'settled', applied: true }));
+    expect(receipt).not.toHaveProperty('result');
+    operations.close();
+  });
+
+  it('retains a cloned actual feature result for status and replay without a duplicate effect', async () => {
+    const value = { reverted: ['a.txt'], conflicts: [] as string[] };
+    const effect = vi.fn(async () => ({ applied: true, result: value }));
+    const adapter: HostOperationAdapter<unknown, Subject, Subject, typeof value> = {
+      parse: () => ({ id: 'a' }),
+      prepare: async () => ({ subject: { id: 'a' }, summary: { id: 'a' }, close: async () => undefined, apply: effect }),
+    };
+    const operations = new AnnexHostOperations('checkpoint', adapter);
+    const a = await operations.admit('owner', {}, current);
+    const first = await operations.submit('owner', commit(a), current);
+    expect(first).not.toHaveProperty('result');
+    await settle(operations as never, 'owner', a.operation);
+    value.reverted.push('later.txt');
+    const receipt = operations.status('owner', a.operation, current);
+    expect(receipt.result).toEqual({ reverted: ['a.txt'], conflicts: [] });
+    receipt.result!.reverted.push('caller.txt');
+    expect((await operations.submit('owner', commit(a), current)).result).toEqual({ reverted: ['a.txt'], conflicts: [] });
+    expect(effect).toHaveBeenCalledTimes(1);
+    operations.close();
+  });
+
   it('reviews, applies once and answers every later request from the original receipt', async () => {
     const { operations, apply, onSettled } = setup();
     const admission = await operations.admit('owner', { id: 'a' }, current);

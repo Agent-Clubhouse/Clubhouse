@@ -9,6 +9,7 @@
  * is marked `shared` so the panel can warn before reverting it.
  */
 
+import { createHash } from 'crypto';
 import type { ChatEvent, ChatSessionState } from '../../../shared/chat';
 import type { CheckpointTurn, ChangesResult, RevertResult } from '../../../shared/chat-checkpoints';
 export type { CheckpointTurn, ChangesResult };
@@ -16,6 +17,8 @@ import { agentRegistry } from '../agent-registry';
 import { appLog } from '../log-service';
 import { getAgentRuntime } from './index';
 import {
+  inspectCheckpointTree,
+  type CheckpointTreeWitness,
   pointRef,
   checkpointRef,
   createCheckpoint,
@@ -309,6 +312,7 @@ export async function revertTurn(agentId: string, turnId: string, force = false)
   await assertQuiet(agentId, root);
   const { before, after, ...result } = await whileReverting(root, () => revertChanges(root, turn.start, turn.end, {
     force,
+    beforeApply: async () => { await assertQuiet(agentId, root); },
     backupRefs: {
       before: checkpointRef(agentId, turn.sessionId, turnId, 'pre-revert'),
       after: checkpointRef(agentId, turn.sessionId, turnId, 'post-revert'),
@@ -327,15 +331,110 @@ export async function undoRevert(agentId: string, turnId: string): Promise<Rever
   await assertQuiet(agentId, root);
   // Same operation as a revert: restore the backup, refusing files changed since the post-revert tree.
   const { preRevert, postRevert } = turn;
-  const result = await whileReverting(root, () => revertChanges(root, preRevert, postRevert));
-  if (!result.conflicts.length && !result.skipped.length) {
-    await deleteRef(root, checkpointRef(agentId, turn.sessionId, turnId, 'pre-revert'));
-    await deleteRef(root, checkpointRef(agentId, turn.sessionId, turnId, 'post-revert'));
-  }
+  const result = await whileReverting(root, () => revertChanges(root, preRevert, postRevert, {
+    beforeApply: async () => { await assertQuiet(agentId, root); },
+    deleteRefsOnSuccess: ['pre-revert', 'post-revert'].map((phase) => checkpointRef(agentId, turn.sessionId, turnId, phase as 'pre-revert' | 'post-revert')),
+  }));
   appLog('core:chat', 'info', 'Undid revert', {
     meta: { agentId, turnId, restored: result.reverted.length, conflicts: result.conflicts.length, skipped: result.skipped.length },
   });
   return { reverted: result.reverted, conflicts: result.conflicts, skipped: result.skipped, undoable: !!(result.conflicts.length || result.skipped.length) };
+}
+
+export class CheckpointOperationError extends Error {
+  constructor(readonly code: 'stale' | 'busy' | 'unavailable', message: string) { super(message); }
+}
+
+/** Private witness. Only an Annex adapter's own opaque token may cross the wire. */
+export interface CheckpointOperation {
+  revision: string;
+  root: string;
+  turn?: CheckpointTurn;
+  filesCount?: number;
+  undoFilesCount?: number;
+  resultBytesBound: number;
+  maxPathLength: number;
+  canUndo: boolean;
+}
+function registeredTarget(agentId: string): string {
+  const reg = agentRegistry.get(agentId);
+  return JSON.stringify(reg && { cwd: reg.cwd, projectPath: reg.projectPath, runtime: reg.runtime, orchestrator: reg.orchestrator }) ?? 'unregistered';
+}
+async function operationRoot(agentId: string): Promise<string | undefined> {
+  const reg = agentRegistry.get(agentId);
+  const cwd = reg?.cwd ?? reg?.projectPath;
+  return cwd ? repoRoot(cwd) : undefined;
+}
+async function operationQuiet(agentId: string, root: string, target: string): Promise<void> {
+  if (registeredTarget(agentId) !== target) throw new CheckpointOperationError('stale', 'The checkpoint target changed. Review it again.');
+  const reg = agentRegistry.get(agentId);
+  const cwd = reg?.cwd ?? reg?.projectPath;
+  if (!cwd || await repoRoot(cwd) !== root) throw new CheckpointOperationError('stale', 'The checkpoint repository changed. Review it again.');
+  try { await assertQuiet(agentId, root); }
+  catch { throw new CheckpointOperationError('busy', 'Wait for agents in this worktree to finish before changing files.'); }
+  if (registeredTarget(agentId) !== target) throw new CheckpointOperationError('stale', 'The checkpoint target changed. Review it again.');
+}
+async function operationRevision(agentId: string, root: string, target: string, tree: CheckpointTreeWitness): Promise<string> {
+  const refs = await listCheckpointRefs(root, agentId);
+  return createHash('sha256').update(JSON.stringify({ agentId, root, target, tree,
+    refs: refs.map(({ ref, commit }) => ({ ref, commit })).sort((a, b) => a.ref.localeCompare(b.ref)),
+  })).digest('hex');
+}
+
+export async function readCheckpointOperation(agentId: string): Promise<CheckpointOperation> {
+  const target = registeredTarget(agentId);
+  const root = await operationRoot(agentId);
+  if (!root) throw new CheckpointOperationError('unavailable', 'Checkpoints need a git repository.');
+  return inspectCheckpointTree(root, async (tree, changeBound) => {
+    const turns = await turnRefs(root, agentId);
+    const latest = turns[turns.length - 1];
+    const revision = await operationRevision(agentId, root, target, tree);
+    if (registeredTarget(agentId) !== target) throw new CheckpointOperationError('stale', 'The checkpoint target changed. Review it again.');
+    const { preRevert, postRevert, ...turn } = latest ?? {};
+    const revertBound = latest?.end ? await changeBound(latest.start, latest.end) : undefined;
+    const undoBound = preRevert && postRevert ? await changeBound(preRevert, postRevert) : undefined;
+    return { revision, root, maxPathLength: Math.max(revertBound?.maxPathLength ?? 0, undoBound?.maxPathLength ?? 0), resultBytesBound: Math.max(revertBound?.resultBytesBound ?? 128, undoBound?.resultBytesBound ?? 128), ...(latest && { turn: { ...turn, ...(preRevert && postRevert && { undoable: true }) } as CheckpointTurn }),
+      ...(revertBound && { filesCount: revertBound.filesCount }), ...(undoBound && { undoFilesCount: undoBound.filesCount }), canUndo: !!(preRevert && postRevert) };
+  });
+}
+
+/** Apply only the exact latest refs, registered target, and working tree reviewed by the caller. */
+export async function applyCheckpointOperation(agentId: string, expectedRevision: string, action: 'revert' | 'undo', force = false,
+  fence: () => void = () => {}, onEffect: () => void = () => {}): Promise<RevertResult> {
+  fence();
+  const target = registeredTarget(agentId);
+  const root = await operationRoot(agentId);
+  if (!root) throw new CheckpointOperationError('unavailable', 'Checkpoints need a git repository.');
+  const turns = await turnRefs(root, agentId);
+  const turn = turns[turns.length - 1];
+  if (!turn || (action === 'revert' ? !turn.end : !turn.preRevert || !turn.postRevert)) throw new CheckpointOperationError('unavailable', 'That checkpoint action is no longer available. Review it again.');
+  const beforeApply = async (tree: CheckpointTreeWitness) => {
+    await operationQuiet(agentId, root, target);
+    if (await operationRevision(agentId, root, target, tree) !== expectedRevision) throw new CheckpointOperationError('stale', 'Checkpoint files or history changed. Review them again.');
+    // Also pin refs selected before entering the queue, even if the caller supplied an unrelated valid revision.
+    const turns = await turnRefs(root, agentId);
+    const latest = turns[turns.length - 1];
+    if (JSON.stringify(latest) !== JSON.stringify(turn)) throw new CheckpointOperationError('stale', 'The latest checkpoint changed. Review it again.');
+    fence();
+  };
+  const refs = { before: checkpointRef(agentId, turn.sessionId, turn.turnId, 'pre-revert'), after: checkpointRef(agentId, turn.sessionId, turn.turnId, 'post-revert') };
+  const outcome = await whileReverting(root, () => revertChanges(root,
+    action === 'revert' ? turn.start : turn.preRevert!, action === 'revert' ? turn.end! : turn.postRevert!, {
+      force: action === 'revert' && force,
+      beforeApply,
+      beforeWrite: async () => { await operationQuiet(agentId, root, target); },
+      fence: () => {
+        // No await separates these final live checks and the host authority fence from the write.
+        if (registeredTarget(agentId) !== target) throw new CheckpointOperationError('stale', 'The checkpoint target changed. Review it again.');
+        const runtime = getAgentRuntime(agentId);
+        if (openTurns.has(agentId) || runtime?.kind === 'chat' && BUSY_STATES.has(runtime.getState())) throw new CheckpointOperationError('busy', 'Wait for the agent to finish its turn before changing files.');
+        fence();
+      },
+      onEffect,
+      ...(action === 'revert' ? { backupRefs: refs } : { deleteRefsOnSuccess: [refs.before, refs.after] }),
+    }));
+  return { reverted: outcome.reverted, conflicts: outcome.conflicts, skipped: outcome.skipped,
+    undoable: action === 'revert' ? outcome.reverted.length > 0 || !!turn.preRevert : !!(outcome.conflicts.length || outcome.skipped.length) };
 }
 
 /** Background checkpoint work started by chat events. */

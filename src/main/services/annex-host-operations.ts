@@ -6,7 +6,7 @@ import { HOST_OPERATION_LIMITS as LIMIT, isHostOperationCommit, type HostOperati
 export class HostOperationError extends Error { constructor(readonly code: string) { super(code); } }
 
 /** What a host adapter returns after validating one request against the host's current state. */
-export interface PreparedHostOperation<Subject, Summary> {
+export interface PreparedHostOperation<Subject, Summary, Result = never> {
   subject: Subject;
   summary: Summary;
   /**
@@ -14,17 +14,17 @@ export interface PreparedHostOperation<Subject, Summary> {
    * has ended; call it immediately before the effect. Throw a HostOperationError only before any
    * effect. After the effect starts, return `applied: null` if the outcome cannot be confirmed.
    */
-  apply(fence: () => void): Promise<{ applied: boolean | null; error?: string }>;
+  apply(fence: () => void): Promise<{ applied: boolean | null; error?: string; result?: Result }>;
   close(): Promise<void>;
 }
-export interface HostOperationAdapter<Request, Subject, Summary> {
+export interface HostOperationAdapter<Request, Subject, Summary, Result = never> {
   parse(raw: unknown): Request;
-  prepare(request: Request, current: () => void): Promise<PreparedHostOperation<Subject, Summary>>;
+  prepare(request: Request, current: () => void): Promise<PreparedHostOperation<Subject, Summary, Result>>;
 }
 
-interface Entry<Subject, Summary> {
+interface Entry<Subject, Summary, Result> {
   owner: string; token: string; expires: number; preparing: boolean;
-  prepared?: PreparedHostOperation<Subject, Summary>; receipt?: HostOperationReceipt<Subject>; work?: Promise<void>;
+  prepared?: PreparedHostOperation<Subject, Summary, Result>; receipt?: HostOperationReceipt<Subject, Result>; work?: Promise<void>;
 }
 async function release(prepared?: { close(): Promise<void> }) {
   try { await prepared?.close(); } catch { /* Lease cleanup cannot reinterpret an accepted effect. */ }
@@ -34,13 +34,13 @@ async function release(prepared?: { close(): Promise<void> }) {
  * Bounded, original-owner admissions. An expired or forgotten id can never be admitted again,
  * a submit runs at most once, and `status` never applies, retries or restores anything.
  */
-export class AnnexHostOperations<Request, Subject, Summary> {
-  private readonly entries = new Map<string, Entry<Subject, Summary>>();
+export class AnnexHostOperations<Request, Subject, Summary, Result = never> {
+  private readonly entries = new Map<string, Entry<Subject, Summary, Result>>();
   private time: number; private elapsed: number; private timer?: ReturnType<typeof setTimeout>; private closed = false;
   constructor(
     private readonly prefix: string,
-    private readonly adapter: HostOperationAdapter<Request, Subject, Summary>,
-    private readonly options: { onSettled?: (receipt: HostOperationReceipt<Subject>) => void; wall?: () => number; clock?: () => number } = {},
+    private readonly adapter: HostOperationAdapter<Request, Subject, Summary, Result>,
+    private readonly options: { onSettled?: (receipt: HostOperationReceipt<Subject, Result>) => void; wall?: () => number; clock?: () => number } = {},
   ) {
     this.time = (options.wall ?? Date.now)(); this.elapsed = (options.clock ?? (() => performance.now()))();
   }
@@ -69,7 +69,7 @@ export class AnnexHostOperations<Request, Subject, Summary> {
     this.open(); current(); this.prune();
     const request = this.adapter.parse(raw);
     if (!owner || this.entries.size >= LIMIT.records) return this.fail('busy');
-    const operation = randomUUID(), entry: Entry<Subject, Summary> = { owner, token: randomBytes(32).toString('hex'), expires: this.now() + LIMIT.admissionMs, preparing: true };
+    const operation = randomUUID(), entry: Entry<Subject, Summary, Result> = { owner, token: randomBytes(32).toString('hex'), expires: this.now() + LIMIT.admissionMs, preparing: true };
     this.entries.set(operation, entry); // Reserve BEFORE asynchronous host resolution.
     try {
       const prepared = entry.prepared = await this.adapter.prepare(request, current); this.open(); current();
@@ -80,19 +80,20 @@ export class AnnexHostOperations<Request, Subject, Summary> {
   }
 
   /** Apply an admission at most once. A repeated submit returns the original receipt. */
-  async submit(owner: string, raw: unknown, current: () => void, track?: (work: Promise<void>) => void): Promise<HostOperationReceipt<Subject>> {
+  async submit(owner: string, raw: unknown, current: () => void, track?: (work: Promise<void>) => void): Promise<HostOperationReceipt<Subject, Result>> {
     this.open(); current(); this.prune();
     if (!isHostOperationCommit(raw)) return this.fail('invalid');
     const entry = this.entries.get(raw.operation);
     if (!entry || entry.owner !== owner || entry.token !== raw.admission || entry.preparing) return this.fail('admission_invalid');
     if (entry.receipt) { if (entry.work) track?.(entry.work); return structuredClone(entry.receipt); }
     if (this.now() >= entry.expires || !entry.prepared) return this.fail('expired');
-    const receipt: HostOperationReceipt<Subject> = { operation: raw.operation, subject: structuredClone(entry.prepared.subject), state: 'pending', applied: null };
+    const receipt: HostOperationReceipt<Subject, Result> = { operation: raw.operation, subject: structuredClone(entry.prepared.subject), state: 'pending', applied: null };
     entry.receipt = receipt;
     entry.work = Promise.resolve().then(async () => {
       try {
         const fence = () => { this.open(); current(); if (this.now() >= entry.expires) this.fail('expired'); };
         const result = await entry.prepared!.apply(fence);
+        if (result.result !== undefined) receipt.result = structuredClone(result.result);
         receipt.applied = result.applied; if (result.error) receipt.error = result.error;
       } catch (error) {
         // Only a typed pre-effect refusal proves nothing was applied.
@@ -108,7 +109,7 @@ export class AnnexHostOperations<Request, Subject, Summary> {
     return structuredClone(receipt);
   }
 
-  status(owner: string, operation: string, current: () => void): HostOperationReceipt<Subject> {
+  status(owner: string, operation: string, current: () => void): HostOperationReceipt<Subject, Result> {
     this.open(); current(); this.prune();
     const entry = this.entries.get(operation);
     if (!entry || entry.owner !== owner || !entry.receipt) return this.fail('outcome_unknown');

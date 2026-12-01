@@ -1,3 +1,5 @@
+import { createAnnexCheckpoints } from './annex-checkpoint-host';
+import { CHECKPOINT_ERROR_PREFIX, CHECKPOINT_LIMITS } from '../../shared/remote-checkpoint-operation';
 import { AgentSessionResumeError, listAgentResumeSessions, resumeSelectedAgentSession, validSelectedSessionId } from './agent-session-resume';
 import { summarizeUpdateRecoveryAgents, type UpdateRecovery } from '../../shared/annex-update-recovery';
 import { OperationReceipts, operationIntentHash } from './operation-receipts';
@@ -3707,6 +3709,7 @@ interface HostOperationFeature {
   /** The review request: the body, with any target the URL carries. Refuse a body that names its own. */
   review(match: RegExpMatchArray, raw: unknown): unknown;
 }
+const checkpoints = createAnnexCheckpoints(() => broadcastSnapshotRefresh());
 const agentIcons = createAnnexAgentIcons((target) => {
   broadcastSnapshotRefresh();
   // Phones are refreshed above; the host's own windows hold the image by file name, which a set keeps.
@@ -3720,7 +3723,13 @@ const bodyRecord = (raw: unknown, keys: string[]): Record<string, unknown> => {
   if (!raw || typeof raw !== 'object' || Array.isArray(raw) || Object.keys(raw).some(k => !keys.includes(k))) throw new HostOperationError('invalid');
   return raw as Record<string, unknown>;
 };
-const HOST_OPERATION_FEATURES: Record<'agent-icon' | 'folder-settings', HostOperationFeature> = {
+const HOST_OPERATION_FEATURES: Record<'agent-icon' | 'folder-settings' | 'checkpoint', HostOperationFeature> = {
+  checkpoint: {
+    prefix: CHECKPOINT_ERROR_PREFIX, reviewBytes: CHECKPOINT_LIMITS.bodyBytes, responseBytes: CHECKPOINT_LIMITS.responseBytes,
+    operations: checkpoints.operations,
+    read: (match, current) => checkpoints.read({ projectId: decodeURIComponent(match[1]), agentId: decodeURIComponent(match[2]) }, current),
+    review: (match, raw) => ({ ...bodyRecord(raw, ['revision', 'action', 'force']), target: { projectId: decodeURIComponent(match[1]), agentId: decodeURIComponent(match[2]) } }),
+  },
   'agent-icon': {
     prefix: AGENT_ICON_ERROR_PREFIX, reviewBytes: AGENT_ICON_LIMITS.bodyBytes, responseBytes: HOST_OPERATION_LIMITS.responseBytes,
     operations: agentIcons.operations,
@@ -3741,7 +3750,7 @@ const hostOperationStatus = (code: string): number => /_authorization_revoked$/.
 async function handleHostOperationRoute(ctx: AnnexRouteContext, match: RegExpMatchArray): Promise<void> {
   ctx.res.setHeader('Cache-Control', 'no-store');
   if (ctx.requireMtls()) { ctx.req.resume(); return; }
-  const feature = ctx.url.startsWith('/api/v1/agent-icon') || /\/agents\/[^/?]+\/icon(\/|$)/.test(ctx.url) ? HOST_OPERATION_FEATURES['agent-icon'] : HOST_OPERATION_FEATURES['folder-settings'];
+  const feature = ctx.url.startsWith('/api/v1/checkpoint/') || /\/agents\/[^/?]+\/checkpoints(\/|$)/.test(ctx.url) ? HOST_OPERATION_FEATURES.checkpoint : ctx.url.startsWith('/api/v1/agent-icon') || /\/agents\/[^/?]+\/icon(\/|$)/.test(ctx.url) ? HOST_OPERATION_FEATURES['agent-icon'] : HOST_OPERATION_FEATURES['folder-settings'];
   const principal = ctx.principal, server = tlsServer, generation = serverGeneration;
   const pairing = humanPairings.capture(principal.fingerprint);
   const owner = JSON.stringify([principal.fingerprint, principal.pin, principal.role, pairing.key, generation]);
@@ -6743,6 +6752,10 @@ const ANNEX_HTTP_ROUTE_TABLE: AnnexHttpRoute[] = [
   { method: 'POST', pattern: /^\/api\/v1\/projects\/([^/?]+)\/agents\/([^/?]+)\/icon\/reviews$/, handler: handleHostOperationRoute },
   { method: 'POST', pattern: /^\/api\/v1\/agent-icon\/operations$/, handler: handleHostOperationRoute },
   { method: 'GET', pattern: /^\/api\/v1\/agent-icon\/operations\/([^/?]+)$/, handler: handleHostOperationRoute },
+  { method: 'GET', pattern: /^\/api\/v1\/projects\/([^/?]+)\/agents\/([^/?]+)\/checkpoints$/, handler: handleHostOperationRoute },
+  { method: 'POST', pattern: /^\/api\/v1\/projects\/([^/?]+)\/agents\/([^/?]+)\/checkpoints\/reviews$/, handler: handleHostOperationRoute },
+  { method: 'POST', pattern: /^\/api\/v1\/checkpoint\/operations$/, handler: handleHostOperationRoute },
+  { method: 'GET', pattern: /^\/api\/v1\/checkpoint\/operations\/([^/?]+)$/, handler: handleHostOperationRoute },
   { method: 'GET', pattern: /^\/api\/v1\/folder-settings$/, handler: handleHostOperationRoute },
   { method: 'POST', pattern: /^\/api\/v1\/folder-settings\/reviews$/, handler: handleHostOperationRoute },
   { method: 'POST', pattern: /^\/api\/v1\/folder-settings\/operations$/, handler: handleHostOperationRoute },
