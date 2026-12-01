@@ -1,3 +1,4 @@
+import { NeedsYou } from '../../chrome/sidebar/NeedsYou';
 import { createHash, webcrypto } from 'node:crypto';
 import { connectionApprovalView } from '../../../shared/approval-routing';
 import { describe, it, expect, vi, beforeEach } from 'vitest';
@@ -87,6 +88,28 @@ describe('approvals from other computers in the lead’s chat (#3354)', () => {
     expect(screen.queryAllByRole('button')).toHaveLength(0);
     expect(screen.queryByTestId('dispatcher-remote-approval-arguments')).toBeNull();
     expect(window.clubhouse.dispatcher.answerRemoteApproval).not.toHaveBeenCalled();
+  });
+
+  it.each(['resolved', 'expired'])('shows a host-only Needs you card and clears when the host reports %s', async () => {
+    useAnnexClientStore.setState({ satellites: [{ ...satellite([]), snapshot: { grantRequests: [], pendingGrantRequests: [{ hostLabel: 'Mac Mini', requestId: 'private', kind: 'call', createdAt: REQUEST.requestedAt }] } }] } as never);
+    render(<NeedsYou items={[]} projectNames={{}} activeAgentId={null} onSelect={vi.fn()} />);
+    const card = screen.getByTestId('host-only-approval');
+    expect(card).toHaveTextContent('call on Mac Mini');
+    expect(card).toHaveTextContent('Approve on Mac Mini');
+    expect(card.querySelector('time')).toHaveAttribute('dateTime', REQUEST.requestedAt);
+    expect(within(card).queryAllByRole('button')).toHaveLength(0);
+    act(() => useAnnexClientStore.setState({ satellites: [satellite([])] } as never));
+    expect(screen.queryByTestId('host-only-approval')).toBeNull();
+  });
+
+  it('renders a remote deletion review and sends its reviewedDigest from a human click', async () => {
+    const request = { ...REQUEST, deleteReview: { items: [] } };
+    useAnnexClientStore.setState({ satellites: [satellite([request])] } as never);
+    render(<RemoteApprovals />);
+    expect(screen.getByLabelText('Deletion batch review')).toBeInTheDocument();
+    fireEvent.click(screen.getByTestId('dispatcher-remote-approval-allow_once'));
+    const canonical = JSON.stringify({ requestId: request.requestId, deleteReview: request.deleteReview });
+    await waitFor(() => expect(window.clubhouse.dispatcher.answerRemoteApproval).toHaveBeenCalledWith('laptop', request.requestId, 'allow_once', createHash('sha256').update(canonical).digest('hex')));
   });
 
   it('deduplicates a request per host when members or snapshots repeat', async () => {

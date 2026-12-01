@@ -1786,7 +1786,7 @@ describe('agentStore', () => {
         vi.mocked(window.clubhouse.agent.listHelpers).mockResolvedValue(helperConfigs.map((config) => ({ projectId: 'proj_1', projectPath, config })));
         vi.mocked(window.clubhouse.agent.resolveHelpersForDelete).mockResolvedValue({ ok: true, message: '', helperIds: ['helper_1', 'helper_2'] });
         vi.mocked(window.clubhouse.agent.deleteAgent).mockResolvedValue({
-          ok: true, message: 'Force deleted', deleted: true, helpers: { ok: true, message: 'Deleted 2 helper(s)', helperIds: ['helper_1', 'helper_2'] },
+          ok: true, message: 'Deleted the agent and its worktree', deleted: true, helpers: { ok: true, message: 'Deleted 2 helper(s)', helperIds: ['helper_1', 'helper_2'] },
         });
         seedAgent({ id: 'helper_1', projectId: 'proj_1', status: 'running', kind: 'durable' });
         seedAgent({ id: 'helper_2', projectId: 'proj_1', status: 'sleeping', kind: 'durable' });
@@ -1881,7 +1881,7 @@ describe('agentStore', () => {
 
       it('keep: main releases the helpers without stopping them, then deletes', async () => {
         vi.mocked(window.clubhouse.agent.deleteAgent).mockResolvedValueOnce({
-          ok: true, message: 'Force deleted', deleted: true, helpers: { ok: true, message: 'Kept 2 helper(s)', helperIds: ['helper_1', 'helper_2'] },
+          ok: true, message: 'Deleted the agent and its worktree', deleted: true, helpers: { ok: true, message: 'Kept 2 helper(s)', helperIds: ['helper_1', 'helper_2'] },
         });
 
         const result = await getState().executeDelete('force', projectPath, 'keep');

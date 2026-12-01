@@ -1,0 +1,114 @@
+{
+  "note": "Render the complete review. SHA-256 the UTF-8 canonical string using the existing reviewedDigest field. Unchanged review required; first answer wins.",
+  "examples": [
+    {
+      "request": {
+        "requestId": "gr_deleteReview",
+        "kind": "call",
+        "projectId": "demo",
+        "agent": {
+          "agentId": "dispatcher",
+          "name": "Dispatcher"
+        },
+        "actions": [
+          "agent.dispose"
+        ],
+        "actionLabels": [
+          "Delete agents"
+        ],
+        "where": "Demo",
+        "toolName": "delete_agents",
+        "target": null,
+        "summary": "Review this request",
+        "detail": null,
+        "arguments": null,
+        "reason": null,
+        "allowEffect": "Allow this request once.",
+        "requestedAt": "2026-11-30T12:00:00.000Z",
+        "expiresAt": "2026-12-01T12:00:00.000Z",
+        "answers": [
+          "allow_once",
+          "decline"
+        ],
+        "deleteReview": {
+          "items": [
+            {
+              "index": 0,
+              "requestedProject": "Demo",
+              "requestedAgent": "Helper",
+              "status": "ready",
+              "target": {
+                "project": "/projects/demo",
+                "agentId": "helper",
+                "name": "Helper",
+                "worktreePath": "/projects/demo/.clubhouse/agents/helper",
+                "branch": "helper/standby",
+                "work": {
+                  "uncommittedFiles": [],
+                  "unpushedCommits": []
+                }
+              },
+              "worktree": "delete",
+              "helpers": "keep",
+              "force": false,
+              "helperTargets": []
+            }
+          ]
+        }
+      },
+      "canonical": "{\"requestId\":\"gr_deleteReview\",\"deleteReview\":{\"items\":[{\"index\":0,\"requestedProject\":\"Demo\",\"requestedAgent\":\"Helper\",\"status\":\"ready\",\"target\":{\"project\":\"/projects/demo\",\"agentId\":\"helper\",\"name\":\"Helper\",\"worktreePath\":\"/projects/demo/.clubhouse/agents/helper\",\"branch\":\"helper/standby\",\"work\":{\"uncommittedFiles\":[],\"unpushedCommits\":[]}},\"worktree\":\"delete\",\"helpers\":\"keep\",\"force\":false,\"helperTargets\":[]}]}}",
+      "answer": {
+        "type": "grant.answer",
+        "requestId": "gr_deleteReview",
+        "answer": "allow_once",
+        "reviewedDigest": "e430b0a5f1449d12a16305444b24384aaa5af18dc875fb7869a120544b2eabf3"
+      }
+    },
+    {
+      "request": {
+        "requestId": "gr_remoteCreateReview",
+        "kind": "call",
+        "projectId": "demo",
+        "agent": {
+          "agentId": "dispatcher",
+          "name": "Dispatcher"
+        },
+        "actions": [
+          "group_project.admin"
+        ],
+        "actionLabels": [
+          "Manage group projects"
+        ],
+        "where": "Demo",
+        "toolName": "remote_create_group_project",
+        "target": null,
+        "summary": "Review this request",
+        "detail": null,
+        "arguments": null,
+        "reason": null,
+        "allowEffect": "Allow this request once.",
+        "requestedAt": "2026-11-30T12:00:00.000Z",
+        "expiresAt": "2026-12-01T12:00:00.000Z",
+        "answers": [
+          "allow_once",
+          "decline"
+        ],
+        "remoteCreateReview": {
+          "machine": "desktop-a",
+          "machineName": "Desk",
+          "name": "Demo team",
+          "scopeLabel": "the whole app",
+          "membershipLabel": "all agents",
+          "excluded": []
+        }
+      },
+      "canonical": "{\"requestId\":\"gr_remoteCreateReview\",\"remoteCreateReview\":{\"machine\":\"desktop-a\",\"machineName\":\"Desk\",\"name\":\"Demo team\",\"scopeLabel\":\"the whole app\",\"membershipLabel\":\"all agents\",\"excluded\":[]}}",
+      "answer": {
+        "type": "grant.answer",
+        "requestId": "gr_remoteCreateReview",
+        "answer": "allow_once",
+        "reviewedDigest": "fa17898d93d23f75899e3123a71bc511b4de614fbee3ac1a5b467e4997b881e2"
+      }
+    }
+  ]
+}

@@ -1,3 +1,4 @@
+import { GRANT_REQUEST_DETAILS_MAX } from './grant-requests';
 import { parseAgentAddress } from './agent-address';
 import type { MobileGrantRequest } from './mobile-control';
 import { CONNECTION_SWITCHES } from './connection-grants';
@@ -79,4 +80,11 @@ export function connectionApprovalInvolves(
     // telemetry-exempt: malformed stored arguments confer no ownership
     return false;
   }
+}
+
+/** The same reviewedDigest path used by connection calls, bound to the complete review. */
+export function reviewApprovalView(row: Pick<MobileGrantRequest, 'requestId' | 'deleteReview' | 'remoteCreateReview'>): { canonical?: string } | null {
+  if (!row.deleteReview && !row.remoteCreateReview) return null;
+  const canonical = JSON.stringify({ requestId: row.requestId, deleteReview: row.deleteReview, remoteCreateReview: row.remoteCreateReview });
+  return canonical.length <= GRANT_REQUEST_DETAILS_MAX ? { canonical } : {};
 }

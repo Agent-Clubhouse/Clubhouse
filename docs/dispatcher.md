@@ -18,7 +18,7 @@ The host remains authoritative: it checks the authenticated machine, current pai
 
 An authenticated, paired machine is trusted for its own local human UI. Only that UI's approval IPC sends answers; no agent, MCP tool, message or Dispatcher action can answer. The host checks the device surface and actor against its authenticated principal. This is the app's trust boundary, not cryptographic proof of a physical click against arbitrary code holding that machine's credentials.
 
-Host-only requests show as **Waiting on &lt;computer&gt;** without answer controls. Previously hidden requests expose only the host label, request id, kind and creation time, exclusively to active paired desktop network members; their details remain on the host. Deletion batches and remote-create reviews retain their origin-computer restrictions. Updates and connection arguments that cannot be safely reviewed here also remain read-only. Phone projections and fixtures are unchanged.
+Host-only requests show a machine-labelled card in **Needs you** with their kind, creation time and **Approve on &lt;computer&gt;**, without answer controls. The sidebar **Waiting on &lt;computer&gt;** line scrolls to the card. Previously hidden requests expose only the host label, request id, kind and creation time, exclusively to active paired desktop network members; their details remain on the host. Deletion batches and remote-create reviews expose their complete review to active paired desktops and paired phones. A human UI answer uses reviewedDigest over that exact review; the origin rechecks it and the first valid answer wins. Updates and connection arguments that cannot be safely reviewed here also remain read-only. Incomplete or oversized reviews remain read-only.
 
 Local diagnostics record remote approval receipt, visibility (including read-only or a bounded hidden reason), and resolution without arguments, reasons, agent names or other request contents.
 
@@ -226,7 +226,7 @@ Each Annex Network computer retains its own Dispatcher controller, grants, memor
 | A computer follows | Its pane and phone show the lead's live chat, and typed messages go to that conversation. Its earlier local chat remains read-only and separate. Its controller still works locally. |
 | The lead is offline | Followers retain history and bounded waiting messages. There is no automatic election or takeback. Take back changes only this computer; Settings can follow again. |
 | The lead is removed | Members clear the lead and return to peer chats. |
-| A follower raises an approval | The lead and origin show the machine-labelled item. Only a human UI answer can settle it, at the origin while still valid; first answer wins. |
+| A follower raises an approval | The lead and origin show the machine-labelled item. Only a human UI answer can settle it, from any active paired desktop or paired phone UI while still valid; first answer wins. |
 
 `dispatcher-federation.ts` derives links and binds publications to pairing epochs. `annex-agent-calls.ts` carries durable admission, receipts and retry. `dispatcher-federation-requests.ts` retains triage, reports, causal tracing, resource admission and controller prompts. `dispatcher-presence.ts` exposes one read-only snapshot for desktop, phone and tools. The lead/follower modules keep shared selection separate from each computer's local following choice; memory is never shared.
 

@@ -1,3 +1,5 @@
+import { createHash } from 'node:crypto';
+import { reviewApprovalView } from '../../shared/approval-routing';
 /**
  * Three desktops, isolated module instances and identities, following the
  * multi-desktop membership/remote-create simulations. The transport round-trips
@@ -221,20 +223,20 @@ describe('remote human approvals without an elected lead (#3696)', () => {
     expect(world.deliveries).toEqual([]);
   });
 
-  it('exports a host-labelled read-only stub and refuses its answer at the host', async () => {
+  it('projects and answers a deletion review through two paired desktops with reviewedDigest', async () => {
     const recorded = as(host, () => host.grants.recordGrantRequest('delete', {
       kind: 'call', agentId: 'private', agentName: 'Private agent', projectPath: '/app',
-      actions: ['agent.dispose'], where: 'private batch', deleteReview: { items: [] }, reason: 'Private reason',
+      actions: ['agent.dispose'], where: 'batch', deleteReview: { items: [] },
     }));
     if (!recorded.ok) throw new Error('not recorded');
     refresh();
-    const snapshot = desk.snapshots.find((s) => s.fingerprint === host.fingerprint)!.snapshot;
-    expect(snapshot).toEqual({ grantRequests: [], pendingGrantRequests: [{
-      hostLabel: 'Mac Mini', requestId: recorded.request.requestId, kind: 'call', createdAt: recorded.request.createdAt,
-    }] });
-    expect((await send(host, desk, { type: 'grant.answer', requestId: recorded.request.requestId, answer: 'allow_once' })).body)
-      .toMatchObject({ status: 'rejected', error: { code: 'grant_answer_not_offered' } });
-    expect(world.deliveries).toEqual([]);
+    const row = desk.snapshots.find((s) => s.fingerprint === host.fingerprint)!.snapshot.grantRequests[0];
+    expect(row.deleteReview).toEqual({ items: [] });
+    const digest = createHash('sha256').update(reviewApprovalView(row)!.canonical!).digest('hex');
+    await expect(as(desk, () => desk.sender.answerFollowerApproval(host.fingerprint, row.requestId, 'allow_once', 'wrong'))).rejects.toThrow();
+    await as(desk, () => desk.sender.answerFollowerApproval(host.fingerprint, row.requestId, 'allow_once', digest));
+    await expect(as(desk, () => desk.sender.answerFollowerApproval(host.fingerprint, row.requestId, 'allow_once', digest))).rejects.toThrow();
+    expect(as(host, () => host.grants.listGrantRequests())).toHaveLength(0);
   });
 
   it('refuses an agent surface even when it supplies an authorized machine as viewer', async () => {

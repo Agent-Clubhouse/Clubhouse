@@ -1389,6 +1389,7 @@ describe('deleteForce', () => {
     vi.mocked(execFile).mockImplementation((_file: any, _args: any, _opts: any, cb: any) => { cb(null, '', ''); return {} as any; });
 
     const result = await deleteForce(PROJECT_PATH, 'durable_force');
+    expect(result.message).toBe('Deleted the agent and its worktree');
     expect(result.ok).toBe(true);
   });
 });
