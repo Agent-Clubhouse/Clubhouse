@@ -9,6 +9,11 @@ import { auditChanged, projectAuditTarget } from './settings-audit';
 import { isAgentInstructionsText, AGENT_INSTRUCTIONS_LIMITS } from '../../shared/remote-agent-instructions';
 
 const fail = (): never => { throw new Error('agent_instructions_unavailable'); };
+/** Separate factory: a publication assertion retains metadata functions, never instruction text. */
+function fileCurrent(authorized: () => void, targetCurrent: () => void, sourceCurrent: () => boolean): () => void {
+  return () => { authorized(); targetCurrent(); if (!sourceCurrent()) return fail(); };
+}
+
 /** Main-only leased source; never serialize/spread this object into a response or retain it in a view cache. */
 export async function captureAgentInstructionsFile(projectPath: string, agentId: string, authorized: () => void) {
   authorized();
@@ -21,7 +26,7 @@ export async function captureAgentInstructionsFile(projectPath: string, agentId:
     // Unlike the local editor, remote instructions never create a missing primary file.
     if (!stat.isFile() || stat.isSymbolicLink() || stat.size > BigInt(AGENT_INSTRUCTIONS_LIMITS.textBytes)) return fail();
     const content = await native.provider.inspectInstructions!(native.root);
-    const current = () => { authorized(); native.current(); if (!source.current()) return fail(); };
+    const current = fileCurrent(authorized, native.current, source.current);
     current(); if (!isAgentInstructionsText(content)) return fail();
     return { content, provider: native.provider.id, relative, scope: native.scope, current, close: native.close,
       async replace(next: string, beforeReplace: () => void) {
