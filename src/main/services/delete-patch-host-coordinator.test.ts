@@ -107,3 +107,13 @@ nativeIt('keeps observed removal partial if H edits the original cache before me
   expect(JSON.parse(await fs.readFile(primary, 'utf8'))[0]).toMatchObject({ helperTemplateId: 'human-later-template', worktreePath: worktree });
   expect((await coordinator.reconcile()).state).toBe('partial'); expect(m.effects).toBe(1); expect(run).toHaveBeenCalledOnce(); expect(await fs.readFile(index)).toEqual(originalIndex);
 });
+nativeIt('carries actual original ref/cache witnesses after branch lookup and keeps the owned branch on late H drift', async () => {
+  const rows = JSON.parse(await fs.readFile(primary, 'utf8')); rows[0].branchOwned = true;
+  await fs.writeFile(primary, JSON.stringify(rows)); clearAgentConfigCache(project); await updateDurableConfig(project, 'missing', {});
+  const { coordinator, run } = await prepare(); m.afterEffect = async () => { await updateDurableConfig(project, 'agent', { helperTemplateId: 'human-before-branch' }); };
+  const result = await coordinator.execute(); expect(result.state).toBe('partial');
+  expect(result.targets[0]).toMatchObject({ removal: 'observed', membership: 'pending', metadata: [], branch: { status: 'kept', reason: 'original authority changed before branch deletion' } });
+  expect(m.native).not.toHaveBeenCalled(); expect(m.effects).toBe(1); expect(run).toHaveBeenCalledOnce();
+  await flushAllAgentConfigs(); expect(JSON.parse(await fs.readFile(primary, 'utf8'))[0].helperTemplateId).toBe('human-before-branch');
+  expect(await git(project, 'rev-parse', 'refs/heads/agent')).toBe(base); expect(await fs.readFile(index)).toEqual(originalIndex);
+});

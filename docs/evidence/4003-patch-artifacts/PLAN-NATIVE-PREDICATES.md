@@ -73,19 +73,21 @@ scope retention, post-rename H race, callback input capture and conservative
 initial refusals. The branch lookup fixture exercises the actual native entry
 with inert effects and records branch kept/membership pending/zero deletion.
 
-Two joined disposable-Git fixtures use actual host review/inspection, independently
+Three joined disposable-Git fixtures use actual host review/inspection, independently
 replayed staged/working/binary-untracked output, durable artifacts, original
 source sequence, actual native root entry, staged primary/cache acceptance and
 outcome ledger. Native worktree and runtime effects remain inert. Normal metadata
 completion keeps a non-owned branch; an ordinary H edit after modeled removal
-stays partial. Original working bytes and index are unchanged. The Git wrapper
+stays partial. With an owned branch, the actual ref/cache predicates after lookup
+keep that branch and withhold membership on late H drift, without invoking the
+branch deletion port. Original working bytes and index are unchanged. The Git wrapper
 permits only fixture/scratch paths and forbids worktree/branch deletion; producer
 scratch is confined under the fixture. These are not live/device/physical-removal
 acceptance or real human-dialog tests.
 
 Final exact-head suite identities/results and statics are reported in the
 checkpoint handback, with `/tmp/files4002-l-plan-publication-final-*` logs.
-Earlier 194+7+3 at ff453 and 117/130/246/115 interim runs are separate evidence.
+Earlier 194+7+3 at ff453 and 117/130/246/115/278 interim runs are separate evidence.
 Windows remains unsupported for metadata publication; Linux execution, physical
 devices, kill/crash and the same-UID filesystem stat-to-dispatch CAS race remain
 unproved. The fixed <=4 MiB stranded stage/project and explicit restart refusal
