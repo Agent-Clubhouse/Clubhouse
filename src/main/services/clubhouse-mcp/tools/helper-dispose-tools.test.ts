@@ -79,7 +79,7 @@ vi.mock('../../project-store', () => ({
   list: vi.fn(async () => [{ id: 'proj_1', name: 'p', path: PROJECT }, { id: 'proj_2', name: 'o', path: OTHER_PROJECT }]),
 }));
 
-vi.mock('../../../util/ipc-broadcast', () => ({
+vi.mock('../../../util/ipc-broadcast', () => ({ onWindowBroadcast: () => () => {},
   broadcastToAllWindows: (...args: unknown[]) => mocks.broadcast(...args),
 }));
 vi.mock('../../log-service', () => ({ appLog: vi.fn() }));

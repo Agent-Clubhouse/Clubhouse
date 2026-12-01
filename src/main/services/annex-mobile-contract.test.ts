@@ -506,6 +506,7 @@ vi.mock('./annex-tls', async (importOriginal) => {
   };
 });
 vi.mock('./annex-peers', () => ({
+  trustOf: (p: { fingerprint?: string; publicKey?: string; role?: string; tlsCertificateFingerprint?: string; tlsCertificatePem?: string; pairingId?: string; pairedAt?: string; networkPending?: boolean }) => ({ fingerprint: p?.fingerprint, publicKey: p?.publicKey, role: p?.role, tlsCertificateFingerprint: p?.tlsCertificateFingerprint, tlsCertificatePem: p?.tlsCertificatePem, pairingId: p?.pairingId, pairedAt: p?.pairedAt, networkPending: p?.networkPending }),
   readClientInfo: () => null,
   withSavedRoutes: (_previous: unknown, next: unknown) => next,
   controlsThisMachine: (p?: { role?: string } | null) => p?.role === 'controller' || p?.role === 'member',
@@ -603,7 +604,8 @@ vi.mock('../../shared/name-generator', async (importOriginal) => ({
   generateDurableName: () => 'brave-otter',
 }));
 vi.mock('../../shared/agent-id', () => ({ generateQuickAgentId: () => 'quick_new' }));
-vi.mock('../util/ipc-broadcast', () => ({ broadcastToAllWindows: () => {} }));
+vi.mock('../util/ipc-broadcast', () => ({
+  onWindowBroadcast: () => () => {}, broadcastToAllWindows: () => {} }));
 // Managed library leaves: the creation/merge services remain real, all records stay in W.
 vi.mock('./managed-agents', () => {
   const templates = [
