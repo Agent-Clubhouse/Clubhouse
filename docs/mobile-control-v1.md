@@ -1869,7 +1869,8 @@ The host privately persists the original resolved file path, file identity and
 SHA-256 of the bytes read at the sent echo. This is a reference to that version
 of a mutable source, not a retained copy of the document. The descriptor is
 persisted in the transcript, so echo, replay, history and relaunch use the same
-reference. Changed/replaced sources return `changed`; missing sources return
+reference. Capture has one five-second deadline for the whole message; a stalled
+lookup/read falls back to filename-only blocks and does not hold later chat events. Changed/replaced sources return `changed`; missing sources return
 `missing`. Neither case guesses a cwd-relative filename. Older transcripts that
 have no descriptor keep the filename fallback and acquire no guessed reference.
 References expire 30 days after capture. The host retains at most 1,000 private

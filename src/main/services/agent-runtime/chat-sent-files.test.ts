@@ -5,7 +5,8 @@ import * as path from 'path';
 import { randomUUID } from 'crypto';
 import type { ChatEventDraft, ChatFileAttachment } from '../../../shared/chat';
 import { SENT_FILE_TTL_MS, SENT_FILE_PREVIEW_MAX_BYTES } from '../../../shared/chat';
-import { readSentFile, withSentFileAttachments } from './chat-sent-files';
+import { readSentFile, SENT_FILE_CAPTURE_TIMEOUT_MS, withSentFileAttachments } from './chat-sent-files';
+import { resolveLocalPath } from './chat-media';
 import { remoteChatEvent } from '../annex-chat-echo';
 import contract from '../../../../test/fixtures/annex-mobile/file-attachments-v1.json';
 
@@ -13,14 +14,32 @@ const state = vi.hoisted(() => ({ root: '' }));
 vi.mock('electron', () => ({ app: { getPath: () => state.root } }));
 vi.mock('crypto', async original => { const actual = await original<typeof import('crypto')>(); return { ...actual, randomUUID: vi.fn(actual.randomUUID) }; });
 vi.mock('fs/promises', async original => { const actual = await original<typeof import('fs/promises')>(); return { ...actual, open: vi.fn(actual.open) }; });
+vi.mock('./chat-media', async original => { const actual = await original<typeof import('./chat-media')>(); return { ...actual, resolveLocalPath: vi.fn(actual.resolveLocalPath) }; });
 beforeEach(async () => { state.root = await fsp.mkdtemp(path.join(os.tmpdir(), 'sent-file-')); });
-afterEach(async () => { vi.restoreAllMocks(); await fsp.rm(state.root, { force: true, recursive: true }); });
+afterEach(async () => { vi.useRealTimers(); vi.restoreAllMocks(); await fsp.rm(state.root, { force: true, recursive: true }); });
 const draft = (file: string, name = 'Original.txt'): ChatEventDraft => ({ type: 'user_message', data: { messageId: 'message', content: [{ type: 'file', path: file, name }], source: 'user', delivery: 'prompt' } });
 const capture = async (file: string, name?: string) => {
   const event = await withSentFileAttachments('agent', 'session', draft(file, name));
   if (event.type !== 'user_message' || event.data.content[0].type !== 'file') throw new Error('No file');
   return { event, attachment: event.data.content[0].attachment! };
 };
+
+it('releases a stalled capture after one deadline without late references or further file reads', async () => {
+  vi.useFakeTimers();
+  let release!: (value: string) => void;
+  vi.mocked(resolveLocalPath).mockReturnValueOnce(new Promise(resolve => { release = resolve; }));
+  const message = draft('/Volumes/stalled/file.txt');
+  const result = withSentFileAttachments('agent', 'session', message);
+  await vi.advanceTimersByTimeAsync(SENT_FILE_CAPTURE_TIMEOUT_MS);
+  expect(await result).toEqual(message);
+  // A later event can proceed while the stalled OS lookup is still pending.
+  const text: ChatEventDraft = { type: 'user_message', data: { messageId: 'next', content: [{ type: 'text', text: 'next event' }], source: 'user', delivery: 'prompt' } };
+  expect(await withSentFileAttachments('agent', 'session', text)).toBe(text);
+  release('/Volumes/stalled/file.txt');
+  await Promise.resolve(); await Promise.resolve();
+  expect(fsp.open).not.toHaveBeenCalled();
+  expect(vi.getTimerCount()).toBe(0);
+});
 
 it('keeps same-basename files distinct, preserves original names and reuses the reference in replay/history', async () => {
   vi.spyOn(Date, 'now').mockReturnValue(Date.parse('2026-12-01T00:00:00.000Z'));

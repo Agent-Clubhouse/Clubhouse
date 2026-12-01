@@ -12471,6 +12471,17 @@ describe('annex-server', () => {
       vi.mocked(projectStore.list).mockReturnValue([]);
     });
 
+    it('does not log a direct mTLS refusal’s session query', async () => {
+      const { port } = await startAndPair();
+      vi.mocked(annexPeers.updateLastSeen).mockImplementationOnce(() => { vi.mocked(annexPeers.getPeer).mockReturnValue(undefined); });
+      const route = '/api/v1/mobile/agents/a/attachments/att_reference?sessionId=PRIVATE_SESSION_QUERY&preview=1';
+      expect((await request(port, 'GET', route)).status).toBe(401);
+      expect(appLog).toHaveBeenCalledWith('core:annex', 'warn', 'Refused a destructive request from a peer no longer paired', {
+        meta: { method: 'GET', url: route.split('?')[0], error: expect.any(String) },
+      });
+      expect(JSON.stringify(vi.mocked(appLog).mock.calls)).not.toContain('PRIVATE_SESSION_QUERY');
+    });
+
     it('serves sent-file references only while the original pairing and rich-content choice remain current', async () => {
       const { port } = await startAndPair();
       vi.mocked(projectStore.list).mockReturnValue([{ id: 'test-project', name: 'Test', path: '/test/project' }] as any);

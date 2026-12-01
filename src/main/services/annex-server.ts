@@ -6501,7 +6501,7 @@ async function handleRequest(req: http.IncomingMessage, res: http.ServerResponse
   function requireMtls(): boolean {
     const recheck = reauthorize();
     if (!isRefusal(recheck)) return false;
-    appLog('core:annex', 'warn', 'Refused a destructive request from a peer no longer paired', { meta: { method, url, error: recheck.error } });
+    appLog('core:annex', 'warn', 'Refused a destructive request from a peer no longer paired', { meta: { method, url: url.split('?')[0], error: recheck.error } });
     recordControlDenied('rest');
     sendJson(res, recheck.status, { error: recheck.error, message: recheck.message });
     return true;

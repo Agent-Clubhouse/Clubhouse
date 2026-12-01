@@ -47,5 +47,5 @@ export function isChatFileAttachment(value: unknown): value is ChatFileAttachmen
 /** A label only: paths and invisible control characters cannot leak through display names. */
 export function sentFileName(value: string): string {
   const name = value.split(/[\\/]/).pop() ?? '';
-  return [...name].filter(c => c.charCodeAt(0) >= 32 && c.charCodeAt(0) !== 127).join('').slice(0, 200) || 'attachment';
+  return [...name.replace(/[\p{Cc}\p{Cf}]/gu, '')].slice(0, 200).join('') || 'attachment';
 }

@@ -20,6 +20,8 @@ const hash = (data: Uint8Array) => createHash('sha256').update(data).digest('hex
 const identity = (st: fs.Stats) => JSON.stringify([st.dev, st.ino, st.size, st.mtimeMs, st.ctimeMs]);
 let writes: Promise<unknown> = Promise.resolve();
 let reading = 0;
+/** One deadline for the whole echo, so up to ten files cannot hold local chat for ten timeouts. */
+export const SENT_FILE_CAPTURE_TIMEOUT_MS = 5_000;
 
 /** One handle, bounded bytes and post-read identity: never hash one file and preview a second. */
 async function readVersion(real: string) {
@@ -47,10 +49,11 @@ async function pruneReferences(): Promise<void> {
 }
 
 /** Main calls this only for staged file blocks in a user/Annex echo, never model output. */
-async function rememberFile(agentId: string, sessionId: string, block: Extract<import('../../../shared/chat').ContentBlock, { type: 'file' }>): Promise<ChatFileAttachment | undefined> {
+async function rememberFile(agentId: string, sessionId: string, block: Extract<import('../../../shared/chat').ContentBlock, { type: 'file' }>, active: () => boolean): Promise<ChatFileAttachment | undefined> {
   const real = await resolveLocalPath(block.path);
-  if (!real || isNetworkOrDevicePath(real)) return undefined;
+  if (!active() || !real || isNetworkOrDevicePath(real)) return undefined;
   const read = await readVersion(real);
+  if (!active()) return undefined;
   const { kind, mimeType } = chatFileKind(real, read.bytes.subarray(0, 4096));
   const dims = kind === 'image' && mimeType ? mediaDimensions(read.bytes, mimeType) : undefined;
   const availability = kind === 'other' || dims && dims.width * dims.height > CHAT_MEDIA_MAX_PIXELS ? 'unsupported'
@@ -61,24 +64,46 @@ async function rememberFile(agentId: string, sessionId: string, block: Extract<i
   const record: RecordFile = { version: 1, agentId, sessionId, real, digest: read.digest, identity: read.identity, attachment };
   if (!isChatFileAttachment(attachment) || Buffer.byteLength(JSON.stringify(record)) > 16 * 1024) return undefined;
   const save = async () => {
+    if (!active()) return;
     await fsp.mkdir(dir(), { recursive: true, mode: 0o700 });
+    if (!active()) return;
     await pruneReferences();
+    if (!active()) return;
     await fsp.writeFile(recordPath(attachment.ref), JSON.stringify(record), { flag: 'wx', mode: 0o600 });
   };
   const pending = writes.then(save, save); writes = pending; await pending;
-  return attachment;
+  return active() ? attachment : undefined;
 }
 
 export async function withSentFileAttachments(agentId: string, sessionId: string, draft: ChatEventDraft): Promise<ChatEventDraft> {
   if (draft.type !== 'user_message' || !draft.data.content.some(b => b.type === 'file')) return draft;
+  const fallback = { ...draft, data: { ...draft.data, content: draft.data.content.map(block => {
+    if (block.type !== 'file') return block;
+    const { attachment: _supplied, ...file } = block;
+    return file;
+  }) } };
+  let active = true;
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  try {
+    return await Promise.race([
+      captureFileAttachments(agentId, sessionId, draft, () => active),
+      new Promise<ChatEventDraft>(resolve => { timer = setTimeout(() => { active = false; resolve(fallback); }, SENT_FILE_CAPTURE_TIMEOUT_MS); }),
+    ]);
+  } finally {
+    active = false;
+    clearTimeout(timer);
+  }
+}
+
+async function captureFileAttachments(agentId: string, sessionId: string, draft: Extract<ChatEventDraft, { type: 'user_message' }>, active: () => boolean): Promise<ChatEventDraft> {
   const user = draft.data.source === 'user' || draft.data.source === 'annex';
   let count = 0;
   const content: ContentBlock[] = [];
   for (const block of draft.data.content) {
     if (block.type !== 'file') { content.push(block); continue; }
-    if (!user || ++count > CHAT_ATTACHMENTS_MAX) { const { attachment: _supplied, ...file } = block; content.push(file); continue; }
+    if (!active() || !user || ++count > CHAT_ATTACHMENTS_MAX) { const { attachment: _supplied, ...file } = block; content.push(file); continue; }
     try {
-      const attachment = await rememberFile(agentId, sessionId, block);
+      const attachment = await rememberFile(agentId, sessionId, block, active);
       // A source cannot supply a reference of its own; only this host's capture is authoritative.
       const { attachment: _supplied, ...file } = block;
       content.push({ ...file, ...(attachment && { attachment }) });
