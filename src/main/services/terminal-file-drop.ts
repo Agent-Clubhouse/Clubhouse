@@ -56,7 +56,7 @@ export class TerminalFileDrops {
     for (const r of this.records.values()) {
       if (r.preparing || r.cleanupAt > this.now()) continue;
       await this.serial(r, async () => {
-        if (r.cleanupAt > this.now()) return;
+        if (this.records.get(r.operation) !== r || r.cleanupAt > this.now()) return;
         await r.stage?.remove(); r.unsubscribe?.(); this.records.delete(r.operation); this.reserved -= r.bytes;
       });
     }
@@ -69,7 +69,10 @@ export class TerminalFileDrops {
     try { return await action(); } finally { release(); }
   }
   private retire(r: RecordState) {
-    if (!r.attempted) { r.state = 'refused'; r.error = 'terminal_drop_not_inserted'; r.cleanupAt = this.now(); this.schedule(); }
+    if (!r.attempted && r.state !== 'refused') {
+      r.state = 'refused'; r.error = 'terminal_drop_not_inserted'; r.cleanupAt = this.now(); this.schedule();
+      if (!r.preparing) void this.sweep().catch(() => { /* Retain the reservation if native cleanup fails. */ });
+    }
   }
   private current(r: RecordState, requestCurrent: () => void) {
     try { requestCurrent(); r.target.current(); } catch (error) { this.retire(r); throw error; }

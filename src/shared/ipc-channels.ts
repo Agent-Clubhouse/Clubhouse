@@ -630,6 +630,11 @@ export const IPC = {
     RELATIONSHIP_STATUS: 'annex-client:relationship-status',
     SOUND_PACK_IMPORTS: 'annex-client:sound-pack-imports',
     PAIRING_RECOVERY: 'annex-client:pairing-recovery',
+    TERMINAL_DROP_CAPTURE: 'annex-client:terminal-drop-capture',
+    TERMINAL_DROP_BEGIN: 'annex-client:terminal-drop-begin',
+    TERMINAL_DROP_CHUNK: 'annex-client:terminal-drop-chunk',
+    TERMINAL_DROP_COMMIT: 'annex-client:terminal-drop-commit',
+    TERMINAL_DROP_STATUS: 'annex-client:terminal-drop-status',
   },
   GROUP_PROJECT: {
     CREATE: 'group-project:create',

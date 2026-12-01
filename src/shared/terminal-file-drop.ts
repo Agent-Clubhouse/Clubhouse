@@ -14,3 +14,6 @@ export interface TerminalDropChunk extends TerminalDropAdmission { index: number
 export function hasTerminalDropControl(value: string): boolean {
   return Array.from(value).some(char => { const code = char.charCodeAt(0); return code < 32 || code >= 127 && code <= 159; });
 }
+
+/** Opaque local window intent; never a host stream capability. */
+export interface LocalTerminalDropIntent { version: 1; intent: string }

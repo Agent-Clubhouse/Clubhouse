@@ -22,6 +22,8 @@ import type { RemoteFileRequest, RemoteFileResults } from '../shared/annex-files
 import type { RelationshipAction, RelationshipAdmission, RelationshipOutcome, RelationshipSelection, RelationshipView } from '../shared/remote-relationships';
 import type { AgentHelperTemplateTarget, AgentHelperTemplateView, AgentHelperTemplateChange, AgentHelperTemplateAdmission, AgentHelperTemplateReceipt } from '../shared/remote-agent-helper-template';
 
+import type { LocalTerminalDropIntent, TerminalDropManifest, TerminalDropAdmission, TerminalDropReceipt } from '../shared/terminal-file-drop';
+
 export const annexClient = {
   annexClient: {
   updateRecovery: (fingerprint: string, action?: UpdateRecoveryAction): Promise<UpdateRecovery> => ipcRenderer.invoke(IPC.ANNEX_CLIENT.UPDATE_RECOVERY, fingerprint, action),
@@ -215,5 +217,10 @@ export const annexClient = {
   agentHelperTemplateSubmit: (host: string, target: AgentHelperTemplateTarget, admission: AgentHelperTemplateAdmission): Promise<AgentHelperTemplateReceipt> => ipcRenderer.invoke(IPC.ANNEX_CLIENT.AGENT_HELPER_TEMPLATE, host, 'submit', { target, ...admission }),
   agentHelperTemplateOutcome: (host: string, target: AgentHelperTemplateTarget, operation: string): Promise<AgentHelperTemplateReceipt> => ipcRenderer.invoke(IPC.ANNEX_CLIENT.AGENT_HELPER_TEMPLATE, host, 'status', { target, operation }),
   recoverPairing: (fingerprint: string, request: PairingRecoveryRequest): Promise<PairingRecoveryResult> => ipcRenderer.invoke(IPC.ANNEX_CLIENT.PAIRING_RECOVERY, fingerprint, request),
+  terminalDropCapture: (host: string, terminal: string): Promise<LocalTerminalDropIntent> => ipcRenderer.invoke(IPC.ANNEX_CLIENT.TERMINAL_DROP_CAPTURE, host, terminal),
+  terminalDropBegin: (host: string, terminal: string, intent: LocalTerminalDropIntent, manifest: TerminalDropManifest): Promise<TerminalDropAdmission> => ipcRenderer.invoke(IPC.ANNEX_CLIENT.TERMINAL_DROP_BEGIN, host, terminal, intent, manifest),
+  terminalDropChunk: (host: string, admission: TerminalDropAdmission, index: number, offset: number, data: string): Promise<void> => ipcRenderer.invoke(IPC.ANNEX_CLIENT.TERMINAL_DROP_CHUNK, host, admission, index, offset, data),
+  terminalDropCommit: (host: string, admission: TerminalDropAdmission): Promise<TerminalDropReceipt> => ipcRenderer.invoke(IPC.ANNEX_CLIENT.TERMINAL_DROP_COMMIT, host, admission),
+  terminalDropStatus: (host: string, operation: string): Promise<TerminalDropReceipt> => ipcRenderer.invoke(IPC.ANNEX_CLIENT.TERMINAL_DROP_STATUS, host, operation),
   },
 };

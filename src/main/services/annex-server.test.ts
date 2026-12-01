@@ -12691,7 +12691,7 @@ describe('annex-server', () => {
      * A control connection this machine opened to MEMBER (so this machine is the target), with hellos exchanged.
      * `ask` sends a request frame as MEMBER would and resolves with the answer frame.
      */
-    function targetLink(pin = MEMBER.tlsCertificateFingerprint) {
+    function targetLink(pin = MEMBER.tlsCertificateFingerprint, offered = ['request', 'subscribe', 'ws-control'], selected?: string[]) {
       const ws = Object.assign(new EventEmitter(), {
         readyState: 1, sent: [] as any[], bufferedAmount: 0,
         send(data: string, cb?: () => void) { this.sent.push(JSON.parse(data)); if (cb) queueMicrotask(cb); },
@@ -12699,8 +12699,8 @@ describe('annex-server', () => {
         close: vi.fn(function (this: { readyState: number }) { this.readyState = 3; }),
       });
       annexControl._attachForTesting(ws as never, MEMBER.fingerprint, pin, 'out');
-      annexControl._sendHelloForTesting(MEMBER.fingerprint);
-      ws.emit('message', Buffer.from(JSON.stringify({ v: 1, type: 'hello', features: ['request', 'subscribe', 'ws-control'] })), false);
+      annexControl._sendHelloForTesting(MEMBER.fingerprint, selected);
+      ws.emit('message', Buffer.from(JSON.stringify({ v: 1, type: 'hello', features: offered })), false);
       const send = (method: string, path: string, body: unknown, id: string) =>
         ws.emit('message', Buffer.from(JSON.stringify({ v: 1, type: 'request', id, method, path, ...(body !== undefined && { body: JSON.stringify(body), headers: { 'content-type': 'application/json' } }) })), false);
       const cancel = (id: string) => ws.emit('message', Buffer.from(JSON.stringify({ v: 1, type: 'cancel', id })), false);
@@ -13313,8 +13313,8 @@ describe('annex-server', () => {
       });
 
       /** A connection where MEMBER agreed to subscribe; `events()` is what it has received, as /ws frames. */
-      function subscribed() {
-        const link = targetLink();
+      function subscribed(offered?: string[], selected?: string[]) {
+        const link = targetLink(undefined, offered, selected);
         const id = `sub-${++nextId}`;
         link.ws.emit('message', Buffer.from(JSON.stringify({ v: 1, type: 'subscribe', id })), false);
         const frames = () => link.ws.sent.filter((m) => m.type === 'event' && m.id === id).map((m) => m.frame);
@@ -13324,6 +13324,47 @@ describe('annex-server', () => {
         const client = (frame: Record<string, unknown>) => link.ws.emit('message', Buffer.from(JSON.stringify({ v: 1, type: 'client', id, frame })), false);
         return { ...link, id, frames, ended, virtual, client };
       }
+
+      it.each([false, true])('K stream scope direct privacy: opt-in=%s', async optedIn => {
+        const { port } = await startAndPair();
+        const accepted = new Promise<{ ws: import('ws').WebSocket; sent: ReturnType<typeof vi.spyOn> }>(resolve => {
+          annexServer._testing.wss!.once('connection', ws => resolve({ ws, sent: vi.spyOn(ws, 'send') }));
+        });
+        const socket = tlsLib.connect({ host: '127.0.0.1', port, rejectUnauthorized: false, ...suiteCredentials() }, () => {
+          socket.write([`GET /ws${optedIn ? '?streamScope=1' : ''} HTTP/1.1`, 'Host: 127.0.0.1', 'Connection: Upgrade', 'Upgrade: websocket',
+            'Sec-WebSocket-Version: 13', `Sec-WebSocket-Key: ${Buffer.from('K-temporary-fixture').toString('base64')}`, '', ''].join('\r\n'));
+        });
+        try {
+          const { ws, sent } = await accepted;
+          const frames = () => sent.mock.calls.map(call => JSON.parse(String(call[0])));
+          await vi.waitFor(() => expect(frames()[0]).toMatchObject({ type: 'snapshot' })); await nextTurn();
+          const scopes = frames().filter(frame => frame.type === 'annex:stream-scope'); expect(scopes).toHaveLength(optedIn ? 1 : 0);
+          if (optedIn) {
+            expect(frames().findIndex(frame => frame.type === 'annex:stream-scope')).toBeGreaterThan(0);
+            expect(JSON.stringify(mockBroadcastToAllWindows.mock.calls)).not.toContain(scopes[0].payload.token);
+          }
+          ws.emit('close');
+        } finally { socket.destroy(); }
+      });
+
+      it.each([
+        ['legacy known set', ['request', 'subscribe', 'ws-control'], undefined, false],
+        ['offered but unselected', ['request', 'subscribe', 'ws-control'], ['request', 'subscribe', 'ws-control', 'stream-scope'], false],
+        ['negotiated', ['request', 'subscribe', 'ws-control', 'stream-scope'], undefined, true],
+      ] as const)('K stream scope reverse privacy: %s', async (_label, offered, selected, receives) => {
+        await startAndPair();
+        const sub = subscribed([...offered], selected && [...selected]);
+        await vi.waitFor(() => expect(sub.frames()[0]).toMatchObject({ type: 'snapshot' }));
+        await nextTurn();
+        const scopes = sub.frames().filter(frame => frame.type === 'annex:stream-scope');
+        expect(scopes).toHaveLength(receives ? 1 : 0);
+        if (receives) {
+          expect(sub.frames().indexOf(scopes[0])).toBeGreaterThan(0);
+          expect(scopes[0]).toEqual({ type: 'annex:stream-scope', payload: { version: 1, token: expect.stringMatching(/^[a-f0-9-]{36}$/) } });
+          const prior = mockBroadcastToAllWindows.mock.calls.map(call => JSON.stringify(call));
+          expect(prior.some(call => call.includes(scopes[0].payload.token))).toBe(false);
+        }
+      });
 
       it('serves a fresh snapshot first, then live events with their seq, as a /ws socket from it would get them', async () => {
         await startAndPair();

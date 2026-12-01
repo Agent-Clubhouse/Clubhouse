@@ -1,6 +1,7 @@
 import { DELETE_REVIEW_MODE, APPROVAL_FEATURES_HEADER } from '../../shared/approval-features';
 import type { SnapshotVersions } from '../../shared/annex-snapshot-protocol';
 import { serializeAnnexClientHeader, parseAnnexClientInfo, type AnnexClientInfo } from '../../shared/annex-client-info';
+import { ANNEX_STREAM_SCOPE_FEATURE } from '../../shared/annex-stream-scope';
 /**
  * The Annex control connection (#3613 P3). See `annex-control-protocol.ts`.
  *
@@ -1103,8 +1104,9 @@ function onSubscribe(link: Link, id: string, snapshotVersions?: SnapshotVersions
     end,
   };
   served.sink = sink;
-  const handle = link.features.has(DELETE_REVIEW_MODE)
-    ? server.subscribe(principal, sink, snapshotVersions, [DELETE_REVIEW_MODE])
+  const subscriptionFeatures = ([DELETE_REVIEW_MODE, ANNEX_STREAM_SCOPE_FEATURE] as const).filter(feature => link.features.has(feature));
+  const handle = subscriptionFeatures.length
+    ? server.subscribe(principal, sink, snapshotVersions, subscriptionFeatures)
     : server.subscribe(principal, sink, snapshotVersions);
   if (!handle) {
     served.ended = true;

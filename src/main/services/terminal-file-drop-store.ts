@@ -20,7 +20,7 @@ export function terminalDropPathText(paths: string[], shell: TerminalDropShell):
     if (shell === 'posix') return `'${p.replace(/'/g, `'\\''`)}'`;
     if (shell === 'powershell') return `'${p.replace(/'/g, "''")}'`;
     // cmd expands percent/delayed variables even in quotes. Do not turn a path into syntax.
-    if (/["%!^&|<>]/.test(p)) return fail('terminal_drop_unsafe_host_path');
+    if (/["%!^&|<>$`]/.test(p)) return fail('terminal_drop_unsafe_host_path');
     return `"${p}"`;
   }).join(' ');
   if (!paths.length || quoted.length > 60 * 1024) return fail('terminal_drop_unsafe_host_path');

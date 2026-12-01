@@ -1252,6 +1252,25 @@ describe('annex-client', () => {
       expect(annexControl.subscribe).toHaveBeenCalledTimes(3);
     });
 
+    it('K private scope reverse frames stay in the original main stream and retire with it', () => {
+      subscriptionCapable = true; devicesChanged(); subscriptions[0].handlers.onFrame(iconSnapshot());
+      const token = '12345678-1234-4234-8234-123456789abc';
+      vi.mocked(broadcastToAllWindows).mockClear();
+      subscriptions[0].handlers.onFrame({ type: 'annex:stream-scope', payload: { version: 1, token } });
+      const original = annexClient.captureAnnexStreamScope(fingerprint);
+      expect(original.token).toBe(token); expect(original.current()).toBe(true);
+      expect(broadcastToAllWindows).not.toHaveBeenCalled();
+      subscriptions[0].handlers.onFrame({ type: 'annex:stream-scope', payload: { version: 1, token, unexpected: 'private' } });
+      expect(() => annexClient.captureAnnexStreamScope(fingerprint)).toThrow('scope_unavailable');
+      expect(original.current()).toBe(false); expect(broadcastToAllWindows).not.toHaveBeenCalled();
+      subscriptions[0].handlers.onFrame({ type: 'annex:stream-scope', payload: { version: 1, token } });
+      epoch++; devicesChanged();
+      expect(original.current()).toBe(false);
+      expect(() => annexClient.captureAnnexStreamScope(fingerprint)).toThrow('scope_unavailable');
+      const visible = JSON.stringify(vi.mocked(broadcastToAllWindows).mock.calls);
+      expect(visible).not.toContain(token);
+    });
+
     it.each(['stop', 'disconnect', 'forget', 'pin', 'link'] as const)('never sends queued reverse icons directly after %s retirement', async (reason) => {
       const signals: AbortSignal[] = [];
       vi.mocked(annexControl.request).mockImplementation((_key, _request, options) => new Promise((_resolve, reject) => {
