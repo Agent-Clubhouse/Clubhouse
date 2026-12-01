@@ -944,6 +944,48 @@ describe('annex-server', () => {
     });
   });
 
+  describe('one-to-one desktop display reads (#3993 REST-12)', () => {
+    it.each([
+      '/api/v1/agents/a1/settings-details',
+      '/api/v1/agents/a1/details',
+      '/api/v1/agents/a1/changes?scope=branch',
+      '/api/v1/dispatcher/details',
+    ])('allows a pinned direct controller without network membership and refuses unauthorized reads: %s', async (route) => {
+      vi.mocked(annexSettings.getSettings).mockReturnValue({ enableServer: true, alias: 'Test Machine', deviceName: 'Test Machine', icon: 'computer', color: 'indigo', networkEnabled: false } as never);
+      vi.mocked(annexPeers.getPeer).mockReturnValue({ ...TEST_CONTROLLER, role: 'controller', kind: 'desktop' });
+      vi.mocked(annexPeers.listPeers).mockReturnValue([]);
+      const body = { agentId: 'a1', readOnly: true, marker: 'AUTHORIZED_DISPLAY_RESULT' };
+      const read = async (_id: string, authorized: () => boolean) => {
+        expect(authorized()).toBe(true);
+        return { status: 200, body };
+      };
+      vi.mocked(readRemoteAgentSettings).mockImplementation(read);
+      vi.mocked(readRemoteAgentDetails).mockImplementation(read);
+      vi.mocked(readRemoteAgentChanges).mockImplementation(async (id, _query, authorized) => read(id, authorized));
+      const selected = vi.spyOn(selectedDispatcherDetails, 'readSelectedDispatcherDetails').mockImplementation(async (authorized) => {
+        expect(authorized()).toBe(true);
+        return { status: 200, body, receipt: { current: () => true } } as unknown as Awaited<ReturnType<typeof selectedDispatcherDetails.readSelectedDispatcherDetails>>;
+      });
+      const { port } = await startAndPair();
+      const accepted = await request(port, 'GET', route);
+      expect(accepted.status).toBe(200);
+      expect(JSON.parse(accepted.body)).toEqual(body);
+      for (const reader of [readRemoteAgentSettings, readRemoteAgentDetails, readRemoteAgentChanges, selected]) vi.mocked(reader).mockClear();
+      vi.mocked(annexPeers.getPeer).mockReturnValue({ ...TEST_CONTROLLER, role: 'controller', kind: 'phone' });
+      const phone = await request(port, 'GET', route);
+      expect(phone.status).toBe(403);
+      expect(phone.body).not.toContain('AUTHORIZED_DISPLAY_RESULT');
+      asUnpaired();
+      const unpaired = await request(port, 'GET', route);
+      expect(unpaired.status).toBe(401);
+      expect(unpaired.body).not.toContain('AUTHORIZED_DISPLAY_RESULT');
+      for (const reader of [readRemoteAgentSettings, readRemoteAgentDetails, readRemoteAgentChanges, selected]) expect(reader).not.toHaveBeenCalled();
+      expect(agentSystem.spawnAgent).not.toHaveBeenCalled();
+      expect(ptyManagerModule.write).not.toHaveBeenCalled();
+      selected.mockRestore();
+    });
+  });
+
   describe('remote Settings details (#3733)', () => {
     const route = '/api/v1/agents/a1/settings-details';
     beforeEach(() => {
