@@ -5816,6 +5816,17 @@ describe('annex-client', () => {
       expect(annexClient.cacheRemotePtyData(FP, 'shell-replay', 'disconnected\r\n', 100).data).toBe('');
     });
 
+    it('keeps live shell output newer than a reattach snapshot exactly once', async () => {
+      annexClient.sendToSatellite(FP, { type: 'pty:reattach-shell', payload: { sessionId: 'shell-tail' } });
+      annexClient._receiveSatelliteMessageForTesting(FP, { type: 'pty:data', payload: { agentId: 'shell-tail', data: 'after snapshot\r\n', outputSeq: 116 } });
+      annexClient._receiveSatelliteMessageForTesting(FP, { type: 'pty:reattach-shell:ack', payload: { sessionId: 'shell-tail', buffer: 'snapshot screen\r\n', outputSeq: 100, cols: 80, rows: 24 } });
+      const snapshot = await annexClient.requestPtyBufferSnapshot(FP, 'shell-tail');
+      expect(snapshot.data).toContain('snapshot screen');
+      expect(snapshot.data.match(/after snapshot/g)).toHaveLength(1);
+      expect(annexClient.cacheRemotePtyData(FP, 'shell-tail', 'after snapshot\r\n', 116).data).toBe('');
+      expect(annexClient.cacheRemotePtyData(FP, 'shell-tail', 'new output\r\n', 128).data).toBe('new output\r\n');
+    });
+
     it.each(['agent.start', 'agent.stop', 'agent.spawn'])('requires a host completion receipt for %s', async (type) => {
       answers.push({ status: 200, body: { epoch: 'ep' } });
       answers.push({ status: 200, body: { status: 'completed', result: { agentId: 'a' } } });

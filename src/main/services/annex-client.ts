@@ -552,6 +552,8 @@ interface RemoteStreamState {
    * satellite counts from zero again.
    */
   satelliteSeq?: number;
+  /** Live tail received while the host captures a shell reattach screen. */
+  reattaching?: { chunks: Array<{ data: string; outputSeq?: number }>; timer: ReturnType<typeof setTimeout> };
 }
 
 /**
@@ -596,6 +598,7 @@ export function cacheRemotePtyData(
   }
   state.seq += data.length;
   state.seeding?.push({ data, outputSeq });
+  state.reattaching?.chunks.push({ data, outputSeq });
   const bufferKey = remoteBufferKey(satelliteId, agentId);
   // A new cache (first output, or the old one was disposed) has no history.
   if (headlessTerminal.ensure(bufferKey, { windowsPty: satelliteWindowsPty(satelliteId) })) {
@@ -634,7 +637,11 @@ function disposeRemoteBuffers(satelliteId: string): void {
     }
   }
   for (const [key, state] of remoteStreams) {
-    if (key.startsWith(`${satelliteId}:`)) state.satelliteSeq = undefined;
+    if (key.startsWith(`${satelliteId}:`)) {
+      state.satelliteSeq = undefined;
+      if (state.reattaching) clearTimeout(state.reattaching.timer);
+      delete state.reattaching;
+    }
   }
   connectionEpochs.set(satelliteId, (connectionEpochs.get(satelliteId) ?? 0) + 1);
 }
@@ -1501,6 +1508,12 @@ function handleSatelliteMessage(sat: SatelliteConnectionInternal, msg: Record<st
     }
 
     case 'error': {
+      const shellError = msg.payload as { op?: unknown; sessionId?: unknown } | undefined;
+      if (shellError?.op === 'pty:reattach-shell' && typeof shellError.sessionId === 'string') {
+        const state = remoteStream(`${sat.id}:${shellError.sessionId}`);
+        if (state.reattaching) clearTimeout(state.reattaching.timer);
+        delete state.reattaching;
+      }
       if ((msg.payload as { message?: unknown } | undefined)?.message === 'snapshot_failed') {
         sat.snapshotUnavailable = true;
         sat.snapshotReceipt = undefined;
@@ -1517,14 +1530,25 @@ function handleSatelliteMessage(sat: SatelliteConnectionInternal, msg: Record<st
         const key = `${sat.id}:${shell.sessionId}`;
         const state = remoteStream(key);
         const bufferKey = remoteBufferKey(sat.id, shell.sessionId);
+        const during = state.reattaching?.chunks ?? [];
+        if (state.reattaching) clearTimeout(state.reattaching.timer);
+        delete state.reattaching;
+        let replay = shell.buffer;
+        if (typeof shell.outputSeq === 'number') {
+          let satelliteSeq = shell.outputSeq;
+          for (const chunk of during) {
+            replay += unseenPtySuffix(chunk.data, chunk.outputSeq, shell.outputSeq);
+            if (chunk.outputSeq !== undefined) satelliteSeq = Math.max(satelliteSeq, chunk.outputSeq);
+          }
+          state.satelliteSeq = satelliteSeq;
+        } else state.satelliteSeq = undefined;
         state.seq += shell.buffer.length;
-        state.satelliteSeq = typeof shell.outputSeq === 'number' ? shell.outputSeq : undefined;
         state.seeding = null;
         headlessTerminal.reset(bufferKey, {
           ...(typeof shell.cols === 'number' && typeof shell.rows === 'number' && { cols: shell.cols, rows: shell.rows }),
           windowsPty: satelliteWindowsPty(sat.id),
         });
-        headlessTerminal.feedData(bufferKey, shell.buffer, state.seq);
+        headlessTerminal.feedData(bufferKey, replay, state.seq);
         seededBuffers.add(key);
       }
       broadcastSatelliteEvent(sat.id, type, msg.payload);
@@ -2348,6 +2372,16 @@ export function retry(fingerprint: string): void {
  * Returns an object with `sent` status and optional error context.
  */
 export function sendToSatellite(fingerprint: string, message: Record<string, unknown>): { sent: boolean; error?: string } {
+  if (message.type === 'pty:reattach-shell') {
+    const sessionId = (message.payload as { sessionId?: unknown } | undefined)?.sessionId;
+    if (typeof sessionId === 'string') {
+      const state = remoteStream(`${fingerprint}:${sessionId}`);
+      if (state.reattaching) clearTimeout(state.reattaching.timer);
+      const timer = setTimeout(() => { if (state.reattaching?.timer === timer) delete state.reattaching; }, 20_000);
+      timer.unref();
+      state.reattaching = { chunks: [], timer };
+    }
+  }
   const action = message.type === 'agent:spawn' ? 'spawn' : message.type === 'agent:wake' ? 'wake' : undefined;
   if (!action) return sendToSatelliteNow(fingerprint, message);
   // Remote spawn/wake: a root flow whose traceparent rides in the envelope as
