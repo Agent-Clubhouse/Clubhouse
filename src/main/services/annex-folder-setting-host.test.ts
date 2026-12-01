@@ -6,6 +6,7 @@ import { createAnnexFolderSettings, parseFolderSettingChange, validateHostFolder
 import type { FolderSettingTarget } from '../../shared/remote-folder-setting';
 
 const current = () => undefined;
+const commit = (a: { operation: string; admission: string }) => ({ operation: a.operation, admission: a.admission });
 let dir: string;
 beforeEach(async () => { dir = await mkdtemp(path.join(tmpdir(), 'folder-setting-')); });
 afterEach(async () => { await rm(dir, { recursive: true, force: true }); });
@@ -61,7 +62,7 @@ const settle = async (h: ReturnType<typeof host>, operation: string) => {
 };
 const run = async (h: ReturnType<typeof host>, row: { target: FolderSettingTarget; revision: string; value: string }, value: string) => {
   const admission = await h.operations.admit('o', { target: row.target, revision: row.revision, expected: row.value, value }, current);
-  await h.operations.submit('o', admission, current);
+  await h.operations.submit('o', commit(admission), current);
   return { admission, receipt: await settle(h, admission.operation) };
 };
 
@@ -110,7 +111,7 @@ describe('folder setting host', () => {
     const row = (await h.read(current)).settings[0];
     const admission = await h.operations.admit('o', { target: row.target, revision: row.revision, expected: '', value: path.join(dir, 'a') }, current);
     h.goobers.root = '/changed-locally';
-    await h.operations.submit('o', admission, current);
+    await h.operations.submit('o', commit(admission), current);
     expect(await settle(h, admission.operation)).toMatchObject({ applied: false, error: 'folder_setting_stale' });
     expect(h.goobers.saved).not.toHaveBeenCalled();
   });

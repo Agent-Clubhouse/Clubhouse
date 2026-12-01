@@ -16,6 +16,7 @@ function setup(apply = vi.fn(async () => ({ applied: true as boolean | null })))
   return { operations, apply, prepare, close, onSettled, advance: (ms: number) => { clock += ms; } };
 }
 const current = () => undefined;
+const commit = (a: { operation: string; admission: string }) => ({ operation: a.operation, admission: a.admission });
 const settle = async (operations: AnnexHostOperations<unknown, unknown, unknown>, owner: string, operation: string) => {
   await vi.waitFor(() => expect(operations.status(owner, operation, current).state).toBe('settled'));
   return operations.status(owner, operation, current);
@@ -37,9 +38,9 @@ describe('AnnexHostOperations', () => {
   it('refuses another owner, a wrong token and a malformed submit without applying', async () => {
     const { operations, apply } = setup();
     const admission = await operations.admit('owner', { id: 'a' }, current);
-    await expect(operations.submit('other', admission, current)).rejects.toThrow('thing_admission_invalid');
-    await expect(operations.submit('owner', { ...admission, admission: 'b'.repeat(64) }, current)).rejects.toThrow('thing_admission_invalid');
-    await expect(operations.submit('owner', { ...admission, extra: true }, current)).rejects.toThrow('thing_invalid');
+    await expect(operations.submit('other', commit(admission), current)).rejects.toThrow('thing_admission_invalid');
+    await expect(operations.submit('owner', { operation: admission.operation, admission: 'b'.repeat(64) }, current)).rejects.toThrow('thing_admission_invalid');
+    await expect(operations.submit('owner', { ...commit(admission), extra: true }, current)).rejects.toThrow('thing_invalid');
     expect(() => operations.status('owner', admission.operation, current)).toThrow('thing_outcome_unknown');
     expect(apply).not.toHaveBeenCalled();
   });
@@ -48,18 +49,18 @@ describe('AnnexHostOperations', () => {
     const { operations, apply, advance, close } = setup();
     const admission = await operations.admit('owner', { id: 'a' }, current);
     advance(HOST_OPERATION_LIMITS.admissionMs + 1);
-    await expect(operations.submit('owner', admission, current)).rejects.toThrow('thing_admission_invalid');
+    await expect(operations.submit('owner', commit(admission), current)).rejects.toThrow('thing_admission_invalid');
     expect(apply).not.toHaveBeenCalled(); expect(close).toHaveBeenCalled();
   });
 
   it('reports a typed pre-effect refusal as not applied and anything else as unknown', async () => {
     const refusal = setup(vi.fn(async () => { throw new HostOperationError('thing_stale'); }));
     const a = await refusal.operations.admit('owner', { id: 'a' }, current);
-    await refusal.operations.submit('owner', a, current);
+    await refusal.operations.submit('owner', commit(a), current);
     expect(await settle(refusal.operations as never, 'owner', a.operation)).toMatchObject({ applied: false, error: 'thing_stale' });
     const crash = setup(vi.fn(async () => { throw new Error('/private/path exploded'); }));
     const b = await crash.operations.admit('owner', { id: 'b' }, current);
-    await crash.operations.submit('owner', b, current);
+    await crash.operations.submit('owner', commit(b), current);
     const receipt = await settle(crash.operations as never, 'owner', b.operation);
     expect(receipt).toMatchObject({ applied: null, error: 'thing_outcome_unknown' });
     expect(JSON.stringify(receipt)).not.toContain('private');
@@ -70,7 +71,7 @@ describe('AnnexHostOperations', () => {
     const { operations, apply } = setup(vi.fn(async (fence: () => void) => { fence(); return { applied: true }; }) as never);
     await expect(operations.admit('owner', { id: 'a' }, revoked)).rejects.toThrow('thing_authorization_revoked');
     const admission = await operations.admit('owner', { id: 'a' }, current);
-    await operations.submit('owner', admission, () => undefined);
+    await operations.submit('owner', commit(admission), () => undefined);
     await vi.waitFor(() => expect(apply).toHaveBeenCalled());
   });
 
@@ -87,7 +88,7 @@ describe('AnnexHostOperations', () => {
   it('keeps a notification failure from changing the outcome', async () => {
     const { operations, onSettled } = setup(); onSettled.mockImplementation(() => { throw new Error('boom'); });
     const admission = await operations.admit('owner', { id: 'a' }, current);
-    await operations.submit('owner', admission, current);
+    await operations.submit('owner', commit(admission), current);
     expect(await settle(operations as never, 'owner', admission.operation)).toMatchObject({ applied: true });
   });
 });

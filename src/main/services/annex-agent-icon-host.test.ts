@@ -12,6 +12,7 @@ function png(width = 256, height = 256, extra = 0) {
 }
 const dataUrl = (b: Buffer) => `data:image/png;base64,${b.toString('base64')}`;
 const current = () => undefined;
+const commit = (a: { operation: string; admission: string }) => ({ operation: a.operation, admission: a.admission });
 
 describe('parseAgentIconChange', () => {
   it('accepts a bounded PNG data URL and a bare remove', () => {
@@ -60,7 +61,7 @@ describe('agent icon host', () => {
     const image = dataUrl(png());
     const admission = await h.operations.admit('o', { target, revision: view.revision, action: 'set', image }, current);
     expect(admission.summary).toMatchObject({ action: 'set', bytes: png().length });
-    await h.operations.submit('o', admission, current);
+    await h.operations.submit('o', commit(admission), current);
     expect(await settle(h, admission.operation)).toMatchObject({ applied: true, subject: target });
     expect(h.save).toHaveBeenCalledExactlyOnceWith('/host/project', 'agent', image);
     expect(h.onSettled).toHaveBeenCalledTimes(1);
@@ -68,7 +69,7 @@ describe('agent icon host', () => {
   it('removes the image through the local remover', async () => {
     const h = host(); const view = await h.read(target, current);
     const admission = await h.operations.admit('o', { target, revision: view.revision, action: 'remove' }, current);
-    await h.operations.submit('o', admission, current);
+    await h.operations.submit('o', commit(admission), current);
     expect(await settle(h, admission.operation)).toMatchObject({ applied: true });
     expect(h.remove).toHaveBeenCalledExactlyOnceWith('/host/project', 'agent');
   });
@@ -76,7 +77,7 @@ describe('agent icon host', () => {
     const h = host(); const view = await h.read(target, current);
     const admission = await h.operations.admit('o', { target, revision: view.revision, action: 'remove' }, current);
     h.state.agent.icon = 'replaced.png'; // a local edit lands after the review
-    await h.operations.submit('o', admission, current);
+    await h.operations.submit('o', commit(admission), current);
     expect(await settle(h, admission.operation)).toMatchObject({ applied: false, error: 'agent_icon_stale' });
     expect(h.remove).not.toHaveBeenCalled();
     await expect(h.operations.admit('o', { target, revision: view.revision, action: 'remove' }, current)).rejects.toThrow('agent_icon_stale');
@@ -92,7 +93,7 @@ describe('agent icon host', () => {
     const h = host(); h.save.mockRejectedValueOnce(new Error('/private/disk full'));
     const view = await h.read(target, current);
     const admission = await h.operations.admit('o', { target, revision: view.revision, action: 'set', image: dataUrl(png()) }, current);
-    await h.operations.submit('o', admission, current);
+    await h.operations.submit('o', commit(admission), current);
     const receipt = await settle(h, admission.operation);
     expect(receipt).toMatchObject({ applied: null, error: 'agent_icon_outcome_unknown' }); expect(JSON.stringify(receipt)).not.toContain('private');
   });

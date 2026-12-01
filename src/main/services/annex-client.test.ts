@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto';
 import { DESKTOP_HUMAN_ANSWER_COMMANDS } from '../../shared/desktop-mobile-commands';
 import { MOBILE_COMMAND_TYPES } from '../../shared/mobile-control';
 import { localAnnexClientInfo } from './annex-client-info';
@@ -5502,7 +5503,7 @@ describe('annex-client', () => {
       const target = { projectId: 'project', agentId: 'agent' };
       const png = Buffer.concat([Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]), Buffer.alloc(32, 1)]);
       const image = `data:image/png;base64,${png.toString('base64')}`;
-      const digest = crypto.createHash('sha256').update(png).digest('hex');
+      const digest = createHash('sha256').update(png).digest('hex');
       const view = { version: 1, target, revision: 'a'.repeat(64), hasImage: false, emoji: null, editable: true };
       const ticket = (summary: unknown) => ({ operation: crypto.randomUUID(), admission: 'a'.repeat(64), summary });
       beforeEach(() => { vi.mocked(annexPeers.getPeer).mockReturnValue({ fingerprint: FP, role: 'satellite', kind: 'desktop', tlsCertificateFingerprint: 'pin' } as never); });
