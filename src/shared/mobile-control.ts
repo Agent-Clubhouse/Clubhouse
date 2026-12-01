@@ -224,7 +224,7 @@ export interface MobileReceipt {
   version: 1;
   commandId?: string;
   epoch: string;
-  status: 'completed' | 'rejected' | 'failed';
+  status: 'completed' | 'rejected' | 'failed' | 'pending';
   result?: unknown;
   error?: { code: string; message: string };
 }

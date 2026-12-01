@@ -42,17 +42,17 @@ One setting covers which models it uses and how often it works on its own:
 | Check-ins | None | Occasionally | Frequently |
 | Memory upkeep | Nightly | Nightly, and after a long quiet stretch | Nightly, and after each quiet stretch |
 
-Clubhouse turns each level into models for your provider through the Auto mapping, and keeps tuning what each level means. Change it from the chip or in **Settings > Dispatcher**; both show the same setting.
+Clubhouse turns each level into models for your CLI through the Auto mapping, and keeps tuning what each level means. Change it from the chip or in **Settings > Dispatcher**; both show the same setting.
 
 ### Choose models yourself
 
-To pick the models instead, turn on **Choose models yourself** in **Settings > Dispatcher**, under Behavior. It shows two rows, **Talking with you** and **Working in the background**, each with a provider, model, effort and, where the provider offers it, context. The two can use different providers. Behavior then sets only how often it checks in and keeps up its memory, and the chip says the models are yours.
+To pick the models instead, turn on **Choose models yourself** in **Settings > Dispatcher**, under Behavior. It shows two rows, **Talking with you** and **Working in the background**, each with a CLI, model, effort and, where the CLI offers it, context. The two can use different CLIs. Behavior then sets only how often it checks in and keeps up its memory, and the chip says the models are yours.
 
-A new model or effort applies at once where the provider allows it, otherwise at its next start. A new provider or context applies at its next start. While it runs on its old provider, Settings says so and offers the restart that switches it, with a new session; Restart Dispatcher and Start new chat switch it too. Saving alone never restarts it. Turn the switch off to let Behavior choose again: it goes back to the provider and context it had before, and your picks are kept for next time. While the switch is on, change its provider here rather than from your phone's provider change. Going through setup again turns it off, since setup picks one provider.
+A new model or effort applies at once where the CLI allows it, otherwise at its next start. A new CLI or context applies at its next start. While it runs on its old CLI, Settings says so and offers the restart that switches it, with a new session; Restart Dispatcher and Start new chat switch it too. Saving alone never restarts it. Turn the switch off to let Behavior choose again: it goes back to the CLI and context it had before, and your picks are kept for next time. While the switch is on, change its CLI here, not from your phone. Going through setup again turns it off, since setup picks one CLI.
 
 ## Memory
 
-It keeps memory as plain markdown files in `~/.clubhouse/dispatcher/memory/`, so any provider can read it and it survives a provider switch:
+It keeps memory as plain markdown files in `~/.clubhouse/dispatcher/memory/`, so any CLI can read it and it survives a CLI switch:
 
 - a short index it reads at every start,
 - a page for each connected agent, with the agent's own card at the top and the Dispatcher's notes under it,
@@ -61,7 +61,7 @@ It keeps memory as plain markdown files in `~/.clubhouse/dispatcher/memory/`, so
 
 It searches its memory and your agents' transcripts when it needs something older. Upkeep runs on its own: it rolls up the timeline, fixes links that moved and sets aside stale unconfirmed notes. There's no view or editor for memory in the app.
 
-Older versions copied the memory index into the Dispatcher's instructions file. When you update, a copy left in the instructions file of a provider it no longer runs on is removed, and the original file is kept in `~/.clubhouse/dispatcher/.clubhouse/instruction-backups/` (and the same folder under `dispatcher-chat`).
+Older versions copied the memory index into the Dispatcher's instructions file. When you update, a copy left in the instructions file of a CLI it no longer runs on is removed, and the original file is kept in `~/.clubhouse/dispatcher/.clubhouse/instruction-backups/` (and the same folder under `dispatcher-chat`).
 
 **Forget everything** is at the bottom of **Settings > Dispatcher**. After you confirm, it clears its memory and any news waiting for the next check-in. Your agents, connections, Actions, settings and its chat stay. To start the chat over too, use **Start new chat**.
 
@@ -91,7 +91,7 @@ An agent you've allowed can message, send a file or offer a Handoff directly to 
 
 ## What it can do
 
-By default it can read, message, wake, put to sleep, reset and control the agents connected to it, rename and restart any agent, create agents in any project, make and remove connections between agents connected to it, and create and run Actions. It lists every agent here and on other network computers, including helpers, and marks their Dispatcher connections. It asks you first before it edits an unconnected agent’s setup, connects a new agent, deletes an agent, adds or opens a project, links or separates projects across computers, changes project defaults or app settings, acts as a group project admin, offers or accepts a handoff, manages your devices or updates Clubhouse. Message, wake, sleep, context and provider controls still need a connection. Its Clubhouse permissions, under **Permissions** on any agent's Dispatcher card, set each of these to Off, Ask first or Allow. It never sets an agent's access above its own.
+By default it can read, message, wake, put to sleep, reset and control the agents connected to it, rename and restart any agent, create agents in any project, make and remove connections between agents connected to it, and create and run Actions. It lists every agent here and on other network computers, including helpers, and marks their Dispatcher connections. It asks you first before it edits an unconnected agent’s setup, connects a new agent, deletes an agent, adds or opens a project, links or separates projects across computers, changes project defaults or app settings, acts as a group project admin, offers or accepts a handoff, manages your devices or updates Clubhouse. Message, wake, sleep, context and CLI controls still need a connection. Its Clubhouse permissions, under **Permissions** on any agent's Dispatcher card, set each of these to Off, Ask first or Allow. It never sets an agent's access above its own.
 
 When it links two of your orchestrators, you can say what each may do to the other, for example "let them see each other's status, message and wake each other, nothing else". It sets those switches on the link and reads them back to check. A new link it makes can read, message and wake, with **Clear** and **Compact** off. It never changes switches you set yourself, and never lets one agent put another to sleep. The link's switches are on each agent's **Connections** card under **Edit**.
 
@@ -105,7 +105,7 @@ Permission prompts stay with the agent that asked, and an agent's message never 
 
 - **Turn on Dispatcher.** On by default. Turning it off stops it and keeps its folder and memory. It needs the new layout: on the Classic layout it can be turned off, not on.
 - **Identity:** **Set up…** to go through setup again, and its **Name**, **Color**, **Icon**, **Personality** and **What it's told**.
-- **Behavior:** the level, **Choose models yourself**, **Runs on**, auto-sleep, and what it used today, split into conversations and background work. Switching **Runs on** starts a fresh session on the new provider; its memory stays, so it picks up from what it remembers. With **Choose models yourself** on, each row has its own provider in place of **Runs on**.
+- **Behavior:** the level, **Choose models yourself**, **Runs on**, auto-sleep, and what it used today, split into conversations and background work. Switching **Runs on** starts a fresh session on the new CLI; its memory stays, so it picks up from what it remembers. With **Choose models yourself** on, each row has its own CLI in place of **Runs on**.
 - **Connected agents**, with how many of your agents are connected.
 - **Other computers**, once your Annex Network has another computer.
 - **Lead**, when there's a choice to make, even while the Dispatcher is off.

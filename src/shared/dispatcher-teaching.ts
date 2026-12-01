@@ -90,6 +90,7 @@ const ABILITIES: Readonly<Record<GrantAction, Ability | null>> = {
     // The target is a folder that isn't a project yet.
     line: (t) => (anyProject(t) ? 'add or open projects' : t.kind === 'project' && typeof t.project === 'object' ? `add ${folderName(t.project.path)} as a project` : null),
   },
+  'project.remove': { group: 'projects', verb: 'close', noun: 'project' },
   'project.read': { group: 'projects', verb: 'see the settings of', noun: 'project' },
   'project.display': { group: 'projects', verb: 'rename', noun: 'project' },
   'project.link': { group: 'projects', verb: 'link or separate', noun: 'project' },

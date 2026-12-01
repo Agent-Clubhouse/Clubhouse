@@ -177,6 +177,7 @@ describe('the Dispatcher\'s defaults (#3050, #3034)', () => {
 
   it('asks first to add a project, change project defaults or change app settings', () => {
     expect(mode(dispatcher, 'project.add', anyProject)).toBe('ask');
+    expect(mode(dispatcher, 'project.remove', anyProject)).toBe('ask');
     expect(mode(dispatcher, 'project.configure', anyProject)).toBe('ask');
     expect(mode(dispatcher, 'settings.app.write', { kind: 'app' })).toBe('ask');
   });
@@ -213,6 +214,7 @@ describe('the Dispatcher\'s defaults (#3050, #3034)', () => {
       { dispatcher: false, helper: true, orchestrates: false, crossProject: false },
       { dispatcher: false, helper: false, orchestrates: true, crossProject: true },
     ]) {
+      expect(defaultGrants(facts).some((g) => g.action === 'project.remove'), JSON.stringify(facts)).toBe(false);
       expect(defaultGrants(facts).some((g) => g.action === 'project.add'), JSON.stringify(facts)).toBe(false);
     }
   });
