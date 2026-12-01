@@ -43,6 +43,8 @@ export type ClearChatResult =
   | { cleared: 'next_start' };
 
 export interface ClearChatDeps {
+  /** Recheck the controlling human connection before each mutation. */
+  assertAuthorized?: () => void;
   chatAgentId?: () => string | null;
   isRunning?: (agentId: string) => boolean;
   clearContext?: (agentId: string) => Promise<void>;
@@ -78,6 +80,7 @@ async function stopAndWait(dir: string, agentId: string, provider: string): Prom
 
 /** Stop it on its old provider, and make sure it did: a failed or unfinished stop throws before anything is written. */
 async function stopForProvider(dir: string, agentId: string, provider: string, deps: ClearChatDeps): Promise<void> {
+  deps.assertAuthorized?.();
   await (deps.stopRunning ?? stopAndWait)(dir, agentId, provider);
   if ((deps.isRunning ?? agentSystem.isAgentRunning)(agentId)) {
     throw new Error('It didn’t stop, so it still runs on its old provider. Try again.');
@@ -110,6 +113,7 @@ async function clearRunning(agentId: string): Promise<void> {
 }
 
 export async function clearDispatcherChat(deps: ClearChatDeps = {}): Promise<ClearChatResult> {
+  deps.assertAuthorized?.();
   const chatId = (deps.chatAgentId ?? getDispatcherChatAgentId)();
   if (!chatId) throw new Error('The Dispatcher is not set up yet.');
   return once(chatId, () => clearChatOnce(chatId, deps));
@@ -119,6 +123,7 @@ async function clearChatOnce(chatId: string, deps: ClearChatDeps): Promise<Clear
   const dir = getDispatcherChatPath();
   await (deps.verifyPolicy ?? ((d, id) => agentConfig.getDurableConfig(d, id, { forLaunch: true })))(dir, chatId);
   // Before the clear, so a second request confirmed for the same conversation can't run it again.
+  deps.assertAuthorized?.();
   clearGeneration++;
   if ((deps.isRunning ?? agentSystem.isAgentRunning)(chatId)) {
     const stale = await staleProvider(dir, chatId, deps);
@@ -126,16 +131,20 @@ async function clearChatOnce(chatId: string, deps: ClearChatDeps): Promise<Clear
       // Nothing is written until the old CLI has stopped. Its next message starts a new chat on the saved
       // provider, prepared as any start is. The record dropped the old CLI's session already; this keeps it so.
       await stopForProvider(dir, chatId, stale, deps);
+      deps.assertAuthorized?.();
       await (deps.forgetSession ?? ((d, id) => agentConfig.updateSessionId(d, id, null)))(dir, chatId);
       appLog('core:dispatcher', 'info', 'Dispatcher chat cleared by stopping it, for its new provider', { meta: { from: stale } });
       return { cleared: 'next_start' };
     }
     // The new conversation reads its instructions and memory index as a fresh start does.
+    deps.assertAuthorized?.();
     await (deps.prepareStart ?? prepareDispatcherSessionStart)(dir, chatId);
+    deps.assertAuthorized?.();
     await (deps.clearContext ?? clearRunning)(chatId);
     appLog('core:dispatcher', 'info', 'Dispatcher chat cleared', { meta: { running: true } });
     return { cleared: 'now' };
   }
+  deps.assertAuthorized?.();
   await (deps.forgetSession ?? ((d, id) => agentConfig.updateSessionId(d, id, null)))(dir, chatId);
   appLog('core:dispatcher', 'info', 'Dispatcher chat cleared', { meta: { running: false } });
   return { cleared: 'next_start' };
@@ -173,6 +182,7 @@ async function holdControllerDeliveries<T>(workId: string, fn: () => Promise<T>)
 /** Start the controller again after a stop. One that won't start now starts at its next message, so that is logged, not thrown. */
 async function startControllerAgain(deps: StartFreshDeps): Promise<'now' | 'next_start'> {
   try {
+    deps.assertAuthorized?.();
     await (deps.wakeWork ?? wakeDispatcherController)();
     return 'now';
   } catch (err) {
@@ -232,6 +242,7 @@ async function startWorkFreshOnce(workId: string, reason: StartFreshReason, deps
   const readSession = () => (deps.workSessionId ?? currentWorkSession)(dir, workId);
   /** Its conversation quarantined, so no wake resumes it, or its resume id forgotten when there is none. */
   const setAside = async (sessionId: string | null) => {
+    deps.assertAuthorized?.();
     quarantined = !!sessionId;
     if (sessionId) await (deps.quarantine ?? agentConfig.quarantineSession)(dir, workId, sessionId);
     else await (deps.forgetSession ?? ((d, id) => agentConfig.updateSessionId(d, id, null)))(dir, workId);
@@ -265,9 +276,11 @@ async function startWorkFreshOnce(workId: string, reason: StartFreshReason, deps
     // On its saved provider (or asleep), now or by the time the hold ran: start fresh in place, as always.
     await setAside(await readSession());
     if (isRunning(workId)) {
+      deps.assertAuthorized?.();
       await (deps.prepareStart ?? prepareDispatcherSessionStart)(dir, workId);
       // Taken first: a hand-off that lands during the clear goes to the new conversation and stays under way.
       const waiting = (deps.takeWaiting ?? waitingRequests)();
+      deps.assertAuthorized?.();
       await (deps.clearContext ?? clearRunning)(workId);
       // Its queue and any open turn went with the old conversation: those requests are told as stopped.
       (deps.endWaiting ?? ((w) => { endWaitingRequests('cancelled', w); }))(waiting);
@@ -288,6 +301,7 @@ async function startWorkFreshOnce(workId: string, reason: StartFreshReason, deps
  * Actions and settings stay. The visible chat says what happened.
  */
 export async function startDispatcherFresh(scope: StartFreshScope, deps: StartFreshDeps = {}, reason: StartFreshReason = 'user'): Promise<StartFreshResult> {
+  deps.assertAuthorized?.();
   const chatId = (deps.chatAgentId ?? getDispatcherChatAgentId)();
   const work = await startDispatcherWorkFresh(reason, deps);
   const level = reason === 'user' ? 'info' : 'warn';

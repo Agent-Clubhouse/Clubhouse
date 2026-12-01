@@ -285,12 +285,14 @@ describe('mobile validation and chat dispatch', () => {
     const service = new MobileCommandService();
     const base = { version: 1, epoch: service.epoch, commandId: 'h-1' };
     expect(parseMobileCommand({ ...base, type: 'helper.approve', requestId: 'hdispose_1', force: true })).toMatchObject({ type: 'helper.approve', force: true });
+    for (const followUp of ['recheck', 'sleep']) expect(parseMobileCommand({ ...base, type: 'helper.approve', requestId: 'hdispose_1', followUp })).toMatchObject({ followUp });
     expect(parseMobileCommand({ ...base, type: 'helper.approve', requestId: 'hstart_1' })).toMatchObject({ requestId: 'hstart_1' });
     expect(parseMobileCommand({ ...base, type: 'helper.decline', requestId: 'hstart_1' })).toMatchObject({ type: 'helper.decline' });
     for (const bad of [
       { type: 'helper.approve' },
       { type: 'helper.approve', requestId: '' },
       { type: 'helper.approve', requestId: 'hstart_1', force: 'yes' },
+      { type: 'helper.approve', requestId: 'hdispose_1', followUp: 'delete' },
       { type: 'helper.decline', requestId: 'hstart_1', force: true },
       { type: 'helper.approve', requestId: 'hstart_1', helperId: 'h' },
     ]) expect(() => parseMobileCommand({ ...base, ...bad })).toThrow(MobileControlError);
@@ -300,6 +302,48 @@ describe('mobile validation and chat dispatch', () => {
     const cmd = parseMobileCommand(command(service, { delivery: 'steer' }));
     expect(await executeChatCommand(cmd as any, rt, async () => true)).toEqual({ delivery: 'queued', messageId: 'message-1' });
     expect(rt.sendMessage).toHaveBeenCalledWith([{ type: 'text', text: 'hello' }], { source: 'annex', delivery: 'steer', clientCommandId: 'cmd-1' });
+  });
+  it.each(['/clear', ' /clear \n'])('executes bare %s as a fresh host context without sending a prompt', async (text) => {
+    const rt = runtime(); rt.clearContext = vi.fn().mockResolvedValue(undefined);
+    const cmd = parseMobileCommand(command(new MobileCommandService(), { text }));
+    await expect(executeChatCommand(cmd as any, rt, async () => true)).resolves.toEqual({ delivery: 'prompt' });
+    expect(rt.clearContext).toHaveBeenCalledOnce();
+    expect(rt.sendMessage).not.toHaveBeenCalled();
+  });
+  it('propagates a host clear failure without claiming delivery or falling through to send', async () => {
+    const rt = runtime(); rt.clearContext = vi.fn().mockRejectedValue(new Error('Host clear failed'));
+    const cmd = parseMobileCommand(command(new MobileCommandService(), { text: '/clear' }));
+    await expect(executeChatCommand(cmd as any, rt, async () => true)).rejects.toThrow('Host clear failed');
+    expect(rt.sendMessage).not.toHaveBeenCalled();
+  });
+  it.each(['stale_session', 'authorization', 'can_send', 'session_changed_during_check'] as const)('blocks bare clear before mutation when %s', async (failure) => {
+    const rt = runtime(); rt.clearContext = vi.fn();
+    const cmd = parseMobileCommand(command(new MobileCommandService(), { text: '/clear', ...(failure === 'stale_session' && { sessionId: 'old-session' }) }));
+    let authorizationChecks = 0;
+    const assertCurrent = () => { if (failure === 'authorization' && ++authorizationChecks === 2) throw new MobileControlError('authorization_revoked', 403); };
+    const canSend = async () => {
+      if (failure === 'session_changed_during_check') rt.getSessionId = () => 'replacement-session';
+      return failure !== 'can_send';
+    };
+    const code = failure === 'authorization' ? 'authorization_revoked' : failure === 'can_send' ? 'revert_in_progress' : 'session_mismatch';
+    await expect(executeChatCommand(cmd as any, rt, canSend, assertCurrent)).rejects.toMatchObject({ code });
+    expect(rt.clearContext).not.toHaveBeenCalled();
+    expect(rt.sendMessage).not.toHaveBeenCalled();
+  });
+  it.each(['/compact', '/compact focus on tests', '/clear please', 'explain /clear'])('keeps %s as a guarded host message', async (text) => {
+    const rt = runtime(); rt.clearContext = vi.fn();
+    const cmd = parseMobileCommand(command(new MobileCommandService(), { text }));
+    await executeChatCommand(cmd as any, rt, async () => true);
+    expect(rt.clearContext).not.toHaveBeenCalled();
+    expect(rt.sendMessage).toHaveBeenCalledWith([{ type: 'text', text }], { source: 'annex', delivery: 'auto', clientCommandId: 'cmd-1' });
+  });
+  it('keeps attached clear as a message and resolves its images without clearing context', async () => {
+    const rt = runtime(); rt.clearContext = vi.fn(); rt.getCapabilities = () => ({ images: true }) as never;
+    const image = { type: 'image', mimeType: 'image/png', path: '/staged/host.png' } as const;
+    const cmd = parseMobileCommand(command(new MobileCommandService(), { text: '/clear', attachmentIds: ['att-1'] }));
+    await executeChatCommand(cmd as any, rt, async () => true, () => {}, async () => [image]);
+    expect(rt.clearContext).not.toHaveBeenCalled();
+    expect(rt.sendMessage).toHaveBeenCalledWith([{ type: 'text', text: '/clear' }, image], expect.objectContaining({ source: 'annex' }));
   });
   it.each([{ attachmentIds: [] }, { attachmentIds: 'a' }, { attachmentIds: [''] }, { attachmentIds: ['a', 'a'] },
     { attachmentIds: Array.from({ length: 11 }, (_, i) => `a${i}`) }, { attachmentIds: ['x'.repeat(129)] }, { text: '', attachmentIds: [] },
@@ -554,5 +598,25 @@ describe('managed create command parsing and retries (#3538)', () => {
       expect((await service.execute('phone', { ...input, ...extra }, run)).body.error?.code).toBe('command_conflict');
     }
     expect(run).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe('restart command intent', () => {
+  const base = { version: 1, epoch: 'epoch', commandId: 'restart' };
+  it('accepts managed restart options and Dispatcher scopes only', () => {
+    expect(parseMobileCommand({ ...base, type: 'agent.restart', agentId: 'agent', fresh: true, whenTurnEnds: true })).toMatchObject({ fresh: true, whenTurnEnds: true });
+    expect(parseMobileCommand({ ...base, type: 'dispatcher.restart', scope: 'work' })).toMatchObject({ scope: 'work' });
+    expect(() => parseMobileCommand({ ...base, type: 'dispatcher.restart', scope: 'everything' })).toThrow('invalid_command');
+    expect(() => parseMobileCommand({ ...base, type: 'agent.restart', agentId: 'agent', fresh: 'true' })).toThrow('invalid_command');
+  });
+  it('replays a restart receipt without repeating its effect', async () => {
+    const service = new MobileCommandService();
+    const input = { ...base, epoch: service.epoch, type: 'dispatcher.restart', scope: 'both' };
+    const run = vi.fn(async () => ({ work: 'now', chat: 'now' }));
+    const first = await service.execute('desktop', input, run);
+    expect(first.body.status).toBe('completed');
+    expect(await service.execute('desktop', input, run)).toEqual(first);
+    expect(run).toHaveBeenCalledTimes(1);
+    expect((await service.execute('desktop', { ...input, scope: 'work' }, run)).body).toMatchObject({ error: { code: 'command_conflict' } });
   });
 });

@@ -3,13 +3,14 @@
  * a paired phone, and telling the orchestrator that asked what was decided.
  */
 
+import { isDisposedAgent } from '../../shared/agent-helpers';
 import * as agentConfig from './agent-config';
 import * as agentSystem from './agent-system';
 import * as orchestrationPolicy from './orchestration-policy';
 import { appLog } from './log-service';
 import { getAgentRuntime } from './agent-runtime';
 import { isAgentStoppingError } from './agent-runtime/agent-stopping';
-import { takeDisposeRequest } from './helper-dispose-requests';
+import { takeDisposeRequest, findDisposeRequest } from './helper-dispose-requests';
 import type { HelperDisposeChecks, HelperDisposeDecision, HelperDisposeResult } from '../../shared/types';
 
 /** Work disposing would lose. A check that couldn't run is handled on its own: force never overrides it. */
@@ -95,6 +96,33 @@ export async function reportDisposeDecision(
   if (!takeDisposeRequest(projectPath, helperId, parentId)) {
     return { ok: false, delivered: false, message: `No dispose request for ${config.name} is waiting on the user` };
   }
+  return deliverDisposeDecision(config, parentId, decision);
+}
+
+/** Claim the existing request before stopping, so a competing delete answer cannot win during the stop. */
+export async function sleepDisposeRequest(projectPath: string, helperId: string, requestId: string, assertAuthorized: () => void): Promise<{ ok: boolean; stopped: boolean; message: string }> {
+  const config = await agentConfig.getDurableConfig(projectPath, helperId);
+  const pending = findDisposeRequest(requestId);
+  if (!config?.parentAgentId || isDisposedAgent(config) || !pending || pending.request.helperId !== helperId || pending.request.orchestratorId !== config.parentAgentId || pending.request.projectPath !== projectPath) return { ok: false, stopped: false, message: 'This helper request is no longer current.' };
+  if (pending.request.checks.error) return { ok: false, stopped: false, message: 'Check this helper again before choosing Just sleep.' };
+  assertAuthorized();
+  if (!takeDisposeRequest(projectPath, helperId, config.parentAgentId)) return { ok: false, stopped: false, message: 'This helper request was already answered.' };
+  let stopped = false;
+  try {
+    if (agentSystem.isAgentRunning(helperId)) {
+      await agentSystem.killAgent(helperId, projectPath, undefined, 'user', { waitForExit: true });
+      stopped = true;
+    }
+  } catch (err) {
+    // The person declined deletion even if stopping failed. Never restore a request another surface could delete.
+    await deliverDisposeDecision(config, config.parentAgentId, 'declined');
+    return { ok: false, stopped, message: err instanceof Error ? err.message : String(err) };
+  }
+  await deliverDisposeDecision(config, config.parentAgentId, 'declined');
+  return { ok: true, stopped, message: 'Kept the helper and its files.' };
+}
+
+async function deliverDisposeDecision(config: { name: string }, parentId: string, decision: HelperDisposeDecision): Promise<{ ok: boolean; delivered: boolean; message: string }> {
   const runtime = getAgentRuntime(parentId);
   if (!runtime) return { ok: true, delivered: false, message: 'The orchestrator isn\'t running' };
   const text = decision === 'disposed'

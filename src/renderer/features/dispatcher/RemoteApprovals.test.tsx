@@ -1,6 +1,7 @@
+import { useGrantRequestStore } from '../../stores/grantRequestStore';
 import { NeedsYou } from '../../chrome/sidebar/NeedsYou';
 import { createHash, webcrypto } from 'node:crypto';
-import { connectionApprovalView, reviewApprovalView } from '../../../shared/approval-routing';
+import { reviewApprovalView } from '../../../shared/approval-routing';
 import { describe, it, expect, vi, beforeEach } from 'vitest';
 import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
@@ -8,7 +9,7 @@ import type { DispatcherLeadState } from '../../../shared/dispatcher-lead';
 import type { MobileGrantRequest } from '../../../shared/mobile-control';
 import { useAnnexClientStore } from '../../stores/annexClientStore';
 import { _resetLeadStoreForTesting, useLeadStore } from './leadStore';
-import { RemoteApprovals, approvalLine, dispatcherNeedsYouLine } from './RemoteApprovals';
+import { RemoteApprovals, dispatcherNeedsYouLine } from './RemoteApprovals';
 import { describeGrantRequest, type GrantRequest } from '../../../shared/grant-requests';
 import { rendererLog } from '../../plugins/renderer-logger';
 
@@ -40,6 +41,7 @@ const satellite = (grantRequests: MobileGrantRequest[], state = 'connected') => 
 beforeEach(() => {
   vi.stubGlobal('crypto', webcrypto);
   _resetLeadStoreForTesting();
+  useGrantRequestStore.setState({ requests: {}, reviewing: null });
   window.clubhouse.dispatcher.getLead = vi.fn(async () => useLeadStore.getState().state!);
   window.clubhouse.dispatcher.answerRemoteApproval = vi.fn(async () => {});
   useLeadStore.setState({ state: LEAD });
@@ -148,6 +150,15 @@ describe('approvals from other computers in the lead’s chat (#3354)', () => {
     expect(select).toHaveBeenCalledTimes(1);
   });
 
+  it('shows an app-owned local approval with no agent or Dispatcher', () => {
+    const request = { requestId: 'app', agentId: '__app__', agentName: 'Clubhouse', projectPath: '__app__', kind: 'call', actions: ['settings.app.write'], where: 'app', createdAt: REQUEST.requestedAt, expiresAt: REQUEST.expiresAt } as GrantRequest;
+    useGrantRequestStore.setState({ requests: { app: request } });
+    useAnnexClientStore.setState({ satellites: [] } as never);
+    render(<NeedsYou items={[]} projectNames={{}} activeAgentId={null} onSelect={vi.fn()} />);
+    expect(screen.getByTestId('grant-request-app')).toBeInTheDocument();
+    expect(screen.getByTestId('grant-request-allow')).toBeEnabled();
+  });
+
   it('deduplicates a request per host when members or snapshots repeat', async () => {
     useLeadStore.setState({ state: { ...LEAD, choices: [...LEAD.choices, LEAD.choices[1]] } });
     useAnnexClientStore.setState({ satellites: [satellite([REQUEST, REQUEST])] } as never);
@@ -188,56 +199,19 @@ describe('approvals from other computers in the lead’s chat (#3354)', () => {
     expect((await screen.findByTestId('dispatcher-remote-approval-error')).textContent).toContain('already answered');
   });
 
-  it('shows nothing on a follower or a peer, or from an offline computer, and leaves an update to its computer', async () => {
-    useLeadStore.setState({ state: { ...LEAD, role: 'follower' } });
-    const { rerender } = render(<RemoteApprovals />);
-    await act(async () => {});
-    expect(screen.queryByTestId('dispatcher-remote-approvals')).toBeNull();
-    act(() => useLeadStore.setState({ state: LEAD }));
-    act(() => useAnnexClientStore.setState({ satellites: [satellite([REQUEST], 'disconnected')] } as never));
-    rerender(<RemoteApprovals />);
-    expect(screen.queryByTestId('dispatcher-remote-approvals')).toBeNull();
-    act(() => useAnnexClientStore.setState({ satellites: [satellite([{ ...REQUEST, update: {} as never }])] } as never));
-    expect(screen.getByTestId('dispatcher-remote-approval').textContent).toContain('Answer on Laptop.');
-    expect(approvalLine({ machine: 'laptop', machineName: 'Laptop', request: REQUEST })).toBe(`Laptop: docs-agent w${SUMMARY.slice(1)}`);
+  it.each(['lead', 'follower', 'peer'] as const)('shows all offered approvals to a %s without a member entry, and answers updates', async (role) => {
+    useLeadStore.setState({ state: { ...LEAD, role, choices: [] } });
+    useAnnexClientStore.setState({ satellites: [satellite([{ ...REQUEST, update: { version: '1.0.0', workingAgents: [] } }])] } as never);
+    render(<NeedsYou items={[]} projectNames={{}} activeAgentId={null} onSelect={vi.fn()} />);
+    expect(screen.getByTestId('needs-you')).toBeInTheDocument();
+    fireEvent.click(screen.getByText('Restart when idle'));
+    await waitFor(() => expect(window.clubhouse.dispatcher.answerRemoteApproval).toHaveBeenCalledWith('laptop', REQUEST.requestId, 'allow_once', undefined, 'when_idle'));
   });
 
-  it.each(['follower', 'peer'] as const)('shows only connections involving this %s, attributed to the requesting computer', async (role) => {
-    const machine = Array(16).fill('ab').join(':');
-    const connection = { ...REQUEST, requestId: 'gr_connection', actions: ['connection.manage'], toolName: 'connect_agents', summary: 'Wants to connect agents.', arguments: JSON.stringify({ from: 'dispatcher', to: `missing@${machine.toUpperCase()}` }) } as MobileGrantRequest;
-    useLeadStore.setState({ state: { ...LEAD, role, choices: LEAD.choices.map((c) => c.self ? { ...c, machine } : c) } });
-    useAnnexClientStore.setState({ satellites: [satellite([REQUEST, connection])] } as never);
+  it.each(['disconnected', 'unpaired'] as const)('hides approvals while their origin is %s', (state) => {
+    useAnnexClientStore.setState({ satellites: [{ ...satellite([REQUEST], state === 'disconnected' ? 'disconnected' : 'connected'), needsPairing: state === 'unpaired' }] } as never);
     render(<RemoteApprovals />);
-    await act(async () => {});
-    expect(screen.getAllByTestId('dispatcher-remote-approval')).toHaveLength(1);
-    expect(screen.getByTestId('dispatcher-remote-approval')).toHaveTextContent('Laptop: docs-agent wants to connect agents.');
-    expect(screen.queryByText(/set_app_setting/)).toBeNull();
-    expect(dispatcherNeedsYouLine([], [{ machine: 'laptop', machineName: 'Laptop', request: connection }])?.message).toContain('Laptop: docs-agent');
-    fireEvent.click(screen.getByTestId('dispatcher-remote-approval-allow_once'));
-    await waitFor(() => expect(window.clubhouse.dispatcher.answerRemoteApproval).toHaveBeenCalledWith('laptop', 'gr_connection', 'allow_once', createHash('sha256').update(connectionApprovalView(connection)!.canonical!).digest('hex')));
-    act(() => useAnnexClientStore.setState({ satellites: [satellite([REQUEST])] } as never));
-    expect(screen.queryByTestId('dispatcher-remote-approvals')).toBeNull();
-  });
-
-  it('hides an involving request when its origin is offline, unpaired or no longer a member', async () => {
-    const machine = Array(16).fill('ab').join(':');
-    const connection = { ...REQUEST, actions: ['connection.manage'], toolName: 'connect_agents', arguments: JSON.stringify({ from: `a@${machine}`, to: 'b' }) } as MobileGrantRequest;
-    const state = { ...LEAD, role: 'follower' as const, choices: LEAD.choices.map((c) => c.self ? { ...c, machine } : c) };
-    useLeadStore.setState({ state });
-    useAnnexClientStore.setState({ satellites: [satellite([connection])] } as never);
-    render(<RemoteApprovals />);
-    await act(async () => {});
-    expect(screen.getByTestId('dispatcher-remote-approval')).toBeTruthy();
-    act(() => useAnnexClientStore.setState({ satellites: [satellite([connection], 'disconnected')] } as never));
     expect(screen.queryByTestId('dispatcher-remote-approval')).toBeNull();
-    act(() => useAnnexClientStore.setState({ satellites: [{ ...satellite([connection]), needsPairing: true }] } as never));
-    expect(screen.queryByTestId('dispatcher-remote-approval')).toBeNull();
-    act(() => {
-      useAnnexClientStore.setState({ satellites: [satellite([connection])] } as never);
-      useLeadStore.setState({ state: { ...state, choices: state.choices.filter((c) => c.self) } });
-    });
-    expect(screen.queryByTestId('dispatcher-remote-approval')).toBeNull();
-    expect(window.clubhouse.dispatcher.answerRemoteApproval).not.toHaveBeenCalled();
   });
 
   it('shows the structured operation despite QA padding, and disables approval for unknown or oversized args', async () => {
@@ -260,9 +234,9 @@ describe('approvals from other computers in the lead’s chat (#3354)', () => {
     expect(screen.getByTestId('dispatcher-remote-approval')).toHaveTextContent('Answer on Laptop.');
     fireEvent.click(screen.getByTestId('dispatcher-remote-approval-allow_once'));
     expect(window.clubhouse.dispatcher.answerRemoteApproval).not.toHaveBeenCalled();
-    // Small unknown keys also fail closed; size alone is not the guard.
+    // Extra keys remain reviewable when the full arguments fit.
     act(() => useAnnexClientStore.setState({ satellites: [satellite([{ ...padded, arguments: JSON.stringify({ ...args, padding: '' }) }])] } as never));
-    expect(screen.getByTestId('dispatcher-remote-approval-allow_once')).toBeDisabled();
+    expect(screen.getByTestId('dispatcher-remote-approval-allow_once')).toBeEnabled();
   });
 
   it.each(['{', JSON.stringify({ from: 'b', to: 'a', allow: 'send_file' })])('disables Allow when connection args cannot be represented: %s', async (argumentsText) => {
@@ -275,13 +249,13 @@ describe('approvals from other computers in the lead’s chat (#3354)', () => {
     expect(window.clubhouse.dispatcher.answerRemoteApproval).not.toHaveBeenCalled();
   });
 
-  it('caps long arguments, and the full text stays on the computer it came from', async () => {
+  it('shows the full arguments beyond the old 4k display limit', async () => {
     useAnnexClientStore.setState({ satellites: [satellite([{ ...REQUEST, arguments: 'x'.repeat(5_000) }])] } as never);
     render(<RemoteApprovals />);
     await act(async () => {});
     const shown = screen.getByTestId('dispatcher-remote-approval-arguments').textContent!;
-    expect(shown.length).toBeLessThan(4_100);
-    expect(shown).toContain('the rest is on Laptop');
+    expect(shown).toBe('x'.repeat(5_000));
+    expect(screen.getByTestId('dispatcher-remote-approval-allow_once')).toBeEnabled();
   });
 });
 
@@ -319,20 +293,13 @@ describe('a queue of approvals from other computers answers the one acted on (#3
     await waitFor(() => expect(window.clubhouse.dispatcher.answerRemoteApproval).toHaveBeenLastCalledWith('laptop', 'gr_2', 'allow_once'));
   });
 
-  it('a request only its own computer can answer does not hold up the ones behind it', async () => {
-    const update = { ...REQUEST, requestId: 'gr_u', update: {} as never };
+  it('an update and a later approval both advance through the same queue', async () => {
+    const update = { ...REQUEST, requestId: 'gr_u', update: { version: '1.0.0', workingAgents: [] } };
     useAnnexClientStore.setState({ satellites: [satellite([update, NEXT])] } as never);
     render(<RemoteApprovals />);
-    await act(async () => {});
-    // The update is oldest, but the answerable one shows, with the count over both and a line for the one that waits there.
-    expect(rows()).toHaveLength(1);
-    expect(rows()[0].textContent).toContain('much longer call');
-    expect(screen.getByTestId('dispatcher-remote-approval-count')).toHaveTextContent('2 of 2');
-    expect(screen.getByTestId('dispatcher-remote-approval-elsewhere')).toHaveTextContent('1 waiting on Laptop');
-    fireEvent.click(within(rows()[0]).getByTestId('dispatcher-remote-approval-allow_lasting'));
-    await waitFor(() => expect(window.clubhouse.dispatcher.answerRemoteApproval).toHaveBeenCalledExactlyOnceWith('laptop', 'gr_2', 'allow_lasting'));
-    // Once it is answered, only the update is left: shown as before, to be answered on Laptop.
-    await waitFor(() => expect(rows()[0].textContent).toContain('Answer on Laptop.'));
+    fireEvent.click(screen.getByText('Cancel'));
+    await waitFor(() => expect(window.clubhouse.dispatcher.answerRemoteApproval).toHaveBeenCalledWith('laptop', 'gr_u', 'decline'));
+    await waitFor(() => expect(rows()[0]).toHaveTextContent('much longer call'));
   });
 
   it('an answered request does not block the next; focus goes to the count, and a repeated key answers nothing more', async () => {
@@ -456,4 +423,19 @@ describe('the lead’s Dispatcher row in Needs you (#3354)', () => {
     // A bad time sorts first rather than breaking the order.
     expect(dispatcherNeedsYouLine([], [{ ...remote(1)[0], request: { ...REQUEST, requestedAt: 'soon' } }])!.at).toBe(0);
   });
+});
+
+
+it('shows save-as-patch mode in the same local and remote review component', () => {
+  const request = { ...REQUEST, toolName: 'agent.deleteWithPatch', deleteReview: { items: [{ index: 0, requestedProject: '/work', requestedAgent: 'a', status: 'ready' as const, mode: 'save-patch' as const, worktree: 'delete' as const, helpers: 'keep' as const, force: false, helperTargets: [] }] } };
+  useAnnexClientStore.setState({ satellites: [satellite([request])] } as never);
+  render(<RemoteApprovals />);
+  expect(screen.getByLabelText('Deletion batch review')).toHaveTextContent('Save as patch, then delete');
+  expect(screen.getByTestId('dispatcher-remote-approval-allow_once')).toBeEnabled();
+});
+it('shows a newer-client fallback with no answer control', () => {
+  useAnnexClientStore.setState({ satellites: [satellite([{ ...REQUEST, deleteReview: undefined, reviewUnavailable: true, reviewUnavailableReason: 'newer_client', answers: [] }])] } as never);
+  render(<RemoteApprovals />);
+  expect(screen.getByText('Review on a newer Clubhouse.')).toBeInTheDocument();
+  expect(screen.queryAllByRole('button')).toHaveLength(0);
 });
