@@ -92,5 +92,9 @@ export const annex = {
     ipcRenderer.invoke(IPC.ANNEX.NOTIFY_PAUSE, paused),
   purgeServerConfig: () =>
     ipcRenderer.invoke(IPC.ANNEX.PURGE_SERVER_CONFIG),
+  readDiagnosticStatus: (debug = false): Promise<unknown> =>
+    ipcRenderer.invoke(IPC.ANNEX.READ_DIAGNOSTIC_STATUS, debug),
+  readPeerDiagnosticStatus: (fingerprint: string, debug = false): Promise<unknown> =>
+    ipcRenderer.invoke(IPC.ANNEX.READ_PEER_DIAGNOSTIC_STATUS, fingerprint, debug),
   },
 };

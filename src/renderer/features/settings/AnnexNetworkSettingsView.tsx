@@ -14,11 +14,16 @@ import { AnnexStatusSection } from './AnnexStatusSection';
 import { useAnnexStatusRead } from './useAnnexStatusRead';
 import type { AnnexStatusReadPort } from './annexStatusPresentation';
 
+const diagnosticPort: AnnexStatusReadPort = {
+  local: debug => window.clubhouse.annex.readDiagnosticStatus(debug),
+  peer: (fingerprint, debug) => window.clubhouse.annex.readPeerDiagnosticStatus(fingerprint, debug),
+};
+
 /**
  * Settings > Annex Network (#3067): one page for the whole network, in place
  * of Annex and Annex control. Every device both controls and is controlled.
  */
-export function AnnexNetworkSettingsView({ statusPort }: { statusPort?: AnnexStatusReadPort } = {}) {
+export function AnnexNetworkSettingsView({ statusPort = diagnosticPort }: { statusPort?: AnnexStatusReadPort } = {}) {
   const settings = useAnnexStore((s) => s.settings);
   const status = useAnnexStore((s) => s.status);
   const devices = useAnnexStore((s) => s.devices);

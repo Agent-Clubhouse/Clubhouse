@@ -80,6 +80,22 @@ describe('AnnexNetworkSettingsView (#3067)', () => {
     expect(purgeServerConfig).not.toHaveBeenCalled();
   });
 
+  it('uses the production preload readers at the normal settings entry point, independent of PIN status', async () => {
+    setup(OFF, { devices: [{ fingerprint: 'peer-a', alias: 'Laptop', kind: 'desktop', role: 'member', state: 'connected', pairedAt: '' }] });
+    Object.assign(window.clubhouse.annex, {
+      readDiagnosticStatus: vi.fn().mockResolvedValue(statusFixture('Production local')),
+      readPeerDiagnosticStatus: vi.fn().mockResolvedValue(statusFixture('Production peer')),
+    });
+    render(<AnnexNetworkSettingsView />);
+    await screen.findByText('This computer: Production local (aa:bb:cc:dd)');
+    expect(window.clubhouse.annex.readDiagnosticStatus).toHaveBeenCalledExactlyOnceWith(false);
+    expect(screen.getByTestId('annex-status-section')).not.toHaveTextContent('123456');
+    fireEvent.click(screen.getByRole('button', { name: 'Read peer status' }));
+    await screen.findByText(/Reporting computer: Production peer/);
+    expect(window.clubhouse.annex.readPeerDiagnosticStatus).toHaveBeenCalledExactlyOnceWith('peer-a', false);
+    expect(saveSettings).not.toHaveBeenCalled();
+  });
+
   it('turns everything on together, joining new pairings to the network, and off together', async () => {
     setup(OFF);
     const { unmount } = render(<AnnexNetworkSettingsView />);
