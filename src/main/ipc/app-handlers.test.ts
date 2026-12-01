@@ -89,7 +89,7 @@ vi.mock('../services/auto-update-service', () => ({
   checkForUpdates: vi.fn(async () => null),
   getStatus: vi.fn(() => ({ state: 'idle' })),
   onStatusChanged: vi.fn(() => vi.fn()),
-  applyUpdate: vi.fn(async () => {}),
+  applyUpdate: vi.fn(async (_status?: unknown, options?: { beforeRestart?: () => Promise<void> }) => { await options?.beforeRestart?.(); }),
   preflightUpdate: vi.fn(async () => {}),
   getPendingReleaseNotes: vi.fn(() => null),
   clearPendingReleaseNotes: vi.fn(),
@@ -875,13 +875,17 @@ describe('app-handlers', () => {
     expect(autoUpdateService.applyUpdate).toHaveBeenCalled();
   });
 
-  it('APPLY_UPDATE flushes pending agent configs before applying', async () => {
+  it('APPLY_UPDATE flushes pending agent configs before relaunch, after Linux installation', async () => {
     updateReady();
     const order: string[] = [];
     mockFlushAllAgentConfigs.mockImplementationOnce(async () => { order.push('flush'); });
-    vi.mocked(autoUpdateService.applyUpdate).mockImplementationOnce(async () => { order.push('apply'); });
+    vi.mocked(autoUpdateService.applyUpdate).mockImplementationOnce(async (_status, options) => {
+      if (process.platform === 'linux') order.push('install');
+      await options?.beforeRestart?.();
+      order.push('apply');
+    });
     await handleHandlers.get(IPC.APP.APPLY_UPDATE)!({});
-    expect(order).toEqual(['flush', 'apply']);
+    expect(order).toEqual(process.platform === 'linux' ? ['install', 'flush', 'apply'] : ['flush', 'apply']);
   });
 
   it('RESTART awaits the bounded exit flush before exiting', async () => {
@@ -915,19 +919,25 @@ describe('app-handlers', () => {
     expect(logService.appLog).toHaveBeenCalledWith('core:shutdown', 'error', 'Failed to flush agent configs: disk full');
   });
 
-  it('CONFIRM_UPDATE_RESTART captures sessions, stops agents and flushes before applying (#2053)', async () => {
+  it('CONFIRM_UPDATE_RESTART captures sessions, stops agents and flushes before relaunch (#2053)', async () => {
     updateReady();
     const order: string[] = [];
     vi.mocked(captureSessionState).mockImplementationOnce(async () => { order.push('capture'); });
     vi.mocked(ptyManagerMock.killAll).mockImplementationOnce(async () => { order.push('stop'); });
     mockFlushAllAgentConfigs.mockImplementationOnce(async () => { order.push('flush'); });
-    vi.mocked(autoUpdateService.applyUpdate).mockImplementationOnce(async () => {
+    vi.mocked(autoUpdateService.applyUpdate).mockImplementationOnce(async (_status, options) => {
+      if (process.platform === 'linux') {
+        expect(launchesOpen()).toBe(true);
+        expect(captureSessionState).not.toHaveBeenCalled();
+        order.push('install');
+      }
+      await options?.beforeRestart?.();
       order.push('apply');
-      // Launches stay closed while the update applies.
+      // Once shutdown has begun, launches stay closed through relaunch.
       expect(launchesOpen()).toBe(false);
     });
     await handleHandlers.get(IPC.APP.CONFIRM_UPDATE_RESTART)!({}, { agentNames: { a1: 'gallant-swift' } });
-    expect(order).toEqual(['capture', 'stop', 'flush', 'apply']);
+    expect(order).toEqual(process.platform === 'linux' ? ['install', 'capture', 'stop', 'flush', 'apply'] : ['capture', 'stop', 'flush', 'apply']);
   });
 
   it('APPLY_UPDATE checks the update is ready before stopping anything', async () => {
@@ -940,9 +950,12 @@ describe('app-handlers', () => {
   it('a second CONFIRM_UPDATE_RESTART joins the first instead of reopening launches mid-apply', async () => {
     updateReady();
     let finishApply!: () => void;
-    vi.mocked(autoUpdateService.applyUpdate).mockImplementationOnce(() => new Promise<void>((r) => { finishApply = r; }));
+    vi.mocked(autoUpdateService.applyUpdate).mockImplementationOnce(async (_status, options) => {
+      await options?.beforeRestart?.();
+      await new Promise<void>((r) => { finishApply = r; });
+    });
     const first = handleHandlers.get(IPC.APP.CONFIRM_UPDATE_RESTART)!({}, { agentNames: {} });
-    await vi.waitFor(() => expect(autoUpdateService.applyUpdate).toHaveBeenCalledOnce());
+    await vi.waitFor(() => expect(finishApply).toBeTypeOf('function'));
     // The double-click: the state left 'ready' when the first apply began.
     vi.mocked(autoUpdateService.getStatus).mockReturnValue({ state: 'idle' } as never);
     const second = handleHandlers.get(IPC.APP.CONFIRM_UPDATE_RESTART)!({}, { agentNames: {} });
@@ -963,23 +976,26 @@ describe('app-handlers', () => {
 
   it('a remote restart closes launches and rechecks the approved state across capture and shutdown', async () => {
     updateReady();
-    const validate = vi.fn(() => { expect(launchesOpen()).toBe(false); expect(agentWorkOpen()).toBe(false); });
+    const gates: boolean[] = [];
+    const validate = vi.fn(() => { gates.push(launchesOpen()); expect(agentWorkOpen()).toBe(launchesOpen()); });
     await applyUpdateRestart({ agentNames: {} }, validate);
-    expect(validate).toHaveBeenCalledTimes(4);
-    expect(autoUpdateService.applyUpdate).toHaveBeenCalledWith(undefined, { requireApplied: true });
+    expect(gates).toEqual(process.platform === 'linux' ? [true, false, false, false, false] : [false, false, false, false]);
+    expect(autoUpdateService.applyUpdate).toHaveBeenCalledWith(undefined, process.platform === 'linux'
+      ? { requireApplied: true, beforeRestart: expect.any(Function), validateInstall: validate } : { requireApplied: true });
     expect(clearPendingResume).toHaveBeenCalledOnce();
     expect(launchesOpen()).toBe(true);
   });
 
-  it('a changed remote gate after capture does not stop agents or install, and reopens launches', async () => {
+  it('a changed remote gate after capture does not stop agents or relaunch, and reopens launches', async () => {
     updateReady();
     let checks = 0;
     await expect(applyUpdateRestart({ agentNames: {} }, () => {
-      if (++checks === 2) throw new Error('Another agent started working');
+      if (++checks === (process.platform === 'linux' ? 3 : 2)) throw new Error('Another agent started working');
     })).rejects.toThrow('Another agent started working');
     expect(captureSessionState).toHaveBeenCalledOnce();
     expect(ptyManagerMock.killAll).not.toHaveBeenCalled();
-    expect(autoUpdateService.applyUpdate).not.toHaveBeenCalled();
+    if (process.platform === 'linux') expect(autoUpdateService.applyUpdate).toHaveBeenCalledOnce();
+    else expect(autoUpdateService.applyUpdate).not.toHaveBeenCalled();
     expect(clearPendingResume).toHaveBeenCalledOnce();
     expect(launchesOpen()).toBe(true);
   });
@@ -993,7 +1009,8 @@ describe('app-handlers', () => {
     })).rejects.toThrow('started working during the drain');
     expect(ptyManagerMock.killAll).not.toHaveBeenCalled();
     expect(headlessManagerMock.stopAll).not.toHaveBeenCalled();
-    expect(autoUpdateService.applyUpdate).not.toHaveBeenCalled();
+    if (process.platform === 'linux') expect(autoUpdateService.applyUpdate).toHaveBeenCalledOnce();
+    else expect(autoUpdateService.applyUpdate).not.toHaveBeenCalled();
     expect(clearPendingResume).toHaveBeenCalledOnce();
     expect(launchesOpen()).toBe(true);
     expect(agentWorkOpen()).toBe(true);

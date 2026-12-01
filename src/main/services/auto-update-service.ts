@@ -610,9 +610,14 @@ const verifiedInstallers = new Map<string, string>();
 const installerKey = (version: string, url: string | null, file: string | null) => JSON.stringify([version, url, file]);
 
 export function checkForUpdates(manual = false, trigger: 'startup' | 'periodic' | 'manual' = manual ? 'manual' : 'periodic'): Promise<UpdateStatus> {
-  const running = Promise.resolve().then(() => runUpdateCheck(manual, trigger));
+  let complete!: (status: UpdateStatus) => void;
+  let fail!: (error: unknown) => void;
+  const running = new Promise<UpdateStatus>((resolve, reject) => { complete = resolve; fail = reject; });
+  // Register before publishing checking: a synchronous status listener can
+  // start installation, which must wait for this already-admitted check.
   updateChecks.add(running);
   void running.then(() => updateChecks.delete(running), () => updateChecks.delete(running));
+  void runUpdateCheck(manual, trigger).then(complete, fail);
   return running;
 }
 
