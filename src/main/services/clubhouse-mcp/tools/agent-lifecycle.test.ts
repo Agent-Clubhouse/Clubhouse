@@ -90,6 +90,54 @@ describe('agent-lifecycle', () => {
   });
 
   describe('sleepAgent', () => {
+    it('refuses retired recipient admission before target discovery', async () => {
+      const result = await sleepAgent({ ...request, force: true, assertAuthorized: () => { throw new Error('retired'); } });
+      expect(result.isError).toBe(true);
+      expect(mocks.listHelpersEverywhere).not.toHaveBeenCalled();
+      expect(system.killAgent).not.toHaveBeenCalled();
+    });
+
+    it.each(['helpers', 'native stop'] as const)('rechecks original recipient authority after deferred %s preparation', async (stage) => {
+      let admitted = true;
+      let effects = 0;
+      const assertAuthorized = () => { if (!admitted) throw new Error('retired'); };
+      if (stage === 'helpers') mocks.listHelpersEverywhere.mockImplementationOnce(async () => { await Promise.resolve(); admitted = false; return []; });
+      system.killAgent.mockImplementationOnce(async (_id, _path, _provider, _trigger, options) => {
+        await Promise.resolve();
+        if (stage === 'native stop') admitted = false;
+        options.beforeStop();
+        effects++;
+      });
+      const result = await sleepAgent({ ...request, force: true, assertAuthorized });
+      expect(result.isError).toBe(true);
+      expect(effects).toBe(0);
+    });
+
+    it('passes unchanged recipient authority to the native final stop fence exactly once', async () => {
+      let effects = 0;
+      const assertAuthorized = vi.fn();
+      system.killAgent.mockImplementationOnce(async (_id, _path, _provider, _trigger, options) => {
+        await Promise.resolve(); options.beforeStop(); effects++; running = false;
+      });
+      expect(parsed(await sleepAgent({ ...request, force: false, assertAuthorized })).status).toBe('sleeping');
+      expect(effects).toBe(1);
+      expect(system.killAgent).toHaveBeenCalledWith('target', '/proj', 'claude-code', 'agent_tool',
+        { by: 'Dispatcher', waitForExit: true, beforeStop: expect.any(Function) });
+    });
+
+    it('keeps the no-force turn refusal at the final recipient stop boundary', async () => {
+      let effects = 0;
+      system.killAgent.mockImplementationOnce(async (_id, _path, _provider, _trigger, options) => {
+        await Promise.resolve();
+        mocks.getAgentRuntime.mockReturnValue({ kind: 'chat', getState: () => 'running' });
+        options.beforeStop(); effects++;
+      });
+      const result = await sleepAgent({ ...request, force: false, assertAuthorized: () => {} });
+      expect(result.isError).toBe(true);
+      expect(result.content[0].text).toContain('mid-turn');
+      expect(effects).toBe(0);
+    });
+
     it('reports already_sleeping and stops nothing', async () => {
       running = false;
       const result = await sleepAgent({ ...request, force: false });

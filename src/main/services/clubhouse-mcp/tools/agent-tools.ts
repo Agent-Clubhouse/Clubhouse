@@ -3,6 +3,7 @@ import { federationTurnInputs, prepareFederationInputs } from '../../dispatcher-
 import { LogRedactor } from '../../../../shared/log-redaction';
 import { federationMessageDirection } from '../../dispatcher-federation-policy';
 import { dispatcherProviderControl } from '../../dispatcher-provider-control';
+import { captureRecipientDispatcherControl } from '../../annex-recipient-control';
 /**
  * Agent-to-Agent MCP Tools — allows linked agents to communicate.
  */
@@ -159,7 +160,10 @@ export function registerAgentTools(): void {
         properties: { provider: { type: 'string' }, ...(change ? { expectedState: { type: 'string' } } : {}) },
         required: change ? ['provider', 'expectedState'] : ['provider'] },
       handler: async (targetId, callerId, args) => {
-        try { return { content: [{ type: 'text', text: JSON.stringify(await dispatcherProviderControl(callerId, targetId, change, args)) }] }; }
+        try {
+          const recipient = captureRecipientDispatcherControl(callerId, targetId, change ? 'change_provider' : 'preview_provider', args);
+          return { content: [{ type: 'text', text: JSON.stringify(await dispatcherProviderControl(callerId, targetId, change, args, recipient)) }] };
+        }
         catch (err) { return { content: [{ type: 'text', text: JSON.stringify({ status: 'blocked', code: (err as { code?: string }).code ?? 'provider_control_failed' }) }], isError: true }; }
       },
     });
@@ -734,7 +738,13 @@ export function registerAgentTools(): void {
     },
     handler: async (targetId, agentId, args): Promise<McpToolResult> => {
       const targetName = senderOf(agentId, targetId).targetName;
-      return sleepAgent({ callerId: agentId, targetId, targetName, force: args.force === true });
+      try {
+        const recipient = captureRecipientDispatcherControl(agentId, targetId, 'sleep_agent', args);
+        return sleepAgent({ callerId: agentId, targetId, targetName, force: args.force === true,
+          ...(recipient && { assertAuthorized: recipient.assertAuthorized }) });
+      } catch {
+        return { content: [{ type: 'text', text: 'The receiving host does not allow this sleep control.' }], isError: true };
+      }
     },
   });
 
