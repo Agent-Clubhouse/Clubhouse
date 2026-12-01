@@ -11,7 +11,7 @@ const state = vi.hoisted(() => ({ approved: false, agents: [] as { id: string; n
 vi.mock('../tool-registry', () => ({ approvedClosePreview: () => state.approved, registerGlobalTool: (name: string, _def: unknown, handler: any, options: any) => state.tools.set(name, { handler, options }) }));
 vi.mock('../ask-first', () => ({ describeCallsForAsk: (_name: string, fn: any) => { state.describe = fn; } }));
 vi.mock('../../base-dir', () => ({ getBaseDirPath: () => tmp.base }));
-vi.mock('../../agent-config', () => ({ initializeDurableProjects: vi.fn(), listDurable: async () => state.agents }));
+vi.mock('../../agent-config', () => ({ initializeDurableProjects: vi.fn(), listDurable: async (projectPath: string) => JSON.parse(require('node:fs').readFileSync(require('node:path').join(projectPath, '.clubhouse', 'agents.json'), 'utf8')) }));
 vi.mock('../../agent-registry', () => ({ agentRegistry: { getAllRegistrations: () => state.running } }));
 vi.mock('../../log-service', () => ({ appLog: vi.fn() }));
 vi.mock('../../badge-settings', () => ({ getSettings: () => ({}), saveSettings: vi.fn() }));
@@ -23,7 +23,8 @@ const snapshot = (dir: string): unknown => Object.fromEntries(fs.readdirSync(dir
 let count = 0;
 async function fixture(gitRepo = false) {
   const dir = path.join(tmp.root, `project-${++count}`); fs.mkdirSync(path.join(dir, '.clubhouse'), { recursive: true });
-  fs.writeFileSync(path.join(dir, '.clubhouse', 'agents.json'), '{"agents":{}}');
+  state.agents = [{ id: 'sleeping', name: 'Sleeping' }];
+  fs.writeFileSync(path.join(dir, '.clubhouse', 'agents.json'), JSON.stringify(state.agents));
   if (gitRepo) { const git = (...args: string[]) => execFileSync('git', ['-C', dir, ...args], { stdio: 'ignore' }); git('init'); git('add', '.'); git('-c', 'user.name=Test', '-c', 'user.email=test@example.invalid', 'commit', '-m', 'fixture'); }
   state.agents = [{ id: 'sleeping', name: 'Sleeping' }];
   return store.add(dir);
@@ -57,9 +58,9 @@ it('preview and close preserve folder bytes, agents and settings through re-add'
   expect((await previewCloseProject(restored.id)).agents).toHaveLength(1);
 });
 it('refuses running agents even with force', async () => {
-  const project = await fixture(); state.running.set('helper', { projectPath: project.path });
-  expect(await call(project.id, true)).toMatchObject({ reason: 'agents_awake', awakeAgents: [{ id: 'helper', name: 'helper' }], offer: { tool: 'sleep_agent', via: 'call_wire_tool' } });
-  expect(state.running.has('helper')).toBe(true);
+  const project = await fixture(); state.running.set('sleeping', { projectPath: project.path });
+  expect(await call(project.id, true)).toMatchObject({ reason: 'agents_awake', awakeAgents: [{ id: 'sleeping', name: 'Sleeping' }], offer: { tool: 'sleep_agent', via: 'call_wire_tool' } });
+  expect(state.running.has('sleeping')).toBe(true);
 });
 it('reports unpushed commits and dirty files; force needs reviewed human approval', async () => {
   const project = await fixture(true);
