@@ -13930,6 +13930,23 @@ describe('annex-server', () => {
           expect(f.sub.ws.sent.filter(frame => frame.id === id && frame.type === 'response')).toHaveLength(0);
         } finally { await f.close(); }
       });
+      it('watch route fresh disposal rechecks the original lease for a repeated control id and never touches a different watch', async () => {
+        const f = await privateWatchFixture();
+        try {
+          const first = (await f.begin()).body, second = (await f.begin()).body, id = `watch-dispose-${++nextId}`;
+          const url = `/api/v1/file-watches/${first.watch}`, header = f.credential(first);
+          expect(await f.sub.ask('DELETE', url, undefined, id, header)).toMatchObject({ status: 200, body: { version: 1 } });
+          expect(await f.sub.ask('DELETE', url, undefined, id, header)).toMatchObject({ status: 200, body: { version: 1 } });
+          expect(f.closes[0]).toHaveBeenCalledTimes(1); expect(f.closes[1]).not.toHaveBeenCalled();
+          const wrong = await f.sub.ask('DELETE', url, undefined, id, f.credential(second));
+          expect(wrong).toMatchObject({ status: 400, body: { error: 'watch_invalid' } }); expect(f.closes[1]).not.toHaveBeenCalled();
+          current = { ...MEMBER, pairedAt: 'same-pin-renewed-pairing' };
+          const retired = await f.sub.ask('DELETE', url, undefined, id, header);
+          expect(retired).toMatchObject({ status: 404, body: { error: 'watch_unavailable' } });
+          expect(JSON.stringify(retired)).not.toContain(first.token); expect(JSON.stringify(retired)).not.toContain(f.project.path);
+          expect(f.closes[0]).toHaveBeenCalledTimes(1);
+        } finally { await f.close(); }
+      });
       it('watch route independently refuses a valid credential presented by a different effective pairing', async () => {
         const f = await privateWatchFixture();
         try {

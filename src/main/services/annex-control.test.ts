@@ -1308,6 +1308,35 @@ describe('request ids, dedup and replay', () => {
   });
 });
 
+describe('private watch disposal fresh dispatch', () => {
+  const path = '/api/v1/file-watches/watch';
+  beforeEach(() => installServer({ isWatchDisposal: request => request.method === 'DELETE' && request.path === path }));
+  it('never retains a watch disposal result; repeated ids recheck the current private owner while other POST/DELETE keep their receipts', async () => {
+    await connected(); let originalOwner = true;
+    handler = async () => originalOwner ? ok({ version: 1 }) : ok({ error: 'watch_unavailable' }, 404);
+    expect((await control.request(TARGET, { method: 'DELETE', path }, { requestId: 'watch-dispose' })).status).toBe(200);
+    expect((await control.request(TARGET, { method: 'DELETE', path }, { requestId: 'watch-dispose' })).status).toBe(200);
+    expect(control._seenSizeForTesting()).toBe(0);
+    originalOwner = false;
+    const retired = await control.request(TARGET, { method: 'DELETE', path }, { requestId: 'watch-dispose' });
+    expect(retired.status).toBe(404); expect(retired.body.toString()).toBe('{"error":"watch_unavailable"}'); expect(dispatch).toHaveBeenCalledTimes(3);
+    for (const request of [{ method: 'POST', path }, { method: 'DELETE', path: '/ordinary' }]) {
+      await control.request(TARGET, request, { requestId: request.method }); await control.request(TARGET, request, { requestId: request.method });
+    }
+    expect(dispatch).toHaveBeenCalledTimes(5); expect(control._seenSizeForTesting()).toBe(2);
+  });
+  it('cancels an in-flight watch disposal as a fresh dispatch without retaining an answer or replaying work', async () => {
+    await connected(); let cancelled!: Promise<void>;
+    handler = async (_p, _r, ctx) => {
+      cancelled = new Promise<void>(resolve => ctx.signal.addEventListener('abort', () => resolve(), { once: true }));
+      await cancelled; return ok({ version: 1 });
+    };
+    const controller = new AbortController(), result = control.request(TARGET, { method: 'DELETE', path }, { requestId: 'cancel-dispose', signal: controller.signal });
+    const refused = expect(result).rejects.toMatchObject({ code: 'cancelled' }); await flush(); controller.abort(); await refused; await cancelled; await flush();
+    expect(control._seenSizeForTesting()).toBe(0); expect(dispatch).toHaveBeenCalledTimes(1);
+  });
+});
+
 describe('guarded group write response non-retention', () => {
   const write = { method: 'POST', path: '/api/v1/network/group-projects/write', body: '{"v":1,"writes":[]}' };
   let lifetime: number;
