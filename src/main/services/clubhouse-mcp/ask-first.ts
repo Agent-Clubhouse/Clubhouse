@@ -18,17 +18,17 @@ import type { AskedAction } from './grant-check';
  * the request, so the person knows what they're allowing (a device by name,
  * say, #3068). Undefined: the arguments alone.
  */
-const describers = new Map<string, (args: Record<string, unknown>) => string | undefined>();
+const describers = new Map<string, (args: Record<string, unknown>) => string | undefined | Promise<string | undefined>>();
 
-export function describeCallsForAsk(toolName: string, describe: (args: Record<string, unknown>) => string | undefined): void {
+export function describeCallsForAsk(toolName: string, describe: (args: Record<string, unknown>) => string | undefined | Promise<string | undefined>): void {
   describers.set(toolName, describe);
 }
 
 /** The plain-words line and the arguments, each undefined when there's none. */
-function describedArgs(toolName: string, args: Record<string, unknown>): { detail?: string; argumentsText?: string } {
+async function describedArgs(toolName: string, args: Record<string, unknown>): Promise<{ detail?: string; argumentsText?: string }> {
   let line: string | undefined;
   try {
-    line = describers.get(toolName)?.(args);
+    line = await describers.get(toolName)?.(args);
   } catch {
     // telemetry-exempt: the arguments alone still say what Allow runs
     line = undefined;
@@ -59,7 +59,7 @@ export type AskFirstOutcome =
   /** Not yet: tell the agent this. `created`: a new request went to Needs you (only then is it recorded, #2973). */
   | { kind: 'asked'; text: string; created?: boolean };
 
-export async function askFirst(agentId: string, toolName: string, args: Record<string, unknown>, asks: AskedAction[], context?: string, review?: Pick<GrantRequest, 'importReview' | 'agentReview'>): Promise<AskFirstOutcome> {
+export async function askFirst(agentId: string, toolName: string, args: Record<string, unknown>, asks: AskedAction[], context?: string, review?: Pick<GrantRequest, 'importReview' | 'agentReview'>, description?: string): Promise<AskFirstOutcome> {
   const key = callKey(agentId, toolName, args);
   const scope: CallApprovalScope = { context: context ?? callKey(agentId, toolName, { args, asks }), asks: asks.map(({ action, where }) => ({ action, where })) };
   const approval = consumeCallApprovalScope(key);
@@ -72,7 +72,7 @@ export async function askFirst(agentId: string, toolName: string, args: Record<s
   if (!projectPath) {
     return { kind: 'asked', text: 'This call needs the user\'s approval, and Clubhouse couldn\'t place your request. Ask the user directly.' };
   }
-  const described = describedArgs(toolName, args);
+  const described = description === undefined ? await describedArgs(toolName, args) : { detail: description, argumentsText: argsText(args) };
   const details = [described.detail, described.argumentsText].filter(Boolean).join('\n\n') || undefined;
   if (details && details.length > GRANT_REQUEST_DETAILS_MAX) {
     return { kind: 'asked', text: 'This call needs the user\'s approval, and its arguments are too long for them to review. Make smaller calls, or ask the user directly.' };
