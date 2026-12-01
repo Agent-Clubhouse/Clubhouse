@@ -70,8 +70,8 @@ const isPreviewOnly = (key: string): boolean => PREVIEW_ONLY_EXPERIMENTAL_FLAGS.
  * then, which on its own looks the same as nothing saved: a graduated flag would
  * read as on when the person's saved false may be in that file.
  */
-export function savedSettingsUnreadable(): boolean {
-  return savesInFlight > 0 ? unreadableBeforeSaves : fileUnreadableNow();
+export function savedSettingsUnreadable(primary?: ReturnType<typeof peekStoredSettingsSync>): boolean {
+  return savesInFlight > 0 ? unreadableBeforeSaves : primary === undefined ? fileUnreadableNow() : primary === 'unreadable';
 }
 
 const fileUnreadableNow = (): boolean => peekStoredSettingsSync(FILENAME) === 'unreadable';

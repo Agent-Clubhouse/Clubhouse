@@ -112,16 +112,19 @@ export function useAgentRuntimeInfo(agent: Agent, enabled: boolean, revision = 0
   const remote = isRemoteProjectId(agent.projectId);
   const remoteAddress = remote ? parseNamespacedId(agent.id) : null;
   const remoteConnection = useAnnexClientStore((state) => remoteAddress ? state.satellites.find((satellite) => satellite.id === remoteAddress.satelliteId) : undefined);
+  // Coalesce ordinary status/snapshot bursts, but read a new connection or explicit switch immediately.
+  const remoteRequestIdentity = useRef<string | null>(null);
   const remoteReadKey = remote ? `${remoteAddress?.satelliteId}:${remoteConnection?.connectionGeneration ?? 0}:${remoteConnection?.snapshotReceipt ?? ''}:${remoteConnection?.state ?? ''}:${revision}:${agent.status}:${agent.executionMode ?? ''}` : '';
   const eligible = agent.kind === 'durable' && (remote ? remoteConnection?.state === 'connected' : enabled);
   useEffect(() => {
-    if (!eligible) { setEntry({ agentId: agent.id, eligible: false, info: NO_CHAT }); return; }
+    if (!eligible) { remoteRequestIdentity.current = null; setEntry({ agentId: agent.id, eligible: false, info: NO_CHAT }); return; }
     // Drop a NO_CHAT left from before the flag loaded: until the answer comes, it's the last known runtime or unknown.
     setEntry((prev) => {
       const info = cachedInfo(agent.id, starting);
       return prev.agentId === agent.id && prev.eligible && prev.info === info ? prev : { agentId: agent.id, eligible: true, info };
     });
     let cancelled = false;
+    let refreshTimer: ReturnType<typeof setTimeout> | undefined;
     const eventsBefore = chatEventCount(agent.id);
     const apply = (info: RuntimeDisplayInfo) => {
       if (cancelled) return;
@@ -138,17 +141,25 @@ export function useAgentRuntimeInfo(agent: Agent, enabled: boolean, revision = 0
       setEntry({ agentId: agent.id, eligible: true, info, hostKey: remoteReadKey });
     };
     if (remoteAddress) {
-      Promise.resolve().then(() => window.clubhouse.annexClient.runtimeInfo(remoteAddress.satelliteId, remoteAddress.agentId)).then((value) => {
-        if (!isAgentRuntimeInfo(value, remoteAddress.agentId)) { apply(NO_CHAT); return; }
-        apply({ chat: value.chat, live: value.chat, chatAvailable: value.chatAvailable,
-          switchAvailable: value.switchAvailable, hostRuntimeKnown: true });
-      }).catch(() => apply(NO_CHAT));
+      const identity = JSON.stringify([agent.id, remoteAddress.satelliteId, remoteConnection?.connectionGeneration, remoteConnection?.state, revision]);
+      const immediate = remoteRequestIdentity.current !== identity;
+      remoteRequestIdentity.current = identity;
+      const read = () => {
+        if (cancelled) return;
+        void Promise.resolve().then(() => cancelled ? null : window.clubhouse.annexClient.runtimeInfo(remoteAddress.satelliteId, remoteAddress.agentId)).then((value) => {
+          if (!isAgentRuntimeInfo(value, remoteAddress.agentId)) { apply(NO_CHAT); return; }
+          apply({ chat: value.chat, live: value.chat, chatAvailable: value.chatAvailable,
+            switchAvailable: value.switchAvailable, hostRuntimeKnown: true });
+        }).catch(() => apply(NO_CHAT));
+      };
+      if (immediate) read();
+      else refreshTimer = setTimeout(read, 100);
     } else {
       window.clubhouse.chat.getAgentRuntime(agent.id, agent.orchestrator, { projectPath, starting })
         .then((r) => apply(r ?? NO_CHAT))
         .catch(() => apply(NO_CHAT));
     }
-    return () => { cancelled = true; };
+    return () => { cancelled = true; if (refreshTimer !== undefined) clearTimeout(refreshTimer); };
   }, [eligible, agent.id, agent.orchestrator, agent.status, chatSession, projectPath, starting, recheck, revision, agent.executionMode, remoteAddress?.satelliteId, remoteAddress?.agentId, remoteConnection?.state, remoteConnection?.connectionGeneration, remoteConnection?.snapshotReceipt, remoteReadKey]);
   const showsTerminal = eligible && entry.agentId === agent.id && entry.eligible && entry.info?.chat === false;
   useEffect(() => {

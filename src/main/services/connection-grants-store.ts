@@ -32,13 +32,19 @@
 
 import { assertEditableConnection, federationDirection } from './dispatcher-federation-policy';
 import {
-  activeAgentLinks, NEW_CONNECTION_SWITCHES, WAKE_TOOL, directionKey, localWakeOn, normalizeConnectionDirection, type AgentAddress, type ConnectionDirection,
+  activeAgentLinks, NEW_CONNECTION_SWITCHES, WAKE_TOOL, directionKey, localWakeOn, normalizeConnectionDirection, CONNECTION_SWITCHES, type AgentAddress, type ConnectionDirection,
 } from '../../shared/connection-grants';
 import { createSettingsStore, peekStoredSettingsSync, type SettingsCommitPrecondition } from './settings-store';
 import { bindingManager } from './clubhouse-mcp/binding-manager';
 import { appLog } from './log-service';
 
 export const CONNECTION_GRANTS_VERSION = 1;
+
+/** Optional human-host operation fence; ordinary local calls retain their behavior. */
+export interface ConnectionCommitPrecondition extends SettingsCommitPrecondition {
+  direction?(from: AgentAddress, to: AgentAddress, current: ConnectionDirection | undefined): void;
+  committed?(written: readonly ConnectionDirection[]): void;
+}
 
 interface ConnectionGrantsFile {
   version?: number;
@@ -137,7 +143,7 @@ export function listLinkedDirections(): ConnectionDirection[] {
 /** What an update returns to leave the entry as it is, telling no one. */
 const UNCHANGED = Symbol('unchanged');
 
-async function updateDirection(from: AgentAddress, to: AgentAddress, fn: (current: ConnectionDirection | undefined) => ConnectionDirection | null | typeof UNCHANGED): Promise<ConnectionDirection | null> {
+async function updateDirection(from: AgentAddress, to: AgentAddress, fn: (current: ConnectionDirection | undefined) => ConnectionDirection | null | typeof UNCHANGED, precondition?: ConnectionCommitPrecondition): Promise<ConnectionDirection | null> {
   assertEditableConnection(from, to);
   if (!writable()) throw new Error('This connection file was saved by a newer Clubhouse, so this one won’t change it.');
   let next: ConnectionDirection | null = null;
@@ -146,6 +152,7 @@ async function updateDirection(from: AgentAddress, to: AgentAddress, fn: (curren
     const list = (Array.isArray(file.directions) ? file.directions : []).map(normalizeConnectionDirection).filter((d): d is ConnectionDirection => !!d);
     const key = directionKey(from, to);
     const current = list.find((d) => directionKey(d.from, d.to) === key);
+    precondition?.direction?.(from, to, current);
     const result = fn(current);
     if (result === UNCHANGED) {
       changed = false;
@@ -155,7 +162,8 @@ async function updateDirection(from: AgentAddress, to: AgentAddress, fn: (curren
     next = result;
     const rest = list.filter((d) => directionKey(d.from, d.to) !== key);
     return { ...file, version: CONNECTION_GRANTS_VERSION, directions: next ? [...rest, next] : rest };
-  });
+  }, precondition);
+  precondition?.committed?.(next ? [next] : []);
   if (!changed) return next;
   for (const listener of [...listeners]) {
     try {
@@ -175,6 +183,7 @@ async function updateDirection(from: AgentAddress, to: AgentAddress, fn: (curren
  */
 export function setConnectionTools(
   from: AgentAddress, to: AgentAddress, disabledTools: readonly string[], enabledTools?: readonly string[],
+  precondition?: ConnectionCommitPrecondition,
 ): Promise<ConnectionDirection | null> {
   return updateDirection(from, to, (current) => {
     const tools = [...new Set(disabledTools)];
@@ -184,7 +193,7 @@ export function setConnectionTools(
       from, to, disabledTools: tools, ...(enabled.length > 0 && { enabledTools: enabled }),
       ...(current?.link && { link: current.link }), ...(current?.agentLinks && { agentLinks: current.agentLinks }), ...(current?.cardLink && { cardLink: current.cardLink }), ...(current?.removedByUser && { removedByUser: true }), updatedAt: new Date().toISOString(),
     };
-  });
+  }, precondition);
 }
 
 /** One direction's new lists, for {@link setConnectionDirections}. */
@@ -281,7 +290,7 @@ export function removeConnectionDirection(from: AgentAddress, to: AgentAddress):
 }
 
 /** Turn the user's own link for one direction on or off (Make two-way). */
-export function setConnectionLink(from: AgentAddress, to: AgentAddress, on: boolean, defaultTools: readonly string[] = []): Promise<ConnectionDirection | null> {
+export function setConnectionLink(from: AgentAddress, to: AgentAddress, on: boolean, defaultTools: readonly string[] = [], precondition?: ConnectionCommitPrecondition): Promise<ConnectionDirection | null> {
   return updateDirection(from, to, (current) => {
     if (!on) return current ? { ...current, link: undefined, updatedAt: new Date().toISOString() } : null;
     return {
@@ -292,7 +301,7 @@ export function setConnectionLink(from: AgentAddress, to: AgentAddress, on: bool
       ...(current?.agentLinks && { agentLinks: current.agentLinks }), ...(current?.cardLink && { cardLink: current.cardLink }),
       updatedAt: new Date().toISOString(),
     };
-  });
+  }, precondition);
 }
 
 /** Add explicit user links atomically; only absent directions get new-connection defaults. */
@@ -418,7 +427,7 @@ export function clearUserRemovedAgentNetworkSources(from: AgentAddress, to: Agen
 }
 
 /** Create the card's directions and their selected switches in one store write. */
-export async function linkCardDirections(changes: readonly DirectionToolsChange[]): Promise<ConnectionDirection[]> {
+export async function linkCardDirections(changes: readonly DirectionToolsChange[], precondition?: ConnectionCommitPrecondition): Promise<ConnectionDirection[]> {
   if (!writable()) throw new Error('This connection file was saved by a newer Clubhouse.');
   const written: ConnectionDirection[] = [];
   await store.update((file) => {
@@ -431,15 +440,21 @@ export async function linkCardDirections(changes: readonly DirectionToolsChange[
       const key = directionKey(change.from, change.to);
       const index = directions.findIndex((raw) => { const d = normalizeConnectionDirection(raw); return d && directionKey(d.from, d.to) === key; });
       const current = index < 0 ? undefined : normalizeConnectionDirection(directions[index]) ?? undefined;
+      precondition?.direction?.(change.from, change.to, current);
       if (current?.link || current?.cardLink || activeAgentLinks(current).length) throw new Error('That direction is already connected.');
       const timestamp = current?.removedByUser ? new Date(Math.max(Date.parse(now), Date.parse(current.updatedAt) + 1)).toISOString() : now;
+      // Apply the person's known switches without erasing newer switches on a saved tool-only direction.
+      const unknown = (tool: string) => !CONNECTION_SWITCHES.some(entry => entry.tool === tool);
       const next: ConnectionDirection = { ...current, setBy: undefined, setByAgent: undefined, removedByUser: undefined, from: change.from, to: change.to,
-        disabledTools: [...new Set(change.disabledTools)], enabledTools: [...new Set(change.enabledTools)], cardLink: { createdAt: timestamp }, updatedAt: timestamp };
+        disabledTools: [...new Set([...change.disabledTools, ...(current?.disabledTools.filter(unknown) ?? [])])],
+        enabledTools: [...new Set([...change.enabledTools, ...(current?.enabledTools?.filter(unknown) ?? [])])],
+        cardLink: { createdAt: timestamp }, updatedAt: timestamp };
       if (index < 0) directions.push(next); else directions[index] = next;
       written.push(next);
     }
     return { ...file, version: CONNECTION_GRANTS_VERSION, directions };
-  });
+  }, precondition);
+  precondition?.committed?.(written);
   for (const d of written) for (const listener of [...listeners]) {
     try { listener(d.from, d.to); } catch { /* telemetry-exempt: other listeners still run */ }
   }
@@ -447,8 +462,8 @@ export async function linkCardDirections(changes: readonly DirectionToolsChange[
 }
 
 /** Remove only the source made in the Connections card. */
-export function removeCardDirection(from: AgentAddress, to: AgentAddress): Promise<ConnectionDirection | null> {
-  return updateDirection(from, to, (current) => current?.cardLink ? { ...current, cardLink: undefined, updatedAt: new Date().toISOString() } : UNCHANGED);
+export function removeCardDirection(from: AgentAddress, to: AgentAddress, precondition?: ConnectionCommitPrecondition): Promise<ConnectionDirection | null> {
+  return updateDirection(from, to, (current) => current?.cardLink ? { ...current, cardLink: undefined, updatedAt: new Date().toISOString() } : UNCHANGED, precondition);
 }
 
 /**
