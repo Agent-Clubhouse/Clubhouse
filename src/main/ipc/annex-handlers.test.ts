@@ -43,6 +43,8 @@ vi.mock('../services/annex-peers', () => ({
   listPeersForDisplay: vi.fn(() => []),
   removePeer: vi.fn(() => true),
   removeAllPeers: vi.fn(),
+  resetPeerStore: vi.fn(),
+  retryPeerStoreAfterRepair: vi.fn(),
   unlockPairing: vi.fn(),
 }));
 
@@ -245,6 +247,7 @@ describe('annex-handlers', () => {
   it('GET_STATUS delegates to annexServer.getStatus', async () => {
     const handler = handlers.get(IPC.ANNEX.GET_STATUS)!;
     const result = await handler({});
+    expect(annexPeers.retryPeerStoreAfterRepair).toHaveBeenCalled();
     expect(annexServer.getStatus).toHaveBeenCalled();
     expect(result).toEqual({ advertising: false, port: 0, pin: '', connectedCount: 0 });
   });
@@ -373,7 +376,7 @@ describe('annex-handlers', () => {
     expect(annexClient.stopClient).toHaveBeenCalled();
     expect(annexIdentity.deleteIdentity).toHaveBeenCalled();
     expect(annexTls.deleteCert).toHaveBeenCalled();
-    expect(annexPeers.removeAllPeers).toHaveBeenCalled();
+    expect(annexPeers.resetPeerStore).toHaveBeenCalled();
     expect(annexSettings.saveSettings).toHaveBeenCalledWith(
       expect.objectContaining({ enableServer: false, enableClient: false }),
     );

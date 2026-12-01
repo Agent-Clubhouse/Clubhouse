@@ -152,7 +152,10 @@ export function registerAnnexHandlers(): void {
       broadcastPeersChanged();
     },
   });
-  onDevicesChanged(() => broadcastToAllWindows(IPC.ANNEX.DEVICES_CHANGED, annexDevices.listDevices()));
+  onDevicesChanged(() => {
+    broadcastToAllWindows(IPC.ANNEX.DEVICES_CHANGED, annexDevices.listDevices());
+    broadcastStatusChanged();
+  });
 
   ipcMain.handle(IPC.ANNEX.LIST_DEVICES, () => annexDevices.listDevices());
 
@@ -195,6 +198,7 @@ export function registerAnnexHandlers(): void {
   }));
 
   ipcMain.handle(IPC.ANNEX.GET_STATUS, () => {
+    annexPeers.retryPeerStoreAfterRepair();
     return annexServer.getStatus();
   });
 
@@ -265,9 +269,9 @@ export function registerAnnexHandlers(): void {
     annexClient.stopClient();
 
     // Delete persisted files
+    annexPeers.resetPeerStore();
     annexIdentity.deleteIdentity();
     annexTls.deleteCert();
-    annexPeers.removeAllPeers();
 
     // Reset settings to defaults (disabled)
     await annexSettings.saveSettings({

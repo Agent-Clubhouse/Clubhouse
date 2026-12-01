@@ -1154,7 +1154,15 @@ export interface AnnexSettings {
   acceptHandoffs?: boolean;
 }
 
+export interface AnnexPeerStoreProblem {
+  code: 'unreadable' | 'write-failed' | 'backup-failed';
+  message: string;
+  action: string;
+}
+
 export interface AnnexStatus {
+  /** Local-only recovery notice; no paths, credentials or raw filesystem errors. */
+  peerStoreProblem?: AnnexPeerStoreProblem;
   /** SHA-256 of the active TLS leaf certificate DER, for mobile pin verification. */
   tlsCertificateFingerprint?: string;
   advertising: boolean;

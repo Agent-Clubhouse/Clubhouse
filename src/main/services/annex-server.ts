@@ -1,3 +1,4 @@
+import { peekPeerStoreProblem, flushPeerObservations } from './annex-peer-store';
 import { ANNEX_CLIENT_HEADER, ANNEX_SERVER_HEADER, parseAnnexClientHeader, parseAnnexClientInfo, serializeAnnexClientHeader, type AnnexClientInfo } from '../../shared/annex-client-info';
 import { localAnnexClientInfo } from './annex-client-info';
 import { annexLinkId, annexTransport, observeInboundEventSocket, type AnnexLiveLink } from './annex-link-status';
@@ -7013,6 +7014,7 @@ export function stop(): void {
   // Starts already accepted may still be awaiting a driver; stop them on completion.
   for (const starting of mobileStartingAgents.values()) starting.cancelled = true;
 
+  flushPeerObservations();
   appLog('core:annex', 'info', 'Annex server stopped');
 }
 
@@ -7026,6 +7028,7 @@ export function getStatus(): AnnexStatus & { pairingPort: number; tlsEnabled: bo
   const identity = annexIdentity.getPublicIdentity();
   const certFingerprint = tlsServer ? annexTls.getCertificateFingerprint() : undefined;
   return {
+    ...(peekPeerStoreProblem() && { peerStoreProblem: peekPeerStoreProblem() }),
     advertising: !!bonjourService,
     port: serverPort,
     pin: currentPin,

@@ -1,3 +1,4 @@
+import { flushPeerObservations } from './annex-peer-store';
 import { ANNEX_CLIENT_HEADER, ANNEX_SERVER_HEADER, parseAnnexClientHeader, serializeAnnexClientHeader } from '../../shared/annex-client-info';
 import { localAnnexClientInfo } from './annex-client-info';
 import { readRemoteChatMedia, uploadRemoteChatImage } from './annex-chat-images';
@@ -3804,6 +3805,7 @@ export function stopClient(): void {
   networkChannel.closeAll('out');
   annexControl.closeAll('out');
   stopDiscovery();
+  flushPeerObservations();
 }
 
 /** For testing only: register a connected satellite without a socket. */
