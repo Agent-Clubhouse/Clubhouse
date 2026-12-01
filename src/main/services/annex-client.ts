@@ -1,3 +1,5 @@
+import type { RemoteMarketplaceCatalog, RemoteMarketplaceIntent, RemoteMarketplaceOperation } from '../../shared/annex-marketplace';
+import type { RemoteAppSettings, RemoteAppSettingsPatch } from '../../shared/remote-app-settings';
 import { receiveRemoteReorder, retireRemoteReorders } from './remote-reorder-commands';
 import { receiveRemoteShellReply, retireRemoteShellRequests } from './remote-shell-commands';
 import { SNAPSHOT_VERSIONS, acceptsSnapshotVersion, snapshotVersionProblem } from '../../shared/annex-snapshot-protocol';
@@ -2459,6 +2461,19 @@ export function requestPtyBufferSnapshot(fingerprint: string, agentId: string): 
 /**
  * Fetch a file tree from a satellite project via HTTPS REST.
  */
+async function marketplaceRequest<T>(fingerprint: string, route: string, body?: RemoteMarketplaceIntent): Promise<T> {
+  const response = await requestSatelliteRaw(fingerprint, { method: body ? 'POST' : 'GET', path: `/api/v1/marketplace/${route}`, ...(body && { body: JSON.stringify(body), headers: { 'content-type': 'application/json' } }), timeoutMs: 30000, maxResponseBytes: 4 * 1024 * 1024 });
+  if (response.status !== 200 && response.status !== 202) {
+    let code = response.status === 404 ? 'marketplace_not_supported_or_outcome_unknown' : 'marketplace_request_refused';
+    try { code = JSON.parse(response.body.toString('utf8')).error ?? code; } catch { /* telemetry-exempt: no remote error body is exposed. */ }
+    throw new Error(code);
+  }
+  return JSON.parse(response.body.toString('utf8')) as T;
+}
+export const requestMarketplaceCatalog = (fingerprint: string) => marketplaceRequest<RemoteMarketplaceCatalog>(fingerprint, 'catalog');
+export const requestMarketplaceSubmit = (fingerprint: string, intent: RemoteMarketplaceIntent) => marketplaceRequest<RemoteMarketplaceOperation>(fingerprint, 'operations', intent);
+export const requestMarketplaceStatus = (fingerprint: string, operation: string) => marketplaceRequest<RemoteMarketplaceOperation>(fingerprint, `operations/${encodeURIComponent(operation)}`);
+
 export function requestFileTree(fingerprint: string, projectId: string, options?: { path?: string; depth?: number; includeHidden?: boolean }): Promise<unknown[]> {
   const sat = satellites.get(fingerprint);
   const params = new URLSearchParams();
@@ -3342,6 +3357,20 @@ export interface GitOperationParams {
   counts?: boolean;
   isUntracked?: boolean;
   url?: string;
+}
+
+/** A dedicated human settings path; no command epoch retry or mutation resubmission. */
+export async function requestAppSettings(fingerprint: string, patch?: RemoteAppSettingsPatch, signal?: AbortSignal): Promise<RemoteAppSettings> {
+  const response = await requestSatelliteRaw(fingerprint, {
+    method: patch ? 'PATCH' : 'GET', path: '/api/v1/app/settings', timeoutMs: 15_000, maxResponseBytes: 16 * 1024, signal,
+    ...(patch && { body: JSON.stringify(patch), headers: { 'content-type': 'application/json' } }),
+  });
+  if (response.status !== 200) throw new Error(response.status === 404 ? 'app_settings_not_supported' : response.status === 409 ? 'app_settings_changed' : 'app_settings_unconfirmed');
+  const body = JSON.parse(response.body.toString('utf8')) as RemoteAppSettings;
+  if (body?.version !== 1 || !/^[a-f0-9]{64}$/.test(body.revision) || typeof body.richChatContent?.effective !== 'boolean'
+    || ![true, false, null].includes(body.richChatContent.stored) || !['saved', 'default', 'unreadable'].includes(body.richChatContent.source)
+    || typeof body.startup?.safeMode !== 'boolean') throw new Error('app_settings_unconfirmed');
+  return body;
 }
 
 export async function requestGitOperation(

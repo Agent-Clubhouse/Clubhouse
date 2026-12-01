@@ -1,3 +1,4 @@
+import { initializeMarketplaceHostBridge } from './marketplace-host-bridge';
 import type { PluginContext, PluginModule, PluginManifest, PluginRegistryEntry, PluginThemeDeclaration } from '../../shared/plugin-types';
 import { PERMISSION_RISK_LEVELS } from '../../shared/plugin-types';
 import type { ThemeDefinition, ThemeColors, HljsColors, TerminalColors, ThemeFonts, ThemeGradients } from '../../shared/types';
@@ -15,6 +16,13 @@ import { registerTheme, unregisterTheme } from '../themes';
 import { RETIRED_EXPERIMENTAL_FLAGS, stripRetiredPluginIds } from './retired-plugins';
 import { ATTR, isTelemetryEnabled, tel } from '../telemetry';
 import type { Classification } from '../telemetry/facade';
+
+export type PluginEffectFence = (() => Promise<void>) & { refreshManifest?: () => Promise<unknown> };
+export class PluginEffectFenceError extends Error { constructor() { super('Reviewed plugin authority or artifact changed'); } }
+async function checkPluginEffect(fence?: PluginEffectFence) {
+  if (!fence) return;
+  try { await fence(); } catch { throw new PluginEffectFenceError(); }
+}
 
 /**
  * The `engine.api` an incompatible manifest declares, kept on its registry
@@ -244,6 +252,7 @@ export function getBuiltinProjectPluginIds(experimentalFlags: ExperimentalFlags 
 }
 
 export async function initializePluginSystem(): Promise<void> {
+  initializeMarketplaceHostBridge();
   const store = usePluginStore.getState();
 
   // Main decides safe mode at startup (crash-loop dialog or --safe-mode).
@@ -486,11 +495,12 @@ export async function activatePlugin(
   pluginId: string,
   projectId?: string,
   projectPath?: string,
+  fence?: PluginEffectFence,
 ): Promise<void> {
   const entry = usePluginStore.getState().plugins[pluginId];
   const contextKey = projectId ? `${pluginId}:${projectId}` : pluginId;
   if (!entry || !isTelemetryEnabled() || !willAttemptActivation(entry, contextKey, projectId)) {
-    return activatePluginNow(pluginId, projectId, projectPath);
+    return activatePluginNow(pluginId, projectId, projectPath, fence);
   }
   const builtin = entry.source === 'builtin';
   const attempt = (activationFailures.get(activationContextKey(pluginId, projectId))?.attempts ?? 0) + 1;
@@ -503,7 +513,7 @@ export async function activatePlugin(
       ATTR.pluginApiVersion(String(entry.manifest.engine?.api ?? 'none')),
       ATTR.attempt(attempt),
     ],
-  }, () => activatePluginNow(pluginId, projectId, projectPath), {
+  }, () => activatePluginNow(pluginId, projectId, projectPath, fence), {
     classify: () => classifyActivation(pluginId, contextKey),
   });
 }
@@ -542,7 +552,9 @@ async function activatePluginNow(
   pluginId: string,
   projectId?: string,
   projectPath?: string,
+  fence?: PluginEffectFence,
 ): Promise<void> {
+  await checkPluginEffect(fence);
   const store = usePluginStore.getState();
   const entry = store.plugins[pluginId];
   if (!entry) {
@@ -622,10 +634,12 @@ async function activatePluginNow(
         }),
       ) as Record<string, unknown> | undefined;
       if (persisted && typeof persisted === 'object') {
+        await checkPluginEffect(fence);
         store.loadPluginSettings(settingsKey, persisted);
         savedSettings = persisted;
       }
     } catch (err) {
+      if (err instanceof PluginEffectFenceError) throw err;
       // No persisted settings (or the read hung) — use defaults rather than
       // blocking activation forever.
       if (err instanceof PluginActivationTimeoutError) {
@@ -640,6 +654,7 @@ async function activatePluginNow(
   }
 
   try {
+    await checkPluginEffect(fence);
     let mod: PluginModule;
     const isPack = entry.manifest.kind === 'pack';
 
@@ -678,8 +693,11 @@ async function activatePluginNow(
       const moduleUrl = buildPluginModuleUrl(fullModulePath, Date.now());
 
       try {
+        await checkPluginEffect(fence);
         mod = await dynamicImportModule(moduleUrl);
+        await checkPluginEffect(fence);
       } catch (err) {
+      if (err instanceof PluginEffectFenceError) throw err;
         const errMsg = err instanceof Error ? err.message : String(err);
         const errStack = err instanceof Error ? err.stack : undefined;
         rendererLog('core:plugins', 'error', `Failed to load module for plugin "${pluginId}"`, {
@@ -690,7 +708,7 @@ async function activatePluginNow(
           'errored',
           `Failed to load module due to module-graph resolution: ${errMsg}`,
         );
-        recordActivationFailure(pluginId, projectId, projectPath);
+        if (!fence) recordActivationFailure(pluginId, projectId, projectPath);
         return;
       }
 
@@ -699,16 +717,18 @@ async function activatePluginNow(
         const errMsg = `Plugin module at "${fullModulePath}" did not export a valid module object`;
         rendererLog('core:plugins', 'error', errMsg, { meta: { pluginId, modulePath: fullModulePath } });
         store.setPluginStatus(pluginId, 'errored', errMsg);
-        recordActivationFailure(pluginId, projectId, projectPath);
+        if (!fence) recordActivationFailure(pluginId, projectId, projectPath);
         return;
       }
 
+      await checkPluginEffect(fence);
       store.setPluginModule(pluginId, mod);
     }
 
     if (!isPack) {
       // Create the API — for dual plugins activated at app level, set mode explicitly
       const activationMode = (!projectId && entry.manifest.scope === 'dual') ? 'app' as const : undefined;
+      await checkPluginEffect(fence);
       const api = createPluginAPI(ctx, activationMode, entry.manifest);
 
       if (entry.manifest.permissions?.includes('files')) {
@@ -718,9 +738,10 @@ async function activatePluginNow(
           await withTimeout(
             `data directory mkdir for "${pluginId}"`,
             PLUGIN_IPC_TIMEOUT_MS,
-            () => window.clubhouse.plugin.mkdir(pluginId, 'global', dataDirRelative),
+            async () => { await checkPluginEffect(fence); return window.clubhouse.plugin.mkdir(pluginId, 'global', dataDirRelative); },
           );
-        } catch {
+        } catch (error) {
+          if (error instanceof PluginEffectFenceError) throw error;
           // Best-effort — don't block activation if mkdir fails or hangs
           rendererLog('core:plugins', 'warn', `Failed to create data directory for plugin "${pluginId}"`);
         }
@@ -733,9 +754,10 @@ async function activatePluginNow(
           await withTimeout(
             `workspace mkdir for "${pluginId}"`,
             PLUGIN_IPC_TIMEOUT_MS,
-            () => window.clubhouse.file.mkdir(workspaceDir),
+            async () => { await checkPluginEffect(fence); return window.clubhouse.file.mkdir(workspaceDir); },
           );
-        } catch {
+        } catch (error) {
+          if (error instanceof PluginEffectFenceError) throw error;
           rendererLog('core:plugins', 'warn', `Failed to create workspace directory for plugin "${pluginId}"`);
         }
       }
@@ -747,7 +769,7 @@ async function activatePluginNow(
         await withTimeout(
           `activate() for "${pluginId}"`,
           PLUGIN_ACTIVATE_TIMEOUT_MS,
-          () => Promise.resolve(mod.activate!(ctx, api)),
+          async () => { await checkPluginEffect(fence); return mod.activate!(ctx, api); },
         );
       }
 
@@ -760,6 +782,7 @@ async function activatePluginNow(
             // Only register if the plugin didn't already register via registerWithHotkey()
             if (!pluginHotkeyRegistry.getBinding(pluginId, cmd.id)) {
               const existing = (await import('./plugin-commands')).pluginCommandRegistry;
+              await checkPluginEffect(fence);
               if (existing.has(fullCmdId)) {
                 // Command handler was registered but no hotkey yet — add the hotkey
                 pluginHotkeyRegistry.register(
@@ -776,11 +799,13 @@ async function activatePluginNow(
     }
 
     // Update status
+    await checkPluginEffect(fence);
     store.setPluginStatus(pluginId, 'activated');
     activeContexts.set(contextKey, ctx);
     clearActivationFailure(pluginId, projectId);
     store.bumpContextRevision();
   } catch (err) {
+      if (err instanceof PluginEffectFenceError) throw err;
     const errMsg = err instanceof Error ? err.message : String(err);
     const errStack = err instanceof Error ? err.stack : undefined;
     rendererLog('core:plugins', 'error', `Error activating plugin "${pluginId}"`, {
@@ -789,11 +814,12 @@ async function activatePluginNow(
     // Store a detailed error: message on first line, stack on subsequent lines
     const errorDetail = errStack ? `Activation failed: ${errMsg}\n${errStack}` : `Activation failed: ${errMsg}`;
     store.setPluginStatus(pluginId, 'errored', errorDetail);
-    recordActivationFailure(pluginId, projectId, projectPath);
+    if (!fence) recordActivationFailure(pluginId, projectId, projectPath);
   }
 }
 
-export async function deactivatePlugin(pluginId: string, projectId?: string): Promise<void> {
+export async function deactivatePlugin(pluginId: string, projectId?: string, fence?: PluginEffectFence): Promise<void> {
+  await checkPluginEffect(fence);
   const store = usePluginStore.getState();
   const contextKey = projectId ? `${pluginId}:${projectId}` : pluginId;
   const ctx = activeContexts.get(contextKey);
@@ -808,6 +834,7 @@ export async function deactivatePlugin(pluginId: string, projectId?: string): Pr
   const subs = [...ctx.subscriptions].reverse();
   ctx.subscriptions = [];
   for (const sub of subs) {
+    await checkPluginEffect(fence);
     try {
       sub.dispose();
     } catch (err) {
@@ -840,8 +867,11 @@ export async function deactivatePlugin(pluginId: string, projectId?: string): Pr
       const mod = store.modules[pluginId];
       if (mod?.deactivate) {
         try {
+          await checkPluginEffect(fence);
           await mod.deactivate();
+          await checkPluginEffect(fence);
         } catch (err) {
+          if (err instanceof PluginEffectFenceError) throw err;
           rendererLog('core:plugins', 'error', `Error in deactivate for ${pluginId}`, {
             meta: { pluginId, error: err instanceof Error ? err.message : String(err) },
           });
@@ -849,6 +879,7 @@ export async function deactivatePlugin(pluginId: string, projectId?: string): Pr
       }
     }
 
+    await checkPluginEffect(fence);
     // Clean up hotkeys and styles
     pluginHotkeyRegistry.clearPlugin(pluginId);
     removeStyles(pluginId);
@@ -903,7 +934,8 @@ export function getActiveContext(pluginId: string, projectId?: string): PluginCo
  *
  * Built-in plugins cannot be hot-reloaded.
  */
-export async function hotReloadPlugin(pluginId: string): Promise<void> {
+export async function hotReloadPlugin(pluginId: string, fence?: PluginEffectFence): Promise<void> {
+  await checkPluginEffect(fence);
   const store = usePluginStore.getState();
   const entry = store.plugins[pluginId];
 
@@ -938,18 +970,21 @@ export async function hotReloadPlugin(pluginId: string): Promise<void> {
   );
   for (const key of activeKeys) {
     const ctx = activeContexts.get(key);
-    await deactivatePlugin(pluginId, ctx?.projectId);
+    await deactivatePlugin(pluginId, ctx?.projectId, fence);
   }
 
   // If the plugin had no active contexts, ensure module cleanup
   if (activeKeys.length === 0) {
+    await checkPluginEffect(fence);
     store.removePluginModule(pluginId);
   }
 
   // 3. Re-read manifest from disk (with retry for in-flight file writes)
   let discovered: { manifest: unknown; pluginPath: string; fromMarketplace: boolean } | undefined;
   for (let attempt = 0; attempt < 2; attempt++) {
+    await checkPluginEffect(fence);
     const communityPlugins = await window.clubhouse.plugin.discoverCommunity();
+    await checkPluginEffect(fence);
     discovered = communityPlugins.find(
       (p: { pluginPath: string }) => p.pluginPath === entry.pluginPath
     );
@@ -962,6 +997,7 @@ export async function hotReloadPlugin(pluginId: string): Promise<void> {
 
   if (!discovered) {
     rendererLog('core:plugins', 'error', `Plugin ${pluginId} no longer found at ${entry.pluginPath}`);
+    await checkPluginEffect(fence);
     store.setPluginStatus(pluginId, 'errored', 'Plugin files not found after update');
     return;
   }
@@ -973,6 +1009,7 @@ export async function hotReloadPlugin(pluginId: string): Promise<void> {
     });
     // Keep the refused update's API version on the entry, so Settings and the
     // removed-API notice name the version that was refused, not the old one.
+    await checkPluginEffect(fence);
     store.registerPlugin(
       { ...entry.manifest, engine: { ...entry.manifest.engine, api: declaredApiVersion(discovered.manifest) } },
       entry.source, entry.pluginPath, 'incompatible', validation.errors.join('; '),
@@ -990,23 +1027,24 @@ export async function hotReloadPlugin(pluginId: string): Promise<void> {
   );
 
   if (escalatedPerms.length > 0) {
-    rendererLog('core:plugins', 'warn', `Plugin ${pluginId} update requires new permissions`, {
-      meta: { pluginId, newVersion: validation.manifest.version, addedPermissions: escalatedPerms },
-    });
-
-    // Register the updated manifest but set status to pending-approval
-    // so the plugin doesn't activate until the user approves.
+    await checkPluginEffect(fence);
     store.registerPlugin(validation.manifest, entry.source, entry.pluginPath, 'pending-approval');
-    // Refresh trusted manifest from disk (main process re-reads it)
-    await window.clubhouse.plugin.refreshManifestFromDisk(pluginId);
     store.setPendingPermissions(pluginId, escalatedPerms);
+    // A remote refresh never admits or approves escalated permissions. Local approval controls own the next step.
+    if (!fence) await window.clubhouse.plugin.refreshManifestFromDisk(pluginId);
     return;
   }
 
   // 5. Re-register with updated manifest (preserve original source)
+  await checkPluginEffect(fence);
   store.registerPlugin(validation.manifest, entry.source, entry.pluginPath, 'registered');
   // Refresh trusted manifest from disk (main process re-reads it)
-  await window.clubhouse.plugin.refreshManifestFromDisk(pluginId);
+  await checkPluginEffect(fence);
+  if (fence) {
+    if (!fence.refreshManifest) throw new PluginEffectFenceError();
+    await fence.refreshManifest();
+  } else await window.clubhouse.plugin.refreshManifestFromDisk(pluginId);
+  await checkPluginEffect(fence);
 
   // 6. Re-activate in all enabled scopes. We use the snapshotted enabled
   //    state rather than just activeContexts, so project-scoped contexts
@@ -1015,7 +1053,7 @@ export async function hotReloadPlugin(pluginId: string): Promise<void> {
 
   // Helper to attempt activation and track errors
   const tryActivate = async (projectId?: string, projectPath?: string) => {
-    await activatePlugin(pluginId, projectId, projectPath);
+    await activatePlugin(pluginId, projectId, projectPath, fence);
     const postEntry = usePluginStore.getState().plugins[pluginId];
     if (postEntry?.status === 'errored') {
       const label = projectId ? `project ${projectId}` : 'app';

@@ -993,6 +993,8 @@ export const ATTR = {
    */
   ipcChannel: enumAttr('clubhouse.ipc.channel', [...ipcChannelNames(), 'other']),
   annexRoute: enumAttr('clubhouse.annex.route', [
+    'GET /api/v1/app/settings',
+    'PATCH /api/v1/app/settings',
     'POST /api/v1/mobile/agents/:id/attachments',
     'GET /api/v1/mobile/agents/:id/content',
     'GET /api/v1/mobile/agents/:id/link',
@@ -1031,6 +1033,9 @@ export const ATTR = {
     'GET /api/v1/mobile/agents/:id/settings',
     'GET /api/v1/mobile/helper-routing',
     'GET /api/v1/mobile/dispatcher/settings',
+    'GET /api/v1/marketplace/catalog',
+    'GET /api/v1/marketplace/operations/:id',
+    'POST /api/v1/marketplace/operations',
     'GET /api/v1/identity',
     'GET /api/v1/annex/status',
     'GET /api/v1/status',
