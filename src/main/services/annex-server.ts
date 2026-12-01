@@ -6639,7 +6639,7 @@ async function handleFileWatchRoute(ctx: AnnexRouteContext, match: RegExpMatchAr
       if (intent.target.root !== undefined && path.resolve(intent.target.root) !== path.resolve(root)) throw new RemoteFileWatchError('watch_target_retired');
       const check = () => { paired(); scope.current(); if (!projectWitness.current() || !selectedCurrent()) throw new RemoteFileWatchError('watch_target_retired'); };
       const current = Object.assign(async () => { check(); }, { check });
-      const host = getFileWatchHost(), answer = await host.start(owner, raw.window, intent, fileWatchTarget(root, intent.glob, current, listener => scope.onRetired(listener)));
+      const host = getFileWatchHost(), answer = await host.start(owner, raw.window, intent, fileWatchTarget(root, intent.glob, current, listener => scope.onRetired(listener)), JSON.stringify([principal.fingerprint, principal.pin, pairing.key]));
       const abandon = () => { if (!ctx.res.writableFinished) { try { host.stop(owner, raw.window, answer); } catch { /* The original lease is already closed. */ } } };
       ctx.res.once('close', abandon); ctx.res.once('finish', () => ctx.res.off('close', abandon));
       try { requestCurrent(); check(); sendJson(ctx.res, 200, answer); }
@@ -6657,7 +6657,7 @@ async function handleFileWatchRoute(ctx: AnnexRouteContext, match: RegExpMatchAr
     if (!after || !/^(0|[1-9][0-9]*)$/.test(after)) throw new RemoteFileWatchError('watch_invalid');
     const controller = new AbortController(), abort = () => { if (!ctx.res.writableFinished) controller.abort(); };
     ctx.req.once('aborted', abort); ctx.res.once('close', abort);
-    try { const batch = await host.poll(owner, window, credential, Number(after), controller.signal); requestCurrent(); sendJson(ctx.res, 200, batch); }
+    try { await host.poll(owner, window, credential, Number(after), controller.signal); requestCurrent(); sendJson(ctx.res, 200, host.currentBatch(owner, window, credential)); }
     finally { ctx.req.off('aborted', abort); ctx.res.off('close', abort); }
   } catch (error) {
     if (isBodyTooLarge(error)) { refuseOversizedBody(ctx.req, ctx.res); return; }

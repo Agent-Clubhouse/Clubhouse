@@ -10,7 +10,7 @@ export interface RemoteWatchTarget {
   open(sink: RemoteWatchSink): Promise<RemoteWatchSource>;
 }
 interface Entry {
-  id: string; token: string; generation: string; owner: string; window: string; target: RemoteWatchTarget;
+  id: string; token: string; generation: string; owner: string; pair: string; window: string; target: RemoteWatchTarget;
   source?: RemoteWatchSource; retired: boolean; opening: boolean; expires: number; sequence: number;
   events: Array<{ sequence: number; event: RemoteFileWatchEvent }>; ack: number; bytes: number; state: RemoteFileWatchBatch['state']; error?: string;
   waiter?: { after: number; resolve(value: RemoteFileWatchBatch): void; reject(error: Error): void; cleanup(): void };
@@ -64,16 +64,17 @@ export class RemoteFileWatches {
   private lookup(owner: string, window: string, ticket: RemoteFileWatchTicket, closed = false) {
     const r = this.entries.get(ticket.watch);
     if (!r || r.owner !== owner || r.window !== window || r.token !== ticket.token || r.generation !== ticket.generation) return fail('watch_unavailable');
+    if (r.retired && r.expires <= this.now()) { this.entries.delete(r.id); return fail('watch_unavailable'); }
     // Even a minimal terminal disposition is private to the original live stream/owner.
     try { r.target.current(); } catch { this.close(r, 'watch_authorization_revoked'); return fail('watch_authorization_revoked'); }
     if (!r.retired || !closed) this.current(r); return r;
   }
-  async start(owner: string, window: string, intent: RemoteFileWatchIntent, target: RemoteWatchTarget): Promise<RemoteFileWatchTicket> {
+  async start(owner: string, window: string, intent: RemoteFileWatchIntent, target: RemoteWatchTarget, pair = owner): Promise<RemoteFileWatchTicket> {
     target.current();
     if (intent.version !== 1 || typeof intent.glob !== 'string' || !intent.glob || Buffer.byteLength(intent.glob) > LIMIT.pathBytes) return fail('watch_invalid');
-    if (this.entries.size >= LIMIT.host * 2 || [...this.entries.values()].filter(r => !r.retired).length >= LIMIT.host || [...this.entries.values()].filter(r => !r.retired && r.owner === owner).length >= LIMIT.perPair
-      || [...this.entries.values()].filter(r => !r.retired && r.owner === owner && r.window === window).length >= LIMIT.perWindow) return fail('watch_busy');
-    const r: Entry = { id: randomUUID(), token: randomBytes(32).toString('hex'), generation: randomUUID(), owner, window, target,
+    if (this.entries.size >= LIMIT.host * 2 || [...this.entries.values()].filter(r => !r.retired).length >= LIMIT.host || [...this.entries.values()].filter(r => !r.retired && r.pair === pair).length >= LIMIT.perPair
+      || [...this.entries.values()].filter(r => !r.retired && r.pair === pair && r.window === window).length >= LIMIT.perWindow) return fail('watch_busy');
+    const r: Entry = { id: randomUUID(), token: randomBytes(32).toString('hex'), generation: randomUUID(), owner, pair, window, target,
       retired: false, opening: true, expires: this.now() + LIMIT.leaseMs, sequence: 0, ack: 0, events: [], bytes: 0, state: 'active' };
     this.entries.set(r.id, r); this.schedule();
     try {
@@ -117,6 +118,8 @@ export class RemoteFileWatches {
       r.waiter = waiting; signal.addEventListener('abort', aborted, { once: true }); if (signal.aborted) aborted();
     });
   }
+  /** Last-await route fence: a stopped/failed lease cannot publish a previously resolved active batch. */
+  currentBatch(owner: string, window: string, ticket: RemoteFileWatchTicket): RemoteFileWatchBatch { return this.batch(this.lookup(owner, window, ticket, true)); }
   stop(owner: string, window: string, ticket: RemoteFileWatchTicket) { this.close(this.lookup(owner, window, ticket, true), 'watch_stopped'); this.schedule(); }
   dispose() { this.unsubscribe(); clearTimeout(this.timer); for (const r of this.entries.values()) this.close(r, 'watch_host_stopped'); this.entries.clear(); }
 }

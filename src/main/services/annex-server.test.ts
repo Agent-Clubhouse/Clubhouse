@@ -13920,6 +13920,20 @@ describe('annex-server', () => {
           await f.sub.ask('DELETE', `/api/v1/file-watches/${ticket.watch}`, undefined, undefined, header); expect(f.closes[0]).toHaveBeenCalledTimes(1);
         } finally { await f.close(); }
       });
+      it('watch route rechecks the original stream after poll resolution before publishing any private events', async () => {
+        const f = await privateWatchFixture();
+        try {
+          const ticket = (await f.begin()).body, poll = RemoteFileWatches.prototype.poll;
+          vi.spyOn(RemoteFileWatches.prototype, 'poll').mockImplementationOnce(async function (...args) {
+            const answer = await poll.apply(this, args); f.sub.virtual()[0].emit('close'); return answer;
+          });
+          const pending = f.sub.ask('GET', `/api/v1/file-watches/${ticket.watch}/events?after=0`, undefined, undefined, f.credential(ticket));
+          await fsp.writeFile(path.join(f.project.path, 'inert.txt'), 'not-published');
+          const answer = await pending;
+          expect(answer).toMatchObject({ status: 403, body: { error: 'watch_authorization_revoked' } });
+          expect(JSON.stringify(answer)).not.toContain('inert.txt'); expect(f.closes[0]).toHaveBeenCalledTimes(1);
+        } finally { await f.close(); }
+      });
       it('watch route cancels the actual host long poll and native watch when its original reverse request is cancelled', async () => {
         const f = await privateWatchFixture();
         try {

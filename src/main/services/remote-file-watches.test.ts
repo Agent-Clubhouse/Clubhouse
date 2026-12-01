@@ -104,3 +104,19 @@ it('forgets closed credentials after bounded tombstone expiry and accepts a dist
   expect(() => service.stop('original-pair', 'original-window', ticket)).toThrow('watch_unavailable');
   const next = await start(); expect(next.watch).not.toBe(ticket.watch); expect(target.open).toHaveBeenCalledTimes(2); expect(close).toHaveBeenCalledTimes(1);
 });
+
+it('final route publication drops a resolved batch after failure/disposal and refuses retired stream authority', async () => {
+  const ticket = await start(); sink.events([{ type: 'modified', path: 'private.txt' }]);
+  expect((await poll(ticket)).events).toEqual([{ type: 'modified', path: 'private.txt' }]);
+  sink.error('private-native-error'); expect(service.currentBatch('original-pair', 'original-window', ticket)).toMatchObject({ state: 'closed', events: [] });
+  live = false; expect(() => service.currentBatch('original-pair', 'original-window', ticket)).toThrow('watch_authorization_revoked');
+});
+
+it('shares pairing/window limits across direct and reverse owners without allowing cross-transport lookup', async () => {
+  const tickets = [];
+  for (let i = 0; i < LIMIT.perWindow; i++) tickets.push(await service.start(i % 2 ? 'direct-owner' : 'reverse-owner', 'same-window', intent, target, 'effective-pair'));
+  await expect(service.start('reverse-owner', 'same-window', intent, target, 'effective-pair')).rejects.toThrow('watch_busy');
+  for (let i = 0; i < LIMIT.perWindow; i++) await service.start(i % 2 ? 'direct-owner' : 'reverse-owner', 'other-window', intent, target, 'effective-pair');
+  await expect(service.start('direct-owner', 'third-window', intent, target, 'effective-pair')).rejects.toThrow('watch_busy');
+  await expect(service.poll('direct-owner', 'same-window', tickets[0], 0, signal())).rejects.toThrow('watch_unavailable'); expect(close).not.toHaveBeenCalled();
+});
