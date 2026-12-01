@@ -1,0 +1,418 @@
+{
+  "capability": {
+    "errors": [
+      "invalid_path",
+      "path_denied",
+      "invalid_range",
+      "unsupported",
+      "too_large",
+      "changed",
+      "session_budget",
+      "stale_target",
+      "authorization_revoked",
+      "ENOENT"
+    ],
+    "list": {
+      "pageEntries": 500
+    },
+    "operations": [
+      "capabilities",
+      "stat",
+      "read",
+      "list"
+    ],
+    "read": {
+      "align": [
+        "utf8"
+      ],
+      "chunkBytes": 262144,
+      "maxFileBytes": 67108864,
+      "sessionTtlMs": 300000
+    },
+    "route": {
+      "method": "POST",
+      "path": "/api/v1/projects/{projectId}/files/operation"
+    },
+    "scopes": [
+      "project",
+      "agentWorktree"
+    ],
+    "version": 1
+  },
+  "cases": {
+    "binary": {
+      "request": {
+        "op": "read",
+        "path": "data.bin"
+      },
+      "response": {
+        "data": "AP+AAQ==",
+        "encoding": "base64",
+        "eof": true,
+        "length": 4,
+        "mime": "application/octet-stream",
+        "name": "data.bin",
+        "offset": 0,
+        "session": "<session>",
+        "total": 4,
+        "truncated": false,
+        "version": "<version>"
+      }
+    },
+    "capabilities": {
+      "request": {
+        "op": "capabilities"
+      },
+      "response": {
+        "chunkBytes": 262144,
+        "pageEntries": 500,
+        "protocol": 1,
+        "reviewBytes": 67108864,
+        "sessionTtlMs": 300000,
+        "stagedDiskBytes": 67108864,
+        "stagedIdleMs": 30000,
+        "stagedSessions": 8,
+        "stagedWriteBytes": 8388608,
+        "writeBytes": 524288
+      }
+    },
+    "changedFirstChunk": {
+      "request": {
+        "length": 3,
+        "offset": 0,
+        "op": "read",
+        "path": "live.txt"
+      },
+      "response": {
+        "data": "YWJj",
+        "encoding": "base64",
+        "eof": false,
+        "length": 3,
+        "mime": "application/octet-stream",
+        "name": "live.txt",
+        "next": 3,
+        "offset": 0,
+        "session": "<session>",
+        "total": 6,
+        "truncated": true,
+        "version": "<version>"
+      }
+    },
+    "changedNextChunk": {
+      "error": "changed",
+      "request": {
+        "length": 3,
+        "offset": 3,
+        "op": "read",
+        "path": "live.txt",
+        "session": "<session>",
+        "version": "<version>"
+      }
+    },
+    "image": {
+      "request": {
+        "op": "read",
+        "path": "pic.png"
+      },
+      "response": {
+        "data": "iVBORw==",
+        "encoding": "base64",
+        "eof": true,
+        "length": 4,
+        "mime": "image/png",
+        "name": "pic.png",
+        "offset": 0,
+        "session": "<session>",
+        "total": 4,
+        "truncated": false,
+        "version": "<version>"
+      }
+    },
+    "listCursorChanged": {
+      "error": "changed",
+      "request": {
+        "cursor": "<version>:500",
+        "op": "list",
+        "path": "big"
+      }
+    },
+    "listFolder": {
+      "request": {
+        "op": "list",
+        "path": "docs"
+      },
+      "response": {
+        "entries": [
+          {
+            "isDirectory": false,
+            "kind": "file",
+            "name": "readme.md",
+            "path": "<root>/docs/readme.md",
+            "size": 7
+          },
+          {
+            "isDirectory": true,
+            "kind": "directory",
+            "name": "sub",
+            "path": "<root>/docs/sub"
+          }
+        ],
+        "truncated": false,
+        "version": "<version>"
+      }
+    },
+    "listPage1": {
+      "request": {
+        "op": "list",
+        "path": "big"
+      },
+      "response": {
+        "cursor": "<version>:500",
+        "entries": {
+          "count": 500,
+          "first": {
+            "isDirectory": false,
+            "kind": "file",
+            "name": "f000",
+            "path": "<root>/big/f000",
+            "size": 0
+          },
+          "last": {
+            "isDirectory": false,
+            "kind": "file",
+            "name": "f499",
+            "path": "<root>/big/f499",
+            "size": 0
+          }
+        },
+        "truncated": true,
+        "version": "<version>"
+      }
+    },
+    "listPage2": {
+      "request": {
+        "cursor": "<version>:500",
+        "op": "list",
+        "path": "big"
+      },
+      "response": {
+        "entries": [
+          {
+            "isDirectory": false,
+            "kind": "file",
+            "name": "f500",
+            "path": "<root>/big/f500",
+            "size": 0
+          }
+        ],
+        "truncated": false,
+        "version": "<version>"
+      }
+    },
+    "longLineChunk1": {
+      "request": {
+        "op": "read",
+        "path": "long.txt"
+      },
+      "response": {
+        "data": "<349528 base64 characters>",
+        "encoding": "base64",
+        "eof": false,
+        "length": 262144,
+        "mime": "application/octet-stream",
+        "name": "long.txt",
+        "next": 262144,
+        "offset": 0,
+        "session": "<session>",
+        "total": 300000,
+        "truncated": true,
+        "version": "<version>"
+      }
+    },
+    "longLineChunk2": {
+      "request": {
+        "offset": 262144,
+        "op": "read",
+        "path": "long.txt",
+        "session": "<session>",
+        "version": "<version>"
+      },
+      "response": {
+        "data": "<50476 base64 characters>",
+        "encoding": "base64",
+        "eof": true,
+        "length": 37856,
+        "mime": "application/octet-stream",
+        "name": "long.txt",
+        "offset": 262144,
+        "session": "<session>",
+        "total": 300000,
+        "truncated": false,
+        "version": "<version>"
+      }
+    },
+    "pdf": {
+      "request": {
+        "op": "read",
+        "path": "doc.pdf"
+      },
+      "response": {
+        "data": "JVBERi0xLjQK",
+        "encoding": "base64",
+        "eof": true,
+        "length": 9,
+        "mime": "application/pdf",
+        "name": "doc.pdf",
+        "offset": 0,
+        "session": "<session>",
+        "total": 9,
+        "truncated": false,
+        "version": "<version>"
+      }
+    },
+    "refusedEmptyPath": {
+      "error": "invalid_path",
+      "request": {
+        "op": "read",
+        "path": ""
+      }
+    },
+    "refusedFolder": {
+      "error": "unsupported",
+      "request": {
+        "op": "read",
+        "path": "docs"
+      }
+    },
+    "refusedLengthOverChunk": {
+      "error": "invalid_range",
+      "request": {
+        "length": 262145,
+        "op": "read",
+        "path": "notes.txt"
+      }
+    },
+    "refusedOutsideRoot": {
+      "error": "path_denied",
+      "request": {
+        "op": "read",
+        "path": "../outside.txt"
+      }
+    },
+    "refusedTooLarge": {
+      "error": "too_large",
+      "request": {
+        "op": "read",
+        "path": "huge.bin"
+      }
+    },
+    "stat": {
+      "request": {
+        "op": "stat",
+        "path": "notes.txt"
+      },
+      "response": {
+        "isDirectory": false,
+        "isFile": true,
+        "modifiedAt": "<ms>",
+        "size": 9,
+        "version": "<version>"
+      }
+    },
+    "textChunk1Aligned": {
+      "request": {
+        "align": "utf8",
+        "length": 4,
+        "offset": 0,
+        "op": "read",
+        "path": "notes.txt"
+      },
+      "response": {
+        "data": "YWI=",
+        "encoding": "base64",
+        "eof": false,
+        "length": 2,
+        "mime": "application/octet-stream",
+        "name": "notes.txt",
+        "next": 2,
+        "offset": 0,
+        "session": "<session>",
+        "total": 9,
+        "truncated": true,
+        "version": "<version>"
+      }
+    },
+    "textChunk2Aligned": {
+      "request": {
+        "align": "utf8",
+        "length": 4,
+        "offset": 2,
+        "op": "read",
+        "path": "notes.txt",
+        "session": "<session>",
+        "version": "<version>"
+      },
+      "response": {
+        "data": "8J+Smw==",
+        "encoding": "base64",
+        "eof": false,
+        "length": 4,
+        "mime": "application/octet-stream",
+        "name": "notes.txt",
+        "next": 6,
+        "offset": 2,
+        "session": "<session>",
+        "total": 9,
+        "truncated": true,
+        "version": "<version>"
+      }
+    },
+    "textChunk3AlignedLast": {
+      "request": {
+        "align": "utf8",
+        "length": 4,
+        "offset": 6,
+        "op": "read",
+        "path": "notes.txt",
+        "session": "<session>",
+        "version": "<version>"
+      },
+      "response": {
+        "data": "Y2QK",
+        "encoding": "base64",
+        "eof": true,
+        "length": 3,
+        "mime": "application/octet-stream",
+        "name": "notes.txt",
+        "offset": 6,
+        "session": "<session>",
+        "total": 9,
+        "truncated": false,
+        "version": "<version>"
+      }
+    },
+    "textChunkUnaligned": {
+      "request": {
+        "length": 4,
+        "offset": 0,
+        "op": "read",
+        "path": "notes.txt"
+      },
+      "response": {
+        "data": "YWLwnw==",
+        "encoding": "base64",
+        "eof": false,
+        "length": 4,
+        "mime": "application/octet-stream",
+        "name": "notes.txt",
+        "next": 4,
+        "offset": 0,
+        "session": "<session>",
+        "total": 9,
+        "truncated": true,
+        "version": "<version>"
+      }
+    }
+  },
+  "note": "Every case is a request body for POST /api/v1/projects/{projectId}/files/operation and what the host answers: a result, or {\"error\": code}. Generated by annex-project-files-contract.test.ts from the real service on temporary files, so nothing here is hand-written. Values that differ per run are placeholders: \"<version>\" (a file or folder version, and the part of a list cursor before the colon), \"<session>\" (a read session), \"<ms>\" (a time), \"<root>\" (the project root on the host; a path in an answer is the host's own, in its separators), and \"<N base64 characters>\" for a large \"data\". Send the real session and version back on each later chunk of a file, and the real cursor for the next page. Files: notes.txt is the 9 bytes of \"ab\" + U+1F49B + \"cd\\n\"; data.bin is the bytes 00 FF 80 01; long.txt is 300000 \"x\"; live.txt is \"abcdef\" and is then replaced by \"ABCDEFGH\". big has 501 files named f000 to f500 and is listed 500 at a time; the answer shows the count and the first and last entry of a full page. A larger-than-limit file is 64 MiB + 1 byte."
+}
