@@ -1,3 +1,6 @@
+import { OperationReceipts, operationIntentHash } from './operation-receipts';
+import { OPERATION_RECEIPT_FIELD } from '../../shared/operation-receipt';
+import type { OperationReply } from '../../shared/operation-receipt';
 import { SNAPSHOT_VERSIONS, negotiateSnapshotVersion, snapshotVersionsFromQuery, type SnapshotVersions } from '../../shared/annex-snapshot-protocol';
 import { ANNEX_CLIENT_HEADER, ANNEX_SERVER_HEADER, parseAnnexClientHeader, parseAnnexClientInfo, serializeAnnexClientHeader, type AnnexClientInfo } from '../../shared/annex-client-info';
 import { localAnnexClientInfo } from './annex-client-info';
@@ -221,6 +224,7 @@ function isAllowedCorsOrigin(origin: string): boolean {
 
 // Pairing port (plain HTTP): POST /pair, GET /api/v1/identity, OPTIONS
 const mobileCommands = new MobileCommandService();
+const operationReceipts = new OperationReceipts();
 const mobileAttachments = new MobileAttachmentService();
 /** Explicit session-only mobile pairing never writes the peer store. */
 const mobileSessionPeers = new Map<string, AnnexPeer>();
@@ -3482,14 +3486,56 @@ async function handleGitCommitDiffRoute(ctx: AnnexRouteContext, match: RegExpMat
   }
 }
 
+/** Captured before discovery/body I/O; session-only pairings use the same effective authorizer. */
+function operationOwner(ctx: AnnexRouteContext): string | undefined {
+  const pairing = commandPairing(ctx);
+  return pairing ? JSON.stringify([ctx.principal.fingerprint, pairing]) : undefined;
+}
+
+async function handleOperationCapabilitiesRoute(ctx: AnnexRouteContext): Promise<void> {
+  ctx.res.setHeader('Cache-Control', 'no-store');
+  if (ctx.requireMtls()) return;
+  sendJson(ctx.res, 200, operationReceipts.capabilities());
+}
+
+async function handleOperationReceiptRoute(ctx: AnnexRouteContext): Promise<void> {
+  ctx.res.setHeader('Cache-Control', 'no-store');
+  if (ctx.requireMtls()) return;
+  const query = new URL(ctx.url, 'https://localhost').searchParams;
+  if (['epoch', 'intentId', 'intentHash'].some(key => query.getAll(key).length !== 1)) {
+    sendJson(ctx.res, 400, { error: 'invalid_operation_receipt' }); return;
+  }
+  // Retained authorization scope survives successful deletion. No agent lookup or action occurs here.
+  const reply = operationReceipts.lookup(operationOwner(ctx), query.get('epoch'), query.get('intentId'), query.get('intentHash'));
+  sendJson(ctx.res, reply.status, reply.body);
+}
+
+async function replyToOperation(ctx: AnnexRouteContext, body: Record<string, unknown>, owner: string | undefined,
+  run: () => Promise<OperationReply>): Promise<void> {
+  const current = () => !!owner && operationOwner(ctx) === owner && reverseRequestLive(ctx.req);
+  const guarded = async () => current() ? run() : { status: 403, body: { error: 'authorization_revoked' } };
+  const reply = body[OPERATION_RECEIPT_FIELD] === undefined ? await guarded()
+    : owner ? await operationReceipts.execute(owner, body[OPERATION_RECEIPT_FIELD], operationIntentHash(ctx.url.split('?')[0], body), guarded)
+      : { status: 403, body: { error: 'authorization_revoked' } };
+  if (!current()) { sendJson(ctx.res, 403, { error: 'authorization_revoked' }); return; }
+  ctx.res.setHeader('Cache-Control', 'no-store');
+  sendJson(ctx.res, reply.status, reply.body);
+}
+
 async function handleGitOperationRoute(ctx: AnnexRouteContext, match: RegExpMatchArray): Promise<void> {
   if (ctx.requireMtls()) return;
+  const owner = operationOwner(ctx);
   const projectId = decodeURIComponent(match[1]);
   if (refuseDispatcherGit(ctx, projectId)) return;
   const operation = match[2];
   const project = await findProjectById(projectId);
   if (!project) { sendJson(ctx.res, 404, { error: 'project_not_found' }); return; }
   readJsonBody(ctx, async (body) => {
+    await replyToOperation(ctx, body, owner, async () => {
+    const latest = await findProjectById(projectId);
+    if (latest?.path !== project.path || operationOwner(ctx) !== owner || !reverseRequestLive(ctx.req)) {
+      return { status: 409, body: { error: 'operation_target_changed' } };
+    }
     try {
       let result;
       switch (operation) {
@@ -3503,12 +3549,13 @@ async function handleGitOperationRoute(ctx: AnnexRouteContext, match: RegExpMatc
         case 'checkout': result = await gitService.checkout(project.path, body.branch as string); break;
         case 'stash': result = await gitService.stash(project.path); break;
         case 'stash-pop': result = await gitService.stashPop(project.path); break;
-        default: sendJson(ctx.res, 400, { error: 'unknown_operation' }); return;
+        default: return { status: 400, body: { error: 'unknown_operation' } };
       }
-      sendJson(ctx.res, 200, result);
+      return { status: 200, body: result };
     } catch (err) {
-      sendJson(ctx.res, 500, { error: err instanceof Error ? err.message : 'git_operation_failed' });
+      return { status: 500, body: { error: err instanceof Error ? err.message : 'git_operation_failed' } };
     }
+    });
   });
 }
 
@@ -3686,6 +3733,7 @@ async function handleDurableCreationRoute(ctx: AnnexRouteContext, match: RegExpM
 
 async function handleDurableDeleteRoute(ctx: AnnexRouteContext, match: RegExpMatchArray): Promise<void> {
   if (ctx.requireMtls()) return;
+  const owner = operationOwner(ctx);
   const projectId = decodeURIComponent(match[1]);
   const agentId = decodeURIComponent(match[2]);
   const project = await findProjectById(projectId);
@@ -3698,16 +3746,22 @@ async function handleDurableDeleteRoute(ctx: AnnexRouteContext, match: RegExpMat
     const helpers = body.helpers;
     if (helpers !== undefined && helpers !== 'dispose' && helpers !== 'keep') { sendJson(ctx.res, 400, { error: 'invalid_helpers' }); return; }
     const choice = helpers as HelperDeleteChoice | undefined;
+    await replyToOperation(ctx, body, owner, async () => {
+    const latest = await findProjectById(projectId);
+    if (latest?.path !== project.path || operationOwner(ctx) !== owner || !reverseRequestLive(ctx.req)) {
+      return { status: 409, body: { error: 'operation_target_changed' } };
+    }
     try {
       // The same service as the local delete (#3199): an orchestrator's helpers
       // are settled first, and it refuses the same way (a choice to make, the Dispatcher).
       const result = await deleteAgent(project.path, agentId, { mode, helpers: choice });
       // Disposed helpers leave every window even when the agent itself stayed.
       if (result.ok || (result.helpers?.helperIds?.length ?? 0) > 0) broadcastSnapshotRefresh();
-      sendJson(ctx.res, 200, result);
+      return { status: 200, body: result };
     } catch (err) {
-      sendJson(ctx.res, 500, { error: err instanceof Error ? err.message : 'delete_failed' });
+      return { status: 500, body: { error: err instanceof Error ? err.message : 'delete_failed' } };
     }
+    });
   });
 }
 
@@ -5271,6 +5325,8 @@ const ANNEX_HTTP_ROUTE_TABLE: AnnexHttpRoute[] = [
   { method: 'POST', pattern: /^\/api\/v1\/mobile\/agents\/([^/]+)\/attachments$/, handler: handleMobileAttachmentRoute },
   { method: 'GET', pattern: /^\/api\/v1\/mobile\/agents\/([^/]+)\/content(\?.*)?$/, handler: handleMobileContentRoute },
   { method: 'GET', pattern: /^\/api\/v1\/mobile\/agents\/([^/]+)\/link(\?.*)?$/, handler: handleMobileLinkRoute },
+  { method: 'GET', pattern: /^\/api\/v1\/operations\/capabilities$/, handler: handleOperationCapabilitiesRoute },
+  { method: 'GET', pattern: /^\/api\/v1\/operations\/receipt(?:\?.*)?$/, handler: handleOperationReceiptRoute },
   { method: 'GET', pattern: /^\/api\/v1\/mobile\/capabilities$/, handler: handleMobileCapabilitiesRoute },
   { method: 'GET', pattern: /^\/api\/v1\/mobile\/network$/, handler: handleMobileNetworkRoute },
   { method: 'POST', pattern: /^\/api\/v1\/mobile\/network\/members$/, handler: handleMobileNetworkMembersRoute },
@@ -7114,6 +7170,7 @@ export function stop(): void {
   eventReplay.reset();
   permissionQueue.reset();
   mobileCommands.reset();
+  operationReceipts.reset();
   mobileAttachments.reset();
   mobileSessionPeers.clear();
   devicesChanged();

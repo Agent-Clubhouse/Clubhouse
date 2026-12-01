@@ -564,6 +564,7 @@ export const IPC = {
     PTY_REATTACH_SHELL: 'annex-client:pty-reattach-shell',
     CLIPBOARD_IMAGE: 'annex-client:clipboard-image',
     GIT_OPERATION: 'annex-client:git-operation',
+    OPERATION_RECEIPT: 'annex-client:operation-receipt',
     CHAT_PAGE: 'annex-client:chat-page',
     AGENT_SETTINGS: 'annex-client:agent-settings',
     AGENT_DETAILS: 'annex-client:agent-details',

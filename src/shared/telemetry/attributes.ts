@@ -996,6 +996,8 @@ export const ATTR = {
     'POST /api/v1/mobile/agents/:id/attachments',
     'GET /api/v1/mobile/agents/:id/content',
     'GET /api/v1/mobile/agents/:id/link',
+    'GET /api/v1/operations/capabilities',
+    'GET /api/v1/operations/receipt',
     'GET /api/v1/mobile/capabilities',
     'GET /api/v1/mobile/network',
     'POST /api/v1/mobile/network/members',

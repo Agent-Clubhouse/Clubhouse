@@ -1,3 +1,4 @@
+import { useOperationReceipt } from '../../../utils/use-operation-receipt';
 import React, { useEffect, useState, useCallback, useRef, useMemo, useSyncExternalStore } from 'react';
 import type { PluginContext, PluginAPI, PluginModule } from '../../../../shared/plugin-types';
 import type { GitInfo, GitLogEntry, GitStatusFile } from '../../../../shared/types';
@@ -134,47 +135,21 @@ export function SidebarPanel({ api }: { api: PluginAPI }) {
     return () => { if (refreshAction === refresh) refreshAction = null; };
   }, [fetchGitInfo, fetchLog]);
 
-  // File actions
-  const handleStage = useCallback(async (filePath: string) => {
-    await git.stage(filePath);
-    fetchGitInfo();
-  }, [git, fetchGitInfo]);
+  const receipt = useOperationReceipt(JSON.stringify([projectId, projectPath, scope?.agentId]));
 
-  const handleUnstage = useCallback(async (filePath: string) => {
-    await git.unstage(filePath);
-    fetchGitInfo();
-  }, [git, fetchGitInfo]);
-
-  const handleStageAll = useCallback(async () => {
-    await git.stageAll();
-    fetchGitInfo();
-  }, [git, fetchGitInfo]);
-
-  const handleUnstageAll = useCallback(async () => {
-    await git.unstageAll();
-    fetchGitInfo();
-  }, [git, fetchGitInfo]);
-
-  const handleCommit = useCallback(async () => {
+  // Every mutation uses the same uncertain-outcome gate. Checks only read the original receipt.
+  const handleStage = (filePath: string) => receipt.run(() => git.stage(filePath), fetchGitInfo);
+  const handleUnstage = (filePath: string) => receipt.run(() => git.unstage(filePath), fetchGitInfo);
+  const handleStageAll = () => receipt.run(() => git.stageAll(), fetchGitInfo);
+  const handleUnstageAll = () => receipt.run(() => git.unstageAll(), fetchGitInfo);
+  const handleCommit = () => {
     if (!commitMessage.trim()) return;
-    const result = await git.commit(commitMessage);
-    if (result.ok) {
-      gitState.setCommitMessage('');
-      fetchGitInfo();
-      fetchLog();
-    }
-  }, [git, commitMessage, fetchGitInfo, fetchLog]);
-
-  const handlePush = useCallback(async () => {
-    await git.push();
-    fetchGitInfo();
-  }, [git, fetchGitInfo]);
-
-  const handlePull = useCallback(async () => {
-    await git.pull();
-    fetchGitInfo();
-    fetchLog();
-  }, [git, fetchGitInfo, fetchLog]);
+    return receipt.run(() => git.commit(commitMessage), (result) => {
+      if (result.ok) { gitState.setCommitMessage(''); fetchGitInfo(); fetchLog(); }
+    });
+  };
+  const handlePush = () => receipt.run(() => git.push(), fetchGitInfo);
+  const handlePull = () => receipt.run(() => git.pull(), () => { fetchGitInfo(); fetchLog(); });
 
   const handleSelectFile = useCallback((filePath: string) => {
     gitState.setSelectedCommit(null);
@@ -192,21 +167,9 @@ export function SidebarPanel({ api }: { api: PluginAPI }) {
     }
   }, [git]);
 
-  const handleCheckout = useCallback(async (branch: string) => {
-    await git.checkout(branch);
-    fetchGitInfo();
-    fetchLog();
-  }, [git, fetchGitInfo, fetchLog]);
-
-  const handleStash = useCallback(async () => {
-    await git.stash();
-    fetchGitInfo();
-  }, [git, fetchGitInfo]);
-
-  const handleStashPop = useCallback(async () => {
-    await git.stashPop();
-    fetchGitInfo();
-  }, [git, fetchGitInfo]);
+  const handleCheckout = (branch: string) => receipt.run(() => git.checkout(branch), () => { fetchGitInfo(); fetchLog(); });
+  const handleStash = () => receipt.run(() => git.stash(), fetchGitInfo);
+  const handleStashPop = () => receipt.run(() => git.stashPop(), fetchGitInfo);
 
   if (!gitInfo) {
     return h('div', { className: 'flex items-center justify-center h-full text-ctp-subtext0 text-xs' }, 'Loading git status...');
@@ -221,6 +184,11 @@ export function SidebarPanel({ api }: { api: PluginAPI }) {
   const untracked = gitInfo.status.filter((f) => f.status === '??' || f.status === '?');
 
   return h('div', { className: 'flex flex-col h-full bg-ctp-mantle overflow-y-auto', 'data-testid': 'git-sidebar-panel' },
+    receipt.message && h('div', { role: 'status', className: 'px-3 py-2 text-xs text-ctp-warning', 'data-testid': 'git-operation-outcome' },
+      receipt.message,
+      receipt.pending && h('button', { className: 'ml-2 underline', disabled: receipt.busy, onClick: receipt.check }, 'Check outcome'),
+    ),
+    h('fieldset', { disabled: receipt.blocked, className: 'contents border-0 p-0 m-0 min-w-0' },
     // Branch header
     h('div', { className: 'px-3 py-2 border-b border-surface-0 flex items-center gap-2' },
       h('span', { className: 'text-xs font-medium text-ctp-text truncate' }, gitInfo.branch),
@@ -312,6 +280,7 @@ export function SidebarPanel({ api }: { api: PluginAPI }) {
           ),
         ),
       ),
+    ),
     ),
   );
 }
