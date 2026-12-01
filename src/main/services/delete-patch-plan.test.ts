@@ -18,6 +18,12 @@ const selection: DeletePatchSelection = { projectId: 'p', agentId: 'root', helpe
 let projects: Array<{ id: string; name: string; path: string }>, rows: Map<string, DurableAgentConfig[]>, allowed: boolean;
 let inspect: ReturnType<typeof vi.fn>;
 const current = () => { if (!allowed) throw new Error('original_authority_retired'); };
+function inspectionPort() {
+  const read = inspect;
+  return async (original: { projectPath: string; agentId: string }, excluded: readonly string[], check: () => void) => ({
+    work: await read(original.projectPath, original.agentId, excluded, check), head: 'a'.repeat(40), sourceVersion: 'c'.repeat(64), current: check,
+  });
+}
 const config = (id: string, project: string, extra: Partial<DurableAgentConfig> = {}): DurableAgentConfig => ({ id, name: id, color: 'blue', createdAt: `original-${id}`,
   branch: `owned/${id}`, branchStartSha: 'b'.repeat(40), worktreePath: path.join(project, 'inert-worktrees', id), ...extra });
 async function write() {
@@ -27,7 +33,7 @@ async function write() {
     await fs.writeFile(path.join(project.path, '.clubhouse/agents.json'), JSON.stringify(rows.get(project.id)));
   }
 }
-const prepare = (value = selection) => prepareHostDeletePatchPlan(value, current, { inspect });
+const prepare = (value = selection) => prepareHostDeletePatchPlan(value, current, { inspect: inspectionPort() });
 const summaries = (refs: Array<{ projectId: string; agentId: string }>): DeletePatchOutputSummary[] => refs.map(target => ({ target, base: 'b'.repeat(40), head: 'a'.repeat(40), sourceVersion: 'c'.repeat(64),
   exact: { bytes: 10, sha256: 'd'.repeat(64) }, plain: { bytes: 5, sha256: 'e'.repeat(64), scope: 'base-to-working' } }));
 beforeEach(async () => {
@@ -100,7 +106,7 @@ it.each(['registry', 'config', 'record', 'role'] as const)('refuses original %s 
   await expect(prepare()).rejects.toThrow(/patch_plan_/);
 });
 it('pins selection and read port across a held read, and detects later human review drift', async () => {
-  const input = { ...selection }, ports = { inspect }; let release!: () => void;
+  const input = { ...selection }, ports = { inspect: inspectionPort() }; let release!: () => void;
   const originalInspect = inspect.getMockImplementation()!;
   inspect.mockImplementationOnce(async (...args) => { await new Promise<void>(resolve => { release = resolve; }); return originalInspect(...args); });
   const pending = prepareHostDeletePatchPlan(input, current, ports);
@@ -176,4 +182,18 @@ it('binds the actual host review to the existing human reviewedDigest model with
   expect(retain).toHaveBeenCalledExactlyOnceWith(digest); expect(complete).toHaveBeenCalledOnce();
   await expect(model.submit(caller, preview.commandId, input)).rejects.toThrow('status_only');
   expect(model.status(caller, preview.commandId).reason).toBe('inert_native_not_connected'); expect(complete).toHaveBeenCalledOnce();
+});
+it('does not accept an async inspection callback as an original synchronous source witness', async () => {
+  const port = inspectionPort();
+  await expect(prepareHostDeletePatchPlan(selection, current, { inspect: async (...args) => ({ ...await port(...args), current: async () => {} }) })).rejects.toThrow('async_inspection');
+});
+it('keeps ancestor namespace identity bound when identical metadata directories move to a replacement root', async () => {
+  const plan = await prepare(), originalPath = projects[0].path, moved = originalPath + '-moved';
+  await fs.rename(originalPath, moved); await fs.mkdir(originalPath);
+  await fs.rename(path.join(moved, '.clubhouse'), path.join(originalPath, '.clubhouse'));
+  await expect(plan.resolve(plan.targets[0])).rejects.toThrow('patch_plan_changed');
+});
+it('bounds physical worktree reads even when keeping a larger visible helper set', async () => {
+  for (let index = 0; index < 5; index++) rows.get('p')!.push(config(`kept-${index}`, projects[0].path, { parentAgentId: 'root' }));
+  await write(); await expect(prepare({ ...selection, helpers: 'keep' })).rejects.toThrow('worktree_limit'); expect(inspect).not.toHaveBeenCalled();
 });

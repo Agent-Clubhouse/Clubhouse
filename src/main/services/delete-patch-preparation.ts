@@ -12,6 +12,10 @@ export interface PatchTargetRef { projectId: string; agentId: string }
 /** Resolver must derive this from actual host registration, never a renderer's asserted root/current function. */
 export interface RegisteredPatchTarget {
   root: string; base: string; registration: string;
+  expectedHead?: string;
+  expectedSourceVersion?: string;
+  /** Original pre-effect review witness. Never replace it after an owned removal. */
+  assertReviewCurrent?(): void;
   /** Original registration/incarnation lifetime, including same-id replacement. */
   current(): void;
 }
@@ -70,12 +74,24 @@ export class DeletePatchPreparation {
       for (const row of rows) row.registered.current();
     };
     const timer = setTimeout(dispose, DELETE_PATCH_PREPARATION_LIMITS.lifetimeMs); timer.unref();
-    const sourceCheckSync = () => { check(); for (const row of rows) row.generated.assertCurrentSync(); check(); };
+    const sourceCheckSync = () => {
+      check();
+      for (const row of rows) {
+        row.generated.assertCurrentSync();
+        const result: unknown = row.registered.assertReviewCurrent?.();
+        if (result && typeof (result as { then?: unknown }).then === 'function') {
+          void Promise.resolve(result).catch(() => {}); // telemetry-exempt: an async callback is not a final no-await review witness.
+          throw new PatchPreparationError('patch_review_fence_async');
+        }
+      }
+      check();
+    };
     const sourceCheck = async () => {
       check();
       for (const row of rows) {
         const fresh = await this.ports.resolve(row.target); check();
-        if (!fresh || fresh.root !== row.registered.root || fresh.base !== row.registered.base || fresh.registration !== row.registered.registration) throw new PatchPreparationError('patch_registered_target_changed');
+        if (!fresh || fresh.root !== row.registered.root || fresh.base !== row.registered.base || fresh.registration !== row.registered.registration
+          || fresh.expectedHead !== row.registered.expectedHead || fresh.expectedSourceVersion !== row.registered.expectedSourceVersion) throw new PatchPreparationError('patch_registered_target_changed');
         fresh.current(); await row.generated.assertCurrent(); check();
       }
       sourceCheckSync(); // Recheck every source after the final asynchronous target/read lookup.
@@ -99,12 +115,17 @@ export class DeletePatchPreparation {
         const target = { projectId: input.projectId, agentId: input.agentId };
         const resolved = await this.ports.resolve(target); check();
         if (!resolved || !path.isAbsolute(resolved.root) || !/^[a-f0-9]{40}$/.test(resolved.base) || !/^[a-f0-9]{64}$/.test(resolved.registration)) throw new PatchPreparationError('patch_registered_target_unsupported');
-        const registered = { root: resolved.root, base: resolved.base, registration: resolved.registration, current: resolved.current.bind(resolved) };
+        const registered: RegisteredPatchTarget = { root: resolved.root, base: resolved.base, registration: resolved.registration, current: resolved.current.bind(resolved),
+          expectedHead: resolved.expectedHead, expectedSourceVersion: resolved.expectedSourceVersion, assertReviewCurrent: resolved.assertReviewCurrent?.bind(resolved) };
         registered.current();
         const root = await fs.realpath(registered.root); check(); registered.current();
         if (under(artifactRoot, root) || under(root, artifactRoot) || rows.some(row => under(root, row.root) || under(row.root, root))) throw new PatchPreparationError('patch_storage_or_targets_overlap');
         const generated = await (this.ports.generate ?? generateDeletePatch)(root, () => { check(); registered.current(); }, registered.base); check(); registered.current();
         const total = generated.bytes.length + generated.plainPatch.bytes.length;
+        if (registered.expectedHead !== undefined && generated.head !== registered.expectedHead
+          || registered.expectedSourceVersion !== undefined && generated.version !== registered.expectedSourceVersion) {
+          generated.bytes.fill(0); generated.plainPatch.bytes.fill(0); throw new PatchPreparationError('patch_review_source_changed');
+        }
         if (!generated.bytes.length || !generated.plainPatch.bytes.length || generated.roundTrip.sha256 !== digest(generated.bytes)
           || generated.plainPatch.sha256 !== digest(generated.plainPatch.bytes) || generated.plainPatch.base !== registered.base
           || generated.plainPatch.scope !== 'base-to-working' || bytes + total > DELETE_PATCH_PREPARATION_LIMITS.bytes) {

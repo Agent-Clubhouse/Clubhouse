@@ -22,7 +22,21 @@ const patchGit = (root: string, args: string[], limit?: number, input?: string) 
 const text = (bytes: Buffer) => new TextDecoder('utf-8', { fatal: true }).decode(bytes);
 const stamp = (s: BigIntStats) => `${s.dev}:${s.ino}:${s.size}:${s.mode}:${s.uid}:${s.gid}:${s.nlink}:${s.mtimeNs}:${s.ctimeNs}`;
 const identity = (s: BigIntStats) => `${s.dev}:${s.ino}:${s.birthtimeNs}`;
-interface Snapshot { head: string; entries: string; version: string; files: DeletePatchFile[]; assertCurrentSync(): void }
+interface Snapshot { head: string; commonDir: string; entries: string; version: string; files: DeletePatchFile[]; assertCurrentSync(): void }
+/** Retain only original metadata primitives, never the source walk's file payloads. */
+function sourceCurrentFence(witnesses: ReadonlyMap<string, string | null>, current: () => void): () => void {
+  const original = new Map(witnesses);
+  return () => {
+    current();
+    for (const [name, expected] of original) {
+      let actual: BigIntStats | null;
+      try { actual = lstatSync(name, { bigint: true }); }
+      catch (error) { if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error; actual = null; }
+      if ((actual ? stamp(actual) : null) !== expected) refuse('patch_source_changed');
+    }
+    current();
+  };
+}
 
 async function sourceSnapshot(root: string, current: () => void): Promise<Snapshot> {
   current();
@@ -137,20 +151,26 @@ async function sourceSnapshot(root: string, current: () => void): Promise<Snapsh
     if (stamp(await fs.lstat(directory, { bigint: true })) !== stamp(before) || JSON.stringify(await fs.readdir(directory).then(v => v.sort())) !== JSON.stringify(names)) refuse('patch_source_changed');
   };
   await walk(root, ''); current();
-  const assertCurrentSync = () => {
-    current();
-    for (const [name, expected] of witnesses) {
-      let actual: BigIntStats | null;
-      try { actual = lstatSync(name, { bigint: true }); }
-      catch (error) { if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error; actual = null; }
-      if ((actual ? stamp(actual) : null) !== expected) refuse('patch_source_changed');
-    }
-    current();
-  };
+  const assertCurrentSync = sourceCurrentFence(witnesses, current);
   assertCurrentSync();
   const version = hash(JSON.stringify([root, identity(rootStat), gitIdentity, [...witnesses], head, entries, flags, namespaces,
     files.map(({ path: file, mode, sha256 }) => [file, mode, sha256])]));
-  return { head, entries, version, files, assertCurrentSync };
+  return { head, commonDir, entries, version, files, assertCurrentSync };
+}
+
+/** Main-only raw review evidence. It neither refreshes an index nor runs filters; preservation still requires full independent replay. */
+export async function readDeletePatchReviewSource(worktreeRoot: string, current: () => void) {
+  if (process.platform === 'win32') refuse('patch_platform_unsupported');
+  current(); const root = await fs.realpath(worktreeRoot); current();
+  if (await readOnlyRepositoryRoot(root) !== root) refuse('patch_root_unsupported');
+  current(); const original = await sourceSnapshot(root, current);
+  const files = original.files.map(file => {
+    const bytes = Buffer.from(file.content, 'base64');
+    try { return { path: file.path, mode: file.mode, oid: createHash('sha1').update(`blob ${bytes.length}\0`).update(bytes).digest('hex') }; }
+    finally { bytes.fill(0); }
+  });
+  original.assertCurrentSync();
+  return { root, head: original.head, commonDir: original.commonDir, entries: original.entries, version: original.version, files, current: original.assertCurrentSync };
 }
 
 /** Only called for this process's just-produced bundle AFTER source object expansion preflight. */

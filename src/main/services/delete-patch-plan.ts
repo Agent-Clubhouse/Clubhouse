@@ -16,6 +16,7 @@ import { isDispatcherIdentityAgentId, isDispatcherPath } from './dispatcher/disp
 import { readReadOnlyPrimaryMetadata, createReadOnlyMetadataBudget } from './read-only-agent-target-witness';
 import type { RegisteredPatchTarget, PatchTargetRef } from './delete-patch-preparation';
 import type { PatchOutcomeTarget } from './delete-patch-outcomes';
+import { inspectDeletePatchWorktree, type PatchInspection, type PatchInspectionTarget } from './delete-patch-worktree-read';
 
 export class DeletePatchPlanError extends Error { constructor(readonly code: string) { super(code); } }
 const fail = (code = 'patch_plan_changed'): never => { throw new DeletePatchPlanError(code); };
@@ -23,18 +24,28 @@ const record = (v: unknown): v is Record<string, unknown> => !!v && typeof v ===
 const text = (v: unknown, max = 256): v is string => typeof v === 'string' && v.length > 0 && v.length <= max && !v.includes('\0');
 const hash = (v: unknown) => createHash('sha256').update(canonical(v)).digest('hex');
 const key = (ref: PatchTargetRef) => canonical([ref.projectId, ref.agentId]);
+function checkInspection(evidence: PatchInspection): void {
+  const result: unknown = evidence.current();
+  if (result && typeof (result as { then?: unknown }).then === 'function') {
+    void Promise.resolve(result).catch(() => {}); // telemetry-exempt: a final inspection witness must be synchronous.
+    fail('patch_plan_async_inspection');
+  }
+}
 interface Project { id: string; path: string; name: string; displayName?: string }
 interface Row { project: Project; config: DurableAgentConfig; registration: string }
 interface Ports {
-  /** Main-owned read only; the default native worktree reader is not wired by this checkpoint. */
-  inspect(projectPath: string, agentId: string, excludedBranches: readonly string[], current: () => void): Promise<WorktreeStatus>;
+  /** Main-owned read only, already bound to original metadata instead of looking up another row. */
+  inspect(original: Readonly<PatchInspectionTarget>, excludedBranches: readonly string[], current: () => void): Promise<PatchInspection>;
 }
-function stamp(file: string): string {
-  try { const s = fs.lstatSync(file, { bigint: true }); return `${s.dev}:${s.ino}:${s.mode}:${s.size}:${s.mtimeNs}:${s.ctimeNs}`; }
+function stamp(file: string, namespace = false): string {
+  try {
+    const s = fs.lstatSync(file, { bigint: true });
+    return namespace ? `${s.dev}:${s.ino}:${s.mode}:${s.uid}:${s.gid}:${s.birthtimeNs}` : `${s.dev}:${s.ino}:${s.mode}:${s.size}:${s.mtimeNs}:${s.ctimeNs}`;
+  }
   catch (error) { if ((error as NodeJS.ErrnoException).code === 'ENOENT') return 'absent'; throw error; }
 }
 
-export async function prepareHostDeletePatchPlan(rawSelection: DeletePatchSelection, originalCurrent: () => void, ports: Ports) {
+export async function prepareHostDeletePatchPlan(rawSelection: DeletePatchSelection, originalCurrent: () => void, ports: Ports = { inspect: inspectDeletePatchWorktree }) {
   const authority = originalCurrent, inspect = ports.inspect.bind(ports);
   authority();
   if (!rawSelection || !text(rawSelection.projectId) || !text(rawSelection.agentId)
@@ -42,11 +53,11 @@ export async function prepareHostDeletePatchPlan(rawSelection: DeletePatchSelect
   const selection = { projectId: rawSelection.projectId, agentId: rawSelection.agentId, helpers: rawSelection.helpers, force: rawSelection.force };
   const registry = projectRegistryMutationState(), configGeneration = agentConfigGeneration();
   if (registry.pending) fail();
-  const budget = createReadOnlyMetadataBudget(), receipts: Array<{ current(): boolean }> = [], files = new Map<string, string>(), roots = new Map<string, string>();
-  const pin = (file: string) => { if (!files.has(file)) files.set(file, stamp(file)); };
+  const budget = createReadOnlyMetadataBudget(), receipts: Array<{ current(): boolean }> = [], files = new Map<string, { value: string; namespace: boolean }>(), roots = new Map<string, string>();
+  const pin = (file: string, namespace = false) => { if (!files.has(file)) files.set(file, { value: stamp(file, namespace), namespace }); };
   const metadata = (root: string, file: 'projects.json' | '.clubhouse/agents.json') => {
-    const real = fs.realpathSync(root); roots.set(root, real); pin(real);
-    pin(root); pin(file === 'projects.json' ? path.join(root, file) : path.join(root, '.clubhouse'));
+    const real = fs.realpathSync(root); roots.set(root, real); pin(real, true);
+    pin(root, true); pin(file === 'projects.json' ? path.join(root, file) : path.join(root, '.clubhouse'), file !== 'projects.json');
     pin(path.join(root, file)); pin(path.join(root, file + '.bak'));
     const read = readReadOnlyPrimaryMetadata(root, file, { budget }); receipts.push(read.receipt); return read.raw;
   };
@@ -54,7 +65,7 @@ export async function prepareHostDeletePatchPlan(rawSelection: DeletePatchSelect
     authority(); const state = projectRegistryMutationState();
     if (state.pending || state.generation !== registry.generation || agentConfigGeneration() !== configGeneration) fail();
     for (const [root, real] of roots) if (fs.realpathSync(root) !== real) fail();
-    for (const [file, version] of files) if (stamp(file) !== version) fail();
+    for (const [file, version] of files) if (stamp(file, version.namespace) !== version.value) fail();
   };
   const registryRaw = metadata(getBaseDirPath(), 'projects.json');
   const projectValues = Array.isArray(registryRaw) ? registryRaw : record(registryRaw) && registryRaw.version === 1 ? registryRaw.projects : undefined;
@@ -92,6 +103,7 @@ export async function prepareHostDeletePatchPlan(rawSelection: DeletePatchSelect
   }
   const destructive = [root, ...(selection.helpers === 'dispose' ? visible : [])];
   if (destructive.length > 8) fail('patch_plan_target_limit');
+  if ([root, ...visible].filter(row => row.config.worktreePath).length > 8) fail('patch_plan_worktree_limit');
   for (const row of [root, ...visible]) {
     if (row.config.creation?.state === 'creating' || isDispatcherPath(row.project.path) || isDispatcherIdentityAgentId(row.config.id)) fail('patch_plan_target_unsupported');
     if (destructive.includes(row) && (!text(row.config.worktreePath, 4096) || !path.isAbsolute(row.config.worktreePath)
@@ -103,12 +115,25 @@ export async function prepareHostDeletePatchPlan(rawSelection: DeletePatchSelect
     current(); for (const row of [root, ...visible]) if (isDispatcherIdentityAgentId(row.config.id)) fail('patch_plan_target_unsupported');
   };
   const branches = (row: Row) => destructive.filter(other => other.project.id === row.project.id).flatMap(other => other.config.branch ? [other.config.branch] : []).sort();
+  const inspections = new Map<string, PatchInspection>();
+  const rowKey = (row: Row) => key({ projectId: row.project.id, agentId: row.config.id });
   const describe = async (row: Row): Promise<DeleteAgentReviewTarget> => {
     roleCurrent();
-    const work = row.config.worktreePath ? structuredClone(await inspect(row.project.path, row.config.id, branches(row), roleCurrent)) : undefined;
+    let work: WorktreeStatus | undefined;
+    if (row.config.worktreePath) {
+      const evidence = await inspect(Object.freeze({ projectPath: row.project.path, agentId: row.config.id, root: row.config.worktreePath,
+        base: row.config.branchStartSha, registration: row.registration, branch: row.config.branch }), branches(row), roleCurrent);
+      roleCurrent();
+      if (!evidence || !/^[a-f0-9]{40}$/.test(evidence.head) || !/^[a-f0-9]{64}$/.test(evidence.sourceVersion) || typeof evidence.current !== 'function') fail('patch_plan_worktree_unavailable');
+      const prior = inspections.get(rowKey(row));
+      if (prior && (prior.head !== evidence.head || prior.sourceVersion !== evidence.sourceVersion)) fail('patch_plan_review_changed');
+      checkInspection(prior ?? evidence); roleCurrent();
+      if (!prior) inspections.set(rowKey(row), { work: structuredClone(evidence.work), head: evidence.head, sourceVersion: evidence.sourceVersion, current: evidence.current.bind(evidence) });
+      work = structuredClone(evidence.work);
+    }
     roleCurrent();
     if (row.config.worktreePath && (!work || !work.isValid || work.checkError || work.worktreeMissing || !Array.isArray(work.uncommittedFiles)
-      || !Array.isArray(work.unpushedCommits) || !text(work.branch, 1024) || Buffer.byteLength(canonical(work)) > 32 * 1024
+      || !Array.isArray(work.unpushedCommits) || typeof work.branch !== 'string' || work.branch.length > 1024 || work.branch.includes('\0') || Buffer.byteLength(canonical(work)) > 32 * 1024
       || row.config.branch && work.branch !== row.config.branch)) fail('patch_plan_worktree_unavailable');
     return { project: row.project.path, agentId: row.config.id, name: row.config.name,
       ...(row.config.worktreePath && { worktreePath: row.config.worktreePath }), ...(row.config.branch && { branch: row.config.branch }), ...(work && { work }) };
@@ -126,7 +151,10 @@ export async function prepareHostDeletePatchPlan(rawSelection: DeletePatchSelect
   const resolve = async (ref: PatchTargetRef): Promise<RegisteredPatchTarget | undefined> => {
     roleCurrent(); const row = destructive.find(r => r.project.id === ref.projectId && r.config.id === ref.agentId);
     if (!row) return undefined;
-    return { root: row.config.worktreePath!, base: row.config.branchStartSha!, registration: row.registration, current: roleCurrent };
+    const inspection = inspections.get(rowKey(row))!;
+    return { root: row.config.worktreePath!, base: row.config.branchStartSha!, registration: row.registration, current: roleCurrent,
+      expectedHead: inspection.head, expectedSourceVersion: inspection.sourceVersion,
+      assertReviewCurrent: () => { roleCurrent(); checkInspection(inspection); roleCurrent(); } };
   };
   return {
     review: structuredClone(review), targets: destructive.map(row => ({ projectId: row.project.id, agentId: row.config.id })), resolve,
@@ -141,7 +169,9 @@ export async function prepareHostDeletePatchPlan(rawSelection: DeletePatchSelect
       if (summaries.length !== destructive.length || new Set(summaries.map(s => key(s.target))).size !== destructive.length) fail('patch_plan_outputs_mismatch');
       return destructive.map(row => {
         const ref = { projectId: row.project.id, agentId: row.config.id }, output = summaries.find(s => key(s.target) === key(ref));
-        if (!output || output.base !== row.config.branchStartSha || !/^[a-f0-9]{40}$/.test(output.head) || !/^[a-f0-9]{64}$/.test(output.sourceVersion)) fail('patch_plan_outputs_mismatch');
+        const inspected = inspections.get(rowKey(row))!;
+        checkInspection(inspected); roleCurrent();
+        if (!output || output.base !== row.config.branchStartSha || output.head !== inspected.head || output.sourceVersion !== inspected.sourceVersion) fail('patch_plan_outputs_mismatch');
         const membership = [{ projectPath: row.project.path, agentIds: [row.config.id] }];
         if (row === root && selection.helpers === 'keep') {
           const direct = visible.filter(child => child.config.parentAgentId === root.config.id && (child.config.parentProjectPath ?? child.project.path) === root.project.path);
