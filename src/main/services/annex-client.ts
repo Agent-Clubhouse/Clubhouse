@@ -1,6 +1,7 @@
 import { DESKTOP_REMOTE_COMMANDS } from '../../shared/desktop-mobile-commands';
 import type { RemoteMarketplaceCatalog, RemoteMarketplaceIntent, RemoteMarketplaceOperation } from '../../shared/annex-marketplace';
 import type { RemoteAppSettings, RemoteAppSettingsPatch } from '../../shared/remote-app-settings';
+import { isHostAvailability, type HostAvailability, type HostAvailabilityChange, type HostAvailabilityResult } from '../../shared/host-availability';
 import { receiveRemoteReorder, retireRemoteReorders } from './remote-reorder-commands';
 import { receiveRemoteShellReply, retireRemoteShellRequests } from './remote-shell-commands';
 import { SNAPSHOT_VERSIONS, acceptsSnapshotVersion, snapshotVersionProblem } from '../../shared/annex-snapshot-protocol';
@@ -4007,4 +4008,25 @@ export function _receiveSatelliteMessageForTesting(fingerprint: string, msg: Rec
 export function _receiveSatelliteDisconnectForTesting(fingerprint: string): void {
   const sat = satellites.get(fingerprint);
   if (sat) setState(sat, 'disconnected');
+}
+
+/** Dedicated selected-host OS availability requests; a PATCH is never retried. */
+export async function requestHostAvailability(fingerprint: string, signal?: AbortSignal): Promise<HostAvailability> {
+  return requestAvailability(fingerprint, undefined, signal) as Promise<HostAvailability>;
+}
+export async function patchHostAvailability(fingerprint: string, change: HostAvailabilityChange, signal?: AbortSignal): Promise<HostAvailabilityResult> {
+  return requestAvailability(fingerprint, change, signal) as Promise<HostAvailabilityResult>;
+}
+async function requestAvailability(fingerprint: string, change?: HostAvailabilityChange, signal?: AbortSignal): Promise<HostAvailability | HostAvailabilityResult> {
+  const response = await requestSatelliteRaw(fingerprint, { method: change ? 'PATCH' : 'GET', path: '/api/v1/app/availability',
+    timeoutMs: 15_000, maxResponseBytes: 16 * 1024, signal,
+    ...(change && { body: JSON.stringify(change), headers: { 'content-type': 'application/json' } }),
+  });
+  if (response.status !== 200) throw new Error(response.status === 404 ? 'availability_not_supported' : response.status === 409 ? 'availability_changed' : 'availability_unconfirmed');
+  const value = JSON.parse(response.body.toString('utf8'));
+  if (change ? !value || !['applied', 'unchanged', 'unconfirmed'].includes(value.outcome) || !isHostAvailability(value.availability)
+    || value.reason !== undefined && !['os-approval-required', 'os-state-unconfirmed', 'os-change-unconfirmed'].includes(value.reason) : !isHostAvailability(value)) {
+    throw new Error('availability_unconfirmed');
+  }
+  return value;
 }

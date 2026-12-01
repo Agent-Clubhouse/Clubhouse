@@ -170,6 +170,7 @@ import { getDispatcherPresence, onDispatcherPresenceChanged } from './dispatcher
 import { THEMES } from '../../renderer/themes';
 import { generateQuickName } from '../../shared/name-generator';
 import { generateQuickAgentId } from '../../shared/agent-id';
+import { HostAvailabilityError } from './host-availability';
 import { observeQuickAgents, startQuickAgent } from './quick-agent-service';
 import { knownQuickAgents, observeQuickAgentRuntimes, quickRuntimeIsCurrent, type QuickAgentRun } from './quick-agent-events';
 import { captureReadOnlyProjectWitness } from './read-only-agent-target-witness';
@@ -3504,6 +3505,41 @@ async function handleAppSettingsRoute(ctx: AnnexRouteContext): Promise<void> {
   });
 }
 
+async function handleHostAvailabilityRoute(ctx: AnnexRouteContext): Promise<void> {
+  ctx.res.setHeader('Cache-Control', 'no-store');
+  if (ctx.requireMtls()) { ctx.req.resume(); return; }
+  const principal = { ...ctx.principal }, server = tlsServer, generation = serverGeneration;
+  const pairing = humanPairings.capture(principal.fingerprint);
+  const current = () => {
+    if (!server || tlsServer !== server || serverGeneration !== generation || !pairing.current()
+      || ctx.res.destroyed || ctx.req.socket?.destroyed || !reverseRequestLive(ctx.req) || !ctx.reauthorize().ok) {
+      throw new HostAvailabilityError('availability_authorization_changed');
+    }
+  };
+  const refuse = (error: unknown) => {
+    if (ctx.res.destroyed || ctx.res.writableEnded) return;
+    const code = error instanceof HostAvailabilityError ? error.code : 'availability_unconfirmed';
+    sendJson(ctx.res, code === 'availability_authorization_changed' ? 403
+      : code === 'availability_changed' || code === 'availability_unreadable' || code === 'availability_outcome_unknown' ? 409
+        : code === 'availability_unsupported' ? 422 : code === 'invalid_availability_change' ? 400 : 500, { error: code });
+  };
+  try {
+    current();
+    const host = await import('./host-availability-host');
+    current();
+    if (ctx.method === 'GET') { const view = host.hostAvailability.read(); current(); sendJson(ctx.res, 200, view); return; }
+    readJsonBody(ctx, async body => {
+      try {
+        current();
+        const peer = findPairedPeer(principal.fingerprint)!;
+        const result = await withSettingsSurface(controllerSurface(peer), principal.fingerprint, () => host.changeHostAvailability(body, current));
+        current();
+        sendJson(ctx.res, 200, result);
+      } catch (error) { refuse(error); }
+    });
+  } catch (error) { refuse(error); }
+}
+
 async function handleIdentityRoute(ctx: AnnexRouteContext): Promise<void> {
   const identity = annexIdentity.getPublicIdentity();
   if (!identity) {
@@ -5547,6 +5583,8 @@ async function handleMobileAttachmentRoute(ctx: AnnexRouteContext, match: RegExp
 const ANNEX_HTTP_ROUTE_TABLE: AnnexHttpRoute[] = [
   { method: 'GET', pattern: /^\/api\/v1\/app\/settings$/, handler: handleAppSettingsRoute },
   { method: 'PATCH', pattern: /^\/api\/v1\/app\/settings$/, handler: handleAppSettingsRoute },
+  { method: 'GET', pattern: /^\/api\/v1\/app\/availability$/, handler: handleHostAvailabilityRoute },
+  { method: 'PATCH', pattern: /^\/api\/v1\/app\/availability$/, handler: handleHostAvailabilityRoute },
   { method: 'POST', pattern: /^\/api\/v1\/mobile\/agents\/([^/]+)\/attachments$/, handler: handleMobileAttachmentRoute },
   { method: 'GET', pattern: /^\/api\/v1\/mobile\/agents\/([^/]+)\/content(\?.*)?$/, handler: handleMobileContentRoute },
   { method: 'GET', pattern: /^\/api\/v1\/mobile\/agents\/([^/]+)\/link(\?.*)?$/, handler: handleMobileLinkRoute },
