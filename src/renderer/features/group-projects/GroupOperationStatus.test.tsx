@@ -1,4 +1,4 @@
-import { act, render, screen, within } from '@testing-library/react';
+import { act, fireEvent, render, screen, within } from '@testing-library/react';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import type { GroupProjectOperation, GroupProjectOperations } from '../../../shared/group-project-types';
 import { initGroupProjectListener, useGroupProjectStore } from '../../stores/groupProjectStore';
@@ -30,6 +30,31 @@ describe('GroupOperationStatus', () => {
     expect(items[1]).toHaveTextContent(/^Details change: Waiting for Studio Mac since /);
     expect(items[0]).toHaveTextContent('Membership change: Applied');
     expect(list).not.toHaveTextContent(/saved/i);
+  });
+
+  it('dismisses only an active Unknown through the human bridge and keeps Unknown in history', async () => {
+    const active = op({ id: 'unknown', outcome: { status: 'unknown', since: 'now', reason: 'may have applied' } });
+    const get = vi.spyOn(api(), 'getOperations').mockResolvedValue(read(active));
+    const dismiss = vi.spyOn(api(), 'dismissUnknown').mockImplementation(async (group, operation) => {
+      expect(group).toBe(GP); expect(operation).toBe(active.id);
+      get.mockResolvedValue(read({ ...active, settledAt: '2026-11-16T10:05:00.000Z' })); return true;
+    });
+    render(<GroupOperationStatus groupProjectId={GP} sections={['details']} label="Changes" />);
+    fireEvent.click(await screen.findByRole('button', { name: 'Dismiss unknown details change' }));
+    await act(async () => undefined);
+    expect(dismiss).toHaveBeenCalledExactlyOnceWith(GP, active.id);
+    expect(screen.queryByRole('button', { name: /Dismiss unknown/ })).toBeNull();
+    expect(screen.getByText('Details change: Unknown')).toBeInTheDocument();
+  });
+
+  it('retains Unknown and reports a failed dismissal without turning it into a refusal', async () => {
+    vi.spyOn(api(), 'getOperations').mockResolvedValue(read(op({ id: 'u', outcome: { status: 'unknown', since: 'now', reason: 'unknown' } })));
+    vi.spyOn(api(), 'dismissUnknown').mockRejectedValue(new Error('original frame retired'));
+    render(<GroupOperationStatus groupProjectId={GP} sections={['details']} label="Changes" />);
+    fireEvent.click(await screen.findByRole('button', { name: /Dismiss unknown/ }));
+    expect(await screen.findByRole('alert')).toHaveTextContent('It remains Unknown.');
+    expect(screen.getByRole('button', { name: /Dismiss unknown/ })).toBeEnabled();
+    expect(screen.queryByText(/Refused:/)).toBeNull();
   });
 
   it('shows a refusal with its reason, in the error style', async () => {

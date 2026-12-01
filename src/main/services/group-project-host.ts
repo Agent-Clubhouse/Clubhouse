@@ -228,6 +228,7 @@ function validSettled(value: unknown): GroupProjectOperation | null {
     || !v.author || typeof v.author !== 'object' || typeof v.author.label !== 'string') return null;
   const outcome = v.outcome as Partial<GroupWriteOutcome> | undefined;
   if (outcome?.status === 'applied') return v as GroupProjectOperation;
+  if (outcome?.status === 'unknown' && typeof outcome.reason === 'string' && typeof outcome.since === 'string') return v as GroupProjectOperation;
   if (outcome?.status === 'refused' && typeof outcome.reason === 'string') return v as GroupProjectOperation;
   return null;
 }
@@ -1417,25 +1418,28 @@ class GroupProjectHostService {
     return this.outbox;
   }
 
-  private async saveOutbox(items: OutboxItem[]): Promise<void> {
-    await writeJsonFile(networkOutboxPath(), { version: 1, items } satisfies StoredList<OutboxItem>);
+  private async saveOutbox(items: OutboxItem[], current?: () => void): Promise<void> {
+    const precondition = current ? { prepare: async () => { current(); }, check: current } : undefined;
+    await writeJsonFile(networkOutboxPath(), { version: 1, items } satisfies StoredList<OutboxItem>, precondition ? { precondition } : {});
     this.outbox = items;
   }
 
   /** Change the outbox under one lock, so two writes at once both stay queued. */
-  private editOutbox<T>(fn: (items: OutboxItem[]) => { items: OutboxItem[]; result: T }): Promise<T> {
+  private editOutbox<T>(fn: (items: OutboxItem[]) => { items: OutboxItem[]; result: T }, current?: () => void): Promise<T> {
     return this.serial(this.fileChains, 'outbox', async () => {
+      current?.();
       const { items, result } = fn([...(await this.loadOutbox())]);
-      await this.saveOutbox(items);
+      current?.();
+      await this.saveOutbox(items, current);
       return result;
     });
   }
 
-  private async removeFromOutbox(ids: ReadonlySet<string>): Promise<void> {
+  private async removeFromOutbox(ids: ReadonlySet<string>, current?: () => void): Promise<void> {
     const groups = await this.editOutbox((items) => ({
       items: items.filter((i) => !ids.has(i.id)),
       result: new Set(items.filter((i) => ids.has(i.id)).map((i) => i.groupProjectId)),
-    }));
+    }), current);
     for (const group of groups) this.emitOperations(group);
   }
 
@@ -1500,7 +1504,7 @@ class GroupProjectHostService {
   private async networkView(project: GroupProject): Promise<GroupProjectNetworkState | undefined> {
     if (project.scope?.reach !== 'network') return undefined;
     const refusals = (await this.loadRefusals()).filter((r) => r.groupProjectId === project.id);
-    const waitingWrites = (await this.loadOutbox()).filter((i) => i.groupProjectId === project.id).length;
+    const waitingWrites = (await this.loadOutbox()).filter((i) => i.groupProjectId === project.id && i.attempt === undefined).length;
     if (!this.isReplica(project)) return { role: 'host', state: 'online', waitingWrites, refusals };
     const replica = await this.replicaState(project.id).catch((): ReplicaState => ({ version: 1 }));
     const host = project.host!.machine!;
@@ -1551,10 +1555,10 @@ class GroupProjectHostService {
           && !(i.attempt !== undefined && !item.author.agentId && item.author.label === 'user'));
         await this.enqueue(project, item);
         if (this.link?.connected(host) && !waiting) {
-          const response = await this.sendClaimed(host, [item], [stripHost(item)]);
-          const result = response?.results.find((r) => r.id === item.id);
+          const sent = await this.sendClaimed(host, [item], [stripHost(item)]);
+          const result = sent.response?.results.find((r) => r.id === item.id);
           if (!result) {
-            if ((await this.loadOutbox()).find(i => i.id === item.id)?.attempt !== undefined) throw outcomeUnknown();
+            if (!sent.notSent) throw outcomeUnknown();
             return {};
           }
           if (result.status === 'needs_approval') await this.clearAttempts([item]);
@@ -1582,6 +1586,7 @@ class GroupProjectHostService {
     }
     groupProjectRegistry.touch();
     this.emitOperations(project.id);
+    if (this.settled?.some(operation => operation.id === item.id && operation.outcome.status === 'unknown')) throw outcomeUnknown();
     return queued(item);
   }
 
@@ -1601,8 +1606,9 @@ class GroupProjectHostService {
     return this.settled;
   }
 
-  private saveSettled(items: GroupProjectOperation[]): Promise<void> {
-    return writeJsonFile(networkOperationsPath(), { version: 1, items } satisfies StoredList<GroupProjectOperation>);
+  private saveSettled(items: GroupProjectOperation[], current?: () => void): Promise<void> {
+    const precondition = current ? { prepare: async () => { current(); }, check: current } : undefined;
+    return writeJsonFile(networkOperationsPath(), { version: 1, items } satisfies StoredList<GroupProjectOperation>, precondition ? { precondition } : {});
   }
 
   /**
@@ -1610,20 +1616,23 @@ class GroupProjectHostService {
    * the host already answered finds the first answer and changes nothing.
    * Writes with no place on the page (housekeeping) are not recorded.
    */
-  private async settle(item: OutboxItem, outcome: Exclude<GroupWriteOutcome, { status: 'queued' | 'unknown' }>): Promise<boolean> {
-    const section = OPERATION_SECTION[item.write.op];
-    if (!section) return true;
+  private async settle(item: OutboxItem, outcome: Exclude<GroupWriteOutcome, { status: 'queued' }>, assertCurrent?: () => void): Promise<boolean> {
+    // Even housekeeping needs a durable outcome before a possible-send claim is released.
+    const section = OPERATION_SECTION[item.write.op] ?? 'details';
     try {
       await this.serial(this.fileChains, 'operations', async () => {
+        assertCurrent?.();
         const now = Date.now();
         const current = await this.loadSettled();
-        if (current.some((op) => op.id === item.id)) return;
+        assertCurrent?.();
+        const existing = current.find(op => op.id === item.id);
+        if (existing && !(existing.outcome.status === 'unknown' && outcome.status !== 'unknown')) return;
         const operation: GroupProjectOperation = {
           id: item.id, groupProjectId: item.groupProjectId, op: item.write.op, section, author: item.author,
           since: item.queuedAt, settledAt: new Date(now).toISOString(), outcome,
         };
-        const items = [...current.filter((op) => now - Date.parse(op.settledAt!) < OPERATIONS_SETTLED_TTL_MS), operation].slice(-OPERATIONS_SETTLED_MAX);
-        await this.saveSettled(items);
+        const items = [...current.filter((op) => op.id !== item.id && now - Date.parse(op.settledAt!) < OPERATIONS_SETTLED_TTL_MS), operation].slice(-OPERATIONS_SETTLED_MAX);
+        await this.saveSettled(items, assertCurrent);
         this.settled = items;
       });
     } catch (err) {
@@ -1645,16 +1654,40 @@ class GroupProjectHostService {
     const waitingFor = project && this.isReplica(project) ? this.hostNameOf(project) : 'its host';
     const answered = new Set((await this.loadSettled()).map((op) => op.id));
     const queued = (await this.loadOutbox())
-      .filter((i) => i.groupProjectId === id && OPERATION_SECTION[i.write.op] && !answered.has(i.id))
+      .filter((i) => i.groupProjectId === id && (OPERATION_SECTION[i.write.op] || i.attempt !== undefined) && !answered.has(i.id))
       .map((i): GroupProjectOperation => ({
-        id: i.id, groupProjectId: id, op: i.write.op, section: OPERATION_SECTION[i.write.op]!, author: i.author, since: i.queuedAt,
+        id: i.id, groupProjectId: id, op: i.write.op, section: OPERATION_SECTION[i.write.op] ?? 'details', author: i.author, since: i.queuedAt,
         outcome: i.attempt !== undefined ? { status: 'unknown', since: i.queuedAt, reason: UNKNOWN_WRITE } : { status: 'queued', waitingFor, since: i.queuedAt },
       }));
     const now = Date.now();
     const settled = (await this.loadSettled())
-      .filter((op) => op.groupProjectId === id && now - Date.parse(op.settledAt!) < OPERATIONS_SETTLED_TTL_MS)
+      .filter((op) => op.groupProjectId === id && (OPERATION_SECTION[op.op as WriteOp['op']] || op.outcome.status === 'unknown') && now - Date.parse(op.settledAt!) < OPERATIONS_SETTLED_TTL_MS)
       .slice(-OPERATIONS_SETTLED_READ_MAX);
     return { operations: [...queued.slice(-OPERATIONS_QUEUED_READ_MAX), ...settled], omittedQueued: Math.max(0, queued.length - OPERATIONS_QUEUED_READ_MAX) };
+  }
+
+  /** Human main-window bookkeeping only. This never authorizes or dispatches a write. */
+  async dismissUnknown(id: string, operationId: string, current: () => void): Promise<boolean> {
+    if (typeof current !== 'function') throw new Error('group_write_status_human_window_required');
+    current(); assertGroupProjectId(id);
+    return this.serial(this.hostChains, 'dismiss:' + id, async () => {
+      current();
+      const item = (await this.loadOutbox()).find(entry => entry.groupProjectId === id && entry.id === operationId && entry.attempt !== undefined);
+      current();
+      if (!item) return false;
+      await this.archiveUnknown([item], current);
+      return true;
+    });
+  }
+
+  /** Persist UNKNOWN before releasing a held claim; no transport or replay is involved. */
+  private async archiveUnknown(items: OutboxItem[], current?: () => void): Promise<void> {
+    for (const item of items) {
+      current?.();
+      if (!await this.settle(item, { status: 'unknown', since: item.queuedAt, reason: UNKNOWN_WRITE }, current)) throw new Error('Could not preserve the unknown outcome in history.');
+      current?.();
+      await this.removeFromOutbox(new Set([item.id]), current);
+    }
   }
 
   onOperationsChanged(listener: (groupProjectId: string) => void): () => void {
@@ -1674,7 +1707,8 @@ class GroupProjectHostService {
 
   private enqueue(project: GroupProject, item: OutboxItem): Promise<void> {
     return this.editOutbox((items) => {
-      if (items.length >= OUTBOX_MAX_TOTAL || items.filter((i) => i.groupProjectId === project.id).length >= OUTBOX_MAX_PER_PROJECT) {
+      const unsent = items.filter(item => item.attempt === undefined);
+      if (unsent.length >= OUTBOX_MAX_TOTAL || unsent.filter((i) => i.groupProjectId === project.id).length >= OUTBOX_MAX_PER_PROJECT) {
         throw new GroupProjectHostError('queue_full', `Too many changes are waiting for ${this.hostNameOf(project)}. Try again when it's back.`);
       }
       return { items: [...items, item], result: undefined };
@@ -1691,22 +1725,22 @@ class GroupProjectHostService {
   }
 
   /** The durable claim precedes BOTH connected sends and queued flushes. No exception implies non-dispatch. */
-  private async sendClaimed(host: string, batch: OutboxItem[], writes: QueuedWrite[]): Promise<WriteResponse | undefined> {
+  private async sendClaimed(host: string, batch: OutboxItem[], writes: QueuedWrite[]): Promise<{ response?: WriteResponse; notSent: boolean }> {
     const ids = new Set(batch.map(item => item.id));
     const link = this.link, sourceMachine = this.selfMachine();
-    if (!link || !sourceMachine) return undefined;
+    if (!link || !sourceMachine) return { notSent: true };
     const attempt: OutboxAttempt = { version: 1, batchId: randomUUID(), since: new Date().toISOString(),
       sourceMachine, host, payloadHash: createHash('sha256').update(canonical(writes)).digest('hex') };
     await this.editOutbox(items => ({ items: items.map(item => ids.has(item.id) ? { ...item, attempt } : item), result: undefined }));
     for (const item of batch) this.emitOperations(item.groupProjectId);
     try {
-      if (this.link !== link || !link.connected(host) || !link.isMember(host)) { await this.clearAttempts(batch); return undefined; }
+      if (this.link !== link || !link.connected(host) || !link.isMember(host)) { await this.clearAttempts(batch); return { notSent: true }; }
       const response = await link.sendWrites(host, writes);
-      return response;
+      return { response, notSent: false };
     } catch (error) {
       // Only the transport's explicit non-dispatch proof can make this queued again.
-      if (error instanceof ControlRequestError && !error.indeterminate) await this.clearAttempts(batch);
-      return undefined;
+      if (error instanceof ControlRequestError && !error.indeterminate) { await this.clearAttempts(batch); return { notSent: true }; }
+      return { notSent: false };
     }
   }
 
@@ -1733,7 +1767,7 @@ class GroupProjectHostService {
         }).slice(0, FLUSH_BATCH);
         if (batch.length === 0 || !this.link?.connected(host)) break;
         const replay = await Promise.all(batch.map(item => this.qualifiedForReplay(stripHost(item))));
-        const response = await this.sendClaimed(host, batch, replay.map(r => r.item));
+        const { response } = await this.sendClaimed(host, batch, replay.map(r => r.item));
         if (!response) break;
         const answered = new Set<string>();
         for (const item of batch) {
@@ -1935,7 +1969,9 @@ class GroupProjectHostService {
       const project = await groupProjectRegistry.get(id);
       if (!project || !this.isReplica(project)) return;
       const last = await this.view(project);
-      const waiting = (await this.loadOutbox()).filter((i) => i.groupProjectId === id && i.attempt === undefined);
+      const pending = (await this.loadOutbox()).filter(i => i.groupProjectId === id);
+      await this.archiveUnknown(pending.filter(i => i.attempt !== undefined));
+      const waiting = pending.filter(i => i.attempt === undefined);
       for (const item of waiting) await this.recordRefusal(item, reason);
       await this.removeFromOutbox(new Set(waiting.map((i) => i.id)));
       await groupProjectRegistry.delete(id);
@@ -1958,7 +1994,9 @@ class GroupProjectHostService {
       if (this.isReplica(project) && project.host?.machine === fp) {
         const state = await this.replicaState(project.id).catch((): ReplicaState => ({ version: 1 }));
         await writeJsonFile(replicaStatePath(project.id), { ...state, hostRemoved: true } satisfies ReplicaState);
-        const waiting = (await this.loadOutbox()).filter((i) => i.groupProjectId === project.id && i.attempt === undefined);
+        const pending = (await this.loadOutbox()).filter(i => i.groupProjectId === project.id);
+        await this.archiveUnknown(pending.filter(i => i.attempt !== undefined));
+        const waiting = pending.filter(i => i.attempt === undefined);
         for (const item of waiting) await this.recordRefusal(item, `${this.hostNameOf(project)} left your network.`);
         await this.removeFromOutbox(new Set(waiting.map((i) => i.id)));
       } else if (!this.isReplica(project) && project.scope?.reach === 'network') {

@@ -579,6 +579,7 @@ export const REMOTE_PARITY_INVENTORY: Readonly<Record<string, ParityEntry>> = {
   "group-project:set-scope": legacy,
   "group-project:dismiss-refusals": legacy,
   "group-project:get-operations": legacy,
+  "group-project:dismiss-unknown": { kind: 'host-only', reason: 'Person-only archival of local uncertain outbox status; requires the original main window/frame and never sends an operation. No agent or Annex command.' },
   "group-project:operations-changed": legacy,
   "group-project:get-bulletin-digest": legacy,
   "group-project:get-topic-messages": legacy,

@@ -55,6 +55,7 @@ describe.runIf(process.env.CLUBHOUSE_ANNEX_INVENTORY_PEER === '1')('isolated ful
         case 'createNetworkGroup': return peer.createNetworkGroup(params as Parameters<typeof peer.createNetworkGroup>[0]);
         case 'networkFlushWrites': return peer.networkFlushWrites();
         case 'networkGrantAsks': return peer.networkGrantAsks();
+        case 'networkAnswerGrant': return peer.networkAnswerGrant(params as string);
         case 'networkGroup': return peer.networkGroup(params as string);
         case 'networkPost': return peer.networkPost(params as Parameters<typeof peer.networkPost>[0]);
         case 'networkUpdate': return peer.networkUpdate(params as Parameters<typeof peer.networkUpdate>[0]);

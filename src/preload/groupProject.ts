@@ -26,7 +26,10 @@ export const groupProject = {
     ipcRenderer.invoke(IPC.GROUP_PROJECT.DELETE, id, token),
   dismissRefusals: (id: string): Promise<boolean> =>
     ipcRenderer.invoke(IPC.GROUP_PROJECT.DISMISS_REFUSALS, id),
-  /** #3550: this group project's changes waiting for its host, and those lately answered. */
+  /** Human main-window only: archive status; never send or retry a change. */
+  dismissUnknown: (id: string, operationId: string): Promise<boolean> =>
+    ipcRenderer.invoke(IPC.GROUP_PROJECT.DISMISS_UNKNOWN, id, operationId),
+  /** #3550: this group project's pending changes and bounded outcome history. */
   getOperations: (id: string): Promise<GroupProjectOperations> =>
     ipcRenderer.invoke(IPC.GROUP_PROJECT.GET_OPERATIONS, id),
   onOperationsChanged: (callback: (id: string) => void) => {

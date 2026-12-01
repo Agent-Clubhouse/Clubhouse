@@ -249,6 +249,21 @@ describe('original group write authority', () => {
     expect((await as(A, h => h.groupProjectHost.get(id)))!.name).toBe('Reviewed');
   });
 
+  it('refuses an original Ask after a policy change and admits only a fresh operation under the new grant', async () => {
+    const id = await sharedProject(), who = `builder@${B.fp}`;
+    await as(A, async h => {
+      await h.groupProjectHost.updateMembership(id, draft => { draft.explicit.push({ address: who, kind: 'durable', addedAt: 'original' }); });
+      await A.roles!.setGroupProjectRole(id, who, 'admin', 'ask'); h.groupProjectHost.setRemoteWriteGate(A.gate!.remoteGroupProjectGrantGate);
+    });
+    const original = item(id, { op: 'update', fields: { name: 'old policy must not run' } }, { agentId: 'builder', label: 'Builder' });
+    expect((await send(original, admission().authority)).results[0].status).toBe('needs_approval');
+    await as(A, async () => A.roles!.setGroupProjectRole(id, who, 'admin', 'allow'));
+    await expect(send(original, admission().authority)).rejects.toMatchObject({ code: 'outcome_unknown' });
+    expect((await as(A, h => h.groupProjectHost.get(id)))!.name).toBe('Launch');
+    expect((await send({ ...original, id: 'fresh-policy-intent', write: { op: 'update', fields: { name: 'fresh policy operation' } } }, admission().authority)).results[0].status).toBe('applied');
+    expect((await as(A, h => h.groupProjectHost.get(id)))!.name).toBe('fresh policy operation');
+  });
+
   it('keeps original recipient grants through deferred discovery, rather than adopting a later policy', async () => {
     const id = await sharedProject(), who = `builder@${B.fp}`;
     await as(A, async h => {
@@ -467,6 +482,11 @@ describe('original group write authority', () => {
       expect(snapshots).toEqual([undefined, undefined, undefined]);
       expect(await as(A, h => h.groupProjectHost.get(id))).toMatchObject({ description: 'ordinary queued listener' });
       expect(await as(A, h => h.groupProjectHost.get(other.id))).toMatchObject({ description: 'registry timer', instructions: 'app event timer' });
+      // Exercise registry.markDirty dispatch inside another actual fenced write, not only a later local reaction.
+      const previous = tasks.length; registrySeen = false;
+      expect((await send({ ...item(id, { op: 'update', fields: { description: 'fenced registry update' } }), id: 'registry-write' }, admission().authority)).results[0].status).toBe('applied');
+      await Promise.all(tasks.slice(previous));
+      expect(registrySeen).toBe(true); expect(snapshots.every(scope => scope === undefined)).toBe(true);
     } finally { stopHost(); stopRegistry(); stopEvent(); spy.mockRestore(); }
   });
 
@@ -709,9 +729,121 @@ describe('durable uncertain group outbox', () => {
     expect((await as(B, h => h.groupProjectHost.post(id, 'user', 'work', 'offline'))).pending).toBeDefined();
     expect((await stored()).find((row: QueuedWrite) => row.id !== unknown.id).attempt).toBeUndefined();
     await as(B, h => h.groupProjectHost.machineRemoved(A.fp));
-    expect(await stored()).toEqual([unknown]);
-    expect((await as(B, h => h.groupProjectHost.operations(id))).operations.find(row => row.id === unknown.id)?.outcome.status).toBe('unknown');
+    expect(await stored()).toEqual([]);
+    expect((await as(B, h => h.groupProjectHost.operations(id))).operations.find(row => row.id === unknown.id)).toMatchObject({ outcome: { status: 'unknown' }, settledAt: expect.any(String) });
   });
+  it('makes unknown housekeeping dismissible and preserves its Unknown history without replay', async () => {
+    const id = await sharedProject(), real = linkFor(B), post = vi.fn(async () => { throw new Error('lost inbox setup reply'); });
+    B.host!.groupProjectHost.setNetworkLink({ ...real, sendWrites: post });
+    await expect(as(B, h => h.groupProjectHost.ensureInbox(id, 'Builder', 'builder'))).rejects.toMatchObject({ code: 'outcome_unknown' });
+    const old = (await stored())[0];
+    expect((await as(B, h => h.groupProjectHost.operations(id))).operations).toMatchObject([{ id: old.id, op: 'ensureInbox', outcome: { status: 'unknown' } }]);
+    await as(B, h => h.groupProjectHost.dismissUnknown(id, old.id, () => {}));
+    reopen(); B.host!.groupProjectHost.setNetworkLink({ ...real, sendWrites: post });
+    await as(B, h => h.groupProjectHost.flushOutbox(A.fp));
+    expect(post).toHaveBeenCalledTimes(1);
+    expect((await as(B, h => h.groupProjectHost.operations(id))).operations).toMatchObject([{ id: old.id, outcome: { status: 'unknown' }, settledAt: expect.any(String) }]);
+  });
+
+  it('does not charge unknown claims to unsent admission capacity', async () => {
+    const id = await sharedProject(), real = linkFor(B);
+    const post = vi.fn(async () => { throw new Error('lost'); });
+    B.host!.groupProjectHost.setNetworkLink({ ...real, sendWrites: post });
+    await expect(as(B, h => h.groupProjectHost.post(id, 'user', 'work', 'unknown'))).rejects.toMatchObject({ code: 'outcome_unknown' });
+    const original = (await stored())[0];
+    await as(B, async () => fsp.writeFile(B.paths!.networkOutboxPath(), JSON.stringify({ version: 1, items: Array.from({ length: 200 }, (_, index) => ({ ...original, id: index ? `unknown-${index}` : original.id })) })));
+    reopen(); down.add('Desk');
+    const queued = await as(B, h => h.groupProjectHost.post(id, 'user', 'work', 'new definitely unsent'));
+    expect(queued.pending).toBeDefined(); expect(await stored()).toHaveLength(201);
+    expect((await as(B, h => h.groupProjectHost.get(id)))!.network!.waitingWrites).toBe(1);
+    expect(post).toHaveBeenCalledTimes(1);
+  });
+
+  it('human dismissal durably archives Unknown, releases its lane and never reposts it after restart', async () => {
+    const id = await sharedProject(), who = `builder@${B.fp}`, real = linkFor(B);
+    await as(A, h => h.groupProjectHost.updateMembership(id, draft => { draft.explicit.push({ address: who, kind: 'durable', addedAt: 'member' }); }));
+    const sends: QueuedWrite[][] = [];
+    const sendWrites = vi.fn(async (host: string, writes: QueuedWrite[]) => {
+      sends.push(writes);
+      if (sends.length === 1) throw new Error('unknown first outcome');
+      return real.sendWrites(host, writes);
+    });
+    B.host!.groupProjectHost.setNetworkLink({ ...real, sendWrites });
+    const submit = (body: string) => as(B, h => h.groupProjectHost.post(id, 'builder', 'work', body, { author: { agentId: 'builder', label: 'Builder' } }));
+    await expect(submit('old unknown')).rejects.toMatchObject({ code: 'outcome_unknown' });
+    const old = (await stored())[0];
+    await expect(as(B, h => h.groupProjectHost.dismissUnknown(id, old.id, undefined as never))).rejects.toThrow('human_window_required');
+    expect((await submit('fresh queued intent')).pending).toBeDefined(); expect(sendWrites).toHaveBeenCalledTimes(1);
+    const fresh = (await stored()).find((row: QueuedWrite) => row.id !== old.id);
+    await as(B, h => h.groupProjectHost.dismissUnknown(id, old.id, () => {}));
+    expect((await as(B, h => h.groupProjectHost.operations(id))).operations.find(row => row.id === old.id)).toMatchObject({ outcome: { status: 'unknown' }, settledAt: expect.any(String) });
+    reopen(); B.host!.groupProjectHost.setNetworkLink({ ...real, sendWrites });
+    await as(B, h => h.groupProjectHost.flushOutbox(A.fp));
+    expect(sends.map(batch => batch.map(row => row.id))).toEqual([[old.id], [fresh.id]]);
+    expect(fresh.id).not.toBe(old.id);
+    expect((await as(A, h => h.groupProjectHost.readTopic(id, 'work'))).map(row => row.body)).toEqual(['fresh queued intent']);
+    reopen(); B.host!.groupProjectHost.setNetworkLink({ ...real, sendWrites });
+    await as(B, h => h.groupProjectHost.flushOutbox(A.fp)); expect(sendWrites).toHaveBeenCalledTimes(2);
+    expect((await as(B, h => h.groupProjectHost.operations(id))).operations.find(row => row.id === old.id)?.outcome.status).toBe('unknown');
+  });
+
+  it.each(['history', 'release'] as const)('retains the original human window fence through actual %s persistence', async phase => {
+    const id = await sharedProject(), real = linkFor(B), post = vi.fn(async () => { throw new Error('lost'); });
+    B.host!.groupProjectHost.setNetworkLink({ ...real, sendWrites: post });
+    await expect(as(B, h => h.groupProjectHost.post(id, 'user', 'work', 'unknown'))).rejects.toMatchObject({ code: 'outcome_unknown' });
+    const old = (await stored())[0]; let live = true;
+    const open = fs.promises.open, file = phase === 'history' ? 'network-operations.json' : 'network-outbox.json';
+    const spy = vi.spyOn(fs.promises, 'open').mockImplementation(async (...args) => {
+      const handle = await open(...args);
+      if (String(args[0]).startsWith(B.home) && String(args[0]).includes(file)) {
+        const sync = handle.sync.bind(handle);
+        vi.spyOn(handle, 'sync').mockImplementationOnce(async () => { await sync(); live = false; });
+      }
+      return handle;
+    });
+    try { await expect(as(B, h => h.groupProjectHost.dismissUnknown(id, old.id, () => { if (!live) throw new Error('original window retired'); }))).rejects.toThrow(); }
+    finally { spy.mockRestore(); }
+    expect(await stored()).toEqual([old]);
+    const status = (await as(B, h => h.groupProjectHost.operations(id))).operations.find(row => row.id === old.id)!;
+    expect(status.outcome.status).toBe('unknown');
+    expect(!!status.settledAt).toBe(phase === 'release');
+    reopen(); B.host!.groupProjectHost.setNetworkLink({ ...real, sendWrites: post });
+    await as(B, h => h.groupProjectHost.flushOutbox(A.fp)); expect(post).toHaveBeenCalledTimes(1);
+    if (phase === 'release') expect(await stored()).toEqual([]);
+  });
+
+  it('archives unknown on actual replica deletion without manufacturing refusal or resubmitting', async () => {
+    const id = await sharedProject(), real = linkFor(B), post = vi.fn(async () => { throw new Error('lost'); });
+    B.host!.groupProjectHost.setNetworkLink({ ...real, sendWrites: post });
+    await expect(as(B, h => h.groupProjectHost.post(id, 'user', 'work', 'unknown'))).rejects.toMatchObject({ code: 'outcome_unknown' });
+    const old = (await stored())[0];
+    await as(A, h => h.groupProjectHost.delete(id));
+    await as(B, h => h.groupProjectHost.syncFrom(A.fp));
+    expect(await stored()).toEqual([]); expect(await as(B, h => h.groupProjectHost.get(id))).toBeNull();
+    expect((await as(B, h => h.groupProjectHost.operations(id))).operations).toMatchObject([{ id: old.id, outcome: { status: 'unknown' }, settledAt: expect.any(String) }]);
+    expect(post).toHaveBeenCalledTimes(1);
+  });
+
+  it.each(['lost', 'success'] as const)('keeps a dismissed in-flight outcome truthful after its late %s reply', async reply => {
+    const id = await sharedProject(), real = linkFor(B);
+    let release!: () => void, entered!: () => void;
+    const ready = new Promise<void>(resolve => { entered = resolve; }), barrier = new Promise<void>(resolve => { release = resolve; });
+    const post = vi.fn(async (host: string, writes: QueuedWrite[]) => {
+      entered(); await barrier; const result = await real.sendWrites(host, writes);
+      if (reply === 'lost') throw new Error('late reply lost'); return result;
+    });
+    B.host!.groupProjectHost.setNetworkLink({ ...real, sendWrites: post });
+    const pending = as(B, h => h.groupProjectHost.post(id, 'user', 'work', 'one in-flight original'));
+    void pending.catch(() => undefined); await ready;
+    const old = (await stored())[0];
+    await as(B, h => h.groupProjectHost.dismissUnknown(id, old.id, () => {})); release();
+    if (reply === 'lost') await expect(pending).rejects.toMatchObject({ code: 'outcome_unknown' }); else await pending;
+    expect((await as(B, h => h.groupProjectHost.operations(id))).operations.find(row => row.id === old.id)?.outcome.status).toBe(reply === 'lost' ? 'unknown' : 'applied');
+    reopen(); B.host!.groupProjectHost.setNetworkLink({ ...real, sendWrites: post });
+    await as(B, h => h.groupProjectHost.flushOutbox(A.fp)); expect(post).toHaveBeenCalledTimes(1);
+    expect((await as(A, h => h.groupProjectHost.readTopic(id, 'work'))).filter(row => row.body === 'one in-flight original')).toHaveLength(1);
+  });
+
 });
 
 async function sharedProject(): Promise<string> {
