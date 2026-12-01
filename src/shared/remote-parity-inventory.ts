@@ -533,6 +533,7 @@ export const REMOTE_PARITY_INVENTORY: Readonly<Record<string, ParityEntry>> = {
   "annex-client:helper-answer": legacy,
   "annex-client:respond-permission": legacy,
   "annex-client:session-list": legacy,
+  "annex-client:session-resume": { kind: "remote", equivalent: { route: { method: "POST", path: "/api/v1/agents/agent/sessions/session/resume" } }, reason: "Resume an agent-owned session through a confirmed authenticated host transition." },
   "annex-client:session-transcript": legacy,
   "annex-client:session-summary": legacy,
   "annex-client:agent-create-durable": legacy,
@@ -756,6 +757,11 @@ export const REMOTE_PARITY_INVENTORY: Readonly<Record<string, ParityEntry>> = {
   "telemetry:renderer-ready": legacy,
   "telemetry:get-state": legacy,
   "telemetry:state-changed": legacy,
+  "annex-client:terminal-drop-capture": { kind: 'n/a', reason: 'Captures the original local physical window and main-owned stream before browser hashing; no remote operation or host token is returned.' },
+  "annex-client:terminal-drop-begin": { kind: 'remote', equivalent: { route: { method: 'POST', path: '/api/v1/terminals/terminal/file-drops' } }, reason: 'Original stream-bound controller byte batch admission.' },
+  "annex-client:terminal-drop-chunk": { kind: 'remote', equivalent: { route: { method: 'POST', path: '/api/v1/terminal-file-drops/operation/chunks' } }, reason: 'Bounded bytes for the original admitted terminal batch.' },
+  "annex-client:terminal-drop-commit": { kind: 'remote', equivalent: { route: { method: 'POST', path: '/api/v1/terminal-file-drops/operation/commit' } }, reason: 'One quoted insertion into the original terminal incarnation.' },
+  "annex-client:terminal-drop-status": { kind: 'remote', equivalent: { route: { method: 'GET', path: '/api/v1/terminal-file-drops/operation/status' } }, reason: 'Read-only original-owner outcome reconciliation.' },
 };
 
 type ApprovalClass = GrantRequest['kind'] | Extract<keyof GrantRequest, `${string}Review`> | 'update' | `helper-${MobileHelperRequest['kind']}` | 'chat-permission' | 'chat-question';

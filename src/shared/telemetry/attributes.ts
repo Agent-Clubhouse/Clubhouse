@@ -1110,6 +1110,7 @@ export const ATTR = {
     'GET /api/v1/projects/:id/git/:op',
     'POST /api/v1/projects/:id/git/:op',
     'GET /api/v1/agents/:id/sessions',
+    'POST /api/v1/agents/:id/sessions/:id/resume',
     'GET /api/v1/agents/:id/sessions/:id/transcript',
     'GET /api/v1/agents/:id/sessions/:id/summary',
     'POST /api/v1/projects/:id/agents/quick',
@@ -1149,6 +1150,10 @@ export const ATTR = {
     'POST /api/v1/relationships/operations',
     'GET /api/v1/relationships/operations/:id',
     'other',
+    'POST /api/v1/terminals/:id/file-drops',
+    'POST /api/v1/terminal-file-drops/:id/chunks',
+    'POST /api/v1/terminal-file-drops/:id/commit',
+    'GET /api/v1/terminal-file-drops/:id/status',
   ]),
 
   // appLog bridge (§6.6, Phase 7)

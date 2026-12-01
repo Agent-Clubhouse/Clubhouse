@@ -153,3 +153,12 @@ describe('useFileDrop', () => {
     });
   });
 });
+
+it('passes raw selected files to a remote uploader without resolving or writing controller paths', () => {
+  const write = vi.fn(), remote = vi.fn(); window.clubhouse.getPathForFile = vi.fn();
+  const { result } = renderHook(() => useFileDrop(write, remote));
+  const event = makeDragEvent({ files: [{ name: 'chosen.txt', path: '/private/controller/secret.txt' }] });
+  act(() => result.current.handleDrop(event));
+  expect(remote).toHaveBeenCalledWith(Array.from(event.dataTransfer.files));
+  expect(window.clubhouse.getPathForFile).not.toHaveBeenCalled(); expect(write).not.toHaveBeenCalled();
+});

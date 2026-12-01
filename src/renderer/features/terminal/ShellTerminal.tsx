@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useFileDrop } from './useFileDrop';
+import { useRemoteTerminalDrop } from './useRemoteTerminalDrop';
 import { Terminal, type IWindowsPty } from '@xterm/xterm';
 import { FitAddon } from '@xterm/addon-fit';
 import { localWindowsPtyOptions } from './windows-pty';
@@ -17,6 +18,8 @@ import type { WindowsPtyInfo } from '../../../shared/windows-pty';
  * with both local PTY (window.clubhouse.pty) and remote Annex terminals.
  */
 export interface TerminalIO {
+  /** First-party selected remote host; absent custom IO remains unable to receive local file paths. */
+  fileDropHost?(): string | undefined;
   write(sessionId: string, data: string): void;
   /**
    * Write a binary string (one char per byte, from xterm `onBinary`) without
@@ -89,6 +92,8 @@ export function ShellTerminal({ sessionId, focused, io, remoteWindowsPty }: Prop
   const ptySizeRef = useRef<PtySize | null>(null);
   const fitControlsRef = useRef<TerminalFitControls | null>(null);
   const [dropRefusedFor, setDropRefusedFor] = useState<string | null>(null);
+  const dropHost = io?.fileDropHost?.();
+  const remoteDrop = useRemoteTerminalDrop(dropHost, sessionId, io, () => ptyRef.current === io && io?.fileDropHost?.() === dropHost);
 
   const terminalColors = useThemeStore((s) => s.theme.terminal);
   const hasGradientBg = useThemeStore((s) => s.experimentalGradients && !!s.theme.gradients?.background);
@@ -371,7 +376,8 @@ export function ShellTerminal({ sessionId, focused, io, remoteWindowsPty }: Prop
       setDropRefusedFor(null);
       ptyRef.current.write(sessionId, data);
       terminalRef.current?.focus();
-    }, [sessionId, io])
+    }, [sessionId, io]),
+    io ? (files => { if (dropHost) void remoteDrop.drop(files); else setDropRefusedFor(sessionId); }) : undefined
   );
 
   return (
@@ -390,6 +396,12 @@ export function ShellTerminal({ sessionId, focused, io, remoteWindowsPty }: Prop
       >
         <div ref={xtermHostRef} className="w-full h-full" />
       </div>
+      {io && remoteDrop.feedback && (
+        <div role="status" className="absolute bottom-2 left-2 z-10 bg-surface-0/90 text-xs p-2">
+          {remoteDrop.feedback}
+          {remoteDrop.canCheck && <button type="button" disabled={remoteDrop.busy} onClick={() => void remoteDrop.checkStatus()} className="ml-2 underline">Check status</button>}
+        </div>
+      )}
       {io && dropRefusedFor === sessionId && (
         <div role="status" className="absolute bottom-2 left-1/2 -translate-x-1/2 px-4 py-2 rounded-lg bg-surface-0/90 text-ctp-subtext0 text-xs font-medium shadow-lg z-10 pointer-events-none">
           File drop is not supported on remote agents
@@ -397,7 +409,7 @@ export function ShellTerminal({ sessionId, focused, io, remoteWindowsPty }: Prop
       )}
       {isDragOver && (
         <div className="absolute inset-0 bg-black/40 flex items-center justify-center pointer-events-none z-10">
-          <span className="text-white/90 text-sm font-medium">{io ? 'File drop not supported on remote' : 'Drop to insert path'}</span>
+          <span className="text-white/90 text-sm font-medium">{io ? dropHost ? 'Drop to upload on supported hosts' : 'File drop not supported on remote' : 'Drop to insert path'}</span>
         </div>
       )}
     </div>
