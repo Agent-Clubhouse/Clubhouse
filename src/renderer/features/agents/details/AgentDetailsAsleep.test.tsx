@@ -399,7 +399,7 @@ describe('Agent details for a sleeping agent (#2281)', () => {
     render(<AgentDetails agent={remote} />);
     expect(settings().queryByRole('combobox')).not.toBeInTheDocument();
     expect(settings().queryByRole('switch')).not.toBeInTheDocument();
-    expect(settings().getByTestId('details-settings-remote')).toHaveTextContent('Change on studio-mac');
+    expect(settings().getByTestId('details-settings-remote')).toHaveTextContent('Edit settings on studio-mac');
     expect(settings().queryByTestId('details-all-settings')).not.toBeInTheDocument();
     expect(window.clubhouse.agent.getDurableConfig).not.toHaveBeenCalled();
   });

@@ -1,3 +1,4 @@
+import { DESKTOP_REMOTE_COMMANDS } from '../../shared/desktop-mobile-commands';
 /** Human-only cross-computer approvals (#3354, #3654). */
 import * as fs from 'fs';
 import { createHash } from 'node:crypto';
@@ -128,13 +129,17 @@ describe('answering another computer’s request from the lead (#3354)', () => {
     expect(callers).toEqual(['ipc/dispatcher-handlers.ts', 'services/dispatcher-lead-approvals.ts']);
     const senders = sources.filter((f) => /\banswerRemoteGrantRequest\(/.test(fs.readFileSync(f, 'utf8'))).map(rel).sort();
     expect(senders).toEqual(['services/annex-client.ts', 'services/dispatcher-lead-approvals.ts']);
-    // The one place this computer sends grant.answer to another, and the renderer's chat commands can't.
+    // Grant answers keep the dedicated human UI path and its reviewed digest.
     const client = fs.readFileSync(path.join(root, 'services', 'annex-client.ts'), 'utf8');
     expect(client.match(/'grant\.answer'/g)).toHaveLength(1);
     const sender = client.slice(client.indexOf('export function answerRemoteGrantRequest('));
     expect(sender.slice(0, sender.indexOf('\n}\n')).includes("'grant.answer'")).toBe(true);
-    const chatCommands = client.slice(client.indexOf('export const REMOTE_CHAT_COMMANDS'), client.indexOf('\n', client.indexOf('export const REMOTE_CHAT_COMMANDS')));
-    expect(chatCommands).not.toContain('grant');
+    expect(DESKTOP_REMOTE_COMMANDS).not.toContain('grant.answer');
+    expect(DESKTOP_REMOTE_COMMANDS).not.toContain('chat.permission');
+    expect(DESKTOP_REMOTE_COMMANDS).not.toContain('chat.question');
+    expect(DESKTOP_REMOTE_COMMANDS).not.toContain('helper.approve');
+    expect(DESKTOP_REMOTE_COMMANDS).not.toContain('helper.decline');
+    expect(DESKTOP_REMOTE_COMMANDS).toContain('agent.update');
   });
 });
 
