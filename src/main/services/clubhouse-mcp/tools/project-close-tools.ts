@@ -29,9 +29,10 @@ export async function previewCloseProject(projectId: string) {
   const paths = new Set([...(folderExists ? [project.path] : []), ...durable.flatMap(a => a.worktreePath ? [a.worktreePath] : [])]);
   if (folderExists) {
     const trees = await git(project.path, ['worktree', 'list', '--porcelain']).catch(() => '');
-    for (const line of trees.split('\n')) if (line.startsWith('worktree ')) paths.add(line.slice(9));
+    for (const line of trees.split(/\r?\n/)) if (line.startsWith('worktree ')) paths.add(line.slice(9));
   }
-  const worktrees = await Promise.all([...paths].map(async path => {
+  const canonicalPaths = new Set(await Promise.all([...paths].map(projectStore.canonicalProjectPath)));
+  const worktrees = await Promise.all([...canonicalPaths].map(async path => {
     try {
       const isGit = await git(path, ['rev-parse', '--git-dir']).then(() => true, (error: unknown) => {
         if (String(error).includes('not a git repository')) return false;
@@ -41,7 +42,8 @@ export async function previewCloseProject(projectId: string) {
       const remotes = await git(path, ['remote']);
       const uncommittedFiles = await git(path, ['status', '--porcelain', '--untracked-files=all']);
       const hasHead = await git(path, ['rev-parse', '--verify', 'HEAD']).then(() => true, () => false);
-      const unpushedCommits = hasHead ? await git(path, ['log', '--format=%H %s', 'HEAD', '--not', '--remotes']) : '';
+      const hasUpstream = await git(path, ['rev-parse', '--verify', '@{upstream}']).then(() => true, () => false);
+      const unpushedCommits = hasHead && (remotes || hasUpstream) ? await git(path, ['log', '--format=%H %s', 'HEAD', '--not', '--remotes']) : '';
       return { path, hasRemote: !!remotes, uncommittedFiles, unpushedCommits };
     } catch {
       return { path, hasRemote: false, uncommittedFiles: '', unpushedCommits: '', inspectionError: true };

@@ -64,13 +64,14 @@ it('refuses running agents even with force', async () => {
 });
 it('reports unpushed commits and dirty files; force needs reviewed human approval', async () => {
   const project = await fixture(true);
+  execFileSync('git', ['-C', project.path, 'remote', 'add', 'fixture', path.join(tmp.root, 'remote.git')]);
   const tree = path.join(tmp.root, 'linked-tree');
   execFileSync('git', ['-C', project.path, 'worktree', 'add', '-b', 'linked', tree], { stdio: 'ignore' });
   const treeBefore = snapshot(tree);
   fs.writeFileSync(path.join(project.path, 'dirty'), 'work');
   const before = snapshot(project.path); const preview = await previewCloseProject(project.id);
-  expect(preview.worktrees.some(w => path.resolve(w.path) === path.resolve(tree))).toBe(true);
-  expect(preview.worktrees[0].hasRemote).toBe(false); expect(preview.worktrees[0].unpushedCommits).toContain('fixture');
+  expect(preview.worktrees.some(w => path.resolve(w.path) === fs.realpathSync.native(tree))).toBe(true);
+  expect(preview.worktrees[0].hasRemote).toBe(true); expect(preview.worktrees[0].unpushedCommits).toContain('fixture');
   expect(preview.worktrees[0].uncommittedFiles).toContain('dirty');
   expect(await state.describe!({ projectId: project.id, force: true })).toContain('WARNING');
   expect((await call(project.id)).reason).toBe('work_at_risk');
@@ -86,4 +87,26 @@ it('recognizes awake agents registered through another folder spelling', async (
   fs.symlinkSync(project.path, alias, process.platform === 'win32' ? 'junction' : 'dir');
   state.running.set('sleeping', { projectPath: alias });
   expect((await call(project.id)).reason).toBe('agents_awake');
+});
+
+it('allows closing old clean history without a remote', async () => {
+  const project = await fixture(true);
+  const initial = execFileSync('git', ['-C', project.path, 'rev-parse', 'HEAD'], { encoding: 'utf8' }).trim();
+  const commits = Array.from({ length: 301 }, (_, i) => `commit refs/heads/history\ncommitter Test <test@example.invalid> ${1700000000 + i} +0000\ndata 7\nfixture\n${i === 0 ? `from ${initial}\n` : ''}\n`).join('');
+  execFileSync('git', ['-C', project.path, 'fast-import', '--quiet'], { input: commits, stdio: ['pipe', 'ignore', 'pipe'] });
+  execFileSync('git', ['-C', project.path, 'symbolic-ref', 'HEAD', 'refs/heads/history']);
+  expect(Number(execFileSync('git', ['-C', project.path, 'rev-list', '--count', 'HEAD'], { encoding: 'utf8' }).trim())).toBeGreaterThan(300);
+  const preview = await previewCloseProject(project.id);
+  expect(preview.worktrees[0]).toMatchObject({ hasRemote: false, unpushedCommits: '', uncommittedFiles: '' });
+  expect((await call(project.id)).status).toBe('closed');
+});
+
+it('deduplicates canonical worktree paths across saved aliases and Git output', async () => {
+  const project = await fixture(true);
+  const alias = path.join(tmp.root, 'saved-worktree-alias');
+  fs.symlinkSync(project.path, alias, process.platform === 'win32' ? 'junction' : 'dir');
+  fs.writeFileSync(path.join(project.path, '.clubhouse', 'agents.json'), JSON.stringify([{ id: 'sleeping', name: 'Sleeping', worktreePath: alias }]));
+  const preview = await previewCloseProject(project.id);
+  expect(preview.worktrees).toHaveLength(1);
+  expect(preview.worktrees[0].path).toBe(fs.realpathSync.native(project.path));
 });
