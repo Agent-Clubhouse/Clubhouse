@@ -23,6 +23,7 @@ export function operationStatusText(operation: GroupProjectOperation): string {
   const { outcome } = operation;
   if (outcome.status === 'queued') return `Waiting for ${outcome.waitingFor} since ${time(outcome.since)}`;
   if (outcome.status === 'applied') return 'Applied';
+  if (outcome.status === 'unknown') return 'Unknown';
   return `Refused: ${outcome.reason}`;
 }
 

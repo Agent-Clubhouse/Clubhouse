@@ -80,6 +80,7 @@ describe('GroupOperationStatus', () => {
 
 describe('operationStatusText', () => {
   it('words each outcome', () => {
+    expect(operationStatusText(op({ id: 'u', outcome: { status: 'unknown', since: 'now', reason: 'May have applied' } }))).toBe('Unknown');
     expect(operationStatusText(op({ id: '1', outcome: { status: 'applied' } }))).toBe('Applied');
     expect(operationStatusText(op({ id: '2', outcome: { status: 'refused', reason: 'No.' } }))).toBe('Refused: No.');
     expect(operationStatusText(op({ id: '3', outcome: { status: 'queued', waitingFor: 'Desk', since: 'not a date' } }))).toBe('Waiting for Desk since an unknown time');

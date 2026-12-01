@@ -12778,6 +12778,63 @@ describe('annex-server', () => {
       return { ws, ask, send, cancel };
     }
 
+    describe('guarded group write control route', () => {
+      const route = '/api/v1/network/group-projects/write';
+      const body = { v: 1, writes: [] };
+
+      it('classifies only the registered POST and never replays its completed body', async () => {
+        const network = await import('./group-project-network');
+        vi.mocked(annexPeers.listPeers).mockReturnValue([MEMBER]);
+        await startAndPair(); const link = targetLink(), id = 'group-once-' + ++nextId;
+        vi.mocked(network.receiveGroupProjectWrites).mockResolvedValueOnce({ v: 1, results: [{ id: 'fixture', status: 'applied', seq: 1, result: 'PRIVATE_GROUP_RESPONSE' }] });
+        expect(annexServer.resolveAnnexHttpRoute('POST', route)?.responseClass).toBe('guarded-group-write');
+        for (const kind of ['sync', 'changed', 'create', 'create-capabilities', 'roster']) expect(annexServer.resolveAnnexHttpRoute('POST', `/api/v1/network/group-projects/${kind}`)?.responseClass).toBeUndefined();
+        for (const spelling of [route + '/', route + '?x=1', route.replace('write', 'wr%69te')]) expect(annexServer.resolveAnnexHttpRoute('POST', spelling)).toBeUndefined();
+        expect(annexServer.resolveAnnexHttpRoute('GET', route)).toBeUndefined();
+        const first = await link.ask('POST', route, body, id);
+        expect(first.status).toBe(200); expect(JSON.stringify(first)).toContain('PRIVATE_GROUP_RESPONSE');
+        current = { ...MEMBER, pairedAt: 'same-pin-replacement' };
+        expect(await link.ask('POST', route, body, id)).toEqual({ error: 'replay_unavailable' });
+        expect((await link.ask('POST', route, { v: 1, writes: [{}] }, id)).status).toBe(409);
+        expect(network.receiveGroupProjectWrites).toHaveBeenCalledTimes(1);
+      });
+
+      it('checks the original effective pairing at final rawSend after an earlier modeled effect', async () => {
+        const network = await import('./group-project-network');
+        vi.mocked(annexPeers.listPeers).mockReturnValue([MEMBER]);
+        await startAndPair(); const link = targetLink(), id = 'group-publish-' + ++nextId;
+        let effects = 0, retire = true;
+        vi.mocked(network.receiveGroupProjectWrites).mockImplementationOnce(async () => {
+          effects++; return { v: 1, results: [{ id: 'fixture', status: 'applied', seq: 1, result: 'PRIVATE_GROUP_RESPONSE' }] };
+        });
+        Object.defineProperty(link.ws, 'bufferedAmount', { get: () => { if (retire) { retire = false; current = { ...MEMBER, pairedAt: 'same-pin-replacement' }; } return 0; } });
+        expect(await link.ask('POST', route, body, id)).toEqual({ error: 'authorization_revoked' });
+        expect(effects).toBe(1);
+        expect(JSON.stringify(link.ws.sent)).not.toContain('PRIVATE_GROUP_RESPONSE');
+        expect(await link.ask('POST', route, body, id)).toEqual({ error: 'replay_unavailable' });
+        expect(effects).toBe(1);
+      });
+
+      it('cancels a pending actual reverse route before its modeled native effect', async () => {
+        const network = await import('./group-project-network');
+        vi.mocked(annexPeers.listPeers).mockReturnValue([MEMBER]);
+        await startAndPair(); const link = targetLink(), id = 'group-cancel-' + ++nextId;
+        let release!: () => void, done!: () => void, effects = 0;
+        const finished = new Promise<void>(resolve => { done = resolve; });
+        vi.mocked(network.receiveGroupProjectWrites).mockImplementationOnce(async (_machine, _body, authority) => {
+          try { await new Promise<void>(resolve => { release = resolve; }); authority!.assertRequest(); effects++; return { v: 1, results: [] }; }
+          finally { done(); }
+        });
+        link.send('POST', route, body, id);
+        await vi.waitFor(() => expect(release).toBeTypeOf('function'));
+        link.cancel(id); await new Promise<void>(resolve => setImmediate(resolve));
+        release(); await finished;
+        expect(effects).toBe(0);
+        await vi.waitFor(async () => expect(await annexControl._seenShapeForTesting({ fingerprint: MEMBER.fingerprint, pin: MEMBER.tlsCertificateFingerprint }, { method: 'POST', path: route, body: JSON.stringify(body), headers: { 'content-type': 'application/json' } }, id)).toEqual(['kind']));
+        expect(await link.ask('POST', route, body, id)).toEqual({ error: 'replay_unavailable' });
+      });
+    });
+
     it('project catalog Ask keeps one target in the human queue, continues explicitly after normal response completion, and never replays a consumed GET', async () => {
       const machine = Array(16).fill('c0').join(':');
       const fixture = await projectCatalogFixture(machine);

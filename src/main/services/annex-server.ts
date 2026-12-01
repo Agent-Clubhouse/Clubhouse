@@ -3289,7 +3289,7 @@ type AnnexRouteContext = {
 };
 
 type AnnexHttpRoute = {
-  responseClass?: 'pairing-recovery';
+  responseClass?: 'pairing-recovery' | 'guarded-group-write';
   method: string;
   pattern: RegExp;
   handler: (ctx: AnnexRouteContext, match: RegExpMatchArray) => Promise<void>;
@@ -5007,6 +5007,10 @@ async function handleGroupProjectNetworkRoute(ctx: AnnexRouteContext, kind: 'syn
       sendJson(ctx.res, 403, { error: 'authorization_revoked' }); return;
     }
     const invalid = err instanceof Error && err.name === 'GroupProjectNetworkError';
+    if (kind === 'write' && !invalid) {
+      // telemetry-exempt: never log private write results or native errors; the caller must reconcile read-only.
+      sendJson(ctx.res, 500, { error: 'failed', message: 'The group write outcome is unknown. Reconcile through group sync or changed reads; do not submit it again.' }); return;
+    }
     if (!invalid) {
       appLog('core:annex', 'warn', 'Network group project request failed', { meta: { kind, error: err instanceof Error ? err.message : String(err) } });
     }
@@ -6326,7 +6330,7 @@ const ANNEX_HTTP_ROUTE_TABLE: AnnexHttpRoute[] = [
   { method: 'POST', pattern: /^\/api\/v1\/network\/handoffs\/transfer$/, handler: handleNetworkHandoffTransferRoute },
   { method: 'POST', pattern: /^\/api\/v1\/network\/connections$/, handler: handleNetworkConnectionsRoute },
   { method: 'POST', pattern: /^\/api\/v1\/network\/group-projects\/sync$/, handler: (ctx) => handleGroupProjectNetworkRoute(ctx, 'sync') },
-  { method: 'POST', pattern: /^\/api\/v1\/network\/group-projects\/write$/, handler: (ctx) => handleGroupProjectNetworkRoute(ctx, 'write') },
+  { method: 'POST', pattern: /^\/api\/v1\/network\/group-projects\/write$/, handler: (ctx) => handleGroupProjectNetworkRoute(ctx, 'write'), responseClass: 'guarded-group-write' },
   { method: 'POST', pattern: /^\/api\/v1\/network\/group-projects\/changed$/, handler: (ctx) => handleGroupProjectNetworkRoute(ctx, 'changed') },
   { method: 'POST', pattern: /^\/api\/v1\/network\/group-projects\/create$/, handler: (ctx) => handleGroupProjectNetworkRoute(ctx, 'create') },
   { method: 'POST', pattern: /^\/api\/v1\/network\/group-projects\/create-capabilities$/, handler: (ctx) => handleGroupProjectNetworkRoute(ctx, 'create-capabilities') },
@@ -6664,7 +6668,7 @@ async function dispatchReverseRequest(principal: AnnexPrincipal, request: Contro
     sendJson(res as unknown as http.ServerResponse, 404, { error: 'not_found' });
     return res.result();
   }
-  const assertRecoveryCurrent = route.responseClass === 'pairing-recovery' ? captureRecoveryPublication(principal, ctx) : undefined;
+  const assertRecoveryCurrent = route.responseClass === 'pairing-recovery' || route.responseClass === 'guarded-group-write' ? captureRecoveryPublication(principal, ctx) : undefined;
   const req = reverseIncomingMessage(request, decodeControlBody(request.body, request.encoding), ctx);
   // Only when its time is up is the response cut off. A cancel leaves it be, so a handler that finishes
   // anyway still leaves its real answer for a retry; until then the run holds its slot.
@@ -6795,6 +6799,7 @@ function subscribeReverse(principal: AnnexPrincipal, sink: annexControl.Subscrip
 
 const controlTarget: annexControl.ControlTarget = {
   isPairingRecoveryRequest: request => request.method === 'POST' && resolveAnnexHttpRoute(request.method, request.path)?.responseClass === 'pairing-recovery',
+  isGuardedGroupWriteRequest: request => request.method === 'POST' && resolveAnnexHttpRoute(request.method, request.path)?.responseClass === 'guarded-group-write',
   clientInfo: localAnnexClientInfo,
   observeClientInfo: rememberAuthenticatedClient,
   // Always as a reverse principal: the direction of the connection never grants anything.

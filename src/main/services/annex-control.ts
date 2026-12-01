@@ -181,6 +181,8 @@ export interface DispatchContext {
 export interface ControlTarget {
   /** Router-owned classification for the one secret-bearing recovery POST. */
   isPairingRecoveryRequest?(request: ControlHttpRequest): boolean;
+  /** Router-owned write whose private ledger, not this transport, owns outcome reconciliation. */
+  isGuardedGroupWriteRequest?(request: ControlHttpRequest): boolean;
   /** Optional informational exchange; absent hooks preserve older/test peers. */
   clientInfo?(): AnnexClientInfo;
   observeClientInfo?(fingerprint: string, pin: string, info: AnnexClientInfo | null): void;
@@ -870,13 +872,20 @@ function toWire(result: ControlResult): ControlHttpResponse {
   return { status: result.status, headers: result.headers, ...encodeControlBody(result.body) };
 }
 
-const recoveryReplies = new WeakSet<AbortController>();
+const guardedReplies = new WeakSet<AbortController>();
 async function onRequest(link: Link, message: Extract<ControlMessage, { type: 'request' }>, fromBulk = false): Promise<void> {
   const { id } = message;
   if (!fromBulk && link.features?.has('bulk') && binaryPath(message.path) && message.body !== undefined) { refuseLink(link, CONTROL_CLOSE_PROTOCOL, 'protocol', 'binary body outside bulk'); return; }
   if (!link.features?.has('request')) { sendError(link, id, 'not_supported'); return; }
   const pendingReply = link.replying.get(id);
-  if (pendingReply) { sendError(link, id, recoveryReplies.has(pendingReply) && target?.isPairingRecoveryRequest?.(message) ? 'replay_unavailable' : 'duplicate_id'); return; }
+  if (pendingReply) {
+    const groupWrite = target?.isGuardedGroupWriteRequest?.(message) === true;
+    if (groupWrite && guardedReplies.has(pendingReply)
+      && seen.peek(SeenCache.key({ fingerprint: link.fingerprint, pin: link.pin }, id), requestDigest(message)).kind === 'conflict') {
+      rawSend(link, { v: 1, type: 'response', id, ...toWire(jsonResponse(409, { error: 'request_conflict', message: 'That request id was already used for a different request.' })) }); return;
+    }
+    sendError(link, id, guardedReplies.has(pendingReply) && (groupWrite || target?.isPairingRecoveryRequest?.(message)) ? 'replay_unavailable' : 'duplicate_id'); return;
+  }
   if (link.replying.size >= MAX_IN_FLIGHT) { sendError(link, id, 'busy'); return; }
   const server = target;
   if (!server) { sendError(link, id, 'unavailable'); return; }
@@ -895,13 +904,14 @@ async function onRequest(link: Link, message: Extract<ControlMessage, { type: 'r
   };
   const reply = new AbortController();
   const recovery = server.isPairingRecoveryRequest?.(request) === true;
-  if (recovery) recoveryReplies.add(reply);
+  const guarded = recovery || server.isGuardedGroupWriteRequest?.(request) === true;
+  if (guarded) guardedReplies.add(reply);
   link.replying.set(id, reply);
   // The slot is held until the answer has been written out, not just queued.
   const release = () => { if (link.replying.get(id) === reply) link.replying.delete(id); };
   const outcome = isReadOnlyMethod(request.method)
     ? await runRead(server, principal, request, link, reply.signal)
-    : await runOnce(server, principal, request, id, link, reply.signal, recovery);
+    : await runOnce(server, principal, request, id, link, reply.signal, guarded);
   // Cancelled, or the connection went: nothing is sent.
   if (link.closed || reply.signal.aborted || outcome === 'cancelled') { release(); return; }
   // Nothing goes to a requester that lost its access while this ran.
@@ -911,7 +921,7 @@ async function onRequest(link: Link, message: Extract<ControlMessage, { type: 'r
     refuseLink(link, CONTROL_CLOSE_REVOKED, 'authorization_revoked', 'revoked while a request ran');
     return;
   }
-  if (!recovery && outcome.kind === 'response' && link.features?.has('bulk') && (binaryPath(request.path) || outcome.response.body.length > BULK_CHUNK_BYTES)) {
+  if (!guarded && outcome.kind === 'response' && link.features?.has('bulk') && (binaryPath(request.path) || outcome.response.body.length > BULK_CHUNK_BYTES)) {
     const { status, headers, body } = outcome.response;
     if (link.bulk.send('response', id, { status, headers }, body, release)) return;
     sendError(link, id, 'busy'); release(); return;
@@ -919,7 +929,7 @@ async function onRequest(link: Link, message: Extract<ControlMessage, { type: 'r
   let frame: ControlMessage = outcome.kind === 'response' ? { v: 1, type: 'response', id, ...toWire(outcome.response) }
     : { v: 1, type: 'error', id, code: outcome.kind === 'error' ? outcome.code : 'replay_unavailable' };
   if (frameFits(frame) === null) frame = { v: 1, type: 'error', id, code: 'response_too_large' };
-  rawSend(link, frame, release, recovery && outcome.kind === 'response' && outcome.assertRecoveryCurrent ? () => {
+  rawSend(link, frame, release, guarded && outcome.kind === 'response' && outcome.assertRecoveryCurrent ? () => {
     try { if (!outcome.assertRecoveryCurrent) throw new Error('recovery_authority_unavailable'); outcome.assertRecoveryCurrent(); return true; }
     catch { // telemetry-exempt: retired recovery scope; never log secret-bearing answers or errors.
       sendError(link, id, 'authorization_revoked'); return false;
@@ -965,7 +975,8 @@ function startRun(server: ControlTarget, principal: AnnexPrincipal, request: Con
       return result.complete ? { kind: 'complete', response: { status, headers, body }, ...(result.assertRecoveryCurrent && { assertRecoveryCurrent: result.assertRecoveryCurrent }) } : { kind: 'incomplete', timedOut: deadline.signal.reason === 'timeout' };
     })
     .catch((err): RunOutcome => {
-      appLog('core:annex', 'error', 'A reverse request failed', { meta: { fingerprint: peer, method: request.method, error: err instanceof Error ? err.message : String(err) } });
+      // telemetry-exempt: guarded group write errors can carry private native content; return only the disposition.
+      if (!server.isGuardedGroupWriteRequest?.(request)) appLog('core:annex', 'error', 'A reverse request failed', { meta: { fingerprint: peer, method: request.method, error: err instanceof Error ? err.message : String(err) } });
       return { kind: 'failed' };
     })
     .finally(() => clearTimeout(timer));
@@ -1029,7 +1040,7 @@ function runRead(server: ControlTarget, principal: AnnexPrincipal, request: Cont
  * runs to its end (or its deadline), so a retry learns what happened; only a
  * response the handler completed is ever replayed.
  */
-function runOnce(server: ControlTarget, principal: AnnexPrincipal, request: ControlHttpRequest, id: string, link: Link, reply: AbortSignal, recovery = false): Promise<Stored | 'cancelled'> {
+function runOnce(server: ControlTarget, principal: AnnexPrincipal, request: ControlHttpRequest, id: string, link: Link, reply: AbortSignal, guarded = false): Promise<Stored | 'cancelled'> {
   const key = SeenCache.key(principal, id);
   const digest = requestDigest(request);
   const known = seen.peek(key, digest);
@@ -1044,10 +1055,10 @@ function runOnce(server: ControlTarget, principal: AnnexPrincipal, request: Cont
   if (slot.kind !== 'new') return Promise.resolve({ kind: 'error', code: 'busy' });
   const run = startRun(server, principal, request, link)!;
   onAbort(reply, () => run.cancel());
-  // Recovery can answer its original requester once, but neither its secret body nor its
+  // Guarded writes answer their original requester once, but neither the body nor its
   // publication witness may enter a completed slot. Its spent id/digest keep the usual TTL.
-  void run.done.then((outcome) => slot.finish(recovery ? { kind: 'not_retained' } : retainedForRun(outcome)));
-  return untilDone(run.done.then(outcome => recovery && outcome.kind === 'complete'
+  void run.done.then((outcome) => slot.finish(guarded ? { kind: 'not_retained' } : retainedForRun(outcome)));
+  return untilDone(run.done.then(outcome => guarded && outcome.kind === 'complete'
     ? outcome.assertRecoveryCurrent ? { kind: 'response', response: outcome.response, assertRecoveryCurrent: outcome.assertRecoveryCurrent }
       : { kind: 'error', code: 'authorization_revoked' } : answerForRun(outcome)), reply, run.deadline);
 }

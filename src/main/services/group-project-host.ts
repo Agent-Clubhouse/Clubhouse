@@ -56,12 +56,13 @@ import { canonical } from '../../shared/canonical';
 import { formatAgentAddress } from '../../shared/agent-address';
 import { callerGrants } from './clubhouse-mcp/grant-check';
 import { getAgentGrantRevision } from './agent-grants-store';
+import { ControlRequestError } from './annex-control';
 import { assertGroupWriteCurrent, currentGroupWriteScope, groupWritePrecondition, withGroupWriteScope, type GroupWriteAuthority, type GroupWriteScope } from './group-project-write-authority';
 
 export type GroupProjectHostErrorCode =
   | 'not_found' | 'changed' | 'invalid' | 'network_unavailable' | 'out_of_scope'
   /** #3363: only the host can do this; a copy whose host left; the host refused; too much waiting. */
-  | 'not_host' | 'read_only' | 'refused' | 'queue_full';
+  | 'not_host' | 'read_only' | 'refused' | 'queue_full' | 'outcome_unknown';
 
 /**
  * A listed peer not yet trusted for new shared state: a vouched desktop still
@@ -165,14 +166,18 @@ function patchForMachine(patch: MembershipPatch, machine: string, current: Group
   };
 }
 
-type OutboxItem = QueuedWrite & { host: string };
+/** Private durable pre-POST claim. Presence, even after interrupted settlement, forbids automatic resend. */
+interface OutboxAttempt { version: 1; batchId: string; since: string; sourceMachine: string; host: string; payloadHash: string }
+type OutboxItem = QueuedWrite & { host: string; attempt?: OutboxAttempt };
+const UNKNOWN_WRITE = 'The host may have applied this change. Check its current state before making a new change; this operation will not be sent again automatically.';
+const outcomeUnknown = (reason = UNKNOWN_WRITE) => new GroupProjectHostError('outcome_unknown', reason);
 interface StoredList<T> { version: 1; items: T[] }
 interface ReplicaState { version: 1; syncedAt?: string; hostRemoved?: boolean }
 /** A copy this computer dropped: deleted on its host, or no longer shared as of `seq`. */
 interface ReplicaTombstone { groupProjectId: string; host: string; seq: number; at: string; kind: 'deleted' | 'unshared'; viewsPurged?: boolean }
 /** What a host answered a remote write, kept so a replayed write gets the same answer. */
 interface WriteProvenance {
-  version: 1; authorityKey: string; payloadHash: string; phase: 'claimed' | 'settled';
+  version: 1; authorityKey: string; payloadHash: string; phase: 'claimed' | 'settled' | 'uncertain';
   policy?: string; policyRevision?: string; memberWitness?: string;
 }
 interface AppliedWrite { machine: string; id: string; result: WriteResult; at: string; provenance?: WriteProvenance }
@@ -227,7 +232,8 @@ function validateReplicaState(value: unknown): ReplicaState {
   return { version: 1, ...(typeof v.syncedAt === 'string' && { syncedAt: v.syncedAt }), ...(v.hostRemoved === true && { hostRemoved: true }) };
 }
 
-const stripHost = ({ host: _host, ...item }: OutboxItem): QueuedWrite => item;
+// Explicit wire fields: private send provenance must never leave this store.
+const stripHost = (item: OutboxItem): QueuedWrite => ({ id: item.id, groupProjectId: item.groupProjectId, queuedAt: item.queuedAt, author: item.author, write: item.write });
 /** An unanswered caller holds only its own writes in this group, never the entire host. */
 const writeLane = (item: QueuedWrite): string => JSON.stringify([item.groupProjectId, item.author.agentId ?? `person:${item.author.label}`]);
 
@@ -1505,7 +1511,7 @@ class GroupProjectHostService {
   private async forward<T>(project: GroupProject, write: WriteOp, author: WriteAuthor, applied: (result: unknown) => T, queued: (item: OutboxItem) => T): Promise<T> {
     const host = project.host!.machine!;
     const item: OutboxItem = {
-      id: randomUUID(), host, groupProjectId: project.id, author, queuedAt: new Date().toISOString(), write,
+      id: randomUUID(), host, groupProjectId: project.id, author: structuredClone(author), queuedAt: new Date().toISOString(), write: structuredClone(write),
     };
     if (write.op === 'post') {
       const expected = `msg_${Date.parse(item.queuedAt) || 0}_${createHash('sha256').update(`${this.selfMachine()}\u0000${item.id}`).digest('hex').slice(0, 12)}`;
@@ -1520,23 +1526,20 @@ class GroupProjectHostService {
     let outcome: { result?: WriteResult };
     try {
       outcome = await this.serial(this.hostChains, host, async (): Promise<{ result?: WriteResult }> => {
-        const waiting = (await this.loadOutbox()).some((i) => i.host === host && writeLane(i) === writeLane(item));
-        if (this.link?.connected(host) && !waiting) {
-          let response: WriteResponse | undefined;
-          try {
-            response = await this.link.sendWrites(host, [stripHost(item)]);
-          } catch (err) {
-            // telemetry-exempt: the host went away mid-request; the write is queued below, and the
-            // host recognizes it by id if it did arrive
-            appLog('core:group-project', 'info', 'Host unreachable; queuing the write', { meta: { id: project.id, error: err instanceof Error ? err.message : String(err) } });
-          }
-          const result = response?.results.find((r) => r.id === item.id);
-          if (result) {
-            if (result.status === 'needs_approval') await this.enqueue(project, item);
-            return { result };
-          }
-        }
+        // An explicit new person edit is a new intent, not a retry of an unknown operation.
+        const waiting = (await this.loadOutbox()).some((i) => i.host === host && writeLane(i) === writeLane(item)
+          && !(i.attempt !== undefined && !item.author.agentId && item.author.label === 'user'));
         await this.enqueue(project, item);
+        if (this.link?.connected(host) && !waiting) {
+          const response = await this.sendClaimed(host, [item], [stripHost(item)]);
+          const result = response?.results.find((r) => r.id === item.id);
+          if (!result) {
+            if ((await this.loadOutbox()).find(i => i.id === item.id)?.attempt !== undefined) throw outcomeUnknown();
+            return {};
+          }
+          if (result.status === 'needs_approval') await this.clearAttempts([item]);
+          return { result };
+        }
         return {};
       });
     } catch (err) {
@@ -1546,7 +1549,7 @@ class GroupProjectHostService {
     }
     if (outcome.result?.status === 'applied') {
       if (write.op === 'post') noteLocalGroupRequestResult(item.id, project.id, (outcome.result.result as BulletinMessage).id);
-      await this.settle(item, { status: 'applied' });
+      if (await this.settle(item, { status: 'applied' })) await this.removeFromOutbox(new Set([item.id]));
       await this.syncFrom(host).catch((err: unknown) => {
         // telemetry-exempt: the copy catches up on the host's next notice
         appLog('core:group-project', 'warn', 'Could not catch up after a write', { meta: { id: project.id, error: err instanceof Error ? err.message : String(err) } });
@@ -1554,7 +1557,7 @@ class GroupProjectHostService {
       return applied(outcome.result.result);
     }
     if (outcome.result?.status === 'refused') {
-      await this.settle(item, { status: 'refused', reason: outcome.result.reason });
+      if (await this.settle(item, { status: 'refused', reason: outcome.result.reason })) await this.removeFromOutbox(new Set([item.id]));
       throw new GroupProjectHostError('refused', `${this.hostNameOf(project)} refused this change: ${outcome.result.reason}`);
     }
     groupProjectRegistry.touch();
@@ -1587,9 +1590,9 @@ class GroupProjectHostService {
    * the host already answered finds the first answer and changes nothing.
    * Writes with no place on the page (housekeeping) are not recorded.
    */
-  private async settle(item: OutboxItem, outcome: Exclude<GroupWriteOutcome, { status: 'queued' }>): Promise<void> {
+  private async settle(item: OutboxItem, outcome: Exclude<GroupWriteOutcome, { status: 'queued' | 'unknown' }>): Promise<boolean> {
     const section = OPERATION_SECTION[item.write.op];
-    if (!section) return;
+    if (!section) return true;
     try {
       await this.serial(this.fileChains, 'operations', async () => {
         const now = Date.now();
@@ -1606,8 +1609,10 @@ class GroupProjectHostService {
     } catch (err) {
       // telemetry-exempt: the status is a convenience; the change itself is already decided
       appLog('core:group-project', 'warn', 'Could not record a change status', { meta: { id: item.groupProjectId, error: err instanceof Error ? err.message : String(err) } });
+      return false;
     }
     this.emitOperations(item.groupProjectId);
+    return true;
   }
 
   /**
@@ -1623,7 +1628,7 @@ class GroupProjectHostService {
       .filter((i) => i.groupProjectId === id && OPERATION_SECTION[i.write.op] && !answered.has(i.id))
       .map((i): GroupProjectOperation => ({
         id: i.id, groupProjectId: id, op: i.write.op, section: OPERATION_SECTION[i.write.op]!, author: i.author, since: i.queuedAt,
-        outcome: { status: 'queued', waitingFor, since: i.queuedAt },
+        outcome: i.attempt !== undefined ? { status: 'unknown', since: i.queuedAt, reason: UNKNOWN_WRITE } : { status: 'queued', waitingFor, since: i.queuedAt },
       }));
     const now = Date.now();
     const settled = (await this.loadSettled())
@@ -1656,50 +1661,94 @@ class GroupProjectHostService {
     });
   }
 
-  /**
-   * Send what waits for `host`, in order. Each is applied or refused by the
-   * host; a refusal is kept and told to its author. Stops at the first
-   * transport failure, to go on at the next connect; a write that may have
-   * arrived is sent again with the same id, which the host answers as before.
-   * Expired writes are refused here, without sending.
-   */
+  private async clearAttempts(batch: OutboxItem[]): Promise<void> {
+    const ids = new Set(batch.map(item => item.id));
+    await this.editOutbox(items => ({ items: items.map(item => {
+      if (!ids.has(item.id)) return item;
+      const { attempt: _attempt, ...queued } = item;
+      return queued;
+    }), result: undefined }));
+  }
+
+  /** The durable claim precedes BOTH connected sends and queued flushes. No exception implies non-dispatch. */
+  private async sendClaimed(host: string, batch: OutboxItem[], writes: QueuedWrite[]): Promise<WriteResponse | undefined> {
+    const ids = new Set(batch.map(item => item.id));
+    const link = this.link, sourceMachine = this.selfMachine();
+    if (!link || !sourceMachine) return undefined;
+    const attempt: OutboxAttempt = { version: 1, batchId: randomUUID(), since: new Date().toISOString(),
+      sourceMachine, host, payloadHash: createHash('sha256').update(canonical(writes)).digest('hex') };
+    await this.editOutbox(items => ({ items: items.map(item => ids.has(item.id) ? { ...item, attempt } : item), result: undefined }));
+    for (const item of batch) this.emitOperations(item.groupProjectId);
+    try {
+      if (this.link !== link || !link.connected(host) || !link.isMember(host)) { await this.clearAttempts(batch); return undefined; }
+      const response = await link.sendWrites(host, writes);
+      return response;
+    } catch (error) {
+      // Only the transport's explicit non-dispatch proof can make this queued again.
+      if (error instanceof ControlRequestError && !error.indeterminate) await this.clearAttempts(batch);
+      return undefined;
+    }
+  }
+
+  /** Flush definitely unsent operations only. Interrupted claims remain unknown across reconnect and restart. */
   flushOutbox(host: string): Promise<void> {
     return this.serial(this.hostChains, host, async () => {
       const blocked = new Set<string>();
+      // A crash after a recorded answer but before removing its claim requires no POST.
+      const answered = new Set((await this.loadSettled()).map(op => op.id));
+      const removable = (await this.loadOutbox()).filter(item => item.host === host && answered.has(item.id));
+      if (removable.length) await this.removeFromOutbox(new Set(removable.map(item => item.id)));
       for (;;) {
-        const now = Date.now();
-        const expired = (await this.loadOutbox()).filter((i) => i.host === host && now - Date.parse(i.queuedAt) > OUTBOX_EXPIRY_MS);
-        if (expired.length > 0) {
-          // Refused before it leaves the outbox: a crash between the two refuses it again, once.
-          for (const item of expired) await this.recordRefusal(item, `It waited more than a day for ${this.link?.machineName(host) || 'its host'}.`);
-          await this.removeFromOutbox(new Set(expired.map((i) => i.id)));
-        }
-        const batch = (await this.loadOutbox()).filter((i) => i.host === host && !blocked.has(writeLane(i))).slice(0, FLUSH_BATCH);
+        const expired = (await this.loadOutbox()).filter(i => i.host === host && i.attempt === undefined && Date.now() - Date.parse(i.queuedAt) > OUTBOX_EXPIRY_MS);
+        for (const item of expired) await this.recordRefusal(item, `It waited more than a day for ${this.link?.machineName(host) || 'its host'}.`);
+        if (expired.length) await this.removeFromOutbox(new Set(expired.map(i => i.id)));
+        const pending = await this.loadOutbox();
+        // Unknown agent operations cannot silently become a new automatic attempt in their lane.
+        for (const item of pending) if (item.host === host && item.attempt !== undefined && item.author.agentId) blocked.add(writeLane(item));
+        const lanes = new Set<string>();
+        const batch = pending.filter(i => {
+          const lane = writeLane(i);
+          if (i.host !== host || i.attempt !== undefined || blocked.has(lane) || lanes.has(lane)) return false;
+          lanes.add(lane); return true;
+        }).slice(0, FLUSH_BATCH);
         if (batch.length === 0 || !this.link?.connected(host)) break;
-        const replay = await Promise.all(batch.map((item) => this.qualifiedForReplay(stripHost(item))));
-        const response = await this.link.sendWrites(host, replay.map((r) => r.item));
-        const answered: OutboxItem[] = [];
+        const replay = await Promise.all(batch.map(item => this.qualifiedForReplay(stripHost(item))));
+        const response = await this.sendClaimed(host, batch, replay.map(r => r.item));
+        if (!response) break;
+        const answered = new Set<string>();
         for (const item of batch) {
-          const result = response.results.find((r) => r.id === item.id);
-          if (!result || result.status === 'needs_approval') { blocked.add(writeLane(item)); continue; }
-          answered.push(item);
-          if (result.status === 'refused') await this.recordRefusal(item, result.reason);
-          const unattributed = replay[batch.indexOf(item)].unattributed;
-          if (result.status === 'applied') {
+          const result = response.results.find(r => r.id === item.id);
+          if (!result) { blocked.add(writeLane(item)); continue; }
+          if (result.status === 'needs_approval') {
+            await this.clearAttempts([item]); blocked.add(writeLane(item)); continue;
+          }
+          if (result.status === 'refused') {
+            await this.recordRefusal(item, result.reason);
+            if ((await this.loadSettled()).some(op => op.id === item.id)) answered.add(item.id);
+          } else if (result.status === 'applied') {
             if (item.write.op === 'post') noteLocalGroupRequestResult(item.id, item.groupProjectId, (result.result as BulletinMessage).id);
-            // Before it leaves the outbox: a crash between the two replays the write, which settles nothing twice.
-            await this.settle(item, { status: 'applied' });
-            // The host applied what it was sent; the part that couldn't be attributed is kept in the refusal list only.
-            if (unattributed.length > 0) {
-              await this.recordRefusal(item, `A saved change for ${unattributed.join(', ')} couldn't be applied: it wasn't clear which computer's agent it was for.`, { settle: false });
-            }
+            if (await this.settle(item, { status: 'applied' })) answered.add(item.id);
+            const unattributed = replay[batch.indexOf(item)].unattributed;
+            if (unattributed.length) await this.recordRefusal(item, `A saved change for ${unattributed.join(', ')} couldn't be applied: it wasn't clear which computer's agent it was for.`, { settle: false });
           }
         }
-        if (answered.length === 0 && blocked.size === 0) break;
-        await this.removeFromOutbox(new Set(answered.map((i) => i.id)));
+        if (answered.size) await this.removeFromOutbox(answered);
       }
       groupProjectRegistry.touch();
     }).then(() => this.syncFrom(host));
+  }
+
+  /** Only an exact deterministic host record identifies a lost post. Absence and matching fields prove nothing. */
+  private async reconcileUnknown(host: string): Promise<void> {
+    for (const item of await this.loadOutbox()) {
+      if (item.host !== host || item.attempt?.version !== 1 || item.attempt.host !== host || !item.attempt.sourceMachine || item.write.op !== 'post') continue;
+      const project = await this.replicaFor(item.groupProjectId);
+      if (project?.host?.machine !== host) continue;
+      const id = `msg_${Date.parse(item.queuedAt) || 0}_${createHash('sha256').update(`${item.attempt.sourceMachine}\u0000${item.id}`).digest('hex').slice(0, 12)}`;
+      const message = await getBulletinBoard(item.groupProjectId).getMessageById(id);
+      if (!message || message.body !== item.write.body || message.topic !== normalizeChannelName(item.write.topic) || message.sender !== item.write.sender) continue;
+      if (await this.settle(item, { status: 'applied' })) await this.removeFromOutbox(new Set([item.id]));
+    }
   }
 
   /**
@@ -1806,6 +1855,7 @@ class GroupProjectHostService {
     for (const id of response.unchanged) {
       if (held.some((p) => p.id === id)) await this.markSynced(id);
     }
+    await this.reconcileUnknown(host);
   }
 
   private async markSynced(id: string): Promise<void> {
@@ -1865,7 +1915,7 @@ class GroupProjectHostService {
       const project = await groupProjectRegistry.get(id);
       if (!project || !this.isReplica(project)) return;
       const last = await this.view(project);
-      const waiting = (await this.loadOutbox()).filter((i) => i.groupProjectId === id);
+      const waiting = (await this.loadOutbox()).filter((i) => i.groupProjectId === id && i.attempt === undefined);
       for (const item of waiting) await this.recordRefusal(item, reason);
       await this.removeFromOutbox(new Set(waiting.map((i) => i.id)));
       await groupProjectRegistry.delete(id);
@@ -1888,7 +1938,7 @@ class GroupProjectHostService {
       if (this.isReplica(project) && project.host?.machine === fp) {
         const state = await this.replicaState(project.id).catch((): ReplicaState => ({ version: 1 }));
         await writeJsonFile(replicaStatePath(project.id), { ...state, hostRemoved: true } satisfies ReplicaState);
-        const waiting = (await this.loadOutbox()).filter((i) => i.groupProjectId === project.id);
+        const waiting = (await this.loadOutbox()).filter((i) => i.groupProjectId === project.id && i.attempt === undefined);
         for (const item of waiting) await this.recordRefusal(item, `${this.hostNameOf(project)} left your network.`);
         await this.removeFromOutbox(new Set(waiting.map((i) => i.id)));
       } else if (!this.isReplica(project) && project.scope?.reach === 'network') {
@@ -1997,7 +2047,7 @@ class GroupProjectHostService {
       const refused = (reason: string): WriteResult => ({ id: item.id, status: 'refused', reason });
       authority.assertRequest();
       const now = Date.now(), age = now - Date.parse(item.queuedAt);
-      if (!Number.isFinite(age) || age < -30_000 || age >= APPLIED_TTL_MS) return refused('The original write is expired or unavailable; it was not resubmitted.');
+      if (!Number.isFinite(age) || age < -30_000 || age >= APPLIED_TTL_MS) throw outcomeUnknown('The original write is expired or unavailable; it was not resubmitted.');
       const hash = (value: unknown) => createHash('sha256').update(canonical(value)).digest('hex');
       const payloadHash = hash(item);
       const address = item.author.agentId ? formatAgentAddress({ agentId: parseAgentAddress(item.author.agentId).agentId, machine }) : undefined;
@@ -2007,7 +2057,7 @@ class GroupProjectHostService {
       authority.assertRequest();
       if (earlier && (!earlier.provenance || earlier.provenance.authorityKey !== authority.key || earlier.provenance.payloadHash !== payloadHash
         || earlier.provenance.policy !== policy() || earlier.provenance.policyRevision !== policyRevision())) {
-        return refused('The original write authority or operation changed; no operation was resubmitted.');
+        throw outcomeUnknown('The original write authority or operation changed; no operation was resubmitted.');
       }
       const records = (await this.loadApplied()).filter(record => now - Date.parse(record.at) < APPLIED_TTL_MS);
       if (!earlier && records.length >= APPLIED_MAX) return refused('The host receipt store is full; this write was not started.');
@@ -2042,31 +2092,32 @@ class GroupProjectHostService {
         },
         membershipChanged: current => { membership = structuredClone(current); },
       };
+      if (earlier && earlier.provenance?.phase !== 'settled') throw outcomeUnknown();
       if (earlier && earlier.result.status !== 'needs_approval') return withGroupWriteScope(scope, async () => {
         const project = await this.requireProject(item.groupProjectId);
         scope.targetPrepared = true;
         if (address) {
           const [members, current] = await Promise.all([this.resolveMembers(project.id), this.getMembership(project.id)]);
           if (current.excluded.some(entry => entry.address === address)
-            || !members.some(member => member.address === address) && !current.explicit.some(entry => entry.address === address)) return refused('The original group membership is unavailable; no operation was resubmitted.');
+            || !members.some(member => member.address === address) && !current.explicit.some(entry => entry.address === address)) throw outcomeUnknown('The original group membership is unavailable; no operation was resubmitted.');
           scope.bindMembership?.(current, address);
         }
         scope.check();
         return earlier.result;
       });
-      const persist = async (result: WriteResult, claimed: boolean) => this.serial(this.fileChains, 'applied', async () => {
+      const persist = async (result: WriteResult, phase: WriteProvenance['phase']) => this.serial(this.fileChains, 'applied', async () => {
         const current = await this.loadApplied();
         const record: AppliedWrite = { machine, id: item.id, result, at: new Date(now).toISOString(),
-          provenance: { ...provenance, phase: claimed ? 'claimed' : 'settled' } };
+          provenance: { ...provenance, phase } };
         const items = [...current.filter(record => now - Date.parse(record.at) < APPLIED_TTL_MS && !(record.machine === machine && record.id === item.id)), record];
-        const precondition = claimed ? { prepare: async () => { scope.check(); }, check: scope.check } : undefined;
+        const precondition = phase === 'claimed' ? { prepare: async () => { scope.check(); }, check: scope.check } : undefined;
         await writeJsonFile(networkAppliedPath(), { version: 1, items } satisfies StoredList<AppliedWrite>, precondition ? { precondition } : {});
         this.appliedWrites = items;
       });
       // A durable pre-effect claim makes a lost/failed settlement non-replayable.
       // No callback or wire-supplied authority is stored in this private ledger.
       const unknown = refused('The write outcome is unknown. No effects will be repeated; inspect the original host before making a new request.');
-      await persist(unknown, true);
+      await persist(unknown, 'claimed');
       return withGroupWriteScope(scope, async () => {
         let result: WriteResult;
         try { result = await this.applyRemoteWrite(machine, item, earlier?.result.status === 'needs_approval' ? earlier.result.requestId : undefined, scope.check); }
@@ -2078,7 +2129,8 @@ class GroupProjectHostService {
         if (result.status === 'refused' && scope.effects.size) result = refused(`The write did not complete. Native changes may already be present (${[...scope.effects].join(', ')}). No effects will be repeated; inspect the original host. ${result.reason}`);
         // Receipt settlement remains allowed after revocation: it records what
         // already happened, and must not manufacture permission to run again.
-        await persist(result, false);
+        await persist(result, result.status === 'refused' && scope.effects.size ? 'uncertain' : 'settled');
+        if (result.status === 'refused' && scope.effects.size) throw outcomeUnknown(result.reason);
         return result;
       });
     });
