@@ -62,7 +62,7 @@ export type MobileCommand = CommandBase & (
   | { type: 'project.setPinned'; projectId: string; pinned: boolean }
   | { type: 'project.setInactive'; projectId: string; inactive: boolean }
   // A helper start or dispose waiting on the user (#159). `force` approves a dispose that would lose work ("Dispose anyway").
-  | { type: 'helper.approve'; requestId: string; force?: boolean }
+  | { type: 'helper.approve'; requestId: string; force?: boolean; followUp?: 'recheck' | 'sleep' }
   | { type: 'helper.decline'; requestId: string }
   // A Clubhouse permission request waiting on the user (#3205): an Ask-first call or a request_grant ask.
   | { type: 'grant.answer'; requestId: string; answer: MobileGrantAnswer; reviewedDigest?: string; updateMode?: import('./app-update').AppUpdateMode }
@@ -238,6 +238,7 @@ export interface MobileResponse { statusCode: number; body: MobileReceipt }
  * shows the same requests with `summary` as its line.
  */
 export interface MobileHelperRequest {
+  followUps?: Array<'recheck' | 'sleep'>;
   requestId: string;
   kind: 'start' | 'dispose';
   projectId: string;
@@ -285,6 +286,11 @@ export type MobileGrantAnswer = typeof MOBILE_GRANT_ANSWERS[number];
  * out a Manage devices call that names that device.
  */
 export interface MobileGrantRequest {
+  importReview?: import('./project-import').ImportPlan;
+  agentReview?: import('./project-import').ImportedAgentReview;
+  /** Complete host-rendered call text, without a 4k preview truncation. */
+  details?: string;
+  reviewUnavailableReason?: 'newer_client';
   /** One-hop phone relay. requestId is the relay's opaque id; this is the actual host and request. */
   origin?: { machine: string; name: string; requestId: string };
   /** Full review exceeds the transport preview limit; answer on the host. */

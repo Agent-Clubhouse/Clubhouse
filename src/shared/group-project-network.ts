@@ -102,7 +102,8 @@ export interface WriteRequest {
 
 export type WriteResult =
   | { id: string; status: 'applied'; seq: number; result?: unknown }
-  | { id: string; status: 'refused'; reason: string };
+  | { id: string; status: 'refused'; reason: string }
+  | { id: string; status: 'needs_approval'; requestId: string; expiresAt: string };
 
 export interface WriteResponse {
   v: 1;
@@ -121,7 +122,10 @@ export interface ChangedNotice {
  * asking computer. The request id is saved before sending and reused by every
  * retry, so the host answers it once.
  */
+export type RemoteCreateAuthor = { kind: 'person' } | { kind: 'agent'; address: string };
 export interface RemoteCreateRequest {
+  /** Absent means an older sender and retains the host approval. */
+  author?: RemoteCreateAuthor;
   v: 1;
   requestId: string;
   name: string;
@@ -305,6 +309,7 @@ export function readWriteResponse(raw: unknown): WriteResponse {
     results: raw.results.map((r): WriteResult => {
       if (!isRecord(r) || !isString(r.id)) fail('write response');
       if (r.status === 'applied' && Number.isSafeInteger(r.seq)) return { id: r.id, status: 'applied', seq: r.seq as number, ...(r.result !== undefined && { result: r.result }) };
+      if (r.status === 'needs_approval' && isString(r.requestId) && isString(r.expiresAt)) return { id: r.id, status: 'needs_approval', requestId: r.requestId, expiresAt: r.expiresAt };
       if (r.status === 'refused' && isString(r.reason)) return { id: r.id, status: 'refused', reason: r.reason };
       fail('write response');
     }),
@@ -395,6 +400,13 @@ export function readRemoteCreateRequest(raw: unknown): RemoteCreateRequest {
     || !isRecord(raw.scope) || !isRecord(raw.membership)) fail('create request');
   const name = raw.name.trim();
   if (!name || name.length > GROUP_PROJECT_NAME_MAX) fail('create request name');
+  let author: RemoteCreateAuthor | undefined;
+  if (raw.author !== undefined) {
+    if (!isRecord(raw.author)) fail('create request author');
+    if (raw.author.kind === 'person' && Object.keys(raw.author).length === 1) author = { kind: 'person' };
+    else if (raw.author.kind === 'agent' && isString(raw.author.address) && raw.author.address.length <= 500 && Object.keys(raw.author).length === 2) author = { kind: 'agent', address: raw.author.address };
+    else fail('create request author');
+  }
   const scope = raw.scope;
   let readScope: RemoteCreateRequest['scope'];
   if (scope.level === 'app') readScope = { level: 'app' };
@@ -404,7 +416,7 @@ export function readRemoteCreateRequest(raw: unknown): RemoteCreateRequest {
   if (typeof m.autoJoin !== 'boolean' || typeof m.includeLinkedComputers !== 'boolean' || !Array.isArray(m.excluded)
     || m.excluded.length > MAX_EXCLUDED || !m.excluded.every((a) => isString(a) && a.trim() && a.length <= 300)) fail('create request membership');
   return {
-    v: 1, requestId: raw.requestId, name, scope: readScope,
+    v: 1, requestId: raw.requestId, name, scope: readScope, ...(author && { author }),
     membership: { autoJoin: m.autoJoin, includeLinkedComputers: m.includeLinkedComputers, excluded: [...new Set(m.excluded as string[])] },
   };
 }

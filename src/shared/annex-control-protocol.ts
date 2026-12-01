@@ -50,7 +50,7 @@ export const CONTROL_EVENT_FRAME_MAX_BYTES = CONTROL_FRAME_MAX_BYTES + 64 * 1024
  *   (terminals, agent lifecycle, canvas, clipboard image) to it (P5).
  * - `bulk`: credit-controlled binary bodies with sequence and final digest (P6).
  */
-export const CONTROL_FEATURES = ['request', 'subscribe', 'ws-control', 'bulk', 'capacity-providers', 'snapshot-versions'] as const;
+export const CONTROL_FEATURES = ['request', 'subscribe', 'ws-control', 'bulk', 'capacity-providers', 'snapshot-versions', 'delete-review-mode'] as const;
 
 /**
  * The /ws client frames a subscriber may send over `ws-control` (P5): the /ws
@@ -77,7 +77,7 @@ export const CONTROL_METHODS = ['GET', 'POST', 'PATCH', 'DELETE'] as const;
 export type ControlMethod = typeof CONTROL_METHODS[number];
 
 /** Request headers carried to the route handler; any other name is refused. */
-export const CONTROL_REQUEST_HEADERS = ['accept', 'content-type', 'if-none-match', 'traceparent'] as const;
+export const CONTROL_REQUEST_HEADERS = ['accept', 'content-type', 'if-none-match', 'traceparent', 'x-clubhouse-approval-features'] as const;
 
 /** Request ids: chosen by the requester, unique among its requests, reused only to retry the same request. */
 export const CONTROL_REQUEST_ID_PATTERN = /^[A-Za-z0-9._:-]{1,128}$/;

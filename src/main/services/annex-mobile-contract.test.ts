@@ -1,3 +1,4 @@
+import helperFollowUpContract from '../../../test/fixtures/annex-mobile/helper-follow-ups.json';
 import { reviewApprovalView } from '../../shared/approval-routing';
 import { serializeAnnexClientHeader } from '../../shared/annex-client-info';
 import commandReceiptContract from '../../../test/fixtures/annex-mobile/command-receipts-v1.json';
@@ -801,7 +802,7 @@ const ROUTING_PROFILE = process.env.ANNEX_MOBILE_ROUTING_FIXTURES;
 const ROUTING_FILES = new Set(['capabilities.json', 'commands/_fields.json', 'commands/helperRouting.update.json',
   'helper-routing.json', 'helper-routing-changed.json', 'helper-routing-quota.json', 'helper-routing-helper.json', 'helper-routing-auto.json']);
 const NOW = 1_800_000_000_000; // 2027-01-15T08:00:00.000Z
-const fixtures = new Map<string, unknown>([['client-info-v1.json', clientInfoContract], ['command-receipts-v1.json', commandReceiptContract]]);
+const fixtures = new Map<string, unknown>([['helper-follow-ups.json', helperFollowUpContract], ['client-info-v1.json', clientInfoContract], ['command-receipts-v1.json', commandReceiptContract]]);
 
 /** Recursively sorted keys, two-space indent, trailing newline. */
 function stable(value: unknown): unknown {
@@ -4380,12 +4381,13 @@ describe('Annex mobile contract fixtures', { timeout: TEST_TIMEOUT_MS }, () => {
     }
   }
 ] as import('../../shared/mobile-control').MobileGrantRequest[];
+    requests.push({"requestId":"review_save_patch","kind":"call","actions":["agent.dispose"],"toolName":"agent.deleteWithPatch","answers":["allow_once","decline"],"deleteReview":{"items":[{"index":0,"requestedProject":"Demo","requestedAgent":"worker","status":"ready","mode":"save-patch","worktree":"delete","helpers":"keep","force":false,"helperTargets":[]}]}});
     const examples = requests.map((request) => {
       const canonical = reviewApprovalView(request)!.canonical!;
       expect(canonical).toBeTruthy();
       return { request, canonical, answer: { type: 'grant.answer', requestId: request.requestId, answer: 'allow_once', reviewedDigest: crypto.createHash('sha256').update(canonical).digest('hex') } };
     });
-    fixtures.set('reviewed-grant-answers.json', { note: 'Render the complete review. Canonicalize requestId and the present deleteReview or remoteCreateReview with recursively sorted object keys, preserving array order and JS JSON.stringify escaping. The slash / is NOT escaped (unlike Swift JSONEncoder defaults). SHA-256 the UTF-8 canonical string into reviewedDigest. Unchanged review required; first answer wins.', examples });
+    fixtures.set('reviewed-grant-answers.json', { note: 'Render the complete review. Canonicalize requestId and the present deleteReview or remoteCreateReview with recursively sorted object keys, preserving array order and JS JSON.stringify escaping. The slash / is NOT escaped (unlike Swift JSONEncoder defaults). SHA-256 the UTF-8 canonical string into reviewedDigest. Unchanged review required; first answer wins. Save-patch requires viewer capability delete-review-mode and host operation agent.deleteWithPatch. Omit absent mode and normalize explicit delete to absent; include save-patch. No patch destination is included. Executor support is the separate delete-save-patch capability.', examples });
   });
 
   it('fixtures on disk match (npm run fixtures:annex-mobile to update)', () => {

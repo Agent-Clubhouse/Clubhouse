@@ -3,6 +3,7 @@ import { createHash, randomUUID } from 'crypto';
 import type { GroupProjectCreateOptions, GroupProjectMembershipOptions } from '../../../../shared/group-project-types';
 import { canonicalMemberAddress } from '../../../../shared/group-project-members';
 import { GROUP_PROJECT_DEFAULT_DISABLED_TOOLS_VERSION, GROUP_PROJECT_TOOL_SUFFIXES, getDefaultGroupProjectDisabledToolsFromMetadata } from '../../../../shared/group-project-permissions';
+import { parseAgentAddress } from '../../../../shared/agent-address';
 import { groupProjectHost } from '../../group-project-host';
 import * as membership from '../../group-project-membership';
 import * as projectStore from '../../project-store';
@@ -19,6 +20,12 @@ const strings = { type: 'array', items: string };
 const scopeSchema = { type: 'object', properties: { level: { enum: ['app', 'project'] }, projectId: string, reach: { enum: ['local', 'network'] } }, required: ['level', 'reach'], additionalProperties: false };
 const membershipSchema = { type: 'object', properties: { autoJoin: boolean, includeLinkedComputers: boolean, excluded: strings }, required: ['autoJoin', 'includeLinkedComputers', 'excluded'], additionalProperties: false };
 const groupRef = { type: 'string', description: 'Group Project id or unique name from list_group_projects.' };
+const remoteCreateAuthor = (caller: string) => {
+  const self = groupProjectHost.selfMachine();
+  if (!self) throw new McpArgError('This computer has no network identity.');
+  const parsed = parseAgentAddress(caller);
+  return { kind: 'agent' as const, address: `${parsed.agentId}@${parsed.machine ?? self}` };
+};
 const author = (caller: string) => ({ agentId: caller, label: caller });
 const hash = (value: unknown) => createHash('sha256').update(JSON.stringify(value)).digest('hex');
 const reply = (value: unknown, isError = false): McpToolResult => ({ content: [{ type: 'text', text: JSON.stringify(value) }], ...(isError && { isError: true }) });
@@ -134,12 +141,12 @@ export function registerGroupProjectManagementTools(legacyCreate?: (caller: stri
     reviews.set(token, { caller, plan, digest: hash(preview.preview), expires: Date.now() + 300_000 });
     return { ...preview, preview_token: token };
   }, true);
-  register('create_group_project', 'Create a Group Project after preview_group_project_create. Dispatcher must collect explicit scope, reach, host and membership choices. Supply preview_token and the exact reviewed choices. Remote creation waits for destination-host approval; retry only its request id with retry_of and the same host.', { ...createProperties, members: strings, preview_token: string, retry_of: string }, ['name'], async (caller, args) => {
+  register('create_group_project', 'Create a Group Project after preview_group_project_create. Dispatcher must collect explicit scope, reach, host and membership choices. Supply preview_token and the exact reviewed choices. Remote agent creation uses the destination host’s grants and ordinary Ask-first review. Retry only its request id with retry_of and the same host.', { ...createProperties, members: strings, preview_token: string, retry_of: string }, ['name'], async (caller, args) => {
     if (args.retry_of !== undefined) {
       const request = requireString(args, 'retry_of'), host = requireString(args, 'host');
       const saved = retries.get(request);
       if (!saved || saved.caller !== caller || saved.host !== host) throw new McpArgError('Retry only a remote create request returned to you on this host in this session.');
-      return groupProjectRemoteCreate.createOn(host, '', undefined, request);
+      return groupProjectRemoteCreate.createOn(host, '', undefined, request, remoteCreateAuthor(caller));
     }
     // Compatibility for existing orchestrators. Dispatcher always takes the explicit preview path.
     if (!isTrackedDispatcher(caller) && args.scope === undefined && args.host === undefined && args.membership === undefined && legacyCreate) {
@@ -161,7 +168,7 @@ export function registerGroupProjectManagementTools(legacyCreate?: (caller: stri
     if (review.digest !== hash(preview.preview)) throw new McpArgError('Initial membership or coverage changed. Refresh the creation preview.');
     try {
       if (plan.host !== 'this') {
-        const outcome = await groupProjectRemoteCreate.createOn(plan.host, plan.name, plan.options);
+        const outcome = await groupProjectRemoteCreate.createOn(plan.host, plan.name, plan.options, undefined, remoteCreateAuthor(caller));
         retries.set(outcome.requestId, { caller, host: plan.host });
         return outcome;
       }

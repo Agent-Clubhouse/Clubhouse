@@ -63,6 +63,7 @@ async function prepare(caller: string, values: unknown[]): Promise<PlanItem[]> {
     rows.push(row);
     try {
       if (!review.requestedProject || !review.requestedAgent) throw new Error('Each item needs a project and agent.');
+      if (item.mode !== undefined && (item.mode !== 'delete' || item.worktree !== 'delete')) throw new Error('invalid_review: save-patch requires agent.deleteWithPatch; mode is invalid for this legacy deletion.');
       if (item.worktree !== 'delete' && item.worktree !== 'keep') throw new Error('Choose worktree delete or keep.');
       if (item.helpers !== 'dispose' && item.helpers !== 'keep') throw new Error('Choose helpers dispose or keep.');
       if (item.force !== undefined && typeof item.force !== 'boolean') throw new Error('force must be a boolean.');

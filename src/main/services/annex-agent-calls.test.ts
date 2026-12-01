@@ -21,7 +21,7 @@ vi.mock('./annex-peers', () => ({ trustOf: (peer: Record<string, unknown>) => ({
 state.base = fs.mkdtempSync(path.join(os.tmpdir(), 'annex-agent-calls-'));
 
 import {
-  AGENT_CALL_VERSION, LOOP_LIMIT, RATE_LIMIT, READINESS_RETRY_MS, currentRemoteCaller, captureRemoteCallAdmission, captureControllerPublication, forwardAgentCall, forwardPreparedAgentCall, receiveAgentCall, receiveDirections,
+  AGENT_CALL_VERSION, LOOP_LIMIT, RATE_LIMIT, READINESS_RETRY_MS, currentRemoteCaller, captureRemoteCallAdmission, captureControllerPublication, receiveProjectCatalog, forwardProjectRead, forwardAgentCall, forwardPreparedAgentCall, receiveAgentCall, receiveDirections,
   remoteAgentName, shareForAnswer, startAgentCalls, _clearOutboxForTesting, syncDirectionsWith, federationExtraForShare, waitingFor, flushOutbox, isNetworkComputer, getDelivery, reconcileDirectCall, receiveDirectCallReceipt, DirectCallReceiptStoreError,
   type DirectCallReceiptQuery, type AgentCallTransport, type RemoteCaller, type StartAgentCallsOptions,
 } from './annex-agent-calls';
@@ -2011,5 +2011,90 @@ describe('read_agent_config member transport', () => {
     expect(JSON.parse(textOf(result))).toMatchObject({ status: 'offline' });
     expect(waitingFor(OTHER)).toEqual([]);
     expect(posts).toEqual([]);
+  });
+});
+
+describe('explicit unledgered remote project catalogs', () => {
+  const catalog = ok('authorized catalog');
+  const readQuery = () => ({ callerId: 'sender', epoch: { sender: state.peerPairing, receiver: state.pairing } });
+  const reader = vi.fn(async (_machine: string, _agentId: string, current: () => void) => { current(); return { result: catalog, assertCurrent: current }; });
+  const get = vi.fn<NonNullable<AgentCallTransport['readProjectCatalog']>>();
+  beforeEach(() => {
+    transport.readProjectCatalog = get; get.mockReset().mockResolvedValue({ status: 200, body: { result: catalog } });
+    stop(); stop = startFixture(createAnnexDeliveryStore(), { projectReader: reader }); reader.mockClear();
+  });
+  it('uses the host callback without a target agent, Dispatcher runtime, connection or input ledger', async () => {
+    const store = createAnnexDeliveryStore(), before = store.get();
+    expect(await receiveProjectCatalog(OTHER, readQuery(), () => {})).toMatchObject({ result: catalog });
+    expect(reader).toHaveBeenCalledWith(OTHER, 'sender', expect.any(Function));
+    expect(seen).toEqual([]); expect(store.get()).toEqual(before);
+  });
+  it.each(['pin', 'pairing', 'service'])('discards callback bytes when original %s retires', async change => {
+    reader.mockImplementationOnce(async (_machine, _agentId, current) => {
+      if (change === 'pin') state.peerPin = 'replacement';
+      if (change === 'pairing') state.peerPairing = 'replacement';
+      if (change === 'service') { stop(); stop = startFixture(); }
+      current(); return { result: ok('PRIVATE'), assertCurrent: current };
+    });
+    expect(await receiveProjectCatalog(OTHER, readQuery(), () => {})).toMatchObject({ status: 403, error: 'authorization_revoked' });
+  });
+  it.each(['callerId', 'extra', 'epoch'])('refuses malformed %s without invoking the catalog', async field => {
+    const query: Record<string, unknown> = readQuery();
+    if (field === 'callerId') query.callerId = 'sender@spoof';
+    if (field === 'extra') query.role = 'dispatcher';
+    if (field === 'epoch') delete query.epoch;
+    expect(await receiveProjectCatalog(OTHER, query, () => {})).toMatchObject({ status: 400, error: 'invalid_read' });
+    expect(reader).not.toHaveBeenCalled();
+  });
+  it('rejects a hand-crafted catalog on the mutation POST path', async () => {
+    expect(await receiveAgentCall(OTHER, call({ to: '__app__', tool: 'list_projects', args: {}, epoch: readQuery().epoch }), now)).toMatchObject({ status: 403, error: 'tool_not_allowed' });
+    expect(reader).not.toHaveBeenCalled();
+  });
+  it('sends one GET to the pinned named member even without its Dispatcher', async () => {
+    expect(await forwardProjectRead('here', 'Studio', () => true)).toEqual(catalog);
+    expect(get).toHaveBeenCalledWith(OTHER, { callerId: 'here', epoch: { sender: state.pairing, receiver: state.peerPairing } }, expect.objectContaining({ signal: expect.any(AbortSignal), maxResponseBytes: 512 * 1024 }));
+    expect(posts.filter(post => post.path.endsWith('/agent-call'))).toEqual([]); expect(waitingFor(OTHER)).toEqual([]);
+  });
+  it.each(['missing', 'offline', 'caller'])('returns no local catalog or queued read for %s target/scope', async change => {
+    connected = change !== 'offline';
+    expect((await forwardProjectRead('here', change === 'missing' ? 'not-a-computer' : OTHER, () => change !== 'caller')).isError).toBe(true);
+    expect(get).not.toHaveBeenCalled(); expect(posts.filter(post => post.path.endsWith('/agent-call'))).toEqual([]); expect(waitingFor(OTHER)).toEqual([]);
+  });
+  it.each(['caller', 'pin', 'pairing'])('discards a late read after original %s retirement', async change => {
+    let allowed = true;
+    get.mockImplementationOnce(async () => {
+      if (change === 'caller') allowed = false;
+      if (change === 'pin') state.peerPin = 'replacement';
+      if (change === 'pairing') state.peerPairing = 'replacement';
+      return { status: 200, body: { result: ok('PRIVATE') } };
+    });
+    const result = await forwardProjectRead('here', OTHER, () => allowed);
+    expect(result.isError).toBe(true); expect(JSON.stringify(result)).not.toContain('PRIVATE');
+  });
+  it('reports an unsupported older host without trying POST or a local catalog', async () => {
+    get.mockResolvedValueOnce({ status: 404, body: {} });
+    const result = await forwardProjectRead('here', OTHER, () => true);
+    expect(result.isError).toBe(true); expect(textOf(result)).toContain('does not support');
+    expect(get).toHaveBeenCalledOnce(); expect(posts.filter(post => post.path.endsWith('/agent-call'))).toEqual([]);
+  });
+  it('rejects an oversized catalog without returning any partial private data', async () => {
+    get.mockResolvedValueOnce({ status: 200, body: { result: ok('PRIVATE' + '.'.repeat(512 * 1024)) } });
+    const result = await forwardProjectRead('here', OTHER, () => true);
+    expect(result.isError).toBe(true); expect(JSON.stringify(result)).not.toContain('PRIVATE'); expect(get).toHaveBeenCalledOnce();
+    expect(get.mock.calls[0][2]).toMatchObject({ maxResponseBytes: 512 * 1024 });
+  });
+  it('bounds an unresolved GET and aborts it without queueing, retry or local fallback', async () => {
+    vi.useFakeTimers();
+    try {
+      let finish!: (response: { status: number; body: unknown }) => void;
+      get.mockImplementationOnce(() => new Promise(resolve => { finish = resolve; }));
+      const pending = forwardProjectRead('here', OTHER, () => true);
+      await vi.advanceTimersByTimeAsync(10_000);
+      const result = await pending;
+      expect(result.isError).toBe(true); expect(get).toHaveBeenCalledTimes(1); expect(waitingFor(OTHER)).toEqual([]);
+      expect(get.mock.calls[0][2].signal.aborted).toBe(true);
+      finish({ status: 200, body: { result: ok('PRIVATE late catalog') } });
+      await Promise.resolve(); expect(JSON.stringify(result)).not.toContain('PRIVATE'); expect(get).toHaveBeenCalledTimes(1);
+    } finally { vi.useRealTimers(); }
   });
 });
