@@ -445,6 +445,7 @@ vi.stubGlobal('clubhouse', {
     forgetSatellite: asyncNoop,
     setSatelliteHost: async () => ({ ok: true }),
     chatPage: async () => ({ events: [] }),
+    projectManagement: async () => ({ status: 'unavailable' as const, computer: 'Remote', message: 'Not available on Remote (older version).' }),
     chatCommand: async () => ({ status: 'completed' }),
     chatAnswer: async () => ({ status: 'completed' }),
     helperAnswer: async () => ({ status: 'completed' }),

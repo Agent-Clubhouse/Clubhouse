@@ -5992,6 +5992,19 @@ describe('annex-client', () => {
       expect(requests).toHaveLength(count);
     });
 
+    it.each([404, 405])('represents older project-management routes (%s) without retrying', async status => {
+      answers.push({ status, body: {} });
+      expect(await annexClient.requestProjectManagement(FP, 'settings', { projectId: 'p' })).toMatchObject({ status: 'unavailable', message: expect.stringMatching(/older version/) });
+      expect(requests).toHaveLength(1);
+      expect(requests[0].url).toMatch(/\/mobile\/projects\/p\/settings$/);
+    });
+    it('preserves the receiving host project approval status without turning it into completion', async () => {
+      const result = { status: 'needs_approval', computer: 'Studio', requestId: 'review' };
+      answers.push({ status: 202, body: result });
+      expect(await annexClient.requestProjectManagement(FP, 'add', { path: '/typed/on/host', operationId: 'chosen' })).toEqual(result);
+      expect(requests[0]).toMatchObject({ method: 'POST', body: { path: '/typed/on/host', operationId: 'chosen' } });
+    });
+
     it.each([404, 405])('represents an older Settings host (%s) without retries or local fallback', async (status) => {
       answers.push({ status, body: {} });
       expect(await annexClient.requestAgentSettings(FP, 'a1')).toEqual({ status: 'unavailable' });

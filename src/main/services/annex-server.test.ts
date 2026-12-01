@@ -1,4 +1,5 @@
 import * as runtimeSwitchService from './agent-runtime-switch';
+import { beginProviderAttempt, noteProviderRecovery } from './provider-recovery';
 import * as managedAgentService from './managed-agents';
 import { annexMarketplace } from './annex-marketplace-host';
 vi.mock('./annex-marketplace-host', () => ({ annexMarketplace: { catalog: vi.fn(), submit: vi.fn(), status: vi.fn() } }));
@@ -872,6 +873,18 @@ describe('annex-server', () => {
       expect(agentConfigReader.resolveAgentConfigTarget).toHaveBeenCalledExactlyOnceWith(id, undefined, { strict: true });
       expect(readRemoteAgentDetails).toHaveBeenCalledExactlyOnceWith(id, expect.any(Function), undefined, { maxBytes: expect.any(Number) });
       expect(await fsp.readFile(primary, 'utf8')).toBe(before);
+    });
+
+    it('#3998 retains the same safe login status for the Dispatcher snapshot', async () => {
+      vi.spyOn(dispatcherMetadataService, 'getDispatcherChatConfig').mockReturnValue({ id, name: 'Host Dispatcher', color: 'indigo', createdAt: '2026-11-20', orchestrator: 'claude-code' } as never);
+      vi.mocked(pluginManifestRegistry.listAllManifests).mockReturnValue([]);
+      const { groupProjectRegistry } = await import('./group-project-registry');
+      vi.mocked(groupProjectRegistry.list).mockResolvedValue([]);
+      const themeService = await import('./theme-service');
+      vi.mocked(themeService.getSettings).mockReturnValue({ themeId: 'catppuccin-mocha' } as never);
+      const attempt = beginProviderAttempt(id, 'claude-code'); noteProviderRecovery(id, attempt, 'login_required');
+      const snapshot = await annexServer._testing.buildSnapshot() as { dispatcher?: { agent?: { providerRecovery?: unknown } } };
+      expect(snapshot.dispatcher?.agent?.providerRecovery).toMatchObject({ attemptId: attempt, providerId: 'claude-code', state: 'login_required' });
     });
 
     it.each([
@@ -2395,6 +2408,19 @@ describe('annex-server', () => {
       const snapshot = await annexServer._testing.buildSnapshot() as { agents: Record<string, any[]>; quickAgents: Record<string, any[]> };
       return snapshot;
     }
+
+    it('#3998 retains safe provider status on an already admitted durable agent', async () => {
+      // Recovery survives server restarts by design. Do not seed the shared
+      // durable_1 fixture used by later tests that expect no recovery history.
+      const id = 'durable_provider_recovery_fixture';
+      const [config] = await agentConfigModule.listDurable('/tmp/test');
+      vi.mocked(agentConfigModule.listDurable).mockReturnValue([{ ...config, id }]);
+      const attempt = beginProviderAttempt(id, 'claude-code'); noteProviderRecovery(id, attempt, 'login_required');
+      const agent = (await snapshotAgents()).agents.proj_1[0];
+      expect(agent.id).toBe(id);
+      expect(agent.providerRecovery).toMatchObject({ version: 1, attemptId: attempt, providerId: 'claude-code', state: 'login_required' });
+      expect(Object.keys(agent.providerRecovery).sort()).toEqual(['attemptId', 'observedAt', 'providerId', 'state', 'version']);
+    });
 
     it('carries terminal input state and kind in snapshots and live status without changing the legacy enum', async () => {
       vi.mocked(ptyManagerModule.isRunning).mockReturnValue(true);

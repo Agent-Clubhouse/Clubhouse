@@ -2980,6 +2980,24 @@ async function satelliteHttpsRequest(
 // pinned routes and commands its phones use (docs/mobile-control-v1.md).
 // ---------------------------------------------------------------------------
 
+/** Project REST routes share pinned direct/reverse HTTP transport, without command allowlist changes. */
+export async function requestProjectManagement(machine: string, operation: import('../../shared/remote-project-management').ProjectManagementOperation, input: Record<string, unknown>): Promise<import('../../shared/remote-project-management').ProjectManagementResult> {
+  const computer = satelliteFor(machine)?.alias ?? machine;
+  const projectId = typeof input.projectId === 'string' ? input.projectId : '';
+  const { projectId: _projectId, ...body } = input;
+  const route = operation === 'add' ? 'add' : `${encodeURIComponent(projectId)}/${operation === 'preview' ? 'close-preview' : operation === 'update' ? 'settings' : operation}`;
+  try {
+    const response = await satelliteJson(machine, operation === 'preview' || operation === 'settings' ? 'GET' : 'POST', `/api/v1/mobile/projects/${route}`, operation === 'preview' || operation === 'settings' ? undefined : body);
+    if (response.status === 404 || response.status === 405) return { status: 'unavailable', computer, message: `Not available on ${computer} (older version).` };
+    const result = response.body as import('../../shared/remote-project-management').ProjectManagementResult;
+    if (result && ['completed', 'queued', 'needs_approval', 'refused', 'indeterminate'].includes(result.status) && typeof result.computer === 'string') return result;
+    return { status: 'refused', computer, message: `The request was refused by ${computer} (HTTP ${response.status}).` };
+  } catch {
+    // telemetry-exempt: no completed result was received; writes are never silently retried.
+    return { status: 'indeterminate', computer, message: `Could not confirm the operation on ${computer}. Reconnect and refresh before retrying.` };
+  }
+}
+
 /** Each connected satellite's command epoch, read from its chat pages or capabilities. */
 const satelliteEpochs = new Map<string, string>();
 
@@ -3337,6 +3355,13 @@ export async function sendChatCommand(fingerprint: string, command: Record<strin
  * with `resume`), for the lead Dispatcher's outbox (#3353). Main only: the
  * renderer's chat commands can't start agents.
  */
+/** Request only: the target host creates its app-wide human approval. */
+export async function requestRemoteAppUpdate(fingerprint: string): Promise<unknown> {
+  const receipt = await postMobileCommand(fingerprint.toLowerCase(), { type: 'app.update.request' }) as import('../../shared/mobile-control').MobileReceipt;
+  if (receipt?.status !== 'completed') throw new Error('The target computer did not confirm an update approval request. Check its update status before retrying.');
+  return receipt.result;
+}
+
 export function wakeChatAgentWithMessage(fingerprint: string, agentId: string, message: string, commandId: string): Promise<unknown> {
   return postMobileCommand(fingerprint, { type: 'agent.start', agentId, resume: true, message }, commandId);
 }
