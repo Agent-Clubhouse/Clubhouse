@@ -497,7 +497,7 @@ export interface AgentInfo {
 }
 
 export interface PluginAgentDetailedStatus {
-  state: 'idle' | 'working' | 'needs_permission' | 'tool_error';
+  state: 'idle' | 'working' | 'needs_permission' | 'waiting_input' | 'tool_error';
   message: string;
   toolName?: string;
 }

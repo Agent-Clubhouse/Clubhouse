@@ -59,9 +59,13 @@ export interface SatelliteConnection {
 }
 
 function remotePermission(satelliteId: string, value: unknown): PendingPermissionInfo | null {
-  const p = value && typeof value === 'object' ? value as Partial<PendingPermissionInfo & { timeout: number; deadline: number }> : {};
+  const p = value && typeof value === 'object' ? value as Partial<PendingPermissionInfo & { timeout: number; deadline: number; remainingMs: number }> : {};
   const timeoutMs = p.timeoutMs ?? p.timeout;
-  const createdAt = p.createdAt ?? p.deadline - timeoutMs;
+  // New hosts send a duration so host/controller wall-clock skew cannot
+  // expire a live card. Legacy hosts retain their existing timestamp behavior.
+  const createdAt = Number.isFinite(p.remainingMs) && p.remainingMs >= 0 && p.remainingMs <= timeoutMs
+    ? Date.now() + p.remainingMs - timeoutMs
+    : p.createdAt ?? p.deadline - timeoutMs;
   if (typeof p.requestId !== 'string' || typeof p.agentId !== 'string' || typeof p.toolName !== 'string'
     || !Number.isFinite(createdAt) || !Number.isFinite(timeoutMs) || timeoutMs <= 0) {
     console.warn('[annex-client] Invalid remote permission projection');
@@ -315,10 +319,10 @@ function startupJournal() {
         if (validId(agentId)) {
           if (type === 'agent:status' && (p.status === 'running' || p.status === 'sleeping')) operations.push({ kind: 'run', agentId, status: p.status, clearPermissions: false });
           const status = p.detailedStatus as import('../../shared/types').AgentDetailedStatus;
-          if (status && ['idle', 'working', 'needs_permission', 'tool_error'].includes(status.state)
+          if (status && ['idle', 'working', 'needs_permission', 'waiting_input', 'tool_error'].includes(status.state)
             && typeof status.message === 'string' && Number.isFinite(status.timestamp)
             && (status.toolName === undefined || typeof status.toolName === 'string')) {
-            operations.push({ kind: 'status', agentId, status: { state: status.state, message: status.message, timestamp: status.timestamp, ...(status.toolName && { toolName: status.toolName }) } });
+            operations.push({ kind: 'status', agentId, status: { state: status.state, message: status.message, timestamp: status.timestamp, ...(status.terminalPrompt && { terminalPrompt: status.terminalPrompt }), ...(status.toolName && { toolName: status.toolName }) } });
           }
         }
       } else if (type === 'permission:response') {

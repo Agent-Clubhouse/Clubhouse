@@ -143,6 +143,18 @@ describe('annexClientStore', () => {
       projects: [], agents: {}, quickAgents: {}, pendingPermissions,
     } });
 
+    it.each([-3_600_000, 3_600_000])('rebases a host duration despite %s ms clock skew, for snapshots and events', (skew) => {
+      const now = Date.now();
+      const host = { ...permission, createdAt: now + skew, timeoutMs: 110_000, remainingMs: 42_000 };
+      const clock = vi.spyOn(Date, 'now').mockReturnValue(now);
+      try {
+        snapshot([host]);
+        expect(usePendingPermissionStore.getState().byRequestId[remoteRequestId].createdAt + 110_000 - now).toBe(42_000);
+        receive({ satelliteId: SATELLITE.id, type: 'permission:request', payload: host });
+        expect(usePendingPermissionStore.getState().byRequestId[remoteRequestId].createdAt + 110_000 - now).toBe(42_000);
+      } finally { clock.mockRestore(); }
+    });
+
     it('hydrates pending terminal permissions from a reconnect snapshot', () => {
       snapshot([permission]);
       expect(usePendingPermissionStore.getState().byRequestId[remoteRequestId])

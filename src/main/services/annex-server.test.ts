@@ -1,3 +1,4 @@
+import { terminalPromptState } from './terminal-prompt-state';
 import commandReceiptFixture from '../../../test/fixtures/annex-mobile/command-receipts-v1.json';
 import { localAnnexClientInfo } from './annex-client-info';
 import * as annexStatusModel from './annex-status';
@@ -1836,6 +1837,28 @@ describe('annex-server', () => {
       const snapshot = await annexServer._testing.buildSnapshot() as { agents: Record<string, any[]>; quickAgents: Record<string, any[]> };
       return snapshot;
     }
+
+    it('carries terminal input state and kind in snapshots and live status without changing the legacy enum', async () => {
+      vi.mocked(ptyManagerModule.isRunning).mockReturnValue(true);
+      const prompt = terminalPromptState.observe('durable_1', 'codex-cli', 'Sign in with ChatGPT');
+      try {
+        const snapshot = await annexServer._testing.buildSnapshot() as any;
+        expect(snapshot.protocolVersion).toBe(2);
+        expect(snapshot.agentsMeta.durable_1.detailedStatus).toMatchObject({
+          state: 'needs_permission', terminalPrompt: { state: 'waiting_input', kind: 'login', label: 'Sign in required in terminal' },
+        });
+        await startAndPair();
+        const since = _eventReplay.pushEvent('test:marker', null);
+        vi.mocked(annexEventBus.onHookEvent).mock.calls.at(-1)![0]('durable_1', {
+          kind: 'notification', timestamp: prompt!.timestamp, terminalPrompt: prompt!.terminalPrompt,
+        });
+        const events = _eventReplay.getEventsSince(since)!;
+        expect(events.find((e) => e.type === 'agent:status')?.payload).toMatchObject({
+          agentId: 'durable_1', status: 'running', detailedStatus: snapshot.agentsMeta.durable_1.detailedStatus,
+        });
+        expect(events.find((e) => e.type === 'hook:event')?.payload).toMatchObject({ detailedStatus: snapshot.agentsMeta.durable_1.detailedStatus });
+      } finally { terminalPromptState.clear('durable_1'); }
+    });
 
     it('falls back to the creation time, then reports the latest recorded activity', async () => {
       expect((await snapshotAgents()).agents.proj_1[0].lastActivityAt).toBe(Date.parse('2025-01-01T00:00:00.000Z'));

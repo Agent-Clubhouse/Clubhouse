@@ -1863,8 +1863,15 @@ describe('annex-client', () => {
         protocolVersion: 2,
         agentRunStateVersion: 1,
       };
+      // Optional fields keep shape 2 admissible. A shape-2 consumer that only
+      // knows the old enum still sees Needs you when it ignores terminalPrompt.
+      accepted.agentsMeta = { a: { detailedStatus: {
+        state: 'needs_permission', message: 'Sign in required in terminal', timestamp: 1,
+        terminalPrompt: { state: 'waiting_input', kind: 'login', label: 'Sign in required in terminal' },
+      } } };
       messageHandler!(JSON.stringify({ type: 'snapshot', payload: accepted }));
       expect(annexClient.getSatellite(FINGERPRINT)?.snapshot).toMatchObject({ agentRunStateVersion: 1 });
+      expect((annexClient.getSatellite(FINGERPRINT)?.snapshot?.agentsMeta as any).a.detailedStatus.state).toBe('needs_permission');
       expect(broadcastToAllWindows).toHaveBeenCalledWith(IPC.ANNEX_CLIENT.SATELLITE_EVENT,
         expect.objectContaining({ type: 'snapshot', payload: expect.objectContaining({ agentRunStateVersion: 1 }) }));
 

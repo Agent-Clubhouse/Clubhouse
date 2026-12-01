@@ -1092,6 +1092,21 @@ describe('ChromeSidebar', () => {
       expect(row.firstElementChild).toHaveAccessibleName('a1');
     });
 
+    it('shows the same terminal input row locally and remotely and opens the terminal agent', () => {
+      const status = { state: 'waiting_input' as const, message: 'Sign in required in terminal', timestamp: 10,
+        terminalPrompt: { state: 'waiting_input' as const, kind: 'login' as const, label: 'Sign in required in terminal' } };
+      useAgentStore.setState((s) => ({ agentDetailedStatus: { ...s.agentDetailedStatus, b1: status } }));
+      useRemoteProjectStore.setState({ remoteAgentDetailedStatus: { [ra]: status } });
+      render(<ChromeSidebar />);
+      expect(screen.getByTestId('needs-you-row-b1')).toHaveTextContent('Waiting for input in terminal');
+      const remote = screen.getByTestId(`needs-you-row-${ra}`);
+      expect(remote).toHaveTextContent('Waiting for input on Studio');
+      expect(remote).toHaveTextContent('Sign in required in terminal');
+      fireEvent.click(remote);
+      expect(useUIStore.getState().activeHostId).toBe('s1');
+      expect(useAgentStore.getState().activeAgentId).toBe(ra);
+    });
+
     it('lists blocked agents from every host, tagged with the host', () => {
       render(<ChromeSidebar />);
       const section = screen.getByTestId('needs-you');
