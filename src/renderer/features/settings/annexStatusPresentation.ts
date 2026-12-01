@@ -29,7 +29,7 @@ export interface StatusObservation { snapshot: StatusSnapshot; checkedAt: number
 const object = (value: unknown): Record<string, unknown> | null => value && typeof value === 'object' && !Array.isArray(value) ? value as Record<string, unknown> : null;
 const bool = (value: unknown) => typeof value === 'boolean' ? value : null;
 const count = (value: unknown) => typeof value === 'number' && Number.isSafeInteger(value) && value >= 0 ? value : null;
-const secretOrAddress = /-----BEGIN|-----END|\b[a-z][a-z0-9+.-]*:\/\/|\b(?:bearer\s+|(?:token|secret|password|pin|key)\s*[:=])|\b\d{1,3}(?:\.\d{1,3}){3}\b|(?:[0-9a-f]{0,4}:){2,}[0-9a-f:.]*|[A-Za-z0-9_+/=-]{32,}|\b[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\b/i;
+const secretOrAddress = /-----BEGIN|-----END|\b[a-z][a-z0-9+.-]*:\/\/|\b(?:bearer\s+|(?:token|secret|password|pin|key)\s*[:=])|\b\d{1,3}(?:\.\d{1,3}){3}\b|(?:[0-9a-f]{0,4}:){2,}[0-9a-f:.]*|\b(?:[a-z0-9-]+\.)*[a-z0-9-]+:\d+\b|[A-Za-z0-9_+/=-]{32,}|\b[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\b/i;
 export function statusName(value: unknown): string {
   return typeof value !== 'string' || !value.trim() ? 'Unknown' : secretOrAddress.test(value) ? '[redacted]' : value.slice(0, 200);
 }

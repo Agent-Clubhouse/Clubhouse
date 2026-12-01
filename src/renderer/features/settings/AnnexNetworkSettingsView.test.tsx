@@ -96,6 +96,34 @@ describe('AnnexNetworkSettingsView (#3067)', () => {
     expect(saveSettings).not.toHaveBeenCalled();
   });
 
+  it.each([false, true])('redacts hostname:port labels in mounted machine/peer reports while retaining ordinary names (debug requested: %s, denied)', async debug => {
+    setup(OFF, { devices: [{ fingerprint: 'peer-a', alias: 'Laptop', kind: 'desktop', role: 'member', state: 'connected', pairedAt: '' }] });
+    const report = (requested: boolean) => {
+      const wire = statusFixture('internal-host:7443', requested);
+      wire.debug.allowed = false;
+      wire.peers[0].name = 'Observed at internal-host:7443';
+      wire.peers.push({ ...wire.peers[0], id: 'ordinary-peer', name: 'Ordinary peer' });
+      return wire;
+    };
+    const port = { local: vi.fn(async (requested: boolean) => report(requested)), peer: vi.fn(async (_id: string, requested: boolean) => report(requested)) };
+    const view = render(<AnnexNetworkSettingsView statusPort={port} />);
+    await screen.findByText('This computer: [redacted] (aa:bb:cc:dd)');
+    if (debug) {
+      fireEvent.click(screen.getByRole('switch', { name: 'Show Annex link debug details' }));
+      await waitFor(() => expect(port.local).toHaveBeenLastCalledWith(true));
+      await screen.findByText('This computer: [redacted] (aa:bb:cc:dd)');
+    }
+    fireEvent.click(screen.getByRole('button', { name: 'Read peer status' }));
+    await screen.findByText(/Reporting computer: \[redacted\]/);
+    expect(screen.getByText('Ordinary peer')).toBeInTheDocument();
+    expect(screen.getByText('Discovered studio')).toBeInTheDocument();
+    expect(screen.getByText(/Reported by Laptop/)).toBeInTheDocument();
+    expect(view.container).not.toHaveTextContent(/internal-host|7443|192.0.2.15/);
+    expect(screen.queryByTestId('annex-status-endpoint')).not.toBeInTheDocument();
+    expect(port.peer).toHaveBeenCalledExactlyOnceWith('peer-a', debug);
+    expect(saveSettings).not.toHaveBeenCalled();
+  });
+
   it('turns everything on together, joining new pairings to the network, and off together', async () => {
     setup(OFF);
     const { unmount } = render(<AnnexNetworkSettingsView />);
