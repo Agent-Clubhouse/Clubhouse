@@ -97,7 +97,7 @@ vi.mock('../services/project-state-store', () => ({
 
 vi.mock('../services/linked-project-state-service', () => ({ startLinkedProjectStateService: vi.fn() }));
 
-vi.mock('../util/ipc-broadcast', () => ({ broadcastToAllWindows: vi.fn() }));
+vi.mock('../util/ipc-broadcast', () => ({ onWindowBroadcast: () => () => {}, broadcastToAllWindows: vi.fn() }));
 
 vi.mock('../services/path-sandbox', () => ({
   assertAllowedPath: vi.fn(async () => undefined),

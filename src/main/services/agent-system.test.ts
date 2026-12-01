@@ -198,7 +198,7 @@ vi.mock('../orchestrators/shared', () => ({
 // running.  Without this signal the MCP wake path leaves cards stuck in the
 // sleeping mascot view even though the PTY started in main.
 const mockBroadcastToAllWindows = vi.fn();
-vi.mock('../util/ipc-broadcast', () => ({
+vi.mock('../util/ipc-broadcast', () => ({ onWindowBroadcast: () => () => {},
   broadcastToAllWindows: (...args: unknown[]) => mockBroadcastToAllWindows(...args),
   setChannelPolicy: vi.fn(),
   clearChannelPolicy: vi.fn(),
