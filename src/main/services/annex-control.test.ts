@@ -1554,6 +1554,17 @@ describe('reverse subscription (P4)', () => {
     expect(heard.ends).toEqual([]);
   });
 
+  it.each([true, false])('offers the snapshot range only when negotiated (%s)', async (supported) => {
+    const { requesterWs } = await connected(supported ? ['subscribe', 'snapshot-versions'] : ['subscribe']);
+    const range = { min: 2, max: 3 };
+    const sub = control.subscribe(TARGET, listen().handlers, range);
+    await flush();
+    expect(sentOfType(requesterWs, 'subscribe')).toEqual([
+      { v: 1, type: 'subscribe', id: sub.id, ...(supported && { snapshotVersions: range }) },
+    ]);
+    expect(subscribeOnServer).toHaveBeenCalledWith(expect.anything(), expect.anything(), supported ? range : undefined);
+  });
+
   it('sends nothing for a subscription the other side did not agree to', async () => {
     const { requesterWs } = await connected(['request']);
     expect(control.hasReverseLink(TARGET, 'subscribe')).toBe(false);
