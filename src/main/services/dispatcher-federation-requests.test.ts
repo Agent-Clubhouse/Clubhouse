@@ -132,6 +132,79 @@ describe('federated request delivery and explicit outcomes (#3347, #3346)', () =
     expect(f.b.deps.record).toHaveBeenCalledWith(expect.objectContaining({ id: r.id, duplicates: 1 }), 'duplicate');
     await expect(f.a.api.offer(f.a.self.agentId, 'Laptop', f.b.self.agentId, 'local-request', 'Changed')).rejects.toThrow('different content');
   });
+  it('retains a refusal and starts a separately keyed explicit intent only once (#3999 MCP-07)', async () => {
+    const f = fixture();
+    vi.mocked(f.a.deps.send).mockResolvedValueOnce({ deliveryId: 'refused-delivery', error: 'Host refused this request' });
+    const old = await f.offer();
+    expect(old).toMatchObject({ delivery: 'refused', reason: 'Host refused this request', outcome: 'under_way' });
+    expect((await f.offer()).id).toBe(old.id);
+    await f.a.api.reconcile();
+    expect(f.a.deps.send).toHaveBeenCalledTimes(1);
+    const submit = () => f.a.api.offer(f.a.self.agentId, 'Laptop', f.b.self.agentId, old.originRequestId, old.text, undefined, { of: old.id, intentId: 'explicit-new-intent' });
+    const next = await submit();
+    expect(next).toMatchObject({ retryOf: old.id, intentId: 'explicit-new-intent', delivery: 'accepted', outcome: 'under_way', cause: { rootId: old.cause.rootId, depth: 1, parentId: old.id } });
+    expect(next.id).not.toBe(old.id);
+    expect((await submit()).id).toBe(next.id);
+    expect((await f.offer()).id).toBe(old.id);
+    expect(f.a.deps.send).toHaveBeenCalledTimes(2);
+    expect(vi.mocked(f.a.deps.send).mock.calls[1][5]).toBe(next.id);
+    expect(f.a.file().requests.find(r => r.id === old.id)).toMatchObject({ delivery: old.delivery, reason: old.reason, text: old.text, cause: old.cause });
+    await expect(f.a.api.offer(f.a.self.agentId, 'Laptop', f.b.self.agentId, old.originRequestId, old.text, undefined, { of: old.id, intentId: 'another-intent' })).rejects.toThrow('latest retained');
+    await expect(f.a.api.offer(f.a.self.agentId, 'other-host', 'other-controller', old.originRequestId, old.text, undefined, { of: old.id, intentId: 'explicit-new-intent' })).rejects.toThrow('different target');
+    await expect(f.a.api.offer(f.a.self.agentId, 'Laptop', f.b.self.agentId, old.originRequestId, 'Changed intent', undefined, { of: old.id, intentId: 'explicit-new-intent' })).rejects.toThrow('different content');
+    expect(f.a.deps.send).toHaveBeenCalledTimes(2);
+  });
+  it.each(['accepted', 'delivered'] as const)('does not create a successor for %s work without a terminal refusal or outcome', async delivery => {
+    const f = fixture(); const old = await f.offer();
+    await f.a.deps.store.update(file => { file.requests[0].delivery = delivery; });
+    await expect(f.a.api.offer(f.a.self.agentId, 'Laptop', f.b.self.agentId, old.originRequestId, old.text, undefined, { of: old.id, intentId: 'new-intent' })).rejects.toThrow('latest retained');
+    expect(f.a.deps.send).toHaveBeenCalledTimes(1);
+  });
+  it.each(['declined', 'failed'] as const)('allows an explicit successor after an actual %s report without changing the report', async outcome => {
+    const f = fixture(); const old = await f.offer(); await f.pump(); await f.a.api.reconcile();
+    await f.b.api.report(f.b.self.agentId, old.id, outcome, 'Receiver decision'); await f.pump();
+    const next = await f.a.api.offer(f.a.self.agentId, 'Laptop', f.b.self.agentId, old.originRequestId, old.text, undefined, { of: old.id, intentId: 'new-intent' });
+    expect(next.outcome).toBe('under_way');
+    expect(f.a.file().requests.find(r => r.id === old.id)?.outcome).toBe(outcome);
+    expect(f.a.file().requests.find(r => r.id === old.id)?.reason).toBe('Receiver decision');
+  });
+  it('refuses stale pairing, changed origin/target and concurrent successors without sending extra work', async () => {
+    const f = fixture(); vi.mocked(f.a.deps.send).mockResolvedValueOnce({ deliveryId: '', error: 'Refused before delivery' });
+    const old = await f.offer();
+    for (const [origin, target] of [['other-local-request', f.b.self.agentId], [old.originRequestId, 'other-controller']]) {
+      await expect(f.a.api.offer(f.a.self.agentId, 'Laptop', target, origin, old.text, undefined, { of: old.id, intentId: 'new-intent' })).rejects.toThrow('latest retained');
+    }
+    const submit = (intentId: string) => f.a.api.offer(f.a.self.agentId, 'Laptop', f.b.self.agentId, old.originRequestId, old.text, undefined, { of: old.id, intentId });
+    const results = await Promise.allSettled([submit('one'), submit('two')]);
+    expect(results.filter(r => r.status === 'fulfilled')).toHaveLength(1);
+    expect(f.a.deps.send).toHaveBeenCalledTimes(2);
+    const g = fixture(); vi.mocked(g.a.deps.send).mockResolvedValueOnce({ deliveryId: '', error: 'Refused' }); const refused = await g.offer();
+    const update = g.a.deps.store.update;
+    let release!: () => void;
+    g.a.deps.store.update = async (...args) => { await new Promise<void>(resolve => { release = resolve; }); return update(...args); };
+    const pending = g.a.api.offer(g.a.self.agentId, 'Laptop', g.b.self.agentId, refused.originRequestId, refused.text, undefined, { of: refused.id, intentId: 'new-intent' });
+    const rejected = expect(pending).rejects.toThrow('latest retained');
+    await vi.waitFor(() => expect(release).toBeTypeOf('function')); g.revoke(); release(); await rejected;
+    expect(g.a.deps.send).toHaveBeenCalledTimes(1);
+    expect(g.a.file().requests).toHaveLength(1);
+  });
+  it('does not retry a terminal answered request even if an earlier transport refusal remains', async () => {
+    const f = fixture(); const old = await f.offer();
+    await f.a.deps.store.update(file => { file.requests[0].outcome = 'answered'; file.requests[0].delivery = 'refused'; });
+    await expect(f.a.api.offer(f.a.self.agentId, 'Laptop', f.b.self.agentId, old.originRequestId, old.text, undefined, { of: old.id, intentId: 'new-intent' })).rejects.toThrow('latest retained');
+    expect(f.a.deps.send).toHaveBeenCalledTimes(1);
+  });
+  it('keeps a retained refusal superseded if its successor record is later unavailable', async () => {
+    const f = fixture(); vi.mocked(f.a.deps.send).mockResolvedValueOnce({ deliveryId: '', error: 'Refused' }); const old = await f.offer();
+    const submit = () => f.a.api.offer(f.a.self.agentId, 'Laptop', f.b.self.agentId, old.originRequestId, old.text, undefined, { of: old.id, intentId: 'new-intent' });
+    const next = await submit();
+    await f.a.deps.store.update(file => { file.requests = file.requests.filter(r => r.id !== next.id); });
+    await expect(submit()).rejects.toThrow('latest retained');
+    expect(f.a.deps.send).toHaveBeenCalledTimes(2);
+    await f.a.deps.store.update(file => { file.requests = []; });
+    await expect(submit()).rejects.toThrow('latest retained');
+    expect(f.a.deps.send).toHaveBeenCalledTimes(2);
+  });
   it('rejects replies from another controller and replies that reset causal depth', async () => {
     const f = fixture(); const r = await f.offer(); await f.pump();
     const reply: FederationRequestEnvelope = { v: 1, kind: 'reply', id: r.id, originRequestId: r.originRequestId, revision: 1, outcome: 'answered', text: 'done' };
