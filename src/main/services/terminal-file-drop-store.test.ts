@@ -1,0 +1,59 @@
+import { afterEach, beforeEach, expect, it } from 'vitest';
+import * as fs from 'node:fs/promises';
+import * as os from 'node:os';
+import * as path from 'node:path';
+import { createHash, randomUUID } from 'node:crypto';
+import { TERMINAL_FILE_DROP_LIMITS as LIMIT } from '../../shared/terminal-file-drop';
+import { TerminalDropTempStore, terminalDropPathText } from './terminal-file-drop-store';
+import type { TerminalDropStage } from './terminal-file-drop';
+let parent: string, root: string, now: number, store: TerminalDropTempStore, operation: string, stage: TerminalDropStage;
+const bytes = Buffer.from([0, 255, 13, 10, 27, 128, 34, 39]);
+const manifest = () => ({ version: 1 as const, files: [{ name: "hostile ' $(echo NO) `NO` &.txt", bytes: bytes.length, digest: createHash('sha256').update(bytes).digest('hex') }] });
+beforeEach(async () => { parent = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), 'terminal-drop-test-'))); root = path.join(parent, 'private'); now = Date.now(); operation = randomUUID(); store = new TerminalDropTempStore(root, 'posix', () => now); });
+afterEach(async () => { await fs.rm(parent, { recursive: true, force: true }); });
+it('stores unchanged binary bytes under generated names and inserts no dropped filename or controller path', async () => {
+  stage = await store.create(operation, manifest()); await stage.append(0, 0, bytes);
+  const prepared = await stage.finish(); prepared.check();
+  expect(await fs.readFile(path.join(root, operation, 'file-1.txt'))).toEqual(bytes);
+  expect(prepared.text).toBe(`\x1b[200~'${path.join(root, operation, 'file-1.txt')}'\x1b[201~`);
+  expect(prepared.text).not.toContain('echo NO'); expect(prepared.text).not.toMatch(/[\r\n]/);
+  expect(await fs.readdir(path.join(root, operation))).toEqual(expect.arrayContaining(['file-1.txt', '.retention.json']));
+});
+it('quotes host paths for supported shells and refuses terminal controls or cmd expansions', () => {
+  expect(terminalDropPathText(["/host/has ' quote/file-1.txt"], 'posix')).toContain("'\\''");
+  expect(terminalDropPathText(["C:\\host's files\\file-1.txt"], 'powershell')).toContain("host''s");
+  expect(terminalDropPathText(['C:\\host files\\file-1.txt'], 'cmd')).toBe('\x1b[200~"C:\\host files\\file-1.txt"\x1b[201~');
+  for (const p of ['/host/\nfile', '/host/\rfile', '/host/\x1b[201~file', '/host/\0file']) expect(() => terminalDropPathText([p], 'posix')).toThrow('unsafe_host_path');
+  for (const p of ['C:\\%PATH%\\file', 'C:\\!expand!\\file', 'C:\\" & command\\file']) expect(() => terminalDropPathText([p], 'cmd')).toThrow('unsafe_host_path');
+});
+it('verifies digest and original file identity before final input', async () => {
+  stage = await store.create(operation, manifest()); await stage.append(0, 0, bytes);
+  const prepared = await stage.finish();
+  const name = path.join(root, operation, 'file-1.txt'); await fs.unlink(name); await fs.writeFile(name, bytes);
+  expect(() => prepared.check()).toThrow('storage_changed');
+});
+it('refuses mismatched or incomplete bytes before preparing any insertion text', async () => {
+  stage = await store.create(operation, manifest()); await stage.append(0, 0, Buffer.alloc(bytes.length));
+  await expect(stage.finish()).rejects.toThrow('digest_mismatch');
+});
+it('reopens reserved storage without deleting usable inserted paths, then reclaims after expiry', async () => {
+  stage = await store.create(operation, manifest()); await stage.append(0, 0, bytes); await stage.finish();
+  now += LIMIT.uploadMs + 1;
+  const reopened = new TerminalDropTempStore(root, 'posix', () => now);
+  const other = await reopened.create(randomUUID(), manifest());
+  expect(await fs.readFile(path.join(root, operation, 'file-1.txt'))).toEqual(bytes); await other.remove();
+  now += LIMIT.retainedMs;
+  await reopened.create(randomUUID(), manifest());
+  await expect(fs.stat(path.join(root, operation))).rejects.toMatchObject({ code: 'ENOENT' });
+});
+it('counts retained reservations after restart instead of silently overfilling disk', async () => {
+  const large = { version: 1 as const, files: Array.from({ length: 4 }, (_, i) => ({ name: `${i}.bin`, bytes: LIMIT.reservedBytes / 4, digest: 'a'.repeat(64) })) };
+  await store.create(operation, large);
+  const reopened = new TerminalDropTempStore(root, 'posix', () => now);
+  await expect(reopened.create(randomUUID(), manifest())).rejects.toThrow('busy');
+});
+it('does not recursively delete unexpected entries during cleanup', async () => {
+  stage = await store.create(operation, manifest());
+  const unexpected = path.join(root, operation, 'unrelated'); await fs.writeFile(unexpected, 'preserve');
+  await expect(stage.remove()).rejects.toBeDefined(); expect(await fs.readFile(unexpected, 'utf8')).toBe('preserve');
+});
