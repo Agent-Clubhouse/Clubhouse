@@ -75,8 +75,33 @@ it('reclaims expired partial staging after restart without touching published pa
 
 it('refuses zero-byte record churn at the combined restart record bound', async () => {
   const empty = { version: 1 as const, files: [{ name: 'empty', bytes: 0, digest: createHash('sha256').update('').digest('hex') }] };
-  for (let i = 0; i < LIMIT.records; i++) await store.create(randomUUID(), empty);
+  // Seed both representations through the real store. Repeated admissions rescan
+  // every earlier record; fixture construction is not a throughput benchmark.
+  const stagingId = randomUUID(), retainedId = randomUUID();
+  await store.create(stagingId, empty);
+  const retained = await store.create(retainedId, empty); await retained.finish();
+  const templates = await Promise.all(([['staging', stagingId], ['retained', retainedId]] as const).map(async ([family, id]) => {
+    const dir = path.join(root, family, id), metadata = await fs.readFile(path.join(dir, '.retention.json'));
+    expect((await fs.readdir(dir)).sort()).toEqual(['.retention.json', 'file-1']);
+    expect((await fs.stat(path.join(dir, 'file-1'))).size).toBe(0);
+    expect(JSON.parse(metadata.toString())).toEqual({ version: 1, bytes: 0, expires: now + (family === 'staging' ? SEEN_TTL_MS : LIMIT.retainedMs), files: ['file-1'] });
+    return { family, metadata };
+  }));
+  // Bounded native fixture writes preserve private modes, canonical metadata and
+  // actual zero-byte files, including records in both storage families.
+  for (let offset = 2; offset < LIMIT.records; offset += 8) {
+    await Promise.all(Array.from({ length: Math.min(8, LIMIT.records - offset) }, async (_, n) => {
+      const template = templates[(offset + n) % templates.length], dir = path.join(root, template.family, randomUUID());
+      await fs.mkdir(dir, { mode: 0o700 });
+      await fs.writeFile(path.join(dir, 'file-1'), Buffer.alloc(0), { flag: 'wx', mode: 0o600 });
+      await fs.writeFile(path.join(dir, '.retention.json'), template.metadata, { flag: 'wx', mode: 0o600 });
+    }));
+  }
+  expect((await fs.readdir(path.join(root, 'staging'))).length + (await fs.readdir(path.join(root, 'retained'))).length).toBe(LIMIT.records);
   await expect(store.create(randomUUID(), empty)).rejects.toThrow('busy');
+  const reopened = new TerminalDropTempStore(root, 'posix', SEEN_TTL_MS, () => now);
+  try { await expect(reopened.create(randomUUID(), empty)).rejects.toThrow('busy'); }
+  finally { reopened.dispose(); }
 });
 it('startup sweep reclaims only expired known orphan staging', async () => {
   stage = await store.create(operation, manifest()); await stage.append(0, 0, bytes);
