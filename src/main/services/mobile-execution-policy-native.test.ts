@@ -1,0 +1,124 @@
+/** Real native helper-field writer/cache/strict primary; synthetic catalog and inert audit/watch only. */
+import { afterEach, beforeEach, expect, it, vi } from 'vitest';
+import { EventEmitter } from 'node:events';
+import * as fs from 'fs';
+import * as fsp from 'fs/promises';
+import * as os from 'os';
+import * as path from 'path';
+import { randomUUID } from 'node:crypto';
+const fixture = vi.hoisted(() => ({ home: '', deny: vi.fn(() => { throw new Error('External operation outside native-setting fixture'); }) }));
+vi.mock('electron', () => ({ app: { getPath: () => fixture.home, isPackaged: false, on: vi.fn(), once: vi.fn() } }));
+vi.mock('child_process', () => ({ exec: fixture.deny, execSync: fixture.deny, execFile: fixture.deny, execFileSync: fixture.deny, spawn: fixture.deny }));
+vi.mock('fs', async original => { const actual = await original<typeof import('fs')>(); return { ...actual, watch: vi.fn() }; });
+vi.mock('fs/promises', async original => { const actual = await original<typeof import('fs/promises')>(); return { ...actual, rename: vi.fn(actual.rename) }; });
+vi.mock('./log-service', () => ({ appLog: vi.fn() }));
+vi.mock('./agent-system', () => ({ resolveOrchestrator: fixture.deny }));
+vi.mock('./free-agent-settings', () => ({ accessForNewAgent: fixture.deny, agentAccess: (agent: { access?: string }) => agent.access ?? 'ask', getPermissionMode: () => false, getDefaultAccess: () => 'ask' }));
+vi.mock('./orchestration-policy', () => ({ carryPersonaOrchestration: fixture.deny, setOrchestrationPolicy: fixture.deny }));
+vi.mock('./settings-audit', () => ({ auditChanged: vi.fn(), auditChanges: vi.fn() }));
+vi.mock('./managed-agents/legacy-migration', () => ({ legacyClubhouseModeEnabled: () => false, materializedDefaults: fixture.deny, materializedInstructions: fixture.deny }));
+vi.mock('./managed-agents/changed-notice', () => ({ noteManagedSettingsChanged: vi.fn() }));
+vi.mock('./managed-agents', () => ({ managedAgents: fixture.deny }));
+vi.mock('./agent-grants-service', () => ({ applyTemplateGrants: fixture.deny }));
+import type { DurableAgentConfig } from '../../shared/types';
+import { clearAgentConfigCache, flushAgentConfig, peekCachedDurableConfig, getDurableConfig, updateDurableConfig, setOrchestrationConfig, onAgentConfigChanged } from './agent-config';
+import { MobileExecutionPolicies, policyUpdates } from './mobile-execution-policy';
+import { HumanPairingLifetimes } from './annex-human-pairing';
+import { auditChanges } from './settings-audit';
+let root: string, primary: string, id: string, ledger: MobileExecutionPolicies;
+let peer: { fingerprint: string; pin: string; role: 'trusted'; kind: 'mobile'; pairedAt: string };
+let lifetimes: HumanPairingLifetimes;
+const project = () => ({ id: 'project', path: root });
+const facts = { provider: 'codex-cli', runtime: 'terminal' as const };
+beforeEach(async () => {
+  fixture.home = await fsp.realpath(await fsp.mkdtemp(path.join(os.tmpdir(), 'policy-native-'))); root = path.join(fixture.home, 'project');
+  await fsp.mkdir(path.join(root, '.clubhouse'), { recursive: true }); await fsp.mkdir(path.join(fixture.home, '.clubhouse-dev'));
+  id = 'durable_' + randomUUID(); primary = path.join(root, '.clubhouse', 'agents.json');
+  await fsp.writeFile(primary, JSON.stringify([{ id, name: 'Native fixture', color: 'indigo', createdAt: '2026-01-01T00:00:00.000Z', orchestrator: 'codex-cli', sandbox: 'read-only', approvalPolicy: 'never', access: 'ask', model: 'unchanged-model', icon: 'image' }]));
+  await fsp.writeFile(path.join(fixture.home, '.clubhouse-dev', 'projects.json'), JSON.stringify({ version: 1, projects: [{ id: 'project', name: 'Project', path: root, addedAt: '2026-01-01T00:00:00.000Z' }] }));
+  vi.mocked(fs.watch).mockImplementation((() => Object.assign(new EventEmitter(), { close: vi.fn() })) as typeof fs.watch);
+  peer = { fingerprint: 'human', pin: 'same-pin', role: 'trusted', kind: 'mobile', pairedAt: 'same-time' };
+  lifetimes = new HumanPairingLifetimes(() => ({ peer, session: true }), value => JSON.stringify([value.pin, value.role, value.pairedAt]));
+  // Provider/CLI probes are deliberately inert; primary registry, target witness,
+  // registration lease, cache, settings-file fence and native writer are real.
+  ledger = new MobileExecutionPolicies({ facts: () => () => {} });
+});
+afterEach(async () => { ledger.clear(); clearAgentConfigCache(); await fsp.rm(fixture.home, { recursive: true, force: true }); expect(fixture.deny).not.toHaveBeenCalled(); });
+async function read() {
+  const original = (await getDurableConfig(root, id))!;
+  const pairing = lifetimes.capture('human');
+  const current = () => { if (!pairing.current()) throw new Error('original pairing retired'); };
+  const token = await ledger.issue(project(), original, facts, pairing.key, current);
+  return { original: structuredClone(original), token, owner: pairing.key };
+}
+async function commit(view: Awaited<ReturnType<typeof read>>, updates = { sandbox: 'workspace-write' as const }, identity?: { name?: string; emoji?: string | null }) {
+  const lease = ledger.take(view.token, project(), view.original, view.owner);
+  try { await updateDurableConfig(root, id, updates, undefined, lease.precondition, undefined, identity); await flushAgentConfig(root); }
+  finally { await lease.release(); }
+  return lease;
+}
+it('accepts one real mixed native cache mutation, preserves the other axis/Access and emits ordinary identity audit', async () => {
+  const view = await read(); const snapshots: unknown[] = [];
+  const off = onAgentConfigChanged(p => { if (p === root) snapshots.push(peekCachedDurableConfig(root, id)); });
+  try { expect((await commit(view, { sandbox: 'workspace-write' }, { name: 'Human renamed', emoji: '🙂' })).accepted()).toBe(true); }
+  finally { off(); }
+  expect(snapshots).toHaveLength(1);
+  expect(snapshots[0]).toMatchObject({ name: 'Human renamed', emoji: '🙂', sandbox: 'workspace-write', approvalPolicy: 'never', access: 'ask' });
+  expect(snapshots[0]).not.toHaveProperty('icon');
+  expect(JSON.parse(await fsp.readFile(primary, 'utf8'))[0]).toMatchObject(snapshots[0] as object);
+  expect(auditChanges).toHaveBeenCalled();
+  expect(() => ledger.take(view.token, project(), view.original, view.owner)).toThrow('execution_policy_stale');
+});
+it('refuses same-ID target replacement even when the mutable cache still contains the original', async () => {
+  const view = await read(), cached = peekCachedDurableConfig(root, id); const replacement = { ...view.original, createdAt: '2026-12-01T00:00:00.000Z' };
+  await fsp.writeFile(primary, JSON.stringify([replacement]));
+  await expect(commit(view, { sandbox: 'workspace-write' }, { name: 'Never written' })).rejects.toThrow('execution_policy_stale');
+  expect(peekCachedDurableConfig(root, id)).toEqual(cached);
+  expect(JSON.parse(await fsp.readFile(primary, 'utf8'))).toEqual([replacement]);
+});
+it('refuses equal-scalar re-PIN between read and POST with no identity, axis or disk mutation', async () => {
+  const view = await read(), cached = peekCachedDurableConfig(root, id), before = await fsp.readFile(primary, 'utf8');
+  peer = { ...peer }; lifetimes.renew('human');
+  expect(lifetimes.capture('human').key).not.toBe(view.owner);
+  expect(() => ledger.take(view.token, project(), view.original, lifetimes.capture('human').key)).toThrow('execution_policy_stale');
+  await expect(commit(view, { sandbox: 'workspace-write' }, { name: 'Never written' })).rejects.toThrow('original pairing retired');
+  expect(peekCachedDurableConfig(root, id)).toEqual(cached); expect(await fsp.readFile(primary, 'utf8')).toBe(before);
+});
+it('rechecks pairing after native preparation before accepting any mixed fields', async () => {
+  const view = await read(), before = await fsp.readFile(primary, 'utf8');
+  const lease = ledger.take(view.token, project(), view.original, view.owner);
+  try {
+    const precondition = { ...lease.precondition, prepare: async () => { await lease.precondition.prepare(); peer = { ...peer }; lifetimes.renew('human'); } };
+    await expect(updateDurableConfig(root, id, { sandbox: 'workspace-write', access: 'auto', idleSleep: 30 }, undefined, precondition, undefined, { name: 'Never', color: 'rose', emoji: null })).rejects.toThrow('original pairing retired');
+    expect(lease.accepted()).toBe(false);
+    expect(peekCachedDurableConfig(root, id)).toMatchObject(view.original); expect(await fsp.readFile(primary, 'utf8')).toBe(before);
+  } finally { await lease.release(); }
+});
+it('a stale axis refuses combined native orchestration/config/identity with no partial write', async () => {
+  const view = await read(); const lease = ledger.take(view.token, project(), view.original, view.owner);
+  try {
+    await updateDurableConfig(root, id, { approvalPolicy: 'on-request' }); await flushAgentConfig(root);
+    const before = await fsp.readFile(primary, 'utf8');
+    await expect(setOrchestrationConfig(root, id, { orchestrate: true }, lease.precondition, { sandbox: 'workspace-write', access: 'auto' }, { name: 'Never', color: 'rose' })).rejects.toThrow('execution_policy_stale');
+    expect(peekCachedDurableConfig(root, id)).toMatchObject({ name: 'Native fixture', sandbox: 'read-only', approvalPolicy: 'on-request', access: 'ask' });
+    expect(peekCachedDurableConfig(root, id)).not.toHaveProperty('orchestration'); expect(await fsp.readFile(primary, 'utf8')).toBe(before);
+  } finally { await lease.release(); }
+});
+it('native orchestration/config/identity accepts atomically and a null clears only its own axis', async () => {
+  const view = await read(), lease = ledger.take(view.token, project(), view.original, view.owner);
+  try { await setOrchestrationConfig(root, id, { orchestrate: true }, lease.precondition, { approvalPolicy: null, access: 'auto' }, { name: 'Together' }); await flushAgentConfig(root); }
+  finally { await lease.release(); }
+  expect(JSON.parse(await fsp.readFile(primary, 'utf8'))[0]).toMatchObject({ name: 'Together', orchestration: { orchestrate: true }, sandbox: 'read-only', access: 'auto' });
+  expect(peekCachedDurableConfig(root, id)).not.toHaveProperty('approvalPolicy');
+});
+it('same-path project root replacement retires the original read', async () => {
+  const view = await read(); await fsp.rename(root, root + '-retained'); await fsp.mkdir(path.join(root, '.clubhouse'), { recursive: true }); await fsp.writeFile(primary, JSON.stringify([view.original]));
+  await expect(commit(view)).rejects.toThrow('execution_policy_stale');
+});
+it('keeps pure clears available for repair, refuses unsupported positive choices and never rewrites Access', () => {
+  const original = { sandbox: 'read-only', approvalPolicy: 'never', access: 'ask' } as DurableAgentConfig;
+  expect(policyUpdates(original, { agentId: id, sandbox: null }, { provider: 'claude-code', runtime: 'chat' })).toEqual({ sandbox: null });
+  expect(() => policyUpdates(original, { agentId: id, sandbox: 'workspace-write' }, { provider: 'claude-code', runtime: 'chat' })).toThrow('execution_policy_unavailable');
+  expect(() => policyUpdates(original, { agentId: id, approvalPolicy: 'untrusted' }, facts)).toThrow('execution_policy_unavailable');
+  expect(() => policyUpdates(original, { agentId: id, sandbox: 'workspace-write' }, { ...facts, cliVersion: '0.162.0' })).toThrow('execution_policy_cli_unavailable');
+});

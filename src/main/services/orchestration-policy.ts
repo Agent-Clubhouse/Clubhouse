@@ -311,6 +311,8 @@ export async function setOrchestrationPolicy(
     agentPrecondition?: import('./agent-config').ManagedSetupCommitPrecondition;
     /** Main-only template settings to commit with this policy, after its checks pass. */
     settingsUpdates?: import('../../shared/types').DurableConfigUpdates;
+    /** Main-only non-image fields accepted atomically with guarded native settings. */
+    identityUpdates?: import('./agent-config').DurableSettingsIdentityPatch;
     /** Who is asking, for the audit record. Defaults to the surface this call came in on. */
     surface?: SettingsAuditSurface;
     actorId?: string;
@@ -321,6 +323,7 @@ export async function setOrchestrationPolicy(
   } = {},
 ): Promise<SetOrchestrationPolicyResult> {
   const patch = validateOrchestrationPatch(rawPatch);
+  if (options.identityUpdates && (!options.agentPrecondition || !options.settingsUpdates)) throw new Error('Guarded mixed settings required');
   const who = currentSettingsOrigin();
   const actorId = options.actorId ?? who.actorId;
   const audit = { surface: options.surface ?? who.surface, ...(actorId && { actorId }), targetId: agentId };
@@ -373,7 +376,8 @@ export async function setOrchestrationPolicy(
           }
         },
       };
-      if (options.settingsUpdates) await agentConfig.setOrchestrationConfig(projectPath, agentId, stored, guarded, options.settingsUpdates);
+      if (options.identityUpdates) await agentConfig.setOrchestrationConfig(projectPath, agentId, stored, guarded, options.settingsUpdates, options.identityUpdates);
+      else if (options.settingsUpdates) await agentConfig.setOrchestrationConfig(projectPath, agentId, stored, guarded, options.settingsUpdates);
       else await agentConfig.setOrchestrationConfig(projectPath, agentId, stored, guarded);
     } else if (options.settingsUpdates) {
       await agentConfig.setOrchestrationConfig(projectPath, agentId, stored, undefined, options.settingsUpdates);

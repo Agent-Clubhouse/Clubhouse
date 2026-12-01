@@ -56,10 +56,11 @@ vi.mock('./orchestrator-settings', () => ({ getSettings: vi.fn(() => ({ enabled:
 vi.mock('./chat-idle-settings', () => ({ chatIdleSettings: { getSettings: () => ({ idleTimeoutMinutes: 30 }) } }));
 vi.mock('./chat-runtime-settings', () => ({
   isChatEnabled: vi.fn(() => true),
+  readRuntimeModeForDisplay: vi.fn((_provider: string, override?: string) => ({ state: 'ok', value: { mode: override ?? 'chat' }, inputs: [] })),
   resolveRuntimeMode: vi.fn((_provider: string, override?: string) => ({ mode: override ?? 'chat' })),
 }));
 vi.mock('./agent-runtime/chat-drivers', () => ({ resolveChatDriver: vi.fn((provider: string) => (provider === 'claude-code' ? {} : undefined)) }));
-vi.mock('./agent-runtime', () => ({ isChatAgent: vi.fn(() => false) }));
+vi.mock('./agent-runtime', () => ({ isChatAgent: vi.fn(() => false), getAgentRuntime: vi.fn(() => undefined) }));
 vi.mock('./git-service', () => ({ isInsideGitRepo: vi.fn(async () => true), getBranchChanges: vi.fn() }));
 vi.mock('./log-service', () => ({ appLog: vi.fn() }));
 vi.mock('./free-agent-settings');
@@ -373,7 +374,9 @@ describe('agent settings', () => {
     const result = await buildAgentSettings(project, agent({ idleSleep: 60, persona: 'qa', model: 'opus', freeAgentMode: true }), undefined);
     expect(result).toEqual({
       agentId: 'durable_1', projectId: 'p1', state: 'sleeping', sleeping: true,
+      executionPolicy: { version: 1, provider: 'claude-code', runtime: 'chat' },
       settings: {
+        sandbox: { value: null, editable: 'sleeping' }, approvalPolicy: { value: null, editable: 'sleeping' },
         name: { value: 'brave-otter', editable: 'sleeping' },
         color: { value: 'indigo', editable: 'sleeping' },
         emoji: { value: null, editable: 'sleeping' },

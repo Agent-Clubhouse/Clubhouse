@@ -665,3 +665,26 @@ describe('PHONE11 host-only receipt lifetime', () => {
     expect(run).toHaveBeenCalledOnce();
   });
 });
+
+describe('PHONE16 independent execution-policy command shape', () => {
+  const legacy = { version: 1, epoch: 'original-host-epoch', commandId: 'policy-intent', type: 'agent.update', agentId: 'registered' };
+  const base = { ...legacy, expectedState: 'a'.repeat(48) };
+  it.each(['read-only', 'workspace-write', 'danger-full-access'])('accepts sandbox %s without inventing the other axis or Access', sandbox => {
+    expect(parseMobileCommand({ ...base, sandbox })).toEqual({ ...base, sandbox });
+  });
+  it.each(['untrusted', 'on-request', 'never'])('accepts approval %s independently and permits exact-axis clears with legacy settings', approvalPolicy => {
+    expect(parseMobileCommand({ ...base, sandbox: null, approvalPolicy, access: 'ask', idleSleep: 'never' }))
+      .toEqual({ ...base, sandbox: null, approvalPolicy, access: 'ask', idleSleep: 'never' });
+    expect(parseMobileCommand({ ...base, approvalPolicy: null, model: 'selected' })).not.toHaveProperty('sandbox');
+  });
+  it.each([true, false, 1, '', [], {}, 'auto', 'full-access', 'on-failure'])('refuses an unknown axis value %j before execution', invalid => {
+    expect(() => parseMobileCommand({ ...base, sandbox: invalid })).toThrow('invalid_command');
+    expect(() => parseMobileCommand({ ...base, approvalPolicy: invalid })).toThrow('invalid_command');
+  });
+  it('preserves ordinary legacy updates, rejects unknown fields and never adds policy to other commands', () => {
+    expect(parseMobileCommand({ ...legacy, name: 'Legacy' })).toEqual({ ...legacy, name: 'Legacy' });
+    expect(parseMobileCommand({ ...base, sandbox: null, approvalPolicy: null })).toEqual({ ...base, sandbox: null, approvalPolicy: null });
+    expect(() => parseMobileCommand({ ...base, sandbox: 'read-only', guessedPolicy: true })).toThrow('invalid_command');
+    expect(() => parseMobileCommand({ ...base, type: 'agent.create', projectId: 'p', name: 'Agent', sandbox: 'read-only' })).toThrow('invalid_command');
+  });
+});

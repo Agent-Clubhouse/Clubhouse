@@ -78,6 +78,7 @@ import { readMobileChatContent } from './annex-chat-content';
 import { MOBILE_LINK_MAX_ENTRIES, MobileLinkQueryError, readMobileChatLink } from './annex-chat-links';
 import { agentFolders } from './agent-runtime/chat-files';
 import { buildAgentDetails, buildAgentSettings, buildAgentSettingsOptions, buildCreateOptions, createMobileAgent, mobileOrchestration, updateMobileAgent, updateMobileDispatcher } from './mobile-agents';
+import { mobileExecutionPolicies, namesExecutionPolicy } from './mobile-execution-policy';
 import {
   DISPATCHER_CHANGED_EVENT, DISPATCHER_PRESENCE_EVENT, DISPATCHER_PROJECT_ID, activeDispatcher, assertDispatcherCommand, dispatcherCapability, dispatcherChange, dispatcherFolderProject, dispatcherProject,
   dispatcherOffFields, dispatcherRecord, dispatcherShellProject, dispatcherSnapshotFlags, isDisabledDispatcherId, isDispatcherProjectId,
@@ -5616,21 +5617,42 @@ async function handleMobileCreateOptionsRoute(ctx: AnnexRouteContext, match: Reg
 }
 
 /** A durable agent's editable settings and what each can be set to (#2452). */
+/** Main-only scope: never serialized or derived into the opaque read handle. */
+function executionPolicyOwner(fingerprint: string, epoch: string): string {
+  return JSON.stringify([fingerprint.toLowerCase(), epoch, humanPairings.capture(fingerprint).key]);
+}
 async function handleMobileAgentSettingsRoute(ctx: AnnexRouteContext, match: RegExpMatchArray): Promise<void> {
+  ctx.res.setHeader('Cache-Control', 'no-store');
+  const principal = ctx.mobilePrincipal, authority = ctx.principal, generation = serverGeneration, epoch = mobileCommands.epoch;
+  const pairing = principal && humanPairings.capture(principal);
+  const current = () => {
+    if (!principal || !pairing || !pairing.current() || generation !== serverGeneration || epoch !== mobileCommands.epoch
+      || !authority || !stillAuthorized(authority, authorizerDeps)) throw new MobileControlError('authorization_revoked', 403);
+  };
+  const readCurrent = () => {
+    current();
+    if (!ctx.reauthorize().ok || ctx.req.aborted || ctx.res.destroyed || !reverseRequestLive(ctx.req)) throw new MobileControlError('authorization_revoked', 403);
+  };
   try {
+    readCurrent();
     const info = await findMobileAgent(decodeURIComponent(match[1]));
+    readCurrent();
     if (!info || isDisposedAgent(info.config)) { sendJson(ctx.res, 404, { error: 'agent_not_found' }); return; }
-    const project = { id: info.project.id, path: info.project.path };
+    const selected = structuredClone(info.config), project = { id: info.project.id, path: info.project.path };
     const dispatcher = project.id === DISPATCHER_PROJECT_ID;
     const [settings, options, details] = await Promise.all([
-      buildAgentSettings(project, info.config, mobileLiveState(info.config.id), { dispatcher }),
+      buildAgentSettings(project, selected, mobileLiveState(selected.id), { dispatcher }),
       buildAgentSettingsOptions(project.path),
-      buildAgentDetails(project, info.config, { dispatcher }),
+      buildAgentDetails(project, selected, { dispatcher }),
     ]);
-    sendJson(ctx.res, 200, { version: 1, epoch: mobileCommands.epoch, ...settings, options, details });
-  } catch {
-    // telemetry-exempt: config read errors are bounded in the API response.
-    sendJson(ctx.res, 500, { error: 'agent_settings_failed' });
+    readCurrent();
+    const capability = settings.executionPolicy && { ...settings.executionPolicy,
+      expectedState: await mobileExecutionPolicies.issue(project, selected, settings.executionPolicy, executionPolicyOwner(principal!, epoch), current) };
+    readCurrent();
+    sendJson(ctx.res, 200, { version: 1, epoch, ...settings, ...(capability && { executionPolicy: capability }), options, details });
+  } catch (error) {
+    // telemetry-exempt: config/authority failures expose neither private handles nor raw settings.
+    sendJson(ctx.res, error instanceof MobileControlError ? error.statusCode : 500, { error: error instanceof MobileControlError ? error.code : 'agent_settings_failed' });
   }
 }
 
@@ -5886,8 +5908,12 @@ async function runMobileCommand(input: MobileCommand, assertAuthorized: () => vo
     assertAuthorized();
     // Settings > Dispatcher's rules for the Dispatcher, the Settings card's for every other agent.
     const updateAgent = durable.project.id === DISPATCHER_PROJECT_ID ? updateMobileDispatcher : updateMobileAgent;
-    const updated = await updateAgent({ id: durable.project.id, path: durable.project.path }, durable.config, command,
-      { live: mobileLiveState(command.agentId), assertAuthorized });
+    const policy = namesExecutionPolicy(command) ? mobileExecutionPolicies.take(command.expectedState, durable.project, durable.config, executionPolicyOwner(principal, command.epoch)) : undefined;
+    let updated: Awaited<ReturnType<typeof updateMobileAgent>>;
+    try {
+      updated = await updateAgent({ id: durable.project.id, path: durable.project.path }, durable.config, command,
+        { live: mobileLiveState(command.agentId), assertAuthorized, ...(policy && { policy, liveState: () => mobileLiveState(command.agentId) }) });
+    } finally { await policy?.release(); }
     // The desktop's agent list reads names and colours once; tell it what the phone changed.
     const { settings } = updated;
     const update: AnnexAgentUpdate = { agentId: updated.agentId, name: settings.name.value, color: settings.color.value, emoji: settings.emoji.value,
@@ -6091,6 +6117,8 @@ async function handleMobileCommandRoute(ctx: AnnexRouteContext): Promise<void> {
   try {
     const input: unknown = JSON.parse((await readCappedBody(ctx.req, MAX_BODY_SIZE)).toString());
     const quickV2 = !!input && typeof input === 'object' && (input as MobileCommand).type === 'agent.spawn' && (input as { contractVersion?: unknown }).contractVersion === 2;
+    const policyUpdate = !!input && typeof input === 'object' && (input as MobileCommand).type === 'agent.update' && namesExecutionPolicy(input as import('../../shared/mobile-control').MobileAgentUpdate);
+    const originalLifetime = quickV2 || policyUpdate;
     // A peer can be revoked while its body is streaming; recheck before execution.
     const peer = findPairedPeer(ctx.mobilePrincipal);
     const principal = ctx.reauthorize().ok && pairing && commandPairing(ctx) === pairing ? ctx.mobilePrincipal : undefined;
@@ -6098,13 +6126,13 @@ async function handleMobileCommandRoute(ctx: AnnexRouteContext): Promise<void> {
     // Checked against the pairing only, not the socket: a phone dropping mid-command (no peer certificate once
     // closed) must not leave a cached refusal for its commandId.
     const assertAuthorized = () => {
-      if (mobileCommands.epoch !== epoch || !principal || commandPairing(ctx) !== pairing || quickV2 && !originalHumanPairing.current()) {
+      if (mobileCommands.epoch !== epoch || !principal || commandPairing(ctx) !== pairing || originalLifetime && !originalHumanPairing.current()) {
         throw new MobileControlError('authorization_revoked', 403);
       }
     };
     const response = await mobileCommands.execute(principal, input, (command) => runMobileCommand(command, assertAuthorized, principal!, approvalFeatures(ctx.req.headers[APPROVAL_FEATURES_HEADER])),
-      peer ? controllerSurface(peer) : 'mobile', pairing, quickV2 ? originalHumanPairing.key : undefined);
-    if (principal && (commandPairing(ctx) !== pairing || mobileCommands.epoch !== epoch || quickV2 && !originalHumanPairing.current())) {
+      peer ? controllerSurface(peer) : 'mobile', pairing, originalLifetime ? originalHumanPairing.key : undefined);
+    if (principal && (commandPairing(ctx) !== pairing || mobileCommands.epoch !== epoch || originalLifetime && !originalHumanPairing.current())) {
       if (response.body.status === 'rejected' && response.body.error?.code === 'authorization_revoked') {
         const denied = mobileCommands.reject('authorization_revoked', 403, response.body.commandId);
         sendJson(ctx.res, denied.statusCode, denied.body);
@@ -8174,6 +8202,7 @@ export function stop(): void {
   eventReplay.reset();
   permissionQueue.reset();
   mobileCommands.reset();
+  mobileExecutionPolicies.clear();
   operationReceipts.reset();
   mobileAttachments.reset();
   mobileSessionPeers.clear();

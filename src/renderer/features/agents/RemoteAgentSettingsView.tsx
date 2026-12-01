@@ -9,6 +9,10 @@ import { requestCloseAgentSettings, useAgentSettingsPages } from './agentSetting
 import { Button } from '../../components/Button';
 import { Field, inputClass, PageTitle, SectionHeading, selectClass } from './agentSettingsUi';
 import { RemoteAgentHelperTemplate } from './RemoteAgentHelperTemplate';
+import { ExecutionPolicyFields } from './ExecutionPolicyFields';
+import { SANDBOX_MODES, APPROVAL_POLICIES, type AgentSandbox, type AgentApprovalPolicy } from '../../../shared/execution-policy';
+import type { MobileExecutionPolicyCapability } from '../../../shared/mobile-control';
+import { useRemoteHumanLifetime } from '../actions/remoteHumanLifetime';
 
 type Editable = 'always' | 'sleeping' | 'never';
 type Setting = { value: string | number | null; editable: Editable; resolved?: string; choices?: Array<{ id: string; label: string }> };
@@ -16,10 +20,11 @@ const helperKeys = ['orchestrate', 'access', 'control', 'maxHelpers', 'crossProj
 type HelperValue = string | number | boolean | null;
 type Helpers = Record<typeof helperKeys[number], HelperValue> & { maxHelpersCap: number; controls: string[]; accessLevels: string[]; sources?: Record<string, string> };
 type HelperDraft = Partial<Record<typeof helperKeys[number], HelperValue>>;
-type Settings = { agentId: string; sleeping: boolean; settings: Record<string, Setting>; orchestration: Helpers | null };
+type Settings = { epoch?: string; executionPolicy?: MobileExecutionPolicyCapability; agentId: string; sleeping: boolean; settings: Record<string, Setting>; orchestration: Helpers | null };
 type Preview = { agentId: string; provider: string; expectedState: string; canSave: boolean; blocked: string | null; settingsReset: string[]; nextStart: string };
 const keys = ['name', 'color', 'emoji', 'model', 'runtime', 'access', 'idleSleep', 'contextWindow'] as const;
-type Draft = Partial<Record<typeof keys[number], string>>;
+const policyKeys = ['sandbox', 'approvalPolicy'] as const;
+type Draft = Partial<Record<typeof keys[number] | typeof policyKeys[number], string>>;
 const labels: Record<typeof keys[number], string> = { name: 'Name', color: 'Color', emoji: 'Emoji', model: 'Model', runtime: 'View on next wake', access: 'Access on next wake', idleSleep: 'Auto-sleep', contextWindow: 'Context on next wake' };
 const object = (value: unknown): value is Record<string, unknown> => !!value && typeof value === 'object' && !Array.isArray(value);
 function settingsFrom(value: unknown, agentId: string): Settings {
@@ -32,6 +37,21 @@ function settingsFrom(value: unknown, agentId: string): Settings {
     if (field.choices !== undefined && (!Array.isArray(field.choices) || !field.choices.every((choice) => object(choice) && typeof choice.id === 'string' && typeof choice.label === 'string'))) throw new Error('The host setting choices are unavailable.');
     settings[key] = field as Setting;
   }
+  let executionPolicy: MobileExecutionPolicyCapability | undefined;
+  if (value.executionPolicy !== undefined) {
+    const capability = value.executionPolicy;
+    if (!object(capability) || typeof capability.expectedState !== 'string' || !/^[a-f0-9]{48}$/.test(capability.expectedState) || capability.version !== 1 || typeof capability.provider !== 'string'
+      || !['chat', 'terminal', 'headless'].includes(String(capability.runtime))
+      || capability.cliVersion !== undefined && typeof capability.cliVersion !== 'string'
+      || typeof value.epoch !== 'string' || !value.epoch || value.epoch.length > 128) throw new Error('The host execution-policy capability is incomplete. Reload settings.');
+    for (const axis of policyKeys) {
+      const field = value.settings[axis], choices = axis === 'sandbox' ? SANDBOX_MODES : APPROVAL_POLICIES;
+      if (!object(field) || !['always', 'sleeping', 'never'].includes(String(field.editable))
+        || field.value !== null && !(choices as readonly unknown[]).includes(field.value)) throw new Error('The saved execution policy cannot be verified.');
+      settings[axis] = field as Setting;
+    }
+    executionPolicy = capability as unknown as MobileExecutionPolicyCapability;
+  }
   let orchestration: Helpers | null = null;
   if (value.orchestration != null) {
     const policy = value.orchestration;
@@ -42,9 +62,9 @@ function settingsFrom(value: unknown, agentId: string): Settings {
       || !Array.isArray(policy.accessLevels) || !policy.accessLevels.every((choice) => typeof choice === 'string')) throw new Error('The host helper policy is incomplete. No defaults have been substituted.');
     orchestration = policy as unknown as Helpers;
   }
-  return { agentId, sleeping: value.sleeping, settings, orchestration };
+  return { agentId, sleeping: value.sleeping, settings, orchestration, ...(executionPolicy && { executionPolicy, epoch: value.epoch as string }) };
 }
-const draftFrom = (value: Settings): Draft => Object.fromEntries(keys.map((key) => [key, String(value.settings[key].value ?? '')]));
+const draftFrom = (value: Settings): Draft => Object.fromEntries([...keys, ...(value.executionPolicy ? policyKeys : [])].map((key) => [key, String(value.settings[key].value ?? '')]));
 const helpersFrom = (value: Settings): HelperDraft => value.orchestration ? Object.fromEntries(helperKeys.map((key) => [key, value.orchestration![key]])) : {};
 const errorText = (error: unknown) => error instanceof Error ? error.message : String(error);
 
@@ -64,6 +84,7 @@ export function RemoteAgentSettingsView({ agent }: { agent: Agent }) {
   const generation = useRef(0);
   const satelliteId = address?.satelliteId;
   const agentId = address?.agentId;
+  const humanLifetime = useRemoteHumanLifetime(satelliteId ?? '');
   useEffect(() => {
     const current = ++generation.current;
     setBaseline(null); setDraft({}); setPreview(null); setNotice(null); setError(null);
@@ -74,9 +95,9 @@ export function RemoteAgentSettingsView({ agent }: { agent: Agent }) {
       setBaseline(value); setDraft(draftFrom(value)); setHelperDraft(helpersFrom(value)); setProvider(value.settings.orchestrator.resolved || String(value.settings.orchestrator.value || ''));
     }).catch((reason) => { if (generation.current === current) setError(errorText(reason)); });
     return () => { generation.current++; };
-  }, [satelliteId, agentId, retry]);
+  }, [satelliteId, agentId, retry, humanLifetime]);
   const editable = (key: string) => !!baseline && (baseline.settings[key].editable === 'always' || baseline.settings[key].editable === 'sleeping' && baseline.sleeping);
-  const dirty = !!baseline && (keys.some((key) => draft[key] !== String(baseline.settings[key].value ?? '')) || !!baseline.orchestration && helperKeys.some((key) => helperDraft[key] !== baseline.orchestration![key]));
+  const dirty = !!baseline && ([...keys, ...(baseline.executionPolicy ? policyKeys : [])].some((key) => draft[key] !== String(baseline.settings[key].value ?? '')) || !!baseline.orchestration && helperKeys.some((key) => helperDraft[key] !== baseline.orchestration![key]));
   const providerDirty = !!baseline && provider !== (baseline.settings.orchestrator.resolved || String(baseline.settings.orchestrator.value || ''));
   const setDirtyPages = useAgentSettingsPages((state) => state.setDirtyPages);
   const pendingLeave = useAgentSettingsPages((state) => state.pendingLeave);
@@ -90,18 +111,20 @@ export function RemoteAgentSettingsView({ agent }: { agent: Agent }) {
     setBusy(true); setError(null); setNotice(null);
     try {
       const update: Record<string, unknown> = { type: 'agent.update', agentId };
-      for (const key of keys) {
+      for (const key of [...keys, ...(baseline.executionPolicy ? policyKeys : [])]) {
         if (!editable(key) || draft[key] === String(baseline.settings[key].value ?? '')) continue;
         const raw = draft[key] ?? '';
-        update[key] = (key === 'emoji' || key === 'contextWindow') && raw === '' ? null : key === 'idleSleep' && /^\d+$/.test(raw) ? Number(raw) : raw;
+        update[key] = (['emoji', 'contextWindow', ...policyKeys] as readonly string[]).includes(key) && raw === '' ? null : key === 'idleSleep' && /^\d+$/.test(raw) ? Number(raw) : raw;
       }
       const policy: Record<string, HelperValue> = {};
       if (baseline.orchestration) for (const key of helperKeys) if (helperDraft[key] !== baseline.orchestration[key]) policy[key] = helperDraft[key]!;
       if (Object.keys(policy).length) update.orchestration = policy;
       if (Object.keys(update).length === 2) { setNotice('No changes to save.'); return; }
+      if (policyKeys.some(key => key in update)) { update.epoch = baseline.epoch; update.expectedState = baseline.executionPolicy!.expectedState; }
       await remoteCommand(satelliteId, update);
+      if (current !== generation.current) return;
       const saved = await readBack();
-      for (const key of keys) if (key in update && saved.settings[key].value !== update[key]) throw new Error('The host readback differs from the requested settings.');
+      for (const key of [...keys, ...policyKeys]) if (key in update && saved.settings[key].value !== update[key]) throw new Error('The host readback differs from the requested settings.');
       for (const [key, value] of Object.entries(policy)) if (saved.orchestration?.[key as keyof HelperDraft] !== value) throw new Error('The host helper policy readback differs from the requested settings.');
       if (current !== generation.current) return;
       setBaseline(saved); setDraft(draftFrom(saved)); setHelperDraft(helpersFrom(saved)); setPreview(null); setNotice(`Saved on ${host}. Values below were read back from that computer.`);
@@ -159,6 +182,13 @@ export function RemoteAgentSettingsView({ agent }: { agent: Agent }) {
             : <input id={`remote-setting-${key}`} className={inputClass} value={draft[key]} disabled={disabled} onChange={(event) => setDraft((value) => ({ ...value, [key]: event.target.value }))} />}
         </Field>;
       })}
+      {baseline.executionPolicy && <>
+        <SectionHeading title="Execution policy" sub="Independent saved overrides; apply on the next start." />
+        <ExecutionPolicyFields value={{ sandbox: (draft.sandbox || null) as AgentSandbox | null, approvalPolicy: (draft.approvalPolicy || null) as AgentApprovalPolicy | null }}
+          provider={baseline.executionPolicy.provider} runtime={baseline.executionPolicy.runtime} version={baseline.executionPolicy.cliVersion}
+          disabled={busy || !editable('sandbox') || !editable('approvalPolicy')} className={selectClass}
+          onChange={patch => setDraft(value => ({ ...value, ...Object.fromEntries(Object.entries(patch).map(([key, next]) => [key, next ?? ''])) }))} />
+      </>}
       {baseline.orchestration && <>
         <SectionHeading title="Helpers" sub="Host policy. Editing a field sets an agent override." />
         {(['orchestrate', 'crossProjectHelpers', 'connectToDispatcher'] as const).map((key) => <Field key={key} label={{ orchestrate: 'Let this agent manage helpers', crossProjectHelpers: 'Cross-project helpers', connectToDispatcher: 'Connect to Dispatcher' }[key]} htmlFor={`remote-helper-${key}`}>
@@ -195,6 +225,6 @@ export function RemoteAgentSettingsView({ agent }: { agent: Agent }) {
       }}
     />
     <SectionHeading title="Additional setup" />
-    <p className="text-xs text-ctp-subtext0">Instructions, skills, MCP definitions, rules, sandbox, approval policy and image icons have no remote edit command yet. These fields are unavailable here. <a href="https://github.com/Agent-Clubhouse/Clubhouse/issues/3993" target="_blank" rel="noreferrer">Track the remaining settings in #3993</a></p>
+    <p className="text-xs text-ctp-subtext0">Instructions, skills, MCP definitions, rules and image icons have no remote edit command yet. Sandbox and approval policy require a host that offers execution-policy editing. These remaining setup fields are unavailable here. <a href="https://github.com/Agent-Clubhouse/Clubhouse/issues/3993" target="_blank" rel="noreferrer">Track the remaining settings in #3993</a></p>
   </div>;
 }
