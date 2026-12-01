@@ -3,7 +3,9 @@ import type { TopicDigest } from '../../../../shared/group-project-types';
 import { useAnnexStore } from '../../../stores/annexStore';
 import { Button } from '../../../components/Button';
 import { Tooltip } from '../../../components/Tooltip';
-import type { GroupProjectContextValue } from '../../../plugins/builtin/group-project/useGroupProjectContext';
+import type { GroupProjectContextValue, RemoteBoardRetention } from '../../../plugins/builtin/group-project/useGroupProjectContext';
+import type { GroupBoardReceipt, GroupBoardSummary } from '../../../../shared/remote-group-board';
+import { showConfirmDialog } from '../../../plugins/PluginDialog';
 
 /**
  * The pieces of a group project's board that the canvas card and the group
@@ -84,33 +86,102 @@ export function FieldLabel({ htmlFor, children }: { htmlFor?: string; children: 
 
 export const FIELD = 'w-full px-2 text-xs bg-ctp-base border border-surface-1 rounded-md text-ctp-text placeholder:text-ctp-overlay1 focus-ring';
 
+/* ---------- Reviewed board changes on another computer (#3999) ---------- */
+
+const plural = (n: number, one: string, many: string) => `${n} ${n === 1 ? one : many}`;
+
+/** The host's exact preview, in words, for the person to confirm. */
+export function describeBoardPreview(summary: GroupBoardSummary): string {
+  const head = summary.action === 'clear'
+    ? `Clear every message on the board on the other computer? ${plural(summary.remove, 'message', 'messages')} will be removed. The description, instructions and connections stay.`
+    : `Save ${summary.maxPerTopic} per topic and ${summary.maxTotal} in total on the other computer? ${summary.remove ? `${plural(summary.remove, 'message', 'messages')} will be removed.` : 'No messages will be removed.'}`;
+  const topics = summary.topics.map(t => `${t.topic}: ${plural(t.remove, 'message', 'messages')} removed, ${t.remain} kept`);
+  return [head, ...topics].join('\n');
+}
+
+function boardErrorText(error: unknown): string {
+  const text = error instanceof Error ? error.message : String(error);
+  const code = /group_board_[a-z_]+/.exec(text)?.[0] ?? '';
+  if (code === 'group_board_host_unsupported') return 'The other computer needs a newer Clubhouse to change this board. Nothing was changed.';
+  if (code === 'group_board_stale') return 'The board changed since the preview. Nothing was changed. Review it again.';
+  if (code === 'group_board_outcome_unknown') return 'The other computer could not confirm what happened. Check the board before trying again.';
+  if (code === 'group_board_not_host') return 'That computer holds only a copy. Nothing was changed.';
+  return 'The other computer did not make this change. Nothing was changed.';
+}
+
+/** Follow a submitted change by GET only, never by sending it again. */
+export async function settleRemoteBoard(remote: RemoteBoardRetention, first: GroupBoardReceipt, wait = (ms: number) => new Promise(r => setTimeout(r, ms))): Promise<string> {
+  let receipt = first;
+  for (let i = 0; receipt.state === 'pending' && i < 20; i++) {
+    await wait(500);
+    try { receipt = await remote.outcome(receipt.operation); }
+    catch { /* telemetry-exempt: shown below as unknown; the host keeps its own outcome */ break; }
+  }
+  if (receipt.state === 'pending' || receipt.applied === null) return 'The other computer could not confirm whether messages were removed. Check the board before trying again.';
+  if (!receipt.applied) return boardErrorText(receipt.error);
+  return `Removed ${plural(receipt.result?.removed ?? 0, 'message', 'messages')} on the other computer.`;
+}
+
+/**
+ * Read the host's board, have it preview exactly this change, and submit it only after the person
+ * confirms that preview. Null when they cancel.
+ */
+export async function runRemoteBoardChange(
+  remote: RemoteBoardRetention,
+  change: { action: 'clear' } | { action: 'retention'; maxPerTopic: number; maxTotal: number },
+  confirm: (text: string) => Promise<boolean> = (text) => showConfirmDialog(text).promise,
+): Promise<string | null> {
+  let receipt: GroupBoardReceipt;
+  try {
+    const admission = await remote.review(await remote.read(), change);
+    if (!(await confirm(describeBoardPreview(admission.summary)))) return null;
+    receipt = await remote.submit(admission);
+  } catch (error) {
+    // telemetry-exempt: a closed code only, shown to the person; the host logs its own refusals.
+    return boardErrorText(error);
+  }
+  return settleRemoteBoard(remote, receipt);
+}
+
 /* ---------- Retention Settings ---------- */
 
-export function RetentionSettings({ groupProjectId, disabledReason = null }: { groupProjectId: string; disabledReason?: string | null }) {
+export function RetentionSettings({ groupProjectId, disabledReason = null, remote = null }: {
+  groupProjectId: string; disabledReason?: string | null;
+  /** A board on a paired computer: its limits come from the host, and Save asks the host to preview first. */
+  remote?: RemoteBoardRetention | null;
+}) {
   const [maxPerTopic, setMaxPerTopic] = useState(100);
   const [maxTotal, setMaxTotal] = useState(500);
   const [loaded, setLoaded] = useState(false);
   const [saving, setSaving] = useState(false);
   const [trimEstimate, setTrimEstimate] = useState<number | null>(null);
   const [confirmTrim, setConfirmTrim] = useState(false);
+  const [remoteNote, setRemoteNote] = useState<string | null>(null);
 
   useEffect(() => {
-    window.clubhouse.groupProject.getRetentionConfig(groupProjectId).then((config) => {
+    const read: Promise<{ maxPerTopic: number; maxTotal: number }> = remote ? remote.read() : window.clubhouse.groupProject.getRetentionConfig(groupProjectId);
+    read.then((config) => {
       setMaxPerTopic(config.maxPerTopic);
       setMaxTotal(config.maxTotal);
       setLoaded(true);
     }).catch(() => setLoaded(true));
-  }, [groupProjectId]);
+  }, [groupProjectId, remote]);
 
-  // Estimate trim impact when values change
+  // Estimate trim impact when values change. A remote board previews exactly on Save instead.
   useEffect(() => {
-    if (!loaded) return;
+    if (!loaded || remote) return;
     window.clubhouse.groupProject.estimateTrim(groupProjectId, maxPerTopic, maxTotal)
       .then(({ wouldRemove }) => setTrimEstimate(wouldRemove))
       .catch(() => setTrimEstimate(null));
-  }, [loaded, groupProjectId, maxPerTopic, maxTotal]);
+  }, [loaded, groupProjectId, maxPerTopic, maxTotal, remote]);
 
   const handleSave = useCallback(async () => {
+    if (remote) {
+      setSaving(true);
+      try { setRemoteNote(await runRemoteBoardChange(remote, { action: 'retention', maxPerTopic, maxTotal })); }
+      finally { setSaving(false); }
+      return;
+    }
     // If trim estimate shows messages will be removed, require confirmation
     if (trimEstimate && trimEstimate > 0 && !confirmTrim) {
       setConfirmTrim(true);
@@ -123,7 +194,7 @@ export function RetentionSettings({ groupProjectId, disabledReason = null }: { g
     } finally {
       setSaving(false);
     }
-  }, [groupProjectId, maxPerTopic, maxTotal, trimEstimate, confirmTrim]);
+  }, [groupProjectId, maxPerTopic, maxTotal, trimEstimate, confirmTrim, remote]);
 
   if (!loaded) return null;
 
@@ -159,6 +230,7 @@ export function RetentionSettings({ groupProjectId, disabledReason = null }: { g
         </span>
       )}
       {disabledReason && <span className="text-xs text-ctp-overlay1">{disabledReason}</span>}
+      {remoteNote && <span className="text-xs text-ctp-overlay1" data-testid="group-project-retention-remote-note">{remoteNote}</span>}
       <span className="flex-1" />
       <Button kind={confirmTrim ? 'danger-solid' : 'primary'} onClick={() => void handleSave()} disabled={saving || !!disabledReason}>
         {saving ? (confirmTrim ? 'Trimming…' : 'Saving…') : confirmTrim ? 'Remove and save' : 'Save'}

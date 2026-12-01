@@ -600,6 +600,7 @@ export const REMOTE_PARITY_INVENTORY: Readonly<Record<string, ParityEntry>> = {
   "group-project:save-retention-config": legacy,
   "group-project:clear-all-messages": legacy,
   "group-project:estimate-trim": legacy,
+  "group-project:remote-board-retention": { kind: 'remote', equivalent: { route: { method: 'POST', path: '/api/v1/group-board/operations' } }, reason: 'Human-window board trim or clear on the paired computer that holds it: private GET view and review with the exact preview, one submit through the POST route, and GET-only reconciliation through the existing host-operation engine. No agent or grant path.' },
   "group-project:get-message": legacy,
   "group-project:inject-message": legacy,
   "group-project:list-members": legacy,

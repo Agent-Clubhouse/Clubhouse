@@ -571,13 +571,15 @@ const hostPickFixture = vi.hoisted(() => ({
   icon: { read: vi.fn(), operations: { admit: vi.fn(), submit: vi.fn(), status: vi.fn() } },
   folder: { read: vi.fn(), operations: { admit: vi.fn(), submit: vi.fn(), status: vi.fn() } },
   instructions: { read: vi.fn(), operations: { admit: vi.fn(), submit: vi.fn(), status: vi.fn() } },
+  board: { read: vi.fn(), operations: { admit: vi.fn(), submit: vi.fn(), status: vi.fn() } },
 }));
 vi.mock('./annex-agent-icon-host', () => ({ createAnnexAgentIcons: () => hostPickFixture.icon }));
 vi.mock('./annex-folder-setting-host', () => ({ createAnnexFolderSettings: () => hostPickFixture.folder }));
 vi.mock('./annex-checkpoint-host', () => ({ createAnnexCheckpoints: () => hostPickFixture.checkpoint }));
 vi.mock('./annex-agent-instructions-host', () => ({ createAnnexAgentInstructions: () => hostPickFixture.instructions }));
+vi.mock('./annex-group-board-host', () => ({ createAnnexGroupBoard: () => hostPickFixture.board }));
 function setupHostPickFixture() {
-  for (const f of [hostPickFixture.icon, hostPickFixture.folder, hostPickFixture.checkpoint, hostPickFixture.instructions]) {
+  for (const f of [hostPickFixture.icon, hostPickFixture.folder, hostPickFixture.checkpoint, hostPickFixture.instructions, hostPickFixture.board]) {
     f.read.mockReset(); f.operations.admit.mockReset(); f.operations.submit.mockReset(); f.operations.status.mockReset();
     f.read.mockResolvedValue({ version: 1 });
     f.operations.admit.mockImplementation(async (_owner, _raw, current) => { current(); return { operation: 'fixture', admission: 'inert', summary: {} }; });
@@ -589,6 +591,11 @@ function setupHostPickFixture() {
   });
   hostPickFixture.instructions.operations.admit.mockImplementation(async (_owner, _raw, current) => {
     current(); return { data: { operation: 'fixture', admission: 'inert', summary: { content: 'INERT_PRIVATE_PROPOSAL' } }, assertRecoveryCurrent: current };
+  });  hostPickFixture.board.read.mockImplementation(async (target, _owner, current) => {
+    current(); return { data: { version: 1, target, revision: 'a'.repeat(64), maxPerTopic: 500, maxTotal: 2500, messageCount: 3, topicCount: 1 }, assertRecoveryCurrent: current };
+  });
+  hostPickFixture.board.operations.admit.mockImplementation(async (_owner, _raw, current) => {
+    current(); return { data: { operation: 'fixture', admission: 'inert', summary: { action: 'clear', remove: 3, topics: [{ topic: 'INERT_PRIVATE_TOPIC', remove: 3, remain: 0 }] } }, assertRecoveryCurrent: current };
   });
 }
 
@@ -3216,6 +3223,39 @@ describe('annex-server', () => {
       const { port } = await startAndPair();
       for (const raw of [{ target: { projectId: 'other' } }, { path: '/private' }, { settings: {} }, { actor: 'Dispatcher' }]) expect((await request(port, 'POST', route + '/reviews', raw)).status).toBe(409);
       expect((await request(port, 'POST', route + '/reviews', { value: 'x'.repeat(5000) })).status).toBe(413); expect(agentHelperTemplateFixture.admit).not.toHaveBeenCalled();
+    });
+  });
+
+  describe('group board host operation routes (#3999)', () => {
+    const route = '/api/v1/group-projects/gp_board/board-retention';
+    beforeEach(setupHostPickFixture);
+    it('binds view and review to private reads with the host owner and URL target; submit and status stay bounded receipts', async () => {
+      const { port } = await startAndPair();
+      const view = await request(port, 'GET', route); expect(view.status).toBe(200);
+      expect(JSON.parse(view.body)).toMatchObject({ target: { groupProjectId: 'gp_board' }, messageCount: 3 });
+      expect(hostPickFixture.board.read).toHaveBeenCalledWith({ groupProjectId: 'gp_board' }, expect.any(String), expect.any(Function));
+      const owner = hostPickFixture.board.read.mock.calls[0][1];
+      const review = await request(port, 'POST', route + '/reviews', { revision: 'a'.repeat(64), action: 'clear' });
+      expect(review.status).toBe(200); expect(review.body).toContain('INERT_PRIVATE_TOPIC');
+      expect(hostPickFixture.board.operations.admit).toHaveBeenCalledWith(owner, { revision: 'a'.repeat(64), action: 'clear', target: { groupProjectId: 'gp_board' } }, expect.any(Function));
+      const submit = await request(port, 'POST', '/api/v1/group-board/operations', { operation: 'fixture', admission: 'inert' });
+      expect(submit.status).toBe(202); expect(submit.body).not.toContain('INERT_PRIVATE_TOPIC');
+      expect(hostPickFixture.board.operations.submit).toHaveBeenCalledWith(owner, { operation: 'fixture', admission: 'inert' }, expect.any(Function), expect.any(Function));
+      expect((await request(port, 'GET', '/api/v1/group-board/operations/fixture')).status).toBe(200);
+      expect(hostPickFixture.board.operations.status).toHaveBeenCalledWith(owner, 'fixture', expect.any(Function));
+      expect(annexServer.resolveAnnexHttpRoute('GET', route)?.handler.privateRead).toBe(true);
+      expect(annexServer.resolveAnnexHttpRoute('POST', route + '/reviews')?.handler.privateRead).toBe(true);
+      for (const [method, path] of [['POST', '/api/v1/group-board/operations'], ['GET', '/api/v1/group-board/operations/fixture']]) expect(annexServer.resolveAnnexHttpRoute(method, path)?.handler.privateRead).toBeUndefined();
+      // The other group-project rows keep their own handlers.
+      expect(annexServer.resolveAnnexHttpRoute('GET', '/api/v1/group-projects/gp_board')?.handler.privateRead).toBeUndefined();
+    });
+    it('rejects a body that names its own target or extra fields, and an oversize review, before admitting', async () => {
+      const { port } = await startAndPair();
+      for (const raw of [{ target: { groupProjectId: 'other' } }, { readProof: 'private-local-proof' }, { agentId: 'agent' }]) {
+        expect((await request(port, 'POST', route + '/reviews', raw)).status).toBe(400);
+      }
+      expect((await request(port, 'POST', route + '/reviews', { revision: 'x'.repeat(5000) })).status).toBe(413);
+      expect(hostPickFixture.board.operations.admit).not.toHaveBeenCalled();
     });
   });
 

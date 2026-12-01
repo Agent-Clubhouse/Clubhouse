@@ -13,7 +13,7 @@ import { Tooltip } from '../../../components/Tooltip';
 import { hostLine } from '../../settings/GroupProjectScopeFields';
 import {
   ALL_TOPICS_KEY, POLL_INTERVAL_MS, FIELD, GearIcon, IconButton,
-  ProjectScopeLine, RetentionSettings, ShieldIcon, TrashIcon, clearUnread, formatTime, openChannel, senderShort,
+  ProjectScopeLine, RetentionSettings, ShieldIcon, TrashIcon, clearUnread, formatTime, openChannel, runRemoteBoardChange, senderShort,
 } from './GroupProjectBoardParts';
 
 /**
@@ -176,7 +176,14 @@ export function GroupProjectBoard({ groupProjectId, ctx, variant, onUpdateMetada
     setTopics((prev) => prev.map((t) => t.topic === topic ? { ...t, isProtected: !currentlyProtected } : t));
   }, [groupProjectId, setTopicProtection, copy]);
 
+  const [remoteBoardNote, setRemoteBoardNote] = useState<string | null>(null);
   const handleClearAll = useCallback(async () => {
+    if (ctx.remoteBoard) {
+      // The computer that holds the board previews exactly what goes; the board refreshes on its next poll.
+      const note = await runRemoteBoardChange(ctx.remoteBoard, { action: 'clear' });
+      if (note) setRemoteBoardNote(note);
+      return;
+    }
     const { promise } = showConfirmDialog('Clear every message? The description, instructions and connections stay.');
     if (!(await promise)) return;
     await clearAllMessages(groupProjectId);
@@ -184,7 +191,7 @@ export function GroupProjectBoard({ groupProjectId, ctx, variant, onUpdateMetada
     setMessages([]);
     setSelectedTopic(ALL_TOPICS_KEY);
     setSelectedMessageId(null);
-  }, [groupProjectId, clearAllMessages]);
+  }, [groupProjectId, clearAllMessages, ctx.remoteBoard]);
 
   const handlePostBulletin = useCallback(async () => {
     const topic = bulletinTopic.trim();
@@ -234,7 +241,11 @@ export function GroupProjectBoard({ groupProjectId, ctx, variant, onUpdateMetada
         </div>
       )}
 
-      {showRetentionSettings && <RetentionSettings groupProjectId={groupProjectId} disabledReason={hostOnlyReason} />}
+      {remoteBoardNote && (
+        <div className="px-3 py-1.5 border-b border-surface-0 text-xs text-ctp-overlay1" data-testid="group-project-remote-board-note">{remoteBoardNote}</div>
+      )}
+
+      {showRetentionSettings && <RetentionSettings groupProjectId={groupProjectId} disabledReason={hostOnlyReason} remote={ctx.remoteBoard} />}
 
       {/* Post to the board */}
       <div className="flex items-start gap-2 px-3 py-2 border-b border-surface-0">

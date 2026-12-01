@@ -1162,6 +1162,10 @@ export const ATTR = {
     'POST /api/v1/projects/:id/agents/:id/instructions/reviews',
     'POST /api/v1/agent-instructions/operations',
     'GET /api/v1/agent-instructions/operations/:id',
+    'GET /api/v1/group-projects/:id/board-retention',
+    'POST /api/v1/group-projects/:id/board-retention/reviews',
+    'POST /api/v1/group-board/operations',
+    'GET /api/v1/group-board/operations/:id',
   ]),
 
   // appLog bridge (§6.6, Phase 7)

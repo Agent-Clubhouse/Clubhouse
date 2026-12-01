@@ -105,6 +105,8 @@ class BulletinBoard {
   private loadPromise: Promise<void> | null = null;
   private dirty = false;
   private revision = 0;
+  /** A board made again (deleted and recreated, or reset) never matches a witness taken from an earlier one. */
+  private readonly instance = randomBytes(8).toString('hex');
   private flushTimer: ReturnType<typeof setTimeout> | null = null;
   private pendingFlush: Promise<void> | null = null;
 
@@ -595,6 +597,7 @@ class BulletinBoard {
     for (const messages of this.topics.values()) {
       total += messages.length;
     }
+    beforeGroupWriteEffect(this.projectId, 'clear');
     this.topics.clear();
     this.protectedTopics.clear();
     this.markDirty();
@@ -609,6 +612,7 @@ class BulletinBoard {
   async trimToLimits(): Promise<number> {
     await this.ensureLoaded();
     const beforeCount = this.totalMessageCount();
+    if (this.estimateTrimCount(this.maxPerTopic, this.maxTotal) > 0) beforeGroupWriteEffect(this.projectId, 'trim');
 
     // Per-topic trim (skip protected)
     for (const [topic, messages] of this.topics) {
@@ -654,6 +658,68 @@ class BulletinBoard {
     }
 
     return removed;
+  }
+
+  /**
+   * This board's in-memory revision. Any change to its messages, topics or protection moves it,
+   * and a board made again never repeats one. Synchronous, for a check just before an effect.
+   */
+  revisionWitness(): string {
+    return `${this.instance}:${this.revision}:${this.loaded ? 1 : 0}`;
+  }
+
+  /**
+   * Exactly what `trimToLimits` with these limits (or `clearAll`, with null) would remove, per topic,
+   * without changing anything. `digest` names the removed message ids, so a later check can prove the
+   * same messages would go. Mirrors `trimToLimits` and `pruneGlobal` step for step.
+   */
+  async retentionPreview(limits: { maxPerTopic: number; maxTotal: number } | null): Promise<{
+    revision: string; messageCount: number; topicCount: number;
+    topics: Array<{ topic: string; remove: number; remain: number }>; remove: number; digest: string;
+  }> {
+    await this.ensureLoaded();
+    const kept = new Map<string, BulletinMessage[]>();
+    const removed = new Map<string, string[]>();
+    const drop = (topic: string, messages: BulletinMessage[]) => {
+      if (!messages.length) return;
+      const list = removed.get(topic) ?? [];
+      list.push(...messages.map(m => m.id));
+      removed.set(topic, list);
+    };
+    for (const [topic, messages] of this.topics) {
+      if (!limits) { drop(topic, messages); kept.set(topic, []); continue; }
+      if (!this.protectedTopics.has(topic) && messages.length > limits.maxPerTopic) {
+        drop(topic, messages.slice(0, messages.length - limits.maxPerTopic));
+        kept.set(topic, messages.slice(messages.length - limits.maxPerTopic));
+      } else kept.set(topic, messages.slice());
+    }
+    if (limits) {
+      let total = 0;
+      for (const [topic, messages] of kept) if (!this.protectedTopics.has(topic)) total += messages.length;
+      if (total > limits.maxTotal) {
+        const all: Array<{ topic: string; index: number; timestamp: number }> = [];
+        for (const [topic, messages] of kept) {
+          if (this.protectedTopics.has(topic)) continue;
+          for (let i = 0; i < messages.length; i++) all.push({ topic, index: i, timestamp: new Date(messages[i].timestamp).getTime() });
+        }
+        all.sort((a, b) => a.timestamp - b.timestamp);
+        const gone = new Map<string, Set<number>>();
+        for (let i = 0; i < total - limits.maxTotal && i < all.length; i++) {
+          const set = gone.get(all[i].topic) ?? new Set<number>();
+          set.add(all[i].index); gone.set(all[i].topic, set);
+        }
+        for (const [topic, indices] of gone) {
+          const messages = kept.get(topic)!;
+          drop(topic, messages.filter((_, i) => indices.has(i)));
+          kept.set(topic, messages.filter((_, i) => !indices.has(i)));
+        }
+      }
+    }
+    const topics = [...removed].map(([topic, ids]) => ({ topic, remove: ids.length, remain: kept.get(topic)?.length ?? 0 }))
+      .sort((a, b) => (a.topic < b.topic ? -1 : a.topic > b.topic ? 1 : 0));
+    const digest = createHash('sha256').update(JSON.stringify(topics.map(t => [t.topic, removed.get(t.topic)]))).digest('hex');
+    return { revision: this.revisionWitness(), messageCount: this.totalMessageCount(), topicCount: this.topics.size,
+      topics, remove: topics.reduce((sum, t) => sum + t.remove, 0), digest };
   }
 
   /** Get a single message by ID (searches all topics). Returns null if not found. */

@@ -5881,6 +5881,77 @@ describe('annex-client', () => {
       });
     });
 
+    describe('window-bound group board transport (#3999)', () => {
+      const target = { groupProjectId: 'gp_board' };
+      const view = { version: 1, target, revision: 'a'.repeat(64), maxPerTopic: 500, maxTotal: 2500, messageCount: 12, topicCount: 4 };
+      const ticket = (summary: Record<string, unknown> = { action: 'clear', remove: 3, topics: [{ topic: 'ops', remove: 3, remain: 0 }] }) => ({ operation: crypto.randomUUID(), admission: 'b'.repeat(64), summary });
+      const receipt = (operation: string, extra: Record<string, unknown> = { applied: true, result: { removed: 3 } }) => ({ operation, subject: target, state: 'settled', ...extra });
+      const board = (nonce = '1'.repeat(32)) => {
+        const controller = new AbortController();
+        const scope: annexClient.GroupBoardWindowScope = { nonce, signal: controller.signal, current() { if (controller.signal.aborted) throw new Error('group_board_human_window_required'); } };
+        return { scope, retire: () => controller.abort() };
+      };
+      beforeEach(() => { vi.mocked(annexPeers.getPeer).mockReturnValue({ fingerprint: FP, role: 'satellite', kind: 'desktop', tlsCertificateFingerprint: 'pin', pairingId: 'original' } as never); });
+      const read = async (scope: annexClient.GroupBoardWindowScope) => {
+        answers.push({ status: 200, body: view }); return annexClient.requestGroupBoard(FP, target, scope);
+      };
+      it('reads, reviews the exact preview, submits once and recovers by GET only, with no local proof on the wire', async () => {
+        const win = board(), source = await read(win.scope), admission = ticket(), outcome = receipt(admission.operation);
+        expect(source.readProof).toMatch(/^[a-f0-9]{64}$/);
+        answers.push({ status: 200, body: admission }, { status: 202, body: outcome }, { status: 200, body: outcome });
+        expect(await annexClient.reviewGroupBoard(FP, { target, revision: source.revision, readProof: source.readProof, action: 'clear' }, win.scope)).toEqual(admission);
+        expect(await annexClient.submitGroupBoard(FP, target, admission, win.scope)).toEqual(outcome);
+        await expect(annexClient.submitGroupBoard(FP, target, admission, win.scope)).rejects.toThrow('group_board_transport_retired');
+        expect(await annexClient.requestGroupBoardOutcome(FP, target, admission.operation, win.scope)).toEqual(outcome);
+        expect(requests.map(request => [request.method, new URL(request.url).pathname])).toEqual([
+          ['GET', '/api/v1/group-projects/gp_board/board-retention'], ['POST', '/api/v1/group-projects/gp_board/board-retention/reviews'],
+          ['POST', '/api/v1/group-board/operations'], ['GET', `/api/v1/group-board/operations/${admission.operation}`],
+        ]);
+        expect(requests[1].body).toEqual({ revision: source.revision, action: 'clear' });
+        expect(requests[2].body).toEqual({ operation: admission.operation, admission: admission.admission });
+        expect(JSON.stringify(requests)).not.toContain(source.readProof); expect(JSON.stringify(requests)).not.toContain(win.scope.nonce);
+      });
+      it('refuses an admission whose preview is not the change asked for', async () => {
+        const win = board(), source = await read(win.scope);
+        answers.push({ status: 200, body: ticket({ action: 'retention', maxPerTopic: 1, maxTotal: 1, remove: 0, topics: [] }) });
+        await expect(annexClient.reviewGroupBoard(FP, { target, revision: source.revision, readProof: source.readProof, action: 'retention', maxPerTopic: 2, maxTotal: 2 }, win.scope)).rejects.toThrow('group_board_invalid_response');
+      });
+      it.each(['other-window', 'navigation', 'reconnect', 'same-pin-renewal', 'other-target', 'other-host'] as const)('refuses a copied or retired %s view before any review POST', async kind => {
+        const win = board(), source = await read(win.scope);
+        let scope = win.scope, selection = target, host = FP;
+        if (kind === 'other-window') scope = board('2'.repeat(32)).scope;
+        if (kind === 'navigation') { win.retire(); scope = board('3'.repeat(32)).scope; }
+        if (kind === 'reconnect') { annexClient._receiveSatelliteDisconnectForTesting(FP); annexClient._addConnectedSatelliteForTesting(FP); }
+        if (kind === 'same-pin-renewal') vi.mocked(annexPeers.getPeer).mockReturnValue({ fingerprint: FP, role: 'satellite', kind: 'desktop', tlsCertificateFingerprint: 'pin', pairingId: 'renewed' } as never);
+        if (kind === 'other-target') selection = { groupProjectId: 'gp_other' };
+        if (kind === 'other-host') { host = 'dd:05:dd:05'; annexClient._addConnectedSatelliteForTesting(host); }
+        await expect(annexClient.reviewGroupBoard(host, { target: selection, revision: source.revision, readProof: source.readProof, action: 'clear' }, scope)).rejects.toThrow();
+        expect(requests.filter(request => request.method === 'POST')).toHaveLength(0);
+      });
+      it('a lost submit reply permits only a GET from the original window, never a second POST', async () => {
+        const win = board(), source = await read(win.scope), admission = ticket(), foreign = board('2'.repeat(32));
+        answers.push({ status: 200, body: admission });
+        await annexClient.reviewGroupBoard(FP, { target, revision: source.revision, readProof: source.readProof, action: 'clear' }, win.scope);
+        await expect(annexClient.submitGroupBoard(FP, target, admission, foreign.scope)).rejects.toThrow('group_board_transport_retired');
+        answers.push({ status: 202, body: { invalid: 'lost' } });
+        await expect(annexClient.submitGroupBoard(FP, target, admission, win.scope)).rejects.toThrow('group_board_invalid_response');
+        await expect(annexClient.submitGroupBoard(FP, target, admission, win.scope)).rejects.toThrow('group_board_transport_retired');
+        answers.push({ status: 200, body: receipt(admission.operation, { applied: null, error: 'group_board_outcome_unknown' }) });
+        expect(await annexClient.requestGroupBoardOutcome(FP, target, admission.operation, win.scope)).toMatchObject({ applied: null, error: 'group_board_outcome_unknown' });
+        expect(requests.map(request => request.method)).toEqual(['GET', 'POST', 'POST', 'GET']);
+      });
+      it('an older host that lacks the route gets a typed refusal, without host error text', async () => {
+        const win = board();
+        answers.push({ status: 404, body: { error: 'not_found' } });
+        await expect(annexClient.requestGroupBoard(FP, target, win.scope)).rejects.toThrow('group_board_host_unsupported');
+        const source = await read(win.scope);
+        answers.push({ status: 404, body: { error: '/private/native/path' } });
+        await expect(annexClient.reviewGroupBoard(FP, { target, revision: source.revision, readProof: source.readProof, action: 'clear' }, win.scope)).rejects.toThrow('group_board_host_unsupported');
+        answers.push({ status: 404, body: { error: 'group_board_target_unavailable' } });
+        await expect(annexClient.requestGroupBoard(FP, target, win.scope)).rejects.toThrow('group_board_target_unavailable');
+      });
+    });
+
     describe('reviewed checkpoint transport (#4094)', () => {
       const target = { projectId: 'project', agentId: 'agent' };
       const view = { version: 1, target, revision: 'a'.repeat(64), turn: { sessionId: 'session', turnId: 'turn', shared: false, undoable: true }, canRevert: true, canUndo: true };

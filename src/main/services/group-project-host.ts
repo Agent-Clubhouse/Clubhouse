@@ -1199,10 +1199,11 @@ class GroupProjectHostService {
         board.setLimits(maxPerTopic, maxTotal);
         return 0;
       }
-      // Applied only once the change has its number, so a failed write leaves no unsaved limits in effect.
+      // Applied only once the change has its number and the limits are saved, so a failed or
+      // refused write leaves no unsaved limits in effect.
       await reserve();
-      board.setLimits(maxPerTopic, maxTotal);
       if (!saved) await groupProjectRegistry.update(id, { metadata: { maxPerTopic, maxTotal } });
+      board.setLimits(maxPerTopic, maxTotal);
       return board.trimToLimits();
     }, options.withinExclusive);
   }
@@ -1366,6 +1367,35 @@ class GroupProjectHostService {
       await board.hasTopic('general');
       return board.estimateTrimCount(maxPerTopic, maxTotal);
     });
+  }
+
+  /**
+   * For a reviewed trim (`limits`) or clear (null) from a paired person (#3999): exactly what it would
+   * remove, the saved limits, and the witnesses it is bound to. Reads only. A copy refuses: only the
+   * computer that holds the board can change it.
+   */
+  async boardRetentionState(id: string, limits: { maxPerTopic: number; maxTotal: number } | null): Promise<{
+    record: string; membership: string; saved: { maxPerTopic: number; maxTotal: number };
+    preview: Awaited<ReturnType<ReturnType<typeof getBulletinBoard>['retentionPreview']>>;
+  }> {
+    const project = await this.requireProject(id);
+    if (this.isReplica(project)) throw this.notHost(project, 'change the board of');
+    const membership = createHash('sha256').update(canonical(await readMembershipFile(id, this.hostMachineOf(project)))).digest('hex');
+    const board = getBulletinBoard(id);
+    await board.hasTopic('general');
+    const preview = await board.retentionPreview(limits);
+    const record = this.boardRecordWitness(id);
+    if (!record) throw new GroupProjectHostError('not_found', `Group project ${id} not found.`);
+    return { record, membership, preview,
+      saved: { maxPerTopic: (project.metadata?.maxPerTopic as number) ?? 500, maxTotal: (project.metadata?.maxTotal as number) ?? 2500 } };
+  }
+
+  /** The held record a reviewed board change was bound to, synchronously; null when hidden, gone or a copy. */
+  boardRecordWitness(id: string): string | null {
+    const project = groupProjectRegistry.getSync(id);
+    if (!project || this.isReplica(project)) return null;
+    return createHash('sha256').update(canonical({ id: project.id, createdAt: project.createdAt, host: project.host ?? null,
+      scope: project.scope ?? null, maxPerTopic: project.metadata?.maxPerTopic ?? null, maxTotal: project.metadata?.maxTotal ?? null })).digest('hex');
   }
 
   /** The inbox channel of a member, without changing anything. */
