@@ -72,6 +72,7 @@ describe('tool grant declarations (#2967)', () => {
     registerAll();
     const callable = dispatcherToolActions();
     expect(callable.has('project.add')).toBe(true);
+    expect(callable.has('project.remove')).toBe(true);
     expect(callable.has('agent.watch')).toBe(true);
     // Its own tools and its chat's count; a helper's or a connected agent's are theirs.
     const defaults = defaultGrants({ dispatcher: true, helper: false, orchestrates: false, crossProject: false });

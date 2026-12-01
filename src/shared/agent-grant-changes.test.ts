@@ -186,7 +186,7 @@ describe('a grant on one group project (#3360)', () => {
   });
 });
 
- it('offers project.remove off for ordinary agents and templates', () => {
+it('offers project.remove off for ordinary agents and templates', () => {
   const row = grantRows([], undefined).find(r => r.action === 'project.remove');
   expect(row).toMatchObject({ mode: 'off', defaultMode: 'off', target: { kind: 'project', project: 'any' } });
 });
