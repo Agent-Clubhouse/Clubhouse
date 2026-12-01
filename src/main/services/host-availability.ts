@@ -92,6 +92,7 @@ export class HostAvailabilityService {
         }
       } catch { uncertain = true; /* telemetry-exempt: a native exception cannot prove that no OS change happened. */ }
       const availability = this.read();
+      if (change.key === 'keepAwake' && !change.value && availability.keepAwake.active === false) this.blocker = undefined;
       const matched = change.key === 'keepAwake' ? availability.keepAwake.active === change.value
         : availability.startAtLogin.openAtLogin === change.value && availability.startAtLogin.effective === change.value;
       return { outcome: uncertain || !matched ? 'unconfirmed' as const : 'applied' as const, availability,
