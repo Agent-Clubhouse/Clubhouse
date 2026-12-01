@@ -485,6 +485,9 @@ function LocalAgentSettingsView({ agent }: Props) {
   const [instructionsDirty, setInstructionsDirty] = useState(false);
   const [instructionsSaving, setInstructionsSaving] = useState(false);
   const [instructionsLoaded, setInstructionsLoaded] = useState(false);
+  const [instructionsReadError, setInstructionsReadError] = useState<string | null>(null);
+  const [instructionsReadAttempt, setInstructionsReadAttempt] = useState(0);
+  const instructionsGeneration = useRef(0);
 
   // Permissions state (main agent — stored in .claude/settings.local.json)
   const [permAllow, setPermAllow] = useState('');
@@ -712,22 +715,28 @@ function LocalAgentSettingsView({ agent }: Props) {
     }
   };
 
-  // Load instructions file for agent's orchestrator
+  // Bind the literal editor to this selected agent and its effective provider.
   useEffect(() => {
     const readPath = worktreePath || projectPath;
     if (!readPath || !projectPath) return;
+    let current = true;
+    ++instructionsGeneration.current; setInstructionsSaving(false);
+    setInstructionsLoaded(false); setInstructionsReadError(null); setInstructions(''); setInstructionsBase(''); setInstructionsDirty(false);
     (async () => {
       try {
-        const content = await window.clubhouse.agentSettings.readInstructions(readPath, projectPath);
-        setInstructions(content || '');
-        setInstructionsBase(content || '');
-        setInstructionsLoaded(true);
-        setInstructionsDirty(false);
-      } catch {
-        setInstructionsLoaded(true);
+        const content = await (isDispatcherAgent(agent)
+          ? window.clubhouse.agentSettings.readInstructions(readPath, projectPath)
+          : window.clubhouse.agentSettings.readInstructions(readPath, projectPath, agent.id));
+        if (!current) return;
+        setInstructions(content || ''); setInstructionsBase(content || '');
+        setInstructionsLoaded(true); setInstructionsDirty(false);
+      } catch (error) {
+        // telemetry-exempt: read failure is shown inline and cannot enable an empty-file edit.
+        if (current) { setInstructionsReadError(error instanceof Error ? error.message : 'Read failed.'); setInstructionsLoaded(true); }
       }
     })();
-  }, [worktreePath, projectPath, refreshKey]);
+    return () => { current = false; ++instructionsGeneration.current; };
+  }, [worktreePath, projectPath, agent.id, agentOrchestrator, refreshKey, instructionsReadAttempt]);
 
   // Load permissions from settings file (convention-aware)
   useEffect(() => {
@@ -751,13 +760,17 @@ function LocalAgentSettingsView({ agent }: Props) {
   const handleSaveInstructions = async () => {
     const writePath = worktreePath || projectPath;
     if (!writePath || !projectPath) return;
+    if (!instructionsLoaded || instructionsReadError) throw new Error('Read instructions successfully before saving.');
+    const generation = instructionsGeneration.current;
     setInstructionsSaving(true);
     try {
-      await window.clubhouse.agentSettings.saveInstructions(writePath, instructions, projectPath);
+      if (isDispatcherAgent(agent)) await window.clubhouse.agentSettings.saveInstructions(writePath, instructions, projectPath);
+      else await window.clubhouse.agentSettings.saveInstructions(writePath, instructions, projectPath, agent.id);
+      if (generation !== instructionsGeneration.current) return;
       setInstructionsBase(instructions);
       setInstructionsDirty(false);
     } finally {
-      setInstructionsSaving(false);
+      if (generation === instructionsGeneration.current) setInstructionsSaving(false);
     }
   };
 
@@ -1207,20 +1220,22 @@ function LocalAgentSettingsView({ agent }: Props) {
 
   const instructionsEditor = instructionsLoaded && (
     <>
+      {instructionsReadError && <div className="mb-2 text-xs text-ctp-error"><p role="alert">Could not read instructions: {instructionsReadError}</p><Button kind="quiet" onClick={() => setInstructionsReadAttempt(value => value + 1)}>Read instructions again</Button></div>}
       <InstructionEditor
         id="agent-settings-instructions"
         label="Instructions"
         value={instructions}
-        onChange={(text) => { setInstructions(text); setInstructionsDirty(true); }}
-        disabled={isRunning}
+        onChange={(text) => { if (!instructionsReadError && !isRunning) { setInstructions(text); setInstructionsDirty(true); } }}
+        disabled={isRunning || instructionsReadError !== null}
       />
       <div className="flex items-center gap-2 mt-2 text-xs text-ctp-overlay1 min-w-0">
-        <span className="flex-shrink-0">Written to the agent worktree at</span>
+        <span className="flex-shrink-0">{worktreePath && worktreePath !== projectPath ? 'Written to the selected agent folder at' : 'Written to the shared project root at'}</span>
         <span className="font-mono text-ctp-subtext1 truncate">{relativeWorktree}</span>
         <Button kind="quiet" onClick={handleOpenAgentRoot} className="ml-auto">
           Open in Finder
         </Button>
       </div>
+      <p className="mt-1 text-xs text-ctp-overlay1">Agents using this folder share this instructions file.</p>
     </>
   );
 

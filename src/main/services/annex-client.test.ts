@@ -5773,6 +5773,100 @@ describe('annex-client', () => {
       });
     });
 
+    describe('document-bound instruction transport', () => {
+      const target = { projectId: 'project', agentId: 'agent' };
+      const view = { version: 1, target, revision: 'a'.repeat(64), content: 'Full existing host instructions', provider: 'codex-cli', relative: 'AGENTS.md', scope: 'agent-worktree', editable: true };
+      const content = '\uFEFFComplete human proposal🙂';
+      const ticket = () => ({ operation: crypto.randomUUID(), admission: 'b'.repeat(64), summary: { provider: view.provider, relative: view.relative, scope: view.scope, content } });
+      const receipt = (operation: string) => ({ operation, subject: target, state: 'settled', applied: true, result: { saved: true } });
+      const document = (nonce = '1'.repeat(32)) => {
+        const controller = new AbortController();
+        const scope: annexClient.InstructionDocumentScope = { nonce, signal: controller.signal, current() { if (controller.signal.aborted) throw new Error('agent_instructions_human_window_required'); } };
+        return { scope, retire: () => controller.abort() };
+      };
+      beforeEach(() => { vi.mocked(annexPeers.getPeer).mockReturnValue({ fingerprint: FP, role: 'satellite', kind: 'desktop', tlsCertificateFingerprint: 'pin', pairingId: 'original' } as never); });
+      const read = async (scope: annexClient.InstructionDocumentScope) => {
+        answers.push({ status: 200, body: view }); return annexClient.requestAgentInstructions(FP, target, scope);
+      };
+      it('uses the same document for read/review/one submit/status and strips all local proof material from the wire', async () => {
+        const doc = document(), source = await read(doc.scope), admission = ticket(), outcome = receipt(admission.operation);
+        expect(source.readProof).toMatch(/^[a-f0-9]{64}$/); expect(source.readProof).not.toBe(source.revision);
+        answers.push({ status: 200, body: admission }, { status: 202, body: outcome }, { status: 200, body: outcome });
+        const change = { target, revision: source.revision, readProof: source.readProof, content };
+        expect(await annexClient.reviewAgentInstructions(FP, change, doc.scope)).toEqual(admission);
+        expect(await annexClient.submitAgentInstructions(FP, target, admission, doc.scope)).toEqual(outcome);
+        await expect(annexClient.submitAgentInstructions(FP, target, admission, doc.scope)).rejects.toThrow('agent_instructions_transport_retired');
+        expect(await annexClient.requestAgentInstructionsOutcome(FP, target, admission.operation, doc.scope)).toEqual(outcome);
+        expect(requests.map(request => [request.method, new URL(request.url).pathname])).toEqual([
+          ['GET', '/api/v1/projects/project/agents/agent/instructions'], ['POST', '/api/v1/projects/project/agents/agent/instructions/reviews'],
+          ['POST', '/api/v1/agent-instructions/operations'], ['GET', `/api/v1/agent-instructions/operations/${admission.operation}`],
+        ]);
+        expect(requests[1].body).toEqual({ revision: source.revision, content });
+        expect(requests[2].body).toEqual({ operation: admission.operation, admission: admission.admission });
+        expect(JSON.stringify(requests)).not.toContain(source.readProof); expect(JSON.stringify(requests)).not.toContain(doc.scope.nonce);
+        const { appLog } = await import('./log-service');
+        expect(JSON.stringify(vi.mocked(appLog).mock.calls)).not.toContain(source.readProof);
+        expect(JSON.stringify(vi.mocked(appLog).mock.calls)).not.toContain(doc.scope.nonce);
+      });
+      it.each(['other-window', 'navigation', 'reconnect', 'same-id-transport', 'same-pin-renewal', 'other-target', 'other-host'] as const)('refuses a copied or retired %s view before any review POST', async kind => {
+        const doc = document(), source = await read(doc.scope);
+        let scope = doc.scope, selection = target, host = FP;
+        if (kind === 'other-window') scope = document('2'.repeat(32)).scope;
+        if (kind === 'navigation') { doc.retire(); scope = document('3'.repeat(32)).scope; }
+        if (kind === 'reconnect') { annexClient._receiveSatelliteDisconnectForTesting(FP); annexClient._addConnectedSatelliteForTesting(FP); }
+        if (kind === 'same-id-transport') annexClient._addConnectedSatelliteForTesting(FP);
+        if (kind === 'same-pin-renewal') vi.mocked(annexPeers.getPeer).mockReturnValue({ fingerprint: FP, role: 'satellite', kind: 'desktop', tlsCertificateFingerprint: 'pin', pairingId: 'renewed' } as never);
+        if (kind === 'other-target') selection = { ...target, agentId: 'replacement' };
+        if (kind === 'other-host') { host = 'dd:05:dd:05'; annexClient._addConnectedSatelliteForTesting(host); }
+        await expect(annexClient.reviewAgentInstructions(host, { target: selection, revision: source.revision, readProof: source.readProof, content }, scope)).rejects.toThrow();
+        expect(requests).toHaveLength(1); expect(requests.filter(request => request.method === 'POST')).toHaveLength(0);
+      });
+      it.each(['document', 'transport'] as const)('withholds a deferred private read after original %s retirement', async kind => {
+        const doc = document(); let release!: () => void;
+        answers.push({ status: 200, body: view, hold: done => { release = done; } });
+        const pending = annexClient.requestAgentInstructions(FP, target, doc.scope), rejected = expect(pending).rejects.toThrow();
+        await vi.waitFor(() => expect(release).toBeTypeOf('function'));
+        if (kind === 'document') doc.retire(); else annexClient._addConnectedSatelliteForTesting(FP);
+        release(); await rejected; expect(requests.map(request => request.method)).toEqual(['GET']);
+      });
+      it('binds the admission and status to the original document and sends no second POST after uncertainty', async () => {
+        const doc = document(), source = await read(doc.scope), admission = ticket(), foreign = document('2'.repeat(32));
+        answers.push({ status: 200, body: admission });
+        await annexClient.reviewAgentInstructions(FP, { target, revision: source.revision, readProof: source.readProof, content }, doc.scope);
+        await expect(annexClient.submitAgentInstructions(FP, target, admission, foreign.scope)).rejects.toThrow('agent_instructions_transport_retired');
+        expect(requests).toHaveLength(2);
+        answers.push({ status: 202, body: { invalid: 'uncertain original reply' } });
+        await expect(annexClient.submitAgentInstructions(FP, target, admission, doc.scope)).rejects.toThrow('agent_instructions_invalid_response');
+        await expect(annexClient.submitAgentInstructions(FP, target, admission, doc.scope)).rejects.toThrow('agent_instructions_transport_retired');
+        await expect(annexClient.requestAgentInstructionsOutcome(FP, target, admission.operation, foreign.scope)).rejects.toThrow('agent_instructions_transport_retired');
+        answers.push({ status: 200, body: receipt(admission.operation) });
+        expect(await annexClient.requestAgentInstructionsOutcome(FP, target, admission.operation, doc.scope)).toMatchObject({ applied: true });
+        doc.retire(); await expect(annexClient.requestAgentInstructionsOutcome(FP, target, admission.operation, doc.scope)).rejects.toThrow();
+        expect(requests.map(request => request.method)).toEqual(['GET', 'POST', 'POST', 'GET']);
+      });
+      it('does not accept a malformed host view or leak arbitrary host error text', async () => {
+        const doc = document(); answers.push({ status: 200, body: { ...view, readProof: 'host supplied proof' } }, { status: 404, body: { error: 'PRIVATE_HOST_INSTRUCTION_ERROR' } });
+        await expect(annexClient.requestAgentInstructions(FP, target, doc.scope)).rejects.toThrow('agent_instructions_invalid_response');
+        await expect(annexClient.requestAgentInstructions(FP, target, doc.scope)).rejects.toThrow('agent_instructions_not_supported_or_outcome_unknown');
+        expect(requests).toHaveLength(2);
+      });
+      it('charges instruction annotations to the existing shared admission cap before any further POST', async () => {
+        const { HOST_OPERATION_LIMITS } = await import('../../shared/remote-host-operation');
+        const doc = document(), source = await read(doc.scope), change = { target, revision: source.revision, readProof: source.readProof, content };
+        let accepted = 0, rejected = false;
+        for (let index = 0; index <= HOST_OPERATION_LIMITS.records; index++) {
+          answers.push({ status: 200, body: ticket() });
+          const before = requests.length;
+          try { await annexClient.reviewAgentInstructions(FP, change, doc.scope); accepted++; }
+          catch (error) { expect(error).toMatchObject({ message: 'agent_instructions_busy' }); expect(requests).toHaveLength(before); rejected = true; break; }
+        }
+        expect(rejected).toBe(true); expect(accepted).toBeGreaterThan(0); expect(accepted).toBeLessThanOrEqual(HOST_OPERATION_LIMITS.records);
+        const before = requests.length;
+        await expect(annexClient.reviewAgentIcon(FP, { target, revision: view.revision, action: 'remove' })).rejects.toThrow('agent_icon_busy');
+        expect(requests).toHaveLength(before);
+      });
+    });
+
     describe('reviewed checkpoint transport (#4094)', () => {
       const target = { projectId: 'project', agentId: 'agent' };
       const view = { version: 1, target, revision: 'a'.repeat(64), turn: { sessionId: 'session', turnId: 'turn', shared: false, undoable: true }, canRevert: true, canUndo: true };
