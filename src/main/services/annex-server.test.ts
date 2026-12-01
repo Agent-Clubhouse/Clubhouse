@@ -215,7 +215,7 @@ vi.mock('./agent-config', () => {
   readAgentIconData: vi.fn().mockReturnValue(null),
   agentIconFilePath: vi.fn(),
   createDurable: vi.fn().mockResolvedValue({ id: 'durable_new', name: 'test-agent', color: 'indigo', createdAt: '2025-01-01' }),
-  deleteForce: vi.fn().mockResolvedValue({ ok: true, message: 'Force deleted' }),
+  deleteForce: vi.fn().mockResolvedValue({ ok: true, message: 'Deleted the agent and its worktree' }),
   deleteUnregister: vi.fn().mockResolvedValue({ ok: true, message: 'Removed from agents list' }),
   deleteCommitAndPush: vi.fn().mockResolvedValue({ ok: true, message: 'Committed and pushed' }),
   deleteWithCleanupBranch: vi.fn().mockResolvedValue({ ok: true, message: 'Cleanup branch created' }),
@@ -581,8 +581,8 @@ describe('annex-server', () => {
     vi.mocked(projectStore.list).mockReturnValue([]);
     vi.mocked(agentConfigModule.listDurable).mockReturnValue([]);
     vi.mocked(agentConfigModule.createDurable).mockResolvedValue({ id: 'durable_new', name: 'test-agent', color: 'indigo', createdAt: '2025-01-01' } as any);
-    vi.mocked(agentConfigModule.deleteForce).mockResolvedValue({ ok: true, message: 'Force deleted' });
-    vi.mocked(deleteAgent).mockResolvedValue({ ok: true, message: 'Force deleted', deleted: true });
+    vi.mocked(agentConfigModule.deleteForce).mockResolvedValue({ ok: true, message: 'Deleted the agent and its worktree' });
+    vi.mocked(deleteAgent).mockResolvedValue({ ok: true, message: 'Deleted the agent and its worktree', deleted: true });
     vi.mocked(agentConfigModule.deleteUnregister).mockResolvedValue({ ok: true, message: 'Removed' });
     vi.mocked(agentConfigModule.deleteCommitAndPush).mockResolvedValue({ ok: true, message: 'Committed' });
     vi.mocked(agentConfigModule.deleteWithCleanupBranch).mockResolvedValue({ ok: true, message: 'Cleaned' });
