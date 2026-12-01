@@ -3698,6 +3698,7 @@ async function handleAgentHelperTemplateRoute(ctx: AnnexRouteContext, match: Reg
  * authority, pairing and lifetime fences as the helper-template route. A feature supplies how a
  * request addresses its operations; the shared engine owns admission, single use and GET-only recovery.
  */
+type HostOperationAction = 'view' | 'review' | 'submit' | 'status';
 interface HostOperationFeature {
   prefix: string;
   reviewBytes: number;
@@ -3707,8 +3708,11 @@ interface HostOperationFeature {
     submit(owner: string, raw: unknown, current: () => void, track?: (work: Promise<void>) => void): Promise<unknown>;
     status(owner: string, operation: string, current: () => void): unknown;
   };
-  /** The read view, from the matched route. */
-  read(match: RegExpMatchArray, current: () => void): Promise<unknown>;
+  /**
+   * The read view, from the matched route. `owner` is the host-derived owner of the request (the same value admit and
+   * submit take), for a kind whose view depends on who asks. A kind that does not need it ignores it.
+   */
+  read(match: RegExpMatchArray, current: () => void, owner?: string): Promise<unknown>;
   /** The review request: the body, with any target the URL carries. Refuse a body that names its own. */
   review(match: RegExpMatchArray, raw: unknown): unknown;
 }
@@ -3750,10 +3754,22 @@ const hostOperationStatus = (code: string): number => /_authorization_revoked$/.
   : /_(outcome_unknown|target_unavailable)$/.test(code) ? 404 : /_busy$/.test(code) ? 429 : /_too_large$/.test(code) ? 413
     : /_(invalid|invalid_image|unsupported_image)$/.test(code) ? 400 : /_(unavailable|storage_unavailable)$/.test(code) ? 503 : 409;
 
-async function handleHostOperationRoute(ctx: AnnexRouteContext, match: RegExpMatchArray): Promise<void> {
+type HostOperationKind = keyof typeof HOST_OPERATION_FEATURES;
+/** The matched route: which kind it belongs to and what it does. Set where the route is registered, never read from the URL. */
+interface HostOperationMatch {
+  kind: HostOperationKind;
+  action: HostOperationAction;
+  /**
+   * Main-only. For a kind whose view is read from private host state (none today): it would be served only to the
+   * host's own windows, never to a paired controller. Declared so such a kind adds only table rows; no current kind sets it.
+   */
+  privateRead?: true;
+}
+async function handleHostOperationRoute(ctx: AnnexRouteContext, match: RegExpMatchArray, route: HostOperationMatch): Promise<void> {
   ctx.res.setHeader('Cache-Control', 'no-store');
   if (ctx.requireMtls()) { ctx.req.resume(); return; }
-  const feature = ctx.url.startsWith('/api/v1/checkpoint/') || /\/agents\/[^/?]+\/checkpoints(\/|$)/.test(ctx.url) ? HOST_OPERATION_FEATURES.checkpoint : ctx.url.startsWith('/api/v1/agent-icon') || /\/agents\/[^/?]+\/icon(\/|$)/.test(ctx.url) ? HOST_OPERATION_FEATURES['agent-icon'] : HOST_OPERATION_FEATURES['folder-settings'];
+  const feature = HOST_OPERATION_FEATURES[route.kind];
+  if (!feature || !HOST_OPERATION_ACTIONS.includes(route.action)) { ctx.req.resume(); sendJson(ctx.res, 404, { error: 'not_found' }); return; }
   const principal = ctx.principal, server = tlsServer, generation = serverGeneration;
   const pairing = humanPairings.capture(principal.fingerprint);
   const owner = JSON.stringify([principal.fingerprint, principal.pin, principal.role, pairing.key, generation]);
@@ -3764,10 +3780,10 @@ async function handleHostOperationRoute(ctx: AnnexRouteContext, match: RegExpMat
   };
   try {
     current(); let result: unknown;
-    const operationRoute = /\/operations(\/|$)/.test(ctx.url);
-    if (ctx.method === 'GET') {
-      result = operationRoute ? feature.operations.status(owner, decodeURIComponent(match[1]), current) : await feature.read(match, current);
-    } else {
+    const operationRoute = route.action === 'submit' || route.action === 'status';
+    if (route.action === 'status') result = feature.operations.status(owner, decodeURIComponent(match[1]), current);
+    else if (route.action === 'view') result = await feature.read(match, current, owner);
+    else {
       let raw: unknown;
       try { raw = JSON.parse((await readCappedBody(ctx.req, operationRoute ? 4096 : feature.reviewBytes)).toString('utf8')); }
       catch (error) {
@@ -3796,6 +3812,15 @@ async function handleHostOperationRoute(ctx: AnnexRouteContext, match: RegExpMat
     else sendJson(ctx.res, hostOperationStatus(code), { error: code });
   }
 }
+
+const HOST_OPERATION_ACTIONS: readonly HostOperationAction[] = ['view', 'review', 'submit', 'status'];
+/**
+ * The handler of one host-operation route-table row. The row says which kind it belongs to and what it does, so the
+ * handler never infers either from the URL: a project or agent id named "operations" is only ever a view or a review.
+ * A new kind adds rows to the table with this, and nothing else changes.
+ */
+const hostOperationRoute = (kind: HostOperationKind, action: HostOperationAction, options: { privateRead?: true } = {}) =>
+  (ctx: AnnexRouteContext, match: RegExpMatchArray): Promise<void> => handleHostOperationRoute(ctx, match, { kind, action, ...options });
 
 /** Only the selected host's three existing helper defaults; no generic app/orchestration writer. */
 async function handleHumanHelperSettingsRoute(ctx: AnnexRouteContext, match: RegExpMatchArray): Promise<void> {
@@ -6817,18 +6842,18 @@ const ANNEX_HTTP_ROUTE_TABLE: AnnexHttpRoute[] = [
   { method: 'POST', pattern: /^\/api\/v1\/projects\/([^/?]+)\/agents\/([^/?]+)\/helper-template\/reviews$/, handler: handleAgentHelperTemplateRoute },
   { method: 'POST', pattern: /^\/api\/v1\/agent-helper-template\/operations$/, handler: handleAgentHelperTemplateRoute },
   { method: 'GET', pattern: /^\/api\/v1\/agent-helper-template\/operations\/([^/?]+)$/, handler: handleAgentHelperTemplateRoute },
-  { method: 'GET', pattern: /^\/api\/v1\/projects\/([^/?]+)\/agents\/([^/?]+)\/icon$/, handler: handleHostOperationRoute },
-  { method: 'POST', pattern: /^\/api\/v1\/projects\/([^/?]+)\/agents\/([^/?]+)\/icon\/reviews$/, handler: handleHostOperationRoute },
-  { method: 'POST', pattern: /^\/api\/v1\/agent-icon\/operations$/, handler: handleHostOperationRoute },
-  { method: 'GET', pattern: /^\/api\/v1\/agent-icon\/operations\/([^/?]+)$/, handler: handleHostOperationRoute },
-  { method: 'GET', pattern: /^\/api\/v1\/projects\/([^/?]+)\/agents\/([^/?]+)\/checkpoints$/, handler: handleHostOperationRoute },
-  { method: 'POST', pattern: /^\/api\/v1\/projects\/([^/?]+)\/agents\/([^/?]+)\/checkpoints\/reviews$/, handler: handleHostOperationRoute },
-  { method: 'POST', pattern: /^\/api\/v1\/checkpoint\/operations$/, handler: handleHostOperationRoute },
-  { method: 'GET', pattern: /^\/api\/v1\/checkpoint\/operations\/([^/?]+)$/, handler: handleHostOperationRoute },
-  { method: 'GET', pattern: /^\/api\/v1\/folder-settings$/, handler: handleHostOperationRoute },
-  { method: 'POST', pattern: /^\/api\/v1\/folder-settings\/reviews$/, handler: handleHostOperationRoute },
-  { method: 'POST', pattern: /^\/api\/v1\/folder-settings\/operations$/, handler: handleHostOperationRoute },
-  { method: 'GET', pattern: /^\/api\/v1\/folder-settings\/operations\/([^/?]+)$/, handler: handleHostOperationRoute },
+  { method: 'GET', pattern: /^\/api\/v1\/projects\/([^/?]+)\/agents\/([^/?]+)\/icon$/, handler: hostOperationRoute('agent-icon', 'view') },
+  { method: 'POST', pattern: /^\/api\/v1\/projects\/([^/?]+)\/agents\/([^/?]+)\/icon\/reviews$/, handler: hostOperationRoute('agent-icon', 'review') },
+  { method: 'POST', pattern: /^\/api\/v1\/agent-icon\/operations$/, handler: hostOperationRoute('agent-icon', 'submit') },
+  { method: 'GET', pattern: /^\/api\/v1\/agent-icon\/operations\/([^/?]+)$/, handler: hostOperationRoute('agent-icon', 'status') },
+  { method: 'GET', pattern: /^\/api\/v1\/projects\/([^/?]+)\/agents\/([^/?]+)\/checkpoints$/, handler: hostOperationRoute('checkpoint', 'view') },
+  { method: 'POST', pattern: /^\/api\/v1\/projects\/([^/?]+)\/agents\/([^/?]+)\/checkpoints\/reviews$/, handler: hostOperationRoute('checkpoint', 'review') },
+  { method: 'POST', pattern: /^\/api\/v1\/checkpoint\/operations$/, handler: hostOperationRoute('checkpoint', 'submit') },
+  { method: 'GET', pattern: /^\/api\/v1\/checkpoint\/operations\/([^/?]+)$/, handler: hostOperationRoute('checkpoint', 'status') },
+  { method: 'GET', pattern: /^\/api\/v1\/folder-settings$/, handler: hostOperationRoute('folder-settings', 'view') },
+  { method: 'POST', pattern: /^\/api\/v1\/folder-settings\/reviews$/, handler: hostOperationRoute('folder-settings', 'review') },
+  { method: 'POST', pattern: /^\/api\/v1\/folder-settings\/operations$/, handler: hostOperationRoute('folder-settings', 'submit') },
+  { method: 'GET', pattern: /^\/api\/v1\/folder-settings\/operations\/([^/?]+)$/, handler: hostOperationRoute('folder-settings', 'status') },
   { method: 'GET', pattern: /^\/api\/v1\/helper-settings$/, handler: handleHumanHelperSettingsRoute },
   { method: 'GET', pattern: /^\/api\/v1\/helper-settings\/admission$/, handler: handleHumanHelperSettingsRoute },
   { method: 'GET', pattern: /^\/api\/v1\/helper-settings\/operations\/([^/?]+)$/, handler: handleHumanHelperSettingsRoute },
