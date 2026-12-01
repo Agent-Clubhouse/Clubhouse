@@ -102,6 +102,9 @@ function isLiveIn(projectPath: string, agentId: string): boolean {
   return !!registration && samePath(registration.projectPath, projectPath);
 }
 
+/** A changed policy refuses before the native acceptance precondition can consume an edit. */
+export class OrchestrationPolicyChangedError extends Error {}
+
 // ── Per-agent lock ───────────────────────────────────────────────────────
 
 const locks = new Map<string, Promise<unknown>>();
@@ -311,6 +314,8 @@ export async function setOrchestrationPolicy(
     agentPrecondition?: import('./agent-config').ManagedSetupCommitPrecondition;
     /** Main-only template settings to commit with this policy, after its checks pass. */
     settingsUpdates?: import('../../shared/types').DurableConfigUpdates;
+    /** Main-only non-image fields accepted atomically with guarded native settings. */
+    identityUpdates?: import('./agent-config').DurableSettingsIdentityPatch;
     /** Who is asking, for the audit record. Defaults to the surface this call came in on. */
     surface?: SettingsAuditSurface;
     actorId?: string;
@@ -321,6 +326,7 @@ export async function setOrchestrationPolicy(
   } = {},
 ): Promise<SetOrchestrationPolicyResult> {
   const patch = validateOrchestrationPatch(rawPatch);
+  if (options.identityUpdates && (!options.agentPrecondition || !options.settingsUpdates)) throw new Error('Guarded mixed settings required');
   const who = currentSettingsOrigin();
   const actorId = options.actorId ?? who.actorId;
   const audit = { surface: options.surface ?? who.surface, ...(actorId && { actorId }), targetId: agentId };
@@ -366,14 +372,15 @@ export async function setOrchestrationPolicy(
       const guarded: agentConfig.ManagedSetupCommitPrecondition = {
         prepare: () => authorization.prepare(),
         check: (currentAgent) => {
-          authorization.check(currentAgent);
           // A fresh permission read cannot authorize overwriting an external policy edit.
           if (JSON.stringify(currentAgent.orchestration) !== JSON.stringify(storedBefore)) {
-            throw new Error('The agent policy changed while the edit was prepared. Read it again and retry.');
+            throw new OrchestrationPolicyChangedError('The agent policy changed while the edit was prepared. Read it again and retry.');
           }
+          authorization.check(currentAgent);
         },
       };
-      if (options.settingsUpdates) await agentConfig.setOrchestrationConfig(projectPath, agentId, stored, guarded, options.settingsUpdates);
+      if (options.identityUpdates) await agentConfig.setOrchestrationConfig(projectPath, agentId, stored, guarded, options.settingsUpdates, options.identityUpdates);
+      else if (options.settingsUpdates) await agentConfig.setOrchestrationConfig(projectPath, agentId, stored, guarded, options.settingsUpdates);
       else await agentConfig.setOrchestrationConfig(projectPath, agentId, stored, guarded);
     } else if (options.settingsUpdates) {
       await agentConfig.setOrchestrationConfig(projectPath, agentId, stored, undefined, options.settingsUpdates);

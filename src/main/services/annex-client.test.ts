@@ -501,6 +501,33 @@ describe('annex-client', () => {
       expect(annexControl.request).not.toHaveBeenCalled(); expect(https.request).not.toHaveBeenCalled();
     });
 
+    it.each(['pending', 'lost', 'wrong-reply', 'wrong-version', 'error-http'] as const)('PHONE16 %s reply uses one original POST then exact-ID status GET only', async disposition => {
+      const terminal = { version: 1, epoch: 'reviewed-policy', commandId: 'policy-id', status: 'completed' };
+      if (disposition === 'lost') vi.mocked(annexControl.request).mockRejectedValueOnce(new Error('inert lost reply'));
+      else vi.mocked(annexControl.request).mockResolvedValueOnce({ status: disposition === 'error-http' ? 500 : 202, headers: {}, body: Buffer.from(JSON.stringify({ ...terminal, version: disposition === 'wrong-version' ? 2 : 1, status: disposition === 'pending' ? 'pending' : 'completed', commandId: disposition === 'wrong-reply' ? 'another-id' : 'policy-id' })) });
+      vi.mocked(annexControl.request).mockResolvedValueOnce({ status: 200, headers: {}, body: Buffer.from(JSON.stringify(terminal)) });
+      const command = { type: 'agent.update', agentId: 'selected', sandbox: null, epoch: 'reviewed-policy', expectedState: 'a'.repeat(48) };
+      expect(await annexClient.sendChatCommand(fingerprint, command, 'policy-id')).toEqual(terminal);
+      const calls = vi.mocked(annexControl.request).mock.calls;
+      expect(calls.map(call => [call[0], call[1].method, call[1].path])).toEqual([
+        [fingerprint, 'POST', '/api/v1/mobile/commands?receiptVersion=1'],
+        [fingerprint, 'GET', '/api/v1/mobile/command-receipt?epoch=reviewed-policy&commandId=policy-id'],
+      ]);
+      expect(JSON.parse(String(calls[0][1].body))).toEqual({ ...command, version: 1, commandId: 'policy-id' });
+      expect(calls[1][1].body).toBeUndefined(); expect(https.request).not.toHaveBeenCalled();
+    });
+    it('PHONE16 epoch mismatch never refreshes capabilities or repeats the write', async () => {
+      vi.mocked(annexControl.request).mockResolvedValueOnce({ status: 409, headers: {}, body: Buffer.from(JSON.stringify({ version: 1, epoch: 'replacement', commandId: 'policy-id', status: 'rejected', error: { code: 'epoch_mismatch' } })) });
+      vi.mocked(annexControl.request).mockResolvedValueOnce({ status: 404, headers: {}, body: Buffer.from('{}') });
+      await expect(annexClient.sendChatCommand(fingerprint, { type: 'agent.update', agentId: 'selected', sandbox: null, epoch: 'reviewed-policy', expectedState: 'a'.repeat(48) }, 'policy-id')).rejects.toThrow('not confirmed');
+      expect(vi.mocked(annexControl.request).mock.calls.map(call => call[1].method)).toEqual(['POST', 'GET']);
+    });
+    it('PHONE16 retires a late reply after original connection renewal without another POST or fresh-authority lookup', async () => {
+      vi.mocked(annexControl.request).mockImplementationOnce(async () => { epoch++; return { status: 200, headers: {}, body: Buffer.from(JSON.stringify({ version: 1, epoch: 'reviewed-policy', commandId: 'policy-id', status: 'completed' })) }; });
+      await expect(annexClient.sendChatCommand(fingerprint, { type: 'agent.update', agentId: 'selected', approvalPolicy: null, epoch: 'reviewed-policy', expectedState: 'a'.repeat(48) }, 'policy-id')).rejects.toThrow('connection changed');
+      expect(annexControl.request).toHaveBeenCalledOnce(); expect(https.request).not.toHaveBeenCalled();
+    });
+
     it('project catalog uses only the pinned cancellable GET with bounded original caller/epoch query', async () => {
       const reply = { result: { content: [{ type: 'text', text: '{"projects":[]}' }] } };
       vi.mocked(annexControl.request).mockResolvedValueOnce({ status: 200, headers: {}, body: Buffer.from(JSON.stringify(reply)) });
