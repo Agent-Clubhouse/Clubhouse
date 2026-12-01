@@ -486,6 +486,10 @@
           "proj_docs": []
         },
         "sessionPaused": false,
+        "snapshotVersions": {
+          "max": 2,
+          "min": 2
+        },
         "terminalColors": {
           "background": "#1e1e2e",
           "black": "#45475a",
