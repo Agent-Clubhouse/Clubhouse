@@ -9,7 +9,7 @@ it('saves only changed environment defaults and retries the exact human-reviewed
     agentDefaults: { instructions: 'Keep legacy instructions', sourceControlProvider: 'github' }, wrapper: null, catalog: [], defaultMcps: [], catalogSnapshot: null,
   } }).mockResolvedValueOnce({ status: 'needs_approval', computer: 'Studio', requestId: 'review' }).mockResolvedValueOnce({ status: 'completed', computer: 'Studio' });
   mount(); fireEvent.click(screen.getByRole('button', { name: 'Project defaults…' }));
-  await screen.findByDisplayValue('github');
+  await waitFor(() => expect(screen.getByLabelText('Source control provider')).toHaveValue('github'));
   fireEvent.change(screen.getByLabelText('Command prefix'), { target: { value: 'devbox run --' } });
   fireEvent.click(screen.getByRole('button', { name: 'Save changed defaults' }));
   await screen.findByText(/Waiting for the host's human review/);
