@@ -6,7 +6,7 @@ vi.mock('../services/free-agent-settings');
 vi.mock('../services/orchestration-settings', () => ({
   getAutoHelpers: vi.fn(() => false), getSettings: vi.fn(() => ({ globalHelperCap: 7 })), saveSettings: vi.fn(async () => {}) }));
 const orchestrationBroadcast = vi.hoisted(() => vi.fn());
-vi.mock('../util/ipc-broadcast', () => ({ broadcastToAllWindows: orchestrationBroadcast }));
+vi.mock('../util/ipc-broadcast', () => ({ onWindowBroadcast: () => () => {}, broadcastToAllWindows: orchestrationBroadcast }));
 vi.mock('../services/session-settings', () => ({ getSettings: vi.fn(() => ({})), saveSettings: vi.fn(async () => {}) }));
 vi.mock('../telemetry/feature-events', () => ({ settingsChanged: vi.fn(), themeChanged: vi.fn(), popoutOpened: vi.fn(), recordToolsList: vi.fn() }));
 

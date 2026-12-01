@@ -39,7 +39,7 @@ const servers = vi.hoisted(() => ({ configured: {} as Record<string, unknown> })
 vi.mock('../agent-mcp-servers', () => ({ resolveAgentMcpServers: vi.fn(async () => servers.configured) }));
 vi.mock('../agent-config', () => ({ touchSessionEntry: vi.fn(async () => {}), updateDurableConfig: vi.fn(async () => {}) }));
 vi.mock('../agent-exit-broadcast', () => ({ broadcastAgentExit: vi.fn() }));
-vi.mock('../../util/ipc-broadcast', () => ({ broadcastToAllWindows: vi.fn() }));
+vi.mock('../../util/ipc-broadcast', () => ({ onWindowBroadcast: () => () => {}, broadcastToAllWindows: vi.fn() }));
 vi.mock('../pty-manager', () => ({ isRunning: () => false }));
 vi.mock('../annex-permission-queue', () => ({ createPermission: vi.fn(), resolvePermission: vi.fn() }));
 const mcpConfig = vi.hoisted(() => ({

@@ -39,6 +39,7 @@ vi.mock('bonjour-service', () => ({
 }));
 vi.mock('../../src/main/services/log-service', () => ({ appLog: () => {} }));
 vi.mock('../../src/main/util/ipc-broadcast', () => ({
+  onWindowBroadcast: () => () => {},
   broadcastToAllWindows: (channel: string, payload: unknown) => { C.events.push({ channel, payload }); },
 }));
 

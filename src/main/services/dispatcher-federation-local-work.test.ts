@@ -22,7 +22,7 @@ vi.mock('./log-service', () => ({ appLog: vi.fn() }));
 vi.mock('./agent-runtime/chat-transcript', () => ({
   appendChatEvent: vi.fn(async () => {}), readChatTranscript: vi.fn(async () => []), agentMediaDir: () => fixture.base,
 }));
-vi.mock('../util/ipc-broadcast', () => ({ broadcastToAllWindows: vi.fn() }));
+vi.mock('../util/ipc-broadcast', () => ({ onWindowBroadcast: () => () => {}, broadcastToAllWindows: vi.fn() }));
 const terminal = vi.hoisted(() => ({ write: vi.fn(), paste: vi.fn(async () => {}), submit: vi.fn(async () => {}) }));
 vi.mock('./pty-manager', () => ({ isRunning: () => true, isStopping: () => false, write: terminal.write }));
 vi.mock('./agent-runtime/pty-input', () => ({ writeChunkedBracketedPaste: terminal.paste, submitAfterPaste: terminal.submit, sleep: async () => {} }));

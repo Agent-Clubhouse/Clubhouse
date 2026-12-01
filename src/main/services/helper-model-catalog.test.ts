@@ -7,7 +7,7 @@ import type { SavedPresets } from '../../shared/helper-routing';
 
 const W = vi.hoisted(() => ({ dir: '', notices: vi.fn(), log: vi.fn(), presets: {} as SavedPresets, enabled: ['codex-cli', 'copilot-cli'] }));
 vi.mock('electron', () => ({ app: { getPath: () => W.dir } }));
-vi.mock('../util/ipc-broadcast', () => ({ broadcastToAllWindows: W.notices }));
+vi.mock('../util/ipc-broadcast', () => ({ onWindowBroadcast: () => () => {}, broadcastToAllWindows: W.notices }));
 vi.mock('./log-service', () => ({ appLog: W.log }));
 vi.mock('./orchestration-settings', () => ({ getPresets: () => W.presets }));
 vi.mock('./orchestrator-settings', () => ({ getSettings: () => ({ enabled: W.enabled }) }));
