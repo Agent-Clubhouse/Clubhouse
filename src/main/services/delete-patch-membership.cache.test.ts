@@ -21,7 +21,7 @@ vi.mock('./grant-requests', () => ({ dropGrantRequestsFor: vi.fn() }));
 vi.mock('./helper-index', () => ({ listHelpersEverywhere: vi.fn(async () => []) }));
 vi.mock('./git-service', () => ({ isInsideGitRepo: vi.fn(async () => false) }));
 vi.mock('./delete-patch-native-effects', () => ({ patchRemovalEffects: vi.fn(), runPatchBranchDeletion: vi.fn() }));
-import { clearAgentConfigCache, deleteDurable, flushAllAgentConfigs, peekCachedDurableConfigs, updateDurableConfig } from './agent-config';
+import { clearAgentConfigCache, commitPatchMembership, deleteDurable, flushAllAgentConfigs, peekCachedDurableConfigs, updateDurableConfig } from './agent-config';
 import { DeletePatchArtifacts } from './delete-patch-artifacts';
 import { DeletePatchOutcomes, type PatchOutcomeTarget } from './delete-patch-outcomes';
 import { createDeletePatchMembershipReader } from './delete-patch-membership';
@@ -73,6 +73,24 @@ nativeIt('requires actual disk convergence after actual cache acknowledgement, w
   expect(JSON.parse(await fs.readFile(file, 'utf8')).map((row: { id: string }) => row.id)).toEqual(['unrelated']);
   expect(peekCachedDurableConfigs(project)).toMatchObject({ state: 'loaded', agents: [{ id: 'unrelated' }] });
   expect(m.native).not.toHaveBeenCalled(); expect(patchRemovalEffects).toHaveBeenCalledOnce();
+});
+nativeIt('uses the actual staged native root commit only after all retained outputs and observes primary/cache without a legacy flush', async () => {
+  const before = peekCachedDurableConfigs(project); expect(before.state).toBe('loaded');
+  if (before.state !== 'loaded') throw new Error('fixture_cache_missing');
+  const writer = commitPatchMembership(project, before.agents, current);
+  try {
+    await withPatchRemoval(() => ({ original: target.original, current, beforeEffect: () => { current(); writer.current(); }, observed: current,
+      beforeMembership: () => { current(); writer.current(); }, report: ledger.observer(target.target),
+      commitMembership: async (original, scope, originalRows, next) => {
+        expect(original).toEqual(target.original); expect(scope).toEqual(target.membership[0]); expect(originalRows).toEqual(before.agents);
+        await writer.commit(next, (held, changed) => { expect(held).toEqual(before.agents); expect(changed).toEqual(before.agents.filter(row => row.id !== 'root')); });
+      },
+    }), () => deleteDurable(project, 'root'), current);
+    ledger.settled(); expect((await ledger.reconcile()).state).toBe('completed');
+    expect(writer.observations()).toEqual([{ publication: 'renamed', disk: 'observed', cache: 'accepted', stage: 'removed' }]);
+    expect(JSON.parse(await fs.readFile(file, 'utf8'))).toEqual(before.agents.filter(row => row.id !== 'root'));
+    expect(present).toBe(false); expect(m.native).not.toHaveBeenCalled(); expect(patchRemovalEffects).toHaveBeenCalledOnce();
+  } finally { writer.dispose(); }
 });
 nativeIt('keeps observed deletion partial on unrelated actual cache/disk drift instead of rebasing', async () => {
   await remove(); await flushAllAgentConfigs();

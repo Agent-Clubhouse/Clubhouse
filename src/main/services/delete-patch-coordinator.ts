@@ -33,6 +33,7 @@ interface Ports {
     /** Main-owned, original registry/cache/primary-file witnesses across only receipt-explained transitions. */
     beforeEffect(target: Readonly<PatchOutcomeTarget>, observations: Reports): void;
     beforeMembership(target: Readonly<PatchOutcomeTarget>, scope: Readonly<PatchMembershipTarget>, observations: Reports): void;
+    commit(target: Readonly<PatchOutcomeTarget>, scope: Readonly<PatchMembershipTarget>, before: readonly DurableAgentConfig[], after: readonly DurableAgentConfig[], observations: Reports): Promise<void>;
     /** Await owned persistence, then prove cache AND primary convergence. This is not an automatic retry port. */
     settle(target: Readonly<PatchOutcomeTarget>, observations: Reports): Promise<void>;
   };
@@ -64,7 +65,8 @@ export async function prepareDeletePatchCoordinator(plan: Plan, rawSummaries: re
   const order = structuredClone(plan.removalOrder), artifacts = structuredClone(rawRetained.artifacts);
   const beforeFirst = rawRetained.assertBeforeFirstEffect.bind(rawRetained), beforeFirstSync = rawRetained.assertBeforeFirstEffectSync.bind(rawRetained);
   const store = { status: ports.store.status.bind(ports.store), assertAvailable: ports.store.assertAvailable.bind(ports.store) };
-  const metadata = { beforeEffect: ports.metadata.beforeEffect.bind(ports.metadata), beforeMembership: ports.metadata.beforeMembership.bind(ports.metadata), settle: ports.metadata.settle.bind(ports.metadata) };
+  const metadata = { beforeEffect: ports.metadata.beforeEffect.bind(ports.metadata), beforeMembership: ports.metadata.beforeMembership.bind(ports.metadata),
+    commit: ports.metadata.commit.bind(ports.metadata), settle: ports.metadata.settle.bind(ports.metadata) };
   const run = ports.run.bind(ports), capture = plan.captureSourceSequence.bind(plan), membership = plan.createMembershipReader(summaries);
   if (order.length !== targets.length || new Set(order.map(key)).size !== targets.length || order.some(ref => !targets.some(target => key(target.target) === key(ref)))) fail();
   const retained = { artifacts, assertBeforeFirstEffect: async () => { current(); await beforeFirst(); current(); },
@@ -98,6 +100,13 @@ export async function prepareDeletePatchCoordinator(plan: Plan, rawSummaries: re
         if (report?.removal?.state !== 'observed' || !equal(original, selected.original)
           || !selected.membership.some(expected => equal({ ...expected, agentIds: [...expected.agentIds].sort() }, { ...scope, agentIds: [...scope.agentIds].sort() }))) fail();
         synchronous(() => metadata.beforeMembership(structuredClone(selected), structuredClone(scope), reports)); selectedCurrent();
+      },
+      async commitMembership(original: Readonly<OriginalPatchRemovalTarget>, scope: Readonly<PatchMembershipTarget>, before: readonly DurableAgentConfig[], after: readonly DurableAgentConfig[]) {
+        selectedCurrent();
+        const reports = ledger.observations(), report = reports.find(value => equal(value.original, selected.original));
+        if (!equal(original, selected.original) || report?.removal?.state !== 'observed'
+          || !selected.membership.some(expected => equal({ ...expected, agentIds: [...expected.agentIds].sort() }, { ...scope, agentIds: [...scope.agentIds].sort() }))) fail();
+        await metadata.commit(structuredClone(selected), structuredClone(scope), structuredClone(before), structuredClone(after), reports); selectedCurrent();
       },
       report: ledger.observer(selected.target),
     };

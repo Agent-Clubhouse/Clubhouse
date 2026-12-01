@@ -54,6 +54,7 @@ beforeEach(async () => {
     metadata: {
       beforeEffect: vi.fn(target => { events.push(`metadata-effect:${target.target.agentId}`); }),
       beforeMembership: vi.fn(target => { events.push(`metadata-write:${target.target.agentId}`); }),
+      commit: vi.fn(async () => { throw new Error('This fixture models metadata writes explicitly'); }),
       settle: vi.fn(async target => { events.push(`settle:${target.target.agentId}`); durable.add(target.target.agentId); }),
     },
     run: vi.fn(async target => {
@@ -163,10 +164,12 @@ it('retires an earlier target\'s effect and membership callbacks while the next 
     expect(() => old.beforeEffect(old.original)).toThrow();
     expect(() => old.beforeMembership!(old.original, targets[1].membership[0])).toThrow();
     expect(() => old.observed(old.original)).toThrow();
+    await expect(old.commitMembership!(old.original, targets[1].membership[0], [], [])).rejects.toThrow();
   };
   const coordinator = await prepare(); expect((await coordinator.execute()).state).toBe('completed');
   expect(ports.metadata.beforeEffect).toHaveBeenCalledTimes(2);
   expect(ports.metadata.beforeMembership).toHaveBeenCalledTimes(4); // Before and after each actual inert metadata write.
+  expect(ports.metadata.commit).not.toHaveBeenCalled();
 });
 it('does not turn an already absent target into a completed removal or advance to the root', async () => {
   const coordinator = await prepare(); present.delete('helper');

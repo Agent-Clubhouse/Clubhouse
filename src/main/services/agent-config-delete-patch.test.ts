@@ -159,3 +159,31 @@ it('uses original branch fields after native await even if the live row changes,
   expect(runPatchBranchDeletion).toHaveBeenCalledExactlyOnceWith(project, ['branch', '-D', '--', 'original/standby'], expect.any(Function));
   expect(receipts.at(-1)).toMatchObject({ removal: { state: 'observed' }, branch: { status: 'removed' }, membership: 'pending', acknowledged: [] });
 });
+it.each(['root', 'dispose', 'wrong-parent'] as const)('passes detached %s rows to the opt-in commit port and preserves cache/disk when it refuses', async operation => {
+  if (operation === 'wrong-parent') afterObserved = agent => { if (agent.id === 'helper') { Object.assign(agent, { parentAgentId: 'different-parent' }); } };
+  const commit = vi.fn(async (_original, _scope, before, after) => {
+    if (operation === 'root') { expect(before.some((row: typeof rootAgent) => row.id === 'root')).toBe(true); expect(after.some((row: typeof rootAgent) => row.id === 'root')).toBe(false); }
+    else { expect(before.find((row: typeof rootAgent) => row.id === 'helper')).toHaveProperty('worktreePath'); expect(after.find((row: typeof rootAgent) => row.id === 'helper')).not.toHaveProperty('worktreePath'); }
+    throw new Error('original metadata commit refused');
+  });
+  const lookup = (projectPath: string, row: typeof rootAgent) => ({ ...options(projectPath, row), commitMembership: commit });
+  if (operation === 'root') await expect(withPatchRemoval(lookup, () => deleteDurable(project, 'root'), current)).rejects.toThrow('metadata commit refused');
+  else expect((await withPatchRemoval(lookup, () => disposeHelper(project, 'helper', { expectedParentId: 'root' }), current)).ok).toBe(false);
+  expect(commit).toHaveBeenCalledOnce(); await flushAllAgentConfigs();
+  expect(disk().find((row: typeof rootAgent) => row.id === (operation === 'root' ? 'root' : 'helper'))).toHaveProperty('worktreePath');
+  expect(peekCachedDurableConfig(project, operation === 'root' ? 'root' : 'helper')).toHaveProperty('worktreePath');
+  expect(receipts.at(-1)).toMatchObject({ removal: { state: 'observed' }, membership: 'pending', acknowledged: [] });
+});
+it('binds a foreign release commit to the intended scope and does not change its live cache on refusal', async () => {
+  vi.mocked(listHelpersEverywhere).mockResolvedValue([{ projectPath: foreign, config: foreignHelper }]);
+  const commit = vi.fn(async (_original, scope, before, after) => {
+    if (scope.projectPath === project) return; // Model only the preceding local commit in this port-boundary fixture.
+    expect(scope).toEqual({ projectPath: foreign, agentIds: ['foreign-helper'] });
+    expect(before[0]).toHaveProperty('parentAgentId', 'root'); expect(after[0]).not.toHaveProperty('parentAgentId');
+    throw new Error('foreign metadata commit refused');
+  });
+  await expect(withPatchRemoval((root, row) => ({ ...options(root, row), commitMembership: commit }), () => deleteDurable(project, 'root'), current)).rejects.toThrow('foreign metadata commit refused');
+  expect(commit).toHaveBeenCalledTimes(2); await flushAllAgentConfigs();
+  expect(disk(foreign)[0]).toHaveProperty('parentAgentId', 'root'); expect(peekCachedDurableConfig(foreign, 'foreign-helper')).toHaveProperty('parentAgentId', 'root');
+  expect(receipts.at(-1)).toMatchObject({ removal: { state: 'observed' }, membership: 'pending', acknowledged: [{ projectPath: project, agentIds: ['helper', 'root'] }] });
+});

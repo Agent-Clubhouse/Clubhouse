@@ -26,6 +26,8 @@ export interface PatchRemovalOptions {
   observed(original: Readonly<OriginalPatchRemovalTarget>): void;
   /** Main-owned reviewed membership scope, including the intended cross-project helper rows. */
   beforeMembership?(original: Readonly<OriginalPatchRemovalTarget>, target: Readonly<PatchMembershipTarget>): void;
+  /** Opt-in staged metadata commit. The main-owned adapter validates exact original rows and records disk/cache disposition. */
+  commitMembership?(original: Readonly<OriginalPatchRemovalTarget>, target: Readonly<PatchMembershipTarget>, before: readonly DurableAgentConfig[], after: readonly DurableAgentConfig[]): Promise<void>;
   /** Main-private observation only. Never grants a new authority or invokes another effect. */
   report?(receipt: PatchRemovalProgressReceipt): void;
 }
@@ -143,5 +145,8 @@ export function selectedPatchRemoval(projectPath: string, agent: DurableAgentCon
   const current = () => { if (!scope.active) throw new Error('patch_native_admission_retired_or_missing'); scope.current?.(); options.current(); };
   current(); return { original: Object.freeze({ ...original }), current,
     beforeEffect: options.beforeEffect.bind(options), observed: options.observed.bind(options),
-    beforeMembership: options.beforeMembership?.bind(options), report: options.report?.bind(options) };
+    beforeMembership: options.beforeMembership?.bind(options), report: options.report?.bind(options),
+    ...(options.commitMembership && { commitMembership: async (original, target, before, after) => {
+      current(); await options.commitMembership!(original, target, before, after); current();
+    } }) };
 }

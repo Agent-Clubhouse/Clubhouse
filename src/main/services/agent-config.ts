@@ -44,6 +44,7 @@ import type { DisplayReceipt } from './display-settings';
 import { hasAsciiControl } from '../../shared/ascii-control';
 import { patchRemovalAdmission, selectedPatchRemoval, PatchRemovalError, PatchRemovalProgress, removeOriginalPatchWorktree } from './delete-patch-removal';
 import { patchRemovalEffects, runPatchBranchDeletion } from './delete-patch-native-effects';
+import { capturePatchMembershipStorage } from './delete-patch-membership-storage';
 
 interface DurableCreationGit {
   active?: boolean;
@@ -1682,6 +1683,60 @@ export function peekCachedDurableConfigs(projectPath: string): CachedDurableConf
   const fingerprint = cachedInventoryFingerprint(entry);
   if (fingerprint === null) return { state: 'too_large' };
   return { state: 'loaded', agents: structuredClone(entry.agents), current: cachedInventoryCurrent(projectPath, entry, entry.revision, generation, fingerprint) };
+}
+
+/**
+ * Main-private L reservation/commit adapter. Never loads, adopts an existing flush or changes ordinary writer behavior.
+ * Called only after retained-artifact admission; the returned writer still requires an observed, reviewed transition.
+ */
+export function commitPatchMembership(projectPath: string, originalRows: readonly DurableAgentConfig[], originalCurrent: () => void) {
+  const entry = configCache.get(projectPath);
+  if (!entry || !entry.identity || entry.dirty || entry.pendingFlush || entry.flushTimer || entry.flushBarriers
+    || originalRows.length > CACHED_DURABLE_CONFIGS_MAX_AGENTS) throw new Error('patch_membership_pristine_cache_required');
+  let expected = JSON.stringify(originalRows), revision = entry.revision, closed = false, retired = false;
+  if (Buffer.byteLength(expected) > CACHED_DURABLE_CONFIGS_MAX_BYTES || JSON.stringify(entry.agents) !== expected) throw new Error('patch_membership_pristine_cache_required');
+  let expectedAgents = entry.agents, originalRowsByPosition = [...entry.agents];
+  const sameRows = () => entry.agents === expectedAgents && entry.agents.length === originalRowsByPosition.length
+    && entry.agentsById.size === originalRowsByPosition.length && entry.agents.every((row, index) => row === originalRowsByPosition[index] && entry.agentsById.get(row.id) === row);
+  if (!sameRows()) throw new Error('patch_membership_pristine_cache_required');
+  const identity = entry.identity;
+  let releaseWaiters!: () => void;
+  // Existing watcher/flush behavior recognizes this as an in-flight owned write. Ordinary mutations remain visible
+  // in entry.revision/dirty and are never overwritten; ordinary barriers join until this bounded reservation ends.
+  const pending = { promise: new Promise<void>(resolve => { releaseWaiters = resolve; }), creation: false };
+  entry.pendingFlush = pending; entry.flushBarriers++;
+  const current = () => {
+    if (closed || retired || configCache.get(projectPath) !== entry || entry.identity !== identity || entry.revision !== revision
+      || entry.dirty || entry.pendingFlush !== pending || !sameRows() || JSON.stringify(entry.agents) !== expected) {
+      retired = true; throw new Error('patch_membership_original_cache_changed');
+    }
+  };
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const release = () => {
+    if (closed) return; closed = true; clearTimeout(timer);
+    if (entry.pendingFlush === pending) entry.pendingFlush = null;
+    entry.flushBarriers--; releaseWaiters();
+    if (configCache.get(projectPath) === entry && entry.dirty && !entry.pendingFlush) scheduleFlush(projectPath, entry);
+  };
+  try {
+    const writer = capturePatchMembershipStorage(projectPath, originalRows, originalCurrent, { current, release,
+      accept(next) {
+        current();
+        const accepted = cloneAgents([...next]);
+        expected = JSON.stringify(accepted);
+        entry.agents = accepted; entry.agentsById = buildAgentsById(accepted);
+        expectedAgents = accepted; originalRowsByPosition = [...accepted];
+        entry.baselineAgents = cloneAgents(accepted); entry.diskSnapshot = expected;
+        entry.revision++; revision = entry.revision; entry.dirty = false; entry.flushFailures = 0;
+        syncAgentIdClaims(identity, accepted);
+        notifyAgentConfigChanged(projectPath);
+        current(); // A synchronous ordinary listener may itself change the cache; never adopt that newer revision.
+      },
+    });
+    // One fixed lifetime; successful scope commits do not extend a held reservation or strand normal flush barriers.
+    timer = setTimeout(() => writer.dispose(), 5 * 60_000); timer.unref?.();
+    return writer;
+  } catch (error) { release(); throw error; }
 }
 
 export interface AgentConnectionCacheDisplay {
@@ -3551,12 +3606,15 @@ async function deleteDurableGuardedInner(projectPath: string, agentId: string, r
   const stillCurrent = progress?.stillCurrent(membership);
 
   // Re-read: the cache may have been replaced while git ran.
-  const agents = await readAgents(projectPath);
-  stillCurrent?.(); progress?.checkRow(agents.find(row => row.id === agentId));
+  const liveAgents = await readAgents(projectPath);
+  stillCurrent?.(); progress?.checkRow(liveAgents.find(row => row.id === agentId));
+  const agents = progress?.options.commitMembership ? cloneAgents(liveAgents) : liveAgents;
   if (progress && JSON.stringify([agentId, ...agents.filter(row => isLocalHelperOf(row, agentId) && !isDisposedAgent(row)).map(row => row.id)].sort()) !== JSON.stringify(membership.agentIds)) throw new Error('patch_local_membership_changed');
   const released: string[] = [];
   noteDeleteReviewEffect();
-  await writeAgents(projectPath, releaseHelpersOf(agents.filter((a) => a.id !== agentId), agentId, released));
+  const changed = releaseHelpersOf(agents.filter((a) => a.id !== agentId), agentId, released);
+  if (progress?.options.commitMembership) await progress.options.commitMembership(progress.options.original, membership, liveAgents, changed);
+  else await writeAgents(projectPath, changed);
   progress?.acknowledged(membership); stillCurrent?.();
   dropGrantRequestsFor(agentId);
   helpersEnded([agentId, ...released]);
@@ -4024,7 +4082,9 @@ async function releaseForeignHelpersOf(projectPath: string, deletedId: string, p
       const agents = await readAgents(helperPath);
       stillCurrent?.();
       if (progress && agents.some(agent => ids.has(agent.id) && (agent.parentAgentId !== deletedId || !agent.parentProjectPath || path.resolve(agent.parentProjectPath) !== path.resolve(projectPath)))) throw new Error('patch_foreign_membership_changed');
-      await writeAgents(helperPath, releaseHelpers(agents, deletedId, (agent) => ids.has(agent.id), released));
+      const changed = releaseHelpers(progress?.options.commitMembership ? cloneAgents(agents) : agents, deletedId, (agent) => ids.has(agent.id), released);
+      if (progress?.options.commitMembership) await progress.options.commitMembership(progress.options.original, membership, agents, changed);
+      else await writeAgents(helperPath, changed);
       progress?.acknowledged(membership); stillCurrent?.();
       helpersEnded(released);
     } catch (err) {
@@ -4574,14 +4634,16 @@ async function disposeAgent(projectPath: string, agentId: string, options: { exp
   const stillCurrent = progress?.stillCurrent(membership);
 
   // Re-read: the cache may have been replaced while git ran.
-  const { agents, agentsById: current } = await readAgentsEntry(projectPath);
+  const { agents: liveAgents, agentsById: current } = await readAgentsEntry(projectPath);
   stillCurrent?.(); progress?.checkRow(current.get(agentId));
-  const row = current.get(agentId);
+  const agents = progress?.options.commitMembership ? cloneAgents(liveAgents) : liveAgents;
+  const row = progress?.options.commitMembership ? agents.find(value => value.id === agentId) : current.get(agentId);
   if (!row) return;
   if (options.expectedParentId !== undefined && row.parentAgentId !== options.expectedParentId) {
     // The folder is already gone; don't leave the row pointing at it.
     delete row.worktreePath;
-    await writeAgents(projectPath, agents);
+    if (progress?.options.commitMembership) await progress.options.commitMembership(progress.options.original, membership, liveAgents, agents);
+    else await writeAgents(projectPath, agents);
     progress?.acknowledged(membership); stillCurrent?.();
     throw Object.assign(
       new Error(`${row.name} stopped being a helper of this agent while it was disposed; its worktree folder was already removed`),
@@ -4591,7 +4653,8 @@ async function disposeAgent(projectPath: string, agentId: string, options: { exp
   row.disposedAt = new Date().toISOString();
   delete row.worktreePath;
   noteDeleteReviewEffect();
-  await writeAgents(projectPath, agents);
+  if (progress?.options.commitMembership) await progress.options.commitMembership(progress.options.original, membership, liveAgents, agents);
+  else await writeAgents(projectPath, agents);
   progress?.acknowledged(membership); stillCurrent?.();
   dropGrantRequestsFor(agentId);
   helpersEnded([agentId]);

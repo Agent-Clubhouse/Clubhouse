@@ -185,7 +185,7 @@ nativeIt('coordinates real host review, independent replay, four retained output
   const coordinator = await prepareDeletePatchCoordinator(plan, batch.summary, retained, { owner, epoch: 'epoch', id: 'coordinated-intent', current }, {
     current, store,
     // Metadata-write admission is still an INERT port here. Primary-file reconciliation below is real.
-    metadata: { beforeEffect: () => { current(); }, beforeMembership: () => { current(); }, settle: async target => { events.push(`settled:${target.target.agentId}`); } },
+    metadata: { beforeEffect: () => { current(); }, beforeMembership: () => { current(); }, commit: async () => { throw new Error('This fixture models primary writes explicitly'); }, settle: async target => { events.push(`settled:${target.target.agentId}`); } },
     run: async target => {
       const row = rows.find(row => row.id === target.target.agentId)!;
       const options = selectedPatchRemoval(project, row)!;
