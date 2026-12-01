@@ -540,6 +540,8 @@ export const IPC = {
   },
   ANNEX_CLIENT: {
     MARKETPLACE: 'annex-client:marketplace',
+    GET_APP_SETTINGS: 'annex-client:get-app-settings',
+    PATCH_APP_SETTINGS: 'annex-client:patch-app-settings',
     GET_SATELLITES: 'annex-client:get-satellites',
     CONNECT: 'annex-client:connect',
     DISCONNECT: 'annex-client:disconnect',
