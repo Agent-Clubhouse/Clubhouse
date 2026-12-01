@@ -25,6 +25,7 @@ import { getIdentity } from './annex-identity';
 import { peekStatusSettings } from './annex-settings';
 import { captureReadOnlyProjectWitness } from './read-only-agent-target-witness';
 import { ProjectReadApprovalStore, type ProjectReadApprovalHandle } from './annex-project-read-approval';
+import { getAgentGrantRevision } from './agent-grants-store';
 import { authorizeRemoteGrant } from './remote-grant-approval';
 
 /** Recovered work uses saved grants too: a sleeping sender is not revoked. */
@@ -183,14 +184,14 @@ export async function readConfigForRemoteCaller(machine: string, agentId: string
 const projectReadApprovals = new ProjectReadApprovalStore(authorizeRemoteGrant);
 
 /** Only primitives/one target witness survive the human wait, never catalog/result arrays. */
-function projectReadApprovalAuthority(machine: string, address: string, identity: string, policy: string, generation: number,
+function projectReadApprovalAuthority(machine: string, address: string, identity: string, policy: string, revision: string, generation: number,
   project: { id: string; path: string }, assertOperationCurrent: () => void): () => void {
   const witness = captureReadOnlyProjectWitness({ id: project.id, path: project.path, name: '' }); // Receipt selects by ID/path; no private display fields are retained.
   return () => {
     assertOperationCurrent();
     const registry = projectRegistryMutationState();
     if (registry.pending || registry.generation !== generation || getIdentity()?.fingerprint.toLowerCase() !== identity
-      || !isNetworkComputer(machine) || JSON.stringify(callerGrants(address)) !== policy || !witness.current()) throw new Error('project_read_operation_retired');
+      || !isNetworkComputer(machine) || getAgentGrantRevision(address) !== revision || JSON.stringify(callerGrants(address)) !== policy || !witness.current()) throw new Error('project_read_operation_retired');
   };
 }
 
@@ -203,14 +204,14 @@ export async function readProjectsForRemoteCaller(machine: string, agentId: stri
     assertAuthorized();
     const identity = getIdentity()?.fingerprint.toLowerCase();
     if (!identity || !isNetworkComputer(machine)) return refused();
-    const originalPolicy = JSON.stringify(callerGrants(address));
+    const originalPolicy = JSON.stringify(callerGrants(address)), originalRevision = getAgentGrantRevision(address);
     const registry = projectRegistryMutationState();
     if (registry.pending) return unavailable();
     const current = () => {
       assertAuthorized();
       const now = projectRegistryMutationState();
       if (getIdentity()?.fingerprint.toLowerCase() !== identity || !isNetworkComputer(machine)
-        || now.pending || now.generation !== registry.generation || JSON.stringify(callerGrants(address)) !== originalPolicy) throw new Error('project_read_policy_changed');
+        || now.pending || now.generation !== registry.generation || getAgentGrantRevision(address) !== originalRevision || JSON.stringify(callerGrants(address)) !== originalPolicy) throw new Error('project_read_policy_changed');
     };
     const initial = await peekProjectsChecked({ strict: true });
     current();
@@ -239,7 +240,7 @@ export async function readProjectsForRemoteCaller(machine: string, agentId: stri
       if (originalDecisions[i].outcome === 'ask' && context && !context.followUp) {
         const handle = await projectReadApprovals.begin({ machine, callerId: agentId, epoch: context.epoch,
           project: { id: project.id, path: project.path, name: project.name },
-          assertAuthorized: projectReadApprovalAuthority(machine, address, identity, originalPolicy, registry.generation, project, context.assertOperationCurrent) });
+          assertAuthorized: projectReadApprovalAuthority(machine, address, identity, originalPolicy, originalRevision, registry.generation, project, context.assertOperationCurrent) });
         current(); if (handle) approvals.push(handle);
       }
       if (originalDecisions[i].outcome !== 'allow' && approvedId !== project.id) continue;

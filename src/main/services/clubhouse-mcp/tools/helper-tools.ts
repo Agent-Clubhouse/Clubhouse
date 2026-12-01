@@ -115,6 +115,7 @@ import { managedAgents } from '../../managed-agents';
 import { helperTemplateModel, managedHelperSetup } from '../../managed-agents/helpers';
 import { capToHolder, checkToolGrant } from '../grant-check';
 import { mcpCallAccess } from '../mcp-call-gate';
+import { getAgentGrantRevision } from '../../agent-grants-store';
 import { forwardProjectRead, canContinueProjectRead } from '../../annex-agent-calls';
 import { applyTemplateGrants } from '../../agent-grants-service';
 
@@ -1414,9 +1415,9 @@ async function listProjects(agentId: string, args: Record<string, unknown>): Pro
   if (args.machine !== undefined) {
     if (typeof args.machine !== 'string' || !args.machine.trim()) throw new HelperToolError('Name a paired Annex Network computer.');
     const original = agentRegistry.get(agentId), nonce = original?.nonce, projectPath = original?.projectPath;
-    const stableArgs = structuredClone(args);
+    const stableArgs = structuredClone(args), grantRevision = getAgentGrantRevision(agentId);
     const authorize = () => agentRegistry.get(agentId) === original && original?.nonce === nonce && original?.projectPath === projectPath
-      && mcpCallAccess(agentId, projectPath) === 'open' && getScopedToolList(agentId).some(tool => tool.name === 'list_projects')
+      && getAgentGrantRevision(agentId) === grantRevision && mcpCallAccess(agentId, projectPath) === 'open' && getScopedToolList(agentId).some(tool => tool.name === 'list_projects')
       && callGrantIsApproved(agentId, 'list_projects', stableArgs, checkToolGrant(agentId, LIST_PROJECTS_GRANT, stableArgs),
         grantApprovalContext(agentId, 'list_projects', stableArgs, LIST_PROJECTS_GRANT, new Map()));
     if (args.operationId !== undefined || args.requestId !== undefined) {

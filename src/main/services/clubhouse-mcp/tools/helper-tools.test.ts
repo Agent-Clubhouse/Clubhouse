@@ -2325,9 +2325,10 @@ describe('helpers in another project', () => {
       grants._resetGrantRequestsForTesting();
       const machine = Array(16).fill('bb').join(':');
       let localMachine = Array(16).fill('aa').join(':');
+      let grantRevision = 'original-grant';
       let epoch = 'recipient-publication', revision = false, mode: 'ask' | 'allow' | 'off' = 'ask';
       const peer = () => ({ fingerprint: machine, publicKey: 'synthetic', alias: 'Studio', role: 'member' as const, kind: 'desktop' as const, pairingId: epoch, tlsCertificateFingerprint: 'pin', pairedAt: 'original', lastSeen: '', icon: 'computer', color: 'indigo' });
-      const spies = [vi.spyOn(peers, 'listPeers').mockImplementation(() => [peer()]),
+      const spies = [vi.spyOn(recipientGrantStore, 'getAgentGrantRevision').mockImplementation(() => grantRevision), vi.spyOn(peers, 'listPeers').mockImplementation(() => [peer()]),
         vi.spyOn(identity, 'getIdentity').mockImplementation(() => ({ fingerprint: localMachine, publicKey: 'synthetic', privateKey: 'synthetic', createdAt: '' })),
         vi.spyOn(membership, 'ownPairing').mockReturnValue({ id: 'source-publication', joinedAt: '' }),
         vi.spyOn(recipientGrantStore, 'getAgentGrantChanges').mockImplementation(() => ({ changes: [
@@ -2354,7 +2355,7 @@ describe('helpers in another project', () => {
         return callTool('orch', 'list_projects', args);
       }
       return { initial, follow, get, post, grants, admitted, mode: (next: typeof mode) => { mode = next; },
-        retireGrant: () => { revision = true; }, retireEpoch: () => { epoch = 'replacement'; }, retireHost: () => { localMachine = Array(16).fill('cc').join(':'); },
+        retireGrant: () => { revision = true; }, renewGrant: () => { grantRevision = 'replacement-grant-with-equal-policy'; }, retireEpoch: () => { epoch = 'replacement'; }, retireHost: () => { localMachine = Array(16).fill('cc').join(':'); },
         close: () => { stop(); grants._resetGrantRequestsForTesting(); for (const spy of spies) spy.mockRestore(); } };
     }
     it('requires a newly approved local call and retains the original approved-call ALS through the recipient human wait', async () => {
@@ -2367,12 +2368,13 @@ describe('helpers in another project', () => {
         expect(fixture.grants.listGrantRequests()).toEqual([]); expect(fixture.post).not.toHaveBeenCalled();
       } finally { fixture.close(); }
     });
-    it.each(['caller', 'grant', 'epoch', 'host'])('refuses before a new local prompt if original %s retires', async retirement => {
+    it.each(['caller', 'grant', 'grant-revision', 'epoch', 'host'])('refuses before a new local prompt if original %s retires', async retirement => {
       const fixture = await sourceReadFixture();
       try {
         await fixture.admitted(fixture.initial);
         if (retirement === 'caller') agentRegistry.get('orch')!.nonce = 'new-caller';
         if (retirement === 'grant') fixture.retireGrant();
+        if (retirement === 'grant-revision') fixture.renewGrant();
         if (retirement === 'epoch') fixture.retireEpoch();
         if (retirement === 'host') fixture.retireHost();
         const result = await callTool('orch', 'list_projects', fixture.follow);
