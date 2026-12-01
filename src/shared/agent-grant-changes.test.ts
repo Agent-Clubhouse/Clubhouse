@@ -10,6 +10,16 @@ const helperDefaults = defaultGrants({ dispatcher: false, helper: true, orchestr
 const has = (grants: Grant[], key: string) => grants.some((g) => grantKey(g) === key);
 
 describe('saved grant changes (#2971)', () => {
+  it('offers local Annex status Off in ordinary and template permission rows', () => {
+    const plain = defaultGrants({ dispatcher: false, helper: false, orchestrates: false, crossProject: false });
+    for (const saved of [undefined, { changes: [], template: [] }]) {
+      expect(grantRows(plain, saved).filter((row) => row.action === 'annex.read')).toEqual([{
+        action: 'annex.read', target: { kind: 'app' }, mode: 'off', defaultMode: 'off', source: 'none', fixed: false,
+      }]);
+    }
+    expect(GRANT_ACTION_LABELS['annex.read']).toBe('Read local Annex status');
+  });
+
   it('normalizes, saves and revokes an explicit cross-agent activity grant', () => {
     const change = { action: 'agent.watch', target: { kind: 'app' }, mode: 'allow' } as const;
     const saved = normalizeGrantChanges({ changes: [change] });

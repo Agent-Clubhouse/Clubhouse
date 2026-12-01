@@ -251,6 +251,8 @@ export function grantRows(defaults: readonly Grant[], saved: AgentGrantChanges |
   const entries: Array<{ action: GrantAction; target: GrantTarget; base?: Grant }> = [
     ...defaults.map((g) => ({ action: g.action, target: g.target, base: g })),
 
+    // Local Annex status is available to grant in both ordinary-agent and template editors.
+    { action: 'annex.read', target: { kind: 'app' } },
     // Handoffs are Off unless explicitly granted, but the person still needs rows to turn them on.
     { action: 'handoff.offer', target: { kind: 'any' } },
     { action: 'handoff.accept', target: { kind: 'any' } },

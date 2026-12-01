@@ -2095,7 +2095,7 @@ function stopDiscovery(): void {
 
 /** Physical event sockets only; reverse streams belong to the control link. */
 export function getLiveStatusLinks(): AnnexLiveLink[] {
-  return [...satellites.values()].flatMap((sat) => {
+  return [...satellites.values()].flatMap((sat): AnnexLiveLink[] => {
     const status = sat.ws && statusConnectedAt.get(sat.ws);
     if (!sat.ws || sat.ws.readyState !== WebSocket.OPEN || !status) return [];
     return [{ id: `${annexLinkId(sat.fingerprint, 'events', 'out')}:${status.epoch}`, healthId: annexLinkId(sat.fingerprint, 'events', 'out'), peerId: sat.fingerprint,

@@ -1,4 +1,5 @@
 /** Local observations only. No raw errors, endpoints, credentials or wire changes. */
+import type { WebSocket } from 'ws';
 import { isIP } from 'node:net';
 import { classifyConnectionError, isAnnexLoopback } from '../../shared/annex-problems';
 
@@ -54,6 +55,9 @@ type HealthEntry = { peerId: string; channel: AnnexLinkChannel; direction: Annex
 
 export class AnnexLinkHealthHistory {
   private entries = new Map<string, HealthEntry>();
+  // LRU lifecycle baselines outlive the rolling event window. At most one
+  // timestamp per retained peer/channel/direction; no sockets or credentials.
+  private lastAccepted = new Map<string, number>();
   constructor(private readonly now: () => number = () => Date.now()) {}
 
   record(peerId: string, channel: AnnexLinkChannel, direction: AnnexLinkDirection, kind: HealthEvent['kind'], error?: unknown): void {
@@ -73,9 +77,12 @@ export class AnnexLinkHealthHistory {
   }
 
   accepted(peerId: string, channel: AnnexLinkChannel): void {
-    this.prune(this.now());
-    const previous = this.entries.get(annexLinkId(peerId, channel, 'in'));
-    if (previous?.events.some((event) => event.kind === 'accepted')) this.record(peerId, channel, 'in', 'reconnect');
+    const id = annexLinkId(peerId, channel, 'in');
+    const wasConnected = this.lastAccepted.has(id);
+    this.lastAccepted.delete(id);
+    this.lastAccepted.set(id, this.now());
+    while (this.lastAccepted.size > HEALTH_MAX_LINKS) this.lastAccepted.delete(this.lastAccepted.keys().next().value!);
+    if (wasConnected) this.record(peerId, channel, 'in', 'reconnect');
     this.record(peerId, channel, 'in', 'accepted');
   }
 
@@ -94,7 +101,7 @@ export class AnnexLinkHealthHistory {
     });
   }
 
-  clear(): void { this.entries.clear(); }
+  clear(): void { this.entries.clear(); this.lastAccepted.clear(); }
   private prune(now: number): void {
     for (const [id, entry] of this.entries) {
       entry.events = entry.events.filter((event) => event.at > now - HEALTH_WINDOW_MS);
@@ -104,3 +111,12 @@ export class AnnexLinkHealthHistory {
 }
 
 export const annexLinkHealth = new AnnexLinkHealthHistory();
+
+/** Never add an error listener: an unhandled socket error must retain its
+ * existing process-reporting path. Close observation does not consume it. */
+export function observeInboundEventSocket(ws: Pick<WebSocket, 'once'>, peerId: string): void {
+  annexLinkHealth.accepted(peerId, 'events');
+  ws.once('close', (code: number) => {
+    if (code !== 1000 && code !== 1001) annexLinkHealth.record(peerId, 'events', 'in', 'error', 'connection closed');
+  });
+}

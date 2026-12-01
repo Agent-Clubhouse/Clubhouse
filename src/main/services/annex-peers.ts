@@ -87,6 +87,9 @@ function withHostPorts(peer: AnnexPeer): AnnexPeer {
 // CRUD operations
 // ---------------------------------------------------------------------------
 
+/** Status never loads credentials or warms an uninitialized peer store. */
+export function peekStatusPeers(): AnnexPeer[] | null { return cachedPeers ? [...cachedPeers] : null; }
+
 export function listPeers(): AnnexPeer[] {
   return [...loadPeers()];
 }

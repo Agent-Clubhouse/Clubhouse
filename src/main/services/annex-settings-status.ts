@@ -1,10 +1,15 @@
+import type { AnnexSettings } from '../../shared/types';
 import type { AnnexNetworkSettingsState } from '../../shared/annex-network-settings';
 import { getSettings, networkEnabled } from './annex-settings';
 import { annexNetworkProfile } from './annex-network-profile';
 import { deliveryHash } from './annex-delivery-store';
 
 export function readAnnexNetworkSettings(env: NodeJS.ProcessEnv = process.env): AnnexNetworkSettingsState {
-  const saved = getSettings();
+  return summarizeAnnexNetworkSettings(getSettings(), env);
+}
+
+/** Pure projection for cache-only callers; unlike the legacy tool reader, never opens a store. */
+export function summarizeAnnexNetworkSettings(saved: AnnexSettings, env: NodeJS.ProcessEnv = process.env): AnnexNetworkSettingsState {
   const profile = annexNetworkProfile(env, saved.loopbackOnly);
   const state: Omit<AnnexNetworkSettingsState, 'expected_state'> = {
     server_enabled: !!saved.enableServer,

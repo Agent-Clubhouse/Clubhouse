@@ -1,4 +1,4 @@
-import { annexLinkHealth, annexLinkId, annexTransport, type AnnexLiveLink } from './annex-link-status';
+import { annexLinkId, annexTransport, observeInboundEventSocket, type AnnexLiveLink } from './annex-link-status';
 import { readSelectedDispatcherDetails } from './selected-dispatcher-details';
 import { isSelectedDispatcherActionsQuery, isSelectedDispatcherConnectionsQuery } from '../../shared/selected-dispatcher-details';
 import { isRemoteDetailsQuery } from '../../shared/remote-details-query';
@@ -6300,8 +6300,7 @@ function startServer(strict = false): Promise<void> {
       wsPeerFingerprints.set(ws, peerFingerprintForWs);
       wsPeerPins.set(ws, auth.principal.pin);
       statusConnections.set(ws, { epoch: ++nextStatusConnection, connectedAt: new Date().toISOString(), transport: annexTransport(req.socket.remoteAddress) });
-      annexLinkHealth.accepted(peerFingerprintForWs, 'events');
-      ws.on('error', (err) => annexLinkHealth.record(peerFingerprintForWs, 'events', 'in', 'error', err));
+      observeInboundEventSocket(ws, peerFingerprintForWs);
       websocketServer.emit('connection', ws, req);
     });
   });
@@ -7557,10 +7556,10 @@ export function revokeAllPeers(): void {
 
 /** Identities with an open, still-paired WebSocket to this server: the devices connected to this machine. */
 export function getLiveStatusLinks(): AnnexLiveLink[] {
-  return [...(wss?.clients ?? [])].flatMap((ws) => {
+  return [...(wss?.clients ?? [])].flatMap((ws): AnnexLiveLink[] => {
     const status = statusConnections.get(ws);
     const peerId = wsPeerFingerprints.get(ws);
-    if (!status || !peerId || reverseSockets.has(ws) || ws.readyState !== WebSocket.OPEN || !socketStillPaired(ws)) return [];
+    if (!status || !peerId || reverseSockets.has(ws) || ws.readyState !== WebSocket.OPEN || wsAuthTypes.get(ws) !== 'mtls') return [];
     return [{ id: `${annexLinkId(peerId, 'events', 'in')}:${status.epoch}`, healthId: annexLinkId(peerId, 'events', 'in'), peerId, channel: 'events' as const,
       direction: 'in' as const, connectedAt: status.connectedAt, transport: status.transport, controlReady: false, negotiatedFeatures: [], reverseSubscriptionActive: false, duplex: false }];
   });
