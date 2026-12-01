@@ -277,11 +277,13 @@ describe('mcp-binding-handlers registration', () => {
     expect(runTool).toBe(runAgentToolForRemoteCaller);
     expect(projectReader).toBe(readProjectsForRemoteCaller);
     const post = vi.spyOn(annexClient, 'postToMachine').mockResolvedValue({ status: 200, body: {} });
+    const get = vi.spyOn(annexClient, 'requestAgentProjectCatalog').mockResolvedValue({ status: 200, body: {} });
     const readOptions = { signal: new AbortController().signal, maxResponseBytes: 512 * 1024 };
-    await transport.post('selected-host', '/api/v1/network/agent-call', { tool: 'list_projects' }, readOptions);
-    expect(post).toHaveBeenCalledWith('selected-host', '/api/v1/network/agent-call', { tool: 'list_projects' }, readOptions);
+    const query = { callerId: 'caller', epoch: { sender: 'source', receiver: 'recipient' } };
+    await transport.readProjectCatalog!('selected-host', query, readOptions);
+    expect(get).toHaveBeenCalledWith('selected-host', query, readOptions); expect(post).not.toHaveBeenCalled();
     await transport.post('selected-host', '/api/v1/network/agent-call', { tool: 'get_status' });
-    expect(post.mock.calls[1]).toEqual(['selected-host', '/api/v1/network/agent-call', { tool: 'get_status' }]);
+    expect(post.mock.calls[0]).toEqual(['selected-host', '/api/v1/network/agent-call', { tool: 'get_status' }]);
     expect(authorizeQueuedCall).toBe(authorizeQueuedAnnexCall);
     // A failed delivery that isn't a follower's news (#3352) is reported as before.
     const notice = { callId: 'not-news', callerId: 'ordinary', targetId: 'x@m', tool: 'send_message', state: 'refused' as const, queuedAt: '', updatedAt: '', attempts: 1 };

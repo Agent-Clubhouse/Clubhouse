@@ -4330,6 +4330,44 @@ async function readAgentCallBody(ctx: AnnexRouteContext): Promise<unknown | unde
   try { return JSON.parse(raw); } catch { sendJson(ctx.res, 400, { error: 'invalid_json' }); return undefined; }
 }
 
+/** Foreign MCP catalog reads use GET so cancellation cannot create a mutation replay receipt. */
+async function handleAgentProjectCatalogRoute(ctx: AnnexRouteContext): Promise<void> {
+  ctx.res.setHeader('Cache-Control', 'no-store');
+  ctx.req.resume();
+  if (ctx.requireMtls()) return;
+  const machine = agentCallPeer(ctx);
+  if (!machine) { sendJson(ctx.res, 403, { error: 'not_a_computer' }); return; }
+  const principal = { ...ctx.principal }, server = tlsServer, generation = serverGeneration;
+  const publication = agentCalls.captureControllerPublication(machine);
+  const trust = () => { const peer = findPairedPeer(principal.fingerprint); return peer && JSON.stringify([annexPeers.trustOf(peer), peer.kind]); };
+  const originalTrust = trust();
+  const current = () => {
+    if (!server || tlsServer !== server || serverGeneration !== generation || !originalTrust || trust() !== originalTrust
+      || ctx.req.aborted || ctx.res.destroyed || ctx.req.socket?.destroyed || !reverseRequestLive(ctx.req)
+      || !ctx.reauthorize().ok || agentCallPeer(ctx) !== machine || !publication.current()) throw new Error('project_read_authorization_changed');
+  };
+  const params = new URL(ctx.url, 'https://localhost').searchParams;
+  const fields = ['callerId', 'sender', 'receiver'];
+  if (params.size !== fields.length || fields.some(key => params.getAll(key).length !== 1)) { sendJson(ctx.res, 400, { error: 'invalid_read' }); return; }
+  const query = { callerId: params.get('callerId'), epoch: { sender: params.get('sender'), receiver: params.get('receiver') } };
+  try {
+    current();
+    const read = await agentCalls.receiveProjectCatalog(machine, query, current);
+    current();
+    if ('result' in read) read.assertCurrent();
+    const encoded = JSON.stringify('result' in read ? { result: read.result } : { error: read.error, message: read.message });
+    // There is no async gap between final policy/catalog/request authority and publication.
+    current();
+    if ('result' in read) read.assertCurrent();
+    if (Buffer.byteLength(encoded) > agentCalls.AGENT_CALL_MAX_BYTES) { sendJson(ctx.res, 503, { error: 'read_too_large' }); return; }
+    ctx.res.writeHead('result' in read ? 200 : read.status, { 'Content-Type': 'application/json', 'Content-Length': Buffer.byteLength(encoded) });
+    ctx.res.end(encoded);
+  } catch {
+    // telemetry-exempt: cancellation or retired authority exposes no partial catalog/native data.
+    if (!ctx.res.destroyed && !ctx.res.writableEnded) sendJson(ctx.res, 403, { error: 'authorization_revoked' });
+  }
+}
+
 async function handleNetworkAgentReceiptRoute(ctx: AnnexRouteContext): Promise<void> {
   ctx.res.setHeader('Cache-Control', 'no-store');
   if (ctx.requireMtls()) return;
@@ -5511,6 +5549,7 @@ const ANNEX_HTTP_ROUTE_TABLE: AnnexHttpRoute[] = [
   { method: 'GET', pattern: /^\/api\/v1\/mobile\/network$/, handler: handleMobileNetworkRoute },
   { method: 'POST', pattern: /^\/api\/v1\/mobile\/network\/members$/, handler: handleMobileNetworkMembersRoute },
   { method: 'GET', pattern: /^\/api\/v1\/network\/agent-call-receipt(?:\?.*)?$/, handler: handleNetworkAgentReceiptRoute },
+  { method: 'GET', pattern: /^\/api\/v1\/network\/agent-project-catalog(?:\?.*)?$/, handler: handleAgentProjectCatalogRoute },
   { method: 'POST', pattern: /^\/api\/v1\/network\/agent-call$/, handler: handleNetworkAgentCallRoute },
   { method: 'POST', pattern: /^\/api\/v1\/network\/agent-delivery-capabilities$/, handler: handleNetworkAgentDeliveryCapabilitiesRoute },
   { method: 'POST', pattern: /^\/api\/v1\/network\/project-links-capabilities$/, handler: (ctx) => handleReplicaNetworkRoute(ctx, PROJECT_LINKS_ROUTE, true) },

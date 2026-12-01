@@ -2983,6 +2983,15 @@ export async function requestDirectCallReceipt(machine: string, query: import('.
   return response.status === 200 ? response.body : undefined;
 }
 
+/** A pinned catalog GET: cancellation ends it, and reverse control never retains its body by ID. */
+export async function requestAgentProjectCatalog(machine: string, query: import('./annex-agent-calls').ProjectCatalogQuery,
+  options: { signal: AbortSignal; maxResponseBytes: number }): Promise<{ status: number; body: unknown }> {
+  const params = new URLSearchParams({ callerId: query.callerId, sender: query.epoch.sender, receiver: query.epoch.receiver });
+  const response = await requestSatelliteRaw(machine, { method: 'GET', path: `/api/v1/network/agent-project-catalog?${params}`,
+    timeoutMs: 10_000, signal: options.signal, maxResponseBytes: Math.min(options.maxResponseBytes, 512 * 1024) });
+  return { status: response.status, body: JSON.parse(response.body.toString('utf8')) };
+}
+
 export function postToMachine(machine: string, urlPath: string, body: Record<string, unknown>, options?: { signal?: AbortSignal; maxResponseBytes?: number }): Promise<{ status: number; body: unknown }> {
   return satelliteJson(machine, 'POST', urlPath, body, options);
 }

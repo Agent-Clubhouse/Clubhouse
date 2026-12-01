@@ -424,6 +424,31 @@ describe('annex-client', () => {
       expect(https.request).not.toHaveBeenCalled();
     });
 
+    it('project catalog uses only the pinned cancellable GET with bounded original caller/epoch query', async () => {
+      const reply = { result: { content: [{ type: 'text', text: '{"projects":[]}' }] } };
+      vi.mocked(annexControl.request).mockResolvedValueOnce({ status: 200, headers: {}, body: Buffer.from(JSON.stringify(reply)) });
+      const signal = new AbortController().signal;
+      const result = await annexClient.requestAgentProjectCatalog(fingerprint, { callerId: 'reader /', epoch: { sender: 'original-source', receiver: 'original-recipient' } }, { signal, maxResponseBytes: 1024 * 1024 });
+      expect(result).toEqual({ status: 200, body: reply });
+      const [host, input, options] = vi.mocked(annexControl.request).mock.calls[0];
+      expect(host).toBe(fingerprint); expect(input.method).toBe('GET'); expect(input.body).toBeUndefined();
+      expect(new URL(input.path, 'https://fixture').pathname).toBe('/api/v1/network/agent-project-catalog');
+      expect(Object.fromEntries(new URL(input.path, 'https://fixture').searchParams)).toEqual({ callerId: 'reader /', sender: 'original-source', receiver: 'original-recipient' });
+      expect(options).toMatchObject({ signal: expect.any(AbortSignal), timeoutMs: 10_000, maxResponseBytes: 512 * 1024 });
+      expect(https.request).not.toHaveBeenCalled();
+    });
+    it('project catalog cancellation never falls back to POST, another host or local reads', async () => {
+      const controller = new AbortController();
+      vi.mocked(annexControl.request).mockImplementationOnce(async (_host, _input, options) => new Promise((_resolve, reject) => {
+        options?.signal?.addEventListener('abort', () => reject(new annexControl.ControlRequestError('cancelled', false, 'catalog-read')), { once: true });
+      }));
+      const result = annexClient.requestAgentProjectCatalog(fingerprint, { callerId: 'reader', epoch: { sender: 'original-source', receiver: 'original-recipient' } }, { signal: controller.signal, maxResponseBytes: 512 * 1024 });
+      const failed = expect(result).rejects.toMatchObject({ code: 'cancelled', indeterminate: false });
+      controller.abort(); await failed;
+      expect(annexControl.request).toHaveBeenCalledOnce(); expect(vi.mocked(annexControl.request).mock.calls[0][1].method).toBe('GET');
+      expect(https.request).not.toHaveBeenCalled();
+    });
+
     it('#4005 reads app settings only from the selected paired computer', async () => {
       const view = { version: 1, revision: 'a'.repeat(64), richChatContent: { stored: false, effective: false, source: 'saved' }, startup: { safeMode: true } };
       vi.mocked(annexControl.request).mockResolvedValueOnce({ status: 200, headers: {}, body: Buffer.from(JSON.stringify(view)) });

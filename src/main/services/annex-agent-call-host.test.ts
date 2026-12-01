@@ -28,7 +28,7 @@ vi.mock('./agent-config', () => ({
 }));
 vi.mock('./connection-grants-store', () => ({ getConnectionDirection: () => mocks.noDirection ? undefined : ({ link: mocks.link ? {} : undefined, disabledTools: mocks.disabled }) }));
 vi.mock('./dispatcher/dispatcher-service', () => ({ getDispatcherPath: () => '/dispatcher', getDispatcherState: () => ({ enabled: mocks.dispatcherEnabled, path: mocks.dispatcherCaller ? '/dispatcher' : null }), isDispatcherAgentId: () => mocks.dispatcherCaller, isDispatcherChatAgentId: () => false }));
-vi.mock('./project-store', () => ({ peekProjects: vi.fn(async () => mocks.projects), peekProjectsChecked: vi.fn(async (_options?: { strict?: boolean }) => ({ projects: mocks.projects, readable: true })) }));
+vi.mock('./project-store', () => ({ peekProjects: vi.fn(async () => mocks.projects), peekProjectsChecked: vi.fn(async (_options?: { strict?: boolean }) => ({ projects: mocks.projects, readable: true })), projectRegistryMutationState: () => ({ generation: 0, pending: false }) }));
 vi.mock('./agent-runtime', () => ({ getAgentRuntime: () => mocks.runtime }));
 vi.mock('./actions', () => ({ actionsReady: () => mocks.ready, recordExternalRun: mocks.record }));
 vi.mock('./dispatcher-federation-policy', () => ({ federationMessageDirection: () => mocks.link ? {} : undefined, federationRequestRouter: () => undefined }));
@@ -274,7 +274,7 @@ describe('remote settings host grants (#3656)', () => {
 });
 
 describe('recipient project-read catalog under the actual foreign principal defaults', () => {
-  const read = (current: () => void = () => {}) => readProjectsForRemoteCaller('peer', 'reader', current);
+  const read = async (current: () => void = () => {}) => (await readProjectsForRemoteCaller('peer', 'reader', current)).result;
   const pathGrant = (path: string, mode: 'allow' | 'off' | 'ask') => ({ action: 'project.read' as const, target: { kind: 'project' as const, project: { path } }, mode });
   const body = async () => JSON.parse(((await read()).content[0] as { text: string }).text);
   it('has no inferred foreign project.read ANY default and returns only an aggregate hidden count', async () => {
@@ -331,7 +331,7 @@ describe('recipient project-read catalog under the actual foreign principal defa
 
 describe('recipient catalog with actual strict primary reader and temporary registry state', () => {
   const privateRow = { id: 'REMOVED-PRIVATE-ID', name: 'REMOVED-PRIVATE-NAME', path: '/visible' };
-  const read = () => readProjectsForRemoteCaller('peer', 'reader', () => {});
+  const read = async () => (await readProjectsForRemoteCaller('peer', 'reader', () => {})).result;
   it.each(['torn-primary', 'directory-primary', 'backup-only', 'both-torn'])('rejects initial %s without metadata probes or backup content', async mode => {
     const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'recipient-catalog-primary-'));
     vi.spyOn(baseDir, 'getBaseDirPath').mockReturnValue(dir);

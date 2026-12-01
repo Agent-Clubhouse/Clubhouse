@@ -351,6 +351,7 @@ vi.mock('./group-project-roles', async (original) => ({
 vi.mock('./clubhouse-mcp/binding-manager', () => ({
   bindingManager: {
     getAllBindings: vi.fn().mockReturnValue([]),
+    getBindingsForAgent: vi.fn(() => []),
   },
 }));
 
@@ -362,6 +363,7 @@ vi.mock('./theme-service', () => ({
 
 // Mock annex-settings
 vi.mock('./annex-settings', () => ({
+  peekStatusSettings: () => null,
   networkEnabled: (s?: { networkEnabled?: boolean }) => s?.networkEnabled !== false,
   getSettings: vi.fn().mockReturnValue({ enableServer: false, enableClient: false, deviceName: 'Test Machine', alias: 'Test Machine', icon: 'computer', color: 'indigo', autoReconnect: false }),
   saveSettings: vi.fn(),
@@ -537,6 +539,39 @@ function authHeaders(token: string): Record<string, string> {
   return { Authorization: `Bearer ${token}` };
 }
 
+/** Actual catalog owner/primary reader; only metadata and saved policy leaves are inert. */
+async function projectCatalogFixture() {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'catalog-route-'));
+  const base = await import('./base-dir');
+  vi.spyOn(base, 'getBaseDirPath').mockReturnValue(dir);
+  const membership = await import('./annex-network-membership');
+  vi.mocked(membership.ownPairing).mockReturnValue({ id: 'catalog-recipient', joinedAt: '2026-01-01T00:00:00.000Z' });
+  vi.mocked(annexIdentity.getIdentity).mockReturnValue({ publicKey: 'fixture', privateKey: 'fixture', fingerprint: 'aa:bb:cc', createdAt: '2026-01-01' });
+  const lookup = vi.mocked(annexPeers.getPeer).getMockImplementation()!;
+  vi.mocked(annexPeers.getPeer).mockImplementation(fp => { const peer = lookup(fp); return peer ? { ...peer, pairingId: 'catalog-source' } : undefined; });
+  vi.mocked(annexPeers.listPeers).mockImplementation(() => { const peer = annexPeers.getPeer(TEST_CONTROLLER.fingerprint); return peer ? [peer] : []; });
+  const row = { id: 'PRIVATE-CATALOG-ID', name: 'PRIVATE-CATALOG-NAME', path: path.join(dir, 'project') };
+  fs.mkdirSync(row.path);
+  const primary = path.join(dir, 'projects.json');
+  fs.writeFileSync(primary, JSON.stringify([row]));
+  let allowed = true;
+  const grants = await import('./agent-grants-store');
+  vi.spyOn(grants, 'getAgentGrantChanges').mockImplementation(address => address === `reader@${TEST_CONTROLLER.fingerprint}`
+    ? { changes: [{ action: 'project.read', target: { kind: 'project', project: { path: row.path } }, mode: allowed ? 'allow' : 'off' }] } : undefined);
+  const owner = await import('./annex-agent-call-host');
+  let file: import('./annex-delivery-store').DeliveryFile = { version: 1, inbox: [], outbox: [], deliveries: [] };
+  const stop = agentCalls.startAgentCalls({
+    transport: { connected: () => false, post: async () => { throw new Error('no fixture mutation'); }, supportsDurableDelivery: async () => false, machineName: () => 'fixture', onConnected: () => () => {} },
+    runTool: async () => { throw new Error('no fixture agent execution'); }, describeLocalAgent: async () => undefined,
+    projectReader: owner.readProjectsForRemoteCaller,
+    deliveryStore: { get: () => structuredClone(file), update: async mutate => { const next = structuredClone(file); mutate(next); file = next; }, clearForTesting: async () => { file = { version: 1, inbox: [], outbox: [], deliveries: [] }; } },
+  });
+  const query = '/api/v1/network/agent-project-catalog?' + new URLSearchParams({ callerId: 'reader', sender: 'catalog-source', receiver: 'catalog-recipient' });
+  const metadata = vi.spyOn(gitService, 'getDefaultBranch').mockResolvedValue('main');
+  return { query, row, primary, metadata, deny: () => { allowed = false; }, remove: () => fs.writeFileSync(primary, '[]'),
+    close: () => { stop(); fs.rmSync(dir, { recursive: true, force: true }); } };
+}
+
 describe('annex-server', () => {
   describe('synthetic snapshot version encoding', () => {
     it('keeps bootstrap and refresh on the selected shape without mutating the shared build', () => {
@@ -626,6 +661,76 @@ describe('annex-server', () => {
   afterEach(() => {
     annexServer.stop();
     annexServer._testing.setPinReusable(false);
+  });
+
+  describe('authenticated project catalog GET direct route', () => {
+    beforeEach(() => {
+      vi.mocked(annexPeers.getPeer).mockImplementation(fp => fp === TEST_CONTROLLER.fingerprint ? { ...TEST_CONTROLLER, role: 'member', kind: 'desktop' } : undefined);
+    });
+    it('reads actual primary data with no-store and refuses a hand-crafted catalog mutation POST', async () => {
+      const fixture = await projectCatalogFixture();
+      try {
+        const { port } = await startAndPair();
+        const answer = await request(port, 'GET', fixture.query);
+        expect(answer.status).toBe(200); expect(JSON.parse(answer.body).result.content[0].text).toContain('PRIVATE-CATALOG-ID');
+        const old = await request(port, 'POST', '/api/v1/network/agent-call', { v: 1, callId: 'old-read', from: { agentId: 'reader', name: 'Dispatcher' }, to: '__app__', tool: 'list_projects', args: {}, epoch: { sender: 'catalog-source', receiver: 'catalog-recipient' } });
+        expect(old.status).toBe(403); expect(old.body).not.toContain('PRIVATE-CATALOG');
+        expect(fixture.metadata).toHaveBeenCalledOnce();
+      } finally { fixture.close(); }
+    });
+    it.each(['caller', 'epoch', 'extra'])('project catalog rejects invalid %s query before metadata', async invalid => {
+      const fixture = await projectCatalogFixture();
+      try {
+        const { port } = await startAndPair(); const url = new URL(fixture.query, 'https://fixture');
+        if (invalid === 'caller') url.searchParams.set('callerId', 'spoof@machine');
+        if (invalid === 'epoch') url.searchParams.set('sender', 'wrong-publication');
+        if (invalid === 'extra') url.searchParams.set('role', 'dispatcher');
+        const answer = await request(port, 'GET', url.pathname + url.search);
+        expect(answer.status).toBe(invalid === 'epoch' ? 403 : 400); expect(answer.body).not.toContain('PRIVATE-CATALOG');
+        expect(fixture.metadata).not.toHaveBeenCalled();
+      } finally { fixture.close(); }
+    });
+    it.each(['policy', 'registry', 'pin'])('project catalog rechecks original %s authority after serialization before any private write', async retirement => {
+      const fixture = await projectCatalogFixture();
+      try {
+        const { port } = await startAndPair(); const receive = agentCalls.receiveProjectCatalog;
+        vi.spyOn(agentCalls, 'receiveProjectCatalog').mockImplementationOnce(async (...args) => {
+          const read = await receive(...args);
+          expect('result' in read).toBe(true);
+          if ('result' in read) {
+            const content = read.result.content;
+            Object.defineProperty(content, 'toJSON', { value: () => {
+              if (retirement === 'policy') fixture.deny();
+              if (retirement === 'registry') vi.mocked(projectStore.projectRegistryMutationState).mockReturnValue({ generation: 1, pending: false });
+              if (retirement === 'pin') { const peer = annexPeers.getPeer(TEST_CONTROLLER.fingerprint)!; vi.mocked(annexPeers.getPeer).mockReturnValue({ ...peer, tlsCertificateFingerprint: 'replacement' }); }
+              return Array.from(content);
+            } });
+          }
+          return read;
+        });
+        const answer = await request(port, 'GET', fixture.query);
+        expect(answer.status).toBe(403); expect(answer.body).not.toContain('PRIVATE-CATALOG');
+      } finally { fixture.close(); }
+    });
+    it('cancels a deferred metadata read on the actual direct HTTP request without publishing private bytes', async () => {
+      const fixture = await projectCatalogFixture();
+      try {
+        const { port } = await startAndPair();
+        let release!: () => void, closed!: () => void;
+        const closure = new Promise<void>(resolve => { closed = resolve; });
+        fixture.metadata.mockImplementationOnce(() => new Promise(resolve => { release = () => resolve('main'); }));
+        const route = annexServer.resolveAnnexHttpRoute('GET', fixture.query)!, original = route.handler;
+        vi.spyOn(route, 'handler').mockImplementationOnce(async (ctx, match) => { ctx.res.once('close', closed); return original(ctx, match); });
+        const reads = vi.spyOn(agentCalls, 'receiveProjectCatalog');
+        let published = '';
+        const raw = https.get({ host: '127.0.0.1', port, path: fixture.query, ...suiteCredentials(), rejectUnauthorized: false, agent: false }, response => { response.on('data', bytes => { published += bytes.toString(); }); });
+        raw.on('error', () => { /* Synthetic client cancellation; no disposition inferred. */ });
+        await vi.waitFor(() => expect(release).toBeTypeOf('function'));
+        raw.destroy(); await closure; release();
+        expect(await reads.mock.results[0].value).toMatchObject({ status: 403, error: 'authorization_revoked' });
+        await nextTurn(); expect(published).toBe(''); expect(fixture.metadata).toHaveBeenCalledOnce();
+      } finally { fixture.close(); }
+    });
   });
 
   describe('desktop controller conversation (#3474)', () => {
@@ -11171,6 +11276,40 @@ describe('annex-server', () => {
       };
       return { ws, ask, send, cancel };
     }
+
+    it.each(['policy', 'registration'])('project catalog GET cancellation discards its continuation and same-ID replay rechecks %s', async retirement => {
+      const fixture = await projectCatalogFixture();
+      try {
+        await startAndPair(); const link = targetLink(), id = 'catalog-cancel-' + ++nextId;
+        let release!: () => void;
+        fixture.metadata.mockImplementationOnce(() => new Promise(resolve => { release = () => resolve('main'); }));
+        const reads = vi.spyOn(agentCalls, 'receiveProjectCatalog');
+        link.send('GET', fixture.query, undefined, id);
+        await vi.waitFor(() => expect(release).toBeTypeOf('function'));
+        link.cancel(id); await nextTurn();
+        if (retirement === 'policy') fixture.deny(); else fixture.remove();
+        release();
+        expect(await reads.mock.results[0].value).toMatchObject({ status: 403, error: 'authorization_revoked' });
+        await nextTurn(); expect(JSON.stringify(link.ws.sent)).not.toContain('PRIVATE-CATALOG');
+        const replay = await link.ask('GET', fixture.query, undefined, id);
+        expect(replay.status).toBe(200); expect(JSON.stringify(replay)).not.toContain('PRIVATE-CATALOG');
+        expect(JSON.parse(replay.body.result.content[0].text)).toMatchObject({ projects: [] });
+        expect(replay.headers?.['cache-control']).toBe('no-store');
+        expect(reads).toHaveBeenCalledTimes(2); expect(fixture.metadata).toHaveBeenCalledOnce();
+      } finally { fixture.close(); }
+    });
+    it.each(['policy', 'registration'])('project catalog completed GET bodies are never replayed by ID after %s retirement', async retirement => {
+      const fixture = await projectCatalogFixture();
+      try {
+        await startAndPair(); const link = targetLink(), id = 'catalog-completed-' + ++nextId;
+        expect(JSON.stringify(await link.ask('GET', fixture.query, undefined, id))).toContain('PRIVATE-CATALOG-ID');
+        if (retirement === 'policy') fixture.deny(); else fixture.remove();
+        const replay = await link.ask('GET', fixture.query, undefined, id);
+        expect(replay.status).toBe(200); expect(JSON.stringify(replay)).not.toContain('PRIVATE-CATALOG');
+        expect(JSON.parse(replay.body.result.content[0].text)).toMatchObject({ projects: [], hiddenCount: retirement === 'policy' ? 1 : 0 });
+        expect(fixture.metadata).toHaveBeenCalledOnce();
+      } finally { fixture.close(); }
+    });
 
     it('#4004 settles reverse route and body failures with the same safe structured 500', async () => {
       const { groupProjectRegistry } = await import('./group-project-registry');
