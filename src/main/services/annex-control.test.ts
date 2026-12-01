@@ -27,6 +27,7 @@ import type { ControlHttpRequest } from '../../shared/annex-control-protocol';
 import { CONTROL_CLOSE_BACKLOG, CONTROL_CLOSE_PROTOCOL, CONTROL_CLOSE_REVOKED, CONTROL_CLOSE_VERSION, CONTROL_FRAME_MAX_BYTES } from '../../shared/annex-control-protocol';
 import type { AnnexPeer } from '../../shared/types';
 import { MOBILE_CONTENT_MAX_BASE64 } from '../../shared/annex-binary-limits';
+import { RemoteFileWatchClient } from './remote-file-watch-client';
 
 /** B: the computer with no route back. It accepted the connection and sends requests. */
 const REQUESTER = 'b0:b0:b0:b0';
@@ -1305,6 +1306,75 @@ describe('request ids, dedup and replay', () => {
     handler = async () => { await new Promise(() => {}); return ok({}); };
     void control.request(TARGET, { method: 'GET', path: '/a' }, { requestId: 'dup' }).catch(() => {});
     await expect(control.request(TARGET, { method: 'GET', path: '/a' }, { requestId: 'dup' })).rejects.toMatchObject({ code: 'duplicate_id', indeterminate: false });
+  });
+});
+
+describe('private watch disposal fresh dispatch', () => {
+  const path = '/api/v1/file-watches/watch';
+  beforeEach(() => installServer({ isWatchDisposal: request => request.method === 'DELETE' && request.path === path }));
+  it('never retains a watch disposal result; repeated ids recheck the current private owner while other POST/DELETE keep their receipts', async () => {
+    await connected(); let originalOwner = true;
+    handler = async () => originalOwner ? ok({ version: 1 }) : ok({ error: 'watch_unavailable' }, 404);
+    expect((await control.request(TARGET, { method: 'DELETE', path }, { requestId: 'watch-dispose' })).status).toBe(200);
+    expect((await control.request(TARGET, { method: 'DELETE', path }, { requestId: 'watch-dispose' })).status).toBe(200);
+    expect(control._seenSizeForTesting()).toBe(0);
+    originalOwner = false;
+    const retired = await control.request(TARGET, { method: 'DELETE', path }, { requestId: 'watch-dispose' });
+    expect(retired.status).toBe(404); expect(retired.body.toString()).toBe('{"error":"watch_unavailable"}'); expect(dispatch).toHaveBeenCalledTimes(3);
+    for (const request of [{ method: 'POST', path }, { method: 'DELETE', path: '/ordinary' }]) {
+      await control.request(TARGET, request, { requestId: request.method }); await control.request(TARGET, request, { requestId: request.method });
+    }
+    expect(dispatch).toHaveBeenCalledTimes(5); expect(control._seenSizeForTesting()).toBe(2);
+  });
+  it('cancels an in-flight watch disposal as a fresh dispatch without retaining an answer or replaying work', async () => {
+    await connected(); let cancelled!: Promise<void>;
+    handler = async (_p, _r, ctx) => {
+      cancelled = new Promise<void>(resolve => ctx.signal.addEventListener('abort', () => resolve(), { once: true }));
+      await cancelled; return ok({ version: 1 });
+    };
+    const controller = new AbortController(), result = control.request(TARGET, { method: 'DELETE', path }, { requestId: 'cancel-dispose', signal: controller.signal });
+    const refused = expect(result).rejects.toMatchObject({ code: 'cancelled' }); await flush(); controller.abort(); await refused; await cancelled; await flush();
+    expect(control._seenSizeForTesting()).toBe(0); expect(dispatch).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe('reverse watch poll budget on the real control dispatcher', () => {
+  it('admits unrelated GET and watch DELETE with sixteen open watches, and queued polls advance fairly', async () => {
+    installServer({ isWatchDisposal: request => request.method === 'DELETE' && /^\/api\/v1\/file-watches\/[^/]+$/.test(request.path) });
+    await connected();
+    const tickets: Array<{ version: 1; watch: string; generation: string; token: string }> = [];
+    const waiting: Array<{ watch: string; release(): void }> = [], polled: string[] = [], disposed: string[] = [];
+    handler = async (_principal, request, ctx) => {
+      if (request.method === 'POST') { const ticket = { version: 1 as const, watch: randomUUID(), generation: randomUUID(), token: 'a'.repeat(64) }; tickets.push(ticket); return ok(ticket); }
+      if (request.path === '/unrelated') return ok({ admitted: true });
+      const id = request.path.split('/')[4], ticket = tickets.find(ticket => ticket.watch === id)!;
+      if (request.method === 'DELETE') { disposed.push(id); return ok({ version: 1 }); }
+      polled.push(id);
+      return new Promise(resolve => {
+        const finish = () => resolve(ok({ version: 1, watch: id, generation: ticket.generation, sequence: 0, state: 'active', events: [] }));
+        waiting.push({ watch: id, release: finish }); ctx.signal.addEventListener('abort', finish, { once: true });
+      });
+    };
+    let live = true;
+    const client = new RemoteFileWatchClient({
+      capture: () => ({ token: 'private-test-scope', via: 'reverse', current: () => live, onRetired: () => () => {} }),
+      request: async (_host, method, path, body, headers, signal) => {
+        const result = await control.request(TARGET, { method, path, headers, ...(body !== undefined && { body: JSON.stringify(body) }) }, { signal });
+        return JSON.parse(result.body.toString());
+      },
+    });
+    try {
+      for (let i = 0; i < 16; i++) await client.start(i < 8 ? 1 : 2, TARGET, 'watch-' + i, { version: 1, target: { projectId: 'project' }, glob: '**/*' }, () => {}, () => true);
+      await flush(); expect(tickets).toHaveLength(16); expect(polled).toHaveLength(4);
+      expect(JSON.parse((await control.request(TARGET, { method: 'GET', path: '/unrelated' })).body.toString())).toEqual({ admitted: true });
+      expect((await control.request(TARGET, { method: 'DELETE', path: `/api/v1/file-watches/${tickets[15].watch}` })).status).toBe(200);
+      expect(disposed).toEqual([tickets[15].watch]);
+      for (let round = 0; round < 3; round++) {
+        waiting.splice(0, 4).forEach(poll => poll.release()); await flush();
+        expect(polled.slice(round * 4 + 4, round * 4 + 8)).toEqual(tickets.slice(round * 4 + 4, round * 4 + 8).map(ticket => ticket.watch));
+      }
+      expect(new Set(polled).size).toBe(16);
+    } finally { live = false; client.retireWindow(1); client.retireWindow(2); await flush(); }
   });
 });
 

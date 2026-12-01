@@ -26,6 +26,7 @@ vi.mock('../services/annex-client', () => ({
   requestCheckpoint: vi.fn(async () => ({})), reviewCheckpoint: vi.fn(async () => ({})), submitCheckpoint: vi.fn(async () => ({})), requestCheckpointOutcome: vi.fn(async () => ({})),
   requestAgentIcon: vi.fn(async () => ({})), reviewAgentIcon: vi.fn(async () => ({})), submitAgentIcon: vi.fn(async () => ({})), requestAgentIconOutcome: vi.fn(async () => ({})),
   requestFolderSettings: vi.fn(async () => ({})), reviewFolderSetting: vi.fn(async () => ({})), submitFolderSetting: vi.fn(async () => ({})), requestFolderSettingOutcome: vi.fn(async () => ({})),
+  startRemoteFileWatch: vi.fn(async () => {}), stopRemoteFileWatch: vi.fn(), retireRemoteFileWatchWindow: vi.fn(),
   captureTerminalDrop: vi.fn(() => ({ version: 1, intent: 'opaque-local' })), beginTerminalDrop: vi.fn(), appendTerminalDrop: vi.fn(),
   commitTerminalDrop: vi.fn(), terminalDropStatus: vi.fn(), retireTerminalDropWindow: vi.fn(),
   requestAgentHelperTemplate: vi.fn(async () => ({})), admitAgentHelperTemplate: vi.fn(async () => ({})), submitAgentHelperTemplate: vi.fn(async () => ({})), requestAgentHelperTemplateOutcome: vi.fn(async () => ({})),
@@ -315,6 +316,22 @@ describe('annex-client-handlers', () => {
     await handler(event, 'host', 'submit', { target, ...admission });
     await handler(event, 'host', 'status', { target, operation: admission.operation });
     expect(annexClient.submitFolderSetting).toHaveBeenCalledTimes(1); expect(annexClient.requestFolderSettingOutcome).toHaveBeenCalledWith('host', target, admission.operation);
+  });
+
+  it('watch IPC binds delivery and cancellation to the original physical main frame without broadcasting capabilities', async () => {
+    const frame = {}, sender = Object.assign(new EventEmitter(), { id: 93, mainFrame: frame, isDestroyed: () => false, send: vi.fn() });
+    const event = { sender, senderFrame: frame }, window = { isDestroyed: () => false }, intent = { version: 1, target: { projectId: 'project' }, glob: '**/*' };
+    vi.mocked(BrowserWindow.fromWebContents).mockReturnValue(window as never);
+    const start = handlers.get(IPC.ANNEX_CLIENT.FILE_WATCH_START)!, stop = handlers.get(IPC.ANNEX_CLIENT.FILE_WATCH_STOP)!;
+    await start(event, 'host', 'local-watch', intent);
+    const args = vi.mocked(annexClient.startRemoteFileWatch).mock.calls[0];
+    expect(args.slice(0, 4)).toEqual([93, 'host', 'local-watch', intent]); expect(args[5]()).toBe(true);
+    args[4]({ watch: 'local-watch', state: 'active', events: [{ type: 'modified', path: 'relative.txt' }] });
+    expect(sender.send).toHaveBeenCalledExactlyOnceWith(IPC.ANNEX_CLIENT.FILE_WATCH_EVENT, { watch: 'local-watch', state: 'active', events: [{ type: 'modified', path: 'relative.txt' }] });
+    sender.mainFrame = {}; expect(args[5]()).toBe(false); args[4]({ watch: 'local-watch', state: 'closed', events: [] }); expect(sender.send).toHaveBeenCalledTimes(1);
+    expect(() => start({ ...event, senderFrame: {} }, 'host', 'another', intent)).toThrow('watch_human_window_required');
+    sender.mainFrame = frame; stop(event, 'local-watch'); expect(annexClient.stopRemoteFileWatch).toHaveBeenCalledExactlyOnceWith(93, 'local-watch');
+    sender.emit('did-start-navigation'); sender.emit('destroyed'); expect(annexClient.retireRemoteFileWatchWindow).toHaveBeenCalledTimes(2);
   });
 
   it('K captures only physical main-frame windows and retires their original intents on navigation/destruction', () => {
