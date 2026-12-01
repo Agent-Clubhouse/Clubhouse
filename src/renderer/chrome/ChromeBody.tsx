@@ -116,7 +116,7 @@ export function ChromeBody() {
     if (own) opened.current = now;
     else useChromeStore.getState().closeNewAgent();
   }, [newAgent, knownIds, explorerTab, activeProjectId, activeAgentId, activeHostId]);
-  const showNewAgent = !!newAgent && !activeHostId;
+  const showNewAgent = !!newAgent;
 
   // Like the New agent page, the Dispatcher's view stays until something else
   // opens: a tab, project, agent or host, or the New agent page. Opening it

@@ -1,3 +1,4 @@
+import { BrowserEvaluateReview } from '../agents/BrowserEvaluateReview';
 import { DeleteAgentsReview } from '../agents/DeleteAgentsReview';
 import { useEffect, useRef, useState } from 'react';
 import type { MobileGrantAnswer } from '../../../shared/mobile-control';
@@ -89,7 +90,7 @@ function ConnectionDetails({ view }: { view: ConnectionApprovalView }) {
  */
 export function RemoteApprovals({ reviewsOnly = false }: { reviewsOnly?: boolean } = {}) {
   const allItems = useFollowerApprovals();
-  const items = reviewsOnly ? allItems.filter((item) => item.request?.deleteReview || item.request?.remoteCreateReview || item.request?.reviewUnavailable) : allItems;
+  const items = reviewsOnly ? allItems.filter((item) => item.request?.browserEvaluateReview || item.request?.deleteReview || item.request?.remoteCreateReview || item.request?.reviewUnavailable) : allItems;
   // Answered here, until their computer's next snapshot drops them: no second answer, and they don't hold the head.
   const [answered, setAnswered] = useState<ReadonlySet<string>>(new Set());
   const [notice, setNotice] = useState(false);
@@ -184,6 +185,7 @@ function RemoteApproval({ item, onAnswered }: { item: FollowerApproval & { reque
       <span className="min-w-0 break-words">{approvalLine(item)}</span>
       <div className="flex max-h-[min(24vh,180px)] min-h-0 flex-col gap-1 overflow-y-auto" data-testid="dispatcher-remote-approval-details">
         {connectionApprovalView(item.request) && <ConnectionDetails view={connectionApprovalView(item.request)!} />}
+        {item.request.browserEvaluateReview && <BrowserEvaluateReview review={item.request.browserEvaluateReview} expiresAt={item.request.expiresAt} />}
         {item.request.deleteReview && <DeleteAgentsReview review={item.request.deleteReview} />}
         {item.request.remoteCreateReview && <div className="text-ctp-subtext1">
           <p>{item.request.remoteCreateReview.machineName} asks to create {item.request.remoteCreateReview.name}.</p>

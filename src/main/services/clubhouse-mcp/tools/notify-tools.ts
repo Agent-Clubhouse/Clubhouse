@@ -76,7 +76,7 @@ export function registerNotifyTools(): void {
         meta: { agentId, hasTitle: Boolean(title) },
       });
 
-      return textResult('Notification sent to the user.');
+      return textResult('Notification submitted to the host notification pipeline (including Annex forwarding when running). Remote delivery and human attention are not acknowledged; disconnected push is unavailable.');
     },
     { grant: { actions: ['user.notify'], target: 'app' } },
   );

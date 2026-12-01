@@ -44,7 +44,7 @@ vi.mock('../../shared/ipc-channels', () => ({
 }));
 
 // Mock broadcastToAllWindows
-vi.mock('../util/ipc-broadcast', () => ({
+vi.mock('../util/ipc-broadcast', () => ({ onWindowBroadcast: () => () => {},
   broadcastToAllWindows: vi.fn(),
   flushPendingFor: vi.fn(),
   setChannelPolicy: vi.fn(),

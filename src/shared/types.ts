@@ -1425,6 +1425,8 @@ export interface SnapshotPluginSummary {
 }
 
 export interface SatelliteSnapshot {
+  /** Existing phone helper requests are also actionable from controller desktops. */
+  helperRequests?: import('./mobile-control').MobileHelperRequest[];
   /** This frame samples agent run state synchronously at assembly/send. Not connection or grant authority. */
   agentRunStateVersion?: 1;
   /** Sections omitted to fit the transport frame; copied retained fields are not fresh evidence. */
