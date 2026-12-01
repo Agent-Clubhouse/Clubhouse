@@ -89,6 +89,7 @@ import {
   recordHeartbeatRtt,
   recordReconnectScheduled,
 } from '../telemetry/annex-telemetry';
+import { ANNEX_FILE_LIMITS, type RemoteFileRequest, type RemoteFileResults } from '../../shared/annex-files';
 
 /**
  * When each machine's connection was last confirmed alive: its open and every
@@ -2468,6 +2469,20 @@ export function requestPtyBufferSnapshot(fingerprint: string, agentId: string): 
 /**
  * Fetch a file tree from a satellite project via HTTPS REST.
  */
+export async function requestFileOperation<K extends RemoteFileRequest['op']>(fingerprint: string, projectId: string, request: RemoteFileRequest & { op: K }): Promise<RemoteFileResults[K]> {
+  const response = await requestSatelliteRaw(fingerprint, {
+    method: 'POST', path: `/api/v1/projects/${encodeURIComponent(projectId)}/files/operation`,
+    body: JSON.stringify(request), headers: { 'content-type': 'application/json' },
+    timeoutMs: 30_000, maxResponseBytes: 4 * 1024 * 1024,
+  });
+  if (response.status !== 200) {
+    let code = 'file_operation_failed';
+    try { code = JSON.parse(response.body.toString('utf8')).error ?? code; } catch { /* legacy refusal */ }
+    throw new Error(response.status === 404 && code !== 'ENOENT' ? 'not_supported' : code);
+  }
+  return JSON.parse(response.body.toString('utf8')) as RemoteFileResults[K];
+}
+
 async function requestHumanActions<T>(fingerprint: string, route: string, intent?: RemoteActionIntent): Promise<T> {
   const response = await requestSatelliteRaw(fingerprint, { method: intent ? 'POST' : 'GET', path: `/api/v1/actions/${route}`,
     ...(intent && { body: JSON.stringify(intent), headers: { 'content-type': 'application/json' } }), timeoutMs: 30000, maxResponseBytes: 3 * 1024 * 1024 });
@@ -2515,70 +2530,37 @@ export const submitHelperSettingsIntent = (host: string, intent: HelperSettingsI
 export const requestHelperSettingsOutcome = (host: string, operation: string) => requestHelperSettingsRaw<HelperSettingsReceipt>(host, `/operations/${encodeURIComponent(operation)}`);
 
 export function requestFileTree(fingerprint: string, projectId: string, options?: { path?: string; depth?: number; includeHidden?: boolean }): Promise<unknown[]> {
-  const sat = satellites.get(fingerprint);
   const params = new URLSearchParams();
   if (options?.path) params.set('path', options.path);
   if (options?.depth !== undefined) params.set('depth', String(options.depth));
   if (options?.includeHidden) params.set('includeHidden', 'true');
   const qs = params.toString() ? `?${params.toString()}` : '';
-  if (!sat || sat.state !== 'connected') {
-    return reverseControllerReadReady(fingerprint)
-      ? requestReverseArray(fingerprint, `/api/v1/projects/${encodeURIComponent(projectId)}/files/tree${qs}`, 'File tree')
-      : Promise.resolve([]);
-  }
-  const tlsOptions = pinnedTlsOptionsFor(sat.fingerprint);
-
-  return new Promise<unknown[]>((resolve) => {
-    const url = satelliteUrl(sat, `/api/v1/projects/${encodeURIComponent(projectId)}/files/tree${qs}`);
-    const req = https.get(url, { ...tlsOptions, timeout: 10000 }, (res) => {
-      if (res.statusCode !== 200) { drainRefusal(sat, res); resolve([]); return; }
-      const chunks: Buffer[] = [];
-      res.on('data', (chunk: Buffer) => chunks.push(chunk));
-      res.on('end', () => {
-        try { resolve(JSON.parse(Buffer.concat(chunks).toString('utf-8'))); }
-        catch (err) {
-          appLog('core:annex-client', 'warn', 'File tree response JSON parse failed', { meta: { fingerprint, error: String(err) } });
-          resolve([]);
-        }
-      });
-    });
-    req.on('error', (err) => {
-      appLog('core:annex-client', 'warn', 'File tree request failed', { meta: { fingerprint, error: err.message } });
-      resolve([]);
-    });
-    req.on('timeout', () => { req.destroy(); resolve([]); });
+  return requestSatelliteRaw(fingerprint, { method: 'GET', path: `/api/v1/projects/${encodeURIComponent(projectId)}/files/tree${qs}`, timeoutMs: 10_000, maxResponseBytes: 4 * 1024 * 1024 }).then(response => {
+    if (response.status !== 200) throw new Error(`HTTP ${response.status}`);
+    const value: unknown = JSON.parse(response.body.toString('utf8'));
+    if (!Array.isArray(value)) throw new Error('invalid_tree');
+    return value;
   });
 }
 
 /**
- * Read a file from a satellite project via HTTPS REST.
+ * The existing whole-text read contract, including peers without file operations.
+ * Editors that need chunk/version/root binding use requestFileOperation instead.
  */
 export function requestFileRead(fingerprint: string, projectId: string, path: string): Promise<string> {
-  const sat = satellites.get(fingerprint);
-  const qs = `?path=${encodeURIComponent(path)}`;
-  if (!sat || sat.state !== 'connected') {
-    if (!reverseControllerReadReady(fingerprint)) return Promise.resolve('');
-    return requestSatelliteRaw(fingerprint, {
-      method: 'GET', path: `/api/v1/projects/${encodeURIComponent(projectId)}/files/read${qs}`, timeoutMs: 10_000,
-    }).then((response) => {
-      if (response.status === 404) throw new Error('File not found');
-      if (response.status !== 200) throw new Error(`HTTP ${response.status}`);
-      return response.body.toString('utf8');
-    });
-  }
-  const tlsOptions = pinnedTlsOptionsFor(sat.fingerprint);
-
-  return new Promise<string>((resolve, reject) => {
-    const url = satelliteUrl(sat, `/api/v1/projects/${encodeURIComponent(projectId)}/files/read${qs}`);
-    const req = https.get(url, { ...tlsOptions, timeout: 10000 }, (res) => {
-      if (res.statusCode === 404) { res.resume(); reject(new Error('File not found')); return; }
-      if (res.statusCode !== 200) { drainRefusal(sat, res); reject(new Error(`HTTP ${res.statusCode}`)); return; }
-      const chunks: Buffer[] = [];
-      res.on('data', (chunk: Buffer) => chunks.push(chunk));
-      res.on('end', () => resolve(Buffer.concat(chunks).toString('utf-8')));
-    });
-    req.on('error', (err) => reject(err));
-    req.on('timeout', () => { req.destroy(); reject(new Error('Timeout')); });
+  return requestSatelliteRaw(fingerprint, {
+    method: 'GET', path: `/api/v1/projects/${encodeURIComponent(projectId)}/files/read?path=${encodeURIComponent(path)}`,
+    timeoutMs: 10_000, maxResponseBytes: ANNEX_FILE_LIMITS.reviewBytes,
+  }).then((response) => {
+    if (response.status !== 200) {
+      let code = `HTTP ${response.status}`;
+      try {
+        const error: unknown = JSON.parse(response.body.toString('utf8'));
+        if (error && typeof error === 'object' && 'error' in error && typeof error.error === 'string') code = error.error;
+      } catch { /* A legacy refusal need not be JSON; preserve the HTTP failure. */ }
+      throw new Error(code);
+    }
+    return response.body.toString('utf8');
   });
 }
 
