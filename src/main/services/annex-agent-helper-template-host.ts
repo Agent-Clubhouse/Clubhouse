@@ -71,7 +71,12 @@ export function createAgentHelperTemplateHost(overrides: Partial<AgentHelperTemp
       const now = deps.generation();
       if (!active || now.pending || now.generation !== generation.generation || !registration.isCurrent()) fail('agent_helper_template_target_changed');
     };
-    const beforeAcceptance = () => { projectCurrent(); if (!witness.current()) fail('agent_helper_template_target_changed'); };
+    const beforeAcceptance = () => {
+      projectCurrent(); if (!witness.current()) fail('agent_helper_template_target_changed');
+      const latest = deps.cached(project.path, original.id);
+      if (latest && (!eligible(latest) || latest.createdAt !== original.createdAt || helperValue(latest) !== helperValue(original)
+        || hash(latest.managed) !== hash(original.managed))) fail('agent_helper_template_stale');
+    };
     const close = async () => { if (active) { active = false; await registration.close(); } };
     try {
       const templates = await deps.templates(), defaultId = await deps.defaultTemplate(), namespace = await deps.namespace(project.path); current(); beforeAcceptance();

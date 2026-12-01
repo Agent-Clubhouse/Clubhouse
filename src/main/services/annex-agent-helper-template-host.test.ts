@@ -105,3 +105,8 @@ it('uses the fresh submit fence after admission HTTP completion, without revivin
   const result = await prepare(); active = false;
   expect(await result.apply('chosen', () => {})).toEqual({ applied: true, persistence: 'observed' });
 });
+
+it('rejects an active-cache choice changed during catalog lookup before returning a stale read projection', async () => {
+  deps.templates = async () => { cached.helperTemplateId = 'newer-local-choice'; return [{ id: 'default', name: 'Default' }, { id: 'chosen', name: 'Chosen' }]; };
+  await expect(prepare()).rejects.toThrow('agent_helper_template_stale'); expect(deps.apply).not.toHaveBeenCalled(); expect(deps.flush).not.toHaveBeenCalled();
+});
