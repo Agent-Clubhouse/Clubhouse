@@ -416,3 +416,5 @@ they never direct a remote caller to inaccessible `read_output` polling.
 Sleeping local agent wires keep `send_message` discoverable. The existing
 sleeping hint and runtime queue behavior remain; this does not auto-wake a
 sleeping local helper or change any wake grants or connection switches.
+
+Deletion batches and remote-create reviews can be answered by a human UI click on any desktop or phone authorized to answer ordinary grants on the origin. The complete review travels in `deleteReview` or `remoteCreateReview`. The existing `reviewedDigest` binds the answer to that exact review; changed, expired or already answered requests are refused at the origin. Agents, MCP tools, Dispatchers and messages cannot answer. Incomplete or oversized reviews show Answer on the host computer.

@@ -1,5 +1,5 @@
 import { createHash } from 'node:crypto';
-import { connectionApprovalInvolves, connectionApprovalView } from '../../shared/approval-routing';
+import { connectionApprovalInvolves, connectionApprovalView, reviewApprovalView } from '../../shared/approval-routing';
 import { askFirst } from './clubhouse-mcp/ask-first';
 import { agentRegistry } from './agent-registry';
 import * as agentConfig from './agent-config';
@@ -25,7 +25,7 @@ vi.mock('./grant-telemetry', async () => {
 import { buildMobileGrantRequests, grantOpenedPayload, grantRowVisibleTo, runGrantCommand, type GrantRequestPlaces } from './mobile-grant-requests';
 import { answerGrantRequest } from './grant-request-answers';
 import {
-  _resetGrantRequestsForTesting, callKey, consumeCallApproval, dropGrantRequestsFor, listGrantRequests, onGrantRequestsChanged, peekGrantRequest, recordGrantRequest,
+  _resetGrantRequestsForTesting, takeGrantRequest, restoreGrantRequest, callKey, consumeCallApproval, dropGrantRequestsFor, listGrantRequests, onGrantRequestsChanged, peekGrantRequest, recordGrantRequest,
   type GrantRequestChange,
 } from './grant-requests';
 import { MobileCommandService, MobileControlError } from './mobile-control';
@@ -133,7 +133,7 @@ describe('grantRequests in the snapshot (#3205)', () => {
     expect(projection(member, true, true)).not.toHaveProperty('pendingGrantRequests');
   });
 
-  it('marks deletion and remote-create reviews read-only without changing the phone projection', () => {
+  it('projects deletion and remote-create reviews to desktop and phone UIs', () => {
     const deletion = recordGrantRequest('delete', {
       kind: 'call', agentId: 'delete', agentName: 'Private agent', projectPath: '/p', actions: ['agent.dispose'], where: 'batch',
       deleteReview: { items: [] }, argumentsText: '{"secret":"never export"}', reason: 'Private reason',
@@ -144,10 +144,9 @@ describe('grantRequests in the snapshot (#3205)', () => {
     }, NOW);
     if (!deletion.ok || !create.ok) throw new Error('not recorded');
     const before = buildMobileGrantRequests(places);
-    expect(projection()).toEqual({
-      grantRequests: [],
-      pendingGrantRequests: [deletion.request, create.request].map((r) => ({ hostLabel: 'Mac Mini', requestId: r.requestId, kind: r.kind, createdAt: r.createdAt })),
-    });
+    expect(projection()).toEqual({ grantRequests: before, pendingGrantRequests: [] });
+    expect(before[0].deleteReview).toEqual({ items: [] });
+    expect(before[1].remoteCreateReview?.name).toBe('Private project');
     expect(projection({ ...member, kind: 'phone' })).toEqual({ grantRequests: before });
     expect(buildMobileGrantRequests(places)).toEqual(before);
   });
@@ -197,7 +196,7 @@ describe('grantRequests in the snapshot (#3205)', () => {
 
   it('leaves out, for the computer that asked, the approval of its own remote create (#3547)', () => {
     const row = { kind: 'call' as const, actions: ['connection.manage'], toolName: 'remote_create_group_project', arguments: JSON.stringify({ machine: 'AA:AA', requestId: 'rc_1' }) };
-    expect(grantRowVisibleTo(row, 'aa:aa')).toBe(false);
+    expect(grantRowVisibleTo(row, 'aa:aa')).toBe(true);
     expect(grantRowVisibleTo(row, PHONE_ID)).toBe(true);
     // Only that tool: the same arguments on another call name no asker.
     expect(grantRowVisibleTo({ ...row, toolName: 'something_else' }, 'aa:aa')).toBe(true);
@@ -540,13 +539,46 @@ describe('grant.answer: the desktop\'s answer, from a phone', () => {
   });
 });
 
-it.each(['mobile', 'annex_desktop'] as const)('rejects deletion batch answers from %s even with controller authorization', async (surface) => {
+it.each([['mobile', false], ['annex_desktop', false], ['mobile', true], ['annex_desktop', true]] as const)('accepts digest-bound human review from %s (create=%s) and refuses stale answers', async (surface, create) => {
   const recorded = recordGrantRequest(callKey('a1', 'delete_agents', {}), {
-    kind: 'call', agentId: 'a1', agentName: 'Ada', projectPath: '/p', actions: ['agent.dispose'], where: 'batch', deleteReview: { items: [] },
+    kind: 'call', agentId: 'a1', agentName: 'Ada', projectPath: '/p', actions: ['agent.dispose'], where: 'batch', ...(create ? { remoteCreateReview: { machine: 'other', machineName: 'Other', name: 'Team', scopeLabel: 'app', membershipLabel: 'none', excluded: [] } } : { deleteReview: { items: [] } }),
   }, NOW, { context: 'exact', asks: [] });
   if (!recorded.ok) throw new Error('not recorded');
-  await expect(withSettingsSurface(surface, 'peer', () => runGrantCommand(command(recorded.request.requestId, 'allow_once'), places, { viewer: 'peer', assertAuthorized: () => {} })))
-    .rejects.toMatchObject({ code: 'grant_answer_not_offered' });
-  expect(listGrantRequests()).toHaveLength(1);
-  expect(consumeCallApproval(callKey('a1', 'delete_agents', {}))).toBe(false);
+  const row = buildMobileGrantRequests(places)[0];
+  const reviewedDigest = createHash('sha256').update(reviewApprovalView(row)!.canonical!).digest('hex');
+  const run = (digest: string) => withSettingsSurface(surface, 'peer', () => runGrantCommand({ ...command(row.requestId, 'allow_once'), reviewedDigest: digest }, places, { viewer: 'peer', assertAuthorized: () => {} }));
+  await expect(withSettingsSurface(surface, 'peer', () => runGrantCommand(command(row.requestId, 'allow_once'), places, { viewer: 'peer', assertAuthorized: () => {} }))).rejects.toMatchObject({ code: 'grant_request_changed' });
+  await expect(run('wrong')).rejects.toMatchObject({ code: 'grant_request_changed' });
+  await expect(run(reviewedDigest)).resolves.toMatchObject({ requestId: row.requestId });
+  await expect(run(reviewedDigest)).rejects.toMatchObject({ code: 'grant_request_not_found' });
+  expect(consumeCallApproval(callKey('a1', 'delete_agents', {}))).toBe(true);
+});
+
+it('refuses an expired reviewed request without consuming its call approval', async () => {
+  const key = callKey('a1', 'delete_agents', {});
+  const recorded = recordGrantRequest(key, { kind: 'call', agentId: 'a1', agentName: 'Ada', projectPath: '/p', actions: ['agent.dispose'], where: 'batch', deleteReview: { items: [] } }, NOW, { context: 'exact', asks: [] });
+  if (!recorded.ok) throw new Error('not recorded');
+  const row = buildMobileGrantRequests(places)[0];
+  const reviewedDigest = createHash('sha256').update(reviewApprovalView(row)!.canonical!).digest('hex');
+  vi.setSystemTime(NOW + GRANT_REQUEST_TTL_MS + 1);
+  await expect(withSettingsSurface('annex_desktop', 'peer', () => runGrantCommand({ ...command(row.requestId, 'allow_once'), reviewedDigest }, places, { viewer: 'peer', assertAuthorized: () => {} }))).rejects.toMatchObject({ code: 'grant_request_not_found' });
+  expect(consumeCallApproval(key)).toBe(false);
+});
+
+it.each(['changed', 'cancelled', 'oversized'] as const)('refuses a %s review after projection', async (change) => {
+  const recorded = recordGrantRequest('review', { kind: 'call', agentId: 'a1', agentName: 'Ada', projectPath: '/p', actions: ['connection.manage'], where: 'team', remoteCreateReview: { machine: 'other', machineName: 'Other', name: 'Team', scopeLabel: 'app', membershipLabel: 'none', excluded: [] } }, NOW);
+  if (!recorded.ok) throw new Error('not recorded');
+  const row = buildMobileGrantRequests(places)[0];
+  const reviewedDigest = createHash('sha256').update(reviewApprovalView(row)!.canonical!).digest('hex');
+  if (change === 'cancelled') dropGrantRequestsFor('a1');
+  else {
+    const taken = takeGrantRequest(row.requestId, true)!;
+    restoreGrantRequest({ ...taken, remoteCreateReview: { ...taken.remoteCreateReview!, name: change === 'oversized' ? 'x'.repeat(21_000) : 'Changed' } }, 'review', NOW);
+  }
+  if (change === 'oversized') {
+    expect(buildMobileGrantRequests(places)[0]).toMatchObject({ reviewUnavailable: true, answers: [] });
+    expect(buildMobileGrantRequests(places)[0].remoteCreateReview).toBeUndefined();
+    expect(JSON.stringify(buildMobileGrantRequests(places)[0]).length).toBeLessThan(20_000);
+  }
+  await expect(withSettingsSurface('annex_desktop', 'peer', () => runGrantCommand({ ...command(row.requestId, 'allow_once'), reviewedDigest }, places, { viewer: 'peer', assertAuthorized: () => {} }))).rejects.toMatchObject({ code: change === 'cancelled' ? 'grant_request_not_found' : 'grant_request_changed' });
 });
