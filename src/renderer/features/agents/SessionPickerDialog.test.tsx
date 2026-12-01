@@ -1,4 +1,4 @@
-import { render, screen, fireEvent, waitFor } from '@testing-library/react';
+import { render, screen, fireEvent, waitFor, act } from '@testing-library/react';
 import { describe, it, expect, vi, beforeEach } from 'vitest';
 import { SessionPickerDialog } from './SessionPickerDialog';
 import { DISPATCHER_OFF } from '../../../shared/dispatcher-types';
@@ -126,6 +126,33 @@ describe('SessionPickerDialog', () => {
     });
   });
 
+  it('shows a local list failure and allows a successful retry instead of claiming the list is empty', async () => {
+    vi.mocked(window.clubhouse.agent.listSessions).mockRejectedValueOnce(new Error('Local session read failed'));
+    renderDialog();
+    expect(await screen.findByRole('alert')).toHaveTextContent('Local session read failed');
+    expect(screen.queryByText('No sessions found')).not.toBeInTheDocument();
+    fireEvent.click(screen.getByRole('button', { name: 'Retry' }));
+    expect(await screen.findByText('Feature Work')).toBeInTheDocument();
+    expect(screen.queryByRole('alert')).not.toBeInTheDocument();
+  });
+
+  it('keeps local session renaming working and shows a rename refusal without losing the typed name', async () => {
+    renderDialog();
+    await screen.findByText('Feature Work');
+    fireEvent.click(screen.getAllByTitle('Rename')[0]);
+    fireEvent.change(screen.getByPlaceholderText('Enter a name...'), { target: { value: 'Saved name' } });
+    vi.mocked(window.clubhouse.agent.listSessions).mockResolvedValue([{ ...mockSessions[0], friendlyName: 'Saved name' }]);
+    fireEvent.submit(screen.getByPlaceholderText('Enter a name...').closest('form')!);
+    expect(await screen.findByText('Saved name')).toBeInTheDocument();
+    expect(window.clubhouse.agent.updateSessionName).toHaveBeenCalledWith('/projects/test', 'agent-1', mockSessions[0].sessionId, 'Saved name');
+    vi.mocked(window.clubhouse.agent.updateSessionName).mockRejectedValueOnce(new Error('Name storage refused'));
+    fireEvent.click(screen.getAllByTitle('Rename')[0]);
+    fireEvent.change(screen.getByPlaceholderText('Enter a name...'), { target: { value: 'Keep this name' } });
+    fireEvent.submit(screen.getByPlaceholderText('Enter a name...').closest('form')!);
+    expect(await screen.findByRole('alert')).toHaveTextContent('Name storage refused');
+    expect(screen.getByPlaceholderText('Enter a name...')).toHaveValue('Keep this name');
+  });
+
   it('allows manual session ID entry', async () => {
     renderDialog();
     await waitFor(() => {
@@ -209,5 +236,132 @@ describe('SessionPickerDialog', () => {
     expect(screen.getByTestId('resume-session-1')).toHaveTextContent('Resume');
     fireEvent.click(screen.getByTestId('resume-session-0'));
     expect(onResume).toHaveBeenCalledWith('aaa-bbb-ccc-111');
+  });
+});
+
+
+describe('remote session picker', () => {
+  const remoteTarget = { satelliteId: 'host', agentId: 'host-agent', projectId: 'host-project' };
+  const onResume = vi.fn();
+  const onClose = vi.fn();
+  beforeEach(() => {
+    vi.clearAllMocks();
+    onResume.mockReset().mockResolvedValue(undefined);
+    window.clubhouse.annexClient.sessionList = vi.fn().mockResolvedValue(mockSessions);
+    window.clubhouse.agent.listSessions = vi.fn();
+    window.clubhouse.agent.updateSessionName = vi.fn();
+  });
+  const show = () => render(<SessionPickerDialog agentId="remote||host||host-agent" orchestrator="codex-cli" remoteTarget={remoteTarget} onResume={onResume} onClose={onClose} />);
+
+  it('reads the selected host list without local filesystem calls, manual IDs or fake Rename controls', async () => {
+    show();
+    expect(await screen.findByText('Feature Work')).toBeInTheDocument();
+    expect(window.clubhouse.annexClient.sessionList).toHaveBeenCalledWith('host', 'host-agent', 'host-project', 'codex-cli');
+    expect(window.clubhouse.agent.listSessions).not.toHaveBeenCalled();
+    expect(window.clubhouse.agent.updateSessionName).not.toHaveBeenCalled();
+    expect(screen.queryByTitle('Rename')).not.toBeInTheDocument();
+    expect(screen.queryByPlaceholderText('Or enter a session ID...')).not.toBeInTheDocument();
+    expect(screen.getByText(/Session renaming is not available remotely yet/)).toBeInTheDocument();
+  });
+
+  it('shows a failed host read, then retries without local fallback', async () => {
+    vi.mocked(window.clubhouse.annexClient.sessionList).mockRejectedValueOnce(new Error('Host disconnected'));
+    show();
+    expect(await screen.findByRole('alert')).toHaveTextContent('Host disconnected');
+    expect(screen.queryByText('No sessions found')).not.toBeInTheDocument();
+    fireEvent.click(screen.getByRole('button', { name: 'Retry' }));
+    expect(await screen.findByText('Feature Work')).toBeInTheDocument();
+    expect(window.clubhouse.agent.listSessions).not.toHaveBeenCalled();
+  });
+
+  it('reports malformed host lists as failures and offers no arbitrary ID entry', async () => {
+    vi.mocked(window.clubhouse.annexClient.sessionList).mockResolvedValue({ error: 'unexpected' });
+    show();
+    expect(await screen.findByRole('alert')).toHaveTextContent('invalid session list');
+    expect(screen.queryByPlaceholderText('Or enter a session ID...')).not.toBeInTheDocument();
+    expect(onResume).not.toHaveBeenCalled();
+  });
+
+  it('waits for host-confirmed resume once before closing, including a double click', async () => {
+    let finish!: () => void;
+    onResume.mockImplementationOnce(() => new Promise<void>((resolve) => { finish = resolve; }));
+    show();
+    const resume = await screen.findByTestId('resume-session-0');
+    fireEvent.click(resume);
+    fireEvent.click(resume);
+    fireEvent.keyDown(document, { key: 'Escape' });
+    expect(onResume).toHaveBeenCalledOnce();
+    expect(onResume).toHaveBeenCalledWith(mockSessions[0].sessionId);
+    expect(onClose).not.toHaveBeenCalled();
+    expect(resume).toBeDisabled();
+    await act(async () => finish());
+    await waitFor(() => expect(onClose).toHaveBeenCalledOnce());
+  });
+
+  it('keeps the list and selected session when the host refuses resume, then permits a confirmed retry', async () => {
+    onResume.mockRejectedValueOnce(new Error('Host refused resume'));
+    show();
+    fireEvent.click(await screen.findByTestId('resume-session-0'));
+    expect(await screen.findByRole('alert')).toHaveTextContent('Host refused resume');
+    expect(screen.getByTestId('session-entry-0')).toHaveAttribute('data-selected', 'true');
+    expect(screen.getByText('Feature Work')).toBeInTheDocument();
+    expect(onClose).not.toHaveBeenCalled();
+    expect(window.clubhouse.annexClient.sessionList).toHaveBeenCalledOnce();
+    fireEvent.click(screen.getByTestId('resume-session-0'));
+    await waitFor(() => expect(onClose).toHaveBeenCalledOnce());
+    expect(onResume).toHaveBeenCalledTimes(2);
+  });
+
+  it('keeps the explicitly chosen blocked-session Start fresh action with the original host ID', async () => {
+    vi.mocked(window.clubhouse.annexClient.sessionList).mockResolvedValue([{ ...mockSessions[0], blocked: true }]);
+    show();
+    expect(await screen.findByTestId('resume-session-0')).toHaveTextContent('Start fresh');
+    fireEvent.click(screen.getByTestId('resume-session-0'));
+    await waitFor(() => expect(onClose).toHaveBeenCalledOnce());
+    expect(onResume).toHaveBeenCalledWith(mockSessions[0].sessionId);
+  });
+
+  it('never offers manual IDs for a valid empty remote list', async () => {
+    vi.mocked(window.clubhouse.annexClient.sessionList).mockResolvedValue([]);
+    show();
+    expect(await screen.findByText('No sessions found')).toBeInTheDocument();
+    expect(screen.queryByText('Enter a session ID manually')).not.toBeInTheDocument();
+    expect(screen.queryByRole('textbox')).not.toBeInTheDocument();
+  });
+
+  it('rejects a late list result after the selected host changes', async () => {
+    let first!: (value: unknown) => void;
+    vi.mocked(window.clubhouse.annexClient.sessionList).mockImplementationOnce(() => new Promise((resolve) => { first = resolve; }))
+      .mockResolvedValueOnce([{ ...mockSessions[1], friendlyName: 'New host session' }]);
+    const view = show();
+    await waitFor(() => expect(window.clubhouse.annexClient.sessionList).toHaveBeenCalledOnce());
+    view.rerender(<SessionPickerDialog agentId="remote||other||next" remoteTarget={{ satelliteId: 'other', agentId: 'next', projectId: 'next-project' }} onResume={onResume} onClose={onClose} />);
+    expect(await screen.findByText('New host session')).toBeInTheDocument();
+    await act(async () => first(mockSessions));
+    expect(screen.getByText('New host session')).toBeInTheDocument();
+    expect(screen.queryByText('Feature Work')).not.toBeInTheDocument();
+    expect(window.clubhouse.agent.listSessions).not.toHaveBeenCalled();
+  });
+
+  it('does not invoke the close callback after the resumed dialog has unmounted', async () => {
+    let finish!: () => void;
+    onResume.mockImplementationOnce(() => new Promise<void>((resolve) => { finish = resolve; }));
+    const view = show();
+    fireEvent.click(await screen.findByTestId('resume-session-0'));
+    view.unmount();
+    await act(async () => finish());
+    expect(onClose).not.toHaveBeenCalled();
+  });
+
+  it('does not close a replacement host dialog when an old resume request completes', async () => {
+    let finish!: () => void;
+    onResume.mockImplementationOnce(() => new Promise<void>((resolve) => { finish = resolve; }));
+    const view = show();
+    fireEvent.click(await screen.findByTestId('resume-session-0'));
+    view.rerender(<SessionPickerDialog agentId="remote||other||next" remoteTarget={{ satelliteId: 'other', agentId: 'next', projectId: 'next-project' }} onResume={onResume} onClose={onClose} />);
+    await screen.findByText('Feature Work');
+    await act(async () => finish());
+    expect(onClose).not.toHaveBeenCalled();
+    expect(screen.getByTestId('session-picker-dialog')).toBeInTheDocument();
   });
 });
