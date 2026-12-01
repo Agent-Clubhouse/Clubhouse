@@ -144,6 +144,28 @@ describe('preload IPC bridge', () => {
     expect(invoke).toHaveBeenCalledTimes(2);
   });
 
+  it.each([undefined, 'Continue this conversation'])('passes the selected remote session and optional task through the session resume bridge (%s)', async message => {
+    const receipt = { version: 1, agentId: 'agent', sessionId: 'native-session', resumed: true, started: true };
+    invoke.mockResolvedValueOnce(receipt);
+    await expect(api.annexClient.sessionResume('host', 'agent', 'native-session', message)).resolves.toBe(receipt);
+    expect(invoke).toHaveBeenLastCalledWith('annex-client:session-resume', 'host', 'agent', 'native-session', message);
+    invoke.mockRejectedValueOnce(new Error('Selected session unavailable'));
+    await expect(api.annexClient.sessionResume('host', 'agent', 'native-session', message)).rejects.toThrow('Selected session unavailable');
+    expect(invoke).toHaveBeenCalledTimes(2);
+    expect(send).not.toHaveBeenCalled();
+  });
+
+  it('passes remote session-list rows and failures through without local history fallback', async () => {
+    const rows = [{ sessionId: 'native-session', title: 'Host conversation' }];
+    invoke.mockResolvedValueOnce(rows);
+    await expect(api.annexClient.sessionList('host', 'agent', 'project', 'codex-cli')).resolves.toBe(rows);
+    expect(invoke).toHaveBeenLastCalledWith('annex-client:session-list', 'host', 'agent', 'project', 'codex-cli');
+    invoke.mockRejectedValueOnce(new Error('Host unavailable'));
+    await expect(api.annexClient.sessionList('host', 'agent', 'project')).rejects.toThrow('Host unavailable');
+    expect(invoke).toHaveBeenLastCalledWith('annex-client:session-list', 'host', 'agent', 'project', undefined);
+    expect(invoke).toHaveBeenCalledTimes(2);
+  });
+
   describe('pty', () => {
     it('marshals shell creation and returns the handler result', async () => {
       await expect(api.pty.spawnShell('agent-1', '/projects/demo')).resolves.toBe('bridge-result');

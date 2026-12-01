@@ -10,6 +10,7 @@ import { useAnnexClientStore, satellitePtyDataBus } from '../../stores/annexClie
 import { isRemoteAgentId, parseNamespacedId } from '../../stores/remoteProjectStore';
 import { attachClipboardHandlers, type ClipboardImageData } from '../terminal/clipboard';
 import { useFileDrop } from '../terminal/useFileDrop';
+import { useRemoteTerminalDrop } from '../terminal/useRemoteTerminalDrop';
 import { useTerminalFit, isTerminalAtBottom, hasMeasurableSize, type PtySize, type TerminalFitControls } from '../terminal/useTerminalFit';
 import { createTerminalRenderDiagnostics, type TerminalRenderDiagnostics } from '../terminal/render-diagnostics';
 import { unseenPtySuffix, isAsciiBinary, writeAsync } from '../terminal/pty-stream';
@@ -85,6 +86,8 @@ export function AgentTerminal({ agentId, focused, zoneThemeId }: Props) {
 
   const isRemote = isRemoteAgentId(agentId);
   const remoteParts = useMemo(() => isRemote ? parseNamespacedId(agentId) : null, [agentId, isRemote]);
+  const dropHost = useAnnexClientStore(s => remoteParts ? s.satellites.find(sat => sat.id === remoteParts.satelliteId)?.fingerprint : undefined);
+  const remoteDrop = useRemoteTerminalDrop(dropHost, remoteParts?.agentId ?? agentId, agentId);
   const sendPtyInput = useAnnexClientStore((s) => s.sendPtyInput);
   const sendClipboardImage = useAnnexClientStore((s) => s.sendClipboardImage);
   const requestPtyBufferSnapshot = useAnnexClientStore((s) => s.requestPtyBufferSnapshot);
@@ -652,7 +655,8 @@ export function AgentTerminal({ agentId, focused, zoneThemeId }: Props) {
       }
       window.clubhouse.pty.write(agentId, data);
       terminalRef.current?.focus();
-    }, [agentId, isRemote, showRemoteBanner])
+    }, [agentId, isRemote, showRemoteBanner]),
+    isRemote ? (files => { void remoteDrop.drop(files); }) : undefined
   );
 
   return (
@@ -703,8 +707,14 @@ export function AgentTerminal({ agentId, focused, zoneThemeId }: Props) {
       {isDragOver && (
         <div className="absolute inset-0 bg-black/40 flex items-center justify-center pointer-events-none z-10">
           <span className="text-white/90 text-sm font-medium">
-            {isRemote ? 'File drop not supported on remote' : 'Drop to insert path'}
+            {isRemote ? 'Drop to upload on supported hosts' : 'Drop to insert path'}
           </span>
+        </div>
+      )}
+      {isRemote && remoteDrop.feedback && (
+        <div role="status" className="absolute bottom-2 left-2 z-10 bg-surface-0/90 text-xs p-2">
+          {remoteDrop.feedback}
+          {remoteDrop.canCheck && <button type="button" disabled={remoteDrop.busy} onClick={() => void remoteDrop.checkStatus()} className="ml-2 underline">Check status</button>}
         </div>
       )}
       {remoteBanner && (

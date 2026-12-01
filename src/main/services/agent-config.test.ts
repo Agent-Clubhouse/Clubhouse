@@ -2272,6 +2272,23 @@ describe('addSessionEntry', () => {
     return writtenData;
   }
 
+  it('persists nothing when the final session-history commit fence refuses', async () => {
+    const original = { id: 'durable_1', name: 'agent-1', color: 'indigo', createdAt: '2024-01-01', lastSessionId: 'old', sessionHistory: [{ sessionId: 'old', startedAt: 'old', lastActiveAt: 'old' }] };
+    const writes = setupWritableAgents([original]);
+    const before = JSON.stringify(writes);
+    await expect(addSessionEntry(PROJECT_PATH, 'durable_1', { sessionId: 'new', startedAt: 'new', lastActiveAt: 'new' }, () => { throw new Error('Control access changed'); })).rejects.toThrow('Control access changed');
+    expect(JSON.stringify(writes)).toBe(before);
+    expect(await getDurableConfig(PROJECT_PATH, 'durable_1')).toMatchObject({ lastSessionId: 'old', sessionHistory: original.sessionHistory });
+  });
+
+  it('commits session history after a successful final fence', async () => {
+    setupWritableAgents([{ id: 'durable_1', name: 'agent-1', color: 'indigo', createdAt: '2024-01-01' }]);
+    const fence = vi.fn();
+    await addSessionEntry(PROJECT_PATH, 'durable_1', { sessionId: 'new', startedAt: 'new', lastActiveAt: 'new' }, fence);
+    expect(fence).toHaveBeenCalledTimes(1);
+    expect(await getDurableConfig(PROJECT_PATH, 'durable_1')).toMatchObject({ lastSessionId: 'new', sessionHistory: [expect.objectContaining({ sessionId: 'new' })] });
+  });
+
   it('adds a new session entry to an agent with no history', async () => {
     setupWritableAgents([
       { id: 'durable_1', name: 'agent-1', color: 'indigo', createdAt: '2024-01-01' },

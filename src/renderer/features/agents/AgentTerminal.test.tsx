@@ -1,5 +1,6 @@
 import { render, act, fireEvent, screen } from '@testing-library/react';
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
+import { webcrypto } from 'node:crypto';
 import { useThemeStore } from '../../stores/themeStore';
 import { useAgentStore } from '../../stores/agentStore';
 import { useClipboardSettingsStore } from '../../stores/clipboardSettingsStore';
@@ -861,31 +862,48 @@ describe('AgentTerminal', () => {
   });
 
   describe('remote file drop banner', () => {
-    it('shows banner when files are dropped on a remote agent terminal', async () => {
-      // Render first with real timers so requestAnimationFrame runs synchronously
-      // (via the stubGlobal in beforeEach)
-      await act(async () => {
-        render(<AgentTerminal agentId="remote||sat-1||agent-1" />);
-      });
-
-      vi.useFakeTimers();
-
-      const wrapper = screen.getByTestId('agent-terminal').parentElement!;
+    function remoteDropFixture() {
+      // An available selected host is distinct from whether its original stream supports file drops.
+      g.__annexMockState.satellites = [{ id: 'sat-1', fingerprint: 'drop-host', state: 'connected', connectionGeneration: 1 }];
+      const intent = { version: 1 as const, intent: 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa' };
+      const admission = { version: 1 as const, operation: 'bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb', admission: 'a'.repeat(64) };
+      const port = {
+        terminalDropCapture: vi.fn(async () => intent), terminalDropBegin: vi.fn(async () => admission), terminalDropChunk: vi.fn(async () => {}),
+        terminalDropCommit: vi.fn(async () => ({ version: 1 as const, operation: admission.operation, state: 'inserted' as const, files: 1 })), terminalDropStatus: vi.fn(),
+      };
+      Object.assign(window.clubhouse.annexClient, port);
+      window.clubhouse.getPathForFile = vi.fn(() => '/controller/private/test.txt');
       const file = new File(['dummy'], 'test.txt', { type: 'text/plain' });
+      const read = vi.fn(async () => new Uint8Array([100, 117, 109, 109, 121]).buffer);
+      Object.defineProperty(file, 'arrayBuffer', { value: read });
       const files = Object.assign([file], { item: (i: number) => [file][i] });
-      const dataTransfer = { types: ['Files'], files, dropEffect: '' };
-
-      fireEvent.dragOver(wrapper, { dataTransfer });
-      fireEvent.drop(wrapper, { dataTransfer });
-
-      expect(screen.getByTestId('remote-banner')).toBeInTheDocument();
-      expect(screen.getByText('File drop is not supported on remote agents')).toBeInTheDocument();
-
-      // Banner should auto-dismiss after 3 seconds
-      act(() => { vi.advanceTimersByTime(3000); });
-      expect(screen.queryByTestId('remote-banner')).toBeNull();
-
-      vi.useRealTimers();
+      return { ...port, intent, admission, read, dataTransfer: { types: ['Files'], files, dropEffect: '' } };
+    }
+    it('shows truthful unavailable feedback for a remote stream without file-drop support, without reading/transmitting controller paths', async () => {
+      const fixture = remoteDropFixture(); fixture.terminalDropCapture.mockRejectedValueOnce(new Error('annex_stream_scope_unavailable'));
+      await act(async () => { render(<AgentTerminal agentId="remote||sat-1||agent-1" />); });
+      const wrapper = screen.getByTestId('agent-terminal').parentElement!;
+      await act(async () => { fireEvent.dragOver(wrapper, { dataTransfer: fixture.dataTransfer }); fireEvent.drop(wrapper, { dataTransfer: fixture.dataTransfer }); });
+      expect(screen.getByRole('status')).toHaveTextContent('File drop is not supported or not currently available on this host.');
+      expect(fixture.terminalDropCapture).toHaveBeenCalledExactlyOnceWith('drop-host', 'agent-1');
+      expect(fixture.read).not.toHaveBeenCalled(); expect(fixture.terminalDropBegin).not.toHaveBeenCalled(); expect(fixture.terminalDropCommit).not.toHaveBeenCalled();
+      expect(window.clubhouse.getPathForFile).not.toHaveBeenCalled(); expect(window.clubhouse.pty.write).not.toHaveBeenCalled(); expect(g.__annexMockState.sendPtyInput).not.toHaveBeenCalled();
+    });
+    it('uploads bytes once through a ready remote stream and reports insertion without transmitting a controller path or submitting input', async () => {
+      const fixture = remoteDropFixture(), originalCrypto = globalThis.crypto; vi.stubGlobal('crypto', webcrypto);
+      try {
+        await act(async () => { render(<AgentTerminal agentId="remote||sat-1||agent-1" />); });
+        const wrapper = screen.getByTestId('agent-terminal').parentElement!;
+        await act(async () => { fireEvent.dragOver(wrapper, { dataTransfer: fixture.dataTransfer }); fireEvent.drop(wrapper, { dataTransfer: fixture.dataTransfer }); });
+        await act(async () => { await vi.waitFor(() => expect(fixture.terminalDropCommit).toHaveBeenCalledTimes(1)); });
+        expect(screen.getByRole('status')).toHaveTextContent('Files inserted. Paths remain available for 30 minutes.');
+        expect(fixture.terminalDropCapture).toHaveBeenCalledExactlyOnceWith('drop-host', 'agent-1');
+        expect(fixture.terminalDropBegin).toHaveBeenCalledExactlyOnceWith('drop-host', 'agent-1', fixture.intent, { version: 1, files: [{ name: 'test.txt', bytes: 5, digest: expect.stringMatching(/^[a-f0-9]{64}$/) }] });
+        expect(fixture.terminalDropChunk).toHaveBeenCalledExactlyOnceWith('drop-host', fixture.admission, 0, 0, 'ZHVtbXk=');
+        expect(fixture.terminalDropCommit).toHaveBeenCalledExactlyOnceWith('drop-host', fixture.admission); expect(fixture.terminalDropStatus).not.toHaveBeenCalled();
+        expect(window.clubhouse.getPathForFile).not.toHaveBeenCalled(); expect(JSON.stringify(fixture.terminalDropBegin.mock.calls)).not.toContain('/controller/');
+        expect(window.clubhouse.pty.write).not.toHaveBeenCalled(); expect(g.__annexMockState.sendPtyInput).not.toHaveBeenCalled();
+      } finally { vi.stubGlobal('crypto', originalCrypto); }
     });
 
     it('does not show banner for local agent file drop', async () => {
