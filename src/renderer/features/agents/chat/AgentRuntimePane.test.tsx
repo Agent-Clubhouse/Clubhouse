@@ -3,6 +3,8 @@ import { act, fireEvent, render, screen, waitFor } from '@testing-library/react'
 import type { Agent } from '../../../../shared/types';
 import { useChatStore } from '../../../stores/chatStore';
 import { useProjectStore } from '../../../stores/projectStore';
+import { useToastStore } from '../../../stores/toastStore';
+import { useRemoteProjectStore } from '../../../stores/remoteProjectStore';
 import { useAgentStore } from '../../../stores/agentStore';
 import { AgentRuntimePane, resetChatFlagCache, switchAgentRuntime } from './AgentRuntimePane';
 import { chatFixture, FIXTURE_AGENT_ID } from './fixtures';
@@ -33,7 +35,12 @@ function setRuntime(chat: boolean, chatAvailable: boolean) {
 describe('AgentRuntimePane', () => {
   beforeEach(() => {
     resetChatFlagCache();
-    useChatStore.setState({ agents: {}, loading: {}, loaded: {} });
+    useChatStore.setState({ agents: {}, loading: {}, loaded: {}, live: {} });
+    useAgentStore.setState({ agentDetailedStatus: {} });
+    useRemoteProjectStore.setState({ remoteAgents: {}, remoteAgentDetailedStatus: {} });
+    useToastStore.setState({ toasts: [] });
+    Object.assign(api.agent, { switchRuntime: vi.fn(async (_projectId: string, id: string, runtime: 'chat' | 'terminal') => ({ agentId: id, runtime, sessionId: 'native-1', resumed: true })) });
+    Object.assign(api.annexClient, { runtimeInfo: vi.fn().mockRejectedValue(new Error('404')), runtimeSwitch: vi.fn() });
     api.chat.readTranscript = vi.fn(async () => []);
     useProjectStore.setState({ projects: [{ id: 'proj-1', name: 'Clubhouse', path: '/work/clubhouse' }] } as never);
   });
@@ -117,6 +124,104 @@ describe('AgentRuntimePane', () => {
       expect(api.chat.readTranscript).not.toHaveBeenCalled();
       // No History (it reads this machine's transcripts).
       expect(screen.queryByRole('button', { name: 'History' })).not.toBeInTheDocument();
+    });
+
+    const runtimeInfo = (runtime: 'chat' | 'terminal', chatAvailable = true, switchAvailable = true) => ({ agentId: 'durable_chat', runtime, chat: runtime === 'chat', chatAvailable, switchAvailable, nextRuntime: runtime, sessionId: 'host-session', running: true });
+    const connect = async () => {
+      const { useAnnexClientStore } = await import('../../../stores/annexClientStore');
+      useAnnexClientStore.setState({ satellites: [{ id: SAT, alias: 'Studio', state: 'connected' }] } as never);
+      useRemoteProjectStore.setState({ remoteAgents: { [remote.id]: { ...remote, executionMode: 'pty' } } });
+    };
+
+    it('uses host runtime and switching capability when this controller Chat flag is off', async () => {
+      setFlag(false);
+      await connect();
+      vi.mocked(api.annexClient.runtimeInfo).mockResolvedValue(runtimeInfo('chat'));
+      render(<AgentRuntimePane agent={{ ...remote, executionMode: 'pty' }} terminal={terminal} />);
+      await screen.findByTestId('chat-view');
+      expect(screen.getByRole('radio', { name: 'Terminal' })).toBeInTheDocument();
+      expect(api.chat.getAgentRuntime).not.toHaveBeenCalled();
+      expect(api.annexClient.runtimeInfo).toHaveBeenCalledWith(SAT, 'durable_chat');
+    });
+
+    it('does not offer entry to Chat when the host says Chat is unavailable, even with controller Chat enabled', async () => {
+      setFlag(true); await connect();
+      vi.mocked(api.annexClient.runtimeInfo).mockResolvedValue(runtimeInfo('terminal', false));
+      render(<AgentRuntimePane agent={{ ...remote, executionMode: 'pty' }} terminal={terminal} />);
+      await waitFor(() => expect(api.annexClient.runtimeInfo).toHaveBeenCalled());
+      expect(screen.queryByRole('radio', { name: 'Chat' })).not.toBeInTheDocument();
+      expect(screen.getByTestId('fake-terminal')).toBeInTheDocument();
+    });
+
+    it('keeps older-host Chat visible but hides switching after an unavailable runtime route', async () => {
+      setFlag(false); await connect();
+      vi.mocked(api.annexClient.runtimeInfo).mockRejectedValue(new Error('404 runtime route unavailable'));
+      render(<AgentRuntimePane agent={{ ...remote, executionMode: 'chat' }} terminal={terminal} />);
+      await screen.findByTestId('chat-view');
+      expect(screen.queryByRole('radio', { name: 'Terminal' })).not.toBeInTheDocument();
+      expect(api.chat.getAgentRuntime).not.toHaveBeenCalled();
+    });
+
+    it('withdraws cached switch capability when the host connection changes to an older runtime route', async () => {
+      setFlag(false); await connect();
+      const { useAnnexClientStore } = await import('../../../stores/annexClientStore');
+      vi.mocked(api.annexClient.runtimeInfo).mockResolvedValue(runtimeInfo('terminal'));
+      render(<AgentRuntimePane agent={{ ...remote, executionMode: 'pty' }} terminal={terminal} />);
+      expect(await screen.findByRole('radio', { name: 'Chat' })).toBeInTheDocument();
+      vi.mocked(api.annexClient.runtimeInfo).mockRejectedValue(new Error('404 runtime route unavailable'));
+      act(() => useAnnexClientStore.setState({ satellites: [{ id: SAT, alias: 'Studio', state: 'disconnected', connectionGeneration: 1 }] } as never));
+      expect(screen.queryByRole('radio', { name: 'Chat' })).not.toBeInTheDocument();
+      act(() => useAnnexClientStore.setState({ satellites: [{ id: SAT, alias: 'Studio', state: 'connected', connectionGeneration: 2 }] } as never));
+      await waitFor(() => expect(api.annexClient.runtimeInfo).toHaveBeenCalledTimes(2));
+      expect(screen.queryByRole('radio', { name: 'Chat' })).not.toBeInTheDocument();
+    });
+
+    it('waits for host confirmation before following the new runtime and updating remote state', async () => {
+      setFlag(false); await connect();
+      vi.mocked(api.annexClient.runtimeInfo).mockResolvedValue(runtimeInfo('terminal'));
+      let complete!: (value: { agentId: string; runtime: 'chat'; sessionId: string; resumed: boolean }) => void;
+      vi.mocked(api.annexClient.runtimeSwitch).mockImplementation(() => new Promise((resolve) => { complete = resolve; }));
+      render(<AgentRuntimePane agent={{ ...remote, executionMode: 'pty' }} terminal={terminal} />);
+      fireEvent.click(await screen.findByRole('radio', { name: 'Chat' }));
+      expect(api.annexClient.runtimeSwitch).toHaveBeenCalledWith(SAT, 'durable_chat', 'chat', 'terminal');
+      expect(useRemoteProjectStore.getState().remoteAgents[remote.id].executionMode).toBe('pty');
+      vi.mocked(api.annexClient.runtimeInfo).mockResolvedValue(runtimeInfo('chat'));
+      await act(async () => { complete({ agentId: 'durable_chat', runtime: 'chat', sessionId: 'host-session', resumed: true }); });
+      expect(await screen.findByTestId('chat-view')).toBeInTheDocument();
+      expect(useRemoteProjectStore.getState().remoteAgents[remote.id].executionMode).toBe('chat');
+      expect(api.agent.switchRuntime).not.toHaveBeenCalled();
+    });
+
+    it('shows host refusal and retains the confirmed terminal runtime', async () => {
+      setFlag(true); await connect();
+      vi.mocked(api.annexClient.runtimeInfo).mockResolvedValue(runtimeInfo('terminal'));
+      vi.mocked(api.annexClient.runtimeSwitch).mockRejectedValue(new Error('The host runtime changed'));
+      render(<AgentRuntimePane agent={{ ...remote, executionMode: 'pty' }} terminal={terminal} />);
+      fireEvent.click(await screen.findByRole('radio', { name: 'Chat' }));
+      await waitFor(() => expect(useToastStore.getState().toasts[0]?.message).toContain('The host runtime changed'));
+      expect(screen.getByTestId('fake-terminal')).toBeInTheDocument();
+      expect(useRemoteProjectStore.getState().remoteAgents[remote.id].executionMode).toBe('pty');
+      expect(screen.queryByTestId('chat-view')).not.toBeInTheDocument();
+    });
+
+    it('rejects a result for a different agent without changing the remote runtime', async () => {
+      await connect();
+      vi.mocked(api.annexClient.runtimeSwitch).mockResolvedValue({ agentId: 'other-agent', runtime: 'chat', sessionId: 'other-session', resumed: true });
+      await expect(switchAgentRuntime({ ...remote, executionMode: 'pty' }, 'chat')).rejects.toThrow('did not confirm');
+      expect(useRemoteProjectStore.getState().remoteAgents[remote.id].executionMode).toBe('pty');
+    });
+
+    it('requires a human interrupt confirmation for a busy remote terminal', async () => {
+      setFlag(false); await connect();
+      useRemoteProjectStore.setState({ remoteAgentDetailedStatus: { [remote.id]: { state: 'working', message: '', timestamp: 1 } } });
+      vi.mocked(api.annexClient.runtimeInfo).mockResolvedValue(runtimeInfo('terminal'));
+      vi.mocked(api.annexClient.runtimeSwitch).mockResolvedValue({ agentId: 'durable_chat', runtime: 'chat', sessionId: 'host-session', resumed: true });
+      render(<AgentRuntimePane agent={{ ...remote, executionMode: 'pty' }} terminal={terminal} />);
+      fireEvent.click(await screen.findByRole('radio', { name: 'Chat' }));
+      expect(await screen.findByText('Interrupt and switch?')).toBeInTheDocument();
+      expect(api.annexClient.runtimeSwitch).not.toHaveBeenCalled();
+      fireEvent.click(screen.getByTestId('confirm-destructive-confirm'));
+      await waitFor(() => expect(api.annexClient.runtimeSwitch).toHaveBeenCalledWith(SAT, 'durable_chat', 'chat', 'terminal'));
     });
 
     it('keeps the terminal for one running in a terminal, or from a satellite that doesn\'t say', () => {
@@ -265,22 +370,19 @@ describe('AgentRuntimePane', () => {
     setFlag(true);
     setRuntime(true, true);
     api.chat.readTranscript = vi.fn(async () => chatFixture('codex', 'conversation'));
-    const updateDurableConfig = vi.fn(async () => {});
-    const config = { id: FIXTURE_AGENT_ID, name: 'gallant-swift', color: 'emerald', lastSessionId: 'native-1', orchestrator: 'codex-cli' };
+    const updateDurableConfig = vi.fn();
     api.agent.updateDurableConfig = updateDurableConfig as typeof api.agent.updateDurableConfig;
-    api.agent.getDurableConfig = vi.fn(async () => config) as unknown as typeof api.agent.getDurableConfig;
-    const killAgent = vi.fn(async () => {});
-    const spawnDurableAgent = vi.fn(async () => FIXTURE_AGENT_ID);
+    const killAgent = vi.fn();
+    const spawnDurableAgent = vi.fn();
     useAgentStore.setState({ killAgent, spawnDurableAgent } as never);
 
     render(<AgentRuntimePane agent={agent} terminal={terminal} />);
     await screen.findByTestId('chat-turn-footer');
     fireEvent.click(screen.getByRole('radio', { name: 'Terminal' }));
-    await waitFor(() => expect(spawnDurableAgent).toHaveBeenCalled());
-    expect(updateDurableConfig).toHaveBeenCalledWith('/work/clubhouse', FIXTURE_AGENT_ID, { runtimeMode: 'terminal' });
-    // Waits for the exit so the respawn resumes the session the old process just saved.
-    expect(killAgent).toHaveBeenCalledWith(FIXTURE_AGENT_ID, '/work/clubhouse', { waitForExit: true });
-    expect(spawnDurableAgent).toHaveBeenCalledWith('proj-1', '/work/clubhouse', config, true);
+    await waitFor(() => expect(api.agent.switchRuntime).toHaveBeenCalledWith('proj-1', FIXTURE_AGENT_ID, 'terminal'));
+    expect(updateDurableConfig).not.toHaveBeenCalled();
+    expect(killAgent).not.toHaveBeenCalled();
+    expect(spawnDurableAgent).not.toHaveBeenCalled();
   });
 
   it('asks before switching during a turn', async () => {
@@ -296,8 +398,10 @@ describe('AgentRuntimePane', () => {
     fireEvent.click(screen.getByRole('radio', { name: 'Terminal' }));
     expect(await screen.findByText('Interrupt and switch?')).toBeInTheDocument();
     expect(killAgent).not.toHaveBeenCalled();
+    expect(api.agent.switchRuntime).not.toHaveBeenCalled();
     fireEvent.click(screen.getByTestId('confirm-destructive-confirm'));
-    await waitFor(() => expect(killAgent).toHaveBeenCalled());
+    await waitFor(() => expect(api.agent.switchRuntime).toHaveBeenCalledWith('proj-1', FIXTURE_AGENT_ID, 'terminal'));
+    expect(killAgent).not.toHaveBeenCalled();
   });
 
   it('asks before switching a busy terminal agent to chat', async () => {
@@ -344,16 +448,18 @@ describe('AgentRuntimePane', () => {
   });
 });
 
-describe('switchAgentRuntime saved policy verification', () => {
-  it('refuses unreadable storage before a runtime write, stop or restart can recover it', async () => {
+describe('switchAgentRuntime host policy verification', () => {
+  it('lets the main primitive refuse unreadable policy without renderer writes or restart', async () => {
     useProjectStore.setState({ projects: [{ id: 'proj-1', path: '/work/clubhouse' }] } as never);
-    api.agent.getDurableConfig = vi.fn().mockRejectedValue(new Error('Cannot verify saved policy'));
+    Object.assign(api.agent, { switchRuntime: vi.fn().mockRejectedValue(new Error('Cannot verify saved policy')) });
+    api.agent.getDurableConfig = vi.fn();
     api.agent.updateDurableConfig = vi.fn();
     const killAgent = vi.fn();
     const spawnDurableAgent = vi.fn();
     useAgentStore.setState({ killAgent, spawnDurableAgent } as never);
     await expect(switchAgentRuntime(agent, 'chat')).rejects.toThrow('Cannot verify saved policy');
-    expect(api.agent.getDurableConfig).toHaveBeenCalledWith('/work/clubhouse', agent.id, true);
+    expect(api.agent.switchRuntime).toHaveBeenCalledWith('proj-1', agent.id, 'chat');
+    expect(api.agent.getDurableConfig).not.toHaveBeenCalled();
     expect(api.agent.updateDurableConfig).not.toHaveBeenCalled();
     expect(killAgent).not.toHaveBeenCalled();
     expect(spawnDurableAgent).not.toHaveBeenCalled();

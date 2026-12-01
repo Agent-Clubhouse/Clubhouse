@@ -13,11 +13,12 @@
 
 import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import type { Agent } from '../../../../shared/types';
+import type { AgentRuntimeSwitchResult } from '../../../../shared/agent-runtime-switch';
 import type { AgentRuntimeMode, ChatAgentRuntimeInfo } from '../../../../shared/chat';
 import { chatEventCount, useChatStore } from '../../../stores/chatStore';
 import { useAgentStore } from '../../../stores/agentStore';
 import { useToastStore } from '../../../stores/toastStore';
-import { isRemoteProjectId, parseNamespacedId } from '../../../stores/remoteProjectStore';
+import { isRemoteProjectId, parseNamespacedId, useRemoteProjectStore } from '../../../stores/remoteProjectStore';
 import { useAnnexClientStore } from '../../../stores/annexClientStore';
 import { RemoteChatContext, type RemoteChatInfo } from './remote-chat';
 import { findLocalProject, useLocalProject } from '../../dispatcher/dispatcherStore';
@@ -50,7 +51,8 @@ export function resetChatFlagCache(): void {
   runtimeCache.clear();
 }
 
-const NO_CHAT: ChatAgentRuntimeInfo = { chat: false, live: false, chatAvailable: false };
+interface RuntimeDisplayInfo extends ChatAgentRuntimeInfo { switchAvailable?: boolean; hostRuntimeKnown?: boolean }
+const NO_CHAT: RuntimeDisplayInfo = { chat: false, live: false, chatAvailable: false };
 
 /** For an agent on another desktop, that desktop's name; null for this machine's agents. */
 function useRemoteChatMachine(agent: Agent): RemoteChatInfo | null {
@@ -75,9 +77,9 @@ export function isAgentStarting(agent: Pick<Agent, 'status'>): boolean {
  * was starting, so an answer from before a wake (terminal, since nothing ran)
  * isn't shown for the wake itself (#2206).
  */
-const runtimeCache = new Map<string, { info: ChatAgentRuntimeInfo; starting: boolean }>();
+const runtimeCache = new Map<string, { info: RuntimeDisplayInfo; starting: boolean }>();
 
-function cachedInfo(agentId: string, starting: boolean): ChatAgentRuntimeInfo | null {
+function cachedInfo(agentId: string, starting: boolean): RuntimeDisplayInfo | null {
   const cached = runtimeCache.get(agentId);
   if (!cached || (starting && !cached.starting)) return null;
   return cached.info;
@@ -94,19 +96,22 @@ function cachedInfo(agentId: string, starting: boolean): ChatAgentRuntimeInfo | 
  * "not chat" while a chat runtime swaps sessions, and nothing else would ask
  * again once the swap finished.
  */
-export function useAgentRuntimeInfo(agent: Agent, enabled: boolean): ChatAgentRuntimeInfo | null {
+export function useAgentRuntimeInfo(agent: Agent, enabled: boolean, revision = 0): RuntimeDisplayInfo | null {
   const starting = isAgentStarting(agent);
   // Tagged with the agent id, so a result for a different agent is never shown,
   // and with whether it was set for an eligible agent, so the NO_CHAT set
   // before the flag loaded is never returned once it has (#2206).
-  const [entry, setEntry] = useState<{ agentId: string; eligible: boolean; info: ChatAgentRuntimeInfo | null }>(() => ({ agentId: agent.id, eligible: true, info: cachedInfo(agent.id, starting) }));
+  const [entry, setEntry] = useState<{ agentId: string; eligible: boolean; info: RuntimeDisplayInfo | null; hostKey?: string }>(() => ({ agentId: agent.id, eligible: true, info: cachedInfo(agent.id, starting) }));
   const chatSession = useChatStore((s) => s.agents[agent.id]?.sessionId ?? null);
   // A chat runtime runs it, as far as this window's chat events (or main's last answer) say.
   const chatLive = useChatStore((s) => s.live[agent.id] === true);
   const [recheck, setRecheck] = useState(0);
   const projectPath = useLocalProject(agent.projectId)?.path;
   const remote = isRemoteProjectId(agent.projectId);
-  const eligible = enabled && !remote && agent.kind === 'durable';
+  const remoteAddress = remote ? parseNamespacedId(agent.id) : null;
+  const remoteConnection = useAnnexClientStore((state) => remoteAddress ? state.satellites.find((satellite) => satellite.id === remoteAddress.satelliteId) : undefined);
+  const remoteReadKey = remote ? `${remoteAddress?.satelliteId}:${remoteConnection?.connectionGeneration ?? 0}:${remoteConnection?.snapshotReceipt ?? ''}:${remoteConnection?.state ?? ''}:${revision}:${agent.status}:${agent.executionMode ?? ''}` : '';
+  const eligible = agent.kind === 'durable' && (remote ? remoteConnection?.state === 'connected' : enabled);
   useEffect(() => {
     if (!eligible) { setEntry({ agentId: agent.id, eligible: false, info: NO_CHAT }); return; }
     // Drop a NO_CHAT left from before the flag loaded: until the answer comes, it's the last known runtime or unknown.
@@ -116,9 +121,9 @@ export function useAgentRuntimeInfo(agent: Agent, enabled: boolean): ChatAgentRu
     });
     let cancelled = false;
     const eventsBefore = chatEventCount(agent.id);
-    const apply = (info: ChatAgentRuntimeInfo) => {
+    const apply = (info: RuntimeDisplayInfo) => {
       if (cancelled) return;
-      if (!info.chat && chatEventCount(agent.id) !== eventsBefore && useChatStore.getState().live[agent.id] === true) {
+      if (!remote && !info.chat && chatEventCount(agent.id) !== eventsBefore && useChatStore.getState().live[agent.id] === true) {
         // Chat events arrived while this answer was in flight and say chat runs
         // the agent: the answer is older than them. Ask again, keeping the view.
         setRecheck((n) => n + 1);
@@ -128,49 +133,73 @@ export function useAgentRuntimeInfo(agent: Agent, enabled: boolean): ChatAgentRu
       // Status surfaces overlay chat state only while chat runs the agent (#2208),
       // not while it is only starting into chat.
       useChatStore.getState().setRuntimeLive(agent.id, isChatLive(info));
-      setEntry({ agentId: agent.id, eligible: true, info });
+      setEntry({ agentId: agent.id, eligible: true, info, hostKey: remoteReadKey });
     };
-    window.clubhouse.chat.getAgentRuntime(agent.id, agent.orchestrator, { projectPath, starting })
-      .then((r) => apply(r ?? NO_CHAT))
-      .catch(() => apply(NO_CHAT));
+    if (remoteAddress) {
+      Promise.resolve().then(() => window.clubhouse.annexClient.runtimeInfo(remoteAddress.satelliteId, remoteAddress.agentId)).then((value) => {
+        if (!value || value.agentId !== remoteAddress.agentId || typeof value.chat !== 'boolean'
+          || typeof value.chatAvailable !== 'boolean' || typeof value.switchAvailable !== 'boolean'
+          || !['chat', 'terminal'].includes(value.runtime)) { apply(NO_CHAT); return; }
+        apply({ chat: value.chat, live: value.chat, chatAvailable: value.chatAvailable,
+          switchAvailable: value.switchAvailable, hostRuntimeKnown: true });
+      }).catch(() => apply(NO_CHAT));
+    } else {
+      window.clubhouse.chat.getAgentRuntime(agent.id, agent.orchestrator, { projectPath, starting })
+        .then((r) => apply(r ?? NO_CHAT))
+        .catch(() => apply(NO_CHAT));
+    }
     return () => { cancelled = true; };
-  }, [eligible, agent.id, agent.orchestrator, agent.status, chatSession, projectPath, starting, recheck]);
+  }, [eligible, agent.id, agent.orchestrator, agent.status, chatSession, projectPath, starting, recheck, revision, agent.executionMode, remoteAddress?.satelliteId, remoteAddress?.agentId, remoteConnection?.state, remoteConnection?.connectionGeneration, remoteConnection?.snapshotReceipt, remoteReadKey]);
   const showsTerminal = eligible && entry.agentId === agent.id && entry.eligible && entry.info?.chat === false;
   useEffect(() => {
     // Chat events after a "not chat" answer: chat runs it now, so ask again.
     if (showsTerminal && chatLive) setRecheck((n) => n + 1);
   }, [showsTerminal, chatLive]);
   if (!eligible) return NO_CHAT;
-  if (entry.agentId !== agent.id || !entry.eligible) return cachedInfo(agent.id, starting);
-  return entry.info;
+  if (entry.agentId !== agent.id || !entry.eligible) {
+    const cached = cachedInfo(agent.id, starting);
+    return remote && cached ? { ...cached, switchAvailable: false } : cached;
+  }
+  return remote && entry.info && entry.hostKey !== remoteReadKey ? { ...entry.info, switchAvailable: false } : entry.info;
 }
 
 /** Restart a durable agent in the other runtime, resuming its CLI session. */
-export async function switchAgentRuntime(agent: Agent, mode: AgentRuntimeMode): Promise<void> {
+export async function switchAgentRuntime(agent: Agent, mode: AgentRuntimeMode): Promise<AgentRuntimeSwitchResult> {
   const meta = { agentId: agent.id, to: mode };
-  // Breadcrumbs land on feedback reports (#2098): the mode only, never ids.
   recordBreadcrumb('event', `runtime.switch.${mode}`);
   rendererLog(SWITCH_LOG_NS, 'info', 'Runtime switch requested', { meta });
   try {
-    const project = findLocalProject(agent.projectId);
-    if (!project) throw new Error('Project not found');
-    const api = window.clubhouse.agent;
-    // A restart must verify policy before a settings write can recover storage.
-    await api.getDurableConfig(project.path, agent.id, true);
-    await api.updateDurableConfig(project.path, agent.id, { runtimeMode: mode });
-    const store = useAgentStore.getState();
-    // Wait for the exit: the old process saves its session id as it exits,
-    // and the respawn must resume that session, not the previous one.
-    await store.killAgent(agent.id, project.path, { waitForExit: true });
-    const config = await api.getDurableConfig(project.path, agent.id, true);
-    if (!config) throw new Error('Agent config not found');
-    rendererLog(SWITCH_LOG_NS, 'info', 'Runtime switch: respawning', { meta: { ...meta, resumeSessionId: config.lastSessionId ?? null } });
-    await store.spawnDurableAgent(project.id, project.path, config, !!config.lastSessionId);
+    const remote = isRemoteProjectId(agent.projectId) ? parseNamespacedId(agent.id) : null;
+    if (isRemoteProjectId(agent.projectId) && !remote) throw new Error('Remote agent identity unavailable');
+    let result: AgentRuntimeSwitchResult;
+    if (remote) {
+      const project = parseNamespacedId(agent.projectId);
+      if (!project || project.satelliteId !== remote.satelliteId) throw new Error('Remote agent and project do not identify the same computer');
+      const expectedRuntime = agent.executionMode === 'chat' ? 'chat' : agent.executionMode === 'pty' ? 'terminal' : undefined;
+      result = await window.clubhouse.annexClient.runtimeSwitch(remote.satelliteId, remote.agentId, mode, expectedRuntime);
+      if (!result || result.agentId !== remote.agentId || result.runtime !== mode) throw new Error('The host did not confirm the selected runtime. Refresh the agent before retrying.');
+      useRemoteProjectStore.setState((state) => {
+        const existing = state.remoteAgents[agent.id];
+        return existing ? { remoteAgents: { ...state.remoteAgents, [agent.id]: { ...existing, executionMode: result.runtime === 'chat' ? 'chat' : 'pty' } } } : state;
+      });
+    } else {
+      const project = findLocalProject(agent.projectId);
+      if (!project) throw new Error('Project not found');
+      result = await window.clubhouse.agent.switchRuntime(project.id, agent.id, mode);
+      if (!result || result.agentId !== agent.id || result.runtime !== mode) throw new Error('The runtime switch was not confirmed. Refresh the agent before retrying.');
+      useAgentStore.setState((state) => {
+        const existing = state.agents[agent.id];
+        return existing ? { agents: { ...state.agents, [agent.id]: { ...existing, executionMode: result.runtime === 'chat' ? 'chat' : 'pty' } } } : state;
+      });
+    }
+    const previous = runtimeCache.get(agent.id)?.info;
+    runtimeCache.set(agent.id, { info: { ...(previous ?? NO_CHAT), chat: result.runtime === 'chat', live: result.runtime === 'chat' }, starting: false });
+    useChatStore.getState().setRuntimeLive(agent.id, result.runtime === 'chat');
+    rendererLog(SWITCH_LOG_NS, 'info', 'Runtime switch confirmed', { meta: { ...meta, resumed: result.resumed } });
+    return result;
   } catch (err) {
     recordBreadcrumb('error', `runtime.switch_failed.${mode}`);
-    rendererLog(SWITCH_LOG_NS, 'error', 'Runtime switch failed', {
-      meta: { ...meta, error: err instanceof Error ? err.message : String(err) },
-    });
+    rendererLog(SWITCH_LOG_NS, 'error', 'Runtime switch failed', { meta: { ...meta, error: err instanceof Error ? err.message : String(err) } });
     throw err;
   }
 }
@@ -213,12 +242,15 @@ function RuntimePending({ agentName }: { agentName: string }) {
 export function AgentRuntimePane({ agent, terminal, canSwitch = true, context = 'main' }: Props) {
   const remoteChatMachine = useRemoteChatMachine(agent);
   const flag = useChatFlag();
-  const info = useAgentRuntimeInfo(agent, flag !== null);
+  const [runtimeRevision, setRuntimeRevision] = useState(0);
+  const info = useAgentRuntimeInfo(agent, flag !== null, runtimeRevision);
   // Only a local durable agent can be in chat; everything else is the terminal from the first paint.
   const couldBeChat = agent.kind === 'durable' && !isRemoteProjectId(agent.projectId);
   // Busy in either runtime: chat from its events, the terminal from hook status.
   const chatBusy = useChatStore((s) => isRunningState(s.agents[agent.id]?.state ?? null));
-  const hookState = useAgentStore((s) => s.agentDetailedStatus[agent.id]?.state);
+  const localHookState = useAgentStore((s) => s.agentDetailedStatus[agent.id]?.state);
+  const remoteHookState = useRemoteProjectStore((s) => s.remoteAgentDetailedStatus[agent.id]?.state);
+  const hookState = remoteChatMachine ? remoteHookState : localHookState;
   const terminalBusy = hookState === 'working' || hookState === 'needs_permission';
   const [switching, setSwitching] = useState(false);
   const [confirm, setConfirm] = useState<AgentRuntimeMode | null>(null);
@@ -228,6 +260,7 @@ export function AgentRuntimePane({ agent, terminal, canSwitch = true, context = 
     setSwitching(true);
     try {
       await switchAgentRuntime(agent, mode);
+      setRuntimeRevision((value) => value + 1);
     } catch (err) {
       // telemetry-exempt: shown to the user; chat stays independent of telemetry (research §7.3), which maps chat events itself.
       useToastStore.getState().addToast(`Couldn't switch to ${mode === 'chat' ? 'Chat' : 'Terminal'}: ${err instanceof Error ? err.message : String(err)}`, 'error');
@@ -235,23 +268,6 @@ export function AgentRuntimePane({ agent, terminal, canSwitch = true, context = 
       setSwitching(false);
     }
   }, [agent]);
-
-  // The main pane always gets the toolbar and Agent details; other views show the terminal alone.
-  const plainTerminal = canSwitch ? <MainTerminal agent={agent} terminal={terminal} /> : <>{terminal}</>;
-  // An agent on another desktop running in chat (#2390): its chat view, read and driven through that desktop.
-  // The satellite says which runtime runs it (`executionMode`); older satellites never say, so they keep the terminal.
-  if (remoteChatMachine && agent.executionMode === 'chat') {
-    return (
-      <RemoteChatContext.Provider value={remoteChatMachine}>
-        <Suspense fallback={<RuntimePending agentName={agent.name} />}>
-          <ChatView agent={agent} context={context} switching={false} />
-        </Suspense>
-      </RemoteChatContext.Provider>
-    );
-  }
-  if (!couldBeChat || (flag === false && !info?.chat)) return plainTerminal;
-  // Flag or runtime still loading: a terminal here would flash before ChatView replaces it.
-  if (flag === null || info === null) return <RuntimePending agentName={agent.name} />;
 
   const requestSwitch = (mode: AgentRuntimeMode) => {
     const busy = mode === 'terminal' ? chatBusy : terminalBusy;
@@ -269,6 +285,27 @@ export function AgentRuntimePane({ agent, terminal, canSwitch = true, context = 
       onCancel={() => setConfirm(null)}
     />
   );
+
+  // Remote display and capability come from the host, regardless of this window's Chat flag.
+  if (remoteChatMachine) {
+    const chat = info?.hostRuntimeKnown ? info.chat : agent.executionMode === 'chat';
+    const canChange = canSwitch && info?.switchAvailable === true;
+    if (chat) return <>
+      <RemoteChatContext.Provider value={remoteChatMachine}>
+        <Suspense fallback={<RuntimePending agentName={agent.name} />}>
+          <ChatView agent={agent} context={context} switching={switching} onSwitchToTerminal={canChange ? () => requestSwitch('terminal') : undefined} />
+        </Suspense>
+      </RemoteChatContext.Provider>
+      {confirmDialog}
+    </>;
+    return <>
+      {canChange && info?.chatAvailable ? <MainTerminal agent={agent} terminal={terminal} runtime={{ value: 'terminal', onChange: () => requestSwitch('chat'), disabled: switching }} /> : canSwitch ? <MainTerminal agent={agent} terminal={terminal} /> : <>{terminal}</>}
+      {confirmDialog}
+    </>;
+  }
+  const plainTerminal = canSwitch ? <MainTerminal agent={agent} terminal={terminal} /> : <>{terminal}</>;
+  if (!couldBeChat || (flag === false && !info?.chat)) return plainTerminal;
+  if (flag === null || info === null) return <RuntimePending agentName={agent.name} />;
 
   if (info.chat) {
     // Waking into chat: wait for the chat runtime rather than show the terminal or a chat it can't take yet.
