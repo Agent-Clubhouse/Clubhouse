@@ -28,7 +28,7 @@ export function registerAnnexStatusTools(): void {
       }
     }, options);
   };
-  register('get_annex_status', 'Read this machine, Annex settings and live/duplex counts.', ({ machine, settings, summary }) => ({ machine, settings, summary }));
+  register('get_annex_status', 'Read this machine, Annex settings, live/duplex counts and discovery (mDNS) health. osPermission is always unknown: Clubhouse cannot see the OS Local Network or firewall prompt, and possibleOsBlock only hints at it from socket error codes.', ({ machine, settings, summary, discovery }) => ({ machine, settings, summary, discovery }));
   register('list_annex_peers', 'List paired peers, including offline phones, with last seen and version slots.', (status) => status.peers);
   register('get_annex_peer', 'Read one paired peer and its live links and recent health.', (status, id) => ({ ...status.peers.find((item) => item.id === id),
     links: status.links.filter((item) => item.peerId === id), health: status.health.filter((item) => item.peerId === id) }), 'required');

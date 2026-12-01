@@ -3,6 +3,7 @@ import type { SatelliteConnection, SatelliteState } from '../../stores/annexClie
 import { holdChromeSurface } from '../telemetry';
 import { useClickOutside } from './useClickOutside';
 import type { ShowFilter } from './networkTree';
+import { describeHostAvailability } from '../../../shared/annex-host-availability';
 
 /**
  * Show (#3065): narrows the sidebar's one list to one machine. A dropdown, not
@@ -13,17 +14,18 @@ import type { ShowFilter } from './networkTree';
 
 export const LOCAL_HOST = 'local';
 
-const STATE_LABEL: Record<SatelliteState, string> = {
-  connected: 'Connected',
-  connecting: 'Connecting…',
-  discovering: 'Looking for it…',
-  disconnected: 'Offline',
-};
+/**
+ * What a row says about a machine. A disconnected machine is "Offline" only when
+ * that is all we know; one that needs pairing again or an update says so (DESK-22).
+ */
+function availabilityOf(sat: SatelliteConnection) {
+  return describeHostAvailability(sat, sat.alias);
+}
 
-function StateDot({ state }: { state: SatelliteState | 'local' }) {
-  const color = state === 'local' || state === 'connected'
+function StateDot({ state, attention }: { state: SatelliteState | 'local'; attention?: boolean }) {
+  const color = state === 'local' || (state === 'connected' && !attention)
     ? 'bg-ctp-success'
-    : state === 'disconnected' ? 'bg-surface-2' : 'bg-ctp-warning';
+    : attention ? 'bg-ctp-warning' : state === 'disconnected' ? 'bg-surface-2' : 'bg-ctp-warning';
   return <span aria-hidden="true" className={`w-1.5 h-1.5 rounded-full flex-shrink-0 ${color}`} />;
 }
 
@@ -34,6 +36,12 @@ const Chevron = (
 );
 
 const itemClass = 'w-full px-3 py-1.5 flex items-center gap-2 text-left text-xs text-ctp-subtext1 hover:bg-surface-0 hover:text-ctp-text cursor-pointer';
+
+/** Offline for a reason Retry cannot fix. */
+function needsAction(sat: SatelliteConnection): boolean {
+  const kind = availabilityOf(sat).kind;
+  return kind === 'needs-pairing' || kind === 'update-needed' || kind === 'local-off';
+}
 
 export function ShowMenu({ satellites, show, needsByHost, onShow, onRetry, onAnnexSettings }: {
   satellites: SatelliteConnection[];
@@ -95,9 +103,9 @@ export function ShowMenu({ satellites, show, needsByHost, onShow, onRetry, onAnn
         onClick={() => setOpen((o) => !o)}
         className="w-full h-7 px-2 rounded-md flex items-center gap-2 text-xs text-ctp-subtext1 hover:bg-surface-0 hover:text-ctp-text cursor-pointer"
       >
-        {machine && <StateDot state={machine.state} />}
+        {machine && <StateDot state={machine.state} attention={needsAction(machine)} />}
         <span className="truncate font-medium text-ctp-text">{label}</span>
-        {machine && machine.state !== 'connected' && <span className="text-ctp-overlay1">{STATE_LABEL[machine.state]}</span>}
+        {machine && availabilityOf(machine).kind !== 'connected' && <span className="text-ctp-overlay1">{availabilityOf(machine).label}</span>}
         {hidden > 0 && (
           <span className="ml-auto text-ctp-warning">{hidden} elsewhere<span className="sr-only">, waiting on computers not shown</span></span>
         )}
@@ -123,22 +131,32 @@ export function ShowMenu({ satellites, show, needsByHost, onShow, onRetry, onAnn
                 onClick={() => pick(sat.id)}
                 className={`${itemClass} min-w-0 flex-1`}
               >
-                <StateDot state={sat.state} />
+                <StateDot state={sat.state} attention={needsAction(sat)} />
                 <span className={`truncate ${sat.id === show ? 'text-ctp-text font-medium' : ''}`}>{sat.alias}</span>
-                <span className="text-ctp-overlay1 flex-shrink-0">{STATE_LABEL[sat.state]}</span>
+                <span className="text-ctp-overlay1 flex-shrink-0">{availabilityOf(sat).label}</span>
                 {needsLabel(sat.id)}
               </button>
-              {sat.state === 'disconnected' && (
-                <button
-                  type="button"
-                  role="menuitem"
-                  data-testid={`show-retry-${sat.id}`}
-                  onClick={() => onRetry(sat)}
-                  className="flex-shrink-0 px-3 py-1.5 text-xs text-ctp-accent hover:underline cursor-pointer"
-                >
-                  Reconnect
-                </button>
-              )}
+              {sat.state !== 'connected' && (() => {
+                const { action, kind } = availabilityOf(sat);
+                if (action === 'retry') {
+                  return (
+                    <button type="button" role="menuitem" data-testid={`show-retry-${sat.id}`} onClick={() => onRetry(sat)}
+                      className="flex-shrink-0 px-3 py-1.5 text-xs text-ctp-accent hover:underline cursor-pointer">
+                      Reconnect
+                    </button>
+                  );
+                }
+                // Retrying a pairing that no longer works cannot succeed; pairing is in Settings > Annex.
+                if (action === 'settings') {
+                  return (
+                    <button type="button" role="menuitem" data-testid={`show-repair-${sat.id}`} onClick={() => { setOpen(false); onAnnexSettings(); }}
+                      className="flex-shrink-0 px-3 py-1.5 text-xs text-ctp-accent hover:underline cursor-pointer">
+                      {kind === 'needs-pairing' ? 'Pair again' : 'Annex settings'}
+                    </button>
+                  );
+                }
+                return null;
+              })()}
             </div>
           ))}
           <div className="h-px my-1 bg-surface-0" />
