@@ -1,5 +1,6 @@
 import { createHash } from 'node:crypto';
 import { DESKTOP_HUMAN_ANSWER_COMMANDS } from '../../shared/desktop-mobile-commands';
+import { savedPairingIncarnation } from './annex-pairing-incarnation';
 import { MOBILE_COMMAND_TYPES } from '../../shared/mobile-control';
 import { localAnnexClientInfo } from './annex-client-info';
 import { serializeAnnexClientHeader } from '../../shared/annex-client-info';
@@ -6835,6 +6836,16 @@ describe('annex-client', () => {
       vi.mocked(annexIdentity.computeFingerprint).mockImplementation((key: string) => (key === 'sat-pk' ? SAT_FP : 'other'));
       vi.mocked(annexTls.probePeerCertificate).mockResolvedValue({ certPem: 'PROBED-PEM', fingerprint: CERT_COLONS });
       answerPair(200, { token: 't', fingerprint: SAT_FP, publicKey: 'sat-pk', alias: 'Mini', icon: 'server', color: 'teal', tlsCertificateFingerprint: CERT_COLONS });
+    });
+
+    it('mints a fresh private saved incarnation on each accepted client-side pairing', async () => {
+      expect((await annexClient.pairWithLink(await link())).success).toBe(true);
+      const first = vi.mocked(annexPeers.addPeer).mock.calls[0][0], one = savedPairingIncarnation(first)!;
+      expect((await annexClient.pairWithLink(await link())).success).toBe(true);
+      const second = vi.mocked(annexPeers.addPeer).mock.calls[1][0], two = savedPairingIncarnation(second)!;
+      expect(one).toMatch(/^[a-f0-9]{32}$/); expect(two).toMatch(/^[a-f0-9]{32}$/); expect(two).not.toBe(one);
+      expect(JSON.stringify([posted, annexClient.getSatellite(SAT_FP), first, second])).not.toContain(one);
+      expect(JSON.stringify([posted, annexClient.getSatellite(SAT_FP), first, second])).not.toContain(two);
     });
 
     it('pairs from a link: PIN only to the certificate it names, binding sent, answer checked, pin stored', async () => {
