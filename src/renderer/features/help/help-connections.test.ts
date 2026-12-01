@@ -20,7 +20,7 @@ describe('connections help in the new layout', () => {
       const content = topic('agents-connections').content;
       for (const row of [
         '| **See status** |', '| **Read output** |', '| **Check it is reachable** |', '| **Send messages** |', '| **Send files** |',
-        '| **Clear its context** | Clear its conversation | No |', '| **Compact its context** | Compact its conversation | No |', '| **Wake it** |',
+        '| **Clear its context** | Clear its session | No |', '| **Compact its context** | Compact its session | No |', '| **Wake it** |',
       ]) expect(content, row).toContain(row);
       expect(content).toContain("A switch never gives more than the sender's own Clubhouse permissions allow");
     });
