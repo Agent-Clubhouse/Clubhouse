@@ -1,6 +1,7 @@
 import { DELETE_REVIEW_MODE, APPROVAL_FEATURES_HEADER } from '../../shared/approval-features';
 import type { SnapshotVersions } from '../../shared/annex-snapshot-protocol';
 import { serializeAnnexClientHeader, parseAnnexClientInfo, type AnnexClientInfo } from '../../shared/annex-client-info';
+import { ANNEX_STREAM_SCOPE_FEATURE } from '../../shared/annex-stream-scope';
 /**
  * The Annex control connection (#3613 P3). See `annex-control-protocol.ts`.
  *
@@ -522,7 +523,7 @@ export function responseBodyLimit(path: string, method?: ControlMethod): number 
   if (/\/icons\//.test(path)) return ICON_SERVED_MAX_BYTES;
   if (/\/handoffs\/transfer$/.test(path)) return HANDOFF_TRANSFER_BODY_BYTES;
   // The content route caps raw bytes at 8 MiB, then base64 encodes them.
-  if (/\/content(?:\?|$)/.test(path)) return MOBILE_CONTENT_MAX_BASE64 + 64 * 1024;
+  if (/\/content(?:\?|$)/.test(path) || /^\/api\/v1\/mobile\/agents\/[^/?#]+\/attachments\/[^/?#]+(?:\?[^#]*)?$/.test(path)) return MOBILE_CONTENT_MAX_BASE64 + 64 * 1024;
   return CONTROL_FRAME_MAX_BYTES + 64 * 1024;
 }
 function bulkAllowed(link: Link): boolean {
@@ -1104,8 +1105,9 @@ function onSubscribe(link: Link, id: string, snapshotVersions?: SnapshotVersions
     end,
   };
   served.sink = sink;
-  const handle = link.features.has(DELETE_REVIEW_MODE)
-    ? server.subscribe(principal, sink, snapshotVersions, [DELETE_REVIEW_MODE])
+  const subscriptionFeatures = ([DELETE_REVIEW_MODE, ANNEX_STREAM_SCOPE_FEATURE] as const).filter(feature => link.features.has(feature));
+  const handle = subscriptionFeatures.length
+    ? server.subscribe(principal, sink, snapshotVersions, subscriptionFeatures)
     : server.subscribe(principal, sink, snapshotVersions);
   if (!handle) {
     served.ended = true;

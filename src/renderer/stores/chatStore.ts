@@ -1170,6 +1170,9 @@ export const useChatStore = create<ChatStoreState>((set, get) => {
     set((s) => ({ answering: { ...s.answering, [key]: true } }));
     try {
       await send();
+    } catch (error) {
+      if (error instanceof Error && error.message.includes('This request was already answered or has ended.')) throw new Error('That request was already answered or has ended.');
+      throw error;
     } finally {
       set((s) => {
         const answering = { ...s.answering };

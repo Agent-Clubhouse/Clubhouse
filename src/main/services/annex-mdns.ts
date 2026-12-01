@@ -19,6 +19,52 @@ export interface MdnsErrorInfo {
   code: string;
 }
 
+/**
+ * What this process has observed of each mDNS role, kept for status (HOST-07).
+ * Clubhouse cannot see the OS Local Network or firewall prompt, so this only
+ * records what the sockets reported; it is never proof that other computers can see us.
+ */
+interface RoleObservation { startedAt: number; stoppedAt?: number; upAt?: number; lastError?: { code: string; at: number; fatal: boolean } }
+const observed = new Map<MdnsRole, RoleObservation>();
+/** Error codes seen when the OS refuses local-network or multicast traffic. Other codes (no route, no network) have many causes. */
+const OS_BLOCK_CODES = new Set(['EPERM', 'EACCES', 'EHOSTUNREACH']);
+
+export type MdnsObservedState = 'unknown' | 'stopped' | 'error' | 'confirmed' | 'unconfirmed';
+export interface MdnsObservation {
+  state: MdnsObservedState;
+  /** The newest socket error code, only while it still counts against the role. */
+  errorCode?: string;
+  errorAt?: number;
+  /** The error code is one the OS uses when it refuses local-network traffic; a hint, not a finding. */
+  possibleOsBlock: boolean;
+}
+
+/** The advertiser's publish was reported up by the mDNS stack. Says nothing about who can see it. */
+export function markMdnsUp(role: MdnsRole, now = Date.now()): void {
+  const entry = observed.get(role);
+  if (entry && entry.stoppedAt === undefined) entry.upAt = now;
+}
+
+/** The role's instance was shut down on purpose. Callers say so: wrapping `destroy` here would replace what they and their tests hold. */
+export function markMdnsStopped(role: MdnsRole, now = Date.now()): void {
+  const entry = observed.get(role);
+  if (entry && entry.stoppedAt === undefined) entry.stoppedAt = now;
+}
+
+/** What has been observed for `role`; `unknown` when nothing started in this run. */
+export function observeMdns(role: MdnsRole, windowMs: number, now = Date.now()): MdnsObservation {
+  const entry = observed.get(role);
+  if (!entry) return { state: 'unknown', possibleOsBlock: false };
+  const error = entry.lastError;
+  const recent = !!error && error.at > now - windowMs && (entry.upAt === undefined || error.at >= entry.upAt);
+  if (entry.stoppedAt !== undefined) return { state: 'stopped', possibleOsBlock: false };
+  if (recent) {
+    const code = /^[A-Z0-9_]{1,32}$/.test(error!.code) ? error!.code : 'UNKNOWN';
+    return { state: 'error', errorCode: code, errorAt: error!.at, possibleOsBlock: OS_BLOCK_CODES.has(code) };
+  }
+  return { state: entry.upAt !== undefined ? 'confirmed' : 'unconfirmed', possibleOsBlock: false };
+}
+
 /** How often the same error from the same role is logged. */
 const LOG_EVERY_MS = 60_000;
 const lastLogged = new Map<string, number>();
@@ -44,7 +90,10 @@ function logOnce(role: MdnsRole, err: unknown, fatal: boolean): void {
  * `onError` hears each one; a `fatal` one means the instance should be replaced.
  */
 export function createBonjour(role: MdnsRole, onError?: (info: MdnsErrorInfo) => void): InstanceType<typeof Bonjour> {
+  const entry: RoleObservation = { startedAt: Date.now() };
+  observed.set(role, entry);
   const report = (err: unknown, fatal: boolean): void => {
+    entry.lastError = { code: codeOf(err), at: Date.now(), fatal };
     logOnce(role, err, fatal);
     try { onError?.({ fatal, code: codeOf(err) }); } catch { /* telemetry-exempt: a failing handler must not throw out of a socket callback */ }
   };
@@ -60,4 +109,5 @@ export function createBonjour(role: MdnsRole, onError?: (info: MdnsErrorInfo) =>
 /** Test helper: forget which errors were logged. */
 export function resetMdnsLogForTests(): void {
   lastLogged.clear();
+  observed.clear();
 }

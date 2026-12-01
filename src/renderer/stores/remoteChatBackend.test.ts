@@ -73,6 +73,27 @@ describe('chat for an agent on another desktop (#2390)', () => {
     expect(chatAnswer).toHaveBeenLastCalledWith(SAT, expect.objectContaining({ reviewedDigest: 'sha256:full', extras: { message: 'Change the plan' } }));
   });
 
+  it('reuses an exact full review within an epoch and fetches again after an epoch change', async () => {
+    const preview = ev(19, 'permission_request', { requestId: 'cached-review', truncated: { originalBytes: 400000 } });
+    const full = ev(19, 'permission_request', { requestId: 'cached-review', rawInput: { content: 'complete' } });
+    const page = { epoch: 'cache-e1', events: [preview] };
+    chatPage.mockResolvedValueOnce(page).mockResolvedValueOnce({ event: full, digest: 'sha256:cache1' });
+    await readRemoteTranscript(NS);
+    chatPage.mockResolvedValueOnce(page);
+    expect((await readRemoteTranscript(NS)).events).toEqual([{ ...full, agentId: NS }]);
+    expect(chatPage).toHaveBeenCalledTimes(3);
+    chatPage.mockResolvedValueOnce({ ...page, epoch: 'cache-e2' }).mockResolvedValueOnce({ event: full, digest: 'sha256:cache2' });
+    await readRemoteTranscript(NS);
+    expect(chatPage).toHaveBeenCalledTimes(5);
+    await remoteChat.respondPermission(NS, 'sess_live', 'cached-review', 'ok');
+    expect(chatAnswer).toHaveBeenLastCalledWith(SAT, expect.objectContaining({ reviewedDigest: 'sha256:cache2' }));
+  });
+
+  it('removes the Electron wrapper from a local raced answer error', async () => {
+    local.respondPermission.mockRejectedValueOnce(new Error("Error invoking remote method 'chat:respond-permission': Error: This request was already answered or has ended."));
+    await expect(useChatStore.getState().respondPermission('local-agent', 'r', 'ok')).rejects.toThrow(/^That request was already answered or has ended\.$/);
+  });
+
   it('sends only edited plan text, leaving reconstruction of reviewed tool fields to the host', async () => {
     await remoteChat.respondPermission(NS, 'sess_live', 'edited-plan', 'ok', undefined, { updatedInput: { plan: 'Revised', permissionMode: 'acceptEdits' } });
     expect(chatAnswer).toHaveBeenLastCalledWith(SAT, expect.objectContaining({ extras: { updatedInput: { plan: 'Revised' } } }));

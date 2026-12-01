@@ -7,13 +7,14 @@ import { annexEphemeralSession } from './annex-network-profile';
 import { backupUnreadableFile, replaceFileSync } from './settings-store';
 import { appLog } from './log-service';
 import { devicesChanged } from './annex-device-signal';
+import { copySavedPairing, decodeSavedPairing, encodeSavedPairings, freshSavedPairing, savedPairingIncarnation } from './annex-pairing-incarnation';
 
 export const PEER_OBSERVATION_FLUSH_MS = 30_000;
 const PRIVATE_MODE = 0o600;
 const trustSignature = (rows: AnnexPeer[]) => JSON.stringify(rows.map((peer) => ({
   fingerprint: peer.fingerprint, publicKey: peer.publicKey, role: peer.role, kind: peer.kind,
   tlsCertificateFingerprint: peer.tlsCertificateFingerprint, tlsCertificatePem: peer.tlsCertificatePem,
-  pairingId: peer.pairingId, pairedAt: peer.pairedAt, networkPending: peer.networkPending,
+  pairingId: peer.pairingId, pairedAt: peer.pairedAt, networkPending: peer.networkPending, incarnation: savedPairingIncarnation(peer),
 })));
 let current: AnnexPeerStore | undefined;
 let quitHooksInstalled = false;
@@ -24,7 +25,7 @@ function parseMainPeers(raw: string): AnnexPeer[] {
   // them without inferring transport authority or discarding the whole cache.
   // A truncated/non-list store is unreadable, never an empty writable list.
   if (!Array.isArray(rows) || !rows.every((row) => row && typeof row === 'object' && !Array.isArray(row))) throw new Error('annex_peer_store_invalid');
-  return rows as AnnexPeer[];
+  return (rows as AnnexPeer[]).map(decodeSavedPairing);
 }
 function parseTrustedPeers(raw: string): AnnexPeer[] {
   const rows = parseMainPeers(raw);
@@ -64,9 +65,9 @@ export function isStrictPeerSnapshotRow(row: AnnexPeer): boolean {
 const OBSERVATION_FIELDS = new Set(['lastSeen', 'knownHosts', 'hostPorts', 'mainPort', 'sharedEndpoints']);
 // Compare every other field, including unknown retained fields. Observations
 // cannot bless a new row or hide any identity, authority or user-setting change.
-const retainedRowKey = (row: AnnexPeer) => JSON.stringify(Object.fromEntries(
+const retainedRowKey = (row: AnnexPeer) => encodeSavedPairings([copySavedPairing(row, Object.fromEntries(
   Object.entries(row).filter(([key]) => !OBSERVATION_FIELDS.has(key)),
-));
+) as unknown as AnnexPeer)]);
 
 function validateProposedPeers(raw: string, committed: string | undefined): void {
   const rows = parseMainPeers(raw);
@@ -150,15 +151,15 @@ export class AnnexPeerStore {
     if (main.state === 'io-failed') { this.blocked = true; this.report('read-failed'); return []; }
     if (main.state === 'good') {
       this.blocked = false; this.notice = undefined;
-      this.committed = JSON.stringify(main.rows, null, 2);
+      this.committed = encodeSavedPairings(main.rows);
       this.committedTrust = trustSignature(main.rows);
-      return main.rows;
+      return this.migrateIncarnations(main.rows);
     }
     const backup = read(`${this.file}.bak`, parseTrustedPeers);
     this.backupMissing = backup.state === 'missing';
     if (backup.state === 'good') {
       this.blocked = false;
-      this.committed = JSON.stringify(backup.rows, null, 2);
+      this.committed = encodeSavedPairings(backup.rows);
       this.committedTrust = trustSignature(backup.rows);
       this.needsMainRestore = true;
       this.preserveCorruptMain = main.state === 'corrupt';
@@ -170,7 +171,10 @@ export class AnnexPeerStore {
         this.refreshBackup();
         appLog('core:annex', 'warn', 'Recovered Annex pairings from their backup', { meta: { code: 'peer_store_recovered' } });
       } catch { this.report('write-failed'); }
-      return backup.rows;
+      if (this.needsMainRestore && backup.rows.some(row => row.role && row.tlsCertificateFingerprint && !savedPairingIncarnation(row))) {
+        this.blocked = true; return [];
+      }
+      return this.migrateIncarnations(backup.rows);
     }
     if (main.state === 'missing' && backup.state === 'missing') {
       this.blocked = false; this.notice = undefined; this.committed = '[]'; this.committedTrust = trustSignature([]); return [];
@@ -178,6 +182,25 @@ export class AnnexPeerStore {
     this.blocked = true;
     this.report(backup.state === 'io-failed' ? 'read-failed' : 'unreadable');
     return [];
+  }
+
+  /** No newly minted authority is exposed until its private snapshot committed. */
+  private migrateIncarnations(rows: AnnexPeer[]): AnnexPeer[] {
+    const counts = new Map<string, number>();
+    for (const row of rows) if (typeof row.fingerprint === 'string') {
+      const key = row.fingerprint.toLowerCase(); counts.set(key, (counts.get(key) ?? 0) + 1);
+    }
+    let changed = false;
+    const next = rows.map(row => {
+      if (savedPairingIncarnation(row) || !row.role || !row.tlsCertificateFingerprint
+        || typeof row.fingerprint !== 'string' || counts.get(row.fingerprint.toLowerCase()) !== 1 || !isStrictPeerSnapshotRow(row)) return row;
+      changed = true; return freshSavedPairing(row);
+    });
+    if (!changed) return rows;
+    try { this.save(next); return next; }
+    catch { // telemetry-exempt: no private incarnation/error contents; require a fresh durable read.
+      this.blocked = true; this.report('write-failed'); return [];
+    }
   }
 
   private clearPending(): void {
@@ -201,7 +224,7 @@ export class AnnexPeerStore {
   save(rows: AnnexPeer[], explicitReset = false): void {
     if (!this.loaded) this.load();
     if (!explicitReset) this.assertWritable();
-    const body = JSON.stringify(rows, null, 2);
+    const body = encodeSavedPairings(rows);
     if (this.file === null) { this.committed = body; this.committedTrust = trustSignature(rows); this.clearPending(); return; }
     try { validateProposedPeers(body, this.committed); }
     catch (error) { this.report('write-failed'); throw error; }
@@ -222,7 +245,7 @@ export class AnnexPeerStore {
     this.refreshBackup();
   }
 
-  hasCommitted(rows: AnnexPeer[]): boolean { return !this.blocked && this.committed === JSON.stringify(rows, null, 2); }
+  hasCommitted(rows: AnnexPeer[]): boolean { return !this.blocked && this.committed === encodeSavedPairings(rows); }
 
   /** Cache updates are immediate; only their disk snapshot is coalesced. */
   observe(rows: AnnexPeer[]): void {
@@ -230,7 +253,7 @@ export class AnnexPeerStore {
     if (this.file === null) return;
     // Future observation callers cannot accidentally defer an authority change.
     if (trustSignature(rows) !== this.committedTrust) { this.save(rows); return; }
-    const body = JSON.stringify(rows, null, 2);
+    const body = encodeSavedPairings(rows);
     if (body === this.committed) { this.clearPending(); return; }
     this.pending = body;
     if (!this.timer) {
