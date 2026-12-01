@@ -618,7 +618,7 @@ function applyAccess(command: MobileAgentUpdate, config: DurableAgentConfig, pro
 const PATCH_SIDE_EFFECTS: Partial<Record<keyof DurableConfigUpdates, readonly string[]>> = {
   access: ['access', 'freeAgentMode'],
   freeAgentMode: ['access', 'freeAgentMode'],
-  model: ['model', 'effort', 'routing'],
+  model: ['model', 'effort', 'routing', 'contextWindow', 'contextWindowNotice'],
   contextWindow: ['contextWindow', 'contextWindowNotice'],
 };
 function patchedRecordKeys(updates: DurableConfigUpdates, identity: { name?: string; color?: string; emoji?: string | null }, orchestration: boolean): Set<string> {

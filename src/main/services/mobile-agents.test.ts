@@ -1012,6 +1012,19 @@ describe('PHONE16 mobile service guarded acceptance', () => {
       });
       await expect(updateMobileAgent(project, original, { agentId: original.id, sandbox: 'workspace-write', name: 'Together', orchestration: { maxHelpers: 2 } }, { ...live, policy })).rejects.toMatchObject(unknown);
     });
+    it.each([
+      ['contextWindow the model change cleared', { contextWindow: '1m' }],
+      ['effort the model change cleared', { effort: 'high' }],
+    ])('reports unknown when a model change leaves %s in the flushed primary', async (_label, stale) => {
+      const { original, saved, policy } = setup({ model: 'opus', contextWindow: '1m', effort: 'high' } as Partial<DurableAgentConfig>);
+      vi.mocked(agentConfig.updateDurableConfig).mockImplementationOnce(async (_r, _i, updates, _b, guard, _p, identity) => {
+        await guard?.prepare(); guard?.check(saved); Object.assign(saved, updates, identity);
+        // What a model change does to the record (agent-config.ts): the old choices are cleared, with a notice.
+        delete saved.effort; delete saved.contextWindow; saved.contextWindowNotice = 'Cleared the saved context choice.';
+        primaryRow(saved, { ...stale, contextWindowNotice: saved.contextWindowNotice } as Partial<DurableAgentConfig>);
+      });
+      await expect(updateMobileAgent(project, original, { agentId: original.id, sandbox: 'workspace-write', model: 'sonnet' }, { ...live, policy })).rejects.toMatchObject(unknown);
+    });
     it.each([['id', { id: 'durable_replaced' }], ['createdAt', { createdAt: '2027-01-01' }]])('reports unknown when the primary row has a different %s', async (_label, change) => {
       const { original, saved, policy } = setup();
       vi.mocked(agentConfig.updateDurableConfig).mockImplementationOnce(async (_r, _i, updates, _b, guard, _p, identity) => {
