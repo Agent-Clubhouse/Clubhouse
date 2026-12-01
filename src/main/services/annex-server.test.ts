@@ -425,6 +425,7 @@ vi.mock('../../shared/agent-id', () => ({
 // Mock ipc-broadcast (used for notifying renderer of annex-spawned agents)
 const mockBroadcastToAllWindows = vi.fn();
 vi.mock('../util/ipc-broadcast', () => ({
+  onWindowBroadcast: vi.fn(() => vi.fn()),
   broadcastToAllWindows: (...args: unknown[]) => mockBroadcastToAllWindows(...args),
 }));
 
