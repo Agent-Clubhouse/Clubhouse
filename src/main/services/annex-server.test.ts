@@ -10283,7 +10283,7 @@ describe('annex-server', () => {
         expect(owners).toHaveLength(2); expect(owners[0]).toBe(owners[1]);
       }, 10_000);
 
-      it.each([
+      it.skipIf(process.platform === 'win32').each([
         { pairingMode: 'persistent', change: 'renew' }, { pairingMode: 'session', change: 'renew' },
         { pairingMode: 'persistent', change: 'cosmetic' }, { pairingMode: 'session', change: 'cosmetic' },
       ] as const)('carries original $pairingMode authority to actual staged publication ($change)', async ({ pairingMode, change }) => {

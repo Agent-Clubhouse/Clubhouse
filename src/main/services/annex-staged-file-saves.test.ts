@@ -32,7 +32,7 @@ async function upload(id: string, data: Buffer) {
   for (let offset = 0; offset < data.length; offset += 262144) await call({ op: 'saveChunk', session: id, offset, data: data.subarray(offset, offset + 262144).toString('base64') });
 }
 async function noStage() { expect((await fs.readdir(root)).filter(n => n.startsWith('.clubhouse-save-'))).toEqual([]); }
-describe('bounded staged editor saves on temporary files', () => {
+describe.skipIf(process.platform === 'win32')('bounded staged editor saves on temporary files', () => {
   it('saves >512 KiB UTF-8 atomically with mode and queryable disposition, without replay', async () => {
     const data = Buffer.from('é💛\n'.repeat(100000)); const id = await begin(data);
     await upload(id, data); expect(await fs.readFile(target)).toEqual(original);
@@ -184,4 +184,23 @@ describe('bounded staged editor saves on temporary files', () => {
     await expect(begin(Buffer.from('x'))).rejects.toThrow('save_budget');
     if (process.platform === 'darwin') await expect(inspectSaveMetadata(target)).resolves.toMatch(/^com.apple.provenance:/);
   });
+});
+
+// Windows has no process.getuid ownership witness. Model that policy on every OS;
+// the supported POSIX fixtures above continue to exercise real publication.
+it('refuses missing ownership support before staging or publication and preserves original bytes', async () => {
+  const descriptor = Object.getOwnPropertyDescriptor(process, 'getuid');
+  const publication = vi.mocked(syncFs.renameSync);
+  const journalPublication = vi.mocked(fs.rename);
+  publication.mockClear(); journalPublication.mockClear();
+  try {
+    Object.defineProperty(process, 'getuid', { configurable: true, value: undefined });
+    expect(await call({ op: 'saveCheck' })).toEqual({ supported: false, reason: 'unsupported_file_ownership_or_special_mode', maximumBytes: 8 * 1024 * 1024 });
+    expect(await fs.readFile(target)).toEqual(original);
+    expect(publication).not.toHaveBeenCalled(); expect(journalPublication).not.toHaveBeenCalled();
+    expect(await fs.readdir(root)).toEqual(['file.txt']);
+  } finally {
+    if (descriptor) Object.defineProperty(process, 'getuid', descriptor);
+    else Reflect.deleteProperty(process, 'getuid');
+  }
 });

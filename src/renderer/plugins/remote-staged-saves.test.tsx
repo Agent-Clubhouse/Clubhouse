@@ -12,6 +12,7 @@ import { StagedFileSaves } from '../../main/services/annex-staged-file-saves';
 import { fileVersion } from '../../main/services/annex-file-identity';
 import { useAgentStore } from '../stores/agentStore';
 import { useChromeStore } from '../chrome/chromeStore';
+const posixIt = it.skipIf(process.platform === 'win32');
 let setDraft: ((value: string) => void) | undefined;
 let forcedReceipt: 'unknown' | 'expired' | undefined;
 let oldSession: string | undefined;
@@ -59,7 +60,7 @@ function mount() {
   act(() => fileState.openTab('draft.txt', { preview: false }));
   return api;
 }
-it('saves a >512 KiB UTF-8 draft through the normal remote editor and real staged host fixture', async () => {
+posixIt('saves a >512 KiB UTF-8 draft through the normal remote editor and real staged host fixture', async () => {
   mount(); await waitFor(() => expect(onSave).toBeTypeOf('function'));
   expect(screen.getByRole('note')).toHaveTextContent('8 MiB');
   let outcome: unknown;
@@ -67,7 +68,7 @@ it('saves a >512 KiB UTF-8 draft through the normal remote editor and real stage
   expect(outcome).toBe(true); expect(commits).toBe(1); expect(await fs.readFile(target, 'utf8')).toBe(draft);
   expect(fileState.getTabByPath('draft.txt')?.isDirty).toBe(false);
 });
-it('opens and saves existing remote text beyond the local 1 MB limit', async () => {
+posixIt('opens and saves existing remote text beyond the local 1 MB limit', async () => {
   const largeOriginal = 'original text\n'.repeat(160000);
   const largeDraft = 'updated text\n'.repeat(160000);
   await fs.writeFile(target, largeOriginal);
@@ -79,7 +80,7 @@ it('opens and saves existing remote text beyond the local 1 MB limit', async () 
   expect(await fs.readFile(target, 'utf8')).toBe(largeDraft);
 });
 
-it('queries a lost commit disposition on the next Save without replaying a mutation or losing the draft', async () => {
+posixIt('queries a lost commit disposition on the next Save without replaying a mutation or losing the draft', async () => {
   const api = mount(); await waitFor(() => expect(onSave).toBeTypeOf('function'));
   const tab = fileState.getTabByPath('draft.txt')!; act(() => fileState.setTabDirty(tab.id, true));
   dropCommit = true; dropStatus = true;
@@ -92,7 +93,7 @@ it('queries a lost commit disposition on the next Save without replaying a mutat
   expect(outcome).toBe(true); expect(commits).toBe(1); expect(await fs.readFile(target, 'utf8')).toBe(draft);
 });
 
-it('keeps the normal editor draft dirty after directory fsync fails following rename and reconciles through status only', async () => {
+posixIt('keeps the normal editor draft dirty after directory fsync fails following rename and reconciles through status only', async () => {
   const api = mount(); await waitFor(() => expect(onSave).toBeTypeOf('function'));
   const tab = fileState.getTabByPath('draft.txt')!; act(() => fileState.setTabDirty(tab.id, true));
   failSync = true;
@@ -107,7 +108,7 @@ it('keeps the normal editor draft dirty after directory fsync fails following re
   expect(outcome).toBe(true); expect(commits).toBe(1); expect(fileState.getTab(tab.id)?.isDirty).toBe(false);
 });
 
-it.each(['unknown', 'expired'] as const)('allows a distinct human-reviewed save after a %s receipt without resending the old commit', async state => {
+posixIt.each(['unknown', 'expired'] as const)('allows a distinct human-reviewed save after a %s receipt without resending the old commit', async state => {
   mount(); await waitFor(() => expect(onSave).toBeTypeOf('function'));
   forcedReceipt = state;
   let outcome: unknown;
@@ -132,4 +133,26 @@ it.each(['unknown', 'expired'] as const)('allows a distinct human-reviewed save 
   expect(saveSessions[0]).not.toBe(saveSessions[1]);
   expect(saveSessions.filter(id => id === oldSession)).toHaveLength(1);
   expect(await fs.readFile(target, 'utf8')).toBe(newerDraft);
+});
+
+it('keeps an unsupported-ownership large draft dirty without upload or publication', async () => {
+  const descriptor = Object.getOwnPropertyDescriptor(process, 'getuid');
+  try {
+    Object.defineProperty(process, 'getuid', { configurable: true, value: undefined });
+    mount(); await waitFor(() => expect(onSave).toBeTypeOf('function'));
+    await waitFor(() => expect(screen.getByRole('note')).toHaveTextContent('unsupported_file_ownership_or_special_mode'));
+    const tab = fileState.getTabByPath('draft.txt')!;
+    act(() => { setDraft!(draft); fileState.setTabDirty(tab.id, true); });
+    let outcome: unknown;
+    await act(async () => { outcome = await onSave!(draft); });
+    expect(outcome).toBe(false); expect(commits).toBe(0);
+    expect(await fs.readFile(target, 'utf8')).toBe(original);
+    expect(screen.getByLabelText('Current draft')).toHaveValue(draft);
+    expect(fileState.getTab(tab.id)?.isDirty).toBe(true);
+    expect(vi.mocked(window.clubhouse.annexClient.fileOperation).mock.calls.filter(([, , request]) => ['saveBegin', 'saveChunk', 'saveCommit'].includes(request.op))).toEqual([]);
+    expect(await fs.readdir(root)).toEqual(['draft.txt']);
+  } finally {
+    if (descriptor) Object.defineProperty(process, 'getuid', descriptor);
+    else Reflect.deleteProperty(process, 'getuid');
+  }
 });

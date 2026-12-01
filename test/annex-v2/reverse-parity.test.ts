@@ -260,38 +260,51 @@ describe('full-server audit inventory over one A to B forward', () => {
 
   it.each(['A', 'B'] as const)('R08 %s: typed file paging and staged save use the authenticated production transport', async who => {
     const route = `/api/v1/projects/${target(who).projectId}/files/operation`;
+    const operations: RemoteFileRequest['op'][] = [];
     const call = async <T,>(request: RemoteFileRequest): Promise<T> => {
+      operations.push(request.op);
       const answer = await wire(who, { method: 'POST', path: route, headers: { 'content-type': 'application/json' }, body: JSON.stringify(request) });
       expect(answer.status).toBe(200);
       return json(answer) as T;
     };
     const file = `transport-save-${who}.txt`;
-    await call({ op: 'write', path: file, content: 'original é\n' });
-    const first = await call<RemoteFileChunk>({ op: 'read', path: file, length: 3 });
-    const rest = await call<RemoteFileChunk>({ op: 'read', path: file, offset: first.length, session: first.session, version: first.version });
-    expect(Buffer.concat([Buffer.from(first.data, 'base64'), Buffer.from(rest.data, 'base64')]).toString('utf8')).toBe('original é\n');
-    expect(rest.eof).toBe(true); expect(rest.version).toBe(first.version);
-    const eligibility = await call<RemoteFileResults['saveCheck']>({ op: 'saveCheck', path: file });
-    if (process.platform !== 'darwin') {
-      expect(eligibility).toMatchObject({ supported: false, reason: 'unsupported_metadata_inspection_on_this_platform' });
-      return;
+    let created = false;
+    try {
+      await call({ op: 'write', path: file, content: 'original é\n' });
+      created = true;
+      const first = await call<RemoteFileChunk>({ op: 'read', path: file, length: 3 });
+      const rest = await call<RemoteFileChunk>({ op: 'read', path: file, offset: first.length, session: first.session, version: first.version });
+      expect(Buffer.concat([Buffer.from(first.data, 'base64'), Buffer.from(rest.data, 'base64')]).toString('utf8')).toBe('original é\n');
+      expect(rest.eof).toBe(true); expect(rest.version).toBe(first.version);
+      const eligibility = await call<RemoteFileResults['saveCheck']>({ op: 'saveCheck', path: file });
+      if (process.platform !== 'darwin') {
+        expect(eligibility).toMatchObject({ supported: false, reason: process.platform === 'win32' ? 'unsupported_file_ownership_or_special_mode' : 'unsupported_metadata_inspection_on_this_platform' });
+        const unchanged = await call<RemoteFileChunk>({ op: 'read', path: file });
+        expect(Buffer.from(unchanged.data, 'base64').toString('utf8')).toBe('original é\n');
+        expect(unchanged.version).toBe(rest.version);
+        expect(operations.filter(op => ['saveBegin', 'saveChunk', 'saveCommit'].includes(op))).toEqual([]);
+        return;
+      }
+      expect(eligibility.supported).toBe(true);
+      const data = Buffer.from('approved é💛\n'.repeat(50000));
+      const session = randomUUID();
+      await call({ op: 'saveBegin', path: file, session, total: data.length, digest: createHash('sha256').update(data).digest('hex'), version: rest.version, readToken: rest.session });
+      for (let offset = 0; offset < data.length; offset += 262144) await call({ op: 'saveChunk', path: file, session, offset, data: data.subarray(offset, offset + 262144).toString('base64') });
+      const committed = await call<RemoteSaveDisposition>({ op: 'saveCommit', path: file, session });
+      expect(committed.state).toBe('committed');
+      expect(await call({ op: 'saveStatus', path: file, session })).toEqual(committed);
+      expect(await call({ op: 'saveCommit', path: file, session })).toEqual(committed);
+      const chunks: Buffer[] = [];
+      let page: RemoteFileChunk | undefined;
+      do {
+        page = await call<RemoteFileChunk>({ op: 'read', path: file, offset: page ? page.offset + page.length : 0, session: page?.session, version: page?.version });
+        chunks.push(Buffer.from(page.data, 'base64'));
+      } while (!page.eof);
+      expect(Buffer.concat(chunks)).toEqual(data);
+    } finally {
+      // This test owns only this disposable file; later handoff manifests must not inherit it.
+      if (created) await call({ op: 'delete', path: file });
     }
-    expect(eligibility.supported).toBe(true);
-    const data = Buffer.from('approved é💛\n'.repeat(50000));
-    const session = randomUUID();
-    await call({ op: 'saveBegin', path: file, session, total: data.length, digest: createHash('sha256').update(data).digest('hex'), version: rest.version, readToken: rest.session });
-    for (let offset = 0; offset < data.length; offset += 262144) await call({ op: 'saveChunk', path: file, session, offset, data: data.subarray(offset, offset + 262144).toString('base64') });
-    const committed = await call<RemoteSaveDisposition>({ op: 'saveCommit', path: file, session });
-    expect(committed.state).toBe('committed');
-    expect(await call({ op: 'saveStatus', path: file, session })).toEqual(committed);
-    expect(await call({ op: 'saveCommit', path: file, session })).toEqual(committed);
-    const chunks: Buffer[] = [];
-    let page: RemoteFileChunk | undefined;
-    do {
-      page = await call<RemoteFileChunk>({ op: 'read', path: file, offset: page ? page.offset + page.length : 0, session: page?.session, version: page?.version });
-      chunks.push(Buffer.from(page.data, 'base64'));
-    } while (!page.eof);
-    expect(Buffer.concat(chunks)).toEqual(data);
   });
 
   describe('R08: uncapped UTF-8 reads preserve multibyte chunk boundaries', () => {

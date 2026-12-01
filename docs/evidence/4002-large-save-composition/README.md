@@ -81,3 +81,40 @@ open draft can instead use the explicit fresh-host-read/new-intent flow. Real
 paired desktop/phone, visual, process-kill and unsupported-platform acceptance
 remain deferred. No user project, live plugin, OS Save or settings action is
 used for this proof.
+
+## R08 fixture isolation correction
+
+The R08 typed-save case owns `transport-save-A.txt` / `transport-save-B.txt`
+in disposable registered projects. It now deletes only its own created file in
+`finally`, so later R20/R21 manifests do not inherit an untracked save fixture.
+The handoff assertions and fixture preparation remain unchanged.
+
+Positive native staged publication, original-pairing retirement, and editor
+reconciliation fixtures remain exercised on POSIX. They explicitly exclude
+Windows, where the production staged-save policy cannot witness file ownership.
+An all-platform missing-`getuid` fixture checks the concrete
+`unsupported_file_ownership_or_special_mode` response, unchanged original bytes,
+zero publication, no stage allocation, and the mounted editor's retained dirty
+draft with no upload/commit. R08 expects that ownership reason on Windows and
+the existing metadata-inspection reason on Linux, preserving ordinary small
+write/paged read proof on both. These modeled policy cases do not claim native
+Windows filesystem execution.
+
+Bounded successor proof uses one worker:
+
+- All staged-file-save and remote-staged-editor cases (24 on macOS).
+- Four original persistent/session pairing retirement/cosmetic publication cases.
+- `reverse-parity.test.ts` with test-name filter
+  `typed file paging and staged save|R20/R21|R11: uncapped working-tree Git diff`,
+  once in declaration order and once with `--sequence.shuffle.tests
+  --sequence.seed=1` (six executed cases per order). Verbose execution confirms
+  R08 A/B before R20/R21 A/B in the first run and after them in the second.
+  The existing two R11 cases initialize the repository required by R20/R21;
+  an initial over-narrow filter omitted that prerequisite and failed setup,
+  without any failed test assertions. No R20/R21 assertion was weakened.
+- Full TypeScript check, lint on the four changed test files, and diff check.
+
+Counts above are successor proof, separate from the 2580 predecessor checks.
+Local runs execute actual macOS staging and local direct/reverse fixture
+processes; Windows/Linux native execution, physical devices and process-kill
+acceptance remain unproved. No production file or authority boundary changes.
