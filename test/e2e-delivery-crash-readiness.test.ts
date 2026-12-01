@@ -14,7 +14,7 @@ afterEach(async () => {
 });
 
 describe('durable delivery readiness without launching Electron', () => {
-  it('waits for connection and the real authenticated capability route, without sending input', async () => {
+  it.each([undefined, 1])('waits for connection and the real authenticated capability route with groupCallVersion %s, without sending input', async groupCallVersion => {
     const senderIdentity = generateTestIdentity();
     const receiverIdentity = generateTestIdentity();
     const root = await fs.mkdtemp(path.join(os.tmpdir(), 'delivery-readiness-unit-'));
@@ -24,14 +24,15 @@ describe('durable delivery readiness without launching Electron', () => {
       await fs.writeFile(path.join(root, label, 'annex-tls-cert.json'), JSON.stringify(identity));
     }
     const requests: string[] = [];
-    let available = false;
+    let available = false, responseStatus = 200;
+    let advertised = { deliveryVersion: 1, receiptBoundary: 'runtime-accepted', ...(groupCallVersion !== undefined && { groupCallVersion }) };
     const server = https.createServer({
       cert: receiverIdentity.certPem, key: receiverIdentity.keyPem,
       requestCert: true, rejectUnauthorized: true, ca: [senderIdentity.certPem],
     }, (req, res) => {
       requests.push(`${req.method} ${req.url}`);
-      res.writeHead(available ? 200 : 503, { 'Content-Type': 'application/json' });
-      res.end(JSON.stringify(available ? { deliveryVersion: 1, receiptBoundary: 'runtime-accepted' } : { error: 'delivery_store_unavailable' }));
+      res.writeHead(available ? responseStatus : 503, { 'Content-Type': 'application/json' });
+      res.end(JSON.stringify(available ? advertised : { error: 'delivery_store_unavailable' }));
       available = true;
     });
     await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
@@ -44,6 +45,14 @@ describe('durable delivery readiness without launching Electron', () => {
     await waitForDurableDeliveryPath(sender, receiver, 'peer', 5_000);
     expect(evaluate).toHaveBeenCalledTimes(3);
     expect(requests).toEqual(Array(2).fill('POST /api/v1/network/agent-delivery-capabilities'));
+    for (const invalid of ['status', 'version', 'boundary']) {
+      const previous = { ...advertised };
+      if (invalid === 'status') responseStatus = 503;
+      if (invalid === 'version') advertised.deliveryVersion = 2;
+      if (invalid === 'boundary') advertised.receiptBoundary = 'not-accepted';
+      await expect(waitForDurableDeliveryPath(sender, receiver, 'peer', 25)).rejects.toThrow('must be connected and advertise');
+      advertised = previous; responseStatus = 200;
+    }
     // An unpaired client cannot claim readiness with this endpoint.
     await fs.writeFile(path.join(root, 'sender', 'annex-tls-cert.json'), JSON.stringify(generateTestIdentity()));
     await expect(readDeliveryCapabilities(sender, receiver)).rejects.toThrow();
