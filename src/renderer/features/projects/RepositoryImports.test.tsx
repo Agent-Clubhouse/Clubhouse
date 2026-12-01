@@ -7,6 +7,7 @@ import { GrantRequestList } from '../agents/GrantRequestList';
 import { useGrantRequestStore } from '../../stores/grantRequestStore';
 import { useProjectStore } from '../../stores/projectStore';
 import { useDispatcherStore } from '../dispatcher/dispatcherStore';
+import { useUIStore } from '../../stores/uiStore';
 import { openDispatcher } from '../dispatcher/dispatcherNav';
 
 vi.mock('../dispatcher/dispatcherNav', () => ({ openDispatcher: vi.fn() }));
@@ -30,6 +31,8 @@ const request = (review: { importReview?: ImportPlan; agentReview?: ImportedAgen
 });
 
 beforeEach(() => {
+  useUIStore.setState({ activeHostId: null });
+  window.clubhouse.annexClient.projectManagement = vi.fn();
   useGrantRequestStore.setState({ requests: {}, reviewing: null });
   useDispatcherStore.setState({ project: { id: 'dispatcher', name: 'Dispatcher', path: '/dispatcher' } });
   useProjectStore.setState({ activeProjectId: null, projects: [], gitStatus: {} });
@@ -145,4 +148,26 @@ describe('repository import user review and progress (#2808)', () => {
     expect(await screen.findByRole('alert')).toHaveTextContent('Cancellation must name the exact owned destination.');
     expect(screen.getByRole('status')).toHaveTextContent('fetching');
   });
+});
+
+it('lists remote imports and retries the exact cancellation only after host approval', async () => {
+  useUIStore.setState({ activeHostId: 'host' });
+  const manage = vi.mocked(window.clubhouse.annexClient.projectManagement);
+  manage.mockImplementation(async (_machine, operation) => operation === 'imports'
+    ? { status: 'completed', computer: 'Studio', imports: [receipt()] }
+    : { status: 'needs_approval', computer: 'Studio', message: 'Review cancellation on Studio.' });
+  render(<RepositoryImports />);
+  fireEvent.click(await screen.findByTestId('repository-imports-open'));
+  await screen.findByText(plan.destination);
+  fireEvent.click(screen.getByRole('button', { name: 'Cancel this import' }));
+  await screen.findByText('Review cancellation on Studio.');
+  manage.mockResolvedValueOnce({ status: 'completed', computer: 'Studio', message: 'Cancellation requested; read progress for final outcome.' });
+  fireEvent.click(screen.getByRole('button', { name: 'Retry cancellation after approval' }));
+  await screen.findByText('Cancellation requested; read progress for final outcome.');
+  const cancels = manage.mock.calls.filter(call => call[1] === 'cancel-import');
+  expect(cancels).toHaveLength(2); expect(cancels[0]).toEqual(cancels[1]);
+  expect(cancels[0]).toEqual(['host', 'cancel-import', { importId: 'owned-import', destination: plan.destination, operationId: expect.any(String) }]);
+  expect(window.clubhouse.project.cancelImport).not.toHaveBeenCalled();
+  expect(window.clubhouse.agent.answerGrantRequest).not.toHaveBeenCalled();
+  expect(screen.getByText('Import: fetching (12%)')).toBeInTheDocument();
 });
