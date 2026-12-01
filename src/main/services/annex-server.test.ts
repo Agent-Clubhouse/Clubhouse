@@ -3111,6 +3111,8 @@ describe('annex-server', () => {
       const { port } = await startAndPair(); const f = fixture();
       const calls = () => [f.read, f.operations.admit, f.operations.submit, f.operations.status].map(m => m.mock.calls.length);
       expect((await request(port, 'GET', view)).status).toBe(200); expect(calls()).toEqual([1, 0, 0, 0]);
+      // The owner is offered to a kind's read, and these kinds ignore it: what they pass to the host is unchanged.
+      expect(f.read.mock.calls[0].some((argument: unknown) => typeof argument === 'string')).toBe(false);
       expect((await request(port, 'POST', review, reviewBody)).status).toBe(200); expect(calls()).toEqual([1, 1, 0, 0]);
       expect((await request(port, 'POST', submit, { operation: 'fixture', admission: 'inert' })).status).toBe(202); expect(calls()).toEqual([1, 1, 1, 0]);
       expect((await request(port, 'GET', status)).status).toBe(200); expect(calls()).toEqual([1, 1, 1, 1]);

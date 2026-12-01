@@ -3718,8 +3718,11 @@ interface HostOperationFeature {
     submit(owner: string, raw: unknown, current: () => void, track?: (work: Promise<void>) => void): Promise<unknown>;
     status(owner: string, operation: string, current: () => void): unknown;
   };
-  /** The read view, from the matched route. */
-  read(match: RegExpMatchArray, current: () => void): Promise<unknown>;
+  /**
+   * The read view, from the matched route. `owner` is the host-derived owner of the request (the same value admit and
+   * submit take), for a kind whose view depends on who asks. A kind that does not need it ignores it.
+   */
+  read(match: RegExpMatchArray, current: () => void, owner?: string): Promise<unknown>;
   /** The review request: the body, with any target the URL carries. Refuse a body that names its own. */
   review(match: RegExpMatchArray, raw: unknown): unknown;
 }
@@ -3799,7 +3802,7 @@ async function handleHostOperationRoute(ctx: AnnexRouteContext, match: RegExpMat
     current(); let result: unknown;
     const operationRoute = route.action === 'submit' || route.action === 'status';
     if (route.action === 'status') result = feature.operations.status(owner, decodeURIComponent(match[1]), current);
-    else if (route.action === 'view') result = await feature.read(match, current);
+    else if (route.action === 'view') result = await feature.read(match, current, owner);
     else {
       let raw: unknown;
       try { raw = JSON.parse((await readCappedBody(ctx.req, operationRoute ? 4096 : feature.reviewBytes)).toString('utf8')); }
