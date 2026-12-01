@@ -22,6 +22,7 @@ import { getProjectAdmins } from '../../shared/group-project-admin';
 import { getAgentGrantChanges, listAgentsWithGrantChanges, updateAgentGrantChanges } from './agent-grants-store';
 import { groupProjectHost } from './group-project-host';
 import { appLog } from './log-service';
+import { groupWritePrecondition } from './group-project-write-authority';
 
 export type GroupProjectRole = 'lead' | 'admin';
 
@@ -86,9 +87,12 @@ export async function grantGroupProjectRole(groupProjectId: string, agentId: str
 
 /** Give or take a role: Allow, Ask first, or Off. No checks: migration and cleanup use it. */
 export async function setGroupProjectRole(groupProjectId: string, agentId: string, role: GroupProjectRole, mode: GrantChangeMode): Promise<void> {
-  await updateAgentGrantChanges(agentId, (saved) => withGrantChange(saved, {
+  const patch: Parameters<typeof updateAgentGrantChanges>[1] = (saved) => withGrantChange(saved, {
     action: ROLE_ACTION[role], target: target(groupProjectId), mode, by: 'user', at: new Date().toISOString(),
-  }, []));
+  }, []);
+  const precondition = groupWritePrecondition(groupProjectId, 'role-cleanup');
+  if (precondition) await updateAgentGrantChanges(agentId, patch, precondition);
+  else await updateAgentGrantChanges(agentId, patch);
 }
 
 /** An agent's role grant on one group project, as saved: Off when none. */

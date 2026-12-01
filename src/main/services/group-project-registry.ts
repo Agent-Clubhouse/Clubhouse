@@ -12,6 +12,7 @@ import { persist } from '../telemetry/persist';
 import { replaceFile } from './settings-store';
 import * as projectStore from './project-store';
 import { groupProjectsDir, registryPath, tombstonesPath } from './group-project-paths';
+import { beforeGroupWriteEffect } from './group-project-write-authority';
 
 /**
  * Ids with a delete tombstone (#3356, #3364). Read at load so every reader hides
@@ -422,6 +423,7 @@ class GroupProjectRegistry {
     await this.ensureLoaded();
     const project = this.projects.get(id);
     if (!project) return null;
+    beforeGroupWriteEffect(id, 'record');
     if (fields.name !== undefined) project.name = fields.name;
     if (fields.description !== undefined) project.description = fields.description;
     if (fields.instructions !== undefined) project.instructions = fields.instructions;

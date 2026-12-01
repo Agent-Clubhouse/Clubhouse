@@ -12,6 +12,8 @@ import * as path from 'path';
 import { readSyncResponse, readWriteRequest, readWriteResponse, readSyncRequest } from '../../shared/group-project-network';
 import { postLegacyGroupMessage } from './group-project-legacy-message';
 import type { GroupProjectNetworkRefusal } from '../../shared/group-project-types';
+import type { QueuedWrite, WriteOp } from '../../shared/group-project-network';
+import type { GroupWriteAuthority } from './group-project-write-authority';
 
 interface Machine {
   name: string;
@@ -22,6 +24,9 @@ interface Machine {
   origins?: typeof import('./group-project-local-origin');
   host?: typeof import('./group-project-host');
   roles?: typeof import('./group-project-roles');
+  requests?: typeof import('./grant-requests');
+  authority?: typeof import('./group-project-write-authority');
+  paths?: typeof import('./group-project-paths');
   gate?: typeof import('./group-project-remote-grants');
   registry?: typeof import('./group-project-registry');
   bulletin?: typeof import('./group-project-bulletin');
@@ -127,6 +132,9 @@ beforeEach(async () => {
     m.persisted = await import('./persisted-bindings');
     m.bindings = await import('./clubhouse-mcp/binding-manager');
     m.roles = await import('./group-project-roles');
+    m.requests = await import('./grant-requests');
+    m.authority = await import('./group-project-write-authority');
+    m.paths = await import('./group-project-paths');
     m.gate = await import('./group-project-remote-grants');
     m.host.groupProjectHost.setNetworkLink(linkFor(m));
   }
@@ -147,6 +155,225 @@ afterEach(async () => {
 });
 
 const network = { scope: { level: 'app', reach: 'network' } } as const;
+
+describe('original group write authority', () => {
+  const admission = (key = 'original-pairing') => {
+    const live = { operation: true, request: true };
+    const authority: GroupWriteAuthority = { key, assertOperation: () => { if (!live.operation) throw new Error('original pairing retired'); },
+      assertRequest: () => { if (!live.operation || !live.request) throw new Error('original request retired'); } };
+    return { live, authority };
+  };
+  const item = (id: string, write: WriteOp, author: QueuedWrite['author'] = { label: 'user' }): QueuedWrite =>
+    ({ id: 'fenced-write', groupProjectId: id, queuedAt: new Date().toISOString(), author, write });
+  const send = (write: QueuedWrite, authority: GroupWriteAuthority) => as(A, h => h.groupProjectHost.applyRemoteWrites(B.fp, { v: 1, writes: [write] }, authority));
+  const retireAfterSync = (filePart: string, retire: () => void) => {
+    const open = fs.promises.open;
+    return vi.spyOn(fs.promises, 'open').mockImplementation(async (...args) => {
+      const handle = await open(...args);
+      if (String(args[0]).startsWith(A.home) && String(args[0]).includes(filePart)) {
+        const sync = handle.sync.bind(handle);
+        vi.spyOn(handle, 'sync').mockImplementationOnce(async () => { await sync(); retire(); });
+      }
+      return handle;
+    });
+  };
+
+  it('executes unchanged authority once for concurrent and later duplicates, with no wire authority fields', async () => {
+    const id = await sharedProject();
+    const write = item(id, { op: 'post', sender: 'user', topic: 'work', body: 'one effect' });
+    const { authority } = admission();
+    const [first, concurrent] = await Promise.all([send(write, authority), send(write, authority)]);
+    expect(first).toEqual(concurrent);
+    expect(first.results[0].status).toBe('applied');
+    expect(await send(write, admission().authority)).toEqual(first);
+    const posts = await as(A, h => h.groupProjectHost.readTopic(id, 'work'));
+    expect(posts.filter(post => post.body === 'one effect')).toHaveLength(1);
+    const saved = await as(A, async () => fsp.readFile(A.paths!.networkAppliedPath(), 'utf8'));
+    expect(saved).toContain('authorityKey');
+    expect(saved).not.toContain('assertRequest');
+    expect(JSON.stringify(first)).not.toContain('authorityKey');
+  });
+
+  it('retires during actual member discovery before approval or sequence reservation', async () => {
+    const id = await sharedProject();
+    await as(A, h => h.groupProjectHost.updateMembership(id, draft => { draft.explicit.push({ address: `builder@${B.fp}`, kind: 'durable', addedAt: 'original' }); }));
+    const write = item(id, { op: 'post', sender: 'builder', topic: 'work', body: 'withheld' }, { agentId: 'builder', label: 'Builder' });
+    const { live, authority } = admission();
+    const host = A.host!.groupProjectHost;
+    const resolve = host.resolveMembers.bind(host);
+    const spy = vi.spyOn(host, 'resolveMembers').mockImplementationOnce(async group => { const rows = await resolve(group); live.operation = false; return rows; });
+    const seq = (await as(A, h => h.groupProjectHost.get(id)))!.seq;
+    try { expect((await send(write, authority)).results[0].status).toBe('refused'); }
+    finally { spy.mockRestore(); }
+    expect((await as(A, h => h.groupProjectHost.get(id)))!.seq).toBe(seq);
+    expect(await as(A, h => h.groupProjectHost.readTopic(id, 'work'))).toEqual([]);
+    expect(await as(A, async () => A.requests!.listGrantRequests())).toEqual([]);
+  });
+
+  it('keeps the original pairing across a native Ask answer and denies a replacement with valid membership', async () => {
+    const id = await sharedProject();
+    const who = `builder@${B.fp}`;
+    await as(A, async h => {
+      await h.groupProjectHost.updateMembership(id, draft => { draft.explicit.push({ address: who, kind: 'durable', addedAt: 'original' }); });
+      await A.roles!.setGroupProjectRole(id, who, 'admin', 'ask');
+      h.groupProjectHost.setRemoteWriteGate(A.gate!.remoteGroupProjectGrantGate);
+    });
+    const write = item(id, { op: 'update', fields: { name: 'not saved by replacement' } }, { agentId: 'builder', label: 'Builder' });
+    const { live, authority } = admission();
+    const pending = (await send(write, authority)).results[0];
+    expect(pending.status).toBe('needs_approval');
+    if (pending.status !== 'needs_approval') throw new Error('no native pending request');
+    live.operation = false;
+    await as(A, async () => { A.requests!.takeGrantRequest(pending.requestId, true); A.requests!.finishGrantAnswer(pending.requestId); });
+    const response = await send(write, admission('replacement-pairing').authority);
+    expect(response.results[0]).toMatchObject({ status: 'refused', reason: expect.stringContaining('authority') });
+    expect((await as(A, h => h.groupProjectHost.get(id)))!.name).toBe('Launch');
+    expect((await as(A, h => h.groupProjectHost.getMembership(id))).explicit.some(entry => entry.address === who)).toBe(true);
+    expect(await as(A, async () => A.requests!.listGrantRequests())).toEqual([]);
+  });
+
+  it('continues a native Ask only once under unchanged original authority and a fresh request', async () => {
+    const id = await sharedProject(), who = `builder@${B.fp}`;
+    await as(A, async h => {
+      await h.groupProjectHost.updateMembership(id, draft => { draft.explicit.push({ address: who, kind: 'durable', addedAt: 'original' }); });
+      await A.roles!.setGroupProjectRole(id, who, 'admin', 'ask'); h.groupProjectHost.setRemoteWriteGate(A.gate!.remoteGroupProjectGrantGate);
+    });
+    const write = item(id, { op: 'update', fields: { name: 'Reviewed' } }, { agentId: 'builder', label: 'Builder' });
+    const pending = (await send(write, admission().authority)).results[0];
+    if (pending.status !== 'needs_approval') throw new Error('no native pending request');
+    await as(A, async () => { A.requests!.takeGrantRequest(pending.requestId, true); A.requests!.finishGrantAnswer(pending.requestId); });
+    const completed = await send(write, admission().authority);
+    expect(completed.results[0].status).toBe('applied');
+    expect(await send(write, admission().authority)).toEqual(completed);
+    expect((await as(A, h => h.groupProjectHost.get(id)))!.name).toBe('Reviewed');
+  });
+
+  it('stops native post preparation after reservation, reports possible partial work and never repeats it', async () => {
+    const id = await sharedProject();
+    const board = A.bulletin!.getBulletinBoard(id);
+    const post = board.postMessage.bind(board);
+    const { live, authority } = admission();
+    const spy = vi.spyOn(board, 'postMessage').mockImplementationOnce(async (...args) => { await Promise.resolve(); live.request = false; return post(...args); });
+    const write = item(id, { op: 'post', sender: 'user', topic: 'work', body: 'not posted' });
+    const initial = (await as(A, h => h.groupProjectHost.get(id)))!.seq!;
+    let first;
+    try { first = await send(write, authority); } finally { spy.mockRestore(); }
+    expect(first.results[0]).toMatchObject({ status: 'refused', reason: expect.stringContaining('sequence') });
+    expect((await as(A, h => h.groupProjectHost.get(id)))!.seq).toBe(initial + 1);
+    expect(await as(A, h => h.groupProjectHost.readTopic(id, 'work'))).toEqual([]);
+    expect(await send(write, admission().authority)).toEqual(first);
+    expect((await as(A, h => h.groupProjectHost.get(id)))!.seq).toBe(initial + 1);
+  });
+
+  it.each(['host.json', 'membership.json'])('fences actual atomic %s replacement after its staging await', async (file) => {
+    const id = await sharedProject();
+    const beforeSeq = (await as(A, h => h.groupProjectHost.get(id)))!.seq;
+    const beforeMembership = await as(A, h => h.groupProjectHost.getMembership(id));
+    const { live, authority } = admission();
+    const spy = retireAfterSync(file, () => { live.request = false; });
+    const op: WriteOp = file === 'host.json' ? { op: 'post', sender: 'user', topic: 'work', body: 'not posted' }
+      : { op: 'membership', patch: { addExplicit: [{ address: `builder@${B.fp}`, kind: 'durable', addedAt: 'new' }], removeExplicit: [], addExcluded: [], removeExcluded: [], set: {} } };
+    try { expect((await send(item(id, op), authority)).results[0].status).toBe('refused'); }
+    finally { spy.mockRestore(); }
+    expect(await as(A, h => h.groupProjectHost.getMembership(id))).toEqual(beforeMembership);
+    if (file === 'host.json') expect((await as(A, h => h.groupProjectHost.get(id)))!.seq).toBe(beforeSeq);
+    expect(await as(A, h => h.groupProjectHost.readTopic(id, 'work'))).toEqual([]);
+  });
+
+  it.each(['post', 'delete-message', 'delete-topic', 'topic-protection', 'record', 'inbox-owner'] as const)('fences the final native %s change after preparation', async (effect) => {
+    const id = await sharedProject();
+    await as(A, h => h.groupProjectHost.post(id, 'user', 'work', 'seed'));
+    const board = A.bulletin!.getBulletinBoard(id);
+    const before = await as(A, h => h.groupProjectHost.readTopic(id, 'work'));
+    const { live, authority } = admission();
+    let op: WriteOp;
+    let restore: () => void;
+    if (effect === 'record') {
+      op = { op: 'update', fields: { name: 'withheld' } };
+      const native = A.registry!.groupProjectRegistry.update.bind(A.registry!.groupProjectRegistry);
+      restore = vi.spyOn(A.registry!.groupProjectRegistry, 'update').mockImplementationOnce(async (...args) => { await Promise.resolve(); live.request = false; return native(...args); }).mockRestore;
+    } else if (effect === 'topic-protection') {
+      op = { op: 'setTopicProtected', topic: 'work', isProtected: true };
+      const native = board.setTopicProtected.bind(board);
+      restore = vi.spyOn(board, 'setTopicProtected').mockImplementationOnce((...args) => { live.request = false; return native(...args); }).mockRestore;
+    } else if (effect === 'inbox-owner') {
+      op = { op: 'ensureInbox', agentName: 'late', address: `builder@${B.fp}` };
+      const native = board.claimInbox.bind(board);
+      restore = vi.spyOn(board, 'claimInbox').mockImplementationOnce(async (...args) => { await Promise.resolve(); live.request = false; return native(...args); }).mockRestore;
+    } else if (effect === 'delete-message') {
+      op = { op: 'deleteMessage', topic: 'work', messageId: before[0].id };
+      const native = board.deleteMessage.bind(board);
+      restore = vi.spyOn(board, 'deleteMessage').mockImplementationOnce(async (...args) => { await Promise.resolve(); live.request = false; return native(...args); }).mockRestore;
+    } else if (effect === 'delete-topic') {
+      op = { op: 'deleteTopic', topic: 'work' };
+      const native = board.deleteTopic.bind(board);
+      restore = vi.spyOn(board, 'deleteTopic').mockImplementationOnce(async (...args) => { await Promise.resolve(); live.request = false; return native(...args); }).mockRestore;
+    } else {
+      op = { op: 'post', sender: 'user', topic: 'work', body: 'withheld' };
+      const native = board.postMessage.bind(board);
+      restore = vi.spyOn(board, 'postMessage').mockImplementationOnce(async (...args) => { await Promise.resolve(); live.request = false; return native(...args); }).mockRestore;
+    }
+    try { expect((await send(item(id, op), authority)).results[0].status).toBe('refused'); }
+    finally { restore(); }
+    expect(await as(A, h => h.groupProjectHost.readTopic(id, 'work'))).toEqual(before);
+    expect(board.isTopicProtected('work')).toBe(false);
+    expect(await board.inboxOwner('inbox-late')).toBeUndefined();
+    expect((await as(A, h => h.groupProjectHost.get(id)))!.name).toBe('Launch');
+  });
+
+  it('reports membership already saved when late role cleanup retires, without retrying cleanup', async () => {
+    const id = await sharedProject(), who = `builder@${B.fp}`;
+    await as(A, async h => {
+      await h.groupProjectHost.updateMembership(id, draft => { draft.explicit.push({ address: who, kind: 'durable', addedAt: 'old' }); });
+      await A.roles!.setGroupProjectRole(id, who, 'lead', 'allow'); await A.roles!.setGroupProjectRole(id, who, 'admin', 'allow');
+    });
+    const { live, authority } = admission();
+    // Each simulated computer has its own module graph. Keep the host's late
+    // dynamic cleanup import in that same graph, as it is in the real process.
+    vi.doMock('./group-project-roles', () => A.roles!);
+    const spy = retireAfterSync('agent-grants.json', () => { live.request = false; });
+    const write = item(id, { op: 'membership', patch: { addExplicit: [], removeExplicit: [who], addExcluded: [], removeExcluded: [], set: {} } });
+    let first;
+    try { first = await send(write, authority); } finally { spy.mockRestore(); vi.doUnmock('./group-project-roles'); }
+    expect(first.results[0]).toMatchObject({ status: 'refused', reason: expect.stringContaining('membership') });
+    expect((await as(A, h => h.groupProjectHost.getMembership(id))).explicit.some(entry => entry.address === who)).toBe(false);
+    expect(await as(A, async () => A.roles!.roleModeOf(who, id, 'admin'))).toBe('allow');
+    expect(await send(write, admission().authority)).toEqual(first);
+    expect(await as(A, async () => A.roles!.roleModeOf(who, id, 'admin'))).toBe('allow');
+  });
+
+  it('refuses a detached late continuation and a different group instead of falling back to an ordinary local write', async () => {
+    const id = await sharedProject();
+    const other = await as(A, h => h.groupProjectHost.create('Other', network));
+    const board = A.bulletin!.getBulletinBoard(id), otherBoard = A.bulletin!.getBulletinBoard(other.id);
+    let release!: () => void;
+    const barrier = new Promise<void>(resolve => { release = resolve; });
+    let late!: Promise<unknown>;
+    await as(A, async () => A.authority!.withGroupWriteScope({ groupProjectId: id, active: true, effects: new Set(), check: () => {} }, async () => {
+      await expect(otherBoard.postMessage('user', 'work', 'escaped target')).rejects.toThrow('another target');
+      late = barrier.then(() => board.postMessage('user', 'work', 'escaped lifetime'));
+    }));
+    const refused = expect(late).rejects.toThrow('retired'); release(); await refused;
+    expect(await as(A, h => h.groupProjectHost.readTopic(id, 'work'))).toEqual([]);
+    expect(await as(A, h => h.groupProjectHost.readTopic(other.id, 'work'))).toEqual([]);
+  });
+
+  it('retains a durable non-replayable claim when final receipt persistence fails after a post', async () => {
+    const id = await sharedProject();
+    const rename = fs.promises.rename;
+    let saves = 0;
+    const spy = vi.spyOn(fs.promises, 'rename').mockImplementation(async (from, to) => {
+      if (String(to).startsWith(A.home) && path.basename(String(to)) === 'network-applied.json' && ++saves === 2) throw new Error('settlement unavailable');
+      return rename(from, to);
+    });
+    const write = item(id, { op: 'post', sender: 'user', topic: 'work', body: 'survives lost receipt' });
+    try { await expect(send(write, admission().authority)).rejects.toThrow('settlement unavailable'); }
+    finally { spy.mockRestore(); }
+    const result = await send(write, admission().authority);
+    expect(result.results[0]).toMatchObject({ status: 'refused', reason: expect.stringContaining('unknown') });
+    expect((await as(A, h => h.groupProjectHost.readTopic(id, 'work'))).filter(post => post.body === 'survives lost receipt')).toHaveLength(1);
+  });
+});
 
 async function sharedProject(): Promise<string> {
   const project = await as(A, (h) => h.groupProjectHost.create('Launch', network));

@@ -52,6 +52,11 @@ import { annexEphemeralSession } from './annex-network-profile';
 import { appLog } from './log-service';
 import { publishAppEvent } from './app-event-bus';
 import { linkedAgents, projectsExplicitlyLinked } from './group-project-linked-agents';
+import { canonical } from '../../shared/canonical';
+import { formatAgentAddress } from '../../shared/agent-address';
+import { callerGrants } from './clubhouse-mcp/grant-check';
+import { getAgentGrantRevision } from './agent-grants-store';
+import { assertGroupWriteCurrent, currentGroupWriteScope, groupWritePrecondition, withGroupWriteScope, type GroupWriteAuthority, type GroupWriteScope } from './group-project-write-authority';
 
 export type GroupProjectHostErrorCode =
   | 'not_found' | 'changed' | 'invalid' | 'network_unavailable' | 'out_of_scope'
@@ -166,7 +171,11 @@ interface ReplicaState { version: 1; syncedAt?: string; hostRemoved?: boolean }
 /** A copy this computer dropped: deleted on its host, or no longer shared as of `seq`. */
 interface ReplicaTombstone { groupProjectId: string; host: string; seq: number; at: string; kind: 'deleted' | 'unshared'; viewsPurged?: boolean }
 /** What a host answered a remote write, kept so a replayed write gets the same answer. */
-interface AppliedWrite { machine: string; id: string; result: WriteResult; at: string }
+interface WriteProvenance {
+  version: 1; authorityKey: string; payloadHash: string; phase: 'claimed' | 'settled';
+  policy?: string; policyRevision?: string; memberWitness?: string;
+}
+interface AppliedWrite { machine: string; id: string; result: WriteResult; at: string; provenance?: WriteProvenance }
 
 const APPLIED_MAX = 2000;
 const APPLIED_TTL_MS = 7 * 24 * 60 * 60 * 1000;
@@ -298,11 +307,14 @@ class GroupProjectHostService {
   private senderChains = new Map<string, Promise<unknown>>();
   private replicaTombstones: ReplicaTombstone[] | null = null;
   private appliedWrites: AppliedWrite[] | null = null;
+  private writeGeneration = 0;
   /** Changes made here that their hosts applied or refused, lately (#3550). Waiting ones are the outbox. */
   private settled: GroupProjectOperation[] | null = null;
   private operationListeners = new Set<(groupProjectId: string) => void>();
 
   // ── Identity ─────────────────────────────────────────────────────────────
+
+  writeAuthorityGeneration(): number { return this.writeGeneration; }
 
   /** This machine's Annex fingerprint, or null with no lasting identity. */
   selfMachine(): string | null {
@@ -371,7 +383,10 @@ class GroupProjectHostService {
 
   private async reserveSeq(id: string): Promise<number> {
     const next = (await this.seqOf(id)) + 1;
-    await writeJsonFile(hostStatePath(id), { version: 1, seq: next } satisfies HostState);
+    assertGroupWriteCurrent(id);
+    const precondition = groupWritePrecondition(id, 'sequence');
+    if (precondition) await writeJsonFile(hostStatePath(id), { version: 1, seq: next } satisfies HostState, { precondition });
+    else await writeJsonFile(hostStatePath(id), { version: 1, seq: next } satisfies HostState);
     this.seqs.set(id, next);
     return next;
   }
@@ -418,7 +433,7 @@ class GroupProjectHostService {
       if (seq !== undefined) this.emit({ groupProjectId: id, seq, part, ...(departed.length && { departed }) });
       return result;
     };
-    return inQueue ? body() : this.run(id, body);
+    return inQueue || currentGroupWriteScope(id) ? body() : this.run(id, body);
   }
 
   // ── Tombstones and crash recovery ────────────────────────────────────────
@@ -722,6 +737,7 @@ class GroupProjectHostService {
     await import('./group-project-roles').then(async ({ revokeGroupProjectRoles }) => {
       for (const address of addresses) await revokeGroupProjectRoles(id, address);
     }).catch((error) => {
+      if (currentGroupWriteScope(id)) throw error;
       // telemetry-exempt: as with local lifecycle cleanup, lack of membership already refuses role tools
       appLog('core:group-project', 'warn', 'Could not take roles from remote members that left', { meta: { groupProjectId: id, error: String(error) } });
     });
@@ -732,6 +748,7 @@ class GroupProjectHostService {
 
   /** #3357 registers who is a member; until then, wires decide. */
   setMemberResolver(resolver: GroupProjectMemberResolver | null): void {
+    this.writeGeneration++;
     this.memberResolver = resolver;
   }
 
@@ -1339,11 +1356,13 @@ class GroupProjectHostService {
 
   /** Set by the network service at startup; tests set a fake. */
   setNetworkLink(link: GroupProjectNetworkLink | null): void {
+    this.writeGeneration++;
     this.link = link;
   }
 
   /** Who the host checks a remote write against (#3360 sets one); none allows every network computer. */
   setRemoteWriteGate(gate: RemoteWriteGate | null): void {
+    this.writeGeneration++;
     this.remoteWriteGate = gate;
   }
 
@@ -1931,14 +1950,29 @@ class GroupProjectHostService {
   }
 
   /** Writes from another computer in the network, applied or refused here in order. */
-  applyRemoteWrites(machine: string, request: WriteRequest): Promise<WriteResponse> {
+  applyRemoteWrites(machine: string, request: WriteRequest, authority?: GroupWriteAuthority): Promise<WriteResponse> {
     const sender = machine.toLowerCase();
+    const writes = authority ? structuredClone(request.writes) : request.writes;
+    const admissions = authority ? writes.map(item => {
+      authority.assertRequest();
+      const link = this.link, generation = this.writeGeneration;
+      const address = item.author.agentId ? formatAgentAddress({ agentId: parseAgentAddress(item.author.agentId).agentId, machine: sender }) : undefined;
+      const policy = address ? canonical(callerGrants(address)) : undefined;
+      const revision = address ? getAgentGrantRevision(address) : undefined;
+      const original = () => {
+        if (this.link !== link || this.writeGeneration !== generation
+          || address && (canonical(callerGrants(address)) !== policy || getAgentGrantRevision(address) !== revision)) throw new Error('group_write_authority_retired');
+      };
+      return { key: authority.key, assertOperation: () => { authority.assertOperation(); original(); },
+        assertRequest: () => { authority.assertRequest(); original(); } };
+    }) : undefined;
     return this.serial(this.senderChains, sender, async () => {
+      authority?.assertRequest();
       const results: WriteResult[] = [];
       const blocked = new Set<string>();
-      for (const item of request.writes) {
+      for (const [index, item] of writes.entries()) {
         if (blocked.has(writeLane(item))) continue;
-        const result = await this.applyRemoteWriteOnce(sender, item);
+        const result = await this.applyRemoteWriteOnce(sender, item, admissions?.[index]);
         results.push(result);
         if (result.status === 'needs_approval') blocked.add(writeLane(item));
       }
@@ -1958,7 +1992,96 @@ class GroupProjectHostService {
    * (its response was lost) gets the same answer. A post made before a crash
    * that lost its answer is found by its message id, made from the write's.
    */
-  private async applyRemoteWriteOnce(machine: string, item: QueuedWrite): Promise<WriteResult> {
+  private async applyRemoteWriteOnce(machine: string, item: QueuedWrite, authority?: GroupWriteAuthority): Promise<WriteResult> {
+    if (authority) return this.run(item.groupProjectId, async () => {
+      const refused = (reason: string): WriteResult => ({ id: item.id, status: 'refused', reason });
+      authority.assertRequest();
+      const now = Date.now(), age = now - Date.parse(item.queuedAt);
+      if (!Number.isFinite(age) || age < -30_000 || age >= APPLIED_TTL_MS) return refused('The original write is expired or unavailable; it was not resubmitted.');
+      const hash = (value: unknown) => createHash('sha256').update(canonical(value)).digest('hex');
+      const payloadHash = hash(item);
+      const address = item.author.agentId ? formatAgentAddress({ agentId: parseAgentAddress(item.author.agentId).agentId, machine }) : undefined;
+      const policy = () => address ? hash(callerGrants(address)) : undefined;
+      const policyRevision = () => address ? getAgentGrantRevision(address) : undefined;
+      const earlier = (await this.loadApplied()).find((record) => record.machine === machine && record.id === item.id);
+      authority.assertRequest();
+      if (earlier && (!earlier.provenance || earlier.provenance.authorityKey !== authority.key || earlier.provenance.payloadHash !== payloadHash
+        || earlier.provenance.policy !== policy() || earlier.provenance.policyRevision !== policyRevision())) {
+        return refused('The original write authority or operation changed; no operation was resubmitted.');
+      }
+      const records = (await this.loadApplied()).filter(record => now - Date.parse(record.at) < APPLIED_TTL_MS);
+      if (!earlier && records.length >= APPLIED_MAX) return refused('The host receipt store is full; this write was not started.');
+      const provenance: WriteProvenance = earlier?.provenance ? { ...earlier.provenance, phase: 'claimed' }
+        : { version: 1, authorityKey: authority.key, payloadHash, phase: 'claimed', policy: policy(), policyRevision: policyRevision() };
+      const link = this.link, generation = this.writeGeneration;
+      let membership: GroupProjectMembership | undefined;
+      let memberAddress: string | undefined;
+      const memberWitness = (current: GroupProjectMembership, who: string) => hash({
+        autoJoin: current.autoJoin, includeLinkedComputers: current.includeLinkedComputers, membershipPolicy: current.membershipPolicy,
+        excluded: current.excluded.some(entry => entry.address === who),
+        explicit: current.explicit.filter(entry => entry.address === who).map(entry => ({
+          address: entry.address, kind: entry.kind, addedAt: entry.addedAt, autoProject: entry.autoProject, projectId: entry.projectId,
+        })),
+      });
+      const scope: GroupWriteScope = { groupProjectId: item.groupProjectId, active: true, effects: new Set(),
+        check: () => {
+          authority.assertRequest();
+          if (this.link !== link || this.writeGeneration !== generation || !this.link?.isMember(machine)
+            || policy() !== provenance.policy || policyRevision() !== provenance.policyRevision
+            || membership && memberAddress && memberWitness(membership, memberAddress) !== provenance.memberWitness) throw new Error('The original group write authority was retired.');
+          if (scope.targetPrepared) {
+            const project = groupProjectRegistry.getSync(item.groupProjectId);
+            if (!project || this.isReplica(project) || project.scope?.reach !== 'network') throw new Error('The original group project is no longer available.');
+          }
+        },
+        bindMembership: (current, who) => {
+          membership = structuredClone(current); memberAddress = who;
+          const witness = memberWitness(current, who);
+          if (provenance.memberWitness !== undefined && provenance.memberWitness !== witness) throw new Error('The original group membership changed.');
+          provenance.memberWitness = witness;
+        },
+        membershipChanged: current => { membership = structuredClone(current); },
+      };
+      if (earlier && earlier.result.status !== 'needs_approval') return withGroupWriteScope(scope, async () => {
+        const project = await this.requireProject(item.groupProjectId);
+        scope.targetPrepared = true;
+        if (address) {
+          const [members, current] = await Promise.all([this.resolveMembers(project.id), this.getMembership(project.id)]);
+          if (current.excluded.some(entry => entry.address === address)
+            || !members.some(member => member.address === address) && !current.explicit.some(entry => entry.address === address)) return refused('The original group membership is unavailable; no operation was resubmitted.');
+          scope.bindMembership?.(current, address);
+        }
+        scope.check();
+        return earlier.result;
+      });
+      const persist = async (result: WriteResult, claimed: boolean) => this.serial(this.fileChains, 'applied', async () => {
+        const current = await this.loadApplied();
+        const record: AppliedWrite = { machine, id: item.id, result, at: new Date(now).toISOString(),
+          provenance: { ...provenance, phase: claimed ? 'claimed' : 'settled' } };
+        const items = [...current.filter(record => now - Date.parse(record.at) < APPLIED_TTL_MS && !(record.machine === machine && record.id === item.id)), record];
+        const precondition = claimed ? { prepare: async () => { scope.check(); }, check: scope.check } : undefined;
+        await writeJsonFile(networkAppliedPath(), { version: 1, items } satisfies StoredList<AppliedWrite>, precondition ? { precondition } : {});
+        this.appliedWrites = items;
+      });
+      // A durable pre-effect claim makes a lost/failed settlement non-replayable.
+      // No callback or wire-supplied authority is stored in this private ledger.
+      const unknown = refused('The write outcome is unknown. No effects will be repeated; inspect the original host before making a new request.');
+      await persist(unknown, true);
+      return withGroupWriteScope(scope, async () => {
+        let result: WriteResult;
+        try { result = await this.applyRemoteWrite(machine, item, earlier?.result.status === 'needs_approval' ? earlier.result.requestId : undefined, scope.check); }
+        catch { result = refused(scope.effects.size ? 'The native write outcome is unknown; no effects will be repeated.' : 'The original authority retired before a native change; no operation was resubmitted.'); }
+        if (result.status === 'applied') {
+          try { await groupProjectRegistry.flush(); await getBulletinBoard(item.groupProjectId).flush(); }
+          catch { result = refused('Native changes were admitted but their durable outcome is unknown. No effects will be repeated; inspect the original host.'); }
+        }
+        if (result.status === 'refused' && scope.effects.size) result = refused(`The write did not complete. Native changes may already be present (${[...scope.effects].join(', ')}). No effects will be repeated; inspect the original host. ${result.reason}`);
+        // Receipt settlement remains allowed after revocation: it records what
+        // already happened, and must not manufacture permission to run again.
+        await persist(result, false);
+        return result;
+      });
+    });
     const earlier = (await this.loadApplied()).find((a) => a.machine === machine && a.id === item.id);
     if (earlier && earlier.result.status !== 'needs_approval') return earlier.result;
     const result = await this.applyRemoteWrite(machine, item, earlier?.result.status === 'needs_approval' ? earlier.result.requestId : undefined);
@@ -1996,8 +2119,11 @@ class GroupProjectHostService {
       const [members, membership] = await Promise.all([this.resolveMembers(project.id), this.getMembership(project.id)]);
       const isMember = !membership.excluded.some((entry) => entry.address === address)
         && (members.some((m) => m.address === address) || membership.explicit.some((e) => e.address === address));
+      currentGroupWriteScope(project.id)?.bindMembership?.(membership, address);
+      assertGroupWriteCurrent(project.id);
       const action = REMOTE_ACTION[write.op];
       if (this.remoteWriteGate) return this.remoteWriteGate({ project, machine, write: item, address, isMember, action, approvalRequestId, assertAuthorized: () => {
+        assertGroupWriteCurrent(project.id);
         if (!this.link?.isMember(machine)) throw new Error('The sending computer is no longer a network member.');
       } });
       if (!isMember) return 'Only a member of this group project can do that.';
@@ -2018,14 +2144,18 @@ class GroupProjectHostService {
     }
   }
 
-  private async applyRemoteWrite(machine: string, item: QueuedWrite, approvalRequestId?: string): Promise<WriteResult> {
+  private async applyRemoteWrite(machine: string, item: QueuedWrite, approvalRequestId?: string, check?: () => void): Promise<WriteResult> {
     const refuse = (reason: string): WriteResult => ({ id: item.id, status: 'refused', reason });
     const id = item.groupProjectId;
+    check?.();
     if ((await this.loadTombstones()).some((t) => t.groupProjectId === id)) return refuse('This group project was deleted.');
     const project = await groupProjectRegistry.get(id);
     if (!project) return refuse('This group project no longer exists.');
     if (this.isReplica(project)) return refuse('This computer is not its host.');
     if (project.scope?.reach !== 'network') return refuse('This group project is no longer shared with your network.');
+    const scope = currentGroupWriteScope(id);
+    if (scope) scope.targetPrepared = true;
+    check?.();
     const denied = await this.authorizeRemote(project, machine, item, approvalRequestId).catch((err: unknown) => `Not allowed: ${err instanceof Error ? err.message : String(err)}`);
     if (typeof denied === 'object') return { id: item.id, ...denied };
     if (typeof denied === 'string' && denied) return refuse(denied);

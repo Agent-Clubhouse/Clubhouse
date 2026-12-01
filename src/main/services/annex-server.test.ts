@@ -72,6 +72,7 @@ vi.mock('./group-project-network', () => ({
   receiveGroupProjectSync: vi.fn(async () => ({ v: 1, projects: [], unchanged: [], tombstones: [] })),
   receiveGroupProjectWrites: vi.fn(async () => ({ v: 1, results: [] })),
   receiveGroupProjectChanged: vi.fn(),
+  groupWriteIncarnation: vi.fn(() => 'test-group-write'),
 }));
 vi.mock('./handoff-capacity-host', () => ({ receiveCapacityProbe: vi.fn() }));
 import { receiveNetworkHandoff, receiveHandoffTransfer } from './handoff-host';
@@ -4502,6 +4503,63 @@ describe('annex-server', () => {
     asUnpaired();
     expect((await request(port, 'POST', '/api/v1/network/group-projects/sync', { v: 1, known: {} })).status).toBe(401);
     expect(vi.mocked(groupProjectNetwork.receiveGroupProjectSync).mock.calls.length).toBe(calls);
+  });
+
+  describe('original group write request authority', () => {
+    it.each(['pairing', 'service', 'revocation'] as const)('retires %s during actual HTTP body I/O before any receiver effect', async mode => {
+      const network = await import('./group-project-network');
+      const original = { ...TEST_CONTROLLER, role: 'member' as const, kind: 'desktop' as const };
+      vi.mocked(annexPeers.getPeer).mockReturnValue(original); vi.mocked(annexPeers.listPeers).mockReturnValue([original]);
+      const { port } = await startAndPair();
+      let entered!: () => void;
+      const captured = new Promise<void>(resolve => { entered = resolve; });
+      let incarnation = 'original';
+      vi.mocked(network.groupWriteIncarnation).mockImplementation(() => { entered(); return incarnation; });
+      const body = JSON.stringify({ v: 1, writes: [] });
+      let raw!: ReturnType<typeof https.request>;
+      const response = new Promise<{ status: number; body: string }>((resolve, reject) => {
+        raw = https.request({ hostname: '127.0.0.1', port, path: '/api/v1/network/group-projects/write', method: 'POST',
+          ...suiteCredentials(), rejectUnauthorized: false, agent: false,
+          headers: { 'Content-Type': 'application/json', 'Content-Length': Buffer.byteLength(body) } }, res => {
+          let value = ''; res.on('data', chunk => { value += chunk; }); res.on('end', () => resolve({ status: res.statusCode!, body: value }));
+        });
+        raw.on('error', reject); raw.flushHeaders();
+      });
+      try {
+        await captured;
+        if (mode === 'pairing') {
+          const replacement = { ...original, pairedAt: 'replacement-lifetime' };
+          vi.mocked(annexPeers.getPeer).mockReturnValue(replacement); vi.mocked(annexPeers.listPeers).mockReturnValue([replacement]);
+        } else if (mode === 'service') incarnation = 'replacement';
+        else { vi.mocked(annexPeers.getPeer).mockReturnValue(undefined); vi.mocked(annexPeers.listPeers).mockReturnValue([]); }
+        raw.end(body);
+        expect([401, 403]).toContain((await response).status);
+        expect(network.receiveGroupProjectWrites).not.toHaveBeenCalled();
+      } finally { raw.destroy(); vi.mocked(network.groupWriteIncarnation).mockReturnValue('test-group-write'); }
+    });
+
+    it.each([false, true])('retains the original pairing through deferred receiver preparation (retired=%s)', async retired => {
+      const network = await import('./group-project-network');
+      const original = { ...TEST_CONTROLLER, role: 'member' as const, kind: 'desktop' as const };
+      vi.mocked(annexPeers.getPeer).mockReturnValue(original); vi.mocked(annexPeers.listPeers).mockReturnValue([original]);
+      const { port } = await startAndPair();
+      let release!: () => void, entered!: () => void, effects = 0;
+      const captured = new Promise<void>(resolve => { entered = resolve; });
+      const barrier = new Promise<void>(resolve => { release = resolve; });
+      vi.mocked(network.receiveGroupProjectWrites).mockImplementationOnce(async (_machine, _body, authority) => {
+        entered(); await barrier; authority!.assertRequest(); effects++;
+        return { v: 1, results: [] };
+      });
+      const pending = request(port, 'POST', '/api/v1/network/group-projects/write', { v: 1, writes: [] });
+      await captured;
+      if (retired) {
+        const replacement = { ...original, pairedAt: 'replacement-lifetime' };
+        vi.mocked(annexPeers.getPeer).mockReturnValue(replacement); vi.mocked(annexPeers.listPeers).mockReturnValue([replacement]);
+      }
+      release();
+      expect((await pending).status).toBe(retired ? 403 : 200);
+      expect(effects).toBe(retired ? 0 : 1);
+    });
   });
 
   it('serves handoff artifact chunks only to pinned desktop members and hides refusal details', async () => {

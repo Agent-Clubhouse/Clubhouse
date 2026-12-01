@@ -144,6 +144,7 @@ import { groupProjectRegistry } from './group-project-registry';
 import { groupProjectHost } from './group-project-host';
 import { postLegacyGroupMessage } from './group-project-legacy-message';
 import * as groupProjectNetwork from './group-project-network';
+import type { GroupWriteAuthority } from './group-project-write-authority';
 import { describeGroupProjectRoles, grantGroupProjectRole, GroupProjectRoleError } from './group-project-roles';
 import { agentRegistry } from './agent-registry';
 import { bindingManager } from './clubhouse-mcp/binding-manager';
@@ -4952,12 +4953,35 @@ async function handleNetworkHandoffsRoute(ctx: AnnexRouteContext): Promise<void>
 async function handleGroupProjectNetworkRoute(ctx: AnnexRouteContext, kind: 'sync' | 'write' | 'changed' | 'create' | 'create-capabilities' | 'roster'): Promise<void> {
   const machine = agentCallPeer(ctx);
   if (!machine) { ctx.req.resume(); sendJson(ctx.res, 403, { error: 'not_a_computer', message: 'Only a computer in this Annex Network can reach group projects here.' }); return; }
+  let authority: GroupWriteAuthority | undefined;
+  if (kind === 'write') {
+    if (ctx.requireMtls()) { ctx.req.resume(); return; }
+    const principal = { ...ctx.principal }, server = tlsServer, generation = serverGeneration;
+    const pairing = humanPairings.capture(machine);
+    const incarnation = groupProjectNetwork.groupWriteIncarnation();
+    const identity = annexIdentity.getIdentity()?.fingerprint;
+    const trust = () => { const peer = findPairedPeer(machine); return peer && JSON.stringify([annexPeers.trustOf(peer), peer.kind]); };
+    const originalTrust = trust();
+    const request = pairingRequestFence(ctx);
+    const assertOperation = () => {
+      if (!server || server !== tlsServer || generation !== serverGeneration || !pairing.current() || !originalTrust || trust() !== originalTrust
+        || !agentCalls.isNetworkComputer(machine) || !stillAuthorized(principal, authorizerDeps)
+        || annexIdentity.getIdentity()?.fingerprint !== identity || groupProjectNetwork.groupWriteIncarnation() !== incarnation) throw new Error('group_write_authority_retired');
+    };
+    authority = { key: JSON.stringify([identity, generation, pairing.key, originalTrust, incarnation]), assertOperation,
+      assertRequest: () => { assertOperation(); request(); } };
+  }
   const body = await readAgentCallBody(ctx);
   if (body === undefined) return;
   if (ctx.requireMtls()) return;
   try {
+    authority?.assertRequest();
     if (kind === 'sync') sendJson(ctx.res, 200, await groupProjectNetwork.receiveGroupProjectSync(machine, body));
-    else if (kind === 'write') sendJson(ctx.res, 200, await groupProjectNetwork.receiveGroupProjectWrites(machine, body));
+    else if (kind === 'write') {
+      const result = await groupProjectNetwork.receiveGroupProjectWrites(machine, body, authority);
+      authority?.assertRequest();
+      sendJson(ctx.res, 200, result);
+    }
     // #3547: the sender is the authenticated computer, never a field in the body.
     else if (kind === 'create') sendJson(ctx.res, 200, await groupProjectNetwork.receiveGroupProjectCreate(machine, body));
     else if (kind === 'create-capabilities') sendJson(ctx.res, 200, groupProjectNetwork.groupProjectCreateCapabilities());
@@ -4968,6 +4992,9 @@ async function handleGroupProjectNetworkRoute(ctx: AnnexRouteContext, kind: 'syn
       sendJson(ctx.res, 200, { ok: true });
     }
   } catch (err) {
+    if (kind === 'write' && err instanceof Error && ['group_write_authority_retired', 'pairing_request_retired'].includes(err.message)) {
+      sendJson(ctx.res, 403, { error: 'authorization_revoked' }); return;
+    }
     const invalid = err instanceof Error && err.name === 'GroupProjectNetworkError';
     if (!invalid) {
       appLog('core:annex', 'warn', 'Network group project request failed', { meta: { kind, error: err instanceof Error ? err.message : String(err) } });
