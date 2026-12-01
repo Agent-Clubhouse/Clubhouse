@@ -30,7 +30,7 @@ interface Metadata { version: 1; bytes: number; expires: number; files: string[]
 /** App-owned private staging; construction performs no I/O. Caller supplies only a host-owned root. */
 export class TerminalDropTempStore implements TerminalDropStore {
   private tail: Promise<unknown> = Promise.resolve();
-  constructor(private readonly root: string, private readonly shell: TerminalDropShell, private readonly now: () => number = Date.now) {}
+  constructor(private readonly root: string, private readonly shell: TerminalDropShell, private readonly seenTtlMs: number, private readonly now: () => number = Date.now) {}
   private async locked<T>(action: () => Promise<T>): Promise<T> {
     const previous = this.tail; let release!: () => void; this.tail = new Promise<void>(resolve => { release = resolve; });
     await previous; try { return await action(); } finally { release(); }
@@ -59,17 +59,20 @@ export class TerminalDropTempStore implements TerminalDropStore {
     await fs.rmdir(dir); // Never recursively remove unexpected entries or a replaced directory.
   }
   private async sweep() {
-    const entries = await fs.readdir(this.root); if (entries.length > LIMIT.records) return fail('terminal_drop_storage_unavailable');
     let reserved = 0;
-    for (const entry of entries) {
-      if (!UUID.test(entry)) return fail('terminal_drop_storage_unavailable');
-      const dir = path.join(this.root, entry), stat = await fs.lstat(dir); this.privateDirectory(stat);
-      // An exit before the manifest can leave only an empty directory: reclaim it after the upload window.
-      const names = await fs.readdir(dir);
-      if (!names.length && stat.mtimeMs + LIMIT.uploadMs <= this.now()) { await fs.rmdir(dir); continue; }
-      const meta = await this.metadata(dir);
-      if (meta.expires <= this.now()) await this.remove(dir, identity(stat), meta.files);
-      else reserved += meta.bytes;
+    for (const family of ['staging', 'retained']) {
+      const base = path.join(this.root, family);
+      const entries = await fs.readdir(base); if (entries.length > LIMIT.records) return fail('terminal_drop_storage_unavailable');
+      for (const entry of entries) {
+        if (!UUID.test(entry)) return fail('terminal_drop_storage_unavailable');
+        const dir = path.join(base, entry), stat = await fs.lstat(dir); this.privateDirectory(stat);
+        // An exit before the manifest can leave only an empty directory: reclaim it after the upload window.
+        const names = await fs.readdir(dir);
+        if (!names.length && stat.mtimeMs + this.seenTtlMs <= this.now()) { await fs.rmdir(dir); continue; }
+        const meta = await this.metadata(dir);
+        if (Math.min(meta.expires, family === 'staging' ? stat.mtimeMs + this.seenTtlMs : Infinity) <= this.now()) await this.remove(dir, identity(stat), meta.files);
+        else reserved += meta.bytes;
+      }
     }
     return reserved;
   }
@@ -77,16 +80,18 @@ export class TerminalDropTempStore implements TerminalDropStore {
     return this.locked(async () => {
       if (!UUID.test(operation)) return fail('terminal_drop_invalid_manifest');
       await fs.mkdir(this.root, { recursive: true, mode: 0o700 }); this.privateDirectory(await fs.lstat(this.root));
+      for (const family of ['staging', 'retained']) { const dir = path.join(this.root, family); await fs.mkdir(dir, { mode: 0o700 }).catch((error: NodeJS.ErrnoException) => { if (error.code !== 'EEXIST') throw error; }); this.privateDirectory(await fs.lstat(dir)); }
       const total = manifest.files.reduce((n, f) => n + f.bytes, 0);
       if (await this.sweep() + total > LIMIT.reservedBytes) return fail('terminal_drop_busy');
-      const dir = path.join(this.root, operation);
+      let dir = path.join(this.root, 'staging', operation);
+      const published = path.join(this.root, 'retained', operation);
       // The untrusted basename never becomes terminal input or a host path.
       const names = manifest.files.map((f, i) => `file-${i + 1}${/\.([a-zA-Z0-9]{1,12})$/.exec(f.name)?.[0].toLowerCase() ?? ''}`);
-      const paths = names.map(n => path.join(dir, n));
-      const text = terminalDropPathText(paths, this.shell);
+      let paths = names.map(n => path.join(dir, n));
+      const text = terminalDropPathText(names.map(n => path.join(published, n)), this.shell);
       await fs.mkdir(dir, { mode: 0o700 });
       const directory = await fs.lstat(dir); this.privateDirectory(directory); const captured = identity(directory);
-      const meta: Metadata = { version: 1, bytes: total, expires: this.now() + LIMIT.uploadMs, files: names };
+      const meta: Metadata = { version: 1, bytes: total, expires: this.now() + this.seenTtlMs, files: names };
       const writeMeta = async (initial = false) => {
         const name = path.join(dir, initial ? META : `${META}.next`);
         await fs.writeFile(name, JSON.stringify(meta), { flag: initial ? 'wx' : 'w', mode: 0o600 });
@@ -113,7 +118,7 @@ export class TerminalDropTempStore implements TerminalDropStore {
             offsets[index] += written;
           } finally { await h.close(); }
         },
-        finish: async () => {
+        finish: () => this.locked(async () => {
           const approved: string[] = [];
           for (let i = 0; i < paths.length; i++) {
             directoryCurrent(); const h = await fs.open(paths[i], constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
@@ -127,11 +132,12 @@ export class TerminalDropTempStore implements TerminalDropStore {
             } finally { await h.close(); }
           }
           meta.expires = this.now() + LIMIT.retainedMs; await writeMeta();
+          directoryCurrent(); await fs.rename(dir, published); dir = published; paths = names.map(n => path.join(dir, n));
           return { text, check: () => {
             directoryCurrent();
             paths.forEach((file, i) => { const stat = syncFs.lstatSync(file); if (!stat.isFile() || stat.nlink !== 1 || version(stat) !== approved[i]) fail('terminal_drop_storage_changed'); });
           } };
-        },
+        }),
         remove: () => this.locked(() => this.remove(dir, captured, names)),
       };
     });

@@ -2,7 +2,7 @@
 export const TERMINAL_FILE_DROP_LIMITS = {
   version: 1, files: 10, fileBytes: 20 * 1024 * 1024, batchBytes: 64 * 1024 * 1024,
   reservedBytes: 64 * 1024 * 1024, sessions: 8, records: 128, chunkBytes: 256 * 1024,
-  uploadMs: 5 * 60_000, receiptMs: 15 * 60_000, retainedMs: 30 * 60_000,
+  retainedMs: 30 * 60_000,
 } as const;
 export interface TerminalDropFile { name: string; bytes: number; digest: string }
 export interface TerminalDropManifest { version: 1; files: TerminalDropFile[] }

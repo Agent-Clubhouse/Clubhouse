@@ -1,15 +1,17 @@
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
+import { SEEN_TTL_MS } from './annex-control';
 import { createHash } from 'node:crypto';
 import { TERMINAL_FILE_DROP_LIMITS as LIMIT } from '../../shared/terminal-file-drop';
 import { parseTerminalDropManifest, TerminalFileDrops, type TerminalDropStage, type TerminalDropTarget } from './terminal-file-drop';
 let service: TerminalFileDrops, stage: TerminalDropStage, target: TerminalDropTarget, create: ReturnType<typeof vi.fn>, now: number, live: boolean;
+let retired: () => void;
 const bytes = Buffer.from('inert binary\0é');
 const manifest = () => ({ version: 1, files: [{ name: "human's $(not-a-command).txt", bytes: bytes.length, digest: createHash('sha256').update(bytes).digest('hex') }] });
 beforeEach(() => {
   now = 0; live = true;
   stage = { append: vi.fn(async () => {}), finish: vi.fn(async () => ({ text: "\x1b[200~'/host/generated/file-1.txt'\x1b[201~", check: vi.fn() })), remove: vi.fn(async () => {}) };
-  target = { current: () => { if (!live) throw new Error('retired original terminal'); }, insert: vi.fn((_text, current) => current()) };
-  create = vi.fn(async () => stage); service = new TerminalFileDrops({ create }, () => now);
+  target = { onRetired: listener => { retired = listener; return () => {}; }, current: () => { if (!live) throw new Error('retired original terminal'); }, insert: vi.fn((_text, current) => current()) };
+  create = vi.fn(async () => stage); service = new TerminalFileDrops({ create }, SEEN_TTL_MS, () => now);
 });
 afterEach(() => service.dispose());
 async function uploaded() { const a = await service.begin('original-pair/pty', manifest(), target); await service.chunk('original-pair/pty', a, 0, 0, bytes.toString('base64'), () => {}); return a; }
@@ -66,16 +68,30 @@ it('reserves shared bytes before concurrent stage creation and rejects capacity 
 });
 it('keeps inserted paths usable after upload/receipt expiry and cleans only at retention', async () => {
   const a = await uploaded(); await service.commit('original-pair/pty', a, () => {});
-  now = LIMIT.receiptMs; expect(() => service.status('original-pair/pty', a.operation, () => {})).toThrow('outcome_unavailable');
+  now = SEEN_TTL_MS; expect(() => service.status('original-pair/pty', a.operation, () => {})).toThrow('outcome_unavailable');
   await service.begin('fresh', manifest(), target); expect(stage.remove).not.toHaveBeenCalled();
   now = LIMIT.retainedMs + 1; await service.begin('fresh', manifest(), target);
   expect(stage.remove).toHaveBeenCalled(); expect(target.insert).toHaveBeenCalledTimes(1);
   await expect(service.commit('original-pair/pty', a, () => {})).rejects.toThrow('outcome_unavailable');
 });
 it('expired and restarted admissions never become fresh executions', async () => {
-  const a = await uploaded(); now = LIMIT.uploadMs;
-  expect(await service.commit('original-pair/pty', a, () => {})).toMatchObject({ state: 'refused' });
-  const restarted = new TerminalFileDrops({ create }, () => now);
+  const a = await uploaded(); now = SEEN_TTL_MS;
+  await expect(service.commit('original-pair/pty', a, () => {})).rejects.toThrow('outcome_unavailable');
+  const restarted = new TerminalFileDrops({ create }, SEEN_TTL_MS, () => now);
   try { await expect(restarted.commit('original-pair/pty', a, () => {})).rejects.toThrow('outcome_unavailable'); } finally { restarted.dispose(); }
   expect(target.insert).not.toHaveBeenCalled();
+});
+
+it('reclaims receiving staging on an original-link retirement without input', async () => {
+  await uploaded(); live = false; retired();
+  const freshTarget = { ...target, current: () => {} };
+  await service.begin('fresh', manifest(), freshTarget);
+  expect(stage.remove).toHaveBeenCalledTimes(1); expect(target.insert).not.toHaveBeenCalled();
+});
+it('retains possibly inserted paths and permits same-owner status after the terminal exits', async () => {
+  const a = await uploaded(); await service.commit('original-pair/pty', a, () => {});
+  live = false; retired();
+  expect(service.status('original-pair/pty', a.operation, () => {})).toMatchObject({ state: 'inserted' });
+  await service.begin('fresh', manifest(), { ...target, current: () => {} });
+  expect(stage.remove).not.toHaveBeenCalled(); expect(target.insert).toHaveBeenCalledTimes(1);
 });
