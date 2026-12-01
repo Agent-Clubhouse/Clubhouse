@@ -16,7 +16,7 @@ vi.mock('./clubhouse-mcp/tool-registry', () => ({ registerGlobalTool: vi.fn() })
 import { agentRegistry } from './agent-registry';
 import { registerGlobalTool } from './clubhouse-mcp/tool-registry';
 import { registerGrantRequestTools } from './clubhouse-mcp/tools/grant-request-tools';
-import { answerGrantRequest, setPairedPhoneCheck } from './grant-request-answers';
+import { answerGrantRequest } from './grant-request-answers';
 import { listGrantRequests, recordGrantRequest, _resetGrantRequestsForTesting } from './grant-requests';
 
 type Handler = (agentId: string, args: Record<string, unknown>) => Promise<{ content: Array<{ text?: string }>; isError?: boolean }>;
@@ -134,7 +134,7 @@ it.each(['mcp', 'dispatcher', 'mobile', 'annex_desktop', 'system'] as const)('a 
   const recorded = recordGrantRequest(key, { kind: 'call', agentId: 'a1', agentName: 'Ada', projectPath: '/p', actions: ['agent.dispose'], where: 'batch', deleteReview: { items: [] } }, Date.now(), { context: 'exact', asks: [] });
   if (!recorded.ok) throw new Error('Could not record request');
   const answer = await withSettingsSurface(surface, 'a1', () => answerGrantRequest(recorded.request.requestId, true));
-  expect(answer).toMatchObject({ ok: false, error: expect.stringContaining('originating computer') });
+  expect(answer).toMatchObject({ ok: false, error: expect.stringContaining('human approval UI') });
   expect(listGrantRequests()).toHaveLength(1);
   expect(consumeCallApprovalScope(key)).toBeNull();
   expect(await withSettingsSurface('ui', undefined, () => answerGrantRequest(recorded.request.requestId, true))).toEqual({ ok: true });
@@ -156,18 +156,17 @@ describe('a create another computer asked for (#3547)', () => {
     const { withSettingsSurface } = await import('./settings-audit');
     const request = remoteCreate();
     const fromDesktop = await withSettingsSurface('annex_desktop', 'aa', () => answerGrantRequest(request.requestId, true));
-    expect(fromDesktop).toEqual({ ok: false, error: expect.stringContaining('computer it was sent to') });
+    expect(fromDesktop).toEqual({ ok: false, error: expect.stringContaining('human approval UI') });
     expect(listGrantRequests()).toHaveLength(1);
     expect(await withSettingsSurface('ui', undefined, () => answerGrantRequest(request.requestId, true))).toEqual({ ok: true });
-    // A phone paired with this computer counts as this computer; a device that only claims the phone surface doesn't.
-    setPairedPhoneCheck((fp) => fp === 'phone');
-    try {
+    // Remote surfaces require the transport authorization callback, not a claimed device label.
+    {
       const fromPhone = remoteCreate();
       expect(await withSettingsSurface('mobile', 'desk-with-phone-icon', () => answerGrantRequest(fromPhone.requestId, false))).toMatchObject({ ok: false });
       expect(await withSettingsSurface('mobile', undefined, () => answerGrantRequest(fromPhone.requestId, false))).toMatchObject({ ok: false });
-      expect(await withSettingsSurface('mobile', 'phone', () => answerGrantRequest(fromPhone.requestId, false))).toEqual({ ok: true });
-    } finally { setPairedPhoneCheck(null); }
-    // With no check registered, no phone can.
+      expect(await withSettingsSurface('mobile', 'phone', () => answerGrantRequest(fromPhone.requestId, false, undefined, () => {}))).toEqual({ ok: true });
+    }
+    // A surface label alone never substitutes for transport authorization.
     const unchecked = remoteCreate();
     expect(await withSettingsSurface('mobile', 'phone', () => answerGrantRequest(unchecked.requestId, true))).toMatchObject({ ok: false });
   });

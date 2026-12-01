@@ -1,4 +1,4 @@
-import { isRemoteProjectId } from '../../../stores/remoteProjectStore';
+import { isRemoteProjectId, parseNamespacedId } from '../../../stores/remoteProjectStore';
 import { create, StoreApi, UseBoundStore } from 'zustand';
 import type { ScopedStorage } from '../../../../shared/plugin-types';
 import { generateCanvasName } from '../../../../shared/name-generator';
@@ -47,8 +47,16 @@ import { removeGroupProjectCanvasReferences } from '../../../../shared/group-pro
 function closeRemovedTerminal(view: CanvasView, projectId?: string): void {
   if (view.type !== 'plugin' || view.pluginWidgetType !== 'plugin:terminal:shell') return;
   const ownerProjectId = (view.metadata.projectId as string | undefined) ?? projectId;
-  if (ownerProjectId && isRemoteProjectId(ownerProjectId)) return;
-  void window.clubhouse.pty.kill(`canvas-widget-terminal:${view.id}`).catch(() => {
+  const sessionId = `canvas-widget-terminal:${view.id}`;
+  let close: Promise<void>;
+  if (ownerProjectId && isRemoteProjectId(ownerProjectId)) {
+    const remote = parseNamespacedId(ownerProjectId);
+    if (!remote) return;
+    close = window.clubhouse.annexClient.ptyCloseShell(remote.satelliteId, sessionId);
+  } else {
+    close = window.clubhouse.pty.kill(sessionId);
+  }
+  void close.catch(() => {
     rendererLog('canvas', 'error', 'Failed to close removed terminal session');
   });
 }

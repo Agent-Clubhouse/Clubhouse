@@ -283,6 +283,10 @@ export type MobileGrantAnswer = typeof MOBILE_GRANT_ANSWERS[number];
  * out a Manage devices call that names that device.
  */
 export interface MobileGrantRequest {
+  /** Full review exceeds the transport preview limit; answer on the host. */
+  reviewUnavailable?: true;
+  deleteReview?: import('./delete-agents').DeleteAgentsReview;
+  remoteCreateReview?: import('./grant-requests').RemoteCreateReview;
   requestId: string;
   /** Present only for app.update. Allow once requires an explicit updateMode. */
   update?: import('./app-update').AppUpdateApproval;

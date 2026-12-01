@@ -56,7 +56,9 @@ describe('deleteAgentBranch with real git (#2226)', () => {
   it('deletes an owned branch that has not moved and is not checked out', async () => {
     const sha = git('rev-parse', 'HEAD');
     git('branch', '--no-track', '--', 'helper/standby', sha);
-    expect(await deleteAgentBranch(repo, agentFor('helper/standby', sha))).toBe(true);
+    const report = vi.fn();
+    expect(await deleteAgentBranch(repo, agentFor('helper/standby', sha), report)).toBe(true);
+    expect(report).toHaveBeenCalledWith({ status: 'removed' });
     expect(branchExists('helper/standby')).toBe(false);
   });
 
@@ -85,7 +87,9 @@ describe('deleteAgentBranch with real git (#2226)', () => {
     git('checkout', '-q', 'helper/standby');
     commit('agent-work');
     git('checkout', '-q', 'main');
-    expect(await deleteAgentBranch(repo, agentFor('helper/standby', sha))).toBe(false);
+    const report = vi.fn();
+    expect(await deleteAgentBranch(repo, agentFor('helper/standby', sha), report)).toBe(false);
+    expect(report).toHaveBeenCalledWith({ status: 'kept', reason: 'it has moved since the agent was created' });
     expect(branchExists('helper/standby')).toBe(true);
   });
 

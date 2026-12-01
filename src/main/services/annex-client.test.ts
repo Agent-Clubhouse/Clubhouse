@@ -426,6 +426,33 @@ describe('annex-client', () => {
       expect(https.request).not.toHaveBeenCalled();
     });
 
+    it('#4005 reads app settings only from the selected paired computer', async () => {
+      const view = { version: 1, revision: 'a'.repeat(64), richChatContent: { stored: false, effective: false, source: 'saved' }, startup: { safeMode: true } };
+      vi.mocked(annexControl.request).mockResolvedValueOnce({ status: 200, headers: {}, body: Buffer.from(JSON.stringify(view)) });
+      await expect(annexClient.requestAppSettings(fingerprint)).resolves.toEqual(view);
+      expect(annexControl.request).toHaveBeenCalledExactlyOnceWith(fingerprint,
+        expect.objectContaining({ method: 'GET', path: '/api/v1/app/settings', maxResponseBytes: 16 * 1024 }), expect.any(Object));
+      expect(https.request).not.toHaveBeenCalled();
+    });
+
+    it('#4005 preserves an indeterminate settings write without retry or another transport', async () => {
+      const failure = new annexControl.ControlRequestError('timeout', true, 'settings-write');
+      vi.mocked(annexControl.request).mockRejectedValueOnce(failure);
+      const patch = { version: 1 as const, expectedRevision: 'a'.repeat(64), richChatContent: false };
+      await expect(annexClient.requestAppSettings(fingerprint, patch)).rejects.toBe(failure);
+      expect(annexControl.request).toHaveBeenCalledExactlyOnceWith(fingerprint,
+        expect.objectContaining({ method: 'PATCH', path: '/api/v1/app/settings', body: JSON.stringify(patch) }), expect.any(Object));
+      expect(https.request).not.toHaveBeenCalled();
+    });
+
+    it('#4005 refuses unsupported or malformed app settings without falling back locally', async () => {
+      vi.mocked(annexControl.request).mockResolvedValueOnce({ status: 404, headers: {}, body: Buffer.from('{}') });
+      await expect(annexClient.requestAppSettings(fingerprint)).rejects.toThrow('app_settings_not_supported');
+      vi.mocked(annexControl.request).mockResolvedValueOnce({ status: 200, headers: {}, body: Buffer.from('{}') });
+      await expect(annexClient.requestAppSettings(fingerprint)).rejects.toThrow('app_settings_unconfirmed');
+      expect(https.request).not.toHaveBeenCalled();
+    });
+
     it('preserves UTF-8 file bytes and the completed reverse 404 disposition', async () => {
       vi.mocked(annexControl.request).mockResolvedValueOnce({ status: 200, headers: {}, body: Buffer.from('file é\n') });
       await expect(annexClient.requestFileRead(fingerprint, 'p', 'f /')).resolves.toBe('file é\n');
@@ -1865,8 +1892,15 @@ describe('annex-client', () => {
         protocolVersion: 2,
         agentRunStateVersion: 1,
       };
+      // Optional fields keep shape 2 admissible. A shape-2 consumer that only
+      // knows the old enum still sees Needs you when it ignores terminalPrompt.
+      accepted.agentsMeta = { a: { detailedStatus: {
+        state: 'needs_permission', message: 'Sign in required in terminal', timestamp: 1,
+        terminalPrompt: { state: 'waiting_input', kind: 'login', label: 'Sign in required in terminal' },
+      } } };
       messageHandler!(JSON.stringify({ type: 'snapshot', payload: accepted }));
       expect(annexClient.getSatellite(FINGERPRINT)?.snapshot).toMatchObject({ agentRunStateVersion: 1 });
+      expect((annexClient.getSatellite(FINGERPRINT)?.snapshot?.agentsMeta as any).a.detailedStatus.state).toBe('needs_permission');
       expect(broadcastToAllWindows).toHaveBeenCalledWith(IPC.ANNEX_CLIENT.SATELLITE_EVENT,
         expect.objectContaining({ type: 'snapshot', payload: expect.objectContaining({ agentRunStateVersion: 1 }) }));
 

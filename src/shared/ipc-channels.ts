@@ -535,6 +535,8 @@ export const IPC = {
     PURGE_SERVER_CONFIG: 'annex:purge-server-config',
   },
   ANNEX_CLIENT: {
+    GET_APP_SETTINGS: 'annex-client:get-app-settings',
+    PATCH_APP_SETTINGS: 'annex-client:patch-app-settings',
     GET_SATELLITES: 'annex-client:get-satellites',
     CONNECT: 'annex-client:connect',
     DISCONNECT: 'annex-client:disconnect',

@@ -1,3 +1,4 @@
+import type { SettingsCommitPrecondition } from './settings-store';
 import { backupUnreadableSettings, createSettingsStore, latestRecoveryCopy, peekStoredSettingsSync } from './settings-store';
 import { readDisplaySettings, ownDisplayValue, displayInput, DISPLAY_SETTINGS_MAX_BYTES, type DisplayValue } from './display-settings';
 import { isPreviewEligible } from './preview-eligible';
@@ -83,11 +84,11 @@ const fileUnreadableNow = (): boolean => peekStoredSettingsSync(FILENAME) === 'u
 let savesInFlight = 0;
 let unreadableBeforeSaves = false;
 
-async function updateFlags(fn: (current: ExperimentalSettings) => ExperimentalSettings): Promise<void> {
+async function updateFlags(fn: (current: ExperimentalSettings) => ExperimentalSettings, precondition?: SettingsCommitPrecondition): Promise<void> {
   if (savesInFlight === 0) unreadableBeforeSaves = fileUnreadableNow();
   savesInFlight++;
   try {
-    await store.update(fn);
+    await store.update(fn, precondition);
     chatTipCachedLoadUncertain = false;
   } finally {
     savesInFlight--;
@@ -156,13 +157,15 @@ export function recoveryCopyPath(): string | undefined {
  * Rejects if it can't be saved, with the file as it was and this run back on the
  * value it had.
  */
-export async function setStoredFlag(key: string, value: boolean): Promise<void> {
-  if (store.get()[key] === value && !savedSettingsUnreadable()) return;
+export async function setStoredFlag(key: string, value: boolean, precondition?: SettingsCommitPrecondition): Promise<void> {
+  if (!precondition && store.get()[key] === value && !savedSettingsUnreadable()) return;
   await updateFlags((current) => {
+    const persisted = precondition ? peekStoredSettingsSync(FILENAME) : undefined;
+    const base = typeof persisted === 'object' ? migrateExperimentalSettings(persisted) : persisted === 'missing' ? {} : current;
     const unreadable = fileUnreadableNow();
     if (unreadable) preserveUnreadableFile();
-    return { ...current, ...(unreadable ? offWhenUnreadable() : {}), [key]: value };
-  });
+    return { ...base, ...(unreadable ? offWhenUnreadable() : {}), [key]: value };
+  }, precondition);
 }
 
 /** The flags as the renderer reads them, so it agrees with isGraduatedFeatureOn. */

@@ -110,7 +110,7 @@ vi.mock('../services/finished-quick-agents-store', () => ({
 
 vi.mock('../services/agent-delete', async (importOriginal) => ({
   ...(await importOriginal<typeof import('../services/agent-delete')>()),
-  deleteAgent: vi.fn(async () => ({ ok: true, message: 'Force deleted', deleted: true })),
+  deleteAgent: vi.fn(async () => ({ ok: true, message: 'Deleted the agent and its worktree', deleted: true })),
 }));
 
 vi.mock('../services/dispatcher/dispatcher-service', () => ({
@@ -712,7 +712,7 @@ describe('agent-handlers', () => {
     const handler = handlers.get(IPC.AGENT.DELETE_AGENT)!;
     const result = await handler({}, '/project', 'agent-1', mode, 'dispose');
     expect(agentDelete.deleteAgent).toHaveBeenCalledWith('/project', 'agent-1', { mode, savePath: undefined, helpers: 'dispose' });
-    expect(result).toEqual({ ok: true, message: 'Force deleted', deleted: true });
+    expect(result).toEqual({ ok: true, message: 'Deleted the agent and its worktree', deleted: true });
   });
 
   it('DELETE_AGENT refuses an unknown mode or helper choice', async () => {
