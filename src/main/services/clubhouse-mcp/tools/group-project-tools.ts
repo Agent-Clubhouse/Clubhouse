@@ -427,11 +427,11 @@ export function registerGroupProjectTools(): void {
     mcp: { targetKind: 'group-project', nameSuffix: 'wake_agent', grant: [{ actions: ['group_project.lead'], target: 'bound' }, { actions: ['agent.wake'], target: 'group_members', ...(GROUP_AGENT_CALL_ACTIVATED && { allowRemote: true }) }, { actions: ['agent.message'], target: 'group_members', ifArgs: ['message'] }] },
       description:
         'Wake a sleeping agent connected to this group project.\n\n' +
-        'Use list_members to find agents with status "sleeping", then call this tool ' +
-        'with their agentId to start them. Optionally provide a mission message that ' +
+        'Use list_members and pass the member’s exact address in target_agent_id to start it. Optionally provide a mission message that ' +
         'will be sent to the agent once it starts. It starts a fresh session unless ' +
         'resume is true; see resume for when to use it.\n\n' +
-        'Returns the agent status after the wake attempt.',
+        'Returns the agent status after the wake attempt.' +
+        (GROUP_AGENT_CALL_ACTIVATED ? ' Remote wake supports resume but does not accept a first mission message.' : ''),
       inputSchema: {
         type: 'object',
         properties: {

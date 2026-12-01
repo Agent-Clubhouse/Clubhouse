@@ -186,6 +186,7 @@ describe('distinct group-intent delivery', () => {
     expect(await receiveAgentCall(OTHER, body, now, authority())).toMatchObject({ delivery: { state: 'delivered' } });
     expect(effects).toBe(1);
     expect(await receiveAgentCall(OTHER, body, now, { ...authority(), key: 'replacement-pairing' })).toMatchObject({ error: 'group_authority_changed' });
+    expect(await receiveAgentCall(OTHER, { ...body, group: { ...group, id: 'other' } }, now, { ...authority(), key: 'replacement-pairing' })).toMatchObject({ error: 'group_authority_changed' });
     expect(effects).toBe(1);
   });
   it('does not reapprove a persisted pending group intent after receiver restart', async () => {
@@ -214,6 +215,7 @@ describe('distinct group-intent delivery', () => {
     expect(posts.filter(post => post.path === '/api/v1/network/agent-call')).toHaveLength(1);
   });
   it('keeps an explicit successful group follow-up one-shot and blocks spent/unknown local handles', async () => {
+    const store = createAnnexDeliveryStore('group-source-dispositions.json'); stop(); stop = startFixture(store);
     vi.spyOn(transport, 'supportsGroupCalls').mockResolvedValue(true);
     respond = (_path, body) => ({ status: 200, body: { result: ok(JSON.stringify({ status: 'needs_approval', callId: body.callId, requestIds: ['opaque'], expiresAt: new Date(Date.now() + 60_000).toISOString() })),
       delivery: { callId: body.callId, state: 'retry_later', reason: 'group_approval_pending', receiptAt: new Date().toISOString() } } });
@@ -221,6 +223,7 @@ describe('distinct group-intent delivery', () => {
     respond = (_path, body) => delivered(body, 'unchanged native shape');
     const result = await forwardGroupAgentCall('here', `there@${OTHER}`, group, 'sleep_agent', {}, { callId: first.callId, requestIds: ['opaque'], authorize: () => true });
     expect(result).toEqual(ok('unchanged native shape'));
+    expect(JSON.stringify(store.get().deliveries)).not.toContain('unchanged native shape');
     expect(groupCallFollowUpRefusal('here', first.callId)).toMatchObject({ refuse: true });
     expect(groupCallFollowUpRefusal('here', 'unknown')).toMatchObject({ refuse: true });
     await forwardGroupAgentCall('here', `there@${OTHER}`, group, 'sleep_agent', {}, { callId: first.callId, requestIds: ['opaque'], authorize: () => true });

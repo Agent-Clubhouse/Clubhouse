@@ -1055,7 +1055,8 @@ export async function forwardGroupAgentCall(callerId: string, targetId: string, 
     const failure = (status: string, error: string) => text(JSON.stringify({ status, error, callId,
       ...(status === 'unknown' && { message: 'The original host outcome is unknown. Do not resubmit this call automatically; inspect the selected target before starting a new operation.' }),
     }), true);
-    if (!machine || !owner || !validGroupAgentCallIntent(group) || !/^[A-Za-z0-9_.:-]{1,200}$/.test(callId)) return failure('not_sent', 'invalid_group_call');
+    if (!machine || !owner || !validGroupAgentCallIntent(group) || !/^[A-Za-z0-9_.:-]{1,200}$/.test(callId)
+      || !/^[A-Za-z0-9_.:-]{1,200}$/.test(callerId)) return failure('not_sent', 'invalid_group_call');
     if (options.requestIds && (!Array.isArray(options.requestIds) || !options.requestIds.length || options.requestIds.length > 2
       || options.requestIds.some(id => typeof id !== 'string' || !id || id.length > 200))) return failure('not_sent', 'invalid_group_approval');
     const publication = captureControllerPublication(machine), generation = lifecycle;
@@ -1125,7 +1126,8 @@ export async function forwardGroupAgentCall(callerId: string, targetId: string, 
         }
         await store.update(file => {
           const record = file.deliveries.find(record => record.callId === callId)!;
-          Object.assign(record, { state: receipt.state, reason: receipt.reason, result: boundedDeliveryResult(result), updatedAt: receipt.receiptAt });
+        const retained = pending ? boundedDeliveryResult(result) : text(JSON.stringify({ status: receipt.state, callId, error: 'group_result_not_replayed' }), receipt.state !== 'delivered');
+        Object.assign(record, { state: receipt.state, reason: receipt.reason, result: retained, updatedAt: receipt.receiptAt });
         });
         return result;
       } catch { return failure('unknown', 'group_outcome_unconfirmed'); }
@@ -1149,9 +1151,8 @@ async function receiveGroupAgentCall(machine: string, body: AgentCallBody, autho
   const check = () => { authority.assertRequest(); if (owner !== groupReceiver || store !== deliveries || generation !== lifecycle) throw new Error('group_call_service_retired'); };
   try { check(); } catch { return refuse('authorization_revoked'); }
   const saved = store.get().inbox.find(record => record.key === key);
+  if (saved && saved.groupCall?.authorityKey !== authority.key) return refuse('group_authority_changed');
   if (saved && saved.payloadHash !== hash) return { status: 400, error: 'idempotency_conflict', message: 'This call id names different content.' };
-  if (saved?.groupCall?.authorityKey !== undefined && saved.groupCall.authorityKey !== authority.key) return refuse('group_authority_changed');
-  if (saved && !saved.groupCall) return refuse('group_authority_changed');
   const seen = seenCalls.get(key);
   if (seen) return seen.hash === hash
     ? { result: text(JSON.stringify({ status: 'unknown', callId: body.callId, error: 'group_call_in_flight' }), true), delivery: { callId: body.callId, state: 'indeterminate', receiptAt: new Date().toISOString() } }
@@ -1178,7 +1179,7 @@ async function receiveGroupAgentCall(machine: string, body: AgentCallBody, autho
       await store.update(file => {
         let record = file.inbox.find(record => record.key === key);
         if (!record) { record = { key, payloadHash: hash, state: 'claimed', createdAt: at(), updatedAt: at(), groupCall: { authorityKey: authority.key } }; file.inbox.push(record); }
-        else { record.state = 'claimed'; record.updatedAt = at(); }
+        else { record.state = 'claimed'; record.updatedAt = at(); delete record.result; delete record.reason; }
       }, Date.now(), { prepare: async () => { current(); }, check: current });
       claimed = true;
       current();
@@ -1189,7 +1190,8 @@ async function receiveGroupAgentCall(machine: string, body: AgentCallBody, autho
       const pending = result.kind === 'pending';
       if (pending) original.until = Math.min(original.until, Date.parse(result.expiresAt));
       const answer = result.kind === 'completed' ? result.result : text(JSON.stringify({ status: pending ? 'needs_approval' : 'refused', callId: body.callId,
-        ...(pending ? { requestIds: result.requestIds, expiresAt: result.expiresAt } : { error: result.code }) }), true);
+        ...(pending ? { requestIds: result.requestIds, expiresAt: result.expiresAt,
+          message: 'A person must answer on the receiving host. After that answer, use the same target and arguments with group_call_id and approval_request_ids once.' } : { error: result.code }) }), true);
       const state = pending ? 'retry_later' as const : result.kind === 'refused' || result.kind === 'completed' && result.refusedBeforeEffect
         ? 'refused' as const : answer.isError ? 'indeterminate' as const : 'delivered' as const;
       // Keep only the disposition, never a native private answer for a later duplicate.
