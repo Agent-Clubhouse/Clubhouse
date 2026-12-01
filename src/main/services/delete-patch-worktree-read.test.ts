@@ -7,7 +7,7 @@ import { promisify } from 'node:util';
 import { beforeEach, afterEach, expect, it, vi } from 'vitest';
 const state = vi.hoisted(() => ({ base: '' }));
 vi.mock('./base-dir', () => ({ getBaseDirPath: () => state.base }));
-vi.mock('./agent-config', () => ({ agentConfigGeneration: () => 0 }));
+vi.mock('./agent-config', () => ({ agentConfigGeneration: () => 0, peekCachedDurableConfigs: () => ({ state: 'unloaded', current: () => true }) }));
 vi.mock('./project-store', () => ({ projectRegistryMutationState: () => ({ generation: 0, pending: false }) }));
 vi.mock('./dispatcher/dispatcher-service', () => ({ isDispatcherIdentityAgentId: () => false, isDispatcherPath: () => false }));
 import { inspectDeletePatchWorktree, type PatchInspectionTarget } from './delete-patch-worktree-read';
@@ -16,6 +16,7 @@ import { generateDeletePatch } from './delete-patch-generator';
 import * as protectedGit from './read-only-repository-changes';
 import { DeletePatchPreparation } from './delete-patch-preparation';
 import { DeletePatchArtifacts } from './delete-patch-artifacts';
+import { DeletePatchOutcomes } from './delete-patch-outcomes';
 const nativeIt = process.platform === 'win32' ? it.skip : it;
 const execute = promisify(execFile);
 async function git(root: string, ...args: string[]): Promise<string> {
@@ -117,4 +118,47 @@ nativeIt('does not publish when source changes between host review and the indep
   const preparation = new DeletePatchPreparation({ resolve: plan.resolve, store, artifactRoot: path.join(state.base, 'retained') });
   await expect(preparation.prepare(plan.targets, { owner: { host: 'host', requester: 'desktop', pairing: 'original' }, epoch: 'epoch', id: 'intent', current })).rejects.toThrow('review_source_changed');
   expect(publish).not.toHaveBeenCalled();
+});
+nativeIt('binds the real host plan and all replayed/retained outputs to original remaining sources across an observed helper ref transition', async () => {
+  await hostPlan();
+  const helper = path.join(state.base, 'helper'); await git(project, 'worktree', 'add', '-b', 'helper', helper, base);
+  await fs.writeFile(path.join(helper, 'tracked.txt'), 'helper working\n');
+  await fs.writeFile(path.join(project, '.clubhouse/agents.json'), JSON.stringify([
+    { id: 'agent', name: 'Agent', createdAt: 'original', color: 'blue', branch: 'agent', branchStartSha: base, worktreePath: worktree },
+    { id: 'helper', name: 'Helper', createdAt: 'original-helper', color: 'blue', branch: 'helper', branchStartSha: base, worktreePath: helper, parentAgentId: 'agent' },
+  ]));
+  const plan = await prepareHostDeletePatchPlan({ projectId: 'project', agentId: 'agent', helpers: 'dispose', force: false }, current);
+  const store = new DeletePatchArtifacts({ root: path.join(state.base, 'retained') }); stores.push(store);
+  const owner = { host: 'host', requester: 'desktop', pairing: 'original' };
+  const batch = await new DeletePatchPreparation({ resolve: plan.resolve, store, artifactRoot: path.join(state.base, 'retained') })
+    .prepare(plan.targets, { owner, epoch: 'epoch', id: 'two-target-intent', current }); handles.push(batch);
+  const bound = plan.bindPreparedOutputs(batch.summary);
+  const retained = await batch.retain('d'.repeat(64)); expect(retained.artifacts).toHaveLength(4);
+  await retained.assertBeforeFirstEffect(); retained.assertBeforeFirstEffectSync();
+  const ledger = await DeletePatchOutcomes.prepare(bound, batch.summary, retained, { owner, epoch: 'epoch', id: 'two-target-intent', current },
+    { store, membership: plan.createMembershipReader(batch.summary) });
+  const sequence = await plan.captureSourceSequence(batch.summary, ledger.observations.bind(ledger)); handles.push(sequence);
+  for (const output of retained.artifacts) expect((await store.status(owner, output.artifact.id, current)).state).toBe('available');
+  const rootOriginal = bound.find(target => target.target.agentId === 'agent')!.original, helperOriginal = bound.find(target => target.target.agentId === 'helper')!.original;
+  sequence.assertBeforeEffect(helperOriginal);
+  // Only disposable Git refs change. Native removal and its observation are modeled; no worktree is removed.
+  await git(project, 'update-ref', '-d', 'refs/heads/helper');
+  const observed = [{ original: helperOriginal, removal: { state: 'observed' as const, gone: true, effects: ['git' as const] },
+    membership: 'pending' as const, acknowledged: [], branch: { status: 'removed' as const } }];
+  ledger.observer(bound.find(target => target.target.agentId === 'helper')!.target)(observed[0]);
+  expect(() => retained.assertBeforeFirstEffectSync()).toThrow(); // Never reset/reuse the old whole-source gate after its own effect.
+  sequence.assertBeforeEffect(rootOriginal);
+  for (const output of retained.artifacts) expect((await store.status(owner, output.artifact.id, current)).state).toBe('available');
+  expect(await fs.readFile(path.join(worktree, 'tracked.txt'), 'utf8')).toBe('working\n');
+});
+nativeIt('refuses sequence admission when deleting the worktree would remove another registered metadata root', async () => {
+  await hostPlan(); const nested = path.join(worktree, 'registered-child'); await fs.mkdir(path.join(nested, '.clubhouse'), { recursive: true });
+  await fs.writeFile(path.join(nested, '.clubhouse/agents.json'), '[]');
+  await fs.writeFile(path.join(state.base, 'projects.json'), JSON.stringify({ version: 1, projects: [{ id: 'project', name: 'Registered', path: project }, { id: 'nested', name: 'Registered inside source', path: nested }] }));
+  const plan = await prepareHostDeletePatchPlan({ projectId: 'project', agentId: 'agent', helpers: 'dispose', force: false }, current), selected = await plan.resolve(plan.targets[0]);
+  const summaries = [{ target: plan.targets[0], base, head: selected!.expectedHead!, sourceVersion: selected!.expectedSourceVersion!,
+    exact: { bytes: 1, sha256: 'a'.repeat(64) }, plain: { bytes: 1, sha256: 'b'.repeat(64), scope: 'base-to-working' as const } }];
+  await expect(plan.captureSourceSequence(summaries, () => [])).rejects.toThrow('patch_plan_registered_root_in_source');
+  expect(await fs.readFile(path.join(nested, '.clubhouse/agents.json'), 'utf8')).toBe('[]');
+  expect(await fs.readFile(path.join(worktree, 'tracked.txt'), 'utf8')).toBe('working\n');
 });

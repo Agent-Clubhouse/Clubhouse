@@ -22,7 +22,7 @@ const patchGit = (root: string, args: string[], limit?: number, input?: string) 
 const text = (bytes: Buffer) => new TextDecoder('utf-8', { fatal: true }).decode(bytes);
 const stamp = (s: BigIntStats) => `${s.dev}:${s.ino}:${s.size}:${s.mode}:${s.uid}:${s.gid}:${s.nlink}:${s.mtimeNs}:${s.ctimeNs}`;
 const identity = (s: BigIntStats) => `${s.dev}:${s.ino}:${s.birthtimeNs}`;
-interface Snapshot { head: string; commonDir: string; entries: string; version: string; files: DeletePatchFile[]; assertCurrentSync(): void }
+interface Snapshot { head: string; branch?: string; commonDir: string; entries: string; version: string; files: DeletePatchFile[]; metadata?: ReadonlyMap<string, string | null>; assertCurrentSync(): void }
 /** Retain only original metadata primitives, never the source walk's file payloads. */
 function sourceCurrentFence(witnesses: ReadonlyMap<string, string | null>, current: () => void): () => void {
   const original = new Map(witnesses);
@@ -38,7 +38,7 @@ function sourceCurrentFence(witnesses: ReadonlyMap<string, string | null>, curre
   };
 }
 
-async function sourceSnapshot(root: string, current: () => void): Promise<Snapshot> {
+async function sourceSnapshot(root: string, current: () => void, retainMetadata = false): Promise<Snapshot> {
   current();
   // Every asynchronous read is followed by a final, non-yielding metadata fence.
   // Nanosecond stamps include change time; normal Git writes cannot restore this witness with mtime alone.
@@ -155,7 +155,23 @@ async function sourceSnapshot(root: string, current: () => void): Promise<Snapsh
   assertCurrentSync();
   const version = hash(JSON.stringify([root, identity(rootStat), gitIdentity, [...witnesses], head, entries, flags, namespaces,
     files.map(({ path: file, mode, sha256 }) => [file, mode, sha256])]));
-  return { head, commonDir, entries, version, files, assertCurrentSync };
+  return { head, branch: headText.startsWith('ref: refs/heads/') ? headText.slice('ref: refs/heads/'.length) : undefined, commonDir, entries, version, files,
+    ...(retainMetadata && { metadata: new Map(witnesses) }), assertCurrentSync };
+}
+
+/** Main-private original metadata capture BEFORE effects. Does not replace a review/version, replay, grant or native fence. */
+export async function readDeletePatchSequenceMetadata(worktreeRoot: string, expectedVersion: string, current: () => void) {
+  if (process.platform === 'win32') refuse('patch_platform_unsupported');
+  if (!/^[a-f0-9]{64}$/.test(expectedVersion)) refuse('patch_source_changed');
+  current(); const root = await fs.realpath(worktreeRoot); current();
+  const leaf = await fs.lstat(worktreeRoot); current();
+  if (!leaf.isDirectory() || leaf.isSymbolicLink() || await readOnlyRepositoryRoot(root) !== root) refuse('patch_root_unsupported');
+  current(); const original = await sourceSnapshot(root, current, true);
+  if (original.version !== expectedVersion || !original.metadata) refuse('patch_source_changed');
+  original.assertCurrentSync();
+  // No source file payload, parsed index or bundle survives in this return value.
+  return { root, head: original.head, branch: original.branch, commonDir: original.commonDir, version: original.version,
+    metadata: new Map(original.metadata), current: original.assertCurrentSync };
 }
 
 /** Main-only raw review evidence. It neither refreshes an index nor runs filters; preservation still requires full independent replay. */

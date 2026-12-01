@@ -18,6 +18,8 @@ import type { RegisteredPatchTarget, PatchTargetRef } from './delete-patch-prepa
 import type { PatchOutcomeTarget } from './delete-patch-outcomes';
 import { inspectDeletePatchWorktree, type PatchInspection, type PatchInspectionTarget } from './delete-patch-worktree-read';
 import { createDeletePatchMembershipReader, type PatchMembershipChange } from './delete-patch-membership';
+import { captureOriginalPatchSourceSequence } from './delete-patch-sequence-source';
+import type { PatchRemovalProgressReceipt } from './delete-patch-removal';
 
 export class DeletePatchPlanError extends Error { constructor(readonly code: string) { super(code); } }
 const fail = (code = 'patch_plan_changed'): never => { throw new DeletePatchPlanError(code); };
@@ -210,6 +212,22 @@ export async function prepareHostDeletePatchPlan(rawSelection: DeletePatchSelect
       } satisfies PatchMembershipChange))) }));
       const reader = createDeletePatchMembershipReader(inventories, transitions, membershipRegistrationCurrent);
       roleCurrent(); return reader;
+    },
+    /** Original source observations only; the caller still needs retained artifacts, task authority and metadata-write fences. */
+    async captureSourceSequence(summaries: readonly DeletePatchOutputSummary[], originalObservations: () => readonly PatchRemovalProgressReceipt[]) {
+      roleCurrent(); const targets = bindPreparedOutputs(summaries);
+      // A worktree delete cannot also remove admitted project/app metadata namespaces, even through an alias.
+      for (const target of targets) {
+        const source = fs.realpathSync(target.original.path);
+        if ([...roots.values()].some(admitted => admitted === source || admitted.startsWith(source + path.sep))) fail('patch_plan_registered_root_in_source');
+      }
+      const originals = targets.map(target => {
+        const inspection = inspections.get(key(target.target))!;
+        return { original: target.original, sourceVersion: inspection.sourceVersion,
+          assertReviewCurrent: () => { roleCurrent(); checkInspection(inspection); roleCurrent(); } };
+      });
+      const sequence = await captureOriginalPatchSourceSequence(originals, membershipRegistrationCurrent, originalObservations);
+      try { roleCurrent(); return sequence; } catch (error) { sequence.dispose(); throw error; }
     },
   };
 }
