@@ -20,7 +20,8 @@ const identity = (id: string): AgentRuntime | string | undefined => {
   const runtime = getAgentRuntime(id);
   return runtime?.kind === 'chat' ? runtime : processIdentity(id);
 };
-export const validSelectedSessionId = (id: unknown): id is string => typeof id === 'string' && id.length > 0 && id.length <= 1024 && id !== '.' && id !== '..' && !/[\\/\u0000-\u001f]/.test(id);
+export const validSelectedSessionId = (id: unknown): id is string => typeof id === 'string' && id.length > 0 && id.length <= 1024
+  && id !== '.' && id !== '..' && !/[\\/]/.test(id) && !Array.from(id).some((character) => character.charCodeAt(0) < 32);
 async function configFor(project: Project, agentId: string): Promise<DurableAgentConfig> {
   const config = await configStore.getDurableConfig(project.path, agentId, { forLaunch: true });
   if (!config || isDisposedAgent(config)) return fail('agent_not_found', 'This durable agent is no longer available.', 404);
