@@ -7,7 +7,7 @@ import { Button } from '../../components/Button';
 import { SettingsPage, SettingsSection, settingsInput } from './SettingsLayout';
 
 interface Receipt { intent: HandoffPolicyIntent; outcome: HandoffPolicyOutcome }
-interface Session { draft?: { total: string; perFile: string; paths: string }; receipt?: Receipt; history: Receipt[] }
+interface Session { owner?: object; draft?: { total: string; perFile: string; paths: string }; receipt?: Receipt; history: Receipt[] }
 const sessions = new Map<string, Session>();
 function session(key: string): Session {
   let result = sessions.get(key);
@@ -46,9 +46,9 @@ function SelectedHandoffPolicy({ host, name, projectId, cacheKey }: { host: stri
   if (!stored.current) { try { stored.current = session(cacheKey); } catch { /* telemetry-exempt: draft cap rendered below. */ } }
   const state = stored.current;
   function begin() {
-    if (!state || pending.current) return;
+    if (!state || pending.current || state.owner !== lifetime.current) return;
     const scope = lifetime.current, id = Symbol(); scope.request = id; pending.current = true; setBusy(true); setError('');
-    return () => scope.active && lifetime.current === scope && scope.request === id;
+    return () => scope.active && lifetime.current === scope && scope.request === id && state.owner === scope;
   }
   async function read(fresh = false) {
     const current = begin(); if (!current || !state) return;
@@ -69,6 +69,7 @@ function SelectedHandoffPolicy({ host, name, projectId, cacheKey }: { host: stri
   useEffect(() => {
     const scope = { active: true, request: Symbol() };
     lifetime.current = scope; pending.current = false;
+    if (state) state.owner = scope;
     if (!state?.receipt) void read();
     return () => { scope.active = false; };
   // This child is keyed by host generation and project. A retired lifetime is never reused.

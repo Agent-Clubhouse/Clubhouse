@@ -60,6 +60,19 @@ it('round-trips real registered-host settings and coalesces duplicate submission
   expect(state.receipt).not.toHaveBeenCalled();
   expect((await submit(view, { kind: 'not-secret', paths: ['fixture.txt'] })).status).toBe(409);
 });
+it('durably confirms remote exact paths only after one audit and coalesces duplicate secret submissions', async () => {
+  const view = await read();
+  state.receipt.mockImplementationOnce(async () => expect((await getHandoffSecretSettings('project')).notSecretPaths).toEqual([]));
+  const input = { kind: 'not-secret', paths: ['fixture.txt'] };
+  const [first, duplicate] = await Promise.all([submit(view, input), submit(view, input)]);
+  expect(first.body).toEqual({ state: 'completed' });
+  expect(['pending', 'completed']).toContain((duplicate.body as { state: string }).state);
+  expect((await submit(view, input)).body).toEqual({ state: 'completed' });
+  expect(state.receipt).toHaveBeenCalledOnce();
+  expect((await read()).notSecretPaths).toEqual(['fixture.txt']);
+  _resetHandoffSecretSettingsForTesting();
+  expect((await getHandoffSecretSettings('project')).notSecretPaths).toEqual(['fixture.txt']);
+});
 it.each([false, true])('checks the same effective pairing after secret audit and before policy rename (session=%s)', async useSession => {
   session = useSession; const view = await read();
   state.receipt.mockImplementationOnce(async () => pairings.renew('peer'));
@@ -69,7 +82,7 @@ it.each([false, true])('checks the same effective pairing after secret audit and
   expect(await getHandoffSecretSettings('project')).toEqual({ notSecretPaths: [], historyActionIds: [] });
   expect(fs.existsSync(path.join(state.dir, 'handoff-secret-settings.json'))).toBe(false);
 });
-it.each(['renew', 'shadow', 'generation', 'target'] as const)('refuses final publication after temp fsync when original %s retires', async reason => {
+it.each(['renew', 'shadow', 'generation', 'target', 'expiry'] as const)('refuses final publication after temp fsync when original %s retires', async reason => {
   const view = await read(), originalOpen = fs.promises.open;
   vi.spyOn(fs.promises, 'open').mockImplementation(async (...args) => {
     const handle = await originalOpen(...args), sync = handle.sync.bind(handle);
@@ -79,6 +92,7 @@ it.each(['renew', 'shadow', 'generation', 'target'] as const)('refuses final pub
       if (reason === 'shadow') session = true;
       if (reason === 'generation') state.generation++;
       if (reason === 'target') fs.renameSync(path.join(state.dir, 'project'), path.join(state.dir, 'old-project'));
+      if (reason === 'expiry') elapsed += 5 * 60_000;
     };
     return handle;
   });
@@ -121,6 +135,20 @@ it('keeps unknown/expired/restarted IDs status-only and requires a distinct fres
   const original = capture(); service = new RemoteHandoffPolicy(new HostHandoffPolicy());
   expect(service.status(original.owner, fresh.intent, original.current)).toEqual({ state: 'unknown' });
   expect((await submit(fresh)).body).toEqual({ state: 'unknown' });
+});
+it('does not extend the original review deadline after a wall jump, correction and exact monotonic expiry', async () => {
+  now += 3600_000; const view = await read();
+  now -= 3600_000; elapsed += 5 * 60_000;
+  expect((await submit(view)).body).toEqual({ state: 'unknown' });
+  expect(await getHandoffTransferBounds('project')).toEqual(HANDOFF_TRANSFER_DEFAULTS);
+});
+it('keeps a completed receipt queryable after target deletion but denies replacement pairing ownership', async () => {
+  const view = await read(), original = capture();
+  expect((await submit(view)).body).toEqual({ state: 'completed' });
+  state.missing = true; state.generation++;
+  expect(service.status(original.owner, view.intent, original.current)).toEqual({ state: 'completed' });
+  pairings.renew('peer'); const replacement = capture();
+  expect(() => service.status(replacement.owner, view.intent, replacement.current)).toThrow('handoff_policy_authorization_changed');
 });
 it.each([null, 1, [], 'text', { intent: null, change }, { intent: {}, change }])('returns a structured 400 for malformed valid JSON: %j', async raw => {
   const response = await dispatchHandoffPolicyRoute(service, { kind: 'submit', readBody: async () => Buffer.from(JSON.stringify(raw)) }, capture);

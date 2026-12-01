@@ -18,6 +18,7 @@ beforeEach(() => {
   window.clubhouse.annexClient.handoffPolicyRead = vi.fn(async () => view());
   window.clubhouse.annexClient.handoffPolicySubmit = vi.fn(async () => ({ state: 'completed' }));
   window.clubhouse.annexClient.handoffPolicyStatus = vi.fn(async () => ({ state: 'unknown' }));
+  window.clubhouse.annexClient.actionsHistory = vi.fn(async () => []);
   window.clubhouse.project.setHandoffTransferBounds = vi.fn();
   window.clubhouse.project.setHandoffSecretSettings = vi.fn();
 });
@@ -91,4 +92,26 @@ it('withholds a stale host read and leaves the new selected project intact', asy
   await act(async () => old.resolve({ ...view(), notSecretPaths: ['old-host.txt'] }));
   expect(screen.getByLabelText('Remote confirmed non-secret paths')).toHaveValue('');
   expect(window.clubhouse.annexClient.handoffPolicySubmit).not.toHaveBeenCalled();
+});
+it('keeps sanitized host exception history read-only and confirms exact paths only on a separate human click', async () => {
+  vi.mocked(window.clubhouse.annexClient.handoffPolicyRead).mockResolvedValueOnce({ ...view(), historyActionIds: ['handoff-secret:fixture'] });
+  vi.mocked(window.clubhouse.annexClient.actionsHistory).mockResolvedValueOnce([{ id: 'receipt', reason: 'Person confirmed non-secret paths.', steps: [{ detail: 'fixtures/[redacted].txt' }] }] as never);
+  render(<ProjectSettings projectId={project('a')} />);
+  await screen.findByLabelText('Remote confirmed non-secret paths');
+  fireEvent.click(screen.getByText('View exception history on A'));
+  await screen.findByText('fixtures/[redacted].txt');
+  expect(window.clubhouse.annexClient.actionsHistory).toHaveBeenCalledWith('a', 'handoff-secret:fixture');
+  expect(window.clubhouse.annexClient.handoffPolicySubmit).not.toHaveBeenCalled();
+  await waitFor(() => expect(screen.getByLabelText('Remote confirmed non-secret paths')).toBeEnabled());
+  fireEvent.change(screen.getByLabelText('Remote confirmed non-secret paths'), { target: { value: 'fixture.txt' } });
+  fireEvent.click(screen.getByText('Confirm non-secret paths on A'));
+  await screen.findByText(/Save outcome: completed/);
+  expect(window.clubhouse.annexClient.handoffPolicySubmit).toHaveBeenCalledExactlyOnceWith('a', expect.any(Object), { kind: 'not-secret', paths: ['fixture.txt'] });
+});
+it('shows an unavailable old/offline host without enabling or dispatching a save', async () => {
+  vi.mocked(window.clubhouse.annexClient.handoffPolicyRead).mockRejectedValueOnce(new Error('unsupported'));
+  render(<ProjectSettings projectId={project('a')} />);
+  expect(await screen.findByRole('alert')).toHaveTextContent('host may be offline or need an update');
+  expect(window.clubhouse.annexClient.handoffPolicySubmit).not.toHaveBeenCalled();
+  expect(window.clubhouse.project.setHandoffSecretSettings).not.toHaveBeenCalled();
 });
