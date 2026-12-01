@@ -1,3 +1,4 @@
+import { terminalPromptState } from '../terminal-prompt-state';
 import { withLocalCausalInput, activateLocalCausalInput } from '../dispatcher-federation-local-work';
 import { captureFederationInputs, prepareFederationInputs } from '../dispatcher-federation-context';
 /**
@@ -67,9 +68,9 @@ export class PtyAgentRuntime implements AgentRuntime {
     return ptyManager.isRunning(this.agentId);
   }
 
-  /** PTY status comes from hooks; this is only a liveness hint. */
+  /** Hooks supply tool status; the shared screen tracker supplies CLI input waits. */
   getState(): ChatSessionState {
-    return this.isRunning() ? 'idle' : 'sleeping';
+    return this.isRunning() ? (terminalPromptState.get(this.agentId) ? 'waiting_input' : 'idle') : 'sleeping';
   }
 
   hasReceivedInput(): boolean {

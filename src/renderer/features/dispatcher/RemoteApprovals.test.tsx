@@ -1,5 +1,6 @@
+import { NeedsYou } from '../../chrome/sidebar/NeedsYou';
 import { createHash, webcrypto } from 'node:crypto';
-import { connectionApprovalView } from '../../../shared/approval-routing';
+import { connectionApprovalView, reviewApprovalView } from '../../../shared/approval-routing';
 import { describe, it, expect, vi, beforeEach } from 'vitest';
 import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
@@ -87,6 +88,51 @@ describe('approvals from other computers in the lead’s chat (#3354)', () => {
     expect(screen.queryAllByRole('button')).toHaveLength(0);
     expect(screen.queryByTestId('dispatcher-remote-approval-arguments')).toBeNull();
     expect(window.clubhouse.dispatcher.answerRemoteApproval).not.toHaveBeenCalled();
+  });
+
+  it.each(['resolved', 'expired'])('shows a host-only Needs you card and clears when the host reports %s', async () => {
+    useAnnexClientStore.setState({ satellites: [{ ...satellite([]), snapshot: { grantRequests: [], pendingGrantRequests: [{ hostLabel: 'Mac Mini', requestId: 'private', kind: 'call', createdAt: REQUEST.requestedAt }] } }] } as never);
+    render(<NeedsYou items={[]} projectNames={{}} activeAgentId={null} onSelect={vi.fn()} />);
+    const card = screen.getByTestId('host-only-approval');
+    expect(card).toHaveTextContent('call on Mac Mini');
+    expect(card).toHaveTextContent('Approve on Mac Mini');
+    expect(card.querySelector('time')).toHaveAttribute('dateTime', REQUEST.requestedAt);
+    expect(within(card).queryAllByRole('button')).toHaveLength(0);
+    act(() => useAnnexClientStore.setState({ satellites: [satellite([])] } as never));
+    expect(screen.queryByTestId('host-only-approval')).toBeNull();
+  });
+
+  it('renders a remote deletion review and sends its reviewedDigest from a human click', async () => {
+    const request = { ...REQUEST, deleteReview: { items: [] } };
+    useAnnexClientStore.setState({ satellites: [satellite([request])] } as never);
+    render(<RemoteApprovals />);
+    expect(screen.getByLabelText('Deletion batch review')).toBeInTheDocument();
+    fireEvent.click(screen.getByTestId('dispatcher-remote-approval-allow_once'));
+    const canonical = reviewApprovalView(request)!.canonical!;
+    await waitFor(() => expect(window.clubhouse.dispatcher.answerRemoteApproval).toHaveBeenCalledWith('laptop', request.requestId, 'allow_once', createHash('sha256').update(canonical).digest('hex')));
+  });
+
+  it('shows the bounded fallback without answer buttons in chat and Needs you', () => {
+    useAnnexClientStore.setState({ satellites: [satellite([{ ...REQUEST, reviewUnavailable: true, answers: [] }])] } as never);
+    render(<><RemoteApprovals /><NeedsYou items={[]} projectNames={{}} activeAgentId={null} onSelect={vi.fn()} /></>);
+    expect(screen.getAllByText('Answer on Laptop.')).toHaveLength(2);
+    expect(screen.queryAllByRole('button')).toHaveLength(0);
+  });
+
+  it('opens a local Dispatcher wait while a remote card exists, and scrolls only its remote wait', () => {
+    useAnnexClientStore.setState({ satellites: [{ ...satellite([]), snapshot: { pendingGrantRequests: [{ hostLabel: 'Mac Mini', requestId: 'private', kind: 'call', createdAt: REQUEST.requestedAt }] } }] } as never);
+    const agent = { id: 'dispatcher', projectId: '__dispatcher__', name: 'Dispatcher', kind: 'durable', status: 'running' } as import('../../../shared/types').Agent;
+    const select = vi.fn();
+    const item = { agent, reason: 'grant_request' as const, message: 'Allow a local operation', at: 0 };
+    const { rerender } = render(<NeedsYou items={[item]} projectNames={{}} activeAgentId={null} onSelect={select} />);
+    fireEvent.click(screen.getByTestId('needs-you-row-dispatcher'));
+    expect(select).toHaveBeenCalledWith(agent);
+    const scroll = vi.fn();
+    screen.getByTestId('host-only-approval').scrollIntoView = scroll;
+    rerender(<NeedsYou items={[{ ...item, message: 'Waiting on Mac Mini.' }]} projectNames={{}} activeAgentId={null} onSelect={select} />);
+    fireEvent.click(screen.getByTestId('needs-you-row-dispatcher'));
+    expect(scroll).toHaveBeenCalledOnce();
+    expect(select).toHaveBeenCalledTimes(1);
   });
 
   it('deduplicates a request per host when members or snapshots repeat', async () => {

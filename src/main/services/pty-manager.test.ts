@@ -1,3 +1,5 @@
+import { agentRegistry } from './agent-registry';
+import { terminalPromptState } from './terminal-prompt-state';
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
 
 // Mock node-pty
@@ -32,6 +34,7 @@ vi.mock('../util/shell', async () => {
 // Mock the IPC channels
 vi.mock('../../shared/ipc-channels', () => ({
   IPC: {
+    AGENT: { HOOK_EVENT: 'agent:hook-event' },
     PTY: {
       DATA: 'pty:data',
       EXIT: 'pty:exit',
@@ -51,6 +54,7 @@ vi.mock('../util/ipc-broadcast', () => ({
 vi.mock('./annex-event-bus', () => ({
   emitPtyExit: vi.fn(),
   emitPtyData: vi.fn(),
+  emitHookEvent: vi.fn(),
   isActive: vi.fn(() => false),
   onActiveChange: vi.fn((fn: (active: boolean) => void) => {
     mockActiveChange.listener = fn;
@@ -62,6 +66,7 @@ vi.mock('./annex-event-bus', () => ({
 vi.mock('./pty-headless-terminal', () => ({
   serializeRawWithin: vi.fn(async () => null),
   ensure: vi.fn(),
+  getSize: vi.fn(),
   feedData: vi.fn(),
   resize: vi.fn(),
   serialize: vi.fn().mockReturnValue(''),
@@ -263,6 +268,33 @@ describe('pty-manager', () => {
   });
 
   describe('getSerializedBuffer', () => {
+    it('detects CLI input locally with Annex off and forgets it on process exit', async () => {
+      const id = 'prompt-agent';
+      agentRegistry.register(id, { projectPath: '/test', orchestrator: 'codex-cli', runtime: 'pty' });
+      try {
+        await spawnAndActivate(id);
+        const onData = mockProcess.onData.mock.calls.at(-1)![0];
+        onData('Sign in with ChatGPT');
+        const parsed = vi.mocked(headlessTerminal.feedData).mock.calls.at(-1)![3]!;
+        parsed('Sign in with ChatGPT');
+        expect(terminalPromptState.get(id)?.terminalPrompt?.kind).toBe('login');
+        resize(id, 90, 20);
+        expect(headlessTerminal.resize).toHaveBeenCalledWith(id, 90, 20);
+        vi.mocked(headlessTerminal.getSize).mockReturnValueOnce({ cols: 90, rows: 20 });
+        const callsForAgent = () => vi.mocked(headlessTerminal.feedData).mock.calls.filter(([agentId]) => agentId === id).length;
+        const count = callsForAgent();
+        mockActiveChange.listener!(true);
+        expect(callsForAgent()).toBe(count);
+        expect(broadcastToAllWindows).toHaveBeenCalledWith('agent:hook-event', id, expect.objectContaining({
+          terminalPrompt: { state: 'waiting_input', kind: 'login', label: 'Sign in required in terminal' },
+        }));
+        mockProcess.onExit.mock.calls.at(-1)![0]({ exitCode: 0 });
+        expect(terminalPromptState.get(id)).toBeUndefined();
+        parsed('Sign in with ChatGPT');
+        expect(terminalPromptState.get(id)).toBeUndefined();
+      } finally { agentRegistry.untrack(id); }
+    });
+
     it('returns serialized headless terminal content when available', async () => {
       vi.mocked(headlessTerminal).serialize.mockReturnValue('serialized output');
       await spawnAndActivate('agent_ser');
