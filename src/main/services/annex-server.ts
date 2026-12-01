@@ -3994,24 +3994,35 @@ async function handleIdentityRoute(ctx: AnnexRouteContext): Promise<void> {
   });
 }
 
+/** Reverse publication keeps the original request/host authority, without retaining its buffered response body. */
+function artifactRequestAuthority(req: http.IncomingMessage, reauthorize: AnnexRouteContext['reauthorize'], host: string): () => boolean {
+  const server = tlsServer, generation = serverGeneration;
+  return () => !!server && server === tlsServer && generation === serverGeneration && annexIdentity.getPublicIdentity()?.fingerprint === host
+    && !req.aborted && !req.socket?.destroyed && reverseRequestLive(req) && reauthorize().ok;
+}
+function directArtifactAuthority(current: () => boolean, response: http.ServerResponse): () => boolean {
+  return () => current() && !response.destroyed && !response.writableEnded;
+}
 async function handleDeletePatchArtifactRoute(ctx: AnnexRouteContext, match: RegExpMatchArray): Promise<void> {
   ctx.res.setHeader('Cache-Control', 'no-store');
   ctx.req.resume();
   if (ctx.requireMtls()) return;
-  // Guarded reverse-read publication is owned by the shared control extension. Never substitute pin/role-only send authorization.
-  if (ctx.principal.via === 'reverse') { sendJson(ctx.res, 503, { version: 1, state: 'unavailable', error: 'guarded_artifact_read_required' }); return; }
   const principal = { ...ctx.principal }, pairing = humanPairings.capture(principal.fingerprint);
-  const server = tlsServer, generation = serverGeneration, host = annexIdentity.getPublicIdentity()?.fingerprint ?? '';
+  const host = annexIdentity.getPublicIdentity()?.fingerprint ?? '';
+  const requestCurrent = artifactRequestAuthority(ctx.req, ctx.reauthorize, host);
+  const publication = ctx.assertRecoveryCurrent;
   try {
     const requester = captureDeletePatchArtifactRequester({ host, requester: principal.fingerprint, pairing,
-      authorized: () => !!server && server === tlsServer && generation === serverGeneration
-        && annexIdentity.getPublicIdentity()?.fingerprint === host && !ctx.req.aborted && !ctx.req.socket?.destroyed
-        && !ctx.res.destroyed && !ctx.res.writableEnded && reverseRequestLive(ctx.req) && ctx.reauthorize().ok });
+      authorized: principal.via === 'reverse' ? requestCurrent : directArtifactAuthority(requestCurrent, ctx.res) });
     await respondDeletePatchArtifactRead(match[1], new URL(ctx.url, 'http://localhost').searchParams, requester, hostDeletePatchArtifacts(),
       (status, body, beforeBytes) => {
         const encoded = JSON.stringify(body);
-        // Encoding precedes the final original-owner/ref/TTL fence and the first actual direct response bytes.
-        beforeBytes?.();
+        // Same source witness at direct publication and through F's final reverse rawSend. Never retain a body in the assertion.
+        if (status === 200) {
+          if (!beforeBytes) throw new Error('artifact_publication_assertion_required');
+          ctx.assertRecoveryCurrent = combinePrivateReadAssertions(publication, beforeBytes);
+          ctx.assertRecoveryCurrent();
+        }
         ctx.res.writeHead(status, { 'Content-Type': 'application/json', 'Content-Length': Buffer.byteLength(encoded) }); ctx.res.end(encoded);
       });
   } catch {
@@ -6927,7 +6938,7 @@ const ANNEX_HTTP_ROUTE_TABLE: AnnexHttpRoute[] = [
   { method: 'GET', pattern: /^\/api\/v1\/agents\/([^/]+)\/settings-details$/, handler: handleAgentSettingsDetailsRoute },
   { method: 'GET', pattern: /^\/api\/v1\/agents\/([^/?]+)\/(details)(\?.*)?$/, handler: handleAgentSettingsDetailsRoute },
   { method: 'GET', pattern: /^\/api\/v1\/agents\/([^/?]+)\/(changes)(\?.*)?$/, handler: handleAgentSettingsDetailsRoute },
-  { method: 'GET', pattern: /^\/api\/v1\/delete-patch-artifacts\/([^/?#]+)(\?.*)?$/, handler: handleDeletePatchArtifactRoute },
+  { method: 'GET', pattern: /^\/api\/v1\/delete-patch-artifacts\/([^/?#]+)(\?.*)?$/, handler: Object.assign(handleDeletePatchArtifactRoute, { privateRead: true as const }) },
   { method: 'POST', pattern: /^\/api\/v1\/projects\/([^/]+)\/files\/operation$/, handler: handleProjectFileOperationRoute },
   { method: 'GET', pattern: /^\/api\/v1\/projects\/([^/]+)\/files\/tree(\?.*)?$/, handler: handleProjectFilesTreeRoute },
   { method: 'GET', pattern: /^\/api\/v1\/projects\/([^/]+)\/files\/read(\?.*)?$/, handler: handleProjectFilesReadRoute },

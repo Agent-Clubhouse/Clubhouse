@@ -2671,6 +2671,22 @@ describe('annex-server', () => {
       const result = await pending; expect(result.status).toBe(403); expect(JSON.parse(result.body)).toEqual({ version: 1, state: 'refused' });
       expect(deletePatchHostFixture.assertAvailable).not.toHaveBeenCalled(); expect(deletePatchHostFixture.read).toHaveBeenCalledOnce();
     });
+    it('refuses the original direct read after accepted same-scalar PIN renewal during storage lookup', async () => {
+      const { port } = await startAndPair();
+      const peer = { ...TEST_CONTROLLER, kind: 'desktop' as const }; vi.mocked(annexPeers.getPeer).mockReturnValue(peer);
+      let release!: () => void;
+      deletePatchHostFixture.read.mockImplementationOnce(async () => { await new Promise<void>(resolve => { release = resolve; }); return { artifact: reference, offset: 0, eof: true, data: Buffer.from('patch') }; });
+      const pending = request(port, 'GET', route); await vi.waitFor(() => expect(release).toBeTypeOf('function'));
+      try {
+        vi.mocked(annexIdentity.computeFingerprint).mockReturnValue(TEST_CONTROLLER.fingerprint);
+        vi.mocked(annexTls.extractPeerCertificateDer).mockReturnValue(Buffer.from('inert presented certificate'));
+        const publicKey = nodeCrypto.generateKeyPairSync('ed25519').publicKey.export({ format: 'der', type: 'spki' }).toString('base64');
+        expect((await request(port, 'POST', '/pair', { publicKey, pin: annexServer.getStatus().pin })).status).toBe(200);
+        expect(annexPeers.getPeer(TEST_CONTROLLER.fingerprint)).toBe(peer); release();
+        const result = await pending; expect(result.status).toBe(403); expect(JSON.parse(result.body)).toEqual({ version: 1, state: 'refused' });
+        expect(deletePatchHostFixture.assertAvailable).not.toHaveBeenCalled();
+      } finally { release?.(); await pending; }
+    });
     it.each(['pairing', 'expiry'] as const)('withholds direct bytes on %s change after encoding immediately before publication', async kind => {
       const { freshSavedPairing } = await import('./annex-pairing-incarnation');
       const { PatchArtifactError } = await import('./delete-patch-artifacts');
@@ -2688,20 +2704,112 @@ describe('annex-server', () => {
       expect(JSON.parse(result.body)).toEqual({ version: 1, state: kind === 'pairing' ? 'refused' : 'expired' });
       expect(deletePatchHostFixture.read).toHaveBeenCalledOnce();
     });
-    it('fails closed on reverse reads until the actual guarded-read transport extension lands', async () => {
-      vi.mocked(annexPeers.getPeer).mockReturnValue({ ...TEST_CONTROLLER, role: 'member', kind: 'desktop' }); await startAndPair();
-      const frames: Array<{ id?: string; type?: string; status?: number }> = [];
+    async function artifactLink() {
+      const { freshSavedPairing } = await import('./annex-pairing-incarnation');
+      const peer = freshSavedPairing({ ...TEST_CONTROLLER, role: 'member' as const, kind: 'desktop' as const });
+      vi.mocked(annexPeers.getPeer).mockReturnValue(peer); const { port } = await startAndPair();
+      const frames: Array<{ id?: string; type?: string; status?: number; code?: string; body?: string; encoding?: string }> = [];
       const ws = Object.assign(new EventEmitter(), { readyState: 1, bufferedAmount: 0,
         send(data: string, cb?: () => void) { frames.push(JSON.parse(data)); if (cb) queueMicrotask(cb); }, ping: vi.fn(), close: vi.fn(), terminate: vi.fn() });
       annexControl._attachForTesting(ws as never, TEST_CONTROLLER.fingerprint, TEST_CONTROLLER.tlsCertificateFingerprint, 'out');
       annexControl._sendHelloForTesting(TEST_CONTROLLER.fingerprint);
-      ws.emit('message', Buffer.from(JSON.stringify({ v: 1, type: 'hello', features: ['request'] })), false);
+      ws.emit('message', Buffer.from(JSON.stringify({ v: 1, type: 'hello', features: ['request', 'bulk'] })), false);
+      const send = (requestId: string, path = route) => ws.emit('message', Buffer.from(JSON.stringify({ v: 1, type: 'request', id: requestId, method: 'GET', path })), false);
+      const ask = async (requestId: string, path = route) => {
+        const count = frames.filter(frame => frame.id === requestId).length; send(requestId, path);
+        await vi.waitFor(() => expect(frames.filter(frame => frame.id === requestId)).toHaveLength(count + 1));
+        return frames.filter(frame => frame.id === requestId).at(-1)!;
+      };
+      const close = () => { ws.readyState = 3; ws.emit('close', 1000, Buffer.from('fixture cleanup')); };
+      return { ws, frames, send, ask, close, peer, port };
+    }
+    it.each(['direct', 'reverse'] as const)('delivers the bounded 4 MiB raw chunk through the actual %s route and refuses a larger range before storage', async via => {
+      const payload = Buffer.alloc(4 * 1024 ** 2); for (let index = 0; index < payload.length; index++) payload[index] = index % 256;
+      const expected = nodeCrypto.createHash('sha256').update(payload).digest('hex');
+      const artifact = { ...reference, bytes: payload.length, sha256: expected };
+      deletePatchHostFixture.read.mockImplementation(async (_owner, _id, offset, length) => ({ artifact, data: Buffer.from(payload.subarray(offset, offset + length)), offset, eof: offset + length >= payload.length }));
+      const path = route + '?length=' + payload.length, link = via === 'reverse' ? await artifactLink() : undefined;
       try {
-        ws.emit('message', Buffer.from(JSON.stringify({ v: 1, type: 'request', id: 'patch-artifact', method: 'GET', path: route })), false);
-        await vi.waitFor(() => expect(frames.find(frame => frame.id === 'patch-artifact' && frame.type === 'response')?.status).toBe(503));
-        expect(frames.some(frame => frame.id === 'patch-artifact' && frame.status === 200)).toBe(false);
-        expect(deletePatchHostFixture.read).not.toHaveBeenCalled(); expect(deletePatchHostFixture.assertAvailable).not.toHaveBeenCalled();
-      } finally { ws.readyState = 3; ws.emit('close', 1000, Buffer.from('fixture cleanup')); }
+        let text: string;
+        if (link) {
+          const answer = await link.ask('max-artifact-envelope', path); expect(answer.status).toBe(200);
+          expect(Buffer.byteLength(JSON.stringify(answer))).toBeLessThanOrEqual(8 * 1024 ** 2);
+          text = Buffer.from(answer.body!, answer.encoding === 'base64' ? 'base64' : 'utf8').toString('utf8');
+          expect(link.frames.some(frame => frame.type === 'bulk')).toBe(false);
+          expect(annexControl._activeRunsForTesting(TEST_CONTROLLER.fingerprint, TEST_CONTROLLER.tlsCertificateFingerprint)).toBe(0);
+        } else {
+          const { port } = await startAndPair(); const answer = await request(port, 'GET', path); expect(answer.status).toBe(200); text = answer.body;
+        }
+        expect(nodeCrypto.createHash('sha256').update(Buffer.from(JSON.parse(text).data, 'base64')).digest('hex')).toBe(expected);
+        expect(deletePatchHostFixture.read).toHaveBeenCalledTimes(16);
+        for (const result of deletePatchHostFixture.read.mock.results) { const part = await result.value; expect(part.data).toEqual(Buffer.alloc(part.data.length)); }
+        deletePatchHostFixture.read.mockClear(); const over = route + '?length=4194305';
+        if (link) expect((await link.ask('over-artifact-envelope', over)).status).toBe(400);
+        else expect((await request(annexServer.getStatus().port!, 'GET', over)).status).toBe(400);
+        expect(deletePatchHostFixture.read).not.toHaveBeenCalled();
+      } finally { link?.close(); }
+    });
+    it('opts only its own route into guarded inline publication, dispatches reused GET ids fresh and releases its run', async () => {
+      const link = await artifactLink();
+      try {
+        expect(annexServer.resolveAnnexHttpRoute('GET', route)?.handler.privateRead).toBe(true);
+        expect(annexServer.resolveAnnexHttpRoute('GET', '/api/v1/status')?.handler.privateRead).not.toBe(true);
+        expect((await link.ask('fresh-patch-get')).status).toBe(200);
+        expect((await link.ask('fresh-patch-get')).status).toBe(200); expect(deletePatchHostFixture.read).toHaveBeenCalledTimes(2);
+        expect(deletePatchHostFixture.assertAvailable).toHaveBeenCalledTimes(6); // storage -> encoded response -> final socket, independently per GET.
+        expect(link.frames.some(frame => frame.type === 'bulk')).toBe(false);
+        expect(await annexControl._seenShapeForTesting({ fingerprint: TEST_CONTROLLER.fingerprint, pin: TEST_CONTROLLER.tlsCertificateFingerprint }, { method: 'GET', path: route }, 'fresh-patch-get')).toBeNull();
+        expect(annexControl._activeRunsForTesting(TEST_CONTROLLER.fingerprint, TEST_CONTROLLER.tlsCertificateFingerprint)).toBe(0);
+      } finally { link.close(); }
+    });
+    it.each(['pairing', 'expiry'] as const)('withholds all artifact bytes on %s retirement at final reverse rawSend after the handler ended', async kind => {
+      const link = await artifactLink(); const { freshSavedPairing } = await import('./annex-pairing-incarnation');
+      const { PatchArtifactError } = await import('./delete-patch-artifacts'); let retire = true;
+      Object.defineProperty(link.ws, 'bufferedAmount', { get: () => {
+        if (retire) { retire = false;
+          if (kind === 'pairing') vi.mocked(annexPeers.getPeer).mockReturnValue(freshSavedPairing({ ...link.peer }));
+          else deletePatchHostFixture.assertAvailable.mockImplementation(() => { throw new PatchArtifactError('artifact_expired'); });
+        } return 0;
+      } });
+      try {
+        const answer = await link.ask('retired-patch-' + kind); expect(answer).toMatchObject({ type: 'error', code: 'authorization_revoked' });
+        expect(link.frames.filter(frame => frame.id === answer.id && frame.type === 'response')).toEqual([]);
+        expect(link.frames.some(frame => frame.type === 'bulk')).toBe(false);
+        expect(deletePatchHostFixture.read).toHaveBeenCalledOnce();
+        expect(annexControl._activeRunsForTesting(TEST_CONTROLLER.fingerprint, TEST_CONTROLLER.tlsCertificateFingerprint)).toBe(0);
+        expect(await annexControl._seenShapeForTesting({ fingerprint: TEST_CONTROLLER.fingerprint, pin: TEST_CONTROLLER.tlsCertificateFingerprint }, { method: 'GET', path: route }, answer.id!)).toBeNull();
+      } finally { link.close(); }
+    });
+    it('retires an already buffered reverse artifact on accepted equal-scalar PIN renewal before publication', async () => {
+      const link = await artifactLink(), selected = annexServer.resolveAnnexHttpRoute('GET', route)!, original = selected.handler;
+      let release!: () => void, completed = false;
+      const wrapped = vi.spyOn(selected, 'handler').mockImplementation(async (...args) => {
+        await original(...args); completed = true; await new Promise<void>(resolve => { release = resolve; });
+      });
+      Object.assign(wrapped, { privateRead: true });
+      try {
+        link.send('equal-scalar-artifact'); await vi.waitFor(() => expect(completed).toBe(true));
+        vi.mocked(annexIdentity.computeFingerprint).mockReturnValue(TEST_CONTROLLER.fingerprint);
+        vi.mocked(annexTls.extractPeerCertificateDer).mockReturnValue(Buffer.from('inert presented certificate'));
+        const publicKey = nodeCrypto.generateKeyPairSync('ed25519').publicKey.export({ format: 'der', type: 'spki' }).toString('base64');
+        expect((await request(link.port, 'POST', '/pair', { publicKey, pin: annexServer.getStatus().pin })).status).toBe(200);
+        expect(annexPeers.getPeer(TEST_CONTROLLER.fingerprint)).toBe(link.peer);
+        release(); await vi.waitFor(() => expect(link.frames.filter(frame => frame.id === 'equal-scalar-artifact')).toHaveLength(1));
+        expect(link.frames.find(frame => frame.id === 'equal-scalar-artifact')).toMatchObject({ type: 'error', code: 'authorization_revoked' });
+        expect(link.frames.some(frame => frame.type === 'bulk')).toBe(false);
+        expect(annexControl._activeRunsForTesting(TEST_CONTROLLER.fingerprint, TEST_CONTROLLER.tlsCertificateFingerprint)).toBe(0);
+      } finally { release?.(); selected.handler = original; link.close(); }
+    });
+    it.each(['cancel', 'close'] as const)('withholds an awaited artifact after request %s and releases all assembly/run slots', async kind => {
+      const link = await artifactLink(); let release!: () => void; const privateBytes = Buffer.from('patch');
+      deletePatchHostFixture.read.mockImplementationOnce(async () => { await new Promise<void>(resolve => { release = resolve; }); return { artifact: reference, offset: 0, eof: true, data: privateBytes }; });
+      try {
+        link.send('abandoned-artifact-' + kind); await vi.waitFor(() => expect(release).toBeTypeOf('function'));
+        if (kind === 'cancel') link.ws.emit('message', Buffer.from(JSON.stringify({ v: 1, type: 'cancel', id: 'abandoned-artifact-' + kind })), false); else link.close();
+        release(); await vi.waitFor(() => expect(annexControl._activeRunsForTesting(TEST_CONTROLLER.fingerprint, TEST_CONTROLLER.tlsCertificateFingerprint)).toBe(0));
+        expect(link.frames.filter(frame => frame.id === 'abandoned-artifact-' + kind && frame.type === 'response')).toEqual([]);
+        expect(privateBytes).toEqual(Buffer.alloc(5)); expect(deletePatchHostFixture.assertAvailable).not.toHaveBeenCalled();
+      } finally { release?.(); link.close(); }
     });
   });
 

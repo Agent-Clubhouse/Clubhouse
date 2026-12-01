@@ -1,4 +1,4 @@
-/** Actual reply -> control encoder/frameFits, with an inert target/socket. This is NOT the pending guarded-read lifetime proof. */
+/** Actual reply -> guarded control encoder/frameFits, with inert target/socket/storage bytes. No device or TLS claim. */
 import { EventEmitter } from 'node:events';
 import { createHash } from 'node:crypto';
 import { afterEach, expect, it, vi } from 'vitest';
@@ -31,17 +31,21 @@ it.each(['binary', 'control-character-utf8'] as const)('fits the real 4 MiB %s r
   control.setConnectionSource(null);
   control.setControlTarget({ authorize: caller => ({ ok: true, fingerprint: caller.fingerprint, peer: {} as never,
     principal: { fingerprint: caller.fingerprint, pin: caller.pin!, role: 'member', via: 'reverse' } }), stillAuthorized: () => true,
-  dispatch: async () => {
+  isGuardedPrivateReadRequest: request => request.method === 'GET' && request.path === `/api/v1/delete-patch-artifacts/${id}`,
+  dispatch: async (_principal, _request, context) => {
     let result!: control.DispatchResult;
-    await respondDeletePatchArtifactRead(id, new URLSearchParams({ length: String(payload.length) }), requester(), store, (status, body, beforeBytes) => {
+    const original = captureDeletePatchArtifactRequester({ host: 'host', requester: 'requester', pairing: { key: 'original', current: () => true },
+      authorized: () => context.linkOpen() && !context.signal.aborted && !context.deadline.aborted });
+    await respondDeletePatchArtifactRead(id, new URLSearchParams({ length: String(payload.length) }), original, store, (status, body, beforeBytes) => {
       const bytes = Buffer.from(JSON.stringify(body)); beforeBytes?.();
-      result = { status, complete: true, headers: { 'content-type': 'application/json', 'cache-control': 'no-store', 'content-length': String(bytes.length) }, body: bytes };
+      result = { status, complete: true, headers: { 'content-type': 'application/json', 'cache-control': 'no-store', 'content-length': String(bytes.length) }, body: bytes,
+        assertRecoveryCurrent: beforeBytes ?? original.current };
     });
     return result;
   } });
   const ws = Object.assign(new EventEmitter(), { readyState: 1, bufferedAmount: 0, send(data: string, callback?: () => void) { frames.push(data); callback?.(); }, ping: vi.fn(), close: vi.fn(), terminate: vi.fn() });
-  control._attachForTesting(ws as never, 'requester', 'pin', 'out'); control._sendHelloForTesting('requester', ['request']);
-  ws.emit('message', Buffer.from(JSON.stringify({ v: 1, type: 'hello', features: ['request'] })), false);
+  control._attachForTesting(ws as never, 'requester', 'pin', 'out'); control._sendHelloForTesting('requester', ['request', 'bulk']);
+  ws.emit('message', Buffer.from(JSON.stringify({ v: 1, type: 'hello', features: ['request', 'bulk'] })), false);
   ws.emit('message', Buffer.from(JSON.stringify({ v: 1, type: 'request', id: 'envelope', method: 'GET', path: `/api/v1/delete-patch-artifacts/${id}` })), false);
   await vi.waitFor(() => expect(frames.some(frame => JSON.parse(frame).id === 'envelope')).toBe(true));
   const encoded = frames.find(frame => JSON.parse(frame).id === 'envelope')!, frame = JSON.parse(encoded);
@@ -50,7 +54,41 @@ it.each(['binary', 'control-character-utf8'] as const)('fits the real 4 MiB %s r
   if (body.state !== 'available') throw new Error('Expected available fixture');
   expect(body.data.length).toBe(Math.ceil(payload.length / 3) * 4); expect(sha(Buffer.from(body.data, 'base64'))).toBe(expected);
   expect(store.read).toHaveBeenCalledTimes(16); expect(store.read.mock.calls.every(call => call[3] <= 256 * 1024)).toBe(true);
+  expect(store.assertAvailable).toHaveBeenCalledTimes(3); expect(frames.some(raw => JSON.parse(raw).type === 'bulk')).toBe(false);
+  expect(control._activeRunsForTesting('requester', 'pin')).toBe(0);
+  expect(await control._seenShapeForTesting({ fingerprint: 'requester', pin: 'pin' }, { method: 'GET', path: `/api/v1/delete-patch-artifacts/${id}` }, 'envelope')).toBeNull();
+  for (const result of store.read.mock.results) { const part = await result.value; expect(part.data).toEqual(Buffer.alloc(part.data.length)); }
   expect(frames.every(frame => typeof frame === 'string')).toBe(true); expect(ws.close).not.toHaveBeenCalled();
+});
+it('withholds a defensively oversized assembled control frame, never uses bulk, and releases its request and byte buffers', async () => {
+  const payload = Buffer.alloc(DELETE_PATCH_ARTIFACT_RESPONSE_MAX_BYTES, 1), store = source(payload), frames: Array<Record<string, unknown>> = [];
+  const route = `/api/v1/delete-patch-artifacts/${id}`;
+  control.setConnectionSource(null);
+  control.setControlTarget({ authorize: caller => ({ ok: true, fingerprint: caller.fingerprint, peer: {} as never,
+    principal: { fingerprint: caller.fingerprint, pin: caller.pin!, role: 'member', via: 'reverse' } }), stillAuthorized: () => true,
+    isGuardedPrivateReadRequest: request => request.method === 'GET' && request.path === route,
+    dispatch: async (_principal, request) => {
+      if (request.path === '/safe-probe') return { complete: true, status: 200, headers: {}, body: Buffer.from('ok') };
+      let result!: control.DispatchResult;
+      await respondDeletePatchArtifactRead(id, new URLSearchParams({ length: String(payload.length) }), requester(), store, (status, body, beforeBytes) => {
+        const encoded = Buffer.from(JSON.stringify(body)); beforeBytes?.();
+        // Defensive invalid-assembly fixture only: production route metadata is fixed and bounded. Exercise actual final frameFits refusal.
+        result = { complete: true, status, body: encoded, headers: { 'content-type': 'application/json', 'x-fixture-padding': 'x'.repeat(3 * 1024 ** 2) }, assertRecoveryCurrent: beforeBytes };
+      }); return result;
+    },
+  });
+  const ws = Object.assign(new EventEmitter(), { readyState: 1, bufferedAmount: 0, send(raw: string, callback?: () => void) { frames.push(JSON.parse(raw)); callback?.(); }, ping: vi.fn(), close: vi.fn(), terminate: vi.fn() });
+  control._attachForTesting(ws as never, 'requester', 'pin', 'out'); control._sendHelloForTesting('requester', ['request', 'bulk']);
+  ws.emit('message', Buffer.from(JSON.stringify({ v: 1, type: 'hello', features: ['request', 'bulk'] })), false);
+  const send = (requestId: string, path: string) => ws.emit('message', Buffer.from(JSON.stringify({ v: 1, type: 'request', id: requestId, method: 'GET', path })), false);
+  send('oversized-envelope', route); await vi.waitFor(() => expect(frames.find(frame => frame.id === 'oversized-envelope')).toBeDefined());
+  expect(frames.find(frame => frame.id === 'oversized-envelope')?.type).toBe('error');
+  expect(frames.find(frame => frame.id === 'oversized-envelope')?.code).toBe('response_too_large');
+  expect(frames.some(frame => frame.type === 'bulk')).toBe(false); expect(control._activeRunsForTesting('requester', 'pin')).toBe(0);
+  expect(await control._seenShapeForTesting({ fingerprint: 'requester', pin: 'pin' }, { method: 'GET', path: route }, 'oversized-envelope')).toBeNull();
+  for (const result of store.read.mock.results) { const part = await result.value; expect(part.data).toEqual(Buffer.alloc(part.data.length)); }
+  send('after-size-failure', '/safe-probe'); await vi.waitFor(() => expect(frames.find(frame => frame.id === 'after-size-failure')?.status).toBe(200));
+  expect(ws.close).not.toHaveBeenCalled();
 });
 it('refuses more than 4 MiB before any byte read', async () => {
   const store = source(Buffer.from('fixture')), sent = vi.fn();
