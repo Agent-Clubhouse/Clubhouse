@@ -1,3 +1,4 @@
+import { AGENT_COLORS } from '../../../shared/name-generator';
 import React, { useEffect, useState } from 'react';
 import type { ProjectManagementOperation, ProjectManagementResult, RemoteProjectSettings } from '../../../shared/remote-project-management';
 
@@ -14,7 +15,7 @@ export function RemoteProjectDialog({ mode, computers, initialMachine, projectId
   const [orchestrators, setOrchestrators] = useState<Array<{ id: string; name: string }>>([]);
   const [path, setPath] = useState('');
   const [name, setName] = useState('');
-  const [color, setColor] = useState('#888888');
+  const [color, setColor] = useState('indigo');
   const [orchestrator, setOrchestrator] = useState('');
   const [icon, setIcon] = useState<string | null | undefined>();
   const [force, setForce] = useState(false);
@@ -30,7 +31,7 @@ export function RemoteProjectDialog({ mode, computers, initialMachine, projectId
       if (!current) return;
       setResult(value); setLoaded(value.status === 'completed');
       setSettings(value.project ?? null); setOrchestrators(value.orchestrators ?? []);
-      if (value.project) { setName(value.project.displayName || value.project.name); setColor(value.project.color || '#888888'); setOrchestrator(value.project.orchestrator || ''); }
+      if (value.project) { setName(value.project.displayName || value.project.name); setColor(value.project.color || 'indigo'); setOrchestrator(value.project.orchestrator || ''); }
     }).catch(() => { if (current) setResult({ status: 'indeterminate', computer, message: `Could not read projects on ${computer}. Reconnect and try again.` }); }).finally(() => { if (current) setBusy(false); });
     return () => { current = false; };
   }, [machine, mode, projectId, computer, refresh]);
@@ -40,7 +41,7 @@ export function RemoteProjectDialog({ mode, computers, initialMachine, projectId
   const send = async (retry = false) => {
     const command = retry && submitted ? submitted : {
       operation: (mode === 'settings' ? 'update' : mode) as ProjectManagementOperation,
-      input: { operationId, ...(projectId && { projectId }), ...(mode === 'add' ? { path, ...(name.trim() && { displayName: name.trim() }) } : mode === 'close' ? { force } : { displayName: name, color, ...(orchestrator !== (settings?.orchestrator || '') && { orchestrator: orchestrator || null }), ...(icon !== undefined && { icon }) }) },
+      input: { operationId, ...(projectId && { projectId }), ...(mode === 'add' ? { path, ...(name.trim() && { displayName: name.trim() }) } : mode === 'close' ? { force } : { ...(name !== (settings?.displayName || settings?.name || '') && { displayName: name }), ...(color !== (settings?.color || 'indigo') && { color }), ...(orchestrator !== (settings?.orchestrator || '') && { orchestrator: orchestrator || null }), ...(icon !== undefined && icon !== settings?.icon && !(icon === null && !settings?.icon) && { icon }) }) },
     };
     setSubmitted(command); setBusy(true);
     try { const value = await window.clubhouse.annexClient.projectManagement(machine, command.operation, command.input); setResult(value); if (value.status === 'refused') setOperationId(crypto.randomUUID()); }
@@ -53,7 +54,10 @@ export function RemoteProjectDialog({ mode, computers, initialMachine, projectId
       <h2 className="text-lg font-semibold">{mode === 'add' ? 'Add project' : mode === 'close' ? 'Close project' : 'Project settings'} on {computer}</h2>
       {mode === 'add' && <><label className="block">Computer<select aria-label="Computer" className={field} disabled={busy || pending || completed} value={machine} onChange={e => setMachine(e.target.value)}>{computers.map(c => <option key={c.id} value={c.id}>{c.alias}</option>)}</select></label><label className="block">Absolute folder path on {computer}<input aria-label="Absolute folder path" className={field} value={path} onChange={e => setPath(e.target.value)} disabled={busy || pending || completed} /></label></>}
       {mode !== 'close' && <label className="block">Name<input aria-label="Name" className={field} maxLength={200} value={name} onChange={e => setName(e.target.value)} disabled={busy || pending || completed} /></label>}
-      {mode === 'settings' && settings && <><p className="text-sm break-all">{settings.path}</p><label className="block">Color<input type="color" aria-label="Color" value={color} onChange={e => setColor(e.target.value)} disabled={busy || pending || completed} /></label><label className="block">CLI<select aria-label="CLI" className={field} value={orchestrator} onChange={e => setOrchestrator(e.target.value)} disabled={busy || pending || completed}><option value="">Default</option>{orchestrators.map(o => <option key={o.id} value={o.id}>{o.name}</option>)}</select></label><label className="block">Icon<input type="file" aria-label="Icon" accept="image/png,image/jpeg,image/webp" disabled={busy || pending || completed} onChange={e => { const file = e.target.files?.[0]; if (!file) return; if (file.size > 1500000) { setResult({ status: 'refused', computer, message: 'Choose an image up to 1.5 MB.' }); return; } const reader = new FileReader(); reader.onload = () => setIcon(String(reader.result)); reader.readAsDataURL(file); }} /></label><button type="button" onClick={() => setIcon(null)} disabled={busy || pending || completed}>Remove icon</button></>}
+      {mode === 'settings' && settings && <><p className="text-sm break-all">{settings.path}</p><div><p>Color</p><div className="flex items-center gap-2.5" role="group" aria-label="Project color">{AGENT_COLORS.map(c => {
+        const selected = color === c.id;
+        return <button key={c.id} type="button" title={c.label} aria-label={c.label} aria-pressed={selected} disabled={busy || pending || completed} onClick={() => setColor(c.id)} className={`w-[18px] h-[18px] rounded-full cursor-pointer focus-ring ${selected ? 'outline outline-2 outline-ctp-text outline-offset-2' : ''}`} style={{ backgroundColor: c.hex }} />;
+      })}</div></div><label className="block">CLI<select aria-label="CLI" className={field} value={orchestrator} onChange={e => setOrchestrator(e.target.value)} disabled={busy || pending || completed}><option value="">Default</option>{orchestrators.map(o => <option key={o.id} value={o.id}>{o.name}</option>)}</select></label><label className="block">Icon<input type="file" aria-label="Icon" accept="image/png,image/jpeg,image/webp" disabled={busy || pending || completed} onChange={e => { const file = e.target.files?.[0]; if (!file) return; if (file.size > 1500000) { setResult({ status: 'refused', computer, message: 'Choose an image up to 1.5 MB.' }); return; } const reader = new FileReader(); reader.onload = () => setIcon(String(reader.result)); reader.readAsDataURL(file); }} /></label><button type="button" onClick={() => setIcon(null)} disabled={busy || pending || completed}>Remove icon</button></>}
       {mode === 'close' && <><p>Closes the registration on {computer}. Files and agents stay untouched; re-adding the folder restores settings and icon.</p>{result?.preview !== undefined && <pre className="text-xs whitespace-pre-wrap max-h-56 overflow-auto bg-surface-0 p-2">{JSON.stringify(result.preview, null, 2)}</pre>}<label className="flex gap-2"><input type="checkbox" checked={force} onChange={e => setForce(e.target.checked)} disabled={busy || pending || completed} />Request approval to close despite work at risk</label></>}
       {busy && <p role="status">Waiting for {computer}…</p>}
       {result?.message && <p role="status">{result.message}</p>}

@@ -64,9 +64,16 @@ it('reads and saves only project settings with the receiver policy', async () =>
   const project = await store.add(folder()); const read = await invoke('settings', project.id);
   expect(read.project?.id).toBe(project.id);
   expect((await invoke('update', project.id, { operationId: 'app', appSettings: true })).reason).toBe('invalid_arguments');
-  const input = { operationId: 'settings', displayName: 'Renamed', color: '#123456' }; const waiting = await invoke('update', project.id, input);
+  const input = { operationId: 'settings', displayName: 'Renamed', color: 'emerald' }; const waiting = await invoke('update', project.id, input);
   expect(waiting.status).toBe('needs_approval'); await answerGrantRequest(waiting.requestId!, true);
-  expect((await invoke('update', project.id, input)).project).toMatchObject({ displayName: 'Renamed', color: '#123456' });
+  expect((await invoke('update', project.id, input)).project).toMatchObject({ displayName: 'Renamed', color: 'emerald' });
+});
+
+it.each(['#123456', 'not-a-color'])('refuses a non-palette project color before asking or saving: %s', async color => {
+  const project = await store.add(folder());
+  expect((await invoke('update', project.id, { operationId: 'invalid-color', color })).reason).toBe('invalid_color');
+  expect(listGrantRequests()).toHaveLength(0);
+  expect((await store.findByPath(project.path))?.color).toBeUndefined();
 });
 
 it('pins the empty-host placement dependency without ever answering implicitly', async () => {

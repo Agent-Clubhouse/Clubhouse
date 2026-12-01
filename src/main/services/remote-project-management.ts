@@ -1,3 +1,4 @@
+import { AGENT_COLORS } from '../../shared/name-generator';
 import { hostname } from 'node:os';
 import { createHash } from 'node:crypto';
 import { evaluateGrant, type GrantAction } from '../../shared/agent-grants';
@@ -51,6 +52,7 @@ export async function manageRemoteProject(principal: AnnexPrincipal, operation: 
     if (closeRefusesRisk(close.worktrees.some(w => !!(w.uncommittedFiles || w.unpushedCommits || w.inspectionError)), input.force === true)) return refused('work_at_risk', 'Work at risk: review the warning and request force approval to close.', close);
   } else {
     for (const field of ['color', 'orchestrator'] as const) if (input[field] !== undefined && !(field === 'orchestrator' && input[field] === null) && typeof input[field] !== 'string') return refused('invalid_settings', `${field} must be a string.`);
+    if (input.color !== undefined && !AGENT_COLORS.some(color => color.id === input.color)) return refused('invalid_color', 'Choose a project palette color.');
     if (input.orchestrator && !getAllProviders().some(p => p.id === input.orchestrator)) return refused('unknown_orchestrator', 'Choose an available CLI.');
     if (input.icon !== undefined && input.icon !== null && (typeof input.icon !== 'string' || !/^data:image\/(png|jpeg|webp);base64,[A-Za-z0-9+/=]+$/.test(input.icon) || input.icon.length > 2 * 1024 * 1024)) return refused('invalid_icon', 'Use a PNG, JPEG or WebP icon up to 2 MB.');
     preview = { project, changes: { ...input, operationId: undefined, ...(typeof input.icon === 'string' && { icon: { bytes: input.icon.length, digest: createHash('sha256').update(input.icon).digest('hex') } }) } };

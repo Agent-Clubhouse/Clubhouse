@@ -26,3 +26,24 @@ it('previews close and reports a host refusal without removing a local project',
   expect(window.clubhouse.annexClient.projectManagement).toHaveBeenLastCalledWith('host', 'close', expect.objectContaining({ projectId: 'p' }));
   expect(screen.queryByText('Completed on Studio.')).toBeNull();
 });
+
+it.each(['name', 'CLI', 'color'] as const)('sends only the changed %s setting and preserves an unset color', async changed => {
+  vi.mocked(window.clubhouse.annexClient.projectManagement).mockResolvedValueOnce({
+    status: 'completed', computer: 'Studio', project: { id: 'p', name: 'Alpha', path: '/projects/alpha' },
+    orchestrators: [{ id: 'claude-code', name: 'Claude Code' }],
+  }).mockResolvedValueOnce({ status: 'completed', computer: 'Studio' });
+  render(<RemoteProjectDialog mode="settings" computers={computers} initialMachine="host" projectId="p" onDismiss={vi.fn()} />);
+  await screen.findByDisplayValue('Alpha');
+  let expected: Record<string, string>;
+  if (changed === 'name') {
+    fireEvent.change(screen.getByLabelText('Name'), { target: { value: 'Renamed' } }); expected = { displayName: 'Renamed' };
+  } else if (changed === 'CLI') {
+    fireEvent.change(screen.getByLabelText('CLI'), { target: { value: 'claude-code' } }); expected = { orchestrator: 'claude-code' };
+  } else {
+    expect(screen.getByRole('button', { name: 'Indigo' })).toHaveAttribute('aria-pressed', 'true');
+    fireEvent.click(screen.getByRole('button', { name: 'Emerald' })); expected = { color: 'emerald' };
+  }
+  fireEvent.click(screen.getByRole('button', { name: 'Save settings' }));
+  await screen.findByText('Completed on Studio.');
+  expect(window.clubhouse.annexClient.projectManagement).toHaveBeenLastCalledWith('host', 'update', { projectId: 'p', operationId: expect.any(String), ...expected });
+});
