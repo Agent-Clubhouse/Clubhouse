@@ -133,7 +133,7 @@ describe('remote agent settings edits', () => {
     expect(await screen.findByLabelText('Name')).toBeDisabled();
     expect(screen.getByLabelText('Auto-sleep')).toBeEnabled();
     expect(screen.getByLabelText('CLI ID')).toBeDisabled();
-    expect(screen.getByText(/Instructions, skills, MCP definitions, rules and image icons/)).toHaveTextContent('no remote edit command');
+    expect(screen.getByText(/Instructions, skills, MCP definitions, and rules have no remote edit command yet/)).toHaveTextContent('no remote edit command');
     expect(screen.getByRole('link', { name: 'Track the remaining settings in #3993' })).toHaveAttribute('href', 'https://github.com/Agent-Clubhouse/Clubhouse/issues/3993');
   });
 
