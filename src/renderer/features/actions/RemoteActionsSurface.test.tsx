@@ -1,5 +1,5 @@
 import { beforeEach, expect, it, vi } from 'vitest';
-import { fireEvent, render, screen, waitFor, within } from '@testing-library/react';
+import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { ActionsSettingsView } from './ActionsSettingsView';
 import { useAnnexClientStore } from '../../stores/annexClientStore';
 import { useAgentStore } from '../../stores/agentStore';
@@ -23,7 +23,7 @@ beforeEach(() => {
   window.clubhouse.annexClient.actionsSubmit = vi.fn(async (_host, intent) => ({ operation: intent.operation, state: 'completed', runId: 'mock-run', action: catalog().actions[0] }));
   window.clubhouse.annexClient.actionsOutcome = vi.fn();
 });
-function openHost(host: string) { render(<ActionsSettingsView />); fireEvent.change(screen.getByLabelText('Actions computer'), { target: { value: host } }); }
+function openHost(host: string) { const view = render(<ActionsSettingsView />); fireEvent.change(screen.getByLabelText('Actions computer'), { target: { value: host } }); return view; }
 it('sends run/history and enable to the selected host with the reviewed saved-definition revision', async () => {
   openHost(hostA); fireEvent.click(await screen.findByText('Host workflow'));
   const card = await screen.findByTestId('action-card');
@@ -106,4 +106,32 @@ it('does not submit on an old selected host when its admission arrives after swi
   release({ operation: crypto.randomUUID(), admission: 'inert-host-admission' });
   await screen.findByText('Managing Actions on Machine B. Targets are resolved by that computer.');
   expect(window.clubhouse.annexClient.actionsSubmit).not.toHaveBeenCalled();
+});
+it('keeps a newer lost operation through a late retired submit reply and remount, then recovers by status only', async () => {
+  let finishOriginal!: (receipt: RemoteActionReceipt) => void, loseNewer!: (error: Error) => void, calls = 0;
+  vi.mocked(window.clubhouse.annexClient.actionsSubmit).mockImplementation(() => new Promise((resolve, reject) => {
+    if (++calls === 1) finishOriginal = resolve; else loseNewer = reject;
+  }));
+  const originalView = openHost(hostA); fireEvent.click(await screen.findByText('Host workflow'));
+  fireEvent.click(within(screen.getByTestId('action-card')).getByRole('button', { name: 'Run now' }));
+  await waitFor(() => expect(finishOriginal).toBeTypeOf('function'));
+  const original = vi.mocked(window.clubhouse.annexClient.actionsSubmit).mock.calls[0][1]; originalView.unmount();
+  const newerView = openHost(hostA);
+  vi.mocked(window.clubhouse.annexClient.actionsOutcome).mockResolvedValueOnce({ operation: original.operation, state: 'completed', runId: 'original-run' });
+  fireEvent.click(await screen.findByRole('button', { name: 'Check original outcome on Machine A' }));
+  await waitFor(() => expect(screen.queryByRole('button', { name: 'Check original outcome on Machine A' })).toBeNull());
+  fireEvent.click(await screen.findByText('Host workflow'));
+  fireEvent.click(within(screen.getByTestId('action-card')).getByRole('button', { name: 'Run now' }));
+  await waitFor(() => expect(loseNewer).toBeTypeOf('function'));
+  const newer = vi.mocked(window.clubhouse.annexClient.actionsSubmit).mock.calls[1][1]; expect(newer.operation).not.toBe(original.operation);
+  await act(async () => { finishOriginal({ operation: original.operation, state: 'completed', runId: 'original-run' }); });
+  loseNewer(new Error('newer reply lost'));
+  await screen.findByRole('button', { name: 'Check original outcome on Machine A' }); newerView.unmount();
+  openHost(hostA);
+  vi.mocked(window.clubhouse.annexClient.actionsOutcome).mockResolvedValueOnce({ operation: newer.operation, state: 'completed', runId: 'newer-run' });
+  fireEvent.click(await screen.findByRole('button', { name: 'Check original outcome on Machine A' }));
+  await waitFor(() => expect(window.clubhouse.annexClient.actionsOutcome).toHaveBeenLastCalledWith(hostA, newer.operation));
+  await screen.findByText('The host completed the original change.');
+  expect(window.clubhouse.annexClient.actionsSubmit).toHaveBeenCalledTimes(2);
+  expect(window.clubhouse.annexClient.actionsAdmission).toHaveBeenCalledTimes(2);
 });

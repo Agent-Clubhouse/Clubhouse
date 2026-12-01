@@ -57,6 +57,7 @@ export function RemoteActionsSurface({ host, label, children }: { host: string; 
         uncertain.set(host, intent); pendingRef.current = intent;
         const result = await window.clubhouse.annexClient.actionsSubmit(host, intent);
         if (result.operation !== intent.operation || !['completed', 'rejected'].includes(result.state)) throw new Error('Host outcome is unconfirmed.');
+        if (uncertain.get(host)?.operation !== intent.operation) return result;
         uncertain.delete(host); pendingRef.current = undefined;
         if (live.current) { setPending(undefined); setNotice(''); }
         notify();
@@ -87,21 +88,21 @@ export function RemoteActionsSurface({ host, label, children }: { host: string; 
     if (!pending) return;
     try {
       const receipt: RemoteActionReceipt = await window.clubhouse.annexClient.actionsOutcome(host, pending.operation);
-      if (pendingRef.current?.operation !== pending.operation) return;
+      if (!live.current || pendingRef.current?.operation !== pending.operation || uncertain.get(host)?.operation !== pending.operation) return;
       if (receipt.operation !== pending.operation || receipt.state === 'pending') { setNotice('The host is still processing this change.'); return; }
       uncertain.delete(host); pendingRef.current = undefined; setPending(undefined);
       setNotice(receipt.state === 'completed' ? 'The host completed the original change.' : `The host refused the change: ${receipt.error}`);
       for (const listener of listeners.current) listener();
-    } catch { if (pendingRef.current?.operation === pending.operation) setNotice('The original outcome is still unknown. Refresh and inspect this host before starting a new change.'); }
+    } catch { if (live.current && pendingRef.current?.operation === pending.operation && uncertain.get(host)?.operation === pending.operation) setNotice('The original outcome is still unknown. Refresh and inspect this host before starting a new change.'); }
   };
   const newIntent = async () => {
     const original = pendingRef.current;
     if (!original) return;
     try {
       const next = await window.clubhouse.annexClient.actionsCatalog(host);
-      if (!live.current || pendingRef.current?.operation !== original.operation) return;
+      if (!live.current || pendingRef.current?.operation !== original.operation || uncertain.get(host)?.operation !== original.operation) return;
       setReview({ intent: original, catalog: next });
-    } catch { setNotice('This host is unavailable. The previous outcome remains unknown.'); }
+    } catch { if (live.current && pendingRef.current?.operation === original.operation && uncertain.get(host)?.operation === original.operation) setNotice('This host is unavailable. The previous outcome remains unknown.'); }
   };
   return <context.Provider value={{ api, host, options: catalog?.context }}>
     <p className="text-xs text-ctp-subtext0">Managing Actions on {label}. Targets are resolved by that computer.</p>
@@ -112,7 +113,7 @@ export function RemoteActionsSurface({ host, label, children }: { host: string; 
       <ul>{review.catalog.actions.slice(0, 30).map(action => <li key={action.id}>{action.name} · {action.enabled ? 'On' : 'Off'}</li>)}</ul>
       {!review.catalog.actions.length && <p>No saved Actions on this host.</p>}
       <Button onClick={() => {
-        if (pendingRef.current?.operation !== review.intent.operation) { setReview(undefined); return; }
+        if (pendingRef.current?.operation !== review.intent.operation || uncertain.get(host)?.operation !== review.intent.operation) { setReview(undefined); return; }
         setCatalog(review.catalog); uncertain.delete(host); pendingRef.current = undefined; setPending(undefined); setReview(undefined);
         setNotice('Current host state loaded. The previous outcome remains unknown; a new click starts a separate change.');
         for (const listener of listeners.current) listener();
