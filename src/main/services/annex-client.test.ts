@@ -1,6 +1,6 @@
 import { createHash } from 'node:crypto';
 import { DESKTOP_HUMAN_ANSWER_COMMANDS } from '../../shared/desktop-mobile-commands';
-import { savedPairingIncarnation } from './annex-pairing-incarnation';
+import { copySavedPairing, freshSavedPairing, savedPairingIncarnation } from './annex-pairing-incarnation';
 import { MOBILE_COMMAND_TYPES } from '../../shared/mobile-control';
 import { localAnnexClientInfo } from './annex-client-info';
 import { serializeAnnexClientHeader } from '../../shared/annex-client-info';
@@ -874,6 +874,39 @@ describe('annex-client', () => {
     });
 
     describe('reverse Details admission', () => {
+      describe('pinned delete-patch original lifetime', () => {
+        const capability = { epoch: 'patch-epoch', controlAvailable: true, commands: ['agent.deleteWithPatch'],
+          deleteSavePatch: { version: 1, feature: 'delete-save-patch', reviewPath: '/api/v1/delete-with-patch/reviews', outcomePath: '/api/v1/delete-with-patch/operations', command: 'agent.deleteWithPatch' } };
+        it('uses only the selected pinned direct endpoint and withholds late output after the original human retires', async () => {
+          annexClient._addConnectedSatelliteForTesting(fingerprint); let humanLive = true;
+          const original = annexClient.captureDeletePatchControllerClient(fingerprint, () => { if (!humanLive) throw new Error('retired'); });
+          const requests: Array<{ url: string; options: https.RequestOptions }> = [];
+          vi.mocked(https.request).mockImplementation(((url: string, options: https.RequestOptions, callback: (res: unknown) => void) => {
+            requests.push({ url, options }); return Object.assign(new EventEmitter(), { setTimeout: vi.fn(), destroy: vi.fn(),
+              end: () => { const response = Object.assign(new EventEmitter(), { statusCode: 200, headers: {} }); callback(response); response.emit('data', Buffer.from(JSON.stringify(capability))); response.emit('end'); } });
+          }) as never);
+          expect(await original.client.support()).toEqual({ epoch: 'patch-epoch' }); expect(requests).toHaveLength(1); expect(requests[0]).toMatchObject({ options: { pinned: true, method: 'GET' } });
+          expect(requests[0].url).toContain('/api/v1/mobile/capabilities'); humanLive = false;
+          await expect(original.client.support()).rejects.toThrow('original_host_retired'); expect(requests).toHaveLength(1); expect(annexControl.request).not.toHaveBeenCalled();
+        });
+        it.each(['saved-repair', 'session-replacement', 'link-epoch'] as const)('rejects late reverse bytes after %s and admits no automatic retry', async kind => {
+          if (kind === 'saved-repair') peer = freshSavedPairing(peer);
+          const original = annexClient.captureDeletePatchControllerClient(fingerprint, () => {});
+          vi.mocked(annexControl.request).mockImplementationOnce(async () => {
+            if (kind === 'link-epoch') epoch++; else peer = kind === 'saved-repair' ? freshSavedPairing(peer) : { ...peer };
+            return { status: 200, headers: {}, body: Buffer.from(JSON.stringify(capability)) };
+          });
+          await expect(original.client.support()).rejects.toThrow(); await expect(original.client.support()).rejects.toThrow();
+          expect(annexControl.request).toHaveBeenCalledOnce(); expect(https.request).not.toHaveBeenCalled();
+        });
+        it('keeps cosmetic saved copies current but never resurrects an old capture after equal-scalar re-PIN', async () => {
+          peer = freshSavedPairing(peer); const original = annexClient.captureDeletePatchControllerClient(fingerprint, () => {});
+          peer = copySavedPairing(peer, { ...peer, alias: 'Cosmetic', lastSeen: 'later' }); original.client.assertCurrent();
+          const first = original.pairing; peer = freshSavedPairing(peer); expect(original.client.assertCurrent.bind(original.client)).toThrow('retired');
+          const replacement = annexClient.captureDeletePatchControllerClient(fingerprint, () => {}); expect(replacement.pairing).not.toBe(first); replacement.client.assertCurrent();
+          expect(annexControl.request).not.toHaveBeenCalled(); expect(https.request).not.toHaveBeenCalled();
+        });
+      });
       describe('pinned handoff policy controller transport', () => {
         const intent = { epoch: '00000000-0000-4000-8000-000000000001', id: '00000000-0000-4000-8000-000000000002' };
         const view = { feature: 'project-handoff-policy', projectId: 'host-project', projectName: 'Host', intent,

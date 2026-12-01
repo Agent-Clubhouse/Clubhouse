@@ -113,6 +113,9 @@ import { AGENT_INSTRUCTIONS_ERROR_PREFIX, AGENT_INSTRUCTIONS_LIMITS, isAgentInst
   isAgentInstructionsAdmission, isAgentInstructionsReceipt, sameAgentInstructionsTarget,
   type AgentInstructionsTarget, type LocalAgentInstructionsChange, type LocalAgentInstructionsView } from '../../shared/remote-agent-instructions';
 import type { RemoteFileWatchUpdate } from '../../shared/remote-file-watch';
+import { RemoteDeletePatchClient } from './remote-delete-patch-client';
+import { DELETE_PATCH_RESPONSE_BYTES } from '../../shared/delete-patch-wire';
+import { savedPairingIncarnation } from './annex-pairing-incarnation';
 
 /**
  * When each machine's connection was last confirmed alive: its open and every
@@ -4739,3 +4742,24 @@ export function startRemoteFileWatch(window: number, host: string, watch: string
 }
 export function stopRemoteFileWatch(window: number, watch: string) { remoteFileWatchClient.stop(window, watch); }
 export function retireRemoteFileWatchWindow(window: number) { remoteFileWatchClient.retireWindow(window); }
+
+/** Main-private original selected-host capture for L. No private pairing value is projected into IPC or a request. */
+export function captureDeletePatchControllerClient(host: string, humanCurrent: () => void) {
+  humanCurrent();
+  const satellite = satelliteFor(host), transportCurrent = satellite && captureDetailsRead(satellite);
+  const fingerprint = satellite?.fingerprint, peer = fingerprint && annexPeers.getPeer(fingerprint);
+  if (!satellite || !transportCurrent || !fingerprint || !peer) throw new Error('delete_patch_original_host_retired');
+  const pairing = savedPairingIncarnation(peer) ?? peer;
+  const current = () => {
+    try {
+      humanCurrent(); const now = annexPeers.getPeer(fingerprint);
+      return transportCurrent() && !!now && (savedPairingIncarnation(now) ?? now) === pairing;
+    } catch { return false; } // telemetry-exempt: unavailable private trust/window evidence is a closed authority, not a diagnostic reply.
+  };
+  if (!current()) throw new Error('delete_patch_original_host_retired');
+  return { host: fingerprint, pairing, client: new RemoteDeletePatchClient({ current,
+    request: (method, path, body, headers) => requestSatelliteRaw(fingerprint, { method, path, timeoutMs: 15_000, maxResponseBytes: DELETE_PATCH_RESPONSE_BYTES,
+      headers: { ...headers, ...(body !== undefined && { 'content-type': 'application/json' }) }, ...(body !== undefined && { body: JSON.stringify(body) }),
+    }),
+  }) };
+}

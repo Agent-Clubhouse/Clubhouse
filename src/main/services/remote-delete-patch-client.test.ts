@@ -57,6 +57,11 @@ it('permits status of the original expired/absent target without capability or n
   request.mockResolvedValueOnce(reply({ error: 'epoch_gone' }, 409)); expect((await client.status(original)).state).toBe('unknown');
   expect(request).toHaveBeenCalledOnce(); expect(request.mock.calls[0].slice(0, 2)).toEqual(['GET', `${DELETE_PATCH_OUTCOME_PATH}/host-epoch/intent-1`]);
 });
+it('turns a refused original receipt into an explicit unknown GET result, without preparing or replaying an intent', async () => {
+  const { client, request } = setup(); request.mockResolvedValueOnce(reply({ error: 'original_pairing_retired' }, 403));
+  expect(await client.status(preview())).toEqual({ state: 'unknown', artifacts: [], reason: 'delete_patch_review_unknown_or_expired' });
+  expect(request).toHaveBeenCalledExactlyOnceWith('GET', `${DELETE_PATCH_OUTCOME_PATH}/host-epoch/intent-1`, undefined, expect.any(Object));
+});
 it('shows a matching healthy pending receipt without confirmation, polling or another submission', async () => {
   const { client, request } = setup(), original = preview();
   request.mockResolvedValueOnce(reply(capabilities())).mockResolvedValueOnce(reply({ version: 1, epoch: original.epoch, commandId: original.commandId, status: 'pending' }, 202));

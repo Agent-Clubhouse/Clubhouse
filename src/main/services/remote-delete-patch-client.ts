@@ -78,7 +78,7 @@ export class RemoteDeletePatchClient {
     const preview = parseDeletePatchPreview(raw);
     // No capability/agent lookup and no POST: an expired review or removed target still has its original receipt identity.
     const result = await this.request('GET', `${DELETE_PATCH_OUTCOME_PATH}/${encodeURIComponent(preview.epoch)}/${encodeURIComponent(preview.commandId)}`);
-    if ([404, 409, 410].includes(result.status)) return { state: 'unknown', artifacts: [], reason: 'delete_patch_review_unknown_or_expired' };
+    if ([403, 404, 409, 410].includes(result.status)) return { state: 'unknown', artifacts: [], reason: 'delete_patch_review_unknown_or_expired' };
     if (result.status !== 200) throw new Error('delete_patch_status_unavailable');
     return parseDeletePatchOutcome(result.value, preview);
   }
