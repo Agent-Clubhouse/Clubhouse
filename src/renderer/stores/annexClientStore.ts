@@ -349,6 +349,7 @@ function startupJournal() {
             requestId: permission.requestId, agentId: permission.agentId, toolName: permission.toolName,
             createdAt: permission.createdAt, timeoutMs: permission.timeoutMs,
             ...(permission.toolInput && { toolInput: permission.toolInput }),
+            ...(permission.toolInputTruncated && { toolInputTruncated: permission.toolInputTruncated }),
             ...(typeof permission.message === 'string' && { message: permission.message }),
           } });
         }

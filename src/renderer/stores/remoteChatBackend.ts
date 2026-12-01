@@ -22,6 +22,7 @@ export function remoteChatTarget(agentId: string): RemoteChatTarget | null {
 }
 
 interface ChatPage {
+  epoch?: string;
   agentId?: string;
   events?: ChatEvent[];
   pendingPermissions?: ChatEvent[];
@@ -56,17 +57,36 @@ export function localizeRemoteEvent(satelliteId: string, event: ChatEvent): Chat
 
 const reviewed = new Map<string, string>();
 const reviewKey = (nsId: string, sessionId: string, requestId: string) => JSON.stringify([nsId, sessionId, requestId]);
+const fullReviews = new Map<string, { preview: string; digest: string; event: ChatEvent; bytes: number }>();
+let fullReviewBytes = 0;
 /** Fetch only a pending preview; failure keeps the preview unapprovable. */
-async function completePermission(nsId: string, event: ChatEvent): Promise<ChatEvent> {
+async function completePermission(nsId: string, event: ChatEvent, epoch?: string): Promise<ChatEvent> {
   if (event.type !== 'permission_request' || !('truncated' in event.data)) return event;
   const target = remoteChatTarget(nsId);
   if (!target) return event;
+  const cacheKey = JSON.stringify([nsId, event.sessionId, event.seq, epoch]);
+  const preview = JSON.stringify(event);
+  const cached = fullReviews.get(cacheKey);
+  if (cached?.preview === preview) {
+    reviewed.set(reviewKey(nsId, event.sessionId, event.data.requestId), cached.digest);
+    return cached.event;
+  }
   try {
     const full = await window.clubhouse.annexClient.chatPage(target.satelliteId, target.agentId, { fullEventSeq: event.seq, sessionId: event.sessionId }) as { event?: ChatEvent; digest?: string };
     if (!full.event || full.event.type !== event.type || full.event.agentId !== target.agentId || full.event.sessionId !== event.sessionId || full.event.seq !== event.seq || full.event.data.requestId !== event.data.requestId || typeof full.digest !== 'string') return event;
     const key = reviewKey(nsId, event.sessionId, event.data.requestId);
     reviewed.delete(key); reviewed.set(key, full.digest);
     if (reviewed.size > 256) reviewed.delete(reviewed.keys().next().value!);
+    const bytes = JSON.stringify(full.event).length * 2;
+    if (cached) { fullReviewBytes -= cached.bytes; fullReviews.delete(cacheKey); }
+    if (bytes <= 32 * 1024 * 1024) {
+      while (fullReviews.size && (fullReviewBytes + bytes > 32 * 1024 * 1024 || fullReviews.size >= 32)) {
+        const oldest = fullReviews.keys().next().value!;
+        fullReviewBytes -= fullReviews.get(oldest)!.bytes; fullReviews.delete(oldest);
+      }
+      fullReviews.set(cacheKey, { preview, digest: full.digest, event: full.event, bytes });
+      fullReviewBytes += bytes;
+    }
     return full.event;
   } catch { return event; } // telemetry-exempt: original preview stays visible, with no approval controls.
 }
@@ -92,7 +112,7 @@ export async function readRemoteTranscript(nsId: string, tail?: number): Promise
   for (const [key, event] of bySeq) {
     if (event.type === 'permission_request' && pending.has(event.data.requestId)) {
       const raw = { ...event, agentId: target.agentId } as ChatEvent;
-      bySeq.set(key, localizeRemoteEvent(target.satelliteId, await completePermission(nsId, raw)));
+      bySeq.set(key, localizeRemoteEvent(target.satelliteId, await completePermission(nsId, raw, page.epoch)));
     }
   }
   // One session's page (the current one): seq orders it.

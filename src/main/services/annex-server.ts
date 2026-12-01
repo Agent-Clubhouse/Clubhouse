@@ -4368,7 +4368,10 @@ async function handleFullQueuedPermissionRoute(ctx: AnnexRouteContext, match: Re
   if (ctx.requireMtls()) return;
   const principal = ctx.mobilePrincipal;
   if (!principal) { sendJson(ctx.res, 403, { error: 'client_certificate_required' }); return; }
-  const request = permissionQueue.listPending().find(item => item.requestId === decodeURIComponent(match[2]) && item.agentId === decodeURIComponent(match[1]));
+  let agentId: string, requestId: string;
+  try { agentId = decodeURIComponent(match[1]); requestId = decodeURIComponent(match[2]); }
+  catch { sendJson(ctx.res, 400, { error: 'invalid_path' }); return; } // telemetry-exempt: malformed path has no request content to log.
+  const request = permissionQueue.listPending().find(item => item.requestId === requestId && item.agentId === agentId);
   if (!request) { sendJson(ctx.res, 404, { error: 'request_not_found' }); return; }
   const event = queuedPermissionReview(request);
   const body = JSON.stringify({ version: 1, request, digest: fullEventDigest(event) });

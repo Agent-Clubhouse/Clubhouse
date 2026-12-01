@@ -1,3 +1,4 @@
+import { PendingChatRequestError } from '../../../../shared/chat';
 /**
  * Helper questions (#2366): a helper's question goes to its orchestrator, not
  * the user, while the orchestrator's control level is "hands-off".
@@ -273,7 +274,14 @@ async function answerHelperQuestion(agentId: string, args: Record<string, unknow
   }
 
   const answers = parseHelperAnswers(entry.questions, args);
-  await runtime.answerQuestion(entry.requestId, answers);
+  try { await runtime.answerQuestion(entry.requestId, answers); }
+  catch (error) {
+    if (error instanceof PendingChatRequestError) {
+      routed.delete(id);
+      throw new QuestionToolError(`${entry.helperName}'s question was already answered or has ended.`);
+    }
+    throw error;
+  }
   routed.delete(id);
   appLog('core:mcp', 'info', 'answer_helper_question: answered', { meta: { agentId, helperId: entry.helperId, questionId: id } });
   return textResult(`Answered. ${entry.helperName} carries on.`);

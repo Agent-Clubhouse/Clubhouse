@@ -1177,6 +1177,7 @@ it('gates save-patch review projection and answers by the negotiated phone viewe
     const route = `/api/v1/agents/durable_term/permissions/${pending.requestId}`;
     try {
       expect((await send('GET', route, undefined, { client: null })).status).toBe(401);
+      expect((await send('GET', '/api/v1/agents/%/permissions/%')).status).toBe(400);
       const full = await send('GET', route);
       expect(full.status).toBe(200);
       expect(full.body.request.toolInput).toEqual(input);
