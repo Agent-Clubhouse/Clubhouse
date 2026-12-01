@@ -26,6 +26,7 @@ import { chooseLead, followLeadAgain, getLeadState, onLeadChanged, takeBackFromL
 import { dismissLeadOutboxNotice, leadOutboxState, onLeadOutboxChanged, queueForLead } from '../services/dispatcher-lead-outbox';
 import { dismissLocalNews, localNewsState, onLocalNewsChanged } from '../services/dispatcher-follower-news';
 import type { DispatcherLeadState } from '../../shared/dispatcher-lead';
+import type { AppUpdateMode } from '../../shared/app-update';
 
 /** A machine id, or null for "no lead". */
 const nullableMachineArg = (value: unknown, argName: string): string | null => {
@@ -164,7 +165,7 @@ export function registerDispatcherHandlers(): void {
     [stringArg({ maxLength: 200 }), stringArg({ maxLength: 200 }), stringArg({ maxLength: 40 }), stringArg({ optional: true, maxLength: 64 }), stringArg({ optional: true, maxLength: 20 })],
     async (_event, machine, requestId, answer, reviewedDigest, updateMode): Promise<void> => {
       if (updateMode !== undefined && updateMode !== 'now' && updateMode !== 'when_idle') throw new Error('Invalid update restart choice');
-      return answerFollowerApproval(machine, requestId, answer, reviewedDigest, updateMode);
+      return answerFollowerApproval(machine, requestId, answer, reviewedDigest, updateMode as AppUpdateMode | undefined);
     },
   ));
   const broadcastLead = () => broadcastToAllWindows(IPC.DISPATCHER.LEAD_CHANGED, leadView());
