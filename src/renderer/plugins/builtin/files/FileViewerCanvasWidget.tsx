@@ -1,4 +1,4 @@
-import { remoteFiles } from '../../remote-files';
+import { remoteFiles, remoteSaveNotice } from '../../remote-files';
 // Canvas widget for file viewing — registered as plugin:files:file-viewer.
 // Provides the same file browsing + Monaco editor experience as the
 // built-in canvas FileCanvasView, but delivered through the v0.8 widget API
@@ -273,6 +273,8 @@ export function FileViewerCanvasWidget({ widgetId: _widgetId, api, metadata, onU
           </span>
         )}
       </div>
+
+      {remote.isRemote && projectId && filePath && <div role="note" className="px-3 py-1 text-xs text-ctp-subtext0">{remoteSaveNotice(projectId, '__remote__', filePath)}</div>}
 
       {/* Split panel: tree + content */}
       <div className="flex flex-1 min-h-0">

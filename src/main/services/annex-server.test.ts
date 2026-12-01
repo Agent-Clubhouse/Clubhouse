@@ -9225,6 +9225,29 @@ describe('annex-server', () => {
         const res = await request(port, 'POST', '/api/v1/projects/proj_1/files/operation', { op: 'delete', path: 'a', agentId: 'a1' }, authHeaders(token));
         expect(res.status).toBe(403); expect(JSON.parse(res.body).error).toBe('authorization_revoked');
       }, 10_000);
+      it('fences the effective session-only pairing even when a saved peer with the same fingerprint exists', async () => {
+        const { port, token } = await startAndPair();
+        const publicKey = nodeCrypto.generateKeyPairSync('ed25519').publicKey.export({ format: 'der', type: 'spki' }).toString('base64');
+        vi.mocked(annexIdentity.computeFingerprint).mockReturnValue(TEST_CONTROLLER.fingerprint);
+        vi.mocked(annexTls.extractPeerCertificateDer).mockReturnValue(Buffer.from('file-session-certificate'));
+        expect((await request(port, 'POST', '/pair', { pin: annexServer.getStatus().pin, publicKey, pairingMode: 'session' })).status).toBe(200);
+        const sessionPeer = annexServer.sessionOnlyPeers()[0];
+        expect(sessionPeer).toBeDefined();
+        const originalPairing = sessionPeer.pairingId;
+        let lookups = 0;
+        vi.mocked(agentConfigModule.listDurable).mockImplementation(() => {
+          if (++lookups === 2) sessionPeer.pairingId = 'replacement-session-pairing';
+          return [{ id: 'a1', worktreePath: '/tmp/worktree' }] as never;
+        });
+        vi.mocked(projectFileOperation).mockImplementation(async (_root, _req, current, owner) => {
+          expect(JSON.parse(JSON.parse(owner!)[1])[0]).toBe(originalPairing ?? null);
+          await current();
+          throw new Error('must not reach effect');
+        });
+        const res = await request(port, 'POST', '/api/v1/projects/proj_1/files/operation', { op: 'saveCommit', path: 'a', agentId: 'a1' }, authHeaders(token));
+        expect(res.status).toBe(403); expect(JSON.parse(res.body).error).toBe('authorization_revoked');
+      }, 10_000);
+
       it('uses a registered selected worktree and fences changes during the operation', async () => {
         vi.mocked(agentConfigModule.listDurable).mockReturnValue([{ id: 'a1', worktreePath: '/tmp/worktree' }] as never);
         vi.mocked(projectFileOperation).mockImplementation(async (root, _req, current) => {

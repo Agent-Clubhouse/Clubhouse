@@ -68,6 +68,21 @@ describe('bounded staged editor saves on temporary files', () => {
       expect(await call({ op: 'saveCommit', session: id })).toMatchObject({ state: 'unknown' });
     } finally { spy.mockRestore(); }
   });
+  it('keeps directory-fsync failure uncertain after rename, then reconciles by status without another rename', async () => {
+    let syncs = 0;
+    saves = new StagedFileSaves({ journalRoot: () => path.join(root, 'journal'), inspect, syncDirectory: async directory => {
+      if (++syncs === 1) throw new Error('injected destination directory sync failure');
+      const handle = await fs.open(directory, 'r'); try { await handle.sync(); } finally { await handle.close(); }
+    } });
+    const data = Buffer.from('durable draft\n'.repeat(50000)); const id = await begin(data); await upload(id, data);
+    expect(await call({ op: 'saveCommit', session: id })).toMatchObject({ state: 'unknown', reason: 'commit_outcome_uncertain' });
+    expect(await fs.readFile(target)).toEqual(data); const inode = (await fs.stat(target)).ino;
+    const effects = vi.mocked(fs.rename).mock.calls.filter(([from, to]) => from === path.join(root, `.clubhouse-save-${id}`) && to === target).length;
+    expect(await call({ op: 'saveStatus', session: id })).toMatchObject({ state: 'committed', reason: 'committed_reconciled_without_replay' });
+    expect((await fs.stat(target)).ino).toBe(inode);
+    expect(vi.mocked(fs.rename).mock.calls.filter(([from, to]) => from === path.join(root, `.clubhouse-save-${id}`) && to === target)).toHaveLength(effects);
+    expect(await call({ op: 'saveCommit', session: id })).toMatchObject({ state: 'committed' }); await noStage();
+  });
   it('refuses stale original reads and a replacement pairing', async () => {
     const data = Buffer.from('x'.repeat(600000)); const id = await begin(data); await upload(id, data);
     await expect(call({ op: 'saveCommit', session: id }, current, 'new-pairing')).rejects.toThrow('save_session_not_owned');

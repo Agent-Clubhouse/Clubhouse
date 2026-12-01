@@ -39,7 +39,7 @@ interface RecordState extends RemoteSaveDisposition {
   stage: string; stageIdentity?: string; parentIdentity: string; mode: number; uid: number; gid: number;
   expires: number; metadata?: string;
 }
-interface Options { journalRoot(): string; inspect?(target: string): Promise<string | void>; now?(): number; idleMs?: number; }
+interface Options { journalRoot(): string; inspect?(target: string): Promise<string | void>; now?(): number; idleMs?: number; syncDirectory?(directory: string): Promise<void>; }
 export class StagedFileSaves {
   private readonly reads = new Map<string, { owner: string; target: string; version: string }>();
   rememberRead(owner: string, target: string, version: string, id: string) {
@@ -124,6 +124,30 @@ export class StagedFileSaves {
       else { await fs.unlink(this.journal(id)); this.records.delete(id); clearTimeout(this.timers.get(id)); this.timers.delete(id); }
     });
   }
+  private async syncDestination(directory: string) {
+    if (this.options.syncDirectory) return this.options.syncDirectory(directory);
+    const parent = await fs.open(directory, 'r');
+    try { await parent.sync(); } finally { await parent.close(); }
+  }
+  private async reconcile(r: RecordState, current: () => Promise<void>) {
+    const stat = await fs.lstat(r.target);
+    if (!stat.isFile() || identity(stat) !== r.stageIdentity || stat.nlink !== 1 || stat.size !== r.total || (stat.mode & 0o777) !== r.mode || stat.uid !== r.uid || stat.gid !== r.gid) return;
+    if ((await this.supported(r.target)).saveMetadata !== r.metadata) return;
+    const h = await fs.open(r.target, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
+    let observed: Stats;
+    try {
+      const before = await h.stat(); if (identity(before) !== r.stageIdentity) return;
+      const hash = createHash('sha256'); const buffer = Buffer.alloc(LIMIT.chunkBytes); let offset = 0;
+      while (offset < r.total) { const { bytesRead } = await h.read(buffer, 0, Math.min(buffer.length, r.total - offset), offset); if (!bytesRead) return; hash.update(buffer.subarray(0, bytesRead)); offset += bytesRead; }
+      observed = await h.stat();
+      if (fileVersion(before) !== fileVersion(observed) || hash.digest('hex') !== r.digest || fileVersion(await fs.stat(r.target)) !== fileVersion(observed)) return;
+    } finally { await h.close(); }
+    await current(); await this.syncDestination(path.dirname(r.target)); await current();
+    if (fileVersion(await fs.stat(r.target)) !== fileVersion(observed!)) return;
+    r.state = 'committed'; r.reason = 'committed_reconciled_without_replay'; r.version = fileVersion(observed!); r.readToken = randomUUID();
+    this.rememberRead(r.owner, r.target, r.version, r.readToken);
+    await this.persist(r); this.schedule(r);
+  }
   private disposition(r: RecordState): RemoteSaveDisposition { return { session: r.session, state: r.state, offset: r.offset, reason: r.reason, version: r.version, readToken: r.readToken }; }
   private async supported(target: string) {
     const s = await fs.lstat(target);
@@ -167,7 +191,12 @@ export class StagedFileSaves {
         return this.disposition(r);
       }
       if (!r || r.owner !== owner || r.target !== target) throw new RemoteFileError('save_session_not_owned');
-      if (req.op === 'saveStatus') return this.disposition(r);
+      if (req.op === 'saveStatus') {
+        if (r.state === 'unknown') {
+          try { await this.reconcile(r, current); } catch { /* telemetry-exempt: status remains explicitly uncertain when durability or authority cannot be proven. */ }
+        }
+        return this.disposition(r);
+      }
       if (req.op === 'saveAbort') {
         if (r.state === 'receiving') { await this.cleanup(r); r.state = 'aborted'; r.reason = 'upload_cancelled'; r.expires = this.now() + LIMIT.sessionTtlMs; await this.persist(r); this.schedule(r); }
         return this.disposition(r);
@@ -211,6 +240,7 @@ export class StagedFileSaves {
         await current();
         // Atomic replacement, NOT an external-writer compare-and-swap. Cooperating saves hold this target lock.
         await fs.rename(r.stage, target);
+        await this.syncDestination(path.dirname(target));
         r.state = 'committed';
         const committed = await fs.stat(target); r.version = fileVersion(committed);
         if (prepared && identity(committed) === identity(prepared) && committed.size === prepared.size && committed.mtimeMs === prepared.mtimeMs) {
