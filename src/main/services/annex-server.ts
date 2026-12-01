@@ -5338,8 +5338,8 @@ function mobileLiveState(agentId: string): 'running' | 'starting' | undefined {
 async function handleProjectManagementRoute(ctx: AnnexRouteContext, match: RegExpMatchArray): Promise<void> {
   if (ctx.requireMtls()) return;
   const segment = match[1];
-  const projectId = segment === 'add' ? undefined : decodeURIComponent(segment);
-  const operation = segment === 'add' ? 'add' : match[2] === 'close-preview' ? 'preview' : match[2] === 'close' ? 'close' : ctx.method === 'GET' ? 'settings' : 'update';
+  const projectId = segment === 'add' || segment === 'imports' ? undefined : decodeURIComponent(segment);
+  const operation = segment === 'add' ? 'add' : segment === 'imports' ? (match[2] === 'cancel' ? 'cancel-import' : 'imports') : match[2] === 'reset-preview' ? 'reset-preview' : match[2] === 'reset' ? 'reset' : match[2] === 'defaults' ? (ctx.method === 'GET' ? 'defaults' : 'save-defaults') : match[2] === 'close-preview' ? 'preview' : match[2] === 'close' ? 'close' : ctx.method === 'GET' ? 'settings' : 'update';
   const run = async (body: Record<string, unknown>) => {
     try {
       const result = await manageRemoteProject(ctx.principal, operation, projectId, body, () => ctx.reauthorize().ok);
@@ -5935,6 +5935,12 @@ async function handleMobileAttachmentRoute(ctx: AnnexRouteContext, match: RegExp
 }
 
 const ANNEX_HTTP_ROUTE_TABLE: AnnexHttpRoute[] = [
+  { method: 'GET', pattern: /^\/api\/v1\/mobile\/projects\/(imports)$/, handler: handleProjectManagementRoute },
+  { method: 'POST', pattern: /^\/api\/v1\/mobile\/projects\/(imports)\/(cancel)$/, handler: handleProjectManagementRoute },
+  { method: 'GET', pattern: /^\/api\/v1\/mobile\/projects\/([^/]+)\/(reset-preview)$/, handler: handleProjectManagementRoute },
+  { method: 'POST', pattern: /^\/api\/v1\/mobile\/projects\/([^/]+)\/(reset)$/, handler: handleProjectManagementRoute },
+  { method: 'GET', pattern: /^\/api\/v1\/mobile\/projects\/([^/]+)\/(defaults)$/, handler: handleProjectManagementRoute },
+  { method: 'POST', pattern: /^\/api\/v1\/mobile\/projects\/([^/]+)\/(defaults)$/, handler: handleProjectManagementRoute },
   { method: 'POST', pattern: /^\/api\/v1\/mobile\/projects\/(add)$/, handler: handleProjectManagementRoute },
   { method: 'GET', pattern: /^\/api\/v1\/mobile\/projects\/([^/]+)\/(close-preview)$/, handler: handleProjectManagementRoute },
   { method: 'GET', pattern: /^\/api\/v1\/mobile\/projects\/([^/]+)\/(settings)$/, handler: handleProjectManagementRoute },

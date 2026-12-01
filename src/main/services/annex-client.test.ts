@@ -6048,6 +6048,17 @@ describe('annex-client', () => {
       expect(requests).toHaveLength(1);
       expect(requests[0].url).toMatch(/\/mobile\/projects\/p\/settings$/);
     });
+    it.each([
+      ['defaults', 'GET', 'p/defaults'], ['save-defaults', 'POST', 'p/defaults'],
+      ['reset-preview', 'GET', 'p/reset-preview'], ['reset', 'POST', 'p/reset'],
+      ['imports', 'GET', 'imports'], ['cancel-import', 'POST', 'imports/cancel'],
+    ] as const)('uses additive project maintenance transport for %s', async (operation, method, route) => {
+      const result = { status: method === 'GET' ? 'completed' : 'needs_approval', computer: 'Studio' };
+      answers.push({ status: method === 'GET' ? 200 : 202, body: result });
+      expect(await annexClient.requestProjectManagement(FP, operation, { projectId: 'p', operationId: 'maintenance' })).toEqual(result);
+      expect(requests).toHaveLength(1); expect(requests[0].method).toBe(method);
+      expect(requests[0].url).toMatch(new RegExp(`/mobile/projects/${route}$`));
+    });
     it('preserves the receiving host project approval status without turning it into completion', async () => {
       const result = { status: 'needs_approval', computer: 'Studio', requestId: 'review' };
       answers.push({ status: 202, body: result });

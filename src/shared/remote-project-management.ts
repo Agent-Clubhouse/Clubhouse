@@ -1,3 +1,5 @@
+import type { ProjectAgentDefaults, LaunchWrapperConfig, McpCatalogEntry, WrapperCatalogSnapshot } from './types';
+import type { ImportStatus } from './project-import';
 /** Additive REST contract; Annex and MobileCommand versions stay unchanged. */
 export const PROJECT_MANAGEMENT_CAPABILITY = {
   version: 1,
@@ -5,9 +7,14 @@ export const PROJECT_MANAGEMENT_CAPABILITY = {
   preview: '/api/v1/mobile/projects/{projectId}/close-preview',
   close: '/api/v1/mobile/projects/{projectId}/close',
   settings: '/api/v1/mobile/projects/{projectId}/settings',
+  defaults: '/api/v1/mobile/projects/{projectId}/defaults',
+  resetPreview: '/api/v1/mobile/projects/{projectId}/reset-preview',
+  reset: '/api/v1/mobile/projects/{projectId}/reset',
+  imports: '/api/v1/mobile/projects/imports',
+  cancelImport: '/api/v1/mobile/projects/imports/cancel',
   approval: 'grant.answer',
 } as const;
-export type ProjectManagementOperation = 'add' | 'preview' | 'close' | 'settings' | 'update';
+export type ProjectManagementOperation = 'add' | 'preview' | 'close' | 'settings' | 'update' | 'defaults' | 'save-defaults' | 'reset-preview' | 'reset' | 'imports' | 'cancel-import';
 export interface RemoteProjectSettings {
   id: string; name: string; displayName?: string; path: string; color?: string; icon?: string; orchestrator?: string;
 }
@@ -18,6 +25,21 @@ export interface ProjectManagementResult {
   reason?: string;
   requestId?: string;
   preview?: unknown;
+  defaults?: RemoteProjectDefaults;
+  reset?: RemoteProjectResetPreview;
+  imports?: ImportStatus[];
+  importCancellation?: { status: string; receipt: ImportStatus };
   project?: RemoteProjectSettings;
   orchestrators?: Array<{ id: string; name: string }>;
+}
+
+export interface RemoteProjectDefaults {
+  agentDefaults: ProjectAgentDefaults;
+  wrapper: LaunchWrapperConfig | null;
+  catalog: McpCatalogEntry[];
+  defaultMcps: string[];
+  catalogSnapshot: WrapperCatalogSnapshot | null;
+}
+export interface RemoteProjectResetPreview {
+  projectId: string; projectName: string; path: string; exists: boolean; files: string[]; totalFiles: number; truncated: boolean; digest: string; effects: string;
 }
