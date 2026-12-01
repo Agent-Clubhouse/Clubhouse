@@ -39,7 +39,7 @@ describe('AgentRuntimePane', () => {
     useAgentStore.setState({ agentDetailedStatus: {} });
     useRemoteProjectStore.setState({ remoteAgents: {}, remoteAgentDetailedStatus: {} });
     useToastStore.setState({ toasts: [] });
-    Object.assign(api.agent, { switchRuntime: vi.fn(async (_projectId: string, id: string, runtime: 'chat' | 'terminal') => ({ agentId: id, runtime, sessionId: 'native-1', resumed: true })) });
+    Object.assign(api.agent, { switchRuntime: vi.fn(async (_projectId: string, id: string, runtime: 'chat' | 'terminal') => ({ version: 1, agentId: id, runtime, sessionId: 'native-1', resumed: true })) });
     Object.assign(api.annexClient, { runtimeInfo: vi.fn().mockRejectedValue(new Error('404')), runtimeSwitch: vi.fn() });
     api.chat.readTranscript = vi.fn(async () => []);
     useProjectStore.setState({ projects: [{ id: 'proj-1', name: 'Clubhouse', path: '/work/clubhouse' }] } as never);
@@ -126,7 +126,7 @@ describe('AgentRuntimePane', () => {
       expect(screen.queryByRole('button', { name: 'History' })).not.toBeInTheDocument();
     });
 
-    const runtimeInfo = (runtime: 'chat' | 'terminal', chatAvailable = true, switchAvailable = true) => ({ agentId: 'durable_chat', runtime, chat: runtime === 'chat', chatAvailable, switchAvailable, nextRuntime: runtime, sessionId: 'host-session', running: true });
+    const runtimeInfo = (runtime: 'chat' | 'terminal', chatAvailable = true, switchAvailable = true) => ({ version: 1 as const, agentId: 'durable_chat', runtime, chat: runtime === 'chat', chatAvailable, switchAvailable, nextRuntime: runtime, sessionId: 'host-session', running: true });
     const connect = async () => {
       const { useAnnexClientStore } = await import('../../../stores/annexClientStore');
       useAnnexClientStore.setState({ satellites: [{ id: SAT, alias: 'Studio', state: 'connected' }] } as never);
@@ -179,14 +179,14 @@ describe('AgentRuntimePane', () => {
     it('waits for host confirmation before following the new runtime and updating remote state', async () => {
       setFlag(false); await connect();
       vi.mocked(api.annexClient.runtimeInfo).mockResolvedValue(runtimeInfo('terminal'));
-      let complete!: (value: { agentId: string; runtime: 'chat'; sessionId: string; resumed: boolean }) => void;
+      let complete!: (value: { version: 1; agentId: string; runtime: 'chat'; sessionId: string; resumed: boolean }) => void;
       vi.mocked(api.annexClient.runtimeSwitch).mockImplementation(() => new Promise((resolve) => { complete = resolve; }));
       render(<AgentRuntimePane agent={{ ...remote, executionMode: 'pty' }} terminal={terminal} />);
       fireEvent.click(await screen.findByRole('radio', { name: 'Chat' }));
       expect(api.annexClient.runtimeSwitch).toHaveBeenCalledWith(SAT, 'durable_chat', 'chat', 'terminal');
       expect(useRemoteProjectStore.getState().remoteAgents[remote.id].executionMode).toBe('pty');
       vi.mocked(api.annexClient.runtimeInfo).mockResolvedValue(runtimeInfo('chat'));
-      await act(async () => { complete({ agentId: 'durable_chat', runtime: 'chat', sessionId: 'host-session', resumed: true }); });
+      await act(async () => { complete({ version: 1, agentId: 'durable_chat', runtime: 'chat', sessionId: 'host-session', resumed: true }); });
       expect(await screen.findByTestId('chat-view')).toBeInTheDocument();
       expect(useRemoteProjectStore.getState().remoteAgents[remote.id].executionMode).toBe('chat');
       expect(api.agent.switchRuntime).not.toHaveBeenCalled();
@@ -206,7 +206,7 @@ describe('AgentRuntimePane', () => {
 
     it('rejects a result for a different agent without changing the remote runtime', async () => {
       await connect();
-      vi.mocked(api.annexClient.runtimeSwitch).mockResolvedValue({ agentId: 'other-agent', runtime: 'chat', sessionId: 'other-session', resumed: true });
+      vi.mocked(api.annexClient.runtimeSwitch).mockResolvedValue({ version: 1, agentId: 'other-agent', runtime: 'chat', sessionId: 'other-session', resumed: true });
       await expect(switchAgentRuntime({ ...remote, executionMode: 'pty' }, 'chat')).rejects.toThrow('did not confirm');
       expect(useRemoteProjectStore.getState().remoteAgents[remote.id].executionMode).toBe('pty');
     });
@@ -215,7 +215,7 @@ describe('AgentRuntimePane', () => {
       setFlag(false); await connect();
       useRemoteProjectStore.setState({ remoteAgentDetailedStatus: { [remote.id]: { state: 'working', message: '', timestamp: 1 } } });
       vi.mocked(api.annexClient.runtimeInfo).mockResolvedValue(runtimeInfo('terminal'));
-      vi.mocked(api.annexClient.runtimeSwitch).mockResolvedValue({ agentId: 'durable_chat', runtime: 'chat', sessionId: 'host-session', resumed: true });
+      vi.mocked(api.annexClient.runtimeSwitch).mockResolvedValue({ version: 1, agentId: 'durable_chat', runtime: 'chat', sessionId: 'host-session', resumed: true });
       render(<AgentRuntimePane agent={{ ...remote, executionMode: 'pty' }} terminal={terminal} />);
       fireEvent.click(await screen.findByRole('radio', { name: 'Chat' }));
       expect(await screen.findByText('Interrupt and switch?')).toBeInTheDocument();

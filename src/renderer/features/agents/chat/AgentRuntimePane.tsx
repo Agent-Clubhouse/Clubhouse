@@ -13,7 +13,7 @@
 
 import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import type { Agent } from '../../../../shared/types';
-import type { AgentRuntimeSwitchResult } from '../../../../shared/agent-runtime-switch';
+import { isAgentRuntimeInfo, isRuntimeSwitchResult, type AgentRuntimeSwitchResult } from '../../../../shared/agent-runtime-switch';
 import type { AgentRuntimeMode, ChatAgentRuntimeInfo } from '../../../../shared/chat';
 import { chatEventCount, useChatStore } from '../../../stores/chatStore';
 import { useAgentStore } from '../../../stores/agentStore';
@@ -137,9 +137,7 @@ export function useAgentRuntimeInfo(agent: Agent, enabled: boolean, revision = 0
     };
     if (remoteAddress) {
       Promise.resolve().then(() => window.clubhouse.annexClient.runtimeInfo(remoteAddress.satelliteId, remoteAddress.agentId)).then((value) => {
-        if (!value || value.agentId !== remoteAddress.agentId || typeof value.chat !== 'boolean'
-          || typeof value.chatAvailable !== 'boolean' || typeof value.switchAvailable !== 'boolean'
-          || !['chat', 'terminal'].includes(value.runtime)) { apply(NO_CHAT); return; }
+        if (!isAgentRuntimeInfo(value, remoteAddress.agentId)) { apply(NO_CHAT); return; }
         apply({ chat: value.chat, live: value.chat, chatAvailable: value.chatAvailable,
           switchAvailable: value.switchAvailable, hostRuntimeKnown: true });
       }).catch(() => apply(NO_CHAT));
@@ -177,7 +175,7 @@ export async function switchAgentRuntime(agent: Agent, mode: AgentRuntimeMode): 
       if (!project || project.satelliteId !== remote.satelliteId) throw new Error('Remote agent and project do not identify the same computer');
       const expectedRuntime = agent.executionMode === 'chat' ? 'chat' : agent.executionMode === 'pty' ? 'terminal' : undefined;
       result = await window.clubhouse.annexClient.runtimeSwitch(remote.satelliteId, remote.agentId, mode, expectedRuntime);
-      if (!result || result.agentId !== remote.agentId || result.runtime !== mode) throw new Error('The host did not confirm the selected runtime. Refresh the agent before retrying.');
+      if (!isRuntimeSwitchResult(result, remote.agentId) || result.runtime !== mode) throw new Error('The host did not confirm the selected runtime. Refresh the agent before retrying.');
       useRemoteProjectStore.setState((state) => {
         const existing = state.remoteAgents[agent.id];
         return existing ? { remoteAgents: { ...state.remoteAgents, [agent.id]: { ...existing, executionMode: result.runtime === 'chat' ? 'chat' : 'pty' } } } : state;
@@ -186,7 +184,7 @@ export async function switchAgentRuntime(agent: Agent, mode: AgentRuntimeMode): 
       const project = findLocalProject(agent.projectId);
       if (!project) throw new Error('Project not found');
       result = await window.clubhouse.agent.switchRuntime(project.id, agent.id, mode);
-      if (!result || result.agentId !== agent.id || result.runtime !== mode) throw new Error('The runtime switch was not confirmed. Refresh the agent before retrying.');
+      if (!isRuntimeSwitchResult(result, agent.id) || result.runtime !== mode) throw new Error('The runtime switch was not confirmed. Refresh the agent before retrying.');
       useAgentStore.setState((state) => {
         const existing = state.agents[agent.id];
         return existing ? { agents: { ...state.agents, [agent.id]: { ...existing, executionMode: result.runtime === 'chat' ? 'chat' : 'pty' } } } : state;
