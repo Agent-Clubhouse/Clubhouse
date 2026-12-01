@@ -1,3 +1,4 @@
+import { reviewApprovalView } from '../../shared/approval-routing';
 /**
  * Canonical Annex mobile protocol fixtures (test/fixtures/annex-mobile/).
  *
@@ -4233,6 +4234,111 @@ describe('Annex mobile contract fixtures', { timeout: TEST_TIMEOUT_MS }, () => {
         ...(type === 'agent.update' && { nullable: [...NULLABLE_ON_UPDATE], atLeastOne: MOBILE_COMMAND_FIELDS[type].filter((k) => k !== 'agentId') }),
       }])),
     });
+  });
+
+  it('records complete deletion and remote-create reviews with the existing reviewedDigest field', () => {
+    const requests = [
+  {
+    "requestId": "gr_deleteReview",
+    "kind": "call",
+    "projectId": "demo",
+    "agent": {
+      "agentId": "dispatcher",
+      "name": "Dispatcher"
+    },
+    "actions": [
+      "agent.dispose"
+    ],
+    "actionLabels": [
+      "Delete agents"
+    ],
+    "where": "Demo",
+    "toolName": "delete_agents",
+    "target": null,
+    "summary": "Review this request",
+    "detail": null,
+    "arguments": null,
+    "reason": null,
+    "allowEffect": "Allow this request once.",
+    "requestedAt": "2026-11-30T12:00:00.000Z",
+    "expiresAt": "2026-12-01T12:00:00.000Z",
+    "answers": [
+      "allow_once",
+      "decline"
+    ],
+    "deleteReview": {
+      "items": [
+        {
+          "index": 0,
+          "requestedProject": "Demo",
+          "requestedAgent": "Helper",
+          "status": "ready",
+          "target": {
+            "project": "/projects/demo",
+            "agentId": "helper",
+            "name": "Helper",
+            "worktreePath": "/projects/demo/.clubhouse/agents/helper",
+            "branch": "helper/standby",
+            "work": {
+              "uncommittedFiles": [],
+              "unpushedCommits": [],
+              "isValid": true,
+              "branch": "helper/standby",
+              "hasRemote": false
+            }
+          },
+          "worktree": "delete",
+          "helpers": "keep",
+          "force": false,
+          "helperTargets": []
+        }
+      ]
+    }
+  },
+  {
+    "requestId": "gr_remoteCreateReview",
+    "kind": "call",
+    "projectId": "demo",
+    "agent": {
+      "agentId": "dispatcher",
+      "name": "Dispatcher"
+    },
+    "actions": [
+      "group_project.admin"
+    ],
+    "actionLabels": [
+      "Manage group projects"
+    ],
+    "where": "Demo",
+    "toolName": "remote_create_group_project",
+    "target": null,
+    "summary": "Review this request",
+    "detail": null,
+    "arguments": null,
+    "reason": null,
+    "allowEffect": "Allow this request once.",
+    "requestedAt": "2026-11-30T12:00:00.000Z",
+    "expiresAt": "2026-12-01T12:00:00.000Z",
+    "answers": [
+      "allow_once",
+      "decline"
+    ],
+    "remoteCreateReview": {
+      "machine": "desktop-a",
+      "machineName": "Desk",
+      "name": "Demo team",
+      "scopeLabel": "the whole app",
+      "membershipLabel": "all agents",
+      "excluded": []
+    }
+  }
+] as import('../../shared/mobile-control').MobileGrantRequest[];
+    const examples = requests.map((request) => {
+      const canonical = reviewApprovalView(request)!.canonical!;
+      expect(canonical).toBeTruthy();
+      return { request, canonical, answer: { type: 'grant.answer', requestId: request.requestId, answer: 'allow_once', reviewedDigest: crypto.createHash('sha256').update(canonical).digest('hex') } };
+    });
+    fixtures.set('reviewed-grant-answers.json', { note: 'Render the complete review. SHA-256 the UTF-8 canonical string using the existing reviewedDigest field. Unchanged review required; first answer wins.', examples });
   });
 
   it('fixtures on disk match (npm run fixtures:annex-mobile to update)', () => {

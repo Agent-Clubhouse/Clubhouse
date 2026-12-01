@@ -1,114 +1,117 @@
 {
-  "note": "Render the complete review. SHA-256 the UTF-8 canonical string using the existing reviewedDigest field. Unchanged review required; first answer wins.",
   "examples": [
     {
-      "request": {
+      "answer": {
+        "answer": "allow_once",
         "requestId": "gr_deleteReview",
-        "kind": "call",
-        "projectId": "demo",
-        "agent": {
-          "agentId": "dispatcher",
-          "name": "Dispatcher"
-        },
-        "actions": [
-          "agent.dispose"
-        ],
+        "reviewedDigest": "5339be7e262ab5b6af0aa25b9399cf996612658756cbd39f0b08a200bbbe50b7",
+        "type": "grant.answer"
+      },
+      "canonical": "{\"requestId\":\"gr_deleteReview\",\"deleteReview\":{\"items\":[{\"index\":0,\"requestedProject\":\"Demo\",\"requestedAgent\":\"Helper\",\"status\":\"ready\",\"target\":{\"project\":\"/projects/demo\",\"agentId\":\"helper\",\"name\":\"Helper\",\"worktreePath\":\"/projects/demo/.clubhouse/agents/helper\",\"branch\":\"helper/standby\",\"work\":{\"uncommittedFiles\":[],\"unpushedCommits\":[],\"isValid\":true,\"branch\":\"helper/standby\",\"hasRemote\":false}},\"worktree\":\"delete\",\"helpers\":\"keep\",\"force\":false,\"helperTargets\":[]}]}}",
+      "request": {
         "actionLabels": [
           "Delete agents"
         ],
-        "where": "Demo",
-        "toolName": "delete_agents",
-        "target": null,
-        "summary": "Review this request",
-        "detail": null,
-        "arguments": null,
-        "reason": null,
-        "allowEffect": "Allow this request once.",
-        "requestedAt": "2026-11-30T12:00:00.000Z",
-        "expiresAt": "2026-12-01T12:00:00.000Z",
-        "answers": [
-          "allow_once",
-          "decline"
+        "actions": [
+          "agent.dispose"
         ],
-        "deleteReview": {
-          "items": [
-            {
-              "index": 0,
-              "requestedProject": "Demo",
-              "requestedAgent": "Helper",
-              "status": "ready",
-              "target": {
-                "project": "/projects/demo",
-                "agentId": "helper",
-                "name": "Helper",
-                "worktreePath": "/projects/demo/.clubhouse/agents/helper",
-                "branch": "helper/standby",
-                "work": {
-                  "uncommittedFiles": [],
-                  "unpushedCommits": []
-                }
-              },
-              "worktree": "delete",
-              "helpers": "keep",
-              "force": false,
-              "helperTargets": []
-            }
-          ]
-        }
-      },
-      "canonical": "{\"requestId\":\"gr_deleteReview\",\"deleteReview\":{\"items\":[{\"index\":0,\"requestedProject\":\"Demo\",\"requestedAgent\":\"Helper\",\"status\":\"ready\",\"target\":{\"project\":\"/projects/demo\",\"agentId\":\"helper\",\"name\":\"Helper\",\"worktreePath\":\"/projects/demo/.clubhouse/agents/helper\",\"branch\":\"helper/standby\",\"work\":{\"uncommittedFiles\":[],\"unpushedCommits\":[]}},\"worktree\":\"delete\",\"helpers\":\"keep\",\"force\":false,\"helperTargets\":[]}]}}",
-      "answer": {
-        "type": "grant.answer",
-        "requestId": "gr_deleteReview",
-        "answer": "allow_once",
-        "reviewedDigest": "e430b0a5f1449d12a16305444b24384aaa5af18dc875fb7869a120544b2eabf3"
-      }
-    },
-    {
-      "request": {
-        "requestId": "gr_remoteCreateReview",
-        "kind": "call",
-        "projectId": "demo",
         "agent": {
           "agentId": "dispatcher",
           "name": "Dispatcher"
         },
-        "actions": [
-          "group_project.admin"
-        ],
-        "actionLabels": [
-          "Manage group projects"
-        ],
-        "where": "Demo",
-        "toolName": "remote_create_group_project",
-        "target": null,
-        "summary": "Review this request",
-        "detail": null,
-        "arguments": null,
-        "reason": null,
         "allowEffect": "Allow this request once.",
-        "requestedAt": "2026-11-30T12:00:00.000Z",
-        "expiresAt": "2026-12-01T12:00:00.000Z",
         "answers": [
           "allow_once",
           "decline"
         ],
-        "remoteCreateReview": {
-          "machine": "desktop-a",
-          "machineName": "Desk",
-          "name": "Demo team",
-          "scopeLabel": "the whole app",
-          "membershipLabel": "all agents",
-          "excluded": []
-        }
+        "arguments": null,
+        "deleteReview": {
+          "items": [
+            {
+              "force": false,
+              "helperTargets": [],
+              "helpers": "keep",
+              "index": 0,
+              "requestedAgent": "Helper",
+              "requestedProject": "Demo",
+              "status": "ready",
+              "target": {
+                "agentId": "helper",
+                "branch": "helper/standby",
+                "name": "Helper",
+                "project": "/projects/demo",
+                "work": {
+                  "branch": "helper/standby",
+                  "hasRemote": false,
+                  "isValid": true,
+                  "uncommittedFiles": [],
+                  "unpushedCommits": []
+                },
+                "worktreePath": "/projects/demo/.clubhouse/agents/helper"
+              },
+              "worktree": "delete"
+            }
+          ]
+        },
+        "detail": null,
+        "expiresAt": "2026-12-01T12:00:00.000Z",
+        "kind": "call",
+        "projectId": "demo",
+        "reason": null,
+        "requestId": "gr_deleteReview",
+        "requestedAt": "2026-11-30T12:00:00.000Z",
+        "summary": "Review this request",
+        "target": null,
+        "toolName": "delete_agents",
+        "where": "Demo"
+      }
+    },
+    {
+      "answer": {
+        "answer": "allow_once",
+        "requestId": "gr_remoteCreateReview",
+        "reviewedDigest": "fa17898d93d23f75899e3123a71bc511b4de614fbee3ac1a5b467e4997b881e2",
+        "type": "grant.answer"
       },
       "canonical": "{\"requestId\":\"gr_remoteCreateReview\",\"remoteCreateReview\":{\"machine\":\"desktop-a\",\"machineName\":\"Desk\",\"name\":\"Demo team\",\"scopeLabel\":\"the whole app\",\"membershipLabel\":\"all agents\",\"excluded\":[]}}",
-      "answer": {
-        "type": "grant.answer",
+      "request": {
+        "actionLabels": [
+          "Manage group projects"
+        ],
+        "actions": [
+          "group_project.admin"
+        ],
+        "agent": {
+          "agentId": "dispatcher",
+          "name": "Dispatcher"
+        },
+        "allowEffect": "Allow this request once.",
+        "answers": [
+          "allow_once",
+          "decline"
+        ],
+        "arguments": null,
+        "detail": null,
+        "expiresAt": "2026-12-01T12:00:00.000Z",
+        "kind": "call",
+        "projectId": "demo",
+        "reason": null,
+        "remoteCreateReview": {
+          "excluded": [],
+          "machine": "desktop-a",
+          "machineName": "Desk",
+          "membershipLabel": "all agents",
+          "name": "Demo team",
+          "scopeLabel": "the whole app"
+        },
         "requestId": "gr_remoteCreateReview",
-        "answer": "allow_once",
-        "reviewedDigest": "fa17898d93d23f75899e3123a71bc511b4de614fbee3ac1a5b467e4997b881e2"
+        "requestedAt": "2026-11-30T12:00:00.000Z",
+        "summary": "Review this request",
+        "target": null,
+        "toolName": "remote_create_group_project",
+        "where": "Demo"
       }
     }
-  ]
+  ],
+  "note": "Render the complete review. SHA-256 the UTF-8 canonical string using the existing reviewedDigest field. Unchanged review required; first answer wins."
 }

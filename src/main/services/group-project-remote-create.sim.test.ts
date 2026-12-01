@@ -596,7 +596,7 @@ describe('creating a group project on another computer (#3547)', { timeout: SIM_
     expect(await hosted(C)).toEqual([]);
   });
 
-  it('three desktops: one asks another to host, the third gets the copy, and the asker can\'t see its own approval', async () => {
+  it('three desktops: one asks another to host, the third gets the copy, and the asker can review its own request as a human', async () => {
     expect((await as(A, () => A.remote!.groupProjectRemoteCreate.listHosts())).map((h) => [h.name, h.state])).toEqual([
       ['This computer', 'online'], ['Studio', 'online'], ['Attic', 'online'],
     ]);
@@ -604,7 +604,7 @@ describe('creating a group project on another computer (#3547)', { timeout: SIM_
     const [request] = await waitingOn(B);
     const { grantRowVisibleTo } = await import('./mobile-grant-requests');
     const row = { kind: request.kind, actions: request.actions, arguments: request.argumentsText ?? null, toolName: request.toolName };
-    expect(grantRowVisibleTo(row, A.fp)).toBe(false);
+    expect(grantRowVisibleTo(row, A.fp)).toBe(true);
     expect(grantRowVisibleTo(row, C.fp)).toBe(true);
     await answer(B, request.requestId, true);
     const done = await retry(A, B, asked.requestId);
