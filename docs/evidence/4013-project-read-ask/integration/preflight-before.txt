@@ -1,0 +1,196 @@
+(!) Your Vite config uses features that are unsupported by `configLoader: 'native'`, which is planned to become the default in a future major version of Vite:
+  - ESM syntax in a file loaded as CommonJS (vitest.config.ts:1:1). Use a `.mjs` extension or set `"type": "module"` in the closest package.json
+Set `VITE_CONFIG_NATIVE_IGNORE_WARNING=true` to suppress this warning.
+
+ RUN  v4.1.12 /Users/masonallen/source/Clubhouse/.clubhouse/agents/WorktreeGit4001
+
+ ❯ |main| src/main/services/clubhouse-mcp/tools/helper-tools.test.ts (180 tests | 4 failed | 176 skipped) 228ms
+       × never creates another local approval or read after the recipient consumes a handle but its reply is lost 21ms
+       × refuses an unknown follow-up before either a local prompt or network probe 2ms
+       × refuses an wrong-owner follow-up before either a local prompt or network probe 2ms
+       × refuses an wrong-host follow-up before either a local prompt or network probe 1ms
+
+⎯⎯⎯⎯⎯⎯⎯ Failed Tests 4 ⎯⎯⎯⎯⎯⎯⎯
+
+ FAIL  |main| src/main/services/clubhouse-mcp/tools/helper-tools.test.ts > helpers in another project > list_projects > never creates another local approval or read after the recipient consumes a handle but its reply is lost
+AssertionError: expected [ { kind: 'call', …(11) } ] to deeply equal []
+
+- Expected
++ Received
+
+- []
++ [
++   {
++     "actions": [
++       "project.read",
++     ],
++     "agentId": "orch",
++     "agentName": "Orch",
++     "argumentsText": "{
++   \"machine\": \"Studio\",
++   \"operationId\": \"original-operation\",
++   \"requestId\": \"recipient-approval\"
++ }",
++     "createdAt": "2026-12-01T11:00:18.007Z",
++     "details": "{
++   \"machine\": \"Studio\",
++   \"operationId\": \"original-operation\",
++   \"requestId\": \"recipient-approval\"
++ }",
++     "expiresAt": "2026-12-02T11:00:18.007Z",
++     "kind": "call",
++     "projectPath": "/tmp/project",
++     "requestId": "grant_10be5c4d-9688-40d9-b9bd-beb6184382bb",
++     "toolName": "list_projects",
++     "where": "projects",
++   },
++ ]
+
+ ❯ src/main/services/clubhouse-mcp/tools/helper-tools.test.ts:2390:52
+    2388|         expect(fixture.get).toHaveBeenCalledTimes(2); expect(fixture.g…
+    2389|         expect((await callTool('orch', 'list_projects', fixture.follow…
+    2390|         expect(fixture.grants.listGrantRequests()).toEqual([]); expect…
+       |                                                    ^
+    2391|         expect(fixture.post).not.toHaveBeenCalled();
+    2392|       } finally { fixture.close(); }
+
+⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯[1/4]⎯
+
+ FAIL  |main| src/main/services/clubhouse-mcp/tools/helper-tools.test.ts > helpers in another project > list_projects > refuses an unknown follow-up before either a local prompt or network probe
+AssertionError: expected [ { kind: 'call', …(11) } ] to deeply equal []
+
+- Expected
++ Received
+
+- []
++ [
++   {
++     "actions": [
++       "project.read",
++     ],
++     "agentId": "orch",
++     "agentName": "Orch",
++     "argumentsText": "{
++   \"machine\": \"Studio\",
++   \"operationId\": \"original-operation\",
++   \"requestId\": \"unknown-request\"
++ }",
++     "createdAt": "2026-12-01T11:00:18.016Z",
++     "details": "{
++   \"machine\": \"Studio\",
++   \"operationId\": \"original-operation\",
++   \"requestId\": \"unknown-request\"
++ }",
++     "expiresAt": "2026-12-02T11:00:18.016Z",
++     "kind": "call",
++     "projectPath": "/tmp/project",
++     "requestId": "grant_0803c25e-8ff9-4014-841a-1bbc7574fdf6",
++     "toolName": "list_projects",
++     "where": "projects",
++   },
++ ]
+
+ ❯ src/main/services/clubhouse-mcp/tools/helper-tools.test.ts:2403:52
+    2401|         if (invalid === 'wrong-owner') { addAgent({ id: 'other' }); ru…
+    2402|         expect((await callTool(caller, 'list_projects', args)).isError…
+    2403|         expect(fixture.grants.listGrantRequests()).toEqual([]); expect…
+       |                                                    ^
+    2404|         expect(fixture.post).not.toHaveBeenCalled();
+    2405|       } finally { fixture.close(); }
+
+⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯[2/4]⎯
+
+ FAIL  |main| src/main/services/clubhouse-mcp/tools/helper-tools.test.ts > helpers in another project > list_projects > refuses an wrong-owner follow-up before either a local prompt or network probe
+AssertionError: expected [ { kind: 'call', …(11) } ] to deeply equal []
+
+- Expected
++ Received
+
+- []
++ [
++   {
++     "actions": [
++       "project.read",
++     ],
++     "agentId": "other",
++     "agentName": "other",
++     "argumentsText": "{
++   \"machine\": \"Studio\",
++   \"operationId\": \"original-operation\",
++   \"requestId\": \"recipient-approval\"
++ }",
++     "createdAt": "2026-12-01T11:00:18.018Z",
++     "details": "{
++   \"machine\": \"Studio\",
++   \"operationId\": \"original-operation\",
++   \"requestId\": \"recipient-approval\"
++ }",
++     "expiresAt": "2026-12-02T11:00:18.018Z",
++     "kind": "call",
++     "projectPath": "/tmp/project",
++     "requestId": "grant_895e1e8f-f60d-4bc4-80e5-a1b5ce450b08",
++     "toolName": "list_projects",
++     "where": "projects",
++   },
++ ]
+
+ ❯ src/main/services/clubhouse-mcp/tools/helper-tools.test.ts:2403:52
+    2401|         if (invalid === 'wrong-owner') { addAgent({ id: 'other' }); ru…
+    2402|         expect((await callTool(caller, 'list_projects', args)).isError…
+    2403|         expect(fixture.grants.listGrantRequests()).toEqual([]); expect…
+       |                                                    ^
+    2404|         expect(fixture.post).not.toHaveBeenCalled();
+    2405|       } finally { fixture.close(); }
+
+⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯[3/4]⎯
+
+ FAIL  |main| src/main/services/clubhouse-mcp/tools/helper-tools.test.ts > helpers in another project > list_projects > refuses an wrong-host follow-up before either a local prompt or network probe
+AssertionError: expected [ { kind: 'call', …(11) } ] to deeply equal []
+
+- Expected
++ Received
+
+- []
++ [
++   {
++     "actions": [
++       "project.read",
++     ],
++     "agentId": "orch",
++     "agentName": "Orch",
++     "argumentsText": "{
++   \"machine\": \"another-host\",
++   \"operationId\": \"original-operation\",
++   \"requestId\": \"recipient-approval\"
++ }",
++     "createdAt": "2026-12-01T11:00:18.020Z",
++     "details": "{
++   \"machine\": \"another-host\",
++   \"operationId\": \"original-operation\",
++   \"requestId\": \"recipient-approval\"
++ }",
++     "expiresAt": "2026-12-02T11:00:18.020Z",
++     "kind": "call",
++     "projectPath": "/tmp/project",
++     "requestId": "grant_dd286734-da69-45ce-9685-8a24be9a53c9",
++     "toolName": "list_projects",
++     "where": "projects",
++   },
++ ]
+
+ ❯ src/main/services/clubhouse-mcp/tools/helper-tools.test.ts:2403:52
+    2401|         if (invalid === 'wrong-owner') { addAgent({ id: 'other' }); ru…
+    2402|         expect((await callTool(caller, 'list_projects', args)).isError…
+    2403|         expect(fixture.grants.listGrantRequests()).toEqual([]); expect…
+       |                                                    ^
+    2404|         expect(fixture.post).not.toHaveBeenCalled();
+    2405|       } finally { fixture.close(); }
+
+⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯[4/4]⎯
+
+
+ Test Files  1 failed | 1 passed (2)
+      Tests  4 failed | 2 passed | 186 skipped (192)
+   Start at  03:00:16
+   Duration  1.52s (transform 850ms, setup 7ms, import 1.09s, tests 233ms, environment 0ms)
+

@@ -52,6 +52,8 @@ export async function agentNameOf(agentId: string, projectPath: string | undefin
   }
 }
 
+export interface AskFirstRefusal { refuse: true; code: string; message: string }
+
 export type AskFirstOutcome =
   /** The user allowed this exact call: run it. */
   | { kind: 'approved'; approval: ConsumedCallApproval }
@@ -59,7 +61,12 @@ export type AskFirstOutcome =
   /** Not yet: tell the agent this. `created`: a new request went to Needs you (only then is it recorded, #2973). */
   | { kind: 'asked'; text: string; created?: boolean };
 
-export async function askFirst(agentId: string, toolName: string, args: Record<string, unknown>, asks: AskedAction[], context?: string, review?: Pick<GrantRequest, 'importReview' | 'agentReview'>, description?: string): Promise<AskFirstOutcome> {
+type CheckedAskFirstOutcome = AskFirstOutcome | { kind: 'refused'; refusal: AskFirstRefusal };
+
+// Legacy callers without the optional final check retain their ordinary outcome type.
+export function askFirst(agentId: string, toolName: string, args: Record<string, unknown>, asks: AskedAction[], context?: string, review?: Pick<GrantRequest, 'importReview' | 'agentReview'>, description?: string): Promise<AskFirstOutcome>;
+export function askFirst(agentId: string, toolName: string, args: Record<string, unknown>, asks: AskedAction[], context?: string, review?: Pick<GrantRequest, 'importReview' | 'agentReview'>, description?: string, finalCheck?: () => AskFirstRefusal | undefined): Promise<CheckedAskFirstOutcome>;
+export async function askFirst(agentId: string, toolName: string, args: Record<string, unknown>, asks: AskedAction[], context?: string, review?: Pick<GrantRequest, 'importReview' | 'agentReview'>, description?: string, finalCheck?: () => AskFirstRefusal | undefined): Promise<CheckedAskFirstOutcome> {
   const key = callKey(agentId, toolName, args);
   const scope: CallApprovalScope = { context: context ?? callKey(agentId, toolName, { args, asks }), asks: asks.map(({ action, where }) => ({ action, where })) };
   const approval = consumeCallApprovalScope(key);
@@ -78,10 +85,13 @@ export async function askFirst(agentId: string, toolName: string, args: Record<s
     return { kind: 'asked', text: 'This call needs the user\'s approval, and its arguments are too long for them to review. Make smaller calls, or ask the user directly.' };
   }
   const reason = typeof args.reason === 'string' && args.reason.trim() ? args.reason.trim().slice(0, GRANT_REQUEST_REASON_MAX) : undefined;
+  const agentName = await agentNameOf(agentId, projectPath);
+  const refusal = finalCheck?.();
+  if (refusal?.refuse) return { kind: 'refused', refusal };
   const recorded = recordGrantRequest(key, {
     kind: 'call',
     agentId,
-    agentName: await agentNameOf(agentId, projectPath),
+    agentName,
     projectPath,
     actions: [...new Set(asks.map((a) => a.action))],
     where: [...new Set(asks.map((a) => a.where))].join(', '),

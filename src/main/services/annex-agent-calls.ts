@@ -33,6 +33,7 @@ import type { McpToolResult } from './clubhouse-mcp/types';
 import * as annexIdentity from './annex-identity';
 import * as annexPeers from './annex-peers';
 import { ownPairing } from './annex-network-membership';
+import { validProjectReadFollowUp, type ProjectReadFollowUp, type ProjectReadApprovalHandle } from './annex-project-read-approval';
 import { appLog } from './log-service';
 import { trackOperation } from './main-stall-monitor';
 import { createSettingsStore } from './settings-store';
@@ -421,38 +422,106 @@ export function getDelivery(callerId: string, callId: string): AnnexDeliveryStat
   return status;
 }
 
-export interface ProjectCatalogQuery { callerId: string; epoch: AnnexDeliveryEpoch }
+export interface ProjectCatalogQuery { callerId: string; epoch: AnnexDeliveryEpoch; followUp?: ProjectReadFollowUp }
+export interface ProjectCatalogReadContext { epoch: AnnexDeliveryEpoch; followUp?: ProjectReadFollowUp; assertOperationCurrent(): void }
 /** Main-only result fence. The function is never serialized or sent across machines. */
 export interface AuthorizedProjectCatalog { result: McpToolResult; assertCurrent(): void }
 
-/** Explicit host catalog read. No Dispatcher runtime, input claim or automatic retry. */
-export async function forwardProjectRead(callerId: string, machineRef: string, authorize: () => boolean): Promise<McpToolResult> {
+interface ProjectReadSenderHandle {
+  callerId: string; machine: string; epoch: AnnexDeliveryEpoch; expires: number;
+  current(): boolean; busy: boolean; used: boolean;
+}
+const projectReadHandles = new Map<string, ProjectReadSenderHandle>();
+const projectReadHandleKey = (callerId: string, v: ProjectReadFollowUp) => JSON.stringify([callerId, v.operationId, v.requestId]);
+let projectReadHandleTimer: ReturnType<typeof setTimeout> | undefined;
+function sweepProjectReadHandles() {
+  clearTimeout(projectReadHandleTimer); projectReadHandleTimer = undefined;
+  for (const [id, handle] of projectReadHandles) if (handle.expires <= Date.now()) projectReadHandles.delete(id);
+  const next = Math.min(...[...projectReadHandles.values()].map(handle => handle.expires));
+  if (Number.isFinite(next)) { projectReadHandleTimer = setTimeout(sweepProjectReadHandles, Math.max(0, next - Date.now()) + 1); projectReadHandleTimer.unref?.(); }
+}
+
+/** No response/catalog variables are in the retained authority closure's scope. */
+function projectReadSourceAuthority(machine: string, owner: AgentCallTransport, authorize: () => boolean) {
+  const publication = captureControllerPublication(machine);
+  const self = selfFingerprint();
+  const trust = () => { const peer = annexPeers.listPeers().find(p => p.fingerprint.toLowerCase() === machine); return peer && JSON.stringify([annexPeers.trustOf(peer), peer.kind]); };
+  const originalTrust = trust();
+  const runOriginal = AsyncLocalStorage.snapshot();
+  return { epoch: publication.epoch, current: () => {
+    try { return !!self && selfFingerprint() === self && owner === transport && owner.connected(machine) && directMember(machine) && publication.current()
+      && !!originalTrust && trust() === originalTrust && runOriginal(authorize); }
+    catch { return false; /* telemetry-exempt: an unreadable original grant cannot continue a read. */ }
+  } };
+}
+function projectReadApprovalMetadata(result: McpToolResult, machine: string): { approvals: ProjectReadApprovalHandle[]; pending: boolean } {
+  const first = result.content[0];
+  if (first?.type !== 'text') return { approvals: [], pending: false };
+  let data: { machine?: { fingerprint?: unknown }; access?: { approvals?: unknown; followUp?: { status?: unknown } } };
+  try { data = JSON.parse(first.text); } catch { return { approvals: [], pending: false }; /* telemetry-exempt: ordinary legacy results need no follow-up scope. */ }
+  const raw = data?.access?.approvals;
+  if (raw === undefined) return { approvals: [], pending: false };
+  if (!Array.isArray(raw) || raw.length > 3 || raw.length > 0 && (typeof data.machine?.fingerprint !== 'string' || data.machine.fingerprint.toLowerCase() !== machine)) throw new Error('invalid_project_read_handles');
+  const approvals = raw.map(value => {
+    if (!value || typeof value !== 'object' || Object.keys(value).length !== 3
+      || !validProjectReadFollowUp({ operationId: value.operationId, requestId: value.requestId })
+      || typeof value.expiresAt !== 'string' || !Number.isFinite(Date.parse(value.expiresAt))
+      || Date.parse(value.expiresAt) <= Date.now() || Date.parse(value.expiresAt) > Date.now() + 24 * 60 * 60_000 + 60_000) throw new Error('invalid_project_read_handle');
+    return { operationId: value.operationId, requestId: value.requestId, expiresAt: value.expiresAt };
+  });
+  return { approvals, pending: data.access?.followUp?.status === 'needs_approval' };
+}
+
+/** Refusal-only preflight: never starts a read, renews an approval, or checks target metadata. */
+export function canContinueProjectRead(callerId: string, machineRef: string, followUp: ProjectReadFollowUp): boolean {
+  if (!validProjectReadFollowUp(followUp)) return false;
+  const ref = machineRef.trim().toLowerCase();
+  const held = projectReadHandles.get(projectReadHandleKey(callerId, followUp));
+  return !!held && ref === held.machine && !held.busy && !held.used && held.expires > Date.now() && held.current();
+}
+
+/** Explicit host catalog read. A pending handle continues only by a fresh, admitted caller request. */
+export async function forwardProjectRead(callerId: string, machineRef: string, authorize: () => boolean, followUp?: ProjectReadFollowUp): Promise<McpToolResult> {
   const ref = machineRef.trim().toLowerCase();
   const matches = annexPeers.listPeers().filter(peer => peer.fingerprint.toLowerCase() === ref || peer.alias?.toLowerCase() === ref);
   if (!ref || matches.length !== 1) return text(matches.length > 1 ? 'That computer name is ambiguous. Use its full fingerprint.' : 'Name a paired Annex Network computer.', true);
-  const machine = matches[0].fingerprint.toLowerCase();
-  const owner = transport;
-  const publication = captureControllerPublication(machine);
-  const trust = () => { const peer = annexPeers.listPeers().find(p => p.fingerprint.toLowerCase() === machine); return peer && JSON.stringify([annexPeers.trustOf(peer), peer.kind]); };
-  const originalTrust = trust();
-  const current = () => owner === transport && !!owner?.connected(machine) && directMember(machine) && publication.current()
-    && !!originalTrust && trust() === originalTrust && authorize();
+  const machine = matches[0].fingerprint.toLowerCase(), owner = transport;
+  if (!owner) return text('The original caller or paired computer is unavailable.', true);
+  sweepProjectReadHandles();
+  const held = followUp && projectReadHandles.get(projectReadHandleKey(callerId, followUp));
+  if (followUp && (!held || held.machine !== machine || held.busy || held.used)) return text('The original read handle is unavailable or already used. No read was resubmitted.', true);
+  const original = held ?? projectReadSourceAuthority(machine, owner, authorize);
+  const current = () => (!held || held.expires > Date.now()) && original.current() && authorize();
   const deadline = new AbortController();
   let timer: ReturnType<typeof setTimeout> | undefined;
   try {
     if (!current()) return text('The original caller or paired computer is unavailable.', true);
-    if (!owner?.readProjectCatalog) return text('This connection does not support the project catalog read.', true);
-    const response = await Promise.race([owner.readProjectCatalog(machine, { callerId, epoch: publication.epoch },
+    if (!owner.readProjectCatalog) return text('This connection does not support the project catalog read.', true);
+    if (held) { held.busy = true; held.used = true; }
+    const response = await Promise.race([owner.readProjectCatalog(machine, { callerId, epoch: original.epoch, ...(followUp && { followUp }) },
       { signal: deadline.signal, maxResponseBytes: AGENT_CALL_MAX_BYTES }),
       new Promise<never>((_resolve, reject) => { timer = setTimeout(() => { deadline.abort(); reject(new Error('read_timeout')); }, 10_000); timer.unref?.(); })]);
     if (!current()) return text('The original caller or paired computer changed while reading. No catalog was returned.', true);
     const result = (response.body as { result?: McpToolResult } | null)?.result;
-    if (response.status === 200 && result && Array.isArray(result.content) && Buffer.byteLength(JSON.stringify(result)) <= AGENT_CALL_MAX_BYTES) return result;
+    if (response.status === 200 && result && Array.isArray(result.content) && Buffer.byteLength(JSON.stringify(result)) <= AGENT_CALL_MAX_BYTES) {
+      const metadata = projectReadApprovalMetadata(result, machine);
+      if (held && metadata.pending && metadata.approvals.some(handle => handle.operationId === followUp!.operationId && handle.requestId === followUp!.requestId)) held.used = false;
+      if (!followUp) for (const handle of metadata.approvals) {
+        const key = projectReadHandleKey(callerId, handle);
+        if (!projectReadHandles.has(key)) {
+          if (projectReadHandles.size >= 128) throw new Error('project_read_handle_capacity');
+          projectReadHandles.set(key, { callerId, machine, epoch: original.epoch, current: original.current,
+            expires: Date.parse(handle.expiresAt), busy: false, used: false });
+        }
+      }
+      sweepProjectReadHandles();
+      return result;
+    }
     return text(response.status === 404 ? 'That computer does not support this project read.' : 'That computer did not return a usable project catalog.', true);
   } catch {
-    // telemetry-exempt: a bounded read failure returns no catalog or transport details.
+    // telemetry-exempt: keep a possibly consumed handle, never cache/replay private rows or retry a read.
     return text('The project read was not confirmed. Nothing was queued or resubmitted.', true);
-  } finally { if (timer) clearTimeout(timer); }
+  } finally { if (timer) clearTimeout(timer); if (held) { held.busy = false; if (held.used) held.current = () => false; } }
 }
 
 /**
@@ -976,10 +1045,21 @@ function validContext(raw: unknown): raw is AnnexCallContext {
     && (c.parentId === undefined || id(c.parentId)) && Object.keys(c).every((k) => ['rootId', 'depth', 'parentId'].includes(k));
 }
 
+/** A separate closure retains operation authority, never a catalog/result or request socket. */
+function captureProjectCatalogOperation(machine: string, owner: StartAgentCallsOptions['projectReader'], assertTransportCurrent: () => void): () => void {
+  const publication = captureControllerPublication(machine);
+  const trust = () => { const peer = annexPeers.listPeers().find(p => p.fingerprint.toLowerCase() === machine); return peer && JSON.stringify([annexPeers.trustOf(peer), peer.kind]); };
+  const originalTrust = trust();
+  return () => {
+    assertTransportCurrent();
+    if (!originalTrust || trust() !== originalTrust || owner !== projectReader || !directMember(machine) || !publication.current()) throw new Error('project_read_authorization_changed');
+  };
+}
+
 /** A new authenticated read every time, outside mutation runOnce and all input ledgers. */
-export async function receiveProjectCatalog(senderMachine: string, raw: unknown, assertRequestCurrent: () => void): Promise<AuthorizedProjectCatalog | AgentCallRefusal> {
+export async function receiveProjectCatalog(senderMachine: string, raw: unknown, assertRequestCurrent: () => void, assertTransportCurrent: () => void = assertRequestCurrent): Promise<AuthorizedProjectCatalog | AgentCallRefusal> {
   const query = raw as Partial<ProjectCatalogQuery> | null;
-  if (!query || typeof query !== 'object' || Object.keys(query).length !== 2 || typeof query.callerId !== 'string'
+  if (!query || typeof query !== 'object' || Object.keys(query).some(key => !['callerId', 'epoch', 'followUp'].includes(key)) || query.followUp !== undefined && !validProjectReadFollowUp(query.followUp) || typeof query.callerId !== 'string'
     || !query.callerId || query.callerId.length > 200 || query.callerId.includes('@') || !directEpoch(query.epoch)
     || Object.keys(query.epoch).some(key => key !== 'sender' && key !== 'receiver')) {
     return { status: 400, error: 'invalid_read', message: 'Project reads require a caller and original publication epoch.' };
@@ -988,16 +1068,12 @@ export async function receiveProjectCatalog(senderMachine: string, raw: unknown,
   const owner = projectReader, publication = captureControllerPublication(machine);
   if (query.epoch.sender !== publication.epoch.receiver || query.epoch.receiver !== publication.epoch.sender) return { status: 403, error: 'pairing_changed', message: 'The project read belongs to a different publication.' };
   if (!owner) return { status: 404, error: 'unavailable', message: 'Project reads are not available on this computer.' };
-  const trust = () => { const peer = annexPeers.listPeers().find(p => p.fingerprint.toLowerCase() === machine); return peer && JSON.stringify([annexPeers.trustOf(peer), peer.kind]); };
-  const originalTrust = trust();
-  const current = () => {
-    assertRequestCurrent();
-    if (!originalTrust || trust() !== originalTrust || owner !== projectReader || !directMember(machine) || !publication.current()) throw new Error('project_read_authorization_changed');
-  };
+  const operationCurrent = captureProjectCatalogOperation(machine, owner, assertTransportCurrent);
+  const current = () => { assertRequestCurrent(); operationCurrent(); };
   if (!hit(`project-read:${machine}/${query.callerId}`, RATE_LIMIT.windowMs, RATE_LIMIT.calls, Date.now())) return { status: 429, error: 'rate_limited', message: 'Too many project reads. Try again in a minute.' };
   try {
     current();
-    const authorized = await owner(machine, query.callerId, current);
+    const authorized = await owner(machine, query.callerId, current, { epoch: query.epoch, ...(query.followUp && { followUp: query.followUp }), assertOperationCurrent: operationCurrent });
     const assertCurrent = () => { current(); authorized.assertCurrent(); };
     assertCurrent();
     if (Buffer.byteLength(JSON.stringify(authorized.result)) > AGENT_CALL_MAX_BYTES) return { status: 503, error: 'read_too_large', message: 'The project catalog exceeds this read limit.' };
@@ -1460,7 +1536,7 @@ export async function receiveDirections(senderMachine: string, raw: unknown, now
 
 export interface StartAgentCallsOptions {
   /** Unledgered host catalog read under the foreign principal's recipient grants. */
-  projectReader?: (machine: string, agentId: string, assertAuthorized: () => void) => Promise<AuthorizedProjectCatalog>;
+  projectReader?: (machine: string, agentId: string, assertAuthorized: () => void, context?: ProjectCatalogReadContext) => Promise<AuthorizedProjectCatalog>;
   /** Read-only setup host, separate from runtime input and its persisted delivery receipts. */
   configReader?: {
     isDispatcher(machine: string, agentId: string): boolean;
@@ -1489,6 +1565,7 @@ export interface StartAgentCallsOptions {
 }
 
 export function startAgentCalls(options: StartAgentCallsOptions): () => void {
+  projectReadHandles.clear(); sweepProjectReadHandles();
   const generation = ++lifecycle;
   transport = options.transport;
   runTool = options.runTool;
@@ -1517,6 +1594,7 @@ export function startAgentCalls(options: StartAgentCallsOptions): () => void {
   return () => {
     if (generation !== lifecycle) return;
     lifecycle++;
+    projectReadHandles.clear(); sweepProjectReadHandles();
     offConnected();
     offChanged();
     transport = null;
