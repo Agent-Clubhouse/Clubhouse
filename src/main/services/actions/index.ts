@@ -1,6 +1,10 @@
 import { readSelectedActionRelationshipPage, unavailableActionRelationshipPage, type SelectedActionPageOptions } from './selected-details-page';
 import { projectActionDetails } from './details-read';
 import { LogRedactor } from '../../../shared/log-redaction';
+import { createHash } from 'crypto';
+import type { HumanActionChange, RemoteActionView, RemoteActionsCatalog } from '../../../shared/remote-actions';
+import { AnnexActionsError } from '../annex-actions';
+import { getAllProviders } from '../../orchestrators/registry';
 /**
  * Actions service (#2918): the engine wired to the app. Runs in the main
  * process whenever the app is open, with or without a window or project.
@@ -489,6 +493,58 @@ function view(e: ActionsEngine, a: Action): ActionView {
 export function listActions(): ActionView[] {
   const e = requireEngine();
   return e.list().filter((a) => a.owner.kind !== 'app').map((a) => view(e, a));
+}
+
+/** Saved definition identity, excluding changing run/history projections. */
+export function actionManagementRevision(action: ActionView): string {
+  const { running: _running, lastRun: _lastRun, nextRunAt: _nextRunAt, revision: _revision, ...saved } = action as ActionView & { revision?: string };
+  return createHash('sha256').update(JSON.stringify(saved)).digest('hex');
+}
+const managementView = (action: ActionView): RemoteActionView => ({ ...action, revision: actionManagementRevision(action) });
+
+export async function humanActionsCatalog(): Promise<RemoteActionsCatalog> {
+  const groupProjects = await groupProjectRegistry.list();
+  return {
+    actions: listActions().map(managementView), usage: actionUsage(),
+    context: {
+      projects: projects.map(p => ({ id: p.id, name: projectLabel(p) })),
+      agents: [...knownAgents()].flatMap(([id, a]) => {
+        const projectId = projectIdForPath(a.projectPath);
+        return projectId ? [{ id, name: a.name ?? id, projectId, ...(a.worktreePath && { worktreePath: a.worktreePath }),
+          ...(a.parentAgentId && { parentAgentId: a.parentAgentId }), ...(a.quick && { quick: true }) }] : [];
+      }),
+      groupProjects: groupProjects.filter(p => groupProjectHost.isThisMachine(p.host)).map(p => ({ id: p.id, name: p.name })),
+      devices: listDevices().map(d => ({ fingerprint: d.fingerprint, alias: d.alias, role: d.role, kind: d.kind })),
+      orchestrators: getAllProviders().map(p => ({ id: p.id, displayName: p.displayName })),
+      dispatcherName: dispatcherDisplayName(),
+    },
+  };
+}
+
+/** Same human service calls as Settings IPC, with a final current-principal fence inside group locks. */
+export async function changeHumanAction(change: HumanActionChange, current: () => void = () => {}) {
+  const effect = () => {
+    current();
+    if (change.type !== 'create' && change.expected !== undefined) {
+      const admitted = getAction(change.id);
+      if (!admitted || actionManagementRevision(admitted) !== change.expected) throw new AnnexActionsError('action_changed');
+    }
+    switch (change.type) {
+      case 'create': return { action: managementView(createAction(change.input, change.groupProjectId ? { kind: 'group_project', groupProjectId: change.groupProjectId } : { kind: 'user' })) };
+      case 'update': return { action: managementView(updateAction(change.id, change.input)) };
+      case 'enable': return { action: managementView(setActionEnabled(change.id, change.enabled)) };
+      case 'delete': deleteAction(change.id); return {};
+      case 'run': return runActionNow(change.id);
+    }
+  };
+  try {
+    current();
+    return await (change.type === 'create' ? change.groupProjectId ? withGroupActionLock(change.groupProjectId, effect) : effect()
+      : changeActionOnHost(change.id, effect));
+  } catch (err) {
+    if (err instanceof ActionError) throw new AnnexActionsError(`action_${err.code}`, err.message);
+    throw err;
+  }
 }
 
 /** Details never initializes the engine or refreshes/persists delivery receipts. */

@@ -99,7 +99,7 @@ vi.mock('./helper-index', () => {
 });
 
 vi.mock('./clubhouse-mcp/tool-registry', () => ({ registerGlobalTool: vi.fn() }));
-vi.mock('../util/ipc-broadcast', () => ({ broadcastToAllWindows: vi.fn() }));
+vi.mock('../util/ipc-broadcast', () => ({ onWindowBroadcast: () => () => {}, broadcastToAllWindows: vi.fn() }));
 vi.mock('../ipc/window-handlers', () => ({ findMainWindow: () => undefined }));
 
 vi.mock('./agent-system', () => ({

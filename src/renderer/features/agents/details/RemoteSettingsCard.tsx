@@ -1,3 +1,4 @@
+import { useAgentStore } from '../../../stores/agentStore';
 import { useEffect, useState, type ReactNode } from 'react';
 import type { Agent } from '../../../../shared/types';
 import type { RemoteAgentSettings } from '../../../../shared/remote-agent-settings';
@@ -71,7 +72,7 @@ export function RemoteSettingsCard({ agent, chat, result: supplied, onRetry, run
   const liveRuntime = session || agent.executionMode === 'chat' ? 'Chat' : agent.executionMode ? 'Terminal' : null;
   const nextRuntime = value?.runtime === 'chat' ? 'Chat' : value ? 'Terminal' : null;
   const runtime = asleep ? nextRuntime : runtimeUnconfirmed ? `${nextRuntime ?? 'Host setting'} on next wake; current run not confirmed` : liveRuntime ?? (nextRuntime ? `${nextRuntime} on next wake` : null);
-  const summary = [value?.setup.managed ? 'Managed' : null, runtime, model, access].filter(Boolean).join(' · ') || message(result);
+  const summary = [value?.setup.managed ? 'Managed' : null, runtime, model, access].filter(Boolean).join(' · ') || (open ? undefined : message(result));
   const row = (id: string, label: string, text: string | null | undefined) => text == null ? null
     : <CardRow key={id} label={label} labelWidth="wide" testId={`details-setting-${id}`}>{text}</CardRow>;
   const names = (items: string[] | null) => items === null ? 'Not shared by host' : items.join(', ') || 'None';
@@ -103,7 +104,7 @@ export function RemoteSettingsCard({ agent, chat, result: supplied, onRetry, run
       {message(result) && <CardNote><span role="status">{message(result)}</span></CardNote>}
       {children}
       {['error', 'rate_limited'].includes(result.status) && <Button kind="ghost" onClick={() => supplied ? onRetry?.() : setRetry((n) => n + 1)}>Try again</Button>}
-      <CardNote><span data-testid="details-settings-remote">Change on {host}</span></CardNote>
+      <Button kind="ghost" data-testid="details-settings-remote" onClick={() => useAgentStore.getState().openAgentSettings(agent.id)}>Edit settings on {host}</Button>
     </DetailsCard>
   );
 }
