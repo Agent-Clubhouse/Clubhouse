@@ -1,7 +1,7 @@
 # #3999 ACT-07 / ACT-10 human management inventory
 
-Source-only checkpoint; no production changes, tests, native operations, settings
-changes or device actions were performed for this inventory. The inspected main
+Initial source-only checkpoint: no production changes, tests, native operations,
+settings changes or device actions were performed for that inventory. Its inspected main
 is `6e003b22200b9fd025c9bf70217809c116dfb02d`. This branch began at
 `b914ace68b9254922723e2c263886afabad6dfcb` and fast-forwarded over only the
 unrelated ShellTerminal correction. Existing relationship work (#4066), MCP-07
@@ -169,3 +169,26 @@ L remains independent at `f6239e82fb07fba851ee78f8ec17ba57854dea46`; frozen stor
 proof remains `044eb7303265b433be8f99bf090a979a8ac4dd5c`. Its actual saved-incarnation
 landing and integrated restart-retrieval proof still gate destructive executor
 and capability release. This inventory does not release that gate.
+
+## Targeted external-history successor
+
+`src/main/services/handoff-secret-history.test.ts` adds two passing isolated
+fixtures. They exercise the real handoff policy confirmation/use producer, Actions
+facade and engine, temp-file history persistence, and the actual `annexActions`
+host adapter. No executable Action exists for the external receipt IDs. Credential
+shaped synthetic file names are redacted in returned and persisted receipts,
+ordinary names remain, and retained history survives engine/store reopen. Actual
+agent and Dispatcher reader paths return no secret receipt rows. Original-current
+checks before and after host history lookup withhold results on retirement.
+
+This establishes reuse of the existing human Annex history adapter for these
+sanitized, user-owned external receipts. HTTP/TLS, selected-host transport and
+physical device behavior are not executed by this fixture. Native/peer/agent and
+notification effects are mocked; settings/history files exist only in a disposable
+temporary directory. This is an engine/store reopen in one test process, separate
+from L's still-outstanding actual saved-incarnation restart integration gate.
+
+Proof: one-worker explicit-file Vitest run, 2/2; full TypeScript check, scoped
+ESLint and `git diff --check` pass. Original first fixture run failed only because
+the normal `actions.changed` event was incorrectly grouped with native effect
+spies; the fixture now models that event separately. No production correction.
