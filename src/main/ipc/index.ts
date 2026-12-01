@@ -39,6 +39,7 @@ import * as logService from '../services/log-service';
 import { runStartupRetention } from '../telemetry/local-control';
 import { registerDefaultBroadcastPolicies } from '../util/ipc-broadcast-policies';
 import { registerAnnexStatusHandlers } from './annex-status-handlers';
+import { registerHandoffPolicyHandlers } from './handoff-policy-handlers';
 
 export function registerAllHandlers(): void {
   enableSettingsAudit();
@@ -86,6 +87,7 @@ export function registerAllHandlers(): void {
   registerWindowHandlers();
   registerAnnexHandlers();
   registerAnnexStatusHandlers();
+  registerHandoffPolicyHandlers();
   registerAnnexClientHandlers();
   registerMarketplaceHandlers();
   registerSettingsHandlers();

@@ -232,7 +232,7 @@ export const REMOTE_PARITY_INVENTORY: Readonly<Record<string, ParityEntry>> = {
   "chat:media-action": legacy,
   "chat:fetch-remote-image": legacy,
   "chat:stat-paths": legacy,
-  "chat:read-file-preview": legacy,
+  "chat:read-file-preview": { kind: 'remote', equivalent: { route: { method: 'GET', path: '/api/v1/mobile/agents/agent/content' } }, reason: 'Host-resolved bounded chat preview; sent files additionally use opaque attachment references (#3716). Runtime acceptance deferred.' },
   "chat:file-action": legacy,
   "chat:import-local-image": legacy,
   "chat:interrupt": {"kind":"remote","equivalent":{"command":"chat.interrupt"},"reason":"Existing human UI command on the target host."},
@@ -565,6 +565,9 @@ export const REMOTE_PARITY_INVENTORY: Readonly<Record<string, ParityEntry>> = {
   "annex-client:agent-icon": {"kind":"remote","equivalent":{"route":{"method":"POST","path":"/api/v1/agent-icon/operations"}},"reason":"Controller-side human IPC for the reviewed agent icon routes."},
   "annex-client:folder-settings": {"kind":"remote","equivalent":{"route":{"method":"POST","path":"/api/v1/folder-settings/operations"}},"reason":"Controller-side human IPC for the reviewed folder-setting routes; the host validates the typed path."},
   "annex-client:pairing-recovery": legacy,
+  "annex-client:handoff-policy-read": { kind: "remote", equivalent: { route: { method: "GET", path: "/api/v1/projects/project/handoff-policy" } }, reason: "Selected-host human project policy; original pairing, registered target and single-use save intent." },
+  "annex-client:handoff-policy-submit": { kind: "remote", equivalent: { route: { method: "POST", path: "/api/v1/project-handoff-policy/operations" } }, reason: "Selected-host human project policy; original pairing, registered target and single-use save intent." },
+  "annex-client:handoff-policy-status": { kind: "remote", equivalent: { route: { method: "GET", path: "/api/v1/project-handoff-policy/operations/00000000-0000-4000-8000-000000000001/00000000-0000-4000-8000-000000000002" } }, reason: "Selected-host human project policy; original pairing, registered target and single-use save intent." },
   // GROUP_PROJECT
   "group-project:create": legacy,
   "group-project:create-hosts": legacy,

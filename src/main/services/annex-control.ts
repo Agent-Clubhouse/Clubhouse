@@ -524,7 +524,7 @@ export function responseBodyLimit(path: string, method?: ControlMethod): number 
   if (/\/icons\//.test(path)) return ICON_SERVED_MAX_BYTES;
   if (/\/handoffs\/transfer$/.test(path)) return HANDOFF_TRANSFER_BODY_BYTES;
   // The content route caps raw bytes at 8 MiB, then base64 encodes them.
-  if (/\/content(?:\?|$)/.test(path)) return MOBILE_CONTENT_MAX_BASE64 + 64 * 1024;
+  if (/\/content(?:\?|$)/.test(path) || /^\/api\/v1\/mobile\/agents\/[^/?#]+\/attachments\/[^/?#]+(?:\?[^#]*)?$/.test(path)) return MOBILE_CONTENT_MAX_BASE64 + 64 * 1024;
   return CONTROL_FRAME_MAX_BYTES + 64 * 1024;
 }
 function bulkAllowed(link: Link): boolean {
