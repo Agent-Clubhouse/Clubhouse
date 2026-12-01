@@ -19,6 +19,7 @@ vi.mock('electron', () => ({
 }));
 vi.mock('../../src/main/services/log-service', () => ({ appLog() {} }));
 vi.mock('../../src/main/util/ipc-broadcast', () => ({
+  onWindowBroadcast: () => () => {},
   broadcastToAllWindows: (channel: string, payload: unknown) => { state.events.push({ channel, payload }); },
 }));
 vi.mock('../../src/main/services/annex-network-profile', async (original) => ({

@@ -21,7 +21,7 @@ vi.mock('../services/managed-agents/delivery', () => ({ previewManagedSetup: vi.
 vi.mock('../services/agent-config', () => ({}));
 vi.mock('../services/agent-system', () => ({ resolveOrchestrator: vi.fn() }));
 vi.mock('../services/log-service', () => ({ appLog: vi.fn() }));
-vi.mock('../util/ipc-broadcast', () => ({ broadcastToAllWindows: vi.fn() }));
+vi.mock('../util/ipc-broadcast', () => ({ onWindowBroadcast: () => () => {}, broadcastToAllWindows: vi.fn() }));
 
 import { IPC } from '../../shared/ipc-channels';
 import { registerManagedAgentsHandlers, withoutActor } from './managed-agents-handlers';

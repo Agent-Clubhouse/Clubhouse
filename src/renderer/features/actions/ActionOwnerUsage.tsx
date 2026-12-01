@@ -4,23 +4,25 @@ import { Button } from '../../components/Button';
 import { ipcErrorMessage } from '../../utils/ipc-error';
 import { settingsError, settingsHelp } from '../settings/SettingsLayout';
 import { ownerLabel, useActionNames } from './useActions';
+import { useActionsApi } from './ActionsSurface';
 
 export function ActionOwnerUsage({ onOpen }: { onOpen: (id: string) => void }) {
+  const api = useActionsApi();
   const { names } = useActionNames();
   const [groups, setGroups] = useState<OwnerUsage[] | null>(null);
   const [error, setError] = useState<string | null>(null);
   const reload = useCallback(() => {
-    window.clubhouse.actions.usage().then((usage) => { setGroups(usage); setError(null); }).catch((err: unknown) => {
+    api.usage().then((usage) => { setGroups(usage); setError(null); }).catch((err: unknown) => {
       // telemetry-exempt: shown with a retry control.
       setError(ipcErrorMessage(err));
     });
-  }, []);
+  }, [api]);
   useEffect(() => {
     reload();
-    const off = window.clubhouse.actions.onChanged(reload);
+    const off = api.onChanged(reload);
     const timer = setInterval(reload, 60_000);
     return () => { off(); clearInterval(timer); };
-  }, [reload]);
+  }, [reload, api]);
   return (
     <div data-testid="actions-owner-usage">
       <h3 className="text-[13px] text-ctp-text font-medium mt-3">Recent runs by owner</h3>

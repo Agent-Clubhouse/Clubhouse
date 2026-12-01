@@ -17,7 +17,7 @@ vi.mock('./chat-transcript', () => ({
   readChatTranscript: vi.fn(async () => [...transcript]),
 }));
 vi.mock('../log-service', () => ({ appLog: vi.fn() }));
-vi.mock('../../util/ipc-broadcast', () => ({ broadcastToAllWindows: vi.fn() }));
+vi.mock('../../util/ipc-broadcast', () => ({ onWindowBroadcast: () => () => {}, broadcastToAllWindows: vi.fn() }));
 
 import { ChatAgentRuntime } from './chat-runtime';
 import { removeAllChatEventListeners } from './chat-event-bus';

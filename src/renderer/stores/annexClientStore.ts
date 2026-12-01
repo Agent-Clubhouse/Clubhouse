@@ -1,3 +1,5 @@
+import { useNotificationStore } from './notificationStore';
+import { IPC } from '../../shared/ipc-channels';
 import { useToastStore } from './toastStore';
 /**
  * Zustand store for Annex V2 client state (controller side).
@@ -854,10 +856,43 @@ export function initAnnexClientListener(): () => void {
     } else if (type === 'canvas:mutation:error' || type === 'error') {
       const message = (payload as { message?: unknown })?.message;
       if (typeof message === 'string') useToastStore.getState().addToast(`Remote action failed: ${message}`, 'error');
+    } else if (type === 'host:notice') {
+      const p = payload as { channel?: string; args?: unknown[] };
+      if (!Array.isArray(p?.args)) return;
+      const satellite = useAnnexClientStore.getState().satellites.find((sat) => sat.id === satelliteId && sat.state === 'connected');
+      if (!satellite) return;
+      const rawId = typeof p.args[0] === 'string' ? p.args[0] : undefined;
+      const agent = rawId ? Object.values(satellite.snapshot?.agents ?? {}).flat().find((a) => a.id === rawId)
+        ?? (satellite.snapshot?.dispatcher?.agent?.id === rawId ? satellite.snapshot.dispatcher.agent : undefined) : undefined;
+      const name = `${agent?.name ?? rawId ?? 'Action'} @ ${satellite.alias}`;
+      const id = rawId ? namespacedAgentId(satelliteId, rawId) : undefined;
+      const project = agent?.projectId ? namespacedProjectId(satelliteId, agent.projectId) : undefined;
+      if (p.channel === IPC.APP.AGENT_ATTENTION) {
+        const attention = p.args[1] as { message?: unknown; title?: unknown };
+        if (typeof attention?.message !== 'string') return;
+        useNotificationStore.getState().checkAndNotify(name, 'attention', undefined, id, project, {
+          message: attention.message,
+          ...(typeof attention.title === 'string' && { title: `${attention.title} — ${name}` }),
+        });
+      } else if ([IPC.AGENT.AGENT_WAKE_FAILED, IPC.AGENT.AGENT_SLEEP_REASON, IPC.CHAT.RUNTIME_NOTICE, IPC.ACTIONS.NOTICE].some((channel) => channel === p.channel)) {
+        const notice = (rawId ? p.args[1] : p.args[0]) as { message?: string; reason?: string } | string;
+        const reason = typeof notice === 'string' ? notice : notice?.message ?? notice?.reason;
+        if (typeof reason === 'string') useToastStore.getState().addToast(`${name}: ${reason}. Open the agent or Actions to review.`, p.channel === IPC.AGENT.AGENT_SLEEP_REASON ? 'info' : 'error');
+      }
     } else if (type === 'permission:request') {
       if (!useAnnexClientStore.getState().satellites.some((sat) => sat.id === satelliteId && sat.state === 'connected')) return;
       const permission = remotePermission(satelliteId, payload);
-      if (permission) usePendingPermissionStore.getState().addPending(permission);
+      if (permission) {
+        const fresh = !usePendingPermissionStore.getState().byRequestId[permission.requestId];
+        usePendingPermissionStore.getState().addPending(permission);
+        if (fresh) {
+          const satellite = useAnnexClientStore.getState().satellites.find((sat) => sat.id === satelliteId);
+          const agent = Object.values(satellite?.snapshot?.agents ?? {}).flat().find((a) => namespacedAgentId(satelliteId, a.id) === permission.agentId);
+          useNotificationStore.getState().checkAndNotify(`${agent?.name ?? 'Agent'} @ ${satellite?.alias ?? satelliteId}`,
+            'permission_request', permission.toolName, permission.agentId,
+            agent?.projectId ? namespacedProjectId(satelliteId, agent.projectId) : undefined);
+        }
+      }
     } else if (type === 'permission:response') {
       const p = payload as { requestId?: string };
       if (typeof p?.requestId === 'string') usePendingPermissionStore.getState().removePending(namespacedAgentId(satelliteId, p.requestId));
@@ -877,6 +912,14 @@ export function initAnnexClientListener(): () => void {
       const p = payload as { agentId: string; event: unknown; detailedStatus?: import('../../shared/types').AgentDetailedStatus };
       if (p.agentId && p.detailedStatus) {
         throttledHookUpdate(satelliteId, p.agentId, p.detailedStatus);
+        const event = p.event as { kind?: string; toolName?: string };
+        if (event && ['stop', 'tool_error', 'permission_request'].includes(event.kind ?? '')) {
+          const satellite = useAnnexClientStore.getState().satellites.find((sat) => sat.id === satelliteId);
+          const agent = Object.values(satellite?.snapshot?.agents ?? {}).flat().find((a) => a.id === p.agentId);
+          useNotificationStore.getState().checkAndNotify(`${agent?.name ?? p.agentId} @ ${satellite?.alias ?? satelliteId}`,
+            event.kind!, event.toolName, namespacedAgentId(satelliteId, p.agentId),
+            agent?.projectId ? namespacedProjectId(satelliteId, agent.projectId) : undefined);
+        }
       }
     } else if (type === 'agent:status') {
       // A chat agent's status on a session state change or turn start/end (#2211).
@@ -895,6 +938,14 @@ export function initAnnexClientListener(): () => void {
       const p = payload as { agentId: string; event: unknown; detailedStatus?: import('../../shared/types').AgentDetailedStatus };
       if (p.agentId && p.detailedStatus) {
         throttledHookUpdate(satelliteId, p.agentId, p.detailedStatus);
+        const event = p.event as { kind?: string; toolName?: string };
+        if (event && ['stop', 'tool_error', 'permission_request'].includes(event.kind ?? '')) {
+          const satellite = useAnnexClientStore.getState().satellites.find((sat) => sat.id === satelliteId);
+          const agent = Object.values(satellite?.snapshot?.agents ?? {}).flat().find((a) => a.id === p.agentId);
+          useNotificationStore.getState().checkAndNotify(`${agent?.name ?? p.agentId} @ ${satellite?.alias ?? satelliteId}`,
+            event.kind!, event.toolName, namespacedAgentId(satelliteId, p.agentId),
+            agent?.projectId ? namespacedProjectId(satelliteId, agent.projectId) : undefined);
+        }
       }
     } else if (type === 'agent:woken') {
       // Existing agent woken — update status to 'running'
