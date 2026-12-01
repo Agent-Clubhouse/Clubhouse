@@ -1,3 +1,5 @@
+import { isRemoteProjectId } from '../../stores/remoteProjectStore';
+import { RemoteHandoffProjectSettings } from './RemoteHandoffProjectSettings';
 import { HandoffTransferSettingsSection } from './HandoffTransferSettingsSection';
 import { useState, useEffect, useCallback, useRef, useMemo } from 'react';
 import { useProjectStore } from '../../stores/projectStore';
@@ -479,6 +481,8 @@ export function ProjectSettings({ projectId }: { projectId?: string }) {
   const { projects, activeProjectId } = useProjectStore();
   const id = projectId ?? activeProjectId;
   const project = projects.find((p) => p.id === id);
+
+  if (id && isRemoteProjectId(id)) return <RemoteHandoffProjectSettings projectId={id} />;
 
   if (!project) {
     return <div className="p-4 text-ctp-subtext0 text-sm">Select a project</div>;

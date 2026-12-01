@@ -128,7 +128,11 @@ describe('DurablePermissionPrompt', () => {
     expect(remote).not.toHaveBeenCalled();
     expect(fetch).toHaveBeenCalledWith('sat', 'agent', { permissionRequestId: 'full-native' });
     await act(async () => finish({ request: { ...permission, agentId: 'agent', requestId: 'full-native', toolInput: { command: 'the complete operation' } }, digest: 'sha256:native' }));
+    expect(screen.queryByText(/the complete operation/)).toBeNull();
+    fireEvent.click(screen.getByText('Show complete input'));
     expect(screen.getByText(/the complete operation/)).toBeVisible();
+    fireEvent.click(screen.getByText('Collapse complete input'));
+    expect(screen.queryByText(/the complete operation/)).toBeNull();
     expect(screen.getByTestId('durable-permission-approve')).toBeEnabled();
     fireEvent.click(screen.getByTestId('durable-permission-approve'));
     await waitFor(() => expect(remote).toHaveBeenCalledWith('sat', 'agent', 'full-native', 'allow', 'sha256:native'));

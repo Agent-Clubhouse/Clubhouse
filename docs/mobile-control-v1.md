@@ -589,7 +589,7 @@ Events over 16 MiB that carry a fact that can't be left out (a `user_message`, `
 
 ## Chat links
 
-Capabilities `chatLinks: {version:1, path, maxEntries:500}` (#3208). A link in an agent's message can name a file, a folder, or nothing. `/content` only reads files, so a folder and a missing file both come back `content_unavailable` there. This route says which it is, and lists a folder:
+Capabilities `chatLinks: {version:1, path, maxEntries:500, cursorParam:"cursor"}` (#3208, #3718). A link in an agent's message can name a file, a folder, or nothing. `/content` only reads files, so a folder and a missing file both come back `content_unavailable` there. This route says which it is, and lists a folder:
 
 `GET /api/v1/mobile/agents/{agentId}/link?href={href}`, with pinned mTLS like `/content`.
 
@@ -599,6 +599,7 @@ It answers 200 with one of:
 
 - `{"version":1,"type":"file","path","name","kind","size"}`: `kind` is a [preview kind](mobile-phone-content.md) (`text`, `image`, `video`, `audio`, `pdf` or `other`). Read it through `/content?path=` with `path`.
 - `{"version":1,"type":"directory","path","name","entries":[{"name","kind","size?"}],"truncated"}`: `kind` is `file`, `directory`, `symlink` or `other`, and `size` is on files only. Symlinks are listed as themselves, not followed: send `path` plus the name back here to find where one goes. Entries are sorted by name, at most `maxEntries` of them; `truncated: true` says the folder has more (which ones were left out is arbitrary).
+- A folder over `maxEntries` is read a page at a time. A page holds the first names in sort order after `cursor`, and when `truncated` is `true` it carries `cursor`: send it back as `&cursor={cursor}` for the next page. The cursor is the last name listed, so a page is never skipped or repeated when the folder changes between requests, though what was added or removed meanwhile shows or not by where it sorts. A folder of more than 200,000 entries answers `entries: []`, `truncated: true`, `tooManyEntries: true` and no `cursor`; browse it with `projectFiles` if it is inside the project. A bad `cursor` (not one the desktop sent) is 400 `invalid_query`. Older desktops have no `cursorParam` and ignore `cursor`.
 - `{"version":1,"type":"missing"}`: nothing is there.
 - `{"version":1,"type":"not_allowed"}`: the desktop won't look or can't read it: a network or device path (`\\host\share`, `//host/share`, `\\?\`, `/net/…`), a `file:` URL for another host, an `href` over 1024 characters, a path the desktop user can't read, a folder whose listing can't be read, or something that is neither a file nor a folder.
 
@@ -610,6 +611,21 @@ Errors:
 - 403 `client_certificate_required` or `authorization_revoked`.
 
 The same rules as `/content` apply: the pinned client certificate of a paired phone controller, a known agent that isn't disposed, the rich content setting, and authorization and the setting rechecked after the read. `Cache-Control` is `no-store`. Paths are never logged or sent to telemetry. Older desktops have no `chatLinks` capability and answer this route 404 `not_found`; fall back to `/content` there.
+
+## Project files
+
+Capabilities `projectFiles: {version:1, route, operations, scopes, read, list, errors}` (#3718). A paired phone can browse a project, or one agent's worktree, and read any file in it a chunk at a time, without an agent-authored link. This is the read half of the route every paired controller uses; it adds no grant, and the writes on that route are not part of this contract. Desktops older than the capability answer the route 404: keep the bounded `/content` preview and `/link` listing there.
+
+`POST /api/v1/projects/{projectId}/files/operation`, pinned mTLS, JSON body `{op, path?, agentId?, root?, ...}`. Without `agentId` the root is the project; with it, that agent's worktree. `root` is optional: send the root a previous answer was read under and the desktop refuses a changed one with 409 `stale_target`. `path` is relative to the root, or absolute inside it. A path that resolves outside the root (a `..`, or a symlink out) is 403 `path_denied`: the real path is checked, and nothing resolves on the phone. Authorization is checked again after the read: a pairing revoked meanwhile is 403 `authorization_revoked`, and nothing is returned.
+
+- `capabilities`: the limits.
+- `stat`: `{size, isDirectory, isFile, modifiedAt, version}`.
+- `read` with `offset` and `length`: one chunk, `{session, name, mime, encoding:"base64", data, offset, length, total, eof, truncated, next?, version}`. `length` is at most `read.chunkBytes` (256 KiB), `offset` at most `read.maxFileBytes`, and a file over `read.maxFileBytes` (64 MiB) is 400 `too_large`. The first request (`offset` 0) opens a read session; send its `session` and `version` back on each later chunk. `next` is where the following chunk starts and `truncated` is `!eof`. A session reads at most `maxFileBytes` in all and lasts `sessionTtlMs` after its last use; more than that is 400 `session_budget`. If the file changed since `version`, whatever the change, the answer is 409 `changed`: start over from offset 0; chunks of two revisions are never joined. `"align":"utf8"` ends a chunk between characters, so each text chunk decodes alone; the chunk may then be up to three bytes shorter than `length`, and the next one starts at `next`. Without it, chunks are exact byte ranges: join them before decoding. A file is bytes: an image, a PDF or a file with NUL bytes reads the same way, and `mime` is set from the extension for images, PDF, audio and video only: any other file is `application/octet-stream`, so treat it as text by its `kind` from `/link` (or its name), not by `mime`.
+- `list` with `cursor` and `includeHidden`: `{entries:[{name,path,isDirectory,kind,size?}], version, truncated, cursor?}`, sorted by name, at most `list.pageEntries` (500) per page. `kind` is `file`, `directory`, `symlink` or `other` (a symlink is listed as itself, not followed); `size` is on files only. `truncated: true` comes with a `cursor` to send back. The cursor is bound to the folder's contents: if a name was added, removed or changed from file to folder since, the answer is 409 `changed`; list again from the start. Hidden entries (a leading dot) are left out unless `includeHidden` is true.
+
+A file from a chat's `/link` answer inside the agent's worktree can be read with its `path` and that `agentId`. One outside it (a link may name any readable file) is only reachable through `/content`, as before.
+
+Other errors: 400 `invalid_path`, `invalid_range`, `unsupported` (not a regular file or folder); 404 `ENOENT`; 404 `project_not_found`; 409 `stale_target`. File contents and paths are never logged or sent to telemetry.
 
 ## Who sent a message
 
@@ -1052,6 +1068,36 @@ Send only what changed:
 - **access**: a level from `settings.access.choices` (409 `access_unavailable`). Wins over `freeAgentMode`. See [Access](#access).
 - **idleSleep**: `"inherit"`, `"never"`, or one of `options.idleSleep.minutes`.
 - **orchestration**: a partial policy, or `null` to clear every override ([Orchestration](#orchestration)). It changes at any time, also while the agent runs, and is written first: a refused policy change saves nothing else.
+
+**Independent execution policy (PHONE16).** Only a fresh agent-settings GET with
+`executionPolicy: {version:1, expectedState, provider, runtime, cliVersion?}` offers
+`sandbox` and `approvalPolicy`. An older host omits this capability: hide these
+controls and send neither axis. Only verified `codex-cli` settings offer this slice;
+the Dispatcher does not. Optional handle issuance failure leaves the full ordinary
+settings GET available with `executionPolicy` absent. Hide the controls in that case.
+`sandbox` accepts `read-only`, `workspace-write`, `danger-full-access` or null;
+`approvalPolicy` accepts `untrusted`, `on-request`, `never` or null. Omission keeps
+that axis; null removes only its saved override. Access is independent. Provider,
+runtime and any verified CLI version retain the desktop's existing constraints;
+an unknown CLI version is not an installed-version or launch guarantee.
+
+A named axis requires the original GET's `epoch` and opaque 48-hex `expectedState`.
+The main-only read handle is bounded to 128 outstanding/preparing reads globally
+and 16 per authenticated principal (including renewed pairing lifetimes). It expires
+after ten minutes, binds the original effective pairing, registered project/root,
+agent incarnation and config, and is consumed at native cache acceptance. It grants
+no authority. Mixed identity/config/orchestration settings validate before this
+one guarded acceptance. Ordinary running/starting agents lock policy edits;
+managed agents permit policy edits for their next start. A failed flush or lost
+reply after acceptance remains unconfirmed; acceptance alone is not disk proof.
+
+Send one POST with the original epoch and command ID and opt into
+`?receiptVersion=1`. After a pending or ambiguous reply use only
+`GET /api/v1/mobile/command-receipt?epoch=…&commandId=…` under the original host
+lifetime. Do not refresh the epoch or automatically re-POST. Receipt lookup returns
+disposition only; completion is followed by a fresh settings GET to confirm values.
+Expired/replaced pairing, target or handle requires a fresh read and explicit edit.
+See `execution-policy-v1.json` and the actual disposable native-store tests.
 
 Rejections:
 
@@ -1840,7 +1886,7 @@ The defaults patch accepts environment `agentDefaults` (`sourceControlProvider`,
 
 An operation ID is a caller-chosen stable alphanumeric/underscore/hyphen identifier, at most 100 characters. Retry the identical request after approval; the host binds consent to the authenticated device, exact request, preview and current grants. A changed preview requires review again. Completed receipts are retained in memory for up to 24 hours (bounded to 1,000); reconnect/restart never authorizes an automatic write retry.
 
-Responses name `computer` and report `completed`, `needs_approval`, `queued`, `refused` or `indeterminate`. HTTP 202 means awaiting human approval, not completion. Only existing human `grant.answer` clicks answer these requests. The receiver's project grants remain authoritative; force always requires the displayed risk warning. Closing uses registration removal only, leaves files and agents untouched, and refuses running agents. Settings cover project name, color, icon and CLI only; `icon` is a PNG/JPEG/WebP data URL or null to clear, and `orchestrator: null` restores the default.
+Responses name `computer` and report `completed`, `needs_approval`, `queued`, `refused` or `indeterminate`. HTTP 202 means awaiting human approval, not completion. Reviews are app-owned Needs you requests, including on empty hosts with the Dispatcher off. They have a separate bounded pending owner, are not withdrawn with a Dispatcher, and never tell an agent to repeat a call it did not make. Only existing human `grant.answer` clicks answer these requests. The receiver's project grants remain authoritative; force always requires the displayed risk warning. Closing uses registration removal only, leaves files and agents untouched, and refuses running agents. Settings cover project name, color, icon and CLI only; `icon` is a PNG/JPEG/WebP data URL or null to clear, and `orchestrator: null` restores the default. Icon files are limited to 700 KiB in the desktop dialog, with a matching bounded data-URL limit on the host, leaving room for base64 and the other fields within the 1 MiB request cap. An empty or whitespace-only display name clears the override through the same local project-store behavior. Folder paths retain literal leading/trailing spaces.
 
 On a host with no registered project and the Dispatcher off, the review is queued but has no Needs you placement until app-owned placement lands (#3990). The request remains stored and is never answered implicitly. A host missing these routes returns 404/405; desktop clients show “not available on <computer> (older version)”. See `test/fixtures/annex-mobile/project-management-v1.json` for Go response examples.
 
@@ -1853,6 +1899,52 @@ Grant rows carry the host's complete `importReview`, `agentReview` and any addit
 `helperRequests.followUps` advertises `recheck` and `sleep`. Dispose rows offer `followUps: ["recheck"]` when checks failed or `["sleep"]` when the helper is running with readable checks. A human sends `helper.approve` with the current `requestId` and `followUp`. Check again rotates the request ID after fresh checks; Just sleep claims the current request before stopping the helper and keeps its files. Neither action deletes files. See `helper-follow-ups.json` and `reviewed-grant-answers.json` in the mobile fixtures. Phone rendering is in Clubhouse Go; runtime acceptance with two desktops and a phone is deferred.
 
 Recipient-side Ask first uses `authorizeRemoteGrant(input)` in `remote-grant-approval.ts`. Inputs are the authenticated `callerAddress` and `machine`, recipient `{agentId, projectPath}` (or both `__app__`), `action`, host-resolved concrete `target`, `toolName`, exact `args`, review `details`, and `assertAuthorized()`. An optional `requestId` identifies an exact retry. It returns `allow`, `needs_approval` with request ID/expiry, or `refused` with code/reason immediately, without awaiting a human. Callers keep the exact operation pending and retry after the ordinary human answer. Existing host grants stay authoritative and one-shot approvals retain their exact context. RemoteCreateRequest carries an author set by main: person only at the human IPC boundary, or agent with its caller address at the MCP boundary. A person's request uses the normal host create path without extra consent. An agent request uses the destination host's grants and ordinary Ask first through authorizeRemoteGrant. An older request with no author retains the host approval, including when the Dispatcher is off. Pending quotas are per authenticated caller, separately from app-owned UI placement.
+
+### Sent file attachment references (#3716)
+
+`capabilities.fileAttachments.version: 1` advertises a read-only sent-file contract.
+A file block adds `attachment: {version, ref, sessionId, name, kind, mimeType, size,
+availability, expiresAt}` (image dimensions when known). `ref` is an opaque random
+`att_` identifier allocated on the originating host, bound to the original agent,
+chat session and captured file version. It is never a basename or path. The
+original safe display name is retained. Existing clients ignore this optional
+field and keep showing the filename in `path`; they must not treat that label as
+a fetch identity. Image mediaRef and image uploads are unchanged.
+
+The host privately persists the original resolved file path, file identity and
+SHA-256 of the bytes read at the sent echo. This is a reference to that version
+of a mutable source, not a retained copy of the document. The descriptor is
+persisted in the transcript, so echo, replay, history and relaunch use the same
+reference. Capture has one five-second deadline for the whole message; a stalled
+lookup/read falls back to filename-only blocks and does not hold later chat events. Changed/replaced sources return `changed`; missing sources return
+`missing`. Neither case guesses a cwd-relative filename. Older transcripts that
+have no descriptor keep the filename fallback and acquire no guessed reference.
+References expire 30 days after capture. The host retains at most 1,000 private
+reference records, evicting oldest records before admitting another; an evicted
+reference is `missing`. Metadata is stored with owner-only permissions and no
+source path, file bytes or digest is sent in descriptors or telemetry.
+
+`GET /api/v1/mobile/agents/{agentId}/attachments/{ref}?sessionId={sessionId}`
+returns `{version:1,status:"available",attachment}`. Add `preview=1` to request
+`preview: {text?,base64?,truncated}`. Text stops at 512 KiB; binary previews stop
+at 8 MiB. Source inspection is at most 20 MiB, with two concurrent reads on the
+host; nothing falls back to an unbounded read. Preview bytes and the verified
+digest come from the same bounded open-file read. The source's identity is
+checked after reading. Ordinary file links retain the existing `/link` and
+`/content` routes.
+
+The route requires pinned mTLS for desktops and phones, checks the exact agent
+and session binding, honors the host rich-content setting, and rechecks the
+original pairing/server generation and authorization after I/O. Every answer is
+`Cache-Control: no-store`. Other typed statuses are `missing` (404), `expired`
+(410), `changed` (409), `unsupported` (415), `too_large` (413), `unreadable` (503),
+`refused` (403, including a cross-agent/session reference or revoked pairing),
+and `busy` (429). Invalid query fields return 400 `invalid_query`. A changed file
+must be attached again for a new reference. Offline clients keep the descriptor
+but cannot infer availability. See `file-attachments-v1.json` for same-basename,
+non-cwd/original-name, replay/history, expiry, changed and cross-agent examples.
+Phone card rendering is implemented separately in Clubhouse Go. Runtime
+acceptance with two desktops and a phone is deferred.
 
 ### Complete native permission prompts and response extras (#2396)
 

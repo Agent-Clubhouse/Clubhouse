@@ -117,7 +117,7 @@ export type ContentBlock =
    */
   | { type: 'image'; mimeType: string; data?: string; path?: string; uri?: string; mediaRef?: string; width?: number; height?: number; name?: string }
   | { type: 'resource'; uri: string; mimeType?: string; text?: string }
-  | { type: 'file'; path: string; name?: string };
+  | { type: 'file'; path: string; name?: string; attachment?: import('./file-attachments').ChatFileAttachment };
 
 /** ACP tool kinds. Drivers map native tool names onto these for icons and grouping. */
 export type ToolKind =

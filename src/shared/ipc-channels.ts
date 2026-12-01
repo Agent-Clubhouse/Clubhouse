@@ -635,6 +635,9 @@ export const IPC = {
     RELATIONSHIP_STATUS: 'annex-client:relationship-status',
     SOUND_PACK_IMPORTS: 'annex-client:sound-pack-imports',
     PAIRING_RECOVERY: 'annex-client:pairing-recovery',
+    HANDOFF_POLICY_READ: 'annex-client:handoff-policy-read',
+    HANDOFF_POLICY_SUBMIT: 'annex-client:handoff-policy-submit',
+    HANDOFF_POLICY_STATUS: 'annex-client:handoff-policy-status',
   },
   GROUP_PROJECT: {
     CREATE: 'group-project:create',
