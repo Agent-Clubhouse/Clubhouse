@@ -28,12 +28,13 @@ import { registerBuiltinProviders } from '../orchestrators';
 import { clearAgentConfigCache, getDurableConfig } from '../services/agent-config';
 import { resolveOrchestrator } from '../services/agent-system';
 import { captureAgentInstructionsTarget } from '../services/agent-instructions-target';
-import { captureAgentInstructionsFile } from '../services/annex-agent-instructions-host';
+import { captureAgentInstructionsFile, createAnnexAgentInstructions, parseAgentInstructionsChange } from '../services/annex-agent-instructions-host';
 import { getProvider } from '../orchestrators';
 import { sendPrivateJson } from '../services/annex-private-read';
 import { HumanPairingLifetimes } from '../services/annex-human-pairing';
 import type { AnnexPeer } from '../../shared/types';
 let root: string, worktree: string, primary: string, row: Record<string, unknown>;
+const hosts: ReturnType<typeof createAnnexAgentInstructions>[] = [];
 beforeEach(async () => {
   fixture.home = await fsp.realpath(await fsp.mkdtemp(path.join(os.tmpdir(), 'instructions-local-')));
   root = path.join(fixture.home, 'project'); worktree = path.join(root, 'agent'); primary = path.join(root, '.clubhouse', 'agents.json');
@@ -44,7 +45,7 @@ beforeEach(async () => {
   await fsp.writeFile(path.join(worktree, 'AGENTS.md'), 'Codex custom text'); await fsp.writeFile(path.join(worktree, 'CLAUDE.md'), 'Claude custom text');
   fixture.running = false; fixture.beforeAudit = undefined; fixture.handlers.clear(); clearAgentConfigCache(); registerBuiltinProviders(); registerAgentSettingsHandlers();
 });
-afterEach(async () => { clearAgentConfigCache(); await fsp.rm(fixture.home, { recursive: true, force: true }); expect(fixture.deny).not.toHaveBeenCalled(); });
+afterEach(async () => { for (const host of hosts.splice(0)) host.operations.close(); clearAgentConfigCache(); await fsp.rm(fixture.home, { recursive: true, force: true }); expect(fixture.deny).not.toHaveBeenCalled(); });
 const read = (folder = worktree) => fixture.handlers.get(IPC.AGENT.READ_INSTRUCTIONS)!({}, folder, root, 'selected');
 const save = (text = 'Human edit', folder = worktree) => fixture.handlers.get(IPC.AGENT.SAVE_INSTRUCTIONS)!({}, folder, text, root, 'selected');
 it('the actual local IPC uses selected Codex instead of the project default and leaves Claude bytes alone', async () => {
@@ -193,4 +194,102 @@ it.each(['', null, 'relative-folder', 42])('refuses malformed saved worktree %s 
   await expect(read(root)).rejects.toThrow('agent_instructions_target_changed');
   await expect(save('Never', root)).rejects.toThrow('agent_instructions_target_changed');
   expect(await fsp.readFile(path.join(root, 'AGENTS.md'), 'utf8')).toBe('Shared root must remain untouched');
+});
+
+const target = { projectId: 'project', agentId: 'selected' };
+const current = () => {};
+const host = () => { const value = createAnnexAgentInstructions(); hosts.push(value); return value; };
+const commit = (value: { operation: string; admission: string }) => ({ operation: value.operation, admission: value.admission });
+const submit = async (h: ReturnType<typeof host>, owner: string, admission: { operation: string; admission: string }, fence = current) => {
+  let work: Promise<void> | undefined;
+  await h.operations.submit(owner, commit(admission), fence, value => { work = value; }); await work;
+  return h.operations.status(owner, admission.operation, current);
+};
+it('the real disposable provider/primary bridge reviews full text and applies once under a fresh submit request', async () => {
+  const h = host(); let reviewLive = true;
+  const reviewCurrent = () => { if (!reviewLive) throw new Error('Ended original read/review request'); };
+  const view = await h.read(target, 'original owner epoch', reviewCurrent);
+  expect(view.data).toMatchObject({ target, provider: 'codex-cli', content: 'Codex custom text', relative: 'AGENTS.md', scope: 'agent-worktree', editable: true });
+  const reviewed = await h.operations.admit('original owner epoch', { target, revision: view.data.revision, content: '\uFEFFFull human text🙂' }, reviewCurrent);
+  expect(reviewed.data.summary.content).toBe('\uFEFFFull human text🙂'); reviewed.assertRecoveryCurrent();
+  reviewLive = false; expect(() => reviewed.assertRecoveryCurrent()).toThrow();
+  const receipt = await submit(h, 'original owner epoch', reviewed.data);
+  expect(receipt).toMatchObject({ applied: true, state: 'settled', result: { saved: true } });
+  expect(await fsp.readFile(path.join(worktree, 'AGENTS.md'), 'utf8')).toBe('\uFEFFFull human text🙂');
+  expect(await h.operations.submit('original owner epoch', commit(reviewed.data), current)).toEqual(receipt);
+  expect(await fsp.readFile(path.join(worktree, 'CLAUDE.md'), 'utf8')).toBe('Claude custom text');
+  expect(JSON.stringify(receipt)).not.toContain('Full human text'); expect(JSON.stringify(receipt)).not.toContain(root);
+});
+it('binds view revisions and admissions to the original owner/epoch without sending that key', async () => {
+  const h = host(), first = await h.read(target, 'original pairing epoch', current), next = await h.read(target, 'same-pin renewed epoch', current);
+  expect(next.data.revision).not.toBe(first.data.revision);
+  await expect(h.operations.admit('same-pin renewed epoch', { target, revision: first.data.revision, content: 'Never' }, current)).rejects.toThrow('agent_instructions_stale');
+  const reviewed = await h.operations.admit('original pairing epoch', { target, revision: first.data.revision, content: 'Never' }, current);
+  await expect(h.operations.submit('same-pin renewed epoch', commit(reviewed.data), current)).rejects.toThrow('agent_instructions_admission_invalid');
+  expect(() => h.operations.status('same-pin renewed epoch', reviewed.data.operation, current)).toThrow('agent_instructions_outcome_unknown');
+  expect(JSON.stringify(first.data)).not.toContain('original pairing epoch');
+  expect(await fsp.readFile(path.join(worktree, 'AGENTS.md'), 'utf8')).toBe('Codex custom text');
+});
+it.each(['agent', 'file', 'provider', 'running'] as const)('refuses reviewed %s drift before the native write', async kind => {
+  const h = host(), view = await h.read(target, 'owner', current);
+  const reviewed = await h.operations.admit('owner', { target, revision: view.data.revision, content: 'Never' }, current);
+  if (kind === 'agent') { row.createdAt = 'replacement'; await fsp.writeFile(primary, JSON.stringify([row])); }
+  if (kind === 'provider') { row.orchestrator = 'claude-code'; await fsp.writeFile(primary, JSON.stringify([row])); }
+  if (kind === 'file') { await fsp.rename(path.join(worktree, 'AGENTS.md'), path.join(worktree, 'retained')); await fsp.writeFile(path.join(worktree, 'AGENTS.md'), view.data.content); }
+  if (kind === 'running') fixture.running = true;
+  expect(await submit(h, 'owner', reviewed.data)).toMatchObject({ applied: false });
+  expect(await fsp.readFile(path.join(worktree, 'AGENTS.md'), 'utf8')).toBe('Codex custom text');
+  expect(await fsp.readFile(path.join(worktree, 'CLAUDE.md'), 'utf8')).toBe('Claude custom text');
+});
+it('uses the actual native audit await then refuses original submit authority retirement without mutation', async () => {
+  const h = host(), view = await h.read(target, 'owner', current);
+  const reviewed = await h.operations.admit('owner', { target, revision: view.data.revision, content: 'Never' }, current);
+  let live = true; fixture.beforeAudit = async () => { live = false; };
+  expect(await submit(h, 'owner', reviewed.data, () => { if (!live) throw new Error('Retired submit request'); })).toMatchObject({ applied: false });
+  expect(await fsp.readFile(path.join(worktree, 'AGENTS.md'), 'utf8')).toBe('Codex custom text');
+  expect((await fsp.readdir(worktree)).sort()).toEqual(['AGENTS.md', 'CLAUDE.md']);
+});
+it('retains an honest unknown receipt after a final rename failure and never replays the native effect', async () => {
+  const h = host(), view = await h.read(target, 'owner', current);
+  const reviewed = await h.operations.admit('owner', { target, revision: view.data.revision, content: 'New intent' }, current);
+  vi.mocked(fsp.rename).mockRejectedValueOnce(new Error('Private installer-independent I/O detail'));
+  const receipt = await submit(h, 'owner', reviewed.data);
+  expect(receipt).toMatchObject({ applied: null, error: 'agent_instructions_outcome_unknown' });
+  const calls = vi.mocked(fsp.rename).mock.calls.length;
+  expect(await h.operations.submit('owner', commit(reviewed.data), current)).toEqual(receipt);
+  expect(h.operations.status('owner', reviewed.data.operation, current)).toEqual(receipt);
+  expect(vi.mocked(fsp.rename).mock.calls.length).toBe(calls);
+  expect(JSON.stringify(receipt)).not.toContain('Private');
+  expect(await fsp.readFile(path.join(worktree, 'AGENTS.md'), 'utf8')).toBe('Codex custom text');
+});
+it('does not issue a usable read or admission for an absent primary, wrong project or unbounded/foreign fields', async () => {
+  const h = host();
+  await expect(h.read({ ...target, projectId: 'other' }, 'owner', current)).rejects.toThrow();
+  await fsp.unlink(path.join(worktree, 'AGENTS.md'));
+  await expect(h.read(target, 'owner', current)).rejects.toThrow();
+  expect(() => parseAgentInstructionsChange({ target, revision: 'a'.repeat(64), content: 'x'.repeat(32769) })).toThrow('agent_instructions_invalid');
+  expect(() => parseAgentInstructionsChange({ target, revision: 'a'.repeat(64), content: 'Never', path: '/controller/path' })).toThrow('agent_instructions_invalid');
+  expect(await fsp.readdir(worktree)).toEqual(['CLAUDE.md']);
+});
+it.each(['before-review', 'after-temporary-write'] as const)('refuses equal-scalar re-PIN %s with the actual lifetime and native file writer', async stage => {
+  const peer: AnnexPeer = { fingerprint: 'human', publicKey: 'synthetic-public', tlsCertificateFingerprint: 'same-pin', role: 'controller', kind: 'mobile', pairedAt: 'same-time', lastSeen: '', alias: 'Human', color: 'indigo', icon: 'phone' };
+  const lifetimes = new HumanPairingLifetimes(() => ({ peer, session: true }), value => JSON.stringify([value.tlsCertificateFingerprint, value.role, value.pairedAt]));
+  const original = lifetimes.capture('human'), check = () => { if (!original.current()) throw new Error('Retired original pairing'); };
+  const h = host(), view = await h.read(target, original.key, check);
+  const intent = { target, revision: view.data.revision, content: 'Never under renewed authority' };
+  if (stage === 'before-review') {
+    lifetimes.renew('human'); const fresh = lifetimes.capture('human');
+    expect(peer.tlsCertificateFingerprint).toBe('same-pin'); expect(peer.pairedAt).toBe('same-time'); expect(fresh.key).not.toBe(original.key);
+    await expect(h.operations.admit(fresh.key, intent, current)).rejects.toThrow('agent_instructions_stale');
+  } else {
+    const reviewed = await h.operations.admit(original.key, intent, check), real = await vi.importActual<typeof import('fs/promises')>('fs/promises');
+    const writes = vi.spyOn(fsp, 'writeFile').mockImplementation(async (...args) => { await real.writeFile(...args); lifetimes.renew('human'); });
+    const renames = vi.mocked(fsp.rename).mock.calls.length;
+    try {
+      expect(await submit(h, original.key, reviewed.data, check)).toMatchObject({ applied: false });
+      expect(writes).toHaveBeenCalledOnce(); expect(vi.mocked(fsp.rename).mock.calls.length).toBe(renames);
+    } finally { writes.mockRestore(); }
+    expect((await fsp.readdir(worktree)).sort()).toEqual(['AGENTS.md', 'CLAUDE.md']);
+  }
+  expect(await fsp.readFile(path.join(worktree, 'AGENTS.md'), 'utf8')).toBe('Codex custom text');
 });
