@@ -5801,6 +5801,12 @@ describe('annex-client', () => {
       expect(requests[1].body.commandId).toEqual(expect.any(String));
     });
 
+    it('forwards existing canvas host failures to the controller UI', () => {
+      const payload = { projectId: 'p', canvasId: 'c', message: 'Read-only canvas' };
+      annexClient._receiveSatelliteMessageForTesting(FP, { type: 'canvas:mutation:error', payload });
+      expect(broadcastToAllWindows).toHaveBeenCalledWith(IPC.ANNEX_CLIENT.SATELLITE_EVENT, expect.objectContaining({ satelliteId: FP, type: 'canvas:mutation:error', payload }));
+    });
+
     it.each(['agent.start', 'agent.stop', 'agent.spawn'])('requires a host completion receipt for %s', async (type) => {
       answers.push({ status: 200, body: { epoch: 'ep' } });
       answers.push({ status: 200, body: { status: 'completed', result: { agentId: 'a' } } });

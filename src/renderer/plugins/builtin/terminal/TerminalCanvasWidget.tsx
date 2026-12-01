@@ -1,3 +1,4 @@
+import { useToastStore } from '../../../stores/toastStore';
 // Canvas widget for terminal — registered as plugin:terminal:shell.
 // Provides the same project/worktree picker + shell terminal experience as
 // the built-in canvas TerminalCanvasView, but delivered through the v0.8
@@ -155,7 +156,8 @@ export function TerminalCanvasWidget({ widgetId, api, metadata, onUpdateMetadata
         await window.clubhouse.pty.spawnShell(sessionId, dir);
       }
       setStatus('running');
-    } catch {
+    } catch (err) {
+      useToastStore.getState().addToast(`Could not open terminal: ${err instanceof Error ? err.message : String(err)}`, 'error');
       setStatus('exited');
     }
   }, [sessionId, remote, api.annex]);
