@@ -102,7 +102,8 @@ export interface WriteRequest {
 
 export type WriteResult =
   | { id: string; status: 'applied'; seq: number; result?: unknown }
-  | { id: string; status: 'refused'; reason: string };
+  | { id: string; status: 'refused'; reason: string }
+  | { id: string; status: 'needs_approval'; requestId: string; expiresAt: string };
 
 export interface WriteResponse {
   v: 1;
@@ -305,6 +306,7 @@ export function readWriteResponse(raw: unknown): WriteResponse {
     results: raw.results.map((r): WriteResult => {
       if (!isRecord(r) || !isString(r.id)) fail('write response');
       if (r.status === 'applied' && Number.isSafeInteger(r.seq)) return { id: r.id, status: 'applied', seq: r.seq as number, ...(r.result !== undefined && { result: r.result }) };
+      if (r.status === 'needs_approval' && isString(r.requestId) && isString(r.expiresAt)) return { id: r.id, status: 'needs_approval', requestId: r.requestId, expiresAt: r.expiresAt };
       if (r.status === 'refused' && isString(r.reason)) return { id: r.id, status: 'refused', reason: r.reason };
       fail('write response');
     }),

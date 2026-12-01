@@ -192,6 +192,14 @@ export function hasCallApproval(key: string, now = Date.now()): boolean {
   return !!approval && approval.until > now;
 }
 
+/** Main-only lookup used to reject a retry whose exact operation changed after the human answered. */
+export function peekCallApprovalForRequest(requestId: string, now = Date.now()): { key: string; scope: CallApprovalScope } | null {
+  for (const [key, approval] of approvals) {
+    if (approval.requestId === requestId && approval.until > now && approval.scope) return { key, scope: structuredClone(approval.scope) };
+  }
+  return null;
+}
+
 /** Use a one-time approval for this call, if the user gave one. */
 export function consumeCallApproval(key: string, now = Date.now()): boolean {
   const approval = approvals.get(key);
