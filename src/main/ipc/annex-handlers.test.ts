@@ -29,6 +29,7 @@ vi.mock('../services/annex-server', () => ({
 }));
 
 vi.mock('../services/annex-client', () => ({
+  getSatellites: vi.fn(() => []),
   startClient: vi.fn(),
   stopClient: vi.fn(),
   scan: vi.fn(),

@@ -22,6 +22,8 @@ export const NOTIFY_TITLE_MAX_LENGTH = 80;
 
 /** Payload broadcast to renderer windows when an agent requests attention. */
 export interface AgentAttentionPayload {
+  /** Stable approval identity so remote replay never repeats attention. */
+  requestId?: string;
   message: string;
   title?: string;
 }

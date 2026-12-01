@@ -68,6 +68,8 @@ vi.mock('../services/annex-client', () => ({
   requestDeleteDurable: vi.fn(async () => ({})),
   requestWorktreeStatus: vi.fn(async () => ({})),
   requestBulletinDigest: vi.fn(async () => []),
+  requestHostAvailability: vi.fn(async () => ({})),
+  patchHostAvailability: vi.fn(async () => ({})),
 }));
 
 import { ipcMain } from 'electron';
@@ -499,6 +501,42 @@ describe('annex-client-handlers', () => {
       expect(annexClient.requestBulletinDigest).not.toHaveBeenCalled();
     });
   });
+  it('keeps explicit remote availability requests on their host and aborts when the original human window closes', async () => {
+    const annexClient = await import('../services/annex-client');
+    const sender = Object.assign(new EventEmitter(), { mainFrame: {} });
+    vi.mocked(BrowserWindow.fromWebContents).mockReturnValue({} as never);
+    let finish!: () => void;
+    vi.mocked(annexClient.patchHostAvailability).mockImplementationOnce(async (_host, _change, signal) => {
+      await new Promise<void>(resolve => { finish = resolve; }); expect(signal?.aborted).toBe(true); return {} as never;
+    });
+    const input = { version: 1, expectedRevision: 'a'.repeat(64), key: 'keepAwake', value: true };
+    const pending = handlers.get(IPC.ANNEX_CLIENT.HOST_AVAILABILITY)!({ sender, senderFrame: sender.mainFrame }, { kind: 'remote', fingerprint: 'chosen-host' }, input);
+    await vi.waitFor(() => expect(finish).toBeTypeOf('function'));
+    sender.emit('destroyed'); finish(); await pending;
+    expect(annexClient.patchHostAvailability).toHaveBeenCalledWith('chosen-host', input, expect.any(AbortSignal));
+    expect(availabilityIpc.change).not.toHaveBeenCalled();
+  });
+  it('requires an existing main-frame human window and never falls back from an invalid target to this OS', async () => {
+    const sender = Object.assign(new EventEmitter(), { mainFrame: {} });
+    const handler = handlers.get(IPC.ANNEX_CLIENT.HOST_AVAILABILITY)!;
+    vi.mocked(BrowserWindow.fromWebContents).mockReturnValue(null);
+    await expect(handler({ sender, senderFrame: sender.mainFrame }, { kind: 'local' })).rejects.toThrow('availability_human_window_required');
+    vi.mocked(BrowserWindow.fromWebContents).mockReturnValue({} as never);
+    await expect(handler({ sender, senderFrame: {} }, { kind: 'local' })).rejects.toThrow('availability_human_window_required');
+    await expect(handler({ sender, senderFrame: sender.mainFrame }, { kind: 'remote', fingerprint: '' })).rejects.toThrow('invalid_availability_change');
+    expect(availabilityIpc.read).not.toHaveBeenCalled(); expect(availabilityIpc.change).not.toHaveBeenCalled();
+  });
+  it('retires a local availability change when its original window closes during a queued writer', async () => {
+    const sender = Object.assign(new EventEmitter(), { mainFrame: {} });
+    vi.mocked(BrowserWindow.fromWebContents).mockReturnValue({} as never);
+    let release!: () => void; const effect = vi.fn();
+    availabilityIpc.change.mockImplementationOnce(async (_input, current) => { await new Promise<void>(resolve => { release = resolve; }); current(); effect(); return {}; });
+    const input = { version: 1, expectedRevision: 'a'.repeat(64), key: 'startAtLogin', value: true };
+    const pending = handlers.get(IPC.ANNEX_CLIENT.HOST_AVAILABILITY)!({ sender, senderFrame: sender.mainFrame }, { kind: 'local' }, input);
+    const rejected = expect(pending).rejects.toThrow('availability_human_window_required');
+    await vi.waitFor(() => expect(release).toBeTypeOf('function')); sender.emit('destroyed'); release(); await rejected;
+    expect(effect).not.toHaveBeenCalled();
+  });
   it('keeps startup probing under the original main-frame human window and selected fingerprint', async () => {
     const sender = Object.assign(new EventEmitter(), { mainFrame: {} });
     vi.mocked(BrowserWindow.fromWebContents).mockReturnValue({} as never);
@@ -520,6 +558,10 @@ describe('annex-client-handlers', () => {
     expect(startupProbe).not.toHaveBeenCalled();
   });
 });
+
+
+const availabilityIpc = vi.hoisted(() => ({ read: vi.fn(() => ({})), change: vi.fn(async (_raw: unknown, current: () => void) => { current(); return {}; }) }));
+vi.mock('../services/host-availability-host', () => ({ hostAvailability: { read: availabilityIpc.read }, changeHostAvailability: availabilityIpc.change }));
 
 const startupProbe = vi.hoisted(() => vi.fn(async (_host: string, current: () => void, _signal: AbortSignal) => { current(); return {}; }));
 vi.mock('../services/annex-startup-probe', () => ({ probeStartupStatus: startupProbe }));
