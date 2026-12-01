@@ -1,3 +1,4 @@
+import { isUpdateRecoveryAction } from '../../shared/annex-update-recovery';
 import { parseRemoteAppSettingsPatch } from '../../shared/remote-app-settings';
 import { requestRemoteReorder } from '../services/remote-reorder-commands';
 import { requestRemoteShell } from '../services/remote-shell-commands';
@@ -29,6 +30,15 @@ function sendChecked(satelliteId: string, message: Record<string, unknown>): voi
 }
 
 export function registerAnnexClientHandlers(): void {
+  ipcMain.handle(IPC.ANNEX_CLIENT.UPDATE_RECOVERY, withValidatedArgs([stringArg(), objectArg({ optional: true })], async (event, fingerprint, action) => {
+    if (!BrowserWindow.fromWebContents(event.sender) || !event.senderFrame || event.senderFrame !== event.sender.mainFrame) throw new Error('Update recovery requires a local Clubhouse window.');
+    if (action !== undefined && !isUpdateRecoveryAction(action)) throw new Error('Invalid update recovery action.');
+    const controller = new AbortController();
+    const retired = () => controller.abort();
+    event.sender.once('destroyed', retired);
+    try { return await annexClient.requestUpdateRecovery(fingerprint, action, controller.signal); }
+    finally { event.sender.off('destroyed', retired); }
+  }));
   ipcMain.handle(IPC.ANNEX_CLIENT.GET_APP_SETTINGS, withValidatedArgs([stringArg()], (_event, fingerprint) => annexClient.requestAppSettings(fingerprint)));
   ipcMain.handle(IPC.ANNEX_CLIENT.PATCH_APP_SETTINGS, withValidatedArgs([stringArg(), objectArg()], async (event, fingerprint, input) => {
     if (!BrowserWindow.fromWebContents(event.sender) || !event.senderFrame || event.senderFrame !== event.sender.mainFrame) throw new Error('App settings require a local Clubhouse window.');

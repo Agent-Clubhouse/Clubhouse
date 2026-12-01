@@ -1,3 +1,4 @@
+import type { UpdateRecovery, UpdateRecoveryAction } from '../shared/annex-update-recovery';
 import type { RemoteAppSettings, RemoteAppSettingsPatch } from '../shared/remote-app-settings';
 import type { SelectedDispatcherDetails, SelectedDispatcherPageQuery } from '../shared/selected-dispatcher-details';
 import type { RemoteDetailsQuery } from '../shared/remote-details-query';
@@ -12,6 +13,7 @@ import type { PermissionResolveOutcome } from '../shared/permission-types';
 
 export const annexClient = {
   annexClient: {
+  updateRecovery: (fingerprint: string, action?: UpdateRecoveryAction): Promise<UpdateRecovery> => ipcRenderer.invoke(IPC.ANNEX_CLIENT.UPDATE_RECOVERY, fingerprint, action),
   getAppSettings: (fingerprint: string): Promise<RemoteAppSettings> => ipcRenderer.invoke(IPC.ANNEX_CLIENT.GET_APP_SETTINGS, fingerprint),
   patchAppSettings: (fingerprint: string, patch: RemoteAppSettingsPatch): Promise<RemoteAppSettings> => ipcRenderer.invoke(IPC.ANNEX_CLIENT.PATCH_APP_SETTINGS, fingerprint, patch),
   getSatellites: () =>

@@ -1,3 +1,4 @@
+import type { UpdateRecovery } from '../../shared/annex-update-recovery';
 import { withSettingsSurface } from './settings-audit';
 import { readRemoteAppSettings, patchRemoteAppSettings, remoteAppSettingsFence, RemoteAppSettingsError } from './remote-app-settings';
 import { terminalPromptState } from './terminal-prompt-state';
@@ -5325,6 +5326,23 @@ function commandPairing(ctx: AnnexRouteContext): string | undefined {
   return JSON.stringify([auth.principal.pin, auth.peer.pairingId ?? auth.peer.pairedAt, auth.principal.role]);
 }
 
+/** Snapshot-independent update recovery, using the same pinned human authority and app approval placement. */
+async function handleUpdateRecoveryRoute(ctx: AnnexRouteContext): Promise<void> {
+  ctx.res.setHeader('Cache-Control', 'no-store');
+  if (ctx.requireMtls()) { ctx.req.resume(); return; }
+  if (!ctx.reauthorize().ok || !ctx.mobilePrincipal) { sendJson(ctx.res, 403, { error: 'authorization_revoked' }); return; }
+  const machine = thisMachine().machine;
+  if (!machine) { sendJson(ctx.res, 503, { error: 'identity_unavailable' }); return; }
+  const rows = buildMobileGrantRequests({ projects: [], app: { projectId: '__app__', agentId: '__app__' } });
+  const row = rows.find((r) => r.update && r.projectId === '__app__' && !r.origin);
+  const payload: UpdateRecovery = {
+    version: 1, epoch: mobileCommands.epoch, machine, snapshotVersions: SNAPSHOT_VERSIONS,
+    update: getAppUpdateStatus(),
+    approval: row?.update ? { requestId: row.requestId, version: row.update.version, workingAgents: row.update.workingAgents, expiresAt: row.expiresAt, answers: row.answers } : null,
+  };
+  sendJson(ctx.res, 200, payload);
+}
+
 async function handleMobileCommandReceiptRoute(ctx: AnnexRouteContext): Promise<void> {
   ctx.res.setHeader('Cache-Control', 'no-store');
   if (ctx.requireMtls()) return;
@@ -5465,6 +5483,7 @@ async function handleMobileAttachmentRoute(ctx: AnnexRouteContext, match: RegExp
 }
 
 const ANNEX_HTTP_ROUTE_TABLE: AnnexHttpRoute[] = [
+  { method: 'GET', pattern: /^\/api\/v1\/annex\/update-recovery$/, handler: handleUpdateRecoveryRoute },
   { method: 'GET', pattern: /^\/api\/v1\/app\/settings$/, handler: handleAppSettingsRoute },
   { method: 'PATCH', pattern: /^\/api\/v1\/app\/settings$/, handler: handleAppSettingsRoute },
   { method: 'POST', pattern: /^\/api\/v1\/mobile\/agents\/([^/]+)\/attachments$/, handler: handleMobileAttachmentRoute },

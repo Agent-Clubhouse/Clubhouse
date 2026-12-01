@@ -1,3 +1,4 @@
+import { UPDATE_RECOVERY_PATH, isUpdateRecoveryAction, type UpdateRecovery, type UpdateRecoveryAction } from '../../shared/annex-update-recovery';
 import type { RemoteAppSettings, RemoteAppSettingsPatch } from '../../shared/remote-app-settings';
 import { receiveRemoteReorder, retireRemoteReorders } from './remote-reorder-commands';
 import { receiveRemoteShellReply, retireRemoteShellRequests } from './remote-shell-commands';
@@ -239,6 +240,7 @@ export function abortControllerReads(fingerprint?: string): void {
 }
 
 interface SatelliteRequestLease {
+  updateRecovery?: { host: string; port: number };
   fingerprint: string;
   via: 'direct' | 'reverse';
   trust: string | undefined;
@@ -275,7 +277,9 @@ function satelliteRequestCurrent(lease: SatelliteRequestLease): boolean {
   if (lease.controller.signal.aborted || lease.trust !== controllerReadTrust(lease.fingerprint)) return false;
   if (lease.via === 'reverse') return reverseControllerReadReady(lease.fingerprint)
     && lease.linkEpoch === annexControl.getAcceptedLinkEpoch(lease.fingerprint);
-  return satelliteFor(lease.fingerprint) === lease.satellite && lease.satellite?.state === 'connected'
+  if (!lease.satellite) return false;
+  return satelliteFor(lease.fingerprint) === lease.satellite
+    && (lease.updateRecovery ? updateRecoveryDirectReady(lease.satellite) && lease.satellite.host === lease.updateRecovery.host && lease.satellite.mainPort === lease.updateRecovery.port : lease.satellite?.state === 'connected')
     && (connectionEpochs.get(lease.satellite.id) ?? 0) === lease.connectionEpoch;
 }
 
@@ -2828,20 +2832,40 @@ interface SatelliteResponse {
 }
 type SatelliteRequest = annexControl.ControlRequestInput & {
   timeoutMs: number;
+  /** Private escape hatch for the fixed update recovery requests only. */
+  updateRecovery?: boolean;
   signal?: AbortSignal;
   maxResponseBytes?: number;
 };
+
+function updateRecoveryDirectReady(sat: SatelliteConnectionInternal | undefined): sat is SatelliteConnectionInternal {
+  const peer = sat && annexPeers.getPeer(sat.fingerprint);
+  return !!sat && !!peer && !annexPeers.peerNeedsPairing(peer) && !sat.needsPairing && controllerReadsRunning && (sat.state === 'connected'
+    || (sat.state === 'disconnected' && ['incompatible', 'incompatible-local', 'incompatible-remote'].includes(sat.problem?.code ?? '')));
+}
+
+function fixedUpdateRecoveryRequest(input: SatelliteRequest): boolean {
+  if (input.method === 'GET') return input.path === UPDATE_RECOVERY_PATH && input.body === undefined;
+  if (input.method !== 'POST' || input.path !== '/api/v1/mobile/commands' || typeof input.body !== 'string') return false;
+  try {
+    const command = JSON.parse(input.body ?? 'null');
+    return !!command && ['app.update.check', 'app.update.request', 'grant.answer'].includes(command.type);
+  } catch { return false; }
+}
 
 async function requestSatelliteRaw(fingerprint: string, input: SatelliteRequest): Promise<SatelliteResponse> {
   if (input.signal?.aborted) throw new Error('Annex request aborted.');
   const sat = satelliteFor(fingerprint);
   const key = sat?.fingerprint ?? fingerprint.toLowerCase();
+  if (input.updateRecovery && !fixedUpdateRecoveryRequest(input)) throw new Error('Unsupported update recovery request');
+  const recoveryDirect = input.updateRecovery && updateRecoveryDirectReady(sat);
   const route = selectRequestRoute(key, annexIdentity.getIdentity()?.fingerprint ?? '', {
-    direct: sat?.state === 'connected' ? { fingerprint: key, host: sat.host, port: sat.mainPort, source: 'known' } : null,
+    direct: sat?.state === 'connected' || recoveryDirect ? { fingerprint: key, host: sat.host, port: sat.mainPort, source: 'known' } : null,
     reverse: reverseControllerReadReady(key),
   });
   if (!route) throw new Error('Satellite not connected');
   const lease: SatelliteRequestLease = {
+    ...(recoveryDirect && route.via === 'direct' && { updateRecovery: { host: sat.host, port: sat.mainPort } }),
     fingerprint: key, via: route.via, trust: controllerReadTrust(key),
     linkEpoch: annexControl.getAcceptedLinkEpoch(key), satellite: sat,
     connectionEpoch: sat ? connectionEpochs.get(sat.id) ?? 0 : 0, controller: new AbortController(),
@@ -3285,11 +3309,31 @@ export async function sendChatCommand(fingerprint: string, command: Record<strin
   return postMobileCommand(fingerprint, command, commandId);
 }
 
-/**
- * Wakes a satellite's sleeping chat agent with a first message (`agent.start`
- * with `resume`), for the lead Dispatcher's outbox (#3353). Main only: the
- * renderer's chat commands can't start agents.
- */
+/** Fixed recovery surface. A pending approval is answered only by the dedicated human IPC. */
+export async function requestUpdateRecovery(fingerprint: string, action?: UpdateRecoveryAction, signal?: AbortSignal): Promise<UpdateRecovery> {
+  if (action !== undefined && !isUpdateRecoveryAction(action)) throw new Error('Invalid update recovery action');
+  const read = async (): Promise<UpdateRecovery> => {
+    const response = await requestSatelliteRaw(fingerprint, { method: 'GET', path: UPDATE_RECOVERY_PATH, timeoutMs: 15_000, maxResponseBytes: 128 * 1024, updateRecovery: true, signal });
+    if (response.status !== 200) throw new Error('This host does not offer update recovery, or refused access. Update it locally if needed.');
+    const state = JSON.parse(response.body.toString('utf8')) as UpdateRecovery;
+    if (state?.version !== 1 || typeof state.epoch !== 'string' || state.machine?.fingerprint.toLowerCase() !== fingerprint.toLowerCase() || !state.update) throw new Error('Invalid host update recovery response');
+    return state;
+  };
+  const state = await read();
+  if (!action) return state;
+  let command: Record<string, unknown>;
+  if (action.kind === 'answer') {
+    const approval = state.approval;
+    if (!approval || approval.requestId !== action.requestId || !approval.answers.includes(action.choice)) throw new Error('This update approval expired or changed. Refresh and review it again.');
+    command = { type: 'grant.answer', requestId: action.requestId, answer: action.choice, ...(action.updateMode && { updateMode: action.updateMode }) };
+  } else command = { type: action.kind === 'check' ? 'app.update.check' : 'app.update.request' };
+  const response = await requestSatelliteRaw(fingerprint, { method: 'POST', path: '/api/v1/mobile/commands', timeoutMs: 30_000, maxResponseBytes: 128 * 1024, updateRecovery: true, signal,
+    headers: { 'content-type': 'application/json' }, body: JSON.stringify({ ...command, version: 1, epoch: state.epoch, commandId: randomUUID() }) });
+  const receipt = JSON.parse(response.body.toString('utf8')) as import('../../shared/mobile-control').MobileReceipt;
+  if (receipt?.status !== 'completed') throw new Error(receipt?.error?.message || 'The host did not confirm the update action. Refresh before retrying.');
+  return read();
+}
+
 /** Request only: the target host creates its app-wide human approval. */
 export async function requestRemoteAppUpdate(fingerprint: string): Promise<unknown> {
   const receipt = await postMobileCommand(fingerprint.toLowerCase(), { type: 'app.update.request' }) as import('../../shared/mobile-control').MobileReceipt;
@@ -3297,6 +3341,11 @@ export async function requestRemoteAppUpdate(fingerprint: string): Promise<unkno
   return receipt.result;
 }
 
+/**
+ * Wakes a satellite's sleeping chat agent with a first message (`agent.start`
+ * with `resume`), for the lead Dispatcher's outbox (#3353). Main only: the
+ * renderer's chat commands can't start agents.
+ */
 export function wakeChatAgentWithMessage(fingerprint: string, agentId: string, message: string, commandId: string): Promise<unknown> {
   return postMobileCommand(fingerprint, { type: 'agent.start', agentId, resume: true, message }, commandId);
 }
