@@ -176,6 +176,7 @@ import { ipcMain, BrowserWindow } from 'electron';
 import { IPC } from '../../shared/ipc-channels';
 import { dispatcherRoleDisplayName } from '../../shared/dispatcher-name';
 import { startAgentCalls } from '../services/annex-agent-calls';
+import * as annexClient from '../services/annex-client';
 import { runAgentToolForRemoteCaller } from '../services/clubhouse-mcp/tool-registry';
 import { authorizeQueuedAnnexCall, readProjectsForRemoteCaller, reportAnnexDeliveryFailure } from '../services/annex-agent-call-host';
 import * as projectStore from '../services/project-store';
@@ -261,7 +262,7 @@ describe('mcp-binding-handlers registration', () => {
     vi.spyOn(agentConfig, 'peekDurableConfigs').mockResolvedValue([{ id: 'ordinary', name: 'Builder', color: 'blue', createdAt: 'then' }]);
     await restorePersistedBindings();
     expect(startAgentCalls).toHaveBeenCalledTimes(1);
-    const { describeLocalAgent, nameOfLocalSender, runTool, authorizeQueuedCall, onDeliveryFailure, projectReader } = vi.mocked(startAgentCalls).mock.calls[0][0];
+    const { describeLocalAgent, nameOfLocalSender, runTool, authorizeQueuedCall, onDeliveryFailure, projectReader, transport } = vi.mocked(startAgentCalls).mock.calls[0][0];
     expect(nameOfLocalSender?.('dispatcher-work')).toBe(name);
     expect(nameOfLocalSender?.('dispatcher-chat')).toBe(name);
     expect(projectStore.peekProjects).not.toHaveBeenCalled();
@@ -275,6 +276,12 @@ describe('mcp-binding-handlers registration', () => {
     expect(await describeLocalAgent('dispatcher-work@another-machine')).toBeUndefined();
     expect(runTool).toBe(runAgentToolForRemoteCaller);
     expect(projectReader).toBe(readProjectsForRemoteCaller);
+    const post = vi.spyOn(annexClient, 'postToMachine').mockResolvedValue({ status: 200, body: {} });
+    const readOptions = { signal: new AbortController().signal, maxResponseBytes: 512 * 1024 };
+    await transport.post('selected-host', '/api/v1/network/agent-call', { tool: 'list_projects' }, readOptions);
+    expect(post).toHaveBeenCalledWith('selected-host', '/api/v1/network/agent-call', { tool: 'list_projects' }, readOptions);
+    await transport.post('selected-host', '/api/v1/network/agent-call', { tool: 'get_status' });
+    expect(post.mock.calls[1]).toEqual(['selected-host', '/api/v1/network/agent-call', { tool: 'get_status' }]);
     expect(authorizeQueuedCall).toBe(authorizeQueuedAnnexCall);
     // A failed delivery that isn't a follower's news (#3352) is reported as before.
     const notice = { callId: 'not-news', callerId: 'ordinary', targetId: 'x@m', tool: 'send_message', state: 'refused' as const, queuedAt: '', updatedAt: '', attempts: 1 };

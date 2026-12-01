@@ -106,7 +106,7 @@ export function currentRemoteCaller(): RemoteCaller | undefined {
 export interface AgentCallTransport {
   /** Whether this machine has a connection to `machine` it can send on now. */
   connected(machine: string): boolean;
-  post(machine: string, path: string, body: Record<string, unknown>): Promise<{ status: number; body: unknown }>;
+  post(machine: string, path: string, body: Record<string, unknown>, options?: { signal?: AbortSignal; maxResponseBytes?: number }): Promise<{ status: number; body: unknown }>;
   /** Negotiated on the pinned peer before sending input; an old peer must not execute a retried durable call. */
   supportsDurableDelivery(machine: string): Promise<boolean>;
   /** The name this machine knows `machine` by. */
@@ -400,13 +400,15 @@ export async function forwardProjectRead(callerId: string, machineRef: string, a
   const originalTrust = trust();
   const current = () => owner === transport && !!owner?.connected(machine) && directMember(machine) && publication.current()
     && !!originalTrust && trust() === originalTrust && authorize();
+  const deadline = new AbortController();
   let timer: ReturnType<typeof setTimeout> | undefined;
   try {
     if (!current()) return text('The original caller or paired computer is unavailable.', true);
     const body: AgentCallBody = { v: AGENT_CALL_VERSION, callId: randomUUID(), from: { agentId: callerId, name: callerId },
       to: '__app__', tool: 'list_projects', args: {}, epoch: publication.epoch };
-    const response = await Promise.race([owner!.post(machine, '/api/v1/network/agent-call', body as unknown as Record<string, unknown>),
-      new Promise<never>((_resolve, reject) => { timer = setTimeout(() => reject(new Error('read_timeout')), 10_000); timer.unref?.(); })]);
+    const response = await Promise.race([owner!.post(machine, '/api/v1/network/agent-call', body as unknown as Record<string, unknown>,
+      { signal: deadline.signal, maxResponseBytes: AGENT_CALL_MAX_BYTES }),
+      new Promise<never>((_resolve, reject) => { timer = setTimeout(() => { deadline.abort(); reject(new Error('read_timeout')); }, 10_000); timer.unref?.(); })]);
     if (!current()) return text('The original caller or paired computer changed while reading. No catalog was returned.', true);
     const result = (response.body as { result?: McpToolResult } | null)?.result;
     if (response.status === 200 && result && Array.isArray(result.content) && Buffer.byteLength(JSON.stringify(result)) <= AGENT_CALL_MAX_BYTES) return result;

@@ -591,7 +591,7 @@ export function restorePersistedBindings(): Promise<void> {
       },
       transport: {
         connected: (machine) => annexClient.canReachMachine(machine),
-        post: (machine, urlPath, body) => annexClient.postToMachine(machine, urlPath, body),
+        post: (machine, urlPath, body, options) => options ? annexClient.postToMachine(machine, urlPath, body, options) : annexClient.postToMachine(machine, urlPath, body),
         supportsDurableDelivery: async (machine) => {
           const response = await annexClient.postToMachine(machine, '/api/v1/network/agent-delivery-capabilities', {});
           if (response.status === 404) return false;

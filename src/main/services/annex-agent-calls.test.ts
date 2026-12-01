@@ -1999,13 +1999,25 @@ describe('explicit unledgered remote project catalogs', () => {
     expect(result.isError).toBe(true); expect(textOf(result)).toContain('does not support');
     expect(post).toHaveBeenCalledOnce(); expect(waitingFor(OTHER)).toEqual([]);
   });
+  it('rejects an oversized catalog without returning any partial private data', async () => {
+    const post = vi.spyOn(transport, 'post').mockResolvedValueOnce({ status: 200, body: { result: ok('PRIVATE' + '.'.repeat(512 * 1024)) } });
+    const result = await forwardProjectRead('here', OTHER, () => true);
+    expect(result.isError).toBe(true); expect(JSON.stringify(result)).not.toContain('PRIVATE'); expect(post).toHaveBeenCalledOnce();
+    expect(post.mock.calls[0][3]).toMatchObject({ maxResponseBytes: 512 * 1024 });
+  });
   it('bounds an unresolved read without queueing, retry or local fallback', async () => {
     vi.useFakeTimers();
     try {
-      const post = vi.spyOn(transport, 'post').mockImplementationOnce(() => new Promise(() => {}));
+      let finish!: (response: { status: number; body: unknown }) => void;
+      const post = vi.spyOn(transport, 'post').mockImplementationOnce(() => new Promise(resolve => { finish = resolve; }));
       const pending = forwardProjectRead('here', OTHER, () => true);
       await vi.advanceTimersByTimeAsync(10_000);
-      expect((await pending).isError).toBe(true); expect(post).toHaveBeenCalledTimes(1); expect(waitingFor(OTHER)).toEqual([]);
+      const result = await pending;
+      expect(result.isError).toBe(true); expect(post).toHaveBeenCalledTimes(1); expect(waitingFor(OTHER)).toEqual([]);
+      expect(post.mock.calls[0][3]).toMatchObject({ signal: expect.any(AbortSignal), maxResponseBytes: 512 * 1024 });
+      expect(post.mock.calls[0][3]!.signal!.aborted).toBe(true);
+      finish({ status: 200, body: { result: ok('PRIVATE late catalog') } });
+      await Promise.resolve(); expect(JSON.stringify(result)).not.toContain('PRIVATE'); expect(post).toHaveBeenCalledTimes(1);
     } finally { vi.useRealTimers(); }
   });
 });
