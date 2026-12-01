@@ -235,7 +235,7 @@ export const REMOTE_PARITY_INVENTORY: Readonly<Record<string, ParityEntry>> = {
   "chat:media-action": legacy,
   "chat:fetch-remote-image": legacy,
   "chat:stat-paths": legacy,
-  "chat:read-file-preview": legacy,
+  "chat:read-file-preview": { kind: 'remote', equivalent: { route: { method: 'GET', path: '/api/v1/mobile/agents/agent/content' } }, reason: 'Host-resolved bounded chat preview; sent files additionally use opaque attachment references (#3716). Runtime acceptance deferred.' },
   "chat:file-action": legacy,
   "chat:import-local-image": legacy,
   "chat:interrupt": {"kind":"remote","equivalent":{"command":"chat.interrupt"},"reason":"Existing human UI command on the target host."},

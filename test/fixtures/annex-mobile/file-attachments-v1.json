@@ -1,0 +1,141 @@
+{
+  "capability": {
+    "identity": "sent-file-version",
+    "legacy": "filename",
+    "maxFileBytes": 20971520,
+    "maxPreviewBytes": 8388608,
+    "maxReferences": 1000,
+    "maxTextBytes": 524288,
+    "path": "/api/v1/mobile/agents/{agentId}/attachments/{ref}?sessionId={sessionId}",
+    "previewQuery": "preview=1",
+    "retentionMs": 2592000000,
+    "version": 1
+  },
+  "changed": {
+    "status": "changed",
+    "version": 1
+  },
+  "crossAgent": {
+    "status": "refused",
+    "version": 1
+  },
+  "descriptors": [
+    {
+      "availability": "available",
+      "expiresAt": "2026-12-31T00:00:00.000Z",
+      "kind": "text",
+      "mimeType": "text/plain",
+      "name": "Original.txt",
+      "ref": "att_00000000-0000-4000-8000-000000000001",
+      "sessionId": "session",
+      "size": 5,
+      "version": 1
+    },
+    {
+      "availability": "available",
+      "expiresAt": "2026-12-31T00:00:00.000Z",
+      "kind": "text",
+      "mimeType": "text/plain",
+      "name": "Original.txt",
+      "ref": "att_00000000-0000-4000-8000-000000000002",
+      "sessionId": "session",
+      "size": 6,
+      "version": 1
+    }
+  ],
+  "expired": {
+    "status": "expired",
+    "version": 1
+  },
+  "historical": {
+    "request": {
+      "method": "GET",
+      "path": "/api/v1/mobile/agents/agent/attachments/att_00000000-0000-4000-8000-000000000001?sessionId=session"
+    },
+    "response": {
+      "body": {
+        "attachment": {
+          "availability": "available",
+          "expiresAt": "2026-12-31T00:00:00.000Z",
+          "kind": "text",
+          "mimeType": "text/plain",
+          "name": "Original.txt",
+          "ref": "att_00000000-0000-4000-8000-000000000001",
+          "sessionId": "session",
+          "size": 5,
+          "version": 1
+        },
+        "status": "available",
+        "version": 1
+      },
+      "status": 200
+    }
+  },
+  "legacy": {
+    "block": {
+      "name": "Original.txt",
+      "path": "Original.txt",
+      "type": "file"
+    },
+    "capabilityAbsent": true
+  },
+  "note": "References identify the captured original agent/session/file version on this host. Two same-basename files outside the agent cwd stay distinct. Echo/replay/history reuse these descriptors, including after relaunch. Changes require a new send; expiry and cross-agent access never fall back to a basename.",
+  "reads": [
+    {
+      "request": {
+        "method": "GET",
+        "path": "/api/v1/mobile/agents/agent/attachments/att_00000000-0000-4000-8000-000000000001?sessionId=session&preview=1"
+      },
+      "response": {
+        "body": {
+          "attachment": {
+            "availability": "available",
+            "expiresAt": "2026-12-31T00:00:00.000Z",
+            "kind": "text",
+            "mimeType": "text/plain",
+            "name": "Original.txt",
+            "ref": "att_00000000-0000-4000-8000-000000000001",
+            "sessionId": "session",
+            "size": 5,
+            "version": 1
+          },
+          "preview": {
+            "text": "first",
+            "truncated": false
+          },
+          "status": "available",
+          "version": 1
+        },
+        "status": 200
+      }
+    },
+    {
+      "request": {
+        "method": "GET",
+        "path": "/api/v1/mobile/agents/agent/attachments/att_00000000-0000-4000-8000-000000000002?sessionId=session&preview=1"
+      },
+      "response": {
+        "body": {
+          "attachment": {
+            "availability": "available",
+            "expiresAt": "2026-12-31T00:00:00.000Z",
+            "kind": "text",
+            "mimeType": "text/plain",
+            "name": "Original.txt",
+            "ref": "att_00000000-0000-4000-8000-000000000002",
+            "sessionId": "session",
+            "size": 6,
+            "version": 1
+          },
+          "preview": {
+            "text": "second",
+            "truncated": false
+          },
+          "status": "available",
+          "version": 1
+        },
+        "status": 200
+      }
+    }
+  ]
+}
