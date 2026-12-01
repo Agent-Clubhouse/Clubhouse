@@ -208,7 +208,7 @@ async function addAll(root: string, env: Record<string, string>, large: string[]
   }
 }
 
-interface Snapshot {
+export interface CheckpointTreeWitness {
   tree: string;
   /** Untracked files over the size cap. */
   skipped: string[];
@@ -217,7 +217,7 @@ interface Snapshot {
 }
 
 /** Tree of the current working tree (tracked + untracked, minus ignored and large untracked files). */
-async function snapshotTree(root: string): Promise<Snapshot> {
+async function snapshotTree(root: string): Promise<CheckpointTreeWitness> {
   const indexFile = tempIndexPath();
   const env = { GIT_INDEX_FILE: indexFile };
   try {
@@ -239,8 +239,15 @@ async function snapshotTree(root: string): Promise<Snapshot> {
   }
 }
 
-async function commitSnapshot(root: string, message: string): Promise<string> {
-  const { tree, skipped, repos } = await snapshotTree(root);
+/** Inspect a tree and associated refs in the same queue used by restore operations. */
+export function inspectCheckpointTree<T>(root: string, inspect: (tree: CheckpointTreeWitness, countChanges: (from: string, to: string) => Promise<number>) => Promise<T>): Promise<T> {
+  return inRepo(root, async () => inspect(await snapshotTree(root), async (from, to) => (await changedPaths(root, from, to)).length));
+}
+
+async function commitSnapshot(root: string, message: string, inspect?: (snapshot: CheckpointTreeWitness) => void): Promise<string> {
+  const snapshot = await snapshotTree(root);
+  inspect?.(snapshot);
+  const { tree, skipped, repos } = snapshot;
   let parentArgs: string[] = [];
   try {
     parentArgs = ['-p', (await git(root, ['rev-parse', '--verify', 'HEAD'])).trim()];
@@ -450,11 +457,13 @@ function parentDirs(paths: Iterable<string>): Set<string> {
 }
 
 /** Delete one file or link, never following a link in its leading path, then prune emptied directories. */
-async function removePath(root: string, filePath: string): Promise<void> {
+async function removePath(root: string, filePath: string, beforeEffect: () => Promise<() => void>): Promise<void> {
   if ((await protection(root, filePath, true)) !== 'ok') throw new Error(`Refusing to delete ${filePath}: its path changed`);
+  (await beforeEffect())();
   await fsp.rm(path.join(root, filePath), { force: true });
   let dir = path.dirname(filePath);
   while (dir && dir !== '.') {
+    (await beforeEffect())();
     try {
       await fsp.rmdir(path.join(root, dir));
     } catch {
@@ -465,14 +474,15 @@ async function removePath(root: string, filePath: string): Promise<void> {
 }
 
 /** Make `paths` in the working tree match `commit`: check out the ones it has, delete the rest. */
-async function restorePaths(root: string, commit: string, paths: string[], present: Set<string>): Promise<void> {
-  for (const p of paths) if (!present.has(p)) await removePath(root, p);
+async function restorePaths(root: string, commit: string, paths: string[], present: Set<string>, beforeEffect: () => Promise<() => void>): Promise<void> {
+  for (const p of paths) if (!present.has(p)) await removePath(root, p, beforeEffect);
   const write = paths.filter((p) => present.has(p));
   if (!write.length) return;
   const indexFile = tempIndexPath();
   const env = { GIT_INDEX_FILE: indexFile };
   try {
     await git(root, ['read-tree', commit], { env });
+    (await beforeEffect())();
     await git(root, ['checkout-index', '-f', '-z', '--stdin'], { env, input: write.join('\0') });
   } finally {
     await fsp.rm(indexFile, { force: true });
@@ -480,6 +490,15 @@ async function restorePaths(root: string, commit: string, paths: string[], prese
 }
 
 export interface RevertOptions {
+  /** Revalidated inside the repository queue against the actual backup tree. */
+  beforeApply?: (tree: CheckpointTreeWitness) => Promise<void>;
+  /** Authority and quiet-worktree admission immediately before each visible mutation. */
+  beforeWrite?: () => Promise<void>;
+  fence?: () => void;
+  onEffect?: () => void;
+  /** Successful undo cleanup, serialized with its restore. */
+  deleteRefsOnSuccess?: string[];
+
   /** Also overwrite files that changed after `end`; the backup still holds them. */
   force?: boolean;
   /**
@@ -504,11 +523,16 @@ export interface RevertOutcome extends RevertResult {
  */
 export function revertChanges(root: string, start: string, end: string, opts: RevertOptions = {}): Promise<RevertOutcome> {
   return inRepo(root, async (): Promise<RevertOutcome> => {
+    const beforeEffect = async () => { await opts.beforeWrite?.(); return () => { opts.fence?.(); opts.onEffect?.(); }; };
     const paths = await changedPaths(root, start, end);
-    if (!paths.length) return { reverted: [], conflicts: [], skipped: [] };
+    if (!paths.length && !opts.beforeApply && !opts.deleteRefsOnSuccess?.length) return { reverted: [], conflicts: [], skipped: [] };
 
-    // Validate everything before writing anything.
-    const before = await commitSnapshot(root, 'Clubhouse checkpoint: before revert');
+    // Compare the actual backup witness under the queue, even for an empty operation.
+    // Object writes and the private temporary index do not mutate refs or user files.
+    const captured: { tree?: CheckpointTreeWitness } = {};
+    const before = await commitSnapshot(root, 'Clubhouse checkpoint: before revert', (tree) => { captured.tree = tree; });
+    await opts.beforeApply?.(captured.tree!);
+    if (!paths.length && !opts.deleteRefsOnSuccess?.length) return { reverted: [], conflicts: [], skipped: [] };
     const changedSince = new Set(await changedPaths(root, end, before));
     const changedSinceDirs = parentDirs(changedSince);
     const [inBefore, inStart] = await Promise.all([presentIn(root, before, paths), presentIn(root, start, paths)]);
@@ -530,17 +554,21 @@ export function revertChanges(root: string, start: string, end: string, opts: Re
       if (inside?.every((f) => deleted.has(f))) apply.push(dir);
       else skipped.push(dir);
     }
-    if (!apply.length) return { reverted: [], conflicts, skipped };
+    if (!apply.length) {
+      if (!conflicts.length && !skipped.length) for (const ref of opts.deleteRefsOnSuccess ?? []) { (await beforeEffect())(); await git(root, ['update-ref', '-d', ref]); }
+      return { reverted: [], conflicts, skipped };
+    }
 
     if (opts.backupRefs && !(await sameTree(root, opts.backupRefs.after, before))) {
+      (await beforeEffect())();
       await git(root, ['update-ref', opts.backupRefs.before, before]);
     }
     try {
-      await restorePaths(root, start, apply, inStart);
+      await restorePaths(root, start, apply, inStart, beforeEffect);
     } catch (err) {
       const reason = err instanceof Error ? err.message : String(err);
       try {
-        await restorePaths(root, before, apply, inBefore);
+        await restorePaths(root, before, apply, inBefore, beforeEffect);
       } catch (rollbackErr) {
         const rollback = rollbackErr instanceof Error ? rollbackErr.message : String(rollbackErr);
         throw new Error(`Revert failed (${reason}) and so did restoring the backup (${rollback}). Your files are saved in checkpoint ${before}.`);
@@ -548,7 +576,8 @@ export function revertChanges(root: string, start: string, end: string, opts: Re
       throw new Error(`Revert failed and nothing was changed: ${reason}`);
     }
     const after = await commitSnapshot(root, 'Clubhouse checkpoint: after revert');
-    if (opts.backupRefs) await git(root, ['update-ref', opts.backupRefs.after, after]);
+    if (opts.backupRefs) { (await beforeEffect())(); await git(root, ['update-ref', opts.backupRefs.after, after]); }
+    if (!conflicts.length && !skipped.length) for (const ref of opts.deleteRefsOnSuccess ?? []) { (await beforeEffect())(); await git(root, ['update-ref', '-d', ref]); }
     return { reverted: apply, conflicts, skipped, before, after };
   });
 }

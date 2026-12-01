@@ -9,6 +9,7 @@ import {
   diffFiles,
   diffPatch,
   isGitWorkTree,
+  inspectCheckpointTree,
   listCheckpointRefs,
   MAX_UNTRACKED_BYTES,
   pruneCheckpoints,
@@ -52,6 +53,40 @@ afterEach(() => {
 });
 
 describe('git checkpoints', { timeout: 30_000 }, () => {
+  it('compares a queued tree witness before any ref or worktree effect', async () => {
+    const start = await createCheckpoint(repo, checkpointRef('a', 's', 't', 'start'), 'start');
+    write('src/app.ts', 'changed\n');
+    const end = await createCheckpoint(repo, checkpointRef('a', 's', 't', 'end'), 'end');
+    const reviewed = await inspectCheckpointTree(repo, async (tree) => tree.tree);
+    write('src/app.ts', 'human change\n'); let effected = false;
+    await expect(revertChanges(repo, start, end, { force: true,
+      beforeApply: async (tree) => { if (tree.tree !== reviewed) throw new Error('Review changed'); }, onEffect: () => { effected = true; },
+      backupRefs: { before: checkpointRef('a', 's', 't', 'pre-revert'), after: checkpointRef('a', 's', 't', 'post-revert') },
+    })).rejects.toThrow('Review changed');
+    expect(effected).toBe(false); expect(read('src/app.ts')).toBe('human change\n');
+    expect((await listCheckpointRefs(repo, 'a')).map((r) => r.phase)).toEqual(['start', 'end']);
+  });
+
+  it('fences a checkout after its temporary-index await and preserves the worktree on refusal', async () => {
+    const start = await createCheckpoint(repo, checkpointRef('a', 's', 't', 'start'), 'start');
+    write('src/app.ts', 'changed\n');
+    const end = await createCheckpoint(repo, checkpointRef('a', 's', 't', 'end'), 'end'); let effects = 0;
+    await expect(revertChanges(repo, start, end, {
+      fence: () => { throw new Error('Authority revoked'); }, onEffect: () => { effects++; },
+    })).rejects.toThrow('Authority revoked');
+    expect(effects).toBe(0); expect(read('src/app.ts')).toBe('changed\n');
+  });
+
+  it('fences deletion separately from checkout and counts only attempted effects', async () => {
+    const start = await createCheckpoint(repo, checkpointRef('a', 's', 't', 'start'), 'start');
+    write('new.txt', 'new\n'); write('src/app.ts', 'changed\n');
+    const end = await createCheckpoint(repo, checkpointRef('a', 's', 't', 'end'), 'end'); let allowed = true; let effects = 0;
+    await expect(revertChanges(repo, start, end, {
+      fence: () => { if (!allowed) throw new Error('Authority revoked'); }, onEffect: () => { effects++; allowed = false; },
+    })).rejects.toThrow('Authority revoked');
+    expect(effects).toBe(1); expect(read('new.txt')).toBeNull(); expect(read('src/app.ts')).toBe('changed\n');
+  });
+
   it('detects git work trees', async () => {
     expect(await isGitWorkTree(repo)).toBe(true);
     const plain = fs.mkdtempSync(path.join(os.tmpdir(), 'not-git-'));
