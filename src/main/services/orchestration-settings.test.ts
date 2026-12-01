@@ -25,6 +25,30 @@ afterAll(() => {
   fs.rmSync(userData, { recursive: true, force: true });
 });
 
+it('preserves cap rollback and unrelated policy when a paired-human commit retires while queued', async () => {
+  fs.writeFileSync(file, JSON.stringify({ globalHelperCap: 6, autoHelpers: true, copilotAuto: false, helperPresets: { 'codex-cli': { easy: { model: 'fixture', effort: null } } } }));
+  resetAllSettingsStoresForTests(); const before = getSettings();
+  let allowed = true, held = false, release!: () => void;
+  const precondition = { prepare: () => held ? Promise.resolve() : new Promise<void>(resolve => { held = true; release = resolve; }), check: () => { if (!allowed) throw new Error('original pairing retired'); } };
+  const pending = saveSettings({ globalHelperCap: 12 }, { expectedCap: 6, precondition });
+  const rejected = expect(pending).rejects.toThrow('original pairing retired');
+  await vi.waitFor(() => expect(release).toBeTypeOf('function'));
+  expect(getGlobalHelperCap()).toBe(6);
+  allowed = false; release(); await rejected;
+  expect(getSettings()).toEqual(before);
+  resetAllSettingsStoresForTests(); expect(getSettings()).toEqual(before);
+});
+it('rejects a queued stale helper cap after the earlier guarded cap commits, without replacing unrelated fields', async () => {
+  await saveSettings({ globalHelperCap: 6 });
+  let held = false, release!: () => void;
+  const first = saveSettings({ globalHelperCap: 5 }, { expectedCap: 6, precondition: { prepare: () => held ? Promise.resolve() : new Promise<void>(resolve => { held = true; release = resolve; }), check: () => {} } });
+  await vi.waitFor(() => expect(release).toBeTypeOf('function'));
+  const second = saveSettings({ globalHelperCap: 8 }, { expectedCap: 6, precondition: { prepare: async () => {}, check: () => {} } });
+  const rejected = expect(second).rejects.toThrow('global_helper_cap_changed');
+  expect(getGlobalHelperCap()).toBe(5); release(); await first; await rejected;
+  expect(getGlobalHelperCap()).toBe(5); resetAllSettingsStoresForTests(); expect(getGlobalHelperCap()).toBe(5);
+});
+
 describe('orchestration settings', () => {
   it('preserves legacy absence and explicitly selected budgets through old-client cap, preset and Copilot writes', async () => {
     expect(getAutoBudgetSetting()).toBeUndefined();
