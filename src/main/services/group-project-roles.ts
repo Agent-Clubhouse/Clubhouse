@@ -22,7 +22,7 @@ import { getProjectAdmins } from '../../shared/group-project-admin';
 import { getAgentGrantChanges, listAgentsWithGrantChanges, updateAgentGrantChanges } from './agent-grants-store';
 import { groupProjectHost } from './group-project-host';
 import { appLog } from './log-service';
-import { groupWritePrecondition } from './group-project-write-authority';
+import { departedRoleRevocationPrecondition, groupWritePrecondition } from './group-project-write-authority';
 
 export type GroupProjectRole = 'lead' | 'admin';
 
@@ -90,7 +90,8 @@ export async function setGroupProjectRole(groupProjectId: string, agentId: strin
   const patch: Parameters<typeof updateAgentGrantChanges>[1] = (saved) => withGrantChange(saved, {
     action: ROLE_ACTION[role], target: target(groupProjectId), mode, by: 'user', at: new Date().toISOString(),
   }, []);
-  const precondition = groupWritePrecondition(groupProjectId, 'role-cleanup');
+  const precondition = (mode === 'off' ? departedRoleRevocationPrecondition(groupProjectId, agentId) : undefined)
+    ?? groupWritePrecondition(groupProjectId, 'role-cleanup');
   if (precondition) await updateAgentGrantChanges(agentId, patch, precondition);
   else await updateAgentGrantChanges(agentId, patch);
 }

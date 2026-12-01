@@ -9,6 +9,8 @@ export interface GroupWriteAuthority {
   assertOperation(): void;
   /** This HTTP/control request, separate from the operation retained across human review. */
   assertRequest(): void;
+  /** Host-derived identity fence for verified privilege-reducing departure cleanup only. */
+  assertDepartureIdentity?(): void;
 }
 
 export interface GroupWriteScope {
@@ -19,9 +21,13 @@ export interface GroupWriteScope {
   targetPrepared?: boolean;
   bindMembership?(membership: GroupProjectMembership, address: string): void;
   membershipChanged?(membership: GroupProjectMembership): void;
+  confirmDepartures?(addresses: readonly string[], membership: GroupProjectMembership): void;
+  departureCheck?(address: string): void;
 }
 
 const writes = new AsyncLocalStorage<GroupWriteScope>();
+export function withoutGroupWriteScope<T>(run: () => T): T { return writes.exit(run); }
+
 export function withGroupWriteScope<T>(scope: GroupWriteScope, run: () => Promise<T>): Promise<T> {
   return writes.run(scope, async () => {
     try { scope.check(); return await run(); }
@@ -52,4 +58,18 @@ export function beforeGroupWriteEffect(id: string, effect: string): void {
 export function groupWritePrecondition(id: string, effect: string): SettingsCommitPrecondition | undefined {
   if (!currentGroupWriteScope(id)) return undefined;
   return { prepare: async () => { assertGroupWriteCurrent(id); }, check: () => beforeGroupWriteEffect(id, effect) };
+}
+
+/** Only Off on an actually departed address can use the independent identity fence. */
+export function departedRoleRevocationPrecondition(id: string, address: string): SettingsCommitPrecondition | undefined {
+  const scope = currentGroupWriteScope(id);
+  if (!scope?.departureCheck) return undefined;
+  const check = () => {
+    if (currentGroupWriteScope(id) !== scope) throw new Error('The departure cleanup scope changed.');
+    scope.departureCheck!(address);
+    scope.effects.add('role-cleanup');
+  };
+  // The host callback refuses unverified departures; callers cannot mint one from args.
+  try { scope.departureCheck(address); } catch { return undefined; }
+  return { prepare: async () => { check(); }, check };
 }

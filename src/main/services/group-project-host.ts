@@ -57,7 +57,7 @@ import { formatAgentAddress } from '../../shared/agent-address';
 import { callerGrants } from './clubhouse-mcp/grant-check';
 import { getAgentGrantRevision } from './agent-grants-store';
 import { ControlRequestError } from './annex-control';
-import { assertGroupWriteCurrent, currentGroupWriteScope, groupWritePrecondition, withGroupWriteScope, type GroupWriteAuthority, type GroupWriteScope } from './group-project-write-authority';
+import { assertGroupWriteCurrent, currentGroupWriteScope, groupWritePrecondition, withGroupWriteScope, withoutGroupWriteScope, type GroupWriteAuthority, type GroupWriteScope } from './group-project-write-authority';
 
 export type GroupProjectHostErrorCode =
   | 'not_found' | 'changed' | 'invalid' | 'network_unavailable' | 'out_of_scope'
@@ -180,7 +180,19 @@ interface WriteProvenance {
   version: 1; authorityKey: string; payloadHash: string; phase: 'claimed' | 'settled' | 'uncertain';
   policy?: string; policyRevision?: string; memberWitness?: string;
 }
-interface AppliedWrite { machine: string; id: string; result: WriteResult; at: string; provenance?: WriteProvenance }
+interface AppliedWrite { machine: string; id: string; result: WriteResult; at: string; queuedAt?: string; provenance?: WriteProvenance }
+interface AppliedStore extends StoredList<AppliedWrite> { watermarks?: Record<string, number> }
+/** An in-flight or uncertain receipt is never an eviction candidate. */
+function protectedReceipt(record: AppliedWrite, now: number): boolean {
+  if (record.provenance && record.provenance.phase !== 'settled') return true;
+  if (record.result?.status === 'needs_approval') return !Number.isFinite(Date.parse(record.result.expiresAt)) || Date.parse(record.result.expiresAt) > now;
+  return record.result?.status !== 'applied' && record.result?.status !== 'refused';
+}
+function receiptQueueTime(record: AppliedWrite): number {
+  const queued = Date.parse(record.queuedAt ?? '');
+  // Older private records lack queuedAt. Admission allowed at most 30s future skew.
+  return Number.isFinite(queued) ? queued : Date.parse(record.at) + 30_000;
+}
 
 const APPLIED_MAX = 2000;
 const APPLIED_TTL_MS = 7 * 24 * 60 * 60 * 1000;
@@ -313,6 +325,7 @@ class GroupProjectHostService {
   private senderChains = new Map<string, Promise<unknown>>();
   private replicaTombstones: ReplicaTombstone[] | null = null;
   private appliedWrites: AppliedWrite[] | null = null;
+  private appliedWatermarks: Record<string, number> = {};
   private writeGeneration = 0;
   /** Changes made here that their hosts applied or refused, lately (#3550). Waiting ones are the outbox. */
   private settled: GroupProjectOperation[] | null = null;
@@ -408,7 +421,7 @@ class GroupProjectHostService {
   private emit(change: GroupProjectChange): void {
     for (const listener of this.listeners) {
       try {
-        listener(change);
+        withoutGroupWriteScope(() => listener(change));
       } catch {
         // telemetry-exempt: a listener's failure isn't the writer's; listeners report their own
       }
@@ -728,7 +741,14 @@ class GroupProjectHostService {
       if (sameJson(current, next)) return { membership: current, seq: await this.seqOf(id) };
       const seq = await reserve();
       await writeMembershipFile(id, next);
-      departed.push(...confirmedDepartures(current, next));
+      const candidates = confirmedDepartures(current, next);
+      departed.push(...candidates);
+      const scope = currentGroupWriteScope(id);
+      if (scope?.confirmDepartures && candidates.length) {
+        // Verify the saved departure against the native resolver, not the patch's assertion.
+        const remaining = await this.resolveMembers(id);
+        scope.confirmDepartures(candidates.filter(address => !remaining.some(member => member.address === address)), next);
+      }
       const removed = current.explicit.filter((entry) => parseAgentAddress(entry.address).machine
         && !current.excluded.some((e) => e.address === entry.address)
         && (!next.explicit.some((e) => e.address === entry.address) || next.excluded.some((e) => e.address === entry.address)));
@@ -1645,7 +1665,7 @@ class GroupProjectHostService {
   private emitOperations(groupProjectId: string): void {
     for (const listener of this.operationListeners) {
       try {
-        listener(groupProjectId);
+        withoutGroupWriteScope(() => listener(groupProjectId));
       } catch {
         // telemetry-exempt: a status listener failing must not fail the change
       }
@@ -2009,12 +2029,16 @@ class GroupProjectHostService {
       const address = item.author.agentId ? formatAgentAddress({ agentId: parseAgentAddress(item.author.agentId).agentId, machine: sender }) : undefined;
       const policy = address ? canonical(callerGrants(address)) : undefined;
       const revision = address ? getAgentGrantRevision(address) : undefined;
+      const identity = () => {
+        authority.assertRequest();
+        if (this.link !== link || this.writeGeneration !== generation) throw new Error('group_write_authority_retired');
+      };
       const original = () => {
-        if (this.link !== link || this.writeGeneration !== generation
-          || address && (canonical(callerGrants(address)) !== policy || getAgentGrantRevision(address) !== revision)) throw new Error('group_write_authority_retired');
+        identity();
+        if (address && (canonical(callerGrants(address)) !== policy || getAgentGrantRevision(address) !== revision)) throw new Error('group_write_authority_retired');
       };
       return { key: authority.key, assertOperation: () => { authority.assertOperation(); original(); },
-        assertRequest: () => { authority.assertRequest(); original(); } };
+        assertRequest: original, assertDepartureIdentity: identity };
     }) : undefined;
     return this.serial(this.senderChains, sender, async () => {
       authority?.assertRequest();
@@ -2032,9 +2056,51 @@ class GroupProjectHostService {
 
   private async loadApplied(): Promise<AppliedWrite[]> {
     if (!this.appliedWrites) {
-      this.appliedWrites = (await readJsonFile(networkAppliedPath(), (): StoredList<AppliedWrite> => ({ version: 1, items: [] }), validateStoredList<AppliedWrite>)).items;
+      const stored = await readJsonFile(networkAppliedPath(), (): AppliedStore => ({ version: 1, items: [], watermarks: {} }), value => {
+        const list = validateStoredList<AppliedWrite>(value);
+        const watermarks = (value as AppliedStore).watermarks ?? {};
+        if (!watermarks || typeof watermarks !== 'object' || Array.isArray(watermarks)
+          || Object.values(watermarks).some(time => typeof time !== 'number' || !Number.isFinite(time))) throw new Error('The write receipt watermark is unreadable.');
+        return { ...list, watermarks };
+      });
+      this.appliedWrites = stored.items;
+      this.appliedWatermarks = stored.watermarks;
     }
     return this.appliedWrites;
+  }
+
+  /** Atomically make bounded room and advance each evicted sender's replay barrier. */
+  private async saveAppliedRecord(record: AppliedWrite, check?: () => void): Promise<void> {
+    await this.serial(this.fileChains, 'applied', async () => {
+      const now = Date.now(), current = await this.loadApplied();
+      const replacing = current.some(item => item.machine === record.machine && item.id === record.id);
+      const marks = { ...this.appliedWatermarks };
+      const advance = (item: AppliedWrite) => {
+        const time = receiptQueueTime(item);
+        if (!Number.isFinite(time)) throw new Error('The old receipt cannot be safely retired.');
+        marks[item.machine] = Math.max(marks[item.machine] ?? -Infinity, time);
+      };
+      const items = current.filter(item => {
+        if (item.machine === record.machine && item.id === record.id) return false;
+        if (!protectedReceipt(item, now) && now - Date.parse(item.at) >= APPLIED_TTL_MS) { advance(item); return false; }
+        return true;
+      });
+      while (items.length >= APPLIED_MAX) {
+        let oldest = -1;
+        for (let index = 0; index < items.length; index++) {
+          if (protectedReceipt(items[index], now)) continue;
+          if (oldest < 0 || Date.parse(items[index].at) < Date.parse(items[oldest].at)) oldest = index;
+        }
+        if (oldest < 0) throw new GroupProjectHostError('queue_full', 'All native write receipts are pending or uncertain; this write was not started.');
+        advance(items[oldest]); items.splice(oldest, 1);
+      }
+      if (!replacing && receiptQueueTime(record) <= (marks[record.machine] ?? -Infinity)) throw outcomeUnknown('This request predates the sender replay watermark. It was not repeated; its old outcome is unavailable.');
+      // Once a watermark's entire original request window is expired, the age fence suffices.
+      for (const [machine, time] of Object.entries(marks)) if (now - time > APPLIED_TTL_MS + 30_000) delete marks[machine];
+      const precondition = check ? { prepare: async () => { check(); }, check } : undefined;
+      await writeJsonFile(networkAppliedPath(), { version: 1, items: [...items, record], watermarks: marks } satisfies AppliedStore, precondition ? { precondition } : {});
+      this.appliedWrites = [...items, record]; this.appliedWatermarks = marks;
+    });
   }
 
   /**
@@ -2059,13 +2125,13 @@ class GroupProjectHostService {
         || earlier.provenance.policy !== policy() || earlier.provenance.policyRevision !== policyRevision())) {
         throw outcomeUnknown('The original write authority or operation changed; no operation was resubmitted.');
       }
-      const records = (await this.loadApplied()).filter(record => now - Date.parse(record.at) < APPLIED_TTL_MS);
-      if (!earlier && records.length >= APPLIED_MAX) return refused('The host receipt store is full; this write was not started.');
+      if (!earlier && Date.parse(item.queuedAt) <= (this.appliedWatermarks[machine] ?? -Infinity)) throw outcomeUnknown('This request predates the sender replay watermark; no operation was repeated.');
       const provenance: WriteProvenance = earlier?.provenance ? { ...earlier.provenance, phase: 'claimed' }
         : { version: 1, authorityKey: authority.key, payloadHash, phase: 'claimed', policy: policy(), policyRevision: policyRevision() };
       const link = this.link, generation = this.writeGeneration;
       let membership: GroupProjectMembership | undefined;
       let memberAddress: string | undefined;
+      const verifiedDepartures = new Set<string>();
       const memberWitness = (current: GroupProjectMembership, who: string) => hash({
         autoJoin: current.autoJoin, includeLinkedComputers: current.includeLinkedComputers, membershipPolicy: current.membershipPolicy,
         excluded: current.excluded.some(entry => entry.address === who),
@@ -2076,6 +2142,7 @@ class GroupProjectHostService {
       const scope: GroupWriteScope = { groupProjectId: item.groupProjectId, active: true, effects: new Set(),
         check: () => {
           authority.assertRequest();
+          if (memberAddress && verifiedDepartures.has(memberAddress)) throw new Error('The original writer left this group project.');
           if (this.link !== link || this.writeGeneration !== generation || !this.link?.isMember(machine)
             || policy() !== provenance.policy || policyRevision() !== provenance.policyRevision
             || membership && memberAddress && memberWitness(membership, memberAddress) !== provenance.memberWitness) throw new Error('The original group write authority was retired.');
@@ -2091,6 +2158,22 @@ class GroupProjectHostService {
           provenance.memberWitness = witness;
         },
         membershipChanged: current => { membership = structuredClone(current); },
+        confirmDepartures: (addresses, current) => {
+          (authority.assertDepartureIdentity ?? authority.assertRequest)();
+          if (!membership || canonical(membership) !== canonical(current)) throw new Error('The saved departure changed.');
+          for (const departed of addresses) verifiedDepartures.add(departed);
+          if (memberAddress && verifiedDepartures.has(memberAddress)) provenance.memberWitness = memberWitness(current, memberAddress);
+        },
+        departureCheck: departed => {
+          (authority.assertDepartureIdentity ?? authority.assertRequest)();
+          const project = groupProjectRegistry.getSync(item.groupProjectId);
+          if (!scope.active || !verifiedDepartures.has(departed) || !membership || !project || this.isReplica(project)
+            || project.scope?.reach !== 'network' || this.link !== link || this.writeGeneration !== generation
+            || !this.link?.isMember(machine)
+            || membership.explicit.some(entry => entry.address === departed) && !membership.excluded.some(entry => entry.address === departed)) {
+            throw new Error('The original verified departure is no longer current.');
+          }
+        },
       };
       if (earlier && earlier.provenance?.phase !== 'settled') throw outcomeUnknown();
       if (earlier && earlier.result.status !== 'needs_approval') return withGroupWriteScope(scope, async () => {
@@ -2105,19 +2188,17 @@ class GroupProjectHostService {
         scope.check();
         return earlier.result;
       });
-      const persist = async (result: WriteResult, phase: WriteProvenance['phase']) => this.serial(this.fileChains, 'applied', async () => {
-        const current = await this.loadApplied();
-        const record: AppliedWrite = { machine, id: item.id, result, at: new Date(now).toISOString(),
-          provenance: { ...provenance, phase } };
-        const items = [...current.filter(record => now - Date.parse(record.at) < APPLIED_TTL_MS && !(record.machine === machine && record.id === item.id)), record];
-        const precondition = phase === 'claimed' ? { prepare: async () => { scope.check(); }, check: scope.check } : undefined;
-        await writeJsonFile(networkAppliedPath(), { version: 1, items } satisfies StoredList<AppliedWrite>, precondition ? { precondition } : {});
-        this.appliedWrites = items;
-      });
+      const persist = async (result: WriteResult, phase: WriteProvenance['phase']) => this.saveAppliedRecord({
+        machine, id: item.id, result, queuedAt: item.queuedAt, at: new Date(now).toISOString(), provenance: { ...provenance, phase },
+      }, phase === 'claimed' ? scope.check : undefined);
       // A durable pre-effect claim makes a lost/failed settlement non-replayable.
       // No callback or wire-supplied authority is stored in this private ledger.
       const unknown = refused('The write outcome is unknown. No effects will be repeated; inspect the original host before making a new request.');
-      await persist(unknown, 'claimed');
+      try { await persist(unknown, 'claimed'); }
+      catch (error) {
+        if (error instanceof GroupProjectHostError && error.code === 'queue_full') return refused(error.message);
+        throw error;
+      }
       return withGroupWriteScope(scope, async () => {
         let result: WriteResult, uncertain = false;
         try { result = await this.applyRemoteWrite(machine, item, earlier?.result.status === 'needs_approval' ? earlier.result.requestId : undefined, scope.check); }
@@ -2136,7 +2217,10 @@ class GroupProjectHostService {
       });
     });
     const earlier = (await this.loadApplied()).find((a) => a.machine === machine && a.id === item.id);
+    if (earlier?.provenance && earlier.provenance.phase !== 'settled') throw outcomeUnknown();
     if (earlier && earlier.result.status !== 'needs_approval') return earlier.result;
+    if (!earlier && Date.parse(item.queuedAt) <= (this.appliedWatermarks[machine] ?? -Infinity)) throw outcomeUnknown('This request predates the sender replay watermark.');
+
     const result = await this.applyRemoteWrite(machine, item, earlier?.result.status === 'needs_approval' ? earlier.result.requestId : undefined);
     if (result.status === 'applied') {
       // Durable before it's answered: a failed flush answers nothing, saves no receipt, and the
@@ -2144,13 +2228,8 @@ class GroupProjectHostService {
       await groupProjectRegistry.flush();
       await getBulletinBoard(item.groupProjectId).flush();
     }
-    await this.serial(this.fileChains, 'applied', async () => {
-      const now = Date.now();
-      const items = [...(await this.loadApplied()).filter((a) => now - Date.parse(a.at) < APPLIED_TTL_MS && !(a.machine === machine && a.id === item.id)), { machine, id: item.id, result, at: new Date(now).toISOString() }]
-        .slice(-APPLIED_MAX);
-      await writeJsonFile(networkAppliedPath(), { version: 1, items } satisfies StoredList<AppliedWrite>);
-      this.appliedWrites = items;
-    });
+    await this.saveAppliedRecord({ machine, id: item.id, queuedAt: item.queuedAt, result, at: new Date().toISOString() });
+
     return result;
   }
 
@@ -2312,6 +2391,7 @@ class GroupProjectHostService {
     this.senderChains.clear();
     this.replicaTombstones = null;
     this.appliedWrites = null;
+    this.appliedWatermarks = {};
     this.settled = null;
     this.operationListeners.clear();
   }
