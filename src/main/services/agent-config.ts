@@ -1652,6 +1652,38 @@ export function peekCachedDurableConfig(projectPath: string, agentId: string): R
   return agent ? structuredClone(agent) : null;
 }
 
+/** L-only read ceiling, matching delete-patch-plan's cumulative 5,000-row inventory bound. Not a creation limit. */
+export const CACHED_DURABLE_CONFIGS_MAX_AGENTS = 5_000;
+export const CACHED_DURABLE_CONFIGS_MAX_BYTES = 4 * 1024 * 1024;
+export type CachedDurableConfigsSnapshot = { state: 'unloaded'; current(): boolean }
+  | { state: 'too_large' }
+  | { state: 'loaded'; agents: readonly DurableAgentConfig[]; current(): boolean };
+function cachedInventoryFingerprint(entry: CacheEntry): string | null {
+  if (entry.agents.length > CACHED_DURABLE_CONFIGS_MAX_AGENTS) return null;
+  const bytes = JSON.stringify(entry.agents);
+  if (Buffer.byteLength(bytes) > CACHED_DURABLE_CONFIGS_MAX_BYTES) return null;
+  return createHash('sha256').update(bytes).digest('hex');
+}
+function cachedInventoryCurrent(projectPath: string, entry: CacheEntry | undefined, revision: number | undefined, generation: number, fingerprint?: string): () => boolean {
+  let retired = false;
+  return () => {
+    if (retired) return false;
+    const actual = configCache.get(projectPath);
+    if (actual !== entry || configGeneration !== generation || actual && (actual.revision !== revision || cachedInventoryFingerprint(actual) !== fingerprint)) retired = true;
+    return !retired;
+  };
+}
+/** Main-private peek of one already-admitted registered projectPath. Never loads, recovers, watches, flushes or writes. */
+export function peekCachedDurableConfigs(projectPath: string): CachedDurableConfigsSnapshot {
+  if (typeof projectPath !== 'string' || !path.isAbsolute(projectPath) || projectPath.length > 4096 || projectPath.includes('\0')) throw new Error('Invalid registered cache scope');
+  const entry = configCache.get(projectPath), generation = configGeneration;
+  if (!entry) return { state: 'unloaded', current: cachedInventoryCurrent(projectPath, undefined, undefined, generation) };
+  // Count and byte admission precede the detached deep copy. Refusal never returns partial rows.
+  const fingerprint = cachedInventoryFingerprint(entry);
+  if (fingerprint === null) return { state: 'too_large' };
+  return { state: 'loaded', agents: structuredClone(entry.agents), current: cachedInventoryCurrent(projectPath, entry, entry.revision, generation, fingerprint) };
+}
+
 export interface AgentConnectionCacheDisplay {
   scope: 'host-session-cache';
   availability: 'loaded' | 'not-loaded' | 'not-in-loaded-index' | 'namespace-unconfirmed' | 'invalid' | 'changed';

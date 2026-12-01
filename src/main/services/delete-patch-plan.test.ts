@@ -52,6 +52,20 @@ beforeEach(async () => {
 });
 afterEach(async () => { await fs.rm(state.base, { recursive: true, force: true }); });
 
+it.each([5_000, 5_001])('retains the cumulative registered-project inventory ceiling at %s rows', async total => {
+  rows.set('p', [config('root', projects[0].path), ...Array.from({ length: 2_499 }, (_, index) => config(`p-${index}`, projects[0].path))]);
+  rows.set('q', Array.from({ length: total - 2_500 }, (_, index) => config(`q-${index}`, projects[1].path)));
+  await write();
+  if (total === 5_001) {
+    await expect(prepare()).rejects.toThrow('patch_plan_inventory_limit');
+    expect(inspect).not.toHaveBeenCalled();
+  } else {
+    const plan = await prepare();
+    expect(plan.targets).toEqual([{ projectId: 'p', agentId: 'root' }]);
+    expect(inspect).toHaveBeenCalledTimes(1);
+  }
+});
+
 it('builds save-patch review and exact original resolver from host IDs, keeping force false and all visible helpers', async () => {
   const plan = await prepare();
   expect(plan.review.items[0]).toMatchObject({ mode: 'save-patch', status: 'ready', worktree: 'delete', force: false, helpers: 'dispose', target: { project: projects[0].path, agentId: 'root' } });
