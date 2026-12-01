@@ -116,7 +116,7 @@ export function PermissionCard({ request, plan, queueSize, agentName, extras, on
   };
 
   const choose = (opt: PermissionOption | undefined) => {
-    if (!opt || answered) return;
+    if (!opt || ('truncated' in request && ALLOW_KINDS.has(opt.kind)) || answered) return;
     if (planEmpty && ALLOW_KINDS.has(opt.kind)) return;
     setAnswered(true);
     const sent = extrasFor(opt);
@@ -166,7 +166,7 @@ export function PermissionCard({ request, plan, queueSize, agentName, extras, on
       <button
         key={opt.optionId}
         type="button"
-        disabled={answered || (planEmpty && ALLOW_KINDS.has(opt.kind))}
+        disabled={answered || ((planEmpty || 'truncated' in request) && ALLOW_KINDS.has(opt.kind))}
         onClick={(e) => { if (!isRepeatClick(e)) choose(opt); }}
         onKeyDown={swallowHeldKey}
         className={`flex items-center gap-2.5 ${full ? 'min-h-[30px] py-1' : 'h-[30px]'} px-2 rounded-md text-[12.5px] text-left disabled:opacity-50 min-w-0 ${isPrimary ? 'bg-surface-0 text-ctp-text ring-1 ring-surface-1' : 'text-ctp-subtext1 hover:bg-surface-0/60'}`}

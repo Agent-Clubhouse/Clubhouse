@@ -1,3 +1,4 @@
+import { PendingChatRequestError } from '../../shared/chat';
 import receiptFixture from '../../../test/fixtures/annex-mobile/command-receipts-v1.json';
 import { describe, expect, it, vi } from 'vitest';
 import type { AgentRuntime, ChatEvent } from '../../shared/chat';
@@ -412,6 +413,33 @@ describe('mobile validation and chat dispatch', () => {
     }
     expect(vi.mocked(rt.respondPermission).mock.calls).toEqual(options.map((o) => ['p', o.optionId]));
   });
+  it('forwards deny feedback and edited input only when the live provider supports them', async () => {
+    const options = [{ optionId: 'once', kind: 'allow_once' }, { optionId: 'no', kind: 'reject_once' }];
+    const rt = runtime([event('permission_request', { requestId: 'p', options })]);
+    rt.getCapabilities = () => ({ permissionExtras: { denyMessage: true, updatedInput: true } }) as never;
+    const base = command(new MobileCommandService(), { type: 'chat.permission', requestId: 'p', optionId: 'no', extras: { message: 'Please revise' } });
+    expect(parseMobileCommand(base)).toMatchObject({ extras: { message: 'Please revise' } });
+    await executeChatCommand(base as any, rt, async () => true);
+    expect(rt.respondPermission).toHaveBeenLastCalledWith('p', 'no', { message: 'Please revise' });
+    const edited = { ...base, optionId: 'once', extras: { updatedInput: { plan: 'Reviewed edits' } } };
+    await executeChatCommand(edited as any, rt, async () => true);
+    expect(rt.respondPermission).toHaveBeenLastCalledWith('p', 'once', edited.extras);
+    await expect(executeChatCommand({ ...base, optionId: 'once' } as any, rt, async () => true)).rejects.toMatchObject({ code: 'permission_extra_not_supported' });
+    rt.getCapabilities = () => ({}) as never;
+    await expect(executeChatCommand(base as any, rt, async () => true)).rejects.toMatchObject({ code: 'permission_extra_not_supported' });
+    expect(() => parseMobileCommand({ ...base, extras: { message: 7 } })).toThrow('invalid_command');
+    expect(() => parseMobileCommand({ ...base, extras: { unknown: true } })).toThrow('invalid_command');
+  });
+
+  it('reports a lost runtime claim as refused rather than answered', async () => {
+    const rt = runtime([event('permission_request', { requestId: 'p', options: [{ optionId: 'once', kind: 'allow_once' }] }), event('question', { requestId: 'q' }, 2)]);
+    vi.mocked(rt.respondPermission).mockRejectedValue(new PendingChatRequestError());
+    vi.mocked(rt.answerQuestion).mockRejectedValue(new PendingChatRequestError());
+    for (const extra of [{ type: 'chat.permission', requestId: 'p', optionId: 'once' }, { type: 'chat.question', requestId: 'q', answers: {} }]) {
+      await expect(executeChatCommand(command(new MobileCommandService(), extra) as any, rt, async () => true)).rejects.toMatchObject({ code: 'pending_request_not_found', statusCode: 409 });
+    }
+  });
+
   it('approves a large request only for a device that fetched it whole, with the options it was sent (#2731)', async () => {
     const options = [{ optionId: 'once', kind: 'allow_once' }, { optionId: 'no', kind: 'reject_once' }];
     const rt = runtime([event('permission_request', { requestId: 'big', title: 'Write', rawInput: { content: 'x'.repeat(300 * 1024) }, options })]);

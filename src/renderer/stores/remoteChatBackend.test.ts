@@ -61,6 +61,28 @@ describe('chat for an agent on another desktop (#2390)', () => {
     expect((await readRemoteTranscript(NS)).live).toBe(false);
   });
 
+  it('loads a pending preview whole before forwarding its digest and supported feedback', async () => {
+    const preview = ev(9, 'permission_request', { requestId: 'full-review', truncated: { originalBytes: 400000 } });
+    const full = ev(9, 'permission_request', { requestId: 'full-review', rawInput: { content: 'complete input' } });
+    chatPage.mockResolvedValueOnce({ events: [preview], pendingPermissions: [preview] }).mockResolvedValueOnce({ event: full, digest: 'sha256:full' });
+    const result = await readRemoteTranscript(NS);
+    expect(result.events).toEqual([{ ...full, agentId: NS }]);
+    expect(chatPage).toHaveBeenLastCalledWith(SAT, 'durable_chat', { fullEventSeq: 9, sessionId: 'sess_live' });
+    expect(chatAnswer).not.toHaveBeenCalled();
+    await remoteChat.respondPermission(NS, 'sess_live', 'full-review', 'no', undefined, { message: 'Change the plan' });
+    expect(chatAnswer).toHaveBeenLastCalledWith(SAT, expect.objectContaining({ reviewedDigest: 'sha256:full', extras: { message: 'Change the plan' } }));
+  });
+
+  it.each(['fetch failure', 'changed identity'])('keeps a preview incomplete after %s', async (failure) => {
+    const preview = ev(10, 'permission_request', { requestId: `incomplete-${failure}`, truncated: { originalBytes: 400000 } });
+    chatPage.mockResolvedValueOnce({ events: [preview] });
+    if (failure === 'fetch failure') chatPage.mockRejectedValueOnce(new Error('offline'));
+    else chatPage.mockResolvedValueOnce({ event: { ...preview, sessionId: 'another-session' }, digest: 'sha256:wrong' });
+    expect((await readRemoteTranscript(NS)).events).toEqual([{ ...preview, agentId: NS }]);
+    await remoteChat.respondPermission(NS, 'sess_live', `incomplete-${failure}`, 'no');
+    expect(chatAnswer.mock.calls.at(-1)![1]).not.toHaveProperty('reviewedDigest');
+  });
+
   it('sends commands to that desktop with the session, and throws a refusal\'s message', async () => {
     await expect(remoteChat.send(NS, 'sess_live', 'hi', 'auto')).resolves.toEqual({ delivery: 'prompt', messageId: 'msg_1' });
     expect(chatCommand).toHaveBeenCalledWith(SAT, { type: 'chat.send', agentId: 'durable_chat', sessionId: 'sess_live', text: 'hi', delivery: 'auto' });

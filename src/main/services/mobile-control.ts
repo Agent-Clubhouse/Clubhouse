@@ -1,3 +1,4 @@
+import { PendingChatRequestError } from '../../shared/chat';
 import { canonical } from '../../shared/canonical';
 import { isAutoBudgetPolicy } from '../../shared/helper-auto-budget';
 import { AgentResumeError, AgentTransitionError } from './agent-transition';
@@ -32,7 +33,7 @@ export const MOBILE_COMMAND_FIELDS: Readonly<Record<MobileCommand['type'], reado
   'chat.send': ['agentId', 'sessionId', 'text', 'delivery', 'attachmentIds'],
   'chat.interrupt': ['agentId', 'sessionId'],
   'chat.queue.remove': ['agentId', 'sessionId', 'messageIds'],
-  'chat.permission': ['agentId', 'sessionId', 'requestId', 'optionId', 'reviewedDigest'],
+  'chat.permission': ['agentId', 'sessionId', 'requestId', 'optionId', 'reviewedDigest', 'extras'],
   'chat.question': ['agentId', 'sessionId', 'requestId', 'answers'],
   'chat.setModel': ['agentId', 'sessionId', 'model', 'effort'],
   'chat.setLevel': ['agentId', 'sessionId', 'level'],
@@ -63,7 +64,7 @@ export const MOBILE_COMMAND_FIELDS: Readonly<Record<MobileCommand['type'], reado
   'helperRouting.update': ['revision', 'scope', 'projectId', 'cells', 'reset', 'auto', 'copilotAuto', 'autoBudgetPolicy'],
 };
 /** Fields a command may leave out. Every agent.update setting is optional, but it needs at least one. */
-const OPTIONAL = new Set(['followUp', 'reviewedDigest', 'delivery', 'message', 'resume', 'model', 'orchestrator', 'attachmentIds', 'force', 'effort', 'cells', 'reset', 'expectedProvider', 'expectedSessionId', 'waitForStopped', 'fresh', 'whenTurnEnds', 'updateMode']);
+const OPTIONAL = new Set(['extras', 'followUp', 'reviewedDigest', 'delivery', 'message', 'resume', 'model', 'orchestrator', 'attachmentIds', 'force', 'effort', 'cells', 'reset', 'expectedProvider', 'expectedSessionId', 'waitForStopped', 'fresh', 'whenTurnEnds', 'updateMode']);
 const ROUTING_OPTIONAL = new Set(['projectId', 'auto', 'copilotAuto', 'autoBudgetPolicy']);
 const CREATE_OPTIONAL = new Set(['managed', 'templateId', 'blank', 'orchestrator', 'model', 'persona', 'freeAgentMode', 'access', 'useWorktree', 'mcpIds', 'branchName', 'branchFrom', 'folderName', 'orchestration']);
 /** Commands whose fields are all optional, with at least one set: Settings > Dispatcher's (#3206). */
@@ -92,6 +93,10 @@ export function parseMobileCommand(value: unknown): MobileCommand {
   for (const key of fields) {
     const v = value[key];
     if (isOptionalCommandField(type, key) && v === undefined) continue;
+    if (key === 'extras') {
+      if (!record(v) || Object.keys(v).some(k => !['message', 'updatedInput'].includes(k)) || v.message !== undefined && typeof v.message !== 'string') throw new MobileControlError('invalid_command', 400);
+      continue;
+    }
     if (key === 'followUp') { if (v !== 'recheck' && v !== 'sleep') throw new MobileControlError('invalid_command', 400); continue; }
     if (key === 'contractVersion') { if (v !== 2) throw new MobileControlError('unsupported_version', 400); continue; }
     if (type === 'agent.spawn' && key === 'parentAgentId') {
@@ -372,10 +377,19 @@ export async function executeChatCommand(command: Extract<MobileCommand, { sessi
       throw new MobileControlError('incomplete_representation', 409, 'rejected', hasSupportedDeny(request.data.options) ? INCOMPLETE_APPROVE_REFUSED : INCOMPLETE_APPROVE_REFUSED_DESKTOP_ONLY);
     }
     if (!option || !activeOption || activeOption.kind !== option.kind) throw new MobileControlError('pending_request_not_found');
-    await runtime.respondPermission(command.requestId, command.optionId);
+    const extras = command.extras;
+    const supports = runtime.getCapabilities?.()?.permissionExtras;
+    if (extras?.message !== undefined && (!supports?.denyMessage || !DENY_OPTION_KINDS.has(option.kind))
+      || extras?.updatedInput !== undefined && (!supports?.updatedInput || DENY_OPTION_KINDS.has(option.kind))) throw new MobileControlError('permission_extra_not_supported', 409);
+    try {
+      if (extras === undefined) await runtime.respondPermission(command.requestId, command.optionId);
+      else await runtime.respondPermission(command.requestId, command.optionId, extras);
+    }
+    catch (error) { if (error instanceof PendingChatRequestError) throw new MobileControlError('pending_request_not_found', 409); throw error; }
   } else {
     if (!pending.pendingQuestions.some((e) => e.data.requestId === command.requestId) || !runtime.hasPendingQuestion?.(command.requestId)) throw new MobileControlError('pending_request_not_found');
-    await runtime.answerQuestion(command.requestId, command.answers);
+    try { await runtime.answerQuestion(command.requestId, command.answers); }
+    catch (error) { if (error instanceof PendingChatRequestError) throw new MobileControlError('pending_request_not_found', 409); throw error; }
   }
   return { answered: true, requestId: command.requestId };
 }

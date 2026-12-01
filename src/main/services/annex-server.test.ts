@@ -616,6 +616,18 @@ const availabilityRoute = vi.hoisted(() => ({ read: vi.fn(), change: vi.fn() }))
 vi.mock('./host-availability-host', () => ({ hostAvailability: { read: availabilityRoute.read }, changeHostAvailability: availabilityRoute.change }));
 
 describe('annex-server', () => {
+  it('keeps live permission requests pending when only the Annex server stops', async () => {
+    const pending = permissionQueue.createPermission('transport-stop', 'Bash', { command: 'review me' }, undefined, 60_000);
+    const decision = vi.fn();
+    void pending.decision.then(decision);
+    annexServer.stop();
+    await Promise.resolve();
+    expect(decision).not.toHaveBeenCalled();
+    expect(permissionQueue.listPending()).toContainEqual(expect.objectContaining({ requestId: pending.requestId }));
+    permissionQueue.resolvePermission(pending.requestId, 'deny');
+    expect(await pending.decision).toBe('deny');
+  });
+
   describe('synthetic snapshot version encoding', () => {
     it('keeps bootstrap and refresh on the selected shape without mutating the shared build', () => {
       const built = {
@@ -703,6 +715,7 @@ describe('annex-server', () => {
 
   afterEach(() => {
     annexServer.stop();
+    permissionQueue.reset(); // Test isolation; transport shutdown deliberately preserves live requests.
     annexServer._testing.setPinReusable(false);
   });
 

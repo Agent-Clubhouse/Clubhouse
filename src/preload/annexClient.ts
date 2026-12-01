@@ -91,7 +91,7 @@ export const annexClient = {
   controllerChatSessions: (machine: string): Promise<ControllerReadResult<ControllerChatSessions>> =>
     ipcRenderer.invoke(IPC.ANNEX_CLIENT.CONTROLLER_CHAT_SESSIONS, machine),
   /** A page of a satellite chat agent's transcript and state (#2390). */
-  chatPage: (satelliteId: string, agentId: string, opts?: { beforeSeq?: number; limit?: number }): Promise<unknown> =>
+  chatPage: (satelliteId: string, agentId: string, opts?: { beforeSeq?: number; limit?: number; fullEventSeq?: number; sessionId?: string; permissionRequestId?: string }): Promise<unknown> =>
     ipcRenderer.invoke(IPC.ANNEX_CLIENT.CHAT_PAGE, satelliteId, agentId, opts ?? {}),
   /** Sends a chat command (chat.send, chat.permission, …) for a satellite's agent; answers its receipt (#2390). */
   mobileRead: (satelliteId: string, resource: 'agent-settings' | 'create-options' | 'dispatcher-settings' | 'helper-routing', id?: string) =>
@@ -106,8 +106,8 @@ export const annexClient = {
     ipcRenderer.invoke(IPC.ANNEX_CLIENT.RUNTIME_SWITCH, satelliteId, agentId, mode, expectedRuntime),
   chatCommand: (satelliteId: string, command: Record<string, unknown>): Promise<unknown> =>
     ipcRenderer.invoke(IPC.ANNEX_CLIENT.CHAT_COMMAND, satelliteId, command),
-  respondPermission: (satelliteId: string, agentId: string, requestId: string, decision: 'allow' | 'deny'): Promise<PermissionResolveOutcome> =>
-    ipcRenderer.invoke(IPC.ANNEX_CLIENT.RESPOND_PERMISSION, satelliteId, agentId, requestId, decision),
+  respondPermission: (satelliteId: string, agentId: string, requestId: string, decision: 'allow' | 'deny', reviewedDigest?: string): Promise<PermissionResolveOutcome> =>
+    ipcRenderer.invoke(IPC.ANNEX_CLIENT.RESPOND_PERMISSION, satelliteId, agentId, requestId, decision, ...(reviewedDigest ? [reviewedDigest] : [])),
   operationReceipt: (satelliteId: string, id: string): Promise<unknown> =>
     ipcRenderer.invoke(IPC.ANNEX_CLIENT.OPERATION_RECEIPT, satelliteId, id),
   gitOperation: (satelliteId: string, projectId: string, params: { operation: string; [key: string]: unknown }): Promise<unknown> =>

@@ -517,3 +517,8 @@ export interface ChatHandshakeRetryResult {
   /** Opaque identity for this check only. It confers no authority or readiness. */
   contextId?: string;
 }
+
+/** A stale/competing answer must never be acknowledged as applied. */
+export class PendingChatRequestError extends Error {
+  constructor() { super('This request was already answered or has ended.'); this.name = 'PendingChatRequestError'; }
+}
