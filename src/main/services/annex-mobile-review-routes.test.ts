@@ -3,7 +3,6 @@
 import { reviewApprovalView } from '../../shared/approval-routing';
 import { ClaudeCodeProvider } from '../orchestrators/claude-code-provider';
 import { CodexCliProvider } from '../orchestrators/codex-cli-provider';
-import { noteRoutingPolicyChanged } from './helper-routing-changes';
 import { CLAUDE_WORKING_WINDOW_NOTE } from '../../shared/context-window';
 import { describe, it, expect, beforeAll, afterAll, beforeEach, vi } from 'vitest';
 import path from 'path';
