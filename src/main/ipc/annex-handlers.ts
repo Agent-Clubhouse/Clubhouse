@@ -1,3 +1,6 @@
+import { createGrantRelay } from '../services/remote-grant-relay';
+import { setGrantRequestRelay } from '../services/mobile-grant-requests';
+import { answerFollowerApproval } from '../services/dispatcher-lead-approvals';
 import { BrowserWindow, ipcMain } from 'electron';
 import { settingsChanged } from '../telemetry/feature-events';
 import { IPC } from '../../shared/ipc-channels';
@@ -73,6 +76,15 @@ function assertNetworkSettingsReady(settings: AnnexSettings): void {
 }
 
 export function registerAnnexHandlers(): void {
+  const approvalRelay = createGrantRelay(() => annexClient.getSatellites() ?? [], answerFollowerApproval);
+  setGrantRequestRelay(approvalRelay);
+  let previousRemoteApprovals = JSON.stringify(approvalRelay.list());
+  onDevicesChanged(() => {
+    const next = JSON.stringify(approvalRelay.list());
+    if (next === previousRemoteApprovals) return;
+    previousRemoteApprovals = next;
+    annexServer.broadcastSnapshotRefresh();
+  });
   setAnnexNetworkToolHost({
     applyLoopbackOnly: async (value, assertAuthorized) => {
       const previous = annexSettings.getSettings();
@@ -152,7 +164,10 @@ export function registerAnnexHandlers(): void {
       broadcastPeersChanged();
     },
   });
-  onDevicesChanged(() => broadcastToAllWindows(IPC.ANNEX.DEVICES_CHANGED, annexDevices.listDevices()));
+  onDevicesChanged(() => {
+    broadcastToAllWindows(IPC.ANNEX.DEVICES_CHANGED, annexDevices.listDevices());
+    broadcastStatusChanged();
+  });
 
   ipcMain.handle(IPC.ANNEX.LIST_DEVICES, () => annexDevices.listDevices());
 
@@ -195,6 +210,7 @@ export function registerAnnexHandlers(): void {
   }));
 
   ipcMain.handle(IPC.ANNEX.GET_STATUS, () => {
+    annexPeers.retryPeerStoreAfterRepair();
     return annexServer.getStatus();
   });
 
@@ -222,10 +238,12 @@ export function registerAnnexHandlers(): void {
   ));
 
   ipcMain.handle(IPC.ANNEX.REMOVE_ALL_PEERS, () => {
-    const fingerprints = annexPeers.listPeers().map((peer) => peer.fingerprint);
-    annexServer.revokeAllPeers();
-    for (const fingerprint of fingerprints) annexClient.forgetSatellite(fingerprint);
-    broadcastPeersChanged();
+    const fingerprints = new Set([...annexPeers.listPeers().map((peer) => peer.fingerprint), ...annexClient.getSatellites().map((peer) => peer.fingerprint)]);
+    try { annexServer.revokeAllPeers(); }
+    finally {
+      for (const fingerprint of fingerprints) annexClient.forgetSatellite(fingerprint);
+      broadcastPeersChanged();
+    }
   });
 
   // Reopens pairing after too many wrong PINs paused it, with a fresh PIN.
@@ -265,9 +283,9 @@ export function registerAnnexHandlers(): void {
     annexClient.stopClient();
 
     // Delete persisted files
+    annexPeers.resetPeerStore();
     annexIdentity.deleteIdentity();
     annexTls.deleteCert();
-    annexPeers.removeAllPeers();
 
     // Reset settings to defaults (disabled)
     await annexSettings.saveSettings({

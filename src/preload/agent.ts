@@ -1,3 +1,4 @@
+import type { AgentRuntimeSwitchResult, RuntimeMode } from '../shared/agent-runtime-switch';
 import type { ContextWindowOptions } from '../shared/context-window';
 import { ipcRenderer } from 'electron';
 import { IPC } from '../shared/ipc-channels';
@@ -11,6 +12,8 @@ import type { PendingPermissionInfo, PermissionSettledInfo, PermissionResolveOut
 
 export const agent = {
   agent: {
+  switchRuntime: (projectId: string, agentId: string, mode: RuntimeMode): Promise<AgentRuntimeSwitchResult> =>
+    ipcRenderer.invoke(IPC.AGENT.SWITCH_RUNTIME, projectId, agentId, mode),
   /** Clubhouse permissions (#2971). */
   getGrantTools: (): Promise<GrantToolMap> =>
     ipcRenderer.invoke(IPC.AGENT.GET_GRANT_TOOLS),

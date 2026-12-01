@@ -7,7 +7,7 @@
 import * as fsp from 'fs/promises';
 import * as path from 'path';
 import { randomUUID } from 'crypto';
-import { peekMetadataFileForDisplay, peekMetadataFileForDisplaySync, type PeekedSettings } from '../settings-store';
+import { peekMetadataFileForDisplay, peekMetadataFileForDisplaySync, replaceFile, type PeekedSettings, type SettingsCommitPrecondition } from '../settings-store';
 import { getBaseDirPath } from '../base-dir';
 import type { ManagedTemplate } from '../../../shared/managed-agents-types';
 import { readRestartReceipt, type ManagedRestartReceipt } from './activation-receipts';
@@ -58,7 +58,7 @@ export interface ManagedStateStore {
   /** Strict bounded template metadata source; no normalization of damaged templates to empty. */
   readForDisplay?(): Promise<Pick<ManagedState, 'templates'>>;
   peekForDisplay?(): Pick<ManagedState, 'templates'>;
-  update<T>(fn: (state: ManagedState) => T | Promise<T>): Promise<T>;
+  update<T>(fn: (state: ManagedState) => T | Promise<T>, precondition?: SettingsCommitPrecondition): Promise<T>;
 }
 
 function displayTemplates(parsed: PeekedSettings): Pick<ManagedState, 'templates'> {
@@ -107,8 +107,9 @@ export function createManagedStateStore(dir: string = managedStateDir()): Manage
     };
   }
 
-  async function save(state: ManagedState): Promise<void> {
+  async function save(state: ManagedState, precondition?: SettingsCommitPrecondition): Promise<void> {
     await fsp.mkdir(dir, { recursive: true });
+    if (precondition) { await replaceFile(file, JSON.stringify(state, null, 2), undefined, precondition); return; }
     const tmp = `${file}.${randomUUID()}.tmp`;
     await fsp.writeFile(tmp, JSON.stringify(state, null, 2), 'utf-8');
     await fsp.rename(tmp, file);
@@ -124,10 +125,11 @@ export function createManagedStateStore(dir: string = managedStateDir()): Manage
     read: () => serial(load),
     readForDisplay: () => serial(async () => displayTemplates(await peekMetadataFileForDisplay(file, 512 * 1024))),
     peekForDisplay: () => displayTemplates(peekMetadataFileForDisplaySync(file, 512 * 1024)),
-    update: <T>(fn: (state: ManagedState) => T | Promise<T>) => serial(async () => {
+    update: <T>(fn: (state: ManagedState) => T | Promise<T>, precondition?: SettingsCommitPrecondition) => serial(async () => {
       const state = await load();
+      precondition?.check();
       const result = await fn(state);
-      await save(state);
+      await save(state, precondition);
       return result;
     }),
   };

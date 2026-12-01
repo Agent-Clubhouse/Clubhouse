@@ -88,7 +88,7 @@ vi.mock('../../helper-index', () => ({
 }));
 
 const mockBroadcastToAllWindows = vi.fn();
-vi.mock('../../../util/ipc-broadcast', () => ({
+vi.mock('../../../util/ipc-broadcast', () => ({ onWindowBroadcast: () => () => {},
   broadcastToAllWindows: (...args: unknown[]) => mockBroadcastToAllWindows(...args),
 }));
 

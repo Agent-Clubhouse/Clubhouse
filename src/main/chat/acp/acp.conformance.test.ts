@@ -2,7 +2,7 @@ import { vi } from 'vitest';
 
 vi.mock('../../services/agent-runtime/chat-transcript', () => ({ appendChatEvent: vi.fn(async () => undefined), readChatTranscript: vi.fn(async () => []) }));
 vi.mock('../../services/log-service', () => ({ appLog: vi.fn() }));
-vi.mock('../../util/ipc-broadcast', () => ({ broadcastToAllWindows: vi.fn() }));
+vi.mock('../../util/ipc-broadcast', () => ({ onWindowBroadcast: () => () => {}, broadcastToAllWindows: vi.fn() }));
 
 import type { ChatDriverId } from '../../../shared/chat/capabilities';
 import type { TurnStopReason } from '../../../shared/chat/events';

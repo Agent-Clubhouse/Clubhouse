@@ -5,7 +5,7 @@ import type { ContextWindowApplies, ContextWindowChoice, ContextWindowKind } fro
 import type { OrchestrationPolicy, OrchestrationPolicyPatch } from './orchestration-policy';
 import type { AccessLevel } from './agent-access';
 export const MOBILE_PROTOCOL_VERSION = 1;
-export const MOBILE_COMMAND_TYPES = ['chat.send', 'chat.interrupt', 'chat.permission', 'chat.question', 'chat.queue.remove', 'agent.start', 'agent.stop', 'agent.spawn', 'agent.create', 'agent.update', 'project.setPinned', 'project.setInactive', 'helper.approve', 'helper.decline', 'chat.setModel', 'chat.setLevel', 'quick.dismiss', 'quick.clear', 'dispatcher.setEnabled', 'helperRouting.update', 'agent.providerPreview', 'agent.providerChange', 'grant.answer', 'dispatcher.update', 'dispatcher.setModels', 'dispatcher.clearChat', 'dispatcher.forgetEverything', 'app.update.check', 'app.update.request', 'app.update.cancel'] as const;
+export const MOBILE_COMMAND_TYPES = ['chat.send', 'chat.interrupt', 'chat.permission', 'chat.question', 'chat.queue.remove', 'agent.start', 'agent.stop', 'agent.restart', 'dispatcher.restart', 'agent.spawn', 'agent.create', 'agent.update', 'project.setPinned', 'project.setInactive', 'helper.approve', 'helper.decline', 'chat.setModel', 'chat.setLevel', 'quick.dismiss', 'quick.clear', 'dispatcher.setEnabled', 'helperRouting.update', 'agent.providerPreview', 'agent.providerChange', 'grant.answer', 'dispatcher.update', 'dispatcher.setModels', 'dispatcher.clearChat', 'dispatcher.forgetEverything', 'app.update.check', 'app.update.request', 'app.update.cancel'] as const;
 interface CommandBase { version: 1; commandId: string; epoch: string }
 interface ChatTarget { agentId: string; sessionId: string }
 /** Provider control v2; the mobile command envelope remains version 1. Omitted
@@ -52,6 +52,8 @@ export type MobileCommand = CommandBase & (
   | (ChatTarget & { type: 'chat.setLevel'; level: PermissionLevel })
   | { type: 'agent.start'; agentId: string; message?: string; resume?: boolean; expectedProvider?: string; expectedSessionId?: string; contractVersion?: 2; expectedState?: string; expectedNextWake?: ProviderNextWake }
   | { type: 'agent.stop'; agentId: string; waitForStopped?: boolean }
+  | { type: 'agent.restart'; agentId: string; fresh?: boolean; whenTurnEnds?: boolean }
+  | { type: 'dispatcher.restart'; scope: 'work' | 'both' }
   | ({ type: 'agent.providerPreview'; agentId: string; provider: string } & ProviderSelection)
   | ({ type: 'agent.providerChange'; agentId: string; provider: string; expectedState: string } & ProviderSelection)
   | { type: 'agent.spawn'; projectId: string; prompt: string; model?: string; orchestrator?: string }
@@ -60,7 +62,7 @@ export type MobileCommand = CommandBase & (
   | { type: 'project.setPinned'; projectId: string; pinned: boolean }
   | { type: 'project.setInactive'; projectId: string; inactive: boolean }
   // A helper start or dispose waiting on the user (#159). `force` approves a dispose that would lose work ("Dispose anyway").
-  | { type: 'helper.approve'; requestId: string; force?: boolean }
+  | { type: 'helper.approve'; requestId: string; force?: boolean; followUp?: 'recheck' | 'sleep' }
   | { type: 'helper.decline'; requestId: string }
   // A Clubhouse permission request waiting on the user (#3205): an Ask-first call or a request_grant ask.
   | { type: 'grant.answer'; requestId: string; answer: MobileGrantAnswer; reviewedDigest?: string; updateMode?: import('./app-update').AppUpdateMode }
@@ -236,6 +238,7 @@ export interface MobileResponse { statusCode: number; body: MobileReceipt }
  * shows the same requests with `summary` as its line.
  */
 export interface MobileHelperRequest {
+  followUps?: Array<'recheck' | 'sleep'>;
   requestId: string;
   kind: 'start' | 'dispose';
   projectId: string;
@@ -283,6 +286,13 @@ export type MobileGrantAnswer = typeof MOBILE_GRANT_ANSWERS[number];
  * out a Manage devices call that names that device.
  */
 export interface MobileGrantRequest {
+  importReview?: import('./project-import').ImportPlan;
+  agentReview?: import('./project-import').ImportedAgentReview;
+  /** Complete host-rendered call text, without a 4k preview truncation. */
+  details?: string;
+  reviewUnavailableReason?: 'newer_client';
+  /** One-hop phone relay. requestId is the relay's opaque id; this is the actual host and request. */
+  origin?: { machine: string; name: string; requestId: string };
   /** Full review exceeds the transport preview limit; answer on the host. */
   reviewUnavailable?: true;
   deleteReview?: import('./delete-agents').DeleteAgentsReview;

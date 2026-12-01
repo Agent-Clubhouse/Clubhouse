@@ -22,6 +22,8 @@ export const NOTIFY_TITLE_MAX_LENGTH = 80;
 
 /** Payload broadcast to renderer windows when an agent requests attention. */
 export interface AgentAttentionPayload {
+  /** Stable approval identity so remote replay never repeats attention. */
+  requestId?: string;
   message: string;
   title?: string;
 }
@@ -76,7 +78,7 @@ export function registerNotifyTools(): void {
         meta: { agentId, hasTitle: Boolean(title) },
       });
 
-      return textResult('Notification sent to the user.');
+      return textResult('Notification submitted to the host notification pipeline (including Annex forwarding when running). Remote delivery and human attention are not acknowledged; disconnected push is unavailable.');
     },
     { grant: { actions: ['user.notify'], target: 'app' } },
   );

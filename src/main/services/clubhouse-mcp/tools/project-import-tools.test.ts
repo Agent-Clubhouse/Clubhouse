@@ -1,3 +1,5 @@
+import { createHash } from 'node:crypto';
+import { reviewApprovalView } from '../../../../shared/approval-routing';
 import { afterAll, afterEach, beforeAll, beforeEach as rawBeforeEach, describe, expect, it as rawIt, vi } from 'vitest';
 import * as fs from 'fs';
 import * as fsPromises from 'fs/promises';
@@ -430,11 +432,12 @@ describe('public Dispatcher repository import (#2808)', { timeout: REAL_GIT_FLOW
     const request = listGrantRequests()[0];
     const places = { projects: [{ id: 'dispatcher-project', path: fixture.dispatcher }], dispatcher: null };
     expect(JSON.parse(toMobileGrantRequest(request, places)!.arguments!)).toEqual({ ...startArgs(plan), plan });
-    const command = { version: 1 as const, commandId: 'user-answer', epoch: 'fixture', type: 'grant.answer' as const, requestId: request.requestId, answer: 'allow_once' as const };
+    const command = { version: 1 as const, commandId: 'user-answer', epoch: 'fixture', type: 'grant.answer' as const, requestId: request.requestId, answer: 'allow_once' as const, reviewedDigest: createHash('sha256').update(reviewApprovalView(toMobileGrantRequest(request, places)!)!.canonical!).digest('hex') };
     await expect(withSettingsSurface('mobile', 'controlling-device', () =>
       runGrantCommand(command, places, { viewer: 'controlling-device', assertAuthorized: () => { throw new Error('authority revoked'); } })))
       .rejects.toThrow('authority revoked');
     expect(listGrantRequests()).toHaveLength(1);
+    await expect(withSettingsSurface('mobile', 'controlling-device', () => runGrantCommand({ ...command, reviewedDigest: undefined }, places, { viewer: 'controlling-device', assertAuthorized: () => {} }))).rejects.toMatchObject({ code: 'grant_request_changed' });
     await withSettingsSurface('mobile', 'controlling-device', () => runGrantCommand(command, places, { viewer: 'controlling-device', assertAuthorized: () => {} }));
     expect((await start(plan)).body.status).toBe('started');
     await terminal;

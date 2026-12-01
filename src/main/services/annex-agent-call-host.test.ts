@@ -1,9 +1,16 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
+import * as fs from 'node:fs/promises';
+import * as os from 'node:os';
+import * as path from 'node:path';
+import * as baseDir from './base-dir';
+import type { AgentGrantChanges } from '../../shared/agent-grant-changes';
+import type { Project } from '../../shared/types';
 import type { Grant } from '../../shared/agent-grants';
 import type { ActionRun } from '../../shared/actions';
 import type { DeliveryOutboxItem } from './annex-delivery-store';
 
 const mocks = vi.hoisted(() => ({
+  projectChanges: undefined as AgentGrantChanges | undefined, projects: [{ id: 'visible', name: 'Visible', path: '/visible' }, { id: 'hidden', name: 'HIDDEN-NAME', path: '/PRIVATE-HIDDEN-PATH' }] as Project[], branch: vi.fn(async () => 'main' as string | null),
   savedDispatcher: false, dispatcherEnabled: true, grants: [] as Grant[], link: true, disabled: [] as string[], disposed: false,
   runtime: undefined as undefined | {
     kind: 'chat'; isRunning: () => boolean; getState: () => 'idle' | 'running';
@@ -21,7 +28,7 @@ vi.mock('./agent-config', () => ({
 }));
 vi.mock('./connection-grants-store', () => ({ getConnectionDirection: () => mocks.noDirection ? undefined : ({ link: mocks.link ? {} : undefined, disabledTools: mocks.disabled }) }));
 vi.mock('./dispatcher/dispatcher-service', () => ({ getDispatcherPath: () => '/dispatcher', getDispatcherState: () => ({ enabled: mocks.dispatcherEnabled, path: mocks.dispatcherCaller ? '/dispatcher' : null }), isDispatcherAgentId: () => mocks.dispatcherCaller, isDispatcherChatAgentId: () => false }));
-vi.mock('./project-store', () => ({ peekProjects: async () => [{ path: '/project' }] }));
+vi.mock('./project-store', () => ({ peekProjects: vi.fn(async () => mocks.projects), peekProjectsChecked: vi.fn(async (_options?: { strict?: boolean }) => ({ projects: mocks.projects, readable: true })), projectRegistryMutationState: () => ({ generation: 0, pending: false }) }));
 vi.mock('./agent-runtime', () => ({ getAgentRuntime: () => mocks.runtime }));
 vi.mock('./actions', () => ({ actionsReady: () => mocks.ready, recordExternalRun: mocks.record }));
 vi.mock('./dispatcher-federation-policy', () => ({ federationMessageDirection: () => mocks.link ? {} : undefined, federationRequestRouter: () => undefined }));
@@ -31,10 +38,15 @@ vi.mock('./dispatcher-federation-runtime', () => ({ federatedRequests: () => ({ 
 vi.mock('./annex-agent-calls', () => ({ isNetworkComputer: () => mocks.member }));
 vi.mock('./dispatcher-federation', () => ({ remoteFederationController: () => mocks.published ? ({ enabled: mocks.controllerEnabled, agentId: mocks.controller }) : undefined }));
 vi.mock('./agent-config-reader', () => ({ readAgentConfig: mocks.configRead }));
-vi.mock('./agent-grants-store', () => ({ getAgentGrantChanges: () => mocks.hostOff ? { changes: [{ action: 'agent.read', target: { kind: 'any' }, mode: 'off' }, { action: 'agent.read', target: { kind: 'connected' }, mode: 'off' }] } : undefined }));
+vi.mock('./agent-grants-store', () => ({ getAgentGrantChanges: (address: string) => address === 'reader@peer' ? mocks.projectChanges : mocks.hostOff ? { changes: [{ action: 'agent.read', target: { kind: 'any' }, mode: 'off' }, { action: 'agent.read', target: { kind: 'connected' }, mode: 'off' }] } : undefined }));
 
 vi.mock('./remote-settings-reader', () => ({ readRemoteSettings: mocks.settingsRead }));
-import { isConfigDispatcher, readConfigForRemoteCaller, authorizeQueuedAnnexCall, reportAnnexDeliveryFailure } from './annex-agent-call-host';
+vi.mock('./git-service', () => ({ getDefaultBranch: mocks.branch }));
+vi.mock('./annex-identity', () => ({ getIdentity: () => ({ fingerprint: 'host' }) }));
+vi.mock('./annex-settings', () => ({ peekStatusSettings: () => ({ alias: 'Recipient computer' }) }));
+import { callerGrants } from './clubhouse-mcp/grant-check';
+import { peekProjects, peekProjectsChecked } from './project-store';
+import { isConfigDispatcher, readConfigForRemoteCaller, readProjectsForRemoteCaller, authorizeQueuedAnnexCall, reportAnnexDeliveryFailure } from './annex-agent-call-host';
 
 const item: DeliveryOutboxItem = {
   id: 'call', machine: 'peer', queuedAt: new Date().toISOString(),
@@ -50,6 +62,8 @@ beforeEach(() => {
   mocks.savedDispatcher = false; mocks.dispatcherEnabled = true;
   mocks.link = true; mocks.disabled = []; mocks.disposed = false;
   mocks.permissionHash = 'approved'; mocks.member = true; mocks.controller = 'controller'; mocks.controllerEnabled = true; mocks.published = true; mocks.dispatcherCaller = false; mocks.noDirection = false; mocks.namesController = true; mocks.hostOff = false;
+  mocks.projects = [{ id: 'visible', name: 'Visible', path: '/visible' }, { id: 'hidden', name: 'HIDDEN-NAME', path: '/PRIVATE-HIDDEN-PATH' }];
+  mocks.projectChanges = undefined; mocks.branch.mockResolvedValue('main');
   mocks.grants = [{ action: 'agent.message', target: { kind: 'connected' }, mode: 'allow' }];
   mocks.record.mockImplementation(async (run: ActionRun) => { mocks.records.set(run.id, run); });
 });
@@ -256,5 +270,110 @@ describe('remote settings host grants (#3656)', () => {
     const result = await readConfigForRemoteCaller('peer', 'controller', 'receiver', 'read_settings', { select: ['agent.cli.model'] });
     expect(result.isError).toBe(true);
     expect(JSON.stringify(result)).not.toContain('PRIVATE');
+  });
+});
+
+describe('recipient project-read catalog under the actual foreign principal defaults', () => {
+  const read = async (current: () => void = () => {}) => (await readProjectsForRemoteCaller('peer', 'reader', current)).result;
+  const pathGrant = (path: string, mode: 'allow' | 'off' | 'ask') => ({ action: 'project.read' as const, target: { kind: 'project' as const, project: { path } }, mode });
+  const body = async () => JSON.parse(((await read()).content[0] as { text: string }).text);
+  it('has no inferred foreign project.read ANY default and returns only an aggregate hidden count', async () => {
+    expect(callerGrants('reader@peer').filter(grant => grant.action === 'project.read')).toEqual([
+      expect.objectContaining({ target: { kind: 'project', project: 'own' }, mode: 'allow' }),
+    ]);
+    const result = await body();
+    expect(result).toMatchObject({ projects: [], hiddenCount: 2, access: { denied: true, askFirst: false, approvalRequested: false } });
+    expect(JSON.stringify(result)).not.toMatch(/HIDDEN|PRIVATE|visible/);
+    expect(mocks.branch).not.toHaveBeenCalled();
+  });
+  it('does not promote an explicit recipient agent.read grant to project.read', async () => {
+    mocks.projectChanges = { changes: [{ action: 'agent.read', target: { kind: 'any' }, mode: 'allow' }] };
+    expect(await body()).toMatchObject({ projects: [], hiddenCount: 2, access: { denied: true, askFirst: false, approvalRequested: false } });
+    expect(mocks.branch).not.toHaveBeenCalled();
+  });
+  it('returns exactly allowed registered paths with machine/age and no foreign-home markers', async () => {
+    mocks.projectChanges = { changes: [pathGrant('/visible', 'allow')] };
+    const result = await body();
+    expect(result).toEqual({ machine: { fingerprint: 'host', name: 'Recipient computer' }, observedAt: expect.any(String),
+      projects: [{ id: 'visible', name: 'Visible', path: '/visible', defaultBranch: 'main' }], hiddenCount: 1,
+      access: { denied: true, askFirst: false, approvalRequested: false } });
+    expect(Number.isFinite(Date.parse(result.observedAt))).toBe(true);
+    expect(result.projects[0]).not.toHaveProperty('yours'); expect(result.projects[0]).not.toHaveProperty('sameRepository');
+    expect(JSON.stringify(result)).not.toMatch(/HIDDEN|PRIVATE/);
+    expect(mocks.branch).toHaveBeenCalledExactlyOnceWith('/visible');
+  });
+  it('distinguishes Ask from denial while creating no fabricated approval request or target details', async () => {
+    mocks.projectChanges = { changes: [pathGrant('/visible', 'ask'), pathGrant('/PRIVATE-HIDDEN-PATH', 'off')] };
+    const result = await body();
+    expect(result).toMatchObject({ projects: [], hiddenCount: 2, access: { denied: true, askFirst: true, approvalRequested: false } });
+    expect(JSON.stringify(result)).not.toMatch(/HIDDEN|PRIVATE|visible|requestId/);
+    expect(mocks.branch).not.toHaveBeenCalled();
+  });
+  it.each(['authority', 'grant', 'registration'])('discards every project byte when original %s retires during metadata I/O', async change => {
+    mocks.projectChanges = { changes: [pathGrant('/visible', 'allow')] };
+    let allowed = true;
+    mocks.branch.mockImplementationOnce(async () => {
+      if (change === 'authority') allowed = false;
+      if (change === 'grant') mocks.projectChanges = { changes: [pathGrant('/visible', 'off')] };
+      if (change === 'registration') mocks.projects = [{ id: 'replacement', name: 'Replacement', path: '/moved' }];
+      return 'main';
+    });
+    const result = await read(() => { if (!allowed) throw new Error('retired'); });
+    expect(result.isError).toBe(true); expect(JSON.stringify(result)).not.toMatch(/Visible|visible|PRIVATE|moved/);
+  });
+  it('rechecks authority after registration discovery and never probes metadata for a denied row', async () => {
+    const peek = vi.mocked(peekProjectsChecked);
+    peek.mockImplementationOnce(async () => { mocks.member = false; return { projects: mocks.projects, readable: true }; });
+    expect((await read(() => { if (!mocks.member) throw new Error('retired'); })).isError).toBe(true);
+    expect(mocks.branch).not.toHaveBeenCalled();
+  });
+});
+
+describe('recipient catalog with actual strict primary reader and temporary registry state', () => {
+  const privateRow = { id: 'REMOVED-PRIVATE-ID', name: 'REMOVED-PRIVATE-NAME', path: '/visible' };
+  const read = async () => (await readProjectsForRemoteCaller('peer', 'reader', () => {})).result;
+  it.each(['torn-primary', 'directory-primary', 'backup-only', 'both-torn'])('rejects initial %s without metadata probes or backup content', async mode => {
+    const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'recipient-catalog-primary-'));
+    vi.spyOn(baseDir, 'getBaseDirPath').mockReturnValue(dir);
+    const actual = await vi.importActual<typeof import('./project-store')>('./project-store');
+    vi.mocked(peekProjects).mockImplementation(() => actual.peekProjects());
+    vi.mocked(peekProjectsChecked).mockImplementation(options => actual.peekProjectsChecked(options));
+    mocks.projectChanges = { changes: [{ action: 'project.read', target: { kind: 'project', project: { path: '/visible' } }, mode: 'allow' }] };
+    try {
+      await fs.writeFile(path.join(dir, 'projects.json.bak'), mode === 'both-torn' ? '{broken-backup' : JSON.stringify([privateRow]));
+      if (mode === 'directory-primary') await fs.mkdir(path.join(dir, 'projects.json'));
+      else if (mode !== 'backup-only') await fs.writeFile(path.join(dir, 'projects.json'), '{broken-primary');
+      const before = await fs.readdir(dir);
+      const result = await read();
+      expect(result.isError).toBe(true);
+      expect(JSON.stringify(result)).not.toMatch(/REMOVED-PRIVATE|visible|"projects"/);
+      expect(mocks.branch).not.toHaveBeenCalled();
+      expect(await fs.readdir(dir)).toEqual(before);
+      expect(await fs.readFile(path.join(dir, 'projects.json.bak'), 'utf8')).toBe(mode === 'both-torn' ? '{broken-backup' : JSON.stringify([privateRow]));
+    } finally { await fs.rm(dir, { recursive: true, force: true }); }
+  });
+  it.each(['removed-primary-with-stale-backup', 'unreadable-primary-and-backup'])('rejects final %s instead of disclosing the originally authorized row', async mode => {
+    const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'recipient-catalog-final-'));
+    vi.spyOn(baseDir, 'getBaseDirPath').mockReturnValue(dir);
+    const actual = await vi.importActual<typeof import('./project-store')>('./project-store');
+    vi.mocked(peekProjects).mockImplementation(() => actual.peekProjects());
+    vi.mocked(peekProjectsChecked).mockImplementation(options => actual.peekProjectsChecked(options));
+    mocks.projectChanges = { changes: [{ action: 'project.read', target: { kind: 'project', project: { path: '/visible' } }, mode: 'allow' }] };
+    try {
+      await fs.writeFile(path.join(dir, 'projects.json'), JSON.stringify([privateRow]));
+      await fs.writeFile(path.join(dir, 'projects.json.bak'), JSON.stringify([privateRow]));
+      mocks.branch.mockImplementationOnce(async () => {
+        await fs.rm(path.join(dir, 'projects.json')); // Only this disposable fixture registry.
+        if (mode === 'unreadable-primary-and-backup') {
+          await fs.mkdir(path.join(dir, 'projects.json'));
+          await fs.writeFile(path.join(dir, 'projects.json.bak'), '{broken-backup');
+        }
+        return 'main';
+      });
+      const result = await read();
+      expect(result.isError).toBe(true);
+      expect(JSON.stringify(result)).not.toMatch(/REMOVED-PRIVATE|visible|"projects"/);
+      expect(mocks.branch).toHaveBeenCalledOnce();
+    } finally { await fs.rm(dir, { recursive: true, force: true }); }
   });
 });

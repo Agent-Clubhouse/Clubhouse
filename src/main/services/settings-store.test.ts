@@ -410,13 +410,9 @@ describe('file mode option', () => {
     await store.save({ ...DEFAULTS, name: 'x' });
     const filePath = path.join('/tmp/test-app', 'secret.json');
     const tmp = vi.mocked(fs.promises.open).mock.calls[0][0];
-    expect(fs.promises.open).toHaveBeenCalledWith(tmp, 'w', 0o600);
+    expect(fs.promises.open).toHaveBeenCalledWith(tmp, 'wx', 0o600);
     expect(fs.promises.rename).toHaveBeenCalledWith(tmp, filePath);
-    if (process.platform === 'win32') {
-      expect(fs.promises.chmod).not.toHaveBeenCalled();
-    } else {
-      expect(fs.promises.chmod).toHaveBeenCalledWith(tmp, 0o600);
-    }
+    expect(fs.promises.chmod).not.toHaveBeenCalled();
   });
 
   it('leaves permissions alone without a mode', async () => {
@@ -464,18 +460,19 @@ describe('atomic writes by default', () => {
     expect(tempOf(0)).not.toBe(tempOf(1));
   });
 
-  it.runIf(process.platform !== 'win32')('applies the mode to the temp file before the rename', async () => {
+  it.runIf(process.platform !== 'win32')('creates a private temp with its final mode, without a later chmod', async () => {
     await atomicStore({ mode: 0o600 }).save(DEFAULTS);
     const tmp = tempOf();
-    expect(fs.promises.open).toHaveBeenCalledWith(tmp, 'w', 0o600);
-    expect(fs.promises.chmod).toHaveBeenCalledWith(tmp, 0o600);
-    expect(vi.mocked(fs.promises.chmod).mock.invocationCallOrder[0]).toBeLessThan(vi.mocked(fs.promises.rename).mock.invocationCallOrder[0]);
+    expect(fs.promises.open).toHaveBeenCalledWith(tmp, 'wx', 0o600);
+    expect(fs.promises.chmod).not.toHaveBeenCalled();
+    expect(vi.mocked(fs.promises.open).mock.invocationCallOrder[0]).toBeLessThan(vi.mocked(fs.promises.rename).mock.invocationCallOrder[0]);
   });
 
   it.runIf(process.platform !== 'win32')('keeps the old file\'s permissions without a mode', async () => {
     vi.mocked(fs.promises.stat).mockResolvedValueOnce({ mode: 0o100600 } as fs.Stats);
     await atomicStore().save(DEFAULTS);
-    expect(fs.promises.chmod).toHaveBeenCalledWith(tempOf(), 0o600);
+    expect(fs.promises.open).toHaveBeenCalledWith(tempOf(), 'wx', 0o600);
+    expect(fs.promises.chmod).not.toHaveBeenCalled();
   });
 
   it('removes the temp file and fails the save when the rename fails', async () => {

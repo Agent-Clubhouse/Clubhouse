@@ -33,6 +33,7 @@ import {
   getOrCreateCert, createTlsServerOptions, createPinnedTlsClientOptions, resetForTests, signCertBinding, verifyCertBinding,
   certificateFingerprint, sameCertificateFingerprint, probePeerCertificate, PIN_MISMATCH_CODE,
   randomCertificateSerial, verifyPinnedEndpoint,
+  existingTlsServerOptions, existingPinnedTlsClientOptions,
 } from './annex-tls';
 import * as net from 'net';
 import type { AnnexIdentity } from './annex-identity';
@@ -68,6 +69,35 @@ describe('annex-tls', () => {
 
   afterEach(() => {
     fs.rmSync(tmpDir, { recursive: true, force: true });
+  });
+
+  describe('existing-only startup credentials', () => {
+    it('does not create or repair missing/corrupt credentials', async () => {
+      expect(await existingTlsServerOptions(identity)).toBeNull();
+      expect(fs.readdirSync(tmpDir)).toEqual([]);
+      const file = path.join(tmpDir, 'annex-tls-cert.json'); fs.writeFileSync(file, '{broken');
+      expect(await existingTlsServerOptions(identity)).toBeNull(); expect(fs.readFileSync(file, 'utf8')).toBe('{broken');
+    });
+    it('uses the existing matching certificate without writing or rotating it', async () => {
+      const cert = getOrCreateCert(identity); // Disposable synthetic credential fixture only.
+      resetForTests();
+      const file = path.join(tmpDir, 'annex-tls-cert.json'), original = fs.readFileSync(file, 'utf8');
+      expect(await existingTlsServerOptions(identity)).toMatchObject({ options: { cert: cert.certPem, key: cert.keyPem, requestCert: true, rejectUnauthorized: false } });
+      expect(await existingTlsServerOptions({ ...identity, fingerprint: 'another-identity' })).toBeNull();
+      expect(fs.readFileSync(file, 'utf8')).toBe(original);
+      expect(await existingPinnedTlsClientOptions(identity, { certPem: cert.certPem, fingerprint: certificateFingerprint(cert.certPem) })).toMatchObject({ options: { rejectUnauthorized: true, ca: [cert.certPem] } });
+      expect(fs.readFileSync(file, 'utf8')).toBe(original);
+    });
+    it('retains the original TLS-file witness after equal-byte replacement and withdrawal', async () => {
+      const cert = getOrCreateCert(identity); // Disposable synthetic credential fixture only.
+      const server = await existingTlsServerOptions(identity);
+      const client = await existingPinnedTlsClientOptions(identity, { certPem: cert.certPem, fingerprint: certificateFingerprint(cert.certPem) });
+      expect(server?.current()).toBe(true); expect(client?.current()).toBe(true);
+      const file = path.join(tmpDir, 'annex-tls-cert.json'), original = fs.readFileSync(file, 'utf8');
+      fs.writeFileSync(file + '.next', original); fs.renameSync(file + '.next', file);
+      expect(server?.current()).toBe(false); expect(client?.current()).toBe(false);
+      fs.unlinkSync(file); expect(server?.current()).toBe(false); expect(client?.current()).toBe(false);
+    });
   });
 
   describe('getOrCreateCert', () => {

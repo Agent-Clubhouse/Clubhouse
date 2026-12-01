@@ -139,7 +139,7 @@ export function registerGroupProjectHandlers(): void {
   ipcMain.handle(IPC.GROUP_PROJECT.CREATE_ON_HOST, withValidatedArgs(
     [stringArg(), stringArg(), objectArg<GroupProjectCreateOptions>({ optional: true }), stringArg({ optional: true })],
     async (_event, host, name, options, retryOf) => {
-      const outcome = await groupProjectRemoteCreate.createOn(host as string, name as string, options as GroupProjectCreateOptions | undefined, retryOf as string | undefined);
+      const outcome = await groupProjectRemoteCreate.createOn(host as string, name as string, options as GroupProjectCreateOptions | undefined, retryOf as string | undefined, { kind: 'person' });
       appLog('core:group-project', 'info', 'Group project create on another computer', { meta: { host: outcome.host, requestId: outcome.requestId, status: outcome.status } });
       return outcome;
     },
