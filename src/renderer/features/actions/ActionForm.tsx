@@ -49,6 +49,7 @@ import { ipcErrorMessage } from '../../utils/ipc-error';
 import { settingsError, settingsHelp, settingsInput, settingsLabel, settingsTextArea } from '../settings/SettingsLayout';
 import { draftCron, draftFrom, draftToInput, emptyStep, newDraft, type ActionDraft, type StepDraft } from './action-draft';
 import { ownerLabel, useActionNames, type AgentOption, type ProjectOption } from './useActions';
+import { useActionsApi, useActionsHost } from './ActionsSurface';
 
 const STEP_LABELS: Record<ActionStepKind, string> = {
   wake: 'Wake an agent',
@@ -123,7 +124,9 @@ function StepEditor({ index, step, onChange, onRemove, agents, projects, canRemo
   canRemove: boolean;
 }) {
   const uid = useId();
-  const orchestrators = useOrchestratorStore((s) => s.allOrchestrators);
+  const localOrchestrators = useOrchestratorStore((s) => s.allOrchestrators);
+  const host = useActionsHost();
+  const orchestrators = host ? host.options?.orchestrators ?? [] : localOrchestrators;
   const set = (patch: Partial<StepDraft>) => onChange({ ...step, ...patch });
   const remoteTarget = agents.some((a) => a.id === step.agentId && a.remote);
   const worktreeAgents = agents.filter((a) => a.projectId === step.projectId && a.worktreePath);
@@ -227,8 +230,10 @@ export function ActionForm({ open, action, initial, initialGroupProjectId, onClo
 }) {
   const uid = useId();
   const { names, agents, projects } = useActionNames();
+  const api = useActionsApi();
+  const host = useActionsHost();
   const loadOrchestrators = useOrchestratorStore((s) => s.loadSettings);
-  useEffect(() => { void loadOrchestrators(); }, [loadOrchestrators]);
+  useEffect(() => { if (!host) void loadOrchestrators(); }, [loadOrchestrators, host]);
   const [draft, setDraft] = useState<ActionDraft>(() => (action ? draftFrom(action) : initial ? draftFrom(initial) : newDraft()));
   const [openedDraft, setOpenedDraft] = useState(draft);
   const [error, setError] = useState<string | null>(null);
@@ -236,17 +241,19 @@ export function ActionForm({ open, action, initial, initialGroupProjectId, onClo
   const [running, setRunning] = useState(false);
   const [runNote, setRunNote] = useState<string | null>(null);
   const [groupOwner, setGroupOwner] = useState('');
-  const devices = useAnnexStore((s) => s.devices);
+  const localDevices = useAnnexStore((s) => s.devices);
+  const devices = host ? host.options?.devices ?? [] : localDevices;
   const loadDevices = useAnnexStore((s) => s.loadDevices);
   const eventIsDevice = DEVICE_EVENT_KINDS.includes(draft.event);
   const eventIsGroup = GROUP_PROJECT_EVENT_KINDS.includes(draft.event);
   const eventIsIdle = draft.event === 'agent.idle' || draft.event === 'group_project.board_idle';
-  const groupProjects = useGroupProjectStore((s) => s.projects);
+  const localGroupProjects = useGroupProjectStore((s) => s.projects);
+  const groupProjects = host ? host.options?.groupProjects ?? [] : localGroupProjects;
   const loadGroupProjects = useGroupProjectStore((s) => s.loadProjects);
-  useEffect(() => { if (open) void loadGroupProjects(); }, [open, loadGroupProjects]);
+  useEffect(() => { if (open && !host) void loadGroupProjects(); }, [open, loadGroupProjects, host]);
   useEffect(() => {
-    if (open && draft.when === 'event' && eventIsDevice) void loadDevices();
-  }, [open, draft.when, eventIsDevice, loadDevices]);
+    if (!host && open && draft.when === 'event' && eventIsDevice) void loadDevices();
+  }, [open, draft.when, eventIsDevice, loadDevices, host]);
 
   useEffect(() => {
     if (!open) return;
@@ -273,8 +280,8 @@ export function ActionForm({ open, action, initial, initialGroupProjectId, onClo
     setError(null);
     try {
       const saved = action
-        ? await window.clubhouse.actions.update(action.id, result.input)
-        : groupOwner ? await window.clubhouse.actions.create(result.input, groupOwner) : await window.clubhouse.actions.create(result.input);
+        ? await api.update(action.id, result.input, action)
+        : groupOwner ? await api.create(result.input, groupOwner) : await api.create(result.input);
       onSaved?.(saved);
       onClose();
     } catch (err) {
@@ -290,7 +297,7 @@ export function ActionForm({ open, action, initial, initialGroupProjectId, onClo
     setRunning(true);
     setRunNote(null);
     try {
-      await window.clubhouse.actions.runNow(action.id);
+      await api.runNow(action.id, action);
       setRunNote('Started a run of the saved action. Its result shows on its card.');
     } catch (err) {
       // telemetry-exempt: shown in the form

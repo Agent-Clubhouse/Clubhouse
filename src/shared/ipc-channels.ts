@@ -558,6 +558,7 @@ export const IPC = {
     SET_SATELLITE_HOST: 'annex-client:set-satellite-host',
     FORGET_ALL_SATELLITES: 'annex-client:forget-all-satellites',
     FILE_TREE: 'annex-client:file-tree',
+    HUMAN_ACTIONS: 'annex-client:human-actions',
     FILE_READ: 'annex-client:file-read',
     PTY_SPAWN_SHELL: 'annex-client:pty-spawn-shell',
     CLIPBOARD_IMAGE: 'annex-client:clipboard-image',
