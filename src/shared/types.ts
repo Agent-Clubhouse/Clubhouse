@@ -1191,7 +1191,7 @@ export interface AnnexStatus {
 export type AnnexPeerRole = 'controller' | 'satellite' | 'member';
 
 export interface AnnexPeer {
-  /** Last informational client record received from this pinned peer, never authority. */
+  /** Informational projection/session record only. Persisted separately from pairing trust, never authority. */
   client?: AnnexClientInfo;
   /**
    * SHA-256 of the peer's TLS certificate, pinned during HTTPS PIN pairing.

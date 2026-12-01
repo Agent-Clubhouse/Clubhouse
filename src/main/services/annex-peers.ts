@@ -1,4 +1,3 @@
-import { parseAnnexClientInfo } from '../../shared/annex-client-info';
 /**
  * Annex V2 Peer Management (#860)
  *
@@ -6,6 +5,7 @@ import { parseAnnexClientInfo } from '../../shared/annex-client-info';
  * Includes brute-force protection for the pairing endpoint.
  */
 import * as fs from 'fs';
+import { AnnexPeerClientsStore } from './annex-peer-clients';
 import { createHash } from 'crypto';
 import * as path from 'path';
 import { app } from 'electron';
@@ -33,6 +33,16 @@ const BACKOFF_DELAYS_MS = [5_000, 15_000, 45_000]; // delays for attempts 4, 5, 
 // ---------------------------------------------------------------------------
 
 let cachedPeers: AnnexPeer[] | null = null;
+let peerClients: AnnexPeerClientsStore | undefined;
+function clientStore(): AnnexPeerClientsStore | undefined {
+  try { return peerClients ??= new AnnexPeerClientsStore(path.join(app.getPath('userData'), 'annex-peer-clients.json'), !annexEphemeralSession()); }
+  catch { return undefined; /* telemetry-exempt: informational metadata must not affect peer-store availability */ }
+}
+function clientAssociation(peer: AnnexPeer): string {
+  return createHash('sha256').update(JSON.stringify(trustOf(peer))).digest('hex');
+}
+/** Cached informational metadata only; never loads credentials or files. */
+export function readClientInfo(peer: AnnexPeer) { return peerClients?.get(peer.fingerprint, clientAssociation(peer)) ?? null; }
 
 // Brute-force state: per-source IP
 interface BruteForceEntry {
@@ -51,6 +61,7 @@ function getPeersPath(): string {
 }
 
 function loadPeers(): AnnexPeer[] {
+  clientStore();
   if (annexEphemeralSession()) return cachedPeers ?? (cachedPeers = []);
   if (cachedPeers) return cachedPeers;
 
@@ -65,10 +76,10 @@ function loadPeers(): AnnexPeer[] {
   }
 }
 
-function savePeers(peers: AnnexPeer[], change: DeviceChange = 'topology', notify = true): void {
+function savePeers(peers: AnnexPeer[], change: DeviceChange = 'topology'): void {
   const ephemeral = annexEphemeralSession();
   cachedPeers = peers;
-  if (notify) devicesChanged(change);
+  devicesChanged(change);
   if (ephemeral) return;
   // Readable by this user only: the file holds the certificates paired devices are trusted by.
   const target = getPeersPath();
@@ -414,13 +425,7 @@ export function recordClientInfo(fingerprint: string, pin: string, raw: unknown)
   const peers = loadPeers();
   const peer = peers.find((item) => item.fingerprint === fingerprint && item.tlsCertificateFingerprint === pin);
   if (!peer) return false;
-  const client = parseAnnexClientInfo(raw);
-  if (JSON.stringify(peer.client ?? null) === JSON.stringify(client)) return false;
-  if (client) peer.client = client;
-  else delete peer.client;
-  try { savePeers(peers, 'last-seen', false); }
-  catch { appLog('core:annex', 'warn', 'Could not persist Annex client metadata', { meta: { code: 'client_info_store_failed' } }); }
-  return true;
+  return clientStore()?.observe(peer.fingerprint, clientAssociation(peer), raw) ?? false;
 }
 
 export function recordLastSeen(fingerprint: string, at: Date): void {
@@ -561,5 +566,7 @@ export function isPairingLocked(): boolean {
 
 export function resetForTests(): void {
   cachedPeers = null;
+  peerClients?.dispose();
+  peerClients = undefined;
   bruteForceState.clear();
 }

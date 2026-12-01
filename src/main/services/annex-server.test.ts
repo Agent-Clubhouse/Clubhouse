@@ -1,3 +1,4 @@
+import { localAnnexClientInfo } from './annex-client-info';
 import * as annexStatusModel from './annex-status';
 import { parseAnnexClientHeader } from '../../shared/annex-client-info';
 import * as selectedDispatcherDetails from './selected-dispatcher-details';
@@ -290,6 +291,7 @@ vi.mock('./annex-peers', async (importOriginal) => ({
   getPeer: vi.fn().mockReturnValue(null),
   updateLastSeen: vi.fn(),
   recordClientInfo: vi.fn(),
+  readClientInfo: vi.fn(() => null),
   recordLastSeen: vi.fn(),
   listPeers: vi.fn().mockReturnValue([]),
   listPeersForDisplay: vi.fn().mockReturnValue([]),
@@ -11480,7 +11482,7 @@ describe('annex-server', () => {
         expect(send).not.toHaveBeenCalled();
         expect(annexControl.hasReverseLink(MEMBER.fingerprint)).toBe(false);
         ws.emit('message', Buffer.from(JSON.stringify({ v: 1, type: 'hello', features: ['request'] })), false);
-        expect(send).toHaveBeenCalledWith(JSON.stringify({ v: 1, type: 'hello', features: ['request'] }), expect.any(Function));
+        expect(send).toHaveBeenCalledWith(JSON.stringify({ v: 1, type: 'hello', features: ['request'], client: localAnnexClientInfo() }), expect.any(Function));
         expect(annexControl.hasReverseLink(MEMBER.fingerprint)).toBe(true);
       }, 15_000);
 

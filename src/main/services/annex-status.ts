@@ -68,7 +68,7 @@ function timestamp(value: string | undefined): string | null {
 export function annexStatusEndpoint(raw: unknown): { host: string; port?: number } | undefined {
   if (!raw || typeof raw !== 'object') return undefined;
   const { host, port } = raw as { host?: unknown; port?: unknown };
-  if (typeof host !== 'string' || host.length > 253 || !(isIP(host) || /^(?:[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?)(?:\.[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?)*\.?$/.test(host))) return undefined;
+  if (typeof host !== 'string' || redactSecretValues(host) !== host || /(?:^|\.)[a-z0-9-]+\.devtunnels\.ms\.?$/i.test(host) || host.length > 253 || !(isIP(host) || /^(?:[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?)(?:\.[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?)*\.?(?![\s\S])/.test(host))) return undefined;
   return { host, ...(Number.isInteger(port) && Number(port) >= 1 && Number(port) <= 65535 && { port: Number(port) }) };
 }
 export function statusClientInfo(raw: unknown): AnnexClientInfo | null {
@@ -144,7 +144,7 @@ export function getAnnexStatus(options: { debug?: boolean } = {}) {
     machine: { name: settings ? settings.alias || settings.deviceName : null, fingerprint: peekStatusFingerprint(), appVersion: app.getVersion() },
     clientInfo: localAnnexClientInfo(), debugRequested: !!options.debug, debugAllowed: includeAddresses,
     settings: settings ? summarizeAnnexNetworkSettings(settings) : null, peerStoreLoaded: cachedPeers !== null,
-    peers: [...(cachedPeers ?? []), ...server.sessionOnlyPeers()],
+    peers: [...(cachedPeers ?? []).map((peer) => ({ ...peer, client: peers.readClientInfo(peer) ?? undefined })), ...server.sessionOnlyPeers()],
     links: [...client.getLiveStatusLinks(includeAddresses), ...server.getLiveStatusLinks(includeAddresses), ...control.getLiveStatusLinks(includeAddresses)],
     health: annexLinkHealth.list(), discovered: client.getDiscoveredServices(),
   });

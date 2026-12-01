@@ -1,3 +1,4 @@
+import clientContract from '../../../test/fixtures/annex-mobile/client-info-v1.json';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import type { AnnexPeer } from '../../shared/types';
 const state = vi.hoisted(() => ({ peers: [] as AnnexPeer[], request: vi.fn() }));
@@ -57,6 +58,15 @@ describe('separate peer-reported Annex facts', () => {
     state.request.mockResolvedValue({ machine: 'not a report' });
     await expect(fetchAnnexPeerReport(ID)).rejects.toThrow('annex_report_invalid');
     expect(getAnnexPeerReportCached(ID)).toBeNull();
+  });
+  it.each(clientContract.debugEndpoints)('scrubs peer debug endpoint $case', async ({ host, allowed }) => {
+    const input = report();
+    input.links[0].endpoint = { host, port: 443 };
+    state.request.mockResolvedValue(input);
+    const output = await fetchAnnexPeerReport(ID, true);
+    expect(output.report.links[0].endpoint).toEqual(allowed ? { host, port: 443 } : undefined);
+    if (!allowed) expect(JSON.stringify(output)).not.toContain(host);
+    expect(getAnnexPeerReportCached(ID)!.report.links[0]).not.toHaveProperty('endpoint');
   });
   it('requires both opt-in and reported permission before retaining endpoint detail', () => {
     const input = report();

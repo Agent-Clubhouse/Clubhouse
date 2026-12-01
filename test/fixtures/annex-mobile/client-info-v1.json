@@ -1,4 +1,31 @@
 {
+  "debugEndpoints": [
+    {
+      "allowed": true,
+      "case": "literal-ip",
+      "host": "192.168.1.28"
+    },
+    {
+      "allowed": true,
+      "case": "dns-host",
+      "host": "desktop.lan"
+    },
+    {
+      "allowed": false,
+      "case": "token-label",
+      "host": "sk-0123456789ABCDEFGHIJKLMNOP"
+    },
+    {
+      "allowed": false,
+      "case": "devtunnels-id",
+      "host": "r8nd0m-7432.usw2.devtunnels.ms"
+    },
+    {
+      "allowed": false,
+      "case": "jwt-label",
+      "host": "eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxMjM0NTY3ODkwIn0.SflKxwRJSMeKKF2QT4fwpMeJf36POk6yJV"
+    }
+  ],
   "headers": [
     {
       "canonical": "app=clubhouse-go; version=2.0.0; build=2026112701; platform=ios; protocol=1",
@@ -297,6 +324,284 @@
       "name": "X-Clubhouse-Server",
       "parsed": null,
       "value": ""
+    },
+    {
+      "canonical": "app=clubhouse-go; protocol=1",
+      "case": "value-leading-space",
+      "line": "X-Clubhouse-Client: app=clubhouse-go; version= 2.0.0; protocol=1",
+      "name": "X-Clubhouse-Client",
+      "parsed": {
+        "app": "clubhouse-go",
+        "protocol": 1
+      },
+      "value": "app=clubhouse-go; version= 2.0.0; protocol=1"
+    },
+    {
+      "canonical": "app=clubhouse-go; protocol=1",
+      "case": "value-trailing-space",
+      "line": "X-Clubhouse-Client: app=clubhouse-go; version=2.0.0 ; protocol=1",
+      "name": "X-Clubhouse-Client",
+      "parsed": {
+        "app": "clubhouse-go",
+        "protocol": 1
+      },
+      "value": "app=clubhouse-go; version=2.0.0 ; protocol=1"
+    },
+    {
+      "canonical": "app=clubhouse-go; protocol=1",
+      "case": "value-tabs",
+      "line": "X-Clubhouse-Client: app=clubhouse-go; version=\t2.0.0\t; protocol=1",
+      "name": "X-Clubhouse-Client",
+      "parsed": {
+        "app": "clubhouse-go",
+        "protocol": 1
+      },
+      "value": "app=clubhouse-go; version=\t2.0.0\t; protocol=1"
+    },
+    {
+      "canonical": "app=clubhouse-go; protocol=1",
+      "case": "key-space-before-equals",
+      "line": "X-Clubhouse-Client: app=clubhouse-go; version =2.0.0; protocol=1",
+      "name": "X-Clubhouse-Client",
+      "parsed": {
+        "app": "clubhouse-go",
+        "protocol": 1
+      },
+      "value": "app=clubhouse-go; version =2.0.0; protocol=1"
+    },
+    {
+      "canonical": null,
+      "case": "separator-bare-semicolon",
+      "line": "X-Clubhouse-Client: app=clubhouse-go;version=2.0.0",
+      "name": "X-Clubhouse-Client",
+      "parsed": null,
+      "value": "app=clubhouse-go;version=2.0.0"
+    },
+    {
+      "canonical": null,
+      "case": "separator-tab",
+      "line": "X-Clubhouse-Client: app=clubhouse-go;\tversion=2.0.0",
+      "name": "X-Clubhouse-Client",
+      "parsed": null,
+      "value": "app=clubhouse-go;\tversion=2.0.0"
+    },
+    {
+      "canonical": null,
+      "case": "separator-double-space",
+      "line": "X-Clubhouse-Client: app=clubhouse-go;  version=2.0.0",
+      "name": "X-Clubhouse-Client",
+      "parsed": null,
+      "value": "app=clubhouse-go;  version=2.0.0"
+    },
+    {
+      "canonical": null,
+      "case": "separator-comma",
+      "line": "X-Clubhouse-Client: app=clubhouse-go, version=2.0.0",
+      "name": "X-Clubhouse-Client",
+      "parsed": null,
+      "value": "app=clubhouse-go, version=2.0.0"
+    },
+    {
+      "canonical": "app=clubhouse-go; protocol=1",
+      "case": "value-trailing-lf",
+      "line": "X-Clubhouse-Client: app=clubhouse-go; version=2.0.0\n; protocol=1",
+      "name": "X-Clubhouse-Client",
+      "parsed": {
+        "app": "clubhouse-go",
+        "protocol": 1
+      },
+      "value": "app=clubhouse-go; version=2.0.0\n; protocol=1"
+    },
+    {
+      "canonical": "app=clubhouse-go; protocol=1",
+      "case": "value-trailing-crlf",
+      "line": "X-Clubhouse-Client: app=clubhouse-go; version=2.0.0\r\n; protocol=1",
+      "name": "X-Clubhouse-Client",
+      "parsed": {
+        "app": "clubhouse-go",
+        "protocol": 1
+      },
+      "value": "app=clubhouse-go; version=2.0.0\r\n; protocol=1"
+    },
+    {
+      "canonical": "app=clubhouse-go; protocol=1",
+      "case": "value-trailing-line-separator",
+      "line": "X-Clubhouse-Client: app=clubhouse-go; version=2.0.0 ; protocol=1",
+      "name": "X-Clubhouse-Client",
+      "parsed": {
+        "app": "clubhouse-go",
+        "protocol": 1
+      },
+      "value": "app=clubhouse-go; version=2.0.0 ; protocol=1"
+    },
+    {
+      "canonical": "app=clubhouse-go; protocol=1",
+      "case": "value-leading-space",
+      "line": "X-Clubhouse-Server: app=clubhouse-go; version= 2.0.0; protocol=1",
+      "name": "X-Clubhouse-Server",
+      "parsed": {
+        "app": "clubhouse-go",
+        "protocol": 1
+      },
+      "value": "app=clubhouse-go; version= 2.0.0; protocol=1"
+    },
+    {
+      "canonical": "app=clubhouse-go; protocol=1",
+      "case": "value-trailing-space",
+      "line": "X-Clubhouse-Server: app=clubhouse-go; version=2.0.0 ; protocol=1",
+      "name": "X-Clubhouse-Server",
+      "parsed": {
+        "app": "clubhouse-go",
+        "protocol": 1
+      },
+      "value": "app=clubhouse-go; version=2.0.0 ; protocol=1"
+    },
+    {
+      "canonical": "app=clubhouse-go; protocol=1",
+      "case": "value-tabs",
+      "line": "X-Clubhouse-Server: app=clubhouse-go; version=\t2.0.0\t; protocol=1",
+      "name": "X-Clubhouse-Server",
+      "parsed": {
+        "app": "clubhouse-go",
+        "protocol": 1
+      },
+      "value": "app=clubhouse-go; version=\t2.0.0\t; protocol=1"
+    },
+    {
+      "canonical": "app=clubhouse-go; protocol=1",
+      "case": "key-space-before-equals",
+      "line": "X-Clubhouse-Server: app=clubhouse-go; version =2.0.0; protocol=1",
+      "name": "X-Clubhouse-Server",
+      "parsed": {
+        "app": "clubhouse-go",
+        "protocol": 1
+      },
+      "value": "app=clubhouse-go; version =2.0.0; protocol=1"
+    },
+    {
+      "canonical": null,
+      "case": "separator-bare-semicolon",
+      "line": "X-Clubhouse-Server: app=clubhouse-go;version=2.0.0",
+      "name": "X-Clubhouse-Server",
+      "parsed": null,
+      "value": "app=clubhouse-go;version=2.0.0"
+    },
+    {
+      "canonical": null,
+      "case": "separator-tab",
+      "line": "X-Clubhouse-Server: app=clubhouse-go;\tversion=2.0.0",
+      "name": "X-Clubhouse-Server",
+      "parsed": null,
+      "value": "app=clubhouse-go;\tversion=2.0.0"
+    },
+    {
+      "canonical": null,
+      "case": "separator-double-space",
+      "line": "X-Clubhouse-Server: app=clubhouse-go;  version=2.0.0",
+      "name": "X-Clubhouse-Server",
+      "parsed": null,
+      "value": "app=clubhouse-go;  version=2.0.0"
+    },
+    {
+      "canonical": null,
+      "case": "separator-comma",
+      "line": "X-Clubhouse-Server: app=clubhouse-go, version=2.0.0",
+      "name": "X-Clubhouse-Server",
+      "parsed": null,
+      "value": "app=clubhouse-go, version=2.0.0"
+    },
+    {
+      "canonical": "app=clubhouse-go; protocol=1",
+      "case": "value-trailing-lf",
+      "line": "X-Clubhouse-Server: app=clubhouse-go; version=2.0.0\n; protocol=1",
+      "name": "X-Clubhouse-Server",
+      "parsed": {
+        "app": "clubhouse-go",
+        "protocol": 1
+      },
+      "value": "app=clubhouse-go; version=2.0.0\n; protocol=1"
+    },
+    {
+      "canonical": "app=clubhouse-go; protocol=1",
+      "case": "value-trailing-crlf",
+      "line": "X-Clubhouse-Server: app=clubhouse-go; version=2.0.0\r\n; protocol=1",
+      "name": "X-Clubhouse-Server",
+      "parsed": {
+        "app": "clubhouse-go",
+        "protocol": 1
+      },
+      "value": "app=clubhouse-go; version=2.0.0\r\n; protocol=1"
+    },
+    {
+      "canonical": "app=clubhouse-go; protocol=1",
+      "case": "value-trailing-line-separator",
+      "line": "X-Clubhouse-Server: app=clubhouse-go; version=2.0.0 ; protocol=1",
+      "name": "X-Clubhouse-Server",
+      "parsed": {
+        "app": "clubhouse-go",
+        "protocol": 1
+      },
+      "value": "app=clubhouse-go; version=2.0.0 ; protocol=1"
+    },
+    {
+      "canonical": "app=clubhouse-go",
+      "case": "protocol-trailing-lf",
+      "line": "X-Clubhouse-Client: app=clubhouse-go; protocol=1\n",
+      "name": "X-Clubhouse-Client",
+      "parsed": {
+        "app": "clubhouse-go"
+      },
+      "value": "app=clubhouse-go; protocol=1\n"
+    },
+    {
+      "canonical": "app=clubhouse-go",
+      "case": "protocol-trailing-lf",
+      "line": "X-Clubhouse-Server: app=clubhouse-go; protocol=1\n",
+      "name": "X-Clubhouse-Server",
+      "parsed": {
+        "app": "clubhouse-go"
+      },
+      "value": "app=clubhouse-go; protocol=1\n"
+    },
+    {
+      "canonical": "app=clubhouse-go",
+      "case": "protocol-trailing-crlf",
+      "line": "X-Clubhouse-Client: app=clubhouse-go; protocol=1\r\n",
+      "name": "X-Clubhouse-Client",
+      "parsed": {
+        "app": "clubhouse-go"
+      },
+      "value": "app=clubhouse-go; protocol=1\r\n"
+    },
+    {
+      "canonical": "app=clubhouse-go",
+      "case": "protocol-trailing-crlf",
+      "line": "X-Clubhouse-Server: app=clubhouse-go; protocol=1\r\n",
+      "name": "X-Clubhouse-Server",
+      "parsed": {
+        "app": "clubhouse-go"
+      },
+      "value": "app=clubhouse-go; protocol=1\r\n"
+    },
+    {
+      "canonical": "app=clubhouse-go",
+      "case": "protocol-trailing-line-separator",
+      "line": "X-Clubhouse-Client: app=clubhouse-go; protocol=1 ",
+      "name": "X-Clubhouse-Client",
+      "parsed": {
+        "app": "clubhouse-go"
+      },
+      "value": "app=clubhouse-go; protocol=1 "
+    },
+    {
+      "canonical": "app=clubhouse-go",
+      "case": "protocol-trailing-line-separator",
+      "line": "X-Clubhouse-Server: app=clubhouse-go; protocol=1 ",
+      "name": "X-Clubhouse-Server",
+      "parsed": {
+        "app": "clubhouse-go"
+      },
+      "value": "app=clubhouse-go; protocol=1 "
     }
   ],
   "json": {
@@ -385,6 +690,168 @@
       "value": {
         "app": "https://secret.invalid",
         "protocol": 1001
+      }
+    },
+    {
+      "case": "trailing-lf",
+      "parsed": {
+        "app": "clubhouse-go",
+        "protocol": 1
+      },
+      "value": {
+        "app": "clubhouse-go",
+        "build": "2026112701\n",
+        "platform": "ios\n",
+        "protocol": 1,
+        "version": "2.0.0\n"
+      }
+    },
+    {
+      "case": "trailing-crlf",
+      "parsed": {
+        "app": "clubhouse-go",
+        "protocol": 1
+      },
+      "value": {
+        "app": "clubhouse-go",
+        "build": "2026112701\r\n",
+        "platform": "ios\r\n",
+        "protocol": 1,
+        "version": "2.0.0\r\n"
+      }
+    },
+    {
+      "case": "trailing-line-separator",
+      "parsed": {
+        "app": "clubhouse-go",
+        "protocol": 1
+      },
+      "value": {
+        "app": "clubhouse-go",
+        "build": "2026112701 ",
+        "platform": "ios ",
+        "protocol": 1,
+        "version": "2.0.0 "
+      }
+    },
+    {
+      "case": "app-trailing-lf",
+      "parsed": {
+        "protocol": 1
+      },
+      "value": {
+        "app": "clubhouse-go\n",
+        "protocol": 1
+      }
+    },
+    {
+      "case": "version-trailing-lf",
+      "parsed": {
+        "protocol": 1
+      },
+      "value": {
+        "protocol": 1,
+        "version": "2.0.0\n"
+      }
+    },
+    {
+      "case": "build-trailing-lf",
+      "parsed": {
+        "protocol": 1
+      },
+      "value": {
+        "build": "2026112701\n",
+        "protocol": 1
+      }
+    },
+    {
+      "case": "platform-trailing-lf",
+      "parsed": {
+        "protocol": 1
+      },
+      "value": {
+        "platform": "ios\n",
+        "protocol": 1
+      }
+    },
+    {
+      "case": "app-trailing-crlf",
+      "parsed": {
+        "protocol": 1
+      },
+      "value": {
+        "app": "clubhouse-go\r\n",
+        "protocol": 1
+      }
+    },
+    {
+      "case": "version-trailing-crlf",
+      "parsed": {
+        "protocol": 1
+      },
+      "value": {
+        "protocol": 1,
+        "version": "2.0.0\r\n"
+      }
+    },
+    {
+      "case": "build-trailing-crlf",
+      "parsed": {
+        "protocol": 1
+      },
+      "value": {
+        "build": "2026112701\r\n",
+        "protocol": 1
+      }
+    },
+    {
+      "case": "platform-trailing-crlf",
+      "parsed": {
+        "protocol": 1
+      },
+      "value": {
+        "platform": "ios\r\n",
+        "protocol": 1
+      }
+    },
+    {
+      "case": "app-trailing-line-separator",
+      "parsed": {
+        "protocol": 1
+      },
+      "value": {
+        "app": "clubhouse-go ",
+        "protocol": 1
+      }
+    },
+    {
+      "case": "version-trailing-line-separator",
+      "parsed": {
+        "protocol": 1
+      },
+      "value": {
+        "protocol": 1,
+        "version": "2.0.0 "
+      }
+    },
+    {
+      "case": "build-trailing-line-separator",
+      "parsed": {
+        "protocol": 1
+      },
+      "value": {
+        "build": "2026112701 ",
+        "protocol": 1
+      }
+    },
+    {
+      "case": "platform-trailing-line-separator",
+      "parsed": {
+        "protocol": 1
+      },
+      "value": {
+        "platform": "ios ",
+        "protocol": 1
       }
     }
   ],

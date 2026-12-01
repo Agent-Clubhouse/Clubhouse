@@ -27,7 +27,7 @@ import {
   updateLastSeen, checkBruteForce, recordFailedAttempt, recordSuccessfulAttempt, forgiveFailedAttempt,
   unlockPairing, isPairingLocked, resetForTests, peerNeedsPairing, listPeersForDisplay,
   noteReached, setTypedHost, recordLastSeen, controlsThisMachine,
-  trustOf, commitVerifiedRoute, withSavedRoutes, recordClientInfo,
+  trustOf, commitVerifiedRoute, withSavedRoutes, recordClientInfo, readClientInfo,
 } from './annex-peers';
 import { app } from 'electron';
 import { isPrivateHost, reachCandidates } from './annex-reach';
@@ -74,6 +74,7 @@ describe('annex-peers', () => {
 
 
   afterEach(() => {
+    resetForTests();
     fs.rmSync(tmpDir, { recursive: true, force: true });
   });
 
@@ -81,15 +82,18 @@ describe('annex-peers', () => {
     const peer = { ...makePeer('aa:bb:cc'), role: 'member' as const, kind: 'desktop' as const, tlsCertificateFingerprint: 'pinned' };
     addPeer(peer);
     const before = trustOf(getPeer(peer.fingerprint)!);
+    const trustBytes = fs.readFileSync(path.join(tmpDir, 'annex-peers.json'));
     expect(recordClientInfo(peer.fingerprint, 'wrong-pin', { version: '2.0.0' })).toBe(false);
-    expect(getPeer(peer.fingerprint)!.client).toBeUndefined();
+    expect(readClientInfo(getPeer(peer.fingerprint)!)).toBeNull();
     expect(recordClientInfo(peer.fingerprint, 'pinned', { app: 'clubhouse-go', version: '2.0.0', protocol: 1, token: 'discarded' })).toBe(true);
-    expect(getPeer(peer.fingerprint)!.client).toEqual({ app: 'clubhouse-go', version: '2.0.0', protocol: 1 });
+    expect(readClientInfo(getPeer(peer.fingerprint)!)).toEqual({ app: 'clubhouse-go', version: '2.0.0', protocol: 1 });
     expect(trustOf(getPeer(peer.fingerprint)!)).toEqual(before);
+    expect(fs.readFileSync(path.join(tmpDir, 'annex-peers.json'))).toEqual(trustBytes);
+    expect(getPeer(peer.fingerprint)!).not.toHaveProperty('client');
     expect(recordClientInfo(peer.fingerprint, 'pinned', undefined)).toBe(false);
-    expect(getPeer(peer.fingerprint)!.client?.version).toBe('2.0.0');
+    expect(readClientInfo(getPeer(peer.fingerprint)!)?.version).toBe('2.0.0');
     expect(recordClientInfo(peer.fingerprint, 'pinned', { version: 'bad version', protocol: 1001 })).toBe(true);
-    expect(getPeer(peer.fingerprint)!.client).toBeUndefined();
+    expect(readClientInfo(getPeer(peer.fingerprint)!)).toBeNull();
   });
 
   describe('CRUD', () => {

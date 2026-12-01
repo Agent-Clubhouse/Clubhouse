@@ -4005,7 +4005,8 @@ function networkForPhone(principal: string | undefined): { version: 1; joined: b
   const connected = new Set([...connectedPeerFingerprints(), ...networkChannel.connectedMembers()].map((f) => f.toLowerCase()));
   const members = view.members.map((m): PhoneNetworkMember => {
     const self = m.fingerprint.toLowerCase() === selfFp;
-    const client = self ? localAnnexClientInfo() : parseAnnexClientInfo(findPairedPeer(m.fingerprint)?.client);
+    const memberPeer = findPairedPeer(m.fingerprint);
+    const client = self ? localAnnexClientInfo() : memberPeer ? annexPeers.readClientInfo(memberPeer) ?? parseAnnexClientInfo(mobileSessionPeers.get(m.fingerprint)?.client) : null;
     return {
       fingerprint: m.fingerprint, publicKey: m.publicKey, name: m.name, icon: m.icon, color: m.color, kind: m.kind,
       hosts: m.kind === 'desktop' ? m.hosts : [], ...(m.kind === 'desktop' && m.port && { port: m.port }),

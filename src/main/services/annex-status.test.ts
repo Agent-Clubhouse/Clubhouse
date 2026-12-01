@@ -1,3 +1,4 @@
+import clientContract from '../../../test/fixtures/annex-mobile/client-info-v1.json';
 import { EventEmitter } from 'node:events';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import type { AnnexPeer } from '../../shared/types';
@@ -10,7 +11,7 @@ const DISCOVERED_ID = Array(16).fill('ee').join(':');
 
 const sources = vi.hoisted(() => ({ peers: [] as AnnexPeer[], links: [] as AnnexLiveLink[], discovered: [] as unknown[], name: 'Studio', debugAllowed: false, settingsLoaded: true, peersLoaded: true, fingerprint: 'aa:bb:cc:dd:' + Array(12).fill('ee').join(':') }));
 vi.mock('electron', () => ({ app: { getVersion: () => '0.43.0-beta.8' } }));
-vi.mock('./annex-peers', () => ({ peekStatusPeers: () => sources.peersLoaded ? sources.peers : null }));
+vi.mock('./annex-peers', () => ({ peekStatusPeers: () => sources.peersLoaded ? sources.peers : null, readClientInfo: (peer: AnnexPeer) => peer.client ?? null }));
 vi.mock('./annex-client', () => ({ getLiveStatusLinks: () => sources.links, getDiscoveredServices: () => sources.discovered }));
 vi.mock('./annex-control', () => ({ getLiveStatusLinks: () => [] }));
 vi.mock('./annex-server', () => ({ getLiveStatusLinks: () => [], sessionOnlyPeers: () => [] }));
@@ -60,6 +61,13 @@ describe('local Annex status', () => {
     const status = getAnnexStatus();
     expect(status.peers[0]).toMatchObject({ version: { version: '0.1.0', protocolVersion: 2 }, mismatch: { protocol: true, version: true } });
     expect(status.links[0].duplex).toBe(true);
+  });
+  it.each(clientContract.debugEndpoints)('scrubs local debug endpoint $case', ({ host, allowed }) => {
+    sources.debugAllowed = true;
+    sources.links = [link({ endpoint: { host, port: 443 } })];
+    const output = getAnnexStatus({ debug: true });
+    expect(output.links[0].endpoint).toEqual(allowed ? { host, port: 443 } : undefined);
+    if (!allowed) expect(JSON.stringify(output)).not.toContain(host);
   });
   it('requires both requested debug and the answering setting before including a validated endpoint', () => {
     sources.links = [link({ endpoint: { host: '192.168.1.28', port: 52124 } })];

@@ -10,7 +10,13 @@ describe('client info wire contract v1 exact bytes shared with Go', () => {
     expect(serializeAnnexClientHeader(parsed)).toBe(canonical);
     if (canonical) expect(Buffer.from(serializeAnnexClientHeader(parsed)!, 'ascii')).toEqual(Buffer.from(canonical, 'ascii'));
   });
-  it.each(fixture.objects)('object $case', ({ value, parsed }) => { expect(parseAnnexClientInfo(value)).toEqual(parsed); });
+  it.each(fixture.objects)('object, JSON projections and hello $case', ({ value, parsed }) => {
+    expect(parseAnnexClientInfo(value)).toEqual(parsed);
+    const serialized = serializeAnnexClientHeader(value);
+    expect(serialized ?? '').not.toMatch(/[\r\n\u2028\u2029]/);
+    expect(parseAnnexClientHeader(serialized)).toEqual(parsed);
+    expect(parseControlMessage(JSON.stringify({ v: 1, type: 'hello', features: [], client: value }))).toMatchObject({ ok: true, message: { client: parsed } });
+  });
   it('pins the capabilities/network client JSON shapes and canonical server bytes', () => {
     const server = fixture.headers.find((item) => item.name === 'X-Clubhouse-Server' && item.case === 'valid')!;
     const client = fixture.headers.find((item) => item.name === 'X-Clubhouse-Client' && item.case === 'valid')!;
