@@ -11,7 +11,7 @@ let parent: string, root: string, now: number, store: TerminalDropTempStore, ope
 const bytes = Buffer.from([0, 255, 13, 10, 27, 128, 34, 39]);
 const manifest = () => ({ version: 1 as const, files: [{ name: "hostile ' $(echo NO) `NO` &.txt", bytes: bytes.length, digest: createHash('sha256').update(bytes).digest('hex') }] });
 beforeEach(async () => { parent = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), 'terminal-drop-test-'))); root = path.join(parent, 'private'); now = Date.now(); operation = randomUUID(); store = new TerminalDropTempStore(root, 'posix', SEEN_TTL_MS, () => now); });
-afterEach(async () => { await fs.rm(parent, { recursive: true, force: true }); });
+afterEach(async () => { store.dispose(); await fs.rm(parent, { recursive: true, force: true }); });
 it('stores unchanged binary bytes under generated names and inserts no dropped filename or controller path', async () => {
   stage = await store.create(operation, manifest()); await stage.append(0, 0, bytes);
   const prepared = await stage.finish(); prepared.check();
@@ -71,4 +71,18 @@ it('reclaims expired partial staging after restart without touching published pa
   now += SEEN_TTL_MS + 1;
   await new TerminalDropTempStore(root, 'posix', SEEN_TTL_MS, () => now).create(randomUUID(), manifest());
   await expect(fs.stat(path.join(root, 'staging', operation))).rejects.toMatchObject({ code: 'ENOENT' });
+});
+
+it('refuses zero-byte record churn at the combined restart record bound', async () => {
+  const empty = { version: 1 as const, files: [{ name: 'empty', bytes: 0, digest: createHash('sha256').update('').digest('hex') }] };
+  for (let i = 0; i < LIMIT.records; i++) await store.create(randomUUID(), empty);
+  await expect(store.create(randomUUID(), empty)).rejects.toThrow('busy');
+});
+it('startup sweep reclaims only expired known orphan staging', async () => {
+  stage = await store.create(operation, manifest()); await stage.append(0, 0, bytes);
+  const metadata = path.join(root, 'staging', operation, '.retention.json'); await fs.writeFile(metadata, '{interrupted');
+  now += SEEN_TTL_MS + 1000;
+  const reopened = new TerminalDropTempStore(root, 'posix', SEEN_TTL_MS, () => now);
+  try { await reopened.start(); await expect(fs.stat(path.join(root, 'staging', operation))).rejects.toMatchObject({ code: 'ENOENT' }); }
+  finally { reopened.dispose(); }
 });
