@@ -21,7 +21,7 @@ const port: CheckpointPort = {
   submit: (host, target, admission) => window.clubhouse.annexClient.checkpointSubmit(host, target, admission),
   status: (host, target, operation) => window.clubhouse.annexClient.checkpointOutcome(host, target, operation),
 };
-interface Intent { operation: string; summary: CheckpointAdmission['summary']; receipt?: CheckpointReceipt }
+interface Intent { operation: string; sessionId: string; summary: CheckpointAdmission['summary']; receipt?: CheckpointReceipt }
 /** Remounting may recover the original operation with a GET, but must never submit it again. */
 const intents = new Map<string, Intent>();
 export const clearCheckpointIntentsForTesting = () => intents.clear();
@@ -114,7 +114,7 @@ export function CheckpointControls({ host, target, generation, connected, onChan
         current: () => live(candidate),
         admitted: (admission) => {
           if (unresolved(intents.get(key))) throw new ReviewedOperationError(false);
-          intents.set(key, { operation: admission.operation, summary: admission.summary });
+          intents.set(key, { operation: admission.operation, sessionId: view.turn!.sessionId, summary: admission.summary });
         },
       });
       if (!live(candidate)) return;
@@ -153,7 +153,7 @@ export function CheckpointControls({ host, target, generation, connected, onChan
     } finally { if (live(candidate)) { lock.current = false; setBusy(false); } }
   };
   const locked = busy || !connected || pending;
-  const sameTurn = view?.turn?.turnId === intent?.summary.turnId;
+  const sameTurn = view?.turn?.turnId === intent?.summary.turnId && view?.turn?.sessionId === intent?.sessionId;
   return <div className="text-xs" data-testid="remote-checkpoint-controls">
     <div className="flex flex-wrap gap-2 pl-[33px] pr-3.5 py-1">
       <Button kind="quiet" disabled={locked || !view?.canRevert} onClick={() => { void apply('revert'); }}>Revert last turn…</Button>

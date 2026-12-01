@@ -68,6 +68,19 @@ it('shows conflict and skipped arrays, and requires a fresh review and explicit 
   await waitFor(() => expect(api.submit).toHaveBeenCalledTimes(2));
 });
 
+it('does not offer force from an old conflict when another session reuses the same turn id', async () => {
+  vi.mocked(api.submit).mockImplementationOnce(async (_host, _target, admission) => receipt(admission.operation, { result: { reverted: [], conflicts: ['old-conflict.ts'], skipped: [] } }));
+  render(<CheckpointControls {...props()} />);
+  await waitFor(() => expect(screen.getByRole('button', { name: 'Revert last turn…' })).toBeEnabled());
+  await begin(); await confirm();
+  await screen.findByRole('button', { name: 'Overwrite those too…' });
+  view = { ...view, revision: 'b'.repeat(64), turn: { ...view.turn!, sessionId: 'new-session' } };
+  fireEvent.click(screen.getByRole('button', { name: 'Read checkpoint state' }));
+  await waitFor(() => expect(screen.queryByRole('button', { name: 'Overwrite those too…' })).not.toBeInTheDocument());
+  expect(api.review).toHaveBeenCalledOnce();
+  expect(api.submit).toHaveBeenCalledOnce();
+});
+
 it('shows a review refusal without submitting or leaking host paths', async () => {
   vi.mocked(api.review).mockRejectedValueOnce(new Error('checkpoint_stale at /private/host-path'));
   render(<CheckpointControls {...props()} />);
