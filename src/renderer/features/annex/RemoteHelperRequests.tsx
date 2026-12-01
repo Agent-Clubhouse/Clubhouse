@@ -6,7 +6,11 @@ import { Button } from '../../components/Button';
 import { ConfirmDestructiveAction } from '../../components/ConfirmDestructiveAction';
 
 /** Human answers only. The host checks that each request is still pending and permitted. */
-export function RemoteHelperRequests({ satelliteId, requesterId }: { satelliteId: string; requesterId?: string }) {
+export function RemoteHelperRequests(props: { satelliteId: string; requesterId?: string }) {
+  return <RemoteHelperAnswers key={`${props.satelliteId}:${props.requesterId ?? ''}`} {...props} />;
+}
+
+function RemoteHelperAnswers({ satelliteId, requesterId }: { satelliteId: string; requesterId?: string }) {
   const satellite = useAnnexClientStore((state) => state.satellites.find((sat) => sat.id === satelliteId));
   const requests = satellite?.snapshot?.helperRequests ?? [];
   const [answered, setAnswered] = useState<Set<string>>(new Set());
