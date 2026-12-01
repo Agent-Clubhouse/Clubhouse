@@ -1,3 +1,4 @@
+import { useUIStore } from '../../stores/uiStore';
 import { GrantRequestList } from '../../features/agents/GrantRequestList';
 import { useGrantRequestStore } from '../../stores/grantRequestStore';
 import { isDispatcherAgent } from '../../features/dispatcher/dispatcherStore';
@@ -19,6 +20,7 @@ export function NeedsYou({ items, projectNames, activeAgentId, onSelect, onRevie
   onSelect: (agent: Agent) => void;
   onReview?: () => void;
 }) {
+  const dispatcherOpen = useUIStore((s) => s.dispatcherOpen);
   const appRequests = Object.values(useGrantRequestStore((s) => s.requests)).filter((request) => request.agentId === '__app__' && request.projectPath === '__app__');
   const approvals = useFollowerApprovals();
   const hostOnly = approvals.filter((item) => !item.request);
@@ -67,7 +69,8 @@ export function NeedsYou({ items, projectNames, activeAgentId, onSelect, onRevie
           );
         })}
         {appRequests.length > 0 && <GrantRequestList agentId="__app__" agentName="Clubhouse" />}
-        {reviews.length > 0 && <RemoteApprovals />}
+        {/* The open Dispatcher pane owns these controls while its chat is visible. */}
+        {reviews.length > 0 && !dispatcherOpen && <RemoteApprovals />}
         {hostOnly.map((item) => item.pending && (
           <div key={`${item.machine}:${followerApprovalId(item)}`} tabIndex={-1} data-testid="host-only-approval" className="rounded-md border border-surface-0 px-2 py-2 text-xs text-ctp-text">
             <p>{item.pending.kind} on {item.pending.hostLabel}</p>

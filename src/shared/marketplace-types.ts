@@ -55,6 +55,8 @@ export interface MarketplaceInstallRequest {
 
 export interface MarketplaceInstallResult {
   success: boolean;
+  disposition?: 'not-committed' | 'committed' | 'unknown';
+  installedIdentity?: string;
   error?: string;
 }
 

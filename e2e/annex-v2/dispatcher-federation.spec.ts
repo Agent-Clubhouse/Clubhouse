@@ -267,9 +267,16 @@ test('remote requests triage locally, send correlated outcomes and wait once acr
   const local = await a.chat.call('start_work', { request: 'Wait for the offline laptop fixture.' });
   const localId = /Request (\S+) is under way/.exec(local.text)![1];
   const offered = await offerRemote(a.controller, localId, 'Offline request fixture.');
-  expect(offered.text).toContain('Waiting for Laptop');
-  const sent = JSON.parse(offered.text).request;
-  expect(sent.delivery).toBe('accepted');
+  expect(offered.isError, offered.text).toBe(false);
+  const receipt = JSON.parse(offered.text);
+  const sent = receipt.request;
+  expect(sent).toMatchObject({
+    direction: 'outgoing', callerId: a.ids.controller, machineId: b.ids.machine, targetId: b.ids.controller,
+    originRequestId: localId, localRequestId: localId, text: 'Offline request fixture.',
+    delivery: 'accepted', outcome: 'under_way',
+  });
+  // Accepted here is durable sender admission, not recipient acceptance or completed work.
+  expect(receipt.message).toBe('Queued for Laptop; recipient acceptance and completion are unconfirmed. Explicit work outcome: under_way.');
   // A real CLI's install path survives a restart. Reject its old process report,
   // and observe transport recovery before checking the new controller's bridge.
   let stage = 'launch';

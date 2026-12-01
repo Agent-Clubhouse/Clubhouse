@@ -7,7 +7,7 @@
     "request": {
       "error": null,
       "expiresAt": "2027-01-16T08:00:00.000Z",
-      "requestId": "grant_00000000-0000-4000-8000-000000000002",
+      "requestId": "grant_00000000-0000-4000-8000-000000000003",
       "state": "pending_approval",
       "version": "1.1.0"
     },
@@ -22,8 +22,8 @@
       "app.update"
     ],
     "agent": {
-      "agentId": "durable_dispatcher",
-      "name": "Dispatcher"
+      "agentId": "__app__",
+      "name": "Clubhouse"
     },
     "allowEffect": "Restart now interrupts the listed working agents, then stops any that do not become idle. Stopped agents will not resume. Restart when idle waits up to 30 minutes and never interrupts agents. Agent sessions resume, not interrupted turns.",
     "answers": [
@@ -34,9 +34,9 @@
     "detail": "Working agents that Restart now would interrupt: planner (durable_chat).",
     "expiresAt": "2027-01-16T08:00:00.000Z",
     "kind": "call",
-    "projectId": "__dispatcher__",
+    "projectId": "__app__",
     "reason": null,
-    "requestId": "grant_00000000-0000-4000-8000-000000000002",
+    "requestId": "grant_00000000-0000-4000-8000-000000000003",
     "requestedAt": "2027-01-15T08:00:00.000Z",
     "summary": "Update Clubhouse to 1.1.0",
     "target": null,
@@ -51,5 +51,6 @@
       ]
     },
     "where": "the app"
-  }
+  },
+  "note": "App-owned approvals appear without a project or Dispatcher. The human chooses Restart now or Restart when idle; a generic Allow does not authorize installation."
 }

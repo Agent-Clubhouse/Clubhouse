@@ -424,6 +424,33 @@ describe('annex-client', () => {
       expect(https.request).not.toHaveBeenCalled();
     });
 
+    it('#4005 reads app settings only from the selected paired computer', async () => {
+      const view = { version: 1, revision: 'a'.repeat(64), richChatContent: { stored: false, effective: false, source: 'saved' }, startup: { safeMode: true } };
+      vi.mocked(annexControl.request).mockResolvedValueOnce({ status: 200, headers: {}, body: Buffer.from(JSON.stringify(view)) });
+      await expect(annexClient.requestAppSettings(fingerprint)).resolves.toEqual(view);
+      expect(annexControl.request).toHaveBeenCalledExactlyOnceWith(fingerprint,
+        expect.objectContaining({ method: 'GET', path: '/api/v1/app/settings', maxResponseBytes: 16 * 1024 }), expect.any(Object));
+      expect(https.request).not.toHaveBeenCalled();
+    });
+
+    it('#4005 preserves an indeterminate settings write without retry or another transport', async () => {
+      const failure = new annexControl.ControlRequestError('timeout', true, 'settings-write');
+      vi.mocked(annexControl.request).mockRejectedValueOnce(failure);
+      const patch = { version: 1 as const, expectedRevision: 'a'.repeat(64), richChatContent: false };
+      await expect(annexClient.requestAppSettings(fingerprint, patch)).rejects.toBe(failure);
+      expect(annexControl.request).toHaveBeenCalledExactlyOnceWith(fingerprint,
+        expect.objectContaining({ method: 'PATCH', path: '/api/v1/app/settings', body: JSON.stringify(patch) }), expect.any(Object));
+      expect(https.request).not.toHaveBeenCalled();
+    });
+
+    it('#4005 refuses unsupported or malformed app settings without falling back locally', async () => {
+      vi.mocked(annexControl.request).mockResolvedValueOnce({ status: 404, headers: {}, body: Buffer.from('{}') });
+      await expect(annexClient.requestAppSettings(fingerprint)).rejects.toThrow('app_settings_not_supported');
+      vi.mocked(annexControl.request).mockResolvedValueOnce({ status: 200, headers: {}, body: Buffer.from('{}') });
+      await expect(annexClient.requestAppSettings(fingerprint)).rejects.toThrow('app_settings_unconfirmed');
+      expect(https.request).not.toHaveBeenCalled();
+    });
+
     it('preserves UTF-8 file bytes and the completed reverse 404 disposition', async () => {
       vi.mocked(annexControl.request).mockResolvedValueOnce({ status: 200, headers: {}, body: Buffer.from('file é\n') });
       await expect(annexClient.requestFileRead(fingerprint, 'p', 'f /')).resolves.toBe('file é\n');
@@ -431,6 +458,16 @@ describe('annex-client', () => {
       await expect(annexClient.requestFileRead(fingerprint, 'p', 'f')).rejects.toThrow('File not found');
       expect(annexControl.request).toHaveBeenCalledTimes(2);
       expect(https.get).not.toHaveBeenCalled();
+    });
+
+    it('sends the reviewed marketplace intent once over the pinned reverse route and queries its status separately', async () => {
+      vi.mocked(annexControl.request).mockResolvedValueOnce({ status: 202, headers: {}, body: Buffer.from('{"operation":"op","state":"running"}') });
+      await expect(annexClient.requestMarketplaceSubmit(fingerprint, { operation: 'op', review: 'host-review' })).resolves.toMatchObject({ operation: 'op', state: 'running' });
+      expect(annexControl.request).toHaveBeenCalledExactlyOnceWith(fingerprint, expect.objectContaining({ method: 'POST', path: '/api/v1/marketplace/operations', body: '{"operation":"op","review":"host-review"}' }), expect.anything());
+      vi.mocked(annexControl.request).mockResolvedValueOnce({ status: 200, headers: {}, body: Buffer.from('{"operation":"op","state":"installed"}') });
+      await expect(annexClient.requestMarketplaceStatus(fingerprint, 'op')).resolves.toMatchObject({ state: 'installed' });
+      expect(annexControl.request).toHaveBeenLastCalledWith(fingerprint, expect.objectContaining({ method: 'GET', path: '/api/v1/marketplace/operations/op' }), expect.anything());
+      expect(annexControl.request).toHaveBeenCalledTimes(2);
     });
 
     it('preserves status, headers, UTF-8 bodies and caller receive limits on one POST', async () => {
