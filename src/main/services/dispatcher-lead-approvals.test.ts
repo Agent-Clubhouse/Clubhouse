@@ -17,7 +17,7 @@ const h = vi.hoisted(() => ({
 vi.mock('./annex-identity', () => ({ getIdentity: () => ({ fingerprint: h.self }) }));
 vi.mock('./log-service', () => ({ appLog: vi.fn() }));
 vi.mock('./dispatcher-federation-lead', () => ({ leadRole: () => h.role }));
-vi.mock('./annex-peers', () => ({ listPeers: () => h.peers, peerNeedsPairing: (p: { needsPairing?: boolean }) => !!p.needsPairing }));
+vi.mock('./annex-peers', () => ({ listPeers: () => h.peers, controlledFromHere: (p: { role: string; kind?: string }) => p.role === 'satellite' || p.role === 'member' && p.kind !== 'phone', peerNeedsPairing: (p: { needsPairing?: boolean }) => !!p.needsPairing }));
 vi.mock('./annex-client', () => ({
   satelliteKeyFor: (m: string) => (m === 'laptop' ? 'LAPTOP' : undefined),
   canReachMachine: () => h.connected,
@@ -54,16 +54,16 @@ describe('answering another computer’s request from the lead (#3354)', () => {
 
   it('refuses an unrelated follower, a phone or stranger, offline, or an invalid answer', async () => {
     await expect(answerFollowerApproval('laptop', 'gr_1', 'approve')).rejects.toThrow('isn’t an answer');
-    await expect(answerFollowerApproval('phone', 'gr_1', 'decline')).rejects.toThrow('isn’t in this Annex Network');
-    await expect(answerFollowerApproval('studio', 'gr_1', 'decline')).rejects.toThrow('isn’t in this Annex Network');
+    await expect(answerFollowerApproval('phone', 'gr_1', 'decline')).rejects.toThrow('cannot control');
+    await expect(answerFollowerApproval('studio', 'gr_1', 'decline')).rejects.toThrow('cannot control');
     h.peers = [{ fingerprint: 'LAPTOP', role: 'member', kind: 'desktop', needsPairing: true } as never];
-    await expect(answerFollowerApproval('laptop', 'gr_1', 'decline')).rejects.toThrow('isn’t in this Annex Network');
+    await expect(answerFollowerApproval('laptop', 'gr_1', 'decline')).rejects.toThrow('cannot control');
     h.peers = [{ fingerprint: 'LAPTOP', role: 'member', kind: 'desktop' }, { fingerprint: 'PHONE', role: 'member', kind: 'phone' }];
     h.connected = false;
     await expect(answerFollowerApproval('laptop', 'gr_1', 'decline')).rejects.toThrow('offline');
     h.connected = true; h.role = 'follower';
-    await expect(answerFollowerApproval('laptop', 'gr_1', 'decline')).rejects.toThrow('Only the lead or a computer involved');
-    expect(annexClient.answerRemoteGrantRequest).not.toHaveBeenCalled();
+    await expect(answerFollowerApproval('laptop', 'gr_1', 'decline')).resolves.toBeUndefined();
+    expect(annexClient.answerRemoteGrantRequest).toHaveBeenCalledTimes(1);
   });
 
   it.each(['follower', 'peer'] as const)('lets an involved %s answer, but rechecks the latest snapshot arguments', async (role) => {
@@ -74,7 +74,7 @@ describe('answering another computer’s request from the lead (#3354)', () => {
     expect(annexClient.answerRemoteGrantRequest).toHaveBeenCalledWith('LAPTOP', 'gr_1', 'allow_once', digest);
     vi.mocked(annexClient.answerRemoteGrantRequest).mockClear();
     h.rows[0].arguments = JSON.stringify({ from: 'dispatcher', to: 'unrelated' });
-    await expect(answerFollowerApproval('laptop', 'gr_1', 'decline')).rejects.toThrow(role === 'peer' ? 'changed or cannot be reviewed' : 'computer involved');
+    await expect(answerFollowerApproval('laptop', 'gr_1', 'decline')).rejects.toThrow('changed or cannot be reviewed');
     h.rows = [];
     await expect(answerFollowerApproval('laptop', 'gr_1', 'decline')).rejects.toThrow('already answered');
     expect(annexClient.answerRemoteGrantRequest).not.toHaveBeenCalled();
@@ -82,10 +82,10 @@ describe('answering another computer’s request from the lead (#3354)', () => {
 
   it('keeps grantRowVisibleTo and the offered answers even for the lead', async () => {
     h.rows[0] = { ...h.rows[0], actions: ['device.manage'], toolName: 'remove_device', arguments: JSON.stringify({ id: h.self.toUpperCase() }) };
-    await expect(answerFollowerApproval('laptop', 'gr_1', 'decline')).rejects.toThrow('computer involved');
+    await expect(answerFollowerApproval('laptop', 'gr_1', 'decline')).resolves.toBeUndefined();
     h.rows[0] = { ...h.rows[0], actions: ['connection.manage'], toolName: 'connect_agents', arguments: JSON.stringify({ from: 'dispatcher', to: `agent@${h.self}` }) };
     await expect(answerFollowerApproval('laptop', 'gr_1', 'allow_lasting')).rejects.toThrow('isn’t offered');
-    expect(annexClient.answerRemoteGrantRequest).not.toHaveBeenCalled();
+    expect(annexClient.answerRemoteGrantRequest).toHaveBeenCalledTimes(1);
   });
 
   it('refuses an unreviewed or changed connection and the padded QA reproducer, even for the lead', async () => {
@@ -141,4 +141,11 @@ describe('answering another computer’s request from the lead (#3354)', () => {
     expect(DESKTOP_REMOTE_COMMANDS).not.toContain('helper.decline');
     expect(DESKTOP_REMOTE_COMMANDS).toContain('agent.update');
   });
+});
+
+it('allows one-to-one paired desktops with no lead and forwards update choices', async () => {
+  h.role = 'follower';
+  h.peers = [{ fingerprint: 'LAPTOP', role: 'satellite', kind: 'desktop' }];
+  await answerFollowerApproval('laptop', 'gr_1', 'allow_once', undefined, 'when_idle');
+  expect(annexClient.answerRemoteGrantRequest).toHaveBeenCalledWith('LAPTOP', 'gr_1', 'allow_once', undefined, 'when_idle');
 });
