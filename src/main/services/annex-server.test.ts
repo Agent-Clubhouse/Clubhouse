@@ -1851,8 +1851,14 @@ describe('annex-server', () => {
     }
 
     it('#3998 retains safe provider status on an already admitted durable agent', async () => {
-      const attempt = beginProviderAttempt('durable_1', 'claude-code'); noteProviderRecovery('durable_1', attempt, 'login_required');
+      // Recovery survives server restarts by design. Do not seed the shared
+      // durable_1 fixture used by later tests that expect no recovery history.
+      const id = 'durable_provider_recovery_fixture';
+      const [config] = await agentConfigModule.listDurable('/tmp/test');
+      vi.mocked(agentConfigModule.listDurable).mockReturnValue([{ ...config, id }]);
+      const attempt = beginProviderAttempt(id, 'claude-code'); noteProviderRecovery(id, attempt, 'login_required');
       const agent = (await snapshotAgents()).agents.proj_1[0];
+      expect(agent.id).toBe(id);
       expect(agent.providerRecovery).toMatchObject({ version: 1, attemptId: attempt, providerId: 'claude-code', state: 'login_required' });
       expect(Object.keys(agent.providerRecovery).sort()).toEqual(['attemptId', 'observedAt', 'providerId', 'state', 'version']);
     });
