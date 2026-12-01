@@ -1,4 +1,4 @@
-import '@testing-library/jest-dom';
+import '@testing-library/jest-dom/vitest';
 import { DISPATCHER_OFF } from '../src/shared/dispatcher-types';
 import { emptyUsageTotals } from '../src/shared/dispatcher-usage';
 

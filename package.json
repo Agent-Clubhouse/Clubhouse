@@ -30,7 +30,8 @@
     "harness:annex": "CLUBHOUSE_ANNEX_HARNESS=1 vitest run --project integration test/annex-v2/annex-harness.test.ts --disableConsoleIntercept --reporter=dot --no-file-parallelism",
     "typecheck": "tsc --noEmit",
     "validate": "npm run lint && npm run typecheck && npm test && npm run make && npm run test:e2e",
-    "postinstall": "node scripts/fix-node-pty.js"
+    "postinstall": "node scripts/fix-node-pty.js",
+    "typecheck:test-matchers": "tsc --project tsconfig.test-matchers.json"
   },
   "keywords": [],
   "author": {
