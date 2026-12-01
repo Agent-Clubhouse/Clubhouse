@@ -428,7 +428,7 @@ export interface ProjectCatalogReadContext { epoch: AnnexDeliveryEpoch; followUp
 export interface AuthorizedProjectCatalog { result: McpToolResult; assertCurrent(): void }
 
 interface ProjectReadSenderHandle {
-  callerId: string; machine: string; machineRef: string; epoch: AnnexDeliveryEpoch; expires: number;
+  callerId: string; machine: string; epoch: AnnexDeliveryEpoch; expires: number;
   current(): boolean; busy: boolean; used: boolean;
 }
 const projectReadHandles = new Map<string, ProjectReadSenderHandle>();
@@ -454,14 +454,14 @@ function projectReadSourceAuthority(machine: string, owner: AgentCallTransport, 
     catch { return false; /* telemetry-exempt: an unreadable original grant cannot continue a read. */ }
   } };
 }
-function projectReadApprovalMetadata(result: McpToolResult): { approvals: ProjectReadApprovalHandle[]; pending: boolean } {
+function projectReadApprovalMetadata(result: McpToolResult, machine: string): { approvals: ProjectReadApprovalHandle[]; pending: boolean } {
   const first = result.content[0];
   if (first?.type !== 'text') return { approvals: [], pending: false };
-  let data: { access?: { approvals?: unknown; followUp?: { status?: unknown } } };
+  let data: { machine?: { fingerprint?: unknown }; access?: { approvals?: unknown; followUp?: { status?: unknown } } };
   try { data = JSON.parse(first.text); } catch { return { approvals: [], pending: false }; /* telemetry-exempt: ordinary legacy results need no follow-up scope. */ }
   const raw = data?.access?.approvals;
   if (raw === undefined) return { approvals: [], pending: false };
-  if (!Array.isArray(raw) || raw.length > 3) throw new Error('invalid_project_read_handles');
+  if (!Array.isArray(raw) || raw.length > 3 || raw.length > 0 && (typeof data.machine?.fingerprint !== 'string' || data.machine.fingerprint.toLowerCase() !== machine)) throw new Error('invalid_project_read_handles');
   const approvals = raw.map(value => {
     if (!value || typeof value !== 'object' || Object.keys(value).length !== 3
       || !validProjectReadFollowUp({ operationId: value.operationId, requestId: value.requestId })
@@ -477,7 +477,7 @@ export function canContinueProjectRead(callerId: string, machineRef: string, fol
   if (!validProjectReadFollowUp(followUp)) return false;
   const ref = machineRef.trim().toLowerCase();
   const held = projectReadHandles.get(projectReadHandleKey(callerId, followUp));
-  return !!held && (ref === held.machine || ref === held.machineRef) && !held.busy && !held.used && held.expires > Date.now() && held.current();
+  return !!held && ref === held.machine && !held.busy && !held.used && held.expires > Date.now() && held.current();
 }
 
 /** Explicit host catalog read. A pending handle continues only by a fresh, admitted caller request. */
@@ -504,13 +504,13 @@ export async function forwardProjectRead(callerId: string, machineRef: string, a
     if (!current()) return text('The original caller or paired computer changed while reading. No catalog was returned.', true);
     const result = (response.body as { result?: McpToolResult } | null)?.result;
     if (response.status === 200 && result && Array.isArray(result.content) && Buffer.byteLength(JSON.stringify(result)) <= AGENT_CALL_MAX_BYTES) {
-      const metadata = projectReadApprovalMetadata(result);
+      const metadata = projectReadApprovalMetadata(result, machine);
       if (held && metadata.pending && metadata.approvals.some(handle => handle.operationId === followUp!.operationId && handle.requestId === followUp!.requestId)) held.used = false;
       if (!followUp) for (const handle of metadata.approvals) {
         const key = projectReadHandleKey(callerId, handle);
         if (!projectReadHandles.has(key)) {
           if (projectReadHandles.size >= 128) throw new Error('project_read_handle_capacity');
-          projectReadHandles.set(key, { callerId, machine, machineRef: ref, epoch: original.epoch, current: original.current,
+          projectReadHandles.set(key, { callerId, machine, epoch: original.epoch, current: original.current,
             expires: Date.parse(handle.expiresAt), busy: false, used: false });
         }
       }

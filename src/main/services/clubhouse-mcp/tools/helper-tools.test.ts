@@ -2325,10 +2325,11 @@ describe('helpers in another project', () => {
       grants._resetGrantRequestsForTesting();
       const machine = Array(16).fill('bb').join(':');
       let localMachine = Array(16).fill('aa').join(':');
+      let aliasMode = 'original';
       let grantRevision = 'original-grant';
       let epoch = 'recipient-publication', revision = false, mode: 'ask' | 'allow' | 'off' = 'ask';
       const peer = () => ({ fingerprint: machine, publicKey: 'synthetic', alias: 'Studio', role: 'member' as const, kind: 'desktop' as const, pairingId: epoch, tlsCertificateFingerprint: 'pin', pairedAt: 'original', lastSeen: '', icon: 'computer', color: 'indigo' });
-      const spies = [vi.spyOn(recipientGrantStore, 'getAgentGrantRevision').mockImplementation(() => grantRevision), vi.spyOn(peers, 'listPeers').mockImplementation(() => [peer()]),
+      const spies = [vi.spyOn(recipientGrantStore, 'getAgentGrantRevision').mockImplementation(() => grantRevision), vi.spyOn(peers, 'listPeers').mockImplementation(() => [ { ...peer(), alias: aliasMode === 'reassigned' ? 'Renamed' : 'Studio' }, ...(aliasMode === 'original' ? [] : [{ ...peer(), fingerprint: Array(16).fill('cc').join(':'), alias: 'Studio' }]) ]),
         vi.spyOn(identity, 'getIdentity').mockImplementation(() => ({ fingerprint: localMachine, publicKey: 'synthetic', privateKey: 'synthetic', createdAt: '' })),
         vi.spyOn(membership, 'ownPairing').mockReturnValue({ id: 'source-publication', joinedAt: '' }),
         vi.spyOn(recipientGrantStore, 'getAgentGrantChanges').mockImplementation(() => ({ changes: [
@@ -2336,7 +2337,7 @@ describe('helpers in another project', () => {
           ...(revision ? [{ action: 'agent.read' as const, target: { kind: 'any' as const }, mode: 'ask' as const }] : []),
         ] }))];
       const handle = { operationId: 'original-operation', requestId: 'recipient-approval', expiresAt: new Date(Date.now() + 60_000).toISOString() };
-      const pending = { content: [{ type: 'text' as const, text: JSON.stringify({ projects: [], hiddenCount: 1, access: { approvals: [handle], approvalRequested: true } }) }] };
+      const pending = { content: [{ type: 'text' as const, text: JSON.stringify({ machine: { fingerprint: machine }, projects: [], hiddenCount: 1, access: { approvals: [handle], approvalRequested: true } }) }] };
       const get = vi.fn<NonNullable<remoteProjectReads.AgentCallTransport['readProjectCatalog']>>().mockResolvedValueOnce({ status: 200, body: { result: pending } })
         .mockResolvedValue({ status: 200, body: { result: { content: [{ type: 'text', text: '{"projects":[{"name":"PRIVATE-ROW"}],"access":{"approvals":[],"followUp":{"status":"consumed"}}}' }] } } });
       const post = vi.fn(async () => { throw new Error('No synthetic mutations'); });
@@ -2345,7 +2346,7 @@ describe('helpers in another project', () => {
         runTool: async () => { throw new Error('No synthetic agent execution'); }, describeLocalAgent: async () => undefined,
         deliveryStore: { get: () => structuredClone(file), update: async mutate => { const next = structuredClone(file); mutate(next); file = next; }, clearForTesting: async () => {} } });
       setOrchestrationEnabled('orch', true, { crossProject: true });
-      const initial = { machine: 'Studio' }, follow = { ...initial, operationId: handle.operationId, requestId: handle.requestId };
+      const initial = { machine: 'Studio' }, follow = { machine, operationId: handle.operationId, requestId: handle.requestId };
       async function admitted(args: Record<string, unknown>) {
         const before = get.mock.calls.length;
         expect((await callTool('orch', 'list_projects', args)).isError).toBe(true);
@@ -2354,10 +2355,40 @@ describe('helpers in another project', () => {
         expect(grants.takeGrantRequest(waiting[0].requestId, true)).not.toBeNull(); // in-memory answer only
         return callTool('orch', 'list_projects', args);
       }
-      return { initial, follow, get, post, grants, admitted, mode: (next: typeof mode) => { mode = next; },
+      return { initial, follow, get, post, grants, admitted, alias: (next: string) => { aliasMode = next; }, mode: (next: typeof mode) => { mode = next; },
         retireGrant: () => { revision = true; }, renewGrant: () => { grantRevision = 'replacement-grant-with-equal-policy'; }, retireEpoch: () => { epoch = 'replacement'; }, retireHost: () => { localMachine = Array(16).fill('cc').join(':'); },
         close: () => { stop(); grants._resetGrantRequestsForTesting(); for (const spy of spies) spy.mockRestore(); } };
     }
+    it.each(['reassigned', 'ambiguous'])('refuses the original %s alias before Ask while the original fingerprint still works', async scenario => {
+      const fixture = await sourceReadFixture();
+      try {
+        expect(parse(await fixture.admitted(fixture.initial))).toMatchObject({ machine: { fingerprint: fixture.follow.machine } }); fixture.alias(scenario);
+        expect((await callTool('orch', 'list_projects', { ...fixture.follow, machine: 'Studio' })).isError).toBe(true);
+        expect(fixture.grants.listGrantRequests()).toEqual([]); expect(fixture.get).toHaveBeenCalledOnce();
+        expect(parse(await fixture.admitted(fixture.follow))).toMatchObject({ projects: [{ name: 'PRIVATE-ROW' }] });
+        expect(fixture.get).toHaveBeenCalledTimes(2); expect(fixture.grants.listGrantRequests()).toEqual([]);
+      } finally { fixture.close(); }
+    });
+    it.each(['description-retire', 'name-retire', 'description-consume', 'name-consume'])('does not enqueue after deferred %s preparation retires or spends a live handle', async scenario => {
+      const fixture = await sourceReadFixture();
+      const { describeCallsForAsk } = await import('../ask-first');
+      const config = await import('../../agent-config'); let release!: () => void, calls = 0;
+      let restoreName: (() => void) | undefined;
+      try {
+        await fixture.admitted(fixture.initial);
+        if (scenario.startsWith('description')) describeCallsForAsk('list_projects', () => calls++ === 0 ? new Promise(resolve => { release = () => resolve(undefined); }) : undefined);
+        else { const spy = vi.spyOn(config, 'getDurableConfig').mockImplementationOnce(() => new Promise(resolve => { release = () => resolve(agents.get('orch')!); })); restoreName = () => spy.mockRestore(); }
+        const waiting = callTool('orch', 'list_projects', fixture.follow);
+        await vi.waitFor(() => expect(release).toBeTypeOf('function'));
+        if (scenario.endsWith('retire')) fixture.renewGrant();
+        else expect(parse(await fixture.admitted(fixture.follow))).toMatchObject({ projects: [{ name: 'PRIVATE-ROW' }] });
+        const reads = fixture.get.mock.calls.length;
+        expect(fixture.grants.listGrantRequests()).toEqual([]);
+        release(); const result = await waiting;
+        expect(result.isError).toBe(true); expect(fixture.grants.listGrantRequests()).toEqual([]);
+        expect(fixture.get).toHaveBeenCalledTimes(reads); expect(fixture.post).not.toHaveBeenCalled();
+      } finally { describeCallsForAsk('list_projects', () => undefined); restoreName?.(); fixture.close(); }
+    });
     it('requires a newly approved local call and retains the original approved-call ALS through the recipient human wait', async () => {
       const fixture = await sourceReadFixture();
       try {
@@ -2406,7 +2437,7 @@ describe('helpers in another project', () => {
       fixture.get.mockReset().mockImplementationOnce(async () => {
         const handle = (await store.begin({ ...scope, project, assertAuthorized: () => {} }))!;
         Object.assign(fixture.follow, { operationId: handle.operationId, requestId: handle.requestId });
-        return { status: 200, body: { result: { content: [{ type: 'text', text: JSON.stringify({ projects: [], access: { approvals: [handle] } }) }] } } };
+        return { status: 200, body: { result: { content: [{ type: 'text', text: JSON.stringify({ machine: { fingerprint: fixture.follow.machine }, projects: [], access: { approvals: [handle] } }) }] } } };
       }).mockImplementationOnce(async () => {
         expect((await store.resume(scope, fixture.follow, project, () => {})).allowed).toBe(true);
         throw new Error('synthetic loss after actual one-shot recipient answer consumption');
