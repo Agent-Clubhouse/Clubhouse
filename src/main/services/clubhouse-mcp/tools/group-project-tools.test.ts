@@ -315,6 +315,30 @@ describe('GroupProjectTools', () => {
         expect((await callTool('agent-1', tool, { target_agent_id: `member@${OTHER}`, groupWakeRegistration: { beforeRegister: 'claimed', registered: 'claimed' } })).isError).toBe(true);
         expect(groupForwardFx.forward).not.toHaveBeenCalled(); expect(handler).not.toHaveBeenCalled();
       });
+      it.each(['unchanged', 'caller', 'policy', 'wire', 'project', 'alias'] as const)('rechecks original %s admission after deferred local Ask preparation', async mode => {
+        const { tool, handler } = register();
+        const queue = await import('../../grant-requests'), ask = await import('../ask-first');
+        queue._resetGrantRequestsForTesting();
+        agentRegistry.register('agent-1', { projectPath: '/sender-project', orchestrator: 'claude-code', runtime: 'pty', nonce: 'original' });
+        grantFx.changes.set('agent-1', { changes: [
+          { action: 'group_project.lead', target: { kind: 'group_project', id: group.id }, mode: 'allow' },
+          { action: 'agent.sleep', target: { kind: 'group_members' }, mode: 'ask' },
+        ] });
+        let release!: () => void, entered!: () => void;
+        const ready = new Promise<void>(resolve => { entered = resolve; }), held = new Promise<void>(resolve => { release = resolve; });
+        ask.describeCallsForAsk(tool, async () => { entered(); await held; return 'The selected group member.'; });
+        try {
+          const result = callTool('agent-1', tool, { target_agent_id: `member@${OTHER}` }); await ready;
+          if (mode === 'caller') agentRegistry.register('agent-1', { ...agentRegistry.get('agent-1')!, nonce: 'replacement' });
+          if (mode === 'policy') grantFx.changes.set('agent-1', { changes: [] });
+          if (mode === 'wire') { bindingManager.setDisabledTools('agent-1', group.id, ['sleep_agent']); bindingManager.setDisabledTools('agent-1', group.id, []); }
+          if (mode === 'project') agentRegistry.get('agent-1')!.projectPath = '/moved';
+          if (mode === 'alias') bindingManager.updateBinding('agent-1', group.id, { label: 'Renamed' });
+          release(); expect((await result).isError).toBe(true);
+          expect(queue.listGrantRequests()).toHaveLength(mode === 'unchanged' || mode === 'alias' ? 1 : 0);
+          expect(groupForwardFx.forward).not.toHaveBeenCalled(); expect(handler).not.toHaveBeenCalled();
+        } finally { release?.(); ask.describeCallsForAsk(tool, () => undefined); queue._resetGrantRequestsForTesting(); agentRegistry.untrack('agent-1'); }
+      });
     });
   });
 

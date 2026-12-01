@@ -35,6 +35,7 @@ import {
 import { resetAllSettingsStoresForTests } from './settings-store';
 import type { McpToolResult } from './clubhouse-mcp/types';
 import { currentSettingsOrigin } from './settings-audit';
+import { devicesChanged } from './annex-device-signal';
 
 const ok = (text: string): McpToolResult => ({ content: [{ type: 'text', text }] });
 const textOf = (r: McpToolResult) => (r.content[0] as { text: string }).text;
@@ -138,6 +139,13 @@ describe('distinct group-intent delivery', () => {
   });
   it('rechecks the original pairing and local grant after deferred capability negotiation', async () => {
     vi.spyOn(transport, 'supportsGroupCalls').mockImplementationOnce(async () => { state.peerKey = 'replacement'; return true; });
+    const result = await forwardGroupAgentCall('here', `there@${OTHER}`, group, 'sleep_agent', {}, { authorize: () => true });
+    expect(JSON.parse(textOf(result))).toMatchObject({ status: 'not_sent', error: 'authorization_changed' }); expect(posts).toEqual([]);
+  });
+  it('does not revive the original source pairing after its trust is replaced and then restored during negotiation', async () => {
+    vi.spyOn(transport, 'supportsGroupCalls').mockImplementationOnce(async () => {
+      state.peerPin = 'temporary replacement'; devicesChanged(); state.peerPin = 'peer-pin'; devicesChanged(); return true;
+    });
     const result = await forwardGroupAgentCall('here', `there@${OTHER}`, group, 'sleep_agent', {}, { authorize: () => true });
     expect(JSON.parse(textOf(result))).toMatchObject({ status: 'not_sent', error: 'authorization_changed' }); expect(posts).toEqual([]);
   });
