@@ -37,7 +37,10 @@ function folderWitness(folder: string): ResolvedTarget {
     return hash([canonical, `${stat.dev}:${stat.ino}`, gitIdentity]);
   };
   const signature = read();
-  return { signature, current: () => { try { return read() === signature; } catch { return false; } } };
+  return { signature, current: () => { try { return read() === signature; } catch {
+    // telemetry-exempt: a failed identity witness is a coded stale refusal, never a host path disclosure.
+    return false;
+  } } };
 }
 async function resolveTarget(target: CheckpointTarget, current: () => void): Promise<ResolvedTarget> {
   current();
@@ -122,6 +125,7 @@ export function createCheckpointHost(overrides: Partial<CheckpointHostDeps> = {}
             if (!isCheckpointResult(result) || Buffer.byteLength(JSON.stringify(result)) > CHECKPOINT_LIMITS.resultBytes) return { applied: null, error: `${PREFIX}_outcome_unknown` };
             return { applied: true, result };
           } catch (error) {
+            // telemetry-exempt: the original receipt records a bounded refusal or unknown outcome.
             if (effectStarted) return { applied: null, error: `${PREFIX}_outcome_unknown` };
             if (error instanceof HostOperationError) throw error;
             return fail(error instanceof CheckpointOperationError ? error.code : 'unavailable');
