@@ -3299,8 +3299,8 @@ export function wakeChatAgentWithMessage(fingerprint: string, agentId: string, m
  * waiting on another computer (#3354). That computer checks it again: still
  * pending, still offered. Main only; the IPC behind it is a person's click.
  */
-export function answerRemoteGrantRequest(fingerprint: string, requestId: string, answer: string, reviewedDigest?: string): Promise<unknown> {
-  return postMobileCommand(fingerprint, { type: 'grant.answer', requestId, answer, ...(reviewedDigest && { reviewedDigest }) });
+export function answerRemoteGrantRequest(fingerprint: string, requestId: string, answer: string, reviewedDigest?: string, updateMode?: import('../../shared/app-update').AppUpdateMode): Promise<unknown> {
+  return postMobileCommand(fingerprint, { type: 'grant.answer', requestId, answer, ...(reviewedDigest && { reviewedDigest }), ...(updateMode && { updateMode }) });
 }
 
 /** Existing phone lifecycle commands, with host-confirmed completion. */
