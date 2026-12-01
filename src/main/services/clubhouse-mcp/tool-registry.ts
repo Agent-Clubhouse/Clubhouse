@@ -22,7 +22,7 @@ import { dispatcherGateVersion, isDispatcherAgent, isDispatcherChatAgent, isTrac
 import { mcpCallAccess, mcpCallerKind } from './mcp-call-gate';
 import { CROSS_PROJECT_OFF_MESSAGE, MCP_CALLER_UNKNOWN_MESSAGE, ORCHESTRATION_OFF_MESSAGE } from '../../../shared/orchestration-policy';
 import { callerGrants, checkToolGrant, isListable, type GrantCheck, type GrantCheckWire } from './grant-check';
-import { askFirst } from './ask-first';
+import { askFirst, type AskFirstRefusal } from './ask-first';
 import { callKey, type ConsumedCallApproval } from '../grant-requests';
 import { resolveArgTargets, resolveGroupProjectArgs, type ArgTargets } from './arg-targets';
 import { recordGrantDecision } from '../grant-telemetry';
@@ -219,7 +219,7 @@ export interface ToolRegistrationOptions {
   /** Gate the tool behind a tool group, or several. */
   group?: ToolGroups;
   /** Synchronous refusal only; it cannot grant or bypass ordinary authorization. Global tools only. */
-  preGrantRefusal?: (args: Record<string, unknown>, caller: string) => { refuse: true; code: string; message: string } | undefined;
+  preGrantRefusal?: (args: Record<string, unknown>, caller: string) => AskFirstRefusal | undefined;
 }
 
 const INTERNAL_READ: Readonly<McpToolAnnotations> = { readOnlyHint: true, destructiveHint: false, openWorldHint: false };
@@ -973,7 +973,8 @@ export async function callTool(
     if ('message' in groups) return refuse('invalid_args', groups.message);
     args = groups.args;
     const targets = await resolveArgTargets(agentId, globalTool.grant, args, groups.targets);
-    const earlyRefusal = globalTool.preGrantRefusal?.(args, agentId);
+    const finalCheck = globalTool.preGrantRefusal ? () => globalTool.preGrantRefusal!(args, agentId) : undefined;
+    const earlyRefusal = finalCheck?.();
     if (earlyRefusal?.refuse) return { content: [{ type: 'text', text: JSON.stringify({ code: earlyRefusal.code, message: earlyRefusal.message }) }], isError: true };
     let granted = checkToolGrant(agentId, globalTool.grant, args, undefined, targets);
     let closePreview: Awaited<ReturnType<typeof import('./tools/project-close-tools').previewCloseProject>> | undefined;
@@ -988,7 +989,7 @@ export async function callTool(
     }
     let approval: ConsumedCallApproval | undefined;
     if (granted.ok === false) {
-      const outcome = await grantRefusal(agentId, toolName, granted, args, grantApprovalContext(agentId, toolName, args, globalTool.grant, targets) + (closePreview ? JSON.stringify(closePreview) : ''), closePreview);
+      const outcome = await grantRefusal(agentId, toolName, granted, args, grantApprovalContext(agentId, toolName, args, globalTool.grant, targets) + (closePreview ? JSON.stringify(closePreview) : ''), closePreview, finalCheck);
       if ('refusal' in outcome) return outcome.refusal;
       approval = outcome.approval;
     }
@@ -1164,11 +1165,12 @@ function wireOf(binding: McpBinding): GrantCheckWire {
  * (#2970). An approval retains the user's original scope; a refusal never
  * says whether the target exists.
  */
-async function grantRefusal(agentId: string, toolName: string, check: Extract<GrantCheck, { ok: false }>, args: Record<string, unknown>, context: string, closePreview?: unknown): Promise<{ refusal: McpToolResult } | { approval: ConsumedCallApproval }> {
+async function grantRefusal(agentId: string, toolName: string, check: Extract<GrantCheck, { ok: false }>, args: Record<string, unknown>, context: string, closePreview?: unknown, finalCheck?: () => AskFirstRefusal | undefined): Promise<{ refusal: McpToolResult } | { approval: ConsumedCallApproval }> {
   if (check.reason === 'ask_first') {
     const outcome = closePreview
-      ? await askFirst(agentId, toolName, args, check.asks, context, undefined, `Close this registration only. Agents and files stay untouched; re-adding restores the project. ${args.force === true ? 'WARNING: force allows the work at risk below.' : ''}\n${JSON.stringify(closePreview, null, 2)}`)
-      : await askFirst(agentId, toolName, args, check.asks, context);
+      ? await askFirst(agentId, toolName, args, check.asks, context, undefined, `Close this registration only. Agents and files stay untouched; re-adding restores the project. ${args.force === true ? 'WARNING: force allows the work at risk below.' : ''}\n${JSON.stringify(closePreview, null, 2)}`, finalCheck)
+      : await askFirst(agentId, toolName, args, check.asks, context, undefined, undefined, finalCheck);
+    if (outcome.kind === 'refused') return { refusal: { content: [{ type: 'text', text: JSON.stringify({ code: outcome.refusal.code, message: outcome.refusal.message }) }], isError: true } };
     if (outcome.kind === 'approved') return { approval: outcome.approval };
     // Only a new request is recorded: a retry while it waits, or a request that couldn't be placed, isn't an ask.
     if (outcome.created) recordGrantDecision({ agentId, toolName, decision: 'asked', reason: 'ask_first', actions: [...new Set(check.asks.map((a) => a.action))] });

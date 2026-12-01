@@ -2359,6 +2359,26 @@ describe('helpers in another project', () => {
         retireGrant: () => { revision = true; }, renewGrant: () => { grantRevision = 'replacement-grant-with-equal-policy'; }, retireEpoch: () => { epoch = 'replacement'; }, retireHost: () => { localMachine = Array(16).fill('cc').join(':'); },
         close: () => { stop(); grants._resetGrantRequestsForTesting(); for (const spy of spies) spy.mockRestore(); } };
     }
+    it('preserves the identical ordinary Ask record and one-shot behavior for a global tool without the hook', async () => {
+      const fixture = await sourceReadFixture();
+      const { registerGlobalTool } = await import('../tool-registry');
+      const handler = vi.fn(async () => ({ content: [{ type: 'text' as const, text: 'ordinary done' }] }));
+      const args = { reason: 'ordinary reason' };
+      registerGlobalTool('ordinary_ask', { description: 'Ordinary tool', inputSchema: { type: 'object' } }, handler,
+        { grant: { actions: ['project.read'], target: 'all_projects' } });
+      try {
+        expect((await callTool('orch', 'ordinary_ask', args)).isError).toBe(true);
+        const [request] = fixture.grants.listGrantRequests();
+        expect(fixture.grants.listGrantRequests()).toHaveLength(1);
+        expect(request).toEqual({ requestId: expect.any(String), createdAt: expect.any(String), expiresAt: expect.any(String),
+          kind: 'call', agentId: 'orch', agentName: 'Orch', projectPath: PROJECT, actions: ['project.read'], where: 'projects',
+          toolName: 'ordinary_ask', details: JSON.stringify(args, null, 2), argumentsText: JSON.stringify(args, null, 2), reason: args.reason });
+        expect(handler).not.toHaveBeenCalled(); fixture.grants.takeGrantRequest(request.requestId, true);
+        expect(await callTool('orch', 'ordinary_ask', args)).toEqual({ content: [{ type: 'text', text: 'ordinary done' }] });
+        expect(handler).toHaveBeenCalledOnce(); expect(fixture.grants.listGrantRequests()).toEqual([]);
+        expect(fixture.get).not.toHaveBeenCalled(); expect(fixture.post).not.toHaveBeenCalled();
+      } finally { fixture.close(); }
+    });
     it.each(['reassigned', 'ambiguous'])('refuses the original %s alias before Ask while the original fingerprint still works', async scenario => {
       const fixture = await sourceReadFixture();
       try {
