@@ -354,14 +354,19 @@ describe('authoritative attachment registration (#3715), direct pinned HTTPS onl
       const actual = await vi.importActual<typeof import('fs/promises')>('fs/promises');
       const original = await actual.readFile(primary);
       const destination = which === 'primary' ? primary : `${primary}.bak`;
-      if (which === 'backup') await actual.writeFile(destination, original);
+      const heldBefore = which === 'backup' ? Buffer.from(JSON.stringify([{ ...agent, name: 'older backup' }])) : original;
+      if (which === 'backup') await actual.writeFile(destination, heldBefore);
       const held = await actual.open(destination, fs.constants.O_RDONLY | fs.constants.O_NONBLOCK);
       let blocked!: () => void;
       const sharingRefusal = new Promise<void>((resolve) => { blocked = resolve; });
       const attempts: Array<[string, string]> = [];
+      let committed = 0;
       vi.spyOn(fsp, 'rename').mockImplementation(async (from, to) => {
         if (to === destination) attempts.push([String(from), String(to)]);
-        try { await actual.rename(from, to); }
+        try {
+          await actual.rename(from, to);
+          if (to === destination) committed++;
+        }
         catch (error) {
           if (to === destination && ['EPERM', 'EACCES', 'EBUSY'].includes((error as NodeJS.ErrnoException).code ?? '')) blocked();
           throw error;
@@ -375,10 +380,11 @@ describe('authoritative attachment registration (#3715), direct pinned HTTPS onl
           sharingRefusal,
           saving.then(() => { throw new Error('Expected the real held handle to block the first rename'); }),
         ]);
-        expect(await actual.readFile(destination)).toEqual(original);
+        expect(fs.readFileSync(destination)).toEqual(heldBefore);
         await held.close();
         await saving;
         expect(attempts.length).toBeGreaterThanOrEqual(2);
+        expect(committed).toBe(1);
         expect(attempts.every(([from, to]) => from === attempts[0][0] && to === destination)).toBe(true);
         expect(JSON.parse(await actual.readFile(primary, 'utf8'))).toEqual(JSON.parse(original.toString('utf8')).map((record: DurableAgentConfig) => ({ ...record, name: 'saved while a registration reader was active' })));
         expect(await actual.readFile(`${primary}.bak`)).toEqual(original);
