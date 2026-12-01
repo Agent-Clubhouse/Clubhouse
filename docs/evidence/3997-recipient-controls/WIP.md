@@ -17,3 +17,9 @@ Darwin, Node v25.8.1, Vitest 4.1.12, TypeScript 5.9.3, shared node_modules symli
 - Remote parity inventory: 2 pass, 1 fails on both head and main. The same four existing #4066 channels are missing: annex-client:relationship-view, relationship-admit, relationship-submit, relationship-status. This checkpoint adds no IPC and does not edit the shared inventory to repair another owner's entries.
 
 The prior uncommitted native runs were 125/126 (a mutable mock registration snapshot caught by the new test, fixed by copying the captured snapshot), then 261, 267, 269 passing. These are not attributed to the composed head. No Windows, hosted CI, physical paired-host, pending approval, recipient route or final remote serialization acceptance is claimed. Those and the single proportionate independent review remain outstanding after actual shared integration.
+
+## Native no-hook compatibility follow-up
+
+Product fcb853e43c6eadcef613984bdad8f4baaef6292b follows 6737b8c70675c97fff06ba0256198950d988e929. Without a recipient hook the agent command still invokes dispatcherProviderControl with exactly four arguments and readAgentCensus with zero arguments, preserving existing native call shapes. The new sleep admission refusal returns a tool error without logging private policy details. Two actual-callTool cases explicitly verify preview/apply argument shapes; one census case and three ordinary sleep argument cases retain existing behavior.
+
+On committed fcb853e43, six focused tests pass (134 unselected), changed-file ESLint exits zero (existing warnings retained), diff check passes, and full tsc remains the same 106 diagnostic multiset as detached main fabc1df41, zero new or resolved. The earlier 269+4 remain attributed only to b7e6e9d33, not this successor. Receipts nohook-controls.txt, nohook-lint.txt and nohook-tsc.txt accompany this note. This remains unadvertised preparatory WIP pending shared recipient integration and review.
