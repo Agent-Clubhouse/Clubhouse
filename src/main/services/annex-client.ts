@@ -12,6 +12,7 @@ import { receiveRemoteShellReply, retireRemoteShellRequests } from './remote-she
 import { SNAPSHOT_VERSIONS, acceptsSnapshotVersion, snapshotVersionProblem } from '../../shared/annex-snapshot-protocol';
 import type { RemoteActionsCatalog, RemoteActionHistory, RemoteActionIntent, RemoteActionReceipt, RemoteActionAdmission } from '../../shared/remote-actions';
 import type { HelperSettingsAdmission, HelperSettingsIntent, HelperSettingsReceipt, RemoteHelperSettings } from '../../shared/remote-helper-settings';
+import { isSoundPackImportAdmission, isSoundPackImportCapabilities, isSoundPackImportCatalog, isSoundPackImportReceipt, type SoundPackImportInput, type SoundPackImportCommit } from '../../shared/remote-sound-pack-import';
 import { ANNEX_CLIENT_HEADER, ANNEX_SERVER_HEADER, parseAnnexClientHeader, serializeAnnexClientHeader } from '../../shared/annex-client-info';
 import { localAnnexClientInfo } from './annex-client-info';
 import { readRemoteChatMedia, uploadRemoteChatImage } from './annex-chat-images';
@@ -2987,9 +2988,10 @@ export async function requestProjectManagement(machine: string, operation: impor
   const computer = satelliteFor(machine)?.alias ?? machine;
   const projectId = typeof input.projectId === 'string' ? input.projectId : '';
   const { projectId: _projectId, ...body } = input;
-  const route = operation === 'add' ? 'add' : `${encodeURIComponent(projectId)}/${operation === 'preview' ? 'close-preview' : operation === 'update' ? 'settings' : operation}`;
+  const route = operation === 'add' ? 'add' : operation === 'imports' ? 'imports' : operation === 'cancel-import' ? 'imports/cancel' : `${encodeURIComponent(projectId)}/${operation === 'preview' ? 'close-preview' : operation === 'update' ? 'settings' : operation === 'save-defaults' ? 'defaults' : operation}`;
+  const readOnly = ['preview', 'settings', 'defaults', 'reset-preview', 'imports'].includes(operation);
   try {
-    const response = await satelliteJson(machine, operation === 'preview' || operation === 'settings' ? 'GET' : 'POST', `/api/v1/mobile/projects/${route}`, operation === 'preview' || operation === 'settings' ? undefined : body);
+    const response = await satelliteJson(machine, readOnly ? 'GET' : 'POST', `/api/v1/mobile/projects/${route}`, readOnly ? undefined : body);
     if (response.status === 404 || response.status === 405) return { status: 'unavailable', computer, message: `Not available on ${computer} (older version).` };
     const result = response.body as import('../../shared/remote-project-management').ProjectManagementResult;
     if (result && ['completed', 'queued', 'needs_approval', 'refused', 'indeterminate'].includes(result.status) && typeof result.computer === 'string') return result;
@@ -3470,6 +3472,15 @@ async function postRestartCommand(fingerprint: string, command: Record<string, u
 
 async function postMobileCommand(fingerprint: string, command: Record<string, unknown>, commandId?: string): Promise<unknown> {
   // A caller that retries across connections (the lead's outbox, #3353) keeps one id, so the satellite takes it once.
+  if (command.type === 'agent.spawn' && command.contractVersion === 2) {
+    const epoch = command.epoch;
+    if (typeof epoch !== 'string' || !epoch || epoch.length > 128 || (/[\s]/.test(epoch) || Array.from(epoch).some(char => char.charCodeAt(0) < 32 || char.charCodeAt(0) === 127))) throw new Error('A reviewed host epoch is required for quick-start choices. Reload the form.');
+    const originalCommandId = commandId ?? randomUUID();
+    // Explicit choices belong to this reviewed host incarnation. Never refresh
+    // its epoch or turn a refusal into a new/downgraded spawn attempt.
+    const response = await satelliteJson(fingerprint, 'POST', '/api/v1/mobile/commands', { ...command, version: 1, epoch, commandId: originalCommandId });
+    return response.body;
+  }
   const send = async (fresh: boolean) => {
     const epoch = await currentEpoch(fingerprint, fresh);
     return satelliteJson(fingerprint, 'POST', '/api/v1/mobile/commands', { ...command, version: 1, epoch, commandId: commandId ?? randomUUID() });
@@ -4144,4 +4155,60 @@ async function requestAvailability(fingerprint: string, change?: HostAvailabilit
     throw new Error('availability_unconfirmed');
   }
   return value;
+}
+
+/** Each call uses one original authenticated transport lease; never retries a mutation or returns a dial. */
+async function soundPackImportRequest(host: string, route: string, body?: unknown): Promise<unknown> {
+  const response = await requestSatelliteRaw(host, { method: body === undefined ? 'GET' : 'POST', path: `/api/v1/sound-pack-imports${route}`,
+    ...(body !== undefined && { body: JSON.stringify(body), headers: { 'content-type': 'application/json' } }), timeoutMs: 30_000, maxResponseBytes: 128 * 1024 });
+  if (response.status !== 200 && response.status !== 202) {
+    let code = response.status === 404 ? 'sound_pack_not_supported_or_outcome_unknown' : 'sound_pack_request_refused';
+    try { const raw: unknown = JSON.parse(response.body.toString('utf8')); if (raw && typeof raw === 'object' && 'error' in raw
+      && typeof raw.error === 'string' && /^sound_pack_[a-z_]{1,80}$/.test(raw.error)) code = raw.error; }
+    catch { /* telemetry-exempt: arbitrary host errors are never shown. */ }
+    throw new Error(code);
+  }
+  try { return JSON.parse(new TextDecoder('utf-8', { fatal: true }).decode(response.body)); }
+  catch { throw new Error('sound_pack_invalid_response'); }
+}
+export async function requestSoundPackImportCapabilities(host: string) {
+  const result = await soundPackImportRequest(host, '/capabilities');
+  if (!isSoundPackImportCapabilities(result)) throw new Error('sound_pack_invalid_response');
+  return result;
+}
+export async function requestSoundPackImportCatalog(host: string) {
+  const result = await soundPackImportRequest(host, '');
+  if (!isSoundPackImportCatalog(result)) throw new Error('sound_pack_invalid_response');
+  return result;
+}
+const soundPackReviewLeases = new Map<string, { host: string; token: string; current: () => boolean; expires: number; used: boolean }>();
+export async function reviewSoundPackImport(host: string, input: SoundPackImportInput) {
+  for (const [id, entry] of soundPackReviewLeases) if (entry.expires <= performance.now()) soundPackReviewLeases.delete(id);
+  if (soundPackReviewLeases.size >= 128) throw new Error('sound_pack_import_busy');
+  const fingerprint = host.toLowerCase(), satellite = satelliteFor(fingerprint);
+  const via = directSatelliteReady(fingerprint) ? 'direct' : reverseControllerReadReady(fingerprint) ? 'reverse' : undefined;
+  if (!via) throw new Error('sound_pack_transport_retired');
+  const lease: SatelliteRequestLease = { fingerprint, via, trust: controllerReadTrust(fingerprint), satellite,
+    connectionEpoch: satellite ? connectionEpochs.get(satellite.id) ?? 0 : 0,
+    linkEpoch: annexControl.getAcceptedLinkEpoch(fingerprint), controller: new AbortController() };
+  const expires = performance.now() + 5 * 60_000;
+
+  const result = await soundPackImportRequest(host, '/reviews', input);
+  if (!isSoundPackImportAdmission(result, input)) throw new Error('sound_pack_invalid_response');
+  if (!satelliteRequestCurrent(lease)) throw new Error('sound_pack_transport_retired');
+  soundPackReviewLeases.set(result.operation, { host: fingerprint, token: result.admission, current: () => satelliteRequestCurrent(lease), expires, used: false });
+  return result;
+}
+export async function submitSoundPackImport(host: string, input: SoundPackImportCommit) {
+  const lease = soundPackReviewLeases.get(input.operation);
+  if (!lease || lease.host !== host.toLowerCase() || lease.token !== input.admission || lease.used || lease.expires <= performance.now() || !lease.current()) throw new Error('sound_pack_transport_retired');
+  lease.used = true; // Even a lost result permits only a GET, never a second POST from this admission.
+  const result = await soundPackImportRequest(host, '/operations', { operation: input.operation, admission: input.admission });
+  if (!isSoundPackImportReceipt(result, input.operation)) throw new Error('sound_pack_invalid_response');
+  return result;
+}
+export async function requestSoundPackImportOutcome(host: string, operation: string) {
+  const result = await soundPackImportRequest(host, `/operations/${encodeURIComponent(operation)}`);
+  if (!isSoundPackImportReceipt(result, operation)) throw new Error('sound_pack_invalid_response');
+  return result;
 }

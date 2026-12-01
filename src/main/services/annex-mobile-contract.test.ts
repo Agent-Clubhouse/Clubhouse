@@ -384,20 +384,30 @@ vi.mock('./icon-images', async (importOriginal) => {
     },
   };
 });
-vi.mock('./remote-project-management', () => ({ manageRemoteProject: async (_principal: unknown, operation: string, _projectId: unknown, input: Record<string, unknown>) => input.path === '/projects/empty-host' ? { status: 'queued', computer: 'Studio', requestId: 'gr_empty_host', message: 'Review queued; app-owned placement is pending (#3990). Nothing has changed.' } : operation === 'add'
+vi.mock('./remote-project-management', () => ({ manageRemoteProject: async (_principal: unknown, operation: string, _projectId: unknown, input: Record<string, unknown>) => operation === 'defaults' ? { status: 'completed', computer: 'Studio', defaults: { agentDefaults: { sourceControlProvider: 'github' }, wrapper: null, catalog: [], defaultMcps: [], catalogSnapshot: null } } : operation === 'imports' ? { status: 'completed', computer: 'Studio', imports: [] } : ['reset', 'save-defaults', 'cancel-import'].includes(operation) ? { status: 'needs_approval', computer: 'Studio', requestId: 'gr_project_maintenance', message: 'Review the host effect, then retry the same operation.' } : operation === 'reset-preview' ? { status: 'completed', computer: 'Studio', reset: { projectId: 'proj_app', projectName: 'App', path: '/projects/app', exists: true, files: ['agents.json'], totalFiles: 1, truncated: false, digest: 'example-reviewed-digest', effects: 'Permanently delete .clubhouse, then close the registration.' } } : input.path === '/projects/empty-host' ? { status: 'queued', computer: 'Studio', requestId: 'gr_empty_host', message: 'Review queued; app-owned placement is pending (#3990). Nothing has changed.' } : operation === 'add'
   ? { status: 'needs_approval', computer: 'Studio', requestId: 'gr_project_add', preview: { path: '/projects/chosen' }, message: 'Review in Needs you, then retry the same operation.' }
   : { status: 'completed', computer: 'Studio', message: 'Project closed. Files and agents are untouched; re-add the folder to restore it.' } }));
 vi.mock('./project-store', () => ({
   projectRegistryMutationState: () => ({ generation: 0, pending: false }),
   list: async () => { if (W.projectsThrow) throw new Error('disk gone'); return W.projects; },
+  peekProjectsChecked: async () => ({ readable: !W.projectsThrow, projects: W.projectsThrow ? [] : W.projects }),
   readIconData: async (icon: string) => (icon ? 'data:image/png;base64,iVBORw0KGgo=' : null),
   onProjectsChanged: () => () => {},
   iconFilePath: async (icon: string) => (icon ? `iVBORw0KGgo=|${icon}` : null),
+}));
+// Registry I/O is modeled by W in this protocol fixture, including the quick-start identity receipt.
+vi.mock('./read-only-agent-target-witness', async original => ({
+  ...await original<typeof import('./read-only-agent-target-witness')>(),
+  captureReadOnlyProjectWitness: (project: { id: string; path: string }) => {
+    const signature = JSON.stringify(W.projects.find(item => item.id === project.id && item.path === project.path));
+    return { current: () => !W.projectsThrow && signature !== undefined && JSON.stringify(W.projects.find(item => item.id === project.id && item.path === project.path)) === signature };
+  },
 }));
 vi.mock('./agent-config', async () => {
   const find = (projectPath: string, id: string) => (W.durables[projectPath] ?? []).find((d) => d.id === id) ?? null;
   const access = await import('../../shared/agent-access');
   return {
+    agentConfigGeneration: () => 0,
     flushAgentConfig: async () => { W.providerV2Flushes++; },
     listDurable: async (projectPath: string) => W.durables[projectPath] ?? [],
     peekDurableConfigs: async (projectPath: string) => W.durables[projectPath] ?? [],
@@ -1301,6 +1311,20 @@ describe('Annex mobile contract fixtures', { timeout: TEST_TIMEOUT_MS }, () => {
     fixtures.set('project-management-v1.json', { add, close, queued });
   });
 
+  it('exposes reset, environment defaults and import progress/cancel without a protocol bump', async () => {
+    const cases = {
+      defaults: await exchange('GET', '/api/v1/mobile/projects/proj_app/defaults'),
+      saveDefaults: await exchange('POST', '/api/v1/mobile/projects/proj_app/defaults', { operationId: 'save-defaults', patch: { agentDefaults: { sourceControlProvider: 'azure-devops' } } }),
+      resetPreview: await exchange('GET', '/api/v1/mobile/projects/proj_app/reset-preview'),
+      reset: await exchange('POST', '/api/v1/mobile/projects/proj_app/reset', { operationId: 'reset', confirmName: 'App', expectedDigest: 'example-reviewed-digest' }),
+      imports: await exchange('GET', '/api/v1/mobile/projects/imports'),
+      cancelImport: await exchange('POST', '/api/v1/mobile/projects/imports/cancel', { operationId: 'cancel', importId: 'owned-import', destination: '/projects/imported' }),
+    };
+    for (const name of ['saveDefaults', 'reset', 'cancelImport'] as const) expect(cases[name].response.status).toBe(202);
+    for (const name of ['defaults', 'resetPreview', 'imports'] as const) expect(cases[name].response.status).toBe(200);
+    fixtures.set('project-maintenance-v1.json', cases);
+  });
+
   it('create options and agent settings', async () => {
     const createOptions = await exchange('GET', '/api/v1/mobile/projects/proj_app/create-options');
     expect(createOptions.response.body.managed).toEqual({ defaultOn: true, templates: [
@@ -1579,7 +1603,8 @@ describe('Annex mobile contract fixtures', { timeout: TEST_TIMEOUT_MS }, () => {
     await command('agent_not_found', { type: 'agent.start', agentId: 'missing' });
     await command('accepted', { type: 'agent.stop', agentId: 'durable_term' });
     await command('agent_not_found', { type: 'agent.stop', agentId: 'missing' });
-    await command('accepted', { type: 'agent.spawn', projectId: 'proj_app', prompt: 'Fix the flaky test', model: 'sonnet', orchestrator: 'claude-code' });
+    const quick = await command('accepted', { type: 'agent.spawn', projectId: 'proj_app', prompt: 'Fix the flaky test', model: 'sonnet', orchestrator: 'claude-code' });
+    expect(quick.body.status, JSON.stringify(quick)).toBe('completed');
     await command('project_not_found', { type: 'agent.spawn', projectId: 'missing', prompt: 'x' });
     annexServer._testing.trackedQuickAgents.delete('quick_new');
 

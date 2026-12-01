@@ -622,6 +622,7 @@ export const IPC = {
     GP_SET_ROLE: 'annex-client:gp-set-role',
     HOST_AVAILABILITY: 'annex-client:host-availability',
     STARTUP_STATUS: 'annex-client:startup-status',
+    SOUND_PACK_IMPORTS: 'annex-client:sound-pack-imports',
   },
   GROUP_PROJECT: {
     CREATE: 'group-project:create',
