@@ -35,7 +35,7 @@ const BACKOFF_DELAYS_MS = [5_000, 15_000, 45_000]; // delays for attempts 4, 5, 
 let cachedPeers: AnnexPeer[] | null = null;
 let peerClients: AnnexPeerClientsStore | undefined;
 function clientStore(): AnnexPeerClientsStore | undefined {
-  try { return peerClients ??= new AnnexPeerClientsStore(path.join(app.getPath('userData'), 'annex-peer-clients.json'), !annexEphemeralSession()); }
+  try { return peerClients ??= new AnnexPeerClientsStore(annexEphemeralSession() ? null : path.join(app.getPath('userData'), 'annex-peer-clients.json')); }
   catch { return undefined; /* telemetry-exempt: informational metadata must not affect peer-store availability */ }
 }
 function clientAssociation(peer: AnnexPeer): string {

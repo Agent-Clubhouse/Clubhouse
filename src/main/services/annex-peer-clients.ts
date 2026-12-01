@@ -16,8 +16,8 @@ export class AnnexPeerClientsStore {
   private savedRevision = 0;
   private writing: Promise<void> | undefined;
 
-  constructor(private readonly file: string, private readonly persistent = true) {
-    if (!persistent) return;
+  constructor(private readonly file: string | null) {
+    if (file === null) return;
     // Bounded, read-only loading: no recovery, backups, sweeping or writes.
     let fd: number | undefined;
     try {
@@ -59,7 +59,7 @@ export class AnnexPeerClientsStore {
   }
 
   private schedule(): void {
-    if (!this.persistent || this.timer || this.writing) return;
+    if (this.file === null || this.timer || this.writing) return;
     this.timer = setTimeout(() => { this.timer = undefined; void this.flush(); }, PEER_CLIENT_WRITE_DELAY_MS);
     this.timer.unref?.();
   }
@@ -68,11 +68,12 @@ export class AnnexPeerClientsStore {
   async flush(): Promise<void> {
     if (this.timer) { clearTimeout(this.timer); this.timer = undefined; }
     if (this.writing) { await this.writing; return; }
-    if (!this.persistent || this.savedRevision === this.revision) return;
+    if (this.file === null || this.savedRevision === this.revision) return;
     const revision = this.revision;
     const body = JSON.stringify([...this.records.values()]);
+    const file = this.file;
     this.writing = (async () => {
-      try { await replaceFile(this.file, body, 0o600); this.savedRevision = revision; }
+      try { await replaceFile(file, body, 0o600); this.savedRevision = revision; }
       catch { appLog('core:annex', 'warn', 'Could not persist Annex client metadata', { meta: { code: 'client_info_store_failed' } }); }
     })();
     await this.writing;

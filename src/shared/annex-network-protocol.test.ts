@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest';
-import { NETWORK_MESSAGE_MAX_BYTES, parseNetworkMessage, type NetworkMember } from './annex-network-protocol';
+import { NETWORK_MESSAGE_MAX_BYTES, parseNetworkMessage, phoneMemberRecord, type NetworkMember } from './annex-network-protocol';
 import phoneNetwork from '../../test/fixtures/annex-mobile/network-list.json';
 
 const FP = Array.from({ length: 16 }, () => 'ab').join(':');
@@ -22,10 +22,11 @@ const json = (value: unknown) => JSON.stringify(value);
 
 describe('Annex Network protocol (#3060)', () => {
   it('replays unchanged phone member fixtures, including legacy stamps and route-less desktop records', () => {
-    const members = phoneNetwork.member.response.body.members.map(({ online: _online, ...m }) => {
-      const { self: _self, ...record } = m as typeof m & { self?: boolean };
-      return record;
-    });
+    const listed = phoneNetwork.member.response.body.members;
+    // Only self has known client metadata in this fixture. Unknown peers keep
+    // their legacy shape; read-only phone projections are not membership data.
+    for (const peer of listed.filter((peer) => !('self' in peer))) expect(peer).not.toHaveProperty('client');
+    const members = listed.map((peer) => phoneMemberRecord(peer));
     const desktop = members[1];
     const { pairingId: _pairingId, ...legacy } = desktop;
     for (const input of [members, [legacy], [{ ...desktop, hosts: [], port: undefined }]]) {
@@ -37,6 +38,14 @@ describe('Annex Network protocol (#3060)', () => {
       expect(parseNetworkMessage(json({ v: 1, type: 'members', members: [{ ...desktop, ...extra }], removals: [] })))
         .toEqual({ ok: false, reason: 'malformed' });
     }
+  });
+
+  it('strips only phone observations, preserving unexpected membership fields for rejection', () => {
+    const input = { ...member, online: true, self: true, client: { version: '1.0.0' }, command: 'agent:spawn' };
+    expect(phoneMemberRecord(input)).toEqual({ ...member, command: 'agent:spawn' });
+    expect(parseNetworkMessage(json({ v: 1, type: 'members', members: [phoneMemberRecord(input)], removals: [] })))
+      .toEqual({ ok: false, reason: 'malformed' });
+    expect(phoneMemberRecord(member)).toEqual(member);
   });
 
   it.each([

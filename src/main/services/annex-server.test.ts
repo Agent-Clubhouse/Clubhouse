@@ -4865,6 +4865,7 @@ describe('annex-server', () => {
         const listed = await call('GET', '/api/v1/mobile/network', member);
         expect(listed).toMatchObject({ status: 200, body: { version: 1, joined: true, removals: [{ fingerprint: CC_FP }] } });
         expect(listed.body.members[0]).toMatchObject({ fingerprint: AA_FP, publicKey: `key-${AA_FP}`, kind: 'desktop', hosts: ['192.168.1.9'], port: 7432, certPem: expect.stringContaining('BEGIN'), online: false });
+        expect(listed.body.members[0]).not.toHaveProperty('client');
         const oneToOne = device();
         await pair(oneToOne, { pairingMode: 'persistent' });
         expect((await call('GET', '/api/v1/mobile/network', oneToOne)).body).toMatchObject({ joined: false, removals: [] });

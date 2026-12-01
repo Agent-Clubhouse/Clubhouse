@@ -95,7 +95,7 @@ import * as agentCalls from './annex-agent-calls';
 import { receiveCapacityProbe } from './handoff-capacity-host';
 import { receiveNetworkHandoff, receiveHandoffTransfer } from './handoff-host';
 import { cachedRepoKeys } from './project-repo-keys';
-import { NETWORK_MESSAGE_MAX_BYTES, NETWORK_PROTOCOL_VERSION, parseNetworkMessage } from '../../shared/annex-network-protocol';
+import { NETWORK_MESSAGE_MAX_BYTES, NETWORK_PROTOCOL_VERSION, parseNetworkMessage, phoneMemberRecord } from '../../shared/annex-network-protocol';
 import { parseAgentAddress, routeOf } from '../../shared/agent-address';
 import * as annexEventBus from './annex-event-bus';
 import * as annexSettings from './annex-settings';
@@ -4045,11 +4045,7 @@ async function handleMobileNetworkMembersRoute(ctx: AnnexRouteContext): Promise<
   // Members as GET /api/v1/mobile/network lists them are taken as they are: what this desktop says
   // about its own connections (`online`, `self`, `client`) isn't part of the record.
   if (Array.isArray(members)) {
-    members = members.map((m: unknown) => {
-      if (typeof m !== 'object' || m === null) return m;
-      const { online: _online, self: _self, client: _client, ...record } = m as Record<string, unknown>;
-      return record;
-    });
+    members = members.map(phoneMemberRecord);
   }
   const parsed = parseNetworkMessage(JSON.stringify({ v: NETWORK_PROTOCOL_VERSION, type: 'members', members, removals: [] }));
   if ('reason' in parsed || parsed.message.type !== 'members') { sendJson(ctx.res, 400, { error: 'invalid_members' }); return; }
