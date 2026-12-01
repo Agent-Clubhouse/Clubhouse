@@ -13,6 +13,8 @@ export type AnnexProblemCode =
   | 'not-found'
   | 'dropped'
   | 'stopped-answering'
+  | 'incompatible-local'
+  | 'incompatible-remote'
   | 'incompatible'
   | 'wrong-role'
   | 'tls-unavailable'
@@ -80,6 +82,10 @@ export function describeAnnexProblem(
         return [`The connection to ${name} dropped.`, 'Clubhouse is reconnecting.'];
       case 'stopped-answering':
         return [`${name} stopped answering.`, 'Clubhouse is reconnecting. If it went to sleep, wake it.'];
+      case 'incompatible-local':
+        return [`This computer's Clubhouse is too old to connect to ${name}.`, 'Update Clubhouse on this computer.'];
+      case 'incompatible-remote':
+        return [`${name}'s Clubhouse is too old to connect to this computer.`, `Update Clubhouse on ${name}.`];
       case 'incompatible':
         return [`${name} runs a version of Clubhouse that can't connect to this one.`, 'Update Clubhouse on both computers.'];
       case 'wrong-role':

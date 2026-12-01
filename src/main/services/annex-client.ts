@@ -1,4 +1,5 @@
 import { ANNEX_FILE_LIMITS, type RemoteFileRequest, type RemoteFileResults } from '../../shared/annex-files';
+import { SNAPSHOT_VERSIONS, acceptsSnapshotVersion, snapshotVersionProblem } from '../../shared/annex-snapshot-protocol';
 import { ANNEX_CLIENT_HEADER, ANNEX_SERVER_HEADER, parseAnnexClientHeader, serializeAnnexClientHeader } from '../../shared/annex-client-info';
 import { localAnnexClientInfo } from './annex-client-info';
 import { readRemoteChatMedia, uploadRemoteChatImage } from './annex-chat-images';
@@ -59,7 +60,6 @@ import {
   type AnnexProblem,
   type AnnexProblemCode,
 } from '../../shared/annex-problems';
-import { ANNEX_PROTOCOL_VERSION } from '../../shared/types';
 import { ANNEX_BUFFER_HEADERS, windowsPtyForHost } from '../../shared/annex-pty';
 import { unseenPtySuffix } from '../../shared/pty-seq';
 import type { WindowsPtyInfo } from '../../shared/windows-pty';
@@ -146,6 +146,7 @@ export interface SatelliteSnapshot {
   lastSeq: number;
   plugins?: unknown[];
   protocolVersion?: number;
+  snapshotVersions?: { min: number; max: number };
   groupProjects?: unknown[];
   groupProjectActions?: import('../../shared/actions/view').RemoteGroupAction[];
   bulletinDigests?: Record<string, unknown[]>;
@@ -359,7 +360,7 @@ function reconcileSatelliteStreams(): void {
             appLog('core:annex-client', 'warn', 'Reverse satellite subscription ended', { meta: { fingerprint: sat.fingerprint, code } });
             broadcastSatellitesChanged();
           },
-        });
+        }, SNAPSHOT_VERSIONS);
         if (satelliteStreamCurrent(sat, stream)) stream.subscription = subscription;
         else subscription.close();
       } catch (error) {
@@ -891,7 +892,7 @@ function snapshotAdmissionCurrent(sat: SatelliteConnectionInternal): boolean {
   return !!stream && stream.snapshotAccepted && satelliteStreamCurrent(sat, stream)
     && (stream.via === 'reverse' || sat.ws?.readyState === WebSocket.OPEN)
     && !sat.needsPairing && !sat.snapshotUnavailable
-    && sat.snapshot?.protocolVersion === ANNEX_PROTOCOL_VERSION && !sat.snapshot.sessionPaused;
+    && !!sat.snapshot && acceptsSnapshotVersion(sat.snapshot.protocolVersion, sat.snapshot.snapshotVersions) && !sat.snapshot.sessionPaused;
 }
 
 function toPublicConnection(s: SatelliteConnectionInternal): SatelliteConnection {
@@ -1283,7 +1284,7 @@ async function connectToSatellite(sat: SatelliteConnectionInternal): Promise<voi
   const attemptConnection = (): void => {
     const expectedPin = annexPeers.getPeer(sat.fingerprint)?.tlsCertificateFingerprint;
     const tlsOptions = pinnedTlsOptionsFor(sat.fingerprint);
-    const wsUrl = satelliteUrl(sat, '/ws?client=desktop', 'wss');
+    const wsUrl = satelliteUrl(sat, `/ws?client=desktop&snapshotMin=${SNAPSHOT_VERSIONS.min}&snapshotMax=${SNAPSHOT_VERSIONS.max}`, 'wss');
 
     appLog('core:annex-client', 'info', 'Connecting to satellite', {
       meta: { fingerprint: sat.fingerprint, host: sat.host, port: sat.mainPort },
@@ -1416,17 +1417,32 @@ async function connectToSatellite(sat: SatelliteConnectionInternal): Promise<voi
 /** A replacement stream starts its own sequence, including after host restart. */
 const streamsWithSnapshot = new WeakSet<SatelliteStream>();
 
+/** Revoke admission before closing: synchronous close callbacks must see no live stream. */
+function rejectSnapshotVersion(sat: SatelliteConnectionInternal, stream: SatelliteStream, remote: unknown): void {
+  retireSatelliteStream(sat);
+  setState(sat, 'disconnected', 'Incompatible Annex version', { code: snapshotVersionProblem(remote) });
+  if (stream.via === 'direct') {
+    const ws = stream.ws;
+    if (sat.ws === ws) sat.ws = null;
+    stopHeartbeat(sat);
+    ws?.terminate();
+  }
+}
+
 function handleSatelliteMessage(sat: SatelliteConnectionInternal, msg: Record<string, unknown>): void {
   const stream = sat.stream ?? directSatelliteStream(sat);
   if (!stream || !satelliteStreamCurrent(sat, stream)) return;
   const type = msg.type as string;
 
   switch (type) {
+    case 'snapshot:incompatible':
+      rejectSnapshotVersion(sat, stream, msg.payload);
+      return;
     case 'snapshot': {
       const incoming = msg.payload as SatelliteSnapshot;
-      if (incoming.protocolVersion !== ANNEX_PROTOCOL_VERSION) {
-        retireSatelliteStream(sat);
-        setState(sat, 'disconnected', 'Incompatible Annex version', { code: 'incompatible' });
+      if (!incoming || !acceptsSnapshotVersion(incoming.protocolVersion, incoming.snapshotVersions)) {
+        rejectSnapshotVersion(sat, stream, incoming?.snapshotVersions ?? (Number.isSafeInteger(incoming?.protocolVersion)
+          ? { min: incoming.protocolVersion, max: incoming.protocolVersion } : undefined));
         return;
       }
       connectSucceeded(sat.fingerprint);

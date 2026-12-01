@@ -1,6 +1,7 @@
 import { assertAllowedPath } from './path-sandbox';
 import { projectFileOperation, RemoteFileError } from './annex-project-files';
 import type { RemoteFileRequest } from '../../shared/annex-files';
+import { SNAPSHOT_VERSIONS, negotiateSnapshotVersion, snapshotVersionsFromQuery, type SnapshotVersions } from '../../shared/annex-snapshot-protocol';
 import { ANNEX_CLIENT_HEADER, ANNEX_SERVER_HEADER, parseAnnexClientHeader, parseAnnexClientInfo, serializeAnnexClientHeader, type AnnexClientInfo } from '../../shared/annex-client-info';
 import { localAnnexClientInfo } from './annex-client-info';
 import { annexLinkId, annexTransport, observeInboundEventSocket, type AnnexLiveLink } from './annex-link-status';
@@ -1417,6 +1418,7 @@ function assembleSnapshot(sources: SnapshotSources): BuiltSnapshot {
 
   return { icons, iconRefs, payload: {
     protocolVersion: ANNEX_PROTOCOL_VERSION,
+    snapshotVersions: SNAPSHOT_VERSIONS,
     agentRunStateVersion: 1,
     // Which machine this is (#3063): its agents' addresses are `<agentId>@<fingerprint>`.
     ...thisMachine(),
@@ -1590,6 +1592,7 @@ async function readBoundedPtyBuffer(agentId: string, frameType: string) {
 /** How a socket gets icons: `refs` if it opted in with `?iconRefs=1` at connect, else inline thumbnails. */
 type SnapshotForm = 'inline' | 'refs';
 const wsIconRefs = new WeakSet<WebSocket>();
+const wsSnapshotVersions = new WeakMap<WebSocket, number>();
 const snapshotFormOf = (ws: WebSocket): SnapshotForm => (wsIconRefs.has(ws) ? 'refs' : 'inline');
 
 const SNAPSHOT_LOG_INTERVAL_MS = 60_000;
@@ -1640,14 +1643,19 @@ const SNAPSHOT_REFS_TRUNCATION_STEPS: typeof SNAPSHOT_TRUNCATION_STEPS = [
  * gets it there. `snapshotTruncated` says what was, and that the absence doesn't
  * mean it's gone. The fields left can't be given up, so past that it's reported.
  */
-function snapshotFrame({ payload: built, icons, iconRefs }: BuiltSnapshot, trigger: SnapshotTrigger, form: SnapshotForm = 'inline', viewer?: string): string {
+function snapshotFrame({ payload: built, icons, iconRefs }: BuiltSnapshot, trigger: SnapshotTrigger, form: SnapshotForm = 'inline', viewer?: string, version = ANNEX_PROTOCOL_VERSION): string {
+  // Identity encoder for the only implemented shape. A future bump needs an explicit
+  // down-converter before it can advertise a floor of 2; never just relabel it.
+  if (version !== 2 || built.protocolVersion !== 2) throw new Error('Unsupported snapshot encoder');
   const payload = viewer ? { ...built, ...grantSnapshotForPeer(snapshotGrantRows(built), {
     fingerprint: viewer, peer: findPairedPeer(viewer), networkEnabled: annexSettings.networkEnabled(),
     sessionOnly: mobileSessionPeers.has(viewer), hostLabel: thisMachine().machine?.name ?? 'Clubhouse',
   }) } : built;
   const items = payload.projects.length + Object.values(payload.agents).reduce((sum, list) => sum + list.length, 0);
   // A phone that fetches images has both legacy maps empty, because it clears its inline icons on seeing either.
-  const formPayload: Record<string, unknown> = form === 'refs' ? { ...payload, projectIcons: {}, agentIcons: {}, ...(iconRefs && { iconRefs }) } : payload;
+  const formPayload: Record<string, unknown> = form === 'refs' ? { ...payload, projectIcons: {}, agentIcons: {}, ...(iconRefs && { iconRefs }) } : { ...payload };
+  // Shape 2 is the only implemented encoder. Widen support only with explicit adapters.
+  formPayload.protocolVersion = version;
   const refCount = iconRefs ? Object.keys(iconRefs.agents).length + Object.keys(iconRefs.projects).length : 0;
   const sentIcons = form === 'refs' ? { iconCount: refCount, iconBytes: 0, iconsLeftOut: 0 } : icons;
   let frame = JSON.stringify({ type: 'snapshot', payload: formPayload });
@@ -1825,7 +1833,7 @@ function firstSnapshotFailed(ws: WebSocket): void {
 
 /** Send a built snapshot as this socket's first, and what was held after it. False if it's too large to send. */
 function deliverFirstSnapshot(ws: WebSocket, held: HeldFrames, built: BuiltSnapshot, trigger: SnapshotTrigger): boolean {
-  const frame = snapshotFrame({ ...built, payload: { ...built.payload, lastSeq: held.cursor } }, trigger, snapshotFormOf(ws), grantViewerOf(built, ws));
+  const frame = snapshotFrame({ ...built, payload: { ...built.payload, lastSeq: held.cursor } }, trigger, snapshotFormOf(ws), grantViewerOf(built, ws), wsSnapshotVersions.get(ws));
   if (Buffer.byteLength(frame) > MOBILE_WS_FRAME_MAX_BYTES) return false;
   noteFrameSize(frame, 'snapshot');
   ws.send(frame);
@@ -5636,9 +5644,14 @@ class ReverseSubscriber extends EventEmitter {
 }
 
 /** Starts serving `principal` this machine's /ws stream as a virtual client. Null if there's no stream to serve. */
-function subscribeReverse(principal: AnnexPrincipal, sink: annexControl.SubscriptionSink): annexControl.SubscriptionHandle | null {
+function subscribeReverse(principal: AnnexPrincipal, sink: annexControl.SubscriptionSink, snapshotVersions?: SnapshotVersions): annexControl.SubscriptionHandle | null {
   const server = wss;
   if (!server || !tlsServer || principal.via !== 'reverse') return null;
+  const selected = negotiateSnapshotVersion(snapshotVersions);
+  if (selected === null) {
+    sink.send(JSON.stringify({ type: 'snapshot:incompatible', payload: SNAPSHOT_VERSIONS }));
+    return null;
+  }
   const subscriber = new ReverseSubscriber(sink);
   const ws = subscriber as unknown as WebSocket;
   // As the subscriber's own mTLS socket would be registered on upgrade: never a phone, never a locking client.
@@ -5646,6 +5659,7 @@ function subscribeReverse(principal: AnnexPrincipal, sink: annexControl.Subscrip
   wsClientKinds.set(ws, 'desktop');
   wsPeerFingerprints.set(ws, principal.fingerprint);
   wsPeerPins.set(ws, principal.pin);
+  wsSnapshotVersions.set(ws, selected);
   reverseSockets.add(ws);
   annexPeers.updateLastSeen(principal.fingerprint);
   server.clients.add(ws);
@@ -6389,7 +6403,15 @@ function startServer(strict = false): Promise<void> {
       meta: { authType, peerFingerprint: peerFingerprintForWs, remoteAddress: req.socket.remoteAddress },
     });
 
+    const snapshotOffer = snapshotVersionsFromQuery(urlObj.searchParams);
+    const selected = negotiateSnapshotVersion(snapshotOffer);
     websocketServer.handleUpgrade(req, socket, head, (ws) => {
+      if (selected === null) {
+        ws.send(JSON.stringify({ type: 'snapshot:incompatible', payload: SNAPSHOT_VERSIONS }));
+        ws.close(1002, 'incompatible_snapshot_version');
+        return;
+      }
+      wsSnapshotVersions.set(ws, selected);
       wsAuthTypes.set(ws, authType);
       if (urlObj.searchParams.get('iconRefs') === '1') wsIconRefs.add(ws);
       const clientKind = urlObj.searchParams.get('client');
@@ -7199,17 +7221,18 @@ function startSnapshotBuild(): void {
     let oversize = false;
     if (broadcast) {
       // One copy per form, and per device a Manage devices call names (#3205).
-      const copies = new Map<string, { form: SnapshotForm; viewer?: string }>();
+      const copies = new Map<string, { form: SnapshotForm; viewer?: string; version: number }>();
       for (const client of wss?.clients ?? []) {
         const form = snapshotFormOf(client);
         const viewer = grantViewerOf(built, client);
-        copies.set(`${form}\0${viewer ?? ''}`, { form, viewer });
+        const version = wsSnapshotVersions.get(client) ?? ANNEX_PROTOCOL_VERSION;
+        copies.set(`${form}\0${viewer ?? ''}\0${version}`, { form, viewer, version });
       }
-      for (const { form, viewer } of copies.values()) {
-        const frame = snapshotFrame(built, 'refresh', form, viewer);
+      for (const { form, viewer, version } of copies.values()) {
+        const frame = snapshotFrame(built, 'refresh', form, viewer, version);
         // Never send a phone a frame it would close on. It keeps what it has, and the next change tries again.
         if (Buffer.byteLength(frame) > MOBILE_WS_FRAME_MAX_BYTES) oversize = true;
-        else if (broadcastFrame('snapshot', frame, form, (client) => grantViewerOf(built, client) === viewer) > 0) recordSnapshotFailure('send_failed');
+        else if (broadcastFrame('snapshot', frame, form, (client) => grantViewerOf(built, client) === viewer && (wsSnapshotVersions.get(client) ?? ANNEX_PROTOCOL_VERSION) === version) > 0) recordSnapshotFailure('send_failed');
       }
     }
     for (const ws of [...firstSnapshotWaiters]) {
@@ -7692,6 +7715,9 @@ export const _testing = {
   PROJECTS_CHANGED_DEBOUNCE_MS,
   HELD_FRAMES_MAX,
   wsIconRefs,
+  snapshotFrame,
+  deliverFirstSnapshot,
+  wsSnapshotVersions,
   SNAPSHOT_RETRY_DELAYS_MS,
   SNAPSHOT_BUILD_TIMEOUT_MS,
   SNAPSHOT_OVERSIZE_RETRY_MS,
