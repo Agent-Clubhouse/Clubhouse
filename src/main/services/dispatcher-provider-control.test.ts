@@ -12,7 +12,7 @@ vi.mock('./persisted-bindings', () => ({ isBindingRemovedByUser: () => w.removed
 vi.mock('./dispatcher-connections', () => ({ readAgentCensus: async () => ({ agents: new Map([['target', { projectPath: '/project', agent: { id: 'target' }, policy: { control: w.control } }]]) }), isConnectedOrchestrator: () => w.connected && !w.helper }));
 vi.mock('../telemetry/dispatcher-telemetry', () => ({ recordDispatcherControl: vi.fn(() => true), auditString: (s: string) => s }));
 vi.mock('./project-store', () => ({ list: async () => [{ path: '/project', id: 'project' }] }));
-vi.mock('../util/ipc-broadcast', () => ({ broadcastToAllWindows: vi.fn() }));
+vi.mock('../util/ipc-broadcast', () => ({ onWindowBroadcast: () => () => {}, broadcastToAllWindows: vi.fn() }));
 import { dispatcherProviderControl } from './dispatcher-provider-control';
 const run = () => dispatcherProviderControl('dispatcher', 'target', true, { provider: 'codex-cli', expectedState: 'token' });
 beforeEach(() => { Object.assign(w, { enabled: true, access: 'open', version: 1, removed: false, disabled: [], control: 'hands-off', connected: true, helper: false, commits: 0, revoke: false, revokeBinding: false }); });

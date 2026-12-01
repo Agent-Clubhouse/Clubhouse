@@ -17,7 +17,7 @@ vi.mock('../log-service', () => ({ appLog: vi.fn() }));
 // A retired built-in for the D99 test below: none ships now (#3958).
 vi.mock('./builtins', async (importOriginal) =>
   (await import('../../../../test/retired-builtins-fixture')).withRetiredBuiltins(await importOriginal()));
-vi.mock('../../util/ipc-broadcast', () => ({ broadcastToAllWindows: vi.fn() }));
+vi.mock('../../util/ipc-broadcast', () => ({ onWindowBroadcast: () => () => {}, broadcastToAllWindows: vi.fn() }));
 vi.mock('../project-store', () => ({ peekProjects: async () => [], projectRegistryMutationState: () => ({ generation: 0, pending: false }) }));
 vi.mock('../agent-config', () => ({
   agentConfigGeneration: () => 0,

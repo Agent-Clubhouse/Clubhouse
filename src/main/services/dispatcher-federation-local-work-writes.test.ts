@@ -9,7 +9,7 @@ vi.mock('./log-service', () => ({ appLog: vi.fn() }));
 vi.mock('./agent-runtime/chat-transcript', () => ({
   appendChatEvent: vi.fn(async () => {}), readChatTranscript: vi.fn(async () => []), agentMediaDir: () => fixture.base,
 }));
-vi.mock('../util/ipc-broadcast', () => ({ broadcastToAllWindows: vi.fn() }));
+vi.mock('../util/ipc-broadcast', () => ({ onWindowBroadcast: () => () => {}, broadcastToAllWindows: vi.fn() }));
 import { ChatAgentRuntime } from './agent-runtime/chat-runtime';
 import { FakeChatDriver } from './agent-runtime/fake-chat-driver';
 import { registerChatRuntime, unregisterChatRuntime } from './agent-runtime';

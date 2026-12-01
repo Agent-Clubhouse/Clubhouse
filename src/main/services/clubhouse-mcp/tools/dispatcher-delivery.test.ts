@@ -38,7 +38,7 @@ vi.mock('./helper-delivery', () => ({ deliverNow: mocks.deliverNow }));
 vi.mock('../../helper-index', () => ({ listHelpersEverywhere: vi.fn(async () => []) }));
 vi.mock('../../agent-config', () => ({ getDurableConfig: mocks.getDurableConfig, listDurable: vi.fn(async () => []) }));
 vi.mock('../../project-store', () => ({ list: mocks.listProjects }));
-vi.mock('../../../util/ipc-broadcast', () => ({ broadcastToAllWindows: mocks.broadcast }));
+vi.mock('../../../util/ipc-broadcast', () => ({ onWindowBroadcast: () => () => {}, broadcastToAllWindows: mocks.broadcast }));
 vi.mock('../binding-manager', () => ({ bindingManager: { getBindingsForAgent: () => [] } }));
 vi.mock('../../log-service', () => ({ appLog: vi.fn() }));
 vi.mock('../grant-check', () => ({ decideGrant: mocks.decideGrant }));

@@ -13,7 +13,7 @@ vi.mock('../read-only-config-target', () => ({ captureReadOnlyConfigTargetWitnes
 vi.mock('../display-provider', () => ({ captureDisplayProvider: () => { const provider = m.provider(); return { provider, selection: { state: 'ok', value: provider.id, inputs: [] }, receipt: { current: () => true } }; } }));
 vi.mock('../agent-system', () => ({ isAgentRunning: () => m.running, resolveOrchestrator: m.provider, spawnAgent: vi.fn(), killAgent: vi.fn() }));
 vi.mock('../log-service', () => ({ appLog: vi.fn() }));
-vi.mock('../../util/ipc-broadcast', () => ({ broadcastToAllWindows: vi.fn() }));
+vi.mock('../../util/ipc-broadcast', () => ({ onWindowBroadcast: () => () => {}, broadcastToAllWindows: vi.fn() }));
 vi.mock('../../telemetry/persist', () => ({ persist: { recovery: vi.fn(), timed: async (_kind: string, work: () => Promise<void>) => work() } }));
 import { createAssetCatalogStore } from '../asset-catalog/store';
 import { resetAllSettingsStoresForTests } from '../settings-store';
