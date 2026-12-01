@@ -11,6 +11,8 @@ vi.mock('../../features/agents/create-agent', () => ({ createDurableAgent: (...a
 import { NewAgentPage, quickTemplateHelp } from './NewAgentPage';
 import { templateSummary } from './NewManagedAgentSteps';
 import { useAgentStore } from '../../stores/agentStore';
+import { useRemoteProjectStore } from '../../stores/remoteProjectStore';
+import { useAnnexClientStore } from '../../stores/annexClientStore';
 import { useProjectStore } from '../../stores/projectStore';
 import { useOrchestratorStore } from '../../stores/orchestratorStore';
 import { useUIStore } from '../../stores/uiStore';
@@ -559,14 +561,26 @@ describe('NewAgentPage with Clubhouse-managed agents (#2893)', () => {
     expect(createDurableAgent.mock.calls[0][1]).not.toHaveProperty('persona');
   });
 
-  it('a project on another computer can\'t be managed, and says why', async () => {
-    useProjectStore.setState({ projects: [...projects, { id: 'remote||sat||p9', name: 'Far', path: '/far' }] as never });
-    openWith({ projectId: 'remote||sat||p9' });
-    const toggle = await managedSwitch();
-    expect(toggle.getAttribute('aria-checked')).toBe('false');
-    expect(toggle).toBeDisabled();
-    expect(screen.getByText('Not available yet for a project on another computer.')).toBeTruthy();
-    expect(screen.queryByRole('switch', { name: 'Clubhouse features' })).toBeNull();
+  it('offers remote managed creation through the isolated host form without local setup reads or creation', async () => {
+    const projectId = 'remote||sat||p9';
+    useProjectStore.setState({ projects: [...projects, { id: projectId, name: 'Far', path: '/far' }] as never });
+    useRemoteProjectStore.setState({ satelliteProjects: { sat: [{ id: projectId, name: 'Far', path: '/host/far', remote: true, satelliteId: 'sat' }] as never } });
+    useAnnexClientStore.setState({ satellites: [{ id: 'sat', alias: 'Studio', state: 'connected' }] as never });
+    window.clubhouse.annexClient.mobileRead = vi.fn().mockResolvedValue({ projectId: 'p9', isGitRepo: true, orchestrators: [], managed: { templates: [{ id: 'host-template', name: 'Host template' }] } });
+    const localTemplates = vi.spyOn(m(), 'listTemplates');
+    const localCreate = vi.spyOn(m(), 'createAgent');
+    openWith({ projectId });
+    expect(screen.getByTestId('remote-new-agent-page')).toBeInTheDocument();
+    await waitFor(() => expect(screen.getByLabelText('Kind')).toBeEnabled());
+    fireEvent.change(screen.getByLabelText('Kind'), { target: { value: 'managed' } });
+    expect(screen.getByLabelText('Kind')).toHaveValue('managed');
+    expect(screen.getByRole('option', { name: 'Host template' })).toHaveValue('host-template');
+    expect(window.clubhouse.annexClient.mobileRead).toHaveBeenCalledWith('sat', 'create-options', 'p9');
+    expect(screen.queryByRole('switch', { name: 'Clubhouse managed' })).not.toBeInTheDocument();
+    expect(screen.queryByRole('switch', { name: 'Clubhouse features' })).not.toBeInTheDocument();
+    expect(localTemplates).not.toHaveBeenCalled();
+    expect(localCreate).not.toHaveBeenCalled();
+    expect(createDurableAgent).not.toHaveBeenCalled();
   });
 });
 
