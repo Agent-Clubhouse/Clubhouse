@@ -5091,6 +5091,32 @@ describe('annex-server', () => {
       expect(annexPeers.removePeer).not.toHaveBeenCalled();
     }, 30_000);
 
+    it('reads a direct call disposition over pinned HTTPS without dispatching a mutation', async () => {
+      await startServer();
+      const member = device();
+      peers.set(member.fingerprint, pinned(member, { role: 'member', kind: 'desktop' }));
+      const service = await import('./annex-agent-calls');
+      const isMember = vi.spyOn(service, 'isNetworkComputer').mockReturnValue(true);
+      const dispatch = vi.spyOn(service, 'receiveAgentCall');
+      const receipt = { callId: 'original', state: 'delivered' as const, receiptAt: new Date().toISOString() };
+      const read = vi.spyOn(service, 'receiveDirectCallReceipt').mockReturnValue(receipt);
+      const route = '/api/v1/network/agent-call-receipt?callId=original&callerId=a&targetId=b&sender=s&receiver=r&payloadHash=' + 'a'.repeat(64);
+      try {
+        expect(await call('GET', route, member)).toEqual({ status: 200, body: receipt });
+        expect(read).toHaveBeenCalledWith(member.fingerprint, expect.objectContaining({ callerId: 'a', targetId: 'b', epoch: { sender: 's', receiver: 'r' } }));
+        read.mockReturnValue(undefined);
+        expect((await call('GET', route, member)).status).toBe(404);
+        read.mockImplementation(() => { throw new service.DirectCallReceiptStoreError('private details'); });
+        expect(await call('GET', route, member)).toEqual({ status: 503, body: { error: 'delivery_store_unavailable' } });
+        expect((await call('GET', route + '&sender=duplicate', member)).status).toBe(400);
+        expect((await call('GET', route, device())).status).toBe(401);
+        expect(read).toHaveBeenCalledTimes(3);
+        expect(dispatch).not.toHaveBeenCalled();
+      } finally {
+        read.mockRestore(); dispatch.mockRestore(); isMember.mockRestore();
+      }
+    });
+
     it.each(['send_message', 'send_file'])('refuses remote Dispatcher %s from unpaired, pending, one-to-one and revoked machines before delivery', async (tool) => {
       await startServer();
       const unknown = device(); const pending = device(); const oneToOne = device(); const revoked = device();

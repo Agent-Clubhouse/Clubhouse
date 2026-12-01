@@ -4098,6 +4098,28 @@ async function readAgentCallBody(ctx: AnnexRouteContext): Promise<unknown | unde
   try { return JSON.parse(raw); } catch { sendJson(ctx.res, 400, { error: 'invalid_json' }); return undefined; }
 }
 
+async function handleNetworkAgentReceiptRoute(ctx: AnnexRouteContext): Promise<void> {
+  ctx.res.setHeader('Cache-Control', 'no-store');
+  if (ctx.requireMtls()) return;
+  const machine = agentCallPeer(ctx);
+  if (!machine) { sendJson(ctx.res, 403, { error: 'not_a_computer' }); return; }
+  const params = new URL(ctx.url, 'https://localhost').searchParams;
+  const fields = ['callId', 'callerId', 'targetId', 'sender', 'receiver', 'payloadHash'];
+  if (params.size !== fields.length || fields.some((key) => params.getAll(key).length !== 1)) {
+    sendJson(ctx.res, 400, { error: 'invalid_receipt' }); return;
+  }
+  const query = { callId: params.get('callId'), callerId: params.get('callerId'), targetId: params.get('targetId'),
+    epoch: { sender: params.get('sender'), receiver: params.get('receiver') }, payloadHash: params.get('payloadHash') };
+  try {
+    const receipt = agentCalls.receiveDirectCallReceipt(machine, query);
+    if (!receipt) { sendJson(ctx.res, 404, { error: 'receipt_unknown' }); return; }
+    sendJson(ctx.res, 200, receipt);
+  } catch (error) {
+    if (!(error instanceof agentCalls.DirectCallReceiptStoreError)) throw error;
+    sendJson(ctx.res, 503, { error: error.code });
+  }
+}
+
 async function handleNetworkAgentCallRoute(ctx: AnnexRouteContext): Promise<void> {
   const machine = agentCallPeer(ctx);
   if (!machine) { ctx.req.resume(); sendJson(ctx.res, 403, { error: 'not_a_computer', message: 'Only a computer in this Annex Network can call agents here.' }); return; }
@@ -5244,6 +5266,7 @@ const ANNEX_HTTP_ROUTE_TABLE: AnnexHttpRoute[] = [
   { method: 'GET', pattern: /^\/api\/v1\/mobile\/capabilities$/, handler: handleMobileCapabilitiesRoute },
   { method: 'GET', pattern: /^\/api\/v1\/mobile\/network$/, handler: handleMobileNetworkRoute },
   { method: 'POST', pattern: /^\/api\/v1\/mobile\/network\/members$/, handler: handleMobileNetworkMembersRoute },
+  { method: 'GET', pattern: /^\/api\/v1\/network\/agent-call-receipt(?:\?.*)?$/, handler: handleNetworkAgentReceiptRoute },
   { method: 'POST', pattern: /^\/api\/v1\/network\/agent-call$/, handler: handleNetworkAgentCallRoute },
   { method: 'POST', pattern: /^\/api\/v1\/network\/agent-delivery-capabilities$/, handler: handleNetworkAgentDeliveryCapabilitiesRoute },
   { method: 'POST', pattern: /^\/api\/v1\/network\/project-links-capabilities$/, handler: (ctx) => handleReplicaNetworkRoute(ctx, PROJECT_LINKS_ROUTE, true) },
