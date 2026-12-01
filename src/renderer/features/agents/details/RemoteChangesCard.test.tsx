@@ -1,3 +1,4 @@
+import { clearCheckpointIntentsForTesting } from './RemoteCheckpointControls';
 import { act, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import type { Agent } from '../../../../shared/types';
@@ -12,11 +13,20 @@ const key = 'a'.repeat(64);
 const fixture = (extra: Partial<RemoteAgentChanges> = {}): RemoteAgentChanges => ({ version: 1, readOnly: true, agentId: 'a1', observedAt: 1, scope: 'branch', state: 'ok', branch: 'feature', base: 'main', sessionId: null, turnId: null, live: true, shared: false,
   files: [{ path: 'src/file.ts', status: 'modified', fileKey: key, additions: 1, deletions: 1, countsKnown: true, binary: false, evidence: 'text' }], totalFiles: 1, offset: 0, nextOffset: null, uncompared: 0, skippedLarge: [], skippedRepos: [], skippedOmitted: 0, ...extra });
 beforeEach(() => {
+  clearCheckpointIntentsForTesting();
   useAnnexClientStore.setState({ satellites: [{ id: 'sat', state: 'connected', snapshot: {} }] as never });
   request.mockImplementation(async (_host, _id, query) => ({ status: 'ok', value: fixture({ scope: query.scope, offset: query.offset ?? 0, ...(query.fileKey && { files: [], patch: { fileKey: query.fileKey, state: 'text', text: '--- a/src/file.ts\n+++ b/src/file.ts\n@@ -1 +1 @@\n-before\n+after\n' } }) }) }));
   Object.assign(window.clubhouse.annexClient, { agentChanges: request });
   window.clubhouse.git.branchChanges = vi.fn();
   window.clubhouse.git.branchFilePatch = vi.fn();
+  window.clubhouse.chat.revertTurn = vi.fn();
+  window.clubhouse.chat.undoRevert = vi.fn();
+  Object.assign(window.clubhouse.annexClient, {
+    checkpointRead: vi.fn().mockResolvedValue({ version: 1, target: { projectId: 'p1', agentId: 'a1' }, revision: 'b'.repeat(64), turn: { sessionId: 'host-session', turnId: 'host-turn', shared: false, undoable: true }, canRevert: true, canUndo: true }),
+    checkpointReview: vi.fn().mockResolvedValue({ operation: '00000000-0000-4000-8000-000000000001', admission: 'c'.repeat(64), summary: { action: 'revert', turnId: 'host-turn', force: false, shared: false, files: 1 } }),
+    checkpointSubmit: vi.fn().mockResolvedValue({ operation: '00000000-0000-4000-8000-000000000001', subject: { projectId: 'p1', agentId: 'a1' }, state: 'settled', applied: true, result: { reverted: ['src/file.ts'], conflicts: [], skipped: [], undoable: true } }),
+    checkpointOutcome: vi.fn(),
+  });
 });
 const show = (extra = {}) => render(<RemoteChangesCard agent={agent} details={details} status="ok" freshnessKey="current" open onToggle={() => {}} {...extra} />);
 describe('remote Changes read-only shared file view', () => {
@@ -155,11 +165,39 @@ describe('remote Changes read-only shared file view', () => {
     await waitFor(() => expect(screen.queryByText(/Loading changes/)).not.toBeInTheDocument());
     expect(screen.queryByText('No changes in this comparison.')).not.toBeInTheDocument();
   });
-  it('preserves an older host’s available Details branch fields while marking scoped diffs/checkpoints unavailable', async () => {
+  it('mounts checkpoint actions only for Last turn and uses the original host target with confirmed results', async () => {
+    show();
+    await screen.findByText('src/file.ts');
+    expect(window.clubhouse.annexClient.checkpointRead).not.toHaveBeenCalled();
+    fireEvent.click(screen.getByRole('button', { name: 'Session', exact: true }));
+    await waitFor(() => expect(request).toHaveBeenCalledWith('sat', 'a1', { scope: 'session', offset: 0 }));
+    expect(window.clubhouse.annexClient.checkpointRead).not.toHaveBeenCalled();
+    fireEvent.click(screen.getByRole('button', { name: 'Last turn', exact: true }));
+    await waitFor(() => expect(screen.getByRole('button', { name: 'Revert last turn…' })).toBeEnabled());
+    expect(window.clubhouse.annexClient.checkpointRead).toHaveBeenCalledWith('sat', { projectId: 'p1', agentId: 'a1' });
+    fireEvent.click(screen.getByRole('button', { name: 'Revert last turn…' }));
+    fireEvent.click(await screen.findByRole('button', { name: 'Revert', exact: true }));
+    expect(await screen.findByText('Reverted 1 file on the host.')).toBeInTheDocument();
+    expect(window.clubhouse.annexClient.checkpointSubmit).toHaveBeenCalledTimes(1);
+    expect(window.clubhouse.chat.revertTurn).not.toHaveBeenCalled();
+    expect(window.clubhouse.chat.undoRevert).not.toHaveBeenCalled();
+  });
+
+  it('keeps unsupported checkpoint writes disabled even when Last turn comparisons can be read', async () => {
+    vi.mocked(window.clubhouse.annexClient.checkpointRead).mockRejectedValue(new Error('404'));
+    show();
+    fireEvent.click(screen.getByRole('button', { name: 'Last turn', exact: true }));
+    expect(await screen.findByRole('alert')).toHaveTextContent('Checkpoint controls are unavailable');
+    expect(screen.getByRole('button', { name: 'Revert last turn…' })).toBeDisabled();
+    expect(window.clubhouse.annexClient.checkpointReview).not.toHaveBeenCalled();
+    expect(window.clubhouse.chat.revertTurn).not.toHaveBeenCalled();
+  });
+
+  it('preserves an older host’s available Details branch fields while marking scoped diffs unavailable without assuming checkpoint support', async () => {
     request.mockResolvedValue({ status: 'unavailable' });
     show({ details: { ...details, cards: [{ id: 'changes', title: 'Changes', summary: '2 files', rows: [{ label: 'old-host-file', value: '+2 −1' }], state: 'ok', notes: [], omitted: 3, observedAt: 1 }] } });
     await screen.findByText('old-host-file');
-    expect(screen.getByTestId('details-card-changes')).toHaveTextContent('Scoped file diffs and checkpoints are not available');
+    expect(screen.getByTestId('details-card-changes')).toHaveTextContent('Scoped file diffs are not available through this host. Checkpoint actions require a separate host capability.');
     expect(screen.getByTestId('details-card-changes')).toHaveTextContent('3 more rows omitted');
     expect(window.clubhouse.git.branchChanges).not.toHaveBeenCalled();
   });
