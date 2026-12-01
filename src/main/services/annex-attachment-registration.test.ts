@@ -80,6 +80,7 @@ vi.mock('./mobile-attachments', async (original) => {
 });
 
 import { app } from 'electron';
+import { appLog } from './log-service';
 import * as agentConfig from './agent-config';
 import * as annexServer from './annex-server';
 import * as annexIdentity from './annex-identity';
@@ -301,9 +302,29 @@ describe('authoritative attachment registration (#3715), direct pinned HTTPS onl
         }
         return handle;
       });
+      const actualSync = await vi.importActual<typeof import('fs')>('fs');
+      const checks: unknown[] = [];
+      const record = (source: string, input: unknown, snapshot: fs.Stats | fs.BigIntStats) => {
+        checks.push({ source, input, dev: String(snapshot.dev), ino: String(snapshot.ino),
+          size: String(snapshot.size), mode: String(snapshot.mode),
+          mtime: String(snapshot.mtimeMs), ctime: String(snapshot.ctimeMs),
+          ...('mtimeNs' in snapshot && { mtimeNs: String(snapshot.mtimeNs), ctimeNs: String(snapshot.ctimeNs) }) });
+      };
+      vi.mocked(fs.statSync).mockImplementation(((...args: Parameters<typeof fs.statSync>) => {
+        const snapshot = actualSync.statSync(...args);
+        record('stat', args[0], snapshot);
+        return snapshot;
+      }) as typeof fs.statSync);
+      vi.mocked(fs.fstatSync).mockImplementation(((...args: Parameters<typeof fs.fstatSync>) => {
+        const snapshot = actualSync.fstatSync(...args);
+        record('fstat', args[0], snapshot);
+        return snapshot;
+      }) as typeof fs.fstatSync);
       const before = await savedFiles();
       const answer = await upload();
       expect(replaced).toBe(true);
+      expect(answer.status, JSON.stringify({ answer, checks, logs: vi.mocked(appLog).mock.calls }))
+        .toBe(change === 'unchanged' ? 200 : 404);
       if (change === 'unchanged') await expectUploaded(answer);
       else {
         expect(answer).toMatchObject({ status: 404, body: { error: 'agent_not_found' } });
