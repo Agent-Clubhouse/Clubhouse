@@ -62,6 +62,7 @@ import { ICON_SERVED_MAX_BYTES } from '../../shared/icon-limits';
 import { routeAllowed, type AnnexRoute } from './annex-routes';
 import { classifyConnectionError } from '../../shared/annex-problems';
 import { devicesChanged } from './annex-device-signal';
+import { annexLinkHealth, annexLinkId, annexTransport, type AnnexLiveLink } from './annex-link-status';
 
 // ---------------------------------------------------------------------------
 // Limits
@@ -273,6 +274,7 @@ interface CancelledRequest {
 }
 
 interface Link {
+  connectedAt: string;
   bulk: ControlBulkLane;
   ws: WebSocket;
   /** The other side's identity. */
@@ -688,9 +690,10 @@ function closeLink(link: Link, code: number, reason: string, failWith: ControlEr
   timer.unref?.();
 }
 
-function refuseLink(link: Link, code: number, reason: string, detail: string): void {
+function refuseLink(link: Link, code: number, reason: string, _detail: string): void {
+  if (reason !== 'no_hello') annexLinkHealth.record(link.fingerprint, 'control', link.direction, 'error', reason === 'version' ? 'incompatible' : reason);
   appLog('core:annex', 'warn', 'Annex control connection closed', {
-    meta: { fingerprint: link.fingerprint, direction: link.direction, reason: detail },
+    meta: { code },
   });
   closeLink(link, code, reason, code === CONTROL_CLOSE_REVOKED ? 'authorization_revoked' : 'transport_unavailable');
 }
@@ -705,14 +708,18 @@ function inboundStillAllowed(link: Link): boolean {
 
 function attach(ws: WebSocket, fingerprint: string, pin: string, direction: 'in' | 'out', remoteAddress: string | undefined): Link {
   const link = {
-    ws, fingerprint, pin, direction, remoteAddress, features: null, announcedReady: false, requestEpoch: ++nextLinkEpoch, offered: null, closed: false,
+    ws, fingerprint, pin, direction, remoteAddress, connectedAt: new Date().toISOString(), features: null, announcedReady: false, requestEpoch: ++nextLinkEpoch, offered: null, closed: false,
     helloTimer: null, heartbeat: null, alive: true, pending: new Map(), cancelled: new Map(), replying: new Map(), subscriptions: new Map(), subscription: null,
   } as Link;
   link.bulk = makeBulkLane(link);
   links.add(link);
+  if (direction === 'in') annexLinkHealth.accepted(fingerprint, 'control');
   link.helloTimer = setTimeout(() => {
     link.helloTimer = null;
-    if (!link.features) refuseLink(link, CONTROL_CLOSE_PROTOCOL, 'no_hello', 'no hello');
+    if (!link.features) {
+      annexLinkHealth.record(fingerprint, 'control', direction, 'handshake-timeout');
+      refuseLink(link, CONTROL_CLOSE_PROTOCOL, 'no_hello', 'no hello');
+    }
   }, HELLO_TIMEOUT_MS);
   link.helloTimer.unref?.();
   link.heartbeat = setInterval(() => {
@@ -723,9 +730,17 @@ function attach(ws: WebSocket, fingerprint: string, pin: string, direction: 'in'
   link.heartbeat.unref?.();
   ws.on('pong', () => { link.alive = true; });
   ws.on('message', (data: RawData, isBinary: boolean) => onFrame(link, data, isBinary));
-  ws.on('close', (code: number) => closeLink(link, 1000, 'closed', code === CONTROL_CLOSE_REVOKED ? 'authorization_revoked' : 'transport_unavailable'));
+  let errorRecorded = false;
+  ws.on('close', (code: number) => {
+    if (!link.closed && (code === CONTROL_CLOSE_VERSION || !errorRecorded && code !== 1000 && code !== 1001)) {
+      annexLinkHealth.record(fingerprint, 'control', direction, 'error', code === CONTROL_CLOSE_VERSION ? 'incompatible' : 'connection closed');
+    }
+    closeLink(link, 1000, 'closed', code === CONTROL_CLOSE_REVOKED ? 'authorization_revoked' : 'transport_unavailable');
+  });
   ws.on('error', (err) => {
-    appLog('core:annex', 'debug', 'Annex control connection error', { meta: { fingerprint, direction, error: err.message } });
+    errorRecorded = true;
+    annexLinkHealth.record(fingerprint, 'control', direction, 'error', err);
+    appLog('core:annex', 'debug', 'Annex control connection error', { meta: { code: classifyConnectionError(err) } });
   });
   return link;
 }
@@ -806,7 +821,7 @@ function onHello(link: Link, message: ControlMessage): void {
   if (link.helloTimer) clearTimeout(link.helloTimer);
   link.helloTimer = null;
   appLog('core:annex', 'info', 'Annex control connection ready', {
-    meta: { fingerprint: link.fingerprint, direction: link.direction, features: [...link.features] },
+    meta: { featureCount: link.features.size },
   });
   link.onReady?.();
   if (requestReady(link) && !link.announcedReady) {
@@ -1206,6 +1221,22 @@ function requestReady(link: Link | undefined): boolean {
   return !!target?.authorize({ fingerprint: link.fingerprint, pin: link.pin, via: 'reverse' }).ok;
 }
 
+/** Fresh projection of live physical control sockets; never reconciles or dials. */
+export function getLiveStatusLinks(): AnnexLiveLink[] {
+  return [...links].filter((link) => !link.closed && link.ws.readyState === WebSocket.OPEN).map((link) => {
+    const controlReady = link.features !== null;
+    const negotiatedFeatures = [...(link.features ?? [])];
+    return {
+      id: `${annexLinkId(link.fingerprint, 'control', link.direction)}:${link.requestEpoch}`,
+      healthId: annexLinkId(link.fingerprint, 'control', link.direction), peerId: link.fingerprint,
+      channel: 'control', direction: link.direction, transport: annexTransport(link.remoteAddress),
+      connectedAt: link.connectedAt, controlReady, negotiatedFeatures,
+      reverseSubscriptionActive: link.subscriptions.size > 0 || !!link.subscription?.handle,
+      duplex: controlReady && negotiatedFeatures.includes('request') && negotiatedFeatures.includes('subscribe'),
+    };
+  });
+}
+
 export interface ControlLinkReadiness {
   acceptedHere: boolean;
   openedHere: boolean;
@@ -1430,7 +1461,8 @@ function openOutgoing(fingerprint: string, host: string, port: number, tlsOption
     if (terminalTlsError(err)) hooks?.block('pin');
     if (!link && code === 'ECONNRESET') hooks?.resetBeforeUpgrade();
     if (link) return;
-    appLog('core:annex', 'info', 'Annex control connection not opened', { meta: { fingerprint, error: err.message } });
+    annexLinkHealth.record(fingerprint, 'control', 'out', classifyConnectionError(err) === 'timeout' ? 'handshake-timeout' : 'error', err);
+    appLog('core:annex', 'info', 'Annex control connection not opened', { meta: { code: classifyConnectionError(err) } });
   });
   ws.on('close', (code) => {
     if (outgoingSockets.get(fingerprint) === ws) outgoingSockets.delete(fingerprint);
@@ -1575,8 +1607,9 @@ function dialKept(connection: KeptConnection): void {
     connection.socket = ws;
     if (!ws) connection.route = null;
   } catch (err) { // telemetry-exempt: setup failure is logged below and enters bounded backoff
+    annexLinkHealth.record(plan.fingerprint, 'control', 'out', 'error', err);
     appLog('core:annex', 'warn', 'Could not open an Annex control route', {
-      meta: { fingerprint: plan.fingerprint, error: err instanceof Error ? err.message : String(err) },
+      meta: { code: classifyConnectionError(err) },
     });
     if (terminalTlsError(err)) connection.blocked = 'pin';
     connection.route = null;
@@ -1595,6 +1628,7 @@ function scheduleKept(connection: KeptConnection): void {
   connection.timer = setTimeout(() => {
     connection.timer = null;
     if (!connectionSource?.autoReconnect()) return;
+    annexLinkHealth.record(plan.fingerprint, 'control', 'out', 'reconnect');
     dialKept(connection);
   }, delay);
   connection.timer.unref?.();

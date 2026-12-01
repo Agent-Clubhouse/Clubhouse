@@ -19,6 +19,7 @@ vi.mock('./annex-tls', () => ({ extractPeerFingerprint: vi.fn(), extractPeerCert
 vi.mock('./annex-device-signal', () => ({ devicesChanged: vi.fn() }));
 
 import * as control from './annex-control';
+import { annexLinkHealth } from './annex-link-status';
 import { devicesChanged } from './annex-device-signal';
 import { authorize, stillAuthorized, type AnnexAuthorizerDeps, type AnnexPrincipal } from './annex-authorizer';
 import type { ControlHttpRequest } from '../../shared/annex-control-protocol';
@@ -144,6 +145,7 @@ function lateResponse(id: string) {
 }
 
 beforeEach(() => {
+  annexLinkHealth.clear();
   world = { peer: peer() };
   inboundAllowed = true;
   handler = async () => ok({ hello: 'from A' });
@@ -2144,5 +2146,40 @@ describe('capacity-providers feature (#3799)', () => {
 
   it('is not agreed with a machine that has no link at all', () => {
     expect(control.peerAgreedFeature(Array(32).fill('ef').join(':'), 'capacity-providers')).toBe(false);
+  });
+});
+
+describe('read-only live control status (#3961)', () => {
+  it('projects negotiated features and subscription lifetime, with no credentials or endpoints', async () => {
+    const { requesterWs } = await connected(['request', 'subscribe']);
+    const before = control.getLiveStatusLinks();
+    expect(before).toHaveLength(2);
+    expect(before.every((link) => link.controlReady && link.duplex && !link.reverseSubscriptionActive)).toBe(true);
+    expect(before[0].negotiatedFeatures).toEqual(['request', 'subscribe']);
+    const subscription = control.subscribe(TARGET, { onFrame: vi.fn(), onEnd: vi.fn() });
+    await flush();
+    expect(control.getLiveStatusLinks().every((link) => link.reverseSubscriptionActive)).toBe(true);
+    const serialized = JSON.stringify(control.getLiveStatusLinks());
+    expect(serialized).not.toContain(REQUESTER_PIN);
+    expect(serialized).not.toContain('127.0.0.1');
+    subscription.close();
+    await flush();
+    expect(control.getLiveStatusLinks().every((link) => !link.reverseSubscriptionActive)).toBe(true);
+    requesterWs.close(1000, 'done');
+    await flush();
+    expect(control.getLiveStatusLinks()).toEqual([]);
+  });
+  it('records a hello timeout without retaining a raw error', () => {
+    vi.useFakeTimers();
+    const ws = new FakeSocket();
+    control._attachForTesting(ws as never, TARGET, TARGET_PIN, 'in');
+    vi.advanceTimersByTime(control.HELLO_TIMEOUT_MS);
+    expect(annexLinkHealth.list()[0]).toMatchObject({ handshakeTimeouts: 1, lastError: { code: 'handshake-timeout' } });
+    expect(control.getLiveStatusLinks()).toEqual([]);
+  });
+  it('shows an open socket waiting for hello without guessing negotiated features', () => {
+    const ws = new FakeSocket();
+    control._attachForTesting(ws as never, TARGET, TARGET_PIN, 'in');
+    expect(control.getLiveStatusLinks()[0]).toMatchObject({ controlReady: false, negotiatedFeatures: [], duplex: false });
   });
 });

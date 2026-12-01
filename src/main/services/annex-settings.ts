@@ -27,6 +27,11 @@ function migrateSettings(settings: AnnexSettings): AnnexSettings {
   return settings;
 }
 
+/** Cache-only status read. A cold read must not invoke load/recovery/temp cleanup. */
+export function peekStatusSettings(): AnnexSettings | null {
+  return store.hasLoaded?.() ? migrateSettings(store.get()) : null;
+}
+
 export function getSettings(): AnnexSettings {
   return migrateSettings(store.get());
 }

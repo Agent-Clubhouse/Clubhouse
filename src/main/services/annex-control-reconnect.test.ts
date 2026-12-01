@@ -6,6 +6,7 @@ import { WebSocket } from 'ws';
 import type { AnnexPeer } from '../../shared/types';
 import { CONTROL_CLOSE_REVOKED } from '../../shared/annex-control-protocol';
 import * as control from './annex-control';
+import { annexLinkHealth, HEALTH_WINDOW_MS } from './annex-link-status';
 import * as annexTls from './annex-tls';
 import { authorize, stillAuthorized, type AnnexAuthorizerDeps } from './annex-authorizer';
 import { peerRoutes, type AnnexRoute } from './annex-routes';
@@ -104,6 +105,7 @@ function fail(socket = latest(), code = 'ECONNREFUSED'): void {
 }
 
 beforeEach(() => {
+  annexLinkHealth.clear();
   vi.useFakeTimers();
   vi.spyOn(Math, 'random').mockReturnValue(0.5);
   vi.setSystemTime(0);
@@ -601,5 +603,24 @@ describe('mixed versions and eligibility', () => {
     maintain();
     vi.advanceTimersByTime(120_000);
     expect(sockets).toHaveLength(0);
+  });
+});
+
+
+describe('control health observations (#3961)', () => {
+  it('retains code-only pre-upgrade timeout/reconnect evidence after the link disappears', async () => {
+    maintain();
+    latest().emit('error', new Error('Opening handshake has timed out wss://user:SECRET@private:7432'));
+    latest().close(1006);
+    expect(control.getLiveStatusLinks()).toEqual([]);
+    expect(annexLinkHealth.list()[0]).toMatchObject({ handshakeTimeouts: 1, lastError: { code: 'handshake-timeout' } });
+    await vi.advanceTimersByTimeAsync(1000);
+    expect(annexLinkHealth.list()[0].reconnectCount).toBe(1);
+    fail(latest(), 'ENETUNREACH');
+    expect(annexLinkHealth.list()[0].lastError?.code).toBe('unreachable');
+    expect(JSON.stringify(annexLinkHealth.list())).not.toContain('SECRET');
+    control.closeAll();
+    await vi.advanceTimersByTimeAsync(HEALTH_WINDOW_MS);
+    expect(annexLinkHealth.list()).toEqual([]);
   });
 });

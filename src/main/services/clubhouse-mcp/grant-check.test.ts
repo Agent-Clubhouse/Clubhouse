@@ -166,9 +166,11 @@ describe('grant check parity (#2968)', () => {
     // message_parent was listed for every agent and refused by its handler without a parent.
     // set_helper_presets (#2785) is new, and needs settings.app.write, which no agent holds with Allow yet.
     // The device tools (#3068) are new: only the Dispatcher sees devices, and it asks before changing any.
+    const localAnnexTools = ['get_annex_status', 'list_annex_peers', 'get_annex_peer', 'list_annex_links', 'get_annex_link_health', 'get_annex_versions', 'list_annex_discovered'];
     const deviceTools = ['probe_capacity', 'list_devices', 'reconnect_device', 'remove_device', 'rename_device', 'start_adding_device'];
     const manage = deviceTools.filter((t) => t !== 'list_devices' && t !== 'probe_capacity');
     expect(diffs.sort()).toEqual([
+      ...['helper', 'orchestrator', 'plain'].flatMap((caller) => localAnnexTools.map((tool) => `${caller}: ${tool}`)),
       'dispatcher: message_parent', ...manage.map((t) => `dispatcher: ${t}`), 'dispatcher: set_helper_presets',
       ...deviceTools.map((t) => `helper: ${t}`), 'helper: set_helper_presets',
       ...deviceTools.slice(0, 1).map((t) => `orchestrator: ${t}`), 'orchestrator: message_parent', ...deviceTools.slice(1).map((t) => `orchestrator: ${t}`), 'orchestrator: set_helper_presets',

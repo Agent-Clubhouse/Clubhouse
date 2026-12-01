@@ -395,6 +395,13 @@ const TOOL_ANNOTATIONS: Partial<Record<'global' | BindingTargetKind, Readonly<Re
     triage_remote_request: INTERNAL_WRITE,
     report_remote_request: INTERNAL_WRITE,
     get_annex_network_settings: INTERNAL_READ,
+    get_annex_status: INTERNAL_READ,
+    list_annex_peers: INTERNAL_READ,
+    get_annex_peer: INTERNAL_READ,
+    list_annex_links: INTERNAL_READ,
+    get_annex_link_health: INTERNAL_READ,
+    get_annex_versions: INTERNAL_READ,
+    list_annex_discovered: INTERNAL_READ,
     // Restricting to loopback interrupts existing remote connections.
     update_annex_network_settings: INTERNAL_DESTRUCTIVE,
     set_theme: INTERNAL_WRITE,

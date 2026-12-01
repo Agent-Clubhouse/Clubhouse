@@ -26,6 +26,7 @@ import { createBonjour } from './annex-mdns';
 import { annexNetworkProfile } from './annex-network-profile';
 import * as networkChannel from './annex-network-channel';
 import * as annexControl from './annex-control';
+import { annexLinkHealth, annexLinkId, annexTransport, type AnnexLiveLink } from './annex-link-status';
 import { peerRoutes, selectRequestRoute } from './annex-routes';
 import * as membership from './annex-network-membership';
 import {
@@ -444,6 +445,9 @@ export interface DiscoveredService {
   pairingPort: number;
   publicKey: string;
 }
+
+let nextStatusConnection = 0;
+const statusConnectedAt = new WeakMap<WebSocket, { connectedAt: string; epoch: number }>();
 
 const discoveredServices = new Map<string, DiscoveredService>();
 
@@ -1311,6 +1315,7 @@ async function connectToSatellite(sat: SatelliteConnectionInternal): Promise<voi
       appLog('core:annex-client', 'info', 'Connected to satellite', {
         meta: { fingerprint: sat.fingerprint, host: sat.host, port: sat.mainPort },
       });
+      statusConnectedAt.set(ws, { connectedAt: new Date().toISOString(), epoch: ++nextStatusConnection });
       connectAuthMode(sat.fingerprint, 'mtls');
       setState(sat, 'connected');
       sat.reconnectAttempt = 0;
@@ -1359,8 +1364,9 @@ async function connectToSatellite(sat: SatelliteConnectionInternal): Promise<voi
       }
     });
 
-    ws.on('close', (_code, reason) => {
+    ws.on('close', (code, reason) => {
       if (sat.ws !== ws) return;
+      if (code !== 1000 && code !== 1001) annexLinkHealth.record(sat.fingerprint, 'events', 'out', 'error', 'connection closed');
       sat.ws = null;
       stopHeartbeat(sat);
       // The satellite removed this pairing; reconnecting would only be refused.
@@ -1375,13 +1381,14 @@ async function connectToSatellite(sat: SatelliteConnectionInternal): Promise<voi
     ws.on('error', (err) => {
       if (sat.ws !== ws) return;
       stopHeartbeat(sat);
+      annexLinkHealth.record(sat.fingerprint, 'events', 'out', statusConnectedAt.has(ws) ? 'error' : classifyConnectionError(err) === 'timeout' ? 'handshake-timeout' : 'error', err);
       if (haltForTlsError(sat, err)) { sat.ws = null; return; }
       const errorText = (err && typeof err === 'object' && 'message' in err) ? String((err as Error).message) : String(err);
 
       // Downgrade to 'warn' after 3 consecutive reconnect attempts to reduce log noise
       const level = sat.reconnectAttempt >= 3 ? 'warn' : 'error';
       appLog('core:annex-client', level, 'WebSocket error', {
-        meta: { fingerprint: sat.fingerprint, error: errorText, attempt: sat.reconnectAttempt },
+        meta: { code: classifyConnectionError(err), attempt: sat.reconnectAttempt },
       });
       sat.ws = null;
       const ownListener = classifyConnectionError(err) === 'cert-mismatch' && hitsOwnListener(sat);
@@ -1810,6 +1817,7 @@ function scheduleReconnect(sat: SatelliteConnectionInternal): void {
   sat.reconnectTimer = setTimeout(() => {
     sat.reconnectTimer = null;
     if (sat.state === 'disconnected') {
+      annexLinkHealth.record(sat.fingerprint, 'events', 'out', 'reconnect');
       useCandidate(sat, candidatesFor(sat));
       connectToSatellite(sat);
     }
@@ -2084,6 +2092,17 @@ function stopDiscovery(): void {
 // ---------------------------------------------------------------------------
 // Public API
 // ---------------------------------------------------------------------------
+
+/** Physical event sockets only; reverse streams belong to the control link. */
+export function getLiveStatusLinks(): AnnexLiveLink[] {
+  return [...satellites.values()].flatMap((sat): AnnexLiveLink[] => {
+    const status = sat.ws && statusConnectedAt.get(sat.ws);
+    if (!sat.ws || sat.ws.readyState !== WebSocket.OPEN || !status) return [];
+    return [{ id: `${annexLinkId(sat.fingerprint, 'events', 'out')}:${status.epoch}`, healthId: annexLinkId(sat.fingerprint, 'events', 'out'), peerId: sat.fingerprint,
+      channel: 'events' as const, direction: 'out' as const, transport: annexTransport(sat.host), connectedAt: status.connectedAt,
+      controlReady: false, negotiatedFeatures: [], reverseSubscriptionActive: false, duplex: false }];
+  });
+}
 
 export function getSatellites(): SatelliteConnection[] {
   return Array.from(satellites.values()).map(toPublicConnection);
@@ -3683,6 +3702,7 @@ export function resumeAllConnections(): void {
       disconnectSatellite(sat);
       sat.reconnectAttempt = 0; // Reset backoff on resume
       sat.candidateIndex = 0;
+      annexLinkHealth.record(sat.fingerprint, 'events', 'out', 'reconnect');
       useCandidate(sat, candidatesFor(sat));
       connectToSatellite(sat);
     }

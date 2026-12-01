@@ -1,3 +1,4 @@
+import { annexLinkId, annexTransport, observeInboundEventSocket, type AnnexLiveLink } from './annex-link-status';
 import { readSelectedDispatcherDetails } from './selected-dispatcher-details';
 import { isSelectedDispatcherActionsQuery, isSelectedDispatcherConnectionsQuery } from '../../shared/selected-dispatcher-details';
 import { isRemoteDetailsQuery } from '../../shared/remote-details-query';
@@ -285,6 +286,8 @@ const loggedRefusals = new Set<string>();
 type WsAuthType = 'bearer' | 'mtls';
 const wsAuthTypes = new WeakMap<WebSocket, WsAuthType>();
 // Track peer fingerprint per WebSocket connection (for mTLS connections)
+let nextStatusConnection = 0;
+const statusConnections = new WeakMap<WebSocket, { epoch: number; connectedAt: string; transport: AnnexLiveLink['transport'] }>();
 const wsPeerFingerprints = new WeakMap<WebSocket, string>();
 /** The certificate each WebSocket authenticated with; its messages count only while the peer still pins it. */
 const wsPeerPins = new WeakMap<WebSocket, string>();
@@ -6296,6 +6299,8 @@ function startServer(strict = false): Promise<void> {
       if (clientKind === 'mobile' || clientKind === 'desktop') wsClientKinds.set(ws, clientKind);
       wsPeerFingerprints.set(ws, peerFingerprintForWs);
       wsPeerPins.set(ws, auth.principal.pin);
+      statusConnections.set(ws, { epoch: ++nextStatusConnection, connectedAt: new Date().toISOString(), transport: annexTransport(req.socket.remoteAddress) });
+      observeInboundEventSocket(ws, peerFingerprintForWs);
       websocketServer.emit('connection', ws, req);
     });
   });
@@ -6344,11 +6349,11 @@ function startServer(strict = false): Promise<void> {
 
     // Register close handler before any await so a disconnect during buildSnapshot
     // is handled correctly and never leaves the satellite stuck in locked state.
-    ws.on('close', (code, reason) => {
+    ws.on('close', (code) => {
       heldFrames.delete(ws);
       firstSnapshotWaiters.delete(ws);
       appLog('core:annex', 'info', 'WebSocket client disconnected', {
-        meta: { authType, code, reason: reason?.toString() || '' },
+        meta: { code },
       });
       reportClientCounts();
       detachShellsFor(ws, code);
@@ -7550,6 +7555,16 @@ export function revokeAllPeers(): void {
 }
 
 /** Identities with an open, still-paired WebSocket to this server: the devices connected to this machine. */
+export function getLiveStatusLinks(): AnnexLiveLink[] {
+  return [...(wss?.clients ?? [])].flatMap((ws): AnnexLiveLink[] => {
+    const status = statusConnections.get(ws);
+    const peerId = wsPeerFingerprints.get(ws);
+    if (!status || !peerId || reverseSockets.has(ws) || ws.readyState !== WebSocket.OPEN || wsAuthTypes.get(ws) !== 'mtls') return [];
+    return [{ id: `${annexLinkId(peerId, 'events', 'in')}:${status.epoch}`, healthId: annexLinkId(peerId, 'events', 'in'), peerId, channel: 'events' as const,
+      direction: 'in' as const, connectedAt: status.connectedAt, transport: status.transport, controlReady: false, negotiatedFeatures: [], reverseSubscriptionActive: false, duplex: false }];
+  });
+}
+
 export function connectedPeerFingerprints(): Set<string> {
   const connected = new Set<string>();
   for (const client of wss?.clients ?? []) {

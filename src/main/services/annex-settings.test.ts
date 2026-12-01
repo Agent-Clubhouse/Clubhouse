@@ -200,3 +200,25 @@ describe('annex-settings', () => {
     });
   });
 });
+
+describe('passive Annex status settings (#3961)', () => {
+  beforeEach(() => { resetAllSettingsStoresForTests(); vi.clearAllMocks(); });
+  it('does not cold-load, sweep temp files or back up unreadable settings', async () => {
+    const { peekStatusSettings } = await import('./annex-settings');
+    vi.mocked(fs.readFileSync).mockReturnValue('{unreadable');
+    expect(peekStatusSettings()).toBeNull();
+    expect(fs.readFileSync).not.toHaveBeenCalled();
+    expect(fs.existsSync).not.toHaveBeenCalled();
+    expect(fs.promises.writeFile).not.toHaveBeenCalled();
+  });
+  it('reads already-loaded settings without another filesystem operation', async () => {
+    const { peekStatusSettings } = await import('./annex-settings');
+    vi.mocked(fs.readFileSync).mockReturnValue(JSON.stringify({ enableServer: true, alias: 'Studio' }));
+    getSettings();
+    vi.clearAllMocks();
+    expect(peekStatusSettings()).toMatchObject({ enableServer: true, alias: 'Studio' });
+    expect(fs.readFileSync).not.toHaveBeenCalled();
+    expect(fs.existsSync).not.toHaveBeenCalled();
+    expect(fs.promises.writeFile).not.toHaveBeenCalled();
+  });
+});
