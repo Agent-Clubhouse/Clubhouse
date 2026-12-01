@@ -275,7 +275,7 @@ import { TerminalDropError, type TerminalDropTarget } from './terminal-file-drop
 import { TERMINAL_FILE_DROP_LIMITS } from '../../shared/terminal-file-drop';
 import { RemoteFileWatches, RemoteFileWatchError } from './remote-file-watches';
 import { fileWatchTarget } from './annex-file-watch-target';
-import { REMOTE_FILE_WATCH_LIMITS, REMOTE_FILE_WATCH_HEADER, parseRemoteWatchCredential, parseRemoteWatchIntent } from '../../shared/remote-file-watch';
+import { REMOTE_FILE_WATCH_LIMITS, REMOTE_FILE_WATCH_HEADER, isRemoteWatchUuid, parseRemoteWatchCredential, parseRemoteWatchIntent } from '../../shared/remote-file-watch';
 
 // ---------------------------------------------------------------------------
 // Server state
@@ -6704,7 +6704,7 @@ async function handleFileWatchRoute(ctx: AnnexRouteContext, match: RegExpMatchAr
       const raw = JSON.parse((await readCappedBody(ctx.req, 16384)).toString('utf8'));
       requestCurrent();
       if (!raw || typeof raw !== 'object' || Array.isArray(raw) || Object.keys(raw).some(k => !['version', 'target', 'glob', 'connection', 'window'].includes(k))
-        || typeof raw.window !== 'string' || !/^[a-f0-9-]{36}$/.test(raw.window)) throw new RemoteFileWatchError('watch_invalid');
+        || !isRemoteWatchUuid(raw.window)) throw new RemoteFileWatchError('watch_invalid');
       const intent = parseRemoteWatchIntent({ version: raw.version, target: raw.target, glob: raw.glob });
       if (decodeURIComponent(match[1]) !== intent.target.projectId) throw new RemoteFileWatchError('watch_invalid');
       const scope = privateStreamScopes.capture(raw.connection, streamScopeOwner(principal.fingerprint, principal.pin, principal.via));

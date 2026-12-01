@@ -14319,6 +14319,34 @@ describe('annex-server', () => {
           expect(f.closes[0]).toHaveBeenCalledTimes(1);
         } finally { await f.close(); }
       });
+      it('watch route begin accepts only a strict v4 window id and refuses malformed ones before host.start', async () => {
+        const f = await privateWatchFixture();
+        try {
+          const start = vi.spyOn(RemoteFileWatches.prototype, 'start');
+          const valid = nodeCrypto.randomUUID();
+          // All of these passed the old /^[a-f0-9-]{36}$/ check.
+          const malformed = [
+            'a'.repeat(36),
+            `${valid.slice(0, 14)}1${valid.slice(15)}`,
+            `${valid.slice(0, 19)}c${valid.slice(20)}`,
+            '-'.repeat(36),
+          ];
+          for (const window of malformed) {
+            expect(window).toHaveLength(36);
+            const reply = await f.sub.ask('POST', `/api/v1/projects/${f.project.id}/files/watches`, { ...f.body, window });
+            expect(reply).toMatchObject({ status: 400, body: { error: 'watch_invalid' } });
+          }
+          expect(start).not.toHaveBeenCalled();
+          const answer = await f.sub.ask('POST', `/api/v1/projects/${f.project.id}/files/watches`, { ...f.body, window: valid });
+          expect(answer).toMatchObject({ status: 200, body: { version: 1, token: expect.stringMatching(/^[a-f0-9]{64}$/) } });
+          expect(start).toHaveBeenCalledTimes(1);
+          const ticket = answer.body, header = f.credential(ticket, valid), url = `/api/v1/file-watches/${ticket.watch}`;
+          const pending = f.sub.ask('GET', `${url}/events?after=0`, undefined, undefined, header);
+          await fsp.writeFile(path.join(f.project.path, 'inert.txt'), 'strict-window-poll');
+          expect(await pending).toMatchObject({ status: 200, body: { state: 'active' } });
+          expect(await f.sub.ask('DELETE', url, undefined, undefined, header)).toMatchObject({ status: 200, body: { version: 1 } });
+        } finally { await f.close(); }
+      });
       it('watch route delivers an actual temporary native event only through its private bounded poll', async () => {
         const f = await privateWatchFixture();
         try {
