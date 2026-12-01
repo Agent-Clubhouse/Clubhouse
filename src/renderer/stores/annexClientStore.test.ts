@@ -1,3 +1,4 @@
+import { useToastStore } from './toastStore';
 /**
  * Tests for the Annex V2 Client Zustand store — discovered services, pairing,
  * satellites, and IPC listener wiring.
@@ -142,6 +143,18 @@ describe('annexClientStore', () => {
     const snapshot = (pendingPermissions: unknown[]) => receive({ satelliteId: SATELLITE.id, type: 'snapshot', payload: {
       projects: [], agents: {}, quickAgents: {}, pendingPermissions,
     } });
+
+    it.each([-3_600_000, 3_600_000])('rebases a host duration despite %s ms clock skew, for snapshots and events', (skew) => {
+      const now = Date.now();
+      const host = { ...permission, createdAt: now + skew, timeoutMs: 110_000, remainingMs: 42_000 };
+      const clock = vi.spyOn(Date, 'now').mockReturnValue(now);
+      try {
+        snapshot([host]);
+        expect(usePendingPermissionStore.getState().byRequestId[remoteRequestId].createdAt + 110_000 - now).toBe(42_000);
+        receive({ satelliteId: SATELLITE.id, type: 'permission:request', payload: host });
+        expect(usePendingPermissionStore.getState().byRequestId[remoteRequestId].createdAt + 110_000 - now).toBe(42_000);
+      } finally { clock.mockRestore(); }
+    });
 
     it('hydrates pending terminal permissions from a reconnect snapshot', () => {
       snapshot([permission]);
@@ -697,6 +710,29 @@ describe('annexClientStore', () => {
   // sendAgentWake
   // -------------------------------------------------------------------------
 
+  it.each([
+    ['agentSpawn', 'sendAgentSpawn', ['sat', { projectId: 'p', prompt: 'Task' }]],
+    ['agentKill', 'sendAgentKill', ['sat', 'a']],
+    ['agentReorder', 'sendAgentReorder', ['sat', 'p', ['a']]],
+  ] as const)('shows failures and accepts success for %s', async (ipc, action, args) => {
+    const invoke = getState()[action] as (...values: unknown[]) => Promise<void>;
+    await expect(invoke(...args)).resolves.toBeUndefined();
+    mockAnnexClient[ipc].mockRejectedValueOnce(new Error('Host refused'));
+    const failure = invoke(...args);
+    if (action === 'sendAgentReorder') await failure;
+    else await expect(failure).rejects.toThrow('Host refused');
+    expect(useToastStore.getState().toasts.some(t => t.message.includes('Host refused'))).toBe(true);
+  });
+
+  it.each(['canvas:mutation:error', 'error'])('shows host failure events: %s', (type) => {
+    let callback: ((event: any) => void) | undefined;
+    mockAnnexClient.onSatelliteEvent.mockImplementationOnce((cb: any) => { callback = cb; return vi.fn(); });
+    const cleanup = initAnnexClientListener();
+    callback!({ satelliteId: 'sat-1', type, payload: { message: 'Host refused mutation' } });
+    expect(useToastStore.getState().toasts.some(t => t.message.includes('Host refused mutation'))).toBe(true);
+    cleanup();
+  });
+
   describe('sendAgentWake', () => {
     it('delegates to IPC agentWake with no options', async () => {
       await getState().sendAgentWake('sat-1', 'agent-1');
@@ -713,9 +749,10 @@ describe('annexClientStore', () => {
       expect(mockAnnexClient.agentWake).toHaveBeenCalledWith('sat-1', 'agent-1', { mission: 'do something' });
     });
 
-    it('swallows IPC errors', async () => {
+    it('shows and propagates IPC errors', async () => {
       mockAnnexClient.agentWake.mockRejectedValueOnce(new Error('IPC failed'));
-      await expect(getState().sendAgentWake('sat-1', 'agent-1')).resolves.toBeUndefined();
+      await expect(getState().sendAgentWake('sat-1', 'agent-1')).rejects.toThrow('IPC failed');
+      expect(useToastStore.getState().toasts.some(t => t.message.includes('IPC failed'))).toBe(true);
     });
   });
 

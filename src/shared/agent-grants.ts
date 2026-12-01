@@ -44,6 +44,7 @@ export const GRANT_ACTIONS = [
   // Projects
   'project.read',
   'project.add', // add or open a project (#3050): the target is the folder, which may not be a project yet
+  'project.remove', // close registration only
   'project.display',
   'project.link', // shared project link and keep-separate metadata; never moves files or agents
   'project.configure', // how agents in it run: defaults

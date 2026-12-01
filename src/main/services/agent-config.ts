@@ -439,6 +439,20 @@ const FLUSH_DELAY_MS = 100;
 const FLUSH_RETRY_DELAYS_MS = [250, 1_000, 5_000, 30_000];
 const FLUSH_RETRY_CODES = new Set(['EPERM', 'EACCES', 'EBUSY', 'EIO', 'ENOSPC', 'EMFILE', 'ENFILE', 'ETIMEDOUT', 'EAGAIN']);
 
+// Keep the initial retry diagnostics, then report each capped failure at most
+// once every five minutes per entry and log site. Successful writes reset this.
+const FLUSH_ERROR_LOG_INTERVAL_MS = 5 * 60_000;
+const flushErrorLogs = new WeakMap<CacheEntry, Partial<Record<'write' | 'debounced', number>>>();
+function shouldLogFlushError(entry: CacheEntry, site: 'write' | 'debounced'): boolean {
+  if (entry.flushFailures < FLUSH_RETRY_DELAYS_MS.length - 1) return true;
+  const times = flushErrorLogs.get(entry) ?? {};
+  const now = Date.now();
+  if (times[site] !== undefined && now - times[site]! < FLUSH_ERROR_LOG_INTERVAL_MS) return false;
+  times[site] = now;
+  flushErrorLogs.set(entry, times);
+  return true;
+}
+
 // ---------------------------------------------------------------------------
 // Agent config validation — catches ghost agents and corruption early
 // ---------------------------------------------------------------------------
@@ -800,7 +814,7 @@ async function renameAgentsFile(from: string, to: string, beforeRename: () => vo
 
 class ImportedBackupGuardError extends Error {
   constructor() {
-    super('Imported main agent records were committed, but backup storage changed. The committed main record and existing backup were preserved; inspect storage before any further imported writes.');
+    super('Imported main agent records were committed, but backup storage changed or the creation scope ended, so backup refresh was refused. The committed main record and existing backup were preserved; inspect storage before any further imported writes.');
     this.name = 'ImportedBackupGuardError';
   }
 }
@@ -1138,6 +1152,7 @@ function startFlush(projectPath: string, entry: CacheEntry): NonNullable<CacheEn
     entry.baselineAgents = cloneAgents(agentsToWrite);
     entry.diskSnapshot = JSON.stringify(agentsToWrite);
     entry.flushFailures = 0;
+    flushErrorLogs.delete(entry);
     if (entry.revision === revision) {
       if (externalAgents) {
         entry.agents = agentsToWrite;
@@ -1153,9 +1168,11 @@ function startFlush(projectPath: string, entry: CacheEntry): NonNullable<CacheEn
     if (backupFailure) throw backupFailure;
   })()
     .catch((err) => {
-      appLog('core:agent-config', 'error', 'Failed to write agents.json', {
-        meta: { projectPath, error: err instanceof Error ? err.message : String(err) },
-      });
+      if (shouldLogFlushError(entry, 'write')) {
+        appLog('core:agent-config', 'error', 'Failed to write agents.json', {
+          meta: { projectPath, error: err instanceof Error ? err.message : String(err) },
+        });
+      }
       // A failed deferred write must not strand an acknowledged edit in memory.
       // Never turn a failed creation/policy guard into an unscoped background
       // write. Retired entries never retry; explicit/shutdown barriers bypass delay.
@@ -1186,9 +1203,11 @@ function scheduleFlush(projectPath: string, entry: CacheEntry, delay = FLUSH_DEL
   entry.flushTimer = setTimeout(() => {
     entry.flushTimer = null;
     void flushEntry(projectPath, entry).catch((err) => {
-      appLog('core:agent-config', 'error', 'Debounced agents.json flush failed', {
-        meta: { projectPath, error: err instanceof Error ? err.message : String(err) },
-      });
+      if (shouldLogFlushError(entry, 'debounced')) {
+        appLog('core:agent-config', 'error', 'Debounced agents.json flush failed', {
+          meta: { projectPath, error: err instanceof Error ? err.message : String(err) },
+        });
+      }
     });
   }, delay);
 }

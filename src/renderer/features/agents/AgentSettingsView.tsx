@@ -40,7 +40,7 @@ import {
   hiddenAgentSettingsPages,
   type SaveHandle,
 } from './agentSettingsPages';
-import { isRemoteProjectId } from '../../stores/remoteProjectStore';
+import { isRemoteAgentId, isRemoteProjectId } from '../../stores/remoteProjectStore';
 import { Field, FieldLabel, inputClass, PageTitle, SectionHeading, selectClass, textareaClass } from './agentSettingsUi';
 import { AgentHelpersSettings } from './helpers/AgentHelpersSettings';
 import { AgentGrantsSettings } from './AgentGrantsSettings';
@@ -162,6 +162,20 @@ function McpConfigRow({
 }
 
 export function AgentSettingsView({ agent }: Props) {
+  if (isRemoteAgentId(agent.id) || isRemoteProjectId(agent.projectId)) {
+    return (
+      <div className="p-6 space-y-4" data-testid="remote-settings-unavailable">
+        <h2>Remote agent settings</h2>
+        <p role="status">Settings cannot be edited from this computer yet. No changes have been saved.</p>
+        <a href="https://github.com/Agent-Clubhouse/Clubhouse/issues/3993" target="_blank" rel="noreferrer">Track remote settings in #3993</a>
+        <Button onClick={() => useAgentStore.getState().closeAgentSettings()}>Close</Button>
+      </div>
+    );
+  }
+  return <LocalAgentSettingsView agent={agent} />;
+}
+
+function LocalAgentSettingsView({ agent }: Props) {
   const isRunning = agent.status === 'running';
   const { closeAgentSettings, updateAgent } = useAgentStore();
   const { projects, activeProjectId } = useProjectStore();

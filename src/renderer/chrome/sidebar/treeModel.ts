@@ -19,7 +19,7 @@ export interface NeedsAttentionItem {
    * `start_request`: this orchestrator is waiting for approval to start a helper (#2234).
    * `question` and `permission` are told apart so a question isn't read as a permission prompt (#2366).
    */
-  reason: 'question' | 'permission' | 'tool_error' | 'error' | 'dispose_request' | 'start_request' | 'grant_request';
+  reason: 'terminal_input' | 'question' | 'permission' | 'tool_error' | 'error' | 'dispose_request' | 'start_request' | 'grant_request';
   message: string;
   /** When the agent started waiting, for ordering across hosts. */
   at: number;
@@ -69,6 +69,8 @@ export function selectNeedsAttention(
     const at = d?.timestamp ?? 0;
     if (isQuestionStatus(d)) {
       items.push({ agent, at, reason: 'question', message: 'Has a question for you' });
+    } else if (d?.state === 'waiting_input' && agent.status === 'running') {
+      items.push({ agent, at, reason: 'terminal_input', message: `Waiting for input in terminal · ${d.message}` });
     } else if (d?.state === 'needs_permission') {
       items.push({ agent, at, reason: 'permission', message: permissionMessage(d) });
     } else if (d?.state === 'tool_error') {
@@ -109,7 +111,7 @@ export function selectRemoteNeedsAttention(
     const projectIds = new Set((satelliteProjects[sat.id] ?? []).map((p) => p.id));
     projectIds.add(`remote||${sat.id}||${DISPATCHER_PROJECT_ID}`);
     for (const item of selectNeedsAttention(remoteAgents, remoteDetailed, projectIds)) {
-      items.push({ ...item, hostId: sat.id, hostLabel: sat.alias });
+      items.push({ ...item, hostId: sat.id, hostLabel: sat.alias, ...(item.reason === 'terminal_input' && { message: `Waiting for input on ${sat.alias} · ${remoteDetailed[item.agent.id].message}` }) });
     }
   }
   return items;

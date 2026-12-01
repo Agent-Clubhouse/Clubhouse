@@ -104,6 +104,7 @@ export function registerProjectAddTools(): void {
       inputSchema: {
         type: 'object',
         properties: {
+          machine: { type: 'string', description: 'Optional paired computer name or fingerprint. Uses the receiving Dispatcher permissions and approval.' },
           path: { type: 'string', description: 'The folder\'s absolute path.' },
           displayName: { type: 'string', description: 'Optional name to show for a new project, up to 200 characters.' },
           dryRun: { type: 'boolean', description: 'Check the folder and say what would happen, without adding it. Default false.' },

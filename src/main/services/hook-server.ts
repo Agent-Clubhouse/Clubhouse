@@ -1,3 +1,4 @@
+import { terminalPromptState } from './terminal-prompt-state';
 import * as http from 'http';
 import { IPC } from '../../shared/ipc-channels';
 import { ATTR } from '../../shared/telemetry/attributes';
@@ -168,6 +169,7 @@ function handlePermissionRequest(
 ): void {
   const toolName = normalized.toolName || 'unknown';
   const startedAt = Date.now();
+  const registration = agentRegistry.get(agentId);
   const { requestId, decision } = permissionQueue.createPermission(
     agentId,
     toolName,
@@ -233,10 +235,13 @@ function handlePermissionRequest(
       decision: permissionDecision,
     });
 
-    // Broadcast permission_resolved so the renderer clears the
-    // needs_permission status.  Without this, denied / timed-out
-    // permissions leave the agent status stuck.
+    // Remove the hook card for every settlement. A true deadline hands off
+    // to the CLI's own prompt; withdrawal/agent-stop before it does not.
+    const terminalPrompt = result === 'timeout' && elapsedMs >= permissionQueue.PERMISSION_QUEUE_TIMEOUT_MS
+      && registration?.runtime === 'pty' && agentRegistry.get(agentId) === registration
+      ? terminalPromptState.hookTimedOut(agentId).terminalPrompt : terminalPromptState.get(agentId)?.terminalPrompt;
     const resolvedEvent = {
+      ...(terminalPrompt && { terminalPrompt }),
       kind: 'permission_resolved' as const,
       toolName,
       message: permissionDecision, // 'allow' | 'deny' | 'ask'
@@ -362,7 +367,9 @@ async function handleRequest(req: http.IncomingMessage, res: http.ServerResponse
       agentRegistry.reportLaunchAccess(agentId, launchAccessForChatLevel(normalized.permissionLevel));
     }
 
-    const hookEvent = buildHookEvent(provider, normalized);
+    if (normalized.kind === 'pre_tool' || normalized.kind === 'permission_request') terminalPromptState.clear(agentId);
+    const terminalPrompt = terminalPromptState.get(agentId)?.terminalPrompt;
+    const hookEvent = { ...buildHookEvent(provider, normalized), ...(terminalPrompt && { terminalPrompt }) };
     broadcastToAllWindows(IPC.AGENT.HOOK_EVENT, agentId, hookEvent);
     annexEventBus.emitHookEvent(agentId, hookEvent as any);
     publishFromHookEvent(agentId, { ...normalized, rawName: typeof raw?.hook_event_name === 'string' ? raw.hook_event_name : undefined });

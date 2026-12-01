@@ -93,6 +93,17 @@ describe('agentStore', () => {
     vi.useRealTimers();
   });
 
+  it('retains a terminal prompt through timeout settlement, incidental hooks and stale cleanup until execution resumes', () => {
+    useAgentStore.setState({ agents: { a: { id: 'a', projectId: 'p', name: 'a', kind: 'durable', status: 'running' } as any } });
+    getState().handleHookEvent('a', { kind: 'permission_resolved', message: 'ask', timestamp: 1,
+      terminalPrompt: { state: 'waiting_input', kind: 'permission', label: 'Permission required in terminal' } });
+    getState().handleHookEvent('a', { kind: 'notification', timestamp: 2, message: 'incidental' });
+    getState().clearStaleStatuses();
+    expect(getState().agentDetailedStatus.a).toMatchObject({ state: 'waiting_input', terminalPrompt: { kind: 'permission' } });
+    getState().handleHookEvent('a', { kind: 'pre_tool', timestamp: 3 });
+    expect(getState().agentDetailedStatus.a.state).toBe('working');
+  });
+
   describe('updateAgentStatus', () => {
     it('sets status on existing agent', () => {
       seedAgent({ id: 'a1', status: 'running' });
