@@ -40,6 +40,8 @@ interface Row { project: Project; config: DurableAgentConfig; registration: stri
 interface Ports {
   /** Main-owned read only, already bound to original metadata instead of looking up another row. */
   inspect(original: Readonly<PatchInspectionTarget>, excludedBranches: readonly string[], current: () => void): Promise<PatchInspection>;
+  /** Same original owner/host lifetime for read-only post-effect evidence; independent of preparation-byte disposal. */
+  originalOwnerCurrent?(): void;
 }
 function stamp(file: string, namespace = false): string {
   try {
@@ -50,7 +52,7 @@ function stamp(file: string, namespace = false): string {
 }
 
 export async function prepareHostDeletePatchPlan(rawSelection: DeletePatchSelection, originalCurrent: () => void, ports: Ports = { inspect: inspectDeletePatchWorktree }) {
-  const authority = originalCurrent, inspect = ports.inspect.bind(ports);
+  const authority = originalCurrent, ownerCurrent = ports.originalOwnerCurrent?.bind(ports) ?? authority, inspect = ports.inspect.bind(ports);
   authority();
   if (!rawSelection || !text(rawSelection.projectId) || !text(rawSelection.agentId)
     || !['dispose', 'keep'].includes(rawSelection.helpers) || typeof rawSelection.force !== 'boolean') fail('patch_plan_invalid_selection');
@@ -68,13 +70,13 @@ export async function prepareHostDeletePatchPlan(rawSelection: DeletePatchSelect
     const read = readReadOnlyPrimaryMetadata(root, file, { budget }); receipts.push(read.receipt); return read.raw;
   };
   const registrationCurrent = () => {
-    authority(); const state = projectRegistryMutationState();
+    ownerCurrent(); const state = projectRegistryMutationState();
     if (state.pending || state.generation !== registry.generation) fail();
     for (const [root, real] of roots) if (fs.realpathSync(root) !== real) fail();
     for (const [file, version] of files) if (!agentMetadataFiles.has(file) && stamp(file, version.namespace) !== version.value) fail();
   };
   const current = () => {
-    registrationCurrent();
+    authority(); registrationCurrent();
     if (agentConfigGeneration() !== configGeneration) fail();
     for (const [file, version] of files) if (stamp(file, version.namespace) !== version.value) fail();
   };
@@ -205,6 +207,12 @@ export async function prepareHostDeletePatchPlan(rawSelection: DeletePatchSelect
     current: roleCurrent,
     async assertReview() { if (canonical(await buildReview()) !== reviewVersion) fail('patch_plan_review_changed'); roleCurrent(); },
     bindPreparedOutputs,
+    /** Private native lifecycle binding, not a renderer-supplied path or a grant/approval DTO. */
+    lifecycleParticipants() {
+      roleCurrent(); return [root, ...visible].map(row => ({ projectId: row.project.id, projectPath: row.project.path, agentId: row.config.id, createdAt: row.config.createdAt,
+        ...(row.config.worktreePath && { worktreePath: row.config.worktreePath }), ...(row.config.branch && { branch: row.config.branch }),
+        ...(row.config.parentAgentId && { parentAgentId: row.config.parentAgentId }), ...(row.config.parentProjectPath && { parentProjectPath: row.config.parentProjectPath }) }));
+    },
     /** Read-only post-effect evidence, separately pinned to the original registration and pre-effect rows. */
     createMembershipReader(summaries: readonly DeletePatchOutputSummary[]) {
       roleCurrent(); const targets = bindPreparedOutputs(summaries);

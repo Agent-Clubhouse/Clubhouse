@@ -41,6 +41,11 @@ import { isCrossProjectEnabled, isOrchestrationEnabled, orchestrationControl, se
 import { tel, withErrorType } from '../telemetry/facade';
 import { ATTR } from '../../shared/telemetry/attributes';
 import type { AgentDeleteMode, AgentDeleteResult, DeleteResult, HelperCascadeResult, HelperDeleteChoice, WorktreeStatus } from '../../shared/types';
+import { AsyncLocalStorage } from 'node:async_hooks';
+import { withDeleteReview } from './delete-review-guard';
+import { onOrchestrationGateChange } from './clubhouse-mcp/orchestration-gate';
+import type { RetainedPatchLifecycleInput, RetainedPatchNativePort } from './delete-patch-host-commands';
+import type { DeletePatchLifecycleOutcome } from '../../shared/delete-patch-command';
 
 export type { AgentDeleteMode, AgentDeleteResult };
 
@@ -263,3 +268,134 @@ async function deleteInMode(projectPath: string, agentId: string, request: Agent
   }
   return result;
 }
+
+type RetainedRuntime = {
+  id: string; projectPath: string; kind: 'root' | 'helper' | 'quick';
+  registration: ReturnType<typeof agentRegistry.get>; identity: string;
+  running: boolean; stopping: boolean; stopped: boolean; retired: boolean;
+};
+type RetainedLifecycle = { input: RetainedPatchLifecycleInput; current(): void; live: boolean; executing: boolean };
+const retainedLifecycle = new AsyncLocalStorage<RetainedLifecycle>();
+const retainedFail = (): never => { throw new Error('patch_retained_original_lifecycle_changed'); };
+const runtimeIdentity = (registration: ReturnType<typeof agentRegistry.get>) => JSON.stringify(registration && [registration.projectPath,
+  registration.cwd, registration.orchestrator, registration.runtime, registration.nonce]);
+
+/** Required main-private native port. No IPC/MCP/Annex handler or capability is registered by this entry. */
+export const retainedPatchNativePort: RetainedPatchNativePort = {
+  async around(raw, admit, observe) {
+    const input = { ...raw, selection: structuredClone(raw.selection), review: structuredClone(raw.review), participants: structuredClone(raw.participants) };
+    input.current();
+    const row = input.review.items[0], root = input.participants.find(value => value.agentId === input.selection.agentId);
+    if (!root || root.projectId !== input.selection.projectId || input.review.items.length !== 1 || row?.status !== 'ready' || row.mode !== 'save-patch'
+      || row.worktree !== 'delete' || row.helpers !== input.selection.helpers || row.force !== input.selection.force || row.target?.agentId !== root.agentId
+      || row.target.project !== root.projectPath || row.target.worktreePath !== root.worktreePath || row.target.branch !== root.branch
+      || input.participants.length > 65 || new Set(input.participants.map(value => value.agentId)).size !== input.participants.length
+      || dispatcher.isDispatcherPath(root.projectPath) || dispatcher.isDispatcherIdentityAgentId(root.agentId)) retainedFail();
+    const destructive = input.participants.filter(value => value.agentId === root.agentId || input.selection.helpers === 'dispose');
+    const views = [row.target, ...(input.selection.helpers === 'dispose' ? row.helperTargets : [])];
+    if (views.length !== destructive.length || destructive.some(target => !views.some(view => view.agentId === target.agentId && view.project === target.projectPath
+      && view.worktreePath === target.worktreePath && view.branch === target.branch))) retainedFail();
+    // The host's protected source reader supplies these exact reviewed views. Force never overrides failed/unknown checks.
+    for (const view of views) {
+      const work = view.work;
+      if (!work?.isValid || work.checkError || work.worktreeMissing || !Array.isArray(work.uncommittedFiles) || !Array.isArray(work.unpushedCommits)
+        || !input.selection.force && worktreeHasWork(work)) retainedFail();
+    }
+    const quicks = () => [...new Map(destructive.flatMap(target => runningQuickAgentsIn(target.worktreePath)).map(value => [value.id, value])).values()];
+    const originalQuicks = quicks(); if (originalQuicks.length > 64) retainedFail();
+    const pins: RetainedRuntime[] = [...input.participants.map(target => ({ id: target.agentId, projectPath: target.projectPath,
+      kind: target.agentId === root.agentId ? 'root' as const : 'helper' as const })), ...originalQuicks.map(target => ({ ...target, kind: 'quick' as const }))]
+      .map(target => {
+        const registration = agentRegistry.get(target.id), running = isAgentRunning(target.id);
+        if (running && !registration || registration && (registration.projectPath !== target.projectPath
+          || target.kind !== 'quick' && registration.cwd !== input.participants.find(value => value.agentId === target.id)!.worktreePath)) retainedFail();
+        return { ...target, registration, identity: runtimeIdentity(registration), running, stopping: false, stopped: false, retired: false };
+      });
+    if (new Set(pins.map(pin => pin.id)).size !== pins.length) retainedFail();
+    let live = true, ownGateChange = false, gateRetired = false;
+    const progress: DeletePatchLifecycleOutcome = { gate: 'unchanged', stops: [] };
+    const report = () => observe(structuredClone(progress));
+    const current = () => {
+      input.current(); if (!live || gateRetired) retainedFail();
+      for (const pin of pins) {
+        const registration = agentRegistry.get(pin.id), running = isAgentRunning(pin.id);
+        if (pin.retired || registration !== pin.registration && !(pin.registration && !registration && (pin.stopping || pin.stopped))
+          || registration && runtimeIdentity(registration) !== pin.identity || running && (!pin.running || pin.stopped)
+          || !running && pin.running && !pin.stopping && !pin.stopped) retainedFail();
+      }
+      if (quicks().some(quick => !originalQuicks.some(original => original.id === quick.id && original.projectPath === quick.projectPath))) retainedFail();
+      input.current();
+    };
+    const unsubscribeRuntime = agentRegistry.onAuthChange(id => {
+      const pin = pins.find(pin => pin.id === id); if (pin && (!(pin.stopping || pin.stopped) || agentRegistry.get(id))) pin.retired = true;
+    });
+    const unsubscribeGate = onOrchestrationGateChange(id => { if (id === root.agentId && !ownGateChange) gateRetired = true; });
+    const scope: RetainedLifecycle = { input, current, live: true, executing: false };
+    try {
+      await withAgentLock(root.projectPath, root.agentId, () => retainedLifecycle.run(scope, () => withDeleteReview(async (projectPath, agentId) => {
+        current(); if (!destructive.some(target => target.projectPath === projectPath && target.agentId === agentId)) retainedFail();
+      }, async () => {
+        current(); const admission = await admit(current);
+        let reopen: (() => void) | undefined, attempted = false;
+        let result: Awaited<ReturnType<typeof admission.execute>> | undefined;
+        try {
+          current(); admission.checkBeforeRuntime(); current();
+          ownGateChange = true; try { reopen = closeGate(root.agentId); } finally { ownGateChange = false; }
+          progress.gate = 'closed'; report();
+          // Ordinary settleHelpers would dispose/release before the all-target coordinator; the retained path never calls it.
+          const stopIds = [...pins.filter(pin => pin.kind === 'helper' && input.selection.helpers === 'dispose'), ...pins.filter(pin => pin.kind === 'quick'), pins.find(pin => pin.kind === 'root')!];
+          for (const pin of stopIds) {
+            current(); admission.checkBeforeRuntime();
+            const stopped: DeletePatchLifecycleOutcome['stops'][number] = { agentId: pin.id, kind: pin.kind, requested: false, state: pin.running ? 'not_requested' : 'already_stopped' };
+            progress.stops.push(stopped); report();
+            if (!pin.running) continue;
+            let failure = false;
+            pin.stopping = true;
+            try {
+              await killAgent(pin.id, pin.projectPath, undefined, 'user', { waitForExit: true, throwOnFailure: true, beforeStop: () => {
+                current(); admission.checkBeforeRuntime(); current(); stopped.requested = true; stopped.state = 'unknown'; noteDeleteReviewEffect();
+              } });
+            } catch { failure = true; stopped.stopError = 'stop_failed'; } // telemetry-exempt: report the bounded actual stop observation, never a private runtime error.
+            finally {
+              const registration = agentRegistry.get(pin.id), running = isAgentRunning(pin.id);
+              const same = !pin.retired && (registration === pin.registration || !registration) && (!registration || runtimeIdentity(registration) === pin.identity);
+              pin.stopped = same && !running; pin.stopping = false;
+              stopped.state = !same ? 'unknown' : stopped.requested ? (running ? 'still_running' : 'stopped') : (running ? 'not_requested' : 'unknown'); report();
+            }
+            current(); if (failure || !pin.stopped) retainedFail();
+          }
+          current(); admission.checkBeforeRuntime(); current();
+          scope.executing = true; attempted = true; result = await admission.execute(); current();
+        } finally {
+          scope.executing = false;
+          if (reopen) {
+            const rootResult = result?.targets.find(value => value.target.agentId === root.agentId && value.target.projectId === root.projectId);
+            if (attempted && (!rootResult || rootResult.effects.length || rootResult.gone !== false && rootResult.gone !== null)) progress.gate = rootResult?.gone === true ? 'kept_closed' : 'unknown';
+            else {
+              try {
+                current(); const original = agentConfig.peekCachedDurableConfig(root.projectPath, root.agentId);
+                if (!original || original.createdAt !== root.createdAt || original.worktreePath !== root.worktreePath || original.branch !== root.branch) retainedFail();
+                current(); ownGateChange = true; try { reopen(); } finally { ownGateChange = false; } progress.gate = 'restored';
+              } catch { progress.gate = 'unknown'; } // telemetry-exempt: retirement cannot reopen another incarnation's gate.
+            }
+            report();
+          }
+          admission.dispose();
+        }
+      })));
+    } finally { scope.live = false; live = false; unsubscribeRuntime(); unsubscribeGate(); }
+  },
+  async runTarget(target, selection, originalCurrent) {
+    const scope = retainedLifecycle.getStore();
+    if (!scope?.live || !scope.executing || !hasDeleteReview()) retainedFail();
+    scope.current(); originalCurrent();
+    if (JSON.stringify(selection) !== JSON.stringify(scope.input.selection)) retainedFail();
+    const participant = scope.input.participants.find(value => value.projectId === target.target.projectId && value.agentId === target.target.agentId);
+    const original = target.original;
+    if (!participant || participant.projectPath !== original.projectPath || participant.agentId !== original.agentId || participant.createdAt !== original.createdAt
+      || participant.worktreePath !== original.path || participant.branch !== original.branch) retainedFail();
+    if (original.agentId === selection.agentId) return agentConfig.deleteDurable(original.projectPath, original.agentId);
+    if (selection.helpers !== 'dispose' || !participant.parentAgentId) retainedFail();
+    return agentConfig.disposeRetainedPatchHelper(original, { agentId: participant.parentAgentId, ...(participant.parentProjectPath && { projectPath: participant.parentProjectPath }) });
+  },
+};

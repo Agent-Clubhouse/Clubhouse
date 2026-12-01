@@ -138,3 +138,29 @@ it('reports an already observed inert result after the review deadline without a
   expect(effects).toBe(1); expect(model.status(caller(), 'intent-one').state).toBe('completed');
   await expect(model.submit(caller(), 'intent-one', submit(preview))).rejects.toThrow('delete_patch_intent_status_only'); expect(effects).toBe(1);
 });
+
+it('reconciles only the original references without repeating retention or completion, then allows a distinct explicit review', async () => {
+  const reconcile = vi.fn(async () => ({ state: 'partial' as const, artifacts: both.map(item => ({ ...item, availability: 'expired' as const })) }));
+  const prepared = await prepare(); prepared.batch.reconcile = reconcile; prepare.mockResolvedValueOnce(prepared);
+  const first = await model.prepare(caller(), selection, 'first'); await model.submit(caller(), 'first', submit(first));
+  expect(await model.reconcile(caller(), 'first')).toEqual({ state: 'partial', artifacts: both.map(item => ({ ...item, availability: 'expired' })) });
+  const next = await model.prepare(caller(), selection, 'next'); expect(next.reviewId).not.toBe(first.reviewId);
+  expect(effects).toBe(1); expect(complete).toHaveBeenCalledOnce(); expect(retain).toHaveBeenCalledOnce();
+  await expect(model.submit(caller(), 'first', submit(first))).rejects.toThrow('status_only'); expect(effects).toBe(1);
+});
+it.each(['pairing', 'epoch', 'expiry', 'replacement-ref'] as const)('rechecks %s after awaited reconciliation and never returns substituted artifact bytes or references', async change => {
+  const reconcile = vi.fn(async () => {
+    if (change === 'pairing') allowed = false;
+    if (change === 'epoch') epoch = 'replacement';
+    if (change === 'expiry') elapsed = 24 * 60 * 60_000;
+    return { state: 'completed' as const, artifacts: change === 'replacement-ref' ? both.map(item => ({ ...item, artifact: { ...item.artifact, id: 'private-replacement' } })) : both };
+  });
+  const prepared = await prepare(); prepared.batch.reconcile = reconcile; prepare.mockResolvedValueOnce(prepared);
+  const first = await model.prepare(caller(), selection, 'first'); await model.submit(caller(), 'first', submit(first));
+  if (change === 'pairing' || change === 'epoch') await expect(model.reconcile(caller(), 'first')).rejects.toThrow();
+  else {
+    const read = await model.reconcile(caller(), 'first'); expect(read.state).toBe('unknown');
+    expect(read.artifacts).toEqual(change === 'expiry' ? [] : both); expect(JSON.stringify(read)).not.toContain('private-replacement');
+  }
+  expect(effects).toBe(1); expect(complete).toHaveBeenCalledOnce(); expect(retain).toHaveBeenCalledOnce();
+});

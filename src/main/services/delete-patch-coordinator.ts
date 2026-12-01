@@ -27,6 +27,8 @@ interface Plan {
   captureSourceSequence(summaries: readonly DeletePatchOutputSummary[], observations: () => Reports): Promise<SourceSequence>;
 }
 interface Metadata {
+  /** Original pristine cache/primary admission before runtime stops, distinct from later owned transitions. */
+  current?(): void;
   beforeEffect(target: Readonly<PatchOutcomeTarget>, observations: Reports): void;
   beforeMembership(target: Readonly<PatchOutcomeTarget>, scope: Readonly<PatchMembershipTarget>, observations: Reports): void;
   beforeBranch?(target: Readonly<PatchOutcomeTarget>, observations: Reports): void;
@@ -69,7 +71,7 @@ export async function prepareDeletePatchCoordinator(plan: Plan, rawSummaries: re
   const order = structuredClone(plan.removalOrder), artifacts = structuredClone(rawRetained.artifacts);
   const beforeFirst = rawRetained.assertBeforeFirstEffect.bind(rawRetained), beforeFirstSync = rawRetained.assertBeforeFirstEffectSync.bind(rawRetained);
   const store = { status: ports.store.status.bind(ports.store), assertAvailable: ports.store.assertAvailable.bind(ports.store) };
-  const bindMetadata = (value: Metadata): Metadata => ({ beforeEffect: value.beforeEffect.bind(value), beforeMembership: value.beforeMembership.bind(value),
+  const bindMetadata = (value: Metadata): Metadata => ({ current: value.current?.bind(value), beforeEffect: value.beforeEffect.bind(value), beforeMembership: value.beforeMembership.bind(value),
     beforeBranch: value.beforeBranch?.bind(value), commit: value.commit.bind(value), settle: value.settle.bind(value), publications: value.publications?.bind(value), dispose: value.dispose?.bind(value) });
   const createMetadata = typeof ports.metadata === 'function' ? ports.metadata.bind(ports) : undefined;
   let metadata = createMetadata ? undefined : bindMetadata(ports.metadata as Metadata);
@@ -126,6 +128,11 @@ export async function prepareDeletePatchCoordinator(plan: Plan, rawSummaries: re
     };
   };
   return {
+    /** Original all-target preservation/source admission, before any runtime stop or native preparation effect. */
+    checkBeforeRuntime() {
+      if (started || closed || !originalSequence.assertRemaining || !originalMetadata.current) fail();
+      current(); synchronous(beforeFirstSync); synchronous(() => originalSequence.assertRemaining!()); synchronous(originalMetadata.current); current();
+    },
     /** One-shot even after a refused/unknown result. Only reconcile may be called again. */
     async execute() {
       if (started || closed) fail(); started = true;

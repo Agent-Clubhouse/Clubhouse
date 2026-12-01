@@ -1,10 +1,11 @@
-/** Unwired human reviewed-command model. Native execution and routes/capabilities remain unallocated/disabled. */
+/** Human reviewed-command admission. Main-owned host adapters supply execution; no route/capability is registered here. */
 import { createHash, randomUUID } from 'node:crypto';
 import { performance } from 'node:perf_hooks';
 import type { DeleteAgentsReview } from '../../shared/delete-agents';
 import { deletePatchReviewCanonical, type DeletePatchPreview, type DeletePatchSelection, type DeletePatchSubmit, type DeletePatchOutcome, type DeletePatchRetainedOutput, type DeletePatchOutputSummary } from '../../shared/delete-patch-command';
 import { DELETE_PATCH_LIMITS, type PatchArtifactOwner } from './delete-patch-artifacts';
 import { PatchPreparationError, DELETE_PATCH_PREPARATION_LIMITS } from './delete-patch-preparation';
+import { canonical } from '../../shared/canonical';
 
 export interface HumanPatchReviewCaller {
   owner: PatchArtifactOwner;
@@ -20,11 +21,13 @@ interface PreparedBatch {
   summary: DeletePatchOutputSummary[];
   dispose(): void;
   retain(reviewedDigest: string): Promise<RetainedBatch>;
+  /** Read-only original-intent disposition; never prepare/retain/execute from this port. */
+  reconcile?(): Promise<DeletePatchOutcome | undefined>;
 }
 interface Ports {
   epoch(): string;
   prepare(selection: DeletePatchSelection, original: HumanPatchReviewCaller, commandId: string): Promise<{ review: DeleteAgentsReview; batch: PreparedBatch }>;
-  /** Inert model port. No production native adapter is connected in this checkpoint. */
+  /** Main-owned execution adapter, reached once only after exact review and all-target retention. */
   complete(selection: DeletePatchSelection, retained: RetainedBatch, original: HumanPatchReviewCaller): Promise<Omit<DeletePatchOutcome, 'artifacts'>>;
   monotonicNow?(): number;
   wallNow?(): number;
@@ -32,6 +35,7 @@ interface Ports {
 interface Entry {
   key: string; preview: DeletePatchPreview; digest: string; batch: PreparedBatch; caller: HumanPatchReviewCaller;
   deadline: number; receiptDeadline?: number; used: boolean; pending: boolean; outcome?: DeletePatchOutcome;
+  retained?: DeletePatchRetainedOutput[];
 }
 export class DeletePatchReviewError extends Error {
   constructor(readonly code: string) { super(code); }
@@ -116,6 +120,7 @@ export class DeletePatchReviews {
       if (artifacts.length !== expected.length || new Set(artifacts.map(item => item.artifact.id)).size !== artifacts.length || expected.some(wanted => !artifacts.some(item =>
         item.format === wanted.format && item.target.projectId === wanted.target.projectId && item.target.agentId === wanted.target.agentId
         && item.artifact.bytes === wanted.bytes && item.artifact.sha256 === wanted.sha256))) fail('delete_patch_outputs_unavailable');
+      entry.retained = structuredClone(artifacts);
       await retained.assertBeforeFirstEffect(); original.current(); retained.assertBeforeFirstEffectSync(); original.current();
       started = true;
       const observed = await this.ports.complete({ ...entry.preview.selection }, retained, original);
@@ -136,5 +141,31 @@ export class DeletePatchReviews {
     if (!entry) return { state: 'unknown', artifacts: [], reason: 'delete_patch_review_unknown_or_expired' };
     this.current(entry, caller);
     return structuredClone(entry.outcome ?? { state: 'unknown', artifacts: [], reason: entry.used ? 'delete_patch_disposition_pending' : 'delete_patch_not_submitted' });
+  }
+  /** GET-only reconciliation, including unknown results. A new reviewed command is always a distinct explicit intent. */
+  async reconcile(caller: HumanPatchReviewCaller, commandId: string): Promise<DeletePatchOutcome> {
+    caller.current(); this.sweep(); const key = this.entryKey(caller, commandId), entry = this.entries.get(key);
+    if (!entry) return { state: 'unknown', artifacts: [], reason: 'delete_patch_review_unknown_or_expired' };
+    this.current(entry, caller);
+    if (!entry.used || !entry.batch.reconcile) return this.status(caller, commandId);
+    try {
+      const observed = await entry.batch.reconcile(); this.current(entry, caller); this.sweep();
+      if (this.entries.get(key) !== entry) return { state: 'unknown', artifacts: [], reason: 'delete_patch_review_unknown_or_expired' };
+      if (!observed) return this.status(caller, commandId);
+      const refs = entry.retained ?? entry.outcome?.artifacts ?? [];
+      const identity = (item: DeletePatchRetainedOutput) => canonical([item.target, item.format, item.artifact]);
+      if (observed.artifacts.length !== refs.length || new Set(observed.artifacts.map(identity)).size !== refs.length
+        || observed.artifacts.some(item => !refs.some(original => identity(original) === identity(item)))) fail('delete_patch_status_reference_mismatch');
+      const artifacts = refs.map(item => {
+        const state = observed.artifacts.find(value => identity(value) === identity(item))!.availability;
+        return { ...structuredClone(item), ...(['available', 'expired', 'unknown'].includes(state ?? '') && { availability: state }) };
+      });
+      const result: DeletePatchOutcome = { ...structuredClone(observed), artifacts };
+      this.current(entry, caller); return result;
+    } catch {
+      this.current(entry, caller); this.sweep();
+      if (this.entries.get(key) !== entry) return { state: 'unknown', artifacts: [], reason: 'delete_patch_review_unknown_or_expired' };
+      return { ...structuredClone(entry.outcome ?? { artifacts: entry.retained ?? [] }), state: 'unknown', reason: 'delete_patch_status_unavailable' };
+    }
   }
 }

@@ -38,13 +38,15 @@ import { legacyClubhouseModeEnabled } from './managed-agents/legacy-migration';
 import { trackOperation } from './main-stall-monitor';
 import { dropGrantRequestsFor } from './grant-requests';
 import { AsyncLocalStorage } from 'node:async_hooks';
-import { assertDeleteReview, noteDeleteReviewEffect } from './delete-review-guard';
+import { assertDeleteReview, hasDeleteReview, noteDeleteReviewEffect } from './delete-review-guard';
 import { projectLoadedConnectionEndpointFieldsForDisplay } from './connection-endpoint-fields-display';
 import type { DisplayReceipt } from './display-settings';
 import { hasAsciiControl } from '../../shared/ascii-control';
 import { patchRemovalAdmission, selectedPatchRemoval, PatchRemovalError, PatchRemovalProgress, removeOriginalPatchWorktree } from './delete-patch-removal';
 import { patchRemovalEffects, runPatchBranchDeletion } from './delete-patch-native-effects';
 import { capturePatchMembershipStorage } from './delete-patch-membership-storage';
+import { readOnlyGit } from './read-only-repository-changes';
+import type { OriginalPatchRemovalTarget } from './delete-patch-removal';
 
 interface DurableCreationGit {
   active?: boolean;
@@ -2835,7 +2837,9 @@ export async function deleteAgentBranch(
   agent: Pick<DurableAgentConfig, 'id' | 'branch' | 'branchOwned' | 'branchStartSha' | 'worktreePath'>,
   report?: (outcome: NonNullable<DeleteResult['branch']>) => void,
   stillCurrent?: () => void,
+  retainedReadOnlyTip = false,
 ): Promise<boolean> {
+  if (retainedReadOnlyTip && !stillCurrent) throw new Error('patch_branch_original_authority_required');
   const branch = agent.branch;
   const keep = (why: string, error?: unknown) => {
     appLog('core:agent-config', error ? 'warn' : 'info', `Kept the agent branch: ${why}`, {
@@ -2853,13 +2857,18 @@ export async function deleteAgentBranch(
     if (agent.branchStartSha) {
       let tip = '';
       try {
-        tip = (await execGitFileAsync(['rev-parse', '--verify', '--quiet', `refs/heads/${branch}`], projectPath)).trim();
+        const args = ['rev-parse', '--verify', '--quiet', `refs/heads/${branch}`];
+        tip = retainedReadOnlyTip
+          ? new TextDecoder('utf-8', { fatal: true }).decode(await readOnlyGit(projectPath, ['--no-replace-objects', ...args], 1024)).trim()
+          : (await execGitFileAsync(args, projectPath)).trim();
       } catch {
+        if (retainedReadOnlyTip) check();
         if (stillCurrent) return keep('its recorded start commit could not be verified');
         // telemetry-exempt: a branch that no longer exists has nothing to delete.
         report?.({ status: 'removed' });
         return false;
       }
+      if (retainedReadOnlyTip) check();
       if (tip.toLowerCase() !== agent.branchStartSha.toLowerCase()) return keep('it has moved since the agent was created');
       check();
       if (stillCurrent) await runPatchBranchDeletion(projectPath, ['branch', '-D', '--', branch], check);
@@ -3641,7 +3650,7 @@ async function removeAgentWorktree(projectPath: string, agent: DurableAgentConfi
     if (outcome.state !== 'observed') throw new PatchRemovalError(outcome);
     if (hasGit && branchAgent.branch) await deleteAgentBranch(projectPath, branchAgent, value => { progress.branch(value); }, () => {
       progress.options.current(); progress.options.beforeBranch?.(progress.options.original); progress.options.current();
-    });
+    }, true);
     return progress.snapshot().branch;
   }
   if (hasGit) {
@@ -4699,6 +4708,26 @@ export async function disposeHelper(
     return { ok: false, message: errorText(err), checks, ...(worktreeRemoved ? { worktreeRemoved } : {}) };
   }
   return { ok: true, message: 'Deleted', checks };
+}
+
+/** Main-private retained path. Its protected work checks and exact force choice precede runtime stops in the L coordinator.
+ * Never substitutes the ordinary status reader (which may refresh the index) for the admitted original source witness. */
+export async function disposeRetainedPatchHelper(
+  originalInput: Readonly<OriginalPatchRemovalTarget>,
+  parentInput: Readonly<{ agentId: string; projectPath?: string }>,
+): Promise<void> {
+  const original = Object.freeze({ ...originalInput }), parent = Object.freeze({ ...parentInput });
+  const admission = patchRemovalAdmission();
+  if (!admission || !hasDeleteReview() || !parent.agentId) throw new Error('patch_retained_disposal_requires_reviewed_admission');
+  admission();
+  await assertDeleteReview(original.projectPath, original.agentId); admission();
+  const { agentsById } = await readAgentsEntry(original.projectPath); admission();
+  const row = agentsById.get(original.agentId);
+  if (!row || isDisposedAgent(row) || row.parentAgentId !== parent.agentId || row.parentProjectPath !== parent.projectPath) throw new Error('patch_retained_helper_parent_or_target_changed');
+  const selected = selectedPatchRemoval(original.projectPath, row);
+  if (!selected || (['projectPath', 'agentId', 'createdAt', 'path', 'branch', 'head', 'registration'] as const).some(key => selected.original[key] !== original[key])) throw new Error('patch_retained_helper_target_changed');
+  selected.current(); admission();
+  await disposeAgent(original.projectPath, original.agentId, { expectedParentId: parent.agentId });
 }
 
 /** Every live helper below an agent, nearest first. */

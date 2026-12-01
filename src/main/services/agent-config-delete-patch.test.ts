@@ -2,11 +2,13 @@
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import * as path from 'node:path';
 import { execFile } from 'child_process';
-import { deleteDurable, disposeHelper, clearAgentConfigCache, flushAllAgentConfigs, peekCachedDurableConfig, deleteAgentBranch } from './agent-config';
+import { deleteDurable, disposeHelper, disposeRetainedPatchHelper, clearAgentConfigCache, flushAllAgentConfigs, peekCachedDurableConfig, deleteAgentBranch } from './agent-config';
 import { withPatchRemoval, type PatchRemovalOptions, type PatchRemovalProgressReceipt } from './delete-patch-removal';
 import { patchRemovalEffects, runPatchBranchDeletion } from './delete-patch-native-effects';
 import { listHelpersEverywhere } from './helper-index';
 import { isInsideGitRepo } from './git-service';
+import { readOnlyGit } from './read-only-repository-changes';
+import { withDeleteReview } from './delete-review-guard';
 const files = new Map<string, string>();
 let afterRead: ((file: string) => void) | undefined;
 let present: boolean, authority: boolean, afterObserved: ((agent: typeof rootAgent) => void) | undefined, receipts: PatchRemovalProgressReceipt[];
@@ -35,6 +37,7 @@ vi.mock('./agent-runtime/chat-media-retention', () => ({ removeAgentChatMedia: v
 vi.mock('./managed-agents/delivery-records', () => ({ forgetDelivery: vi.fn() }));
 vi.mock('./grant-requests', () => ({ dropGrantRequestsFor: vi.fn() }));
 vi.mock('./delete-patch-native-effects', () => ({ patchRemovalEffects: vi.fn(), runPatchBranchDeletion: vi.fn() }));
+vi.mock('./read-only-repository-changes', () => ({ readOnlyGit: vi.fn() }));
 function current() { if (!authority) throw new Error('original_authority_retired'); }
 function options(root: string, agent: typeof rootAgent): PatchRemovalOptions {
   return { original: { projectPath: root, agentId: agent.id, createdAt: agent.createdAt, path: agent.worktreePath, branch: 'branch' in agent ? agent.branch as string : undefined, head: 'a'.repeat(40), registration: 'b'.repeat(64) }, current,
@@ -51,6 +54,7 @@ beforeEach(() => {
   vi.mocked(patchRemovalEffects).mockReturnValue({ exists: async () => present, removeFolder: async (_target, before) => { before(); present = false; } });
   vi.mocked(runPatchBranchDeletion).mockImplementation(async (_root, _args, before) => { before(); });
   vi.mocked(listHelpersEverywhere).mockResolvedValue([]); vi.mocked(isInsideGitRepo).mockResolvedValue(false);
+  vi.mocked(readOnlyGit).mockResolvedValue(Buffer.from('a'.repeat(40)));
   vi.mocked(execFile).mockImplementation((_f, _a, _o, callback) => { (callback as (error: null, output: string) => void)(null, (_a as string[])[0] === 'rev-list' ? '0' : ''); return {} as never; });
 });
 afterEach(async () => { afterRead = undefined; await flushAllAgentConfigs(); clearAgentConfigCache(); });
@@ -190,12 +194,34 @@ it('binds a foreign release commit to the intended scope and does not change its
 it('checks the opt-in original metadata/ref fence after the last branch lookup, preserving observed removal and withholding branch deletion', async () => {
   files.set(config(project), JSON.stringify([{ ...rootAgent, branch: 'owned/standby', branchOwned: true, branchStartSha: 'a'.repeat(40) }, localHelper]));
   vi.mocked(isInsideGitRepo).mockResolvedValue(true); let metadataChanged = false;
-  vi.mocked(execFile).mockImplementation((_file, args, _opts, callback) => {
-    if ((args as string[])[0] === 'rev-parse') metadataChanged = true;
-    (callback as (error: null, stdout: string) => void)(null, 'a'.repeat(40)); return {} as never;
-  });
+  vi.mocked(readOnlyGit).mockImplementation(async () => { metadataChanged = true; return Buffer.from('a'.repeat(40)); });
   await expect(withPatchRemoval((root, row) => ({ ...options(root, row), beforeBranch: () => { if (metadataChanged) throw new Error('original metadata changed during branch lookup'); } }),
     () => deleteDurable(project, 'root'), current)).rejects.toThrow('metadata changed during branch lookup');
   expect(runPatchBranchDeletion).not.toHaveBeenCalled();
   expect(receipts.at(-1)).toMatchObject({ removal: { state: 'observed' }, membership: 'pending', acknowledged: [], branch: { status: 'kept', reason: 'original authority changed before branch deletion' } });
+});
+
+it.each(['no-admission', 'no-review', 'retired', 'wrong-parent', 'wrong-project', 'wrong-target'] as const)('refuses retained helper disposal before effects with %s', async mode => {
+  const original = options(project, localHelper).original, before = files.get(config(project));
+  const run = () => disposeRetainedPatchHelper(mode === 'wrong-target' ? { ...original, createdAt: 'replacement' } : original,
+    { agentId: mode === 'wrong-parent' ? 'other' : 'root', ...(mode === 'wrong-project' && { projectPath: foreign }) });
+  if (mode === 'retired') authority = false;
+  await expect(mode === 'no-admission' ? withDeleteReview(async () => {}, run)
+    : mode === 'no-review' ? scoped(run) : withDeleteReview(async () => {}, () => scoped(run))).rejects.toThrow();
+  expect(patchRemovalEffects).not.toHaveBeenCalled(); expect(readOnlyGit).not.toHaveBeenCalled(); expect(files.get(config(project))).toBe(before); expect(present).toBe(true);
+});
+it('disposes the admitted original helper using the existing private primitive with no legacy status/index reader', async () => {
+  const beforeGit = vi.mocked(execFile).mock.calls.length;
+  await withDeleteReview(async () => {}, () => scoped(() => disposeRetainedPatchHelper(options(project, localHelper).original, { agentId: 'root' })));
+  await flushAllAgentConfigs();
+  expect(disk().find((row: typeof localHelper) => row.id === 'helper')).toMatchObject({ parentAgentId: 'root', disposedAt: expect.any(String) });
+  expect(disk().find((row: typeof localHelper) => row.id === 'helper').worktreePath).toBeUndefined();
+  expect(vi.mocked(execFile).mock.calls.slice(beforeGit).some(call => (call[1] as string[]).includes('status'))).toBe(false);
+  expect(receipts.at(-1)).toMatchObject({ removal: { state: 'observed' }, membership: 'writes_acknowledged' });
+});
+it.each(['mismatch', 'lookup-failed'] as const)('retires retained authority even when the protected tip %s cannot permit deletion', async mode => {
+  vi.mocked(readOnlyGit).mockImplementation(async () => { authority = false; if (mode === 'lookup-failed') throw new Error('inert lookup failure'); return Buffer.from('b'.repeat(40)); });
+  const report = vi.fn();
+  await expect(deleteAgentBranch(project, { ...rootAgent, branch: 'owned/standby', branchOwned: true, branchStartSha: 'a'.repeat(40) }, report, current, true)).rejects.toThrow('original_authority_retired');
+  expect(runPatchBranchDeletion).not.toHaveBeenCalled(); expect(report).toHaveBeenCalledWith({ status: 'kept', reason: 'original authority changed before branch deletion' });
 });

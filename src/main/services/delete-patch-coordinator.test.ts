@@ -254,3 +254,11 @@ it('carries the same remaining-source and original metadata predicates to branch
   expect(remaining).toHaveBeenCalledOnce(); expect(ports.metadata.beforeBranch).toHaveBeenCalledOnce();
   expect(() => captured!.beforeBranch!(captured!.original)).toThrow(); expect(ports.run).toHaveBeenCalledOnce();
 });
+it('requires original retained bytes, remaining source and pristine metadata synchronously before runtime effects, releasing a refused admission', async () => {
+  const remaining = vi.fn(); Object.assign(source, { assertRemaining: remaining });
+  let pristine = true; const cache = vi.fn(() => { if (!pristine) throw new Error('original cache changed'); }); ports.metadata.current = cache;
+  const coordinator = await prepare(); coordinator.checkBeforeRuntime();
+  expect(remaining).toHaveBeenCalledOnce(); expect(cache).toHaveBeenCalledOnce(); expect(ports.run).not.toHaveBeenCalled();
+  pristine = false; expect(() => coordinator.checkBeforeRuntime()).toThrow('original cache changed'); expect(ports.run).not.toHaveBeenCalled();
+  coordinator.dispose(); expect(() => coordinator.checkBeforeRuntime()).toThrow('admission_refused');
+});

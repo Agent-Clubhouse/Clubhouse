@@ -20,6 +20,16 @@ export interface DeletePatchSubmit extends DeletePatchSelection { reviewId: stri
 export interface DeletePatchArtifactRef { id: string; bytes: number; sha256: string; expiresAt: number }
 export interface DeletePatchRetainedOutput {
   format: 'exact-restore' | 'plain-patch'; target: { projectId: string; agentId: string }; artifact: DeletePatchArtifactRef;
+  availability?: 'available' | 'expired' | 'unknown';
+}
+export interface DeletePatchStopOutcome {
+  agentId: string; kind: 'root' | 'helper' | 'quick'; requested: boolean;
+  state: 'not_requested' | 'already_stopped' | 'stopped' | 'still_running' | 'unknown';
+  stopError?: 'stop_failed';
+}
+export interface DeletePatchLifecycleOutcome {
+  stops: DeletePatchStopOutcome[];
+  gate: 'unchanged' | 'closed' | 'restored' | 'kept_closed' | 'unknown';
 }
 /** A host-built membership step index, never an arbitrary destination or authority assertion. */
 export interface DeletePatchMetadataOutcome {
@@ -43,6 +53,7 @@ export interface DeletePatchOutcome {
   artifacts: DeletePatchRetainedOutput[];
   result?: AgentDeleteResult;
   targets?: DeletePatchTargetOutcome[];
+  lifecycle?: DeletePatchLifecycleOutcome;
   reason?: string;
 }
 
