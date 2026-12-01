@@ -58,7 +58,7 @@ describe('goobers-handlers', () => {
   describe('registration', () => {
     it('registers every §6.1 channel', () => {
       for (const channel of Object.values(IPC.GOOBERS)) {
-        if (channel === IPC.GOOBERS.STATE_CHANGED || channel === IPC.GOOBERS.DATA_INVALIDATED) continue; // broadcast-only
+        if (channel === IPC.GOOBERS.STATE_CHANGED || channel === IPC.GOOBERS.DATA_INVALIDATED || channel === IPC.GOOBERS.SETTINGS_CHANGED) continue; // broadcast-only
         expect(handlers.has(channel), `missing handler for ${channel}`).toBe(true);
       }
     });

@@ -1,4 +1,5 @@
 import { RemoteAppSettingsPanel } from './RemoteAppSettingsPanel';
+import { RemoteFolderSettings } from './RemoteFolderSettings';
 import { RemoteHostAvailabilityPanel } from './RemoteHostAvailabilityPanel';
 import { RemoteStartupStatusPanel } from './RemoteStartupStatusPanel';
 import { useState, useEffect } from 'react';
@@ -93,6 +94,7 @@ export function AboutSettingsView() {
 
         <CliInstallField />
         <RemoteAppSettingsPanel />
+        <RemoteFolderSettings />
         <RemoteHostAvailabilityPanel />
         <RemoteStartupStatusPanel />
       </div>

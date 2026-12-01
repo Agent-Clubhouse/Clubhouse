@@ -45,6 +45,8 @@ export interface GrantRequest {
   deleteReview?: import('./delete-agents').DeleteAgentsReview;
   /** A person on another computer asks to create a group project here (#3547): the exact create, made on this computer. */
   remoteCreateReview?: RemoteCreateReview;
+  /** A paired person's project operation, owned by the app; no agent made this call. */
+  remoteProjectManagement?: true;
   /** Held Browser call, with its complete expression and exact page context. */
   browserEvaluateReview?: BrowserEvaluateReview;
   createdAt: string;
@@ -109,10 +111,11 @@ export function grantRequestActionLabels(request: Pick<GrantRequest, 'actions'>)
 }
 
 /** The request's line in Needs you, on the desktop and on a phone (#3205). */
-export function describeGrantRequest(request: Pick<GrantRequest, 'kind' | 'actions' | 'toolName' | 'where' | 'update' | 'deleteReview' | 'remoteCreateReview' | 'browserEvaluateReview'>): string {
+export function describeGrantRequest(request: Pick<GrantRequest, 'kind' | 'actions' | 'toolName' | 'where' | 'update' | 'deleteReview' | 'remoteCreateReview' | 'remoteProjectManagement' | 'browserEvaluateReview'>): string {
   if (request.browserEvaluateReview) return `Wants to evaluate JavaScript in browser widget "${request.browserEvaluateReview.widgetId}".`;
   if (request.update) return `Update Clubhouse to ${request.update.version}`;
   if (request.remoteCreateReview) return `${request.remoteCreateReview.machineName} asks to create the group project "${request.remoteCreateReview.name}" on this computer.`;
+  if (request.remoteProjectManagement) return 'Review project changes requested from a paired device.';
   if (request.deleteReview) {
     const count = request.deleteReview.items.filter((item) => item.status === 'ready').length;
     return `Review deleting ${count} ${count === 1 ? 'agent' : 'agents'} together.`;
@@ -124,9 +127,10 @@ export function describeGrantRequest(request: Pick<GrantRequest, 'kind' | 'actio
 }
 
 /** What Allow does, shown under the request. */
-export function grantRequestAllowEffect(request: Pick<GrantRequest, 'kind' | 'update' | 'remoteCreateReview' | 'browserEvaluateReview'>): string {
+export function grantRequestAllowEffect(request: Pick<GrantRequest, 'kind' | 'update' | 'remoteCreateReview' | 'remoteProjectManagement' | 'browserEvaluateReview'>): string {
   if (request.browserEvaluateReview) return 'Allow runs this waiting expression once on the reviewed page. This request expires after one minute; permissions stay as they are.';
   if (request.remoteCreateReview) return 'Allow creates this group project once, hosted on this computer. Decline creates nothing.';
+  if (request.remoteProjectManagement) return 'Allow permits these reviewed project changes once when the requesting device retries. Permissions stay as they are.';
   if (request.update) return 'Restart now interrupts the listed working agents, then stops any that do not become idle. Stopped agents will not resume. Restart when idle waits up to 30 minutes and never interrupts agents. Agent sessions resume, not interrupted turns.';
   return request.kind === 'call'
     ? 'Allow runs this one call when it tries again. Its permissions stay as they are.'

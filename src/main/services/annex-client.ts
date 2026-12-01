@@ -1,4 +1,4 @@
-import { UPDATE_RECOVERY_PATH, isUpdateRecoveryAction, type UpdateRecovery, type UpdateRecoveryAction } from '../../shared/annex-update-recovery';
+import { UPDATE_RECOVERY_PATH, isUpdateRecovery, isUpdateRecoveryAction, type UpdateRecovery, type UpdateRecoveryAction } from '../../shared/annex-update-recovery';
 import { OPERATION_REFUSAL_HEADER } from '../../shared/operation-receipt';
 import { AnnexOperationClient } from './annex-operation-client';
 import { APPROVAL_FEATURES, APPROVAL_FEATURES_HEADER } from '../../shared/approval-features';
@@ -34,7 +34,7 @@ import * as https from 'https';
 import type { PermissionResolveOutcome } from '../../shared/permission-types';
 import { applyFetchedIcons, fetchLeftOutIcons, newRemoteIconState, type IconFetchResult, type IconKind, type RemoteIconState } from './remote-icon-fetch';
 import { ICON_SERVED_MAX_BYTES } from '../../shared/icon-limits';
-import { randomUUID } from 'crypto';
+import { createHash, randomUUID } from 'crypto';
 import * as http from 'http';
 import * as net from 'net';
 import * as tls from 'tls';
@@ -99,6 +99,9 @@ import { HandoffPolicyClient } from './remote-handoff-policy-client';
 import type { HandoffPolicyChange, HandoffPolicyIntent } from '../../shared/remote-handoff-policy';
 import type { RelationshipAction, RelationshipAdmission, RelationshipSelection } from '../../shared/remote-relationships';
 import { AGENT_HELPER_TEMPLATE_LIMITS, isAgentHelperTemplateView, isAgentHelperTemplateAdmission, isAgentHelperTemplateReceipt, sameAgentHelperTemplateTarget, type AgentHelperTemplateTarget, type AgentHelperTemplateChange, type AgentHelperTemplateAdmission } from '../../shared/remote-agent-helper-template';
+import { HOST_OPERATION_LIMITS } from '../../shared/remote-host-operation';
+import { AGENT_ICON_ERROR_PREFIX, isAgentIconAdmission, isAgentIconReceipt, isAgentIconView, sameAgentIconTarget, type AgentIconChange, type AgentIconTarget } from '../../shared/remote-agent-icon';
+import { FOLDER_SETTING_ERROR_PREFIX, isFolderSettingAdmission, isFolderSettingReceipt, isFolderSettingsView, FOLDER_SETTING_LIMITS, sameFolderSettingTarget, type FolderSettingChange, type FolderSettingTarget } from '../../shared/remote-folder-setting';
 
 /**
  * When each machine's connection was last confirmed alive: its open and every
@@ -2885,7 +2888,7 @@ type SatelliteRequest = annexControl.ControlRequestInput & {
 function updateRecoveryDirectReady(sat: SatelliteConnectionInternal | undefined): sat is SatelliteConnectionInternal {
   const peer = sat && annexPeers.getPeer(sat.fingerprint);
   return !!sat && !!peer && !annexPeers.peerNeedsPairing(peer) && !sat.needsPairing && controllerReadsRunning && (sat.state === 'connected'
-    || (sat.state === 'disconnected' && ['incompatible', 'incompatible-local', 'incompatible-remote'].includes(sat.problem?.code ?? '')));
+    || ((sat.state === 'disconnected' || sat.state === 'connecting') && ['incompatible', 'incompatible-local', 'incompatible-remote'].includes(sat.problem?.code ?? '')));
 }
 
 function fixedUpdateRecoveryRequest(input: SatelliteRequest): boolean {
@@ -3071,8 +3074,8 @@ export function postToMachine(machine: string, urlPath: string, body: Record<str
 }
 
 /** A person's terminal approval, over the host's existing pinned permission endpoint. */
-export async function respondPermission(satelliteId: string, agentId: string, requestId: string, decision: 'allow' | 'deny'): Promise<PermissionResolveOutcome> {
-  const res = await postToMachine(satelliteId, `/api/v1/agents/${encodeURIComponent(agentId)}/permission-response`, { requestId, decision });
+export async function respondPermission(satelliteId: string, agentId: string, requestId: string, decision: 'allow' | 'deny', reviewedDigest?: string): Promise<PermissionResolveOutcome> {
+  const res = await postToMachine(satelliteId, `/api/v1/agents/${encodeURIComponent(agentId)}/permission-response`, { requestId, decision, ...(reviewedDigest && { reviewedDigest }) });
   const body = res.body && typeof res.body === 'object' ? res.body : {};
   if (res.status === 200 && 'ok' in body && body.ok === true) return { status: 'resolved' };
   const error = 'error' in body ? body.error : undefined;
@@ -3108,7 +3111,19 @@ function rememberEpoch(fingerprint: string, body: unknown): void {
 }
 
 /** A page of a satellite chat agent's transcript, with its state, pending prompts and epoch. */
-export async function requestChatPage(fingerprint: string, agentId: string, opts: { beforeSeq?: number; limit?: number } = {}): Promise<unknown> {
+export async function requestChatPage(fingerprint: string, agentId: string, opts: { beforeSeq?: number; limit?: number; fullEventSeq?: number; sessionId?: string; permissionRequestId?: string } = {}): Promise<unknown> {
+  if (opts.fullEventSeq !== undefined || opts.permissionRequestId !== undefined) {
+    let route: string;
+    if (opts.permissionRequestId !== undefined && typeof opts.permissionRequestId === 'string' && opts.permissionRequestId.length > 0 && opts.permissionRequestId.length <= 256) {
+      route = `/api/v1/agents/${encodeURIComponent(agentId)}/permissions/${encodeURIComponent(opts.permissionRequestId)}`;
+    } else {
+      if (!Number.isSafeInteger(opts.fullEventSeq) || opts.fullEventSeq < 1 || typeof opts.sessionId !== 'string' || !opts.sessionId || opts.sessionId.length > 256) throw new Error('Invalid full-event query');
+      route = `/api/v1/mobile/agents/${encodeURIComponent(agentId)}/chat/events/${opts.fullEventSeq}?sessionId=${encodeURIComponent(opts.sessionId)}`;
+    }
+    const full = await satelliteJson(fingerprint, 'GET', route, undefined, { maxResponseBytes: 32 * 1024 * 1024 });
+    if (full.status !== 200) throw new Error(`The complete request is unavailable (HTTP ${full.status}).`);
+    return full.body;
+  }
   const query = new URLSearchParams();
   if (opts.beforeSeq !== undefined) query.set('beforeSeq', String(opts.beforeSeq));
   if (opts.limit !== undefined) query.set('limit', String(opts.limit));
@@ -3389,8 +3404,8 @@ export async function requestUpdateRecovery(fingerprint: string, action?: Update
   const read = async (): Promise<UpdateRecovery> => {
     const response = await requestSatelliteRaw(fingerprint, { method: 'GET', path: UPDATE_RECOVERY_PATH, timeoutMs: 15_000, maxResponseBytes: 128 * 1024, updateRecovery: true, signal });
     if (response.status !== 200) throw new Error('This host does not offer update recovery, or refused access. Update it locally if needed.');
-    const state = JSON.parse(response.body.toString('utf8')) as UpdateRecovery;
-    if (state?.version !== 1 || typeof state.epoch !== 'string' || state.machine?.fingerprint.toLowerCase() !== fingerprint.toLowerCase() || !state.update) throw new Error('Invalid host update recovery response');
+    const state: unknown = JSON.parse(response.body.toString('utf8'));
+    if (!isUpdateRecovery(state) || state.machine.fingerprint.toLowerCase() !== fingerprint.toLowerCase()) throw new Error('Invalid host update recovery response');
     return state;
   };
   const state = await read();
@@ -4389,3 +4404,101 @@ function handoffPolicyClientFor(fingerprint: string, humanCurrent: () => void) {
 export const requestHandoffPolicy = (host: string, projectId: string, current: () => void) => handoffPolicyClientFor(host, current).read(projectId);
 export const submitHandoffPolicy = (host: string, intent: HandoffPolicyIntent, change: HandoffPolicyChange, current: () => void) => handoffPolicyClientFor(host, current).submit(intent, change);
 export const requestHandoffPolicyOutcome = (host: string, intent: HandoffPolicyIntent, current: () => void) => handoffPolicyClientFor(host, current).status(intent);
+
+// ---------------------------------------------------------------------------
+// Reviewed host operations (HOST-15): agent icons and folder settings. Each review is bound to the
+// original authenticated transport lease; a submit uses it once; a lost reply is recovered by GET only.
+// ---------------------------------------------------------------------------
+async function hostOperationRequest(host: string, prefix: string, route: string, maxResponseBytes: number, body?: unknown): Promise<unknown> {
+  const response = await requestSatelliteRaw(host, { method: body === undefined ? 'GET' : 'POST', path: `/api/v1/${route}`,
+    ...(body !== undefined && { body: JSON.stringify(body), headers: { 'content-type': 'application/json' } }), timeoutMs: 60_000, maxResponseBytes });
+  if (response.status !== 200 && response.status !== 202) {
+    let code = response.status === 404 ? `${prefix}_not_supported_or_outcome_unknown` : `${prefix}_request_refused`;
+    try { const raw: unknown = JSON.parse(response.body.toString('utf8')); if (raw && typeof raw === 'object' && 'error' in raw
+      && typeof raw.error === 'string' && raw.error.startsWith(`${prefix}_`) && /^[a-z_]{1,100}$/.test(raw.error)) code = raw.error; }
+    catch { /* telemetry-exempt: arbitrary host errors and paths are never shown. */ }
+    throw new Error(code);
+  }
+  try { return JSON.parse(new TextDecoder('utf-8', { fatal: true }).decode(response.body)); }
+  catch { throw new Error(`${prefix}_invalid_response`); }
+}
+const hostOperationLeases = new Map<string, { host: string; prefix: string; subject: unknown; token: string; current: () => boolean; expires: number; used: boolean }>();
+let hostOperationsPending = 0;
+async function reviewHostOperation(host: string, prefix: string, route: string, subject: unknown, body: unknown, maxResponseBytes: number, valid: (v: unknown) => v is { operation: string; admission: string }) {
+  for (const [id, record] of hostOperationLeases) if (record.expires <= performance.now()) hostOperationLeases.delete(id);
+  if (hostOperationLeases.size + hostOperationsPending >= HOST_OPERATION_LIMITS.records) throw new Error(`${prefix}_busy`);
+  const fingerprint = host.toLowerCase(), satellite = satelliteFor(fingerprint);
+  const via = directSatelliteReady(fingerprint) ? 'direct' : reverseControllerReadReady(fingerprint) ? 'reverse' : undefined;
+  if (!via) throw new Error(`${prefix}_transport_retired`);
+  const lease: SatelliteRequestLease = { fingerprint, via, trust: controllerReadTrust(fingerprint), satellite,
+    connectionEpoch: satellite ? connectionEpochs.get(satellite.id) ?? 0 : 0, linkEpoch: annexControl.getAcceptedLinkEpoch(fingerprint), controller: new AbortController() };
+  const expires = performance.now() + HOST_OPERATION_LIMITS.admissionMs;
+  hostOperationsPending++;
+  try {
+    const result = await hostOperationRequest(host, prefix, route, maxResponseBytes, body);
+    if (!valid(result)) throw new Error(`${prefix}_invalid_response`);
+    if (!satelliteRequestCurrent(lease)) throw new Error(`${prefix}_transport_retired`);
+    hostOperationLeases.set(result.operation, { host: fingerprint, prefix, subject: structuredClone(subject), token: result.admission, current: () => satelliteRequestCurrent(lease), expires, used: false });
+    return result;
+  } finally { hostOperationsPending--; }
+}
+async function submitHostOperation(host: string, prefix: string, route: string, subject: unknown, same: (a: never, b: never) => boolean, commit: { operation: string; admission: string }) {
+  const lease = hostOperationLeases.get(commit.operation);
+  if (!lease || lease.used || lease.host !== host.toLowerCase() || lease.prefix !== prefix || lease.token !== commit.admission
+    || !(same as (a: unknown, b: unknown) => boolean)(lease.subject, subject) || lease.expires <= performance.now() || !lease.current()) throw new Error(`${prefix}_transport_retired`);
+  lease.used = true; // Even a lost result permits only a GET, never a second POST from this admission.
+  return hostOperationRequest(host, prefix, route, HOST_OPERATION_LIMITS.responseBytes, { operation: commit.operation, admission: commit.admission });
+}
+
+export async function requestAgentIcon(host: string, target: AgentIconTarget) {
+  const result = await hostOperationRequest(host, AGENT_ICON_ERROR_PREFIX, `projects/${encodeURIComponent(target.projectId)}/agents/${encodeURIComponent(target.agentId)}/icon`, HOST_OPERATION_LIMITS.responseBytes);
+  if (!isAgentIconView(result, target)) throw new Error(`${AGENT_ICON_ERROR_PREFIX}_invalid_response`);
+  return result;
+}
+export async function reviewAgentIcon(host: string, change: AgentIconChange) {
+  const { target, ...body } = change;
+  const result = await reviewHostOperation(host, AGENT_ICON_ERROR_PREFIX, `projects/${encodeURIComponent(target.projectId)}/agents/${encodeURIComponent(target.agentId)}/icon/reviews`,
+    target, body, HOST_OPERATION_LIMITS.responseBytes, (v): v is { operation: string; admission: string } => isAgentIconAdmission(v, change));
+  if (!isAgentIconAdmission(result, change)) throw new Error(`${AGENT_ICON_ERROR_PREFIX}_invalid_response`);
+  if (change.action === 'set') {
+    // The host must describe the bytes this controller sent, not another image.
+    const bytes = Buffer.from(change.image.slice(change.image.indexOf(',') + 1), 'base64');
+    if (result.summary.bytes !== bytes.length || result.summary.digest !== createHash('sha256').update(bytes).digest('hex')) {
+      hostOperationLeases.delete(result.operation);
+      throw new Error(`${AGENT_ICON_ERROR_PREFIX}_invalid_response`);
+    }
+  }
+  return result;
+}
+export async function submitAgentIcon(host: string, target: AgentIconTarget, commit: { operation: string; admission: string }) {
+  const result = await submitHostOperation(host, AGENT_ICON_ERROR_PREFIX, 'agent-icon/operations', target, sameAgentIconTarget, commit);
+  if (!isAgentIconReceipt(result, target, commit.operation)) throw new Error(`${AGENT_ICON_ERROR_PREFIX}_invalid_response`);
+  return result;
+}
+export async function requestAgentIconOutcome(host: string, target: AgentIconTarget, operation: string) {
+  const result = await hostOperationRequest(host, AGENT_ICON_ERROR_PREFIX, `agent-icon/operations/${encodeURIComponent(operation)}`, HOST_OPERATION_LIMITS.responseBytes);
+  if (!isAgentIconReceipt(result, target, operation)) throw new Error(`${AGENT_ICON_ERROR_PREFIX}_invalid_response`);
+  return result;
+}
+
+export async function requestFolderSettings(host: string) {
+  const result = await hostOperationRequest(host, FOLDER_SETTING_ERROR_PREFIX, 'folder-settings', FOLDER_SETTING_LIMITS.responseBytes);
+  if (!isFolderSettingsView(result)) throw new Error(`${FOLDER_SETTING_ERROR_PREFIX}_invalid_response`);
+  return result;
+}
+export async function reviewFolderSetting(host: string, change: FolderSettingChange) {
+  const result = await reviewHostOperation(host, FOLDER_SETTING_ERROR_PREFIX, 'folder-settings/reviews', change.target, change,
+    HOST_OPERATION_LIMITS.responseBytes, (v): v is { operation: string; admission: string } => isFolderSettingAdmission(v, change));
+  if (!isFolderSettingAdmission(result, change)) throw new Error(`${FOLDER_SETTING_ERROR_PREFIX}_invalid_response`);
+  return result;
+}
+export async function submitFolderSetting(host: string, target: FolderSettingTarget, commit: { operation: string; admission: string }) {
+  const result = await submitHostOperation(host, FOLDER_SETTING_ERROR_PREFIX, 'folder-settings/operations', target, sameFolderSettingTarget, commit);
+  if (!isFolderSettingReceipt(result, target, commit.operation)) throw new Error(`${FOLDER_SETTING_ERROR_PREFIX}_invalid_response`);
+  return result;
+}
+export async function requestFolderSettingOutcome(host: string, target: FolderSettingTarget, operation: string) {
+  const result = await hostOperationRequest(host, FOLDER_SETTING_ERROR_PREFIX, `folder-settings/operations/${encodeURIComponent(operation)}`, HOST_OPERATION_LIMITS.responseBytes);
+  if (!isFolderSettingReceipt(result, target, operation)) throw new Error(`${FOLDER_SETTING_ERROR_PREFIX}_invalid_response`);
+  return result;
+}

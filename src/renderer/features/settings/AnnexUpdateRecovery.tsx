@@ -27,7 +27,7 @@ export function AnnexUpdateRecovery({ fingerprint, name }: { fingerprint: string
       {state.update.state === 'ready' && !approval && !['pending_approval', 'waiting_for_idle', 'restarting'].includes(state.update.request?.state ?? '') && <Button disabled={busy} onClick={() => void act({ kind: 'request' })}>Request update on {state.machine.name}</Button>}
       {approval && <div className="space-y-2">
         <p>Install Clubhouse {approval.version} on {state.machine.name}. Restart now interrupts working agents and stops any that do not become idle; stopped agents will not resume. Restart when idle waits up to 30 minutes without interrupting agents.</p>
-        <p>Working agents: {approval.workingAgents.map((a) => a.name).join(', ') || 'None'}. Agent sessions resume, not interrupted turns.</p>
+        <p>Working agents: {approval.workingAgents.map((a) => a.name).join(', ') || 'None'}{(approval.workingAgentCount ?? 0) > approval.workingAgents.length ? ` (and ${approval.workingAgentCount! - approval.workingAgents.length} more)` : ''}. Agent sessions resume, not interrupted turns.</p>
         {approval.answers.includes('allow_once') && <>
           <Button disabled={busy} onClick={() => void act({ kind: 'answer', requestId: approval.requestId, choice: 'allow_once', updateMode: 'now' })}>Restart now</Button>
           <Button disabled={busy} onClick={() => void act({ kind: 'answer', requestId: approval.requestId, choice: 'allow_once', updateMode: 'when_idle' })}>Restart when idle</Button>
