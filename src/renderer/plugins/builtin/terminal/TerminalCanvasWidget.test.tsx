@@ -24,7 +24,7 @@ describe('remote terminal canvas spawn', () => {
   it('starts the shell on the selected computer', async () => {
     const spawn = setup();
     await waitFor(() => expect(screen.getByTestId('canvas-terminal-status')).toHaveTextContent('Running'));
-    expect(spawn).toHaveBeenCalledWith('sat', 'canvas-widget-terminal:test', 'project');
+    expect(spawn).toHaveBeenCalledWith('sat', 'canvas-widget-terminal:test', 'project', undefined);
     expect(useToastStore.getState().toasts).toHaveLength(0);
   });
 
