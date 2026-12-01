@@ -80,6 +80,7 @@ vi.mock('./group-project-network', () => ({
   receiveGroupProjectSync: vi.fn(async () => ({ v: 1, projects: [], unchanged: [], tombstones: [] })),
   receiveGroupProjectWrites: vi.fn(async () => ({ v: 1, results: [] })),
   receiveGroupProjectChanged: vi.fn(),
+  groupWriteIncarnation: vi.fn(() => 'test-group-write'),
 }));
 vi.mock('./handoff-capacity-host', () => ({ receiveCapacityProbe: vi.fn() }));
 import { receiveNetworkHandoff, receiveHandoffTransfer } from './handoff-host';
@@ -4765,6 +4766,63 @@ describe('annex-server', () => {
     asUnpaired();
     expect((await request(port, 'POST', '/api/v1/network/group-projects/sync', { v: 1, known: {} })).status).toBe(401);
     expect(vi.mocked(groupProjectNetwork.receiveGroupProjectSync).mock.calls.length).toBe(calls);
+  });
+
+  describe('original group write request authority', () => {
+    it.each(['pairing', 'service', 'revocation'] as const)('retires %s during actual HTTP body I/O before any receiver effect', async mode => {
+      const network = await import('./group-project-network');
+      const original = { ...TEST_CONTROLLER, role: 'member' as const, kind: 'desktop' as const };
+      vi.mocked(annexPeers.getPeer).mockReturnValue(original); vi.mocked(annexPeers.listPeers).mockReturnValue([original]);
+      const { port } = await startAndPair();
+      let entered!: () => void;
+      const captured = new Promise<void>(resolve => { entered = resolve; });
+      let incarnation = 'original';
+      vi.mocked(network.groupWriteIncarnation).mockImplementation(() => { entered(); return incarnation; });
+      const body = JSON.stringify({ v: 1, writes: [] });
+      let raw!: ReturnType<typeof https.request>;
+      const response = new Promise<{ status: number; body: string }>((resolve, reject) => {
+        raw = https.request({ hostname: '127.0.0.1', port, path: '/api/v1/network/group-projects/write', method: 'POST',
+          ...suiteCredentials(), rejectUnauthorized: false, agent: false,
+          headers: { 'Content-Type': 'application/json', 'Content-Length': Buffer.byteLength(body) } }, res => {
+          let value = ''; res.on('data', chunk => { value += chunk; }); res.on('end', () => resolve({ status: res.statusCode!, body: value }));
+        });
+        raw.on('error', reject); raw.flushHeaders();
+      });
+      try {
+        await captured;
+        if (mode === 'pairing') {
+          const replacement = { ...original, pairedAt: 'replacement-lifetime' };
+          vi.mocked(annexPeers.getPeer).mockReturnValue(replacement); vi.mocked(annexPeers.listPeers).mockReturnValue([replacement]);
+        } else if (mode === 'service') incarnation = 'replacement';
+        else { vi.mocked(annexPeers.getPeer).mockReturnValue(undefined); vi.mocked(annexPeers.listPeers).mockReturnValue([]); }
+        raw.end(body);
+        expect([401, 403]).toContain((await response).status);
+        expect(network.receiveGroupProjectWrites).not.toHaveBeenCalled();
+      } finally { raw.destroy(); vi.mocked(network.groupWriteIncarnation).mockReturnValue('test-group-write'); }
+    });
+
+    it.each([false, true])('retains the original pairing through deferred receiver preparation (retired=%s)', async retired => {
+      const network = await import('./group-project-network');
+      const original = { ...TEST_CONTROLLER, role: 'member' as const, kind: 'desktop' as const };
+      vi.mocked(annexPeers.getPeer).mockReturnValue(original); vi.mocked(annexPeers.listPeers).mockReturnValue([original]);
+      const { port } = await startAndPair();
+      let release!: () => void, entered!: () => void, effects = 0;
+      const captured = new Promise<void>(resolve => { entered = resolve; });
+      const barrier = new Promise<void>(resolve => { release = resolve; });
+      vi.mocked(network.receiveGroupProjectWrites).mockImplementationOnce(async (_machine, _body, authority) => {
+        entered(); await barrier; authority!.assertRequest(); effects++;
+        return { v: 1, results: [] };
+      });
+      const pending = request(port, 'POST', '/api/v1/network/group-projects/write', { v: 1, writes: [] });
+      await captured;
+      if (retired) {
+        const replacement = { ...original, pairedAt: 'replacement-lifetime' };
+        vi.mocked(annexPeers.getPeer).mockReturnValue(replacement); vi.mocked(annexPeers.listPeers).mockReturnValue([replacement]);
+      }
+      release();
+      expect((await pending).status).toBe(retired ? 403 : 200);
+      expect(effects).toBe(retired ? 0 : 1);
+    });
   });
 
   it('serves handoff artifact chunks only to pinned desktop members and hides refusal details', async () => {
@@ -13088,6 +13146,63 @@ describe('annex-server', () => {
       };
       return { ws, ask, send, cancel };
     }
+
+    describe('guarded group write control route', () => {
+      const route = '/api/v1/network/group-projects/write';
+      const body = { v: 1, writes: [] };
+
+      it('classifies only the registered POST and never replays its completed body', async () => {
+        const network = await import('./group-project-network');
+        vi.mocked(annexPeers.listPeers).mockReturnValue([MEMBER]);
+        await startAndPair(); const link = targetLink(), id = 'group-once-' + ++nextId;
+        vi.mocked(network.receiveGroupProjectWrites).mockResolvedValueOnce({ v: 1, results: [{ id: 'fixture', status: 'applied', seq: 1, result: 'PRIVATE_GROUP_RESPONSE' }] });
+        expect(annexServer.resolveAnnexHttpRoute('POST', route)?.responseClass).toBe('guarded-group-write');
+        for (const kind of ['sync', 'changed', 'create', 'create-capabilities', 'roster']) expect(annexServer.resolveAnnexHttpRoute('POST', `/api/v1/network/group-projects/${kind}`)?.responseClass).toBeUndefined();
+        for (const spelling of [route + '/', route + '?x=1', route.replace('write', 'wr%69te')]) expect(annexServer.resolveAnnexHttpRoute('POST', spelling)).toBeUndefined();
+        expect(annexServer.resolveAnnexHttpRoute('GET', route)).toBeUndefined();
+        const first = await link.ask('POST', route, body, id);
+        expect(first.status).toBe(200); expect(JSON.stringify(first)).toContain('PRIVATE_GROUP_RESPONSE');
+        current = { ...MEMBER, pairedAt: 'same-pin-replacement' };
+        expect(await link.ask('POST', route, body, id)).toEqual({ error: 'replay_unavailable' });
+        expect((await link.ask('POST', route, { v: 1, writes: [{}] }, id)).status).toBe(409);
+        expect(network.receiveGroupProjectWrites).toHaveBeenCalledTimes(1);
+      });
+
+      it('checks the original effective pairing at final rawSend after an earlier modeled effect', async () => {
+        const network = await import('./group-project-network');
+        vi.mocked(annexPeers.listPeers).mockReturnValue([MEMBER]);
+        await startAndPair(); const link = targetLink(), id = 'group-publish-' + ++nextId;
+        let effects = 0, retire = true;
+        vi.mocked(network.receiveGroupProjectWrites).mockImplementationOnce(async () => {
+          effects++; return { v: 1, results: [{ id: 'fixture', status: 'applied', seq: 1, result: 'PRIVATE_GROUP_RESPONSE' }] };
+        });
+        Object.defineProperty(link.ws, 'bufferedAmount', { get: () => { if (retire) { retire = false; current = { ...MEMBER, pairedAt: 'same-pin-replacement' }; } return 0; } });
+        expect(await link.ask('POST', route, body, id)).toEqual({ error: 'authorization_revoked' });
+        expect(effects).toBe(1);
+        expect(JSON.stringify(link.ws.sent)).not.toContain('PRIVATE_GROUP_RESPONSE');
+        expect(await link.ask('POST', route, body, id)).toEqual({ error: 'replay_unavailable' });
+        expect(effects).toBe(1);
+      });
+
+      it('cancels a pending actual reverse route before its modeled native effect', async () => {
+        const network = await import('./group-project-network');
+        vi.mocked(annexPeers.listPeers).mockReturnValue([MEMBER]);
+        await startAndPair(); const link = targetLink(), id = 'group-cancel-' + ++nextId;
+        let release!: () => void, done!: () => void, effects = 0;
+        const finished = new Promise<void>(resolve => { done = resolve; });
+        vi.mocked(network.receiveGroupProjectWrites).mockImplementationOnce(async (_machine, _body, authority) => {
+          try { await new Promise<void>(resolve => { release = resolve; }); authority!.assertRequest(); effects++; return { v: 1, results: [] }; }
+          finally { done(); }
+        });
+        link.send('POST', route, body, id);
+        await vi.waitFor(() => expect(release).toBeTypeOf('function'));
+        link.cancel(id); await new Promise<void>(resolve => setImmediate(resolve));
+        release(); await finished;
+        expect(effects).toBe(0);
+        await vi.waitFor(async () => expect(await annexControl._seenShapeForTesting({ fingerprint: MEMBER.fingerprint, pin: MEMBER.tlsCertificateFingerprint }, { method: 'POST', path: route, body: JSON.stringify(body), headers: { 'content-type': 'application/json' } }, id)).toEqual(['kind']));
+        expect(await link.ask('POST', route, body, id)).toEqual({ error: 'replay_unavailable' });
+      });
+    });
 
     it('project catalog Ask keeps one target in the human queue, continues explicitly after normal response completion, and never replays a consumed GET', async () => {
       const machine = Array(16).fill('c0').join(':');

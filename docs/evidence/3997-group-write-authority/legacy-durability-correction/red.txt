@@ -1,0 +1,45 @@
+(!) Your Vite config uses features that are unsupported by `configLoader: 'native'`, which is planned to become the default in a future major version of Vite:
+  - ESM syntax in a file loaded as CommonJS (vitest.config.ts:1:1). Use a `.mjs` extension or set `"type": "module"` in the closest package.json
+Set `VITE_CONFIG_NATIVE_IGNORE_WARNING=true` to suppress this warning.
+
+ RUN  v4.1.12 /private/tmp/mini3997-group-write-authority
+
+ ❯ |main| src/main/services/group-project-network.sim.test.ts (80 tests | 1 failed | 79 skipped) 1279ms
+     × keeps a recovered legacy post unknown when durability fails, even without a new native effect 1279ms
+
+⎯⎯⎯⎯⎯⎯⎯ Failed Tests 1 ⎯⎯⎯⎯⎯⎯⎯
+
+ FAIL  |main| src/main/services/group-project-network.sim.test.ts > original group write authority > keeps a recovered legacy post unknown when durability fails, even without a new native effect
+AssertionError: promise resolved "{ v: 1, results: [ { …(3) } ] }" instead of rejecting
+
+- Expected
++ Received
+
+- Error {
+-   "message": "rejected promise",
++ {
++   "results": [
++     {
++       "id": "fenced-write",
++       "reason": "Native changes were admitted but their durable outcome is unknown. No effects will be repeated; inspect the original host.",
++       "status": "refused",
++     },
++   ],
++   "v": 1,
+  }
+
+ ❯ src/main/services/group-project-network.sim.test.ts:420:59
+    418|     const board = A.bulletin!.getBulletinBoard(id);
+    419|     const flush = vi.spyOn(board, 'flush').mockRejectedValueOnce(new E…
+    420|     try { await expect(send(write, admission().authority)).rejects.toM…
+       |                                                           ^
+    421|     finally { flush.mockRestore(); }
+    422|     await expect(send(write, admission().authority)).rejects.toMatchOb…
+
+⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯[1/1]⎯
+
+
+ Test Files  1 failed (1)
+      Tests  1 failed | 79 skipped (80)
+   Start at  09:22:28
+   Duration  1.45s (transform 985ms, setup 4ms, import 66ms, tests 1.28s, environment 0ms)

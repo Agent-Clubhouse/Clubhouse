@@ -1,0 +1,9 @@
+{
+  "base": "6cc5d2b3036364c1d07e882d9f3142281ce91211",
+  "head": "c8e9fccc49435366dc15f26bbab6be0af928dcae",
+  "baseDiagnostics": 106,
+  "headDiagnostics": 106,
+  "new": [],
+  "resolved": [],
+  "normalization": "file, code and full message; ignoring worktree prefix and line/column"
+}
