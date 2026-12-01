@@ -8,6 +8,7 @@ import type { RemoteMarketplaceIntent } from '../../shared/annex-marketplace';
 import { withSettingsSurface } from './settings-audit';
 import { readRemoteAppSettings, patchRemoteAppSettings, remoteAppSettingsFence, RemoteAppSettingsError } from './remote-app-settings';
 import { terminalPromptState } from './terminal-prompt-state';
+import { APPROVAL_FEATURES, APPROVAL_FEATURES_HEADER, approvalFeatures } from '../../shared/approval-features';
 import { SNAPSHOT_VERSIONS, negotiateSnapshotVersion, snapshotVersionsFromQuery, type SnapshotVersions } from '../../shared/annex-snapshot-protocol';
 import { AnnexActionsError } from './annex-actions';
 import { HumanPairingLifetimes } from './annex-human-pairing';
@@ -56,6 +57,7 @@ import { applyProjectStateChange, getProjectState, isProjectStateReady, onProjec
 import { isProjectIdle } from '../../shared/project-state';
 import { applyFinishedQuickAgentChange, getFinishedQuickAgents, isFinishedQuickAgentsReady, onFinishedQuickAgentsChange } from './finished-quick-agents-store';
 import type { CompletedQuickAgent, HelperDeleteChoice, Project } from '../../shared/types';
+import { HelperSettingsError } from './annex-helper-settings';
 import { ANNEX_FRAME_MAX_BYTES, MOBILE_WS_FRAME_MAX_BYTES, SNAPSHOT_FRAME_MAX_BYTES, SNAPSHOT_ICONS_MAX_BYTES } from '../../shared/icon-limits';
 import { onAppEvent } from './app-event-bus';
 import { MobileCommandService, MobileControlError, chatControls, executeChatCommand, pendingInteractions, MOBILE_COMMAND_MAX_ENTRIES, MOBILE_COMMAND_TTL_MS } from './mobile-control';
@@ -212,6 +214,7 @@ import {
 import { validateAgentGitName } from '../../shared/agent-name';
 import { ANNEX_BUFFER_HEADERS, annexPtyHost } from '../../shared/annex-pty';
 import { detectWindowsPty } from '../util/windows-pty';
+import { readStartupStatus } from './startup-status';
 import type {
   AnnexStatus,
   AnnexPeer,
@@ -1686,6 +1689,7 @@ async function readBoundedPtyBuffer(agentId: string, frameType: string) {
 type SnapshotForm = 'inline' | 'refs';
 const wsIconRefs = new WeakSet<WebSocket>();
 const wsSnapshotVersions = new WeakMap<WebSocket, number>();
+const wsApprovalFeatures = new WeakMap<WebSocket, readonly string[]>();
 const snapshotFormOf = (ws: WebSocket): SnapshotForm => (wsIconRefs.has(ws) ? 'refs' : 'inline');
 
 const SNAPSHOT_LOG_INTERVAL_MS = 60_000;
@@ -1736,14 +1740,16 @@ const SNAPSHOT_REFS_TRUNCATION_STEPS: typeof SNAPSHOT_TRUNCATION_STEPS = [
  * gets it there. `snapshotTruncated` says what was, and that the absence doesn't
  * mean it's gone. The fields left can't be given up, so past that it's reported.
  */
-function snapshotFrame({ payload: built, icons, iconRefs }: BuiltSnapshot, trigger: SnapshotTrigger, form: SnapshotForm = 'inline', viewer?: string, version = ANNEX_PROTOCOL_VERSION): string {
+function snapshotFrame({ payload: built, icons, iconRefs }: BuiltSnapshot, trigger: SnapshotTrigger, form: SnapshotForm = 'inline', viewer?: string, version = ANNEX_PROTOCOL_VERSION, features: readonly string[] = []): string {
   // Identity encoder for the only implemented shape. A future bump needs an explicit
   // down-converter before it can advertise a floor of 2; never just relabel it.
   if (version !== 2 || built.protocolVersion !== 2) throw new Error('Unsupported snapshot encoder');
-  const payload = viewer ? { ...built, ...grantSnapshotForPeer(snapshotGrantRows(built), {
-    fingerprint: viewer, peer: findPairedPeer(viewer), networkEnabled: annexSettings.networkEnabled(),
-    sessionOnly: mobileSessionPeers.has(viewer), hostLabel: thisMachine().machine?.name ?? 'Clubhouse',
-  }) } : built;
+  const peer = viewer ? findPairedPeer(viewer) : undefined;
+  const payload = { ...built, ...grantSnapshotForPeer(snapshotGrantRows(built), {
+    fingerprint: viewer ?? '', peer, networkEnabled: annexSettings.networkEnabled(),
+    surface: peer ? controllerSurface(peer) : undefined, features,
+    sessionOnly: !!viewer && mobileSessionPeers.has(viewer), hostLabel: thisMachine().machine?.name ?? 'Clubhouse',
+  }) };
   const items = payload.projects.length + Object.values(payload.agents).reduce((sum, list) => sum + list.length, 0);
   // A phone that fetches images has both legacy maps empty, because it clears its inline icons on seeing either.
   const formPayload: Record<string, unknown> = form === 'refs' ? { ...payload, projectIcons: {}, agentIcons: {}, ...(iconRefs && { iconRefs }) } : { ...payload };
@@ -1924,7 +1930,7 @@ function firstSnapshotFailed(ws: WebSocket): void {
 
 /** Send a built snapshot as this socket's first, and what was held after it. False if it's too large to send. */
 function deliverFirstSnapshot(ws: WebSocket, held: HeldFrames, built: BuiltSnapshot, trigger: SnapshotTrigger): boolean {
-  const frame = snapshotFrame({ ...built, payload: { ...built.payload, lastSeq: held.cursor } }, trigger, snapshotFormOf(ws), grantViewerOf(built, ws), wsSnapshotVersions.get(ws));
+  const frame = snapshotFrame({ ...built, payload: { ...built.payload, lastSeq: held.cursor } }, trigger, snapshotFormOf(ws), grantViewerOf(built, ws), wsSnapshotVersions.get(ws), wsApprovalFeatures.get(ws));
   if (Buffer.byteLength(frame) > MOBILE_WS_FRAME_MAX_BYTES) return false;
   noteFrameSize(frame, 'snapshot');
   ws.send(frame);
@@ -3564,6 +3570,38 @@ async function handleAppSettingsRoute(ctx: AnnexRouteContext): Promise<void> {
   });
 }
 
+/** Only the selected host's three existing helper defaults; no generic app/orchestration writer. */
+async function handleHumanHelperSettingsRoute(ctx: AnnexRouteContext, match: RegExpMatchArray): Promise<void> {
+  ctx.res.setHeader('Cache-Control', 'no-store');
+  if (ctx.requireMtls()) { ctx.req.resume(); return; }
+  const principal = ctx.principal, server = tlsServer, generation = serverGeneration;
+  const pairing = humanPairings.capture(principal.fingerprint);
+  const owner = JSON.stringify([principal.fingerprint, principal.pin, principal.role, pairing.key, generation]);
+  const current = () => {
+    if (!server || server !== tlsServer || generation !== serverGeneration || !pairing.current() || !stillAuthorized(principal, authorizerDeps)) throw new HelperSettingsError('helper_settings_authorization_revoked');
+  };
+  try {
+    current(); const { annexHelperSettings } = await import('./annex-helper-settings-host');
+    let result: unknown;
+    if (ctx.method === 'POST') {
+      let raw: unknown;
+      try { raw = JSON.parse((await readCappedBody(ctx.req, 4096)).toString('utf8')); }
+      catch (err) { sendJson(ctx.res, isBodyTooLarge(err) ? 413 : 400, { error: 'invalid_helper_settings_intent' }); return; }
+      current();
+      const peer = findPairedPeer(principal.fingerprint)!;
+      result = await withSettingsSurface(controllerSurface(peer), undefined, () => annexHelperSettings.submit(owner, raw, current));
+    } else if (ctx.url === '/api/v1/helper-settings/admission') result = annexHelperSettings.admission(owner, current);
+    else if (match[1]) result = annexHelperSettings.status(owner, decodeURIComponent(match[1]), current);
+    else result = await annexHelperSettings.read(current);
+    current();
+    if (Buffer.byteLength(JSON.stringify(result)) > 256 * 1024) throw new HelperSettingsError('helper_settings_response_too_large');
+    sendJson(ctx.res, 200, result);
+  } catch (err) {
+    const code = err instanceof HelperSettingsError ? err.code : 'helper_settings_unavailable';
+    sendJson(ctx.res, code === 'helper_settings_authorization_revoked' ? 403 : code === 'helper_settings_outcome_unknown' ? 404 : code === 'helper_settings_intent_conflict' ? 409 : 400, { error: code });
+  }
+}
+
 async function handleHostAvailabilityRoute(ctx: AnnexRouteContext): Promise<void> {
   ctx.res.setHeader('Cache-Control', 'no-store');
   if (ctx.requireMtls()) { ctx.req.resume(); return; }
@@ -3597,6 +3635,19 @@ async function handleHostAvailabilityRoute(ctx: AnnexRouteContext): Promise<void
       } catch (error) { refuse(error); }
     });
   } catch (error) { refuse(error); }
+}
+
+async function handleStartupStatusRoute(ctx: AnnexRouteContext): Promise<void> {
+  ctx.res.setHeader('Cache-Control', 'no-store');
+  ctx.req.resume();
+  if (ctx.requireMtls()) return;
+  const server = tlsServer, generation = serverGeneration;
+  const current = () => !!server && server === tlsServer && generation === serverGeneration
+    && !ctx.req.aborted && !ctx.req.socket?.destroyed && !ctx.res.destroyed && reverseRequestLive(ctx.req) && ctx.reauthorize().ok;
+  const encoded = JSON.stringify(readStartupStatus());
+  if (!current()) { sendJson(ctx.res, 403, { error: 'startup_status_unauthorized' }); return; }
+  ctx.res.writeHead(200, { 'Content-Type': 'application/json', 'Content-Length': Buffer.byteLength(encoded) });
+  ctx.res.end(encoded);
 }
 
 async function handleIdentityRoute(ctx: AnnexRouteContext): Promise<void> {
@@ -4762,11 +4813,11 @@ async function handleMobileCapabilitiesRoute(ctx: AnnexRouteContext): Promise<vo
     agentAddress: { version: 1, format: '{agentId}@{machine}', snapshotField: 'machine', wrongMachineCode: 'wrong_machine' },
     // Annex Network (#3062): the machines in this phone's network, and joining through the phone.
     ...(annexSettings.networkEnabled() && { network: NETWORK_CAPABILITY }),
-    helperRequests: { version: 1, snapshotField: 'helperRequests', commands: ['helper.approve', 'helper.decline'] },
+    helperRequests: { version: 1, snapshotField: 'helperRequests', commands: ['helper.approve', 'helper.decline'], followUps: ['recheck', 'sleep'] },
     // Ask-first calls and request_grant asks waiting on the user (#3205): any device that controls this computer (a paired
     // phone, or a desktop or phone in its Annex Network) sees and answers them as Needs you does.
     grantRequests: { version: 1, snapshotField: 'grantRequests', events: { opened: GRANT_REQUEST_OPENED_EVENT, resolved: GRANT_REQUEST_RESOLVED_EVENT },
-      commands: ['grant.answer'], answers: MOBILE_GRANT_ANSWERS },
+      commands: ['grant.answer'], answers: MOBILE_GRANT_ANSWERS, reviewFeatures: APPROVAL_FEATURES },
     appUpdate: { version: 1, snapshotField: 'appUpdate', event: APP_UPDATE_CHANGED_EVENT,
       commands: ['app.update.check', 'app.update.request', 'app.update.cancel'], approvalCommand: 'grant.answer', approvalModeField: 'updateMode',
       modes: ['now', 'when_idle'], idleWaitMs: APP_UPDATE_IDLE_WAIT_MS },
@@ -5273,7 +5324,7 @@ function localizeCommandAgent(command: MobileCommand): MobileCommand {
   return address.agentId === command.agentId ? command : { ...command, agentId: address.agentId } as MobileCommand;
 }
 
-async function runMobileCommand(input: MobileCommand, assertAuthorized: () => void, principal: string): Promise<unknown> {
+async function runMobileCommand(input: MobileCommand, assertAuthorized: () => void, principal: string, features: readonly string[] = []): Promise<unknown> {
   assertAuthorized();
   const command = localizeCommandAgent(input);
   if (command.type === 'dispatcher.restart') {
@@ -5430,7 +5481,7 @@ async function runMobileCommand(input: MobileCommand, assertAuthorized: () => vo
   }
   if (command.type === 'grant.answer') {
     // The request's events and a fresh snapshot follow from the store.
-    return runGrantCommand(command, grantRequestPlaces(await projectStore.list()), { assertAuthorized, viewer: principal });
+    return runGrantCommand(command, grantRequestPlaces(await projectStore.list()), { assertAuthorized, viewer: principal, features });
   }
   if (command.type === 'helper.approve' || command.type === 'helper.decline') {
     const result = await runHelperCommand(command, { assertAuthorized, reloadProject: (projectPath) => {
@@ -5612,7 +5663,7 @@ async function handleMobileCommandRoute(ctx: AnnexRouteContext): Promise<void> {
         throw new MobileControlError('authorization_revoked', 403);
       }
     };
-    const response = await mobileCommands.execute(principal, input, (command) => runMobileCommand(command, assertAuthorized, principal!),
+    const response = await mobileCommands.execute(principal, input, (command) => runMobileCommand(command, assertAuthorized, principal!, approvalFeatures(ctx.req.headers[APPROVAL_FEATURES_HEADER])),
       peer ? controllerSurface(peer) : 'mobile', pairing);
     if (principal && (commandPairing(ctx) !== pairing || mobileCommands.epoch !== epoch)) {
       if (response.body.status === 'rejected' && response.body.error?.code === 'authorization_revoked') {
@@ -5759,6 +5810,7 @@ const ANNEX_HTTP_ROUTE_TABLE: AnnexHttpRoute[] = [
   { method: 'PATCH', pattern: /^\/api\/v1\/app\/settings$/, handler: handleAppSettingsRoute },
   { method: 'GET', pattern: /^\/api\/v1\/app\/availability$/, handler: handleHostAvailabilityRoute },
   { method: 'PATCH', pattern: /^\/api\/v1\/app\/availability$/, handler: handleHostAvailabilityRoute },
+  { method: 'GET', pattern: /^\/api\/v1\/app\/startup$/, handler: handleStartupStatusRoute },
   { method: 'POST', pattern: /^\/api\/v1\/mobile\/agents\/([^/]+)\/attachments$/, handler: handleMobileAttachmentRoute },
   { method: 'GET', pattern: /^\/api\/v1\/mobile\/agents\/([^/]+)\/content(\?.*)?$/, handler: handleMobileContentRoute },
   { method: 'GET', pattern: /^\/api\/v1\/mobile\/agents\/([^/]+)\/link(\?.*)?$/, handler: handleMobileLinkRoute },
@@ -5805,6 +5857,10 @@ const ANNEX_HTTP_ROUTE_TABLE: AnnexHttpRoute[] = [
   { method: 'POST', pattern: /^\/api\/v1\/sound-pack-imports\/operations$/, handler: handleSoundPackImportsRoute },
   { method: 'GET', pattern: /^\/api\/v1\/sound-pack-imports\/operations\/([^/?]+)$/, handler: handleSoundPackImportsRoute },
   { method: 'GET', pattern: /^\/api\/v1\/actions\/catalog$/, handler: handleHumanActionsRoute },
+  { method: 'GET', pattern: /^\/api\/v1\/helper-settings$/, handler: handleHumanHelperSettingsRoute },
+  { method: 'GET', pattern: /^\/api\/v1\/helper-settings\/admission$/, handler: handleHumanHelperSettingsRoute },
+  { method: 'GET', pattern: /^\/api\/v1\/helper-settings\/operations\/([^/?]+)$/, handler: handleHumanHelperSettingsRoute },
+  { method: 'POST', pattern: /^\/api\/v1\/helper-settings\/operations$/, handler: handleHumanHelperSettingsRoute },
   { method: 'GET', pattern: /^\/api\/v1\/actions\/admission$/, handler: handleHumanActionsRoute },
   { method: 'GET', pattern: /^\/api\/v1\/actions\/history\/([^/?]+)$/, handler: handleHumanActionsRoute },
   { method: 'GET', pattern: /^\/api\/v1\/actions\/operations\/([^/?]+)$/, handler: handleHumanActionsRoute },
@@ -6191,7 +6247,7 @@ class ReverseSubscriber extends EventEmitter {
 }
 
 /** Starts serving `principal` this machine's /ws stream as a virtual client. Null if there's no stream to serve. */
-function subscribeReverse(principal: AnnexPrincipal, sink: annexControl.SubscriptionSink, snapshotVersions?: SnapshotVersions): annexControl.SubscriptionHandle | null {
+function subscribeReverse(principal: AnnexPrincipal, sink: annexControl.SubscriptionSink, snapshotVersions?: SnapshotVersions, features: readonly string[] = []): annexControl.SubscriptionHandle | null {
   const server = wss;
   if (!server || !tlsServer || principal.via !== 'reverse') return null;
   const selected = negotiateSnapshotVersion(snapshotVersions);
@@ -6207,6 +6263,7 @@ function subscribeReverse(principal: AnnexPrincipal, sink: annexControl.Subscrip
   wsPeerFingerprints.set(ws, principal.fingerprint);
   wsPeerPins.set(ws, principal.pin);
   wsSnapshotVersions.set(ws, selected);
+  wsApprovalFeatures.set(ws, features);
   reverseSockets.add(ws);
   annexPeers.updateLastSeen(principal.fingerprint);
   server.clients.add(ws);
@@ -6959,6 +7016,7 @@ function startServer(strict = false): Promise<void> {
         return;
       }
       wsSnapshotVersions.set(ws, selected);
+      wsApprovalFeatures.set(ws, approvalFeatures(urlObj.searchParams.get('approvalFeatures')));
       wsAuthTypes.set(ws, authType);
       if (urlObj.searchParams.get('iconRefs') === '1') wsIconRefs.add(ws);
       const clientKind = urlObj.searchParams.get('client');
@@ -7788,18 +7846,19 @@ function startSnapshotBuild(): void {
     let oversize = false;
     if (broadcast) {
       // One copy per form, and per device a Manage devices call names (#3205).
-      const copies = new Map<string, { form: SnapshotForm; viewer?: string; version: number }>();
+      const copies = new Map<string, { form: SnapshotForm; viewer?: string; version: number; features: readonly string[] }>();
       for (const client of wss?.clients ?? []) {
         const form = snapshotFormOf(client);
         const viewer = grantViewerOf(built, client);
         const version = wsSnapshotVersions.get(client) ?? ANNEX_PROTOCOL_VERSION;
-        copies.set(`${form}\0${viewer ?? ''}\0${version}`, { form, viewer, version });
+        const features = wsApprovalFeatures.get(client) ?? [];
+        copies.set(`${form}\0${viewer ?? ''}\0${version}\0${features.join(',')}`, { form, viewer, version, features });
       }
-      for (const { form, viewer, version } of copies.values()) {
-        const frame = snapshotFrame(built, 'refresh', form, viewer, version);
+      for (const { form, viewer, version, features } of copies.values()) {
+        const frame = snapshotFrame(built, 'refresh', form, viewer, version, features);
         // Never send a phone a frame it would close on. It keeps what it has, and the next change tries again.
         if (Buffer.byteLength(frame) > MOBILE_WS_FRAME_MAX_BYTES) oversize = true;
-        else if (broadcastFrame('snapshot', frame, form, (client) => grantViewerOf(built, client) === viewer && (wsSnapshotVersions.get(client) ?? ANNEX_PROTOCOL_VERSION) === version) > 0) recordSnapshotFailure('send_failed');
+        else if (broadcastFrame('snapshot', frame, form, (client) => grantViewerOf(built, client) === viewer && (wsSnapshotVersions.get(client) ?? ANNEX_PROTOCOL_VERSION) === version && (wsApprovalFeatures.get(client) ?? []).join(',') === features.join(',')) > 0) recordSnapshotFailure('send_failed');
       }
     }
     for (const ws of [...firstSnapshotWaiters]) {
@@ -8292,6 +8351,7 @@ export const _testing = {
   snapshotFrame,
   deliverFirstSnapshot,
   wsSnapshotVersions,
+  wsApprovalFeatures,
   SNAPSHOT_RETRY_DELAYS_MS,
   SNAPSHOT_BUILD_TIMEOUT_MS,
   SNAPSHOT_OVERSIZE_RETRY_MS,
@@ -8320,7 +8380,8 @@ export const _testing = {
   wsPeerFingerprints,
   wsPeerPins,
   /** Tags a test socket as accepted for `fingerprint` with certificate `pin`, as an upgrade would. */
-  registerPeerSocket(ws: WebSocket, fingerprint: string, pin: string) {
+  registerPeerSocket(ws: WebSocket, fingerprint: string, pin: string, features: readonly string[] = []) {
+    wsApprovalFeatures.set(ws, features);
     wsAuthTypes.set(ws, 'mtls');
     wsPeerFingerprints.set(ws, fingerprint);
     wsPeerPins.set(ws, pin);

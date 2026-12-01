@@ -5,6 +5,7 @@ import { fireEvent, render, screen, waitFor, within } from '@testing-library/rea
 import type { DurableAgentConfig } from '../../../shared/types';
 import { useProjectStore } from '../../stores/projectStore';
 import { HelpersSettingsView } from './HelpersSettingsView';
+import { useAnnexClientStore } from '../../stores/annexClientStore';
 
 const ALPHA = path.join('/work', 'alpha');
 const BETA = path.join('/work', 'beta');
@@ -17,6 +18,7 @@ const row = (id: string, name: string, extra: Partial<DurableAgentConfig> = {}):
 });
 
 beforeEach(() => {
+  useAnnexClientStore.setState({ satellites: [] });
   cap = 20;
   byProject = {
     [ALPHA]: [
@@ -41,6 +43,22 @@ beforeEach(() => {
 
 afterEach(() => {
   useProjectStore.setState({ projects: [] });
+  useAnnexClientStore.setState({ satellites: [] });
+});
+
+it('selects another host from the real Helpers page and keeps its template IDs separate', async () => {
+  const host = `helper-host-${crypto.randomUUID()}`;
+  useAnnexClientStore.setState({ satellites: [{ id: 'selected', fingerprint: host, alias: 'Other computer', state: 'connected' }] } as never);
+  window.clubhouse.annexClient.helperSettings = vi.fn(async () => ({ defaultTemplate: 'host-only-template', templateChoice: false, globalHelperCap: 7, templates: [{ id: 'host-only-template', name: 'Other host template' }] }));
+  render(<HelpersSettingsView />);
+  await waitFor(() => expect(screen.getByLabelText('Helpers computer')).not.toBeDisabled());
+  fireEvent.change(screen.getByLabelText('Helpers computer'), { target: { value: host } });
+  expect(await screen.findByTestId('remote-helpers-settings')).toHaveTextContent('Other computer');
+  await waitFor(() => expect(screen.getByLabelText('Default helper template')).toHaveValue('host-only-template'));
+  expect(window.clubhouse.annexClient.helperSettings).toHaveBeenCalledWith(host);
+  const input = screen.getByLabelText('Running at once'); fireEvent.change(input, { target: { value: '9' } });
+  expect(screen.getByLabelText('Helpers computer')).toBeDisabled(); expect(input).toHaveValue(9);
+  expect(window.clubhouse.app.saveOrchestrationSettings).not.toHaveBeenCalled();
 });
 
 describe('Helpers settings page (#2232)', () => {

@@ -1,3 +1,4 @@
+import { DELETE_REVIEW_MODE, APPROVAL_FEATURES_HEADER } from '../../shared/approval-features';
 import type { SnapshotVersions } from '../../shared/annex-snapshot-protocol';
 import { serializeAnnexClientHeader, parseAnnexClientInfo, type AnnexClientInfo } from '../../shared/annex-client-info';
 /**
@@ -192,7 +193,7 @@ export interface ControlTarget {
    * stream through `sink`, fresh snapshot first. Null if it can't now.
    * Absent on a target that serves none.
    */
-  subscribe?(principal: AnnexPrincipal, sink: SubscriptionSink, snapshotVersions?: SnapshotVersions): SubscriptionHandle | null;
+  subscribe?(principal: AnnexPrincipal, sink: SubscriptionSink, snapshotVersions?: SnapshotVersions, features?: readonly string[]): SubscriptionHandle | null;
 }
 
 /** Where a target's subscription writes. The server's virtual /ws client calls it. */
@@ -1084,7 +1085,9 @@ function onSubscribe(link: Link, id: string, snapshotVersions?: SnapshotVersions
     end,
   };
   served.sink = sink;
-  const handle = server.subscribe(principal, sink, snapshotVersions);
+  const handle = link.features.has(DELETE_REVIEW_MODE)
+    ? server.subscribe(principal, sink, snapshotVersions, [DELETE_REVIEW_MODE])
+    : server.subscribe(principal, sink, snapshotVersions);
   if (!handle) {
     served.ended = true;
     link.subscription = null;
@@ -1315,6 +1318,11 @@ export function request(fingerprint: string, input: ControlRequestInput, options
   if (link.pending.has(id)) return fail('duplicate_id');
   if (link.pending.size >= MAX_PENDING) return fail('busy');
   if (options.signal?.aborted) return fail('cancelled');
+  // Older control parsers reject unknown headers. Negotiate the viewer offer first.
+  if (input.headers?.[APPROVAL_FEATURES_HEADER] && !link.features.has(DELETE_REVIEW_MODE)) {
+    const { [APPROVAL_FEATURES_HEADER]: _viewerOffer, ...headers } = input.headers;
+    input = { ...input, headers };
+  }
   const bytes = input.body === undefined ? undefined : typeof input.body === 'string' ? Buffer.from(input.body, 'utf8') : input.body;
   const frame: ControlMessage = {
     v: 1, type: 'request', id, method: input.method, path: input.path,

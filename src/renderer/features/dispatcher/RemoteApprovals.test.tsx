@@ -249,13 +249,13 @@ describe('approvals from other computers in the lead’s chat (#3354)', () => {
     expect(window.clubhouse.dispatcher.answerRemoteApproval).not.toHaveBeenCalled();
   });
 
-  it('caps long arguments, and the full text stays on the computer it came from', async () => {
+  it('shows the full arguments beyond the old 4k display limit', async () => {
     useAnnexClientStore.setState({ satellites: [satellite([{ ...REQUEST, arguments: 'x'.repeat(5_000) }])] } as never);
     render(<RemoteApprovals />);
     await act(async () => {});
     const shown = screen.getByTestId('dispatcher-remote-approval-arguments').textContent!;
-    expect(shown.length).toBeLessThan(4_100);
-    expect(shown).toContain('the rest is on Laptop');
+    expect(shown).toBe('x'.repeat(5_000));
+    expect(screen.getByTestId('dispatcher-remote-approval-allow_once')).toBeEnabled();
   });
 });
 
@@ -423,4 +423,19 @@ describe('the lead’s Dispatcher row in Needs you (#3354)', () => {
     // A bad time sorts first rather than breaking the order.
     expect(dispatcherNeedsYouLine([], [{ ...remote(1)[0], request: { ...REQUEST, requestedAt: 'soon' } }])!.at).toBe(0);
   });
+});
+
+
+it('shows save-as-patch mode in the same local and remote review component', () => {
+  const request = { ...REQUEST, toolName: 'agent.deleteWithPatch', deleteReview: { items: [{ index: 0, requestedProject: '/work', requestedAgent: 'a', status: 'ready' as const, mode: 'save-patch' as const, worktree: 'delete' as const, helpers: 'keep' as const, force: false, helperTargets: [] }] } };
+  useAnnexClientStore.setState({ satellites: [satellite([request])] } as never);
+  render(<RemoteApprovals />);
+  expect(screen.getByLabelText('Deletion batch review')).toHaveTextContent('Save as patch, then delete');
+  expect(screen.getByTestId('dispatcher-remote-approval-allow_once')).toBeEnabled();
+});
+it('shows a newer-client fallback with no answer control', () => {
+  useAnnexClientStore.setState({ satellites: [satellite([{ ...REQUEST, deleteReview: undefined, reviewUnavailable: true, reviewUnavailableReason: 'newer_client', answers: [] }])] } as never);
+  render(<RemoteApprovals />);
+  expect(screen.getByText('Review on a newer Clubhouse.')).toBeInTheDocument();
+  expect(screen.queryAllByRole('button')).toHaveLength(0);
 });

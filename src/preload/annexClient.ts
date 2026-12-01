@@ -13,11 +13,16 @@ import type { ControllerChatQuery, ControllerChatPage, ControllerChatSessions, C
 import type { PermissionResolveOutcome } from '../shared/permission-types';
 import type { SoundPackImportAdmission, SoundPackImportCapabilities, SoundPackImportCatalog, SoundPackImportInput, SoundPackImportCommit, SoundPackImportReceipt } from '../shared/remote-sound-pack-import';
 import type { RemoteActionIntent, RemoteActionReceipt, RemoteActionsCatalog, RemoteActionHistory, RemoteActionAdmission } from '../shared/remote-actions';
+import type { RemoteHelperSettings, HelperSettingsAdmission, HelperSettingsIntent, HelperSettingsReceipt } from '../shared/remote-helper-settings';
 
 import type { HostAvailability, HostAvailabilityChange, HostAvailabilityResult, HostAvailabilityTarget } from '../shared/host-availability';
 
 export const annexClient = {
   annexClient: {
+  helperSettings: (host: string): Promise<RemoteHelperSettings> => ipcRenderer.invoke(IPC.ANNEX_CLIENT.HUMAN_HELPER_SETTINGS, host, 'read'),
+  helperSettingsAdmission: (host: string): Promise<HelperSettingsAdmission> => ipcRenderer.invoke(IPC.ANNEX_CLIENT.HUMAN_HELPER_SETTINGS, host, 'admission'),
+  helperSettingsSubmit: (host: string, intent: HelperSettingsIntent): Promise<HelperSettingsReceipt> => ipcRenderer.invoke(IPC.ANNEX_CLIENT.HUMAN_HELPER_SETTINGS, host, 'submit', intent),
+  helperSettingsOutcome: (host: string, operation: string): Promise<HelperSettingsReceipt> => ipcRenderer.invoke(IPC.ANNEX_CLIENT.HUMAN_HELPER_SETTINGS, host, 'status', operation),
   actionsCatalog: (host: string): Promise<RemoteActionsCatalog> => ipcRenderer.invoke(IPC.ANNEX_CLIENT.HUMAN_ACTIONS, host, 'catalog'),
   actionsAdmission: (host: string): Promise<RemoteActionAdmission> => ipcRenderer.invoke(IPC.ANNEX_CLIENT.HUMAN_ACTIONS, host, 'admission'),
   actionsHistory: (host: string, id: string): Promise<RemoteActionHistory> => ipcRenderer.invoke(IPC.ANNEX_CLIENT.HUMAN_ACTIONS, host, 'history', id),
@@ -182,6 +187,8 @@ export const annexClient = {
   hostAvailability: (target: HostAvailabilityTarget): Promise<HostAvailability> => ipcRenderer.invoke(IPC.ANNEX_CLIENT.HOST_AVAILABILITY, target),
   changeHostAvailability: (target: HostAvailabilityTarget, change: HostAvailabilityChange): Promise<HostAvailabilityResult> => ipcRenderer.invoke(IPC.ANNEX_CLIENT.HOST_AVAILABILITY, target, change),
 
+  startupStatus: (fingerprint: string): Promise<import('../shared/startup-status').StartupStatus> =>
+    ipcRenderer.invoke(IPC.ANNEX_CLIENT.STARTUP_STATUS, fingerprint),
   soundPackImportCapabilities: (host: string): Promise<SoundPackImportCapabilities> => ipcRenderer.invoke(IPC.ANNEX_CLIENT.SOUND_PACK_IMPORTS, host, 'capabilities'),
   soundPackImportCatalog: (host: string): Promise<SoundPackImportCatalog> => ipcRenderer.invoke(IPC.ANNEX_CLIENT.SOUND_PACK_IMPORTS, host, 'catalog'),
   soundPackImportReview: (host: string, input: SoundPackImportInput): Promise<SoundPackImportAdmission> => ipcRenderer.invoke(IPC.ANNEX_CLIENT.SOUND_PACK_IMPORTS, host, 'review', input),

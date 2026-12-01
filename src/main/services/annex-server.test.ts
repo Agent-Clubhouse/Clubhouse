@@ -6,6 +6,9 @@ import { terminalPromptState } from './terminal-prompt-state';
 import commandReceiptFixture from '../../../test/fixtures/annex-mobile/command-receipts-v1.json';
 const actionsHostFixture = vi.hoisted(() => ({ catalog: vi.fn(), admission: vi.fn(), history: vi.fn(), submit: vi.fn(), status: vi.fn() }));
 vi.mock('./annex-actions-host', () => ({ annexActions: actionsHostFixture }));
+const helperSettingsHostFixture = vi.hoisted(() => ({ read: vi.fn(), admission: vi.fn(), submit: vi.fn(), status: vi.fn() }));
+vi.mock('./annex-helper-settings-host', () => ({ annexHelperSettings: helperSettingsHostFixture }));
+import { currentSettingsOrigin } from './settings-audit';
 import { localAnnexClientInfo } from './annex-client-info';
 import * as annexStatusModel from './annex-status';
 import { parseAnnexClientHeader } from '../../shared/annex-client-info';
@@ -468,6 +471,7 @@ import Bonjour from 'bonjour-service';
 
 import { getAgentRuntime, registerChatRuntime, clearChatRuntimes, publishChatEvent } from './agent-runtime';
 import { HostAvailabilityService } from './host-availability';
+import { recordStartupChoice, markStartupReady } from './startup-status';
 const soundImportFixture = vi.hoisted(() => ({ capabilities: vi.fn(), catalog: vi.fn(), review: vi.fn(), commit: vi.fn(), status: vi.fn(), requireSupported: vi.fn(), receive: vi.fn() }));
 vi.mock('./sound-pack-import-host', () => ({ soundPackImportHost: () => ({ ...soundImportFixture, operations: soundImportFixture }) }));
 function setupSoundImports() {
@@ -2103,6 +2107,21 @@ describe('annex-server', () => {
     });
   });
 
+  describe('startup status on the normal authenticated listener', () => {
+    it('returns only bounded read-only startup state and refuses an unpaired identity', async () => {
+      const { port } = await startAndPair();
+      recordStartupChoice(true); markStartupReady();
+      try {
+        const result = await request(port, 'GET', '/api/v1/app/startup');
+        expect(result.status).toBe(200);
+        expect(JSON.parse(result.body)).toEqual({ version: 1, generation: expect.any(String), phase: 'ready', safeMode: true, decisionRequired: false });
+        expect(result.body).not.toMatch(/certificate|pin|plugin|agent|project|path/);
+        vi.mocked(annexTls.extractPeerFingerprint).mockReturnValue(undefined);
+        expect((await request(port, 'GET', '/api/v1/app/startup')).status).toBe(401);
+      } finally { recordStartupChoice(false); }
+    });
+  });
+
   describe('selected-host human Actions routes (#4000)', () => {
     beforeEach(() => {
       actionsHostFixture.catalog.mockResolvedValue({ actions: [], usage: [], context: { projects: [], agents: [], devices: [], groupProjects: [], orchestrators: [] } });
@@ -2368,6 +2387,37 @@ describe('annex-server', () => {
         await vi.waitFor(() => expect(snapshots().length).toBeGreaterThan(count));
         expect(snapshots().at(-1).payload.quickAgents[project.id]).toEqual([]);
       } finally { annexServer._testing.wss!.clients.delete(ws as never); }
+    });
+  });
+
+  describe('selected-host helper settings routes (#4000)', () => {
+    beforeEach(() => {
+      helperSettingsHostFixture.read.mockResolvedValue({ defaultTemplate: 'host-template', templateChoice: false, globalHelperCap: 6, templates: [{ id: 'host-template', name: 'Host template' }] });
+      helperSettingsHostFixture.admission.mockReturnValue({ operation: 'host-operation', admission: 'inert-host-admission' });
+      helperSettingsHostFixture.submit.mockImplementation(async (_owner, raw, current) => { current(); return { operation: raw.operation, state: 'completed' }; });
+      helperSettingsHostFixture.status.mockReturnValue({ operation: 'host-operation', state: 'completed' });
+    });
+    it.each(['desktop', 'phone'] as const)('uses current %s human pairing and fixed host audit surface without caller actor', async kind => {
+      const { port } = await startAndPair(); vi.mocked(annexPeers.getPeer).mockReturnValue({ ...TEST_CONTROLLER, kind });
+      expect((await request(port, 'GET', '/api/v1/helper-settings')).status).toBe(200);
+      expect(JSON.parse((await request(port, 'GET', '/api/v1/helper-settings/admission')).body)).toEqual({ operation: 'host-operation', admission: 'inert-host-admission' });
+      expect(helperSettingsHostFixture.submit).not.toHaveBeenCalled();
+      let origin: ReturnType<typeof currentSettingsOrigin> | undefined;
+      helperSettingsHostFixture.submit.mockImplementation(async (_owner, raw, current) => { current(); await Promise.resolve(); origin = currentSettingsOrigin(); return { operation: raw.operation, state: 'completed' }; });
+      const intent = { operation: 'host-operation', admission: 'inert-host-admission', change: { key: 'globalHelperCap', expected: 6, value: 7 } };
+      expect((await request(port, 'POST', '/api/v1/helper-settings/operations', intent)).status).toBe(200);
+      expect(origin).toEqual({ surface: kind === 'desktop' ? 'annex_desktop' : 'mobile' });
+      const owner = helperSettingsHostFixture.submit.mock.calls[0][0];
+      expect((await request(port, 'GET', '/api/v1/helper-settings/operations/host-operation')).status).toBe(200);
+      expect(helperSettingsHostFixture.status).toHaveBeenCalledWith(owner, 'host-operation', expect.any(Function));
+    });
+    it('rejects original pairing retirement before a queued mocked helper write', async () => {
+      const { port } = await startAndPair(); let release!: () => void; const effect = vi.fn();
+      helperSettingsHostFixture.submit.mockImplementation(async (_owner, _raw, current) => { await new Promise<void>(resolve => { release = resolve; }); current(); effect(); return { state: 'completed' }; });
+      const pending = request(port, 'POST', '/api/v1/helper-settings/operations', { operation: 'fixture', change: {} });
+      await vi.waitFor(() => expect(release).toBeTypeOf('function'));
+      vi.mocked(annexPeers.getPeer).mockReturnValue({ ...TEST_CONTROLLER, pairingId: 'replacement-pair' }); release();
+      const response = await pending; expect(response.status).toBe(403); expect(response.body).toContain('helper_settings_authorization_revoked'); expect(effect).not.toHaveBeenCalled();
     });
   });
 
@@ -4135,7 +4185,7 @@ describe('annex-server', () => {
     const { port, token } = await startAndPair();
     const body = JSON.parse((await request(port, 'GET', '/api/v1/mobile/capabilities', undefined, authHeaders(token))).body);
     expect(body.commands).toEqual(expect.arrayContaining(['helper.approve', 'helper.decline']));
-    expect(body.helperRequests).toEqual({ version: 1, snapshotField: 'helperRequests', commands: ['helper.approve', 'helper.decline'] });
+    expect(body.helperRequests).toEqual({ version: 1, snapshotField: 'helperRequests', commands: ['helper.approve', 'helper.decline'], followUps: ['recheck', 'sleep'] });
   });
 
   it('lists helper requests in the snapshot from the projects and their agents (#159)', async () => {
@@ -11648,6 +11698,16 @@ describe('annex-server', () => {
       release(); await done; const result = pending ? await pending : undefined;
       expect(effect).toHaveBeenCalledTimes(mode === 'unchanged' ? 1 : 0);
       if (mode === 'unchanged') expect(result).toMatchObject({ status: 200, body: { outcome: 'applied' } });
+    });
+
+    it('startup status keeps the normal reverse read route authenticated and bounded', async () => {
+      await startAndPair(); const link = targetLink();
+      recordStartupChoice(true); markStartupReady();
+      try {
+        const answer = await link.ask('GET', '/api/v1/app/startup');
+        expect(answer.status).toBe(200); expect(answer.headers?.['cache-control']).toBe('no-store');
+        expect(answer.body).toEqual({ version: 1, generation: expect.any(String), phase: 'ready', decisionRequired: false, safeMode: true });
+      } finally { recordStartupChoice(false); }
     });
 
     it('HOST15 sound import uses the same original pairing over its owned reverse link and GET-only recovery', async () => {

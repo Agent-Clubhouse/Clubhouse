@@ -568,7 +568,7 @@ export const IPC = {
     FORGET_ALL_SATELLITES: 'annex-client:forget-all-satellites',
     FILE_TREE: 'annex-client:file-tree',
     HUMAN_ACTIONS: 'annex-client:human-actions',
-    SOUND_PACK_IMPORTS: 'annex-client:sound-pack-imports',
+    HUMAN_HELPER_SETTINGS: 'annex-client:human-helper-settings',
     FILE_READ: 'annex-client:file-read',
     PTY_SPAWN_SHELL: 'annex-client:pty-spawn-shell',
     PTY_CLOSE_SHELL: 'annex-client:pty-close-shell',
@@ -616,6 +616,8 @@ export const IPC = {
     /** Give an agent lead or admin on a satellite group project (#3360). */
     GP_SET_ROLE: 'annex-client:gp-set-role',
     HOST_AVAILABILITY: 'annex-client:host-availability',
+    STARTUP_STATUS: 'annex-client:startup-status',
+    SOUND_PACK_IMPORTS: 'annex-client:sound-pack-imports',
   },
   GROUP_PROJECT: {
     CREATE: 'group-project:create',

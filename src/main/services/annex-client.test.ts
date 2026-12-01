@@ -1198,7 +1198,7 @@ describe('annex-client', () => {
       });
       annexClient.startClient();
       const control = sockets.find((socket) => socket.url.endsWith('/control'));
-      const main = sockets.find((socket) => socket.url.includes('/ws?client=desktop&snapshotMin=2&snapshotMax=2'));
+      const main = sockets.find((socket) => socket.url.includes('/ws?client=desktop&snapshotMin=2&snapshotMax=2&approvalFeatures=delete-review-mode'));
       if (!control || !main) throw new Error('Expected independent control and main dials');
       const openControl = (socket = control) => {
         const tlsSocket = new tls.TLSSocket(new NetSocket());
@@ -1333,14 +1333,14 @@ describe('annex-client', () => {
       fixture.openControl();
       fixture.main.close(1006);
       annexClient.retry(fixture.fingerprint);
-      const firstRetry = fixture.sockets.filter((socket) => socket.url.includes('/ws?client=desktop&snapshotMin=2&snapshotMax=2'))[1];
+      const firstRetry = fixture.sockets.filter((socket) => socket.url.includes('/ws?client=desktop&snapshotMin=2&snapshotMax=2&approvalFeatures=delete-review-mode'))[1];
       if (!firstRetry) throw new Error('Expected the first main retry');
       const request = { destroy: vi.fn() };
       const response = Object.assign(new EventEmitter(), { statusCode: 401 });
       firstRetry.emit('unexpected-response', request, response);
       annexClient.disconnect(fixture.fingerprint);
       annexClient.retry(fixture.fingerprint);
-      const replacement = fixture.sockets.filter((socket) => socket.url.includes('/ws?client=desktop&snapshotMin=2&snapshotMax=2'))[2];
+      const replacement = fixture.sockets.filter((socket) => socket.url.includes('/ws?client=desktop&snapshotMin=2&snapshotMax=2&approvalFeatures=delete-review-mode'))[2];
       if (!replacement) throw new Error('Expected a replacement main connection');
       const replacementControl = fixture.sockets.filter((socket) => socket.url.endsWith('/control'))[1];
       if (!replacementControl) throw new Error('Expected a replacement control connection');
@@ -1966,7 +1966,7 @@ describe('annex-client', () => {
       expect(sat?.state).toBe('disconnected');
       expect(sat?.problem?.code).toBe(problem);
       expect(vi.mocked(WsMock).mock.results.at(-1)!.value.terminate).toHaveBeenCalledOnce();
-      expect(vi.mocked(WsMock).mock.calls.at(-1)![0]).toContain('snapshotMin=2&snapshotMax=2');
+      expect(vi.mocked(WsMock).mock.calls.at(-1)![0]).toContain('snapshotMin=2&snapshotMax=2&approvalFeatures=delete-review-mode');
       // Frames queued on the retired socket cannot revive the cached snapshot.
       messageHandler!(JSON.stringify({ type: 'snapshot', payload: { ...accepted, lastSeq: 99 } }));
       expect(annexClient.getSatellite(FINGERPRINT)?.snapshot?.lastSeq).toBe(7);
@@ -4262,7 +4262,7 @@ describe('annex-client', () => {
       await discover();
       expect(annexTls.createPinnedTlsClientOptions).toHaveBeenCalledWith(LOCAL_IDENTITY, { certPem: 'SATELLITE-PEM', fingerprint: 'AB:CD' });
       const [url, options] = WebSocketMock.mock.calls.at(-1)!;
-      expect(url).toBe('wss://192.168.1.50:9000/ws?client=desktop&snapshotMin=2&snapshotMax=2');
+      expect(url).toBe('wss://192.168.1.50:9000/ws?client=desktop&snapshotMin=2&snapshotMax=2&approvalFeatures=delete-review-mode');
       expect(options).toMatchObject({ pinned: true });
       expect(options).toHaveProperty('headers', { 'x-clubhouse-client': serializeAnnexClientHeader(localAnnexClientInfo()) });
     });
@@ -4379,7 +4379,7 @@ describe('annex-client', () => {
       expect(WebSocketMock).toHaveBeenCalledTimes(1);
       await bonjourFindCallback!(makeService({ addresses: ['10.9.9.9'] }));
       expect(WebSocketMock).toHaveBeenCalledTimes(2);
-      expect(WebSocketMock.mock.calls.at(-1)![0]).toBe('wss://10.9.9.9:9000/ws?client=desktop&snapshotMin=2&snapshotMax=2');
+      expect(WebSocketMock.mock.calls.at(-1)![0]).toBe('wss://10.9.9.9:9000/ws?client=desktop&snapshotMin=2&snapshotMax=2&approvalFeatures=delete-review-mode');
     });
 
     it('waits for a retry when the satellite certificate is not valid yet (a clock difference)', async () => {
@@ -4425,7 +4425,7 @@ describe('annex-client', () => {
       await discover('192.168.1.50');
       sockets[0].handlers.error(new Error('ECONNREFUSED'));
       await bonjourFindCallback!(makeService({ addresses: ['10.9.9.9'] }));
-      expect(WebSocketMock.mock.calls.at(-1)![0]).toBe('wss://10.9.9.9:9000/ws?client=desktop&snapshotMin=2&snapshotMax=2');
+      expect(WebSocketMock.mock.calls.at(-1)![0]).toBe('wss://10.9.9.9:9000/ws?client=desktop&snapshotMin=2&snapshotMax=2&approvalFeatures=delete-review-mode');
       expect(WebSocketMock.mock.calls.at(-1)![1]).toMatchObject({ pinned: true });
     });
 
@@ -4483,7 +4483,7 @@ describe('annex-client', () => {
       expect(sockets).toHaveLength(0);
       peer = { ...peer, networkPending: undefined };
       annexClient.connect(FP);
-      expect(sockets.map((s) => s.url)).toEqual(['wss://10.0.0.5:9443/ws?client=desktop&snapshotMin=2&snapshotMax=2']);
+      expect(sockets.map((s) => s.url)).toEqual(['wss://10.0.0.5:9443/ws?client=desktop&snapshotMin=2&snapshotMax=2&approvalFeatures=delete-review-mode']);
       vi.useRealTimers();
     });
 
@@ -4506,14 +4506,14 @@ describe('annex-client', () => {
 
     it('connects to a paired satellite at its remembered address at startup, without waiting for discovery', () => {
       annexClient.startClient();
-      expect(sockets.map((x) => x.url)).toEqual(['wss://10.0.0.4:9443/ws?client=desktop&snapshotMin=2&snapshotMax=2']);
+      expect(sockets.map((x) => x.url)).toEqual(['wss://10.0.0.4:9443/ws?client=desktop&snapshotMin=2&snapshotMax=2&approvalFeatures=delete-review-mode']);
       expect(annexClient.getSatellite(FP)).toMatchObject({ state: 'connecting', host: '10.0.0.4', mainPort: 9443 });
     });
 
     it('connects to a satellite reachable only by a typed host', () => {
       peer = { ...base, typedHost: 'studio.tail1234.ts.net', mainPort: 9443 };
       annexClient.startClient();
-      expect(sockets.map((x) => x.url)).toEqual(['wss://studio.tail1234.ts.net:9443/ws?client=desktop&snapshotMin=2&snapshotMax=2']);
+      expect(sockets.map((x) => x.url)).toEqual(['wss://studio.tail1234.ts.net:9443/ws?client=desktop&snapshotMin=2&snapshotMax=2&approvalFeatures=delete-review-mode']);
     });
 
     it('leaves a satellite with no address at all to discovery, and one that needs pairing alone', () => {
@@ -4537,13 +4537,13 @@ describe('annex-client', () => {
       annexClient.startClient();
       sockets[0].handlers.error(refused());
       await vi.advanceTimersByTimeAsync(300);
-      expect(sockets.map((x) => x.url)).toEqual(['wss://10.0.0.4:9443/ws?client=desktop&snapshotMin=2&snapshotMax=2', 'wss://10.0.0.5:9443/ws?client=desktop&snapshotMin=2&snapshotMax=2']);
+      expect(sockets.map((x) => x.url)).toEqual(['wss://10.0.0.4:9443/ws?client=desktop&snapshotMin=2&snapshotMax=2&approvalFeatures=delete-review-mode', 'wss://10.0.0.5:9443/ws?client=desktop&snapshotMin=2&snapshotMax=2&approvalFeatures=delete-review-mode']);
       // Both failed: wait for the backoff (1s at attempt one), then start over at the first.
       sockets[1].handlers.error(refused());
       await vi.advanceTimersByTimeAsync(300);
       expect(sockets).toHaveLength(2);
       await vi.advanceTimersByTimeAsync(1_000);
-      expect(sockets[2].url).toBe('wss://10.0.0.4:9443/ws?client=desktop&snapshotMin=2&snapshotMax=2');
+      expect(sockets[2].url).toBe('wss://10.0.0.4:9443/ws?client=desktop&snapshotMin=2&snapshotMax=2&approvalFeatures=delete-review-mode');
       // And it doesn't stop after one round.
       sockets[2].handlers.error(refused());
       await vi.advanceTimersByTimeAsync(300);
@@ -4556,12 +4556,12 @@ describe('annex-client', () => {
       vi.useFakeTimers();
       peer = { ...base, knownHosts: ['127.0.0.1', '10.0.0.4'], hostPorts: { '127.0.0.1': 7443, '10.0.0.4': 9443 }, mainPort: 9443 };
       annexClient.startClient();
-      expect(sockets[0].url).toBe('wss://127.0.0.1:7443/ws?client=desktop&snapshotMin=2&snapshotMax=2');
+      expect(sockets[0].url).toBe('wss://127.0.0.1:7443/ws?client=desktop&snapshotMin=2&snapshotMax=2&approvalFeatures=delete-review-mode');
       sockets[0].handlers.error(refused());
       expect(annexClient.getSatellite(FP)?.lastError).toMatch(/local forward is running/);
       expect(annexClient.getSatellite(FP)?.problem?.action).toMatch(/local forward is running/);
       await vi.advanceTimersByTimeAsync(250);
-      expect(sockets[1].url).toBe('wss://10.0.0.4:9443/ws?client=desktop&snapshotMin=2&snapshotMax=2');
+      expect(sockets[1].url).toBe('wss://10.0.0.4:9443/ws?client=desktop&snapshotMin=2&snapshotMax=2&approvalFeatures=delete-review-mode');
     });
 
     it('reaches the legacy direct port after an older build leaves a stale per-host port', async () => {
@@ -4571,10 +4571,10 @@ describe('annex-client', () => {
         hostPorts: { '10.0.0.4': 9443, '127.0.0.1': 7443 }, mainPort: 9000,
       };
       annexClient.startClient();
-      expect(sockets[0].url).toBe('wss://10.0.0.4:9443/ws?client=desktop&snapshotMin=2&snapshotMax=2');
+      expect(sockets[0].url).toBe('wss://10.0.0.4:9443/ws?client=desktop&snapshotMin=2&snapshotMax=2&approvalFeatures=delete-review-mode');
       sockets[0].handlers.error(refused());
       await vi.advanceTimersByTimeAsync(250);
-      expect(sockets[1].url).toBe('wss://10.0.0.4:9000/ws?client=desktop&snapshotMin=2&snapshotMax=2');
+      expect(sockets[1].url).toBe('wss://10.0.0.4:9000/ws?client=desktop&snapshotMin=2&snapshotMax=2&approvalFeatures=delete-review-mode');
       sockets[1].handlers.open();
       expect(annexPeers.noteReached).toHaveBeenLastCalledWith(FP, '10.0.0.4', 9000);
     });
@@ -4584,7 +4584,7 @@ describe('annex-client', () => {
       mockHttpGetIdentity({ fingerprint: FP, alias: 'Studio', icon: 'server', color: 'green', publicKey: 'sat-pk' });
       annexClient.startClient();
       await bonjourFindCallback!(makeService({ addresses: ['fe80::1', '2001:db8::5'], referer: { address: 'fe80::1' } }));
-      expect(sockets.map((x) => x.url)).toEqual(['wss://[2001:db8::5]:9000/ws?client=desktop&snapshotMin=2&snapshotMax=2']);
+      expect(sockets.map((x) => x.url)).toEqual(['wss://[2001:db8::5]:9000/ws?client=desktop&snapshotMin=2&snapshotMax=2&approvalFeatures=delete-review-mode']);
     });
 
     it('remembers an address the device announced as shared, and a known one without saying so (#3608)', async () => {
@@ -4608,7 +4608,7 @@ describe('annex-client', () => {
       expect(await annexClient.setSatelliteHost(FP, 'studio.tail1234.ts.net')).toEqual({ ok: true });
       expect(annexTls.verifyPinnedEndpoint).toHaveBeenCalledWith('studio.tail1234.ts.net', 9443, { pinned: true }, annexClient.ROUTE_CHECK_TIMEOUT_MS);
       expect(annexPeers.commitVerifiedRoute).toHaveBeenCalledWith(FP, expect.objectContaining({ fingerprint: FP, tlsCertificateFingerprint: 'AB:CD' }), 'studio.tail1234.ts.net:9443', 'studio.tail1234.ts.net');
-      expect(sockets.at(-1)!.url).toBe('wss://studio.tail1234.ts.net:9443/ws?client=desktop&snapshotMin=2&snapshotMax=2');
+      expect(sockets.at(-1)!.url).toBe('wss://studio.tail1234.ts.net:9443/ws?client=desktop&snapshotMin=2&snapshotMax=2&approvalFeatures=delete-review-mode');
       expect(annexClient.satelliteAddress(FP)).toBe('studio.tail1234.ts.net:9443');
       expect(await annexClient.setSatelliteHost(FP, '')).toEqual({ ok: true });
       expect(annexPeers.setTypedHost).toHaveBeenLastCalledWith(FP, undefined);
@@ -4825,7 +4825,7 @@ describe('annex-client', () => {
         vi.useFakeTimers();
         peer = { ...base, role: 'member', kind: 'desktop', typedHost: '127.0.0.1:7555', mainPort: 9443 };
         annexClient.startClient();
-        expect(sockets[0].url).toBe('wss://127.0.0.1:7555/ws?client=desktop&snapshotMin=2&snapshotMax=2');
+        expect(sockets[0].url).toBe('wss://127.0.0.1:7555/ws?client=desktop&snapshotMin=2&snapshotMax=2&approvalFeatures=delete-review-mode');
         sockets[0].handlers.open();
         expect(annexClient.getSatellite(FP)?.state).toBe('connected');
         // The forward drops: refused, and the advice names the local forward.
@@ -4836,7 +4836,7 @@ describe('annex-client', () => {
         expect(annexClient.getSatellite(FP)?.needsPairing).toBeFalsy();
         // It comes back: the same saved address is tried again and connects.
         await vi.advanceTimersByTimeAsync(60_000);
-        expect(sockets.at(-1)!.url).toBe('wss://127.0.0.1:7555/ws?client=desktop&snapshotMin=2&snapshotMax=2');
+        expect(sockets.at(-1)!.url).toBe('wss://127.0.0.1:7555/ws?client=desktop&snapshotMin=2&snapshotMax=2&approvalFeatures=delete-review-mode');
         sockets.at(-1)!.handlers.open();
         expect(annexClient.getSatellite(FP)?.state).toBe('connected');
       });
@@ -4846,13 +4846,13 @@ describe('annex-client', () => {
         annexClient.setOwnListenerPortsProvider(() => ({ mainPort: 7443, pairingPort: 7444 }));
         peer = { ...base, knownHosts: ['127.0.0.1', '10.0.0.4'], hostPorts: { '127.0.0.1': 7443, '10.0.0.4': 9443 }, mainPort: 9443 };
         annexClient.startClient();
-        expect(sockets[0].url).toBe('wss://127.0.0.1:7443/ws?client=desktop&snapshotMin=2&snapshotMax=2');
+        expect(sockets[0].url).toBe('wss://127.0.0.1:7443/ws?client=desktop&snapshotMin=2&snapshotMax=2&approvalFeatures=delete-review-mode');
         sockets[0].handlers.error(mismatch());
         expect(annexClient.getSatellite(FP)).toMatchObject({ state: 'disconnected', problem: { code: 'own-listener', message: expect.stringMatching(/port 7443.*own Annex port/) } });
         expect(annexClient.getSatellite(FP)?.needsPairing).toBeFalsy();
         await vi.advanceTimersByTimeAsync(300);
         // The other address is still tried; a mismatch there alone does not stop reconnecting.
-        expect(sockets[1].url).toBe('wss://10.0.0.4:9443/ws?client=desktop&snapshotMin=2&snapshotMax=2');
+        expect(sockets[1].url).toBe('wss://10.0.0.4:9443/ws?client=desktop&snapshotMin=2&snapshotMax=2&approvalFeatures=delete-review-mode');
         sockets[1].handlers.error(mismatch());
         expect(annexClient.getSatellite(FP)).toMatchObject({ needsPairing: true, problem: { code: 'cert-mismatch' } });
       });
@@ -4864,11 +4864,11 @@ describe('annex-client', () => {
       vi.useFakeTimers();
       mockHttpGetIdentity({ fingerprint: FP, alias: 'Studio', icon: 'server', color: 'green', publicKey: 'sat-pk' });
       annexClient.startClient();
-      expect(sockets[0].url).toBe('wss://10.0.0.4:9443/ws?client=desktop&snapshotMin=2&snapshotMax=2');
+      expect(sockets[0].url).toBe('wss://10.0.0.4:9443/ws?client=desktop&snapshotMin=2&snapshotMax=2&approvalFeatures=delete-review-mode');
       await bonjourFindCallback!(makeService({ addresses: ['192.168.1.77'], port: 9443 }));
       sockets[0].handlers.error(refused());
       await vi.advanceTimersByTimeAsync(300);
-      expect(sockets.map((x) => x.url)).toEqual(['wss://10.0.0.4:9443/ws?client=desktop&snapshotMin=2&snapshotMax=2', 'wss://192.168.1.77:9443/ws?client=desktop&snapshotMin=2&snapshotMax=2']);
+      expect(sockets.map((x) => x.url)).toEqual(['wss://10.0.0.4:9443/ws?client=desktop&snapshotMin=2&snapshotMax=2&approvalFeatures=delete-review-mode', 'wss://192.168.1.77:9443/ws?client=desktop&snapshotMin=2&snapshotMax=2&approvalFeatures=delete-review-mode']);
     });
 
     it('moves on when one of several addresses shows another certificate, and stops only when all do', async () => {
@@ -4877,7 +4877,7 @@ describe('annex-client', () => {
       sockets[0].handlers.error(mismatch());
       expect(annexClient.getSatellite(FP)?.needsPairing).toBeUndefined();
       await vi.advanceTimersByTimeAsync(300);
-      expect(sockets[1].url).toBe('wss://10.0.0.5:9443/ws?client=desktop&snapshotMin=2&snapshotMax=2');
+      expect(sockets[1].url).toBe('wss://10.0.0.5:9443/ws?client=desktop&snapshotMin=2&snapshotMax=2&approvalFeatures=delete-review-mode');
       sockets[1].handlers.error(mismatch());
       expect(annexClient.getSatellite(FP)).toMatchObject({ needsPairing: true, problem: { code: 'cert-mismatch' } });
     });
@@ -4889,7 +4889,7 @@ describe('annex-client', () => {
       expect(annexClient.getSatellite(FP)?.needsPairing).toBe(true);
       committing();
       expect((await annexClient.setSatelliteHost(FP, 'studio.tail1234.ts.net')).ok).toBe(true);
-      expect(sockets.at(-1)!.url).toBe('wss://studio.tail1234.ts.net:9443/ws?client=desktop&snapshotMin=2&snapshotMax=2');
+      expect(sockets.at(-1)!.url).toBe('wss://studio.tail1234.ts.net:9443/ws?client=desktop&snapshotMin=2&snapshotMax=2&approvalFeatures=delete-review-mode');
     });
 
     it('asks for a port when it has never reached the satellite', async () => {
@@ -4908,7 +4908,7 @@ describe('annex-client', () => {
     it('keeps a typed address as typed: connecting through it is not remembered as a found address', () => {
       peer = { ...base, typedHost: 'studio:7000', mainPort: 9443 };
       annexClient.startClient();
-      expect(sockets[0].url).toBe('wss://studio:7000/ws?client=desktop&snapshotMin=2&snapshotMax=2');
+      expect(sockets[0].url).toBe('wss://studio:7000/ws?client=desktop&snapshotMin=2&snapshotMax=2&approvalFeatures=delete-review-mode');
       sockets[0].handlers.open();
       expect(annexPeers.noteReached).not.toHaveBeenCalled();
       expect(annexPeers.updateLastSeen).toHaveBeenCalledWith(FP);
@@ -4944,7 +4944,7 @@ describe('annex-client', () => {
       expect(sockets).toHaveLength(0);
       peer = { ...base, role: 'member', knownHosts: ['10.0.0.8'], mainPort: 9443 };
       annexClient.connect(FP);
-      expect(sockets.map((x) => x.url)).toEqual(['wss://10.0.0.8:9443/ws?client=desktop&snapshotMin=2&snapshotMax=2']);
+      expect(sockets.map((x) => x.url)).toEqual(['wss://10.0.0.8:9443/ws?client=desktop&snapshotMin=2&snapshotMax=2&approvalFeatures=delete-review-mode']);
     });
 
     it('forgetting a network member removes it everywhere first (#3061)', async () => {
@@ -5211,6 +5211,20 @@ describe('annex-client', () => {
       });
     });
 
+    describe('selected-host helper settings transport (#4000)', () => {
+      beforeEach(() => { vi.mocked(annexPeers.getPeer).mockReturnValue({ fingerprint: FP, role: 'satellite', kind: 'desktop', tlsCertificateFingerprint: 'pin' } as never); });
+      it('reads and changes only the selected host helper defaults using bounded dedicated routes', async () => {
+        const settings = { defaultTemplate: 'host-template', templateChoice: false, globalHelperCap: 6, templates: [{ id: 'host-template', name: 'Host template' }] };
+        const admission = { operation: 'fixture', admission: 'inert' };
+        answers.push({ status: 200, body: settings }, { status: 200, body: admission }, { status: 200, body: { operation: 'fixture', state: 'completed' } }, { status: 200, body: { operation: 'fixture', state: 'completed' } });
+        expect(await annexClient.requestHelperSettings(FP)).toEqual(settings); expect(await annexClient.requestHelperSettingsAdmission(FP)).toEqual(admission);
+        const intent = { ...admission, change: { key: 'templateChoice' as const, value: true, expected: false } };
+        await annexClient.submitHelperSettingsIntent(FP, intent); await annexClient.requestHelperSettingsOutcome(FP, 'fixture');
+        expect(requests.map(r => [r.method, new URL(r.url).pathname])).toEqual([['GET', '/api/v1/helper-settings'], ['GET', '/api/v1/helper-settings/admission'], ['POST', '/api/v1/helper-settings/operations'], ['GET', '/api/v1/helper-settings/operations/fixture']]);
+        expect(requests[2].body).toEqual(intent);
+      });
+    });
+
     describe('remote image transport (#2398)', () => {
       const ref = `${'a'.repeat(64)}.png`;
       const png = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
@@ -5413,6 +5427,14 @@ describe('annex-client', () => {
         vi.mocked(annexControl.request).mockRejectedValueOnce(new annexControl.ControlRequestError('transport_unavailable', true, 'lost-operation'));
         await expect(annexClient.submitActionsIntent(FP, { ...intent, operation: 'separate-fixture' })).rejects.toThrow();
         expect(annexControl.request).toHaveBeenCalledTimes(2); expect(https.request).not.toHaveBeenCalled();
+      });
+
+      it('routes helper settings through the owned reverse stream without a return dial', async () => {
+        const intent = { operation: 'fixture', admission: 'inert', change: { key: 'globalHelperCap' as const, expected: 6, value: 7 } };
+        vi.mocked(annexControl.request).mockResolvedValue({ status: 200, headers: {}, body: Buffer.from(JSON.stringify({ operation: 'fixture', state: 'completed' })) });
+        expect(await annexClient.submitHelperSettingsIntent(FP, intent)).toEqual({ operation: 'fixture', state: 'completed' });
+        expect(annexControl.request).toHaveBeenCalledWith(FP, expect.objectContaining({ method: 'POST', path: '/api/v1/helper-settings/operations', body: JSON.stringify(intent) }), expect.objectContaining({ signal: expect.any(AbortSignal) }));
+        expect(https.request).not.toHaveBeenCalled();
       });
 
       it('routes remote image refs and raw upload bytes through the existing reverse lease and bulk request', async () => {

@@ -23,6 +23,8 @@ vi.mock('../services/annex-peers', () => ({
 vi.mock('../util/ipc-broadcast', () => ({ onWindowBroadcast: () => () => {}, broadcastToAllWindows: vi.fn() }));
 
 vi.mock('../services/annex-client', () => ({
+  requestHelperSettings: vi.fn(async () => ({})), requestHelperSettingsAdmission: vi.fn(async () => ({ operation: 'fixture', admission: 'inert' })),
+  submitHelperSettingsIntent: vi.fn(async () => ({ state: 'completed' })), requestHelperSettingsOutcome: vi.fn(async () => ({ state: 'completed' })),
   requestSoundPackImportCapabilities: vi.fn(async () => ({ supported: true })), requestSoundPackImportCatalog: vi.fn(async () => ({ packs: [] })),
   reviewSoundPackImport: vi.fn(async () => ({ operation: 'inert' })), submitSoundPackImport: vi.fn(async () => ({ state: 'pending' })),
   requestSoundPackImportOutcome: vi.fn(async () => ({ state: 'completed' })),
@@ -166,6 +168,17 @@ describe('annex-client-handlers', () => {
     expect(annexClient.submitActionsIntent).toHaveBeenCalledTimes(1);
     await handler(event, 'selected-host', 'status', 'fixture');
     expect(annexClient.requestActionsOutcome).toHaveBeenCalledWith('selected-host', 'fixture');
+  });
+  it('keeps helper settings calls on the selected host behind the same local main-frame human boundary', async () => {
+    const frame = {}, event = { sender: { mainFrame: frame }, senderFrame: frame };
+    const handler = handlers.get(IPC.ANNEX_CLIENT.HUMAN_HELPER_SETTINGS)!;
+    await handler(event, 'selected-host', 'read'); expect(annexClient.requestHelperSettings).toHaveBeenCalledWith('selected-host');
+    await handler(event, 'selected-host', 'admission'); expect(annexClient.requestHelperSettingsAdmission).toHaveBeenCalledWith('selected-host');
+    const intent = { operation: 'fixture', admission: 'inert', change: { key: 'templateChoice', expected: false, value: true } };
+    await handler(event, 'selected-host', 'submit', intent); expect(annexClient.submitHelperSettingsIntent).toHaveBeenCalledWith('selected-host', intent);
+    await expect(handler({ ...event, senderFrame: {} }, 'selected-host', 'submit', intent)).rejects.toThrow('helper_settings_human_window_required');
+    expect(annexClient.submitHelperSettingsIntent).toHaveBeenCalledTimes(1);
+    await handler(event, 'selected-host', 'status', 'fixture'); expect(annexClient.requestHelperSettingsOutcome).toHaveBeenCalledWith('selected-host', 'fixture');
   });
 
   it('HOST15 limits sound import to main-frame humans and parsed recognized files without a local picker fallback', async () => {
@@ -579,9 +592,31 @@ describe('annex-client-handlers', () => {
     await vi.waitFor(() => expect(release).toBeTypeOf('function')); sender.emit('destroyed'); release(); await rejected;
     expect(effect).not.toHaveBeenCalled();
   });
-
+  it('keeps startup probing under the original main-frame human window and selected fingerprint', async () => {
+    const sender = Object.assign(new EventEmitter(), { mainFrame: {} });
+    vi.mocked(BrowserWindow.fromWebContents).mockReturnValue({} as never);
+    let release!: () => void;
+    startupProbe.mockImplementationOnce(async (_host, current, signal) => {
+      await new Promise<void>(resolve => { release = resolve; }); expect(signal.aborted).toBe(true); current(); return {};
+    });
+    const pending = handlers.get(IPC.ANNEX_CLIENT.STARTUP_STATUS)!({ sender, senderFrame: sender.mainFrame }, 'chosen-host');
+    const rejected = expect(pending).rejects.toThrow('startup_human_window_required');
+    await vi.waitFor(() => expect(release).toBeTypeOf('function')); sender.emit('destroyed'); release(); await rejected;
+    expect(startupProbe).toHaveBeenCalledWith('chosen-host', expect.any(Function), expect.any(AbortSignal));
+    expect(sender.listenerCount('destroyed')).toBe(0);
+  });
+  it('refuses startup probes from a subframe or an unowned window without transport', async () => {
+    const handler = handlers.get(IPC.ANNEX_CLIENT.STARTUP_STATUS)!, sender = { mainFrame: {} };
+    await expect(handler({ sender, senderFrame: {} }, 'host')).rejects.toThrow('startup_human_window_required');
+    vi.mocked(BrowserWindow.fromWebContents).mockReturnValue(null);
+    await expect(handler({ sender, senderFrame: sender.mainFrame }, 'host')).rejects.toThrow('startup_human_window_required');
+    expect(startupProbe).not.toHaveBeenCalled();
+  });
 });
 
 
 const availabilityIpc = vi.hoisted(() => ({ read: vi.fn(() => ({})), change: vi.fn(async (_raw: unknown, current: () => void) => { current(); return {}; }) }));
 vi.mock('../services/host-availability-host', () => ({ hostAvailability: { read: availabilityIpc.read }, changeHostAvailability: availabilityIpc.change }));
+
+const startupProbe = vi.hoisted(() => vi.fn(async (_host: string, current: () => void, _signal: AbortSignal) => { current(); return {}; }));
+vi.mock('../services/annex-startup-probe', () => ({ probeStartupStatus: startupProbe }));

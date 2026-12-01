@@ -131,7 +131,7 @@ describe('answering another computer’s request from the lead (#3354)', () => {
     expect(senders).toEqual(['services/annex-client.ts', 'services/dispatcher-lead-approvals.ts']);
     // Grant answers keep the dedicated human UI path and its reviewed digest.
     const client = fs.readFileSync(path.join(root, 'services', 'annex-client.ts'), 'utf8');
-    expect(client.match(/'grant\.answer'/g)).toHaveLength(1);
+    expect(client.match(/type: 'grant\.answer'/g)).toHaveLength(1);
     const sender = client.slice(client.indexOf('export function answerRemoteGrantRequest('));
     expect(sender.slice(0, sender.indexOf('\n}\n')).includes("'grant.answer'")).toBe(true);
     expect(DESKTOP_REMOTE_COMMANDS).not.toContain('grant.answer');
