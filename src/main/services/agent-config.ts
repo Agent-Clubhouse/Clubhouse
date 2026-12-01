@@ -241,6 +241,7 @@ interface CacheEntry {
   revision: number;
   flushTimer: ReturnType<typeof setTimeout> | null;
   pendingFlush: Promise<void> | null;
+  flushFailures: number;
   /** Filesystem identity of the project directory (see projectIdentity). */
   identity?: string;
 }
@@ -432,6 +433,10 @@ async function copyIconsForReassignedAgents(reassigned: Array<{ agent: DurableAg
 
 /** How long to wait before flushing dirty cache entries to disk (ms) */
 const FLUSH_DELAY_MS = 100;
+// One timer per dirty entry, capped at one background attempt every 30s after
+// repeated failures. Explicit/shutdown flushes bypass the backoff entirely.
+const FLUSH_RETRY_DELAYS_MS = [250, 1_000, 5_000, 30_000];
+const FLUSH_RETRY_CODES = new Set(['EPERM', 'EACCES', 'EBUSY', 'EIO', 'ENOSPC', 'EMFILE', 'ENFILE', 'ETIMEDOUT', 'EAGAIN']);
 
 // ---------------------------------------------------------------------------
 // Agent config validation — catches ghost agents and corruption early
@@ -772,6 +777,26 @@ async function writeAgentsToDiskSkippingBackup(projectPath: string, agents: Dura
   await writeAgentsToDiskWithOptions(projectPath, agents, { skipBackup: true });
 }
 
+// A registration reader or Windows scanner may still hold the destination.
+// Keep the staged bytes and atomic replacement, and recheck every commit guard
+// after waiting. Match project-store's bounded Windows sharing-error policy.
+const AGENTS_RENAME_DELAYS_MS = [50, 100, 200, 400];
+const AGENTS_RENAME_RETRY_CODES = new Set(['EPERM', 'EACCES', 'EBUSY']);
+async function renameAgentsFile(from: string, to: string, beforeRename: () => void | Promise<void>): Promise<void> {
+  for (let attempt = 0; ; attempt++) {
+    await beforeRename();
+    try {
+      await fsp.rename(from, to);
+      return;
+    } catch (error) {
+      const delay = AGENTS_RENAME_DELAYS_MS[attempt];
+      if (process.platform !== 'win32' || delay === undefined
+        || !AGENTS_RENAME_RETRY_CODES.has((error as NodeJS.ErrnoException | undefined)?.code ?? '')) throw error;
+      await new Promise<void>((resolve) => setTimeout(resolve, delay));
+    }
+  }
+}
+
 class ImportedBackupGuardError extends Error {
   constructor() {
     super('Imported main agent records were committed, but backup storage changed. The committed main record and existing backup were preserved; inspect storage before any further imported writes.');
@@ -784,6 +809,13 @@ async function writeAgentsToDiskWithOptions(
   agents: DurableAgentConfig[],
   options: { skipBackup?: boolean },
 ): Promise<void> {
+  const scope = currentCreationGit();
+  const assertPrimaryStorage = async () => {
+    if (scope?.active === false) throw new Error('Durable creation is no longer active');
+    await scope?.assertCurrent();
+    scope?.assertConsent();
+    scope?.assertFilesystem();
+  };
   const dir = clubhouseDir(projectPath);
   await ensureCreationDirectory(dir);
   ensureConfigWatcher(projectPath);
@@ -807,14 +839,9 @@ async function writeAgentsToDiskWithOptions(
   // main file rename succeeds so a crash can never leave both files corrupt.
   const tmpPath = configPath + '.tmp.' + randomUUID().slice(0, 8);
   await trackOperation('agents.json write', () => persist.timed('agents', async () => {
-    await currentCreationGit()?.assertCurrent();
-    currentCreationGit()?.assertConsent();
-    currentCreationGit()?.assertFilesystem();
+    await assertPrimaryStorage();
     await fsp.writeFile(tmpPath, JSON.stringify(agents, null, 2), 'utf-8');
-    await currentCreationGit()?.assertCurrent();
-    currentCreationGit()?.assertConsent();
-    currentCreationGit()?.assertFilesystem();
-    await fsp.rename(tmpPath, configPath);
+    await renameAgentsFile(tmpPath, configPath, assertPrimaryStorage);
   }));
   // The watcher reports this write, so the backstop check needn't report it again.
   const watched = configWatchers.get(projectPath);
@@ -822,16 +849,17 @@ async function writeAgentsToDiskWithOptions(
 
   if (!skipBackup && previousConfig !== null) {
     const backupTmpPath = backupPath + '.tmp.' + randomUUID().slice(0, 8);
-    const scope = currentCreationGit();
     const assertBackupStorage = () => {
-      try { scope?.assertFilesystem(true); }
+      try {
+        if (scope?.active === false) throw new Error('Durable creation is no longer active');
+        scope?.assertFilesystem(true);
+      }
       catch { throw new ImportedBackupGuardError(); }
     };
     assertBackupStorage();
     try {
       await fsp.writeFile(backupTmpPath, previousConfig, 'utf-8');
-      assertBackupStorage();
-      await fsp.rename(backupTmpPath, backupPath);
+      await renameAgentsFile(backupTmpPath, backupPath, assertBackupStorage);
     } catch (error) {
       if (error instanceof ImportedBackupGuardError) throw error;
       assertBackupStorage();
@@ -1038,6 +1066,7 @@ async function flushEntry(projectPath: string, entry: CacheEntry): Promise<void>
 }
 
 function startFlush(projectPath: string, entry: CacheEntry): Promise<void> {
+  const creationScope = currentCreationGit();
   const flushPromise = (async () => {
     // Share a queued flush with other mutations/barriers in this event-loop turn.
     // pendingFlush is installed before yielding; every waiter still awaits disk.
@@ -1077,6 +1106,7 @@ function startFlush(projectPath: string, entry: CacheEntry): Promise<void> {
     }
     entry.baselineAgents = cloneAgents(agentsToWrite);
     entry.diskSnapshot = JSON.stringify(agentsToWrite);
+    entry.flushFailures = 0;
     if (entry.revision === revision) {
       if (externalAgents) {
         entry.agents = agentsToWrite;
@@ -1095,6 +1125,15 @@ function startFlush(projectPath: string, entry: CacheEntry): Promise<void> {
       appLog('core:agent-config', 'error', 'Failed to write agents.json', {
         meta: { projectPath, error: err instanceof Error ? err.message : String(err) },
       });
+      // A failed deferred write must not strand an acknowledged edit in memory.
+      // Never turn a failed creation/policy guard into an unscoped background
+      // write. Retired entries never retry; explicit/shutdown barriers bypass delay.
+      if (!creationScope && FLUSH_RETRY_CODES.has((err as NodeJS.ErrnoException | undefined)?.code ?? '')
+        && configCache.get(projectPath) === entry && entry.dirty) {
+        const delay = FLUSH_RETRY_DELAYS_MS[entry.flushFailures];
+        entry.flushFailures = Math.min(entry.flushFailures + 1, FLUSH_RETRY_DELAYS_MS.length - 1);
+        scheduleFlush(projectPath, entry, delay);
+      }
       throw err;
     })
     .finally(() => {
@@ -1107,17 +1146,18 @@ function startFlush(projectPath: string, entry: CacheEntry): Promise<void> {
   return flushPromise;
 }
 
-function scheduleFlush(projectPath: string, entry: CacheEntry): void {
+function scheduleFlush(projectPath: string, entry: CacheEntry, delay = FLUSH_DELAY_MS): void {
   if (entry.flushTimer) {
     clearTimeout(entry.flushTimer);
   }
   entry.flushTimer = setTimeout(() => {
+    entry.flushTimer = null;
     void flushEntry(projectPath, entry).catch((err) => {
       appLog('core:agent-config', 'error', 'Debounced agents.json flush failed', {
         meta: { projectPath, error: err instanceof Error ? err.message : String(err) },
       });
     });
-  }, FLUSH_DELAY_MS);
+  }, delay);
 }
 
 async function readAgents(projectPath: string): Promise<DurableAgentConfig[]> {
@@ -1143,6 +1183,7 @@ async function readAgents(projectPath: string): Promise<DurableAgentConfig[]> {
       revision: 0,
       flushTimer: null,
       pendingFlush: null,
+      flushFailures: 0,
       identity,
     };
     configCache.set(projectPath, entry);
@@ -1182,6 +1223,7 @@ async function writeAgents(projectPath: string, agents: DurableAgentConfig[], de
       revision: 0,
       flushTimer: null,
       pendingFlush: null,
+      flushFailures: 0,
     };
     configCache.set(projectPath, entry);
   } else {
