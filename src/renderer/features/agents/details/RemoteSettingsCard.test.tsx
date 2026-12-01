@@ -69,6 +69,23 @@ describe('remote Settings read parity (#3733)', () => {
     expect(window.clubhouse.agent.getDurableConfig).not.toHaveBeenCalled();
   });
 
+  it('shows a failed host read once while expanded and keeps it in the collapsed summary', async () => {
+    const error = 'Couldn’t read settings from the other machine. Try again.';
+    read.mockResolvedValue({ status: 'error' });
+    show();
+    expect(await screen.findByText(error)).toBeInTheDocument();
+    expect(screen.getAllByText(error)).toHaveLength(1);
+    expect(screen.getByRole('status')).toHaveTextContent(error);
+    expect(screen.queryByTestId('details-card-settings-summary')).not.toBeInTheDocument();
+    fireEvent.click(screen.getByTestId('details-card-settings-toggle'));
+    expect(screen.getAllByText(error)).toHaveLength(1);
+    expect(screen.getByTestId('details-card-settings-summary')).toHaveTextContent(error);
+    expect(screen.queryByRole('status')).not.toBeInTheDocument();
+    fireEvent.click(screen.getByTestId('details-card-settings-toggle'));
+    expect(screen.getAllByText(error)).toHaveLength(1);
+    expect(screen.getByRole('status')).toHaveTextContent(error);
+  });
+
   it('keeps the Settings card visible while reading and explains old-host support', async () => {
     let finish!: (x: unknown) => void;
     read.mockImplementationOnce(() => new Promise((resolve) => { finish = resolve; }));
