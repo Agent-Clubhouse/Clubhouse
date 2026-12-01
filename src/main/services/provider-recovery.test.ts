@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from 'vitest';
-import { beginProviderAttempt, getProviderRecovery, noteProviderRecovery, onProviderRecoveryChanged, retireProviderAttempt } from './provider-recovery';
+import { beginProviderAttempt, getProviderRecovery, noteProviderRecovery, onProviderRecoveryChanged, retireProviderAttempt, finishProviderAttempt } from './provider-recovery';
 import { isProviderRecovery, providerRecoveryMessage } from '../../shared/provider-recovery';
 
 describe('provider sign-in recovery status', () => {
@@ -32,6 +32,21 @@ describe('provider sign-in recovery status', () => {
     noteProviderRecovery('retired', old, 'terminal_ready');
     expect(getProviderRecovery('retired')?.state).toBe('login_required');
     expect(getProviderRecovery('retired')?.attemptId).not.toBe(old);
+  });
+  it('does not publish absent status on clean begin/retire and discards settled clean attempts', () => {
+    const changed = vi.fn(); const off = onProviderRecoveryChanged(changed);
+    try {
+      const first = beginProviderAttempt('clean-start', 'claude-code');
+      retireProviderAttempt('clean-start');
+      const current = beginProviderAttempt('clean-start', 'claude-code');
+      expect(changed).not.toHaveBeenCalled();
+      finishProviderAttempt('clean-start', current);
+      noteProviderRecovery('clean-start', current, 'login_required');
+      noteProviderRecovery('clean-start', first, 'login_required');
+      finishProviderAttempt('incidental-quick', undefined);
+      expect(getProviderRecovery('clean-start')).toBeUndefined();
+      expect(changed).not.toHaveBeenCalled();
+    } finally { off(); }
   });
   it('reports terminal failure without treating it as login or chat success', () => {
     const id = beginProviderAttempt('failed', 'copilot-cli');

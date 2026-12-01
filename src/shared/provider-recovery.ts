@@ -27,3 +27,8 @@ export function providerRecoveryMessage(value: ProviderRecovery, host: string): 
     case 'chat_ready': return `${prefix}: a later chat start succeeded. This confirms that chat session started, not an account change.`;
   }
 }
+
+/** Preserve ordinary Dispatcher chat routing unless the host confirms a live recovery PTY. */
+export function isRecoveryTerminal(agent: { status?: string; executionMode?: string; providerRecovery?: unknown }): boolean {
+  return agent.status === 'running' && agent.executionMode === 'pty' && isProviderRecovery(agent.providerRecovery) && agent.providerRecovery.state === 'terminal_ready';
+}

@@ -12,7 +12,9 @@ export function onProviderRecoveryChanged(listener: () => void): () => void { li
 export function beginProviderAttempt(agentId: string, provider: string): string {
   const previous = attempts.get(agentId);
   const hadLogin = previous?.provider === provider && (previous.hadLogin || !!previous.status && previous.status.state !== 'chat_ready');
-  const id = randomUUID(); attempts.set(agentId, { id, provider, hadLogin, ...(hadLogin && previous?.status && { status: { ...previous.status, attemptId: id, state: 'login_required' } }) }); changed(); return id;
+  const id = randomUUID(); attempts.set(agentId, { id, provider, hadLogin, ...(hadLogin && previous?.status && { status: { ...previous.status, attemptId: id, state: 'login_required' } }) });
+  if (previous?.status || attempts.get(agentId)?.status) changed();
+  return id;
 }
 export function getProviderRecovery(agentId: string): ProviderRecovery | undefined {
   const status = attempts.get(agentId)?.status; return status && { ...status };
@@ -31,7 +33,14 @@ export function noteProviderRecovery(agentId: string, attemptId: string, state: 
 export function retireProviderAttempt(agentId: string): void {
   const attempt = attempts.get(agentId);
   if (!attempt) return;
+  const hadStatus = !!attempt.status;
   attempt.id = randomUUID();
   attempt.status = attempt.hadLogin && attempt.status ? { ...attempt.status, attemptId: attempt.id, state: 'login_required' } : undefined;
-  changed();
+  if (hadStatus || attempt.status) changed();
+}
+
+/** Clean starts need no retained recovery record once the attempt has settled. */
+export function finishProviderAttempt(agentId: string, attemptId: string | undefined): void {
+  const attempt = attempts.get(agentId);
+  if (attempt && attempt.id === attemptId && !attempt.status) attempts.delete(agentId);
 }

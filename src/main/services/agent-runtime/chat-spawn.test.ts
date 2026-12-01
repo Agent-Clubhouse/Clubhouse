@@ -1,3 +1,4 @@
+import * as providerRecoveryState from '../provider-recovery';
 import { getProviderRecovery } from '../provider-recovery';
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import * as fs from 'fs';
@@ -813,6 +814,19 @@ require('readline').createInterface({ input: process.stdin }).on('line', line =>
         level: 'info', code: 'login_required',
         message: "Claude Code requires sign-in. Chat did not start. A terminal has been requested for the provider's own login flow; its availability is not yet confirmed.",
       }]);
+    });
+
+    it('#3998 does not retain incidental interactive quick attempts or publish absent recovery status', async () => {
+      drivers();
+      const begin = vi.spyOn(providerRecoveryState, 'beginProviderAttempt');
+      const changed = vi.fn(); const off = providerRecoveryState.onProviderRecoveryChanged(changed);
+      try {
+        const quick = { ...params, agentId: 'incidental-quick-fixture', kind: 'quick' as const, interactive: true };
+        expect(await tryStartChatAgent(quick, provider, undefined, null)).toBe('chat');
+        expect(begin).not.toHaveBeenCalled();
+        expect(changed).not.toHaveBeenCalled();
+        expect(getProviderRecovery(quick.agentId)).toBeUndefined();
+      } finally { off(); begin.mockRestore(); }
     });
 
     it('#3998 a later successful chat start is the recovery confirmation', async () => {

@@ -5,7 +5,7 @@ import { useAnnexClientStore } from '../../../stores/annexClientStore';
 import { useAgentStore } from '../../../stores/agentStore';
 
 /** Selects the existing human terminal control; it sends no login command or approval. */
-export function ProviderRecoveryNotice({ agent, onOpenTerminal }: { agent: Agent; onOpenTerminal?: () => void }) {
+export function ProviderRecoveryNotice({ agent, onOpenTerminal, isSelectionCurrent }: { agent: Agent; onOpenTerminal?: () => void; isSelectionCurrent?: () => boolean }) {
   const remote = isRemoteProjectId(agent.projectId);
   const address = remote ? parseNamespacedId(agent.id) : null;
   const project = remote ? parseNamespacedId(agent.projectId) : null;
@@ -20,13 +20,13 @@ export function ProviderRecoveryNotice({ agent, onOpenTerminal }: { agent: Agent
       const active = useAgentStore.getState().activeAgentId;
       const selected = useRemoteProjectStore.getState().remoteAgents[agent.id];
       const live = useAnnexClientStore.getState().satellites.find((h) => h.id === address!.satelliteId);
-      if (active !== agent.id || live?.state !== 'connected' || selected?.projectId !== agent.projectId
+      if ((isSelectionCurrent ? !isSelectionCurrent() : active !== agent.id) || live?.state !== 'connected' || selected?.projectId !== agent.projectId
         || selected.providerRecovery?.attemptId !== recovery.attemptId || selected.providerRecovery?.state !== 'terminal_ready'
         || selected.executionMode !== 'pty' || selected.status !== 'running') return;
     }
     onOpenTerminal?.();
   };
-  const stale = remote && (current?.projectId !== agent.projectId || current.providerRecovery?.attemptId !== recovery.attemptId || current.providerRecovery?.state !== recovery.state);
+  const stale = !!isSelectionCurrent && !isSelectionCurrent() || remote && (current?.projectId !== agent.projectId || current.providerRecovery?.attemptId !== recovery.attemptId || current.providerRecovery?.state !== recovery.state);
   return <div role="status" data-testid="provider-recovery" className="px-3 py-2 border-b border-surface-0 text-xs text-ctp-subtext0">
     <p>{providerRecoveryMessage(recovery, remote ? host?.alias || 'the selected host' : 'this computer')}</p>
     {(!connected || stale) && <p>{!connected ? 'Host disconnected. This is its last reported status; terminal availability cannot be confirmed.' : 'This launch status is stale. Select the current agent again.'}</p>}

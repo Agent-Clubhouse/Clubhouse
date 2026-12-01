@@ -12,7 +12,7 @@ import { LogRedactor } from '../../../shared/log-redaction';
  * chat agents get status and approvals from the protocol instead.
  */
 
-import { beginProviderAttempt, noteProviderRecovery } from '../provider-recovery';
+import { beginProviderAttempt, noteProviderRecovery, finishProviderAttempt } from '../provider-recovery';
 import { isLoginRequiredError } from './login-error';
 import { assertNoCopilotTerminalHooksForChat } from '../../orchestrators/copilot-hooks-config';
 import { randomUUID } from 'crypto';
@@ -379,7 +379,8 @@ export async function tryStartChatAgent(
   // Durable agents get chat; quick agents stay fire-and-forget unless someone
   // started them to talk to (from a phone), when they follow the same setting.
   if (params.kind !== 'durable' && !(params.kind === 'quick' && params.interactive)) return 'terminal';
-  const recoveryAttempt = beginProviderAttempt(params.agentId, provider.id);
+  const recoveryAttempt = params.kind === 'durable' ? beginProviderAttempt(params.agentId, provider.id) : undefined;
+  try {
   const resolved = resolveRuntimeMode(provider.id, durableConfig?.runtimeMode);
   if (resolved.mode !== 'chat') return 'terminal';
   if (provider.id === 'copilot-cli') await assertNoCopilotTerminalHooksForChat(params.cwd);
@@ -448,6 +449,7 @@ export async function tryStartChatAgent(
   } finally {
     if (inflightStarts.get(params.agentId) === start) inflightStarts.delete(params.agentId);
   }
+  } finally { finishProviderAttempt(params.agentId, recoveryAttempt); }
 }
 
 /** Exactly the environment passed to both a launch probe and session start. */
@@ -464,7 +466,7 @@ async function runChatStart(
   binaryPath: string,
   start: InflightStart,
   facts: ChatStartFacts,
-  recoveryAttempt: string,
+  recoveryAttempt: string | undefined,
   unavailablePreference?: string,
 ): Promise<ChatStartResult> {
   const { signal } = start.controller;
@@ -544,7 +546,7 @@ async function runChatStart(
     checkpoint();
     if (!('error' in outcome)) {
       recordDriverSuccess(key);
-      noteProviderRecovery(params.agentId, recoveryAttempt, 'chat_ready');
+      if (recoveryAttempt) noteProviderRecovery(params.agentId, recoveryAttempt, 'chat_ready');
       const resumeOpen = start.runtime?.getResumeOpen();
       if (resumeOpen) {
         facts.resumeHonored = resumeOpen.honored;
@@ -585,7 +587,7 @@ async function runChatStart(
     }
   }
   facts.reason = facts.attempts[facts.attempts.length - 1]?.reason ?? 'error';
-  if (login) noteProviderRecovery(params.agentId, recoveryAttempt, 'login_required');
+  if (login && recoveryAttempt) noteProviderRecovery(params.agentId, recoveryAttempt, 'login_required');
   if (chatFailsExplicitly(provider.id)) {
     return chatStartFailed(facts, provider.id, skipped.join('; ') || 'the chat session ended before it started');
   }
