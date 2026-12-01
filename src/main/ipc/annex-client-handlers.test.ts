@@ -23,6 +23,8 @@ vi.mock('../util/ipc-broadcast', () => ({ broadcastToAllWindows: vi.fn() }));
 
 vi.mock('../services/annex-client', () => ({
   requestAgentSettings: vi.fn(async () => ({ status: 'offline' })),
+  requestRuntimeInfo: vi.fn(async () => ({ agentId: 'runtime-agent', runtime: 'terminal' })),
+  requestRuntimeSwitch: vi.fn(async () => ({ agentId: 'runtime-agent', runtime: 'chat' })),
   requestMobileRead: vi.fn(async () => ({ settings: {} })),
   answerRemoteChatInteraction: vi.fn(async () => ({ status: 'completed' })),
   answerRemoteHelperRequest: vi.fn(async () => ({ status: 'completed' })),
@@ -225,6 +227,25 @@ describe('annex-client-handlers', () => {
     await handlers.get(IPC.ANNEX_CLIENT.CONTROLLER_CHAT_SESSIONS)!({}, 'peer');
     expect(annexClient.requestControllerChatSessions).toHaveBeenCalledWith('peer');
     expect(annexClient.sendChatCommand).not.toHaveBeenCalled();
+  });
+
+  it('reads the selected host runtime and propagates refusal without a local runtime call', async () => {
+    const handler = handlers.get(IPC.ANNEX_CLIENT.RUNTIME_INFO)!;
+    await expect(handler({}, 'host', 'runtime-agent')).resolves.toEqual({ agentId: 'runtime-agent', runtime: 'terminal' });
+    expect(annexClient.requestRuntimeInfo).toHaveBeenLastCalledWith('host', 'runtime-agent');
+    vi.mocked(annexClient.requestRuntimeInfo).mockRejectedValueOnce(new Error('Host runtime unavailable'));
+    await expect(handler({}, 'host', 'runtime-agent')).rejects.toThrow('Host runtime unavailable');
+    expect(() => handler({}, '', 'runtime-agent')).toThrow();
+  });
+
+  it('switches only the selected remote runtime and forwards the stale-state precondition', async () => {
+    const handler = handlers.get(IPC.ANNEX_CLIENT.RUNTIME_SWITCH)!;
+    await expect(handler({}, 'host', 'runtime-agent', 'chat', 'terminal')).resolves.toEqual({ agentId: 'runtime-agent', runtime: 'chat' });
+    expect(annexClient.requestRuntimeSwitch).toHaveBeenLastCalledWith('host', 'runtime-agent', 'chat', 'terminal');
+    vi.mocked(annexClient.requestRuntimeSwitch).mockRejectedValueOnce(new Error('The host refused the switch'));
+    await expect(handler({}, 'host', 'runtime-agent', 'chat', 'terminal')).rejects.toThrow('The host refused the switch');
+    expect(() => handler({}, 'host', 'runtime-agent', 'headless', 'terminal')).toThrow('Invalid runtime');
+    expect(() => handler({}, 'host', 'runtime-agent', 'chat', 'headless')).toThrow('Invalid runtime');
   });
 
   it('reads and drives a satellite\'s chat agents (#2390)', async () => {
