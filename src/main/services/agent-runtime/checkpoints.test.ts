@@ -1,6 +1,7 @@
-import { describe, it, expect, beforeEach, afterEach } from 'vitest';
+import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
 import { execFileSync } from 'child_process';
 import * as fs from 'fs';
+import * as fsp from 'fs/promises';
 import * as os from 'os';
 import * as path from 'path';
 import {
@@ -9,6 +10,7 @@ import {
   diffFiles,
   diffPatch,
   isGitWorkTree,
+  inspectCheckpointTree,
   listCheckpointRefs,
   MAX_UNTRACKED_BYTES,
   pruneCheckpoints,
@@ -16,6 +18,13 @@ import {
   repoRoot,
   revertChanges,
 } from './checkpoints';
+
+const realFs = vi.hoisted(() => ({ rm: undefined as typeof import('fs/promises').rm | undefined }));
+vi.mock('fs/promises', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('fs/promises')>();
+  realFs.rm = actual.rm;
+  return { ...actual, rm: vi.fn(actual.rm) };
+});
 
 const posixOnly = process.platform === 'win32' ? it.skip : it;
 
@@ -52,6 +61,95 @@ afterEach(() => {
 });
 
 describe('git checkpoints', { timeout: 30_000 }, () => {
+  it('bounds escaped UTF-8 result bytes using actual unique action paths', async () => {
+    const start = await createCheckpoint(repo, checkpointRef('a', 's', 't', 'start'), 'start');
+    const names = ['unicode-雪.txt', 'quote-".txt', 'normal.txt'];
+    // Windows forbids quote characters in file names.
+    const usable = process.platform === 'win32' ? names.filter((name) => !name.includes('"')) : names;
+    for (const name of usable) write(name, 'added\n');
+    const end = await createCheckpoint(repo, checkpointRef('a', 's', 't', 'end'), 'end');
+    const bound = await inspectCheckpointTree(repo, async (_tree, changeBound) => changeBound(start, end));
+    expect(bound.filesCount).toBe(usable.length);
+    expect(bound.maxPathLength).toBe(Math.max(...usable.map((name) => name.length)));
+    const result = await revertChanges(repo, start, end);
+    expect(Buffer.byteLength(JSON.stringify({ reverted: result.reverted, conflicts: result.conflicts, skipped: result.skipped, undoable: true }))).toBeLessThanOrEqual(bound.resultBytesBound);
+  });
+
+  it('reports over-limit path length from tree objects without touching the worktree', async () => {
+    const start = await createCheckpoint(repo, checkpointRef('a', 's', 't', 'start'), 'start');
+    const inputGit = (args: string[], input: string) => execFileSync('git', args, { cwd: repo, encoding: 'utf8', input }).trim();
+    let tree = inputGit(['mktree'], `100644 blob ${inputGit(['hash-object', '-w', '--stdin'], 'new\n')}\t雪.txt\n`);
+    const segment = 'directory' + 'x'.repeat(210);
+    for (let i = 0; i < 20; i++) tree = inputGit(['mktree'], `040000 tree ${tree}\t${segment}\n`);
+    const bound = await inspectCheckpointTree(repo, async (_tree, changeBound) => changeBound(start, tree));
+    expect(bound.maxPathLength).toBe(20 * (segment.length + 1) + '雪.txt'.length);
+    expect(bound.maxPathLength).toBeGreaterThan(4096);
+    expect(read('src/app.ts')).toBe('export const a = 1;\n');
+  });
+
+  it('compares a queued tree witness before any ref or worktree effect', async () => {
+    const start = await createCheckpoint(repo, checkpointRef('a', 's', 't', 'start'), 'start');
+    write('src/app.ts', 'changed\n');
+    const end = await createCheckpoint(repo, checkpointRef('a', 's', 't', 'end'), 'end');
+    const reviewed = await inspectCheckpointTree(repo, async (tree) => tree.tree);
+    write('src/app.ts', 'human change\n'); let effected = false;
+    await expect(revertChanges(repo, start, end, { force: true,
+      beforeApply: async (tree) => { if (tree.tree !== reviewed) throw new Error('Review changed'); }, onEffect: () => { effected = true; },
+      backupRefs: { before: checkpointRef('a', 's', 't', 'pre-revert'), after: checkpointRef('a', 's', 't', 'post-revert') },
+    })).rejects.toThrow('Review changed');
+    expect(effected).toBe(false); expect(read('src/app.ts')).toBe('human change\n');
+    expect((await listCheckpointRefs(repo, 'a')).map((r) => r.phase)).toEqual(['start', 'end']);
+  });
+
+  it('fences a checkout after its temporary-index await and preserves the worktree on refusal', async () => {
+    const start = await createCheckpoint(repo, checkpointRef('a', 's', 't', 'start'), 'start');
+    write('src/app.ts', 'changed\n');
+    const end = await createCheckpoint(repo, checkpointRef('a', 's', 't', 'end'), 'end'); let effects = 0;
+    await expect(revertChanges(repo, start, end, {
+      fence: () => { throw new Error('Authority revoked'); }, onEffect: () => { effects++; },
+    })).rejects.toThrow('Authority revoked');
+    expect(effects).toBe(0); expect(read('src/app.ts')).toBe('changed\n');
+  });
+
+  it.each(['revocation', 'deadline'])('finishes restore and undo bookkeeping after admitted %s changes', async (mode) => {
+    const start = await createCheckpoint(repo, checkpointRef('a', 's', 't', 'start'), 'start');
+    write('new.txt', 'new\n'); write('src/app.ts', 'changed\n');
+    const end = await createCheckpoint(repo, checkpointRef('a', 's', 't', 'end'), 'end');
+    let allowed = true, effects = 0, admissions = 0, quietChecks = 0;
+    const refs = { before: checkpointRef('a', 's', 't', 'pre-revert'), after: checkpointRef('a', 's', 't', 'post-revert') };
+    const result = await revertChanges(repo, start, end, {
+      backupRefs: refs, beforeWrite: async () => { quietChecks++; },
+      fence: () => { admissions++; if (!allowed) throw new Error(mode); }, onEffect: () => { effects++; if (effects >= 1) allowed = false; },
+    });
+    expect(admissions).toBe(1); expect(quietChecks).toBe(1); expect(effects).toBeGreaterThan(2);
+    expect(result.reverted.sort()).toEqual(['new.txt', 'src/app.ts']);
+    expect(read('new.txt')).toBeNull(); expect(read('src/app.ts')).toBe('export const a = 1;\n');
+    expect(git('rev-parse', refs.before)).toBe(result.before); expect(git('rev-parse', refs.after)).toBe(result.after);
+    const undo = await revertChanges(repo, refs.before, refs.after, { deleteRefsOnSuccess: [refs.before, refs.after] });
+    expect(undo.conflicts).toEqual([]); expect(undo.skipped).toEqual([]);
+    expect(read('new.txt')).toBe('new\n'); expect(read('src/app.ts')).toBe('changed\n');
+    expect((await listCheckpointRefs(repo, 'a')).map((ref) => ref.phase)).toEqual(['start', 'end']);
+  });
+
+  it('restores its complete backup after a filesystem error without rechecking admission', async () => {
+    const start = await createCheckpoint(repo, checkpointRef('a', 's', 't', 'start'), 'start');
+    write('a-new.txt', 'new a\n'); write('z-new.txt', 'new z\n'); write('src/app.ts', 'changed\n');
+    const end = await createCheckpoint(repo, checkpointRef('a', 's', 't', 'end'), 'end');
+    let allowed = true, failed = false, admissions = 0, effects = 0;
+    const original = realFs.rm!;
+    const remove = vi.mocked(fsp.rm).mockImplementation(async (file, opts) => {
+      if (String(file) === path.join(repo, 'z-new.txt') && !failed) { failed = true; throw new Error('Simulated write failure'); }
+      return original(file, opts);
+    });
+    try {
+      await expect(revertChanges(repo, start, end, {
+        fence: () => { admissions++; if (!allowed) throw new Error('Admission expired'); }, onEffect: () => { effects++; allowed = false; },
+      })).rejects.toThrow('Revert failed and nothing was changed');
+      expect(admissions).toBe(1); expect(effects).toBeGreaterThan(2);
+      expect(read('a-new.txt')).toBe('new a\n'); expect(read('z-new.txt')).toBe('new z\n'); expect(read('src/app.ts')).toBe('changed\n');
+    } finally { remove.mockImplementation(original); }
+  });
+
   it('detects git work trees', async () => {
     expect(await isGitWorkTree(repo)).toBe(true);
     const plain = fs.mkdtempSync(path.join(os.tmpdir(), 'not-git-'));
