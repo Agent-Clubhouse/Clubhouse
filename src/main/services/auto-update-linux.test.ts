@@ -1,168 +1,91 @@
-import { describe, it, expect, vi, beforeEach } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { EventEmitter } from 'events';
+import * as fs from 'fs';
+import * as os from 'os';
+import * as path from 'path';
+import { createHash } from 'crypto';
+import { execFileSync, execSync, spawn } from 'child_process';
 
-// ---------------------------------------------------------------------------
-// Hoisted mocks
-// ---------------------------------------------------------------------------
-
-const { mockExecSync, mockExecFileSync, mockShell, mockPathExists, mockApp } = vi.hoisted(() => ({
-  mockExecSync: vi.fn(),
-  mockExecFileSync: vi.fn(),
-  mockShell: { showItemInFolder: vi.fn() },
-  mockPathExists: vi.fn(async () => false),
-  mockApp: {
-    getPath: (key: string) => key === 'userData' ? '/tmp/test-clubhouse' : '/tmp/test-temp',
-    getVersion: () => '0.25.0',
-    exit: vi.fn(),
-    relaunch: vi.fn(),
-  },
-}));
-
+const fixture = vi.hoisted(() => ({ directory: '' }));
 vi.mock('electron', () => ({
-  app: mockApp,
-  shell: mockShell,
-  BrowserWindow: { getAllWindows: () => [] },
+  app: { getPath: () => fixture.directory, getVersion: () => '0.25.0', exit: vi.fn(), relaunch: vi.fn() },
+  shell: { showItemInFolder: vi.fn() }, BrowserWindow: { getAllWindows: () => [] },
 }));
+vi.mock('./log-service', () => ({ appLog: vi.fn(), flush: vi.fn(), flushSync: vi.fn() }));
+vi.mock('child_process', () => ({ execSync: vi.fn(), execFileSync: vi.fn(), spawn: vi.fn() }));
+import { app } from 'electron';
+import { applyUpdate, applyUpdateOnQuit, applyLinuxUpdate, getStatus, _setStatusForTesting, _rememberVerifiedInstallerForTesting, linuxInstallerTools } from './auto-update-service';
 
-vi.mock('./log-service', () => ({
-  appLog: vi.fn(),
-  flush: vi.fn(),
-  flushSync: vi.fn(),
-}));
-
-vi.mock('child_process', () => ({
-  execSync: mockExecSync,
-  execFileSync: mockExecFileSync,
-  spawn: vi.fn(() => ({ unref: vi.fn() })),
-}));
-
-vi.mock('fs', async () => {
-  const actual = await vi.importActual<typeof import('fs')>('fs');
-  return {
-    ...actual,
-    existsSync: vi.fn(() => false),
-    readFileSync: vi.fn(() => { throw new Error('ENOENT'); }),
-    writeFileSync: vi.fn(),
-    unlinkSync: vi.fn(),
-    mkdirSync: vi.fn(),
-    rmSync: vi.fn(),
-    readdirSync: vi.fn(() => []),
-    createReadStream: actual.createReadStream,
-    createWriteStream: actual.createWriteStream,
-  };
-});
-
-vi.mock('fs/promises', () => ({
-  readFile: vi.fn(async () => { throw new Error('ENOENT'); }),
-  writeFile: vi.fn(async () => undefined),
-  unlink: vi.fn(async () => undefined),
-  mkdir: vi.fn(async () => undefined),
-  access: vi.fn(async () => { throw new Error('ENOENT'); }),
-  rm: vi.fn(async () => undefined),
-  readdir: vi.fn(async () => []),
-}));
-
-vi.mock('./fs-utils', () => ({
-  pathExists: mockPathExists,
-}));
-
-// ---------------------------------------------------------------------------
-// Imports (after mocks)
-// ---------------------------------------------------------------------------
-
-import { applyUpdate, applyUpdateOnQuit, applyLinuxUpdate, getStatus, _setStatusForTesting } from './auto-update-service';
-
-// ---------------------------------------------------------------------------
-// Helpers
-// ---------------------------------------------------------------------------
-
-const readyStatus = {
-  state: 'ready' as const,
-  availableVersion: '1.0.0',
-  releaseNotes: null,
-  releaseMessage: null,
-  downloadProgress: 100,
-  error: null,
-  downloadPath: '/tmp/update with $()/Clubhouse-1.0.0.deb',
-  artifactUrl: 'https://example.com/Clubhouse-1.0.0.deb',
-  applyAttempted: false,
-};
-
-// ---------------------------------------------------------------------------
-// Tests
-// ---------------------------------------------------------------------------
-
-describe.skipIf(process.platform !== 'linux')('Linux update apply', () => {
-  beforeEach(() => {
-    vi.clearAllMocks();
-  });
-
-  describe('applyUpdate', () => {
-    it('throws when no update is ready', async () => {
-      await expect(applyUpdate()).rejects.toThrow('No update ready to apply');
-    });
-
-    it('installs a ready update through execFileSync without shell interpolation', async () => {
-      mockPathExists.mockImplementation(async () => true);
-      _setStatusForTesting(readyStatus);
-
-      await applyUpdate();
-
-      expect(mockExecFileSync).toHaveBeenCalledWith(
-        'pkexec',
-        ['dpkg', '-i', readyStatus.downloadPath],
-        { timeout: 120_000 },
-      );
-      expect(mockExecSync).not.toHaveBeenCalled();
-    });
-
-    it('is exported as a function', () => {
-      expect(typeof applyUpdate).toBe('function');
-    });
-  });
-
-  describe('applyUpdateOnQuit', () => {
-    it('is a no-op when state is not ready', async () => {
-      const status = getStatus();
-      expect(status.state).toBe('idle');
-      await applyUpdateOnQuit();
-      expect(mockExecSync).not.toHaveBeenCalled();
-      expect(mockPathExists).not.toHaveBeenCalled();
-    });
-
-    it('installs a ready update through execFileSync without shell interpolation', async () => {
-      mockPathExists.mockImplementation(async () => true);
-      _setStatusForTesting(readyStatus);
-
-      await applyUpdateOnQuit();
-
-      expect(mockExecFileSync).toHaveBeenCalledWith(
-        'pkexec',
-        ['dpkg', '-i', readyStatus.downloadPath],
-        { timeout: 120_000 },
-      );
-      expect(mockExecSync).not.toHaveBeenCalled();
-    });
-
-    it('is exported as a function', () => {
-      expect(typeof applyUpdateOnQuit).toBe('function');
-    });
+const platform = Object.getOwnPropertyDescriptor(process, 'platform')!;
+const bytes = Buffer.from('isolated verified package fixture');
+const hash = createHash('sha256').update(bytes).digest('hex');
+let readyStatus: ReturnType<typeof getStatus>;
+beforeEach(() => {
+  Object.defineProperty(process, 'platform', { value: 'linux' });
+  fixture.directory = fs.mkdtempSync(path.join(os.tmpdir(), 'linux-update-contract-'));
+  const downloadPath = path.join(fixture.directory, 'update with $() spaces.deb');
+  fs.writeFileSync(downloadPath, bytes);
+  _setStatusForTesting({ state: 'idle', availableVersion: null, downloadProgress: 0, error: null } as ReturnType<typeof getStatus>);
+  readyStatus = { ...getStatus(), state: 'ready', availableVersion: '1.0.0', downloadProgress: 100, downloadPath,
+    artifactUrl: 'https://example.invalid/Clubhouse-1.0.0.deb' };
+  vi.spyOn(linuxInstallerTools, 'executable').mockImplementation(async name => `/mock/${name}`);
+  vi.mocked(spawn).mockImplementation((_executable, args) => {
+    expect(fs.readFileSync((args as string[]).at(-1)!)).toEqual(bytes);
+    const child = new EventEmitter();
+    queueMicrotask(() => { child.emit('spawn'); child.emit('close', 0, null); });
+    return child as ReturnType<typeof spawn>;
   });
 });
+afterEach(() => {
+  Object.defineProperty(process, 'platform', platform);
+  fs.rmSync(fixture.directory, { recursive: true, force: true });
+});
+function ready() {
+  _setStatusForTesting(readyStatus);
+  _rememberVerifiedInstallerForTesting(readyStatus.availableVersion!, readyStatus.artifactUrl, readyStatus.downloadPath!, hash);
+}
+function installedWithArgumentArray() {
+  expect(spawn).toHaveBeenCalledExactlyOnceWith('/mock/pkexec', ['--disable-internal-agent', '/mock/dpkg', '-i', expect.stringMatching(/approved\.deb$/)], { stdio: ['ignore', 'ignore', 'pipe'] });
+  const args = vi.mocked(spawn).mock.calls[0][1] as string[];
+  expect(args[3]).not.toBe(readyStatus.downloadPath);
+  expect(execSync).not.toHaveBeenCalled();
+  expect(execFileSync).not.toHaveBeenCalled();
+}
 
-describe('Linux update code paths (unit)', () => {
-  it('installs deb files through execFileSync argument arrays', async () => {
-    mockPathExists.mockImplementation(async () => true);
-    await applyLinuxUpdate(
-      { downloadPath: '/tmp/update with spaces/Clubhouse.deb', version: '1.0.0', artifactUrl: null },
-      { relaunch: false },
-    );
-    expect(mockExecFileSync).toHaveBeenCalledWith(
-      'pkexec',
-      ['dpkg', '-i', '/tmp/update with spaces/Clubhouse.deb'],
-      { timeout: 120_000 },
-    );
+describe('Linux update apply (forced platform, mocked child processes)', () => {
+  it('throws when no update is ready without running an installer', async () => {
+    await expect(applyUpdate()).rejects.toThrow('No update ready to apply');
+    expect(spawn).not.toHaveBeenCalled();
   });
-
+  it('installs verified bytes asynchronously before relaunch, without shell interpolation', async () => {
+    ready();
+    await applyUpdate();
+    installedWithArgumentArray();
+    expect(app.relaunch).toHaveBeenCalledOnce();
+    expect(app.exit).toHaveBeenCalledWith(0);
+  });
+  it('applyUpdateOnQuit is a no-op when state is not ready', async () => {
+    expect(getStatus().state).toBe('idle');
+    await applyUpdateOnQuit();
+    expect(spawn).not.toHaveBeenCalled();
+    expect(app.relaunch).not.toHaveBeenCalled();
+    expect(app.exit).not.toHaveBeenCalled();
+  });
+  it('applyUpdateOnQuit installs asynchronously without relaunching or exiting', async () => {
+    ready();
+    await applyUpdateOnQuit();
+    installedWithArgumentArray();
+    expect(app.relaunch).not.toHaveBeenCalled();
+    expect(app.exit).not.toHaveBeenCalled();
+  });
+  it('direct Linux apply uses the verified staged argument, not an interpolated source path', async () => {
+    ready();
+    await applyLinuxUpdate({ downloadPath: readyStatus.downloadPath, version: '1.0.0', artifactUrl: readyStatus.artifactUrl }, { relaunch: false });
+    installedWithArgumentArray();
+  });
+  it('exports both apply entry points', () => {
+    expect(typeof applyUpdate).toBe('function'); expect(typeof applyUpdateOnQuit).toBe('function');
+  });
   it('.deb extension check works for valid paths', () => {
     expect('/tmp/Clubhouse-1.0.0.deb'.endsWith('.deb')).toBe(true);
     expect('/tmp/Clubhouse-1.0.0.rpm'.endsWith('.deb')).toBe(false);

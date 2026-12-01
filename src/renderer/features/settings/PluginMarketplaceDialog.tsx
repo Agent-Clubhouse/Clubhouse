@@ -1,3 +1,6 @@
+import type { ReactNode } from 'react';
+import { useAnnexClientStore } from '../../stores/annexClientStore';
+import { RemotePluginMarketplaceDialog } from './RemotePluginMarketplaceDialog';
 import { useState, useEffect, useMemo } from 'react';
 import type {
   MarketplacePlugin,
@@ -168,6 +171,16 @@ function PluginCard({ plugin, featured, installed, installing, onInstall, betaPl
 }
 
 export function PluginMarketplaceDialog({ onClose }: { onClose: () => void }) {
+  const [host, setHost] = useState('');
+  const satellites = useAnnexClientStore(s => s.satellites);
+  const selector = <label className="block mb-3">Computer <select aria-label="Marketplace computer" value={host} onChange={event => setHost(event.target.value)}>
+    <option value="">This computer</option>
+    {satellites.map(s => <option key={s.fingerprint} value={s.fingerprint}>{s.alias}{s.state !== 'connected' ? ' (offline)' : ''}</option>)}
+  </select></label>;
+  if (host) return <RemotePluginMarketplaceDialog key={host} host={host} hostLabel={satellites.find(s => s.fingerprint === host)?.alias ?? 'Selected computer'} hostSelector={selector} onClose={onClose} />;
+  return <LocalPluginMarketplaceDialog onClose={onClose} hostSelector={selector} />;
+}
+function LocalPluginMarketplaceDialog({ onClose, hostSelector }: { onClose: () => void; hostSelector: ReactNode }) {
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const [data, setData] = useState<MarketplaceFetchResult | null>(null);
@@ -414,6 +427,7 @@ export function PluginMarketplaceDialog({ onClose }: { onClose: () => void }) {
       }
     >
       <div className="flex flex-col max-h-[70vh] -mt-1" data-testid="marketplace-dialog">
+        {hostSelector}
         {/* Header */}
         <div className="pb-3">
           {registryVersionWarning && (

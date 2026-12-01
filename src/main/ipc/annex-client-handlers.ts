@@ -1,3 +1,4 @@
+import type { RemoteMarketplaceIntent } from '../../shared/annex-marketplace';
 import { parseRemoteAppSettingsPatch } from '../../shared/remote-app-settings';
 import { requestRemoteReorder } from '../services/remote-reorder-commands';
 import { requestRemoteShell } from '../services/remote-shell-commands';
@@ -263,6 +264,18 @@ export function registerAnnexClientHandlers(): void {
       return annexClient.submitActionsIntent(host, value as RemoteActionIntent);
     }
     throw new Error('invalid_actions_request');
+  });
+
+  ipcMain.handle(IPC.ANNEX_CLIENT.MARKETPLACE, async (event, host: string, action: string, value?: unknown) => {
+    if (!BrowserWindow.fromWebContents(event.sender) || !event.senderFrame || event.senderFrame !== event.sender.mainFrame) throw new Error('marketplace_local_human_surface_required');
+    stringArg({ maxLength: 256 })(host, 'host');
+    if (action === 'catalog') return annexClient.requestMarketplaceCatalog(host);
+    if (action === 'status') { stringArg({ maxLength: 80 })(value, 'operation'); return annexClient.requestMarketplaceStatus(host, value as string); }
+    if (action === 'submit') {
+      objectArg<RemoteMarketplaceIntent>()(value, 'intent');
+      return annexClient.requestMarketplaceSubmit(host, value as RemoteMarketplaceIntent);
+    }
+    throw new Error('invalid_marketplace_action');
   });
 
   // File system proxy: read file tree from satellite
