@@ -92,6 +92,8 @@ vi.mock('../services/annex-client', () => ({
   requestBulletinDigest: vi.fn(async () => []),
   requestHostAvailability: vi.fn(async () => ({})),
   patchHostAvailability: vi.fn(async () => ({})),
+  requestAgentInstructions: vi.fn(async () => ({})), reviewAgentInstructions: vi.fn(async () => ({})),
+  submitAgentInstructions: vi.fn(async () => ({})), requestAgentInstructionsOutcome: vi.fn(async () => ({})),
 }));
 
 import { ipcMain } from 'electron';
@@ -844,6 +846,62 @@ describe('annex-client-handlers', () => {
     await vi.waitFor(() => expect(release).toBeTypeOf('function'));
     sender.emit('destroyed'); expect(signal.aborted).toBe(true); release(); await rejected;
     expect(sender.listenerCount('destroyed')).toBe(0); expect(sender.listenerCount('did-start-navigation')).toBe(0);
+  });
+
+  it('instruction IPC captures a main-owned document witness across all four operations without accepting a caller nonce', async () => {
+    const previous = vi.mocked(BrowserWindow.fromWebContents).getMockImplementation();
+    const window = { isDestroyed: () => false }, sender = Object.assign(new EventEmitter(), { mainFrame: {}, isDestroyed: () => false });
+    vi.mocked(BrowserWindow.fromWebContents).mockReturnValue(window as never);
+    const event = { sender, senderFrame: sender.mainFrame }, target = { projectId: 'p', agentId: 'a' };
+    const change = { target, revision: 'a'.repeat(64), content: 'Human custom text', readProof: 'b'.repeat(64) };
+    const admission = { operation: 'a'.repeat(36), admission: 'c'.repeat(64) };
+    const handler = handlers.get(IPC.ANNEX_CLIENT.AGENT_INSTRUCTIONS)!;
+    try {
+      for (const [action, raw] of [['read', target], ['review', change], ['submit', { target, ...admission }], ['status', { target, operation: admission.operation }]] as const) await handler(event, 'host', action, raw);
+      const scope = vi.mocked(annexClient.requestAgentInstructions).mock.calls[0][2];
+      expect(scope.nonce).toMatch(/^[a-f0-9]{32}$/); expect(() => scope.current()).not.toThrow();
+      expect(annexClient.reviewAgentInstructions).toHaveBeenCalledExactlyOnceWith('host', change, scope);
+      expect(annexClient.submitAgentInstructions).toHaveBeenCalledExactlyOnceWith('host', target, admission, scope);
+      expect(annexClient.requestAgentInstructionsOutcome).toHaveBeenCalledExactlyOnceWith('host', target, admission.operation, scope);
+      await expect(handler({ ...event, senderFrame: {} }, 'host', 'read', target)).rejects.toThrow('agent_instructions_human_window_required');
+      await expect(handler(event, 'host', 'review', { ...change, nonce: scope.nonce })).rejects.toThrow();
+      await expect(handler(event, 'host', 'review', { ...change, content: 'x'.repeat(32769) })).rejects.toThrow();
+      expect(annexClient.reviewAgentInstructions).toHaveBeenCalledTimes(1);
+      const otherSender = Object.assign(new EventEmitter(), { mainFrame: {}, isDestroyed: () => false });
+      await handler({ sender: otherSender, senderFrame: otherSender.mainFrame }, 'host', 'read', target);
+      expect(vi.mocked(annexClient.requestAgentInstructions).mock.calls[1][2].nonce).not.toBe(scope.nonce);
+      otherSender.emit('destroyed'); sender.emit('destroyed');
+      expect(scope.signal.aborted).toBe(true); expect(() => scope.current()).toThrow('agent_instructions_human_window_required');
+      expect(sender.listenerCount('destroyed')).toBe(0); expect(sender.listenerCount('did-start-navigation')).toBe(0);
+    } finally {
+      sender.emit('destroyed'); vi.mocked(BrowserWindow.fromWebContents).mockImplementation(previous!);
+    }
+  });
+  it.each(['did-start-navigation', 'destroyed'])('instruction IPC refuses a late private read after %s and retires its document scope', async eventName => {
+    const previous = vi.mocked(BrowserWindow.fromWebContents).getMockImplementation();
+    let destroyed = false;
+    const window = { isDestroyed: () => false }, sender = Object.assign(new EventEmitter(), { mainFrame: {}, isDestroyed: () => destroyed });
+    vi.mocked(BrowserWindow.fromWebContents).mockReturnValue(window as never);
+    const handler = handlers.get(IPC.ANNEX_CLIENT.AGENT_INSTRUCTIONS)!;
+    let release!: () => void, original!: annexClient.InstructionDocumentScope;
+    vi.mocked(annexClient.requestAgentInstructions).mockImplementationOnce(async (_host, _target, scope) => {
+      original = scope; await new Promise<void>(resolve => { release = resolve; }); return { content: 'PRIVATE_LATE_INSTRUCTION_TEXT' } as never;
+    });
+    try {
+      const pending = handler({ sender, senderFrame: sender.mainFrame }, 'host', 'read', { projectId: 'p', agentId: 'a' });
+      const rejected = expect(pending).rejects.toThrow('agent_instructions_human_window_required');
+      await vi.waitFor(() => expect(release).toBeTypeOf('function'));
+      destroyed = eventName === 'destroyed'; sender.emit(eventName); expect(original.signal.aborted).toBe(true); release(); await rejected;
+      expect(sender.listenerCount('destroyed')).toBe(0); expect(sender.listenerCount('did-start-navigation')).toBe(0);
+      if (destroyed) await expect(handler({ sender, senderFrame: sender.mainFrame }, 'host', 'read', { projectId: 'p', agentId: 'a' })).rejects.toThrow('agent_instructions_human_window_required');
+      else {
+        await handler({ sender, senderFrame: sender.mainFrame }, 'host', 'read', { projectId: 'p', agentId: 'a' });
+        expect(vi.mocked(annexClient.requestAgentInstructions).mock.calls[1][2].nonce).not.toBe(original.nonce);
+      }
+      expect(() => original.current()).toThrow();
+    } finally {
+      sender.emit('destroyed'); vi.mocked(BrowserWindow.fromWebContents).mockImplementation(previous!);
+    }
   });
 
 });

@@ -19,6 +19,9 @@ export interface AgentInstructionsView extends AgentInstructionsSource {
   reason?: 'agent_running';
 }
 export interface AgentInstructionsChange { target: AgentInstructionsTarget; revision: string; content: string }
+/** Controller IPC only. The document proof never belongs in a host HTTP body. */
+export interface LocalAgentInstructionsView extends AgentInstructionsView { readProof: string }
+export interface LocalAgentInstructionsChange extends AgentInstructionsChange { readProof: string }
 /** Review the complete proposed text. A submit/status receipt never repeats it. */
 export interface AgentInstructionsSummary extends AgentInstructionsSource { content: string }
 export interface AgentInstructionsResult { saved: true }
