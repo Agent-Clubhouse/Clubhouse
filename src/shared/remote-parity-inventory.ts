@@ -479,6 +479,7 @@ export const REMOTE_PARITY_INVENTORY: Readonly<Record<string, ParityEntry>> = {
   "annex:read-diagnostic-status": legacy,
   "annex:read-peer-diagnostic-status": legacy,
   // ANNEX_CLIENT
+  "annex-client:update-recovery": {"kind":"remote","equivalent":{"route":{"method":"GET","path":"/api/v1/annex/update-recovery"}},"reason":"Host update recovery route (#4056)."},
   "annex-client:marketplace": legacy,
   "annex-client:get-app-settings": legacy,
   "annex-client:patch-app-settings": legacy,
@@ -556,6 +557,10 @@ export const REMOTE_PARITY_INVENTORY: Readonly<Record<string, ParityEntry>> = {
   "annex-client:host-availability": legacy,
   "annex-client:agent-helper-template": legacy,
   "annex-client:startup-status": legacy,
+  "annex-client:relationship-view": {"kind":"remote","equivalent":{"route":{"method":"GET","path":"/api/v1/relationships/view"}},"reason":"Selected-host relationship control route (#4066)."},
+  "annex-client:relationship-admit": {"kind":"remote","equivalent":{"route":{"method":"POST","path":"/api/v1/relationships/admission"}},"reason":"Selected-host relationship control route (#4066)."},
+  "annex-client:relationship-submit": {"kind":"remote","equivalent":{"route":{"method":"POST","path":"/api/v1/relationships/operations"}},"reason":"Selected-host relationship control route (#4066)."},
+  "annex-client:relationship-status": {"kind":"remote","equivalent":{"route":{"method":"GET","path":"/api/v1/relationships/operations/example"}},"reason":"Selected-host relationship control route (#4066)."},
   "annex-client:sound-pack-imports": legacy,
   "annex-client:agent-icon": {"kind":"remote","equivalent":{"route":{"method":"POST","path":"/api/v1/agent-icon/operations"}},"reason":"Controller-side human IPC for the reviewed agent icon routes."},
   "annex-client:folder-settings": {"kind":"remote","equivalent":{"route":{"method":"POST","path":"/api/v1/folder-settings/operations"}},"reason":"Controller-side human IPC for the reviewed folder-setting routes; the host validates the typed path."},
