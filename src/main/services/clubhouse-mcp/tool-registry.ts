@@ -964,7 +964,7 @@ export async function callTool(
     const targets = await resolveArgTargets(agentId, globalTool.grant, args, groups.targets);
     let granted = checkToolGrant(agentId, globalTool.grant, args, undefined, targets);
     let closePreview: Awaited<ReturnType<typeof import('./tools/project-close-tools').previewCloseProject>> | undefined;
-    if (toolName === 'close_project' && (granted.ok || granted.reason === 'ask_first')) {
+    if (toolName === 'close_project' && (granted.ok === true || granted.reason === 'ask_first')) {
       const closeTools = await import('./tools/project-close-tools');
       try { closePreview = await closeTools.previewCloseProject(String(args.projectId)); }
       catch { return refuse('invalid_args', 'Could not inspect the registered project. Nothing was closed.'); }
