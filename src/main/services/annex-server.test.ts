@@ -1184,7 +1184,8 @@ describe('annex-server', () => {
     it('rejects another project and refuses unpaired writes before host work', async () => {
       const { port } = await startAndPair();
       expect((await request(port, 'GET', '/api/v1/agents/a1/sessions?projectId=other')).status).toBe(404);
-      asUnpaired(); expect((await request(port, 'POST', route, {})).status).toBe(403);
+      // The shared pairing gate rejects this caller before the session route runs.
+      asUnpaired(); expect((await request(port, 'POST', route, {})).status).toBe(401);
       expect(sessionResumeService.listAgentResumeSessions).not.toHaveBeenCalled();
       expect(sessionResumeService.resumeSelectedAgentSession).not.toHaveBeenCalled();
     });
