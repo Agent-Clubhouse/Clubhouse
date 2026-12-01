@@ -165,6 +165,8 @@ export async function sleepAgent({ callerId, targetId, targetName, force, assert
 }
 
 export interface WakeAgentRequest {
+  /** Explicit group-tool choice; omitted keeps the ordinary wire's resume behavior. */
+  resume?: boolean;
   /** Main-only task correlation, generated/validated by the local handler. */
   taskId?: string;
   callerId: string;
@@ -193,7 +195,7 @@ const waking = new Set<string>();
  * still stopping is waited on and then woken for real, so the mission goes to
  * a new session instead of the one that is exiting.
  */
-export async function wakeWiredAgent({ taskId, callerId, targetId, targetName, mission, missionRouted, locate = findDurableAgentConfig, admission, authorize }: WakeAgentRequest): Promise<McpToolResult> {
+export async function wakeWiredAgent({ taskId, callerId, targetId, targetName, mission, missionRouted, locate = findDurableAgentConfig, admission, authorize, resume: requestedResume }: WakeAgentRequest): Promise<McpToolResult> {
   const target = { agentId: targetId, agentName: targetName };
   const undelivered = mission ? { messageDelivered: false } : {};
   const stillStopping = () => jsonResult({
@@ -233,7 +235,7 @@ export async function wakeWiredAgent({ taskId, callerId, targetId, targetName, m
     await authorize?.();
     if (admission && !admission()) return revoked();
     const { agentConfig, projectPath } = durable;
-    const resume = !!agentConfig.lastSessionId;
+    const resume = requestedResume ?? !!agentConfig.lastSessionId;
     announced = true;
     broadcastToAllWindows(IPC.AGENT.AGENT_WAKING, targetId);
     await agentSystem.spawnAgent({

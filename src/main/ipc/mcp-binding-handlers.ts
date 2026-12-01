@@ -606,6 +606,7 @@ export function restorePersistedBindings(): Promise<void> {
             && 'deliveryVersion' in response.body && response.body.deliveryVersion === 1
             && 'receiptBoundary' in response.body && response.body.receiptBoundary === 'runtime-accepted';
         },
+        supportsGroupCalls: (machine) => annexClient.supportsGroupAgentCalls(machine),
         machineName: (machine) => annexClient.machineAlias(machine),
         onConnected: (listener) => annexClient.onMachineReachable(listener),
       },

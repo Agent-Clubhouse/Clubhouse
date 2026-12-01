@@ -1,0 +1,92 @@
+import * as fs from 'fs';
+import * as os from 'os';
+import * as path from 'path';
+import { afterEach, beforeEach, expect, it, vi } from 'vitest';
+
+const fx = vi.hoisted(() => ({ base: '', group: undefined as any, target: { nonce: 'original', projectPath: '/project' },
+  registration: { pending: false, generation: 1 }, members: [] as { address: string }[], membership: 'original', effects: 0,
+  discover: undefined as (() => Promise<void>) | undefined, prepare: undefined as (() => Promise<void>) | undefined }));
+vi.mock('electron', () => ({ app: { isPackaged: false, getPath: () => fx.base } }));
+vi.mock('./log-service', () => ({ appLog: vi.fn() }));
+vi.mock('./group-project-registry', () => ({ groupProjectRegistry: { getSync: () => fx.group } }));
+vi.mock('./group-project-host', () => ({ groupProjectHost: {
+  selfMachine: () => 'local', addressOf: (_group: unknown, id: string) => id,
+  exclusive: async (_id: string, run: () => Promise<unknown>) => run(),
+  getMembership: async () => ({ value: fx.membership }),
+  resolveMembers: async () => { await fx.discover?.(); return fx.members; },
+} }));
+vi.mock('./agent-registry', () => ({ agentRegistry: { get: () => fx.target } }));
+vi.mock('./project-store', () => ({ projectRegistryMutationState: () => fx.registration }));
+vi.mock('./clubhouse-mcp/tools/agent-lifecycle', () => ({
+  sleepAgent: vi.fn(async (input: { assertAuthorized(): void }) => { await fx.prepare?.(); input.assertAuthorized(); fx.effects++; return { content: [{ type: 'text', text: 'slept' }] }; }),
+  wakeWiredAgent: vi.fn(async (input: { admission(): boolean }) => { await fx.prepare?.(); if (!input.admission()) throw new Error('retired before modeled create'); fx.effects++; return { content: [{ type: 'text', text: 'woke' }] }; }),
+}));
+import { nativeGroupCallReceiver } from './annex-group-agent-calls';
+import { updateAgentGrantChanges } from './agent-grants-store';
+import { _resetGrantRequestsForTesting, listGrantRequests, takeGrantRequest, finishGrantAnswer } from './grant-requests';
+import { resetAllSettingsStoresForTests } from './settings-store';
+import type { DurableAgentCall } from './annex-delivery-store';
+
+const machine = Array(16).fill('ab').join(':'), address = `sender@${machine}`;
+const body = (): DurableAgentCall => ({ v: 1, callId: 'original', from: { agentId: 'sender', name: 'Sender' }, to: 'target', tool: 'sleep_agent', args: { force: false }, group: { version: 1, id: 'gp', createdAt: 'original' } });
+async function grants(action: 'agent.sleep' | 'agent.wake', mode: 'allow' | 'ask' | 'off') {
+  await updateAgentGrantChanges(address, () => ({ changes: [
+    { action: 'group_project.lead', target: { kind: 'group_project', id: 'gp' }, mode: 'allow' },
+    { action, target: { kind: 'group_members' }, mode },
+  ] }));
+}
+beforeEach(() => {
+  fx.base = fs.mkdtempSync(path.join(os.tmpdir(), 'group-call-admission-')); fx.effects = 0;
+  fx.group = { id: 'gp', name: 'Team', createdAt: 'original', scope: { level: 'app', reach: 'network' } };
+  fx.target = { nonce: 'original', projectPath: '/project' }; fx.registration = { pending: false, generation: 1 };
+  fx.members = [{ address }, { address: 'target' }]; fx.membership = 'original'; fx.discover = undefined; fx.prepare = undefined;
+  _resetGrantRequestsForTesting();
+});
+afterEach(() => { _resetGrantRequestsForTesting(); resetAllSettingsStoresForTests(); fs.rmSync(fx.base, { recursive: true, force: true }); vi.clearAllMocks(); });
+
+it.each(['off', 'ask'] as const)('lead membership does not imply the receiver member-action grant: %s', async mode => {
+  await grants('agent.sleep', mode);
+  const admission = nativeGroupCallReceiver.capture(machine, body(), () => {});
+  expect(await admission.run(() => {})).toMatchObject({ kind: mode === 'ask' ? 'pending' : 'refused' });
+  expect(fx.effects).toBe(0); expect(listGrantRequests()).toHaveLength(mode === 'ask' ? 1 : 0);
+});
+it('uses the existing caller-isolated queue and original one-shot identities after an inert human answer', async () => {
+  await grants('agent.sleep', 'ask');
+  const admission = nativeGroupCallReceiver.capture(machine, body(), () => {});
+  const result = await admission.run(() => {});
+  expect(result.kind).toBe('pending'); if (result.kind !== 'pending') throw new Error('pending expected');
+  takeGrantRequest(result.requestIds[0], true); finishGrantAnswer(result.requestIds[0]);
+  expect(await admission.run(() => {}, ['wrong-owner'])).toMatchObject({ kind: 'refused', code: 'approval_changed' });
+  expect(fx.effects).toBe(0);
+  expect(await admission.run(() => {}, result.requestIds)).toMatchObject({ kind: 'completed' });
+  expect(fx.effects).toBe(1); expect(listGrantRequests()).toEqual([]);
+});
+it.each(['sleep_agent', 'wake_agent'] as const)('carries original authority through deferred %s native preparation', async tool => {
+  await grants(tool === 'sleep_agent' ? 'agent.sleep' : 'agent.wake', 'allow');
+  let current = true;
+  const input = { ...body(), tool, args: {} };
+  const admission = nativeGroupCallReceiver.capture(machine, input, () => { if (!current) throw new Error('retired'); });
+  fx.prepare = async () => { await Promise.resolve(); current = false; };
+  await expect(admission.run(() => {})).rejects.toThrow('retired'); expect(fx.effects).toBe(0);
+});
+it.each(['group', 'registration', 'target', 'request', 'policy', 'membership'] as const)('retires original %s before native effects or another approval', async kind => {
+  await grants('agent.sleep', 'ask'); let current = true;
+  const admission = nativeGroupCallReceiver.capture(machine, body(), () => { if (!current) throw new Error('retired'); });
+  const result = await admission.run(() => {}); if (result.kind !== 'pending') throw new Error('pending expected');
+  takeGrantRequest(result.requestIds[0], true); finishGrantAnswer(result.requestIds[0]);
+  if (kind === 'group') fx.group = { ...fx.group };
+  if (kind === 'registration') fx.registration.generation++;
+  if (kind === 'target') fx.target = { ...fx.target };
+  if (kind === 'request') current = false;
+  if (kind === 'policy') await grants('agent.sleep', 'off');
+  if (kind === 'membership') fx.membership = 'replaced';
+  await expect(admission.run(() => {}, result.requestIds)).rejects.toThrow();
+  expect(fx.effects).toBe(0); expect(listGrantRequests()).toEqual([]);
+});
+it('withholds role claims and excluded or missing members before Ask', async () => {
+  await grants('agent.sleep', 'ask'); fx.members = [{ address: 'target' }];
+  const input = { ...body(), args: { force: false, role: 'lead' } };
+  expect(await nativeGroupCallReceiver.capture(machine, input, () => {}).run(() => {})).toMatchObject({ kind: 'refused' });
+  expect(await nativeGroupCallReceiver.capture(machine, body(), () => {}).run(() => {})).toMatchObject({ kind: 'refused', code: 'not_group_member' });
+  expect(fx.effects).toBe(0); expect(listGrantRequests()).toEqual([]);
+});

@@ -1,0 +1,103 @@
+/** Main-owned recipient admission for an exact group member lifecycle intent. */
+import { canonical } from '../../shared/canonical';
+import { formatAgentAddress } from '../../shared/agent-address';
+import type { DurableAgentCall } from './annex-delivery-store';
+import type { McpToolResult } from './clubhouse-mcp/types';
+import { groupProjectRegistry } from './group-project-registry';
+import { groupProjectHost } from './group-project-host';
+import { callerGrants } from './clubhouse-mcp/grant-check';
+import { getAgentGrantRevision } from './agent-grants-store';
+import { agentRegistry } from './agent-registry';
+import { projectRegistryMutationState } from './project-store';
+import { authorizeRemoteGrant } from './remote-grant-approval';
+import { sleepAgent, wakeWiredAgent } from './clubhouse-mcp/tools/agent-lifecycle';
+
+export const GROUP_AGENT_CALL_TOOLS = ['sleep_agent', 'wake_agent'] as const;
+export type GroupCallResult = { kind: 'pending'; requestIds: string[]; expiresAt: string }
+  | { kind: 'refused'; code: string } | { kind: 'completed'; result: McpToolResult };
+export interface GroupCallAdmission {
+  current(): void;
+  run(assertRequest: () => void, requestIds?: readonly string[]): Promise<GroupCallResult>;
+}
+export interface GroupCallReceiver {
+  /** Called synchronously before any receiver I/O. No role or callback comes from the wire. */
+  capture(machine: string, body: DurableAgentCall, assertOperation: () => void): GroupCallAdmission;
+}
+
+/** Kept separate from Dispatcher/connection admission; membership never grants a connection. */
+export const nativeGroupCallReceiver: GroupCallReceiver = {
+  capture(machine, body, assertOperation) {
+    const group = body.group!;
+    const original = groupProjectRegistry.getSync(group.id);
+    const basis = canonical([original?.id, original?.host, original?.scope, original?.createdAt]);
+    const address = formatAgentAddress({ agentId: body.from.agentId, machine });
+    const policy = canonical(callerGrants(address)), revision = getAgentGrantRevision(address);
+    const target = agentRegistry.get(body.to), nonce = target?.nonce;
+    const registration = { ...projectRegistryMutationState() };
+    const self = groupProjectHost.selfMachine();
+    const approved = new Set<string>();
+    const pending = new Map<string, { id: string; expiresAt: string }>();
+    let membership: string | undefined;
+    const current = () => {
+      assertOperation();
+      if (!original || original.createdAt !== group.createdAt || groupProjectRegistry.getSync(group.id) !== original
+        || canonical([original.id, original.host, original.scope, original.createdAt]) !== basis
+        || original.scope?.reach !== 'network' || groupProjectHost.selfMachine() !== self
+        || canonical(callerGrants(address)) !== policy || getAgentGrantRevision(address) !== revision
+        || agentRegistry.get(body.to) !== target || target?.nonce !== nonce
+        || registration.pending || projectRegistryMutationState().pending
+        || projectRegistryMutationState().generation !== registration.generation) throw new Error('group_call_authorization_retired');
+    };
+    current();
+    return { current, async run(assertRequest, requestIds) {
+      const check = () => { current(); assertRequest(); };
+      check();
+      if (!GROUP_AGENT_CALL_TOOLS.includes(body.tool as typeof GROUP_AGENT_CALL_TOOLS[number])) return { kind: 'refused', code: 'group_tool_unsupported' };
+      // Prompt delivery has another native input boundary. It is not enabled by this slice.
+      const fields = body.tool === 'sleep_agent' ? ['force'] : ['resume'];
+      if (Object.keys(body.args).some(key => !fields.includes(key)) || body.args.force !== undefined && typeof body.args.force !== 'boolean'
+        || body.args.resume !== undefined && typeof body.args.resume !== 'boolean') return { kind: 'refused', code: 'invalid_group_args' };
+      if (requestIds && canonical([...requestIds].sort()) !== canonical([...pending.values()].map(p => p.id).sort())) return { kind: 'refused', code: 'approval_changed' };
+      return groupProjectHost.exclusive(group.id, async () => {
+        check();
+        const saved = canonical(await groupProjectHost.getMembership(group.id));
+        check();
+        if (membership !== undefined && membership !== saved) throw new Error('group_call_membership_retired');
+        membership = saved;
+        const members = await groupProjectHost.resolveMembers(group.id);
+        check();
+        const caller = groupProjectHost.addressOf(original, address), member = groupProjectHost.addressOf(original, body.to);
+        if (members.filter(row => row.address === caller).length !== 1 || members.filter(row => row.address === member).length !== 1) return { kind: 'refused', code: 'not_group_member' };
+        // Role is a host-resolved relation. Lead is its own grant, never a role supplied by a peer.
+        const requirements = [
+          { action: 'group_project.lead' as const, target: { kind: 'group_project' as const, groupProjectId: group.id, groupRole: 'member' as const } },
+          { action: body.tool === 'sleep_agent' ? 'agent.sleep' as const : 'agent.wake' as const,
+            target: { kind: 'agent' as const, agentId: body.to, relations: ['group_member' as const] } },
+        ];
+        for (const requirement of requirements) {
+          if (approved.has(requirement.action)) continue;
+          const waiting = pending.get(requirement.action);
+          // A continuation without the exact opaque host-issued identities cannot consume an answer.
+          if (waiting && !requestIds) continue;
+          const result = await authorizeRemoteGrant({ callerAddress: address, machine,
+            recipient: { agentId: body.to, projectPath: target?.projectPath ?? '__app__' },
+            ...requirement, toolName: `group_project.${body.tool}`, args: { group, target: body.to, args: body.args },
+            details: `Run ${body.tool} for the selected member of ${original.name}.`, assertAuthorized: check,
+            ...(waiting && { requestId: waiting.id }),
+          });
+          check();
+          if (result.status === 'refused') return { kind: 'refused', code: result.code };
+          if (result.status === 'needs_approval') pending.set(requirement.action, { id: result.requestId, expiresAt: result.expiresAt });
+          else { approved.add(requirement.action); pending.delete(requirement.action); }
+        }
+        if (pending.size) return { kind: 'pending', requestIds: [...pending.values()].map(p => p.id), expiresAt: [...pending.values()].map(p => p.expiresAt).sort()[0] };
+        check();
+        const result = body.tool === 'sleep_agent'
+          ? await sleepAgent({ callerId: address, targetId: body.to, targetName: body.to, force: body.args.force === true, assertAuthorized: check })
+          : await wakeWiredAgent({ callerId: address, targetId: body.to, targetName: body.to, resume: body.args.resume === true,
+            admission: () => { try { check(); return true; } catch { return false; } } });
+        return { kind: 'completed', result };
+      });
+    } };
+  },
+};

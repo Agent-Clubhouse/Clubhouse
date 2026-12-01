@@ -5072,11 +5072,28 @@ async function handleNetworkAgentReceiptRoute(ctx: AnnexRouteContext): Promise<v
 async function handleNetworkAgentCallRoute(ctx: AnnexRouteContext): Promise<void> {
   const machine = agentCallPeer(ctx);
   if (!machine) { ctx.req.resume(); sendJson(ctx.res, 403, { error: 'not_a_computer', message: 'Only a computer in this Annex Network can call agents here.' }); return; }
+  const principal = { ...ctx.principal }, pairing = humanPairings.capture(machine), server = tlsServer, generation = serverGeneration;
+  const assertOperation = () => {
+    if (!server || tlsServer !== server || serverGeneration !== generation || !pairing.current()
+      || !stillAuthorized(principal, authorizerDeps) || agentCallPeer(ctx) !== machine) throw new Error('group_call_authorization_retired');
+  };
+  const assertRequest = () => {
+    assertOperation();
+    if (ctx.req.aborted || ctx.req.socket?.destroyed || ctx.res.destroyed || principal.via === 'reverse' && !reverseRequestLive(ctx.req)) throw new Error('group_call_request_retired');
+  };
   const body = await readAgentCallBody(ctx);
   if (body === undefined) return;
   // Checked again once the body is here: the peer may have been removed meanwhile.
   if (ctx.requireMtls()) return;
-  const outcome = await agentCalls.receiveAgentCall(machine, body);
+  const group = !!body && typeof body === 'object' && 'group' in body;
+  if (group) {
+    try { assertRequest(); } catch { sendJson(ctx.res, 403, { error: 'authorization_revoked', message: 'The original group call authorization changed.' }); return; }
+  }
+  const outcome = group ? await agentCalls.receiveAgentCall(machine, body, undefined, { key: pairing.key ?? '', assertOperation, assertRequest })
+    : await agentCalls.receiveAgentCall(machine, body);
+  if (group) {
+    try { assertRequest(); } catch { sendJson(ctx.res, 403, { error: 'authorization_revoked', message: 'The group outcome is not confirmed under this request.' }); return; }
+  }
   if ('result' in outcome) sendJson(ctx.res, 200, outcome);
   else sendJson(ctx.res, outcome.status, { error: outcome.error, message: outcome.message, ...(outcome.delivery && { delivery: outcome.delivery }) });
 }

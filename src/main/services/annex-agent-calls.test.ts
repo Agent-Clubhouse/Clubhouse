@@ -24,6 +24,7 @@ import {
   AGENT_CALL_VERSION, LOOP_LIMIT, RATE_LIMIT, READINESS_RETRY_MS, currentRemoteCaller, captureRemoteCallAdmission, captureControllerPublication, receiveProjectCatalog, forwardProjectRead, forwardAgentCall, forwardPreparedAgentCall, receiveAgentCall, receiveDirections,
   remoteAgentName, shareForAnswer, startAgentCalls, _clearOutboxForTesting, syncDirectionsWith, federationExtraForShare, waitingFor, flushOutbox, isNetworkComputer, getDelivery, reconcileDirectCall, receiveDirectCallReceipt, DirectCallReceiptStoreError,
   type DirectCallReceiptQuery, type AgentCallTransport, type RemoteCaller, type StartAgentCallsOptions,
+  forwardGroupAgentCall,
 } from './annex-agent-calls';
 import { createAnnexDeliveryStore, deliveryHash, DELIVERY_MAX_AGE_MS, DELIVERY_RETENTION_MS, type AnnexDeliveryStore, type DeliveryFile } from './annex-delivery-store';
 import {
@@ -47,6 +48,7 @@ const seen: Array<{ tool: string; targetId: string; callerId: string; args: Reco
 const transport: AgentCallTransport = {
   connected: () => connected,
   supportsDurableDelivery: async () => true,
+  supportsGroupCalls: async () => false,
   post: async (machine, urlPath, body) => { posts.push({ machine, path: urlPath, body }); return respond(urlPath, body); },
   machineName: () => 'Studio',
   onConnected: (listener) => { connectedListener = listener; return () => { connectedListener = null; }; },
@@ -109,6 +111,68 @@ function useMemoryDeliveryStore(): AnnexDeliveryStore {
 function nextRetry(ms = 3_600_000): void {
   vi.spyOn(Date, 'now').mockReturnValue(Date.now() + ms);
 }
+
+describe('distinct group-intent delivery', () => {
+  const group = { version: 1 as const, id: 'gp_original', createdAt: 'original' };
+  const groupBody = (overrides: Record<string, unknown> = {}) => call({ tool: 'sleep_agent', args: { force: false }, group,
+    epoch: { sender: 'peer-epoch', receiver: 'self-epoch' }, groupIssuedAt: new Date().toISOString(), ...overrides });
+  const authority = () => ({ key: 'original-pairing', assertOperation: () => {}, assertRequest: () => {} });
+
+  it('refuses an old host without sending or adopting an agent-direction fallback', async () => {
+    await setConnectionLink({ agentId: 'here' }, { agentId: 'there', machineId: OTHER }, true, []);
+    const result = await forwardGroupAgentCall('here', `there@${OTHER}`, group, 'sleep_agent', {}, { authorize: () => true });
+    expect(JSON.parse(textOf(result))).toMatchObject({ status: 'not_sent', error: 'group_calls_unsupported' });
+    expect(posts).toEqual([]); expect(waitingFor(OTHER)).toEqual([]);
+  });
+  it('rechecks the original pairing and local grant after deferred capability negotiation', async () => {
+    vi.spyOn(transport, 'supportsGroupCalls').mockImplementationOnce(async () => { state.peerKey = 'replacement'; return true; });
+    const result = await forwardGroupAgentCall('here', `there@${OTHER}`, group, 'sleep_agent', {}, { authorize: () => true });
+    expect(JSON.parse(textOf(result))).toMatchObject({ status: 'not_sent', error: 'authorization_changed' }); expect(posts).toEqual([]);
+  });
+  it('persists uncertainty and never resends a lost group reply across reconnect/reopen', async () => {
+    const store = createAnnexDeliveryStore('group-sender.json'); stop(); stop = startFixture(store);
+    vi.spyOn(transport, 'supportsGroupCalls').mockResolvedValue(true);
+    vi.spyOn(transport, 'post').mockRejectedValueOnce(new Error('lost reply'));
+    const result = await forwardGroupAgentCall('here', `there@${OTHER}`, group, 'sleep_agent', {}, { authorize: () => true });
+    const unknown = JSON.parse(textOf(result)); expect(unknown.status).toBe('unknown'); expect(store.get().outbox).toEqual([]);
+    stop(); stop = startFixture(createAnnexDeliveryStore('group-sender.json'));
+    connectedListener?.(OTHER); await flushOutbox(OTHER);
+    const later = await forwardGroupAgentCall('here', `there@${OTHER}`, group, 'sleep_agent', {}, { callId: unknown.callId, authorize: () => true });
+    expect(JSON.parse(textOf(later)).status).toBe('unknown');
+    expect(vi.mocked(transport.post).mock.calls.filter(([, route]) => route === '/api/v1/network/agent-call')).toHaveLength(1);
+  });
+  it('requires the main-only route witness and rejects forged roles without invoking any runner', async () => {
+    const capture = vi.fn(); stop(); stop = startFixture(undefined, { groupReceiver: { capture } });
+    expect(await receiveAgentCall(OTHER, groupBody())).toMatchObject({ status: 403, error: 'group_calls_unavailable' });
+    expect(await receiveAgentCall(OTHER, groupBody({ group: { ...group, role: 'lead' } }), now, authority())).toMatchObject({ status: 400, error: 'invalid_call' });
+    expect(capture).not.toHaveBeenCalled(); expect(seen).toEqual([]);
+  });
+  it('binds a reused ID to the exact group and keeps pending approval separate from an agent direction', async () => {
+    let effects = 0, answered = false;
+    const run = vi.fn(async () => answered ? (effects++, { kind: 'completed' as const, result: ok('native result') }) : { kind: 'pending' as const, requestIds: ['opaque-original'], expiresAt: new Date(Date.now() + 60_000).toISOString() });
+    stop(); stop = startFixture(undefined, { groupReceiver: { capture: () => ({ current: () => {}, run }) } });
+    const body = groupBody({ callId: 'group-original' });
+    expect(await receiveAgentCall(OTHER, body, now, authority())).toMatchObject({ delivery: { state: 'retry_later', reason: 'group_approval_pending' } });
+    expect(await receiveAgentCall(OTHER, { ...body, group: { ...group, id: 'another' } }, now, authority())).toMatchObject({ status: 400, error: 'idempotency_conflict' });
+    expect(effects).toBe(0); expect(seen).toEqual([]);
+    answered = true;
+    const completed = await receiveAgentCall(OTHER, { ...body, groupApproval: ['opaque-original'] }, now, authority());
+    expect(completed).toMatchObject({ result: ok('native result'), delivery: { state: 'delivered' } });
+    expect(await receiveAgentCall(OTHER, body, now, authority())).toMatchObject({ delivery: { state: 'delivered' } });
+    expect(effects).toBe(1);
+    expect(await receiveAgentCall(OTHER, body, now, { ...authority(), key: 'replacement-pairing' })).toMatchObject({ error: 'group_authority_changed' });
+    expect(effects).toBe(1);
+  });
+  it('does not reapprove a persisted pending group intent after receiver restart', async () => {
+    const store = createAnnexDeliveryStore('group-receiver.json'), run = vi.fn(async () => ({ kind: 'pending' as const, requestIds: ['opaque'], expiresAt: new Date(Date.now() + 60_000).toISOString() }));
+    stop(); stop = startFixture(store, { groupReceiver: { capture: () => ({ current: () => {}, run }) } });
+    const body = groupBody({ callId: 'group-pending' });
+    await receiveAgentCall(OTHER, body, now, authority());
+    stop(); stop = startFixture(createAnnexDeliveryStore('group-receiver.json'), { groupReceiver: { capture: () => { throw new Error('must not recapture'); } } });
+    expect(await receiveAgentCall(OTHER, { ...body, groupApproval: ['opaque'] }, now, authority())).toMatchObject({ delivery: { state: 'indeterminate' } });
+    expect(run).toHaveBeenCalledOnce();
+  });
+});
 
 describe('receiving a call from another machine (#3064)', () => {
   it('runs nothing without the person\'s link for that direction, and says the same whether or not the agent exists', async () => {

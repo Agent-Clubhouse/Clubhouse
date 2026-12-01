@@ -292,6 +292,12 @@ describe('agent-lifecycle', () => {
       expect(system.spawnAgent.mock.calls[0][0]).toMatchObject({ resume: true, sessionId: 'sess-1' });
     });
 
+    it('preserves an explicit group-tool fresh-session choice while retaining the final create admission', async () => {
+      mocks.listDurable.mockResolvedValue([{ id: 'target', name: 'boss', lastSessionId: 'sess-1' }]);
+      await wakeWiredAgent({ ...request, resume: false, admission: () => true });
+      expect(system.spawnAgent.mock.calls[0][0]).toMatchObject({ resume: false, sessionId: undefined, beforeCreate: expect.any(Function) });
+    });
+
     it('is idempotent for a running agent', async () => {
       running = true;
       const result = await wakeWiredAgent(request);

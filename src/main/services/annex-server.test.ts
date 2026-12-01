@@ -12645,7 +12645,7 @@ describe('annex-server', () => {
   // ── mTLS and brute-force security gates coverage (F-14-3) ──
   describe('principal and authorizer (#3613)', () => {
     /** Headers go out as TEST_CONTROLLER; `between` runs before the body is sent. Resolves with the raw answer. */
-    function postWithHeldBody(port: number, route: string, body: string, between: () => void): Promise<string> {
+    function postWithHeldBody(port: number, route: string, body: string, between: (socket: tlsLib.TLSSocket) => void): Promise<string> {
       return new Promise<string>((resolve, reject) => {
         let data = '';
         const socket = tlsLib.connect({ host: '127.0.0.1', port, rejectUnauthorized: false, ...suiteCredentials() }, () => {
@@ -12653,13 +12653,42 @@ describe('annex-server', () => {
             `POST ${route} HTTP/1.1`, 'Host: 127.0.0.1', 'Connection: close',
             'Content-Type: application/json', `Content-Length: ${Buffer.byteLength(body)}`, '', '',
           ].join('\r\n'));
-          setTimeout(() => { between(); socket.write(body); }, 200);
+          setTimeout(() => { between(socket); if (!socket.destroyed) socket.write(body); }, 200);
         });
         socket.on('data', (chunk) => { data += chunk; });
         socket.on('error', reject);
         socket.on('close', () => resolve(data));
       });
     }
+
+    it.each(['unchanged', 'pairing', 'transport', 'legacy'] as const)('binds only group calls to original pre-body authority: %s', async mode => {
+      let member = { ...TEST_CONTROLLER, role: 'member' as const, kind: 'desktop' as const };
+      vi.mocked(annexPeers.getPeer).mockImplementation(() => member);
+      vi.mocked(annexPeers.listPeers).mockImplementation(() => [member]);
+      const queue = await import('./grant-requests'); const before = queue.listGrantRequests().length;
+      let effects = 0;
+      const receive = vi.spyOn(agentCalls, 'receiveAgentCall').mockImplementation(async (_machine, _body, _now, authority) => {
+        authority?.assertRequest(); effects++; return { result: { content: [{ type: 'text', text: 'unchanged native result' }] } };
+      });
+      try {
+        const { port } = await startAndPair();
+        const input = { v: 1, callId: 'group-route', from: { agentId: 'sender', name: 'Sender' }, to: 'target', tool: 'sleep_agent', args: {},
+          ...(mode !== 'legacy' && { group: { version: 1, id: 'gp', createdAt: 'original' }, groupIssuedAt: new Date().toISOString() }) };
+        const answer = await postWithHeldBody(port, '/api/v1/network/agent-call', JSON.stringify(input), socket => {
+          if (mode === 'pairing' || mode === 'legacy') member = { ...member, pairedAt: 'replacement lifetime' };
+          if (mode === 'transport') socket.destroy();
+        });
+        if (mode === 'pairing') { expect(answer).toContain('403'); expect(answer).toContain('authorization_revoked'); }
+        if (mode === 'transport') expect(answer).toBe('');
+        if (mode === 'unchanged' || mode === 'legacy') {
+          expect(answer).toContain('200'); expect(answer).toContain('{"result":{"content":[{"type":"text","text":"unchanged native result"}]}}');
+          expect(receive.mock.calls[0][1]).toEqual(input);
+          if (mode === 'legacy') expect(receive.mock.calls[0][3]).toBeUndefined();
+        }
+        expect(effects).toBe(mode === 'pairing' || mode === 'transport' ? 0 : 1);
+        expect(queue.listGrantRequests()).toHaveLength(before);
+      } finally { receive.mockRestore(); }
+    });
 
     it('refuses a request whose connection presents another paired identity before the body arrives', async () => {
       vi.mocked(projectStore.list).mockReturnValue([{ id: 'test-proj-id', name: 'Test Project', path: '/test/path', icon: '' } as any]);
