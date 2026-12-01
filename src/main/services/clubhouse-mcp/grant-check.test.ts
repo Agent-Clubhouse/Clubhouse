@@ -74,6 +74,46 @@ describe('host-resolved concrete group member targets', () => {
     } finally { await updateAgentGrantChanges('plain', () => undefined); }
   });
 
+  it.each(['plain', `plain@${Array(16).fill('cd').join(':')}`])('keeps %s grants separate from a same-named caller on the other host', async caller => {
+    const foreign = `plain@${Array(16).fill('cd').join(':')}`;
+    const otherCaller = caller === 'plain' ? foreign : 'plain';
+    const targets = new Map([[grant, [{ kind: 'agent' as const, agentId: address, relations: ['group_member' as const] }]]]);
+    try {
+      await updateAgentGrantChanges(otherCaller, () => ({ changes: [{ action: 'agent.sleep', target: { kind: 'any' }, mode: 'allow' }] }));
+      for (const mode of ['off', 'ask', 'allow'] as const) {
+        await updateAgentGrantChanges(caller, () => ({ changes: [{ action: 'agent.sleep', target: { kind: 'group_members' }, mode }] }));
+        const result = checkToolGrant(caller, grant, args, undefined, targets);
+        if (mode === 'allow') expect(result).toEqual({ ok: true });
+        else expect(result).toMatchObject({ ok: false, reason: mode === 'ask' ? 'ask_first' : 'no_grant' });
+      }
+      await updateAgentGrantChanges(caller, () => ({ changes: [{ action: 'agent.sleep', target: { kind: 'group_members' }, mode: 'off' }] }));
+      expect(checkToolGrant(otherCaller, grant, args, undefined, targets)).toEqual({ ok: true });
+    } finally {
+      await updateAgentGrantChanges(caller, () => undefined);
+      await updateAgentGrantChanges(otherCaller, () => undefined);
+    }
+  });
+
+  it('requires group lead and concrete member grants independently for local and foreign principals', async () => {
+    const foreign = `plain@${Array(16).fill('cd').join(':')}`;
+    const lead: ToolGrantDeclaration = { actions: ['group_project.lead'], target: 'bound' };
+    const wire = { binding: { targetKind: 'group-project' as const, targetId: 'gp_concrete' } };
+    const targets = new Map([[grant, [{ kind: 'agent' as const, agentId: address, relations: ['group_member' as const] }]]]);
+    for (const caller of ['plain', foreign]) {
+      try {
+        await updateAgentGrantChanges(caller, () => ({ changes: [{ action: 'agent.sleep', target: { kind: 'group_members' }, mode: 'allow' }] }));
+        expect(checkToolGrant(caller, [lead, grant], args, wire, targets).ok).toBe(false);
+        await updateAgentGrantChanges(caller, () => ({ changes: [
+          { action: 'agent.sleep', target: { kind: 'group_members' }, mode: 'allow' },
+          { action: 'group_project.lead', target: { kind: 'group_project', id: wire.binding.targetId }, mode: 'allow' },
+        ] }));
+        expect(checkToolGrant(caller, [lead, grant], args, wire, targets)).toEqual({ ok: true });
+        expect(checkToolGrant(caller, [lead, grant], args, { binding: { ...wire.binding, targetId: 'another-group' } }, targets).ok).toBe(false);
+        expect(checkToolGrant(caller, [lead, grant], args, wire, new Map([[grant, []]]))).toMatchObject({ ok: false, reason: 'no_grant' });
+      } finally { await updateAgentGrantChanges(caller, () => undefined); }
+    }
+  });
+
   it.each([
     [], [{ kind: 'project', projectPath: '/not-an-agent' }], [{ kind: 'agent', relations: ['group_member'] }],
     [{ kind: 'agent', agentId: address, relations: [] }],
