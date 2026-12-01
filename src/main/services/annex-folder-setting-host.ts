@@ -8,6 +8,8 @@ import { FOLDER_SETTING_ERROR_PREFIX as PREFIX, FOLDER_SETTING_LIMITS as LIMIT, 
 import { isRevision } from '../../shared/remote-host-operation';
 import * as projects from './project-store';
 import * as pluginManifests from './plugin-manifest-registry';
+import { defaultEnabledPluginIds } from '../../shared/builtin-plugin-defaults';
+import { getSettingsForRenderer as getExperimentalSettings } from './experimental-settings';
 import { readKey as readPluginStorage, writeKey as writePluginStorage } from './plugin-storage';
 import { goobersService, validateInstanceRoot } from './goobers-service';
 import { AnnexHostOperations, HostOperationError, type HostOperationAdapter } from './annex-host-operations';
@@ -43,6 +45,23 @@ export async function validateHostFolder(typed: string, platform: NodeJS.Platfor
   return resolved;
 }
 
+async function savedList(key: string): Promise<string[] | undefined> {
+  const stored = await readPluginStorage({ pluginId: '_system', scope: 'global', key });
+  if (stored === undefined) return undefined;
+  if (!Array.isArray(stored) || stored.some(id => typeof id !== 'string')) throw new Error('unreadable enablement');
+  return stored as string[];
+}
+async function pluginEnabled(manifest: PluginManifest, scope: string): Promise<boolean> {
+  // The window merges the defaults into the saved app list at every start, so they count even when it was saved without them.
+  const goobers = getExperimentalSettings().goobers === true;
+  const app = new Set([...(await savedList('app-enabled') ?? []), ...defaultEnabledPluginIds(goobers)]);
+  if (!app.has(manifest.id)) return false;
+  if (scope === 'app') return true;
+  // A saved project list is used as it is. Without one, every bundled project plugin is on.
+  const saved = await savedList(`project-enabled-${scope}`);
+  return saved ? saved.includes(manifest.id) : pluginManifests.isBuiltinPluginId(manifest.id);
+}
+
 // Resolved when used: importing the route must not read native state.
 const defaults = {
   goobers: {
@@ -57,6 +76,12 @@ const defaults = {
   writeSettings: (scope: string, pluginId: string, value: Record<string, unknown>) =>
     writePluginStorage({ pluginId: '_system', scope: 'global', key: settingsStorageKey(scope, pluginId), value }),
   validatePath: (typed: string) => validateHostFolder(typed),
+  /**
+   * Whether the plugin is on where the local settings page would show it: at app level for an app row,
+   * and at both app and project level for a project row (app-first, as plugins load). Read from the same
+   * saved lists the window loads, with the same defaults when a list was never saved. Throws if unreadable.
+   */
+  enabled: (manifest: PluginManifest, scope: string) => pluginEnabled(manifest, scope),
 };
 export type FolderSettingHostDeps = typeof defaults;
 type State = { value: string; revision: string; label: string; scope: string; description?: string; check?: FolderSettingRow['check']; stored?: Record<string, unknown> };
@@ -71,6 +96,11 @@ export function createFolderSettingHost(overrides: Partial<FolderSettingHostDeps
     const setting = declared(manifest, target.key);
     if (!manifest || !setting) return fail('target_unavailable');
     if (target.scope === 'app' ? manifest.scope === 'project' : manifest.scope === 'app') return fail('target_unavailable');
+    // A plugin that is off is not on the local settings page either; its setting is not offered or changed from here.
+    let on: boolean;
+    try { on = await deps.enabled(manifest, target.scope); } catch { return fail('storage_unavailable'); }
+    current();
+    if (!on) return fail('target_unavailable');
     if (target.scope !== 'app') {
       const registry = await deps.projects(); current();
       const matches = registry.projects.filter(p => p.id === target.scope);

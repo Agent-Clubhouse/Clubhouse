@@ -3710,7 +3710,11 @@ interface HostOperationFeature {
   /** The review request: the body, with any target the URL carries. Refuse a body that names its own. */
   review(match: RegExpMatchArray, raw: unknown): unknown;
 }
-const agentIcons = createAnnexAgentIcons(() => broadcastSnapshotRefresh());
+const agentIcons = createAnnexAgentIcons((target) => {
+  broadcastSnapshotRefresh();
+  // Phones are refreshed above; the host's own windows hold the image by file name, which a set keeps.
+  broadcastToAllWindows(IPC.AGENT.ICON_CHANGED, target.agentId);
+});
 const folderSettings = createAnnexFolderSettings((target, value) => {
   // A plugin setting lives in a window's memory. Windows catch up now; one opened later reads storage.
   if (target.kind === 'plugin.directory') broadcastToAllWindows(IPC.PLUGIN.SETTING_SYNCED, { pluginId: target.pluginId, scope: target.scope, key: target.key, value });

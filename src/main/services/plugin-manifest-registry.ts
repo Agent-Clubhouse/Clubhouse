@@ -188,6 +188,11 @@ export function getAllowedCommands(pluginId: string): string[] {
  * List all registered manifests (built-in + community).
  * Used by the annex snapshot to advertise installed plugins.
  */
+/** Whether the id is a plugin bundled with the app, as opposed to one found on disk. */
+export function isBuiltinPluginId(pluginId: string): boolean {
+  return builtinManifestById.has(pluginId);
+}
+
 export function listAllManifests(): PluginManifest[] {
   return Array.from(trustedManifests.values()).filter((manifest) => getManifest(manifest.id) !== undefined);
 }
