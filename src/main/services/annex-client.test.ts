@@ -5000,7 +5000,7 @@ describe('annex-client', () => {
         [200, runtimeInfo('other-agent')],
         [200, { ...runtimeInfo(), version: 2 }],
         [200, { ...runtimeInfo(), switchAvailable: 'yes' }],
-      ])('does not replace unavailable or incompatible host capability with local defaults (%s)', async (status, body) => {
+      ] satisfies Array<[number, object]>)('does not replace unavailable or incompatible host capability with local defaults (%s)', async (status, body) => {
         answers.push({ status, body });
         await expect(annexClient.requestRuntimeInfo(FP, 'runtime-agent')).rejects.toThrow('does not provide runtime controls');
         expect(requests).toHaveLength(1);
@@ -5027,7 +5027,7 @@ describe('annex-client', () => {
         [200, switched('runtime-agent', 'terminal')],
         [200, { ...switched(), version: 2 }],
         [200, { ...switched(), resumed: 'maybe' }],
-      ])('rejects an older, malformed or mismatched switch result (%s)', async (status, body) => {
+      ] satisfies Array<[number, object]>)('rejects an older, malformed or mismatched switch result (%s)', async (status, body) => {
         answers.push({ status, body });
         await expect(annexClient.requestRuntimeSwitch(FP, 'runtime-agent', 'chat')).rejects.toThrow('did not confirm the runtime switch');
         expect(requests).toHaveLength(1);
