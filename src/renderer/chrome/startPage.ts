@@ -5,7 +5,8 @@ import { useAgentStore } from '../stores/agentStore';
 import { useChromeStore, type NewAgentOptions } from './chromeStore';
 import { isNewChromeEnabled } from './chromeFlag';
 import { useQuickPromptStore } from './quickPromptStore';
-import { returnToThisMachine } from './hosts';
+import { parseNamespacedId } from '../stores/remoteProjectStore';
+import { returnToThisMachine, switchHost } from './hosts';
 
 /**
  * Open a project's start page: the project header selected with the Agents tab
@@ -30,15 +31,15 @@ export function openCreatedAgent(projectId: string, agentId: string): void {
   useAgentStore.getState().setActiveAgent(agentId, projectId);
 }
 
-/** Whether the New agent page can open: the new shell, on the local host, with a project. */
+/** Whether the New agent page can open: the new shell with a local project or a selected remote host. */
 export function canOpenNewAgentPage(): boolean {
-  return isNewChromeEnabled() && !useUIStore.getState().activeHostId && useProjectStore.getState().projects.length > 0;
+  return isNewChromeEnabled() && (!!useUIStore.getState().activeHostId || useProjectStore.getState().projects.length > 0);
 }
 
 /**
  * Open the New agent page (#2031) with `kind` chosen and, optionally, a
  * project. Returns false, doing nothing, where it can't open (the legacy shell,
- * a satellite host, no projects, or a `projectId` that isn't a local project);
+ * no projects, or a `projectId` that is no longer available);
  * the caller decides what to do instead.
  *
  * `onCreated` gets the new agent's id; `onClosed` fires once when the page goes
@@ -46,18 +47,24 @@ export function canOpenNewAgentPage(): boolean {
  * after creating, instead of opening the agent.
  */
 export function openNewAgentPage(kind: 'durable' | 'quick', projectId?: string, options: NewAgentOptions = {}): boolean {
-  if (!canOpenNewAgentPage()) return false;
-  // A project the page can't offer (a satellite's, or one since removed) would
+  if (!isNewChromeEnabled()) return false;
+  const requestedRemote = projectId ? parseNamespacedId(projectId) : null;
+  if (!canOpenNewAgentPage() && !requestedRemote) return false;
+  // A project the page can't offer (one since removed) would
   // otherwise quietly start on another project; let the caller fall back.
-  if (projectId !== undefined && !useProjectStore.getState().projects.some((p) => p.id === projectId)) return false;
-  useChromeStore.getState().openNewAgent(kind, projectId, options);
+  const remote = projectId ? parseNamespacedId(projectId) : null;
+  if (projectId !== undefined && !remote && !useProjectStore.getState().projects.some((p) => p.id === projectId)) return false;
+  if (remote) switchHost(remote.satelliteId);
+  else if (projectId) returnToThisMachine(projectId);
+  const host = remote?.satelliteId ?? useUIStore.getState().activeHostId;
+  const activeProjectId = useProjectStore.getState().activeProjectId;
+  const selected = projectId ?? (host && activeProjectId && parseNamespacedId(activeProjectId)?.satelliteId === host ? activeProjectId : undefined);
+  useChromeStore.getState().openNewAgent(kind, selected, options);
   return true;
 }
 
 /** The New agent page, or the Quick Agent dialog where the page can't open. For the app's own entry points. */
 export function openNewAgentOrDialog(kind: 'durable' | 'quick', projectId?: string): void {
-  // A new agent is made on this machine (#3065): with another machine shown, come back first.
-  if (isNewChromeEnabled()) returnToThisMachine(projectId);
   if (!openNewAgentPage(kind, projectId)) useUIStore.getState().openQuickAgentDialog();
 }
 
@@ -68,11 +75,14 @@ export function openNewAgentFromShortcut(): void {
 
 /**
  * ⌘N (#2812): the one-line quick agent prompt over the current view, where the
- * New agent page could open. Elsewhere (the legacy shell, a satellite host, no
- * projects) the Quick Agent dialog, as before.
+ * New agent page could open. A remote host uses the remote New agent page.
+ * The legacy shell and local hosts without projects keep the Quick Agent dialog.
  */
 export function openQuickPrompt(): void {
-  if (isNewChromeEnabled()) returnToThisMachine();
+  if (isNewChromeEnabled() && useUIStore.getState().activeHostId) {
+    openNewAgentPage('quick');
+    return;
+  }
   if (!canOpenNewAgentPage()) { useUIStore.getState().openQuickAgentDialog(); return; }
   useQuickPromptStore.getState().openPrompt();
 }

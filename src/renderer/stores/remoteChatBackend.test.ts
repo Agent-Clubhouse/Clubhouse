@@ -12,6 +12,7 @@ const ev = (seq: number, type: string, data: Record<string, unknown> = {}) =>
 describe('chat for an agent on another desktop (#2390)', () => {
   const chatPage = vi.fn();
   const chatCommand = vi.fn();
+  const chatAnswer = vi.fn();
   const local = { sendMessage: vi.fn(), readTranscript: vi.fn(), interrupt: vi.fn(), respondPermission: vi.fn(), answerQuestion: vi.fn(), setLevel: vi.fn(), setModel: vi.fn(), removeQueued: vi.fn(), getAgentRuntime: vi.fn() };
 
   beforeEach(() => {
@@ -22,10 +23,11 @@ describe('chat for an agent on another desktop (#2390)', () => {
       snapshot: null, lastError: null,
     }];
     useAnnexClientStore.setState({ satellites });
-    Object.assign(window.clubhouse.annexClient, { chatPage, chatCommand, getSatellites: async () => satellites });
+    Object.assign(window.clubhouse.annexClient, { chatPage, chatCommand, chatAnswer, getSatellites: async () => satellites });
     Object.assign(window.clubhouse.chat, local);
     chatPage.mockResolvedValue({ events: [ev(1, 'session_started', { resumed: false }), ev(2, 'turn_started', { trigger: 'prompt' })], pendingPermissions: [], pendingQuestions: [], state: 'idle' });
     chatCommand.mockResolvedValue({ status: 'completed', result: { delivery: 'prompt', messageId: 'msg_1' } });
+    chatAnswer.mockResolvedValue({ status: 'completed', result: {} });
     useChatStore.setState({ agents: {}, loading: {}, partial: {}, loaded: {}, live: {} } as never);
   });
 
@@ -52,6 +54,8 @@ describe('chat for an agent on another desktop (#2390)', () => {
     expect(chatPage).toHaveBeenCalledWith(SAT, 'durable_chat', { limit: 50 });
     expect(read.events.map((e) => [e.agentId, e.seq])).toEqual([[NS, 1], [NS, 3]]);
     expect(read.live).toBe(true);
+    expect(chatAnswer).not.toHaveBeenCalled();
+    expect(chatCommand).not.toHaveBeenCalled();
     // A sleeping agent's page still has a state; readOnly is what says nothing runs it.
     chatPage.mockResolvedValueOnce({ events: [], state: 'sleeping', readOnly: true });
     expect((await readRemoteTranscript(NS)).live).toBe(false);
@@ -74,6 +78,31 @@ describe('chat for an agent on another desktop (#2390)', () => {
     await expect(remoteChat.send(NS, null, 'hi')).rejects.toThrow(/not loaded yet/);
   });
 
+  it('sends a human permission choice and exact reviewed digest only through the dedicated answer bridge', async () => {
+    await expect(remoteChat.respondPermission(NS, 'sess_live', 'permission-1', 'allow_once', 'host-reviewed-digest')).resolves.toBeUndefined();
+    expect(chatAnswer).toHaveBeenCalledWith(SAT, { type: 'chat.permission', agentId: 'durable_chat', sessionId: 'sess_live', requestId: 'permission-1', optionId: 'allow_once', reviewedDigest: 'host-reviewed-digest' });
+    expect(chatCommand).not.toHaveBeenCalled();
+    chatAnswer.mockResolvedValueOnce({ status: 'rejected', error: { code: 'pending_request_not_found' } });
+    await expect(remoteChat.respondPermission(NS, 'sess_live', 'permission-1', 'allow_once')).rejects.toThrow('already answered');
+    expect(chatCommand).not.toHaveBeenCalled();
+  });
+
+  it('sends a human question answer through the dedicated bridge and propagates host failure', async () => {
+    const answers = { which: ['main'] };
+    await expect(remoteChat.answerQuestion(NS, 'sess_live', 'question-1', answers)).resolves.toBeUndefined();
+    expect(chatAnswer).toHaveBeenCalledWith(SAT, { type: 'chat.question', agentId: 'durable_chat', sessionId: 'sess_live', requestId: 'question-1', answers });
+    chatAnswer.mockResolvedValueOnce({ status: 'failed', error: { message: 'Host could not accept this answer' } });
+    await expect(remoteChat.answerQuestion(NS, 'sess_live', 'question-1', answers)).rejects.toThrow('Host could not accept this answer');
+    expect(chatCommand).not.toHaveBeenCalled();
+  });
+
+  it('does not send either answer before a chat session has loaded', async () => {
+    await expect(remoteChat.respondPermission(NS, null, 'p1', 'allow_once')).rejects.toThrow('not loaded yet');
+    await expect(remoteChat.answerQuestion(NS, null, 'q1', {})).rejects.toThrow('not loaded yet');
+    expect(chatAnswer).not.toHaveBeenCalled();
+    expect(chatCommand).not.toHaveBeenCalled();
+  });
+
   it('the store routes an agent on another desktop through it, never this machine\'s chat runtime', async () => {
     const store = useChatStore.getState();
     await store.loadTranscript(NS);
@@ -86,8 +115,9 @@ describe('chat for an agent on another desktop (#2390)', () => {
     await store.respondPermission(NS, 'p1', 'allow');
     await store.answerQuestion(NS, 'q1', { which: ['main'] } as never);
     expect(chatCommand.mock.calls.map((c) => (c[1] as { type: string }).type)).toEqual([
-      'chat.send', 'chat.interrupt', 'chat.setLevel', 'chat.setModel', 'chat.permission', 'chat.question',
+      'chat.send', 'chat.interrupt', 'chat.setLevel', 'chat.setModel',
     ]);
+    expect(chatAnswer.mock.calls.map((call) => call[1].type)).toEqual(['chat.permission', 'chat.question']);
     for (const fn of Object.values(local)) expect(fn).not.toHaveBeenCalled();
   });
 

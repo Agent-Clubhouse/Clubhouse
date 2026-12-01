@@ -39,6 +39,15 @@ beforeEach(() => {
 afterEach(() => useChromeFlagStore.setState({ enabled: false }));
 
 describe('ChromeBody core app views (#3544)', () => {
+  it('renders remote creation while keeping the selected host', () => {
+    useUIStore.setState({ activeHostId: 'sat', explorerTab: 'agents' });
+    useChromeStore.getState().openNewAgent('durable', 'remote||sat||p');
+    render(<ChromeBody />);
+    expect(screen.getByTestId('new-agent-page')).toHaveTextContent('durable');
+    expect(screen.queryByTestId('satellite-start-page')).not.toBeInTheDocument();
+    expect(useUIStore.getState().activeHostId).toBe('sat');
+  });
+
   it('renders the Group Projects hub at its app-view route, ahead of any plugin', () => {
     useUIStore.setState({ explorerTab: 'plugin:app:group-projects' });
     render(<ChromeBody />);
