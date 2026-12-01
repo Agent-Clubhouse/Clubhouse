@@ -5743,7 +5743,6 @@ function mobileLiveState(agentId: string): 'running' | 'starting' | undefined {
   return isAgentRunning(agentId) ? 'running' : undefined;
 }
 
-/** The New agent page's options for one project (#2451). */
 /** Same authenticated controller/member REST surface for desktops and phones. */
 async function handleProjectManagementRoute(ctx: AnnexRouteContext, match: RegExpMatchArray): Promise<void> {
   if (ctx.requireMtls()) return;
@@ -5763,6 +5762,7 @@ async function handleProjectManagementRoute(ctx: AnnexRouteContext, match: RegEx
   if (ctx.method === 'GET') await run({}); else readJsonBody(ctx, run);
 }
 
+/** The New agent page's options for one project (#2451). */
 async function handleMobileCreateOptionsRoute(ctx: AnnexRouteContext, match: RegExpMatchArray): Promise<void> {
   try {
     const project = await findProjectById(decodeURIComponent(match[1]));

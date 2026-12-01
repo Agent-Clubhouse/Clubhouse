@@ -18,21 +18,25 @@ vi.mock('./agent-grants-service', () => ({ grantsFromFacts: () => fx.mode === 'o
 vi.mock('./project-import/user-operations', () => ({ listProjectImportsForUser: async () => ({ ok: true, value: fx.imports }), cancelProjectImportForUser: async (id: string, destination: string) => { fx.cancels.push([id, destination]); return { ok: true, value: { status: 'cancellation_requested', receipt: fx.imports.find(item => item.id === id) } }; } }));
 vi.mock('./clubhouse-mcp/tools/helper-delivery', () => ({ deliverHelperUpdate: vi.fn(async () => 'delivered') }));
 import { manageRemoteProject } from './remote-project-management';
-import { listGrantRequests, _resetGrantRequestsForTesting } from './grant-requests';
-import { answerGrantRequest } from './grant-request-answers';
+import { listGrantRequests, recordGrantRequest, dropGrantRequestsFor, _resetGrantRequestsForTesting } from './grant-requests';
+import { answerGrantRequest as answerOnHost } from './grant-request-answers';
+import { withSettingsSurface } from './settings-audit';
+import { deliverHelperUpdate } from './clubhouse-mcp/tools/helper-delivery';
+import { REMOTE_PROJECT_ICON_MAX_BYTES, REMOTE_PROJECT_ICON_MAX_DATA_URL_CHARS } from '../../shared/remote-project-management';
 import * as store from './project-store';
 const principal = { fingerprint: 'paired-desktop', pin: 'pinned-public-certificate', role: 'member' as const, via: 'direct' as const };
 let serial = 0;
 const folder = () => { const dir = path.join(fx.root, `project-${++serial}`); fs.mkdirSync(dir); return dir; };
 const invoke = (operation: Parameters<typeof manageRemoteProject>[1], projectId: string | undefined, input: Record<string, unknown> = {}, authorized = () => true) => manageRemoteProject(principal, operation, projectId, input, authorized);
-beforeEach(() => { fx.mode = 'ask'; fx.shown = true; fx.running.clear(); fx.imports = []; fx.cancels = []; _resetGrantRequestsForTesting(); });
+const answerGrantRequest = (id: string, allow: boolean) => withSettingsSurface('ui', undefined, () => answerOnHost(id, allow));
+beforeEach(() => { vi.clearAllMocks(); fx.mode = 'ask'; fx.shown = true; fx.running.clear(); fx.imports = []; fx.cancels = []; _resetGrantRequestsForTesting(); });
 afterAll(() => fs.rmSync(fx.root, { recursive: true, force: true }));
 it('validates the host path and requires its own human approval; a retry reports the actual result', async () => {
   const dir = folder(); const input = { path: dir, operationId: 'add-one', displayName: 'Remote choice' };
   expect((await invoke('add', undefined, { ...input, approved: true })).reason).toBe('invalid_arguments');
   const waiting = await invoke('add', undefined, input);
   expect(waiting.status).toBe('needs_approval'); expect(await store.findByPath(dir)).toBeUndefined();
-  expect(listGrantRequests()[0]).toMatchObject({ agentId: 'receiver', actions: ['project.add'] });
+  expect(listGrantRequests()[0]).toMatchObject({ agentId: '__app__', projectPath: '__app__', remoteProjectManagement: true, actions: ['project.add'] });
   expect(await answerGrantRequest(waiting.requestId!, true)).toEqual({ ok: true });
   const completed = await invoke('add', undefined, input);
   expect(completed.status).toBe('completed'); expect(completed.project?.displayName).toBe('Remote choice');
@@ -77,16 +81,63 @@ it.each(['#123456', 'not-a-color'])('refuses a non-palette project color before 
   expect((await store.findByPath(project.path))?.color).toBeUndefined();
 });
 
-it('pins the empty-host placement dependency without ever answering implicitly', async () => {
+it('places review on the app even on an empty host with the Dispatcher off, without answering implicitly', async () => {
   fs.rmSync(fx.base, { recursive: true, force: true }); fx.shown = false;
   const dir = folder(); const input = { path: dir, operationId: 'empty-host' };
   const waiting = await invoke('add', undefined, input);
-  expect(waiting.status).toBe('queued'); expect(waiting.message).toContain('#3990');
+  expect(waiting.status).toBe('needs_approval');
+  expect(listGrantRequests()[0]).toMatchObject({ agentId: '__app__', projectPath: '__app__' });
   expect(listGrantRequests().some(r => r.requestId === waiting.requestId)).toBe(true);
   expect(await store.findByPath(dir)).toBeUndefined();
   const again = await invoke('add', undefined, input);
-  expect(again.status).toBe('queued'); expect(again.requestId).toBe(waiting.requestId);
+  expect(again.status).toBe('needs_approval'); expect(again.requestId).toBe(waiting.requestId);
   expect(await store.findByPath(dir)).toBeUndefined();
+});
+
+it('keeps app project reviews separate from Dispatcher quotas and withdrawal', async () => {
+  for (let i = 0; i < 3; i++) expect(recordGrantRequest(`dispatcher-${i}`, { kind: 'call', agentId: 'receiver', agentName: 'Dispatcher', projectPath: '/dispatcher', actions: ['project.add'], where: 'app' }).ok).toBe(true);
+  const first = await invoke('add', undefined, { path: folder(), operationId: 'own-cap-1' });
+  const second = await invoke('add', undefined, { path: folder(), operationId: 'own-cap-2' });
+  const third = await invoke('add', undefined, { path: folder(), operationId: 'own-cap-3' });
+  expect([first.status, second.status, third.status]).toEqual(['needs_approval', 'needs_approval', 'needs_approval']);
+  expect((await invoke('add', undefined, { path: folder(), operationId: 'own-cap-4' })).reason).toBe('too_many_requests');
+  expect(dropGrantRequestsFor('receiver')).toHaveLength(3);
+  expect(listGrantRequests().map(r => r.requestId)).toEqual([first.requestId, second.requestId, third.requestId]);
+});
+
+it.each([true, false])('only a human answers app project review; answer %s never tells an agent to retry', async allow => {
+  const waiting = await invoke('add', undefined, { path: folder(), operationId: `human-${allow}` });
+  expect(await withSettingsSurface('mcp', 'receiver', () => answerOnHost(waiting.requestId!, allow))).toMatchObject({ ok: false });
+  expect(listGrantRequests()).toHaveLength(1);
+  expect(await answerGrantRequest(waiting.requestId!, allow)).toEqual({ ok: true });
+  expect(deliverHelperUpdate).not.toHaveBeenCalled();
+});
+
+it('retains a real trailing space in an added folder path', async () => {
+  // Windows normalizes trailing spaces in directory names; this case belongs to hosts that support them.
+  if (process.platform === 'win32') return;
+  fx.mode = 'allow';
+  const dir = folder() + ' '; fs.mkdirSync(dir);
+  const result = await invoke('add', undefined, { path: dir, operationId: 'trailing-space' });
+  expect(result.status).toBe('completed'); expect(result.project?.path).toBe(dir);
+});
+
+it('uses the local project store’s existing empty-name clear behavior', async () => {
+  fx.mode = 'allow';
+  const project = await store.add(folder()); await store.update(project.id, { displayName: 'Custom' });
+  const result = await invoke('update', project.id, { displayName: '   ', operationId: 'clear-name' });
+  expect(result.status).toBe('completed'); expect(result.project).not.toHaveProperty('displayName');
+});
+
+it('fits the largest dialog icon into the REST body and refuses larger data URLs before asking', async () => {
+  fx.mode = 'allow';
+  const project = await store.add(folder());
+  const icon = 'data:image/webp;base64,' + Buffer.alloc(REMOTE_PROJECT_ICON_MAX_BYTES).toString('base64');
+  const input = { operationId: 'max-icon', icon, displayName: 'Name' };
+  expect(Buffer.byteLength(JSON.stringify(input))).toBeLessThan(1024 * 1024);
+  expect((await invoke('update', project.id, input)).status).toBe('completed');
+  expect((await invoke('update', project.id, { ...input, operationId: 'over-icon', icon: icon + 'A'.repeat(REMOTE_PROJECT_ICON_MAX_DATA_URL_CHARS - icon.length + 1) })).reason).toBe('invalid_icon');
+  expect(listGrantRequests()).toHaveLength(0);
 });
 
 it('resets only after the reviewed project name and current filesystem preview match', async () => {
