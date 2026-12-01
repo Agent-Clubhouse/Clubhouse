@@ -41,6 +41,9 @@ afterEach(() => useChromeFlagStore.setState({ enabled: false }));
 describe('ChromeBody core app views (#3544)', () => {
   it('renders remote creation while keeping the selected host', () => {
     useUIStore.setState({ activeHostId: 'sat', explorerTab: 'agents' });
+    // A host switch clears the local selection before opening the remote form.
+    useProjectStore.setState({ activeProjectId: 'remote||sat||p' });
+    useAgentStore.setState({ activeAgentId: null });
     useChromeStore.getState().openNewAgent('durable', 'remote||sat||p');
     render(<ChromeBody />);
     expect(screen.getByTestId('new-agent-page')).toHaveTextContent('durable');
