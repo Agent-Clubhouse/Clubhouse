@@ -59,6 +59,7 @@ export default defineConfig({
     },
     projects: [
       {
+        extends: false,
         plugins: [rawMarkdown()],
         test: {
           name: 'main',
@@ -70,6 +71,7 @@ export default defineConfig({
         resolve: { alias: aliases },
       },
       {
+        extends: false,
         plugins: [rawMarkdown()],
         test: {
           name: 'renderer',
@@ -81,6 +83,7 @@ export default defineConfig({
         resolve: { alias: aliases },
       },
       {
+        extends: false,
         plugins: [rawMarkdown()],
         test: {
           name: 'shared',
@@ -91,6 +94,7 @@ export default defineConfig({
         resolve: { alias: aliases },
       },
       {
+        extends: false,
         plugins: [rawMarkdown()],
         test: {
           name: 'preload',
@@ -100,6 +104,7 @@ export default defineConfig({
         },
       },
       {
+        extends: false,
         plugins: [rawMarkdown()],
         test: {
           name: 'integration',
