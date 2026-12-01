@@ -95,6 +95,8 @@ import {
 } from '../telemetry/annex-telemetry';
 import { ANNEX_FILE_LIMITS, type RemoteFileRequest, type RemoteFileResults } from '../../shared/annex-files';
 import { RemoteRelationshipClient } from './remote-relationships-client';
+import { HandoffPolicyClient } from './remote-handoff-policy-client';
+import type { HandoffPolicyChange, HandoffPolicyIntent } from '../../shared/remote-handoff-policy';
 import type { RelationshipAction, RelationshipAdmission, RelationshipSelection } from '../../shared/remote-relationships';
 import { AGENT_HELPER_TEMPLATE_LIMITS, isAgentHelperTemplateView, isAgentHelperTemplateAdmission, isAgentHelperTemplateReceipt, sameAgentHelperTemplateTarget, type AgentHelperTemplateTarget, type AgentHelperTemplateChange, type AgentHelperTemplateAdmission } from '../../shared/remote-agent-helper-template';
 import { HOST_OPERATION_LIMITS } from '../../shared/remote-host-operation';
@@ -3566,6 +3568,27 @@ async function postMobileCommand(fingerprint: string, command: Record<string, un
     const response = await satelliteJson(fingerprint, 'POST', '/api/v1/mobile/commands', { ...command, version: 1, epoch, commandId: originalCommandId });
     return response.body;
   }
+  if (command.type === 'agent.update' && (command.sandbox !== undefined || command.approvalPolicy !== undefined)) {
+    const epoch = command.epoch;
+    if (typeof epoch !== 'string' || !epoch || epoch.length > 128 || (/[\s]/.test(epoch) || Array.from(epoch).some(char => char.charCodeAt(0) < 32 || char.charCodeAt(0) === 127))) throw new Error('Reload the original host settings before saving.');
+    const sat = satelliteFor(fingerprint), current = sat && captureDetailsRead(sat);
+    if (!current?.()) throw new Error('The original host connection is unavailable. Reload settings.');
+    const originalCommandId = commandId ?? randomUUID();
+    const valid = (body: unknown): body is import('../../shared/mobile-control').MobileReceipt => !!body && typeof body === 'object' && (body as { version?: unknown }).version === 1
+      && (body as { epoch?: unknown }).epoch === epoch && (body as { commandId?: unknown }).commandId === originalCommandId
+      && ['pending', 'completed', 'rejected', 'failed'].includes(String((body as { status?: unknown }).status));
+    let response: Awaited<ReturnType<typeof satelliteJson>> | undefined;
+    try { response = await satelliteJson(fingerprint, 'POST', '/api/v1/mobile/commands?receiptVersion=1', { ...command, version: 1, epoch, commandId: originalCommandId }); }
+    catch { /* telemetry-exempt: an ambiguous policy reply permits only original-ID status reconciliation. */ }
+    if (!current()) throw new Error('The connection changed. Settings outcome is unconfirmed; reload before editing.');
+    if (response && valid(response.body) && (response.status === 200 && response.body.status === 'completed'
+      || response.status >= 400 && (response.body.status === 'rejected' || response.body.status === 'failed'))) return response.body;
+    // No new POST, host epoch, command id or transport authority after dispatch.
+    const status = await satelliteJson(fingerprint, 'GET', `/api/v1/mobile/command-receipt?epoch=${encodeURIComponent(epoch)}&commandId=${encodeURIComponent(originalCommandId)}`);
+    if (!current()) throw new Error('The connection changed. Settings outcome is unconfirmed; reload before editing.');
+    if (status.status === 200 && valid(status.body) && status.body.status === 'completed') return status.body;
+    throw new Error('The host has not confirmed this settings command. Read settings before another explicit edit.');
+  }
   const send = async (fresh: boolean) => {
     const epoch = await currentEpoch(fingerprint, fresh);
     return satelliteJson(fingerprint, 'POST', '/api/v1/mobile/commands', { ...command, version: 1, epoch, commandId: commandId ?? randomUUID() });
@@ -4393,6 +4416,21 @@ export async function requestPairingRecovery(fingerprint: string, request: impor
   // Copy only the known bounded fields. Never return arbitrary host content.
   return { outcome: 'ready', code: { version: 1, pairingUrl: code.pairingUrl, pairingHosts: parts.hosts, port: parts.port, expiresAt: code.expiresAt } };
 }
+
+/** Original selected host and controller lifetime, through the normal direct/reverse transport. */
+function handoffPolicyClientFor(fingerprint: string, humanCurrent: () => void) {
+  const satellite = satelliteFor(fingerprint), original = satellite && captureDetailsRead(satellite);
+  const current = () => { humanCurrent(); return !!original && original(); };
+  if (!satellite || !current()) throw new Error('handoff_policy_host_unavailable');
+  const host = satellite.fingerprint;
+  return new HandoffPolicyClient({ current, request: (method, url, body) => requestSatelliteRaw(host, {
+    method, path: url, timeoutMs: 10_000, maxResponseBytes: 128 * 1024,
+    ...(body !== undefined && { body: JSON.stringify(body), headers: { 'content-type': 'application/json' } }),
+  }) });
+}
+export const requestHandoffPolicy = (host: string, projectId: string, current: () => void) => handoffPolicyClientFor(host, current).read(projectId);
+export const submitHandoffPolicy = (host: string, intent: HandoffPolicyIntent, change: HandoffPolicyChange, current: () => void) => handoffPolicyClientFor(host, current).submit(intent, change);
+export const requestHandoffPolicyOutcome = (host: string, intent: HandoffPolicyIntent, current: () => void) => handoffPolicyClientFor(host, current).status(intent);
 
 // ---------------------------------------------------------------------------
 // Reviewed host operations (HOST-15): agent icons and folder settings. Each review is bound to the

@@ -1,5 +1,5 @@
 import { HANDOFF_TRANSFER_DEFAULTS, validateHandoffBounds, type HandoffTransferBounds } from '../../shared/handoff-manifest';
-import { createSettingsStore, type SettingsStore } from './settings-store';
+import { createSettingsStore, type SettingsStore, type SettingsCommitPrecondition } from './settings-store';
 import { currentSettingsOrigin, auditChanged } from './settings-audit';
 import { peekProjects } from './project-store';
 
@@ -45,11 +45,11 @@ class TransferStore {
     const projects = this.read().projects;
     return structuredClone(Object.prototype.hasOwnProperty.call(projects, id) ? projects[id] : HANDOFF_TRANSFER_DEFAULTS);
   }
-  set(id: string, bounds: HandoffTransferBounds): Promise<void> {
+  set(id: string, bounds: HandoffTransferBounds, precondition?: SettingsCommitPrecondition): Promise<void> {
     const work = async () => {
       const next = structuredClone(this.read()); next.projects[id] = bounds;
       const checked = parse(next);
-      await this.disk.save(checked); this.committed = checked;
+      await this.disk.save(checked, precondition); this.committed = checked;
     };
     const result = this.pending.then(work, work); this.pending = result; return result;
   }
@@ -62,12 +62,12 @@ async function project(id: string): Promise<void> {
 export async function getHandoffTransferBounds(projectId: string): Promise<HandoffTransferBounds> {
   await project(projectId); return store().get(projectId);
 }
-export async function setHandoffTransferBounds(projectId: string, raw: unknown): Promise<HandoffTransferBounds> {
+export async function setHandoffTransferBounds(projectId: string, raw: unknown, precondition?: SettingsCommitPrecondition): Promise<HandoffTransferBounds> {
   const origin = currentSettingsOrigin();
   if (origin.surface !== 'ui' || origin.actorId) throw new Error('Only the person can change handoff transfer limits in project settings.');
   await project(projectId);
   const bounds = validateHandoffBounds(raw as HandoffTransferBounds);
-  await store().set(projectId, bounds);
+  await store().set(projectId, bounds, precondition);
   await auditChanged('project', 'handoff.transfer_bounds', projectId);
   return getHandoffTransferBounds(projectId);
 }
