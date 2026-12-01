@@ -21,7 +21,7 @@ vi.mock('./annex-peers', () => ({ trustOf: (peer: Record<string, unknown>) => ({
 state.base = fs.mkdtempSync(path.join(os.tmpdir(), 'annex-agent-calls-'));
 
 import {
-  AGENT_CALL_VERSION, LOOP_LIMIT, RATE_LIMIT, READINESS_RETRY_MS, currentRemoteCaller, captureRemoteCallAdmission, captureControllerPublication, receiveProjectCatalog, forwardProjectRead, forwardAgentCall, forwardPreparedAgentCall, receiveAgentCall, receiveDirections,
+  AGENT_CALL_VERSION, agentDeliveryCapabilities, LOOP_LIMIT, RATE_LIMIT, READINESS_RETRY_MS, currentRemoteCaller, captureRemoteCallAdmission, captureControllerPublication, receiveProjectCatalog, forwardProjectRead, forwardAgentCall, forwardPreparedAgentCall, receiveAgentCall, receiveDirections,
   remoteAgentName, shareForAnswer, startAgentCalls, _clearOutboxForTesting, syncDirectionsWith, federationExtraForShare, waitingFor, flushOutbox, isNetworkComputer, getDelivery, reconcileDirectCall, receiveDirectCallReceipt, DirectCallReceiptStoreError,
   type DirectCallReceiptQuery, type AgentCallTransport, type RemoteCaller, type StartAgentCallsOptions,
   forwardGroupAgentCall,
@@ -122,6 +122,11 @@ describe('distinct group-intent delivery', () => {
     epoch: { sender: 'peer-epoch', receiver: 'self-epoch' }, groupIssuedAt: new Date().toISOString(), ...overrides });
   const authority = () => ({ key: 'original-pairing', assertOperation: () => {}, assertRequest: () => {} });
 
+  it('advertises group support only with the actual installed receiver, preserving old capability shape otherwise', () => {
+    expect(agentDeliveryCapabilities()).toEqual({ deliveryVersion: 1, receiptBoundary: 'runtime-accepted' });
+    stop(); stop = startFixture(undefined, { groupReceiver: { capture: () => ({ current: () => {}, run: async () => ({ kind: 'refused', code: 'inert' }) }) } });
+    expect(agentDeliveryCapabilities()).toEqual({ deliveryVersion: 1, receiptBoundary: 'runtime-accepted', groupCallVersion: 1 });
+  });
   it('classifies only valid legacy no-group envelopes as replayable without authorizing any call', () => {
     expect(guardedGroupAgentCallEnvelope(JSON.stringify(call({ callId: 'legacy' })))).toBe(false);
     expect(guardedGroupAgentCallEnvelope(JSON.stringify(groupBody()))).toBe(true);
@@ -272,6 +277,42 @@ describe('distinct group-intent delivery', () => {
     const later = await receiveAgentCall(OTHER, body, now, authority());
     expect(later).toMatchObject({ delivery: { state: 'delivered' } }); expect(JSON.stringify(later)).not.toContain('PRIVATE_NATIVE_ANSWER'); expect(effects).toBe(1);
   });
+  it('the actual control TTL cannot repeat a durable group identity or disclose its original private result', async () => {
+    const at = Date.now(), clock = vi.spyOn(Date, 'now').mockReturnValue(at);
+    vi.resetModules(); const control = await import('./annex-control');
+    const { EventEmitter } = await import('events');
+    const store = createAnnexDeliveryStore('group-control-ttl.json'); let effects = 0;
+    stop(); stop = startFixture(store, { groupReceiver: { capture: () => ({ current: () => {}, run: async () => { effects++; return { kind: 'completed', result: ok('PRIVATE_CONTROL_NATIVE') }; } }) } });
+    const body = groupBody({ callId: 'durable-original' });
+    const dispatch = vi.fn(async (_principal, request) => {
+      const result = await receiveAgentCall(OTHER, JSON.parse(request.body!), Date.now(), authority());
+      return { status: 'result' in result ? 200 : result.status, headers: {}, body: Buffer.from(JSON.stringify(result)), complete: true, assertRecoveryCurrent: () => {} };
+    });
+    control.setControlTarget({ authorize: () => ({ ok: true, principal: { fingerprint: OTHER, pin: 'fixture', via: 'reverse', role: 'member', kind: 'desktop' } } as never),
+      stillAuthorized: () => true, dispatch, isGuardedGroupCallRequest: request => request.path === '/api/v1/network/agent-call' });
+    const ws = Object.assign(new EventEmitter(), { readyState: 1, bufferedAmount: 0, sent: [] as Array<Record<string, unknown>>,
+      send(text: string, cb?: () => void) { this.sent.push(JSON.parse(text)); cb?.(); }, ping() {}, close() {}, terminate() {} });
+    control._attachForTesting(ws as never, OTHER, 'fixture', 'out'); control._sendHelloForTesting(OTHER);
+    ws.emit('message', Buffer.from(JSON.stringify({ v: 1, type: 'hello', features: ['request'] })), false);
+    const ask = async (input = body) => {
+      const count = ws.sent.filter(row => row.id === 'same-control-id').length;
+      ws.emit('message', Buffer.from(JSON.stringify({ v: 1, type: 'request', id: 'same-control-id', method: 'POST', path: '/api/v1/network/agent-call', body: JSON.stringify(input) })), false);
+      await vi.waitFor(() => expect(ws.sent.filter(row => row.id === 'same-control-id')).toHaveLength(count + 1));
+      return ws.sent.filter(row => row.id === 'same-control-id')[count];
+    };
+    try {
+      expect(JSON.stringify(await ask())).toContain('PRIVATE_CONTROL_NATIVE');
+      expect((await ask()).code).toBe('replay_unavailable');
+      clock.mockReturnValue(at + control.SEEN_TTL_MS + 1);
+      const after = await ask(); expect(after.status).toBe(200); expect(JSON.stringify(after)).not.toContain('PRIVATE_CONTROL_NATIVE');
+      expect(dispatch).toHaveBeenCalledTimes(2); expect(effects).toBe(1);
+      expect(JSON.stringify(store.get().inbox)).not.toContain('PRIVATE_CONTROL_NATIVE');
+      clock.mockReturnValue(at + 2 * control.SEEN_TTL_MS + 2);
+      const changed = await ask({ ...body, group: { ...group, id: 'changed-intent' } });
+      expect(changed.status).toBe(400); expect(JSON.stringify(changed)).toContain('idempotency_conflict'); expect(effects).toBe(1);
+    } finally { control.resetControlForTests(); clock.mockRestore(); }
+  });
+
 });
 
 describe('receiving a call from another machine (#3064)', () => {

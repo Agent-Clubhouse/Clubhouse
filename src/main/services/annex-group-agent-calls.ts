@@ -17,7 +17,7 @@ import { captureGroupCallRegistration } from './group-call-registration';
 
 export const GROUP_AGENT_CALL_TOOLS = ['sleep_agent', 'wake_agent'] as const;
 /** Switched on only after the caller/receiver and mixed-version proof is complete. */
-export const GROUP_AGENT_CALL_ACTIVATED: boolean = false;
+export const GROUP_AGENT_CALL_ACTIVATED: boolean = true;
 export type GroupCallResult = { kind: 'pending'; requestIds: string[]; expiresAt: string }
   | { kind: 'refused'; code: string } | { kind: 'completed'; result: McpToolResult; refusedBeforeEffect?: true };
 export interface GroupCallAdmission {

@@ -356,6 +356,16 @@ describe('GroupProjectTools', () => {
     expect(lead).toEqual(['clear_agent', 'clear_topic', 'compact_agent', 'delete_messages', 'sleep_agent', 'wake_agent']);
   });
 
+  it('activates only the proven sleep/wake remote member declarations, retaining concrete action and lead requirements', () => {
+    const tools = listToolGrants().filter(tool => tool.kind === 'group-project');
+    for (const name of ['sleep_agent', 'wake_agent']) {
+      const grant = JSON.stringify(tools.find(tool => tool.name === name)?.grant);
+      expect(grant).toContain('group_project.lead'); expect(grant).toContain('allowRemote'); expect(grant).toContain('group_members');
+      expect(grant).toContain(name === 'sleep_agent' ? 'agent.sleep' : 'agent.wake');
+    }
+    expect(tools.filter(tool => JSON.stringify(tool.grant).includes('"allowRemote":true')).map(tool => tool.name).sort()).toEqual(['sleep_agent', 'wake_agent']);
+  });
+
   it('exposes all 14 tools to an admin member', () => {
     groupProjectRegistry._setForTesting({
       id: 'gp_123', name: 'My Project', description: '', instructions: '',

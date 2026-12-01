@@ -2711,10 +2711,18 @@ describe('guarded group call response non-retention', () => {
   it('does not log a private native error or re-dispatch an unknown write', async () => {
     await connected();
     handler = async () => { throw new Error('PRIVATE_GROUP_CALL_NATIVE_ERROR'); };
-    expect((await control.request(TARGET, write, { requestId: 'group-unknown' })).status).toBe(500);
+    const failed = await control.request(TARGET, write, { requestId: 'group-unknown' });
+    expect(failed.status).toBe(500); expect(failed.body.toString()).not.toContain('PRIVATE_GROUP_CALL_NATIVE_ERROR');
+    expect(JSON.stringify(vi.mocked(appLog).mock.calls)).toContain('group_call_failed');
     await expect(control.request(TARGET, write, { requestId: 'group-unknown' })).rejects.toMatchObject({ code: 'replay_unavailable' });
     expect(dispatch).toHaveBeenCalledTimes(1);
     expect(JSON.stringify(vi.mocked(appLog).mock.calls)).not.toContain('PRIVATE_GROUP_CALL_NATIVE_ERROR');
+  });
+
+  it('preserves ordinary raw error diagnostics outside the guarded group-call route', async () => {
+    await connected(); handler = async () => { throw new Error('ordinary-debug-fixture'); };
+    expect((await control.request(TARGET, { ...write, path: '/ordinary' }, { requestId: 'ordinary-failure' })).status).toBe(500);
+    expect(JSON.stringify(vi.mocked(appLog).mock.calls)).toContain('ordinary-debug-fixture');
   });
 
   it('admits a fresh authorized dispatch after the existing TTL (native deduplication is separately required)', async () => {

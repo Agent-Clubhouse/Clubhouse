@@ -13384,6 +13384,7 @@ describe('annex-server', () => {
     });
 
     describe('guarded group-call route publication', () => {
+      beforeEach(() => { vi.mocked(annexPeers.listPeers).mockImplementation(() => { const peer = annexPeers.getPeer(MEMBER.fingerprint); return peer ? [peer] : []; }); });
       const route = '/api/v1/network/agent-call';
       const legacy = { v: 1, callId: 'native-original', from: { agentId: 'sender', name: 'Sender' }, to: 'target', tool: 'sleep_agent', args: {} };
       const group = { ...legacy, group: { version: 1, id: 'group', createdAt: 'original', host: MEMBER.fingerprint.toLowerCase() }, groupIssuedAt: '2026-01-01' };
@@ -13398,9 +13399,30 @@ describe('annex-server', () => {
         expect(receive).toHaveBeenCalledOnce();
         expect(JSON.stringify(vi.mocked(appLog).mock.calls)).not.toContain('PRIVATE_GROUP_CALL_RESULT');
       });
+      it('refuses direct late grant publication before a private body byte without rewriting a prior modeled effect', async () => {
+        let live = true, effects = 0;
+        vi.spyOn(agentCalls, 'receiveAgentCall').mockImplementation(async (_machine, _body, _time, authority) => {
+          effects++; authority?.bindPublication?.(() => { if (!live) throw new Error('private authority retired'); });
+          return { result: { content: [{ type: 'text', text: 'PRIVATE_GROUP_CALL_RESULT' }] } };
+        });
+        const { port } = await startAndPair(), selected = annexServer.resolveAnnexHttpRoute('POST', route)!, original = selected.handler;
+        const bodies: string[] = [];
+        vi.spyOn(selected, 'handler').mockImplementation(async (ctx, match) => {
+          const header = ctx.res.setHeader.bind(ctx.res), end = ctx.res.end.bind(ctx.res);
+          ctx.res.setHeader = ((name: string, value: string) => { const result = header(name, value); if (name === 'Content-Type') live = false; return result; }) as typeof ctx.res.setHeader;
+          ctx.res.end = ((body: string) => { bodies.push(body); return end(body); }) as typeof ctx.res.end;
+          await original(ctx, match);
+        });
+        try {
+          const result = await request(port, 'POST', route, group);
+          expect(result.status).toBe(403); expect(bodies).toEqual(['{"error":"authorization_revoked"}']); expect(effects).toBe(1);
+          expect(JSON.stringify(vi.mocked(appLog).mock.calls)).not.toContain('PRIVATE_GROUP_CALL_RESULT');
+        } finally { selected.handler = original; }
+      });
+
       it.each(['pairing', 'same-scalar-pin', 'grant'] as const)('withholds the original buffered group answer after %s retirement', async kind => {
         let live = true;
-        vi.spyOn(agentCalls, 'receiveAgentCall').mockImplementation(async (_machine, _body, _time, authority) => {
+        const receive = vi.spyOn(agentCalls, 'receiveAgentCall').mockImplementation(async (_machine, _body, _time, authority) => {
           authority?.bindPublication?.(() => { if (!live) throw new Error('PRIVATE_GROUP_CALL_GRANT'); });
           return { result: { content: [{ type: 'text', text: 'PRIVATE_GROUP_CALL_RESULT' }] } };
         });
@@ -13411,6 +13433,7 @@ describe('annex-server', () => {
         try {
           const id = 'group-final-' + ++nextId;
           link.send('POST', route, group, id); await vi.waitFor(() => expect(completed).toBe(true));
+          expect(receive).toHaveBeenCalledOnce();
           if (kind === 'pairing') current = { ...MEMBER, pairedAt: 'replacement-same-pin' };
           if (kind === 'grant') live = false;
           if (kind === 'same-scalar-pin') {
