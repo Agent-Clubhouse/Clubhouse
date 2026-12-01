@@ -9,6 +9,8 @@ import type { McpToolResult } from '../types';
 import { IPC } from '../../../../shared/ipc-channels';
 import { resolveHelperAccess, type AgentLaunchAccess } from '../../../../shared/orchestration-policy';
 import type { FederatedRequest } from '../../../../shared/dispatcher-federation-requests';
+import * as remoteProjectReads from '../../annex-agent-calls';
+import * as recipientGrantStore from '../../agent-grants-store';
 import { captureFederationInputs, prepareFederationInput, startFederationTurnTracking } from '../../dispatcher-federation-context';
 import { _setLocalWorkStoreForTesting, type LocalWorkFile } from '../../dispatcher-federation-local-work';
 import { publishFromHookEvent, forgetHookTurn } from '../../app-event-bus';
@@ -2301,6 +2303,32 @@ describe('helpers in another project', () => {
 
       setOrchestrationEnabled('orch', true, { crossProject: true });
       expect(getScopedToolList('orch').map((t) => t.name)).toContain('list_projects');
+    });
+
+    it.each(['nonce', 'group', 'grant'])('uses the normal list_projects entry and retires original sender %s authority', async change => {
+      setOrchestrationEnabled('orch', true, { crossProject: true });
+      const forward = vi.spyOn(remoteProjectReads, 'forwardProjectRead').mockImplementationOnce(async (callerId, machine, authorize) => {
+        expect(callerId).toBe('orch'); expect(machine).toBe('Studio'); expect(authorize()).toBe(true);
+        if (change === 'nonce') agentRegistry.get('orch')!.nonce = 'replacement';
+        if (change === 'group') setOrchestrationEnabled('orch', false);
+        if (change === 'grant') vi.spyOn(recipientGrantStore, 'getAgentGrantChanges').mockReturnValue({ changes: [{ action: 'project.read', target: { kind: 'project', project: 'any' }, mode: 'off' }] });
+        expect(authorize()).toBe(false);
+        return { content: [{ type: 'text', text: '{"projects":[],"hiddenCount":1}' }] };
+      });
+      expect(parse(await callTool('orch', 'list_projects', { machine: 'Studio' }))).toEqual({ projects: [], hiddenCount: 1 });
+      expect(forward).toHaveBeenCalledOnce();
+    });
+    it('never substitutes the local project list for an invalid remote selection', async () => {
+      setOrchestrationEnabled('orch', true, { crossProject: true });
+      const forward = vi.spyOn(remoteProjectReads, 'forwardProjectRead');
+      const result = await callTool('orch', 'list_projects', { machine: ' ' });
+      expect(result.isError).toBe(true); expect(JSON.stringify(result)).not.toContain(PROJECT);
+      expect(forward).not.toHaveBeenCalled();
+    });
+    it('retains the source group gate before any remote read transport', async () => {
+      const forward = vi.spyOn(remoteProjectReads, 'forwardProjectRead');
+      expect((await callTool('orch', 'list_projects', { machine: 'Studio' })).isError).toBe(true);
+      expect(forward).not.toHaveBeenCalled();
     });
 
     it('lists each project with its default branch, no personas, and marks the caller\'s', async () => {

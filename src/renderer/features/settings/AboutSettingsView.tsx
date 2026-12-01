@@ -1,4 +1,6 @@
 import { RemoteAppSettingsPanel } from './RemoteAppSettingsPanel';
+import { RemoteHostAvailabilityPanel } from './RemoteHostAvailabilityPanel';
+import { RemoteStartupStatusPanel } from './RemoteStartupStatusPanel';
 import { useState, useEffect } from 'react';
 import { SUPPORTED_PLUGIN_API_VERSIONS } from '../../../shared/marketplace-types';
 import type { CliInstallStatus } from '../../../shared/types';
@@ -91,6 +93,8 @@ export function AboutSettingsView() {
 
         <CliInstallField />
         <RemoteAppSettingsPanel />
+        <RemoteHostAvailabilityPanel />
+        <RemoteStartupStatusPanel />
       </div>
     </SettingsPage>
   );

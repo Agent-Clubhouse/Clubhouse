@@ -5,11 +5,15 @@ import { useRemoteProjectStore } from '../../stores/remoteProjectStore';
 import { useToastStore } from '../../stores/toastStore';
 import { useAgentRowActions } from './useAgentRowActions';
 
-vi.mock('../managed/managedApi', () => ({ useManagedStatus: () => ({ value: null }) }));
+const managedState = vi.hoisted(() => ({ enabled: false }));
+vi.mock('../managed/managedApi', () => ({ useManagedStatus: () => ({ value: managedState.enabled ? { managed: true, running: true } : null }) }));
+vi.mock('../managed/restart', () => ({ requestManagedRestart: vi.fn() }));
+import { requestManagedRestart } from '../managed/restart';
 const remote: Agent = { id: 'remote||sat||q', projectId: 'remote||sat||p', name: 'Remote quick', kind: 'quick', status: 'sleeping', color: 'red' };
 
 describe('remote row removal', () => {
   beforeEach(() => {
+    managedState.enabled = false;
     useRemoteProjectStore.setState({ remoteAgents: { [remote.id]: remote } });
     useToastStore.setState({ toasts: [] });
   });
@@ -36,4 +40,17 @@ describe('remote row removal', () => {
     expect(useRemoteProjectStore.getState().remoteAgents[remote.id]).toBeDefined();
     expect(useToastStore.getState().toasts[0]?.message).toContain(status === 'disconnected' ? 'Disconnected' : 'Host refused');
   });
+});
+
+
+it('offers the native managed Restart actions for a running remote managed agent', () => {
+  managedState.enabled = true;
+  try {
+    const agent = { ...remote, kind: 'durable' as const, status: 'running' as const };
+    const { result } = renderHook(() => useAgentRowActions(agent));
+    act(() => result.current.find((a) => a.id === 'restart')!.handler());
+    expect(requestManagedRestart).toHaveBeenCalledWith({ projectPath: '__remote__', agentId: agent.id, agentName: agent.name }, { fresh: false });
+    act(() => result.current.find((a) => a.id === 'restart-fresh')!.handler());
+    expect(requestManagedRestart).toHaveBeenLastCalledWith({ projectPath: '__remote__', agentId: agent.id, agentName: agent.name }, { fresh: true });
+  } finally { managedState.enabled = false; }
 });

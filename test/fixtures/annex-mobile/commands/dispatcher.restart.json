@@ -1,0 +1,27 @@
+{
+  "cases": [
+    {
+      "name": "accepted",
+      "request": {
+        "commandId": "restart-dispatcher-contract",
+        "epoch": "00000000-0000-4000-8000-000000000001",
+        "scope": "work",
+        "type": "dispatcher.restart",
+        "version": 1
+      },
+      "response": {
+        "body": {
+          "commandId": "restart-dispatcher-contract",
+          "epoch": "00000000-0000-4000-8000-000000000001",
+          "result": {
+            "work": "next_start"
+          },
+          "status": "completed",
+          "version": 1
+        },
+        "status": 200
+      }
+    }
+  ],
+  "type": "dispatcher.restart"
+}
