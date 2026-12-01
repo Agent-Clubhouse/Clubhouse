@@ -419,12 +419,12 @@ describe('DispatcherSettingsView', () => {
       const runsOn = screen.getByLabelText('Runs on') as HTMLSelectElement;
       expect(runsOn.value).toBe('codex-cli');
       expect([...runsOn.options].map((o) => o.value)).toEqual(['claude-code', 'codex-cli']);
-      expect(screen.getByText('Switching starts a fresh conversation. Its memory stays, so it picks up from what it remembers.')).toBeInTheDocument();
+      expect(screen.getByText('Switching starts a fresh session. Its memory stays, so it picks up from what it remembers.')).toBeInTheDocument();
 
       // Cancel changes nothing.
       fireEvent.change(runsOn, { target: { value: 'claude-code' } });
       expect(screen.getByText('Run on Claude Code?')).toBeInTheDocument();
-      expect(screen.getByText(/Rosie starts a fresh conversation on Claude Code the next time it wakes\. Its memory stays/)).toBeInTheDocument();
+      expect(screen.getByText(/Rosie starts a fresh session on Claude Code the next time it wakes\. Its memory stays/)).toBeInTheDocument();
       fireEvent.click(screen.getByTestId('confirm-destructive-cancel'));
       expect(window.clubhouse.agent.updateDurableConfig).not.toHaveBeenCalled();
 
@@ -484,7 +484,7 @@ describe('DispatcherSettingsView', () => {
     it('says which job still runs on which provider, and offers a new chat for the chat alone through its confirm', async () => {
       await renderWithHosts({ ...ON, providerPending: { chat: 'claude-code', work: null } });
       const note = screen.getByTestId('dispatcher-provider-pending');
-      expect(note).toHaveTextContent('Rosie is still talking with you on Claude Code. The new CLI applies when it restarts, with a new conversation. Its memory stays.');
+      expect(note).toHaveTextContent('Rosie is still talking with you on Claude Code. The new CLI applies when it restarts, with a new session. Its memory stays.');
       // Nothing restarts until the person confirms.
       fireEvent.click(within(note).getByRole('button', { name: 'Start new chat…' }));
       expect(window.clubhouse.dispatcher.clearChat).not.toHaveBeenCalled();

@@ -12,6 +12,7 @@ import { wakeDurableAgent, type WakeMode } from './wake-durable-agent';
 import { useManagedStatus } from '../managed/managedApi';
 import { requestManagedRestart } from '../managed/restart';
 import { openAgentSettingsOn } from './agentSettingsPages';
+import { MoonIcon } from './chat/icons';
 
 /**
  * The agent row's actions, shared by the legacy list row and the new chrome's
@@ -236,7 +237,8 @@ export function useAgentRowActions(agent: Agent, { onSpawnQuickChild }: { onSpaw
       list.push({
         id: 'stop',
         label: isDurable ? 'Sleep' : 'Stop',
-        icon: <span>{'\u25A0'}</span>,
+        // Sleep shows the moon Review uses; a quick agent's Stop keeps the square.
+        icon: isDurable ? <MoonIcon size={12} /> : <span>{'\u25A0'}</span>,
         hoverColor: 'hover:text-status-warning',
         visible: true,
         handler: handleStopOrRemove,
@@ -357,7 +359,7 @@ export function useAgentRowActions(agent: Agent, { onSpawnQuickChild }: { onSpaw
       });
     }
 
-    // Priority 4a: Restart a running managed agent, resuming its conversation or starting a new one.
+    // Priority 4a: Restart a running managed agent, resuming its session or starting a new one.
     if (canRestartManaged) {
       const restartIcon = (
         <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
@@ -375,7 +377,7 @@ export function useAgentRowActions(agent: Agent, { onSpawnQuickChild }: { onSpaw
       });
       list.push({
         id: 'restart-fresh',
-        label: 'Restart with a new conversation',
+        label: 'Restart with a new session',
         icon: restartIcon,
         hoverColor: 'hover:text-ctp-accent',
         visible: true,

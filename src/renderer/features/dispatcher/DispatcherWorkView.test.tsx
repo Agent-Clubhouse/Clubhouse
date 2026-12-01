@@ -82,7 +82,7 @@ describe('Dispatcher controller view boundaries (#3242)', () => {
     seed([
       ...resumedAfterFailure(),
       started('s2', 5_000, false, 'new-native'),
-      ev('s2', 5_001, 'notice', { level: 'warn', code: 'started_fresh', message: 'Started fresh. The previous controller conversation failed every turn, so Clubhouse stopped resuming it.' }),
+      ev('s2', 5_001, 'notice', { level: 'warn', code: 'started_fresh', message: 'Started fresh. The previous controller session failed every turn, so Clubhouse stopped resuming it.' }),
     ]);
     render(<DispatcherWorkView agentId="work" />);
     expect(screen.getByTestId('dispatcher-work-native-id').textContent).toBe('new-native');

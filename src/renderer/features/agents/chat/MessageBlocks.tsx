@@ -338,7 +338,7 @@ const ERROR_HINTS: Partial<Record<string, string>> = {
   hook_denied: 'A hook configured for this provider declined the request. Check your or your organization\'s hook settings.',
   service_unavailable: 'The provider is down or unreachable. Try again in a moment.',
   model_not_found: 'The chosen model isn\'t available. Pick another model in settings.',
-  context_overflow: 'The conversation no longer fits in the context window.',
+  context_overflow: 'The session no longer fits in the context window.',
   max_tokens: 'The reply hit the output token limit.',
 };
 

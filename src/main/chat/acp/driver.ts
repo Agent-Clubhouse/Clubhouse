@@ -366,10 +366,10 @@ class AcpDriverSession implements ChatDriverSession {
       } catch (err) {
         if (!(err instanceof RpcError) || err.code !== ACP_ERROR_CODES.resourceNotFound) throw err;
         this.log('warn', 'Native session not found; starting a new one', { method: n.resume ? 'session/resume' : 'session/load' });
-        this.startFresh('The agent no longer has this conversation, so it continues in a new session without the earlier context.');
+        this.startFresh('The agent no longer has this session, so it continues in a new one without the earlier context.');
       }
     } else if (resumeId) {
-      this.startFresh('This agent can\'t reopen conversations, so this one continues in a new session without the earlier context.');
+      this.startFresh('This agent can\'t reopen sessions, so it continues in a new one without the earlier context.');
     }
     if (!this.sessionId) {
       setupResponse = await this.conn.request<SessionSetupResponse>(ACP_AGENT_METHODS.sessionNew, setup, { timeoutMs: this.timeouts.requestMs });

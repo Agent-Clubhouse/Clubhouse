@@ -302,7 +302,7 @@ function BehaviorStep({ draft, update, currentProvider, modelsByHand }: StepProp
       <Row
         label="Runs on"
         htmlFor="dispatcher-setup-provider"
-        help={switching ? 'It starts a fresh conversation on the new provider. What it remembers stays.' : 'The provider for its chat and its work. Change it anytime in Settings.'}
+        help={switching ? 'It starts a fresh session on the new CLI. What it remembers stays.' : 'The CLI for its chat and its work. Change it anytime in Settings.'}
       >
         <select
           id="dispatcher-setup-provider"
@@ -311,7 +311,7 @@ function BehaviorStep({ draft, update, currentProvider, modelsByHand }: StepProp
           onChange={(e) => update({ provider: e.target.value })}
           data-testid="dispatcher-setup-provider"
         >
-          {!draft.provider && <option value="">Choose a provider</option>}
+          {!draft.provider && <option value="">Choose a CLI</option>}
           {choices.map((o) => <option key={o.id} value={o.id}>{o.displayName}</option>)}
         </select>
       </Row>

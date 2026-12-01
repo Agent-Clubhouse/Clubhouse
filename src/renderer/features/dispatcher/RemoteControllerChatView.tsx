@@ -10,10 +10,10 @@ import { ChatStream } from '../agents/chat/ChatStream';
 import { RemoteChatContext } from '../agents/chat/remote-chat';
 
 const READ_MESSAGES = {
-  unavailable: 'This conversation is not available on that computer’s version of Clubhouse.',
-  offline: 'That computer is offline. Reconnect to read its controller conversation.',
-  forbidden: 'That computer does not allow this desktop to read the controller conversation (agent.read).',
-  error: 'Could not load the controller conversation.',
+  unavailable: 'This session is not available on that computer’s version of Clubhouse.',
+  offline: 'That computer is offline. Reconnect to read its controller session.',
+  forbidden: 'That computer does not allow this desktop to read the controller session (agent.read).',
+  error: 'Could not load the controller session.',
 };
 type Failure = Exclude<ControllerReadResult<unknown>['status'], 'ok' | 'rate_limited'>;
 
@@ -28,7 +28,7 @@ export function RemoteControllerChatView({ machine }: { machine: string }) {
     && (device.reach?.acceptedControl
       ?? (device.reach?.outbound.state === 'up' && device.reach.outbound.via === 'reverse'));
   const reverseRevision = reverseReady ? device?.reach?.acceptedControlRevision ?? 0 : 0;
-  const [selected, setSelected] = useState(''); // empty follows the current conversation
+  const [selected, setSelected] = useState(''); // empty follows the current session
   const [sessions, setSessions] = useState<ChatSessionSummary[] | null>(null);
   const [sessionsError, setSessionsError] = useState(false);
   const [page, setPage] = useState<ControllerChatPage | null>(null);
@@ -82,7 +82,7 @@ export function RemoteControllerChatView({ machine }: { machine: string }) {
         setPage(mergedPage);
         setEvents((prev) => mergeControllerEvents(initial ? [] : prev, next.events));
         setFailure(null);
-        // Archives stay still. Current conversations catch up one bounded page at a time.
+        // Archives stay still. Current sessions catch up one bounded page at a time.
         idleDelay = !initial && next.events.length === 0 ? Math.min(30_000, idleDelay * 2) : 5000;
         if (!selected) timer = setTimeout(() => { void load(false); }, next.nextAfterSeq !== null ? 1000 : idleDelay);
       } catch {
@@ -144,16 +144,16 @@ export function RemoteControllerChatView({ machine }: { machine: string }) {
   };
 
   return <RemoteChatContext.Provider value={{ machineName }}>
-    <section className="h-full min-h-0 flex flex-col bg-ctp-base" aria-label="Remote controller conversation" data-testid="remote-controller-chat">
+    <section className="h-full min-h-0 flex flex-col bg-ctp-base" aria-label="Remote controller session" data-testid="remote-controller-chat">
       <div className="flex-shrink-0 px-7 py-2 text-xs text-ctp-overlay1 border-b border-surface-0 flex flex-wrap items-center gap-2">
         <h2 className="font-medium text-ctp-subtext0">{DISPATCHER_CONTROLLER_NAME} on {machineName}</h2>
         <span>Read only · tools and thoughts included · large tool output previewed</span>
         <button type="button" onClick={() => { void loadSessions(); }} className="text-ctp-accent">Browse history</button>
-        {sessions && <select aria-label="Controller conversation" value={selected} onChange={(event) => setSelected(event.target.value)} className="bg-surface-0 text-ctp-text rounded p-1">
-          <option value="">Current conversation</option>
-          {sessions.map((s) => <option key={s.sessionId} value={s.sessionId}>{new Date(s.startedAt).toLocaleString()} · {s.title || 'Conversation'}</option>)}
+        {sessions && <select aria-label="Controller session" value={selected} onChange={(event) => setSelected(event.target.value)} className="bg-surface-0 text-ctp-text rounded p-1">
+          <option value="">Current session</option>
+          {sessions.map((s) => <option key={s.sessionId} value={s.sessionId}>{new Date(s.startedAt).toLocaleString()} · {s.title || 'Session'}</option>)}
         </select>}
-        {sessionsError && <span role="alert">Could not load saved conversations. Try Browse history again.</span>}
+        {sessionsError && <span role="alert">Could not load saved sessions. Try Browse history again.</span>}
       </div>
       {failure && <div role="status" className="px-7 py-3 text-sm text-ctp-subtext0">
         {READ_MESSAGES[failure]} <button type="button" onClick={() => setRetry((n) => n + 1)} className="text-ctp-accent">Retry</button>
@@ -161,7 +161,7 @@ export function RemoteControllerChatView({ machine }: { machine: string }) {
       {earlierLoading && <p role="status" className="px-7 text-xs text-ctp-overlay1">Loading earlier messages…</p>}
       <div className="flex-1 min-h-0 flex flex-col">
         <ChatStream state={state} agentName={DISPATCHER_CONTROLLER_NAME} announce={false}
-          emptyMessage={loading ? 'Loading conversation…' : failure ? 'Conversation unavailable.' : 'This conversation has no messages.'}
+          emptyMessage={loading ? 'Loading session…' : failure ? 'Session unavailable.' : 'This session has no messages.'}
           onShowEarlier={page?.nextBeforeSeq && !earlierLoading ? () => { void earlier(); } : undefined} />
       </div>
     </section>

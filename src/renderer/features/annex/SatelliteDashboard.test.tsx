@@ -313,6 +313,7 @@ describe('SatelliteDashboard', () => {
 
     // Ending a durable agent's CLI puts it to sleep, so the button says Sleep (#2764).
     expect(screen.getByTestId('satellite-action-stop')).toHaveAttribute('title', 'Sleep');
+    expect(screen.getByTestId('satellite-action-stop').querySelector('path[d^="M21 12.79"]')).not.toBeNull();
   });
 
   it('falls back to "Other computer" name when the computer is not in the store', () => {

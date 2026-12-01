@@ -301,7 +301,7 @@ export function UpdateBanner({ variant = 'bar' }: { variant?: 'bar' | 'card' } =
             </>}>
             {status.releaseMessage
               ? <span data-testid="update-release-message">{status.releaseMessage}</span>
-              : 'Restart to finish installing. Agent conversations resume, not interrupted turns.'}
+              : 'Restart to finish installing. Agent sessions resume, not interrupted turns.'}
           </NoticeCard>
         )}
         {gate}

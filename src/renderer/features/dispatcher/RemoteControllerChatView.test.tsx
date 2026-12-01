@@ -98,7 +98,7 @@ describe('remote controller desktop chat', () => {
     vi.mocked(window.clubhouse.annex.listDevices).mockResolvedValue([device]);
     useAnnexStore.setState({ devices: [device] });
     render(<RemoteControllerChatView machine="peer" />);
-    await screen.findByText('This conversation has no messages.');
+    await screen.findByText('This session has no messages.');
     const updatedReach: typeof reach = { ...reach, outbound: { state: 'up', via: 'direct' } };
     await act(async () => {
       useAnnexStore.setState({ devices: [{ ...device, reach: updatedReach }, { ...device, fingerprint: 'other' }] });
@@ -154,7 +154,7 @@ describe('remote controller desktop chat', () => {
     useAnnexStore.setState({ devices: [device] });
     vi.mocked(window.clubhouse.annex.listDevices).mockResolvedValue([device]);
     render(<RemoteControllerChatView machine="peer" />);
-    await screen.findByText('This conversation has no messages.');
+    await screen.findByText('This session has no messages.');
     await act(async () => {
       useAnnexStore.setState({ devices: [{ ...device, reach: { ...reach, acceptedControlRevision: 2 } }] });
     });
@@ -174,7 +174,7 @@ describe('remote controller desktop chat', () => {
     expect(screen.queryByRole('textbox')).toBeNull();
     expect(screen.queryByRole('button', { name: /send|approve|take.*lead|permission/i })).toBeNull();
   });
-  it('lazily lists saved conversations and pages the selected archive', async () => {
+  it('lazily lists saved sessions and pages the selected archive', async () => {
     vi.mocked(window.clubhouse.annexClient.controllerChatSessions).mockResolvedValue({ status: 'ok', value: { sessions: [
       { sessionId: 'old', title: 'Previous work', startedAt: 1, lastActiveAt: 2, lastSeq: 1 },
     ] } });
@@ -184,7 +184,7 @@ describe('remote controller desktop chat', () => {
     await screen.findByText('Current reply');
     expect(window.clubhouse.annexClient.controllerChatSessions).not.toHaveBeenCalled();
     fireEvent.click(screen.getByRole('button', { name: 'Browse history' }));
-    const select = await screen.findByRole('combobox', { name: 'Controller conversation' });
+    const select = await screen.findByRole('combobox', { name: 'Controller session' });
     fireEvent.change(select, { target: { value: 'old' } });
     expect(await screen.findByText('Archived reply')).toBeInTheDocument();
     expect(screen.queryByText('Current reply')).toBeNull();
@@ -194,7 +194,7 @@ describe('remote controller desktop chat', () => {
     ['unavailable', /not available on that computer’s version/],
     ['offline', /That computer is offline/],
     ['forbidden', /does not allow this desktop/],
-    ['error', /Could not load the controller conversation/],
+    ['error', /Could not load the controller session/],
   ] as const)('shows %s and waits for retry instead of looping', async (status, text) => {
     vi.useFakeTimers();
     read().mockResolvedValue({ status });
@@ -204,11 +204,11 @@ describe('remote controller desktop chat', () => {
     expect(read()).toHaveBeenCalledTimes(1);
     read().mockResolvedValue(page());
     await act(async () => { fireEvent.click(screen.getByRole('button', { name: 'Retry' })); });
-    expect(screen.getByText('This conversation has no messages.')).toBeInTheDocument();
+    expect(screen.getByText('This session has no messages.')).toBeInTheDocument();
   });
   it('shows an empty conversation after a successful read', async () => {
     render(<RemoteControllerChatView machine="peer" />);
-    expect(await screen.findByText('This conversation has no messages.')).toBeInTheDocument();
+    expect(await screen.findByText('This session has no messages.')).toBeInTheDocument();
     expect(screen.queryByText(/not available/)).toBeNull();
   });
   it('polls forward, preserves loaded history, resets cursors for a new session and stops on unmount', async () => {
