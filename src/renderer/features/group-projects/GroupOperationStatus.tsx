@@ -1,4 +1,4 @@
-import { useEffect } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import type { GroupOperationSection, GroupProjectOperation } from '../../../shared/group-project-types';
 import { useGroupProjectStore } from '../../stores/groupProjectStore';
 import { settingsError, settingsHelp } from '../settings/SettingsLayout';
@@ -23,6 +23,7 @@ export function operationStatusText(operation: GroupProjectOperation): string {
   const { outcome } = operation;
   if (outcome.status === 'queued') return `Waiting for ${outcome.waitingFor} since ${time(outcome.since)}`;
   if (outcome.status === 'applied') return 'Applied';
+  if (outcome.status === 'unknown') return 'Unknown';
   return `Refused: ${outcome.reason}`;
 }
 
@@ -44,6 +45,18 @@ export function GroupOperationStatus({ groupProjectId, sections, label }: {
   label: string;
 }) {
   const operations = useSectionOperations(groupProjectId, sections);
+  const dismissUnknown = useGroupProjectStore(s => s.dismissUnknown);
+  const currentGroup = useRef(groupProjectId); currentGroup.current = groupProjectId;
+  const [pending, setPending] = useState<string | null>(null);
+  const [error, setError] = useState<string | null>(null);
+  useEffect(() => { setPending(null); setError(null); }, [groupProjectId]);
+  const dismiss = async (operationId: string) => {
+    const group = groupProjectId;
+    setPending(operationId); setError(null);
+    try { await dismissUnknown(group, operationId); }
+    catch { if (currentGroup.current === group) setError('Could not dismiss this status. It remains Unknown.'); }
+    finally { if (currentGroup.current === group) setPending(null); }
+  };
   if (operations.length === 0) return null;
   const shown = operations.slice(-SHOWN_MAX).reverse();
   const hidden = operations.length - shown.length;
@@ -57,9 +70,16 @@ export function GroupOperationStatus({ groupProjectId, sections, label }: {
             className={operation.outcome.status === 'refused' ? settingsError : settingsHelp}
           >
             {operationLabel(operation.op)}: {operationStatusText(operation)}
+            {operation.outcome.status === 'unknown' && !operation.settledAt && (
+              <button type="button" disabled={pending === operation.id} aria-label={`Dismiss unknown ${operationLabel(operation.op).toLowerCase()}`}
+                title="Keep Unknown in history without sending the change again." onClick={() => { void dismiss(operation.id); }} className="ml-2 underline">
+                Dismiss
+              </button>
+            )}
           </li>
         ))}
       </ul>
+      {error && <p role="alert" className={settingsError}>{error}</p>}
       {hidden > 0 && <p className={settingsHelp}>and {hidden} more.</p>}
     </div>
   );

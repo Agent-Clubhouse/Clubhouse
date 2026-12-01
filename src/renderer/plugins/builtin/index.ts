@@ -1,4 +1,5 @@
 import type { PluginManifest, PluginModule } from '../../../shared/plugin-types';
+import { BASE_DEFAULT_PLUGIN_IDS } from '../../../shared/builtin-plugin-defaults';
 import { manifest as terminalManifest } from './terminal/manifest';
 import * as terminalModule from './terminal/main';
 import { manifest as filesManifest } from './files/manifest';
@@ -36,7 +37,7 @@ function isUnsupportedGoobersPlatform(): boolean {
 }
 
 /** Plugin IDs that are always enabled by default in a fresh install. */
-const BASE_DEFAULT_IDS = ['terminal', 'files', 'git', 'browser', 'review', 'canvas', 'group-project', 'sticky-note'];
+const BASE_DEFAULT_IDS = BASE_DEFAULT_PLUGIN_IDS;
 
 /** Canvas sub-plugin IDs — hidden from the plugin list unless canvas is enabled. */
 export const CANVAS_SUB_PLUGIN_IDS: ReadonlySet<string> = new Set(['group-project', 'sticky-note']);

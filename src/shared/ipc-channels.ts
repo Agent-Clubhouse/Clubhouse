@@ -158,6 +158,8 @@ export const IPC = {
     REPORT_DISPOSE_DECISION: 'agent:report-dispose-decision',
     /** Main → renderer: a project's agents.json changed (parent links, creation, disposal, handoff). Payload: the project path. */
     CONFIGS_CHANGED: 'agent:configs-changed',
+    /** Main → renderer: a paired computer set or removed an agent's icon. A set keeps the file name, so windows re-read the image. Payload: the agent id. */
+    ICON_CHANGED: 'agent:icon-changed',
     /** Main → renderer (#2234): a helper start waiting on the user's approval. */
     HELPER_START_REQUEST: 'agent:helper-start-request',
     /** Main → renderer (#2234): start requests that were answered, expired or dropped. */
@@ -663,6 +665,8 @@ export const IPC = {
     DISMISS_REFUSALS: 'group-project:dismiss-refusals',
     /** #3550: changes made on a copy that wait for their host or were lately answered. Read-only, bounded. */
     GET_OPERATIONS: 'group-project:get-operations',
+    /** Human main-window only: archive an unknown outcome without replay. */
+    DISMISS_UNKNOWN: 'group-project:dismiss-unknown',
     /** Main → renderer: a group project's changes made on a copy moved (its id). */
     OPERATIONS_CHANGED: 'group-project:operations-changed',
     GET_BULLETIN_DIGEST: 'group-project:get-bulletin-digest',

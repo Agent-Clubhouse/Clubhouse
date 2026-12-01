@@ -1,3 +1,4 @@
+import { EventEmitter } from 'events';
 import { describe, it, expect, beforeEach, vi } from 'vitest';
 import * as os from 'os';
 import * as path from 'path';
@@ -9,7 +10,7 @@ vi.mock('../services/canvas-flush', () => ({ flushOpenCanvases: vi.fn(async () =
 vi.mock('electron', () => ({
   ipcMain: { handle: vi.fn() },
   app: { getPath: () => path.join(os.tmpdir(), 'clubhouse-test') },
-  BrowserWindow: { getAllWindows: () => [] },
+  BrowserWindow: { getAllWindows: () => [], fromWebContents: vi.fn(() => null) },
 }));
 
 vi.mock('../services/group-project-registry', () => ({
@@ -45,8 +46,10 @@ vi.mock('../services/group-project-bulletin', () => ({
   destroyBulletinBoard: vi.fn(async () => undefined),
 }));
 
-vi.mock('../services/group-project-host', async () =>
-  (await import('../services/__tests__/group-project-host-passthrough')).passthroughHostModule());
+vi.mock('../services/group-project-host', async () => {
+  const base = await (await import('../services/__tests__/group-project-host-passthrough')).passthroughHostModule();
+  return { ...base, groupProjectHost: { ...base.groupProjectHost, dismissUnknown: vi.fn(async (_id: string, _operation: string, current: () => void) => { current(); return true; }) } };
+});
 
 vi.mock('../services/clubhouse-mcp/tools/group-project-tools', () => ({
   registerGroupProjectTools: vi.fn(),
@@ -97,7 +100,7 @@ vi.mock('../util/ipc-broadcast', () => ({ onWindowBroadcast: () => () => {},
   broadcastToAllWindows: vi.fn(),
 }));
 
-import { ipcMain } from 'electron';
+import { ipcMain, BrowserWindow } from 'electron';
 import { IPC } from '../../shared/ipc-channels';
 import { groupProjectRegistry } from '../services/group-project-registry';
 import { groupProjectHost } from '../services/group-project-host';
@@ -132,6 +135,31 @@ function getHandler(channel: string): HandlerFn {
 }
 
 describe('group-project-handlers', () => {
+  it('allows unknown dismissal only from the original human main window and refuses a non-main frame', async () => {
+    const sender = Object.assign(new EventEmitter(), { mainFrame: {} });
+    const window = { isDestroyed: () => false };
+    vi.mocked(BrowserWindow.fromWebContents).mockImplementation(contents => contents === sender as unknown ? window as never : null);
+    const dismiss = vi.mocked(groupProjectHost.dismissUnknown);
+    dismiss.mockClear();
+    await expect(getHandler(IPC.GROUP_PROJECT.DISMISS_UNKNOWN)({ sender, senderFrame: {} }, 'gp-1', 'op-1')).rejects.toThrow('human_window_required');
+    expect(dismiss).not.toHaveBeenCalled();
+    await expect(getHandler(IPC.GROUP_PROJECT.DISMISS_UNKNOWN)({ sender, senderFrame: sender.mainFrame }, 'gp-1', 'op-1')).resolves.toBe(true);
+    expect(dismiss).toHaveBeenCalledWith('gp-1', 'op-1', expect.any(Function));
+    expect(sender.listenerCount('destroyed')).toBe(0); expect(sender.listenerCount('did-start-navigation')).toBe(0);
+  });
+
+  it.each(['navigation', 'frame'] as const)('retires the original human %s during persistence before a modeled effect', async mode => {
+    const sender = Object.assign(new EventEmitter(), { mainFrame: {} });
+    const window = { isDestroyed: () => false };
+    vi.mocked(BrowserWindow.fromWebContents).mockImplementation(contents => contents === sender as unknown ? window as never : null);
+    let release!: () => void, entered!: () => void, effects = 0;
+    const ready = new Promise<void>(resolve => { entered = resolve; }), barrier = new Promise<void>(resolve => { release = resolve; });
+    vi.mocked(groupProjectHost.dismissUnknown).mockImplementationOnce(async (_id, _op, current) => { entered(); await barrier; current(); effects++; return true; });
+    const pending = getHandler(IPC.GROUP_PROJECT.DISMISS_UNKNOWN)({ sender, senderFrame: sender.mainFrame }, 'gp-1', 'op-1');
+    await ready; if (mode === 'navigation') sender.emit('did-start-navigation'); else sender.mainFrame = {};
+    release(); await expect(pending).rejects.toThrow('human_window_required'); expect(effects).toBe(0);
+  });
+
   it('attributes a person own-grant IPC toggle explicitly at the write boundary', async () => {
     await getHandler(IPC.GROUP_PROJECT.SET_OWN_GRANT)(fakeEvent, 'gp-1', 'deliver', 'off');
     expect(groupProjectHost.update).toHaveBeenCalledWith('gp-1', { metadata: { grants: { deliver: 'off', wake: 'allow', actions: 'allow' } } }, { author: { label: 'user' } });

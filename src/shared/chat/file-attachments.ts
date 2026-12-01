@@ -1,5 +1,6 @@
 import type { ChatFileKind } from './media';
-import { CHAT_MEDIA_MAX_PIXELS } from './media';
+import { CHAT_MEDIA_MAX_PIXELS, CHAT_FILE_PREVIEW_TEXT_MAX_BYTES } from './media';
+import { CHAT_FILE_MAX_BYTES } from './attachments';
 
 /** A sent file version on its originating host; no filesystem path is a wire identity. */
 export interface ChatFileAttachment {
@@ -21,7 +22,7 @@ export const SENT_FILE_REFERENCE_MAX = 1000;
 export const FILE_ATTACHMENTS_CAPABILITY = {
   version: 1, path: '/api/v1/mobile/agents/{agentId}/attachments/{ref}?sessionId={sessionId}',
   identity: 'sent-file-version', retentionMs: SENT_FILE_TTL_MS, maxReferences: SENT_FILE_REFERENCE_MAX,
-  maxFileBytes: 20 * 1024 * 1024, maxPreviewBytes: SENT_FILE_PREVIEW_MAX_BYTES, maxTextBytes: 512 * 1024,
+  maxFileBytes: CHAT_FILE_MAX_BYTES, maxPreviewBytes: SENT_FILE_PREVIEW_MAX_BYTES, maxTextBytes: CHAT_FILE_PREVIEW_TEXT_MAX_BYTES,
   previewQuery: 'preview=1', legacy: 'filename',
 } as const;
 export type SentFileStatus = 'missing' | 'expired' | 'changed' | 'unsupported' | 'too_large' | 'unreadable' | 'refused' | 'busy';

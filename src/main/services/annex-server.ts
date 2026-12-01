@@ -148,6 +148,7 @@ import { groupProjectRegistry } from './group-project-registry';
 import { groupProjectHost } from './group-project-host';
 import { postLegacyGroupMessage } from './group-project-legacy-message';
 import * as groupProjectNetwork from './group-project-network';
+import type { GroupWriteAuthority } from './group-project-write-authority';
 import { describeGroupProjectRoles, grantGroupProjectRole, GroupProjectRoleError } from './group-project-roles';
 import { agentRegistry } from './agent-registry';
 import { bindingManager } from './clubhouse-mcp/binding-manager';
@@ -3336,7 +3337,7 @@ type AnnexRouteContext = {
 };
 
 type AnnexHttpRoute = {
-  responseClass?: 'pairing-recovery';
+  responseClass?: 'pairing-recovery' | 'guarded-group-write';
   method: string;
   pattern: RegExp;
   handler: (ctx: AnnexRouteContext, match: RegExpMatchArray) => Promise<void>;
@@ -3708,7 +3709,11 @@ interface HostOperationFeature {
   /** The review request: the body, with any target the URL carries. Refuse a body that names its own. */
   review(match: RegExpMatchArray, raw: unknown): unknown;
 }
-const agentIcons = createAnnexAgentIcons(() => broadcastSnapshotRefresh());
+const agentIcons = createAnnexAgentIcons((target) => {
+  broadcastSnapshotRefresh();
+  // Phones are refreshed above; the host's own windows hold the image by file name, which a set keeps.
+  broadcastToAllWindows(IPC.AGENT.ICON_CHANGED, target.agentId);
+});
 const folderSettings = createAnnexFolderSettings((target, value) => {
   // A plugin setting lives in a window's memory. Windows catch up now; one opened later reads storage.
   if (target.kind === 'plugin.directory') broadcastToAllWindows(IPC.PLUGIN.SETTING_SYNCED, { pluginId: target.pluginId, scope: target.scope, key: target.key, value });
@@ -5214,12 +5219,35 @@ async function handleNetworkHandoffsRoute(ctx: AnnexRouteContext): Promise<void>
 async function handleGroupProjectNetworkRoute(ctx: AnnexRouteContext, kind: 'sync' | 'write' | 'changed' | 'create' | 'create-capabilities' | 'roster'): Promise<void> {
   const machine = agentCallPeer(ctx);
   if (!machine) { ctx.req.resume(); sendJson(ctx.res, 403, { error: 'not_a_computer', message: 'Only a computer in this Annex Network can reach group projects here.' }); return; }
+  let authority: GroupWriteAuthority | undefined;
+  if (kind === 'write') {
+    if (ctx.requireMtls()) { ctx.req.resume(); return; }
+    const principal = { ...ctx.principal }, server = tlsServer, generation = serverGeneration;
+    const pairing = humanPairings.capture(machine);
+    const incarnation = groupProjectNetwork.groupWriteIncarnation();
+    const identity = annexIdentity.getIdentity()?.fingerprint;
+    const trust = () => { const peer = findPairedPeer(machine); return peer && JSON.stringify([annexPeers.trustOf(peer), peer.kind]); };
+    const originalTrust = trust();
+    const request = pairingRequestFence(ctx);
+    const assertOperation = () => {
+      if (!server || server !== tlsServer || generation !== serverGeneration || !pairing.current() || !originalTrust || trust() !== originalTrust
+        || !agentCalls.isNetworkComputer(machine) || !stillAuthorized(principal, authorizerDeps)
+        || annexIdentity.getIdentity()?.fingerprint !== identity || groupProjectNetwork.groupWriteIncarnation() !== incarnation) throw new Error('group_write_authority_retired');
+    };
+    authority = { key: JSON.stringify([identity, generation, pairing.key, originalTrust, incarnation]), assertOperation,
+      assertRequest: () => { assertOperation(); request(); } };
+  }
   const body = await readAgentCallBody(ctx);
   if (body === undefined) return;
   if (ctx.requireMtls()) return;
   try {
+    authority?.assertRequest();
     if (kind === 'sync') sendJson(ctx.res, 200, await groupProjectNetwork.receiveGroupProjectSync(machine, body));
-    else if (kind === 'write') sendJson(ctx.res, 200, await groupProjectNetwork.receiveGroupProjectWrites(machine, body));
+    else if (kind === 'write') {
+      const result = await groupProjectNetwork.receiveGroupProjectWrites(machine, body, authority);
+      authority?.assertRequest();
+      sendJson(ctx.res, 200, result);
+    }
     // #3547: the sender is the authenticated computer, never a field in the body.
     else if (kind === 'create') sendJson(ctx.res, 200, await groupProjectNetwork.receiveGroupProjectCreate(machine, body));
     else if (kind === 'create-capabilities') sendJson(ctx.res, 200, groupProjectNetwork.groupProjectCreateCapabilities());
@@ -5230,7 +5258,14 @@ async function handleGroupProjectNetworkRoute(ctx: AnnexRouteContext, kind: 'syn
       sendJson(ctx.res, 200, { ok: true });
     }
   } catch (err) {
+    if (kind === 'write' && err instanceof Error && ['group_write_authority_retired', 'pairing_request_retired'].includes(err.message)) {
+      sendJson(ctx.res, 403, { error: 'authorization_revoked' }); return;
+    }
     const invalid = err instanceof Error && err.name === 'GroupProjectNetworkError';
+    if (kind === 'write' && !invalid) {
+      // telemetry-exempt: never log private write results or native errors; the caller must reconcile read-only.
+      sendJson(ctx.res, 500, { error: 'failed', message: 'The group write outcome is unknown. Reconcile through group sync or changed reads; do not submit it again.' }); return;
+    }
     if (!invalid) {
       appLog('core:annex', 'warn', 'Network group project request failed', { meta: { kind, error: err instanceof Error ? err.message : String(err) } });
     }
@@ -6682,7 +6717,7 @@ const ANNEX_HTTP_ROUTE_TABLE: AnnexHttpRoute[] = [
   { method: 'POST', pattern: /^\/api\/v1\/network\/handoffs\/transfer$/, handler: handleNetworkHandoffTransferRoute },
   { method: 'POST', pattern: /^\/api\/v1\/network\/connections$/, handler: handleNetworkConnectionsRoute },
   { method: 'POST', pattern: /^\/api\/v1\/network\/group-projects\/sync$/, handler: (ctx) => handleGroupProjectNetworkRoute(ctx, 'sync') },
-  { method: 'POST', pattern: /^\/api\/v1\/network\/group-projects\/write$/, handler: (ctx) => handleGroupProjectNetworkRoute(ctx, 'write') },
+  { method: 'POST', pattern: /^\/api\/v1\/network\/group-projects\/write$/, handler: (ctx) => handleGroupProjectNetworkRoute(ctx, 'write'), responseClass: 'guarded-group-write' },
   { method: 'POST', pattern: /^\/api\/v1\/network\/group-projects\/changed$/, handler: (ctx) => handleGroupProjectNetworkRoute(ctx, 'changed') },
   { method: 'POST', pattern: /^\/api\/v1\/network\/group-projects\/create$/, handler: (ctx) => handleGroupProjectNetworkRoute(ctx, 'create') },
   { method: 'POST', pattern: /^\/api\/v1\/network\/group-projects\/create-capabilities$/, handler: (ctx) => handleGroupProjectNetworkRoute(ctx, 'create-capabilities') },
@@ -7034,7 +7069,7 @@ async function dispatchReverseRequest(principal: AnnexPrincipal, request: Contro
     sendJson(res as unknown as http.ServerResponse, 404, { error: 'not_found' });
     return res.result();
   }
-  const assertRecoveryCurrent = route.responseClass === 'pairing-recovery' ? captureRecoveryPublication(principal, ctx) : undefined;
+  const assertRecoveryCurrent = route.responseClass === 'pairing-recovery' || route.responseClass === 'guarded-group-write' ? captureRecoveryPublication(principal, ctx) : undefined;
   const req = reverseIncomingMessage(request, decodeControlBody(request.body, request.encoding), ctx);
   // Only when its time is up is the response cut off. A cancel leaves it be, so a handler that finishes
   // anyway still leaves its real answer for a retry; until then the run holds its slot.
@@ -7166,6 +7201,7 @@ function subscribeReverse(principal: AnnexPrincipal, sink: annexControl.Subscrip
 
 const controlTarget: annexControl.ControlTarget = {
   isPairingRecoveryRequest: request => request.method === 'POST' && resolveAnnexHttpRoute(request.method, request.path)?.responseClass === 'pairing-recovery',
+  isGuardedGroupWriteRequest: request => request.method === 'POST' && resolveAnnexHttpRoute(request.method, request.path)?.responseClass === 'guarded-group-write',
   clientInfo: localAnnexClientInfo,
   observeClientInfo: rememberAuthenticatedClient,
   // Always as a reverse principal: the direction of the connection never grants anything.

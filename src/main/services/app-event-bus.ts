@@ -11,6 +11,7 @@
 import type { HookEventKind, QuickAgentOwner, TurnOutcome } from '../../shared/types';
 import type { ChatEvent, TurnStopReason } from '../../shared/chat';
 import { COMPACTION_SETTLED } from '../../shared/chat';
+import { withoutGroupWriteScope } from './group-project-write-authority';
 
 export type { TurnOutcome } from '../../shared/types';
 
@@ -84,7 +85,7 @@ export function publishAppEvent(input: AppEventInput): void {
   const event = { ...input, at: input.at ?? Date.now(), ...(chain?.length ? { chain } : {}) } as AppEvent;
   for (const listener of listeners) {
     try {
-      listener(event);
+      withoutGroupWriteScope(() => listener(event));
     } catch {
       // telemetry-exempt: a failing consumer must not break the publisher or the others.
     }

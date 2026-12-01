@@ -4570,6 +4570,7 @@ describe('Annex mobile contract fixtures', { timeout: TEST_TIMEOUT_MS }, () => {
       return [name, { line: line + 1, onDisk: was[line] ?? null, generated: now[line] ?? null }];
     }));
     expect({ stale, extra, firstDifference }, 'Annex mobile fixtures are out of date: run `npm run fixtures:annex-mobile` and commit the result').toEqual({ stale: [], extra: [], firstDifference: {} });
+    if (!ROUTING_PROFILE) expect(JSON.parse(fs.readFileSync(path.join(FIXTURE_DIR, 'index.json'), 'utf8'))).toEqual({ version: 1, files: [...rendered.keys()].sort() });
   });
 
   it('sends redacted pending snapshots only to paired desktop network members (#3696)', async () => {
