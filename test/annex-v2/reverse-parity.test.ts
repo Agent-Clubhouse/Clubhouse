@@ -867,7 +867,8 @@ describe('full-server audit inventory over one A to B forward', () => {
     beforeAll(async () => {
       if (who === 'A') await b.call('initializeProject'); else await a.initializeProject();
       const initial = await upload();
-      expect(initial.status, JSON.stringify({ refusalCodes: await registrationRefusals(who === 'A' ? 'B' : 'A') })).toBe(200);
+      expect(initial.status, initial.status === 200 ? undefined
+        : JSON.stringify({ refusalCodes: await registrationRefusals(who === 'A' ? 'B' : 'A') })).toBe(200);
       const config = who === 'A' ? await b.call('externalConfigEdit') : await a.externalConfigEdit();
       expect(config).toEqual({ cachedBefore: true, unchanged: true, registered: true, running: true });
       expect(await driverOnTarget(who)).toMatchObject({ registered: true, running: true, cached: false });
