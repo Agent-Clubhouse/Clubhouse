@@ -166,6 +166,16 @@ nativeIt('retains a reported partial stop on native preparation refusal without 
   const read = await service.status(caller, 'partial-stop'); expect(read.state).toBe('partial'); expect(read.lifecycle).toEqual(result.lifecycle);
   expect(native.runTarget).not.toHaveBeenCalled(); expect(m.effects).toBe(0); expect(JSON.stringify(result)).not.toContain('private stop');
 });
+nativeIt.each(['gate', 'unrequested-stop'] as const)('preserves uncertain %s disposition instead of reporting a pre-effect refusal', async boundary => {
+  const { service, caller, selection, submit, native } = hostCommands();
+  native.around.mockImplementationOnce(async (_input, _admit, observe) => {
+    observe({ gate: boundary === 'gate' ? 'unknown' : 'restored', stops: boundary === 'gate' ? [] : [{ agentId: 'agent', kind: 'root', requested: false, state: 'unknown' }] });
+    throw new Error('inert uncertain native observation');
+  });
+  const preview = await service.prepare(caller, selection, `uncertain-${boundary}`), result = await service.submit(caller, preview.commandId, submit(preview));
+  expect(result.state).toBe('unknown'); expect((await service.status(caller, preview.commandId)).state).toBe('unknown');
+  expect(result.artifacts).toHaveLength(2); expect(native.runTarget).not.toHaveBeenCalled(); expect(m.effects).toBe(0);
+});
 nativeIt('keeps a lost native observation unknown; fresh review sends nothing and cannot replay the old command', async () => {
   const { service, caller, selection, submit, native } = hostCommands();
   native.runTarget.mockImplementationOnce(async target => {

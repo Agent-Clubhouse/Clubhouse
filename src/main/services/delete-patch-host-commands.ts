@@ -149,11 +149,11 @@ export class HostDeletePatchCommands {
   }
   private readonly preparedContexts = new WeakMap<Retained, { plan: Plan; batch: Batch }>();
   private beforeExecutionState(context: Context): DeletePatchOutcome['state'] {
-    return context.progressInvalid || context.progress.stops.some(stop => stop.requested && stop.state === 'unknown') ? 'unknown'
-      : context.progress.stops.some(stop => stop.requested) ? 'partial' : 'refused';
+    return context.progressInvalid || context.progress.gate === 'unknown' || context.progress.stops.some(stop => stop.state === 'unknown') ? 'unknown'
+      : context.progress.stops.some(stop => stop.requested) || ['closed', 'kept_closed'].includes(context.progress.gate) ? 'partial' : 'refused';
   }
   private outcome(context: Context, value: PatchBatchDisposition): DeletePatchOutcome {
-    const state = context.progressInvalid ? 'unknown' : context.finished && !context.started ? this.beforeExecutionState(context) : value.state;
+    const state = context.progressInvalid || context.progress.gate === 'unknown' ? 'unknown' : context.finished && !context.started ? this.beforeExecutionState(context) : value.state;
     return { state, targets: structuredClone(value.targets), artifacts: structuredClone(value.artifacts), lifecycle: structuredClone(context.progress),
       ...(context.progressInvalid ? { reason: 'delete_patch_lifecycle_unknown' } : context.reason && { reason: context.reason }) };
   }
