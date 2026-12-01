@@ -5,13 +5,14 @@ import { isAgentRuntimeInfo, isRuntimeSwitchResult, type AgentRuntimeInfo, type 
 import { flushPeerObservations } from './annex-peer-store';
 import { DESKTOP_REMOTE_COMMANDS } from '../../shared/desktop-mobile-commands';
 import type { RemoteMarketplaceCatalog, RemoteMarketplaceIntent, RemoteMarketplaceOperation } from '../../shared/annex-marketplace';
-import type { RemoteAppSettings, RemoteAppSettingsPatch } from '../../shared/remote-app-settings';
+import { isRemoteAppSettings, type RemoteAppSettings, type RemoteAppSettingsPatch } from '../../shared/remote-app-settings';
 import { isHostAvailability, type HostAvailability, type HostAvailabilityChange, type HostAvailabilityResult } from '../../shared/host-availability';
 import { receiveRemoteReorder, retireRemoteReorders } from './remote-reorder-commands';
 import { receiveRemoteShellReply, retireRemoteShellRequests } from './remote-shell-commands';
 import { SNAPSHOT_VERSIONS, acceptsSnapshotVersion, snapshotVersionProblem } from '../../shared/annex-snapshot-protocol';
 import type { RemoteActionsCatalog, RemoteActionHistory, RemoteActionIntent, RemoteActionReceipt, RemoteActionAdmission } from '../../shared/remote-actions';
 import type { HelperSettingsAdmission, HelperSettingsIntent, HelperSettingsReceipt, RemoteHelperSettings } from '../../shared/remote-helper-settings';
+import { isSoundPackImportAdmission, isSoundPackImportCapabilities, isSoundPackImportCatalog, isSoundPackImportReceipt, type SoundPackImportInput, type SoundPackImportCommit } from '../../shared/remote-sound-pack-import';
 import { ANNEX_CLIENT_HEADER, ANNEX_SERVER_HEADER, parseAnnexClientHeader, serializeAnnexClientHeader } from '../../shared/annex-client-info';
 import { localAnnexClientInfo } from './annex-client-info';
 import { readRemoteChatMedia, uploadRemoteChatImage } from './annex-chat-images';
@@ -92,6 +93,7 @@ import {
   recordReconnectScheduled,
 } from '../telemetry/annex-telemetry';
 import { ANNEX_FILE_LIMITS, type RemoteFileRequest, type RemoteFileResults } from '../../shared/annex-files';
+import { AGENT_HELPER_TEMPLATE_LIMITS, isAgentHelperTemplateView, isAgentHelperTemplateAdmission, isAgentHelperTemplateReceipt, sameAgentHelperTemplateTarget, type AgentHelperTemplateTarget, type AgentHelperTemplateChange, type AgentHelperTemplateAdmission } from '../../shared/remote-agent-helper-template';
 
 /**
  * When each machine's connection was last confirmed alive: its open and every
@@ -2987,9 +2989,10 @@ export async function requestProjectManagement(machine: string, operation: impor
   const computer = satelliteFor(machine)?.alias ?? machine;
   const projectId = typeof input.projectId === 'string' ? input.projectId : '';
   const { projectId: _projectId, ...body } = input;
-  const route = operation === 'add' ? 'add' : `${encodeURIComponent(projectId)}/${operation === 'preview' ? 'close-preview' : operation === 'update' ? 'settings' : operation}`;
+  const route = operation === 'add' ? 'add' : operation === 'imports' ? 'imports' : operation === 'cancel-import' ? 'imports/cancel' : `${encodeURIComponent(projectId)}/${operation === 'preview' ? 'close-preview' : operation === 'update' ? 'settings' : operation === 'save-defaults' ? 'defaults' : operation}`;
+  const readOnly = ['preview', 'settings', 'defaults', 'reset-preview', 'imports'].includes(operation);
   try {
-    const response = await satelliteJson(machine, operation === 'preview' || operation === 'settings' ? 'GET' : 'POST', `/api/v1/mobile/projects/${route}`, operation === 'preview' || operation === 'settings' ? undefined : body);
+    const response = await satelliteJson(machine, readOnly ? 'GET' : 'POST', `/api/v1/mobile/projects/${route}`, readOnly ? undefined : body);
     if (response.status === 404 || response.status === 405) return { status: 'unavailable', computer, message: `Not available on ${computer} (older version).` };
     const result = response.body as import('../../shared/remote-project-management').ProjectManagementResult;
     if (result && ['completed', 'queued', 'needs_approval', 'refused', 'indeterminate'].includes(result.status) && typeof result.computer === 'string') return result;
@@ -3470,6 +3473,15 @@ async function postRestartCommand(fingerprint: string, command: Record<string, u
 
 async function postMobileCommand(fingerprint: string, command: Record<string, unknown>, commandId?: string): Promise<unknown> {
   // A caller that retries across connections (the lead's outbox, #3353) keeps one id, so the satellite takes it once.
+  if (command.type === 'agent.spawn' && command.contractVersion === 2) {
+    const epoch = command.epoch;
+    if (typeof epoch !== 'string' || !epoch || epoch.length > 128 || (/[\s]/.test(epoch) || Array.from(epoch).some(char => char.charCodeAt(0) < 32 || char.charCodeAt(0) === 127))) throw new Error('A reviewed host epoch is required for quick-start choices. Reload the form.');
+    const originalCommandId = commandId ?? randomUUID();
+    // Explicit choices belong to this reviewed host incarnation. Never refresh
+    // its epoch or turn a refusal into a new/downgraded spawn attempt.
+    const response = await satelliteJson(fingerprint, 'POST', '/api/v1/mobile/commands', { ...command, version: 1, epoch, commandId: originalCommandId });
+    return response.body;
+  }
   const send = async (fresh: boolean) => {
     const epoch = await currentEpoch(fingerprint, fresh);
     return satelliteJson(fingerprint, 'POST', '/api/v1/mobile/commands', { ...command, version: 1, epoch, commandId: commandId ?? randomUUID() });
@@ -3538,9 +3550,7 @@ export async function requestAppSettings(fingerprint: string, patch?: RemoteAppS
   });
   if (response.status !== 200) throw new Error(response.status === 404 ? 'app_settings_not_supported' : response.status === 409 ? 'app_settings_changed' : 'app_settings_unconfirmed');
   const body = JSON.parse(response.body.toString('utf8')) as RemoteAppSettings;
-  if (body?.version !== 1 || !/^[a-f0-9]{64}$/.test(body.revision) || typeof body.richChatContent?.effective !== 'boolean'
-    || ![true, false, null].includes(body.richChatContent.stored) || !['saved', 'default', 'unreadable'].includes(body.richChatContent.source)
-    || typeof body.startup?.safeMode !== 'boolean') throw new Error('app_settings_unconfirmed');
+  if (!isRemoteAppSettings(body)) throw new Error('app_settings_unconfirmed');
   return body;
 }
 
@@ -4144,4 +4154,135 @@ async function requestAvailability(fingerprint: string, change?: HostAvailabilit
     throw new Error('availability_unconfirmed');
   }
   return value;
+}
+
+async function agentHelperTemplateRequest(host: string, route: string, body?: unknown): Promise<unknown> {
+  const response = await requestSatelliteRaw(host, { method: body === undefined ? 'GET' : 'POST', path: `/api/v1/${route}`,
+    ...(body !== undefined && { body: JSON.stringify(body), headers: { 'content-type': 'application/json' } }), timeoutMs: 30_000, maxResponseBytes: AGENT_HELPER_TEMPLATE_LIMITS.responseBytes });
+  if (response.status !== 200 && response.status !== 202) {
+    let code = response.status === 404 ? 'agent_helper_template_not_supported_or_outcome_unknown' : 'agent_helper_template_request_refused';
+    try { const raw = JSON.parse(response.body.toString('utf8')); if (typeof raw.error === 'string' && /^agent_helper_template_[a-z_]{1,80}$/.test(raw.error)) code = raw.error; }
+    catch { /* telemetry-exempt: no arbitrary host error/path is exposed. */ }
+    throw new Error(code);
+  }
+  try { return JSON.parse(new TextDecoder('utf-8', { fatal: true }).decode(response.body)); }
+  catch { throw new Error('agent_helper_template_invalid_response'); }
+}
+const helperTemplateRoute = (target: AgentHelperTemplateTarget) => `projects/${encodeURIComponent(target.projectId)}/agents/${encodeURIComponent(target.agentId)}/helper-template`;
+const agentHelperAdmissions = new Map<string, { host: string; target: AgentHelperTemplateTarget; token: string; current: () => boolean; expires: number; used: boolean }>();
+let agentHelperAdmissionsPending = 0;
+export async function requestAgentHelperTemplate(host: string, target: AgentHelperTemplateTarget) {
+  const result = await agentHelperTemplateRequest(host, helperTemplateRoute(target));
+  if (!isAgentHelperTemplateView(result, target)) throw new Error('agent_helper_template_invalid_response'); return result;
+}
+export async function admitAgentHelperTemplate(host: string, change: AgentHelperTemplateChange) {
+  for (const [id, record] of agentHelperAdmissions) if (record.expires <= performance.now()) agentHelperAdmissions.delete(id);
+  if (agentHelperAdmissions.size + agentHelperAdmissionsPending >= AGENT_HELPER_TEMPLATE_LIMITS.records) throw new Error('agent_helper_template_busy');
+  const fingerprint = host.toLowerCase(), satellite = satelliteFor(fingerprint);
+  const via = directSatelliteReady(fingerprint) ? 'direct' : reverseControllerReadReady(fingerprint) ? 'reverse' : undefined;
+  if (!via) throw new Error('agent_helper_template_transport_retired');
+  const lease: SatelliteRequestLease = { fingerprint, via, trust: controllerReadTrust(fingerprint), satellite,
+    connectionEpoch: satellite ? connectionEpochs.get(satellite.id) ?? 0 : 0, linkEpoch: annexControl.getAcceptedLinkEpoch(fingerprint), controller: new AbortController() };
+  const expires = performance.now() + AGENT_HELPER_TEMPLATE_LIMITS.admissionMs;
+  agentHelperAdmissionsPending++;
+  try {
+    const { target, ...body } = change;
+    const result = await agentHelperTemplateRequest(host, `${helperTemplateRoute(target)}/reviews`, body);
+    if (!isAgentHelperTemplateAdmission(result)) throw new Error('agent_helper_template_invalid_response');
+    if (!satelliteRequestCurrent(lease)) throw new Error('agent_helper_template_transport_retired');
+    agentHelperAdmissions.set(result.operation, { host: fingerprint, target: structuredClone(target), token: result.admission, current: () => satelliteRequestCurrent(lease), expires, used: false });
+    return result;
+  } finally { agentHelperAdmissionsPending--; }
+}
+export async function submitAgentHelperTemplate(host: string, target: AgentHelperTemplateTarget, admission: AgentHelperTemplateAdmission) {
+  const lease = agentHelperAdmissions.get(admission.operation);
+  if (!lease || lease.used || lease.host !== host.toLowerCase() || lease.token !== admission.admission || !sameAgentHelperTemplateTarget(lease.target, target)
+    || lease.expires <= performance.now() || !lease.current()) throw new Error('agent_helper_template_transport_retired');
+  lease.used = true;
+  const result = await agentHelperTemplateRequest(host, 'agent-helper-template/operations', { operation: admission.operation, admission: admission.admission });
+  if (!isAgentHelperTemplateReceipt(result, target, admission.operation)) throw new Error('agent_helper_template_invalid_response'); return result;
+}
+export async function requestAgentHelperTemplateOutcome(host: string, target: AgentHelperTemplateTarget, operation: string) {
+  const result = await agentHelperTemplateRequest(host, `agent-helper-template/operations/${encodeURIComponent(operation)}`);
+  if (!isAgentHelperTemplateReceipt(result, target, operation)) throw new Error('agent_helper_template_invalid_response'); return result;
+}
+
+/** Each call uses one original authenticated transport lease; never retries a mutation or returns a dial. */
+async function soundPackImportRequest(host: string, route: string, body?: unknown): Promise<unknown> {
+  const response = await requestSatelliteRaw(host, { method: body === undefined ? 'GET' : 'POST', path: `/api/v1/sound-pack-imports${route}`,
+    ...(body !== undefined && { body: JSON.stringify(body), headers: { 'content-type': 'application/json' } }), timeoutMs: 30_000, maxResponseBytes: 128 * 1024 });
+  if (response.status !== 200 && response.status !== 202) {
+    let code = response.status === 404 ? 'sound_pack_not_supported_or_outcome_unknown' : 'sound_pack_request_refused';
+    try { const raw: unknown = JSON.parse(response.body.toString('utf8')); if (raw && typeof raw === 'object' && 'error' in raw
+      && typeof raw.error === 'string' && /^sound_pack_[a-z_]{1,80}$/.test(raw.error)) code = raw.error; }
+    catch { /* telemetry-exempt: arbitrary host errors are never shown. */ }
+    throw new Error(code);
+  }
+  try { return JSON.parse(new TextDecoder('utf-8', { fatal: true }).decode(response.body)); }
+  catch { throw new Error('sound_pack_invalid_response'); }
+}
+export async function requestSoundPackImportCapabilities(host: string) {
+  const result = await soundPackImportRequest(host, '/capabilities');
+  if (!isSoundPackImportCapabilities(result)) throw new Error('sound_pack_invalid_response');
+  return result;
+}
+export async function requestSoundPackImportCatalog(host: string) {
+  const result = await soundPackImportRequest(host, '');
+  if (!isSoundPackImportCatalog(result)) throw new Error('sound_pack_invalid_response');
+  return result;
+}
+const soundPackReviewLeases = new Map<string, { host: string; token: string; current: () => boolean; expires: number; used: boolean }>();
+export async function reviewSoundPackImport(host: string, input: SoundPackImportInput) {
+  for (const [id, entry] of soundPackReviewLeases) if (entry.expires <= performance.now()) soundPackReviewLeases.delete(id);
+  if (soundPackReviewLeases.size >= 128) throw new Error('sound_pack_import_busy');
+  const fingerprint = host.toLowerCase(), satellite = satelliteFor(fingerprint);
+  const via = directSatelliteReady(fingerprint) ? 'direct' : reverseControllerReadReady(fingerprint) ? 'reverse' : undefined;
+  if (!via) throw new Error('sound_pack_transport_retired');
+  const lease: SatelliteRequestLease = { fingerprint, via, trust: controllerReadTrust(fingerprint), satellite,
+    connectionEpoch: satellite ? connectionEpochs.get(satellite.id) ?? 0 : 0,
+    linkEpoch: annexControl.getAcceptedLinkEpoch(fingerprint), controller: new AbortController() };
+  const expires = performance.now() + 5 * 60_000;
+
+  const result = await soundPackImportRequest(host, '/reviews', input);
+  if (!isSoundPackImportAdmission(result, input)) throw new Error('sound_pack_invalid_response');
+  if (!satelliteRequestCurrent(lease)) throw new Error('sound_pack_transport_retired');
+  soundPackReviewLeases.set(result.operation, { host: fingerprint, token: result.admission, current: () => satelliteRequestCurrent(lease), expires, used: false });
+  return result;
+}
+export async function submitSoundPackImport(host: string, input: SoundPackImportCommit) {
+  const lease = soundPackReviewLeases.get(input.operation);
+  if (!lease || lease.host !== host.toLowerCase() || lease.token !== input.admission || lease.used || lease.expires <= performance.now() || !lease.current()) throw new Error('sound_pack_transport_retired');
+  lease.used = true; // Even a lost result permits only a GET, never a second POST from this admission.
+  const result = await soundPackImportRequest(host, '/operations', { operation: input.operation, admission: input.admission });
+  if (!isSoundPackImportReceipt(result, input.operation)) throw new Error('sound_pack_invalid_response');
+  return result;
+}
+export async function requestSoundPackImportOutcome(host: string, operation: string) {
+  const result = await soundPackImportRequest(host, `/operations/${encodeURIComponent(operation)}`);
+  if (!isSoundPackImportReceipt(result, operation)) throw new Error('sound_pack_invalid_response');
+  return result;
+}
+
+/** Explicit human request only. A lost reply is uncertain; never retry a POST. */
+export async function requestPairingRecovery(fingerprint: string, request: import('../../shared/annex-pairing-recovery').PairingRecoveryRequest,
+  signal?: AbortSignal): Promise<import('../../shared/annex-pairing-recovery').PairingRecoveryResult> {
+  const trust = controllerReadTrust(fingerprint), pin = annexPeers.getPeer(fingerprint)?.tlsCertificateFingerprint;
+  const response = await requestSatelliteRaw(fingerprint, { method: 'POST', path: '/api/v1/annex/pairing/recovery',
+    body: JSON.stringify(request), headers: { 'content-type': 'application/json' }, timeoutMs: 15_000, maxResponseBytes: 16 * 1024, signal });
+  if (signal?.aborted || !trust || controllerReadTrust(fingerprint) !== trust) throw new Error('pairing_recovery_unconfirmed');
+  let value;
+  try { value = JSON.parse(new TextDecoder('utf-8', { fatal: true }).decode(response.body)); }
+  catch { throw new Error('pairing_recovery_unconfirmed'); } // Never propagate a parser's secret-bearing response excerpt.
+  if (response.status === 409 && value?.outcome === 'unconfirmed' && Object.keys(value).length === 1) return { outcome: 'unconfirmed' };
+  if (response.status === 409 && value?.outcome === 'refused' && ['retired', 'unavailable', 'paused'].includes(value.reason)) return { outcome: 'refused', reason: value.reason };
+  const code = value?.code;
+  const parts = typeof code?.pairingUrl === 'string' && code.pairingUrl.length <= 8192 ? parsePairingUrl(code.pairingUrl) : null;
+  if (response.status !== 200 || value?.outcome !== 'ready' || code?.version !== 1 || !parts
+    || parts.fingerprint !== fingerprint.toLowerCase() || !annexTls.sameCertificateFingerprint(parts.certFingerprint, pin)
+    || code.port !== parts.port || JSON.stringify(code.pairingHosts) !== JSON.stringify(parts.hosts)
+    || !Number.isSafeInteger(code.expiresAt) || code.expiresAt <= Date.now() || code.expiresAt > Date.now() + 10 * 60_000 + 5000) {
+    throw new Error('pairing_recovery_unconfirmed');
+  }
+  // Copy only the known bounded fields. Never return arbitrary host content.
+  return { outcome: 'ready', code: { version: 1, pairingUrl: code.pairingUrl, pairingHosts: parts.hosts, port: parts.port, expiresAt: code.expiresAt } };
 }

@@ -794,9 +794,15 @@ The desktop's chat follows this section too (`foldChatEvents` in `src/renderer/s
 - Mobile replay treats interior holes (including events purged when an agent exits) as replay:gap and requires resnapshot. Legacy replay behavior remains unchanged.
 - A paired mobile certificate is a full Annex controller identity, not a restricted role. Its certificate pin applies across legacy routes too, but those routes retain their existing controller powers. Enrollment UI must describe that trust; no persistent enrollment is performed by this implementation work.
 
-### Session-only self-revocation
+### Pairing review, self-revocation and recovery
 
-Capabilities now includes `pairing: {sessionRevokePath:"/api/v1/mobile/pairing"}`. `DELETE` that path using the paired pinned client certificate to revoke **only the caller's in-memory session pairing**. Response: `{version:1,epoch,revoked:true,pairingMode:"session"}`. It closes that peer's WebSockets (code 4401, reason `peer_not_paired`). No body or target identity is accepted. A persistent peer (including one shadowed by a session peer) receives HTTP 409 `{error:"persistent_pairing_requires_desktop"}` with no trust change; remove it in desktop settings. An unpaired caller, or one with a certificate other than the pinned one, receives 401; one with no client certificate receives 403. If the phone is offline, local removal alone cannot revoke desktop memory: explain that it lasts until explicit desktop disconnect or Annex stop. Repeated DELETE after success is unauthorized because trust is already gone.
+The existing `pairing.sessionRevokePath` remains `/api/v1/mobile/pairing`. `pairing.selfRevoke` adds `{version:1,reviewPath:"/api/v1/mobile/pairing",method:"DELETE",reviewTtlMs:60000}`. On the existing human self-remove click, a new client first sends authenticated direct `GET` to that path. Its no-store response is `{version:1,pairingMode:"session"|"persistent",review:"opaque UUID",expiresInMs:60000}`; it contains no PIN. The main-owned handle is sensitive, bounded to 128 outstanding entries, expires on a monotonic clock, and belongs to the original effective pairing nonce and server generation.
+
+Send `DELETE` with `{version:1,review}` on the same original pairing. The handle is consumed before any member tombstone/broadcast or checked trust removal. Successful response remains `{version:1,epoch,revoked:true,pairingMode:"session"|"persistent"}`. A session-only action removes only that effective session, preserving saved trust with the same fingerprint. Persistent removal uses the atomic peer store. A replacement pairing is never selected in place of the original. Expired/spent/retired v1 handles get 409 `pairing_review_required`; read a new review before an explicit retry. Do not automatically retry. A partial announcement, uncertain durable removal or follow-up failure gets 409 `pairing_removal_unconfirmed` with `outcome:"unconfirmed"`, never a synthetic success/no-effect result. Trust may already be gone. Unpaired/wrong-pin callers remain unauthorized. GET review and DELETE are not carried over the reverse control connection.
+
+Legacy empty-body DELETE remains supported for both persistent and session self-removal without a new human confirmation. It captures original effective pairing and trust before reading even a delayed empty body and checks that witness through the effect; a changed lifetime gets 409 `pairing_changed_reopen_required`. A wholly new bodyless request authenticates the then-current pairing. Legacy requests have no durable intent identity and cannot provide token-bearing v1 replay protection. Never infer permission to retry from a lost response. No caller-selected target identity is accepted. Offline local removal alone cannot revoke host trust; reconcile with the host when reachable.
+
+`pairing.recovery` advertises `{version:1,path:"/api/v1/annex/pairing/recovery",method:"POST",actions:["show-code","allow-pairing"]}`. An already paired human device may explicitly POST `{version:1,action}` to help another phone pair. `show-code` refuses paused pairing; only the explicit local-equivalent `allow-pairing` choice uses the existing unlock helper. A ready no-store result contains `{outcome:"ready",code:{version:1,pairingUrl,pairingHosts,port,expiresAt}}`. These short-lived secrets must not enter status, logs, telemetry or tool output. An uncertain issuance returns no code and must not be retried automatically. Existing PIN expiry/use, certificate binding, pinned TLS and actual enrollment gates remain. A device that has lost pairing has no recovery authority itself. Phone UI adoption, verified installation distribution and real device/runtime acceptance remain separate from this desktop protocol slice.
 
 ## Chat controls
 
@@ -1732,6 +1738,56 @@ The canonical `test/fixtures/annex-mobile/project-links.json` includes an accept
 link, its snapshot value, a Keep separate removal, a manual link and an unlink
 change. The fixture uses qualified references even when only one desktop answers.
 
+### Selected-computer app settings catalog (#4005 N1)
+
+The existing authenticated `GET /api/v1/app/settings` adds an optional `catalog`.
+Each allowlisted row names its `key`, opaque `revision`, `stored` and `effective`
+values, `source`, and whether it is `writable`. Host build eligibility and
+unreadable settings remain visible. `annexRuntime` reports the effective listening
+scope and any host-process restriction, without exposing process configuration.
+`startup.instanceId` identifies this app run; a lost restart reply does not prove
+that a new run started. Older `richChatContent` reads and patches remain supported.
+
+Write one displayed row with `PATCH` on the same route:
+`{version:1, expectedRevision:row.revision, key:row.key, value}`. Unknown keys,
+batches, wrong types and oversized text are rejected. The revision covers the
+persisted sources for that key; authorization and the revision are rechecked at
+atomic replacement. Another computer's selected settings are never written to
+this computer's local stores. A missing reply has an uncertain outcome: GET once
+to read back, and never resubmit the mutation automatically.
+
+The catalog includes the local Chat/rich-content/layout/gradient controls,
+locally offered experimental flags (only when this host build is eligible),
+the local composite Annex Network switch, scope/handoff switches and editable name,
+color and reachable-as fields. `annex.on` writes server and client together, and
+sets networkEnabled true when turning on, exactly as the local switch does. Turning
+off preserves the saved networkEnabled value. There are no standalone server, client,
+networkEnabled or autoReconnect controls. The host's process-level scope restrictions still
+apply. Disabling Annex or changing its scope can sever the requesting connection.
+`annex.reset: true` uses the same local reset confirmation and host action: save
+disabled settings, stop Annex, remove identity/certificate/pairings. Pairing recovery
+is a separate capability. `app.restart: true` uses the existing local bounded
+shutdown and relaunch; it does not introduce an agent restart policy.
+
+The three `telemetry.{azure,otlp,framebriar}.enabled` choices use the same local
+telemetry control, consent version, actual destination and secure-storage checks.
+An enable needing local consent returns `result.status: "needs_confirmation"`
+with `needs`, `host`, `hosts` and optionally `followHost`. Render the same consent
+copy and recipients; only the person's confirmation click resubmits that explicit
+choice with `acknowledgements: {consent, host?, followHost?, weakStorage?}` and the
+original reviewed revision. No acknowledgement is inferred from pairing, an agent
+message or a transport retry. `refused` contains the host's explanation. Secrets,
+configuration credentials and hash salts are never projected; the revision also
+binds telemetry's configured encrypted secret file. No destination configuration,
+secret editing, install-ID resets or data deletion is added by this package.
+
+Runtime acceptance on two desktops and a phone is deferred. Exercise selection
+of each computer, stored/effective values, host build and process restrictions,
+simultaneous/stale writes, pairing revocation during persistence, local and remote
+telemetry consent equivalence, request/reply loss, restart, and a reset which
+revokes its own transport. Availability/login controls, picker alternatives,
+pairing recovery and agent restart policy belong to separate packages.
+
 ### Project management over authenticated REST (#4010)
 
 `capabilities.projectManagement` advertises additive version-1 routes. These use the same pinned controller/member HTTP authorization, direct or reverse, without changing Annex or MobileCommand versions or the desktop command allowlist.
@@ -1743,6 +1799,19 @@ change. The fixture uses qualified references even when only one desktop answers
 | POST | `/api/v1/mobile/projects/{projectId}/close` | `operationId`, optional `force` |
 | GET | `/api/v1/mobile/projects/{projectId}/settings` | none |
 | POST | `/api/v1/mobile/projects/{projectId}/settings` | `operationId`, changed `displayName`, `color`, `icon`, `orchestrator` |
+
+The same capability also advertises package M maintenance routes:
+
+| Method | Route | Body |
+| --- | --- | --- |
+| GET | `/api/v1/mobile/projects/{projectId}/defaults` | none |
+| POST | `/api/v1/mobile/projects/{projectId}/defaults` | `operationId`, changed `patch` |
+| GET | `/api/v1/mobile/projects/{projectId}/reset-preview` | none |
+| POST | `/api/v1/mobile/projects/{projectId}/reset` | `operationId`, exact `confirmName`, `expectedDigest` from preview |
+| GET | `/api/v1/mobile/projects/imports` | none |
+| POST | `/api/v1/mobile/projects/imports/cancel` | `operationId`, exact `importId` and `destination` |
+
+The defaults patch accepts environment `agentDefaults` (`sourceControlProvider`, `commandPrefix`, `helperAuto`), `defaultMcps` from the host catalog, `acknowledgeCatalog`, or a separate `removeWrapper` operation. Legacy and plugin-owned defaults are preserved. Reset permanently deletes `.clubhouse` using the local reset routine, then removes the project registration; the host binds approval to a bounded display list and full filesystem metadata digest. A changed digest refuses the reset and requires a fresh preview. Import listing exposes the existing host receipts and progress. Cancellation requests preserve files and registrations; `cancellation_requested` means read progress for the final outcome, not that the import has already stopped. See `test/fixtures/annex-mobile/project-maintenance-v1.json`.
 
 An operation ID is a caller-chosen stable alphanumeric/underscore/hyphen identifier, at most 100 characters. Retry the identical request after approval; the host binds consent to the authenticated device, exact request, preview and current grants. A changed preview requires review again. Completed receipts are retained in memory for up to 24 hours (bounded to 1,000); reconnect/restart never authorizes an automatic write retry.
 

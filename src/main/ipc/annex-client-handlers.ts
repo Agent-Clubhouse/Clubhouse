@@ -19,6 +19,11 @@ import { withSettingsSurface } from '../services/settings-audit';
 import type { RemoteActionIntent } from '../../shared/remote-actions';
 import type { HelperSettingsIntent } from '../../shared/remote-helper-settings';
 import type { RemoteFileRequest } from '../../shared/annex-files';
+import { parseSoundPackImport } from '../services/sound-pack-import-model';
+import type { SoundPackImportCommit } from '../../shared/remote-sound-pack-import';
+import { parseAgentHelperTemplateChange } from '../services/annex-agent-helper-template';
+import { isAgentHelperTemplateTarget, isAgentHelperTemplateAdmission } from '../../shared/remote-agent-helper-template';
+import { parsePairingRecoveryRequest } from '../../shared/annex-pairing-recovery';
 
 /**
  * After this machine pairs with a peer as its satellite, or forgets it, that peer
@@ -37,7 +42,7 @@ function sendChecked(satelliteId: string, message: Record<string, unknown>): voi
 
 export function registerAnnexClientHandlers(): void {
   ipcMain.handle(IPC.ANNEX_CLIENT.PROJECT_MANAGEMENT, withValidatedArgs([stringArg(), stringArg(), objectArg()], (_event, machine, operation, input) => {
-    if (!['add', 'preview', 'close', 'settings', 'update'].includes(operation)) throw new Error('Unknown project operation');
+    if (!['add', 'preview', 'close', 'settings', 'update', 'defaults', 'save-defaults', 'reset-preview', 'reset', 'imports', 'cancel-import'].includes(operation)) throw new Error('Unknown project operation');
     return annexClient.requestProjectManagement(machine, operation as import('../../shared/remote-project-management').ProjectManagementOperation, input as Record<string, unknown>);
   }));
   ipcMain.handle(IPC.ANNEX_CLIENT.GET_APP_SETTINGS, withValidatedArgs([stringArg()], (_event, fingerprint) => annexClient.requestAppSettings(fingerprint)));
@@ -609,4 +614,54 @@ export function registerAnnexClientHandlers(): void {
       current(); return result;
     } finally { event.sender.off('destroyed', retired); }
   });
+  ipcMain.handle(IPC.ANNEX_CLIENT.AGENT_HELPER_TEMPLATE, async (event, host: string, action: string, raw: unknown) => {
+    if (!BrowserWindow.fromWebContents(event.sender) || !event.senderFrame || event.senderFrame !== event.sender.mainFrame) throw new Error('agent_helper_template_human_window_required');
+    stringArg({ minLength: 1, maxLength: 256 })(host, 'host');
+    if (action === 'read' && isAgentHelperTemplateTarget(raw)) return annexClient.requestAgentHelperTemplate(host, raw);
+    if (action === 'admit') return annexClient.admitAgentHelperTemplate(host, parseAgentHelperTemplateChange(raw));
+    if (raw && typeof raw === 'object' && !Array.isArray(raw)) {
+      const input = raw as Record<string, unknown>;
+      if (isAgentHelperTemplateTarget(input.target) && Object.keys(input).every(k => ['target', 'operation', 'admission'].includes(k))) {
+        if (action === 'submit' && isAgentHelperTemplateAdmission(input)) return annexClient.submitAgentHelperTemplate(host, input.target, input);
+        if (action === 'status' && typeof input.operation === 'string' && /^[a-f0-9-]{36}$/.test(input.operation) && input.admission === undefined) return annexClient.requestAgentHelperTemplateOutcome(host, input.target, input.operation);
+      }
+    }
+    throw new Error('agent_helper_template_invalid');
+  });
+  ipcMain.handle(IPC.ANNEX_CLIENT.SOUND_PACK_IMPORTS, async (event, host: string, action: string, value?: unknown) => {
+    if (!BrowserWindow.fromWebContents(event.sender) || !event.senderFrame || event.senderFrame !== event.sender.mainFrame) throw new Error('sound_pack_human_window_required');
+    stringArg({ minLength: 1, maxLength: 256 })(host, 'host');
+    if (action === 'capabilities') return annexClient.requestSoundPackImportCapabilities(host);
+    if (action === 'catalog') return annexClient.requestSoundPackImportCatalog(host);
+    if (action === 'review') return annexClient.reviewSoundPackImport(host, parseSoundPackImport(value).input);
+    if (action === 'status') {
+      stringArg({ minLength: 36, maxLength: 36 })(value, 'operation');
+      return annexClient.requestSoundPackImportOutcome(host, value as string);
+    }
+    if (action === 'submit') {
+      if (!value || typeof value !== 'object' || Array.isArray(value) || Object.keys(value).some(k => !['operation', 'admission'].includes(k))) throw new Error('invalid_sound_pack_admission');
+      const commit = value as SoundPackImportCommit;
+      if (!/^[a-f0-9-]{36}$/.test(commit.operation) || !/^[a-f0-9]{64}$/.test(commit.admission)) throw new Error('invalid_sound_pack_admission');
+      return annexClient.submitSoundPackImport(host, commit);
+    }
+    throw new Error('invalid_sound_pack_request');
+  });
+  ipcMain.handle(IPC.ANNEX_CLIENT.PAIRING_RECOVERY, async (event, fingerprint: unknown, raw: unknown) => {
+    const frame = event.senderFrame, window = BrowserWindow.fromWebContents(event.sender), controller = new AbortController();
+    const current = () => {
+      if (!window || window.isDestroyed() || BrowserWindow.fromWebContents(event.sender) !== window
+        || controller.signal.aborted || !frame || frame !== event.sender.mainFrame) throw new Error('pairing_recovery_human_window_required');
+    };
+    const retire = () => controller.abort();
+    current(); stringArg({ minLength: 1, maxLength: 256 })(fingerprint, 'fingerprint');
+    const request = parsePairingRecoveryRequest(raw);
+    if (!request) throw new Error('invalid_pairing_recovery_request');
+    event.sender.once('destroyed', retire);
+    event.sender.on('did-start-navigation', retire);
+    try {
+      const result = await annexClient.requestPairingRecovery(fingerprint as string, request, controller.signal);
+      current(); return result;
+    } finally { event.sender.off('destroyed', retire); event.sender.off('did-start-navigation', retire); }
+  });
+
 }

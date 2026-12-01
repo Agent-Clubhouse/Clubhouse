@@ -21,6 +21,7 @@ vi.mock('./annex-device-signal', () => ({ devicesChanged: vi.fn() }));
 import * as control from './annex-control';
 import { annexLinkHealth } from './annex-link-status';
 import { devicesChanged } from './annex-device-signal';
+import { appLog } from './log-service';
 import { authorize, stillAuthorized, type AnnexAuthorizerDeps, type AnnexPrincipal } from './annex-authorizer';
 import type { ControlHttpRequest } from '../../shared/annex-control-protocol';
 import { CONTROL_CLOSE_BACKLOG, CONTROL_CLOSE_PROTOCOL, CONTROL_CLOSE_REVOKED, CONTROL_CLOSE_VERSION, CONTROL_FRAME_MAX_BYTES } from '../../shared/annex-control-protocol';
@@ -87,7 +88,7 @@ const deps: AnnexAuthorizerDeps = {
   networkEnabled: () => world.networkEnabled !== false,
 };
 
-type Handler = (principal: AnnexPrincipal, request: ControlHttpRequest, ctx: control.DispatchContext) => Promise<control.ControlResult & { complete?: boolean }>;
+type Handler = (principal: AnnexPrincipal, request: ControlHttpRequest, ctx: control.DispatchContext) => Promise<control.ControlResult & { complete?: boolean; assertRecoveryCurrent?: () => void }>;
 let handler: Handler;
 /** A handler's answer is complete unless it says otherwise (a response cut off before end()). */
 const dispatch = vi.fn(async (principal: AnnexPrincipal, request: ControlHttpRequest, ctx: control.DispatchContext): Promise<control.DispatchResult> => ({ complete: true, ...(await handler(principal, request, ctx)) }));
@@ -1290,6 +1291,78 @@ describe('request ids, dedup and replay', () => {
     handler = async () => { await new Promise(() => {}); return ok({}); };
     void control.request(TARGET, { method: 'GET', path: '/a' }, { requestId: 'dup' }).catch(() => {});
     await expect(control.request(TARGET, { method: 'GET', path: '/a' }, { requestId: 'dup' })).rejects.toMatchObject({ code: 'duplicate_id', indeterminate: false });
+  });
+});
+
+describe('recovery response non-retention (#4007)', () => {
+  const recovery = { method: 'POST', path: '/api/v1/annex/pairing/recovery', body: '{"version":1,"action":"allow-pairing"}' };
+  const secret = 'INERT_RECOVERY_SECRET';
+  let lifetime: number;
+  beforeEach(() => {
+    lifetime = 1;
+    installServer({ isPairingRecoveryRequest: request => request.method === recovery.method && request.path === recovery.path });
+    handler = async () => {
+      const original = lifetime;
+      return { ...ok({ code: secret }), assertRecoveryCurrent: () => { if (lifetime !== original) throw new Error('retired'); } };
+    };
+  });
+  it('delivers only the original answer; completed slots contain neither response nor publication closure', async () => {
+    await connected();
+    const first = await control.request(TARGET, recovery, { requestId: 'recovery' });
+    expect(JSON.parse(first.body.toString())).toEqual({ code: secret });
+    expect(await control._seenShapeForTesting({ fingerprint: REQUESTER, pin: REQUESTER_PIN }, recovery, 'recovery')).toEqual(['kind']);
+    await expect(control.request(TARGET, recovery, { requestId: 'recovery' })).rejects.toMatchObject({ code: 'replay_unavailable', indeterminate: true });
+    lifetime++; // Same certificate/PIN, different effective pairing lifetime.
+    await expect(control.request(TARGET, recovery, { requestId: 'recovery' })).rejects.toMatchObject({ code: 'replay_unavailable' });
+    expect(dispatch).toHaveBeenCalledTimes(1);
+    expect(JSON.stringify(vi.mocked(appLog).mock.calls)).not.toContain(secret);
+    const conflict = await control.request(TARGET, { ...recovery, body: '{}' }, { requestId: 'recovery' });
+    expect(conflict.status).toBe(409); expect(JSON.parse(conflict.body.toString()).error).toBe('request_conflict');
+    expect((await control.request(TARGET, recovery, { requestId: 'explicit-reopen' })).status).toBe(200);
+    expect(dispatch).toHaveBeenCalledTimes(2);
+  });
+  it('concurrent duplicates on the original link and after reconnect never receive the first secret or reissue', async () => {
+    const { targetWs } = await connected();
+    let release!: () => void;
+    handler = async () => { await new Promise<void>(resolve => { release = resolve; }); return { ...ok({ code: secret }), assertRecoveryCurrent: () => {} }; };
+    const frame = { v: 1, type: 'request', id: 'pending-recovery', ...recovery };
+    targetWs.deliver(frame); await flush(); targetWs.deliver(frame); await flush();
+    expect(targetWs.sent.filter(m => m.id === frame.id)).toEqual([{ v: 1, type: 'error', id: frame.id, code: 'replay_unavailable' }]);
+    control.closeFor(REQUESTER, 'out'); control.closeFor(TARGET, 'in'); await flush(); await connected();
+    const retry = control.request(TARGET, recovery, { requestId: frame.id });
+    const denied = expect(retry).rejects.toMatchObject({ code: 'replay_unavailable' });
+    await flush(); expect(dispatch).toHaveBeenCalledTimes(1); release(); await denied;
+    expect(await control._seenShapeForTesting({ fingerprint: REQUESTER, pin: REQUESTER_PIN }, recovery, frame.id)).toEqual(['kind']);
+  });
+  it('rechecks original authority after serialization immediately before socket publication', async () => {
+    const { targetWs } = await connected();
+    let retire = true;
+    Object.defineProperty(targetWs, 'bufferedAmount', { get: () => { if (retire) { retire = false; lifetime++; } return 0; } });
+    await expect(control.request(TARGET, recovery, { requestId: 'retired' })).rejects.toMatchObject({ code: 'authorization_revoked' });
+    expect(JSON.stringify(targetWs.sent)).not.toContain(secret);
+    await expect(control.request(TARGET, recovery, { requestId: 'retired' })).rejects.toMatchObject({ code: 'replay_unavailable' });
+    expect(dispatch).toHaveBeenCalledTimes(1);
+  });
+  it('unknown issuance never reissues, while unrelated mutation receipts retain their exact original response', async () => {
+    await connected(); handler = async () => { throw new Error('inert failure'); };
+    expect((await control.request(TARGET, recovery, { requestId: 'unknown' })).status).toBe(500);
+    await expect(control.request(TARGET, recovery, { requestId: 'unknown' })).rejects.toMatchObject({ code: 'replay_unavailable' });
+    expect(dispatch).toHaveBeenCalledTimes(1);
+    handler = async () => ok({ receipt: 'unchanged' });
+    const ordinary = { method: 'POST', path: '/api/v1/mobile/commands', body: '{}' };
+    const first = await control.request(TARGET, ordinary, { requestId: 'ordinary' });
+    const retry = await control.request(TARGET, ordinary, { requestId: 'ordinary' });
+    expect(retry).toEqual(first); expect(dispatch).toHaveBeenCalledTimes(2);
+    expect(await control._seenShapeForTesting({ fingerprint: REQUESTER, pin: REQUESTER_PIN }, ordinary, 'ordinary')).toEqual(['kind', 'response']);
+  });
+  it('expired IDs require fresh authorization before any new issuance', async () => {
+    await connected(); await control.request(TARGET, recovery, { requestId: 'expired' });
+    const now = Date.now(); const clock = vi.spyOn(Date, 'now').mockReturnValue(now + control.SEEN_TTL_MS + 1);
+    try {
+      world.peer = undefined;
+      expect((await control.request(TARGET, recovery, { requestId: 'expired' })).status).toBe(401);
+      expect(dispatch).toHaveBeenCalledTimes(1);
+    } finally { clock.mockRestore(); }
   });
 });
 

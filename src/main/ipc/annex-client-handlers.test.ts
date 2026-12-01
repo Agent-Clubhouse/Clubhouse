@@ -23,8 +23,13 @@ vi.mock('../services/annex-peers', () => ({
 vi.mock('../util/ipc-broadcast', () => ({ onWindowBroadcast: () => () => {}, broadcastToAllWindows: vi.fn() }));
 
 vi.mock('../services/annex-client', () => ({
+  requestAgentHelperTemplate: vi.fn(async () => ({})), admitAgentHelperTemplate: vi.fn(async () => ({})), submitAgentHelperTemplate: vi.fn(async () => ({})), requestAgentHelperTemplateOutcome: vi.fn(async () => ({})),
   requestHelperSettings: vi.fn(async () => ({})), requestHelperSettingsAdmission: vi.fn(async () => ({ operation: 'fixture', admission: 'inert' })),
   submitHelperSettingsIntent: vi.fn(async () => ({ state: 'completed' })), requestHelperSettingsOutcome: vi.fn(async () => ({ state: 'completed' })),
+  requestSoundPackImportCapabilities: vi.fn(async () => ({ supported: true })), requestSoundPackImportCatalog: vi.fn(async () => ({ packs: [] })),
+  reviewSoundPackImport: vi.fn(async () => ({ operation: 'inert' })), submitSoundPackImport: vi.fn(async () => ({ state: 'pending' })),
+  requestSoundPackImportOutcome: vi.fn(async () => ({ state: 'completed' })),
+  requestPairingRecovery: vi.fn(),
   requestActionsCatalog: vi.fn(async () => ({ actions: [] })), requestActionsHistory: vi.fn(async () => []),
   requestActionsAdmission: vi.fn(async () => ({ operation: 'fixture', admission: 'inert-host-admission' })),
   submitActionsIntent: vi.fn(async () => ({ state: 'completed' })), requestActionsOutcome: vi.fn(async () => ({ state: 'completed' })),
@@ -177,6 +182,38 @@ describe('annex-client-handlers', () => {
     await expect(handler({ ...event, senderFrame: {} }, 'selected-host', 'submit', intent)).rejects.toThrow('helper_settings_human_window_required');
     expect(annexClient.submitHelperSettingsIntent).toHaveBeenCalledTimes(1);
     await handler(event, 'selected-host', 'status', 'fixture'); expect(annexClient.requestHelperSettingsOutcome).toHaveBeenCalledWith('selected-host', 'fixture');
+  });
+
+  it('per-agent helper template option1 H requires main-frame human authority and single-field typed input', async () => {
+    const frame = {}, event = { sender: { mainFrame: frame }, senderFrame: frame }, target = { projectId: 'project', agentId: 'agent' };
+    const handler = handlers.get(IPC.ANNEX_CLIENT.AGENT_HELPER_TEMPLATE)!;
+    await handler(event, 'host', 'read', target); expect(annexClient.requestAgentHelperTemplate).toHaveBeenCalledWith('host', target);
+    const change = { target, revision: 'a'.repeat(64), expected: null, value: 'chosen' };
+    await handler(event, 'host', 'admit', change); expect(annexClient.admitAgentHelperTemplate).toHaveBeenCalledWith('host', change);
+    await expect(handler({ ...event, senderFrame: {} }, 'host', 'admit', change)).rejects.toThrow('agent_helper_template_human_window_required');
+    await expect(handler(event, 'host', 'admit', { ...change, settings: { access: 'full_access' } })).rejects.toThrow('agent_helper_template_invalid');
+    const admission = { operation: 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa', admission: 'a'.repeat(64) };
+    await handler(event, 'host', 'submit', { target, ...admission });
+    await handler(event, 'host', 'status', { target, operation: admission.operation });
+    expect(annexClient.submitAgentHelperTemplate).toHaveBeenCalledTimes(1); expect(annexClient.requestAgentHelperTemplateOutcome).toHaveBeenCalledWith('host', target, admission.operation);
+  });
+
+  it('HOST15 limits sound import to main-frame humans and parsed recognized files without a local picker fallback', async () => {
+    const frame = {}, event = { sender: { mainFrame: frame }, senderFrame: frame };
+    const handler = handlers.get(IPC.ANNEX_CLIENT.SOUND_PACK_IMPORTS)!;
+    await handler(event, 'selected-host', 'catalog');
+    expect(annexClient.requestSoundPackImportCatalog).toHaveBeenCalledWith('selected-host');
+    const input = { packId: 'Human pack', metadata: {}, mode: 'create', expectedRevision: null, files: [{ event: 'notification', extension: '.wav', data: 'aQ==' }] };
+    await handler(event, 'selected-host', 'review', input);
+    expect(annexClient.reviewSoundPackImport).toHaveBeenCalledWith('selected-host', input);
+    await expect(handler({ ...event, senderFrame: {} }, 'selected-host', 'review', input)).rejects.toThrow('sound_pack_human_window_required');
+    await expect(handler(event, 'selected-host', 'review', { ...input, path: '/not/accepted' })).rejects.toThrow('invalid_sound_pack_import');
+    const commit = { operation: 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa', admission: 'a'.repeat(64) };
+    await handler(event, 'selected-host', 'submit', commit);
+    await handler(event, 'selected-host', 'status', commit.operation);
+    expect(annexClient.requestSoundPackImportOutcome).toHaveBeenCalledWith('selected-host', commit.operation);
+    expect(annexClient.submitSoundPackImport).toHaveBeenCalledTimes(1);
+    await expect(handler(event, 'selected-host', 'submit', { ...commit, path: '/not/accepted' })).rejects.toThrow('invalid_sound_pack_admission');
   });
 
   it('GET_SATELLITES delegates to annexClient.getSatellites', () => {
@@ -598,6 +635,23 @@ describe('annex-client-handlers', () => {
     await expect(handler({ sender, senderFrame: sender.mainFrame }, 'host')).rejects.toThrow('startup_human_window_required');
     expect(startupProbe).not.toHaveBeenCalled();
   });
+
+  it('pairing recovery requires the original human frame and discards late secrets on window retirement', async () => {
+    const sender = Object.assign(new EventEmitter(), { mainFrame: {} });
+    vi.mocked(BrowserWindow.fromWebContents).mockReturnValue({ isDestroyed: () => false } as never);
+    const handler = handlers.get(IPC.ANNEX_CLIENT.PAIRING_RECOVERY)!;
+    await expect(handler({ sender, senderFrame: {} }, 'host', { version: 1, action: 'show-code' })).rejects.toThrow('pairing_recovery_human_window_required');
+    let release!: () => void; let signal!: AbortSignal;
+    vi.mocked(annexClient.requestPairingRecovery).mockImplementationOnce(async (_host, _request, value) => {
+      signal = value!; await new Promise<void>(resolve => { release = resolve; }); return { outcome: 'unconfirmed' };
+    });
+    const pending = handler({ sender, senderFrame: sender.mainFrame }, 'host', { version: 1, action: 'show-code' });
+    const rejected = expect(pending).rejects.toThrow('pairing_recovery_human_window_required');
+    await vi.waitFor(() => expect(release).toBeTypeOf('function'));
+    sender.emit('destroyed'); expect(signal.aborted).toBe(true); release(); await rejected;
+    expect(sender.listenerCount('destroyed')).toBe(0); expect(sender.listenerCount('did-start-navigation')).toBe(0);
+  });
+
 });
 
 

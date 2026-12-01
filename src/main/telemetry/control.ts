@@ -1,3 +1,4 @@
+import type { SettingsCommitPrecondition } from '../services/settings-store';
 /**
  * Settings actions behind window.clubhouse.telemetrySettings (spec §6.8,
  * §6.11). Every action validates here, in main; the renderer is not trusted,
@@ -372,12 +373,20 @@ async function noteTurnedOff(before: TelemetrySettings, destinationId: string): 
  * changed; and for weak secret storage. The renderer repeats the call with
  * `ack` once the user confirms.
  */
+export interface TelemetryChoicePreconditions {
+  settings: SettingsCommitPrecondition;
+  optIn: SettingsCommitPrecondition;
+  afterOptIn(): void;
+}
 export async function setEnabled(
   destinationId: string,
   enabled: boolean,
   ack: TelemetryAcknowledgements = {},
+  preconditions?: TelemetryChoicePreconditions,
 ): Promise<TelemetryEnableResult> {
+  preconditions?.settings.check();
   const { settings, secrets } = await prepare();
+  preconditions?.settings.check();
   const entry = findDestination(settings, destinationId);
   if (!entry) return fail('unknown_destination', 'Unknown destination.');
   if (!enabled) {
@@ -388,7 +397,8 @@ export async function setEnabled(
       enabled: false,
       // An explicit Off sticks: the Feedback link never turns it back on.
       ...(d.kind === 'framebriar' ? { framebriar: { userOff: true } } : {}),
-    }))));
+    }))), preconditions?.settings);
+    // The committed choice owns its runtime effects, even if the requesting socket closes.
     // Nothing changed (e.g. "Not now" while it was already off): no restart.
     if (clearOffline || enabledIds(next) !== before) await applyRuntime({ clearOffline });
     // What it was sent live counts as sent: turning it on again offers only what came after (#2920).
@@ -444,8 +454,11 @@ export async function setEnabled(
   }
 
   try {
-    await recordExportOptIn();
+    await recordExportOptIn(preconditions?.optIn);
+    preconditions?.afterOptIn();
+    preconditions?.settings.check();
   } catch (err) {
+    if (preconditions) throw err;
     // telemetry-exempt: logged and shown to the user; nothing was turned on.
     appLog('telemetry:control', 'warn', 'Could not save the telemetry opt-in', {
       meta: { error: err instanceof Error ? err.message : String(err) },
@@ -471,7 +484,8 @@ export async function setEnabled(
     // consenting now covers every host listed, so keep those as they are.
     consentVersion: Math.max(s.consentVersion, TELEMETRY_CONSENT_VERSION),
     weakStorageAccepted: s.weakStorageAccepted || ack.weakStorage === true,
-  }));
+  }), preconditions?.settings);
+  // Authorization is fenced at commit; a later disconnection must not skip applying the choice.
   // Before the runtime starts: anything buffered while it starts goes out live, so it isn't history (#2920).
   const turnedOnAt = Date.now();
   const ok = await applyRuntime();

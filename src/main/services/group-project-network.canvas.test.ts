@@ -113,3 +113,34 @@ it('a failed card removal is finished on the next start', async () => {
     expect(await groupProjectHost.pendingViewPurges()).toEqual([]);
   });
 });
+
+it('notifies peers only when this module’s existing or new grant requests close', async () => {
+  const { recordGrantRequest, takeGrantRequest, _resetGrantRequestsForTesting } = await import('./grant-requests');
+  _resetGrantRequestsForTesting();
+  const record = (toolName: string) => {
+    const result = recordGrantRequest(toolName, { kind: 'call', agentId: 'caller', agentName: 'Caller', projectPath: '__app__', actions: ['group_project.admin'], where: 'app', toolName });
+    if (!result.ok) throw new Error('not recorded');
+    return result.request.requestId;
+  };
+  const existing = record('group_project.update');
+  let connected = false;
+  const post = vi.fn(async () => ({ status: 200, body: {} }));
+  stop = startGroupProjectNetwork({ transport: { connected: () => connected, machineName: () => 'Host', onConnected: () => () => {}, post }, isMember: () => true, members: () => [HOST], onMembershipChanged: () => () => {} });
+  connected = true;
+  vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+  try {
+    takeGrantRequest(record('local_unrelated'), false);
+    await vi.advanceTimersByTimeAsync(1000);
+    expect(post).not.toHaveBeenCalled();
+    takeGrantRequest(existing, false);
+    await vi.advanceTimersByTimeAsync(1000);
+    expect(post).toHaveBeenCalledTimes(1);
+    takeGrantRequest(record('group_project.membership'), false);
+    await vi.advanceTimersByTimeAsync(1000);
+    expect(post).toHaveBeenCalledTimes(2);
+  } finally {
+    stop?.(); stop = null;
+    _resetGrantRequestsForTesting();
+    vi.useRealTimers();
+  }
+});

@@ -289,6 +289,31 @@ export function removePeer(fingerprint: string): boolean {
   return true;
 }
 
+/** Recovery must not reset or repair a blocked trust store. */
+export function assertPairingStoreWritable(): void {
+  loadPeers();
+  if (annexPeerStore().readOnly) throw new Error('pairing_store_unavailable');
+}
+
+export function assertSavedPairingCurrent(expected: PeerTrust & Pick<AnnexPeer, 'kind'>): void {
+  assertPairingStoreWritable();
+  const matches = loadPeers().filter(peer => typeof peer.fingerprint === 'string' && peer.fingerprint.toLowerCase() === expected.fingerprint.toLowerCase());
+  if (matches.length !== 1 || matches[0].kind !== expected.kind || !sameTrust(trustOf(matches[0]), expected)) throw new Error('pairing_changed');
+}
+
+/** Exact original saved pairing only. The store may commit its rename before
+ * reporting a failed directory flush; that disposition still requires cleanup. */
+export function removePeerIfCurrent(expected: PeerTrust & Pick<AnnexPeer, 'kind'>, current: () => void): 'removed' | 'not-removed' | 'removed-unconfirmed' {
+  current();
+  try { assertSavedPairingCurrent(expected); } catch { return 'not-removed'; }
+  const peers = loadPeers().map(peer => ({ ...peer }));
+  const matches = peers.filter(peer => typeof peer.fingerprint === 'string' && peer.fingerprint.toLowerCase() === expected.fingerprint.toLowerCase());
+  if (matches.length !== 1 || matches[0].kind !== expected.kind || !sameTrust(trustOf(matches[0]), expected)) return 'not-removed';
+  const proposed = peers.filter(peer => peer !== matches[0]);
+  try { savePeers(proposed); return 'removed'; }
+  catch { return annexPeerStore().hasCommitted(proposed) ? 'removed-unconfirmed' : 'not-removed'; }
+}
+
 export function removeAllPeers(): void {
   loadPeers();
   savePeers([]);

@@ -56,7 +56,7 @@ export type MobileCommand = CommandBase & (
   | { type: 'dispatcher.restart'; scope: 'work' | 'both' }
   | ({ type: 'agent.providerPreview'; agentId: string; provider: string } & ProviderSelection)
   | ({ type: 'agent.providerChange'; agentId: string; provider: string; expectedState: string } & ProviderSelection)
-  | { type: 'agent.spawn'; projectId: string; prompt: string; model?: string; orchestrator?: string }
+  | { type: 'agent.spawn'; projectId: string; prompt: string; model?: string; orchestrator?: string; contractVersion?: 2; access?: AccessLevel; parentAgentId?: string }
   | ({ type: 'agent.create' } & MobileAgentCreate)
   | ({ type: 'agent.update' } & MobileAgentUpdate)
   | { type: 'project.setPinned'; projectId: string; pinned: boolean }

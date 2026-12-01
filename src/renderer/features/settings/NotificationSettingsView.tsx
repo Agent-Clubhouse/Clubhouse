@@ -1,4 +1,5 @@
 import { useEffect, useState } from 'react';
+import { RemoteSoundPackImport } from './RemoteSoundPackImport';
 import { useNotificationStore } from '../../stores/notificationStore';
 import { useBadgeStore } from '../../stores/badgeStore';
 import { useBadgeSettingsStore, ResolvedBadgeSettings } from '../../stores/badgeSettingsStore';
@@ -183,6 +184,7 @@ function AppSoundSection() {
         <p className={`${settingsHelp} mb-2`}>
           Drop sound files into <span className="font-mono">~/.clubhouse/sounds/&lt;pack-name&gt;/</span> or import a folder.
         </p>
+        <RemoteSoundPackImport />
         {packs.map((pack) => (
           <SoundPackCard
             key={pack.id}
