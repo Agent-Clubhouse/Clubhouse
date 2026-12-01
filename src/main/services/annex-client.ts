@@ -1,3 +1,4 @@
+import { OPERATION_REFUSAL_HEADER } from '../../shared/operation-receipt';
 import { AnnexOperationClient } from './annex-operation-client';
 import { receiveRemoteReorder, retireRemoteReorders } from './remote-reorder-commands';
 import { receiveRemoteShellReply, retireRemoteShellRequests } from './remote-shell-commands';
@@ -3339,7 +3340,13 @@ const operationClient = new AnnexOperationClient({
       let parsed: unknown;
       try { parsed = JSON.parse(response.body.toString('utf8')); }
       catch { throw new Error('Incomplete operation response'); /* telemetry-exempt: receipt client reports not-sent/unknown at the dispatch boundary. */ }
-      return { status: response.status, body: parsed };
+      let refusalProof: unknown;
+      const proof = response.headers?.[OPERATION_REFUSAL_HEADER];
+      if (typeof proof === 'string' && proof.length < 1024) {
+        try { refusalProof = JSON.parse(proof); }
+        catch { /* telemetry-exempt: unproven post-dispatch refusals remain unknown. */ }
+      }
+      return { status: response.status, body: parsed, refusalProof };
     } finally { clearTimeout(timer); }
   },
 });

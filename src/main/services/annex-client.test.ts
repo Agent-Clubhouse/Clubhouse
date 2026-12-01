@@ -429,6 +429,18 @@ describe('annex-client', () => {
       } finally { vi.useRealTimers(); }
     });
 
+    it('REST-20 preserves a scoped, proven predispatch refusal without lookup or resubmission', async () => {
+      const epochId = '00000000-0000-4000-8000-000000000099';
+      vi.mocked(annexControl.request).mockImplementation(async (_host, input) => {
+        if (input.method === 'GET') return { status: 200, headers: {}, body: Buffer.from(JSON.stringify({ version: 1, epoch: epochId })) };
+        const body = JSON.parse(input.body as string);
+        const intentHash = (await import('./operation-receipts')).operationIntentHash(input.path, body);
+        return { status: 409, headers: { 'x-clubhouse-operation-refusal': JSON.stringify({ ...body._operationReceipt, intentHash, notDispatched: true }) }, body: Buffer.from(JSON.stringify({ error: 'operation_epoch_mismatch' })) };
+      });
+      await expect(annexClient.requestDeleteDurable(fingerprint, 'refusal-project', 'agent', 'force')).rejects.toThrow('HTTP 409');
+      expect(vi.mocked(annexControl.request).mock.calls.map(c => c[1].method)).toEqual(['GET', 'POST']);
+    });
+
     it('REST-20 final Git POST preserves the selected target and queries only its original receipt after timeout', async () => {
       const epochId = '00000000-0000-4000-8000-000000000099';
       let claim!: { version: 1; epoch: string; intentId: string };

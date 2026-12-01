@@ -1,5 +1,5 @@
 import { OperationReceipts, operationIntentHash } from './operation-receipts';
-import { OPERATION_RECEIPT_FIELD } from '../../shared/operation-receipt';
+import { OPERATION_RECEIPT_FIELD, OPERATION_REFUSAL_HEADER } from '../../shared/operation-receipt';
 import type { OperationReply } from '../../shared/operation-receipt';
 import { SNAPSHOT_VERSIONS, negotiateSnapshotVersion, snapshotVersionsFromQuery, type SnapshotVersions } from '../../shared/annex-snapshot-protocol';
 import { ANNEX_CLIENT_HEADER, ANNEX_SERVER_HEADER, parseAnnexClientHeader, parseAnnexClientInfo, serializeAnnexClientHeader, type AnnexClientInfo } from '../../shared/annex-client-info';
@@ -3410,7 +3410,7 @@ async function handleProjectFilesReadRoute(ctx: AnnexRouteContext, match: RegExp
   }
 }
 
-async function selectedGitCwd(ctx: AnnexRouteContext, project: { path: string }, body?: GitTargetSelection): Promise<string | null> {
+async function selectedGitCwd(ctx: AnnexRouteContext, project: { path: string }, body?: GitTargetSelection, refuse?: (status: number, body: unknown) => void): Promise<string | null> {
   const qs = new URL(ctx.req.url || '/', 'http://localhost').searchParams;
   const selection = body ?? { agentId: qs.get('agentId') ?? undefined, expectedWorktreePath: qs.get('expectedWorktreePath') ?? undefined };
   try {
@@ -3421,12 +3421,12 @@ async function selectedGitCwd(ctx: AnnexRouteContext, project: { path: string },
     }, () => gitService.listWorktrees(project.path));
     const authorization = ctx.reauthorize();
     if (isRefusal(authorization)) {
-      sendJson(ctx.res, authorization.status, { error: authorization.error });
+      (refuse ?? ((status, body) => sendJson(ctx.res, status, body)))(authorization.status, { error: authorization.error });
       return null;
     }
     return cwd;
   } catch (err) {
-    sendJson(ctx.res, err instanceof GitTargetError ? err.status : 500, { error: err instanceof Error ? err.message : 'git_target_failed' });
+    (refuse ?? ((status, body) => sendJson(ctx.res, status, body)))(err instanceof GitTargetError ? err.status : 500, { error: err instanceof Error ? err.message : 'git_target_failed' });
     return null;
   }
 }
@@ -3544,15 +3544,73 @@ async function handleOperationReceiptRoute(ctx: AnnexRouteContext): Promise<void
   sendJson(ctx.res, reply.status, reply.body);
 }
 
+/** Receipt work outlives a healthy 202, while cancellation, revocation and its own deadline still fence effects. */
+function operationLifetime(ctx: AnnexRouteContext, owner: string | undefined) {
+  const principal = { ...ctx.principal }, generation = serverGeneration, server = tlsServer, epoch = operationReceipts.epoch;
+  const expiresAt = Date.now() + 5 * 60_000;
+  let cancelled = false, handedOff = false, pendingResponse = false, settled = false, projectRegistrationCurrent = true;
+  const sameOwner = () => {
+    const auth = reauthorize(principal, authorizerDeps);
+    return !!owner && !isRefusal(auth)
+      && JSON.stringify([principal.fingerprint, principal.pin, annexPeers.trustOf(auth.peer), auth.peer.kind]) === owner;
+  };
+  const onAbort = () => { cancelled = true; };
+  const onClose = () => { if (!ctx.res.writableFinished) cancelled = true; };
+  const onFinish = () => { if (pendingResponse && ctx.res.writableFinished) handedOff = true; };
+  const offProjects = projectStore.onProjectsChanged(() => { projectRegistrationCurrent = false; });
+  ctx.req.once('aborted', onAbort);
+  ctx.res.on('close', onClose);
+  ctx.res.on('finish', onFinish);
+  return {
+    get settled() { return settled; },
+    sameOwner,
+    current: () => !settled && !cancelled && Date.now() < expiresAt && projectRegistrationCurrent
+      && tlsServer === server && serverGeneration === generation && operationReceipts.epoch === epoch && sameOwner()
+      && (handedOff
+        // Direct HTTP normally closes after its response. Reverse still owns its original live link.
+        ? principal.via !== 'reverse' || reverseRequestLive(ctx.req)
+        : !ctx.res.destroyed && reverseRequestLive(ctx.req) && !isRefusal(ctx.reauthorize())),
+    prepareHandoff: () => { pendingResponse = true; },
+    settle: () => {
+      settled = true;
+      offProjects();
+      ctx.req.removeListener('aborted', onAbort);
+      ctx.res.removeListener('close', onClose);
+      ctx.res.removeListener('finish', onFinish);
+    },
+  };
+}
+
+function sendOperationRefusal(ctx: AnnexRouteContext, body: Record<string, unknown>, owner: string | undefined, status: number, result: unknown): void {
+  const claim = body[OPERATION_RECEIPT_FIELD] as { version?: unknown; epoch?: unknown; intentId?: unknown } | undefined;
+  if (claim?.version === 1 && typeof claim.epoch === 'string' && typeof claim.intentId === 'string'
+    && claim.epoch.length <= 64 && claim.intentId.length <= 64 && owner && operationOwner(ctx) === owner) {
+    ctx.res.setHeader(OPERATION_REFUSAL_HEADER, JSON.stringify({ version: 1, epoch: claim.epoch, intentId: claim.intentId,
+      intentHash: operationIntentHash(ctx.url.split('?')[0], body), notDispatched: true }));
+  }
+  sendJson(ctx.res, status, result);
+}
+
 async function replyToOperation(ctx: AnnexRouteContext, body: Record<string, unknown>, owner: string | undefined,
-  run: () => Promise<OperationReply>): Promise<void> {
-  const current = () => !!owner && operationOwner(ctx) === owner && reverseRequestLive(ctx.req);
-  const guarded = async () => current() ? run() : { status: 403, body: { error: 'authorization_revoked' } };
-  const reply = body[OPERATION_RECEIPT_FIELD] === undefined ? await guarded()
+  run: (current?: () => boolean) => Promise<OperationReply>, onSettled?: () => void): Promise<void> {
+  const claimed = body[OPERATION_RECEIPT_FIELD] !== undefined;
+  const lifetime = claimed ? operationLifetime(ctx, owner) : undefined;
+  const current = () => lifetime ? lifetime.current() : !!owner && operationOwner(ctx) === owner && reverseRequestLive(ctx.req);
+  let started = false;
+  const guarded = async () => {
+    started = true;
+    try { return current() ? await run(lifetime?.current) : { status: 403, body: { error: 'authorization_revoked' }, notDispatched: true }; }
+    finally { lifetime?.settle(); onSettled?.(); }
+  };
+  const reply: OperationReply = !claimed ? await guarded()
     : owner ? await operationReceipts.execute(owner, body[OPERATION_RECEIPT_FIELD], operationIntentHash(ctx.url.split('?')[0], body), guarded, work => ctx.trackOperation?.(work))
       : { status: 403, body: { error: 'authorization_revoked' } };
-  if (body[OPERATION_RECEIPT_FIELD] !== undefined && !current()) { sendJson(ctx.res, 403, { error: 'authorization_revoked' }); return; }
+  if (!started) { lifetime?.settle(); onSettled?.(); }
+  if (ctx.res.destroyed || ctx.res.writableEnded) return;
+  if (claimed && !lifetime?.sameOwner()) { sendJson(ctx.res, 403, { error: 'authorization_revoked' }); return; }
   ctx.res.setHeader('Cache-Control', 'no-store');
+  if (reply.notDispatched) { sendOperationRefusal(ctx, body, owner, reply.status, reply.body); return; }
+  if (reply.status === 202 && started && !lifetime?.settled) lifetime?.prepareHandoff();
   sendJson(ctx.res, reply.status, reply.body);
 }
 
@@ -3589,20 +3647,25 @@ async function handleGitOperationRoute(ctx: AnnexRouteContext, match: RegExpMatc
   const originalTrust = trust();
   const originalConfigGeneration = agentConfig.agentConfigGeneration();
   let registrationsCurrent = true;
-  const authority = () => !!originalTrust && registrationsCurrent && tlsServer === server && serverGeneration === generation && reverseRequestLive(ctx.req)
-    && !ctx.res.destroyed && !isRefusal(ctx.reauthorize()) && trust() === originalTrust;
+  let receiptActive = false;
+  let receiptCurrent: (() => boolean) | undefined;
+  const authority = () => !!originalTrust && registrationsCurrent && tlsServer === server && serverGeneration === generation && (receiptCurrent ? receiptCurrent() : reverseRequestLive(ctx.req)
+    && !ctx.res.destroyed && !isRefusal(ctx.reauthorize())) && trust() === originalTrust;
   const projectId = decodeURIComponent(match[1]);
   if (refuseDispatcherGit(ctx, projectId)) return;
   const operation = match[2];
   const project = await findProjectById(projectId);
   if (!project) { sendJson(ctx.res, 404, { error: 'project_not_found' }); return; }
   const offProjects = projectStore.onProjectsChanged(() => { registrationsCurrent = false; });
-  ctx.res.once('close', offProjects);
-  ctx.res.once('finish', offProjects);
+  const releaseOnResponse = () => { if (!receiptActive) offProjects(); };
+  ctx.res.once('close', releaseOnResponse);
+  ctx.res.once('finish', releaseOnResponse);
   readJsonBody(ctx, async (body) => {
-    const cwd = await selectedGitCwd(ctx, project, body);
-    if (!cwd) return;
-    await replyToOperation(ctx, body, owner, async () => {
+    receiptActive = body[OPERATION_RECEIPT_FIELD] !== undefined;
+    const cwd = await selectedGitCwd(ctx, project, body, (status, result) => sendOperationRefusal(ctx, body, owner, status, result));
+    if (!cwd) { offProjects(); return; }
+    await replyToOperation(ctx, body, owner, async (current) => {
+      receiptCurrent = current;
       try {
         const registration = typeof body.agentId === 'string' ? agentRegistry.get(body.agentId) : undefined;
         const selectionCurrent = () => authority() && agentConfig.agentConfigGeneration() === originalConfigGeneration
@@ -3641,7 +3704,7 @@ async function handleGitOperationRoute(ctx: AnnexRouteContext, match: RegExpMatc
       } catch (err) {
         return { status: 500, body: { error: err instanceof Error ? err.message : 'git_operation_failed' } };
       }
-    });
+    }, offProjects);
   });
 }
 
@@ -3826,17 +3889,17 @@ async function handleDurableDeleteRoute(ctx: AnnexRouteContext, match: RegExpMat
   if (!project) { sendJson(ctx.res, 404, { error: 'project_not_found' }); return; }
   readJsonBody(ctx, async (body) => {
     const mode = body.mode ?? 'force';
-    if (!isAgentDeleteMode(mode)) { sendJson(ctx.res, 400, { error: 'invalid_mode' }); return; }
+    if (!isAgentDeleteMode(mode)) { sendOperationRefusal(ctx, body, owner, 400, { error: 'invalid_mode' }); return; }
     // A patch is written to a file chosen on this machine, which a remote can't do.
-    if (mode === 'save-patch') { sendJson(ctx.res, 400, { error: 'save_patch_needs_file' }); return; }
+    if (mode === 'save-patch') { sendOperationRefusal(ctx, body, owner, 400, { error: 'save_patch_needs_file' }); return; }
     const helpers = body.helpers;
-    if (helpers !== undefined && helpers !== 'dispose' && helpers !== 'keep') { sendJson(ctx.res, 400, { error: 'invalid_helpers' }); return; }
+    if (helpers !== undefined && helpers !== 'dispose' && helpers !== 'keep') { sendOperationRefusal(ctx, body, owner, 400, { error: 'invalid_helpers' }); return; }
     const choice = helpers as HelperDeleteChoice | undefined;
-    await replyToOperation(ctx, body, owner, async () => {
+    await replyToOperation(ctx, body, owner, async (current) => {
       const latest = await findProjectById(projectId);
       if (latest?.path !== project.path || serverGeneration !== generation || tlsServer !== originalServer
-        || ctx.res.destroyed || operationOwner(ctx) !== owner || !reverseRequestLive(ctx.req)) {
-        return { status: 409, body: { error: 'operation_target_changed' } };
+        || (current ? !current() : ctx.res.destroyed || operationOwner(ctx) !== owner || !reverseRequestLive(ctx.req))) {
+        return { status: 409, body: { error: 'operation_target_changed' }, notDispatched: true };
       }
       try {
         // The same service as the local delete (#3199): an orchestrator's helpers

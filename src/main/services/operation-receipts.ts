@@ -49,14 +49,14 @@ export class OperationReceipts {
     if (!input || typeof input !== 'object' || input.version !== 1 || typeof input.intentId !== 'string'
       || !/^[0-9a-f-]{36}$/i.test(input.intentId) || typeof input.epoch !== 'string'
       || Object.keys(input).some(k => !['version', 'intentId', 'epoch'].includes(k))) {
-      return { status: 400, body: { error: 'invalid_operation_receipt' } };
+      return { status: 400, body: { error: 'invalid_operation_receipt' }, notDispatched: true };
     }
-    if (input.epoch !== this.epoch) return { status: 409, body: { error: 'operation_epoch_mismatch' } };
+    if (input.epoch !== this.epoch) return { status: 409, body: { error: 'operation_epoch_mismatch' }, notDispatched: true };
     let entry = this.entries.get(input.intentId);
-    if (entry && (entry.owner !== owner || entry.hash !== hash)) return { status: 409, body: { error: 'operation_intent_conflict' } };
+    if (entry && (entry.owner !== owner || entry.hash !== hash)) return { status: 409, body: { error: 'operation_intent_conflict' }, notDispatched: true };
     if (!entry) {
       if (this.entries.size >= this.limits.maxEntries || [...this.entries.values()].filter(e => !e.settled).length >= this.limits.maxPending) {
-        return { status: 503, body: { error: 'operation_receipts_full' } };
+        return { status: 503, body: { error: 'operation_receipts_full' }, notDispatched: true };
       }
       entry = { owner, hash, createdAt: this.now(), settled: false, finished: Promise.resolve() };
       this.entries.set(input.intentId, entry); // Provenance is retained before invoking the effect, including synchronous throws.

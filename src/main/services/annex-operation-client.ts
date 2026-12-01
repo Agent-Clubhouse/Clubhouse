@@ -1,5 +1,5 @@
 import { randomUUID } from 'crypto';
-import { OPERATION_CAPABILITIES_PATH, OPERATION_RECEIPT_FIELD, OPERATION_RECEIPT_PATH, isOperationReceipt,
+import { OPERATION_CAPABILITIES_PATH, OPERATION_RECEIPT_FIELD, OPERATION_RECEIPT_PATH, isOperationReceipt, operationRefusalProof,
   type OperationOutcome, type OperationReceiptClaim, type OperationReply } from '../../shared/operation-receipt';
 import { operationIntentHash } from './operation-receipts';
 
@@ -8,6 +8,7 @@ interface Attempt {
   claim?: OperationReceiptClaim; legacy: boolean; sent: boolean; uncertain: boolean;
   state: 'not-sent' | 'pending' | 'unknown';
   resolved?: boolean;
+  message?: string;
   sending?: Promise<unknown>;
 }
 interface Dependencies {
@@ -27,7 +28,7 @@ export class AnnexOperationClient {
   private outcome(attempt: Attempt, reason?: string): OperationOutcome {
     const state = attempt.state;
     const lookup = attempt.claim && this.current(attempt) ? 'available' : 'unavailable';
-    return { ok: false, message: reason ?? (state === 'not-sent' ? 'Not sent. The computer could not confirm its operation protocol.'
+    return { ok: false, message: reason ?? attempt.message ?? (state === 'not-sent' ? 'Not sent. The computer could not confirm its operation protocol.'
       : state === 'pending' ? 'The original operation is still pending. Check its outcome before trying again.'
       : 'The original operation outcome is unknown. It may have taken effect. Do not submit it again.'),
     operationReceipt: { id: attempt.id, host: attempt.host, state, lookup } };
@@ -45,11 +46,15 @@ export class AnnexOperationClient {
   async send(host: string, path: string, body: Record<string, unknown>): Promise<unknown> {
     // A detached JSON body keeps late caller changes out of both the intent hash and the dispatch.
     const intent = JSON.parse(JSON.stringify(body)) as Record<string, unknown>;
+    const hash = operationIntentHash(path, intent), key = JSON.stringify([host, hash]);
+    const previous = this.intents.get(key);
+    if (previous) {
+      // A new pairing cannot turn an unresolved original intent into a fresh dispatch.
+      if (!this.current(previous)) previous.state = 'unknown';
+      return previous.sending ?? this.outcome(previous);
+    }
     const trust = this.deps.trust(host);
     if (!trust) throw new Error('Not sent. The original computer is no longer paired.');
-    const hash = operationIntentHash(path, intent), key = JSON.stringify([host, trust, hash]);
-    const previous = this.intents.get(key);
-    if (previous) return previous.sending ?? this.outcome(previous);
     for (const [id, attempt] of this.attempts) {
       if ((!attempt.uncertain || attempt.resolved) && !attempt.sending && this.now() - attempt.createdAt >= RETENTION_MS) this.attempts.delete(id);
     }
@@ -86,6 +91,12 @@ export class AnnexOperationClient {
         attempt.uncertain = true;
         return this.outcome(attempt);
       }
+      if (response.status >= 400 && (!attempt.claim || !operationRefusalProof(response.refusalProof, attempt.claim, attempt.hash))) {
+        attempt.state = 'unknown';
+        attempt.uncertain = true;
+        attempt.message = `Outcome unknown. The original request returned HTTP ${response.status}: ${JSON.stringify(response.body).slice(0, 200)}. This does not prove whether it took effect. Check its original receipt; do not submit it again.`;
+        return this.outcome(attempt);
+      }
       return this.terminal(attempt, response);
     } catch (error) {
       if (error instanceof TerminalHttpError) throw error;
@@ -112,6 +123,7 @@ export class AnnexOperationClient {
       }
       if (response.body.state === 'completed') return this.terminal(attempt, response.body.response!);
       attempt.state = response.body.state;
+      attempt.message = undefined;
       return this.outcome(attempt);
     } catch (error) {
       if (error instanceof TerminalHttpError) return { ok: false, message: `The original operation returned an error. Earlier effects may remain. ${error.message}` };

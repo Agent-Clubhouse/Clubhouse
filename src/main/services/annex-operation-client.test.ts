@@ -106,6 +106,33 @@ describe('Git/delete receipt client dispatch boundary (mock transports/effects)'
     await client.send('old-host', path, intent);
     expect(transport).toHaveBeenCalledTimes(2);
   });
+  it.each([401, 403, 404, 409, 500, 503])('retains ambiguity after post-dispatch HTTP %i instead of unlocking/replaying the intent', async (status) => {
+    let effects = 0;
+    const state = setup(async (_host, method, url) => {
+      if (url === OPERATION_CAPABILITIES_PATH) return capabilities;
+      if (method === 'POST') { effects++; return { status, body: { error: 'authorization_revoked' } }; }
+      return { status: 404, body: { error: 'operation_receipt_unknown' } };
+    });
+    const result = await state.client.send('host', path, intent);
+    expect(result).toMatchObject({ operationReceipt: { id: ID, state: 'unknown' } });
+    expect(await state.client.send('host', path, intent)).toEqual(result);
+    expect(await state.client.lookup('host', ID)).toMatchObject({ operationReceipt: { state: 'unknown' } });
+    state.rePair('new-pairing');
+    const count = state.transport.mock.calls.length;
+    expect(await state.client.lookup('host', ID)).toMatchObject({ operationReceipt: { id: ID, state: 'unknown', lookup: 'unavailable' } });
+    expect(await state.client.send('host', path, intent)).toMatchObject({ operationReceipt: { id: ID, state: 'unknown', lookup: 'unavailable' } });
+    expect(state.transport).toHaveBeenCalledTimes(count);
+    expect(effects).toBe(1);
+    expect(state.transport.mock.calls.map(c => c[1])).toEqual(['GET', 'POST', 'GET']);
+  });
+  it('does not trust a refusal proof for another epoch, host intent or operation', async () => {
+    const state = setup(async (_host, method) => method === 'GET' ? capabilities : { status: 409, body: { error: 'operation_epoch_mismatch' },
+      refusalProof: { version: 1, epoch: EPOCH, intentId: ID, intentHash: 'different-target', notDispatched: true } });
+    expect(await state.client.send('host', path, intent)).toMatchObject({ operationReceipt: { state: 'unknown' } });
+    await state.client.send('host', path, intent);
+    expect(state.transport).toHaveBeenCalledTimes(2);
+  });
+
   it('distinguishes a retained handler error from an unknown or missing receipt without replay', async () => {
     const state = setup(async (_h, method, url) => {
       if (url === OPERATION_CAPABILITIES_PATH) return capabilities;
@@ -120,7 +147,7 @@ describe('Git/delete receipt client dispatch boundary (mock transports/effects)'
   it('preserves legacy raw success and terminal HTTP error shapes without implicit retries', async () => {
     const old = setup(async (_h, method) => method === 'GET' ? { status: 404, body: { error: 'not_found' } } : success);
     expect(await old.client.send('old', path, intent)).toEqual(success.body);
-    const refusal = setup(async (_h, method) => method === 'GET' ? capabilities : { status: 409, body: { error: 'operation_epoch_mismatch' } });
+    const refusal = setup(async (_h, method) => method === 'GET' ? capabilities : { status: 409, body: { error: 'operation_epoch_mismatch' }, refusalProof: { version: 1, epoch: EPOCH, intentId: ID, intentHash: operationIntentHash(path, intent), notDispatched: true } });
     await expect(refusal.client.send('host', path, intent)).rejects.toThrow('HTTP 409');
     expect(refusal.transport).toHaveBeenCalledTimes(2);
   });

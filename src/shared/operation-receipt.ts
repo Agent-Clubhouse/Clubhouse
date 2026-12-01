@@ -2,8 +2,9 @@
 export const OPERATION_CAPABILITIES_PATH = '/api/v1/operations/capabilities';
 export const OPERATION_RECEIPT_PATH = '/api/v1/operations/receipt';
 export const OPERATION_RECEIPT_FIELD = '_operationReceipt';
+export const OPERATION_REFUSAL_HEADER = 'x-clubhouse-operation-refusal';
 export interface OperationReceiptClaim { version: 1; epoch: string; intentId: string }
-export interface OperationReply { status: number; body: unknown }
+export interface OperationReply { status: number; body: unknown; notDispatched?: boolean; refusalProof?: unknown }
 export interface OperationReceiptWire extends OperationReceiptClaim {
   state: 'pending' | 'completed' | 'unknown';
   intentHash: string;
@@ -34,4 +35,12 @@ export function isOperationReceipt(value: unknown, claim: OperationReceiptClaim,
     && receipt.intentHash === intentHash && ['pending', 'completed', 'unknown'].includes(receipt.state)
     && (receipt.state !== 'completed' || (!!receipt.response && Number.isInteger(receipt.response.status)
       && receipt.response.status >= 200 && receipt.response.status <= 599 && 'body' in receipt.response));
+}
+
+/** A refusal proof names this exact attempt and intent. HTTP status alone is never proof. */
+export function operationRefusalProof(value: unknown, claim: OperationReceiptClaim, intentHash: string): boolean {
+  if (!value || typeof value !== 'object') return false;
+  const proof = value as OperationReceiptClaim & { intentHash?: unknown; notDispatched?: unknown };
+  return proof.version === 1 && proof.intentId === claim.intentId && proof.epoch === claim.epoch
+    && proof.intentHash === intentHash && proof.notDispatched === true;
 }
