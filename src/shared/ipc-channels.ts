@@ -538,6 +538,8 @@ export const IPC = {
     DISCONNECT_CONTROLLER: 'annex:disconnect-controller',
     DISABLE_AND_DISCONNECT: 'annex:disable-and-disconnect',
     PURGE_SERVER_CONFIG: 'annex:purge-server-config',
+    READ_DIAGNOSTIC_STATUS: 'annex:read-diagnostic-status',
+    READ_PEER_DIAGNOSTIC_STATUS: 'annex:read-peer-diagnostic-status',
   },
   ANNEX_CLIENT: {
     MARKETPLACE: 'annex-client:marketplace',

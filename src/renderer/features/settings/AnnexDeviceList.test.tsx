@@ -82,8 +82,12 @@ describe('AnnexDeviceList (#3067)', () => {
     expect(onPairAgain).toHaveBeenCalled();
   });
 
-  it('shows a typed address before the device has been reached', () => {
-    render(<AnnexDeviceList devices={[device({ state: 'offline', typedHost: 'studio.tail1234.ts.net' })]} />);
+  it('shows a typed address before the device has been reached only in debug', () => {
+    const props = { devices: [device({ state: 'offline', typedHost: 'studio.tail1234.ts.net' })] };
+    const view = render(<AnnexDeviceList {...props} />);
+    expect(screen.queryByText(/studio.tail1234.ts.net/)).not.toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Address' })).toBeInTheDocument();
+    view.rerender(<AnnexDeviceList {...props} debug />);
     expect(screen.getByTestId('annex-device-address')).toHaveTextContent('at studio.tail1234.ts.net');
   });
 
@@ -224,7 +228,8 @@ describe('AnnexDeviceList (#3067)', () => {
       const setSatelliteHost = vi.fn().mockResolvedValue({ ok: true });
       Object.assign(window.clubhouse.annexClient, { setSatelliteHost });
       render(<AnnexDeviceList devices={[device({ heldTypedHost: '127.0.0.1:7555' })]} />);
-      expect(screen.getByTestId('annex-device-held-address')).toHaveTextContent('The address 127.0.0.1:7555 was saved before it paired again with a new certificate');
+      expect(screen.getByTestId('annex-device-held-address')).toHaveTextContent('An address was saved before it paired again with a new certificate');
+      expect(screen.queryByText(/127.0.0.1:7555/)).not.toBeInTheDocument();
       fireEvent.click(screen.getByRole('button', { name: 'Address' }));
       expect(screen.getByRole('textbox', { name: 'Address for Studio' })).toHaveValue('127.0.0.1:7555');
       fireEvent.click(screen.getByRole('button', { name: 'Save' }));
