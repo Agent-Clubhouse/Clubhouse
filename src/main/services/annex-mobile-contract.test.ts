@@ -3714,6 +3714,8 @@ describe('Annex mobile contract fixtures', { timeout: TEST_TIMEOUT_MS }, () => {
 
   it.each(['delete_agent', 'delete_agents', 'remote_create_group_project'] as const)('a one-to-one phone answers %s through the real mobile route', async (tool) => {
     resetWorld();
+    const sockets: FakeWs[] = [];
+    const open = async () => { const ws = await connect(); sockets.push(ws); return ws; };
     const saved = W.peers.get('mobile-fixture-identity');
     // One-to-one pairing predates network kind metadata. The icon identifies its UI surface.
     const peer = { ...saved, role: 'controller', icon: 'iphone' };
@@ -3731,7 +3733,7 @@ describe('Annex mobile contract fixtures', { timeout: TEST_TIMEOUT_MS }, () => {
           ...(tool === 'remote_create_group_project' && { remoteCreateReview: { machine: 'asking-desktop', machineName: 'Desk', name: 'Team', scopeLabel: 'app', membershipLabel: 'none', excluded: [] } }),
         }, NOW);
         if (!recorded.ok) throw new Error('not recorded');
-        const snapshot = frames(await connect()).find((frame) => frame.type === 'snapshot').payload;
+        const snapshot = frames(await open()).find((frame) => frame.type === 'snapshot').payload;
         const row = snapshot.grantRequests.find((request: { requestId: string }) => request.requestId === recorded.request.requestId);
         expect(row.answers).toEqual(['allow_once', 'decline']);
         const view = reviewApprovalView(row);
@@ -3740,9 +3742,14 @@ describe('Annex mobile contract fixtures', { timeout: TEST_TIMEOUT_MS }, () => {
           ...(view?.canonical && { reviewedDigest: crypto.createHash('sha256').update(view.canonical).digest('hex') }),
         });
         expect(response).toMatchObject({ status: 200, body: { status: 'completed', result: { requestId: row.requestId, answer } } });
-        expect(frames(await connect()).find((frame) => frame.type === 'snapshot').payload.grantRequests).not.toContainEqual(expect.objectContaining({ requestId: row.requestId }));
+        expect(frames(await open()).find((frame) => frame.type === 'snapshot').payload.grantRequests).not.toContainEqual(expect.objectContaining({ requestId: row.requestId }));
       }
     } finally {
+      for (const ws of sockets) {
+        ws.readyState = 3;
+        ws.emit('close', 1000);
+        annexServer._testing.wss?.clients.delete(ws as never);
+      }
       W.peers.set('mobile-fixture-identity', saved);
       resetWorld();
       await annexServer._testing.flushSnapshotRefresh();

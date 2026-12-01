@@ -7648,8 +7648,14 @@ export const _testing = {
         refreshFollowUp = null;
         broadcastSnapshotRefresh();
       }
+      // Snapshot reads may queue an icon retry even after the build itself settled.
+      if (iconRetryRefresh) {
+        clearTimeout(iconRetryRefresh);
+        iconRetryRefresh = null;
+        broadcastSnapshotRefresh();
+      }
       await new Promise<void>((resolve) => setImmediate(resolve));
-    } while (refreshInFlight || refreshAgain || refreshWanted || refreshFollowUp);
+    } while (refreshInFlight || refreshAgain || refreshWanted || refreshFollowUp || iconRetryRefresh);
   },
   controllerSurface,
   mobileEpoch: () => mobileCommands.epoch,
