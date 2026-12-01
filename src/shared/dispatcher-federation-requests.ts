@@ -33,6 +33,11 @@ export interface FederatedRequest {
   origin: AuthenticatedAnnexOrigin;
   originRequestId: string;
   localRequestId: string;
+  /** Explicit local successor intent; never replay or rewrite the previous request. */
+  retryOf?: string;
+  intentId?: string;
+  /** Retained supersession marker also fences a successor whose own record expired. */
+  successorId?: string;
   text: string;
   /** Main-only local delegation lineage; never placed in a federation envelope. */
   localWorkIds?: string[];
@@ -41,6 +46,8 @@ export interface FederatedRequest {
   createdAt: number;
   expiresAt: number;
   delivery: FederationDelivery;
+  /** The transport could not establish whether its effect happened. */
+  deliveryUncertain?: boolean;
   outcome: FederationOutcome;
   triage?: FederationTriage;
   promptState?: 'pending' | 'claimed' | 'accepted';
