@@ -1,3 +1,4 @@
+import type { RuntimeMode } from '../../shared/agent-runtime-switch';
 import type { RemoteMarketplaceIntent } from '../../shared/annex-marketplace';
 import { parseRemoteAppSettingsPatch } from '../../shared/remote-app-settings';
 import { requestRemoteReorder } from '../services/remote-reorder-commands';
@@ -16,6 +17,7 @@ import type { DigestSince } from '../../shared/group-project-types';
 import { parseHostAvailabilityTarget, parseHostAvailabilityChange } from '../../shared/host-availability';
 import { withSettingsSurface } from '../services/settings-audit';
 import type { RemoteActionIntent } from '../../shared/remote-actions';
+import type { HelperSettingsIntent } from '../../shared/remote-helper-settings';
 
 /**
  * After this machine pairs with a peer as its satellite, or forgets it, that peer
@@ -241,6 +243,17 @@ export function registerAnnexClientHandlers(): void {
       return annexClient.answerRemoteHelperRequest(satelliteId, requestId, answer, force);
     },
   ));
+  ipcMain.handle(IPC.ANNEX_CLIENT.RUNTIME_INFO, withValidatedArgs(
+    [stringArg(), stringArg()],
+    (_event, satelliteId, agentId) => annexClient.requestRuntimeInfo(satelliteId, agentId),
+  ));
+  ipcMain.handle(IPC.ANNEX_CLIENT.RUNTIME_SWITCH, withValidatedArgs(
+    [stringArg(), stringArg(), stringArg(), stringArg({ optional: true })],
+    (_event, satelliteId, agentId, mode, expectedRuntime) => {
+      if (mode !== 'chat' && mode !== 'terminal' || expectedRuntime !== undefined && expectedRuntime !== 'chat' && expectedRuntime !== 'terminal') throw new Error('Invalid runtime');
+      return annexClient.requestRuntimeSwitch(satelliteId, agentId, mode as RuntimeMode, expectedRuntime as RuntimeMode | undefined);
+    },
+  ));
   ipcMain.handle(IPC.ANNEX_CLIENT.CHAT_COMMAND, withValidatedArgs(
     [stringArg(), objectArg()],
     (_event, satelliteId, command) => annexClient.sendChatCommand(satelliteId, command as Record<string, unknown>),
@@ -293,6 +306,16 @@ export function registerAnnexClientHandlers(): void {
       return annexClient.requestMarketplaceSubmit(host, value as RemoteMarketplaceIntent);
     }
     throw new Error('invalid_marketplace_action');
+  });
+
+  ipcMain.handle(IPC.ANNEX_CLIENT.HUMAN_HELPER_SETTINGS, async (event, host: string, action: string, value?: unknown) => {
+    if (!BrowserWindow.fromWebContents(event.sender) || !event.senderFrame || event.senderFrame !== event.sender.mainFrame) throw new Error('helper_settings_human_window_required');
+    stringArg({ minLength: 1, maxLength: 256 })(host, 'host');
+    if (action === 'read') return annexClient.requestHelperSettings(host);
+    if (action === 'admission') return annexClient.requestHelperSettingsAdmission(host);
+    if (action === 'status') { stringArg({ minLength: 1, maxLength: 200 })(value, 'operation'); return annexClient.requestHelperSettingsOutcome(host, value as string); }
+    if (action === 'submit') { objectArg<HelperSettingsIntent>()(value, 'intent'); return annexClient.submitHelperSettingsIntent(host, value as HelperSettingsIntent); }
+    throw new Error('invalid_helper_settings_request');
   });
 
   // File system proxy: read file tree from satellite
@@ -555,4 +578,20 @@ export function registerAnnexClientHandlers(): void {
     } finally { event.sender.off('destroyed', retired); }
   });
 
+  ipcMain.handle(IPC.ANNEX_CLIENT.STARTUP_STATUS, async (event, fingerprint: unknown) => {
+    if (typeof fingerprint !== 'string' || !fingerprint || fingerprint.length > 256) throw new Error('invalid_startup_target');
+    const frame = event.senderFrame, controller = new AbortController();
+    const current = () => {
+      if (controller.signal.aborted || !BrowserWindow.fromWebContents(event.sender) || !frame || frame !== event.sender.mainFrame) throw new Error('startup_human_window_required');
+    };
+    current();
+    const retired = () => controller.abort();
+    event.sender.once('destroyed', retired);
+    try {
+      const { probeStartupStatus } = await import('../services/annex-startup-probe');
+      current();
+      const result = await probeStartupStatus(fingerprint, current, controller.signal);
+      current(); return result;
+    } finally { event.sender.off('destroyed', retired); }
+  });
 }

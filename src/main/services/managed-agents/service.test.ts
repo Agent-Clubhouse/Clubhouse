@@ -11,6 +11,7 @@ vi.mock('../log-service', () => ({ appLog: vi.fn() }));
 
 import { createAssetCatalogStore, installBuiltinAsset } from '../asset-catalog/store';
 import { withSettingsSurface, _resetSettingsAuditForTesting } from '../settings-audit';
+import * as audit from '../settings-audit';
 import { createManagedStateStore } from './state-store';
 import { createManagedAgentsService, diffTemplates, ManagedError, type ManagedAgentsService } from './service';
 import { updateAgentGrantChanges } from '../agent-grants-store';
@@ -559,6 +560,48 @@ describe('templates', () => {
 });
 
 describe('managed helpers (#2899)', () => {
+  it('fences helper template-choice publication after queued preparation retires the human pairing', async () => {
+    await service.setHelperTemplateChoice(false);
+    const recorded = vi.spyOn(audit, 'auditChanges');
+    let release!: () => void, allowed = true;
+    const precondition = { prepare: () => new Promise<void>(resolve => { release = resolve; }), check: () => { if (!allowed) throw new Error('original human pairing retired'); } };
+    const pending = withSettingsSurface('annex_desktop', undefined, () => service.setHelperTemplateChoice(true, { expected: false, precondition }));
+    const rejected = expect(pending).rejects.toThrow('original human pairing retired');
+    await vi.waitFor(() => expect(release).toBeTypeOf('function'));
+    allowed = false; release(); await rejected;
+    expect(await service.helperTemplateChoice()).toBe(false);
+    expect(JSON.parse(fs.readFileSync(path.join(root, 'managed', 'state.json'), 'utf8')).helperTemplateChoice).not.toBe(true);
+    expect(recorded).not.toHaveBeenCalled(); recorded.mockRestore();
+  });
+  it('records the existing helper setting audit under the original paired human surface after commit', async () => {
+    await service.setHelperTemplateChoice(false);
+    let origin: ReturnType<typeof audit.currentSettingsOrigin> | undefined;
+    const recorded = vi.spyOn(audit, 'auditChanges').mockImplementation(async () => { origin = audit.currentSettingsOrigin(); });
+    try {
+      await withSettingsSurface('annex_desktop', undefined, () => service.setHelperTemplateChoice(true, { expected: false, precondition: { prepare: async () => {}, check: () => {} } }));
+      expect(origin).toEqual({ surface: 'annex_desktop' });
+      expect(recorded).toHaveBeenCalledWith('app', 'managed', undefined, { helperTemplateChoice: false }, { helperTemplateChoice: true }, { helperTemplateChoice: 'value' });
+    } finally { recorded.mockRestore(); }
+  });
+  it('refuses a queued stale helper template-choice value and preserves the committed choice', async () => {
+    await service.setHelperTemplateChoice(false);
+    let release!: () => void, held = false;
+    const first = service.setHelperTemplateChoice(true, { expected: false, precondition: { prepare: () => held ? Promise.resolve() : new Promise<void>(resolve => { held = true; release = resolve; }), check: () => {} } });
+    await vi.waitFor(() => expect(release).toBeTypeOf('function'));
+    const second = service.setHelperTemplateChoice(false, { expected: false });
+    const rejected = expect(second).rejects.toMatchObject({ code: 'stale' });
+    release();
+    await first; await rejected;
+    expect(await service.helperTemplateChoice()).toBe(true);
+  });
+  it('resolves helper default IDs on the current host and refuses stale defaults', async () => {
+    const first = await user(() => service.saveTemplate({ name: 'Host-only first', description: '', setup: { blocks: [], skills: [], mcps: [] }, settings: {} }));
+    const second = await user(() => service.saveTemplate({ name: 'Host-only second', description: '', setup: { blocks: [], skills: [], mcps: [] }, settings: {} }));
+    await service.setDefaultHelperTemplateId(first.id, { expected: DEFAULT_HELPER_TEMPLATE_ID });
+    await expect(service.setDefaultHelperTemplateId(second.id, { expected: DEFAULT_HELPER_TEMPLATE_ID })).rejects.toMatchObject({ code: 'stale' });
+    await expect(service.setDefaultHelperTemplateId('controller-only-template', { expected: first.id })).rejects.toMatchObject({ code: 'not_found' });
+    expect(await service.defaultHelperTemplateId()).toBe(first.id);
+  });
   // These are the "Let orchestrators choose helper templates" behaviors; off is covered below.
   beforeEach(async () => { await user(() => service.setHelperTemplateChoice(true)); });
 

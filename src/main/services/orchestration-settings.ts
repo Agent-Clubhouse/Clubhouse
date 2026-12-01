@@ -1,5 +1,5 @@
 import { randomUUID } from 'crypto';
-import { createSettingsStore } from './settings-store';
+import { createSettingsStore, type SettingsCommitPrecondition } from './settings-store';
 import { readDisplaySettings, displayInput, type DisplayReceipt, type DisplayValue } from './display-settings';
 import { DEFAULT_GLOBAL_HELPER_CAP, MAX_HELPER_LIMIT } from '../../shared/orchestration-policy';
 import { AUTO_RESERVE_PROVIDERS, isAutoBudgetPolicy, readAutoBudgetSetting, type AutoBudgetPolicy, type AutoBudgetRules, type AutoBudgetSetting } from '../../shared/helper-auto-budget';
@@ -101,12 +101,12 @@ export function getSettings(): OrchestrationSettings {
 }
 
 /** Routing sees committed mappings and generations, never the store's attempted write cache. */
-async function updateSettings(update: (current: OrchestrationSettings) => OrchestrationSettings, restriction?: PendingRestriction): Promise<void> {
+async function updateSettings(update: (current: OrchestrationSettings) => OrchestrationSettings, restriction?: PendingRestriction, precondition?: SettingsCommitPrecondition): Promise<void> {
   if (pendingWrites === 0) publishedSettings = store.get();
   pendingWrites++;
   if (restriction) pendingRestrictions.add(restriction);
   try {
-    publishedSettings = Object.freeze(await store.update(update));
+    publishedSettings = Object.freeze(await store.update(update, precondition));
   } finally {
     if (restriction) pendingRestrictions.delete(restriction);
     pendingWrites--;
@@ -114,12 +114,16 @@ async function updateSettings(update: (current: OrchestrationSettings) => Orches
 }
 
 /** Save settings; throws on an invalid cap so a bad value never lands on disk. */
-export async function saveSettings(settings: OrchestrationSettings): Promise<void> {
+export async function saveSettings(settings: OrchestrationSettings, options: { expectedCap?: number; precondition?: SettingsCommitPrecondition } = {}): Promise<void> {
   if (!validCap(settings?.globalHelperCap)) {
     throw new Error(`globalHelperCap must be a whole number from 1 to ${MAX_HELPER_LIMIT}`);
   }
   // Only the cap: presets have their own checked path, savePresets.
-  await updateSettings((current) => ({ ...current, globalHelperCap: settings.globalHelperCap }), { globalHelperCap: settings.globalHelperCap });
+  await updateSettings((current) => {
+    options.precondition?.check();
+    if (options.expectedCap !== undefined && current.globalHelperCap !== options.expectedCap) throw new Error('global_helper_cap_changed');
+    return { ...current, globalHelperCap: settings.globalHelperCap };
+  }, { globalHelperCap: settings.globalHelperCap }, options.precondition);
 }
 
 export function getAutoHelpers(): boolean {
