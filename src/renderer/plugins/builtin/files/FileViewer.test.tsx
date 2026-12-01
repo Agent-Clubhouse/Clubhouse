@@ -123,12 +123,36 @@ describe('FileViewer', () => {
   it('never retries a remote project scope denial on the local desktop', async () => {
     const api = createViewerAPI();
     api.context.projectId = 'remote||satellite||p1';
-    vi.mocked(api.files.stat).mockRejectedValueOnce(new Error('Path traversal is not allowed'));
+    window.clubhouse.annexClient.fileOperation = vi.fn().mockRejectedValue(new Error('Path traversal is not allowed'));
     window.clubhouse.file.preview = vi.fn();
     render(<FileViewer api={api} />);
     selectFile('remote.ts');
     expect(await screen.findByRole('alert')).toHaveTextContent('Path traversal is not allowed');
     expect(window.clubhouse.file.preview).not.toHaveBeenCalled();
+  });
+
+  it('shows the remote save limit before save and keeps an oversized draft dirty', async () => {
+    const api = createViewerAPI();
+    api.context.projectId = 'remote||satellite||p1';
+    api.context.projectPath = '__remote__';
+    window.clubhouse.annexClient.fileOperation = vi.fn(async (_host, _project, req) => {
+      if (req.op === 'stat') return { size: 5, isFile: true, isDirectory: false, modifiedAt: 1 };
+      return { data: btoa('hello'), offset: 0, length: 5, total: 5, eof: true, version: 'v1' };
+    }) as typeof window.clubhouse.annexClient.fileOperation;
+    render(<FileViewer api={api} />);
+    selectFile('draft.ts');
+    await waitFor(() => expect(lastOnSave).not.toBeNull());
+    expect(screen.getByRole('note')).toHaveTextContent('512 KiB');
+    const tab = fileState.getTabByPath('draft.ts')!;
+    act(() => fileState.setTabDirty(tab.id, true));
+    vi.mocked(window.clubhouse.annexClient.fileOperation).mockClear();
+    let result: unknown;
+    await act(async () => { result = await lastOnSave!('x'.repeat(512 * 1024 + 1)); });
+    expect(result).toBe(false);
+    expect(window.clubhouse.annexClient.fileOperation).not.toHaveBeenCalled();
+    expect(fileState.getTab(tab.id)?.isDirty).toBe(true);
+    expect(api.ui.showError).toHaveBeenCalledWith(expect.stringContaining('host file is unchanged'));
+    expect(screen.getByTestId('monaco-editor')).toBeInTheDocument();
   });
 
   it('surfaces preview refusal after a scope denial without enabling an editor', async () => {

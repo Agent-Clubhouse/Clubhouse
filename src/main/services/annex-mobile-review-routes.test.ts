@@ -1,3 +1,4 @@
+import { setGrantRequestRelay } from './mobile-grant-requests';
 /** Real mTLS mobile-route tests, isolated from the canonical fixture suite.
  * Leaves use the same fixture mocks; each file owns its server and module state. */
 import { reviewApprovalView } from '../../shared/approval-routing';
@@ -561,6 +562,7 @@ vi.mock('./annex-tls', async (importOriginal) => {
     };
 });
 vi.mock('./annex-peers', () => ({
+  trustOf: (p: { fingerprint?: string; publicKey?: string; role?: string; tlsCertificateFingerprint?: string; tlsCertificatePem?: string; pairingId?: string; pairedAt?: string; networkPending?: boolean }) => ({ fingerprint: p?.fingerprint, publicKey: p?.publicKey, role: p?.role, tlsCertificateFingerprint: p?.tlsCertificateFingerprint, tlsCertificatePem: p?.tlsCertificatePem, pairingId: p?.pairingId, pairedAt: p?.pairedAt, networkPending: p?.networkPending }),
     readClientInfo: () => null,
     withSavedRoutes: (_previous: unknown, next: unknown) => next,
     controlsThisMachine: (p?: {
@@ -687,7 +689,8 @@ vi.mock('../../shared/name-generator', async (importOriginal) => ({
     generateDurableName: () => 'brave-otter',
 }));
 vi.mock('../../shared/agent-id', () => ({ generateQuickAgentId: () => 'quick_new' }));
-vi.mock('../util/ipc-broadcast', () => ({ broadcastToAllWindows: () => { } }));
+vi.mock('../util/ipc-broadcast', () => ({
+  onWindowBroadcast: () => () => {}, broadcastToAllWindows: () => { } }));
 // Managed library leaves: the creation/merge services remain real, all records stay in W.
 vi.mock('./managed-agents', () => {
     const templates = [
@@ -1083,6 +1086,21 @@ describe('one-to-one phone review routes', { timeout: TEST_TIMEOUT_MS }, () => {
   }, TEST_TIMEOUT_MS);
   afterAll(() => { annexServer.stop(); clearChatRuntimes(); });
   beforeEach(() => { vi.spyOn(Date, 'now').mockReturnValue(NOW); });
+  it('projects the remote queue into an authenticated phone snapshot even without self-device filtering', async () => {
+    resetWorld();
+    const row = { requestId: 'relay_snapshot', origin: { machine: 'other', name: 'Other desktop', requestId: 'original' }, kind: 'call', projectId: '__app__', agent: { agentId: '__app__', name: 'Clubhouse' }, actions: [], actionLabels: [], where: 'app', toolName: 'example', target: null, summary: 'Other desktop: Review this call', detail: null, arguments: '{}', reason: null, allowEffect: 'One call', requestedAt: new Date(NOW).toISOString(), expiresAt: new Date(NOW + 60_000).toISOString(), answers: ['allow_once', 'decline'] } as import('../../shared/mobile-control').MobileGrantRequest;
+    setGrantRequestRelay({ list: () => [row], answer: vi.fn(async () => {}) });
+    const ws = await connect();
+    try {
+      expect(frames(ws).find((frame) => frame.type === 'snapshot').payload.grantRequests).toContainEqual(row);
+    } finally {
+      setGrantRequestRelay(null);
+      ws.readyState = 3;
+      ws.emit('close', 1000);
+      annexServer._testing.wss?.clients.delete(ws as never);
+    }
+  });
+
   it.each(['delete_agent', 'delete_agents', 'remote_create_group_project'] as const)('a one-to-one phone answers %s through the real mobile route', async (tool) => {
     resetWorld();
     const sockets: FakeWs[] = [];
@@ -1125,4 +1143,31 @@ describe('one-to-one phone review routes', { timeout: TEST_TIMEOUT_MS }, () => {
       resetWorld();
     }
   });
+
+it('gates save-patch review projection and answers by the negotiated phone viewer capability', async () => {
+  resetWorld();
+  const recorded = recordGrantRequest('patch-review-route', {
+    kind: 'call', agentId: 'durable_chat', agentName: 'planner', projectPath: APP, actions: ['agent.dispose'], where: 'App', toolName: 'agent.deleteWithPatch',
+    deleteReview: { items: [{ index: 0, requestedProject: 'App', requestedAgent: 'planner', status: 'ready', mode: 'save-patch', worktree: 'delete', helpers: 'keep', force: false, helperTargets: [] }] },
+  }, NOW);
+  if (!recorded.ok) throw new Error('not recorded');
+  const ws = await connect();
+  try {
+    const snapshot = frames(ws).find((frame) => frame.type === 'snapshot').payload;
+    const row = snapshot.grantRequests.find((request: { requestId: string }) => request.requestId === recorded.request.requestId);
+    expect(row).toMatchObject({ reviewUnavailable: true, reviewUnavailableReason: 'newer_client', answers: [] });
+    expect(row.deleteReview).toBeUndefined();
+    const canonical = reviewApprovalView(recorded.request)!.canonical!;
+    const command = { version: 1, epoch, commandId: 'patch-no-viewer-feature', type: 'grant.answer', requestId: row.requestId, answer: 'allow_once', reviewedDigest: crypto.createHash('sha256').update(canonical).digest('hex') };
+    expect(await send('POST', '/api/v1/mobile/commands', command)).toMatchObject({ status: 409, body: { error: { code: 'review_unavailable' } } });
+    expect(await send('POST', '/api/v1/mobile/commands', { ...command, commandId: 'patch-with-viewer-feature' }, { headers: { 'x-clubhouse-approval-features': 'delete-review-mode' } })).toMatchObject({ status: 200, body: { status: 'completed' } });
+    expect(await send('POST', '/api/v1/mobile/commands', { ...command, commandId: 'patch-second-answer' }, { headers: { 'x-clubhouse-approval-features': 'delete-review-mode' } })).toMatchObject({ status: 404 });
+  } finally {
+    ws.readyState = 3;
+    ws.emit('close', 1000);
+    annexServer._testing.wss?.clients.delete(ws as never);
+    resetWorld();
+  }
+});
+
 });

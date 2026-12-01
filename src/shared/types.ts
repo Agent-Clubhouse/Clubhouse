@@ -95,6 +95,8 @@ export interface AgentSleepInfo {
 }
 
 export interface Agent extends ExecutionPolicy {
+  /** Host-confirmed provider recovery status; contains no provider output or account data. */
+  providerRecovery?: import('./provider-recovery').ProviderRecovery;
   id: string;
   projectId: string;
   name: string;
@@ -1154,7 +1156,15 @@ export interface AnnexSettings {
   acceptHandoffs?: boolean;
 }
 
+export interface AnnexPeerStoreProblem {
+  code: 'unreadable' | 'read-failed' | 'write-failed' | 'backup-failed';
+  message: string;
+  action: string;
+}
+
 export interface AnnexStatus {
+  /** Local-only recovery notice; no paths, credentials or raw filesystem errors. */
+  peerStoreProblem?: AnnexPeerStoreProblem;
   /** SHA-256 of the active TLS leaf certificate DER, for mobile pin verification. */
   tlsCertificateFingerprint?: string;
   advertising: boolean;
@@ -1423,6 +1433,8 @@ export interface SnapshotPluginSummary {
 }
 
 export interface SatelliteSnapshot {
+  /** Existing phone helper requests are also actionable from controller desktops. */
+  helperRequests?: import('./mobile-control').MobileHelperRequest[];
   /** This frame samples agent run state synchronously at assembly/send. Not connection or grant authority. */
   agentRunStateVersion?: 1;
   /** Sections omitted to fit the transport frame; copied retained fields are not fresh evidence. */

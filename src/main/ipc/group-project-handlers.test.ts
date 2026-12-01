@@ -93,7 +93,7 @@ vi.mock('../services/log-service', () => ({
   appLog: vi.fn(),
 }));
 
-vi.mock('../util/ipc-broadcast', () => ({
+vi.mock('../util/ipc-broadcast', () => ({ onWindowBroadcast: () => () => {},
   broadcastToAllWindows: vi.fn(),
 }));
 
@@ -675,4 +675,14 @@ describe('membership policy IPC (#3546)', () => {
     expect(confirm).not.toHaveBeenCalled();
     confirm.mockRestore();
   });
+});
+
+
+it('marks remote create as a person only at the human IPC boundary', async () => {
+  const { groupProjectRemoteCreate } = await import('../services/group-project-remote-create');
+  const create = vi.spyOn(groupProjectRemoteCreate, 'createOn').mockResolvedValue({ status: 'waiting', requestId: 'request', host: 'other', hostName: 'Other', expiresAt: 'future' });
+  try {
+    await getHandler(IPC.GROUP_PROJECT.CREATE_ON_HOST)({}, 'other', 'Team', undefined, undefined);
+    expect(create).toHaveBeenCalledWith('other', 'Team', undefined, undefined, { kind: 'person' });
+  } finally { create.mockRestore(); }
 });

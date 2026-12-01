@@ -5,31 +5,28 @@
  * every retry sends the same request with the same id. Nothing is queued: a
  * host that doesn't answer gets nothing, and the person retries.
  *
- * The host answers each (computer, request id) once. It never creates on a
- * request alone: a person's request from another computer always waits for
- * approval on the host (#3543 decision 3: the destination's approval applies,
- * a person's request isn't exempt, and pairing doesn't waive it). The approval
- * is an ordinary Ask-first call request in the host's Needs you, on its
- * Dispatcher like an update request from a phone, with the exact create shown.
- * Allow is used once, after the host checks everything again; Decline,
- * expiry, or a host restart before an answer ends the request, and asking
- * again takes a new request id.
+ * The host answers each (computer, request id) once. An authenticated human
+ * create request uses the host's normal create path without a second remote-only
+ * approval. Agent authors use this host's grants and ordinary Ask first; an
+ * absent author retains the older host consent. Saved requests and group marks
+ * preserve idempotent retry, current-request checks and recovery.
  *
  * The host checks everything for itself: its network is on, the name, and
  * that a project scope names one of its projects explicitly linked to the
  * asking computer's (#3546). Membership starts by #3546's rules, through the
  * host's own create.
  */
+import { authorizeRemoteGrant } from './remote-grant-approval';
+import { REMOTE_CREATE_TOOL, type RemoteCreateReview } from '../../shared/grant-requests';
 import { createHash, randomUUID } from 'crypto';
 import {
   GROUP_PROJECT_CREATE_CAPABILITIES_PATH, GROUP_PROJECT_CREATE_PATH, GROUP_PROJECT_REMOTE_CREATE_VERSION,
   readRemoteCreateAnswer, readRemoteCreateRequest, supportsRemoteCreate,
-  type RemoteCreateAnswer, type RemoteCreateCapabilities, type RemoteCreateRequest,
+  type RemoteCreateAnswer, type RemoteCreateCapabilities, type RemoteCreateRequest, type RemoteCreateAuthor,
 } from '../../shared/group-project-network';
 import type {
   GroupProject, GroupProjectCreateHost, GroupProjectCreateOptions, GroupProjectScope, RemoteCreateOutcome,
 } from '../../shared/group-project-types';
-import { REMOTE_CREATE_TOOL, type RemoteCreateReview } from '../../shared/grant-requests';
 import { canonicalMemberAddress } from '../../shared/group-project-members';
 import { parseAgentAddress } from '../../shared/agent-address';
 import { readJsonFile, writeJsonFile } from './group-project-json-file';
@@ -38,7 +35,7 @@ import { groupProjectHost } from './group-project-host';
 import { linkedProjectCopies } from './group-project-linked-agents';
 import * as projectStore from './project-store';
 import {
-  callKey, consumeCallApprovalScope, onGrantRequestsChanged, peekGrantRequest, recordGrantRequest, type ConsumedCallApproval,
+  callKey, recordGrantRequest, consumeCallApprovalScope, onGrantRequestsChanged, peekGrantRequest, type ConsumedCallApproval,
 } from './grant-requests';
 import { appLog } from './log-service';
 
@@ -48,8 +45,6 @@ const ANSWERS_TTL_MS = 7 * 24 * 60 * 60 * 1000;
 /** New requests one computer may make in a window; retries of a known id don't count. */
 const RATE_MAX = 5;
 const RATE_WINDOW_MS = 10 * 60 * 1000;
-/** Approvals one computer may have waiting here at once. */
-const WAITING_PER_MACHINE = 2;
 /** Requests the asking computer keeps, and for how long. */
 const REQUESTS_MAX = 100;
 const REQUESTS_TTL_MS = 7 * 24 * 60 * 60 * 1000;
@@ -147,7 +142,7 @@ class GroupProjectRemoteCreate {
       const approvals = new Map<string, ConsumedCallApproval | null>();
       if (change.reason === 'answered' && change.allowed) {
         for (const entry of this.answers ?? []) {
-          if (entry.answer.status === 'waiting' && entry.grantRequestId && entry.key && change.requestIds.includes(entry.grantRequestId)) {
+          if (entry.request?.author?.kind !== 'agent' && entry.answer.status === 'waiting' && entry.grantRequestId && entry.key && change.requestIds.includes(entry.grantRequestId)) {
             approvals.set(entry.grantRequestId, consumeCallApprovalScope(entry.key));
           }
         }
@@ -288,23 +283,17 @@ class GroupProjectRemoteCreate {
       }
     }
     if (earlier?.started === false) await this.start(machine, requestId);
-    if (earlier) {
-      if (earlier.answer.status === 'waiting' && Date.parse(earlier.answer.expiresAt) <= Date.now()) {
-        const expired = this.finalEntry(earlier, { status: 'expired', reason: 'Nobody answered the approval in time. Nothing was created. Ask again.' });
-        await this.saveAnswer(expired);
-        return expired.answer;
-      }
-      return earlier.answer;
-    }
+    if (earlier) return earlier.answer;
+    if (!this.deps) return transient('busy', 'This host is not ready for remote creation.');
 
-    // A new request: limited per computer, so a paired computer can't flood Needs you.
+    // Keep the existing per-computer admission bound; pairing never bypasses host scope validation.
     const now = Date.now();
-    const recent = (this.rate.get(machine) ?? []).filter((t) => now - t < RATE_WINDOW_MS);
-    if (recent.length >= RATE_MAX) return transient('busy', 'Too many create requests from your computer. Wait a few minutes, then retry.');
-    const waiting = (await this.loadAnswers()).filter((e) => e.machine === machine && e.answer.status === 'waiting').length;
-    if (waiting >= WAITING_PER_MACHINE) return transient('busy', 'Your earlier create requests are still waiting for approval here. Wait for an answer, then retry.');
-    recent.push(now);
-    this.rate.set(machine, recent);
+    if (!earlier) {
+      const recent = (this.rate.get(machine) ?? []).filter((t) => now - t < RATE_WINDOW_MS);
+      if (recent.length >= RATE_MAX) return transient('busy', 'Too many create requests from your computer. Wait a few minutes, then retry.');
+      recent.push(now);
+      this.rate.set(machine, recent);
+    }
 
     let plan: Plan;
     try {
@@ -315,8 +304,31 @@ class GroupProjectRemoteCreate {
       await this.saveAnswer(refused);
       return refused.answer;
     }
-    const place = this.deps?.approvalPlace() ?? null;
-    if (!place) return transient('busy', 'That computer can\'t show the approval while its Dispatcher is off. Nothing was created. Retry once it is on.');
+    if (request.author?.kind === 'agent') {
+      const outcome = await this.agentAuthorization(machine, request, plan);
+      if (outcome.status === 'refused') {
+        const refused = this.finalEntry(entry, { status: 'refused', reason: outcome.reason });
+        await this.saveAnswer(refused);
+        return refused.answer;
+      }
+      if (outcome.status === 'needs_approval') {
+        const pending: AnswerEntry = { ...entry, request, plan, grantRequestId: outcome.requestId, answer: { v: 1, requestId, status: 'waiting', expiresAt: outcome.expiresAt } };
+        await this.saveAnswer(pending);
+        return pending.answer;
+      }
+    } else if (!request.author) {
+      return this.legacyApproval(entry, request, plan);
+    }
+    // Only the IPC person author skips extra consent; agent Allow still comes from this host's grants.
+    await this.createPrepared({ ...entry, request, plan }, plan);
+    return (await this.loadAnswers()).find((saved) => saved.machine === machine && saved.requestId === requestId)?.answer
+      ?? transient('busy', 'The host has not confirmed the create was saved. Retry this same request.');
+  }
+
+  private async legacyApproval(entry: AnswerEntry, request: RemoteCreateRequest, plan: Plan): Promise<RemoteCreateAnswer> {
+    const place = this.deps?.approvalPlace() ?? { agentId: '__app__', agentName: 'Clubhouse', projectPath: '__app__' };
+    const { machine, requestId } = entry;
+    const transient = (status: 'busy', reason: string): RemoteCreateAnswer => ({ v: 1, requestId, status, reason });
 
     const key = callKey(place.agentId, REMOTE_CREATE_TOOL, { machine, requestId });
     const context = `${REMOTE_CREATE_TOOL}\0${machine}\0${requestId}\0${hashOf(plan)}`;
@@ -342,6 +354,15 @@ class GroupProjectRemoteCreate {
     await this.saveAnswer(pending);
     appLog('core:group-project', 'info', 'A remote create waits for approval', { meta: { machine, requestId, grantRequestId: recorded.request.requestId } });
     return pending.answer;
+  }
+
+  private agentAuthorization(machine: string, request: RemoteCreateRequest, plan: Plan, requestId?: string) {
+    if (request.author?.kind !== 'agent') throw new Error('Expected a host-resolved agent author.');
+    return authorizeRemoteGrant({
+      callerAddress: request.author.address, machine, recipient: { agentId: '__app__', projectPath: '__app__' }, action: 'group_project.admin', target: { kind: 'app' },
+      toolName: REMOTE_CREATE_TOOL, args: { request, plan }, details: `Create ${plan.name} on this host with scope ${JSON.stringify(plan.scope)} and membership ${JSON.stringify(plan.membership)}.`,
+      requestId, assertAuthorized: () => { if (!this.deps || !this.link?.isMember(machine)) throw new RefusedError('The caller is no longer a network member.'); },
+    });
   }
 
   /** The create the host would make: everything checked here, nothing taken from the sender's view. */
@@ -405,7 +426,7 @@ class GroupProjectRemoteCreate {
   /** Allowed: used once, checked again, then created. */
   private async approved(entry: AnswerEntry, approval: ConsumedCallApproval | null): Promise<void> {
     const refuse = async (reason: string) => { await this.saveAnswer(this.finalEntry(entry, { status: 'refused', reason })); };
-    if (!approval || approval.scope.context !== entry.context || !entry.request || !entry.plan) {
+    if (!entry.request || !entry.plan || entry.request.author?.kind !== 'agent' && (!approval || approval.scope.context !== entry.context)) {
       await refuse('The approval didn\'t match this request. Nothing was created.');
       return;
     }
@@ -421,6 +442,16 @@ class GroupProjectRemoteCreate {
       await refuse('Something it depends on changed after it was approved. Nothing was created. Ask again.');
       return;
     }
+    if (entry.request.author?.kind === 'agent') {
+      const outcome = await this.agentAuthorization(entry.machine, entry.request, plan, entry.grantRequestId);
+      if (outcome.status !== 'allow') { await refuse(outcome.status === 'refused' ? outcome.reason : 'The approval is no longer current.'); return; }
+    }
+    await this.createPrepared(entry, plan);
+  }
+
+  /** Same host executor for a current human request and recovery of an older approved request. */
+  private async createPrepared(entry: AnswerEntry, plan: Plan): Promise<void> {
+    const refuse = async (reason: string) => { await this.saveAnswer(this.finalEntry(entry, { status: 'refused', reason })); };
     let project: GroupProject;
     try {
       project = await groupProjectHost.create(plan.name, { scope: plan.scope, membership: plan.membership }, {
@@ -428,7 +459,7 @@ class GroupProjectRemoteCreate {
       });
     } catch (err) {
       // telemetry-exempt: answered to the asking computer, which shows it
-      await refuse(`It was approved, but creating it failed: ${errorText(err)} Nothing was created.`);
+      await refuse(`Creating it failed: ${errorText(err)} Nothing was created.`);
       return;
     }
     try {
@@ -499,15 +530,15 @@ class GroupProjectRemoteCreate {
    * sent; `retryOf` sends a saved one again exactly as it was, whatever the
    * form says now.
    */
-  async createOn(host: string, name: string, options: GroupProjectCreateOptions | undefined, retryOf?: string): Promise<RemoteCreateOutcome> {
+  async createOn(host: string, name: string, options: GroupProjectCreateOptions | undefined, retryOf?: string, author?: RemoteCreateAuthor): Promise<RemoteCreateOutcome> {
     const machine = host.toLowerCase();
     const hostName = this.nameOf(machine);
     let saved: SentRequest | undefined;
     if (retryOf) {
       saved = (await this.loadSent()).find((s) => s.request.requestId === retryOf);
-      if (!saved || saved.host !== machine) throw new Error('That create request is no longer saved here. Start a new one.');
+      if (!saved || saved.host !== machine || saved.request.author && JSON.stringify(saved.request.author) !== JSON.stringify(author)) throw new Error('That create request is no longer saved here. Start a new one.');
     } else {
-      saved = { host: machine, request: this.buildRequest(name, options), savedAt: new Date().toISOString() };
+      saved = { host: machine, request: this.buildRequest(name, options, author), savedAt: new Date().toISOString() };
       await this.saveSent(saved);
     }
     const { request } = saved;
@@ -546,7 +577,7 @@ class GroupProjectRemoteCreate {
     return { ...base, status: 'created', groupProjectId: answer.groupProjectId, project };
   }
 
-  private buildRequest(name: string, options: GroupProjectCreateOptions | undefined): RemoteCreateRequest {
+  private buildRequest(name: string, options: GroupProjectCreateOptions | undefined, author?: RemoteCreateAuthor): RemoteCreateRequest {
     const scope = options?.scope;
     if (!scope || scope.reach !== 'network') throw new Error('A group project hosted on another computer must be shared with your network.');
     const self = groupProjectHost.selfMachine();
@@ -557,7 +588,7 @@ class GroupProjectRemoteCreate {
       return parsed.machine ? `${parsed.agentId}@${parsed.machine}` : `${parsed.agentId}@${self}`;
     });
     return readRemoteCreateRequest({
-      v: 1, requestId: `rc_${randomUUID().replace(/-/g, '')}`, name,
+      v: 1, requestId: `rc_${randomUUID().replace(/-/g, '')}`, name, ...(author && { author }),
       scope: scope.level === 'project' ? { level: 'project', projectId: scope.projectId } : { level: 'app' },
       membership: {
         autoJoin: options?.membership?.autoJoin ?? true,
@@ -587,5 +618,6 @@ function membershipLabel(plan: Plan): string {
     ? 'every agent in the project here and on linked computers, now and later'
     : 'every agent in the project here, now and later';
 }
+
 
 export const groupProjectRemoteCreate = new GroupProjectRemoteCreate();

@@ -169,6 +169,16 @@ describe('ProjectTree menus', () => {
     expect(props.onReorder).toHaveBeenLastCalledWith(['a', 'c', 'b', 'old']);
   });
 
+  it('exposes remote settings and close through their host-aware callbacks', () => {
+    const props = setup({ isRemoteProject: id => id === 'b' });
+    fireEvent.click(screen.getByTestId('project-menu-button-b'));
+    fireEvent.click(screen.getByTestId('project-menu-settings'));
+    expect(props.onOpenSettings).toHaveBeenCalledWith('b');
+    fireEvent.click(screen.getByTestId('project-menu-button-b'));
+    fireEvent.click(screen.getByTestId('project-menu-close-project'));
+    expect(props.onCloseProject).toHaveBeenCalledWith('b');
+  });
+
   it('opens project settings and pins from the menu', () => {
     const props = setup();
     fireEvent.click(screen.getByTestId('project-menu-button-b'));
@@ -177,6 +187,13 @@ describe('ProjectTree menus', () => {
     fireEvent.click(screen.getByTestId('project-menu-button-b'));
     fireEvent.click(screen.getByTestId('project-menu-settings'));
     expect(props.onOpenSettings).toHaveBeenCalledWith('b');
+  });
+
+  it('opens creation for the remote project selected by its New agent action', () => {
+    const remote = 'remote||sat||project';
+    const props = setup({ projects: [project(remote)], agentsByProject: {}, activeProjectId: remote, activeAgentId: null, isRemoteProject: () => true });
+    fireEvent.click(screen.getByRole('button', { name: /^New agent in / }));
+    expect(props.onNewAgent).toHaveBeenCalledWith(remote);
   });
 
   it('moves a durable agent past its visible neighbour, keeping hidden sleeping agents in place', () => {

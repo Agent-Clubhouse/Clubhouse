@@ -40,7 +40,7 @@ vi.mock('../../agent-config', () => ({
   getDurableConfig: async (project: string, id: string) => (await mocks.listDurable(project)).find((agent: { id: string }) => agent.id === id) ?? null,
 }));
 vi.mock('../../project-store', () => ({ list: mocks.listProjects }));
-vi.mock('../../../util/ipc-broadcast', () => ({ broadcastToAllWindows: mocks.broadcast }));
+vi.mock('../../../util/ipc-broadcast', () => ({ onWindowBroadcast: () => () => {}, broadcastToAllWindows: mocks.broadcast }));
 vi.mock('../binding-manager', () => ({ bindingManager: { getBindingsForAgent: mocks.getBindingsForAgent } }));
 vi.mock('../../log-service', () => ({ appLog: vi.fn() }));
 
@@ -194,6 +194,29 @@ describe('agent-lifecycle', () => {
   describe('wakeWiredAgent', () => {
     beforeEach(() => { running = false; });
 
+    it.each([false, true])('MCP05 final runtime preparation fences retired admission (revoked=%s)', async (revoke) => {
+      let allowed = true, release!: () => void, creates = 0;
+      const preparation = new Promise<void>(resolve => { release = resolve; });
+      system.spawnAgent.mockImplementationOnce(async (params: { beforeCreate?: () => void }) => {
+        await preparation;
+        params.beforeCreate?.();
+        creates++;
+      });
+      const result = wakeWiredAgent({ ...request, admission: () => allowed, authorize: async () => {
+        if (!allowed) throw new Error('The connection was revoked before the agent could be woken.');
+      } });
+      await vi.waitFor(() => expect(system.spawnAgent).toHaveBeenCalledOnce());
+      allowed = !revoke;
+      release();
+      const outcome = await result;
+      expect(creates).toBe(revoke ? 0 : 1);
+      expect(!!outcome.isError).toBe(revoke);
+      expect(system.spawnAgent.mock.calls[0][0].beforeCreate).toEqual(expect.any(Function));
+    });
+    it('MCP05 never adds a creation fence to an unchanged local caller', async () => {
+      await wakeWiredAgent(request);
+      expect(system.spawnAgent.mock.calls[0][0]).not.toHaveProperty('beforeCreate');
+    });
     it('starts a sleeping agent with its own saved access and no permission mode', async () => {
       const result = await wakeWiredAgent({ ...request, mission: '[FROM:Dispatcher] go' });
       expect(parsed(result)).toEqual({ agentId: 'target', agentName: 'boss', status: 'running', resumed: false, messageDelivered: true });

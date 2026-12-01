@@ -1,9 +1,9 @@
 {
   "cases": [
     {
-      "name": "accepted cancel (nothing interrupted)",
+      "name": "accepted app-owned cancel with Dispatcher off",
       "request": {
-        "commandId": "cmd_237",
+        "commandId": "cmd_233",
         "epoch": "00000000-0000-4000-8000-000000000001",
         "requestId": "grant_00000000-0000-4000-8000-000000000002",
         "type": "app.update.cancel",
@@ -11,7 +11,7 @@
       },
       "response": {
         "body": {
-          "commandId": "cmd_237",
+          "commandId": "cmd_233",
           "epoch": "00000000-0000-4000-8000-000000000001",
           "result": {
             "error": null,
@@ -27,9 +27,35 @@
       }
     },
     {
-      "name": "update_request_not_found",
+      "name": "accepted cancel (nothing interrupted)",
       "request": {
         "commandId": "cmd_238",
+        "epoch": "00000000-0000-4000-8000-000000000001",
+        "requestId": "grant_00000000-0000-4000-8000-000000000003",
+        "type": "app.update.cancel",
+        "version": 1
+      },
+      "response": {
+        "body": {
+          "commandId": "cmd_238",
+          "epoch": "00000000-0000-4000-8000-000000000001",
+          "result": {
+            "error": null,
+            "expiresAt": null,
+            "requestId": "grant_00000000-0000-4000-8000-000000000003",
+            "state": "cancelled",
+            "version": "1.1.0"
+          },
+          "status": "completed",
+          "version": 1
+        },
+        "status": 200
+      }
+    },
+    {
+      "name": "update_request_not_found",
+      "request": {
+        "commandId": "cmd_239",
         "epoch": "00000000-0000-4000-8000-000000000001",
         "requestId": "missing",
         "type": "app.update.cancel",
@@ -37,7 +63,7 @@
       },
       "response": {
         "body": {
-          "commandId": "cmd_238",
+          "commandId": "cmd_239",
           "epoch": "00000000-0000-4000-8000-000000000001",
           "error": {
             "code": "update_request_not_found",
@@ -54,7 +80,7 @@
       "request": {
         "commandId": "cmd_241",
         "epoch": "00000000-0000-4000-8000-000000000001",
-        "requestId": "grant_00000000-0000-4000-8000-000000000003",
+        "requestId": "grant_00000000-0000-4000-8000-000000000004",
         "type": "app.update.cancel",
         "version": 1
       },

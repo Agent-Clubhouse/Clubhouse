@@ -7,6 +7,7 @@ import { createHash } from 'crypto';
 import { execFileSync } from 'child_process';
 import { installAcceptAudit, installDialPolicy, sizedPng } from './reverse-parity-fixture';
 import type { ConfigurePeer, PeerInfo } from './reverse-client-peer';
+import { originalOperationResult } from './operation-receipt-fixture';
 import type { IPty } from 'node-pty';
 
 interface FixturePty extends IPty {
@@ -83,6 +84,7 @@ vi.mock('../../src/main/services/log-service', () => ({
   appLog: (...args: unknown[]) => { fixture.logs.push(args); },
 }));
 vi.mock('../../src/main/util/ipc-broadcast', () => ({
+  onWindowBroadcast: () => () => {},
   broadcastToAllWindows: (channel: string, payload: unknown) => { fixture.events.push({ channel, payload }); },
   flushPendingFor() {},
 }));
@@ -498,6 +500,11 @@ export async function createInventoryPeer(alias: string) {
       if (!remote) throw new Error('Inventory peer is not configured');
       return client.sendChatCommand(remote.fingerprint, { agentId: remote.agentId, sessionId: remote.sessionId, ...input.command }, input.commandId);
     },
+    // Simulates the dedicated human chat controls, separate from generic remote commands.
+    async answerChat(input: { command: Record<string, unknown> }) {
+      if (!remote) throw new Error('Inventory peer is not configured');
+      return client.answerRemoteChatInteraction(remote.fingerprint, { agentId: remote.agentId, sessionId: remote.sessionId, ...input.command });
+    },
     async chatOutcome(input: { command: Record<string, unknown>; commandId: string }) {
       return this.chat(input).then(() => ({ code: 'unexpected_success', indeterminate: false }), failureOutcome);
     },
@@ -636,7 +643,7 @@ export async function createInventoryPeer(alias: string) {
     },
     async networkGroup(id: string) {
       const group = await groupProjectHost.get(id);
-      return group ? { group, messages: await getBulletinBoard(id).getAllMessages() } : null;
+      return group ? { group, messages: await getBulletinBoard(id).getAllMessages(), protectedTopics: getBulletinBoard(id).getProtectedTopics() } : null;
     },
     networkPost(input: { id: string; body: string }) {
       return groupProjectHost.post(input.id, 'user', 'general', input.body, { author: { label: 'user' } });
@@ -658,6 +665,8 @@ export async function createInventoryPeer(alias: string) {
         case 'protect': return groupProjectHost.setTopicProtected(input.id, 'agent-grants', true, { author });
       }
     },
+    networkGrantAsks() { return listGrantRequests().filter(request => request.toolName?.startsWith('group_project.')); },
+    networkFlushWrites() { if (!remote) throw new Error('Inventory peer is not configured'); return groupProjectHost.flushOutbox(remote.fingerprint); },
     networkRoster(id: string) { return groupProjectRoster.describe(id); },
     async controllerGroup(input: {
       groupId: string;
@@ -750,12 +759,14 @@ export async function createInventoryPeer(alias: string) {
     handoffCancel(id: string) { return handoffHost().coordinator.cancel(id, localHandoffAgent(agent.id)); },
     async durable(input?: { projectId: string; useWorktree: boolean }) {
       if (!remote) throw new Error('Inventory peer is not configured');
+      const host = remote.fingerprint;
       const projectId = input?.projectId ?? remote.projectId;
-      const created = await client.requestCreateDurable(remote.fingerprint, projectId, {
+      const created = await client.requestCreateDurable(host, projectId, {
         name: 'temporary-member', color: 'blue', useWorktree: input?.useWorktree ?? false, orchestrator: 'claude-code',
       }) as DurableAgentConfig;
-      const worktree = await client.requestWorktreeStatus(remote.fingerprint, projectId, created.id);
-      const deleted = await client.requestDeleteDurable(remote.fingerprint, projectId, created.id, 'force');
+      const worktree = await client.requestWorktreeStatus(host, projectId, created.id);
+      const original = await client.requestDeleteDurable(host, projectId, created.id, 'force');
+      const deleted = await originalOperationResult(original, host, client.requestOperationReceipt);
       return { created, worktree, deleted };
     },
     async durableState(input: { projectId: string; agentId: string; worktreePath?: string }) {
@@ -815,7 +826,11 @@ export async function createInventoryPeer(alias: string) {
     },
     async gitOperation(input: { projectId: string; params: client.GitOperationParams }) {
       if (!remote) throw new Error('Inventory peer is not configured');
-      return client.requestGitOperation(remote.fingerprint, input.projectId, input.params);
+      const host = remote.fingerprint;
+      const original = await client.requestGitOperation(host, input.projectId, input.params);
+      // Reads retain their own schemas; only mutation responses have operation receipts.
+      return ['info', 'log', 'diff', 'show-commit', 'commit-diff', 'branch-changes', 'branch-log', 'branch-file-patch', 'pull-request-info'].includes(input.params.operation)
+        ? original : originalOperationResult(original, host, client.requestOperationReceipt);
     },
     editGit(content: string) { fs.writeFileSync(path.join(gitRoot, 'tracked.txt'), content); },
     gitState() {

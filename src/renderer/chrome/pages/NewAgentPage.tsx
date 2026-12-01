@@ -25,7 +25,8 @@ import { useToastStore } from '../../stores/toastStore';
 import { ManagedUiError, useManagedTemplates } from '../../features/managed/managedApi';
 import { createManagedDurableAgent, settingsAccess, type ManagedAgentInput } from '../../features/managed/create-managed-agent';
 import type { SetupDraft } from '../../features/managed/ManagedBuilder';
-import { isRemoteProjectId } from '../../stores/remoteProjectStore';
+import { RemoteNewAgentPage } from './RemoteNewAgentPage';
+import { isRemoteProjectId, parseNamespacedId } from '../../stores/remoteProjectStore';
 import { useChromeStore, settleNewAgent, retainNewAgentResult, type NewAgentRequest } from '../chromeStore';
 import { openCreatedAgent } from '../startPage';
 import { ProjectPicker } from './ProjectPicker';
@@ -138,6 +139,13 @@ function useStartingProject(request: NewAgentRequest, projects: Project[]): { id
 }
 
 export function NewAgentPage({ request }: { request: NewAgentRequest }) {
+  const activeHostId = useUIStore((s) => s.activeHostId);
+  const [host] = useState(() => (request.projectId ? parseNamespacedId(request.projectId)?.satelliteId : undefined) ?? activeHostId);
+  if (host) return <RemoteNewAgentPage request={request} satelliteId={host} />;
+  return <LocalNewAgentPage request={request} />;
+}
+
+function LocalNewAgentPage({ request }: { request: NewAgentRequest }) {
   const projects = useProjectStore((s) => s.projects);
   const projectIcons = useProjectStore((s) => s.projectIcons);
   const pickAndAddProject = useProjectStore((s) => s.pickAndAddProject);

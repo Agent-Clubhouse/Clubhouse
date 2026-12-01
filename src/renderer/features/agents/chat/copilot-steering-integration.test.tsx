@@ -21,7 +21,7 @@ const preferences = vi.hoisted(() => ({ flags: {} as Record<string, boolean>, sa
 vi.mock('../../../../main/services/settings-store', () => ({ createSettingsStore: () => ({ get: () => preferences.saved, save: vi.fn() }) }));
 vi.mock('../../../../main/services/preview-eligible', () => ({ isPreviewEligible: () => true }));
 vi.mock('../../../../main/services/log-service', () => ({ appLog: vi.fn() }));
-vi.mock('../../../../main/util/ipc-broadcast', () => ({ broadcastToAllWindows: vi.fn() }));
+vi.mock('../../../../main/util/ipc-broadcast', () => ({ onWindowBroadcast: () => () => {}, broadcastToAllWindows: vi.fn() }));
 vi.mock('../../../../main/services/experimental-settings', () => ({ getSettings: () => preferences.flags, isGraduatedFeatureOn: (key: string) => key === 'chat' }));
 import { resolveRuntimeMode } from '../../../../main/services/chat-runtime-settings';
 import { ExperimentalSettingsView } from '../../../features/settings/ExperimentalSettingsView';

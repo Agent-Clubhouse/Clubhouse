@@ -269,162 +269,35 @@ describe('plugin-api-files', () => {
       settings: {},
     };
 
-    // ── Supported operations ────────────────────────────────────────────
-
-    it('readTree() routes through annexClient.fileTree', async () => {
-      const api = createFilesAPI(remoteCtx);
-      await api.readTree('src', { depth: 3, includeHidden: true });
-      expect(window.clubhouse.annexClient.fileTree).toHaveBeenCalledWith(
-        'sat-123',
-        'proj-abc',
-        { path: 'src', depth: 3, includeHidden: true },
-      );
+    beforeEach(() => {
+      window.clubhouse.annexClient.fileOperation = vi.fn(async (_host, _project, req) => {
+        if (req.op === 'read') return { data: btoa('hello'), offset: 0, length: 5, total: 5, eof: true, version: 'v1' };
+        if (req.op === 'tree') return [{ name: 'a.txt', path: '/host/a.txt', isDirectory: false }];
+        return null;
+      }) as typeof window.clubhouse.annexClient.fileOperation;
     });
-
-    it('readTree() defaults to root path', async () => {
+    it('routes reads and mutations only to the remote host', async () => {
       const api = createFilesAPI(remoteCtx);
-      await api.readTree();
-      expect(window.clubhouse.annexClient.fileTree).toHaveBeenCalledWith(
-        'sat-123',
-        'proj-abc',
-        { path: '.', depth: undefined, includeHidden: undefined },
-      );
+      expect(await api.readFile('a.txt')).toBe('hello');
+      expect(await api.readBinary('a.png')).toBe('data:image/png;base64,aGVsbG8=');
+      expect(await api.readTree()).toEqual([{ name: 'a.txt', path: '__remote__/a.txt', isDirectory: false }]);
+      await api.writeFile('a.txt', 'edit'); await api.mkdir('folder');
+      await api.rename('a.txt', 'b.txt'); await api.copy('b.txt', 'c.txt');
+      await api.delete('b.txt'); await api.search('hello'); await api.stat('c.txt');
+      expect(window.clubhouse.annexClient.fileOperation).toHaveBeenCalledWith('sat-123', 'proj-abc', expect.objectContaining({ op: 'write', path: 'a.txt', content: 'edit', root: undefined }));
+      for (const fn of Object.values(window.clubhouse.file)) if (vi.isMockFunction(fn)) expect(fn).not.toHaveBeenCalled();
     });
-
-    it('readFile() routes through annexClient.fileRead', async () => {
+    it('preserves disconnect/refusal errors without local fallback', async () => {
+      vi.mocked(window.clubhouse.annexClient.fileOperation).mockRejectedValue(new Error('authorization_revoked'));
       const api = createFilesAPI(remoteCtx);
-      await api.readFile('src/index.ts');
-      expect(window.clubhouse.annexClient.fileRead).toHaveBeenCalledWith(
-        'sat-123',
-        'proj-abc',
-        'src/index.ts',
-      );
-    });
-
-    it('readTree() does not call local file.readTree', async () => {
-      const api = createFilesAPI(remoteCtx);
-      await api.readTree('src');
-      expect(window.clubhouse.file.readTree).not.toHaveBeenCalled();
-    });
-
-    it('readFile() does not call local file.read', async () => {
-      const api = createFilesAPI(remoteCtx);
-      await api.readFile('src/index.ts');
+      await expect(api.readFile('a.txt')).rejects.toThrow('authorization_revoked');
+      await expect(api.writeFile('a.txt', 'edit')).rejects.toThrow('authorization_revoked');
       expect(window.clubhouse.file.read).not.toHaveBeenCalled();
-    });
-
-    it('returns file tree result from annexClient', async () => {
-      const mockTree = [{ name: 'src', type: 'directory', children: [] }];
-      vi.mocked(window.clubhouse.annexClient.fileTree).mockResolvedValue(mockTree);
-      const api = createFilesAPI(remoteCtx);
-      const result = await api.readTree();
-      expect(result).toEqual(mockTree);
-    });
-
-    it('returns file content from annexClient', async () => {
-      vi.mocked(window.clubhouse.annexClient.fileRead).mockResolvedValue('file content here');
-      const api = createFilesAPI(remoteCtx);
-      const result = await api.readFile('README.md');
-      expect(result).toBe('file content here');
-    });
-
-    // ── Unsupported operations throw clear errors ───────────────────────
-
-    it('readBinary() throws "not supported" for remote projects', () => {
-      const api = createFilesAPI(remoteCtx);
-      expect(() => api.readBinary('image.png')).toThrow('not supported for remote projects');
-    });
-
-    it('writeFile() throws "not supported" for remote projects', () => {
-      const api = createFilesAPI(remoteCtx);
-      expect(() => api.writeFile('file.ts', 'content')).toThrow('not supported for remote projects');
-    });
-
-    it('stat() throws "not supported" for remote projects', () => {
-      const api = createFilesAPI(remoteCtx);
-      expect(() => api.stat('file.ts')).toThrow('not supported for remote projects');
-    });
-
-    it('rename() throws "not supported" for remote projects', () => {
-      const api = createFilesAPI(remoteCtx);
-      expect(() => api.rename('old.ts', 'new.ts')).toThrow('not supported for remote projects');
-    });
-
-    it('copy() throws "not supported" for remote projects', () => {
-      const api = createFilesAPI(remoteCtx);
-      expect(() => api.copy('src.ts', 'dest.ts')).toThrow('not supported for remote projects');
-    });
-
-    it('mkdir() throws "not supported" for remote projects', () => {
-      const api = createFilesAPI(remoteCtx);
-      expect(() => api.mkdir('new-dir')).toThrow('not supported for remote projects');
-    });
-
-    it('delete() throws "not supported" for remote projects', () => {
-      const api = createFilesAPI(remoteCtx);
-      expect(() => api.delete('file.ts')).toThrow('not supported for remote projects');
-    });
-
-    it('showInFolder() throws "not supported" for remote projects', () => {
-      const api = createFilesAPI(remoteCtx);
-      expect(() => api.showInFolder('file.ts')).toThrow('not supported for remote projects');
-    });
-
-    it('search() throws "not supported" for remote projects', () => {
-      const api = createFilesAPI(remoteCtx);
-      expect(() => api.search('TODO')).toThrow('not supported for remote projects');
-    });
-
-    it('forRoot() throws "not supported" for remote projects', () => {
-      const api = createFilesAPI(remoteCtx);
-      expect(() => api.forRoot('myRoot')).toThrow('not supported for remote projects');
-    });
-
-    // ── watch returns no-op disposable ──────────────────────────────────
-
-    it('watch() returns a disposable without throwing', () => {
-      const api = createFilesAPI(remoteCtx);
-      const disposable = api.watch('**/*', vi.fn());
-      expect(disposable).toBeDefined();
-      expect(typeof disposable.dispose).toBe('function');
-      // Should not throw
-      disposable.dispose();
-    });
-
-    it('watch() does not call local file.watchStart', () => {
-      const api = createFilesAPI(remoteCtx);
-      api.watch('**/*', vi.fn());
-      expect(window.clubhouse.file.watchStart).not.toHaveBeenCalled();
-    });
-
-    // ── dataDir is still available for remote ───────────────────────────
-
-    it('provides a dataDir path even for remote projects', () => {
-      const api = createFilesAPI(remoteCtx);
-      expect(api.dataDir).toContain('files');
-      expect(api.dataDir).toContain('plugin-data');
-    });
-
-    // ── No local file methods called for any remote operation ───────────
-
-    it('no local file methods are called for supported remote operations', async () => {
-      const api = createFilesAPI(remoteCtx);
-      await api.readTree('src');
-      await api.readFile('src/index.ts');
-      api.watch('**/*', vi.fn());
-
-      expect(window.clubhouse.file.readTree).not.toHaveBeenCalled();
-      expect(window.clubhouse.file.read).not.toHaveBeenCalled();
-      expect(window.clubhouse.file.readBinary).not.toHaveBeenCalled();
       expect(window.clubhouse.file.write).not.toHaveBeenCalled();
-      expect(window.clubhouse.file.stat).not.toHaveBeenCalled();
-      expect(window.clubhouse.file.rename).not.toHaveBeenCalled();
-      expect(window.clubhouse.file.copy).not.toHaveBeenCalled();
-      expect(window.clubhouse.file.mkdir).not.toHaveBeenCalled();
-      expect(window.clubhouse.file.delete).not.toHaveBeenCalled();
-      expect(window.clubhouse.file.showInFolder).not.toHaveBeenCalled();
-      expect(window.clubhouse.file.search).not.toHaveBeenCalled();
-      expect(window.clubhouse.file.watchStart).not.toHaveBeenCalled();
+    });
+    it('fails explicitly when the old host lacks the capability', async () => {
+      vi.mocked(window.clubhouse.annexClient.fileOperation).mockRejectedValue(new Error('not_supported'));
+      await expect(createFilesAPI(remoteCtx).stat('a')).rejects.toThrow('not_supported');
     });
   });
 

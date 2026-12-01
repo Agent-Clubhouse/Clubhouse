@@ -1,3 +1,5 @@
+import type { RuntimeMode } from '../../shared/agent-runtime-switch';
+import type { RemoteMarketplaceIntent } from '../../shared/annex-marketplace';
 import { parseRemoteAppSettingsPatch } from '../../shared/remote-app-settings';
 import { requestRemoteReorder } from '../services/remote-reorder-commands';
 import { requestRemoteShell } from '../services/remote-shell-commands';
@@ -12,6 +14,11 @@ import * as annexPeers from '../services/annex-peers';
 import { broadcastToAllWindows } from '../util/ipc-broadcast';
 import { withValidatedArgs, stringArg, numberArg, objectArg, arrayArg, booleanArg, digestSinceArg } from './validation';
 import type { DigestSince } from '../../shared/group-project-types';
+import { parseHostAvailabilityTarget, parseHostAvailabilityChange } from '../../shared/host-availability';
+import { withSettingsSurface } from '../services/settings-audit';
+import type { RemoteActionIntent } from '../../shared/remote-actions';
+import type { HelperSettingsIntent } from '../../shared/remote-helper-settings';
+import type { RemoteFileRequest } from '../../shared/annex-files';
 
 /**
  * After this machine pairs with a peer as its satellite, or forgets it, that peer
@@ -29,6 +36,10 @@ function sendChecked(satelliteId: string, message: Record<string, unknown>): voi
 }
 
 export function registerAnnexClientHandlers(): void {
+  ipcMain.handle(IPC.ANNEX_CLIENT.PROJECT_MANAGEMENT, withValidatedArgs([stringArg(), stringArg(), objectArg()], (_event, machine, operation, input) => {
+    if (!['add', 'preview', 'close', 'settings', 'update'].includes(operation)) throw new Error('Unknown project operation');
+    return annexClient.requestProjectManagement(machine, operation as import('../../shared/remote-project-management').ProjectManagementOperation, input as Record<string, unknown>);
+  }));
   ipcMain.handle(IPC.ANNEX_CLIENT.GET_APP_SETTINGS, withValidatedArgs([stringArg()], (_event, fingerprint) => annexClient.requestAppSettings(fingerprint)));
   ipcMain.handle(IPC.ANNEX_CLIENT.PATCH_APP_SETTINGS, withValidatedArgs([stringArg(), objectArg()], async (event, fingerprint, input) => {
     if (!BrowserWindow.fromWebContents(event.sender) || !event.senderFrame || event.senderFrame !== event.sender.mainFrame) throw new Error('App settings require a local Clubhouse window.');
@@ -222,6 +233,32 @@ export function registerAnnexClientHandlers(): void {
       ...(typeof (opts as { limit?: unknown } | undefined)?.limit === 'number' && { limit: (opts as { limit: number }).limit }),
     }),
   ));
+  ipcMain.handle(IPC.ANNEX_CLIENT.MOBILE_READ, withValidatedArgs(
+    [stringArg(), stringArg(), stringArg({ optional: true })],
+    (_event, satelliteId, resource, id) => annexClient.requestMobileRead(satelliteId, resource, id),
+  ));
+  ipcMain.handle(IPC.ANNEX_CLIENT.CHAT_ANSWER, withValidatedArgs(
+    [stringArg(), objectArg()],
+    (_event, satelliteId, command) => annexClient.answerRemoteChatInteraction(satelliteId, command as Record<string, unknown>),
+  ));
+  ipcMain.handle(IPC.ANNEX_CLIENT.HELPER_ANSWER, withValidatedArgs(
+    [stringArg(), stringArg(), stringArg(), booleanArg({ optional: true })],
+    (_event, satelliteId, requestId, answer, force) => {
+      if (answer !== 'approve' && answer !== 'decline') throw new Error('Unsupported helper answer');
+      return annexClient.answerRemoteHelperRequest(satelliteId, requestId, answer, force);
+    },
+  ));
+  ipcMain.handle(IPC.ANNEX_CLIENT.RUNTIME_INFO, withValidatedArgs(
+    [stringArg(), stringArg()],
+    (_event, satelliteId, agentId) => annexClient.requestRuntimeInfo(satelliteId, agentId),
+  ));
+  ipcMain.handle(IPC.ANNEX_CLIENT.RUNTIME_SWITCH, withValidatedArgs(
+    [stringArg(), stringArg(), stringArg(), stringArg({ optional: true })],
+    (_event, satelliteId, agentId, mode, expectedRuntime) => {
+      if (mode !== 'chat' && mode !== 'terminal' || expectedRuntime !== undefined && expectedRuntime !== 'chat' && expectedRuntime !== 'terminal') throw new Error('Invalid runtime');
+      return annexClient.requestRuntimeSwitch(satelliteId, agentId, mode as RuntimeMode, expectedRuntime as RuntimeMode | undefined);
+    },
+  ));
   ipcMain.handle(IPC.ANNEX_CLIENT.CHAT_COMMAND, withValidatedArgs(
     [stringArg(), objectArg()],
     (_event, satelliteId, command) => annexClient.sendChatCommand(satelliteId, command as Record<string, unknown>),
@@ -246,6 +283,49 @@ export function registerAnnexClientHandlers(): void {
     annexClient.forgetAllSatellites();
     // Members also had connections to this machine: cut those too.
     for (const fingerprint of forgotten) noLongerController(fingerprint);
+  });
+
+  ipcMain.handle(IPC.ANNEX_CLIENT.FILE_OPERATION, withValidatedArgs(
+    [stringArg(), stringArg(), objectArg<RemoteFileRequest>()],
+    (_event, satelliteId, projectId, request) => annexClient.requestFileOperation(satelliteId, projectId, request),
+  ));
+
+  ipcMain.handle(IPC.ANNEX_CLIENT.HUMAN_ACTIONS, async (event, host: string, action: string, value?: unknown) => {
+    if (!BrowserWindow.fromWebContents(event.sender) || !event.senderFrame || event.senderFrame !== event.sender.mainFrame) throw new Error('actions_human_window_required');
+    stringArg({ minLength: 1, maxLength: 256 })(host, 'host');
+    if (action === 'catalog') return annexClient.requestActionsCatalog(host);
+    if (action === 'admission') return annexClient.requestActionsAdmission(host);
+    if (action === 'history' || action === 'status') {
+      stringArg({ minLength: 1, maxLength: 200 })(value, 'id');
+      return action === 'history' ? annexClient.requestActionsHistory(host, value as string) : annexClient.requestActionsOutcome(host, value as string);
+    }
+    if (action === 'submit') {
+      objectArg<RemoteActionIntent>()(value, 'intent');
+      return annexClient.submitActionsIntent(host, value as RemoteActionIntent);
+    }
+    throw new Error('invalid_actions_request');
+  });
+
+  ipcMain.handle(IPC.ANNEX_CLIENT.MARKETPLACE, async (event, host: string, action: string, value?: unknown) => {
+    if (!BrowserWindow.fromWebContents(event.sender) || !event.senderFrame || event.senderFrame !== event.sender.mainFrame) throw new Error('marketplace_local_human_surface_required');
+    stringArg({ maxLength: 256 })(host, 'host');
+    if (action === 'catalog') return annexClient.requestMarketplaceCatalog(host);
+    if (action === 'status') { stringArg({ maxLength: 80 })(value, 'operation'); return annexClient.requestMarketplaceStatus(host, value as string); }
+    if (action === 'submit') {
+      objectArg<RemoteMarketplaceIntent>()(value, 'intent');
+      return annexClient.requestMarketplaceSubmit(host, value as RemoteMarketplaceIntent);
+    }
+    throw new Error('invalid_marketplace_action');
+  });
+
+  ipcMain.handle(IPC.ANNEX_CLIENT.HUMAN_HELPER_SETTINGS, async (event, host: string, action: string, value?: unknown) => {
+    if (!BrowserWindow.fromWebContents(event.sender) || !event.senderFrame || event.senderFrame !== event.sender.mainFrame) throw new Error('helper_settings_human_window_required');
+    stringArg({ minLength: 1, maxLength: 256 })(host, 'host');
+    if (action === 'read') return annexClient.requestHelperSettings(host);
+    if (action === 'admission') return annexClient.requestHelperSettingsAdmission(host);
+    if (action === 'status') { stringArg({ minLength: 1, maxLength: 200 })(value, 'operation'); return annexClient.requestHelperSettingsOutcome(host, value as string); }
+    if (action === 'submit') { objectArg<HelperSettingsIntent>()(value, 'intent'); return annexClient.submitHelperSettingsIntent(host, value as HelperSettingsIntent); }
+    throw new Error('invalid_helper_settings_request');
   });
 
   // File system proxy: read file tree from satellite
@@ -297,6 +377,11 @@ export function registerAnnexClientHandlers(): void {
   ));
 
   // Git proxy: execute git operation on satellite
+  ipcMain.handle(IPC.ANNEX_CLIENT.OPERATION_RECEIPT, withValidatedArgs(
+    [stringArg(), stringArg()],
+    (_event, satelliteId, id) => annexClient.requestOperationReceipt(satelliteId, id),
+  ));
+
   ipcMain.handle(IPC.ANNEX_CLIENT.GIT_OPERATION, withValidatedArgs(
     [stringArg(), stringArg(), objectArg()],
     async (_event, satelliteId, projectId, params) => {
@@ -486,4 +571,42 @@ export function registerAnnexClientHandlers(): void {
       return annexClient.requestGroupProjectSetRole(satelliteId, groupProjectId, agentId, role, mode);
     },
   ));
+  ipcMain.handle(IPC.ANNEX_CLIENT.HOST_AVAILABILITY, async (event, rawTarget: unknown, rawChange?: unknown) => {
+    const frame = event.senderFrame;
+    const controller = new AbortController();
+    const retired = () => controller.abort();
+    const current = () => {
+      if (controller.signal.aborted || !BrowserWindow.fromWebContents(event.sender) || !frame || frame !== event.sender.mainFrame) throw new Error('availability_human_window_required');
+    };
+    current();
+    const target = parseHostAvailabilityTarget(rawTarget);
+    const change = rawChange === undefined ? undefined : parseHostAvailabilityChange(rawChange);
+    if (!target || change === null) throw new Error('invalid_availability_change');
+    event.sender.once('destroyed', retired);
+    try {
+      if (target.kind === 'remote') return change ? await annexClient.patchHostAvailability(target.fingerprint, change, controller.signal)
+        : await annexClient.requestHostAvailability(target.fingerprint, controller.signal);
+      const host = await import('../services/host-availability-host');
+      current();
+      if (change) return await withSettingsSurface('ui', undefined, () => host.changeHostAvailability(change, current));
+      const result = host.hostAvailability.read(); current(); return result;
+    } finally { event.sender.off('destroyed', retired); }
+  });
+
+  ipcMain.handle(IPC.ANNEX_CLIENT.STARTUP_STATUS, async (event, fingerprint: unknown) => {
+    if (typeof fingerprint !== 'string' || !fingerprint || fingerprint.length > 256) throw new Error('invalid_startup_target');
+    const frame = event.senderFrame, controller = new AbortController();
+    const current = () => {
+      if (controller.signal.aborted || !BrowserWindow.fromWebContents(event.sender) || !frame || frame !== event.sender.mainFrame) throw new Error('startup_human_window_required');
+    };
+    current();
+    const retired = () => controller.abort();
+    event.sender.once('destroyed', retired);
+    try {
+      const { probeStartupStatus } = await import('../services/annex-startup-probe');
+      current();
+      const result = await probeStartupStatus(fingerprint, current, controller.signal);
+      current(); return result;
+    } finally { event.sender.off('destroyed', retired); }
+  });
 }

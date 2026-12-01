@@ -8679,6 +8679,8 @@
           "chat.queue.remove",
           "agent.start",
           "agent.stop",
+          "agent.restart",
+          "dispatcher.restart",
           "agent.spawn",
           "agent.create",
           "agent.update",
@@ -8766,6 +8768,9 @@
             "opened": "grant_request:opened",
             "resolved": "grant_request:resolved"
           },
+          "reviewFeatures": [
+            "delete-review-mode"
+          ],
           "snapshotField": "grantRequests",
           "version": 1
         },
@@ -8773,6 +8778,10 @@
           "commands": [
             "helper.approve",
             "helper.decline"
+          ],
+          "followUps": [
+            "recheck",
+            "sleep"
           ],
           "snapshotField": "helperRequests",
           "version": 1
@@ -8931,6 +8940,14 @@
         "projectLinks": {
           "event": "project-links:changed",
           "snapshotField": "projectLinks",
+          "version": 1
+        },
+        "projectManagement": {
+          "add": "/api/v1/mobile/projects/add",
+          "approval": "grant.answer",
+          "close": "/api/v1/mobile/projects/{projectId}/close",
+          "preview": "/api/v1/mobile/projects/{projectId}/close-preview",
+          "settings": "/api/v1/mobile/projects/{projectId}/settings",
           "version": 1
         },
         "projectState": {

@@ -51,6 +51,8 @@ import { registerPluginHandlers } from './plugin-handlers';
 import { registerProcessHandlers } from './process-handlers';
 import { registerWindowHandlers } from './window-handlers';
 import { registerAnnexHandlers, maybeStartAnnex, maybeStartAnnexClient } from './annex-handlers';
+import { registerAnnexStatusHandlers } from './annex-status-handlers';
+vi.mock('./annex-status-handlers', () => ({ registerAnnexStatusHandlers: vi.fn() }));
 import { registerMarketplaceHandlers } from './marketplace-handlers';
 import { registerGoobersHandlers } from './goobers-handlers';
 import { registerBuiltinProviders } from '../orchestrators';
@@ -78,6 +80,7 @@ describe('registerAllHandlers', () => {
     expect(registerProcessHandlers).toHaveBeenCalled();
     expect(registerWindowHandlers).toHaveBeenCalled();
     expect(registerAnnexHandlers).toHaveBeenCalled();
+    expect(registerAnnexStatusHandlers).toHaveBeenCalledTimes(1);
     expect(registerMarketplaceHandlers).toHaveBeenCalled();
     expect(registerGoobersHandlers).toHaveBeenCalled();
     expect(registerDefaultBroadcastPolicies).toHaveBeenCalled();

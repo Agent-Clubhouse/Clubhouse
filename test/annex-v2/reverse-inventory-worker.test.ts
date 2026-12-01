@@ -26,6 +26,7 @@ describe.runIf(process.env.CLUBHOUSE_ANNEX_INVENTORY_PEER === '1')('isolated ful
         case 'cancelRead': return peer.cancelRead();
         case 'probe': return peer.probe(params as Parameters<typeof peer.probe>[0]);
         case 'chat': return peer.chat(params as Parameters<typeof peer.chat>[0]);
+        case 'answerChat': return peer.answerChat(params as Parameters<typeof peer.answerChat>[0]);
         case 'chatOutcome': return peer.chatOutcome(params as Parameters<typeof peer.chatOutcome>[0]);
         case 'cancellableWrite': return peer.cancellableWrite(params as Parameters<typeof peer.cancellableWrite>[0]);
         case 'cancelWrite': return peer.cancelWrite();
@@ -52,6 +53,8 @@ describe.runIf(process.env.CLUBHOUSE_ANNEX_INVENTORY_PEER === '1')('isolated ful
         case 'projectPin': return peer.projectPin(params as boolean);
         case 'projectInactive': return peer.projectInactive(params as boolean);
         case 'createNetworkGroup': return peer.createNetworkGroup(params as Parameters<typeof peer.createNetworkGroup>[0]);
+        case 'networkFlushWrites': return peer.networkFlushWrites();
+        case 'networkGrantAsks': return peer.networkGrantAsks();
         case 'networkGroup': return peer.networkGroup(params as string);
         case 'networkPost': return peer.networkPost(params as Parameters<typeof peer.networkPost>[0]);
         case 'networkUpdate': return peer.networkUpdate(params as Parameters<typeof peer.networkUpdate>[0]);

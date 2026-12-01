@@ -1,3 +1,4 @@
+import { deleteReviewError } from '../../shared/delete-agents';
 /**
  * The user's answer to a Clubhouse permission request (#2970). Only the
  * user's own surfaces call this: Needs you, and `grant.answer` (#3205) from
@@ -11,6 +12,7 @@
  * Either way the agent is told, if it is running.
  */
 
+import { answerBrowserEvaluateApproval } from './browser-evaluate-approval';
 import { GRANT_ACTION_LABELS } from '../../shared/agent-grant-changes';
 import type { GrantRequest, GrantRequestAnswer } from '../../shared/grant-requests';
 import { setAgentGrant } from './agent-grants-service';
@@ -40,8 +42,13 @@ function what(request: GrantRequest): string {
   return `${GRANT_ACTION_LABELS[action] ?? action} (${action}) on ${request.where}`;
 }
 
-export async function answerGrantRequest(requestId: string, allow: boolean, updateMode?: import('../../shared/app-update').AppUpdateMode, assertAuthorized?: () => void): Promise<GrantRequestAnswer> {
+export async function answerGrantRequest(requestId: string, allow: boolean, updateMode?: import('../../shared/app-update').AppUpdateMode, assertAuthorized?: () => void, reviewedDigest?: string): Promise<GrantRequestAnswer> {
   const pending = peekGrantRequest(requestId);
+  if (pending && deleteReviewError(pending.deleteReview, pending.toolName)) return { ok: false, error: 'This deletion review is invalid.' };
+  if (pending?.browserEvaluateReview) {
+    if (updateMode !== undefined) return { ok: false, error: 'This request is not an update approval.' };
+    return answerBrowserEvaluateApproval(requestId, allow, reviewedDigest, assertAuthorized);
+  }
   if (pending?.deleteReview || pending?.remoteCreateReview) {
     const { surface, actorId } = currentSettingsOrigin();
     if (surface !== 'ui' && !(assertAuthorized && actorId && (surface === 'annex_desktop' || surface === 'mobile'))) {

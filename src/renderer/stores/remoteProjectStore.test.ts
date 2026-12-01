@@ -43,6 +43,20 @@ function makeSnapshot(overrides: Partial<SatelliteSnapshot> = {}): SatelliteSnap
 }
 
 describe('remoteProjectStore', () => {
+  it('#3998 keeps safe durable/Dispatcher recovery fields and tolerates legacy snapshots', () => {
+    const snapshot = makeSnapshot();
+    const recovery = { version: 1, attemptId: '00000000-0000-4000-8000-000000000001', providerId: 'claude-code', state: 'login_required', observedAt: 1 } as const;
+    snapshot.agents['proj-1'][0].providerRecovery = recovery;
+    snapshot.dispatcher = { agent: { ...snapshot.agents['proj-1'][0], id: 'dispatcher', projectId: '__dispatcher__', providerRecovery: recovery } } as never;
+    useRemoteProjectStore.getState().applySatelliteSnapshot('recovery-host', 'Host', snapshot);
+    expect(useRemoteProjectStore.getState().remoteAgents[namespacedAgentId('recovery-host', 'agent-1')].providerRecovery).toEqual(recovery);
+    expect(useRemoteProjectStore.getState().remoteAgents[namespacedAgentId('recovery-host', 'dispatcher')].providerRecovery).toEqual(recovery);
+    expect(useRemoteProjectStore.getState().remoteAgents[namespacedAgentId('recovery-host', 'agent-2')].providerRecovery).toBeUndefined();
+    snapshot.agents['proj-1'][0].providerRecovery = { ...recovery, rawHint: 'private fixture text' } as never;
+    useRemoteProjectStore.getState().applySatelliteSnapshot('recovery-host', 'Host', snapshot);
+    expect(useRemoteProjectStore.getState().remoteAgents[namespacedAgentId('recovery-host', 'agent-1')].providerRecovery).toBeUndefined();
+  });
+
   beforeEach(() => {
     // Reset store state
     useRemoteProjectStore.setState({
