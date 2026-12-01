@@ -101,6 +101,23 @@ export function currentRemoteCaller(): RemoteCaller | undefined {
   return remoteCallers.getStore();
 }
 
+/** Main-only recipient authority for a running wire handler, never a model-supplied token. */
+export function captureRemoteCallAdmission(targetId: string, tool: string, args: Record<string, unknown> = {}): (() => boolean) | undefined {
+  const caller = currentRemoteCaller();
+  if (!caller) return undefined;
+  const publication = captureControllerPublication(caller.machineId);
+  const trust = () => { const peer = annexPeers.listPeers().find(p => p.fingerprint.toLowerCase() === caller.machineId); return peer && JSON.stringify([annexPeers.trustOf(peer), peer.kind]); };
+  const originalTrust = trust();
+  const needsMessage = tool === WAKE_TOOL && args.message !== undefined && args.message !== null;
+  const from: ConnectionEnd = { agentId: caller.agentId, machineId: caller.machineId };
+  const to: ConnectionEnd = { agentId: targetId };
+  const direction = deliveryHash(getConnectionDirection(from, to));
+  return () => !!originalTrust && trust() === originalTrust && publication.current() && AGENT_CALL_TOOLS.has(tool)
+    && direction === deliveryHash(getConnectionDirection(from, to))
+    && directPermission(caller.machineId, caller.agentId, targetId, tool, true)
+    && (!needsMessage || directPermission(caller.machineId, caller.agentId, targetId, 'send_message', true));
+}
+
 // ── Transport and the tool runner (set at startup; tests set fakes) ────────
 
 export interface AgentCallTransport {
@@ -391,20 +408,26 @@ export function getDelivery(callerId: string, callId: string): AnnexDeliveryStat
  * A wire call to an agent on another machine. Called once this machine's checks
  * passed; the other machine checks it again against its own store.
  */
-export async function forwardAgentCall(callerId: string, targetId: string, targetName: string, tool: string, args: Record<string, unknown>, now = Date.now(), context?: AnnexCallContext): Promise<McpToolResult> {
+export async function forwardAgentCall(callerId: string, targetId: string, targetName: string, tool: string, args: Record<string, unknown>, now = Date.now(), context?: AnnexCallContext, authorize?: () => boolean): Promise<McpToolResult> {
   const router = federationRequestRouter();
   if (tool === 'hand_off_request' && router) return router.offer(callerId, targetId, args);
-  return forwardPreparedAgentCall(callerId, targetId, targetName, tool, args, now, context, undefined, undefined, () => router?.cause(callerId, args));
+  return forwardPreparedAgentCall(callerId, targetId, targetName, tool, args, now, context, undefined, undefined, () => router?.cause(callerId, args), authorize);
 }
 
 /** Main-only transport entry. A model never supplies the causal context or prepared envelope. */
 export async function forwardPreparedAgentCall(callerId: string, targetId: string, targetName: string, tool: string, args: Record<string, unknown>, now = Date.now(), context?: AnnexCallContext, prepared?: (id: string) => void,
-  direct?: { authorization: { policyHash: string }; current(): boolean }, resolveCause?: () => AnnexCallContext | undefined): Promise<McpToolResult> {
+  direct?: { authorization: { policyHash: string }; current(): boolean }, resolveCause?: () => AnnexCallContext | undefined, authorize?: () => boolean): Promise<McpToolResult> {
   const { agentId: to } = parseAgentAddress(targetId);
   const machine = remoteMachineOf(targetId);
   const self = selfFingerprint();
   if (!machine || !self || !transport) return text('That agent is on another machine, which this one is not connected to.', true);
   const machineName = transport.machineName(machine) ?? 'the other computer';
+  if (authorize) {
+    const check = authorize;
+    const trust = () => { const peer = annexPeers.listPeers().find(p => p.fingerprint.toLowerCase() === machine); return peer && JSON.stringify([annexPeers.trustOf(peer), peer.kind]); };
+    const originalTrust = trust();
+    authorize = () => !!originalTrust && trust() === originalTrust && check();
+  }
   if (!isNetworkComputer(machine)) return text(`${machineName} is not in this computer's Annex Network, so its agents can't be reached from here.`, true);
   if (context !== undefined && !validContext(context)) return text('The trusted Annex causal context is invalid.', true);
   args = structuredClone(args);
@@ -480,10 +503,16 @@ export async function forwardPreparedAgentCall(callerId: string, targetId: strin
     if (READ_TOOLS.has(tool)) return text(JSON.stringify({ status: 'offline', running: false, message: `${targetName} is on ${machineName}, which is offline.` }, null, 2));
     return text(`${targetName} is on ${machineName}, which is offline, so this can't be done now.`, true);
   }
-  return send(machine, body, machineName);
+  return send(machine, body, machineName, authorize);
 }
 
-async function send(machine: string, body: AgentCallBody, machineName: string): Promise<McpToolResult> {
+async function send(machine: string, body: AgentCallBody, machineName: string, authorize?: () => boolean): Promise<McpToolResult> {
+  const allowed = () => {
+    try { return !authorize || authorize(); }
+    catch { return false; /* telemetry-exempt: an unreadable current grant cannot authorize dispatch. */ }
+  };
+  const revoked = () => text(JSON.stringify({ status: 'not_sent', callId: body.callId, error: 'authorization_changed' }), true);
+  if (!allowed()) return revoked();
   if (!READ_TOOLS.has(body.tool)) {
     const store = deliveries;
     const generation = lifecycle;
@@ -512,7 +541,7 @@ async function send(machine: string, body: AgentCallBody, machineName: string): 
     // under a replacement pairing, service, or connection permission.
     if (generation !== lifecycle || store !== deliveries || owner !== transport || self !== selfFingerprint() || !owner?.connected(machine)
       || !directMember(machine) || deliveryHash(body.epoch) !== deliveryHash(outgoingEpoch(machine))
-      || direction !== deliveryHash(getConnectionDirection(from, to))) {
+      || direction !== deliveryHash(getConnectionDirection(from, to)) || !allowed()) {
       return text(JSON.stringify({ status: 'not_sent', callId: body.callId, error: 'authorization_changed' }), true);
     }
   }
@@ -942,6 +971,9 @@ export async function receiveAgentCall(senderMachine: string, raw: unknown, now 
   // The same answer whether or not the agent exists, as for local wires.
   if (!dispatcher && !direction?.link && !direction?.cardLink && !activeAgentLinks(direction).length) return { status: 403, error: 'not_connected', message: 'That agent is not connected to you on its computer.' };
   if (!dispatcher && direction?.disabledTools.includes(body.tool)) return { status: 403, error: 'tool_denied', message: `${body.tool} is turned off on this connection.` };
+  if (!dispatcher && body.tool === WAKE_TOOL && body.args.message !== undefined && body.args.message !== null && direction?.disabledTools.includes('send_message')) {
+    return { status: 403, error: 'tool_denied', message: 'Sending a first prompt is turned off on this connection.' };
+  }
   if (federationDirection(from, { agentId: to.agentId }) && !FEDERATION_TOOLS.has(body.tool)) return { status: 403, error: 'tool_denied', message: 'That tool is fixed off on controller connections.' };
   const key = `${machine}/${deliveryHash(currentEpoch)}/${body.callId}`;
   const hash = payloadHash(body);
