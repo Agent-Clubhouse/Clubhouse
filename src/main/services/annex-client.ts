@@ -1,4 +1,4 @@
-import { UPDATE_RECOVERY_PATH, isUpdateRecoveryAction, type UpdateRecovery, type UpdateRecoveryAction } from '../../shared/annex-update-recovery';
+import { UPDATE_RECOVERY_PATH, isUpdateRecovery, isUpdateRecoveryAction, type UpdateRecovery, type UpdateRecoveryAction } from '../../shared/annex-update-recovery';
 import { OPERATION_REFUSAL_HEADER } from '../../shared/operation-receipt';
 import { AnnexOperationClient } from './annex-operation-client';
 import { APPROVAL_FEATURES, APPROVAL_FEATURES_HEADER } from '../../shared/approval-features';
@@ -2883,7 +2883,7 @@ type SatelliteRequest = annexControl.ControlRequestInput & {
 function updateRecoveryDirectReady(sat: SatelliteConnectionInternal | undefined): sat is SatelliteConnectionInternal {
   const peer = sat && annexPeers.getPeer(sat.fingerprint);
   return !!sat && !!peer && !annexPeers.peerNeedsPairing(peer) && !sat.needsPairing && controllerReadsRunning && (sat.state === 'connected'
-    || (sat.state === 'disconnected' && ['incompatible', 'incompatible-local', 'incompatible-remote'].includes(sat.problem?.code ?? '')));
+    || ((sat.state === 'disconnected' || sat.state === 'connecting') && ['incompatible', 'incompatible-local', 'incompatible-remote'].includes(sat.problem?.code ?? '')));
 }
 
 function fixedUpdateRecoveryRequest(input: SatelliteRequest): boolean {
@@ -3386,8 +3386,8 @@ export async function requestUpdateRecovery(fingerprint: string, action?: Update
   const read = async (): Promise<UpdateRecovery> => {
     const response = await requestSatelliteRaw(fingerprint, { method: 'GET', path: UPDATE_RECOVERY_PATH, timeoutMs: 15_000, maxResponseBytes: 128 * 1024, updateRecovery: true, signal });
     if (response.status !== 200) throw new Error('This host does not offer update recovery, or refused access. Update it locally if needed.');
-    const state = JSON.parse(response.body.toString('utf8')) as UpdateRecovery;
-    if (state?.version !== 1 || typeof state.epoch !== 'string' || state.machine?.fingerprint.toLowerCase() !== fingerprint.toLowerCase() || !state.update) throw new Error('Invalid host update recovery response');
+    const state: unknown = JSON.parse(response.body.toString('utf8'));
+    if (!isUpdateRecovery(state) || state.machine.fingerprint.toLowerCase() !== fingerprint.toLowerCase()) throw new Error('Invalid host update recovery response');
     return state;
   };
   const state = await read();
