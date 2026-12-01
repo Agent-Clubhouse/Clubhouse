@@ -103,7 +103,8 @@ function PopoutAgentBody({ agent }: { agent: Agent }) {
   const flag = useChatFlag();
   const runtime = useAgentRuntimeInfo(agent, flag !== null);
   // Only once it's known the agent isn't in chat, so the chat toolbar and this one never both show.
-  const terminalToolbar = isRunning && flag !== null && runtime !== null && !runtime.chat;
+  const terminalToolbar = isRunning && flag !== null && runtime !== null && !runtime.chat
+    && !(isRemoteAgentId(agent.id) && agent.executionMode === 'chat');
 
   return (
     <div className="relative w-full h-full flex flex-col" data-testid="popout-agent-view">

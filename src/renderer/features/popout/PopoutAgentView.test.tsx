@@ -1,5 +1,6 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import { render, screen, fireEvent } from '@testing-library/react';
+import { useAnnexClientStore } from '../../stores/annexClientStore';
 import { useRemoteProjectStore } from '../../stores/remoteProjectStore';
 import { PopoutAgentView } from './PopoutAgentView';
 import { resetChatFlagCache } from '../agents/chat/AgentRuntimePane';
@@ -61,6 +62,18 @@ describe('PopoutAgentView', () => {
     window.clubhouse.window.focusMain = vi.fn().mockResolvedValue(undefined);
     resetChatFlagCache();
     window.clubhouse.app.getExperimentalSettings = vi.fn(async () => ({ chat: false })) as typeof window.clubhouse.app.getExperimentalSettings;
+  });
+
+  it('renders a running remote chat with one toolbar', async () => {
+    const remote = { id: 'remote||sat||durable_chat', projectId: 'remote||sat||p', name: 'Remote', kind: 'durable', status: 'running', color: 'red', orchestrator: 'codex-cli', executionMode: 'chat' } as const;
+    useRemoteProjectStore.setState({ remoteAgents: { [remote.id]: remote } });
+    useAnnexClientStore.setState({ satellites: [{ id: 'sat', alias: 'Studio' }] } as never);
+    window.clubhouse.annexClient.chatPage = vi.fn(async () => ({ events: chatFixture('codex', 'conversation').map(e => ({ ...e, agentId: 'durable_chat' })), state: 'idle' })) as never;
+    render(<PopoutAgentView agentId={remote.id} projectId={remote.projectId} />);
+    expect(await screen.findByTestId('chat-view')).toHaveAttribute('data-view-context', 'popout');
+    expect(screen.getByTestId('chat-remote-machine')).toHaveTextContent('On Studio');
+    expect(screen.getAllByTestId('agent-pane-toolbar')).toHaveLength(1);
+    expect(screen.queryByTestId('agent-terminal')).not.toBeInTheDocument();
   });
 
   it('renders a remote sleeping agent from the remote catalog', () => {
