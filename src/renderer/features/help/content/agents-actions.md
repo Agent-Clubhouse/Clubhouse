@@ -26,12 +26,12 @@ A delay is a trailing debounce in whole **seconds or minutes**, up to one week. 
 
 Terminal turn events depend on the CLI's hooks. Claude reports prompt starts, completed and failed turns, and compaction. Codex reports prompt starts, completed and interrupted turns, and compaction. Copilot reports completed turns only, with no failed or interrupted turns. Claude interruptions have no hook. Tool errors and session exits are not turn failures or turn completions.
 
-A turn reports one ending, the first the provider sends; a failure reported after a completed ending isn't shown.
+A turn reports one ending, the first the CLI sends; a failure reported after a completed ending isn't shown.
 
-Claude failure events include only a recognized error category, not free-form provider details that could contain session content or credentials.
+Claude failure events include only a recognized error category, not free-form CLI details that could contain session content or credentials.
 
 Clubhouse preserves existing hook settings. Invalid or commented JSON and customized Clubhouse callback groups require manual review before the agent can start; they are not overwritten.
-Headless quick agents report one turn end per run, including empty output, process failures, stops and replacements. A provider failure is a failed turn even if the process exits successfully. Error events contain only a category, not prompts, output or error content.
+Headless quick agents report one turn end per run, including empty output, process failures, stops and replacements. A failure the CLI reports is a failed turn even if the process exits successfully. Error events contain only a category, not prompts, output or error content.
 
 **A quick agent finishes** (`agent.quick_finished`) fires once when its run ends, with a completed, failed or cancelled outcome. The app event includes its name, starter (you, an agent or an Action), parent when present, project and duration. It does not include prompts or output. Watching a quick agent uses `agent.read` on that quick agent, including for project sources. Its parent counts as the `my_helper` relation, as with durable helpers. Actions you create use your own access. Minimal quick-run identity and permission scope stay available locally for up to one week so delayed delivery can recheck access, and are not saved in actions.json. Delayed waits keep the source agent's id so the read check still applies after relaunch.
 
@@ -86,7 +86,7 @@ Agent-owned device actions require `device.read` set to Allow when admitted and 
 ## Steps
 
 - **Wake an agent**, with an optional **Task**. It resumes the agent's last session, the same as waking it by hand.
-- **Message an agent.** If it is busy, **Queue for the next turn** is the default. **Steer the current turn** uses the same mid-turn delivery path as your own messages. When the provider cannot steer, it falls back to queue. A sleeping agent is woken with the message.
+- **Message an agent.** If it is busy, **Queue for the next turn** is the default. **Steer the current turn** uses the same mid-turn delivery path as your own messages. When the CLI cannot steer, it falls back to queue. A sleeping agent is woken with the message.
 - **Start a quick agent** in a project folder or in another agent's worktree. It shows in the sidebar named after the action. Agent steps run with Full access and without a window, even if the project starts quick agents in a terminal, so a scheduled run never stops to ask. An agent can have actions that start quick agents only if it runs with Full access itself and is allowed to start helpers. The Dispatcher's actions can't start them.
 - **Put an agent to sleep.** A chat agent in the middle of a turn gets up to 10 minutes to finish first.
 - **Notify me.** A Clubhouse notification, following Settings > Notifications & alerts.
@@ -96,9 +96,9 @@ An action has at most three steps. Steps stop at the first one that couldn't run
 
 A message step can also go to a durable agent on another computer in your Annex Network, shown as the agent's name and its computer. That works for an action an agent or the Dispatcher owns, over an active connection that allows sending messages, with the owner's permission to message connected agents set to **Allow**. Steering, **Keep only the latest queued message** and a maximum wait aren't available for it, and the run records that the other computer accepted the message, not that the agent read it.
 
-A quick-agent step can use **Auto** with easy, medium or hard difficulty (medium by default). It uses the same provider selection, quota checks and model mappings as helpers in **Settings > Smart routing**. Its routing receipt appears in recent runs. If Smart routing is off or no provider can run it, the step says why and does not start. An explicit provider stays explicit. Steps saved without a provider still use the project's provider.
+A quick-agent step can use **Auto** with easy, medium or hard difficulty (medium by default). It uses the same CLI selection, quota checks and model mappings as helpers in **Settings > Smart routing**. Its routing receipt appears in recent runs. If Smart routing is off or no CLI can run it, the step says why and does not start. An explicit CLI stays explicit. Steps saved without a CLI still use the project's CLI.
 
-An agent-owned action also follows its owner's Smart routing setting, checked again before the provider is chosen. Your actions follow the app and project settings.
+An agent-owned action also follows its owner's Smart routing setting, checked again before the CLI is chosen. Your actions follow the app and project settings.
 
 Message steps can enable **Keep only the latest queued message**. A newer queued message from the same action replaces its older undelivered messages. Messages from other actions and your own messages are not replaced. This is off by default.
 
@@ -106,7 +106,7 @@ Message steps can enable **Keep only the latest queued message**. A newer queued
 
 ## When an action can't run
 
-You get a notice only when an action couldn't do its job: an agent couldn't wake or start, a provider isn't installed, a target is gone, or the action is no longer allowed to do a step. The reason shows on the action's row and card. There are no retries; the next run happens as usual.
+You get a notice only when an action couldn't do its job: an agent couldn't wake or start, a CLI isn't installed, a target is gone, or the action is no longer allowed to do a step. The reason shows on the action's row and card. There are no retries; the next run happens as usual.
 
 If an agent an action uses is deleted, the action turns off and says why.
 
