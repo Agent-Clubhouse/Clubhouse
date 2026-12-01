@@ -1,6 +1,6 @@
 import { previewProjectReset, resetProjectDirectory, readRemoteProjectDefaults, validateRemoteDefaultsPatch, saveRemoteProjectDefaults } from './project-maintenance';
 import { listProjectImportsForUser, cancelProjectImportForUser } from './project-import/user-operations';
-import type { RemoteProjectDefaults } from '../../shared/remote-project-management';
+import { REMOTE_PROJECT_ICON_MAX_DATA_URL_CHARS, type RemoteProjectDefaults } from '../../shared/remote-project-management';
 import { AGENT_COLORS } from '../../shared/name-generator';
 import { hostname } from 'node:os';
 import { createHash } from 'node:crypto';
@@ -11,7 +11,7 @@ import * as projects from './project-store';
 import { checkProjectFolder, describeFolderGit, registerProjectFolder } from './project-add';
 import { awakeCloseRefusal, closeRefusesAwake, closeRefusesRisk, previewCloseProject } from './clubhouse-mcp/tools/project-close-tools';
 import { grantsFromFacts } from './agent-grants-service';
-import { getDispatcherAgentId, getDispatcherState } from './dispatcher/dispatcher-service';
+import { getDispatcherAgentId } from './dispatcher/dispatcher-service';
 import { getDispatcherPath } from './dispatcher/dispatcher-paths';
 import { callKey, consumeCallApprovalScope, recordGrantRequest, peekGrantRequest } from './grant-requests';
 import type { AnnexPrincipal } from './annex-authorizer';
@@ -49,7 +49,7 @@ export async function manageRemoteProject(principal: AnnexPrincipal, operation: 
   let targetPath = project?.path;
   let defaults: RemoteProjectDefaults | undefined;
   if (operation === 'add') {
-    const folder = await checkProjectFolder(typeof input.path === 'string' ? input.path.trim() : '');
+    const folder = await checkProjectFolder(typeof input.path === 'string' ? input.path : '');
     if (folder.ok === false) return refused(folder.reason, folder.message);
     targetPath = folder.path;
     const existing = await projects.findByPath(targetPath);
@@ -82,7 +82,7 @@ export async function manageRemoteProject(principal: AnnexPrincipal, operation: 
     for (const field of ['color', 'orchestrator'] as const) if (input[field] !== undefined && !(field === 'orchestrator' && input[field] === null) && typeof input[field] !== 'string') return refused('invalid_settings', `${field} must be a string.`);
     if (input.color !== undefined && !AGENT_COLORS.some(color => color.id === input.color)) return refused('invalid_color', 'Choose a project palette color.');
     if (input.orchestrator && !getAllProviders().some(p => p.id === input.orchestrator)) return refused('unknown_orchestrator', 'Choose an available CLI.');
-    if (input.icon !== undefined && input.icon !== null && (typeof input.icon !== 'string' || !/^data:image\/(png|jpeg|webp);base64,[A-Za-z0-9+/=]+$/.test(input.icon) || input.icon.length > 2 * 1024 * 1024)) return refused('invalid_icon', 'Use a PNG, JPEG or WebP icon up to 2 MB.');
+    if (input.icon !== undefined && input.icon !== null && (typeof input.icon !== 'string' || !/^data:image\/(png|jpeg|webp);base64,[A-Za-z0-9+/=]+$/.test(input.icon) || input.icon.length > REMOTE_PROJECT_ICON_MAX_DATA_URL_CHARS)) return refused('invalid_icon', 'Use a PNG, JPEG or WebP icon up to 700 KiB.');
     preview = { project, changes: { ...input, operationId: undefined, ...(typeof input.icon === 'string' && { icon: { bytes: input.icon.length, digest: createHash('sha256').update(input.icon).digest('hex') } }) } };
   }
   const actor = getDispatcherAgentId() ?? 'annex-project-management';
@@ -108,16 +108,11 @@ export async function manageRemoteProject(principal: AnnexPrincipal, operation: 
       const effect = operation === 'reset' ? 'WARNING: permanently delete .clubhouse and close the project registration.' : operation === 'close' ? 'Closing keeps agents and files; re-adding restores settings and icon.' : operation === 'save-defaults' ? 'Save only the reviewed project defaults on this computer.' : operation === 'cancel-import' ? 'Request import cancellation; preserve created files and registrations.' : 'Apply only the reviewed project changes on this computer.';
       const details = `Requested from paired device ${principal.fingerprint} on ${computer}. ${input.force === true ? 'WARNING: force permits the work at risk below. ' : ''}${effect}\n${JSON.stringify(preview, null, 2)}`;
       if (details.length > GRANT_REQUEST_DETAILS_MAX) return refused('review_too_large', 'The preview is too large for an approval card. Resolve the reported work first.', preview);
-      const registered = (await projects.peekProjectsChecked({ strict: true })).projects;
-      const state = getDispatcherState();
-      const visibleDispatcher = (state.enabled || state.running) && !!state.chatAgentId;
-      const reviewPath = visibleDispatcher ? getDispatcherPath() : project?.path ?? registered[0]?.path ?? getDispatcherPath();
       if (!authorized()) return refused('authorization_revoked', 'This device is no longer authorized.');
-      const recorded = recordGrantRequest(key, { kind: 'call', agentId: actor, agentName: 'Project management', projectPath: reviewPath, toolName, actions: asks, where: computer, details, detail: details }, Date.now(), { context, asks: asks.map(action => ({ action, where: computer })) });
+      const recorded = recordGrantRequest(key, { kind: 'call', agentId: '__app__', agentName: 'Project management', projectPath: '__app__', remoteProjectManagement: true, toolName, actions: asks, where: computer, details, detail: details }, Date.now(), { context, pendingOwner: 'annex-project-management', asks: asks.map(action => ({ action, where: computer })) });
       if (!recorded.ok) return refused('too_many_requests', 'Resolve pending approvals before requesting another.');
       if (requests.size >= 1000) requests.delete(requests.keys().next().value!);
       requests.set(receiptKey, { requestId: recorded.request.requestId, context });
-      if (!visibleDispatcher && registered.length === 0) return { status: 'queued', computer, requestId: recorded.request.requestId, preview, message: 'The review is queued but has no Needs you placement on this empty host while the Dispatcher is off. App-owned placement is pending (#3990). Nothing has changed.' };
       return { status: 'needs_approval', computer, requestId: recorded.request.requestId, preview, message: `Review this request in Needs you on ${computer} or any paired desktop or phone, then retry this same operation.` };
     }
   }

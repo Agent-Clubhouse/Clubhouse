@@ -183,7 +183,8 @@
         "sessionId",
         "requestId",
         "optionId",
-        "reviewedDigest"
+        "reviewedDigest",
+        "extras"
       ],
       "required": [
         "agentId",
