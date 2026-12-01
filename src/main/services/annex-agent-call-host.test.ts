@@ -38,7 +38,7 @@ vi.mock('./dispatcher-federation-runtime', () => ({ federatedRequests: () => ({ 
 vi.mock('./annex-agent-calls', () => ({ isNetworkComputer: () => mocks.member }));
 vi.mock('./dispatcher-federation', () => ({ remoteFederationController: () => mocks.published ? ({ enabled: mocks.controllerEnabled, agentId: mocks.controller }) : undefined }));
 vi.mock('./agent-config-reader', () => ({ readAgentConfig: mocks.configRead }));
-vi.mock('./agent-grants-store', () => ({ getAgentGrantChanges: (address: string) => address === 'reader@peer' ? mocks.projectChanges : mocks.hostOff ? { changes: [{ action: 'agent.read', target: { kind: 'any' }, mode: 'off' }, { action: 'agent.read', target: { kind: 'connected' }, mode: 'off' }] } : undefined }));
+vi.mock('./agent-grants-store', () => ({ getAgentGrantRevision: () => 'fixture-revision', getAgentGrantChanges: (address: string) => address === 'reader@peer' ? mocks.projectChanges : mocks.hostOff ? { changes: [{ action: 'agent.read', target: { kind: 'any' }, mode: 'off' }, { action: 'agent.read', target: { kind: 'connected' }, mode: 'off' }] } : undefined }));
 
 vi.mock('./remote-settings-reader', () => ({ readRemoteSettings: mocks.settingsRead }));
 vi.mock('./git-service', () => ({ getDefaultBranch: mocks.branch }));
