@@ -71,6 +71,8 @@ export class TerminalDropClient {
   }
   async commit(window: number, host: string, value: TerminalDropAdmission): Promise<TerminalDropReceipt> {
     const record = this.operation(window, host, value); record.used = true;
+    // Retain only read-only recovery for a full receipt lifetime after the one attempted commit.
+    record.expires = this.now() + this.seenTtlMs;
     return receipt(await this.port.request(host, 'POST', `/api/v1/terminal-file-drops/${value.operation}/commit`, { version: 1, admission: value.admission }, record.life.controller.signal), value.operation);
   }
   async status(window: number, host: string, operation: string): Promise<TerminalDropReceipt> {

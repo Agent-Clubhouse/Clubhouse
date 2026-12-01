@@ -68,3 +68,15 @@ it('does not forward arbitrary host receipt fields or private error text', async
   f.request.mockResolvedValueOnce({ version: 1, operation: admission.operation, state: 'unknown', files: 1, path: '/private/host', error: '/private/error' });
   expect(await f.client.commit(1, 'host', admission)).toEqual({ version: 1, operation: admission.operation, state: 'unknown', files: 1 });
 });
+
+it('retains only status recovery through a full receipt lifetime after a late upload commit', async () => {
+  const f = fixture(), intent = f.client.capture(1, 'host', 'terminal');
+  const admission = await f.client.begin(1, 'host', 'terminal', intent, manifest);
+  f.advance(SEEN_TTL_MS - 1); f.request.mockRejectedValueOnce(new Error('lost reply'));
+  await expect(f.client.commit(1, 'host', admission)).rejects.toThrow('lost reply');
+  f.advance(2); expect((await f.client.status(1, 'host', admission.operation)).state).toBe('inserted');
+  await expect(f.client.commit(1, 'host', admission)).rejects.toThrow('already_submitted');
+  f.advance(SEEN_TTL_MS - 2);
+  await expect(f.client.status(1, 'host', admission.operation)).rejects.toThrow('outcome_unavailable');
+  expect(f.request.mock.calls.map(call => call[1])).toEqual(['POST', 'POST', 'GET']);
+});
