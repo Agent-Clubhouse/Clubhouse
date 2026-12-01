@@ -19,6 +19,7 @@ describe('first porcelain row retains columns and full path', () => {
     const paths: Array<{ operation: string; path: unknown }> = [];
     try {
       git(temp, 'init', '-b', 'main', root);
+      git(root, 'config', '--local', 'core.autocrlf', 'false');
       git(root, 'config', 'user.name', 'Status Fixture'); git(root, 'config', 'user.email', 'fixture@example.invalid');
       git(root, 'config', 'commit.gpgsign', 'false'); git(root, 'config', 'core.hooksPath', join(temp, 'no-hooks'));
       await writeFile(join(root, 'conflict.txt'), 'original full name\n');
