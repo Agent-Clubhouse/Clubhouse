@@ -24,6 +24,8 @@ vi.mock('../util/ipc-broadcast', () => ({ broadcastToAllWindows: vi.fn() }));
 vi.mock('../services/annex-client', () => ({
   requestAgentSettings: vi.fn(async () => ({ status: 'offline' })),
   requestMobileRead: vi.fn(async () => ({ settings: {} })),
+  answerRemoteChatInteraction: vi.fn(async () => ({ status: 'completed' })),
+  answerRemoteHelperRequest: vi.fn(async () => ({ status: 'completed' })),
   requestDispatcherDetails: vi.fn(async () => ({ status: 'offline' })),
   requestControllerChatPage: vi.fn(async () => ({ status: 'offline' })),
   requestControllerChatSessions: vi.fn(async () => ({ status: 'offline' })),
@@ -186,6 +188,21 @@ describe('annex-client-handlers', () => {
     expect(() => handlers.get(IPC.ANNEX_CLIENT.DISPATCHER_DETAILS)!({}, 'FP:HOST', query, 7)).toThrow();
     expect(() => handlers.get(IPC.ANNEX_CLIENT.DISPATCHER_DETAILS)!({}, '')).toThrow();
     expect(() => handlers.get(IPC.ANNEX_CLIENT.DISPATCHER_DETAILS)!({}, 'x'.repeat(241))).toThrow();
+  });
+
+  it('uses dedicated human answer handlers with host receipts and failures', async () => {
+    const chat = handlers.get(IPC.ANNEX_CLIENT.CHAT_ANSWER)!;
+    const command = { type: 'chat.permission', agentId: 'a', requestId: 'r', reviewedDigest: 'reviewed' };
+    await expect(chat({}, 'host', command)).resolves.toEqual({ status: 'completed' });
+    expect(annexClient.answerRemoteChatInteraction).toHaveBeenCalledWith('host', command);
+    vi.mocked(annexClient.answerRemoteChatInteraction).mockRejectedValueOnce(new Error('Host refused'));
+    await expect(chat({}, 'host', command)).rejects.toThrow('Host refused');
+    const helper = handlers.get(IPC.ANNEX_CLIENT.HELPER_ANSWER)!;
+    await expect(helper({}, 'host', 'r', 'approve', true)).resolves.toEqual({ status: 'completed' });
+    expect(annexClient.answerRemoteHelperRequest).toHaveBeenCalledWith('host', 'r', 'approve', true);
+    vi.mocked(annexClient.answerRemoteHelperRequest).mockRejectedValueOnce(new Error('Host refused'));
+    await expect(helper({}, 'host', 'r', 'decline')).rejects.toThrow('Host refused');
+    expect(() => helper({}, 'host', 'r', 'allow_lasting')).toThrow('Unsupported helper answer');
   });
 
   it('bridges fixed mobile settings reads and propagates host failure', async () => {

@@ -1,4 +1,4 @@
-import { MOBILE_COMMAND_TYPES } from '../../shared/mobile-control';
+import { DESKTOP_REMOTE_COMMANDS } from '../../shared/desktop-mobile-commands';
 import { receiveRemoteReorder, retireRemoteReorders } from './remote-reorder-commands';
 import { receiveRemoteShellReply, retireRemoteShellRequests } from './remote-shell-commands';
 import { SNAPSHOT_VERSIONS, acceptsSnapshotVersion, snapshotVersionProblem } from '../../shared/annex-snapshot-protocol';
@@ -2947,8 +2947,8 @@ async function satelliteHttpsRequest(
 /** Each connected satellite's command epoch, read from its chat pages or capabilities. */
 const satelliteEpochs = new Map<string, string>();
 
-/** Controller desktops use the same existing command surface as phones. */
-export const REMOTE_CHAT_COMMANDS = MOBILE_COMMAND_TYPES;
+/** Existing phone commands, except answers which keep dedicated human UI paths. */
+export const REMOTE_CHAT_COMMANDS = DESKTOP_REMOTE_COMMANDS;
 
 /** A JSON POST to another machine over the pinned connection (#3064, agent calls and connections). */
 /** Explicit peer report fetch only; local/cache status readers never call this. */
@@ -3301,6 +3301,18 @@ export function wakeChatAgentWithMessage(fingerprint: string, agentId: string, m
  */
 export function answerRemoteGrantRequest(fingerprint: string, requestId: string, answer: string, reviewedDigest?: string): Promise<unknown> {
   return postMobileCommand(fingerprint, { type: 'grant.answer', requestId, answer, ...(reviewedDigest && { reviewedDigest }) });
+}
+
+/** Called by human chat permission/question controls; never by the generic command channel. */
+export function answerRemoteChatInteraction(fingerprint: string, command: Record<string, unknown>): Promise<unknown> {
+  if (command.type !== 'chat.permission' && command.type !== 'chat.question') throw new Error('Unsupported chat answer');
+  return postMobileCommand(fingerprint, command);
+}
+
+/** Called only by the helper request UI's explicit human Approve/Decline actions. */
+export function answerRemoteHelperRequest(fingerprint: string, requestId: string, answer: 'approve' | 'decline', force = false): Promise<unknown> {
+  if (answer !== 'approve' && answer !== 'decline') throw new Error('Unsupported helper answer');
+  return postMobileCommand(fingerprint, { type: answer === 'approve' ? 'helper.approve' : 'helper.decline', requestId, ...(answer === 'approve' && force && { force: true }) });
 }
 
 /** Existing phone lifecycle commands, with host-confirmed completion. */

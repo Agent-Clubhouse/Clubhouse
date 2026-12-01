@@ -213,6 +213,17 @@ export function registerAnnexClientHandlers(): void {
     [stringArg(), stringArg(), stringArg({ optional: true })],
     (_event, satelliteId, resource, id) => annexClient.requestMobileRead(satelliteId, resource, id),
   ));
+  ipcMain.handle(IPC.ANNEX_CLIENT.CHAT_ANSWER, withValidatedArgs(
+    [stringArg(), objectArg()],
+    (_event, satelliteId, command) => annexClient.answerRemoteChatInteraction(satelliteId, command as Record<string, unknown>),
+  ));
+  ipcMain.handle(IPC.ANNEX_CLIENT.HELPER_ANSWER, withValidatedArgs(
+    [stringArg(), stringArg(), stringArg(), booleanArg({ optional: true })],
+    (_event, satelliteId, requestId, answer, force) => {
+      if (answer !== 'approve' && answer !== 'decline') throw new Error('Unsupported helper answer');
+      return annexClient.answerRemoteHelperRequest(satelliteId, requestId, answer, force);
+    },
+  ));
   ipcMain.handle(IPC.ANNEX_CLIENT.CHAT_COMMAND, withValidatedArgs(
     [stringArg(), objectArg()],
     (_event, satelliteId, command) => annexClient.sendChatCommand(satelliteId, command as Record<string, unknown>),

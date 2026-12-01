@@ -1,3 +1,4 @@
+import { DESKTOP_HUMAN_ANSWER_COMMANDS } from '../../shared/desktop-mobile-commands';
 import { MOBILE_COMMAND_TYPES } from '../../shared/mobile-control';
 import { localAnnexClientInfo } from './annex-client-info';
 import { serializeAnnexClientHeader } from '../../shared/annex-client-info';
@@ -5908,11 +5909,15 @@ describe('annex-client', () => {
       expect(requests[1].url).toMatch(/^https:.*\/api\/v1\/mobile\/commands$/);
       expect(annexTls.createPinnedTlsClientOptions).toHaveBeenCalledWith(LOCAL_IDENTITY, { certPem: 'B-CERT', fingerprint: 'B-PIN' });
       expect(https.request).toHaveBeenLastCalledWith(expect.any(String), expect.objectContaining({ pinned: true, method: 'POST' }), expect.any(Function));
-      answers.push({ status: 200, body: { status: 'completed', result: { requestId: 'gr_connection' } } });
-      await expect(annexClient.sendChatCommand(FP, { type: 'grant.answer', requestId: 'gr_connection', answer: 'allow_once' })).resolves.toMatchObject({ status: 'completed' });
+      await expect(annexClient.sendChatCommand(FP, { type: 'grant.answer', requestId: 'gr_connection', answer: 'allow_once' })).rejects.toThrow('Unsupported remote command');
     });
 
     it.each(MOBILE_COMMAND_TYPES)('forwards the existing phone command %s and retains host rejection', async (type) => {
+      if (DESKTOP_HUMAN_ANSWER_COMMANDS.has(type)) {
+        await expect(annexClient.sendChatCommand(FP, { type })).rejects.toThrow('Unsupported remote command');
+        expect(requests).toHaveLength(0);
+        return;
+      }
       answers.push({ status: 200, body: { epoch: 'host-epoch' } });
       answers.push({ status: 200, body: { status: 'completed', result: { type } } });
       expect(await annexClient.sendChatCommand(FP, { type })).toEqual({ status: 'completed', result: { type } });
@@ -5920,6 +5925,25 @@ describe('annex-client', () => {
       expect(requests[1].url).toMatch(/\/api\/v1\/mobile\/commands$/);
       answers.push({ status: 403, body: { status: 'rejected', error: { code: 'authorization_revoked', message: 'No longer permitted' } } });
       expect(await annexClient.sendChatCommand(FP, { type })).toMatchObject({ status: 'rejected', error: { message: 'No longer permitted' } });
+    });
+
+    it.each(['chat.permission', 'chat.question'])('routes a human %s answer through its dedicated path preserving fields', async (type) => {
+      const command = { type, agentId: 'a', sessionId: 's', requestId: 'r', ...(type === 'chat.permission' ? { reviewedDigest: 'exact-human-reviewed-digest', optionId: 'allow' } : { answers: {} }) };
+      answers.push({ status: 200, body: { epoch: 'e' } }, { status: 200, body: { status: 'completed' } });
+      expect(await annexClient.answerRemoteChatInteraction(FP, command)).toMatchObject({ status: 'completed' });
+      expect(requests[1]).toMatchObject({ method: 'POST', body: command });
+      answers.push({ status: 409, body: { status: 'rejected', error: { code: 'stale_request' } } });
+      expect(await annexClient.answerRemoteChatInteraction(FP, command)).toMatchObject({ status: 'rejected' });
+      await expect(annexClient.answerRemoteChatInteraction(FP, { type: 'grant.answer' })).rejects.toThrow('Unsupported chat answer');
+    });
+
+    it.each(['approve', 'decline'] as const)('routes helper %s only through its dedicated human answer path', async (answer) => {
+      answers.push({ status: 200, body: { epoch: 'e' } }, { status: 200, body: { status: 'completed' } });
+      expect(await annexClient.answerRemoteHelperRequest(FP, 'r', answer, true)).toMatchObject({ status: 'completed' });
+      expect(requests[1]).toMatchObject({ method: 'POST', body: { type: `helper.${answer}`, requestId: 'r', ...(answer === 'approve' && { force: true }) } });
+      expect(requests[1].body.force).toBe(answer === 'approve' ? true : undefined);
+      answers.push({ status: 409, body: { status: 'rejected', error: { code: 'already_answered' } } });
+      expect(await annexClient.answerRemoteHelperRequest(FP, 'r', answer)).toMatchObject({ status: 'rejected' });
     });
 
     it.each([

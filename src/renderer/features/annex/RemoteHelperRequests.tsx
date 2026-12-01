@@ -1,7 +1,7 @@
 import { useRef, useState } from 'react';
-import type { MobileHelperRequest } from '../../../shared/mobile-control';
+import type { MobileHelperRequest, MobileReceipt } from '../../../shared/mobile-control';
 import { useAnnexClientStore } from '../../stores/annexClientStore';
-import { remoteCommand } from '../../services/remote-commands';
+import { completedResult } from '../../services/remote-commands';
 import { Button } from '../../components/Button';
 import { ConfirmDestructiveAction } from '../../components/ConfirmDestructiveAction';
 
@@ -26,7 +26,8 @@ function RemoteHelperAnswers({ satelliteId, requesterId }: { satelliteId: string
     inFlight.current = true;
     setBusy(request.requestId); setError(null);
     try {
-      await remoteCommand(satelliteId, { type: approve ? 'helper.approve' : 'helper.decline', requestId: request.requestId, ...(force && { force: true }) });
+      const receipt = await window.clubhouse.annexClient.helperAnswer(satelliteId, request.requestId, approve ? 'approve' : 'decline', force || undefined);
+      completedResult(receipt as MobileReceipt);
       setAnswered((previous) => new Set([...previous, request.requestId]));
     } catch (failure) {
       setError(failure instanceof Error ? failure.message : String(failure));
