@@ -3,7 +3,7 @@ import type { AnnexSettings } from '../../shared/types';
 import type { SettingsCommitPrecondition } from './settings-store';
 interface AnnexHost {
   serverListening?(): boolean;
-  apply(settings: AnnexSettings, previous: AnnexSettings): void;
+  save(change: (current: AnnexSettings) => AnnexSettings, precondition?: SettingsCommitPrecondition): Promise<AnnexSettings>;
   reset(precondition?: SettingsCommitPrecondition): Promise<void>;
 }
 let annex: AnnexHost | undefined;

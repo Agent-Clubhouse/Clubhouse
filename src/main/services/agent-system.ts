@@ -82,7 +82,7 @@ import { removedProfileStateDirs } from './provider-profiles-removed';
 import { noteKillRequest, recordSleep, sleepInfoForExit, takeKillRequest } from './agent-runtime/sleep-reason';
 import { broadcastAgentExit, onAgentExit } from './agent-exit-broadcast';
 import { noteAgentStarting, noteAgentAwake, noteAgentWakeFailed } from './agent-display-state';
-import { sessionCaptureFor, trackSessionCapture, noteSessionCaptureFailure } from './session-capture-barrier';
+import { sessionCaptureFor, trackSessionCapture, noteSessionCaptureFailure, noteSessionCaptureOutcome } from './session-capture-barrier';
 import { assertLaunchesOpen } from './launch-gate';
 import { ATTR } from '../../shared/telemetry/attributes';
 import { tel, tagError, withErrorType } from '../telemetry/facade';
@@ -1435,6 +1435,7 @@ async function captureSession(
   agentId: string,
   { exitCode, buffer, killed, runMs, assignedId }: { exitCode: number; buffer?: string; killed: boolean; runMs: number; assignedId?: string },
 ): Promise<void> {
+  noteSessionCaptureOutcome(agentId, null);
   const resumedId = params.resume ? params.sessionId : undefined;
   // Only a resume that quit on its own with an error can have failed to resume.
   const failedResume = !!resumedId && exitCode !== 0 && !killed;
@@ -1535,6 +1536,7 @@ async function captureSession(
       appLog('core:agent', 'info', 'Captured session ID on exit', {
         meta: { agentId, sessionId: capturedId, exitCode },
       });
+      noteSessionCaptureOutcome(agentId, capturedId);
       record('captured');
     }).catch((entryErr) => {
       appLog('core:agent', 'warn', 'Failed to persist session entry', {

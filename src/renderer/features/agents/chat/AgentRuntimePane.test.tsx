@@ -1,12 +1,12 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest';
-import { act, fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { act, fireEvent, render, renderHook, screen, waitFor } from '@testing-library/react';
 import type { Agent } from '../../../../shared/types';
 import { useChatStore } from '../../../stores/chatStore';
 import { useProjectStore } from '../../../stores/projectStore';
 import { useToastStore } from '../../../stores/toastStore';
 import { useRemoteProjectStore } from '../../../stores/remoteProjectStore';
 import { useAgentStore } from '../../../stores/agentStore';
-import { AgentRuntimePane, resetChatFlagCache, switchAgentRuntime } from './AgentRuntimePane';
+import { AgentRuntimePane, useAgentRuntimeInfo, resetChatFlagCache, switchAgentRuntime } from './AgentRuntimePane';
 import { chatFixture, FIXTURE_AGENT_ID } from './fixtures';
 import { CHAT_CONTRACT_VERSION, MINIMAL_CHAT_CAPABILITIES, type ChatEvent } from '../../../../shared/chat';
 
@@ -160,6 +160,53 @@ describe('AgentRuntimePane', () => {
       await screen.findByTestId('chat-view');
       expect(screen.queryByRole('radio', { name: 'Terminal' })).not.toBeInTheDocument();
       expect(api.chat.getAgentRuntime).not.toHaveBeenCalled();
+    });
+
+    it('debounces same-connection snapshot and status bursts into one host read', async () => {
+      await connect();
+      const { useAnnexClientStore } = await import('../../../stores/annexClientStore');
+      vi.useFakeTimers();
+      const view = renderHook(({ status }: { status: Agent['status'] }) => useAgentRuntimeInfo({ ...remote, executionMode: 'pty', status }, false), { initialProps: { status: 'running' } });
+      try {
+        vi.mocked(api.annexClient.runtimeInfo).mockResolvedValue(runtimeInfo('terminal'));
+        await act(async () => { await Promise.resolve(); });
+        expect(api.annexClient.runtimeInfo).toHaveBeenCalledOnce();
+        const refresh = (receipt: string) => act(() => useAnnexClientStore.setState({ satellites: [{ id: SAT, alias: 'Studio', state: 'connected', snapshotReceipt: receipt }] as never }));
+        refresh('one');
+        await act(async () => vi.advanceTimersByTimeAsync(40));
+        refresh('two');
+        view.rerender({ status: 'error' });
+        await act(async () => vi.advanceTimersByTimeAsync(99));
+        expect(api.annexClient.runtimeInfo).toHaveBeenCalledOnce();
+        expect(view.result.current?.switchAvailable).toBe(false);
+        await act(async () => vi.advanceTimersByTimeAsync(1));
+        expect(api.annexClient.runtimeInfo).toHaveBeenCalledTimes(2);
+        expect(view.result.current?.hostRuntimeKnown).toBe(true);
+        expect(view.result.current?.switchAvailable).toBe(true);
+      } finally { view.unmount(); vi.useRealTimers(); }
+    });
+
+    it('immediately refreshes a new connection and ignores the previous debounced read after it completes', async () => {
+      await connect();
+      const { useAnnexClientStore } = await import('../../../stores/annexClientStore');
+      vi.useFakeTimers();
+      vi.mocked(api.annexClient.runtimeInfo).mockResolvedValue(runtimeInfo('terminal'));
+      const view = renderHook(() => useAgentRuntimeInfo({ ...remote, executionMode: 'pty' }, false));
+      try {
+        await act(async () => { await Promise.resolve(); });
+        let oldRead!: (value: ReturnType<typeof runtimeInfo>) => void;
+        vi.mocked(api.annexClient.runtimeInfo).mockImplementationOnce(() => new Promise((resolve) => { oldRead = resolve; })).mockResolvedValueOnce(runtimeInfo('terminal', false, false));
+        act(() => useAnnexClientStore.setState({ satellites: [{ id: SAT, alias: 'Studio', state: 'connected', snapshotReceipt: 'refresh' }] as never }));
+        await act(async () => vi.advanceTimersByTimeAsync(100));
+        expect(api.annexClient.runtimeInfo).toHaveBeenCalledTimes(2);
+        act(() => useAnnexClientStore.setState({ satellites: [{ id: SAT, alias: 'Studio', state: 'connected', connectionGeneration: 2, snapshotReceipt: 'new-connection' }] as never }));
+        await act(async () => { await Promise.resolve(); });
+        expect(api.annexClient.runtimeInfo).toHaveBeenCalledTimes(3);
+        expect(view.result.current?.chatAvailable).toBe(false);
+        await act(async () => oldRead(runtimeInfo('chat')));
+        expect(view.result.current?.chat).toBe(false);
+        expect(view.result.current?.chatAvailable).toBe(false);
+      } finally { view.unmount(); vi.useRealTimers(); }
     });
 
     it('withdraws cached switch capability when the host connection changes to an older runtime route', async () => {
