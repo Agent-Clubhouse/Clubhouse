@@ -74,5 +74,61 @@
     "capture": "/tmp/4110-windows1-original.log",
     "sha256": "5268f768ff5993dc7db290376c98f2df8e800aef6642249fc1cffb5af2ec0ec9",
     "note": "Full log stays in /tmp; tracked excerpt strips ANSI and preserves original line numbers."
+  },
+  "ubuntu1-original-failure-excerpts.txt": {
+    "normalization": "ANSI stripped, line numbers added, per-line trailing whitespace removed; full raw log digest recorded separately",
+    "storedSha256": "8b58376c2254748e99b0cd01c223e4a141503d756ef1b483f9f66fd239fbf70c"
+  },
+  "windows1-original-failure-excerpts.txt": {
+    "normalization": "ANSI stripped, line numbers added, per-line trailing whitespace removed; full raw log digest recorded separately",
+    "storedSha256": "88413e9329239105ff739f863403f2230e7a08581fc45fead43c3399b915f710"
+  },
+  "c8e9fccc-main-669.json": {
+    "capture": "/tmp/4110-c8e9fccc-main.json",
+    "sha256": "a0257ea922c5ffe303bf89c6ffd035b29eee5ead6f431a1fa14655b924ffdfe4",
+    "storedSha256": "a0257ea922c5ffe303bf89c6ffd035b29eee5ead6f431a1fa14655b924ffdfe4",
+    "normalization": "none"
+  },
+  "c8e9fccc-ui-preload-inventory-1443.json": {
+    "capture": "/tmp/4110-c8e9fccc-ui-inventory.json",
+    "sha256": "96fc32e17d6e9714a616b615531c24ff028ed8b2e5236018e1c60b58e54f0d9b",
+    "storedSha256": "96fc32e17d6e9714a616b615531c24ff028ed8b2e5236018e1c60b58e54f0d9b",
+    "normalization": "none"
+  },
+  "c8e9fccc-routes.json": {
+    "capture": "/tmp/4110-c8e9fccc-routes.json",
+    "sha256": "128663f69d2d82d7dc55c8f3f2ba443e912b59b2e9384148178663334911fd44",
+    "storedSha256": "128663f69d2d82d7dc55c8f3f2ba443e912b59b2e9384148178663334911fd44",
+    "normalization": "none"
+  },
+  "c8e9fccc-r18-r19-six.json": {
+    "capture": "/tmp/4110-c8e9fccc-group-integration.json",
+    "sha256": "a0540d2bd3a333801e0390dd6f9a38912bc103837dc042ad9c556984dfb1a6e3",
+    "storedSha256": "a0540d2bd3a333801e0390dd6f9a38912bc103837dc042ad9c556984dfb1a6e3",
+    "normalization": "none"
+  },
+  "c8e9fccc-head-tsc.txt": {
+    "capture": "/tmp/4110-c8e9fccc-head-tsc.txt",
+    "sha256": "62608f2bebc7acb8e77fc4b9e2bf4136b9613d45df840a6ef6e77ffa7d50b0c3",
+    "storedSha256": "62608f2bebc7acb8e77fc4b9e2bf4136b9613d45df840a6ef6e77ffa7d50b0c3",
+    "normalization": "none"
+  },
+  "6cc5d2b3-base-tsc.txt": {
+    "capture": "/tmp/4110-6cc5d2b3-base-tsc.txt",
+    "sha256": "cd88042a99f034d0d993db26863193dab3826763bde5ee8098e0888d0abee966",
+    "storedSha256": "cd88042a99f034d0d993db26863193dab3826763bde5ee8098e0888d0abee966",
+    "normalization": "none"
+  },
+  "c8e9fccc-type-comparison.json": {
+    "capture": "/tmp/4110-c8e9fccc-type-comparison.json",
+    "sha256": "23d2e27c5797236814a36d41e71b9139961f1815a5f720ab2206aadee6cb7f19",
+    "storedSha256": "23d2e27c5797236814a36d41e71b9139961f1815a5f720ab2206aadee6cb7f19",
+    "normalization": "none"
+  },
+  "c8e9fccc-lint.txt": {
+    "capture": "/tmp/4110-c8e9fccc-lint.txt",
+    "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+    "storedSha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+    "normalization": "none"
   }
 }

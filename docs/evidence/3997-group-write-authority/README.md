@@ -71,4 +71,16 @@ The original CI run 46702860203 was on 558da9ac5. Ubuntu job 142844060090 and Wi
 
 Windows convert-legacy-values beforeEach (10 seconds) and feedback SDK (5 seconds) timeout signatures are preserved in the original excerpts. Those tests and timeouts are unchanged; MBP owns any disposition/retry. Hosted successor CI and Windows confirmation remain pending. Earlier 187 main + 38 UI intermediate passes belong to uncommitted corrective bytes, not this candidate.
 
-Raw exact-candidate JSON, both compiler captures/comparison, quiet lint, original CI metadata, focused failure excerpts and capture digests are in `review-correction/`. Text captures normalize only trailing EOF whitespace where indicated. The full original CI logs are not committed; their SHA256 digests and excerpt line numbers preserve attribution. All effects are temporary native-store, modeled transport or loopback fixtures. No physical device, real login/provider process, real human approval, power-loss durability or Windows execution is claimed. The final evidence-only successor keeps product/test bytes identical to d4c8bce77 and receives a separate focused direct run.
+Raw exact-candidate JSON, both compiler captures/comparison, quiet lint, original CI metadata, focused failure excerpts and capture digests are in `review-correction/`. Text captures normalize trailing EOF whitespace where indicated; original CI excerpts additionally strip ANSI and per-line trailing whitespace and add original line numbers. The full original CI logs are not committed; their SHA256 digests and excerpt line numbers preserve attribution. All effects are temporary native-store, modeled transport or loopback fixtures. No physical device, real login/provider process, real human approval, power-loss durability or Windows execution is claimed. The final evidence-only successor keeps product/test bytes identical to d4c8bce77 and receives a separate focused direct run.
+
+### Final current-main composition
+
+Before the authorized single corrective push, origin still held 558da9ac5 but main had advanced through K stream negotiation and terminal file drops. Clean merge **c8e9fccc49435366dc15f26bbab6be0af928dcae**, parents **daa36d8f1b7a37f09422437280abc32febd24a4f** and main **6cc5d2b3036364c1d07e882d9f3142281ce91211**, preserves both K feature negotiation and guarded final publication. On this committed composition:
+
+- **669/669** complete affected main checks (control now 282; other suite counts unchanged).
+- **41/41** renderer/preload/ratchet (9 + 29 + 3), separately **1,402/1,402** generated IPC synchronization checks; combined reporter **1,443**.
+- **28** selected route/publication cases passed; **930** unrelated cases skipped.
+- **6** R18/R19 cases passed, **107** unrelated skipped.
+- Full base 6cc5d2b3 vs head c8e9fccc: **106/106**, zero new/resolved diagnostics after worktree-prefix and line/column normalization. Both use the same existing toolchain and dependency tree. ESLint --quiet passed.
+
+The following evidence-only child changes documentation/captures only. Source and test bytes remain identical to c8e9fccc; a direct focused final-head receipt is separately reported. No successor hosted CI or Windows result is claimed.
