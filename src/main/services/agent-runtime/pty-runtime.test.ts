@@ -1,3 +1,4 @@
+import { terminalPromptState } from '../terminal-prompt-state';
 import { describe, it, expect, vi, beforeEach } from 'vitest';
 
 const pty = vi.hoisted(() => ({
@@ -19,6 +20,16 @@ beforeEach(() => vi.clearAllMocks());
 
 describe('PtyAgentRuntime', () => {
   const rt = new PtyAgentRuntime('a1');
+
+  it('reports a CLI input wait without changing terminal input delivery', async () => {
+    terminalPromptState.hookTimedOut('a1');
+    try {
+      expect(rt.getState()).toBe('waiting_input');
+      await rt.sendMessage('hello', { source: 'mcp' });
+      expect(pty.write).toHaveBeenCalledWith('a1', 'hello');
+      expect(rt.getState()).toBe('waiting_input');
+    } finally { terminalPromptState.clear('a1'); }
+  });
 
   it('types a single line and submits with provider timing', async () => {
     const result = await rt.sendMessage('hello', { source: 'mcp' });

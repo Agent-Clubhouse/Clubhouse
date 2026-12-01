@@ -136,12 +136,18 @@ export function createStatusSlice(set: SetAgentState, get: GetAgentState): Agent
       // permission_request, or permission_resolved (decision sent back to
       // the agent) should clear the needs_permission state.
       const currentState = get().agentDetailedStatus[agentId]?.state;
-      if (currentState === 'needs_permission') {
+      if ((currentState === 'needs_permission' || currentState === 'waiting_input') && !event.terminalPrompt) {
         if (event.kind !== 'pre_tool' && event.kind !== 'permission_request' && event.kind !== 'permission_resolved') {
           return;
         }
       }
 
+      if (event.terminalPrompt) {
+        set((s) => ({ agentDetailedStatus: { ...s.agentDetailedStatus, [agentId]: {
+          state: 'waiting_input', message: event.terminalPrompt.label, terminalPrompt: event.terminalPrompt, timestamp: event.timestamp,
+        } } }));
+        return;
+      }
       let detailed: AgentDetailedStatus;
 
       switch (event.kind) {
@@ -222,7 +228,7 @@ export function createStatusSlice(set: SetAgentState, get: GetAgentState): Agent
 
           const age = now - status.timestamp;
           // Permission states shouldn't auto-clear — agent is waiting for user
-          if (status.state === 'needs_permission') continue;
+          if (status.state === 'needs_permission' || status.state === 'waiting_input') continue;
           if (age > STALE_THRESHOLD_MS) {
             if (updated === statuses) {
               updated = { ...statuses };

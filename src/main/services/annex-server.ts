@@ -1,3 +1,6 @@
+import { withSettingsSurface } from './settings-audit';
+import { readRemoteAppSettings, patchRemoteAppSettings, remoteAppSettingsFence, RemoteAppSettingsError } from './remote-app-settings';
+import { terminalPromptState } from './terminal-prompt-state';
 import { SNAPSHOT_VERSIONS, negotiateSnapshotVersion, snapshotVersionsFromQuery, type SnapshotVersions } from '../../shared/annex-snapshot-protocol';
 import { ANNEX_CLIENT_HEADER, ANNEX_SERVER_HEADER, parseAnnexClientHeader, parseAnnexClientInfo, serializeAnnexClientHeader, type AnnexClientInfo } from '../../shared/annex-client-info';
 import { localAnnexClientInfo } from './annex-client-info';
@@ -162,6 +165,8 @@ import { THEMES } from '../../renderer/themes';
 import { generateQuickName } from '../../shared/name-generator';
 import { generateQuickAgentId } from '../../shared/agent-id';
 import { observeQuickAgents, startQuickAgent } from './quick-agent-service';
+import { knownQuickAgents, observeQuickAgentRuntimes, quickRuntimeIsCurrent, type QuickAgentRun } from './quick-agent-events';
+import { captureReadOnlyProjectWitness } from './read-only-agent-target-witness';
 import { ANNEX_PROTOCOL_VERSION } from '../../shared/types';
 import { handshakeAttributes, parseTelemetryHello, telemetryHelloAck } from '../telemetry/annex-handshake';
 import { rememberAnnexIncidentPhone, rememberAnnexIncidentTrace } from '../telemetry/feedback-incident';
@@ -449,10 +454,12 @@ function hookEventToDetailedStatus(event: AgentHookEvent): AgentDetailedStatus {
  * reports it: turn_started is published before the runtime sets 'running'.
  */
 function getDetailedStatus(agentId: string, chatState?: ChatSessionState): AgentDetailedStatus | null {
+  const terminalPrompt = terminalPromptState.get(agentId);
+  if (terminalPrompt) return { ...terminalPrompt, state: 'needs_permission' };
   let status = detailedStatusCache.get(agentId);
 
   // Clear stale statuses (except needs_permission, which persists)
-  if (status && status.state !== 'needs_permission' && Date.now() - status.timestamp > STALE_THRESHOLD_MS) {
+  if (status && status.state !== 'needs_permission' && status.state !== 'waiting_input' && Date.now() - status.timestamp > STALE_THRESHOLD_MS) {
     detailedStatusCache.delete(agentId);
     status = undefined;
   }
@@ -617,6 +624,59 @@ interface TrackedQuickAgent {
 }
 
 const trackedQuickAgents = new Map<string, TrackedQuickAgent>();
+/** Only entries discovered from the local runtime catalog; service starts keep their existing lifecycle. */
+const localQuickRuns = new Map<string, { run: QuickAgentRun; projectId: string; current(): boolean }>();
+const localQuickProjectIds = new WeakMap<QuickAgentRun, string>();
+
+function readLocalQuickProjects(): Promise<Awaited<ReturnType<typeof projectStore.list>>> | undefined {
+  if (!localQuickRuns.size && ![...knownQuickAgents().values()].some((run) => run.owner.kind === 'user' && run.finishedAt === undefined)) return undefined;
+  return projectStore.peekProjectsChecked({ strict: true }).then((inventory) => inventory.readable ? inventory.projects : []);
+}
+
+function reconcileLocalQuickAgents(projects: Awaited<ReturnType<typeof projectStore.list>>): void {
+  const runs = knownQuickAgents();
+  const admitted = (run: QuickAgentRun) => run.owner.kind === 'user' && run.finishedAt === undefined
+    && projects.some((project) => project.path === run.projectPath)
+    && quickRuntimeIsCurrent(run, agentRegistry.get(run.agentId));
+  for (const [id, local] of localQuickRuns) {
+    if (runs.get(id) !== local.run || !admitted(local.run) || !local.current()
+      || !projects.some((project) => project.id === local.projectId && project.path === local.run.projectPath)) {
+      untrackQuickAgent(id);
+      localQuickRuns.delete(id);
+    }
+  }
+  for (const run of runs.values()) {
+    if (trackedQuickAgents.has(run.agentId) || !admitted(run)) continue;
+    const project = projects.find((project) => project.path === run.projectPath)!;
+    const originalProjectId = localQuickProjectIds.get(run);
+    if (originalProjectId !== undefined && originalProjectId !== project.id) continue;
+    const entry: TrackedQuickAgent = {
+      id: run.agentId, name: run.name, kind: 'quick', status: 'running', prompt: '',
+      model: run.display?.model ?? null, orchestrator: agentRegistry.get(run.agentId)!.orchestrator,
+      freeAgentMode: agentRegistry.get(run.agentId)!.launchAccess?.freeAgentMode ?? false,
+      parentAgentId: run.parentAgentId ?? null, projectId: project.id, spawnedAt: run.startedAt,
+    };
+    // A strict primary-inventory witness fences subsequent awaited lookups, without recovery or writes.
+    let witness: ReturnType<typeof captureReadOnlyProjectWitness>;
+    try { witness = captureReadOnlyProjectWitness(project); }
+    catch { continue; /* telemetry-exempt: uncertain project identity cannot admit a local target. */ }
+    localQuickProjectIds.set(run, project.id);
+    localQuickRuns.set(run.agentId, { run, projectId: project.id, current: () => run.finishedAt === undefined
+      && knownQuickAgents().get(run.agentId) === run && quickRuntimeIsCurrent(run, agentRegistry.get(run.agentId)) && witness.current() });
+    setTrackedQuickAgent(run.agentId, entry);
+  }
+}
+
+function localQuickTargetCheck(agentId: string): () => void {
+  const local = localQuickRuns.get(agentId);
+  return () => {
+    if (local && (localQuickRuns.get(agentId) !== local || !local.current())) throw new MobileControlError('agent_not_found', 404);
+  };
+}
+
+observeQuickAgentRuntimes(() => {
+  if (wss && wss.clients.size > 0) broadcastSnapshotRefresh();
+});
 /** Pending removals of exited quick agents. Kept out of the entries because those are sent to phones, and a Timeout can't be serialized (#2639). */
 const quickAgentCleanupTimers = new Map<string, ReturnType<typeof setTimeout>>();
 
@@ -646,6 +706,7 @@ function untrackQuickAgent(agentId: string): void {
 observeQuickAgents({
   starting(entry) {
     if (!wss) return;
+    localQuickRuns.delete(entry.id);
     setTrackedQuickAgent(entry.id, entry);
     broadcastAndBuffer('agent:spawned', quickAgentWireFields(entry));
   },
@@ -1280,6 +1341,9 @@ type SnapshotSources = Awaited<ReturnType<typeof readSnapshotSourcesData>>;
 
 /** Everything that needs awaiting. Live state comes after, in assembleSnapshot. */
 async function readSnapshotSourcesData() {
+  // Sample before list(), which may recover a corrupt primary from a backup.
+  const localRead = readLocalQuickProjects();
+  const localQuickProjects = localRead ? await localRead : [];
   const projects = await projectStore.list();
   try { await hydrateProjectLinks(); }
   catch (error) { // telemetry-exempt: optional link state must not prevent the phone catalog from loading
@@ -1331,7 +1395,7 @@ async function readSnapshotSourcesData() {
     }
   }));
 
-  return { projects, durablesByProject, policiesByProject, iconSet, canvasState, appCanvasState, groupProjects, groupProjectActions, bulletinDigests, repoKeys };
+  return { projects, localQuickProjects, durablesByProject, policiesByProject, iconSet, canvasState, appCanvasState, groupProjects, groupProjectActions, bulletinDigests, repoKeys };
 }
 
 /**
@@ -1352,6 +1416,7 @@ function snapshotProjectLinks(): ReturnType<typeof mobileProjectLinks> {
 
 function assembleSnapshot(sources: SnapshotSources): BuiltSnapshot {
   const { projects, durablesByProject, policiesByProject, iconSet, canvasState, appCanvasState, groupProjects, groupProjectActions, bulletinDigests, repoKeys } = sources;
+  reconcileLocalQuickAgents(sources.localQuickProjects.filter((local) => projects.some((project) => project.id === local.id && project.path === local.path)));
   const { projectIcons, agentIcons, stats: icons, iconRefs } = iconSet;
   const agents: Record<string, unknown[]> = {};
   const quickAgents: Record<string, unknown[]> = {};
@@ -1435,7 +1500,7 @@ function assembleSnapshot(sources: SnapshotSources): BuiltSnapshot {
     theme: getThemeColors(),
     terminalColors: getTerminalColors(),
     orchestrators: getOrchestratorsMap(),
-    pendingPermissions: permissionQueue.listPending().map((pending) => ({ ...pending, ...boundToolInput(pending.toolInput) })),
+    pendingPermissions: permissionQueue.listPending().map((pending) => ({ ...pending, remainingMs: Math.max(0, pending.createdAt + pending.timeoutMs - Date.now()), ...boundToolInput(pending.toolInput) })),
     // Helper starts and disposes waiting on the user (#159); gated by capabilities.helperRequests.
     helperRequests: buildMobileHelperRequests(projects, durablesByProject),
     ...snapshotProjectLinks(),
@@ -2078,8 +2143,8 @@ async function findProjectById(projectId: string) {
   return projects.find((p) => p.id === projectId);
 }
 
-async function findAgentAcrossProjects(agentId: string): Promise<{ config: Awaited<ReturnType<typeof agentConfig.listDurable>>[number]; project: Awaited<ReturnType<typeof projectStore.list>>[number] } | null> {
-  for (const proj of await projectStore.list()) {
+async function findAgentAcrossProjects(agentId: string, projects?: Awaited<ReturnType<typeof projectStore.list>>): Promise<{ config: Awaited<ReturnType<typeof agentConfig.listDurable>>[number]; project: Awaited<ReturnType<typeof projectStore.list>>[number] } | null> {
+  for (const proj of projects ?? await projectStore.list()) {
     const durables = await agentConfig.peekDurableConfigs(proj.path);
     const agent = durables.find((d) => d.id === agentId);
     if (agent) return { config: agent, project: proj };
@@ -2092,7 +2157,19 @@ async function findAgentAcrossProjects(agentId: string): Promise<{ config: Await
  * while it is on (#2533), with its folder as the project `__dispatcher__`.
  */
 async function findMobileAgent(agentId: string): ReturnType<typeof findAgentAcrossProjects> {
-  return activeDispatcher(agentId) ?? findAgentAcrossProjects(agentId);
+  // Ordinary durable lookups do not need a second inventory read.
+  const targetRun = knownQuickAgents().get(agentId);
+  const localRead = localQuickRuns.has(agentId) || targetRun ? readLocalQuickProjects() : undefined;
+  if (!localRead) return activeDispatcher(agentId) ?? findAgentAcrossProjects(agentId);
+  const localProjects = await localRead;
+  const projects = await projectStore.list();
+  const durable = activeDispatcher(agentId) ?? await findAgentAcrossProjects(agentId, projects);
+  if (targetRun && knownQuickAgents().get(agentId) !== targetRun) {
+    if (localQuickRuns.delete(agentId)) untrackQuickAgent(agentId);
+    return durable;
+  }
+  reconcileLocalQuickAgents(localProjects.filter((local) => projects.some((project) => project.id === local.id && project.path === local.path)));
+  return durable;
 }
 
 /** The Dispatcher's folder is no git repo: git routes for `__dispatcher__` say so instead of project_not_found. */
@@ -3327,6 +3404,28 @@ async function handleGroupProjectBulletinProtectionRoute(ctx: AnnexRouteContext,
   });
 }
 
+async function handleAppSettingsRoute(ctx: AnnexRouteContext): Promise<void> {
+  ctx.res.setHeader('Cache-Control', 'no-store');
+  if (ctx.requireMtls()) { ctx.req.resume(); return; }
+  const server = tlsServer, generation = serverGeneration;
+  const trust = () => { const peer = findPairedPeer(ctx.principal.fingerprint); return peer ? JSON.stringify(annexPeers.trustOf(peer)) : null; };
+  const check = remoteAppSettingsFence(trust, () => tlsServer === server && serverGeneration === generation && !ctx.res.destroyed
+    && !ctx.req.socket?.destroyed && reverseRequestLive(ctx.req) && ctx.reauthorize().ok);
+  if (ctx.method === 'GET') { check(); sendJson(ctx.res, 200, readRemoteAppSettings()); return; }
+  readJsonBody(ctx, async (body) => {
+    try {
+      const peer = findPairedPeer(ctx.principal.fingerprint);
+      const result = await withSettingsSurface(peer ? controllerSurface(peer) : 'annex_desktop', ctx.principal.fingerprint,
+        () => patchRemoteAppSettings(body, check));
+      check();
+      sendJson(ctx.res, 200, result);
+    } catch (error) {
+      const code = error instanceof RemoteAppSettingsError ? error.code : 'settings_write_failed';
+      sendJson(ctx.res, code === 'authorization_changed' ? 403 : code === 'settings_changed' || code === 'settings_unreadable' ? 409 : code === 'invalid_settings' ? 400 : 500, { error: code });
+    }
+  });
+}
+
 async function handleIdentityRoute(ctx: AnnexRouteContext): Promise<void> {
   const identity = annexIdentity.getPublicIdentity();
   if (!identity) {
@@ -4431,6 +4530,7 @@ async function handleMobileCapabilitiesRoute(ctx: AnnexRouteContext): Promise<vo
     client: localAnnexClientInfo(),
     version: 1, epoch: mobileCommands.epoch, controlAuth: 'mtls-pinned-client',
     controlAvailable: !!ctx.mobilePrincipal, commands: MOBILE_COMMAND_TYPES,
+    appSettings: { version: 1, path: '/api/v1/app/settings', writes: ['richChatContent'] },
     commandReceipts: { version: 1, submitPath: '/api/v1/mobile/commands?receiptVersion=1', path: '/api/v1/mobile/command-receipt?epoch={epoch}&commandId={commandId}', pendingStatus: 202 },
     pairing: { sessionRevokePath: '/api/v1/mobile/pairing' },
     richContent: { version: 1, enabled: isGraduatedFeatureOn(RICH_CHAT_CONTENT_FLAG), maximumBytes: 8 * 1024 * 1024 },
@@ -4545,7 +4645,11 @@ async function handleMobileAgentStateRoute(ctx: AnnexRouteContext): Promise<void
       };
     };
     const agents: object[] = [];
-    for (const project of await projectStore.list()) {
+    const localRead = readLocalQuickProjects();
+    const localProjects = localRead ? await localRead : [];
+    const projects = await projectStore.list();
+    reconcileLocalQuickAgents(localProjects.filter((local) => projects.some((project) => project.id === local.id && project.path === local.path)));
+    for (const project of projects) {
       for (const d of (await agentConfig.listDurable(project.path)).filter((a) => !isDisposedAgent(a))) {
         agents.push({
           agentId: d.id, projectId: project.id, kind: 'durable',
@@ -4983,8 +5087,10 @@ async function runMobileCommand(input: MobileCommand, assertAuthorized: () => vo
     const info = await findMobileAgent(command.agentId);
     if ((!info || isDisposedAgent(info.config)) && !trackedQuickAgents.has(command.agentId)) throw new MobileControlError('agent_not_found', 404);
     const runtime = getAgentRuntime(command.agentId);
+    const assertLocalTarget = localQuickTargetCheck(command.agentId);
     return executeChatCommand(command, runtime, async () => !await isRevertRunning(command.agentId), () => {
       assertAuthorized();
+      assertLocalTarget();
       if (getAgentRuntime(command.agentId) !== runtime) throw new MobileControlError('session_mismatch');
     }, (ids, caps) => mobileAttachments.resolveFor(principal, command.agentId, ids, caps),
     (request, quoted) => wasReviewed(principal, mobileCommands.epoch, request, quoted));
@@ -5112,15 +5218,18 @@ async function runMobileCommand(input: MobileCommand, assertAuthorized: () => vo
   }
   const info = await findMobileAgent(command.agentId);
   const quick = trackedQuickAgents.get(command.agentId);
+  const assertLocalTarget = localQuickTargetCheck(command.agentId);
   const project = info?.project ?? (quick ? await findProjectById(quick.projectId) : undefined);
   if (!project || (info && isDisposedAgent(info.config))) throw new MobileControlError('agent_not_found', 404);
   assertAuthorized();
+  assertLocalTarget();
   if (command.type === 'agent.stop') {
     const starting = mobileStartingAgents.get(command.agentId);
     if (starting) starting.cancelled = true;
     if (command.waitForStopped) {
       return withAgentTransition(command.agentId, async () => {
         assertAuthorized();
+        assertLocalTarget();
         await stopAgentForAnnex(command.agentId, project.path, info?.config.orchestrator);
         if (!(await waitForAgentStopped(command.agentId))) throw new MobileControlError('agent_stopping');
         await persistGuidedSessionCapture(project.path, command.agentId);
@@ -5358,6 +5467,8 @@ async function handleMobileAttachmentRoute(ctx: AnnexRouteContext, match: RegExp
 }
 
 const ANNEX_HTTP_ROUTE_TABLE: AnnexHttpRoute[] = [
+  { method: 'GET', pattern: /^\/api\/v1\/app\/settings$/, handler: handleAppSettingsRoute },
+  { method: 'PATCH', pattern: /^\/api\/v1\/app\/settings$/, handler: handleAppSettingsRoute },
   { method: 'POST', pattern: /^\/api\/v1\/mobile\/agents\/([^/]+)\/attachments$/, handler: handleMobileAttachmentRoute },
   { method: 'GET', pattern: /^\/api\/v1\/mobile\/agents\/([^/]+)\/content(\?.*)?$/, handler: handleMobileContentRoute },
   { method: 'GET', pattern: /^\/api\/v1\/mobile\/agents\/([^/]+)\/link(\?.*)?$/, handler: handleMobileLinkRoute },
@@ -6664,10 +6775,14 @@ function startServer(strict = false): Promise<void> {
   });
 
   unsubHookEvent = annexEventBus.onHookEvent((agentId, event) => {
-    const detailedStatus = hookEventToDetailedStatus(event);
+    const prompt = terminalPromptState.get(agentId);
+    const detailedStatus = prompt ? { ...prompt, state: 'needs_permission' as const } : hookEventToDetailedStatus(event);
     detailedStatusCache.set(agentId, detailedStatus);
     noteAgentActivity(agentId);
     broadcastAndBuffer('hook:event', { agentId, event, detailedStatus });
+    if (detailedStatus.terminalPrompt) {
+      broadcastAndBuffer('agent:status', { agentId, id: agentId, status: 'running', detailedStatus });
+    }
   });
 
   unsubPtyExit = annexEventBus.onPtyExit((agentId, exitCode) => {
@@ -6736,6 +6851,7 @@ function startServer(strict = false): Promise<void> {
       message: permission.message,
       timeout: permission.timeoutMs,
       deadline: permission.createdAt + permission.timeoutMs,
+      remainingMs: Math.max(0, permission.createdAt + permission.timeoutMs - Date.now()),
     });
   });
   const offPermissionChange = permissionQueue.onChange(() => broadcastSnapshotRefresh());
@@ -7201,6 +7317,7 @@ export function stop(): void {
   lastChatStatusPush.clear();
   for (const agentId of quickAgentCleanupTimers.keys()) cancelQuickAgentCleanup(agentId);
   trackedQuickAgents.clear();
+  localQuickRuns.clear();
   agentLastActivity.clear();
   eventReplay.reset();
   permissionQueue.reset();

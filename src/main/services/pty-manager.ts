@@ -1,3 +1,5 @@
+import { agentRegistry } from './agent-registry';
+import { terminalPromptState } from './terminal-prompt-state';
 import { LogRedactor, redactLogValue } from '../../shared/log-redaction';
 import * as fs from 'fs';
 import * as fsp from 'fs/promises';
@@ -379,11 +381,15 @@ annexEventBus.onActiveChange((active) => {
   if (!active) {
     // Only this machine's mirrors: the Annex client keeps its remote caches
     // in the same module.
-    for (const id of sessions.keys()) headlessTerminal.dispose(id);
+    for (const id of sessions.keys()) {
+      if (agentRegistry.get(id)?.runtime !== 'pty') headlessTerminal.dispose(id);
+    }
     return;
   }
 
   for (const session of sessions.values()) {
+    // Agent mirrors already parse output while Annex is off for prompt detection.
+    if (agentRegistry.get(session.agentId)?.runtime === 'pty' && headlessTerminal.getSize(session.agentId)) continue;
     const snapshot = getBufferSnapshot(session.agentId);
     if (snapshot.data) mirrorOutput(session, snapshot.data, snapshot.seq);
   }
@@ -404,7 +410,19 @@ function currentSize(session: ManagedSession): { cols: number; rows: number } {
 
 function mirrorOutput(session: ManagedSession, data: string, seq = session.outputSeq): void {
   headlessTerminal.ensure(session.agentId, { ...currentSize(session), windowsPty: localWindowsPty });
-  headlessTerminal.feedData(session.agentId, data, seq);
+  const reg = agentRegistry.get(session.agentId);
+  if (reg?.runtime !== 'pty') {
+    headlessTerminal.feedData(session.agentId, data, seq);
+    return;
+  }
+  headlessTerminal.feedData(session.agentId, data, seq, (screen) => {
+    if (sessions.get(session.agentId) !== session) return;
+    const status = terminalPromptState.observe(session.agentId, reg.orchestrator, screen);
+    if (!status) return;
+    const event = { kind: 'notification' as const, message: status.message, terminalPrompt: status.terminalPrompt, timestamp: status.timestamp };
+    broadcastToAllWindows(IPC.AGENT.HOOK_EVENT, session.agentId, event);
+    annexEventBus.emitHookEvent(session.agentId, event);
+  });
 }
 
 /** Get the last activity timestamp for an agent's PTY session, or null if no session exists. */
@@ -486,6 +504,8 @@ export function isStopping(agentId: string): boolean {
 }
 
 function cleanupSession(agentId: string): void {
+  terminalPromptState.clear(agentId);
+  headlessTerminal.dispose(agentId);
   const session = sessions.get(agentId);
   if (session) {
     session.logRedactor.endRun();
@@ -587,7 +607,7 @@ export async function spawn(agentId: string, cwd: string, binary: string, args: 
     appendToBuffer(current, data);
     renderDiag.recordOutput(agentId, data.length);
     agentOutput(agentId, data.length);
-    if (annexEventBus.isActive()) {
+    if (annexEventBus.isActive() || agentRegistry.get(agentId)?.runtime === 'pty') {
       mirrorOutput(current, data);
     }
     broadcastToAllWindows(IPC.PTY.DATA, agentId, data, current.outputSeq);
@@ -820,7 +840,7 @@ export function resize(agentId: string, cols: number, rows: number): void {
     session.rows = rows;
     logSize(session, cols, rows);
     session.process.resize(cols, rows);
-    if (annexEventBus.isActive()) {
+    if (annexEventBus.isActive() || agentRegistry.get(agentId)?.runtime === 'pty') {
       headlessTerminal.resize(agentId, cols, rows);
     }
     // Send output produced at the old size first: terminals that follow the
