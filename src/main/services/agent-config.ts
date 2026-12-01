@@ -3524,7 +3524,7 @@ async function removeAgentWorktree(projectPath: string, agent: DurableAgentConfi
   // Branch disposition must use the original fields, not a live row changed while removal awaited.
   const branchAgent = progress ? Object.freeze({ ...agent }) : agent;
   const hasGit = await isInsideGitRepo(projectPath);
-  await assertDeleteReview(projectPath, agent.id);
+  await assertDeleteReview(projectPath, progress ? progress.options.original.agentId : agent.id);
   if (progress) {
     const outcome = await removeOriginalPatchWorktree(progress.options, patchRemovalEffects(hasGit));
     progress.removed(outcome);
