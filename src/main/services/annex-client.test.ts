@@ -5353,6 +5353,111 @@ describe('annex-client', () => {
       });
     });
 
+    describe('DESK16 selected remote session transport', () => {
+      const resumed = (agentId = 'session-agent', sessionId: string | null = 'selected-native') => ({ version: 1, agentId, sessionId, resumed: true, started: true });
+      beforeEach(() => {
+        vi.mocked(annexPeers.getPeer).mockReturnValue({ fingerprint: FP, role: 'satellite', kind: 'desktop', tlsCertificatePem: 'HOST-CERT', tlsCertificateFingerprint: 'HOST-PIN' } as never);
+      });
+
+      it('posts once to the selected pinned session with encoded identity and preserves its task', async () => {
+        const result = resumed('agent?/id', 'native?/#');
+        answers.push({ status: 200, body: result });
+        await expect(annexClient.requestSessionResume(FP, 'agent?/id', 'native?/#', 'Continue this task')).resolves.toEqual(result);
+        expect(requests).toEqual([{ method: 'POST', url: expect.stringMatching(/\/api\/v1\/agents\/agent%3F%2Fid\/sessions\/native%3F%2F%23\/resume$/), body: { message: 'Continue this task' } }]);
+        expect(annexTls.createPinnedTlsClientOptions).toHaveBeenCalledWith(LOCAL_IDENTITY, { certPem: 'HOST-CERT', fingerprint: 'HOST-PIN' });
+      });
+
+      it('preserves a host-confirmed start that explicitly did not resume a native session', async () => {
+        const result = { ...resumed(), sessionId: null, resumed: false };
+        answers.push({ status: 200, body: result });
+        await expect(annexClient.requestSessionResume(FP, 'session-agent', 'selected-native')).resolves.toEqual(result);
+        expect(requests[0].body).toEqual({});
+      });
+
+      it('shows the host refusal and never falls back to another start', async () => {
+        answers.push({ status: 409, body: { error: { code: 'stale_session', message: 'The selected session is no longer available.' } } });
+        await expect(annexClient.requestSessionResume(FP, 'session-agent', 'selected-native')).rejects.toThrow('The selected session is no longer available.');
+        expect(requests).toHaveLength(1);
+        expect(requests[0].method).toBe('POST');
+      });
+
+      it.each([
+        [404, {}], [200, {}],
+        [200, resumed('another-agent')],
+        [200, resumed('session-agent', 'another-native')],
+        [200, { ...resumed(), version: 2 }],
+        [200, { ...resumed(), started: false }],
+        [200, { ...resumed(), resumed: 'yes' }],
+        [200, { ...resumed(), sessionId: null }],
+      ] satisfies Array<[number, object]>)('rejects unavailable, malformed or mismatched selected-session confirmations (%s)', async (status, body) => {
+        answers.push({ status, body });
+        await expect(annexClient.requestSessionResume(FP, 'session-agent', 'selected-native')).rejects.toThrow('did not confirm the selected session');
+        expect(requests).toHaveLength(1);
+      });
+
+      it('refuses an offline host before sending any resume request', async () => {
+        annexClient._receiveSatelliteDisconnectForTesting(FP);
+        await expect(annexClient.requestSessionResume(FP, 'session-agent', 'selected-native')).rejects.toThrow('offline');
+        expect(requests).toHaveLength(0);
+      });
+
+      it('reports a transport failure without retrying or starting a local session', async () => {
+        const send = vi.mocked(https.request).mockImplementationOnce(() => { throw new Error('Host connection reset'); });
+        const before = send.mock.calls.length;
+        await expect(annexClient.requestSessionResume(FP, 'session-agent', 'selected-native')).rejects.toThrow('Host connection reset');
+        expect(send.mock.calls.length - before).toBe(1);
+      });
+
+      it.each(['disconnect', 'replacement', 'pin-change'] as const)('does not confirm resume after %s while the POST is pending', async change => {
+        let finish: (() => void) | undefined;
+        answers.push({ status: 200, body: resumed(), hold: done => { finish = done; } });
+        const pending = annexClient.requestSessionResume(FP, 'session-agent', 'selected-native');
+        const failure = expect(pending).rejects.toThrow(/changed|aborted|revoked/);
+        await vi.waitFor(() => expect(finish).toBeDefined());
+        if (change === 'pin-change') vi.mocked(annexPeers.getPeer).mockReturnValue({ fingerprint: FP, role: 'satellite', kind: 'desktop', tlsCertificateFingerprint: 'REPLACEMENT-PIN' } as never);
+        else {
+          annexClient._receiveSatelliteDisconnectForTesting(FP);
+          if (change === 'replacement') annexClient._addConnectedSatelliteForTesting(FP);
+        }
+        finish!(); await failure;
+        expect(requests).toHaveLength(1);
+      });
+
+      it('reads only the selected host agent session list and accepts its array response', async () => {
+        const rows = [{ sessionId: 'host-native', title: 'Host conversation' }];
+        answers.push({ status: 200, body: rows });
+        await expect(annexClient.requestSessionList(FP, 'agent?/#', 'project?/#', 'codex-cli')).resolves.toEqual(rows);
+        expect(requests).toEqual([{ method: 'GET', url: expect.stringMatching(/\/api\/v1\/agents\/agent%3F%2F%23\/sessions\?projectId=project%3F%2F%23&orchestrator=codex-cli$/), body: undefined }]);
+      });
+
+      it.each([[403, []], [404, []], [500, []], [200, { sessions: [] }]] satisfies Array<[number, object]>)('rejects refused or malformed session lists without presenting an empty success (%s)', async (status, body) => {
+        answers.push({ status, body });
+        await expect(annexClient.requestSessionList(FP, 'session-agent', 'project')).rejects.toThrow('could not list');
+        expect(requests).toHaveLength(1);
+      });
+
+      it('refuses an offline session list without a request', async () => {
+        annexClient._receiveSatelliteDisconnectForTesting(FP);
+        await expect(annexClient.requestSessionList(FP, 'session-agent', 'project')).rejects.toThrow('offline');
+        expect(requests).toHaveLength(0);
+      });
+
+      it.each(['disconnect', 'replacement', 'pin-change'] as const)('discards a late session list after %s', async change => {
+        let finish: (() => void) | undefined;
+        answers.push({ status: 200, body: [{ sessionId: 'old-native' }], hold: done => { finish = done; } });
+        const pending = annexClient.requestSessionList(FP, 'session-agent', 'project');
+        const failure = expect(pending).rejects.toThrow(/changed|aborted|revoked/);
+        await vi.waitFor(() => expect(finish).toBeDefined());
+        if (change === 'pin-change') vi.mocked(annexPeers.getPeer).mockReturnValue({ fingerprint: FP, role: 'satellite', kind: 'desktop', tlsCertificateFingerprint: 'REPLACEMENT-PIN' } as never);
+        else {
+          annexClient._receiveSatelliteDisconnectForTesting(FP);
+          if (change === 'replacement') annexClient._addConnectedSatelliteForTesting(FP);
+        }
+        finish!(); await failure;
+        expect(requests).toHaveLength(1);
+      });
+    });
+
     describe('remote runtime capability and switch transport (#2397)', () => {
       const runtimeInfo = (agentId = 'runtime-agent') => ({ version: 1, agentId, running: true, chat: false, chatAvailable: true, switchAvailable: true, runtime: 'terminal', nextRuntime: 'terminal', sessionId: 'host-session' });
       const switched = (agentId = 'runtime-agent', runtime = 'chat') => ({ version: 1, agentId, runtime, sessionId: 'host-session', resumed: true });
