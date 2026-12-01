@@ -660,6 +660,8 @@ export const IPC = {
     DISMISS_REFUSALS: 'group-project:dismiss-refusals',
     /** #3550: changes made on a copy that wait for their host or were lately answered. Read-only, bounded. */
     GET_OPERATIONS: 'group-project:get-operations',
+    /** Human main-window only: archive an unknown outcome without replay. */
+    DISMISS_UNKNOWN: 'group-project:dismiss-unknown',
     /** Main → renderer: a group project's changes made on a copy moved (its id). */
     OPERATIONS_CHANGED: 'group-project:operations-changed',
     GET_BULLETIN_DIGEST: 'group-project:get-bulletin-digest',

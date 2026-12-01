@@ -100,11 +100,13 @@ export interface GroupProjectNetworkState {
 /**
  * What became of a change made on a copy of a network group project (#3550).
  * Applied: its host has it. Queued: saved here, waiting for its host, which
- * answers it later. Refused: not applied, with the reason shown to the person.
+ * answers it later. Unknown: dispatch may have happened; never automatically resend.
+ * Refused: not applied, with the reason shown to the person.
  */
 export type GroupWriteOutcome =
   | { status: 'applied' }
   | { status: 'queued'; waitingFor: string; since: string }
+  | { status: 'unknown'; since: string; reason: string }
   | { status: 'refused'; reason: string };
 
 /** The part of the group project's page a change shows its status in. */
