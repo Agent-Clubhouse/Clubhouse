@@ -12,7 +12,7 @@ import { vi } from 'vitest';
 
 vi.mock('../chat-transcript', () => ({ appendChatEvent: vi.fn(async () => undefined), readChatTranscript: vi.fn(async () => []) }));
 vi.mock('../../log-service', () => ({ appLog: vi.fn() }));
-vi.mock('../../../util/ipc-broadcast', () => ({ broadcastToAllWindows: vi.fn() }));
+vi.mock('../../../util/ipc-broadcast', () => ({ onWindowBroadcast: () => () => {}, broadcastToAllWindows: vi.fn() }));
 
 import { AsyncQueue } from '../../../orchestrators/adapters/async-queue';
 import { ClaudeChatDriver } from '../../../chat/claude/driver';

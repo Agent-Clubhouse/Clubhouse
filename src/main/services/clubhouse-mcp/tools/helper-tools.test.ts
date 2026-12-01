@@ -213,7 +213,7 @@ vi.mock('../../../orchestrators', () => ({
 }));
 
 const mockBroadcast = vi.fn();
-vi.mock('../../../util/ipc-broadcast', () => ({ broadcastToAllWindows: (...args: unknown[]) => mockBroadcast(...args) }));
+vi.mock('../../../util/ipc-broadcast', () => ({ onWindowBroadcast: () => () => {}, broadcastToAllWindows: (...args: unknown[]) => mockBroadcast(...args) }));
 vi.mock('../../log-service', () => ({ appLog: vi.fn() }));
 const mockBridgeReady = vi.fn(async () => 23456);
 const mockEnsureBridge = vi.fn();

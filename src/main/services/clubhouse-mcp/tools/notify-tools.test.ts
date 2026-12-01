@@ -5,7 +5,7 @@ vi.mock('../mcp-call-gate', async (original) => ({ ...await original<typeof impo
 import { IPC } from '../../../../shared/ipc-channels';
 
 const mockBroadcast = vi.fn();
-vi.mock('../../../util/ipc-broadcast', () => ({
+vi.mock('../../../util/ipc-broadcast', () => ({ onWindowBroadcast: () => () => {},
   broadcastToAllWindows: (...args: unknown[]) => mockBroadcast(...args),
 }));
 vi.mock('../../log-service', () => ({ appLog: vi.fn() }));

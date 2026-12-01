@@ -4,7 +4,7 @@ const mockUpdateDurableConfig = vi.fn(async () => {});
 vi.mock('../agent-config', () => ({ updateDurableConfig: (...a: unknown[]) => mockUpdateDurableConfig(...a) }));
 vi.mock('../log-service', () => ({ appLog: vi.fn() }));
 const mockBroadcast = vi.fn();
-vi.mock('../../util/ipc-broadcast', () => ({ broadcastToAllWindows: (...a: unknown[]) => mockBroadcast(...a) }));
+vi.mock('../../util/ipc-broadcast', () => ({ onWindowBroadcast: () => () => {}, broadcastToAllWindows: (...a: unknown[]) => mockBroadcast(...a) }));
 
 import { chatSleepInfo, noteKillRequest, recordSleep, sleepInfoForExit, takeKillRequest } from './sleep-reason';
 import { IPC } from '../../../shared/ipc-channels';

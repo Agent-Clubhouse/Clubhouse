@@ -25,7 +25,7 @@ const state = vi.hoisted(() => ({
 vi.mock('electron', () => ({ app: { isPackaged: false, getPath: () => state.base } }));
 vi.mock('../../base-dir', () => ({ getBaseDirPath: () => state.base }));
 vi.mock('../../log-service', () => ({ appLog: vi.fn() }));
-vi.mock('../../../util/ipc-broadcast', () => ({ broadcastToAllWindows: vi.fn() }));
+vi.mock('../../../util/ipc-broadcast', () => ({ onWindowBroadcast: () => () => {}, broadcastToAllWindows: vi.fn() }));
 vi.mock('../../project-store', () => ({ list: async () => state.projects }));
 vi.mock('../../agent-config', () => ({
   listDurable: async (p: string) => state.agents.get(p) ?? [],
