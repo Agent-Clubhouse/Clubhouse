@@ -375,18 +375,37 @@ describe('DeleteAgentDialog', () => {
       const ra = namespacedAgentId('sat-1', 'bold-owl');
       const requestWorktreeStatus = vi.fn().mockResolvedValue({ isValid: true, uncommittedFiles: [], unpushedCommits: [], hasRemote: true });
       const sendAgentDeleteDurable = vi.fn().mockResolvedValue({ ok: true, message: '' });
-      useAnnexClientStore.setState({ requestWorktreeStatus, sendAgentDeleteDurable } as never);
+      useAnnexClientStore.setState({ requestWorktreeStatus, sendAgentDeleteDurable, satellites: [{ id: 'sat-1', alias: 'Studio' }] } as never);
       useRemoteProjectStore.setState({
         remoteAgents: { [ra]: { id: ra, projectId: namespacedProjectId('sat-1', 'site'), name: 'bold-owl', kind: 'durable', status: 'sleeping', color: 'blue', worktreePath: '/srv/site/wt' } as never },
       });
       useProjectStore.setState({ activeProjectId: null });
       useAgentStore.setState({ deleteDialogAgent: ra });
       render(<DeleteAgentDialog />);
-      await waitFor(() => screen.getByText(/Delete bold-owl/));
+      await waitFor(() => screen.getByText(/Delete bold-owl on Studio/));
       expect(requestWorktreeStatus).toHaveBeenCalledWith('sat-1', 'site', 'bold-owl');
       fireEvent.click(screen.getByText('Leave files'));
       await waitFor(() => expect(sendAgentDeleteDurable).toHaveBeenCalledWith('sat-1', 'site', 'bold-owl', 'unregister', undefined));
       expect(mockExecuteDelete).not.toHaveBeenCalled();
+    });
+
+    it('keeps the named remote dialog open and shows a host refusal', async () => {
+      const { useRemoteProjectStore, namespacedAgentId, namespacedProjectId } = await import('../../stores/remoteProjectStore');
+      const { useAnnexClientStore } = await import('../../stores/annexClientStore');
+      const ra = namespacedAgentId('sat-1', 'bold-owl');
+      useAnnexClientStore.setState({
+        satellites: [{ id: 'sat-1', alias: 'Studio' }] as never,
+        requestWorktreeStatus: vi.fn().mockResolvedValue({ isValid: true, uncommittedFiles: [], unpushedCommits: [], hasRemote: true }),
+        sendAgentDeleteDurable: vi.fn().mockResolvedValue({ ok: false, message: 'Studio refused deletion' }),
+      });
+      useRemoteProjectStore.setState({ remoteAgents: { [ra]: { id: ra, projectId: namespacedProjectId('sat-1', 'site'), name: 'bold-owl', kind: 'durable', status: 'sleeping', color: 'blue', worktreePath: '/srv/site/wt' } as never } });
+      useAgentStore.setState({ deleteDialogAgent: ra });
+      render(<DeleteAgentDialog />);
+      await screen.findByText(/Delete bold-owl on Studio/);
+      fireEvent.click(screen.getByText('Leave files'));
+      expect(await screen.findByText('Studio refused deletion')).toBeInTheDocument();
+      expect(screen.getByText(/Delete bold-owl on Studio/)).toBeInTheDocument();
+      expect(mockCloseDeleteDialog).not.toHaveBeenCalled();
     });
 
     it('asks about a satellite agent’s helpers when its desktop needs a choice, then deletes with it (#3199)', async () => {
@@ -400,16 +419,17 @@ describe('DeleteAgentDialog', () => {
           needsHelperChoice: { helpers: [{ id: 'h1', name: 'scout' }, { id: 'h2', name: 'fixer' }] },
         })
         .mockResolvedValueOnce({ ok: true, message: 'Removed', deleted: true });
-      useAnnexClientStore.setState({ requestWorktreeStatus, sendAgentDeleteDurable } as never);
+      useAnnexClientStore.setState({ requestWorktreeStatus, sendAgentDeleteDurable, satellites: [{ id: 'sat-1', alias: 'Studio' }] } as never);
       useRemoteProjectStore.setState({
         remoteAgents: { [ra]: { id: ra, projectId: namespacedProjectId('sat-1', 'site'), name: 'bold-owl', kind: 'durable', status: 'sleeping', color: 'blue', worktreePath: '/srv/site/wt' } as never },
       });
       useProjectStore.setState({ activeProjectId: null });
       useAgentStore.setState({ deleteDialogAgent: ra });
       render(<DeleteAgentDialog />);
-      await waitFor(() => screen.getByText(/Delete bold-owl/));
+      await waitFor(() => screen.getByText(/Delete bold-owl on Studio/));
       fireEvent.click(screen.getByText('Leave files'));
       const step = await screen.findByTestId('delete-agent-helpers-step');
+      expect(step).toHaveTextContent('Delete bold-owl on Studio?');
       expect(step).toHaveTextContent('bold-owl has 2 helpers.');
       fireEvent.click(screen.getByTestId('delete-agent-helpers-keep'));
       await waitFor(() => expect(sendAgentDeleteDurable).toHaveBeenLastCalledWith('sat-1', 'site', 'bold-owl', 'unregister', 'keep'));

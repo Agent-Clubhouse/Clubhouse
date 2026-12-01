@@ -1,3 +1,4 @@
+import { useToastStore } from './toastStore';
 /**
  * Zustand store for Annex V2 client state (controller side).
  *
@@ -323,7 +324,10 @@ function startupJournal() {
         }
       } else if (type === 'permission:response') {
         if (validId(p.requestId)) operations.push({ kind: 'settled', requestId: p.requestId });
-      } else if (type === 'permission:request') {
+      } else if (type === 'canvas:mutation:error' || type === 'error') {
+      const message = (payload as { message?: unknown })?.message;
+      if (typeof message === 'string') useToastStore.getState().addToast(`Remote action failed: ${message}`, 'error');
+    } else if (type === 'permission:request') {
         const permission = remotePermission(satelliteId, payload);
         if (permission && validId(p.requestId) && validId(p.agentId)) {
           // Copy only the validated permission projection, never sibling payload fields.
@@ -630,7 +634,9 @@ export const useAnnexClientStore = create<AnnexClientStoreState>((set) => ({
     try {
       await window.clubhouse.annexClient.agentSpawn(satelliteId, params);
     } catch (err) {
+      useToastStore.getState().addToast(`Remote action failed: ${err instanceof Error ? err.message : String(err)}`, 'error');
       console.warn('[annex-client] sendAgentSpawn failed:', satelliteId, err);
+      throw err;
     }
   },
 
@@ -638,7 +644,9 @@ export const useAnnexClientStore = create<AnnexClientStoreState>((set) => ({
     try {
       await window.clubhouse.annexClient.agentKill(satelliteId, agentId);
     } catch (err) {
+      useToastStore.getState().addToast(`Remote action failed: ${err instanceof Error ? err.message : String(err)}`, 'error');
       console.warn('[annex-client] sendAgentKill failed:', satelliteId, agentId, err);
+      throw err;
     }
   },
 
@@ -646,7 +654,9 @@ export const useAnnexClientStore = create<AnnexClientStoreState>((set) => ({
     try {
       await window.clubhouse.annexClient.agentWake(satelliteId, agentId, options);
     } catch (err) {
+      useToastStore.getState().addToast(`Remote action failed: ${err instanceof Error ? err.message : String(err)}`, 'error');
       console.warn('[annex-client] sendAgentWake failed:', satelliteId, agentId, err);
+      throw err;
     }
   },
 
@@ -678,6 +688,7 @@ export const useAnnexClientStore = create<AnnexClientStoreState>((set) => ({
     try {
       await window.clubhouse.annexClient.agentReorder(satelliteId, projectId, orderedIds);
     } catch (err) {
+      useToastStore.getState().addToast(`Remote action failed: ${err instanceof Error ? err.message : String(err)}`, 'error');
       console.warn('[annex-client] sendAgentReorder failed:', satelliteId, projectId, err);
     }
   },
@@ -836,6 +847,9 @@ export function initAnnexClientListener(): () => void {
       for (const listener of [...snapshotListeners]) {
         try { listener(satelliteId); } catch { /* telemetry-exempt: one listener failing must not stop the others */ }
       }
+    } else if (type === 'canvas:mutation:error' || type === 'error') {
+      const message = (payload as { message?: unknown })?.message;
+      if (typeof message === 'string') useToastStore.getState().addToast(`Remote action failed: ${message}`, 'error');
     } else if (type === 'permission:request') {
       if (!useAnnexClientStore.getState().satellites.some((sat) => sat.id === satelliteId && sat.state === 'connected')) return;
       const permission = remotePermission(satelliteId, payload);
