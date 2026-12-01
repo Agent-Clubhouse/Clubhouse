@@ -2164,6 +2164,83 @@ describe('annex-client', () => {
     });
   });
 
+  it('retains pinned update recovery after disjoint snapshots without admitting ordinary commands or unrelated approvals', async () => {
+    const fingerprint = 'RECOVERY:HOST';
+    annexClient.startClient();
+    vi.mocked(annexPeers.getPeer).mockReturnValue({ fingerprint, alias: 'Host', publicKey: 'key', role: 'satellite', pairedAt: '', lastSeen: '' } as never);
+    annexClient._addConnectedSatelliteForTesting(fingerprint);
+    annexClient._receiveSatelliteMessageForTesting(fingerprint, { type: 'snapshot:incompatible', payload: { min: 99, max: 99 } });
+    expect(annexClient.getSatellite(fingerprint)?.state).toBe('disconnected');
+    const posts: Record<string, unknown>[] = [];
+    const state = { version: 1, epoch: 'recovery-epoch', machine: { fingerprint, name: 'Host' }, snapshotVersions: { min: 99, max: 99 },
+      update: { state: 'ready', currentVersion: '1', availableVersion: '2' },
+      approval: { requestId: 'update-only', version: '2', workingAgents: [], expiresAt: '2099-01-01', answers: ['allow_once', 'decline'] } };
+    vi.mocked(https.request).mockImplementation(((url: string, options: { method: string }, cb: (res: unknown) => void) => {
+      const req = new EventEmitter() as any;
+      let body = '';
+      req.write = (chunk: string) => { body += chunk; };
+      req.destroy = vi.fn();
+      req.end = () => {
+        if (options.method === 'POST') posts.push(JSON.parse(body));
+        const res = new EventEmitter() as any;
+        res.statusCode = 200; res.headers = {};
+        cb(res);
+        res.emit('data', Buffer.from(JSON.stringify(options.method === 'GET' ? state : { status: 'completed' })));
+        res.emit('end');
+      };
+      return req;
+    }) as never);
+    expect(await annexClient.requestUpdateRecovery(fingerprint)).toMatchObject({ snapshotVersions: { min: 99, max: 99 } });
+    await annexClient.requestUpdateRecovery(fingerprint, { kind: 'request' });
+    await annexClient.requestUpdateRecovery(fingerprint, { kind: 'answer', requestId: 'update-only', choice: 'allow_once', updateMode: 'when_idle' });
+    expect(posts.map((p) => p.type)).toEqual(['app.update.request', 'grant.answer']);
+    expect(posts[1]).toMatchObject({ requestId: 'update-only', updateMode: 'when_idle' });
+    await expect(annexClient.requestUpdateRecovery(fingerprint, { kind: 'answer', requestId: 'other-grant', choice: 'decline' })).rejects.toThrow('expired or changed');
+    await expect(annexClient.postToMachine(fingerprint, '/api/v1/mobile/commands', { type: 'agent.start' })).rejects.toThrow('not connected');
+    expect(posts).toHaveLength(2);
+    vi.mocked(annexPeers.getPeer).mockReturnValue(undefined);
+    await expect(annexClient.requestUpdateRecovery(fingerprint)).rejects.toThrow();
+  });
+
+  it.each(['lost restart read', 'http refusal', 'non-JSON receipt'])('reports a confirmed restart honestly and handles %s', async (scenario) => {
+    const fingerprint = 'RECOVERY:RESULT';
+    annexClient.startClient();
+    vi.mocked(annexPeers.getPeer).mockReturnValue({ fingerprint, alias: 'Host', publicKey: 'key', role: 'satellite', pairedAt: '', lastSeen: '' } as never);
+    annexClient._addConnectedSatelliteForTesting(fingerprint);
+    annexClient._receiveSatelliteMessageForTesting(fingerprint, { type: 'snapshot:incompatible', payload: { min: 99, max: 99 } });
+    const state = { version: 1, epoch: 'epoch', machine: { fingerprint, name: 'Host' }, snapshotVersions: { min: 99, max: 99 },
+      update: { state: 'ready', currentVersion: '1', availableVersion: '2', request: null },
+      approval: { requestId: 'update', version: '2', workingAgents: [], expiresAt: '2099-01-01', answers: ['allow_once'] } };
+    let reads = 0;
+    const posts: Record<string, unknown>[] = [];
+    vi.mocked(https.request).mockImplementation(((_url: string, options: { method: string }, cb: (res: unknown) => void) => {
+      const req = new EventEmitter() as any;
+      let body = '';
+      req.write = (chunk: string) => { body += chunk; }; req.destroy = vi.fn();
+      req.end = () => {
+        const post = options.method === 'POST';
+        if (post) posts.push(JSON.parse(body)); else reads++;
+        const res = new EventEmitter() as any;
+        res.statusCode = post && scenario === 'http refusal' ? 403 : !post && reads > 1 ? 503 : 200;
+        res.headers = {};
+        cb(res);
+        res.emit('data', Buffer.from(post ? scenario === 'lost restart read' ? JSON.stringify({ status: 'completed' }) : '<html>Unavailable</html>' : JSON.stringify(state)));
+        res.emit('end');
+      };
+      return req;
+    }) as never);
+    const outcome = annexClient.requestUpdateRecovery(fingerprint, { kind: 'answer', requestId: 'update', choice: 'allow_once', updateMode: 'now' });
+    if (scenario === 'lost restart read') {
+      expect(await outcome).toMatchObject({ approval: null, update: { reason: 'Update approved; host is restarting.', request: { requestId: 'update', state: 'restarting' } } });
+      expect(reads).toBe(2);
+    } else {
+      await expect(outcome).rejects.toThrow(scenario === 'http refusal' ? 'refused update access' : 'unreadable update response');
+      expect(reads).toBe(1);
+    }
+    expect(posts).toHaveLength(1);
+    expect(posts[0]).toMatchObject({ type: 'grant.answer', requestId: 'update', updateMode: 'now' });
+  });
+
   // ---- mTLS reconnection ----
 
   describe('snapshot order', () => {

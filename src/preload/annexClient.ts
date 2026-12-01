@@ -1,3 +1,4 @@
+import type { UpdateRecovery, UpdateRecoveryAction } from '../shared/annex-update-recovery';
 import type { AgentRuntimeInfo, AgentRuntimeSwitchResult, RuntimeMode } from '../shared/agent-runtime-switch';
 import type { RemoteMarketplaceCatalog, RemoteMarketplaceIntent, RemoteMarketplaceOperation } from '../shared/annex-marketplace';
 import type { RemoteAppSettings, RemoteAppSettingsPatch } from '../shared/remote-app-settings';
@@ -23,6 +24,7 @@ import type { AgentHelperTemplateTarget, AgentHelperTemplateView, AgentHelperTem
 
 export const annexClient = {
   annexClient: {
+  updateRecovery: (fingerprint: string, action?: UpdateRecoveryAction): Promise<UpdateRecovery> => ipcRenderer.invoke(IPC.ANNEX_CLIENT.UPDATE_RECOVERY, fingerprint, action),
   projectManagement: (machine: string, operation: import('../shared/remote-project-management').ProjectManagementOperation, input: Record<string, unknown>): Promise<import('../shared/remote-project-management').ProjectManagementResult> =>
     ipcRenderer.invoke(IPC.ANNEX_CLIENT.PROJECT_MANAGEMENT, machine, operation, input),
   helperSettings: (host: string): Promise<RemoteHelperSettings> => ipcRenderer.invoke(IPC.ANNEX_CLIENT.HUMAN_HELPER_SETTINGS, host, 'read'),
