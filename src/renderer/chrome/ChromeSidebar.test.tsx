@@ -12,6 +12,7 @@ vi.mock('./sidebar/ChromeAgentDialogs', () => ({ ChromeAgentDialogs: () => null 
 import { ChromeSidebar } from './ChromeSidebar';
 import { TOOLTIP_DELAY_MS } from '../components/Tooltip';
 import { feedbackStatus, setFeedback } from '../features/feedback/feedback-test-utils';
+import { useToastStore } from '../stores/toastStore';
 import { useUIStore } from '../stores/uiStore';
 import { useProjectStore } from '../stores/projectStore';
 import { useAgentStore } from '../stores/agentStore';
@@ -90,7 +91,7 @@ beforeEach(() => {
   useUIStore.setState({ activeHostId: null });
   _resetNetworkSidebarForTesting();
   useAnnexClientStore.setState({ satellites: [] });
-  useRemoteProjectStore.setState({ satelliteProjects: {}, remoteAgents: {}, remoteAgentDetailedStatus: {}, remoteProjectIcons: {} });
+  useRemoteProjectStore.setState({ satelliteProjects: {}, remoteAgents: {}, remoteAgentDetailedStatus: {}, remoteProjectIcons: {}, pluginMatchState: {} });
 });
 
 describe('ChromeSidebar', () => {
@@ -853,6 +854,37 @@ describe('ChromeSidebar', () => {
       });
     });
 
+    it.each([true, false])('offers remote Open terminal only with an Annex-enabled matched plugin: %s', (enabled) => {
+      vi.useFakeTimers();
+      try {
+        useRemoteProjectStore.setState({ pluginMatchState: { s1: [{ id: 'terminal', name: 'Terminal', status: 'matched', annexEnabled: enabled }] } });
+        render(<ChromeSidebar />);
+        fireEvent.mouseEnter(screen.getByTestId(`agent-item-${ra}`));
+        act(() => { vi.advanceTimersByTime(600); });
+        if (enabled) {
+          fireEvent.click(screen.getByText('Open terminal'));
+          expect(useUIStore.getState().activeHostId).toBe('s1');
+          expect(useUIStore.getState().explorerTab).toBe('plugin:terminal');
+          expect(useProjectStore.getState().activeProjectId).toBe(rp);
+        } else expect(screen.queryByText('Open terminal')).toBeNull();
+      } finally { vi.useRealTimers(); }
+    });
+
+    it.each([false, true])('routes remote reorder to the selected host and reports failure=%s', async (fails) => {
+      const second = namespacedAgentId('s1', 'second');
+      useRemoteProjectStore.setState({ remoteAgents: { [ra]: agent(ra, rp), [second]: agent(second, rp) } });
+      useToastStore.setState({ toasts: [] });
+      window.clubhouse.annexClient.agentReorder = fails
+        ? vi.fn().mockRejectedValue(new Error('Disconnected'))
+        : vi.fn().mockResolvedValue(undefined);
+      render(<ChromeSidebar />);
+      fireEvent.contextMenu(screen.getByTestId(`agent-item-${ra}`));
+      fireEvent.click(screen.getByTestId('ctx-move-down'));
+      await waitFor(() => expect(window.clubhouse.annexClient.agentReorder).toHaveBeenCalledWith('s1', 'site', ['second', 'bold-owl']));
+      if (fails) await waitFor(() => expect(useToastStore.getState().toasts[0]?.message).toContain('Disconnected'));
+      else expect(useToastStore.getState().toasts).toHaveLength(0);
+    });
+
     it('keeps the selected remote agent through the App project-switch restore', () => {
       render(<ChromeSidebar />);
       fireEvent.click(screen.getByTestId(`agent-item-${ra}`));
@@ -1090,6 +1122,21 @@ describe('ChromeSidebar', () => {
       const row = within(screen.getByTestId('filter-results')).getByTestId('agent-item-a1');
       expect(within(row).queryByTestId('agent-row-machine')).toBeNull();
       expect(row.firstElementChild).toHaveAccessibleName('a1');
+    });
+
+    it('shows the same terminal input row locally and remotely and opens the terminal agent', () => {
+      const status = { state: 'waiting_input' as const, message: 'Sign in required in terminal', timestamp: 10,
+        terminalPrompt: { state: 'waiting_input' as const, kind: 'login' as const, label: 'Sign in required in terminal' } };
+      useAgentStore.setState((s) => ({ agentDetailedStatus: { ...s.agentDetailedStatus, b1: status } }));
+      useRemoteProjectStore.setState({ remoteAgentDetailedStatus: { [ra]: status } });
+      render(<ChromeSidebar />);
+      expect(screen.getByTestId('needs-you-row-b1')).toHaveTextContent('Waiting for input in terminal');
+      const remote = screen.getByTestId(`needs-you-row-${ra}`);
+      expect(remote).toHaveTextContent('Waiting for input on Studio');
+      expect(remote).toHaveTextContent('Sign in required in terminal');
+      fireEvent.click(remote);
+      expect(useUIStore.getState().activeHostId).toBe('s1');
+      expect(useAgentStore.getState().activeAgentId).toBe(ra);
     });
 
     it('lists blocked agents from every host, tagged with the host', () => {

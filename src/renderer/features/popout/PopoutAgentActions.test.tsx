@@ -2,6 +2,8 @@ import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import { render, screen, fireEvent, act, waitFor } from '@testing-library/react';
 import { useToastStore } from '../../stores/toastStore';
 import { useProjectStore } from '../../stores/projectStore';
+import { useRemoteProjectStore } from '../../stores/remoteProjectStore';
+import { useAnnexClientStore } from '../../stores/annexClientStore';
 import { PopoutAgentActions } from './PopoutAgentActions';
 import { useDispatcherStore } from '../dispatcher/dispatcherStore';
 import { DISPATCHER_OFF, DISPATCHER_PROJECT_ID } from '../../../shared/dispatcher-types';
@@ -39,6 +41,21 @@ describe('PopoutAgentActions', () => {
     setWidth(800);
   });
   afterEach(() => setWidth(width));
+
+  it.each(['wake', 'stop'] as const)('routes remote %s to its host and shows failures', async (action) => {
+    const remote = agent({ id: 'remote||sat||a', projectId: 'remote||sat||p', status: action === 'wake' ? 'sleeping' : 'running', hasSession: true });
+    useRemoteProjectStore.setState({ remoteAgents: { [remote.id]: remote } } as never);
+    useToastStore.setState({ toasts: [] });
+    const send = vi.fn().mockResolvedValueOnce(undefined).mockRejectedValueOnce(new Error('Host refused'));
+    useAnnexClientStore.setState(action === 'wake' ? { sendAgentWake: send } : { sendAgentKill: send });
+    render(<PopoutAgentActions agentId={remote.id} projectId={remote.projectId} />);
+    fireEvent.click(screen.getByTestId(`popout-${action}-button`));
+    await waitFor(() => expect(send).toHaveBeenCalledTimes(1));
+    expect(window.clubhouse.agent.killAgent).not.toHaveBeenCalled();
+    expect(useToastStore.getState().toasts).toHaveLength(0);
+    fireEvent.click(screen.getByTestId(`popout-${action}-button`));
+    await waitFor(() => expect(useToastStore.getState().toasts[0]?.message).toContain('Host refused'));
+  });
 
   it('shows Show in main window and Sleep while a durable agent runs', () => {
     mockAgents['agent-1'] = agent();

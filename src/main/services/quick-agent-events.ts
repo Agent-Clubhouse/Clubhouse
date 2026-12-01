@@ -40,6 +40,20 @@ interface ObservedQuickRuntime {
   isCurrent(): boolean;
 }
 let observedRuntimes = new WeakMap<QuickAgentRun, ObservedQuickRuntime>();
+const runtimeObservers = new Set<() => void>();
+
+/** Passive catalog invalidation only. Observers cannot affect a launch or completion. */
+export function observeQuickAgentRuntimes(observer: () => void): () => void {
+  runtimeObservers.add(observer);
+  return () => { runtimeObservers.delete(observer); };
+}
+
+function runtimeChanged(): void {
+  for (const observer of runtimeObservers) {
+    try { observer(); }
+    catch { /* telemetry-exempt: catalog observers must never change runtime outcomes. */ }
+  }
+}
 
 /** Called only with a specific created runtime, never a post-await ID lookup. No execution authority. */
 export function noteQuickAgentRuntime(run: QuickAgentRun, registration: AgentRegistration | undefined, isCurrent: () => boolean): void {
@@ -47,6 +61,7 @@ export function noteQuickAgentRuntime(run: QuickAgentRun, registration: AgentReg
     if (!registration || runs.get(run.agentId) !== run || run.finishedAt !== undefined || registration.projectPath !== run.projectPath || !isCurrent()) return;
     observedRuntimes.set(run, { registration, nonce: registration.nonce,
       display: Object.freeze({ provider: registration.orchestrator, runtime: registration.runtime, ...(registration.cwd && { cwd: registration.cwd }) }), isCurrent });
+    runtimeChanged();
   } catch { /* telemetry-exempt: a display observation must never change the spawn's outcome. */ }
 }
 
@@ -164,6 +179,7 @@ export function finishQuickAgentRun(run: QuickAgentRun, outcome: 'completed' | '
   if (run.finishedAt !== undefined) return;
   run.finishedAt = Date.now();
   run.completion = outcome;
+  runtimeChanged();
   publishAppEvent({
     type: 'agent.quick_finished',
     agentId: run.agentId,

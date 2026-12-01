@@ -61,8 +61,10 @@ export function createAnnexAPI(ctx: PluginContext): AnnexAPI {
     ptyResize(satelliteId, sessionId, cols, rows) {
       return window.clubhouse.annexClient.ptyResize(satelliteId, sessionId, cols, rows);
     },
-    ptySpawnShell(satelliteId, sessionId, projectId) {
-      return window.clubhouse.annexClient.ptySpawnShell(satelliteId, sessionId, projectId);
+    ptySpawnShell(satelliteId, sessionId, projectId, agentId) {
+      return agentId === undefined
+        ? window.clubhouse.annexClient.ptySpawnShell(satelliteId, sessionId, projectId)
+        : window.clubhouse.annexClient.ptySpawnShell(satelliteId, sessionId, projectId, agentId);
     },
     ptyGetBuffer(satelliteId, sessionId) {
       return window.clubhouse.annexClient.ptyGetBuffer(satelliteId, sessionId);

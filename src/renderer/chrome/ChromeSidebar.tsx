@@ -7,7 +7,7 @@ import { useUIStore } from '../stores/uiStore';
 import { useAgentStore } from '../stores/agentStore';
 import { useQuickAgentStore } from '../stores/quickAgentStore';
 import { useAnnexClientStore, type SatelliteConnection } from '../stores/annexClientStore';
-import { useRemoteProjectStore, satellitePrefix } from '../stores/remoteProjectStore';
+import { useRemoteProjectStore, satellitePrefix, parseNamespacedId } from '../stores/remoteProjectStore';
 import { useCommandPaletteStore } from '../stores/commandPaletteStore';
 import { usePluginStore } from '../plugins/plugin-store';
 import { useOrderedShallow } from '../hooks/useOrderedShallow';
@@ -708,6 +708,14 @@ export function ChromeSidebar() {
   }, []);
   const closeProject = useCallback((projectId: string) => { const remote = parseNamespacedId(projectId); if (remote) { setRemoteProjectAction({ mode: 'close', machine: remote.satelliteId, projectId: remote.agentId }); return; } void requestCloseProject(projectId); }, []);
   const reorderProjectAgents = useCallback((projectId: string, orderedIds: string[]) => {
+    const remote = parseNamespacedId(projectId);
+    if (remote) {
+      const originals = orderedIds.map((id) => parseNamespacedId(id));
+      if (originals.some((id) => !id || id.satelliteId !== remote.satelliteId)) return;
+      void useAnnexClientStore.getState().sendAgentReorder(remote.satelliteId, remote.agentId, originals.map((id) => id!.agentId));
+      reportChromeFeature('agent_reorder');
+      return;
+    }
     const project = useProjectStore.getState().projects.find((p) => p.id === projectId);
     if (!project) return;
     useAgentStore.getState().reorderAgents(project.path, orderedIds).catch((err) => reportChromeActionFailed('reorder_agents', err));
@@ -724,10 +732,16 @@ export function ChromeSidebar() {
   // guard): the sidebar re-renders only when the set of Terminal projects changes.
   const terminalProjectKey = usePluginStore((s) => Object.entries(s.projectEnabled)
     .filter(([, ids]) => ids.includes('terminal')).map(([id]) => id).sort().join('\n'));
-  const terminalProjectIds = useMemo(
-    () => new Set(terminalProjectKey ? terminalProjectKey.split('\n') : []),
-    [terminalProjectKey],
-  );
+  const remotePluginMatches = useRemoteProjectStore((s) => s.pluginMatchState);
+  const terminalProjectIds = useMemo(() => {
+    const enabled = new Set(terminalProjectKey ? terminalProjectKey.split('\n') : []);
+    for (const [satelliteId, matches] of Object.entries(remotePluginMatches)) {
+      if (matches.some((plugin) => plugin.id === 'terminal' && plugin.status === 'matched' && plugin.annexEnabled)) {
+        for (const project of satelliteProjects[satelliteId] ?? []) enabled.add(project.id);
+      }
+    }
+    return enabled;
+  }, [terminalProjectKey, remotePluginMatches, satelliteProjects]);
   // The hover card's Open terminal: the agent, on the Terminal tab (its scope).
   const openTerminal = useCallback((agent: Agent) => {
     openAgent(agent, false);

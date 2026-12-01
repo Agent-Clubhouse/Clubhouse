@@ -436,7 +436,7 @@ export function ProjectTree(props: ProjectTreeProps) {
       onNewAgent={remoteOf(project.id) ? undefined : props.onNewAgent}
       draggable={!!props.onReorder && !remoteOf(project.id)}
       onSelectAgent={props.onSelectAgent}
-      onOpenTerminal={props.terminalProjectIds?.has(project.id) && !remoteOf(project.id) ? props.onOpenTerminal : undefined}
+      onOpenTerminal={props.terminalProjectIds?.has(project.id) ? props.onOpenTerminal : undefined}
       onSelectCompleted={props.onSelectCompleted}
       onDismissCompleted={props.onDismissCompleted}
       onClearCompleted={props.onClearCompleted}
@@ -446,12 +446,12 @@ export function ProjectTree(props: ProjectTreeProps) {
       sortedByRecent={!!props.onReorder && !onReorder}
       inSection={underIdle ? 'idle' : sectionOf.get(project.id) ?? 'active'}
       onSetInactive={props.onReorder && (!remoteOf(project.id) || props.isLinkedProject?.(project.id)) ? onSetInactive : undefined}
-      onAgentReorderHint={props.onReorderAgents && !onReorderAgents && !remoteOf(project.id) ? onAgentReorderHint : undefined}
+      onAgentReorderHint={props.onReorderAgents && !onReorderAgents ? onAgentReorderHint : undefined}
       canMoveUp={neighbour(project.id, -1) !== null}
       canMoveDown={neighbour(project.id, 1) !== null}
       onOpenSettings={props.onOpenSettings}
       onCloseProject={props.onCloseProject}
-      onReorderAgents={remoteOf(project.id) ? undefined : onReorderAgents}
+      onReorderAgents={onReorderAgents}
       agentMachine={props.agentMachine}
       machines={props.projectMachines?.(project.id)}
       extraMenuItems={props.projectMenuItems?.(project.id)}

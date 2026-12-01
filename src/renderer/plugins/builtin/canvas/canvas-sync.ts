@@ -1,3 +1,4 @@
+import { useToastStore } from '../../../stores/toastStore';
 /**
  * Canvas state synchronisation between main window (leader) and pop-out
  * windows (followers), as well as annex controller ↔ satellite sync.
@@ -185,11 +186,13 @@ export function sendRemoteCanvasMutation(
   const parsed = parseNamespacedId(projectId);
   if (!parsed) return;
   const { satelliteId, agentId: origProjectId } = parsed;
-  window.clubhouse.annexClient.canvasMutation(
+  Promise.resolve(window.clubhouse.annexClient.canvasMutation(
     satelliteId,
     origProjectId,
     canvasId,
     scope,
     mutation,
-  );
+  )).catch((err) => {
+    useToastStore.getState().addToast(`Could not change the remote canvas: ${err instanceof Error ? err.message : String(err)}`, 'error');
+  });
 }
