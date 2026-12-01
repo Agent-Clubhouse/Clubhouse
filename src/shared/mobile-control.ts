@@ -1,3 +1,4 @@
+import type { AgentSandbox, AgentApprovalPolicy } from './execution-policy';
 /** Additive mobile control contract. Annex's existing protocol remains v2. */
 import type { ChatCapabilities, ChatModelOption, ChatQuestionAnswers, PermissionLevel } from './chat';
 import type { AgentIdleSleep } from './idle-sleep';
@@ -95,6 +96,14 @@ export interface MobileAgentCreate {
   /** The agent's orchestration policy fields to set (#2228); unset ones follow the defaults. `persona` is refused (409 managed_agent): personas were retired (#2901). */
   orchestration?: Partial<OrchestrationPolicy>;
 }
+/** Additive settings read capability; absence means the host has no policy write contract. */
+export interface MobileExecutionPolicyCapability {
+  version: 1;
+  expectedState: string;
+  provider: string;
+  runtime: 'chat' | 'terminal' | 'headless';
+  cliVersion?: string;
+}
 /** Settings a phone may change; null clears. */
 export interface MobileAgentUpdate {
   agentId: string; name?: string; color?: string; emoji?: string | null; orchestrator?: string; model?: string;
@@ -103,6 +112,11 @@ export interface MobileAgentUpdate {
   access?: AccessLevel;
   /** A `settings.contextWindow.choices[].id`, or null to clear it. */
   contextWindow?: string | null;
+  /** Omitted preserves the saved axis; null clears only this explicit override. Access is independent. */
+  sandbox?: AgentSandbox | null;
+  approvalPolicy?: AgentApprovalPolicy | null;
+  /** Original host-issued execution-policy read handle; required only for a named axis. */
+  expectedState?: string;
   /** Orchestration policy fields; a field set to null, or the whole object null, goes back to the default. A `persona` value is refused (409 managed_agent) and `null` is a no-op: personas were retired (#2901). */
   orchestration?: OrchestrationPolicyPatch | null;
 }

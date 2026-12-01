@@ -1069,6 +1069,36 @@ Send only what changed:
 - **idleSleep**: `"inherit"`, `"never"`, or one of `options.idleSleep.minutes`.
 - **orchestration**: a partial policy, or `null` to clear every override ([Orchestration](#orchestration)). It changes at any time, also while the agent runs, and is written first: a refused policy change saves nothing else.
 
+**Independent execution policy (PHONE16).** Only a fresh agent-settings GET with
+`executionPolicy: {version:1, expectedState, provider, runtime, cliVersion?}` offers
+`sandbox` and `approvalPolicy`. An older host omits this capability: hide these
+controls and send neither axis. Only verified `codex-cli` settings offer this slice;
+the Dispatcher does not. Optional handle issuance failure leaves the full ordinary
+settings GET available with `executionPolicy` absent. Hide the controls in that case.
+`sandbox` accepts `read-only`, `workspace-write`, `danger-full-access` or null;
+`approvalPolicy` accepts `untrusted`, `on-request`, `never` or null. Omission keeps
+that axis; null removes only its saved override. Access is independent. Provider,
+runtime and any verified CLI version retain the desktop's existing constraints;
+an unknown CLI version is not an installed-version or launch guarantee.
+
+A named axis requires the original GET's `epoch` and opaque 48-hex `expectedState`.
+The main-only read handle is bounded to 128 outstanding/preparing reads globally
+and 16 per authenticated principal (including renewed pairing lifetimes). It expires
+after ten minutes, binds the original effective pairing, registered project/root,
+agent incarnation and config, and is consumed at native cache acceptance. It grants
+no authority. Mixed identity/config/orchestration settings validate before this
+one guarded acceptance. Ordinary running/starting agents lock policy edits;
+managed agents permit policy edits for their next start. A failed flush or lost
+reply after acceptance remains unconfirmed; acceptance alone is not disk proof.
+
+Send one POST with the original epoch and command ID and opt into
+`?receiptVersion=1`. After a pending or ambiguous reply use only
+`GET /api/v1/mobile/command-receipt?epoch=…&commandId=…` under the original host
+lifetime. Do not refresh the epoch or automatically re-POST. Receipt lookup returns
+disposition only; completion is followed by a fresh settings GET to confirm values.
+Expired/replaced pairing, target or handle requires a fresh read and explicit edit.
+See `execution-policy-v1.json` and the actual disposable native-store tests.
+
 Rejections:
 
 - A `sleeping` setting on an awake or starting agent is 409 `agent_running`, and nothing is saved.

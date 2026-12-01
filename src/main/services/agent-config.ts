@@ -2056,6 +2056,9 @@ function pickAudited(agent: DurableAgentConfig, catalog: Readonly<Record<string,
   return Object.fromEntries(Object.keys(catalog).map((key) => [key, record[key]]));
 }
 
+/** Main-only non-image identity patch for one guarded mixed settings acceptance. */
+export interface DurableSettingsIdentityPatch { name?: string; color?: string; emoji?: string | null }
+
 async function updateDurableConfigInner(
   projectPath: string,
   agentId: string,
@@ -2064,9 +2067,15 @@ async function updateDurableConfigInner(
   precondition?: ManagedSetupCommitPrecondition,
   orchestration?: { config: OrchestrationPolicyConfig | undefined },
   onPersisted?: (snapshot: Readonly<DurableAgentConfig> | null) => void,
+  identity?: DurableSettingsIdentityPatch,
 ): Promise<void> {
   // Checked before anything changes, so a bad value never half-applies.
   validateExecutionPolicy(updates);
+  if (identity !== undefined && (!precondition || !identity || Array.isArray(identity)
+    || Object.keys(identity).some(key => !['name', 'color', 'emoji'].includes(key))
+    || identity.name !== undefined && typeof identity.name !== 'string'
+    || identity.color !== undefined && typeof identity.color !== 'string'
+    || identity.emoji !== undefined && identity.emoji !== null && typeof identity.emoji !== 'string')) throw new Error('Invalid guarded identity patch');
   if (onPersisted && (!beforeCommit || updates.orchestrator === undefined)) throw new Error('A persistence receipt requires a guided durable commit');
   if (updates.providerTransition !== undefined && !beforeCommit) throw new Error('providerTransition requires a guided commit');
   if (updates.effort !== undefined && updates.effort !== null && !isEffortValue(updates.effort)) {
@@ -2104,6 +2113,14 @@ async function updateDurableConfigInner(
   const importedBefore = currentCreationGit() ? cloneAgent(agent) : undefined;
   const rollbackProvider = beforeCommit && updates.orchestrator !== undefined ? structuredClone(agent) : undefined;
   const auditBefore = pickAudited(agent, AGENT_AUDIT_CATALOG);
+  const identityAuditBefore = identity && pickAudited(agent, AGENT_IDENTITY_AUDIT_CATALOG);
+  // Same synchronous acceptance as the config axes, after the original-record check.
+  if (identity?.name !== undefined) agent.name = identity.name;
+  if (identity?.color !== undefined) agent.color = identity.color;
+  if (identity?.emoji !== undefined) {
+    if (identity.emoji === null || identity.emoji === '') delete agent.emoji;
+    else { agent.emoji = identity.emoji; delete agent.icon; }
+  }
   if (updates.quickAgentDefaults !== undefined) {
     agent.quickAgentDefaults = updates.quickAgentDefaults;
   }
@@ -2308,6 +2325,7 @@ async function updateDurableConfigInner(
     // The Setup card and the composer show what the next start uses (#2790).
     || updates.contextWindow !== undefined)) noteManagedSettingsChanged();
   await auditChanges('agent', 'agent', agentId, auditBefore, pickAudited(agent, AGENT_AUDIT_CATALOG), AGENT_AUDIT_CATALOG);
+  if (identityAuditBefore) await auditChanges('agent', 'agent', agentId, identityAuditBefore, pickAudited(agent, AGENT_IDENTITY_AUDIT_CATALOG), AGENT_IDENTITY_AUDIT_CATALOG);
   // A running chat session picks the new timeout up now.
   if (updates.idleSleep !== undefined) setAgentIdleSleep(agentId, agent.idleSleep);
 }
@@ -4113,9 +4131,11 @@ async function setOrchestrationConfigInner(
   config: OrchestrationPolicyConfig | undefined,
   precondition?: ManagedSetupCommitPrecondition,
   settingsUpdates?: DurableConfigUpdates,
+  identity?: DurableSettingsIdentityPatch,
 ): Promise<void> {
+  if (identity && (!settingsUpdates || !precondition)) throw new Error('Guarded mixed settings required');
   if (settingsUpdates) {
-    return updateDurableConfigInner(projectPath, agentId, settingsUpdates, undefined, precondition, { config });
+    return updateDurableConfigInner(projectPath, agentId, settingsUpdates, undefined, precondition, { config }, undefined, identity);
   }
   const scope = currentCreationGit();
   // Authority preparation can let a watcher invalidate a clean cache. Read
@@ -4917,17 +4937,17 @@ export async function auditRecovery(
   return result;
 }
 
-export async function updateDurableConfig(projectPath: string, agentId: string, updates: DurableConfigUpdates, beforeCommit?: () => void | Promise<void>, precondition?: ManagedSetupCommitPrecondition, onPersisted?: (snapshot: Readonly<DurableAgentConfig> | null) => void): Promise<void> {
-  if (Object.keys(updates).every((key) => key === 'lastSessionId' || key === 'lastSleep')) return updateDurableConfigInner(projectPath, agentId, updates, beforeCommit, precondition, undefined, onPersisted);
-  return withAgentActivity(agentId, () => updateDurableConfigInner(projectPath, agentId, updates, beforeCommit, precondition, undefined, onPersisted));
+export async function updateDurableConfig(projectPath: string, agentId: string, updates: DurableConfigUpdates, beforeCommit?: () => void | Promise<void>, precondition?: ManagedSetupCommitPrecondition, onPersisted?: (snapshot: Readonly<DurableAgentConfig> | null) => void, identity?: DurableSettingsIdentityPatch): Promise<void> {
+  if (!identity && Object.keys(updates).every((key) => key === 'lastSessionId' || key === 'lastSleep')) return updateDurableConfigInner(projectPath, agentId, updates, beforeCommit, precondition, undefined, onPersisted);
+  return withAgentActivity(agentId, () => updateDurableConfigInner(projectPath, agentId, updates, beforeCommit, precondition, undefined, onPersisted, identity));
 }
 
 export async function updateDurable(projectPath: string, agentId: string, updates: { name?: string; color?: string; icon?: string | null; emoji?: string | null }): Promise<void> {
   return withAgentActivity(agentId, () => updateDurableInner(projectPath, agentId, updates));
 }
 
-export async function setOrchestrationConfig(projectPath: string, agentId: string, config: OrchestrationPolicyConfig | undefined, precondition?: ManagedSetupCommitPrecondition, settingsUpdates?: DurableConfigUpdates): Promise<void> {
-  return withAgentActivity(agentId, () => setOrchestrationConfigInner(projectPath, agentId, config, precondition, settingsUpdates));
+export async function setOrchestrationConfig(projectPath: string, agentId: string, config: OrchestrationPolicyConfig | undefined, precondition?: ManagedSetupCommitPrecondition, settingsUpdates?: DurableConfigUpdates, identity?: DurableSettingsIdentityPatch): Promise<void> {
+  return withAgentActivity(agentId, () => setOrchestrationConfigInner(projectPath, agentId, config, precondition, settingsUpdates, identity));
 }
 
 export async function setManagedSetup(projectPath: string, agentId: string, setup: ManagedAgentSetup | null, precondition?: ManagedSetupCommitPrecondition): Promise<void> {
