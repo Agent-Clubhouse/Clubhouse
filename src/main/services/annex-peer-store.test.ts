@@ -8,7 +8,7 @@ import type { AnnexPeer } from '../../shared/types';
 import * as peers from './annex-peers';
 import { annexPeerStore, flushPeerObservations, peekPeerStoreProblem, PEER_OBSERVATION_FLUSH_MS } from './annex-peer-store';
 import { appLog } from './log-service';
-import { freshSavedPairing } from './annex-pairing-incarnation';
+import { freshSavedPairing, savedPairingIncarnation } from './annex-pairing-incarnation';
 
 vi.mock('electron', async () => {
   const { EventEmitter } = await import('events');
@@ -85,9 +85,12 @@ describe('atomic Annex pairing trust', () => {
 
   it('updates the existing device when paired again with a case-variant fingerprint', () => {
     peers.addPeer(peer('Device'));
+    const incarnation = savedPairingIncarnation(peers.getPeer('Device')!);
     peers.addPeer({ ...peer('DEVICE'), alias: 'Updated name' });
     expect(peers.listPeers()).toEqual([{ ...peer('DEVICE'), alias: 'Updated name' }]);
-    expect(JSON.parse(fs.readFileSync(file, 'utf8'))).toEqual(peers.listPeers());
+    expect(incarnation).toMatch(/^[a-f0-9]{32}$/);
+    expect(savedPairingIncarnation(peers.getPeer('DEVICE')!)).toBe(incarnation);
+    expect(JSON.parse(fs.readFileSync(file, 'utf8'))).toEqual(peers.listPeers().map(peer => ({ ...peer, savedPairingIncarnation: incarnation })));
     expect(peekPeerStoreProblem()).toBeUndefined();
   });
 

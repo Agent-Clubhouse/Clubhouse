@@ -5,7 +5,7 @@
  * Includes brute-force protection for the pairing endpoint.
  */
 import { AnnexPeerClientsStore } from './annex-peer-clients';
-import { copySavedPairing } from './annex-pairing-incarnation';
+import { copySavedPairing, freshSavedPairing, savedPairingIncarnation } from './annex-pairing-incarnation';
 import { createHash } from 'crypto';
 import * as path from 'path';
 import { app } from 'electron';
@@ -267,9 +267,16 @@ export function controlledFromHere(peer: Pick<AnnexPeer, 'role' | 'kind'> | unde
 
 export function addPeer(peer: AnnexPeer): void {
   peer = copySavedPairing(peer, withHostPorts(peer));
-  const peers = loadPeers().map((peer) => ({ ...peer }));
+  const retained = loadPeers();
+  const peers = retained.map((peer) => ({ ...peer }));
   const key = typeof peer.fingerprint === 'string' ? peer.fingerprint.toLowerCase() : undefined;
   const existing = key === undefined ? -1 : peers.findIndex((p) => typeof p.fingerprint === 'string' && p.fingerprint.toLowerCase() === key);
+  // Membership can admit a trusted saved row without a PIN factory. Mint before
+  // the atomic save exposes it; ordinary copies retain an existing incarnation.
+  peer = copySavedPairing(existing !== -1 ? retained[existing] : undefined, peer);
+  if (!savedPairingIncarnation(peer) && peer.role && peer.tlsCertificateFingerprint && isStrictPeerSnapshotRow(peer)) {
+    peer = freshSavedPairing(peer);
+  }
   if (existing !== -1) {
     // Update existing peer
     peers[existing] = peer;
