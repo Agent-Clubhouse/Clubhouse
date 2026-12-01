@@ -149,6 +149,22 @@ describe('host adapter through actual temporary connection-grants writes', () =>
     expect(localDirectionTools(getConnectionDirection({ agentId: 'c' }, from)).allowed).toEqual(['send_message']);
     expect(getConnectionDirection(from, to)?.cardLink).toEqual({ createdAt: expect.any(String) });
   });
+  it.each([false, true])('Connect carries each tool-only direction unknown switches through the host fence, twoWay=%s', async twoWay => {
+    const candidate = { agentId: 'c' };
+    await setConnectionTools(from, candidate, ['send_message', 'future_denied_forward'], ['future_allowed_forward']);
+    await setConnectionTools(candidate, from, ['get_status', 'future_denied_reverse'], ['wake_agent', 'future_allowed_reverse']);
+    const opposite = structuredClone(getConnectionDirection(candidate, from));
+    const unrelated = structuredClone(getConnectionDirection(from, to));
+    const intent = await ticket({ kind: 'connect', targetId: 'c', twoWay, allow: ['get_status', 'wake_agent'], allowBack: twoWay ? ['send_message'] : [] });
+    expect(await service.submit('original-pairing', intent, current)).toEqual({ state: 'completed', changed: true });
+    expect(getConnectionDirection(from, candidate)?.disabledTools).toEqual([...localToolsFromAllow(['get_status', 'wake_agent']).disabledTools, 'future_denied_forward']);
+    expect(getConnectionDirection(from, candidate)?.enabledTools).toEqual(['wake_agent', 'future_allowed_forward']);
+    if (twoWay) {
+      expect(getConnectionDirection(candidate, from)?.disabledTools).toEqual([...localToolsFromAllow(['send_message']).disabledTools, 'future_denied_reverse']);
+      expect(getConnectionDirection(candidate, from)?.enabledTools).toEqual(['future_allowed_reverse']);
+    } else expect(getConnectionDirection(candidate, from)).toEqual(opposite);
+    expect(getConnectionDirection(from, to)).toEqual(unrelated); expect(state.kinds).toEqual(['card_link', 'helper']);
+  });
   it('compares the actual current direction inside the serialized writer before changing it', async () => {
     const original = structuredClone(getConnectionDirection(from, to));
     await setConnectionTools(from, to, ['send_message']);

@@ -32,7 +32,7 @@
 
 import { assertEditableConnection, federationDirection } from './dispatcher-federation-policy';
 import {
-  activeAgentLinks, NEW_CONNECTION_SWITCHES, WAKE_TOOL, directionKey, localWakeOn, normalizeConnectionDirection, type AgentAddress, type ConnectionDirection,
+  activeAgentLinks, NEW_CONNECTION_SWITCHES, WAKE_TOOL, directionKey, localWakeOn, normalizeConnectionDirection, CONNECTION_SWITCHES, type AgentAddress, type ConnectionDirection,
 } from '../../shared/connection-grants';
 import { createSettingsStore, peekStoredSettingsSync, type SettingsCommitPrecondition } from './settings-store';
 import { bindingManager } from './clubhouse-mcp/binding-manager';
@@ -443,8 +443,12 @@ export async function linkCardDirections(changes: readonly DirectionToolsChange[
       precondition?.direction?.(change.from, change.to, current);
       if (current?.link || current?.cardLink || activeAgentLinks(current).length) throw new Error('That direction is already connected.');
       const timestamp = current?.removedByUser ? new Date(Math.max(Date.parse(now), Date.parse(current.updatedAt) + 1)).toISOString() : now;
+      // Apply the person's known switches without erasing newer switches on a saved tool-only direction.
+      const unknown = (tool: string) => !CONNECTION_SWITCHES.some(entry => entry.tool === tool);
       const next: ConnectionDirection = { ...current, setBy: undefined, setByAgent: undefined, removedByUser: undefined, from: change.from, to: change.to,
-        disabledTools: [...new Set(change.disabledTools)], enabledTools: [...new Set(change.enabledTools)], cardLink: { createdAt: timestamp }, updatedAt: timestamp };
+        disabledTools: [...new Set([...change.disabledTools, ...(current?.disabledTools.filter(unknown) ?? [])])],
+        enabledTools: [...new Set([...change.enabledTools, ...(current?.enabledTools?.filter(unknown) ?? [])])],
+        cardLink: { createdAt: timestamp }, updatedAt: timestamp };
       if (index < 0) directions.push(next); else directions[index] = next;
       written.push(next);
     }

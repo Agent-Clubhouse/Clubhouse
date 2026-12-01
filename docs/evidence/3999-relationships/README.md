@@ -29,6 +29,15 @@ defaults. An existing saved enabled-list absence never adopts a live source's
 unknown enabled flags. Connected targets are excluded from new-link choices;
 candidate names include the host's project label.
 
+Connect also preserves unknown allowed and denied switches independently for
+each saved tool-only direction at the final serialized writer. Only the selected
+known switches change; a one-way Connect leaves the opposite direction intact.
+Mounted async work uses a nonreusable context lifetime, a unique request token
+and the matching current admission ID for every cache/outcome/readback/error and
+busy-state update. A→B→A with identical A generation strings cannot revive an old
+callback. Earlier receipts keep their own GET-reconciled outcome while a newer
+intent remains unknown and recovers only by GET on its own ID after remount.
+
 ## Independent implementation and proof boundary
 
 - `shared/remote-relationships.ts`: strict bounded action/selection DTOs and

@@ -1,5 +1,6 @@
 import { act, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { beforeEach, expect, it, vi } from 'vitest';
+import { StrictMode } from 'react';
 import type { RelationshipAdmission, RelationshipOutcome, RelationshipView } from '../../../../shared/remote-relationships';
 import { RemoteRelationshipControls, clearRelationshipControlSessionsForTesting, type RelationshipControlPort } from './RemoteRelationshipControls';
 
@@ -85,3 +86,79 @@ it('reports host refusal before admission without a controller-local mutation or
   expect(port.submit).not.toHaveBeenCalled();
   expect(screen.getByRole('combobox', { name: 'Connection target' })).toHaveValue('a3');
 });
+
+it('retires the first strict-mode effect read permanently before its replacement can publish', async () => {
+  let finish!: (value: RelationshipView) => void;
+  vi.mocked(port.read).mockImplementationOnce(() => new Promise(resolve => { finish = resolve; }));
+  render(<StrictMode><RemoteRelationshipControls {...props()} /></StrictMode>); await loaded();
+  expect(port.read).toHaveBeenCalledTimes(2);
+  await act(async () => { finish({ ...structuredClone(view), agentName: 'PRIVATE_RETIRED_EFFECT' }); });
+  expect(screen.queryByText(/PRIVATE_RETIRED_EFFECT/)).not.toBeInTheDocument();
+  expect(screen.getByRole('button', { name: 'Save tools: One to Two' })).toBeEnabled();
+  expect(port.admit).not.toHaveBeenCalled(); expect(port.submit).not.toHaveBeenCalled();
+});
+
+it.each(['submit-success', 'submit-failure', 'readback-success', 'readback-failure'] as const)(
+  'never revives %s from intent 1 across A→B→A or lets its finally clear intent 2', async stage => {
+    let finishOld!: () => void, loseSecond!: () => void;
+    let oldReadStarted = false;
+    const old = new Promise<RelationshipOutcome>((resolve, reject) => {
+      finishOld = () => stage === 'submit-failure' ? reject(new Error('old submission lost')) : resolve({ state: 'completed', changed: true });
+    });
+    const second = new Promise<RelationshipOutcome>((_resolve, reject) => { loseSecond = () => reject(new Error('intent 2 response lost')); });
+    const delayedRead = new Promise<RelationshipView>((resolve, reject) => {
+      if (stage.startsWith('readback')) finishOld = () => stage === 'readback-failure' ? reject(new Error('old readback lost'))
+        : resolve({ ...structuredClone(view), agentName: 'PRIVATE_OLD_READBACK' });
+    });
+    let reads = 0;
+    vi.mocked(port.read).mockImplementation(async () => {
+      if (++reads === 2 && stage.startsWith('readback')) { oldReadStarted = true; return delayedRead; }
+      return structuredClone(view);
+    });
+    vi.mocked(port.submit).mockImplementationOnce(() => stage.startsWith('readback') ? Promise.resolve({ state: 'completed', changed: true }) : old)
+      .mockImplementationOnce(() => second);
+    vi.mocked(port.status).mockResolvedValue({ state: 'completed', changed: true });
+    const ui = render(<RemoteRelationshipControls {...props()} />); await loaded();
+    fireEvent.change(screen.getByLabelText('Connection target'), { target: { value: 'a3' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Save tools: One to Two' }));
+    await waitFor(() => expect(port.submit).toHaveBeenCalledTimes(1));
+    const firstIntent = vi.mocked(port.submit).mock.calls[0][1];
+    if (stage.startsWith('readback')) await waitFor(() => expect(oldReadStarted).toBe(true));
+
+    // A returns with exactly the same host, selection and generation strings as before.
+    ui.rerender(<RemoteRelationshipControls {...props()} host="other" hostName="Laptop" />);
+    await waitFor(() => expect(port.read).toHaveBeenCalledWith('other', selection));
+    ui.rerender(<RemoteRelationshipControls {...props()} />); await loaded();
+    await waitFor(() => expect(screen.getByRole('button', { name: 'Check original change status' })).toBeEnabled());
+    fireEvent.click(screen.getByRole('button', { name: 'Check original change status' }));
+    await waitFor(() => expect(port.status).toHaveBeenCalledExactlyOnceWith('sat', firstIntent));
+    await waitFor(() => expect(screen.getByRole('button', { name: 'Review current host state for a separate change' })).toBeEnabled());
+    fireEvent.click(screen.getByRole('button', { name: 'Review current host state for a separate change' }));
+    await screen.findByText(/Current host state is shown/);
+    expect(port.submit).toHaveBeenCalledTimes(1); expect(port.admit).toHaveBeenCalledTimes(1);
+    fireEvent.click(screen.getByRole('button', { name: 'Save tools: One to Two' }));
+    await waitFor(() => expect(port.submit).toHaveBeenCalledTimes(2));
+    const secondIntent = vi.mocked(port.submit).mock.calls[1][1]; expect(secondIntent.id).not.toBe(firstIntent.id);
+
+    await act(async () => { finishOld(); });
+    expect(screen.queryByText('Host confirmed the change.')).not.toBeInTheDocument();
+    expect(screen.queryByText(/PRIVATE_OLD_READBACK/)).not.toBeInTheDocument();
+    expect(screen.queryByRole('alert')).not.toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Check original change status' })).toBeDisabled();
+    expect(screen.getByRole('button', { name: 'Review current host state for a separate change' })).toBeDisabled();
+    expect(port.submit).toHaveBeenCalledTimes(2);
+
+    await act(async () => { loseSecond(); }); await screen.findByRole('alert');
+    ui.unmount(); render(<RemoteRelationshipControls {...props()} />); await loaded();
+    expect(screen.getByText(/original change has an unknown outcome/)).toBeInTheDocument();
+    expect(screen.queryByText('Host confirmed the change.')).not.toBeInTheDocument();
+    expect(screen.getByText('Earlier change 1: completed.')).toBeInTheDocument();
+    expect(screen.getByLabelText('Connection target')).toHaveValue('a3');
+    expect(port.submit).toHaveBeenCalledTimes(2); expect(port.admit).toHaveBeenCalledTimes(2);
+    fireEvent.click(screen.getByRole('button', { name: 'Check original change status' }));
+    await screen.findByText('Host confirmed the change.');
+    expect(port.status).toHaveBeenLastCalledWith('sat', secondIntent);
+    expect(port.status).toHaveBeenCalledTimes(2); expect(port.submit).toHaveBeenCalledTimes(2);
+    expect(vi.mocked(port.submit).mock.calls.map(([, receipt]) => receipt.id)).toEqual([firstIntent.id, secondIntent.id]);
+  },
+);

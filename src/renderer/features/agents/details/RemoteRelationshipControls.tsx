@@ -10,7 +10,8 @@ export interface RelationshipControlPort {
   status(host: string, admission: RelationshipAdmission): Promise<RelationshipOutcome>;
 }
 interface Session {
-  context?: string;
+  context?: symbol;
+  request?: symbol;
   view?: RelationshipView;
   target: string; twoWay: boolean; allow: string[]; allowBack: string[];
   tools: Record<string, string[]>;
@@ -25,6 +26,8 @@ const empty = (): Session => ({ target: '', twoWay: true, allow: starts(), allow
 // This bounded UI cache confers no host authority and never schedules a mutation.
 const sessions = new Map<string, Session>();
 const directionKey = (from: string, to: string) => JSON.stringify([from, to]);
+interface ContextLifetime { key: string; token: symbol; active: boolean }
+interface RequestLifetime { context: ContextLifetime; token: symbol; admissionId?: string }
 export function clearRelationshipControlSessionsForTesting() { sessions.clear(); }
 
 export function RemoteRelationshipControls({ host, hostName, selection, generation, connected, port, onChanged }: {
@@ -35,8 +38,12 @@ export function RemoteRelationshipControls({ host, hostName, selection, generati
   const [state, setState] = useState<{ key: string; value: Session }>(() => ({ key, value: sessions.get(key) ?? empty() }));
   const stored = state.key === key ? state.value : sessions.get(key) ?? empty();
   const contextKey = JSON.stringify([key, generation, connected]);
-  const session = stored.context === contextKey ? stored : { ...stored, view: undefined, freshForNew: false, busy: false };
-  const context = useRef(contextKey); context.current = contextKey;
+  const context = useRef<ContextLifetime>({ key: contextKey, token: Symbol(), active: true });
+  if (context.current.key !== contextKey) {
+    context.current.active = false;
+    context.current = { key: contextKey, token: Symbol(), active: true };
+  }
+  const session = stored.context === context.current.token ? stored : { ...stored, view: undefined, freshForNew: false, busy: false };
   const mounted = useRef(true);
   useEffect(() => { mounted.current = true; return () => { mounted.current = false; }; }, []);
   const update = (fn: (old: Session) => Session) => {
@@ -49,77 +56,95 @@ export function RemoteRelationshipControls({ host, hostName, selection, generati
     sessions.set(key, next);
     if (mounted.current) setState({ key, value: next });
   };
-  const live = () => mounted.current && connected && context.current === contextKey;
-  const settled = () => {
-    if (sessions.get(key)?.context === contextKey) update(s => ({ ...s, busy: false }));
+  const live = (owner: ContextLifetime) => mounted.current && connected && owner.active && owner.key === contextKey && context.current === owner;
+  const current = (request: RequestLifetime) => {
+    const latest = sessions.get(key);
+    return live(request.context) && latest?.context === request.context.token && latest.request === request.token
+      && latest.admission?.id === request.admissionId;
   };
-  const refresh = async (forNew = false) => {
-    if (!connected || (sessions.get(key) ?? session).busy) return;
-    update(s => ({ ...s, busy: true, error: undefined }));
+  const updateRequest = (request: RequestLifetime, fn: (old: Session) => Session) => {
+    if (!current(request)) return false;
+    update(fn); return true;
+  };
+  const begin = (owner = context.current): RequestLifetime | undefined => {
+    const latest = sessions.get(key);
+    if (!live(owner) || latest?.context !== owner.token || latest.busy) return;
+    const request = { context: owner, token: Symbol(), admissionId: latest.admission?.id };
+    update(s => ({ ...s, request: request.token, busy: true, error: undefined }));
+    return current(request) ? request : undefined;
+  };
+  const settled = (request: RequestLifetime) => {
+    updateRequest(request, s => ({ ...s, busy: false, request: undefined }));
+  };
+  const refresh = async (forNew = false, owner = context.current) => {
+    const request = begin(owner); if (!request) return;
     try {
       const view = await port.read(host, selection);
-      if (live()) update(s => ({ ...s, view, freshForNew: forNew, error: undefined }));
+      updateRequest(request, s => ({ ...s, view, freshForNew: forNew, error: undefined }));
     } catch (error) {
       // telemetry-exempt: the retained draft and visible error reach the human; no local fallback.
       const unsupported = error instanceof Error && error.message.includes('relationships_not_supported');
-      if (live()) update(s => ({ ...s, view: undefined, error: unsupported ? `Update ${hostName} to manage its connections.` : `Could not read connections on ${hostName}. Refresh to try again.` }));
-    } finally { settled(); }
+      updateRequest(request, s => ({ ...s, view: undefined, error: unsupported ? `Update ${hostName} to manage its connections.` : `Could not read connections on ${hostName}. Refresh to try again.` }));
+    } finally { settled(request); }
   };
   useEffect(() => {
-    update(s => ({ ...s, context: contextKey, view: undefined, freshForNew: false, busy: false }));
-    if (connected) void refresh();
-    // The selection/generation is the fence. A read never automatically submits a mutation.
+    // Strict-mode effect re-entry, remount and A→B→A each get a lifetime that can never revive an old request.
+    const owner = context.current.active ? context.current : { key: contextKey, token: Symbol(), active: true };
+    context.current = owner;
+    update(s => ({ ...s, context: owner.token, request: undefined, view: undefined, freshForNew: false, busy: false }));
+    if (connected) void refresh(false, owner);
+    return () => { owner.active = false; };
   }, [contextKey]);
 
   const submit = async (action: RelationshipAction) => {
     const latest = sessions.get(key) ?? session;
-    if (!live() || latest.busy || !latest.view || latest.admission && !latest.freshForNew) return;
+    if (!live(context.current) || latest.busy || !latest.view || latest.admission && !latest.freshForNew) return;
     if (latest.previous.length >= 16 && latest.previous.every(p => p.outcome.state === 'pending' || p.outcome.state === 'unknown')) {
       update(s => ({ ...s, error: 'Resolve an earlier uncertain change before retaining another intent.' })); return;
     }
-    update(s => ({ ...s, busy: true, confirm: undefined, error: undefined }));
+    const request = begin(); if (!request) return;
+    updateRequest(request, s => ({ ...s, confirm: undefined }));
     let posted = false;
     try {
       const admission = await port.admit(host, selection, latest.view.readToken, action);
-      if (!live()) return; // Host switch after read/admission sends no POST.
-      update(s => ({ ...s, admission, outcome: { state: 'unknown' }, freshForNew: false,
-        previous: s.admission ? [...s.previous.filter(p => p.outcome.state === 'pending' || p.outcome.state === 'unknown').slice(-15), { admission: s.admission, outcome: s.outcome ?? { state: 'unknown' } }] : s.previous }));
+      if (!updateRequest(request, s => ({ ...s, admission, outcome: { state: 'unknown' }, freshForNew: false,
+        previous: s.admission ? [...s.previous.filter(p => p.outcome.state === 'pending' || p.outcome.state === 'unknown').slice(-15), { admission: s.admission, outcome: s.outcome ?? { state: 'unknown' } }] : s.previous }))) return;
+      request.admissionId = admission.id;
       posted = true;
       const outcome = await port.submit(host, admission);
-      if (live()) {
-        update(s => ({ ...s, outcome, view: undefined }));
+      if (updateRequest(request, s => ({ ...s, outcome, view: undefined }))) {
         if (outcome.state === 'completed') {
           onChanged?.();
+          if (!current(request)) return;
           try {
             const refreshed = await port.read(host, selection);
-            if (live()) update(s => ({ ...s, view: refreshed }));
+            updateRequest(request, s => ({ ...s, view: refreshed }));
           } catch {
             // telemetry-exempt: the confirmed mutation remains confirmed; only its readback failed.
-            if (live()) update(s => ({ ...s, error: 'The change was confirmed, but current sources could not be read. Refresh connections.' }));
+            updateRequest(request, s => ({ ...s, error: 'The change was confirmed, but current sources could not be read. Refresh connections.' }));
           }
         }
       }
     } catch {
       // telemetry-exempt: after submission, retain the original receipt for status only.
-      if (live()) update(s => ({ ...s, error: posted ? 'The host did not confirm this change. Check its status; it will not be submitted again.'
+      updateRequest(request, s => ({ ...s, error: posted ? 'The host did not confirm this change. Check its status; it will not be submitted again.'
         : 'The host did not admit this change. Refresh and review its current connections.', ...(posted && { outcome: { state: 'unknown' } as RelationshipOutcome }) }));
-    } finally { settled(); }
+    } finally { settled(request); }
   };
   const status = async (admission = session.admission) => {
-    if (!admission || session.busy || !connected) return;
-    const applyOutcome = (outcome: RelationshipOutcome) => update(s => s.admission?.id === admission.id ? { ...s, outcome }
-      : { ...s, previous: s.previous.map(p => p.admission.id === admission.id ? { ...p, outcome } : p) });
-    update(s => ({ ...s, busy: true, error: undefined }));
+    if (!admission) return;
+    const request = begin(); if (!request) return;
+    const receiptId = admission.id;
+    const applyOutcome = (outcome: RelationshipOutcome) => updateRequest(request, s => s.admission?.id === receiptId ? { ...s, outcome }
+      : { ...s, previous: s.previous.map(p => p.admission.id === receiptId ? { ...p, outcome } : p) });
     try {
       const outcome = await port.status(host, admission);
-      if (live()) applyOutcome(outcome);
+      applyOutcome(outcome);
     } catch {
       // telemetry-exempt: no failed lookup can authorize a repeat mutation.
-      if (live()) {
-        applyOutcome({ state: 'unknown' });
-        update(s => ({ ...s, error: 'The original outcome is still unknown. Review current host state before a separate change.' }));
-      }
-    } finally { settled(); }
+      applyOutcome({ state: 'unknown' });
+      updateRequest(request, s => ({ ...s, error: 'The original outcome is still unknown. Review current host state before a separate change.' }));
+    } finally { settled(request); }
   };
   const enabled = connected && !session.busy && !!session.view && (!session.admission || session.freshForNew);
   const toggle = (list: string[], tool: string) => list.includes(tool) ? list.filter(t => t !== tool) : [...list, tool];
