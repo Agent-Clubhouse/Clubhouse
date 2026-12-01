@@ -1,3 +1,4 @@
+import { RemoteHostControls } from '../features/annex/RemoteHostControls';
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useAgentStatuses } from '../features/agents/agent-status-store';
 import { useProjectStore } from '../stores/projectStore';
@@ -920,6 +921,7 @@ export function ChromeSidebar() {
         onRetry={onRetryHost}
         onAnnexSettings={openAnnexSettings}
       />
+      {activeHostId && <div className="px-3 py-1"><RemoteHostControls satelliteId={activeHostId} /></div>}
       {merging && (
         <PopupMenu
           label={`Merge ${projectLabel(merging.projectId)} with`}

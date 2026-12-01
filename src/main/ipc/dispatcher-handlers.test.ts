@@ -31,7 +31,7 @@ vi.mock('../services/dispatcher/dispatcher-setup', () => ({
   tryDispatcherPersonality: vi.fn(async () => ({ ok: true, text: 'Hello.' })),
   checkDispatcherBehavior: vi.fn(async () => ({ ready: true })),
 }));
-vi.mock('../util/ipc-broadcast', () => ({ broadcastToAllWindows: vi.fn() }));
+vi.mock('../util/ipc-broadcast', () => ({ onWindowBroadcast: () => () => {}, broadcastToAllWindows: vi.fn() }));
 vi.mock('./mcp-binding-handlers', () => ({ restorePersistedBindings: vi.fn(async () => {}) }));
 
 import { IPC } from '../../shared/ipc-channels';
