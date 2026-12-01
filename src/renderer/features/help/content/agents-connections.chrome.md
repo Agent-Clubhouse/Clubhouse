@@ -15,8 +15,8 @@ Each direction has a switch for each thing the sender may do.
 | **Check it is reachable** | Check that the other agent can be reached | Yes |
 | **Send messages** | Send it a message | Yes |
 | **Send files** | Send it files | Yes |
-| **Clear its context** | Clear its conversation | No |
-| **Compact its context** | Compact its conversation | No |
+| **Clear its context** | Clear its session | No |
+| **Compact its context** | Compact its session | No |
 | **Wake it** | Wake it while it's asleep, so a message can reach it | Yes |
 
 The connections Clubhouse makes for you start the same way, so a helper can't clear or compact its orchestrator until you turn that on.

@@ -19,7 +19,7 @@ When a CLI adds models, or stops offering one a preset uses, Clubhouse tells you
 
 ## Changing an agent's CLI
 
-Stop the agent first, then change **Runs on** in its settings. Clubhouse asks you to confirm, because the agent starts a new session on the other CLI the next time it wakes. Its conversation can't move to another CLI.
+Stop the agent first, then change **Runs on** in its settings. Clubhouse asks you to confirm, because the agent starts a new session on the other CLI the next time it wakes. Its session can't move to another CLI.
 
 If an agent couldn't start, for example because its CLI isn't installed, its pane offers **Change CLI**.
 

@@ -11,9 +11,9 @@ Clubhouse checks for updates automatically and applies them with minimal disrupt
 
 A downloaded update stays ready, even when a later check fails or a newer version can't be downloaded. An update whose build needs a newer version of your operating system is skipped, and Clubhouse stays on the version it has.
 
-In the update dialog, **Interrupt** ends the current turn. After restart, only the conversation resumes, not the interrupted turn. **Stop now** ends the agent and prevents it from resuming after restart. Each action shows progress and reports a failure or timeout. If interrupt takes too long, choose **Stop now**. Restart stays unavailable until agents are idle and pending actions are resolved.
+In the update dialog, **Interrupt** ends the current turn. After restart, only the session resumes, not the interrupted turn. **Stop now** ends the agent and prevents it from resuming after restart. Each action shows progress and reports a failure or timeout. If interrupt takes too long, choose **Stop now**. Restart stays unavailable until agents are idle and pending actions are resolved.
 
-Cancelling the dialog does not undo a stop. If you wake that agent before updating later, its new conversation can resume normally.
+Cancelling the dialog does not undo a stop. If you wake that agent before updating later, its new session can resume normally.
 
 ## After updating
 

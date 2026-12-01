@@ -2,7 +2,7 @@
  * Agent map (docs/structured-chat-research.md, Phase 4 "Depth"; mockup
  * "Subagents"): this agent and its subagents (Claude Task subagents, Codex
  * child threads), with status, tool count, elapsed time and tokens. Each
- * subagent expands to its own stream, and "Show in conversation" jumps back
+ * subagent expands to its own stream, and "Show in session" jumps back
  * to where it started. Shown in the Subagents card of Agent details (#2032).
  *
  * Gated on `capabilities.subagents`: 'full' shows named subagents with
@@ -116,7 +116,7 @@ function NodeRow({ node, open, onToggle, onShowInStream, now, missed }: {
   onToggle: () => void;
   onShowInStream: () => void;
   now: number;
-  /** The last "Show in conversation" for this node found nothing to show. */
+  /** The last "Show in session" for this node found nothing to show. */
   missed: boolean;
 }) {
   const ref = useRef<HTMLDivElement>(null);
@@ -154,11 +154,11 @@ function NodeRow({ node, open, onToggle, onShowInStream, now, missed }: {
               onClick={onShowInStream}
               className="h-7 px-2.5 rounded-md border border-surface-1 text-xs text-ctp-subtext1 hover:bg-surface-0 hover:text-ctp-text"
             >
-              Show in conversation
+              Show in session
             </button>
             {missed && (
               <span className="text-[11.5px] text-ctp-overlay1" role="status" data-testid="agent-map-jump-missed">
-                Not in the loaded conversation.
+                Not in the loaded session.
               </span>
             )}
           </div>
@@ -217,7 +217,7 @@ export function SubagentList({ missedSubagentId, agent, state, map, selected, on
         </p>
       )}
       {map.nodes.length === 0 ? (
-        <p className="pr-3.5 pl-[33px] py-1.5 text-xs text-ctp-overlay1">No subagents in this conversation yet.</p>
+        <p className="pr-3.5 pl-[33px] py-1.5 text-xs text-ctp-overlay1">No subagents in this session yet.</p>
       ) : (
         <>
           {running.map(row)}

@@ -1,6 +1,6 @@
 # Chat and media
 
-Chat shows an agent's conversation as messages, with images, files and approvals inline. Terminal shows the CLI itself, as it runs in a terminal. Each agent can use either one. See [CLI and transcripts](#help:agents-terminal) for Terminal.
+Chat shows an agent's session as messages, with images, files and approvals inline. Terminal shows the CLI itself, as it runs in a terminal. Each agent can use either one. See [CLI and transcripts](#help:agents-terminal) for Terminal.
 
 ## Chat or Terminal
 
@@ -57,7 +57,7 @@ If Clubhouse can't confirm a message was delivered, it keeps a copy. **Restore s
 
 When the agent asks for approval, the request is pinned above the composer. With several waiting, move between them with **Previous request** and **Next request**. The buttons are the CLI's own choices. Your answer goes to exactly the request you clicked, so a request that has already closed ignores it.
 
-The same requests show in the conversation, where **Answer here** opens them.
+The same requests show in the session, where **Answer here** opens them.
 
 ## Images and files
 
