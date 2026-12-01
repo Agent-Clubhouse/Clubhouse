@@ -1,3 +1,4 @@
+import { sessionCaptureOutcome, noteSessionCaptureOutcome } from './session-capture-barrier';
 import { beginProviderAttempt, getProviderRecovery, noteProviderRecovery } from './provider-recovery';
 import { managedProviderPlatformCapability } from './managed-provider-platform';
 import { federationTurnInputs, startFederationTurnTracking, withFederationInput } from './dispatcher-federation-context';
@@ -2198,12 +2199,23 @@ describe('agent-system', () => {
           );
         });
 
+        it('a fresh run without capture leaves the saved pointer but supplies negative exit evidence', async () => {
+          noteSessionCaptureOutcome('agent-1', DEAD);
+          await spawnAgent({ agentId: 'agent-1', projectPath: '/project', cwd: '/project', kind: 'durable', orchestrator: id as 'claude-code', resume: false });
+          const onExit = mockPtySpawn.mock.calls.at(-1)![5] as OnExit;
+          onExit('agent-1', 0, 'no session reported');
+          await settle();
+          expect(config.lastSessionId).toBe(DEAD);
+          expect(sessionCaptureOutcome('agent-1')).toEqual({ sessionId: null });
+        });
+
         it('a successful run saves the id the CLI printed', async () => {
           config = {};
           const { onExit } = await wake(id);
           onExit('agent-1', 0, `resume ${REAL}`);
           await vi.waitFor(() => expect(mockAddSessionEntry).toHaveBeenCalledWith('/project', 'agent-1', expect.objectContaining({ sessionId: REAL })));
           expect(mockUpdateSessionId).not.toHaveBeenCalled();
+          await vi.waitFor(() => expect(sessionCaptureOutcome('agent-1')).toEqual({ sessionId: REAL }));
         });
       });
     }

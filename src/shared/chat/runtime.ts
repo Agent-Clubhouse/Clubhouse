@@ -199,6 +199,8 @@ export interface AgentRuntime {
   hasReceivedInput?(): boolean;
   /** Clubhouse chat session identity, used to reject stale remote commands. */
   getSessionId?(): string;
+  /** Current native conversation, not an older persisted resume pointer. Main only. */
+  getNativeSessionId?(): string | undefined;
   /** When the running turn started (ms), or null between turns. Chat runtimes only. */
   getTurnStartedAt?(): number | null;
   /** What the provider reported the current session offers the model (#2855). Chat runtimes only. */
