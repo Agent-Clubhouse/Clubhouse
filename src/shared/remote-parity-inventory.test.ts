@@ -1,0 +1,82 @@
+/* eslint-disable no-restricted-syntax -- structural ratchet must inspect the registered route table without starting Electron */
+import { readFileSync } from 'node:fs';
+import path from 'node:path';
+import ts from 'typescript';
+import { describe, expect, it } from 'vitest';
+import { IPC } from './ipc-channels';
+import { MOBILE_COMMAND_TYPES } from './mobile-control';
+import { REMOTE_APPROVAL_CLASSES, REMOTE_PARITY_INVENTORY, type ParityEntry } from './remote-parity-inventory';
+
+const flatten = (value: unknown): string[] => typeof value === 'string' ? [value] : Object.values(value as Record<string, unknown>).flatMap(flatten);
+const channels = new Set(flatten(IPC));
+const parse = (file: string) => ts.createSourceFile(file, readFileSync(path.resolve(__dirname, file), 'utf8'), ts.ScriptTarget.Latest, true);
+const server = parse('../main/services/annex-server.ts');
+const routes: Array<{ method: string; pattern: RegExp }> = [];
+function visit(node: ts.Node) {
+  if (ts.isVariableDeclaration(node) && node.name.getText(server) === 'ANNEX_HTTP_ROUTE_TABLE' && node.initializer && ts.isArrayLiteralExpression(node.initializer)) {
+    for (const row of node.initializer.elements) {
+      if (!ts.isObjectLiteralExpression(row)) continue;
+      const properties = row.properties.filter(ts.isPropertyAssignment);
+      const method = properties.find(p => p.name.getText(server) === 'method')?.initializer;
+      const pattern = properties.find(p => p.name.getText(server) === 'pattern')?.initializer;
+      if (method && ts.isStringLiteral(method) && pattern && ts.isRegularExpressionLiteral(pattern)) {
+        const literal = pattern.getText(server), end = literal.lastIndexOf('/');
+        routes.push({ method: method.text, pattern: new RegExp(literal.slice(1, end), literal.slice(end + 1)) });
+      }
+    }
+  }
+  ts.forEachChild(node, visit);
+}
+visit(server);
+function problems(inventory: Readonly<Record<string, ParityEntry>>) {
+  const issues: string[] = [];
+  for (const channel of channels) if (!inventory[channel]) issues.push(`missing: ${channel}`);
+  for (const [channel, row] of Object.entries(inventory)) {
+    if (!channels.has(channel)) issues.push(`stale: ${channel}`);
+    if (!row.reason.trim()) issues.push(`reason: ${channel}`);
+    if (row.kind !== 'remote') continue;
+    const equivalent = row.equivalent;
+    if ('command' in equivalent) {
+      if (!(MOBILE_COMMAND_TYPES as readonly string[]).includes(equivalent.command)) issues.push(`command: ${channel}`);
+    } else if (!routes.some(route => route.method === equivalent.route.method && route.pattern.test(equivalent.route.path))) issues.push(`route: ${channel}`);
+  }
+  return issues;
+}
+describe('remote parity inventory ratchet', () => {
+  it('classifies every current IPC channel, has no stale entries, and names registered remote equivalents', () => {
+    expect(routes.length).toBeGreaterThan(100);
+    expect(problems(REMOTE_PARITY_INVENTORY)).toEqual([]);
+  });
+  it('rejects missing/stale entries and nonexistent routes or commands', () => {
+    const inventory = { ...REMOTE_PARITY_INVENTORY };
+    delete inventory[IPC.AGENT.ANSWER_GRANT_REQUEST];
+    inventory['removed:channel'] = { kind: 'legacy-unclassified', reason: 'stale' };
+    inventory[IPC.CHAT.RESPOND_PERMISSION] = { kind: 'remote', reason: 'bad route', equivalent: { route: { method: 'POST', path: '/does-not-exist' } } };
+    inventory[IPC.CHAT.ANSWER_QUESTION] = { kind: 'remote', reason: 'bad command', equivalent: { command: 'does.not.exist' as typeof MOBILE_COMMAND_TYPES[number] } };
+    expect(problems(inventory)).toEqual(expect.arrayContaining([`missing: ${IPC.AGENT.ANSWER_GRANT_REQUEST}`, 'stale: removed:channel', `route: ${IPC.CHAT.RESPOND_PERMISSION}`, `command: ${IPC.CHAT.ANSWER_QUESTION}`]));
+  });
+  it('gives every grant/approval class a remote answer command and projects every structured review', () => {
+    const projection = parse('../main/services/mobile-grant-requests.ts');
+    const fields = new Set<string>();
+    function projected(node: ts.Node) {
+      if (ts.isFunctionDeclaration(node) && node.name?.text === 'toMobileGrantRequest') {
+        function collect(child: ts.Node) {
+          if (ts.isPropertyAssignment(child)) fields.add(child.name.getText(projection));
+          ts.forEachChild(child, collect);
+        }
+        collect(node);
+      }
+      ts.forEachChild(node, projected);
+    }
+    projected(projection);
+    for (const row of Object.values(REMOTE_APPROVAL_CLASSES)) {
+      const entry = REMOTE_PARITY_INVENTORY[row.channel];
+      expect(entry).toMatchObject({ kind: 'remote', equivalent: { command: row.command } });
+      expect(MOBILE_COMMAND_TYPES).toContain(row.command);
+      if (row.projection) expect(fields.has(row.projection), row.projection).toBe(true);
+    }
+    // The Record's ApprovalClass type also forces new GrantRequest *Review fields,
+    // grant kinds and helper kinds to acquire an answer classification at typecheck.
+    expect(Object.keys(REMOTE_APPROVAL_CLASSES)).toHaveLength(12);
+  });
+});

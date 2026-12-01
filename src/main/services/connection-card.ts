@@ -19,6 +19,7 @@ import { bindingManager } from './clubhouse-mcp/binding-manager';
 import { getConnectionDirection, linkCardDirections, listAllConnectionDirections, removeCardDirection } from './connection-grants-store';
 import { bindingTargetOf, connectionEnd } from './connection-grants';
 import { claimSourceBinding, clearBindingRemovedByUser, collectSourcesByPair, onBindingRemovedByUser, registerPersistedBindingSource, rebuildPersistedBindings, type PersistedBinding, type PersistedBindingSource } from './persisted-bindings';
+import type { ConnectionCommitPrecondition } from './connection-grants-store';
 
 export const CARD_CONNECTION_SOURCE_ID = 'connections-card';
 interface Membership { agentId: string; groupId: string }
@@ -147,8 +148,9 @@ function checkedAllow(value: unknown): string[] {
   return [...new Set(value as string[])];
 }
 
-export async function addCardConnection(request: AddCardConnection): Promise<void> {
+export async function addCardConnection(request: AddCardConnection, precondition?: ConnectionCommitPrecondition): Promise<void> {
   if (!request || typeof request.agentId !== 'string' || typeof request.targetId !== 'string' || typeof request.twoWay !== 'boolean') throw new Error('That connection is invalid.');
+  if (precondition && (request.machineId || request.targetKind === 'group-project')) throw new Error('This remote control manages ordinary agents on its host only.');
   const locals = await sourceAgents();
   const selectedCaller = locals.find((agent) => agent.id === request.agentId);
   if (!selectedCaller) throw new Error('The starting agent is not available on this computer.');
@@ -192,12 +194,19 @@ export async function addCardConnection(request: AddCardConnection): Promise<voi
       const local = localToolsFromAllow(selected);
       return target.machineId ? { disabledTools: CONNECTION_SWITCHES.filter((s) => !selected.includes(s.tool)).map((s) => s.tool), enabledTools: [] } : local;
     };
-    await linkCardDirections([{ from, to, ...convert(request.allow) }, ...(request.twoWay ? [{ from: to, to: from, ...convert(request.allowBack) }] : [])]);
+    const changes = [{ from, to, ...convert(request.allow) }, ...(request.twoWay ? [{ from: to, to: from, ...convert(request.allowBack) }] : [])];
+    if (precondition) await linkCardDirections(changes, precondition);
+    else await linkCardDirections(changes);
     if (removedDuringSave) {
-      await removeCardDirection(from, to);
-      if (request.twoWay) await removeCardDirection(to, from);
+      if (precondition) await removeCardDirection(from, to, precondition);
+      else await removeCardDirection(from, to);
+      if (request.twoWay) {
+        if (precondition) await removeCardDirection(to, from, precondition);
+        else await removeCardDirection(to, from);
+      }
       throw new Error('A newer removal canceled this connection.');
     }
+    precondition?.check();
     clearBindingRemovedByUser(caller.id, targetId);
     if (request.twoWay) clearBindingRemovedByUser(targetId, caller.id);
   }
@@ -205,14 +214,19 @@ export async function addCardConnection(request: AddCardConnection): Promise<voi
   } finally { unwatch(); }
 }
 
-export async function removeCardConnection(agentId: string, targetId: string): Promise<void> {
+export async function removeCardConnection(agentId: string, targetId: string, precondition?: ConnectionCommitPrecondition): Promise<void> {
   const from = connectionEnd(agentId);
   const remote = connectionEnd(targetId);
-  if (getConnectionDirection(from, remote)?.cardLink) await removeCardDirection(from, remote);
+  if (getConnectionDirection(from, remote)?.cardLink) {
+    if (precondition) await removeCardDirection(from, remote, precondition);
+    else await removeCardDirection(from, remote);
+  }
   else {
+    if (precondition) throw new Error('The personal card source changed before removal.');
     await store.update((file) => ({ ...file, memberships: file.memberships.filter((m) => m.agentId !== agentId || m.groupId !== targetId) }));
     // A record-managed group project (#3357): removing the membership excludes the agent there.
     if ((await groupProjectRegistry.list()).some((g) => g.id === targetId) && await isMembershipManaged(targetId)) await excludeGroupMember(targetId, agentId);
   }
+  precondition?.check();
   await rebuildPersistedBindings();
 }

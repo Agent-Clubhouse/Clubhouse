@@ -33,6 +33,10 @@ vi.mock('../services/annex-client', () => ({
   requestActionsCatalog: vi.fn(async () => ({ actions: [] })), requestActionsHistory: vi.fn(async () => []),
   requestActionsAdmission: vi.fn(async () => ({ operation: 'fixture', admission: 'inert-host-admission' })),
   submitActionsIntent: vi.fn(async () => ({ state: 'completed' })), requestActionsOutcome: vi.fn(async () => ({ state: 'completed' })),
+  requestRelationshipView: vi.fn(async () => ({})),
+  requestRelationshipAdmit: vi.fn(async () => ({})),
+  requestRelationshipSubmit: vi.fn(async () => ({ state: 'unknown' })),
+  requestRelationshipStatus: vi.fn(async () => ({ state: 'unknown' })),
   requestMarketplaceCatalog: vi.fn(async () => ({ protocol: 1, entries: [] })),
   requestMarketplaceSubmit: vi.fn(async () => ({ state: 'running' })),
   requestMarketplaceStatus: vi.fn(async () => ({ state: 'installed' })),
@@ -105,6 +109,42 @@ describe('annex-client-handlers', () => {
     const annexClient = await import('../services/annex-client');
     const annexServer = await import('../services/annex-server');
     expect(annexClient.setOwnListenerPortsProvider).toHaveBeenCalledWith(annexServer.liveListenerPorts);
+  });
+
+  describe('selected-host relationship human boundary', () => {
+    const selection = { projectId: 'p', agentId: 'a' };
+    const admission = { version: 1, epoch: 'host-epoch', id: 'original-intent', expiresAt: 1234, token: 'host-ticket' };
+    const action = { kind: 'remove-source', fromId: 'a', toId: 'b', source: 'card_link' };
+    const frame = {}; const event = { senderFrame: frame, sender: { mainFrame: frame } };
+    it('carries the selected host, signed read and admission without changing their identity', async () => {
+      await handlers.get(IPC.ANNEX_CLIENT.RELATIONSHIP_VIEW)!(event, 'selected-host', selection);
+      await handlers.get(IPC.ANNEX_CLIENT.RELATIONSHIP_ADMIT)!(event, 'selected-host', selection, 'original-read', action);
+      await handlers.get(IPC.ANNEX_CLIENT.RELATIONSHIP_SUBMIT)!(event, 'selected-host', admission);
+      await handlers.get(IPC.ANNEX_CLIENT.RELATIONSHIP_STATUS)!(event, 'selected-host', admission);
+      expect(annexClient.requestRelationshipView).toHaveBeenCalledWith('selected-host', selection);
+      expect(annexClient.requestRelationshipAdmit).toHaveBeenCalledWith('selected-host', selection, 'original-read', action);
+      expect(annexClient.requestRelationshipSubmit).toHaveBeenCalledExactlyOnceWith('selected-host', admission);
+      expect(annexClient.requestRelationshipStatus).toHaveBeenCalledExactlyOnceWith('selected-host', admission);
+    });
+    it.each([
+      [IPC.ANNEX_CLIENT.RELATIONSHIP_VIEW, [selection]],
+      [IPC.ANNEX_CLIENT.RELATIONSHIP_ADMIT, [selection, 'original-read', action]],
+      [IPC.ANNEX_CLIENT.RELATIONSHIP_SUBMIT, [admission]],
+      [IPC.ANNEX_CLIENT.RELATIONSHIP_STATUS, [admission]],
+    ])('refuses subframes before delegating %s', (channel, args) => {
+      expect(() => handlers.get(channel)!({ ...event, senderFrame: {} }, 'selected-host', ...args)).toThrow('main-frame human UI');
+      expect(annexClient.requestRelationshipView).not.toHaveBeenCalled();
+      expect(annexClient.requestRelationshipAdmit).not.toHaveBeenCalled();
+      expect(annexClient.requestRelationshipSubmit).not.toHaveBeenCalled();
+      expect(annexClient.requestRelationshipStatus).not.toHaveBeenCalled();
+    });
+    it('rejects missing app windows and strict unsupported wire shapes without a request', () => {
+      vi.mocked(BrowserWindow.fromWebContents).mockReturnValueOnce(null);
+      expect(() => handlers.get(IPC.ANNEX_CLIENT.RELATIONSHIP_VIEW)!(event, 'selected-host', selection)).toThrow('main-frame human UI');
+      expect(() => handlers.get(IPC.ANNEX_CLIENT.RELATIONSHIP_ADMIT)!(event, 'selected-host', selection, 'original-read', { ...action, source: 'helper' })).toThrow('invalid_relationship_action');
+      expect(() => handlers.get(IPC.ANNEX_CLIENT.RELATIONSHIP_SUBMIT)!(event, 'selected-host', { ...admission, replay: true })).toThrow('invalid_relationship_admission');
+      expect(annexClient.requestRelationshipView).not.toHaveBeenCalled(); expect(annexClient.requestRelationshipSubmit).not.toHaveBeenCalled();
+    });
   });
 
   it('keeps the dedicated marketplace IPC scoped to a local top-level human surface and selected host', async () => {

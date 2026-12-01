@@ -18,6 +18,7 @@ import type { PairingRecoveryRequest, PairingRecoveryResult } from '../shared/an
 
 import type { HostAvailability, HostAvailabilityChange, HostAvailabilityResult, HostAvailabilityTarget } from '../shared/host-availability';
 import type { RemoteFileRequest, RemoteFileResults } from '../shared/annex-files';
+import type { RelationshipAction, RelationshipAdmission, RelationshipOutcome, RelationshipSelection, RelationshipView } from '../shared/remote-relationships';
 import type { AgentHelperTemplateTarget, AgentHelperTemplateView, AgentHelperTemplateChange, AgentHelperTemplateAdmission, AgentHelperTemplateReceipt } from '../shared/remote-agent-helper-template';
 
 export const annexClient = {
@@ -198,6 +199,10 @@ export const annexClient = {
 
   startupStatus: (fingerprint: string): Promise<import('../shared/startup-status').StartupStatus> =>
     ipcRenderer.invoke(IPC.ANNEX_CLIENT.STARTUP_STATUS, fingerprint),
+  relationshipView: (host: string, selection: RelationshipSelection): Promise<RelationshipView> => ipcRenderer.invoke(IPC.ANNEX_CLIENT.RELATIONSHIP_VIEW, host, selection),
+  relationshipAdmit: (host: string, selection: RelationshipSelection, readToken: string, action: RelationshipAction): Promise<RelationshipAdmission> => ipcRenderer.invoke(IPC.ANNEX_CLIENT.RELATIONSHIP_ADMIT, host, selection, readToken, action),
+  relationshipSubmit: (host: string, admission: RelationshipAdmission): Promise<RelationshipOutcome> => ipcRenderer.invoke(IPC.ANNEX_CLIENT.RELATIONSHIP_SUBMIT, host, admission),
+  relationshipStatus: (host: string, admission: RelationshipAdmission): Promise<RelationshipOutcome> => ipcRenderer.invoke(IPC.ANNEX_CLIENT.RELATIONSHIP_STATUS, host, admission),
   soundPackImportCapabilities: (host: string): Promise<SoundPackImportCapabilities> => ipcRenderer.invoke(IPC.ANNEX_CLIENT.SOUND_PACK_IMPORTS, host, 'capabilities'),
   soundPackImportCatalog: (host: string): Promise<SoundPackImportCatalog> => ipcRenderer.invoke(IPC.ANNEX_CLIENT.SOUND_PACK_IMPORTS, host, 'catalog'),
   soundPackImportReview: (host: string, input: SoundPackImportInput): Promise<SoundPackImportAdmission> => ipcRenderer.invoke(IPC.ANNEX_CLIENT.SOUND_PACK_IMPORTS, host, 'review', input),

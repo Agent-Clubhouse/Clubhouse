@@ -1126,6 +1126,11 @@ export const ATTR = {
     'PATCH /api/v1/group-projects/:id',
     'GET /api/v1/icons/agent/:id',
     'GET /api/v1/icons/project/:id',
+    'GET /api/v1/relationships/capabilities',
+    'GET /api/v1/relationships/view',
+    'POST /api/v1/relationships/admission',
+    'POST /api/v1/relationships/operations',
+    'GET /api/v1/relationships/operations/:id',
     'other',
   ]),
 

@@ -823,6 +823,63 @@ describe('annex-client', () => {
     });
 
     describe('reverse Details admission', () => {
+      describe('pinned relationship controller transport', () => {
+        const admission = { version: 1 as const, epoch: 'relationship-epoch', id: 'intent', expiresAt: 1000, token: 'original-ticket' };
+        const capability = { version: 1, feature: 'relationship-controls', epoch: admission.epoch };
+        it('uses the selected pinned direct endpoint for capability and the single reviewed POST', async () => {
+          annexClient._addConnectedSatelliteForTesting(fingerprint);
+          const calls: Array<{ url: string; options: https.RequestOptions; body: string }> = [];
+          vi.mocked(https.request).mockImplementation(((url: string, options: https.RequestOptions, callback: (res: unknown) => void) => {
+            const call = { url, options, body: '' }; calls.push(call);
+            const request = Object.assign(new EventEmitter(), { setTimeout: vi.fn(), destroy: vi.fn(), write: (bytes: string) => { call.body += bytes; },
+              end: () => {
+                const response = Object.assign(new EventEmitter(), { statusCode: 200, headers: {} });
+                callback(response);
+                response.emit('data', Buffer.from(JSON.stringify(options.method === 'POST' ? { state: 'completed', changed: true } : capability)));
+                response.emit('end');
+              } });
+            return request;
+          }) as never);
+          expect(await annexClient.requestRelationshipSubmit(fingerprint, admission)).toEqual({ state: 'completed', changed: true });
+          expect(calls.map(call => call.options.method)).toEqual(['GET', 'POST']);
+          expect(calls[0].url).toContain('/api/v1/relationships/capabilities');
+          expect(calls[1].body).toBe(JSON.stringify({ admission }));
+          expect(calls[1].options).toMatchObject({ pinned: true });
+          expect(annexTls.createPinnedTlsClientOptions).toHaveBeenCalledWith(LOCAL_IDENTITY, { fingerprint: 'remaining-pin', certPem: 'remaining-certificate' });
+          expect(annexControl.request).not.toHaveBeenCalled();
+        });
+        it('submits once on the selected accepted reverse link and queries the original receipt with GET only', async () => {
+          vi.mocked(annexControl.request)
+            .mockResolvedValueOnce({ status: 200, headers: {}, body: Buffer.from(JSON.stringify(capability)) })
+            .mockResolvedValueOnce({ status: 202, headers: {}, body: Buffer.from('{"state":"pending"}') })
+            .mockResolvedValueOnce({ status: 200, headers: {}, body: Buffer.from('{"state":"unknown"}') });
+          expect(await annexClient.requestRelationshipSubmit(fingerprint, admission)).toEqual({ state: 'pending' });
+          expect(await annexClient.requestRelationshipStatus(fingerprint, admission)).toEqual({ state: 'unknown' });
+          expect(annexControl.request).toHaveBeenCalledTimes(3);
+          expect(annexControl.request).toHaveBeenNthCalledWith(2, fingerprint,
+            expect.objectContaining({ method: 'POST', path: '/api/v1/relationships/operations', body: JSON.stringify({ admission }) }),
+            expect.objectContaining({ maxResponseBytes: 2 * 1024 * 1024, timeoutMs: 10_000, signal: expect.any(AbortSignal) }));
+          expect(vi.mocked(annexControl.request).mock.calls[2][1]).toMatchObject({ method: 'GET', path: expect.stringContaining('/operations/intent?') });
+          expect(https.request).not.toHaveBeenCalled(); expect(https.get).not.toHaveBeenCalled();
+        });
+        it('retires the original reverse epoch during capability I/O without a mutation', async () => {
+          vi.mocked(annexControl.request).mockImplementationOnce(async () => {
+            epoch++; devicesChanged();
+            return { status: 200, headers: {}, body: Buffer.from(JSON.stringify(capability)) };
+          });
+          await expect(annexClient.requestRelationshipSubmit(fingerprint, admission)).rejects.toThrow();
+          expect(annexControl.request).toHaveBeenCalledOnce(); expect(https.request).not.toHaveBeenCalled();
+        });
+        it('does not retry a lost reverse submission or send a legacy operation', async () => {
+          vi.mocked(annexControl.request)
+            .mockResolvedValueOnce({ status: 200, headers: {}, body: Buffer.from(JSON.stringify(capability)) })
+            .mockRejectedValueOnce(new Error('connection_lost_after_submission'));
+          await expect(annexClient.requestRelationshipSubmit(fingerprint, admission)).rejects.toThrow();
+          expect(annexControl.request).toHaveBeenCalledTimes(2);
+          expect(vi.mocked(annexControl.request).mock.calls.filter(([, request]) => request.method === 'POST')).toHaveLength(1);
+          expect(https.request).not.toHaveBeenCalled();
+        });
+      });
       const agentId = 'details /agent';
       const details = (): RemoteAgentDetails => ({
         version: 1, agentId, readOnly: true, readAt: 1, providerId: 'test', running: false,

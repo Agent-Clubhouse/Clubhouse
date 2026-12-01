@@ -30,7 +30,8 @@ vi.mock('./connection-grants', () => ({ bindingTargetOf: (end: { agentId: string
 vi.mock('./persisted-bindings', () => ({ claimSourceBinding: () => 'created', clearBindingRemovedByUser: vi.fn(), collectSourcesByPair: async () => ({ bySource: new Map(), failed: [] }), registerPersistedBindingSource: vi.fn(() => () => {}), onBindingRemovedByUser: () => () => {}, rebuildPersistedBindings: vi.fn() }));
 
 import { addCardConnection, cardConnectionSource, listConnectionPickerTargets, rememberConnectionSnapshot, removeCardConnection, startCardConnections } from './connection-card';
-import { getConnectionDirection } from './connection-grants-store';
+import { getConnectionDirection, putConnectionDirection } from './connection-grants-store';
+import { localToolsFromAllow } from '../../shared/connection-grants';
 import { resetAllSettingsStoresForTests } from './settings-store';
 
 beforeEach(() => { state.quick = false; state.onAuth = undefined; state.base = fs.mkdtempSync(path.join(os.tmpdir(), 'connection-card-')); resetAllSettingsStoresForTests(); });
@@ -96,4 +97,28 @@ it('joins and leaves a record-managed group project through its membership recor
   expect(await cardConnectionSource.collect()).not.toEqual(expect.arrayContaining([expect.objectContaining({ targetId: 'rec' })]));
   await removeCardConnection('a', 'rec');
   expect(membership.excludeMember).toHaveBeenCalledWith('rec', 'a');
+});
+
+it.each([false, true])('preserves each stored tool-only direction unknown switches at Connect, twoWay=%s', async twoWay => {
+  const from = { agentId: 'a' }, to = { agentId: 'b' };
+  const timestamp = '2026-01-01T00:00:00.000Z';
+  const historical = [{ agentId: 'maker', machineId: state.machine, createdAt: timestamp, removedAt: timestamp }];
+  await putConnectionDirection({ from, to, disabledTools: ['send_message', 'future_denied_forward'], enabledTools: ['future_allowed_forward'], agentLinks: historical, updatedAt: timestamp });
+  await putConnectionDirection({ from: to, to: from, disabledTools: ['get_status', 'future_denied_reverse'], enabledTools: ['wake_agent', 'future_allowed_reverse'], updatedAt: timestamp });
+  const unrelated = { from, to: { agentId: 'unrelated' }, disabledTools: ['future_denied_unrelated'], enabledTools: ['future_allowed_unrelated'], link: { createdAt: timestamp }, updatedAt: timestamp };
+  await putConnectionDirection(unrelated);
+  const reverseBefore = structuredClone(getConnectionDirection(to, from));
+  const unrelatedBefore = structuredClone(getConnectionDirection(from, unrelated.to));
+  const allow = ['get_status', 'wake_agent'], allowBack = ['send_message'];
+  await addCardConnection({ agentId: 'a', targetId: 'b', targetKind: 'agent', twoWay, allow, allowBack: twoWay ? allowBack : [] });
+  const forward = getConnectionDirection(from, to)!;
+  expect(forward.disabledTools).toEqual([...localToolsFromAllow(allow).disabledTools, 'future_denied_forward']);
+  expect(forward.enabledTools).toEqual(['wake_agent', 'future_allowed_forward']);
+  expect(forward.cardLink).toBeDefined(); expect(forward.agentLinks).toEqual(historical);
+  if (twoWay) {
+    const reverse = getConnectionDirection(to, from)!;
+    expect(reverse.disabledTools).toEqual([...localToolsFromAllow(allowBack).disabledTools, 'future_denied_reverse']);
+    expect(reverse.enabledTools).toEqual(['future_allowed_reverse']); expect(reverse.cardLink).toBeDefined();
+  } else expect(getConnectionDirection(to, from)).toEqual(reverseBefore);
+  expect(getConnectionDirection(from, unrelated.to)).toEqual(unrelatedBefore);
 });
