@@ -1057,10 +1057,13 @@ export interface AgentConfigFlushFailure {
   attempts: number;
 }
 
-export class AgentConfigFlushError extends AggregateError {
+export class AgentConfigFlushError extends Error {
+  readonly errors: unknown[];
+
   constructor(readonly failures: AgentConfigFlushFailure[]) {
-    super(failures.map(({ error }) => error), `Agent config flush failed for ${failures.length} project(s): ${failures.map(({ kind }) => kind).join(', ')}`);
+    super(`Agent config flush failed for ${failures.length} project(s): ${failures.map(({ kind }) => kind).join(', ')}`);
     this.name = 'AgentConfigFlushError';
+    this.errors = failures.map(({ error }) => error);
   }
 }
 
