@@ -39,7 +39,7 @@ export function applyUpdateRestart(data?: RestartData, validate?: () => void, be
       // are still running. Only successful installation permits shutdown.
       if (process.platform === 'linux') {
         validate?.();
-        await autoUpdateService.applyUpdate(undefined, { requireApplied: true, beforeRestart: shutDown });
+        await autoUpdateService.applyUpdate(undefined, { requireApplied: true, beforeRestart: shutDown, ...(validate && { validateInstall: validate }) });
       } else {
         await shutDown();
         if (validate) await autoUpdateService.applyUpdate(undefined, { requireApplied: true });

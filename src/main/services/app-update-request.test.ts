@@ -9,6 +9,7 @@ const fake = vi.hoisted(() => ({
   readyProblem: null as string | null,
   enabled: true,
   configured: true,
+  installerIdentity: 'sha-reviewed',
   preflight: vi.fn(async () => {}),
   live: [] as LiveAgentInfo[],
   registrations: new Map<string, AgentRegistration>(),
@@ -26,6 +27,7 @@ vi.mock('./auto-update-service', () => ({
   getStatus: () => ({ ...fake.status }),
   getSelfUpdateUnsupportedReason: () => fake.unsupported,
   getReadyUpdateProblem: () => fake.readyProblem,
+  getReadyUpdateIdentity: () => fake.installerIdentity,
   isNewerVersion: (a: string, b: string) => a !== b,
   onStatusChanged: (l: () => void) => { fake.listeners.add(l); return () => fake.listeners.delete(l); },
 }));
@@ -65,6 +67,7 @@ beforeEach(() => {
   fake.readyProblem = null;
   fake.enabled = true;
   fake.configured = true;
+  fake.installerIdentity = 'sha-reviewed';
   fake.preflight.mockResolvedValue(undefined);
   fake.live = [];
   fake.registrations.clear();
@@ -307,6 +310,14 @@ describe('human-approved Clubhouse updates', () => {
     fake.live = [working('new-agent')];
     await vi.advanceTimersByTimeAsync(250);
     expect(getAppUpdateStatus().request?.state).toBe('failed');
+    expect(fake.resolve).not.toHaveBeenCalled();
+    expect(fake.apply).not.toHaveBeenCalled();
+  });
+
+  it('refuses same-version artifact replacement after human review', async () => {
+    const pending = await requestAppUpdate();
+    fake.installerIdentity = 'same-version-different-hash';
+    expect(answerAppUpdateRequest(pending.requestId, true, 'now').ok).toBe(false);
     expect(fake.resolve).not.toHaveBeenCalled();
     expect(fake.apply).not.toHaveBeenCalled();
   });

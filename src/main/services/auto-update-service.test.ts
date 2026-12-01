@@ -5,7 +5,7 @@ import type { IncomingMessage } from 'http';
 import * as https from 'https';
 import { execFileSync, spawn } from 'child_process';
 import { app } from 'electron';
-import { isNewerVersion, parseVersion, verifySHA256, appendTelemetryParams, isTransientError, withRetry, shellEscape, buildMacUpdateScript, buildMacQuitUpdateScript, getSquirrelReleasesUrl, getSquirrelUpdateExePath, applyUpdate, applyUpdateOnQuit, applyLinuxUpdate, applyMacUpdate, applyPlatformUpdate, applyWindowsUpdate, platformUpdateHandlers, writePendingUpdateInfo, readPendingUpdateInfo, readApplyAttempt, platformKey, linuxInstallerTools, preflightUpdate, _setStatusForTesting, getStatus, checkForUpdates } from './auto-update-service';
+import { isNewerVersion, parseVersion, verifySHA256, appendTelemetryParams, isTransientError, withRetry, shellEscape, buildMacUpdateScript, buildMacQuitUpdateScript, getSquirrelReleasesUrl, getSquirrelUpdateExePath, applyUpdate, applyUpdateOnQuit, applyLinuxUpdate, applyMacUpdate, applyPlatformUpdate, applyWindowsUpdate, platformUpdateHandlers, writePendingUpdateInfo, readPendingUpdateInfo, readApplyAttempt, platformKey, linuxInstallerTools, preflightUpdate, _setStatusForTesting, getStatus, checkForUpdates, _rememberVerifiedInstallerForTesting, getUpdateInstallNotice, getReadyUpdateProblem, getReadyUpdateIdentity } from './auto-update-service';
 import * as telemetry from '../telemetry/facade';
 import * as fsUtils from './fs-utils';
 import * as fs from 'fs';
@@ -47,8 +47,104 @@ describe('auto-update-service', () => {
     const context = () => {
       const downloadPath = path.join(testUserDataPath, 'approved.deb');
       fs.writeFileSync(downloadPath, 'fixture only');
-      return { downloadPath, version: '2.0.0', artifactUrl: null };
+      return { downloadPath, version: '2.0.0', artifactUrl: null, sha256: crypto.createHash('sha256').update('fixture only').digest('hex') };
     };
+    it('uses a verified private copy while the child awaits authorization', async () => {
+      const child = new EventEmitter();
+      vi.mocked(spawn).mockReturnValueOnce(child as ReturnType<typeof spawn>);
+      const update = context();
+      const pending = applyLinuxUpdate(update, { relaunch: false });
+      await vi.waitFor(() => expect(spawn).toHaveBeenCalledOnce());
+      const staged = vi.mocked(spawn).mock.calls[0][1]!.at(-1)!;
+      expect(staged).not.toBe(update.downloadPath);
+      fs.writeFileSync(update.downloadPath, 'a different artifact');
+      expect(fs.readFileSync(staged, 'utf8')).toBe('fixture only');
+      child.emit('close', 0, null);
+      await pending;
+      expect(fs.existsSync(staged)).toBe(false);
+    });
+    it('rejects altered bytes before starting an authorized installer', async () => {
+      const update = context();
+      fs.writeFileSync(update.downloadPath, 'replacement');
+      await expect(applyLinuxUpdate(update, { relaunch: false })).rejects.toMatchObject({ category: 'missing' });
+      expect(spawn).not.toHaveBeenCalled();
+    });
+    it('waits for a manifest fetch already in flight and rechecks approval before spawn', async () => {
+      const update = context();
+      const ready = { ...getStatus(), state: 'ready' as const, availableVersion: update.version, artifactUrl: update.artifactUrl, downloadPath: update.downloadPath };
+      _setStatusForTesting(ready);
+      let finishManifest!: () => void;
+      vi.mocked(https.get).mockImplementation((_url, _options, callback) => {
+        finishManifest = () => {
+          const response = Object.assign(new PassThrough(), { statusCode: 200 });
+          callback?.(response as IncomingMessage);
+          response.end(JSON.stringify({ version: app.getVersion(), artifacts: {} }));
+        };
+        return new EventEmitter() as ReturnType<typeof https.get>;
+      });
+      const check = checkForUpdates(false);
+      await vi.waitFor(() => expect(finishManifest).toBeTypeOf('function'));
+      const beforeInstall = vi.fn(() => { if (getStatus().availableVersion !== update.version) throw new Error('approved artifact changed'); });
+      const installing = applyLinuxUpdate(update, { relaunch: false, beforeInstall });
+      const rejected = expect(installing).rejects.toThrow('approved artifact changed');
+      await new Promise((resolve) => setTimeout(resolve, 0));
+      expect(spawn).not.toHaveBeenCalled();
+      finishManifest();
+      await check;
+      await rejected;
+      expect(beforeInstall).toHaveBeenCalledOnce();
+      expect(spawn).not.toHaveBeenCalled();
+    });
+    it('keeps the reviewed identity through a failed in-flight refresh before installation', async () => {
+      const update = context();
+      _setStatusForTesting({ ...getStatus(), state: 'ready', availableVersion: update.version, artifactUrl: update.artifactUrl, downloadPath: update.downloadPath });
+      _rememberVerifiedInstallerForTesting(update.version, update.artifactUrl, update.downloadPath, update.sha256);
+      const identity = getReadyUpdateIdentity();
+      let failManifest!: () => void;
+      vi.mocked(https.get).mockImplementation((_url, _options, callback) => {
+        failManifest = () => {
+          const response = Object.assign(new PassThrough(), { statusCode: 500 });
+          callback?.(response as IncomingMessage);
+          response.end();
+        };
+        return new EventEmitter() as ReturnType<typeof https.get>;
+      });
+      const check = checkForUpdates(false);
+      await vi.waitFor(() => expect(failManifest).toBeTypeOf('function'));
+      const child = new EventEmitter();
+      vi.mocked(spawn).mockReturnValueOnce(child as ReturnType<typeof spawn>);
+      const beforeInstall = () => { if (identity !== getReadyUpdateIdentity()) throw new Error('identity changed'); };
+      const installing = applyLinuxUpdate(update, { relaunch: false, beforeInstall });
+      expect(spawn).not.toHaveBeenCalled();
+      failManifest();
+      await check;
+      await vi.waitFor(() => expect(spawn).toHaveBeenCalledOnce());
+      expect(getStatus().state).toBe('ready');
+      expect(getReadyUpdateIdentity()).toBe(identity);
+      child.emit('close', 0, null);
+      await installing;
+    });
+    it('limits installed notices to matching ready identity and restarts without the removed original', async () => {
+      const platformSpy = vi.spyOn(process, 'platform', 'get').mockReturnValue('linux');
+      const update = context();
+      _setStatusForTesting({ ...getStatus(), state: 'ready', availableVersion: update.version, artifactUrl: update.artifactUrl, downloadPath: update.downloadPath });
+      await applyLinuxUpdate(update, { relaunch: false });
+      fs.unlinkSync(update.downloadPath);
+      expect(getReadyUpdateProblem()).toBeNull();
+      await expect(preflightUpdate()).resolves.toBeUndefined();
+      expect(getUpdateInstallNotice()).toContain('package was installed');
+      await expect(applyLinuxUpdate(update, { relaunch: true, beforeExit: async () => { throw new Error('still busy'); } })).rejects.toThrow('still busy');
+      expect(spawn).toHaveBeenCalledOnce();
+      // The public status can change independently; fixture setter normally also resets phase state.
+      vi.mocked(https.get).mockImplementation((_url, _options, callback) => {
+        const response = Object.assign(new PassThrough(), { statusCode: 200 });
+        queueMicrotask(() => { callback?.(response as IncomingMessage); response.end(JSON.stringify({ version: app.getVersion(), artifacts: {} })); });
+        return new EventEmitter() as ReturnType<typeof https.get>;
+      });
+      await checkForUpdates(false);
+      expect(getUpdateInstallNotice()).not.toContain('package was installed');
+      platformSpy.mockRestore();
+    });
     it('preflights prerequisites without running an installer or an OS prompt', async () => {
       const update = context();
       vi.mocked(linuxInstallerTools.executable).mockRejectedValueOnce(new Error('missing tool'));
@@ -144,12 +240,12 @@ describe('auto-update-service', () => {
       fs.writeFileSync(downloadPath, '');
       try {
         await applyLinuxUpdate(
-          { downloadPath, version: '1.0.0', artifactUrl: null },
+          { downloadPath, version: '1.0.0', artifactUrl: null, sha256: crypto.createHash('sha256').update('').digest('hex') },
           { relaunch: false },
         );
         expect(spawn).toHaveBeenCalledWith(
           '/usr/bin/pkexec',
-          ['--disable-internal-agent', '/usr/bin/dpkg', '-i', downloadPath],
+          ['--disable-internal-agent', '/usr/bin/dpkg', '-i', expect.stringMatching(/clubhouse-install-.*approved\.deb$/)],
           { stdio: ['ignore', 'ignore', 'pipe'] },
         );
       } finally {
@@ -162,12 +258,12 @@ describe('auto-update-service', () => {
       fs.writeFileSync(downloadPath, '');
       try {
         await applyLinuxUpdate(
-          { downloadPath, version: '1.0.0', artifactUrl: null },
+          { downloadPath, version: '1.0.0', artifactUrl: null, sha256: crypto.createHash('sha256').update('').digest('hex') },
           { relaunch: false },
         );
         expect(spawn).toHaveBeenCalledWith(
           '/usr/bin/pkexec',
-          ['--disable-internal-agent', '/usr/bin/rpm', '-Uvh', downloadPath],
+          ['--disable-internal-agent', '/usr/bin/rpm', '-Uvh', expect.stringMatching(/clubhouse-install-.*approved\.rpm$/)],
           { stdio: ['ignore', 'ignore', 'pipe'] },
         );
       } finally {
@@ -515,6 +611,7 @@ describe('auto-update-service', () => {
       fs.writeFileSync(downloadPath, 'fixture');
       const ready = { ...readyStatus, downloadPath };
       _setStatusForTesting(ready);
+      _rememberVerifiedInstallerForTesting(ready.availableVersion!, ready.artifactUrl, downloadPath, crypto.createHash('sha256').update('fixture').digest('hex'));
       const beforeRestart = vi.fn(async () => { throw new Error('a new agent is working'); });
       try {
         await expect(applyUpdate(ready, { requireApplied: true, beforeRestart })).rejects.toMatchObject({ category: 'restart_installed' });
@@ -557,7 +654,7 @@ describe('auto-update-service', () => {
         const handler = route === 'fallback'
           ? vi.spyOn(platformUpdateHandlers, process.platform === 'darwin' ? 'applyMacUpdate' : process.platform === 'win32' ? 'applyWindowsUpdate' : 'applyLinuxUpdate').mockResolvedValue(false)
           : undefined;
-        const context = { downloadPath: path.join(testUserDataPath, `update.${route}`), version: '2.0.0', artifactUrl: null };
+        const context = { downloadPath: path.join(testUserDataPath, `update.${route}`), version: '2.0.0', artifactUrl: null, sha256: crypto.createHash('sha256').update('fixture').digest('hex') };
         if (route === 'deb' || route === 'rpm') {
           fs.writeFileSync(context.downloadPath, 'fixture');
           vi.mocked(spawn).mockImplementation(successfulInstallerChild);
@@ -720,7 +817,7 @@ describe('auto-update-service', () => {
 
       try {
         await applyLinuxUpdate(
-          { downloadPath, version: '2.0.0', artifactUrl: null },
+          { downloadPath, version: '2.0.0', artifactUrl: null, sha256: crypto.createHash('sha256').update('').digest('hex') },
           { relaunch: true, beforeExit: async () => { order.push('beforeExit'); } },
         );
         expect(order).toEqual(['beforeExit', 'relaunch', 'exit']);
@@ -736,7 +833,7 @@ describe('auto-update-service', () => {
 
       try {
         await applyLinuxUpdate(
-          { downloadPath, version: '2.0.0', artifactUrl: null },
+          { downloadPath, version: '2.0.0', artifactUrl: null, sha256: crypto.createHash('sha256').update('').digest('hex') },
           { relaunch: false, beforeExit },
         );
         expect(beforeExit).not.toHaveBeenCalled();

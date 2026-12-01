@@ -605,7 +605,18 @@ function shortReason(msg: string): string {
   return oneLine.length > 120 ? `${oneLine.slice(0, 119)}…` : oneLine;
 }
 
-export async function checkForUpdates(
+const updateChecks = new Set<Promise<UpdateStatus>>();
+const verifiedInstallers = new Map<string, string>();
+const installerKey = (version: string, url: string | null, file: string | null) => JSON.stringify([version, url, file]);
+
+export function checkForUpdates(manual = false, trigger: 'startup' | 'periodic' | 'manual' = manual ? 'manual' : 'periodic'): Promise<UpdateStatus> {
+  const running = Promise.resolve().then(() => runUpdateCheck(manual, trigger));
+  updateChecks.add(running);
+  void running.then(() => updateChecks.delete(running), () => updateChecks.delete(running));
+  return running;
+}
+
+async function runUpdateCheck(
   manual = false,
   trigger: 'startup' | 'periodic' | 'manual' = manual ? 'manual' : 'periodic',
 ): Promise<UpdateStatus> {
@@ -815,7 +826,8 @@ async function downloadUpdate(
       if (valid) {
         appLog('update:download', 'info', 'Update already downloaded and verified');
         recordUpdateDownload({ startMs: downloadStartMs, result: 'already_downloaded' });
-        await writePendingUpdateInfo({ version, downloadPath: destPath, releaseNotes, releaseMessage, artifactUrl: artifact.url, ...(artifact.minSystemVersion && { minSystemVersion: artifact.minSystemVersion }) });
+        verifiedInstallers.set(installerKey(version, artifact.url, destPath), artifact.sha256);
+        await writePendingUpdateInfo({ version, sha256: artifact.sha256, downloadPath: destPath, releaseNotes, releaseMessage, artifactUrl: artifact.url, ...(artifact.minSystemVersion && { minSystemVersion: artifact.minSystemVersion }) });
         setState('ready', {
           availableVersion: version,
           releaseNotes,
@@ -873,7 +885,8 @@ async function downloadUpdate(
 
     appLog('update:download', 'info', 'Update verified and ready to install');
     recordUpdateDownload({ startMs: downloadStartMs, result: 'downloaded' });
-    await writePendingUpdateInfo({ version, downloadPath: destPath, releaseNotes, releaseMessage, artifactUrl: artifact.url, ...(artifact.minSystemVersion && { minSystemVersion: artifact.minSystemVersion }) });
+    verifiedInstallers.set(installerKey(version, artifact.url, destPath), artifact.sha256);
+    await writePendingUpdateInfo({ version, sha256: artifact.sha256, downloadPath: destPath, releaseNotes, releaseMessage, artifactUrl: artifact.url, ...(artifact.minSystemVersion && { minSystemVersion: artifact.minSystemVersion }) });
     setState('ready', {
       downloadProgress: 100,
       downloadPath: destPath,
@@ -893,12 +906,14 @@ async function downloadUpdate(
 // ---------------------------------------------------------------------------
 
 interface ApplyContext {
+  sha256?: string;
   downloadPath: string | null;
   version: string;
   artifactUrl: string | null;
 }
 
 interface ApplyOptions {
+  beforeInstall?: () => void;
   relaunch: boolean;
   requireApprovedVersion?: boolean;
   /**
@@ -926,6 +941,7 @@ async function prepareApply(updateStatus: UpdateStatus, logScope: string): Promi
     meta: { version: updateStatus.availableVersion, downloadPath: updateStatus.downloadPath },
   });
   return {
+    sha256: verifiedInstallers.get(installerKey(updateStatus.availableVersion!, updateStatus.artifactUrl, updateStatus.downloadPath)),
     downloadPath: updateStatus.downloadPath,
     version: updateStatus.availableVersion!,
     artifactUrl: updateStatus.artifactUrl,
@@ -1053,9 +1069,15 @@ function waitForChildSpawn(child: ReturnType<typeof spawn>): Promise<void> {
 
 /** An installed package may still need an app restart after a follow-up failure.
  * Keep that phase separate so retrying never runs its package scripts twice. */
-let linuxInstalledUpdate: { version: string; artifactUrl: string | null } | null = null;
+let linuxInstalledUpdate: { version: string; artifactUrl: string | null; sha256: string } | null = null;
 let linuxInstalling = false;
+let linuxInstallingKey: string | null = null;
 let linuxInstallIndeterminate = false;
+
+function installedLinuxIdentity(version: string | null, url: string | null, file: string | null, hash?: string): boolean {
+  const sha256 = hash ?? verifiedInstallers.get(installerKey(version!, url, file));
+  return !!sha256 && linuxInstalledUpdate?.version === version && linuxInstalledUpdate.artifactUrl === url && linuxInstalledUpdate.sha256 === sha256;
+}
 
 export const linuxInstallerTools = {
   async executable(name: string): Promise<string> {
@@ -1085,14 +1107,15 @@ async function linuxInstaller(context: ApplyContext): Promise<{ executable: stri
 /** No authorization prompt or package manager runs during this prerequisite check. */
 export async function preflightUpdate(updateStatus: UpdateStatus = status, platform: NodeJS.Platform = process.platform): Promise<void> {
   if (platform !== 'linux') return;
-  if (linuxInstalledUpdate?.version === updateStatus.availableVersion && linuxInstalledUpdate.artifactUrl === updateStatus.artifactUrl) return;
+  await Promise.allSettled([...updateChecks]);
+  if (installedLinuxIdentity(updateStatus.availableVersion, updateStatus.artifactUrl, updateStatus.downloadPath)) return;
   await linuxInstaller({ downloadPath: updateStatus.downloadPath, version: updateStatus.availableVersion!, artifactUrl: updateStatus.artifactUrl });
 }
 
 export function getUpdateInstallNotice(): string | null {
-  return process.platform === 'linux' ? linuxInstalling
+  return process.platform === 'linux' ? linuxInstalling && linuxInstallingKey === installerKey(status.availableVersion!, status.artifactUrl, status.downloadPath)
     ? 'Linux installation is still running. OS authorization may be needed on this computer; agents will stop only after installation succeeds.'
-    : linuxInstalledUpdate ? 'The package was installed. Retry the update to finish restarting Clubhouse; the installer will not run again.'
+    : installedLinuxIdentity(status.availableVersion, status.artifactUrl, status.downloadPath) ? 'The package was installed. Retry the update to finish restarting Clubhouse; the installer will not run again.'
       : 'Linux may require OS authorization on the computer being updated.' : null;
 }
 
@@ -1115,20 +1138,36 @@ function runLinuxInstaller(executable: string, args: string[]): Promise<void> {
   });
 }
 
-export async function applyLinuxUpdate(context: ApplyContext, { relaunch, beforeExit, onCommit }: ApplyOptions): Promise<boolean> {
-  const sameInstalled = linuxInstalledUpdate?.version === context.version && linuxInstalledUpdate.artifactUrl === context.artifactUrl;
-  if (!sameInstalled) {
-    if (linuxInstallIndeterminate) throw new AppUpdateError('install_unknown');
-    const installer = await linuxInstaller(context);
-    if (linuxInstalling) throw new AppUpdateError('install_running');
-    linuxInstalling = true;
-    broadcastStatus();
-    try {
-      await runLinuxInstaller(installer.executable, installer.args);
-      linuxInstalledUpdate = { version: context.version, artifactUrl: context.artifactUrl };
-    } finally { linuxInstalling = false; broadcastStatus(); }
-    appLog(relaunch ? 'update:apply' : 'update:apply-on-quit', 'info', 'Linux package installed successfully', { meta: { version: context.version } });
-  }
+export async function applyLinuxUpdate(context: ApplyContext, { relaunch, beforeExit, onCommit, beforeInstall }: ApplyOptions): Promise<boolean> {
+  if (linuxInstalling) throw new AppUpdateError('install_running');
+  // Acquire before yielding: checks already in flight finish, new checks skip.
+  linuxInstalling = true;
+  linuxInstallingKey = installerKey(context.version, context.artifactUrl, context.downloadPath);
+  broadcastStatus();
+  try {
+    await Promise.allSettled([...updateChecks]);
+    beforeInstall?.();
+    if (!installedLinuxIdentity(context.version, context.artifactUrl, context.downloadPath, context.sha256)) {
+      if (linuxInstallIndeterminate) throw new AppUpdateError('install_unknown');
+      const installer = await linuxInstaller(context);
+      const hash = context.sha256 ?? verifiedInstallers.get(installerKey(context.version, context.artifactUrl, context.downloadPath));
+      if (!hash || !/^[a-f0-9]{64}$/i.test(hash)) throw new AppUpdateError('missing');
+      const directory = await fsp.mkdtemp(path.join(app.getPath('temp'), 'clubhouse-install-'));
+      try {
+        await fsp.chmod(directory, 0o700);
+        const file = path.join(directory, `approved${path.extname(context.downloadPath!)}`);
+        await fsp.copyFile(context.downloadPath!, file, fs.constants.COPYFILE_EXCL);
+        await fsp.chmod(file, 0o400);
+        if (!await verifySHA256(file, hash)) throw new AppUpdateError('missing');
+        beforeInstall?.();
+        await runLinuxInstaller(installer.executable, [...installer.args.slice(0, -1), file]);
+        linuxInstalledUpdate = { version: context.version, artifactUrl: context.artifactUrl, sha256: hash };
+        // Retain the exact verified identity even if the original download is removed.
+        verifiedInstallers.set(installerKey(context.version, context.artifactUrl, context.downloadPath), hash);
+      } finally { await fsp.rm(directory, { recursive: true, force: true }); }
+      appLog(relaunch ? 'update:apply' : 'update:apply-on-quit', 'info', 'Linux package installed successfully', { meta: { version: context.version } });
+    }
+  } finally { linuxInstalling = false; linuxInstallingKey = null; broadcastStatus(); }
   if (relaunch) {
     await beforeExit?.();
     app.relaunch();
@@ -1160,7 +1199,7 @@ export async function applyPlatformUpdate(
   return false;
 }
 
-export async function applyUpdate(updateStatus: UpdateStatus = status, options: { requireApplied?: boolean; beforeRestart?: () => Promise<void> } = {}): Promise<void> {
+export async function applyUpdate(updateStatus: UpdateStatus = status, options: { requireApplied?: boolean; beforeRestart?: () => Promise<void>; validateInstall?: () => void } = {}): Promise<void> {
   if (updateStatus.state !== 'ready') {
     throw new Error('No update ready to apply');
   }
@@ -1208,6 +1247,7 @@ export async function applyUpdate(updateStatus: UpdateStatus = status, options: 
     const applied = await applyPlatformUpdate(context, {
       relaunch: true, beforeExit: options.beforeRestart ? async () => { await options.beforeRestart!(); await recordOnce(); } : recordOnce, onCommit,
       ...(options.requireApplied && { requireApprovedVersion: true }),
+      ...(options.validateInstall && { beforeInstall: options.validateInstall }),
     });
     if (applied) {
       await recordOnce();
@@ -1225,7 +1265,7 @@ export async function applyUpdate(updateStatus: UpdateStatus = status, options: 
           // Opening the file manager is only a convenience fallback.
         }
       }
-      const installed = linuxInstalledUpdate?.version === context.version && linuxInstalledUpdate.artifactUrl === context.artifactUrl;
+      const installed = installedLinuxIdentity(context.version, context.artifactUrl, context.downloadPath, context.sha256);
       const category = err instanceof AppUpdateError ? err.category : installed ? 'restart_installed' : 'install';
       setState(installed ? 'ready' : 'error', {
         error: APP_UPDATE_FAILURE_MESSAGES[category], errorCategory: category,
@@ -1299,6 +1339,7 @@ export async function dismissUpdate(): Promise<void> {
 // ---------------------------------------------------------------------------
 
 interface PendingUpdateInfo {
+  sha256?: string;
   version: string;
   downloadPath: string;
   releaseNotes: string | null;
@@ -1512,9 +1553,19 @@ export function getSelfUpdateUnsupportedReason(): string | null {
 }
 
 /** Remote approvals must not reach applyUpdate's relaunch-only fallback. */
+/** A human review binds to bytes as well as the visible version. */
+export function getReadyUpdateIdentity(): string {
+  return JSON.stringify([status.availableVersion, status.artifactUrl, status.downloadPath,
+    verifiedInstallers.get(installerKey(status.availableVersion!, status.artifactUrl, status.downloadPath)) ?? null]);
+}
+
 export function getReadyUpdateProblem(): string | null {
   if (status.state !== 'ready' || !status.availableVersion || !isNewerVersion(status.availableVersion, app.getVersion())) {
     return 'The update is not ready to install.';
+  }
+  if (process.platform === 'linux') {
+    if (installedLinuxIdentity(status.availableVersion, status.artifactUrl, status.downloadPath)) return null;
+    if (!verifiedInstallers.has(installerKey(status.availableVersion, status.artifactUrl, status.downloadPath))) return 'Refresh the update check to verify this Linux installer before approving it.';
   }
   if (process.platform !== 'win32') {
     const extension = status.downloadPath ? path.extname(status.downloadPath) : '';
@@ -1524,12 +1575,17 @@ export function getReadyUpdateProblem(): string | null {
   return null;
 }
 
+export function _rememberVerifiedInstallerForTesting(version: string, url: string | null, file: string, sha256: string): void {
+  verifiedInstallers.set(installerKey(version, url, file), sha256);
+}
+
 export function _setStatusForTesting(nextStatus: UpdateStatus): void {
   status = { ...nextStatus };
   linuxSelfUpdateSupported = undefined;
   linuxInstalledUpdate = null;
   linuxInstalling = false;
   linuxInstallIndeterminate = false;
+  verifiedInstallers.clear();
 }
 
 /**
@@ -1609,6 +1665,7 @@ export async function startPeriodicChecks(): Promise<void> {
       appLog('update:restore', 'info', 'Restoring pending update from previous session', {
         meta: { version: pending.version },
       });
+      if (pending.sha256 && /^[a-f0-9]{64}$/i.test(pending.sha256)) verifiedInstallers.set(installerKey(pending.version, pending.artifactUrl || null, pending.downloadPath), pending.sha256);
       setState('ready', {
         availableVersion: pending.version,
         releaseNotes: pending.releaseNotes,

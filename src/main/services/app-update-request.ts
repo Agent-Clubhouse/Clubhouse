@@ -15,6 +15,7 @@ import { recordGrantRequest as recordAnswer } from './grant-telemetry';
 import { currentSettingsOrigin } from './settings-audit';
 
 let request: AppUpdateRequest | null = null;
+let reviewedInstallerIdentity: string | null = null;
 let reviewed = new Map<string, AgentRegistration | undefined>();
 let timer: ReturnType<typeof setTimeout> | null = null;
 let offRequests: (() => void) | null = null;
@@ -93,12 +94,13 @@ function failUnexpected(error: unknown): void {
     : error instanceof UpdateRequestRefused ? error.message : APP_UPDATE_FAILURE_MESSAGES.restart, error);
 }
 
-function readyReason(version?: string): string | null {
+function readyReason(version?: string, expectedIdentity?: string | null): string | null {
   const unsupported = updater.getSelfUpdateUnsupportedReason();
   if (unsupported) return unsupported;
   const status = updater.getStatus();
   if (status.state !== 'ready' || !status.availableVersion) return 'The update is not ready to install.';
   if (version && status.availableVersion !== version) return 'The available update changed. Request it again to review the new version.';
+  if (expectedIdentity !== undefined && expectedIdentity !== updater.getReadyUpdateIdentity()) return 'The available installer changed. Request the update again to review it.';
   const problem = updater.getReadyUpdateProblem();
   if (problem) return APP_UPDATE_FAILURE_MESSAGES.missing;
   return null;
@@ -130,6 +132,7 @@ export async function requestAppUpdate(assertAuthorized: () => void = () => {}):
   if (creating || active()) throw new MobileControlError('update_request_active', 409, 'rejected', 'An update request is already in progress.');
   const status = updater.getStatus();
   if (status.state !== 'ready' || !status.availableVersion) throw new MobileControlError('update_not_ready', 409, 'rejected', 'Wait until the update is ready to install.');
+  const installerIdentity = updater.getReadyUpdateIdentity();
   creating = true;
   try {
     const live = getLiveAgentsForUpdate({ includePendingWork: true }).filter((agent) => agent.isWorking);
@@ -138,7 +141,7 @@ export async function requestAppUpdate(assertAuthorized: () => void = () => {}):
       agentId: agent.agentId, name: (await getDurableConfig(agent.projectPath, agent.agentId))?.name ?? agent.agentId,
     })));
     assertAuthorized();
-    const changed = readyReason(status.availableVersion);
+    const changed = readyReason(status.availableVersion, installerIdentity);
     if (changed) throw new MobileControlError('update_not_ready', 409, 'rejected', changed);
     if (!offRequests) offRequests = onGrantRequestsChanged((change) => {
       if (!closing && change.kind === 'closed' && request?.state === 'pending_approval' && change.requestIds.includes(request.requestId)) {
@@ -157,6 +160,7 @@ export async function requestAppUpdate(assertAuthorized: () => void = () => {}):
     });
     if (!recorded.ok) throw new MobileControlError('update_approval_capacity', 409, 'rejected', 'Too many update approvals are waiting. Answer one first.');
     reviewed = registrations;
+    reviewedInstallerIdentity = installerIdentity;
     request = {
       requestId: recorded.request.requestId, state: 'pending_approval', version: status.availableVersion,
       expiresAt: recorded.request.expiresAt, error: null,
@@ -178,7 +182,7 @@ export function cancelAppUpdate(requestId: string): AppUpdateRequest {
 
 async function restart(mode: AppUpdateMode, id: string): Promise<void> {
   if (!request || request.requestId !== id || !active()) return;
-  const reason = readyReason(request.version);
+  const reason = readyReason(request.version, reviewedInstallerIdentity);
   if (reason) { fail(reason); return; }
   if (mode === 'when_idle') {
     if (Date.now() >= Date.parse(request.expiresAt!)) { fail('Agents did not become idle within 30 minutes. Nothing was interrupted.'); return; }
@@ -195,7 +199,7 @@ async function restart(mode: AppUpdateMode, id: string): Promise<void> {
     let interrupted = false;
     const version = request.version;
     const validate = () => {
-      const reason = readyReason(version);
+      const reason = readyReason(version, reviewedInstallerIdentity);
       if (reason) throw new UpdateRequestRefused(reason);
       const working = getLiveAgentsForUpdate({ includePendingWork: true }).filter((agent) => agent.isWorking);
       if ((mode === 'when_idle' || interrupted) && working.length) throw new UpdateRequestRefused('An agent started working before shutdown. Request the update again.');
@@ -239,7 +243,7 @@ export function answerAppUpdateRequest(requestId: string, allow: boolean, mode?:
   }
   if (!allow) { cancelAppUpdate(requestId); return { ok: true }; }
   if (mode !== 'now' && mode !== 'when_idle') return { ok: false, error: 'Choose Restart now or Restart when idle to approve this update.' };
-  const reason = readyReason(request.version);
+  const reason = readyReason(request.version, reviewedInstallerIdentity);
   if (reason) { fail(reason); return { ok: false, error: reason }; }
   if (mode === 'now' && getLiveAgentsForUpdate({ includePendingWork: true }).some((agent) => agent.isWorking
     && (!reviewed.has(agent.agentId) || reviewed.get(agent.agentId) !== agentRegistry.get(agent.agentId)))) {
@@ -262,6 +266,7 @@ export function _resetAppUpdateForTesting(opts: { keepListeners?: boolean } = {}
   offRequests = null;
   request = null;
   reviewed.clear();
+  reviewedInstallerIdentity = null;
   creating = false;
   checking = false;
   if (!opts.keepListeners) listeners.clear();
