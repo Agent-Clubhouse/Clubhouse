@@ -114,6 +114,8 @@ vi.mock('../services/agent-delete', async (importOriginal) => ({
 }));
 
 vi.mock('../services/dispatcher/dispatcher-service', () => ({
+  isDispatcherEnabled: vi.fn(() => true),
+  getDispatcherChatPath: vi.fn(() => '/dispatcher/chat'),
   isDispatcherPath: (p: string) => p === 'dispatcher-folder',
   isDispatcherAgentId: (id: string) => id === 'disp',
   isDispatcherIdentityAgentId: (id: string) => id === 'disp',
@@ -141,6 +143,7 @@ import * as finishedQuickStore from '../services/finished-quick-agents-store';
 import * as helperIndex from '../services/helper-index';
 import * as projectStore from '../services/project-store';
 import { switchDurableAgentRuntime } from '../services/agent-runtime-switch';
+import * as dispatcherService from '../services/dispatcher/dispatcher-service';
 import * as os from 'os';
 import * as nodePath from 'path';
 
@@ -186,6 +189,21 @@ describe('agent-handlers', () => {
     expect(await handlers.get(IPC.AGENT.SWITCH_RUNTIME)!({}, 'p', 'a', 'chat')).toEqual(result);
     expect(switchDurableAgentRuntime).toHaveBeenCalledWith(project, 'a', 'chat', expect.any(Function));
     expect(broadcastSnapshotRefresh).toHaveBeenCalledOnce();
+  });
+
+  it('SWITCH_RUNTIME resolves the local Dispatcher synthetic project to its chat folder', async () => {
+    const result = { version: 1 as const, agentId: 'disp', runtime: 'terminal' as const, sessionId: null, resumed: true };
+    vi.mocked(switchDurableAgentRuntime).mockResolvedValueOnce(result);
+    expect(await handlers.get(IPC.AGENT.SWITCH_RUNTIME)!({}, '__dispatcher__', 'disp', 'terminal')).toEqual(result);
+    expect(switchDurableAgentRuntime).toHaveBeenCalledWith({ id: '__dispatcher__', name: 'Dispatcher', path: '/dispatcher/chat' }, 'disp', 'terminal', expect.any(Function));
+    expect(projectStore.list).not.toHaveBeenCalled();
+  });
+
+  it('SWITCH_RUNTIME refuses a disabled Dispatcher before any transition', async () => {
+    vi.mocked(dispatcherService.isDispatcherEnabled).mockReturnValueOnce(false);
+    await expect(handlers.get(IPC.AGENT.SWITCH_RUNTIME)!({}, '__dispatcher__', 'disp', 'terminal')).rejects.toThrow('Project not found');
+    expect(switchDurableAgentRuntime).not.toHaveBeenCalled();
+    expect(broadcastSnapshotRefresh).not.toHaveBeenCalled();
   });
 
   it('SWITCH_RUNTIME propagates host failure without a success refresh', async () => {

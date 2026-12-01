@@ -45,7 +45,7 @@ export async function readAgentRuntimeInfo(project: Project, agentId: string, as
   const chatAvailable = isChatEnabled() && !!resolveChatDriver(provider.id, mode.driver);
   const nextRuntime = mode.mode === 'chat' && chatAvailable ? 'chat' : 'terminal';
   return { version: 1, agentId, running, chat, chatAvailable,
-    switchAvailable: running && !!identity(agentId) && (!agentRegistry.get(agentId) || agentRegistry.get(agentId)?.orchestrator === provider.id),
+    switchAvailable: running && !hasSessionCaptureFailure(agentId) && (runtime?.kind !== 'chat' || !!runtime.getSessionId?.() || !!config.lastSessionId) && !!identity(agentId) && (!agentRegistry.get(agentId) || agentRegistry.get(agentId)?.orchestrator === provider.id),
     runtime: running ? currentMode(agentId) : nextRuntime, nextRuntime, sessionId: runtime?.getSessionId?.() ?? null };
 }
 
@@ -70,12 +70,30 @@ export async function switchDurableAgentRuntime(project: Project, agentId: strin
     const target = resolveRuntimeMode(provider.id, mode);
     if (mode === 'chat' && (!isChatEnabled() || !resolveChatDriver(provider.id, target.driver))) return fail('chat_unavailable', 'Chat is not available for this CLI on the host.');
     if (currentMode(agentId) === mode) return { version: 1, agentId, runtime: mode, resumed: false, sessionId: getAgentRuntime(agentId)?.getSessionId?.() ?? null };
-    await agentConfig.updateDurableConfig(project.path, agentId, { runtimeMode: mode }, () => { assertOriginal(); sameConfig(project, agentId, config); });
+    const assertSessionReady = () => {
+      if (hasSessionCaptureFailure(agentId)) fail('session_capture_failed', 'A CLI session could not be saved. The running agent was not stopped. Check the host before switching.');
+      if (typeof original !== 'string' && original?.kind === 'chat' && !original.getSessionId?.() && !config.lastSessionId) fail('session_capture_missing', 'The current CLI session cannot yet be verified. The running agent was not stopped.');
+    };
+    assertSessionReady();
+    await agentConfig.updateDurableConfig(project.path, agentId, { runtimeMode: mode }, () => { assertOriginal(); sameConfig(project, agentId, config); assertSessionReady(); });
     await agentConfig.flushAgentConfig(project.path);
     const prepared = await configFor(project, agentId);
-    const beforeStop = () => { assertOriginal(); sameConfig(project, agentId, prepared); };
-    beforeStop();
-    await killAgent(agentId, project.path, provider.id, 'user', { waitForExit: true, throwOnFailure: true, beforeStop });
+    const beforeStop = () => { assertOriginal(); sameConfig(project, agentId, prepared); assertSessionReady(); };
+    try {
+      beforeStop();
+      await killAgent(agentId, project.path, provider.id, 'user', { waitForExit: true, throwOnFailure: true, beforeStop });
+    } catch (error) {
+      // Restore only this switch's preference while its original runtime still owns the agent.
+      if (isAgentRunning(agentId) && identity(agentId) === original) {
+        try {
+          await agentConfig.updateDurableConfig(project.path, agentId, { runtimeMode: config.runtimeMode ?? null }, () => { assertOriginal(); sameConfig(project, agentId, prepared); });
+          await agentConfig.flushAgentConfig(project.path);
+        } catch {
+          throw error;
+        }
+      }
+      throw error;
+    }
     const assertStopped = (candidate?: AgentRuntime) => {
       assertAuthorized();
       const current = identity(agentId);

@@ -1,6 +1,7 @@
 import { switchDurableAgentRuntime } from '../services/agent-runtime-switch';
 import * as runtimeProjects from '../services/project-store';
 import type { RuntimeMode } from '../../shared/agent-runtime-switch';
+import { DISPATCHER_PROJECT_ID } from '../../shared/dispatcher-types';
 import { LogRedactor } from '../../shared/log-redaction';
 import { contextWindowOptionsFor } from '../services/context-window';
 import { readAgentGrants, resetAgentGrants, setAgentGrant } from '../services/agent-grants-service';
@@ -616,11 +617,15 @@ export function registerAgentHandlers(): void {
     [stringArg(), stringArg(), stringArg()],
     async (_event, projectId, agentId, mode) => {
       const version = runtimeProjects.projectRegistryMutationState();
-      const project = (await runtimeProjects.list()).find((entry) => entry.id === projectId);
+      const dispatcherProject = projectId === DISPATCHER_PROJECT_ID;
+      const project = dispatcherProject
+        ? dispatcher.isDispatcherEnabled() ? { id: DISPATCHER_PROJECT_ID, name: 'Dispatcher', path: dispatcher.getDispatcherChatPath() } : undefined
+        : (await runtimeProjects.list()).find((entry) => entry.id === projectId);
       if (!project) throw new Error('Project not found');
       const assertCurrent = () => {
         const now = runtimeProjects.projectRegistryMutationState();
         if (now.pending || now.generation !== version.generation) throw new Error('Project changed. Refresh before switching runtime.');
+        if (dispatcherProject && (!dispatcher.isDispatcherEnabled() || dispatcher.getDispatcherChatPath() !== project.path)) throw new Error('The Dispatcher changed. Refresh before switching runtime.');
       };
       assertCurrent();
       const result = await switchDurableAgentRuntime(project, agentId, mode as RuntimeMode, assertCurrent);
