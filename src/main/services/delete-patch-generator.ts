@@ -160,16 +160,18 @@ async function verifyProducedRoundTrip(encoded: Buffer, original: Snapshot, reac
   const temporary = await fs.mkdtemp(path.join(os.tmpdir(), 'clubhouse-patch-proof-'));
   const recovery = path.join(temporary, 'recovered');
   const execute = promisify(execFile);
-  const git = async (args: string[]) => {
+  const git = async (args: string[], input?: Buffer, maximum = 2 * 1024 ** 2) => {
     current();
     const env = cleanInheritedEnv({ ...process.env });
     for (const key of Object.keys(env)) if (/^(GIT_|DYLD_|LD_)/i.test(key) || /^(SSH_ASKPASS|SSH_AUTH_SOCK|ASKPASS)$/i.test(key)) delete env[key];
     Object.assign(env, { GIT_CONFIG_GLOBAL: os.devNull, GIT_CONFIG_SYSTEM: os.devNull, GIT_CONFIG_NOSYSTEM: '1',
       GIT_OPTIONAL_LOCKS: '0', GIT_TERMINAL_PROMPT: '0', GIT_NO_LAZY_FETCH: '1', GIT_ALLOW_PROTOCOL: '', GIT_PROTOCOL_FROM_USER: '0', LC_ALL: 'C' });
-    const result = await execute('git', ['--no-pager', '--no-lazy-fetch', '--no-replace-objects', '-c', `core.hooksPath=${os.devNull}`,
+    const pending = execute('git', ['--no-pager', '--no-lazy-fetch', '--no-replace-objects', '-c', `core.hooksPath=${os.devNull}`,
       '-c', 'core.fsmonitor=false', '-c', 'core.autocrlf=false', '-c', 'credential.helper=', '-c', 'protocol.allow=never', ...args],
-    { cwd: recovery, env: cleanSpawnEnv(env), timeout: 10000, maxBuffer: 2 * 1024 ** 2, encoding: 'buffer', windowsHide: true });
-    current(); return result.stdout;
+    { cwd: recovery, env: cleanSpawnEnv(env), timeout: 10000, maxBuffer: maximum, encoding: 'buffer', windowsHide: true });
+    pending.child.stdin?.on('error', () => { /* telemetry-exempt: command result and complete response protocol are checked below. */ });
+    pending.child.stdin?.end(input);
+    const result = await pending; current(); return result.stdout;
   };
   const disk = async () => {
     let total = 0, count = 0;
@@ -210,7 +212,54 @@ async function verifyProducedRoundTrip(encoded: Buffer, original: Snapshot, reac
     const restoredReachable = text(await patchGit(recovery, ['rev-list', '--objects', '--no-object-names', payload.head])).trim().split('\n'); current();
     const restoredObjects = text(await patchGit(recovery, ['cat-file', '--batch-check=%(objectname) %(objecttype) %(objectsize)'], 2 * 1024 ** 2, objectIds.join('\n') + '\n')).trim().split('\n'); current();
     if (JSON.stringify(restoredReachable.sort()) !== JSON.stringify([...reachable].sort()) || JSON.stringify(restoredObjects) !== JSON.stringify(objectRows)) refuse('patch_round_trip_mismatch');
-    current(); return { sha256: hash(encoded), head: original.head, base: payload.base };
+    // Build an ordinary Git diff from the recorded base to raw final working bytes.
+    // All index/object writes below are confined to the private recovery repository.
+    const rawOids = payload.files.length ? text(await git(['hash-object', '-w', '--no-filters', '--stdin-paths'], Buffer.from(payload.files.map(file => file.path).join('\n') + '\n'))).trim().split('\n') : [];
+    if (rawOids.length !== payload.files.length || rawOids.some(oid => !/^[a-f0-9]{40}$/.test(oid))) refuse('patch_plain_tree_invalid');
+    await git(['read-tree', '--empty']);
+    if (payload.files.length) await git(['update-index', '-z', '--index-info'], Buffer.from(payload.files.map((file, i) => `${file.mode} ${rawOids[i]}\t${file.path}\0`).join('')));
+    const tree = text(await git(['write-tree'])).trim();
+    if (!/^[a-f0-9]{40}$/.test(tree)) refuse('patch_plain_tree_invalid');
+    let diff: Buffer;
+    try { diff = await git(['diff', '--binary', '--full-index', '--no-ext-diff', '--no-textconv', payload.base, tree, '--'], undefined, DELETE_PATCH_SOURCE_LIMITS.plainPatchBytes); }
+    catch (error) { if ((error as NodeJS.ErrnoException).code === 'ERR_CHILD_PROCESS_STDIO_MAXBUFFER') refuse('patch_plain_bytes_exceeded'); throw error; }
+    if (!diff.length) refuse('patch_no_net_working_patch');
+    const plainPatch = Buffer.concat([Buffer.from(`# Clubhouse patch: apply to ${payload.base}\n# Scope: net raw working bytes; exact commits and staged state require the companion JSON.\n`), diff]);
+    if (plainPatch.length > DELETE_PATCH_SOURCE_LIMITS.plainPatchBytes || encoded.length + plainPatch.length > DELETE_PATCH_LIMITS.artifactBytes) refuse('patch_outputs_bytes_exceeded');
+    const plainFile = path.join(temporary, 'working.patch');
+    await fs.writeFile(plainFile, plainPatch, { flag: 'wx', mode: 0o600 }); current(); await disk();
+    // Reuse the scratch slot sequentially: never retain two expanded repositories at once.
+    await fs.rm(recovery, { recursive: true, force: true }); current();
+    await fs.mkdir(recovery, { mode: 0o700 }); current();
+    await git(['init', '--template=', '--initial-branch=ordinary']);
+    await git(['bundle', 'unbundle', bundle]); await git(['update-ref', 'HEAD', payload.base]); await git(['read-tree', 'HEAD']);
+    const baseRows = text(await git(['ls-files', '--stage', '-z'])).split('\0').filter(Boolean);
+    if (baseRows.length > DELETE_PATCH_SOURCE_LIMITS.files) refuse('patch_plain_base_tree_unsupported');
+    const baseFiles = baseRows.map(entry => {
+      const row = /^(100644|100755) ([a-f0-9]{40}) 0\t([\s\S]+)$/.exec(entry);
+      if (!row || !isSafeHandoffPath(row[3])) refuse('patch_plain_base_tree_unsupported');
+      return { mode: row[1], oid: row[2], path: row[3] };
+    });
+    const baseBytes = baseFiles.length ? await git(['cat-file', '--batch'], Buffer.from(baseFiles.map(file => file.oid).join('\n') + '\n'), DELETE_PATCH_SOURCE_LIMITS.historyBytes + 2 * 1024 ** 2) : Buffer.alloc(0);
+    let start = 0;
+    for (const file of baseFiles) {
+      const end = baseBytes.indexOf(10, start), row = /^([a-f0-9]{40}) blob ([0-9]+)$/.exec(baseBytes.subarray(start, end).toString());
+      if (end < 0 || !row || row[1] !== file.oid || Number(row[2]) > DELETE_PATCH_SOURCE_LIMITS.historyObjectBytes) refuse('patch_plain_base_tree_unsupported');
+      start = end + 1; const length = Number(row[2]), data = baseBytes.subarray(start, start + length);
+      if (data.length !== length || baseBytes[start + length] !== 10 || createHash('sha1').update(`blob ${length}\0`).update(data).digest('hex') !== file.oid) refuse('patch_plain_base_tree_unsupported');
+      const target = path.join(recovery, file.path);
+      await fs.mkdir(path.dirname(target), { recursive: true }); current();
+      await fs.writeFile(target, data, { flag: 'wx', mode: file.mode === '100755' ? 0o755 : 0o644 }); current();
+      start += length + 1;
+    }
+    if (start !== baseBytes.length) refuse('patch_plain_base_tree_unsupported');
+    await disk();
+    await git(['apply', '--check', '--binary', '--whitespace=nowarn', plainFile]);
+    await git(['apply', '--binary', '--whitespace=nowarn', plainFile]); await disk();
+    const ordinary = await sourceSnapshot(await fs.realpath(recovery), current);
+    if (JSON.stringify(summary(ordinary.files)) !== JSON.stringify(summary(original.files))) refuse('patch_plain_round_trip_mismatch');
+    current(); return { sha256: hash(encoded), head: original.head, base: payload.base, plainPatch };
+
   } finally {
     // This path is minted by mkdtemp; cleanup never names the source worktree or an externally supplied destination.
     await fs.rm(temporary, { recursive: true, force: true });
@@ -221,6 +270,7 @@ async function verifyProducedRoundTrip(encoded: Buffer, original: Snapshot, reac
 export async function generateDeletePatch(worktreeRoot: string, current: () => void, reviewedBase: string) {
   current();
   if (!/^[a-f0-9]{40}$/.test(reviewedBase)) refuse('patch_reviewed_base_required');
+  if (process.platform === 'win32') refuse('patch_private_replay_unsupported_on_this_platform');
   const root = await readOnlyRepositoryRoot(worktreeRoot); current();
   if (!root || root !== await fs.realpath(worktreeRoot)) refuse('patch_registered_root_required');
   const original = await sourceSnapshot(root, current);
@@ -265,7 +315,7 @@ export async function generateDeletePatch(worktreeRoot: string, current: () => v
   if (encoded.length > DELETE_PATCH_LIMITS.artifactBytes) refuse('patch_artifact_bytes_exceeded');
   const assertCurrent = async () => { current(); if ((await sourceSnapshot(root, current)).version !== original.version) refuse('patch_source_changed'); original.assertCurrentSync(); };
   await assertCurrent();
-  const roundTrip = await verifyProducedRoundTrip(encoded, original, reachable, objectIds, objectRows, current);
+  const { plainPatch, ...roundTrip } = await verifyProducedRoundTrip(encoded, original, reachable, objectIds, objectRows, current);
   await assertCurrent();
-  return { roundTrip, bytes: encoded, version: original.version, head: original.head, assertCurrent, assertCurrentSync: original.assertCurrentSync };
+  return { roundTrip, plainPatch: { bytes: plainPatch, base: reviewedBase, scope: 'base-to-working' as const, sha256: hash(plainPatch) }, bytes: encoded, version: original.version, head: original.head, assertCurrent, assertCurrentSync: original.assertCurrentSync };
 }

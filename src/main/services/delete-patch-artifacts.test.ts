@@ -303,3 +303,16 @@ describe('isolated retained delete-patch artifacts (no executor or Save dialog)'
     await first;
   });
 });
+
+it('checks original owner, exact reference and absolute expiry synchronously without extending retention', async () => {
+  const service = store();
+  const reference = await service.publish(owner, binding, patch, current);
+  expect(() => service.assertAvailable(owner, reference, current)).not.toThrow();
+  expect(() => service.assertAvailable({ ...owner, pairing: 'replacement' }, reference, current)).toThrow('artifact_not_found');
+  expect(() => service.assertAvailable(owner, { ...reference, sha256: '0'.repeat(64) }, current)).toThrow('artifact_not_found');
+  const failure = vi.fn(() => { throw new Error('original authority retired'); });
+  expect(() => service.assertAvailable(owner, reference, failure)).toThrow('original authority retired');
+  clock = reference.expiresAt;
+  expect(() => service.assertAvailable(owner, reference, current)).toThrow('artifact_expired');
+  expect(await service.status(owner, reference.id, current)).toEqual({ state: 'expired' });
+});

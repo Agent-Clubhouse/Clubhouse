@@ -4,7 +4,7 @@ import { isSafeHandoffPath } from '../../shared/handoff-manifest';
 import { DELETE_PATCH_LIMITS } from './delete-patch-artifacts';
 
 export const DELETE_PATCH_SOURCE_LIMITS = { files: 4096, directories: 4096, fileBytes: 8 * 1024 ** 2,
-  workingBytes: 16 * 1024 ** 2, indexPatchBytes: 8 * 1024 ** 2, bundleBytes: 24 * 1024 ** 2,
+  workingBytes: 16 * 1024 ** 2, plainPatchBytes: 8 * 1024 ** 2, indexPatchBytes: 8 * 1024 ** 2, bundleBytes: 24 * 1024 ** 2,
   historyObjects: 8192, historyObjectBytes: 8 * 1024 ** 2, historyBytes: 32 * 1024 ** 2,
   replayDiskBytes: 128 * 1024 ** 2 } as const;
 export interface DeletePatchFile { path: string; mode: '100644' | '100755'; sha256: string; content: string }

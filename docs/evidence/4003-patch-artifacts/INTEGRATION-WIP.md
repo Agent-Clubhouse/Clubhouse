@@ -65,28 +65,79 @@ Actual receipt/review adapters, opaque GET and controller Save remain pending.
 
 ## Shared integration seams to coordinate before edits
 
-- A owns the human review/answer producer and canonical `agent.deleteWithPatch`
-  review (`DeleteAgentsReviewItem.mode='save-patch'`). Main at e0003767f has the
-  viewer contract but the grant request DTO still requires agentId/agentName;
-  L must not invent an agent for the original human/app request. The exact
-  app-owned producer/answer seam needs A's existing contract.
+- The allocated person-on-desktop/phone path uses the existing #3989 reviewed
+  command: host-built DeleteAgentsReview with save-patch, controller display,
+  reviewedDigest on submission and host rederivation/effect check. No human
+  GrantRequest, invented agent or app sentinel is introduced. Real agent
+  delete_agents permission/approval behavior remains unchanged.
 - L's dedicated host module will prepare/verify every destructive root/helper,
   retain all owner/intent-bound artifacts outside the worktrees, and only then
   admit any stop/delete. Any missing base, unsupported state, changed source or
   artifact failure refuses before that first effect. Retained availability,
   deletion outcome and controller Save/cancel/failure remain independent.
-- Native `agent-config.ts:removeAgentWorktree` has Git removal and fallback rm
-  boundaries. Proposed additive, context-scoped L hooks: an async original-source
-  preparation plus a synchronous source/authority check immediately before each
-  removal, with an explicit observed-removal transition for later membership
-  writes. The existing no-argument `noteDeleteReviewEffect` covers stops and
-  post-removal membership too; it cannot alone distinguish which retained root
-  is being removed or already removed. Do not edit shared lifecycle/approval
-  hunks until this concrete two-site native seam is allocated. Normal local
-  behavior and the legacy exporter stay unchanged.
+- The allocated native seam is opt-in `removeAgentWorktree` only. Preserve its
+  no-options legacy return/behavior. Capture original path/branch/HEAD/agent and
+  registration/authority before any effect; call synchronous beforeEffect with
+  that original target immediately before Git removal and fallback rm. A thrown
+  guard stops the next effect. Reobserve after effects, distinguishing observed
+  removal, already absent and refusal; only observed removal permits later
+  config/membership writes under the original authority. Partial Git effects
+  followed by fallback refusal must remain partial. This allocation is pending
+  implementation/proof; the isolated preparation phase makes no native claim.
 - Previously allocated L hunks remain the new mobile schema entry after restart,
   dedicated host dispatch/route, host executor feature in mobile/control hello,
   receipt outcome's separate artifact ref, no-store original-owner artifact GET,
   and DeleteAgentDialog controller Save. Generic picker/settings remain MBP's.
   Neither viewer support nor a receipt digest proves executor support; never
   advertise `delete-save-patch` or submit to an unproven host.
+
+## Dual output and all-target preparation successor
+
+The approved successor emits both ordinary `.patch` and exact-restore JSON.
+The plain unified diff (including ordinary Git binary patches where needed)
+applies to the immutable recorded base and represents the net final raw working
+bytes, additions including ignored/untracked files, deletions and Git executable
+mode. It deliberately flattens commits and the staged/working split. The JSON
+companion is necessary to recover original commit identities and the original
+stage-zero index separately from working bytes. Both must be retained. A staged
+change or commit history whose final working tree has no net diff from the base
+refuses `patch_no_net_working_patch`; an empty diff never becomes a comment-only
+"successful" patch.
+
+The producer first independently restores and checks JSON. It then constructs
+a raw working tree inside the private repository using `hash-object --no-filters`
+and an index confined to that repository, and produces the ordinary full-index
+binary/unified diff. It clears that scratch slot before independently rebuilding
+the recorded base in a fresh private repository. Ordinary `git apply --check`
+and `git apply` must recreate the exact final working bytes/modes. No source
+index, object or ref is written. The scratch slot is reused sequentially to
+retain the 128 MiB replay disk bound. The ordinary output is bounded to 8 MiB;
+the two outputs together must fit 64 MiB per target.
+
+`delete-patch-preparation.ts` remains unwired and grants no approval or deletion
+authority. It admits one active batch, at most eight targets (two outputs each
+against the artifact store's sixteen-record capacity), 64 MiB combined output
+bytes across the batch and five minutes of monotonic preparation lifetime.
+All source production/replay finishes before retention. Retention binds each
+format to the original owner/effective pairing, host epoch, original intent,
+canonical review digest and source version. Both outputs for every represented
+target must publish durably and remain available before returning consistency
+guards. A partial publish returns independent prior references but never a
+completed preparation or an effect; retries of the same intent/retention are
+status-only. Different explicit intent IDs remain possible after disposal.
+
+The store's new main-only synchronous `assertAvailable` performs final original
+owner, exact-reference, content metadata and absolute deadline checks with no
+await and no retention extension. The all-target guards check every original
+registration/source and every retained output after the last asynchronous
+lookup/status return. Pairing retirement, source/registration drift, storage
+capacity/failure, expiry and overlapping targets/storage refuse before the inert
+test effect counter. An old handle cannot clear a newer active batch. This
+preservation phase never calls a real stop/delete and is not native effect proof.
+
+Native producer/preparation fixtures are POSIX Git fixtures, exercised on macOS.
+Windows has separate explicit pre-read/no-publication unsupported cases; positive
+POSIX cases are conditional on platform and establish no Windows ACL guarantee.
+The platform policy is not relaxed to obtain fixture passes. OS metadata limits,
+actual lifecycle hooks, genuine A human review, transport/receipt/GET/Save wiring,
+device proof and capability advertisement remain outstanding.

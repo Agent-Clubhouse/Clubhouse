@@ -336,6 +336,15 @@ export class DeletePatchArtifacts {
       }
     });
   }
+  /** Main-only final no-await availability fence. It authorizes no delete and never extends retention. */
+  assertAvailable(owner: PatchArtifactOwner, reference: PatchArtifactReference, current: PatchArtifactAuthority): void {
+    current();
+    if (this.closed || this.cleanupError) fail('artifact_storage_needs_attention');
+    const record = this.records.get(reference.id);
+    if (!record || record.state !== 'available' || record.owner !== this.ownerKey(owner)
+      || record.bytes !== reference.bytes || record.sha256 !== reference.sha256 || record.expiresAt !== reference.expiresAt) fail('artifact_not_found');
+    if (!this.liveAtReturn(record, current)) fail('artifact_expired');
+  }
   async status(owner: PatchArtifactOwner, id: string, current: PatchArtifactAuthority): Promise<PatchArtifactStatus> {
     current(); const key = this.ownerKey(owner);
     return this.run(async () => {
