@@ -93,7 +93,10 @@ interface Receipt {
 async function command(nsId: string, type: string, fields: Record<string, unknown>): Promise<Record<string, unknown>> {
   const target = remoteChatTarget(nsId);
   if (!target) throw new Error('Not an agent on another computer');
-  const receipt = (await window.clubhouse.annexClient.chatCommand(target.satelliteId, { type, agentId: target.agentId, ...fields })) as Receipt;
+  const input = { type, agentId: target.agentId, ...fields };
+  const receipt = (await (type === 'chat.permission' || type === 'chat.question'
+    ? window.clubhouse.annexClient.chatAnswer(target.satelliteId, input)
+    : window.clubhouse.annexClient.chatCommand(target.satelliteId, input))) as Receipt;
   if (receipt?.status !== 'completed') throw new Error(refusalMessage(receipt?.error));
   return receipt.result ?? {};
 }
@@ -139,8 +142,8 @@ export const remoteChat = {
     const result = await command(nsId, 'chat.queue.remove', { sessionId: needSession(sessionId), messageIds });
     return Array.isArray(result.removed) ? (result.removed as string[]) : [];
   },
-  async respondPermission(nsId: string, sessionId: string | null | undefined, requestId: string, optionId: string): Promise<void> {
-    await command(nsId, 'chat.permission', { sessionId: needSession(sessionId), requestId, optionId });
+  async respondPermission(nsId: string, sessionId: string | null | undefined, requestId: string, optionId: string, reviewedDigest?: string): Promise<void> {
+    await command(nsId, 'chat.permission', { sessionId: needSession(sessionId), requestId, optionId, ...(reviewedDigest !== undefined && { reviewedDigest }) });
   },
   async answerQuestion(nsId: string, sessionId: string | null | undefined, requestId: string, answers: unknown): Promise<void> {
     await command(nsId, 'chat.question', { sessionId: needSession(sessionId), requestId, answers });

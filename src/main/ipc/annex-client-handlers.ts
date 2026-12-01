@@ -14,6 +14,7 @@ import * as annexPeers from '../services/annex-peers';
 import { broadcastToAllWindows } from '../util/ipc-broadcast';
 import { withValidatedArgs, stringArg, numberArg, objectArg, arrayArg, booleanArg, digestSinceArg } from './validation';
 import type { DigestSince } from '../../shared/group-project-types';
+import type { RemoteActionIntent } from '../../shared/remote-actions';
 
 /**
  * After this machine pairs with a peer as its satellite, or forgets it, that peer
@@ -224,6 +225,21 @@ export function registerAnnexClientHandlers(): void {
       ...(typeof (opts as { limit?: unknown } | undefined)?.limit === 'number' && { limit: (opts as { limit: number }).limit }),
     }),
   ));
+  ipcMain.handle(IPC.ANNEX_CLIENT.MOBILE_READ, withValidatedArgs(
+    [stringArg(), stringArg(), stringArg({ optional: true })],
+    (_event, satelliteId, resource, id) => annexClient.requestMobileRead(satelliteId, resource, id),
+  ));
+  ipcMain.handle(IPC.ANNEX_CLIENT.CHAT_ANSWER, withValidatedArgs(
+    [stringArg(), objectArg()],
+    (_event, satelliteId, command) => annexClient.answerRemoteChatInteraction(satelliteId, command as Record<string, unknown>),
+  ));
+  ipcMain.handle(IPC.ANNEX_CLIENT.HELPER_ANSWER, withValidatedArgs(
+    [stringArg(), stringArg(), stringArg(), booleanArg({ optional: true })],
+    (_event, satelliteId, requestId, answer, force) => {
+      if (answer !== 'approve' && answer !== 'decline') throw new Error('Unsupported helper answer');
+      return annexClient.answerRemoteHelperRequest(satelliteId, requestId, answer, force);
+    },
+  ));
   ipcMain.handle(IPC.ANNEX_CLIENT.CHAT_COMMAND, withValidatedArgs(
     [stringArg(), objectArg()],
     (_event, satelliteId, command) => annexClient.sendChatCommand(satelliteId, command as Record<string, unknown>),
@@ -254,6 +270,23 @@ export function registerAnnexClientHandlers(): void {
     [stringArg(), stringArg(), objectArg<RemoteFileRequest>()],
     (_event, satelliteId, projectId, request) => annexClient.requestFileOperation(satelliteId, projectId, request),
   ));
+
+  ipcMain.handle(IPC.ANNEX_CLIENT.HUMAN_ACTIONS, async (event, host: string, action: string, value?: unknown) => {
+    if (!BrowserWindow.fromWebContents(event.sender) || !event.senderFrame || event.senderFrame !== event.sender.mainFrame) throw new Error('actions_human_window_required');
+    stringArg({ minLength: 1, maxLength: 256 })(host, 'host');
+    if (action === 'catalog') return annexClient.requestActionsCatalog(host);
+    if (action === 'admission') return annexClient.requestActionsAdmission(host);
+    if (action === 'history' || action === 'status') {
+      stringArg({ minLength: 1, maxLength: 200 })(value, 'id');
+      return action === 'history' ? annexClient.requestActionsHistory(host, value as string) : annexClient.requestActionsOutcome(host, value as string);
+    }
+    if (action === 'submit') {
+      objectArg<RemoteActionIntent>()(value, 'intent');
+      return annexClient.submitActionsIntent(host, value as RemoteActionIntent);
+    }
+    throw new Error('invalid_actions_request');
+  });
+
   ipcMain.handle(IPC.ANNEX_CLIENT.MARKETPLACE, async (event, host: string, action: string, value?: unknown) => {
     if (!BrowserWindow.fromWebContents(event.sender) || !event.senderFrame || event.senderFrame !== event.sender.mainFrame) throw new Error('marketplace_local_human_surface_required');
     stringArg({ maxLength: 256 })(host, 'host');
