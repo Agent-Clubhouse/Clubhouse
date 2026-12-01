@@ -4,7 +4,20 @@ import { useChromeStore } from '../chrome/chromeStore';
 import { useRemoteProjectStore } from '../stores/remoteProjectStore';
 import type { FileNode } from '../../shared/types';
 import type { FilesAPI } from '../../shared/plugin-types';
-import type { RemoteFileRequest, RemoteFileResults } from '../../shared/annex-files';
+import { ANNEX_FILE_LIMITS as LIMIT, type RemoteFileRequest, type RemoteFileResults, type RemoteSaveDisposition } from '../../shared/annex-files';
+
+const readVersions = new Map<string, { version: string; readToken: string }>();
+const pendingSaves = new Map<string, { session: string; digest: string }>();
+const saveNotices = new Map<string, string>();
+const LARGE_SAVE_NOTICE = 'Large remote saves: up to 8 MiB; existing single-link text files without ACLs or extended attributes on supported hosts. Drafts remain open on failure. External changes can still race with replacement.';
+export function remoteSaveNotice(projectId: string, root: string, file: string): string {
+  return saveNotices.get(JSON.stringify([projectId, root, file])) ?? LARGE_SAVE_NOTICE;
+}
+const encoded = (bytes: Uint8Array) => {
+  let binary = '';
+  for (let i = 0; i < bytes.length; i += 8192) binary += String.fromCharCode(...bytes.subarray(i, i + 8192));
+  return btoa(binary);
+};
 
 /** All paths stay on the selected host, including selected worktree roots. */
 export function remoteFiles(satelliteId: string, projectId: string, root?: string, agentId?: string): Omit<FilesAPI, 'dataDir'> {
@@ -13,6 +26,7 @@ export function remoteFiles(satelliteId: string, projectId: string, root?: strin
   const hostPath = (value?: string) => value?.startsWith(`${displayRoot}/`) ? value.slice(displayRoot.length + 1) : value;
   const request = <K extends RemoteFileRequest['op']>(input: RemoteFileRequest & { op: K }): Promise<RemoteFileResults[K]> =>
     window.clubhouse.annexClient.fileOperation(satelliteId, projectId, { ...input, path: hostPath(input.path), destination: hostPath(input.destination), root: hostRoot, agentId });
+  const keyOf = (p: string) => JSON.stringify([satelliteId, projectId, hostRoot, agentId, hostPath(p)]);
   const bytes = async (path: string) => {
     const chunks: Uint8Array[] = [];
     let offset = 0;
@@ -29,6 +43,9 @@ export function remoteFiles(satelliteId: string, projectId: string, root?: strin
     const result = new Uint8Array(offset);
     let start = 0;
     for (const chunk of chunks) { result.set(chunk, start); start += chunk.length; }
+    const key = keyOf(path);
+    if (readVersions.size >= 4096) readVersions.delete(readVersions.keys().next().value!);
+    readVersions.set(key, { version: version!, readToken: session! });
     return result;
   };
   return {
@@ -38,7 +55,15 @@ export function remoteFiles(satelliteId: string, projectId: string, root?: strin
       const relative = hostPath(path);
       return rebase(nodes, relative === '.' ? displayRoot : `${displayRoot}/${relative}`);
     },
-    readFile: async path => new TextDecoder('utf-8', { ignoreBOM: true }).decode(await bytes(path)),
+    readFile: async path => {
+      const text = new TextDecoder('utf-8', { ignoreBOM: true }).decode(await bytes(path));
+      const noticeKey = JSON.stringify([`remote||${satelliteId}||${projectId}`, displayRoot, path]);
+      try {
+        const eligibility = await request({ op: 'saveCheck', path });
+        saveNotices.set(noticeKey, eligibility?.supported ? LARGE_SAVE_NOTICE : `${LARGE_SAVE_NOTICE} Large save unavailable: ${eligibility?.reason ?? 'host capability unavailable'}.`);
+      } catch { saveNotices.set(noticeKey, `${LARGE_SAVE_NOTICE} Large save eligibility is unavailable.`); }
+      return text;
+    },
     readBinary: async path => {
       const data = await bytes(path);
       let binary = '';
@@ -49,8 +74,55 @@ export function remoteFiles(satelliteId: string, projectId: string, root?: strin
     },
     stat: path => request({ op: 'stat', path }),
     writeFile: async (path, content) => {
-      if (new TextEncoder().encode(content).byteLength > 512 * 1024) throw new Error('Remote saves support up to 512 KiB. The host file is unchanged; your draft remains open for copying or reducing.');
-      await request({ op: 'write', path, content });
+      const data = new TextEncoder().encode(content);
+      const key = keyOf(path);
+      if (data.length > LIMIT.stagedWriteBytes) throw new Error('Remote saves support up to 8 MiB. The host file is unchanged; keep the draft open to copy or reduce it.');
+      const pending = pendingSaves.get(key);
+      if (pending) {
+        // A previous commit has an uncertain answer. Query only; never repeat the mutation.
+        const status = await request({ op: 'saveStatus', path, session: pending.session });
+        if (status.state !== 'committed') {
+          if (status.state === 'failed' || status.state === 'aborted') pendingSaves.delete(key);
+          throw new Error(`Save ${pending.session}: ${status.state} (${status.reason ?? 'query again after reconnecting'}). Draft retained; no save was repeated.`);
+        }
+        const digest = Array.from(new Uint8Array(await crypto.subtle.digest('SHA-256', data))).map(n => n.toString(16).padStart(2, '0')).join('');
+        pendingSaves.delete(key);
+        if (status.version) readVersions.set(key, { version: status.version, readToken: status.readToken ?? '' });
+        if (digest !== pending.digest) throw new Error('The previous save committed, but this newer draft was not sent. Reopen the host file before saving this draft.');
+        return;
+      }
+      if (data.length <= LIMIT.writeBytes) { await request({ op: 'write', path, content }); readVersions.delete(key); return; }
+      const original = readVersions.get(key);
+      if (!original?.readToken) throw new Error('Reopen this host file to bind a large save to its original version. Your draft remains open.');
+      const eligibility = await request({ op: 'saveCheck', path });
+      if (!eligibility?.supported) throw new Error(`Large save unavailable: ${eligibility?.reason ?? 'host capability unavailable'}. Host file unchanged; draft retained.`);
+      if (pendingSaves.size >= 128) throw new Error('Too many unresolved saves. Query or resolve earlier saves before starting another upload.');
+      const session = crypto.randomUUID();
+      const digest = Array.from(new Uint8Array(await crypto.subtle.digest('SHA-256', data))).map(n => n.toString(16).padStart(2, '0')).join('');
+      let committing = false;
+      let status: RemoteSaveDisposition;
+      try {
+        await request({ op: 'saveBegin', path, session, total: data.length, digest, version: original.version, readToken: original.readToken });
+        for (let offset = 0; offset < data.length; offset += LIMIT.chunkBytes) {
+          await request({ op: 'saveChunk', path, session, offset, data: encoded(data.subarray(offset, offset + LIMIT.chunkBytes)) });
+        }
+        committing = true; pendingSaves.set(key, { session, digest });
+        status = await request({ op: 'saveCommit', path, session });
+      } catch (error) {
+        if (!committing) {
+          try { await request({ op: 'saveAbort', path, session }); } catch { /* Host idle expiry owns cleanup after connection loss. */ }
+          throw error;
+        }
+        try { status = await request({ op: 'saveStatus', path, session }); }
+        catch { throw new Error(`Save outcome uncertain (${session}). Draft retained. Save again after reconnecting to query its status; the mutation will not be repeated.`); }
+      }
+      if (status.state !== 'committed') {
+        if (status.state === 'failed' || status.state === 'aborted') pendingSaves.delete(key);
+        throw new Error(`Save ${session}: ${status.state} (${status.reason ?? 'not committed'}). Draft retained; no save was repeated.`);
+      }
+      pendingSaves.delete(key);
+      if (status.version && status.readToken) readVersions.set(key, { version: status.version, readToken: status.readToken });
+      else readVersions.delete(key);
     },
     mkdir: async path => { await request({ op: 'mkdir', path }); },
     delete: async path => { await request({ op: 'delete', path }); },

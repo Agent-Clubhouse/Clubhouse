@@ -3338,7 +3338,7 @@ async function handleProjectFileOperationRoute(ctx: AnnexRouteContext, match: Re
     // The lookups above can yield to disconnect/re-pair. This is the last synchronous fence before the service acts.
     authorized();
   };
-  try { sendJson(ctx.res, 200, await projectFileOperation(root, request, current, ctx.principal?.fingerprint ?? '')); }
+  try { sendJson(ctx.res, 200, await projectFileOperation(root, request, current, JSON.stringify([ctx.principal?.fingerprint, originalPairing, projectId, request.agentId ?? null, root]))); }
   catch (error) {
     const code = error instanceof RemoteFileError ? error.code : (error as NodeJS.ErrnoException).code;
     const safe = ['ENOENT', 'EACCES', 'EPERM', 'EISDIR', 'ENOTDIR'].includes(code ?? '') ? code : error instanceof RemoteFileError ? code : 'file_operation_failed';

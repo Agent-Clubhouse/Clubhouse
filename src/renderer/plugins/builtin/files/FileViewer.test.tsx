@@ -142,12 +142,12 @@ describe('FileViewer', () => {
     render(<FileViewer api={api} />);
     selectFile('draft.ts');
     await waitFor(() => expect(lastOnSave).not.toBeNull());
-    expect(screen.getByRole('note')).toHaveTextContent('512 KiB');
+    expect(screen.getByRole('note')).toHaveTextContent('8 MiB');
     const tab = fileState.getTabByPath('draft.ts')!;
     act(() => fileState.setTabDirty(tab.id, true));
     vi.mocked(window.clubhouse.annexClient.fileOperation).mockClear();
     let result: unknown;
-    await act(async () => { result = await lastOnSave!('x'.repeat(512 * 1024 + 1)); });
+    await act(async () => { result = await lastOnSave!('x'.repeat(8 * 1024 * 1024 + 1)); });
     expect(result).toBe(false);
     expect(window.clubhouse.annexClient.fileOperation).not.toHaveBeenCalled();
     expect(fileState.getTab(tab.id)?.isDirty).toBe(true);

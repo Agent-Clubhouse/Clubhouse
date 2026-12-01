@@ -1,0 +1,124 @@
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import * as fs from 'fs/promises';
+import * as path from 'path';
+import * as os from 'os';
+import { createHash, randomUUID } from 'crypto';
+import { StagedFileSaves, inspectSaveMetadata } from './annex-staged-file-saves';
+import { fileVersion } from './annex-file-identity';
+import type { RemoteFileRequest, RemoteSaveDisposition } from '../../shared/annex-files';
+vi.mock('fs/promises', async original => { const actual = await original<typeof import('fs/promises')>(); return { ...actual, rename: vi.fn(actual.rename) }; });
+let root: string; let target: string; let now: number; let saves: StagedFileSaves;
+const current = async () => {};
+const inspect = async () => {};
+const owner = 'original-pairing-and-target';
+const digest = (b: Buffer) => createHash('sha256').update(b).digest('hex');
+const call = async (request: RemoteFileRequest, auth = current, identity = owner) => await saves.operation(target, request, identity, auth) as RemoteSaveDisposition;
+const original = Buffer.from('original\n'.repeat(80000));
+beforeEach(async () => {
+  root = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), 'staged-editor-'))); target = path.join(root, 'file.txt'); now = Date.now();
+  await fs.writeFile(target, original, { mode: 0o640 });
+  saves = new StagedFileSaves({ journalRoot: () => path.join(root, 'journal'), inspect, now: () => now });
+});
+afterEach(async () => { await fs.rm(root, { recursive: true, force: true }); });
+async function begin(data: Buffer, id = randomUUID()) {
+  const version = fileVersion(await fs.stat(target)); const readToken = randomUUID();
+  saves.rememberRead(owner, target, version, readToken);
+  await call({ op: 'saveBegin', session: id, total: data.length, digest: digest(data), version, readToken });
+  return id;
+}
+async function upload(id: string, data: Buffer) {
+  for (let offset = 0; offset < data.length; offset += 262144) await call({ op: 'saveChunk', session: id, offset, data: data.subarray(offset, offset + 262144).toString('base64') });
+}
+async function noStage() { expect((await fs.readdir(root)).filter(n => n.startsWith('.clubhouse-save-'))).toEqual([]); }
+describe('bounded staged editor saves on temporary files', () => {
+  it('saves >512 KiB UTF-8 atomically with mode and queryable disposition, without replay', async () => {
+    const data = Buffer.from('é💛\n'.repeat(100000)); const id = await begin(data);
+    await upload(id, data); expect(await fs.readFile(target)).toEqual(original);
+    const result = await call({ op: 'saveCommit', session: id });
+    expect(result.state).toBe('committed'); expect(result.readToken).toBeTruthy();
+    expect(await fs.readFile(target)).toEqual(data); expect((await fs.stat(target)).mode & 0o777).toBe(0o640);
+    const inode = (await fs.stat(target)).ino;
+    expect(await call({ op: 'saveStatus', session: id })).toEqual(result);
+    expect(await call({ op: 'saveCommit', session: id })).toEqual(result);
+    expect((await fs.stat(target)).ino).toBe(inode); await noStage();
+  });
+  it.runIf(process.platform === 'darwin')('uses actual macOS metadata inspection for a real staged save', async () => {
+    saves = new StagedFileSaves({ journalRoot: () => path.join(root, 'journal') });
+    const data = Buffer.from('actual host fixture\n'.repeat(40000)); const id = await begin(data); await upload(id, data);
+    expect((await call({ op: 'saveCommit', session: id })).state).toBe('committed');
+    expect(await fs.readFile(target)).toEqual(data); await noStage();
+  });
+  it('preserves the original and reports queryable uncertainty on a final fence failure', async () => {
+    const data = Buffer.from('x'.repeat(600000)); const id = await begin(data); await upload(id, data);
+    let checks = 0;
+    expect(await call({ op: 'saveCommit', session: id }, async () => { if (++checks === 3) throw new Error('disconnect after target lookup'); })).toMatchObject({ state: 'unknown' });
+    expect(await fs.readFile(target)).toEqual(original); await noStage();
+    expect(await call({ op: 'saveCommit', session: id })).toMatchObject({ state: 'unknown' });
+  });
+  it('preserves the original on a failed atomic rename and never repeats that mutation', async () => {
+    const data = Buffer.from('x'.repeat(600000)); const id = await begin(data); await upload(id, data);
+    const rename = (await vi.importActual<typeof import('fs/promises')>('fs/promises')).rename;
+    const spy = vi.mocked(fs.rename).mockImplementation(async (from, to) => {
+      if (from === path.join(root, `.clubhouse-save-${id}`) && to === target) throw Object.assign(new Error('fixture rename refused'), { code: 'EACCES' });
+      return rename(from, to);
+    });
+    try {
+      expect(await call({ op: 'saveCommit', session: id })).toMatchObject({ state: 'unknown' });
+      expect(await fs.readFile(target)).toEqual(original); await noStage();
+      expect(await call({ op: 'saveCommit', session: id })).toMatchObject({ state: 'unknown' });
+    } finally { spy.mockRestore(); }
+  });
+  it('refuses stale original reads and a replacement pairing', async () => {
+    const data = Buffer.from('x'.repeat(600000)); const id = await begin(data); await upload(id, data);
+    await expect(call({ op: 'saveCommit', session: id }, current, 'new-pairing')).rejects.toThrow('save_session_not_owned');
+    await fs.writeFile(target, 'external edit');
+    await expect(call({ op: 'saveCommit', session: id })).rejects.toThrow('changed_since_read');
+    expect(await fs.readFile(target, 'utf8')).toBe('external edit'); await noStage();
+  });
+  it('serializes competing saves from the same original version', async () => {
+    const a = Buffer.from('a'.repeat(600000)), b = Buffer.from('b'.repeat(600000));
+    const first = await begin(a), second = await begin(b); await upload(first, a); await upload(second, b);
+    const outcomes = await Promise.allSettled([call({ op: 'saveCommit', session: first }), call({ op: 'saveCommit', session: second })]);
+    expect(outcomes.filter(o => o.status === 'fulfilled')).toHaveLength(1);
+    expect(await fs.readFile(target)).toEqual(a); await noStage();
+  });
+  it('preserves the original on incomplete, bad digest, and precommit authorization failure', async () => {
+    const data = Buffer.from('draft'.repeat(120000)); let id = await begin(data);
+    await expect(call({ op: 'saveCommit', session: id })).rejects.toThrow('incomplete_save'); await noStage();
+    id = await begin(data); await upload(id, Buffer.from('wrong'.repeat(120000)));
+    await expect(call({ op: 'saveCommit', session: id })).rejects.toThrow('save_digest_mismatch'); await noStage();
+    id = await begin(data); await upload(id, data);
+    await expect(call({ op: 'saveCommit', session: id }, async () => { throw new Error('revoked'); })).rejects.toThrow('revoked');
+    await call({ op: 'saveAbort', session: id });
+    expect(await fs.readFile(target)).toEqual(original); await noStage();
+  });
+  it('rejects out-of-order chunks and cleans active-process idle reservations', async () => {
+    const data = Buffer.from('x'.repeat(600000)); let id = await begin(data);
+    await expect(call({ op: 'saveChunk', session: id, offset: 5, data: 'eA==' })).rejects.toThrow('invalid_save_chunk'); await noStage();
+    id = await begin(data); now += 31000; await saves.expire(id);
+    expect((await call({ op: 'saveStatus', session: id })).state).toBe('aborted'); await noStage();
+  });
+  it('recovers pinned stages after host exit without replaying an uncertain commit', async () => {
+    const data = Buffer.from('x'.repeat(600000)); const id = await begin(data); await upload(id, data);
+    const journal = path.join(root, 'journal', `${id}.json`);
+    const record = JSON.parse(await fs.readFile(journal, 'utf8')); record.state = 'committing'; await fs.writeFile(journal, JSON.stringify(record));
+    const restarted = new StagedFileSaves({ journalRoot: () => path.join(root, 'journal'), inspect, now: () => now });
+    expect(await restarted.operation(target, { op: 'saveStatus', session: id }, owner, current)).toMatchObject({ state: 'unknown', reason: 'host_restarted_during_commit' });
+    expect(await fs.readFile(target)).toEqual(original); await noStage();
+  });
+  it('fails closed when recovery cannot prove sibling identity', async () => {
+    const id = await begin(Buffer.from('x'.repeat(600000)));
+    const stage = path.join(root, `.clubhouse-save-${id}`); await fs.rename(stage, `${stage}.held`); await fs.writeFile(stage, 'unowned replacement');
+    const restarted = new StagedFileSaves({ journalRoot: () => path.join(root, 'journal'), inspect });
+    await expect(restarted.operation(target, { op: 'saveStatus', session: id }, owner, current)).rejects.toThrow('staging_recovery_needed');
+    expect(await fs.readFile(stage, 'utf8')).toBe('unowned replacement');
+  });
+  it('refuses hardlinks/metadata before allocating staging and enforces disk/session budgets', async () => {
+    await fs.link(target, path.join(root, 'alias'));
+    expect(await call({ op: 'saveCheck' })).toMatchObject({ supported: false, reason: 'unsupported_hardlinked_file' });
+    await fs.unlink(path.join(root, 'alias'));
+    for (let i = 0; i < 8; i++) await begin(Buffer.alloc(0));
+    await expect(begin(Buffer.from('x'))).rejects.toThrow('save_budget');
+    if (process.platform === 'darwin') await expect(inspectSaveMetadata(target)).resolves.toMatch(/^com.apple.provenance:/);
+  });
+});

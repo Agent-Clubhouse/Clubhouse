@@ -105,7 +105,7 @@ export function FileViewerCanvasWidget({ widgetId: _widgetId, api, metadata, onU
     setLoadedFile(null);
     let cancelled = false;
     const read = remote.isRemote && remote.satelliteId && remote.originalProjectId
-      ? api.annex.fileRead(remote.satelliteId, remote.originalProjectId, filePath)
+      ? remoteFiles(remote.satelliteId, remote.originalProjectId).readFile(filePath)
       : readProjectFile(api, isAppMode, rootPath, filePath);
     read
       .then((content) => { if (!cancelled) setLoadedFile({ key: fileKey, content }); })
