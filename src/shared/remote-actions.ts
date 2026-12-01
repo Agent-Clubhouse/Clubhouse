@@ -15,7 +15,8 @@ export type HumanActionChange =
   | { type: 'update'; id: string; input: ActionInput; expected?: string }
   | { type: 'enable'; id: string; enabled: boolean; expected?: string }
   | { type: 'delete' | 'run'; id: string; expected?: string };
-export interface RemoteActionIntent { operation: string; change: HumanActionChange }
+export interface RemoteActionAdmission { operation: string; admission: string }
+export interface RemoteActionIntent extends RemoteActionAdmission { change: HumanActionChange }
 export interface RemoteActionReceipt {
   operation: string;
   state: 'pending' | 'completed' | 'rejected';

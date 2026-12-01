@@ -239,6 +239,7 @@ export function registerAnnexClientHandlers(): void {
     if (!BrowserWindow.fromWebContents(event.sender) || !event.senderFrame || event.senderFrame !== event.sender.mainFrame) throw new Error('actions_human_window_required');
     stringArg({ minLength: 1, maxLength: 256 })(host, 'host');
     if (action === 'catalog') return annexClient.requestActionsCatalog(host);
+    if (action === 'admission') return annexClient.requestActionsAdmission(host);
     if (action === 'history' || action === 'status') {
       stringArg({ minLength: 1, maxLength: 200 })(value, 'id');
       return action === 'history' ? annexClient.requestActionsHistory(host, value as string) : annexClient.requestActionsOutcome(host, value as string);

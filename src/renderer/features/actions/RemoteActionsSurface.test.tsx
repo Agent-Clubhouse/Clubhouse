@@ -18,6 +18,7 @@ beforeEach(() => {
   window.clubhouse.actions.list = vi.fn(async () => []);
   window.clubhouse.actions.create = vi.fn(); window.clubhouse.actions.update = vi.fn(); window.clubhouse.actions.setEnabled = vi.fn(); window.clubhouse.actions.runNow = vi.fn(); window.clubhouse.actions.delete = vi.fn();
   window.clubhouse.annexClient.actionsCatalog = vi.fn(async () => catalog());
+  window.clubhouse.annexClient.actionsAdmission = vi.fn(async () => ({ operation: crypto.randomUUID(), admission: 'inert-host-admission' }));
   window.clubhouse.annexClient.actionsHistory = vi.fn(async () => []);
   window.clubhouse.annexClient.actionsSubmit = vi.fn(async (_host, intent) => ({ operation: intent.operation, state: 'completed', runId: 'mock-run', action: catalog().actions[0] }));
   window.clubhouse.annexClient.actionsOutcome = vi.fn();
@@ -28,10 +29,10 @@ it('sends run/history and enable to the selected host with the reviewed saved-de
   const card = await screen.findByTestId('action-card');
   await waitFor(() => expect(window.clubhouse.annexClient.actionsHistory).toHaveBeenCalledWith(hostA, 'same-id'));
   fireEvent.click(within(card).getByRole('button', { name: 'Run now' }));
-  await waitFor(() => expect(window.clubhouse.annexClient.actionsSubmit).toHaveBeenCalledWith(hostA, { operation: expect.any(String), change: { type: 'run', id: 'same-id', expected: 'a'.repeat(64) } }));
+  await waitFor(() => expect(window.clubhouse.annexClient.actionsSubmit).toHaveBeenCalledWith(hostA, { operation: expect.any(String), admission: 'inert-host-admission', change: { type: 'run', id: 'same-id', expected: 'a'.repeat(64) } }));
   await waitFor(() => expect(window.clubhouse.annexClient.actionsCatalog).toHaveBeenCalledTimes(2));
   fireEvent.click(within(card).getByRole('switch', { name: 'Action on' }));
-  await waitFor(() => expect(window.clubhouse.annexClient.actionsSubmit).toHaveBeenCalledWith(hostA, { operation: expect.any(String), change: { type: 'enable', id: 'same-id', expected: 'a'.repeat(64), enabled: false } }));
+  await waitFor(() => expect(window.clubhouse.annexClient.actionsSubmit).toHaveBeenCalledWith(hostA, { operation: expect.any(String), admission: 'inert-host-admission', change: { type: 'enable', id: 'same-id', expected: 'a'.repeat(64), enabled: false } }));
   expect(window.clubhouse.actions.runNow).not.toHaveBeenCalled(); expect(window.clubhouse.actions.setEnabled).not.toHaveBeenCalled();
 });
 it('reuses the normal form with host-only target choices and preserves the draft computer while editing', async () => {
@@ -44,7 +45,7 @@ it('reuses the normal form with host-only target choices and preserves the draft
   fireEvent.change(within(form).getByLabelText('Step 1 type'), { target: { value: 'notify' } });
   fireEvent.change(within(form).getByLabelText('Notice text'), { target: { value: 'Fixture notice' } });
   fireEvent.click(within(form).getByRole('button', { name: 'Save' }));
-  await waitFor(() => expect(window.clubhouse.annexClient.actionsSubmit).toHaveBeenCalledWith(hostA, { operation: expect.any(String), change: { type: 'create', input: expect.objectContaining({ name: 'Custom host action', steps: [{ kind: 'notify', text: 'Fixture notice' }] }) } }));
+  await waitFor(() => expect(window.clubhouse.annexClient.actionsSubmit).toHaveBeenCalledWith(hostA, { operation: expect.any(String), admission: 'inert-host-admission', change: { type: 'create', input: expect.objectContaining({ name: 'Custom host action', steps: [{ kind: 'notify', text: 'Fixture notice' }] }) } }));
   expect(window.clubhouse.actions.create).not.toHaveBeenCalled();
 });
 it('ignores a late old-host catalog when switching selected computers', async () => {
@@ -66,7 +67,7 @@ it('retains a lost reply, checks status only, and requires a new human click for
   vi.mocked(window.clubhouse.annexClient.actionsOutcome).mockRejectedValueOnce(new Error('action_outcome_unknown'));
   fireEvent.click(check);
   await waitFor(() => expect(window.clubhouse.annexClient.actionsOutcome).toHaveBeenCalledWith(hostA, original.operation));
-  expect(window.clubhouse.annexClient.actionsSubmit).toHaveBeenCalledTimes(1);
+  await waitFor(() => expect(window.clubhouse.annexClient.actionsSubmit).toHaveBeenCalledTimes(1));
   fireEvent.click(screen.getByRole('button', { name: 'Review current host state for a new change' }));
   await screen.findByRole('dialog', { name: 'Review host Actions after unknown outcome' });
   expect(window.clubhouse.annexClient.actionsSubmit).toHaveBeenCalledTimes(1);
@@ -82,8 +83,27 @@ it('coalesces competing clicks while a submission response is pending', async ()
   vi.mocked(window.clubhouse.annexClient.actionsSubmit).mockImplementation(() => new Promise(resolve => { release = resolve; }));
   openHost(hostA); fireEvent.click(await screen.findByText('Host workflow'));
   const run = within(screen.getByTestId('action-card')).getByRole('button', { name: 'Run now' }); fireEvent.click(run); fireEvent.click(run);
-  expect(window.clubhouse.annexClient.actionsSubmit).toHaveBeenCalledTimes(1);
+  await waitFor(() => expect(window.clubhouse.annexClient.actionsSubmit).toHaveBeenCalledTimes(1));
   const operation = vi.mocked(window.clubhouse.annexClient.actionsSubmit).mock.calls[0][1].operation;
   release({ operation, state: 'completed', runId: 'one-mocked-run' });
   await waitFor(() => expect(window.clubhouse.annexClient.actionsCatalog).toHaveBeenCalledTimes(2));
+});
+it('fails closed before submitting if fresh host admission cannot be read', async () => {
+  vi.mocked(window.clubhouse.annexClient.actionsAdmission).mockRejectedValueOnce(new Error('old host has no admission contract'));
+  openHost(hostA); fireEvent.click(await screen.findByText('Host workflow'));
+  fireEvent.click(within(screen.getByTestId('action-card')).getByRole('button', { name: 'Run now' }));
+  await screen.findByText('old host has no admission contract');
+  expect(window.clubhouse.annexClient.actionsSubmit).not.toHaveBeenCalled();
+  expect(screen.queryByRole('button', { name: 'Check original outcome on Machine A' })).toBeNull();
+});
+it('does not submit on an old selected host when its admission arrives after switching computers', async () => {
+  let release!: (admission: { operation: string; admission: string }) => void;
+  vi.mocked(window.clubhouse.annexClient.actionsAdmission).mockImplementation(() => new Promise(resolve => { release = resolve; }));
+  openHost(hostA); fireEvent.click(await screen.findByText('Host workflow'));
+  fireEvent.click(within(screen.getByTestId('action-card')).getByRole('button', { name: 'Run now' }));
+  await waitFor(() => expect(release).toBeTypeOf('function'));
+  fireEvent.change(screen.getByLabelText('Actions computer'), { target: { value: hostB } });
+  release({ operation: crypto.randomUUID(), admission: 'inert-host-admission' });
+  await screen.findByText('Managing Actions on Machine B. Targets are resolved by that computer.');
+  expect(window.clubhouse.annexClient.actionsSubmit).not.toHaveBeenCalled();
 });

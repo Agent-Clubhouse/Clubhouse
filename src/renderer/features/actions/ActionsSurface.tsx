@@ -49,9 +49,12 @@ export function RemoteActionsSurface({ host, label, children }: { host: string; 
       if (active.current || pendingRef.current) throw new Error('Check the previous host outcome before another change.');
       if (uncertain.size >= 128 && !uncertain.has(host)) throw new Error('Too many unconfirmed host outcomes.');
       active.current = true;
-      const intent = { operation: crypto.randomUUID(), change };
-      uncertain.set(host, intent); pendingRef.current = intent;
+      let intent: RemoteActionIntent | undefined;
       try {
+        const admission = await window.clubhouse.annexClient.actionsAdmission(host);
+        if (!live.current || !admission || !/^[a-f0-9-]{36}$/.test(admission.operation) || typeof admission.admission !== 'string' || !admission.admission || admission.admission.length > 2048) throw new ConfirmedActionRefusal('Host admission is unavailable or the selected computer changed.');
+        intent = { ...admission, change };
+        uncertain.set(host, intent); pendingRef.current = intent;
         const result = await window.clubhouse.annexClient.actionsSubmit(host, intent);
         if (result.operation !== intent.operation || !['completed', 'rejected'].includes(result.state)) throw new Error('Host outcome is unconfirmed.');
         uncertain.delete(host); pendingRef.current = undefined;
@@ -60,7 +63,7 @@ export function RemoteActionsSurface({ host, label, children }: { host: string; 
         if (result.state === 'rejected') throw new ConfirmedActionRefusal(result.detail ?? result.error ?? 'action_change_refused');
         return result;
       } catch (err) {
-        if (!(err instanceof ConfirmedActionRefusal) && live.current) { setPending(intent); setNotice('The host outcome is unconfirmed. Check its status before making another change.'); }
+        if (intent && !(err instanceof ConfirmedActionRefusal) && live.current) { setPending(intent); setNotice('The host outcome is unconfirmed. Check its status before making another change.'); }
         throw err;
       } finally { active.current = false; }
     };
