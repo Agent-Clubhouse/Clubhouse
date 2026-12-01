@@ -95,6 +95,8 @@ export interface AgentSleepInfo {
 }
 
 export interface Agent extends ExecutionPolicy {
+  /** Host-confirmed provider recovery status; contains no provider output or account data. */
+  providerRecovery?: import('./provider-recovery').ProviderRecovery;
   id: string;
   projectId: string;
   name: string;

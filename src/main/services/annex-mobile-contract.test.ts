@@ -384,6 +384,9 @@ vi.mock('./icon-images', async (importOriginal) => {
     },
   };
 });
+vi.mock('./remote-project-management', () => ({ manageRemoteProject: async (_principal: unknown, operation: string, _projectId: unknown, input: Record<string, unknown>) => operation === 'defaults' ? { status: 'completed', computer: 'Studio', defaults: { agentDefaults: { sourceControlProvider: 'github' }, wrapper: null, catalog: [], defaultMcps: [], catalogSnapshot: null } } : operation === 'imports' ? { status: 'completed', computer: 'Studio', imports: [] } : ['reset', 'save-defaults', 'cancel-import'].includes(operation) ? { status: 'needs_approval', computer: 'Studio', requestId: 'gr_project_maintenance', message: 'Review the host effect, then retry the same operation.' } : operation === 'reset-preview' ? { status: 'completed', computer: 'Studio', reset: { projectId: 'proj_app', projectName: 'App', path: '/projects/app', exists: true, files: ['agents.json'], totalFiles: 1, truncated: false, digest: 'example-reviewed-digest', effects: 'Permanently delete .clubhouse, then close the registration.' } } : input.path === '/projects/empty-host' ? { status: 'queued', computer: 'Studio', requestId: 'gr_empty_host', message: 'Review queued; app-owned placement is pending (#3990). Nothing has changed.' } : operation === 'add'
+  ? { status: 'needs_approval', computer: 'Studio', requestId: 'gr_project_add', preview: { path: '/projects/chosen' }, message: 'Review in Needs you, then retry the same operation.' }
+  : { status: 'completed', computer: 'Studio', message: 'Project closed. Files and agents are untouched; re-add the folder to restore it.' } }));
 vi.mock('./project-store', () => ({
   projectRegistryMutationState: () => ({ generation: 0, pending: false }),
   list: async () => { if (W.projectsThrow) throw new Error('disk gone'); return W.projects; },
@@ -1286,6 +1289,30 @@ describe('Annex mobile contract fixtures', { timeout: TEST_TIMEOUT_MS }, () => {
     W.ptyExit.at(-1)!('durable_chat', 0);
     // pty:exit reaches the phone's terminal only; agent:status is what its agent list hears.
     fixtures.set('agent-sleep.json', { direction: 'desktop-to-phone', frames: frames(ws) });
+  });
+
+  it('advertises additive project management routes and human approval receipts', async () => {
+    const add = await exchange('POST', '/api/v1/mobile/projects/add', { path: '/projects/chosen', operationId: 'chosen-project' });
+    expect(add.response.status).toBe(202);
+    const close = await exchange('POST', '/api/v1/mobile/projects/proj_app/close', { operationId: 'close-project' });
+    expect(close.response.status).toBe(200);
+    const queued = await exchange('POST', '/api/v1/mobile/projects/add', { path: '/projects/empty-host', operationId: 'empty-host' });
+    expect(queued.response.status).toBe(202);
+    fixtures.set('project-management-v1.json', { add, close, queued });
+  });
+
+  it('exposes reset, environment defaults and import progress/cancel without a protocol bump', async () => {
+    const cases = {
+      defaults: await exchange('GET', '/api/v1/mobile/projects/proj_app/defaults'),
+      saveDefaults: await exchange('POST', '/api/v1/mobile/projects/proj_app/defaults', { operationId: 'save-defaults', patch: { agentDefaults: { sourceControlProvider: 'azure-devops' } } }),
+      resetPreview: await exchange('GET', '/api/v1/mobile/projects/proj_app/reset-preview'),
+      reset: await exchange('POST', '/api/v1/mobile/projects/proj_app/reset', { operationId: 'reset', confirmName: 'App', expectedDigest: 'example-reviewed-digest' }),
+      imports: await exchange('GET', '/api/v1/mobile/projects/imports'),
+      cancelImport: await exchange('POST', '/api/v1/mobile/projects/imports/cancel', { operationId: 'cancel', importId: 'owned-import', destination: '/projects/imported' }),
+    };
+    for (const name of ['saveDefaults', 'reset', 'cancelImport'] as const) expect(cases[name].response.status).toBe(202);
+    for (const name of ['defaults', 'resetPreview', 'imports'] as const) expect(cases[name].response.status).toBe(200);
+    fixtures.set('project-maintenance-v1.json', cases);
   });
 
   it('create options and agent settings', async () => {

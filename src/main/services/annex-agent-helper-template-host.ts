@@ -19,18 +19,20 @@ const fail = (code: string): never => { throw new AgentHelperTemplateError(code)
 const helperValue = (agent: Readonly<DurableAgentConfig>) => agent.helperTemplateId || null;
 const eligible = (agent: Readonly<DurableAgentConfig>) => !!agent.managed && !agent.parentAgentId && !isDisposedAgent(agent);
 const hash = (value: unknown) => createHash('sha256').update(JSON.stringify(value)).digest('hex');
+// Resolve native dependencies only when used; importing an unrelated Annex route must not read them.
+// Typed forwarding preserves every argument/result and still refuses if a used dependency is unavailable.
 const defaults = {
   projects: () => projects.peekProjectsChecked({ strict: true }),
-  generation: projects.projectRegistryMutationState,
+  generation: (...args: Parameters<typeof projects.projectRegistryMutationState>): ReturnType<typeof projects.projectRegistryMutationState> => projects.projectRegistryMutationState(...args),
   primary: (p: string) => config.peekDurableConfigsChecked(p, { strict: true }),
-  cached: config.peekCachedDurableConfig,
+  cached: (...args: Parameters<typeof config.peekCachedDurableConfig>): ReturnType<typeof config.peekCachedDurableConfig> => config.peekCachedDurableConfig(...args),
   namespace: async (root: string) => {
     const members = await Promise.all([root, path.join(root, '.clubhouse')].map(p => fs.stat(p, { bigint: true })));
     if (members.some(s => !s.isDirectory())) return fail('agent_helper_template_target_unavailable');
     return members.map(s => [String(s.dev), String(s.ino), String(s.birthtimeNs)]).join(':');
   },
-  witness: captureReadOnlyAgentTargetWitness,
-  registration: config.readDurableRegistrationLease,
+  witness: (...args: Parameters<typeof captureReadOnlyAgentTargetWitness>): ReturnType<typeof captureReadOnlyAgentTargetWitness> => captureReadOnlyAgentTargetWitness(...args),
+  registration: (...args: Parameters<typeof config.readDurableRegistrationLease>): ReturnType<typeof config.readDurableRegistrationLease> => config.readDurableRegistrationLease(...args),
   templates: async () => {
     const state = await createManagedStateStore().readForDisplay!();
     const rows = [...builtinTemplates().filter(isListed), ...Object.values(state.templates)];
@@ -40,9 +42,9 @@ const defaults = {
   },
   defaultTemplate: () => managedAgents().defaultHelperTemplateId(),
   template: (id: string, receipts: DisplayReceipt[]) => managedAgents().getTemplateForDisplay(id, { receipts }),
-  subscribe: config.onAgentConfigChanged,
+  subscribe: (...args: Parameters<typeof config.onAgentConfigChanged>): ReturnType<typeof config.onAgentConfigChanged> => config.onAgentConfigChanged(...args),
   apply: (p: string, id: string, value: string | null, guard: config.ManagedSetupCommitPrecondition) => applyManagedSettings(p, id, { helperTemplateId: value }, undefined, guard),
-  flush: config.flushAgentConfig,
+  flush: (...args: Parameters<typeof config.flushAgentConfig>): ReturnType<typeof config.flushAgentConfig> => config.flushAgentConfig(...args),
 };
 /** Main-owned fixture seam only. No renderer-supplied path or arbitrary settings reach this adapter. */
 export type AgentHelperTemplateHostDeps = typeof defaults;

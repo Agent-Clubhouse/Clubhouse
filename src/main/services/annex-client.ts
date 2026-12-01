@@ -1,3 +1,5 @@
+import { OPERATION_REFUSAL_HEADER } from '../../shared/operation-receipt';
+import { AnnexOperationClient } from './annex-operation-client';
 import { APPROVAL_FEATURES, APPROVAL_FEATURES_HEADER } from '../../shared/approval-features';
 import { isAgentRuntimeInfo, isRuntimeSwitchResult, type AgentRuntimeInfo, type AgentRuntimeSwitchResult, type RuntimeMode } from '../../shared/agent-runtime-switch';
 import { flushPeerObservations } from './annex-peer-store';
@@ -89,6 +91,7 @@ import {
   recordHeartbeatRtt,
   recordReconnectScheduled,
 } from '../telemetry/annex-telemetry';
+import { ANNEX_FILE_LIMITS, type RemoteFileRequest, type RemoteFileResults } from '../../shared/annex-files';
 import { AGENT_HELPER_TEMPLATE_LIMITS, isAgentHelperTemplateView, isAgentHelperTemplateAdmission, isAgentHelperTemplateReceipt, sameAgentHelperTemplateTarget, type AgentHelperTemplateTarget, type AgentHelperTemplateChange, type AgentHelperTemplateAdmission } from '../../shared/remote-agent-helper-template';
 
 /**
@@ -2469,6 +2472,20 @@ export function requestPtyBufferSnapshot(fingerprint: string, agentId: string): 
 /**
  * Fetch a file tree from a satellite project via HTTPS REST.
  */
+export async function requestFileOperation<K extends RemoteFileRequest['op']>(fingerprint: string, projectId: string, request: RemoteFileRequest & { op: K }): Promise<RemoteFileResults[K]> {
+  const response = await requestSatelliteRaw(fingerprint, {
+    method: 'POST', path: `/api/v1/projects/${encodeURIComponent(projectId)}/files/operation`,
+    body: JSON.stringify(request), headers: { 'content-type': 'application/json' },
+    timeoutMs: 30_000, maxResponseBytes: 4 * 1024 * 1024,
+  });
+  if (response.status !== 200) {
+    let code = 'file_operation_failed';
+    try { code = JSON.parse(response.body.toString('utf8')).error ?? code; } catch { /* legacy refusal */ }
+    throw new Error(response.status === 404 && code !== 'ENOENT' ? 'not_supported' : code);
+  }
+  return JSON.parse(response.body.toString('utf8')) as RemoteFileResults[K];
+}
+
 async function requestHumanActions<T>(fingerprint: string, route: string, intent?: RemoteActionIntent): Promise<T> {
   const response = await requestSatelliteRaw(fingerprint, { method: intent ? 'POST' : 'GET', path: `/api/v1/actions/${route}`,
     ...(intent && { body: JSON.stringify(intent), headers: { 'content-type': 'application/json' } }), timeoutMs: 30000, maxResponseBytes: 3 * 1024 * 1024 });
@@ -2516,70 +2533,37 @@ export const submitHelperSettingsIntent = (host: string, intent: HelperSettingsI
 export const requestHelperSettingsOutcome = (host: string, operation: string) => requestHelperSettingsRaw<HelperSettingsReceipt>(host, `/operations/${encodeURIComponent(operation)}`);
 
 export function requestFileTree(fingerprint: string, projectId: string, options?: { path?: string; depth?: number; includeHidden?: boolean }): Promise<unknown[]> {
-  const sat = satellites.get(fingerprint);
   const params = new URLSearchParams();
   if (options?.path) params.set('path', options.path);
   if (options?.depth !== undefined) params.set('depth', String(options.depth));
   if (options?.includeHidden) params.set('includeHidden', 'true');
   const qs = params.toString() ? `?${params.toString()}` : '';
-  if (!sat || sat.state !== 'connected') {
-    return reverseControllerReadReady(fingerprint)
-      ? requestReverseArray(fingerprint, `/api/v1/projects/${encodeURIComponent(projectId)}/files/tree${qs}`, 'File tree')
-      : Promise.resolve([]);
-  }
-  const tlsOptions = pinnedTlsOptionsFor(sat.fingerprint);
-
-  return new Promise<unknown[]>((resolve) => {
-    const url = satelliteUrl(sat, `/api/v1/projects/${encodeURIComponent(projectId)}/files/tree${qs}`);
-    const req = https.get(url, { ...tlsOptions, timeout: 10000 }, (res) => {
-      if (res.statusCode !== 200) { drainRefusal(sat, res); resolve([]); return; }
-      const chunks: Buffer[] = [];
-      res.on('data', (chunk: Buffer) => chunks.push(chunk));
-      res.on('end', () => {
-        try { resolve(JSON.parse(Buffer.concat(chunks).toString('utf-8'))); }
-        catch (err) {
-          appLog('core:annex-client', 'warn', 'File tree response JSON parse failed', { meta: { fingerprint, error: String(err) } });
-          resolve([]);
-        }
-      });
-    });
-    req.on('error', (err) => {
-      appLog('core:annex-client', 'warn', 'File tree request failed', { meta: { fingerprint, error: err.message } });
-      resolve([]);
-    });
-    req.on('timeout', () => { req.destroy(); resolve([]); });
+  return requestSatelliteRaw(fingerprint, { method: 'GET', path: `/api/v1/projects/${encodeURIComponent(projectId)}/files/tree${qs}`, timeoutMs: 10_000, maxResponseBytes: 4 * 1024 * 1024 }).then(response => {
+    if (response.status !== 200) throw new Error(`HTTP ${response.status}`);
+    const value: unknown = JSON.parse(response.body.toString('utf8'));
+    if (!Array.isArray(value)) throw new Error('invalid_tree');
+    return value;
   });
 }
 
 /**
- * Read a file from a satellite project via HTTPS REST.
+ * The existing whole-text read contract, including peers without file operations.
+ * Editors that need chunk/version/root binding use requestFileOperation instead.
  */
 export function requestFileRead(fingerprint: string, projectId: string, path: string): Promise<string> {
-  const sat = satellites.get(fingerprint);
-  const qs = `?path=${encodeURIComponent(path)}`;
-  if (!sat || sat.state !== 'connected') {
-    if (!reverseControllerReadReady(fingerprint)) return Promise.resolve('');
-    return requestSatelliteRaw(fingerprint, {
-      method: 'GET', path: `/api/v1/projects/${encodeURIComponent(projectId)}/files/read${qs}`, timeoutMs: 10_000,
-    }).then((response) => {
-      if (response.status === 404) throw new Error('File not found');
-      if (response.status !== 200) throw new Error(`HTTP ${response.status}`);
-      return response.body.toString('utf8');
-    });
-  }
-  const tlsOptions = pinnedTlsOptionsFor(sat.fingerprint);
-
-  return new Promise<string>((resolve, reject) => {
-    const url = satelliteUrl(sat, `/api/v1/projects/${encodeURIComponent(projectId)}/files/read${qs}`);
-    const req = https.get(url, { ...tlsOptions, timeout: 10000 }, (res) => {
-      if (res.statusCode === 404) { res.resume(); reject(new Error('File not found')); return; }
-      if (res.statusCode !== 200) { drainRefusal(sat, res); reject(new Error(`HTTP ${res.statusCode}`)); return; }
-      const chunks: Buffer[] = [];
-      res.on('data', (chunk: Buffer) => chunks.push(chunk));
-      res.on('end', () => resolve(Buffer.concat(chunks).toString('utf-8')));
-    });
-    req.on('error', (err) => reject(err));
-    req.on('timeout', () => { req.destroy(); reject(new Error('Timeout')); });
+  return requestSatelliteRaw(fingerprint, {
+    method: 'GET', path: `/api/v1/projects/${encodeURIComponent(projectId)}/files/read?path=${encodeURIComponent(path)}`,
+    timeoutMs: 10_000, maxResponseBytes: ANNEX_FILE_LIMITS.reviewBytes,
+  }).then((response) => {
+    if (response.status !== 200) {
+      let code = `HTTP ${response.status}`;
+      try {
+        const error: unknown = JSON.parse(response.body.toString('utf8'));
+        if (error && typeof error === 'object' && 'error' in error && typeof error.error === 'string') code = error.error;
+      } catch { /* A legacy refusal need not be JSON; preserve the HTTP failure. */ }
+      throw new Error(code);
+    }
+    return response.body.toString('utf8');
   });
 }
 
@@ -2999,6 +2983,25 @@ async function satelliteHttpsRequest(
 // pinned routes and commands its phones use (docs/mobile-control-v1.md).
 // ---------------------------------------------------------------------------
 
+/** Project REST routes share pinned direct/reverse HTTP transport, without command allowlist changes. */
+export async function requestProjectManagement(machine: string, operation: import('../../shared/remote-project-management').ProjectManagementOperation, input: Record<string, unknown>): Promise<import('../../shared/remote-project-management').ProjectManagementResult> {
+  const computer = satelliteFor(machine)?.alias ?? machine;
+  const projectId = typeof input.projectId === 'string' ? input.projectId : '';
+  const { projectId: _projectId, ...body } = input;
+  const route = operation === 'add' ? 'add' : operation === 'imports' ? 'imports' : operation === 'cancel-import' ? 'imports/cancel' : `${encodeURIComponent(projectId)}/${operation === 'preview' ? 'close-preview' : operation === 'update' ? 'settings' : operation === 'save-defaults' ? 'defaults' : operation}`;
+  const readOnly = ['preview', 'settings', 'defaults', 'reset-preview', 'imports'].includes(operation);
+  try {
+    const response = await satelliteJson(machine, readOnly ? 'GET' : 'POST', `/api/v1/mobile/projects/${route}`, readOnly ? undefined : body);
+    if (response.status === 404 || response.status === 405) return { status: 'unavailable', computer, message: `Not available on ${computer} (older version).` };
+    const result = response.body as import('../../shared/remote-project-management').ProjectManagementResult;
+    if (result && ['completed', 'queued', 'needs_approval', 'refused', 'indeterminate'].includes(result.status) && typeof result.computer === 'string') return result;
+    return { status: 'refused', computer, message: `The request was refused by ${computer} (HTTP ${response.status}).` };
+  } catch {
+    // telemetry-exempt: no completed result was received; writes are never silently retried.
+    return { status: 'indeterminate', computer, message: `Could not confirm the operation on ${computer}. Reconnect and refresh before retrying.` };
+  }
+}
+
 /** Each connected satellite's command epoch, read from its chat pages or capabilities. */
 const satelliteEpochs = new Map<string, string>();
 
@@ -3355,6 +3358,13 @@ export async function sendChatCommand(fingerprint: string, command: Record<strin
  * with `resume`), for the lead Dispatcher's outbox (#3353). Main only: the
  * renderer's chat commands can't start agents.
  */
+/** Request only: the target host creates its app-wide human approval. */
+export async function requestRemoteAppUpdate(fingerprint: string): Promise<unknown> {
+  const receipt = await postMobileCommand(fingerprint.toLowerCase(), { type: 'app.update.request' }) as import('../../shared/mobile-control').MobileReceipt;
+  if (receipt?.status !== 'completed') throw new Error('The target computer did not confirm an update approval request. Check its update status before retrying.');
+  return receipt.result;
+}
+
 export function wakeChatAgentWithMessage(fingerprint: string, agentId: string, message: string, commandId: string): Promise<unknown> {
   return postMobileCommand(fingerprint, { type: 'agent.start', agentId, resume: true, message }, commandId);
 }
@@ -3476,6 +3486,34 @@ async function postMobileCommand(fingerprint: string, command: Record<string, un
 // Git remote proxy (REST)
 // ---------------------------------------------------------------------------
 
+// This wrapper owns only the final Git/delete POST. Target serialization stays with its caller.
+const operationClient = new AnnexOperationClient({
+  trust: controllerReadTrust,
+  request: async (host, method, path, body) => {
+    const deadline = new AbortController();
+    const timer = setTimeout(() => deadline.abort(), 10_000);
+    try {
+      const response = await requestSatelliteRaw(host, { method, path, timeoutMs: 10_000, signal: deadline.signal, maxResponseBytes: 128 * 1024,
+        ...(body && { body: JSON.stringify(body), headers: { 'content-type': 'application/json' } }) });
+      let parsed: unknown;
+      try { parsed = JSON.parse(response.body.toString('utf8')); }
+      catch { throw new Error('Incomplete operation response'); /* telemetry-exempt: receipt client reports not-sent/unknown at the dispatch boundary. */ }
+      let refusalProof: unknown;
+      const proof = response.headers?.[OPERATION_REFUSAL_HEADER];
+      if (typeof proof === 'string' && proof.length < 1024) {
+        try { refusalProof = JSON.parse(proof); }
+        catch { /* telemetry-exempt: unproven post-dispatch refusals remain unknown. */ }
+      }
+      return { status: response.status, body: parsed, refusalProof };
+    } finally { clearTimeout(timer); }
+  },
+});
+
+/** Read-only, original-host lookup; the main-owned handle supplies epoch and intent. */
+export function requestOperationReceipt(fingerprint: string, id: string): Promise<unknown> {
+  return operationClient.lookup(fingerprint, id);
+}
+
 export interface GitOperationParams {
   operation: string;
   agentId?: string;
@@ -3524,7 +3562,7 @@ export async function requestGitOperation(
     const q = qs.toString();
     return satelliteHttpsRequest(fingerprint, 'GET', `/api/v1/projects/${encodedProjectId}/git/${operation}${q ? `?${q}` : ''}`);
   }
-  return satelliteHttpsRequest(fingerprint, 'POST', `/api/v1/projects/${encodedProjectId}/git/${operation}`, {
+  return operationClient.send(fingerprint, `/api/v1/projects/${encodedProjectId}/git/${operation}`, {
     path: params.path,
     message: params.message,
     branch: params.branch,
@@ -3613,7 +3651,7 @@ export async function requestDeleteDurable(
   helpers?: 'dispose' | 'keep',
 ): Promise<unknown> {
   // The helper choice (#3199): the satellite asks for one when the agent has helpers.
-  return satelliteHttpsRequest(fingerprint, 'POST',
+  return operationClient.send(fingerprint,
     `/api/v1/projects/${encodeURIComponent(projectId)}/agents/${encodeURIComponent(agentId)}/delete`, { mode, ...(helpers && { helpers }) });
 }
 

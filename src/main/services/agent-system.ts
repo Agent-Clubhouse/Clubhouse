@@ -1,3 +1,4 @@
+import { getProviderRecovery, noteProviderRecovery, retireProviderAttempt } from './provider-recovery';
 import { assertManagedProviderPlatform, managedProviderPlatformCapability } from './managed-provider-platform';
 import { takeHookSessionId } from './hook-session-ids';
 import { assertExecutionPolicy, validateStoredExecutionPolicy, helperExecutionPolicy, type ExecutionPolicy } from '../../shared/execution-policy';
@@ -327,6 +328,7 @@ export const RESUME_BLOCKED_NOTICE = "That session kept failing every turn, so i
 export async function spawnAgent(params: SpawnAgentParams): Promise<void> {
   // Quit and update close this before stopping runtimes (#2053).
   assertLaunchesOpen();
+  retireProviderAttempt(params.agentId);
   let quickRun: ReturnType<typeof beginQuickAgentRun> | undefined;
   // Register before calling preflight: even its synchronous callbacks may drain.
   let complete!: () => void; let fail!: (error: unknown) => void;
@@ -419,6 +421,7 @@ function assertDispatcherCanStart({ kind, projectPath }: SpawnAgentParams): void
 }
 
 async function spawnAgentInner(inParams: SpawnAgentParams, facts: SpawnFacts, managed: ManagedLaunchLease | null, quickRun?: QuickAgentRun): Promise<void> {
+  let recoveryAttempt: string | undefined;
   let params = inParams;
   assertDispatcherCanStart(params);
   // An agent still being created has no worktree yet, and a failed one never
@@ -875,6 +878,8 @@ async function spawnAgentInner(inParams: SpawnAgentParams, facts: SpawnFacts, ma
       return;
     }
 
+    recoveryAttempt = getProviderRecovery(params.agentId)?.attemptId;
+
     // Try headless path for quick agents when enabled
     const unattended = params.kind === 'quick' && !!params.headless && !params.interactive;
     if ((spawnMode === 'headless' || unattended) && params.kind === 'quick' && !params.interactive && isHeadlessCapable(provider)) {
@@ -1019,9 +1024,10 @@ async function spawnAgentInner(inParams: SpawnAgentParams, facts: SpawnFacts, ma
       }
     }
     await spawnPtyAgent(params, provider, allowedTools, commandPrefix, wrapperConfig, resolvedMcpIds, resolvedMcpConfigs, facts, managed, quickManaged,
-      quickRun ? (identity) => observeQuickRuntime(() => !!identity && ptyManager.processIdentity(params.agentId) === identity) : undefined);
+      quickRun ? (identity) => observeQuickRuntime(() => !!identity && ptyManager.processIdentity(params.agentId) === identity) : undefined, recoveryAttempt);
     if (!managed || ptyManager.isRunning(params.agentId)) announceAwake(params.agentId);
   } catch (err) {
+    if (recoveryAttempt && agentRegistry.get(params.agentId) === spawnRegistration) noteProviderRecovery(params.agentId, recoveryAttempt, ptyManager.isRunning(params.agentId) ? 'terminal_ready' : 'terminal_failed');
     if (!(err instanceof ProcessStartedReceiptError)
       && (!params.beforeCreate || (agentRegistry.get(params.agentId) === spawnRegistration
         && !isAgentRunning(params.agentId) && getAgentRuntime(params.agentId)?.kind !== 'chat'))) untrackAgent(params.agentId);
@@ -1097,7 +1103,12 @@ async function spawnPtyAgent(
   managed: ManagedLaunchLease | null = null,
   quickManaged: QuickManagedLaunch | null = null,
   observeCreated?: (identity: string) => void,
+  recoveryAttempt?: string,
 ): Promise<void> {
+  const recoveryRegistration = agentRegistry.get(params.agentId);
+  const reportRecovery = (state: import('../../shared/provider-recovery').ProviderRecovery['state']) => {
+    if (recoveryAttempt && agentRegistry.get(params.agentId) === recoveryRegistration) noteProviderRecovery(params.agentId, recoveryAttempt, state);
+  };
   const nonce = randomUUID();
   agentRegistry.setNonce(params.agentId, nonce);
 
@@ -1307,6 +1318,7 @@ async function spawnPtyAgent(
     binary = managed.binary;
   }
   const spawnArgs: Parameters<typeof ptyManager.spawn> = [params.agentId, params.cwd, binary, args, spawnEnv, (exitAgentId, exitCode, buffer, killed) => {
+    reportRecovery('terminal_closed');
     if (managed) {
       void managed.exited().catch(() => {
         // telemetry-exempt: failed receipt bookkeeping cannot change the observed runtime exit.
@@ -1348,6 +1360,7 @@ async function spawnPtyAgent(
     rollbackAssignment = await activateLocalCausalInput(params.agentId, inputs);
     federation = prepareFederationInputs(params.agentId, inputs);
     await tel.step('clubhouse.pty.spawn', () => withErrorType('pty_spawn_failed', () => ptyManager.spawn(...spawnArgs)));
+    reportRecovery(ptyManager.isRunning(params.agentId) ? 'terminal_ready' : 'terminal_closed');
     if (provider.id === ANTIGRAVITY_PROVIDER_ID) {
       void enforceAntigravityBridgeIdentity(params.agentId, nonce, spawnedAt).catch((err: unknown) => {
         // The check itself failed: fail closed, as if the bridge never authenticated,
@@ -1362,6 +1375,7 @@ async function spawnPtyAgent(
     }
     for (const context of federation) context?.accepted('prompt');
   } catch (err) {
+    reportRecovery('terminal_failed');
     for (const context of federation) context?.refused();
     if (!createdIdentity) await rollbackAssignment?.();
     // Refused before a process existed (the Dispatcher turned off, #3110): no exit will restore the files injected above.

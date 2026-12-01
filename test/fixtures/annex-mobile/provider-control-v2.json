@@ -8942,6 +8942,19 @@
           "snapshotField": "projectLinks",
           "version": 1
         },
+        "projectManagement": {
+          "add": "/api/v1/mobile/projects/add",
+          "approval": "grant.answer",
+          "cancelImport": "/api/v1/mobile/projects/imports/cancel",
+          "close": "/api/v1/mobile/projects/{projectId}/close",
+          "defaults": "/api/v1/mobile/projects/{projectId}/defaults",
+          "imports": "/api/v1/mobile/projects/imports",
+          "preview": "/api/v1/mobile/projects/{projectId}/close-preview",
+          "reset": "/api/v1/mobile/projects/{projectId}/reset",
+          "resetPreview": "/api/v1/mobile/projects/{projectId}/reset-preview",
+          "settings": "/api/v1/mobile/projects/{projectId}/settings",
+          "version": 1
+        },
         "projectState": {
           "version": 1
         },
