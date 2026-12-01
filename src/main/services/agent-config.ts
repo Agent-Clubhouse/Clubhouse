@@ -2316,11 +2316,13 @@ export async function isSessionQuarantined(projectPath: string, agentId: string,
 const MAX_SESSION_HISTORY = 50;
 
 /** Add or update a session entry in the agent's session history */
-export async function addSessionEntry(projectPath: string, agentId: string, entry: SessionInfo): Promise<void> {
+export async function addSessionEntry(projectPath: string, agentId: string, entry: SessionInfo, beforeCommit?: () => void): Promise<void> {
   await getDurableConfig(projectPath, agentId, { forLaunch: true });
   const { agents, agentsById } = await readAgentsEntry(projectPath);
   const agent = agentsById.get(agentId);
   if (!agent) return;
+
+  beforeCommit?.();
 
   if (!agent.sessionHistory) {
     agent.sessionHistory = [];
