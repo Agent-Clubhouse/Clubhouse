@@ -68,7 +68,9 @@ Original downloaded job logs are retained privately under `/tmp/files4002-4132-o
   delete-specific routes cannot match network/handoffs. This does not exclude
   indirect shared-state/timing effects or identify the refusal. Attribution stays
   inconclusive and was reported before push. No speculative handoff/authority
-  edit or E2E retry is included here.
+  edit or E2E retry is included here. MBP authorized only a fixed assertion
+  marker, `handoff_error_code_unavailable`, because the existing test client
+  exposes no structured code. No raw reply, text, arguments or paths are printed.
 
 ## Proof and remaining release limits
 
