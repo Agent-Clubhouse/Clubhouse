@@ -31,3 +31,11 @@ tsc --noEmit
 ```
 
 Shared installed binaries are under `/Users/masonallen/source/Clubhouse/node_modules/.bin`. ESLint reports **0 errors / 4 warnings**. Full typecheck reports **107 installed-environment diagnostics**, including missing SDK/editor/Azure modules and Claude Options mismatch, none in the changed paths; this is not a clean typecheck claim (typecheck.txt). `git diff --check` passes. An independent scoped review and exact hosted CI remain required before MBP landing. No PR or merge is performed by this evidence commit.
+
+## Final bounded transport checkpoint
+
+Corrective product/test commit: `66091b8a7848f068dcb72d906aca7cabe7163ee7` (still composed with main b29193354). This adds only optional main-owned signal/maxResponseBytes metadata to AgentCallTransport.post. The allocated agent-call startup closure passes those options to the existing postToMachine API; ordinary three-argument calls keep their original invocation unchanged. No other transport/startup listener, route, command allowlist or mutation serialization is edited.
+
+Only this explicit catalog read supplies its own AbortSignal and 512 KiB cap. Its 10-second deadline aborts the underlying selected-host request as well as settling the wait. A mock which ignores cancellation and later produces private bytes cannot update the returned result. An oversized catalog returns no partial content. These are read failures, never empty-catalog success, a queued operation or permission to retry a side effect.
+
+On committed `66091b8a7848f068dcb72d906aca7cabe7163ee7`, all **445** affected tests pass with one worker (bounded-regression.txt). Startup fixtures additionally prove the signal/byte cap reaches postToMachine and ordinary calls retain three arguments. Exact-head production ESLint has **0 errors / 4 warnings** (bounded-lint.txt). Exact-head tsc remains blocked by **107** diagnostics outside changed paths (bounded-typecheck.txt). Earlier 444 and 33 results remain attributed only to their earlier checkpoints; this section supersedes the final product proof, without altering those original logs. Independent scoped review/normal hosted CI and device limits above still apply.
