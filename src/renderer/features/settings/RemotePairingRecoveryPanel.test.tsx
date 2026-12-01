@@ -1,5 +1,5 @@
 import { afterEach, expect, it, vi } from 'vitest';
-import { cleanup, fireEvent, render, screen } from '@testing-library/react';
+import { act, cleanup, fireEvent, render, screen } from '@testing-library/react';
 import { Recovery } from './RemotePairingRecoveryPanel';
 vi.mock('./AnnexPairingQr', () => ({ AnnexPairingQr: () => <div data-testid="secret-qr">Inert code</div> }));
 afterEach(() => { cleanup(); vi.useRealTimers(); });
@@ -32,4 +32,13 @@ it('an uncertain response shows no code and disables retry', async () => {
   await screen.findByText(/Code issuance was not confirmed/);
   expect(screen.getByText('Show a new pairing code')).toBeDisabled(); expect(screen.queryByTestId('secret-qr')).not.toBeInTheDocument();
   expect(request).toHaveBeenCalledTimes(1);
+});
+it('erases an expired code without refreshing or issuing another request', async () => {
+  vi.useFakeTimers();
+  const request = api(); request.mockResolvedValue({ outcome: 'ready', code: code() });
+  render(<Recovery host="host" name="Host" />);
+  await act(async () => { fireEvent.click(screen.getByText('Show a new pairing code')); });
+  expect(screen.getByTestId('secret-qr')).toBeInTheDocument();
+  act(() => { vi.advanceTimersByTime(5000); });
+  expect(screen.queryByTestId('secret-qr')).not.toBeInTheDocument(); expect(request).toHaveBeenCalledTimes(1);
 });

@@ -1027,6 +1027,20 @@ describe('annex-server', () => {
       expect(JSON.parse(response.body)).toEqual({ outcome: 'refused', reason: 'unavailable' });
       expect(annexServer.getStatus().pin).toBe(pin); expect(annexPeers.unlockPairing).not.toHaveBeenCalled();
     });
+    it('keeps actual paused pairing locked until the explicit Allow action', async () => {
+      const { port } = await startAndPair();
+      vi.mocked(annexIdentity.computeFingerprint).mockReturnValue(TEST_CONTROLLER.fingerprint);
+      vi.mocked(annexTls.extractPeerCertificateDer).mockReturnValue(Buffer.from('inert presented certificate'));
+      const publicKey = nodeCrypto.generateKeyPairSync('ed25519').publicKey.export({ format: 'der', type: 'spki' }).toString('base64');
+      const wrong = annexServer.getStatus().pin === '000000' ? '111111' : '000000';
+      for (let index = 0; index < 10; index++) await request(port, 'POST', '/pair', { publicKey, pin: wrong });
+      expect(annexServer.getStatus().pairingPaused).toBe(true);
+      const refused = await request(port, 'POST', route, { version: 1, action: 'show-code' });
+      expect(JSON.parse(refused.body)).toEqual({ outcome: 'refused', reason: 'paused' });
+      expect(annexPeers.unlockPairing).not.toHaveBeenCalled();
+      expect((await request(port, 'POST', route, { version: 1, action: 'allow-pairing' })).status).toBe(200);
+      expect(annexPeers.unlockPairing).toHaveBeenCalledTimes(1); expect(annexServer.getStatus().pairingPaused).toBe(false);
+    });
     it('drops issued secret bytes when original pairing retires before final serialization', async () => {
       const { port } = await startAndPair();
       const cert = 'AB:'.repeat(31) + 'AB'; let reads = 0;
