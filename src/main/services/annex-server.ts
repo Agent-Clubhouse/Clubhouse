@@ -3739,8 +3739,10 @@ async function handleProjectFileOperationRoute(ctx: AnnexRouteContext, match: Re
     return JSON.stringify([peer?.pairingId, peer?.tlsCertificateFingerprint, peer?.role]);
   };
   const originalPairing = pairing();
+  const lifetime = humanPairings.capture(ctx.principal!.fingerprint);
+  const server = tlsServer, generation = serverGeneration;
   const authorized = () => {
-    if (ctx.req.socket?.destroyed || ctx.principal?.via === 'reverse' && !reverseRequestLive(ctx.req) || pairing() !== originalPairing || !ctx.reauthorize().ok) throw new RemoteFileError('authorization_revoked');
+    if (!server || tlsServer !== server || serverGeneration !== generation || !lifetime.current() || ctx.req.socket?.destroyed || ctx.principal?.via === 'reverse' && !reverseRequestLive(ctx.req) || pairing() !== originalPairing || !ctx.reauthorize().ok) throw new RemoteFileError('authorization_revoked');
   };
   const projectId = decodeURIComponent(match[1]);
   const project = await findProjectById(projectId);
@@ -3754,14 +3756,14 @@ async function handleProjectFileOperationRoute(ctx: AnnexRouteContext, match: Re
   if (request.agentId !== undefined && typeof request.agentId !== 'string') { sendJson(ctx.res, 400, { error: 'invalid_target' }); return; }
   const root = await resolveShellCwd(project, request.agentId);
   if (!root || request.root !== undefined && request.root !== root) { sendJson(ctx.res, 409, { error: 'stale_target' }); return; }
-  const current = async () => {
+  const current = Object.assign(async () => {
     authorized();
     const now = await findProjectById(projectId);
     if (!now || now.path !== project.path || await resolveShellCwd(now, request.agentId) !== root) throw new RemoteFileError('stale_target');
     // The lookups above can yield to disconnect/re-pair. This is the last synchronous fence before the service acts.
     authorized();
-  };
-  try { sendJson(ctx.res, 200, await projectFileOperation(root, request, current, ctx.principal?.fingerprint ?? '')); }
+  }, { check: authorized });
+  try { sendJson(ctx.res, 200, await projectFileOperation(root, request, current, JSON.stringify([ctx.principal?.fingerprint, originalPairing, projectId, request.agentId ?? null, root, lifetime.key]))); }
   catch (error) {
     const code = error instanceof RemoteFileError ? error.code : (error as NodeJS.ErrnoException).code;
     const safe = ['ENOENT', 'EACCES', 'EPERM', 'EISDIR', 'ENOTDIR'].includes(code ?? '') ? code : error instanceof RemoteFileError ? code : 'file_operation_failed';

@@ -10712,6 +10712,112 @@ describe('annex-server', () => {
         const res = await request(port, 'POST', '/api/v1/projects/proj_1/files/operation', { op: 'delete', path: 'a', agentId: 'a1' }, authHeaders(token));
         expect(res.status).toBe(403); expect(JSON.parse(res.body).error).toBe('authorization_revoked');
       }, 10_000);
+      it('fences the effective session-only pairing even when a saved peer with the same fingerprint exists', async () => {
+        const { port, token } = await startAndPair();
+        const publicKey = nodeCrypto.generateKeyPairSync('ed25519').publicKey.export({ format: 'der', type: 'spki' }).toString('base64');
+        vi.mocked(annexIdentity.computeFingerprint).mockReturnValue(TEST_CONTROLLER.fingerprint);
+        vi.mocked(annexTls.extractPeerCertificateDer).mockReturnValue(Buffer.from('file-session-certificate'));
+        expect((await request(port, 'POST', '/pair', { pin: annexServer.getStatus().pin, publicKey, pairingMode: 'session' })).status).toBe(200);
+        const sessionPeer = annexServer.sessionOnlyPeers()[0];
+        expect(sessionPeer).toBeDefined();
+        const originalPairing = sessionPeer.pairingId;
+        let lookups = 0;
+        vi.mocked(agentConfigModule.listDurable).mockImplementation(() => {
+          if (++lookups === 2) sessionPeer.pairingId = 'replacement-session-pairing';
+          return [{ id: 'a1', worktreePath: '/tmp/worktree' }] as never;
+        });
+        vi.mocked(projectFileOperation).mockImplementation(async (_root, _req, current, owner) => {
+          expect(JSON.parse(JSON.parse(owner!)[1])[0]).toBe(originalPairing ?? null);
+          await current();
+          throw new Error('must not reach effect');
+        });
+        const res = await request(port, 'POST', '/api/v1/projects/proj_1/files/operation', { op: 'saveCommit', path: 'a', agentId: 'a1' }, authHeaders(token));
+        expect(res.status).toBe(403); expect(JSON.parse(res.body).error).toBe('authorization_revoked');
+      }, 10_000);
+
+      it.each(['persistent', 'session'] as const)('retires the original %s save authority on same-PIN renewal without changed trust scalars', async pairingMode => {
+        const { port, token } = await startAndPair();
+        const publicKey = nodeCrypto.generateKeyPairSync('ed25519').publicKey.export({ format: 'der', type: 'spki' }).toString('base64');
+        vi.mocked(annexIdentity.computeFingerprint).mockReturnValue(TEST_CONTROLLER.fingerprint);
+        vi.mocked(annexTls.extractPeerCertificateDer).mockReturnValue(Buffer.from('file-renew-certificate'));
+        const pair = () => request(port, 'POST', '/pair', { pin: annexServer.getStatus().pin, publicKey, pairingMode });
+        expect((await pair()).status).toBe(200);
+        vi.mocked(projectFileOperation).mockImplementation(async (_root, _req, current) => {
+          await current();
+          expect((await pair()).status).toBe(200);
+          current.check!();
+          throw new Error('must not reach publication');
+        });
+        const response = await request(port, 'POST', '/api/v1/projects/proj_1/files/operation', { op: 'saveCommit', path: 'a' }, authHeaders(token));
+        expect(response.status).toBe(403); expect(JSON.parse(response.body).error).toBe('authorization_revoked');
+      }, 10_000);
+
+      it('keeps the same save owner across display-only peer updates', async () => {
+        const { port, token } = await startAndPair();
+        const owners: string[] = [];
+        vi.mocked(projectFileOperation).mockImplementation(async (_root, _req, current, owner) => {
+          owners.push(owner!);
+          vi.mocked(annexPeers.getPeer).mockReturnValue({ ...TEST_CONTROLLER, alias: 'Renamed computer', lastSeen: 'later' } as never);
+          await current(); current.check!(); return { state: 'unknown' };
+        });
+        for (let i = 0; i < 2; i++) expect((await request(port, 'POST', '/api/v1/projects/proj_1/files/operation', { op: 'saveStatus', path: 'a' }, authHeaders(token))).status).toBe(200);
+        expect(owners).toHaveLength(2); expect(owners[0]).toBe(owners[1]);
+      }, 10_000);
+
+      it.skipIf(process.platform === 'win32').each([
+        { pairingMode: 'persistent', change: 'renew' }, { pairingMode: 'session', change: 'renew' },
+        { pairingMode: 'persistent', change: 'cosmetic' }, { pairingMode: 'session', change: 'cosmetic' },
+      ] as const)('carries original $pairingMode authority to actual staged publication ($change)', async ({ pairingMode, change }) => {
+        const { StagedFileSaves } = await import('./annex-staged-file-saves');
+        const { fileVersion } = await import('./annex-file-identity');
+        const folder = await fsp.realpath(await fsp.mkdtemp(path.join(os.tmpdir(), 'file-route-publication-')));
+        const target = path.join(folder, 'draft.txt');
+        const original = Buffer.from('original text\n'.repeat(50000));
+        const draft = Buffer.from('approved update\n'.repeat(45000));
+        const saves = new StagedFileSaves({ journalRoot: () => path.join(folder, 'journal'), inspect: async () => {} });
+        try {
+          await fsp.writeFile(target, original);
+          const before = await fsp.stat(target);
+          vi.mocked(projectStore.list).mockReturnValue([{ ...PROJECT, path: folder }]);
+          const { port, token } = await startAndPair();
+          const publicKey = nodeCrypto.generateKeyPairSync('ed25519').publicKey.export({ format: 'der', type: 'spki' }).toString('base64');
+          vi.mocked(annexIdentity.computeFingerprint).mockReturnValue(TEST_CONTROLLER.fingerprint);
+          vi.mocked(annexTls.extractPeerCertificateDer).mockReturnValue(Buffer.from('file-route-publication-certificate'));
+          const pair = () => request(port, 'POST', '/pair', { pin: annexServer.getStatus().pin, publicKey, pairingMode });
+          expect((await pair()).status).toBe(200);
+          let finalLookups = 0;
+          vi.mocked(projectFileOperation).mockImplementation(async (_root, req, current, owner) => {
+            if (req.op === 'saveBegin') saves.rememberRead(owner!, target, req.version!, req.readToken!);
+            const fence = Object.assign(async () => {
+              await current();
+              if (req.op === 'saveCommit' && ++finalLookups === 3) {
+                // The real service's last async boundary has finished. Its synchronous publication fence must still reject retirement.
+                if (change === 'renew') expect((await pair()).status).toBe(200);
+                else if (pairingMode === 'session') Object.assign(annexServer.sessionOnlyPeers()[0], { alias: 'Cosmetic rename', lastSeen: 'later' });
+                else vi.mocked(annexPeers.getPeer).mockReturnValue({ ...TEST_CONTROLLER, alias: 'Cosmetic rename', lastSeen: 'later' } as never);
+              }
+            }, { check: current.check });
+            const outcome = await saves.operation(target, req, owner!, fence);
+            await current(); return outcome;
+          });
+          const session = nodeCrypto.randomUUID();
+          const send = (op: Record<string, unknown>) => request(port, 'POST', '/api/v1/projects/proj_1/files/operation', { path: 'draft.txt', session, ...op }, authHeaders(token));
+          expect((await send({ op: 'saveBegin', total: draft.length, digest: nodeCrypto.createHash('sha256').update(draft).digest('hex'), version: fileVersion(before), readToken: nodeCrypto.randomUUID() })).status).toBe(200);
+          for (let offset = 0; offset < draft.length; offset += 262144) expect((await send({ op: 'saveChunk', offset, data: draft.subarray(offset, offset + 262144).toString('base64') })).status).toBe(200);
+          const response = await send({ op: 'saveCommit' });
+          expect(finalLookups).toBe(3);
+          if (change === 'renew') {
+            expect(response.status).toBe(403);
+            expect(await fsp.readFile(target)).toEqual(original);
+            expect((await fsp.stat(target)).ino).toBe(before.ino);
+          } else {
+            expect(response.status).toBe(200); expect(JSON.parse(response.body).state).toBe('committed');
+            expect(await fsp.readFile(target)).toEqual(draft);
+            expect((await fsp.stat(target)).ino).not.toBe(before.ino);
+          }
+        } finally { await fsp.rm(folder, { recursive: true, force: true }); }
+      }, 10_000);
+
       it('uses a registered selected worktree and fences changes during the operation', async () => {
         vi.mocked(agentConfigModule.listDurable).mockReturnValue([{ id: 'a1', worktreePath: '/tmp/worktree' }] as never);
         vi.mocked(projectFileOperation).mockImplementation(async (root, _req, current) => {

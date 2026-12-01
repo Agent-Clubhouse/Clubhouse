@@ -7,10 +7,9 @@ import * as files from './file-service';
 import * as search from './search-service';
 import { assertAllowedPath, isPathAllowed, resolveLocation, resolveRealPath } from './path-sandbox';
 
-export class RemoteFileError extends Error {
-  constructor(public code: string) { super(code); }
-}
-const versionOf = (s: import('fs').Stats) => createHash('sha256').update(`${s.dev}:${s.ino}:${s.size}:${s.mtimeMs}:${s.ctimeMs}`).digest('hex');
+import { RemoteFileError, fileVersion as versionOf, type FileAuthority } from './annex-file-identity';
+export { RemoteFileError } from './annex-file-identity';
+import { stagedFileSaves } from './annex-staged-file-saves';
 const integer = (n: unknown, fallback: number, max: number) => {
   if (n === undefined) return fallback;
   if (typeof n !== 'number' || !Number.isSafeInteger(n) || n < 0 || n > max) throw new RemoteFileError('invalid_range');
@@ -21,8 +20,8 @@ const readSessions = new Map<string, { owner: string; target: string; version: s
 const mediaMime = (target: string) => ({ '.png': 'image/png', '.jpg': 'image/jpeg', '.jpeg': 'image/jpeg', '.gif': 'image/gif', '.webp': 'image/webp', '.svg': 'image/svg+xml', '.pdf': 'application/pdf', '.mp4': 'video/mp4', '.mp3': 'audio/mpeg', '.wav': 'audio/wav' }[path.extname(target).toLowerCase()] ?? 'application/octet-stream');
 
 /** Host-only adapter over the same services and sandbox used by local IPC. */
-export async function projectFileOperation(root: string, request: RemoteFileRequest, current: () => Promise<void>, owner = 'fixture'): Promise<unknown> {
-  const check = async () => { await current(); };
+export async function projectFileOperation(root: string, request: RemoteFileRequest, current: FileAuthority, owner = 'fixture'): Promise<unknown> {
+  const check = Object.assign(async () => { await current(); }, { check: current.check });
   await check();
   if (request.op === 'capabilities') return ANNEX_FILE_LIMITS;
   const canonicalRoot = await resolveRealPath(root);
@@ -38,6 +37,11 @@ export async function projectFileOperation(root: string, request: RemoteFileRequ
   };
   const link = request.op === 'delete' || request.op === 'rename';
   const target = await locate(request.path ?? '.', link);
+  if (request.op.startsWith('save')) {
+    const outcome = await stagedFileSaves.operation(target, request, owner, check);
+    await check();
+    return outcome;
+  }
   let result: unknown;
   switch (request.op) {
     case 'stat': {
@@ -74,7 +78,10 @@ export async function projectFileOperation(root: string, request: RemoteFileRequ
         const { bytesRead } = await handle.read(buffer, 0, length, offset);
         if (versionOf(await handle.stat()) !== version || versionOf(await fs.stat(target)) !== version) throw new RemoteFileError('changed');
         state.bytes += bytesRead;
-        if (offset + bytesRead >= before.size) readSessions.delete(session);
+        if (offset + bytesRead >= before.size) {
+          readSessions.delete(session);
+          stagedFileSaves.rememberRead(owner, target, version, session);
+        }
         result = { session, name: path.basename(target), mime: mediaMime(target), data: buffer.subarray(0, bytesRead).toString('base64'), encoding: 'base64', offset, length: bytesRead, total: before.size, eof: offset + bytesRead >= before.size, version };
       } finally { await handle.close(); }
       break;
@@ -99,7 +106,7 @@ export async function projectFileOperation(root: string, request: RemoteFileRequ
       result = await search.searchFiles(target, request.query, { ...request.options, maxResults: integer(request.options?.maxResults, 1000, 1000), contextLines: integer(request.options?.contextLines, 0, 20) }); break;
     case 'write':
       if (typeof request.content !== 'string' || Buffer.byteLength(request.content) > 512 * 1024) throw new RemoteFileError('too_large');
-      await check(); await files.writeFile(target, request.content); result = null; break;
+      await stagedFileSaves.serialize(target, async () => { await check(); await files.writeFile(target, request.content!); }); result = null; break;
     case 'mkdir': await check(); await files.mkdir(target); result = null; break;
     case 'delete':
       if (target === canonicalRoot) throw new RemoteFileError('path_denied');
