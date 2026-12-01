@@ -2,7 +2,7 @@ import { createHash, randomUUID } from 'crypto';
 import { isSafeHandoffPath } from '../../shared/handoff-manifest';
 import { safeHandoffDiagnosticPath, scanHandoffSecrets, type HandoffSecretFinding } from '../../shared/handoff-secrets';
 import { HANDOFF_SECRET_MAX_PATHS, HANDOFF_SECRET_MAX_SETTING_BYTES, type HandoffSecretSettings } from '../../shared/handoff-secret-settings';
-import { createSettingsStore, type SettingsStore } from './settings-store';
+import { createSettingsStore, type SettingsStore, type SettingsCommitPrecondition } from './settings-store';
 import { auditChanged, currentSettingsOrigin } from './settings-audit';
 import { peekProjects } from './project-store';
 
@@ -64,12 +64,12 @@ class PolicyStore {
     const value = Object.prototype.hasOwnProperty.call(projects, id) ? projects[id] : undefined;
     return value && structuredClone(value);
   }
-  set(id: string, update: () => Promise<ProjectPolicy>): Promise<void> {
+  set(id: string, update: () => Promise<ProjectPolicy>, precondition?: SettingsCommitPrecondition): Promise<void> {
     const work = async () => {
       const next = structuredClone(this.snapshot());
       next.projects[id] = await update();
       const checked = parseFile(next);
-      await this.disk.save(checked);
+      await this.disk.save(checked, precondition);
       this.committed = checked;
     };
     const result = this.lock.then(work, work);
@@ -103,8 +103,8 @@ export async function getHandoffSecretSettings(projectId: string): Promise<Hando
   return value ? { notSecretPaths: value.notSecretPaths, historyActionIds: value.historyActionIds } : { notSecretPaths: [], historyActionIds: [] };
 }
 
-/** UI IPC is the only writer. Neither MCP grants nor an agent-supplied manifest can authorize this. */
-export async function setHandoffSecretSettings(projectId: string, rawPaths: unknown): Promise<HandoffSecretSettings> {
+/** Actorless human UI entry only. Neither MCP grants nor a transfer manifest can authorize this. */
+export async function setHandoffSecretSettings(projectId: string, rawPaths: unknown, precondition?: SettingsCommitPrecondition): Promise<HandoffSecretSettings> {
   const origin = currentSettingsOrigin();
   if (origin.surface !== 'ui' || origin.actorId) throw new Error('Only the person can change handoff secret exceptions in project settings.');
   await project(projectId);
@@ -116,7 +116,7 @@ export async function setHandoffSecretSettings(projectId: string, rawPaths: unkn
     // between these writes grants nothing that lacks an audit receipt.
     await receipt(actionId, projectId, notSecretPaths, 'confirmation');
     return { revision, notSecretPaths, historyActionIds: [actionId, ...(store().get(projectId)?.historyActionIds ?? [])].slice(0, 20) };
-  });
+  }, precondition);
   await auditChanged('project', 'handoff.not_secret_paths', projectId);
   return getHandoffSecretSettings(projectId);
 }

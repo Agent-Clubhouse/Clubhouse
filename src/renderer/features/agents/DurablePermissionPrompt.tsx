@@ -55,6 +55,7 @@ export function DurablePermissionPrompt({ agentId }: Props) {
   const byRequestId = usePendingPermissionStore((s) => s.byRequestId);
   const resolve = usePendingPermissionStore((s) => s.resolve);
   const [now, setNow] = useState(() => Date.now());
+  const [expanded, setExpanded] = useState(false);
   const [busy, setBusy] = useState(false);
   const [review, setReview] = useState<{ requestId: string; input: Record<string, unknown>; digest: string } | null>(null);
   const [error, setError] = useState<string | null>(null);
@@ -68,6 +69,7 @@ export function DurablePermissionPrompt({ agentId }: Props) {
   const needsFullReview = isRemoteAgentId(agentId) && !!permission?.toolInputTruncated;
   useEffect(() => {
     setReview(null);
+    setExpanded(false);
     if (!permission || !needsFullReview) return;
     const target = parseNamespacedId(agentId), request = parseNamespacedId(permission.requestId);
     if (!target || !request || request.satelliteId !== target.satelliteId) return;
@@ -124,7 +126,7 @@ export function DurablePermissionPrompt({ agentId }: Props) {
   }
 
   const remaining = secondsRemaining(permission, now);
-  const input = reviewed ? JSON.stringify(reviewed.input, null, 2) : primaryInput(permission);
+  const input = reviewed ? expanded ? JSON.stringify(reviewed.input, null, 2) : null : primaryInput(permission);
 
   return (
     <div
@@ -151,6 +153,7 @@ export function DurablePermissionPrompt({ agentId }: Props) {
         {permission.message && (
           <p className="text-xs text-ctp-subtext0 mb-1.5 line-clamp-2">{permission.message}</p>
         )}
+        {reviewed && <button type="button" className="text-xs underline mb-1.5" onClick={() => setExpanded(!expanded)}>{expanded ? 'Collapse complete input' : 'Show complete input'}</button>}
         {input && (
           <pre className="text-xs text-ctp-subtext1 font-mono bg-ctp-mantle rounded px-2 py-1 mb-1.5 max-h-16 overflow-auto whitespace-pre-wrap break-words">
             {input}

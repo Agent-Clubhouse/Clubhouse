@@ -471,6 +471,7 @@ describe('setOrchestrationPolicy precondition (#2661)', () => {
       check: vi.fn(),
     };
     await expect(setOrchestrationPolicy(PROJECT, 'orch', { maxHelpers: 4 }, { agentPrecondition: guard })).rejects.toThrow(/policy changed/i);
+    expect(guard.check).not.toHaveBeenCalled();
     expect(agentsOf(PROJECT)[0].orchestration).toEqual({ maxHelpers: 8, control: 'ask-before-start' });
   });
 
