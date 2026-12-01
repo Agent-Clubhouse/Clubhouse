@@ -69,6 +69,20 @@ describe('remote terminal canvas spawn', () => {
     await waitFor(() => expect(update).toHaveBeenCalledWith({ cwd: null, projectId, shellAgentId: null }));
   });
 
+  it('retains a remote shell on temporary unmount', async () => {
+    const close = vi.spyOn(window.clubhouse.annexClient, 'ptyCloseShell').mockResolvedValue(undefined);
+    const kill = vi.spyOn(window.clubhouse.pty, 'kill');
+    const api = createMockAPI();
+    api.context = { ...api.context, mode: 'project', projectId };
+    api.projects.list = () => [{ id: projectId, name: 'Remote', path: '/remote' }];
+    api.annex.ptyGetBuffer = vi.fn().mockResolvedValue('existing shell output');
+    const view = render(<TerminalCanvasWidget widgetId="retained" api={api} metadata={{ projectId, cwd: '/remote' }} onUpdateMetadata={vi.fn()} size={{ width: 500, height: 400 }} />);
+    await waitFor(() => expect(screen.getByTestId('canvas-terminal-status')).toHaveTextContent('Running'));
+    view.unmount();
+    expect(close).not.toHaveBeenCalled();
+    expect(kill).not.toHaveBeenCalled();
+  });
+
   it('shows a failed shell request and does not report running', async () => {
     setup(vi.fn().mockRejectedValue(new Error('Computer disconnected')));
     await waitFor(() => expect(screen.getByTestId('canvas-terminal-status')).toHaveTextContent('Exited'));
