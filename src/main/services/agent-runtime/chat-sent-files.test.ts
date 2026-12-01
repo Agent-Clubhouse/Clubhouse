@@ -81,17 +81,21 @@ it('refuses a cross-agent/session reference and reports changed, expired and mis
 it('withholds bytes when authorization ends during the file read', async () => {
   const file = path.join(state.root, 'file.txt'); await fsp.writeFile(file, 'private content');
   const { attachment } = await capture(file);
+  const real = await fsp.realpath(file);
   let authorized = true;
+  let intercepted = false;
   const originalOpen = vi.mocked(fsp.open).getMockImplementation()!;
   vi.mocked(fsp.open).mockImplementation(async (...args: Parameters<typeof fsp.open>) => {
     const handle = await originalOpen(...args);
-    if (String(args[0]) === file) {
+    if (String(args[0]) === real) {
       const original = handle.read.bind(handle);
-      vi.spyOn(handle, 'read').mockImplementation(async (...readArgs: any[]) => { const result = await (original as any)(...readArgs); authorized = false; return result; });
+      vi.spyOn(handle, 'read').mockImplementation(async (...readArgs: any[]) => { const result = await (original as any)(...readArgs); intercepted = true; authorized = false; return result; });
     }
     return handle;
   });
   expect(await readSentFile('agent', attachment.ref, 'session', true, () => authorized)).toEqual({ version: 1, status: 'refused' });
+  expect(intercepted).toBe(true);
+  expect(authorized).toBe(false);
 });
 
 it('bounds previews and distinguishes unsupported files, while refusing network/device and model-provided references', async () => {

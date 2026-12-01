@@ -8764,6 +8764,18 @@
           "replayRequest": "mobile:replay",
           "transport": "annex-websocket"
         },
+        "fileAttachments": {
+          "identity": "sent-file-version",
+          "legacy": "filename",
+          "maxFileBytes": 20971520,
+          "maxPreviewBytes": 8388608,
+          "maxReferences": 1000,
+          "maxTextBytes": 524288,
+          "path": "/api/v1/mobile/agents/{agentId}/attachments/{ref}?sessionId={sessionId}",
+          "previewQuery": "preview=1",
+          "retentionMs": 2592000000,
+          "version": 1
+        },
         "finishedQuickAgents": {
           "version": 1
         },

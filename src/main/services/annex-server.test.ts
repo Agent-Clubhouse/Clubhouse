@@ -4758,8 +4758,10 @@ describe('annex-server', () => {
     expect(agentSystem.killAgent).not.toHaveBeenCalled();
     asUnpaired();
     expect((await request(port, 'GET', '/api/v1/mobile/agents/a/content?path=src/a.ts', undefined, authHeaders(token))).status).toBe(403);
+    asUnpaired();
     expect((await request(port, 'GET', '/api/v1/mobile/agents/a/attachments/att_reference?sessionId=s', undefined, authHeaders(token))).status).toBe(403);
     expect(readMobileChatContent).not.toHaveBeenCalled();
+    expect(readSentFile).not.toHaveBeenCalled();
     asUnpaired();
     expect((await request(port, 'GET', '/api/v1/projects', undefined, authHeaders(token))).status).toBe(401);
     expect((await request(port, 'GET', '/api/v1/projects')).status).toBe(200);
