@@ -18,9 +18,14 @@ export interface StatusHealth {
   peerId: string; channel: string; direction: string; windowMs: number | null; reconnectCount: number | null;
   handshakeTimeouts: number | null; sampleLimited: boolean; lastError: { code: string; at: string | null } | null;
 }
+export type StatusDiscoveryState = 'off' | 'unknown' | 'stopped' | 'error' | 'confirmed' | 'unconfirmed';
+export interface StatusDiscoveryRole { state: StatusDiscoveryState; errorCode: string | null; errorAt: string | null }
+/** Peers on older builds send none of this, which stays null (unknown). Permission is never reported as granted. */
+export interface StatusDiscovery { advertise: StatusDiscoveryRole; discover: StatusDiscoveryRole; possibleOsBlock: boolean }
 export interface StatusSnapshot {
   machine: { name: string; fingerprint: string | null; version: StatusVersion; offeredFeatures: string[] };
   settings: { server: boolean | null; client: boolean | null; network: boolean | null; discovery: boolean | null; restricted: boolean | null; scope: string } | null;
+  discovery: StatusDiscovery | null;
   peerStoreLoaded: boolean; debugAllowed: boolean; peers: StatusPeer[]; links: StatusLink[]; health: StatusHealth[];
   discovered: Array<{ id: string; name: string }>;
 }
@@ -54,6 +59,13 @@ function endpoint(value: unknown): StatusLink['endpoint'] {
     || /devtunnels\.ms\.?$/i.test(host) || /[A-Za-z0-9_+/=-]{32,}/.test(host)) return;
   const port = count(v?.port);
   return { host, port: port && port <= 65535 ? port : null };
+}
+
+const DISCOVERY_STATES: readonly string[] = ['off', 'unknown', 'stopped', 'error', 'confirmed', 'unconfirmed'];
+function discoveryRole(value: unknown): StatusDiscoveryRole {
+  const v = object(value), state = DISCOVERY_STATES.includes(String(v?.state)) ? v!.state as StatusDiscoveryState : 'unknown';
+  return { state, errorCode: state === 'error' && typeof v?.errorCode === 'string' && /^[A-Z0-9_]{1,32}$/.test(v.errorCode) ? v.errorCode : null,
+    errorAt: state === 'error' ? timestamp(v?.errorAt) : null };
 }
 
 export function presentAnnexStatus(raw: unknown): StatusSnapshot {
@@ -91,6 +103,8 @@ export function presentAnnexStatus(raw: unknown): StatusSnapshot {
       version: version(machine.client, machine), offeredFeatures: features(machine.offeredFeatures) },
     settings: settings ? { server: bool(settings.server_enabled), client: bool(settings.client_enabled), network: bool(settings.network_enabled),
       discovery: bool(settings.discovery_enabled), restricted: bool(settings.process_restricted), scope: ['loopback', 'network', 'selected_interface'].includes(String(settings.effective_scope)) ? String(settings.effective_scope) : 'unknown' } : null,
+    discovery: object(root.discovery) ? { advertise: discoveryRole(object(root.discovery)!.advertise), discover: discoveryRole(object(root.discovery)!.discover),
+      possibleOsBlock: object(root.discovery)!.possibleOsBlock === true } : null,
     peerStoreLoaded: summary.peerStoreLoaded === true, debugAllowed, peers, links, health,
     discovered: list(root.discovered).flatMap(value => { const v = object(value), peerId = id(v?.id); return v && peerId ? [{ id: peerId, name: statusName(v.name) }] : []; }),
   };
@@ -107,4 +121,16 @@ export function duplexStatus(snapshot: StatusSnapshot, peerId: string): string {
   if (!links.some(link => link.controlReady)) return links.some(link => link.controlReady === null) ? 'Unknown — control readiness unavailable' : 'Not negotiated — control not ready';
   const missing = ['request', 'subscribe'].filter(feature => !links.some(link => link.controlReady && link.negotiatedFeatures.includes(feature)));
   return missing.length ? `Not negotiated — missing ${missing.join(', ')}` : 'Not negotiated on a single control link';
+}
+
+/** One honest line per mDNS role. Never says permission is granted: the OS prompt is not visible to Clubhouse. */
+export function discoveryRoleText(role: StatusDiscoveryRole | undefined, noun: 'Advertising' | 'Browsing'): string {
+  switch (role?.state) {
+    case 'off': return `${noun}: off`;
+    case 'stopped': return `${noun}: stopped`;
+    case 'error': return `${noun}: error${role.errorCode ? ` (${role.errorCode})` : ''}`;
+    case 'confirmed': return `${noun}: reported up by the network stack (not verified from other computers)`;
+    case 'unconfirmed': return `${noun}: started, no confirmation or errors yet`;
+    default: return `${noun}: unknown`;
+  }
 }

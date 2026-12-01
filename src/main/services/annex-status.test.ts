@@ -19,7 +19,9 @@ vi.mock('./annex-identity', () => ({ peekStatusFingerprint: () => sources.finger
 vi.mock('./annex-settings', () => ({ peekStatusSettings: () => sources.settingsLoaded ? ({ alias: sources.name, statusDebug: sources.debugAllowed }) : null }));
 vi.mock('./annex-settings-status', () => ({ summarizeAnnexNetworkSettings: () => ({ server_enabled: true, client_enabled: true, network_enabled: true,
   loopback_only: false, effective_scope: 'network', discovery_enabled: true, process_restricted: false, expected_state: 'not-for-status' }) }));
-import { getAnnexStatus } from './annex-status';
+const mdns = vi.hoisted(() => ({ advertise: { state: 'unknown', possibleOsBlock: false } as Record<string, unknown>, discover: { state: 'unknown', possibleOsBlock: false } as Record<string, unknown> }));
+vi.mock('./annex-mdns', () => ({ observeMdns: (role: 'advertise' | 'discover') => mdns[role] }));
+import { buildAnnexStatus, getAnnexStatus } from './annex-status';
 
 const peer = (fingerprint = PEER_ID, kind: AnnexPeer['kind'] = 'desktop'): AnnexPeer => ({ fingerprint, kind, alias: kind === 'phone' ? 'Phone' : 'Mini',
   publicKey: 'SECRET_PUBLIC_KEY', tlsCertificateFingerprint: 'SECRET_CERT_PIN', pairedAt: '', lastSeen: '2026-11-30T23:00:00Z',
@@ -184,5 +186,32 @@ describe('bounded recent link health', () => {
   it.each([['127.0.0.1', 'tunnel'], ['::ffff:127.0.0.1', 'tunnel'], ['100.100.10.1', 'tailscale'], ['mini.ts.net', 'tailscale'],
     ['fd7a:115c:a1e0::1', 'tailscale'], ['192.168.1.2', 'lan'], ['mini.local', 'lan'], [undefined, 'unknown'], ['custom.example', 'unknown']])('classifies %s without disclosing it', (host, expected) => {
     expect(annexTransport(host)).toBe(expected);
+  });
+});
+
+describe('discovery health (HOST-07)', () => {
+  beforeEach(() => { mdns.advertise = { state: 'unknown', possibleOsBlock: false }; mdns.discover = { state: 'unknown', possibleOsBlock: false }; });
+  it('reports unknown, not advertising, when nothing was observed, and never claims OS permission', () => {
+    expect(getAnnexStatus().discovery).toEqual({
+      advertise: { state: 'unknown', errorCode: null, errorAt: null }, discover: { state: 'unknown', errorCode: null, errorAt: null },
+      osPermission: 'unknown', possibleOsBlock: false,
+    });
+  });
+  it('reports a socket error with its code and an OS-block hint, and a confirmed role as confirmed only', () => {
+    mdns.advertise = { state: 'error', errorCode: 'EHOSTUNREACH', errorAt: Date.parse('2026-12-01T12:00:00Z'), possibleOsBlock: true };
+    mdns.discover = { state: 'confirmed', possibleOsBlock: false };
+    expect(getAnnexStatus().discovery).toEqual({
+      advertise: { state: 'error', errorCode: 'EHOSTUNREACH', errorAt: '2026-12-01T12:00:00.000Z' }, discover: { state: 'confirmed', errorCode: null, errorAt: null },
+      osPermission: 'unknown', possibleOsBlock: true,
+    });
+  });
+  it('says off, not an error, when settings do not run the role', () => {
+    mdns.advertise = { state: 'error', errorCode: 'EPERM', errorAt: 1, possibleOsBlock: true };
+    const status = buildAnnexStatus({ machine: { name: 'Studio', fingerprint: null, appVersion: '1' },
+      settings: { server_enabled: false, client_enabled: true, network_enabled: true, loopback_only: false, effective_scope: 'network', discovery_enabled: true, process_restricted: false } as never,
+      peers: [], links: [], health: [], discovered: [], mdns: { advertise: mdns.advertise as never, discover: { state: 'unconfirmed', possibleOsBlock: false } } });
+    expect(status.discovery.advertise).toEqual({ state: 'off', errorCode: null, errorAt: null });
+    expect(status.discovery.discover.state).toBe('unconfirmed');
+    expect(status.discovery.possibleOsBlock).toBe(false);
   });
 });

@@ -1,3 +1,4 @@
+import type { HandoffPolicyChange, HandoffPolicyIntent, HandoffPolicyOutcome, HandoffPolicyView } from '../shared/remote-handoff-policy';
 import type { UpdateRecovery, UpdateRecoveryAction } from '../shared/annex-update-recovery';
 import type { AgentRuntimeInfo, AgentRuntimeSwitchResult, RuntimeMode } from '../shared/agent-runtime-switch';
 import type { RemoteMarketplaceCatalog, RemoteMarketplaceIntent, RemoteMarketplaceOperation } from '../shared/annex-marketplace';
@@ -232,5 +233,8 @@ export const annexClient = {
   terminalDropChunk: (host: string, admission: TerminalDropAdmission, index: number, offset: number, data: string): Promise<void> => ipcRenderer.invoke(IPC.ANNEX_CLIENT.TERMINAL_DROP_CHUNK, host, admission, index, offset, data),
   terminalDropCommit: (host: string, admission: TerminalDropAdmission): Promise<TerminalDropReceipt> => ipcRenderer.invoke(IPC.ANNEX_CLIENT.TERMINAL_DROP_COMMIT, host, admission),
   terminalDropStatus: (host: string, operation: string): Promise<TerminalDropReceipt> => ipcRenderer.invoke(IPC.ANNEX_CLIENT.TERMINAL_DROP_STATUS, host, operation),
+  handoffPolicyRead: (host: string, projectId: string): Promise<HandoffPolicyView> => ipcRenderer.invoke(IPC.ANNEX_CLIENT.HANDOFF_POLICY_READ, host, projectId),
+  handoffPolicySubmit: (host: string, intent: HandoffPolicyIntent, change: HandoffPolicyChange): Promise<HandoffPolicyOutcome> => ipcRenderer.invoke(IPC.ANNEX_CLIENT.HANDOFF_POLICY_SUBMIT, host, intent, change),
+  handoffPolicyStatus: (host: string, intent: HandoffPolicyIntent): Promise<HandoffPolicyOutcome> => ipcRenderer.invoke(IPC.ANNEX_CLIENT.HANDOFF_POLICY_STATUS, host, intent),
   },
 };

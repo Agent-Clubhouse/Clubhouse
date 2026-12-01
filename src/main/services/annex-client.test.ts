@@ -1,5 +1,6 @@
 import { createHash } from 'node:crypto';
 import { DESKTOP_HUMAN_ANSWER_COMMANDS } from '../../shared/desktop-mobile-commands';
+import { savedPairingIncarnation } from './annex-pairing-incarnation';
 import { MOBILE_COMMAND_TYPES } from '../../shared/mobile-control';
 import { localAnnexClientInfo } from './annex-client-info';
 import { serializeAnnexClientHeader } from '../../shared/annex-client-info';
@@ -501,6 +502,33 @@ describe('annex-client', () => {
       expect(annexControl.request).not.toHaveBeenCalled(); expect(https.request).not.toHaveBeenCalled();
     });
 
+    it.each(['pending', 'lost', 'wrong-reply', 'wrong-version', 'error-http'] as const)('PHONE16 %s reply uses one original POST then exact-ID status GET only', async disposition => {
+      const terminal = { version: 1, epoch: 'reviewed-policy', commandId: 'policy-id', status: 'completed' };
+      if (disposition === 'lost') vi.mocked(annexControl.request).mockRejectedValueOnce(new Error('inert lost reply'));
+      else vi.mocked(annexControl.request).mockResolvedValueOnce({ status: disposition === 'error-http' ? 500 : 202, headers: {}, body: Buffer.from(JSON.stringify({ ...terminal, version: disposition === 'wrong-version' ? 2 : 1, status: disposition === 'pending' ? 'pending' : 'completed', commandId: disposition === 'wrong-reply' ? 'another-id' : 'policy-id' })) });
+      vi.mocked(annexControl.request).mockResolvedValueOnce({ status: 200, headers: {}, body: Buffer.from(JSON.stringify(terminal)) });
+      const command = { type: 'agent.update', agentId: 'selected', sandbox: null, epoch: 'reviewed-policy', expectedState: 'a'.repeat(48) };
+      expect(await annexClient.sendChatCommand(fingerprint, command, 'policy-id')).toEqual(terminal);
+      const calls = vi.mocked(annexControl.request).mock.calls;
+      expect(calls.map(call => [call[0], call[1].method, call[1].path])).toEqual([
+        [fingerprint, 'POST', '/api/v1/mobile/commands?receiptVersion=1'],
+        [fingerprint, 'GET', '/api/v1/mobile/command-receipt?epoch=reviewed-policy&commandId=policy-id'],
+      ]);
+      expect(JSON.parse(String(calls[0][1].body))).toEqual({ ...command, version: 1, commandId: 'policy-id' });
+      expect(calls[1][1].body).toBeUndefined(); expect(https.request).not.toHaveBeenCalled();
+    });
+    it('PHONE16 epoch mismatch never refreshes capabilities or repeats the write', async () => {
+      vi.mocked(annexControl.request).mockResolvedValueOnce({ status: 409, headers: {}, body: Buffer.from(JSON.stringify({ version: 1, epoch: 'replacement', commandId: 'policy-id', status: 'rejected', error: { code: 'epoch_mismatch' } })) });
+      vi.mocked(annexControl.request).mockResolvedValueOnce({ status: 404, headers: {}, body: Buffer.from('{}') });
+      await expect(annexClient.sendChatCommand(fingerprint, { type: 'agent.update', agentId: 'selected', sandbox: null, epoch: 'reviewed-policy', expectedState: 'a'.repeat(48) }, 'policy-id')).rejects.toThrow('not confirmed');
+      expect(vi.mocked(annexControl.request).mock.calls.map(call => call[1].method)).toEqual(['POST', 'GET']);
+    });
+    it('PHONE16 retires a late reply after original connection renewal without another POST or fresh-authority lookup', async () => {
+      vi.mocked(annexControl.request).mockImplementationOnce(async () => { epoch++; return { status: 200, headers: {}, body: Buffer.from(JSON.stringify({ version: 1, epoch: 'reviewed-policy', commandId: 'policy-id', status: 'completed' })) }; });
+      await expect(annexClient.sendChatCommand(fingerprint, { type: 'agent.update', agentId: 'selected', approvalPolicy: null, epoch: 'reviewed-policy', expectedState: 'a'.repeat(48) }, 'policy-id')).rejects.toThrow('connection changed');
+      expect(annexControl.request).toHaveBeenCalledOnce(); expect(https.request).not.toHaveBeenCalled();
+    });
+
     it('project catalog uses only the pinned cancellable GET with bounded original caller/epoch query', async () => {
       const reply = { result: { content: [{ type: 'text', text: '{"projects":[]}' }] } };
       vi.mocked(annexControl.request).mockResolvedValueOnce({ status: 200, headers: {}, body: Buffer.from(JSON.stringify(reply)) });
@@ -846,6 +874,50 @@ describe('annex-client', () => {
     });
 
     describe('reverse Details admission', () => {
+      describe('pinned handoff policy controller transport', () => {
+        const intent = { epoch: '00000000-0000-4000-8000-000000000001', id: '00000000-0000-4000-8000-000000000002' };
+        const view = { feature: 'project-handoff-policy', projectId: 'host-project', projectName: 'Host', intent,
+          bounds: { totalBytes: 1024, perFileBytes: 512, maxFiles: 1 }, notSecretPaths: [], historyActionIds: [] };
+        const change = { kind: 'not-secret' as const, paths: ['fixture.txt'] };
+        it('uses selected pinned direct HTTPS and only one original-intent POST', async () => {
+          annexClient._addConnectedSatelliteForTesting(fingerprint);
+          const calls: Array<{ url: string; options: https.RequestOptions; body: string }> = [];
+          vi.mocked(https.request).mockImplementation(((url: string, options: https.RequestOptions, callback: (res: unknown) => void) => {
+            const call = { url, options, body: '' }; calls.push(call);
+            return Object.assign(new EventEmitter(), { setTimeout: vi.fn(), destroy: vi.fn(), write: (bytes: string) => { call.body += bytes; },
+              end: () => {
+                const response = Object.assign(new EventEmitter(), { statusCode: 200, headers: {} }); callback(response);
+                response.emit('data', Buffer.from(JSON.stringify(options.method === 'POST' ? { state: 'completed' } : view))); response.emit('end');
+              } });
+          }) as never);
+          expect(await annexClient.requestHandoffPolicy(fingerprint, 'host-project', () => {})).toEqual(view);
+          expect(await annexClient.submitHandoffPolicy(fingerprint, intent, change, () => {})).toEqual({ state: 'completed' });
+          expect(calls.map(call => call.options.method)).toEqual(['GET', 'POST']);
+          expect(calls[0].url).toContain('/api/v1/projects/host-project/handoff-policy');
+          expect(calls[1].body).toBe(JSON.stringify({ intent, change }));
+          expect(calls[1].options).toMatchObject({ pinned: true });
+          expect(annexControl.request).not.toHaveBeenCalled();
+        });
+        it('keeps a lost accepted reverse submission status-only with no direct or legacy replay', async () => {
+          vi.mocked(annexControl.request)
+            .mockResolvedValueOnce({ status: 200, headers: {}, body: Buffer.from(JSON.stringify(view)) })
+            .mockRejectedValueOnce(new Error('offline_after_post'))
+            .mockResolvedValueOnce({ status: 200, headers: {}, body: Buffer.from('{"state":"unknown"}') });
+          expect(await annexClient.requestHandoffPolicy(fingerprint, 'host-project', () => {})).toEqual(view);
+          await expect(annexClient.submitHandoffPolicy(fingerprint, intent, change, () => {})).rejects.toThrow('offline_after_post');
+          expect(await annexClient.requestHandoffPolicyOutcome(fingerprint, intent, () => {})).toEqual({ state: 'unknown' });
+          expect(vi.mocked(annexControl.request).mock.calls.map(([, request]) => request.method)).toEqual(['GET', 'POST', 'GET']);
+          expect(vi.mocked(annexControl.request).mock.calls[1][1]).toMatchObject({ path: '/api/v1/project-handoff-policy/operations', body: JSON.stringify({ intent, change }) });
+          expect(https.request).not.toHaveBeenCalled();
+        });
+        it('withholds a late old-epoch reverse read before a save is possible', async () => {
+          vi.mocked(annexControl.request).mockImplementationOnce(async () => {
+            epoch++; devicesChanged(); return { status: 200, headers: {}, body: Buffer.from(JSON.stringify(view)) };
+          });
+          await expect(annexClient.requestHandoffPolicy(fingerprint, 'host-project', () => {})).rejects.toThrow();
+          expect(annexControl.request).toHaveBeenCalledOnce(); expect(https.request).not.toHaveBeenCalled();
+        });
+      });
       describe('pinned relationship controller transport', () => {
         const admission = { version: 1 as const, epoch: 'relationship-epoch', id: 'intent', expiresAt: 1000, token: 'original-ticket' };
         const capability = { version: 1, feature: 'relationship-controls', epoch: admission.epoch };
@@ -6710,6 +6782,16 @@ describe('annex-client', () => {
       vi.mocked(annexIdentity.computeFingerprint).mockImplementation((key: string) => (key === 'sat-pk' ? SAT_FP : 'other'));
       vi.mocked(annexTls.probePeerCertificate).mockResolvedValue({ certPem: 'PROBED-PEM', fingerprint: CERT_COLONS });
       answerPair(200, { token: 't', fingerprint: SAT_FP, publicKey: 'sat-pk', alias: 'Mini', icon: 'server', color: 'teal', tlsCertificateFingerprint: CERT_COLONS });
+    });
+
+    it('mints a fresh private saved incarnation on each accepted client-side pairing', async () => {
+      expect((await annexClient.pairWithLink(await link())).success).toBe(true);
+      const first = vi.mocked(annexPeers.addPeer).mock.calls[0][0], one = savedPairingIncarnation(first)!;
+      expect((await annexClient.pairWithLink(await link())).success).toBe(true);
+      const second = vi.mocked(annexPeers.addPeer).mock.calls[1][0], two = savedPairingIncarnation(second)!;
+      expect(one).toMatch(/^[a-f0-9]{32}$/); expect(two).toMatch(/^[a-f0-9]{32}$/); expect(two).not.toBe(one);
+      expect(JSON.stringify([posted, annexClient.getSatellite(SAT_FP), first, second])).not.toContain(one);
+      expect(JSON.stringify([posted, annexClient.getSatellite(SAT_FP), first, second])).not.toContain(two);
     });
 
     it('pairs from a link: PIN only to the certificate it names, binding sent, answer checked, pin stored', async () => {

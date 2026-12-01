@@ -639,6 +639,9 @@ export const IPC = {
     TERMINAL_DROP_CHUNK: 'annex-client:terminal-drop-chunk',
     TERMINAL_DROP_COMMIT: 'annex-client:terminal-drop-commit',
     TERMINAL_DROP_STATUS: 'annex-client:terminal-drop-status',
+    HANDOFF_POLICY_READ: 'annex-client:handoff-policy-read',
+    HANDOFF_POLICY_SUBMIT: 'annex-client:handoff-policy-submit',
+    HANDOFF_POLICY_STATUS: 'annex-client:handoff-policy-status',
   },
   GROUP_PROJECT: {
     CREATE: 'group-project:create',
