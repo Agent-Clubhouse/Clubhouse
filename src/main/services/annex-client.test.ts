@@ -823,6 +823,63 @@ describe('annex-client', () => {
     });
 
     describe('reverse Details admission', () => {
+      describe('pinned relationship controller transport', () => {
+        const admission = { version: 1 as const, epoch: 'relationship-epoch', id: 'intent', expiresAt: 1000, token: 'original-ticket' };
+        const capability = { version: 1, feature: 'relationship-controls', epoch: admission.epoch };
+        it('uses the selected pinned direct endpoint for capability and the single reviewed POST', async () => {
+          annexClient._addConnectedSatelliteForTesting(fingerprint);
+          const calls: Array<{ url: string; options: https.RequestOptions; body: string }> = [];
+          vi.mocked(https.request).mockImplementation(((url: string, options: https.RequestOptions, callback: (res: unknown) => void) => {
+            const call = { url, options, body: '' }; calls.push(call);
+            const request = Object.assign(new EventEmitter(), { setTimeout: vi.fn(), destroy: vi.fn(), write: (bytes: string) => { call.body += bytes; },
+              end: () => {
+                const response = Object.assign(new EventEmitter(), { statusCode: 200, headers: {} });
+                callback(response);
+                response.emit('data', Buffer.from(JSON.stringify(options.method === 'POST' ? { state: 'completed', changed: true } : capability)));
+                response.emit('end');
+              } });
+            return request;
+          }) as never);
+          expect(await annexClient.requestRelationshipSubmit(fingerprint, admission)).toEqual({ state: 'completed', changed: true });
+          expect(calls.map(call => call.options.method)).toEqual(['GET', 'POST']);
+          expect(calls[0].url).toContain('/api/v1/relationships/capabilities');
+          expect(calls[1].body).toBe(JSON.stringify({ admission }));
+          expect(calls[1].options).toMatchObject({ pinned: true });
+          expect(annexTls.createPinnedTlsClientOptions).toHaveBeenCalledWith(LOCAL_IDENTITY, { fingerprint: 'remaining-pin', certPem: 'remaining-certificate' });
+          expect(annexControl.request).not.toHaveBeenCalled();
+        });
+        it('submits once on the selected accepted reverse link and queries the original receipt with GET only', async () => {
+          vi.mocked(annexControl.request)
+            .mockResolvedValueOnce({ status: 200, headers: {}, body: Buffer.from(JSON.stringify(capability)) })
+            .mockResolvedValueOnce({ status: 202, headers: {}, body: Buffer.from('{"state":"pending"}') })
+            .mockResolvedValueOnce({ status: 200, headers: {}, body: Buffer.from('{"state":"unknown"}') });
+          expect(await annexClient.requestRelationshipSubmit(fingerprint, admission)).toEqual({ state: 'pending' });
+          expect(await annexClient.requestRelationshipStatus(fingerprint, admission)).toEqual({ state: 'unknown' });
+          expect(annexControl.request).toHaveBeenCalledTimes(3);
+          expect(annexControl.request).toHaveBeenNthCalledWith(2, fingerprint,
+            expect.objectContaining({ method: 'POST', path: '/api/v1/relationships/operations', body: JSON.stringify({ admission }) }),
+            expect.objectContaining({ maxResponseBytes: 2 * 1024 * 1024, timeoutMs: 10_000, signal: expect.any(AbortSignal) }));
+          expect(vi.mocked(annexControl.request).mock.calls[2][1]).toMatchObject({ method: 'GET', path: expect.stringContaining('/operations/intent?') });
+          expect(https.request).not.toHaveBeenCalled(); expect(https.get).not.toHaveBeenCalled();
+        });
+        it('retires the original reverse epoch during capability I/O without a mutation', async () => {
+          vi.mocked(annexControl.request).mockImplementationOnce(async () => {
+            epoch++; devicesChanged();
+            return { status: 200, headers: {}, body: Buffer.from(JSON.stringify(capability)) };
+          });
+          await expect(annexClient.requestRelationshipSubmit(fingerprint, admission)).rejects.toThrow();
+          expect(annexControl.request).toHaveBeenCalledOnce(); expect(https.request).not.toHaveBeenCalled();
+        });
+        it('does not retry a lost reverse submission or send a legacy operation', async () => {
+          vi.mocked(annexControl.request)
+            .mockResolvedValueOnce({ status: 200, headers: {}, body: Buffer.from(JSON.stringify(capability)) })
+            .mockRejectedValueOnce(new Error('connection_lost_after_submission'));
+          await expect(annexClient.requestRelationshipSubmit(fingerprint, admission)).rejects.toThrow();
+          expect(annexControl.request).toHaveBeenCalledTimes(2);
+          expect(vi.mocked(annexControl.request).mock.calls.filter(([, request]) => request.method === 'POST')).toHaveLength(1);
+          expect(https.request).not.toHaveBeenCalled();
+        });
+      });
       const agentId = 'details /agent';
       const details = (): RemoteAgentDetails => ({
         version: 1, agentId, readOnly: true, readAt: 1, providerId: 'test', running: false,
@@ -5271,6 +5328,74 @@ describe('annex-client', () => {
         finish!();
         await rejection;
         expect(requests).toHaveLength(1);
+      });
+    });
+
+    describe('per-agent helper template option1 H transport', () => {
+      const target = { projectId: 'project', agentId: 'agent' };
+      const view = { version: 1, target, revision: 'a'.repeat(64), value: null, primaryValue: null, appDefault: { id: 'default', name: 'Default' }, templates: [{ id: 'default', name: 'Default' }, { id: 'chosen', name: 'Chosen' }] };
+      const change = { target, revision: view.revision, expected: null, value: 'chosen' };
+      const admission = () => ({ operation: crypto.randomUUID(), admission: 'a'.repeat(64) });
+      beforeEach(() => { vi.mocked(annexPeers.getPeer).mockReturnValue({ fingerprint: FP, role: 'satellite', kind: 'desktop', tlsCertificateFingerprint: 'pin' } as never); });
+      it('uses pinned dedicated routes and retains cache-applied/persistence-unknown across GET-only recovery', async () => {
+        const ticket = admission(), outcome = { ...ticket, target, state: 'settled', applied: true, persistence: 'unknown' };
+        answers.push({ status: 200, body: view }, { status: 200, body: ticket }, { status: 202, body: outcome }, { status: 200, body: outcome });
+        expect(await annexClient.requestAgentHelperTemplate(FP, target)).toEqual(view);
+        await annexClient.admitAgentHelperTemplate(FP, change);
+        expect(await annexClient.submitAgentHelperTemplate(FP, target, ticket)).toMatchObject({ applied: true, persistence: 'unknown' });
+        await expect(annexClient.submitAgentHelperTemplate(FP, target, ticket)).rejects.toThrow('agent_helper_template_transport_retired');
+        expect(await annexClient.requestAgentHelperTemplateOutcome(FP, target, ticket.operation)).toMatchObject({ applied: true, persistence: 'unknown' });
+        expect(requests.map(r => [r.method, new URL(r.url).pathname])).toEqual([
+          ['GET', '/api/v1/projects/project/agents/agent/helper-template'], ['POST', '/api/v1/projects/project/agents/agent/helper-template/reviews'],
+          ['POST', '/api/v1/agent-helper-template/operations'], ['GET', `/api/v1/agent-helper-template/operations/${ticket.operation}`],
+        ]);
+        expect(requests[1].body).toEqual({ revision: view.revision, expected: null, value: 'chosen' });
+      });
+      it('retains original transport generation even without a renderer refresh before submit', async () => {
+        const ticket = admission(); answers.push({ status: 200, body: ticket }); await annexClient.admitAgentHelperTemplate(FP, change);
+        annexClient._addConnectedSatelliteForTesting(FP);
+        await expect(annexClient.submitAgentHelperTemplate(FP, target, ticket)).rejects.toThrow('agent_helper_template_transport_retired'); expect(requests).toHaveLength(1);
+      });
+      it('rejects cross-target submit and malformed/mismatched readback without another POST', async () => {
+        const ticket = admission(); answers.push({ status: 200, body: ticket }, { status: 200, body: { ...view, target: { ...target, agentId: 'other' } } });
+        await annexClient.admitAgentHelperTemplate(FP, change);
+        await expect(annexClient.submitAgentHelperTemplate(FP, { ...target, agentId: 'other' }, ticket)).rejects.toThrow('agent_helper_template_transport_retired');
+        await expect(annexClient.requestAgentHelperTemplate(FP, target)).rejects.toThrow('agent_helper_template_invalid_response'); expect(requests).toHaveLength(2);
+      });
+      it('reports older-host refusal without private host error text or a local fallback', async () => {
+        answers.push({ status: 404, body: { error: '/private/native/path' } });
+        await expect(annexClient.requestAgentHelperTemplate(FP, target)).rejects.toThrow('agent_helper_template_not_supported_or_outcome_unknown'); expect(requests).toHaveLength(1);
+      });
+    });
+
+    describe('P human pairing recovery transport', () => {
+      const host = Array(16).fill('ab').join(':'), pin = 'a'.repeat(64);
+      const code = () => ({ version: 1, pairingUrl: `clubhousego://pair?v=1&host=fixture.invalid&port=7443&id=${encodeURIComponent(host)}&cert=${pin}&pin=000000&name=Fixture`,
+        pairingHosts: ['fixture.invalid'], port: 7443, expiresAt: Date.now() + 100_000 });
+      beforeEach(() => {
+        annexClient._addConnectedSatelliteForTesting(host);
+        vi.mocked(annexPeers.getPeer).mockReturnValue({ fingerprint: host, role: 'satellite', kind: 'desktop', tlsCertificateFingerprint: pin } as never);
+      });
+      it('uses one pinned POST and returns only a matching bounded code', async () => {
+        answers.push({ status: 200, body: { outcome: 'ready', code: code() } });
+        expect((await annexClient.requestPairingRecovery(host, { version: 1, action: 'show-code' })).outcome).toBe('ready');
+        expect(requests).toHaveLength(1); expect(requests[0].method).toBe('POST');
+        expect(new URL(requests[0].url).pathname).toBe('/api/v1/annex/pairing/recovery');
+      });
+      it('does not disclose a wrong certificate link or retry an unsupported host', async () => {
+        answers.push({ status: 200, body: { outcome: 'ready', code: { ...code(), pairingUrl: code().pairingUrl.replace(pin, 'b'.repeat(64)) } } }, { status: 404, body: {} });
+        await expect(annexClient.requestPairingRecovery(host, { version: 1, action: 'show-code' })).rejects.toThrow('pairing_recovery_unconfirmed');
+        await expect(annexClient.requestPairingRecovery(host, { version: 1, action: 'show-code' })).rejects.toThrow('pairing_recovery_unconfirmed');
+        expect(requests).toHaveLength(2);
+      });
+      it('retires a deferred original-pairing response without submitting again', async () => {
+        let release!: () => void;
+        answers.push({ status: 200, body: { outcome: 'ready', code: code() }, hold: done => { release = done; } });
+        const pending = annexClient.requestPairingRecovery(host, { version: 1, action: 'show-code' });
+        const rejected = expect(pending).rejects.toThrow();
+        await vi.waitFor(() => expect(release).toBeTypeOf('function'));
+        vi.mocked(annexPeers.getPeer).mockReturnValue({ fingerprint: host, role: 'satellite', kind: 'desktop', tlsCertificateFingerprint: pin, pairingId: 'replacement' } as never);
+        release(); await rejected; expect(requests).toHaveLength(1);
       });
     });
 

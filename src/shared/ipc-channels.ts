@@ -624,8 +624,14 @@ export const IPC = {
     /** Give an agent lead or admin on a satellite group project (#3360). */
     GP_SET_ROLE: 'annex-client:gp-set-role',
     HOST_AVAILABILITY: 'annex-client:host-availability',
+    AGENT_HELPER_TEMPLATE: 'annex-client:agent-helper-template',
     STARTUP_STATUS: 'annex-client:startup-status',
+    RELATIONSHIP_VIEW: 'annex-client:relationship-view',
+    RELATIONSHIP_ADMIT: 'annex-client:relationship-admit',
+    RELATIONSHIP_SUBMIT: 'annex-client:relationship-submit',
+    RELATIONSHIP_STATUS: 'annex-client:relationship-status',
     SOUND_PACK_IMPORTS: 'annex-client:sound-pack-imports',
+    PAIRING_RECOVERY: 'annex-client:pairing-recovery',
   },
   GROUP_PROJECT: {
     CREATE: 'group-project:create',

@@ -23,14 +23,20 @@ vi.mock('../services/annex-peers', () => ({
 vi.mock('../util/ipc-broadcast', () => ({ onWindowBroadcast: () => () => {}, broadcastToAllWindows: vi.fn() }));
 
 vi.mock('../services/annex-client', () => ({
+  requestAgentHelperTemplate: vi.fn(async () => ({})), admitAgentHelperTemplate: vi.fn(async () => ({})), submitAgentHelperTemplate: vi.fn(async () => ({})), requestAgentHelperTemplateOutcome: vi.fn(async () => ({})),
   requestHelperSettings: vi.fn(async () => ({})), requestHelperSettingsAdmission: vi.fn(async () => ({ operation: 'fixture', admission: 'inert' })),
   submitHelperSettingsIntent: vi.fn(async () => ({ state: 'completed' })), requestHelperSettingsOutcome: vi.fn(async () => ({ state: 'completed' })),
   requestSoundPackImportCapabilities: vi.fn(async () => ({ supported: true })), requestSoundPackImportCatalog: vi.fn(async () => ({ packs: [] })),
   reviewSoundPackImport: vi.fn(async () => ({ operation: 'inert' })), submitSoundPackImport: vi.fn(async () => ({ state: 'pending' })),
   requestSoundPackImportOutcome: vi.fn(async () => ({ state: 'completed' })),
+  requestPairingRecovery: vi.fn(),
   requestActionsCatalog: vi.fn(async () => ({ actions: [] })), requestActionsHistory: vi.fn(async () => []),
   requestActionsAdmission: vi.fn(async () => ({ operation: 'fixture', admission: 'inert-host-admission' })),
   submitActionsIntent: vi.fn(async () => ({ state: 'completed' })), requestActionsOutcome: vi.fn(async () => ({ state: 'completed' })),
+  requestRelationshipView: vi.fn(async () => ({})),
+  requestRelationshipAdmit: vi.fn(async () => ({})),
+  requestRelationshipSubmit: vi.fn(async () => ({ state: 'unknown' })),
+  requestRelationshipStatus: vi.fn(async () => ({ state: 'unknown' })),
   requestMarketplaceCatalog: vi.fn(async () => ({ protocol: 1, entries: [] })),
   requestMarketplaceSubmit: vi.fn(async () => ({ state: 'running' })),
   requestMarketplaceStatus: vi.fn(async () => ({ state: 'installed' })),
@@ -103,6 +109,42 @@ describe('annex-client-handlers', () => {
     const annexClient = await import('../services/annex-client');
     const annexServer = await import('../services/annex-server');
     expect(annexClient.setOwnListenerPortsProvider).toHaveBeenCalledWith(annexServer.liveListenerPorts);
+  });
+
+  describe('selected-host relationship human boundary', () => {
+    const selection = { projectId: 'p', agentId: 'a' };
+    const admission = { version: 1, epoch: 'host-epoch', id: 'original-intent', expiresAt: 1234, token: 'host-ticket' };
+    const action = { kind: 'remove-source', fromId: 'a', toId: 'b', source: 'card_link' };
+    const frame = {}; const event = { senderFrame: frame, sender: { mainFrame: frame } };
+    it('carries the selected host, signed read and admission without changing their identity', async () => {
+      await handlers.get(IPC.ANNEX_CLIENT.RELATIONSHIP_VIEW)!(event, 'selected-host', selection);
+      await handlers.get(IPC.ANNEX_CLIENT.RELATIONSHIP_ADMIT)!(event, 'selected-host', selection, 'original-read', action);
+      await handlers.get(IPC.ANNEX_CLIENT.RELATIONSHIP_SUBMIT)!(event, 'selected-host', admission);
+      await handlers.get(IPC.ANNEX_CLIENT.RELATIONSHIP_STATUS)!(event, 'selected-host', admission);
+      expect(annexClient.requestRelationshipView).toHaveBeenCalledWith('selected-host', selection);
+      expect(annexClient.requestRelationshipAdmit).toHaveBeenCalledWith('selected-host', selection, 'original-read', action);
+      expect(annexClient.requestRelationshipSubmit).toHaveBeenCalledExactlyOnceWith('selected-host', admission);
+      expect(annexClient.requestRelationshipStatus).toHaveBeenCalledExactlyOnceWith('selected-host', admission);
+    });
+    it.each([
+      [IPC.ANNEX_CLIENT.RELATIONSHIP_VIEW, [selection]],
+      [IPC.ANNEX_CLIENT.RELATIONSHIP_ADMIT, [selection, 'original-read', action]],
+      [IPC.ANNEX_CLIENT.RELATIONSHIP_SUBMIT, [admission]],
+      [IPC.ANNEX_CLIENT.RELATIONSHIP_STATUS, [admission]],
+    ])('refuses subframes before delegating %s', (channel, args) => {
+      expect(() => handlers.get(channel)!({ ...event, senderFrame: {} }, 'selected-host', ...args)).toThrow('main-frame human UI');
+      expect(annexClient.requestRelationshipView).not.toHaveBeenCalled();
+      expect(annexClient.requestRelationshipAdmit).not.toHaveBeenCalled();
+      expect(annexClient.requestRelationshipSubmit).not.toHaveBeenCalled();
+      expect(annexClient.requestRelationshipStatus).not.toHaveBeenCalled();
+    });
+    it('rejects missing app windows and strict unsupported wire shapes without a request', () => {
+      vi.mocked(BrowserWindow.fromWebContents).mockReturnValueOnce(null);
+      expect(() => handlers.get(IPC.ANNEX_CLIENT.RELATIONSHIP_VIEW)!(event, 'selected-host', selection)).toThrow('main-frame human UI');
+      expect(() => handlers.get(IPC.ANNEX_CLIENT.RELATIONSHIP_ADMIT)!(event, 'selected-host', selection, 'original-read', { ...action, source: 'helper' })).toThrow('invalid_relationship_action');
+      expect(() => handlers.get(IPC.ANNEX_CLIENT.RELATIONSHIP_SUBMIT)!(event, 'selected-host', { ...admission, replay: true })).toThrow('invalid_relationship_admission');
+      expect(annexClient.requestRelationshipView).not.toHaveBeenCalled(); expect(annexClient.requestRelationshipSubmit).not.toHaveBeenCalled();
+    });
   });
 
   it('keeps the dedicated marketplace IPC scoped to a local top-level human surface and selected host', async () => {
@@ -180,6 +222,20 @@ describe('annex-client-handlers', () => {
     await expect(handler({ ...event, senderFrame: {} }, 'selected-host', 'submit', intent)).rejects.toThrow('helper_settings_human_window_required');
     expect(annexClient.submitHelperSettingsIntent).toHaveBeenCalledTimes(1);
     await handler(event, 'selected-host', 'status', 'fixture'); expect(annexClient.requestHelperSettingsOutcome).toHaveBeenCalledWith('selected-host', 'fixture');
+  });
+
+  it('per-agent helper template option1 H requires main-frame human authority and single-field typed input', async () => {
+    const frame = {}, event = { sender: { mainFrame: frame }, senderFrame: frame }, target = { projectId: 'project', agentId: 'agent' };
+    const handler = handlers.get(IPC.ANNEX_CLIENT.AGENT_HELPER_TEMPLATE)!;
+    await handler(event, 'host', 'read', target); expect(annexClient.requestAgentHelperTemplate).toHaveBeenCalledWith('host', target);
+    const change = { target, revision: 'a'.repeat(64), expected: null, value: 'chosen' };
+    await handler(event, 'host', 'admit', change); expect(annexClient.admitAgentHelperTemplate).toHaveBeenCalledWith('host', change);
+    await expect(handler({ ...event, senderFrame: {} }, 'host', 'admit', change)).rejects.toThrow('agent_helper_template_human_window_required');
+    await expect(handler(event, 'host', 'admit', { ...change, settings: { access: 'full_access' } })).rejects.toThrow('agent_helper_template_invalid');
+    const admission = { operation: 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa', admission: 'a'.repeat(64) };
+    await handler(event, 'host', 'submit', { target, ...admission });
+    await handler(event, 'host', 'status', { target, operation: admission.operation });
+    expect(annexClient.submitAgentHelperTemplate).toHaveBeenCalledTimes(1); expect(annexClient.requestAgentHelperTemplateOutcome).toHaveBeenCalledWith('host', target, admission.operation);
   });
 
   it('HOST15 limits sound import to main-frame humans and parsed recognized files without a local picker fallback', async () => {
@@ -619,6 +675,23 @@ describe('annex-client-handlers', () => {
     await expect(handler({ sender, senderFrame: sender.mainFrame }, 'host')).rejects.toThrow('startup_human_window_required');
     expect(startupProbe).not.toHaveBeenCalled();
   });
+
+  it('pairing recovery requires the original human frame and discards late secrets on window retirement', async () => {
+    const sender = Object.assign(new EventEmitter(), { mainFrame: {} });
+    vi.mocked(BrowserWindow.fromWebContents).mockReturnValue({ isDestroyed: () => false } as never);
+    const handler = handlers.get(IPC.ANNEX_CLIENT.PAIRING_RECOVERY)!;
+    await expect(handler({ sender, senderFrame: {} }, 'host', { version: 1, action: 'show-code' })).rejects.toThrow('pairing_recovery_human_window_required');
+    let release!: () => void; let signal!: AbortSignal;
+    vi.mocked(annexClient.requestPairingRecovery).mockImplementationOnce(async (_host, _request, value) => {
+      signal = value!; await new Promise<void>(resolve => { release = resolve; }); return { outcome: 'unconfirmed' };
+    });
+    const pending = handler({ sender, senderFrame: sender.mainFrame }, 'host', { version: 1, action: 'show-code' });
+    const rejected = expect(pending).rejects.toThrow('pairing_recovery_human_window_required');
+    await vi.waitFor(() => expect(release).toBeTypeOf('function'));
+    sender.emit('destroyed'); expect(signal.aborted).toBe(true); release(); await rejected;
+    expect(sender.listenerCount('destroyed')).toBe(0); expect(sender.listenerCount('did-start-navigation')).toBe(0);
+  });
+
 });
 
 

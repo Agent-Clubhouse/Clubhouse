@@ -38,8 +38,8 @@ it('binds same-name files to the selected remote project/worktree and ignores an
 });
 
 it('surfaces oversized drafts before a host write is sent', async () => {
-  const draft = 'é'.repeat(262145);
+  const draft = 'é'.repeat(4194305);
   await expect(remoteFiles('host', 'p').writeFile('same.txt', draft)).rejects.toThrow('host file is unchanged');
   expect(window.clubhouse.annexClient.fileOperation).not.toHaveBeenCalled();
-  expect(draft).toHaveLength(262145);
+  expect(draft).toHaveLength(4194305);
 });

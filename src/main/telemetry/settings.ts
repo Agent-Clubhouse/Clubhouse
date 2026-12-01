@@ -23,6 +23,7 @@
  * an opt-out made in one, or a flag that can't be verified should keep from running.
  */
 import * as fs from 'fs';
+import { peekStoredSettingsSync, type SettingsCommitPrecondition } from '../services/settings-store';
 import { app } from 'electron';
 import { createManagedSettings } from '../services/managed-settings';
 import * as experimentalSettings from '../services/experimental-settings';
@@ -398,8 +399,8 @@ export function exportPermitted(settings: TelemetrySettings): boolean {
  * destination on. Rejects if the flag can't be saved, and the opt-in must then
  * fail, or the next launch would take it for an older build's opt-out.
  */
-export function recordExportOptIn(): Promise<void> {
-  return experimentalSettings.setStoredFlag(LEGACY_EXPERIMENT_FLAG, true);
+export function recordExportOptIn(precondition?: SettingsCommitPrecondition): Promise<void> {
+  return experimentalSettings.setStoredFlag(LEGACY_EXPERIMENT_FLAG, true, precondition);
 }
 
 /** `opted_out`: a saved false switched this install off. `suspended` and `resumed`: the saved flag paused it, or let it go on. */
@@ -440,8 +441,14 @@ export const getTelemetrySettings = managed.store.get;
  * one reads as the defaults, unmigrated) would otherwise have its first opt-in
  * undone by these migrations on the next launch.
  */
-export function updateTelemetrySettings(fn: (current: TelemetrySettings) => TelemetrySettings): Promise<TelemetrySettings> {
-  return managed.store.update((current) => ({ ...fn(current), developerRule: DEVELOPER_RULE, exportGraduation: EXPORT_GRADUATION }));
+export function updateTelemetrySettings(fn: (current: TelemetrySettings) => TelemetrySettings, precondition?: SettingsCommitPrecondition): Promise<TelemetrySettings> {
+  return managed.store.update((current) => {
+    const primary = precondition ? peekStoredSettingsSync(TELEMETRY_SETTINGS.filename) : undefined;
+    const base = primary && primary !== 'unreadable'
+      ? applySavedFlag(graduateExport(migrateTelemetrySettings(primary === 'missing' ? {} : { ...primary }), readLegacyExportGate()), readSavedFlagState())
+      : current;
+    return { ...fn(base), developerRule: DEVELOPER_RULE, exportGraduation: EXPORT_GRADUATION };
+  }, precondition);
 }
 
 /**
