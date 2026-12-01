@@ -1,4 +1,4 @@
-import type { UpdateRecovery } from '../../shared/annex-update-recovery';
+import { summarizeUpdateRecoveryAgents, type UpdateRecovery } from '../../shared/annex-update-recovery';
 import { OperationReceipts, operationIntentHash } from './operation-receipts';
 import { OPERATION_RECEIPT_FIELD, OPERATION_REFUSAL_HEADER } from '../../shared/operation-receipt';
 import type { OperationReply } from '../../shared/operation-receipt';
@@ -6066,7 +6066,7 @@ async function handleUpdateRecoveryRoute(ctx: AnnexRouteContext): Promise<void> 
   const payload: UpdateRecovery = {
     version: 1, epoch: mobileCommands.epoch, machine, snapshotVersions: SNAPSHOT_VERSIONS,
     update: getAppUpdateStatus(),
-    approval: row?.update ? { requestId: row.requestId, version: row.update.version, workingAgents: row.update.workingAgents, expiresAt: row.expiresAt, answers: row.answers } : null,
+    approval: row?.update ? { requestId: row.requestId, version: row.update.version, ...summarizeUpdateRecoveryAgents(row.update.workingAgents), expiresAt: row.expiresAt, answers: row.answers } : null,
   };
   sendJson(ctx.res, 200, payload);
 }

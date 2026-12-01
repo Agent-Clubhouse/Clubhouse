@@ -2195,7 +2195,7 @@ describe('annex-client', () => {
     expect(annexClient.getSatellite(fingerprint)?.state).toBe('disconnected');
     const posts: Record<string, unknown>[] = [];
     const state = { version: 1, epoch: 'recovery-epoch', machine: { fingerprint, name: 'Host' }, snapshotVersions: { min: 99, max: 99 },
-      update: { state: 'ready', currentVersion: '1', availableVersion: '2' },
+      update: { state: 'ready', currentVersion: '1', availableVersion: '2', downloadProgress: 100, reason: null, request: null },
       approval: { requestId: 'update-only', version: '2', workingAgents: [], expiresAt: '2099-01-01', answers: ['allow_once', 'decline'] } };
     vi.mocked(https.request).mockImplementation(((url: string, options: { method: string }, cb: (res: unknown) => void) => {
       const req = new EventEmitter() as any;
@@ -2220,6 +2220,14 @@ describe('annex-client', () => {
     await expect(annexClient.requestUpdateRecovery(fingerprint, { kind: 'answer', requestId: 'other-grant', choice: 'decline' })).rejects.toThrow('expired or changed');
     await expect(annexClient.postToMachine(fingerprint, '/api/v1/mobile/commands', { type: 'agent.start' })).rejects.toThrow('not connected');
     expect(posts).toHaveLength(2);
+    annexClient.connect(fingerprint);
+    expect(annexClient.getSatellite(fingerprint)?.state).toBe('connecting');
+    expect(await annexClient.requestUpdateRecovery(fingerprint)).toMatchObject({ epoch: 'recovery-epoch' });
+    await expect(annexClient.postToMachine(fingerprint, '/api/v1/mobile/commands', { type: 'agent.start' })).rejects.toThrow('not connected');
+    // Malformed pinned-host responses must never reach the renderer or authorize an answer.
+    Object.assign(state, { snapshotVersions: null });
+    await expect(annexClient.requestUpdateRecovery(fingerprint, { kind: 'answer', requestId: 'update-only', choice: 'decline' })).rejects.toThrow('Invalid host update recovery response');
+    expect(posts).toHaveLength(2);
     vi.mocked(annexPeers.getPeer).mockReturnValue(undefined);
     await expect(annexClient.requestUpdateRecovery(fingerprint)).rejects.toThrow();
   });
@@ -2231,7 +2239,7 @@ describe('annex-client', () => {
     annexClient._addConnectedSatelliteForTesting(fingerprint);
     annexClient._receiveSatelliteMessageForTesting(fingerprint, { type: 'snapshot:incompatible', payload: { min: 99, max: 99 } });
     const state = { version: 1, epoch: 'epoch', machine: { fingerprint, name: 'Host' }, snapshotVersions: { min: 99, max: 99 },
-      update: { state: 'ready', currentVersion: '1', availableVersion: '2', request: null },
+      update: { state: 'ready', currentVersion: '1', availableVersion: '2', downloadProgress: 100, reason: null, request: null },
       approval: { requestId: 'update', version: '2', workingAgents: [], expiresAt: '2099-01-01', answers: ['allow_once'] } };
     let reads = 0;
     const posts: Record<string, unknown>[] = [];

@@ -4710,6 +4710,27 @@ describe('annex-server', () => {
     expect((await request(port, 'POST', route, { type: 'agent.start' })).status).toBe(404);
   });
 
+  it('bounds recovery working agents without changing the approval or its actual total', async () => {
+    const grants = await import('./mobile-grant-requests');
+    const agents = Array.from({ length: 1000 }, (_, i) => ({ agentId: `agent-${i}`, name: 'Builder'.repeat(100) }));
+    const rows = vi.spyOn(grants, 'buildMobileGrantRequests').mockReturnValue([{
+      projectId: '__app__', requestId: 'update-many', update: { version: '2', workingAgents: agents },
+      expiresAt: '2099-01-01', answers: ['allow_once', 'decline'],
+    }] as ReturnType<typeof grants.buildMobileGrantRequests>);
+    try {
+      vi.mocked(annexIdentity.getIdentity).mockReturnValue({ publicKey: 'fixture', privateKey: 'fixture', fingerprint: 'aa:bb:cc', createdAt: '2026-01-01' });
+      const { port } = await startAndPair();
+      const response = await request(port, 'GET', '/api/v1/annex/update-recovery');
+      expect(response.status).toBe(200);
+      const body = JSON.parse(response.body);
+      expect(body.approval).toMatchObject({ requestId: 'update-many', workingAgentCount: 1000, answers: ['allow_once', 'decline'] });
+      expect(body.approval.workingAgents).toHaveLength(50);
+      expect(body.approval.workingAgents[0].name).toHaveLength(160);
+      expect(Buffer.byteLength(response.body)).toBeLessThan(128 * 1024);
+      expect(agents).toHaveLength(1000);
+    } finally { rows.mockRestore(); }
+  });
+
   it('serves create options per registered project', async () => {
     vi.mocked(projectStore.list).mockReturnValue([{ id: 'p', name: 'Project', path: '/test/project' }] as never);
     const { port, token } = await startAndPair();
