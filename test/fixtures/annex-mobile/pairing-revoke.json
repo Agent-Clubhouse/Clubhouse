@@ -1,4 +1,5 @@
 {
+  "note": "Review handles are sensitive, single-use and expire after 60 seconds. A fresh GET is required before an explicit v1 retry. A new legacy bodyless request captures current pairing anew and has no durable replay identity. No extra human confirmation is required.",
   "persistent": {
     "request": {
       "method": "DELETE",
@@ -6,9 +7,62 @@
     },
     "response": {
       "body": {
-        "error": "persistent_pairing_requires_desktop"
+        "epoch": "00000000-0000-4000-8000-000000000001",
+        "pairingMode": "persistent",
+        "revoked": true,
+        "version": 1
+      },
+      "status": 200
+    }
+  },
+  "replay": {
+    "request": {
+      "body": {
+        "review": "00000000-0000-4000-8000-000000000037",
+        "version": 1
+      },
+      "method": "DELETE",
+      "path": "/api/v1/mobile/pairing"
+    },
+    "response": {
+      "body": {
+        "error": "pairing_review_required"
       },
       "status": 409
+    }
+  },
+  "review": {
+    "request": {
+      "method": "GET",
+      "path": "/api/v1/mobile/pairing"
+    },
+    "response": {
+      "body": {
+        "expiresInMs": 60000,
+        "pairingMode": "persistent",
+        "review": "00000000-0000-4000-8000-000000000037",
+        "version": 1
+      },
+      "status": 200
+    }
+  },
+  "reviewed": {
+    "request": {
+      "body": {
+        "review": "00000000-0000-4000-8000-000000000037",
+        "version": 1
+      },
+      "method": "DELETE",
+      "path": "/api/v1/mobile/pairing"
+    },
+    "response": {
+      "body": {
+        "epoch": "00000000-0000-4000-8000-000000000001",
+        "pairingMode": "persistent",
+        "revoked": true,
+        "version": 1
+      },
+      "status": 200
     }
   }
 }

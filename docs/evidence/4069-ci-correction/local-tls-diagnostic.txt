@@ -1,0 +1,33 @@
+(!) Your Vite config uses features that are unsupported by `configLoader: 'native'`, which is planned to become the default in a future major version of Vite:
+  - ESM syntax in a file loaded as CommonJS (vitest.config.ts:1:1). Use a `.mjs` extension or set `"type": "module"` in the closest package.json
+Set `VITE_CONFIG_NATIVE_IGNORE_WARNING=true` to suppress this warning.
+
+ RUN  v4.1.12 /Users/masonallen/source/Clubhouse/.clubhouse/agents/WorktreeGit4001
+
+ ❯ |main| src/main/services/annex-server.test.ts (818 tests | 1 failed | 817 skipped) 275ms
+       × binds HTTPS PIN pairing to the real client certificate and rejects same-CN impersonation 274ms
+
+⎯⎯⎯⎯⎯⎯⎯ Failed Tests 1 ⎯⎯⎯⎯⎯⎯⎯
+
+ FAIL  |main| src/main/services/annex-server.test.ts > annex-server > mobile transport contract > binds HTTPS PIN pairing to the real client certificate and rejects same-CN impersonation
+AssertionError: {"status":404,"body":{"version":1,"commandId":"tls-command","epoch":"137eab52-3d6d-4015-847b-2140ab4a759e","status":"rejected","error":{"code":"project_not_found","message":"project_not_found"}}}: expected 'rejected' to be 'completed' // Object.is equality
+
+Expected: "completed"
+Received: "rejected"
+
+ ❯ src/main/services/annex-server.test.ts:4879:62
+    4877|         expect.objectContaining({ assertAuthorized: expect.any(Functio…
+    4878|       const accepted = await secureRequest('POST', commandReceiptFixtu…
+    4879|       expect(accepted.body.status, JSON.stringify(accepted)).toBe('com…
+       |                                                              ^
+    4880|       const lookup = '/api/v1/mobile/command-receipt?' + new URLSearch…
+    4881|       expect(await secureRequest('GET', lookup, undefined)).toEqual({
+
+⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯[1/1]⎯
+
+
+ Test Files  1 failed (1)
+      Tests  1 failed | 817 skipped (818)
+   Start at  02:34:17
+   Duration  1.95s (transform 1.28s, setup 6ms, import 1.57s, tests 275ms, environment 0ms)
+

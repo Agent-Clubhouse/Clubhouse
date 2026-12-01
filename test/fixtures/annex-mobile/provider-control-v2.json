@@ -8619,7 +8619,25 @@
           "path": "/api/v1/app/settings",
           "version": 1,
           "writes": [
-            "richChatContent"
+            "richChatContent",
+            "experimental.chat",
+            "experimental.richChatContent",
+            "experimental.themeGradients",
+            "experimental.newChrome",
+            "experimental.goobers",
+            "experimental.dispatcherDebug",
+            "experimental.antigravityProvider",
+            "annex.on",
+            "annex.loopbackOnly",
+            "annex.acceptHandoffs",
+            "annex.alias",
+            "annex.color",
+            "annex.reachableAs",
+            "telemetry.azure.enabled",
+            "telemetry.otlp.enabled",
+            "telemetry.framebriar.enabled",
+            "app.restart",
+            "annex.reset"
           ]
         },
         "appUpdate": {
@@ -8930,6 +8948,21 @@
           "version": 1
         },
         "pairing": {
+          "recovery": {
+            "actions": [
+              "show-code",
+              "allow-pairing"
+            ],
+            "method": "POST",
+            "path": "/api/v1/annex/pairing/recovery",
+            "version": 1
+          },
+          "selfRevoke": {
+            "method": "DELETE",
+            "reviewPath": "/api/v1/mobile/pairing",
+            "reviewTtlMs": 60000,
+            "version": 1
+          },
           "sessionRevokePath": "/api/v1/mobile/pairing"
         },
         "permissions": {
