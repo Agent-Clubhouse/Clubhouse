@@ -25,6 +25,8 @@ beforeEach(() => {
   vi.clearAllMocks();
   clearAgentIconIntentsForTesting();
   window.clubhouse.annexClient.agentIconRead = vi.fn(async (_host, target) => ({ version: 1, target, revision: 'b'.repeat(64), hasImage: false, emoji: null, editable: true }));
+  window.clubhouse.annexClient.agentInstructionsRead = vi.fn().mockRejectedValue(new Error('agent_instructions_not_supported_or_outcome_unknown'));
+  window.clubhouse.annexClient.agentInstructionsReview = vi.fn(); window.clubhouse.annexClient.agentInstructionsSubmit = vi.fn(); window.clubhouse.annexClient.agentInstructionsOutcome = vi.fn();
   useAgentSettingsPages.getState().reset();
   useAgentStore.setState({ agentSettingsOpenFor: agent.id, closeAgentSettings: close });
   useAnnexClientStore.setState({ satellites: [{ id: 'sat', fingerprint: 'sat', alias: 'Studio', state: 'connected' }] as never });
@@ -37,6 +39,29 @@ beforeEach(() => {
 const show = () => render(<RemoteAgentSettingsView agent={agent} />);
 
 describe('remote agent settings edits', () => {
+  it('mounts the selected-host instruction controller with the normal unsaved-changes guard and preserves other setting paths', async () => {
+    const target = { projectId: 'p1', agentId: 'a1' }, content = 'Existing selected-host instructions';
+    const source = { version: 1 as const, target, revision: 'a'.repeat(64), readProof: 'b'.repeat(64), content, provider: 'codex-cli', relative: 'AGENTS.md', scope: 'shared-project-root' as const, editable: true };
+    const proposed = { operation: 'a'.repeat(36), admission: 'c'.repeat(64), summary: { provider: source.provider, relative: source.relative, scope: source.scope, content: 'Human file edit' } };
+    window.clubhouse.annexClient.agentInstructionsRead = vi.fn().mockResolvedValue(source);
+    window.clubhouse.annexClient.agentInstructionsReview = vi.fn().mockResolvedValue(proposed);
+    window.clubhouse.annexClient.agentInstructionsSubmit = vi.fn().mockResolvedValue({ operation: proposed.operation, subject: target, state: 'settled', applied: true, result: { saved: true } });
+    const localRead = vi.spyOn(window.clubhouse.agentSettings, 'readInstructions'), localWrite = vi.spyOn(window.clubhouse.agentSettings, 'saveInstructions');
+    show(); await screen.findByLabelText('Instructions');
+    expect(window.clubhouse.annexClient.agentInstructionsRead).toHaveBeenCalledWith('sat', target);
+    fireEvent.change(screen.getByLabelText('Instructions'), { target: { value: 'Human file edit' } });
+    expect(useAgentSettingsPages.getState().dirtyPages).toEqual(['instructions']); expect(screen.getByLabelText('CLI ID')).toBeDisabled();
+    fireEvent.click(screen.getByRole('button', { name: 'Close' }));
+    await screen.findByText('Leave with unsaved changes?'); fireEvent.click(screen.getByRole('button', { name: 'Cancel' }));
+    expect(screen.getByLabelText('Instructions')).toHaveValue('Human file edit'); expect(close).not.toHaveBeenCalled();
+    vi.mocked(window.clubhouse.annexClient.agentInstructionsRead).mockResolvedValue({ ...source, revision: 'd'.repeat(64), content: 'Human file edit' });
+    fireEvent.click(screen.getByRole('button', { name: 'Save instructions' }));
+    await screen.findByText('The host applied the instructions change.');
+    await waitFor(() => expect(useAgentSettingsPages.getState().dirtyPages).toEqual([]));
+    expect(window.clubhouse.annexClient.agentInstructionsReview).toHaveBeenCalledExactlyOnceWith('sat', { target, revision: source.revision, readProof: source.readProof, content: 'Human file edit' });
+    expect(window.clubhouse.annexClient.agentInstructionsSubmit).toHaveBeenCalledExactlyOnceWith('sat', target, proposed);
+    expect(command).not.toHaveBeenCalled(); expect(localRead).not.toHaveBeenCalled(); expect(localWrite).not.toHaveBeenCalled();
+  });
   it('uses the host raw saved values, and saves only changed fields after completion and readback', async () => {
     show();
     expect(await screen.findByLabelText('Name')).toHaveValue('Host name');
@@ -133,7 +158,7 @@ describe('remote agent settings edits', () => {
     expect(await screen.findByLabelText('Name')).toBeDisabled();
     expect(screen.getByLabelText('Auto-sleep')).toBeEnabled();
     expect(screen.getByLabelText('CLI ID')).toBeDisabled();
-    expect(screen.getByText(/Instructions, skills, MCP definitions, and rules have no remote edit command yet/)).toHaveTextContent('no remote edit command');
+    expect(screen.getByText(/Skills, MCP definitions, and rules have no remote edit command yet/)).toHaveTextContent('no remote edit command');
     expect(screen.getByRole('link', { name: 'Track the remaining settings in #3993' })).toHaveAttribute('href', 'https://github.com/Agent-Clubhouse/Clubhouse/issues/3993');
   });
 
