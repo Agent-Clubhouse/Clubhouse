@@ -2,7 +2,9 @@
 
 This slice adds complete instructions read/review/replacement for a selected ordinary registered agent on another host. It also fixes the local editor to use that agent's actual provider override and registered folder. Legacy local arity and missing-file creation remain available. Remote editing never creates a missing primary, accepts a controller path, or substitutes a project/provider fallback.
 
-The local creation guard checks before and after mkdir, creates the leaf exclusively, and reports directory-created/file-unwritten separately from an uncertain file write. Existing-file replacement checks original authority, provider, registration, ancestors, leaf identity and full bytes before temporary creation and final rename. A changed/retired original cannot write. A failure after the final replacement boundary is uncertain and never automatically replayed. Cleanup never follows a replacement ancestor; a private temporary file may remain in the moved original folder.
+Local selection chooses only the effective provider's conventional file. It retains the provider's legacy read/write semantics: symlink following without replacing the link, forgiving UTF-8, no new 2 MiB limit and no strict remote registration/display prerequisite. A rejected local read is shown inline and disables editing and instruction Save; an explicit successful read enables editing again. Local stale-save protection is separate work in #4124; no expected-text plumbing is included here.
+
+Strict capture and guarded existing-file replacement are remote-only. They check original authority, provider, registration, ancestors, leaf identity and full bytes before temporary creation and final rename. A changed/retired original cannot write. A failure after the final replacement boundary is uncertain and never automatically replayed. Cleanup never follows a replacement ancestor; a private temporary file may remain in the moved original folder.
 
 ## Authority and privacy
 

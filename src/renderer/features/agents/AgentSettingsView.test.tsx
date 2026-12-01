@@ -759,6 +759,26 @@ describe('AgentSettingsView', () => {
       useToastStore.setState({ toasts: [] });
     });
 
+    it('shows a failed instruction read, disables editing and never dispatches an instruction save', async () => {
+      vi.mocked(window.clubhouse.agentSettings.readInstructions).mockRejectedValueOnce(new Error('EACCES reading the existing instructions'));
+      renderSettings();
+      expect(await screen.findByRole('alert')).toHaveTextContent('Could not read instructions: EACCES reading the existing instructions');
+      const editor = screen.getByLabelText('Instructions'); expect(editor).toBeDisabled();
+      fireEvent.change(editor, { target: { value: 'Must not replace an unread file' } });
+      expect(screen.queryByTestId('agent-settings-save-bar')).not.toBeInTheDocument();
+      fireEvent.change(await screen.findByLabelText('Allowed tools, one per line', { selector: '#agent-settings-perm-allow' }), { target: { value: 'Read' } });
+      fireEvent.click(screen.getByRole('button', { name: 'Save' }));
+      await waitFor(() => expect(window.clubhouse.agentSettings.savePermissions).toHaveBeenCalledOnce());
+      expect(window.clubhouse.agentSettings.saveInstructions).not.toHaveBeenCalled();
+      vi.mocked(window.clubhouse.agentSettings.readInstructions).mockResolvedValueOnce('Recovered original text');
+      fireEvent.click(screen.getByRole('button', { name: 'Read instructions again' }));
+      await waitFor(() => expect(screen.getByLabelText('Instructions')).toHaveValue('Recovered original text'));
+      expect(screen.getByLabelText('Instructions')).toBeEnabled();
+      fireEvent.change(screen.getByLabelText('Instructions'), { target: { value: 'Human edit after successful read' } });
+      fireEvent.click(screen.getByRole('button', { name: 'Save' }));
+      await waitFor(() => expect(window.clubhouse.agentSettings.saveInstructions).toHaveBeenCalledExactlyOnceWith('/project/.clubhouse/agents/bold-falcon', 'Human edit after successful read', '/project', 'agent-1'));
+    });
+
     it('keeps a late instruction read from the previous selected agent out of the new editor', async () => {
       let finish!: (text: string) => void;
       vi.mocked(window.clubhouse.agentSettings.readInstructions).mockImplementationOnce(() => new Promise(resolve => { finish = resolve; })).mockResolvedValueOnce('Next selected text');

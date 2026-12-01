@@ -485,6 +485,8 @@ function LocalAgentSettingsView({ agent }: Props) {
   const [instructionsDirty, setInstructionsDirty] = useState(false);
   const [instructionsSaving, setInstructionsSaving] = useState(false);
   const [instructionsLoaded, setInstructionsLoaded] = useState(false);
+  const [instructionsReadError, setInstructionsReadError] = useState<string | null>(null);
+  const [instructionsReadAttempt, setInstructionsReadAttempt] = useState(0);
   const instructionsGeneration = useRef(0);
 
   // Permissions state (main agent — stored in .claude/settings.local.json)
@@ -719,7 +721,7 @@ function LocalAgentSettingsView({ agent }: Props) {
     if (!readPath || !projectPath) return;
     let current = true;
     ++instructionsGeneration.current; setInstructionsSaving(false);
-    setInstructionsLoaded(false); setInstructions(''); setInstructionsBase(''); setInstructionsDirty(false);
+    setInstructionsLoaded(false); setInstructionsReadError(null); setInstructions(''); setInstructionsBase(''); setInstructionsDirty(false);
     (async () => {
       try {
         const content = await (isDispatcherAgent(agent)
@@ -728,12 +730,13 @@ function LocalAgentSettingsView({ agent }: Props) {
         if (!current) return;
         setInstructions(content || ''); setInstructionsBase(content || '');
         setInstructionsLoaded(true); setInstructionsDirty(false);
-      } catch {
-        if (current) setInstructionsLoaded(true);
+      } catch (error) {
+        // telemetry-exempt: read failure is shown inline and cannot enable an empty-file edit.
+        if (current) { setInstructionsReadError(error instanceof Error ? error.message : 'Read failed.'); setInstructionsLoaded(true); }
       }
     })();
     return () => { current = false; ++instructionsGeneration.current; };
-  }, [worktreePath, projectPath, agent.id, agentOrchestrator, refreshKey]);
+  }, [worktreePath, projectPath, agent.id, agentOrchestrator, refreshKey, instructionsReadAttempt]);
 
   // Load permissions from settings file (convention-aware)
   useEffect(() => {
@@ -757,6 +760,7 @@ function LocalAgentSettingsView({ agent }: Props) {
   const handleSaveInstructions = async () => {
     const writePath = worktreePath || projectPath;
     if (!writePath || !projectPath) return;
+    if (!instructionsLoaded || instructionsReadError) throw new Error('Read instructions successfully before saving.');
     const generation = instructionsGeneration.current;
     setInstructionsSaving(true);
     try {
@@ -1216,12 +1220,13 @@ function LocalAgentSettingsView({ agent }: Props) {
 
   const instructionsEditor = instructionsLoaded && (
     <>
+      {instructionsReadError && <div className="mb-2 text-xs text-ctp-error"><p role="alert">Could not read instructions: {instructionsReadError}</p><Button kind="quiet" onClick={() => setInstructionsReadAttempt(value => value + 1)}>Read instructions again</Button></div>}
       <InstructionEditor
         id="agent-settings-instructions"
         label="Instructions"
         value={instructions}
-        onChange={(text) => { setInstructions(text); setInstructionsDirty(true); }}
-        disabled={isRunning}
+        onChange={(text) => { if (!instructionsReadError && !isRunning) { setInstructions(text); setInstructionsDirty(true); } }}
+        disabled={isRunning || instructionsReadError !== null}
       />
       <div className="flex items-center gap-2 mt-2 text-xs text-ctp-overlay1 min-w-0">
         <span className="flex-shrink-0">{worktreePath && worktreePath !== projectPath ? 'Written to the selected agent folder at' : 'Written to the shared project root at'}</span>

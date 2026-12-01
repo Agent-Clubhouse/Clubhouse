@@ -14,9 +14,6 @@ import { peekDurableConfigs, getDurableConfig } from '../services/agent-config';
 import { getProjectConfigBreakdown, removePluginInjectionItem, saveProjectUserDefaults } from '../services/config-provenance-service';
 import { appLog } from '../services/log-service';
 import { withValidatedArgs, stringArg, objectArg, arrayArg } from './validation';
-import * as fsp from 'fs/promises';
-import { captureAgentInstructionsTarget } from '../services/agent-instructions-target';
-import { captureInstructionDisplayWitness } from '../services/instruction-display-witness';
 
 /**
  * Resolve orchestrator conventions for a project path.
@@ -82,30 +79,13 @@ async function saveAgentMcp(worktreePath: string, content: string, projectPath?:
 async function selectedInstructions(worktreePath: string, projectPath: string | undefined, agentId: string, content?: string) {
   if (!projectPath) throw new Error('A project is required for agent instructions.');
   const run = async () => {
-    const target = await captureAgentInstructionsTarget(projectPath, agentId, worktreePath, content !== undefined);
-    try {
-      const file = target.provider.instructionsPathOf!(target.root);
-      const source = captureInstructionDisplayWitness(target.root, path.relative(target.root, file));
-      const before = await target.provider.inspectInstructions!(target.root); target.current();
-      if (!source.current()) throw new Error('agent_instructions_file_changed');
-      if (content === undefined) return before;
-      let exists = true;
-      try { await fsp.lstat(file); } catch (error) { if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error; exists = false; }
-      target.current();
-      await auditChanged('agent', 'agent.instructions', projectAuditTarget(worktreePath));
-      if (exists) {
-        if (!target.provider.replaceInstructionsIfUnchanged) throw new Error('agent_instructions_unsupported');
-        const replaced = await target.provider.replaceInstructionsIfUnchanged(target.root, before, content, {
-          prepare: async () => {}, check: () => { target.current(); if (!source.current()) throw new Error('agent_instructions_file_changed'); },
-        });
-        if (!replaced) throw new Error('agent_instructions_file_changed');
-      } else {
-        // Existing local creation remains explicit; the remote adapter never uses it.
-        await target.provider.writeInstructions(target.root, content, { prepare: async () => {}, check: stage => {
-          target.current(); if (stage === 'directory' && !source.current()) throw new Error('agent_instructions_file_changed');
-        } });
-      }
-    } finally { await target.close(); }
+    // Local selection chooses the provider/file only. Strict registration/display,
+    // primary-file and publication witnesses belong to the remote adapter.
+    const agent = await getDurableConfig(projectPath, agentId);
+    const provider = agent?.orchestrator === undefined ? await resolveOrchestrator(projectPath) : await resolveOrchestrator(projectPath, agent.orchestrator);
+    if (content === undefined) return provider.readInstructions(worktreePath);
+    await auditChanged('agent', 'agent.instructions', projectAuditTarget(worktreePath));
+    await provider.writeInstructions(worktreePath, content);
   };
   return content === undefined ? run() : withAgentTransition(agentId, run);
 }
