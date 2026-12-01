@@ -539,11 +539,29 @@ describe('SleepingAgent', () => {
     describe('remote agents', () => {
       const remoteId = 'remote||sat-1||agent-9';
       beforeEach(() => {
+        window.clubhouse.annexClient.runtimeInfo = vi.fn().mockResolvedValue({ agentId: 'agent-9', running: false, chat: false, chatAvailable: true, switchAvailable: true, runtime: 'terminal', nextRuntime: 'chat', sessionId: null });
         vi.mocked(isRemoteAgentId).mockImplementation((id: string) => id === remoteId);
         vi.mocked(parseNamespacedId).mockImplementation(() => ({ satelliteId: 'sat-1', agentId: 'agent-9' }) as never);
       });
       afterEach(() => {
         vi.mocked(isRemoteAgentId).mockImplementation(() => false);
+      });
+
+      it.each(['chat', 'terminal'] as const)('shows the host next wake %s independently of cached runtime and local feature flags', async (nextRuntime) => {
+        window.clubhouse.app.getExperimentalSettings = vi.fn().mockResolvedValue({ chat: false });
+        window.clubhouse.annexClient.runtimeInfo = vi.fn().mockResolvedValue({ agentId: 'agent-9', running: false, chat: false, chatAvailable: true, switchAvailable: true, runtime: 'terminal', nextRuntime, sessionId: null });
+        renderComponent({ id: remoteId, executionMode: nextRuntime === 'chat' ? 'pty' : 'chat' });
+        await waitFor(() => expect(screen.getByTestId('remote-wake-runtime')).toHaveTextContent(`: ${nextRuntime === 'chat' ? 'Chat' : 'CLI'}.`));
+        expect(window.clubhouse.annexClient.runtimeInfo).toHaveBeenCalledWith('sat-1', 'agent-9');
+        expect(window.clubhouse.agent.getDurableConfig).not.toHaveBeenCalled();
+      });
+
+      it('reports unknown next wake view when an older or unreachable host cannot confirm it', async () => {
+        window.clubhouse.annexClient.runtimeInfo = vi.fn().mockRejectedValue(new Error('HTTP 404'));
+        renderComponent({ id: remoteId, executionMode: 'chat' });
+        expect(await screen.findByText('Next wake view is unknown. The host could not confirm its runtime setting.')).toBeInTheDocument();
+        expect(screen.getByTestId('remote-wake-runtime')).not.toHaveTextContent(': Chat.');
+        expect(window.clubhouse.agent.getDurableConfig).not.toHaveBeenCalled();
       });
 
       it('wakes once on a double click, with the task', async () => {
