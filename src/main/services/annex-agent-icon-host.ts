@@ -1,4 +1,5 @@
 import { createHash } from 'node:crypto';
+import { nativeImage } from 'electron';
 import type { DurableAgentConfig } from '../../shared/types';
 import { isDisposedAgent } from '../../shared/agent-helpers';
 import { mediaDimensions, sniffMediaType } from '../../shared/chat/media';
@@ -49,6 +50,13 @@ const defaults = {
   readIcon: (filename: string) => config.readAgentIconData(filename),
   save: (projectPath: string, agentId: string, dataUrl: string) => config.saveAgentIcon(projectPath, agentId, dataUrl),
   remove: (projectPath: string, agentId: string) => config.removeAgentIcon(projectPath, agentId),
+  /** Whether Electron can decode the bytes into a non-empty image: the signature and header alone say little about the rest. */
+  decodes: (bytes: Buffer): boolean => {
+    const image = nativeImage.createFromBuffer(bytes);
+    if (image.isEmpty()) return false;
+    const { width, height } = image.getSize();
+    return width > 0 && height > 0;
+  },
 };
 export type AgentIconHostDeps = typeof defaults;
 
@@ -76,6 +84,8 @@ export function createAgentIconHost(overrides: Partial<AgentIconHostDeps> = {}) 
   const adapter: HostOperationAdapter<AgentIconRequest, AgentIconTarget, AgentIconSummary> = {
     parse: parseAgentIconChange,
     async prepare(request, current) {
+      // Decoded here, before the host saves anything a paired viewer would be served.
+      if (request.action === 'set' && !deps.decodes(request.bytes)) return fail('invalid_image');
       const before = await view(request.target, current);
       if (before.revision !== request.revision) return fail('stale');
       if (!before.editable) return fail('agent_running');
@@ -109,8 +119,8 @@ export function createAgentIconHost(overrides: Partial<AgentIconHostDeps> = {}) 
   return { view, adapter };
 }
 
-/** `onSettled` lets annex-server refresh snapshots, which cannot see a same-named replaced file. */
-export function createAnnexAgentIcons(onSettled: () => void, overrides: Partial<AgentIconHostDeps> = {}) {
+/** `onSettled` lets annex-server refresh snapshots and tell host windows, which cannot see a same-named replaced file. */
+export function createAnnexAgentIcons(onSettled: (target: AgentIconTarget) => void, overrides: Partial<AgentIconHostDeps> = {}) {
   const host = createAgentIconHost(overrides);
-  return { read: host.view, operations: new AnnexHostOperations(PREFIX, host.adapter, { onSettled: receipt => { if (receipt.applied !== false) onSettled(); } }) };
+  return { read: host.view, operations: new AnnexHostOperations(PREFIX, host.adapter, { onSettled: receipt => { if (receipt.applied !== false) onSettled(receipt.subject); } }) };
 }
