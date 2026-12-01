@@ -15,6 +15,7 @@ vi.mock('electron', () => ({
   },
   dialog: {
     showMessageBoxSync: vi.fn(),
+    showMessageBox: vi.fn(),
   },
 }));
 
@@ -30,6 +31,7 @@ vi.mock('../telemetry', () => ({
 
 import * as fs from 'fs';
 import { dialog } from 'electron';
+import { handleSafeModeStartupAsync } from './safe-mode';
 import { appLog } from './log-service';
 import {
   readMarker,
@@ -374,6 +376,44 @@ describe('safe-mode', () => {
   });
 });
 
+
+describe('asynchronous local safe-mode choice', () => {
+  it('never enters the synchronous dialog from the asynchronous no-loop path', async () => {
+    vi.mocked(fs.readFileSync).mockReturnValueOnce(JSON.stringify({ attempt: 1 })).mockReturnValue(JSON.stringify({ attempt: 3 }));
+    expect(await handleSafeModeStartupAsync(() => {}, new AbortController().signal)).toBe(false);
+    expect(dialog.showMessageBox).not.toHaveBeenCalled(); expect(dialog.showMessageBoxSync).not.toHaveBeenCalled();
+  });
+  it.each([0, 1])('commits only the real local response %s after authority recheck', async response => {
+    let finish!: (value: Electron.MessageBoxReturnValue) => void;
+    vi.mocked(fs.readFileSync).mockReturnValue(JSON.stringify({ attempt: 2, lastEnabledPlugins: ['fixture-plugin'] }));
+    vi.mocked(dialog.showMessageBox).mockImplementationOnce(() => new Promise(resolve => { finish = resolve; }));
+    const current = vi.fn(), signal = new AbortController().signal;
+    const pending = handleSafeModeStartupAsync(current, signal);
+    expect(fs.unlinkSync).not.toHaveBeenCalled();
+    expect(dialog.showMessageBoxSync).not.toHaveBeenCalled();
+    expect(dialog.showMessageBox).toHaveBeenCalledWith(expect.objectContaining({ defaultId: 0, cancelId: 1, signal }));
+    finish({ response, checkboxChecked: false });
+    expect(await pending).toBe(response === 0);
+    expect(current).toHaveBeenCalledTimes(2); expect(fs.unlinkSync).toHaveBeenCalledOnce();
+  });
+  it('does not clear the marker or select normal mode when cancellation closes the prompt', async () => {
+    vi.mocked(fs.readFileSync).mockReturnValue(JSON.stringify({ attempt: 2, lastEnabledPlugins: [] }));
+    const controller = new AbortController();
+    vi.mocked(dialog.showMessageBox).mockImplementationOnce(async () => { controller.abort(); return { response: 1, checkboxChecked: false }; });
+    await expect(handleSafeModeStartupAsync(() => {}, controller.signal)).rejects.toThrow('startup_decision_retired');
+    expect(fs.unlinkSync).not.toHaveBeenCalled();
+  });
+  it('leaves the marker intact when the original launch retires or the dialog fails', async () => {
+    vi.mocked(fs.readFileSync).mockReturnValue(JSON.stringify({ attempt: 2, lastEnabledPlugins: [] }));
+    const current = vi.fn().mockImplementationOnce(() => {}).mockImplementation(() => { throw new Error('retired launch'); });
+    vi.mocked(dialog.showMessageBox).mockResolvedValueOnce({ response: 0, checkboxChecked: false });
+    await expect(handleSafeModeStartupAsync(current, new AbortController().signal)).rejects.toThrow('retired launch');
+    expect(fs.unlinkSync).not.toHaveBeenCalled();
+    vi.mocked(dialog.showMessageBox).mockRejectedValueOnce(new Error('dialog unavailable'));
+    await expect(handleSafeModeStartupAsync(() => {}, new AbortController().signal)).rejects.toThrow('dialog unavailable');
+    expect(fs.unlinkSync).not.toHaveBeenCalled();
+  });
+});
 
 describe('safe-mode telemetry', () => {
   beforeEach(() => telEvent.mockClear());

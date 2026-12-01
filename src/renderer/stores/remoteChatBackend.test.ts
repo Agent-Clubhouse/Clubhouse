@@ -78,6 +78,38 @@ describe('chat for an agent on another desktop (#2390)', () => {
     await expect(remoteChat.send(NS, null, 'hi')).rejects.toThrow(/not loaded yet/);
   });
 
+  it.each(['/compact', '/clear'])('keeps %s on the host command path and propagates its failure receipt', async (text) => {
+    await expect(remoteChat.send(NS, 'sess_live', text, 'auto')).resolves.toEqual({ delivery: 'prompt', messageId: 'msg_1' });
+    expect(chatCommand).toHaveBeenLastCalledWith(SAT, { type: 'chat.send', agentId: 'durable_chat', sessionId: 'sess_live', text, delivery: 'auto' });
+    chatCommand.mockResolvedValueOnce({ status: 'failed', error: { message: 'The host refused this session control' } });
+    await expect(remoteChat.send(NS, 'sess_live', text, 'auto')).rejects.toThrow('The host refused this session control');
+    for (const fn of Object.values(local)) expect(fn).not.toHaveBeenCalled();
+  });
+
+  it('follows host compaction and clear-session events without a local runtime transition', async () => {
+    let fire: ((event: { satelliteId: string; type: string; payload: unknown }) => void) | null = null;
+    Object.assign(window.clubhouse.annexClient, { onSatelliteEvent: (callback: typeof fire) => { fire = callback; return () => { fire = null; }; } });
+    const { initAnnexClientListener } = await import('./annexClientStore');
+    const offAnnex = initAnnexClientListener();
+    const offChat = initChatEventListener();
+    try {
+      await useChatStore.getState().loadTranscript(NS);
+      const publish = (event: ReturnType<typeof ev>) => fire!({ satelliteId: SAT, type: 'chat:event', payload: { agentId: 'durable_chat', event } });
+      await useChatStore.getState().send(NS, '/compact');
+      publish(ev(3, 'notice', { code: 'compaction_in_progress', message: 'Compacting on host', level: 'info' }));
+      expect(useChatStore.getState().agents[NS]?.compactionItemId).not.toBeNull();
+      publish(ev(4, 'notice', { code: 'context_compacted', message: 'Host context compacted', level: 'info' }));
+      expect(useChatStore.getState().agents[NS]?.compactionItemId).toBeNull();
+      expect(useChatStore.getState().agents[NS]?.items.some((item) => item.kind === 'notice' && item.message === 'Host context compacted')).toBe(true);
+      await useChatStore.getState().send(NS, '/clear');
+      publish({ v: 2, agentId: 'durable_chat', sessionId: 'host_new_session', seq: 1, ts: 2000, type: 'session_started', data: { resumed: false } } as never);
+      expect(useChatStore.getState().agents[NS]?.sessionId).toBe('host_new_session');
+      expect(useChatStore.getState().agents[NS]?.compactionItemId).toBeNull();
+      expect(useChatStore.getState().agents.durable_chat).toBeUndefined();
+      for (const fn of Object.values(local)) expect(fn).not.toHaveBeenCalled();
+    } finally { offChat(); offAnnex(); }
+  });
+
   it('sends a human permission choice and exact reviewed digest only through the dedicated answer bridge', async () => {
     await expect(remoteChat.respondPermission(NS, 'sess_live', 'permission-1', 'allow_once', 'host-reviewed-digest')).resolves.toBeUndefined();
     expect(chatAnswer).toHaveBeenCalledWith(SAT, { type: 'chat.permission', agentId: 'durable_chat', sessionId: 'sess_live', requestId: 'permission-1', optionId: 'allow_once', reviewedDigest: 'host-reviewed-digest' });

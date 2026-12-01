@@ -1,3 +1,4 @@
+import { onGrantRequestsChanged } from './grant-requests';
 /**
  * Network group projects over Annex (#3363): the requests between computers.
  *
@@ -142,6 +143,13 @@ export function startGroupProjectNetwork(start: StartGroupProjectNetworkOptions)
       await postJson(machine, GROUP_PROJECT_CHANGED_PATH, notice as unknown as Record<string, unknown>).catch((err) => logFailure('telling of a change', machine, err));
     }
   };
+  const offApprovals = onGrantRequestsChanged((change) => {
+    // A queued write waits for its host's human answer. Existing changed notices wake its source's outbox.
+    if (change.kind === 'closed' && !timer) {
+      timer = setTimeout(() => { void notify(); }, NOTICE_DELAY_MS);
+      timer.unref?.();
+    }
+  });
   const offChanged = groupProjectHost.onChange((change) => {
     // This computer's copy went (deleted on its host, or no longer shared): so do its cards and wires.
     if (change.part === 'deleted' && change.project?.network?.role === 'replica') {
@@ -183,6 +191,7 @@ export function startGroupProjectNetwork(start: StartGroupProjectNetworkOptions)
     lifecycle++;
     offConnected();
     offChanged();
+    offApprovals();
     offMembers();
     if (timer) clearTimeout(timer);
     groupProjectHost.setNetworkLink(null);
@@ -205,7 +214,7 @@ export async function receiveGroupProjectWrites(machine: string, raw: unknown): 
 
 export function receiveGroupProjectChanged(machine: string, raw: unknown): void {
   readChangedNotice(raw);
-  void pullFrom(machine.toLowerCase(), false);
+  void pullFrom(machine.toLowerCase(), true);
 }
 
 /** A person on another computer asks to create a group project here (#3547). */

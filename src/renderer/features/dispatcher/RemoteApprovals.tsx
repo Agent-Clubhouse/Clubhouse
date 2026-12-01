@@ -1,3 +1,4 @@
+import { ImportAgentReview, ImportReview } from '../projects/ImportReview';
 import { BrowserEvaluateReview } from '../agents/BrowserEvaluateReview';
 import { DeleteAgentsReview } from '../agents/DeleteAgentsReview';
 import { useEffect, useRef, useState } from 'react';
@@ -42,7 +43,7 @@ export function dispatcherNeedsYouLine(local: readonly GrantRequest[], remote: r
 }
 
 /** The call's arguments as shown, at most this long; the computer it's on has them in full. */
-const ARGUMENTS_SHOWN = 4_000;
+const ARGUMENTS_SHOWN = 20_000;
 
 const keyOf = (item: FollowerApproval) => `${item.machine}:${followerApprovalId(item)}`;
 
@@ -54,7 +55,7 @@ function answersHere(item: FollowerApproval): MobileGrantAnswer[] {
 }
 
 function offeredAnswers(item: FollowerApproval): MobileGrantAnswer[] {
-  return !item.request ? [] : (item.request.answers ?? []).filter((a): a is MobileGrantAnswer => a in ANSWER_LABELS);
+  return !item.request || item.request.reviewUnavailable || (item.request.arguments?.length ?? 0) > ARGUMENTS_SHOWN || (item.request.details?.length ?? 0) > ARGUMENTS_SHOWN ? [] : (item.request.answers ?? []).filter((a): a is MobileGrantAnswer => a in ANSWER_LABELS);
 }
 
 /** All operation-bearing fields stay visible, even when an unsafe row cannot be answered here. */
@@ -191,6 +192,9 @@ function RemoteApproval({ item, onAnswered }: { item: FollowerApproval & { reque
           <p>Update Clubhouse to {item.request.update.version} on {item.machineName}.</p>
           {(item.request.update.workingAgents?.length ?? 0) > 0 && <p>Working agents: {item.request.update.workingAgents.map((agent) => agent.name).join(', ')}.</p>}
         </div>}
+        {item.request.importReview && <ImportReview plan={item.request.importReview} />}
+        {item.request.agentReview && <ImportAgentReview review={item.request.agentReview} />}
+        {item.request.details && <pre className="max-h-40 overflow-auto text-xs whitespace-pre-wrap break-words">{item.request.details}</pre>}
         {item.request.browserEvaluateReview && <BrowserEvaluateReview review={item.request.browserEvaluateReview} expiresAt={item.request.expiresAt} />}
         {item.request.deleteReview && <DeleteAgentsReview review={item.request.deleteReview} />}
         {item.request.remoteCreateReview && <div className="text-ctp-subtext1">
@@ -210,7 +214,7 @@ function RemoteApproval({ item, onAnswered }: { item: FollowerApproval & { reque
       </div>
       {error && <p className="text-xs text-ctp-error" role="alert" data-testid="dispatcher-remote-approval-error">{error}</p>}
       <div className="flex min-h-7 items-center justify-end gap-1.5">
-        {(answers.length === 0 || unsafeConnection) && <span className="text-xs text-ctp-overlay1">Answer on {item.machineName}.</span>}
+        {(answers.length === 0 || unsafeConnection) && <span className="text-xs text-ctp-overlay1">{item.request.reviewUnavailableReason === 'newer_client' ? 'Review on a newer Clubhouse.' : `Answer on ${item.machineName}.`}</span>}
         {item.request.update && answers.includes('allow_once') && <>
           <Button disabled={busy} onKeyDown={swallowHeldKey} onClick={(e) => { if (!isRepeatClick(e)) void answer('allow_once', 'now'); }}>Restart now</Button>
           <Button disabled={busy} onKeyDown={swallowHeldKey} onClick={(e) => { if (!isRepeatClick(e)) void answer('allow_once', 'when_idle'); }}>Restart when idle</Button>
