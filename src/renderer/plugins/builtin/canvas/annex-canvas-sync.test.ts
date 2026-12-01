@@ -1,3 +1,4 @@
+import { useToastStore } from '../../../stores/toastStore';
 /**
  * Tests for canvas-over-annex bidirectional sync functionality.
  *
@@ -657,6 +658,13 @@ describe('annex canvas sync', () => {
         'project',
         { type: 'addView', viewType: 'agent', position: { x: 0, y: 0 } },
       );
+    });
+
+    it('shows a failed remote canvas send', async () => {
+      window.clubhouse.annexClient.canvasMutation = vi.fn().mockRejectedValue(new Error('Disconnected'));
+      sendRemoteCanvasMutation('remote||sat||project', 'canvas', 'project', { type: 'addCanvas' });
+      await Promise.resolve();
+      expect(useToastStore.getState().toasts.some(t => t.message.includes('Disconnected'))).toBe(true);
     });
 
     it('does nothing for invalid namespaced ID', () => {

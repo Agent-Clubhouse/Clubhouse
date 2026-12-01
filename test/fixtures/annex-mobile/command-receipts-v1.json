@@ -1,0 +1,61 @@
+{
+  "capability": {
+    "path": "/api/v1/mobile/command-receipt?epoch={epoch}&commandId={commandId}",
+    "pendingStatus": 202,
+    "submitPath": "/api/v1/mobile/commands?receiptVersion=1",
+    "version": 1
+  },
+  "completedLookup": {
+    "body": {
+      "commandId": "fixture-command",
+      "epoch": "fixture-epoch",
+      "status": "completed",
+      "version": 1
+    },
+    "statusCode": 200
+  },
+  "failedLookup": {
+    "body": {
+      "commandId": "fixture-command",
+      "epoch": "fixture-epoch",
+      "status": "failed",
+      "version": 1
+    },
+    "statusCode": 200
+  },
+  "legacyUnknown": {
+    "body": {
+      "commandId": "fixture-command",
+      "epoch": "fixture-epoch",
+      "error": "command_outcome_unknown"
+    },
+    "statusCode": 504
+  },
+  "pending": {
+    "body": {
+      "commandId": "fixture-command",
+      "epoch": "fixture-epoch",
+      "status": "pending",
+      "version": 1
+    },
+    "statusCode": 202
+  },
+  "rejectedLookup": {
+    "body": {
+      "commandId": "fixture-command",
+      "epoch": "fixture-epoch",
+      "status": "rejected",
+      "version": 1
+    },
+    "statusCode": 200
+  },
+  "request": {
+    "agentId": "fixture-agent",
+    "commandId": "fixture-command",
+    "epoch": "fixture-epoch",
+    "sessionId": "fixture-session",
+    "text": "hello",
+    "type": "chat.send",
+    "version": 1
+  }
+}

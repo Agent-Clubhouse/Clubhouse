@@ -1,4 +1,5 @@
 import { peekPeerStoreProblem, flushPeerObservations } from './annex-peer-store';
+import { terminalPromptState } from './terminal-prompt-state';
 import { SNAPSHOT_VERSIONS, negotiateSnapshotVersion, snapshotVersionsFromQuery, type SnapshotVersions } from '../../shared/annex-snapshot-protocol';
 import { ANNEX_CLIENT_HEADER, ANNEX_SERVER_HEADER, parseAnnexClientHeader, parseAnnexClientInfo, serializeAnnexClientHeader, type AnnexClientInfo } from '../../shared/annex-client-info';
 import { localAnnexClientInfo } from './annex-client-info';
@@ -128,6 +129,9 @@ import { agentRegistry } from './agent-registry';
 import { bindingManager } from './clubhouse-mcp/binding-manager';
 import * as fileService from './file-service';
 import * as gitService from './git-service';
+import { gitEffectFence } from './annex-git-fence';
+import { resolveGitTarget, GitTargetError, type GitTargetSelection } from './annex-git-target';
+import { shell } from 'electron';
 import { normalizeSessionEvents, buildSessionSummary, paginateEvents, SUMMARY_TRANSCRIPT_MAX_BYTES } from './session-reader';
 import { isSessionCapable, getProvider } from '../orchestrators';
 import { getAgentRuntime, isChatAgent, onChatEvent } from './agent-runtime';
@@ -160,6 +164,8 @@ import { THEMES } from '../../renderer/themes';
 import { generateQuickName } from '../../shared/name-generator';
 import { generateQuickAgentId } from '../../shared/agent-id';
 import { observeQuickAgents, startQuickAgent } from './quick-agent-service';
+import { knownQuickAgents, observeQuickAgentRuntimes, quickRuntimeIsCurrent, type QuickAgentRun } from './quick-agent-events';
+import { captureReadOnlyProjectWitness } from './read-only-agent-target-witness';
 import { ANNEX_PROTOCOL_VERSION } from '../../shared/types';
 import { handshakeAttributes, parseTelemetryHello, telemetryHelloAck } from '../telemetry/annex-handshake';
 import { rememberAnnexIncidentPhone, rememberAnnexIncidentTrace } from '../telemetry/feedback-incident';
@@ -447,10 +453,12 @@ function hookEventToDetailedStatus(event: AgentHookEvent): AgentDetailedStatus {
  * reports it: turn_started is published before the runtime sets 'running'.
  */
 function getDetailedStatus(agentId: string, chatState?: ChatSessionState): AgentDetailedStatus | null {
+  const terminalPrompt = terminalPromptState.get(agentId);
+  if (terminalPrompt) return { ...terminalPrompt, state: 'needs_permission' };
   let status = detailedStatusCache.get(agentId);
 
   // Clear stale statuses (except needs_permission, which persists)
-  if (status && status.state !== 'needs_permission' && Date.now() - status.timestamp > STALE_THRESHOLD_MS) {
+  if (status && status.state !== 'needs_permission' && status.state !== 'waiting_input' && Date.now() - status.timestamp > STALE_THRESHOLD_MS) {
     detailedStatusCache.delete(agentId);
     status = undefined;
   }
@@ -615,6 +623,59 @@ interface TrackedQuickAgent {
 }
 
 const trackedQuickAgents = new Map<string, TrackedQuickAgent>();
+/** Only entries discovered from the local runtime catalog; service starts keep their existing lifecycle. */
+const localQuickRuns = new Map<string, { run: QuickAgentRun; projectId: string; current(): boolean }>();
+const localQuickProjectIds = new WeakMap<QuickAgentRun, string>();
+
+function readLocalQuickProjects(): Promise<Awaited<ReturnType<typeof projectStore.list>>> | undefined {
+  if (!localQuickRuns.size && ![...knownQuickAgents().values()].some((run) => run.owner.kind === 'user' && run.finishedAt === undefined)) return undefined;
+  return projectStore.peekProjectsChecked({ strict: true }).then((inventory) => inventory.readable ? inventory.projects : []);
+}
+
+function reconcileLocalQuickAgents(projects: Awaited<ReturnType<typeof projectStore.list>>): void {
+  const runs = knownQuickAgents();
+  const admitted = (run: QuickAgentRun) => run.owner.kind === 'user' && run.finishedAt === undefined
+    && projects.some((project) => project.path === run.projectPath)
+    && quickRuntimeIsCurrent(run, agentRegistry.get(run.agentId));
+  for (const [id, local] of localQuickRuns) {
+    if (runs.get(id) !== local.run || !admitted(local.run) || !local.current()
+      || !projects.some((project) => project.id === local.projectId && project.path === local.run.projectPath)) {
+      untrackQuickAgent(id);
+      localQuickRuns.delete(id);
+    }
+  }
+  for (const run of runs.values()) {
+    if (trackedQuickAgents.has(run.agentId) || !admitted(run)) continue;
+    const project = projects.find((project) => project.path === run.projectPath)!;
+    const originalProjectId = localQuickProjectIds.get(run);
+    if (originalProjectId !== undefined && originalProjectId !== project.id) continue;
+    const entry: TrackedQuickAgent = {
+      id: run.agentId, name: run.name, kind: 'quick', status: 'running', prompt: '',
+      model: run.display?.model ?? null, orchestrator: agentRegistry.get(run.agentId)!.orchestrator,
+      freeAgentMode: agentRegistry.get(run.agentId)!.launchAccess?.freeAgentMode ?? false,
+      parentAgentId: run.parentAgentId ?? null, projectId: project.id, spawnedAt: run.startedAt,
+    };
+    // A strict primary-inventory witness fences subsequent awaited lookups, without recovery or writes.
+    let witness: ReturnType<typeof captureReadOnlyProjectWitness>;
+    try { witness = captureReadOnlyProjectWitness(project); }
+    catch { continue; /* telemetry-exempt: uncertain project identity cannot admit a local target. */ }
+    localQuickProjectIds.set(run, project.id);
+    localQuickRuns.set(run.agentId, { run, projectId: project.id, current: () => run.finishedAt === undefined
+      && knownQuickAgents().get(run.agentId) === run && quickRuntimeIsCurrent(run, agentRegistry.get(run.agentId)) && witness.current() });
+    setTrackedQuickAgent(run.agentId, entry);
+  }
+}
+
+function localQuickTargetCheck(agentId: string): () => void {
+  const local = localQuickRuns.get(agentId);
+  return () => {
+    if (local && (localQuickRuns.get(agentId) !== local || !local.current())) throw new MobileControlError('agent_not_found', 404);
+  };
+}
+
+observeQuickAgentRuntimes(() => {
+  if (wss && wss.clients.size > 0) broadcastSnapshotRefresh();
+});
 /** Pending removals of exited quick agents. Kept out of the entries because those are sent to phones, and a Timeout can't be serialized (#2639). */
 const quickAgentCleanupTimers = new Map<string, ReturnType<typeof setTimeout>>();
 
@@ -644,6 +705,7 @@ function untrackQuickAgent(agentId: string): void {
 observeQuickAgents({
   starting(entry) {
     if (!wss) return;
+    localQuickRuns.delete(entry.id);
     setTrackedQuickAgent(entry.id, entry);
     broadcastAndBuffer('agent:spawned', quickAgentWireFields(entry));
   },
@@ -937,10 +999,21 @@ function parseJsonBody(raw: string): Record<string, unknown> | null {
 
 function readJsonBody(
   ctx: AnnexRouteContext,
-  handler: (body: Record<string, unknown>) => void,
+  handler: (body: Record<string, unknown>) => void | Promise<void>,
 ): void {
   const { req, res } = ctx;
-  const operation = readBody(req).then((raw) => {
+  const operation = (async () => {
+    let raw: string;
+    try {
+      raw = await readBody(req);
+    } catch (err) {
+      if (isBodyTooLarge(err) && !res.headersSent && !res.destroyed && !res.writableEnded) { refuseOversizedBody(req, res); return; }
+      appLog('core:annex', 'error', 'readBody failed', { meta: { error: err instanceof Error ? err.message : String(err) } });
+      if (res.writableEnded || res.destroyed) return;
+      if (res.headersSent) { res.destroy(); return; }
+      sendJson(res, 400, { error: 'invalid_body' });
+      return;
+    }
     // The body can arrive long after the headers were checked: act only if the peer is still paired now.
     const recheck = ctx.reauthorize();
     if (isRefusal(recheck)) {
@@ -953,13 +1026,8 @@ function readJsonBody(
       sendJson(res, 400, { error: 'invalid_json' });
       return;
     }
-    return handler(body);
-  }).catch((err) => {
-    if (isBodyTooLarge(err) && !res.headersSent) { refuseOversizedBody(req, res); return; }
-    appLog('core:annex', 'error', 'readBody failed', { meta: { error: err instanceof Error ? err.message : String(err) } });
-    res.writeHead(400);
-    res.end();
-  });
+    await handler(body);
+  })().catch((err) => failRouteRequest(ctx, err));
   // The handler's work can outlast its response (a response cut off at a deadline): a reverse request's slot waits for it.
   ctx.trackOperation?.(operation);
 }
@@ -1272,6 +1340,9 @@ type SnapshotSources = Awaited<ReturnType<typeof readSnapshotSourcesData>>;
 
 /** Everything that needs awaiting. Live state comes after, in assembleSnapshot. */
 async function readSnapshotSourcesData() {
+  // Sample before list(), which may recover a corrupt primary from a backup.
+  const localRead = readLocalQuickProjects();
+  const localQuickProjects = localRead ? await localRead : [];
   const projects = await projectStore.list();
   try { await hydrateProjectLinks(); }
   catch (error) { // telemetry-exempt: optional link state must not prevent the phone catalog from loading
@@ -1323,7 +1394,7 @@ async function readSnapshotSourcesData() {
     }
   }));
 
-  return { projects, durablesByProject, policiesByProject, iconSet, canvasState, appCanvasState, groupProjects, groupProjectActions, bulletinDigests, repoKeys };
+  return { projects, localQuickProjects, durablesByProject, policiesByProject, iconSet, canvasState, appCanvasState, groupProjects, groupProjectActions, bulletinDigests, repoKeys };
 }
 
 /**
@@ -1344,6 +1415,7 @@ function snapshotProjectLinks(): ReturnType<typeof mobileProjectLinks> {
 
 function assembleSnapshot(sources: SnapshotSources): BuiltSnapshot {
   const { projects, durablesByProject, policiesByProject, iconSet, canvasState, appCanvasState, groupProjects, groupProjectActions, bulletinDigests, repoKeys } = sources;
+  reconcileLocalQuickAgents(sources.localQuickProjects.filter((local) => projects.some((project) => project.id === local.id && project.path === local.path)));
   const { projectIcons, agentIcons, stats: icons, iconRefs } = iconSet;
   const agents: Record<string, unknown[]> = {};
   const quickAgents: Record<string, unknown[]> = {};
@@ -1427,7 +1499,7 @@ function assembleSnapshot(sources: SnapshotSources): BuiltSnapshot {
     theme: getThemeColors(),
     terminalColors: getTerminalColors(),
     orchestrators: getOrchestratorsMap(),
-    pendingPermissions: permissionQueue.listPending().map((pending) => ({ ...pending, ...boundToolInput(pending.toolInput) })),
+    pendingPermissions: permissionQueue.listPending().map((pending) => ({ ...pending, remainingMs: Math.max(0, pending.createdAt + pending.timeoutMs - Date.now()), ...boundToolInput(pending.toolInput) })),
     // Helper starts and disposes waiting on the user (#159); gated by capabilities.helperRequests.
     helperRequests: buildMobileHelperRequests(projects, durablesByProject),
     ...snapshotProjectLinks(),
@@ -2070,8 +2142,8 @@ async function findProjectById(projectId: string) {
   return projects.find((p) => p.id === projectId);
 }
 
-async function findAgentAcrossProjects(agentId: string): Promise<{ config: Awaited<ReturnType<typeof agentConfig.listDurable>>[number]; project: Awaited<ReturnType<typeof projectStore.list>>[number] } | null> {
-  for (const proj of await projectStore.list()) {
+async function findAgentAcrossProjects(agentId: string, projects?: Awaited<ReturnType<typeof projectStore.list>>): Promise<{ config: Awaited<ReturnType<typeof agentConfig.listDurable>>[number]; project: Awaited<ReturnType<typeof projectStore.list>>[number] } | null> {
+  for (const proj of projects ?? await projectStore.list()) {
     const durables = await agentConfig.peekDurableConfigs(proj.path);
     const agent = durables.find((d) => d.id === agentId);
     if (agent) return { config: agent, project: proj };
@@ -2084,7 +2156,19 @@ async function findAgentAcrossProjects(agentId: string): Promise<{ config: Await
  * while it is on (#2533), with its folder as the project `__dispatcher__`.
  */
 async function findMobileAgent(agentId: string): ReturnType<typeof findAgentAcrossProjects> {
-  return activeDispatcher(agentId) ?? findAgentAcrossProjects(agentId);
+  // Ordinary durable lookups do not need a second inventory read.
+  const targetRun = knownQuickAgents().get(agentId);
+  const localRead = localQuickRuns.has(agentId) || targetRun ? readLocalQuickProjects() : undefined;
+  if (!localRead) return activeDispatcher(agentId) ?? findAgentAcrossProjects(agentId);
+  const localProjects = await localRead;
+  const projects = await projectStore.list();
+  const durable = activeDispatcher(agentId) ?? await findAgentAcrossProjects(agentId, projects);
+  if (targetRun && knownQuickAgents().get(agentId) !== targetRun) {
+    if (localQuickRuns.delete(agentId)) untrackQuickAgent(agentId);
+    return durable;
+  }
+  reconcileLocalQuickAgents(localProjects.filter((local) => projects.some((project) => project.id === local.id && project.path === local.path)));
+  return durable;
 }
 
 /** The Dispatcher's folder is no git repo: git routes for `__dispatcher__` say so instead of project_not_found. */
@@ -3155,6 +3239,26 @@ type AnnexHttpRoute = {
   handler: (ctx: AnnexRouteContext, match: RegExpMatchArray) => Promise<void>;
 };
 
+/** Unexpected host failures must settle both transports without rewriting a committed answer. */
+function failRouteRequest(ctx: AnnexRouteContext, error: unknown): void {
+  appLog('core:annex', 'error', 'Annex route handler failed', {
+    meta: { method: ctx.method, error: error instanceof Error ? error.message : String(error) },
+  });
+  const { res } = ctx;
+  if (res.writableEnded || res.destroyed) return;
+  // A partial response cannot become JSON or change status. Close it as incomplete.
+  if (res.headersSent) { res.destroy(); return; }
+  sendJson(res, 500, { error: 'internal_error' });
+}
+
+async function dispatchRoute(ctx: AnnexRouteContext, route: AnnexHttpRoute, match: RegExpMatchArray): Promise<void> {
+  try {
+    await route.handler(ctx, match);
+  } catch (error) {
+    failRouteRequest(ctx, error);
+  }
+}
+
 async function handleAnnexStatusRoute(ctx: AnnexRouteContext): Promise<void> {
   if (ctx.requireMtls()) return;
   if (!agentCallPeer(ctx)) { sendJson(ctx.res, 403, { error: 'not_a_computer' }); return; }
@@ -3378,13 +3482,36 @@ async function handleProjectFilesReadRoute(ctx: AnnexRouteContext, match: RegExp
   }
 }
 
+async function selectedGitCwd(ctx: AnnexRouteContext, project: { path: string }, body?: GitTargetSelection): Promise<string | null> {
+  const qs = new URL(ctx.req.url || '/', 'http://localhost').searchParams;
+  const selection = body ?? { agentId: qs.get('agentId') ?? undefined, expectedWorktreePath: qs.get('expectedWorktreePath') ?? undefined };
+  try {
+    const cwd = await resolveGitTarget(project.path, selection, async () => {
+      const durable = await agentConfig.listDurable(project.path);
+      const running = [...agentRegistry.getAllRegistrations()].filter(([, r]) => r.projectPath === project.path).map(([id, r]) => ({ id, worktreePath: r.cwd }));
+      return [...durable, ...running.filter((r) => !durable.some((d) => d.id === r.id))];
+    }, () => gitService.listWorktrees(project.path));
+    const authorization = ctx.reauthorize();
+    if (isRefusal(authorization)) {
+      sendJson(ctx.res, authorization.status, { error: authorization.error });
+      return null;
+    }
+    return cwd;
+  } catch (err) {
+    sendJson(ctx.res, err instanceof GitTargetError ? err.status : 500, { error: err instanceof Error ? err.message : 'git_target_failed' });
+    return null;
+  }
+}
+
 async function handleGitInfoRoute(ctx: AnnexRouteContext, match: RegExpMatchArray): Promise<void> {
   const projectId = decodeURIComponent(match[1]);
   if (refuseDispatcherGit(ctx, projectId)) return;
   const project = await findProjectById(projectId);
   if (!project) { sendJson(ctx.res, 404, { error: 'project_not_found' }); return; }
+  const cwd = await selectedGitCwd(ctx, project);
+  if (!cwd) return;
   try {
-    const info = await gitService.getGitInfo(project.path);
+    const info = await gitService.getGitInfo(cwd);
     sendJson(ctx.res, 200, info);
   } catch (err) {
     sendJson(ctx.res, 500, { error: err instanceof Error ? err.message : 'git_info_failed' });
@@ -3396,11 +3523,13 @@ async function handleGitLogRoute(ctx: AnnexRouteContext, match: RegExpMatchArray
   if (refuseDispatcherGit(ctx, projectId)) return;
   const project = await findProjectById(projectId);
   if (!project) { sendJson(ctx.res, 404, { error: 'project_not_found' }); return; }
+  const cwd = await selectedGitCwd(ctx, project);
+  if (!cwd) return;
   const url = new URL(ctx.req.url || '/', 'http://localhost');
   const limit = parseInt(url.searchParams.get('limit') || '50', 10);
   const offset = parseInt(url.searchParams.get('offset') || '0', 10);
   try {
-    const log = await gitService.getLog(project.path, limit, offset);
+    const log = await gitService.getLog(cwd, limit, offset);
     sendJson(ctx.res, 200, log);
   } catch (err) {
     sendJson(ctx.res, 500, { error: err instanceof Error ? err.message : 'git_log_failed' });
@@ -3412,12 +3541,14 @@ async function handleGitDiffRoute(ctx: AnnexRouteContext, match: RegExpMatchArra
   if (refuseDispatcherGit(ctx, projectId)) return;
   const project = await findProjectById(projectId);
   if (!project) { sendJson(ctx.res, 404, { error: 'project_not_found' }); return; }
+  const cwd = await selectedGitCwd(ctx, project);
+  if (!cwd) return;
   const url = new URL(ctx.req.url || '/', 'http://localhost');
   const filePath = url.searchParams.get('file');
   if (!filePath) { sendJson(ctx.res, 400, { error: 'file_required' }); return; }
   const staged = url.searchParams.get('staged') === 'true';
   try {
-    const diff = await gitService.getFileDiff(project.path, filePath, staged);
+    const diff = await gitService.getFileDiff(cwd, filePath, staged);
     sendJson(ctx.res, 200, diff);
   } catch (err) {
     sendJson(ctx.res, 500, { error: err instanceof Error ? err.message : 'git_diff_failed' });
@@ -3429,11 +3560,13 @@ async function handleGitShowCommitRoute(ctx: AnnexRouteContext, match: RegExpMat
   if (refuseDispatcherGit(ctx, projectId)) return;
   const project = await findProjectById(projectId);
   if (!project) { sendJson(ctx.res, 404, { error: 'project_not_found' }); return; }
+  const cwd = await selectedGitCwd(ctx, project);
+  if (!cwd) return;
   const url = new URL(ctx.req.url || '/', 'http://localhost');
   const hash = url.searchParams.get('hash');
   if (!hash) { sendJson(ctx.res, 400, { error: 'hash_required' }); return; }
   try {
-    const detail = await gitService.showCommit(project.path, hash);
+    const detail = await gitService.showCommit(cwd, hash);
     sendJson(ctx.res, 200, detail);
   } catch (err) {
     sendJson(ctx.res, 500, { error: err instanceof Error ? err.message : 'git_show_commit_failed' });
@@ -3445,39 +3578,97 @@ async function handleGitCommitDiffRoute(ctx: AnnexRouteContext, match: RegExpMat
   if (refuseDispatcherGit(ctx, projectId)) return;
   const project = await findProjectById(projectId);
   if (!project) { sendJson(ctx.res, 404, { error: 'project_not_found' }); return; }
+  const cwd = await selectedGitCwd(ctx, project);
+  if (!cwd) return;
   const url = new URL(ctx.req.url || '/', 'http://localhost');
   const hash = url.searchParams.get('hash');
   const filePath = url.searchParams.get('file');
   if (!hash || !filePath) { sendJson(ctx.res, 400, { error: 'hash_and_file_required' }); return; }
   try {
-    const diff = await gitService.getCommitFileDiff(project.path, hash, filePath);
+    const diff = await gitService.getCommitFileDiff(cwd, hash, filePath);
     sendJson(ctx.res, 200, diff);
   } catch (err) {
     sendJson(ctx.res, 500, { error: err instanceof Error ? err.message : 'git_commit_diff_failed' });
   }
 }
 
+async function handleGitReviewRoute(ctx: AnnexRouteContext, match: RegExpMatchArray): Promise<void> {
+  const projectId = decodeURIComponent(match[1]);
+  if (refuseDispatcherGit(ctx, projectId)) return;
+  const project = await findProjectById(projectId);
+  if (!project) { sendJson(ctx.res, 404, { error: 'project_not_found' }); return; }
+  const cwd = await selectedGitCwd(ctx, project);
+  if (!cwd) return;
+  const qs = new URL(ctx.req.url || '/', 'http://localhost').searchParams;
+  const base = qs.get('base') || undefined;
+  try {
+    let result;
+    switch (match[2]) {
+      case 'branch-changes': result = await gitService.getBranchChanges(cwd, base, qs.get('counts') === 'true'); break;
+      case 'branch-log': result = await gitService.getBranchLog(cwd, base); break;
+      case 'branch-file-patch': {
+        const file = qs.get('file');
+        if (!file) { sendJson(ctx.res, 400, { error: 'file_required' }); return; }
+        result = await gitService.getBranchFilePatch(cwd, file, base); break;
+      }
+      case 'pull-request-info': result = await gitService.getPullRequestInfo(cwd); break;
+    }
+    sendJson(ctx.res, 200, result);
+  } catch (err) { sendJson(ctx.res, 500, { error: err instanceof Error ? err.message : 'git_read_failed' }); }
+}
+
 async function handleGitOperationRoute(ctx: AnnexRouteContext, match: RegExpMatchArray): Promise<void> {
   if (ctx.requireMtls()) return;
+  const principal = { ...ctx.principal }, server = tlsServer, generation = serverGeneration;
+  const trust = () => { const peer = findPairedPeer(principal.fingerprint); return peer && JSON.stringify([annexPeers.trustOf(peer), peer.kind]); };
+  const originalTrust = trust();
+  const originalConfigGeneration = agentConfig.agentConfigGeneration();
+  let registrationsCurrent = true;
+  const authority = () => !!originalTrust && registrationsCurrent && tlsServer === server && serverGeneration === generation && reverseRequestLive(ctx.req)
+    && !ctx.res.destroyed && !isRefusal(ctx.reauthorize()) && trust() === originalTrust;
   const projectId = decodeURIComponent(match[1]);
   if (refuseDispatcherGit(ctx, projectId)) return;
   const operation = match[2];
   const project = await findProjectById(projectId);
   if (!project) { sendJson(ctx.res, 404, { error: 'project_not_found' }); return; }
+  const offProjects = projectStore.onProjectsChanged(() => { registrationsCurrent = false; });
+  ctx.res.once('close', offProjects);
+  ctx.res.once('finish', offProjects);
   readJsonBody(ctx, async (body) => {
     try {
+      const cwd = await selectedGitCwd(ctx, project, body);
+      if (!cwd) return;
+      const registration = typeof body.agentId === 'string' ? agentRegistry.get(body.agentId) : undefined;
+      const selectionCurrent = () => authority() && agentConfig.agentConfigGeneration() === originalConfigGeneration
+        && (typeof body.agentId !== 'string' || agentRegistry.get(body.agentId) === registration);
+      const beforeEffect = gitEffectFence({ projectPath: project.path, cwd }, selectionCurrent, async () => {
+        const currentProject = await findProjectById(projectId);
+        if (!currentProject || currentProject.path !== project.path) return null;
+        const currentCwd = await resolveGitTarget(currentProject.path, body,
+          async () => {
+            const durable = await agentConfig.listDurable(currentProject.path);
+            const running = [...agentRegistry.getAllRegistrations()].filter(([, r]) => r.projectPath === currentProject.path).map(([id, r]) => ({ id, worktreePath: r.cwd }));
+            return [...durable, ...running.filter((r) => !durable.some((d) => d.id === r.id))];
+          }, () => gitService.listWorktrees(currentProject.path));
+        const finalProject = await findProjectById(projectId);
+        return finalProject?.path === project.path ? { projectPath: finalProject.path, cwd: currentCwd } : null;
+      });
+      await beforeEffect();
       let result;
       switch (operation) {
-        case 'stage': result = await gitService.stage(project.path, body.path as string); break;
-        case 'unstage': result = await gitService.unstage(project.path, body.path as string); break;
-        case 'stage-all': result = await gitService.stageAll(project.path); break;
-        case 'unstage-all': result = await gitService.unstageAll(project.path); break;
-        case 'commit': result = await gitService.commit(project.path, body.message as string); break;
-        case 'push': result = await gitService.push(project.path); break;
-        case 'pull': result = await gitService.pull(project.path); break;
-        case 'checkout': result = await gitService.checkout(project.path, body.branch as string); break;
-        case 'stash': result = await gitService.stash(project.path); break;
-        case 'stash-pop': result = await gitService.stashPop(project.path); break;
+        case 'discard': result = await gitService.discardFile(cwd, body.path as string, body.isUntracked === true); break;
+        case 'push-branch': result = await gitService.pushUpstream(cwd, beforeEffect); break;
+        case 'open-pull-request': result = await gitService.openPullRequest(cwd, body.url as string, (url) => shell.openExternal(url), beforeEffect); break;
+        case 'stage': result = await gitService.stage(cwd, body.path as string); break;
+        case 'unstage': result = await gitService.unstage(cwd, body.path as string); break;
+        case 'stage-all': result = await gitService.stageAll(cwd); break;
+        case 'unstage-all': result = await gitService.unstageAll(cwd); break;
+        case 'commit': result = await gitService.commit(cwd, body.message as string); break;
+        case 'push': result = await gitService.push(cwd, beforeEffect); break;
+        case 'pull': result = await gitService.pull(cwd, beforeEffect); break;
+        case 'checkout': result = await gitService.checkout(cwd, body.branch as string); break;
+        case 'stash': result = await gitService.stash(cwd); break;
+        case 'stash-pop': result = await gitService.stashPop(cwd); break;
         default: sendJson(ctx.res, 400, { error: 'unknown_operation' }); return;
       }
       sendJson(ctx.res, 200, result);
@@ -4081,6 +4272,28 @@ async function readAgentCallBody(ctx: AnnexRouteContext): Promise<unknown | unde
   try { return JSON.parse(raw); } catch { sendJson(ctx.res, 400, { error: 'invalid_json' }); return undefined; }
 }
 
+async function handleNetworkAgentReceiptRoute(ctx: AnnexRouteContext): Promise<void> {
+  ctx.res.setHeader('Cache-Control', 'no-store');
+  if (ctx.requireMtls()) return;
+  const machine = agentCallPeer(ctx);
+  if (!machine) { sendJson(ctx.res, 403, { error: 'not_a_computer' }); return; }
+  const params = new URL(ctx.url, 'https://localhost').searchParams;
+  const fields = ['callId', 'callerId', 'targetId', 'sender', 'receiver', 'payloadHash'];
+  if (params.size !== fields.length || fields.some((key) => params.getAll(key).length !== 1)) {
+    sendJson(ctx.res, 400, { error: 'invalid_receipt' }); return;
+  }
+  const query = { callId: params.get('callId'), callerId: params.get('callerId'), targetId: params.get('targetId'),
+    epoch: { sender: params.get('sender'), receiver: params.get('receiver') }, payloadHash: params.get('payloadHash') };
+  try {
+    const receipt = agentCalls.receiveDirectCallReceipt(machine, query);
+    if (!receipt) { sendJson(ctx.res, 404, { error: 'receipt_unknown' }); return; }
+    sendJson(ctx.res, 200, receipt);
+  } catch (error) {
+    if (!(error instanceof agentCalls.DirectCallReceiptStoreError)) throw error;
+    sendJson(ctx.res, 503, { error: error.code });
+  }
+}
+
 async function handleNetworkAgentCallRoute(ctx: AnnexRouteContext): Promise<void> {
   const machine = agentCallPeer(ctx);
   if (!machine) { ctx.req.resume(); sendJson(ctx.res, 403, { error: 'not_a_computer', message: 'Only a computer in this Annex Network can call agents here.' }); return; }
@@ -4294,6 +4507,7 @@ async function handleMobileCapabilitiesRoute(ctx: AnnexRouteContext): Promise<vo
     client: localAnnexClientInfo(),
     version: 1, epoch: mobileCommands.epoch, controlAuth: 'mtls-pinned-client',
     controlAvailable: !!ctx.mobilePrincipal, commands: MOBILE_COMMAND_TYPES,
+    commandReceipts: { version: 1, submitPath: '/api/v1/mobile/commands?receiptVersion=1', path: '/api/v1/mobile/command-receipt?epoch={epoch}&commandId={commandId}', pendingStatus: 202 },
     pairing: { sessionRevokePath: '/api/v1/mobile/pairing' },
     richContent: { version: 1, enabled: isGraduatedFeatureOn(RICH_CHAT_CONTENT_FLAG), maximumBytes: 8 * 1024 * 1024 },
     // Where a chat link points, and a folder's listing (#3208). Behind richContent.enabled like /content.
@@ -4407,7 +4621,11 @@ async function handleMobileAgentStateRoute(ctx: AnnexRouteContext): Promise<void
       };
     };
     const agents: object[] = [];
-    for (const project of await projectStore.list()) {
+    const localRead = readLocalQuickProjects();
+    const localProjects = localRead ? await localRead : [];
+    const projects = await projectStore.list();
+    reconcileLocalQuickAgents(localProjects.filter((local) => projects.some((project) => project.id === local.id && project.path === local.path)));
+    for (const project of projects) {
       for (const d of (await agentConfig.listDurable(project.path)).filter((a) => !isDisposedAgent(a))) {
         agents.push({
           agentId: d.id, projectId: project.id, kind: 'durable',
@@ -4845,8 +5063,10 @@ async function runMobileCommand(input: MobileCommand, assertAuthorized: () => vo
     const info = await findMobileAgent(command.agentId);
     if ((!info || isDisposedAgent(info.config)) && !trackedQuickAgents.has(command.agentId)) throw new MobileControlError('agent_not_found', 404);
     const runtime = getAgentRuntime(command.agentId);
+    const assertLocalTarget = localQuickTargetCheck(command.agentId);
     return executeChatCommand(command, runtime, async () => !await isRevertRunning(command.agentId), () => {
       assertAuthorized();
+      assertLocalTarget();
       if (getAgentRuntime(command.agentId) !== runtime) throw new MobileControlError('session_mismatch');
     }, (ids, caps) => mobileAttachments.resolveFor(principal, command.agentId, ids, caps),
     (request, quoted) => wasReviewed(principal, mobileCommands.epoch, request, quoted));
@@ -4974,15 +5194,18 @@ async function runMobileCommand(input: MobileCommand, assertAuthorized: () => vo
   }
   const info = await findMobileAgent(command.agentId);
   const quick = trackedQuickAgents.get(command.agentId);
+  const assertLocalTarget = localQuickTargetCheck(command.agentId);
   const project = info?.project ?? (quick ? await findProjectById(quick.projectId) : undefined);
   if (!project || (info && isDisposedAgent(info.config))) throw new MobileControlError('agent_not_found', 404);
   assertAuthorized();
+  assertLocalTarget();
   if (command.type === 'agent.stop') {
     const starting = mobileStartingAgents.get(command.agentId);
     if (starting) starting.cancelled = true;
     if (command.waitForStopped) {
       return withAgentTransition(command.agentId, async () => {
         assertAuthorized();
+        assertLocalTarget();
         await stopAgentForAnnex(command.agentId, project.path, info?.config.orchestrator);
         if (!(await waitForAgentStopped(command.agentId))) throw new MobileControlError('agent_stopping');
         await persistGuidedSessionCapture(project.path, command.agentId);
@@ -5073,7 +5296,28 @@ function refuseOversizedMobileCommand(req: http.IncomingMessage, res: http.Serve
   sendJsonAndDrain(req, res, response.statusCode, response.body);
 }
 
+/** Both direct and reverse reads must still belong to the same authorized pairing. */
+function commandPairing(ctx: AnnexRouteContext): string | undefined {
+  const auth = reauthorize(ctx.principal, authorizerDeps);
+  if (isRefusal(auth)) return undefined;
+  return JSON.stringify([auth.principal.pin, auth.peer.pairingId ?? auth.peer.pairedAt, auth.principal.role]);
+}
+
+async function handleMobileCommandReceiptRoute(ctx: AnnexRouteContext): Promise<void> {
+  ctx.res.setHeader('Cache-Control', 'no-store');
+  if (ctx.requireMtls()) return;
+  const query = new URL(ctx.req.url ?? '/', 'https://localhost').searchParams;
+  if (query.getAll('epoch').length !== 1 || query.getAll('commandId').length !== 1) {
+    sendJson(ctx.res, 400, { error: 'invalid_receipt' }); return;
+  }
+  const pairing = commandPairing(ctx);
+  const response = mobileCommands.lookup(pairing ? ctx.mobilePrincipal : undefined, query.get('epoch'), query.get('commandId'), pairing);
+  sendJson(ctx.res, response.statusCode, response.body);
+}
+
 async function handleMobileCommandRoute(ctx: AnnexRouteContext): Promise<void> {
+  const versions = new URL(ctx.url, 'https://localhost').searchParams.getAll('receiptVersion');
+  const pairing = commandPairing(ctx);
   // Mobile requires pinned mTLS even on the legacy HTTP fallback listener.
   if (!ctx.mobilePrincipal) {
     const response = mobileCommands.reject('client_certificate_required', 403);
@@ -5083,17 +5327,30 @@ async function handleMobileCommandRoute(ctx: AnnexRouteContext): Promise<void> {
     const input: unknown = JSON.parse((await readCappedBody(ctx.req, MAX_BODY_SIZE)).toString());
     // A peer can be revoked while its body is streaming; recheck before execution.
     const peer = findPairedPeer(ctx.mobilePrincipal);
-    const principal = ctx.reauthorize().ok ? ctx.mobilePrincipal : undefined;
+    const principal = ctx.reauthorize().ok && pairing && commandPairing(ctx) === pairing ? ctx.mobilePrincipal : undefined;
     const epoch = mobileCommands.epoch;
     // Checked against the pairing only, not the socket: a phone dropping mid-command (no peer certificate once
     // closed) must not leave a cached refusal for its commandId.
     const assertAuthorized = () => {
-      if (mobileCommands.epoch !== epoch || !principal || !stillAuthorized(ctx.principal, authorizerDeps)) {
+      if (mobileCommands.epoch !== epoch || !principal || commandPairing(ctx) !== pairing) {
         throw new MobileControlError('authorization_revoked', 403);
       }
     };
     const response = await mobileCommands.execute(principal, input, (command) => runMobileCommand(command, assertAuthorized, principal!),
-      peer ? controllerSurface(peer) : 'mobile');
+      peer ? controllerSurface(peer) : 'mobile', pairing);
+    if (principal && (commandPairing(ctx) !== pairing || mobileCommands.epoch !== epoch)) {
+      if (response.body.status === 'rejected' && response.body.error?.code === 'authorization_revoked') {
+        const denied = mobileCommands.reject('authorization_revoked', 403, response.body.commandId);
+        sendJson(ctx.res, denied.statusCode, denied.body);
+      } else {
+        sendJson(ctx.res, 403, { error: 'authorization_changed' });
+      }
+      return;
+    }
+    if (response.body.status === 'pending' && versions.length === 0) {
+      // Legacy callers understand only terminal receipts. Their transport keeps a missing outcome unknown.
+      sendJson(ctx.res, 504, { error: 'command_outcome_unknown', commandId: response.body.commandId, epoch }); return;
+    }
     logRefusedMobileCommand(response, input);
     sendJson(ctx.res, response.statusCode, response.body);
   } catch (err) {
@@ -5192,6 +5449,7 @@ const ANNEX_HTTP_ROUTE_TABLE: AnnexHttpRoute[] = [
   { method: 'GET', pattern: /^\/api\/v1\/mobile\/capabilities$/, handler: handleMobileCapabilitiesRoute },
   { method: 'GET', pattern: /^\/api\/v1\/mobile\/network$/, handler: handleMobileNetworkRoute },
   { method: 'POST', pattern: /^\/api\/v1\/mobile\/network\/members$/, handler: handleMobileNetworkMembersRoute },
+  { method: 'GET', pattern: /^\/api\/v1\/network\/agent-call-receipt(?:\?.*)?$/, handler: handleNetworkAgentReceiptRoute },
   { method: 'POST', pattern: /^\/api\/v1\/network\/agent-call$/, handler: handleNetworkAgentCallRoute },
   { method: 'POST', pattern: /^\/api\/v1\/network\/agent-delivery-capabilities$/, handler: handleNetworkAgentDeliveryCapabilitiesRoute },
   { method: 'POST', pattern: /^\/api\/v1\/network\/project-links-capabilities$/, handler: (ctx) => handleReplicaNetworkRoute(ctx, PROJECT_LINKS_ROUTE, true) },
@@ -5217,7 +5475,8 @@ const ANNEX_HTTP_ROUTE_TABLE: AnnexHttpRoute[] = [
   { method: 'GET', pattern: /^\/api\/v1\/mobile\/agents\/([^/]+)\/chat(\?.*)?$/, handler: handleMobileChatRoute },
   { method: 'GET', pattern: /^\/api\/v1\/mobile\/agents\/([^/]+)\/chat\/sessions$/, handler: handleMobileChatSessionsRoute },
   { method: 'GET', pattern: /^\/api\/v1\/mobile\/agents\/([^/]+)\/chat\/events\/([^/?]+)(\?.*)?$/, handler: handleMobileFullEventRoute },
-  { method: 'POST', pattern: /^\/api\/v1\/mobile\/commands$/, handler: handleMobileCommandRoute },
+  { method: 'GET', pattern: /^\/api\/v1\/mobile\/command-receipt(\?.*)?$/, handler: handleMobileCommandReceiptRoute },
+  { method: 'POST', pattern: /^\/api\/v1\/mobile\/commands(?:\?receiptVersion=1)?$/, handler: handleMobileCommandRoute },
   { method: 'GET', pattern: /^\/api\/v1\/mobile\/projects\/([^/]+)\/create-options$/, handler: handleMobileCreateOptionsRoute },
   { method: 'GET', pattern: /^\/api\/v1\/mobile\/agents\/([^/]+)\/settings$/, handler: handleMobileAgentSettingsRoute },
   { method: 'GET', pattern: /^\/api\/v1\/mobile\/helper-routing(\?.*)?$/, handler: handleMobileHelperRoutingRoute },
@@ -5234,12 +5493,13 @@ const ANNEX_HTTP_ROUTE_TABLE: AnnexHttpRoute[] = [
   { method: 'GET', pattern: /^\/api\/v1\/agents\/([^/?]+)\/(changes)(\?.*)?$/, handler: handleAgentSettingsDetailsRoute },
   { method: 'GET', pattern: /^\/api\/v1\/projects\/([^/]+)\/files\/tree(\?.*)?$/, handler: handleProjectFilesTreeRoute },
   { method: 'GET', pattern: /^\/api\/v1\/projects\/([^/]+)\/files\/read(\?.*)?$/, handler: handleProjectFilesReadRoute },
-  { method: 'GET', pattern: /^\/api\/v1\/projects\/([^/]+)\/git\/info$/, handler: handleGitInfoRoute },
+  { method: 'GET', pattern: /^\/api\/v1\/projects\/([^/]+)\/git\/info(\?.*)?$/, handler: handleGitInfoRoute },
   { method: 'GET', pattern: /^\/api\/v1\/projects\/([^/]+)\/git\/log(\?.*)?$/, handler: handleGitLogRoute },
   { method: 'GET', pattern: /^\/api\/v1\/projects\/([^/]+)\/git\/diff(\?.*)?$/, handler: handleGitDiffRoute },
   { method: 'GET', pattern: /^\/api\/v1\/projects\/([^/]+)\/git\/show-commit(\?.*)?$/, handler: handleGitShowCommitRoute },
   { method: 'GET', pattern: /^\/api\/v1\/projects\/([^/]+)\/git\/commit-diff(\?.*)?$/, handler: handleGitCommitDiffRoute },
-  { method: 'POST', pattern: /^\/api\/v1\/projects\/([^/]+)\/git\/(stage|unstage|stage-all|unstage-all|commit|push|pull|checkout|stash|stash-pop)$/, handler: handleGitOperationRoute },
+  { method: 'GET', pattern: /^\/api\/v1\/projects\/([^/]+)\/git\/(branch-changes|branch-log|branch-file-patch|pull-request-info)(\?.*)?$/, handler: handleGitReviewRoute },
+  { method: 'POST', pattern: /^\/api\/v1\/projects\/([^/]+)\/git\/(discard|push-branch|open-pull-request|stage|unstage|stage-all|unstage-all|commit|push|pull|checkout|stash|stash-pop)$/, handler: handleGitOperationRoute },
   { method: 'GET', pattern: /^\/api\/v1\/agents\/([^/]+)\/sessions(\?.*)?$/, handler: handleSessionListRoute },
   { method: 'GET', pattern: /^\/api\/v1\/agents\/([^/]+)\/sessions\/([^/]+)\/transcript(\?.*)?$/, handler: handleSessionTranscriptRoute },
   { method: 'GET', pattern: /^\/api\/v1\/agents\/([^/]+)\/sessions\/([^/]+)\/summary(\?.*)?$/, handler: handleSessionSummaryRoute },
@@ -5355,7 +5615,7 @@ async function handleRequest(req: http.IncomingMessage, res: http.ServerResponse
     if (match) {
       await withRemoteParent(restTraceparent(req.headers.traceparent, true), () =>
         annexRestFlow(method, route.pattern, () => res.statusCode, () =>
-          traceHttpResponse(res, () => route.handler({ req, res, url, method, requireMtls, principal, reauthorize, mobilePrincipal }, match))),
+          traceHttpResponse(res, () => dispatchRoute({ req, res, url, method, requireMtls, principal, reauthorize, mobilePrincipal }, route, match))),
         true,
       );
       return;
@@ -5532,9 +5792,9 @@ async function dispatchReverseRequest(principal: AnnexPrincipal, request: Contro
   const trackOperation = (operation: Promise<unknown>) => { operations.push(operation); };
   await withRemoteParent(restTraceparent(req.headers.traceparent, true), () =>
     annexRestFlow(method, route.pattern, () => res.statusCode, () =>
-      traceHttpResponse(serverRes, () => route.handler({
+      traceHttpResponse(serverRes, () => dispatchRoute({
         req, res: serverRes, url, method, requireMtls, principal, reauthorize: reauthorizeNow, mobilePrincipal: principal.fingerprint, trackOperation,
-      }, match))),
+      }, route, match))),
     true,
   );
   // The answer goes now; the slot is held until the route's own work has settled too, even past a cut-off response.
@@ -6489,10 +6749,14 @@ function startServer(strict = false): Promise<void> {
   });
 
   unsubHookEvent = annexEventBus.onHookEvent((agentId, event) => {
-    const detailedStatus = hookEventToDetailedStatus(event);
+    const prompt = terminalPromptState.get(agentId);
+    const detailedStatus = prompt ? { ...prompt, state: 'needs_permission' as const } : hookEventToDetailedStatus(event);
     detailedStatusCache.set(agentId, detailedStatus);
     noteAgentActivity(agentId);
     broadcastAndBuffer('hook:event', { agentId, event, detailedStatus });
+    if (detailedStatus.terminalPrompt) {
+      broadcastAndBuffer('agent:status', { agentId, id: agentId, status: 'running', detailedStatus });
+    }
   });
 
   unsubPtyExit = annexEventBus.onPtyExit((agentId, exitCode) => {
@@ -6561,6 +6825,7 @@ function startServer(strict = false): Promise<void> {
       message: permission.message,
       timeout: permission.timeoutMs,
       deadline: permission.createdAt + permission.timeoutMs,
+      remainingMs: Math.max(0, permission.createdAt + permission.timeoutMs - Date.now()),
     });
   });
   const offPermissionChange = permissionQueue.onChange(() => broadcastSnapshotRefresh());
@@ -7026,6 +7291,7 @@ export function stop(): void {
   lastChatStatusPush.clear();
   for (const agentId of quickAgentCleanupTimers.keys()) cancelQuickAgentCleanup(agentId);
   trackedQuickAgents.clear();
+  localQuickRuns.clear();
   agentLastActivity.clear();
   eventReplay.reset();
   permissionQueue.reset();

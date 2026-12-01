@@ -1,4 +1,5 @@
 import { serializeAnnexClientHeader } from '../../shared/annex-client-info';
+import commandReceiptContract from '../../../test/fixtures/annex-mobile/command-receipts-v1.json';
 import clientInfoContract from '../../../test/fixtures/annex-mobile/client-info-v1.json';
 /**
  * Canonical Annex mobile protocol fixtures (test/fixtures/annex-mobile/).
@@ -781,7 +782,7 @@ const ROUTING_PROFILE = process.env.ANNEX_MOBILE_ROUTING_FIXTURES;
 const ROUTING_FILES = new Set(['capabilities.json', 'commands/_fields.json', 'commands/helperRouting.update.json',
   'helper-routing.json', 'helper-routing-changed.json', 'helper-routing-quota.json', 'helper-routing-helper.json', 'helper-routing-auto.json']);
 const NOW = 1_800_000_000_000; // 2027-01-15T08:00:00.000Z
-const fixtures = new Map<string, unknown>([['client-info-v1.json', clientInfoContract]]);
+const fixtures = new Map<string, unknown>([['client-info-v1.json', clientInfoContract], ['command-receipts-v1.json', commandReceiptContract]]);
 
 /** Recursively sorted keys, two-space indent, trailing newline. */
 function stable(value: unknown): unknown {

@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import { usePendingPermissionStore, selectPendingForAgent } from '../../stores/pendingPermissionStore';
 import type { PendingPermissionInfo, PermissionResolveRejection } from '../../../shared/permission-types';
+import { useRemoteComputerName } from './useRemoteComputerName';
 import { isRemoteAgentId } from '../../stores/remoteProjectStore';
 
 /** Human-readable explanation for a refused decision. */
@@ -50,6 +51,7 @@ interface Props {
  * (issue #1553).
  */
 export function DurablePermissionPrompt({ agentId }: Props) {
+  const computerName = useRemoteComputerName(agentId);
   const byRequestId = usePendingPermissionStore((s) => s.byRequestId);
   const resolve = usePendingPermissionStore((s) => s.resolve);
   const [now, setNow] = useState(() => Date.now());
@@ -111,7 +113,7 @@ export function DurablePermissionPrompt({ agentId }: Props) {
       data-testid="durable-permission-prompt"
       data-request-id={permission.requestId}
       role="alertdialog"
-      aria-label="Permission required"
+      aria-label={computerName ? `Permission required on ${computerName}` : 'Permission required'}
     >
       <div className="px-3 py-2">
         <div className="flex items-center gap-2 mb-1.5">
@@ -120,7 +122,7 @@ export function DurablePermissionPrompt({ agentId }: Props) {
             <line x1="8" y1="6" x2="8" y2="9" />
             <circle cx="8" cy="11.5" r="0.5" fill="currentColor" />
           </svg>
-          <span className="text-xs font-medium text-ctp-yellow">Permission required</span>
+          <span className="text-xs font-medium text-ctp-yellow">Permission required{computerName ? ` on ${computerName}` : ''}</span>
           <span className="font-mono text-xs text-ctp-text truncate">{permission.toolName}</span>
           <span className="ml-auto text-xs text-ctp-subtext0 tabular-nums shrink-0" data-testid="permission-countdown">
             {remaining}s

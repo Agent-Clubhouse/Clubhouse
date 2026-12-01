@@ -3,6 +3,8 @@ import { Button } from '../../components/Button';
 import { Tooltip } from '../../components/Tooltip';
 import { reportChromeActionFailed } from '../../chrome/telemetry';
 import { useToastStore } from '../../stores/toastStore';
+import { useRemoteProjectStore, parseNamespacedId, isRemoteAgentId } from '../../stores/remoteProjectStore';
+import { useAnnexClientStore } from '../../stores/annexClientStore';
 import { useAgentStore } from '../../stores/agentStore';
 import { useProjectStore } from '../../stores/projectStore';
 import { NARROW_PANE_PX } from '../agents/pane/useNarrow';
@@ -40,7 +42,9 @@ const WakeGlyph = () => (
 );
 
 export function PopoutAgentActions({ agentId, projectId }: { agentId: string; projectId?: string }) {
-  const agent = useAgentStore((s) => s.agents[agentId]);
+  const localAgent = useAgentStore((s) => s.agents[agentId]);
+  const remoteAgent = useRemoteProjectStore((s) => s.remoteAgents[agentId]);
+  const agent = isRemoteAgentId(agentId) ? remoteAgent : localAgent;
   // The Dispatcher (#3235) has its folder, not a registered project.
   const localProject = useLocalProject(agent?.projectId ?? projectId);
   const narrow = useWindowNarrow();
@@ -55,6 +59,8 @@ export function PopoutAgentActions({ agentId, projectId }: { agentId: string; pr
 
   const handleKill = useCallback(async () => {
     try {
+      const remote = isRemoteAgentId(agentId) ? parseNamespacedId(agentId) : null;
+      if (remote) { await useAnnexClientStore.getState().sendAgentKill(remote.satelliteId, remote.agentId); return; }
       if (agent?.projectId ?? projectId) await window.clubhouse.agent.killAgent(agentId, (await resolveProject()).path);
       else await window.clubhouse.pty.kill(agentId);
     } catch (err) {
@@ -67,6 +73,8 @@ export function PopoutAgentActions({ agentId, projectId }: { agentId: string; pr
   const handleWake = useCallback(async () => {
     if (!agent || agent.kind !== 'durable') return;
     try {
+      const remote = isRemoteAgentId(agent.id) ? parseNamespacedId(agent.id) : null;
+      if (remote) { await useAnnexClientStore.getState().sendAgentWake(remote.satelliteId, remote.agentId, { resume: agent.hasSession === true }); return; }
       const agentProject = await resolveProject();
       // Resumes the last session when there is one, like every other Wake.
       await wakeDurableAgent(agentProject.id, agentProject.path, agent.id, 'resume');

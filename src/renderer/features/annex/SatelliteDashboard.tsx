@@ -68,13 +68,13 @@ function RemoteAgentRow({ agent, satelliteId, detailedStatus, iconDataUrl, navig
 
   const handleStop = useCallback(async (e: React.MouseEvent) => {
     e.stopPropagation();
-    await sendAgentKill(satelliteId, originalAgentId);
+    await sendAgentKill(satelliteId, originalAgentId).catch(() => { /* The store shows the action failure. */ });
   }, [satelliteId, originalAgentId, sendAgentKill]);
 
   const handleWake = useCallback(async (e: React.MouseEvent) => {
     e.stopPropagation();
     if (agent.status === 'running') return;
-    await sendAgentWake(satelliteId, originalAgentId);
+    await sendAgentWake(satelliteId, originalAgentId).catch(() => { /* The store shows the action failure. */ });
   }, [satelliteId, originalAgentId, agent.status, sendAgentWake]);
 
   const primaryAction = agent.status === 'running'

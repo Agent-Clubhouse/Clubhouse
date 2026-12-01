@@ -252,6 +252,7 @@ export function grantRows(defaults: readonly Grant[], saved: AgentGrantChanges |
     ...defaults.map((g) => ({ action: g.action, target: g.target, base: g })),
 
     // Local Annex status is available to grant in both ordinary-agent and template editors.
+    { action: 'project.remove', target: { kind: 'project', project: 'any' } },
     { action: 'annex.read', target: { kind: 'app' } },
     // Handoffs are Off unless explicitly granted, but the person still needs rows to turn them on.
     { action: 'handoff.offer', target: { kind: 'any' } },
@@ -321,6 +322,7 @@ export const GRANT_ACTION_LABELS: Readonly<Record<GrantAction, string>> = {
   'group_project.admin': 'Manage the group project',
   'project.read': 'See project settings',
   'project.add': 'Add or open projects',
+  'project.remove': 'Close projects',
   'project.display': 'Change project name, color and icon',
   'project.configure': 'Change project defaults',
   'project.link': 'Link or separate projects',

@@ -69,6 +69,64 @@ describe('DispatcherView debug view (#3188)', () => {
   });
 });
 
+describe('DispatcherView Inspect tab (#3912)', () => {
+  const inspector = () => window.clubhouse.dispatcher.inspector;
+  const calls = () => [inspector().instructions, inspector().skills, inspector().memoryIndex, inspector().memoryAccess]
+    .map((fn) => vi.mocked(fn).mock.calls.length);
+
+  beforeEach(() => {
+    for (const name of ['instructions', 'skills', 'memoryIndex', 'memoryAccess'] as const) vi.spyOn(inspector(), name);
+    useAgentStore.setState({ agents: { disp: dispatcher({ status: 'running' }) } });
+  });
+  afterEach(() => {
+    vi.restoreAllMocks();
+    useDispatcherDebugStore.setState({ on: false, workOpen: false });
+  });
+
+  it('has no tabs and fetches nothing with debug off', () => {
+    useDispatcherDebugStore.setState({ on: false });
+    render(<DispatcherView />);
+    expect(screen.queryByRole('tablist')).toBeNull();
+    expect(screen.queryByTestId('dispatcher-tab-inspect')).toBeNull();
+    expect(screen.getByTestId('runtime-pane').textContent).toBe('disp');
+    expect(calls()).toEqual([0, 0, 0, 0]);
+  });
+
+  it('offers Chat and Inspect with debug on, fetching only once Inspect is chosen, with the chat kept mounted', async () => {
+    useDispatcherDebugStore.setState({ on: true });
+    render(<DispatcherView />);
+    const tabs = screen.getByRole('tablist', { name: 'Dispatcher view' });
+    expect(within(tabs).getAllByRole('tab').map((t) => t.textContent)).toEqual(['Chat', 'Inspect']);
+    expect(screen.getByTestId('dispatcher-tab-chat').getAttribute('aria-selected')).toBe('true');
+    expect(calls()).toEqual([0, 0, 0, 0]);
+
+    fireEvent.click(screen.getByTestId('dispatcher-tab-inspect'));
+    expect(await screen.findByTestId('dispatcher-inspector')).toBeTruthy();
+    await waitFor(() => expect(calls()).toEqual([1, 1, 1, 1]));
+    // Hidden, not unmounted: the chat keeps its state.
+    expect(screen.getByTestId('runtime-pane')).toBeTruthy();
+    expect(screen.getByTestId('dispatcher-chat-panel').className).toContain('hidden');
+
+    fireEvent.click(screen.getByTestId('dispatcher-tab-chat'));
+    expect(screen.queryByTestId('dispatcher-inspector')).toBeNull();
+    expect(screen.getByTestId('dispatcher-chat-panel').className).not.toContain('hidden');
+  });
+
+  it('drops the tab and the inspector when debug is turned off, and comes back on Chat', async () => {
+    useDispatcherDebugStore.setState({ on: true });
+    render(<DispatcherView />);
+    fireEvent.click(screen.getByTestId('dispatcher-tab-inspect'));
+    await screen.findByTestId('dispatcher-inspector');
+    act(() => useDispatcherDebugStore.setState({ on: false }));
+    expect(screen.queryByRole('tablist')).toBeNull();
+    expect(screen.queryByTestId('dispatcher-inspector')).toBeNull();
+    expect(screen.getByTestId('runtime-pane')).toBeTruthy();
+    act(() => useDispatcherDebugStore.setState({ on: true }));
+    expect(screen.getByTestId('dispatcher-tab-chat').getAttribute('aria-selected')).toBe('true');
+    expect(screen.queryByTestId('dispatcher-inspector')).toBeNull();
+  });
+});
+
 describe('DispatcherView', () => {
   it('opens a selected remote Dispatcher chat without waking the local controller', () => {
     const wake = vi.spyOn(window.clubhouse.dispatcher, 'wake').mockResolvedValue();

@@ -568,7 +568,7 @@ export const ATTR = {
     // appearance (#2597)
     'update_project', 'update_agent',
     // adding a project folder (#3239)
-    'add_project',
+    'add_project', 'preview_close_project', 'close_project',
     'list_project_links', 'link_projects', 'unlink_project', 'keep_projects_separate',
     'preview_repository_import', 'import_repository', 'get_repository_import', 'cancel_repository_import',
     // settings reads (#2653)
@@ -1000,6 +1000,7 @@ export const ATTR = {
     'GET /api/v1/mobile/network',
     'POST /api/v1/mobile/network/members',
     'POST /api/v1/network/agent-call',
+    'GET /api/v1/network/agent-call-receipt',
     'GET /api/v1/network/dispatcher/controller/chat',
     'GET /api/v1/network/dispatcher/controller/chat/sessions',
     'POST /api/v1/network/agent-delivery-capabilities',
@@ -1025,6 +1026,7 @@ export const ATTR = {
     'GET /api/v1/mobile/agents/:id/chat/sessions',
     'GET /api/v1/mobile/agents/:id/chat/events/:id',
     'POST /api/v1/mobile/commands',
+    'GET /api/v1/mobile/command-receipt',
     'GET /api/v1/mobile/projects/:id/create-options',
     'GET /api/v1/mobile/agents/:id/settings',
     'GET /api/v1/mobile/helper-routing',
@@ -1046,6 +1048,7 @@ export const ATTR = {
     'GET /api/v1/projects/:id/git/diff',
     'GET /api/v1/projects/:id/git/show-commit',
     'GET /api/v1/projects/:id/git/commit-diff',
+    'GET /api/v1/projects/:id/git/:op',
     'POST /api/v1/projects/:id/git/:op',
     'GET /api/v1/agents/:id/sessions',
     'GET /api/v1/agents/:id/sessions/:id/transcript',

@@ -64,6 +64,10 @@ describe('bounded durable Dispatcher context', () => {
     for (const provider of providers) {
       for (const [role, base] of [['work', work], ['chat', chat]] as const) {
         expect(Buffer.byteLength(instructionsWithSkills(base, role, provider.conventions))).toBeLessThanOrEqual(DISPATCHER_BUILTIN_CAP_BYTES);
+        if (role === 'work') {
+          const crlf = base.replace(/\r?\n/g, '\r\n');
+          expect(Buffer.byteLength(instructionsWithSkills(crlf, role, provider.conventions))).toBeLessThanOrEqual(DISPATCHER_BUILTIN_CAP_BYTES - 400);
+        }
         expect(Buffer.byteLength(instructionsWithSkills(base.replace(/\n/g, '\r\n'), role, provider.conventions))).toBeLessThanOrEqual(DISPATCHER_BUILTIN_CAP_BYTES);
       }
       const maximumCustom = '界'.repeat(2_000);
