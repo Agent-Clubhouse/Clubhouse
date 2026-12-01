@@ -48,7 +48,7 @@ export function attemptBucket(attempt: number): Parameters<typeof ATTR.attemptBu
 export function routeTemplate(method: string, pattern: RegExp): Parameters<typeof ATTR.annexRoute>[0] {
   const path = pattern.source
     .replace(/^\^|\$$/g, '')
-    .replace(/\(\\\?\.\*\)\?/g, '')
+    .replace(/\((?:\?:)?\\\?[^()]*\)\?$/, '')
     .replace(/\(\[\^\/\]\+\?\)|\(\[\^\/\]\+\)|\(\[\^\/\?\]\+\)/g, ':id')
     .replace(/\(stage\|[^)]*\)/g, ':op')
     // A single-literal group only names the handler's branch: `(details)` is the path segment `details`.

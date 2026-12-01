@@ -181,8 +181,10 @@ export function TerminalCanvasWidget({ widgetId, api, metadata, onUpdateMetadata
       void spawnTerminal(cwd);
       return;
     }
+    let active = true;
     const io = remoteIO ?? window.clubhouse.pty;
     io.getBuffer(sessionId).then((buf: string) => {
+      if (!active) return;
       if (buf && buf.length > 0) {
         setStatus('running');
       } else {
@@ -190,6 +192,7 @@ export function TerminalCanvasWidget({ widgetId, api, metadata, onUpdateMetadata
       }
       spawnedRef.current = true;
     });
+    return () => { active = false; };
   }, [sessionId, cwd, spawnTerminal, remoteIO, remote.isRemote]);
 
   useEffect(() => {
