@@ -1,3 +1,5 @@
+import { TelemetryConfirmDialog } from './TelemetryConfirmDialog';
+import { NEVER_SENT, SENT } from '../../../shared/telemetry/consent-copy';
 /**
  * Settings → Logging → Telemetry export (docs/telemetry-otel-spec.md §6.8).
  *
@@ -57,25 +59,7 @@ function healthText(d: TelemetryDestinationStatus): { text: string; bad: boolean
 }
 
 /** Spec §5.5. Shown in the consent step and in "Learn what's sent". */
-export const NEVER_SENT = [
-  'Prompts, tasks, instructions and agent messages',
-  'Terminal output, tool input and output',
-  'File contents, diffs, commit messages and search queries',
-  'File paths, repository URLs and branch names',
-  'Project, agent and canvas names',
-  'Error messages and raw stack traces (only sanitized frames)',
-  'Hostnames, IP addresses, tokens and environment variables',
-];
-
-const SENT = [
-  'Exceptions and crash events, with the error type only',
-  'Durations and outcomes of flows such as startup, agent spawn and updates',
-  'Counts and timings, bucketed where needed',
-  'App version, OS type and version, CPU architecture',
-  'A random install ID you can reset, and a new ID each time Clubhouse runs',
-];
-
-const isLoopbackHost = (host?: string) => !!host && /^(localhost|127\.0\.0\.1|\[::1\])(:\d+)?$/.test(host);
+export { NEVER_SENT } from '../../../shared/telemetry/consent-copy';
 
 interface PendingConfirm {
   needs: TelemetryConfirmation[];
@@ -225,14 +209,8 @@ export function TelemetrySettingsSection() {
   const azureOn = azure?.enabled === true;
   const otlpOn = otlp?.enabled === true;
 
-  const confirmAndRetry = async () => {
+  const confirmAndRetry = async (ack: TelemetryAcknowledgements) => {
     if (!confirm) return;
-    const ack: TelemetryAcknowledgements = {};
-    if (confirm.needs.includes('consent')) ack.consent = true;
-    if (confirm.needs.includes('weak_storage')) ack.weakStorage = true;
-    if (confirm.needs.includes('destination') || confirm.needs.includes('consent')) ack.host = confirm.host;
-    // The dialog listed Framebriar's host: confirm exactly the one shown.
-    if (confirm.followHost) ack.followHost = confirm.followHost;
     const pending = confirm;
     setConfirm(null);
     await handleResult(pending.target, pending.target, pending.retry, ack, pending.onSuccess);
@@ -506,7 +484,7 @@ export function TelemetrySettingsSection() {
         </div>
       </details>
 
-      <ConfirmDialog confirm={confirm} onCancel={() => setConfirm(null)} onConfirm={() => void confirmAndRetry()} />
+      <TelemetryConfirmDialog confirm={confirm} onCancel={() => setConfirm(null)} onConfirm={(ack) => void confirmAndRetry(ack)} />
 
       <Modal open={learnOpen} onClose={() => setLearnOpen(false)} title="What telemetry sends" width="w-[520px]">
         <WhatsSent />
@@ -579,45 +557,6 @@ function WhatsSent() {
         Everything goes only to the destinations you turn on. Preview data shows each item exactly as it was sent, and where.
       </p>
     </div>
-  );
-}
-
-function ConfirmDialog({ confirm, onCancel, onConfirm }: { confirm: PendingConfirm | null; onCancel: () => void; onConfirm: () => void }) {
-  if (!confirm) return null;
-  const host = confirm.host;
-  const loopback = isLoopbackHost(host);
-  return (
-    <Modal open onClose={onCancel} title="Before telemetry starts" width="w-[480px]" testId="telemetry-confirm" footer={
-      <>
-        <Button kind="ghost" onClick={onCancel}>Cancel</Button>
-        <Button kind="primary" onClick={onConfirm}>Continue</Button>
-      </>
-    }>
-      <div className="space-y-4 text-[13px] text-ctp-subtext1">
-        {confirm.needs.includes('destination') && !confirm.needs.includes('consent') && (
-          loopback
-            ? <p>Telemetry will be sent to a collector on this computer ({host}).</p>
-            : <p>Telemetry will be sent to {host}. Clubhouse can't see or control what this service does with it.</p>
-        )}
-        {confirm.needs.includes('weak_storage') && (
-          <p>
-            This system has no keyring, so the secret will be stored with weak protection. Other programs running as your user could read it.
-          </p>
-        )}
-        {confirm.needs.includes('consent') && (
-          <div>
-            <p className="mb-1">Telemetry will be sent to:</p>
-            <ul className="list-disc pl-5 space-y-0.5 mb-3" data-testid="telemetry-confirm-hosts">
-              {(confirm.hosts?.length ? confirm.hosts : host ? [host] : []).map((h) => (
-                <li key={h} className="font-mono">{isLoopbackHost(h) ? `${h} (a collector on this computer)` : h}</li>
-              ))}
-            </ul>
-            <p className="mb-2">Clubhouse can't see or control what these services do with it. It sends anonymized telemetry and never sends:</p>
-            <ul className="list-disc pl-5 space-y-0.5">{NEVER_SENT.map((s) => <li key={s}>{s}</li>)}</ul>
-          </div>
-        )}
-      </div>
-    </Modal>
   );
 }
 

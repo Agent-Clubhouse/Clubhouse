@@ -484,6 +484,22 @@ describe('annex-client', () => {
       expect(https.request).not.toHaveBeenCalled();
     });
 
+    it('PHONE11 v2 uses the reviewed epoch and original id for exactly one POST even on epoch mismatch', async () => {
+      const refusal = { version: 1, epoch: 'replacement', commandId: 'original-id', status: 'rejected', error: { code: 'epoch_mismatch' } };
+      vi.mocked(annexControl.request).mockResolvedValueOnce({ status: 409, headers: {}, body: Buffer.from(JSON.stringify(refusal)) });
+      const command = { type: 'agent.spawn', contractVersion: 2, epoch: 'reviewed-host', projectId: 'project', prompt: 'Synthetic task', access: 'auto', parentAgentId: 'parent' };
+      expect(await annexClient.sendChatCommand(fingerprint, command, 'original-id')).toEqual(refusal);
+      expect(annexControl.request).toHaveBeenCalledOnce();
+      const [host, request] = vi.mocked(annexControl.request).mock.calls[0];
+      expect(host).toBe(fingerprint); expect(request.method).toBe('POST'); expect(request.path).toBe('/api/v1/mobile/commands');
+      expect(JSON.parse(String(request.body))).toEqual({ ...command, version: 1, commandId: 'original-id' });
+      expect(https.request).not.toHaveBeenCalled();
+    });
+    it.each([undefined, '', ' ', 'epoch\nchanged', 12, 'x'.repeat(129)])('PHONE11 v2 refuses invalid reviewed epoch %j without capability read or POST', async epoch => {
+      await expect(annexClient.sendChatCommand(fingerprint, { type: 'agent.spawn', contractVersion: 2, epoch, projectId: 'project', prompt: 'Synthetic task' })).rejects.toThrow('reviewed host epoch');
+      expect(annexControl.request).not.toHaveBeenCalled(); expect(https.request).not.toHaveBeenCalled();
+    });
+
     it('project catalog uses only the pinned cancellable GET with bounded original caller/epoch query', async () => {
       const reply = { result: { content: [{ type: 'text', text: '{"projects":[]}' }] } };
       vi.mocked(annexControl.request).mockResolvedValueOnce({ status: 200, headers: {}, body: Buffer.from(JSON.stringify(reply)) });
@@ -5139,6 +5155,54 @@ describe('annex-client', () => {
         return req;
       }) as any);
       annexClient._addConnectedSatelliteForTesting(FP);
+    });
+
+    describe('HOST15 selected-host sound import transport', () => {
+      const input = { packId: 'Human pack', metadata: { name: 'Human pack' }, mode: 'create' as const, expectedRevision: null,
+        files: [{ event: 'notification' as const, extension: '.wav' as const, data: 'aQ==' }] };
+      const admission = () => ({ operation: crypto.randomUUID(), admission: 'a'.repeat(64), expiresAt: Date.now() + 300_000,
+        summary: { ...input, files: [{ event: 'notification', extension: '.wav', bytes: 1 }], bytes: 1, digest: 'b'.repeat(64) } });
+      beforeEach(() => { vi.mocked(annexPeers.getPeer).mockReturnValue({ fingerprint: FP, role: 'satellite', kind: 'desktop', tlsCertificateFingerprint: 'pin' } as never); });
+      it('uses fixed pinned routes and only GET recovery after one admitted submission', async () => {
+        const ticket = admission(), receipt = { operation: ticket.operation, packId: input.packId, state: 'pending' };
+        answers.push({ status: 200, body: { packs: [] } }, { status: 200, body: ticket }, { status: 202, body: receipt }, { status: 200, body: { ...receipt, state: 'completed' } });
+        expect(await annexClient.requestSoundPackImportCatalog(FP)).toEqual({ packs: [] });
+        expect(await annexClient.reviewSoundPackImport(FP, input)).toEqual(ticket);
+        expect(await annexClient.submitSoundPackImport(FP, ticket)).toEqual(receipt);
+        await expect(annexClient.submitSoundPackImport(FP, ticket)).rejects.toThrow('sound_pack_transport_retired');
+        expect(await annexClient.requestSoundPackImportOutcome(FP, ticket.operation)).toMatchObject({ state: 'completed' });
+        expect(requests.map(r => [r.method, new URL(r.url).pathname])).toEqual([
+          ['GET', '/api/v1/sound-pack-imports'], ['POST', '/api/v1/sound-pack-imports/reviews'],
+          ['POST', '/api/v1/sound-pack-imports/operations'], ['GET', `/api/v1/sound-pack-imports/operations/${ticket.operation}`],
+        ]);
+      });
+      it('refuses an old-host route without a fallback or admission', async () => {
+        answers.push({ status: 404, body: { private: '/host/private/body' } });
+        await expect(annexClient.reviewSoundPackImport(FP, input)).rejects.toThrow('sound_pack_not_supported_or_outcome_unknown');
+        expect(requests).toHaveLength(1);
+      });
+      it('rejects an invalid status body instead of reporting success or posting again', async () => {
+        const ticket = admission(); answers.push({ status: 200, body: { operation: 'other', packId: input.packId, state: 'completed' } });
+        await expect(annexClient.requestSoundPackImportOutcome(FP, ticket.operation)).rejects.toThrow('sound_pack_invalid_response');
+        expect(requests).toHaveLength(1); expect(requests[0].method).toBe('GET');
+      });
+      it('a replacement connection retires an admitted review before any POST without a renderer refresh', async () => {
+        const ticket = admission(); answers.push({ status: 200, body: ticket });
+        await annexClient.reviewSoundPackImport(FP, input);
+        annexClient._addConnectedSatelliteForTesting(FP);
+        await expect(annexClient.submitSoundPackImport(FP, ticket)).rejects.toThrow('sound_pack_transport_retired');
+        expect(requests).toHaveLength(1);
+      });
+      it('does not retain a deferred admission after the original pin changes', async () => {
+        let release!: () => void; const ticket = admission();
+        answers.push({ status: 200, body: ticket, hold: done => { release = done; } });
+        const response = annexClient.reviewSoundPackImport(FP, input);
+        const assertion = expect(response).rejects.toThrow();
+        vi.mocked(annexPeers.getPeer).mockReturnValue({ fingerprint: FP, role: 'satellite', kind: 'desktop', tlsCertificateFingerprint: 'replacement' } as never);
+        release(); await assertion;
+        await expect(annexClient.submitSoundPackImport(FP, ticket)).rejects.toThrow('sound_pack_transport_retired');
+        expect(requests).toHaveLength(1);
+      });
     });
 
     describe('remote runtime capability and switch transport (#2397)', () => {
