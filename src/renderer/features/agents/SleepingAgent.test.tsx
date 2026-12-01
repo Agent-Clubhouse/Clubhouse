@@ -552,7 +552,7 @@ describe('SleepingAgent', () => {
       it.each(['chat', 'terminal'] as const)('shows the host next wake %s independently of cached runtime and local feature flags', async (nextRuntime) => {
         window.clubhouse.app.getExperimentalSettings = vi.fn().mockResolvedValue({ chat: false });
         window.clubhouse.annexClient.runtimeInfo = vi.fn().mockResolvedValue({ version: 1, agentId: 'agent-9', running: false, chat: false, chatAvailable: true, switchAvailable: true, runtime: 'terminal', nextRuntime, sessionId: null });
-        renderComponent({ id: remoteId, executionMode: nextRuntime === 'chat' ? 'pty' : 'chat' });
+        renderComponent({ id: remoteId, projectId: 'remote||sat-1||proj-1', executionMode: nextRuntime === 'chat' ? 'pty' : 'chat' });
         await waitFor(() => expect(screen.getByTestId('remote-wake-runtime')).toHaveTextContent(`: ${nextRuntime === 'chat' ? 'Chat' : 'CLI'}.`));
         expect(window.clubhouse.annexClient.runtimeInfo).toHaveBeenCalledWith('sat-1', 'agent-9');
         expect(window.clubhouse.agent.getDurableConfig).not.toHaveBeenCalled();
@@ -560,7 +560,7 @@ describe('SleepingAgent', () => {
 
       it('reports unknown runtime for a malformed host version instead of trusting its nextRuntime', async () => {
         window.clubhouse.annexClient.runtimeInfo = vi.fn().mockResolvedValue({ version: 2, agentId: 'agent-9', running: false, chat: false, chatAvailable: true, switchAvailable: true, runtime: 'terminal', nextRuntime: 'chat', sessionId: null });
-        renderComponent({ id: remoteId });
+        renderComponent({ id: remoteId, projectId: 'remote||sat-1||proj-1' });
         expect(await screen.findByText('Next wake view is unknown. The host could not confirm its runtime setting.')).toBeInTheDocument();
       });
 
@@ -569,7 +569,7 @@ describe('SleepingAgent', () => {
         let oldRead!: (value: unknown) => void;
         window.clubhouse.annexClient.runtimeInfo = vi.fn().mockImplementationOnce(() => new Promise((resolve) => { oldRead = resolve; }))
           .mockResolvedValue({ version: 1, agentId: 'agent-9', running: false, chat: false, chatAvailable: true, switchAvailable: true, runtime: 'terminal', nextRuntime: 'terminal', sessionId: null });
-        renderComponent({ id: remoteId });
+        renderComponent({ id: remoteId, projectId: 'remote||sat-1||proj-1' });
         await waitFor(() => expect(window.clubhouse.annexClient.runtimeInfo).toHaveBeenCalledOnce());
         act(() => useAnnexClientStore.setState({ satellites: [{ id: 'sat-1', alias: 'Studio', state: 'connected', connectionGeneration: 2, snapshotReceipt: 'second' }] as never }));
         await waitFor(() => expect(screen.getByTestId('remote-wake-runtime')).toHaveTextContent('Next wake on Studio: CLI.'));
@@ -580,7 +580,7 @@ describe('SleepingAgent', () => {
 
       it('reports unknown next wake view when an older or unreachable host cannot confirm it', async () => {
         window.clubhouse.annexClient.runtimeInfo = vi.fn().mockRejectedValue(new Error('HTTP 404'));
-        renderComponent({ id: remoteId, executionMode: 'chat' });
+        renderComponent({ id: remoteId, projectId: 'remote||sat-1||proj-1', executionMode: 'chat' });
         expect(await screen.findByText('Next wake view is unknown. The host could not confirm its runtime setting.')).toBeInTheDocument();
         expect(screen.getByTestId('remote-wake-runtime')).not.toHaveTextContent(': Chat.');
         expect(window.clubhouse.agent.getDurableConfig).not.toHaveBeenCalled();
@@ -589,7 +589,7 @@ describe('SleepingAgent', () => {
       it('wakes once on a double click, with the task', async () => {
         let resolve: () => void = () => {};
         window.clubhouse.annexClient.agentWake = vi.fn(() => new Promise<void>((r) => { resolve = r; }));
-        renderComponent({ id: remoteId, hasSession: true });
+        renderComponent({ id: remoteId, projectId: 'remote||sat-1||proj-1', hasSession: true });
         fireEvent.change(screen.getByTestId('wake-task-input'), { target: { value: 'Go' } });
         fireEvent.click(screen.getByTestId('wake-button'));
         fireEvent.click(screen.getByTestId('wake-button'));
@@ -601,19 +601,19 @@ describe('SleepingAgent', () => {
 
       it('starts fresh on a satellite that has no session, or does not say (#2028)', async () => {
         window.clubhouse.annexClient.agentWake = vi.fn().mockResolvedValue(undefined);
-        renderComponent({ id: remoteId, hasSession: false });
+        renderComponent({ id: remoteId, projectId: 'remote||sat-1||proj-1', hasSession: false });
         fireEvent.click(screen.getByTestId('wake-button'));
         await waitFor(() => expect(window.clubhouse.annexClient.agentWake).toHaveBeenCalledWith('sat-1', 'agent-9', expect.objectContaining({ resume: false })));
         cleanup();
         vi.mocked(window.clubhouse.annexClient.agentWake).mockClear();
-        renderComponent({ id: remoteId });
+        renderComponent({ id: remoteId, projectId: 'remote||sat-1||proj-1' });
         fireEvent.click(screen.getByTestId('wake-button'));
         await waitFor(() => expect(window.clubhouse.annexClient.agentWake).toHaveBeenCalledWith('sat-1', 'agent-9', expect.objectContaining({ resume: false })));
       });
 
       it('keeps the task and shows an error when the remote wake fails', async () => {
         window.clubhouse.annexClient.agentWake = vi.fn().mockRejectedValue(new Error('satellite offline'));
-        renderComponent({ id: remoteId });
+        renderComponent({ id: remoteId, projectId: 'remote||sat-1||proj-1' });
         fireEvent.change(screen.getByTestId('wake-task-input'), { target: { value: 'Go' } });
         fireEvent.click(screen.getByTestId('wake-button'));
         expect(await screen.findByTestId('wake-error')).toHaveTextContent('satellite offline');
