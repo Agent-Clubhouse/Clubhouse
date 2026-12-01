@@ -556,11 +556,6 @@ export const REMOTE_PARITY_INVENTORY: Readonly<Record<string, ParityEntry>> = {
   "annex-client:startup-status": legacy,
   "annex-client:sound-pack-imports": legacy,
   "annex-client:pairing-recovery": legacy,
-  "annex-client:update-recovery": {"kind":"remote","equivalent":{"route":{"method":"GET","path":"/api/v1/annex/update-recovery"}},"reason":"Pinned snapshot-independent recovery; app approval answers require the dedicated human main-frame IPC."},
-  "annex-client:relationship-view": {"kind":"remote","equivalent":{"route":{"method":"GET","path":"/api/v1/relationships/view"}},"reason":"Existing paired-host relationship read; main-frame human UI."},
-  "annex-client:relationship-admit": {"kind":"remote","equivalent":{"route":{"method":"POST","path":"/api/v1/relationships/admission"}},"reason":"Existing host relationship admission; main-frame human UI and host checks."},
-  "annex-client:relationship-submit": {"kind":"remote","equivalent":{"route":{"method":"POST","path":"/api/v1/relationships/operations"}},"reason":"Existing host relationship operation; main-frame human UI and bound admission."},
-  "annex-client:relationship-status": {"kind":"remote","equivalent":{"route":{"method":"GET","path":"/api/v1/relationships/operations/operation"}},"reason":"Existing host relationship receipt read; main-frame human UI and bound admission."},
   // GROUP_PROJECT
   "group-project:create": legacy,
   "group-project:create-hosts": legacy,
