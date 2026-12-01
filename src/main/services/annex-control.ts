@@ -186,6 +186,8 @@ export interface ControlTarget {
   isGuardedGroupWriteRequest?(request: ControlHttpRequest): boolean;
   /** Router-owned watch disposal rechecks its private lease on every request, including a repeated id. */
   isWatchDisposal?(request: ControlHttpRequest): boolean;
+  /** Router-owned private view/review whose body may reach only the original authorized requester. */
+  isGuardedPrivateReadRequest?(request: ControlHttpRequest): boolean;
   /** Optional informational exchange; absent hooks preserve older/test peers. */
   clientInfo?(): AnnexClientInfo;
   observeClientInfo?(fingerprint: string, pin: string, info: AnnexClientInfo | null): void;
@@ -888,7 +890,7 @@ async function onRequest(link: Link, message: Extract<ControlMessage, { type: 'r
       && seen.peek(SeenCache.key({ fingerprint: link.fingerprint, pin: link.pin }, id), requestDigest(message)).kind === 'conflict') {
       rawSend(link, { v: 1, type: 'response', id, ...toWire(jsonResponse(409, { error: 'request_conflict', message: 'That request id was already used for a different request.' })) }); return;
     }
-    sendError(link, id, guardedReplies.has(pendingReply) && (groupWrite || target?.isPairingRecoveryRequest?.(message)) ? 'replay_unavailable' : 'duplicate_id'); return;
+    sendError(link, id, guardedReplies.has(pendingReply) && (groupWrite || target?.isPairingRecoveryRequest?.(message) || target?.isGuardedPrivateReadRequest?.(message)) ? 'replay_unavailable' : 'duplicate_id'); return;
   }
   if (link.replying.size >= MAX_IN_FLIGHT) { sendError(link, id, 'busy'); return; }
   const server = target;
@@ -908,7 +910,7 @@ async function onRequest(link: Link, message: Extract<ControlMessage, { type: 'r
   };
   const reply = new AbortController();
   const recovery = server.isPairingRecoveryRequest?.(request) === true;
-  const guarded = recovery || server.isGuardedGroupWriteRequest?.(request) === true;
+  const guarded = recovery || server.isGuardedGroupWriteRequest?.(request) === true || server.isGuardedPrivateReadRequest?.(request) === true;
   if (guarded) guardedReplies.add(reply);
   link.replying.set(id, reply);
   // The slot is held until the answer has been written out, not just queued.
@@ -980,7 +982,8 @@ function startRun(server: ControlTarget, principal: AnnexPrincipal, request: Con
     })
     .catch((err): RunOutcome => {
       // telemetry-exempt: guarded group write errors can carry private native content; return only the disposition.
-      if (!server.isGuardedGroupWriteRequest?.(request)) appLog('core:annex', 'error', 'A reverse request failed', { meta: { fingerprint: peer, method: request.method, error: err instanceof Error ? err.message : String(err) } });
+      if (server.isGuardedPrivateReadRequest?.(request)) appLog('core:annex', 'error', 'A reverse private read failed', { meta: { fingerprint: peer, method: request.method, code: 'private_read_failed' } });
+      else if (!server.isGuardedGroupWriteRequest?.(request)) appLog('core:annex', 'error', 'A reverse request failed', { meta: { fingerprint: peer, method: request.method, error: err instanceof Error ? err.message : String(err) } });
       return { kind: 'failed' };
     })
     .finally(() => clearTimeout(timer));
@@ -999,15 +1002,16 @@ function startRun(server: ControlTarget, principal: AnnexPrincipal, request: Con
 }
 
 /** What the requester that ran it gets. A handler that threw answers 500, as an uncaught failure would; one cut off answers `timeout`. */
-function answerForRun(outcome: RunOutcome): Stored {
-  if (outcome.kind === 'complete') return { kind: 'response', response: outcome.response };
+function answerForRun(outcome: RunOutcome, { requireAssertion = false }: { requireAssertion?: boolean } = {}): Stored {
+  if (outcome.kind === 'complete') return requireAssertion && !outcome.assertRecoveryCurrent ? { kind: 'error', code: 'authorization_revoked' }
+    : { kind: 'response', response: outcome.response, ...(outcome.assertRecoveryCurrent && { assertRecoveryCurrent: outcome.assertRecoveryCurrent }) };
   if (outcome.kind === 'failed') return { kind: 'response', response: jsonResponse(500, { error: 'internal_error' }) };
   return { kind: 'error', code: outcome.timedOut ? 'timeout' : 'cancelled' };
 }
 
 /** What a retry gets: only a completed answer is ever replayed. */
 function retainedForRun(outcome: RunOutcome): Stored {
-  return outcome.kind === 'complete' ? retainedFor(outcome.response) : { kind: 'not_retained' };
+  return outcome.kind === 'complete' && !outcome.assertRecoveryCurrent ? retainedFor(outcome.response) : { kind: 'not_retained' };
 }
 
 /** What a retry gets: the original answer within the retention cap, otherwise no replay. */
@@ -1031,10 +1035,11 @@ function untilDone(work: Promise<Stored>, reply: AbortSignal, deadline: AbortSig
 
 /** A read has nothing to finish for anyone else: cancelling it ends it. */
 function runRead(server: ControlTarget, principal: AnnexPrincipal, request: ControlHttpRequest, link: Link, reply: AbortSignal): Promise<Stored | 'cancelled'> {
+  const requireAssertion = server.isGuardedPrivateReadRequest?.(request) === true;
   const run = startRun(server, principal, request, link);
   if (!run) return Promise.resolve({ kind: 'error', code: 'busy' });
   onAbort(reply, () => run.stop());
-  return untilDone(run.done.then(answerForRun), reply, run.deadline);
+  return untilDone(run.done.then(outcome => answerForRun(outcome, { requireAssertion })), reply, run.deadline);
 }
 
 /**

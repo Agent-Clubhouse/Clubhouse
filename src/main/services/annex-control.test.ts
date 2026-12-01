@@ -28,6 +28,7 @@ import { CONTROL_CLOSE_BACKLOG, CONTROL_CLOSE_PROTOCOL, CONTROL_CLOSE_REVOKED, C
 import type { AnnexPeer } from '../../shared/types';
 import { MOBILE_CONTENT_MAX_BASE64 } from '../../shared/annex-binary-limits';
 import { RemoteFileWatchClient } from './remote-file-watch-client';
+import { BULK_CHUNK_BYTES } from './annex-control-bulk';
 
 /** B: the computer with no route back. It accepted the connection and sends requests. */
 const REQUESTER = 'b0:b0:b0:b0';
@@ -1473,6 +1474,139 @@ describe('guarded group write response non-retention', () => {
       expect((await fresh.request(TARGET, write, { requestId: 'group-expired' })).status).toBe(200);
     } finally { fresh.resetControlForTests(); clock.mockRestore(); }
     expect(dispatch).toHaveBeenCalledTimes(2);
+  });
+});
+
+describe('opted-in private instruction view/review publication', () => {
+  const view = { method: 'GET', path: '/api/v1/projects/p/agents/a/instructions' };
+  const review = { method: 'POST', path: view.path + '/reviews', body: '{"revision":"original","content":"inert proposal"}' };
+  const secret = 'INERT_PRIVATE_INSTRUCTION_TEXT';
+  let lifetime: number;
+  beforeEach(() => {
+    lifetime = 1; vi.mocked(appLog).mockClear();
+    // In production only the server's matched, typed route metadata supplies this predicate.
+    installServer({ isGuardedPrivateReadRequest: request => request.method === view.method && request.path === view.path
+      || request.method === review.method && request.path === review.path });
+    handler = async () => {
+      const original = lifetime;
+      return { ...ok({ content: secret }), assertRecoveryCurrent: () => { if (lifetime !== original) throw new Error('retired private receipt'); } };
+    };
+  });
+  it('dispatches the same GET id fresh, preserves the original assertion and never offers private bulk', async () => {
+    const { targetWs } = await connected(['request', 'bulk']);
+    const assertion = vi.fn();
+    handler = async () => ({ ...ok({ content: secret + 'x'.repeat(BULK_CHUNK_BYTES) }), assertRecoveryCurrent: assertion });
+    const first = await control.request(TARGET, view, { requestId: 'fresh-private-get' });
+    expect(JSON.parse(first.body.toString()).content).toContain(secret);
+    expect(await control._seenShapeForTesting({ fingerprint: REQUESTER, pin: REQUESTER_PIN }, view, 'fresh-private-get')).toBeNull();
+    const next = await control.request(TARGET, view, { requestId: 'fresh-private-get' });
+    expect(next).toEqual(first); expect(dispatch).toHaveBeenCalledTimes(2); expect(assertion).toHaveBeenCalledTimes(2);
+    expect(sentOfType(targetWs, 'bulk')).toEqual([]);
+  });
+  it('delivers a review only once and retains neither private bytes nor its publication closure', async () => {
+    const { targetWs } = await connected(['request', 'bulk']);
+    expect(JSON.parse((await control.request(TARGET, review, { requestId: 'private-review' })).body.toString())).toEqual({ content: secret });
+    expect(await control._seenShapeForTesting({ fingerprint: REQUESTER, pin: REQUESTER_PIN }, review, 'private-review')).toEqual(['kind']);
+    lifetime++; // Equal PIN, retired effective lifetime: spent transport history still holds no body.
+    await expect(control.request(TARGET, review, { requestId: 'private-review' })).rejects.toMatchObject({ code: 'replay_unavailable' });
+    expect(dispatch).toHaveBeenCalledTimes(1); expect(sentOfType(targetWs, 'bulk')).toEqual([]);
+  });
+  it('withholds a same-link concurrent duplicate while the original authorized requester alone gets private text', async () => {
+    const { targetWs } = await connected(); let release!: () => void;
+    handler = async () => { await new Promise<void>(resolve => { release = resolve; }); return { ...ok({ content: secret }), assertRecoveryCurrent: () => {} }; };
+    const frame = { v: 1, type: 'request', id: 'pending-private-review', ...review };
+    targetWs.deliver(frame); await flush(); targetWs.deliver(frame); await flush();
+    expect(targetWs.sent.filter(message => message.id === frame.id)).toEqual([{ v: 1, type: 'error', id: frame.id, code: 'replay_unavailable' }]);
+    expect(JSON.stringify(targetWs.sent)).not.toContain(secret); expect(dispatch).toHaveBeenCalledTimes(1);
+    release(); await flush();
+    const replies = targetWs.sent.filter(message => message.id === frame.id);
+    expect(replies.filter(message => message.type === 'response')).toHaveLength(1);
+    expect(JSON.stringify(replies)).toContain(secret);
+    await expect(control.request(TARGET, review, { requestId: frame.id })).rejects.toMatchObject({ code: 'replay_unavailable' });
+    expect(dispatch).toHaveBeenCalledTimes(1);
+  });
+  it('waits for an in-flight review across links then returns replay_unavailable without its text', async () => {
+    const { targetWs } = await connected(); let release!: () => void;
+    handler = async () => { await new Promise<void>(resolve => { release = resolve; }); return { ...ok({ content: secret }), assertRecoveryCurrent: () => {} }; };
+    const frame = { v: 1, type: 'request', id: 'cross-link-private-review', ...review };
+    targetWs.deliver(frame); await flush();
+    control.closeFor(REQUESTER, 'out'); control.closeFor(TARGET, 'in'); await flush();
+    const { targetWs: other } = await connected();
+    const duplicate = control.request(TARGET, review, { requestId: frame.id });
+    const denied = expect(duplicate).rejects.toMatchObject({ code: 'replay_unavailable' });
+    await flush(); expect(other.sent.filter(message => message.id === frame.id)).toEqual([]);
+    release(); await denied;
+    expect(other.sent.filter(message => message.id === frame.id)).toEqual([{ v: 1, type: 'error', id: frame.id, code: 'replay_unavailable' }]);
+    expect(JSON.stringify(other.sent)).not.toContain(secret); expect(dispatch).toHaveBeenCalledTimes(1);
+  });
+  it.each(['pairing', 'file', 'ancestor'] as const)('withholds private GET bytes when its %s receipt retires at the actual final socket send', async kind => {
+    const { targetWs } = await connected(); let retire = true;
+    const receipts = { pairing: 1, file: 1, ancestor: 1 }, before = { ...receipts };
+    handler = async () => ({ ...ok({ content: secret }), assertRecoveryCurrent: () => {
+      if (Object.keys(receipts).some(key => receipts[key as keyof typeof receipts] !== before[key as keyof typeof before])) throw new Error('Retired original publication receipt');
+    } });
+    Object.defineProperty(targetWs, 'bufferedAmount', { get: () => { if (retire) { retire = false; receipts[kind]++; } return 0; } });
+    await expect(control.request(TARGET, view, { requestId: 'retired-' + kind })).rejects.toMatchObject({ code: 'authorization_revoked' });
+    expect(JSON.stringify(targetWs.sent)).not.toContain(secret);
+    expect(control._activeRunsForTesting(REQUESTER, REQUESTER_PIN)).toBe(0);
+    handler = async () => ({ ...ok({ fresh: true }), assertRecoveryCurrent: () => {} });
+    expect(JSON.parse((await control.request(TARGET, view, { requestId: 'retired-' + kind })).body.toString())).toEqual({ fresh: true });
+    expect(dispatch).toHaveBeenCalledTimes(2);
+  });
+  it.each([view, review])('withholds all private bytes when $method completes without its required publication assertion', async request => {
+    const { targetWs } = await connected(); handler = async () => ok({ content: secret });
+    await expect(control.request(TARGET, request, { requestId: 'missing-assertion' })).rejects.toMatchObject({ code: 'authorization_revoked' });
+    expect(JSON.stringify(targetWs.sent)).not.toContain(secret);
+  });
+  it('records only a fixed safe private failure code while ordinary failure logging keeps its old behavior', async () => {
+    const { targetWs } = await connected();
+    handler = async () => { throw new Error('INERT_PRIVATE_NATIVE_ERROR_MESSAGE_AND_STACK'); };
+    expect((await control.request(TARGET, view)).status).toBe(500);
+    expect(JSON.stringify(targetWs.sent)).not.toContain('INERT_PRIVATE_NATIVE_ERROR_MESSAGE_AND_STACK');
+    expect(JSON.stringify(vi.mocked(appLog).mock.calls)).not.toContain('INERT_PRIVATE_NATIVE_ERROR_MESSAGE_AND_STACK');
+    expect(vi.mocked(appLog)).toHaveBeenCalledWith('core:annex', 'error', 'A reverse private read failed', { meta: { fingerprint: REQUESTER, method: 'GET', code: 'private_read_failed' } });
+    handler = async () => { throw new Error('ordinary failure still diagnosed'); };
+    expect((await control.request(TARGET, { method: 'GET', path: '/ordinary-failure' })).status).toBe(500);
+    expect(JSON.stringify(vi.mocked(appLog).mock.calls)).toContain('ordinary failure still diagnosed');
+  });
+  it('keeps an unclassified duplicate_id and ordinary completed receipt unchanged', async () => {
+    const { targetWs } = await connected(); let release!: () => void;
+    const ordinary = { method: 'POST', path: '/ordinary-operation', body: '{}' };
+    handler = async () => { await new Promise<void>(resolve => { release = resolve; }); return ok({ receipt: 'ordinary' }); };
+    const frame = { v: 1, type: 'request', id: 'ordinary-pending', ...ordinary };
+    targetWs.deliver(frame); await flush(); targetWs.deliver(frame); await flush();
+    expect(targetWs.sent.filter(message => message.id === frame.id)).toEqual([{ v: 1, type: 'error', id: frame.id, code: 'duplicate_id' }]);
+    release(); await flush();
+    expect(JSON.parse((await control.request(TARGET, ordinary, { requestId: frame.id })).body.toString())).toEqual({ receipt: 'ordinary' });
+    expect(await control._seenShapeForTesting({ fingerprint: REQUESTER, pin: REQUESTER_PIN }, ordinary, frame.id)).toEqual(['kind', 'response']);
+    expect(dispatch).toHaveBeenCalledTimes(1);
+  });
+  it('never places an asserted handler result in a completed seen slot even without early route classification', async () => {
+    await connected(); const ordinary = { method: 'POST', path: '/unclassified-asserted-result', body: '{}' };
+    // The early predicate is required for private publication. This safe body isolates the
+    // additional retention-helper invariant without assigning a new private route.
+    handler = async () => ({ ...ok({ value: 'safe retention probe' }), assertRecoveryCurrent: () => {} });
+    expect((await control.request(TARGET, ordinary, { requestId: 'asserted-retention' })).status).toBe(200);
+    expect(await control._seenShapeForTesting({ fingerprint: REQUESTER, pin: REQUESTER_PIN }, ordinary, 'asserted-retention')).toEqual(['kind']);
+    await expect(control.request(TARGET, ordinary, { requestId: 'asserted-retention' })).rejects.toMatchObject({ code: 'replay_unavailable' });
+    expect(dispatch).toHaveBeenCalledTimes(1);
+  });
+  it('cancels a private GET, releases its run and withholds a late completed private body', async () => {
+    const { targetWs } = await connected(); let release!: () => void;
+    const assertion = vi.fn(); let originalContext: control.DispatchContext | undefined;
+    handler = async (_principal, _request, ctx) => {
+      originalContext = ctx; await new Promise<void>(resolve => { release = resolve; });
+      return { ...ok({ content: secret }), assertRecoveryCurrent: assertion };
+    };
+    const cancellation = new AbortController();
+    const result = control.request(TARGET, view, { requestId: 'cancel-private', signal: cancellation.signal });
+    const refused = expect(result).rejects.toMatchObject({ code: 'cancelled' });
+    await flush(); cancellation.abort(); await refused; await flush();
+    expect(originalContext?.signal.aborted).toBe(true); expect(originalContext?.deadline.aborted).toBe(true);
+    release(); await flush();
+    expect(control._activeRunsForTesting(REQUESTER, REQUESTER_PIN)).toBe(0);
+    expect(assertion).not.toHaveBeenCalled(); expect(JSON.stringify(targetWs.sent)).not.toContain(secret);
+    expect(await control._seenShapeForTesting({ fingerprint: REQUESTER, pin: REQUESTER_PIN }, view, 'cancel-private')).toBeNull();
   });
 });
 
