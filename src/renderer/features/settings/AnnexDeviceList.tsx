@@ -7,6 +7,9 @@ import { getAgentColorHex } from '../../../shared/name-generator';
 import { formatAgo } from '../agents/states/format';
 import { Button } from '../../components/Button';
 import { settingsInput } from './SettingsLayout';
+import { AnnexPeerStatusSummary } from './AnnexStatusSection';
+import { AnnexPeerStatusReport } from './AnnexPeerStatusReport';
+import type { AnnexStatusReadPort, StatusObservation } from './annexStatusPresentation';
 
 /**
  * Every paired device, whichever way it's paired (#3067): the one list the
@@ -167,13 +170,17 @@ function RenameEditor({ device, onDone }: { device: AnnexDevice; onDone: () => v
 
 interface Props {
   devices: AnnexDevice[];
+  debug?: boolean;
+  statusObservation?: StatusObservation;
+  statusPort?: AnnexStatusReadPort;
+  statusGeneration?: string;
   /** Whether this machine connects to other computers now; Reconnect is offered only then. */
   canConnect?: boolean;
   /** Opens the pairing wizard for a device whose pairing can't be used any more. */
   onPairAgain?: (device: AnnexDevice) => void;
 }
 
-export function AnnexDeviceList({ devices, canConnect = true, onPairAgain }: Props) {
+export function AnnexDeviceList({ devices, canConnect = true, onPairAgain, debug = false, statusObservation, statusPort, statusGeneration = '' }: Props) {
   const disconnect = useAnnexClientStore((s) => s.disconnect);
   const retry = useAnnexClientStore((s) => s.retry);
   const removeDevice = useAnnexStore((s) => s.removeDevice);
@@ -209,7 +216,7 @@ export function AnnexDeviceList({ devices, canConnect = true, onPairAgain }: Pro
                   <div className="flex items-center gap-1.5 text-xs text-ctp-overlay1 min-w-0">
                     <StatusDot device={device} />
                     <span>{stateLabel(device, now)}</span>
-                    {(device.address || device.typedHost) && <span className="truncate" data-testid="annex-device-address">at {device.address || device.typedHost}</span>}
+                    {debug && (device.address || device.typedHost) && <span className="truncate" data-testid="annex-device-address">at {device.address || device.typedHost}</span>}
                   </div>
                   <div className="text-xs text-ctp-overlay1">{relation(device)}{device.sessionOnly ? ', this session only' : ''}</div>
                   {device.role === 'member' && device.reach && (
@@ -224,7 +231,7 @@ export function AnnexDeviceList({ devices, canConnect = true, onPairAgain }: Pro
                   )}
                   {device.heldTypedHost && !device.typedHost && (
                     <div className="text-xs text-ctp-overlay1" data-testid="annex-device-held-address">
-                      The address {device.heldTypedHost} was saved before it paired again with a new certificate, so it isn&apos;t used. Save it under Address to check it again.
+                      {debug ? `The address ${device.heldTypedHost} was saved` : 'An address was saved'} before it paired again with a new certificate, so it isn&apos;t used. Save it under Address to check it again.
                     </div>
                   )}
                   {device.problem && device.state !== 'connected' && (
@@ -236,6 +243,7 @@ export function AnnexDeviceList({ devices, canConnect = true, onPairAgain }: Pro
                   {device.confirmation && (
                     <div className="text-xs text-ctp-overlay1" data-testid="annex-device-confirmation">{confirmationText(device.confirmation)}</div>
                   )}
+                  <AnnexPeerStatusSummary peerId={device.fingerprint} observation={statusObservation} debug={debug} />
                 </div>
               </div>
 
@@ -277,6 +285,10 @@ export function AnnexDeviceList({ devices, canConnect = true, onPairAgain }: Pro
             )}
             {isEditing('address') && <AddressEditor device={device} onDone={() => setEditing(null)} />}
             {isEditing('name') && <RenameEditor device={device} onDone={() => setEditing(null)} />}
+            {device.kind === 'desktop' && <AnnexPeerStatusReport key={`${device.fingerprint}:${device.pairedAt}:${device.sessionOnly ?? false}`}
+              peerId={device.fingerprint} name={device.alias} debug={debug} port={statusPort}
+              generation={JSON.stringify([statusGeneration, device.pairedAt, device.sessionOnly, device.state])} />}
+            {device.kind === 'phone' && <p className="text-xs text-ctp-overlay1 pb-2">Phone status is observed by this computer. Phones do not serve peer status reports.</p>}
           </div>
         );
       })}

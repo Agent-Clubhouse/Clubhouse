@@ -19,6 +19,7 @@ import { parseHostAvailabilityTarget, parseHostAvailabilityChange } from '../../
 import { withSettingsSurface } from '../services/settings-audit';
 import type { RemoteActionIntent } from '../../shared/remote-actions';
 import type { HelperSettingsIntent } from '../../shared/remote-helper-settings';
+import type { RemoteFileRequest } from '../../shared/annex-files';
 
 /**
  * After this machine pairs with a peer as its satellite, or forgets it, that peer
@@ -44,6 +45,10 @@ export function registerAnnexClientHandlers(): void {
     event.sender.once('destroyed', retired);
     try { return await annexClient.requestUpdateRecovery(fingerprint, action, controller.signal); }
     finally { event.sender.off('destroyed', retired); }
+  }));
+  ipcMain.handle(IPC.ANNEX_CLIENT.PROJECT_MANAGEMENT, withValidatedArgs([stringArg(), stringArg(), objectArg()], (_event, machine, operation, input) => {
+    if (!['add', 'preview', 'close', 'settings', 'update'].includes(operation)) throw new Error('Unknown project operation');
+    return annexClient.requestProjectManagement(machine, operation as import('../../shared/remote-project-management').ProjectManagementOperation, input as Record<string, unknown>);
   }));
   ipcMain.handle(IPC.ANNEX_CLIENT.GET_APP_SETTINGS, withValidatedArgs([stringArg()], (_event, fingerprint) => annexClient.requestAppSettings(fingerprint)));
   ipcMain.handle(IPC.ANNEX_CLIENT.PATCH_APP_SETTINGS, withValidatedArgs([stringArg(), objectArg()], async (event, fingerprint, input) => {
@@ -289,6 +294,11 @@ export function registerAnnexClientHandlers(): void {
     // Members also had connections to this machine: cut those too.
     for (const fingerprint of forgotten) noLongerController(fingerprint);
   });
+
+  ipcMain.handle(IPC.ANNEX_CLIENT.FILE_OPERATION, withValidatedArgs(
+    [stringArg(), stringArg(), objectArg<RemoteFileRequest>()],
+    (_event, satelliteId, projectId, request) => annexClient.requestFileOperation(satelliteId, projectId, request),
+  ));
 
   ipcMain.handle(IPC.ANNEX_CLIENT.HUMAN_ACTIONS, async (event, host: string, action: string, value?: unknown) => {
     if (!BrowserWindow.fromWebContents(event.sender) || !event.senderFrame || event.senderFrame !== event.sender.mainFrame) throw new Error('actions_human_window_required');
