@@ -77,6 +77,19 @@ describe('preload IPC bridge', () => {
     }
   });
 
+  it('keeps unknown status dismissal on its exact human-only local channel', async () => {
+    invoke.mockResolvedValueOnce(true);
+    await expect(api.groupProject.dismissUnknown('gp-unknown', 'original-operation')).resolves.toBe(true);
+    expect(invoke).toHaveBeenCalledExactlyOnceWith('group-project:dismiss-unknown', 'gp-unknown', 'original-operation');
+    expect(send).not.toHaveBeenCalled();
+  });
+
+  it('does not retry or forward an unknown dismissal when the human host refuses it', async () => {
+    invoke.mockRejectedValueOnce(new Error('human_window_required'));
+    await expect(api.groupProject.dismissUnknown('gp-unknown', 'original-operation')).rejects.toThrow('human_window_required');
+    expect(invoke).toHaveBeenCalledTimes(1); expect(send).not.toHaveBeenCalled();
+  });
+
   it('exposes the complete composed API surface', () => {
     const domainSlices = [
       pty,

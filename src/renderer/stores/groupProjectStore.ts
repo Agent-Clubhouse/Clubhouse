@@ -38,6 +38,7 @@ interface GroupProjectStoreState {
   update: (id: string, fields: { name?: string; description?: string; instructions?: string; metadata?: Record<string, unknown> }) => Promise<void>;
   scopeOptions: () => Promise<GroupProjectScopeOptions>;
   dismissRefusals: (id: string) => Promise<void>;
+  dismissUnknown: (id: string, operationId: string) => Promise<void>;
   previewScope: (id: string, scope: GroupProjectScope) => Promise<{ leaving: GroupProjectMemberView[]; returning: GroupProjectMemberView[] }>;
   setScope: (id: string, scope: GroupProjectScope, confirmLeaving: string[]) => Promise<GroupProject>;
   remove: (id: string, token: string) => Promise<void>;
@@ -115,6 +116,11 @@ export const useGroupProjectStore = create<GroupProjectStoreState>((set) => ({
 
 
   scopeOptions: () => window.clubhouse.groupProject.scopeOptions(),
+
+  dismissUnknown: async (id, operationId) => {
+    await window.clubhouse.groupProject.dismissUnknown(id, operationId);
+    await useGroupProjectStore.getState().loadOperations(id);
+  },
 
   dismissRefusals: async (id) => {
     await window.clubhouse.groupProject.dismissRefusals(id);

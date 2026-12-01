@@ -2,7 +2,7 @@
  * IPC handlers for group project management.
  */
 
-import { ipcMain } from 'electron';
+import { ipcMain, BrowserWindow } from 'electron';
 import { IPC } from '../../shared/ipc-channels';
 import { groupProjectRegistry } from '../services/group-project-registry';
 import { groupProjectHost } from '../services/group-project-host';
@@ -191,6 +191,17 @@ export function registerGroupProjectHandlers(): void {
 
   // #3550: what became of changes made on a copy: waiting for the host, applied, or refused.
   ipcMain.handle(IPC.GROUP_PROJECT.GET_OPERATIONS, withValidatedArgs([stringArg()], (_event, id) => groupProjectHost.operations(id as string)));
+  ipcMain.handle(IPC.GROUP_PROJECT.DISMISS_UNKNOWN, withValidatedArgs([stringArg({ maxLength: 200 }), stringArg({ maxLength: 200 })], async (event, id, operationId) => {
+    const frame = event.senderFrame, window = BrowserWindow.fromWebContents(event.sender), controller = new AbortController();
+    const current = () => {
+      if (!window || window.isDestroyed() || BrowserWindow.fromWebContents(event.sender) !== window
+        || controller.signal.aborted || !frame || frame !== event.sender.mainFrame) throw new Error('group_write_status_human_window_required');
+    };
+    const retire = () => controller.abort();
+    current(); event.sender.once('destroyed', retire); event.sender.on('did-start-navigation', retire);
+    try { const result = await groupProjectHost.dismissUnknown(id as string, operationId as string, current); current(); return result; }
+    finally { event.sender.off('destroyed', retire); event.sender.off('did-start-navigation', retire); }
+  }));
   groupProjectHost.onOperationsChanged((id) => broadcastToAllWindows(IPC.GROUP_PROJECT.OPERATIONS_CHANGED, id));
 
   ipcMain.handle(IPC.GROUP_PROJECT.PREVIEW_SCOPE, withValidatedArgs(

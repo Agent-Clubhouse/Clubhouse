@@ -347,9 +347,12 @@ it('keeps every Group Project UI IPC capability mapped or explicitly excluded, a
     GET_RETENTION_CONFIG: management, SAVE_RETENTION_CONFIG: 'set_group_project_retention', CLEAR_ALL_MESSAGES: 'clear_group_project_board', ESTIMATE_TRIM: 'preview_group_project_retention', GET_MESSAGE: 'read_message', INJECT_MESSAGE: management,
     LIST_MEMBERS: management, ADD_MEMBER: 'add_group_project_member', EXCLUDE_MEMBER: 'exclude_group_project_member', ANSWER_AUTO_JOIN_OFFER: 'answer_group_project_auto_join_offer', GET_ROLES: management, SET_ROLE: 'set_group_project_role', SET_OWN_GRANT: 'set_group_project_own_grant', PREVIEW_AUTO_JOIN: 'preview_group_project_create', SET_AUTOMATIC_MEMBERSHIP: 'set_group_project_automatic_membership', CONFIRM_UNLINKED_MEMBERS: 'confirm_group_project_unlinked_members', GET_ROSTER: management, GET_COVERAGE: management,
   };
+  const excluded: Record<string, string> = {
+    DISMISS_UNKNOWN: 'Only a human in the host main window may dismiss an unknown operation.',
+  };
   const preload = fs.readFileSync(path.join(process.cwd(), 'src/preload/groupProject.ts'), 'utf8');
   const uiCalls = [...preload.matchAll(/ipcRenderer\.invoke\(IPC\.GROUP_PROJECT\.([A-Z_]+)/g)].map((match) => match[1]);
-  expect(uiCalls.filter((call) => !counterparts[call])).toEqual([]);
+  expect(uiCalls.filter((call) => !counterparts[call] && !excluded[call])).toEqual([]);
   const known = new Set<string>([...GROUP_PROJECT_MANAGEMENT_TOOLS.map(([name]) => name), ...GROUP_PROJECT_TOOL_SUFFIXES, 'list_group_projects']);
   expect(Object.values(counterparts).filter((name) => !known.has(name))).toEqual([]);
   const names = new Set(GROUP_PROJECT_MANAGEMENT_TOOLS.map(([name]) => name));
