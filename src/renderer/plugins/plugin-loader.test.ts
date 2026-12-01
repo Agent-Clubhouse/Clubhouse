@@ -43,6 +43,9 @@ Object.defineProperty(globalThis, 'window', {
   writable: true,
 });
 
+// No plugin API or widget code is executed by these inert loader fixtures.
+vi.mock('./plugin-api-factory', () => ({ createPluginAPI: vi.fn(() => ({})), computeWorkspaceRoot: vi.fn(() => '/inert/workspace') }));
+
 // Mock the builtin module
 vi.mock('./renderer-logger', () => ({ rendererLog: vi.fn() }));
 const logLines = () => vi.mocked(rendererLog).mock.calls.map(([ns, level, msg]) => ({ ns, level, msg }));
@@ -1574,6 +1577,34 @@ describe('plugin-loader', () => {
       expect(logLines()).toContainEqual(expect.objectContaining({ ns: 'core:plugins', level: 'error', msg: expect.stringContaining('Cannot hot-reload unknown plugin') }));
     });
 
+    it('retires a reviewed reload after discovery before registering or activating new bytes', async () => {
+      const manifest = makeManifest({ id: 'reviewed-reload', scope: 'app' });
+      usePluginStore.getState().registerPlugin(manifest, 'community', '/inert/reviewed', 'registered');
+      let allowed = true;
+      mockPlugin.discoverCommunity.mockImplementation(async () => { allowed = false; return [{ manifest: { ...manifest, version: '2.0.0' }, pluginPath: '/inert/reviewed', fromMarketplace: true }]; });
+      await expect(hotReloadPlugin('reviewed-reload', async () => { if (!allowed) throw new Error('retired pairing/artifact'); })).rejects.toThrow('Reviewed plugin authority or artifact changed');
+      expect(usePluginStore.getState().plugins['reviewed-reload'].manifest.version).toBe('1.0.0');
+      expect(mockDynamicImport).not.toHaveBeenCalled(); expect(mockPlugin.refreshManifestFromDisk).not.toHaveBeenCalled();
+    });
+    it('does not continue a reviewed reload after an awaited inert deactivation retires authority', async () => {
+      const manifest = makeManifest({ id: 'reviewed-deactivate', scope: 'app' }); let allowed = true;
+      const module: PluginModule = { activate: vi.fn(), deactivate: vi.fn(async () => { allowed = false; }) };
+      mockDynamicImport.mockResolvedValue(module);
+      usePluginStore.getState().registerPlugin(manifest, 'community', '/inert/reviewed', 'registered');
+      await activatePlugin('reviewed-deactivate'); mockPlugin.discoverCommunity.mockClear();
+      await expect(hotReloadPlugin('reviewed-deactivate', async () => { if (!allowed) throw new Error('retired'); })).rejects.toThrow('Reviewed plugin authority or artifact changed');
+      expect(module.deactivate).toHaveBeenCalledOnce(); expect(mockPlugin.discoverCommunity).not.toHaveBeenCalled();
+      expect(module.activate).toHaveBeenCalledOnce();
+    });
+    it('does not invoke inert activation or schedule an unfenced retry when an awaited import retires authority', async () => {
+      const manifest = makeManifest({ id: 'reviewed-import', scope: 'app' }); let allowed = true;
+      const module: PluginModule = { activate: vi.fn() };
+      mockDynamicImport.mockImplementation(async () => { allowed = false; return module; });
+      usePluginStore.getState().registerPlugin(manifest, 'community', '/inert/reviewed', 'registered');
+      await expect(activatePlugin('reviewed-import', undefined, undefined, async () => { if (!allowed) throw new Error('retired'); })).rejects.toThrow('Reviewed plugin authority or artifact changed');
+      expect(module.activate).not.toHaveBeenCalled(); expect(getActiveContext('reviewed-import')).toBeUndefined();
+      expect(usePluginStore.getState().plugins['reviewed-import'].status).not.toBe('errored');
+    });
     it('refuses to hot-reload builtin plugin', async () => {
       usePluginStore.getState().registerPlugin(makeManifest({ id: 'builtin-p', scope: 'app' }), 'builtin', '', 'registered');
       await hotReloadPlugin('builtin-p');

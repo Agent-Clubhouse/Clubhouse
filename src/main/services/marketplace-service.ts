@@ -1,3 +1,4 @@
+import { inspectPluginInstall, pluginPayloadDigest } from './plugin-install-identity';
 import * as fs from 'fs';
 import { validateManifest } from '../../shared/manifest-validator';
 import * as fsp from 'fs/promises';
@@ -265,10 +266,11 @@ export interface MarketplaceInstallExecution {
   expected: { api: number; permissions: string[]; installedIdentity: string | null };
 }
 const installLocks = new Map<string, Promise<unknown>>();
-/** Public manifest identity only, read on the host; never accepts renderer paths. */
+/** Exact bounded installed tree identity, resolved on the host; never accepts renderer paths. */
+export function marketplacePluginInstallPath(pluginId: string): string { return resolvePluginInstallDir(getCommunityPluginsDir(), pluginId); }
 export function installedPluginIdentity(pluginId: string): string | null {
   const dir = resolvePluginInstallDir(getCommunityPluginsDir(), pluginId);
-  try { return crypto.createHash('sha256').update(JSON.stringify(JSON.parse(fs.readFileSync(path.join(dir, 'manifest.json'), 'utf8')))).digest('hex'); }
+  try { return inspectPluginInstall(dir).identity; }
   catch (error) {
     if ((error as NodeJS.ErrnoException).code === 'ENOENT' && !fs.existsSync(dir)) return null;
     throw new Error('installed_plugin_identity_unavailable');
@@ -361,11 +363,13 @@ async function installPluginNow(req: MarketplaceInstallRequest, track: InstallTr
     zip.extractAllTo(extractDir, true);
 
     // 5. If the zip extracted into a single subdirectory, hoist its contents up
+    let hoistedPrefix = '';
     const entries = await fsp.readdir(extractDir);
     if (entries.length === 1) {
       const singleDir = path.join(extractDir, entries[0]);
       const singleStat = await fsp.stat(singleDir);
       if (singleStat.isDirectory()) {
+        hoistedPrefix = `${entries[0]}/`;
         const innerEntries = await fsp.readdir(singleDir);
         for (const e of innerEntries) {
           await fsp.rename(path.join(singleDir, e), path.join(extractDir, e));
@@ -393,6 +397,38 @@ async function installPluginNow(req: MarketplaceInstallRequest, track: InstallTr
     // 7. Write .marketplace marker so the client knows this was installed from the marketplace
     track.stage = 'swap';
     await fsp.writeFile(path.join(extractDir, '.marketplace'), '', 'utf-8');
+
+    if (execution) {
+      const expectedFiles: Array<[string, string]> = [];
+      for (const entry of zip.getEntries()) {
+        if (entry.isDirectory) continue;
+        const name = entry.entryName.startsWith(hoistedPrefix) ? entry.entryName.slice(hoistedPrefix.length) : entry.entryName;
+        if (!name || path.isAbsolute(name) || name.split(/[\\/]/).some(p => p === '..') || name.includes('\0')) throw new Error('unsupported_plugin_archive');
+        if (name !== '.marketplace') expectedFiles.push([name, crypto.createHash('sha256').update(entry.getData()).digest('hex')]);
+      }
+      expectedFiles.push(['.marketplace', crypto.createHash('sha256').update('').digest('hex')]);
+      const approved = inspectPluginInstall(extractDir);
+      if (approved.payloadDigest !== pluginPayloadDigest(expectedFiles)) throw new Error('reviewed_artifact_bytes_mismatch');
+      execution.check();
+      if (installedPluginIdentity(pluginId) !== execution.expected.installedIdentity) return { success: false, disposition: 'not-committed', error: 'stale_installed_plugin' };
+      let hadPrevious = false; let published = false;
+      try {
+        try { fs.renameSync(pluginDir, backupDir); hadPrevious = true; } catch (error) { if (!isErrnoCode(error, 'ENOENT')) throw error; }
+        execution.check();
+        if (inspectPluginInstall(extractDir).identity !== approved.identity) throw new Error('reviewed_artifact_bytes_mismatch');
+        fs.renameSync(extractDir, pluginDir); published = true;
+        const installed = inspectPluginInstall(pluginDir);
+        if (installed.rootIdentity !== approved.rootIdentity || installed.payloadDigest !== approved.payloadDigest) throw new Error('published_artifact_mismatch');
+        execution.check();
+        return { success: true, disposition: 'committed', installedIdentity: installed.identity };
+      } catch { // telemetry-exempt: the returned disposition distinguishes refused and uncertain publication without exposing paths.
+        if (published) { preserveStaging = true; return { success: false, disposition: 'unknown', error: 'marketplace_publication_unknown' }; }
+        if (hadPrevious) {
+          try { fs.renameSync(backupDir, pluginDir); } catch { preserveStaging = true; return { success: false, disposition: 'unknown', error: 'marketplace_restore_unknown' }; }
+        }
+        return { success: false, disposition: 'not-committed', error: 'marketplace_precommit_refused' };
+      }
+    }
 
     // 8. Swap into place: move the old install aside, move the new one in,
     //    and restore the old one if the second move fails.

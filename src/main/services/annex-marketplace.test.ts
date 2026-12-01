@@ -11,7 +11,8 @@ beforeEach(() => {
   plugins = [source()]; installed = [{ id: 'fixture-plugin', version: '1.0.0', identity: 'original-installed-id' }]; allowed = true;
   deps = { catalog: vi.fn(async () => plugins), installed: vi.fn(async () => installed),
     runtime: vi.fn(async () => ({ safeMode: false, externalEnabled: true, plugins: [{ id: 'fixture-plugin', version: '2.0.0', status: 'pending-approval' as const }] })),
-    install: vi.fn(async (_req, execution) => { execution.check(); execution.progress?.('verifying'); return { success: true }; }),
+    install: vi.fn(async (_req, execution) => { execution.check(); execution.progress?.('verifying'); return { success: true, installedIdentity: 'published-identity' }; }),
+    identity: vi.fn(() => 'published-identity'),
   };
   service = new AnnexMarketplace(deps);
 });
@@ -48,7 +49,7 @@ it.each(['registry', 'installed'] as const)('refuses a stale %s review without i
 it('never answers pending permissions or treats a reload failure as installation failure', async () => {
   const input = await intent(); vi.mocked(deps.runtime).mockRejectedValueOnce(new Error('host renderer gone'));
   await service.submit(owner, input, current);
-  expect(await settled(input.operation)).toMatchObject({ state: 'installed-reload-needed', warnings: ['reload-needed'] });
+  expect(await settled(input.operation)).toMatchObject({ state: 'installed-reload-needed', warnings: ['pending-permissions', 'reload-needed'] });
 });
 it('binds review and outcomes to the original host pairing and preserves safe host failures', async () => {
   const input = await intent();
@@ -63,4 +64,19 @@ it('checks original authority again before installer effects', async () => {
   const input = await intent(); allowed = false;
   await expect(service.submit(owner, input, current)).rejects.toThrow('revoked');
   expect(deps.install).not.toHaveBeenCalled();
+});
+
+it('keeps publication unknown and never refreshes after an ambiguous installer outcome', async () => {
+  const input = await intent(); vi.mocked(deps.install).mockResolvedValue({ success: false, disposition: 'unknown' });
+  vi.mocked(deps.runtime).mockClear(); await service.submit(owner, input, current);
+  expect(await settled(input.operation)).toMatchObject({ state: 'unknown' }); expect(deps.runtime).not.toHaveBeenCalled();
+});
+it('rechecks the exact installed artifact on every renderer effect claim', async () => {
+  const input = await intent();
+  vi.mocked(deps.runtime).mockImplementation(async (_operation, action, _id, fence) => {
+    if (action !== 'inspect') { vi.mocked(deps.identity!).mockReturnValue('changed-executable-same-manifest'); fence!(); }
+    return { safeMode: false, externalEnabled: true, plugins: [] };
+  });
+  await service.submit(owner, input, current);
+  expect(await settled(input.operation)).toMatchObject({ state: 'installed-reload-needed' });
 });

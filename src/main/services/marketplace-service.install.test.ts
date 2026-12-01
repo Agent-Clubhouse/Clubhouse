@@ -241,8 +241,29 @@ describe('installPlugin (real filesystem)', () => {
     });
   });
   describe('reviewed remote execution through the shared local installer', () => {
-    const manifest = (id = 'my-plugin', version = '2.0.0', permissions = ['storage']) => ({ id, name: 'Fixture', version, engine: { api: 0.9 }, scope: 'app', main: 'main.js', permissions });
+    const manifest = (id = 'my-plugin', version = '2.0.0', permissions = ['storage']) => ({ id, name: 'Fixture', version, engine: { api: 0.9 }, scope: 'app', main: 'main.js', permissions, contributes: { help: { topics: [{ id: 'help', title: 'Help', content: 'Inert fixture' }] } } });
     const execution = () => ({ check: vi.fn(), progress: vi.fn(), expected: { api: 0.9, permissions: ['storage'], installedIdentity: installedPluginIdentity('my-plugin') } });
+    it('publishes exactly the reviewed inert archive and returns its inspected installation identity', async () => {
+      seedExisting('my-plugin'); const reviewed = execution(); const zip = makeZip({ 'manifest.json': JSON.stringify(manifest()), 'main.js': '// inert reviewed bytes' }); serve(zip);
+      const result = await installPlugin({ pluginId: 'my-plugin', version: '2.0.0', assetUrl: 'https://fixture.invalid/plugin.zip', sha256: sha(zip) }, reviewed);
+      expect(result).toMatchObject({ success: true, disposition: 'committed', installedIdentity: installedPluginIdentity('my-plugin') });
+      expect(fs.readFileSync(path.join(pluginsDir(), 'my-plugin', 'main.js'), 'utf8')).toBe('// inert reviewed bytes'); expectStagingClean();
+    });
+    it.each(['same-manifest replacement', 'changed executable bytes'])('refuses %s against the reviewed installation', async kind => {
+      const dir = seedExisting('my-plugin'); const reviewed = execution(); const old = fs.readFileSync(path.join(dir, 'manifest.json'));
+      if (kind === 'same-manifest replacement') { fs.renameSync(dir, `${dir}-old`); fs.mkdirSync(dir); fs.writeFileSync(path.join(dir, 'manifest.json'), old); fs.writeFileSync(path.join(dir, 'old-only.txt'), 'v1'); }
+      else fs.writeFileSync(path.join(dir, 'old-only.txt'), 'changed inert executable bytes');
+      expect(await installPlugin({ pluginId: 'my-plugin', version: '2.0.0', assetUrl: 'https://fixture.invalid/plugin.zip', sha256: 'a'.repeat(64) }, reviewed)).toMatchObject({ success: false, error: 'stale_installed_plugin' });
+      expect(mockFetch).not.toHaveBeenCalled();
+    });
+    it('reports unknown after publication if original authority is lost, without claiming a precommit refusal', async () => {
+      seedExisting('my-plugin'); const reviewed = execution(); const zip = makeZip({ 'manifest.json': JSON.stringify(manifest()), 'main.js': '// inert reviewed bytes' }); serve(zip);
+      reviewed.check.mockImplementation(() => { if (readVersion(path.join(pluginsDir(), 'my-plugin')) === '2.0.0') throw new Error('retired after publication'); });
+      // During the backup interval the destination is absent, so only inspect an existing destination.
+      reviewed.check.mockImplementation(() => { const dir = path.join(pluginsDir(), 'my-plugin'); if (fs.existsSync(path.join(dir, 'manifest.json')) && readVersion(dir) === '2.0.0') throw new Error('retired after publication'); });
+      expect(await installPlugin({ pluginId: 'my-plugin', version: '2.0.0', assetUrl: 'https://fixture.invalid/plugin.zip', sha256: sha(zip) }, reviewed)).toMatchObject({ success: false, disposition: 'unknown' });
+      expect(readVersion(path.join(pluginsDir(), 'my-plugin'))).toBe('2.0.0');
+    });
     it('refuses a different artifact ID/version/permissions and leaves the original install intact', async () => {
       const dir = seedExisting('my-plugin');
       for (const body of [manifest('other-plugin'), manifest('my-plugin', '3.0.0'), manifest('my-plugin', '2.0.0', ['storage', 'process'])]) {
@@ -261,8 +282,11 @@ describe('installPlugin (real filesystem)', () => {
     it('restores the old install when authority is revoked after moving it aside', async () => {
       const dir = seedExisting('my-plugin'); const zip = makeZip({ 'manifest.json': JSON.stringify(manifest()), 'main.js': '// inert fixture' }); serve(zip);
       let allowed = true; const reviewed = execution(); reviewed.check.mockImplementation(() => { if (!allowed) throw new Error('revoked'); });
-      const real = (await vi.importActual<typeof import('fs/promises')>('fs/promises')).rename;
-      vi.mocked(fsp.rename).mockImplementation(async (from, to) => { await real(from, to); if (from === dir) allowed = false; });
+      reviewed.check.mockImplementation(() => {
+        const previousMoved = fs.existsSync(stagingRoot()) && fs.readdirSync(stagingRoot()).some(name => fs.existsSync(path.join(stagingRoot(), name, 'previous')));
+        if (previousMoved && !fs.existsSync(dir)) { allowed = false; throw new Error('revoked'); }
+        if (!allowed) throw new Error('revoked');
+      });
       expect(await installPlugin({ pluginId: 'my-plugin', version: '2.0.0', assetUrl: 'https://fixture.invalid/plugin.zip', sha256: sha(zip) }, reviewed)).toMatchObject({ success: false });
       expect(readVersion(dir)).toBe('1.0.0'); expect(fs.readFileSync(path.join(dir, 'old-only.txt'), 'utf8')).toBe('v1'); expectStagingClean();
     });

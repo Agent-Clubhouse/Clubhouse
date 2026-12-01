@@ -1,9 +1,9 @@
 import { usePluginStore } from './plugin-store';
 import type { MarketplaceRuntime } from '../../shared/annex-marketplace';
-import { useProjectStore } from '../stores/projectStore';
+import { refreshReviewedMarketplacePlugin } from './marketplace-scoped-refresh';
 let registered = false;
 export function initializeMarketplaceHostBridge() {
-  if (registered || !window.clubhouse.marketplace.onHostTask) return;
+  if (registered || !window.clubhouse.marketplace?.onHostTask) return;
   registered = true;
   const runtime = (): MarketplaceRuntime => {
     const store = usePluginStore.getState();
@@ -16,17 +16,16 @@ export function initializeMarketplaceHostBridge() {
     if (!refreshed) {
       try {
         const loader = await import('./plugin-loader');
-        if (task.pluginId && task.version) {
-          const found = (await window.clubhouse.plugin.discoverCommunity()).find((p: { manifest: { id: string; version: string } }) => p.manifest.id === task.pluginId);
-          if (found?.manifest.version !== task.version) throw new Error('marketplace_runtime_version_changed');
-        }
-        await window.clubhouse.marketplace.authorizeHostTask(task.id, task.operation);
-        if (task.action === 'update-refresh' && task.pluginId) await loader.hotReloadPlugin(task.pluginId);
-        else if (task.action === 'install-refresh') {
-          const state = useProjectStore.getState(); const project = state.projects.find(p => p.id === state.activeProjectId && p.path !== '__remote__');
-          await loader.refreshCommunityPlugins({ activeProjectId: project?.id, activeProjectPath: project?.path });
-        }
-        refreshed = true;
+        if (!task.pluginId || !task.version) throw new Error('invalid_reviewed_plugin_task');
+        refreshed = await refreshReviewedMarketplacePlugin(task.pluginId, task.version,
+          Object.assign(() => window.clubhouse.marketplace.authorizeHostTask(task.id, task.operation), { refreshManifest: () => window.clubhouse.marketplace.refreshHostTaskManifest(task.id, task.operation) }), {
+            state: () => usePluginStore.getState(),
+            discover: () => window.clubhouse.plugin.discoverCommunity(),
+            register: (manifest, pluginPath) => usePluginStore.getState().registerPlugin(manifest, 'marketplace', pluginPath, 'registered'),
+            refreshManifest: () => window.clubhouse.marketplace.refreshHostTaskManifest(task.id, task.operation),
+            reload: (id, fence) => loader.hotReloadPlugin(id, fence),
+            activate: (id, fence) => loader.activatePlugin(id, undefined, undefined, fence),
+          });
       } catch { /* Only a public reload-needed warning crosses the host boundary. */ }
     }
     await window.clubhouse.marketplace.replyHostTask({ id: task.id, operation: task.operation, runtime: runtime(), refreshed });

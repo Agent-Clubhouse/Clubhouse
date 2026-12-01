@@ -12,7 +12,8 @@ export interface MarketplaceHostDeps {
   catalog(): Promise<MarketplacePluginWithSource[]>;
   installed(): Promise<Installed[]>;
   runtime(operation: string, action: 'inspect' | 'install-refresh' | 'update-refresh', pluginId?: string, check?: () => void, version?: string): Promise<MarketplaceRuntime>;
-  install(request: MarketplaceInstallRequest, execution: MarketplaceInstallExecution): Promise<{ success: boolean; error?: string }>;
+  install(request: MarketplaceInstallRequest, execution: MarketplaceInstallExecution): Promise<{ success: boolean; error?: string; disposition?: 'not-committed' | 'committed' | 'unknown'; installedIdentity?: string }>;
+  identity?(pluginId: string): string | null;
   now?(): number;
 }
 const safeText = (v: unknown, n: number) => typeof v === 'string' ? v.slice(0, n) : '';
@@ -54,6 +55,7 @@ export class AnnexMarketplace {
       const identity = current?.identity ?? null;
       const request = { pluginId: plugin.id, version: plugin.latest, assetUrl: release.asset, sha256: release.sha256 };
       const display: RemoteMarketplaceEntry = { id: plugin.id, name: safeText(plugin.name, 200), description: safeText(plugin.description, 2000), author: safeText(plugin.author, 200), version: safeText(plugin.latest, 80), api: release.api, size: release.size, permissions, source: plugin.marketplaceId ? 'Custom marketplace' : 'Official', installedVersion: current?.version ?? null, warnings: [], review: '', action: current ? current.version === plugin.latest ? null : 'update' : 'install' };
+      if (identity === 'unavailable') { display.action = null; display.warnings.push('inspection-unavailable'); }
       if (!SUPPORTED_PLUGIN_API_VERSIONS.includes(release.api)) { display.warnings.push('incompatible'); display.action = null; }
       if (DEPRECATED_PLUGIN_API_VERSIONS[release.api]) display.warnings.push('deprecated');
       return [{ display, request, identity, seal: digest([request, identity, release.api, permissions, display.action, plugin.marketplaceId ?? null]) }];
@@ -70,7 +72,7 @@ export class AnnexMarketplace {
       this.reviews.set(review, { owner, candidate, expires: this.now() + 5 * 60000 });
     }
     if (installed.length > 1000) throw new MarketplaceRefusal('marketplace_too_large');
-    const result: RemoteMarketplaceCatalog = { protocol: 1, installedPlugins: installed.filter(p => idValid(p.id)).map(p => ({ id: p.id, version: safeText(p.version, 80), warnings: warningsFor(runtime, p.id) })), entries: entries.map(c => c.display), warnings: runtime ? [...(runtime.safeMode ? ['safe-mode' as const] : []), ...(!runtime.externalEnabled ? ['external-plugins-disabled' as const] : [])] : ['runtime-unavailable'] };
+    const result: RemoteMarketplaceCatalog = { protocol: 1, installedPlugins: installed.filter(p => idValid(p.id)).map(p => ({ id: p.id, version: safeText(p.version, 80), warnings: [...warningsFor(runtime, p.id), ...(p.identity === 'unavailable' ? ['inspection-unavailable' as const] : [])] })), entries: entries.map(c => c.display), warnings: runtime ? [...(runtime.safeMode ? ['safe-mode' as const] : []), ...(!runtime.externalEnabled ? ['external-plugins-disabled' as const] : [])] : ['runtime-unavailable'] };
     if (Buffer.byteLength(JSON.stringify(result)) > 3 * 1024 * 1024) throw new MarketplaceRefusal('marketplace_too_large');
     return result;
   }
@@ -111,11 +113,13 @@ export class AnnexMarketplace {
         expected: { api: reviewed.display.api, permissions: reviewed.display.permissions, installedIdentity: reviewed.identity },
         progress: phase => { r.phase = phase; },
       });
+      if (installed.disposition === 'unknown') { r.state = 'unknown'; r.warnings = []; r.error = 'marketplace_publication_unknown'; return; }
       if (!installed.success) throw new MarketplaceRefusal(installed.error === 'stale_installed_plugin' || installed.error === 'reviewed_artifact_manifest_mismatch' ? installed.error : 'marketplace_install_failed');
       r.phase = 'refreshing';
+      const refreshFence = () => { current(); if (this.deps.identity && (!installed.installedIdentity || this.deps.identity(r.pluginId) !== installed.installedIdentity)) throw new MarketplaceRefusal('marketplace_installed_artifact_changed'); };
       // Refresh is host-local; the existing loader owns permission escalation and activation gates.
-      try { current(); const runtime = await this.deps.runtime(r.operation, reviewed.display.action === 'update' ? 'update-refresh' : 'install-refresh', r.pluginId, current, r.version); r.warnings = warningsFor(runtime, r.pluginId); r.state = 'installed'; }
-      catch { r.state = 'installed-reload-needed'; r.warnings = ['reload-needed']; }
+      try { refreshFence(); const runtime = await this.deps.runtime(r.operation, reviewed.display.action === 'update' ? 'update-refresh' : 'install-refresh', r.pluginId, refreshFence, r.version); r.warnings = warningsFor(runtime, r.pluginId); r.state = 'installed'; }
+      catch { r.state = 'installed-reload-needed'; r.warnings = [...reviewed.display.warnings, 'reload-needed']; try { current(); } catch { r.state = 'unknown'; r.warnings = []; r.error = 'marketplace_authority_retired_after_publication'; } }
     } catch (error) { r.state = 'failed'; r.error = error instanceof MarketplaceRefusal ? error.code : 'marketplace_host_failed'; }
     finally { r.phase = 'complete'; receipt.expires = this.now() + 15 * 60000; }
   }

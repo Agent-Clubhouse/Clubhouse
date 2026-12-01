@@ -1,3 +1,5 @@
+import * as pluginManifestRegistry from './plugin-manifest-registry';
+vi.mock('./plugin-manifest-registry', () => ({ refreshManifest: vi.fn(async (_id, current) => { current?.(); }) }));
 import { EventEmitter } from 'events';
 import { expect, it, vi } from 'vitest';
 import type { WebContents } from 'electron';
@@ -30,4 +32,15 @@ it('returns a concrete failure when the intended host renderer is destroyed', as
   const bridge = new MarketplaceRendererBridge(), intended = sender(1); bridge.register(intended);
   const pending = bridge.request('operation-a', 'inspect');
   intended.emit('destroyed'); await expect(pending).rejects.toThrow('renderer_unavailable');
+});
+
+it.each(['install-refresh', 'update-refresh'] as const)('carries main-owned task authority into deferred trusted refresh for %s', async action => {
+  const bridge = new MarketplaceRendererBridge(), intended = sender(1), other = sender(2); bridge.register(intended);
+  let allowed = true; const pending = bridge.request('operation-a', action, 'fixture', () => { if (!allowed) throw new Error('retired task'); });
+  const task = vi.mocked(intended.send).mock.calls[0][1];
+  await expect(bridge.refreshManifest(other, task.id, task.operation)).rejects.toThrow('not_owned');
+  vi.mocked(pluginManifestRegistry.refreshManifest).mockImplementationOnce(async (id, current) => { expect(id).toBe('fixture'); allowed = false; current!(); });
+  await expect(bridge.refreshManifest(intended, task.id, task.operation)).rejects.toThrow('retired task');
+  bridge.reply(intended, { id: task.id, operation: task.operation, refreshed: false, runtime });
+  await expect(pending).rejects.toThrow('renderer_unavailable');
 });

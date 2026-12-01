@@ -5,6 +5,7 @@ import type { PluginUpdatesStatus } from '../shared/marketplace-types';
 
 export const marketplace = {
   marketplace: {
+  refreshHostTaskManifest: (id: string, operation: string) => ipcRenderer.invoke(IPC.MARKETPLACE.HOST_REFRESH_MANIFEST, id, operation),
   authorizeHostTask: (id: string, operation: string) => ipcRenderer.invoke(IPC.MARKETPLACE.HOST_CLAIM, id, operation),
   registerHostRenderer: () => ipcRenderer.invoke(IPC.MARKETPLACE.HOST_READY),
   replyHostTask: (reply: MarketplaceHostReply) => ipcRenderer.invoke(IPC.MARKETPLACE.HOST_REPLY, reply),

@@ -1,3 +1,4 @@
+import * as pluginManifestRegistry from './plugin-manifest-registry';
 import { randomUUID } from 'crypto';
 import type { WebContents } from 'electron';
 import { IPC } from '../../shared/ipc-channels';
@@ -14,7 +15,7 @@ export function publicMarketplaceRuntime(value: unknown): MarketplaceRuntime {
 }
 export class MarketplaceRendererBridge {
   private readonly renderers = new Map<number, WebContents>();
-  private readonly pending = new Map<string, { sender: WebContents; operation: string; check(): void; done(value: MarketplaceHostReply): void; fail(): void }>();
+  private readonly pending = new Map<string, { sender: WebContents; operation: string; pluginId?: string; action: MarketplaceHostTask['action']; check(): void; done(value: MarketplaceHostReply): void; fail(): void }>();
   register(sender: WebContents) {
     if (this.renderers.has(sender.id)) return;
     this.renderers.set(sender.id, sender);
@@ -27,6 +28,13 @@ export class MarketplaceRendererBridge {
     const task = this.pending.get(id);
     if (!task || task.sender !== sender || task.operation !== operation) throw new Error('marketplace_host_task_not_owned');
     task.check();
+  }
+  async refreshManifest(sender: WebContents, id: string, operation: string) {
+    this.claim(sender, id, operation);
+    const task = this.pending.get(id)!;
+    if (task.action === 'inspect' || !task.pluginId) throw new Error('marketplace_host_task_not_owned');
+    await pluginManifestRegistry.refreshManifest(task.pluginId, () => this.claim(sender, id, operation));
+    this.claim(sender, id, operation);
   }
   reply(sender: WebContents, raw: unknown) {
     const reply = raw as MarketplaceHostReply; const pending = reply && this.pending.get(reply.id);
@@ -42,7 +50,7 @@ export class MarketplaceRendererBridge {
     return new Promise((resolve, reject) => {
       const finish = () => { clearTimeout(timer); this.pending.delete(id); };
       const timer = setTimeout(() => { finish(); reject(new Error('marketplace_host_renderer_unavailable')); }, 25000); timer.unref?.();
-      this.pending.set(id, { sender, operation, check,
+      this.pending.set(id, { sender, operation, pluginId, action, check,
         done: value => { finish(); if (action !== 'inspect' && !value.refreshed) reject(new Error('marketplace_host_reload_failed')); else resolve(value.runtime); },
         fail: () => { finish(); reject(new Error('marketplace_host_renderer_unavailable')); },
       });

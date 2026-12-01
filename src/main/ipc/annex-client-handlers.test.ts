@@ -6,7 +6,7 @@ import { describe, it, expect, beforeEach, vi } from 'vitest';
 
 vi.mock('electron', () => ({
   ipcMain: { handle: vi.fn() },
-  BrowserWindow: { getAllWindows: vi.fn(() => []) },
+  BrowserWindow: { getAllWindows: vi.fn(() => []), fromWebContents: vi.fn(() => ({})) },
 }));
 
 vi.mock('../services/annex-server', () => ({ closeSocketsUnlessController: vi.fn(), liveListenerPorts: vi.fn(() => ({})) }));
@@ -17,6 +17,9 @@ vi.mock('../services/annex-peers', () => ({
 vi.mock('../util/ipc-broadcast', () => ({ broadcastToAllWindows: vi.fn() }));
 
 vi.mock('../services/annex-client', () => ({
+  requestMarketplaceCatalog: vi.fn(async () => ({ protocol: 1, entries: [] })),
+  requestMarketplaceSubmit: vi.fn(async () => ({ state: 'running' })),
+  requestMarketplaceStatus: vi.fn(async () => ({ state: 'installed' })),
   requestAgentSettings: vi.fn(async () => ({ status: 'offline' })),
   requestDispatcherDetails: vi.fn(async () => ({ status: 'offline' })),
   requestControllerChatPage: vi.fn(async () => ({ status: 'offline' })),
@@ -75,6 +78,15 @@ describe('annex-client-handlers', () => {
     const annexClient = await import('../services/annex-client');
     const annexServer = await import('../services/annex-server');
     expect(annexClient.setOwnListenerPortsProvider).toHaveBeenCalledWith(annexServer.liveListenerPorts);
+  });
+
+  it('keeps the dedicated marketplace IPC scoped to a local top-level human surface and selected host', async () => {
+    const frame = {}; const event = { senderFrame: frame, sender: { mainFrame: frame } };
+    const handler = handlers.get(IPC.ANNEX_CLIENT.MARKETPLACE)!;
+    await handler(event, 'host-fingerprint', 'submit', { operation: 'operation', review: 'host-review' });
+    expect(annexClient.requestMarketplaceSubmit).toHaveBeenCalledWith('host-fingerprint', { operation: 'operation', review: 'host-review' });
+    await expect(handler({ ...event, senderFrame: {} }, 'host-fingerprint', 'submit', {})).rejects.toThrow('local_human_surface_required');
+    expect(annexClient.requestMarketplaceSubmit).toHaveBeenCalledOnce();
   });
 
   it('registers all expected IPC handlers', () => {

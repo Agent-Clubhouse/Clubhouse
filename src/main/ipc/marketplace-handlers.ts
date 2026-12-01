@@ -20,6 +20,7 @@ export function registerMarketplaceHandlers(): void {
   const localHost = (event: Electron.IpcMainInvokeEvent) => {
     if (!BrowserWindow.fromWebContents(event.sender) || !event.senderFrame || event.senderFrame !== event.sender.mainFrame) throw new Error('marketplace_local_host_window_required');
   };
+  ipcMain.handle(IPC.MARKETPLACE.HOST_REFRESH_MANIFEST, (event, id, operation) => { localHost(event); return marketplaceRendererBridge.refreshManifest(event.sender, id, operation); });
   ipcMain.handle(IPC.MARKETPLACE.HOST_CLAIM, (event, id, operation) => { localHost(event); marketplaceRendererBridge.claim(event.sender, id, operation); });
   ipcMain.handle(IPC.MARKETPLACE.HOST_READY, event => { localHost(event); marketplaceRendererBridge.register(event.sender); });
   ipcMain.handle(IPC.MARKETPLACE.HOST_REPLY, (event, reply) => { localHost(event); marketplaceRendererBridge.reply(event.sender, reply); });

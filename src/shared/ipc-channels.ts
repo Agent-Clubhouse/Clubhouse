@@ -497,6 +497,7 @@ export const IPC = {
   MARKETPLACE: {
     HOST_READY: 'marketplace:host-ready',
     HOST_CLAIM: 'marketplace:host-claim',
+    HOST_REFRESH_MANIFEST: 'marketplace:host-refresh-manifest',
     HOST_TASK: 'marketplace:host-task',
     HOST_REPLY: 'marketplace:host-reply',
     FETCH_REGISTRY: 'marketplace:fetch-registry',

@@ -8,18 +8,24 @@ const warningText: Record<MarketplaceWarning, string> = {
   'pending-permissions': 'New permissions are pending approval on the host.', 'activation-failed': 'Plugin activation failed on the host.',
   disabled: 'This plugin is disabled on the host.', 'safe-mode': 'The host is in safe mode.',
   'external-plugins-disabled': 'External plugins are disabled on the host.', 'runtime-unavailable': 'Host runtime warnings are unavailable.',
+  'inspection-unavailable': 'This installation cannot be safely inspected for a remote update.',
   'reload-needed': 'Files were installed; the host still needs to reload the plugin.',
 };
 type Outcome = RemoteMarketplaceOperation | { operation: string; pluginId: string; version: string; state: 'unconfirmed'; error: string };
 const retained = new Map<string, Map<string, Outcome>>();
+const currentOperations = new Map<string, string>();
 /** Deliberately no install retry effect: every submission comes from a new human click. */
 export function RemotePluginMarketplaceDialog({ host, hostLabel, hostSelector, onClose }: { host: string; hostLabel: string; hostSelector: React.ReactNode; onClose(): void }) {
   const [catalog, setCatalog] = useState<RemoteMarketplaceCatalog | null>(null);
   const [error, setError] = useState('');
   const [loading, setLoading] = useState(true);
   const [outcomes, setOutcomes] = useState<Map<string, Outcome>>(() => new Map(retained.get(host)));
+  const [reconciliation, setReconciliation] = useState<{ outcome: Outcome; fresh: RemoteMarketplaceCatalog } | null>(null);
   const mounted = useRef(true); const submitting = useRef(new Set<string>());
   const publish = (result: Outcome) => {
+    const key = `${host}\0${result.pluginId}`;
+    if (currentOperations.has(key) && currentOperations.get(key) !== result.operation) return;
+    currentOperations.set(key, result.operation);
     const next = new Map(retained.get(host)); next.set(result.pluginId, result); retained.set(host, next);
     if (mounted.current) setOutcomes(next);
   };
@@ -44,9 +50,10 @@ export function RemotePluginMarketplaceDialog({ host, hostLabel, hostSelector, o
     return () => clearTimeout(timer);
   }, [host, outcomes]);
   const submit = async (entry: RemoteMarketplaceEntry) => {
-    if (submitting.current.has(entry.id) || ['running', 'unconfirmed'].includes(outcomes.get(entry.id)?.state ?? '')) return;
+    if (submitting.current.has(entry.id) || ['running', 'unconfirmed', 'unknown'].includes(outcomes.get(entry.id)?.state ?? '')) return;
     submitting.current.add(entry.id);
     const operation = crypto.randomUUID();
+    currentOperations.set(`${host}\0${entry.id}`, operation);
     // Retain identity before sending, including when no response arrives. A later check never resends it.
     publish({ operation, pluginId: entry.id, version: entry.version, state: 'running', phase: 'resolving', warnings: [] });
     try {
@@ -68,11 +75,22 @@ export function RemotePluginMarketplaceDialog({ host, hostLabel, hostSelector, o
       <Button onClick={() => void load()} disabled={loading}>Refresh host catalog</Button>
       {loading && <p>Loading host marketplace…</p>}
       {error && <p role="alert">{error}</p>}
+      {reconciliation && <div role="dialog" aria-label="Review host marketplace after uncertain outcome">
+        <p>The previous operation remains unresolved. This is a fresh read from {hostLabel}; no installation has been submitted.</p>
+        <p>Installed version: {reconciliation.fresh.installedPlugins.find(p => p.id === reconciliation.outcome.pluginId)?.version ?? 'Not installed'}</p>
+        <p>New available version: {reconciliation.fresh.entries.find(p => p.id === reconciliation.outcome.pluginId)?.version ?? 'Unavailable'}</p>
+        <Button onClick={() => {
+          if (retained.get(host)?.get(reconciliation.outcome.pluginId)?.operation !== reconciliation.outcome.operation) { setError('Outcome changed; review the host again.'); return; }
+          currentOperations.set(`${host}\0${reconciliation.outcome.pluginId}`, `reviewed-new-intent:${reconciliation.outcome.operation}`);
+          const next = new Map(retained.get(host)); next.delete(reconciliation.outcome.pluginId); retained.set(host, next); setOutcomes(next); setCatalog(reconciliation.fresh); setReconciliation(null);
+        }}>Use this host review for a new action</Button>
+        <Button onClick={() => setReconciliation(null)}>Keep outcome unresolved</Button>
+      </div>}
       {catalog?.warnings.map(w => <p key={w}>{warningText[w]}</p>)}
       {catalog?.installedPlugins?.filter(p => !catalog.entries.some(e => e.id === p.id)).map(p => <section key={p.id}><p>{p.id} · {p.version} installed on {hostLabel}</p>{p.warnings.map(w => <p key={w}>{warningText[w]}</p>)}</section>)}
       {catalog?.entries.map(entry => {
         const outcome = outcomes.get(entry.id);
-        const blocked = outcome?.state === 'running' || outcome?.state === 'unconfirmed' || outcome?.version === entry.version && (outcome.state === 'installed' || outcome.state === 'installed-reload-needed');
+        const blocked = outcome?.state === 'running' || outcome?.state === 'unconfirmed' || outcome?.state === 'unknown' || outcome?.version === entry.version && (outcome.state === 'installed' || outcome.state === 'installed-reload-needed');
         return <section key={`${entry.source}:${entry.id}:${entry.version}`} data-testid={`remote-marketplace-plugin-${entry.id}`} className="py-3 border-t border-surface-1">
           <p>{entry.name} · {entry.version} · {entry.source} · by {entry.author}</p>
           <p>{entry.description}</p>
@@ -84,7 +102,11 @@ export function RemotePluginMarketplaceDialog({ host, hostLabel, hostSelector, o
             {outcome.state === 'running' ? `${hostLabel}: ${outcome.phase}…` : outcome.state === 'unconfirmed' ? `${hostLabel}: outcome unconfirmed. No install was resubmitted.` : `${hostLabel}: ${outcome.state}`}
             {'error' in outcome && outcome.error && <p>{outcome.error}</p>}
             {'warnings' in outcome && outcome.warnings.map(w => <p key={w}>{warningText[w]}</p>)}
-            {outcome.state === 'unconfirmed' && <Button onClick={() => void check(outcome)}>Check outcome on {hostLabel}</Button>}
+            {(outcome.state === 'unconfirmed' || outcome.state === 'unknown') && <Button onClick={() => void check(outcome)}>Check outcome on {hostLabel}</Button>}
+            {(outcome.state === 'unconfirmed' || outcome.state === 'unknown') && <Button onClick={async () => {
+              try { const fresh = await window.clubhouse.annexClient.marketplaceCatalog(host); if (mounted.current) setReconciliation({ outcome, fresh }); }
+              catch (err) { if (mounted.current) setError(err instanceof Error ? err.message : 'Host reconciliation failed'); }
+            }}>Review current host state</Button>}
           </div>}
         </section>;
       })}
