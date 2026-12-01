@@ -14,6 +14,7 @@ import { broadcastToAllWindows } from '../util/ipc-broadcast';
 import { withValidatedArgs, stringArg, numberArg, objectArg, arrayArg, booleanArg, digestSinceArg } from './validation';
 import type { DigestSince } from '../../shared/group-project-types';
 import type { RemoteActionIntent } from '../../shared/remote-actions';
+import type { HelperSettingsIntent } from '../../shared/remote-helper-settings';
 
 /**
  * After this machine pairs with a peer as its satellite, or forgets it, that peer
@@ -291,6 +292,16 @@ export function registerAnnexClientHandlers(): void {
       return annexClient.requestMarketplaceSubmit(host, value as RemoteMarketplaceIntent);
     }
     throw new Error('invalid_marketplace_action');
+  });
+
+  ipcMain.handle(IPC.ANNEX_CLIENT.HUMAN_HELPER_SETTINGS, async (event, host: string, action: string, value?: unknown) => {
+    if (!BrowserWindow.fromWebContents(event.sender) || !event.senderFrame || event.senderFrame !== event.sender.mainFrame) throw new Error('helper_settings_human_window_required');
+    stringArg({ minLength: 1, maxLength: 256 })(host, 'host');
+    if (action === 'read') return annexClient.requestHelperSettings(host);
+    if (action === 'admission') return annexClient.requestHelperSettingsAdmission(host);
+    if (action === 'status') { stringArg({ minLength: 1, maxLength: 200 })(value, 'operation'); return annexClient.requestHelperSettingsOutcome(host, value as string); }
+    if (action === 'submit') { objectArg<HelperSettingsIntent>()(value, 'intent'); return annexClient.submitHelperSettingsIntent(host, value as HelperSettingsIntent); }
+    throw new Error('invalid_helper_settings_request');
   });
 
   // File system proxy: read file tree from satellite

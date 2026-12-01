@@ -4,6 +4,9 @@ import { terminalPromptState } from './terminal-prompt-state';
 import commandReceiptFixture from '../../../test/fixtures/annex-mobile/command-receipts-v1.json';
 const actionsHostFixture = vi.hoisted(() => ({ catalog: vi.fn(), admission: vi.fn(), history: vi.fn(), submit: vi.fn(), status: vi.fn() }));
 vi.mock('./annex-actions-host', () => ({ annexActions: actionsHostFixture }));
+const helperSettingsHostFixture = vi.hoisted(() => ({ read: vi.fn(), admission: vi.fn(), submit: vi.fn(), status: vi.fn() }));
+vi.mock('./annex-helper-settings-host', () => ({ annexHelperSettings: helperSettingsHostFixture }));
+import { currentSettingsOrigin } from './settings-audit';
 import { localAnnexClientInfo } from './annex-client-info';
 import * as annexStatusModel from './annex-status';
 import { parseAnnexClientHeader } from '../../shared/annex-client-info';
@@ -2094,6 +2097,37 @@ describe('annex-server', () => {
         await vi.waitFor(() => expect(snapshots().length).toBeGreaterThan(count));
         expect(snapshots().at(-1).payload.quickAgents[project.id]).toEqual([]);
       } finally { annexServer._testing.wss!.clients.delete(ws as never); }
+    });
+  });
+
+  describe('selected-host helper settings routes (#4000)', () => {
+    beforeEach(() => {
+      helperSettingsHostFixture.read.mockResolvedValue({ defaultTemplate: 'host-template', templateChoice: false, globalHelperCap: 6, templates: [{ id: 'host-template', name: 'Host template' }] });
+      helperSettingsHostFixture.admission.mockReturnValue({ operation: 'host-operation', admission: 'inert-host-admission' });
+      helperSettingsHostFixture.submit.mockImplementation(async (_owner, raw, current) => { current(); return { operation: raw.operation, state: 'completed' }; });
+      helperSettingsHostFixture.status.mockReturnValue({ operation: 'host-operation', state: 'completed' });
+    });
+    it.each(['desktop', 'phone'] as const)('uses current %s human pairing and fixed host audit surface without caller actor', async kind => {
+      const { port } = await startAndPair(); vi.mocked(annexPeers.getPeer).mockReturnValue({ ...TEST_CONTROLLER, kind });
+      expect((await request(port, 'GET', '/api/v1/helper-settings')).status).toBe(200);
+      expect(JSON.parse((await request(port, 'GET', '/api/v1/helper-settings/admission')).body)).toEqual({ operation: 'host-operation', admission: 'inert-host-admission' });
+      expect(helperSettingsHostFixture.submit).not.toHaveBeenCalled();
+      let origin: ReturnType<typeof currentSettingsOrigin> | undefined;
+      helperSettingsHostFixture.submit.mockImplementation(async (_owner, raw, current) => { current(); await Promise.resolve(); origin = currentSettingsOrigin(); return { operation: raw.operation, state: 'completed' }; });
+      const intent = { operation: 'host-operation', admission: 'inert-host-admission', change: { key: 'globalHelperCap', expected: 6, value: 7 } };
+      expect((await request(port, 'POST', '/api/v1/helper-settings/operations', intent)).status).toBe(200);
+      expect(origin).toEqual({ surface: kind === 'desktop' ? 'annex_desktop' : 'mobile' });
+      const owner = helperSettingsHostFixture.submit.mock.calls[0][0];
+      expect((await request(port, 'GET', '/api/v1/helper-settings/operations/host-operation')).status).toBe(200);
+      expect(helperSettingsHostFixture.status).toHaveBeenCalledWith(owner, 'host-operation', expect.any(Function));
+    });
+    it('rejects original pairing retirement before a queued mocked helper write', async () => {
+      const { port } = await startAndPair(); let release!: () => void; const effect = vi.fn();
+      helperSettingsHostFixture.submit.mockImplementation(async (_owner, _raw, current) => { await new Promise<void>(resolve => { release = resolve; }); current(); effect(); return { state: 'completed' }; });
+      const pending = request(port, 'POST', '/api/v1/helper-settings/operations', { operation: 'fixture', change: {} });
+      await vi.waitFor(() => expect(release).toBeTypeOf('function'));
+      vi.mocked(annexPeers.getPeer).mockReturnValue({ ...TEST_CONTROLLER, pairingId: 'replacement-pair' }); release();
+      const response = await pending; expect(response.status).toBe(403); expect(response.body).toContain('helper_settings_authorization_revoked'); expect(effect).not.toHaveBeenCalled();
     });
   });
 

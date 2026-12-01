@@ -5055,6 +5055,20 @@ describe('annex-client', () => {
       });
     });
 
+    describe('selected-host helper settings transport (#4000)', () => {
+      beforeEach(() => { vi.mocked(annexPeers.getPeer).mockReturnValue({ fingerprint: FP, role: 'satellite', kind: 'desktop', tlsCertificateFingerprint: 'pin' } as never); });
+      it('reads and changes only the selected host helper defaults using bounded dedicated routes', async () => {
+        const settings = { defaultTemplate: 'host-template', templateChoice: false, globalHelperCap: 6, templates: [{ id: 'host-template', name: 'Host template' }] };
+        const admission = { operation: 'fixture', admission: 'inert' };
+        answers.push({ status: 200, body: settings }, { status: 200, body: admission }, { status: 200, body: { operation: 'fixture', state: 'completed' } }, { status: 200, body: { operation: 'fixture', state: 'completed' } });
+        expect(await annexClient.requestHelperSettings(FP)).toEqual(settings); expect(await annexClient.requestHelperSettingsAdmission(FP)).toEqual(admission);
+        const intent = { ...admission, change: { key: 'templateChoice' as const, value: true, expected: false } };
+        await annexClient.submitHelperSettingsIntent(FP, intent); await annexClient.requestHelperSettingsOutcome(FP, 'fixture');
+        expect(requests.map(r => [r.method, new URL(r.url).pathname])).toEqual([['GET', '/api/v1/helper-settings'], ['GET', '/api/v1/helper-settings/admission'], ['POST', '/api/v1/helper-settings/operations'], ['GET', '/api/v1/helper-settings/operations/fixture']]);
+        expect(requests[2].body).toEqual(intent);
+      });
+    });
+
     describe('remote image transport (#2398)', () => {
       const ref = `${'a'.repeat(64)}.png`;
       const png = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
@@ -5257,6 +5271,14 @@ describe('annex-client', () => {
         vi.mocked(annexControl.request).mockRejectedValueOnce(new annexControl.ControlRequestError('transport_unavailable', true, 'lost-operation'));
         await expect(annexClient.submitActionsIntent(FP, { ...intent, operation: 'separate-fixture' })).rejects.toThrow();
         expect(annexControl.request).toHaveBeenCalledTimes(2); expect(https.request).not.toHaveBeenCalled();
+      });
+
+      it('routes helper settings through the owned reverse stream without a return dial', async () => {
+        const intent = { operation: 'fixture', admission: 'inert', change: { key: 'globalHelperCap' as const, expected: 6, value: 7 } };
+        vi.mocked(annexControl.request).mockResolvedValue({ status: 200, headers: {}, body: Buffer.from(JSON.stringify({ operation: 'fixture', state: 'completed' })) });
+        expect(await annexClient.submitHelperSettingsIntent(FP, intent)).toEqual({ operation: 'fixture', state: 'completed' });
+        expect(annexControl.request).toHaveBeenCalledWith(FP, expect.objectContaining({ method: 'POST', path: '/api/v1/helper-settings/operations', body: JSON.stringify(intent) }), expect.objectContaining({ signal: expect.any(AbortSignal) }));
+        expect(https.request).not.toHaveBeenCalled();
       });
 
       it('routes remote image refs and raw upload bytes through the existing reverse lease and bulk request', async () => {
