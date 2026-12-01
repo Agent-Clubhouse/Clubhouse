@@ -65,7 +65,10 @@
         "projectId",
         "prompt",
         "model",
-        "orchestrator"
+        "orchestrator",
+        "contractVersion",
+        "access",
+        "parentAgentId"
       ],
       "required": [
         "projectId",

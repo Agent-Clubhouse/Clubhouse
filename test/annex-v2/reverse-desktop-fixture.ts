@@ -15,7 +15,7 @@ export async function desktop(dir: string) {
   }));
   vi.doMock('../../src/main/services/log-service', () => ({ appLog: vi.fn() }));
   const events: Array<{ channel: string; payload: unknown }> = [];
-  vi.doMock('../../src/main/util/ipc-broadcast', () => ({
+  vi.doMock('../../src/main/util/ipc-broadcast', () => ({ onWindowBroadcast: () => () => {},
     broadcastToAllWindows: (channel: string, payload: unknown) => { events.push({ channel, payload }); },
   }));
   vi.doMock('../../src/main/services/annex-settings', async (importOriginal) => {

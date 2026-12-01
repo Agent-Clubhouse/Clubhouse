@@ -20,9 +20,12 @@ vi.mock('../services/annex-peers', () => ({
   listPeersForDisplay: vi.fn(() => []),
   listPeers: vi.fn(() => [{ fingerprint: 'fp:member', role: 'member' }, { fingerprint: 'fp:phone', role: 'controller' }]),
 }));
-vi.mock('../util/ipc-broadcast', () => ({ broadcastToAllWindows: vi.fn() }));
+vi.mock('../util/ipc-broadcast', () => ({ onWindowBroadcast: () => () => {}, broadcastToAllWindows: vi.fn() }));
 
 vi.mock('../services/annex-client', () => ({
+  requestActionsCatalog: vi.fn(async () => ({ actions: [] })), requestActionsHistory: vi.fn(async () => []),
+  requestActionsAdmission: vi.fn(async () => ({ operation: 'fixture', admission: 'inert-host-admission' })),
+  submitActionsIntent: vi.fn(async () => ({ state: 'completed' })), requestActionsOutcome: vi.fn(async () => ({ state: 'completed' })),
   requestMarketplaceCatalog: vi.fn(async () => ({ protocol: 1, entries: [] })),
   requestMarketplaceSubmit: vi.fn(async () => ({ state: 'running' })),
   requestMarketplaceStatus: vi.fn(async () => ({ state: 'installed' })),
@@ -141,6 +144,21 @@ describe('annex-client-handlers', () => {
     expect(handlers.has(IPC.ANNEX_CLIENT.FORGET_SATELLITE)).toBe(true);
     expect(handlers.has(IPC.ANNEX_CLIENT.FORGET_ALL_SATELLITES)).toBe(true);
     expect(handlers.has(IPC.ANNEX_CLIENT.AGENT_REORDER)).toBe(true);
+  });
+
+  it('binds Actions management to a local main-frame human window and selected host', async () => {
+    const frame = {}, event = { sender: { mainFrame: frame }, senderFrame: frame };
+    const handler = handlers.get(IPC.ANNEX_CLIENT.HUMAN_ACTIONS)!;
+    await handler(event, 'selected-host', 'catalog');
+    expect(annexClient.requestActionsCatalog).toHaveBeenCalledWith('selected-host');
+    await handler(event, 'selected-host', 'admission'); expect(annexClient.requestActionsAdmission).toHaveBeenCalledWith('selected-host');
+    const intent = { operation: 'fixture', admission: 'inert-host-admission', change: { type: 'run', id: 'action', expected: 'a'.repeat(64) } };
+    await handler(event, 'selected-host', 'submit', intent);
+    expect(annexClient.submitActionsIntent).toHaveBeenCalledWith('selected-host', intent);
+    await expect(handler({ ...event, senderFrame: {} }, 'selected-host', 'submit', intent)).rejects.toThrow('actions_human_window_required');
+    expect(annexClient.submitActionsIntent).toHaveBeenCalledTimes(1);
+    await handler(event, 'selected-host', 'status', 'fixture');
+    expect(annexClient.requestActionsOutcome).toHaveBeenCalledWith('selected-host', 'fixture');
   });
 
   it('GET_SATELLITES delegates to annexClient.getSatellites', () => {
