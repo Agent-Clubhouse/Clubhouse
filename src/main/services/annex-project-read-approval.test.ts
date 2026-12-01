@@ -3,7 +3,7 @@ const fx = vi.hoisted(() => ({ outcome: 'ask' as 'allow' | 'ask' | 'refuse' }));
 vi.mock('./clubhouse-mcp/grant-check', () => ({ decideGrant: () => fx.outcome === 'refuse' ? { outcome: 'refuse', reason: 'no_grant' } : { outcome: fx.outcome } }));
 vi.mock('./log-service', () => ({ appLog: vi.fn() }));
 vi.mock('./grant-telemetry', () => ({ recordGrantRequest: vi.fn() }));
-import { createProjectReadApproval, type ProjectReadApprovalInput } from './annex-project-read-approval';
+import { createProjectReadApproval, ProjectReadApprovalStore, type ProjectReadApprovalInput } from './annex-project-read-approval';
 import { authorizeRemoteGrant } from './remote-grant-approval';
 import { _resetGrantRequestsForTesting, listGrantRequests, takeGrantRequest } from './grant-requests';
 import { GRANT_REQUEST_TTL_MS } from '../../shared/grant-requests';
@@ -75,6 +75,46 @@ describe('inert recipient project-read Ask adapter', () => {
       vi.setSystemTime(Date.now() + GRANT_REQUEST_TTL_MS + 1);
       expect(await read.check(pending.requestId)).toMatchObject({ status: 'refused', code: 'approval_expired' });
       expect(listGrantRequests()).toEqual([]);
+    } finally { vi.useRealTimers(); }
+  });
+});
+
+
+describe('bounded recipient pending-read state', () => {
+  it('requires both original operation and each new request, consumes once, and never creates a replacement request', async () => {
+    const store = new ProjectReadApprovalStore(authorizeRemoteGrant);
+    let operation = true, request = true;
+    const scope = input(); const current = () => { if (!operation) throw new Error('original retired'); };
+    const handle = (await store.begin({ ...scope, assertAuthorized: current }))!;
+    expect(listGrantRequests()).toHaveLength(1); takeGrantRequest(handle.requestId, true);
+    request = false;
+    const requestCurrent = () => { if (!request) throw new Error('request retired'); };
+    await expect(store.resume(scope, handle, scope.project, requestCurrent)).rejects.toThrow('request retired');
+    request = true;
+    expect((await store.resume(scope, handle, scope.project, requestCurrent)).allowed).toBe(true);
+    expect((await store.resume(scope, handle, scope.project, requestCurrent)).allowed).toBe(false);
+    expect(store.target(scope, handle)).toBeUndefined(); expect(listGrantRequests()).toEqual([]);
+    const second = (await store.begin({ ...scope, assertAuthorized: current }))!;
+    takeGrantRequest(second.requestId, true); operation = false;
+    expect(store.target(scope, second)).toBeUndefined();
+    expect((await store.resume(scope, second, scope.project, () => {})).allowed).toBe(false);
+    expect(listGrantRequests()).toEqual([]);
+  });
+  it('bounds concurrent admission and frees expired handles without renewing their human approval', async () => {
+    let finish!: (answer: { status: 'needs_approval'; requestId: string; expiresAt: string }) => void;
+    const port = vi.fn(() => new Promise<{ status: 'needs_approval'; requestId: string; expiresAt: string }>(resolve => { finish = resolve; }));
+    const store = new ProjectReadApprovalStore(port, 1), scope = input();
+    const first = store.begin(scope);
+    expect(await store.begin(scope)).toBeUndefined(); expect(port).toHaveBeenCalledOnce();
+    const expiresAt = new Date(Date.now() + 50).toISOString(); finish({ status: 'needs_approval', requestId: 'pending', expiresAt });
+    const handle = (await first)!;
+    expect(store.target({ ...scope, callerId: 'other' }, handle)).toBeUndefined();
+    vi.useFakeTimers({ toFake: ['Date'] });
+    try {
+      vi.setSystemTime(Date.parse(expiresAt) + 1);
+      expect(store.target(scope, handle)).toBeUndefined();
+      expect((await store.resume(scope, handle, scope.project, () => {})).allowed).toBe(false);
+      expect(port).toHaveBeenCalledOnce();
     } finally { vi.useRealTimers(); }
   });
 });

@@ -4463,6 +4463,17 @@ async function readAgentCallBody(ctx: AnnexRouteContext): Promise<unknown | unde
   try { return JSON.parse(raw); } catch { sendJson(ctx.res, 400, { error: 'invalid_json' }); return undefined; }
 }
 
+/** Original host/effective pairing/publication authority, independent of a completed response. */
+function captureProjectCatalogTransport(principal: AnnexPrincipal, machine: string): () => void {
+  const server = tlsServer, generation = serverGeneration;
+  const pairing = humanPairings.capture(principal.fingerprint);
+  const publication = agentCalls.captureControllerPublication(machine);
+  return () => {
+    if (!server || tlsServer !== server || serverGeneration !== generation || !pairing.current()
+      || !stillAuthorized(principal, authorizerDeps) || !agentCalls.isNetworkComputer(machine) || !publication.current()) throw new Error('project_read_authorization_changed');
+  };
+}
+
 /** Foreign MCP catalog reads use GET so cancellation cannot create a mutation replay receipt. */
 async function handleAgentProjectCatalogRoute(ctx: AnnexRouteContext): Promise<void> {
   ctx.res.setHeader('Cache-Control', 'no-store');
@@ -4470,22 +4481,22 @@ async function handleAgentProjectCatalogRoute(ctx: AnnexRouteContext): Promise<v
   if (ctx.requireMtls()) return;
   const machine = agentCallPeer(ctx);
   if (!machine) { sendJson(ctx.res, 403, { error: 'not_a_computer' }); return; }
-  const principal = { ...ctx.principal }, server = tlsServer, generation = serverGeneration;
-  const publication = agentCalls.captureControllerPublication(machine);
-  const trust = () => { const peer = findPairedPeer(principal.fingerprint); return peer && JSON.stringify([annexPeers.trustOf(peer), peer.kind]); };
-  const originalTrust = trust();
+  const operationCurrent = captureProjectCatalogTransport({ ...ctx.principal }, machine);
   const current = () => {
-    if (!server || tlsServer !== server || serverGeneration !== generation || !originalTrust || trust() !== originalTrust
-      || ctx.req.aborted || ctx.res.destroyed || ctx.req.socket?.destroyed || !reverseRequestLive(ctx.req)
-      || !ctx.reauthorize().ok || agentCallPeer(ctx) !== machine || !publication.current()) throw new Error('project_read_authorization_changed');
+    operationCurrent();
+    if (ctx.req.aborted || ctx.res.destroyed || ctx.req.socket?.destroyed || !reverseRequestLive(ctx.req)
+      || !ctx.reauthorize().ok || agentCallPeer(ctx) !== machine) throw new Error('project_read_authorization_changed');
   };
   const params = new URL(ctx.url, 'https://localhost').searchParams;
   const fields = ['callerId', 'sender', 'receiver'];
-  if (params.size !== fields.length || fields.some(key => params.getAll(key).length !== 1)) { sendJson(ctx.res, 400, { error: 'invalid_read' }); return; }
-  const query = { callerId: params.get('callerId'), epoch: { sender: params.get('sender'), receiver: params.get('receiver') } };
+  const followUp = params.has('operationId') || params.has('requestId');
+  const allowed = [...fields, ...(followUp ? ['operationId', 'requestId'] : [])];
+  if (params.size !== allowed.length || allowed.some(key => params.getAll(key).length !== 1)) { sendJson(ctx.res, 400, { error: 'invalid_read' }); return; }
+  const query = { callerId: params.get('callerId'), epoch: { sender: params.get('sender'), receiver: params.get('receiver') },
+    ...(followUp && { followUp: { operationId: params.get('operationId'), requestId: params.get('requestId') } }) };
   try {
     current();
-    const read = await agentCalls.receiveProjectCatalog(machine, query, current);
+    const read = await agentCalls.receiveProjectCatalog(machine, query, current, operationCurrent);
     current();
     if ('result' in read) read.assertCurrent();
     const encoded = JSON.stringify('result' in read ? { result: read.result } : { error: read.error, message: read.message });

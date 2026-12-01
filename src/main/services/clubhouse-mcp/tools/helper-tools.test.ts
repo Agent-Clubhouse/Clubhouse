@@ -2318,6 +2318,100 @@ describe('helpers in another project', () => {
       expect(parse(await callTool('orch', 'list_projects', { machine: 'Studio' }))).toEqual({ projects: [], hiddenCount: 1 });
       expect(forward).toHaveBeenCalledOnce();
     });
+    /** Actual callTool + approvedCall ALS + source handle store; only peer/transport leaves are inert. */
+    async function sourceReadFixture() {
+      const peers = await import('../../annex-peers'), identity = await import('../../annex-identity');
+      const membership = await import('../../annex-network-membership'), grants = await import('../../grant-requests');
+      grants._resetGrantRequestsForTesting();
+      const machine = Array(16).fill('bb').join(':');
+      let epoch = 'recipient-publication', revision = false, mode: 'ask' | 'allow' | 'off' = 'ask';
+      const peer = () => ({ fingerprint: machine, publicKey: 'synthetic', alias: 'Studio', role: 'member' as const, kind: 'desktop' as const, pairingId: epoch, tlsCertificateFingerprint: 'pin', pairedAt: 'original', lastSeen: '', icon: 'computer', color: 'indigo' });
+      const spies = [vi.spyOn(peers, 'listPeers').mockImplementation(() => [peer()]),
+        vi.spyOn(identity, 'getIdentity').mockReturnValue({ fingerprint: Array(16).fill('aa').join(':'), publicKey: 'synthetic', privateKey: 'synthetic', createdAt: '' }),
+        vi.spyOn(membership, 'ownPairing').mockReturnValue({ id: 'source-publication', joinedAt: '' }),
+        vi.spyOn(recipientGrantStore, 'getAgentGrantChanges').mockImplementation(() => ({ changes: [
+          { action: 'project.read' as const, target: { kind: 'project' as const, project: 'any' as const }, mode },
+          ...(revision ? [{ action: 'agent.read' as const, target: { kind: 'any' as const }, mode: 'ask' as const }] : []),
+        ] }))];
+      const handle = { operationId: 'original-operation', requestId: 'recipient-approval', expiresAt: new Date(Date.now() + 60_000).toISOString() };
+      const pending = { content: [{ type: 'text' as const, text: JSON.stringify({ projects: [], hiddenCount: 1, access: { approvals: [handle], approvalRequested: true } }) }] };
+      const get = vi.fn<NonNullable<remoteProjectReads.AgentCallTransport['readProjectCatalog']>>().mockResolvedValueOnce({ status: 200, body: { result: pending } })
+        .mockResolvedValue({ status: 200, body: { result: { content: [{ type: 'text', text: '{"projects":[{"name":"PRIVATE-ROW"}],"access":{"approvals":[],"followUp":{"status":"consumed"}}}' }] } } });
+      const post = vi.fn(async () => { throw new Error('No synthetic mutations'); });
+      let file: import('../../annex-delivery-store').DeliveryFile = { version: 1, inbox: [], outbox: [], deliveries: [] };
+      const stop = remoteProjectReads.startAgentCalls({ transport: { connected: () => true, readProjectCatalog: get, post, supportsDurableDelivery: async () => false, machineName: () => 'Studio', onConnected: () => () => {} },
+        runTool: async () => { throw new Error('No synthetic agent execution'); }, describeLocalAgent: async () => undefined,
+        deliveryStore: { get: () => structuredClone(file), update: async mutate => { const next = structuredClone(file); mutate(next); file = next; }, clearForTesting: async () => {} } });
+      setOrchestrationEnabled('orch', true, { crossProject: true });
+      const initial = { machine: 'Studio' }, follow = { ...initial, operationId: handle.operationId, requestId: handle.requestId };
+      async function admitted(args: Record<string, unknown>) {
+        const before = get.mock.calls.length;
+        expect((await callTool('orch', 'list_projects', args)).isError).toBe(true);
+        expect(get).toHaveBeenCalledTimes(before);
+        const waiting = grants.listGrantRequests(); expect(waiting).toHaveLength(1);
+        expect(grants.takeGrantRequest(waiting[0].requestId, true)).not.toBeNull(); // in-memory answer only
+        return callTool('orch', 'list_projects', args);
+      }
+      return { initial, follow, get, post, grants, admitted, mode: (next: typeof mode) => { mode = next; },
+        retireGrant: () => { revision = true; }, retireEpoch: () => { epoch = 'replacement'; },
+        close: () => { stop(); grants._resetGrantRequestsForTesting(); for (const spy of spies) spy.mockRestore(); } };
+    }
+    it('requires a newly approved local call and retains the original approved-call ALS through the recipient human wait', async () => {
+      const fixture = await sourceReadFixture();
+      try {
+        expect(parse(await fixture.admitted(fixture.initial))).toMatchObject({ projects: [], access: { approvalRequested: true } });
+        expect(parse(await fixture.admitted(fixture.follow))).toMatchObject({ projects: [{ name: 'PRIVATE-ROW' }] });
+        expect(fixture.get).toHaveBeenCalledTimes(2);
+        expect(fixture.get.mock.calls[1][1]).toMatchObject({ epoch: { sender: 'source-publication', receiver: 'recipient-publication' }, followUp: { operationId: fixture.follow.operationId, requestId: fixture.follow.requestId } });
+        expect(fixture.grants.listGrantRequests()).toEqual([]); expect(fixture.post).not.toHaveBeenCalled();
+      } finally { fixture.close(); }
+    });
+    it.each(['caller', 'grant', 'epoch'])('withholds the row if original %s retires even when a fresh local Ask admission passes', async retirement => {
+      const fixture = await sourceReadFixture();
+      try {
+        await fixture.admitted(fixture.initial);
+        if (retirement === 'caller') agentRegistry.get('orch')!.nonce = 'new-caller';
+        if (retirement === 'grant') fixture.retireGrant();
+        if (retirement === 'epoch') fixture.retireEpoch();
+        const result = await fixture.admitted(fixture.follow);
+        expect(result.isError).toBe(true); expect(JSON.stringify(result)).not.toContain('PRIVATE-ROW');
+        expect(fixture.get).toHaveBeenCalledOnce(); expect(fixture.post).not.toHaveBeenCalled();
+      } finally { fixture.close(); }
+    });
+    it('never creates another local approval or read after the recipient consumes a handle but its reply is lost', async () => {
+      const fixture = await sourceReadFixture();
+      try {
+        await fixture.admitted(fixture.initial);
+        fixture.get.mockRejectedValueOnce(new Error('synthetic reply lost after recipient consumption'));
+        const lost = await fixture.admitted(fixture.follow);
+        expect(lost.isError).toBe(true); expect(JSON.stringify(lost)).not.toContain('PRIVATE-ROW');
+        expect(fixture.get).toHaveBeenCalledTimes(2); expect(fixture.grants.listGrantRequests()).toEqual([]);
+        expect((await callTool('orch', 'list_projects', fixture.follow)).isError).toBe(true);
+        expect(fixture.grants.listGrantRequests()).toEqual([]); expect(fixture.get).toHaveBeenCalledTimes(2);
+        expect(fixture.post).not.toHaveBeenCalled();
+      } finally { fixture.close(); }
+    });
+    it.each(['unknown', 'wrong-owner', 'wrong-host'])('refuses an %s follow-up before either a local prompt or network probe', async invalid => {
+      const fixture = await sourceReadFixture();
+      try {
+        await fixture.admitted(fixture.initial);
+        const args = { ...fixture.follow }; let caller = 'orch';
+        if (invalid === 'unknown') args.requestId = 'unknown-request';
+        if (invalid === 'wrong-host') args.machine = 'another-host';
+        if (invalid === 'wrong-owner') { addAgent({ id: 'other' }); runAgent('other', true); setOrchestrationEnabled('other', true, { crossProject: true }); caller = 'other'; }
+        expect((await callTool(caller, 'list_projects', args)).isError).toBe(true);
+        expect(fixture.grants.listGrantRequests()).toEqual([]); expect(fixture.get).toHaveBeenCalledOnce();
+        expect(fixture.post).not.toHaveBeenCalled();
+      } finally { fixture.close(); }
+    });
+    it('withholds a valid original handle when the fresh caller has no current project.read permission', async () => {
+      const fixture = await sourceReadFixture();
+      try {
+        await fixture.admitted(fixture.initial); fixture.mode('off');
+        expect((await callTool('orch', 'list_projects', fixture.follow)).isError).toBe(true);
+        expect(fixture.get).toHaveBeenCalledOnce(); expect(fixture.grants.listGrantRequests()).toEqual([]);
+      } finally { fixture.close(); }
+    });
     it('never substitutes the local project list for an invalid remote selection', async () => {
       setOrchestrationEnabled('orch', true, { crossProject: true });
       const forward = vi.spyOn(remoteProjectReads, 'forwardProjectRead');
