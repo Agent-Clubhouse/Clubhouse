@@ -1,3 +1,5 @@
+import { requestRemoteReorder } from '../services/remote-reorder-commands';
+vi.mock('../services/remote-reorder-commands', () => ({ requestRemoteReorder: vi.fn(async () => undefined) }));
 import { requestRemoteShell } from '../services/remote-shell-commands';
 /**
  * Tests for annex-client IPC handlers — verifies all channels are registered
@@ -316,7 +318,6 @@ describe('annex-client-handlers', () => {
   });
 
   it.each([
-    [IPC.ANNEX_CLIENT.AGENT_REORDER, ['sat', 'project', ['a']]],
     [IPC.ANNEX_CLIENT.CANVAS_MUTATION, ['sat', 'project', 'canvas', 'project', {}]],
   ])('reports transmission failure for %s', (channel, args) => {
     vi.mocked(annexClient.sendToSatellite).mockReturnValueOnce({ sent: false, error: 'not_connected' });
@@ -362,13 +363,12 @@ describe('annex-client-handlers', () => {
     expect(annexClient.requestPtyBufferSnapshot).toHaveBeenCalledWith('sat-123', 'agent-1');
   });
 
-  it('AGENT_REORDER delegates to annexClient.sendToSatellite with agent:reorder', () => {
+  it('waits for remote reorder success and propagates failure', async () => {
     const handler = handlers.get(IPC.ANNEX_CLIENT.AGENT_REORDER)!;
-    handler({}, 'sat-123', 'proj-1', ['a2', 'a1']);
-    expect(annexClient.sendToSatellite).toHaveBeenCalledWith('sat-123', {
-      type: 'agent:reorder',
-      payload: { projectId: 'proj-1', orderedIds: ['a2', 'a1'] },
-    });
+    await expect(handler({}, 'sat', 'project', ['a'])).resolves.toBeUndefined();
+    expect(requestRemoteReorder).toHaveBeenCalledWith('sat', 'project', ['a'], annexClient.sendToSatellite);
+    vi.mocked(requestRemoteReorder).mockRejectedValueOnce(new Error('Host did not confirm'));
+    await expect(handler({}, 'sat', 'project', ['a'])).rejects.toThrow('Host did not confirm');
   });
 
   // ── Bulletin digest `since` validation at the annex boundary (#1556) ──────

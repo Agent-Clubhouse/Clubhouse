@@ -1,3 +1,4 @@
+import { requestRemoteReorder } from '../services/remote-reorder-commands';
 import { requestRemoteShell } from '../services/remote-shell-commands';
 /**
  * IPC handlers for the Annex V2 client (controller side).
@@ -346,10 +347,7 @@ export function registerAnnexClientHandlers(): void {
   ipcMain.handle(IPC.ANNEX_CLIENT.AGENT_REORDER, withValidatedArgs(
     [stringArg(), stringArg(), arrayArg(stringArg())],
     (_event, satelliteId, projectId, orderedIds) => {
-      return sendChecked(satelliteId, {
-        type: 'agent:reorder',
-        payload: { projectId, orderedIds },
-      });
+      return requestRemoteReorder(satelliteId, projectId, orderedIds, annexClient.sendToSatellite);
     },
   ));
 
