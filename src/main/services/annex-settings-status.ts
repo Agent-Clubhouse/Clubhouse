@@ -22,4 +22,3 @@ export function summarizeAnnexNetworkSettings(saved: AnnexSettings, env: NodeJS.
   };
   return { ...state, expected_state: deliveryHash(state) };
 }
-
