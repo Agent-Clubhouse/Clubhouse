@@ -377,7 +377,6 @@ describe('agent settings', () => {
     const result = await buildAgentSettings(project, agent({ idleSleep: 60, persona: 'qa', model: 'opus', freeAgentMode: true }), undefined);
     expect(result).toEqual({
       agentId: 'durable_1', projectId: 'p1', state: 'sleeping', sleeping: true,
-      executionPolicy: { version: 1, provider: 'claude-code', runtime: 'chat' },
       settings: {
         sandbox: { value: null, editable: 'sleeping' }, approvalPolicy: { value: null, editable: 'sleeping' },
         name: { value: 'brave-otter', editable: 'sleeping' },
@@ -969,6 +968,11 @@ describe('PHONE16 mobile service guarded acceptance', () => {
     vi.mocked(agentConfig.peekDurableConfigsChecked).mockResolvedValueOnce({ readable: true, agents: [structuredClone(original)] });
     await expect(updateMobileAgent(project, original, { agentId: original.id, sandbox: 'read-only', name: 'cache-only' }, { ...live, policy })).rejects.toMatchObject({ code: 'execution_policy_outcome_unknown', outcome: 'failed' });
     expect(saved.name).toBe('cache-only'); expect(agentConfig.updateDurableConfig).toHaveBeenCalledOnce();
+  });
+  it('offers policy facts only for the read route that issues an original-state handle', async () => {
+    const config = agent({ orchestrator: 'codex-cli' });
+    expect(await buildAgentSettings(project, config, undefined)).not.toHaveProperty('executionPolicy');
+    expect(await buildAgentSettings(project, config, undefined, { policyRead: true })).toMatchObject({ executionPolicy: { version: 1, provider: 'codex-cli', runtime: 'terminal' } });
   });
   it('Dispatcher advertises no policy capability and refuses forced policy fields without mutation', async () => {
     const config = agent(); expect(await buildAgentSettings(project, config, 'running', { dispatcher: true })).not.toHaveProperty('executionPolicy');

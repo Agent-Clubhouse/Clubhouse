@@ -3547,7 +3547,7 @@ async function postMobileCommand(fingerprint: string, command: Record<string, un
   }
   if (command.type === 'agent.update' && (command.sandbox !== undefined || command.approvalPolicy !== undefined)) {
     const epoch = command.epoch;
-    if (typeof epoch !== 'string' || !epoch || epoch.length > 128 || /[\s\x00-\x1f\x7f]/.test(epoch)) throw new Error('Reload the original host settings before saving.');
+    if (typeof epoch !== 'string' || !epoch || epoch.length > 128 || (/[\s]/.test(epoch) || Array.from(epoch).some(char => char.charCodeAt(0) < 32 || char.charCodeAt(0) === 127))) throw new Error('Reload the original host settings before saving.');
     const sat = satelliteFor(fingerprint), current = sat && captureDetailsRead(sat);
     if (!current?.()) throw new Error('The original host connection is unavailable. Reload settings.');
     const originalCommandId = commandId ?? randomUUID();

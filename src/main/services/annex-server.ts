@@ -5652,7 +5652,7 @@ async function handleMobileAgentSettingsRoute(ctx: AnnexRouteContext, match: Reg
     const selected = structuredClone(info.config), project = { id: info.project.id, path: info.project.path };
     const dispatcher = project.id === DISPATCHER_PROJECT_ID;
     const [settings, options, details] = await Promise.all([
-      buildAgentSettings(project, selected, mobileLiveState(selected.id), { dispatcher }),
+      buildAgentSettings(project, selected, mobileLiveState(selected.id), { dispatcher, policyRead: true }),
       buildAgentSettingsOptions(project.path),
       buildAgentDetails(project, selected, { dispatcher }),
     ]);

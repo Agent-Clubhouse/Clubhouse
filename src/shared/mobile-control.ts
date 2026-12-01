@@ -96,15 +96,15 @@ export interface MobileAgentCreate {
   /** The agent's orchestration policy fields to set (#2228); unset ones follow the defaults. `persona` is refused (409 managed_agent): personas were retired (#2901). */
   orchestration?: Partial<OrchestrationPolicy>;
 }
-/** Settings a phone may change; null clears. */
 /** Additive settings read capability; absence means the host has no policy write contract. */
 export interface MobileExecutionPolicyCapability {
   version: 1;
-  expectedState?: string;
+  expectedState: string;
   provider: string;
   runtime: 'chat' | 'terminal' | 'headless';
   cliVersion?: string;
 }
+/** Settings a phone may change; null clears. */
 export interface MobileAgentUpdate {
   agentId: string; name?: string; color?: string; emoji?: string | null; orchestrator?: string; model?: string;
   runtime?: 'default' | 'chat' | 'terminal'; persona?: string | null; clubhouseMode?: boolean; freeAgentMode?: boolean; idleSleep?: AgentIdleSleep;

@@ -24,7 +24,7 @@
       },
       "epoch": "00000000-0000-4000-8000-000000000001",
       "executionPolicy": {
-        "expectedState": "97cf7aee9b4287ebd3be6ee28c521e5c1f5cf88e344abf87",
+        "expectedState": "000000000000000000000000000000000000000000000001",
         "provider": "claude-code",
         "runtime": "chat",
         "version": 1

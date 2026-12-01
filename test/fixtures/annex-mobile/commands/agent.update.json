@@ -22,11 +22,6 @@
           "epoch": "00000000-0000-4000-8000-000000000001",
           "result": {
             "agentId": "durable_sleepy",
-            "executionPolicy": {
-              "provider": "claude-code",
-              "runtime": "chat",
-              "version": 1
-            },
             "orchestration": {
               "access": "same",
               "accessLevels": [
@@ -230,11 +225,6 @@
           "epoch": "00000000-0000-4000-8000-000000000001",
           "result": {
             "agentId": "durable_sleepy",
-            "executionPolicy": {
-              "provider": "claude-code",
-              "runtime": "chat",
-              "version": 1
-            },
             "orchestration": {
               "access": "same",
               "accessLevels": [
@@ -436,11 +426,6 @@
           "epoch": "00000000-0000-4000-8000-000000000001",
           "result": {
             "agentId": "durable_sleepy",
-            "executionPolicy": {
-              "provider": "claude-code",
-              "runtime": "chat",
-              "version": 1
-            },
             "orchestration": {
               "access": "same",
               "accessLevels": [
@@ -642,11 +627,6 @@
           "epoch": "00000000-0000-4000-8000-000000000001",
           "result": {
             "agentId": "durable_chat",
-            "executionPolicy": {
-              "provider": "claude-code",
-              "runtime": "chat",
-              "version": 1
-            },
             "orchestration": {
               "access": "same",
               "accessLevels": [
@@ -1018,11 +998,6 @@
           "epoch": "00000000-0000-4000-8000-000000000001",
           "result": {
             "agentId": "durable_sleepy",
-            "executionPolicy": {
-              "provider": "claude-code",
-              "runtime": "chat",
-              "version": 1
-            },
             "orchestration": {
               "access": "same",
               "accessLevels": [
@@ -1224,11 +1199,6 @@
           "epoch": "00000000-0000-4000-8000-000000000001",
           "result": {
             "agentId": "durable_sleepy",
-            "executionPolicy": {
-              "provider": "claude-code",
-              "runtime": "chat",
-              "version": 1
-            },
             "orchestration": {
               "access": "same",
               "accessLevels": [
@@ -1550,11 +1520,6 @@
           "epoch": "00000000-0000-4000-8000-000000000001",
           "result": {
             "agentId": "durable_sleepy",
-            "executionPolicy": {
-              "provider": "claude-code",
-              "runtime": "chat",
-              "version": 1
-            },
             "orchestration": {
               "access": "same",
               "accessLevels": [
@@ -1829,11 +1794,6 @@
           "epoch": "00000000-0000-4000-8000-000000000001",
           "result": {
             "agentId": "durable_chat",
-            "executionPolicy": {
-              "provider": "claude-code",
-              "runtime": "chat",
-              "version": 1
-            },
             "orchestration": {
               "access": "auto",
               "accessLevels": [
@@ -2037,11 +1997,6 @@
           "epoch": "00000000-0000-4000-8000-000000000001",
           "result": {
             "agentId": "durable_chat",
-            "executionPolicy": {
-              "provider": "claude-code",
-              "runtime": "chat",
-              "version": 1
-            },
             "orchestration": {
               "access": "auto",
               "accessLevels": [
@@ -2243,11 +2198,6 @@
           "epoch": "00000000-0000-4000-8000-000000000001",
           "result": {
             "agentId": "durable_sleepy",
-            "executionPolicy": {
-              "provider": "claude-code",
-              "runtime": "chat",
-              "version": 1
-            },
             "orchestration": {
               "access": "same",
               "accessLevels": [
@@ -3099,11 +3049,6 @@
           "epoch": "00000000-0000-4000-8000-000000000001",
           "result": {
             "agentId": "durable_chat",
-            "executionPolicy": {
-              "provider": "claude-code",
-              "runtime": "chat",
-              "version": 1
-            },
             "orchestration": {
               "access": "same",
               "accessLevels": [
@@ -3307,11 +3252,6 @@
           "epoch": "00000000-0000-4000-8000-000000000001",
           "result": {
             "agentId": "durable_chat",
-            "executionPolicy": {
-              "provider": "claude-code",
-              "runtime": "chat",
-              "version": 1
-            },
             "orchestration": {
               "access": "same",
               "accessLevels": [
@@ -3515,11 +3455,6 @@
           "epoch": "00000000-0000-4000-8000-000000000001",
           "result": {
             "agentId": "durable_chat",
-            "executionPolicy": {
-              "provider": "claude-code",
-              "runtime": "chat",
-              "version": 1
-            },
             "orchestration": {
               "access": "same",
               "accessLevels": [
@@ -3723,11 +3658,6 @@
           "epoch": "00000000-0000-4000-8000-000000000001",
           "result": {
             "agentId": "durable_chat",
-            "executionPolicy": {
-              "provider": "claude-code",
-              "runtime": "chat",
-              "version": 1
-            },
             "orchestration": {
               "access": "same",
               "accessLevels": [
@@ -3955,11 +3885,6 @@
           "epoch": "00000000-0000-4000-8000-000000000001",
           "result": {
             "agentId": "durable_sleepy",
-            "executionPolicy": {
-              "provider": "claude-code",
-              "runtime": "chat",
-              "version": 1
-            },
             "orchestration": {
               "access": "same",
               "accessLevels": [
@@ -4161,11 +4086,6 @@
           "epoch": "00000000-0000-4000-8000-000000000001",
           "result": {
             "agentId": "durable_sleepy",
-            "executionPolicy": {
-              "provider": "claude-code",
-              "runtime": "chat",
-              "version": 1
-            },
             "orchestration": {
               "access": "same",
               "accessLevels": [
@@ -4418,11 +4338,6 @@
             "contextWindowReset": {
               "previous": "500000",
               "reason": "500000 isn't one this model offers."
-            },
-            "executionPolicy": {
-              "provider": "claude-code",
-              "runtime": "chat",
-              "version": 1
             },
             "orchestration": {
               "access": "same",

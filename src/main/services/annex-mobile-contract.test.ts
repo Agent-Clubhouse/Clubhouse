@@ -901,11 +901,16 @@ function render(): Map<string, string> {
   const out = new Map<string, string>();
   const policyTokens = new Map<string, string>();
   const providerTokens = new Map<string, string>();
-  const normalizeProviderTokens = (value: unknown, key?: string): unknown => {
+  const normalizePolicyTokens = (value: unknown, key?: string): unknown => {
     if (key === 'expectedState' && typeof value === 'string' && /^[a-f0-9]{48}$/.test(value)) {
       if (!policyTokens.has(value)) policyTokens.set(value, `${'0'.repeat(40)}${(policyTokens.size + 1).toString(16).padStart(8, '0')}`);
       return policyTokens.get(value);
     }
+    if (Array.isArray(value)) return value.map(item => normalizePolicyTokens(item));
+    if (value && typeof value === 'object') return Object.fromEntries(Object.entries(value).map(([key, item]) => [key, normalizePolicyTokens(item, key)]));
+    return value;
+  };
+  const normalizeProviderTokens = (value: unknown, key?: string): unknown => {
     if (key === 'expectedState' && typeof value === 'string' && /^[a-f0-9]{64}$/.test(value)) {
       if (!providerTokens.has(value)) providerTokens.set(value, `${'0'.repeat(56)}${(providerTokens.size + 1).toString(16).padStart(8, '0')}`);
       return providerTokens.get(value);
@@ -915,7 +920,7 @@ function render(): Map<string, string> {
     return value;
   };
   for (const name of [...fixtures.keys()].sort()) {
-    const raw = name === 'provider-control-v2.json' ? normalizeProviderTokens(fixtures.get(name)) : fixtures.get(name);
+    const raw = normalizePolicyTokens(name === 'provider-control-v2.json' ? normalizeProviderTokens(fixtures.get(name)) : fixtures.get(name));
     const value = ROUTING_FILES.has(name) ? routingExample(raw) : raw;
     const text = `${JSON.stringify(stable(DISPATCHER_OFF_FIXTURES.has(name) ? value : withoutDispatcherOffFields(value)), null, 2)}\n`.replace(UUID, (id) => {
       const key = id.toLowerCase();
@@ -1380,23 +1385,23 @@ describe('Annex mobile contract fixtures', { timeout: TEST_TIMEOUT_MS }, () => {
     const row = structuredClone(W.durables[APP].find(agent => agent.id === 'durable_sleepy')!); row.id = 'durable_policy_fixture';
     W.durables[APP].push(row);
     try {
-    Object.assign(row, { orchestrator: 'codex-cli', sandbox: 'read-only', approvalPolicy: 'never' });
-    const view = await exchange('GET', '/api/v1/mobile/agents/durable_policy_fixture/settings');
-    expect(view.response.status).toBe(200);
-    const expectedState = view.response.body.executionPolicy.expectedState;
-    const request = { version: 1, epoch, commandId: 'phone16-clear', type: 'agent.update', agentId: row.id, approvalPolicy: null, expectedState, name: 'phone-policy-name', access: 'ask' };
-    const clear = await exchange('POST', '/api/v1/mobile/commands', request);
-    expect(clear.response.body.status).toBe('completed');
-    expect(row).toMatchObject({ name: 'phone-policy-name', sandbox: 'read-only', access: 'ask' }); expect(row).not.toHaveProperty('approvalPolicy');
-    const replay = await exchange('POST', '/api/v1/mobile/commands', { ...request, commandId: 'phone16-spent' });
-    expect(replay.response.body.error.code).toBe('execution_policy_stale');
-    const fresh = await exchange('GET', '/api/v1/mobile/agents/durable_policy_fixture/settings');
-    const previous = structuredClone(row); row.createdAt = 'replacement-incarnation';
-    const replacement = await exchange('POST', '/api/v1/mobile/commands', { ...request, commandId: 'phone16-replaced', expectedState: fresh.response.body.executionPolicy.expectedState, sandbox: 'workspace-write', color: 'rose' });
-    expect(replacement.response.body.error.code).toBe('execution_policy_stale'); expect(row.color).toBe(previous.color); expect(row.sandbox).toBe(previous.sandbox);
-    const legacy = await exchange('POST', '/api/v1/mobile/commands', { version: 1, epoch, commandId: 'phone16-legacy', type: 'agent.update', agentId: row.id, idleSleep: 30 });
-    expect(legacy.response.body.status).toBe('completed');
-    fixtures.set('execution-policy-v1.json', { note: 'Synthetic mTLS/routes with real parser, bounded original read handles and mobile service; native cache/atomic-file proof is separate. Omitted axes retain, null clears only one. No runtime or device action.', view, clear, spent: replay, replacement, legacy });
+      Object.assign(row, { orchestrator: 'codex-cli', sandbox: 'read-only', approvalPolicy: 'never' });
+      const view = await exchange('GET', '/api/v1/mobile/agents/durable_policy_fixture/settings');
+      expect(view.response.status).toBe(200);
+      const expectedState = view.response.body.executionPolicy.expectedState;
+      const request = { version: 1, epoch, commandId: 'phone16-clear', type: 'agent.update', agentId: row.id, approvalPolicy: null, expectedState, name: 'phone-policy-name', access: 'ask' };
+      const clear = await exchange('POST', '/api/v1/mobile/commands', request);
+      expect(clear.response.body.status).toBe('completed');
+      expect(row).toMatchObject({ name: 'phone-policy-name', sandbox: 'read-only', access: 'ask' }); expect(row).not.toHaveProperty('approvalPolicy');
+      const replay = await exchange('POST', '/api/v1/mobile/commands', { ...request, commandId: 'phone16-spent' });
+      expect(replay.response.body.error.code).toBe('execution_policy_stale');
+      const fresh = await exchange('GET', '/api/v1/mobile/agents/durable_policy_fixture/settings');
+      const previous = structuredClone(row); row.createdAt = 'replacement-incarnation';
+      const replacement = await exchange('POST', '/api/v1/mobile/commands', { ...request, commandId: 'phone16-replaced', expectedState: fresh.response.body.executionPolicy.expectedState, sandbox: 'workspace-write', color: 'rose' });
+      expect(replacement.response.body.error.code).toBe('execution_policy_stale'); expect(row.color).toBe(previous.color); expect(row.sandbox).toBe(previous.sandbox);
+      const legacy = await exchange('POST', '/api/v1/mobile/commands', { version: 1, epoch, commandId: 'phone16-legacy', type: 'agent.update', agentId: row.id, idleSleep: 30 });
+      expect(legacy.response.body.status).toBe('completed');
+      fixtures.set('execution-policy-v1.json', { note: 'Synthetic mTLS/routes with real parser, bounded original read handles and mobile service; native cache/atomic-file proof is separate. Omitted axes retain, null clears only one. No runtime or device action.', view, clear, spent: replay, replacement, legacy });
     } finally { W.durables[APP] = W.durables[APP].filter(agent => agent !== row); }
   });
 

@@ -330,7 +330,7 @@ export async function buildAgentSettings(
   project: MobileAgentProject,
   config: DurableAgentConfig,
   live: 'running' | 'starting' | undefined,
-  { dispatcher = false }: { dispatcher?: boolean } = {},
+  { dispatcher = false, policyRead = false }: { dispatcher?: boolean; policyRead?: boolean } = {},
 ) {
   validateStoredExecutionPolicy(config);
   const state = stateOf(config, live);
@@ -353,7 +353,7 @@ export async function buildAgentSettings(
   const routing = mobileHelperRoutingDetail(config.routing);
   return {
     ...(routing && { routing }),
-    ...(!dispatcher && providerVerified && { executionPolicy: mobileExecutionPolicyFacts(config, orchestrator) }),
+    ...(!dispatcher && policyRead && providerVerified && { executionPolicy: mobileExecutionPolicyFacts(config, orchestrator) }),
     agentId: config.id,
     projectId: project.id,
     ...(dispatcher && { isDispatcher: true as const }),
