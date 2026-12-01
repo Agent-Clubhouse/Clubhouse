@@ -87,6 +87,19 @@ it('retains separate lead/member approvals on one original operation when the hu
   takeGrantRequest(second.requestIds[0], true); finishGrantAnswer(second.requestIds[0]);
   expect(await admission.run(() => {}, second.requestIds)).toMatchObject({ kind: 'completed' }); expect(fx.effects).toBe(1);
 });
+it('isolates pending approvals by original operation even when caller, member and native arguments match', async () => {
+  await grants('agent.sleep', 'ask');
+  const first = nativeGroupCallReceiver.capture(machine, body(), () => {});
+  const second = nativeGroupCallReceiver.capture(machine, { ...body(), callId: 'another-operation' }, () => {});
+  const a = await first.run(() => {}), b = await second.run(() => {});
+  if (a.kind !== 'pending' || b.kind !== 'pending') throw new Error('two pending operations expected');
+  expect(a.requestIds).not.toEqual(b.requestIds); expect(listGrantRequests()).toHaveLength(2);
+  takeGrantRequest(a.requestIds[0], true); finishGrantAnswer(a.requestIds[0]);
+  expect(await second.run(() => {}, a.requestIds)).toMatchObject({ kind: 'refused', code: 'approval_changed' });
+  expect(fx.effects).toBe(0);
+  expect(await first.run(() => {}, a.requestIds)).toMatchObject({ kind: 'completed' });
+  expect(fx.effects).toBe(1); expect(listGrantRequests()).toHaveLength(1);
+});
 it.each(['sleep_agent', 'wake_agent'] as const)('carries original authority through deferred %s native preparation', async tool => {
   await grants(tool === 'sleep_agent' ? 'agent.sleep' : 'agent.wake', 'allow');
   let current = true;

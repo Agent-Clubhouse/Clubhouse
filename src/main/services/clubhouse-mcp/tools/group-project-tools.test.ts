@@ -310,6 +310,11 @@ describe('GroupProjectTools', () => {
         expect(groupProjectHost.resolveMembers).not.toHaveBeenCalled(); expect(queue.listGrantRequests()).toEqual([]);
         expect(groupForwardFx.forward).not.toHaveBeenCalled(); expect(handler).not.toHaveBeenCalled();
       });
+      it('does not let MCP arguments supply the main-only registration capability', async () => {
+        const { tool, handler } = register();
+        expect((await callTool('agent-1', tool, { target_agent_id: `member@${OTHER}`, groupWakeRegistration: { beforeRegister: 'claimed', registered: 'claimed' } })).isError).toBe(true);
+        expect(groupForwardFx.forward).not.toHaveBeenCalled(); expect(handler).not.toHaveBeenCalled();
+      });
     });
   });
 

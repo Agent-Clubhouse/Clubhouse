@@ -1044,7 +1044,9 @@ export function groupCallFollowUpRefusal(callerId: string, callId: unknown): { r
 export async function forwardGroupAgentCall(callerId: string, targetId: string, group: GroupAgentCallIntent, tool: string,
   args: Record<string, unknown>, options: { authorize(): boolean | Promise<boolean>; current?(): boolean; callId?: string; requestIds?: string[] }): Promise<McpToolResult> {
   const callId = options.callId ?? randomUUID(), machine = remoteMachineOf(targetId), owner = transport, store = deliveries;
-  const failure = (status: string, error: string) => text(JSON.stringify({ status, error, callId }), true);
+  const failure = (status: string, error: string) => text(JSON.stringify({ status, error, callId,
+    ...(status === 'unknown' && { message: 'The original host outcome is unknown. Do not resubmit this call automatically; inspect the selected target before starting a new operation.' }),
+  }), true);
   if (!machine || !owner || !validGroupAgentCallIntent(group) || !/^[A-Za-z0-9_.:-]{1,200}$/.test(callId)) return failure('not_sent', 'invalid_group_call');
   if (options.requestIds && (!Array.isArray(options.requestIds) || !options.requestIds.length || options.requestIds.length > 2
     || options.requestIds.some(id => typeof id !== 'string' || !id || id.length > 200))) return failure('not_sent', 'invalid_group_approval');
@@ -1210,6 +1212,8 @@ function parseBody(raw: unknown): AgentCallBody | null {
   if (from.projectName !== undefined && !str(from.projectName)) return null;
   if (!b.args || typeof b.args !== 'object' || Array.isArray(b.args)) return null;
   if (b.group !== undefined && !validGroupAgentCallIntent(b.group)) return null;
+  if (b.group !== undefined && (Object.keys(b).some(key => !['v', 'callId', 'from', 'to', 'tool', 'args', 'context', 'epoch', 'group', 'groupApproval', 'groupIssuedAt'].includes(key))
+    || Object.keys(from).some(key => !['agentId', 'name', 'projectName'].includes(key)))) return null;
   if (b.group !== undefined && (!str(b.groupIssuedAt, 100) || !Number.isFinite(Date.parse(b.groupIssuedAt as string)))) return null;
   if (b.groupIssuedAt !== undefined && !b.group) return null;
   if (b.groupApproval !== undefined && (!b.group || !Array.isArray(b.groupApproval) || b.groupApproval.length > 2

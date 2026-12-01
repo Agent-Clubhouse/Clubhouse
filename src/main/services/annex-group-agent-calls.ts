@@ -98,7 +98,9 @@ export const nativeGroupCallReceiver: GroupCallReceiver = {
             const waiting = pending.get(requirement.action);
             // A continuation without the exact opaque host-issued identities cannot consume an answer.
             if (waiting && !requestIds) continue;
-            const toolName = `group_project.${body.tool}`, exactArgs = { group, target: body.to, args: body.args };
+            const toolName = `group_project.${body.tool}`, exactArgs = {
+              operation: { id: body.callId, issuedAt: body.groupIssuedAt }, group, target: body.to, args: body.args,
+            };
             const result = await authorizeRemoteGrant({ callerAddress: address, machine,
               recipient: { agentId: body.to, projectPath: recipientPath },
               ...requirement, toolName, args: exactArgs, callerContext: remoteGrantCallerContext(address, toolName, exactArgs),

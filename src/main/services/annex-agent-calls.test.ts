@@ -157,6 +157,7 @@ describe('distinct group-intent delivery', () => {
     const capture = vi.fn(); stop(); stop = startFixture(undefined, { groupReceiver: { capture } });
     expect(await receiveAgentCall(OTHER, groupBody())).toMatchObject({ status: 403, error: 'group_calls_unavailable' });
     expect(await receiveAgentCall(OTHER, groupBody({ group: { ...group, role: 'lead' } }), now, authority())).toMatchObject({ status: 400, error: 'invalid_call' });
+    expect(await receiveAgentCall(OTHER, groupBody({ groupWakeRegistration: { beforeRegister: 'claimed', registered: 'claimed' } }), now, authority())).toMatchObject({ status: 400, error: 'invalid_call' });
     expect(capture).not.toHaveBeenCalled(); expect(seen).toEqual([]);
   });
   it('binds a reused ID to the exact group and keeps pending approval separate from an agent direction', async () => {
