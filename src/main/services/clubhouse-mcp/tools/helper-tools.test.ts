@@ -2349,7 +2349,7 @@ describe('helpers in another project', () => {
         const before = get.mock.calls.length;
         expect((await callTool('orch', 'list_projects', args)).isError).toBe(true);
         expect(get).toHaveBeenCalledTimes(before);
-        const waiting = grants.listGrantRequests(); expect(waiting).toHaveLength(1);
+        const waiting = grants.listGrantRequests().filter(request => request.agentId === 'orch'); expect(waiting).toHaveLength(1);
         expect(grants.takeGrantRequest(waiting[0].requestId, true)).not.toBeNull(); // in-memory answer only
         return callTool('orch', 'list_projects', args);
       }
@@ -2392,6 +2392,33 @@ describe('helpers in another project', () => {
         expect((await callTool('orch', 'list_projects', fixture.follow)).isError).toBe(true);
         expect(fixture.grants.listGrantRequests()).toEqual([]); expect(fixture.get).toHaveBeenCalledTimes(2);
         expect(fixture.post).not.toHaveBeenCalled();
+      } finally { fixture.close(); }
+    });
+    it('loses an explicitly answered reply with both actual local and recipient Ask queues, then refuses the consumed handle without either queue changing', async () => {
+      const fixture = await sourceReadFixture();
+      const { ProjectReadApprovalStore } = await import('../../annex-project-read-approval');
+      const { authorizeRemoteGrant } = await import('../../remote-grant-approval');
+      const port = vi.fn(authorizeRemoteGrant), store = new ProjectReadApprovalStore(port);
+      const scope = { machine: Array(16).fill('aa').join(':'), callerId: 'orch', epoch: { sender: 'source-publication', receiver: 'recipient-publication' } };
+      const project = { id: 'recipient-private', path: '/recipient/private-one-project', name: 'PRIVATE-ROW' };
+      fixture.get.mockReset().mockImplementationOnce(async () => {
+        const handle = (await store.begin({ ...scope, project, assertAuthorized: () => {} }))!;
+        Object.assign(fixture.follow, { operationId: handle.operationId, requestId: handle.requestId });
+        return { status: 200, body: { result: { content: [{ type: 'text', text: JSON.stringify({ projects: [], access: { approvals: [handle] } }) }] } } };
+      }).mockImplementationOnce(async () => {
+        expect((await store.resume(scope, fixture.follow, project, () => {})).allowed).toBe(true);
+        throw new Error('synthetic loss after actual one-shot recipient answer consumption');
+      });
+      try {
+        await fixture.admitted(fixture.initial);
+        const pending = fixture.grants.listGrantRequests(); expect(pending).toHaveLength(1); expect(pending[0].agentId).toBe('__app__');
+        fixture.grants.takeGrantRequest(pending[0].requestId, true);
+        expect((await fixture.admitted(fixture.follow)).isError).toBe(true);
+        expect(fixture.grants.listGrantRequests()).toEqual([]); expect(port).toHaveBeenCalledTimes(2);
+        expect((await callTool('orch', 'list_projects', fixture.follow)).isError).toBe(true);
+        expect(fixture.grants.listGrantRequests()).toEqual([]); expect(port).toHaveBeenCalledTimes(2);
+        expect(fixture.get).toHaveBeenCalledTimes(2); expect(fixture.post).not.toHaveBeenCalled();
+        expect(store.target(scope, fixture.follow)).toBeUndefined();
       } finally { fixture.close(); }
     });
     it.each(['unknown', 'wrong-owner', 'wrong-host'])('refuses an %s follow-up before either a local prompt or network probe', async invalid => {
