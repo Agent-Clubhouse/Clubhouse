@@ -240,8 +240,13 @@ async function snapshotTree(root: string): Promise<CheckpointTreeWitness> {
 }
 
 /** Inspect a tree and associated refs in the same queue used by restore operations. */
-export function inspectCheckpointTree<T>(root: string, inspect: (tree: CheckpointTreeWitness, countChanges: (from: string, to: string) => Promise<number>) => Promise<T>): Promise<T> {
-  return inRepo(root, async () => inspect(await snapshotTree(root), async (from, to) => (await changedPaths(root, from, to)).length));
+export function inspectCheckpointTree<T>(root: string, inspect: (tree: CheckpointTreeWitness, changeBound: (from: string, to: string) => Promise<{ filesCount: number; resultBytesBound: number }>) => Promise<T>): Promise<T> {
+  return inRepo(root, async () => inspect(await snapshotTree(root), async (from, to) => {
+    const paths = [...new Set(await changedPaths(root, from, to))];
+    // RevertResult partitions these unique paths among three arrays. Include their
+    // JSON escaping and UTF-8 bytes, plus keys, brackets and optional undoable.
+    return { filesCount: paths.length, resultBytesBound: Buffer.byteLength(JSON.stringify(paths), 'utf8') + 128 };
+  }));
 }
 
 async function commitSnapshot(root: string, message: string, inspect?: (snapshot: CheckpointTreeWitness) => void): Promise<string> {
@@ -375,7 +380,7 @@ export function diffPatch(root: string, from: string, to: string | undefined, fi
 
 /** Paths that differ between two commits, renames split into delete + add. */
 async function changedPaths(root: string, from: string, to: string): Promise<string[]> {
-  return splitZ(await git(root, ['diff', ...DIFF_FLAGS, '--name-only', '-z', '--no-renames', from, to]));
+  return [...new Set(splitZ(await git(root, ['diff', ...DIFF_FLAGS, '--name-only', '-z', '--no-renames', from, to])))];
 }
 
 /** Which of `paths` are files (or links) in `commit`. */

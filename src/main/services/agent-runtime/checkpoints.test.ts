@@ -53,6 +53,19 @@ afterEach(() => {
 });
 
 describe('git checkpoints', { timeout: 30_000 }, () => {
+  it('bounds escaped UTF-8 result bytes using actual unique action paths', async () => {
+    const start = await createCheckpoint(repo, checkpointRef('a', 's', 't', 'start'), 'start');
+    const names = ['unicode-雪.txt', 'quote-".txt', 'normal.txt'];
+    // Windows forbids quote characters in file names.
+    const usable = process.platform === 'win32' ? names.filter((name) => !name.includes('"')) : names;
+    for (const name of usable) write(name, 'added\n');
+    const end = await createCheckpoint(repo, checkpointRef('a', 's', 't', 'end'), 'end');
+    const bound = await inspectCheckpointTree(repo, async (_tree, changeBound) => changeBound(start, end));
+    expect(bound.filesCount).toBe(usable.length);
+    const result = await revertChanges(repo, start, end);
+    expect(Buffer.byteLength(JSON.stringify({ reverted: result.reverted, conflicts: result.conflicts, skipped: result.skipped, undoable: true }))).toBeLessThanOrEqual(bound.resultBytesBound);
+  });
+
   it('compares a queued tree witness before any ref or worktree effect', async () => {
     const start = await createCheckpoint(repo, checkpointRef('a', 's', 't', 'start'), 'start');
     write('src/app.ts', 'changed\n');

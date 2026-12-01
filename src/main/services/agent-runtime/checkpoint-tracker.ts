@@ -353,6 +353,8 @@ export interface CheckpointOperation {
   root: string;
   turn?: CheckpointTurn;
   filesCount?: number;
+  undoFilesCount?: number;
+  resultBytesBound: number;
   canUndo: boolean;
 }
 function registeredTarget(agentId: string): string {
@@ -384,14 +386,16 @@ export async function readCheckpointOperation(agentId: string): Promise<Checkpoi
   const target = registeredTarget(agentId);
   const root = await operationRoot(agentId);
   if (!root) throw new CheckpointOperationError('unavailable', 'Checkpoints need a git repository.');
-  return inspectCheckpointTree(root, async (tree, countChanges) => {
+  return inspectCheckpointTree(root, async (tree, changeBound) => {
     const turns = await turnRefs(root, agentId);
     const latest = turns.at(-1);
     const revision = await operationRevision(agentId, root, target, tree);
     if (registeredTarget(agentId) !== target) throw new CheckpointOperationError('stale', 'The checkpoint target changed. Review it again.');
     const { preRevert, postRevert, ...turn } = latest ?? {};
-    return { revision, root, ...(latest && { turn: { ...turn, ...(preRevert && postRevert && { undoable: true }) } as CheckpointTurn }),
-      ...(latest?.end && { filesCount: await countChanges(latest.start, latest.end) }), canUndo: !!(preRevert && postRevert) };
+    const revertBound = latest?.end ? await changeBound(latest.start, latest.end) : undefined;
+    const undoBound = preRevert && postRevert ? await changeBound(preRevert, postRevert) : undefined;
+    return { revision, root, resultBytesBound: Math.max(revertBound?.resultBytesBound ?? 128, undoBound?.resultBytesBound ?? 128), ...(latest && { turn: { ...turn, ...(preRevert && postRevert && { undoable: true }) } as CheckpointTurn }),
+      ...(revertBound && { filesCount: revertBound.filesCount }), ...(undoBound && { undoFilesCount: undoBound.filesCount }), canUndo: !!(preRevert && postRevert) };
   });
 }
 

@@ -323,11 +323,12 @@ describe('reviewed checkpoint operations', () => {
   it('applies the reviewed latest turn and undoes it with actual results', async () => {
     await runTurn('reviewed', () => fs.writeFileSync(path.join(repo, 'a.txt'), 'two\n'));
     const review = await readCheckpointOperation('agent-1');
-    expect(review.turn?.turnId).toBe('reviewed'); expect(review.filesCount).toBe(1); expect(review.canUndo).toBe(false);
+    expect(review.turn?.turnId).toBe('reviewed'); expect(review.filesCount).toBe(1); expect(review.canUndo).toBe(false); expect(review.resultBytesBound).toBeGreaterThan(128);
     const effect = vi.fn();
     expect(await applyCheckpointOperation('agent-1', review.revision, 'revert', false, () => {}, effect)).toMatchObject({ reverted: ['a.txt'], undoable: true });
     expect(effect).toHaveBeenCalled(); expect(fs.readFileSync(path.join(repo, 'a.txt'), 'utf8')).toBe('one\n');
-    const undo = await readCheckpointOperation('agent-1'); expect(undo.canUndo).toBe(true);
+    const undo = await readCheckpointOperation('agent-1'); expect(undo.canUndo).toBe(true); expect(undo.undoFilesCount).toBe(1);
+    expect(undo.resultBytesBound).toBeGreaterThanOrEqual(Buffer.byteLength(JSON.stringify({ reverted: ['a.txt'], conflicts: [], skipped: [], undoable: false })));
     expect(await applyCheckpointOperation('agent-1', undo.revision, 'undo')).toMatchObject({ reverted: ['a.txt'], undoable: false });
     expect(fs.readFileSync(path.join(repo, 'a.txt'), 'utf8')).toBe('two\n');
   });
