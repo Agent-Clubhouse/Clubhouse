@@ -484,6 +484,18 @@ describe('annex-client', () => {
       expect(https.request).not.toHaveBeenCalled();
     });
 
+    it('MCP Actions catalog uses one bounded pinned GET with only the original foreign reader/publication, never the human catalog', async () => {
+      const reply = { result: { content: [{ type: 'text', text: '{"count":0,"actions":[]}' }] } };
+      vi.mocked(annexControl.request).mockResolvedValueOnce({ status: 200, headers: {}, body: Buffer.from(JSON.stringify(reply)) });
+      const signal = new AbortController().signal;
+      expect(await annexClient.requestAgentActionsCatalog(fingerprint, { callerId: 'reader', epoch: { sender: 'source', receiver: 'recipient' } }, { signal, maxResponseBytes: 1024 * 1024 })).toEqual({ status: 200, body: reply });
+      const [host, input, options] = vi.mocked(annexControl.request).mock.calls[0];
+      expect(host).toBe(fingerprint); expect(input.method).toBe('GET'); expect(input.body).toBeUndefined();
+      expect(new URL(input.path, 'https://fixture').pathname).toBe('/api/v1/network/agent-actions-catalog');
+      expect(Object.fromEntries(new URL(input.path, 'https://fixture').searchParams)).toEqual({ callerId: 'reader', sender: 'source', receiver: 'recipient' });
+      expect(options).toMatchObject({ signal: expect.any(AbortSignal), timeoutMs: 10_000, maxResponseBytes: 512 * 1024 });
+      expect(annexControl.request).toHaveBeenCalledOnce(); expect(https.request).not.toHaveBeenCalled();
+    });
     it('project catalog uses only the pinned cancellable GET with bounded original caller/epoch query', async () => {
       const reply = { result: { content: [{ type: 'text', text: '{"projects":[]}' }] } };
       vi.mocked(annexControl.request).mockResolvedValueOnce({ status: 200, headers: {}, body: Buffer.from(JSON.stringify(reply)) });

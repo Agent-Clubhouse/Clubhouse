@@ -17,6 +17,7 @@
  * below is the whole rule, and the one place to replace.
  */
 
+import { canSeeAction, presentAction as present } from './action-reader';
 import { callGrantIsApproved, grantApprovalContext, registerGlobalTool } from '../tool-registry';
 import { checkToolGrant, decideGrant, isGroupMember, registerActionOwnerLookup } from '../grant-check';
 import { resolveArgTargets } from '../arg-targets';
@@ -40,7 +41,6 @@ import {
   MAX_COALESCE_SECONDS,
   MISSED_RUN_RULES,
   SCHEDULE_PRESETS,
-  describeAction,
   presetToCron,
   suggestActionName,
   DEFAULT_PRESET_FIELDS,
@@ -88,11 +88,6 @@ function groupAdmin(callerId: string, groupProjectId: string, approved = false):
   return outcome === 'allow' || (outcome === 'ask' && approved);
 }
 
-function canSeeAction(action: Pick<Action, 'owner'> & Partial<Pick<Action, 'trigger'>>, reader: ActionOwner): boolean {
-  if (action.trigger?.kind === 'event' && action.trigger.source.kind === 'device' && !actions.canReadDevices(reader)) return false;
-  return action.owner.kind !== 'app' && (action.trigger?.kind !== 'event' || action.trigger.source.kind !== 'any' || actions.canWatchAgentActivity(reader));
-}
-
 /**
  * Who the caller is to Actions:
  * - The Dispatcher owns what it creates, and sees and changes every action
@@ -137,13 +132,6 @@ function json(value: unknown): McpToolResult {
 
 export function actionToolError(code: ActionToolErrorCode, message: string): McpToolResult {
   return { content: [{ type: 'text', text: JSON.stringify({ error: { code, message } }) }], isError: true };
-}
-
-/** The action as the UI has it, plus one line in plain words. */
-function present(view: ActionView, reader: ActionOwner): ActionView & { description: string } {
-  const { lastRun: _lastRun, ...action } = view;
-  const lastRun = actions.actionHistory(view.id, reader)[0];
-  return { ...action, ...(lastRun && { lastRun }), description: describeAction(view, actions.actionNames()) };
 }
 
 const NOT_FOUND = 'No action with that id.';

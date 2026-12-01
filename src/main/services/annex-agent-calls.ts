@@ -139,6 +139,7 @@ export interface AgentCallTransport {
   connected(machine: string): boolean;
   post(machine: string, path: string, body: Record<string, unknown>): Promise<{ status: number; body: unknown }>;
   /** Dedicated GET uses cancellable, non-retained read semantics, never mutation replay. */
+  readActionsCatalog?(machine: string, query: ProjectCatalogQuery, options: { signal: AbortSignal; maxResponseBytes: number }): Promise<{ status: number; body: unknown }>;
   readProjectCatalog?(machine: string, query: ProjectCatalogQuery, options: { signal: AbortSignal; maxResponseBytes: number }): Promise<{ status: number; body: unknown }>;
   /** Negotiated on the pinned peer before sending input; an old peer must not execute a retried durable call. */
   supportsDurableDelivery(machine: string): Promise<boolean>;
@@ -162,6 +163,7 @@ let transport: AgentCallTransport | null = null;
 let runTool: AgentToolRunner | null = null;
 let configReader: StartAgentCallsOptions['configReader'];
 let projectReader: StartAgentCallsOptions['projectReader'];
+let actionsReader: StartAgentCallsOptions['actionsReader'];
 let describeLocalAgent: DescribeAgent = describeNothing;
 let nameOfLocalSender: ((agentId: string) => string | undefined) | undefined;
 export interface DispatcherAgentCallReceiver {
@@ -1008,6 +1010,40 @@ export async function receiveProjectCatalog(senderMachine: string, raw: unknown,
   }
 }
 
+/** Authenticated read-only inventory; no mutation/input ledger and no response retention. */
+export async function receiveActionsCatalog(senderMachine: string, raw: unknown, assertRequestCurrent: () => void): Promise<AuthorizedProjectCatalog | AgentCallRefusal> {
+  const query = raw as Partial<ProjectCatalogQuery> | null;
+  if (!query || typeof query !== 'object' || Object.keys(query).length !== 2 || typeof query.callerId !== 'string'
+    || !query.callerId || query.callerId.length > 200 || query.callerId.includes('@') || !directEpoch(query.epoch)
+    || Object.keys(query.epoch).some(key => key !== 'sender' && key !== 'receiver')) return { status: 400, error: 'invalid_read', message: 'An Actions read requires its original caller and publication.' };
+  const machine = senderMachine.toLowerCase(), owner = actionsReader, publication = captureControllerPublication(machine);
+  if (query.epoch.sender !== publication.epoch.receiver || query.epoch.receiver !== publication.epoch.sender) return { status: 403, error: 'pairing_changed', message: 'The Actions read belongs to another publication.' };
+  if (!owner) return { status: 404, error: 'unavailable', message: 'Actions reads are unavailable.' };
+  const trust = () => { const peer = annexPeers.listPeers().find(peer => peer.fingerprint.toLowerCase() === machine); return peer && JSON.stringify([annexPeers.trustOf(peer), peer.kind]); };
+  const originalTrust = trust();
+  const current = () => {
+    assertRequestCurrent();
+    if (!originalTrust || trust() !== originalTrust || owner !== actionsReader || !directMember(machine) || !publication.current()) throw new Error('actions_read_retired');
+  };
+  if (!hit(`actions-read:${machine}/${query.callerId}`, RATE_LIMIT.windowMs, RATE_LIMIT.calls, Date.now())) return { status: 429, error: 'rate_limited', message: 'Too many Actions reads.' };
+  const caller: RemoteCaller = { machineId: machine, agentId: query.callerId, name: query.callerId, machineName: machine,
+    deliveryId: randomUUID(), context: { rootId: randomUUID(), depth: 0 } };
+  try {
+    current();
+    // Keep reader identity alive through the route's final serialization check as well as its async callback.
+    return await remoteCallers.run(caller, async () => {
+      const authorized = await owner(current);
+      const assertCurrent = () => remoteCallers.run(caller, () => { current(); authorized.assertCurrent(); });
+      assertCurrent();
+      if (Buffer.byteLength(JSON.stringify(authorized.result)) > AGENT_CALL_MAX_BYTES) return { status: 503, error: 'read_too_large', message: 'The Actions catalog exceeds this read limit.' } as AgentCallRefusal;
+      return { result: authorized.result, assertCurrent };
+    });
+  } catch {
+    // telemetry-exempt: discard all private bytes if the original request or authority retires.
+    return { status: 403, error: 'authorization_revoked', message: 'The original Actions read authority changed.' };
+  }
+}
+
 /**
  * A call from an agent on `senderMachine` (the pinned peer that sent it, a
  * computer in the network) to one of this machine's agents. Runs it when this
@@ -1028,6 +1064,7 @@ export async function receiveAgentCall(senderMachine: string, raw: unknown, now 
   }
   const to = parseAgentAddress(body.to);
   if (!self || !routeOf(to, self).local) return { status: 404, error: 'wrong_machine', message: 'That agent is not on this computer.' };
+  if (body.tool === 'list_actions') return { status: 403, error: 'tool_not_allowed', message: 'Actions inventories require the dedicated read route.' };
   if (body.tool === 'list_projects') return { status: 403, error: 'tool_not_allowed', message: 'Project catalogs require the dedicated read route.' };
   // Config reads use the same pinned member transport, but never the input/delivery ledger.
   // Only an authenticated federated controller may read without a stored connection.
@@ -1459,6 +1496,8 @@ export async function receiveDirections(senderMachine: string, raw: unknown, now
 // ── Startup ────────────────────────────────────────────────────────────────
 
 export interface StartAgentCallsOptions {
+  /** Separate read callback; receives only the authenticated RemoteCaller context. */
+  actionsReader?: (assertAuthorized: () => void) => Promise<AuthorizedProjectCatalog>;
   /** Unledgered host catalog read under the foreign principal's recipient grants. */
   projectReader?: (machine: string, agentId: string, assertAuthorized: () => void) => Promise<AuthorizedProjectCatalog>;
   /** Read-only setup host, separate from runtime input and its persisted delivery receipts. */
@@ -1494,6 +1533,7 @@ export function startAgentCalls(options: StartAgentCallsOptions): () => void {
   runTool = options.runTool;
   configReader = options.configReader;
   projectReader = options.projectReader;
+  actionsReader = options.actionsReader;
   describeLocalAgent = options.describeLocalAgent;
   nameOfLocalSender = options.nameOfLocalSender;
   if (options.deliveryStore) deliveries = options.deliveryStore;
@@ -1523,6 +1563,7 @@ export function startAgentCalls(options: StartAgentCallsOptions): () => void {
     runTool = null;
     configReader = undefined;
     projectReader = undefined;
+    actionsReader = undefined;
     describeLocalAgent = describeNothing;
     nameOfLocalSender = undefined;
     authorizeQueuedCall = undefined;

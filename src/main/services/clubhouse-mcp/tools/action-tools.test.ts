@@ -140,6 +140,7 @@ vi.mock('../../actions', async () => {
 });
 
 import * as actions from '../../actions';
+import { readActionCatalogForReader } from './action-reader';
 import { ACTION_TOOL_PERMISSIONS, actionScope, registerActionTools } from './action-tools';
 import { callTool, getScopedToolList, isGlobalTool, _resetForTesting } from '../tool-registry';
 import { agentRegistry } from '../../agent-registry';
@@ -201,6 +202,32 @@ describe('action tools', () => {
     seed('by-dispatcher', { kind: 'dispatcher' });
     seed('hidden', { kind: 'app' });
     registerActionTools();
+  });
+
+  it('projects native rows and lastRun for the exact foreign address, without local or Dispatcher reader fallback', () => {
+    const address = 'agent-a@' + Array(16).fill('ab').join(':');
+    const reader = { kind: 'agent' as const, agentId: address };
+    h.activityModes.set('agent-a', 'allow'); h.deviceModes.set('agent-a', 'allow');
+    h.activityModes.set(address, 'off'); h.deviceModes.set(address, 'off');
+    const device = engine().create({ name: 'PRIVATE-device-row', trigger: { kind: 'event', event: 'device.online', source: { kind: 'device' } }, steps: [NOTIFY] }, { kind: 'user' });
+    const activity = engine().create({ name: 'PRIVATE-activity-row', trigger: { kind: 'event', event: 'agent.turn_ended', source: { kind: 'any' } }, steps: [NOTIFY] }, { kind: 'user' });
+    h.history.set('private-run', { id: 'private-run', actionId: ids['own-a'], owner: { kind: 'agent', agentId: 'agent-a' },
+      externalSource: 'annex_delivery', trigger: { kind: 'manual', at: 1, detail: 'PRIVATE-run' }, chain: [], startedAt: 1, outcome: 'done', steps: [] });
+    const catalog = readActionCatalogForReader(reader);
+    expect(catalog.actions.map(row => row.id)).not.toContain(device.id);
+    expect(catalog.actions.map(row => row.id)).not.toContain(activity.id);
+    expect(JSON.stringify(catalog)).not.toMatch(/PRIVATE-device-row|PRIVATE-activity-row|PRIVATE-run/);
+    expect(catalog.actions.find(row => row.id === ids['own-a'])).not.toHaveProperty('lastRun');
+    expect(catalog.actions.map(row => row.id)).not.toContain(ids.hidden);
+    expect(catalog).not.toHaveProperty('context'); expect(catalog).not.toHaveProperty('usage');
+    h.deviceModes.set(address, 'allow'); h.activityModes.set(address, 'allow');
+    expect(readActionCatalogForReader(reader).actions.map(row => row.id)).toEqual(expect.arrayContaining([device.id, activity.id]));
+    expect(readActionCatalogForReader(reader).actions.find(row => row.id === ids['own-a'])).not.toHaveProperty('lastRun');
+  });
+  it('refuses an absent or human reader context instead of defaulting to Settings visibility', () => {
+    expect(() => readActionCatalogForReader(undefined as never)).toThrow('explicit agent reader');
+    expect(() => readActionCatalogForReader({ kind: 'user' })).toThrow('explicit agent reader');
+    expect(() => readActionCatalogForReader({ kind: 'dispatcher' })).toThrow('explicit agent reader');
   });
 
   it('round-trips timing, throttle and message policies through create, update and subscribe', async () => {

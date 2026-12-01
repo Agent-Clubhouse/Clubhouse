@@ -21,7 +21,7 @@ vi.mock('./annex-peers', () => ({ trustOf: (peer: Record<string, unknown>) => ({
 state.base = fs.mkdtempSync(path.join(os.tmpdir(), 'annex-agent-calls-'));
 
 import {
-  AGENT_CALL_VERSION, LOOP_LIMIT, RATE_LIMIT, READINESS_RETRY_MS, currentRemoteCaller, captureRemoteCallAdmission, captureControllerPublication, receiveProjectCatalog, forwardProjectRead, forwardAgentCall, forwardPreparedAgentCall, receiveAgentCall, receiveDirections,
+  AGENT_CALL_VERSION, LOOP_LIMIT, RATE_LIMIT, READINESS_RETRY_MS, currentRemoteCaller, captureRemoteCallAdmission, captureControllerPublication, receiveProjectCatalog, receiveActionsCatalog, forwardProjectRead, forwardAgentCall, forwardPreparedAgentCall, receiveAgentCall, receiveDirections,
   remoteAgentName, shareForAnswer, startAgentCalls, _clearOutboxForTesting, syncDirectionsWith, federationExtraForShare, waitingFor, flushOutbox, isNetworkComputer, getDelivery, reconcileDirectCall, receiveDirectCallReceipt, DirectCallReceiptStoreError,
   type DirectCallReceiptQuery, type AgentCallTransport, type RemoteCaller, type StartAgentCallsOptions,
 } from './annex-agent-calls';
@@ -2011,6 +2011,37 @@ describe('read_agent_config member transport', () => {
     expect(JSON.parse(textOf(result))).toMatchObject({ status: 'offline' });
     expect(waitingFor(OTHER)).toEqual([]);
     expect(posts).toEqual([]);
+  });
+});
+
+describe('unledgered Actions reader dispatch', () => {
+  const query = () => ({ callerId: 'sender', epoch: { sender: state.peerPairing, receiver: state.pairing } });
+  it('installs only the verified foreign reader and preserves it for final serialization without an input ledger', async () => {
+    const store = createAnnexDeliveryStore(), before = store.get();
+    const reader = vi.fn(async (current: () => void) => {
+      expect(currentRemoteCaller()).toMatchObject({ agentId: 'sender', machineId: OTHER });
+      return { result: ok('authorized Actions'), assertCurrent: () => { current(); expect(currentRemoteCaller()).toMatchObject({ agentId: 'sender', machineId: OTHER }); } };
+    });
+    stop(); stop = startFixture(store, { actionsReader: reader });
+    const read = await receiveActionsCatalog(OTHER, query(), () => {});
+    expect(read).toHaveProperty('result'); if ('result' in read) read.assertCurrent();
+    expect(currentRemoteCaller()).toBeUndefined(); expect(store.get()).toEqual(before); expect(seen).toEqual([]);
+  });
+  it.each(['caller', 'epoch', 'publication', 'request'])('returns no private result when %s is invalid or retires', async change => {
+    let active = true; const current = () => { if (!active) throw new Error('retired'); };
+    const reader = vi.fn(async () => {
+      if (change === 'publication') state.peerPairing = 'replaced';
+      if (change === 'request') active = false;
+      return { result: ok('PRIVATE-ROW'), assertCurrent: current };
+    });
+    stop(); stop = startFixture(createAnnexDeliveryStore(), { actionsReader: reader });
+    const value = query(); if (change === 'caller') value.callerId = 'spoof@machine'; if (change === 'epoch') value.epoch.sender = 'old';
+    const read = await receiveActionsCatalog(OTHER, value, current);
+    expect(read).not.toHaveProperty('result'); expect(JSON.stringify(read)).not.toContain('PRIVATE-ROW');
+    if (change === 'caller' || change === 'epoch') expect(reader).not.toHaveBeenCalled();
+  });
+  it('rejects hand-crafted list_actions on the cached mutation path', async () => {
+    expect(await receiveAgentCall(OTHER, call({ tool: 'list_actions', to: '__app__', args: {} }))).toMatchObject({ status: 403, error: 'tool_not_allowed' });
   });
 });
 
