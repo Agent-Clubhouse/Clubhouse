@@ -38,6 +38,7 @@ import {
 } from './persisted-bindings';
 import { clearUserRemovedAgentNetworkSources, markNetworkDirectionRemovedByUser, removeAgentNetworkSources, removeCardDirection, removeConnectionDirection, removeConnectionDirections } from './connection-grants-store';
 import { formatAgentAddress, parseAgentAddress, routeOf } from '../../shared/agent-address';
+import type { ConnectionCommitPrecondition } from './connection-grants-store';
 import * as annexIdentity from './annex-identity';
 import { isNetworkComputer, remoteAgentName, rememberRemoteAgentName } from './annex-agent-calls';
 
@@ -462,9 +463,11 @@ export async function makeTwoWay(fromAgentId: string, toAgentId: string): Promis
 }
 
 /** Remove the user's own link for one direction. */
-export async function removeUserLink(fromAgentId: string, toAgentId: string): Promise<void> {
+export async function removeUserLink(fromAgentId: string, toAgentId: string, precondition?: ConnectionCommitPrecondition): Promise<void> {
   const hadLink = !!getConnectionDirection(connectionEnd(fromAgentId), connectionEnd(toAgentId))?.link;
-  await setConnectionLink(connectionEnd(fromAgentId), connectionEnd(toAgentId), false);
+  if (precondition) await setConnectionLink(connectionEnd(fromAgentId), connectionEnd(toAgentId), false, [], precondition);
+  else await setConnectionLink(connectionEnd(fromAgentId), connectionEnd(toAgentId), false);
+  precondition?.check();
   if (hadLink) recordConnectionChange({ fromAgentId, toAgentId, disabledTools: getConnectionDirection(connectionEnd(fromAgentId), connectionEnd(toAgentId))?.disabledTools ?? [], link: false });
   await rebuildPersistedBindings();
 }

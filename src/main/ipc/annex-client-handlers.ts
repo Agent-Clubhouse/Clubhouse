@@ -19,6 +19,7 @@ import { withSettingsSurface } from '../services/settings-audit';
 import type { RemoteActionIntent } from '../../shared/remote-actions';
 import type { HelperSettingsIntent } from '../../shared/remote-helper-settings';
 import type { RemoteFileRequest } from '../../shared/annex-files';
+import { parseRelationshipAction, parseRelationshipAdmission, parseRelationshipSelection } from '../../shared/remote-relationships';
 import { parseSoundPackImport } from '../services/sound-pack-import-model';
 import type { SoundPackImportCommit } from '../../shared/remote-sound-pack-import';
 import { parseAgentHelperTemplateChange } from '../services/annex-agent-helper-template';
@@ -614,6 +615,24 @@ export function registerAnnexClientHandlers(): void {
       current(); return result;
     } finally { event.sender.off('destroyed', retired); }
   });
+
+  const relationshipHuman = (event: Electron.IpcMainInvokeEvent) => {
+    if (!BrowserWindow.fromWebContents(event.sender) || !event.senderFrame || event.senderFrame !== event.sender.mainFrame) {
+      throw new Error('Relationship controls require the application main-frame human UI.');
+    }
+  };
+  ipcMain.handle(IPC.ANNEX_CLIENT.RELATIONSHIP_VIEW, withValidatedArgs([stringArg(), objectArg()], (event, host, selection) => {
+    relationshipHuman(event); return annexClient.requestRelationshipView(host, parseRelationshipSelection(selection));
+  }));
+  ipcMain.handle(IPC.ANNEX_CLIENT.RELATIONSHIP_ADMIT, withValidatedArgs([stringArg(), objectArg(), stringArg({ maxLength: 8192 }), objectArg()], (event, host, selection, readToken, action) => {
+    relationshipHuman(event); return annexClient.requestRelationshipAdmit(host, parseRelationshipSelection(selection), readToken, parseRelationshipAction(action));
+  }));
+  ipcMain.handle(IPC.ANNEX_CLIENT.RELATIONSHIP_SUBMIT, withValidatedArgs([stringArg(), objectArg()], (event, host, admission) => {
+    relationshipHuman(event); return annexClient.requestRelationshipSubmit(host, parseRelationshipAdmission(admission));
+  }));
+  ipcMain.handle(IPC.ANNEX_CLIENT.RELATIONSHIP_STATUS, withValidatedArgs([stringArg(), objectArg()], (event, host, admission) => {
+    relationshipHuman(event); return annexClient.requestRelationshipStatus(host, parseRelationshipAdmission(admission));
+  }));
   ipcMain.handle(IPC.ANNEX_CLIENT.AGENT_HELPER_TEMPLATE, async (event, host: string, action: string, raw: unknown) => {
     if (!BrowserWindow.fromWebContents(event.sender) || !event.senderFrame || event.senderFrame !== event.sender.mainFrame) throw new Error('agent_helper_template_human_window_required');
     stringArg({ minLength: 1, maxLength: 256 })(host, 'host');
