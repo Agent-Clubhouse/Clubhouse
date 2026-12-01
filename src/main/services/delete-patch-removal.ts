@@ -1,6 +1,6 @@
 /** Opt-in main-owned removal protocol. No native effect exists in this module. */
 import { AsyncLocalStorage } from 'node:async_hooks';
-import type { DurableAgentConfig } from '../../shared/types';
+import type { DeleteResult, DurableAgentConfig } from '../../shared/types';
 
 export interface OriginalPatchRemovalTarget {
   projectPath: string; agentId: string; createdAt: string; path: string;
@@ -10,6 +10,12 @@ export type PatchRemovalOutcome = {
   state: 'observed' | 'already_absent' | 'refused' | 'partial';
   gone: boolean | null; effects: Array<'git' | 'folder'>; reason?: string; gitFailed?: boolean;
 };
+export interface PatchMembershipTarget { projectPath: string; agentIds: readonly string[] }
+export interface PatchRemovalProgressReceipt {
+  original: Readonly<OriginalPatchRemovalTarget>; removal?: PatchRemovalOutcome;
+  membership: 'pending' | 'writes_acknowledged'; acknowledged: PatchMembershipTarget[];
+  branch?: DeleteResult['branch'];
+}
 export interface PatchRemovalOptions {
   original: Readonly<OriginalPatchRemovalTarget>;
   /** Captured original authority/registration; never adopt a new pairing or registration here. */
@@ -18,6 +24,10 @@ export interface PatchRemovalOptions {
   beforeEffect(original: Readonly<OriginalPatchRemovalTarget>): void;
   /** Metadata-only transition; permits later membership writes only for observed original removal. */
   observed(original: Readonly<OriginalPatchRemovalTarget>): void;
+  /** Main-owned reviewed membership scope, including the intended cross-project helper rows. */
+  beforeMembership?(original: Readonly<OriginalPatchRemovalTarget>, target: Readonly<PatchMembershipTarget>): void;
+  /** Main-private observation only. Never grants a new authority or invokes another effect. */
+  report?(receipt: PatchRemovalProgressReceipt): void;
 }
 export interface PatchRemovalEffects {
   exists(original: Readonly<OriginalPatchRemovalTarget>): Promise<boolean>;
@@ -75,18 +85,63 @@ export async function removeOriginalPatchWorktree(options: PatchRemovalOptions, 
   } catch (error) { return outcome(dispatched.length ? 'partial' : 'refused', error); }
 }
 
+/** Main-private progress survives post-removal awaits. Membership acknowledgements are not disk-durability receipts. */
+export class PatchRemovalProgress {
+  private receipt: PatchRemovalProgressReceipt;
+  constructor(readonly options: PatchRemovalOptions) { this.receipt = { original: { ...options.original }, membership: 'pending', acknowledged: [] }; }
+  snapshot(): PatchRemovalProgressReceipt { return structuredClone(this.receipt); }
+  private report() { this.options.report?.(this.snapshot()); }
+  removed(outcome: PatchRemovalOutcome) { this.receipt.removal = structuredClone(outcome); this.report(); }
+  branch(outcome: DeleteResult['branch']) { this.receipt.branch = structuredClone(outcome); this.report(); }
+  stillCurrent(target: PatchMembershipTarget): () => void {
+    const intended = Object.freeze({ projectPath: target.projectPath, agentIds: Object.freeze([...target.agentIds]) });
+    return () => {
+      const removal = this.receipt.removal;
+      if (removal?.state !== 'observed' || removal.gone !== true || !removal.effects.length) throw new Error('patch_membership_requires_observed_removal');
+      this.options.current();
+      if (!this.options.beforeMembership) throw new Error('patch_membership_scope_missing');
+      this.options.beforeMembership(this.options.original, intended);
+      this.options.current();
+    };
+  }
+  checkRow(row: DurableAgentConfig | undefined) {
+    const original = this.options.original;
+    if (row && (row.id !== original.agentId || row.createdAt !== original.createdAt || row.worktreePath !== original.path || row.branch !== original.branch)) throw new Error('patch_membership_original_row_changed');
+  }
+  acknowledged(target: PatchMembershipTarget) {
+    this.receipt.acknowledged.push(structuredClone(target)); this.report();
+  }
+  finished() { this.receipt.membership = 'writes_acknowledged'; this.report(); }
+}
+
 type Lookup = (projectPath: string, agent: DurableAgentConfig) => PatchRemovalOptions;
-const selected = new AsyncLocalStorage<Lookup>();
-/** Host-only context: no controller-supplied hook, and no fallback for an unreviewed extra helper. */
-export function withPatchRemoval<T>(lookup: Lookup, run: () => T): T { return selected.run(lookup, run); }
+interface Scope { lookup: Lookup; active: boolean; current?: () => void }
+const selected = new AsyncLocalStorage<Scope>();
+/** Host-only context: no controller hook or unreviewed-helper fallback. Native integration requires its original admission fence. */
+export function withPatchRemoval<T>(lookup: Lookup, run: () => T, current?: () => void): T {
+  const scope: Scope = { lookup, current, active: true };
+  try {
+    const result = selected.run(scope, run);
+    if (result && typeof (result as { then?: unknown }).then === 'function') return Promise.resolve(result).finally(() => { scope.active = false; }) as T;
+    scope.active = false; return result;
+  } catch (error) { scope.active = false; throw error; }
+}
+/** Captured before creation cancellation or any native effect; never adopts a later scope. */
+export function patchRemovalAdmission(): (() => void) | undefined {
+  const scope = selected.getStore(); if (!scope) return undefined;
+  return () => { if (!scope.active || !scope.current) throw new Error('patch_native_admission_retired_or_missing'); scope.current(); };
+}
 export function selectedPatchRemoval(projectPath: string, agent: DurableAgentConfig): PatchRemovalOptions | undefined {
-  const lookup = selected.getStore(); if (!lookup) return undefined;
-  const options = lookup(projectPath, agent);
+  const scope = selected.getStore(); if (!scope) return undefined;
+  if (!scope.active) throw new Error('patch_native_admission_retired_or_missing');
+  const options = scope.lookup(projectPath, agent);
   const original = options?.original;
   if (!original || original.projectPath !== projectPath || original.agentId !== agent.id || original.createdAt !== agent.createdAt
     || original.path !== agent.worktreePath || original.branch !== agent.branch || !/^[a-f0-9]{40}$/.test(original.head) || !/^[a-f0-9]{64}$/.test(original.registration)) {
     throw new PatchRemovalError({ state: 'refused', gone: false, effects: [], reason: 'original_registered_target_changed' });
   }
-  options.current(); return { original: Object.freeze({ ...original }), current: options.current.bind(options),
-    beforeEffect: options.beforeEffect.bind(options), observed: options.observed.bind(options) };
+  const current = () => { if (!scope.active) throw new Error('patch_native_admission_retired_or_missing'); scope.current?.(); options.current(); };
+  current(); return { original: Object.freeze({ ...original }), current,
+    beforeEffect: options.beforeEffect.bind(options), observed: options.observed.bind(options),
+    beforeMembership: options.beforeMembership?.bind(options), report: options.report?.bind(options) };
 }

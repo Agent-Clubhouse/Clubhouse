@@ -75,3 +75,13 @@ it('never admits a second effect through the same native adapter callback', asyn
   expect(await removeOriginalPatchWorktree(options, effects)).toMatchObject({ state: 'partial', effects: ['git'], reason: 'patch_native_effect_replay_refused' });
   expect(calls.filter(call => call === 'git')).toHaveLength(1); expect(calls).not.toContain('folder');
 });
+it('never revives an original captured native callback in a later identical scope', async () => {
+  let original: PatchRemovalOptions | undefined;
+  const agent = { id: target.agentId, name: 'Original', createdAt: target.createdAt, worktreePath: target.path, branch: target.branch, color: 'blue' };
+  await withPatchRemoval(() => options, async () => { original = selectedPatchRemoval(target.projectPath, agent); }, () => {});
+  expect(() => original!.current()).toThrow('patch_native_admission_retired_or_missing');
+  await withPatchRemoval(() => options, async () => {
+    expect(() => selectedPatchRemoval(target.projectPath, agent)!.current()).not.toThrow();
+    expect(() => original!.current()).toThrow('patch_native_admission_retired_or_missing');
+  }, () => {});
+});

@@ -48,3 +48,14 @@ it('distinguishes actual absence from unreadable observation and never treats an
   vi.mocked(fs.lstat).mockRejectedValueOnce(Object.assign(new Error('unreadable'), { code: 'EACCES' }));
   await expect(patchRemovalEffects(false).exists(target)).rejects.toMatchObject({ code: 'EACCES' });
 });
+it('checks original branch authority inside the actual protected Git dispatch', async () => {
+  const { runPatchBranchDeletion } = await import('./delete-patch-native-effects');
+  await runPatchBranchDeletion(target.projectPath, ['branch', '-D', '--', target.branch!], () => { calls.push('branch-fence'); });
+  expect(calls).toEqual(['note', 'branch-fence', 'spawn']);
+  expect(vi.mocked(execFile).mock.calls[0][1].slice(-4)).toEqual(['branch', '-D', '--', target.branch]);
+});
+it('a retired actual branch fence never dispatches a process', async () => {
+  const { runPatchBranchDeletion } = await import('./delete-patch-native-effects');
+  await expect(runPatchBranchDeletion(target.projectPath, ['branch', '-D', '--', target.branch!], () => { throw new Error('branch authority retired'); })).rejects.toThrow('branch authority retired');
+  expect(execFile).not.toHaveBeenCalled();
+});

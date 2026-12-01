@@ -286,3 +286,49 @@ remain inert. Existing shared/local delete and agent grant paths are unchanged.
 The destructive executor, mobile/control feature advertisement, remote GET,
 remaining opt-in membership/branch integration and actually landed durable
 pairing-incarnation restart proof remain pending. No PR or release is implied.
+
+## Opt-in native/config integration work in progress
+
+The private `withPatchRemoval` context now requires an original admission fence
+for native integration and permanently retires captured callbacks when that
+scope settles. It has no IPC, mobile command or feature advertisement. Active
+creation cancellation is refused on this path, so creation cleanup cannot run
+before its original effect fences. Ordinary no-context behavior stays local.
+
+`removeAgentWorktree`'s opt-in path uses the captured original path/branch/HEAD/
+agent/registration, protected native adapter and synchronous final beforeEffect
+at Git removal and fallback rm. A dispatched Git failure is not success; actual
+absence must be observed, and already-absent/refused/still-present outcomes do
+not authorize membership writes. Main-private progress reports preserve original
+removal and branch observations even when a later membership await fails.
+
+The three allocated writer sites capture a no-argument stillCurrent callback
+bound to that original observed removal and intended membership target: root
+post-read deletion/local-helper release; disposal before any live-row mutation,
+including wrong-parent handling; and foreign cleanup immediately after its
+separate awaited read, before copying/writing helper membership. Local helper
+set drift, a replacement root row and a foreign helper moved to another parent
+refuse rather than modifying a newly selected source. Opt-in foreign failures
+propagate with previous observations retained; default best-effort behavior is
+unchanged. Acknowledgements mean accepted cache writes with ordinary scheduled
+persistence, not a new disk-durability guarantee; public executor completion will
+still need actual outcome reconciliation.
+
+Branch disposition preserves local #2226 rules: keep a branch Clubhouse did not
+create, a branch with later commits, or a checked-out/unmerged branch Git refuses.
+The original branch fields are copied before removal awaits, so a changed live
+row cannot redirect deletion. The recorded-tip await is followed by the same
+original authority fence, including at protected native dispatch. A retired
+opt-in guard propagates (including thrown undefined); default branch behavior is
+unchanged. Native pathname/ref APIs still do not exclude a same-UID OS race.
+
+Actual config/cache writer fixtures use in-memory persisted files and mock every
+native removal/branch effect. They retire authority during each actual awaited
+post-read and assert both cached rows and flushed membership, including the
+wrong-parent and cross-project cases, and preserve earlier observed removal as
+membership-pending. Positive controls, local parity, scope retirement, source
+drift, branch disposition and protected native dispatch are separate focused
+cases. No user worktree, real delete/branch effect, OS Save or pairing is used.
+The public command/review adapter, all-target effect sequencing, owner-bound GET,
+landed-incarnation consumption and integrated restart-retrieval proof remain
+unwired. Executor/capability release remains held for these outstanding rows.
