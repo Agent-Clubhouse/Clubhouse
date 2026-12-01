@@ -1,3 +1,4 @@
+import { readActionsForRemoteCaller } from '../services/annex-actions-read';
 import { createGrantAttentionNotifier } from '../services/grant-attention';
 import { networkEnabled } from '../services/annex-settings';
 import { startProjectLinksNetwork } from '../services/project-links-network';
@@ -598,6 +599,7 @@ export function restorePersistedBindings(): Promise<void> {
         connected: (machine) => annexClient.canReachMachine(machine),
         post: (machine, urlPath, body) => annexClient.postToMachine(machine, urlPath, body),
         readProjectCatalog: (machine, query, options) => annexClient.requestAgentProjectCatalog(machine, query, options),
+        readActionsCatalog: (machine, query, options) => annexClient.requestAgentActionsCatalog(machine, query, options),
         supportsDurableDelivery: async (machine) => {
           const response = await annexClient.postToMachine(machine, '/api/v1/network/agent-delivery-capabilities', {});
           if (response.status === 404) return false;
@@ -612,6 +614,7 @@ export function restorePersistedBindings(): Promise<void> {
       runTool: runAgentToolForRemoteCaller,
       configReader: { isDispatcher: isConfigDispatcher, read: readConfigForRemoteCaller },
       projectReader: readProjectsForRemoteCaller,
+      actionsReader: readActionsForRemoteCaller,
       describeLocalAgent: describeAgentHere,
       nameOfLocalSender: (id) => isDispatcherAgentId(id) ? dispatcherDisplayName()
         : isDispatcherChatAgentId(id) ? dispatcherDisplayName() : undefined,

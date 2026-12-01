@@ -486,6 +486,26 @@ describe('annex-client', () => {
       expect(https.request).not.toHaveBeenCalled();
     });
 
+    it('MCP Actions catalog uses one bounded pinned GET with only the original foreign reader/publication, never the human catalog', async () => {
+      const reply = { result: { content: [{ type: 'text', text: '{"count":0,"actions":[]}' }] } };
+      vi.mocked(annexControl.request).mockResolvedValueOnce({ status: 200, headers: {}, body: Buffer.from(JSON.stringify(reply)) });
+      const signal = new AbortController().signal;
+      expect(await annexClient.requestAgentActionsCatalog(fingerprint, { callerId: 'reader', epoch: { sender: 'source', receiver: 'recipient' } }, { signal, maxResponseBytes: 1024 * 1024 })).toEqual({ status: 200, body: reply });
+      const [host, input, options] = vi.mocked(annexControl.request).mock.calls[0];
+      expect(host).toBe(fingerprint); expect(input.method).toBe('GET'); expect(input.body).toBeUndefined();
+      expect(new URL(input.path, 'https://fixture').pathname).toBe('/api/v1/network/agent-actions-catalog');
+      expect(Object.fromEntries(new URL(input.path, 'https://fixture').searchParams)).toEqual({ callerId: 'reader', sender: 'source', receiver: 'recipient' });
+      expect(options).toMatchObject({ signal: expect.any(AbortSignal), timeoutMs: 10_000, maxResponseBytes: 512 * 1024 });
+      expect(annexControl.request).toHaveBeenCalledOnce(); expect(https.request).not.toHaveBeenCalled();
+    });
+    it('MCP Actions follow-up keeps the original pinned host, publication and exact opaque IDs on one GET', async () => {
+      vi.mocked(annexControl.request).mockResolvedValueOnce({ status: 200, headers: {}, body: Buffer.from('{"result":{"content":[]}}') });
+      await annexClient.requestAgentActionsCatalog(fingerprint, { callerId: 'reader', epoch: { sender: 'source', receiver: 'recipient' }, followUp: { operationId: 'original-operation', requestId: 'original-request' } }, { signal: new AbortController().signal, maxResponseBytes: 512 * 1024 });
+      const [host, input] = vi.mocked(annexControl.request).mock.calls[0];
+      expect(host).toBe(fingerprint); expect(input.method).toBe('GET'); expect(input.body).toBeUndefined();
+      expect(Object.fromEntries(new URL(input.path, 'https://fixture').searchParams)).toEqual({ callerId: 'reader', sender: 'source', receiver: 'recipient', operationId: 'original-operation', requestId: 'original-request' });
+      expect(annexControl.request).toHaveBeenCalledOnce(); expect(https.request).not.toHaveBeenCalled();
+    });
     it('PHONE11 v2 uses the reviewed epoch and original id for exactly one POST even on epoch mismatch', async () => {
       const refusal = { version: 1, epoch: 'replacement', commandId: 'original-id', status: 'rejected', error: { code: 'epoch_mismatch' } };
       vi.mocked(annexControl.request).mockResolvedValueOnce({ status: 409, headers: {}, body: Buffer.from(JSON.stringify(refusal)) });

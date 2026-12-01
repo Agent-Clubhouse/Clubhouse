@@ -17,7 +17,8 @@
  * below is the whole rule, and the one place to replace.
  */
 
-import { callGrantIsApproved, grantApprovalContext, registerGlobalTool } from '../tool-registry';
+import { canSeeAction, presentAction as present } from './action-reader';
+import { callGrantIsApproved, grantApprovalContext, registerGlobalTool, getScopedToolList } from '../tool-registry';
 import { checkToolGrant, decideGrant, isGroupMember, registerActionOwnerLookup } from '../grant-check';
 import { resolveArgTargets } from '../arg-targets';
 import type { GrantCallTarget } from '../../../../shared/agent-grants';
@@ -25,10 +26,14 @@ import { groupProjectRegistry } from '../../group-project-registry';
 import { groupProjectHost } from '../../group-project-host';
 import type { McpToolDefinition, McpToolResult } from '../types';
 import { isDispatcherAgent, isTrackedDispatcher } from '../dispatcher-gate';
-import { mcpCallerKind } from '../mcp-call-gate';
+import { mcpCallerKind, mcpCallAccess } from '../mcp-call-gate';
 import { knownAgent } from '../../app-event-sources';
 import { appLog } from '../../log-service';
 import * as actions from '../../actions';
+import { agentRegistry } from '../../agent-registry';
+import { getAgentGrantRevision } from '../../agent-grants-store';
+import { forwardActionsRead, canContinueActionsRead } from '../../annex-agent-calls';
+import { validProjectReadFollowUp } from '../../annex-project-read-approval';
 import {
   ACTION_EVENT_KINDS,
   ACTION_STEP_KINDS,
@@ -40,7 +45,6 @@ import {
   MAX_COALESCE_SECONDS,
   MISSED_RUN_RULES,
   SCHEDULE_PRESETS,
-  describeAction,
   presetToCron,
   suggestActionName,
   DEFAULT_PRESET_FIELDS,
@@ -88,11 +92,6 @@ function groupAdmin(callerId: string, groupProjectId: string, approved = false):
   return outcome === 'allow' || (outcome === 'ask' && approved);
 }
 
-function canSeeAction(action: Pick<Action, 'owner'> & Partial<Pick<Action, 'trigger'>>, reader: ActionOwner): boolean {
-  if (action.trigger?.kind === 'event' && action.trigger.source.kind === 'device' && !actions.canReadDevices(reader)) return false;
-  return action.owner.kind !== 'app' && (action.trigger?.kind !== 'event' || action.trigger.source.kind !== 'any' || actions.canWatchAgentActivity(reader));
-}
-
 /**
  * Who the caller is to Actions:
  * - The Dispatcher owns what it creates, and sees and changes every action
@@ -137,13 +136,6 @@ function json(value: unknown): McpToolResult {
 
 export function actionToolError(code: ActionToolErrorCode, message: string): McpToolResult {
   return { content: [{ type: 'text', text: JSON.stringify({ error: { code, message } }) }], isError: true };
-}
-
-/** The action as the UI has it, plus one line in plain words. */
-function present(view: ActionView, reader: ActionOwner): ActionView & { description: string } {
-  const { lastRun: _lastRun, ...action } = view;
-  const lastRun = actions.actionHistory(view.id, reader)[0];
-  return { ...action, ...(lastRun && { lastRun }), description: describeAction(view, actions.actionNames()) };
 }
 
 const NOT_FOUND = 'No action with that id.';
@@ -595,6 +587,23 @@ export function actionOwnerFromArgs(args: Record<string, unknown>): { actionId: 
   return { actionId: view.id, ...(view.owner.kind === 'agent' && { ownerAgentId: view.owner.agentId }), ...(view.owner.kind === 'group_project' && { groupProjectId: view.owner.groupProjectId }) };
 }
 
+async function remoteActionsRead(callerId: string, args: Obj): Promise<McpToolResult> {
+  try { actionScope(callerId); } catch (error) {
+    // telemetry-exempt: expected caller-scope refusal is returned through the existing typed tool error without logging reader details.
+    return actionToolError(error instanceof ActionError ? error.code : 'internal', error instanceof Error ? error.message : 'The caller is unavailable.');
+  }
+  if (typeof args.machine !== 'string' || !args.machine.trim()) return actionToolError('invalid_input', 'Name the original paired Annex Network computer.');
+  const followUp = args.operationId !== undefined || args.requestId !== undefined ? { operationId: args.operationId, requestId: args.requestId } : undefined;
+  if (followUp && !validProjectReadFollowUp(followUp)) return actionToolError('invalid_input', 'Use both opaque IDs from the original pending read.');
+  const original = agentRegistry.get(callerId), nonce = original?.nonce, projectPath = original?.projectPath;
+  const revision = getAgentGrantRevision(callerId), stableArgs = structuredClone(args);
+  const authorize = () => !!original && agentRegistry.get(callerId) === original && original.nonce === nonce && original.projectPath === projectPath
+    && getAgentGrantRevision(callerId) === revision && mcpCallAccess(callerId, projectPath) === 'open' && getScopedToolList(callerId).some(tool => tool.name === 'list_actions')
+    && callGrantIsApproved(callerId, 'list_actions', stableArgs, checkToolGrant(callerId, LIST.grant, stableArgs),
+      grantApprovalContext(callerId, 'list_actions', stableArgs, LIST.grant, new Map()));
+  return forwardActionsRead(callerId, args.machine, authorize, followUp as { operationId: string; requestId: string } | undefined);
+}
+
 export function registerActionTools(): void {
   registerActionOwnerLookup(actionOwnerFromArgs);
   registerGlobalTool(
@@ -616,10 +625,18 @@ export function registerActionTools(): void {
       description:
         'List the actions you can manage, each with its trigger, steps, on or off state (with the reason when Clubhouse turned it off), ' +
         'any problem from its last run, next run time and last run, and optional endsAt, maxRuns and lifetime runsUsed. You see every action; you can change and run only those you made. ' + RESULT_NOTE,
-      inputSchema: schema({}),
+      inputSchema: schema({ machine: { type: 'string', description: 'Optional paired computer alias or full fingerprint. Follow-ups require the original returned fingerprint.' },
+        operationId: { type: 'string', description: 'Opaque original Actions read operation; requires requestId and machine.' },
+        requestId: { type: 'string', description: 'Opaque original host approval; requires operationId and machine.' } }),
     },
-    (callerId, args) => guarded('list_actions', callerId, args, (scope) => listActions(scope)),
-    LIST,
+    (callerId, args) => args.machine !== undefined ? remoteActionsRead(callerId, args) : guarded('list_actions', callerId, args, (scope) => listActions(scope)),
+    { ...LIST, preGrantRefusal: (args, caller) => {
+      if (args.operationId === undefined && args.requestId === undefined) return;
+      const followUp = { operationId: args.operationId, requestId: args.requestId };
+      try { if (typeof args.machine === 'string' && validProjectReadFollowUp(followUp) && canContinueActionsRead(caller, args.machine, followUp)) return; }
+      catch { /* telemetry-exempt: retired or unreadable admission never opens a local prompt. */ }
+      return { refuse: true, code: 'read_unavailable', message: 'The original Actions read handle is unavailable. No read or approval was requested.' };
+    } },
   );
   registerGlobalTool(
     'update_action',

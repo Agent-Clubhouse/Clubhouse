@@ -1,0 +1,592 @@
+
+/private/tmp/mini4011-actions-read/src/main/ipc/mcp-binding-handlers.test.ts
+  225:44   warning  Unexpected any. Specify a different type  @typescript-eslint/no-explicit-any
+  233:25   warning  Unexpected any. Specify a different type  @typescript-eslint/no-explicit-any
+  241:45   warning  Unexpected any. Specify a different type  @typescript-eslint/no-explicit-any
+  356:74   warning  Unexpected any. Specify a different type  @typescript-eslint/no-explicit-any
+  368:74   warning  Unexpected any. Specify a different type  @typescript-eslint/no-explicit-any
+  387:103  warning  Unexpected any. Specify a different type  @typescript-eslint/no-explicit-any
+  400:58   warning  Unexpected any. Specify a different type  @typescript-eslint/no-explicit-any
+  441:103  warning  Unexpected any. Specify a different type  @typescript-eslint/no-explicit-any
+  483:103  warning  Unexpected any. Specify a different type  @typescript-eslint/no-explicit-any
+  490:58   warning  Unexpected any. Specify a different type  @typescript-eslint/no-explicit-any
+  497:103  warning  Unexpected any. Specify a different type  @typescript-eslint/no-explicit-any
+  539:103  warning  Unexpected any. Specify a different type  @typescript-eslint/no-explicit-any
+  547:103  warning  Unexpected any. Specify a different type  @typescript-eslint/no-explicit-any
+  563:103  warning  Unexpected any. Specify a different type  @typescript-eslint/no-explicit-any
+  571:103  warning  Unexpected any. Specify a different type  @typescript-eslint/no-explicit-any
+  604:86   warning  Unexpected any. Specify a different type  @typescript-eslint/no-explicit-any
+  613:86   warning  Unexpected any. Specify a different type  @typescript-eslint/no-explicit-any
+  620:86   warning  Unexpected any. Specify a different type  @typescript-eslint/no-explicit-any
+  628:102  warning  Unexpected any. Specify a different type  @typescript-eslint/no-explicit-any
+  642:101  warning  Unexpected any. Specify a different type  @typescript-eslint/no-explicit-any
+  657:101  warning  Unexpected any. Specify a different type  @typescript-eslint/no-explicit-any
+  663:101  warning  Unexpected any. Specify a different type  @typescript-eslint/no-explicit-any
+  749:62   warning  Unexpected any. Specify a different type  @typescript-eslint/no-explicit-any
+  886:161  warning  Unexpected any. Specify a different type  @typescript-eslint/no-explicit-any
+  907:161  warning  Unexpected any. Specify a different type  @typescript-eslint/no-explicit-any
+  913:161  warning  Unexpected any. Specify a different type  @typescript-eslint/no-explicit-any
+
+/private/tmp/mini4011-actions-read/src/main/services/annex-agent-calls.ts
+  683:5  warning  This catch swallows the error. Report it (tel.exception / tel.event, or a ui.action_failed event), rethrow it, or add `// telemetry-exempt: <reason>`  clubhouse-telemetry/catch-must-report
+  709:5  warning  This catch swallows the error. Report it (tel.exception / tel.event, or a ui.action_failed event), rethrow it, or add `// telemetry-exempt: <reason>`  clubhouse-telemetry/catch-must-report
+  763:7  warning  This catch swallows the error. Report it (tel.exception / tel.event, or a ui.action_failed event), rethrow it, or add `// telemetry-exempt: <reason>`  clubhouse-telemetry/catch-must-report
+  783:5  warning  This catch swallows the error. Report it (tel.exception / tel.event, or a ui.action_failed event), rethrow it, or add `// telemetry-exempt: <reason>`  clubhouse-telemetry/catch-must-report
+
+/private/tmp/mini4011-actions-read/src/main/services/annex-client.test.ts
+    40:37   warning  Unexpected any. Specify a different type  @typescript-eslint/no-explicit-any
+    45:57   warning  Unexpected any. Specify a different type  @typescript-eslint/no-explicit-any
+    48:55   warning  Unexpected any. Specify a different type  @typescript-eslint/no-explicit-any
+    48:64   warning  Unexpected any. Specify a different type  @typescript-eslint/no-explicit-any
+   224:88   warning  Unexpected any. Specify a different type  @typescript-eslint/no-explicit-any
+   230:52   warning  Unexpected any. Specify a different type  @typescript-eslint/no-explicit-any
+   230:95   warning  Unexpected any. Specify a different type  @typescript-eslint/no-explicit-any
+   235:62   warning  Unexpected any. Specify a different type  @typescript-eslint/no-explicit-any
+   252:48   warning  Unexpected any. Specify a different type  @typescript-eslint/no-explicit-any
+   270:55   warning  Unexpected any. Specify a different type  @typescript-eslint/no-explicit-any
+   271:49   warning  Unexpected any. Specify a different type  @typescript-eslint/no-explicit-any
+   271:64   warning  Unexpected any. Specify a different type  @typescript-eslint/no-explicit-any
+   271:73   warning  Unexpected any. Specify a different type  @typescript-eslint/no-explicit-any
+   274:63   warning  Unexpected any. Specify a different type  @typescript-eslint/no-explicit-any
+   280:52   warning  Unexpected any. Specify a different type  @typescript-eslint/no-explicit-any
+  2229:12   warning  Unexpected any. Specify a different type  @typescript-eslint/no-explicit-any
+  2253:35   warning  Unexpected any. Specify a different type  @typescript-eslint/no-explicit-any
+  2273:60   warning  Unexpected any. Specify a different type  @typescript-eslint/no-explicit-any
+  2276:66   warning  Unexpected any. Specify a different type  @typescript-eslint/no-explicit-any
+  2312:78   warning  Unexpected any. Specify a different type  @typescript-eslint/no-explicit-any
+  2348:41   warning  Unexpected any. Specify a different type  @typescript-eslint/no-explicit-any
+  2354:43   warning  Unexpected any. Specify a different type  @typescript-eslint/no-explicit-any
+  2394:41   warning  Unexpected any. Specify a different type  @typescript-eslint/no-explicit-any
+  2400:43   warning  Unexpected any. Specify a different type  @typescript-eslint/no-explicit-any
+  2431:35   warning  Unexpected any. Specify a different type  @typescript-eslint/no-explicit-any
+  2434:60   warning  Unexpected any. Specify a different type  @typescript-eslint/no-explicit-any
+  2437:66   warning  Unexpected any. Specify a different type  @typescript-eslint/no-explicit-any
+  2491:35   warning  Unexpected any. Specify a different type  @typescript-eslint/no-explicit-any
+  2494:60   warning  Unexpected any. Specify a different type  @typescript-eslint/no-explicit-any
+  2497:66   warning  Unexpected any. Specify a different type  @typescript-eslint/no-explicit-any
+  2548:35   warning  Unexpected any. Specify a different type  @typescript-eslint/no-explicit-any
+  2553:60   warning  Unexpected any. Specify a different type  @typescript-eslint/no-explicit-any
+  2556:66   warning  Unexpected any. Specify a different type  @typescript-eslint/no-explicit-any
+  2566:43   warning  Unexpected any. Specify a different type  @typescript-eslint/no-explicit-any
+  2570:45   warning  Unexpected any. Specify a different type  @typescript-eslint/no-explicit-any
+  2594:48   warning  Unexpected any. Specify a different type  @typescript-eslint/no-explicit-any
+  2654:37   warning  Unexpected any. Specify a different type  @typescript-eslint/no-explicit-any
+  2699:73   warning  Unexpected any. Specify a different type  @typescript-eslint/no-explicit-any
+  2708:68   warning  Unexpected any. Specify a different type  @typescript-eslint/no-explicit-any
+  2815:45   warning  Unexpected any. Specify a different type  @typescript-eslint/no-explicit-any
+  2819:47   warning  Unexpected any. Specify a different type  @typescript-eslint/no-explicit-any
+  2837:82   warning  Unexpected any. Specify a different type  @typescript-eslint/no-explicit-any
+  2837:121  warning  Unexpected any. Specify a different type  @typescript-eslint/no-explicit-any
+  2899:40   warning  Unexpected any. Specify a different type  @typescript-eslint/no-explicit-any
+  2934:46   warning  Unexpected any. Specify a different type  @typescript-eslint/no-explicit-any
+  2945:60   warning  Unexpected any. Specify a different type  @typescript-eslint/no-explicit-any
+  2949:66   warning  Unexpected any. Specify a different type  @typescript-eslint/no-explicit-any
+  2998:66   warning  Unexpected any. Specify a different type  @typescript-eslint/no-explicit-any
+  3209:60   warning  Unexpected any. Specify a different type  @typescript-eslint/no-explicit-any
+  3212:66   warning  Unexpected any. Specify a different type  @typescript-eslint/no-explicit-any
+  3222:12   warning  Unexpected any. Specify a different type  @typescript-eslint/no-explicit-any
+  3255:60   warning  Unexpected any. Specify a different type  @typescript-eslint/no-explicit-any
+  3258:66   warning  Unexpected any. Specify a different type  @typescript-eslint/no-explicit-any
+  3268:12   warning  Unexpected any. Specify a different type  @typescript-eslint/no-explicit-any
+  3289:60   warning  Unexpected any. Specify a different type  @typescript-eslint/no-explicit-any
+  3292:66   warning  Unexpected any. Specify a different type  @typescript-eslint/no-explicit-any
+  3302:12   warning  Unexpected any. Specify a different type  @typescript-eslint/no-explicit-any
+  3359:35   warning  Unexpected any. Specify a different type  @typescript-eslint/no-explicit-any
+  3360:60   warning  Unexpected any. Specify a different type  @typescript-eslint/no-explicit-any
+  3363:66   warning  Unexpected any. Specify a different type  @typescript-eslint/no-explicit-any
+  3374:12   warning  Unexpected any. Specify a different type  @typescript-eslint/no-explicit-any
+  3427:23   warning  Unexpected any. Specify a different type  @typescript-eslint/no-explicit-any
+  3429:60   warning  Unexpected any. Specify a different type  @typescript-eslint/no-explicit-any
+  3434:66   warning  Unexpected any. Specify a different type  @typescript-eslint/no-explicit-any
+  3444:12   warning  Unexpected any. Specify a different type  @typescript-eslint/no-explicit-any
+  3486:22   warning  Unexpected any. Specify a different type  @typescript-eslint/no-explicit-any
+  3487:60   warning  Unexpected any. Specify a different type  @typescript-eslint/no-explicit-any
+  3491:66   warning  Unexpected any. Specify a different type  @typescript-eslint/no-explicit-any
+  3498:12   warning  Unexpected any. Specify a different type  @typescript-eslint/no-explicit-any
+  3544:60   warning  Unexpected any. Specify a different type  @typescript-eslint/no-explicit-any
+  3547:66   warning  Unexpected any. Specify a different type  @typescript-eslint/no-explicit-any
+  3557:12   warning  Unexpected any. Specify a different type  @typescript-eslint/no-explicit-any
+  3608:60   warning  Unexpected any. Specify a different type  @typescript-eslint/no-explicit-any
+  3611:66   warning  Unexpected any. Specify a different type  @typescript-eslint/no-explicit-any
+  3621:12   warning  Unexpected any. Specify a different type  @typescript-eslint/no-explicit-any
+  3632:54   warning  Unexpected any. Specify a different type  @typescript-eslint/no-explicit-any
+  3632:66   warning  Unexpected any. Specify a different type  @typescript-eslint/no-explicit-any
+  3632:76   warning  Unexpected any. Specify a different type  @typescript-eslint/no-explicit-any
+  3634:62   warning  Unexpected any. Specify a different type  @typescript-eslint/no-explicit-any
+  3641:23   warning  Unexpected any. Specify a different type  @typescript-eslint/no-explicit-any
+  3710:60   warning  Unexpected any. Specify a different type  @typescript-eslint/no-explicit-any
+  3713:66   warning  Unexpected any. Specify a different type  @typescript-eslint/no-explicit-any
+  3723:12   warning  Unexpected any. Specify a different type  @typescript-eslint/no-explicit-any
+  3736:53   warning  Unexpected any. Specify a different type  @typescript-eslint/no-explicit-any
+  3736:65   warning  Unexpected any. Specify a different type  @typescript-eslint/no-explicit-any
+  3736:74   warning  Unexpected any. Specify a different type  @typescript-eslint/no-explicit-any
+  3741:67   warning  Unexpected any. Specify a different type  @typescript-eslint/no-explicit-any
+  3748:91   warning  Unexpected any. Specify a different type  @typescript-eslint/no-explicit-any
+  3844:60   warning  Unexpected any. Specify a different type  @typescript-eslint/no-explicit-any
+  3847:66   warning  Unexpected any. Specify a different type  @typescript-eslint/no-explicit-any
+  3857:12   warning  Unexpected any. Specify a different type  @typescript-eslint/no-explicit-any
+  3923:60   warning  Unexpected any. Specify a different type  @typescript-eslint/no-explicit-any
+  3926:66   warning  Unexpected any. Specify a different type  @typescript-eslint/no-explicit-any
+  3936:12   warning  Unexpected any. Specify a different type  @typescript-eslint/no-explicit-any
+  3952:54   warning  Unexpected any. Specify a different type  @typescript-eslint/no-explicit-any
+  3952:66   warning  Unexpected any. Specify a different type  @typescript-eslint/no-explicit-any
+  3952:76   warning  Unexpected any. Specify a different type  @typescript-eslint/no-explicit-any
+  3954:62   warning  Unexpected any. Specify a different type  @typescript-eslint/no-explicit-any
+  3961:23   warning  Unexpected any. Specify a different type  @typescript-eslint/no-explicit-any
+  3983:54   warning  Unexpected any. Specify a different type  @typescript-eslint/no-explicit-any
+  3983:66   warning  Unexpected any. Specify a different type  @typescript-eslint/no-explicit-any
+  3983:76   warning  Unexpected any. Specify a different type  @typescript-eslint/no-explicit-any
+  3985:62   warning  Unexpected any. Specify a different type  @typescript-eslint/no-explicit-any
+  3992:23   warning  Unexpected any. Specify a different type  @typescript-eslint/no-explicit-any
+  4034:30   warning  Unexpected any. Specify a different type  @typescript-eslint/no-explicit-any
+  4036:60   warning  Unexpected any. Specify a different type  @typescript-eslint/no-explicit-any
+  4039:66   warning  Unexpected any. Specify a different type  @typescript-eslint/no-explicit-any
+  4050:12   warning  Unexpected any. Specify a different type  @typescript-eslint/no-explicit-any
+  4142:61   warning  Unexpected any. Specify a different type  @typescript-eslint/no-explicit-any
+  4146:56   warning  Unexpected any. Specify a different type  @typescript-eslint/no-explicit-any
+  4147:50   warning  Unexpected any. Specify a different type  @typescript-eslint/no-explicit-any
+  4149:66   warning  Unexpected any. Specify a different type  @typescript-eslint/no-explicit-any
+  4153:113  warning  Unexpected any. Specify a different type  @typescript-eslint/no-explicit-any
+  4823:94   warning  Unexpected any. Specify a different type  @typescript-eslint/no-explicit-any
+  4831:13   warning  Unexpected any. Specify a different type  @typescript-eslint/no-explicit-any
+  4876:74   warning  Unexpected any. Specify a different type  @typescript-eslint/no-explicit-any
+  4882:56   warning  Unexpected any. Specify a different type  @typescript-eslint/no-explicit-any
+  4883:50   warning  Unexpected any. Specify a different type  @typescript-eslint/no-explicit-any
+  4885:66   warning  Unexpected any. Specify a different type  @typescript-eslint/no-explicit-any
+  4889:113  warning  Unexpected any. Specify a different type  @typescript-eslint/no-explicit-any
+  4890:81   warning  Unexpected any. Specify a different type  @typescript-eslint/no-explicit-any
+  5207:94   warning  Unexpected any. Specify a different type  @typescript-eslint/no-explicit-any
+  5323:107  warning  Unexpected any. Specify a different type  @typescript-eslint/no-explicit-any
+  5383:107  warning  Unexpected any. Specify a different type  @typescript-eslint/no-explicit-any
+  5458:63   warning  Unexpected any. Specify a different type  @typescript-eslint/no-explicit-any
+  5464:75   warning  Unexpected any. Specify a different type  @typescript-eslint/no-explicit-any
+  5464:84   warning  Unexpected any. Specify a different type  @typescript-eslint/no-explicit-any
+  5465:19   warning  Unexpected any. Specify a different type  @typescript-eslint/no-explicit-any
+  5482:13   warning  Unexpected any. Specify a different type  @typescript-eslint/no-explicit-any
+  6614:13   warning  Unexpected any. Specify a different type  @typescript-eslint/no-explicit-any
+  6618:146  warning  Unexpected any. Specify a different type  @typescript-eslint/no-explicit-any
+  6744:379  warning  Unexpected any. Specify a different type  @typescript-eslint/no-explicit-any
+  6766:379  warning  Unexpected any. Specify a different type  @typescript-eslint/no-explicit-any
+  6799:13   warning  Unexpected any. Specify a different type  @typescript-eslint/no-explicit-any
+  6802:146  warning  Unexpected any. Specify a different type  @typescript-eslint/no-explicit-any
+  7099:47   warning  Unexpected any. Specify a different type  @typescript-eslint/no-explicit-any
+  7099:58   warning  Unexpected any. Specify a different type  @typescript-eslint/no-explicit-any
+  7102:75   warning  Unexpected any. Specify a different type  @typescript-eslint/no-explicit-any
+  7102:84   warning  Unexpected any. Specify a different type  @typescript-eslint/no-explicit-any
+  7114:13   warning  Unexpected any. Specify a different type  @typescript-eslint/no-explicit-any
+  7328:163  warning  Unexpected any. Specify a different type  @typescript-eslint/no-explicit-any
+  7364:96   warning  Unexpected any. Specify a different type  @typescript-eslint/no-explicit-any
+  7368:13   warning  Unexpected any. Specify a different type  @typescript-eslint/no-explicit-any
+
+/private/tmp/mini4011-actions-read/src/main/services/annex-client.ts
+   294:65  warning  This catch swallows the error. Report it (tel.exception / tel.event, or a ui.action_failed event), rethrow it, or add `// telemetry-exempt: <reason>`  clubhouse-telemetry/catch-must-report
+  1309:5   warning  This catch swallows the error. Report it (tel.exception / tel.event, or a ui.action_failed event), rethrow it, or add `// telemetry-exempt: <reason>`  clubhouse-telemetry/catch-must-report
+  1430:9   warning  This catch swallows the error. Report it (tel.exception / tel.event, or a ui.action_failed event), rethrow it, or add `// telemetry-exempt: <reason>`  clubhouse-telemetry/catch-must-report
+  1472:5   warning  This catch swallows the error. Report it (tel.exception / tel.event, or a ui.action_failed event), rethrow it, or add `// telemetry-exempt: <reason>`  clubhouse-telemetry/catch-must-report
+  1745:5   warning  This catch swallows the error. Report it (tel.exception / tel.event, or a ui.action_failed event), rethrow it, or add `// telemetry-exempt: <reason>`  clubhouse-telemetry/catch-must-report
+  1787:5   warning  This catch swallows the error. Report it (tel.exception / tel.event, or a ui.action_failed event), rethrow it, or add `// telemetry-exempt: <reason>`  clubhouse-telemetry/catch-must-report
+  1831:9   warning  This catch swallows the error. Report it (tel.exception / tel.event, or a ui.action_failed event), rethrow it, or add `// telemetry-exempt: <reason>`  clubhouse-telemetry/catch-must-report
+  1868:7   warning  This catch swallows the error. Report it (tel.exception / tel.event, or a ui.action_failed event), rethrow it, or add `// telemetry-exempt: <reason>`  clubhouse-telemetry/catch-must-report
+  1882:31  warning  This catch swallows the error. Report it (tel.exception / tel.event, or a ui.action_failed event), rethrow it, or add `// telemetry-exempt: <reason>`  clubhouse-telemetry/catch-must-report
+  2041:25  warning  This catch swallows the error. Report it (tel.exception / tel.event, or a ui.action_failed event), rethrow it, or add `// telemetry-exempt: <reason>`  clubhouse-telemetry/catch-must-report
+  2192:5   warning  This catch swallows the error. Report it (tel.exception / tel.event, or a ui.action_failed event), rethrow it, or add `// telemetry-exempt: <reason>`  clubhouse-telemetry/catch-must-report
+  2204:36  warning  This catch swallows the error. Report it (tel.exception / tel.event, or a ui.action_failed event), rethrow it, or add `// telemetry-exempt: <reason>`  clubhouse-telemetry/catch-must-report
+  2212:40  warning  This catch swallows the error. Report it (tel.exception / tel.event, or a ui.action_failed event), rethrow it, or add `// telemetry-exempt: <reason>`  clubhouse-telemetry/catch-must-report
+  2479:5   warning  This catch swallows the error. Report it (tel.exception / tel.event, or a ui.action_failed event), rethrow it, or add `// telemetry-exempt: <reason>`  clubhouse-telemetry/catch-must-report
+  2525:78  warning  This catch swallows the error. Report it (tel.exception / tel.event, or a ui.action_failed event), rethrow it, or add `// telemetry-exempt: <reason>`  clubhouse-telemetry/catch-must-report
+  2605:9   warning  This catch swallows the error. Report it (tel.exception / tel.event, or a ui.action_failed event), rethrow it, or add `// telemetry-exempt: <reason>`  clubhouse-telemetry/catch-must-report
+  2644:9   warning  This catch swallows the error. Report it (tel.exception / tel.event, or a ui.action_failed event), rethrow it, or add `// telemetry-exempt: <reason>`  clubhouse-telemetry/catch-must-report
+  2682:9   warning  This catch swallows the error. Report it (tel.exception / tel.event, or a ui.action_failed event), rethrow it, or add `// telemetry-exempt: <reason>`  clubhouse-telemetry/catch-must-report
+  2745:9   warning  This catch swallows the error. Report it (tel.exception / tel.event, or a ui.action_failed event), rethrow it, or add `// telemetry-exempt: <reason>`  clubhouse-telemetry/catch-must-report
+  2932:5   warning  This catch swallows the error. Report it (tel.exception / tel.event, or a ui.action_failed event), rethrow it, or add `// telemetry-exempt: <reason>`  clubhouse-telemetry/catch-must-report
+  4721:9   warning  This catch swallows the error. Report it (tel.exception / tel.event, or a ui.action_failed event), rethrow it, or add `// telemetry-exempt: <reason>`  clubhouse-telemetry/catch-must-report
+
+/private/tmp/mini4011-actions-read/src/main/services/annex-server.test.ts
+    760:95   warning  Unexpected any. Specify a different type                                                 @typescript-eslint/no-explicit-any
+    765:153  warning  Unexpected any. Specify a different type                                                 @typescript-eslint/no-explicit-any
+    771:167  warning  Unexpected any. Specify a different type                                                 @typescript-eslint/no-explicit-any
+    782:79   warning  Unexpected any. Specify a different type                                                 @typescript-eslint/no-explicit-any
+    789:10   warning  Unexpected any. Specify a different type                                                 @typescript-eslint/no-explicit-any
+    793:10   warning  Unexpected any. Specify a different type                                                 @typescript-eslint/no-explicit-any
+    797:147  warning  Unexpected any. Specify a different type                                                 @typescript-eslint/no-explicit-any
+    798:129  warning  Unexpected any. Specify a different type                                                 @typescript-eslint/no-explicit-any
+   1595:113  warning  Unexpected any. Specify a different type                                                 @typescript-eslint/no-explicit-any
+   1822:85   warning  Unexpected any. Specify a different type                                                 @typescript-eslint/no-explicit-any
+   1838:87   warning  Unexpected any. Specify a different type                                                 @typescript-eslint/no-explicit-any
+   2639:72   warning  Unexpected any. Specify a different type                                                 @typescript-eslint/no-explicit-any
+   3020:94   warning  Unexpected any. Specify a different type                                                 @typescript-eslint/no-explicit-any
+   3021:65   warning  Unexpected any. Specify a different type                                                 @typescript-eslint/no-explicit-any
+   3046:91   warning  Unexpected any. Specify a different type                                                 @typescript-eslint/no-explicit-any
+   3075:71   warning  Unexpected any. Specify a different type                                                 @typescript-eslint/no-explicit-any
+   3459:94   warning  Unexpected any. Specify a different type                                                 @typescript-eslint/no-explicit-any
+   3460:107  warning  Unexpected any. Specify a different type                                                 @typescript-eslint/no-explicit-any
+   3463:12   warning  Unexpected any. Specify a different type                                                 @typescript-eslint/no-explicit-any
+   3467:95   warning  Unexpected any. Specify a different type                                                 @typescript-eslint/no-explicit-any
+   3467:131  warning  Unexpected any. Specify a different type                                                 @typescript-eslint/no-explicit-any
+   3488:72   warning  Unexpected any. Specify a different type                                                 @typescript-eslint/no-explicit-any
+   3520:91   warning  Unexpected any. Specify a different type                                                 @typescript-eslint/no-explicit-any
+   3523:57   warning  Unexpected any. Specify a different type                                                 @typescript-eslint/no-explicit-any
+   3551:12   warning  Unexpected any. Specify a different type                                                 @typescript-eslint/no-explicit-any
+   3581:94   warning  Unexpected any. Specify a different type                                                 @typescript-eslint/no-explicit-any
+   3585:12   warning  Unexpected any. Specify a different type                                                 @typescript-eslint/no-explicit-any
+   3587:121  warning  Unexpected any. Specify a different type                                                 @typescript-eslint/no-explicit-any
+   3674:94   warning  Unexpected any. Specify a different type                                                 @typescript-eslint/no-explicit-any
+   3675:138  warning  Unexpected any. Specify a different type                                                 @typescript-eslint/no-explicit-any
+   3760:78   warning  Unexpected any. Specify a different type                                                 @typescript-eslint/no-explicit-any
+   3827:85   warning  Unexpected any. Specify a different type                                                 @typescript-eslint/no-explicit-any
+   3838:65   warning  Unexpected any. Specify a different type                                                 @typescript-eslint/no-explicit-any
+   3842:12   warning  Unexpected any. Specify a different type                                                 @typescript-eslint/no-explicit-any
+   3856:50   warning  Unexpected any. Specify a different type                                                 @typescript-eslint/no-explicit-any
+   3857:74   warning  Unexpected any. Specify a different type                                                 @typescript-eslint/no-explicit-any
+   4295:88   warning  Unexpected any. Specify a different type                                                 @typescript-eslint/no-explicit-any
+   4298:76   warning  Unexpected any. Specify a different type                                                 @typescript-eslint/no-explicit-any
+   4901:104  warning  Unexpected any. Specify a different type                                                 @typescript-eslint/no-explicit-any
+   4904:12   warning  Unexpected any. Specify a different type                                                 @typescript-eslint/no-explicit-any
+   4912:50   warning  Unexpected any. Specify a different type                                                 @typescript-eslint/no-explicit-any
+   4913:74   warning  Unexpected any. Specify a different type                                                 @typescript-eslint/no-explicit-any
+   4935:50   warning  Unexpected any. Specify a different type                                                 @typescript-eslint/no-explicit-any
+   4943:62   warning  Unexpected any. Specify a different type                                                 @typescript-eslint/no-explicit-any
+   5005:50   warning  Unexpected any. Specify a different type                                                 @typescript-eslint/no-explicit-any
+   5293:92   warning  Unexpected any. Specify a different type                                                 @typescript-eslint/no-explicit-any
+   5663:109  warning  Unexpected any. Specify a different type                                                 @typescript-eslint/no-explicit-any
+   5664:136  warning  Unexpected any. Specify a different type                                                 @typescript-eslint/no-explicit-any
+   5685:109  warning  Unexpected any. Specify a different type                                                 @typescript-eslint/no-explicit-any
+   5686:136  warning  Unexpected any. Specify a different type                                                 @typescript-eslint/no-explicit-any
+   5695:12   warning  Unexpected any. Specify a different type                                                 @typescript-eslint/no-explicit-any
+   5712:109  warning  Unexpected any. Specify a different type                                                 @typescript-eslint/no-explicit-any
+   5713:136  warning  Unexpected any. Specify a different type                                                 @typescript-eslint/no-explicit-any
+   5724:109  warning  Unexpected any. Specify a different type                                                 @typescript-eslint/no-explicit-any
+   5737:109  warning  Unexpected any. Specify a different type                                                 @typescript-eslint/no-explicit-any
+   5738:136  warning  Unexpected any. Specify a different type                                                 @typescript-eslint/no-explicit-any
+   5748:130  warning  Unexpected any. Specify a different type                                                 @typescript-eslint/no-explicit-any
+   5758:109  warning  Unexpected any. Specify a different type                                                 @typescript-eslint/no-explicit-any
+   5759:136  warning  Unexpected any. Specify a different type                                                 @typescript-eslint/no-explicit-any
+   5762:88   warning  Unexpected any. Specify a different type                                                 @typescript-eslint/no-explicit-any
+   5766:76   warning  Unexpected any. Specify a different type                                                 @typescript-eslint/no-explicit-any
+   5773:76   warning  Unexpected any. Specify a different type                                                 @typescript-eslint/no-explicit-any
+   5815:109  warning  Unexpected any. Specify a different type                                                 @typescript-eslint/no-explicit-any
+   5816:136  warning  Unexpected any. Specify a different type                                                 @typescript-eslint/no-explicit-any
+   5818:113  warning  Unexpected any. Specify a different type                                                 @typescript-eslint/no-explicit-any
+   5826:41   warning  Unexpected any. Specify a different type                                                 @typescript-eslint/no-explicit-any
+   5829:38   warning  Unexpected any. Specify a different type                                                 @typescript-eslint/no-explicit-any
+   5870:45   warning  Unexpected any. Specify a different type                                                 @typescript-eslint/no-explicit-any
+   5882:109  warning  Unexpected any. Specify a different type                                                 @typescript-eslint/no-explicit-any
+   5883:136  warning  Unexpected any. Specify a different type                                                 @typescript-eslint/no-explicit-any
+   5887:109  warning  Unexpected any. Specify a different type                                                 @typescript-eslint/no-explicit-any
+   5900:90   warning  Unexpected any. Specify a different type                                                 @typescript-eslint/no-explicit-any
+   5946:89   warning  Unexpected any. Specify a different type                                                 @typescript-eslint/no-explicit-any
+   5997:148  warning  Unexpected any. Specify a different type                                                 @typescript-eslint/no-explicit-any
+   6052:117  warning  Unexpected any. Specify a different type                                                 @typescript-eslint/no-explicit-any
+   6053:136  warning  Unexpected any. Specify a different type                                                 @typescript-eslint/no-explicit-any
+   6054:114  warning  Unexpected any. Specify a different type                                                 @typescript-eslint/no-explicit-any
+   6127:55   warning  Unexpected any. Specify a different type                                                 @typescript-eslint/no-explicit-any
+   6128:61   warning  Unexpected any. Specify a different type                                                 @typescript-eslint/no-explicit-any
+   6134:58   warning  Unexpected any. Specify a different type                                                 @typescript-eslint/no-explicit-any
+   6135:64   warning  Unexpected any. Specify a different type                                                 @typescript-eslint/no-explicit-any
+   6156:134  warning  Unexpected any. Specify a different type                                                 @typescript-eslint/no-explicit-any
+   6163:37   warning  Unexpected any. Specify a different type                                                 @typescript-eslint/no-explicit-any
+   6172:136  warning  Unexpected any. Specify a different type                                                 @typescript-eslint/no-explicit-any
+   6175:100  warning  Unexpected any. Specify a different type                                                 @typescript-eslint/no-explicit-any
+   6203:43   warning  Unexpected any. Specify a different type                                                 @typescript-eslint/no-explicit-any
+   6273:152  warning  Unexpected any. Specify a different type                                                 @typescript-eslint/no-explicit-any
+   6419:114  warning  Unexpected any. Specify a different type                                                 @typescript-eslint/no-explicit-any
+   6420:87   warning  Unexpected any. Specify a different type                                                 @typescript-eslint/no-explicit-any
+   6830:197  warning  Unexpected any. Specify a different type                                                 @typescript-eslint/no-explicit-any
+   6838:220  warning  Unexpected any. Specify a different type                                                 @typescript-eslint/no-explicit-any
+   6915:108  warning  Unexpected any. Specify a different type                                                 @typescript-eslint/no-explicit-any
+   6934:142  warning  Unexpected any. Specify a different type                                                 @typescript-eslint/no-explicit-any
+   7418:118  warning  Unexpected any. Specify a different type                                                 @typescript-eslint/no-explicit-any
+   7475:81   warning  Unexpected any. Specify a different type                                                 @typescript-eslint/no-explicit-any
+   7488:76   warning  Unexpected any. Specify a different type                                                 @typescript-eslint/no-explicit-any
+   7504:76   warning  Unexpected any. Specify a different type                                                 @typescript-eslint/no-explicit-any
+   7518:91   warning  Unexpected any. Specify a different type                                                 @typescript-eslint/no-explicit-any
+   7519:99   warning  Unexpected any. Specify a different type                                                 @typescript-eslint/no-explicit-any
+   7550:72   warning  Unexpected any. Specify a different type                                                 @typescript-eslint/no-explicit-any
+   7565:81   warning  Unexpected any. Specify a different type                                                 @typescript-eslint/no-explicit-any
+   7580:91   warning  Unexpected any. Specify a different type                                                 @typescript-eslint/no-explicit-any
+   7582:106  warning  Unexpected any. Specify a different type                                                 @typescript-eslint/no-explicit-any
+   7610:14   warning  Unexpected any. Specify a different type                                                 @typescript-eslint/no-explicit-any
+   7654:14   warning  Unexpected any. Specify a different type                                                 @typescript-eslint/no-explicit-any
+   7676:109  warning  Unexpected any. Specify a different type                                                 @typescript-eslint/no-explicit-any
+   7695:86   warning  Unexpected any. Specify a different type                                                 @typescript-eslint/no-explicit-any
+   7905:14   warning  Unexpected any. Specify a different type                                                 @typescript-eslint/no-explicit-any
+   7999:94   warning  Unexpected any. Specify a different type                                                 @typescript-eslint/no-explicit-any
+   8014:107  warning  Unexpected any. Specify a different type                                                 @typescript-eslint/no-explicit-any
+   8135:14   warning  Unexpected any. Specify a different type                                                 @typescript-eslint/no-explicit-any
+   8165:91   warning  Unexpected any. Specify a different type                                                 @typescript-eslint/no-explicit-any
+   8200:14   warning  Unexpected any. Specify a different type                                                 @typescript-eslint/no-explicit-any
+   8231:14   warning  Unexpected any. Specify a different type                                                 @typescript-eslint/no-explicit-any
+   8258:91   warning  Unexpected any. Specify a different type                                                 @typescript-eslint/no-explicit-any
+   8547:12   warning  Unexpected any. Specify a different type                                                 @typescript-eslint/no-explicit-any
+   8565:12   warning  Unexpected any. Specify a different type                                                 @typescript-eslint/no-explicit-any
+   8568:12   warning  Unexpected any. Specify a different type                                                 @typescript-eslint/no-explicit-any
+   8612:91   warning  Unexpected any. Specify a different type                                                 @typescript-eslint/no-explicit-any
+   8629:91   warning  Unexpected any. Specify a different type                                                 @typescript-eslint/no-explicit-any
+   8646:91   warning  Unexpected any. Specify a different type                                                 @typescript-eslint/no-explicit-any
+   8691:12   warning  Unexpected any. Specify a different type                                                 @typescript-eslint/no-explicit-any
+   8763:96   warning  Unexpected any. Specify a different type                                                 @typescript-eslint/no-explicit-any
+   8765:117  warning  Unexpected any. Specify a different type                                                 @typescript-eslint/no-explicit-any
+   8775:94   warning  Unexpected any. Specify a different type                                                 @typescript-eslint/no-explicit-any
+   8802:96   warning  Unexpected any. Specify a different type                                                 @typescript-eslint/no-explicit-any
+   8803:117  warning  Unexpected any. Specify a different type                                                 @typescript-eslint/no-explicit-any
+   8805:126  warning  Unexpected any. Specify a different type                                                 @typescript-eslint/no-explicit-any
+   8907:110  warning  Unexpected any. Specify a different type                                                 @typescript-eslint/no-explicit-any
+   8933:140  warning  Unexpected any. Specify a different type                                                 @typescript-eslint/no-explicit-any
+   9070:130  warning  Unexpected any. Specify a different type                                                 @typescript-eslint/no-explicit-any
+   9119:132  warning  Unexpected any. Specify a different type                                                 @typescript-eslint/no-explicit-any
+   9133:133  warning  Unexpected any. Specify a different type                                                 @typescript-eslint/no-explicit-any
+   9175:96   warning  Unexpected any. Specify a different type                                                 @typescript-eslint/no-explicit-any
+   9418:16   warning  Unexpected any. Specify a different type                                                 @typescript-eslint/no-explicit-any
+   9421:16   warning  Unexpected any. Specify a different type                                                 @typescript-eslint/no-explicit-any
+   9484:94   warning  Unexpected any. Specify a different type                                                 @typescript-eslint/no-explicit-any
+  10165:91   warning  Unexpected any. Specify a different type                                                 @typescript-eslint/no-explicit-any
+  10166:134  warning  Unexpected any. Specify a different type                                                 @typescript-eslint/no-explicit-any
+  10568:94   warning  Unexpected any. Specify a different type                                                 @typescript-eslint/no-explicit-any
+  10908:115  warning  Unexpected any. Specify a different type                                                 @typescript-eslint/no-explicit-any
+  11055:56   warning  Unexpected any. Specify a different type                                                 @typescript-eslint/no-explicit-any
+  11072:68   warning  Unexpected any. Specify a different type                                                 @typescript-eslint/no-explicit-any
+  11192:81   warning  Unexpected any. Specify a different type                                                 @typescript-eslint/no-explicit-any
+  11196:12   warning  Unexpected any. Specify a different type                                                 @typescript-eslint/no-explicit-any
+  11214:81   warning  Unexpected any. Specify a different type                                                 @typescript-eslint/no-explicit-any
+  11237:58   warning  Unexpected any. Specify a different type                                                 @typescript-eslint/no-explicit-any
+  11444:81   warning  Unexpected any. Specify a different type                                                 @typescript-eslint/no-explicit-any
+  11457:62   warning  Unexpected any. Specify a different type                                                 @typescript-eslint/no-explicit-any
+  11470:62   warning  Unexpected any. Specify a different type                                                 @typescript-eslint/no-explicit-any
+  11492:62   warning  Unexpected any. Specify a different type                                                 @typescript-eslint/no-explicit-any
+  11513:62   warning  Unexpected any. Specify a different type                                                 @typescript-eslint/no-explicit-any
+  11519:12   warning  Unexpected any. Specify a different type                                                 @typescript-eslint/no-explicit-any
+  11761:77   warning  Unexpected any. Specify a different type                                                 @typescript-eslint/no-explicit-any
+  11897:7    warning  Unused eslint-disable directive (no problems were reported from 'no-restricted-syntax')
+  11914:7    warning  Unused eslint-disable directive (no problems were reported from 'no-restricted-syntax')
+  11929:7    warning  Unused eslint-disable directive (no problems were reported from 'no-restricted-syntax')
+  11953:7    warning  Unused eslint-disable directive (no problems were reported from 'no-restricted-syntax')
+  11979:7    warning  Unused eslint-disable directive (no problems were reported from 'no-restricted-syntax')
+  12010:7    warning  Unused eslint-disable directive (no problems were reported from 'no-restricted-syntax')
+  12232:91   warning  Unexpected any. Specify a different type                                                 @typescript-eslint/no-explicit-any
+  12234:68   warning  Unexpected any. Specify a different type                                                 @typescript-eslint/no-explicit-any
+  12358:69   warning  Unexpected any. Specify a different type                                                 @typescript-eslint/no-explicit-any
+  12373:7    warning  Unused eslint-disable directive (no problems were reported from 'no-restricted-syntax')
+  12382:7    warning  Unused eslint-disable directive (no problems were reported from 'no-restricted-syntax')
+  12397:7    warning  Unused eslint-disable directive (no problems were reported from 'no-restricted-syntax')
+  12485:94   warning  Unexpected any. Specify a different type                                                 @typescript-eslint/no-explicit-any
+  12507:51   warning  Unexpected any. Specify a different type                                                 @typescript-eslint/no-explicit-any
+  12519:51   warning  Unexpected any. Specify a different type                                                 @typescript-eslint/no-explicit-any
+  12534:49   warning  Unexpected any. Specify a different type                                                 @typescript-eslint/no-explicit-any
+  12545:51   warning  Unexpected any. Specify a different type                                                 @typescript-eslint/no-explicit-any
+  12555:51   warning  Unexpected any. Specify a different type                                                 @typescript-eslint/no-explicit-any
+  12566:49   warning  Unexpected any. Specify a different type                                                 @typescript-eslint/no-explicit-any
+  12577:7    warning  Unused eslint-disable directive (no problems were reported from 'no-restricted-syntax')
+  12601:14   warning  Unexpected any. Specify a different type                                                 @typescript-eslint/no-explicit-any
+  12644:14   warning  Unexpected any. Specify a different type                                                 @typescript-eslint/no-explicit-any
+  12680:7    warning  Unused eslint-disable directive (no problems were reported from 'no-restricted-syntax')
+  12724:7    warning  Unused eslint-disable directive (no problems were reported from 'no-restricted-syntax')
+  12755:12   warning  Unexpected any. Specify a different type                                                 @typescript-eslint/no-explicit-any
+  12758:125  warning  Unexpected any. Specify a different type                                                 @typescript-eslint/no-explicit-any
+  12784:12   warning  Unexpected any. Specify a different type                                                 @typescript-eslint/no-explicit-any
+  12787:125  warning  Unexpected any. Specify a different type                                                 @typescript-eslint/no-explicit-any
+  12817:36   warning  Unexpected any. Specify a different type                                                 @typescript-eslint/no-explicit-any
+  12819:21   warning  Unexpected any. Specify a different type                                                 @typescript-eslint/no-explicit-any
+  12827:13   warning  Unexpected any. Specify a different type                                                 @typescript-eslint/no-explicit-any
+  12853:188  warning  Unexpected any. Specify a different type                                                 @typescript-eslint/no-explicit-any
+  12855:108  warning  Unexpected any. Specify a different type                                                 @typescript-eslint/no-explicit-any
+  12867:114  warning  Unexpected any. Specify a different type                                                 @typescript-eslint/no-explicit-any
+  12870:75   warning  Unexpected any. Specify a different type                                                 @typescript-eslint/no-explicit-any
+  12903:36   warning  Unexpected any. Specify a different type                                                 @typescript-eslint/no-explicit-any
+  12905:21   warning  Unexpected any. Specify a different type                                                 @typescript-eslint/no-explicit-any
+  12910:42   warning  Unexpected any. Specify a different type                                                 @typescript-eslint/no-explicit-any
+  12916:75   warning  Unexpected any. Specify a different type                                                 @typescript-eslint/no-explicit-any
+  12940:77   warning  Unexpected any. Specify a different type                                                 @typescript-eslint/no-explicit-any
+  12961:111  warning  Unexpected any. Specify a different type                                                 @typescript-eslint/no-explicit-any
+  12979:77   warning  Unexpected any. Specify a different type                                                 @typescript-eslint/no-explicit-any
+  13038:131  warning  Unexpected any. Specify a different type                                                 @typescript-eslint/no-explicit-any
+  13043:193  warning  Unexpected any. Specify a different type                                                 @typescript-eslint/no-explicit-any
+  13052:131  warning  Unexpected any. Specify a different type                                                 @typescript-eslint/no-explicit-any
+  13075:151  warning  Unexpected any. Specify a different type                                                 @typescript-eslint/no-explicit-any
+  13091:29   warning  Unexpected any. Specify a different type                                                 @typescript-eslint/no-explicit-any
+  13100:29   warning  Unexpected any. Specify a different type                                                 @typescript-eslint/no-explicit-any
+  13103:149  warning  Unexpected any. Specify a different type                                                 @typescript-eslint/no-explicit-any
+  13111:131  warning  Unexpected any. Specify a different type                                                 @typescript-eslint/no-explicit-any
+  13114:136  warning  Unexpected any. Specify a different type                                                 @typescript-eslint/no-explicit-any
+  13118:149  warning  Unexpected any. Specify a different type                                                 @typescript-eslint/no-explicit-any
+  13120:98   warning  Unexpected any. Specify a different type                                                 @typescript-eslint/no-explicit-any
+  13140:117  warning  Unexpected any. Specify a different type                                                 @typescript-eslint/no-explicit-any
+  13141:136  warning  Unexpected any. Specify a different type                                                 @typescript-eslint/no-explicit-any
+  13149:104  warning  Unexpected any. Specify a different type                                                 @typescript-eslint/no-explicit-any
+  13160:117  warning  Unexpected any. Specify a different type                                                 @typescript-eslint/no-explicit-any
+  13161:136  warning  Unexpected any. Specify a different type                                                 @typescript-eslint/no-explicit-any
+  13186:117  warning  Unexpected any. Specify a different type                                                 @typescript-eslint/no-explicit-any
+  13187:136  warning  Unexpected any. Specify a different type                                                 @typescript-eslint/no-explicit-any
+  13188:128  warning  Unexpected any. Specify a different type                                                 @typescript-eslint/no-explicit-any
+  13192:98   warning  Unexpected any. Specify a different type                                                 @typescript-eslint/no-explicit-any
+  13193:92   warning  Unexpected any. Specify a different type                                                 @typescript-eslint/no-explicit-any
+  13206:127  warning  Unexpected any. Specify a different type                                                 @typescript-eslint/no-explicit-any
+  13398:127  warning  Unexpected any. Specify a different type                                                 @typescript-eslint/no-explicit-any
+  13405:45   warning  Unexpected any. Specify a different type                                                 @typescript-eslint/no-explicit-any
+  13413:36   warning  Unexpected any. Specify a different type                                                 @typescript-eslint/no-explicit-any
+  13881:55   warning  Unexpected any. Specify a different type                                                 @typescript-eslint/no-explicit-any
+  13881:81   warning  Unexpected any. Specify a different type                                                 @typescript-eslint/no-explicit-any
+  13899:67   warning  Unexpected any. Specify a different type                                                 @typescript-eslint/no-explicit-any
+  13900:114  warning  Unexpected any. Specify a different type                                                 @typescript-eslint/no-explicit-any
+  13901:87   warning  Unexpected any. Specify a different type                                                 @typescript-eslint/no-explicit-any
+  13908:69   warning  Unexpected any. Specify a different type                                                 @typescript-eslint/no-explicit-any
+  13913:117  warning  Unexpected any. Specify a different type                                                 @typescript-eslint/no-explicit-any
+  13914:88   warning  Unexpected any. Specify a different type                                                 @typescript-eslint/no-explicit-any
+  13932:67   warning  Unexpected any. Specify a different type                                                 @typescript-eslint/no-explicit-any
+  13933:114  warning  Unexpected any. Specify a different type                                                 @typescript-eslint/no-explicit-any
+  13934:105  warning  Unexpected any. Specify a different type                                                 @typescript-eslint/no-explicit-any
+  13935:113  warning  Unexpected any. Specify a different type                                                 @typescript-eslint/no-explicit-any
+  13985:65   warning  Unexpected any. Specify a different type                                                 @typescript-eslint/no-explicit-any
+  13986:136  warning  Unexpected any. Specify a different type                                                 @typescript-eslint/no-explicit-any
+  13988:235  warning  Unexpected any. Specify a different type                                                 @typescript-eslint/no-explicit-any
+  14004:65   warning  Unexpected any. Specify a different type                                                 @typescript-eslint/no-explicit-any
+  14006:76   warning  Unexpected any. Specify a different type                                                 @typescript-eslint/no-explicit-any
+  14009:38   warning  Unexpected any. Specify a different type                                                 @typescript-eslint/no-explicit-any
+  14023:79   warning  Unexpected any. Specify a different type                                                 @typescript-eslint/no-explicit-any
+  14025:143  warning  Unexpected any. Specify a different type                                                 @typescript-eslint/no-explicit-any
+  14036:65   warning  Unexpected any. Specify a different type                                                 @typescript-eslint/no-explicit-any
+  14045:65   warning  Unexpected any. Specify a different type                                                 @typescript-eslint/no-explicit-any
+  14069:69   warning  Unexpected any. Specify a different type                                                 @typescript-eslint/no-explicit-any
+  14117:114  warning  Unexpected any. Specify a different type                                                 @typescript-eslint/no-explicit-any
+  14124:65   warning  Unexpected any. Specify a different type                                                 @typescript-eslint/no-explicit-any
+  14129:140  warning  Unexpected any. Specify a different type                                                 @typescript-eslint/no-explicit-any
+  14143:65   warning  Unexpected any. Specify a different type                                                 @typescript-eslint/no-explicit-any
+  14145:153  warning  Unexpected any. Specify a different type                                                 @typescript-eslint/no-explicit-any
+  14163:67   warning  Unexpected any. Specify a different type                                                 @typescript-eslint/no-explicit-any
+  14180:67   warning  Unexpected any. Specify a different type                                                 @typescript-eslint/no-explicit-any
+  14184:119  warning  Unexpected any. Specify a different type                                                 @typescript-eslint/no-explicit-any
+  14202:67   warning  Unexpected any. Specify a different type                                                 @typescript-eslint/no-explicit-any
+  14206:125  warning  Unexpected any. Specify a different type                                                 @typescript-eslint/no-explicit-any
+  14234:96   warning  Unexpected any. Specify a different type                                                 @typescript-eslint/no-explicit-any
+  14603:69   warning  Unexpected any. Specify a different type                                                 @typescript-eslint/no-explicit-any
+  14680:35   warning  Unexpected any. Specify a different type                                                 @typescript-eslint/no-explicit-any
+  14681:118  warning  Unexpected any. Specify a different type                                                 @typescript-eslint/no-explicit-any
+  14713:55   warning  Unexpected any. Specify a different type                                                 @typescript-eslint/no-explicit-any
+  14714:58   warning  Unexpected any. Specify a different type                                                 @typescript-eslint/no-explicit-any
+  14802:58   warning  Unexpected any. Specify a different type                                                 @typescript-eslint/no-explicit-any
+  14803:61   warning  Unexpected any. Specify a different type                                                 @typescript-eslint/no-explicit-any
+  14884:168  warning  Unexpected any. Specify a different type                                                 @typescript-eslint/no-explicit-any
+  14962:58   warning  Unexpected any. Specify a different type                                                 @typescript-eslint/no-explicit-any
+  14963:61   warning  Unexpected any. Specify a different type                                                 @typescript-eslint/no-explicit-any
+  15019:68   warning  Unexpected any. Specify a different type                                                 @typescript-eslint/no-explicit-any
+  15127:87   warning  Unexpected any. Specify a different type                                                 @typescript-eslint/no-explicit-any
+  15168:16   warning  Unexpected any. Specify a different type                                                 @typescript-eslint/no-explicit-any
+  15177:16   warning  Unexpected any. Specify a different type                                                 @typescript-eslint/no-explicit-any
+  15185:14   warning  Unexpected any. Specify a different type                                                 @typescript-eslint/no-explicit-any
+  15297:67   warning  Unexpected any. Specify a different type                                                 @typescript-eslint/no-explicit-any
+  15304:32   warning  Unexpected any. Specify a different type                                                 @typescript-eslint/no-explicit-any
+  15411:10   warning  Unexpected any. Specify a different type                                                 @typescript-eslint/no-explicit-any
+
+/private/tmp/mini4011-actions-read/src/main/services/annex-server.ts
+   289:5    warning  This catch swallows the error. Report it (tel.exception / tel.event, or a ui.action_failed event), rethrow it, or add `// telemetry-exempt: <reason>`  clubhouse-telemetry/catch-must-report
+   409:5    warning  This catch swallows the error. Report it (tel.exception / tel.event, or a ui.action_failed event), rethrow it, or add `// telemetry-exempt: <reason>`  clubhouse-telemetry/catch-must-report
+   695:40   warning  This catch swallows the error. Report it (tel.exception / tel.event, or a ui.action_failed event), rethrow it, or add `// telemetry-exempt: <reason>`  clubhouse-telemetry/catch-must-report
+   701:5    warning  This catch swallows the error. Report it (tel.exception / tel.event, or a ui.action_failed event), rethrow it, or add `// telemetry-exempt: <reason>`  clubhouse-telemetry/catch-must-report
+  1096:5    warning  This catch swallows the error. Report it (tel.exception / tel.event, or a ui.action_failed event), rethrow it, or add `// telemetry-exempt: <reason>`  clubhouse-telemetry/catch-must-report
+  1110:7    warning  This catch swallows the error. Report it (tel.exception / tel.event, or a ui.action_failed event), rethrow it, or add `// telemetry-exempt: <reason>`  clubhouse-telemetry/catch-must-report
+  1240:5    warning  This catch swallows the error. Report it (tel.exception / tel.event, or a ui.action_failed event), rethrow it, or add `// telemetry-exempt: <reason>`  clubhouse-telemetry/catch-must-report
+  1432:63   warning  Unexpected any. Specify a different type                                                                                                               @typescript-eslint/no-explicit-any
+  1435:5    warning  This catch swallows the error. Report it (tel.exception / tel.event, or a ui.action_failed event), rethrow it, or add `// telemetry-exempt: <reason>`  clubhouse-telemetry/catch-must-report
+  1494:7    warning  This catch swallows the error. Report it (tel.exception / tel.event, or a ui.action_failed event), rethrow it, or add `// telemetry-exempt: <reason>`  clubhouse-telemetry/catch-must-report
+  1587:5    warning  This catch swallows the error. Report it (tel.exception / tel.event, or a ui.action_failed event), rethrow it, or add `// telemetry-exempt: <reason>`  clubhouse-telemetry/catch-must-report
+  1999:5    warning  This catch swallows the error. Report it (tel.exception / tel.event, or a ui.action_failed event), rethrow it, or add `// telemetry-exempt: <reason>`  clubhouse-telemetry/catch-must-report
+  2050:9    warning  This catch swallows the error. Report it (tel.exception / tel.event, or a ui.action_failed event), rethrow it, or add `// telemetry-exempt: <reason>`  clubhouse-telemetry/catch-must-report
+  2344:26   warning  This catch swallows the error. Report it (tel.exception / tel.event, or a ui.action_failed event), rethrow it, or add `// telemetry-exempt: <reason>`  clubhouse-telemetry/catch-must-report
+  2701:5    warning  This catch swallows the error. Report it (tel.exception / tel.event, or a ui.action_failed event), rethrow it, or add `// telemetry-exempt: <reason>`  clubhouse-telemetry/catch-must-report
+  2829:5    warning  This catch swallows the error. Report it (tel.exception / tel.event, or a ui.action_failed event), rethrow it, or add `// telemetry-exempt: <reason>`  clubhouse-telemetry/catch-must-report
+  2942:5    warning  This catch swallows the error. Report it (tel.exception / tel.event, or a ui.action_failed event), rethrow it, or add `// telemetry-exempt: <reason>`  clubhouse-telemetry/catch-must-report
+  3171:5    warning  This catch swallows the error. Report it (tel.exception / tel.event, or a ui.action_failed event), rethrow it, or add `// telemetry-exempt: <reason>`  clubhouse-telemetry/catch-must-report
+  3205:5    warning  This catch swallows the error. Report it (tel.exception / tel.event, or a ui.action_failed event), rethrow it, or add `// telemetry-exempt: <reason>`  clubhouse-telemetry/catch-must-report
+  3367:5    warning  This catch swallows the error. Report it (tel.exception / tel.event, or a ui.action_failed event), rethrow it, or add `// telemetry-exempt: <reason>`  clubhouse-telemetry/catch-must-report
+  3483:69   warning  Unexpected any. Specify a different type                                                                                                               @typescript-eslint/no-explicit-any
+  3490:7    warning  This catch swallows the error. Report it (tel.exception / tel.event, or a ui.action_failed event), rethrow it, or add `// telemetry-exempt: <reason>`  clubhouse-telemetry/catch-must-report
+  3508:7    warning  This catch swallows the error. Report it (tel.exception / tel.event, or a ui.action_failed event), rethrow it, or add `// telemetry-exempt: <reason>`  clubhouse-telemetry/catch-must-report
+  3545:7    warning  This catch swallows the error. Report it (tel.exception / tel.event, or a ui.action_failed event), rethrow it, or add `// telemetry-exempt: <reason>`  clubhouse-telemetry/catch-must-report
+  3560:5    warning  This catch swallows the error. Report it (tel.exception / tel.event, or a ui.action_failed event), rethrow it, or add `// telemetry-exempt: <reason>`  clubhouse-telemetry/catch-must-report
+  3586:7    warning  This catch swallows the error. Report it (tel.exception / tel.event, or a ui.action_failed event), rethrow it, or add `// telemetry-exempt: <reason>`  clubhouse-telemetry/catch-must-report
+  3595:5    warning  This catch swallows the error. Report it (tel.exception / tel.event, or a ui.action_failed event), rethrow it, or add `// telemetry-exempt: <reason>`  clubhouse-telemetry/catch-must-report
+  3621:5    warning  This catch swallows the error. Report it (tel.exception / tel.event, or a ui.action_failed event), rethrow it, or add `// telemetry-exempt: <reason>`  clubhouse-telemetry/catch-must-report
+  3627:5    warning  This catch swallows the error. Report it (tel.exception / tel.event, or a ui.action_failed event), rethrow it, or add `// telemetry-exempt: <reason>`  clubhouse-telemetry/catch-must-report
+  3648:7    warning  This catch swallows the error. Report it (tel.exception / tel.event, or a ui.action_failed event), rethrow it, or add `// telemetry-exempt: <reason>`  clubhouse-telemetry/catch-must-report
+  3675:7    warning  This catch swallows the error. Report it (tel.exception / tel.event, or a ui.action_failed event), rethrow it, or add `// telemetry-exempt: <reason>`  clubhouse-telemetry/catch-must-report
+  3691:5    warning  This catch swallows the error. Report it (tel.exception / tel.event, or a ui.action_failed event), rethrow it, or add `// telemetry-exempt: <reason>`  clubhouse-telemetry/catch-must-report
+  3799:7    warning  This catch swallows the error. Report it (tel.exception / tel.event, or a ui.action_failed event), rethrow it, or add `// telemetry-exempt: <reason>`  clubhouse-telemetry/catch-must-report
+  3825:5    warning  This catch swallows the error. Report it (tel.exception / tel.event, or a ui.action_failed event), rethrow it, or add `// telemetry-exempt: <reason>`  clubhouse-telemetry/catch-must-report
+  3859:7    warning  This catch swallows the error. Report it (tel.exception / tel.event, or a ui.action_failed event), rethrow it, or add `// telemetry-exempt: <reason>`  clubhouse-telemetry/catch-must-report
+  3869:5    warning  This catch swallows the error. Report it (tel.exception / tel.event, or a ui.action_failed event), rethrow it, or add `// telemetry-exempt: <reason>`  clubhouse-telemetry/catch-must-report
+  3905:9    warning  This catch swallows the error. Report it (tel.exception / tel.event, or a ui.action_failed event), rethrow it, or add `// telemetry-exempt: <reason>`  clubhouse-telemetry/catch-must-report
+  3907:5    warning  This catch swallows the error. Report it (tel.exception / tel.event, or a ui.action_failed event), rethrow it, or add `// telemetry-exempt: <reason>`  clubhouse-telemetry/catch-must-report
+  4012:3    warning  This catch swallows the error. Report it (tel.exception / tel.event, or a ui.action_failed event), rethrow it, or add `// telemetry-exempt: <reason>`  clubhouse-telemetry/catch-must-report
+  4027:3    warning  This catch swallows the error. Report it (tel.exception / tel.event, or a ui.action_failed event), rethrow it, or add `// telemetry-exempt: <reason>`  clubhouse-telemetry/catch-must-report
+  4057:5    warning  This catch swallows the error. Report it (tel.exception / tel.event, or a ui.action_failed event), rethrow it, or add `// telemetry-exempt: <reason>`  clubhouse-telemetry/catch-must-report
+  4093:5    warning  This catch swallows the error. Report it (tel.exception / tel.event, or a ui.action_failed event), rethrow it, or add `// telemetry-exempt: <reason>`  clubhouse-telemetry/catch-must-report
+  4118:5    warning  This catch swallows the error. Report it (tel.exception / tel.event, or a ui.action_failed event), rethrow it, or add `// telemetry-exempt: <reason>`  clubhouse-telemetry/catch-must-report
+  4134:5    warning  This catch swallows the error. Report it (tel.exception / tel.event, or a ui.action_failed event), rethrow it, or add `// telemetry-exempt: <reason>`  clubhouse-telemetry/catch-must-report
+  4152:5    warning  This catch swallows the error. Report it (tel.exception / tel.event, or a ui.action_failed event), rethrow it, or add `// telemetry-exempt: <reason>`  clubhouse-telemetry/catch-must-report
+  4171:5    warning  This catch swallows the error. Report it (tel.exception / tel.event, or a ui.action_failed event), rethrow it, or add `// telemetry-exempt: <reason>`  clubhouse-telemetry/catch-must-report
+  4189:5    warning  This catch swallows the error. Report it (tel.exception / tel.event, or a ui.action_failed event), rethrow it, or add `// telemetry-exempt: <reason>`  clubhouse-telemetry/catch-must-report
+  4208:5    warning  This catch swallows the error. Report it (tel.exception / tel.event, or a ui.action_failed event), rethrow it, or add `// telemetry-exempt: <reason>`  clubhouse-telemetry/catch-must-report
+  4329:5    warning  This catch swallows the error. Report it (tel.exception / tel.event, or a ui.action_failed event), rethrow it, or add `// telemetry-exempt: <reason>`  clubhouse-telemetry/catch-must-report
+  4394:9    warning  This catch swallows the error. Report it (tel.exception / tel.event, or a ui.action_failed event), rethrow it, or add `// telemetry-exempt: <reason>`  clubhouse-telemetry/catch-must-report
+  4433:5    warning  This catch swallows the error. Report it (tel.exception / tel.event, or a ui.action_failed event), rethrow it, or add `// telemetry-exempt: <reason>`  clubhouse-telemetry/catch-must-report
+  4454:5    warning  This catch swallows the error. Report it (tel.exception / tel.event, or a ui.action_failed event), rethrow it, or add `// telemetry-exempt: <reason>`  clubhouse-telemetry/catch-must-report
+  4477:5    warning  This catch swallows the error. Report it (tel.exception / tel.event, or a ui.action_failed event), rethrow it, or add `// telemetry-exempt: <reason>`  clubhouse-telemetry/catch-must-report
+  4500:5    warning  This catch swallows the error. Report it (tel.exception / tel.event, or a ui.action_failed event), rethrow it, or add `// telemetry-exempt: <reason>`  clubhouse-telemetry/catch-must-report
+  4535:3    warning  This catch swallows the error. Report it (tel.exception / tel.event, or a ui.action_failed event), rethrow it, or add `// telemetry-exempt: <reason>`  clubhouse-telemetry/catch-must-report
+  4583:7    warning  This catch swallows the error. Report it (tel.exception / tel.event, or a ui.action_failed event), rethrow it, or add `// telemetry-exempt: <reason>`  clubhouse-telemetry/catch-must-report
+  4625:7    warning  This catch swallows the error. Report it (tel.exception / tel.event, or a ui.action_failed event), rethrow it, or add `// telemetry-exempt: <reason>`  clubhouse-telemetry/catch-must-report
+  4659:9    warning  This catch swallows the error. Report it (tel.exception / tel.event, or a ui.action_failed event), rethrow it, or add `// telemetry-exempt: <reason>`  clubhouse-telemetry/catch-must-report
+  4674:5    warning  This catch swallows the error. Report it (tel.exception / tel.event, or a ui.action_failed event), rethrow it, or add `// telemetry-exempt: <reason>`  clubhouse-telemetry/catch-must-report
+  4702:5    warning  This catch swallows the error. Report it (tel.exception / tel.event, or a ui.action_failed event), rethrow it, or add `// telemetry-exempt: <reason>`  clubhouse-telemetry/catch-must-report
+  4717:5    warning  This catch swallows the error. Report it (tel.exception / tel.event, or a ui.action_failed event), rethrow it, or add `// telemetry-exempt: <reason>`  clubhouse-telemetry/catch-must-report
+  4782:7    warning  This catch swallows the error. Report it (tel.exception / tel.event, or a ui.action_failed event), rethrow it, or add `// telemetry-exempt: <reason>`  clubhouse-telemetry/catch-must-report
+  4829:5    warning  This catch swallows the error. Report it (tel.exception / tel.event, or a ui.action_failed event), rethrow it, or add `// telemetry-exempt: <reason>`  clubhouse-telemetry/catch-must-report
+  4860:7    warning  This catch swallows the error. Report it (tel.exception / tel.event, or a ui.action_failed event), rethrow it, or add `// telemetry-exempt: <reason>`  clubhouse-telemetry/catch-must-report
+  4895:7    warning  This catch swallows the error. Report it (tel.exception / tel.event, or a ui.action_failed event), rethrow it, or add `// telemetry-exempt: <reason>`  clubhouse-telemetry/catch-must-report
+  4918:5    warning  This catch swallows the error. Report it (tel.exception / tel.event, or a ui.action_failed event), rethrow it, or add `// telemetry-exempt: <reason>`  clubhouse-telemetry/catch-must-report
+  4930:5    warning  This catch swallows the error. Report it (tel.exception / tel.event, or a ui.action_failed event), rethrow it, or add `// telemetry-exempt: <reason>`  clubhouse-telemetry/catch-must-report
+  4942:5    warning  This catch swallows the error. Report it (tel.exception / tel.event, or a ui.action_failed event), rethrow it, or add `// telemetry-exempt: <reason>`  clubhouse-telemetry/catch-must-report
+  5058:88   warning  This catch swallows the error. Report it (tel.exception / tel.event, or a ui.action_failed event), rethrow it, or add `// telemetry-exempt: <reason>`  clubhouse-telemetry/catch-must-report
+  5065:73   warning  This catch swallows the error. Report it (tel.exception / tel.event, or a ui.action_failed event), rethrow it, or add `// telemetry-exempt: <reason>`  clubhouse-telemetry/catch-must-report
+  5089:94   warning  This catch swallows the error. Report it (tel.exception / tel.event, or a ui.action_failed event), rethrow it, or add `// telemetry-exempt: <reason>`  clubhouse-telemetry/catch-must-report
+  5093:35   warning  This catch swallows the error. Report it (tel.exception / tel.event, or a ui.action_failed event), rethrow it, or add `// telemetry-exempt: <reason>`  clubhouse-telemetry/catch-must-report
+  5356:5    warning  This catch swallows the error. Report it (tel.exception / tel.event, or a ui.action_failed event), rethrow it, or add `// telemetry-exempt: <reason>`  clubhouse-telemetry/catch-must-report
+  5517:5    warning  This catch swallows the error. Report it (tel.exception / tel.event, or a ui.action_failed event), rethrow it, or add `// telemetry-exempt: <reason>`  clubhouse-telemetry/catch-must-report
+  5537:3    warning  This catch swallows the error. Report it (tel.exception / tel.event, or a ui.action_failed event), rethrow it, or add `// telemetry-exempt: <reason>`  clubhouse-telemetry/catch-must-report
+  5540:57   warning  This catch swallows the error. Report it (tel.exception / tel.event, or a ui.action_failed event), rethrow it, or add `// telemetry-exempt: <reason>`  clubhouse-telemetry/catch-must-report
+  5586:3    warning  This catch swallows the error. Report it (tel.exception / tel.event, or a ui.action_failed event), rethrow it, or add `// telemetry-exempt: <reason>`  clubhouse-telemetry/catch-must-report
+  5609:22   warning  This catch swallows the error. Report it (tel.exception / tel.event, or a ui.action_failed event), rethrow it, or add `// telemetry-exempt: <reason>`  clubhouse-telemetry/catch-must-report
+  5685:3    warning  This catch swallows the error. Report it (tel.exception / tel.event, or a ui.action_failed event), rethrow it, or add `// telemetry-exempt: <reason>`  clubhouse-telemetry/catch-must-report
+  5927:53   warning  This catch swallows the error. Report it (tel.exception / tel.event, or a ui.action_failed event), rethrow it, or add `// telemetry-exempt: <reason>`  clubhouse-telemetry/catch-must-report
+  6220:9    warning  'starting' is never reassigned. Use 'const' instead                                                                                                    prefer-const
+  6504:5    warning  This catch swallows the error. Report it (tel.exception / tel.event, or a ui.action_failed event), rethrow it, or add `// telemetry-exempt: <reason>`  clubhouse-telemetry/catch-must-report
+  6597:5    warning  This catch swallows the error. Report it (tel.exception / tel.event, or a ui.action_failed event), rethrow it, or add `// telemetry-exempt: <reason>`  clubhouse-telemetry/catch-must-report
+  6734:110  warning  This catch swallows the error. Report it (tel.exception / tel.event, or a ui.action_failed event), rethrow it, or add `// telemetry-exempt: <reason>`  clubhouse-telemetry/catch-must-report
+  6753:5    warning  This catch swallows the error. Report it (tel.exception / tel.event, or a ui.action_failed event), rethrow it, or add `// telemetry-exempt: <reason>`  clubhouse-telemetry/catch-must-report
+  6809:5    warning  This catch swallows the error. Report it (tel.exception / tel.event, or a ui.action_failed event), rethrow it, or add `// telemetry-exempt: <reason>`  clubhouse-telemetry/catch-must-report
+  7434:5    warning  This catch swallows the error. Report it (tel.exception / tel.event, or a ui.action_failed event), rethrow it, or add `// telemetry-exempt: <reason>`  clubhouse-telemetry/catch-must-report
+  7779:5    warning  This catch swallows the error. Report it (tel.exception / tel.event, or a ui.action_failed event), rethrow it, or add `// telemetry-exempt: <reason>`  clubhouse-telemetry/catch-must-report
+  7858:5    warning  This catch swallows the error. Report it (tel.exception / tel.event, or a ui.action_failed event), rethrow it, or add `// telemetry-exempt: <reason>`  clubhouse-telemetry/catch-must-report
+  8035:64   warning  Unexpected any. Specify a different type                                                                                                               @typescript-eslint/no-explicit-any
+  8439:30   warning  This catch swallows the error. Report it (tel.exception / tel.event, or a ui.action_failed event), rethrow it, or add `// telemetry-exempt: <reason>`  clubhouse-telemetry/catch-must-report
+  8497:7    warning  This catch swallows the error. Report it (tel.exception / tel.event, or a ui.action_failed event), rethrow it, or add `// telemetry-exempt: <reason>`  clubhouse-telemetry/catch-must-report
+  8576:38   warning  This catch swallows the error. Report it (tel.exception / tel.event, or a ui.action_failed event), rethrow it, or add `// telemetry-exempt: <reason>`  clubhouse-telemetry/catch-must-report
+  8584:32   warning  This catch swallows the error. Report it (tel.exception / tel.event, or a ui.action_failed event), rethrow it, or add `// telemetry-exempt: <reason>`  clubhouse-telemetry/catch-must-report
+  8722:31   warning  This catch swallows the error. Report it (tel.exception / tel.event, or a ui.action_failed event), rethrow it, or add `// telemetry-exempt: <reason>`  clubhouse-telemetry/catch-must-report
+  8960:9    warning  This catch swallows the error. Report it (tel.exception / tel.event, or a ui.action_failed event), rethrow it, or add `// telemetry-exempt: <reason>`  clubhouse-telemetry/catch-must-report
+  9035:10   warning  Unexpected any. Specify a different type                                                                                                               @typescript-eslint/no-explicit-any
+  9170:50   warning  Unexpected any. Specify a different type                                                                                                               @typescript-eslint/no-explicit-any
+  9176:46   warning  Unexpected any. Specify a different type                                                                                                               @typescript-eslint/no-explicit-any
+  9184:50   warning  Unexpected any. Specify a different type                                                                                                               @typescript-eslint/no-explicit-any
+  9193:46   warning  Unexpected any. Specify a different type                                                                                                               @typescript-eslint/no-explicit-any
+  9200:50   warning  Unexpected any. Specify a different type                                                                                                               @typescript-eslint/no-explicit-any
+  9212:46   warning  Unexpected any. Specify a different type                                                                                                               @typescript-eslint/no-explicit-any
+  9309:41   warning  This catch swallows the error. Report it (tel.exception / tel.event, or a ui.action_failed event), rethrow it, or add `// telemetry-exempt: <reason>`  clubhouse-telemetry/catch-must-report
+  9537:7    warning  This catch swallows the error. Report it (tel.exception / tel.event, or a ui.action_failed event), rethrow it, or add `// telemetry-exempt: <reason>`  clubhouse-telemetry/catch-must-report
+  9561:7    warning  This catch swallows the error. Report it (tel.exception / tel.event, or a ui.action_failed event), rethrow it, or add `// telemetry-exempt: <reason>`  clubhouse-telemetry/catch-must-report
+
+/private/tmp/mini4011-actions-read/src/main/services/clubhouse-mcp/tools/action-tools.ts
+  591:34  warning  This catch swallows the error. Report it (tel.exception / tel.event, or a ui.action_failed event), rethrow it, or add `// telemetry-exempt: <reason>`  clubhouse-telemetry/catch-must-report
+
+✖ 574 problems (0 errors, 574 warnings)
+  0 errors and 12 warnings potentially fixable with the `--fix` option.
+

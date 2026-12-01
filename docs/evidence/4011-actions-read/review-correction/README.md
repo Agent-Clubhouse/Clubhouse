@@ -1,0 +1,7 @@
+# #4128 scoped review correction
+
+Part of #4011. Part of #4013. Product 89b4add6cfda11ef23e3b6a8772766d388c4f5c4, parent fe51aa5dea92e2ac73579570196da60bc5e0249e. Evidence-only child identical src/test. Reviewer found no blockers; these are the three author-owned nits only.
+
+Foreign native action projection omits hiddenCount; existing local reader hiddenCount remains0 in the same fixture. Native rows and reader-specific visibility are preserved. Top-level historical evidence is labeled superseded, pointing to final-publication without changing raw prior receipts/hashes. The two new catch warnings now have narrow in-catch privacy explanations; no raw private logging was added.
+
+Author proof on product: 298 main checks (reader, actual native Actions engine, exact approval, legacy/direct delivery, ordinary project-read approval), 20 selected actual synthetic loopback/reverse route checks (including all10 Actions private-publication/legacy controls and F/D guards). Lint0 errors; the two newly reported catch warnings are absent. Full tsc106 inherited diagnostics, same file/code/message multiset versus main29d9de1. Prior1269+20+3 remain attributed to product2b74462bd, not this correction. Original rollup captured before correction has no failed job; remaining jobs were in progress, no rerun requested. Physical devices/Windows/live runtime deferred; Node25.8.1/Vitest4.1.12/TS5.9.3/Darwin. MBP retains checks and landing; no new review requested.
