@@ -6209,6 +6209,9 @@
               "opened": "grant_request:opened",
               "resolved": "grant_request:resolved"
             },
+            "reviewFeatures": [
+              "delete-review-mode"
+            ],
             "snapshotField": "grantRequests",
             "version": 1
           },
@@ -6216,6 +6219,10 @@
             "commands": [
               "helper.approve",
               "helper.decline"
+            ],
+            "followUps": [
+              "recheck",
+              "sleep"
             ],
             "snapshotField": "helperRequests",
             "version": 1
@@ -8766,6 +8773,9 @@
             "opened": "grant_request:opened",
             "resolved": "grant_request:resolved"
           },
+          "reviewFeatures": [
+            "delete-review-mode"
+          ],
           "snapshotField": "grantRequests",
           "version": 1
         },
@@ -8773,6 +8783,10 @@
           "commands": [
             "helper.approve",
             "helper.decline"
+          ],
+          "followUps": [
+            "recheck",
+            "sleep"
           ],
           "snapshotField": "helperRequests",
           "version": 1
