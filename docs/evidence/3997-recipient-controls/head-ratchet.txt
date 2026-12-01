@@ -1,0 +1,40 @@
+(!) Your Vite config uses features that are unsupported by `configLoader: 'native'`, which is planned to become the default in a future major version of Vite:
+  - ESM syntax in a file loaded as CommonJS (vitest.config.ts:1:1). Use a `.mjs` extension or set `"type": "module"` in the closest package.json
+Set `VITE_CONFIG_NATIVE_IGNORE_WARNING=true` to suppress this warning.
+
+ RUN  v4.1.12 /private/tmp/mini3997-recipient-controls
+
+x··
+
+⎯⎯⎯⎯⎯⎯⎯ Failed Tests 1 ⎯⎯⎯⎯⎯⎯⎯
+
+ FAIL  |shared| src/shared/remote-parity-inventory.test.ts > remote parity inventory ratchet > classifies every current IPC channel, has no stale entries, and names registered remote equivalents
+AssertionError: expected [ …(4) ] to deeply equal []
+
+- Expected
++ Received
+
+- []
++ [
++   "missing: annex-client:relationship-view",
++   "missing: annex-client:relationship-admit",
++   "missing: annex-client:relationship-submit",
++   "missing: annex-client:relationship-status",
++ ]
+
+ ❯ src/shared/remote-parity-inventory.test.ts:48:47
+     46|   it('classifies every current IPC channel, has no stale entries, and …
+     47|     expect(routes.length).toBeGreaterThan(100);
+     48|     expect(problems(REMOTE_PARITY_INVENTORY)).toEqual([]);
+       |                                               ^
+     49|   });
+     50|   it('rejects missing/stale entries and nonexistent routes or commands…
+
+⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯[1/1]⎯
+
+
+ Test Files  1 failed (1)
+      Tests  1 failed | 2 passed (3)
+   Start at  07:55:37
+   Duration  352ms (transform 55ms, setup 0ms, import 236ms, tests 11ms, environment 0ms)
+
