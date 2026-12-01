@@ -49,6 +49,19 @@ beforeEach(() => {
 });
 
 describe('approvals from other computers in the lead’s chat (#3354)', () => {
+  it('shows Browser approval on any paired desktop, with full code, expiry and reviewed digest', async () => {
+    useLeadStore.setState({ state: { ...LEAD, role: 'follower' } });
+    const expression = 'fetch("/api");' + ' '.repeat(600) + 'document.cookie';
+    const request = { ...REQUEST, browserEvaluateReview: { agentId: 'docs', widgetId: 'widget', webContentsId: 42, url: 'https://example.com/', uniqueContextId: 'ctx', expression } };
+    useAnnexClientStore.setState({ satellites: [satellite([request])] } as never);
+    render(<NeedsYou items={[]} projectNames={{}} activeAgentId={null} onSelect={() => {}} />);
+    expect(screen.getByTestId('browser-evaluate-review').querySelector('pre')?.textContent).toBe(expression);
+    expect(window.clubhouse.dispatcher.answerRemoteApproval).not.toHaveBeenCalled();
+    fireEvent.click(screen.getByTestId('dispatcher-remote-approval-allow_once'));
+    const digest = createHash('sha256').update(reviewApprovalView(request)!.canonical!).digest('hex');
+    await waitFor(() => expect(window.clubhouse.dispatcher.answerRemoteApproval).toHaveBeenCalledWith('laptop', 'gr_1', 'allow_once', digest));
+  });
+
   it('logs visibility changes and hidden reasons without request content', async () => {
     useLeadStore.setState({ state: { ...LEAD, role: 'peer', lead: null } });
     const { rerender } = render(<RemoteApprovals />);
