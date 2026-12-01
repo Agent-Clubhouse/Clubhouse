@@ -2,6 +2,7 @@ import { describe, it, expect, beforeEach, vi } from 'vitest';
 import * as path from 'path';
 import * as fsp from 'fs/promises';
 import { watch } from 'fs';
+import { appLog } from './log-service';
 
 const tip = vi.hoisted(() => ({ toast: vi.fn(), openSettings: vi.fn() }));
 vi.mock('../../renderer/stores/toastStore', () => ({ useToastStore: { getState: () => ({ addToast: tip.toast }) } }));
@@ -237,6 +238,44 @@ describe('agent-config persistence barrier', () => {
     await Promise.all([first, second]);
     expect(vi.mocked(fsp.writeFile).mock.calls.filter(([file]) => String(file).includes('agents.json.tmp.'))).toHaveLength(1);
     expect((JSON.parse(files.get(CONFIG_PATH)!) as Array<{ name: string }>).map((agent) => agent.name)).toEqual(['alpha-1', 'bravo-1']);
+  });
+
+  it('rate-limits both capped retry diagnostics and resets them after recovery', async () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'Date'] });
+    const write = vi.mocked(fsp.writeFile);
+    const originalWrite = write.getMockImplementation()!;
+    const counts = () => ['Failed to write agents.json', 'Debounced agents.json flush failed']
+      .map((message) => vi.mocked(appLog).mock.calls.filter((call) => call[2] === message).length);
+    const tick = async (ms: number) => {
+      await vi.advanceTimersByTimeAsync(ms);
+      // Flush persistence's real setImmediate boundary and filesystem promises.
+      for (let i = 0; i < 10; i++) await new Promise<void>((resolve) => setImmediate(resolve));
+    };
+    try {
+      files.set(CONFIG_PATH, JSON.stringify([AGENT_A]));
+      await renameDurable(PROJECT_PATH, AGENT_A.id, 'alpha-1');
+      write.mockRejectedValue(Object.assign(new Error('disk full'), { code: 'ENOSPC' }));
+      for (const ms of [100, 250, 1_000, 5_000, 30_000]) await tick(ms);
+      const capped = counts();
+      expect(capped.every((count) => count > 0)).toBe(true);
+      await tick(30_000);
+      expect(counts()).toEqual(capped);
+      // Jump the clock, then let the next capped retry report again.
+      vi.setSystemTime(Date.now() + 5 * 60_000);
+      await tick(30_000);
+      expect(counts()).toEqual(capped.map((count) => count + 1));
+      write.mockImplementation(originalWrite);
+      await flushAgentConfig(PROJECT_PATH);
+      await renameDurable(PROJECT_PATH, AGENT_A.id, 'alpha-2');
+      write.mockRejectedValue(Object.assign(new Error('disk full again'), { code: 'ENOSPC' }));
+      const recovered = counts();
+      await tick(100);
+      expect(counts()).toEqual(recovered.map((count) => count + 1));
+    } finally {
+      write.mockImplementation(originalWrite);
+      clearAgentConfigCache();
+      vi.useRealTimers();
+    }
   });
 
   it('rejects every queued waiter on write failure and preserves dirty state for retry', async () => {

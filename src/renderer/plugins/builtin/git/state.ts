@@ -30,7 +30,7 @@ const defaultState: GitPluginState = {
   expandedSections: { staged: true, unstaged: true, untracked: true, branches: false, log: true, stash: false },
 };
 
-export const gitState = {
+export function createGitState() { return {
   ...defaultState,
   listeners: new Set<() => void>(),
 
@@ -93,4 +93,16 @@ export const gitState = {
     Object.assign(this, defaultState);
     this.notify();
   },
-};
+}; }
+
+export const gitState = createGitState();
+let selected: { key: string; state: typeof gitState } | undefined;
+export function gitStateFor(key: string): typeof gitState {
+  if (selected?.key !== key) selected = { key, state: createGitState() };
+  return selected.state;
+}
+
+export function resetScopedGitState(): void {
+  selected?.state.reset();
+  selected = undefined;
+}

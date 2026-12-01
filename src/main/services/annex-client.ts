@@ -3366,6 +3366,8 @@ async function postMobileCommand(fingerprint: string, command: Record<string, un
 
 export interface GitOperationParams {
   operation: string;
+  agentId?: string;
+  expectedWorktreePath?: string;
   path?: string;
   message?: string;
   branch?: string;
@@ -3374,6 +3376,10 @@ export interface GitOperationParams {
   staged?: boolean;
   limit?: number;
   offset?: number;
+  base?: string;
+  counts?: boolean;
+  isUntracked?: boolean;
+  url?: string;
 }
 
 export async function requestGitOperation(
@@ -3383,43 +3389,24 @@ export async function requestGitOperation(
 ): Promise<unknown> {
   const encodedProjectId = encodeURIComponent(projectId);
   const { operation } = params;
-
-  // Read operations via GET
-  switch (operation) {
-    case 'info':
-      return satelliteHttpsRequest(fingerprint, 'GET', `/api/v1/projects/${encodedProjectId}/git/info`);
-    case 'log': {
-      const qs = new URLSearchParams();
-      if (params.limit !== undefined) qs.set('limit', String(params.limit));
-      if (params.offset !== undefined) qs.set('offset', String(params.offset));
-      const q = qs.toString();
-      return satelliteHttpsRequest(fingerprint, 'GET', `/api/v1/projects/${encodedProjectId}/git/log${q ? `?${q}` : ''}`);
+  const reads = ['info', 'log', 'diff', 'show-commit', 'commit-diff', 'branch-changes', 'branch-log', 'branch-file-patch', 'pull-request-info'];
+  if (reads.includes(operation)) {
+    const qs = new URLSearchParams();
+    for (const key of ['agentId', 'expectedWorktreePath', 'limit', 'offset', 'file', 'staged', 'hash', 'base', 'counts'] as const) {
+      if (params[key] !== undefined) qs.set(key, String(params[key]));
     }
-    case 'diff': {
-      const qs = new URLSearchParams();
-      if (params.file) qs.set('file', params.file);
-      if (params.staged) qs.set('staged', 'true');
-      return satelliteHttpsRequest(fingerprint, 'GET', `/api/v1/projects/${encodedProjectId}/git/diff?${qs.toString()}`);
-    }
-    case 'show-commit': {
-      const qs = new URLSearchParams();
-      if (params.hash) qs.set('hash', params.hash);
-      return satelliteHttpsRequest(fingerprint, 'GET', `/api/v1/projects/${encodedProjectId}/git/show-commit?${qs.toString()}`);
-    }
-    case 'commit-diff': {
-      const qs = new URLSearchParams();
-      if (params.hash) qs.set('hash', params.hash);
-      if (params.file) qs.set('file', params.file);
-      return satelliteHttpsRequest(fingerprint, 'GET', `/api/v1/projects/${encodedProjectId}/git/commit-diff?${qs.toString()}`);
-    }
-    default:
-      // Write operations via POST
-      return satelliteHttpsRequest(fingerprint, 'POST', `/api/v1/projects/${encodedProjectId}/git/${operation}`, {
-        path: params.path,
-        message: params.message,
-        branch: params.branch,
-      });
+    const q = qs.toString();
+    return satelliteHttpsRequest(fingerprint, 'GET', `/api/v1/projects/${encodedProjectId}/git/${operation}${q ? `?${q}` : ''}`);
   }
+  return satelliteHttpsRequest(fingerprint, 'POST', `/api/v1/projects/${encodedProjectId}/git/${operation}`, {
+    path: params.path,
+    message: params.message,
+    branch: params.branch,
+    agentId: params.agentId,
+    expectedWorktreePath: params.expectedWorktreePath,
+    isUntracked: params.isUntracked,
+    url: params.url,
+  });
 }
 
 // ---------------------------------------------------------------------------

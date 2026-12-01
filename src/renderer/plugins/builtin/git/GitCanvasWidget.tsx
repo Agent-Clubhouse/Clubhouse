@@ -3,6 +3,7 @@ import type { CanvasWidgetComponentProps } from '../../../../shared/plugin-types
 import type { GitInfo, GitStatusFile } from '../../../../shared/types';
 import { createGitOps } from './remote-git';
 import { evaluateSelectionPersistence } from './selection';
+import { isRemoteProjectId } from '../../../stores/remoteProjectStore';
 import { Spinner } from '../../../components/Spinner';
 import { WidgetPicker, projectRows } from '../canvas/WidgetPicker';
 
@@ -61,22 +62,26 @@ export function GitCanvasWidget({ widgetId: _widgetId, api, metadata, onUpdateMe
   const selectionMissesRef = useRef(0);
 
   const git = useMemo(
-    () => effectivePath ? createGitOps(effectivePath, projectId) : null,
-    [effectivePath, projectId],
+    () => effectivePath && !(projectId && isRemoteProjectId(projectId) && worktreePath && !metadata.agentId) ? createGitOps(effectivePath, projectId, metadata.agentId as string | undefined) : null,
+    [effectivePath, projectId, metadata.agentId],
   );
 
   // Poll git info
   useEffect(() => {
+    setGitInfo(null);
+    setSelectedFile(null);
+    setDiffData(null);
     if (!git) return;
+    let active = true;
     const fetch = () => {
       if (document.hidden) return;
-      git.info().then((info: GitInfo) => setGitInfo(info)).catch(() => {});
+      git.info().then((info: GitInfo) => { if (active) setGitInfo(info); }).catch(() => {});
     };
     fetch();
     const id = setInterval(fetch, GIT_POLL_INTERVAL_MS);
     const onVis = () => { if (!document.hidden) fetch(); };
     document.addEventListener('visibilitychange', onVis);
-    return () => { clearInterval(id); document.removeEventListener('visibilitychange', onVis); };
+    return () => { active = false; clearInterval(id); document.removeEventListener('visibilitychange', onVis); };
   }, [git]);
 
   // Clear selection when the file genuinely disappears from status — but tolerate
