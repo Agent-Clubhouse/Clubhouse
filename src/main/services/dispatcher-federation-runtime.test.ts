@@ -91,3 +91,19 @@ it('lets an explicit answered report outrank earlier uncertain delivery and offe
   expect(body(reply).nextIntent).toBeUndefined(); expect(reply.isError).toBeUndefined();
   expect(h.send).toHaveBeenCalledTimes(1);
 });
+
+it('reports queued sender admission with the actual selected peer and never claims receiver acceptance or completion', async () => {
+  h.send.mockImplementationOnce(async (_caller, _target, _name, _tool, _args, _now, _cause, prepared) => {
+    prepared('inert-offline-delivery'); return { content: [{ type: 'text', text: 'Offline; queued at sender' }] };
+  });
+  const offered = await offer(); const receipt = body(offered);
+  expect(offered.isError).toBeUndefined();
+  expect(receipt.request).toMatchObject({ direction: 'outgoing', callerId: 'controller', machineId: h.machine, targetId: 'remote-controller',
+    originRequestId: args.request_id, localRequestId: args.request_id, text: args.request,
+    delivery: 'accepted', deliveryId: 'inert-offline-delivery', outcome: 'under_way' });
+  expect(receipt.message).toBe('Queued for Host; recipient acceptance and completion are unconfirmed. Explicit work outcome: under_way.');
+  expect(h.send).toHaveBeenCalledTimes(1);
+  expect(h.send.mock.calls[0][1]).toBe(`remote-controller@${h.machine}`);
+  expect(body(await offer()).request.id).toBe(receipt.request.id);
+  expect(h.send).toHaveBeenCalledTimes(1);
+});
