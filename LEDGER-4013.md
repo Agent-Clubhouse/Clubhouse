@@ -266,15 +266,15 @@ Merged search results: [#4024](https://github.com/Agent-Clubhouse/Clubhouse/pull
 
 |---|---|---|
 
-| REST-13 | UNSURE | [#4024](https://github.com/Agent-Clubhouse/Clubhouse/pull/4024) reports this row covered; Full row site-by-site source verification not completed; do not infer all sites from merged status. Original issue pointer (historical, not current proof): `src/main/services/annex-server.ts:3680-3729`. |
+| REST-13 | DONE (source) | Implemented via [#4024](https://github.com/Agent-Clubhouse/Clubhouse/pull/4024) (bde17e6f1). Mini source trace on main b29193354, 2026-12-01: no residual cited sites. Static current source plus historical tests only; no exact-head suite, paired-device or E2E run. Runtime acceptance deferred. |
 
-| REST-18 | UNSURE | [#4024](https://github.com/Agent-Clubhouse/Clubhouse/pull/4024) reports this row covered; Full row site-by-site source verification not completed; do not infer all sites from merged status. Original issue pointer (historical, not current proof): `src/main/services/annex-server.ts:934-939`. |
+| REST-18 | DONE (source) | Implemented via [#4024](https://github.com/Agent-Clubhouse/Clubhouse/pull/4024) (bde17e6f1). Mini source trace on main b29193354, 2026-12-01: no residual cited sites. Static current source plus historical tests only; no exact-head suite, paired-device or E2E run. Runtime acceptance deferred. |
 
 | REST-20 | REMAINING | [#4024](https://github.com/Agent-Clubhouse/Clubhouse/pull/4024) explicitly defers git/delete timeout integration; [#4026](https://github.com/Agent-Clubhouse/Clubhouse/pull/4026) also explicitly leaves #4004 receipt integration outstanding. Original issue pointer (historical, not current proof): `src/main/services/annex-client.ts:2839`. |
 
 | PHONE-20 | DONE | [#4024](https://github.com/Agent-Clubhouse/Clubhouse/pull/4024) reports this row covered; `src/main/services/mobile-control.ts:221` (`const timer = setTimeout(() => resolve(pending), MOBILE_COMMAND_WAIT_MS);`) Original issue pointer (historical, not current proof): `src/main/services/mobile-control.ts:179-198`. |
 
-| MCP-08 | UNSURE | [#4024](https://github.com/Agent-Clubhouse/Clubhouse/pull/4024) reports this row covered; Full row site-by-site source verification not completed; do not infer all sites from merged status. Original issue pointer (historical, not current proof): `src/main/services/annex-agent-calls.ts:338-349`. |
+| MCP-08 | DONE (source) | Implemented via [#4024](https://github.com/Agent-Clubhouse/Clubhouse/pull/4024) (bde17e6f1). Mini source trace on main b29193354, 2026-12-01: no residual cited sites. Static current source plus historical tests only; no exact-head suite, paired-device or E2E run. Runtime acceptance deferred. |
 
 
 ## #4005 — [MEDIUM] Expose remote app settings, restart and native-picker alternatives
@@ -605,3 +605,9 @@ UNSURE backlog: all uncertain rows above remain unaccepted, especially #3990 rou
 
 
 Status counts: {"UNSURE": 26, "DONE": 17, "REMAINING": 35, "IN OPEN PR": 11}.
+
+
+## Updates
+
+- 2026-12-01: REST-13, REST-18 and MCP-08 (#4004) reclassified from UNSURE to DONE (source) via #4024, per the Mini's current-source trace. #4004 stays open for REST-20 (#4046, pending CI) and runtime acceptance.
+- 2026-12-01: #4006 auto-closed when #4042 merged, but ACT-13 (app-owned approval routing) remains open until #4050 merges; Linux and device runtime acceptance is deferred.
