@@ -563,13 +563,15 @@ import { savedPairingIncarnation } from './annex-pairing-incarnation';
 import { performance as pairingPerformance } from 'node:perf_hooks';
 
 const hostPickFixture = vi.hoisted(() => ({
+  checkpoint: { read: vi.fn(), operations: { admit: vi.fn(), submit: vi.fn(), status: vi.fn() } },
   icon: { read: vi.fn(), operations: { admit: vi.fn(), submit: vi.fn(), status: vi.fn() } },
   folder: { read: vi.fn(), operations: { admit: vi.fn(), submit: vi.fn(), status: vi.fn() } },
 }));
 vi.mock('./annex-agent-icon-host', () => ({ createAnnexAgentIcons: () => hostPickFixture.icon }));
 vi.mock('./annex-folder-setting-host', () => ({ createAnnexFolderSettings: () => hostPickFixture.folder }));
+vi.mock('./annex-checkpoint-host', () => ({ createAnnexCheckpoints: () => hostPickFixture.checkpoint }));
 function setupHostPickFixture() {
-  for (const f of [hostPickFixture.icon, hostPickFixture.folder]) {
+  for (const f of [hostPickFixture.icon, hostPickFixture.folder, hostPickFixture.checkpoint]) {
     f.read.mockReset(); f.operations.admit.mockReset(); f.operations.submit.mockReset(); f.operations.status.mockReset();
     f.read.mockResolvedValue({ version: 1 });
     f.operations.admit.mockImplementation(async (_owner, _raw, current) => { current(); return { operation: 'fixture', admission: 'inert', summary: {} }; });
@@ -3047,6 +3049,53 @@ describe('annex-server', () => {
       const { port } = await startAndPair();
       for (const raw of [{ target: { projectId: 'other' } }, { path: '/private' }, { settings: {} }, { actor: 'Dispatcher' }]) expect((await request(port, 'POST', route + '/reviews', raw)).status).toBe(409);
       expect((await request(port, 'POST', route + '/reviews', { value: 'x'.repeat(5000) })).status).toBe(413); expect(agentHelperTemplateFixture.admit).not.toHaveBeenCalled();
+    });
+  });
+
+  describe('checkpoint review, submit and recovery routes (#4094)', () => {
+    const route = '/api/v1/projects/project/agents/agent/checkpoints';
+    beforeEach(setupHostPickFixture);
+    it('binds read and review to the URL target, submits once and gets the original outcome', async () => {
+      const { port } = await startAndPair();
+      expect((await request(port, 'GET', route)).status).toBe(200);
+      expect(hostPickFixture.checkpoint.read).toHaveBeenCalledWith({ projectId: 'project', agentId: 'agent' }, expect.any(Function));
+      const review = { revision: 'a'.repeat(64), action: 'revert', force: true };
+      expect((await request(port, 'POST', route + '/reviews', review)).status).toBe(200);
+      expect(hostPickFixture.checkpoint.operations.admit).toHaveBeenCalledWith(expect.any(String), { ...review, target: { projectId: 'project', agentId: 'agent' } }, expect.any(Function));
+      const commit = { operation: 'fixture', admission: 'inert' };
+      expect((await request(port, 'POST', '/api/v1/checkpoint/operations', commit)).status).toBe(202);
+      const [owner, submitted, current] = hostPickFixture.checkpoint.operations.submit.mock.calls[0];
+      expect(submitted).toEqual(commit); expect(current()).toBeUndefined();
+      expect(JSON.parse((await request(port, 'GET', '/api/v1/checkpoint/operations/fixture')).body)).toMatchObject({ state: 'settled', applied: true });
+      expect(hostPickFixture.checkpoint.operations.status).toHaveBeenCalledWith(owner, 'fixture', expect.any(Function));
+      expect(hostPickFixture.checkpoint.operations.submit).toHaveBeenCalledTimes(1);
+      vi.mocked(annexPeers.getPeer).mockReturnValue(undefined);
+      expect(() => current()).toThrow('checkpoint_authorization_revoked');
+    });
+    it('rejects caller-selected targets and paths before admission, and preserves safe refusals', async () => {
+      const { port } = await startAndPair();
+      for (const raw of [{ target: { projectId: 'other', agentId: 'other' } }, { path: '/host/path' }, { actor: 'agent' }]) {
+        const response = await request(port, 'POST', route + '/reviews', raw);
+        expect(response.status).toBe(400); expect(JSON.parse(response.body)).toEqual({ error: 'checkpoint_invalid' });
+      }
+      expect(hostPickFixture.checkpoint.operations.admit).not.toHaveBeenCalled();
+      const { HostOperationError } = await import('./annex-host-operations');
+      hostPickFixture.checkpoint.operations.admit.mockRejectedValueOnce(new HostOperationError('checkpoint_stale'));
+      expect(await request(port, 'POST', route + '/reviews', { revision: 'a'.repeat(64), action: 'undo' })).toMatchObject({ status: 409 });
+      hostPickFixture.checkpoint.operations.admit.mockRejectedValueOnce(new Error('/private/host/path'));
+      const failure = await request(port, 'POST', route + '/reviews', { revision: 'a'.repeat(64), action: 'revert' });
+      expect(failure.status).toBe(503); expect(JSON.parse(failure.body)).toEqual({ error: 'checkpoint_unavailable' });
+    });
+    it('requires paired authentication for every route before checkpoint work', async () => {
+      const { port } = await startAndPair(); vi.mocked(annexPeers.getPeer).mockReturnValue(undefined);
+      expect((await request(port, 'GET', route)).status).toBe(401);
+      expect((await request(port, 'POST', route + '/reviews', {})).status).toBe(401);
+      expect((await request(port, 'POST', '/api/v1/checkpoint/operations', {})).status).toBe(401);
+      expect((await request(port, 'GET', '/api/v1/checkpoint/operations/fixture')).status).toBe(401);
+      expect(hostPickFixture.checkpoint.read).not.toHaveBeenCalled();
+      expect(hostPickFixture.checkpoint.operations.admit).not.toHaveBeenCalled();
+      expect(hostPickFixture.checkpoint.operations.submit).not.toHaveBeenCalled();
+      expect(hostPickFixture.checkpoint.operations.status).not.toHaveBeenCalled();
     });
   });
 

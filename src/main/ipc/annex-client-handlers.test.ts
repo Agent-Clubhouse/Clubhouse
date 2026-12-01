@@ -23,6 +23,7 @@ vi.mock('../services/annex-peers', () => ({
 vi.mock('../util/ipc-broadcast', () => ({ onWindowBroadcast: () => () => {}, broadcastToAllWindows: vi.fn() }));
 
 vi.mock('../services/annex-client', () => ({
+  requestCheckpoint: vi.fn(async () => ({})), reviewCheckpoint: vi.fn(async () => ({})), submitCheckpoint: vi.fn(async () => ({})), requestCheckpointOutcome: vi.fn(async () => ({})),
   requestAgentIcon: vi.fn(async () => ({})), reviewAgentIcon: vi.fn(async () => ({})), submitAgentIcon: vi.fn(async () => ({})), requestAgentIconOutcome: vi.fn(async () => ({})),
   requestFolderSettings: vi.fn(async () => ({})), reviewFolderSetting: vi.fn(async () => ({})), submitFolderSetting: vi.fn(async () => ({})), requestFolderSettingOutcome: vi.fn(async () => ({})),
   captureTerminalDrop: vi.fn(() => ({ version: 1, intent: 'opaque-local' })), beginTerminalDrop: vi.fn(), appendTerminalDrop: vi.fn(),
@@ -253,6 +254,35 @@ describe('annex-client-handlers', () => {
     await handler(event, 'host', 'submit', { target, ...admission });
     await handler(event, 'host', 'status', { target, operation: admission.operation });
     expect(annexClient.submitAgentHelperTemplate).toHaveBeenCalledTimes(1); expect(annexClient.requestAgentHelperTemplateOutcome).toHaveBeenCalledWith('host', target, admission.operation);
+  });
+
+  it('checkpoint IPC binds all four operations to a human main frame and validated input', async () => {
+    const frame = {}, event = { sender: { mainFrame: frame }, senderFrame: frame }, target = { projectId: 'project', agentId: 'agent' };
+    const handler = handlers.get(IPC.ANNEX_CLIENT.CHECKPOINT_OPERATION)!;
+    const change = { target, revision: 'a'.repeat(64), action: 'revert', force: true };
+    const admission = { operation: 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa', admission: 'a'.repeat(64) };
+    await handler(event, 'host', 'read', target);
+    await handler(event, 'host', 'review', change);
+    await handler(event, 'host', 'submit', { target, ...admission });
+    await handler(event, 'host', 'status', { target, operation: admission.operation });
+    expect(annexClient.requestCheckpoint).toHaveBeenCalledWith('host', target);
+    expect(annexClient.reviewCheckpoint).toHaveBeenCalledWith('host', change);
+    expect(annexClient.submitCheckpoint).toHaveBeenCalledWith('host', target, admission);
+    expect(annexClient.requestCheckpointOutcome).toHaveBeenCalledWith('host', target, admission.operation);
+    for (const action of ['read', 'review', 'submit', 'status']) {
+      await expect(handler({ ...event, senderFrame: {} }, 'host', action, target)).rejects.toThrow('checkpoint_human_window_required');
+    }
+    vi.mocked(BrowserWindow.fromWebContents).mockReturnValueOnce(null as never);
+    await expect(handler(event, 'host', 'submit', { target, ...admission })).rejects.toThrow('checkpoint_human_window_required');
+    for (const raw of [{ ...change, path: '/host/path' }, { ...change, revision: 'bad' }, { ...change, action: 'undo' }, { ...change, target: { ...target, actor: 'agent' } }]) {
+      await expect(handler(event, 'host', 'review', raw)).rejects.toThrow();
+    }
+    await expect(handler(event, 'host', 'status', { target, ...admission })).rejects.toThrow('checkpoint_invalid');
+    await expect(handler(event, 'host', 'submit', { target, ...admission, admission: 'bad' })).rejects.toThrow('checkpoint_invalid');
+    expect(annexClient.reviewCheckpoint).toHaveBeenCalledTimes(1);
+    expect(annexClient.submitCheckpoint).toHaveBeenCalledTimes(1);
+    vi.mocked(annexClient.submitCheckpoint).mockRejectedValueOnce(new Error('checkpoint_stale'));
+    await expect(handler(event, 'host', 'submit', { target, ...admission })).rejects.toThrow('checkpoint_stale');
   });
 
   it('HOST-15 agent icon IPC needs a main-frame human window and accepts only a cropped PNG or a bare remove', async () => {
