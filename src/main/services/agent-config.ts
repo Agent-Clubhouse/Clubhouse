@@ -240,7 +240,9 @@ interface CacheEntry {
   /** Bumped on every mutation so a flush can tell whether it covered the latest state. */
   revision: number;
   flushTimer: ReturnType<typeof setTimeout> | null;
-  pendingFlush: Promise<void> | null;
+  pendingFlush: { promise: Promise<void>; creation: boolean } | null;
+  flushFailures: number;
+  flushBarriers: number;
   /** Filesystem identity of the project directory (see projectIdentity). */
   identity?: string;
 }
@@ -432,6 +434,10 @@ async function copyIconsForReassignedAgents(reassigned: Array<{ agent: DurableAg
 
 /** How long to wait before flushing dirty cache entries to disk (ms) */
 const FLUSH_DELAY_MS = 100;
+// One timer per dirty entry, capped at one background attempt every 30s after
+// repeated failures. Explicit/shutdown flushes bypass the backoff entirely.
+const FLUSH_RETRY_DELAYS_MS = [250, 1_000, 5_000, 30_000];
+const FLUSH_RETRY_CODES = new Set(['EPERM', 'EACCES', 'EBUSY', 'EIO', 'ENOSPC', 'EMFILE', 'ENFILE', 'ETIMEDOUT', 'EAGAIN']);
 
 // ---------------------------------------------------------------------------
 // Agent config validation — catches ghost agents and corruption early
@@ -772,6 +778,26 @@ async function writeAgentsToDiskSkippingBackup(projectPath: string, agents: Dura
   await writeAgentsToDiskWithOptions(projectPath, agents, { skipBackup: true });
 }
 
+// A registration reader or Windows scanner may still hold the destination.
+// Keep the staged bytes and atomic replacement, and recheck every commit guard
+// after waiting. Match project-store's bounded Windows sharing-error policy.
+const AGENTS_RENAME_DELAYS_MS = [50, 100, 200, 400];
+const AGENTS_RENAME_RETRY_CODES = new Set(['EPERM', 'EACCES', 'EBUSY']);
+async function renameAgentsFile(from: string, to: string, beforeRename: () => void | Promise<void>): Promise<void> {
+  for (let attempt = 0; ; attempt++) {
+    await beforeRename();
+    try {
+      await fsp.rename(from, to);
+      return;
+    } catch (error) {
+      const delay = AGENTS_RENAME_DELAYS_MS[attempt];
+      if (process.platform !== 'win32' || delay === undefined
+        || !AGENTS_RENAME_RETRY_CODES.has((error as NodeJS.ErrnoException | undefined)?.code ?? '')) throw error;
+      await new Promise<void>((resolve) => setTimeout(resolve, delay));
+    }
+  }
+}
+
 class ImportedBackupGuardError extends Error {
   constructor() {
     super('Imported main agent records were committed, but backup storage changed. The committed main record and existing backup were preserved; inspect storage before any further imported writes.');
@@ -784,6 +810,13 @@ async function writeAgentsToDiskWithOptions(
   agents: DurableAgentConfig[],
   options: { skipBackup?: boolean },
 ): Promise<void> {
+  const scope = currentCreationGit();
+  const assertPrimaryStorage = async () => {
+    if (scope?.active === false) throw new Error('Durable creation is no longer active');
+    await scope?.assertCurrent();
+    scope?.assertConsent();
+    scope?.assertFilesystem();
+  };
   const dir = clubhouseDir(projectPath);
   await ensureCreationDirectory(dir);
   ensureConfigWatcher(projectPath);
@@ -807,14 +840,9 @@ async function writeAgentsToDiskWithOptions(
   // main file rename succeeds so a crash can never leave both files corrupt.
   const tmpPath = configPath + '.tmp.' + randomUUID().slice(0, 8);
   await trackOperation('agents.json write', () => persist.timed('agents', async () => {
-    await currentCreationGit()?.assertCurrent();
-    currentCreationGit()?.assertConsent();
-    currentCreationGit()?.assertFilesystem();
+    await assertPrimaryStorage();
     await fsp.writeFile(tmpPath, JSON.stringify(agents, null, 2), 'utf-8');
-    await currentCreationGit()?.assertCurrent();
-    currentCreationGit()?.assertConsent();
-    currentCreationGit()?.assertFilesystem();
-    await fsp.rename(tmpPath, configPath);
+    await renameAgentsFile(tmpPath, configPath, assertPrimaryStorage);
   }));
   // The watcher reports this write, so the backstop check needn't report it again.
   const watched = configWatchers.get(projectPath);
@@ -822,16 +850,17 @@ async function writeAgentsToDiskWithOptions(
 
   if (!skipBackup && previousConfig !== null) {
     const backupTmpPath = backupPath + '.tmp.' + randomUUID().slice(0, 8);
-    const scope = currentCreationGit();
     const assertBackupStorage = () => {
-      try { scope?.assertFilesystem(true); }
+      try {
+        if (scope?.active === false) throw new Error('Durable creation is no longer active');
+        scope?.assertFilesystem(true);
+      }
       catch { throw new ImportedBackupGuardError(); }
     };
     assertBackupStorage();
     try {
       await fsp.writeFile(backupTmpPath, previousConfig, 'utf-8');
-      assertBackupStorage();
-      await fsp.rename(backupTmpPath, backupPath);
+      await renameAgentsFile(backupTmpPath, backupPath, assertBackupStorage);
     } catch (error) {
       if (error instanceof ImportedBackupGuardError) throw error;
       assertBackupStorage();
@@ -1018,26 +1047,57 @@ function closeConfigWatch(projectPath: string, watched: ConfigWatch): void {
  * state. A mutation that lands while a write is in flight keeps the entry dirty,
  * so the loop writes again instead of returning after the older write.
  */
-async function flushEntry(projectPath: string, entry: CacheEntry): Promise<void> {
+export type AgentConfigFlushFailureKind = 'io' | 'policy' | 'creation';
+
+export interface AgentConfigFlushFailure {
+  projectPath: string;
+  kind: AgentConfigFlushFailureKind;
+  error: unknown;
+  /** Failed entry-drain attempts; successful writes do not reset the barrier's retry budget. */
+  attempts: number;
+}
+
+export class AgentConfigFlushError extends Error {
+  readonly errors: unknown[];
+
+  constructor(readonly failures: AgentConfigFlushFailure[]) {
+    super(`Agent config flush failed for ${failures.length} project(s): ${failures.map(({ kind }) => kind).join(', ')}`);
+    this.name = 'AgentConfigFlushError';
+    this.errors = failures.map(({ error }) => error);
+  }
+}
+
+function flushFailureKind(error: unknown, creation: boolean): AgentConfigFlushFailureKind {
+  if (creation) return 'creation';
+  return FLUSH_RETRY_CODES.has((error as NodeJS.ErrnoException | undefined)?.code ?? '') ? 'io' : 'policy';
+}
+
+async function flushEntry(
+  projectPath: string, entry: CacheEntry,
+  onFailure?: (kind: AgentConfigFlushFailureKind) => void,
+): Promise<void> {
   if (entry.flushTimer) {
     clearTimeout(entry.flushTimer);
     entry.flushTimer = null;
   }
   while (entry.pendingFlush || entry.dirty) {
-    if (entry.pendingFlush) {
-      const waitStart = Date.now();
-      try {
-        await entry.pendingFlush;
-      } finally {
-        persist.barrierWait('agents', Date.now() - waitStart);
-      }
-      continue;
+    const pending = entry.pendingFlush;
+    const attempt = pending ?? startFlush(projectPath, entry);
+    const waitStart = pending ? Date.now() : undefined;
+    try {
+      await attempt.promise;
+    } catch (error) {
+      // Classify the attempt being joined, not the barrier caller's authority.
+      onFailure?.(flushFailureKind(error, attempt.creation));
+      throw error;
+    } finally {
+      if (waitStart !== undefined) persist.barrierWait('agents', Date.now() - waitStart);
     }
-    await startFlush(projectPath, entry);
   }
 }
 
-function startFlush(projectPath: string, entry: CacheEntry): Promise<void> {
+function startFlush(projectPath: string, entry: CacheEntry): NonNullable<CacheEntry['pendingFlush']> {
+  const creationScope = currentCreationGit();
   const flushPromise = (async () => {
     // Share a queued flush with other mutations/barriers in this event-loop turn.
     // pendingFlush is installed before yielding; every waiter still awaits disk.
@@ -1077,6 +1137,7 @@ function startFlush(projectPath: string, entry: CacheEntry): Promise<void> {
     }
     entry.baselineAgents = cloneAgents(agentsToWrite);
     entry.diskSnapshot = JSON.stringify(agentsToWrite);
+    entry.flushFailures = 0;
     if (entry.revision === revision) {
       if (externalAgents) {
         entry.agents = agentsToWrite;
@@ -1095,29 +1156,41 @@ function startFlush(projectPath: string, entry: CacheEntry): Promise<void> {
       appLog('core:agent-config', 'error', 'Failed to write agents.json', {
         meta: { projectPath, error: err instanceof Error ? err.message : String(err) },
       });
+      // A failed deferred write must not strand an acknowledged edit in memory.
+      // Never turn a failed creation/policy guard into an unscoped background
+      // write. Retired entries never retry; explicit/shutdown barriers bypass delay.
+      if (!creationScope && FLUSH_RETRY_CODES.has((err as NodeJS.ErrnoException | undefined)?.code ?? '')
+        && configCache.get(projectPath) === entry && entry.dirty) {
+        const delay = FLUSH_RETRY_DELAYS_MS[entry.flushFailures];
+        entry.flushFailures = Math.min(entry.flushFailures + 1, FLUSH_RETRY_DELAYS_MS.length - 1);
+        scheduleFlush(projectPath, entry, delay);
+      }
       throw err;
     })
     .finally(() => {
-      if (entry.pendingFlush === flushPromise) {
+      if (entry.pendingFlush?.promise === flushPromise) {
         entry.pendingFlush = null;
       }
     });
 
-  entry.pendingFlush = flushPromise;
-  return flushPromise;
+  const attempt = { promise: flushPromise, creation: !!creationScope };
+  entry.pendingFlush = attempt;
+  return attempt;
 }
 
-function scheduleFlush(projectPath: string, entry: CacheEntry): void {
+function scheduleFlush(projectPath: string, entry: CacheEntry, delay = FLUSH_DELAY_MS): void {
+  if (entry.flushBarriers > 0) return;
   if (entry.flushTimer) {
     clearTimeout(entry.flushTimer);
   }
   entry.flushTimer = setTimeout(() => {
+    entry.flushTimer = null;
     void flushEntry(projectPath, entry).catch((err) => {
       appLog('core:agent-config', 'error', 'Debounced agents.json flush failed', {
         meta: { projectPath, error: err instanceof Error ? err.message : String(err) },
       });
     });
-  }, FLUSH_DELAY_MS);
+  }, delay);
 }
 
 async function readAgents(projectPath: string): Promise<DurableAgentConfig[]> {
@@ -1143,6 +1216,8 @@ async function readAgents(projectPath: string): Promise<DurableAgentConfig[]> {
       revision: 0,
       flushTimer: null,
       pendingFlush: null,
+      flushFailures: 0,
+      flushBarriers: 0,
       identity,
     };
     configCache.set(projectPath, entry);
@@ -1182,6 +1257,8 @@ async function writeAgents(projectPath: string, agents: DurableAgentConfig[], de
       revision: 0,
       flushTimer: null,
       pendingFlush: null,
+      flushFailures: 0,
+      flushBarriers: 0,
     };
     configCache.set(projectPath, entry);
   } else {
@@ -1268,9 +1345,64 @@ export async function flushAllAgentConfigs(): Promise<void> {
       meta: { projects: dirtyEntries.map(([p, e]) => ({ path: p, agentCount: e.agents.length })) },
     });
   }
-  do {
-    await Promise.all([...configCache.entries()].map(([projectPath, entry]) => flushEntry(projectPath, entry)));
-  } while ([...configCache.values()].some((entry) => entry.dirty || entry.pendingFlush));
+  const failures = new Map<CacheEntry, AgentConfigFlushFailure>();
+  const retries = new Map<CacheEntry, number>();
+  const held = new Map<CacheEntry, string>();
+  const drain = async (projectPath: string, entry: CacheEntry): Promise<AgentConfigFlushFailure | undefined> => {
+    for (;;) {
+      const observed: { kind: AgentConfigFlushFailureKind } = { kind: 'policy' };
+      try {
+        await flushEntry(projectPath, entry, (failedKind) => { observed.kind = failedKind; });
+        return;
+      } catch (error) {
+        let kind = observed.kind;
+        const used = retries.get(entry) ?? 0;
+        if (kind !== 'creation' && configCache.get(projectPath) !== entry) kind = 'policy';
+        // Use the same retry bound as the capped backoff, but never wait for a
+        // background timer while shutdown owns the drain. Refusals do not retry.
+        if (kind === 'io' && used < FLUSH_RETRY_DELAYS_MS.length) {
+          retries.set(entry, used + 1);
+          continue;
+        }
+        return { projectPath, kind, error, attempts: used + 1 };
+      }
+    }
+  };
+  try {
+    for (;;) {
+      const batch = [...configCache.entries()].filter(([, entry]) =>
+        !failures.has(entry) && (entry.dirty || entry.pendingFlush));
+      if (batch.length === 0) break;
+      for (const [projectPath, entry] of batch) {
+        if (!held.has(entry)) { held.set(entry, projectPath); entry.flushBarriers++; }
+      }
+      // A refusal in one project must not cut short another project's flush.
+      const results = await Promise.allSettled(batch.map(([projectPath, entry]) => drain(projectPath, entry)));
+      results.forEach((result, index) => {
+        const [projectPath, entry] = batch[index];
+        const failure = result.status === 'fulfilled' ? result.value
+          : { projectPath, kind: 'policy' as const, error: result.reason, attempts: (retries.get(entry) ?? 0) + 1 };
+        if (failure) failures.set(entry, failure);
+      });
+    }
+    if (failures.size > 0) {
+      const failed = [...failures.values()];
+      appLog('core:agent-config', 'error', 'Agent config shutdown flush incomplete', {
+        meta: { failures: failed.map(({ kind, attempts }) => ({ kind, attempts })) },
+      });
+      throw new AgentConfigFlushError(failed);
+    }
+  } finally {
+    for (const [entry, projectPath] of held) {
+      entry.flushBarriers--;
+      // A caller may recover from the barrier error without exiting. Resume
+      // ordinary I/O backoff only after EVERY project has finished its drain.
+      if (entry.flushBarriers === 0 && entry.dirty && !entry.pendingFlush
+        && configCache.get(projectPath) === entry && failures.get(entry)?.kind === 'io') {
+        scheduleFlush(projectPath, entry, FLUSH_RETRY_DELAYS_MS[entry.flushFailures]);
+      }
+    }
+  }
 }
 
 /** Drop one project's cache entry and its pending flush timer. Its watcher stays open. */
@@ -1622,9 +1754,12 @@ export async function readDurableRegistrationLease(
     const snapshot = await handle.stat({ bigint: true });
     if (!snapshot.isFile()) { refused('primary_not_file'); return null; }
     const bytes = await handle.readFile();
-    if (!sameFile(snapshot, await handle.stat({ bigint: true }))
-      || !sameFile(snapshot, fs.statSync(file, { bigint: true })) || !directoriesMatch()
-      || !registrationMatches(bytes)) {
+    // An unrelated local save may atomically replace the primary during these
+    // awaits. The old inode's ctime/path identity then changes even though this
+    // registration survives. This read is only preliminary: isCurrent below
+    // opens the CURRENT primary and checks its bytes, stable metadata, directory
+    // anchors and local cache synchronously before granting any lease.
+    if (!directoriesMatch() || !registrationMatches(bytes)) {
       refused('registration_changed_while_reading'); return null;
     }
   } catch (error) {
@@ -1645,23 +1780,37 @@ export async function readDurableRegistrationLease(
   };
   const isCurrent = () => {
     if (!active || !valid) return false;
-    let fd: number | undefined;
-    try {
-      if (!cacheMatches() || !directoriesMatch()) { valid = false; return false; }
-      fd = fs.openSync(file, fs.constants.O_RDONLY | fs.constants.O_NONBLOCK);
-      const snapshot = fs.fstatSync(fd, { bigint: true });
-      if (!snapshot.isFile()) { refused('primary_not_file'); valid = false; return false; }
-      const bytes = fs.readFileSync(fd);
-      valid = sameFile(snapshot, fs.fstatSync(fd, { bigint: true }))
-        && sameFile(snapshot, fs.statSync(file, { bigint: true })) && directoriesMatch()
-        && registrationMatches(bytes);
-      return valid;
-    } catch (error) {
-      if (!readFailure(error)) throw error;
-      valid = false; return false;
-    } finally {
-      if (fd !== undefined) fs.closeSync(fd);
+    // Native libuv renames can finish between synchronous syscalls too. If one
+    // replaced this inode, open the current primary once more and prove a fresh
+    // stable snapshot. Never retry a registration/cache/directory refusal, and
+    // never grant authority from the abandoned descriptor's bytes.
+    for (let attempt = 0; attempt < 2; attempt++) {
+      let fd: number | undefined;
+      try {
+        if (!cacheMatches()) { refused('local_registration_changed'); valid = false; return false; }
+        if (!directoriesMatch()) { refused('registration_directory_changed'); valid = false; return false; }
+        fd = fs.openSync(file, fs.constants.O_RDONLY | fs.constants.O_NONBLOCK);
+        const snapshot = fs.fstatSync(fd, { bigint: true });
+        if (!snapshot.isFile()) { refused('primary_not_file'); valid = false; return false; }
+        const bytes = fs.readFileSync(fd);
+        const descriptorStable = sameFile(snapshot, fs.fstatSync(fd, { bigint: true }));
+        const primaryStable = sameFile(snapshot, fs.statSync(file, { bigint: true }));
+        if (!descriptorStable || !primaryStable) {
+          if (attempt === 0) continue;
+          refused('primary_changed_during_registration_check');
+          valid = false; return false;
+        }
+        valid = directoriesMatch() && registrationMatches(bytes);
+        return valid;
+      } catch (error) {
+        if (!readFailure(error)) throw error;
+        valid = false; return false;
+      } finally {
+        if (fd !== undefined) fs.closeSync(fd);
+      }
     }
+    valid = false;
+    return false;
   };
   if (!isCurrent()) return null;
   const unsubscribe = onAgentConfigChanged((changed) => {
