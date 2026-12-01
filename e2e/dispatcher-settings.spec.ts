@@ -157,7 +157,7 @@ test('Settings > Dispatcher: identity, behavior, connected agents, and Forget ev
   // Behavior: the level, Runs on with its warning, and today's usage split (#3040).
   await expect(w.locator('[data-testid="dispatcher-behavior"]')).toHaveValue('standard');
   await expect(w.locator('[data-testid="dispatcher-runs-on"]')).toHaveValue('claude-code');
-  await expect(page).toContainText('Switching starts a fresh conversation. Its memory stays');
+  await expect(page).toContainText('Switching starts a fresh session. Its memory stays');
   await expect(w.locator('[data-testid="dispatcher-usage-conversations-value"]')).toHaveText('None yet', { timeout: 15_000 });
   await expect(w.locator('[data-testid="dispatcher-usage-background-value"]')).toHaveText('None yet');
 

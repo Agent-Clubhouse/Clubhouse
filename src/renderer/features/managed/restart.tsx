@@ -47,7 +47,7 @@ function cleanOptions({ fresh, whenTurnEnds }: RestartOptions): RestartOptions {
   return { ...(fresh ? { fresh: true } : {}), ...(whenTurnEnds ? { whenTurnEnds: true } : {}) };
 }
 
-export const NO_SESSION_NOTE = 'No conversation to resume, so it started a new one.';
+export const NO_SESSION_NOTE = 'No session to resume, so it started a new one.';
 
 /** Restart, returning an error to show, or null. A restart that had nothing to resume says so, since the person asked to resume. */
 async function runRestart(target: RestartTarget, options: RestartOptions): Promise<string | null> {
@@ -142,7 +142,7 @@ export function noteRunningLeftAlone(consumers: ReadonlyArray<{ agentId: string;
 /** Asked while the agent is mid-turn: restart when this turn ends (the default), now, or not at all. */
 export function RestartConfirmDialog({ agentName, fresh, busy, onWhenTurnEnds, onNow, onCancel }: {
   agentName: string;
-  /** Starts a new conversation rather than resuming this one. */
+  /** Starts a new session rather than resuming this one. */
   fresh: boolean;
   busy?: boolean;
   onWhenTurnEnds: () => void;
@@ -164,8 +164,8 @@ export function RestartConfirmDialog({ agentName, fresh, busy, onWhenTurnEnds, o
     >
       <p className="text-[13px] text-ctp-subtext1">
         {agentName} is in the middle of a turn. {fresh
-          ? 'Restarting starts a new conversation. This one stays in History.'
-          : 'Restart keeps the conversation. The new setup applies from the next turn.'}
+          ? 'Restarting starts a new session. This one stays in History.'
+          : 'Restart keeps the session. The new setup applies from the next turn.'}
       </p>
     </Modal>
   );

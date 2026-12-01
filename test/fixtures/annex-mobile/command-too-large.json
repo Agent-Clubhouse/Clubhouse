@@ -21,7 +21,8 @@
       "Access-Control-Allow-Methods": "GET, POST, OPTIONS",
       "Connection": "close",
       "Content-Length": "131",
-      "Content-Type": "application/json"
+      "Content-Type": "application/json",
+      "x-clubhouse-server": "app=clubhouse-desktop; version=0.43.0-beta.8; build=6d4f447c75fe82911bb4e0544eb008e66df5c785; platform=macos; protocol=1"
     },
     "status": 413,
     "statusLine": "HTTP/1.1 413 Payload Too Large"

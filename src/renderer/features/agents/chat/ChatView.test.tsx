@@ -1181,7 +1181,7 @@ describe('ChatView (store-bound)', () => {
     first.unmount();
     render(<ChatView agent={agent} context="canvas" />);
     expect(screen.getByTestId('chat-turn-footer')).toBeInTheDocument();
-    expect(screen.queryByText('Loading the conversation…')).not.toBeInTheDocument();
+    expect(screen.queryByText('Loading the session…')).not.toBeInTheDocument();
     expect(read).toHaveBeenCalledTimes(1);
   });
 

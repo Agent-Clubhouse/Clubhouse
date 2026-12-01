@@ -39,7 +39,7 @@ export function UpdateGateModal({ agents, actionStates = {}, loading = false, er
     <Modal open={true} onClose={onCancel} aria-label="Update ready" width="w-full max-w-lg mx-4">
         <h2 className="text-base font-semibold text-ctp-text mb-4">Update ready</h2>
         <p className="text-xs text-ctp-subtext0 mb-4">
-          Interrupt ends the current turn. For agents that resume after restart, only the conversation resumes, not the interrupted turn.
+          Interrupt ends the current turn. For agents that resume after restart, only the session resumes, not the interrupted turn.
           {' '}Stop now ends the agent and excludes it from resuming after restart.
         </p>
         {loading && <p role="status" className="text-xs text-ctp-subtext0 mb-2">Checking active agents.</p>}
@@ -96,7 +96,7 @@ export function UpdateGateModal({ agents, actionStates = {}, loading = false, er
         {idleAgents.length > 0 && (
           <div className="mb-4">
             <div className="text-xs text-ctp-subtext0 mb-2">
-              Conversations after restart
+              Sessions after restart
             </div>
             {idleAgents.map((agent) => (
               <div key={agent.agentId} className="flex items-center justify-between bg-surface-0 border border-surface-2 rounded-lg px-3 py-2.5 mb-1.5">

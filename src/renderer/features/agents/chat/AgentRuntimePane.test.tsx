@@ -386,7 +386,7 @@ describe('/clear swapping the chat session (#2218)', () => {
   }
 
   /** What clearContext emits after the old session closes, in order. */
-  const clearNotice = () => emit('notice', { level: 'info', code: 'context_cleared', message: 'Started a new conversation.' });
+  const clearNotice = () => emit('notice', { level: 'info', code: 'context_cleared', message: 'Started a new session.' });
   function newSessionOpens() {
     emit('session_state', { state: 'starting' });
     emit('session_started', { driver: 'codex-app-server', provider: 'codex-cli', cwd: '/work/clubhouse', resumed: false, capabilities: MINIMAL_CHAT_CAPABILITIES });

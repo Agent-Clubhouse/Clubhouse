@@ -15,9 +15,10 @@
  * removed (D99, `adoptRetiredBuiltins` in service.ts).
  *
  * Retired built-ins no released build ever installed are removed from the
- * manifest (#3958): Project manager, Developer full merge and Developer no
- * merge. Their ids are never reused (REMOVED_IDS in the sync script), and
- * their text stays in legacy-persona-text/ for the persona switch.
+ * manifest (#3958, D257, D258): Project manager, Developer full merge,
+ * Developer no merge and Code reviewer, and the Post result skill. Their ids
+ * are never reused (REMOVED_IDS in the sync script), and the blocks' text
+ * stays in legacy-persona-text/ for the persona switch.
  *
  * Built-in skills (build, test, lint, validate and the post-result skills)
  * come from the builder too: each is `builtin-text/skills/<name>/SKILL.md`,
@@ -73,8 +74,6 @@ export const BUILTIN_BLOCK_IDS = {
   merging: 'builtin-block-merging',
   researcher: 'builtin-block-researcher',
   helper: 'builtin-block-helper',
-  // Retired (D71).
-  reviewer: 'builtin-block-code-reviewer',
 } as const;
 
 /** Built-in skill ids code refers to. The manifest is the full list; a test checks each is in it. */
@@ -83,7 +82,6 @@ export const BUILTIN_SKILL_IDS = {
   test: 'builtin-skill-test',
   lint: 'builtin-skill-lint',
   validate: 'builtin-skill-validate',
-  postResult: 'builtin-skill-post-result',
   postResultParent: 'builtin-skill-post-result-parent',
   postResultBoard: 'builtin-skill-post-result-board',
   postResultPr: 'builtin-skill-post-result-pr',

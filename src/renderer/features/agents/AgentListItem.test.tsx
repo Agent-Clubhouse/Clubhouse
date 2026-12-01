@@ -170,6 +170,16 @@ describe('AgentListItem actions', () => {
     expect(screen.getByTestId('action-stop')).toHaveAttribute('title', 'Stop');
   });
 
+  it('draws the moon for Sleep and keeps the square for a quick agent\'s Stop', () => {
+    const { unmount } = renderItem({ status: 'running' });
+    expect(screen.getByTestId('action-stop').querySelector('path[d^="M21 12.79"]')).not.toBeNull();
+    expect(screen.getByTestId('action-stop')).not.toHaveTextContent('\u25A0');
+    unmount();
+    renderItem({ status: 'running', kind: 'quick' });
+    expect(screen.getByTestId('action-stop').querySelector('path[d^="M21 12.79"]')).toBeNull();
+    expect(screen.getByTestId('action-stop')).toHaveTextContent('\u25A0');
+  });
+
   it('renders delete button for sleeping durable agent', () => {
     renderItem({ status: 'sleeping' });
     expect(screen.getByTestId('action-delete')).toBeInTheDocument();

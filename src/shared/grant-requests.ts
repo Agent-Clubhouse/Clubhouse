@@ -110,7 +110,7 @@ export function describeGrantRequest(request: Pick<GrantRequest, 'kind' | 'actio
 /** What Allow does, shown under the request. */
 export function grantRequestAllowEffect(request: Pick<GrantRequest, 'kind' | 'update' | 'remoteCreateReview'>): string {
   if (request.remoteCreateReview) return 'Allow creates this group project once, hosted on this computer. Decline creates nothing.';
-  if (request.update) return 'Restart now interrupts the listed working agents, then stops any that do not become idle. Stopped agents will not resume. Restart when idle waits up to 30 minutes and never interrupts agents. Agent conversations resume, not interrupted turns.';
+  if (request.update) return 'Restart now interrupts the listed working agents, then stops any that do not become idle. Stopped agents will not resume. Restart when idle waits up to 30 minutes and never interrupts agents. Agent sessions resume, not interrupted turns.';
   return request.kind === 'call'
     ? 'Allow runs this one call when it tries again. Its permissions stay as they are.'
     : 'Allow adds this to its Clubhouse permissions, where you can remove it later.';

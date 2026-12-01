@@ -553,7 +553,7 @@ export function ProviderPendingNote({ pending, name }: { pending: DispatcherProv
   return (
     <SettingsField
       label="New CLI"
-      help={`${name} is still ${still}. The new CLI applies when it restarts, with a new conversation. Its memory stays.`}
+      help={`${name} is still ${still}. The new CLI applies when it restarts, with a new session. Its memory stays.`}
       testId="dispatcher-provider-pending"
     >
       <Button
@@ -626,7 +626,7 @@ function BehaviorSection({ state, config }: { state: DispatcherState; config: Du
     <SettingsSection title="Behavior">
       <BehaviorField behavior={state.behavior} modelsByHand={byHand} />
       <ChooseModelsField models={models} chatPath={state.chatPath} workPath={state.path} cliChoices={cliChoices} />
-      {!byHand && <SettingsField label="Runs on" htmlFor="dispatcher-runs-on" help="Switching starts a fresh conversation. Its memory stays, so it picks up from what it remembers.">
+      {!byHand && <SettingsField label="Runs on" htmlFor="dispatcher-runs-on" help="Switching starts a fresh session. Its memory stays, so it picks up from what it remembers.">
         <select
           id="dispatcher-runs-on"
           className={SELECT_CLASS}
@@ -662,7 +662,7 @@ function BehaviorSection({ state, config }: { state: DispatcherState; config: Du
       <ConfirmDestructiveAction
         open={switchTo !== null}
         title={`Run on ${switchName}?`}
-        description={`${name} starts a fresh conversation on ${switchName} the next time it wakes. Its memory stays, so it picks up from what it remembers.`}
+        description={`${name} starts a fresh session on ${switchName} the next time it wakes. Its memory stays, so it picks up from what it remembers.`}
         confirmLabel="Switch"
         onCancel={() => setSwitchTo(null)}
         onConfirm={() => {

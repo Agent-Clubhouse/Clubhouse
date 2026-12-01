@@ -45,6 +45,7 @@ describe('PopoutAgentActions', () => {
     render(<PopoutAgentActions agentId="agent-1" projectId="proj-1" />);
     expect(screen.getByTestId('popout-view-button')).toHaveTextContent('Show in main window');
     expect(screen.getByTestId('popout-stop-button')).toHaveTextContent('Sleep');
+    expect(screen.getByTestId('popout-stop-button').querySelector('path[d^="M21 12.79"]')).not.toBeNull();
     expect(screen.queryByTestId('popout-wake-button')).not.toBeInTheDocument();
   });
 
@@ -53,6 +54,7 @@ describe('PopoutAgentActions', () => {
     render(<PopoutAgentActions agentId="agent-1" projectId="proj-1" />);
     expect(screen.getByTestId('popout-stop-button')).toHaveTextContent('Stop');
     expect(screen.getByTestId('popout-stop-button')).not.toHaveTextContent('Sleep');
+    expect(screen.getByTestId('popout-stop-button').querySelector('path[d^="M21 12.79"]')).toBeNull();
   });
 
   it('shows Wake instead of Sleep for a sleeping durable agent', () => {

@@ -18,7 +18,7 @@ import { groupProjectRegistry } from '../group-project-registry';
 import { deniedGroupProjectTools } from '../../../shared/group-project-admin';
 import { appLog } from '../log-service';
 import { isCrossProjectEnabled, isOrchestrationEnabled, onOrchestrationGateChange } from './orchestration-gate';
-import { dispatcherGateVersion, isDispatcherAgent, isDispatcherChatAgent, isTrackedDispatcher } from './dispatcher-gate';
+import { dispatcherGateVersion, isDispatcherAgent, isDispatcherChatAgent, isTrackedDispatcher, isTrackedDispatcherChat } from './dispatcher-gate';
 import { mcpCallAccess, mcpCallerKind } from './mcp-call-gate';
 import { CROSS_PROJECT_OFF_MESSAGE, MCP_CALLER_UNKNOWN_MESSAGE, ORCHESTRATION_OFF_MESSAGE } from '../../../shared/orchestration-policy';
 import { callerGrants, checkToolGrant, isListable, type GrantCheck, type GrantCheckWire } from './grant-check';
@@ -109,7 +109,7 @@ function matchesJsonSchemaType(value: unknown, schemaType: string): boolean {
  *
  * A tool may name several groups; it is available when any of them is on.
  */
-export type ToolGroup = 'orchestration' | 'crossProject' | 'dispatcher' | 'dispatcherChat' | 'fixedToolList' | 'actions' | 'groupProjects' | 'connections' | 'dispatcherConnected' | 'handoffs';
+export type ToolGroup = 'orchestration' | 'crossProject' | 'dispatcher' | 'dispatcherChat' | 'fixedToolList' | 'actions' | 'groupProjects' | 'connections' | 'dispatcherConnected' | 'handoffs' | 'annexPeerFetch';
 
 /**
  * Whether an agent has its wire to the Dispatcher. Set by the agent card tools
@@ -143,6 +143,10 @@ const toolGroupGates: Record<ToolGroup, ToolGroupGate> = {
     refusal: CROSS_PROJECT_OFF_MESSAGE,
   },
   dispatcher: { isEnabled: isDispatcherAgent, refusal: DISPATCHER_ONLY_MESSAGE },
+  annexPeerFetch: {
+    isEnabled: (agentId) => !isTrackedDispatcherChat(agentId) && (!isTrackedDispatcher(agentId) || isDispatcherAgent(agentId)),
+    refusal: 'Dispatcher chat reads cached peer reports only. Hand fresh report requests to start_work.',
+  },
   dispatcherChat: { isEnabled: isDispatcherChatAgent, refusal: DISPATCHER_ONLY_MESSAGE },
   actions: {
     isEnabled: (agentId) => (isTrackedDispatcher(agentId) ? isDispatcherAgent(agentId) : mcpCallerKind(agentId) !== 'quick'),
@@ -395,6 +399,8 @@ const TOOL_ANNOTATIONS: Partial<Record<'global' | BindingTargetKind, Readonly<Re
     triage_remote_request: INTERNAL_WRITE,
     report_remote_request: INTERNAL_WRITE,
     get_annex_network_settings: INTERNAL_READ,
+    fetch_annex_peer_report: OPEN_READ,
+    get_annex_peer_report_cached: INTERNAL_READ,
     get_annex_status: INTERNAL_READ,
     list_annex_peers: INTERNAL_READ,
     get_annex_peer: INTERNAL_READ,
@@ -662,7 +668,7 @@ export function grantToolMap(): GrantToolMap {
 }
 
 /** The groups whose tools the Dispatcher can call, through its controller or its chat, as toolGroupGates opens them. */
-const DISPATCHER_TOOL_GROUPS: ReadonlySet<ToolGroup> = new Set(['dispatcher', 'dispatcherChat', 'actions', 'groupProjects', 'handoffs']);
+const DISPATCHER_TOOL_GROUPS: ReadonlySet<ToolGroup> = new Set(['dispatcher', 'dispatcherChat', 'actions', 'groupProjects', 'handoffs', 'annexPeerFetch']);
 
 /**
  * The grant actions a registered tool lets the running Dispatcher use (#3238):

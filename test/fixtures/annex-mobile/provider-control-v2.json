@@ -8651,6 +8651,13 @@
           "path": "/api/v1/mobile/agents/{agentId}/link?href={href}",
           "version": 1
         },
+        "client": {
+          "app": "clubhouse-desktop",
+          "build": "6d4f447c75fe82911bb4e0544eb008e66df5c785",
+          "platform": "macos",
+          "protocol": 1,
+          "version": "0.43.0-beta.8"
+        },
         "commands": [
           "chat.send",
           "chat.interrupt",

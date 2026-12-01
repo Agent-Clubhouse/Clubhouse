@@ -376,12 +376,12 @@ describe('network group projects across two desktops (#3363)', () => {
     await as(B, () => B.membership!.reconcileMembership());
     expect(await as(B, async () => B.bindings!.bindingManager.getBindingsForAgent('later').map((b) => b.targetId))).toContain(project.id);
     await expect(as(B, () => B.membership!.setAutomaticMembership(project.id, { autoJoin: false, includeLinkedComputers: false }))).rejects.toMatchObject({ code: 'not_host' });
-    await expect(as(B, (h) => h.groupProjectHost.updateMembership(project.id, (m) => { m.autoJoin = false; }))).rejects.toMatchObject({ code: 'not_host', message: expect.stringContaining('Only the host') });
+    await expect(as(B, (h) => h.groupProjectHost.updateMembership(project.id, (m) => { m.autoJoin = false; }))).rejects.toMatchObject({ code: 'not_host', message: expect.stringContaining('Only the computer that holds this group project') });
     const attempted = await as(A, (h) => h.groupProjectHost.applyRemoteWrites(B.fp, readWriteRequest(wire({ v: 1, writes: [{
       id: 'replica-policy', groupProjectId: project.id, queuedAt: new Date().toISOString(), author: { label: 'user' },
       write: { op: 'membership', patch: { addExplicit: [], removeExplicit: [], addExcluded: [], removeExcluded: [], set: { autoJoin: false } } },
     }] }))));
-    expect(attempted.results[0]).toMatchObject({ status: 'refused', reason: expect.stringContaining('Only the host') });
+    expect(attempted.results[0]).toMatchObject({ status: 'refused', reason: expect.stringContaining('Only the computer that holds this group project') });
     expect((await as(A, (h) => h.groupProjectHost.getMembership(project.id))).autoJoin).toBe(true);
     await as(B, () => B.membership!.excludeMember(project.id, 'builder'));
     await as(B, () => B.membership!.addMember(project.id, 'builder'));

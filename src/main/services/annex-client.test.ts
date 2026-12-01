@@ -1,3 +1,5 @@
+import { localAnnexClientInfo } from './annex-client-info';
+import { serializeAnnexClientHeader } from '../../shared/annex-client-info';
 import { REMOTE_DETAILS_CARD_IDS, REMOTE_DETAILS_MAX_BYTES, type RemoteAgentDetails, type RemoteDetailsCard } from '../../shared/remote-agent-details';
 import { REMOTE_CHANGES_MAX_BYTES, type RemoteAgentChanges } from '../../shared/remote-agent-changes';
 import { REMOTE_SETTINGS_MAX_BYTES, type RemoteAgentSettings } from '../../shared/remote-agent-settings';
@@ -4165,7 +4167,7 @@ describe('annex-client', () => {
       const [url, options] = WebSocketMock.mock.calls.at(-1)!;
       expect(url).toBe('wss://192.168.1.50:9000/ws?client=desktop');
       expect(options).toMatchObject({ pinned: true });
-      expect(options).not.toHaveProperty('headers');
+      expect(options).toHaveProperty('headers', { 'x-clubhouse-client': serializeAnnexClientHeader(localAnnexClientInfo()) });
     });
 
     it('never dials a pairing from before pinning, and shows it needs pairing again', async () => {

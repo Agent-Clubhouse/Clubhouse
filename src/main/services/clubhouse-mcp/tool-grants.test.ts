@@ -294,6 +294,8 @@ describe('tool grant declarations (#2967)', () => {
       get_annex_link_health: annex.read on app
       get_annex_versions: annex.read on app
       list_annex_discovered: annex.read on app
+      fetch_annex_peer_report: annex.read on app
+      get_annex_peer_report_cached: annex.read on app
       set_theme: settings.app.write on app"
     `);
   });

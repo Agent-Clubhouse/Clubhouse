@@ -74,7 +74,7 @@ const STATUS_COLOR: Record<ResumeStatus, string> = {
 };
 
 const CARD_STATUS: Record<ResumeStatus, [NoticeTone, string]> = {
-  resumed: ['success', 'Done'],
+  resumed: ['success', 'Resumed'],
   resuming: ['info', 'Working'],
   // Queued behind the others, not running yet.
   pending: ['neutral', 'Sleeping'],
@@ -154,7 +154,7 @@ export function ResumeBanner({ sessions, onManualResume, onDismiss, variant = 'b
           <span className={`${STATUS_COLOR[s.status]} font-mono`}>{STATUS_ICON[s.status]}</span>
           <span className="text-ctp-text font-medium">{s.agentName}</span>
           {s.status === 'resuming' && <span className="text-ctp-subtext0">resuming...</span>}
-          {s.status === 'resumed' && <span className="text-ctp-green/60">done</span>}
+          {s.status === 'resumed' && <span className="text-ctp-green/60">resumed</span>}
           {s.status === 'manual' && (
             <button
               onClick={() => onManualResume(s.agentId)}

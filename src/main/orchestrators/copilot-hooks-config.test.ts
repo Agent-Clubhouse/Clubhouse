@@ -65,9 +65,9 @@ describe('Copilot hook document boundary', () => {
     JSON.stringify({ version: 1, hooks: { preToolUse: [{ type: 'future-type', data: 'keep' }] } }),
   ])('rejects ambiguous or invalid input without changing it: %s', async (content) => {
     const { root, file } = await fixture(content);
-    await expect(readCopilotHooksConfig(root)).rejects.toThrow(/repair.*restart/i);
-    await expect(new CopilotCliProvider().writeHooksConfig(root, 'http://127.0.0.1:9999/hook')).rejects.toThrow(/repair.*restart/i);
-    await expect(assertNoCopilotTerminalHooksForChat(root)).rejects.toThrow(/repair.*restart/i);
+    await expect(readCopilotHooksConfig(root)).rejects.toThrow(/repair.*wake the agent again/i);
+    await expect(new CopilotCliProvider().writeHooksConfig(root, 'http://127.0.0.1:9999/hook')).rejects.toThrow(/repair.*wake the agent again/i);
+    await expect(assertNoCopilotTerminalHooksForChat(root)).rejects.toThrow(/repair.*wake the agent again/i);
     expect(await fsp.readFile(file, 'utf8')).toBe(content);
   });
 
@@ -328,11 +328,11 @@ describe('Copilot generated callback ownership', () => {
     const { root, file } = await fixture(bytes);
     const provider = new CopilotCliProvider();
     for (let attempt = 0; attempt < 2; attempt++) {
-      await expect(provider.writeHooksConfig(root, 'http://127.0.0.1:9999/hook')).rejects.toThrow(/repair.*restart/i);
+      await expect(provider.writeHooksConfig(root, 'http://127.0.0.1:9999/hook')).rejects.toThrow(/repair.*wake the agent again/i);
       expect(await fsp.readFile(file, 'utf8')).toBe(bytes);
     }
-    await expect(readCopilotHooksConfig(root)).rejects.toThrow(/repair.*restart/i);
-    await expect(assertNoCopilotTerminalHooksForChat(root)).rejects.toThrow(/repair.*restart/i);
+    await expect(readCopilotHooksConfig(root)).rejects.toThrow(/repair.*wake the agent again/i);
+    await expect(assertNoCopilotTerminalHooksForChat(root)).rejects.toThrow(/repair.*wake the agent again/i);
   });
 
   it('preserves custom hook URLs across repeated provider writes and permits them in chat', async () => {
@@ -350,9 +350,9 @@ describe('Copilot generated callback ownership', () => {
   it('preserves unrecognized marked callback forms for manual repair', async () => {
     const bytes = JSON.stringify({ version: 1, hooks: { preToolUse: [{ type: 'command', bash: 'curl /hook/${CLUBHOUSE_AGENT_ID}' }] } }, null, 2);
     const { root, file } = await fixture(bytes);
-    await expect(readCopilotHooksConfig(root)).rejects.toThrow(/repair.*restart/i);
-    await expect(new CopilotCliProvider().writeHooksConfig(root, 'http://127.0.0.1:9999/hook')).rejects.toThrow(/repair.*restart/i);
-    await expect(assertNoCopilotTerminalHooksForChat(root)).rejects.toThrow(/repair.*restart/i);
+    await expect(readCopilotHooksConfig(root)).rejects.toThrow(/repair.*wake the agent again/i);
+    await expect(new CopilotCliProvider().writeHooksConfig(root, 'http://127.0.0.1:9999/hook')).rejects.toThrow(/repair.*wake the agent again/i);
+    await expect(assertNoCopilotTerminalHooksForChat(root)).rejects.toThrow(/repair.*wake the agent again/i);
     expect(await fsp.readFile(file, 'utf8')).toBe(bytes);
   });
 });

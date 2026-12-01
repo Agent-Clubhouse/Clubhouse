@@ -14,6 +14,9 @@ const killAgent = vi.hoisted(() => vi.fn(async (agentId: string) => { state.runn
 
 vi.mock('electron', () => ({ app: { isPackaged: false, getPath: () => '/tmp' } }));
 vi.mock('../log-service', () => ({ appLog: vi.fn() }));
+// A retired built-in for the D99 test below: none ships now (#3958).
+vi.mock('./builtins', async (importOriginal) =>
+  (await import('../../../../test/retired-builtins-fixture')).withRetiredBuiltins(await importOriginal()));
 vi.mock('../../util/ipc-broadcast', () => ({ broadcastToAllWindows: vi.fn() }));
 vi.mock('../project-store', () => ({ peekProjects: async () => [], projectRegistryMutationState: () => ({ generation: 0, pending: false }) }));
 vi.mock('../agent-config', () => ({
@@ -288,7 +291,8 @@ describe('a retired built-in swapped for its copy while the agent runs (D99)', (
     const { createManagedAgentsService } = await import('./service');
     const { _setManagedAgentsForTesting, followRemappedSetup } = await import('./index');
     const { _resetSettingsAuditForTesting, withSettingsSurface } = await import('../settings-audit');
-    const { builtinParts, BUILTIN_BLOCK_IDS } = await import('./builtins');
+    const { builtinParts } = await import('./builtins');
+    const { RETIRED_BLOCK_ID } = await import('../../../../test/retired-builtins-fixture');
     const { CLUBHOUSE_MCP_PART_ID } = await import('../../../shared/managed-agents-types');
     const actual = await vi.importActual<typeof import('./delivery')>('./delivery');
     const root = fs.mkdtempSync(path.join(os.tmpdir(), 'managed-retired-running-'));
@@ -313,13 +317,13 @@ describe('a retired built-in swapped for its copy while the agent runs (D99)', (
       const provider = { id: 'claude-code', conventions: { configDir: '.claude', skillsDir: 'skills', mcpConfigFile: '.mcp.json', legacyInstructionsFile: 'CLAUDE.md', localSettingsFile: 'settings.local.json' }, writeInstructions: async () => {} } as unknown as OrchestratorProvider;
       const worktreePath = path.join(root, 'wt');
       fs.mkdirSync(worktreePath);
-      state.agents.set('pm', { id: 'pm', name: 'pm', color: 'indigo', createdAt: '', worktreePath, managed: { version: 1, blocks: [BUILTIN_BLOCK_IDS.reviewer], skills: [], mcps: [CLUBHOUSE_MCP_PART_ID] } });
+      state.agents.set('pm', { id: 'pm', name: 'pm', color: 'indigo', createdAt: '', worktreePath, managed: { version: 1, blocks: [RETIRED_BLOCK_ID], skills: [], mcps: [CLUBHOUSE_MCP_PART_ID] } });
       state.running.add('pm');
       deliver.mockImplementationOnce(actual.deliverManagedSetup as never);
       await deliverForSpawn('/p', state.agents.get('pm')!, provider);
       expect(await statusFor('/p', 'pm')).toMatchObject({ waiting: false });
       await svc.ensureBuiltins();
-      expect(state.agents.get('pm')!.managed!.blocks[0]).not.toBe(BUILTIN_BLOCK_IDS.reviewer);
+      expect(state.agents.get('pm')!.managed!.blocks[0]).not.toBe(RETIRED_BLOCK_ID);
       expect(await statusFor('/p', 'pm')).toMatchObject({ waiting: false, changes: [] });
     } finally {
       _setManagedAgentsForTesting(null);

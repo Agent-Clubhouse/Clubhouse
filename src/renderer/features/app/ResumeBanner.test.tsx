@@ -73,7 +73,8 @@ describe('ResumeBanner card variant (new chrome)', () => {
     expect(card).toHaveTextContent('Resuming 4 sessions');
     expect(card).toHaveTextContent('Sleeping');
     expect(card).not.toHaveTextContent('Waiting');
-    expect(card).toHaveTextContent('Done');
+    expect(card).toHaveTextContent('Resumed');
+    expect(card).not.toHaveTextContent('Done');
     expect(card).toHaveTextContent('Error');
     expect(card).toHaveTextContent('No session');
     expect(card).toHaveTextContent('Needs you');
