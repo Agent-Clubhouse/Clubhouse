@@ -4776,6 +4776,14 @@ describe('annex-server', () => {
     });
 
     it('binds HTTPS PIN pairing to the real client certificate and rejects same-CN impersonation', async () => {
+      // This transport fixture must register the same target in the current primary inventory.
+      const primary = fs.mkdtempSync(path.join(os.tmpdir(), 'tls-command-registry-'));
+      vi.spyOn(baseDir, 'getBaseDirPath').mockReturnValue(primary);
+      fs.writeFileSync(path.join(primary, 'projects.json'), JSON.stringify([{ id: 'test-project', name: 'Test', path: '/test/project' }]));
+      vi.mocked(agentSystem.resolveOrchestrator).mockResolvedValue({ id: 'claude-code', getCapabilities: () => ({ permissions: true }) } as never);
+      const defaults = await import('./free-agent-settings'); vi.spyOn(defaults, 'getDefaultAccess').mockReturnValue('ask');
+      try {
+
       const forge = (await import('node-forge')).default;
       const https = await import('https');
       const crypto = await import('crypto');
@@ -4876,6 +4884,7 @@ describe('annex-server', () => {
       expect(runHelperCommand).toHaveBeenCalledWith(expect.objectContaining({ type: 'helper.decline', requestId: 'hstart_1' }),
         expect.objectContaining({ assertAuthorized: expect.any(Function), reloadProject: expect.any(Function) }));
       const accepted = await secureRequest('POST', commandReceiptFixture.capability.submitPath, input);
+      expect(accepted.body.status, JSON.stringify(accepted)).toBe('completed');
       const lookup = '/api/v1/mobile/command-receipt?' + new URLSearchParams({ epoch: input.epoch, commandId: input.commandId });
       expect(await secureRequest('GET', lookup, undefined)).toEqual({
         status: 200, body: { version: 1, commandId: input.commandId, epoch: input.epoch, status: 'completed' },
@@ -4968,7 +4977,7 @@ describe('annex-server', () => {
       expect(agentSystem.spawnAgent).toHaveBeenCalledTimes(2);
 
       let finishLookup!: (projects: any[]) => void;
-      vi.mocked(projectStore.list).mockImplementationOnce(() => new Promise((resolve) => { finishLookup = resolve; }));
+      vi.spyOn(projectStore, 'peekProjectsChecked').mockImplementationOnce(() => new Promise((resolve) => { finishLookup = projects => resolve({ readable: true, projects }); }));
       const revokedDuringLookup = secureRequest('POST', '/api/v1/mobile/commands', { ...input, commandId: 'revocation-race' });
       await vi.waitFor(() => expect(finishLookup).toBeTypeOf('function'));
       const selfRevoke = await secureRequest('DELETE', '/api/v1/mobile/pairing', undefined);
@@ -4986,6 +4995,7 @@ describe('annex-server', () => {
       expect(JSON.stringify(revokedContent.body)).not.toContain('must never return');
 
       expect(agentSystem.spawnAgent).toHaveBeenCalledTimes(2);
+      } finally { annexServer.stop(); await fsp.rm(primary, { recursive: true, force: true }); }
     }, 15000);
   });
 
@@ -5212,6 +5222,7 @@ describe('annex-server', () => {
         const folder = fs.mkdtempSync(path.join(os.tmpdir(), 'phone11-pairing-'));
         let finishBody: (() => void) | undefined, finishProvider: (() => void) | undefined;
         try {
+          const repoKeys = await import('./project-repo-keys'); vi.spyOn(repoKeys, 'cachedRepoKeys').mockReturnValue({});
           // The two cosmetic controls share a test but each gets its own server/pairing/registry.
           annexServer.stop();
           await startServer();
@@ -5285,7 +5296,7 @@ describe('annex-server', () => {
           }
         } finally {
           finishBody?.(); finishProvider?.();
-          fs.rmSync(folder, { recursive: true, force: true });
+          annexServer.stop(); await fsp.rm(folder, { recursive: true, force: true });
         }
       }
     });
@@ -6483,6 +6494,7 @@ describe('annex-server', () => {
     let project: { id: string; name: string; path: string }, parent: Record<string, unknown>;
     let defaults: typeof import('./free-agent-settings');
     beforeEach(async () => {
+      const repoKeys = await import('./project-repo-keys'); vi.spyOn(repoKeys, 'cachedRepoKeys').mockReturnValue({});
       dir = fs.mkdtempSync(path.join(os.tmpdir(), 'quick-parity-'));
       const base = await import('./base-dir'); vi.spyOn(base, 'getBaseDirPath').mockReturnValue(dir);
       project = { id: projectId, name: 'Fixture project', path: path.join(dir, 'project') };
@@ -6500,7 +6512,7 @@ describe('annex-server', () => {
       vi.mocked(agentSystem.resolveOrchestrator).mockResolvedValue({ id: 'claude-code', getCapabilities: () => ({ permissions: true }) } as never);
       defaults = await import('./free-agent-settings'); vi.spyOn(defaults, 'getDefaultAccess').mockReturnValue('full_access');
     });
-    afterEach(() => { fs.rmSync(dir, { recursive: true, force: true }); });
+    afterEach(async () => { annexServer.stop(); await fsp.rm(dir, { recursive: true, force: true }); });
     const command = (extra: Record<string, unknown> = {}) => ({ version: 1, epoch: 'reviewed-host', commandId: 'intent', type: 'agent.spawn', projectId, prompt: 'Synthetic task', contractVersion: 2, ...extra });
     it('uses host Default access at root and preserves human provenance for legacy callers too', async () => {
       const input = command(); delete input.contractVersion;
