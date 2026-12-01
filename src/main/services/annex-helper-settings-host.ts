@@ -21,8 +21,8 @@ export const annexHelperSettings = new AnnexHelperSettings({
       else if (change.key === 'templateChoice') await managedAgents().setHelperTemplateChoice(change.value, { expected: change.expected, precondition });
       else {
         await orchestration.saveSettings({ globalHelperCap: change.value }, { expectedCap: change.expected, precondition });
-        settingsChanged('orchestration');
-        broadcastToAllWindows(IPC.APP.ORCHESTRATION_SETTINGS_CHANGED, orchestration.getSettings());
+        try { settingsChanged('orchestration'); broadcastToAllWindows(IPC.APP.ORCHESTRATION_SETTINGS_CHANGED, orchestration.getSettings()); }
+        catch { /* telemetry-exempt: a notification failure cannot reinterpret a committed setting as a refusal. */ }
       }
     } catch (err) {
       if (err instanceof ManagedError) throw new HelperSettingsError(`helper_settings_${err.code}`);

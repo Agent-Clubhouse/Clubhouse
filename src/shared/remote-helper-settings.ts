@@ -8,5 +8,6 @@ export type HelperSettingsChange =
   | { key: 'defaultTemplate'; value: string; expected: string }
   | { key: 'templateChoice'; value: boolean; expected: boolean }
   | { key: 'globalHelperCap'; value: number; expected: number };
-export interface HelperSettingsIntent { operation: string; change: HelperSettingsChange }
+export interface HelperSettingsAdmission { operation: string; admission: string }
+export interface HelperSettingsIntent extends HelperSettingsAdmission { change: HelperSettingsChange }
 export interface HelperSettingsReceipt { operation: string; state: 'pending' | 'completed' | 'rejected'; error?: string }
