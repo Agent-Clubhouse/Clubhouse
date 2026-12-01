@@ -1039,16 +1039,25 @@ describe('full-server audit inventory over one A to B forward', () => {
     const dials = (await status('B')).attempts.length;
     const accepts = guard.accepts();
     a.setRemotePending(true);
+    let primaryFailed = false;
     try {
       await vi.waitFor(async () => { expect((await status('B')).connected).toBe(false); }, { timeout: 10_000 });
       await expect(chat('B', { type: 'chat.send', text: 'a pending member must not run this', delivery: 'prompt' })).rejects.toThrow();
       expect((await driverOnTarget('B')).sent).toHaveLength(before);
       expect((await status('B')).attempts).toHaveLength(dials);
       expect(guard.accepts()).toBe(accepts);
+    } catch (error) {
+      primaryFailed = true;
+      throw error;
     } finally {
-      a.setRemotePending(false);
-      a.retryControl();
-      await linkRestored();
+      try {
+        a.setRemotePending(false);
+        a.retryControl();
+        await linkRestored();
+      } catch (error) {
+        // A reconnect timeout must not replace the original assertion failure.
+        if (!primaryFailed) throw error;
+      }
     }
   }, 30_000);
 
@@ -1068,6 +1077,7 @@ describe('full-server audit inventory over one A to B forward', () => {
     const dials = (await status('B')).attempts.length;
     const accepts = guard.accepts();
     await b.call('acceptOnlyFeatures', []);
+    let primaryFailed = false;
     try {
       a.retryControl();
       await vi.waitFor(async () => {
@@ -1083,10 +1093,18 @@ describe('full-server audit inventory over one A to B forward', () => {
       expect(JSON.parse(read.content[0].text ?? '{}')).toMatchObject({ status: 'offline' });
       expect((await status('B')).attempts).toHaveLength(dials);
       expect(guard.accepts()).toBe(accepts);
+    } catch (error) {
+      primaryFailed = true;
+      throw error;
     } finally {
-      await b.call('acceptOnlyFeatures', null);
-      a.retryControl();
-      await linkRestored();
+      try {
+        await b.call('acceptOnlyFeatures', null);
+        a.retryControl();
+        await linkRestored();
+      } catch (error) {
+        // A reconnect timeout must not replace the original assertion failure.
+        if (!primaryFailed) throw error;
+      }
     }
   }, 30_000);
 
@@ -1107,6 +1125,7 @@ describe('full-server audit inventory over one A to B forward', () => {
   it('audits process-local dials and target listener accepts independently of the direct-dial sentinel', async () => {
     const aStatus = await status('A'), bStatus = await status('B');
     assertDialAudit(aStatus.attempts, { host: '127.0.0.1', port: forward.port }, forward.sourcePorts, guard.accepts());
+    expect(bStatus.attempts.length).toBeGreaterThan(0);
     assertDialAudit(bStatus.attempts, null, [], guard.accepts());
     assertAcceptAudit(aStatus.accepts, a.info.port, []);
     assertAcceptAudit(bStatus.accepts, bInfo.port, forward.targetSourcePorts);
