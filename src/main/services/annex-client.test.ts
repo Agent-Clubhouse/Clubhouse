@@ -5037,6 +5037,37 @@ describe('annex-client', () => {
       annexClient._addConnectedSatelliteForTesting(FP);
     });
 
+    describe('P human pairing recovery transport', () => {
+      const host = Array(16).fill('ab').join(':'), pin = 'a'.repeat(64);
+      const code = () => ({ version: 1, pairingUrl: `clubhousego://pair?v=1&host=fixture.invalid&port=7443&id=${encodeURIComponent(host)}&cert=${pin}&pin=000000&name=Fixture`,
+        pairingHosts: ['fixture.invalid'], port: 7443, expiresAt: Date.now() + 100_000 });
+      beforeEach(() => {
+        annexClient._addConnectedSatelliteForTesting(host);
+        vi.mocked(annexPeers.getPeer).mockReturnValue({ fingerprint: host, role: 'satellite', kind: 'desktop', tlsCertificateFingerprint: pin } as never);
+      });
+      it('uses one pinned POST and returns only a matching bounded code', async () => {
+        answers.push({ status: 200, body: { outcome: 'ready', code: code() } });
+        expect((await annexClient.requestPairingRecovery(host, { version: 1, action: 'show-code' })).outcome).toBe('ready');
+        expect(requests).toHaveLength(1); expect(requests[0].method).toBe('POST');
+        expect(new URL(requests[0].url).pathname).toBe('/api/v1/annex/pairing/recovery');
+      });
+      it('does not disclose a wrong certificate link or retry an unsupported host', async () => {
+        answers.push({ status: 200, body: { outcome: 'ready', code: { ...code(), pairingUrl: code().pairingUrl.replace(pin, 'b'.repeat(64)) } } }, { status: 404, body: {} });
+        await expect(annexClient.requestPairingRecovery(host, { version: 1, action: 'show-code' })).rejects.toThrow('pairing_recovery_unconfirmed');
+        await expect(annexClient.requestPairingRecovery(host, { version: 1, action: 'show-code' })).rejects.toThrow('pairing_recovery_unconfirmed');
+        expect(requests).toHaveLength(2);
+      });
+      it('retires a deferred original-pairing response without submitting again', async () => {
+        let release!: () => void;
+        answers.push({ status: 200, body: { outcome: 'ready', code: code() }, hold: done => { release = done; } });
+        const pending = annexClient.requestPairingRecovery(host, { version: 1, action: 'show-code' });
+        const rejected = expect(pending).rejects.toThrow();
+        await vi.waitFor(() => expect(release).toBeTypeOf('function'));
+        vi.mocked(annexPeers.getPeer).mockReturnValue({ fingerprint: host, role: 'satellite', kind: 'desktop', tlsCertificateFingerprint: pin, pairingId: 'replacement' } as never);
+        release(); await rejected; expect(requests).toHaveLength(1);
+      });
+    });
+
     describe('selected-host Actions transport (#4000)', () => {
       const value = { actions: [], usage: [], context: { agents: [], projects: [], devices: [], groupProjects: [], orchestrators: [] } };
       beforeEach(() => { vi.mocked(annexPeers.getPeer).mockReturnValue({ fingerprint: FP, role: 'satellite', kind: 'desktop', tlsCertificateFingerprint: 'pin' } as never); });

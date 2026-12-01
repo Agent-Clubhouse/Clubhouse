@@ -305,6 +305,9 @@ vi.mock('./annex-peers', async (importOriginal) => ({
   listPeersForDisplay: vi.fn().mockReturnValue([]),
   removePeer: vi.fn(),
   removeAllPeers: vi.fn(),
+  assertPairingStoreWritable: vi.fn(),
+  assertSavedPairingCurrent: vi.fn(),
+  removePeerIfCurrent: vi.fn().mockReturnValue('not-removed'),
   unlockPairing: vi.fn(),
   // The real rule: older entries (no role, or no pin) need pairing again.
   peerNeedsPairing: (peer: { role?: string; tlsCertificateFingerprint?: string; tlsCertificatePem?: string }) =>
@@ -464,6 +467,7 @@ import { ANNEX_FRAME_MAX_BYTES, MOBILE_WS_FRAME_MAX_BYTES, SNAPSHOT_FRAME_MAX_BY
 import Bonjour from 'bonjour-service';
 import { getAgentRuntime, registerChatRuntime, clearChatRuntimes, publishChatEvent } from './agent-runtime';
 import { HostAvailabilityService } from './host-availability';
+import * as pairingMembership from './annex-network-membership';
 
 /** Throwaway TLS credentials for the suite's server and clients (loopback only). */
 let testCredentials: { cert: string; key: string } | null = null;
@@ -990,6 +994,84 @@ describe('annex-server', () => {
       expect(agentSystem.spawnAgent).not.toHaveBeenCalled();
       expect(ptyManagerModule.write).not.toHaveBeenCalled();
       selected.mockRestore();
+    });
+  });
+
+  describe('P pairing recovery and self removal', () => {
+    const route = '/api/v1/annex/pairing/recovery';
+    beforeEach(() => {
+      vi.mocked(annexTls.getCertificateFingerprint).mockReturnValue('AB:'.repeat(31) + 'AB');
+      vi.mocked(annexPeers.assertPairingStoreWritable).mockImplementation(() => {});
+      vi.mocked(annexPeers.assertSavedPairingCurrent).mockImplementation(expected => {
+        const peer = annexPeers.getPeer(expected.fingerprint);
+        if (!peer || JSON.stringify(annexPeers.trustOf(peer)) !== JSON.stringify(annexPeers.trustOf(expected as any))) throw new Error('changed');
+      });
+    });
+    it('reveals a normal expiring code only by an authenticated explicit human POST, with no status alias', async () => {
+      const { port } = await startAndPair();
+      expect((await request(port, 'GET', route)).status).toBe(404);
+      const response = await request(port, 'POST', route, { version: 1, action: 'show-code' });
+      expect(response.status).toBe(200);
+      const body = JSON.parse(response.body);
+      expect(body).toMatchObject({ outcome: 'ready', code: { version: 1, port } });
+      expect(body.code.pairingUrl.startsWith('clubhousego://pair?')).toBe(true);
+      expect(body.code.expiresAt).toBeGreaterThan(Date.now());
+      expect(annexPeers.unlockPairing).not.toHaveBeenCalled();
+      asUnpaired(); expect((await request(port, 'POST', route, { version: 1, action: 'show-code' })).status).toBe(401);
+    });
+    it('refuses blocked store and unknown authority fields without issuing a new code', async () => {
+      const { port } = await startAndPair(), pin = annexServer.getStatus().pin;
+      expect((await request(port, 'POST', route, { version: 1, action: 'show-code', fingerprint: 'other' })).status).toBe(400);
+      vi.mocked(annexPeers.assertPairingStoreWritable).mockImplementation(() => { throw new Error('blocked'); });
+      const response = await request(port, 'POST', route, { version: 1, action: 'allow-pairing' });
+      expect(JSON.parse(response.body)).toEqual({ outcome: 'refused', reason: 'unavailable' });
+      expect(annexServer.getStatus().pin).toBe(pin); expect(annexPeers.unlockPairing).not.toHaveBeenCalled();
+    });
+    it('drops issued secret bytes when original pairing retires before final serialization', async () => {
+      const { port } = await startAndPair();
+      const cert = 'AB:'.repeat(31) + 'AB'; let reads = 0;
+      vi.mocked(annexTls.getCertificateFingerprint).mockImplementation(() => {
+        if (++reads === 2) vi.mocked(annexPeers.getPeer).mockReturnValue({ ...TEST_CONTROLLER, pairingId: 'replacement' });
+        return cert;
+      });
+      const response = await request(port, 'POST', route, { version: 1, action: 'show-code' });
+      expect(response.status).toBe(409); expect(response.body).not.toContain('clubhousego:'); expect(response.body).not.toContain('pairingUrl');
+    });
+    it('gates persistent phone removal on an original review before any store effect', async () => {
+      const { port } = await startAndPair();
+      const peer = { ...TEST_CONTROLLER, kind: 'phone' as const, pairingId: 'original' };
+      vi.mocked(annexPeers.getPeer).mockReturnValue(peer);
+      vi.mocked(annexPeers.removePeerIfCurrent).mockImplementation((expected, current) => {
+        current(); expect(expected.fingerprint).toBe(peer.fingerprint); expect(expected.pairingId).toBe('original');
+        vi.mocked(annexPeers.getPeer).mockReturnValue(undefined); return 'removed';
+      });
+      const response = await request(port, 'DELETE', '/api/v1/mobile/pairing');
+      expect(response.status).toBe(409); expect(JSON.parse(response.body)).toEqual({ error: 'pairing_review_required' });
+      expect(annexPeers.removePeer).not.toHaveBeenCalled(); expect(annexPeers.removePeerIfCurrent).not.toHaveBeenCalled();
+    });
+    it('does not announce a member removal without an original review', async () => {
+      const { port } = await startAndPair();
+      const peer = { ...TEST_CONTROLLER, role: 'member' as const, kind: 'phone' as const, pairingId: 'original' };
+      vi.mocked(annexPeers.getPeer).mockReturnValue(peer);
+      vi.mocked(pairingMembership.noteLocalRemoval).mockImplementation(() => { vi.mocked(annexPeers.getPeer).mockReturnValue({ ...peer, pairingId: 'replacement' }); });
+      const response = await request(port, 'DELETE', '/api/v1/mobile/pairing');
+      expect(response.status).toBe(409); expect(JSON.parse(response.body)).toEqual({ error: 'pairing_review_required' });
+      expect(annexPeers.removePeerIfCurrent).not.toHaveBeenCalled(); expect(pairingMembership.noteLocalRemoval).not.toHaveBeenCalled();
+      expect(annexPeers.getPeer(peer.fingerprint)?.pairingId).toBe('original');
+    });
+    it('removes only the effective session when the same identity has a saved shadow pairing', async () => {
+      const { port } = await startAndPair();
+      const saved = { ...TEST_CONTROLLER, kind: 'phone' as const, pairingId: 'saved-shadow' };
+      vi.mocked(annexPeers.getPeer).mockReturnValue(saved);
+      vi.mocked(annexIdentity.computeFingerprint).mockReturnValue(saved.fingerprint);
+      vi.mocked(annexTls.extractPeerCertificateDer).mockReturnValue(Buffer.from('inert presented certificate'));
+      const publicKey = nodeCrypto.generateKeyPairSync('ed25519').publicKey.export({ format: 'der', type: 'spki' }).toString('base64');
+      expect((await request(port, 'POST', '/pair', { publicKey, pin: annexServer.getStatus().pin, icon: 'phone', pairingMode: 'session' })).status).toBe(200);
+      expect(annexServer.sessionOnlyPeers()).toHaveLength(1);
+      const response = await request(port, 'DELETE', '/api/v1/mobile/pairing');
+      expect(JSON.parse(response.body)).toMatchObject({ revoked: true, pairingMode: 'session' });
+      expect(annexServer.sessionOnlyPeers()).toHaveLength(0); expect(annexPeers.getPeer(saved.fingerprint)).toBe(saved);
+      expect(annexPeers.removePeerIfCurrent).not.toHaveBeenCalled(); expect(pairingMembership.noteLocalRemoval).not.toHaveBeenCalled();
     });
   });
 
@@ -11651,7 +11733,7 @@ describe('annex-server', () => {
     it('never reaches pairing: removing a pairing, /pair and unknown paths answer not_found', async () => {
       const { port } = await startAndPair();
       // Directly, the same desktop is told it can't remove its lasting pairing this way.
-      expect((await request(port, 'DELETE', '/api/v1/mobile/pairing')).status).toBe(409);
+      expect((await request(port, 'DELETE', '/api/v1/mobile/pairing')).status).toBe(403);
       const { ask } = targetLink();
       expect(await ask('DELETE', '/api/v1/mobile/pairing')).toMatchObject({ status: 404, body: { error: 'not_found' } });
       expect(await ask('POST', '/pair', { pin: '123456' })).toMatchObject({ status: 404, body: { error: 'not_found' } });

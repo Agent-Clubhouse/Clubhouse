@@ -218,6 +218,8 @@ import type {
   ThemeColors,
   ThemeGradients,
 } from '../../shared/types';
+import { recoverPairing, removeOwnPairing, SelfPairingReviews, type SelfPairingWitness } from './annex-pairing-recovery';
+import { parsePairingRecoveryRequest } from '../../shared/annex-pairing-recovery';
 
 // ---------------------------------------------------------------------------
 // Server state
@@ -4729,15 +4731,96 @@ function phoneRoutes(): { routes?: { hosts: string[]; port: number } } {
   return hosts.length > 0 ? { routes: { hosts, port: serverPort } } : {};
 }
 
+const selfPairingReviews = new SelfPairingReviews();
+
 async function handleMobilePairingDeleteRoute(ctx: AnnexRouteContext): Promise<void> {
-  const fingerprint = ctx.mobilePrincipal;
-  if (!fingerprint) { sendJson(ctx.res, 403, { error: 'client_certificate_required' }); return; }
-  // Never let a session-only action silently remove persistent desktop trust.
-  if (!mobileSessionPeers.has(fingerprint) || annexPeers.getPeer(fingerprint)) {
-    sendJson(ctx.res, 409, { error: 'persistent_pairing_requires_desktop' }); return;
+  ctx.res.setHeader('Cache-Control', 'no-store');
+  if (ctx.requireMtls()) return;
+  const fingerprint = ctx.principal.fingerprint, peer = findPairedPeer(fingerprint);
+  if (!peer || controllerSurface(peer) !== 'mobile') { sendJson(ctx.res, 403, { error: 'phone_pairing_required' }); return; }
+  const current = pairingRequestFence(ctx), session = mobileSessionPeers.get(fingerprint);
+  // New persistent removal requires a fresh, one-use original-pairing review.
+  // Its GET issuer is pending shared-route allocation; until then fail closed.
+  if (!session) {
+    const pairing = humanPairings.capture(fingerprint);
+    let raw: unknown;
+    try { raw = JSON.parse((await readCappedBody(ctx.req, 1024)).toString('utf8')); current(); }
+    catch { sendJson(ctx.res, 409, { error: 'pairing_review_required' }); return; }
+    const value = raw as Record<string, unknown> | null;
+    if (!value || Array.isArray(value) || Object.keys(value).some(key => key !== 'version' && key !== 'review')
+      || value.version !== 1 || !pairing.key || !pairing.current()
+      || !selfPairingReviews.consume(value.review, pairing.key + ':' + serverGeneration, current)) {
+      sendJson(ctx.res, 409, { error: 'pairing_review_required' }); return;
+    }
   }
-  revokePeer(fingerprint);
-  sendJson(ctx.res, 200, { version: 1, epoch: mobileCommands.epoch, revoked: true, pairingMode: 'session' });
+  const expected = { ...annexPeers.trustOf(peer), kind: peer.kind };
+  const original: SelfPairingWitness = session ? { mode: 'session', current: () => {
+    current(); if (mobileSessionPeers.get(fingerprint) !== session) throw new Error('pairing_changed');
+  } } : { mode: 'persistent', member: peer.role === 'member', current: () => {
+    current(); annexPeers.assertSavedPairingCurrent(expected);
+  } };
+  const outcome = removeOwnPairing({ current, capture: () => original,
+    assertWritable: annexPeers.assertPairingStoreWritable,
+    noteMemberRemoval: () => { original.current(); annexPeers.assertPairingStoreWritable(); membership.noteLocalRemoval(fingerprint); },
+    removeSaved: () => annexPeers.removePeerIfCurrent(expected, original.current),
+    removeSession: () => { original.current(); mobileSessionPeers.delete(fingerprint); devicesChanged(); },
+    finish: witness => {
+      // A saved shadow is unrelated to a removed effective session. Let its
+      // connections reauthorize normally; never revoke it by fingerprint.
+      if (witness.mode === 'session' && annexPeers.getPeer(fingerprint)) return;
+      if (findPairedPeer(fingerprint)) throw new Error('pairing_changed');
+      awaitingFirstConnection.delete(fingerprint); loggedRefusals.delete(fingerprint);
+      forgetReviewedBy(fingerprint); endShellsOfPeer(fingerprint);
+      if (findPairedPeer(fingerprint)) throw new Error('pairing_changed');
+      closePeerSockets(fingerprint, PEER_REVOKED_CLOSE_CODE, 'peer_not_paired', true);
+      networkChannel.closeFor(fingerprint);
+    },
+  });
+  if (outcome.outcome === 'revoked') sendJson(ctx.res, 200, { version: 1, epoch: mobileCommands.epoch, revoked: true, pairingMode: outcome.pairingMode });
+  else sendJson(ctx.res, 409, { version: 1, error: outcome.outcome === 'unconfirmed' ? 'pairing_removal_unconfirmed' : 'pairing_removal_refused', outcome: outcome.outcome });
+}
+
+/** Original principal/process/request lifetime; never substitute a new pairing. */
+function pairingRequestFence(ctx: AnnexRouteContext): () => void {
+  const server = tlsServer, generation = serverGeneration, pairing = humanPairings.capture(ctx.principal.fingerprint);
+  return () => {
+    if (!server || server !== tlsServer || generation !== serverGeneration || !pairing.current()
+      || !stillAuthorized(ctx.principal, authorizerDeps) || !reverseRequestLive(ctx.req)
+      || ctx.req.aborted || ctx.res.destroyed || ctx.req.socket?.destroyed) throw new Error('pairing_request_retired');
+  };
+}
+
+async function handlePairingRecoveryRoute(ctx: AnnexRouteContext): Promise<void> {
+  ctx.res.setHeader('Cache-Control', 'no-store');
+  if (ctx.requireMtls()) { ctx.req.resume(); return; }
+  const current = pairingRequestFence(ctx);
+  let raw: unknown;
+  try { current(); raw = JSON.parse((await readCappedBody(ctx.req, 1024)).toString('utf8')); }
+  catch { sendJsonAndDrain(ctx.req, ctx.res, 400, { error: 'invalid_pairing_recovery_request' }); return; }
+  const request = parsePairingRecoveryRequest(raw);
+  if (!request) { sendJson(ctx.res, 400, { error: 'invalid_pairing_recovery_request' }); return; }
+  const boundedStatus = () => {
+    const status = getStatus();
+    return status.pairingUrl && status.pairingUrl.length <= 8192 && status.pairingHosts?.length
+      && status.pairingHosts.length <= 16 && status.pairingHosts.every(host => host.length > 0 && host.length <= 253) ? status : null;
+  };
+  const outcome = await recoverPairing(request.action, {
+    current, assertWritable: annexPeers.assertPairingStoreWritable,
+    prepare: async () => ({ available: !!tlsServer?.listening && !!serverPort && !!boundedStatus(), paused: pairingPaused }),
+    issueCode: action => {
+      current(); annexPeers.assertPairingStoreWritable();
+      if (pairingPaused && action !== 'allow-pairing') throw new Error('pairing_paused');
+      if (action === 'allow-pairing') allowPairingAgain(); else regeneratePin();
+      current();
+      const status = boundedStatus();
+      if (!status?.pairingUrl || !status.pairingHosts || pairingPaused) throw new Error('pairing_unavailable');
+      current(); broadcastToAllWindows(IPC.ANNEX.STATUS_CHANGED, status);
+      return { version: 1, pairingUrl: status.pairingUrl, pairingHosts: status.pairingHosts, port: serverPort, expiresAt: currentPinIssuedAt + PIN_TTL_MS };
+    },
+  });
+  // The await above is another retirement boundary. Never serialize stale secret bytes.
+  try { current(); } catch { sendJson(ctx.res, 409, { outcome: 'unconfirmed' }); return; }
+  sendJson(ctx.res, outcome.outcome === 'ready' ? 200 : 409, outcome);
 }
 
 /**
@@ -5653,6 +5736,7 @@ const ANNEX_HTTP_ROUTE_TABLE: AnnexHttpRoute[] = [
   { method: 'GET', pattern: /^\/api\/v1\/mobile\/canvas$/, handler: handleMobileCanvasRoute },
   { method: 'GET', pattern: /^\/api\/v1\/mobile\/canvas\/([^/]+)$/, handler: handleMobileCanvasRoute },
   { method: 'DELETE', pattern: /^\/api\/v1\/mobile\/pairing$/, handler: handleMobilePairingDeleteRoute },
+  { method: 'POST', pattern: /^\/api\/v1\/annex\/pairing\/recovery$/, handler: handlePairingRecoveryRoute },
   { method: 'GET', pattern: /^\/api\/v1\/mobile\/agents\/state$/, handler: handleMobileAgentStateRoute },
   { method: 'GET', pattern: /^\/api\/v1\/network\/dispatcher\/controller\/chat(\?.*)?$/, handler: (ctx) => handleControllerChatRoute(ctx) },
   { method: 'GET', pattern: /^\/api\/v1\/network\/dispatcher\/controller\/chat\/sessions$/, handler: (ctx) => handleControllerChatRoute(ctx, true) },

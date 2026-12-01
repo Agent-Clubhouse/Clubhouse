@@ -1,7 +1,25 @@
 import { expect, it, vi } from 'vitest';
 import type { PairingRecoveryCode } from '../../shared/annex-pairing-recovery';
 import { recoverPairing, removeOwnPairing, type PairingRecoveryDependencies,
-  type SelfPairingRemovalDependencies, type SelfPairingWitness } from './annex-pairing-recovery';
+  type SelfPairingRemovalDependencies, type SelfPairingWitness, SelfPairingReviews } from './annex-pairing-recovery';
+
+it('one read admits one attempt only against the original effective pairing', () => {
+  const reviews = new SelfPairingReviews(() => 0), current = () => {};
+  const token = reviews.issue('original', current);
+  expect(reviews.consume(token, 'replacement-with-equal-pin', current)).toBe(false);
+  expect(reviews.consume(token, 'original', current)).toBe(true);
+  expect(reviews.consume(token, 'original', current)).toBe(false);
+  expect(reviews.consume(reviews.issue('original', current), 'original', current)).toBe(true);
+});
+it('bounded reviews expire without evicting live original intent', () => {
+  let time = 0; const reviews = new SelfPairingReviews(() => time), current = () => {};
+  const token = reviews.issue('original', current);
+  for (let index = 1; index < 128; index++) reviews.issue('original', current);
+  expect(() => reviews.issue('another', current)).toThrow('pairing_review_busy');
+  time = 60_000;
+  expect(reviews.consume(token, 'original', current)).toBe(false);
+  expect(reviews.consume(reviews.issue('new', current), 'new', current)).toBe(true);
+});
 
 function removal(mode: 'session' | 'persistent' = 'persistent', member = false) {
   let active = true;

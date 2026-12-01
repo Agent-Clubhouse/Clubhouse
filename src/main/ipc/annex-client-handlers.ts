@@ -16,6 +16,7 @@ import type { DigestSince } from '../../shared/group-project-types';
 import { parseHostAvailabilityTarget, parseHostAvailabilityChange } from '../../shared/host-availability';
 import { withSettingsSurface } from '../services/settings-audit';
 import type { RemoteActionIntent } from '../../shared/remote-actions';
+import { parsePairingRecoveryRequest } from '../../shared/annex-pairing-recovery';
 
 /**
  * After this machine pairs with a peer as its satellite, or forgets it, that peer
@@ -553,6 +554,24 @@ export function registerAnnexClientHandlers(): void {
       if (change) return await withSettingsSurface('ui', undefined, () => host.changeHostAvailability(change, current));
       const result = host.hostAvailability.read(); current(); return result;
     } finally { event.sender.off('destroyed', retired); }
+  });
+
+  ipcMain.handle(IPC.ANNEX_CLIENT.PAIRING_RECOVERY, async (event, fingerprint: unknown, raw: unknown) => {
+    const frame = event.senderFrame, window = BrowserWindow.fromWebContents(event.sender), controller = new AbortController();
+    const current = () => {
+      if (!window || window.isDestroyed() || BrowserWindow.fromWebContents(event.sender) !== window
+        || controller.signal.aborted || !frame || frame !== event.sender.mainFrame) throw new Error('pairing_recovery_human_window_required');
+    };
+    const retire = () => controller.abort();
+    current(); stringArg({ minLength: 1, maxLength: 256 })(fingerprint, 'fingerprint');
+    const request = parsePairingRecoveryRequest(raw);
+    if (!request) throw new Error('invalid_pairing_recovery_request');
+    event.sender.once('destroyed', retire);
+    event.sender.on('did-start-navigation', retire);
+    try {
+      const result = await annexClient.requestPairingRecovery(fingerprint as string, request, controller.signal);
+      current(); return result;
+    } finally { event.sender.off('destroyed', retire); event.sender.off('did-start-navigation', retire); }
   });
 
 }

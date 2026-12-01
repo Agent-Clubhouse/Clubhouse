@@ -10,6 +10,7 @@ import { AnnexPairingQr } from './AnnexPairingQr';
 import { PairingWizard, type RepairTarget } from './PairingWizard';
 import { SettingsPage, SettingsSection, SettingsField, settingsInput, settingsError } from './SettingsLayout';
 import type { AnnexSettings } from '../../../shared/types';
+import { RemotePairingRecoveryPanel } from './RemotePairingRecoveryPanel';
 
 /**
  * Settings > Annex Network (#3067): one page for the whole network, in place
@@ -289,6 +290,8 @@ export function AnnexNetworkSettingsView() {
           <AnnexIdentitySection settings={settings} status={status} onSave={saveSettings} />
         </SettingsSection>
       )}
+
+      <RemotePairingRecoveryPanel />
 
       <SettingsSection title="Reset">
         <SettingsField

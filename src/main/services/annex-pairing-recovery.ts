@@ -1,5 +1,38 @@
 import type { PairingRecoveryAction, PairingRecoveryCode, PairingRecoveryResult,
   SelfPairingRemovalResult } from '../../shared/annex-pairing-recovery';
+import { randomUUID } from 'node:crypto';
+import { performance } from 'node:perf_hooks';
+
+/** A proposed read-before-remove seam, not yet exposed by a route. A new read
+ * authorizes one attempt against one effective pairing, never a later pairing
+ * with equal certificate scalars. No peer objects, credentials or PINs retained. */
+export class SelfPairingReviews {
+  private readonly pending = new Map<string, { pairing: string; until: number }>();
+  constructor(private readonly now = () => performance.now()) {}
+  private time() {
+    const value = this.now();
+    if (!Number.isFinite(value) || value < 0) throw new Error('pairing_review_unavailable');
+    return value;
+  }
+  issue(pairing: string, current: () => void): string {
+    current();
+    if (typeof pairing !== 'string' || !pairing || pairing.length > 256) throw new Error('pairing_review_unavailable');
+    const now = this.time();
+    for (const [key, value] of this.pending) if (value.until <= now) this.pending.delete(key);
+    if (this.pending.size >= 128) throw new Error('pairing_review_busy');
+    const review = randomUUID();
+    this.pending.set(review, { pairing, until: now + 60_000 });
+    try { current(); return review; } catch (error) { this.pending.delete(review); throw error; }
+  }
+  consume(review: unknown, pairing: string, current: () => void): boolean {
+    current();
+    if (typeof review !== 'string') return false;
+    const value = this.pending.get(review);
+    if (!value || value.pairing !== pairing) return false;
+    this.pending.delete(review); // An admitted attempt is spent before any announcement/save.
+    return value.until > this.time();
+  }
+}
 
 /** Main-owned witnesses: neither peer selection nor a trust scalar comes from a body. */
 export type SelfPairingWitness =
