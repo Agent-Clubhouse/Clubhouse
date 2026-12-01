@@ -30,7 +30,7 @@ async function fixture(gitRepo = false) {
 }
 beforeEach(() => { state.approved = false; state.running.clear(); registerProjectCloseTools(); });
 afterAll(() => fs.rmSync(tmp.root, { recursive: true, force: true }));
-it('centralizes the pending keep/refuse/force defaults', () => {
+it('centralizes the decided keep/refuse/force policies', () => {
   expect(closePolicy).toEqual({ agents: 'keep', workAtRisk: 'refuse_unless_forced', awake: 'refuse' });
   expect(closeRefusesAwake([{ state: 'running' }])).toBe(true);
   expect(closeRefusesRisk(true, false)).toBe(true);
@@ -58,7 +58,8 @@ it('preview and close preserve folder bytes, agents and settings through re-add'
 });
 it('refuses running agents even with force', async () => {
   const project = await fixture(); state.running.set('helper', { projectPath: project.path });
-  expect((await call(project.id, true)).reason).toBe('agents_awake');
+  expect(await call(project.id, true)).toMatchObject({ reason: 'agents_awake', awakeAgents: [{ id: 'helper', name: 'helper' }], offer: { tool: 'sleep_agent', via: 'call_wire_tool' } });
+  expect(state.running.has('helper')).toBe(true);
 });
 it('reports unpushed commits and dirty files; force needs reviewed human approval', async () => {
   const project = await fixture(true);

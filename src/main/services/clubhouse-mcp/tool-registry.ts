@@ -970,7 +970,7 @@ export async function callTool(
       catch { return refuse('invalid_args', 'Could not inspect the registered project. Nothing was closed.'); }
       const closeRefusal = closeTools.closeRefusesAwake(closePreview.agents) ? 'agents_awake'
         : closeTools.closeRefusesRisk(closePreview.worktrees.some(w => !!(w.uncommittedFiles || w.unpushedCommits || w.inspectionError)), args.force === true) ? 'work_at_risk' : undefined;
-      if (closeRefusal) return { content: [{ type: 'text', text: JSON.stringify({ status: 'refused', reason: closeRefusal, preview: closePreview }) }], isError: true };
+      if (closeRefusal) return { content: [{ type: 'text', text: JSON.stringify(closeRefusal === 'agents_awake' ? closeTools.awakeCloseRefusal(closePreview) : { status: 'refused', reason: closeRefusal, preview: closePreview }) }], isError: true };
       if (args.force === true && granted.ok) granted = { ok: false, reason: 'ask_first', message: 'Force requires human approval of the warning.', asks: [{ action: 'project.remove', where: 'projects' }] };
     }
     let approval: ConsumedCallApproval | undefined;

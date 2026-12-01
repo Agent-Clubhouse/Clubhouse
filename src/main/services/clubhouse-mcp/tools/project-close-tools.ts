@@ -8,7 +8,7 @@ import { registerGlobalTool, approvedClosePreview } from '../tool-registry';
 import { describeCallsForAsk } from '../ask-first';
 import type { McpToolResult } from '../types';
 
-// Pending maintainer answers Q1, Q3 and Q4 (#3977).
+// Maintainer decisions 2026-12-01: keep agents; reviewed force for risk; refuse awake (#3977).
 export const closePolicy = { agents: 'keep', workAtRisk: 'refuse_unless_forced', awake: 'refuse' } as const;
 export const closeRefusesAwake = (agents: { state: string }[]) => closePolicy.awake === 'refuse' && agents.some(a => a.state === 'running');
 export const closeRefusesRisk = (risk: boolean, forceApproved: boolean) => closePolicy.workAtRisk === 'refuse_unless_forced' && risk && !forceApproved;
@@ -48,6 +48,14 @@ export async function previewCloseProject(projectId: string) {
   return { projectId, path: project.path, folderExists, agents, worktrees };
 }
 
+export function awakeCloseRefusal(preview: Awaited<ReturnType<typeof previewCloseProject>>) {
+  return {
+    status: 'refused', reason: 'agents_awake', preview,
+    awakeAgents: preview.agents.filter(a => a.state === 'running').map(({ id, name }) => ({ id, name })),
+    offer: { tool: 'sleep_agent', via: 'call_wire_tool', message: 'Offer to put these agents to sleep using the existing sleep_agent tool, with its normal grants and approval, then retry close_project. Closing never stops agents automatically.' },
+  };
+}
+
 export function registerProjectCloseTools(): void {
   describeCallsForAsk('close_project', async args => `Close this project registration only. Agents, files, branches and worktrees stay untouched; re-adding restores settings and icon. ${args.force === true ? 'WARNING: force allows the work at risk below.' : ''}\n${JSON.stringify(await previewCloseProject(String(args.projectId)), null, 2)}`);
   for (const name of ['preview_close_project', 'close_project']) registerGlobalTool(name, {
@@ -57,7 +65,7 @@ export function registerProjectCloseTools(): void {
     try {
       const preview = await previewCloseProject(String(args.projectId));
       if (name === 'preview_close_project') return json(preview);
-      if (closeRefusesAwake(preview.agents)) return json({ status: 'refused', reason: 'agents_awake', preview }, true);
+      if (closeRefusesAwake(preview.agents)) return json(awakeCloseRefusal(preview), true);
       if (closeRefusesRisk(preview.worktrees.some(w => !!(w.uncommittedFiles || w.unpushedCommits || w.inspectionError)), args.force === true && approvedClosePreview(preview))) return json({ status: 'refused', reason: 'work_at_risk', preview }, true);
       await projectStore.remove(preview.projectId);
       return json({ status: 'closed', preview, agents: closePolicy.agents, message: 'Files and agents are untouched. Re-add the folder to restore the project.' });
