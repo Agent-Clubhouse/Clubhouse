@@ -9,7 +9,7 @@ import {
 
 const ALL: AnnexProblemCode[] = [
   'refused', 'timeout', 'unreachable', 'not-found', 'dropped', 'stopped-answering', 'incompatible',
-  'wrong-role', 'tls-unavailable', 'http-refused', 'old-pairing', 'removed-there', 'cert-expired',
+  'incompatible-local', 'incompatible-remote', 'wrong-role', 'tls-unavailable', 'http-refused', 'old-pairing', 'removed-there', 'cert-expired',
   'cert-not-yet-valid', 'cert-mismatch', 'not-found-yet', 'client-off', 'connection-failed',
 ];
 
@@ -21,6 +21,11 @@ describe('annex problems', () => {
     expect(problem.action).toMatch(/^[A-Z].*\.$/);
     // House style: no em dashes, and no raw error codes shown to the person.
     expect(annexProblemText(problem)).not.toMatch(/[—]|E[A-Z]{4,}/);
+  });
+
+  it('identifies which computer needs an update', () => {
+    expect(describeAnnexProblem('incompatible-local', 'Mini').action).toBe('Update Clubhouse on this computer.');
+    expect(describeAnnexProblem('incompatible-remote', 'Mini').action).toBe('Update Clubhouse on Mini.');
   });
 
   it('names the device, and falls back when it has no name', () => {
