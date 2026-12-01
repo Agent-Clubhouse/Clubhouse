@@ -5,7 +5,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { tel } from '../telemetry/facade';
 import { setFederationLookup, setFederationMessageLookup, setFederationRequestRouter } from './dispatcher-federation-policy';
 
-const state = vi.hoisted(() => ({ base: '', pairing: 'self-epoch', peerPairing: 'peer-epoch', thirdRole: 'satellite' as 'member' | 'satellite', thirdKind: 'desktop' as 'desktop' | 'phone', thirdPending: false, localMachine: Array(16).fill('aa').join(':') }));
+const state = vi.hoisted(() => ({ base: '', pairing: 'self-epoch', peerPairing: 'peer-epoch', peerPin: 'peer-pin', thirdRole: 'satellite' as 'member' | 'satellite', thirdKind: 'desktop' as 'desktop' | 'phone', thirdPending: false, localMachine: Array(16).fill('aa').join(':') }));
 const SELF = Array(16).fill('aa').join(':');
 const OTHER = Array(16).fill('bb').join(':');
 const THIRD = Array(16).fill('cc').join(':');
@@ -13,15 +13,15 @@ vi.mock('electron', () => ({ app: { isPackaged: false, getPath: () => state.base
 vi.mock('./log-service', () => ({ appLog: vi.fn() }));
 vi.mock('./annex-identity', () => ({ getIdentity: () => ({ fingerprint: state.localMachine.toUpperCase() }) }));
 vi.mock('./annex-network-membership', () => ({ ownPairing: () => ({ id: state.pairing }) }));
-vi.mock('./annex-peers', () => ({ listPeers: () => [
-  { fingerprint: (state.localMachine === OTHER ? SELF : OTHER).toUpperCase(), alias: 'Studio', role: 'member', kind: 'desktop', pairingId: state.peerPairing },
+vi.mock('./annex-peers', () => ({ trustOf: (peer: Record<string, unknown>) => ({ publicKey: peer.publicKey, tlsCertificateFingerprint: peer.tlsCertificateFingerprint, role: peer.role, pairedAt: peer.pairedAt, pairingId: peer.pairingId, networkPending: peer.networkPending }), listPeers: () => [
+  { fingerprint: (state.localMachine === OTHER ? SELF : OTHER).toUpperCase(), alias: 'Studio', role: 'member', kind: 'desktop', pairingId: state.peerPairing, tlsCertificateFingerprint: state.peerPin },
   // A one-to-one pairing: not in the network.
   { fingerprint: THIRD.toUpperCase(), alias: 'Old Mac', role: state.thirdRole, kind: state.thirdKind, networkPending: state.thirdPending },
 ] }));
 state.base = fs.mkdtempSync(path.join(os.tmpdir(), 'annex-agent-calls-'));
 
 import {
-  AGENT_CALL_VERSION, LOOP_LIMIT, RATE_LIMIT, READINESS_RETRY_MS, currentRemoteCaller, captureControllerPublication, forwardAgentCall, forwardPreparedAgentCall, receiveAgentCall, receiveDirections,
+  AGENT_CALL_VERSION, LOOP_LIMIT, RATE_LIMIT, READINESS_RETRY_MS, currentRemoteCaller, captureControllerPublication, forwardProjectRead, forwardAgentCall, forwardPreparedAgentCall, receiveAgentCall, receiveDirections,
   remoteAgentName, shareForAnswer, startAgentCalls, _clearOutboxForTesting, syncDirectionsWith, federationExtraForShare, waitingFor, flushOutbox, isNetworkComputer, getDelivery, reconcileDirectCall, receiveDirectCallReceipt, DirectCallReceiptStoreError,
   type DirectCallReceiptQuery, type AgentCallTransport, type RemoteCaller, type StartAgentCallsOptions,
 } from './annex-agent-calls';
@@ -70,6 +70,7 @@ beforeEach(async () => {
   connected = true;
   state.pairing = 'self-epoch';
   state.peerPairing = 'peer-epoch';
+  state.peerPin = 'peer-pin';
   state.thirdRole = 'satellite'; state.thirdKind = 'desktop'; state.thirdPending = false;
   posts = [];
   seen.length = 0;
@@ -1938,5 +1939,73 @@ describe('read_agent_config member transport', () => {
     expect(JSON.parse(textOf(result))).toMatchObject({ status: 'offline' });
     expect(waitingFor(OTHER)).toEqual([]);
     expect(posts).toEqual([]);
+  });
+});
+
+describe('explicit unledgered remote project catalogs', () => {
+  const catalog = ok('authorized catalog');
+  const readBody = () => call({ to: '__app__', tool: 'list_projects', args: {}, epoch: { sender: state.peerPairing, receiver: state.pairing } });
+  const reader = vi.fn(async (_machine: string, _agentId: string, current: () => void) => { current(); return catalog; });
+  beforeEach(() => { stop(); stop = startFixture(createAnnexDeliveryStore(), { projectReader: reader }); reader.mockClear(); });
+  it('uses the host callback without a target agent, Dispatcher runtime, connection or input ledger', async () => {
+    const store = createAnnexDeliveryStore(), before = store.get();
+    expect(await receiveAgentCall(OTHER, readBody(), now)).toEqual({ result: catalog });
+    expect(reader).toHaveBeenCalledWith(OTHER, 'sender', expect.any(Function));
+    expect(seen).toEqual([]); expect(store.get()).toEqual(before);
+  });
+  it.each(['pin', 'pairing', 'service'])('discards callback bytes when original %s retires', async change => {
+    reader.mockImplementationOnce(async (_machine, _agentId, current) => {
+      if (change === 'pin') state.peerPin = 'replacement';
+      if (change === 'pairing') state.peerPairing = 'replacement';
+      if (change === 'service') { stop(); stop = startFixture(); }
+      current(); return ok('PRIVATE');
+    });
+    expect(await receiveAgentCall(OTHER, readBody(), now)).toMatchObject({ status: 403, error: 'authorization_revoked' });
+  });
+  it.each(['to', 'args', 'epoch'])('refuses malformed %s without invoking the catalog', async field => {
+    const body = readBody();
+    if (field === 'to') body.to = 'some-agent';
+    if (field === 'args') body.args = { role: 'dispatcher' };
+    if (field === 'epoch') delete body.epoch;
+    expect(await receiveAgentCall(OTHER, body, now)).toMatchObject({ status: 400, error: 'invalid_call' });
+    expect(reader).not.toHaveBeenCalled();
+  });
+  it('sends one explicit catalog read to the pinned named member even without its Dispatcher', async () => {
+    respond = (_path, body) => body.tool === 'list_projects' ? { status: 200, body: { result: catalog } } : delivered(body);
+    const result = await forwardProjectRead('here', 'Studio', () => true);
+    expect(result).toEqual(catalog);
+    expect(posts.filter(post => post.path.endsWith('/agent-call'))).toEqual([expect.objectContaining({ machine: OTHER, body: expect.objectContaining({ to: '__app__', tool: 'list_projects', args: {} }) })]);
+    expect(waitingFor(OTHER)).toEqual([]);
+  });
+  it.each(['missing', 'offline', 'caller'])('returns no local catalog or queued read for %s target/scope', async change => {
+    connected = change !== 'offline';
+    expect((await forwardProjectRead('here', change === 'missing' ? 'not-a-computer' : OTHER, () => change !== 'caller')).isError).toBe(true);
+    expect(posts.filter(post => post.path.endsWith('/agent-call'))).toEqual([]); expect(waitingFor(OTHER)).toEqual([]);
+  });
+  it.each(['caller', 'pin', 'pairing'])('discards a late read after original %s retirement', async change => {
+    let allowed = true;
+    vi.spyOn(transport, 'post').mockImplementationOnce(async () => {
+      if (change === 'caller') allowed = false;
+      if (change === 'pin') state.peerPin = 'replacement';
+      if (change === 'pairing') state.peerPairing = 'replacement';
+      return { status: 200, body: { result: ok('PRIVATE') } };
+    });
+    const result = await forwardProjectRead('here', OTHER, () => allowed);
+    expect(result.isError).toBe(true); expect(JSON.stringify(result)).not.toContain('PRIVATE');
+  });
+  it('reports an unsupported older host without trying a local catalog or another route', async () => {
+    const post = vi.spyOn(transport, 'post').mockResolvedValueOnce({ status: 404, body: {} });
+    const result = await forwardProjectRead('here', OTHER, () => true);
+    expect(result.isError).toBe(true); expect(textOf(result)).toContain('does not support');
+    expect(post).toHaveBeenCalledOnce(); expect(waitingFor(OTHER)).toEqual([]);
+  });
+  it('bounds an unresolved read without queueing, retry or local fallback', async () => {
+    vi.useFakeTimers();
+    try {
+      const post = vi.spyOn(transport, 'post').mockImplementationOnce(() => new Promise(() => {}));
+      const pending = forwardProjectRead('here', OTHER, () => true);
+      await vi.advanceTimersByTimeAsync(10_000);
+      expect((await pending).isError).toBe(true); expect(post).toHaveBeenCalledTimes(1); expect(waitingFor(OTHER)).toEqual([]);
+    } finally { vi.useRealTimers(); }
   });
 });

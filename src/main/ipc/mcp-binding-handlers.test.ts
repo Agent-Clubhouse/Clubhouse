@@ -177,7 +177,7 @@ import { IPC } from '../../shared/ipc-channels';
 import { dispatcherRoleDisplayName } from '../../shared/dispatcher-name';
 import { startAgentCalls } from '../services/annex-agent-calls';
 import { runAgentToolForRemoteCaller } from '../services/clubhouse-mcp/tool-registry';
-import { authorizeQueuedAnnexCall, reportAnnexDeliveryFailure } from '../services/annex-agent-call-host';
+import { authorizeQueuedAnnexCall, readProjectsForRemoteCaller, reportAnnexDeliveryFailure } from '../services/annex-agent-call-host';
 import * as projectStore from '../services/project-store';
 import * as agentConfig from '../services/agent-config';
 import * as dispatcherService from '../services/dispatcher/dispatcher-service';
@@ -261,7 +261,7 @@ describe('mcp-binding-handlers registration', () => {
     vi.spyOn(agentConfig, 'peekDurableConfigs').mockResolvedValue([{ id: 'ordinary', name: 'Builder', color: 'blue', createdAt: 'then' }]);
     await restorePersistedBindings();
     expect(startAgentCalls).toHaveBeenCalledTimes(1);
-    const { describeLocalAgent, nameOfLocalSender, runTool, authorizeQueuedCall, onDeliveryFailure } = vi.mocked(startAgentCalls).mock.calls[0][0];
+    const { describeLocalAgent, nameOfLocalSender, runTool, authorizeQueuedCall, onDeliveryFailure, projectReader } = vi.mocked(startAgentCalls).mock.calls[0][0];
     expect(nameOfLocalSender?.('dispatcher-work')).toBe(name);
     expect(nameOfLocalSender?.('dispatcher-chat')).toBe(name);
     expect(projectStore.peekProjects).not.toHaveBeenCalled();
@@ -274,6 +274,7 @@ describe('mcp-binding-handlers registration', () => {
     expect(await describeLocalAgent('unknown')).toBeUndefined();
     expect(await describeLocalAgent('dispatcher-work@another-machine')).toBeUndefined();
     expect(runTool).toBe(runAgentToolForRemoteCaller);
+    expect(projectReader).toBe(readProjectsForRemoteCaller);
     expect(authorizeQueuedCall).toBe(authorizeQueuedAnnexCall);
     // A failed delivery that isn't a follower's news (#3352) is reported as before.
     const notice = { callId: 'not-news', callerId: 'ordinary', targetId: 'x@m', tool: 'send_message', state: 'refused' as const, queuedAt: '', updatedAt: '', attempts: 1 };

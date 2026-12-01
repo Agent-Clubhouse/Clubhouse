@@ -1,6 +1,6 @@
 import { formatAgentAddress } from '../../shared/agent-address';
 import type { McpToolResult } from './clubhouse-mcp/types';
-import { decideGrant } from './clubhouse-mcp/grant-check';
+import { callerGrants, decideGrant } from './clubhouse-mcp/grant-check';
 import { remoteFederationController } from './dispatcher-federation';
 import { isNetworkComputer } from './annex-agent-calls';
 import { readAgentConfig } from './agent-config-reader';
@@ -20,6 +20,9 @@ import { actionsReady, recordExternalRun } from './actions';
 import { federationMessageDirection, federationRequestRouter } from './dispatcher-federation-policy';
 import { remoteDispatcherPermissionHash } from './dispatcher-remote-permissions';
 import { federatedRequests } from './dispatcher-federation-runtime';
+import { getDefaultBranch } from './git-service';
+import { getIdentity } from './annex-identity';
+import { peekStatusSettings } from './annex-settings';
 
 /** Recovered work uses saved grants too: a sleeping sender is not revoked. */
 export async function authorizeQueuedAnnexCall(item: DeliveryOutboxItem): Promise<{ allowed: true } | { allowed: false; reason: string; notReady?: true }> {
@@ -171,5 +174,55 @@ export async function readConfigForRemoteCaller(machine: string, agentId: string
   } catch {
     // telemetry-exempt: read failure returned without configuration content or source paths
     return { content: [{ type: 'text', text: 'The target configuration could not be read on its computer.' }], isError: true };
+  }
+}
+
+/** Project catalog for an authenticated foreign principal; never a human snapshot. */
+export async function readProjectsForRemoteCaller(machine: string, agentId: string, assertAuthorized: () => void): Promise<McpToolResult> {
+  const address = formatAgentAddress({ agentId, machine });
+  const refused = (): McpToolResult => ({ content: [{ type: 'text', text: 'The original authority or registered project catalog changed while reading.' }], isError: true });
+  try {
+    assertAuthorized();
+    const identity = getIdentity()?.fingerprint.toLowerCase();
+    if (!identity || !isNetworkComputer(machine)) return refused();
+    const originalPolicy = JSON.stringify(callerGrants(address));
+    const current = () => {
+      assertAuthorized();
+      if (JSON.stringify(callerGrants(address)) !== originalPolicy) throw new Error('project_read_policy_changed');
+    };
+    const registered = await peekProjects();
+    current();
+    const decisions = () => registered.map(project => decideGrant(address, 'project.read', { kind: 'project', projectPath: project.path }));
+    const originalDecisions = decisions();
+    const originalCatalog = JSON.stringify(registered.map(({ id, path, name, displayName }) => ({ id, path, name, displayName })));
+    const projects: Array<{ id: string; name: string; path: string; defaultBranch: string | null }> = [];
+    for (let i = 0; i < registered.length; i++) {
+      if (originalDecisions[i].outcome !== 'allow') continue;
+      current();
+      const project = registered[i];
+      if (decideGrant(address, 'project.read', { kind: 'project', projectPath: project.path }).outcome !== 'allow') return refused();
+      let defaultBranch: string | null;
+      try { defaultBranch = await getDefaultBranch(project.path); }
+      catch { defaultBranch = null; /* telemetry-exempt: unavailable read-only Git metadata is represented as unknown. */ }
+      current();
+      projects.push({ id: project.id, name: project.displayName || project.name, path: project.path, defaultBranch });
+    }
+    const currentCatalog = await peekProjects();
+    current();
+    if (getIdentity()?.fingerprint.toLowerCase() !== identity || !isNetworkComputer(machine)
+      || JSON.stringify(currentCatalog.map(({ id, path, name, displayName }) => ({ id, path, name, displayName }))) !== originalCatalog
+      || decisions().some((decision, i) => decision.outcome !== originalDecisions[i].outcome)) return refused();
+    const denied = originalDecisions.some(decision => decision.outcome === 'refuse');
+    const askFirst = originalDecisions.some(decision => decision.outcome === 'ask');
+    // Ask is withheld, not a fabricated pending request. A's recipient approval
+    // adapter is intentionally not imported until its reviewed contract lands.
+    return { content: [{ type: 'text', text: JSON.stringify({
+      machine: { fingerprint: identity, name: peekStatusSettings()?.alias || identity }, observedAt: new Date().toISOString(),
+      projects, hiddenCount: registered.length - projects.length,
+      access: { denied, askFirst, approvalRequested: false },
+    }) }] };
+  } catch {
+    // telemetry-exempt: authority/read errors return no project identities or native details.
+    return refused();
   }
 }

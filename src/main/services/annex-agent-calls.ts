@@ -128,6 +128,7 @@ const describeNothing: DescribeAgent = async () => undefined;
 let transport: AgentCallTransport | null = null;
 let runTool: AgentToolRunner | null = null;
 let configReader: StartAgentCallsOptions['configReader'];
+let projectReader: StartAgentCallsOptions['projectReader'];
 let describeLocalAgent: DescribeAgent = describeNothing;
 let nameOfLocalSender: ((agentId: string) => string | undefined) | undefined;
 export interface DispatcherAgentCallReceiver {
@@ -385,6 +386,35 @@ export function getDelivery(callerId: string, callId: string): AnnexDeliveryStat
     return { ...delivered, lastReason: reason };
   }
   return status;
+}
+
+/** Explicit host catalog read. No Dispatcher runtime, input claim or automatic retry. */
+export async function forwardProjectRead(callerId: string, machineRef: string, authorize: () => boolean): Promise<McpToolResult> {
+  const ref = machineRef.trim().toLowerCase();
+  const matches = annexPeers.listPeers().filter(peer => peer.fingerprint.toLowerCase() === ref || peer.alias?.toLowerCase() === ref);
+  if (!ref || matches.length !== 1) return text(matches.length > 1 ? 'That computer name is ambiguous. Use its full fingerprint.' : 'Name a paired Annex Network computer.', true);
+  const machine = matches[0].fingerprint.toLowerCase();
+  const owner = transport;
+  const publication = captureControllerPublication(machine);
+  const trust = () => { const peer = annexPeers.listPeers().find(p => p.fingerprint.toLowerCase() === machine); return peer && JSON.stringify([annexPeers.trustOf(peer), peer.kind]); };
+  const originalTrust = trust();
+  const current = () => owner === transport && !!owner?.connected(machine) && directMember(machine) && publication.current()
+    && !!originalTrust && trust() === originalTrust && authorize();
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  try {
+    if (!current()) return text('The original caller or paired computer is unavailable.', true);
+    const body: AgentCallBody = { v: AGENT_CALL_VERSION, callId: randomUUID(), from: { agentId: callerId, name: callerId },
+      to: '__app__', tool: 'list_projects', args: {}, epoch: publication.epoch };
+    const response = await Promise.race([owner!.post(machine, '/api/v1/network/agent-call', body as unknown as Record<string, unknown>),
+      new Promise<never>((_resolve, reject) => { timer = setTimeout(() => reject(new Error('read_timeout')), 10_000); timer.unref?.(); })]);
+    if (!current()) return text('The original caller or paired computer changed while reading. No catalog was returned.', true);
+    const result = (response.body as { result?: McpToolResult } | null)?.result;
+    if (response.status === 200 && result && Array.isArray(result.content) && Buffer.byteLength(JSON.stringify(result)) <= AGENT_CALL_MAX_BYTES) return result;
+    return text(response.status === 404 ? 'That computer does not support this project read.' : 'That computer did not return a usable project catalog.', true);
+  } catch {
+    // telemetry-exempt: a bounded read failure returns no catalog or transport details.
+    return text('The project read was not confirmed. Nothing was queued or resubmitted.', true);
+  } finally { if (timer) clearTimeout(timer); }
 }
 
 /**
@@ -916,6 +946,29 @@ export async function receiveAgentCall(senderMachine: string, raw: unknown, now 
   }
   const to = parseAgentAddress(body.to);
   if (!self || !routeOf(to, self).local) return { status: 404, error: 'wrong_machine', message: 'That agent is not on this computer.' };
+  if (body.tool === 'list_projects') {
+    if (body.to !== '__app__' || Object.keys(body.args).length || !body.epoch || !directEpoch(body.epoch)) {
+      return { status: 400, error: 'invalid_call', message: 'Project reads require the explicit app catalog and original pairing.' };
+    }
+    if (!projectReader) return { status: 404, error: 'unavailable', message: 'Project reads are not available on this computer.' };
+    const owner = projectReader, publication = captureControllerPublication(machine);
+    const trust = () => { const peer = annexPeers.listPeers().find(p => p.fingerprint.toLowerCase() === machine); return peer && JSON.stringify([annexPeers.trustOf(peer), peer.kind]); };
+    const originalTrust = trust();
+    const current = () => {
+      if (!originalTrust || trust() !== originalTrust || owner !== projectReader || !directMember(machine) || !publication.current()) throw new Error('project_read_authorization_changed');
+    };
+    if (!hit(`project-read:${machine}/${body.from.agentId}`, RATE_LIMIT.windowMs, RATE_LIMIT.calls, now)) return { status: 429, error: 'rate_limited', message: 'Too many project reads. Try again in a minute.' };
+    try {
+      current();
+      const result = await owner(machine, body.from.agentId, current);
+      current();
+      if (Buffer.byteLength(JSON.stringify(result)) > AGENT_CALL_MAX_BYTES) return { status: 503, error: 'read_too_large', message: 'The project catalog exceeds this read limit.' };
+      return { result };
+    } catch {
+      // telemetry-exempt: the original read authority retired; discard all catalog bytes.
+      return { status: 403, error: 'authorization_revoked', message: 'The original authority changed while reading projects.' };
+    }
+  }
   // Config reads use the same pinned member transport, but never the input/delivery ledger.
   // Only an authenticated federated controller may read without a stored connection.
   if (SETUP_READ_TOOLS.has(body.tool)) {
@@ -1339,6 +1392,8 @@ export async function receiveDirections(senderMachine: string, raw: unknown, now
 // ── Startup ────────────────────────────────────────────────────────────────
 
 export interface StartAgentCallsOptions {
+  /** Unledgered host catalog read under the foreign principal's recipient grants. */
+  projectReader?: (machine: string, agentId: string, assertAuthorized: () => void) => Promise<McpToolResult>;
   /** Read-only setup host, separate from runtime input and its persisted delivery receipts. */
   configReader?: {
     isDispatcher(machine: string, agentId: string): boolean;
@@ -1371,6 +1426,7 @@ export function startAgentCalls(options: StartAgentCallsOptions): () => void {
   transport = options.transport;
   runTool = options.runTool;
   configReader = options.configReader;
+  projectReader = options.projectReader;
   describeLocalAgent = options.describeLocalAgent;
   nameOfLocalSender = options.nameOfLocalSender;
   if (options.deliveryStore) deliveries = options.deliveryStore;
@@ -1399,6 +1455,7 @@ export function startAgentCalls(options: StartAgentCallsOptions): () => void {
     transport = null;
     runTool = null;
     configReader = undefined;
+    projectReader = undefined;
     describeLocalAgent = describeNothing;
     nameOfLocalSender = undefined;
     authorizeQueuedCall = undefined;
