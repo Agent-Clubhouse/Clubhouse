@@ -1,3 +1,4 @@
+import { requestRemoteShell } from '../services/remote-shell-commands';
 /**
  * IPC handlers for the Annex V2 client (controller side).
  */
@@ -144,7 +145,8 @@ export function registerAnnexClientHandlers(): void {
   ipcMain.handle(IPC.ANNEX_CLIENT.AGENT_WAKE, withValidatedArgs(
     [stringArg(), stringArg(), objectArg({ optional: true })],
     (_event, satelliteId, agentId, options) => {
-      return annexClient.sendLifecycleCommand(satelliteId, { type: 'agent.start', agentId, resume: options?.resume, message: options?.mission });
+      const wake = options as { resume?: boolean; mission?: string } | undefined;
+      return annexClient.sendLifecycleCommand(satelliteId, { type: 'agent.start', agentId, resume: wake?.resume, message: wake?.mission });
     },
   ));
 
@@ -261,13 +263,23 @@ export function registerAnnexClientHandlers(): void {
 
   // PTY proxy: spawn a shell on a satellite
   ipcMain.handle(IPC.ANNEX_CLIENT.PTY_SPAWN_SHELL, withValidatedArgs(
-    [stringArg(), stringArg(), stringArg()],
-    (_event, satelliteId, sessionId, projectId) => {
-      return sendChecked(satelliteId, {
-        type: 'pty:spawn-shell',
-        payload: { sessionId, projectId },
-      });
+    [stringArg(), stringArg(), stringArg(), stringArg({ optional: true })],
+    async (_event, satelliteId, sessionId, projectId, agentId) => {
+      try {
+        await requestRemoteShell(satelliteId, 'pty:reattach-shell', { sessionId }, annexClient.sendToSatellite);
+      } catch (error) {
+        if ((error as { code?: string }).code !== 'session_not_found') throw error;
+        await requestRemoteShell(satelliteId, 'pty:spawn-shell', { sessionId, projectId, ...(agentId && { agentId }) }, annexClient.sendToSatellite);
+      }
     },
+  ));
+  ipcMain.handle(IPC.ANNEX_CLIENT.PTY_CLOSE_SHELL, withValidatedArgs(
+    [stringArg(), stringArg()],
+    async (_event, satelliteId, sessionId) => { await requestRemoteShell(satelliteId, 'pty:close', { sessionId }, annexClient.sendToSatellite); },
+  ));
+  ipcMain.handle(IPC.ANNEX_CLIENT.PTY_REATTACH_SHELL, withValidatedArgs(
+    [stringArg(), stringArg()],
+    (_event, satelliteId, sessionId) => requestRemoteShell(satelliteId, 'pty:reattach-shell', { sessionId }, annexClient.sendToSatellite),
   ));
 
   // Git proxy: execute git operation on satellite

@@ -1,3 +1,4 @@
+import { useRemoteProjectStore, parseNamespacedId } from '../../../stores/remoteProjectStore';
 import { useToastStore } from '../../../stores/toastStore';
 // Canvas widget for terminal — registered as plugin:terminal:shell.
 // Provides the same project/worktree picker + shell terminal experience as
@@ -83,6 +84,8 @@ export function TerminalCanvasWidget({ widgetId, api, metadata, onUpdateMetadata
 
   const projectId = (metadata.projectId as string) || (isAppMode ? undefined : api.context.projectId);
   const cwd = metadata.cwd as string | undefined;
+  const shellAgentId = metadata.shellAgentId as string | undefined;
+  const remoteAgents = useRemoteProjectStore((state) => state.remoteAgents);
 
   const remote = useRemoteProject(projectId);
 
@@ -110,6 +113,9 @@ export function TerminalCanvasWidget({ widgetId, api, metadata, onUpdateMetadata
     ? s.satellites.find((sat) => sat.id === remote.satelliteId)?.snapshot?.ptyHost
     : undefined);
   const remoteWindowsPty = useMemo(() => windowsPtyForHost(remotePtyHost), [remotePtyHost]);
+
+  const remoteConnectionState = useAnnexClientStore((state) => remote.isRemote ? state.satellites.find((satellite) => satellite.id === remote.satelliteId)?.state : undefined);
+  const previousConnectionState = useRef(remoteConnectionState);
 
   // Create remote TerminalIO if rendering in a remote context.
   // Only recreated when isRemote flips (local <-> remote); satellite ID
@@ -150,7 +156,7 @@ export function TerminalCanvasWidget({ widgetId, api, metadata, onUpdateMetadata
     try {
       if (remote.isRemote && remote.satelliteId && remote.originalProjectId) {
         await api.annex.ptySpawnShell(
-          remote.satelliteId, sessionId, remote.originalProjectId,
+          remote.satelliteId, sessionId, remote.originalProjectId, shellAgentId,
         );
       } else {
         await window.clubhouse.pty.spawnShell(sessionId, dir);
@@ -160,12 +166,17 @@ export function TerminalCanvasWidget({ widgetId, api, metadata, onUpdateMetadata
       useToastStore.getState().addToast(`Could not open terminal: ${err instanceof Error ? err.message : String(err)}`, 'error');
       setStatus('exited');
     }
-  }, [sessionId, remote, api.annex]);
+  }, [sessionId, remote, api.annex, shellAgentId]);
 
   useEffect(() => {
     if (!cwd) return;
     if (spawnedRef.current) {
       setStatus('running');
+      return;
+    }
+    if (remote.isRemote) {
+      spawnedRef.current = true;
+      void spawnTerminal(cwd);
       return;
     }
     const io = remoteIO ?? window.clubhouse.pty;
@@ -177,7 +188,15 @@ export function TerminalCanvasWidget({ widgetId, api, metadata, onUpdateMetadata
       }
       spawnedRef.current = true;
     });
-  }, [sessionId, cwd, spawnTerminal, remoteIO]);
+  }, [sessionId, cwd, spawnTerminal, remoteIO, remote.isRemote]);
+
+  useEffect(() => {
+    const previous = previousConnectionState.current;
+    previousConnectionState.current = remoteConnectionState;
+    if (!remote.isRemote || !cwd || previous === remoteConnectionState) return;
+    if (previous === 'connected') setStatus('starting');
+    if (remoteConnectionState === 'connected') void spawnTerminal(cwd);
+  }, [remoteConnectionState, remote.isRemote, cwd, spawnTerminal]);
 
   // Listen for exit
   useEffect(() => {
@@ -195,37 +214,45 @@ export function TerminalCanvasWidget({ widgetId, api, metadata, onUpdateMetadata
   const handleRestart = useCallback(async () => {
     if (!cwd) return;
     spawnedRef.current = false;
-    if (!remote.isRemote) {
-      await window.clubhouse.pty.kill(sessionId);
+    try {
+      if (remote.isRemote && remote.satelliteId) await window.clubhouse.annexClient.ptyCloseShell(remote.satelliteId, sessionId);
+      else await window.clubhouse.pty.kill(sessionId);
+      await spawnTerminal(cwd);
+    } catch (error) {
+      useToastStore.getState().addToast(`Could not restart terminal: ${error instanceof Error ? error.message : String(error)}`, 'error');
     }
-    spawnTerminal(cwd);
   }, [sessionId, cwd, spawnTerminal, remote.isRemote]);
 
   const handleSelectProject = useCallback((pid: string) => {
     setWorktrees([]);
     setLoadingWorktrees(true);
-    onUpdateMetadata({ projectId: pid, cwd: null });
+    onUpdateMetadata({ projectId: pid, cwd: null, shellAgentId: null });
   }, [onUpdateMetadata]);
 
   const handleSelectCwd = useCallback((path: string) => {
     onUpdateMetadata({ cwd: path, projectId: projectId ?? null });
   }, [onUpdateMetadata, projectId]);
 
-  const handleBackToProjects = useCallback(() => {
-    if (cwd && !remote.isRemote) {
-      window.clubhouse.pty.kill(sessionId).catch(() => {});
+  const closeTerminal = useCallback(async () => {
+    if (!cwd) return true;
+    try {
+      if (remote.isRemote && remote.satelliteId) await window.clubhouse.annexClient.ptyCloseShell(remote.satelliteId, sessionId);
+      else await window.clubhouse.pty.kill(sessionId);
       spawnedRef.current = false;
+      return true;
+    } catch (error) {
+      useToastStore.getState().addToast(`Could not close terminal: ${error instanceof Error ? error.message : String(error)}`, 'error');
+      return false;
     }
-    onUpdateMetadata({ projectId: null, cwd: null });
-  }, [cwd, sessionId, onUpdateMetadata, remote.isRemote]);
+  }, [cwd, remote.isRemote, remote.satelliteId, sessionId]);
 
-  const handleBackToWorktrees = useCallback(() => {
-    if (cwd && !remote.isRemote) {
-      window.clubhouse.pty.kill(sessionId).catch(() => {});
-      spawnedRef.current = false;
-    }
-    onUpdateMetadata({ cwd: null, projectId: projectId ?? null });
-  }, [cwd, sessionId, projectId, onUpdateMetadata, remote.isRemote]);
+  const handleBackToProjects = useCallback(async () => {
+    if (await closeTerminal()) onUpdateMetadata({ projectId: null, cwd: null, shellAgentId: null });
+  }, [closeTerminal, onUpdateMetadata]);
+
+  const handleBackToWorktrees = useCallback(async () => {
+    if (await closeTerminal()) onUpdateMetadata({ cwd: null, projectId: projectId ?? null, shellAgentId: null });
+  }, [closeTerminal, projectId, onUpdateMetadata]);
 
   // Step 1: Project picker
   if (!projectId) {
@@ -242,7 +269,15 @@ export function TerminalCanvasWidget({ widgetId, api, metadata, onUpdateMetadata
   if (!cwd) {
     const hasMultipleWorktrees = worktrees.length > 1;
 
-    if ((!hasMultipleWorktrees && !loadingWorktrees && activeProject?.path) || remote.isRemote) {
+    if (remote.isRemote) {
+      const agents = Object.values(remoteAgents).filter((agent) => agent.projectId === projectId && agent.kind === 'durable' && agent.worktreePath);
+      return <WidgetPicker searchPlaceholder="Find a directory" emptyText="No directories" sections={[{ id: 'remote-directories', rows: [
+        { id: 'root', label: 'Project root', onSelect: () => onUpdateMetadata({ cwd: '__remote__', shellAgentId: null }) },
+        ...agents.map((agent) => ({ id: agent.id, label: agent.name, detail: agent.branch, onSelect: () => onUpdateMetadata({ cwd: agent.worktreePath, shellAgentId: parseNamespacedId(agent.id)?.agentId }) })),
+      ] }]} />;
+    }
+
+    if ((!hasMultipleWorktrees && !loadingWorktrees && activeProject?.path)) {
       const rootPath = remote.isRemote ? '__remote__' : activeProject?.path;
       if (rootPath) {
         Promise.resolve().then(() => {

@@ -94,9 +94,7 @@ export function createTerminalAPI(ctx: PluginContext): TerminalAPI {
     },
     async kill(sessionId: string): Promise<void> {
       if (isRemote && remoteParts) {
-        // No dedicated kill message for shell terminals over annex yet;
-        // send Ctrl+C + exit as a best-effort teardown.
-        window.clubhouse.annexClient.ptyInput(remoteParts.satelliteId, fullId(sessionId), '\x03\nexit\n');
+        await window.clubhouse.annexClient.ptyCloseShell(remoteParts.satelliteId, fullId(sessionId));
         return;
       }
       await window.clubhouse.pty.kill(fullId(sessionId));

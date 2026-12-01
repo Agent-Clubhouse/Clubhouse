@@ -1,20 +1,21 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
-import { render, screen, waitFor } from '@testing-library/react';
+import { render, screen, waitFor, fireEvent } from '@testing-library/react';
 import { TerminalCanvasWidget } from './TerminalCanvasWidget';
 import { createMockAPI } from '../../testing';
+import { useRemoteProjectStore } from '../../../stores/remoteProjectStore';
 import { useToastStore } from '../../../stores/toastStore';
 
 vi.mock('../../../features/terminal/ShellTerminal', () => ({ ShellTerminal: () => <div data-testid="shell" /> }));
 
 const projectId = 'remote||sat||project';
 
-function setup(spawn = vi.fn().mockResolvedValue(undefined)) {
+function setup(spawn = vi.fn().mockResolvedValue(undefined), metadata: Record<string, unknown> = { projectId, cwd: '/remote' }, onUpdateMetadata = vi.fn()) {
   const api = createMockAPI();
   api.context = { ...api.context, mode: 'project', projectId };
   api.projects.list = () => [{ id: projectId, name: 'Remote', path: '/remote' }];
   api.annex.ptySpawnShell = spawn;
   api.annex.ptyGetBuffer = vi.fn().mockResolvedValue('');
-  render(<TerminalCanvasWidget widgetId="test" api={api} metadata={{ projectId, cwd: '/remote' }} onUpdateMetadata={vi.fn()} size={{ width: 500, height: 400 }} />);
+  render(<TerminalCanvasWidget widgetId="test" api={api} metadata={metadata} onUpdateMetadata={onUpdateMetadata} size={{ width: 500, height: 400 }} />);
   return spawn;
 }
 
@@ -26,6 +27,28 @@ describe('remote terminal canvas spawn', () => {
     await waitFor(() => expect(screen.getByTestId('canvas-terminal-status')).toHaveTextContent('Running'));
     expect(spawn).toHaveBeenCalledWith('sat', 'canvas-widget-terminal:test', 'project', undefined);
     expect(useToastStore.getState().toasts).toHaveLength(0);
+  });
+
+  it('offers remote project root and the selected host agent worktree', async () => {
+    useRemoteProjectStore.setState({ remoteAgents: { 'remote||sat||agent': { id: 'remote||sat||agent', projectId, name: 'Host agent', kind: 'durable', status: 'sleeping', worktreePath: '/host/worktree' } as never } });
+    const update = vi.fn();
+    setup(undefined, { projectId }, update);
+    fireEvent.click(await screen.findByText('Host agent'));
+    expect(update).toHaveBeenCalledWith({ cwd: '/host/worktree', shellAgentId: 'agent' });
+    expect(screen.getByText('Project root')).toBeInTheDocument();
+  });
+
+  it('shows a close refusal and keeps the selected terminal until a confirmed close', async () => {
+    const close = vi.fn().mockRejectedValueOnce(new Error('Host refused close')).mockResolvedValue(undefined);
+    window.clubhouse.annexClient.ptyCloseShell = close;
+    const update = vi.fn();
+    setup(undefined, { projectId, cwd: '/remote' }, update);
+    await waitFor(() => expect(screen.getByTestId('canvas-terminal-status')).toHaveTextContent('Running'));
+    fireEvent.click(screen.getByRole('button', { name: 'Remote' }));
+    await waitFor(() => expect(useToastStore.getState().toasts[0]?.message).toContain('Host refused close'));
+    expect(update).not.toHaveBeenCalled();
+    fireEvent.click(screen.getByRole('button', { name: 'Remote' }));
+    await waitFor(() => expect(update).toHaveBeenCalledWith({ cwd: null, projectId, shellAgentId: null }));
   });
 
   it('shows a failed shell request and does not report running', async () => {

@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { receiveRemoteShellReply, requestRemoteShell } from './remote-shell-commands';
+import { receiveRemoteShellReply, requestRemoteShell, retireRemoteShellRequests } from './remote-shell-commands';
 
 describe('remote shell acknowledgements', () => {
   beforeEach(() => vi.useFakeTimers());
@@ -34,5 +34,11 @@ describe('remote shell acknowledgements', () => {
     const assertion = expect(result).rejects.toThrow('did not confirm');
     await vi.advanceTimersByTimeAsync(20_000);
     await assertion;
+    receiveRemoteShellReply('sat', 'pty:close:ack', { sessionId: 'timeout' });
+    await expect(requestRemoteShell('sat', 'pty:close', { sessionId: 'timeout' }, () => ({ sent: true }))).rejects.toThrow('unconfirmed');
+    retireRemoteShellRequests('sat');
+    const retry = requestRemoteShell('sat', 'pty:close', { sessionId: 'timeout' }, () => ({ sent: true }));
+    receiveRemoteShellReply('sat', 'pty:close:ack', { sessionId: 'timeout' });
+    await expect(retry).resolves.toMatchObject({ sessionId: 'timeout' });
   });
 });

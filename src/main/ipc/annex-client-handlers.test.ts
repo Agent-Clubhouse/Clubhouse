@@ -1,3 +1,4 @@
+import { requestRemoteShell } from '../services/remote-shell-commands';
 /**
  * Tests for annex-client IPC handlers — verifies all channels are registered
  * and delegate to the correct annex-client service methods.
@@ -8,6 +9,8 @@ vi.mock('electron', () => ({
   ipcMain: { handle: vi.fn() },
   BrowserWindow: { getAllWindows: vi.fn(() => []) },
 }));
+
+vi.mock('../services/remote-shell-commands', () => ({ requestRemoteShell: vi.fn(async () => ({})) }));
 
 vi.mock('../services/annex-server', () => ({ closeSocketsUnlessController: vi.fn(), liveListenerPorts: vi.fn(() => ({})) }));
 vi.mock('../services/annex-peers', () => ({
@@ -313,7 +316,6 @@ describe('annex-client-handlers', () => {
   });
 
   it.each([
-    [IPC.ANNEX_CLIENT.PTY_SPAWN_SHELL, ['sat', 'session', 'project']],
     [IPC.ANNEX_CLIENT.AGENT_REORDER, ['sat', 'project', ['a']]],
     [IPC.ANNEX_CLIENT.CANVAS_MUTATION, ['sat', 'project', 'canvas', 'project', {}]],
   ])('reports transmission failure for %s', (channel, args) => {
@@ -322,13 +324,21 @@ describe('annex-client-handlers', () => {
     expect(() => handlers.get(channel)!({}, ...args)).not.toThrow();
   });
 
-  it('PTY_SPAWN_SHELL delegates to annexClient.sendToSatellite', () => {
+  it('reattaches an existing shell and only spawns a missing session in its agent worktree', async () => {
     const handler = handlers.get(IPC.ANNEX_CLIENT.PTY_SPAWN_SHELL)!;
-    handler({}, 'sat-123', 'session-1', 'proj-abc');
-    expect(annexClient.sendToSatellite).toHaveBeenCalledWith('sat-123', {
-      type: 'pty:spawn-shell',
-      payload: { sessionId: 'session-1', projectId: 'proj-abc' },
-    });
+    await handler({}, 'sat', 'shell', 'project', 'agent');
+    expect(requestRemoteShell).toHaveBeenLastCalledWith('sat', 'pty:reattach-shell', { sessionId: 'shell' }, annexClient.sendToSatellite);
+    vi.mocked(requestRemoteShell).mockRejectedValueOnce(Object.assign(new Error('Missing'), { code: 'session_not_found' }));
+    await handler({}, 'sat', 'shell', 'project', 'agent');
+    expect(requestRemoteShell).toHaveBeenLastCalledWith('sat', 'pty:spawn-shell', { sessionId: 'shell', projectId: 'project', agentId: 'agent' }, annexClient.sendToSatellite);
+    vi.mocked(requestRemoteShell).mockRejectedValueOnce(new Error('Host refused'));
+    await expect(handler({}, 'sat', 'shell', 'project', 'agent')).rejects.toThrow('Host refused');
+  });
+
+  it.each([IPC.ANNEX_CLIENT.PTY_CLOSE_SHELL, IPC.ANNEX_CLIENT.PTY_REATTACH_SHELL])('propagates host failure and success for %s', async (channel) => {
+    await handlers.get(channel)!({}, 'sat', 'shell');
+    vi.mocked(requestRemoteShell).mockRejectedValueOnce(new Error('Host refused'));
+    await expect(handlers.get(channel)!({}, 'sat', 'shell')).rejects.toThrow('Host refused');
   });
 
   it('PTY_INPUT delegates to annexClient.sendToSatellite', () => {

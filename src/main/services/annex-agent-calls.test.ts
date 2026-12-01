@@ -323,6 +323,17 @@ describe('sending a call to another machine', () => {
     expect(await forwardAgentCall('here', `there@${OTHER}`, 'Far agent', 'send_message', { message: 'hello', idempotency_key: 'sleeping-copy' })).toEqual(ok('Runtime accepted input'));
   });
 
+  it.each(['delivered', 'refused', 'expired', 'indeterminate'] as const)('does not report a final %s delivery without a retained result as queued', async (state) => {
+    const store = useMemoryDeliveryStore();
+    connected = false;
+    const args = { message: 'hello', idempotency_key: 'missing-result' };
+    await forwardAgentCall('here', `there@${OTHER}`, 'Far agent', 'send_message', args);
+    await store.update((file) => { file.outbox = []; file.deliveries[0].state = state; delete file.deliveries[0].result; });
+    const result = await forwardAgentCall('here', `there@${OTHER}`, 'Far agent', 'send_message', args);
+    expect(JSON.parse(textOf(result))).toMatchObject({ status: state, message: expect.stringContaining('retained tool result is unavailable') });
+    expect(textOf(result)).not.toContain('Retained for up to 7 days');
+  });
+
   it('keeps what waited when the other machine is busy or at its limit, and drops one it refuses', async () => {
     connected = false;
     await forwardAgentCall('here', `there@${OTHER}`, 'Far agent', 'send_message', { message: 'a' });

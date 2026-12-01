@@ -212,6 +212,9 @@ let onDeliveryFailure: ((notice: AnnexDeliveryFailure) => Promise<boolean | void
 const payloadHash = (body: AgentCallBody): string => deliveryHash({ from: body.from.agentId, to: body.to, tool: body.tool, args: body.args, ...(body.context && { context: body.context }), ...(body.epoch && { epoch: body.epoch }) });
 const queuedResult = (callId: string, message: string): McpToolResult => {
   const delivery = deliveries.get().deliveries.find((record) => record.callId === callId);
+  if (delivery && ['delivered', 'refused', 'expired', 'indeterminate'].includes(delivery.state)) {
+    return text(JSON.stringify({ status: delivery.state, delivery_id: callId, message: `${message} The retained tool result is unavailable. Check the recipient before sending new work.` }), delivery.state !== 'delivered');
+  }
   const expiresAt = delivery ? new Date(Date.parse(delivery.queuedAt) + DELIVERY_MAX_AGE_MS).toISOString() : undefined;
   return text(JSON.stringify({
     status: 'queued', delivery_id: callId, expires_at: expiresAt,

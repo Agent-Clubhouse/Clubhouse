@@ -1,3 +1,4 @@
+import { receiveRemoteShellReply, retireRemoteShellRequests } from './remote-shell-commands';
 import { ANNEX_CLIENT_HEADER, ANNEX_SERVER_HEADER, parseAnnexClientHeader, serializeAnnexClientHeader } from '../../shared/annex-client-info';
 import { localAnnexClientInfo } from './annex-client-info';
 import { readRemoteChatMedia, uploadRemoteChatImage } from './annex-chat-images';
@@ -290,6 +291,7 @@ function satelliteStreamCurrent(sat: SatelliteConnectionInternal, stream: Satell
 }
 
 function retireSatelliteStream(sat: SatelliteConnectionInternal): void {
+  retireRemoteShellRequests(sat.id);
   const stream = sat.stream;
   sat.stream = undefined;
   if (!stream) return;
@@ -879,6 +881,7 @@ function broadcastDiscoveredChanged(): void {
 }
 
 function broadcastSatelliteEvent(satelliteId: string, type: string, payload: unknown): void {
+  receiveRemoteShellReply(satelliteId, type, payload);
   broadcastToAllWindows(
     IPC.ANNEX_CLIENT?.SATELLITE_EVENT || 'annex-client:satellite-event',
     { satelliteId, type, payload },
