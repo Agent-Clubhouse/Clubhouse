@@ -448,6 +448,17 @@ export interface ListModelsOptions {
 
 // ── Core Interface ──────────────────────────────────────────────────────────
 
+/** Main-only authority/target fence; never part of provider wire settings. */
+export interface InstructionCreationPrecondition {
+  prepare(): Promise<void>;
+  check(stage: 'directory' | 'create'): void;
+}
+
+export interface InstructionReplacementPrecondition {
+  prepare(): Promise<void>;
+  check(stage: 'temporary-write' | 'replace'): void;
+}
+
 export interface OrchestratorProvider {
   readonly id: OrchestratorId;
   readonly displayName: string;
@@ -470,9 +481,9 @@ export interface OrchestratorProvider {
   inspectInstructions?(worktreePath: string): Promise<string>;
   /** Absolute path of the primary instructions file for a worktree; computed only, nothing is read. */
   instructionsPathOf?(worktreePath: string): string;
-  writeInstructions(worktreePath: string, content: string): Promise<void>;
+  writeInstructions(worktreePath: string, content: string, precondition?: InstructionCreationPrecondition): Promise<void>;
   /** Replaces the primary file only if it is still the regular file whose text was `expected`; false when it isn't. Temp file plus rename. */
-  replaceInstructionsIfUnchanged?(worktreePath: string, expected: string, content: string): Promise<boolean>;
+  replaceInstructionsIfUnchanged?(worktreePath: string, expected: string, content: string, precondition?: InstructionReplacementPrecondition): Promise<boolean>;
 
   // Conventions
   readonly conventions: OrchestratorConventions;

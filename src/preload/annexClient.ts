@@ -252,5 +252,9 @@ export const annexClient = {
     ipcRenderer.on(IPC.ANNEX_CLIENT.FILE_WATCH_EVENT, handler);
     return () => { ipcRenderer.removeListener(IPC.ANNEX_CLIENT.FILE_WATCH_EVENT, handler); };
   },
+  agentInstructionsRead: (host: string, target: import('../shared/remote-agent-instructions').AgentInstructionsTarget): Promise<import('../shared/remote-agent-instructions').LocalAgentInstructionsView> => ipcRenderer.invoke(IPC.ANNEX_CLIENT.AGENT_INSTRUCTIONS, host, 'read', target),
+  agentInstructionsReview: (host: string, change: import('../shared/remote-agent-instructions').LocalAgentInstructionsChange): Promise<import('../shared/remote-agent-instructions').AgentInstructionsAdmission> => ipcRenderer.invoke(IPC.ANNEX_CLIENT.AGENT_INSTRUCTIONS, host, 'review', change),
+  agentInstructionsSubmit: (host: string, target: import('../shared/remote-agent-instructions').AgentInstructionsTarget, admission: { operation: string; admission: string }): Promise<import('../shared/remote-agent-instructions').AgentInstructionsReceipt> => ipcRenderer.invoke(IPC.ANNEX_CLIENT.AGENT_INSTRUCTIONS, host, 'submit', { target, operation: admission.operation, admission: admission.admission }),
+  agentInstructionsOutcome: (host: string, target: import('../shared/remote-agent-instructions').AgentInstructionsTarget, operation: string): Promise<import('../shared/remote-agent-instructions').AgentInstructionsReceipt> => ipcRenderer.invoke(IPC.ANNEX_CLIENT.AGENT_INSTRUCTIONS, host, 'status', { target, operation }),
   },
 };

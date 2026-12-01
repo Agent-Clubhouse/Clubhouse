@@ -14,6 +14,7 @@ import { SANDBOX_MODES, APPROVAL_POLICIES, type AgentSandbox, type AgentApproval
 import type { MobileExecutionPolicyCapability } from '../../../shared/mobile-control';
 import { useRemoteHumanLifetime, remoteHumanLifetime } from '../actions/remoteHumanLifetime';
 import { RemoteAgentIcon } from './RemoteAgentIcon';
+import { RemoteAgentInstructions } from './RemoteAgentInstructions';
 
 type Editable = 'always' | 'sleeping' | 'never';
 type Setting = { value: string | number | null; editable: Editable; resolved?: string; choices?: Array<{ id: string; label: string }> };
@@ -82,6 +83,8 @@ export function RemoteAgentSettingsView({ agent }: { agent: Agent }) {
   const [error, setError] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
+  const [instructionsDirty, setInstructionsDirty] = useState(false), [instructionsBusy, setInstructionsBusy] = useState(false);
+  const sharedBusy = busy || instructionsBusy;
   const [retry, setRetry] = useState(0);
   const generation = useRef(0);
   const satelliteId = address?.satelliteId;
@@ -92,7 +95,7 @@ export function RemoteAgentSettingsView({ agent }: { agent: Agent }) {
   const humanCurrent = () => remoteHumanLifetime(satelliteId ?? '') === humanLifetime;
   useLayoutEffect(() => {
     const current = ++generation.current;
-    setBaseline(null); setDraft({}); setHelperDraft({}); setProvider(''); setBusy(false); setPreview(null); setNotice(null); setError(null);
+    setBaseline(null); setDraft({}); setHelperDraft({}); setProvider(''); setBusy(false); setInstructionsDirty(false); setInstructionsBusy(false); setPreview(null); setNotice(null); setError(null);
     if (!satelliteId || !agentId) { setError('This remote agent does not have a valid host address. No changes have been saved.'); return; }
     remoteRead<unknown>(satelliteId, 'agent-settings', agentId).then((raw) => {
       const value = settingsFrom(raw, agentId, projectId);
@@ -107,11 +110,11 @@ export function RemoteAgentSettingsView({ agent }: { agent: Agent }) {
   const setDirtyPages = useAgentSettingsPages((state) => state.setDirtyPages);
   const pendingLeave = useAgentSettingsPages((state) => state.pendingLeave);
   const setPendingLeave = useAgentSettingsPages((state) => state.setPendingLeave);
-  useLayoutEffect(() => { setDirtyPages(dirty || providerDirty ? ['settings'] : []); }, [dirty, providerDirty, setDirtyPages]);
+  useLayoutEffect(() => { setDirtyPages([...(dirty || providerDirty ? ['settings' as const] : []), ...(instructionsDirty ? ['instructions' as const] : [])]); }, [dirty, providerDirty, instructionsDirty, setDirtyPages]);
   useEffect(() => () => { setDirtyPages([]); setPendingLeave(null); }, [setDirtyPages, setPendingLeave]);
   const readBack = async () => settingsFrom(await remoteRead<unknown>(satelliteId!, 'agent-settings', agentId!), agentId!, projectId);
   const save = async () => {
-    if (!baseline || !satelliteId || !agentId || busy || !humanCurrent()) return;
+    if (!baseline || !satelliteId || !agentId || sharedBusy || !humanCurrent()) return;
     const current = generation.current;
     setBusy(true); setError(null); setNotice(null);
     try {
@@ -137,7 +140,7 @@ export function RemoteAgentSettingsView({ agent }: { agent: Agent }) {
     finally { if (current === generation.current && humanCurrent()) setBusy(false); }
   };
   const resetHelpers = async () => {
-    if (!satelliteId || !agentId || busy || dirty || !humanCurrent()) return;
+    if (!satelliteId || !agentId || sharedBusy || dirty || !humanCurrent()) return;
     const current = generation.current;
     setBusy(true); setError(null); setNotice(null);
     try {
@@ -150,7 +153,7 @@ export function RemoteAgentSettingsView({ agent }: { agent: Agent }) {
     finally { if (current === generation.current && humanCurrent()) setBusy(false); }
   };
   const providerAction = async (apply: boolean) => {
-    if (!satelliteId || !agentId || !baseline || busy) return;
+    if (!satelliteId || !agentId || !baseline || sharedBusy || instructionsDirty) return;
     const current = generation.current;
     setBusy(true); setError(null); setNotice(null);
     try {
@@ -171,14 +174,14 @@ export function RemoteAgentSettingsView({ agent }: { agent: Agent }) {
     finally { if (current === generation.current && humanCurrent()) setBusy(false); }
   };
   return <div className="p-6 overflow-y-auto h-full" data-testid="remote-agent-settings">
-    <PageTitle title="Agent settings" sub={`Saved settings on ${host}`} right={<Button kind="quiet" disabled={busy} onClick={requestCloseAgentSettings}>Close</Button>} />
+    <PageTitle title="Agent settings" sub={`Saved settings on ${host}`} right={<Button kind="quiet" disabled={sharedBusy} onClick={requestCloseAgentSettings}>Close</Button>} />
     {error && <p role="alert" className="text-sm text-ctp-error my-3">{error}</p>}
     {notice && <p role="status" className="text-sm text-ctp-subtext0 my-3">{notice}</p>}
-    {!baseline ? <><p role="status">{error ? 'Settings could not be loaded. No edits are available.' : 'Reading settings from the host...'}</p><Button disabled={busy} onClick={() => setRetry((value) => value + 1)}>Read settings again</Button></> : <>
+    {!baseline ? <><p role="status">{error ? 'Settings could not be loaded. No edits are available.' : 'Reading settings from the host...'}</p><Button disabled={sharedBusy} onClick={() => setRetry((value) => value + 1)}>Read settings again</Button></> : <>
       <p className="text-xs text-ctp-subtext0 my-3">Only fields allowed by the host can be edited. Settings marked for next wake do not change the current run.</p>
       {keys.map((key) => {
         const field = baseline.settings[key];
-        const disabled = busy || !editable(key);
+        const disabled = sharedBusy || !editable(key);
         const choices = key === 'runtime' ? [{ id: 'default', label: 'Host default' }, { id: 'chat', label: 'Chat' }, { id: 'terminal', label: 'Terminal' }]
           : key === 'idleSleep' ? [{ id: 'inherit', label: 'Host default' }, { id: 'never', label: 'Never' }, ...[...new Set([15, 30, 60, 240, ...(typeof field.value === 'number' ? [field.value] : [])])].map((minutes) => ({ id: String(minutes), label: `${minutes} minutes` }))]
             : key === 'contextWindow' && field.choices ? [{ id: '', label: 'Host default' }, ...field.choices] : field.choices;
@@ -191,31 +194,33 @@ export function RemoteAgentSettingsView({ agent }: { agent: Agent }) {
         <SectionHeading title="Execution policy" sub="Independent saved overrides; apply on the next start." />
         <ExecutionPolicyFields value={{ sandbox: (draft.sandbox || null) as AgentSandbox | null, approvalPolicy: (draft.approvalPolicy || null) as AgentApprovalPolicy | null }}
           provider={baseline.executionPolicy.provider} runtime={baseline.executionPolicy.runtime} version={baseline.executionPolicy.cliVersion}
-          disabled={busy || !editable('sandbox') || !editable('approvalPolicy')} className={selectClass}
+          disabled={sharedBusy || !editable('sandbox') || !editable('approvalPolicy')} className={selectClass}
           onChange={patch => setDraft(value => ({ ...value, ...Object.fromEntries(Object.entries(patch).map(([key, next]) => [key, next ?? ''])) }))} />
       </>}
-      <RemoteAgentIcon agent={agent} disabled={busy || dirty || providerDirty} />
+      <RemoteAgentIcon agent={agent} disabled={sharedBusy || dirty || providerDirty} />
       {baseline.orchestration && <>
         <SectionHeading title="Helpers" sub="Host policy. Editing a field sets an agent override." />
         {(['orchestrate', 'crossProjectHelpers', 'connectToDispatcher'] as const).map((key) => <Field key={key} label={{ orchestrate: 'Let this agent manage helpers', crossProjectHelpers: 'Cross-project helpers', connectToDispatcher: 'Connect to Dispatcher' }[key]} htmlFor={`remote-helper-${key}`}>
-          <input type="checkbox" id={`remote-helper-${key}`} checked={helperDraft[key] === true} disabled={busy} onChange={(event) => setHelperDraft((value) => ({ ...value, [key]: event.target.checked }))} />
+          <input type="checkbox" id={`remote-helper-${key}`} checked={helperDraft[key] === true} disabled={sharedBusy} onChange={(event) => setHelperDraft((value) => ({ ...value, [key]: event.target.checked }))} />
         </Field>)}
-        <Field label="Helper access" htmlFor="remote-helper-access"><select id="remote-helper-access" className={selectClass} value={String(helperDraft.access)} disabled={busy} onChange={(event) => setHelperDraft((value) => ({ ...value, access: event.target.value }))}>{baseline.orchestration.accessLevels.map((choice) => <option key={choice} value={choice}>{choice}</option>)}</select></Field>
-        <Field label="Helper approvals" htmlFor="remote-helper-control"><select id="remote-helper-control" className={selectClass} value={String(helperDraft.control)} disabled={busy} onChange={(event) => setHelperDraft((value) => ({ ...value, control: event.target.value }))}>{baseline.orchestration.controls.map((choice) => <option key={choice} value={choice}>{choice}</option>)}</select></Field>
-        <Field label="Helpers at once" htmlFor="remote-helper-max"><input type="number" min={1} max={baseline.orchestration.maxHelpersCap} id="remote-helper-max" className={inputClass} value={Number(helperDraft.maxHelpers)} disabled={busy} onChange={(event) => setHelperDraft((value) => ({ ...value, maxHelpers: Number(event.target.value) }))} /></Field>
-        <Field label="Choose helper CLIs automatically" htmlFor="remote-helper-auto"><select id="remote-helper-auto" className={selectClass} value={helperDraft.autoHelpers == null ? '' : String(helperDraft.autoHelpers)} disabled={busy} onChange={(event) => setHelperDraft((value) => ({ ...value, autoHelpers: event.target.value === '' ? null : event.target.value === 'true' }))}><option value="">Host default</option><option value="true">On</option><option value="false">Off</option></select></Field>
-        <Button disabled={busy || dirty} onClick={() => { void resetHelpers(); }}>Use host helper defaults</Button>
-        <RemoteAgentHelperTemplate agent={agent} disabled={busy || dirty || providerDirty} />
+        <Field label="Helper access" htmlFor="remote-helper-access"><select id="remote-helper-access" className={selectClass} value={String(helperDraft.access)} disabled={sharedBusy} onChange={(event) => setHelperDraft((value) => ({ ...value, access: event.target.value }))}>{baseline.orchestration.accessLevels.map((choice) => <option key={choice} value={choice}>{choice}</option>)}</select></Field>
+        <Field label="Helper approvals" htmlFor="remote-helper-control"><select id="remote-helper-control" className={selectClass} value={String(helperDraft.control)} disabled={sharedBusy} onChange={(event) => setHelperDraft((value) => ({ ...value, control: event.target.value }))}>{baseline.orchestration.controls.map((choice) => <option key={choice} value={choice}>{choice}</option>)}</select></Field>
+        <Field label="Helpers at once" htmlFor="remote-helper-max"><input type="number" min={1} max={baseline.orchestration.maxHelpersCap} id="remote-helper-max" className={inputClass} value={Number(helperDraft.maxHelpers)} disabled={sharedBusy} onChange={(event) => setHelperDraft((value) => ({ ...value, maxHelpers: Number(event.target.value) }))} /></Field>
+        <Field label="Choose helper CLIs automatically" htmlFor="remote-helper-auto"><select id="remote-helper-auto" className={selectClass} value={helperDraft.autoHelpers == null ? '' : String(helperDraft.autoHelpers)} disabled={sharedBusy} onChange={(event) => setHelperDraft((value) => ({ ...value, autoHelpers: event.target.value === '' ? null : event.target.value === 'true' }))}><option value="">Host default</option><option value="true">On</option><option value="false">Off</option></select></Field>
+        <Button disabled={sharedBusy || dirty} onClick={() => { void resetHelpers(); }}>Use host helper defaults</Button>
+        <RemoteAgentHelperTemplate agent={agent} disabled={sharedBusy || dirty || providerDirty} />
       </>}
-      <div className="mt-3"><Button disabled={busy} onClick={() => { void save(); }}>Save settings</Button></div>
+      <div className="mt-3"><Button disabled={sharedBusy} onClick={() => { void save(); }}>Save settings</Button></div>
       <SectionHeading title="CLI" />
       <Field label="CLI ID" htmlFor="remote-provider" help={`Saved CLI: ${baseline.settings.orchestrator.resolved || baseline.settings.orchestrator.value}. Preview checks availability and session effects on the host.`}>
-        <input id="remote-provider" className={inputClass} disabled={busy || !editable('orchestrator')} value={provider} onChange={(event) => { setProvider(event.target.value); setPreview(null); }} />
+        <input id="remote-provider" className={inputClass} disabled={sharedBusy || instructionsDirty || !editable('orchestrator')} value={provider} onChange={(event) => { setProvider(event.target.value); setPreview(null); }} />
       </Field>
-      <Button disabled={busy || dirty || !editable('orchestrator') || !provider.trim()} onClick={() => { void providerAction(false); }}>Preview CLI change</Button>
+      <Button disabled={sharedBusy || instructionsDirty || dirty || !editable('orchestrator') || !provider.trim()} onClick={() => { void providerAction(false); }}>Preview CLI change</Button>
+      {instructionsDirty && <p className="text-xs text-ctp-subtext0 mt-2">Save or discard instructions before changing the CLI.</p>}
       {dirty && <p className="text-xs text-ctp-subtext0 mt-2">Save your other settings before changing the CLI.</p>}
-      {preview && <div className="text-xs text-ctp-subtext0 my-3"><p>{preview.canSave ? 'The host allows this selection.' : `The host blocked this selection: ${preview.blocked || 'unavailable'}`}</p><p>Next start: {preview.nextStart}. Reset by this change: {preview.settingsReset.join(', ') || 'None'}.</p><Button disabled={busy || dirty || !preview.canSave} onClick={() => { void providerAction(true); }}>Apply CLI change</Button></div>}
+      {preview && <div className="text-xs text-ctp-subtext0 my-3"><p>{preview.canSave ? 'The host allows this selection.' : `The host blocked this selection: ${preview.blocked || 'unavailable'}`}</p><p>Next start: {preview.nextStart}. Reset by this change: {preview.settingsReset.join(', ') || 'None'}.</p><Button disabled={sharedBusy || instructionsDirty || dirty || !preview.canSave} onClick={() => { void providerAction(true); }}>Apply CLI change</Button></div>}
     </>}
+    {baseline && <RemoteAgentInstructions agent={agent} disabled={sharedBusy || dirty || providerDirty} onDirty={setInstructionsDirty} onBusy={setInstructionsBusy} />}
     <ConfirmDestructiveAction
       open={pendingLeave !== null}
       title="Leave with unsaved changes?"
@@ -231,6 +236,6 @@ export function RemoteAgentSettingsView({ agent }: { agent: Agent }) {
       }}
     />
     <SectionHeading title="Additional setup" />
-    <p className="text-xs text-ctp-subtext0">Instructions, skills, MCP definitions, and rules have no remote edit command yet. Sandbox and approval policy require a host that offers execution-policy editing. These remaining setup fields are unavailable here. <a href="https://github.com/Agent-Clubhouse/Clubhouse/issues/3993" target="_blank" rel="noreferrer">Track the remaining settings in #3993</a></p>
+    <p className="text-xs text-ctp-subtext0">Skills, MCP definitions, and rules have no remote edit command yet. Sandbox and approval policy require a host that offers execution-policy editing. These remaining setup fields are unavailable here. <a href="https://github.com/Agent-Clubhouse/Clubhouse/issues/3993" target="_blank" rel="noreferrer">Track the remaining settings in #3993</a></p>
   </div>;
 }

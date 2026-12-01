@@ -76,6 +76,22 @@ describe('preload IPC bridge', () => {
       await expect(entry.call()).rejects.toThrow('checkpoint_transport_retired');
     }
   });
+  it('forwards instruction read proof only to review and strips review text from one-shot submit', async () => {
+    const target = { projectId: 'p', agentId: 'a' }, change = { target, revision: 'a'.repeat(64), content: '\uFEFFHuman instructions🙂', readProof: 'b'.repeat(64) };
+    const admission = { operation: 'a'.repeat(36), admission: 'c'.repeat(64), summary: { content: change.content } };
+    const calls = [
+      { call: () => api.annexClient.agentInstructionsRead('host', target), args: ['host', 'read', target] },
+      { call: () => api.annexClient.agentInstructionsReview('host', change), args: ['host', 'review', change] },
+      { call: () => api.annexClient.agentInstructionsSubmit('host', target, admission), args: ['host', 'submit', { target, operation: admission.operation, admission: admission.admission }] },
+      { call: () => api.annexClient.agentInstructionsOutcome('host', target, admission.operation), args: ['host', 'status', { target, operation: admission.operation }] },
+    ];
+    for (const entry of calls) {
+      await expect(entry.call()).resolves.toBe('bridge-result');
+      expect(invoke).toHaveBeenLastCalledWith('annex-client:agent-instructions', ...entry.args);
+      invoke.mockRejectedValueOnce(new Error('agent_instructions_read_retired'));
+      await expect(entry.call()).rejects.toThrow('agent_instructions_read_retired');
+    }
+  });
 
   it('keeps unknown status dismissal on its exact human-only local channel', async () => {
     invoke.mockResolvedValueOnce(true);

@@ -652,6 +652,7 @@ export const IPC = {
     FILE_WATCH_START: 'annex-client:file-watch-start',
     FILE_WATCH_STOP: 'annex-client:file-watch-stop',
     FILE_WATCH_EVENT: 'annex-client:file-watch-event',
+    AGENT_INSTRUCTIONS: 'annex-client:agent-instructions',
   },
   GROUP_PROJECT: {
     CREATE: 'group-project:create',

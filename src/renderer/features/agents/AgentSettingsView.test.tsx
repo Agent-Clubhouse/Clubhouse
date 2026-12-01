@@ -759,6 +759,59 @@ describe('AgentSettingsView', () => {
       useToastStore.setState({ toasts: [] });
     });
 
+    it('shows a failed instruction read, disables editing and never dispatches an instruction save', async () => {
+      vi.mocked(window.clubhouse.agentSettings.readInstructions).mockRejectedValueOnce(new Error('EACCES reading the existing instructions'));
+      renderSettings();
+      expect(await screen.findByRole('alert')).toHaveTextContent('Could not read instructions: EACCES reading the existing instructions');
+      const editor = screen.getByLabelText('Instructions'); expect(editor).toBeDisabled();
+      fireEvent.change(editor, { target: { value: 'Must not replace an unread file' } });
+      expect(screen.queryByTestId('agent-settings-save-bar')).not.toBeInTheDocument();
+      fireEvent.change(await screen.findByLabelText('Allowed tools, one per line', { selector: '#agent-settings-perm-allow' }), { target: { value: 'Read' } });
+      fireEvent.click(screen.getByRole('button', { name: 'Save' }));
+      await waitFor(() => expect(window.clubhouse.agentSettings.savePermissions).toHaveBeenCalledOnce());
+      expect(window.clubhouse.agentSettings.saveInstructions).not.toHaveBeenCalled();
+      vi.mocked(window.clubhouse.agentSettings.readInstructions).mockResolvedValueOnce('Recovered original text');
+      fireEvent.click(screen.getByRole('button', { name: 'Read instructions again' }));
+      await waitFor(() => expect(screen.getByLabelText('Instructions')).toHaveValue('Recovered original text'));
+      expect(screen.getByLabelText('Instructions')).toBeEnabled();
+      fireEvent.change(screen.getByLabelText('Instructions'), { target: { value: 'Human edit after successful read' } });
+      fireEvent.click(screen.getByRole('button', { name: 'Save' }));
+      await waitFor(() => expect(window.clubhouse.agentSettings.saveInstructions).toHaveBeenCalledExactlyOnceWith('/project/.clubhouse/agents/bold-falcon', 'Human edit after successful read', '/project', 'agent-1'));
+    });
+
+    it('keeps a late instruction read from the previous selected agent out of the new editor', async () => {
+      let finish!: (text: string) => void;
+      vi.mocked(window.clubhouse.agentSettings.readInstructions).mockImplementationOnce(() => new Promise(resolve => { finish = resolve; })).mockResolvedValueOnce('Next selected text');
+      const view = renderSettings();
+      const next = { ...defaultAgent, id: 'agent-next', worktreePath: '/project/next' };
+      useAgentStore.setState({ agents: { [defaultAgent.id]: defaultAgent, [next.id]: next } });
+      view.rerender(<AgentSettingsView agent={next} />);
+      expect(await screen.findByLabelText('Instructions')).toHaveValue('Next selected text');
+      await act(async () => { finish('Retired private text'); });
+      expect(screen.getByLabelText('Instructions')).toHaveValue('Next selected text');
+      expect(window.clubhouse.agentSettings.readInstructions).toHaveBeenLastCalledWith('/project/next', '/project', 'agent-next');
+    });
+
+    it('does not let an old instruction save clear the new selected draft or replace its discard base', async () => {
+      let finish!: () => void;
+      vi.mocked(window.clubhouse.agentSettings.saveInstructions).mockImplementationOnce(() => new Promise(resolve => { finish = resolve; }));
+      const view = renderSettings();
+      fireEvent.change(await screen.findByLabelText('Instructions'), { target: { value: 'Old selected draft' } });
+      fireEvent.click(screen.getByRole('button', { name: 'Save' }));
+      await waitFor(() => expect(window.clubhouse.agentSettings.saveInstructions).toHaveBeenCalledOnce());
+      vi.mocked(window.clubhouse.agentSettings.readInstructions).mockResolvedValueOnce('Next selected base');
+      const next = { ...defaultAgent, id: 'agent-next', worktreePath: '/project/next' };
+      useAgentStore.setState({ agents: { [defaultAgent.id]: defaultAgent, [next.id]: next } });
+      view.rerender(<AgentSettingsView agent={next} />);
+      await waitFor(() => expect(screen.getByLabelText('Instructions')).toHaveValue('Next selected base'));
+      fireEvent.change(screen.getByLabelText('Instructions'), { target: { value: 'Next selected draft' } });
+      await act(async () => { finish(); });
+      expect(screen.getByLabelText('Instructions')).toHaveValue('Next selected draft');
+      expect(screen.getByTestId('agent-settings-save-bar')).toHaveTextContent('Unsaved changes to instructions');
+      fireEvent.click(screen.getByRole('button', { name: 'Discard' }));
+      expect(screen.getByLabelText('Instructions')).toHaveValue('Next selected base');
+    });
+
     it('collects text edits in one save bar and marks the dirty pages', async () => {
       renderSettings();
       fireEvent.change(await screen.findByLabelText('Instructions'), { target: { value: 'New instructions' } });
@@ -771,7 +824,7 @@ describe('AgentSettingsView', () => {
       fireEvent.click(screen.getByRole('button', { name: 'Save' }));
       await waitFor(() => {
         expect(window.clubhouse.agentSettings.saveInstructions).toHaveBeenCalledWith(
-          '/project/.clubhouse/agents/bold-falcon', 'New instructions', '/project',
+          '/project/.clubhouse/agents/bold-falcon', 'New instructions', '/project', 'agent-1',
         );
         expect(window.clubhouse.agentSettings.savePermissions).toHaveBeenCalledWith(
           '/project/.clubhouse/agents/bold-falcon', { allow: ['Read(**)', 'Edit(**)'], deny: undefined }, '/project',
