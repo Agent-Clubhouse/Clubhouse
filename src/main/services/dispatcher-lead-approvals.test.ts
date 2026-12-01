@@ -130,7 +130,7 @@ describe('answering another computer’s request from the lead (#3354)', () => {
     const senders = sources.filter((f) => /\banswerRemoteGrantRequest\(/.test(fs.readFileSync(f, 'utf8'))).map(rel).sort();
     expect(senders).toEqual(['services/annex-client.ts', 'services/dispatcher-lead-approvals.ts']);
     // Grant answers keep the dedicated human UI path and its reviewed digest.
-    const client = fs.readFileSync(path.join(root, 'services', 'annex-client.ts'), 'utf8');
+    const client = fs.readFileSync(path.join(root, 'services', 'annex-client.ts'), 'utf8').replace(/\r\n/g, '\n');
     // Update recovery is a second dedicated human IPC, restricted to the current app-update row.
     const recoveryStart = client.indexOf('export async function requestUpdateRecovery(');
     const recoveryEnd = client.indexOf('\n}\n', recoveryStart) + 3;
@@ -139,7 +139,7 @@ describe('answering another computer’s request from the lead (#3354)', () => {
     expect(ordinary.match(/type: 'grant\.answer'/g)).toHaveLength(1);
     expect(recovery.match(/type: 'grant\.answer'/g)).toHaveLength(1);
     expect(recovery).toContain('approval.requestId !== action.requestId');
-    const recoveryIpc = fs.readFileSync(path.join(root, 'ipc', 'annex-client-handlers.ts'), 'utf8');
+    const recoveryIpc = fs.readFileSync(path.join(root, 'ipc', 'annex-client-handlers.ts'), 'utf8').replace(/\r\n/g, '\n');
     expect(recoveryIpc).toContain('IPC.ANNEX_CLIENT.UPDATE_RECOVERY');
     expect(recoveryIpc).toContain('event.senderFrame !== event.sender.mainFrame');
     const sender = client.slice(client.indexOf('export function answerRemoteGrantRequest('));
