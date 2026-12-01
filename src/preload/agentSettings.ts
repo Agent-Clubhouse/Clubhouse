@@ -5,10 +5,10 @@ import type { PluginAgentDefaultsParts } from '../shared/plugin-agent-defaults';
 
 export const agentSettings = {
   agentSettings: {
-  readInstructions: (worktreePath: string, projectPath?: string) =>
-    ipcRenderer.invoke(IPC.AGENT.READ_INSTRUCTIONS, worktreePath, projectPath),
-  saveInstructions: (worktreePath: string, content: string, projectPath?: string) =>
-    ipcRenderer.invoke(IPC.AGENT.SAVE_INSTRUCTIONS, worktreePath, content, projectPath),
+  readInstructions: (worktreePath: string, projectPath?: string, agentId?: string) =>
+    ipcRenderer.invoke(IPC.AGENT.READ_INSTRUCTIONS, worktreePath, projectPath, ...(agentId === undefined ? [] : [agentId])),
+  saveInstructions: (worktreePath: string, content: string, projectPath?: string, agentId?: string) =>
+    ipcRenderer.invoke(IPC.AGENT.SAVE_INSTRUCTIONS, worktreePath, content, projectPath, ...(agentId === undefined ? [] : [agentId])),
   readMcpConfig: (worktreePath: string, projectPath?: string, agentId?: string) =>
     ipcRenderer.invoke(IPC.AGENT.READ_MCP_CONFIG, worktreePath, projectPath, agentId),
   listSkills: (worktreePath: string, projectPath?: string, agentId?: string) =>

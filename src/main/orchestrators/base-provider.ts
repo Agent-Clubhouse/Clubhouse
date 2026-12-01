@@ -1,4 +1,6 @@
-import { constants } from 'fs';
+import { constants, openSync, closeSync, fstatSync, fchmodSync, lstatSync } from 'fs';
+import { createInstructionsExclusively, captureInstructionParents } from './instruction-file-create';
+import { randomUUID } from 'crypto';
 import * as fsp from 'fs/promises';
 import * as os from 'os';
 import * as path from 'path';
@@ -6,6 +8,8 @@ import { execFile } from 'child_process';
 import { promisify } from 'util';
 import type {
   OrchestratorProvider,
+  InstructionReplacementPrecondition,
+  InstructionCreationPrecondition,
   OrchestratorConventions,
   ProviderCapabilities,
   PasteSubmitTiming,
@@ -22,6 +26,7 @@ import type { ModelProbeContext } from './model-probes';
 import type { PlanQuotaReading } from '../../shared/helper-routing';
 import type { ContextWindowOptions } from '../../shared/context-window';
 import { appLog } from '../services/log-service';
+import { captureInstructionDisplayWitness } from '../services/instruction-display-witness';
 
 const execFileAsync = promisify(execFile);
 
@@ -188,7 +193,7 @@ export abstract class BaseProvider implements OrchestratorProvider {
       if (bytesRead > 2 * 1024 * 1024) throw new Error('instructions_too_large');
       const after = await file.stat();
       if (after.size !== bytesRead || after.size !== opened.size || after.mtimeMs !== opened.mtimeMs || after.ctimeMs !== opened.ctimeMs) throw new Error('instructions_changed');
-      return buffer.subarray(0, bytesRead).toString('utf8');
+      return new TextDecoder('utf-8', { fatal: true, ignoreBOM: true }).decode(buffer.subarray(0, bytesRead));
     } catch (err) {
       if (!observed && (err as NodeJS.ErrnoException).code === 'ENOENT') return '';
       throw err;
@@ -196,8 +201,9 @@ export abstract class BaseProvider implements OrchestratorProvider {
   }
 
   /** Write project instructions to the conventional file location */
-  async writeInstructions(worktreePath: string, content: string): Promise<void> {
+  async writeInstructions(worktreePath: string, content: string, precondition?: InstructionCreationPrecondition): Promise<void> {
     const filePath = this.getInstructionsPath(worktreePath);
+    if (precondition) return createInstructionsExclusively(worktreePath, filePath, content, precondition);
     const dir = path.dirname(filePath);
     await fsp.mkdir(dir, { recursive: true });
     await fsp.writeFile(filePath, content, 'utf-8');
@@ -210,33 +216,66 @@ export abstract class BaseProvider implements OrchestratorProvider {
    * folder and is renamed over it, so a reader sees the old file or the new one.
    * Returns false, writing nothing, when the file is not as expected.
    */
-  async replaceInstructionsIfUnchanged(worktreePath: string, expected: string, content: string): Promise<boolean> {
+  async replaceInstructionsIfUnchanged(worktreePath: string, expected: string, content: string, precondition?: InstructionReplacementPrecondition): Promise<boolean> {
     const filePath = this.getInstructionsPath(worktreePath);
+    const parentsCurrent = precondition && captureInstructionParents(worktreePath, filePath);
+    const witness = precondition && captureInstructionDisplayWitness(worktreePath, path.relative(worktreePath, filePath));
     const before = await fsp.lstat(filePath);
     if (!before.isFile() || before.isSymbolicLink()) return false;
+    if (precondition && before.size > 2 * 1024 * 1024) throw new Error('instructions_too_large');
     const file = await fsp.open(filePath, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
     let current: string;
     try {
       const opened = await file.stat();
       if (!opened.isFile() || opened.dev !== before.dev || opened.ino !== before.ino) return false;
-      current = await file.readFile('utf-8');
+      if (precondition) {
+        const bytes = Buffer.alloc(2 * 1024 * 1024 + 1);
+        let size = 0;
+        while (size < bytes.length) { const read = await file.read(bytes, size, bytes.length - size, size); if (!read.bytesRead) break; size += read.bytesRead; }
+        if (size > 2 * 1024 * 1024) throw new Error('instructions_too_large');
+        current = new TextDecoder('utf-8', { fatal: true, ignoreBOM: true }).decode(bytes.subarray(0, size));
+      } else current = await file.readFile('utf-8');
     } finally { await file.close(); }
     if (current !== expected) return false;
 
-    const temp = `${filePath}.${process.pid}.${Date.now()}.tmp`;
+    const temp = `${filePath}.${precondition ? randomUUID() : `${process.pid}.${Date.now()}`}.tmp`;
+    const cleanup = async () => {
+      if (!parentsCurrent || parentsCurrent()) await fsp.rm(temp, { force: true });
+    };
+    const authorize = (stage: 'temporary-write' | 'replace') => {
+      if (!precondition) return;
+      if (!witness!.current()) throw new Error('instructions_changed');
+      precondition.check(stage);
+    };
     try {
-      await fsp.writeFile(temp, content, { encoding: 'utf-8', flag: 'wx', mode: before.mode & 0o777 });
+      if (precondition) await precondition.prepare();
+      authorize('temporary-write');
+      await fsp.writeFile(temp, content, { encoding: 'utf-8', flag: 'wx', mode: precondition ? 0o600 : before.mode & 0o777 });
+      const ownedTemp = precondition && lstatSync(temp, { bigint: true });
       // Changed or swapped while the new text was being written: leave it.
       const after = await fsp.lstat(filePath);
       if (!after.isFile() || after.isSymbolicLink() || after.dev !== before.dev || after.ino !== before.ino
         || after.mtimeMs !== before.mtimeMs || after.size !== before.size) {
-        await fsp.rm(temp, { force: true });
+        await cleanup();
         return false;
+      }
+      if (precondition) await precondition.prepare();
+      authorize('replace');
+      if (ownedTemp) {
+        // Keep an uncommitted draft private, including an orphan in a moved directory.
+        // Restore the original mode in the same turn as the final rename invocation.
+        const fd = openSync(temp, constants.O_WRONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
+        try {
+          const current = fstatSync(fd, { bigint: true });
+          if (!current.isFile() || current.dev !== ownedTemp.dev || current.ino !== ownedTemp.ino || current.size !== ownedTemp.size
+            || current.mtimeNs !== ownedTemp.mtimeNs || current.ctimeNs !== ownedTemp.ctimeNs) throw new Error('instructions_temp_changed');
+          fchmodSync(fd, before.mode & 0o777);
+        } finally { closeSync(fd); }
       }
       await fsp.rename(temp, filePath);
       return true;
     } catch (err) {
-      await fsp.rm(temp, { force: true }).catch((): void => undefined);
+      await cleanup().catch((): void => undefined);
       throw err;
     }
   }
