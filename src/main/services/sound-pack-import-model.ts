@@ -58,10 +58,11 @@ export function parseSoundPackImport(raw: unknown): { input: SoundPackImportInpu
 export interface SoundPackImportOwner { host: string; requester: string; pairing: string; generation: string }
 /** Host inspection must bind all members/content and directory incarnation, not just the pack name. */
 export interface SoundPackImportTarget { packId: string; revision: string | null; replaceable: boolean }
+export interface SoundPackImportPublication { operation: string; owner: string }
 export interface SoundPackImportHost {
   inspect(packId: string): Promise<SoundPackImportTarget>;
   /** Must recheck current() and expected target at its own final publication boundary. */
-  publish(input: SoundPackImportInput, current: () => void): Promise<void>;
+  publish(input: SoundPackImportInput, current: () => void, publication: SoundPackImportPublication): Promise<void>;
 }
 const ownerKey = (owner: SoundPackImportOwner) => {
   if (!owner || ![owner.host, owner.requester, owner.pairing, owner.generation].every(value => typeof value === 'string' && value.length > 0 && value.length <= 256)) fail('invalid_sound_pack_owner');
@@ -157,7 +158,7 @@ export class SoundPackImports {
       try {
         live(); targetMatches(record.input!, await this.host.inspect(record.input!.packId)); live();
         publicationStarted = true;
-        await this.host.publish(record.input!, live);
+        await this.host.publish(record.input!, live, { operation: raw.operation, owner: record.owner });
         record.receipt!.state = 'completed';
       } catch (error) {
         const refused = error instanceof SoundPackImportError && (!publicationStarted || error instanceof SoundPackNotPublishedError);

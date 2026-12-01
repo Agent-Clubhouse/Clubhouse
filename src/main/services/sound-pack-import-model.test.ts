@@ -57,7 +57,7 @@ it('pins copied bytes and metadata before inspection, and review/status do not i
   expect(() => model.status(owner, admission.operation, current)).toThrow('sound_pack_outcome_unknown');
   expect(host.publish).not.toHaveBeenCalled();
   await model.commit(owner, { operation: admission.operation, admission: admission.admission }, current); await settled(admission.operation);
-  expect(host.publish).toHaveBeenCalledWith(input(), expect.any(Function));
+  expect(host.publish).toHaveBeenCalledWith(input(), expect.any(Function), { operation: admission.operation, owner: expect.stringMatching(/^[a-f0-9]{64}$/) });
 });
 it('keeps pending and completed original receipts read-only with one publication despite repeated submissions', async () => {
   let release!: () => void;
