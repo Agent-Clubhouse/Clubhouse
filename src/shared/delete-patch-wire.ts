@@ -2,8 +2,10 @@
 import { deletePatchReviewCanonical, DELETE_PATCH_COMMAND, DELETE_PATCH_EXECUTOR_FEATURE, type DeletePatchPreview, type DeletePatchSelection, type DeletePatchOutcome, type DeletePatchArtifactRef } from './delete-patch-command';
 export const DELETE_PATCH_REVIEW_PATH = '/api/v1/delete-with-patch/reviews';
 export const DELETE_PATCH_OUTCOME_PATH = '/api/v1/delete-with-patch/operations';
+export const DELETE_PATCH_SUBMIT_PATH = '/api/v1/delete-with-patch/commands?receiptVersion=1';
 export const DELETE_PATCH_RESPONSE_BYTES = 512 * 1024;
-export const DELETE_PATCH_CAPABILITY = { version: 1, feature: DELETE_PATCH_EXECUTOR_FEATURE, reviewPath: DELETE_PATCH_REVIEW_PATH, outcomePath: DELETE_PATCH_OUTCOME_PATH, command: DELETE_PATCH_COMMAND } as const;
+export const DELETE_PATCH_COMMAND_MAX_BYTES = 4096;
+export const DELETE_PATCH_CAPABILITY = { version: 1, feature: DELETE_PATCH_EXECUTOR_FEATURE, reviewPath: DELETE_PATCH_REVIEW_PATH, outcomePath: DELETE_PATCH_OUTCOME_PATH, submitPath: DELETE_PATCH_SUBMIT_PATH, command: DELETE_PATCH_COMMAND } as const;
 const object = (raw: unknown): raw is Record<string, unknown> => !!raw && typeof raw === 'object' && !Array.isArray(raw);
 const text = (raw: unknown, max = 256): raw is string => typeof raw === 'string' && raw.length > 0 && raw.length <= max;
 function fail(): never { throw new Error('delete_patch_response_unconfirmed'); }

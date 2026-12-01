@@ -32,7 +32,7 @@ vi.mock('./agent-system', () => ({ resolveOrchestrator: m.native, isAgentRunning
 vi.mock('./orchestration-policy', () => ({ withAgentLock: async (_project: string, _agent: string, run: () => Promise<unknown>) => run(), settleHelpers: m.native }));
 vi.mock('./free-agent-settings', () => ({ accessForNewAgent: m.native, agentAccess: m.native, getPermissionMode: m.native }));
 vi.mock('./log-service', () => ({ appLog: vi.fn() }));
-vi.mock('./settings-audit', () => ({ auditChanged: vi.fn(), auditChanges: vi.fn() }));
+vi.mock('./settings-audit', () => ({ auditChanged: vi.fn(), auditChanges: vi.fn(), withSettingsSurface: (_surface: string, _principal: string, run: () => unknown) => run() }));
 vi.mock('./context-window', () => ({ contextWindowCheck: m.native }));
 vi.mock('./managed-agents/changed-notice', () => ({ noteManagedSettingsChanged: vi.fn() }));
 vi.mock('./managed-agents/delivery-records', () => ({ forgetDelivery: vi.fn() }));
@@ -54,6 +54,9 @@ import { deletePatchReviewCanonical, type DeletePatchPreview } from '../../share
 import { selectedPatchRemoval } from './delete-patch-removal';
 import { retainedPatchNativePort } from './agent-delete';
 import { parseDeletePatchPreview, parseDeletePatchOutcome } from '../../shared/delete-patch-wire';
+import { DeletePatchReceiptDispatcher, DeletePatchReceiptError } from './delete-patch-receipt';
+import { MobileCommandService, MobileControlError } from './mobile-control';
+import type { DeletePatchReceiptCommand } from '../../shared/delete-patch-command';
 const nativeIt = process.platform === 'win32' ? it.skip : it;
 const exec = promisify(execFile);
 let project: string, worktree: string, primary: string, base: string, index: string, originalIndex: Buffer;
@@ -124,10 +127,10 @@ nativeIt('carries actual original ref/cache witnesses after branch lookup and ke
   await flushAllAgentConfigs(); expect(JSON.parse(await fs.readFile(primary, 'utf8'))[0].helperTemplateId).toBe('human-before-branch');
   expect(await git(project, 'rev-parse', 'refs/heads/agent')).toBe(base); expect(await fs.readFile(index)).toEqual(originalIndex);
 });
-function hostCommands() {
+function hostCommands(epoch = () => 'host-epoch') {
   const owner = { host: 'host', requester: 'desktop', pairing: 'original' }, caller = { owner, current };
   const publish = vi.spyOn(store, 'publish');
-  vi.mocked(patchRemovalEffects).mockReturnValue({ exists: async () => m.present, gitRemove: async (_target, before) => { before(); m.effects++; m.present = false; }, removeFolder: m.native });
+  vi.mocked(patchRemovalEffects).mockReturnValue({ exists: async () => m.present, gitRemove: async (_target, before) => { before(); m.effects++; m.present = false; await m.afterEffect?.(); }, removeFolder: m.native });
   const native = {
     around: vi.fn(async (input: import('./delete-patch-host-commands').RetainedPatchLifecycleInput, admit: Parameters<import('./delete-patch-host-commands').RetainedPatchNativePort['around']>[1], observe: Parameters<import('./delete-patch-host-commands').RetainedPatchNativePort['around']>[2]) => {
       expect(publish).toHaveBeenCalledTimes(2);
@@ -138,11 +141,46 @@ function hostCommands() {
     }),
     runTarget: vi.fn(async (_target: Readonly<import('./delete-patch-outcomes').PatchOutcomeTarget>) => deleteDurable(project, 'agent')),
   };
-  const service = new HostDeletePatchCommands({ store, artifactRoot: path.join(m.root, 'retained'), epoch: () => 'host-epoch', native }); handles.push(service);
+  const service = new HostDeletePatchCommands({ store, artifactRoot: path.join(m.root, 'retained'), epoch, native }); handles.push(service);
   const selection = { projectId: 'project', agentId: 'agent', helpers: 'dispose' as const, force: false };
   const submit = (preview: DeletePatchPreview) => ({ ...preview.selection, reviewId: preview.reviewId, reviewedDigest: createHash('sha256').update(deletePatchReviewCanonical(preview)).digest('hex') });
   return { service, caller, selection, submit, native, publish };
 }
+async function receiptHost(commandId: string, callerCurrent = current) {
+  const ledger = new MobileCommandService(), host = hostCommands(() => ledger.epoch); host.caller.current = callerCurrent;
+  const preview = await host.service.prepare(host.caller, host.selection, commandId);
+  const command: DeletePatchReceiptCommand = { ...host.submit(preview), version: 1, type: 'agent.deleteWithPatch', epoch: preview.epoch, commandId };
+  const dispatcher = new DeletePatchReceiptDispatcher({ host: host.service, epoch: () => ledger.epoch, enabled: () => true });
+  const run = vi.fn(async (input: import('../../shared/mobile-control').MobileCommand) => {
+    try { return await dispatcher.submit(host.caller, input as DeletePatchReceiptCommand, ['delete-review-mode'], callerCurrent); }
+    catch (error) { if (error instanceof DeletePatchReceiptError) throw new MobileControlError(error.code, error.status); throw error; }
+  });
+  return { ...host, ledger, preview, command, run, execute: () => ledger.execute(host.caller.owner.requester, command, run, 'mobile', 'same-pin', host.caller.owner.pairing) };
+}
+nativeIt('keeps modeled removal partial and preserves the actual human disk/cache update through the receipt', async () => {
+  const f = await receiptHost('partial-human-setting'); m.afterEffect = async () => { await updateDurableConfig(project, 'agent', { helperTemplateId: 'later-human-template' }); };
+  const receipt = await f.execute(), result = receipt.body.result as import('../../shared/delete-patch-command').DeletePatchOutcome;
+  expect(receipt.body.status).toBe('completed'); expect(result.state).toBe('partial'); expect(result.targets?.[0]).toMatchObject({ removal: 'observed', membership: 'pending' });
+  expect(result.artifacts).toHaveLength(2); for (const output of result.artifacts) expect((await store.status(f.caller.owner, output.artifact.id, current)).state).toBe('available');
+  const observed = await f.service.status(f.caller, f.command.commandId); expect(observed.state).toBe('partial'); expect(observed.artifacts.every(output => output.availability === 'available')).toBe(true);
+  expect(await f.execute()).toEqual(receipt); expect(f.run).toHaveBeenCalledOnce(); expect(f.native.runTarget).toHaveBeenCalledOnce();
+  await flushAllAgentConfigs(); expect(JSON.parse(await fs.readFile(primary, 'utf8'))[0]).toMatchObject({ helperTemplateId: 'later-human-template', worktreePath: worktree }); expect(await fs.readFile(index)).toEqual(originalIndex);
+});
+nativeIt('returns unknown for an ambiguous native reply; status and duplicate receipt cannot replay the removal', async () => {
+  const f = await receiptHost('lost-native-observation');
+  f.native.runTarget.mockImplementationOnce(async target => { const row = JSON.parse(await fs.readFile(primary, 'utf8'))[0], options = selectedPatchRemoval(target.original.projectPath, row)!; options.beforeEffect(options.original); m.effects++; throw new Error('inert lost effect reply'); });
+  const receipt = await f.execute(), result = receipt.body.result as import('../../shared/delete-patch-command').DeletePatchOutcome;
+  expect(result.state).toBe('unknown'); expect(result.artifacts).toHaveLength(2); expect((await f.service.status(f.caller, f.command.commandId)).state).toBe('unknown');
+  expect(await f.execute()).toEqual(receipt); expect(f.run).toHaveBeenCalledOnce(); expect(f.native.runTarget).toHaveBeenCalledOnce(); expect(m.effects).toBe(1); expect(await fs.readFile(index)).toEqual(originalIndex);
+});
+nativeIt('retires original human authority after durable retention but before native effects without disclosing retained references', async () => {
+  let live = true; const callerCurrent = () => { if (!live) throw new Error('inert original nonce retired'); }, f = await receiptHost('retired-before-effects', callerCurrent);
+  f.native.around.mockImplementationOnce(async input => { expect(f.publish).toHaveBeenCalledTimes(2); live = false; input.current(); });
+  const receipt = await f.execute(); expect(receipt.statusCode).toBe(403); expect(receipt.body).toMatchObject({ status: 'rejected', error: { code: 'delete_patch_authorization_revoked' } });
+  expect(receipt.body).not.toHaveProperty('result'); expect(f.native.runTarget).not.toHaveBeenCalled(); expect(m.effects).toBe(0);
+  expect(await fs.readFile(index)).toEqual(originalIndex); expect(JSON.parse(await fs.readFile(primary, 'utf8'))[0]).toMatchObject({ id: 'agent', worktreePath: worktree });
+  expect((await store.listForLocalHuman(() => {}))).toHaveLength(2); // Host-human recovery remains independent of retired remote authority.
+});
 nativeIt('binds the actual human digest to host plan/replay/retention and keeps status read-only after preparation disposal', async () => {
   const { service, caller, selection, submit, native, publish } = hostCommands();
   const preview = await service.prepare(caller, selection, 'reviewed-intent'); expect(publish).not.toHaveBeenCalled(); expect(native.around).not.toHaveBeenCalled();
@@ -203,7 +241,7 @@ nativeIt('reads the retained original branch tip under inherited foreign Git con
     expect(await fs.readFile(path.join(foreign, '.git/index'))).toEqual(foreignIndex); expect(m.native).not.toHaveBeenCalled();
   } finally { vi.unstubAllEnvs(); }
 });
-nativeIt('uses the actual retained lifecycle and private helper disposal after four durable/replayed outputs, then reconciles real membership without replay', async () => {
+nativeIt('uses actual typed receipt dispatch and retained lifecycle/private helper disposal after four durable/replayed outputs, then reconciles real membership without replay', async () => {
   const helper = path.join(m.root, 'helper-worktree'); await git(project, 'worktree', 'add', '-b', 'helper', helper, base);
   await fs.writeFile(path.join(helper, 'tracked'), 'helper working\n');
   const helperIndex = path.resolve(helper, await git(helper, 'rev-parse', '--git-path', 'index')), originalHelperIndex = await fs.readFile(helperIndex);
@@ -220,18 +258,31 @@ nativeIt('uses the actual retained lifecycle and private helper disposal after f
       for (const publication of await Promise.all(retained.mock.results.map(value => value.value))) expect((await store.status(owner, publication.id, current)).state).toBe('available');
       before(); order.push(original.agentId); remaining.delete(original.path); // No real removal or process effects.
     }, removeFolder: m.native });
-  const service = new HostDeletePatchCommands({ store, artifactRoot: path.join(m.root, 'retained'), epoch: () => 'epoch', native: retainedPatchNativePort }); handles.push(service);
+  const actualAround = retainedPatchNativePort.around;
+  const around = vi.spyOn(retainedPatchNativePort, 'around').mockImplementation(async (...args) => {
+    expect(retained).toHaveBeenCalledTimes(4); // Before entry into the actual root lock/gate/stop lifecycle, not merely before modeled removal.
+    for (const publication of await Promise.all(retained.mock.results.map(value => value.value))) expect((await store.status(owner, publication.id, current)).state).toBe('available');
+    return actualAround(...args);
+  });
+  const ledger = new MobileCommandService();
+  const service = new HostDeletePatchCommands({ store, artifactRoot: path.join(m.root, 'retained'), epoch: () => ledger.epoch, native: retainedPatchNativePort }); handles.push(service);
   const selection = { projectId: 'project', agentId: 'agent', helpers: 'dispose' as const, force: true };
   const preview = await service.prepare(caller, selection, 'actual-retained-entry');
   expect(parseDeletePatchPreview(preview)).toEqual(preview);
   const submission = { ...selection, reviewId: preview.reviewId, reviewedDigest: createHash('sha256').update(deletePatchReviewCanonical(preview)).digest('hex') };
-  const result = await service.submit(caller, preview.commandId, submission); expect(result.state).toBe('completed'); expect(order).toEqual(['helper', 'agent']);
+  const dispatcher = new DeletePatchReceiptDispatcher({ host: service, epoch: () => ledger.epoch, enabled: () => true });
+  const command: DeletePatchReceiptCommand = { ...submission, version: 1, type: 'agent.deleteWithPatch', epoch: preview.epoch, commandId: preview.commandId };
+  const run = vi.fn((value: import('../../shared/mobile-control').MobileCommand) => dispatcher.submit(caller, value as DeletePatchReceiptCommand, ['delete-review-mode'], current));
+  const [receipt, duplicate] = await Promise.all([ledger.execute(owner.requester, command, run, 'mobile', 'original-pin', owner.pairing), ledger.execute(owner.requester, command, run, 'mobile', 'original-pin', owner.pairing)]);
+  expect(duplicate).toEqual(receipt); expect(receipt.statusCode).toBe(200); expect(receipt.body.status).toBe('completed'); expect(run).toHaveBeenCalledOnce(); expect(around).toHaveBeenCalledOnce();
+  const result = receipt.body.result as import('../../shared/delete-patch-command').DeletePatchOutcome; expect(result.state).toBe('completed'); expect(order).toEqual(['helper', 'agent']);
   expect(parseDeletePatchOutcome(result, preview)).toEqual(result);
   expect(result.artifacts).toHaveLength(4); expect(result.lifecycle?.stops).toEqual([
     { agentId: 'helper', kind: 'helper', requested: false, state: 'already_stopped' }, { agentId: 'agent', kind: 'root', requested: false, state: 'already_stopped' }]);
   expect(JSON.parse(await fs.readFile(primary, 'utf8'))).toEqual([expect.objectContaining({ id: 'helper', disposedAt: expect.any(String) })]);
   expect(result.targets?.every(value => value.removal === 'observed' && value.membership === 'observed' && value.metadata?.[0].cache === 'accepted')).toBe(true);
   expect((await service.status(caller, preview.commandId)).state).toBe('completed'); expect(order).toEqual(['helper', 'agent']);
+  expect(ledger.lookup(owner.requester, ledger.epoch, command.commandId, 'original-pin', owner.pairing).body).toMatchObject({ error: { code: 'receipt_unknown' } });
   await expect(service.submit(caller, preview.commandId, submission)).rejects.toThrow('status_only');
   expect(await fs.readFile(index)).toEqual(originalIndex); expect(await fs.readFile(helperIndex)).toEqual(originalHelperIndex); expect(m.native).not.toHaveBeenCalled();
   expect(await fs.readFile(path.join(project, '.git/index'))).toEqual(originalProjectIndex);

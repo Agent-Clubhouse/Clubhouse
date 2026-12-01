@@ -1,5 +1,5 @@
 import { createHash } from 'node:crypto';
-import { DESKTOP_HUMAN_ANSWER_COMMANDS } from '../../shared/desktop-mobile-commands';
+import { DESKTOP_HUMAN_ANSWER_COMMANDS, DESKTOP_REVIEWED_MUTATION_COMMANDS } from '../../shared/desktop-mobile-commands';
 import { copySavedPairing, freshSavedPairing, savedPairingIncarnation } from './annex-pairing-incarnation';
 import { MOBILE_COMMAND_TYPES } from '../../shared/mobile-control';
 import { localAnnexClientInfo } from './annex-client-info';
@@ -896,7 +896,7 @@ describe('annex-client', () => {
     describe('reverse Details admission', () => {
       describe('pinned delete-patch original lifetime', () => {
         const capability = { epoch: 'patch-epoch', controlAvailable: true, commands: ['agent.deleteWithPatch'],
-          deleteSavePatch: { version: 1, feature: 'delete-save-patch', reviewPath: '/api/v1/delete-with-patch/reviews', outcomePath: '/api/v1/delete-with-patch/operations', command: 'agent.deleteWithPatch' } };
+          deleteSavePatch: { version: 1, feature: 'delete-save-patch', reviewPath: '/api/v1/delete-with-patch/reviews', outcomePath: '/api/v1/delete-with-patch/operations', submitPath: '/api/v1/delete-with-patch/commands?receiptVersion=1', command: 'agent.deleteWithPatch' } };
         it('uses only the selected pinned direct endpoint and withholds late output after the original human retires', async () => {
           annexClient._addConnectedSatelliteForTesting(fingerprint); let humanLive = true;
           const original = annexClient.captureDeletePatchControllerClient(fingerprint, () => { if (!humanLive) throw new Error('retired'); });
@@ -7064,7 +7064,7 @@ describe('annex-client', () => {
     });
 
     it.each(MOBILE_COMMAND_TYPES)('forwards the existing phone command %s and retains host rejection', async (type) => {
-      if (DESKTOP_HUMAN_ANSWER_COMMANDS.has(type)) {
+      if (DESKTOP_HUMAN_ANSWER_COMMANDS.has(type) || DESKTOP_REVIEWED_MUTATION_COMMANDS.has(type)) {
         await expect(annexClient.sendChatCommand(FP, { type })).rejects.toThrow('Unsupported remote command');
         expect(requests).toHaveLength(0);
         return;
@@ -7077,6 +7077,13 @@ describe('annex-client', () => {
       expect(new URL(requests[1].url).search).toBe(type === 'agent.restart' || type === 'dispatcher.restart' ? '?receiptVersion=1' : '');
       answers.push({ status: 403, body: { status: 'rejected', error: { code: 'authorization_revoked', message: 'No longer permitted' } } });
       expect(await annexClient.sendChatCommand(FP, { type })).toMatchObject({ status: 'rejected', error: { message: 'No longer permitted' } });
+    });
+
+    it('refuses a literal well-formed reviewed deleteWithPatch on generic sendChatCommand with zero requests', async () => {
+      const reverse = vi.spyOn(annexControl, 'request');
+      await expect(annexClient.sendChatCommand(FP, { version: 1, type: 'agent.deleteWithPatch', epoch: 'original-host-epoch', commandId: 'original-intent',
+        projectId: 'registered-project', agentId: 'registered-agent', helpers: 'dispose', force: true, reviewId: 'host-issued-review', reviewedDigest: 'a'.repeat(64) })).rejects.toThrow('Unsupported remote command');
+      expect(requests).toEqual([]); expect(reverse).not.toHaveBeenCalled();
     });
 
     it.each(['chat.permission', 'chat.question'])('routes a human %s answer through its dedicated path preserving fields', async (type) => {

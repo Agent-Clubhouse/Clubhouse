@@ -268,6 +268,10 @@ import { hostDeletePatchArtifacts } from './delete-patch-artifact-host';
 import { hostDeletePatchCommands } from './delete-patch-command-host';
 import { dispatchDeletePatchReadRoute } from './delete-patch-read-routes';
 import { DeletePatchReviewError } from './delete-patch-reviews';
+import type { HumanPatchReviewCaller } from './delete-patch-reviews';
+import { DELETE_PATCH_COMMAND, DELETE_PATCH_VIEWER_FEATURE, DELETE_PATCH_EXECUTOR_FEATURE } from '../../shared/delete-patch-command';
+import { DELETE_PATCH_CAPABILITY, DELETE_PATCH_COMMAND_MAX_BYTES } from '../../shared/delete-patch-wire';
+import { DeletePatchReceiptDispatcher, DeletePatchReceiptError, deletePatchExecutorEnabled } from './delete-patch-receipt';
 import { AGENT_ICON_ERROR_PREFIX, AGENT_ICON_LIMITS } from '../../shared/remote-agent-icon';
 import { FOLDER_SETTING_ERROR_PREFIX, FOLDER_SETTING_LIMITS } from '../../shared/remote-folder-setting';
 import { HOST_OPERATION_LIMITS } from '../../shared/remote-host-operation';
@@ -5486,10 +5490,13 @@ function pushNetworkToPhones(): void {
 }
 
 async function handleMobileCapabilitiesRoute(ctx: AnnexRouteContext): Promise<void> {
+  // This feature is intentionally absent from the known control list until its separate reviewed activation.
+  const patchReady = deletePatchExecutorEnabled() && !!ctx.mobilePrincipal && annexControl.peerAgreedFeature(ctx.mobilePrincipal, DELETE_PATCH_EXECUTOR_FEATURE as Parameters<typeof annexControl.peerAgreedFeature>[1]);
   sendJson(ctx.res, 200, {
     client: localAnnexClientInfo(),
     version: 1, epoch: mobileCommands.epoch, controlAuth: 'mtls-pinned-client',
-    controlAvailable: !!ctx.mobilePrincipal, commands: MOBILE_COMMAND_TYPES,
+    controlAvailable: !!ctx.mobilePrincipal, commands: MOBILE_COMMAND_TYPES.filter(type => type !== DELETE_PATCH_COMMAND || patchReady),
+    ...(patchReady && { deleteSavePatch: DELETE_PATCH_CAPABILITY }),
     appSettings: { version: 1, path: '/api/v1/app/settings', writes: ['richChatContent', ...REMOTE_APP_SETTING_DEFINITIONS.map((row) => row.key)] },
     commandReceipts: { version: 1, submitPath: '/api/v1/mobile/commands?receiptVersion=1', path: '/api/v1/mobile/command-receipt?epoch={epoch}&commandId={commandId}', pendingStatus: 202 },
     pairing: { sessionRevokePath: '/api/v1/mobile/pairing',
@@ -6200,18 +6207,31 @@ function thisMachine(): { machine?: { fingerprint: string; name: string } } {
  * This machine's becomes the bare id; another machine's is refused, naming it,
  * so the phone sends the command there.
  */
-function localizeCommandAgent(command: MobileCommand): MobileCommand {
+function localizeCommandAgent<T extends MobileCommand>(command: T): T {
   if (!('agentId' in command) || typeof command.agentId !== 'string') return command;
   const address = parseAgentAddress(command.agentId);
   const route = routeOf(address, annexIdentity.getIdentity()?.fingerprint);
   if ('machine' in route) {
     throw new MobileControlError('wrong_machine', 409, 'rejected', 'That agent is on another machine. Send this to that machine.', { machine: route.machine });
   }
-  return address.agentId === command.agentId ? command : { ...command, agentId: address.agentId } as MobileCommand;
+  return address.agentId === command.agentId ? command : { ...command, agentId: address.agentId } as T;
 }
 
-async function runMobileCommand(input: MobileCommand, assertAuthorized: () => void, principal: string, features: readonly string[] = []): Promise<unknown> {
+async function runMobileCommand(input: MobileCommand, assertAuthorized: () => void, principal: string, features: readonly string[] = [], patchCaller?: HumanPatchReviewCaller): Promise<unknown> {
   assertAuthorized();
+  if (input.type === DELETE_PATCH_COMMAND) {
+    if (!patchCaller) throw new MobileControlError('authorization_revoked', 403);
+    patchCaller.current();
+    if (!deletePatchExecutorEnabled() || !annexControl.peerAgreedFeature(principal, DELETE_PATCH_EXECUTOR_FEATURE as Parameters<typeof annexControl.peerAgreedFeature>[1])) throw new MobileControlError('delete_patch_executor_unavailable');
+    if (!features.includes(DELETE_PATCH_VIEWER_FEATURE)) throw new MobileControlError('delete_patch_viewer_update_required');
+    try {
+      return await new DeletePatchReceiptDispatcher({ host: hostDeletePatchCommands(() => mobileCommands.epoch), epoch: () => mobileCommands.epoch, enabled: deletePatchExecutorEnabled })
+        .submit(patchCaller, input, features, assertAuthorized);
+    } catch (error) {
+      if (error instanceof DeletePatchReceiptError) throw new MobileControlError(error.code, error.status);
+      throw error;
+    }
+  }
   const command = localizeCommandAgent(input);
   if (command.type === 'dispatcher.restart') {
     const { startDispatcherFresh } = await import('./dispatcher/dispatcher-clear-chat');
@@ -6589,7 +6609,8 @@ async function handleManagedRemoteRoute(ctx: AnnexRouteContext): Promise<void> {
   }
 }
 
-async function handleMobileCommandRoute(ctx: AnnexRouteContext): Promise<void> {
+async function handleMobileCommandRoute(ctx: AnnexRouteContext, dedicatedPatch = false): Promise<void> {
+  if (dedicatedPatch) ctx.res.setHeader('Cache-Control', 'no-store');
   const versions = new URL(ctx.url, 'https://localhost').searchParams.getAll('receiptVersion');
   const pairing = commandPairing(ctx);
   // Mobile requires pinned mTLS even on the legacy HTTP fallback listener.
@@ -6599,11 +6620,27 @@ async function handleMobileCommandRoute(ctx: AnnexRouteContext): Promise<void> {
   }
   // Capture before reading the body; a renewed equal-scalar pairing is a new authority.
   const originalHumanPairing = humanPairings.capture(ctx.mobilePrincipal);
+  const patchHost = dedicatedPatch ? annexIdentity.getPublicIdentity()?.fingerprint ?? '' : '';
+  const patchOwner = dedicatedPatch ? deletePatchOwnerAuthority({ ...ctx.principal }, originalHumanPairing, patchHost) : undefined;
+  const patchPublication = dedicatedPatch ? deletePatchReadPublication(patchOwner!, artifactRequestAuthority(ctx.req, ctx.reauthorize, patchHost)) : undefined;
+  const reply = (status: number, body: unknown) => {
+    if (dedicatedPatch) {
+      ctx.res.setHeader('Cache-Control', 'no-store'); ctx.assertRecoveryCurrent = combinePrivateReadAssertions(ctx.assertRecoveryCurrent, patchPublication);
+      sendPrivateJson(ctx.res, status, body, ctx.assertRecoveryCurrent);
+    } else sendJson(ctx.res, status, body);
+  };
+  if (dedicatedPatch && (versions.length !== 1 || versions[0] !== '1')) {
+    const denied = mobileCommands.reject('invalid_command', 400); ctx.req.resume(); reply(denied.statusCode, denied.body); return;
+  }
   try {
-    const input: unknown = JSON.parse((await readCappedBody(ctx.req, MAX_BODY_SIZE)).toString());
+    const input: unknown = JSON.parse((await readCappedBody(ctx.req, dedicatedPatch ? DELETE_PATCH_COMMAND_MAX_BYTES : MAX_BODY_SIZE)).toString());
+    const deletePatch = !!input && typeof input === 'object' && (input as MobileCommand).type === DELETE_PATCH_COMMAND;
+    // Refuse before execute/lookup, including an ID already reserved on the dedicated route. No generic result replay.
+    if (deletePatch && !dedicatedPatch) { const denied = mobileCommands.reject('unsupported_command', 400); reply(denied.statusCode, denied.body); return; }
+    if (dedicatedPatch && !deletePatch) { const denied = mobileCommands.reject('invalid_command', 400); reply(denied.statusCode, denied.body); return; }
     const quickV2 = !!input && typeof input === 'object' && (input as MobileCommand).type === 'agent.spawn' && (input as { contractVersion?: unknown }).contractVersion === 2;
     const policyUpdate = !!input && typeof input === 'object' && (input as MobileCommand).type === 'agent.update' && namesExecutionPolicy(input as import('../../shared/mobile-control').MobileAgentUpdate);
-    const originalLifetime = quickV2 || policyUpdate;
+    const originalLifetime = quickV2 || policyUpdate || deletePatch;
     // A peer can be revoked while its body is streaming; recheck before execution.
     const peer = findPairedPeer(ctx.mobilePrincipal);
     const principal = ctx.reauthorize().ok && pairing && commandPairing(ctx) === pairing ? ctx.mobilePrincipal : undefined;
@@ -6615,29 +6652,37 @@ async function handleMobileCommandRoute(ctx: AnnexRouteContext): Promise<void> {
         throw new MobileControlError('authorization_revoked', 403);
       }
     };
-    const response = await mobileCommands.execute(principal, input, (command) => runMobileCommand(command, assertAuthorized, principal!, approvalFeatures(ctx.req.headers[APPROVAL_FEATURES_HEADER])),
+    if (dedicatedPatch) {
+      try { patchOwner!(); assertAuthorized(); }
+      catch { const denied = mobileCommands.reject('authorization_revoked', 403); reply(denied.statusCode, denied.body); return; } // telemetry-exempt: pre-body original authority retired before ledger admission.
+    }
+    const patchCaller = dedicatedPatch ? { owner: { host: patchHost, requester: ctx.mobilePrincipal, pairing: originalHumanPairing.key! }, current: patchOwner! } : undefined;
+    const response = await mobileCommands.execute(principal, input, (command) => runMobileCommand(command, assertAuthorized, principal!, approvalFeatures(ctx.req.headers[APPROVAL_FEATURES_HEADER]), patchCaller),
       peer ? controllerSurface(peer) : 'mobile', pairing, originalLifetime ? originalHumanPairing.key : undefined);
     if (principal && (commandPairing(ctx) !== pairing || mobileCommands.epoch !== epoch || originalLifetime && !originalHumanPairing.current())) {
       if (response.body.status === 'rejected' && response.body.error?.code === 'authorization_revoked') {
         const denied = mobileCommands.reject('authorization_revoked', 403, response.body.commandId);
-        sendJson(ctx.res, denied.statusCode, denied.body);
+        reply(denied.statusCode, denied.body);
       } else {
-        sendJson(ctx.res, 403, { error: 'authorization_changed' });
+        reply(403, { error: 'authorization_changed' });
       }
       return;
     }
     if (response.body.status === 'pending' && versions.length === 0) {
       // Legacy callers understand only terminal receipts. Their transport keeps a missing outcome unknown.
-      sendJson(ctx.res, 504, { error: 'command_outcome_unknown', commandId: response.body.commandId, epoch }); return;
+      reply(504, { error: 'command_outcome_unknown', commandId: response.body.commandId, epoch }); return;
     }
     logRefusedMobileCommand(response, input);
-    sendJson(ctx.res, response.statusCode, response.body);
+    reply(response.statusCode, response.body);
   } catch (err) {
-    if (isBodyTooLarge(err)) { refuseOversizedMobileCommand(ctx.req, ctx.res); return; }
+    if (isBodyTooLarge(err)) {
+      if (dedicatedPatch) { ctx.req.resume(); const denied = mobileCommands.reject('too_large', 413); reply(denied.statusCode, denied.body); return; }
+      refuseOversizedMobileCommand(ctx.req, ctx.res); return;
+    }
     // telemetry-exempt: invalid JSON/body is reported to the caller and logged by code, without its content.
     const response = mobileCommands.reject('invalid_command', 400);
     logRefusedMobileCommand(response);
-    sendJson(ctx.res, response.statusCode, response.body);
+    reply(response.statusCode, response.body);
   }
 }
 
@@ -6964,7 +7009,7 @@ const ANNEX_HTTP_ROUTE_TABLE: AnnexHttpRoute[] = [
   { method: 'GET', pattern: /^\/api\/v1\/mobile\/agents\/([^/]+)\/chat\/events\/([^/?]+)(\?.*)?$/, handler: handleMobileFullEventRoute },
   { method: 'GET', pattern: /^\/api\/v1\/mobile\/command-receipt(\?.*)?$/, handler: handleMobileCommandReceiptRoute },
   { method: 'POST', pattern: /^\/api\/v1\/agents\/([^/]+)\/managed$/, handler: handleManagedRemoteRoute },
-  { method: 'POST', pattern: /^\/api\/v1\/mobile\/commands(?:\?receiptVersion=1)?$/, handler: handleMobileCommandRoute },
+  { method: 'POST', pattern: /^\/api\/v1\/mobile\/commands(?:\?receiptVersion=1)?$/, handler: (ctx: AnnexRouteContext) => handleMobileCommandRoute(ctx) },
   { method: 'GET', pattern: /^\/api\/v1\/mobile\/projects\/([^/]+)\/create-options$/, handler: handleMobileCreateOptionsRoute },
   { method: 'GET', pattern: /^\/api\/v1\/mobile\/agents\/([^/]+)\/settings$/, handler: handleMobileAgentSettingsRoute },
   { method: 'GET', pattern: /^\/api\/v1\/mobile\/helper-routing(\?.*)?$/, handler: handleMobileHelperRoutingRoute },
@@ -7021,6 +7066,7 @@ const ANNEX_HTTP_ROUTE_TABLE: AnnexHttpRoute[] = [
   { method: 'GET', pattern: /^\/api\/v1\/delete-patch-artifacts\/([^/?#]+)(\?.*)?$/, handler: Object.assign(handleDeletePatchArtifactRoute, { privateRead: true as const }) },
   { method: 'POST', pattern: /^\/api\/v1\/delete-with-patch\/reviews$/, handler: Object.assign((ctx: AnnexRouteContext, match: RegExpMatchArray) => handleDeletePatchReadRoute(ctx, 'review', match), { privateRead: true as const }) },
   { method: 'GET', pattern: /^\/api\/v1\/delete-with-patch\/operations\/([^/?#]+)\/([^/?#]+)$/, handler: Object.assign((ctx: AnnexRouteContext, match: RegExpMatchArray) => handleDeletePatchReadRoute(ctx, 'status', match), { privateRead: true as const }) },
+  { method: 'POST', pattern: /^\/api\/v1\/delete-with-patch\/commands(?:\?receiptVersion=1)?$/, handler: Object.assign((ctx: AnnexRouteContext) => handleMobileCommandRoute(ctx, true), { privateRead: true as const }) },
   { method: 'POST', pattern: /^\/api\/v1\/projects\/([^/]+)\/files\/operation$/, handler: handleProjectFileOperationRoute },
   { method: 'GET', pattern: /^\/api\/v1\/projects\/([^/]+)\/files\/tree(\?.*)?$/, handler: handleProjectFilesTreeRoute },
   { method: 'GET', pattern: /^\/api\/v1\/projects\/([^/]+)\/files\/read(\?.*)?$/, handler: handleProjectFilesReadRoute },

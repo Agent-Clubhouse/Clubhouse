@@ -1,7 +1,7 @@
 /** One pinned selected-host lifetime. No controller-local deletion or retry path exists. */
 import { createHash } from 'node:crypto';
 import { DELETE_PATCH_COMMAND, DELETE_PATCH_VIEWER_FEATURE, deletePatchReviewCanonical, type DeletePatchPreview, type DeletePatchSelection, type DeletePatchOutcome, type DeletePatchArtifactRef } from '../../shared/delete-patch-command';
-import { DELETE_PATCH_CAPABILITY, DELETE_PATCH_OUTCOME_PATH, DELETE_PATCH_RESPONSE_BYTES, DELETE_PATCH_REVIEW_PATH, parseDeletePatchPreview, parseDeletePatchSelection, parseDeletePatchOutcome, parseDeletePatchReference } from '../../shared/delete-patch-wire';
+import { DELETE_PATCH_CAPABILITY, DELETE_PATCH_OUTCOME_PATH, DELETE_PATCH_RESPONSE_BYTES, DELETE_PATCH_REVIEW_PATH, DELETE_PATCH_SUBMIT_PATH, parseDeletePatchPreview, parseDeletePatchSelection, parseDeletePatchOutcome, parseDeletePatchReference } from '../../shared/delete-patch-wire';
 import type { DeletePatchArtifactChunk } from '../../shared/delete-patch-recovery';
 import { APPROVAL_FEATURES_HEADER } from '../../shared/approval-features';
 interface Transport {
@@ -64,9 +64,12 @@ export class RemoteDeletePatchClient {
     const reviewedDigest = createHash('sha256').update(deletePatchReviewCanonical(preview)).digest('hex');
     this.current();
     try {
-      const result = await this.request('POST', '/api/v1/mobile/commands?receiptVersion=1', { version: 1, type: DELETE_PATCH_COMMAND, epoch: preview.epoch,
+      const result = await this.request('POST', DELETE_PATCH_SUBMIT_PATH, { version: 1, type: DELETE_PATCH_COMMAND, epoch: preview.epoch,
         commandId: id, ...preview.selection, reviewId: preview.reviewId, reviewedDigest });
-      const receipt = result.value as { version?: unknown; epoch?: unknown; commandId?: unknown; status?: unknown; result?: unknown } | null;
+      const receipt = result.value as { version?: unknown; epoch?: unknown; commandId?: unknown; status?: unknown; result?: unknown; error?: { code?: unknown } } | null;
+      // These exact matching host gates execute before any coordinator call. Other rejected/lost replies can follow an effect and stay unknown.
+      if (result.status === 409 && receipt?.version === 1 && receipt.epoch === preview.epoch && receipt.commandId === id && receipt.status === 'rejected'
+        && ['delete_patch_executor_unavailable', 'delete_patch_viewer_update_required'].includes(receipt.error?.code as string)) return { state: 'refused', artifacts: [], reason: receipt.error!.code as string };
       if (result.status === 202 && receipt?.version === 1 && receipt.epoch === preview.epoch && receipt.commandId === id && receipt.status === 'pending') {
         return { state: 'unknown', artifacts: [], reason: 'delete_patch_disposition_pending' };
       }

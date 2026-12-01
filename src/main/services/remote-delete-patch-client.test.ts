@@ -23,7 +23,7 @@ it('requires executor support before offer and submission, sends exactly the rev
   const { client, request } = setup(); const visible = await client.prepare(preview().selection, 'intent-1');
   expect(request.mock.calls.map(([method, path]) => [method, path])).toEqual([['GET', '/api/v1/mobile/capabilities'], ['POST', DELETE_PATCH_REVIEW_PATH]]);
   expect((await client.submit(visible)).state).toBe('completed');
-  expect(request.mock.calls[3]).toEqual(['POST', '/api/v1/mobile/commands?receiptVersion=1', { version: 1, type: 'agent.deleteWithPatch', epoch: 'host-epoch', commandId: 'intent-1', ...visible.selection,
+  expect(request.mock.calls[3]).toEqual(['POST', '/api/v1/delete-with-patch/commands?receiptVersion=1', { version: 1, type: 'agent.deleteWithPatch', epoch: 'host-epoch', commandId: 'intent-1', ...visible.selection,
     reviewId: visible.reviewId, reviewedDigest: createHash('sha256').update(deletePatchReviewCanonical(visible)).digest('hex') }, expect.objectContaining({ 'x-clubhouse-approval-features': 'delete-review-mode' })]);
   expect((await client.status(visible)).state).toBe('completed'); expect(request.mock.calls.at(-1)!.slice(0, 2)).toEqual(['GET', `${DELETE_PATCH_OUTCOME_PATH}/host-epoch/intent-1`]);
   await expect(client.submit(visible)).rejects.toThrow('status_only'); expect(request.mock.calls.filter(([method, path]) => method === 'POST' && path.includes('/commands'))).toHaveLength(1);
@@ -66,6 +66,10 @@ it('shows a matching healthy pending receipt without confirmation, polling or an
   const { client, request } = setup(), original = preview();
   request.mockResolvedValueOnce(reply(capabilities())).mockResolvedValueOnce(reply({ version: 1, epoch: original.epoch, commandId: original.commandId, status: 'pending' }, 202));
   expect(await client.submit(original)).toEqual({ state: 'unknown', artifacts: [], reason: 'delete_patch_disposition_pending' }); expect(request).toHaveBeenCalledTimes(2);
+});
+it.each(['delete_patch_executor_unavailable', 'delete_patch_viewer_update_required'])('reports the exact pre-effect %s gate as refused without replay', async code => {
+  const { client, request } = setup(), original = preview(); request.mockResolvedValueOnce(reply(capabilities())).mockResolvedValueOnce(reply({ version: 1, epoch: original.epoch, commandId: original.commandId, status: 'rejected', error: { code } }, 409));
+  expect(await client.submit(original)).toEqual({ state: 'refused', artifacts: [], reason: code }); await expect(client.submit(original)).rejects.toThrow('status_only'); expect(request).toHaveBeenCalledTimes(2);
 });
 
 function artifactRead() {

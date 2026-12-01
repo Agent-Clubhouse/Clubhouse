@@ -17,6 +17,7 @@ export interface DeletePatchPreview {
   selection: DeletePatchSelection; deleteReview: DeleteAgentsReview; outputs: DeletePatchOutputSummary[];
 }
 export interface DeletePatchSubmit extends DeletePatchSelection { reviewId: string; reviewedDigest: string }
+export interface DeletePatchReceiptCommand extends DeletePatchSubmit { version: 1; type: typeof DELETE_PATCH_COMMAND; commandId: string; epoch: string }
 export interface DeletePatchArtifactRef { id: string; bytes: number; sha256: string; expiresAt: number }
 export interface DeletePatchRetainedOutput {
   format: 'exact-restore' | 'plain-patch'; target: { projectId: string; agentId: string }; artifact: DeletePatchArtifactRef;
