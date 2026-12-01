@@ -9,6 +9,7 @@ vi.mock('electron', () => {
     detach: vi.fn(),
     sendCommand: vi.fn(),
     on: vi.fn(),
+    removeListener: vi.fn(),
   };
   const browserSession = { name: 'persist:plugin-browser' };
   const defaultSession = { name: 'default' };
@@ -17,6 +18,8 @@ vi.mock('electron', () => {
     debugger: mockDebugger,
     loadURL: vi.fn(),
     capturePage: vi.fn(),
+    getURL: vi.fn(() => 'https://example.com/'),
+    removeListener: vi.fn(),
     on: vi.fn(),
     getType: () => 'webview',
     isDestroyed: () => false,
@@ -47,10 +50,14 @@ vi.mock('../../log-service', () => ({
 }));
 
 vi.mock('../../agent-registry', () => ({
-  agentRegistry: { get: vi.fn() },
+  agentRegistry: { get: vi.fn(), onAuthChange: vi.fn(() => () => {}) },
   getAgentNonce: vi.fn(),
 }));
 
+vi.mock('../../browser-evaluate-approval', () => ({ requestBrowserEvaluateApproval: vi.fn() }));
+
+import { requestBrowserEvaluateApproval } from '../../browser-evaluate-approval';
+import { agentRegistry } from '../../agent-registry';
 import { dialog, webContents } from 'electron';
 import {
   registerBrowserTools,
@@ -89,9 +96,16 @@ describe('BrowserTools', () => {
     mockDbg.detach.mockReset();
     mockDbg.sendCommand.mockReset();
     mockDbg.on.mockReset();
+    mockDbg.on.mockImplementation((event: string, listener: (...args: unknown[]) => void) => {
+      if (event === 'message') listener({}, 'Runtime.executionContextCreated', { context: { id: 1, uniqueId: 'world-1', auxData: { isDefault: true, frameId: 'main' } } });
+    });
+    mockWc.getURL.mockReturnValue('https://example.com/');
+    vi.mocked(agentRegistry.get).mockReturnValue({ projectPath: '/project', runtime: 'chat', orchestrator: 'claude-code' });
+    vi.mocked(requestBrowserEvaluateApproval).mockReset();
+    vi.mocked(requestBrowserEvaluateApproval).mockImplementation(async (_review, _caller, current) => ({ allowed: true, current }));
 
     // Sensible defaults
-    mockDbg.sendCommand.mockResolvedValue({});
+    mockDbg.sendCommand.mockResolvedValue({ frameTree: { frame: { id: 'main' } } });
     vi.mocked(dialog.showMessageBox).mockResolvedValue({ response: 1 } as any); // Default: allow
 
     registerBrowserTools();
@@ -449,7 +463,7 @@ describe('BrowserTools', () => {
         if (cmd === 'Runtime.evaluate') {
           return { result: { value: 42 } };
         }
-        return {};
+        return { frameTree: { frame: { id: 'main' } } };
       });
 
       const result = await callTool('agent-1', 'browser__widget_1__evaluate', { expression: '1+1' });
@@ -463,7 +477,7 @@ describe('BrowserTools', () => {
         if (cmd === 'Runtime.evaluate') {
           return { result: { description: 'HTMLElement' } };
         }
-        return {};
+        return { frameTree: { frame: { id: 'main' } } };
       });
 
       const result = await callTool('agent-1', 'browser__widget_1__evaluate', { expression: 'document.body' });
@@ -480,7 +494,7 @@ describe('BrowserTools', () => {
             exceptionDetails: { text: 'ReferenceError: x is not defined' },
           };
         }
-        return {};
+        return { frameTree: { frame: { id: 'main' } } };
       });
 
       const result = await callTool('agent-1', 'browser__widget_1__evaluate', { expression: 'x' });
@@ -495,7 +509,7 @@ describe('BrowserTools', () => {
         if (cmd === 'Runtime.evaluate') {
           return { result: { value: hugeValue } };
         }
-        return {};
+        return { frameTree: { frame: { id: 'main' } } };
       });
 
       const result = await callTool('agent-1', 'browser__widget_1__evaluate', { expression: 'big' });
@@ -509,61 +523,47 @@ describe('BrowserTools', () => {
       expect(result.isError).toBe(true);
     });
 
-    it('shows confirmation dialog before executing unsafe expressions', async () => {
-      const mockDbg = getMockDebugger();
-      mockDbg.sendCommand.mockImplementation(async (cmd: string) => {
-        if (cmd === 'Runtime.evaluate') return { result: { value: 1 } };
-        return {};
-      });
-
-      await callTool('agent-1', 'browser__widget_1__evaluate', { expression: 'fetch("/api/data")' });
-
-      expect(dialog.showMessageBox).toHaveBeenCalledWith(
-        null,
-        expect.objectContaining({
-          type: 'warning',
-          title: 'Agent JavaScript Execution',
-          message: expect.stringContaining('agent-1'),
-          buttons: ['Deny', 'Allow'],
-        }),
+    it('reviews the complete expression and pins evaluation to the reviewed page world', async () => {
+      const expression = 'fetch("/api/data");' + ' '.repeat(600) + 'document.cookie';
+      await callTool('agent-1', 'browser__widget_1__evaluate', { expression });
+      expect(requestBrowserEvaluateApproval).toHaveBeenCalledWith(
+        { agentId: 'agent-1', widgetId: 'widget-1', webContentsId: 42, url: 'https://example.com/', uniqueContextId: 'world-1', expression },
+        expect.objectContaining({ projectPath: '/project' }), expect.any(Function), expect.any(Function),
       );
+      expect(getMockDebugger().sendCommand).toHaveBeenCalledWith('Runtime.evaluate', { expression, returnByValue: true, uniqueContextId: 'world-1' });
+      expect(dialog.showMessageBox).not.toHaveBeenCalled();
     });
 
-    it('logs only a denied expression length, preserving the confirmation dialog (#1919 QA)', async () => {
+    it('logs only a denied expression length, without private code (#1919 QA)', async () => {
       const expression = 'fetch("BROWSER-PRIVATE-PROMPT-1919")';
-      vi.mocked(dialog.showMessageBox).mockResolvedValue({ response: 0 } as Awaited<ReturnType<typeof dialog.showMessageBox>>);
-      await callTool('agent-1', 'browser__widget_1__evaluate', { expression });
+      vi.mocked(requestBrowserEvaluateApproval).mockResolvedValue({ allowed: false, current: () => false, error: 'User denied JavaScript execution' });
+      const result = await callTool('agent-1', 'browser__widget_1__evaluate', { expression });
       const { appLog } = await import('../../log-service');
       const log = vi.mocked(appLog).mock.calls.find((c) => c[2] === 'User denied browser evaluate');
       expect(log?.[3]?.meta).toMatchObject({ expressionLength: expression.length });
       expect(JSON.stringify(log)).not.toContain('BROWSER-PRIVATE');
-      expect(JSON.stringify(vi.mocked(dialog.showMessageBox).mock.calls)).toContain('BROWSER-PRIVATE');
+      expect(result.isError).toBe(true);
+      expect(getMockDebugger().sendCommand).not.toHaveBeenCalledWith('Runtime.evaluate', expect.anything());
     });
 
-    it('blocks execution when user denies', async () => {
-      vi.mocked(dialog.showMessageBox).mockResolvedValue({ response: 0 } as any);
-      const mockDbg = getMockDebugger();
-
+    it.each(['navigation', 'caller', 'unbound', 'permissions'])('rechecks %s after an answer before executing', async (change) => {
+      vi.mocked(requestBrowserEvaluateApproval).mockImplementation(async (_review, _caller, current) => {
+        if (change === 'navigation') getMockWc().getURL.mockReturnValue('https://changed.example/');
+        if (change === 'caller') vi.mocked(agentRegistry.get).mockReturnValue(undefined);
+        if (change === 'unbound') bindingManager.unbind('agent-1', 'widget-1');
+        if (change === 'permissions') bindingManager.setDisabledTools('agent-1', 'widget-1', ['evaluate']);
+        return { allowed: true, current };
+      });
       const result = await callTool('agent-1', 'browser__widget_1__evaluate', { expression: 'document.cookie' });
       expect(result.isError).toBe(true);
-      expect(result.content[0].text).toContain('User denied');
-      expect(mockDbg.sendCommand).not.toHaveBeenCalledWith('Runtime.evaluate', expect.anything());
+      expect(getMockDebugger().sendCommand).not.toHaveBeenCalledWith('Runtime.evaluate', expect.anything());
     });
 
-    it('truncates long expressions in the dialog', async () => {
-      const mockDbg = getMockDebugger();
-      mockDbg.sendCommand.mockImplementation(async (cmd: string) => {
-        if (cmd === 'Runtime.evaluate') return { result: { value: null } };
-        return {};
-      });
-
-      const longExpression = 'x'.repeat(600);
-      await callTool('agent-1', 'browser__widget_1__evaluate', { expression: longExpression });
-
-      const dialogCall = vi.mocked(dialog.showMessageBox).mock.calls[0];
-      const detail = (dialogCall[1] as any).detail as string;
-      expect(detail).not.toContain(longExpression);
-      expect(detail).toContain('…');
+    it('fails closed without the exact main-frame context', async () => {
+      getMockDebugger().on.mockImplementation(() => {});
+      const result = await callTool('agent-1', 'browser__widget_1__evaluate', { expression: 'document.cookie' });
+      expect(result.isError).toBe(true);
+      expect(requestBrowserEvaluateApproval).not.toHaveBeenCalled();
     });
 
     it('returns null when result has no value or description', async () => {
@@ -572,7 +572,7 @@ describe('BrowserTools', () => {
         if (cmd === 'Runtime.evaluate') {
           return { result: {} };
         }
-        return {};
+        return { frameTree: { frame: { id: 'main' } } };
       });
 
       const result = await callTool('agent-1', 'browser__widget_1__evaluate', { expression: 'void 0' });
@@ -580,30 +580,30 @@ describe('BrowserTools', () => {
       expect(result.content[0].text).toBe('null');
     });
 
-    it('skips confirmation dialog for safe read-only expressions', async () => {
+    it('skips approval for safe read-only expressions', async () => {
       const mockDbg = getMockDebugger();
       mockDbg.sendCommand.mockImplementation(async (cmd: string) => {
         if (cmd === 'Runtime.evaluate') return { result: { value: 'Test Page' } };
-        return {};
+        return { frameTree: { frame: { id: 'main' } } };
       });
 
       vi.mocked(dialog.showMessageBox).mockClear();
       const result = await callTool('agent-1', 'browser__widget_1__evaluate', { expression: 'document.title' });
       expect(result.isError).toBeFalsy();
       expect(result.content[0].text).toBe('"Test Page"');
-      expect(dialog.showMessageBox).not.toHaveBeenCalled();
+      expect(requestBrowserEvaluateApproval).not.toHaveBeenCalled();
     });
 
-    it('still shows dialog for unsafe expressions even if they contain safe substrings', async () => {
+    it('still asks for approval for unsafe expressions even if they contain safe substrings', async () => {
       const mockDbg = getMockDebugger();
       mockDbg.sendCommand.mockImplementation(async (cmd: string) => {
         if (cmd === 'Runtime.evaluate') return { result: { value: null } };
-        return {};
+        return { frameTree: { frame: { id: 'main' } } };
       });
 
       vi.mocked(dialog.showMessageBox).mockClear();
       await callTool('agent-1', 'browser__widget_1__evaluate', { expression: 'document.title = "hacked"' });
-      expect(dialog.showMessageBox).toHaveBeenCalled();
+      expect(requestBrowserEvaluateApproval).toHaveBeenCalled();
     });
   });
 

@@ -3,7 +3,12 @@
  * Phase 3 implementation.
  */
 
-import { BrowserWindow, dialog, session, webContents } from 'electron';
+import { session, webContents } from 'electron';
+import { canonical } from '../../../../shared/canonical';
+import { agentRegistry } from '../../agent-registry';
+import { callApprovalVersion } from '../../grant-requests';
+import { requestBrowserEvaluateApproval } from '../../browser-evaluate-approval';
+import { callerGrants } from '../grant-check';
 import { BROWSER_WEBVIEW_PARTITION } from '../../../../shared/browser-partition';
 import { bindingManager } from '../binding-manager';
 import { mcpAdapter } from '../mcp-adapter';
@@ -45,6 +50,8 @@ const webviewRegistry = new Map<string, number>();
 
 /** Map of webContentsId → boolean indicating if debugger is attached. */
 const attachedDebuggers = new Map<number, boolean>();
+const executionContexts = new Map<number, Map<number, { uniqueId: string; frameId: string }>>();
+const pendingEvaluations = new Map<string, Set<() => void>>();
 
 /** Console log buffer per webContentsId. */
 const consoleBuffers = new Map<number, Array<{ level: string; text: string; timestamp: number }>>();
@@ -80,12 +87,14 @@ export function registerWebview(widgetId: string, webContentsId: number): boolea
   if (wc.getType() !== 'webview') return refuse('not-a-webview');
   if (wc.session !== session.fromPartition(BROWSER_WEBVIEW_PARTITION)) return refuse('wrong-session');
   refusedRegistrations.delete(widgetId);
+  if (webviewRegistry.has(widgetId) && webviewRegistry.get(widgetId) !== webContentsId) unregisterWebview(widgetId);
   webviewRegistry.set(widgetId, webContentsId);
   appLog('core:mcp', 'debug', 'Webview registered', { meta: { widgetId, webContentsId } });
   return true;
 }
 
 export function unregisterWebview(widgetId: string): void {
+  for (const invalidate of pendingEvaluations.get(widgetId) ?? []) invalidate();
   const wcId = webviewRegistry.get(widgetId);
   if (wcId !== undefined) {
     detachDebugger(wcId);
@@ -119,12 +128,21 @@ async function ensureDebuggerAttached(wc: Electron.WebContents): Promise<void> {
     wc.debugger.attach('1.3');
     attachedDebuggers.set(wcId, true);
 
-    // Enable Runtime domain for console logging
-    await wc.debugger.sendCommand('Runtime.enable');
-    await wc.debugger.sendCommand('DOM.enable');
-
-    // Listen for console messages
+    // Install before Runtime.enable: it announces existing execution contexts.
+    executionContexts.set(wcId, new Map());
+    // Listen for console messages and the exact page worlds.
     wc.debugger.on('message', (_event: unknown, method: string, params: Record<string, unknown>) => {
+      const contexts = executionContexts.get(wcId);
+      if (method === 'Runtime.executionContextCreated') {
+        const context = params.context as { id: number; uniqueId?: string; auxData?: { isDefault?: boolean; frameId?: string } };
+        if (context?.auxData?.isDefault && context.uniqueId && context.auxData.frameId) {
+          contexts?.set(context.id, { uniqueId: context.uniqueId, frameId: context.auxData.frameId });
+        }
+      } else if (method === 'Runtime.executionContextDestroyed') {
+        contexts?.delete(params.executionContextId as number);
+      } else if (method === 'Runtime.executionContextsCleared') {
+        contexts?.clear();
+      }
       if (method === 'Runtime.consoleAPICalled') {
         const buffer = consoleBuffers.get(wcId) || [];
         const args = (params.args as Array<{ type: string; value?: unknown; description?: string }>) || [];
@@ -143,13 +161,19 @@ async function ensureDebuggerAttached(wc: Electron.WebContents): Promise<void> {
     wc.debugger.on('detach', () => {
       attachedDebuggers.delete(wcId);
       consoleBuffers.delete(wcId);
+      executionContexts.delete(wcId);
     });
 
     wc.on('destroyed', () => {
       attachedDebuggers.delete(wcId);
       consoleBuffers.delete(wcId);
+      executionContexts.delete(wcId);
     });
+    await wc.debugger.sendCommand('Runtime.enable');
+    await wc.debugger.sendCommand('DOM.enable');
   } catch (err) {
+    attachedDebuggers.delete(wcId);
+    executionContexts.delete(wcId);
     appLog('core:mcp', 'error', 'Failed to attach debugger', {
       meta: { webContentsId: wcId, error: err instanceof Error ? err.message : String(err) },
     });
@@ -164,6 +188,7 @@ function detachDebugger(wcId: number): void {
     if (wc) wc.debugger.detach();
   } catch { /* already detached */ }
   attachedDebuggers.delete(wcId);
+  executionContexts.delete(wcId);
 }
 
 function textResult(text: string): McpToolResult {
@@ -190,6 +215,9 @@ function assertAgentBoundToWidget(agentId: string, widgetId: string): void {
 
 /** For testing: clear all internal state. */
 export function _resetForTesting(): void {
+  for (const callbacks of pendingEvaluations.values()) for (const invalidate of callbacks) invalidate();
+  pendingEvaluations.clear();
+  executionContexts.clear();
   webviewRegistry.clear();
   refusedRegistrations.clear();
   attachedDebuggers.clear();
@@ -404,33 +432,65 @@ export function registerBrowserTools(): void {
     const wc = getWebContents(targetId);
     if (!wc) return errorResult(notReadyMessage(targetId));
 
-    // SEC-03: Read-only expressions skip the confirmation dialog
-    if (!isSafeExpression(expression)) {
-      const truncated = expression.length > 500 ? expression.slice(0, 500) + '…' : expression;
-      const parentWindow = BrowserWindow.getAllWindows()[0] ?? null;
-      const { response } = await dialog.showMessageBox(parentWindow, {
-      type: 'warning',
-      title: 'Agent JavaScript Execution',
-      message: `Agent "${agentId}" wants to evaluate JavaScript in browser widget "${targetId}".`,
-      detail: `Expression:\n\n${truncated}\n\nThis code will run in the page context and can access cookies, localStorage, and make network requests. Only allow if you trust this agent and expression.`,
-      buttons: ['Deny', 'Allow'],
-      defaultId: 0,
-      cancelId: 0,
-    });
-
-      if (response !== 1) {
-        appLog('core:mcp', 'warn', 'User denied browser evaluate', {
-          meta: { agentId, targetId, expressionLength: expression.length },
-        });
-        return errorResult('User denied JavaScript execution');
-      }
-    }
-
     try {
+      // Preserve the existing safe-read bypass and the caller's original grants.
       await ensureDebuggerAttached(wc);
+      let uniqueContextId: string | undefined;
+      if (!isSafeExpression(expression)) {
+        const registration = agentRegistry.get(agentId);
+        if (!registration) return errorResult('Browser caller is no longer running');
+        const nonce = registration.nonce;
+        const binding = bindingManager.getBindingsForAgent(agentId).find((b) => b.targetKind === 'browser' && b.targetId === targetId);
+        const grants = canonical(callerGrants(agentId));
+        const version = callApprovalVersion(agentId);
+        const url = wc.getURL();
+        const tree = await wc.debugger.sendCommand('Page.getFrameTree') as { frameTree: { frame: { id: string } } };
+        const context = [...(executionContexts.get(wc.id)?.values() ?? [])].find((c) => c.frameId === tree.frameTree.frame.id);
+        if (!context) return errorResult('Browser page context is unavailable. Try again when the page is ready.');
+        uniqueContextId = context.uniqueId;
+        const current = () => !wc.isDestroyed() && webviewRegistry.get(targetId) === wc.id
+          && webContents.fromId(wc.id) === wc && wc.getURL() === url
+          && attachedDebuggers.get(wc.id) === true
+          && [...(executionContexts.get(wc.id)?.values() ?? [])].some((c) => c.uniqueId === context.uniqueId)
+          && agentRegistry.get(agentId) === registration && registration.nonce === nonce
+          && bindingManager.getBindingsForAgent(agentId).includes(binding!) && !binding?.disabledTools?.includes('evaluate')
+          && canonical(callerGrants(agentId)) === grants && callApprovalVersion(agentId) === version;
+        const approval = await requestBrowserEvaluateApproval({ agentId, widgetId: targetId, webContentsId: wc.id, url, uniqueContextId, expression }, {
+          projectPath: registration.projectPath, agentName: binding?.agentName ?? agentId,
+        }, current, (invalidate) => {
+          const callbacks = pendingEvaluations.get(targetId) ?? new Set();
+          callbacks.add(invalidate);
+          pendingEvaluations.set(targetId, callbacks);
+          const checkContext = () => { if (!current()) invalidate(); };
+          wc.on('did-start-navigation', invalidate);
+          wc.on('destroyed', invalidate);
+          wc.on('render-process-gone', invalidate);
+          wc.debugger.on('detach', invalidate);
+          wc.debugger.on('message', checkContext);
+          const stopBinding = bindingManager.onChange(checkContext);
+          const stopCaller = agentRegistry.onAuthChange(checkContext);
+          return () => {
+            callbacks.delete(invalidate);
+            if (!callbacks.size) pendingEvaluations.delete(targetId);
+            wc.removeListener('did-start-navigation', invalidate);
+            wc.removeListener('destroyed', invalidate);
+            wc.removeListener('render-process-gone', invalidate);
+            wc.debugger.removeListener('detach', invalidate);
+            wc.debugger.removeListener('message', checkContext);
+            stopBinding();
+            stopCaller();
+          };
+        });
+        if (!approval.allowed) {
+          appLog('core:mcp', 'warn', 'User denied browser evaluate', { meta: { agentId, targetId, expressionLength: expression.length } });
+          return errorResult(approval.error ?? 'JavaScript execution was not approved');
+        }
+        if (!approval.current()) return errorResult('Browser request changed or expired before execution');
+      }
       const result = await wc.debugger.sendCommand('Runtime.evaluate', {
         expression,
         returnByValue: true,
+        ...(uniqueContextId && { uniqueContextId }),
       }) as { result: { value?: unknown; description?: string }; exceptionDetails?: unknown };
 
       if (result.exceptionDetails) {

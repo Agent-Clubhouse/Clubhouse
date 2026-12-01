@@ -19,7 +19,7 @@ export function NeedsYou({ items, projectNames, activeAgentId, onSelect, onRevie
 }) {
   const approvals = useFollowerApprovals();
   const hostOnly = approvals.filter((item) => !item.request);
-  const reviews = approvals.filter((item) => item.request?.deleteReview || item.request?.remoteCreateReview || item.request?.reviewUnavailable);
+  const reviews = approvals.filter((item) => item.request?.browserEvaluateReview || item.request?.deleteReview || item.request?.remoteCreateReview || item.request?.reviewUnavailable);
   if (items.length === 0 && hostOnly.length === 0 && reviews.length === 0) return null;
   return (
     <section aria-label="Needs you" data-testid="needs-you" className="flex-shrink-0 pb-1">
