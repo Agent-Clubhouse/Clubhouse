@@ -39,6 +39,11 @@ describe('human remote app settings, temporary settings only', () => {
     await patchRemoteAppSettings(patch(current.revision), () => {});
     expect(JSON.parse(fs.readFileSync(file(), 'utf8'))).toEqual({ richChatContent: false, other: false });
   });
+  it('keeps the existing local migration when a reviewed write starts from persisted legacy flags', async () => {
+    fs.writeFileSync(file(), '{"richChatContent":true,"structuredMode":true}');
+    await patchRemoteAppSettings(patch(readRemoteAppSettings().revision), () => {});
+    expect(JSON.parse(fs.readFileSync(file(), 'utf8'))).toEqual({ richChatContent: false, structuredModeRemovedNotice: true });
+  });
   it('creates a missing flag without guessing an unreadable saved value', async () => {
     const before = readRemoteAppSettings();
     expect(before.richChatContent).toEqual({ stored: null, effective: true, source: 'default' });

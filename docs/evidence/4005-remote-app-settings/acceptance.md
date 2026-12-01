@@ -16,7 +16,7 @@ Writes retain the existing paired-controller mTLS authority. The original effect
 
 All execution uses temporary settings or mocks, one worker, with existing parent-workspace Vitest 4.1.12. No dependency installation, live settings, telemetry export, native picker, restart, update, OS authorization, device action or network test was performed.
 
-- Six suites (shared contract, real temporary settings/flag writer, IPC caller boundary, existing experimental flag compatibility, paired-computer UI, existing About UI): **81 passed**.
+- Six suites (shared contract, real temporary settings/flag writer, IPC caller boundary, existing experimental flag compatibility, paired-computer UI, existing About UI): **82 passed**.
 - `annex-client.test.ts -t '#4005'`: **3 passed**, 453 skipped. Selected-host reads, exact PATCH without resubmission/transport fallback, malformed and unsupported replies.
 - `annex-telemetry.test.ts -t 'REST route templates'`: **1 passed**, 14 skipped. The new routes have registered bounded telemetry templates; importing the server starts no listener in this check.
 - Temporary-settings coverage includes competing writes, a stale queued unchanged-value write after a local save, unrelated flag preservation (including external persisted edits/deletions after cache warming), unreadable/invalid persistence, request retirement after file sync before rename, same-identity/certificate temporary pairing replacement, and legacy two-argument setters.

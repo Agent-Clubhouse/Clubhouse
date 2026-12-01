@@ -161,7 +161,7 @@ export async function setStoredFlag(key: string, value: boolean, precondition?: 
   if (!precondition && store.get()[key] === value && !savedSettingsUnreadable()) return;
   await updateFlags((current) => {
     const persisted = precondition ? peekStoredSettingsSync(FILENAME) : undefined;
-    const base = typeof persisted === 'object' ? persisted as ExperimentalSettings : persisted === 'missing' ? {} : current;
+    const base = typeof persisted === 'object' ? migrateExperimentalSettings(persisted) : persisted === 'missing' ? {} : current;
     const unreadable = fileUnreadableNow();
     if (unreadable) preserveUnreadableFile();
     return { ...base, ...(unreadable ? offWhenUnreadable() : {}), [key]: value };
