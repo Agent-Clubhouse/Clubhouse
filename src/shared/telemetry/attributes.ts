@@ -995,6 +995,7 @@ export const ATTR = {
   annexRoute: enumAttr('clubhouse.annex.route', [
     'POST /api/v1/mobile/agents/:id/attachments',
     'GET /api/v1/actions/catalog',
+    'GET /api/v1/actions/admission',
     'GET /api/v1/actions/history/:id',
     'GET /api/v1/actions/operations/:id',
     'POST /api/v1/actions/operations',

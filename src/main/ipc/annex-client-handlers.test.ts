@@ -18,6 +18,7 @@ vi.mock('../util/ipc-broadcast', () => ({ broadcastToAllWindows: vi.fn() }));
 
 vi.mock('../services/annex-client', () => ({
   requestActionsCatalog: vi.fn(async () => ({ actions: [] })), requestActionsHistory: vi.fn(async () => []),
+  requestActionsAdmission: vi.fn(async () => ({ operation: 'fixture', admission: 'inert-host-admission' })),
   submitActionsIntent: vi.fn(async () => ({ state: 'completed' })), requestActionsOutcome: vi.fn(async () => ({ state: 'completed' })),
   requestAgentSettings: vi.fn(async () => ({ status: 'offline' })),
   requestDispatcherDetails: vi.fn(async () => ({ status: 'offline' })),
@@ -101,7 +102,8 @@ describe('annex-client-handlers', () => {
     const handler = handlers.get(IPC.ANNEX_CLIENT.HUMAN_ACTIONS)!;
     await handler(event, 'selected-host', 'catalog');
     expect(annexClient.requestActionsCatalog).toHaveBeenCalledWith('selected-host');
-    const intent = { operation: 'fixture', change: { type: 'run', id: 'action', expected: 'a'.repeat(64) } };
+    await handler(event, 'selected-host', 'admission'); expect(annexClient.requestActionsAdmission).toHaveBeenCalledWith('selected-host');
+    const intent = { operation: 'fixture', admission: 'inert-host-admission', change: { type: 'run', id: 'action', expected: 'a'.repeat(64) } };
     await handler(event, 'selected-host', 'submit', intent);
     expect(annexClient.submitActionsIntent).toHaveBeenCalledWith('selected-host', intent);
     await expect(handler({ ...event, senderFrame: {} }, 'selected-host', 'submit', intent)).rejects.toThrow('actions_human_window_required');
