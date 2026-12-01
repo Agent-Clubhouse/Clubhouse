@@ -108,6 +108,8 @@ describe.each(['A', 'B'] as const)('one forward opened by %s', (opener) => {
 
   async function assertConsumer(who: 'A' | 'B', family: ConsumerFamily) {
     const target = targetInfo(who);
+    const targetWho = who === 'A' ? 'B' : 'A';
+    const before = family === 'git op' ? (await status(targetWho)).received.length : 0;
     const result = await run(who, family);
     switch (family) {
       case 'history': expect(result).toMatchObject({ marker: `history:${target.alias}` }); break;
@@ -134,7 +136,15 @@ describe.each(['A', 'B'] as const)('one forward opened by %s', (opener) => {
           { type: 'pty:input', payload: { sessionId: 'fixture-shell', data: 'fixture-input' } },
         ));
         break;
-      case 'git op': expect(result).toMatchObject({ success: true, marker: `git:${target.alias}` }); break;
+      case 'git op': {
+        expect(result).toMatchObject({ success: true, marker: `git:${target.alias}` });
+        expect(result).toMatchObject({ ok: true });
+        const requests = (await status(targetWho)).received.slice(before);
+        expect(requests.map(r => r.path)).toEqual(['/api/v1/operations/capabilities', '/api/v1/projects/fixture-project/git/commit']);
+        expect(requests[1].body).not.toHaveProperty('_operationReceipt');
+        expect(requests.every(r => r.caller === (who === 'A' ? a.info.fingerprint : bInfo.fingerprint))).toBe(true);
+        break;
+      }
       case 'agent call': expect(result).toMatchObject({ content: [{ type: 'text', text: `agent:${target.alias}` }] }); break;
       case 'group-project write':
         expect(result).toMatchObject({ status: 200, body: { results: [{ id: 'probe-write', status: 'applied' }] } });

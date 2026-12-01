@@ -1,0 +1,42 @@
+(!) Your Vite config uses features that are unsupported by `configLoader: 'native'`, which is planned to become the default in a future major version of Vite:
+  - ESM syntax in a file loaded as CommonJS (vitest.config.ts:1:1). Use a `.mjs` extension or set `"type": "module"` in the closest package.json
+Set `VITE_CONFIG_NATIVE_IGNORE_WARNING=true` to suppress this warning.
+
+ RUN  v4.1.12 /private/tmp/mini4033-provider-integration
+
+(node:32444) Warning: `--localstorage-file` was provided without a valid path
+(Use `node --trace-warnings ...` to show where the warning was created)
+Not implemented: HTMLCanvasElement's getContext() method: without installing the canvas npm package
+ ❯ |renderer| src/renderer/features/agents/chat/AgentRuntimePane.test.tsx (0 test)
+(node:32445) Warning: `--localstorage-file` was provided without a valid path
+(Use `node --trace-warnings ...` to show where the warning was created)
+(node:32446) Warning: `--localstorage-file` was provided without a valid path
+(Use `node --trace-warnings ...` to show where the warning was created)
+
+⎯⎯⎯⎯⎯⎯ Failed Suites 1 ⎯⎯⎯⎯⎯⎯⎯
+
+ FAIL  |renderer| src/renderer/features/agents/chat/AgentRuntimePane.test.tsx [ src/renderer/features/agents/chat/AgentRuntimePane.test.tsx ]
+Error: Failed to resolve import "prosemirror-model" from "src/renderer/features/agents/chat/prompt-codec.ts". Does the file exist?
+  Plugin: vite:import-analysis
+  File: /private/tmp/mini4033-provider-integration/src/renderer/features/agents/chat/prompt-codec.ts:2:44
+  1  |  import { Lexer } from "marked";
+  2  |  import { Schema } from "prosemirror-model";
+     |                          ^
+  3  |  import { orderedList, bulletList, listItem } from "prosemirror-schema-list";
+  4  |  export const promptSchema = new Schema({
+ ❯ TransformPluginContext._formatLog ../../../Users/masonallen/source/Clubhouse/node_modules/vite/dist/node/chunks/node.js:8803:39
+ ❯ TransformPluginContext.error ../../../Users/masonallen/source/Clubhouse/node_modules/vite/dist/node/chunks/node.js:8800:14
+ ❯ resolveId ../../../Users/masonallen/source/Clubhouse/node_modules/vite/dist/node/chunks/node.js:26594:18
+ ❯ ../../../Users/masonallen/source/Clubhouse/node_modules/vite/dist/node/chunks/node.js:26693:23
+ ❯ TransformPluginContext.transform ../../../Users/masonallen/source/Clubhouse/node_modules/vite/dist/node/chunks/node.js:26666:4
+ ❯ EnvironmentPluginContainer.transform ../../../Users/masonallen/source/Clubhouse/node_modules/vite/dist/node/chunks/node.js:8582:14
+ ❯ loadAndTransform ../../../Users/masonallen/source/Clubhouse/node_modules/vite/dist/node/chunks/node.js:20155:26
+
+⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯[1/1]⎯
+
+
+ Test Files  1 failed | 2 passed (3)
+      Tests  13 passed (13)
+   Start at  02:29:10
+   Duration  2.07s (transform 565ms, setup 152ms, import 118ms, tests 175ms, environment 683ms)
+

@@ -1782,6 +1782,24 @@ telemetry consent equivalence, request/reply loss, restart, and a reset which
 revokes its own transport. Availability/login controls, picker alternatives,
 pairing recovery and agent restart policy belong to separate packages.
 
+### Project management over authenticated REST (#4010)
+
+`capabilities.projectManagement` advertises additive version-1 routes. These use the same pinned controller/member HTTP authorization, direct or reverse, without changing Annex or MobileCommand versions or the desktop command allowlist.
+
+| Method | Route | Body |
+| --- | --- | --- |
+| POST | `/api/v1/mobile/projects/add` | `path`, optional `displayName`, `operationId` |
+| GET | `/api/v1/mobile/projects/{projectId}/close-preview` | none |
+| POST | `/api/v1/mobile/projects/{projectId}/close` | `operationId`, optional `force` |
+| GET | `/api/v1/mobile/projects/{projectId}/settings` | none |
+| POST | `/api/v1/mobile/projects/{projectId}/settings` | `operationId`, changed `displayName`, `color`, `icon`, `orchestrator` |
+
+An operation ID is a caller-chosen stable alphanumeric/underscore/hyphen identifier, at most 100 characters. Retry the identical request after approval; the host binds consent to the authenticated device, exact request, preview and current grants. A changed preview requires review again. Completed receipts are retained in memory for up to 24 hours (bounded to 1,000); reconnect/restart never authorizes an automatic write retry.
+
+Responses name `computer` and report `completed`, `needs_approval`, `queued`, `refused` or `indeterminate`. HTTP 202 means awaiting human approval, not completion. Only existing human `grant.answer` clicks answer these requests. The receiver's project grants remain authoritative; force always requires the displayed risk warning. Closing uses registration removal only, leaves files and agents untouched, and refuses running agents. Settings cover project name, color, icon and CLI only; `icon` is a PNG/JPEG/WebP data URL or null to clear, and `orchestrator: null` restores the default.
+
+On a host with no registered project and the Dispatcher off, the review is queued but has no Needs you placement until app-owned placement lands (#3990). The request remains stored and is never answered implicitly. A host missing these routes returns 404/405; desktop clients show “not available on <computer> (older version)”. See `test/fixtures/annex-mobile/project-management-v1.json` for Go response examples.
+
 ### Complete review and helper follow-ups (#3990)
 
 Grant rows carry the host's complete `importReview`, `agentReview` and any additional `details`. Desktop UIs reuse the local review components. Rows that exceed the review limit carry `reviewUnavailable` and no offered answers. Reviewed answers use the existing `reviewedDigest`; a changed review, expiry or second answer is refused. Agents, MCP tools, Dispatchers and messages cannot answer.

@@ -1,3 +1,4 @@
+import { RemoteProjectDialog } from '../features/projects/RemoteProjectDialog';
 import { RemoteHostControls } from '../features/annex/RemoteHostControls';
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useAgentStatuses } from '../features/agents/agent-status-store';
@@ -698,11 +699,14 @@ export function ChromeSidebar() {
     reportChromeFeature('agent_select');
   }, [openAgent]);
 
+  const [remoteProjectAction, setRemoteProjectAction] = useState<{ mode: 'add' | 'close' | 'settings'; machine?: string; projectId?: string } | null>(null);
   const openProjectSettings = useCallback((projectId: string) => {
+    const remote = parseNamespacedId(projectId);
+    if (remote) { setRemoteProjectAction({ mode: 'settings', machine: remote.satelliteId, projectId: remote.agentId }); return; }
     returnToThisMachine(projectId);
     useUIStore.getState().openProjectSettings(projectId);
   }, []);
-  const closeProject = useCallback((projectId: string) => { void requestCloseProject(projectId); }, []);
+  const closeProject = useCallback((projectId: string) => { const remote = parseNamespacedId(projectId); if (remote) { setRemoteProjectAction({ mode: 'close', machine: remote.satelliteId, projectId: remote.agentId }); return; } void requestCloseProject(projectId); }, []);
   const reorderProjectAgents = useCallback((projectId: string, orderedIds: string[]) => {
     const remote = parseNamespacedId(projectId);
     if (remote) {
@@ -1068,6 +1072,7 @@ export function ChromeSidebar() {
       </div>
 
       <AppNotices variant="card" />
+      {remoteProjectAction && <RemoteProjectDialog mode={remoteProjectAction.mode} initialMachine={remoteProjectAction.machine} projectId={remoteProjectAction.projectId} computers={satellites.map(s => ({ id: s.id, alias: s.alias }))} onDismiss={() => setRemoteProjectAction(null)} />}
 
       <div className="flex-shrink-0 h-10 border-t border-surface-0 flex items-center gap-1 px-2">
         <Tooltip content="Add project" side="top" shortcutAction="add-project">
@@ -1081,6 +1086,7 @@ export function ChromeSidebar() {
           Add project
         </button>
         </Tooltip>
+        {satellites.length > 0 && <button type="button" className="text-xs text-ctp-subtext0 hover:text-ctp-text" onClick={() => setRemoteProjectAction({ mode: 'add' })}>Add on another computer…</button>}
         <span className="flex-1" />
         {bottomItems.map((entry) => {
           const rail = entry.manifest.contributes!.railItem!;

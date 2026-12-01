@@ -1,3 +1,5 @@
+import { ProviderRecoveryNotice } from './ProviderRecoveryNotice';
+import { FOCUS_ACTIVE_TERMINAL_EVENT } from '../AgentTerminal';
 /**
  * Picks the agent pane's view: ChatView for agents running in the chat
  * runtime, the terminal otherwise. With the Chat flag saved off it renders the
@@ -290,9 +292,10 @@ export function AgentRuntimePane({ agent, terminal, canSwitch = true, context = 
     const canChange = canSwitch && info?.switchAvailable === true;
     if (chat) return <>
       <RemoteChatContext.Provider value={remoteChatMachine}>
+        <div className="flex flex-col h-full"><ProviderRecoveryNotice agent={agent} />
         <Suspense fallback={<RuntimePending agentName={agent.name} />}>
           <ChatView agent={agent} context={context} switching={switching} onSwitchToTerminal={canChange ? () => requestSwitch('terminal') : undefined} />
-        </Suspense>
+        </Suspense></div>
       </RemoteChatContext.Provider>
       {confirmDialog}
     </>;
@@ -348,6 +351,10 @@ function MainTerminal({ agent, terminal, runtime }: { agent: Agent; terminal: Re
           showName={!isNewChromeEnabled()}
         />
       </div>
+      <ProviderRecoveryNotice agent={agent} onOpenTerminal={() => {
+        review.view?.onClose();
+        window.dispatchEvent(new Event(FOCUS_ACTIVE_TERMINAL_EVENT));
+      }} />
       <HelperHeader agent={agent} />
       <SetupChangedBar agent={agent} variant="strip" />
       {review.active && review.cwd && (

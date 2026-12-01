@@ -1,5 +1,5 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
-import { act, fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { App } from '../App';
 import { useUIStore } from '../stores/uiStore';
 import { useProjectStore } from '../stores/projectStore';
@@ -77,15 +77,17 @@ describe('project Settings destination triage (#2854)', () => {
   });
 
   it('opens local Settings after a satellite visit and keeps it through a late satellite snapshot', async () => {
+    const remoteSettings = vi.spyOn(window.clubhouse.annexClient, 'projectManagement').mockResolvedValue({ status: 'completed', computer: 'Synthetic satellite', project: projects[0] });
     useAnnexClientStore.setState({ satellites: [{ id: 'sat', alias: 'Synthetic satellite', icon: '', color: 'blue', fingerprint: 'sat', state: 'connected', host: 'synthetic.invalid', mainPort: 1, pairingPort: 2, snapshot, lastError: null }] });
     useRemoteProjectStore.getState().applySatelliteSnapshot('sat', 'Synthetic satellite', snapshot);
     useProjectStore.setState({ activeProjectId: namespacedProjectId('sat', 'p1') });
     useUIStore.setState({ activeHostId: 'sat' });
     render(<App />);
     fireEvent.click(screen.getByTestId('nav-settings'));
-    fireEvent.contextMenu(screen.getByTestId(`project-${namespacedProjectId('sat', 'p1')}`));
-    expect(screen.queryByTestId('project-menu-settings')).toBeNull();
-    fireEvent.keyDown(document, { key: 'Escape' });
+    openProjectMenu(namespacedProjectId('sat', 'p1'));
+    const remoteDialog = await screen.findByRole('dialog', { name: 'Project settings on Synthetic satellite' });
+    expect(remoteSettings).toHaveBeenCalledWith('sat', 'settings', { projectId: 'p1' });
+    fireEvent.click(within(remoteDialog).getByRole('button', { name: 'Done' }));
     // Every machine's projects are in one list (#3065): a local project's settings bring this machine back.
     openProjectMenu('p2');
     await expectProject('p2');

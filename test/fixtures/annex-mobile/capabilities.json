@@ -367,6 +367,14 @@
         "snapshotField": "projectLinks",
         "version": 1
       },
+      "projectManagement": {
+        "add": "/api/v1/mobile/projects/add",
+        "approval": "grant.answer",
+        "close": "/api/v1/mobile/projects/{projectId}/close",
+        "preview": "/api/v1/mobile/projects/{projectId}/close-preview",
+        "settings": "/api/v1/mobile/projects/{projectId}/settings",
+        "version": 1
+      },
       "projectState": {
         "version": 1
       },

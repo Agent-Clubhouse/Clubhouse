@@ -1,3 +1,4 @@
+import { isRecoveryTerminal } from '../../../shared/provider-recovery';
 import { useEffect, useMemo } from 'react';
 import { create } from 'zustand';
 import type { Agent } from '../../../shared/types';
@@ -72,7 +73,7 @@ export function useFollowedLead(): FollowedLead | null {
     if (!remote || !satelliteId) return lastKnown.get(machine) ?? null;
     const copy = live ?? { ...remote, id: namespacedAgentId(satelliteId, remote.id), projectId: namespacedProjectId(satelliteId, remote.projectId || DISPATCHER_PROJECT_ID) };
     // A Dispatcher's chat always runs in chat; a snapshot taken while it slept says null (D220).
-    const shown: Agent = { ...copy, executionMode: 'chat' };
+    const shown: Agent = { ...copy, executionMode: isRecoveryTerminal(copy) ? 'pty' : 'chat' };
     lastKnown.set(machine, shown);
     return shown;
   }, [remote, satelliteId, machine, live]);
