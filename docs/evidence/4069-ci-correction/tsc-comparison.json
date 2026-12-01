@@ -1,0 +1,1499 @@
+{
+  "base": "c7a134e611ea623591fcd72c4e66c1126d701358",
+  "head": "26bdd6a713dd0dd7f47e8fa37553f08320c85d3c",
+  "baseDiagnostics": 106,
+  "headDiagnostics": 106,
+  "inheritedOccurrences": 106,
+  "new": [],
+  "removed": [],
+  "comparison": "multiset file+TS code+full message; ignore shifted line/column, retain raw receipts",
+  "environment": "Both isolated /tmp worktrees have node_modules symlink to /Users/masonallen/source/Clubhouse/node_modules; same absolute tsc binary, same shell/Node25.8.1, same tsc --noEmit arguments",
+  "baseRecords": [
+    {
+      "file": "src/main/chat/claude/sdk-transport.ts",
+      "line": 91,
+      "col": 7,
+      "code": "TS2353",
+      "message": "Object literal may only specify known properties, and 'mcpServersDelivery' does not exist in type 'Options'."
+    },
+    {
+      "file": "src/main/chat/copilot/driver.ts",
+      "line": 6,
+      "col": 243,
+      "code": "TS2307",
+      "message": "Cannot find module '@microsoft/copilot-sdk' or its corresponding type declarations."
+    },
+    {
+      "file": "src/main/chat/copilot/driver.ts",
+      "line": 40,
+      "col": 91,
+      "code": "TS2339",
+      "message": "Property 'reasoningEffort' does not exist on type '{}'."
+    },
+    {
+      "file": "src/main/chat/copilot/driver.ts",
+      "line": 222,
+      "col": 125,
+      "code": "TS7006",
+      "message": "Parameter 'a' implicitly has an 'any' type."
+    },
+    {
+      "file": "src/main/chat/copilot/driver.ts",
+      "line": 340,
+      "col": 44,
+      "code": "TS7006",
+      "message": "Parameter 'event' implicitly has an 'any' type."
+    },
+    {
+      "file": "src/main/chat/copilot/driver.ts",
+      "line": 357,
+      "col": 34,
+      "code": "TS7006",
+      "message": "Parameter 'request' implicitly has an 'any' type."
+    },
+    {
+      "file": "src/main/chat/copilot/driver.ts",
+      "line": 359,
+      "col": 30,
+      "code": "TS7006",
+      "message": "Parameter 'request' implicitly has an 'any' type."
+    },
+    {
+      "file": "src/main/chat/copilot/driver.ts",
+      "line": 360,
+      "col": 33,
+      "code": "TS7006",
+      "message": "Parameter 'request' implicitly has an 'any' type."
+    },
+    {
+      "file": "src/main/chat/copilot/driver.ts",
+      "line": 361,
+      "col": 32,
+      "code": "TS7006",
+      "message": "Parameter 'context' implicitly has an 'any' type."
+    },
+    {
+      "file": "src/main/chat/copilot/driver.ts",
+      "line": 380,
+      "col": 71,
+      "code": "TS7006",
+      "message": "Parameter 'c' implicitly has an 'any' type."
+    },
+    {
+      "file": "src/main/chat/copilot/driver.ts",
+      "line": 427,
+      "col": 10,
+      "code": "TS2339",
+      "message": "Property 'commands' does not exist on type '{}'."
+    },
+    {
+      "file": "src/main/chat/copilot/driver.ts",
+      "line": 463,
+      "col": 34,
+      "code": "TS7006",
+      "message": "Parameter 't' implicitly has an 'any' type."
+    },
+    {
+      "file": "src/main/chat/copilot/driver.ts",
+      "line": 586,
+      "col": 59,
+      "code": "TS7006",
+      "message": "Parameter 'o' implicitly has an 'any' type."
+    },
+    {
+      "file": "src/main/chat/copilot/driver.ts",
+      "line": 677,
+      "col": 31,
+      "code": "TS7006",
+      "message": "Parameter 'entry' implicitly has an 'any' type."
+    },
+    {
+      "file": "src/main/chat/copilot/driver.ts",
+      "line": 787,
+      "col": 59,
+      "code": "TS7006",
+      "message": "Parameter 'c' implicitly has an 'any' type."
+    },
+    {
+      "file": "src/main/chat/copilot/driver.ts",
+      "line": 1129,
+      "col": 49,
+      "code": "TS7006",
+      "message": "Parameter 'm' implicitly has an 'any' type."
+    },
+    {
+      "file": "src/main/chat/copilot/elicitation.ts",
+      "line": 1,
+      "col": 60,
+      "code": "TS2307",
+      "message": "Cannot find module '@microsoft/copilot-sdk' or its corresponding type declarations."
+    },
+    {
+      "file": "src/main/chat/copilot/elicitation.ts",
+      "line": 16,
+      "col": 51,
+      "code": "TS7006",
+      "message": "Parameter 'o' implicitly has an 'any' type."
+    },
+    {
+      "file": "src/main/chat/copilot/elicitation.ts",
+      "line": 17,
+      "col": 49,
+      "code": "TS7006",
+      "message": "Parameter 'v' implicitly has an 'any' type."
+    },
+    {
+      "file": "src/main/chat/copilot/elicitation.ts",
+      "line": 17,
+      "col": 52,
+      "code": "TS7006",
+      "message": "Parameter 'i' implicitly has an 'any' type."
+    },
+    {
+      "file": "src/main/chat/copilot/elicitation.ts",
+      "line": 21,
+      "col": 63,
+      "code": "TS7006",
+      "message": "Parameter 'o' implicitly has an 'any' type."
+    },
+    {
+      "file": "src/main/chat/copilot/elicitation.ts",
+      "line": 22,
+      "col": 34,
+      "code": "TS7006",
+      "message": "Parameter 'v' implicitly has an 'any' type."
+    },
+    {
+      "file": "src/main/chat/copilot/elicitation.ts",
+      "line": 36,
+      "col": 28,
+      "code": "TS2339",
+      "message": "Property 'default' does not exist on type 'unknown'."
+    },
+    {
+      "file": "src/main/chat/copilot/elicitation.ts",
+      "line": 36,
+      "col": 79,
+      "code": "TS2339",
+      "message": "Property 'default' does not exist on type 'unknown'."
+    },
+    {
+      "file": "src/main/chat/copilot/elicitation.ts",
+      "line": 41,
+      "col": 24,
+      "code": "TS2339",
+      "message": "Property 'title' does not exist on type 'unknown'."
+    },
+    {
+      "file": "src/main/chat/copilot/elicitation.ts",
+      "line": 41,
+      "col": 64,
+      "code": "TS2339",
+      "message": "Property 'description' does not exist on type 'unknown'."
+    },
+    {
+      "file": "src/main/chat/copilot/elicitation.ts",
+      "line": 41,
+      "col": 89,
+      "code": "TS2339",
+      "message": "Property 'description' does not exist on type 'unknown'."
+    },
+    {
+      "file": "src/main/chat/copilot/elicitation.ts",
+      "line": 42,
+      "col": 17,
+      "code": "TS2339",
+      "message": "Property 'title' does not exist on type 'unknown'."
+    },
+    {
+      "file": "src/main/chat/copilot/elicitation.ts",
+      "line": 42,
+      "col": 42,
+      "code": "TS2339",
+      "message": "Property 'title' does not exist on type 'unknown'."
+    },
+    {
+      "file": "src/main/chat/copilot/elicitation.ts",
+      "line": 44,
+      "col": 26,
+      "code": "TS2339",
+      "message": "Property 'type' does not exist on type 'unknown'."
+    },
+    {
+      "file": "src/main/chat/copilot/elicitation.ts",
+      "line": 85,
+      "col": 56,
+      "code": "TS2339",
+      "message": "Property 'title' does not exist on type 'unknown'."
+    },
+    {
+      "file": "src/main/chat/copilot/normalizer.ts",
+      "line": 2,
+      "col": 107,
+      "code": "TS2307",
+      "message": "Cannot find module '@microsoft/copilot-sdk' or its corresponding type declarations."
+    },
+    {
+      "file": "src/renderer/features/agents/chat/Composer.tsx",
+      "line": 18,
+      "col": 33,
+      "code": "TS2307",
+      "message": "Cannot find module 'prosemirror-view' or its corresponding type declarations."
+    },
+    {
+      "file": "src/renderer/features/agents/chat/prompt-codec.ts",
+      "line": 2,
+      "col": 45,
+      "code": "TS2307",
+      "message": "Cannot find module 'prosemirror-model' or its corresponding type declarations."
+    },
+    {
+      "file": "src/renderer/features/agents/chat/prompt-codec.ts",
+      "line": 3,
+      "col": 51,
+      "code": "TS2307",
+      "message": "Cannot find module 'prosemirror-schema-list' or its corresponding type declarations."
+    },
+    {
+      "file": "src/renderer/features/agents/chat/prompt-codec.ts",
+      "line": 149,
+      "col": 19,
+      "code": "TS7006",
+      "message": "Parameter 'child' implicitly has an 'any' type."
+    },
+    {
+      "file": "src/renderer/features/agents/chat/prompt-codec.ts",
+      "line": 149,
+      "col": 26,
+      "code": "TS7006",
+      "message": "Parameter 'offset' implicitly has an 'any' type."
+    },
+    {
+      "file": "src/renderer/features/agents/chat/prompt-codec.ts",
+      "line": 150,
+      "col": 40,
+      "code": "TS7006",
+      "message": "Parameter 'bits' implicitly has an 'any' type."
+    },
+    {
+      "file": "src/renderer/features/agents/chat/prompt-codec.ts",
+      "line": 150,
+      "col": 46,
+      "code": "TS7006",
+      "message": "Parameter 'mark' implicitly has an 'any' type."
+    },
+    {
+      "file": "src/renderer/features/agents/chat/prompt-codec.ts",
+      "line": 191,
+      "col": 44,
+      "code": "TS7006",
+      "message": "Parameter 'bits' implicitly has an 'any' type."
+    },
+    {
+      "file": "src/renderer/features/agents/chat/prompt-codec.ts",
+      "line": 191,
+      "col": 50,
+      "code": "TS7006",
+      "message": "Parameter 'mark' implicitly has an 'any' type."
+    },
+    {
+      "file": "src/renderer/features/agents/chat/prompt-codec.ts",
+      "line": 192,
+      "col": 52,
+      "code": "TS7006",
+      "message": "Parameter 'value' implicitly has an 'any' type."
+    },
+    {
+      "file": "src/renderer/features/agents/chat/prompt-codec.ts",
+      "line": 220,
+      "col": 19,
+      "code": "TS7006",
+      "message": "Parameter 'item' implicitly has an 'any' type."
+    },
+    {
+      "file": "src/renderer/features/agents/chat/prompt-codec.ts",
+      "line": 220,
+      "col": 25,
+      "code": "TS7006",
+      "message": "Parameter 'offset' implicitly has an 'any' type."
+    },
+    {
+      "file": "src/renderer/features/agents/chat/prompt-codec.ts",
+      "line": 225,
+      "col": 21,
+      "code": "TS7006",
+      "message": "Parameter 'child' implicitly has an 'any' type."
+    },
+    {
+      "file": "src/renderer/features/agents/chat/prompt-codec.ts",
+      "line": 225,
+      "col": 28,
+      "code": "TS7006",
+      "message": "Parameter 'childOffset' implicitly has an 'any' type."
+    },
+    {
+      "file": "src/renderer/features/agents/chat/prompt-codec.ts",
+      "line": 234,
+      "col": 16,
+      "code": "TS7006",
+      "message": "Parameter 'node' implicitly has an 'any' type."
+    },
+    {
+      "file": "src/renderer/features/agents/chat/prompt-codec.ts",
+      "line": 234,
+      "col": 22,
+      "code": "TS7006",
+      "message": "Parameter 'pos' implicitly has an 'any' type."
+    },
+    {
+      "file": "src/renderer/features/agents/chat/prompt-codec.ts",
+      "line": 246,
+      "col": 20,
+      "code": "TS7006",
+      "message": "Parameter 'node' implicitly has an 'any' type."
+    },
+    {
+      "file": "src/renderer/features/agents/chat/prompt-codec.ts",
+      "line": 246,
+      "col": 26,
+      "code": "TS7006",
+      "message": "Parameter 'pos' implicitly has an 'any' type."
+    },
+    {
+      "file": "src/renderer/features/agents/chat/prompt-editor.testing.ts",
+      "line": 2,
+      "col": 31,
+      "code": "TS2307",
+      "message": "Cannot find module 'prosemirror-state' or its corresponding type declarations."
+    },
+    {
+      "file": "src/renderer/features/agents/chat/prompt-editor.ts",
+      "line": 1,
+      "col": 54,
+      "code": "TS2307",
+      "message": "Cannot find module 'prosemirror-inputrules' or its corresponding type declarations."
+    },
+    {
+      "file": "src/renderer/features/agents/chat/prompt-editor.ts",
+      "line": 2,
+      "col": 51,
+      "code": "TS2307",
+      "message": "Cannot find module 'prosemirror-history' or its corresponding type declarations."
+    },
+    {
+      "file": "src/renderer/features/agents/chat/prompt-editor.ts",
+      "line": 3,
+      "col": 138,
+      "code": "TS2307",
+      "message": "Cannot find module 'prosemirror-commands' or its corresponding type declarations."
+    },
+    {
+      "file": "src/renderer/features/agents/chat/prompt-editor.ts",
+      "line": 4,
+      "col": 59,
+      "code": "TS2307",
+      "message": "Cannot find module 'prosemirror-schema-list' or its corresponding type declarations."
+    },
+    {
+      "file": "src/renderer/features/agents/chat/prompt-editor.ts",
+      "line": 5,
+      "col": 110,
+      "code": "TS2307",
+      "message": "Cannot find module 'prosemirror-state' or its corresponding type declarations."
+    },
+    {
+      "file": "src/renderer/features/agents/chat/prompt-editor.ts",
+      "line": 6,
+      "col": 39,
+      "code": "TS2307",
+      "message": "Cannot find module 'prosemirror-transform' or its corresponding type declarations."
+    },
+    {
+      "file": "src/renderer/features/agents/chat/prompt-editor.ts",
+      "line": 7,
+      "col": 55,
+      "code": "TS2307",
+      "message": "Cannot find module 'prosemirror-model' or its corresponding type declarations."
+    },
+    {
+      "file": "src/renderer/features/agents/chat/prompt-editor.ts",
+      "line": 8,
+      "col": 24,
+      "code": "TS2307",
+      "message": "Cannot find module 'prosemirror-keymap' or its corresponding type declarations."
+    },
+    {
+      "file": "src/renderer/features/agents/chat/prompt-editor.ts",
+      "line": 9,
+      "col": 33,
+      "code": "TS2307",
+      "message": "Cannot find module 'prosemirror-view' or its corresponding type declarations."
+    },
+    {
+      "file": "src/renderer/features/agents/chat/prompt-editor.ts",
+      "line": 24,
+      "col": 23,
+      "code": "TS7006",
+      "message": "Parameter 'trs' implicitly has an 'any' type."
+    },
+    {
+      "file": "src/renderer/features/agents/chat/prompt-editor.ts",
+      "line": 24,
+      "col": 28,
+      "code": "TS7006",
+      "message": "Parameter '_old' implicitly has an 'any' type."
+    },
+    {
+      "file": "src/renderer/features/agents/chat/prompt-editor.ts",
+      "line": 24,
+      "col": 34,
+      "code": "TS7006",
+      "message": "Parameter 'state' implicitly has an 'any' type."
+    },
+    {
+      "file": "src/renderer/features/agents/chat/prompt-editor.ts",
+      "line": 24,
+      "col": 54,
+      "code": "TS7006",
+      "message": "Parameter 'tr' implicitly has an 'any' type."
+    },
+    {
+      "file": "src/renderer/features/agents/chat/prompt-editor.ts",
+      "line": 35,
+      "col": 32,
+      "code": "TS7006",
+      "message": "Parameter 'state' implicitly has an 'any' type."
+    },
+    {
+      "file": "src/renderer/features/agents/chat/prompt-editor.ts",
+      "line": 35,
+      "col": 39,
+      "code": "TS7006",
+      "message": "Parameter 'm' implicitly has an 'any' type."
+    },
+    {
+      "file": "src/renderer/features/agents/chat/prompt-editor.ts",
+      "line": 35,
+      "col": 42,
+      "code": "TS7006",
+      "message": "Parameter 'start' implicitly has an 'any' type."
+    },
+    {
+      "file": "src/renderer/features/agents/chat/prompt-editor.ts",
+      "line": 35,
+      "col": 49,
+      "code": "TS7006",
+      "message": "Parameter 'end' implicitly has an 'any' type."
+    },
+    {
+      "file": "src/renderer/features/agents/chat/prompt-editor.ts",
+      "line": 57,
+      "col": 6,
+      "code": "TS7006",
+      "message": "Parameter 'state' implicitly has an 'any' type."
+    },
+    {
+      "file": "src/renderer/features/agents/chat/prompt-editor.ts",
+      "line": 57,
+      "col": 13,
+      "code": "TS7006",
+      "message": "Parameter 'match' implicitly has an 'any' type."
+    },
+    {
+      "file": "src/renderer/features/agents/chat/prompt-editor.ts",
+      "line": 57,
+      "col": 20,
+      "code": "TS7006",
+      "message": "Parameter 'start' implicitly has an 'any' type."
+    },
+    {
+      "file": "src/renderer/features/agents/chat/prompt-editor.ts",
+      "line": 57,
+      "col": 27,
+      "code": "TS7006",
+      "message": "Parameter 'end' implicitly has an 'any' type."
+    },
+    {
+      "file": "src/renderer/features/agents/chat/prompt-editor.ts",
+      "line": 83,
+      "col": 77,
+      "code": "TS7006",
+      "message": "Parameter 'tr' implicitly has an 'any' type."
+    },
+    {
+      "file": "src/renderer/features/agents/chat/prompt-editor.ts",
+      "line": 84,
+      "col": 81,
+      "code": "TS7006",
+      "message": "Parameter 'tr' implicitly has an 'any' type."
+    },
+    {
+      "file": "src/renderer/features/agents/chat/prompt-editor.ts",
+      "line": 106,
+      "col": 11,
+      "code": "TS7006",
+      "message": "Parameter 'state' implicitly has an 'any' type."
+    },
+    {
+      "file": "src/renderer/features/agents/chat/prompt-editor.ts",
+      "line": 106,
+      "col": 18,
+      "code": "TS7006",
+      "message": "Parameter 'dispatch' implicitly has an 'any' type."
+    },
+    {
+      "file": "src/renderer/features/agents/chat/prompt-editor.ts",
+      "line": 106,
+      "col": 28,
+      "code": "TS7006",
+      "message": "Parameter 'view' implicitly has an 'any' type."
+    },
+    {
+      "file": "src/renderer/features/agents/chat/prompt-editor.ts",
+      "line": 106,
+      "col": 66,
+      "code": "TS7006",
+      "message": "Parameter 'tr' implicitly has an 'any' type."
+    },
+    {
+      "file": "src/renderer/features/agents/chat/prompt-editor.ts",
+      "line": 119,
+      "col": 27,
+      "code": "TS7006",
+      "message": "Parameter 'joined' implicitly has an 'any' type."
+    },
+    {
+      "file": "src/renderer/features/agents/chat/prompt-editor.ts",
+      "line": 132,
+      "col": 37,
+      "code": "TS7006",
+      "message": "Parameter 'state' implicitly has an 'any' type."
+    },
+    {
+      "file": "src/renderer/features/agents/chat/prompt-editor.ts",
+      "line": 132,
+      "col": 44,
+      "code": "TS7006",
+      "message": "Parameter 'dispatch' implicitly has an 'any' type."
+    },
+    {
+      "file": "src/renderer/features/agents/chat/prompt-editor.ts",
+      "line": 168,
+      "col": 46,
+      "code": "TS7006",
+      "message": "Parameter 'rules' implicitly has an 'any' type."
+    },
+    {
+      "file": "src/renderer/features/agents/chat/prompt-editor.ts",
+      "line": 219,
+      "col": 23,
+      "code": "TS7006",
+      "message": "Parameter 'node' implicitly has an 'any' type."
+    },
+    {
+      "file": "src/renderer/features/agents/chat/prompt-editor.ts",
+      "line": 219,
+      "col": 29,
+      "code": "TS7006",
+      "message": "Parameter 'pos' implicitly has an 'any' type."
+    },
+    {
+      "file": "src/renderer/features/agents/chat/PromptEditor.tsx",
+      "line": 2,
+      "col": 28,
+      "code": "TS2307",
+      "message": "Cannot find module 'prosemirror-view' or its corresponding type declarations."
+    },
+    {
+      "file": "src/renderer/features/agents/chat/PromptEditor.tsx",
+      "line": 3,
+      "col": 31,
+      "code": "TS2307",
+      "message": "Cannot find module 'prosemirror-state' or its corresponding type declarations."
+    },
+    {
+      "file": "src/renderer/features/agents/chat/PromptEditor.tsx",
+      "line": 101,
+      "col": 27,
+      "code": "TS7006",
+      "message": "Parameter 'tr' implicitly has an 'any' type."
+    },
+    {
+      "file": "src/renderer/features/agents/chat/PromptEditor.tsx",
+      "line": 127,
+      "col": 21,
+      "code": "TS7006",
+      "message": "Parameter 'editor' implicitly has an 'any' type."
+    },
+    {
+      "file": "src/renderer/features/agents/chat/PromptEditor.tsx",
+      "line": 130,
+      "col": 19,
+      "code": "TS7006",
+      "message": "Parameter 'editor' implicitly has an 'any' type."
+    },
+    {
+      "file": "src/renderer/features/agents/chat/PromptEditor.tsx",
+      "line": 130,
+      "col": 27,
+      "code": "TS7006",
+      "message": "Parameter 'event' implicitly has an 'any' type."
+    },
+    {
+      "file": "src/renderer/features/agents/chat/PromptEditor.tsx",
+      "line": 131,
+      "col": 17,
+      "code": "TS7006",
+      "message": "Parameter '_editor' implicitly has an 'any' type."
+    },
+    {
+      "file": "src/renderer/features/agents/chat/PromptEditor.tsx",
+      "line": 131,
+      "col": 26,
+      "code": "TS7006",
+      "message": "Parameter 'event' implicitly has an 'any' type."
+    },
+    {
+      "file": "src/renderer/features/agents/chat/PromptEditor.tsx",
+      "line": 133,
+      "col": 23,
+      "code": "TS7006",
+      "message": "Parameter 'editor' implicitly has an 'any' type."
+    },
+    {
+      "file": "src/renderer/features/agents/chat/PromptEditor.tsx",
+      "line": 133,
+      "col": 31,
+      "code": "TS7006",
+      "message": "Parameter 'event' implicitly has an 'any' type."
+    },
+    {
+      "file": "src/renderer/features/agents/chat/PromptEditor.tsx",
+      "line": 134,
+      "col": 19,
+      "code": "TS7006",
+      "message": "Parameter 'editor' implicitly has an 'any' type."
+    },
+    {
+      "file": "src/renderer/features/agents/chat/PromptEditor.tsx",
+      "line": 134,
+      "col": 27,
+      "code": "TS7006",
+      "message": "Parameter 'event' implicitly has an 'any' type."
+    },
+    {
+      "file": "src/renderer/features/agents/chat/PromptEditor.tsx",
+      "line": 147,
+      "col": 18,
+      "code": "TS7006",
+      "message": "Parameter 'editor' implicitly has an 'any' type."
+    },
+    {
+      "file": "src/renderer/features/agents/chat/PromptEditor.tsx",
+      "line": 147,
+      "col": 26,
+      "code": "TS7006",
+      "message": "Parameter 'event' implicitly has an 'any' type."
+    },
+    {
+      "file": "src/renderer/features/agents/chat/PromptEditor.tsx",
+      "line": 147,
+      "col": 33,
+      "code": "TS7006",
+      "message": "Parameter '_slice' implicitly has an 'any' type."
+    },
+    {
+      "file": "src/renderer/features/agents/chat/PromptEditor.tsx",
+      "line": 147,
+      "col": 41,
+      "code": "TS7006",
+      "message": "Parameter 'moved' implicitly has an 'any' type."
+    },
+    {
+      "file": "src/renderer/features/agents/chat/PromptMarkdown.tsx",
+      "line": 2,
+      "col": 37,
+      "code": "TS2307",
+      "message": "Cannot find module 'prosemirror-model' or its corresponding type declarations."
+    },
+    {
+      "file": "src/renderer/features/agents/chat/PromptMarkdown.tsx",
+      "line": 16,
+      "col": 19,
+      "code": "TS7006",
+      "message": "Parameter 'child' implicitly has an 'any' type."
+    },
+    {
+      "file": "src/renderer/features/agents/chat/PromptMarkdown.tsx",
+      "line": 16,
+      "col": 26,
+      "code": "TS7006",
+      "message": "Parameter 'offset' implicitly has an 'any' type."
+    },
+    {
+      "file": "src/renderer/features/agents/chat/PromptMarkdown.tsx",
+      "line": 28,
+      "col": 16,
+      "code": "TS7006",
+      "message": "Parameter 'node' implicitly has an 'any' type."
+    },
+    {
+      "file": "src/renderer/features/agents/chat/PromptMarkdown.tsx",
+      "line": 28,
+      "col": 22,
+      "code": "TS7006",
+      "message": "Parameter 'offset' implicitly has an 'any' type."
+    },
+    {
+      "file": "src/renderer/features/agents/chat/PromptMarkdown.tsx",
+      "line": 28,
+      "col": 30,
+      "code": "TS7006",
+      "message": "Parameter 'index' implicitly has an 'any' type."
+    }
+  ],
+  "headRecords": [
+    {
+      "file": "src/main/chat/claude/sdk-transport.ts",
+      "line": 91,
+      "col": 7,
+      "code": "TS2353",
+      "message": "Object literal may only specify known properties, and 'mcpServersDelivery' does not exist in type 'Options'."
+    },
+    {
+      "file": "src/main/chat/copilot/driver.ts",
+      "line": 6,
+      "col": 243,
+      "code": "TS2307",
+      "message": "Cannot find module '@microsoft/copilot-sdk' or its corresponding type declarations."
+    },
+    {
+      "file": "src/main/chat/copilot/driver.ts",
+      "line": 40,
+      "col": 91,
+      "code": "TS2339",
+      "message": "Property 'reasoningEffort' does not exist on type '{}'."
+    },
+    {
+      "file": "src/main/chat/copilot/driver.ts",
+      "line": 222,
+      "col": 125,
+      "code": "TS7006",
+      "message": "Parameter 'a' implicitly has an 'any' type."
+    },
+    {
+      "file": "src/main/chat/copilot/driver.ts",
+      "line": 340,
+      "col": 44,
+      "code": "TS7006",
+      "message": "Parameter 'event' implicitly has an 'any' type."
+    },
+    {
+      "file": "src/main/chat/copilot/driver.ts",
+      "line": 357,
+      "col": 34,
+      "code": "TS7006",
+      "message": "Parameter 'request' implicitly has an 'any' type."
+    },
+    {
+      "file": "src/main/chat/copilot/driver.ts",
+      "line": 359,
+      "col": 30,
+      "code": "TS7006",
+      "message": "Parameter 'request' implicitly has an 'any' type."
+    },
+    {
+      "file": "src/main/chat/copilot/driver.ts",
+      "line": 360,
+      "col": 33,
+      "code": "TS7006",
+      "message": "Parameter 'request' implicitly has an 'any' type."
+    },
+    {
+      "file": "src/main/chat/copilot/driver.ts",
+      "line": 361,
+      "col": 32,
+      "code": "TS7006",
+      "message": "Parameter 'context' implicitly has an 'any' type."
+    },
+    {
+      "file": "src/main/chat/copilot/driver.ts",
+      "line": 380,
+      "col": 71,
+      "code": "TS7006",
+      "message": "Parameter 'c' implicitly has an 'any' type."
+    },
+    {
+      "file": "src/main/chat/copilot/driver.ts",
+      "line": 427,
+      "col": 10,
+      "code": "TS2339",
+      "message": "Property 'commands' does not exist on type '{}'."
+    },
+    {
+      "file": "src/main/chat/copilot/driver.ts",
+      "line": 463,
+      "col": 34,
+      "code": "TS7006",
+      "message": "Parameter 't' implicitly has an 'any' type."
+    },
+    {
+      "file": "src/main/chat/copilot/driver.ts",
+      "line": 586,
+      "col": 59,
+      "code": "TS7006",
+      "message": "Parameter 'o' implicitly has an 'any' type."
+    },
+    {
+      "file": "src/main/chat/copilot/driver.ts",
+      "line": 677,
+      "col": 31,
+      "code": "TS7006",
+      "message": "Parameter 'entry' implicitly has an 'any' type."
+    },
+    {
+      "file": "src/main/chat/copilot/driver.ts",
+      "line": 787,
+      "col": 59,
+      "code": "TS7006",
+      "message": "Parameter 'c' implicitly has an 'any' type."
+    },
+    {
+      "file": "src/main/chat/copilot/driver.ts",
+      "line": 1129,
+      "col": 49,
+      "code": "TS7006",
+      "message": "Parameter 'm' implicitly has an 'any' type."
+    },
+    {
+      "file": "src/main/chat/copilot/elicitation.ts",
+      "line": 1,
+      "col": 60,
+      "code": "TS2307",
+      "message": "Cannot find module '@microsoft/copilot-sdk' or its corresponding type declarations."
+    },
+    {
+      "file": "src/main/chat/copilot/elicitation.ts",
+      "line": 16,
+      "col": 51,
+      "code": "TS7006",
+      "message": "Parameter 'o' implicitly has an 'any' type."
+    },
+    {
+      "file": "src/main/chat/copilot/elicitation.ts",
+      "line": 17,
+      "col": 49,
+      "code": "TS7006",
+      "message": "Parameter 'v' implicitly has an 'any' type."
+    },
+    {
+      "file": "src/main/chat/copilot/elicitation.ts",
+      "line": 17,
+      "col": 52,
+      "code": "TS7006",
+      "message": "Parameter 'i' implicitly has an 'any' type."
+    },
+    {
+      "file": "src/main/chat/copilot/elicitation.ts",
+      "line": 21,
+      "col": 63,
+      "code": "TS7006",
+      "message": "Parameter 'o' implicitly has an 'any' type."
+    },
+    {
+      "file": "src/main/chat/copilot/elicitation.ts",
+      "line": 22,
+      "col": 34,
+      "code": "TS7006",
+      "message": "Parameter 'v' implicitly has an 'any' type."
+    },
+    {
+      "file": "src/main/chat/copilot/elicitation.ts",
+      "line": 36,
+      "col": 28,
+      "code": "TS2339",
+      "message": "Property 'default' does not exist on type 'unknown'."
+    },
+    {
+      "file": "src/main/chat/copilot/elicitation.ts",
+      "line": 36,
+      "col": 79,
+      "code": "TS2339",
+      "message": "Property 'default' does not exist on type 'unknown'."
+    },
+    {
+      "file": "src/main/chat/copilot/elicitation.ts",
+      "line": 41,
+      "col": 24,
+      "code": "TS2339",
+      "message": "Property 'title' does not exist on type 'unknown'."
+    },
+    {
+      "file": "src/main/chat/copilot/elicitation.ts",
+      "line": 41,
+      "col": 64,
+      "code": "TS2339",
+      "message": "Property 'description' does not exist on type 'unknown'."
+    },
+    {
+      "file": "src/main/chat/copilot/elicitation.ts",
+      "line": 41,
+      "col": 89,
+      "code": "TS2339",
+      "message": "Property 'description' does not exist on type 'unknown'."
+    },
+    {
+      "file": "src/main/chat/copilot/elicitation.ts",
+      "line": 42,
+      "col": 17,
+      "code": "TS2339",
+      "message": "Property 'title' does not exist on type 'unknown'."
+    },
+    {
+      "file": "src/main/chat/copilot/elicitation.ts",
+      "line": 42,
+      "col": 42,
+      "code": "TS2339",
+      "message": "Property 'title' does not exist on type 'unknown'."
+    },
+    {
+      "file": "src/main/chat/copilot/elicitation.ts",
+      "line": 44,
+      "col": 26,
+      "code": "TS2339",
+      "message": "Property 'type' does not exist on type 'unknown'."
+    },
+    {
+      "file": "src/main/chat/copilot/elicitation.ts",
+      "line": 85,
+      "col": 56,
+      "code": "TS2339",
+      "message": "Property 'title' does not exist on type 'unknown'."
+    },
+    {
+      "file": "src/main/chat/copilot/normalizer.ts",
+      "line": 2,
+      "col": 107,
+      "code": "TS2307",
+      "message": "Cannot find module '@microsoft/copilot-sdk' or its corresponding type declarations."
+    },
+    {
+      "file": "src/renderer/features/agents/chat/Composer.tsx",
+      "line": 18,
+      "col": 33,
+      "code": "TS2307",
+      "message": "Cannot find module 'prosemirror-view' or its corresponding type declarations."
+    },
+    {
+      "file": "src/renderer/features/agents/chat/prompt-codec.ts",
+      "line": 2,
+      "col": 45,
+      "code": "TS2307",
+      "message": "Cannot find module 'prosemirror-model' or its corresponding type declarations."
+    },
+    {
+      "file": "src/renderer/features/agents/chat/prompt-codec.ts",
+      "line": 3,
+      "col": 51,
+      "code": "TS2307",
+      "message": "Cannot find module 'prosemirror-schema-list' or its corresponding type declarations."
+    },
+    {
+      "file": "src/renderer/features/agents/chat/prompt-codec.ts",
+      "line": 149,
+      "col": 19,
+      "code": "TS7006",
+      "message": "Parameter 'child' implicitly has an 'any' type."
+    },
+    {
+      "file": "src/renderer/features/agents/chat/prompt-codec.ts",
+      "line": 149,
+      "col": 26,
+      "code": "TS7006",
+      "message": "Parameter 'offset' implicitly has an 'any' type."
+    },
+    {
+      "file": "src/renderer/features/agents/chat/prompt-codec.ts",
+      "line": 150,
+      "col": 40,
+      "code": "TS7006",
+      "message": "Parameter 'bits' implicitly has an 'any' type."
+    },
+    {
+      "file": "src/renderer/features/agents/chat/prompt-codec.ts",
+      "line": 150,
+      "col": 46,
+      "code": "TS7006",
+      "message": "Parameter 'mark' implicitly has an 'any' type."
+    },
+    {
+      "file": "src/renderer/features/agents/chat/prompt-codec.ts",
+      "line": 191,
+      "col": 44,
+      "code": "TS7006",
+      "message": "Parameter 'bits' implicitly has an 'any' type."
+    },
+    {
+      "file": "src/renderer/features/agents/chat/prompt-codec.ts",
+      "line": 191,
+      "col": 50,
+      "code": "TS7006",
+      "message": "Parameter 'mark' implicitly has an 'any' type."
+    },
+    {
+      "file": "src/renderer/features/agents/chat/prompt-codec.ts",
+      "line": 192,
+      "col": 52,
+      "code": "TS7006",
+      "message": "Parameter 'value' implicitly has an 'any' type."
+    },
+    {
+      "file": "src/renderer/features/agents/chat/prompt-codec.ts",
+      "line": 220,
+      "col": 19,
+      "code": "TS7006",
+      "message": "Parameter 'item' implicitly has an 'any' type."
+    },
+    {
+      "file": "src/renderer/features/agents/chat/prompt-codec.ts",
+      "line": 220,
+      "col": 25,
+      "code": "TS7006",
+      "message": "Parameter 'offset' implicitly has an 'any' type."
+    },
+    {
+      "file": "src/renderer/features/agents/chat/prompt-codec.ts",
+      "line": 225,
+      "col": 21,
+      "code": "TS7006",
+      "message": "Parameter 'child' implicitly has an 'any' type."
+    },
+    {
+      "file": "src/renderer/features/agents/chat/prompt-codec.ts",
+      "line": 225,
+      "col": 28,
+      "code": "TS7006",
+      "message": "Parameter 'childOffset' implicitly has an 'any' type."
+    },
+    {
+      "file": "src/renderer/features/agents/chat/prompt-codec.ts",
+      "line": 234,
+      "col": 16,
+      "code": "TS7006",
+      "message": "Parameter 'node' implicitly has an 'any' type."
+    },
+    {
+      "file": "src/renderer/features/agents/chat/prompt-codec.ts",
+      "line": 234,
+      "col": 22,
+      "code": "TS7006",
+      "message": "Parameter 'pos' implicitly has an 'any' type."
+    },
+    {
+      "file": "src/renderer/features/agents/chat/prompt-codec.ts",
+      "line": 246,
+      "col": 20,
+      "code": "TS7006",
+      "message": "Parameter 'node' implicitly has an 'any' type."
+    },
+    {
+      "file": "src/renderer/features/agents/chat/prompt-codec.ts",
+      "line": 246,
+      "col": 26,
+      "code": "TS7006",
+      "message": "Parameter 'pos' implicitly has an 'any' type."
+    },
+    {
+      "file": "src/renderer/features/agents/chat/prompt-editor.testing.ts",
+      "line": 2,
+      "col": 31,
+      "code": "TS2307",
+      "message": "Cannot find module 'prosemirror-state' or its corresponding type declarations."
+    },
+    {
+      "file": "src/renderer/features/agents/chat/prompt-editor.ts",
+      "line": 1,
+      "col": 54,
+      "code": "TS2307",
+      "message": "Cannot find module 'prosemirror-inputrules' or its corresponding type declarations."
+    },
+    {
+      "file": "src/renderer/features/agents/chat/prompt-editor.ts",
+      "line": 2,
+      "col": 51,
+      "code": "TS2307",
+      "message": "Cannot find module 'prosemirror-history' or its corresponding type declarations."
+    },
+    {
+      "file": "src/renderer/features/agents/chat/prompt-editor.ts",
+      "line": 3,
+      "col": 138,
+      "code": "TS2307",
+      "message": "Cannot find module 'prosemirror-commands' or its corresponding type declarations."
+    },
+    {
+      "file": "src/renderer/features/agents/chat/prompt-editor.ts",
+      "line": 4,
+      "col": 59,
+      "code": "TS2307",
+      "message": "Cannot find module 'prosemirror-schema-list' or its corresponding type declarations."
+    },
+    {
+      "file": "src/renderer/features/agents/chat/prompt-editor.ts",
+      "line": 5,
+      "col": 110,
+      "code": "TS2307",
+      "message": "Cannot find module 'prosemirror-state' or its corresponding type declarations."
+    },
+    {
+      "file": "src/renderer/features/agents/chat/prompt-editor.ts",
+      "line": 6,
+      "col": 39,
+      "code": "TS2307",
+      "message": "Cannot find module 'prosemirror-transform' or its corresponding type declarations."
+    },
+    {
+      "file": "src/renderer/features/agents/chat/prompt-editor.ts",
+      "line": 7,
+      "col": 55,
+      "code": "TS2307",
+      "message": "Cannot find module 'prosemirror-model' or its corresponding type declarations."
+    },
+    {
+      "file": "src/renderer/features/agents/chat/prompt-editor.ts",
+      "line": 8,
+      "col": 24,
+      "code": "TS2307",
+      "message": "Cannot find module 'prosemirror-keymap' or its corresponding type declarations."
+    },
+    {
+      "file": "src/renderer/features/agents/chat/prompt-editor.ts",
+      "line": 9,
+      "col": 33,
+      "code": "TS2307",
+      "message": "Cannot find module 'prosemirror-view' or its corresponding type declarations."
+    },
+    {
+      "file": "src/renderer/features/agents/chat/prompt-editor.ts",
+      "line": 24,
+      "col": 23,
+      "code": "TS7006",
+      "message": "Parameter 'trs' implicitly has an 'any' type."
+    },
+    {
+      "file": "src/renderer/features/agents/chat/prompt-editor.ts",
+      "line": 24,
+      "col": 28,
+      "code": "TS7006",
+      "message": "Parameter '_old' implicitly has an 'any' type."
+    },
+    {
+      "file": "src/renderer/features/agents/chat/prompt-editor.ts",
+      "line": 24,
+      "col": 34,
+      "code": "TS7006",
+      "message": "Parameter 'state' implicitly has an 'any' type."
+    },
+    {
+      "file": "src/renderer/features/agents/chat/prompt-editor.ts",
+      "line": 24,
+      "col": 54,
+      "code": "TS7006",
+      "message": "Parameter 'tr' implicitly has an 'any' type."
+    },
+    {
+      "file": "src/renderer/features/agents/chat/prompt-editor.ts",
+      "line": 35,
+      "col": 32,
+      "code": "TS7006",
+      "message": "Parameter 'state' implicitly has an 'any' type."
+    },
+    {
+      "file": "src/renderer/features/agents/chat/prompt-editor.ts",
+      "line": 35,
+      "col": 39,
+      "code": "TS7006",
+      "message": "Parameter 'm' implicitly has an 'any' type."
+    },
+    {
+      "file": "src/renderer/features/agents/chat/prompt-editor.ts",
+      "line": 35,
+      "col": 42,
+      "code": "TS7006",
+      "message": "Parameter 'start' implicitly has an 'any' type."
+    },
+    {
+      "file": "src/renderer/features/agents/chat/prompt-editor.ts",
+      "line": 35,
+      "col": 49,
+      "code": "TS7006",
+      "message": "Parameter 'end' implicitly has an 'any' type."
+    },
+    {
+      "file": "src/renderer/features/agents/chat/prompt-editor.ts",
+      "line": 57,
+      "col": 6,
+      "code": "TS7006",
+      "message": "Parameter 'state' implicitly has an 'any' type."
+    },
+    {
+      "file": "src/renderer/features/agents/chat/prompt-editor.ts",
+      "line": 57,
+      "col": 13,
+      "code": "TS7006",
+      "message": "Parameter 'match' implicitly has an 'any' type."
+    },
+    {
+      "file": "src/renderer/features/agents/chat/prompt-editor.ts",
+      "line": 57,
+      "col": 20,
+      "code": "TS7006",
+      "message": "Parameter 'start' implicitly has an 'any' type."
+    },
+    {
+      "file": "src/renderer/features/agents/chat/prompt-editor.ts",
+      "line": 57,
+      "col": 27,
+      "code": "TS7006",
+      "message": "Parameter 'end' implicitly has an 'any' type."
+    },
+    {
+      "file": "src/renderer/features/agents/chat/prompt-editor.ts",
+      "line": 83,
+      "col": 77,
+      "code": "TS7006",
+      "message": "Parameter 'tr' implicitly has an 'any' type."
+    },
+    {
+      "file": "src/renderer/features/agents/chat/prompt-editor.ts",
+      "line": 84,
+      "col": 81,
+      "code": "TS7006",
+      "message": "Parameter 'tr' implicitly has an 'any' type."
+    },
+    {
+      "file": "src/renderer/features/agents/chat/prompt-editor.ts",
+      "line": 106,
+      "col": 11,
+      "code": "TS7006",
+      "message": "Parameter 'state' implicitly has an 'any' type."
+    },
+    {
+      "file": "src/renderer/features/agents/chat/prompt-editor.ts",
+      "line": 106,
+      "col": 18,
+      "code": "TS7006",
+      "message": "Parameter 'dispatch' implicitly has an 'any' type."
+    },
+    {
+      "file": "src/renderer/features/agents/chat/prompt-editor.ts",
+      "line": 106,
+      "col": 28,
+      "code": "TS7006",
+      "message": "Parameter 'view' implicitly has an 'any' type."
+    },
+    {
+      "file": "src/renderer/features/agents/chat/prompt-editor.ts",
+      "line": 106,
+      "col": 66,
+      "code": "TS7006",
+      "message": "Parameter 'tr' implicitly has an 'any' type."
+    },
+    {
+      "file": "src/renderer/features/agents/chat/prompt-editor.ts",
+      "line": 119,
+      "col": 27,
+      "code": "TS7006",
+      "message": "Parameter 'joined' implicitly has an 'any' type."
+    },
+    {
+      "file": "src/renderer/features/agents/chat/prompt-editor.ts",
+      "line": 132,
+      "col": 37,
+      "code": "TS7006",
+      "message": "Parameter 'state' implicitly has an 'any' type."
+    },
+    {
+      "file": "src/renderer/features/agents/chat/prompt-editor.ts",
+      "line": 132,
+      "col": 44,
+      "code": "TS7006",
+      "message": "Parameter 'dispatch' implicitly has an 'any' type."
+    },
+    {
+      "file": "src/renderer/features/agents/chat/prompt-editor.ts",
+      "line": 168,
+      "col": 46,
+      "code": "TS7006",
+      "message": "Parameter 'rules' implicitly has an 'any' type."
+    },
+    {
+      "file": "src/renderer/features/agents/chat/prompt-editor.ts",
+      "line": 219,
+      "col": 23,
+      "code": "TS7006",
+      "message": "Parameter 'node' implicitly has an 'any' type."
+    },
+    {
+      "file": "src/renderer/features/agents/chat/prompt-editor.ts",
+      "line": 219,
+      "col": 29,
+      "code": "TS7006",
+      "message": "Parameter 'pos' implicitly has an 'any' type."
+    },
+    {
+      "file": "src/renderer/features/agents/chat/PromptEditor.tsx",
+      "line": 2,
+      "col": 28,
+      "code": "TS2307",
+      "message": "Cannot find module 'prosemirror-view' or its corresponding type declarations."
+    },
+    {
+      "file": "src/renderer/features/agents/chat/PromptEditor.tsx",
+      "line": 3,
+      "col": 31,
+      "code": "TS2307",
+      "message": "Cannot find module 'prosemirror-state' or its corresponding type declarations."
+    },
+    {
+      "file": "src/renderer/features/agents/chat/PromptEditor.tsx",
+      "line": 101,
+      "col": 27,
+      "code": "TS7006",
+      "message": "Parameter 'tr' implicitly has an 'any' type."
+    },
+    {
+      "file": "src/renderer/features/agents/chat/PromptEditor.tsx",
+      "line": 127,
+      "col": 21,
+      "code": "TS7006",
+      "message": "Parameter 'editor' implicitly has an 'any' type."
+    },
+    {
+      "file": "src/renderer/features/agents/chat/PromptEditor.tsx",
+      "line": 130,
+      "col": 19,
+      "code": "TS7006",
+      "message": "Parameter 'editor' implicitly has an 'any' type."
+    },
+    {
+      "file": "src/renderer/features/agents/chat/PromptEditor.tsx",
+      "line": 130,
+      "col": 27,
+      "code": "TS7006",
+      "message": "Parameter 'event' implicitly has an 'any' type."
+    },
+    {
+      "file": "src/renderer/features/agents/chat/PromptEditor.tsx",
+      "line": 131,
+      "col": 17,
+      "code": "TS7006",
+      "message": "Parameter '_editor' implicitly has an 'any' type."
+    },
+    {
+      "file": "src/renderer/features/agents/chat/PromptEditor.tsx",
+      "line": 131,
+      "col": 26,
+      "code": "TS7006",
+      "message": "Parameter 'event' implicitly has an 'any' type."
+    },
+    {
+      "file": "src/renderer/features/agents/chat/PromptEditor.tsx",
+      "line": 133,
+      "col": 23,
+      "code": "TS7006",
+      "message": "Parameter 'editor' implicitly has an 'any' type."
+    },
+    {
+      "file": "src/renderer/features/agents/chat/PromptEditor.tsx",
+      "line": 133,
+      "col": 31,
+      "code": "TS7006",
+      "message": "Parameter 'event' implicitly has an 'any' type."
+    },
+    {
+      "file": "src/renderer/features/agents/chat/PromptEditor.tsx",
+      "line": 134,
+      "col": 19,
+      "code": "TS7006",
+      "message": "Parameter 'editor' implicitly has an 'any' type."
+    },
+    {
+      "file": "src/renderer/features/agents/chat/PromptEditor.tsx",
+      "line": 134,
+      "col": 27,
+      "code": "TS7006",
+      "message": "Parameter 'event' implicitly has an 'any' type."
+    },
+    {
+      "file": "src/renderer/features/agents/chat/PromptEditor.tsx",
+      "line": 147,
+      "col": 18,
+      "code": "TS7006",
+      "message": "Parameter 'editor' implicitly has an 'any' type."
+    },
+    {
+      "file": "src/renderer/features/agents/chat/PromptEditor.tsx",
+      "line": 147,
+      "col": 26,
+      "code": "TS7006",
+      "message": "Parameter 'event' implicitly has an 'any' type."
+    },
+    {
+      "file": "src/renderer/features/agents/chat/PromptEditor.tsx",
+      "line": 147,
+      "col": 33,
+      "code": "TS7006",
+      "message": "Parameter '_slice' implicitly has an 'any' type."
+    },
+    {
+      "file": "src/renderer/features/agents/chat/PromptEditor.tsx",
+      "line": 147,
+      "col": 41,
+      "code": "TS7006",
+      "message": "Parameter 'moved' implicitly has an 'any' type."
+    },
+    {
+      "file": "src/renderer/features/agents/chat/PromptMarkdown.tsx",
+      "line": 2,
+      "col": 37,
+      "code": "TS2307",
+      "message": "Cannot find module 'prosemirror-model' or its corresponding type declarations."
+    },
+    {
+      "file": "src/renderer/features/agents/chat/PromptMarkdown.tsx",
+      "line": 16,
+      "col": 19,
+      "code": "TS7006",
+      "message": "Parameter 'child' implicitly has an 'any' type."
+    },
+    {
+      "file": "src/renderer/features/agents/chat/PromptMarkdown.tsx",
+      "line": 16,
+      "col": 26,
+      "code": "TS7006",
+      "message": "Parameter 'offset' implicitly has an 'any' type."
+    },
+    {
+      "file": "src/renderer/features/agents/chat/PromptMarkdown.tsx",
+      "line": 28,
+      "col": 16,
+      "code": "TS7006",
+      "message": "Parameter 'node' implicitly has an 'any' type."
+    },
+    {
+      "file": "src/renderer/features/agents/chat/PromptMarkdown.tsx",
+      "line": 28,
+      "col": 22,
+      "code": "TS7006",
+      "message": "Parameter 'offset' implicitly has an 'any' type."
+    },
+    {
+      "file": "src/renderer/features/agents/chat/PromptMarkdown.tsx",
+      "line": 28,
+      "col": 30,
+      "code": "TS7006",
+      "message": "Parameter 'index' implicitly has an 'any' type."
+    }
+  ]
+}
