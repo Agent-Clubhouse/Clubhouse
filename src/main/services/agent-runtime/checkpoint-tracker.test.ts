@@ -9,6 +9,13 @@ import { CHAT_CONTRACT_VERSION } from '../../../shared/chat';
 import { CheckpointFixtureLifetime } from '../../../../test/checkpoint-fixture-lifetime';
 import { ownedRegistration } from '../../../../test/dispatcher-work-owner';
 
+const realFs = vi.hoisted(() => ({ rm: undefined as typeof import('fs/promises').rm | undefined }));
+vi.mock('fs/promises', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('fs/promises')>();
+  realFs.rm = actual.rm;
+  return { ...actual, rm: vi.fn(actual.rm) };
+});
+
 const lifetime = vi.hoisted(() => ({ current: undefined as CheckpointFixtureLifetime | undefined }));
 vi.mock('child_process', async (importOriginal) => {
   const actual = await importOriginal<typeof import('child_process')>();
@@ -381,8 +388,8 @@ describe('reviewed checkpoint operations', () => {
     await runTurn('local', () => {
       fs.writeFileSync(path.join(repo, 'a.txt'), 'two\n'); fs.writeFileSync(path.join(repo, 'new.txt'), 'new\n');
     });
-    const original = fsp.rm; let started = false;
-    const remove = vi.spyOn(fsp, 'rm').mockImplementation(async (file, opts) => {
+    const original = realFs.rm!; let started = false;
+    const remove = vi.mocked(fsp.rm).mockImplementation(async (file, opts) => {
       await original(file, opts);
       if (String(file) === path.join(repo, 'new.txt')) { started = true; reg.others.set('new-agent', { cwd: repo, runtime: 'pty' }); }
     });
@@ -393,6 +400,6 @@ describe('reviewed checkpoint operations', () => {
       reg.others.clear();
       expect(await undoRevert('agent-1', 'local')).toMatchObject({ conflicts: [], skipped: [], undoable: false });
       expect(fs.readFileSync(path.join(repo, 'a.txt'), 'utf8')).toBe('two\n'); expect(fs.readFileSync(path.join(repo, 'new.txt'), 'utf8')).toBe('new\n');
-    } finally { remove.mockRestore(); }
+    } finally { remove.mockImplementation(original); }
   });
 });

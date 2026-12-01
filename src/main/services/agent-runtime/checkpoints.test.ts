@@ -19,6 +19,13 @@ import {
   revertChanges,
 } from './checkpoints';
 
+const realFs = vi.hoisted(() => ({ rm: undefined as typeof import('fs/promises').rm | undefined }));
+vi.mock('fs/promises', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('fs/promises')>();
+  realFs.rm = actual.rm;
+  return { ...actual, rm: vi.fn(actual.rm) };
+});
+
 const posixOnly = process.platform === 'win32' ? it.skip : it;
 
 let repo: string;
@@ -129,8 +136,8 @@ describe('git checkpoints', { timeout: 30_000 }, () => {
     write('a-new.txt', 'new a\n'); write('z-new.txt', 'new z\n'); write('src/app.ts', 'changed\n');
     const end = await createCheckpoint(repo, checkpointRef('a', 's', 't', 'end'), 'end');
     let allowed = true, failed = false, admissions = 0, effects = 0;
-    const original = fsp.rm;
-    const remove = vi.spyOn(fsp, 'rm').mockImplementation(async (file, opts) => {
+    const original = realFs.rm!;
+    const remove = vi.mocked(fsp.rm).mockImplementation(async (file, opts) => {
       if (String(file) === path.join(repo, 'z-new.txt') && !failed) { failed = true; throw new Error('Simulated write failure'); }
       return original(file, opts);
     });
@@ -140,7 +147,7 @@ describe('git checkpoints', { timeout: 30_000 }, () => {
       })).rejects.toThrow('Revert failed and nothing was changed');
       expect(admissions).toBe(1); expect(effects).toBeGreaterThan(2);
       expect(read('a-new.txt')).toBe('new a\n'); expect(read('z-new.txt')).toBe('new z\n'); expect(read('src/app.ts')).toBe('changed\n');
-    } finally { remove.mockRestore(); }
+    } finally { remove.mockImplementation(original); }
   });
 
   it('detects git work trees', async () => {
