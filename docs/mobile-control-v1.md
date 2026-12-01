@@ -589,7 +589,7 @@ Events over 16 MiB that carry a fact that can't be left out (a `user_message`, `
 
 ## Chat links
 
-Capabilities `chatLinks: {version:1, path, maxEntries:500}` (#3208). A link in an agent's message can name a file, a folder, or nothing. `/content` only reads files, so a folder and a missing file both come back `content_unavailable` there. This route says which it is, and lists a folder:
+Capabilities `chatLinks: {version:1, path, maxEntries:500, cursorParam:"cursor"}` (#3208, #3718). A link in an agent's message can name a file, a folder, or nothing. `/content` only reads files, so a folder and a missing file both come back `content_unavailable` there. This route says which it is, and lists a folder:
 
 `GET /api/v1/mobile/agents/{agentId}/link?href={href}`, with pinned mTLS like `/content`.
 
@@ -599,6 +599,7 @@ It answers 200 with one of:
 
 - `{"version":1,"type":"file","path","name","kind","size"}`: `kind` is a [preview kind](mobile-phone-content.md) (`text`, `image`, `video`, `audio`, `pdf` or `other`). Read it through `/content?path=` with `path`.
 - `{"version":1,"type":"directory","path","name","entries":[{"name","kind","size?"}],"truncated"}`: `kind` is `file`, `directory`, `symlink` or `other`, and `size` is on files only. Symlinks are listed as themselves, not followed: send `path` plus the name back here to find where one goes. Entries are sorted by name, at most `maxEntries` of them; `truncated: true` says the folder has more (which ones were left out is arbitrary).
+- A folder over `maxEntries` is read a page at a time. A page holds the first names in sort order after `cursor`, and when `truncated` is `true` it carries `cursor`: send it back as `&cursor={cursor}` for the next page. The cursor is the last name listed, so a page is never skipped or repeated when the folder changes between requests, though what was added or removed meanwhile shows or not by where it sorts. A folder of more than 200,000 entries answers `entries: []`, `truncated: true`, `tooManyEntries: true` and no `cursor`; browse it with `projectFiles` if it is inside the project. A bad `cursor` (not one the desktop sent) is 400 `invalid_query`. Older desktops have no `cursorParam` and ignore `cursor`.
 - `{"version":1,"type":"missing"}`: nothing is there.
 - `{"version":1,"type":"not_allowed"}`: the desktop won't look or can't read it: a network or device path (`\\host\share`, `//host/share`, `\\?\`, `/net/…`), a `file:` URL for another host, an `href` over 1024 characters, a path the desktop user can't read, a folder whose listing can't be read, or something that is neither a file nor a folder.
 
@@ -610,6 +611,21 @@ Errors:
 - 403 `client_certificate_required` or `authorization_revoked`.
 
 The same rules as `/content` apply: the pinned client certificate of a paired phone controller, a known agent that isn't disposed, the rich content setting, and authorization and the setting rechecked after the read. `Cache-Control` is `no-store`. Paths are never logged or sent to telemetry. Older desktops have no `chatLinks` capability and answer this route 404 `not_found`; fall back to `/content` there.
+
+## Project files
+
+Capabilities `projectFiles: {version:1, route, operations, scopes, read, list, errors}` (#3718). A paired phone can browse a project, or one agent's worktree, and read any file in it a chunk at a time, without an agent-authored link. This is the read half of the route every paired controller uses; it adds no grant, and the writes on that route are not part of this contract. Desktops older than the capability answer the route 404: keep the bounded `/content` preview and `/link` listing there.
+
+`POST /api/v1/projects/{projectId}/files/operation`, pinned mTLS, JSON body `{op, path?, agentId?, root?, ...}`. Without `agentId` the root is the project; with it, that agent's worktree. `root` is optional: send the root a previous answer was read under and the desktop refuses a changed one with 409 `stale_target`. `path` is relative to the root, or absolute inside it. A path that resolves outside the root (a `..`, or a symlink out) is 403 `path_denied`: the real path is checked, and nothing resolves on the phone. Authorization is checked again after the read: a pairing revoked meanwhile is 403 `authorization_revoked`, and nothing is returned.
+
+- `capabilities`: the limits.
+- `stat`: `{size, isDirectory, isFile, modifiedAt, version}`.
+- `read` with `offset` and `length`: one chunk, `{session, name, mime, encoding:"base64", data, offset, length, total, eof, truncated, next?, version}`. `length` is at most `read.chunkBytes` (256 KiB), `offset` at most `read.maxFileBytes`, and a file over `read.maxFileBytes` (64 MiB) is 400 `too_large`. The first request (`offset` 0) opens a read session; send its `session` and `version` back on each later chunk. `next` is where the following chunk starts and `truncated` is `!eof`. A session reads at most `maxFileBytes` in all and lasts `sessionTtlMs` after its last use; more than that is 400 `session_budget`. If the file changed since `version`, whatever the change, the answer is 409 `changed`: start over from offset 0; chunks of two revisions are never joined. `"align":"utf8"` ends a chunk between characters, so each text chunk decodes alone; the chunk may then be up to three bytes shorter than `length`, and the next one starts at `next`. Without it, chunks are exact byte ranges: join them before decoding. A file is bytes: an image, a PDF or a file with NUL bytes reads the same way, and `mime` is set from the extension for images, PDF, audio and video only: any other file is `application/octet-stream`, so treat it as text by its `kind` from `/link` (or its name), not by `mime`.
+- `list` with `cursor` and `includeHidden`: `{entries:[{name,path,isDirectory,kind,size?}], version, truncated, cursor?}`, sorted by name, at most `list.pageEntries` (500) per page. `kind` is `file`, `directory`, `symlink` or `other` (a symlink is listed as itself, not followed); `size` is on files only. `truncated: true` comes with a `cursor` to send back. The cursor is bound to the folder's contents: if a name was added, removed or changed from file to folder since, the answer is 409 `changed`; list again from the start. Hidden entries (a leading dot) are left out unless `includeHidden` is true.
+
+A file from a chat's `/link` answer inside the agent's worktree can be read with its `path` and that `agentId`. One outside it (a link may name any readable file) is only reachable through `/content`, as before.
+
+Other errors: 400 `invalid_path`, `invalid_range`, `unsupported` (not a regular file or folder); 404 `ENOENT`; 404 `project_not_found`; 409 `stale_target`. File contents and paths are never logged or sent to telemetry.
 
 ## Who sent a message
 

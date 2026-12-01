@@ -6110,6 +6110,7 @@
             "version": 1
           },
           "chatLinks": {
+            "cursorParam": "cursor",
             "maxEntries": 500,
             "path": "/api/v1/mobile/agents/{agentId}/link?href={href}",
             "version": 1
@@ -6364,6 +6365,46 @@
           "permissions": {
             "freeAgentMode": true,
             "persistentApprovals": true,
+            "version": 1
+          },
+          "projectFiles": {
+            "errors": [
+              "invalid_path",
+              "path_denied",
+              "invalid_range",
+              "unsupported",
+              "too_large",
+              "changed",
+              "session_budget",
+              "stale_target",
+              "authorization_revoked",
+              "ENOENT"
+            ],
+            "list": {
+              "pageEntries": 500
+            },
+            "operations": [
+              "capabilities",
+              "stat",
+              "read",
+              "list"
+            ],
+            "read": {
+              "align": [
+                "utf8"
+              ],
+              "chunkBytes": 262144,
+              "maxFileBytes": 67108864,
+              "sessionTtlMs": 300000
+            },
+            "route": {
+              "method": "POST",
+              "path": "/api/v1/projects/{projectId}/files/operation"
+            },
+            "scopes": [
+              "project",
+              "agentWorktree"
+            ],
             "version": 1
           },
           "projectLinks": {
@@ -8672,6 +8713,7 @@
           "version": 1
         },
         "chatLinks": {
+          "cursorParam": "cursor",
           "maxEntries": 500,
           "path": "/api/v1/mobile/agents/{agentId}/link?href={href}",
           "version": 1
@@ -8968,6 +9010,46 @@
         "permissions": {
           "freeAgentMode": true,
           "persistentApprovals": true,
+          "version": 1
+        },
+        "projectFiles": {
+          "errors": [
+            "invalid_path",
+            "path_denied",
+            "invalid_range",
+            "unsupported",
+            "too_large",
+            "changed",
+            "session_budget",
+            "stale_target",
+            "authorization_revoked",
+            "ENOENT"
+          ],
+          "list": {
+            "pageEntries": 500
+          },
+          "operations": [
+            "capabilities",
+            "stat",
+            "read",
+            "list"
+          ],
+          "read": {
+            "align": [
+              "utf8"
+            ],
+            "chunkBytes": 262144,
+            "maxFileBytes": 67108864,
+            "sessionTtlMs": 300000
+          },
+          "route": {
+            "method": "POST",
+            "path": "/api/v1/projects/{projectId}/files/operation"
+          },
+          "scopes": [
+            "project",
+            "agentWorktree"
+          ],
           "version": 1
         },
         "projectLinks": {
