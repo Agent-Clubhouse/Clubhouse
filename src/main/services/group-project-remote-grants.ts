@@ -1,20 +1,14 @@
-/**
- * The host's check of an agent's write from another computer (#3363, #3360):
- * the same grants as a local call, for the agent as `<id>@<its computer>`. A
- * member may post; lead and admin changes need those grants on the group
- * project. Ask first can't be asked here (no person sees a remote write on the
- * host), so it refuses.
- */
-import { decideGrant } from './clubhouse-mcp/grant-check';
-import { GRANT_REFUSAL_MESSAGES } from '../../shared/agent-grants';
+/** Recipient-side writes use the same grants and Ask-first queue as local calls. */
+import { authorizeRemoteGrant } from './remote-grant-approval';
 import type { RemoteWriteGate } from './group-project-host';
 
-export const remoteGroupProjectGrantGate: RemoteWriteGate = ({ project, address, isMember, action }) => {
+export const remoteGroupProjectGrantGate: RemoteWriteGate = async ({ project, machine, write, address, isMember, action, approvalRequestId, assertAuthorized }) => {
   if (!isMember) return 'Only a member of this group project can do that.';
-  const decision = decideGrant(address, action, { kind: 'group_project', groupRole: 'member', groupProjectId: project.id });
-  if (decision.outcome === 'allow') return undefined;
-  if (decision.outcome === 'ask') {
-    return `This needs approval on ${project.name}'s host, which a change from another computer can't ask for. Ask for an Allow grant instead.`;
-  }
-  return GRANT_REFUSAL_MESSAGES[decision.reason] ?? GRANT_REFUSAL_MESSAGES.no_grant;
+  const outcome = await authorizeRemoteGrant({
+    callerAddress: address, machine, recipient: { agentId: '__app__', projectPath: '__app__' },
+    action, target: { kind: 'group_project', groupRole: 'member', groupProjectId: project.id },
+    toolName: `group_project.${write.write.op}`, args: { write }, details: `Change ${project.name}: ${write.write.op}.`,
+    assertAuthorized: assertAuthorized ?? (() => {}), requestId: approvalRequestId,
+  });
+  return outcome.status === 'allow' ? undefined : outcome.status === 'needs_approval' ? outcome : outcome.reason;
 };

@@ -1,3 +1,4 @@
+import { isAgentRunning } from './agent-system';
 /**
  * Helper requests for a paired phone (#159): the helper starts (#2234) and
  * disposes (#2229) that orchestrators asked the user to decide, listed in the
@@ -23,7 +24,7 @@ import { isDisposedAgent } from '../../shared/agent-helpers';
 import { MobileControlError } from './mobile-control';
 import { listStartRequests, peekStartRequest } from './helper-start-requests';
 import { findDisposeRequest, listDisposeRequests, updateDisposeRequestChecks } from './helper-dispose-requests';
-import { disposeHelperForUser, reportDisposeDecision, workAtRisk } from './helper-dispose-decisions';
+import { disposeHelperForUser, reportDisposeDecision, sleepDisposeRequest, workAtRisk } from './helper-dispose-decisions';
 import { approveHelperStart, declineHelperStart } from './clubhouse-mcp/tools/helper-tools';
 import * as agentConfig from './agent-config';
 
@@ -114,6 +115,7 @@ export function buildMobileHelperRequests(
     out.push({
       requestId,
       kind: 'dispose',
+      ...(request.checks.error ? { followUps: ['recheck' as const] } : isAgentRunning(helper.id) ? { followUps: ['sleep' as const] } : {}),
       projectId: project.id,
       requester: { agentId: request.orchestratorId, name: requesterName },
       helper: { agentId: request.helperId, name: helper.name },
@@ -138,13 +140,16 @@ export interface HelperCommandDeps {
 export type HelperCommandResult =
   | { requestId: string; kind: 'start'; approved: true; helperId: string | null }
   | { requestId: string; kind: 'dispose'; approved: true; stopped: boolean }
-  | { requestId: string; kind: 'start' | 'dispose'; declined: true };
+  | { requestId: string; kind: 'start' | 'dispose'; declined: true }
+  | { requestId: string; kind: 'dispose'; rechecked: true; nextRequestId: string }
+  | { requestId: string; kind: 'dispose'; slept: true; stopped: boolean };
 
 /** Run `helper.approve` or `helper.decline`. Errors are MobileControlErrors for the receipt. */
 export async function runHelperCommand(command: HelperCommand, deps: HelperCommandDeps): Promise<HelperCommandResult> {
   const { requestId } = command;
   const start = listStartRequests().find((r) => r.requestId === requestId);
   if (start) {
+    if (command.type === 'helper.approve' && command.followUp) throw new MobileControlError('helper_answer_not_offered', 409);
     deps.assertAuthorized();
     if (command.type === 'helper.decline') {
       const result = await declineHelperStart(start.projectPath, requestId);
@@ -177,8 +182,24 @@ export async function runHelperCommand(command: HelperCommand, deps: HelperComma
     return { requestId, kind: 'dispose', declined: true };
   }
 
+  if (command.type === 'helper.approve' && command.followUp === 'recheck') {
+    const checks = await agentConfig.getDisposeChecks(projectPath, helperId);
+    const current = await agentConfig.getDurableConfig(projectPath, helperId);
+    deps.assertAuthorized();
+    if (!findDisposeRequest(requestId) || !current || isDisposedAgent(current) || current.parentAgentId !== orchestratorId) throw new MobileControlError('helper_request_not_found', 404);
+    const nextRequestId = updateDisposeRequestChecks(requestId, checks);
+    if (!nextRequestId) throw new MobileControlError('helper_request_not_found', 404);
+    return { requestId, kind: 'dispose', rechecked: true, nextRequestId };
+  }
+  if (command.type === 'helper.approve' && command.followUp === 'sleep') {
+    const result = await sleepDisposeRequest(projectPath, helperId, requestId, deps.assertAuthorized);
+    if (!result.ok) throw new MobileControlError('helper_sleep_failed', 409, 'failed', result.message);
+    deps.reloadProject(projectPath);
+    return { requestId, kind: 'dispose', slept: true, stopped: result.stopped };
+  }
+
   const seen = pending.request.checks;
-  if (seen.error) throw new MobileControlError('helper_check_failed', 409, 'rejected', `${helper.name} can’t be disposed because it couldn’t be checked (${seen.error}). Check again on the desktop, or decline.`);
+  if (seen.error) throw new MobileControlError('helper_check_failed', 409, 'rejected', `${helper.name} can’t be disposed because it couldn’t be checked (${seen.error}). Choose Check again, or decline.`);
   if (workAtRisk(seen) && command.force !== true) throw new MobileControlError('helper_work_at_risk', 409, 'rejected', `${helper.name} has work that disposing would lose. Dispose anyway to delete it.`);
 
   const result = await disposeHelperForUser(projectPath, helperId, { force: command.force === true, seen });

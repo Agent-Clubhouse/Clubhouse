@@ -121,6 +121,8 @@ const REMOTE_ACTION: Record<WriteOp['op'], RemoteWriteAction> = {
 
 /** What a remote agent's write is checked against; answers a reason to refuse, or undefined to allow. */
 export interface RemoteWriteCheck {
+  approvalRequestId?: string;
+  assertAuthorized?: () => void;
   project: GroupProject;
   machine: string;
   write: QueuedWrite;
@@ -129,7 +131,8 @@ export interface RemoteWriteCheck {
   isMember: boolean;
   action: RemoteWriteAction;
 }
-export type RemoteWriteGate = (check: RemoteWriteCheck) => Promise<string | undefined> | string | undefined;
+export type RemoteWritePending = { status: 'needs_approval'; requestId: string; expiresAt: string };
+export type RemoteWriteGate = (check: RemoteWriteCheck) => Promise<string | RemoteWritePending | undefined> | string | RemoteWritePending | undefined;
 
 /** The person, on any of their computers: an author with no agent, labelled as the user. */
 const isPersonAuthor = (author: WriteAuthor): boolean => author.agentId === undefined && author.label === 'user';
@@ -216,6 +219,8 @@ function validateReplicaState(value: unknown): ReplicaState {
 }
 
 const stripHost = ({ host: _host, ...item }: OutboxItem): QueuedWrite => item;
+/** An unanswered caller holds only its own writes in this group, never the entire host. */
+const writeLane = (item: QueuedWrite): string => JSON.stringify([item.groupProjectId, item.author.agentId ?? `person:${item.author.label}`]);
 
 /** The group projects whose queue the current async context holds through exclusive(). */
 const exclusiveScope = new AsyncLocalStorage<ReadonlySet<string>>();
@@ -1496,7 +1501,7 @@ class GroupProjectHostService {
     let outcome: { result?: WriteResult };
     try {
       outcome = await this.serial(this.hostChains, host, async (): Promise<{ result?: WriteResult }> => {
-        const waiting = (await this.loadOutbox()).some((i) => i.host === host);
+        const waiting = (await this.loadOutbox()).some((i) => i.host === host && writeLane(i) === writeLane(item));
         if (this.link?.connected(host) && !waiting) {
           let response: WriteResponse | undefined;
           try {
@@ -1507,7 +1512,10 @@ class GroupProjectHostService {
             appLog('core:group-project', 'info', 'Host unreachable; queuing the write', { meta: { id: project.id, error: err instanceof Error ? err.message : String(err) } });
           }
           const result = response?.results.find((r) => r.id === item.id);
-          if (result) return { result };
+          if (result) {
+            if (result.status === 'needs_approval') await this.enqueue(project, item);
+            return { result };
+          }
         }
         await this.enqueue(project, item);
         return {};
@@ -1638,6 +1646,7 @@ class GroupProjectHostService {
    */
   flushOutbox(host: string): Promise<void> {
     return this.serial(this.hostChains, host, async () => {
+      const blocked = new Set<string>();
       for (;;) {
         const now = Date.now();
         const expired = (await this.loadOutbox()).filter((i) => i.host === host && now - Date.parse(i.queuedAt) > OUTBOX_EXPIRY_MS);
@@ -1646,14 +1655,14 @@ class GroupProjectHostService {
           for (const item of expired) await this.recordRefusal(item, `It waited more than a day for ${this.link?.machineName(host) || 'its host'}.`);
           await this.removeFromOutbox(new Set(expired.map((i) => i.id)));
         }
-        const batch = (await this.loadOutbox()).filter((i) => i.host === host).slice(0, FLUSH_BATCH);
+        const batch = (await this.loadOutbox()).filter((i) => i.host === host && !blocked.has(writeLane(i))).slice(0, FLUSH_BATCH);
         if (batch.length === 0 || !this.link?.connected(host)) break;
         const replay = await Promise.all(batch.map((item) => this.qualifiedForReplay(stripHost(item))));
         const response = await this.link.sendWrites(host, replay.map((r) => r.item));
         const answered: OutboxItem[] = [];
         for (const item of batch) {
           const result = response.results.find((r) => r.id === item.id);
-          if (!result) break;
+          if (!result || result.status === 'needs_approval') { blocked.add(writeLane(item)); continue; }
           answered.push(item);
           if (result.status === 'refused') await this.recordRefusal(item, result.reason);
           const unattributed = replay[batch.indexOf(item)].unattributed;
@@ -1667,7 +1676,7 @@ class GroupProjectHostService {
             }
           }
         }
-        if (answered.length === 0) break;
+        if (answered.length === 0 && blocked.size === 0) break;
         await this.removeFromOutbox(new Set(answered.map((i) => i.id)));
       }
       groupProjectRegistry.touch();
@@ -1926,7 +1935,13 @@ class GroupProjectHostService {
     const sender = machine.toLowerCase();
     return this.serial(this.senderChains, sender, async () => {
       const results: WriteResult[] = [];
-      for (const item of request.writes) results.push(await this.applyRemoteWriteOnce(sender, item));
+      const blocked = new Set<string>();
+      for (const item of request.writes) {
+        if (blocked.has(writeLane(item))) continue;
+        const result = await this.applyRemoteWriteOnce(sender, item);
+        results.push(result);
+        if (result.status === 'needs_approval') blocked.add(writeLane(item));
+      }
       return { v: 1, results };
     });
   }
@@ -1945,8 +1960,8 @@ class GroupProjectHostService {
    */
   private async applyRemoteWriteOnce(machine: string, item: QueuedWrite): Promise<WriteResult> {
     const earlier = (await this.loadApplied()).find((a) => a.machine === machine && a.id === item.id);
-    if (earlier) return earlier.result;
-    const result = await this.applyRemoteWrite(machine, item);
+    if (earlier && earlier.result.status !== 'needs_approval') return earlier.result;
+    const result = await this.applyRemoteWrite(machine, item, earlier?.result.status === 'needs_approval' ? earlier.result.requestId : undefined);
     if (result.status === 'applied') {
       // Durable before it's answered: a failed flush answers nothing, saves no receipt, and the
       // sender sends the write again with the same id.
@@ -1955,7 +1970,7 @@ class GroupProjectHostService {
     }
     await this.serial(this.fileChains, 'applied', async () => {
       const now = Date.now();
-      const items = [...(await this.loadApplied()).filter((a) => now - Date.parse(a.at) < APPLIED_TTL_MS), { machine, id: item.id, result, at: new Date(now).toISOString() }]
+      const items = [...(await this.loadApplied()).filter((a) => now - Date.parse(a.at) < APPLIED_TTL_MS && !(a.machine === machine && a.id === item.id)), { machine, id: item.id, result, at: new Date(now).toISOString() }]
         .slice(-APPLIED_MAX);
       await writeJsonFile(networkAppliedPath(), { version: 1, items } satisfies StoredList<AppliedWrite>);
       this.appliedWrites = items;
@@ -1971,7 +1986,7 @@ class GroupProjectHostService {
    * housekeeping (channels, its agents' inboxes, its agents' membership
    * entries, its agents' join and leave notes) covers only its own agents.
    */
-  private async authorizeRemote(project: GroupProject, machine: string, item: QueuedWrite): Promise<string | undefined> {
+  private async authorizeRemote(project: GroupProject, machine: string, item: QueuedWrite, approvalRequestId?: string): Promise<string | RemoteWritePending | undefined> {
     const { author, write } = item;
     if (author.agentId !== undefined) {
       const parsed = parseAgentAddress(author.agentId);
@@ -1982,7 +1997,9 @@ class GroupProjectHostService {
       const isMember = !membership.excluded.some((entry) => entry.address === address)
         && (members.some((m) => m.address === address) || membership.explicit.some((e) => e.address === address));
       const action = REMOTE_ACTION[write.op];
-      if (this.remoteWriteGate) return this.remoteWriteGate({ project, machine, write: item, address, isMember, action });
+      if (this.remoteWriteGate) return this.remoteWriteGate({ project, machine, write: item, address, isMember, action, approvalRequestId, assertAuthorized: () => {
+        if (!this.link?.isMember(machine)) throw new Error('The sending computer is no longer a network member.');
+      } });
       if (!isMember) return 'Only a member of this group project can do that.';
       if (action !== 'group_project.post') return 'This change needs a lead or admin grant on its host.';
       return undefined;
@@ -2001,7 +2018,7 @@ class GroupProjectHostService {
     }
   }
 
-  private async applyRemoteWrite(machine: string, item: QueuedWrite): Promise<WriteResult> {
+  private async applyRemoteWrite(machine: string, item: QueuedWrite, approvalRequestId?: string): Promise<WriteResult> {
     const refuse = (reason: string): WriteResult => ({ id: item.id, status: 'refused', reason });
     const id = item.groupProjectId;
     if ((await this.loadTombstones()).some((t) => t.groupProjectId === id)) return refuse('This group project was deleted.');
@@ -2009,8 +2026,9 @@ class GroupProjectHostService {
     if (!project) return refuse('This group project no longer exists.');
     if (this.isReplica(project)) return refuse('This computer is not its host.');
     if (project.scope?.reach !== 'network') return refuse('This group project is no longer shared with your network.');
-    const denied = await this.authorizeRemote(project, machine, item).catch((err: unknown) => `Not allowed: ${err instanceof Error ? err.message : String(err)}`);
-    if (denied) return refuse(denied);
+    const denied = await this.authorizeRemote(project, machine, item, approvalRequestId).catch((err: unknown) => `Not allowed: ${err instanceof Error ? err.message : String(err)}`);
+    if (typeof denied === 'object') return { id: item.id, ...denied };
+    if (typeof denied === 'string' && denied) return refuse(denied);
     const write = item.write;
     const system = !item.author.agentId && !isPersonAuthor(item.author);
     try {

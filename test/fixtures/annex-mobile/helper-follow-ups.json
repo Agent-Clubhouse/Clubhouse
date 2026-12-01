@@ -1,0 +1,43 @@
+{
+  "commands": [
+    {
+      "followUp": "recheck",
+      "requestId": "hdispose_current",
+      "type": "helper.approve"
+    },
+    {
+      "followUp": "sleep",
+      "requestId": "hdispose_current",
+      "type": "helper.approve"
+    }
+  ],
+  "note": "Use the current dispose requestId. Check again rotates it; discard the previous row. Just sleep claims the request once and stops the helper, keeping its files. Old hosts reject the unknown followUp field. These choices are human UI actions.",
+  "offers": [
+    {
+      "checks": "failed",
+      "followUps": [
+        "recheck"
+      ]
+    },
+    {
+      "checks": "readable and helper running",
+      "followUps": [
+        "sleep"
+      ]
+    }
+  ],
+  "results": [
+    {
+      "kind": "dispose",
+      "nextRequestId": "hdispose_new",
+      "rechecked": true,
+      "requestId": "hdispose_current"
+    },
+    {
+      "kind": "dispose",
+      "requestId": "hdispose_current",
+      "slept": true,
+      "stopped": true
+    }
+  ]
+}

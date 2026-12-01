@@ -457,8 +457,13 @@ describe('full-server audit inventory over one A to B forward', () => {
       await expect(write('protect')).rejects.toThrow();
       expect((await host())?.group.description).not.toBe('must be refused');
       await role('lead', 'ask');
-      await expect(write('protect')).rejects.toThrow("can't ask");
+      await expect(write('protect')).resolves.toBeUndefined();
+      expect((await host())?.protectedTopics).not.toContain('agent-grants');
+      const asks = who === 'A' ? await b.call<Awaited<ReturnType<InventoryPeer['networkGrantAsks']>>>('networkGrantAsks') : await a.networkGrantAsks();
+      expect(asks).toContainEqual(expect.objectContaining({ actions: ['group_project.lead'] }));
       await role('lead', 'allow');
+      if (who === 'A') await a.networkFlushWrites(); else await b.call('networkFlushWrites');
+      expect((await host())?.protectedTopics).toContain('agent-grants');
       await expect(write('protect')).resolves.toBeUndefined();
       await role('admin', 'allow');
       expect(await write('update', `host-authorized agent ${who}`)).toMatchObject({ writeOutcome: { status: 'applied' } });

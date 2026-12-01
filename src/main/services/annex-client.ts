@@ -1,10 +1,15 @@
+import { APPROVAL_FEATURES, APPROVAL_FEATURES_HEADER } from '../../shared/approval-features';
+import { isAgentRuntimeInfo, isRuntimeSwitchResult, type AgentRuntimeInfo, type AgentRuntimeSwitchResult, type RuntimeMode } from '../../shared/agent-runtime-switch';
+import { flushPeerObservations } from './annex-peer-store';
 import { DESKTOP_REMOTE_COMMANDS } from '../../shared/desktop-mobile-commands';
 import type { RemoteMarketplaceCatalog, RemoteMarketplaceIntent, RemoteMarketplaceOperation } from '../../shared/annex-marketplace';
 import type { RemoteAppSettings, RemoteAppSettingsPatch } from '../../shared/remote-app-settings';
+import { isHostAvailability, type HostAvailability, type HostAvailabilityChange, type HostAvailabilityResult } from '../../shared/host-availability';
 import { receiveRemoteReorder, retireRemoteReorders } from './remote-reorder-commands';
 import { receiveRemoteShellReply, retireRemoteShellRequests } from './remote-shell-commands';
 import { SNAPSHOT_VERSIONS, acceptsSnapshotVersion, snapshotVersionProblem } from '../../shared/annex-snapshot-protocol';
 import type { RemoteActionsCatalog, RemoteActionHistory, RemoteActionIntent, RemoteActionReceipt, RemoteActionAdmission } from '../../shared/remote-actions';
+import type { HelperSettingsAdmission, HelperSettingsIntent, HelperSettingsReceipt, RemoteHelperSettings } from '../../shared/remote-helper-settings';
 import { ANNEX_CLIENT_HEADER, ANNEX_SERVER_HEADER, parseAnnexClientHeader, serializeAnnexClientHeader } from '../../shared/annex-client-info';
 import { localAnnexClientInfo } from './annex-client-info';
 import { readRemoteChatMedia, uploadRemoteChatImage } from './annex-chat-images';
@@ -1300,7 +1305,7 @@ async function connectToSatellite(sat: SatelliteConnectionInternal): Promise<voi
   const attemptConnection = (): void => {
     const expectedPin = annexPeers.getPeer(sat.fingerprint)?.tlsCertificateFingerprint;
     const tlsOptions = pinnedTlsOptionsFor(sat.fingerprint);
-    const wsUrl = satelliteUrl(sat, `/ws?client=desktop&snapshotMin=${SNAPSHOT_VERSIONS.min}&snapshotMax=${SNAPSHOT_VERSIONS.max}`, 'wss');
+    const wsUrl = satelliteUrl(sat, `/ws?client=desktop&snapshotMin=${SNAPSHOT_VERSIONS.min}&snapshotMax=${SNAPSHOT_VERSIONS.max}&approvalFeatures=${APPROVAL_FEATURES.join(',')}`, 'wss');
 
     appLog('core:annex-client', 'info', 'Connecting to satellite', {
       meta: { fingerprint: sat.fingerprint, host: sat.host, port: sat.mainPort },
@@ -2493,6 +2498,22 @@ export const requestMarketplaceCatalog = (fingerprint: string) => marketplaceReq
 export const requestMarketplaceSubmit = (fingerprint: string, intent: RemoteMarketplaceIntent) => marketplaceRequest<RemoteMarketplaceOperation>(fingerprint, 'operations', intent);
 export const requestMarketplaceStatus = (fingerprint: string, operation: string) => marketplaceRequest<RemoteMarketplaceOperation>(fingerprint, `operations/${encodeURIComponent(operation)}`);
 
+async function requestHelperSettingsRaw<T>(host: string, suffix = '', intent?: HelperSettingsIntent): Promise<T> {
+  const response = await requestSatelliteRaw(host, { method: intent ? 'POST' : 'GET', path: `/api/v1/helper-settings${suffix}`,
+    ...(intent && { body: JSON.stringify(intent), headers: { 'content-type': 'application/json' } }), timeoutMs: 30000, maxResponseBytes: 256 * 1024 });
+  if (response.status !== 200) {
+    let code = response.status === 404 ? 'helper_settings_not_supported_or_outcome_unknown' : 'helper_settings_request_refused';
+    try { const body = JSON.parse(response.body.toString('utf8')); if (typeof body.error === 'string' && /^[a-z_]{1,100}$/.test(body.error)) code = body.error; }
+    catch { /* telemetry-exempt: no arbitrary host error is exposed. */ }
+    throw new Error(code);
+  }
+  return JSON.parse(response.body.toString('utf8')) as T;
+}
+export const requestHelperSettings = (host: string) => requestHelperSettingsRaw<RemoteHelperSettings>(host);
+export const requestHelperSettingsAdmission = (host: string) => requestHelperSettingsRaw<HelperSettingsAdmission>(host, '/admission');
+export const submitHelperSettingsIntent = (host: string, intent: HelperSettingsIntent) => requestHelperSettingsRaw<HelperSettingsReceipt>(host, '/operations', intent);
+export const requestHelperSettingsOutcome = (host: string, operation: string) => requestHelperSettingsRaw<HelperSettingsReceipt>(host, `/operations/${encodeURIComponent(operation)}`);
+
 export function requestFileTree(fingerprint: string, projectId: string, options?: { path?: string; depth?: number; includeHidden?: boolean }): Promise<unknown[]> {
   const sat = satellites.get(fingerprint);
   const params = new URLSearchParams();
@@ -3021,6 +3042,15 @@ export async function requestDirectCallReceipt(machine: string, query: import('.
   return response.status === 200 ? response.body : undefined;
 }
 
+/** A pinned catalog GET: cancellation ends it, and reverse control never retains its body by ID. */
+export async function requestAgentProjectCatalog(machine: string, query: import('./annex-agent-calls').ProjectCatalogQuery,
+  options: { signal: AbortSignal; maxResponseBytes: number }): Promise<{ status: number; body: unknown }> {
+  const params = new URLSearchParams({ callerId: query.callerId, sender: query.epoch.sender, receiver: query.epoch.receiver });
+  const response = await requestSatelliteRaw(machine, { method: 'GET', path: `/api/v1/network/agent-project-catalog?${params}`,
+    timeoutMs: 10_000, signal: options.signal, maxResponseBytes: Math.min(options.maxResponseBytes, 512 * 1024) });
+  return { status: response.status, body: JSON.parse(response.body.toString('utf8')) };
+}
+
 export function postToMachine(machine: string, urlPath: string, body: Record<string, unknown>, options?: { signal?: AbortSignal; maxResponseBytes?: number }): Promise<{ status: number; body: unknown }> {
   return satelliteJson(machine, 'POST', urlPath, body, options);
 }
@@ -3042,7 +3072,7 @@ export async function respondPermission(satelliteId: string, agentId: string, re
 async function satelliteJson(fingerprint: string, method: 'GET' | 'POST', urlPath: string, body?: Record<string, unknown>, options?: { signal?: AbortSignal; maxResponseBytes?: number }): Promise<{ status: number; body: unknown; retryAfterMs?: number }> {
   const response = await requestSatelliteRaw(fingerprint, {
     method, path: urlPath, timeoutMs: 30_000, ...options,
-    ...(body && { body: JSON.stringify(body), headers: { 'content-type': 'application/json' } }),
+    ...(body && { body: JSON.stringify(body), headers: { 'content-type': 'application/json', ...(body.type === 'grant.answer' && { [APPROVAL_FEATURES_HEADER]: APPROVAL_FEATURES.join(',') }) } }),
   });
   const text = response.body.toString('utf8');
   const sat = satelliteFor(fingerprint);
@@ -3334,6 +3364,7 @@ async function currentEpoch(fingerprint: string, fresh = false): Promise<string>
  */
 export async function sendChatCommand(fingerprint: string, command: Record<string, unknown>, commandId?: string): Promise<unknown> {
   if (!(REMOTE_CHAT_COMMANDS as readonly unknown[]).includes(command.type)) throw new Error('Unsupported remote command');
+  if (command.type === 'agent.restart' || command.type === 'dispatcher.restart') return postRestartCommand(fingerprint, command);
   return postMobileCommand(fingerprint, command, commandId);
 }
 
@@ -3351,8 +3382,8 @@ export function wakeChatAgentWithMessage(fingerprint: string, agentId: string, m
  * waiting on another computer (#3354). That computer checks it again: still
  * pending, still offered. Main only; the IPC behind it is a person's click.
  */
-export function answerRemoteGrantRequest(fingerprint: string, requestId: string, answer: string, reviewedDigest?: string): Promise<unknown> {
-  return postMobileCommand(fingerprint, { type: 'grant.answer', requestId, answer, ...(reviewedDigest && { reviewedDigest }) });
+export function answerRemoteGrantRequest(fingerprint: string, requestId: string, answer: string, reviewedDigest?: string, updateMode?: import('../../shared/app-update').AppUpdateMode): Promise<unknown> {
+  return postMobileCommand(fingerprint, { type: 'grant.answer', requestId, answer, ...(reviewedDigest && { reviewedDigest }), ...(updateMode && { updateMode }) });
 }
 
 /** Called by human chat permission/question controls; never by the generic command channel. */
@@ -3373,6 +3404,30 @@ export async function sendLifecycleCommand(fingerprint: string, command: Record<
   const receipt = await postMobileCommand(fingerprint, command) as import('../../shared/mobile-control').MobileReceipt;
   if (receipt?.status !== 'completed') throw new Error(receipt?.error?.message || receipt?.error?.code || 'The host did not confirm this action. Check the agent before retrying.');
   return receipt.result;
+}
+
+/** Per-agent host capability/readback. A 404 from an older host is not a local default. */
+export async function requestRuntimeInfo(fingerprint: string, agentId: string): Promise<AgentRuntimeInfo> {
+  const sat = satelliteFor(fingerprint);
+  const current = sat && captureDetailsRead(sat);
+  if (!sat || !current || !current()) throw new Error('The host is offline.');
+  const response = await satelliteJson(fingerprint, 'GET', `/api/v1/agents/${encodeURIComponent(agentId)}/runtime`);
+  if (!current()) throw new Error('The host connection changed.');
+  if (response.status !== 200 || !isAgentRuntimeInfo(response.body, agentId)) throw new Error('The host does not provide runtime controls.');
+  return response.body;
+}
+
+export async function requestRuntimeSwitch(fingerprint: string, agentId: string, mode: RuntimeMode, expectedRuntime?: RuntimeMode): Promise<AgentRuntimeSwitchResult> {
+  const sat = satelliteFor(fingerprint);
+  const current = sat && captureDetailsRead(sat);
+  if (!sat || !current || !current()) throw new Error('The host is offline.');
+  const response = await satelliteJson(fingerprint, 'POST', `/api/v1/agents/${encodeURIComponent(agentId)}/runtime`, { mode, ...(expectedRuntime && { expectedRuntime }) });
+  if (!current()) throw new Error('The connection changed before the switch was confirmed. Check the host before retrying.');
+  if (response.status !== 200 || !isRuntimeSwitchResult(response.body, agentId) || response.body.runtime !== mode) {
+    const error = (response.body as { error?: { message?: unknown } } | null)?.error;
+    throw new Error(typeof error?.message === 'string' ? error.message : 'The host did not confirm the runtime switch. Check its state before retrying.');
+  }
+  return response.body;
 }
 
 /** Fixed existing phone reads needed for controller editing, never an arbitrary URL proxy. */
@@ -3398,6 +3453,29 @@ export async function requestMobileRead(fingerprint: string, resource: string, i
   const epoch = (response.body as { epoch?: unknown } | null)?.epoch;
   if (typeof epoch === 'string' && epoch) satelliteEpochs.set(fingerprint, epoch);
   return response.body;
+}
+
+/** Long turn-end restarts retain one command identity while waiting for the host's receipt. */
+async function postRestartCommand(fingerprint: string, command: Record<string, unknown>): Promise<unknown> {
+  let epoch = await currentEpoch(fingerprint, false);
+  let commandId = randomUUID();
+  const deadline = Date.now() + 31 * 60_000;
+  let retriedEpoch = false;
+  while (Date.now() < deadline) {
+    const response = await satelliteJson(fingerprint, 'POST', '/api/v1/mobile/commands?receiptVersion=1', { ...command, version: 1, epoch, commandId });
+    const receipt = response.body as import('../../shared/mobile-control').MobileReceipt;
+    if (receipt?.error?.code === 'epoch_mismatch' && !retriedEpoch) {
+      retriedEpoch = true;
+      epoch = await currentEpoch(fingerprint, true);
+      commandId = randomUUID();
+      continue;
+    }
+    if (receipt?.status !== 'pending') return response.body;
+    // Once accepted, an epoch change leaves the outcome unknown; never restart it again.
+    retriedEpoch = true;
+    await new Promise((resolve) => setTimeout(resolve, 1000));
+  }
+  throw new Error('Restart outcome is unknown. Check the host before retrying.');
 }
 
 async function postMobileCommand(fingerprint: string, command: Record<string, unknown>, commandId?: string): Promise<unknown> {
@@ -3991,6 +4069,7 @@ export function stopClient(): void {
   networkChannel.closeAll('out');
   annexControl.closeAll('out');
   stopDiscovery();
+  flushPeerObservations();
 }
 
 /** For testing only: register a connected satellite without a socket. */
@@ -4026,4 +4105,25 @@ export function _receiveSatelliteMessageForTesting(fingerprint: string, msg: Rec
 export function _receiveSatelliteDisconnectForTesting(fingerprint: string): void {
   const sat = satellites.get(fingerprint);
   if (sat) setState(sat, 'disconnected');
+}
+
+/** Dedicated selected-host OS availability requests; a PATCH is never retried. */
+export async function requestHostAvailability(fingerprint: string, signal?: AbortSignal): Promise<HostAvailability> {
+  return requestAvailability(fingerprint, undefined, signal) as Promise<HostAvailability>;
+}
+export async function patchHostAvailability(fingerprint: string, change: HostAvailabilityChange, signal?: AbortSignal): Promise<HostAvailabilityResult> {
+  return requestAvailability(fingerprint, change, signal) as Promise<HostAvailabilityResult>;
+}
+async function requestAvailability(fingerprint: string, change?: HostAvailabilityChange, signal?: AbortSignal): Promise<HostAvailability | HostAvailabilityResult> {
+  const response = await requestSatelliteRaw(fingerprint, { method: change ? 'PATCH' : 'GET', path: '/api/v1/app/availability',
+    timeoutMs: 15_000, maxResponseBytes: 16 * 1024, signal,
+    ...(change && { body: JSON.stringify(change), headers: { 'content-type': 'application/json' } }),
+  });
+  if (response.status !== 200) throw new Error(response.status === 404 ? 'availability_not_supported' : response.status === 409 ? 'availability_changed' : 'availability_unconfirmed');
+  const value = JSON.parse(response.body.toString('utf8'));
+  if (change ? !value || !['applied', 'unchanged', 'unconfirmed'].includes(value.outcome) || !isHostAvailability(value.availability)
+    || value.reason !== undefined && !['os-approval-required', 'os-state-unconfirmed', 'os-change-unconfirmed'].includes(value.reason) : !isHostAvailability(value)) {
+    throw new Error('availability_unconfirmed');
+  }
+  return value;
 }
