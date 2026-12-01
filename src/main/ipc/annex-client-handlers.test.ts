@@ -25,6 +25,8 @@ vi.mock('../util/ipc-broadcast', () => ({ onWindowBroadcast: () => () => {}, bro
 vi.mock('../services/annex-client', () => ({
   requestAgentIcon: vi.fn(async () => ({})), reviewAgentIcon: vi.fn(async () => ({})), submitAgentIcon: vi.fn(async () => ({})), requestAgentIconOutcome: vi.fn(async () => ({})),
   requestFolderSettings: vi.fn(async () => ({})), reviewFolderSetting: vi.fn(async () => ({})), submitFolderSetting: vi.fn(async () => ({})), requestFolderSettingOutcome: vi.fn(async () => ({})),
+  captureTerminalDrop: vi.fn(() => ({ version: 1, intent: 'opaque-local' })), beginTerminalDrop: vi.fn(), appendTerminalDrop: vi.fn(),
+  commitTerminalDrop: vi.fn(), terminalDropStatus: vi.fn(), retireTerminalDropWindow: vi.fn(),
   requestAgentHelperTemplate: vi.fn(async () => ({})), admitAgentHelperTemplate: vi.fn(async () => ({})), submitAgentHelperTemplate: vi.fn(async () => ({})), requestAgentHelperTemplateOutcome: vi.fn(async () => ({})),
   requestHelperSettings: vi.fn(async () => ({})), requestHelperSettingsAdmission: vi.fn(async () => ({ operation: 'fixture', admission: 'inert' })),
   submitHelperSettingsIntent: vi.fn(async () => ({ state: 'completed' })), requestHelperSettingsOutcome: vi.fn(async () => ({ state: 'completed' })),
@@ -79,6 +81,7 @@ vi.mock('../services/annex-client', () => ({
   requestOperationReceipt: vi.fn(async () => ({ ok: true })),
   requestGitOperation: vi.fn(async () => ({})),
   requestSessionList: vi.fn(async () => []),
+  requestSessionResume: vi.fn(async () => ({ version: 1, agentId: 'agent', sessionId: 'native', resumed: true, started: true })),
   requestSessionTranscript: vi.fn(async () => ({})),
   requestSessionSummary: vi.fn(async () => ({})),
   requestCreateDurable: vi.fn(async () => ({})),
@@ -284,6 +287,35 @@ describe('annex-client-handlers', () => {
     expect(annexClient.submitFolderSetting).toHaveBeenCalledTimes(1); expect(annexClient.requestFolderSettingOutcome).toHaveBeenCalledWith('host', target, admission.operation);
   });
 
+  it('K captures only physical main-frame windows and retires their original intents on navigation/destruction', () => {
+    const frame = {}, sender = Object.assign(new EventEmitter(), { id: 91, mainFrame: frame });
+    const event = { sender, senderFrame: frame }, window = { isDestroyed: () => false };
+    vi.mocked(BrowserWindow.fromWebContents).mockReturnValue(window as never);
+    const capture = handlers.get(IPC.ANNEX_CLIENT.TERMINAL_DROP_CAPTURE)!;
+    expect(capture(event, 'host', 'shell')).toEqual({ version: 1, intent: 'opaque-local' });
+    expect(annexClient.captureTerminalDrop).toHaveBeenCalledExactlyOnceWith(91, 'host', 'shell');
+    expect(() => capture({ ...event, senderFrame: {} }, 'host', 'shell')).toThrow('human_window_required');
+    sender.emit('did-start-navigation'); expect(annexClient.retireTerminalDropWindow).toHaveBeenLastCalledWith(91);
+    sender.emit('destroyed'); expect(annexClient.retireTerminalDropWindow).toHaveBeenCalledTimes(2);
+    vi.mocked(BrowserWindow.fromWebContents).mockReturnValue(null);
+    expect(() => capture(event, 'host', 'shell')).toThrow('human_window_required');
+    expect(annexClient.captureTerminalDrop).toHaveBeenCalledTimes(1);
+  });
+  it('K forwards exact fixed-operation arguments with the original window and keeps status GET separate', () => {
+    const frame = {}, sender = Object.assign(new EventEmitter(), { id: 92, mainFrame: frame });
+    const event = { sender, senderFrame: frame };
+    vi.mocked(BrowserWindow.fromWebContents).mockReturnValue({ isDestroyed: () => false } as never);
+    const intent = { version: 1, intent: 'opaque-local' }, manifest = { version: 1, files: [] }, admission = { version: 1, operation: 'operation', admission: 'token' };
+    handlers.get(IPC.ANNEX_CLIENT.TERMINAL_DROP_BEGIN)!(event, 'host', 'shell', intent, manifest);
+    handlers.get(IPC.ANNEX_CLIENT.TERMINAL_DROP_CHUNK)!(event, 'host', admission, 0, 4, 'eA==');
+    handlers.get(IPC.ANNEX_CLIENT.TERMINAL_DROP_COMMIT)!(event, 'host', admission);
+    handlers.get(IPC.ANNEX_CLIENT.TERMINAL_DROP_STATUS)!(event, 'host', 'operation');
+    expect(annexClient.beginTerminalDrop).toHaveBeenCalledExactlyOnceWith(92, 'host', 'shell', intent, manifest);
+    expect(annexClient.appendTerminalDrop).toHaveBeenCalledExactlyOnceWith(92, 'host', admission, 0, 4, 'eA==');
+    expect(annexClient.commitTerminalDrop).toHaveBeenCalledExactlyOnceWith(92, 'host', admission);
+    expect(annexClient.terminalDropStatus).toHaveBeenCalledExactlyOnceWith(92, 'host', 'operation');
+  });
+
   it('HOST15 limits sound import to main-frame humans and parsed recognized files without a local picker fallback', async () => {
     const frame = {}, event = { sender: { mainFrame: frame }, senderFrame: frame };
     const handler = handlers.get(IPC.ANNEX_CLIENT.SOUND_PACK_IMPORTS)!;
@@ -430,6 +462,33 @@ describe('annex-client-handlers', () => {
     await handlers.get(IPC.ANNEX_CLIENT.CONTROLLER_CHAT_SESSIONS)!({}, 'peer');
     expect(annexClient.requestControllerChatSessions).toHaveBeenCalledWith('peer');
     expect(annexClient.sendChatCommand).not.toHaveBeenCalled();
+  });
+
+  it('resumes only the selected host agent/session and preserves its optional task and host receipt', async () => {
+    const handler = handlers.get(IPC.ANNEX_CLIENT.SESSION_RESUME)!;
+    await expect(handler({}, 'host', 'agent', 'native', 'Continue')).resolves.toEqual({ version: 1, agentId: 'agent', sessionId: 'native', resumed: true, started: true });
+    expect(annexClient.requestSessionResume).toHaveBeenLastCalledWith('host', 'agent', 'native', 'Continue');
+    await handler({}, 'host', 'agent', 'native');
+    expect(annexClient.requestSessionResume).toHaveBeenLastCalledWith('host', 'agent', 'native', undefined);
+    vi.mocked(annexClient.requestSessionResume).mockRejectedValueOnce(new Error('Host refused this session'));
+    await expect(handler({}, 'host', 'agent', 'native', 'Keep draft')).rejects.toThrow('Host refused this session');
+    expect(annexClient.sendLifecycleCommand).not.toHaveBeenCalled();
+    expect(annexClient.sendChatCommand).not.toHaveBeenCalled();
+  });
+
+  it.each([['', 'agent', 'native'], ['host', '', 'native'], ['host', 'agent', ''], ['host', 'agent', 'native', 7]])('rejects invalid session resume IPC arguments %j', (...args) => {
+    const handler = handlers.get(IPC.ANNEX_CLIENT.SESSION_RESUME)!;
+    expect(() => handler({}, ...args)).toThrow();
+    expect(annexClient.requestSessionResume).not.toHaveBeenCalled();
+  });
+
+  it('passes through selected-host session lists and propagates a refused list', async () => {
+    const handler = handlers.get(IPC.ANNEX_CLIENT.SESSION_LIST)!;
+    vi.mocked(annexClient.requestSessionList).mockResolvedValueOnce([{ sessionId: 'native' }] as never);
+    await expect(handler({}, 'host', 'agent', 'project', 'codex-cli')).resolves.toEqual([{ sessionId: 'native' }]);
+    expect(annexClient.requestSessionList).toHaveBeenLastCalledWith('host', 'agent', 'project', 'codex-cli');
+    vi.mocked(annexClient.requestSessionList).mockRejectedValueOnce(new Error('Host list unavailable'));
+    await expect(handler({}, 'host', 'agent', 'project')).rejects.toThrow('Host list unavailable');
   });
 
   it('reads the selected host runtime and propagates refusal without a local runtime call', async () => {

@@ -1,3 +1,4 @@
+import { isAgentSessionResumeResult, type AgentSessionResumeResult } from '../../shared/agent-session-resume';
 import { UPDATE_RECOVERY_PATH, isUpdateRecovery, isUpdateRecoveryAction, type UpdateRecovery, type UpdateRecoveryAction } from '../../shared/annex-update-recovery';
 import { OPERATION_REFUSAL_HEADER } from '../../shared/operation-receipt';
 import { freshSavedPairing } from './annex-pairing-incarnation';
@@ -103,6 +104,9 @@ import { AGENT_HELPER_TEMPLATE_LIMITS, isAgentHelperTemplateView, isAgentHelperT
 import { HOST_OPERATION_LIMITS } from '../../shared/remote-host-operation';
 import { AGENT_ICON_ERROR_PREFIX, isAgentIconAdmission, isAgentIconReceipt, isAgentIconView, sameAgentIconTarget, type AgentIconChange, type AgentIconTarget } from '../../shared/remote-agent-icon';
 import { FOLDER_SETTING_ERROR_PREFIX, isFolderSettingAdmission, isFolderSettingReceipt, isFolderSettingsView, FOLDER_SETTING_LIMITS, sameFolderSettingTarget, type FolderSettingChange, type FolderSettingTarget } from '../../shared/remote-folder-setting';
+import { ANNEX_STREAM_SCOPE_FRAME, isAnnexStreamScope } from '../../shared/annex-stream-scope';
+import { TerminalDropClient, type LocalTerminalDropIntent } from './terminal-file-drop-client';
+import type { TerminalDropAdmission, TerminalDropManifest } from '../../shared/terminal-file-drop';
 
 /**
  * When each machine's connection was last confirmed alive: its open and every
@@ -276,6 +280,7 @@ type SatelliteStream =
   | { via: 'direct'; ws: WebSocket | null; snapshotAccepted: boolean }
   | { via: 'reverse'; trust: string | undefined; linkEpoch: number; snapshotAccepted: boolean; subscription?: annexControl.ControlSubscription };
 
+const privateStreamScopes = new WeakMap<SatelliteStream, string>();
 const satelliteRequests = new Set<SatelliteRequestLease>();
 let reconcilingStreams = false;
 
@@ -326,6 +331,7 @@ function retireSatelliteStream(sat: SatelliteConnectionInternal): void {
   const stream = sat.stream;
   sat.stream = undefined;
   if (!stream) return;
+  privateStreamScopes.delete(stream);
   sat.iconState = undefined;
   sat.snapshotReceipt = undefined;
   if (stream.via === 'reverse') {
@@ -1327,7 +1333,7 @@ async function connectToSatellite(sat: SatelliteConnectionInternal): Promise<voi
   const attemptConnection = (): void => {
     const expectedPin = annexPeers.getPeer(sat.fingerprint)?.tlsCertificateFingerprint;
     const tlsOptions = pinnedTlsOptionsFor(sat.fingerprint);
-    const wsUrl = satelliteUrl(sat, `/ws?client=desktop&snapshotMin=${SNAPSHOT_VERSIONS.min}&snapshotMax=${SNAPSHOT_VERSIONS.max}&approvalFeatures=${APPROVAL_FEATURES.join(',')}`, 'wss');
+    const wsUrl = satelliteUrl(sat, `/ws?client=desktop&streamScope=1&snapshotMin=${SNAPSHOT_VERSIONS.min}&snapshotMax=${SNAPSHOT_VERSIONS.max}&approvalFeatures=${APPROVAL_FEATURES.join(',')}`, 'wss');
 
     appLog('core:annex-client', 'info', 'Connecting to satellite', {
       meta: { fingerprint: sat.fingerprint, host: sat.host, port: sat.mainPort },
@@ -1411,7 +1417,7 @@ async function connectToSatellite(sat: SatelliteConnectionInternal): Promise<voi
         handleSatelliteMessage(sat, msg);
       } catch {
         appLog('core:annex-client', 'warn', 'Malformed JSON from satellite', {
-          meta: { fingerprint: sat.fingerprint, preview: data.toString().slice(0, 200) },
+          meta: { fingerprint: sat.fingerprint, preview: '[malformed satellite frame]' },
         });
       }
     });
@@ -1478,6 +1484,10 @@ function handleSatelliteMessage(sat: SatelliteConnectionInternal, msg: Record<st
   const type = msg.type as string;
 
   switch (type) {
+    case ANNEX_STREAM_SCOPE_FRAME:
+      if (isAnnexStreamScope(msg.payload)) privateStreamScopes.set(stream, msg.payload.token);
+      else privateStreamScopes.delete(stream);
+      return;
     case 'snapshot:incompatible':
       rejectSnapshotVersion(sat, stream, msg.payload);
       return;
@@ -3701,6 +3711,20 @@ export async function requestGitOperation(
 // Session remote proxy (REST)
 // ---------------------------------------------------------------------------
 
+/** Resume one host-owned session; a connection change is an unconfirmed action, never a retry. */
+export async function requestSessionResume(fingerprint: string, agentId: string, sessionId: string, message?: string): Promise<AgentSessionResumeResult> {
+  const sat = satelliteFor(fingerprint);
+  const current = sat && captureDetailsRead(sat);
+  if (!sat || !current || !current()) throw new Error('The host is offline.');
+  const response = await satelliteJson(fingerprint, 'POST', `/api/v1/agents/${encodeURIComponent(agentId)}/sessions/${encodeURIComponent(sessionId)}/resume`, { ...(message !== undefined && { message }) });
+  if (!current()) throw new Error('The connection changed before the session resume was confirmed. Check the host before retrying.');
+  if (response.status !== 200 || !isAgentSessionResumeResult(response.body, agentId, sessionId)) {
+    const error = (response.body as { error?: { message?: unknown } } | null)?.error;
+    throw new Error(typeof error?.message === 'string' ? error.message : 'The host did not confirm the selected session. Check its state before retrying.');
+  }
+  return response.body;
+}
+
 export async function requestSessionList(
   fingerprint: string,
   agentId: string,
@@ -3710,8 +3734,13 @@ export async function requestSessionList(
   const qs = new URLSearchParams();
   qs.set('projectId', projectId);
   if (orchestrator) qs.set('orchestrator', orchestrator);
-  return satelliteHttpsRequest(fingerprint, 'GET',
-    `/api/v1/agents/${encodeURIComponent(agentId)}/sessions?${qs.toString()}`);
+  const sat = satelliteFor(fingerprint);
+  const current = sat && captureDetailsRead(sat);
+  if (!sat || !current || !current()) throw new Error('The host is offline.');
+  const response = await satelliteJson(fingerprint, 'GET', `/api/v1/agents/${encodeURIComponent(agentId)}/sessions?${qs.toString()}`);
+  if (!current()) throw new Error('The host connection changed.');
+  if (response.status !== 200 || !Array.isArray(response.body)) throw new Error('The host could not list this agent’s sessions.');
+  return response.body;
 }
 
 export async function requestSessionTranscript(
@@ -4530,3 +4559,41 @@ export async function requestFolderSettingOutcome(host: string, target: FolderSe
   if (!isFolderSettingReceipt(result, target, operation)) throw new Error(`${FOLDER_SETTING_ERROR_PREFIX}_invalid_response`);
   return result;
 }
+/** Main-owned capability for fixed scoped operations. Never expose its token through IPC or snapshots. */
+export function captureAnnexStreamScope(host: string): { token: string; current(): boolean } {
+  const fingerprint = host.toLowerCase(), satellite = satelliteFor(fingerprint), stream = satellite?.stream;
+  const token = stream && privateStreamScopes.get(stream);
+  if (!satellite || !stream || !token || !satelliteStreamCurrent(satellite, stream) || !snapshotAdmissionCurrent(satellite)) throw new Error('annex_stream_scope_unavailable');
+  const lease: SatelliteRequestLease = { fingerprint, via: stream.via, trust: controllerReadTrust(fingerprint), satellite,
+    connectionEpoch: connectionEpochs.get(satellite.id) ?? 0, linkEpoch: annexControl.getAcceptedLinkEpoch(fingerprint), controller: new AbortController() };
+  return { token, current: () => satelliteRequestCurrent(lease) && satellite.stream === stream && privateStreamScopes.get(stream) === token };
+}
+
+
+const terminalDropClient = new TerminalDropClient({
+  capture: captureAnnexStreamScope,
+  async request(host, method, route, body, signal) {
+    const response = await requestSatelliteRaw(host, { method, path: route, signal, timeoutMs: 30_000, maxResponseBytes: 16 * 1024,
+      ...(body !== undefined && { body: JSON.stringify(body), headers: { 'content-type': 'application/json' } }) });
+    if (response.status !== 200) {
+      let code = response.status === 404 ? 'terminal_drop_not_supported_or_outcome_unknown' : 'terminal_drop_request_refused';
+      try {
+        const raw: unknown = JSON.parse(new TextDecoder('utf-8', { fatal: true }).decode(response.body));
+        if (raw && typeof raw === 'object' && 'error' in raw && typeof raw.error === 'string' && /^terminal_drop_[a-z_]{1,80}$/.test(raw.error)) code = raw.error;
+      } catch { /* Arbitrary remote error bodies never cross into the renderer. */ }
+      throw new Error(code);
+    }
+    try { return JSON.parse(new TextDecoder('utf-8', { fatal: true }).decode(response.body)); }
+    catch { throw new Error('terminal_drop_invalid_response'); }
+  },
+}, annexControl.SEEN_TTL_MS);
+export function captureTerminalDrop(window: number, host: string, terminal: string) { return terminalDropClient.capture(window, host, terminal); }
+export function beginTerminalDrop(window: number, host: string, terminal: string, intent: LocalTerminalDropIntent, manifest: TerminalDropManifest) {
+  return terminalDropClient.begin(window, host, terminal, intent, manifest);
+}
+export function appendTerminalDrop(window: number, host: string, admission: TerminalDropAdmission, index: number, offset: number, data: string) {
+  return terminalDropClient.chunk(window, host, admission, index, offset, data);
+}
+export function commitTerminalDrop(window: number, host: string, admission: TerminalDropAdmission) { return terminalDropClient.commit(window, host, admission); }
+export function terminalDropStatus(window: number, host: string, operation: string) { return terminalDropClient.status(window, host, operation); }
+export function retireTerminalDropWindow(window: number) { terminalDropClient.retireWindow(window); }
