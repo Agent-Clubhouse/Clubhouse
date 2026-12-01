@@ -511,9 +511,14 @@ describe('full-server audit inventory over one A to B forward', () => {
       expect((await host())?.protectedTopics).not.toContain('agent-grants');
       const asks = who === 'A' ? await b.call<Awaited<ReturnType<InventoryPeer['networkGrantAsks']>>>('networkGrantAsks') : await a.networkGrantAsks();
       expect(asks).toContainEqual(expect.objectContaining({ actions: ['group_project.lead'] }));
-      await role('lead', 'allow');
+      const originalAsk = asks.find(request => request.actions.includes('group_project.lead') && request.argumentsText?.includes(id));
+      expect(originalAsk).toBeDefined();
+      // Answer only this original exact operation while its Ask policy remains current.
+      if (who === 'A') await b.call('networkAnswerGrant', originalAsk!.requestId); else a.networkAnswerGrant(originalAsk!.requestId);
       if (who === 'A') await a.networkFlushWrites(); else await b.call('networkFlushWrites');
       expect((await host())?.protectedTopics).toContain('agent-grants');
+      // A saved policy change applies to a fresh intent, never the earlier pending one.
+      await role('lead', 'allow');
       await expect(write('protect')).resolves.toBeUndefined();
       await role('admin', 'allow');
       expect(await write('update', `host-authorized agent ${who}`)).toMatchObject({ writeOutcome: { status: 'applied' } });

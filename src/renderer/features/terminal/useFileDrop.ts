@@ -20,7 +20,7 @@ function formatDroppedPaths(files: FileList): string {
  * @param writeToPty - Called with formatted path string on drop
  * @returns isDragOver state and three React drag event handlers
  */
-export function useFileDrop(writeToPty: (data: string) => void) {
+export function useFileDrop(writeToPty: (data: string) => void, dropFiles?: (files: File[]) => void) {
   const [isDragOver, setIsDragOver] = useState(false);
 
   const handleDragOver = useCallback((e: React.DragEvent) => {
@@ -41,8 +41,9 @@ export function useFileDrop(writeToPty: (data: string) => void) {
     e.preventDefault();
     setIsDragOver(false);
     if (!e.dataTransfer.files.length) return;
+    if (dropFiles) { dropFiles(Array.from(e.dataTransfer.files)); return; }
     writeToPty(formatDroppedPaths(e.dataTransfer.files));
-  }, [writeToPty]);
+  }, [writeToPty, dropFiles]);
 
   return { isDragOver, handleDragOver, handleDragLeave, handleDrop };
 }

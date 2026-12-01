@@ -8,6 +8,7 @@ import type { GroupProjectMembership } from '../../shared/group-project-types';
 import { canonicalMemberAddress } from '../../shared/group-project-members';
 import { membershipPath } from './group-project-paths';
 import { readJsonFile, writeJsonFile } from './group-project-json-file';
+import { currentGroupWriteScope, groupWritePrecondition } from './group-project-write-authority';
 
 export function emptyMembership(): GroupProjectMembership {
   return { version: 1, autoJoin: false, explicit: [], excluded: [] };
@@ -62,6 +63,9 @@ export function readMembershipFile(id: string, hostMachine: string | null): Prom
   return readJsonFile(membershipPath(id), emptyMembership, (value) => validateMembership(value, hostMachine));
 }
 
-export function writeMembershipFile(id: string, membership: GroupProjectMembership): Promise<void> {
-  return writeJsonFile(membershipPath(id), membership);
+export async function writeMembershipFile(id: string, membership: GroupProjectMembership): Promise<void> {
+  const precondition = groupWritePrecondition(id, 'membership');
+  if (precondition) await writeJsonFile(membershipPath(id), membership, { precondition });
+  else await writeJsonFile(membershipPath(id), membership);
+  currentGroupWriteScope(id)?.membershipChanged?.(membership);
 }

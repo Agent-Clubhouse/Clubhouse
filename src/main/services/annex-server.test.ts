@@ -15,6 +15,11 @@ const helperSettingsHostFixture = vi.hoisted(() => ({ read: vi.fn(), admission: 
 vi.mock('./annex-helper-settings-host', () => ({ annexHelperSettings: helperSettingsHostFixture }));
 import { currentSettingsOrigin } from './settings-audit';
 import { localAnnexClientInfo } from './annex-client-info';
+const terminalDropHostFixture = vi.hoisted(() => ({
+  operations: { begin: vi.fn(), chunk: vi.fn(), commit: vi.fn(), status: vi.fn(), abandon: vi.fn(async () => {}) }, startExisting: vi.fn(async () => {}), dispose: vi.fn(),
+}));
+vi.mock('./annex-terminal-file-drops', () => ({ createTerminalDropHost: () => terminalDropHostFixture }));
+
 import * as annexStatusModel from './annex-status';
 import { parseAnnexClientHeader } from '../../shared/annex-client-info';
 import * as selectedDispatcherDetails from './selected-dispatcher-details';
@@ -75,6 +80,7 @@ vi.mock('./group-project-network', () => ({
   receiveGroupProjectSync: vi.fn(async () => ({ v: 1, projects: [], unchanged: [], tombstones: [] })),
   receiveGroupProjectWrites: vi.fn(async () => ({ v: 1, results: [] })),
   receiveGroupProjectChanged: vi.fn(),
+  groupWriteIncarnation: vi.fn(() => 'test-group-write'),
 }));
 vi.mock('./handoff-capacity-host', () => ({ receiveCapacityProbe: vi.fn() }));
 import { receiveNetworkHandoff, receiveHandoffTransfer } from './handoff-host';
@@ -250,6 +256,7 @@ vi.mock('./pty-manager', () => ({
   getSerializedBufferSnapshot: vi.fn().mockResolvedValue({ data: '', seq: 0 }),
   isRunning: vi.fn().mockReturnValue(false),
   isStopping: vi.fn().mockReturnValue(false),
+  processIdentity: vi.fn(),
   getShellCwd: vi.fn(),
   write: vi.fn(),
   resize: vi.fn(),
@@ -4759,6 +4766,63 @@ describe('annex-server', () => {
     asUnpaired();
     expect((await request(port, 'POST', '/api/v1/network/group-projects/sync', { v: 1, known: {} })).status).toBe(401);
     expect(vi.mocked(groupProjectNetwork.receiveGroupProjectSync).mock.calls.length).toBe(calls);
+  });
+
+  describe('original group write request authority', () => {
+    it.each(['pairing', 'service', 'revocation'] as const)('retires %s during actual HTTP body I/O before any receiver effect', async mode => {
+      const network = await import('./group-project-network');
+      const original = { ...TEST_CONTROLLER, role: 'member' as const, kind: 'desktop' as const };
+      vi.mocked(annexPeers.getPeer).mockReturnValue(original); vi.mocked(annexPeers.listPeers).mockReturnValue([original]);
+      const { port } = await startAndPair();
+      let entered!: () => void;
+      const captured = new Promise<void>(resolve => { entered = resolve; });
+      let incarnation = 'original';
+      vi.mocked(network.groupWriteIncarnation).mockImplementation(() => { entered(); return incarnation; });
+      const body = JSON.stringify({ v: 1, writes: [] });
+      let raw!: ReturnType<typeof https.request>;
+      const response = new Promise<{ status: number; body: string }>((resolve, reject) => {
+        raw = https.request({ hostname: '127.0.0.1', port, path: '/api/v1/network/group-projects/write', method: 'POST',
+          ...suiteCredentials(), rejectUnauthorized: false, agent: false,
+          headers: { 'Content-Type': 'application/json', 'Content-Length': Buffer.byteLength(body) } }, res => {
+          let value = ''; res.on('data', chunk => { value += chunk; }); res.on('end', () => resolve({ status: res.statusCode!, body: value }));
+        });
+        raw.on('error', reject); raw.flushHeaders();
+      });
+      try {
+        await captured;
+        if (mode === 'pairing') {
+          const replacement = { ...original, pairedAt: 'replacement-lifetime' };
+          vi.mocked(annexPeers.getPeer).mockReturnValue(replacement); vi.mocked(annexPeers.listPeers).mockReturnValue([replacement]);
+        } else if (mode === 'service') incarnation = 'replacement';
+        else { vi.mocked(annexPeers.getPeer).mockReturnValue(undefined); vi.mocked(annexPeers.listPeers).mockReturnValue([]); }
+        raw.end(body);
+        expect([401, 403]).toContain((await response).status);
+        expect(network.receiveGroupProjectWrites).not.toHaveBeenCalled();
+      } finally { raw.destroy(); vi.mocked(network.groupWriteIncarnation).mockReturnValue('test-group-write'); }
+    });
+
+    it.each([false, true])('retains the original pairing through deferred receiver preparation (retired=%s)', async retired => {
+      const network = await import('./group-project-network');
+      const original = { ...TEST_CONTROLLER, role: 'member' as const, kind: 'desktop' as const };
+      vi.mocked(annexPeers.getPeer).mockReturnValue(original); vi.mocked(annexPeers.listPeers).mockReturnValue([original]);
+      const { port } = await startAndPair();
+      let release!: () => void, entered!: () => void, effects = 0;
+      const captured = new Promise<void>(resolve => { entered = resolve; });
+      const barrier = new Promise<void>(resolve => { release = resolve; });
+      vi.mocked(network.receiveGroupProjectWrites).mockImplementationOnce(async (_machine, _body, authority) => {
+        entered(); await barrier; authority!.assertRequest(); effects++;
+        return { v: 1, results: [] };
+      });
+      const pending = request(port, 'POST', '/api/v1/network/group-projects/write', { v: 1, writes: [] });
+      await captured;
+      if (retired) {
+        const replacement = { ...original, pairedAt: 'replacement-lifetime' };
+        vi.mocked(annexPeers.getPeer).mockReturnValue(replacement); vi.mocked(annexPeers.listPeers).mockReturnValue([replacement]);
+      }
+      release();
+      expect((await pending).status).toBe(retired ? 403 : 200);
+      expect(effects).toBe(retired ? 0 : 1);
+    });
   });
 
   it('serves handoff artifact chunks only to pinned desktop members and hides refusal details', async () => {
@@ -12760,10 +12824,11 @@ describe('annex-server', () => {
       const { port } = await startAndPair();
       vi.mocked(projectStore.list).mockReturnValue([{ id: 'test-project', name: 'Test', path: '/test/project' }] as any);
       vi.mocked(agentConfigModule.listDurable).mockReturnValue([{ id: 'a', name: 'agent', color: 'blue', createdAt: '2026-01-01' }] as any);
-      const route = '/api/v1/mobile/agents/a/attachments/att_reference?sessionId=s';
+      const ref = 'att_00000000-0000-4000-8000-000000000001';
+      const route = `/api/v1/mobile/agents/a/attachments/${ref}?sessionId=s`;
       vi.mocked(readSentFile).mockResolvedValueOnce({ version: 1, status: 'missing' });
       expect((await request(port, 'GET', route)).status).toBe(404);
-      expect(readSentFile).toHaveBeenLastCalledWith('a', 'att_reference', 's', false, expect.any(Function));
+      expect(readSentFile).toHaveBeenLastCalledWith('a', ref, 's', false, expect.any(Function));
       vi.mocked(readSentFile).mockImplementationOnce(async () => {
         vi.mocked(annexPeers.getPeer).mockReturnValue(undefined);
         return { version: 1, status: 'available', attachment: { private: 'must not be returned' } } as any;
@@ -12771,6 +12836,32 @@ describe('annex-server', () => {
       const revoked = await request(port, 'GET', route);
       expect(revoked.status).toBe(403);
       expect(JSON.parse(revoked.body)).toEqual({ version: 1, status: 'refused' });
+      vi.mocked(projectStore.list).mockReturnValue([]);
+      vi.mocked(agentConfigModule.listDurable).mockReturnValue([]);
+    });
+
+    it('returns every sent-file HTTP status and rejects invalid queries before reading', async () => {
+      const { port } = await startAndPair();
+      vi.mocked(projectStore.list).mockReturnValue([{ id: 'test-project', name: 'Test', path: '/test/project' }] as any);
+      vi.mocked(agentConfigModule.listDurable).mockReturnValue([{ id: 'a', name: 'agent', color: 'blue', createdAt: '2026-01-01' }] as any);
+      const ref = 'att_00000000-0000-4000-8000-000000000001';
+      const route = `/api/v1/mobile/agents/a/attachments/${ref}`;
+      const attachment: import('../../shared/chat').ChatFileAttachment = { version: 1, ref, sessionId: 's', name: 'a.txt', kind: 'text', mimeType: 'text/plain', size: 3, availability: 'available', expiresAt: '2099-01-01T00:00:00.000Z' };
+      for (const [status, expected] of [['available', 200], ['missing', 404], ['expired', 410], ['changed', 409], ['unsupported', 415], ['too_large', 413], ['unreadable', 503], ['refused', 403], ['busy', 429]] as const) {
+        const body = status === 'available' ? { version: 1 as const, status, attachment } : { version: 1 as const, status };
+        vi.mocked(readSentFile).mockResolvedValueOnce(body);
+        const response = await request(port, 'GET', route + '?sessionId=s&preview=1');
+        expect(response.status, status).toBe(expected);
+        expect(JSON.parse(response.body)).toEqual(body);
+      }
+      expect(readSentFile).toHaveBeenLastCalledWith('a', ref, 's', true, expect.any(Function));
+      const calls = vi.mocked(readSentFile).mock.calls.length;
+      for (const query of ['preview=1', 'sessionId=s&sessionId=other', 'sessionId=s&preview=0', 'sessionId=s&unknown=1']) {
+        const response = await request(port, 'GET', route + '?' + query);
+        expect(response.status).toBe(400);
+        expect(JSON.parse(response.body)).toEqual({ version: 1, error: 'invalid_query' });
+      }
+      expect(readSentFile).toHaveBeenCalledTimes(calls);
       vi.mocked(projectStore.list).mockReturnValue([]);
       vi.mocked(agentConfigModule.listDurable).mockReturnValue([]);
     });
@@ -13002,7 +13093,7 @@ describe('annex-server', () => {
      * A control connection this machine opened to MEMBER (so this machine is the target), with hellos exchanged.
      * `ask` sends a request frame as MEMBER would and resolves with the answer frame.
      */
-    function targetLink(pin = MEMBER.tlsCertificateFingerprint, machine = MEMBER.fingerprint) {
+    function targetLink(pin = MEMBER.tlsCertificateFingerprint, machine = MEMBER.fingerprint, offered = ['request', 'subscribe', 'ws-control'], selected?: string[]) {
       const ws = Object.assign(new EventEmitter(), {
         readyState: 1, sent: [] as any[], bufferedAmount: 0,
         send(data: string, cb?: () => void) { this.sent.push(JSON.parse(data)); if (cb) queueMicrotask(cb); },
@@ -13010,8 +13101,8 @@ describe('annex-server', () => {
         close: vi.fn(function (this: { readyState: number }) { this.readyState = 3; }),
       });
       annexControl._attachForTesting(ws as never, machine, pin, 'out');
-      annexControl._sendHelloForTesting(machine);
-      ws.emit('message', Buffer.from(JSON.stringify({ v: 1, type: 'hello', features: ['request', 'subscribe', 'ws-control'] })), false);
+      annexControl._sendHelloForTesting(machine, selected);
+      ws.emit('message', Buffer.from(JSON.stringify({ v: 1, type: 'hello', features: offered })), false);
       const send = (method: string, path: string, body: unknown, id: string) =>
         ws.emit('message', Buffer.from(JSON.stringify({ v: 1, type: 'request', id, method, path, ...(body !== undefined && { body: JSON.stringify(body), headers: { 'content-type': 'application/json' } }) })), false);
       const cancel = (id: string) => ws.emit('message', Buffer.from(JSON.stringify({ v: 1, type: 'cancel', id })), false);
@@ -13026,6 +13117,63 @@ describe('annex-server', () => {
       };
       return { ws, ask, send, cancel };
     }
+
+    describe('guarded group write control route', () => {
+      const route = '/api/v1/network/group-projects/write';
+      const body = { v: 1, writes: [] };
+
+      it('classifies only the registered POST and never replays its completed body', async () => {
+        const network = await import('./group-project-network');
+        vi.mocked(annexPeers.listPeers).mockReturnValue([MEMBER]);
+        await startAndPair(); const link = targetLink(), id = 'group-once-' + ++nextId;
+        vi.mocked(network.receiveGroupProjectWrites).mockResolvedValueOnce({ v: 1, results: [{ id: 'fixture', status: 'applied', seq: 1, result: 'PRIVATE_GROUP_RESPONSE' }] });
+        expect(annexServer.resolveAnnexHttpRoute('POST', route)?.responseClass).toBe('guarded-group-write');
+        for (const kind of ['sync', 'changed', 'create', 'create-capabilities', 'roster']) expect(annexServer.resolveAnnexHttpRoute('POST', `/api/v1/network/group-projects/${kind}`)?.responseClass).toBeUndefined();
+        for (const spelling of [route + '/', route + '?x=1', route.replace('write', 'wr%69te')]) expect(annexServer.resolveAnnexHttpRoute('POST', spelling)).toBeUndefined();
+        expect(annexServer.resolveAnnexHttpRoute('GET', route)).toBeUndefined();
+        const first = await link.ask('POST', route, body, id);
+        expect(first.status).toBe(200); expect(JSON.stringify(first)).toContain('PRIVATE_GROUP_RESPONSE');
+        current = { ...MEMBER, pairedAt: 'same-pin-replacement' };
+        expect(await link.ask('POST', route, body, id)).toEqual({ error: 'replay_unavailable' });
+        expect((await link.ask('POST', route, { v: 1, writes: [{}] }, id)).status).toBe(409);
+        expect(network.receiveGroupProjectWrites).toHaveBeenCalledTimes(1);
+      });
+
+      it('checks the original effective pairing at final rawSend after an earlier modeled effect', async () => {
+        const network = await import('./group-project-network');
+        vi.mocked(annexPeers.listPeers).mockReturnValue([MEMBER]);
+        await startAndPair(); const link = targetLink(), id = 'group-publish-' + ++nextId;
+        let effects = 0, retire = true;
+        vi.mocked(network.receiveGroupProjectWrites).mockImplementationOnce(async () => {
+          effects++; return { v: 1, results: [{ id: 'fixture', status: 'applied', seq: 1, result: 'PRIVATE_GROUP_RESPONSE' }] };
+        });
+        Object.defineProperty(link.ws, 'bufferedAmount', { get: () => { if (retire) { retire = false; current = { ...MEMBER, pairedAt: 'same-pin-replacement' }; } return 0; } });
+        expect(await link.ask('POST', route, body, id)).toEqual({ error: 'authorization_revoked' });
+        expect(effects).toBe(1);
+        expect(JSON.stringify(link.ws.sent)).not.toContain('PRIVATE_GROUP_RESPONSE');
+        expect(await link.ask('POST', route, body, id)).toEqual({ error: 'replay_unavailable' });
+        expect(effects).toBe(1);
+      });
+
+      it('cancels a pending actual reverse route before its modeled native effect', async () => {
+        const network = await import('./group-project-network');
+        vi.mocked(annexPeers.listPeers).mockReturnValue([MEMBER]);
+        await startAndPair(); const link = targetLink(), id = 'group-cancel-' + ++nextId;
+        let release!: () => void, done!: () => void, effects = 0;
+        const finished = new Promise<void>(resolve => { done = resolve; });
+        vi.mocked(network.receiveGroupProjectWrites).mockImplementationOnce(async (_machine, _body, authority) => {
+          try { await new Promise<void>(resolve => { release = resolve; }); authority!.assertRequest(); effects++; return { v: 1, results: [] }; }
+          finally { done(); }
+        });
+        link.send('POST', route, body, id);
+        await vi.waitFor(() => expect(release).toBeTypeOf('function'));
+        link.cancel(id); await new Promise<void>(resolve => setImmediate(resolve));
+        release(); await finished;
+        expect(effects).toBe(0);
+        await vi.waitFor(async () => expect(await annexControl._seenShapeForTesting({ fingerprint: MEMBER.fingerprint, pin: MEMBER.tlsCertificateFingerprint }, { method: 'POST', path: route, body: JSON.stringify(body), headers: { 'content-type': 'application/json' } }, id)).toEqual(['kind']));
+        expect(await link.ask('POST', route, body, id)).toEqual({ error: 'replay_unavailable' });
+      });
+    });
 
     it('project catalog Ask keeps one target in the human queue, continues explicitly after normal response completion, and never replays a consumed GET', async () => {
       const machine = Array(16).fill('c0').join(':');
@@ -13696,8 +13844,8 @@ describe('annex-server', () => {
       });
 
       /** A connection where MEMBER agreed to subscribe; `events()` is what it has received, as /ws frames. */
-      function subscribed() {
-        const link = targetLink();
+      function subscribed(offered?: string[], selected?: string[]) {
+        const link = targetLink(undefined, undefined, offered, selected);
         const id = `sub-${++nextId}`;
         link.ws.emit('message', Buffer.from(JSON.stringify({ v: 1, type: 'subscribe', id })), false);
         const frames = () => link.ws.sent.filter((m) => m.type === 'event' && m.id === id).map((m) => m.frame);
@@ -13707,6 +13855,107 @@ describe('annex-server', () => {
         const client = (frame: Record<string, unknown>) => link.ws.emit('message', Buffer.from(JSON.stringify({ v: 1, type: 'client', id, frame })), false);
         return { ...link, id, frames, ended, virtual, client };
       }
+
+      it.each([false, true])('K stream scope direct privacy: opt-in=%s', async optedIn => {
+        const { port } = await startAndPair();
+        const accepted = new Promise<{ ws: import('ws').WebSocket; sent: ReturnType<typeof vi.spyOn> }>(resolve => {
+          annexServer._testing.wss!.once('connection', ws => resolve({ ws, sent: vi.spyOn(ws, 'send') }));
+        });
+        const socket = tlsLib.connect({ host: '127.0.0.1', port, rejectUnauthorized: false, ...suiteCredentials() }, () => {
+          socket.write([`GET /ws${optedIn ? '?streamScope=1' : ''} HTTP/1.1`, 'Host: 127.0.0.1', 'Connection: Upgrade', 'Upgrade: websocket',
+            'Sec-WebSocket-Version: 13', `Sec-WebSocket-Key: ${Buffer.from('K-temporary-fixture').toString('base64')}`, '', ''].join('\r\n'));
+        });
+        try {
+          const { ws, sent } = await accepted;
+          const frames = () => sent.mock.calls.map(call => JSON.parse(String(call[0])));
+          await vi.waitFor(() => expect(frames()[0]).toMatchObject({ type: 'snapshot' })); await nextTurn();
+          const scopes = frames().filter(frame => frame.type === 'annex:stream-scope'); expect(scopes).toHaveLength(optedIn ? 1 : 0);
+          if (optedIn) {
+            expect(frames().findIndex(frame => frame.type === 'annex:stream-scope')).toBeGreaterThan(0);
+            expect(JSON.stringify(mockBroadcastToAllWindows.mock.calls)).not.toContain(scopes[0].payload.token);
+          }
+          ws.emit('close');
+        } finally { socket.destroy(); }
+      });
+
+      it('B1 invalid or retired stream capability maps to a static transport retirement 403', async () => {
+        await startAndPair(); const sub = subscribed(['request', 'subscribe', 'ws-control', 'stream-scope']);
+        await vi.waitFor(() => expect(sub.frames().some(frame => frame.type === 'annex:stream-scope')).toBe(true));
+        const answer = await sub.ask('POST', '/api/v1/terminals/shell/file-drops', { version: 1, connection: 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa', files: [] });
+        expect(answer).toMatchObject({ status: 403, body: { error: 'terminal_drop_transport_retired' } });
+        expect(terminalDropHostFixture.operations.begin).not.toHaveBeenCalled(); expect(ptyManagerModule.write).not.toHaveBeenCalled();
+      });
+      it('B1 abandons a begin admission if its original reverse request retires before the reply', async () => {
+        await startAndPair(); const sub = subscribed(['request', 'subscribe', 'ws-control', 'stream-scope']);
+        await vi.waitFor(() => expect(sub.frames().some(frame => frame.type === 'annex:stream-scope')).toBe(true));
+        const scope = sub.frames().find(frame => frame.type === 'annex:stream-scope').payload.token;
+        vi.mocked(ptyManagerModule.processIdentity).mockReturnValue('original-pty');
+        const admission = { version: 1, operation: 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa', admission: 'a'.repeat(64) };
+        let finish!: () => void;
+        terminalDropHostFixture.operations.begin.mockImplementation(async (_owner, _manifest, target) => { target.current(); await new Promise<void>(resolve => { finish = resolve; }); return admission; });
+        const id = `K-undeliverable-${++nextId}`;
+        sub.send('POST', '/api/v1/terminals/shell/file-drops', { version: 1, connection: scope, files: [] }, id);
+        await vi.waitFor(() => expect(finish).toBeTypeOf('function')); sub.cancel(id); finish();
+        await vi.waitFor(() => expect(terminalDropHostFixture.operations.abandon).toHaveBeenCalledWith(expect.any(String), admission));
+        expect(sub.ws.sent.some(frame => frame.id === id && frame.type === 'response' && frame.status === 200)).toBe(false);
+        expect(ptyManagerModule.write).not.toHaveBeenCalled();
+      });
+
+      it.each(['current', 'other-shell-owner', 'replaced-pty', 'retired-stream'] as const)('K file-drop route binds the exact scope, shell owner and PTY before insertion: %s', async mode => {
+        await startAndPair();
+        const sub = subscribed(['request', 'subscribe', 'ws-control', 'stream-scope']);
+        await vi.waitFor(() => expect(sub.frames().some(frame => frame.type === 'annex:stream-scope')).toBe(true));
+        const scope = sub.frames().find(frame => frame.type === 'annex:stream-scope').payload.token;
+        const operation = 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa', admission = { version: 1 as const, operation, admission: 'a'.repeat(64) };
+        const shell = 'K-owned-shell', originalPty = 'original-pty';
+        vi.mocked(ptyManagerModule.processIdentity).mockReturnValue(originalPty);
+        const originalSocket = sub.virtual()[0];
+        annexServer._testing.shellOwners.set(shell, mode === 'other-shell-owner' ? {} as never : originalSocket);
+        let target: import('./terminal-file-drop').TerminalDropTarget | undefined;
+        terminalDropHostFixture.operations.begin.mockImplementation(async (_owner, _manifest, captured) => { target = captured; captured.current(); return admission; });
+        terminalDropHostFixture.operations.commit.mockImplementation(async (_owner, _admission, current) => {
+          current(); target!.insert("\x1b[200~'/host/generated/file-1'\x1b[201~", () => {});
+          return { version: 1, operation, state: 'inserted', files: 1 };
+        });
+        terminalDropHostFixture.operations.status.mockReturnValue({ version: 1, operation, state: 'inserted', files: 1 });
+        try {
+          const begun = await sub.ask('POST', `/api/v1/terminals/${shell}/file-drops`, { version: 1, connection: scope, files: [{ name: 'safe.txt', bytes: 1, digest: 'a'.repeat(64) }] });
+          if (mode === 'other-shell-owner') { expect(begun.status).toBe(403); expect(ptyManagerModule.write).not.toHaveBeenCalled(); return; }
+          expect(begun).toMatchObject({ status: 200, headers: { 'cache-control': 'no-store' }, body: admission });
+          if (mode === 'replaced-pty') vi.mocked(ptyManagerModule.processIdentity).mockReturnValue('replacement-pty');
+          if (mode === 'retired-stream') originalSocket.emit('close');
+          // A new HTTP/control request cannot replace the original WS/PTY witness captured by begin.
+          const reply = await sub.ask('POST', `/api/v1/terminal-file-drops/${operation}/commit`, { version: 1, admission: admission.admission });
+          if (mode === 'current') {
+            expect(reply).toMatchObject({ status: 200, body: { state: 'inserted' } });
+            expect(ptyManagerModule.write).toHaveBeenCalledExactlyOnceWith(shell, "\x1b[200~'/host/generated/file-1'\x1b[201~");
+            const before = vi.mocked(ptyManagerModule.write).mock.calls.length;
+            expect(await sub.ask('GET', `/api/v1/terminal-file-drops/${operation}/status`)).toMatchObject({ status: 200, body: { state: 'inserted' } });
+            expect(ptyManagerModule.write).toHaveBeenCalledTimes(before);
+          } else { expect(reply.status).not.toBe(200); expect(ptyManagerModule.write).not.toHaveBeenCalled(); }
+        } finally { annexServer._testing.shellOwners.delete(shell); }
+      });
+
+      // Source-pinned N−1 set at aa6475928 (onHello line 827); these are inert source/fixture peers, not binary builds.
+      const priorFeatures = ['request', 'subscribe', 'ws-control', 'bulk', 'capacity-providers', 'snapshot-versions', 'delete-review-mode'];
+      it.each([
+        { label: 'N−1 known set', selected: undefined, offered: priorFeatures, receives: false },
+        { label: 'offered but unselected', selected: [...priorFeatures, 'stream-scope'], offered: priorFeatures, receives: false },
+        { label: 'negotiated', selected: undefined, offered: [...priorFeatures, 'stream-scope'], receives: true },
+      ])('K stream scope reverse privacy: $label', async ({ offered, selected, receives }) => {
+        await startAndPair();
+        const sub = subscribed(offered, selected);
+        await vi.waitFor(() => expect(sub.frames()[0]).toMatchObject({ type: 'snapshot' }));
+        await nextTurn();
+        const scopes = sub.frames().filter(frame => frame.type === 'annex:stream-scope');
+        expect(scopes).toHaveLength(receives ? 1 : 0);
+        if (receives) {
+          expect(sub.frames().indexOf(scopes[0])).toBeGreaterThan(0);
+          expect(scopes[0]).toEqual({ type: 'annex:stream-scope', payload: { version: 1, token: expect.stringMatching(/^[a-f0-9-]{36}$/) } });
+          const prior = mockBroadcastToAllWindows.mock.calls.map(call => JSON.stringify(call));
+          expect(prior.some(call => call.includes(scopes[0].payload.token))).toBe(false);
+        }
+      });
 
       it('serves a fresh snapshot first, then live events with their seq, as a /ws socket from it would get them', async () => {
         await startAndPair();

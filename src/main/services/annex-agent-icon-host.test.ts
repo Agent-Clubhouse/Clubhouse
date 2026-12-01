@@ -33,14 +33,14 @@ describe('parseAgentIconChange', () => {
   ])('refuses %s', (_name, raw, code) => { expect(() => parseAgentIconChange(raw)).toThrow(code); });
 });
 
-function host(agent: Record<string, unknown> = { id: 'agent', createdAt: 'then', icon: 'agent.png' }, running = false) {
+function host(agent: Record<string, unknown> = { id: 'agent', createdAt: 'then', icon: 'agent.png' }, running = false, decodes = true) {
   const state = { agent: { ...agent } as Record<string, unknown>, image: 'data:image/png;base64,OLD' as string | null };
   const save = vi.fn(async (_p: string, id: string) => { state.agent.icon = `${id}.png`; state.image = 'data:image/png;base64,NEW'; return `${id}.png`; });
   const remove = vi.fn(async () => { delete state.agent.icon; state.image = null; });
   const deps = {
     projects: async () => ({ projects: [{ id: 'project', name: 'P', path: '/host/project' }], readable: true }),
     agents: async () => ({ agents: [state.agent], readable: true }),
-    running: () => running, readIcon: async () => state.image, save, remove,
+    running: () => running, readIcon: async () => state.image, save, remove, decodes: () => decodes,
   } as unknown as Partial<AgentIconHostDeps>;
   const onSettled = vi.fn();
   return { ...createAnnexAgentIcons(onSettled, deps), state, save, remove, onSettled };
@@ -64,7 +64,17 @@ describe('agent icon host', () => {
     await h.operations.submit('o', commit(admission), current);
     expect(await settle(h, admission.operation)).toMatchObject({ applied: true, subject: target });
     expect(h.save).toHaveBeenCalledExactlyOnceWith('/host/project', 'agent', image);
-    expect(h.onSettled).toHaveBeenCalledTimes(1);
+    expect(h.onSettled).toHaveBeenCalledExactlyOnceWith(target);
+  });
+  it('refuses an upload Electron cannot decode, before anything is saved or settled', async () => {
+    // Well-formed signature and header, but the rest does not decode (truncated, no IEND).
+    const h = host(undefined, false, false); const view = await h.read(target, current);
+    await expect(h.operations.admit('o', { target, revision: view.revision, action: 'set', image: dataUrl(png()) }, current)).rejects.toThrow('agent_icon_invalid_image');
+    expect(h.save).not.toHaveBeenCalled(); expect(h.onSettled).not.toHaveBeenCalled();
+  });
+  it('does not decode for a remove', async () => {
+    const h = host(undefined, false, false); const view = await h.read(target, current);
+    await expect(h.operations.admit('o', { target, revision: view.revision, action: 'remove' }, current)).resolves.toMatchObject({ summary: { action: 'remove' } });
   });
   it('removes the image through the local remover', async () => {
     const h = host(); const view = await h.read(target, current);

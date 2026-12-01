@@ -2,6 +2,7 @@ import { beforeEach, describe, expect, it } from 'vitest';
 import { _forgetAppendedNotesForTest, _forgetSentPermissionsForTest, isIncompletePermission } from './annex-chat-bounds';
 import { CHAT_PAGE_MAX_BYTES, PENDING_MINIMAL_MAX_BYTES, buildChatPage } from './annex-chat-pages';
 import { remoteChatEvent } from './annex-chat-echo';
+import attachmentContract from '../../../test/fixtures/annex-mobile/file-attachments-v1.json';
 
 const MIB = 1024 * 1024;
 const envelope = (seq: number, type: string, data: object) => ({ v: 1, type, agentId: 'a', sessionId: 's', seq, ts: Date.now() + 1000, data }) as any;
@@ -195,6 +196,17 @@ describe('a chat page', () => {
       expect(shown).toMatchObject({ seq: 4, type: 'user_message', data: { messageId: 'critical-queued', source: 'user', delivery: 'queued', truncated: {} } });
       expect(shown.data.content).toHaveLength(10);
       expect(shown.data.content[0].text).toContain('omitted');
+    });
+
+    it('keeps a complete attachment descriptor when a queued echo must shorten its long strings', () => {
+      const attachment = { ...attachmentContract.descriptors[0], name: '界'.repeat(200) };
+      const content = [...Array.from({ length: 24 }, () => ({ type: 'text', text: 't'.repeat(64 * 1024) })),
+        { type: 'file', path: '/private/staging.txt', name: attachment.name, attachment }];
+      const result = build([row({ content })], [question(9, 'p'.repeat(CHAT_PAGE_MAX_BYTES - 28 * 1024))]);
+      expect(result.ok).toBe(true);
+      const [shown] = JSON.parse((result as any).body).events;
+      expect(shown.data.truncated).toBeDefined();
+      expect(shown.data.content.at(-1).attachment).toEqual(attachment);
     });
 
     it('keeps queuedWith and routed parts on a shortened join', () => {

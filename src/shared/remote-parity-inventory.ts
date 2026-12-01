@@ -145,6 +145,7 @@ export const REMOTE_PARITY_INVENTORY: Readonly<Record<string, ParityEntry>> = {
   "agent:remove-disposed-many": legacy,
   "agent:report-dispose-decision": {"kind":"remote","equivalent":{"command":"helper.decline"},"reason":"Existing human UI command on the target host."},
   "agent:configs-changed": legacy,
+  "agent:icon-changed": {"kind":"host-only","reason":"Main-to-window event that makes the host re-read an agent icon after a paired computer set or removed it; it is not a request."},
   "agent:helper-start-request": legacy,
   "agent:helper-start-requests-closed": legacy,
   "agent:list-helper-start-requests": legacy,
@@ -583,6 +584,7 @@ export const REMOTE_PARITY_INVENTORY: Readonly<Record<string, ParityEntry>> = {
   "group-project:set-scope": legacy,
   "group-project:dismiss-refusals": legacy,
   "group-project:get-operations": legacy,
+  "group-project:dismiss-unknown": { kind: 'host-only', reason: 'Person-only archival of local uncertain outbox status; requires the original main window/frame and never sends an operation. No agent or Annex command.' },
   "group-project:operations-changed": legacy,
   "group-project:get-bulletin-digest": legacy,
   "group-project:get-topic-messages": legacy,
@@ -756,6 +758,11 @@ export const REMOTE_PARITY_INVENTORY: Readonly<Record<string, ParityEntry>> = {
   "telemetry:renderer-ready": legacy,
   "telemetry:get-state": legacy,
   "telemetry:state-changed": legacy,
+  "annex-client:terminal-drop-capture": { kind: 'n/a', reason: 'Captures the original local physical window and main-owned stream before browser hashing; no remote operation or host token is returned.' },
+  "annex-client:terminal-drop-begin": { kind: 'remote', equivalent: { route: { method: 'POST', path: '/api/v1/terminals/terminal/file-drops' } }, reason: 'Original stream-bound controller byte batch admission.' },
+  "annex-client:terminal-drop-chunk": { kind: 'remote', equivalent: { route: { method: 'POST', path: '/api/v1/terminal-file-drops/operation/chunks' } }, reason: 'Bounded bytes for the original admitted terminal batch.' },
+  "annex-client:terminal-drop-commit": { kind: 'remote', equivalent: { route: { method: 'POST', path: '/api/v1/terminal-file-drops/operation/commit' } }, reason: 'One quoted insertion into the original terminal incarnation.' },
+  "annex-client:terminal-drop-status": { kind: 'remote', equivalent: { route: { method: 'GET', path: '/api/v1/terminal-file-drops/operation/status' } }, reason: 'Read-only original-owner outcome reconciliation.' },
 };
 
 type ApprovalClass = GrantRequest['kind'] | Extract<keyof GrantRequest, `${string}Review`> | 'update' | `helper-${MobileHelperRequest['kind']}` | 'chat-permission' | 'chat-question';

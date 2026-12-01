@@ -150,7 +150,7 @@ import { applyProjectStateChange, flushProjectStateForTests, getProjectState, hy
 import type { ReplicaNetworkOptions } from '../../src/main/services/replica-network';
 import { withSettingsSurface } from '../../src/main/services/settings-audit';
 import { effectiveAgentGrants, setAgentGrant } from '../../src/main/services/agent-grants-service';
-import { dropGrantRequestsFor, listGrantRequests, recordGrantRequest } from '../../src/main/services/grant-requests';
+import { dropGrantRequestsFor, listGrantRequests, recordGrantRequest, takeGrantRequest, finishGrantAnswer } from '../../src/main/services/grant-requests';
 import { dropStartRequestsFor, listStartRequests, recordStartRequest } from '../../src/main/services/helper-start-requests';
 import { grantGroupProjectRole } from '../../src/main/services/group-project-roles';
 import { handoffHost, localHandoffAgent, startHandoffs, stopHandoffs } from '../../src/main/services/handoff-host';
@@ -666,6 +666,12 @@ export async function createInventoryPeer(alias: string) {
       }
     },
     networkGrantAsks() { return listGrantRequests().filter(request => request.toolName?.startsWith('group_project.')); },
+    /** Inert fixture human answer: the real existing queue, never a saved grant edit. */
+    networkAnswerGrant(requestId: string) {
+      const request = listGrantRequests().find(row => row.requestId === requestId && row.kind === 'call' && row.toolName?.startsWith('group_project.'));
+      if (!request) throw new Error('The original group review is unavailable.');
+      takeGrantRequest(requestId, true); finishGrantAnswer(requestId);
+    },
     networkFlushWrites() { if (!remote) throw new Error('Inventory peer is not configured'); return groupProjectHost.flushOutbox(remote.fingerprint); },
     networkRoster(id: string) { return groupProjectRoster.describe(id); },
     async controllerGroup(input: {

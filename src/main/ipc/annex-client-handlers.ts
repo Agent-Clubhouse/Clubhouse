@@ -23,6 +23,7 @@ import type { RemoteFileRequest } from '../../shared/annex-files';
 import { parseRelationshipAction, parseRelationshipAdmission, parseRelationshipSelection } from '../../shared/remote-relationships';
 import { parseSoundPackImport } from '../services/sound-pack-import-model';
 import type { SoundPackImportCommit } from '../../shared/remote-sound-pack-import';
+import type { LocalTerminalDropIntent, TerminalDropManifest, TerminalDropAdmission } from '../../shared/terminal-file-drop';
 import { parseAgentHelperTemplateChange } from '../services/annex-agent-helper-template';
 import { isAgentHelperTemplateTarget, isAgentHelperTemplateAdmission } from '../../shared/remote-agent-helper-template';
 import { isAgentIconTarget, AGENT_ICON_LIMITS } from '../../shared/remote-agent-icon';
@@ -747,5 +748,34 @@ export function registerAnnexClientHandlers(): void {
       current(); return result;
     } finally { event.sender.off('destroyed', retire); event.sender.off('did-start-navigation', retire); }
   });
+
+  const terminalDropWindows = new WeakSet<Electron.WebContents>();
+  const terminalDropWindow = (event: Electron.IpcMainInvokeEvent, host: unknown): number => {
+    const window = BrowserWindow.fromWebContents(event.sender);
+    if (!window || window.isDestroyed() || !event.senderFrame || event.senderFrame !== event.sender.mainFrame) throw new Error('terminal_drop_human_window_required');
+    stringArg({ minLength: 1, maxLength: 256 })(host, 'host');
+    if (!terminalDropWindows.has(event.sender)) {
+      terminalDropWindows.add(event.sender);
+      const id = event.sender.id;
+      const retire = () => annexClient.retireTerminalDropWindow(id);
+      event.sender.once('destroyed', retire);
+      event.sender.on('did-start-navigation', retire);
+    }
+    return event.sender.id;
+  };
+  ipcMain.handle(IPC.ANNEX_CLIENT.TERMINAL_DROP_CAPTURE, (event, host: string, terminal: string) => {
+    const window = terminalDropWindow(event, host); stringArg({ minLength: 1, maxLength: 256 })(terminal, 'terminal');
+    return annexClient.captureTerminalDrop(window, host, terminal);
+  });
+  ipcMain.handle(IPC.ANNEX_CLIENT.TERMINAL_DROP_BEGIN, (event, host: string, terminal: string, intent: LocalTerminalDropIntent, manifest: TerminalDropManifest) => {
+    const window = terminalDropWindow(event, host); stringArg({ minLength: 1, maxLength: 256 })(terminal, 'terminal');
+    return annexClient.beginTerminalDrop(window, host, terminal, intent, manifest);
+  });
+  ipcMain.handle(IPC.ANNEX_CLIENT.TERMINAL_DROP_CHUNK, (event, host: string, admission: TerminalDropAdmission, index: number, offset: number, data: string) =>
+    annexClient.appendTerminalDrop(terminalDropWindow(event, host), host, admission, index, offset, data));
+  ipcMain.handle(IPC.ANNEX_CLIENT.TERMINAL_DROP_COMMIT, (event, host: string, admission: TerminalDropAdmission) =>
+    annexClient.commitTerminalDrop(terminalDropWindow(event, host), host, admission));
+  ipcMain.handle(IPC.ANNEX_CLIENT.TERMINAL_DROP_STATUS, (event, host: string, operation: string) =>
+    annexClient.terminalDropStatus(terminalDropWindow(event, host), host, operation));
 
 }

@@ -1921,13 +1921,15 @@ lookup/read falls back to filename-only blocks and does not hold later chat even
 have no descriptor keep the filename fallback and acquire no guessed reference.
 References expire 30 days after capture. The host retains at most 1,000 private
 reference records, evicting oldest records before admitting another; an evicted
-reference is `missing`. Metadata is stored with owner-only permissions and no
-source path, file bytes or digest is sent in descriptors or telemetry.
+reference is `missing`. Each new capture also prunes records older than the
+30-day retention period, even below the count cap. Metadata is stored with
+owner-only permissions and no source path, file bytes or digest is sent in
+descriptors or telemetry.
 
 `GET /api/v1/mobile/agents/{agentId}/attachments/{ref}?sessionId={sessionId}`
 returns `{version:1,status:"available",attachment}`. Add `preview=1` to request
-`preview: {text?,base64?,truncated}`. Text stops at 512 KiB; binary previews stop
-at 8 MiB. Source inspection is at most 20 MiB, with two concurrent reads on the
+`preview: {text?,base64?,truncated}`. Text stops at a complete UTF-8 boundary within
+512 KiB; binary previews stop at 8 MiB. Source inspection is at most 20 MiB, with two concurrent reads on the
 host; nothing falls back to an unbounded read. Preview bytes and the verified
 digest come from the same bounded open-file read. The source's identity is
 checked after reading. Ordinary file links retain the existing `/link` and
