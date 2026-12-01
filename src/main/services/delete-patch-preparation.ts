@@ -134,7 +134,7 @@ export class DeletePatchPreparation {
               for (const output of outputs) {
                 const artifact = await this.ports.store.publish(intent.owner, {
                   operationEpoch: intent.epoch, intentId: digest(JSON.stringify([intent.id, row.target.projectId, row.target.agentId, output.format])),
-                  reviewedDigest, worktreeVersion: row.generated.version,
+                  reviewedDigest, worktreeVersion: row.generated.version, output: { format: output.format, target: { ...row.target } },
                 }, output.data, check);
                 check();
                 if (artifact.sha256 !== output.sha256 || artifact.bytes !== output.data.length) throw new PatchPreparationError('patch_retained_bytes_mismatch');

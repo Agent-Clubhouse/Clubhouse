@@ -8,6 +8,7 @@ import { constants, lstatSync, type Stats } from 'node:fs';
 import * as path from 'node:path';
 import { createHash, randomUUID } from 'node:crypto';
 import { performance } from 'node:perf_hooks';
+import { isDeletePatchArtifactLabel, type DeletePatchArtifactLabel, type LocalDeletePatchEntry } from '../../shared/delete-patch-recovery';
 
 export const DELETE_PATCH_LIMITS = {
   artifactBytes: 64 * 1024 * 1024,
@@ -20,7 +21,7 @@ export const DELETE_PATCH_LIMITS = {
 
 /** Main-owned effective identity. Alias/lastSeen are intentionally absent. */
 export interface PatchArtifactOwner { host: string; requester: string; pairing: string }
-export interface PatchArtifactBinding { operationEpoch: string; intentId: string; reviewedDigest: string; worktreeVersion: string }
+export interface PatchArtifactBinding { operationEpoch: string; intentId: string; reviewedDigest: string; worktreeVersion: string; output?: DeletePatchArtifactLabel }
 export interface PatchArtifactReference { id: string; bytes: number; sha256: string; expiresAt: number }
 export type PatchArtifactStatus = { state: 'available'; artifact: PatchArtifactReference }
   | { state: 'unknown' | 'expired' };
@@ -106,7 +107,8 @@ export class DeletePatchArtifacts {
   private binding(value: PatchArtifactBinding) {
     if (!value || typeof value.intentId !== 'string' || !value.intentId || value.intentId.length > 256
       || typeof value.operationEpoch !== 'string' || !value.operationEpoch || value.operationEpoch.length > 256
-      || !digestPattern.test(value.reviewedDigest) || !digestPattern.test(value.worktreeVersion)) fail('invalid_artifact_binding');
+      || !digestPattern.test(value.reviewedDigest) || !digestPattern.test(value.worktreeVersion)
+      || value.output !== undefined && !isDeletePatchArtifactLabel(value.output)) fail('invalid_artifact_binding');
   }
   private regular(s: Stats) {
     if (!s.isFile() || s.isSymbolicLink() || s.nlink !== 1
@@ -283,7 +285,7 @@ export class DeletePatchArtifacts {
     // Detach caller-mutable input before the first await; one bounded copy per admitted call.
     if (this.queued) fail('artifact_publication_busy');
     const copy = Buffer.from(bytes);
-    const pinnedBinding = { operationEpoch: binding.operationEpoch, intentId: binding.intentId, reviewedDigest: binding.reviewedDigest, worktreeVersion: binding.worktreeVersion };
+    const pinnedBinding = { operationEpoch: binding.operationEpoch, intentId: binding.intentId, reviewedDigest: binding.reviewedDigest, worktreeVersion: binding.worktreeVersion, ...(binding.output && { output: structuredClone(binding.output) }) };
     return this.run(async () => {
       current();
       if ([...this.expired.values()].some(r => r.owner === ownerKey && r.epoch === pinnedBinding.operationEpoch && r.intentId === pinnedBinding.intentId)) fail('artifact_expired');
@@ -358,12 +360,40 @@ export class DeletePatchArtifacts {
       return { state: 'available', artifact: this.reference(r) };
     });
   }
-  async read(owner: PatchArtifactOwner, id: string, offset: number, length: number, current: PatchArtifactAuthority): Promise<{ data: Buffer; artifact: PatchArtifactReference; offset: number; eof: boolean }> {
+  /** Local host-human recovery is a distinct read path, never a fabricated remote owner.
+   * The main-frame handler must capture and recheck its original human window.
+   * This service is not yet registered on any IPC or network surface.
+   */
+  async listForLocalHuman(current: PatchArtifactAuthority): Promise<LocalDeletePatchEntry[]> {
+    current();
+    return this.run(async () => {
+      current(); const visible: RecordState[] = [];
+      for (const record of this.records.values()) {
+        if (record.state !== 'available') continue;
+        await this.privateDirectory(this.directory(record.id));
+        await this.contents(record, 0, 0);
+        if (this.liveAtReturn(record, current)) visible.push(record);
+      }
+      // A prior entry can expire while the last entry's awaited validation runs.
+      current(); this.assertStorage();
+      return visible.filter(record => this.liveAtReturn(record, current)).map(record => ({
+        artifact: this.reference(record), ...(record.binding.output && { output: structuredClone(record.binding.output) }),
+      }));
+    });
+  }
+  async readForLocalHuman(id: string, offset: number, length: number, current: PatchArtifactAuthority) {
+    return this.readMatching(id, offset, length, current, () => true);
+  }
+  async read(owner: PatchArtifactOwner, id: string, offset: number, length: number, current: PatchArtifactAuthority) {
     current(); const key = this.ownerKey(owner);
+    return this.readMatching(id, offset, length, current, record => record.owner === key);
+  }
+  private async readMatching(id: string, offset: number, length: number, current: PatchArtifactAuthority, allowed: (record: RecordState) => boolean): Promise<{ data: Buffer; artifact: PatchArtifactReference; offset: number; eof: boolean }> {
+    current();
     if (!Number.isSafeInteger(offset) || offset < 0 || !Number.isSafeInteger(length) || length < 1 || length > DELETE_PATCH_LIMITS.chunkBytes) fail('invalid_artifact_range');
     return this.run(async () => {
       current(); const r = this.records.get(id);
-      if (!idPattern.test(id) || !r || r.owner !== key) fail('artifact_not_found');
+      if (!idPattern.test(id) || !r || !allowed(r)) fail('artifact_not_found');
       if (offset > r.bytes) fail('invalid_artifact_range');
       await this.privateDirectory(this.directory(id));
       const data = await this.contents(r, offset, Math.min(length, r.bytes - offset));

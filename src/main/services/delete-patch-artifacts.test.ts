@@ -316,3 +316,64 @@ it('checks original owner, exact reference and absolute expiry synchronously wit
   expect(() => service.assertAvailable(owner, reference, current)).toThrow('artifact_expired');
   expect(await service.status(owner, reference.id, current)).toEqual({ state: 'expired' });
 });
+
+describe('local host-human retained artifact recovery (unwired read port)', () => {
+  const output = { format: 'plain-patch' as const, target: { projectId: 'registered-project', agentId: 'original-agent' } };
+  it('discovers retained format/target after reopening without adopting the original remote owner', async () => {
+    const original = store();
+    const artifact = await original.publish(owner, { ...binding, output }, patch, current);
+    await original.close();
+    const reopened = store();
+    const retiredSession = { ...owner, pairing: 'new-process-session' };
+    expect(await reopened.status(retiredSession, artifact.id, current)).toEqual({ state: 'unknown' });
+    await expect(reopened.read(retiredSession, artifact.id, 0, 1, current)).rejects.toThrow('artifact_not_found');
+    expect(await reopened.listForLocalHuman(current)).toEqual([{ artifact, output }]);
+    expect((await reopened.readForLocalHuman(artifact.id, 0, patch.length, current)).data).toEqual(patch);
+    // A local read does not rebind, rewrite ownership or extend TTL.
+    expect(await reopened.status(retiredSession, artifact.id, current)).toEqual({ state: 'unknown' });
+    expect(await reopened.listForLocalHuman(current)).toEqual([{ artifact, output }]);
+  });
+  it('keeps older formatless artifacts discoverable without guessing a format or exposing owner/binding', async () => {
+    const s = store(), artifact = await s.publish(owner, binding, patch, current);
+    expect(await s.listForLocalHuman(current)).toEqual([{ artifact }]);
+  });
+  it('pins presentation before yielding and refuses malformed durable labels', async () => {
+    const s = store(), label = structuredClone(output);
+    const pending = s.publish(owner, { ...binding, output: label }, patch, current);
+    label.target.agentId = 'later-mutated-label';
+    const artifact = await pending;
+    expect(await s.listForLocalHuman(current)).toEqual([{ artifact, output }]);
+    await expect(s.publish(owner, { ...binding, intentId: 'invalid', output: { ...output, target: { ...output.target, path: '/private' } } } as never, patch, current)).rejects.toThrow('invalid_artifact_binding');
+  });
+  it.each(['list', 'read'] as const)('withholds local-human %s results after window retirement during validation', async action => {
+    let retire = false;
+    const s = store({ inspectDirectory: async directory => {
+      if (retire && directory !== root) current.mockImplementation(() => { throw new Error('human_window_retired'); });
+    } });
+    const artifact = await s.publish(owner, { ...binding, output }, patch, current);
+    retire = true;
+    await expect(action === 'list' ? s.listForLocalHuman(current) : s.readForLocalHuman(artifact.id, 0, 1, current)).rejects.toThrow('human_window_retired');
+  });
+  it.each(['list', 'read'] as const)('returns no expired reference or bytes when expiry crosses awaited local %s validation', async action => {
+    let expire = false;
+    const s = store({ inspectDirectory: async directory => {
+      if (expire && directory !== root) { elapsed += LIMIT.ttlMs; expire = false; }
+    } });
+    const artifact = await s.publish(owner, { ...binding, output }, patch, current);
+    expire = true;
+    if (action === 'list') expect(await s.listForLocalHuman(current)).toEqual([]);
+    else await expect(s.readForLocalHuman(artifact.id, 0, 1, current)).rejects.toThrow('artifact_expired');
+    expect(await s.status(owner, artifact.id, current)).toEqual({ state: 'expired' });
+  });
+  it('rechecks earlier list entries after the final awaited item and never extends the earlier deadline', async () => {
+    let expireAtLast = false, lastId: string;
+    const s = store({ inspectDirectory: async directory => {
+      if (expireAtLast && path.basename(directory) === lastId) { elapsed = LIMIT.ttlMs; expireAtLast = false; }
+    } });
+    await s.publish(owner, { ...binding, output }, patch, current);
+    elapsed = 1000;
+    const second = await s.publish(owner, { ...binding, intentId: 'second', output }, patch, current); lastId = second.id;
+    expireAtLast = true;
+    expect(await s.listForLocalHuman(current)).toEqual([{ artifact: second, output }]);
+  });
+});

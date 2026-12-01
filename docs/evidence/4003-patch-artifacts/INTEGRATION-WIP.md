@@ -205,3 +205,40 @@ authority at its final cache/membership boundary. Cross-project cleanup must be
 bound to the intended membership target. Branch disposition also remains pending:
 keeping/reporting the branch in the opt-in flow avoids touching the unfenced
 legacy branch-deletion awaits; no-options branch behavior must stay unchanged.
+
+## Independent local host-human recovery preparation
+
+A distinct `listForLocalHuman` / `readForLocalHuman` port now discovers retained
+artifacts after storage reopening without requiring the original agent, project
+row, worktree or former remote session. It never invents a requester, rebinds a
+remote owner, extends a TTL or changes a receipt. Remote status/read checks stay
+bound to the original effective owner. Optional bounded format/target labels
+are durably stored alongside the existing binding; older records remain visible
+with an unknown format. No owner key, review digest or private storage path is
+returned in local listing data. The eventual handler must capture the real
+original main-frame human window and recheck it through every awaited read.
+
+The independent `RetainedDeletePatches` child/read port validates bounded lists,
+reads at most 64 MiB in exact 256 KiB ranges, verifies identity/size/expiry on
+every chunk and the complete SHA-256 after the final awaited digest, and only
+then calls an injected Save adapter after a separate human click. A fetch never
+means saved; saved/cancelled/failed/unknown results are shown separately from
+retained availability and deletion. Cancel/failure never removes host bytes.
+A nonreusable mounted lifetime and request identity fence late list/read/Save
+results and busy clears across A→B→A. Duplicate clicks are serialized; mount and
+refresh never call Save. Names are opaque IDs with host-provided known formats;
+older unlabelled records use `.recovery` rather than a guessed format.
+
+Focused service/preparation and renderer fixtures include reopened storage with
+the disposable source already absent, original session replacement denial,
+permission/TTL crossing awaited local reads, cancellation retaining exact bytes
+and expiry, malformed chunks, digest changes and stale callbacks. Save dialogs,
+IPC entry and remote recovery are not implemented by this child checkpoint.
+Windows storage fixtures inject an inspector and directory durability and make
+no production ACL/fsync claim. Actual temporary storage/replay runs are macOS.
+
+MBP's restart contract requires the actually landed durable saved-pairing
+incarnation PR before executor/capability release: unchanged saved requester
+retrieval after restart, and same-scalar replacement denial. Session-only remote
+retrieval remains process-bound and must refuse after restart. Fixed-owner
+storage reopen fixtures are not proof of that production pairing contract.
