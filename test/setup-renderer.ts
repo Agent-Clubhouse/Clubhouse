@@ -1,4 +1,4 @@
-import '@testing-library/jest-dom';
+import '@testing-library/jest-dom/vitest';
 import { DISPATCHER_OFF } from '../src/shared/dispatcher-types';
 import { emptyUsageTotals } from '../src/shared/dispatcher-usage';
 
@@ -648,6 +648,14 @@ vi.stubGlobal('clubhouse', {
     followAgain: async () => { throw new Error('not following'); },
     queueForLead: async () => ({ id: 'queued' }),
     dismissLeadNotice: async () => { throw new Error('nothing to dismiss'); },
+    inspector: {
+      instructions: async () => ({ sessions: { work: { saved: null, running: null, startedAt: null }, chat: { saved: null, running: null, startedAt: null } }, files: [] }),
+      skills: async () => ({ skills: [] }),
+      skill: async () => { throw new Error('dispatcher_inspector:missing'); },
+      memoryIndex: async () => ({ exists: false, indexExists: false, text: '', pages: [] }),
+      memoryPage: async () => { throw new Error('dispatcher_inspector:missing'); },
+      memoryAccess: async () => ({ sessions: { work: { saved: null, running: null, startedAt: null }, chat: { saved: null, running: null, startedAt: null } }, entries: [], total: 0 }),
+    },
   },
   actions: {
     list: async () => [],

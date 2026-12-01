@@ -1,5 +1,7 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import { render, screen, fireEvent } from '@testing-library/react';
+import { useAnnexClientStore } from '../../stores/annexClientStore';
+import { useRemoteProjectStore } from '../../stores/remoteProjectStore';
 import { PopoutAgentView } from './PopoutAgentView';
 import { resetChatFlagCache } from '../agents/chat/AgentRuntimePane';
 import { chatFixture } from '../agents/chat/fixtures';
@@ -49,6 +51,7 @@ vi.mock('../../stores/projectStore', () => ({
 
 describe('PopoutAgentView', () => {
   beforeEach(() => {
+    useRemoteProjectStore.setState({ remoteAgents: {} });
     // Clear mock agents
     for (const key of Object.keys(mockAgents)) delete mockAgents[key];
 
@@ -59,6 +62,31 @@ describe('PopoutAgentView', () => {
     window.clubhouse.window.focusMain = vi.fn().mockResolvedValue(undefined);
     resetChatFlagCache();
     window.clubhouse.app.getExperimentalSettings = vi.fn(async () => ({ chat: false })) as typeof window.clubhouse.app.getExperimentalSettings;
+  });
+
+  it('renders a running remote chat with one toolbar', async () => {
+    const remote = { id: 'remote||sat||durable_chat', projectId: 'remote||sat||p', name: 'Remote', kind: 'durable', status: 'running', color: 'red', orchestrator: 'codex-cli', executionMode: 'chat' } as const;
+    useRemoteProjectStore.setState({ remoteAgents: { [remote.id]: remote } });
+    useAnnexClientStore.setState({ satellites: [{ id: 'sat', alias: 'Studio' }] } as never);
+    window.clubhouse.annexClient.chatPage = vi.fn(async () => ({ events: chatFixture('codex', 'conversation').map(e => ({ ...e, agentId: 'durable_chat' })), state: 'idle' })) as never;
+    render(<PopoutAgentView agentId={remote.id} projectId={remote.projectId} />);
+    expect(await screen.findByTestId('chat-view')).toHaveAttribute('data-view-context', 'popout');
+    expect(screen.getByTestId('chat-remote-machine')).toHaveTextContent('On Studio');
+    expect(screen.getAllByTestId('agent-pane-toolbar')).toHaveLength(1);
+    expect(screen.queryByTestId('agent-terminal')).not.toBeInTheDocument();
+  });
+
+  it('renders a remote sleeping agent from the remote catalog', () => {
+    const remote = { id: 'remote||sat||a', projectId: 'remote||sat||p', name: 'Remote', kind: 'durable', status: 'sleeping', color: 'red' } as const;
+    useRemoteProjectStore.setState({ remoteAgents: { [remote.id]: remote } });
+    render(<PopoutAgentView agentId={remote.id} projectId={remote.projectId} />);
+    expect(screen.getByTestId('sleeping-agent')).toHaveAttribute('data-agent-id', remote.id);
+    expect(screen.queryByText('Agent not found')).not.toBeInTheDocument();
+  });
+
+  it('shows how to recover when the remote agent is unavailable', () => {
+    render(<PopoutAgentView agentId="remote||missing||a" />);
+    expect(screen.getByRole('status')).toHaveTextContent('Reconnect to its computer');
   });
 
   it('shows an agent still live in chat when this pop-out opened after Chat went off, with one toolbar', async () => {

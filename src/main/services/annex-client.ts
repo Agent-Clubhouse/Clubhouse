@@ -1,3 +1,6 @@
+import { receiveRemoteReorder, retireRemoteReorders } from './remote-reorder-commands';
+import { receiveRemoteShellReply, retireRemoteShellRequests } from './remote-shell-commands';
+import { SNAPSHOT_VERSIONS, acceptsSnapshotVersion, snapshotVersionProblem } from '../../shared/annex-snapshot-protocol';
 import { ANNEX_CLIENT_HEADER, ANNEX_SERVER_HEADER, parseAnnexClientHeader, serializeAnnexClientHeader } from '../../shared/annex-client-info';
 import { localAnnexClientInfo } from './annex-client-info';
 import { readRemoteChatMedia, uploadRemoteChatImage } from './annex-chat-images';
@@ -58,7 +61,6 @@ import {
   type AnnexProblem,
   type AnnexProblemCode,
 } from '../../shared/annex-problems';
-import { ANNEX_PROTOCOL_VERSION } from '../../shared/types';
 import { ANNEX_BUFFER_HEADERS, windowsPtyForHost } from '../../shared/annex-pty';
 import { unseenPtySuffix } from '../../shared/pty-seq';
 import type { WindowsPtyInfo } from '../../shared/windows-pty';
@@ -145,6 +147,7 @@ export interface SatelliteSnapshot {
   lastSeq: number;
   plugins?: unknown[];
   protocolVersion?: number;
+  snapshotVersions?: { min: number; max: number };
   groupProjects?: unknown[];
   groupProjectActions?: import('../../shared/actions/view').RemoteGroupAction[];
   bulletinDigests?: Record<string, unknown[]>;
@@ -290,6 +293,8 @@ function satelliteStreamCurrent(sat: SatelliteConnectionInternal, stream: Satell
 }
 
 function retireSatelliteStream(sat: SatelliteConnectionInternal): void {
+  retireRemoteShellRequests(sat.id);
+  retireRemoteReorders(sat.id);
   const stream = sat.stream;
   sat.stream = undefined;
   if (!stream) return;
@@ -358,7 +363,7 @@ function reconcileSatelliteStreams(): void {
             appLog('core:annex-client', 'warn', 'Reverse satellite subscription ended', { meta: { fingerprint: sat.fingerprint, code } });
             broadcastSatellitesChanged();
           },
-        });
+        }, SNAPSHOT_VERSIONS);
         if (satelliteStreamCurrent(sat, stream)) stream.subscription = subscription;
         else subscription.close();
       } catch (error) {
@@ -548,6 +553,8 @@ interface RemoteStreamState {
    * satellite counts from zero again.
    */
   satelliteSeq?: number;
+  /** Live tail received while the host captures a shell reattach screen. */
+  reattaching?: { chunks: Array<{ data: string; outputSeq?: number }>; timer: ReturnType<typeof setTimeout> };
 }
 
 /**
@@ -592,6 +599,7 @@ export function cacheRemotePtyData(
   }
   state.seq += data.length;
   state.seeding?.push({ data, outputSeq });
+  state.reattaching?.chunks.push({ data, outputSeq });
   const bufferKey = remoteBufferKey(satelliteId, agentId);
   // A new cache (first output, or the old one was disposed) has no history.
   if (headlessTerminal.ensure(bufferKey, { windowsPty: satelliteWindowsPty(satelliteId) })) {
@@ -630,7 +638,11 @@ function disposeRemoteBuffers(satelliteId: string): void {
     }
   }
   for (const [key, state] of remoteStreams) {
-    if (key.startsWith(`${satelliteId}:`)) state.satelliteSeq = undefined;
+    if (key.startsWith(`${satelliteId}:`)) {
+      state.satelliteSeq = undefined;
+      if (state.reattaching) clearTimeout(state.reattaching.timer);
+      delete state.reattaching;
+    }
   }
   connectionEpochs.set(satelliteId, (connectionEpochs.get(satelliteId) ?? 0) + 1);
 }
@@ -799,7 +811,7 @@ async function seedFromSatellite(satelliteId: string, agentId: string): Promise<
   state.seeding = null;
   // Disconnected during the fetch: output may be missing from both the
   // buffer and the cache, so seed again on a later request.
-  if ((connectionEpochs.get(satelliteId) ?? 0) !== epoch) return;
+  if ((connectionEpochs.get(satelliteId) ?? 0) !== epoch || seededBuffers.has(key)) return;
   seededBuffers.add(key);
   const bufferKey = remoteBufferKey(satelliteId, agentId);
   if (fetched?.unavailable) {
@@ -879,6 +891,8 @@ function broadcastDiscoveredChanged(): void {
 }
 
 function broadcastSatelliteEvent(satelliteId: string, type: string, payload: unknown): void {
+  receiveRemoteShellReply(satelliteId, type, payload);
+  receiveRemoteReorder(satelliteId, type, payload);
   broadcastToAllWindows(
     IPC.ANNEX_CLIENT?.SATELLITE_EVENT || 'annex-client:satellite-event',
     { satelliteId, type, payload },
@@ -890,7 +904,7 @@ function snapshotAdmissionCurrent(sat: SatelliteConnectionInternal): boolean {
   return !!stream && stream.snapshotAccepted && satelliteStreamCurrent(sat, stream)
     && (stream.via === 'reverse' || sat.ws?.readyState === WebSocket.OPEN)
     && !sat.needsPairing && !sat.snapshotUnavailable
-    && sat.snapshot?.protocolVersion === ANNEX_PROTOCOL_VERSION && !sat.snapshot.sessionPaused;
+    && !!sat.snapshot && acceptsSnapshotVersion(sat.snapshot.protocolVersion, sat.snapshot.snapshotVersions) && !sat.snapshot.sessionPaused;
 }
 
 function toPublicConnection(s: SatelliteConnectionInternal): SatelliteConnection {
@@ -1282,7 +1296,7 @@ async function connectToSatellite(sat: SatelliteConnectionInternal): Promise<voi
   const attemptConnection = (): void => {
     const expectedPin = annexPeers.getPeer(sat.fingerprint)?.tlsCertificateFingerprint;
     const tlsOptions = pinnedTlsOptionsFor(sat.fingerprint);
-    const wsUrl = satelliteUrl(sat, '/ws?client=desktop', 'wss');
+    const wsUrl = satelliteUrl(sat, `/ws?client=desktop&snapshotMin=${SNAPSHOT_VERSIONS.min}&snapshotMax=${SNAPSHOT_VERSIONS.max}`, 'wss');
 
     appLog('core:annex-client', 'info', 'Connecting to satellite', {
       meta: { fingerprint: sat.fingerprint, host: sat.host, port: sat.mainPort },
@@ -1415,17 +1429,32 @@ async function connectToSatellite(sat: SatelliteConnectionInternal): Promise<voi
 /** A replacement stream starts its own sequence, including after host restart. */
 const streamsWithSnapshot = new WeakSet<SatelliteStream>();
 
+/** Revoke admission before closing: synchronous close callbacks must see no live stream. */
+function rejectSnapshotVersion(sat: SatelliteConnectionInternal, stream: SatelliteStream, remote: unknown): void {
+  retireSatelliteStream(sat);
+  setState(sat, 'disconnected', 'Incompatible Annex version', { code: snapshotVersionProblem(remote) });
+  if (stream.via === 'direct') {
+    const ws = stream.ws;
+    if (sat.ws === ws) sat.ws = null;
+    stopHeartbeat(sat);
+    ws?.terminate();
+  }
+}
+
 function handleSatelliteMessage(sat: SatelliteConnectionInternal, msg: Record<string, unknown>): void {
   const stream = sat.stream ?? directSatelliteStream(sat);
   if (!stream || !satelliteStreamCurrent(sat, stream)) return;
   const type = msg.type as string;
 
   switch (type) {
+    case 'snapshot:incompatible':
+      rejectSnapshotVersion(sat, stream, msg.payload);
+      return;
     case 'snapshot': {
       const incoming = msg.payload as SatelliteSnapshot;
-      if (incoming.protocolVersion !== ANNEX_PROTOCOL_VERSION) {
-        retireSatelliteStream(sat);
-        setState(sat, 'disconnected', 'Incompatible Annex version', { code: 'incompatible' });
+      if (!incoming || !acceptsSnapshotVersion(incoming.protocolVersion, incoming.snapshotVersions)) {
+        rejectSnapshotVersion(sat, stream, incoming?.snapshotVersions ?? (Number.isSafeInteger(incoming?.protocolVersion)
+          ? { min: incoming.protocolVersion, max: incoming.protocolVersion } : undefined));
         return;
       }
       connectSucceeded(sat.fingerprint);
@@ -1495,11 +1524,48 @@ function handleSatelliteMessage(sat: SatelliteConnectionInternal, msg: Record<st
     }
 
     case 'error': {
+      const shellError = msg.payload as { op?: unknown; sessionId?: unknown } | undefined;
+      if (shellError?.op === 'pty:reattach-shell' && typeof shellError.sessionId === 'string') {
+        const state = remoteStream(`${sat.id}:${shellError.sessionId}`);
+        if (state.reattaching) clearTimeout(state.reattaching.timer);
+        delete state.reattaching;
+      }
       if ((msg.payload as { message?: unknown } | undefined)?.message === 'snapshot_failed') {
         sat.snapshotUnavailable = true;
         sat.snapshotReceipt = undefined;
         connectFailed(sat.fingerprint, 'unknown');
         broadcastSatellitesChanged();
+      }
+      broadcastSatelliteEvent(sat.id, type, msg.payload);
+      break;
+    }
+
+    case 'pty:reattach-shell:ack': {
+      const shell = msg.payload as { sessionId?: unknown; buffer?: unknown; outputSeq?: unknown; cols?: unknown; rows?: unknown };
+      if (typeof shell.sessionId === 'string' && typeof shell.buffer === 'string') {
+        const key = `${sat.id}:${shell.sessionId}`;
+        const state = remoteStream(key);
+        const bufferKey = remoteBufferKey(sat.id, shell.sessionId);
+        const during = state.reattaching?.chunks ?? [];
+        if (state.reattaching) clearTimeout(state.reattaching.timer);
+        delete state.reattaching;
+        let replay = shell.buffer;
+        if (typeof shell.outputSeq === 'number') {
+          let satelliteSeq = shell.outputSeq;
+          for (const chunk of during) {
+            replay += unseenPtySuffix(chunk.data, chunk.outputSeq, shell.outputSeq);
+            if (chunk.outputSeq !== undefined) satelliteSeq = Math.max(satelliteSeq, chunk.outputSeq);
+          }
+          state.satelliteSeq = satelliteSeq;
+        } else state.satelliteSeq = undefined;
+        state.seq += shell.buffer.length;
+        state.seeding = null;
+        headlessTerminal.reset(bufferKey, {
+          ...(typeof shell.cols === 'number' && typeof shell.rows === 'number' && { cols: shell.cols, rows: shell.rows }),
+          windowsPty: satelliteWindowsPty(sat.id),
+        });
+        headlessTerminal.feedData(bufferKey, replay, state.seq);
+        seededBuffers.add(key);
       }
       broadcastSatelliteEvent(sat.id, type, msg.payload);
       break;
@@ -1525,6 +1591,7 @@ function handleSatelliteMessage(sat: SatelliteConnectionInternal, msg: Record<st
     case 'agent:spawned':
     case 'agent:woken':
     case 'agent:completed':
+    case 'canvas:mutation:error':
     case 'permission:request':
     case 'permission:response':
     case 'theme:changed':
@@ -2321,6 +2388,16 @@ export function retry(fingerprint: string): void {
  * Returns an object with `sent` status and optional error context.
  */
 export function sendToSatellite(fingerprint: string, message: Record<string, unknown>): { sent: boolean; error?: string } {
+  if (message.type === 'pty:reattach-shell') {
+    const sessionId = (message.payload as { sessionId?: unknown } | undefined)?.sessionId;
+    if (typeof sessionId === 'string') {
+      const state = remoteStream(`${fingerprint}:${sessionId}`);
+      if (state.reattaching) clearTimeout(state.reattaching.timer);
+      const timer = setTimeout(() => { if (state.reattaching?.timer === timer) delete state.reattaching; }, 20_000);
+      timer.unref();
+      state.reattaching = { chunks: [], timer };
+    }
+  }
   const action = message.type === 'agent:spawn' ? 'spawn' : message.type === 'agent:wake' ? 'wake' : undefined;
   if (!action) return sendToSatelliteNow(fingerprint, message);
   // Remote spawn/wake: a root flow whose traceparent rides in the envelope as
@@ -2870,7 +2947,7 @@ async function satelliteHttpsRequest(
 const satelliteEpochs = new Map<string, string>();
 
 /** The chat commands a controller may send for a satellite's agent. */
-export const REMOTE_CHAT_COMMANDS = ['chat.send', 'chat.interrupt', 'chat.queue.remove', 'chat.permission', 'chat.question', 'chat.setModel', 'chat.setLevel'] as const;
+export const REMOTE_CHAT_COMMANDS = ['chat.send', 'chat.interrupt', 'chat.queue.remove', 'chat.permission', 'chat.question', 'chat.setModel', 'chat.setLevel', 'quick.dismiss'] as const;
 
 /** A JSON POST to another machine over the pinned connection (#3064, agent calls and connections). */
 /** Explicit peer report fetch only; local/cache status readers never call this. */
@@ -2878,6 +2955,17 @@ export async function requestAnnexPeerStatus(machine: string, debug = false): Pr
   const response = await requestSatelliteRaw(machine, { method: 'GET', path: `/api/v1/annex/status${debug ? '?debug=1' : ''}`, timeoutMs: 15_000, maxResponseBytes: 1024 * 1024 });
   if (response.status !== 200) throw new Error('annex_peer_status_refused');
   return JSON.parse(response.body.toString('utf8'));
+}
+
+export async function requestDirectCallReceipt(machine: string, query: import('./annex-agent-calls').DirectCallReceiptQuery): Promise<unknown> {
+  const params = new URLSearchParams({ callId: query.callId, callerId: query.callerId, targetId: query.targetId,
+    sender: query.epoch.sender, receiver: query.epoch.receiver, payloadHash: query.payloadHash });
+  const response = await satelliteJson(machine, 'GET', `/api/v1/network/agent-call-receipt?${params}`, undefined, { maxResponseBytes: 4096 });
+  if (response.status === 503 && (response.body as { error?: string } | null)?.error === 'delivery_store_unavailable') {
+    const { DirectCallReceiptStoreError } = await import('./annex-agent-calls');
+    throw new DirectCallReceiptStoreError('delivery_store_unavailable');
+  }
+  return response.status === 200 ? response.body : undefined;
 }
 
 export function postToMachine(machine: string, urlPath: string, body: Record<string, unknown>, options?: { signal?: AbortSignal; maxResponseBytes?: number }): Promise<{ status: number; body: unknown }> {
@@ -3214,6 +3302,14 @@ export function answerRemoteGrantRequest(fingerprint: string, requestId: string,
   return postMobileCommand(fingerprint, { type: 'grant.answer', requestId, answer, ...(reviewedDigest && { reviewedDigest }) });
 }
 
+/** Existing phone lifecycle commands, with host-confirmed completion. */
+export async function sendLifecycleCommand(fingerprint: string, command: Record<string, unknown>): Promise<unknown> {
+  if (!['agent.start', 'agent.stop', 'agent.spawn'].includes(String(command.type))) throw new Error('Unsupported lifecycle command');
+  const receipt = await postMobileCommand(fingerprint, command) as import('../../shared/mobile-control').MobileReceipt;
+  if (receipt?.status !== 'completed') throw new Error(receipt?.error?.message || receipt?.error?.code || 'The host did not confirm this action. Check the agent before retrying.');
+  return receipt.result;
+}
+
 async function postMobileCommand(fingerprint: string, command: Record<string, unknown>, commandId?: string): Promise<unknown> {
   // A caller that retries across connections (the lead's outbox, #3353) keeps one id, so the satellite takes it once.
   const send = async (fresh: boolean) => {
@@ -3232,6 +3328,8 @@ async function postMobileCommand(fingerprint: string, command: Record<string, un
 
 export interface GitOperationParams {
   operation: string;
+  agentId?: string;
+  expectedWorktreePath?: string;
   path?: string;
   message?: string;
   branch?: string;
@@ -3240,6 +3338,10 @@ export interface GitOperationParams {
   staged?: boolean;
   limit?: number;
   offset?: number;
+  base?: string;
+  counts?: boolean;
+  isUntracked?: boolean;
+  url?: string;
 }
 
 export async function requestGitOperation(
@@ -3249,43 +3351,24 @@ export async function requestGitOperation(
 ): Promise<unknown> {
   const encodedProjectId = encodeURIComponent(projectId);
   const { operation } = params;
-
-  // Read operations via GET
-  switch (operation) {
-    case 'info':
-      return satelliteHttpsRequest(fingerprint, 'GET', `/api/v1/projects/${encodedProjectId}/git/info`);
-    case 'log': {
-      const qs = new URLSearchParams();
-      if (params.limit !== undefined) qs.set('limit', String(params.limit));
-      if (params.offset !== undefined) qs.set('offset', String(params.offset));
-      const q = qs.toString();
-      return satelliteHttpsRequest(fingerprint, 'GET', `/api/v1/projects/${encodedProjectId}/git/log${q ? `?${q}` : ''}`);
+  const reads = ['info', 'log', 'diff', 'show-commit', 'commit-diff', 'branch-changes', 'branch-log', 'branch-file-patch', 'pull-request-info'];
+  if (reads.includes(operation)) {
+    const qs = new URLSearchParams();
+    for (const key of ['agentId', 'expectedWorktreePath', 'limit', 'offset', 'file', 'staged', 'hash', 'base', 'counts'] as const) {
+      if (params[key] !== undefined) qs.set(key, String(params[key]));
     }
-    case 'diff': {
-      const qs = new URLSearchParams();
-      if (params.file) qs.set('file', params.file);
-      if (params.staged) qs.set('staged', 'true');
-      return satelliteHttpsRequest(fingerprint, 'GET', `/api/v1/projects/${encodedProjectId}/git/diff?${qs.toString()}`);
-    }
-    case 'show-commit': {
-      const qs = new URLSearchParams();
-      if (params.hash) qs.set('hash', params.hash);
-      return satelliteHttpsRequest(fingerprint, 'GET', `/api/v1/projects/${encodedProjectId}/git/show-commit?${qs.toString()}`);
-    }
-    case 'commit-diff': {
-      const qs = new URLSearchParams();
-      if (params.hash) qs.set('hash', params.hash);
-      if (params.file) qs.set('file', params.file);
-      return satelliteHttpsRequest(fingerprint, 'GET', `/api/v1/projects/${encodedProjectId}/git/commit-diff?${qs.toString()}`);
-    }
-    default:
-      // Write operations via POST
-      return satelliteHttpsRequest(fingerprint, 'POST', `/api/v1/projects/${encodedProjectId}/git/${operation}`, {
-        path: params.path,
-        message: params.message,
-        branch: params.branch,
-      });
+    const q = qs.toString();
+    return satelliteHttpsRequest(fingerprint, 'GET', `/api/v1/projects/${encodedProjectId}/git/${operation}${q ? `?${q}` : ''}`);
   }
+  return satelliteHttpsRequest(fingerprint, 'POST', `/api/v1/projects/${encodedProjectId}/git/${operation}`, {
+    path: params.path,
+    message: params.message,
+    branch: params.branch,
+    agentId: params.agentId,
+    expectedWorktreePath: params.expectedWorktreePath,
+    isUntracked: params.isUntracked,
+    url: params.url,
+  });
 }
 
 // ---------------------------------------------------------------------------

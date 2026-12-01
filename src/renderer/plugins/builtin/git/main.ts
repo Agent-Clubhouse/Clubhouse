@@ -1,9 +1,9 @@
 import React, { useEffect, useState, useCallback, useRef, useMemo, useSyncExternalStore } from 'react';
 import type { PluginContext, PluginAPI, PluginModule } from '../../../../shared/plugin-types';
 import type { GitInfo, GitLogEntry, GitStatusFile } from '../../../../shared/types';
-import { gitState } from './state';
+import { gitState, gitStateFor, resetScopedGitState } from './state';
 import { GitCanvasWidget } from './GitCanvasWidget';
-import { useChromeScope } from '../../../chrome/scope';
+import { useGitScope } from './useGitScope';
 import { createGitOps } from './remote-git';
 
 const GIT_POLL_INTERVAL_MS = 3000;
@@ -55,19 +55,20 @@ export function activate(ctx: PluginContext, api: PluginAPI): void {
 export function deactivate(): void {
   refreshAction = null;
   gitState.reset();
+  resetScopedGitState();
 }
 
 // ── Shared hook ──────────────────────────────────────────────────────
 
-function useGitState() {
-  const subscribe = useCallback((cb: () => void) => gitState.subscribe(cb), []);
-  const getGitInfo = useCallback(() => gitState.gitInfo, []);
-  const getCommitLog = useCallback(() => gitState.commitLog, []);
-  const getSelectedFile = useCallback(() => gitState.selectedFile, []);
-  const getSelectedCommit = useCallback(() => gitState.selectedCommit, []);
-  const getCommitMessage = useCallback(() => gitState.commitMessage, []);
-  const getExpandedSections = useCallback(() => gitState.expandedSections, []);
-  const getSelectedCommitFiles = useCallback(() => gitState.selectedCommitFiles, []);
+function useGitState(gitState: ReturnType<typeof gitStateFor>) {
+  const subscribe = useCallback((cb: () => void) => gitState.subscribe(cb), [gitState]);
+  const getGitInfo = useCallback(() => gitState.gitInfo, [gitState]);
+  const getCommitLog = useCallback(() => gitState.commitLog, [gitState]);
+  const getSelectedFile = useCallback(() => gitState.selectedFile, [gitState]);
+  const getSelectedCommit = useCallback(() => gitState.selectedCommit, [gitState]);
+  const getCommitMessage = useCallback(() => gitState.commitMessage, [gitState]);
+  const getExpandedSections = useCallback(() => gitState.expandedSections, [gitState]);
+  const getSelectedCommitFiles = useCallback(() => gitState.selectedCommitFiles, [gitState]);
 
   return {
     gitInfo: useSyncExternalStore(subscribe, getGitInfo),
@@ -83,19 +84,44 @@ function useGitState() {
 // ── Sidebar Panel ────────────────────────────────────────────────────
 
 export function SidebarPanel({ api }: { api: PluginAPI }) {
-  const { gitInfo, commitLog, commitMessage, expandedSections } = useGitState();
+  const scope = useGitScope(api.context.projectId);
+  const targetKey = JSON.stringify([api.context.projectId, scope?.agentId, scope?.cwd ?? api.context.projectPath, scope?.blocked]);
+  return h(ScopedSidebarPanel, { api, key: targetKey, targetKey });
+}
+
+function ScopedSidebarPanel({ api, targetKey }: { api: PluginAPI; targetKey: string }) {
+  const gitState = gitStateFor(targetKey);
+  const { gitInfo, commitLog, commitMessage, expandedSections } = useGitState(gitState);
+  const [operationError, setOperationError] = useState<string | null>(null);
+  const perform = useCallback(async (operation: Promise<any>) => {
+    setOperationError(null);
+    try {
+      const result = await operation;
+      if (result?.ok === false) setOperationError(result.message || 'Git operation failed.');
+      return result;
+    } catch (err) {
+      const message = err instanceof Error ? err.message : 'Git outcome unavailable.';
+      setOperationError(message);
+      return { ok: false, message };
+    }
+  }, []);
   const projectId = api.context.projectId;
   // New chrome: the repository follows the sidebar selection (agent worktree or project root).
-  const scope = useChromeScope(projectId);
+  const scope = useGitScope(projectId);
   const projectPath = scope?.cwd ?? (api.context.projectPath || '');
   const pollRef = useRef<ReturnType<typeof setInterval> | null>(null);
-  const git = useMemo(() => createGitOps(projectPath, projectId), [projectPath, projectId]);
+  const git = useMemo(() => createGitOps(projectPath, projectId, scope?.agentId, scope?.blocked), [projectPath, projectId, scope?.agentId, scope?.blocked]);
+
+  const currentGit = useRef(git);
+  currentGit.current = git;
 
   // A different repository (scope change) invalidates the selected file and commit.
   const lastRepoRef = useRef(projectPath);
   useEffect(() => {
     if (lastRepoRef.current === projectPath) return;
     lastRepoRef.current = projectPath;
+    gitState.setGitInfo(null);
+    gitState.setCommitLog([]);
     gitState.setSelectedFile(null);
     gitState.setSelectedCommit(null);
     gitState.setSelectedCommitFiles([]);
@@ -104,14 +130,14 @@ export function SidebarPanel({ api }: { api: PluginAPI }) {
   const fetchGitInfo = useCallback(() => {
     if ((!projectPath && !projectId) || document.hidden) return;
     git.info().then((info: GitInfo) => {
-      gitState.setGitInfo(info);
+      if (currentGit.current === git) gitState.setGitInfo(info);
     }).catch(() => {});
   }, [git, projectPath, projectId]);
 
   const fetchLog = useCallback(() => {
     if (!projectPath && !projectId) return;
     git.log(50, 0).then((log: GitLogEntry[]) => {
-      gitState.setCommitLog(log);
+      if (currentGit.current === git) gitState.setCommitLog(log);
     }).catch(() => {});
   }, [git, projectPath, projectId]);
 
@@ -136,45 +162,45 @@ export function SidebarPanel({ api }: { api: PluginAPI }) {
 
   // File actions
   const handleStage = useCallback(async (filePath: string) => {
-    await git.stage(filePath);
+    await perform(git.stage(filePath));
     fetchGitInfo();
-  }, [git, fetchGitInfo]);
+  }, [git, perform, fetchGitInfo]);
 
   const handleUnstage = useCallback(async (filePath: string) => {
-    await git.unstage(filePath);
+    await perform(git.unstage(filePath));
     fetchGitInfo();
-  }, [git, fetchGitInfo]);
+  }, [git, perform, fetchGitInfo]);
 
   const handleStageAll = useCallback(async () => {
-    await git.stageAll();
+    await perform(git.stageAll());
     fetchGitInfo();
-  }, [git, fetchGitInfo]);
+  }, [git, perform, fetchGitInfo]);
 
   const handleUnstageAll = useCallback(async () => {
-    await git.unstageAll();
+    await perform(git.unstageAll());
     fetchGitInfo();
-  }, [git, fetchGitInfo]);
+  }, [git, perform, fetchGitInfo]);
 
   const handleCommit = useCallback(async () => {
     if (!commitMessage.trim()) return;
-    const result = await git.commit(commitMessage);
+    const result = await perform(git.commit(commitMessage));
     if (result.ok) {
       gitState.setCommitMessage('');
       fetchGitInfo();
       fetchLog();
     }
-  }, [git, commitMessage, fetchGitInfo, fetchLog]);
+  }, [git, perform, commitMessage, fetchGitInfo, fetchLog]);
 
   const handlePush = useCallback(async () => {
-    await git.push();
+    await perform(git.push());
     fetchGitInfo();
-  }, [git, fetchGitInfo]);
+  }, [git, perform, fetchGitInfo]);
 
   const handlePull = useCallback(async () => {
-    await git.pull();
+    await perform(git.pull());
     fetchGitInfo();
     fetchLog();
-  }, [git, fetchGitInfo, fetchLog]);
+  }, [git, perform, fetchGitInfo, fetchLog]);
 
   const handleSelectFile = useCallback((filePath: string) => {
     gitState.setSelectedCommit(null);
@@ -186,30 +212,30 @@ export function SidebarPanel({ api }: { api: PluginAPI }) {
     gitState.setSelectedCommit(hash);
     try {
       const detail = await git.showCommit(hash);
-      gitState.setSelectedCommitFiles(detail.files);
+      if (currentGit.current === git) gitState.setSelectedCommitFiles(detail.files);
     } catch {
       gitState.setSelectedCommitFiles([]);
     }
   }, [git]);
 
   const handleCheckout = useCallback(async (branch: string) => {
-    await git.checkout(branch);
+    await perform(git.checkout(branch));
     fetchGitInfo();
     fetchLog();
-  }, [git, fetchGitInfo, fetchLog]);
+  }, [git, perform, fetchGitInfo, fetchLog]);
 
   const handleStash = useCallback(async () => {
-    await git.stash();
+    await perform(git.stash());
     fetchGitInfo();
-  }, [git, fetchGitInfo]);
+  }, [git, perform, fetchGitInfo]);
 
   const handleStashPop = useCallback(async () => {
-    await git.stashPop();
+    await perform(git.stashPop());
     fetchGitInfo();
-  }, [git, fetchGitInfo]);
+  }, [git, perform, fetchGitInfo]);
 
   if (!gitInfo) {
-    return h('div', { className: 'flex items-center justify-center h-full text-ctp-subtext0 text-xs' }, 'Loading git status...');
+    return h('div', { className: 'flex items-center justify-center h-full text-ctp-subtext0 text-xs' }, operationError || 'Loading git status...');
   }
 
   if (!gitInfo.hasGit) {
@@ -221,6 +247,7 @@ export function SidebarPanel({ api }: { api: PluginAPI }) {
   const untracked = gitInfo.status.filter((f) => f.status === '??' || f.status === '?');
 
   return h('div', { className: 'flex flex-col h-full bg-ctp-mantle overflow-y-auto', 'data-testid': 'git-sidebar-panel' },
+    operationError && h('p', { role: 'alert', className: 'px-3 py-2 text-xs text-ctp-error' }, operationError),
     // Branch header
     h('div', { className: 'px-3 py-2 border-b border-surface-0 flex items-center gap-2' },
       h('span', { className: 'text-xs font-medium text-ctp-text truncate' }, gitInfo.branch),
@@ -231,11 +258,11 @@ export function SidebarPanel({ api }: { api: PluginAPI }) {
       h('button', { className: 'text-xs text-ctp-subtext0 hover:text-ctp-text px-1', onClick: handlePush, title: 'Push' }, '↑'),
     ),
     // Staged
-    renderFileSection('Staged', 'staged', staged, expandedSections, handleSelectFile, handleUnstage, null),
+    renderFileSection(gitState, 'Staged', 'staged', staged, expandedSections, handleSelectFile, handleUnstage, null),
     // Unstaged
-    renderFileSection('Changes', 'unstaged', unstaged, expandedSections, handleSelectFile, null, handleStage),
+    renderFileSection(gitState, 'Changes', 'unstaged', unstaged, expandedSections, handleSelectFile, null, handleStage),
     // Untracked
-    renderFileSection('Untracked', 'untracked', untracked, expandedSections, handleSelectFile, null, handleStage),
+    renderFileSection(gitState, 'Untracked', 'untracked', untracked, expandedSections, handleSelectFile, null, handleStage),
     // Stage all / Unstage all buttons
     (staged.length > 0 || unstaged.length > 0 || untracked.length > 0) && h('div', { className: 'px-3 py-1 flex gap-1 border-b border-surface-0' },
       (unstaged.length > 0 || untracked.length > 0) && h('button', {
@@ -265,7 +292,7 @@ export function SidebarPanel({ api }: { api: PluginAPI }) {
       }, 'Commit'),
     ),
     // Branches section
-    renderCollapseSection('Branches', 'branches', expandedSections, () =>
+    renderCollapseSection(gitState, 'Branches', 'branches', expandedSections, () =>
       h('div', { className: 'py-1' },
         gitInfo.branches.map((b) =>
           h('button', {
@@ -279,7 +306,7 @@ export function SidebarPanel({ api }: { api: PluginAPI }) {
       ),
     ),
     // Stash section
-    gitInfo.stashCount > 0 && renderCollapseSection(`Stash (${gitInfo.stashCount})`, 'stash', expandedSections, () =>
+    gitInfo.stashCount > 0 && renderCollapseSection(gitState, `Stash (${gitInfo.stashCount})`, 'stash', expandedSections, () =>
       h('div', { className: 'px-3 py-1 flex gap-1' },
         h('button', {
           className: 'text-xs px-2 py-0.5 rounded bg-surface-0 text-ctp-subtext0 hover:text-ctp-text transition-colors',
@@ -292,7 +319,7 @@ export function SidebarPanel({ api }: { api: PluginAPI }) {
       ),
     ),
     // Commit log section
-    renderCollapseSection('History', 'log', expandedSections, () =>
+    renderCollapseSection(gitState, 'History', 'log', expandedSections, () =>
       h('div', { className: 'py-1' },
         commitLog.map((entry) =>
           h('button', {
@@ -319,12 +346,19 @@ export function SidebarPanel({ api }: { api: PluginAPI }) {
 // ── Main Panel ───────────────────────────────────────────────────────
 
 export function MainPanel({ api }: { api: PluginAPI }) {
-  const { gitInfo, selectedFile, selectedCommit, selectedCommitFiles } = useGitState();
+  const scope = useGitScope(api.context.projectId);
+  const targetKey = JSON.stringify([api.context.projectId, scope?.agentId, scope?.cwd ?? api.context.projectPath, scope?.blocked]);
+  return h(ScopedMainPanel, { api, key: targetKey, targetKey });
+}
+
+function ScopedMainPanel({ api, targetKey }: { api: PluginAPI; targetKey: string }) {
+  const gitState = gitStateFor(targetKey);
+  const { gitInfo, selectedFile, selectedCommit, selectedCommitFiles } = useGitState(gitState);
   const projectId = api.context.projectId;
   // New chrome: the repository follows the sidebar selection (agent worktree or project root).
-  const scope = useChromeScope(projectId);
+  const scope = useGitScope(projectId);
   const projectPath = scope?.cwd ?? (api.context.projectPath || '');
-  const git = useMemo(() => createGitOps(projectPath, projectId), [projectPath, projectId]);
+  const git = useMemo(() => createGitOps(projectPath, projectId, scope?.agentId, scope?.blocked), [projectPath, projectId, scope?.agentId, scope?.blocked]);
   const [diffData, setDiffData] = useState<{ original: string; modified: string } | null>(null);
   const [loading, setLoading] = useState(false);
   // Tracks which (file, staged) combo is currently displayed. Used to distinguish
@@ -469,6 +503,7 @@ const MonacoDiffEditorLazy = React.lazy(
 );
 
 function renderFileSection(
+  gitState: ReturnType<typeof gitStateFor>,
   title: string,
   sectionKey: string,
   files: GitStatusFile[],
@@ -521,6 +556,7 @@ function renderFileSection(
 }
 
 function renderCollapseSection(
+  gitState: ReturnType<typeof gitStateFor>,
   title: string,
   sectionKey: string,
   expandedSections: Record<string, boolean>,

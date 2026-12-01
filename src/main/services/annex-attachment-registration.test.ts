@@ -80,6 +80,7 @@ vi.mock('./mobile-attachments', async (original) => {
 });
 
 import { app } from 'electron';
+import { appLog } from './log-service';
 import * as agentConfig from './agent-config';
 import * as annexServer from './annex-server';
 import * as annexIdentity from './annex-identity';
@@ -119,9 +120,14 @@ function clientCredentials() {
   return { credentials: { cert, key: forge.pki.privateKeyToPem(keys.privateKey) }, publicKey, fingerprint };
 }
 
+// Real pinned TLS plus authoritative primary-file reads can exceed Vitest's 1s
+// default on loaded Windows runners. The fixture holds the next stage explicitly;
+// this is a failure budget, not a product latency requirement. Keep real fsync.
+const UPLOAD_STAGE_BUDGET_MS = 10_000;
+
 function upload(holdBody?: (finish: () => void, abort: () => void) => void) {
   const certificate = annexTls.getOrCreateCert(annexIdentity.getOrCreateIdentity());
-  return new Promise<{ status: number; body: Record<string, unknown> }>((resolve, reject) => {
+  const pending = new Promise<{ status: number; body: Record<string, unknown> }>((resolve, reject) => {
     const request = https.request({
       host: '127.0.0.1', port: annexServer.getStatus().port, path: route, method: 'POST',
       ...credentials, ca: certificate.certPem, rejectUnauthorized: true, agent: false,
@@ -141,6 +147,17 @@ function upload(holdBody?: (finish: () => void, abort: () => void) => void) {
     }
     else request.end(png);
   });
+  // A held request can fail before the stage waiter runs. Observe it immediately;
+  // callers still await the original rejecting promise, including during cleanup.
+  void pending.catch(() => {});
+  return pending;
+}
+
+async function waitForUploadStage(entered: () => boolean, pending: ReturnType<typeof upload>) {
+  await Promise.race([
+    vi.waitFor(() => expect(entered()).toBe(true), { timeout: UPLOAD_STAGE_BUDGET_MS }),
+    pending.then((answer) => { throw new Error(`Upload finished before the held stage: ${JSON.stringify(answer)}`); }),
+  ]);
 }
 
 async function savedFiles() {
@@ -234,7 +251,7 @@ afterAll(async () => {
  */
 const EVICTION_BUDGET_MS = agentConfig.AGENTS_FILE_CHECK_INTERVAL_MS * 2;
 
-describe('authoritative attachment registration (#3715), direct pinned HTTPS only', () => {
+describe('authoritative attachment registration (#3715), direct pinned HTTPS only', { timeout: UPLOAD_STAGE_BUDGET_MS + 10_000 }, () => {
   it('uploads exact bytes from an initialized but cold durable cache without warming it', async () => {
     agentConfig.clearAgentConfigCache(project.path);
     expect(agentConfig.peekCachedDurableConfig(project.path, agent.id)).toBeNull();
@@ -263,6 +280,442 @@ describe('authoritative attachment registration (#3715), direct pinned HTTPS onl
     expect(agentConfig.peekCachedDurableConfig(project.path, agent.id)).toBeNull();
   });
 
+  it.each(['unchanged', 'removed', 'new epoch', 'corrupt', 'duplicate ids'] as const)(
+    'checks the current primary when an atomic %s rewrite overlaps registration acquisition',
+    async (change) => {
+      const actual = await vi.importActual<typeof import('fs/promises')>('fs/promises');
+      let installed = false;
+      let replaced = false;
+      const replace = async () => {
+        const records = change === 'removed' ? [] : [{ ...agent, name: 'renamed',
+          createdAt: change === 'new epoch' ? '2026-11-21T00:00:00.000Z' : agent.createdAt }];
+        await actual.writeFile(`${primary}.rewrite`, change === 'corrupt' ? '{corrupt primary'
+          : JSON.stringify(change === 'duplicate ids' ? [agent, agent] : records));
+        await actual.rename(`${primary}.rewrite`, primary);
+        replaced = true;
+      };
+      vi.mocked(fsp.open).mockImplementation(async (...args) => {
+        const handle = await actual.open(...args);
+        if (args[0] === primary && !installed) {
+          installed = true;
+          if (process.platform === 'win32') {
+            // Windows refuses replacement while this descriptor is open. Replace
+            // at its actual close boundary, before the final authority check.
+            const close = handle.close.bind(handle);
+            vi.spyOn(handle, 'close').mockImplementation(async () => { await close(); await replace(); });
+          } else {
+            const read = handle.readFile.bind(handle);
+            vi.spyOn(handle, 'readFile').mockImplementation(async () => {
+              const bytes = await read();
+              await replace();
+              return bytes;
+            });
+          }
+        }
+        return handle;
+      });
+      const actualSync = await vi.importActual<typeof import('fs')>('fs');
+      const checks: unknown[] = [];
+      const record = (source: string, snapshot: fs.Stats | fs.BigIntStats) => {
+        checks.push({ source, dev: String(snapshot.dev), ino: String(snapshot.ino),
+          size: String(snapshot.size), mode: String(snapshot.mode),
+          mtime: String(snapshot.mtimeMs), ctime: String(snapshot.ctimeMs),
+          ...('mtimeNs' in snapshot && { mtimeNs: String(snapshot.mtimeNs), ctimeNs: String(snapshot.ctimeNs) }) });
+      };
+      vi.mocked(fs.statSync).mockImplementation(((...args: Parameters<typeof fs.statSync>) => {
+        const snapshot = actualSync.statSync(...args);
+        record('stat', snapshot);
+        return snapshot;
+      }) as typeof fs.statSync);
+      vi.mocked(fs.fstatSync).mockImplementation(((...args: Parameters<typeof fs.fstatSync>) => {
+        const snapshot = actualSync.fstatSync(...args);
+        record('fstat', snapshot);
+        return snapshot;
+      }) as typeof fs.fstatSync);
+      const before = await savedFiles();
+      const answer = await upload();
+      expect(replaced).toBe(true);
+      const refusals = vi.mocked(appLog).mock.calls
+        .filter(([scope, , message]) => scope === 'core:agent-config' && message === 'Cannot verify durable registration for an effect')
+        .map(([, , , details]) => details?.meta?.reason).filter((reason) => typeof reason === 'string');
+      expect(answer.status, JSON.stringify({ checks, refusals }))
+        .toBe(change === 'unchanged' ? 200 : 404);
+      if (change === 'unchanged') await expectUploaded(answer);
+      else {
+        expect(answer).toMatchObject({ status: 404, body: { error: 'agent_not_found' } });
+        expect(await savedFiles()).toEqual(before);
+      }
+    },
+  );
+
+  it.runIf(process.platform !== 'win32').each(['unchanged', 'removed', 'new epoch', 'corrupt', 'duplicate ids'] as const)(
+    'checks a stable current registration when an atomic %s replacement overlaps the synchronous snapshot',
+    async (change) => {
+      const actual = await vi.importActual<typeof import('fs')>('fs');
+      const before = await savedFiles();
+      let replaced = false;
+      vi.mocked(fs.fstatSync).mockImplementation(((...args: Parameters<typeof actual.fstatSync>) => {
+        const snapshot = actual.fstatSync(...args);
+        if (!replaced) {
+          const records = change === 'removed' ? [] : [{ ...agent, name: 'renamed',
+            createdAt: change === 'new epoch' ? '2026-11-21T00:00:00.000Z' : agent.createdAt }];
+          actual.writeFileSync(`${primary}.rewrite`, change === 'corrupt' ? '{corrupt primary'
+            : JSON.stringify(change === 'duplicate ids' ? [agent, agent] : records));
+          // Reproduce a libuv rename completing while the JS guard holds the old
+          // descriptor. Windows's held-file refusal is exercised separately.
+          actual.renameSync(`${primary}.rewrite`, primary);
+          replaced = true;
+        }
+        return snapshot;
+      }) as typeof actual.fstatSync);
+      const answer = await upload();
+      expect(replaced).toBe(true);
+      if (change === 'unchanged') await expectUploaded(answer);
+      else {
+        expect(answer).toMatchObject({ status: 404, body: { error: 'agent_not_found' } });
+        expect(await savedFiles()).toEqual(before);
+      }
+    },
+  );
+
+  it.runIf(process.platform !== 'win32')('refuses an unprovable primary after two moving snapshots without staging an image', async () => {
+    const actual = await vi.importActual<typeof import('fs')>('fs');
+    const before = await savedFiles();
+    let replaceNext = false;
+    let replacements = 0;
+    vi.mocked(fs.openSync).mockImplementation(((...args: Parameters<typeof actual.openSync>) => {
+      const fd = actual.openSync(...args);
+      if (args[0] === primary) replaceNext = true;
+      return fd;
+    }) as typeof actual.openSync);
+    vi.mocked(fs.fstatSync).mockImplementation(((...args: Parameters<typeof actual.fstatSync>) => {
+      const snapshot = actual.fstatSync(...args);
+      if (replaceNext) {
+        replaceNext = false;
+        actual.writeFileSync(`${primary}.rewrite`, JSON.stringify([{ ...agent, name: `moving-${++replacements}` }]));
+        actual.renameSync(`${primary}.rewrite`, primary);
+      }
+      return snapshot;
+    }) as typeof actual.fstatSync);
+    expect(await upload()).toMatchObject({ status: 404, body: { error: 'agent_not_found' } });
+    expect(replacements).toBe(2);
+    expect(await savedFiles()).toEqual(before);
+  });
+
+  it.runIf(process.platform === 'win32').each(['primary', 'backup'] as const)(
+    'persists a real save after a reader releases the held %s file on Windows',
+    async (which) => {
+      const actual = await vi.importActual<typeof import('fs/promises')>('fs/promises');
+      const original = await actual.readFile(primary);
+      const destination = which === 'primary' ? primary : `${primary}.bak`;
+      const heldBefore = which === 'backup' ? Buffer.from(JSON.stringify([{ ...agent, name: 'older backup' }])) : original;
+      if (which === 'backup') await actual.writeFile(destination, heldBefore);
+      const held = await actual.open(destination, fs.constants.O_RDONLY | fs.constants.O_NONBLOCK);
+      let blocked!: () => void;
+      const sharingRefusal = new Promise<void>((resolve) => { blocked = resolve; });
+      const attempts: Array<[string, string]> = [];
+      let committed = 0;
+      vi.spyOn(fsp, 'rename').mockImplementation(async (from, to) => {
+        if (to === destination) attempts.push([String(from), String(to)]);
+        try {
+          await actual.rename(from, to);
+          if (to === destination) committed++;
+        }
+        catch (error) {
+          if (to === destination && ['EPERM', 'EACCES', 'EBUSY'].includes((error as NodeJS.ErrnoException).code ?? '')) blocked();
+          throw error;
+        }
+      });
+      await agentConfig.updateDurable(project.path, agent.id, { name: 'saved while a registration reader was active' });
+      const saving = agentConfig.flushAgentConfig(project.path);
+      void saving.catch(() => {});
+      try {
+        await Promise.race([
+          sharingRefusal,
+          saving.then(() => { throw new Error('Expected the real held handle to block the first rename'); }),
+        ]);
+        expect(fs.readFileSync(destination)).toEqual(heldBefore);
+        await held.close();
+        await saving;
+        expect(attempts.length).toBeGreaterThanOrEqual(2);
+        expect(committed).toBe(1);
+        expect(attempts.every(([from, to]) => from === attempts[0][0] && to === destination)).toBe(true);
+        expect(JSON.parse(await actual.readFile(primary, 'utf8'))).toEqual(JSON.parse(original.toString('utf8')).map((record: DurableAgentConfig) => ({ ...record, name: 'saved while a registration reader was active' })));
+        expect(await actual.readFile(`${primary}.bak`)).toEqual(original);
+      } finally { await held.close(); await saving.catch(() => {}); }
+    },
+  );
+
+  it.runIf(process.platform === 'win32').each(['EPERM', 'EACCES', 'EBUSY'])(
+    'retries transient %s using the same primary bytes and rename destination',
+    async (code) => {
+      const actual = await vi.importActual<typeof import('fs/promises')>('fs/promises');
+      const original: DurableAgentConfig[] = JSON.parse(await actual.readFile(primary, 'utf8'));
+      const sources: string[] = [];
+      const failure = Object.assign(new Error('Fixture sharing refusal'), { code });
+      vi.spyOn(fsp, 'rename').mockImplementation(async (from, to) => {
+        if (to === primary) {
+          sources.push(String(from));
+          if (sources.length < 3) throw failure;
+        }
+        await actual.rename(from, to);
+      });
+      await agentConfig.updateDurable(project.path, agent.id, { name: 'saved after sharing refusals' });
+      await agentConfig.flushAgentConfig(project.path);
+      expect(sources).toHaveLength(3);
+      expect(new Set(sources).size).toBe(1);
+      expect(JSON.parse(await actual.readFile(primary, 'utf8'))).toEqual(original.map((record) => ({ ...record, name: 'saved after sharing refusals' })));
+    },
+  );
+
+  it.runIf(process.platform === 'win32')('bounds a permanently refused primary rename and preserves the existing file', async () => {
+    const actual = await vi.importActual<typeof import('fs/promises')>('fs/promises');
+    const original = await actual.readFile(primary);
+    const failure = Object.assign(new Error('Fixture permanent sharing refusal'), { code: 'EPERM' });
+    let attempts = 0;
+    vi.spyOn(fsp, 'rename').mockImplementation(async (from, to) => {
+      if (to === primary) { attempts++; throw failure; }
+      await actual.rename(from, to);
+    });
+    await agentConfig.updateDurable(project.path, agent.id, { name: 'cannot yet be saved' });
+    await expect(agentConfig.flushAgentConfig(project.path)).rejects.toBe(failure);
+    expect(attempts).toBe(5);
+    agentConfig.clearAgentConfigCache(project.path);
+    expect(await actual.readFile(primary)).toEqual(original);
+  });
+
+  it.runIf(process.platform === 'win32').each(['primary', 'backup'] as const)(
+    'rechecks creation storage authority before retrying the %s rename',
+    async (which) => {
+      const actual = await vi.importActual<typeof import('fs/promises')>('fs/promises');
+      const original = await actual.readFile(primary);
+      const destination = which === 'primary' ? primary : `${primary}.bak`;
+      if (which === 'backup') await actual.writeFile(destination, original);
+      let refused = false;
+      let attempts = 0;
+      const revoked = new Error('Fixture storage authority changed');
+      vi.spyOn(fsp, 'rename').mockImplementation(async (from, to) => {
+        if (to === destination) {
+          attempts++;
+          refused = true;
+          throw Object.assign(new Error('Fixture sharing refusal'), { code: 'EPERM' });
+        }
+        await actual.rename(from, to);
+      });
+      await agentConfig.updateDurable(project.path, agent.id, { name: 'guarded edit' });
+      const saving = agentConfig.withDurableCreationGit({
+        assertCurrent: async () => { if (refused && which === 'primary') throw revoked; },
+        assertConsent: () => {},
+        assertFilesystem: () => { if (refused) throw revoked; },
+        operation: { importId: 'fixture-import', requestId: 'fixture-request', key: 'fixture-creation', state: 'completed' },
+        run: async () => '', preserveOnFailure: true,
+      }, () => agentConfig.flushAgentConfig(project.path));
+      if (which === 'primary') await expect(saving).rejects.toBe(revoked);
+      else await expect(saving).rejects.toThrow('backup storage changed');
+      expect(attempts).toBe(1);
+      expect(await actual.readFile(destination)).toEqual(original);
+    },
+  );
+
+  it('retries a failed deferred flush without another mutation and persists the edit', async () => {
+    const actual = await vi.importActual<typeof import('fs/promises')>('fs/promises');
+    const original = await actual.readFile(primary);
+    let attempts = 0;
+    vi.spyOn(fsp, 'rename').mockImplementation(async (from, to) => {
+      if (to === primary && ++attempts === 1) throw Object.assign(new Error('Fixture transient write failure'), { code: 'EIO' });
+      await actual.rename(from, to);
+    });
+    await agentConfig.updateDurable(project.path, agent.id, { name: 'saved by the scheduled retry' });
+    await vi.waitFor(() => {
+      expect(JSON.parse(fs.readFileSync(primary, 'utf8'))).toEqual(JSON.parse(original.toString('utf8')).map((record: DurableAgentConfig) => ({ ...record, name: 'saved by the scheduled retry' })));
+    }, { timeout: UPLOAD_STAGE_BUDGET_MS });
+    // The observed disk change proves the automatic retry ran. Drain its backup
+    // work before the fixture is reset; don't let a successful poll race teardown.
+    await agentConfig.flushAgentConfig(project.path);
+    expect(attempts).toBe(2);
+    expect(await actual.readFile(`${primary}.bak`)).toEqual(original);
+  });
+
+  it('shutdown flush bypasses a failed write backoff and drains the dirty edit', async () => {
+    const actual = await vi.importActual<typeof import('fs/promises')>('fs/promises');
+    const original: DurableAgentConfig[] = JSON.parse(await actual.readFile(primary, 'utf8'));
+    let attempts = 0;
+    const failure = Object.assign(new Error('Fixture transient write failure'), { code: 'EIO' });
+    vi.spyOn(fsp, 'rename').mockImplementation(async (from, to) => {
+      if (to === primary && ++attempts === 1) throw failure;
+      await actual.rename(from, to);
+    });
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    try {
+      await agentConfig.updateDurable(project.path, agent.id, { name: 'saved by shutdown' });
+      await expect(agentConfig.flushAgentConfig(project.path)).rejects.toBe(failure);
+      expect(attempts).toBe(1);
+      await agentConfig.flushAllAgentConfigs();
+      expect(attempts).toBe(2);
+      expect(JSON.parse(await actual.readFile(primary, 'utf8'))).toEqual(original.map((record) => ({ ...record, name: 'saved by shutdown' })));
+    } finally { vi.useRealTimers(); }
+  });
+
+  it.each(['io', 'policy', 'creation', 'exhausted'] as const)(
+    'shutdown drains a joined pending %s flush with its own bounded retry policy',
+    async (kind) => {
+      const actual = await vi.importActual<typeof import('fs/promises')>('fs/promises');
+      const original = await actual.readFile(primary);
+      const failure = Object.assign(new Error('Fixture held flush refusal'), { code: kind === 'policy' ? 'POLICY_REFUSED' : 'EIO' });
+      let entered!: () => void;
+      let release!: () => void;
+      const held = new Promise<void>((resolve) => { release = resolve; });
+      const started = new Promise<void>((resolve) => { entered = resolve; });
+      let attempts = 0;
+      vi.spyOn(fsp, 'rename').mockImplementation(async (from, to) => {
+        if (to === primary) {
+          attempts++;
+          if (attempts === 1) { entered(); await held; throw failure; }
+          if (kind === 'exhausted') throw failure;
+        }
+        await actual.rename(from, to);
+      });
+      vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+      let pending: Promise<void> | undefined;
+      let shutdown: Promise<void> | undefined;
+      try {
+        await agentConfig.updateDurable(project.path, agent.id, { name: 'joined by shutdown' });
+        pending = kind === 'creation' ? agentConfig.withDurableCreationGit({
+          assertCurrent: async () => {}, assertConsent: () => {}, assertFilesystem: () => {},
+          operation: { importId: 'fixture-import', requestId: 'fixture-request', key: 'fixture-creation', state: 'completed' },
+          run: async () => '', preserveOnFailure: true,
+        }, () => agentConfig.flushAgentConfig(project.path)) : agentConfig.flushAgentConfig(project.path);
+        void pending.catch(() => {});
+        await started;
+        shutdown = agentConfig.flushAllAgentConfigs();
+        void shutdown.catch(() => {});
+        release();
+        await expect(pending).rejects.toBe(failure);
+        if (kind === 'io') {
+          // No fake time advances: the shutdown drain must not wait for backoff.
+          await shutdown;
+          expect(attempts).toBe(2);
+          expect(JSON.parse(await actual.readFile(primary, 'utf8'))).toEqual(
+            JSON.parse(original.toString('utf8')).map((record: DurableAgentConfig) => ({ ...record, name: 'joined by shutdown' })),
+          );
+        } else {
+          const expectedKind = kind === 'exhausted' ? 'io' : kind;
+          await expect(shutdown).rejects.toMatchObject({
+            name: 'AgentConfigFlushError', errors: [failure],
+            failures: [{ projectPath: project.path, kind: expectedKind, error: failure, attempts: kind === 'exhausted' ? 5 : 1 }],
+          });
+          expect(attempts).toBe(kind === 'exhausted' ? 5 : 1);
+          expect(await actual.readFile(primary)).toEqual(original);
+        }
+      } finally {
+        release();
+        await Promise.allSettled([pending, shutdown]);
+        vi.useRealTimers();
+      }
+    },
+  );
+
+  it('shutdown waits for a second dirty project before surfacing the first project refusal', async () => {
+    const actual = await vi.importActual<typeof import('fs/promises')>('fs/promises');
+    const otherRoot = path.join(fixture.root, 'other-shutdown-project');
+    const otherPrimary = path.join(otherRoot, '.clubhouse', 'agents.json');
+    const otherAgent = { ...agent, id: 'durable_other_shutdown' };
+    await actual.mkdir(path.dirname(otherPrimary), { recursive: true });
+    await actual.writeFile(otherPrimary, JSON.stringify([otherAgent]));
+    await agentConfig.initializeDurableProject(otherRoot);
+    await agentConfig.flushAgentConfig(otherRoot);
+    const failure = Object.assign(new Error('Fixture policy refusal'), { code: 'POLICY_REFUSED' });
+    let releaseFirst!: () => void, releaseSecond!: () => void;
+    let enterFirst!: () => void, enterSecond!: () => void;
+    const firstHeld = new Promise<void>((resolve) => { releaseFirst = resolve; });
+    const secondHeld = new Promise<void>((resolve) => { releaseSecond = resolve; });
+    const firstEntered = new Promise<void>((resolve) => { enterFirst = resolve; });
+    const secondEntered = new Promise<void>((resolve) => { enterSecond = resolve; });
+    vi.spyOn(fsp, 'rename').mockImplementation(async (from, to) => {
+      if (to === primary) { enterFirst(); await firstHeld; throw failure; }
+      if (to === otherPrimary) { enterSecond(); await secondHeld; }
+      await actual.rename(from, to);
+    });
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    let pending: Promise<void> | undefined, shutdown: Promise<void> | undefined;
+    try {
+      await agentConfig.updateDurable(project.path, agent.id, { name: 'refused first' });
+      await agentConfig.updateDurable(otherRoot, otherAgent.id, { name: 'persisted second' });
+      pending = agentConfig.flushAgentConfig(project.path);
+      void pending.catch(() => {});
+      await firstEntered;
+      shutdown = agentConfig.flushAllAgentConfigs();
+      let settled = false;
+      void shutdown.then(() => { settled = true; }, () => { settled = true; });
+      await secondEntered;
+      releaseFirst();
+      await expect(pending).rejects.toBe(failure);
+      await new Promise<void>((resolve) => setImmediate(resolve));
+      expect(settled).toBe(false);
+      releaseSecond();
+      await expect(shutdown).rejects.toMatchObject({
+        name: 'AgentConfigFlushError', errors: [failure],
+        failures: [expect.objectContaining({ projectPath: project.path, kind: 'policy', attempts: 1 })],
+      });
+      expect(JSON.parse(await actual.readFile(otherPrimary, 'utf8'))).toEqual([{ ...otherAgent, name: 'persisted second' }]);
+    } finally {
+      releaseFirst(); releaseSecond();
+      await Promise.allSettled([pending, shutdown]);
+      vi.useRealTimers();
+    }
+  });
+
+  it('shutdown aggregates distinct creation and policy refusals after draining both projects', async () => {
+    const actual = await vi.importActual<typeof import('fs/promises')>('fs/promises');
+    const otherRoot = path.join(fixture.root, 'other-shutdown-project');
+    const otherPrimary = path.join(otherRoot, '.clubhouse', 'agents.json');
+    const otherAgent = { ...agent, id: 'durable_other_shutdown' };
+    await actual.mkdir(path.dirname(otherPrimary), { recursive: true });
+    await actual.writeFile(otherPrimary, JSON.stringify([otherAgent]));
+    await agentConfig.initializeDurableProject(otherRoot);
+    await agentConfig.flushAgentConfig(otherRoot);
+    const creationFailure = Object.assign(new Error('Fixture creation refusal'), { code: 'EIO' });
+    const policyFailure = Object.assign(new Error('Fixture policy refusal'), { code: 'POLICY_REFUSED' });
+    let entered!: () => void, release!: () => void;
+    const held = new Promise<void>((resolve) => { release = resolve; });
+    const started = new Promise<void>((resolve) => { entered = resolve; });
+    const attempts = { first: 0, second: 0 };
+    vi.spyOn(fsp, 'rename').mockImplementation(async (from, to) => {
+      if (to === primary) { attempts.first++; entered(); await held; throw creationFailure; }
+      if (to === otherPrimary) { attempts.second++; throw policyFailure; }
+      await actual.rename(from, to);
+    });
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    let pending: Promise<void> | undefined, shutdown: Promise<void> | undefined;
+    try {
+      await agentConfig.updateDurable(project.path, agent.id, { name: 'creation must not replay' });
+      await agentConfig.updateDurable(otherRoot, otherAgent.id, { name: 'policy must not replay' });
+      pending = agentConfig.withDurableCreationGit({
+        assertCurrent: async () => {}, assertConsent: () => {}, assertFilesystem: () => {},
+        operation: { importId: 'fixture-import', requestId: 'fixture-request', key: 'fixture-creation', state: 'completed' },
+        run: async () => '', preserveOnFailure: true,
+      }, () => agentConfig.flushAgentConfig(project.path));
+      void pending.catch(() => {});
+      await started;
+      shutdown = agentConfig.flushAllAgentConfigs();
+      void shutdown.catch(() => {});
+      release();
+      await expect(pending).rejects.toBe(creationFailure);
+      await expect(shutdown).rejects.toMatchObject({
+        name: 'AgentConfigFlushError', errors: [creationFailure, policyFailure],
+        failures: [
+          expect.objectContaining({ projectPath: project.path, kind: 'creation', error: creationFailure, attempts: 1 }),
+          expect.objectContaining({ projectPath: otherRoot, kind: 'policy', error: policyFailure, attempts: 1 }),
+        ],
+      });
+      expect(attempts).toEqual({ first: 1, second: 1 });
+    } finally {
+      release();
+      await Promise.allSettled([pending, shutdown]);
+      vi.useRealTimers();
+    }
+  });
+
   it.each(['body', 'staging'] as const)('keeps its registration through a benign atomic rewrite during %s', async (phase) => {
     let entered = false;
     let release = () => {};
@@ -277,12 +730,12 @@ describe('authoritative attachment registration (#3715), direct pinned HTTPS onl
       pending = upload();
     }
     try {
-      await vi.waitFor(() => expect(entered).toBe(true));
+      await waitForUploadStage(() => entered, pending);
       fs.writeFileSync(`${primary}.rewrite`, JSON.stringify([{ ...agent, name: 'updated name' }]));
       fs.renameSync(`${primary}.rewrite`, primary);
       release();
       await expectUploaded(await pending);
-    } finally { release(); fixture.stage = undefined; }
+    } finally { release(); fixture.stage = undefined; await pending.catch(() => {}); }
   });
 
   it('refuses project removal while the real registration lookup is awaiting', async () => {
@@ -298,12 +751,12 @@ describe('authoritative attachment registration (#3715), direct pinned HTTPS onl
     });
     const pending = upload();
     try {
-      await vi.waitFor(() => expect(entered).toBe(true));
+      await waitForUploadStage(() => entered, pending);
       await projectStore.remove(project.id);
       release();
       expect(await pending).toMatchObject({ status: 404, body: { error: 'agent_not_found' } });
       expect(await savedFiles()).toEqual(before);
-    } finally { release(); }
+    } finally { release(); await pending.catch(() => {}); }
   });
 
   it('closes its registration lease after an actual body abort, without stranding later uploads', async () => {
@@ -321,7 +774,7 @@ describe('authoritative attachment registration (#3715), direct pinned HTTPS onl
     const pending = upload((_finish, stop) => { abort = stop; });
     const failed = expect(pending).rejects.toThrow('Fixture body aborted');
     try {
-      await vi.waitFor(() => expect(entered).toBe(true));
+      await waitForUploadStage(() => entered, pending);
       expect(opened).toBeDefined();
       expect(opened?.fd).toBe(-1);
       const result = acquired.mock.results[0];
@@ -332,7 +785,7 @@ describe('authoritative attachment registration (#3715), direct pinned HTTPS onl
       await failed;
       await vi.waitFor(() => expect(lease.isCurrent()).toBe(false));
       await expectUploaded();
-    } finally { abort(); }
+    } finally { abort(); await pending.catch(() => {}); }
   });
 
   const changes = [
@@ -374,7 +827,7 @@ describe('authoritative attachment registration (#3715), direct pinned HTTPS onl
         pending = upload();
       }
       try {
-        await vi.waitFor(() => expect(entered).toBe(true));
+        await waitForUploadStage(() => entered, pending);
         await change();
         const primaryAfterChange = fs.readFileSync(primary);
         release();
@@ -382,7 +835,7 @@ describe('authoritative attachment registration (#3715), direct pinned HTTPS onl
         expect(fs.readFileSync(primary)).toEqual(primaryAfterChange);
         fixture.stage = undefined;
         expect(await savedFiles()).toEqual(before);
-      } finally { release(); fixture.stage = undefined; }
+      } finally { release(); fixture.stage = undefined; await pending.catch(() => {}); }
     });
   });
 
@@ -397,14 +850,14 @@ describe('authoritative attachment registration (#3715), direct pinned HTTPS onl
       fixture.stageRelease = new Promise<void>((resolve) => { release = resolve; });
       const pending = upload();
       try {
-        await vi.waitFor(() => expect(entered).toBe(true));
+        await waitForUploadStage(() => entered, pending);
         expect(fs.readdirSync(fixture.attachments)).toHaveLength(before.length + 1);
         await change();
         release();
         expect(await pending).toMatchObject({ status, body: { error: code } });
         fixture.stage = undefined;
         expect(await savedFiles()).toEqual(before);
-      } finally { release(); fixture.stage = undefined; }
+      } finally { release(); fixture.stage = undefined; await pending.catch(() => {}); }
     },
   );
 

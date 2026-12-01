@@ -7,7 +7,8 @@ import { isDispatcherAgent, useLocalProject, visibleDispatcherAgentId } from '..
 import { openDispatcherSettings, openDispatcherSetup } from '../dispatcher/dispatcherNav';
 import { requestClearChat, requestStartFresh } from '../dispatcher/ClearChat';
 import { useAnnexClientStore } from '../../stores/annexClientStore';
-import { isRemoteAgentId, parseNamespacedId } from '../../stores/remoteProjectStore';
+import { useToastStore } from '../../stores/toastStore';
+import { useRemoteProjectStore, isRemoteAgentId, parseNamespacedId } from '../../stores/remoteProjectStore';
 import { wakeDurableAgent, type WakeMode } from './wake-durable-agent';
 import { useManagedStatus } from '../managed/managedApi';
 import { requestManagedRestart } from '../managed/restart';
@@ -143,14 +144,26 @@ export function useAgentRowActions(agent: Agent, { onSpawnQuickChild }: { onSpaw
   const handleStopOrRemove = useCallback(async () => {
     if (agent.status === 'running') {
       if (isRemote && remoteParts) {
-        await sendAgentKill(remoteParts.satelliteId, remoteParts.agentId);
+        await sendAgentKill(remoteParts.satelliteId, remoteParts.agentId).catch(() => { /* Store shows the host failure. */ });
       } else {
         await killAgent(agent.id);
       }
     } else if (agent.kind === 'quick') {
-      removeAgent(agent.id);
+      if (isRemote && remoteParts) {
+        const project = parseNamespacedId(agent.projectId);
+        try {
+          if (!project || project.satelliteId !== remoteParts.satelliteId) throw new Error('Remote project unavailable');
+          const receipt = await window.clubhouse.annexClient.chatCommand(remoteParts.satelliteId, {
+            type: 'quick.dismiss', projectId: project.agentId, agentId: remoteParts.agentId,
+          }) as { status?: string; error?: { message?: string } };
+          if (receipt?.status !== 'completed') throw new Error(receipt?.error?.message || 'The host did not confirm removal');
+          useRemoteProjectStore.getState().removeRemoteAgent(remoteParts.satelliteId, remoteParts.agentId);
+        } catch (err) {
+          useToastStore.getState().addToast(`Couldn't remove ${agent.name}: ${err instanceof Error ? err.message : String(err)}`, 'error');
+        }
+      } else removeAgent(agent.id);
     }
-  }, [agent.status, agent.kind, agent.id, killAgent, removeAgent, isRemote, remoteParts, sendAgentKill]);
+  }, [agent.status, agent.kind, agent.id, agent.name, agent.projectId, killAgent, removeAgent, isRemote, remoteParts, sendAgentKill]);
 
   const wake = useCallback(async (mode: WakeMode) => {
     if (agent.status === 'running') return;
@@ -163,8 +176,8 @@ export function useAgentRowActions(agent: Agent, { onSpawnQuickChild }: { onSpaw
     if (!activeProject) return;
     await wakeDurableAgent(activeProject.id, activeProject.path, agent.id, mode);
   }, [activeProject, agent.status, agent.id, agent.hasSession, isRemote, remoteParts, sendAgentWake]);
-  const handleWake = useCallback(() => { void wake('resume'); }, [wake]);
-  const handleWakeNewSession = useCallback(() => { void wake('new'); }, [wake]);
+  const handleWake = useCallback(() => { void wake('resume').catch(() => { /* Store shows the host failure. */ }); }, [wake]);
+  const handleWakeNewSession = useCallback(() => { void wake('new').catch(() => { /* Store shows the host failure. */ }); }, [wake]);
 
   const handleDelete = useCallback(() => {
     openDeleteDialog(agent.id);

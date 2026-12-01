@@ -155,7 +155,14 @@ function canonical(value: unknown): string {
   if (record(value)) return `{${Object.keys(value).sort().map((k) => `${JSON.stringify(k)}:${canonical(value[k])}`).join(',')}}`;
   return JSON.stringify(value);
 }
-interface Entry { fingerprint: string; expires: number; response: Promise<MobileResponse>; settled: boolean }
+interface Entry {
+  fingerprint: string;
+  pairing: string | undefined;
+  expires: number;
+  firstResponse: Promise<MobileResponse>;
+  latest: MobileResponse;
+}
+export const MOBILE_COMMAND_WAIT_MS = 15_000;
 export const MOBILE_COMMAND_TTL_MS = 60 * 60 * 1000;
 export const MOBILE_COMMAND_MAX_ENTRIES = 2048;
 /** In-memory retry receipts. No credentials or trust settings are changed. */
@@ -167,8 +174,19 @@ export class MobileCommandService {
   reject(code: string, statusCode: number, commandId?: string): MobileResponse {
     return { statusCode, body: { version: 1, epoch: this.epoch, commandId, status: 'rejected', error: { code, message: code } } };
   }
+  /** Read-only lookup never starts or repeats a command, even after expiry. */
+  lookup(principal: string | undefined, epoch: string | null, commandId: string | null, pairing?: string): MobileResponse {
+    if (!principal) return this.reject('client_certificate_required', 403);
+    if (!text(commandId, 128) || !text(epoch, 128)) return this.reject('invalid_receipt', 400);
+    if (epoch !== this.epoch) return this.reject('epoch_mismatch', 409, commandId);
+    const entry = this.entries.get(JSON.stringify([principal, commandId]));
+    if (!entry || entry.pairing !== pairing || entry.expires <= this.now()) return this.reject('receipt_unknown', 404, commandId);
+    // Only disposition is returned here. Detailed results belong to the original request.
+    const { status } = entry.latest.body;
+    return { statusCode: status === 'pending' ? 202 : 200, body: { version: 1, commandId, epoch, status } };
+  }
   /** `surface` is the controlling device's kind for the audit: `mobile` for a phone, `annex_desktop` for another computer. */
-  async execute(principal: string | undefined, input: unknown, run: (command: MobileCommand) => Promise<unknown>, surface: SettingsAuditSurface = 'mobile'): Promise<MobileResponse> {
+  async execute(principal: string | undefined, input: unknown, run: (command: MobileCommand) => Promise<unknown>, surface: SettingsAuditSurface = 'mobile', pairing?: string): Promise<MobileResponse> {
     // Enforced again here even if a new transport forgets its gate.
     if (!principal) return this.reject('client_certificate_required', 403);
     let command: MobileCommand;
@@ -176,15 +194,20 @@ export class MobileCommandService {
     catch (e) { // telemetry-exempt: bounded validation errors are returned to the caller, with no content logged.
       const err = e as MobileControlError; return this.reject(err.code, err.statusCode); }
     if (command.epoch !== this.epoch) return this.reject('epoch_mismatch', 409, command.commandId);
-    for (const [key, entry] of this.entries) if (entry.settled && entry.expires <= this.now()) this.entries.delete(key);
+    for (const [key, entry] of this.entries) if (entry.expires <= this.now()) this.entries.delete(key);
     const key = JSON.stringify([principal, command.commandId]);
     const fingerprint = createHash('sha256').update(canonical(command)).digest('hex');
     const existing = this.entries.get(key);
-    if (existing) return existing.fingerprint === fingerprint ? existing.response : this.reject('command_conflict', 409, command.commandId);
+    if (existing) {
+      if (existing.pairing !== pairing) return this.reject('command_scope_changed', 409, command.commandId);
+      if (existing.fingerprint !== fingerprint) return this.reject('command_conflict', 409, command.commandId);
+      return existing.latest.body.status === 'pending' ? existing.firstResponse : existing.latest;
+    }
     if (this.entries.size >= this.capacity) return this.reject('command_capacity', 429, command.commandId);
     const epoch = this.epoch;
     // Reserve synchronously before executing, including while the first request is in flight.
-    const entry: Entry = { fingerprint, expires: Infinity, settled: false, response: Promise.resolve().then(async () => {
+    const pending: MobileResponse = { statusCode: 202, body: { version: 1, commandId: command.commandId, epoch, status: 'pending' } };
+    const work = Promise.resolve().then(async (): Promise<MobileResponse> => {
       try {
         const result = await withSettingsSurface(surface, principal, () => run(command));
         return { statusCode: 200, body: { version: 1 as const, commandId: command.commandId, epoch, status: 'completed' as const, result } };
@@ -195,10 +218,23 @@ export class MobileCommandService {
         const code = known ? failure.code : 'command_failed';
         const message = known && failure.detail ? failure.detail : code;
         return { statusCode: known ? failure.statusCode : 500, body: { version: 1 as const, commandId: command.commandId, epoch, status: known ? failure.outcome : 'failed' as const, error: { code, message }, ...(known && failure.extra) } };
-      } finally { entry.settled = true; entry.expires = this.now() + MOBILE_COMMAND_TTL_MS; }
-    }) };
+      }
+    });
+    // One deadline and one completion listener per command, including concurrent retries.
+    // Keep an unsettled reservation until completion or epoch reset; eviction could repeat an effect.
+    const firstResponse = new Promise<MobileResponse>((resolve) => {
+      const timer = setTimeout(() => resolve(pending), MOBILE_COMMAND_WAIT_MS);
+      timer.unref();
+      void work.then((final) => {
+        clearTimeout(timer);
+        entry.latest = final;
+        entry.expires = this.now() + MOBILE_COMMAND_TTL_MS;
+        resolve(final);
+      });
+    });
+    const entry: Entry = { fingerprint, pairing, expires: Infinity, firstResponse, latest: pending };
     this.entries.set(key, entry);
-    return entry.response;
+    return firstResponse;
   }
 }
 

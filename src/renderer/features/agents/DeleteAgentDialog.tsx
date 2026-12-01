@@ -1,3 +1,4 @@
+import { useRemoteComputerName } from './useRemoteComputerName';
 import { useState, useEffect, useCallback } from 'react';
 import { createPortal } from 'react-dom';
 import { useAgentStore, DeleteMode } from '../../stores/agentStore';
@@ -74,6 +75,7 @@ const HELPER_OPTIONS: Array<{ choice: HelperDeleteChoice; label: string; descrip
 
 export function DeleteAgentDialog() {
   const { deleteDialogAgent, closeDeleteDialog, executeDelete, agents } = useAgentStore();
+  const computerName = useRemoteComputerName(deleteDialogAgent);
   const remoteAgents = useRemoteProjectStore((s) => s.remoteAgents);
   const { projects, activeProjectId } = useProjectStore();
   const sendAgentDeleteDurable = useAnnexClientStore((s) => s.sendAgentDeleteDurable);
@@ -216,7 +218,7 @@ export function DeleteAgentDialog() {
           data-testid="delete-agent-helpers-step"
         >
           <h2 className="text-base font-semibold text-ctp-text mb-2">
-            Delete {agent.name}?
+            Delete {agent.name}{computerName ? ` on ${computerName}` : ''}?
           </h2>
           <p className="text-sm text-ctp-subtext0 mb-3">
             {agent.name} has {shownHelperCount === 1 ? '1 helper' : `${shownHelperCount} helpers`}. Choose what happens to {shownHelperCount === 1 ? 'it' : 'them'} first.
@@ -265,7 +267,7 @@ export function DeleteAgentDialog() {
           onClick={(e) => e.stopPropagation()}
         >
           <h2 className="text-base font-semibold text-ctp-text mb-2">
-            Remove {agent.name}?
+            Remove {agent.name}{computerName ? ` on ${computerName}` : ''}?
           </h2>
           <p className="text-sm text-ctp-subtext0 mb-4">
             This agent has no worktree. It will be removed from the sidebar.
@@ -330,7 +332,7 @@ export function DeleteAgentDialog() {
           /* Clean state — simple confirmation */
           <>
             <h2 className="text-base font-semibold text-ctp-text mb-2">
-              Delete {agent.name}?
+              Delete {agent.name}{computerName ? ` on ${computerName}` : ''}?
             </h2>
             {/* Git's own output stays in the tooltip. */}
             <p className="text-sm text-ctp-subtext0 mb-4" title={checkFailed ? status!.checkError : undefined} data-testid="delete-check-note">
@@ -383,7 +385,7 @@ export function DeleteAgentDialog() {
           /* Dirty state — show changes and options */
           <>
             <h2 className="text-base font-semibold text-ctp-text mb-1">
-              Delete {agent.name}?
+              Delete {agent.name}{computerName ? ` on ${computerName}` : ''}?
             </h2>
             <p className="text-xs text-ctp-subtext0 mb-3" data-testid="delete-dirty-note">
               {worktreeMissing

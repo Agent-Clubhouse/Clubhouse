@@ -145,6 +145,14 @@ describe('getGitInfo', () => {
     expect(info.branches).toEqual(['main', 'develop', 'feature/x']);
   });
 
+  it.each([' M', ' D'])('preserves the first porcelain row status columns (%s), while trimming scalar branch/remote output', async (columns) => {
+    mockGitInfoExec({ 'status --porcelain': `${columns} conflict.txt\n`, 'rev-parse': '  selected\n', remote: '  origin\n' });
+    const info = await getGitInfo(DIR);
+    expect(info.status).toEqual([{ path: 'conflict.txt', status: columns.trim(), staged: false }]);
+    expect(info.branch).toBe('selected');
+    expect(info.remote).toBe('origin');
+  });
+
   it('parses porcelain status — staged, unstaged, untracked', async () => {
     mockGitInfoExec({
       'status --porcelain': 'M  staged.ts\n M unstaged.ts\n?? new.ts\n',

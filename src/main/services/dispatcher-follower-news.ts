@@ -125,7 +125,12 @@ export async function forwardNewsToLead(message: ChatMessage): Promise<boolean> 
     if (result.isError) return kept('refused');
     // Queued for delivery: kept until the lead takes it or refuses it.
     const text = result.content.map((c) => (c as { text?: string }).text ?? '').join(' ');
-    const deliveryId = /delivery_id=([A-Za-z0-9_-]+)/.exec(text)?.[1];
+    let deliveryId: string | undefined;
+    try {
+      const receipt: unknown = JSON.parse(text);
+      if (receipt && typeof receipt === 'object' && 'delivery_id' in receipt && typeof receipt.delivery_id === 'string') deliveryId = receipt.delivery_id;
+    } catch { /* Legacy results and ordinary runtime replies are plain text. */ }
+    deliveryId ??= /delivery_id=([A-Za-z0-9_-]+)/.exec(text)?.[1];
     if (deliveryId) {
       pending.set(deliveryId, message);
       if (pending.size > PENDING_MAX) pending.delete(pending.keys().next().value!);

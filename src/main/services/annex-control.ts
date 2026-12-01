@@ -1,3 +1,4 @@
+import type { SnapshotVersions } from '../../shared/annex-snapshot-protocol';
 import { serializeAnnexClientHeader, parseAnnexClientInfo, type AnnexClientInfo } from '../../shared/annex-client-info';
 /**
  * The Annex control connection (#3613 P3). See `annex-control-protocol.ts`.
@@ -191,7 +192,7 @@ export interface ControlTarget {
    * stream through `sink`, fresh snapshot first. Null if it can't now.
    * Absent on a target that serves none.
    */
-  subscribe?(principal: AnnexPrincipal, sink: SubscriptionSink): SubscriptionHandle | null;
+  subscribe?(principal: AnnexPrincipal, sink: SubscriptionSink, snapshotVersions?: SnapshotVersions): SubscriptionHandle | null;
 }
 
 /** Where a target's subscription writes. The server's virtual /ws client calls it. */
@@ -783,7 +784,7 @@ function onFrame(link: Link, data: RawData, isBinary: boolean): void {
   if (link.direction === 'out') {
     if (message.type === 'request') { void onRequest(link, message); return; }
     if (message.type === 'cancel') { link.bulk.cancel(message.id); link.replying.get(message.id)?.abort('cancelled'); return; }
-    if (message.type === 'subscribe') { onSubscribe(link, message.id); return; }
+    if (message.type === 'subscribe') { onSubscribe(link, message.id, message.snapshotVersions); return; }
     if (message.type === 'unsubscribe') { if (link.subscription?.id === message.id) stopServing(link); return; }
     if (message.type === 'client') { onClientFrame(link, message); return; }
   } else {
@@ -1041,7 +1042,8 @@ function runOnce(server: ControlTarget, principal: AnnexPrincipal, request: Cont
  * virtual /ws client for it, authorized as it would be had it connected
  * directly, and every frame is checked again as it goes.
  */
-function onSubscribe(link: Link, id: string): void {
+function onSubscribe(link: Link, id: string, snapshotVersions?: SnapshotVersions): void {
+  if (snapshotVersions && !link.features?.has('snapshot-versions')) { sendError(link, id, 'not_supported'); return; }
   if (!link.features?.has('subscribe')) { sendError(link, id, 'not_supported'); return; }
   if (link.subscription) { sendError(link, id, 'busy'); return; }
   const server = target;
@@ -1082,7 +1084,7 @@ function onSubscribe(link: Link, id: string): void {
     end,
   };
   served.sink = sink;
-  const handle = server.subscribe(principal, sink);
+  const handle = server.subscribe(principal, sink, snapshotVersions);
   if (!handle) {
     served.ended = true;
     link.subscription = null;
@@ -1162,7 +1164,7 @@ function onSubscriptionFrame(link: Link, message: Extract<ControlMessage, { type
  *
  * Throws a `ControlRequestError` if it can't be sent.
  */
-export function subscribe(fingerprint: string, handlers: SubscriptionHandlers): ControlSubscription {
+export function subscribe(fingerprint: string, handlers: SubscriptionHandlers, snapshotVersions?: SnapshotVersions): ControlSubscription {
   const id = randomUUID();
   const refuse = (code: ControlErrorCode) => new ControlRequestError(code, false, id);
   const link = linkFor(fingerprint, 'in');
@@ -1171,7 +1173,8 @@ export function subscribe(fingerprint: string, handlers: SubscriptionHandlers): 
   if (!inboundStillAllowed(link)) throw refuse('authorization_revoked');
   if (link.subscriptions.size > 0) throw refuse('busy');
   link.subscriptions.set(id, handlers);
-  if (!rawSend(link, { v: 1, type: 'subscribe', id })) {
+  const offer = link.features.has('snapshot-versions') && snapshotVersions ? { snapshotVersions } : {};
+  if (!rawSend(link, { v: 1, type: 'subscribe', id, ...offer })) {
     link.subscriptions.delete(id);
     throw refuse('transport_unavailable');
   }

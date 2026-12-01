@@ -4,7 +4,7 @@ import type { AnnexDeliveryEpoch } from '../../shared/annex-delivery';
 import type { AgentAddress, ConnectionDirection } from '../../shared/connection-grants';
 
 export const FEDERATION_SOURCE_ID = 'dispatcher-federation';
-export const FEDERATION_TOOLS = new Set(['get_status', 'check_connectivity', 'send_message', 'send_file', 'hand_off_request']);
+export const FEDERATION_TOOLS = new Set(['add_project', 'preview_close_project', 'close_project', 'get_status', 'check_connectivity', 'send_message', 'send_file', 'hand_off_request']);
 export const FEDERATION_DISABLED_TOOLS = ['read_output', 'clear_agent', 'compact_agent', 'wake_agent'];
 export const FEDERATION_READ_ONLY = 'This controller connection follows Annex Network membership. Its tools cannot be changed.';
 

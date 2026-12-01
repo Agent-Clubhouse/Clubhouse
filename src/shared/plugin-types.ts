@@ -1250,7 +1250,7 @@ export interface AnnexAPI {
   /** Resize a remote PTY session. */
   ptyResize(satelliteId: string, sessionId: string, cols: number, rows: number): Promise<void>;
   /** Spawn a shell session on a satellite project. */
-  ptySpawnShell(satelliteId: string, sessionId: string, projectId: string): Promise<void>;
+  ptySpawnShell(satelliteId: string, sessionId: string, projectId: string, agentId?: string): Promise<void>;
   /** Fetch buffered output for a remote PTY session. */
   ptyGetBuffer(satelliteId: string, sessionId: string): Promise<string>;
   /** Send a clipboard image to a remote PTY. */
