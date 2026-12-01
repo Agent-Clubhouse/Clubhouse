@@ -1,3 +1,4 @@
+import { useNotificationStore } from './notificationStore';
 import { useToastStore } from './toastStore';
 /**
  * Tests for the Annex V2 Client Zustand store — discovered services, pairing,
@@ -143,6 +144,27 @@ describe('annexClientStore', () => {
     const snapshot = (pendingPermissions: unknown[]) => receive({ satelliteId: SATELLITE.id, type: 'snapshot', payload: {
       projects: [], agents: {}, quickAgents: {}, pendingPermissions,
     } });
+
+    it('notifies once for a live remote permission and never answers it', () => {
+      const notify = vi.spyOn(useNotificationStore.getState(), 'checkAndNotify').mockImplementation(() => {});
+      try {
+        receive({ satelliteId: SATELLITE.id, type: 'permission:request', payload: permission });
+        receive({ satelliteId: SATELLITE.id, type: 'permission:request', payload: permission });
+        expect(notify).toHaveBeenCalledTimes(1);
+        expect(notify).toHaveBeenCalledWith(expect.stringContaining('@'), 'permission_request', 'Bash', remoteAgentId, undefined);
+        expect(usePendingPermissionStore.getState().byRequestId[remoteRequestId]).toBeDefined();
+      } finally { notify.mockRestore(); }
+    });
+
+    it('presents remote attention with identity and failure reasons', () => {
+      const notify = vi.spyOn(useNotificationStore.getState(), 'checkAndNotify').mockImplementation(() => {});
+      try {
+        receive({ satelliteId: SATELLITE.id, type: 'host:notice', payload: { channel: 'app:agent-attention', args: ['durable_remote', { message: 'Choose the next step' }] } });
+        expect(notify).toHaveBeenCalledWith(expect.stringContaining('@'), 'attention', undefined, remoteAgentId, undefined, { message: 'Choose the next step' });
+        receive({ satelliteId: SATELLITE.id, type: 'host:notice', payload: { channel: 'agent:agent-wake-failed', args: ['durable_remote', 'Missing binary'] } });
+        expect(useToastStore.getState().toasts.some((t) => t.message.includes('Missing binary'))).toBe(true);
+      } finally { notify.mockRestore(); }
+    });
 
     it.each([-3_600_000, 3_600_000])('rebases a host duration despite %s ms clock skew, for snapshots and events', (skew) => {
       const now = Date.now();

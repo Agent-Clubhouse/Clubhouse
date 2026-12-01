@@ -12,6 +12,7 @@ vi.mock('electron', () => ({
 
 import {
   broadcastToAllWindows,
+  onWindowBroadcast,
   setChannelPolicy,
   clearChannelPolicy,
   clearAllPolicies,
@@ -400,5 +401,22 @@ describe('broadcastToAllWindows', () => {
       expect(active.webContents.send).toHaveBeenCalledWith('ch', 'data');
       expect(destroyed.webContents.send).not.toHaveBeenCalled();
     });
+  });
+});
+
+
+describe('host notice observers', () => {
+  it('observes without a host window, unsubscribes, and isolates observer failures', () => {
+    mockGetAllWindows.mockReturnValue([]);
+    const observed = vi.fn();
+    const offThrow = onWindowBroadcast(() => { throw new Error('remote unavailable'); });
+    const off = onWindowBroadcast(observed);
+    try {
+      expect(() => broadcastToAllWindows('attention', 'agent', { message: 'Help' })).not.toThrow();
+      expect(observed).toHaveBeenCalledWith('attention', ['agent', { message: 'Help' }]);
+      off();
+      broadcastToAllWindows('attention', 'another');
+      expect(observed).toHaveBeenCalledTimes(1);
+    } finally { off(); offThrow(); }
   });
 });

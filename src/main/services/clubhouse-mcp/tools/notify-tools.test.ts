@@ -23,7 +23,7 @@ describe('notify_user tool', () => {
   it('is registered as a global tool callable by any agent', async () => {
     const result = await callTool('any-agent', 'notify_user', { message: 'Need you' });
     expect(result.isError).toBeFalsy();
-    expect(result.content[0].text).toContain('Notification sent');
+    expect(result.content[0].text).toContain('Notification submitted');
   });
 
   it('broadcasts AGENT_ATTENTION with agentId and payload', async () => {

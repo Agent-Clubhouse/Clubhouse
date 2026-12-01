@@ -32,6 +32,14 @@ export interface ThrottlePolicy {
   mergeFn?: (existing: unknown[], incoming: unknown[]) => unknown[];
 }
 
+const broadcastListeners = new Set<(channel: string, args: unknown[]) => void>();
+
+/** Observe host notices without coupling their producers to Annex. */
+export function onWindowBroadcast(listener: (channel: string, args: unknown[]) => void): () => void {
+  broadcastListeners.add(listener);
+  return () => { broadcastListeners.delete(listener); };
+}
+
 const channelPolicies = new Map<string, ThrottlePolicy>();
 
 /**
@@ -117,6 +125,9 @@ function flushKey(key: string): void {
  * (PTY data, hook events).
  */
 export function broadcastToAllWindows(channel: string, ...args: unknown[]): void {
+  for (const listener of broadcastListeners) {
+    try { listener(channel, args); } catch { /* telemetry-exempt: remote delivery must not prevent local delivery. */ }
+  }
   const policy = channelPolicies.get(channel);
 
   // No policy or zero interval — send immediately
