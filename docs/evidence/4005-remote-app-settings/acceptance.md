@@ -39,3 +39,11 @@ Initial fixture run caught an incorrect unreadable-state error expression; it wa
 | MCP-14 Host-window tools | No window-opening operation added. | Destination-labelled window tools and usable remote routes remain outstanding, coordinated with Annex management. |
 
 Independent risk review of this new paired human settings boundary, dependency-complete hosted CI, actual desktop/phone flows, host failure, disconnection, competing/stale human actions, and compatibility with deployed peers remain acceptance work. Do not close all eight rows from this bounded slice.
+
+## Fixture freshness correction after hosted Windows CI
+
+The original Windows job `142390422799` in run `46573203441` failed the fixture-freshness assertion for `capabilities.json` and `provider-control-v2.json`: generated output included this slice's new `appSettings` capability while the committed snapshots did not. The failure was investigated from that job's original log; no hosted check was retried.
+
+Main advanced to `5c64f5bba8dcac959c2d13cc75cbd9ffa0af1745`. The branch merged that exact main, resolving the single adjacent capability conflict by retaining both this slice's `appSettings` and main's `commandReceipts` unchanged. `npm run fixtures:annex-mobile` regenerated exactly the two stale files, seven added lines in each. Structural comparison against the merged-main fixtures proves that removing the one expected `appSettings` descriptor from each produces the unchanged main JSON, preserving every other owner's field.
+
+The repository generator's synthetic contract suite passed **69/69**. Unlike the earlier route-inventory import, this producer uses its isolated loopback TLS fixture server with generated certificates and mocked backing services. It does not exercise real devices, live app settings or the new app-settings PATCH. Freshness check mode and targeted regression checks are recorded in the corrective update receipt; normal hosted exact-head CI remains required.

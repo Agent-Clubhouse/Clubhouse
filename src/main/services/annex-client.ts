@@ -2897,6 +2897,17 @@ export async function requestAnnexPeerStatus(machine: string, debug = false): Pr
   return JSON.parse(response.body.toString('utf8'));
 }
 
+export async function requestDirectCallReceipt(machine: string, query: import('./annex-agent-calls').DirectCallReceiptQuery): Promise<unknown> {
+  const params = new URLSearchParams({ callId: query.callId, callerId: query.callerId, targetId: query.targetId,
+    sender: query.epoch.sender, receiver: query.epoch.receiver, payloadHash: query.payloadHash });
+  const response = await satelliteJson(machine, 'GET', `/api/v1/network/agent-call-receipt?${params}`, undefined, { maxResponseBytes: 4096 });
+  if (response.status === 503 && (response.body as { error?: string } | null)?.error === 'delivery_store_unavailable') {
+    const { DirectCallReceiptStoreError } = await import('./annex-agent-calls');
+    throw new DirectCallReceiptStoreError('delivery_store_unavailable');
+  }
+  return response.status === 200 ? response.body : undefined;
+}
+
 export function postToMachine(machine: string, urlPath: string, body: Record<string, unknown>, options?: { signal?: AbortSignal; maxResponseBytes?: number }): Promise<{ status: number; body: unknown }> {
   return satelliteJson(machine, 'POST', urlPath, body, options);
 }

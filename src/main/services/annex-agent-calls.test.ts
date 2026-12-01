@@ -22,9 +22,10 @@ state.base = fs.mkdtempSync(path.join(os.tmpdir(), 'annex-agent-calls-'));
 
 import {
   AGENT_CALL_VERSION, LOOP_LIMIT, RATE_LIMIT, READINESS_RETRY_MS, currentRemoteCaller, captureControllerPublication, forwardAgentCall, forwardPreparedAgentCall, receiveAgentCall, receiveDirections,
-  remoteAgentName, shareForAnswer, startAgentCalls, _clearOutboxForTesting, syncDirectionsWith, federationExtraForShare, waitingFor, flushOutbox, isNetworkComputer, getDelivery, type AgentCallTransport, type RemoteCaller, type StartAgentCallsOptions,
+  remoteAgentName, shareForAnswer, startAgentCalls, _clearOutboxForTesting, syncDirectionsWith, federationExtraForShare, waitingFor, flushOutbox, isNetworkComputer, getDelivery, reconcileDirectCall, receiveDirectCallReceipt, DirectCallReceiptStoreError,
+  type DirectCallReceiptQuery, type AgentCallTransport, type RemoteCaller, type StartAgentCallsOptions,
 } from './annex-agent-calls';
-import { createAnnexDeliveryStore, deliveryHash, DELIVERY_MAX_AGE_MS, type AnnexDeliveryStore, type DeliveryFile } from './annex-delivery-store';
+import { createAnnexDeliveryStore, deliveryHash, DELIVERY_MAX_AGE_MS, DELIVERY_RETENTION_MS, type AnnexDeliveryStore, type DeliveryFile } from './annex-delivery-store';
 import {
   getConnectionDirection, listAllConnectionDirections, putConnectionDirection, markNetworkDirectionRemovedByUser, removeAgentNetworkSources, clearUserRemovedAgentNetworkSources, removeConnectionDirections, setConnectionLink, setConnectionTools, updateAgentNetworkLinks,
 } from './connection-grants-store';
@@ -231,7 +232,249 @@ describe('only computers in the network (D238)', () => {
   });
 });
 
+describe('read-only direct mutation reconciliation (#4004 MCP-08)', () => {
+  const outgoing = { from: { agentId: 'here' }, to: { agentId: 'there', machineId: OTHER } };
+  function receiverInput(id = 'direct-receiver') {
+    const epoch = { sender: state.peerPairing, receiver: state.pairing };
+    const body = call({ callId: id, tool: 'clear_agent', args: { private_input: 'never expose this' }, epoch });
+    const query: DirectCallReceiptQuery = { callId: body.callId, callerId: body.from.agentId, targetId: body.to, epoch,
+      payloadHash: deliveryHash({ from: body.from.agentId, to: body.to, tool: body.tool, args: body.args, epoch }) };
+    return { body, query };
+  }
+  async function lostSenderReply() {
+    const store = useMemoryDeliveryStore();
+    await setConnectionLink(outgoing.from, outgoing.to, true);
+    vi.spyOn(transport, 'post').mockImplementation(async (_machine, route) => {
+      if (route.endsWith('/agent-call')) throw new Error('fixture timeout after dispatch');
+      return { status: 200, body: { v: 1, directions: [] } };
+    });
+    const result = await forwardAgentCall('here', `there@${OTHER}`, 'There', 'clear_agent', {});
+    return { store, callId: JSON.parse(textOf(result)).callId as string };
+  }
+
+  it('persists the sender claim before dispatch and does not put direct mutations in the outbox', async () => {
+    const store = useMemoryDeliveryStore();
+    await setConnectionLink(outgoing.from, outgoing.to, true);
+    const update = store.update.bind(store);
+    let release!: () => void;
+    const gate = new Promise<void>((resolve) => { release = resolve; });
+    vi.spyOn(store, 'update').mockImplementation(async (change, at) => { await gate; return update(change, at); });
+    const post = vi.spyOn(transport, 'post');
+    const pending = forwardAgentCall('here', `there@${OTHER}`, 'There', 'clear_agent', {});
+    await vi.waitFor(() => expect(store.update).toHaveBeenCalledOnce());
+    expect(post.mock.calls.filter(([, route]) => route.endsWith('/agent-call'))).toHaveLength(0);
+    release();
+    await pending;
+    const record = store.get().deliveries[0];
+    expect(record).toMatchObject({ callerId: 'here', targetId: `there@${OTHER}`, attempts: 1 });
+    expect(store.get().outbox).toEqual([]);
+    expect(post.mock.calls.filter(([, route]) => route.endsWith('/agent-call'))).toHaveLength(1);
+  });
+
+  it('fails before the original side effect if sender admission storage fails', async () => {
+    const store = useMemoryDeliveryStore();
+    vi.spyOn(store, 'update').mockRejectedValue(new Error('fixture disk failure'));
+    const post = vi.spyOn(transport, 'post');
+    const result = await forwardAgentCall('here', `there@${OTHER}`, 'There', 'clear_agent', {});
+    expect(JSON.parse(textOf(result))).toMatchObject({ status: 'not_sent', error: 'delivery_store_unavailable' });
+    expect(post).not.toHaveBeenCalled();
+  });
+
+  it.each(['pairing', 'link', 'lifecycle'] as const)('dispatches nothing when %s changes during sender admission', async (change) => {
+    const store = useMemoryDeliveryStore();
+    await setConnectionLink(outgoing.from, outgoing.to, true);
+    const update = store.update.bind(store);
+    vi.spyOn(store, 'update').mockImplementationOnce(async (mutate, at) => {
+      await update(mutate, at);
+      if (change === 'pairing') state.peerPairing = 'replacement';
+      if (change === 'link') await setConnectionLink(outgoing.from, outgoing.to, false);
+      if (change === 'lifecycle') { stop(); stop = startFixture(store); }
+    });
+    const post = vi.spyOn(transport, 'post');
+    const answer = await forwardAgentCall('here', `there@${OTHER}`, 'There', 'clear_agent', {});
+    expect(JSON.parse(textOf(answer))).toMatchObject({ status: 'not_sent', error: 'authorization_changed' });
+    expect(post.mock.calls.filter(([, route]) => route.endsWith('/agent-call'))).toEqual([]);
+  });
+
+  it('reads only the original caller/target/pairing receipt and never repeats or refreshes a call', async () => {
+    const { store, callId } = await lostSenderReply();
+    const before = store.get();
+    const post = vi.spyOn(transport, 'post'); post.mockClear();
+    const update = vi.spyOn(store, 'update');
+    const read = vi.fn(async (_machine, query: DirectCallReceiptQuery) => ({ callId: query.callId, state: 'delivered',
+      receiptAt: new Date().toISOString(), result: 'receiver output must stay private', payloadHash: query.payloadHash }));
+    const answer = await reconcileDirectCall('here', callId, read);
+    expect(answer).toEqual({ callId, state: 'delivered', receiptAt: expect.any(String) });
+    expect(read).toHaveBeenCalledWith(OTHER, expect.objectContaining({ callId, callerId: 'here', targetId: 'there', epoch: { sender: state.pairing, receiver: state.peerPairing } }));
+    expect(await reconcileDirectCall('someone-else', callId, read)).toBeUndefined();
+    expect(read).toHaveBeenCalledOnce();
+    expect(getDelivery('here', callId)).not.toHaveProperty('directCall');
+    expect(getDelivery('here', callId)).not.toHaveProperty('payloadHash');
+    expect(post).not.toHaveBeenCalled(); expect(update).not.toHaveBeenCalled();
+    expect(store.get()).toEqual(before);
+  });
+
+  it('does not probe a disconnected receiver or a foreign/expired claim', async () => {
+    const { store, callId } = await lostSenderReply();
+    const read = vi.fn();
+    connected = false;
+    expect(await reconcileDirectCall('here', callId, read)).toMatchObject({ callId, state: 'indeterminate' });
+    connected = true;
+    expect(await reconcileDirectCall('here', callId, read, Date.now() + DELIVERY_RETENTION_MS)).toBeUndefined();
+    state.peerPairing = 'new-pairing';
+    expect(await reconcileDirectCall('here', callId, read)).toBeUndefined();
+    expect(getDelivery('here', callId)).toBeUndefined();
+    expect(read).not.toHaveBeenCalled(); expect(store.get().outbox).toEqual([]);
+  });
+
+  it.each(['disconnect', 'pairing', 'link', 'tool', 'lifecycle'] as const)('discards a late receipt after %s changes', async (change) => {
+    const { store, callId } = await lostSenderReply();
+    const read = vi.fn(async () => {
+      if (change === 'disconnect') connected = false;
+      if (change === 'pairing') state.peerPairing = 'replacement';
+      if (change === 'link') await setConnectionLink(outgoing.from, outgoing.to, false);
+      if (change === 'tool') await setConnectionTools(outgoing.from, outgoing.to, ['clear_agent']);
+      if (change === 'lifecycle') { stop(); stop = startFixture(store); }
+      return { callId, state: 'delivered', receiptAt: new Date().toISOString() };
+    });
+    const answer = await reconcileDirectCall('here', callId, read);
+    if (change === 'disconnect') expect(answer).toMatchObject({ callId, state: 'indeterminate' });
+    else expect(answer).toBeUndefined();
+    expect(read).toHaveBeenCalledOnce();
+  });
+
+  it.each([undefined, { callId: 'other', state: 'delivered' }, { state: 'delivered' }, { state: 'completed' }])('does not treat an absent or malformed receiver reply as completion: %j', async (reply) => {
+    const { callId } = await lostSenderReply();
+    expect(await reconcileDirectCall('here', callId, async () => reply)).toMatchObject({ callId, state: 'indeterminate' });
+  });
+
+  it('exposes pending then retained disposition without output, hashes, new execution or retention writes', async () => {
+    const store = useMemoryDeliveryStore();
+    let release!: () => void;
+    const gate = new Promise<void>((resolve) => { release = resolve; });
+    const run = vi.fn(async () => { await gate; return ok('private receiver output'); });
+    stop(); stop = startFixture(store, { runTool: run });
+    await setConnectionLink(inbound.from, inbound.to, true);
+    const { body, query } = receiverInput();
+    const pending = receiveAgentCall(OTHER, body);
+    await vi.waitFor(() => expect(run).toHaveBeenCalledOnce());
+    const before = store.get();
+    const update = vi.spyOn(store, 'update');
+    expect(receiveDirectCallReceipt(OTHER, query)).toEqual({ callId: body.callId, state: 'pending', receiptAt: expect.any(String) });
+    expect(receiveDirectCallReceipt(OTHER, query)).toMatchObject({ state: 'pending' });
+    expect(update).not.toHaveBeenCalled(); expect(store.get()).toEqual(before);
+    release(); await pending;
+    const finished = store.get(); update.mockClear();
+    expect(receiveDirectCallReceipt(OTHER, query)).toEqual({ callId: body.callId, state: 'delivered', receiptAt: expect.any(String) });
+    expect(receiveDirectCallReceipt(OTHER, query, Date.now() + DELIVERY_RETENTION_MS)).toBeUndefined();
+    expect(run).toHaveBeenCalledOnce(); expect(update).not.toHaveBeenCalled(); expect(store.get()).toEqual(finished);
+  });
+
+  it('hides another caller, target, payload, pairing, member or revoked tool/link', async () => {
+    useMemoryDeliveryStore();
+    await setConnectionLink(inbound.from, inbound.to, true);
+    const { body, query } = receiverInput();
+    await receiveAgentCall(OTHER, body);
+    expect(receiveDirectCallReceipt(OTHER, query)).toMatchObject({ state: 'delivered' });
+    for (const changed of [{ callerId: 'someone-else' }, { targetId: 'other-target' }, { payloadHash: '0'.repeat(64) },
+      { epoch: { ...query.epoch, sender: 'other-pairing' } }]) expect(receiveDirectCallReceipt(OTHER, { ...query, ...changed })).toBeUndefined();
+    expect(receiveDirectCallReceipt(THIRD, query)).toBeUndefined();
+    await setConnectionTools(inbound.from, inbound.to, ['clear_agent']);
+    expect(receiveDirectCallReceipt(OTHER, query)).toBeUndefined();
+    await setConnectionTools(inbound.from, inbound.to, []);
+    await setConnectionLink(inbound.from, inbound.to, false);
+    expect(receiveDirectCallReceipt(OTHER, query)).toBeUndefined();
+    expect(seen).toHaveLength(1);
+  });
+
+  it('does not authorize legacy claims lacking caller/target provenance or backfill them by status reads', async () => {
+    const store = useMemoryDeliveryStore();
+    await setConnectionLink(inbound.from, inbound.to, true);
+    const { query } = receiverInput('legacy');
+    await store.update((file) => file.inbox.push({ key: `${OTHER}/${deliveryHash({ sender: state.pairing, receiver: state.peerPairing })}/legacy`,
+      payloadHash: query.payloadHash, state: 'delivered', result: ok('legacy private output'), createdAt: new Date().toISOString(), updatedAt: new Date().toISOString() }));
+    const before = store.get();
+    expect(receiveDirectCallReceipt(OTHER, query)).toBeUndefined();
+    expect(await reconcileDirectCall('here', 'legacy', vi.fn())).toBeUndefined();
+    expect(store.get()).toEqual(before); expect(seen).toEqual([]);
+  });
+
+  it('reports an interrupted receiver claim as indeterminate after the service lifecycle changes', async () => {
+    const store = useMemoryDeliveryStore();
+    let release!: () => void;
+    const gate = new Promise<void>((resolve) => { release = resolve; });
+    const run = vi.fn(async () => { await gate; return ok('finished after restart'); });
+    stop(); stop = startFixture(store, { runTool: run });
+    await setConnectionLink(inbound.from, inbound.to, true);
+    const { body, query } = receiverInput('interrupted-direct');
+    const pending = receiveAgentCall(OTHER, body);
+    await vi.waitFor(() => expect(run).toHaveBeenCalledOnce());
+    stop(); stop = startFixture(store);
+    expect(receiveDirectCallReceipt(OTHER, query)).toMatchObject({ state: 'indeterminate' });
+    expect(seen).toEqual([]);
+    release(); await pending;
+  });
+
+  it('fails closed on unreadable provenance, pending membership and legacy pairing', async () => {
+    const { store, callId } = await lostSenderReply();
+    const read = vi.fn();
+    const saved = store.get();
+    const corrupt = structuredClone(saved);
+    Object.assign(corrupt.deliveries[0], { directCall: { version: 1, localMachine: SELF, machine: 42 } });
+    vi.spyOn(store, 'get').mockReturnValueOnce(corrupt);
+    expect(await reconcileDirectCall('here', callId, read)).toBeUndefined();
+    const peers = await import('./annex-peers');
+    const list = peers.listPeers();
+    vi.spyOn(peers, 'listPeers').mockReturnValue(list.map((peer) => ({ ...peer, networkPending: true })));
+    expect(await reconcileDirectCall('here', callId, read)).toBeUndefined();
+    vi.mocked(peers.listPeers).mockRestore();
+    state.peerPairing = 'legacy';
+    expect(await reconcileDirectCall('here', callId, read)).toBeUndefined();
+    expect(read).not.toHaveBeenCalled();
+  });
+
+  it('does not expose expired direct metadata through the older local get_delivery projection', async () => {
+    const { callId } = await lostSenderReply();
+    vi.spyOn(Date, 'now').mockReturnValue(Date.now() + DELIVERY_RETENTION_MS);
+    expect(getDelivery('here', callId)).toBeUndefined();
+  });
+
+  it('keeps remote read failure unconfirmed but distinguishes explicit receipt storage failure', async () => {
+    const { callId } = await lostSenderReply();
+    expect(await reconcileDirectCall('here', callId, async () => { throw new Error('fixture disconnected'); })).toMatchObject({ state: 'indeterminate' });
+    await expect(reconcileDirectCall('here', callId, async () => { throw new DirectCallReceiptStoreError(new Error('receiver storage')); }))
+      .rejects.toBeInstanceOf(DirectCallReceiptStoreError);
+  });
+
+  it('distinguishes a receipt store read failure from a missing or unconfirmed receipt', async () => {
+    const { store, callId } = await lostSenderReply();
+    vi.spyOn(store, 'get').mockImplementation(() => { throw new Error('fixture corrupt store'); });
+    await expect(reconcileDirectCall('here', callId, vi.fn())).rejects.toBeInstanceOf(DirectCallReceiptStoreError);
+    const { query } = receiverInput();
+    expect(() => receiveDirectCallReceipt(OTHER, query)).toThrow(DirectCallReceiptStoreError);
+    expect(DirectCallReceiptStoreError.prototype).not.toHaveProperty('result');
+  });
+});
+
 describe('sending a call to another machine', () => {
+  it('reports a lost direct mutation reply as unconfirmed without sending the call twice', async () => {
+    const post = vi.spyOn(transport, 'post').mockRejectedValueOnce(new Error('reply timed out'));
+    const result = await forwardAgentCall('here', `there@${OTHER}`, 'Far agent', 'clear_agent', {});
+    expect(post).toHaveBeenCalledTimes(1);
+    expect(result.isError).toBe(true);
+    expect(JSON.parse(textOf(result))).toMatchObject({ status: 'indeterminate', callId: post.mock.calls[0][2].callId });
+  });
+
+  it.each([
+    { status: 500, body: { error: 'internal_error', message: 'receiver failed while writing response' } },
+    { status: 200, body: { result: {} } },
+  ])('retains the original call ID on an ambiguous $status reply after dispatch', async (reply) => {
+    const post = vi.spyOn(transport, 'post').mockResolvedValueOnce(reply);
+    const result = await forwardAgentCall('here', `there@${OTHER}`, 'Far agent', 'clear_agent', {});
+    expect(post).toHaveBeenCalledTimes(1);
+    expect(JSON.parse(textOf(result))).toMatchObject({ status: 'indeterminate', callId: post.mock.calls[0][2].callId });
+  });
+
   it.each(['Dispatcher', 'Rosie'])('serializes physical Dispatcher sender roles for chat named %s without expanding local endpoint eligibility', async (chatName) => {
     stop();
     const nameOfLocalSender = vi.fn((id: string) => id === 'dispatcher-work' ? 'Dispatcher controller' : id === 'dispatcher-chat' ? chatName : undefined);

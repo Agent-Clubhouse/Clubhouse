@@ -2,9 +2,9 @@ import { describe, expect, it, vi } from 'vitest';
 import type { McpToolHandler } from '../types';
 import { tel } from '../../../telemetry/facade';
 
-const mocks = vi.hoisted(() => ({ handler: undefined as McpToolHandler | undefined, read: vi.fn(), grant: undefined as unknown }));
+const mocks = vi.hoisted(() => ({ handler: undefined as McpToolHandler | undefined, read: vi.fn(), reconcile: vi.fn(), grant: undefined as unknown }));
 vi.mock('../tool-registry', () => ({ registerGlobalTool: (_name: string, _definition: unknown, handler: McpToolHandler, options: unknown) => { mocks.handler = handler; mocks.grant = options; } }));
-vi.mock('../../annex-agent-calls', () => ({ getDelivery: mocks.read }));
+vi.mock('../../annex-agent-calls', () => ({ getDelivery: mocks.read, reconcileDirectCall: mocks.reconcile }));
 vi.mock('../../log-service', () => ({ appLog: vi.fn() }));
 import { registerAnnexDeliveryTools } from './annex-delivery-tools';
 
@@ -19,6 +19,15 @@ describe('get_delivery', () => {
     expect(Object.getOwnPropertyNames(report.mock.calls[0][0])).toEqual(['stack', 'message']);
     expect(report.mock.calls[0][1]).toEqual({ origin: 'main', handled: true });
     report.mockRestore();
+  });
+
+  it('checks a direct call under the authenticated caller and returns only the receiver disposition', async () => {
+    registerAnnexDeliveryTools();
+    const receipt = { callId: 'id', state: 'pending', receiptAt: '2026-12-01T00:00:00Z' };
+    mocks.reconcile.mockResolvedValueOnce(receipt);
+    const result = await mocks.handler!('caller', { delivery_id: 'id' });
+    expect(mocks.reconcile).toHaveBeenCalledWith('caller', 'id', expect.any(Function));
+    expect(result.content).toEqual([{ type: 'text', text: JSON.stringify(receipt) }]);
   });
 
   it('scopes every lookup to its authenticated caller and rejects unbounded/unknown input', async () => {
