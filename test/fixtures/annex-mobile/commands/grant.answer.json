@@ -163,7 +163,7 @@
           "epoch": "00000000-0000-4000-8000-000000000001",
           "error": {
             "code": "grant_answer_failed",
-            "message": "Couldn\u2019t save the permissions. Try again."
+            "message": "Couldn’t save the permissions. Try again."
           },
           "status": "rejected",
           "version": 1
@@ -188,7 +188,7 @@
           "result": {
             "answer": "decline",
             "kind": "call",
-            "requestId": "grant_00000000-0000-4000-8000-000000000013"
+            "requestId": "grant_00000000-0000-4000-8000-000000000014"
           },
           "status": "completed",
           "version": 1
@@ -245,7 +245,7 @@
       }
     },
     {
-      "name": "grant_request_not_found (app-row routing awaits #3990)",
+      "name": "grant_answer_failed (an app update needs a restart choice)",
       "request": {
         "answer": "allow_once",
         "commandId": "cmd_237",
@@ -259,13 +259,13 @@
           "commandId": "cmd_237",
           "epoch": "00000000-0000-4000-8000-000000000001",
           "error": {
-            "code": "grant_request_not_found",
-            "message": "This request has expired or was already answered."
+            "code": "grant_answer_failed",
+            "message": "Choose Restart now or Restart when idle to approve this update."
           },
           "status": "rejected",
           "version": 1
         },
-        "status": 404
+        "status": 409
       }
     }
   ],

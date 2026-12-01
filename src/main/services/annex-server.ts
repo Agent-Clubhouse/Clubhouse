@@ -7456,6 +7456,10 @@ function snapshotStateChangedSince(seq: number, updateStateBefore: string): bool
  * on its own: a follow-up needs a real change during the build.
  */
 export function broadcastSnapshotRefresh(): void {
+  // An explicit refresh covers the state a raced build scheduled for later.
+  // Leaving that timer armed can request a redundant build during these reads.
+  if (refreshFollowUp) clearTimeout(refreshFollowUp);
+  refreshFollowUp = null;
   if (snapshotBlock && Date.now() < snapshotBlock.until) {
     // A failure's retry covers any change. A snapshot too large might fit now, so look, but not often.
     if (snapshotBlock.kind === 'failed') return;
@@ -7550,7 +7554,10 @@ function startSnapshotBuild(): void {
       refreshAgain = false;
       broadcastSnapshotRefresh();
     } else if (raced) {
-      refreshFollowUp = setTimeout(broadcastSnapshotRefresh, RACED_REFRESH_DELAY_MS);
+      refreshFollowUp = setTimeout(() => {
+        refreshFollowUp = null;
+        broadcastSnapshotRefresh();
+      }, RACED_REFRESH_DELAY_MS);
       refreshFollowUp.unref?.();
     }
   });

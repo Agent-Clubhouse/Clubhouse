@@ -3855,14 +3855,14 @@ describe('Annex mobile contract fixtures', { timeout: TEST_TIMEOUT_MS }, () => {
     const asked = await command('accepted request (only asks the person)', { type: 'app.update.request' });
     const id = asked.body.result.requestId;
     const pending = await status();
-    expect(pending.grantRequests.some((r: { requestId: string }) => r.requestId === id)).toBe(false);
-    fixtures.set('snapshot-app-update-approval.json', { direction: 'desktop-to-phone', appUpdate: pending.appUpdate, grantRequest: null,
-      note: 'The app-owned producer is pending. App-row projection and remote answer routing depend on #3990; no Dispatcher row is borrowed.' });
+    const updateRow = pending.grantRequests.find((r: { requestId: string }) => r.requestId === id);
+    expect(updateRow).toMatchObject({ projectId: '__app__', agent: { agentId: '__app__', name: 'Clubhouse' }, update: { version: '1.1.0' } });
+    fixtures.set('snapshot-app-update-approval.json', { direction: 'desktop-to-phone', appUpdate: pending.appUpdate, grantRequest: updateRow,
+      note: 'App-owned approvals appear without a project or Dispatcher. The human chooses Restart now or Restart when idle; a generic Allow does not authorize installation.' });
     await command('update_request_active (one request at a time)', { type: 'app.update.request' });
-    const absent = await command('grant_request_not_found (app-row routing awaits #3990)', { type: 'grant.answer', requestId: id, answer: 'allow_once' });
-    expect(absent.body.error.code).toBe('grant_request_not_found');
-    // Exercise the existing local human answer entry, without inventing remote
-    // row placement. A generic human Allow still cannot authorize installation.
+    const missingMode = await command('grant_answer_failed (an app update needs a restart choice)', { type: 'grant.answer', requestId: id, answer: 'allow_once' });
+    expect(missingMode.body.error).toMatchObject({ code: 'grant_answer_failed', message: 'Choose Restart now or Restart when idle to approve this update.' });
+    // Local and remote generic Allow both require a human restart choice.
     expect(await withSettingsSurface('ui', undefined, () => answerGrantRequest(id, true))).toMatchObject({ ok: false, error: expect.stringContaining('Choose Restart now') });
     expect(await withSettingsSurface('ui', undefined, () => answerGrantRequest(id, true, 'when_idle'))).toEqual({ ok: true });
     await status();

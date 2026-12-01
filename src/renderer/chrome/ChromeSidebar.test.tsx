@@ -1688,8 +1688,10 @@ describe('ChromeSidebar Dispatcher (#2538)', () => {
       return <><ChromeSidebar />{open && <DispatcherView />}</>;
     }
     render(<ApprovalShell />);
+    expect(await screen.findAllByTestId('dispatcher-remote-approval-allow_once')).toHaveLength(1);
     fireEvent.click(await screen.findByTestId('needs-you-row-disp'));
     expect(useUIStore.getState().dispatcherOpen).toBe(true);
+    expect(screen.getAllByTestId('dispatcher-remote-approval-allow_once')).toHaveLength(1);
     expect(useAgentStore.getState().agents.disp.status).toBe('sleeping');
     expect(screen.queryByTestId('dispatcher-remote-approval-allow_once')).toBeInTheDocument();
     expect(screen.queryByTestId('dispatcher-remote-approval-decline')).toBeInTheDocument();
