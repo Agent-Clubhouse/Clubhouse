@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import type { ImportStatus } from '../../../shared/project-import';
 import { Button } from '../../components/Button';
 import { Modal } from '../../components/Modal';
@@ -15,6 +15,8 @@ const ACTIVE = new Set(['reserved', 'initializing', 'fetching', 'checking_out', 
 
 export function RepositoryImports() {
   const machine = useUIStore(s => s.activeHostId);
+  const currentMachine = useRef(machine);
+  currentMachine.current = machine;
   const computer = useAnnexClientStore(s => s.satellites.find(host => host.id === machine)?.alias) ?? machine;
   const [pendingCancels, setPendingCancels] = useState<Record<string, Record<string, unknown>>>({});
   const [actionNotice, setActionNotice] = useState<string | null>(null);
@@ -26,7 +28,7 @@ export function RepositoryImports() {
   const dispatcher = useDispatcherStore((s) => !!s.project);
   useEffect(() => {
     let disposed = false;
-    setReceipts([]); setPendingCancels({}); setActionNotice(null); setActionError(null);
+    setReceipts([]); setPendingCancels({}); setActionNotice(null); setActionError(null); setBusy(null);
     let timer: ReturnType<typeof setTimeout>;
     const load = async () => {
       try {
@@ -55,6 +57,7 @@ export function RepositoryImports() {
       if (machine) {
         const input = pendingCancels[receipt.id] ?? { importId: receipt.id, destination: receipt.plan.destination, operationId: crypto.randomUUID() };
         const result: ProjectManagementResult = await window.clubhouse.annexClient.projectManagement(machine, 'cancel-import', input);
+        if (currentMachine.current !== machine) return;
         if (result.status === 'needs_approval' || result.status === 'queued') setPendingCancels(current => ({ ...current, [receipt.id]: input }));
         else setPendingCancels(current => { const next = { ...current }; delete next[receipt.id]; return next; });
         if (result.status === 'completed') setActionNotice(result.message ?? `Cancellation request received on ${result.computer}. Read progress for its final outcome.`);
@@ -62,12 +65,12 @@ export function RepositoryImports() {
         return;
       }
       const result = await window.clubhouse.project.cancelImport(receipt.id, receipt.plan.destination);
-      if (result.ok === false) setActionError(result.message);
+      if (currentMachine.current === machine && result.ok === false) setActionError(result.message);
     } catch {
       // telemetry-exempt: report the visible cancellation error without raw diagnostics.
       rendererLog('core:project', 'warn', 'Repository import cancellation could not be sent');
-      setActionError('Cancellation could not be sent. Check status; no files were deleted.');
-    } finally { setBusy(null); }
+      if (currentMachine.current === machine) setActionError('Cancellation could not be sent. Check status; no files were deleted.');
+    } finally { if (currentMachine.current === machine) setBusy(null); }
   };
   const error = actionError ?? readError;
   if (!machine && !receipts.length && !error) return null;
