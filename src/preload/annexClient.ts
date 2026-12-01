@@ -11,6 +11,7 @@ import { IPC } from '../shared/ipc-channels';
 import type { GroupProjectRolesView } from '../shared/group-project-types';
 import type { ControllerChatQuery, ControllerChatPage, ControllerChatSessions, ControllerReadResult } from '../shared/controller-chat';
 import type { PermissionResolveOutcome } from '../shared/permission-types';
+import type { SoundPackImportAdmission, SoundPackImportCapabilities, SoundPackImportCatalog, SoundPackImportInput, SoundPackImportCommit, SoundPackImportReceipt } from '../shared/remote-sound-pack-import';
 import type { RemoteActionIntent, RemoteActionReceipt, RemoteActionsCatalog, RemoteActionHistory, RemoteActionAdmission } from '../shared/remote-actions';
 import type { RemoteHelperSettings, HelperSettingsAdmission, HelperSettingsIntent, HelperSettingsReceipt } from '../shared/remote-helper-settings';
 
@@ -200,5 +201,10 @@ export const annexClient = {
   relationshipAdmit: (host: string, selection: RelationshipSelection, readToken: string, action: RelationshipAction): Promise<RelationshipAdmission> => ipcRenderer.invoke(IPC.ANNEX_CLIENT.RELATIONSHIP_ADMIT, host, selection, readToken, action),
   relationshipSubmit: (host: string, admission: RelationshipAdmission): Promise<RelationshipOutcome> => ipcRenderer.invoke(IPC.ANNEX_CLIENT.RELATIONSHIP_SUBMIT, host, admission),
   relationshipStatus: (host: string, admission: RelationshipAdmission): Promise<RelationshipOutcome> => ipcRenderer.invoke(IPC.ANNEX_CLIENT.RELATIONSHIP_STATUS, host, admission),
+  soundPackImportCapabilities: (host: string): Promise<SoundPackImportCapabilities> => ipcRenderer.invoke(IPC.ANNEX_CLIENT.SOUND_PACK_IMPORTS, host, 'capabilities'),
+  soundPackImportCatalog: (host: string): Promise<SoundPackImportCatalog> => ipcRenderer.invoke(IPC.ANNEX_CLIENT.SOUND_PACK_IMPORTS, host, 'catalog'),
+  soundPackImportReview: (host: string, input: SoundPackImportInput): Promise<SoundPackImportAdmission> => ipcRenderer.invoke(IPC.ANNEX_CLIENT.SOUND_PACK_IMPORTS, host, 'review', input),
+  soundPackImportSubmit: (host: string, input: SoundPackImportCommit): Promise<SoundPackImportReceipt> => ipcRenderer.invoke(IPC.ANNEX_CLIENT.SOUND_PACK_IMPORTS, host, 'submit', input),
+  soundPackImportOutcome: (host: string, operation: string): Promise<SoundPackImportReceipt> => ipcRenderer.invoke(IPC.ANNEX_CLIENT.SOUND_PACK_IMPORTS, host, 'status', operation),
   },
 };

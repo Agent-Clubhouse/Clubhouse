@@ -1744,6 +1744,19 @@ change. The fixture uses qualified references even when only one desktop answers
 | GET | `/api/v1/mobile/projects/{projectId}/settings` | none |
 | POST | `/api/v1/mobile/projects/{projectId}/settings` | `operationId`, changed `displayName`, `color`, `icon`, `orchestrator` |
 
+The same capability also advertises package M maintenance routes:
+
+| Method | Route | Body |
+| --- | --- | --- |
+| GET | `/api/v1/mobile/projects/{projectId}/defaults` | none |
+| POST | `/api/v1/mobile/projects/{projectId}/defaults` | `operationId`, changed `patch` |
+| GET | `/api/v1/mobile/projects/{projectId}/reset-preview` | none |
+| POST | `/api/v1/mobile/projects/{projectId}/reset` | `operationId`, exact `confirmName`, `expectedDigest` from preview |
+| GET | `/api/v1/mobile/projects/imports` | none |
+| POST | `/api/v1/mobile/projects/imports/cancel` | `operationId`, exact `importId` and `destination` |
+
+The defaults patch accepts environment `agentDefaults` (`sourceControlProvider`, `commandPrefix`, `helperAuto`), `defaultMcps` from the host catalog, `acknowledgeCatalog`, or a separate `removeWrapper` operation. Legacy and plugin-owned defaults are preserved. Reset permanently deletes `.clubhouse` using the local reset routine, then removes the project registration; the host binds approval to a bounded display list and full filesystem metadata digest. A changed digest refuses the reset and requires a fresh preview. Import listing exposes the existing host receipts and progress. Cancellation requests preserve files and registrations; `cancellation_requested` means read progress for the final outcome, not that the import has already stopped. See `test/fixtures/annex-mobile/project-maintenance-v1.json`.
+
 An operation ID is a caller-chosen stable alphanumeric/underscore/hyphen identifier, at most 100 characters. Retry the identical request after approval; the host binds consent to the authenticated device, exact request, preview and current grants. A changed preview requires review again. Completed receipts are retained in memory for up to 24 hours (bounded to 1,000); reconnect/restart never authorizes an automatic write retry.
 
 Responses name `computer` and report `completed`, `needs_approval`, `queued`, `refused` or `indeterminate`. HTTP 202 means awaiting human approval, not completion. Only existing human `grant.answer` clicks answer these requests. The receiver's project grants remain authoritative; force always requires the displayed risk warning. Closing uses registration removal only, leaves files and agents untouched, and refuses running agents. Settings cover project name, color, icon and CLI only; `icon` is a PNG/JPEG/WebP data URL or null to clear, and `orchestrator: null` restores the default.

@@ -1,0 +1,127 @@
+{
+  "cancelImport": {
+    "request": {
+      "body": {
+        "destination": "/projects/imported",
+        "importId": "owned-import",
+        "operationId": "cancel"
+      },
+      "method": "POST",
+      "path": "/api/v1/mobile/projects/imports/cancel"
+    },
+    "response": {
+      "body": {
+        "computer": "Studio",
+        "message": "Review the host effect, then retry the same operation.",
+        "requestId": "gr_project_maintenance",
+        "status": "needs_approval"
+      },
+      "status": 202
+    }
+  },
+  "defaults": {
+    "request": {
+      "method": "GET",
+      "path": "/api/v1/mobile/projects/proj_app/defaults"
+    },
+    "response": {
+      "body": {
+        "computer": "Studio",
+        "defaults": {
+          "agentDefaults": {
+            "sourceControlProvider": "github"
+          },
+          "catalog": [],
+          "catalogSnapshot": null,
+          "defaultMcps": [],
+          "wrapper": null
+        },
+        "status": "completed"
+      },
+      "status": 200
+    }
+  },
+  "imports": {
+    "request": {
+      "method": "GET",
+      "path": "/api/v1/mobile/projects/imports"
+    },
+    "response": {
+      "body": {
+        "computer": "Studio",
+        "imports": [],
+        "status": "completed"
+      },
+      "status": 200
+    }
+  },
+  "reset": {
+    "request": {
+      "body": {
+        "confirmName": "App",
+        "expectedDigest": "example-reviewed-digest",
+        "operationId": "reset"
+      },
+      "method": "POST",
+      "path": "/api/v1/mobile/projects/proj_app/reset"
+    },
+    "response": {
+      "body": {
+        "computer": "Studio",
+        "message": "Review the host effect, then retry the same operation.",
+        "requestId": "gr_project_maintenance",
+        "status": "needs_approval"
+      },
+      "status": 202
+    }
+  },
+  "resetPreview": {
+    "request": {
+      "method": "GET",
+      "path": "/api/v1/mobile/projects/proj_app/reset-preview"
+    },
+    "response": {
+      "body": {
+        "computer": "Studio",
+        "reset": {
+          "digest": "example-reviewed-digest",
+          "effects": "Permanently delete .clubhouse, then close the registration.",
+          "exists": true,
+          "files": [
+            "agents.json"
+          ],
+          "path": "/projects/app",
+          "projectId": "proj_app",
+          "projectName": "App",
+          "totalFiles": 1,
+          "truncated": false
+        },
+        "status": "completed"
+      },
+      "status": 200
+    }
+  },
+  "saveDefaults": {
+    "request": {
+      "body": {
+        "operationId": "save-defaults",
+        "patch": {
+          "agentDefaults": {
+            "sourceControlProvider": "azure-devops"
+          }
+        }
+      },
+      "method": "POST",
+      "path": "/api/v1/mobile/projects/proj_app/defaults"
+    },
+    "response": {
+      "body": {
+        "computer": "Studio",
+        "message": "Review the host effect, then retry the same operation.",
+        "requestId": "gr_project_maintenance",
+        "status": "needs_approval"
+      },
+      "status": 202
+    }
+  }
+}

@@ -25,6 +25,9 @@ vi.mock('../util/ipc-broadcast', () => ({ onWindowBroadcast: () => () => {}, bro
 vi.mock('../services/annex-client', () => ({
   requestHelperSettings: vi.fn(async () => ({})), requestHelperSettingsAdmission: vi.fn(async () => ({ operation: 'fixture', admission: 'inert' })),
   submitHelperSettingsIntent: vi.fn(async () => ({ state: 'completed' })), requestHelperSettingsOutcome: vi.fn(async () => ({ state: 'completed' })),
+  requestSoundPackImportCapabilities: vi.fn(async () => ({ supported: true })), requestSoundPackImportCatalog: vi.fn(async () => ({ packs: [] })),
+  reviewSoundPackImport: vi.fn(async () => ({ operation: 'inert' })), submitSoundPackImport: vi.fn(async () => ({ state: 'pending' })),
+  requestSoundPackImportOutcome: vi.fn(async () => ({ state: 'completed' })),
   requestActionsCatalog: vi.fn(async () => ({ actions: [] })), requestActionsHistory: vi.fn(async () => []),
   requestActionsAdmission: vi.fn(async () => ({ operation: 'fixture', admission: 'inert-host-admission' })),
   submitActionsIntent: vi.fn(async () => ({ state: 'completed' })), requestActionsOutcome: vi.fn(async () => ({ state: 'completed' })),
@@ -217,6 +220,24 @@ describe('annex-client-handlers', () => {
     await expect(handler({ ...event, senderFrame: {} }, 'selected-host', 'submit', intent)).rejects.toThrow('helper_settings_human_window_required');
     expect(annexClient.submitHelperSettingsIntent).toHaveBeenCalledTimes(1);
     await handler(event, 'selected-host', 'status', 'fixture'); expect(annexClient.requestHelperSettingsOutcome).toHaveBeenCalledWith('selected-host', 'fixture');
+  });
+
+  it('HOST15 limits sound import to main-frame humans and parsed recognized files without a local picker fallback', async () => {
+    const frame = {}, event = { sender: { mainFrame: frame }, senderFrame: frame };
+    const handler = handlers.get(IPC.ANNEX_CLIENT.SOUND_PACK_IMPORTS)!;
+    await handler(event, 'selected-host', 'catalog');
+    expect(annexClient.requestSoundPackImportCatalog).toHaveBeenCalledWith('selected-host');
+    const input = { packId: 'Human pack', metadata: {}, mode: 'create', expectedRevision: null, files: [{ event: 'notification', extension: '.wav', data: 'aQ==' }] };
+    await handler(event, 'selected-host', 'review', input);
+    expect(annexClient.reviewSoundPackImport).toHaveBeenCalledWith('selected-host', input);
+    await expect(handler({ ...event, senderFrame: {} }, 'selected-host', 'review', input)).rejects.toThrow('sound_pack_human_window_required');
+    await expect(handler(event, 'selected-host', 'review', { ...input, path: '/not/accepted' })).rejects.toThrow('invalid_sound_pack_import');
+    const commit = { operation: 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa', admission: 'a'.repeat(64) };
+    await handler(event, 'selected-host', 'submit', commit);
+    await handler(event, 'selected-host', 'status', commit.operation);
+    expect(annexClient.requestSoundPackImportOutcome).toHaveBeenCalledWith('selected-host', commit.operation);
+    expect(annexClient.submitSoundPackImport).toHaveBeenCalledTimes(1);
+    await expect(handler(event, 'selected-host', 'submit', { ...commit, path: '/not/accepted' })).rejects.toThrow('invalid_sound_pack_admission');
   });
 
   it('GET_SATELLITES delegates to annexClient.getSatellites', () => {

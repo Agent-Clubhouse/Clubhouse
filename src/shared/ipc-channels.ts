@@ -626,6 +626,7 @@ export const IPC = {
     RELATIONSHIP_ADMIT: 'annex-client:relationship-admit',
     RELATIONSHIP_SUBMIT: 'annex-client:relationship-submit',
     RELATIONSHIP_STATUS: 'annex-client:relationship-status',
+    SOUND_PACK_IMPORTS: 'annex-client:sound-pack-imports',
   },
   GROUP_PROJECT: {
     CREATE: 'group-project:create',

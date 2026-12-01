@@ -29,3 +29,11 @@ describe('delete-review mode compatibility', () => {
     expect(deleteReviewError({ items: [null] } as unknown as DeleteAgentsReview)).toBe('invalid_review');
   });
 });
+
+it('handles malformed relay review item arrays without throwing', async () => {
+  const { hasSavePatchReview } = await import('./delete-agents');
+  for (const value of [undefined, {}, { items: null }, { items: {} }, { items: [null] }]) {
+    expect(hasSavePatchReview(value as DeleteAgentsReview | undefined)).toBe(false);
+  }
+  expect(hasSavePatchReview({ items: [{ ...item, mode: 'save-patch' }] })).toBe(true);
+});
