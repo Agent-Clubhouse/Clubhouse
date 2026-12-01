@@ -74,5 +74,5 @@ export function localizeAgentArgs(grant: ToolGrant | undefined, args: Record<str
 
 /** Says no more than that it's another machine: a refusal never says whether a target exists. */
 function refusal(machine: string): LocalizedArgs {
-  return { otherMachine: machine, message: 'That agent is on another machine. An agent on another machine is reached through a connection the person made, with the tools it gives you.' };
+  return { otherMachine: machine, message: 'This tool does not accept an agent on another machine. Use a listed tool on an existing connection to that target. If call_wire_tool is offered, pass the connection’s machine-qualified target and supported tool name. Your grants, connection controls and the receiving host’s permissions still apply.' };
 }
