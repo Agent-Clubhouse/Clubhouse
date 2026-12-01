@@ -475,6 +475,9 @@ describe('authoritative attachment registration (#3715), direct pinned HTTPS onl
     await vi.waitFor(() => {
       expect(JSON.parse(fs.readFileSync(primary, 'utf8'))).toEqual(JSON.parse(original.toString('utf8')).map((record: DurableAgentConfig) => ({ ...record, name: 'saved by the scheduled retry' })));
     }, { timeout: UPLOAD_STAGE_BUDGET_MS });
+    // The observed disk change proves the automatic retry ran. Drain its backup
+    // work before the fixture is reset; don't let a successful poll race teardown.
+    await agentConfig.flushAgentConfig(project.path);
     expect(attempts).toBe(2);
     expect(await actual.readFile(`${primary}.bak`)).toEqual(original);
   });
