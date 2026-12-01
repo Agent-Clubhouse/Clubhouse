@@ -1,4 +1,4 @@
-import type { UpdateRecovery } from '../../shared/annex-update-recovery';
+import { summarizeUpdateRecoveryAgents, type UpdateRecovery } from '../../shared/annex-update-recovery';
 import { OperationReceipts, operationIntentHash } from './operation-receipts';
 import { OPERATION_RECEIPT_FIELD, OPERATION_REFUSAL_HEADER } from '../../shared/operation-receipt';
 import type { OperationReply } from '../../shared/operation-receipt';
@@ -69,7 +69,7 @@ import { HelperSettingsError } from './annex-helper-settings';
 import { ANNEX_FRAME_MAX_BYTES, MOBILE_WS_FRAME_MAX_BYTES, SNAPSHOT_FRAME_MAX_BYTES, SNAPSHOT_ICONS_MAX_BYTES } from '../../shared/icon-limits';
 import { onAppEvent } from './app-event-bus';
 import { MobileCommandService, MobileControlError, chatControls, executeChatCommand, pendingInteractions, MOBILE_COMMAND_MAX_ENTRIES, MOBILE_COMMAND_TTL_MS } from './mobile-control';
-import { FULL_EVENT_MAX_BYTES, findFullEvent, forgetReviewedBy, fullEventDigest, rememberReviewed, wasReviewed } from './annex-full-events';
+import { FULL_EVENT_MAX_BYTES, findFullEvent, forgetReviewedBy, fullEventDigest, queuedPermissionReview, rememberReviewed, wasReviewed } from './annex-full-events';
 import { isRevertRunning } from './agent-runtime/checkpoint-tracker';
 import { readChatTranscript, listChatSessions } from './agent-runtime/chat-transcript';
 import { isGraduatedFeatureOn } from './experimental-settings';
@@ -2932,6 +2932,7 @@ function handlePermissionResponse(
   res: http.ServerResponse,
   agentId: string,
   body: Record<string, unknown>,
+  principal?: string,
 ): void {
   const decision = body.decision as string | undefined;
   const requestId = body.requestId as string | undefined;
@@ -2948,7 +2949,8 @@ function handlePermissionResponse(
 
   // A frame this came from left out most of a large input, so it can't be approved from here.
   const queued = permissionQueue.listPending().find((p) => p.requestId === requestId);
-  if (decision === 'allow' && queued && boundToolInput(queued.toolInput).toolInputTruncated) {
+  if (decision === 'allow' && queued && boundToolInput(queued.toolInput).toolInputTruncated
+    && !wasReviewed(principal, mobileCommands.epoch, queuedPermissionReview(queued), typeof body.reviewedDigest === 'string' ? body.reviewedDigest : undefined)) {
     sendJson(res, 409, { error: 'incomplete_representation' });
     return;
   }
@@ -4292,10 +4294,27 @@ async function handleWakeAgentRoute(ctx: AnnexRouteContext, match: RegExpMatchAr
   readJsonBody(ctx, (body) => handleWakeAgent(ctx.res, agentId, body));
 }
 
+/** Whole queued request, fetched over the same authenticated pinned route as its answer. */
+async function handleFullQueuedPermissionRoute(ctx: AnnexRouteContext, match: RegExpMatchArray): Promise<void> {
+  if (ctx.requireMtls()) return;
+  const principal = ctx.mobilePrincipal;
+  if (!principal) { sendJson(ctx.res, 403, { error: 'client_certificate_required' }); return; }
+  const request = permissionQueue.listPending().find(item => item.requestId === decodeURIComponent(match[2]) && item.agentId === decodeURIComponent(match[1]));
+  if (!request) { sendJson(ctx.res, 404, { error: 'request_not_found' }); return; }
+  const event = queuedPermissionReview(request);
+  const body = JSON.stringify({ version: 1, request, digest: fullEventDigest(event) });
+  const bytes = Buffer.byteLength(body);
+  if (bytes > FULL_EVENT_MAX_BYTES) { sendJson(ctx.res, 413, { error: 'event_too_large', bytes, maximumBytes: FULL_EVENT_MAX_BYTES }); return; }
+  if (!stillAuthorized(ctx.principal, authorizerDeps)) { sendJson(ctx.res, 403, { error: 'authorization_revoked' }); return; }
+  rememberReviewed(principal, mobileCommands.epoch, event);
+  ctx.res.writeHead(200, { 'Content-Type': 'application/json', 'Content-Length': bytes, 'Cache-Control': 'no-store' });
+  ctx.res.end(body);
+}
+
 async function handlePermissionResponseRoute(ctx: AnnexRouteContext, match: RegExpMatchArray): Promise<void> {
   if (ctx.requireMtls()) return;
   const agentId = decodeURIComponent(match[1]);
-  readJsonBody(ctx, (body) => handlePermissionResponse(ctx.res, agentId, body));
+  readJsonBody(ctx, (body) => handlePermissionResponse(ctx.res, agentId, body, ctx.mobilePrincipal));
 }
 
 async function handleAgentMessageRoute(ctx: AnnexRouteContext, match: RegExpMatchArray): Promise<void> {
@@ -6077,7 +6096,7 @@ async function handleUpdateRecoveryRoute(ctx: AnnexRouteContext): Promise<void> 
   const payload: UpdateRecovery = {
     version: 1, epoch: mobileCommands.epoch, machine, snapshotVersions: SNAPSHOT_VERSIONS,
     update: getAppUpdateStatus(),
-    approval: row?.update ? { requestId: row.requestId, version: row.update.version, workingAgents: row.update.workingAgents, expiresAt: row.expiresAt, answers: row.answers } : null,
+    approval: row?.update ? { requestId: row.requestId, version: row.update.version, ...summarizeUpdateRecoveryAgents(row.update.workingAgents), expiresAt: row.expiresAt, answers: row.answers } : null,
   };
   sendJson(ctx.res, 200, payload);
 }
@@ -6331,6 +6350,7 @@ async function handleTerminalFileDropRoute(ctx: AnnexRouteContext, match: RegExp
 }
 
 const ANNEX_HTTP_ROUTE_TABLE: AnnexHttpRoute[] = [
+  { method: 'GET', pattern: /^\/api\/v1\/agents\/([^/]+)\/permissions\/([^/?]+)$/, handler: handleFullQueuedPermissionRoute },
   { method: 'GET', pattern: /^\/api\/v1\/annex\/update-recovery$/, handler: handleUpdateRecoveryRoute },
   { method: 'GET', pattern: /^\/api\/v1\/mobile\/projects\/(imports)$/, handler: handleProjectManagementRoute },
   { method: 'POST', pattern: /^\/api\/v1\/mobile\/projects\/(imports)\/(cancel)$/, handler: handleProjectManagementRoute },
@@ -8266,7 +8286,7 @@ export function stop(): void {
   localQuickRuns.clear();
   agentLastActivity.clear();
   eventReplay.reset();
-  permissionQueue.reset();
+  // Annex transport shutdown does not answer or clear live agent permission requests.
   mobileCommands.reset();
   operationReceipts.reset();
   mobileAttachments.reset();

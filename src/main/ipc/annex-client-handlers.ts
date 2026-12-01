@@ -248,6 +248,9 @@ export function registerAnnexClientHandlers(): void {
     (_event, satelliteId, agentId, opts) => annexClient.requestChatPage(satelliteId, agentId, {
       ...(typeof (opts as { beforeSeq?: unknown } | undefined)?.beforeSeq === 'number' && { beforeSeq: (opts as { beforeSeq: number }).beforeSeq }),
       ...(typeof (opts as { limit?: unknown } | undefined)?.limit === 'number' && { limit: (opts as { limit: number }).limit }),
+      ...(typeof (opts as { fullEventSeq?: unknown } | undefined)?.fullEventSeq === 'number' && { fullEventSeq: (opts as { fullEventSeq: number }).fullEventSeq }),
+      ...(typeof (opts as { sessionId?: unknown } | undefined)?.sessionId === 'string' && { sessionId: (opts as { sessionId: string }).sessionId }),
+      ...(typeof (opts as { permissionRequestId?: unknown } | undefined)?.permissionRequestId === 'string' && { permissionRequestId: (opts as { permissionRequestId: string }).permissionRequestId }),
     }),
   ));
   ipcMain.handle(IPC.ANNEX_CLIENT.MOBILE_READ, withValidatedArgs(
@@ -281,10 +284,12 @@ export function registerAnnexClientHandlers(): void {
     (_event, satelliteId, command) => annexClient.sendChatCommand(satelliteId, command as Record<string, unknown>),
   ));
   ipcMain.handle(IPC.ANNEX_CLIENT.RESPOND_PERMISSION, withValidatedArgs(
-    [stringArg(), stringArg(), stringArg(), stringArg()],
-    (_event, satelliteId, agentId, requestId, decision) => {
+    [stringArg(), stringArg(), stringArg(), stringArg(), stringArg({ optional: true, maxLength: 80 })],
+    (_event, satelliteId, agentId, requestId, decision, reviewedDigest) => {
       if (decision !== 'allow' && decision !== 'deny') throw new Error('Invalid permission decision');
-      return annexClient.respondPermission(satelliteId, agentId, requestId, decision);
+      return reviewedDigest === undefined
+        ? annexClient.respondPermission(satelliteId, agentId, requestId, decision)
+        : annexClient.respondPermission(satelliteId, agentId, requestId, decision, reviewedDigest);
     },
   ));
 
