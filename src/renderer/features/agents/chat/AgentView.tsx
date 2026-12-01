@@ -7,6 +7,7 @@
  */
 
 import type { Agent } from '../../../../shared/types';
+import { isRemoteAgentId, useRemoteProjectStore } from '../../../stores/remoteProjectStore';
 import { useAgentStore } from '../../../stores/agentStore';
 import { AgentTerminal } from '../AgentTerminal';
 import { AgentRuntimePane, useAgentRuntimeInfo, useChatFlag } from './AgentRuntimePane';
@@ -21,9 +22,11 @@ export interface AgentViewProps {
 }
 
 export function AgentView({ agentId, focused, zoneThemeId, context = 'plugin' }: AgentViewProps) {
-  const agent = useAgentStore((s) => s.agents[agentId]);
+  const localAgent = useAgentStore((s) => s.agents[agentId]);
+  const remoteAgent = useRemoteProjectStore((s) => s.remoteAgents[agentId]);
+  const agent = isRemoteAgentId(agentId) ? remoteAgent : localAgent;
   const terminal = <AgentTerminal agentId={agentId} focused={focused} zoneThemeId={zoneThemeId} />;
-  // Agents this window doesn't know (remote agents) only run in a terminal.
+  if (!agent && isRemoteAgentId(agentId)) return <div role="status">Remote agent unavailable. Reconnect to its computer and try again.</div>;
   if (!agent) return terminal;
   return <AgentRuntimePane key={agentId} agent={agent} terminal={terminal} canSwitch={false} context={context} />;
 }

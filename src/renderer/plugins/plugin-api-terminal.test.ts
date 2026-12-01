@@ -42,6 +42,7 @@ describe('plugin-api-terminal', () => {
     window.clubhouse.annexClient.ptyResize = vi.fn(async () => {});
     window.clubhouse.annexClient.ptyGetBuffer = vi.fn(async () => '');
     window.clubhouse.annexClient.ptySpawnShell = vi.fn(async () => {});
+    window.clubhouse.annexClient.ptyCloseShell = vi.fn(async () => {});
   });
 
   // ── Local project ──────────────────────────────────────────────────────
@@ -144,14 +145,12 @@ describe('plugin-api-terminal', () => {
       expect(satellitePtyExitBus.on).toHaveBeenCalled();
     });
 
-    it('kill() sends Ctrl+C and exit via ptyInput', async () => {
+    it('kill() waits for the host close result and propagates a refusal', async () => {
       const api = createTerminalAPI(remoteCtx);
       await api.kill('shell-1');
-      expect(window.clubhouse.annexClient.ptyInput).toHaveBeenCalledWith(
-        'sat-123',
-        'plugin:terminal:shell-1',
-        '\x03\nexit\n',
-      );
+      expect(window.clubhouse.annexClient.ptyCloseShell).toHaveBeenCalledWith('sat-123', 'plugin:terminal:shell-1');
+      vi.mocked(window.clubhouse.annexClient.ptyCloseShell).mockRejectedValueOnce(new Error('Host refused'));
+      await expect(api.kill('shell-1')).rejects.toThrow('Host refused');
     });
 
     it('remote write does not call local pty.write', () => {

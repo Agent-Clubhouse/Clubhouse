@@ -269,9 +269,9 @@ export function ChatViewBody({ agent, state, actions, loading, onSwitchToTermina
   const openSubagent = useCallback((subagentId: string) => {
     revealDetails({ agentId: agent.id, card: 'subagents', subagentId });
   }, [revealDetails, agent.id]);
-  // Changes review reads this machine's git: not for an agent on another desktop (#2390).
+  // Changes review captures the selected host and worktree (#4001).
   const remote = useRemoteChat();
-  const review = useAgentReview(agent, `${state.turnId ?? 'idle'}:${state.state ?? ''}`, detailsAvailable && !remote);
+  const review = useAgentReview(agent, `${state.turnId ?? 'idle'}:${state.state ?? ''}`, detailsAvailable);
   const reviewing = detailsAvailable && review.active;
   const showInStream = useCallback((subagentId: string) => {
     setJumpMissed(null);
@@ -424,7 +424,7 @@ export function ChatViewBody({ agent, state, actions, loading, onSwitchToTermina
           {onBrowseHistory && <button type="button" onClick={onBrowseHistory} className="h-7 px-2 text-xs text-ctp-subtext0 hover:text-ctp-text">History</button>}
           {detailsAvailable && <DetailsToggle />}
         </>}
-        review={detailsAvailable && !remote ? review.view : undefined}
+        review={detailsAvailable ? review.view : undefined}
       />
       {context === 'main' && <HelperHeader agent={agent} />}
       {reviewing && (permission || question) && (
@@ -438,7 +438,10 @@ export function ChatViewBody({ agent, state, actions, loading, onSwitchToTermina
       )}
       {reviewing && review.cwd && (
         <ChangesReview
+          key={`${agent.id}:${review.cwd}`}
           agentName={agent.name}
+          projectId={agent.projectId}
+          agentId={agent.id}
           cwd={review.cwd}
           branch={review.branch}
           onChanged={review.reload}

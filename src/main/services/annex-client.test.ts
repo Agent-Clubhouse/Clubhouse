@@ -5840,6 +5840,41 @@ describe('annex-client', () => {
       expect(requests[1].body.commandId).toEqual(expect.any(String));
     });
 
+    it('forwards existing canvas host failures to the controller UI', () => {
+      const payload = { projectId: 'p', canvasId: 'c', message: 'Read-only canvas' };
+      annexClient._receiveSatelliteMessageForTesting(FP, { type: 'canvas:mutation:error', payload });
+      expect(broadcastToAllWindows).toHaveBeenCalledWith(IPC.ANNEX_CLIENT.SATELLITE_EVENT, expect.objectContaining({ satelliteId: FP, type: 'canvas:mutation:error', payload }));
+    });
+
+    it('replaces a reattached shell screen and suppresses output already covered by its snapshot', async () => {
+      annexClient.cacheRemotePtyData(FP, 'shell-replay', 'old screen\r\n', 12);
+      annexClient._receiveSatelliteMessageForTesting(FP, { type: 'pty:reattach-shell:ack', payload: { sessionId: 'shell-replay', buffer: 'output while disconnected\r\n', outputSeq: 100, cols: 80, rows: 24 } });
+      const snapshot = await annexClient.requestPtyBufferSnapshot(FP, 'shell-replay');
+      expect(snapshot.data).toContain('output while disconnected');
+      expect(snapshot.data).not.toContain('old screen');
+      expect(annexClient.cacheRemotePtyData(FP, 'shell-replay', 'disconnected\r\n', 100).data).toBe('');
+    });
+
+    it('keeps live shell output newer than a reattach snapshot exactly once', async () => {
+      annexClient.sendToSatellite(FP, { type: 'pty:reattach-shell', payload: { sessionId: 'shell-tail' } });
+      annexClient._receiveSatelliteMessageForTesting(FP, { type: 'pty:data', payload: { agentId: 'shell-tail', data: 'after snapshot\r\n', outputSeq: 116 } });
+      annexClient._receiveSatelliteMessageForTesting(FP, { type: 'pty:reattach-shell:ack', payload: { sessionId: 'shell-tail', buffer: 'snapshot screen\r\n', outputSeq: 100, cols: 80, rows: 24 } });
+      const snapshot = await annexClient.requestPtyBufferSnapshot(FP, 'shell-tail');
+      expect(snapshot.data).toContain('snapshot screen');
+      expect(snapshot.data.match(/after snapshot/g)).toHaveLength(1);
+      expect(annexClient.cacheRemotePtyData(FP, 'shell-tail', 'after snapshot\r\n', 116).data).toBe('');
+      expect(annexClient.cacheRemotePtyData(FP, 'shell-tail', 'new output\r\n', 128).data).toBe('new output\r\n');
+    });
+
+    it.each(['agent.start', 'agent.stop', 'agent.spawn'])('requires a host completion receipt for %s', async (type) => {
+      answers.push({ status: 200, body: { epoch: 'ep' } });
+      answers.push({ status: 200, body: { status: 'completed', result: { agentId: 'a' } } });
+      await expect(annexClient.sendLifecycleCommand(FP, { type, agentId: 'a' })).resolves.toEqual({ agentId: 'a' });
+      expect(requests[1]).toMatchObject({ method: 'POST', body: { type, version: 1, epoch: 'ep' } });
+      answers.push({ status: 409, body: { status: 'failed', error: { code: 'start_failed', message: 'Provider refused' } } });
+      await expect(annexClient.sendLifecycleCommand(FP, { type, agentId: 'a' })).rejects.toThrow('Provider refused');
+    });
+
     it('withdraws the cached command epoch on a main drop without closing independent control', async () => {
       answers.push({ status: 200, body: { epoch: 'before-drop', events: [] } });
       await annexClient.requestChatPage(FP, 'durable_chat');

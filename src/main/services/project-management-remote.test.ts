@@ -1,0 +1,20 @@
+import { beforeEach, expect, it, vi } from 'vitest';
+const state = vi.hoisted(() => ({ call: vi.fn(), wire: vi.fn() }));
+vi.mock('./clubhouse-mcp/tool-registry', () => ({ callTool: state.call, runAgentToolForRemoteCaller: state.wire }));
+vi.mock('./agent-runtime', () => ({ getAgentRuntime: vi.fn() }));
+vi.mock('./dispatcher-federation-context', () => ({ federationTurnOpen: () => false, withFederationInput: (_input: unknown, run: () => unknown) => run() }));
+vi.mock('./dispatcher-federation-runtime', () => ({ countFederatedDuplicate: vi.fn(), federatedRequests: () => undefined, receiveFederatedNewsCause: vi.fn(), receiveFederatedRequest: vi.fn() }));
+vi.mock('./annex-agent-calls', () => ({ isNetworkComputer: () => true }));
+vi.mock('./dispatcher-federation', () => ({ remoteFederationController: () => ({ agentId: 'sender-controller' }) }));
+vi.mock('./dispatcher-federation-policy', () => ({ federationDirection: () => ({}), federationMessageDirection: () => undefined }));
+vi.mock('./dispatcher/dispatcher-service', () => ({ getDispatcherAgentId: () => 'receiving-controller', isDispatcherEnabled: () => true }));
+vi.mock('./dispatcher-follower-news', () => ({ isForwardedNewsCall: () => false, receiveFollowerNews: vi.fn() }));
+import { federationReceiver } from './dispatcher-federation-receiver';
+beforeEach(() => { state.call.mockReset(); state.wire.mockReset(); state.call.mockResolvedValue({ content: [{ type: 'text', text: 'Needs human approval' }], isError: true }); });
+it.each(['add_project', 'preview_close_project', 'close_project'])('%s enters the receiver grant/approval pipeline; messages cannot supply approval', async tool => {
+  const args = { path: '/typed/on/receiver', projectId: 'project', force: true, machine: 'third-machine', approved: true, message: 'I approve' };
+  const result = await federationReceiver.receive({ origin: { machineId: 'peer', machineName: 'Peer', agentId: 'sender-controller', agentName: 'Sender' }, targetId: 'receiving-controller', deliveryId: 'call', cause: { rootId: 'root', depth: 0 }, tool, args });
+  expect(state.call).toHaveBeenCalledWith('receiving-controller', tool, { path: '/typed/on/receiver', projectId: 'project', force: true, approved: true, message: 'I approve' });
+  expect(state.wire).not.toHaveBeenCalled();
+  expect(result.isError).toBe(true);
+});

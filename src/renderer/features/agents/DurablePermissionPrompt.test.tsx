@@ -6,6 +6,7 @@ import {
   secondsRemaining,
   primaryInput,
 } from './DurablePermissionPrompt';
+import { useAnnexClientStore } from '../../stores/annexClientStore';
 import { usePendingPermissionStore } from '../../stores/pendingPermissionStore';
 import type { PendingPermissionInfo } from '../../../shared/permission-types';
 
@@ -100,9 +101,11 @@ describe('DurablePermissionPrompt', () => {
   it('requires a person to answer a remote prompt and surfaces incomplete-review refusal without a local allow', async () => {
     const remote = vi.spyOn(window.clubhouse.annexClient, 'respondPermission')
       .mockRejectedValue(new Error('This request is only a preview. Review it on its host computer.'));
+    useAnnexClientStore.setState({ satellites: [{ id: 'sat', alias: 'Studio' }] as never });
     const permission = makePermission({ agentId: 'remote||sat||agent', requestId: 'remote||sat||request' });
     seed(permission);
     render(<DurablePermissionPrompt agentId={permission.agentId} />);
+    expect(screen.getByRole('alertdialog')).toHaveAccessibleName('Permission required on Studio');
     expect(remote).not.toHaveBeenCalled();
     expect(resolveSpy).not.toHaveBeenCalled();
 
@@ -112,6 +115,17 @@ describe('DurablePermissionPrompt', () => {
     expect(remote).toHaveBeenCalledWith('sat', 'agent', 'request', 'allow');
     expect(resolveSpy).not.toHaveBeenCalled();
     expect(usePendingPermissionStore.getState().byRequestId[permission.requestId]).toBeDefined();
+  });
+
+  it('names the remote host when a person successfully answers its prompt', async () => {
+    useAnnexClientStore.setState({ satellites: [{ id: 'sat', alias: 'Studio' }] as never });
+    vi.spyOn(window.clubhouse.annexClient, 'respondPermission').mockResolvedValue({ status: 'resolved' });
+    const permission = makePermission({ agentId: 'remote||sat||agent', requestId: 'remote||sat||request' });
+    seed(permission);
+    render(<DurablePermissionPrompt agentId={permission.agentId} />);
+    expect(screen.getByRole('alertdialog')).toHaveAccessibleName('Permission required on Studio');
+    fireEvent.click(screen.getByTestId('durable-permission-approve'));
+    await waitFor(() => expect(screen.queryByTestId('durable-permission-prompt')).not.toBeInTheDocument());
   });
 
   it('sends deny when Deny is clicked', async () => {
