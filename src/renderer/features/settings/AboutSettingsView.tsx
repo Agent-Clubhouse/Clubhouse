@@ -98,7 +98,7 @@ export function AboutSettingsView() {
         <RemoteFolderSettings />
         <RemoteHostAvailabilityPanel />
         <RemoteStartupStatusPanel />
-        <RecoveredPatchesSection />
+        <RecoveredPatchesSection platform={archInfo?.platform} />
       </div>
     </SettingsPage>
   );

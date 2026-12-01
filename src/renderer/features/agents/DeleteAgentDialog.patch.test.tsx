@@ -29,9 +29,11 @@ beforeEach(() => {
 });
 async function openPatch() { const button = await screen.findByRole('button', { name: 'Save as patch' }); await waitFor(() => expect(button).toBeEnabled()); fireEvent.click(button); await screen.findByRole('button', { name: 'Prepare host review' }); }
 async function prepare() { fireEvent.click(screen.getByRole('button', { name: 'Prepare host review' })); await screen.findByLabelText('Deletion batch review'); }
-it('does not offer an unproven executor, even if the host has the viewer feature', async () => {
+it('unsupported or disabled host renders only the existing remote dialog, with no patch controls', async () => {
   vi.mocked(bridge().deletePatchSupport).mockResolvedValue({ supported: false, reason: 'update_selected_host' }); render(<DeleteAgentDialog />);
-  await screen.findByText('Update Host A to save as patch.'); expect(screen.getByRole('button', { name: 'Save as patch' })).toBeDisabled(); expect(bridge().deletePatchSupport).toHaveBeenCalledExactlyOnceWith(host);
+  await screen.findByText('Force delete'); await waitFor(() => expect(bridge().deletePatchSupport).toHaveBeenCalledExactlyOnceWith(host));
+  expect(screen.queryByRole('button', { name: 'Save as patch' })).toBeNull(); expect(screen.queryByLabelText(/Retained-patch deletion/)).toBeNull();
+  expect(screen.queryByText(/Checking save-patch|Update Host A/)).toBeNull(); expect(screen.getByText('Force delete').closest('button')).toBeEnabled();
   expect(bridge().deletePatchPrepare).not.toHaveBeenCalled(); expect(bridge().deletePatchSubmit).not.toHaveBeenCalled(); expect(useAnnexClientStore.getState().sendAgentDeleteDurable).not.toHaveBeenCalled();
 });
 it('uses the normal selected-host dialog, explicit helper/force review, one separate submit and reference-only native Save', async () => {
@@ -48,7 +50,7 @@ it('lost submission remains status-only after remount; unknown GET then new revi
   vi.mocked(bridge().deletePatchSubmit).mockRejectedValueOnce(new Error('lost after dispatch')); vi.mocked(bridge().deletePatchStatus).mockResolvedValueOnce({ state: 'unknown', artifacts: [], reason: 'delete_patch_review_unknown_or_expired' });
   const view = render(<DeleteAgentDialog />); await openPatch(); await prepare(); fireEvent.click(screen.getByRole('button', { name: 'Submit reviewed deletion' })); await screen.findByText(/Deletion outcome: unknown/); const oldId = vi.mocked(bridge().deletePatchSubmit).mock.calls[0][1];
   view.unmount(); render(<DeleteAgentDialog />); await screen.findByText(/Deletion outcome: unknown/); expect(bridge().deletePatchSubmit).toHaveBeenCalledOnce();
-  fireEvent.click(screen.getByRole('button', { name: 'Check original outcome' })); await waitFor(() => expect(screen.getByRole('button', { name: 'Prepare a separate new review' })).toBeEnabled()); expect(bridge().deletePatchStatus).toHaveBeenCalledExactlyOnceWith(host, oldId);
+  await waitFor(() => expect(screen.getByRole('button', { name: 'Check original outcome' })).toBeEnabled()); fireEvent.click(screen.getByRole('button', { name: 'Check original outcome' })); await waitFor(() => expect(screen.getByRole('button', { name: 'Prepare a separate new review' })).toBeEnabled()); expect(bridge().deletePatchStatus).toHaveBeenCalledExactlyOnceWith(host, oldId);
   fireEvent.click(screen.getByRole('button', { name: 'Prepare a separate new review' })); await waitFor(() => expect(bridge().deletePatchPrepare).toHaveBeenCalledTimes(2)); await waitFor(() => expect(screen.getByRole('button', { name: 'Submit reviewed deletion' })).toBeEnabled());
   expect(bridge().deletePatchSubmit).toHaveBeenCalledOnce(); const next = vi.mocked(bridge().deletePatchPrepare).mock.calls[1][2]; expect(next).not.toBe(oldId); fireEvent.click(screen.getByRole('button', { name: 'Submit reviewed deletion' })); await screen.findByText(/Deletion outcome: completed/); expect(vi.mocked(bridge().deletePatchSubmit).mock.calls.map(call => call[1])).toEqual([oldId, next]);
 });
@@ -62,20 +64,22 @@ it('normal A-B-A selection ignores late old completion/finally while the newer l
     useAgentStore.setState({ deleteDialogAgent: other });
   });
   await screen.findByText('Delete Other on Host B?'); expect(screen.queryByLabelText('Deletion batch review')).toBeNull(); act(() => useAgentStore.setState({ deleteDialogAgent: id })); await screen.findByText(/Deletion outcome: unknown/);
-  fireEvent.click(screen.getByRole('button', { name: 'Check original outcome' })); await waitFor(() => expect(screen.getByRole('button', { name: 'Prepare a separate new review' })).toBeEnabled()); fireEvent.click(screen.getByRole('button', { name: 'Prepare a separate new review' })); await waitFor(() => expect(screen.getByRole('button', { name: 'Submit reviewed deletion' })).toBeEnabled());
+  await waitFor(() => expect(screen.getByRole('button', { name: 'Check original outcome' })).toBeEnabled()); fireEvent.click(screen.getByRole('button', { name: 'Check original outcome' })); await waitFor(() => expect(screen.getByRole('button', { name: 'Prepare a separate new review' })).toBeEnabled()); fireEvent.click(screen.getByRole('button', { name: 'Prepare a separate new review' })); await waitFor(() => expect(screen.getByRole('button', { name: 'Submit reviewed deletion' })).toBeEnabled());
   fireEvent.click(screen.getByRole('button', { name: 'Submit reviewed deletion' })); await waitFor(() => expect(bridge().deletePatchSubmit).toHaveBeenCalledTimes(2)); const nextId = vi.mocked(bridge().deletePatchSubmit).mock.calls[1][1];
   await act(async () => { one.resolve(deletePatchOutcomeFixture(previews.get(oldId)!)); }); expect(screen.queryByText(/Deletion outcome: completed/)).toBeNull(); expect(screen.getByRole('button', { name: 'Check original outcome' })).toBeDisabled();
-  view.unmount(); render(<DeleteAgentDialog />); await screen.findByText(/Deletion outcome: unknown/); expect(bridge().deletePatchSubmit).toHaveBeenCalledTimes(2); fireEvent.click(screen.getByRole('button', { name: 'Check original outcome' })); await screen.findByText(/Deletion outcome: completed/);
+  view.unmount(); render(<DeleteAgentDialog />); await screen.findByText(/Deletion outcome: unknown/); expect(bridge().deletePatchSubmit).toHaveBeenCalledTimes(2); await waitFor(() => expect(screen.getByRole('button', { name: 'Check original outcome' })).toBeEnabled()); fireEvent.click(screen.getByRole('button', { name: 'Check original outcome' })); await screen.findByText(/Deletion outcome: completed/);
   expect(vi.mocked(bridge().deletePatchStatus).mock.calls.map(call => call[1])).toEqual([oldId, nextId]); expect(bridge().deletePatchSubmit).toHaveBeenCalledTimes(2); await act(async () => { two.resolve(deletePatchOutcomeFixture(previews.get(nextId)!)); });
 });
-it('late support from a retired selected host cannot enable its successor', async () => {
-  const pending = deferred<{ supported: boolean }>(); vi.mocked(bridge().deletePatchSupport).mockReturnValueOnce(pending.promise); render(<DeleteAgentDialog />); await screen.findByText(/Checking save-patch support on Host A/);
+it('late support from a retired selected host cannot mount patch controls on its successor', async () => {
+  const pending = deferred<{ supported: boolean }>(); vi.mocked(bridge().deletePatchSupport).mockReturnValueOnce(pending.promise); render(<DeleteAgentDialog />);
+  await waitFor(() => expect(bridge().deletePatchSupport).toHaveBeenCalledOnce()); expect(screen.queryByRole('button', { name: 'Save as patch' })).toBeNull();
   vi.mocked(bridge().deletePatchSupport).mockResolvedValue({ supported: false, reason: 'unavailable' }); act(() => useAnnexClientStore.setState(state => ({ satellites: state.satellites.map(sat => ({ ...sat, connectionGeneration: 8 })) })));
-  await screen.findByText(/support on Host A is unconfirmed/); await act(async () => { pending.resolve({ supported: true }); }); expect(screen.getByRole('button', { name: 'Save as patch' })).toBeDisabled(); expect(bridge().deletePatchPrepare).not.toHaveBeenCalled(); expect(bridge().deletePatchSubmit).not.toHaveBeenCalled();
+  await waitFor(() => expect(bridge().deletePatchSupport).toHaveBeenCalledTimes(2)); await act(async () => { pending.resolve({ supported: true }); });
+  expect(screen.queryByRole('button', { name: 'Save as patch' })).toBeNull(); expect(bridge().deletePatchPrepare).not.toHaveBeenCalled(); expect(bridge().deletePatchSubmit).not.toHaveBeenCalled();
 });
 it('an already pending legacy deletion blocks a different retained-patch intent', async () => {
   const pending = deferred<{ ok: boolean; message: string }>(); useAnnexClientStore.setState({ sendAgentDeleteDurable: vi.fn(() => pending.promise) }); render(<DeleteAgentDialog />);
   await waitFor(() => expect(screen.getByRole('button', { name: 'Save as patch' })).toBeEnabled()); fireEvent.click(screen.getByText('Force delete'));
-  await screen.findByText('Check the existing deletion outcome before preparing another intent.'); expect(screen.getByRole('button', { name: 'Save as patch' })).toBeDisabled(); expect(bridge().deletePatchPrepare).not.toHaveBeenCalled(); expect(bridge().deletePatchSubmit).not.toHaveBeenCalled();
+  await waitFor(() => expect(screen.queryByRole('button', { name: 'Save as patch' })).toBeNull()); expect(bridge().deletePatchPrepare).not.toHaveBeenCalled(); expect(bridge().deletePatchSubmit).not.toHaveBeenCalled();
   await act(async () => { pending.resolve({ ok: false, message: 'inert refused stop' }); });
 });

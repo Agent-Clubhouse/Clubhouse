@@ -65,3 +65,20 @@ it('reserves the original effective pairing before run; duplicate joins once and
   expect((await ledger.execute('human', value, run, 'mobile', 'pin', 'replacement')).body).toMatchObject({ error: { code: 'command_scope_changed' } }); expect(run).toHaveBeenCalledOnce();
   expect(ledger.lookup('human', ledger.epoch, value.commandId, 'pin', 'replacement').body).toMatchObject({ error: { code: 'receipt_unknown' } });
 });
+
+it.each(['pending', 'settled'] as const)('generic valid POST with the same %s dedicated ID has its own namespace', async phase => {
+  const ledger = new MobileCommandService(), value = { ...wire(), epoch: ledger.epoch };
+  let release!: () => void;
+  const dedicatedRun = vi.fn(() => new Promise<unknown>(done => { release = () => done(deletePatchOutcomeFixture()); }));
+  const dedicated = ledger.execute('human', value, dedicatedRun, 'mobile', 'pin', 'original');
+  await vi.waitFor(() => expect(dedicatedRun).toHaveBeenCalledOnce());
+  if (phase === 'settled') { release(); await dedicated; }
+  const ordinaryRun = vi.fn(async () => 'ordinary');
+  const generic = { version: 1, epoch: ledger.epoch, commandId: value.commandId, type: 'agent.stop', agentId: 'agent' };
+  const result = await ledger.execute('human', generic, ordinaryRun, 'mobile', 'pin');
+  expect(result).toMatchObject({ statusCode: 200, body: { status: 'completed', result: 'ordinary' } });
+  expect(ordinaryRun).toHaveBeenCalledOnce(); expect(dedicatedRun).toHaveBeenCalledOnce();
+  if (phase === 'pending') { release(); await dedicated; }
+  expect((await ledger.execute('human', value, dedicatedRun, 'mobile', 'pin', 'original')).body.status).toBe('completed');
+  expect(dedicatedRun).toHaveBeenCalledOnce();
+});

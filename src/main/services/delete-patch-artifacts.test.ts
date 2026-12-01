@@ -377,3 +377,12 @@ describe('local host-human retained artifact recovery (unwired read port)', () =
     expect(await s.listForLocalHuman(current)).toEqual([{ artifact: second, output }]);
   });
 });
+
+it('read-only recovery discovery never creates an absent store and later publication still establishes it', async () => {
+  const s = store();
+  expect(await s.listForLocalHuman(current)).toEqual([]);
+  expect(await s.listForLocalHuman(current)).toEqual([]);
+  await expect(fs.stat(root)).rejects.toMatchObject({ code: 'ENOENT' });
+  const artifact = await s.publish(owner, binding, patch, current);
+  expect(await s.listForLocalHuman(current)).toEqual([{ artifact }]);
+});

@@ -60,15 +60,21 @@ function OriginalRemoteDeletePatchDialog({ host, hostName, projectId, agentId, o
   useEffect(() => { binding.life.active = true; return () => { binding.life.active = false; }; }, [binding]);
   useEffect(() => {
     let live = true; setSupport(undefined);
-    void binding.bridge.deletePatchSupport(host).then(value => { if (live && binding.current()) setSupport(value); }, () => { if (live && binding.current()) setSupport({ supported: false, reason: 'unavailable' }); });
+    const current = () => {
+      const satellite = useAnnexClientStore.getState().satellites.find(satellite => satellite.id === host);
+      return live && !blocked && useAgentStore.getState().deleteDialogAgent === originalDialogId
+        && !!satellite && satellite.connectionGeneration === generation && satellite.fingerprint === fingerprint;
+    };
+    void window.clubhouse.annexClient.deletePatchSupport(host).then(value => { if (current()) setSupport(value); }, () => { if (current()) setSupport({ supported: false, reason: 'unavailable' }); });
     return () => { live = false; };
-  }, [binding, host]);
-  useEffect(() => { activeChanged(open); return () => activeChanged(false); }, [open, activeChanged]);
+  }, [host, generation, fingerprint, originalDialogId, blocked]);
+  useEffect(() => { activeChanged(open && !!support?.supported); return () => activeChanged(false); }, [open, support?.supported, activeChanged]);
   const openReview = () => {
     if (!support?.supported || !binding.current()) return;
     try { setSession(session ?? history(historyKey, { projectId, agentId })); setOpen(true); }
     catch { setFull(true); } // telemetry-exempt: bounded local history refusal; never evict an unknown intent to admit a mutation.
   };
+  if (!support?.supported) return null;
   return <section aria-label={`Retained-patch deletion on ${hostName}`}>
     {full && <p role="status">This window has reached its retained-patch history limit. Use the original command histories or host recovery view.</p>}
     {blocked && <p role="status">Check the existing deletion outcome before preparing another intent.</p>}

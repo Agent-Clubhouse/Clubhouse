@@ -5,6 +5,9 @@ import type { DeletePatchSupport } from '../../shared/delete-patch-controller';
 import type { LocalDeletePatchSaveResult } from '../../shared/delete-patch-recovery';
 import { captureDeletePatchControllerClient } from '../services/annex-client';
 import { captureDeletePatchControllerWindow } from './delete-patch-controller-window';
+import { deletePatchExecutorEnabled } from '../services/delete-patch-receipt';
+import * as annexControl from '../services/annex-control';
+import { DELETE_PATCH_EXECUTOR_FEATURE } from '../../shared/delete-patch-command';
 import { DeletePatchControllerRegistry } from './delete-patch-controller-registry';
 const registry = new DeletePatchControllerRegistry();
 const supportWindows = new Set<object>();
@@ -20,9 +23,12 @@ export function registerDeletePatchControllerHandlers(): void {
     const human = captureDeletePatchControllerWindow(event); let reserved = false;
     try {
       if (typeof host !== 'string' || !host || host.length > 256) throw new Error('invalid_host');
+      // A disabled/unnegotiated host needs no capability HTTP request when its dialog opens.
+      if (!deletePatchExecutorEnabled()) return { supported: false, reason: 'update_selected_host' };
       if (supportWindows.has(human.key) || supportWindows.size >= 8) return { supported: false, reason: 'unavailable' };
       supportWindows.add(human.key); reserved = true;
-      const { client } = captureDeletePatchControllerClient(host, human.current);
+      const { client, host: originalHost } = captureDeletePatchControllerClient(host, human.current);
+      if (!annexControl.peerAgreedFeature(originalHost, DELETE_PATCH_EXECUTOR_FEATURE as Parameters<typeof annexControl.peerAgreedFeature>[1])) return { supported: false, reason: 'update_selected_host' };
       try { await client.support(); human.current(); client.assertCurrent(); return { supported: true }; }
       catch (error) { human.current(); return { supported: false, reason: error instanceof Error && error.message === 'delete_patch_update_selected_host' ? 'update_selected_host' : 'unavailable' }; }
     } finally { if (reserved) supportWindows.delete(human.key); human.release(); }

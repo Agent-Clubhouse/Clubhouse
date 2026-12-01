@@ -4060,6 +4060,9 @@ async function handleDeletePatchReadRoute(ctx: AnnexRouteContext, kind: 'review'
   const beforeReply = deletePatchReadPublication(current, requestCurrent);
   try {
     beforeReply();
+    if (kind === 'review' && (!deletePatchExecutorEnabled() || !annexControl.peerAgreedFeature(principal.fingerprint, DELETE_PATCH_EXECUTOR_FEATURE as Parameters<typeof annexControl.peerAgreedFeature>[1]))) {
+      sendPrivateJson(ctx.res, 409, { error: 'delete_patch_executor_unavailable' }, beforeReply); return;
+    }
     if (kind === 'status' && decodeURIComponent(match[1]) !== epoch) { sendPrivateJson(ctx.res, 409, { error: 'delete_patch_review_unknown_or_expired' }, beforeReply); return; }
     const result = await dispatchDeletePatchReadRoute(hostDeletePatchCommands(() => mobileCommands.epoch),
       { owner: { host, requester: principal.fingerprint, pairing: pairing.key! }, current },
@@ -6662,7 +6665,7 @@ async function handleMobileCommandRoute(ctx: AnnexRouteContext, dedicatedPatch =
     const input: unknown = JSON.parse((await readCappedBody(ctx.req, dedicatedPatch ? DELETE_PATCH_COMMAND_MAX_BYTES : MAX_BODY_SIZE)).toString());
     const deletePatch = !!input && typeof input === 'object' && (input as MobileCommand).type === DELETE_PATCH_COMMAND;
     // Refuse before execute/lookup, including an ID already reserved on the dedicated route. No generic result replay.
-    if (deletePatch && !dedicatedPatch) { const denied = mobileCommands.reject('unsupported_command', 400); reply(denied.statusCode, denied.body); return; }
+    if (deletePatch && !dedicatedPatch) { const denied = mobileCommands.reject('invalid_command', 400); reply(denied.statusCode, denied.body); return; }
     if (dedicatedPatch && !deletePatch) { const denied = mobileCommands.reject('invalid_command', 400); reply(denied.statusCode, denied.body); return; }
     const quickV2 = !!input && typeof input === 'object' && (input as MobileCommand).type === 'agent.spawn' && (input as { contractVersion?: unknown }).contractVersion === 2;
     const policyUpdate = !!input && typeof input === 'object' && (input as MobileCommand).type === 'agent.update' && namesExecutionPolicy(input as import('../../shared/mobile-control').MobileAgentUpdate);

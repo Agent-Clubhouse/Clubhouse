@@ -224,7 +224,9 @@ export class MobileCommandService {
     if ((quickV2 || policyUpdate || deletePatch) && !humanPairing) return this.reject('authorization_revoked', 403, command.commandId);
     const lifetime = quickV2 || policyUpdate || deletePatch ? humanPairing : undefined;
     for (const [key, entry] of this.entries) if (entry.expires <= this.now()) this.entries.delete(key);
-    const key = JSON.stringify([principal, command.commandId]);
+    // A generic command with the same public ID must see its own absent reservation,
+    // never conflict with or join a dedicated reviewed mutation.
+    const key = JSON.stringify(deletePatch ? ['delete-patch', principal, command.commandId] : [principal, command.commandId]);
     const fingerprint = createHash('sha256').update(canonical(command)).digest('hex');
     const existing = this.entries.get(key);
     if (existing) {

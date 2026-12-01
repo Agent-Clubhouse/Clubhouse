@@ -1,4 +1,4 @@
-/** Disposable storage + mounted child/read port. No agent, IPC, native Save or delete executor. */
+/** Models the supported macOS presentation on every test OS. Disposable storage + mounted child/read port. No agent, IPC, native Save or delete executor. */
 import { act, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { expect, it, vi } from 'vitest';
 import * as fs from 'node:fs/promises';
@@ -43,12 +43,12 @@ it.each(['cancelled', 'permission', 'expiry'] as const)('recovers an absent agen
       save: vi.fn(async actual => { expect(Buffer.from(actual)).toEqual(bytes); return { state: 'cancelled' }; }),
     };
     Object.defineProperty(crypto, 'subtle', { configurable: true, value: webcrypto.subtle });
-    window.clubhouse = { ...priorApi, app: { ...priorApi.app, getVersion: vi.fn(async () => 'fixture-version'), getArchInfo: vi.fn(async () => ({ arch: 'fixture', platform: process.platform, rosetta: false })), getCliInstallStatus: vi.fn(async () => ({ supported: false, installed: false })) },
+    window.clubhouse = { ...priorApi, app: { ...priorApi.app, getVersion: vi.fn(async () => 'fixture-version'), getArchInfo: vi.fn(async () => ({ arch: 'fixture', platform: 'darwin', rosetta: false })), getCliInstallStatus: vi.fn(async () => ({ supported: false, installed: false })) },
       agent: { ...priorApi.agent, listRecoveredPatches: api.list, readRecoveredPatch: (id, offset, length) => api.read(id, offset, length, new AbortController().signal),
         saveRecoveredPatch: reference => { expect(reference).toEqual(artifact); return api.save(bytes, `${artifact.id}.patch`, reference); } } } as typeof window.clubhouse;
     view = render(<AboutSettingsView />);
     expect(api.save).not.toHaveBeenCalled();
-    fireEvent.click(screen.getByRole('button', { name: 'Show recovered patches' }));
+    fireEvent.click(await screen.findByRole('button', { name: 'Show recovered patches' }));
     const button = await screen.findByRole('button', { name: 'Save plain patch' });
     expect(screen.getByText(/already-absent-agent/)).toBeInTheDocument();
     expect(api.save).not.toHaveBeenCalled(); await expect(fs.stat(source)).rejects.toMatchObject({ code: 'ENOENT' });

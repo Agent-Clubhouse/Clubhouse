@@ -14,15 +14,15 @@ const execute = promisify(execFile);
 const nativeIt = it.skipIf(process.platform === 'win32');
 async function git(root: string, ...args: string[]) {
   const env = { ...process.env }; for (const name of Object.keys(env)) if (/^GIT_/i.test(name)) delete env[name];
-  Object.assign(env, { GIT_CONFIG_GLOBAL: os.devNull, GIT_CONFIG_SYSTEM: os.devNull, GIT_CONFIG_NOSYSTEM: '1', GIT_OPTIONAL_LOCKS: '0',
+  Object.assign(env, { GIT_CONFIG_GLOBAL: path.join(temporary, 'empty.gitconfig'), GIT_CONFIG_SYSTEM: path.join(temporary, 'empty.gitconfig'), GIT_CONFIG_NOSYSTEM: '1', GIT_OPTIONAL_LOCKS: '0',
     GIT_AUTHOR_NAME: 'Fixture', GIT_AUTHOR_EMAIL: 'fixture@example.invalid', GIT_COMMITTER_NAME: 'Fixture', GIT_COMMITTER_EMAIL: 'fixture@example.invalid' });
-  return (await execute('git', ['-c', `core.hooksPath=${os.devNull}`, ...args], { cwd: root, env })).stdout.trim();
+  return (await execute('git', ['-c', `core.hooksPath=${path.join(temporary, 'empty-hooks')}`, ...args], { cwd: root, env })).stdout.trim();
 }
 let temporary: string, artifactRoot: string, root: string, helper: string, base: string;
 let store: DeletePatchArtifacts, preparation: DeletePatchPreparation;
 let wall: number, elapsed: number, allowed: boolean;
 let registered: Map<string, { root: string; generation: number }>;
-let handles: Array<{ dispose(): void }>;
+let handles: Array<{ dispose(): void }> = [];
 const targets = [{ projectId: 'registered-project', agentId: 'root' }, { projectId: 'registered-project', agentId: 'helper' }];
 const owner = { host: 'host', requester: 'original-desktop', pairing: 'original-effective-pairing' };
 const review = 'a'.repeat(64);
@@ -36,7 +36,11 @@ async function resolve(target: typeof targets[number]): Promise<RegisteredPatchT
     current: () => { if (registered.get(target.agentId) !== value || value.generation !== generation) throw new Error('registration_retired'); } };
 }
 beforeEach(async () => {
+  handles = [];
   temporary = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), 'patch-all-targets-')));
+  // Git for Windows does not accept Node's \\.\\nul device path as a hooks directory.
+  // Use owned empty files/directories so hook and config isolation works on both platforms.
+  await fs.mkdir(path.join(temporary, 'empty-hooks')); await fs.writeFile(path.join(temporary, 'empty.gitconfig'), '');
   root = path.join(temporary, 'root'); helper = path.join(temporary, 'helper'); artifactRoot = path.join(temporary, 'artifacts');
   await fs.mkdir(root); await git(root, 'init', '--template=', '-b', 'fixture');
   await fs.writeFile(path.join(root, 'tracked.txt'), 'base\n'); await git(root, 'add', '.'); await git(root, 'commit', '-m', 'base');
@@ -47,7 +51,7 @@ beforeEach(async () => {
   store = new DeletePatchArtifacts({ root: artifactRoot, now: () => wall, monotonicNow: () => elapsed });
   preparation = new DeletePatchPreparation({ store, resolve, artifactRoot, monotonicNow: () => elapsed });
 });
-afterEach(async () => { for (const handle of handles) handle.dispose(); await store.close(); await fs.rm(temporary, { recursive: true, force: true }); });
+afterEach(async () => { for (const handle of handles) handle.dispose(); await store?.close(); await fs.rm(temporary, { recursive: true, force: true }); });
 async function prepare(id?: string) { const handle = await preparation.prepare(targets, intent(id)); handles.push(handle); return handle; }
 
 nativeIt('retains both outputs for every root/helper durably before admitting the inert first effect', async () => {

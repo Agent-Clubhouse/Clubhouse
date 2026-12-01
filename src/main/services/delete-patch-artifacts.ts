@@ -192,15 +192,21 @@ export class DeletePatchArtifacts {
     await fs.rmdir(directory);
     await this.syncDirectory(this.root);
   }
-  private async initialize() {
-    if (this.initialized) return;
+  private async initialize(establish = true) {
+    if (this.initialized) return true;
+    if (!establish) {
+      try { await fs.lstat(this.root); } catch (error) {
+        if ((error as NodeJS.ErrnoException).code === 'ENOENT') return false;
+        throw error;
+      }
+    }
     // The caller must supply an already established app-data parent. Do not
     // create an ancestor chain whose naming entries have not been flushed.
     const parent = path.dirname(this.root);
     const parentStat = await fs.lstat(parent);
     if (!parentStat.isDirectory() || parentStat.isSymbolicLink()
       || process.getuid && (parentStat.uid !== process.getuid() || (parentStat.mode & 0o022))) fail('artifact_storage_needs_attention');
-    try { await fs.mkdir(this.root, { mode: 0o700 }); } catch (error) {
+    try { if (establish) await fs.mkdir(this.root, { mode: 0o700 }); } catch (error) {
       // telemetry-exempt: retrying establishment must also flush an existing root.
       if ((error as NodeJS.ErrnoException).code !== 'EEXIST') throw error;
     }
@@ -250,6 +256,7 @@ export class DeletePatchArtifacts {
       else if (r.expiresAt > this.now() && sha(await this.contents(r)) !== r.sha256) fail('artifact_content_changed');
     }
     this.initialized = true;
+    return true;
   }
   private async expire() {
     for (const r of this.records.values()) if (r.expiresAt <= this.now()) {
@@ -263,7 +270,7 @@ export class DeletePatchArtifacts {
       this.armExpiry(next - this.now());
     }
   }
-  private async run<T>(work: () => Promise<T>): Promise<T> {
+  private async run<T>(work: () => Promise<T>, missing?: () => T): Promise<T> {
     if (this.closed) fail('artifact_store_closed');
     if (this.queued >= DELETE_PATCH_LIMITS.queuedCalls) fail('artifact_store_busy');
     this.queued++;
@@ -271,7 +278,9 @@ export class DeletePatchArtifacts {
       // telemetry-exempt: each operation reports its own failure; the next call still verifies storage.
     }).then(async () => {
       if (this.cleanupError) throw this.cleanupError;
-      await this.initialize(); this.assertStorage(); await this.expire(); this.assertStorage();
+      // Only an absent root is empty discovery; damaged records still refuse.
+      if (!await this.initialize(!missing) && missing) return missing();
+      this.assertStorage(); await this.expire(); this.assertStorage();
       return work();
     });
     this.tail = next;
@@ -379,7 +388,7 @@ export class DeletePatchArtifacts {
       return visible.filter(record => this.liveAtReturn(record, current)).map(record => ({
         artifact: this.reference(record), ...(record.binding.output && { output: structuredClone(record.binding.output) }),
       }));
-    });
+    }, (): LocalDeletePatchEntry[] => { current(); return []; });
   }
   /** Final no-await fence for a person's explicit local Save of the host-resolved bytes. */
   assertForLocalHuman(reference: PatchArtifactReference, current: PatchArtifactAuthority): void {

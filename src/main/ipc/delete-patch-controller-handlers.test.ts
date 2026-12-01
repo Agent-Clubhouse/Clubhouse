@@ -7,11 +7,15 @@ import * as fs from 'node:fs/promises';
 import { IPC } from '../../shared/ipc-channels';
 import { DELETE_PATCH_CAPABILITY, DELETE_PATCH_OUTCOME_PATH, DELETE_PATCH_REVIEW_PATH } from '../../shared/delete-patch-wire';
 import { RemoteDeletePatchClient } from '../services/remote-delete-patch-client';
+import { deletePatchExecutorEnabled } from '../services/delete-patch-receipt';
+import { peerAgreedFeature } from '../services/annex-control';
 import { registerDeletePatchControllerHandlers } from './delete-patch-controller-handlers';
 import { DeletePatchControllerRegistry } from './delete-patch-controller-registry';
 import { deletePatchPreviewFixture, deletePatchOutcomeFixture } from '../../shared/__test-utils__/delete-patch-fixture';
 const f = vi.hoisted(() => ({ capture: vi.fn(), window: { isDestroyed: vi.fn(() => false) } }));
 vi.mock('electron', () => ({ BrowserWindow: { fromWebContents: vi.fn(), getFocusedWindow: vi.fn() }, dialog: { showSaveDialog: vi.fn() }, ipcMain: { handle: vi.fn() } }));
+vi.mock('../services/delete-patch-receipt', () => ({ deletePatchExecutorEnabled: vi.fn(() => true) }));
+vi.mock('../services/annex-control', () => ({ peerAgreedFeature: vi.fn(() => true) }));
 vi.mock('../services/annex-client', () => ({ captureDeletePatchControllerClient: f.capture }));
 vi.mock('../services/delete-patch-artifact-host', () => ({ deletePatchArtifactRoot: () => '/private/retention' }));
 vi.mock('node:fs/promises', () => ({ realpath: vi.fn(async p => p), writeFile: vi.fn(async () => {}) }));
@@ -45,7 +49,7 @@ function host() {
   return { reviews, bytes, request, replace: () => { pairing = {}; }, reconnect: () => { generation++; } };
 }
 beforeEach(() => {
-  vi.clearAllMocks(); f.window.isDestroyed.mockReturnValue(false); vi.mocked(BrowserWindow.fromWebContents).mockReturnValue(f.window as never); vi.mocked(BrowserWindow.getFocusedWindow).mockReturnValue(f.window as never);
+  vi.clearAllMocks(); vi.mocked(deletePatchExecutorEnabled).mockReturnValue(true); vi.mocked(peerAgreedFeature).mockReturnValue(true); f.window.isDestroyed.mockReturnValue(false); vi.mocked(BrowserWindow.fromWebContents).mockReturnValue(f.window as never); vi.mocked(BrowserWindow.getFocusedWindow).mockReturnValue(f.window as never);
   vi.mocked(fs.realpath).mockImplementation(async p => p as string); vi.mocked(fs.writeFile).mockResolvedValue(); vi.mocked(dialog.showSaveDialog).mockResolvedValue({ canceled: false, filePath: '/person/selected.patch' }); registerDeletePatchControllerHandlers();
 });
 afterEach(() => { for (const e of events.splice(0)) e.sender.emit('destroyed'); });
@@ -96,4 +100,12 @@ it.each(['prepare', 'submit', 'status', 'read'] as const)('rechecks exact origin
     expect(dialog.showSaveDialog).not.toHaveBeenCalled(); expect(fs.writeFile).not.toHaveBeenCalled();
     expect(h.request.mock.calls.filter(([method, path]) => method === 'POST' && path.includes('/commands'))).toHaveLength(kind === 'prepare' ? 0 : 1);
   } finally { injected.mockRestore(); }
+});
+
+it.each(['release', 'agreement'] as const)('does not request host capabilities while %s is absent on dialog open', async gate => {
+  const h = host(), e = event();
+  if (gate === 'release') vi.mocked(deletePatchExecutorEnabled).mockReturnValue(false);
+  else vi.mocked(peerAgreedFeature).mockReturnValue(false);
+  expect(await handle(channels.DELETE_PATCH_SUPPORT)(e, 'selected-host')).toEqual({ supported: false, reason: 'update_selected_host' });
+  expect(f.capture).toHaveBeenCalledTimes(gate === 'release' ? 0 : 1); expect(h.request).not.toHaveBeenCalled(); expect(e.sender.eventNames()).toEqual([]);
 });

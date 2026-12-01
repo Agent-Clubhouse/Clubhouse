@@ -16,7 +16,7 @@ vi.mock('./annex-helper-settings-host', () => ({ annexHelperSettings: helperSett
 const deletePatchHostFixture = vi.hoisted(() => ({ read: vi.fn(), assertAvailable: vi.fn() }));
 vi.mock('./delete-patch-artifact-host', () => ({ hostDeletePatchArtifacts: () => deletePatchHostFixture }));
 const deletePatchCommandFixture = vi.hoisted(() => ({ prepare: vi.fn(), status: vi.fn(), submit: vi.fn(), enabled: false }));
-vi.mock('./delete-patch-command-host', () => ({ hostDeletePatchCommands: () => deletePatchCommandFixture }));
+vi.mock('./delete-patch-command-host', () => ({ hostDeletePatchCommands: vi.fn(() => deletePatchCommandFixture) }));
 vi.mock('./delete-patch-receipt', async original => ({ ...await original<typeof import('./delete-patch-receipt')>(), deletePatchExecutorEnabled: () => deletePatchCommandFixture.enabled }));
 import { currentSettingsOrigin } from './settings-audit';
 import { localAnnexClientInfo } from './annex-client-info';
@@ -2862,6 +2862,14 @@ describe('annex-server', () => {
       expect(await request(port, 'POST', route, wire, headers)).toEqual(done); expect(deletePatchCommandFixture.submit).toHaveBeenCalledOnce();
       const status = await request(port, 'GET', `/api/v1/delete-with-patch/operations/${wire.epoch}/${wire.commandId}`); expect(status.status).toBe(200); expect(JSON.parse(status.body)).toEqual(outcome); expect(deletePatchCommandFixture.prepare).not.toHaveBeenCalled();
     });
+    it('generic API rejection of the dedicated type is identical to an unknown command', async () => {
+      const { port } = await startAndPair(), { wire } = await fixture();
+      const generic = '/api/v1/mobile/commands?receiptVersion=1';
+      const unknown = await request(port, 'POST', generic, { ...wire, type: 'unknown.command' }, headers);
+      expect(await request(port, 'POST', generic, wire, headers)).toEqual(unknown);
+      expect(JSON.parse(unknown.body)).toMatchObject({ error: { code: 'invalid_command', message: 'invalid_command' } });
+      expect(deletePatchCommandFixture.submit).not.toHaveBeenCalled();
+    });
     it('leaves the ordinary mobile route dispatch and receipt classification intact', async () => {
       const { MobileCommandService } = await import('./mobile-control'), execute = vi.spyOn(MobileCommandService.prototype, 'execute');
       const { port } = await startAndPair(), { wire } = await fixture();
@@ -2914,17 +2922,41 @@ describe('annex-server', () => {
 
   describe('human retained-patch review/status routes (#4003)', () => {
     const path = '/api/v1/delete-with-patch/reviews', headers = { 'x-clubhouse-approval-features': 'delete-review-mode' };
+    beforeEach(() => {
+      deletePatchCommandFixture.enabled = true;
+      const agreed = annexControl.peerAgreedFeature;
+      vi.spyOn(annexControl, 'peerAgreedFeature').mockImplementation((fp, feature) => (feature as string) === 'delete-save-patch' ? true : agreed(fp, feature));
+    });
     async function body() {
       const { deletePatchPreviewFixture } = await import('../../shared/__test-utils__/delete-patch-fixture');
       const preview = deletePatchPreviewFixture(); preview.epoch = JSON.parse((await request(annexServer.getStatus().port, 'GET', '/api/v1/mobile/capabilities')).body).epoch;
       return preview;
     }
     it('does not advertise or accept mutation support merely because read/prepare routes exist', async () => {
+      deletePatchCommandFixture.enabled = false;
       const { port } = await startAndPair(), capabilities = JSON.parse((await request(port, 'GET', '/api/v1/mobile/capabilities')).body);
       expect(capabilities.commands).not.toContain('agent.deleteWithPatch'); expect(capabilities.deleteSavePatch).toBeUndefined();
       const result = await request(port, 'POST', '/api/v1/mobile/commands?receiptVersion=1', { version: 1, type: 'agent.deleteWithPatch', commandId: 'unreleased', epoch: capabilities.epoch,
         ...((await body()).selection), reviewId: 'host-issued-review', reviewedDigest: 'a'.repeat(64) }, headers);
-      expect(result.status).toBe(400); expect(JSON.parse(result.body).error.code).toBe('unsupported_command'); expect(deletePatchCommandFixture.prepare).not.toHaveBeenCalled(); expect(deletePatchCommandFixture.status).not.toHaveBeenCalled();
+      expect(result.status).toBe(400); expect(JSON.parse(result.body).error.code).toBe('invalid_command'); expect(deletePatchCommandFixture.prepare).not.toHaveBeenCalled(); expect(deletePatchCommandFixture.status).not.toHaveBeenCalled();
+    });
+    it.each(['release', 'agreement'] as const)('refuses a spoofed viewer header before body, files, Git or scratch admission when %s is absent', async gate => {
+      const { port } = await startAndPair();
+      if (gate === 'release') deletePatchCommandFixture.enabled = false;
+      else vi.mocked(annexControl.peerAgreedFeature).mockReturnValue(false);
+      const attachments = await import('./mobile-attachments'), commands = await import('./delete-patch-command-host');
+      const readBody = vi.spyOn(attachments, 'readCappedBody');
+      vi.mocked(commands.hostDeletePatchCommands).mockClear(); vi.mocked(fsp.mkdir).mockClear(); vi.mocked(fsp.writeFile).mockClear();
+      const raw = await new Promise<string>((resolve, reject) => {
+        let data = ''; const socket = tlsLib.connect({ host: '127.0.0.1', port, rejectUnauthorized: false, ...suiteCredentials() }, () => {
+          // Deliberately never send the body. The pre-body refusal must still arrive.
+          socket.write([`POST ${path} HTTP/1.1`, 'Host: 127.0.0.1', 'Connection: close', 'Content-Type: application/json', 'x-clubhouse-approval-features: delete-review-mode,delete-save-patch', 'Content-Length: 4096', '', ''].join('\r\n'));
+        }); socket.on('data', chunk => { data += chunk; }); socket.on('error', reject); socket.on('close', () => resolve(data));
+      });
+      expect(raw).toContain('409'); expect(raw).toContain('delete_patch_executor_unavailable'); expect(readBody).not.toHaveBeenCalled();
+      // No service construction means no plan/Git reads, files, or scratch reservations can be reached.
+      expect(commands.hostDeletePatchCommands).not.toHaveBeenCalled(); expect(fsp.mkdir).not.toHaveBeenCalled(); expect(fsp.writeFile).not.toHaveBeenCalled();
+      expect(deletePatchCommandFixture.prepare).not.toHaveBeenCalled(); expect(deletePatchCommandFixture.submit).not.toHaveBeenCalled(); expect(deletePatchCommandFixture.status).not.toHaveBeenCalled();
     });
     it.each(['desktop', 'phone'] as const)('returns the host-built %s review under the original effective pairing without submitting a command', async kind => {
       const { port } = await startAndPair(); vi.mocked(annexPeers.getPeer).mockReturnValue({ ...TEST_CONTROLLER, kind }); const preview = await body();

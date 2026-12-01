@@ -1,3 +1,5 @@
+> **Historical checkpoint evidence.** This document records the source and limits at its original checkpoint, not the current integration state. See [RECEIPT-NATIVE-DISPATCH.md](RECEIPT-NATIVE-DISPATCH.md) and the current PR for the integrated implementation. Production execution remains disabled; activation blockers are deferred to a separate reviewed PR.
+
 # L integration work in progress
 
 This successor merges preserved artifact checkpoint 044eb7303 with landed main
