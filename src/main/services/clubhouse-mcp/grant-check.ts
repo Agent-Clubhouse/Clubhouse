@@ -85,6 +85,15 @@ function boundTarget(agentId: string, wire: GrantCheckWire): GrantCallTarget | n
 
 /** The target a declaration names, resolved for this call. Null: not checked here (see the file comment). */
 function resolveTargets(agentId: string, d: ToolGrantDeclaration, wire: GrantCheckWire | undefined, args: Record<string, unknown>, argTargets?: ArgTargets): GrantCallTarget[] {
+  // Only the main-owned pre-check resolver supplies this map. A named member
+  // on another computer must retain its concrete address and verified group
+  // relation; an empty/unsafe result never turns this declaration into no check.
+  if (d.target === 'group_members' && argTargets?.has(d)) {
+    const members = argTargets.get(d);
+    return members?.length && members.every((target) => target.kind === 'agent' && !!target.agentId
+      && target.relations?.includes('group_member') && !target.notGroupMember)
+      ? members : [{ kind: 'agent', relations: [], notGroupMember: true }];
+  }
   // Named in the arguments: resolved before the check, at call time only (arg-targets.ts).
   if (d.target === 'handoff_peer' || d.target === 'agent_arg' || d.target === 'project_arg' || d.target === 'group_project_arg') return argTargets?.get(d) ?? [];
   const one = resolveTarget(agentId, d.target, wire, args);
@@ -266,6 +275,9 @@ export function checkToolGrant(agentId: string, grant: ToolGrant | undefined, ar
       return { ok: false, reason: 'no_grant', message: 'This handoff target or metadata is unavailable or unsafe.' };
     }
     for (const target of resolveTargets(agentId, d, wire, args, argTargets)) {
+      if (d.target === 'group_members' && argTargets?.has(d) && target.notGroupMember) {
+        return { ok: false, reason: 'no_grant', message: 'The selected group member is unavailable or is not a current member.', action: d.actions[0], targetKind: 'agent' };
+      }
       if ((d.target === 'action_group_project' || d.requiresGroupMembership) && target.groupRole !== 'member') {
         return { ok: false, reason: 'no_grant', message: 'You must be a current member of this group project to manage its Actions.', action: 'group_project.admin', targetKind: 'group_project' };
       }

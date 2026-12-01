@@ -33,7 +33,8 @@ import type { GrantChange } from '../../../shared/agent-grant-changes';
 function leadAndAdmin(groupProjectId: string): GrantChange[] {
   return (['group_project.lead', 'group_project.admin'] as const).map((action) => ({ action, target: { kind: 'group_project', id: groupProjectId }, mode: 'allow' }));
 }
-import { toolGrantDeclarations, type ToolGrant } from './tool-grants';
+import { toolGrantDeclarations, type ToolGrant, type ToolGrantDeclaration } from './tool-grants';
+import type { GrantCallTarget } from '../../../shared/agent-grants';
 import type { ToolGroups } from './tool-registry';
 
 /**
@@ -54,6 +55,43 @@ afterEach(() => {
 const PROJECT = '/p';
 type Caller = 'plain' | 'orchestrator' | 'helper' | 'dispatcher';
 const CALLERS: Caller[] = ['plain', 'orchestrator', 'helper', 'dispatcher'];
+
+describe('host-resolved concrete group member targets', () => {
+  beforeEach(setupCallers);
+  const grant: ToolGrantDeclaration = { actions: ['agent.sleep'], target: 'group_members' };
+  const address = 'member@remote-machine';
+  const args = { target_agent_id: address };
+
+  it('requires current caller grants on the original resolved foreign member', async () => {
+    const targets = new Map([[grant, [{ kind: 'agent' as const, agentId: address, relations: ['group_member' as const] }]]]);
+    try {
+      await updateAgentGrantChanges('plain', () => ({ changes: [{ action: 'agent.sleep', target: { kind: 'group_members' }, mode: 'allow' }] }));
+      expect(checkToolGrant('plain', grant, args, undefined, targets)).toMatchObject({ ok: true });
+      await updateAgentGrantChanges('plain', () => ({ changes: [{ action: 'agent.sleep', target: { kind: 'group_members' }, mode: 'ask' }] }));
+      expect(checkToolGrant('plain', grant, args, undefined, targets)).toMatchObject({ ok: false, reason: 'ask_first' });
+      await updateAgentGrantChanges('plain', () => ({ changes: [{ action: 'agent.sleep', target: { kind: 'group_members' }, mode: 'off' }] }));
+      expect(checkToolGrant('plain', grant, args, undefined, targets).ok).toBe(false);
+    } finally { await updateAgentGrantChanges('plain', () => undefined); }
+  });
+
+  it.each([
+    [], [{ kind: 'project', projectPath: '/not-an-agent' }], [{ kind: 'agent', relations: ['group_member'] }],
+    [{ kind: 'agent', agentId: address, relations: [] }],
+    [{ kind: 'agent', agentId: address, relations: ['group_member'], notGroupMember: true }],
+  ].map(members => ({ members: members as GrantCallTarget[] })))('refuses empty or unverified pre-check results despite broad caller permission: %j', async ({ members }) => {
+    try {
+      await updateAgentGrantChanges('plain', () => ({ changes: [{ action: 'agent.sleep', target: { kind: 'any' }, mode: 'allow' }] }));
+      expect(checkToolGrant('plain', grant, args, undefined, new Map([[grant, members]])).ok).toBe(false);
+    } finally { await updateAgentGrantChanges('plain', () => undefined); }
+  });
+
+  it('does not accept a membership assertion in model arguments as a resolved target', async () => {
+    try {
+      await updateAgentGrantChanges('plain', () => ({ changes: [{ action: 'agent.sleep', target: { kind: 'group_members' }, mode: 'allow' }] }));
+      expect(checkToolGrant('plain', grant, { ...args, group_member: true, argTargets: [{ agentId: address }] }).ok).toBe(false);
+    } finally { await updateAgentGrantChanges('plain', () => undefined); }
+  });
+});
 
 function setupCallers() {
   _resetMcpCallGateForTesting();

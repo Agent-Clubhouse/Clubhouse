@@ -206,6 +206,18 @@ describe('grantRequests in the snapshot (#3205)', () => {
     expect(grantOpenedPayload(row)).toEqual({ agentId: 'disp_chat', requestId: row.requestId, kind: 'call', projectId: '__dispatcher__' });
   });
 
+  it('omits host caller metadata from device rows and opened events', () => {
+    const callerContext = { address: 'private-caller@private-machine', toolName: 'group_project.update', argsDigest: '0f'.repeat(32) };
+    const pending = recordGrantRequest('host-context', { kind: 'call', agentId: 'a1', agentName: 'Agent', projectPath: '/p',
+      actions: ['group_project.admin'], where: 'the group project', toolName: 'group_project.update',
+      detail: 'Change the group.', argumentsText: '{}', callerContext }, NOW);
+    expect(pending.ok).toBe(true);
+    expect(listGrantRequests()[0].callerContext).toEqual(callerContext);
+    const [row] = buildMobileGrantRequests(places);
+    const wire = JSON.stringify([row, grantOpenedPayload(row)]);
+    for (const privateValue of ['callerContext', 'argsDigest', callerContext.address, callerContext.argsDigest]) expect(wire).not.toContain(privateValue);
+  });
+
   it('leaves out a request that expired', () => {
     callRequest('a1', '/p', NOW - GRANT_REQUEST_TTL_MS - 1);
     expect(buildMobileGrantRequests(places)).toEqual([]);
