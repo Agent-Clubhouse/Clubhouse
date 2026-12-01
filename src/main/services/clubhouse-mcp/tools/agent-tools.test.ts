@@ -960,6 +960,18 @@ describe('AgentTools', () => {
       expect(suffixes('agent-1')).not.toContain('wake_agent');
     });
 
+    it.each([false, true])('keeps the ordinary provider handler four-argument invocation (change=%s)', async (change) => {
+      vi.spyOn(agentGrants, 'getAgentGrantChanges').mockReturnValue({ changes: [
+        { action: 'agent.configure', target: { kind: 'any' }, mode: 'allow' },
+      ] });
+      const control = await import('../../dispatcher-provider-control');
+      const native = vi.spyOn(control, 'dispatcherProviderControl').mockResolvedValue({ status: 'preview' } as never);
+      const args = { provider: 'codex-cli', ...(change && { expectedState: 'reviewed' }) };
+      const result = await callTool('dispatcher-1', agentToolName(toTarget, change ? 'change_provider' : 'preview_provider'), args);
+      expect(result.isError).toBeFalsy();
+      expect(native).toHaveBeenCalledExactlyOnceWith('dispatcher-1', 'orch-1', change, args);
+    });
+
     it('MCP05 threads only the main-owned recipient admission and throwing authorization callbacks', async () => {
       let allowed = true;
       remoteWakeAdmission.capture.mockReturnValueOnce(() => allowed);

@@ -264,10 +264,12 @@ describe('mcp-binding-handlers registration', () => {
     vi.spyOn(agentConfig, 'peekDurableConfigs').mockResolvedValue([{ id: 'ordinary', name: 'Builder', color: 'blue', createdAt: 'then' }]);
     await restorePersistedBindings();
     expect(startAgentCalls).toHaveBeenCalledTimes(1);
-    const { describeLocalAgent, nameOfLocalSender, runTool, authorizeQueuedCall, onDeliveryFailure, projectReader, actionsReader, transport } = vi.mocked(startAgentCalls).mock.calls[0][0];
+    const { describeLocalAgent, nameOfLocalSender, runTool, authorizeQueuedCall, onDeliveryFailure, projectReader, groupReceiver, actionsReader, transport } = vi.mocked(startAgentCalls).mock.calls[0][0];
     expect(nameOfLocalSender?.('dispatcher-work')).toBe(name);
     expect(nameOfLocalSender?.('dispatcher-chat')).toBe(name);
     expect(projectStore.peekProjects).not.toHaveBeenCalled();
+    expect(groupReceiver?.capture).toBeTypeOf('function');
+    expect(transport.supportsGroupCalls).toBeTypeOf('function');
     expect(nameOfLocalSender?.('ordinary')).toBeUndefined();
     expect(nameOfLocalSender?.('unknown')).toBeUndefined();
     expect(nameOfLocalSender?.('dispatcher-work@another-machine')).toBeUndefined();

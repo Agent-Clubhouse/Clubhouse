@@ -2639,3 +2639,111 @@ describe('review-mode viewer negotiation', () => {
     expect(headers?.['x-clubhouse-approval-features']).toBe(supported ? 'delete-review-mode' : undefined);
   });
 });
+
+describe('guarded group call response non-retention', () => {
+  const write = { method: 'POST', path: '/api/v1/network/agent-call', body: '{"v":1,"writes":[]}' };
+  let lifetime: number;
+  beforeEach(() => {
+    lifetime = 1;
+    installServer({ isGuardedGroupCallRequest: request => request.method === write.method && request.path === write.path });
+    handler = async (_principal, request) => {
+      if (request.path !== write.path) return ok({ receipt: 'ordinary-' + request.path });
+      const original = lifetime;
+      return { ...ok({ value: 'PRIVATE_GROUP_CALL_OUTCOME' }), assertRecoveryCurrent: () => { if (lifetime !== original) throw new Error('retired'); } };
+    };
+  });
+
+  it('delivers only the original answer, stores no body or closure and preserves unrelated receipts', async () => {
+    const { targetWs } = await connected(['request', 'bulk']);
+    const result = await control.request(TARGET, write, { requestId: 'group-original' });
+    expect(JSON.parse(result.body.toString())).toEqual({ value: 'PRIVATE_GROUP_CALL_OUTCOME' });
+    expect(await control._seenShapeForTesting({ fingerprint: REQUESTER, pin: REQUESTER_PIN }, write, 'group-original')).toEqual(['kind']);
+    await expect(control.request(TARGET, write, { requestId: 'group-original' })).rejects.toMatchObject({ code: 'replay_unavailable', indeterminate: true });
+    const conflict = await control.request(TARGET, { ...write, body: '{}' }, { requestId: 'group-original' });
+    expect(conflict.status).toBe(409);
+    expect(sentOfType(targetWs, 'bulk')).toEqual([]);
+    for (const kind of ['sync', 'changed', 'create']) {
+      const ordinary = { ...write, path: `/api/v1/network/group-projects/${kind}` };
+      const first = await control.request(TARGET, ordinary, { requestId: 'retained-' + kind });
+      expect(JSON.parse(first.body.toString())).toEqual({ receipt: 'ordinary-' + ordinary.path });
+      expect(await control.request(TARGET, ordinary, { requestId: 'retained-' + kind })).toEqual(first);
+      expect(await control._seenShapeForTesting({ fingerprint: REQUESTER, pin: REQUESTER_PIN }, ordinary, 'retained-' + kind)).toEqual(['kind', 'response']);
+    }
+    expect(dispatch).toHaveBeenCalledTimes(4);
+    expect(JSON.stringify(vi.mocked(appLog).mock.calls)).not.toContain('PRIVATE_GROUP_CALL_OUTCOME');
+  });
+
+  it('refuses a same-link duplicate immediately, waits on another link, and conflicts on a different body', async () => {
+    const { targetWs } = await connected();
+    let release!: () => void;
+    handler = async () => { await new Promise<void>(resolve => { release = resolve; }); return { ...ok({ value: 'PRIVATE_GROUP_CALL_OUTCOME' }), assertRecoveryCurrent: () => {} }; };
+    const frame = { v: 1, type: 'request', id: 'group-pending', ...write };
+    targetWs.deliver(frame); await flush();
+    targetWs.deliver(frame); await flush();
+    expect(targetWs.sent.filter(message => message.id === frame.id)).toEqual([{ v: 1, type: 'error', id: frame.id, code: 'replay_unavailable' }]);
+    targetWs.deliver({ ...frame, body: '{}' }); await flush();
+    expect(targetWs.sent.filter(message => message.id === frame.id).at(-1)).toMatchObject({ type: 'response', status: 409 });
+    control.closeFor(REQUESTER, 'out'); control.closeFor(TARGET, 'in'); await flush();
+    const { targetWs: other } = await connected();
+    const retry = control.request(TARGET, write, { requestId: frame.id });
+    const denied = expect(retry).rejects.toMatchObject({ code: 'replay_unavailable' });
+    await flush(); expect(other.sent.filter(message => message.id === frame.id)).toEqual([]);
+    expect(dispatch).toHaveBeenCalledTimes(1);
+    release(); await denied;
+    expect(other.sent.filter(message => message.id === frame.id)).toEqual([{ v: 1, type: 'error', id: frame.id, code: 'replay_unavailable' }]);
+    expect(JSON.stringify(other.sent)).not.toContain('PRIVATE_GROUP_CALL_OUTCOME');
+    expect(dispatch).toHaveBeenCalledTimes(1);
+  });
+
+  it('withholds a completed answer if the original pairing retires at actual socket publication', async () => {
+    const { targetWs } = await connected();
+    let effects = 0;
+    handler = async () => { const original = lifetime; effects++; return { ...ok({ value: 'PRIVATE_GROUP_CALL_OUTCOME' }), assertRecoveryCurrent: () => { if (lifetime !== original) throw new Error('retired'); } }; };
+    let retire = true;
+    Object.defineProperty(targetWs, 'bufferedAmount', { get: () => { if (retire) { retire = false; lifetime++; } return 0; } });
+    await expect(control.request(TARGET, write, { requestId: 'group-retired' })).rejects.toMatchObject({ code: 'authorization_revoked' });
+    expect(effects).toBe(1); // The prior modeled effect is not rewritten as a refusal.
+    expect(JSON.stringify(targetWs.sent)).not.toContain('PRIVATE_GROUP_CALL_OUTCOME');
+    await expect(control.request(TARGET, write, { requestId: 'group-retired' })).rejects.toMatchObject({ code: 'replay_unavailable' });
+    expect(effects).toBe(1);
+  });
+
+  it('does not log a private native error or re-dispatch an unknown write', async () => {
+    await connected();
+    handler = async () => { throw new Error('PRIVATE_GROUP_CALL_NATIVE_ERROR'); };
+    const failed = await control.request(TARGET, write, { requestId: 'group-unknown' });
+    expect(failed.status).toBe(500); expect(failed.body.toString()).not.toContain('PRIVATE_GROUP_CALL_NATIVE_ERROR');
+    expect(JSON.stringify(vi.mocked(appLog).mock.calls)).toContain('group_call_failed');
+    await expect(control.request(TARGET, write, { requestId: 'group-unknown' })).rejects.toMatchObject({ code: 'replay_unavailable' });
+    expect(dispatch).toHaveBeenCalledTimes(1);
+    expect(JSON.stringify(vi.mocked(appLog).mock.calls)).not.toContain('PRIVATE_GROUP_CALL_NATIVE_ERROR');
+  });
+
+  it('preserves ordinary raw error diagnostics outside the guarded group-call route', async () => {
+    await connected(); handler = async () => { throw new Error('ordinary-debug-fixture'); };
+    expect((await control.request(TARGET, { ...write, path: '/ordinary' }, { requestId: 'ordinary-failure' })).status).toBe(500);
+    expect(JSON.stringify(vi.mocked(appLog).mock.calls)).toContain('ordinary-debug-fixture');
+  });
+
+  it('admits a fresh authorized dispatch after the existing TTL (native deduplication is separately required)', async () => {
+    // SeenCache captures its clock at module creation. Install the fixture
+    // clock before importing this independent real transport instance.
+    const now = Date.now();
+    const clock = vi.spyOn(Date, 'now').mockReturnValue(now);
+    vi.resetModules();
+    const fresh = await import('./annex-control');
+    fresh.setControlTarget({ authorize: caller => authorize(caller, deps), stillAuthorized: principal => stillAuthorized(principal, deps),
+      dispatch, isGuardedGroupCallRequest: request => request.method === write.method && request.path === write.path });
+    fresh.setInboundAuthority({ accept: () => ({ ok: false, status: 401, error: 'unauthorized', message: '' }), stillAllowed: () => true });
+    const requesterWs = new FakeSocket(), targetWs = new FakeSocket(); requesterWs.peer = targetWs; targetWs.peer = requesterWs;
+    fresh._attachForTesting(requesterWs as never, TARGET, TARGET_PIN, 'in'); fresh._attachForTesting(targetWs as never, REQUESTER, REQUESTER_PIN, 'out');
+    fresh._sendHelloForTesting(REQUESTER); await flush();
+    try {
+      await fresh.request(TARGET, write, { requestId: 'group-expired' });
+      await expect(fresh.request(TARGET, write, { requestId: 'group-expired' })).rejects.toMatchObject({ code: 'replay_unavailable' });
+      clock.mockReturnValue(now + fresh.SEEN_TTL_MS + 1);
+      expect((await fresh.request(TARGET, write, { requestId: 'group-expired' })).status).toBe(200);
+    } finally { fresh.resetControlForTests(); clock.mockRestore(); }
+    expect(dispatch).toHaveBeenCalledTimes(2);
+  });
+});

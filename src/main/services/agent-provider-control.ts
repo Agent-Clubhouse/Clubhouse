@@ -23,7 +23,13 @@ import { isDeepStrictEqual } from 'node:util';
 import { previewManagedProviderTransition, prepareManagedProviderTransition, managedProviderMarker, managedProviderCommitFence, providerSettingsCommitFence, type ManagedProviderPlan } from './managed-provider-transition';
 import { readProviderSelectionCatalog, resolveProviderSelectionCatalog } from './provider-selection-catalog';
 
-export interface ProviderControlActor { key: string; assertAuthorized: () => void | Promise<void>; assertCommitAuthorized?: () => void }
+export interface ProviderControlActor {
+  key: string;
+  assertAuthorized: () => void | Promise<void>;
+  assertCommitAuthorized?: () => void;
+  /** Opt-in final fence for a recipient control using the unchanged v1 proposal. */
+  assertLegacyCommitAuthorized?: (agent: DurableAgentConfig | null) => void;
+}
 /** Main-only witness, never serialized in a preview receipt. */
 export interface ProviderPreviewWitness { catalogFingerprint?: string; assertCurrent?: (agent: DurableAgentConfig) => void }
 const hash = (value: unknown): string => createHash('sha256').update(JSON.stringify(value)).digest('hex');
@@ -138,6 +144,7 @@ export async function previewAgentProvider(projectPath: string, agentId: string,
             : managedBlocked ?? (instructions !== 'equivalent' ? 'instructions_not_equivalent' : catalog?.blocked ?? null);
   await actor.assertAuthorized();
   const fresh = await getDurableConfig(projectPath, agentId, intent ? { forLaunch: true } : undefined);
+  actor.assertLegacyCommitAuthorized?.(fresh);
   if (hash(resolveRuntimeMode(providerId, config.runtimeMode)) !== hash(mode)) return fail('stale_state');
   if (hash(fresh) !== hash(config) || agentTransitionGeneration(agentId) !== generation) return fail('stale_state');
   // Secrets and source text participate only in this opaque precondition; neither is returned/logged.
@@ -255,6 +262,14 @@ export async function changeAgentProvider(projectPath: string, agentId: string, 
           assertFilesCurrent?.(agent);
           mutationAdmitted = true;
         } }, (committed) => { commitReceipt.received = true; commitReceipt.saved = committed; });
+      } else if (actor.assertLegacyCommitAuthorized) {
+        await updateDurableConfig(projectPath, agentId, updates, beforeCommit, {
+          prepare: async () => {},
+          check: (agent) => {
+            actor.assertLegacyCommitAuthorized!(agent);
+            if (hash(agent) !== before) return fail('stale_state');
+          },
+        });
       } else await updateDurableConfig(projectPath, agentId, updates, beforeCommit);
     } catch (err) {
       if (intent && commitReceipt.received) {

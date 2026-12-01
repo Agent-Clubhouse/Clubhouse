@@ -188,6 +188,8 @@ export interface ControlTarget {
   isWatchDisposal?(request: ControlHttpRequest): boolean;
   /** Router-owned private view/review whose body may reach only the original authorized requester. */
   isGuardedPrivateReadRequest?(request: ControlHttpRequest): boolean;
+  /** Router-owned bounded group-intent protection; never an authorization assertion from the caller. */
+  isGuardedGroupCallRequest?(request: ControlHttpRequest): boolean;
   /** Optional informational exchange; absent hooks preserve older/test peers. */
   clientInfo?(): AnnexClientInfo;
   observeClientInfo?(fingerprint: string, pin: string, info: AnnexClientInfo | null): void;
@@ -885,7 +887,7 @@ async function onRequest(link: Link, message: Extract<ControlMessage, { type: 'r
   if (!link.features?.has('request')) { sendError(link, id, 'not_supported'); return; }
   const pendingReply = link.replying.get(id);
   if (pendingReply) {
-    const groupWrite = target?.isGuardedGroupWriteRequest?.(message) === true;
+    const groupWrite = target?.isGuardedGroupWriteRequest?.(message) === true || target?.isGuardedGroupCallRequest?.(message) === true;
     if (groupWrite && guardedReplies.has(pendingReply)
       && seen.peek(SeenCache.key({ fingerprint: link.fingerprint, pin: link.pin }, id), requestDigest(message)).kind === 'conflict') {
       rawSend(link, { v: 1, type: 'response', id, ...toWire(jsonResponse(409, { error: 'request_conflict', message: 'That request id was already used for a different request.' })) }); return;
@@ -910,7 +912,7 @@ async function onRequest(link: Link, message: Extract<ControlMessage, { type: 'r
   };
   const reply = new AbortController();
   const recovery = server.isPairingRecoveryRequest?.(request) === true;
-  const guarded = recovery || server.isGuardedGroupWriteRequest?.(request) === true || server.isGuardedPrivateReadRequest?.(request) === true;
+  const guarded = recovery || server.isGuardedGroupWriteRequest?.(request) === true || server.isGuardedPrivateReadRequest?.(request) === true || server.isGuardedGroupCallRequest?.(request) === true;
   if (guarded) guardedReplies.add(reply);
   link.replying.set(id, reply);
   // The slot is held until the answer has been written out, not just queued.
@@ -983,6 +985,7 @@ function startRun(server: ControlTarget, principal: AnnexPrincipal, request: Con
     .catch((err): RunOutcome => {
       // telemetry-exempt: guarded group write errors can carry private native content; return only the disposition.
       if (server.isGuardedPrivateReadRequest?.(request)) appLog('core:annex', 'error', 'A reverse private read failed', { meta: { fingerprint: peer, method: request.method, code: 'private_read_failed' } });
+      else if (server.isGuardedGroupCallRequest?.(request)) appLog('core:annex', 'error', 'A reverse group call failed', { meta: { fingerprint: peer, method: request.method, code: 'group_call_failed' } });
       else if (!server.isGuardedGroupWriteRequest?.(request)) appLog('core:annex', 'error', 'A reverse request failed', { meta: { fingerprint: peer, method: request.method, error: err instanceof Error ? err.message : String(err) } });
       return { kind: 'failed' };
     })

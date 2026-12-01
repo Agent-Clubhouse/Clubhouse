@@ -45,7 +45,7 @@ export async function waitForDurableDeliveryPath(sender: LaunchedApp, receiver: 
     try { return await readDeliveryCapabilities(sender, receiver); }
     catch (error) { return { error: error instanceof Error ? error.message : String(error) }; }
   }, { timeout, message: 'Paired desktop must be connected and advertise a readable durable delivery store before agent input' }).toEqual({
-    status: 200, body: { deliveryVersion: 1, receiptBoundary: 'runtime-accepted' },
+    status: 200, body: expect.objectContaining({ deliveryVersion: 1, receiptBoundary: 'runtime-accepted' }),
   });
 }
 

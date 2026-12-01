@@ -1,6 +1,13 @@
 import { GRANT_ACTION_LABELS } from './agent-grant-changes';
 import type { GrantAction, GrantTarget } from './agent-grants';
 
+/** Host-derived provenance for an exact foreign call; not part of a remote pending reply. */
+export interface RemoteGrantCallerContext {
+  readonly address: string;
+  readonly toolName: string;
+  readonly argsDigest: string;
+}
+
 /**
  * A request for the user's approval of a Clubhouse permission (#2970, part of
  * #2921). Two kinds:
@@ -28,6 +35,8 @@ export interface GrantRequest {
   target?: GrantTarget;
   /** `call`: the tool it called. */
   toolName?: string;
+  /** Main-owned metadata, omitted by device/event projections and never accepted from wire claims. */
+  readonly callerContext?: RemoteGrantCallerContext;
   /** `call`: the call's arguments, in full: Allow covers exactly these. The plain-words line, then the arguments. */
   details?: string;
   /** `call`: the plain-words line a tool gives for the call (#3068), also at the top of `details`. */

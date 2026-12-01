@@ -5,8 +5,8 @@ vi.mock('./log-service', () => ({ appLog: vi.fn() }));
 vi.mock('./grant-telemetry', () => ({ recordGrantRequest: vi.fn() }));
 vi.mock('./agent-grants-service', () => ({ setAgentGrant: vi.fn() }));
 vi.mock('./clubhouse-mcp/tools/helper-delivery', () => ({ deliverHelperUpdate: vi.fn(async () => 'delivered') }));
-import { authorizeRemoteGrant, type RemoteGrantInput } from './remote-grant-approval';
-import { _resetGrantRequestsForTesting, listGrantRequests } from './grant-requests';
+import { authorizeRemoteGrant, remoteGrantCallerContext, type RemoteGrantInput } from './remote-grant-approval';
+import { _resetGrantRequestsForTesting, listGrantRequests, takeGrantRequest, finishGrantAnswer, peekCallApprovalForRequest } from './grant-requests';
 import { answerGrantRequest } from './grant-request-answers';
 import { withSettingsSurface } from './settings-audit';
 import { GRANT_REQUEST_TTL_MS } from '../../shared/grant-requests';
@@ -16,6 +16,49 @@ const input: RemoteGrantInput = { callerAddress: `agent@${machine}`, machine, re
 beforeEach(() => { _resetGrantRequestsForTesting(); fx.outcome = 'ask'; });
 
 describe('recipient-side ordinary Ask first', () => {
+  it.each(['address', 'toolName', 'argsDigest'] as const)('refuses mismatched host %s metadata with no queue effect', async (field) => {
+    const callerContext = { ...remoteGrantCallerContext(input.callerAddress, input.toolName, input.args), [field]: 'mismatched' };
+    for (const outcome of ['ask', 'allow'] as const) {
+      fx.outcome = outcome;
+      expect(await authorizeRemoteGrant({ ...input, callerContext })).toMatchObject({ status: 'refused', code: 'grant_denied' });
+      expect(listGrantRequests()).toEqual([]);
+    }
+  });
+
+  it('records validated host metadata in the existing request and one-shot scope, with an opaque foreign reply', async () => {
+    const callerContext = remoteGrantCallerContext(input.callerAddress, input.toolName, input.args);
+    const pending = await authorizeRemoteGrant({ ...input, callerContext });
+    if (pending.status !== 'needs_approval') throw new Error('not pending');
+    expect(Object.keys(pending).sort()).toEqual(['expiresAt', 'requestId', 'status']);
+    const [request] = listGrantRequests();
+    expect(request.callerContext).toEqual(callerContext);
+    expect(request.details).not.toContain('argsDigest');
+    takeGrantRequest(pending.requestId, true); finishGrantAnswer(pending.requestId);
+    const scope = peekCallApprovalForRequest(pending.requestId)!.scope;
+    expect(scope.pendingOwner).toBe(input.callerAddress);
+    expect(scope.snapshot).toMatchObject({ callerContext });
+    expect(scope.context).toContain(callerContext.argsDigest);
+    expect(await authorizeRemoteGrant({ ...input, callerContext, requestId: pending.requestId })).toEqual({ status: 'allow' });
+    expect(await authorizeRemoteGrant({ ...input, callerContext, requestId: pending.requestId })).toMatchObject({ status: 'refused', code: 'approval_expired' });
+  });
+
+  it('keeps optional metadata absent for existing callers and preserves the exact review text', async () => {
+    await authorizeRemoteGrant(input);
+    const [request] = listGrantRequests();
+    expect(Object.hasOwn(request, 'callerContext')).toBe(false);
+    expect(request.details).toBe(`${input.callerAddress} asks to run group_project.update.\nRecipient: __app__ in __app__.\nGrant: group_project.admin on {"groupProjectId":"gp","groupRole":"member","kind":"group_project"}.\nRename this group project.\n\n{\n  "name": "New name"\n}`);
+  });
+
+  it('does not accept removal of reviewed metadata or claimed extra fields on a retry', async () => {
+    const callerContext = remoteGrantCallerContext(input.callerAddress, input.toolName, input.args);
+    const pending = await authorizeRemoteGrant({ ...input, callerContext });
+    if (pending.status !== 'needs_approval') throw new Error('not pending');
+    takeGrantRequest(pending.requestId, true); finishGrantAnswer(pending.requestId);
+    expect(await authorizeRemoteGrant({ ...input, requestId: pending.requestId })).toMatchObject({ status: 'refused', code: 'approval_changed' });
+    expect(await authorizeRemoteGrant({ ...input, callerContext: { ...callerContext, role: 'admin' }, requestId: pending.requestId } as RemoteGrantInput)).toMatchObject({ status: 'refused', code: 'grant_denied' });
+    expect(listGrantRequests()).toEqual([]);
+  });
+
   it('returns pending immediately and permits only one exact retry after a human answer', async () => {
     const pending = await authorizeRemoteGrant(input);
     expect(pending.status).toBe('needs_approval');

@@ -1,4 +1,5 @@
 import { createHash } from 'crypto';
+import { isMachineFingerprint } from '../../shared/agent-address';
 import type { AnnexCallContext, AnnexDeliveryEpoch, AnnexDeliveryFailure, AnnexDeliveryReceipt, AnnexDeliveryStatus } from '../../shared/annex-delivery';
 import type { McpToolResult } from './clubhouse-mcp/types';
 import { createSettingsStore, type SettingsCommitPrecondition } from './settings-store';
@@ -9,6 +10,9 @@ export const DELIVERY_MAX_RECORDS = 10_000;
 export const DELIVERY_MAX_BYTES = 64 * 1024 * 1024;
 export const DELIVERY_MAX_RESULT_BYTES = 64 * 1024;
 
+/** Exact group identity only. Roles and permissions are resolved by the recipient. */
+export interface GroupAgentCallIntent { version: 1; id: string; createdAt: string; host: string }
+
 export interface DurableAgentCall {
   v: number;
   callId: string;
@@ -18,6 +22,23 @@ export interface DurableAgentCall {
   args: Record<string, unknown>;
   context?: AnnexCallContext;
   epoch?: AnnexDeliveryEpoch;
+  group?: GroupAgentCallIntent;
+  /** Opaque host-issued approval identities; never a permission assertion. */
+  groupApproval?: string[];
+  groupIssuedAt?: string;
+}
+
+/** Preserve the byte-for-byte legacy digest input when there is no group intent. */
+export const agentCallPayloadHash = (body: DurableAgentCall): string => deliveryHash({ from: body.from.agentId, to: body.to, tool: body.tool, args: body.args,
+  ...(body.context && { context: body.context }), ...(body.epoch && { epoch: body.epoch }), ...(body.group && { group: body.group, ...(body.groupIssuedAt && { groupIssuedAt: body.groupIssuedAt }) }) });
+
+export function validGroupAgentCallIntent(value: unknown): value is GroupAgentCallIntent {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) return false;
+  const group = value as Record<string, unknown>;
+  return group.version === 1 && typeof group.id === 'string' && /^[A-Za-z0-9_-]{1,128}$/.test(group.id)
+    && typeof group.createdAt === 'string' && group.createdAt.length > 0 && group.createdAt.length <= 100
+    && typeof group.host === 'string' && isMachineFingerprint(group.host) && group.host === group.host.toLowerCase()
+    && Object.keys(group).every(key => ['version', 'id', 'createdAt', 'host'].includes(key));
 }
 
 export interface DeliveryOutboxItem {
@@ -30,6 +51,7 @@ export interface DeliveryOutboxItem {
 }
 
 export interface SenderDelivery extends AnnexDeliveryStatus {
+  groupCall?: { intent: GroupAgentCallIntent; machine: string };
   /** Main-only provenance: the receiver explicitly returned safe-to-retry target readiness. */
   readinessRetry?: boolean;
   payloadHash: string;
@@ -40,6 +62,7 @@ export interface SenderDelivery extends AnnexDeliveryStatus {
 }
 
 export interface ReceiverDelivery {
+  groupCall?: { authorityKey: string };
   /** Volatile queue acceptance belongs only to this receiver lifecycle. */
   runtimeQueueSession?: string;
   key: string;

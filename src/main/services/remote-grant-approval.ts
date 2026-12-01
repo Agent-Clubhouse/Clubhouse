@@ -3,9 +3,10 @@ import type { GrantAction, GrantCallTarget, GrantTarget } from '../../shared/age
 import { GRANT_REFUSAL_MESSAGES } from '../../shared/agent-grants';
 import { canonical } from '../../shared/canonical';
 import { parseAgentAddress } from '../../shared/agent-address';
-import { GRANT_REQUEST_DETAILS_MAX } from '../../shared/grant-requests';
+import { GRANT_REQUEST_DETAILS_MAX, type RemoteGrantCallerContext } from '../../shared/grant-requests';
 import { decideGrant } from './clubhouse-mcp/grant-check';
 import { callKey, consumeCallApprovalScope, grantRequestKey, peekCallApprovalForRequest, peekGrantRequest, recordGrantRequest } from './grant-requests';
+import { deliveryHash } from './annex-delivery-store';
 
 export interface RemoteGrantInput {
   callerAddress: string;
@@ -19,11 +20,17 @@ export interface RemoteGrantInput {
   details: string;
   assertAuthorized(): void;
   requestId?: string;
+  /** Optional main-derived metadata. A supplied value must match this exact authenticated call. */
+  callerContext?: RemoteGrantCallerContext;
 }
 export type RemoteGrantOutcome =
   | { status: 'allow' }
   | { status: 'needs_approval'; requestId: string; expiresAt: string }
   | { status: 'refused'; code: 'grant_denied' | 'approval_expired' | 'approval_changed' | 'review_unavailable' | 'approval_unavailable'; reason: string };
+
+export function remoteGrantCallerContext(address: string, toolName: string, args: Record<string, unknown>): RemoteGrantCallerContext {
+  return Object.freeze({ address, toolName, argsDigest: deliveryHash(args) });
+}
 
 function callTarget(input: RemoteGrantInput): GrantCallTarget | null {
   const target = input.target;
@@ -49,12 +56,15 @@ export async function authorizeRemoteGrant(input: RemoteGrantInput): Promise<Rem
   const refuse = (code: Extract<RemoteGrantOutcome, { status: 'refused' }>['code'], reason: string): RemoteGrantOutcome => ({ status: 'refused', code, reason });
   input.assertAuthorized();
   if (parseAgentAddress(input.callerAddress).machine !== input.machine.toLowerCase()) return refuse('grant_denied', 'The caller must belong to the authenticated computer.');
+  const callerContext = input.callerContext === undefined ? undefined : remoteGrantCallerContext(input.callerAddress, input.toolName, input.args);
+  if (callerContext && canonical(input.callerContext) !== canonical(callerContext)) return refuse('grant_denied', 'The caller context must match the authenticated exact operation.');
   const target = callTarget(input);
   if (!target) return refuse('review_unavailable', 'The host must resolve a concrete grant target.');
   const decision = decideGrant(input.callerAddress, input.action, target);
   if (decision.outcome === 'refuse') return refuse('grant_denied', GRANT_REFUSAL_MESSAGES[decision.reason] ?? GRANT_REFUSAL_MESSAGES.no_grant);
   if (decision.outcome === 'allow') return { status: 'allow' };
-  const identity = { machine: input.machine.toLowerCase(), recipient: input.recipient, action: input.action, target, args: input.args };
+  const identity = { machine: input.machine.toLowerCase(), recipient: input.recipient, action: input.action, target, args: input.args,
+    ...(callerContext && { callerContext }) };
   const key = callKey(input.callerAddress, input.toolName, identity);
   const context = canonical({ callerAddress: input.callerAddress, toolName: input.toolName, ...identity, details: input.details });
   const argumentsText = JSON.stringify(input.args, null, 2);
@@ -75,6 +85,7 @@ export async function authorizeRemoteGrant(input: RemoteGrantInput): Promise<Rem
     kind: 'call', agentId: input.recipient.agentId, agentName: input.callerAddress, projectPath: input.recipient.projectPath,
     actions: [input.action], where: input.recipient.projectPath === '__app__' ? 'the app' : input.recipient.projectPath,
     toolName: input.toolName, details, argumentsText, detail: input.details,
+    ...(callerContext && { callerContext }),
   }, Date.now(), { context, pendingOwner: `${parseAgentAddress(input.callerAddress).agentId}@${input.machine.toLowerCase()}`, asks: [{ action: input.action, where: input.recipient.projectPath }], snapshot: identity });
   if (!recorded.ok) return refuse('approval_unavailable', 'Too many requests are waiting on this recipient.');
   return { status: 'needs_approval', requestId: recorded.request.requestId, expiresAt: recorded.request.expiresAt };

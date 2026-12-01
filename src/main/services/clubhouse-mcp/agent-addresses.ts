@@ -33,7 +33,7 @@ function agentArgNames(grant: ToolGrant | undefined): string[] {
 /** `args` with this machine's agent references made local, or why the call can't run here. */
 export function localizeAgentArgs(grant: ToolGrant | undefined, args: Record<string, unknown>): LocalizedArgs {
   const names = agentArgNames(grant);
-  const remoteNames = new Set(grant && grant !== 'called_tool' ? toolGrantDeclarations(grant).filter((d) => d.allowRemote).flatMap((d) => d.from?.args ?? []) : []);
+  const remoteNames = new Set(grant && grant !== 'called_tool' ? toolGrantDeclarations(grant).filter((d) => d.allowRemote).flatMap((d) => d.target === 'group_members' ? ['target_agent_id'] : d.from?.args ?? []) : []);
   if (names.length === 0) return { args };
   // Read only when a reference names a machine: most calls never need it.
   let self: string | undefined | null = null;

@@ -97,6 +97,8 @@ export interface SleepAgentRequest {
   targetId: string;
   targetName: string;
   force: boolean;
+  /** Main-owned original call authority; also passed to the native final stop fence. */
+  assertAuthorized?: () => void;
 }
 
 /**
@@ -104,19 +106,22 @@ export interface SleepAgentRequest {
  * any agent in the CLI view, whose turn state is unknown. Returns once the process
  * has exited, and records the caller as who put it to sleep.
  */
-export async function sleepAgent({ callerId, targetId, targetName, force }: SleepAgentRequest): Promise<McpToolResult> {
+export async function sleepAgent({ callerId, targetId, targetName, force, assertAuthorized }: SleepAgentRequest): Promise<McpToolResult> {
   const target = { agentId: targetId, agentName: targetName };
-  if (!isAlive(targetId)) return jsonResult({ ...target, status: 'already_sleeping' });
 
   try {
+    assertAuthorized?.();
+    if (!isAlive(targetId)) return jsonResult({ ...target, status: 'already_sleeping' });
     const tracked = agentRegistry.get(targetId);
     const durable = tracked ? null : await findDurableAgentConfig(targetId);
+    assertAuthorized?.();
     const projectPath = tracked?.projectPath || durable?.projectPath;
     if (!projectPath) {
       return { content: [{ type: 'text', text: `Could not determine project path for agent ${targetId}.` }], isError: true };
     }
 
     const helpers = await runningHelpers(projectPath, targetId);
+    assertAuthorized?.();
     const helperFields = helpers.length ? { runningHelpers: helpers } : {};
 
     // A sleep already under way (from here or the app) needs no force: it is waited on.
@@ -130,9 +135,16 @@ export async function sleepAgent({ callerId, targetId, targetName, force }: Slee
       }
       // The caller's name becomes the target's sleep reason ("put to sleep by …").
       const by = bindingManager.getBindingsForAgent(callerId)[0]?.agentName;
+      assertAuthorized?.();
+      const beforeStop = assertAuthorized ? () => {
+        assertAuthorized();
+        const current = force ? null : turnRefusal(targetId, targetName);
+        if (current) throw new Error(current.note);
+      } : undefined;
       await agentSystem.killAgent(targetId, projectPath, tracked?.orchestrator || durable?.agentConfig.orchestrator, 'agent_tool', {
         ...(by && { by }),
         waitForExit: true,
+        ...(beforeStop && { beforeStop }),
       });
     }
 
@@ -153,6 +165,10 @@ export async function sleepAgent({ callerId, targetId, targetName, force }: Slee
 }
 
 export interface WakeAgentRequest {
+  /** Main-only group adapter capability; never selected by tool arguments. */
+  groupWakeRegistration?: import('../../group-wake-registration').GroupWakeRegistrationFence;
+  /** Explicit group-tool choice; omitted keeps the ordinary wire's resume behavior. */
+  resume?: boolean;
   /** Main-only task correlation, generated/validated by the local handler. */
   taskId?: string;
   callerId: string;
@@ -181,7 +197,7 @@ const waking = new Set<string>();
  * still stopping is waited on and then woken for real, so the mission goes to
  * a new session instead of the one that is exiting.
  */
-export async function wakeWiredAgent({ taskId, callerId, targetId, targetName, mission, missionRouted, locate = findDurableAgentConfig, admission, authorize }: WakeAgentRequest): Promise<McpToolResult> {
+export async function wakeWiredAgent({ taskId, callerId, targetId, targetName, mission, missionRouted, locate = findDurableAgentConfig, admission, authorize, resume: requestedResume, groupWakeRegistration }: WakeAgentRequest): Promise<McpToolResult> {
   const target = { agentId: targetId, agentName: targetName };
   const undelivered = mission ? { messageDelivered: false } : {};
   const stillStopping = () => jsonResult({
@@ -221,10 +237,11 @@ export async function wakeWiredAgent({ taskId, callerId, targetId, targetName, m
     await authorize?.();
     if (admission && !admission()) return revoked();
     const { agentConfig, projectPath } = durable;
-    const resume = !!agentConfig.lastSessionId;
+    const resume = requestedResume ?? !!agentConfig.lastSessionId;
     announced = true;
     broadcastToAllWindows(IPC.AGENT.AGENT_WAKING, targetId);
     await agentSystem.spawnAgent({
+      ...(groupWakeRegistration && { groupWakeRegistration }),
       agentId: targetId,
       projectPath,
       cwd: agentConfig.worktreePath || projectPath,
