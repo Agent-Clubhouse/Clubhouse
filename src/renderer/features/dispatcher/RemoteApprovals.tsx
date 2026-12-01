@@ -1,4 +1,5 @@
 import { ImportAgentReview, ImportReview } from '../projects/ImportReview';
+import { BrowserEvaluateReview } from '../agents/BrowserEvaluateReview';
 import { DeleteAgentsReview } from '../agents/DeleteAgentsReview';
 import { useEffect, useRef, useState } from 'react';
 import type { MobileGrantAnswer } from '../../../shared/mobile-control';
@@ -90,7 +91,7 @@ function ConnectionDetails({ view }: { view: ConnectionApprovalView }) {
  */
 export function RemoteApprovals({ reviewsOnly = false }: { reviewsOnly?: boolean } = {}) {
   const allItems = useFollowerApprovals();
-  const items = reviewsOnly ? allItems.filter((item) => item.request?.deleteReview || item.request?.remoteCreateReview || item.request?.reviewUnavailable) : allItems;
+  const items = reviewsOnly ? allItems.filter((item) => item.request?.browserEvaluateReview || item.request?.deleteReview || item.request?.remoteCreateReview || item.request?.reviewUnavailable) : allItems;
   // Answered here, until their computer's next snapshot drops them: no second answer, and they don't hold the head.
   const [answered, setAnswered] = useState<ReadonlySet<string>>(new Set());
   const [notice, setNotice] = useState(false);
@@ -194,6 +195,7 @@ function RemoteApproval({ item, onAnswered }: { item: FollowerApproval & { reque
         {item.request.importReview && <ImportReview plan={item.request.importReview} />}
         {item.request.agentReview && <ImportAgentReview review={item.request.agentReview} />}
         {item.request.details && <pre className="max-h-40 overflow-auto text-xs whitespace-pre-wrap break-words">{item.request.details}</pre>}
+        {item.request.browserEvaluateReview && <BrowserEvaluateReview review={item.request.browserEvaluateReview} expiresAt={item.request.expiresAt} />}
         {item.request.deleteReview && <DeleteAgentsReview review={item.request.deleteReview} />}
         {item.request.remoteCreateReview && <div className="text-ctp-subtext1">
           <p>{item.request.remoteCreateReview.machineName} asks to create {item.request.remoteCreateReview.name}.</p>

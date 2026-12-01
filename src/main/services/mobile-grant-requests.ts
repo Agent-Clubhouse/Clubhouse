@@ -99,6 +99,7 @@ export function toMobileGrantRequest(request: GrantRequest, places: GrantRequest
     ...(!unavailable && details && { details }),
     ...(!unavailable && request.deleteReview && { deleteReview: request.deleteReview }),
     ...(!unavailable && request.remoteCreateReview && { remoteCreateReview: request.remoteCreateReview }),
+    ...(!unavailable && request.browserEvaluateReview && { browserEvaluateReview: request.browserEvaluateReview }),
     ...(request.update && { update: request.update }),
     kind: request.kind,
     projectId: place.projectId,
@@ -198,7 +199,7 @@ export async function runGrantCommand(command: GrantCommand, places: GrantReques
   if (!request || !row || !grantRowVisibleTo(row, deps.viewer)) throw new MobileControlError('grant_request_not_found', 404, 'rejected', GONE);
   validateGrantCommand(command, row, deps.features);
   deps.assertAuthorized();
-  const result = await answerGrantRequest(requestId, answer !== 'decline', updateMode, deps.assertAuthorized);
+  const result = await answerGrantRequest(requestId, answer !== 'decline', updateMode, deps.assertAuthorized, command.reviewedDigest);
   if (result.ok === false) {
     if (result.reason === 'request_not_found') throw new MobileControlError('grant_request_not_found', 404, 'rejected', GONE);
     // Put back when saving the permission failed, unless its agent went or asked again meanwhile.

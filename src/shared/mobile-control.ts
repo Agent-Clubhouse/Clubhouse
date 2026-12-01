@@ -295,6 +295,7 @@ export interface MobileGrantRequest {
   reviewUnavailable?: true;
   deleteReview?: import('./delete-agents').DeleteAgentsReview;
   remoteCreateReview?: import('./grant-requests').RemoteCreateReview;
+  browserEvaluateReview?: import('./grant-requests').BrowserEvaluateReview;
   requestId: string;
   /** Present only for app.update. Allow once requires an explicit updateMode. */
   update?: import('./app-update').AppUpdateApproval;

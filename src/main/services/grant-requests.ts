@@ -17,7 +17,7 @@ import { createHash, randomUUID } from 'crypto';
 import type { GrantAction } from '../../shared/agent-grants';
 import { recordGrantRequest as recordRequestEvent } from './grant-telemetry';
 import {
-  GRANT_REQUEST_TTL_MS, MAX_PENDING_GRANT_REQUESTS_PER_AGENT, MAX_PENDING_REMOTE_CREATES, type GrantRequest,
+  BROWSER_EVALUATE_APPROVAL_TTL_MS, GRANT_REQUEST_TTL_MS, MAX_PENDING_GRANT_REQUESTS_PER_AGENT, MAX_PENDING_REMOTE_CREATES, type GrantRequest,
 } from '../../shared/grant-requests';
 
 export type GrantRequestChange =
@@ -126,7 +126,7 @@ export function recordGrantRequest(
     ...request,
     requestId: `grant_${randomUUID()}`,
     createdAt: new Date(now).toISOString(),
-    expiresAt: new Date(now + GRANT_REQUEST_TTL_MS).toISOString(),
+    expiresAt: new Date(now + (request.browserEvaluateReview ? BROWSER_EVALUATE_APPROVAL_TTL_MS : GRANT_REQUEST_TTL_MS)).toISOString(),
   };
   pending.set(full.requestId, { request: full, key, ...(scope && { scope: structuredClone(scope) }) });
   schedule();
@@ -177,7 +177,7 @@ export function takeGrantRequest(requestId: string, allowed: boolean, now = Date
   if (!entry) return null;
   pending.delete(requestId);
   answering.set(requestId, entry);
-  if (allowed && entry.request.kind === 'call') approvals.set(entry.key, {
+  if (allowed && entry.request.kind === 'call' && !entry.request.browserEvaluateReview) approvals.set(entry.key, {
     until: Date.parse(entry.request.expiresAt), requestId,
     ...(entry.scope && { scope: structuredClone(entry.scope) }),
   });
@@ -250,6 +250,13 @@ export function dropGrantRequestsFor(agentId: string): string[] {
 export function onGrantRequestsChanged(listener: Listener): () => void {
   listeners.add(listener);
   return () => { listeners.delete(listener); };
+}
+
+/** End one held request when its target or caller disappears. Never grants an approval. */
+export function withdrawGrantRequest(requestId: string): void {
+  if (!pending.delete(requestId)) return;
+  schedule();
+  emit({ kind: 'closed', requestIds: [requestId], reason: 'withdrawn' });
 }
 
 export function _resetGrantRequestsForTesting(opts: { keepListeners?: boolean } = {}): void {

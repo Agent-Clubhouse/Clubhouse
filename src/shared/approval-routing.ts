@@ -83,16 +83,16 @@ export function connectionApprovalInvolves(
 }
 
 /** The same reviewedDigest path used by connection calls, bound to the complete review. */
-type ReviewRow = Pick<MobileGrantRequest, 'requestId' | 'deleteReview' | 'remoteCreateReview' | 'reviewUnavailable' | 'importReview' | 'agentReview'> & {
+type ReviewRow = Pick<MobileGrantRequest, 'requestId' | 'deleteReview' | 'remoteCreateReview' | 'browserEvaluateReview' | 'reviewUnavailable' | 'importReview' | 'agentReview'> & {
   toolName?: string | null; arguments?: string | null; argumentsText?: string; details?: string;
 };
 export function reviewApprovalView(row: ReviewRow): { canonical?: string } | null {
   if (row.reviewUnavailable) return {};
   if (deleteReviewError(row.deleteReview, row.toolName)) return {};
-  if (!row.deleteReview && !row.remoteCreateReview && !row.importReview && !row.agentReview) return null;
+  if (!row.deleteReview && !row.remoteCreateReview && !row.browserEvaluateReview && !row.importReview && !row.agentReview) return null;
   // Keep the legacy delete/remote-create canonical unchanged. New review classes bind their whole host preview.
-  const body = row.deleteReview || row.remoteCreateReview
-    ? { requestId: row.requestId, ...(row.deleteReview && { deleteReview: normalizedDeleteReview(row.deleteReview) }), ...(row.remoteCreateReview && { remoteCreateReview: row.remoteCreateReview }) }
+  const body = row.deleteReview || row.remoteCreateReview || row.browserEvaluateReview
+    ? { requestId: row.requestId, ...(row.deleteReview && { deleteReview: normalizedDeleteReview(row.deleteReview) }), ...(row.remoteCreateReview && { remoteCreateReview: row.remoteCreateReview }), ...(row.browserEvaluateReview && { browserEvaluateReview: row.browserEvaluateReview }) }
     : { requestId: row.requestId, ...(row.importReview && { importReview: row.importReview }), ...(row.agentReview && { agentReview: row.agentReview }), details: row.details, arguments: row.arguments ?? row.argumentsText };
   const text = canonical(JSON.parse(JSON.stringify(body)));
   return new TextEncoder().encode(text).length <= GRANT_REQUEST_DETAILS_MAX ? { canonical: text } : {};
