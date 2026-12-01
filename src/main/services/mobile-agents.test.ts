@@ -969,6 +969,66 @@ describe('PHONE16 mobile service guarded acceptance', () => {
     await expect(updateMobileAgent(project, original, { agentId: original.id, sandbox: 'read-only', name: 'cache-only' }, { ...live, policy })).rejects.toMatchObject({ code: 'execution_policy_outcome_unknown', outcome: 'failed' });
     expect(saved.name).toBe('cache-only'); expect(agentConfig.updateDurableConfig).toHaveBeenCalledOnce();
   });
+  describe('strict primary confirmation after the flush', () => {
+    const patch = { sandbox: 'workspace-write', name: 'human-named', access: 'ask' } as const;
+    const primaryRow = (saved: DurableAgentConfig, change: Partial<DurableAgentConfig> | ((row: Record<string, unknown>) => void)) => {
+      const row = structuredClone(saved) as unknown as Record<string, unknown>;
+      if (typeof change === 'function') change(row); else Object.assign(row, change);
+      vi.mocked(agentConfig.peekDurableConfigsChecked).mockResolvedValueOnce({ readable: true, agents: [row as unknown as DurableAgentConfig] });
+    };
+    const unknown = { code: 'execution_policy_outcome_unknown', outcome: 'failed' };
+    it('confirms when only unrelated session and history fields differ in the flushed primary', async () => {
+      const { original, saved, policy } = setup();
+      const drift = { lastSessionId: 'session-written-meanwhile', sessionHistory: [{ id: 's1', startedAt: 'now' }], lastActiveAt: 'later' };
+      // The mocked update applies the patch to `saved`; the primary then also carries drift the cache never saw.
+      vi.mocked(agentConfig.updateDurableConfig).mockImplementationOnce(async (_r, _i, updates, _b, guard, _p, identity) => {
+        await guard?.prepare(); guard?.check(saved); Object.assign(saved, updates, identity);
+        primaryRow(saved, drift as unknown as Partial<DurableAgentConfig>);
+      });
+      const result = await updateMobileAgent(project, original, { agentId: original.id, ...patch }, { ...live, policy });
+      expect(result.settings).toMatchObject({ name: 'human-named' });
+      expect(agentConfig.updateDurableConfig).toHaveBeenCalledOnce();
+    });
+    it.each([
+      ['an axis', { sandbox: 'read-only' }],
+      ['an identity field', { name: 'brave-otter' }],
+      ['Access', { access: undefined }],
+    ])('reports unknown when %s of the patch is not in the flushed primary', async (_label, revert) => {
+      const { original, saved, policy } = setup({ access: 'auto' });
+      vi.mocked(agentConfig.updateDurableConfig).mockImplementationOnce(async (_r, _i, updates, _b, guard, _p, identity) => {
+        await guard?.prepare(); guard?.check(saved); Object.assign(saved, updates, identity);
+        primaryRow(saved, { ...revert, lastSessionId: 'unrelated-drift' } as Partial<DurableAgentConfig>);
+      });
+      await expect(updateMobileAgent(project, original, { agentId: original.id, ...patch }, { ...live, policy })).rejects.toMatchObject(unknown);
+      expect(agentConfig.updateDurableConfig).toHaveBeenCalledOnce();
+    });
+    it('reports unknown when a patched orchestration policy is not in the flushed primary', async () => {
+      const { original, saved, policy } = setup();
+      vi.mocked(setOrchestrationPolicy).mockImplementationOnce(async (_path, _id, _patch, options) => {
+        await options?.agentPrecondition?.prepare(); options?.agentPrecondition?.check(saved);
+        Object.assign(saved, options?.settingsUpdates, options?.identityUpdates, { orchestration: { maxHelpers: 2 } });
+        primaryRow(saved, row => { delete row.orchestration; });
+        return { ok: true, message: 'Saved' };
+      });
+      await expect(updateMobileAgent(project, original, { agentId: original.id, sandbox: 'workspace-write', name: 'Together', orchestration: { maxHelpers: 2 } }, { ...live, policy })).rejects.toMatchObject(unknown);
+    });
+    it.each([['id', { id: 'durable_replaced' }], ['createdAt', { createdAt: '2027-01-01' }]])('reports unknown when the primary row has a different %s', async (_label, change) => {
+      const { original, saved, policy } = setup();
+      vi.mocked(agentConfig.updateDurableConfig).mockImplementationOnce(async (_r, _i, updates, _b, guard, _p, identity) => {
+        await guard?.prepare(); guard?.check(saved); Object.assign(saved, updates, identity);
+        primaryRow(saved, change);
+      });
+      await expect(updateMobileAgent(project, original, { agentId: original.id, ...patch }, { ...live, policy })).rejects.toMatchObject(unknown);
+    });
+    it('reports unknown when the patch reached only the dirty cache and the primary still holds the original', async () => {
+      const { original, saved, policy } = setup();
+      vi.mocked(agentConfig.updateDurableConfig).mockImplementationOnce(async (_r, _i, updates, _b, guard, _p, identity) => {
+        await guard?.prepare(); guard?.check(saved); Object.assign(saved, updates, identity);
+        primaryRow(saved, { ...structuredClone(original) });
+      });
+      await expect(updateMobileAgent(project, original, { agentId: original.id, sandbox: 'workspace-write' }, { ...live, policy })).rejects.toMatchObject(unknown);
+    });
+  });
   it('offers policy facts only for the read route that issues an original-state handle', async () => {
     const config = agent({ orchestrator: 'codex-cli' });
     expect(await buildAgentSettings(project, config, undefined)).not.toHaveProperty('executionPolicy');

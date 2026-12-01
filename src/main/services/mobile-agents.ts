@@ -614,6 +614,22 @@ function applyAccess(command: MobileAgentUpdate, config: DurableAgentConfig, pro
   updates.freeAgentMode = command.freeAgentMode;
 }
 
+/** Record fields that one guarded settings patch writes, side effects included, so a confirmation reads only those. */
+const PATCH_SIDE_EFFECTS: Partial<Record<keyof DurableConfigUpdates, readonly string[]>> = {
+  access: ['access', 'freeAgentMode'],
+  freeAgentMode: ['access', 'freeAgentMode'],
+  model: ['model', 'effort', 'routing'],
+  contextWindow: ['contextWindow', 'contextWindowNotice'],
+};
+function patchedRecordKeys(updates: DurableConfigUpdates, identity: { name?: string; color?: string; emoji?: string | null }, orchestration: boolean): Set<string> {
+  const keys = new Set<string>();
+  for (const key of Object.keys(updates) as Array<keyof DurableConfigUpdates>) for (const field of PATCH_SIDE_EFFECTS[key] ?? [key]) keys.add(field);
+  for (const key of Object.keys(identity)) keys.add(key);
+  if (identity.emoji !== undefined) keys.add('icon');
+  if (orchestration) keys.add('orchestration');
+  return keys;
+}
+
 /**
  * agent.update (#2452): the Settings card's rules. Auto-sleep changes at any
  * time; everything else is read at spawn, so it only changes while the agent
@@ -713,9 +729,14 @@ export async function updateMobileAgent(
       const rows = primary.agents.filter(agent => agent.id === config.id && agent.createdAt === config.createdAt);
       if (!primary.readable || rows.length !== 1) throw new Error('Saved agent could not be confirmed.');
       const saved = rows[0];
-      // Flush can leave accepted cache dirty without throwing. Confirm the whole
-      // native record, including mixed identity/orchestration, in the primary.
-      if (!isDeepStrictEqual(saved, JSON.parse(JSON.stringify(accepted)))) throw new Error('Saved native settings could not be confirmed.');
+      // Flush can leave accepted cache dirty without throwing. Confirm every field this
+      // edit wrote, including mixed identity/orchestration, in the primary. Unrelated
+      // drift (session, history) is not ours to compare; id and createdAt matched above.
+      const expected = JSON.parse(JSON.stringify(accepted)) as Record<string, unknown>;
+      const flushed = saved as unknown as Record<string, unknown>;
+      for (const key of patchedRecordKeys(updates, identity, orchestration !== undefined)) {
+        if (!isDeepStrictEqual(flushed[key], expected[key])) throw new Error('Saved native settings could not be confirmed.');
+      }
       for (const [key, value] of Object.entries(identity)) {
         const expected = key === 'emoji' && (value === null || value === '') ? undefined : value;
         if (saved[key as keyof typeof identity] !== expected) throw new Error('Saved identity could not be confirmed.');
