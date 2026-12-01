@@ -12766,10 +12766,11 @@ describe('annex-server', () => {
       const { port } = await startAndPair();
       vi.mocked(projectStore.list).mockReturnValue([{ id: 'test-project', name: 'Test', path: '/test/project' }] as any);
       vi.mocked(agentConfigModule.listDurable).mockReturnValue([{ id: 'a', name: 'agent', color: 'blue', createdAt: '2026-01-01' }] as any);
-      const route = '/api/v1/mobile/agents/a/attachments/att_reference?sessionId=s';
+      const ref = 'att_00000000-0000-4000-8000-000000000001';
+      const route = `/api/v1/mobile/agents/a/attachments/${ref}?sessionId=s`;
       vi.mocked(readSentFile).mockResolvedValueOnce({ version: 1, status: 'missing' });
       expect((await request(port, 'GET', route)).status).toBe(404);
-      expect(readSentFile).toHaveBeenLastCalledWith('a', 'att_reference', 's', false, expect.any(Function));
+      expect(readSentFile).toHaveBeenLastCalledWith('a', ref, 's', false, expect.any(Function));
       vi.mocked(readSentFile).mockImplementationOnce(async () => {
         vi.mocked(annexPeers.getPeer).mockReturnValue(undefined);
         return { version: 1, status: 'available', attachment: { private: 'must not be returned' } } as any;
@@ -12777,6 +12778,32 @@ describe('annex-server', () => {
       const revoked = await request(port, 'GET', route);
       expect(revoked.status).toBe(403);
       expect(JSON.parse(revoked.body)).toEqual({ version: 1, status: 'refused' });
+      vi.mocked(projectStore.list).mockReturnValue([]);
+      vi.mocked(agentConfigModule.listDurable).mockReturnValue([]);
+    });
+
+    it('returns every sent-file HTTP status and rejects invalid queries before reading', async () => {
+      const { port } = await startAndPair();
+      vi.mocked(projectStore.list).mockReturnValue([{ id: 'test-project', name: 'Test', path: '/test/project' }] as any);
+      vi.mocked(agentConfigModule.listDurable).mockReturnValue([{ id: 'a', name: 'agent', color: 'blue', createdAt: '2026-01-01' }] as any);
+      const ref = 'att_00000000-0000-4000-8000-000000000001';
+      const route = `/api/v1/mobile/agents/a/attachments/${ref}`;
+      const attachment: import('../../shared/chat').ChatFileAttachment = { version: 1, ref, sessionId: 's', name: 'a.txt', kind: 'text', mimeType: 'text/plain', size: 3, availability: 'available', expiresAt: '2099-01-01T00:00:00.000Z' };
+      for (const [status, expected] of [['available', 200], ['missing', 404], ['expired', 410], ['changed', 409], ['unsupported', 415], ['too_large', 413], ['unreadable', 503], ['refused', 403], ['busy', 429]] as const) {
+        const body = status === 'available' ? { version: 1 as const, status, attachment } : { version: 1 as const, status };
+        vi.mocked(readSentFile).mockResolvedValueOnce(body);
+        const response = await request(port, 'GET', route + '?sessionId=s&preview=1');
+        expect(response.status, status).toBe(expected);
+        expect(JSON.parse(response.body)).toEqual(body);
+      }
+      expect(readSentFile).toHaveBeenLastCalledWith('a', ref, 's', true, expect.any(Function));
+      const calls = vi.mocked(readSentFile).mock.calls.length;
+      for (const query of ['preview=1', 'sessionId=s&sessionId=other', 'sessionId=s&preview=0', 'sessionId=s&unknown=1']) {
+        const response = await request(port, 'GET', route + '?' + query);
+        expect(response.status).toBe(400);
+        expect(JSON.parse(response.body)).toEqual({ version: 1, error: 'invalid_query' });
+      }
+      expect(readSentFile).toHaveBeenCalledTimes(calls);
       vi.mocked(projectStore.list).mockReturnValue([]);
       vi.mocked(agentConfigModule.listDurable).mockReturnValue([]);
     });
