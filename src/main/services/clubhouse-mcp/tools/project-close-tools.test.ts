@@ -11,7 +11,7 @@ const state = vi.hoisted(() => ({ approved: false, agents: [] as { id: string; n
 vi.mock('../tool-registry', () => ({ approvedClosePreview: () => state.approved, registerGlobalTool: (name: string, _def: unknown, handler: any, options: any) => state.tools.set(name, { handler, options }) }));
 vi.mock('../ask-first', () => ({ describeCallsForAsk: (_name: string, fn: any) => { state.describe = fn; } }));
 vi.mock('../../base-dir', () => ({ getBaseDirPath: () => tmp.base }));
-vi.mock('../../agent-config', () => ({ initializeDurableProjects: vi.fn(), listDurable: async (projectPath: string) => JSON.parse(require('node:fs').readFileSync(require('node:path').join(projectPath, '.clubhouse', 'agents.json'), 'utf8')) }));
+vi.mock('../../agent-config', () => ({ initializeDurableProjects: vi.fn(), isSameProject: async (a: string, b: string) => require('node:fs').realpathSync(a) === require('node:fs').realpathSync(b), listDurable: async (projectPath: string) => JSON.parse(require('node:fs').readFileSync(require('node:path').join(projectPath, '.clubhouse', 'agents.json'), 'utf8')) }));
 vi.mock('../../agent-registry', () => ({ agentRegistry: { getAllRegistrations: () => state.running } }));
 vi.mock('../../log-service', () => ({ appLog: vi.fn() }));
 vi.mock('../../badge-settings', () => ({ getSettings: () => ({}), saveSettings: vi.fn() }));
@@ -78,4 +78,12 @@ it('reports unpushed commits and dirty files; force needs reviewed human approva
   state.approved = true; expect((await call(project.id, true)).status).toBe('closed');
   expect(snapshot(project.path)).toEqual(before);
   expect(snapshot(tree)).toEqual(treeBefore);
+});
+
+it('recognizes awake agents registered through another folder spelling', async () => {
+  const project = await fixture();
+  const alias = path.join(tmp.root, 'project-alias');
+  fs.symlinkSync(project.path, alias, process.platform === 'win32' ? 'junction' : 'dir');
+  state.running.set('sleeping', { projectPath: alias });
+  expect((await call(project.id)).reason).toBe('agents_awake');
 });
