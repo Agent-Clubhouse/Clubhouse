@@ -1,4 +1,6 @@
 import { onWindowBroadcast } from '../util/ipc-broadcast';
+import { withSettingsSurface } from './settings-audit';
+import { readRemoteAppSettings, patchRemoteAppSettings, remoteAppSettingsFence, RemoteAppSettingsError } from './remote-app-settings';
 import { terminalPromptState } from './terminal-prompt-state';
 import { SNAPSHOT_VERSIONS, negotiateSnapshotVersion, snapshotVersionsFromQuery, type SnapshotVersions } from '../../shared/annex-snapshot-protocol';
 import { ANNEX_CLIENT_HEADER, ANNEX_SERVER_HEADER, parseAnnexClientHeader, parseAnnexClientInfo, serializeAnnexClientHeader, type AnnexClientInfo } from '../../shared/annex-client-info';
@@ -3407,6 +3409,28 @@ async function handleGroupProjectBulletinProtectionRoute(ctx: AnnexRouteContext,
   });
 }
 
+async function handleAppSettingsRoute(ctx: AnnexRouteContext): Promise<void> {
+  ctx.res.setHeader('Cache-Control', 'no-store');
+  if (ctx.requireMtls()) { ctx.req.resume(); return; }
+  const server = tlsServer, generation = serverGeneration;
+  const trust = () => { const peer = findPairedPeer(ctx.principal.fingerprint); return peer ? JSON.stringify(annexPeers.trustOf(peer)) : null; };
+  const check = remoteAppSettingsFence(trust, () => tlsServer === server && serverGeneration === generation && !ctx.res.destroyed
+    && !ctx.req.socket?.destroyed && reverseRequestLive(ctx.req) && ctx.reauthorize().ok);
+  if (ctx.method === 'GET') { check(); sendJson(ctx.res, 200, readRemoteAppSettings()); return; }
+  readJsonBody(ctx, async (body) => {
+    try {
+      const peer = findPairedPeer(ctx.principal.fingerprint);
+      const result = await withSettingsSurface(peer ? controllerSurface(peer) : 'annex_desktop', ctx.principal.fingerprint,
+        () => patchRemoteAppSettings(body, check));
+      check();
+      sendJson(ctx.res, 200, result);
+    } catch (error) {
+      const code = error instanceof RemoteAppSettingsError ? error.code : 'settings_write_failed';
+      sendJson(ctx.res, code === 'authorization_changed' ? 403 : code === 'settings_changed' || code === 'settings_unreadable' ? 409 : code === 'invalid_settings' ? 400 : 500, { error: code });
+    }
+  });
+}
+
 async function handleIdentityRoute(ctx: AnnexRouteContext): Promise<void> {
   const identity = annexIdentity.getPublicIdentity();
   if (!identity) {
@@ -4511,6 +4535,7 @@ async function handleMobileCapabilitiesRoute(ctx: AnnexRouteContext): Promise<vo
     client: localAnnexClientInfo(),
     version: 1, epoch: mobileCommands.epoch, controlAuth: 'mtls-pinned-client',
     controlAvailable: !!ctx.mobilePrincipal, commands: MOBILE_COMMAND_TYPES,
+    appSettings: { version: 1, path: '/api/v1/app/settings', writes: ['richChatContent'] },
     commandReceipts: { version: 1, submitPath: '/api/v1/mobile/commands?receiptVersion=1', path: '/api/v1/mobile/command-receipt?epoch={epoch}&commandId={commandId}', pendingStatus: 202 },
     pairing: { sessionRevokePath: '/api/v1/mobile/pairing' },
     richContent: { version: 1, enabled: isGraduatedFeatureOn(RICH_CHAT_CONTENT_FLAG), maximumBytes: 8 * 1024 * 1024 },
@@ -5447,6 +5472,8 @@ async function handleMobileAttachmentRoute(ctx: AnnexRouteContext, match: RegExp
 }
 
 const ANNEX_HTTP_ROUTE_TABLE: AnnexHttpRoute[] = [
+  { method: 'GET', pattern: /^\/api\/v1\/app\/settings$/, handler: handleAppSettingsRoute },
+  { method: 'PATCH', pattern: /^\/api\/v1\/app\/settings$/, handler: handleAppSettingsRoute },
   { method: 'POST', pattern: /^\/api\/v1\/mobile\/agents\/([^/]+)\/attachments$/, handler: handleMobileAttachmentRoute },
   { method: 'GET', pattern: /^\/api\/v1\/mobile\/agents\/([^/]+)\/content(\?.*)?$/, handler: handleMobileContentRoute },
   { method: 'GET', pattern: /^\/api\/v1\/mobile\/agents\/([^/]+)\/link(\?.*)?$/, handler: handleMobileLinkRoute },
