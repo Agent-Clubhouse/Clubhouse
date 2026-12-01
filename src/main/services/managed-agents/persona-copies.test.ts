@@ -4,6 +4,9 @@ import { copiesRemoved, findPersonaCopies, fingerprintOf, PERSONA_BUILTIN_BLOCK,
 import { BUILTIN_BLOCK_IDS, BUILTIN_MANIFEST } from './builtins';
 import { BUILTIN_TEXT } from './builtin-text/index';
 import table from './persona-copy-fingerprints.json';
+import projectManagerText from './legacy-persona-text/project-manager.md';
+import developerFullMergeText from './legacy-persona-text/developer-full-merge.md';
+import developerNoMergeText from './legacy-persona-text/developer-no-merge.md';
 
 /** Two versions of one persona, as the loop appended them at two saves. */
 const OLD = '# Orchestrator\n\nYou plan work and start helpers.\n\n## Plan\n\n1. Read the work.\n';
@@ -70,6 +73,20 @@ describe('findPersonaCopies', () => {
     const [found] = findPersonaCopies(text);
     expect(found).toMatchObject({ personaId: 'orchestrator', personaName: 'Orchestrator' });
     expect(found.copies).toHaveLength(3);
+  });
+
+  it('names the Group Project PM persona Group Project Lead, while the table keeps the old name (#2767)', () => {
+    const body = BUILTIN_TEXT['group-project-lead.md'];
+    const [found] = findPersonaCopies(`${body}\n\n${body}`);
+    expect(found).toMatchObject({ personaId: 'group-project-pm', personaName: 'Group Project Lead' });
+    expect((table as PersonaFingerprintTable).personas['group-project-pm'].name).toBe('Group Project PM');
+  });
+
+  it('still finds the personas whose blocks were removed (#3958), by their kept text', () => {
+    for (const [id, body] of [['project-manager', projectManagerText], ['executor-merge', developerFullMergeText], ['executor-pr-only', developerNoMergeText]]) {
+      const [found] = findPersonaCopies(`${body}\n\n${body}`);
+      expect(found?.personaId, id).toBe(id);
+    }
   });
 });
 

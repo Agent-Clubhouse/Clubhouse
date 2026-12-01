@@ -32,13 +32,6 @@
       "file": "product-owner.md"
     },
     {
-      "id": "builtin-block-project-manager",
-      "name": "Project manager",
-      "description": "Replaced by Product owner.",
-      "file": "project-manager.md",
-      "retired": true
-    },
-    {
       "id": "builtin-block-group-project-lead",
       "name": "Group project lead",
       "description": "Runs a group project board and the agents on it.",
@@ -57,13 +50,6 @@
       "file": "developer.md"
     },
     {
-      "id": "builtin-block-developer-full-merge",
-      "name": "Developer, full merge",
-      "description": "Replaced by Developer, Pull requests and Merging.",
-      "file": "developer-full-merge.md",
-      "retired": true
-    },
-    {
       "id": "builtin-block-pull-requests",
       "name": "Pull requests",
       "description": "Opens and maintains a pull request for the branch.",
@@ -74,13 +60,6 @@
       "name": "Merging",
       "description": "May merge its own pull requests once checks and reviews pass.",
       "file": "merging.md"
-    },
-    {
-      "id": "builtin-block-developer-no-merge",
-      "name": "Developer, no merge",
-      "description": "Replaced by Developer and Pull requests.",
-      "file": "developer-no-merge.md",
-      "retired": true
     },
     {
       "id": "builtin-block-researcher",
@@ -285,23 +264,6 @@
         "builtin-skill-validate"
       ],
       "settings": {}
-    },
-    {
-      "id": "builtin-template-project-manager",
-      "name": "Project Manager",
-      "description": "Replaced by Product Owner.",
-      "blocks": [
-        "builtin-block-identity",
-        "builtin-block-clubhouse-basics",
-        "builtin-block-project-manager"
-      ],
-      "settings": {
-        "orchestration": {
-          "orchestrate": true,
-          "autoHelpers": true
-        }
-      },
-      "retired": true
     },
     {
       "id": "builtin-template-product-owner",

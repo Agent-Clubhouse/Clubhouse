@@ -313,13 +313,13 @@ describe('a retired built-in swapped for its copy while the agent runs (D99)', (
       const provider = { id: 'claude-code', conventions: { configDir: '.claude', skillsDir: 'skills', mcpConfigFile: '.mcp.json', legacyInstructionsFile: 'CLAUDE.md', localSettingsFile: 'settings.local.json' }, writeInstructions: async () => {} } as unknown as OrchestratorProvider;
       const worktreePath = path.join(root, 'wt');
       fs.mkdirSync(worktreePath);
-      state.agents.set('pm', { id: 'pm', name: 'pm', color: 'indigo', createdAt: '', worktreePath, managed: { version: 1, blocks: [BUILTIN_BLOCK_IDS.projectManager], skills: [], mcps: [CLUBHOUSE_MCP_PART_ID] } });
+      state.agents.set('pm', { id: 'pm', name: 'pm', color: 'indigo', createdAt: '', worktreePath, managed: { version: 1, blocks: [BUILTIN_BLOCK_IDS.reviewer], skills: [], mcps: [CLUBHOUSE_MCP_PART_ID] } });
       state.running.add('pm');
       deliver.mockImplementationOnce(actual.deliverManagedSetup as never);
       await deliverForSpawn('/p', state.agents.get('pm')!, provider);
       expect(await statusFor('/p', 'pm')).toMatchObject({ waiting: false });
       await svc.ensureBuiltins();
-      expect(state.agents.get('pm')!.managed!.blocks[0]).not.toBe(BUILTIN_BLOCK_IDS.projectManager);
+      expect(state.agents.get('pm')!.managed!.blocks[0]).not.toBe(BUILTIN_BLOCK_IDS.reviewer);
       expect(await statusFor('/p', 'pm')).toMatchObject({ waiting: false, changes: [] });
     } finally {
       _setManagedAgentsForTesting(null);

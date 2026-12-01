@@ -32,6 +32,8 @@ describe('legacy detection', () => {
   it('names a persona, a custom one by its id, and ignores a managed agent', () => {
     expect(legacyUse(config('a', { persona: 'qa' }))).toEqual({ persona: 'Quality Assurance' });
     expect(legacyUse(config('a', { persona: 'my-reviewer' }))?.persona).toBe('my-reviewer');
+    // The old Group Project PM persona shows as the template it maps to now (#2767).
+    expect(legacyUse(config('a', { persona: 'group-project-pm' }))).toEqual({ persona: 'Group Project Lead' });
     expect(legacyUse(config('a', { persona: 'qa', managed: { version: 1, blocks: [], skills: [], mcps: [] } }))).toBeNull();
   });
 

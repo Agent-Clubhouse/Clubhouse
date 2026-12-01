@@ -34,7 +34,9 @@
  * manifest as retired built-ins: the app no longer installs them, and at its
  * next start whatever uses one switches to the person's own copy (D99). Cut documents that never shipped are dropped. Built-in ids
  * never disappear: an id in the manifest that's missing from the export is
- * a problem, not a removal.
+ * a problem, not a removal. The one way out is REMOVED_IDS, for retired
+ * built-ins nothing can still need (#3958): the export's cut copies of
+ * those are skipped, and their ids are never used again.
  *
  * Check mode exits 1 when the files differ from the export or the export has
  * problems. --write refuses to write when the export has problems.
@@ -100,6 +102,18 @@ const lf = (text) => text.replace(/\r\n/g, '\n');
 
 /** Builder ids that become a different built-in id. Applied to blocks and to template block lists. */
 export const ID_MAP = { 'custom-block-a3kvsk': 'builtin-block-group-projects' };
+
+/**
+ * Retired built-ins removed from the app (#3958): no released build installed
+ * them, so nothing needs them to make a copy. The builder may still list them
+ * as cut: they are skipped. Their ids are never used again.
+ */
+export const REMOVED_IDS = new Set([
+  'builtin-block-project-manager',
+  'builtin-block-developer-full-merge',
+  'builtin-block-developer-no-merge',
+  'builtin-template-project-manager',
+]);
 
 const BLOCK_PREFIX = 'builtin-block-';
 const SKILL_PREFIX = 'builtin-skill-';
@@ -261,6 +275,7 @@ export function plan(exp, { current = null, textDir = DEFAULT_TEXT_DIR } = {}) {
     // Its id names its file and its import: an asset id (a-z, 0-9, - and _), never a / or a quote.
     if (catalogChecks && !catalogChecks.isAssetId(id)) { problems.push(`${where}: "${id}" isn't a valid built-in id (lowercase letters, digits, - and _)`); continue; }
     if (!STATUSES.has(doc.status)) problems.push(`${where}: unknown status "${doc.status}"`);
+    if (REMOVED_IDS.has(id)) { if (doc.status !== 'cut') problems.push(`${where}: ${id} was removed; its id can't be used again`); continue; }
     if (known.has(id)) { problems.push(`${where}: duplicate id ${id}`); continue; }
     const file = `${id.slice(BLOCK_PREFIX.length)}.md`;
     const cut = doc.status === 'cut';
@@ -339,6 +354,7 @@ export function plan(exp, { current = null, textDir = DEFAULT_TEXT_DIR } = {}) {
     if (catalogChecks && !catalogChecks.isAssetId(doc.id)) { problems.push(`${where}: "${doc.id}" isn't a valid built-in id (lowercase letters, digits, - and _)`); continue; }
     if (catalogChecks && catalogChecks.nameIssues(doc.name).length > 0) problems.push(`${where}: the name isn't a valid name`);
     if (!STATUSES.has(doc.status)) problems.push(`${where}: unknown status "${doc.status}"`);
+    if (REMOVED_IDS.has(doc.id)) { if (doc.status !== 'cut') problems.push(`${where}: ${doc.id} was removed; its id can't be used again`); continue; }
     if (seen.has(doc.id)) { problems.push(`${where}: duplicate id`); continue; }
     seen.add(doc.id);
     const cut = doc.status === 'cut';
