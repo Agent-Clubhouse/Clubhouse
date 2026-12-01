@@ -27,7 +27,7 @@ const policyKeys = ['sandbox', 'approvalPolicy'] as const;
 type Draft = Partial<Record<typeof keys[number] | typeof policyKeys[number], string>>;
 const labels: Record<typeof keys[number], string> = { name: 'Name', color: 'Color', emoji: 'Emoji', model: 'Model', runtime: 'View on next wake', access: 'Access on next wake', idleSleep: 'Auto-sleep', contextWindow: 'Context on next wake' };
 const object = (value: unknown): value is Record<string, unknown> => !!value && typeof value === 'object' && !Array.isArray(value);
-function settingsFrom(value: unknown, agentId: string): Settings {
+function settingsFrom(value: unknown, agentId: string, projectId?: string): Settings {
   if (!object(value) || value.agentId !== agentId || typeof value.sleeping !== 'boolean' || !object(value.settings)) throw new Error('The host did not return editable settings for this agent.');
   const settings: Record<string, Setting> = {};
   for (const key of [...keys, 'orchestrator']) {
@@ -39,6 +39,7 @@ function settingsFrom(value: unknown, agentId: string): Settings {
   }
   let executionPolicy: MobileExecutionPolicyCapability | undefined;
   if (value.executionPolicy !== undefined) {
+    if (!projectId || value.projectId !== projectId) throw new Error('The host settings do not match the selected registered project. Select the agent again.');
     const capability = value.executionPolicy;
     if (!object(capability) || typeof capability.expectedState !== 'string' || !/^[a-f0-9]{48}$/.test(capability.expectedState) || capability.version !== 1 || typeof capability.provider !== 'string'
       || !['chat', 'terminal', 'headless'].includes(String(capability.runtime))
@@ -84,6 +85,8 @@ export function RemoteAgentSettingsView({ agent }: { agent: Agent }) {
   const generation = useRef(0);
   const satelliteId = address?.satelliteId;
   const agentId = address?.agentId;
+  const projectAddress = parseNamespacedId(agent.projectId);
+  const projectId = projectAddress?.satelliteId === satelliteId ? projectAddress?.agentId : undefined;
   const humanLifetime = useRemoteHumanLifetime(satelliteId ?? '');
   const humanCurrent = () => remoteHumanLifetime(satelliteId ?? '') === humanLifetime;
   useLayoutEffect(() => {
@@ -91,12 +94,12 @@ export function RemoteAgentSettingsView({ agent }: { agent: Agent }) {
     setBaseline(null); setDraft({}); setHelperDraft({}); setProvider(''); setBusy(false); setPreview(null); setNotice(null); setError(null);
     if (!satelliteId || !agentId) { setError('This remote agent does not have a valid host address. No changes have been saved.'); return; }
     remoteRead<unknown>(satelliteId, 'agent-settings', agentId).then((raw) => {
-      const value = settingsFrom(raw, agentId);
+      const value = settingsFrom(raw, agentId, projectId);
       if (generation.current !== current || !humanCurrent()) return;
       setBaseline(value); setDraft(draftFrom(value)); setHelperDraft(helpersFrom(value)); setProvider(value.settings.orchestrator.resolved || String(value.settings.orchestrator.value || ''));
     }).catch((reason) => { if (generation.current === current && humanCurrent()) setError(errorText(reason)); });
     return () => { generation.current++; };
-  }, [satelliteId, agentId, retry, humanLifetime]);
+  }, [satelliteId, agentId, projectId, retry, humanLifetime]);
   const editable = (key: string) => !!baseline && (baseline.settings[key].editable === 'always' || baseline.settings[key].editable === 'sleeping' && baseline.sleeping);
   const dirty = !!baseline && ([...keys, ...(baseline.executionPolicy ? policyKeys : [])].some((key) => draft[key] !== String(baseline.settings[key].value ?? '')) || !!baseline.orchestration && helperKeys.some((key) => helperDraft[key] !== baseline.orchestration![key]));
   const providerDirty = !!baseline && provider !== (baseline.settings.orchestrator.resolved || String(baseline.settings.orchestrator.value || ''));
@@ -105,7 +108,7 @@ export function RemoteAgentSettingsView({ agent }: { agent: Agent }) {
   const setPendingLeave = useAgentSettingsPages((state) => state.setPendingLeave);
   useLayoutEffect(() => { setDirtyPages(dirty || providerDirty ? ['settings'] : []); }, [dirty, providerDirty, setDirtyPages]);
   useEffect(() => () => { setDirtyPages([]); setPendingLeave(null); }, [setDirtyPages, setPendingLeave]);
-  const readBack = async () => settingsFrom(await remoteRead<unknown>(satelliteId!, 'agent-settings', agentId!), agentId!);
+  const readBack = async () => settingsFrom(await remoteRead<unknown>(satelliteId!, 'agent-settings', agentId!), agentId!, projectId);
   const save = async () => {
     if (!baseline || !satelliteId || !agentId || busy || !humanCurrent()) return;
     const current = generation.current;

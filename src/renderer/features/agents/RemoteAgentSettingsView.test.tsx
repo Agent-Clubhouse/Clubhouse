@@ -274,6 +274,11 @@ describe('PHONE16 execution-policy fields', () => {
     else { expect(await screen.findByLabelText('Sandbox')).toBeDisabled(); expect(screen.getByLabelText('Approval policy')).toBeDisabled(); }
     expect(command).not.toHaveBeenCalled();
   });
+  it('refuses the same agent ID read from another registered project before offering policy edits', async () => {
+    read.mockResolvedValue({ ...policySettings(), projectId: 'another-project' }); show();
+    expect(await screen.findByRole('alert')).toHaveTextContent('selected registered project');
+    expect(screen.queryByLabelText('Sandbox')).toBeNull(); expect(command).not.toHaveBeenCalled();
+  });
   it('retires a deferred policy response on same-host connection generation change', async () => {
     let release!: (value: unknown) => void;
     read.mockReturnValueOnce(new Promise(resolve => { release = resolve; })).mockResolvedValue(policySettings('workspace-write'));
