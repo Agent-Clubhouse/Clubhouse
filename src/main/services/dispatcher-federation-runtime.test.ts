@@ -1,0 +1,93 @@
+/** MCP router → real request service; all transport/runtime/settings effects are inert. */
+import { afterEach, beforeEach, expect, it, vi } from 'vitest';
+import type { FederationRequestFile } from './dispatcher-federation-requests';
+const h = vi.hoisted(() => ({ file: undefined as unknown as FederationRequestFile, pairing: 'remote-pair', machine: Array(16).fill('bb').join(':'), enabled: true, send: vi.fn(), delivery: vi.fn() }));
+vi.mock('./dispatcher-federation-requests', async original => ({ ...await original<typeof import('./dispatcher-federation-requests')>(),
+  createFederationRequestStore: () => ({ get: () => structuredClone(h.file), update: async (change: (file: FederationRequestFile) => void, current = () => true) => {
+    const next = structuredClone(h.file); change(next); if (!current()) throw new Error('retired'); h.file = next;
+  } }),
+}));
+vi.mock('./dispatcher-federation-context', () => ({ federationTurnInputs: () => [], startFederationTurnTracking: () => () => {}, withFederationInput: vi.fn() }));
+vi.mock('./annex-agent-calls', () => ({ captureControllerPublication: () => ({ current: () => true, epoch: { sender: 'local-pair', receiver: h.pairing } }),
+  forwardPreparedAgentCall: h.send, flushOutbox: vi.fn(), getDelivery: h.delivery, isNetworkComputer: () => true }));
+vi.mock('./annex-identity', () => ({ getIdentity: () => ({ fingerprint: 'local' }) }));
+vi.mock('./annex-network-membership', () => ({ ownPairing: () => ({ id: 'local-pair' }) }));
+vi.mock('./annex-peers', () => ({ listPeers: () => [{ fingerprint: h.machine, alias: 'Host', pairingId: h.pairing }] }));
+vi.mock('./dispatcher-federation', () => ({ controllerDirection: () => ({}), remoteFederationController: () => ({ agentId: 'remote-controller' }) }));
+vi.mock('./dispatcher/dispatcher-service', () => ({ dispatcherDisplayName: () => 'Dispatcher', getDispatcherAgentId: () => 'controller', isDispatcherEnabled: () => h.enabled, onDispatcherChanged: () => () => {} }));
+vi.mock('./dispatcher/dispatcher-requests', () => ({ getRequest: (id: string) => id === 'local-request' ? { id } : undefined, beginRemoteRequest: vi.fn(), noteHandedOff: vi.fn(), settleFederatedRequest: vi.fn(), workTurnMark: vi.fn() }));
+vi.mock('./clubhouse-mcp/tools/dispatcher-delivery', () => ({ deliverToDispatcher: vi.fn() }));
+vi.mock('./dispatcher/dispatcher-channel', () => ({ deliverToChat: vi.fn() }));
+vi.mock('./dispatcher/dispatcher-memory-timeline', () => ({ appendTimeline: vi.fn() }));
+vi.mock('./dispatcher-federation-handoffs', () => ({ recordFederationHandoff: vi.fn() }));
+vi.mock('./dispatcher-presence', () => ({ remoteDispatcherLabelFor: vi.fn() }));
+vi.mock('./dispatcher-federation-telemetry', () => ({ watchFederationTelemetry: () => () => {} }));
+vi.mock('../telemetry/dispatcher-telemetry', () => ({ recordFederatedRequest: vi.fn(), recordFederationLimit: vi.fn() }));
+vi.mock('../telemetry/facade', () => ({ tel: { exception: vi.fn() } }));
+vi.mock('./log-service', () => ({ appLog: vi.fn() }));
+import { startFederatedRequests } from './dispatcher-federation-runtime';
+import { federationRequestRouter } from './dispatcher-federation-policy';
+let stop: () => void;
+const args = { request_id: 'local-request', request: 'Inspect fixture only' };
+const offer = (extra = {}, caller = 'controller', target = `remote-controller@${h.machine}`) => federationRequestRouter()!.offer(caller, target, { ...args, ...extra });
+const body = (reply: Awaited<ReturnType<typeof offer>>) => JSON.parse(reply.content[0].text!);
+beforeEach(() => {
+  vi.useFakeTimers(); h.file = { version: 1, requests: [], paused: {}, crossings: {} }; h.pairing = 'remote-pair'; h.enabled = true;
+  h.send.mockImplementation(async (_caller, _target, _name, _tool, _args, _now, _cause, prepared) => { prepared('inert-delivery'); return { content: [{ type: 'text', text: 'Mock host refusal' }], isError: true }; });
+  stop = startFederatedRequests();
+});
+afterEach(() => { stop(); vi.useRealTimers(); });
+it('returns truthful refusal, preserves it on repeated calls and sends an explicit new intent only once', async () => {
+  const first = await offer(); const old = body(first).request;
+  expect(first.isError).toBe(true); expect(body(first).message).toContain('Delivery to Host is refused'); expect(body(first).message).not.toContain('Waiting');
+  expect(body(first).nextIntent.retry_of).toBe(old.id);
+  expect(body(await offer()).request.id).toBe(old.id); expect(h.send).toHaveBeenCalledTimes(1);
+  const nextArgs = { retry_of: old.id, new_intent_id: 'explicit-new-intent' };
+  h.send.mockResolvedValueOnce({ content: [{ type: 'text', text: 'Queued only' }] });
+  const next = body(await offer(nextArgs));
+  expect(next.request.id).not.toBe(old.id); expect(next.request.outcome).toBe('under_way');
+  expect(next.message).toContain('recipient acceptance and completion are unconfirmed');
+  expect(body(await offer(nextArgs)).request.id).toBe(next.request.id); expect(h.send).toHaveBeenCalledTimes(2);
+  expect(h.file.requests[0]).toMatchObject({ id: old.id, delivery: 'refused', reason: 'Mock host refusal' });
+});
+it('requires both explicit intent fields and the existing local request/controller, without sending', async () => {
+  for (const extra of [{ retry_of: 'old' }, { new_intent_id: 'new' }, { retry_of: '', new_intent_id: 'new' }, { request_id: 'other-request' }]) expect((await offer(extra)).isError).toBe(true);
+  expect((await offer({}, 'unrelated-agent')).isError).toBe(true);
+  expect(h.send).not.toHaveBeenCalled();
+});
+it('does not adopt a new pairing or bypass a paused link for a successor', async () => {
+  const old = body(await offer()).request;
+  h.pairing = 'replacement'; expect((await offer({ retry_of: old.id, new_intent_id: 'new' })).isError).toBe(true);
+  h.pairing = 'remote-pair'; h.file.paused[h.machine] = 'Human pause';
+  expect((await offer({ retry_of: old.id, new_intent_id: 'new' })).isError).toBe(true);
+  expect(h.send).toHaveBeenCalledTimes(1);
+});
+it.each(['delivered', 'expired'] as const)('describes %s delivery without claiming receiver completion', async delivery => {
+  const old = body(await offer()).request; h.file.requests[0].delivery = delivery;
+  const reply = await offer(); expect(body(reply).request.id).toBe(old.id);
+  expect(body(reply).message).toContain(delivery === 'delivered' ? 'Delivery does not confirm completion' : 'is expired');
+  expect(reply.isError).toBe(delivery === 'expired' ? true : undefined);
+  expect(h.send).toHaveBeenCalledTimes(1);
+});
+
+it('surfaces an indeterminate host effect as unknown and never automatically creates a new intent', async () => {
+  h.delivery.mockReturnValue({ state: 'indeterminate' });
+  const first = body(await offer());
+  expect(first.request.deliveryUncertain).toBe(true);
+  expect(first.message).toContain('Delivery outcome on Host is unknown');
+  expect(first.message).toContain('may have started work');
+  expect(body(await offer()).request.id).toBe(first.request.id);
+  await vi.advanceTimersByTimeAsync(5000);
+  expect(h.send).toHaveBeenCalledTimes(1);
+  expect(h.file.requests).toHaveLength(1);
+});
+
+it('lets an explicit answered report outrank earlier uncertain delivery and offers no successor', async () => {
+  const old = body(await offer()).request;
+  Object.assign(h.file.requests[0], { outcome: 'answered', deliveryUncertain: true, reason: 'Receiver finished this task' });
+  const reply = await offer();
+  expect(body(reply).request.id).toBe(old.id);
+  expect(body(reply).message).toContain('Host reports answered');
+  expect(body(reply).nextIntent).toBeUndefined(); expect(reply.isError).toBeUndefined();
+  expect(h.send).toHaveBeenCalledTimes(1);
+});
