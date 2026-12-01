@@ -1,3 +1,6 @@
+import { previewProjectReset, resetProjectDirectory, readRemoteProjectDefaults, validateRemoteDefaultsPatch, saveRemoteProjectDefaults } from './project-maintenance';
+import { listProjectImportsForUser, cancelProjectImportForUser } from './project-import/user-operations';
+import type { RemoteProjectDefaults } from '../../shared/remote-project-management';
 import { AGENT_COLORS } from '../../shared/name-generator';
 import { hostname } from 'node:os';
 import { createHash } from 'node:crypto';
@@ -22,7 +25,7 @@ const requests = new Map<string, { requestId: string; context: string }>();
 
 /** Human REST requests use the receiver's saved policy without requiring a running model. */
 export async function manageRemoteProject(principal: AnnexPrincipal, operation: ProjectManagementOperation, projectId: string | undefined, input: Record<string, unknown>, authorized: () => boolean): Promise<ProjectManagementResult> {
-  const allowed = operation === 'add' ? ['path', 'displayName', 'operationId'] : operation === 'close' ? ['force', 'operationId'] : operation === 'update' ? ['displayName', 'color', 'icon', 'orchestrator', 'operationId'] : [];
+  const allowed = operation === 'add' ? ['path', 'displayName', 'operationId'] : operation === 'close' ? ['force', 'operationId'] : operation === 'update' ? ['displayName', 'color', 'icon', 'orchestrator', 'operationId'] : operation === 'reset' ? ['operationId', 'confirmName', 'expectedDigest'] : operation === 'save-defaults' ? ['operationId', 'patch'] : operation === 'cancel-import' ? ['operationId', 'importId', 'destination'] : [];
   if (Object.keys(input).some(k => !allowed.includes(k))) return refused('invalid_arguments', 'Unexpected project fields.');
   if (!authorized()) return refused('authorization_revoked', 'This device is no longer authorized.');
   const receiptKey = callKey(principal.fingerprint, operation, { principal, projectId, input });
@@ -30,14 +33,21 @@ export async function manageRemoteProject(principal: AnnexPrincipal, operation: 
   const receipt = receipts.get(receiptKey);
   if (receipt) return receipt.result;
   const project = projectId ? (await projects.peekProjectsChecked({ strict: true })).projects.find(p => p.id === projectId) : undefined;
-  if (operation !== 'add' && !project) return refused('project_not_found', 'The project is no longer registered.');
+  if (!['add', 'imports', 'cancel-import'].includes(operation) && !project) return refused('project_not_found', 'The project is no longer registered.');
   if (operation === 'settings') return { status: 'completed', computer, project: { ...project!, ...(project?.icon && { icon: await projects.readIconData(project.icon) ?? undefined }) }, orchestrators: getAllProviders().map(p => ({ id: p.id, name: p.displayName })) };
+  if (operation === 'imports') {
+    const listed = await listProjectImportsForUser();
+    return listed.ok === true ? { status: 'completed', computer, imports: listed.value } : refused(listed.reason, listed.message);
+  }
+  if (operation === 'defaults') return { status: 'completed', computer, defaults: await readRemoteProjectDefaults(project!.path) };
+  if (operation === 'reset-preview') return { status: 'completed', computer, reset: await previewProjectReset(project!) };
   if (operation === 'preview') return { status: 'completed', computer, preview: await previewCloseProject(projectId!) };
   if (typeof input.operationId !== 'string' || !/^[a-zA-Z0-9_-]{1,100}$/.test(input.operationId)) return refused('invalid_operation_id', 'Give a stable operationId for retries.');
   if (input.force !== undefined && typeof input.force !== 'boolean') return refused('invalid_force', 'force must be a boolean.');
   if (input.displayName !== undefined && (typeof input.displayName !== 'string' || input.displayName.trim().length > 200)) return refused('invalid_name', 'Name must be at most 200 characters.');
   let preview: unknown;
   let targetPath = project?.path;
+  let defaults: RemoteProjectDefaults | undefined;
   if (operation === 'add') {
     const folder = await checkProjectFolder(typeof input.path === 'string' ? input.path.trim() : '');
     if (folder.ok === false) return refused(folder.reason, folder.message);
@@ -50,6 +60,24 @@ export async function manageRemoteProject(principal: AnnexPrincipal, operation: 
     preview = close;
     if (closeRefusesAwake(close.agents)) return refused('agents_awake', 'Stop the running agents before closing this project.', awakeCloseRefusal(close));
     if (closeRefusesRisk(close.worktrees.some(w => !!(w.uncommittedFiles || w.unpushedCommits || w.inspectionError)), input.force === true)) return refused('work_at_risk', 'Work at risk: review the warning and request force approval to close.', close);
+  } else if (operation === 'reset') {
+    const reset = await previewProjectReset(project!);
+    if (input.confirmName !== reset.projectName) return refused('confirmation_required', 'Type the project name to confirm permanent deletion of .clubhouse.', reset);
+    if (input.expectedDigest !== reset.digest) return refused('preview_changed', 'The files changed. Reload the reset preview and review them again.', reset);
+    preview = reset;
+  } else if (operation === 'save-defaults') {
+    defaults = await readRemoteProjectDefaults(project!.path);
+    try { validateRemoteDefaultsPatch(input.patch, defaults); }
+    catch (error) { return refused('invalid_defaults', error instanceof Error ? error.message : 'Invalid project defaults.'); }
+    preview = { project, current: defaults, changes: input.patch };
+  } else if (operation === 'cancel-import') {
+    if (typeof input.importId !== 'string' || input.importId.length > 200 || typeof input.destination !== 'string' || input.destination.length > 4096) return refused('invalid_import', 'Name the exact import receipt and destination.');
+    const listed = await listProjectImportsForUser();
+    if (listed.ok === false) return refused(listed.reason, listed.message);
+    const receipt = listed.value.find(item => item.id === input.importId && item.plan.destination === input.destination);
+    if (!receipt) return refused('import_not_found', 'No matching import receipt and exact destination are recorded on this computer.');
+    targetPath = receipt.plan.destination;
+    preview = { importId: receipt.id, destination: receipt.plan.destination, url: receipt.plan.url, effect: 'Request cancellation of this import only. Preserve created files and registrations.' };
   } else {
     for (const field of ['color', 'orchestrator'] as const) if (input[field] !== undefined && !(field === 'orchestrator' && input[field] === null) && typeof input[field] !== 'string') return refused('invalid_settings', `${field} must be a string.`);
     if (input.color !== undefined && !AGENT_COLORS.some(color => color.id === input.color)) return refused('invalid_color', 'Choose a project palette color.');
@@ -59,7 +87,7 @@ export async function manageRemoteProject(principal: AnnexPrincipal, operation: 
   }
   const actor = getDispatcherAgentId() ?? 'annex-project-management';
   const grants = grantsFromFacts(actor, { dispatcher: true, helper: false, orchestrates: false, crossProject: false });
-  const actions: GrantAction[] = operation === 'add' ? ['project.add'] : operation === 'close' ? ['project.remove'] : [ ...(Object.keys(input).some(k => ['displayName', 'color', 'icon'].includes(k)) ? ['project.display' as const] : []), ...(input.orchestrator !== undefined ? ['project.configure' as const] : []) ];
+  const actions: GrantAction[] = operation === 'add' || operation === 'cancel-import' ? ['project.add'] : operation === 'close' ? ['project.remove'] : operation === 'reset' ? ['project.remove', 'project.configure'] : operation === 'save-defaults' ? ['project.configure'] : [ ...(Object.keys(input).some(k => ['displayName', 'color', 'icon'].includes(k)) ? ['project.display' as const] : []), ...(input.orchestrator !== undefined ? ['project.configure' as const] : []) ];
   const asks: GrantAction[] = [];
   for (const action of actions) {
     const decision = evaluateGrant({ caller: { kind: 'agent', agentId: actor, projectPath: getDispatcherPath() }, action, target: { kind: 'project', projectPath: targetPath } }, grants);
@@ -105,6 +133,22 @@ export async function manageRemoteProject(principal: AnnexPrincipal, operation: 
       return completed({ status: 'completed', computer, project: (await projects.list()).find(p => p.id === result.project.id), message: !result.created ? 'Already registered.' : result.gitignore === 'failed' ? 'Project added; .gitignore update failed.' : 'Project added.' });
     }
     if (operation === 'close') { await projects.remove(projectId!); return completed({ status: 'completed', computer, message: 'Project closed. Files and agents are untouched; re-add the folder to restore it.' }); }
+    if (operation === 'reset') {
+      // Recheck the reviewed filesystem immediately before the local reset effect.
+      if ((await previewProjectReset(project!)).digest !== input.expectedDigest) return refused('preview_changed', 'The reset preview changed. Reload and review again.');
+      if (!authorized()) return refused('authorization_revoked', 'This device is no longer authorized.');
+      await resetProjectDirectory(project!.path); await projects.remove(projectId!);
+      return completed({ status: 'completed', computer, message: 'Project reset: .clubhouse was deleted and the registration closed.' });
+    }
+    if (operation === 'save-defaults') {
+      await saveRemoteProjectDefaults(project!.path, input.patch as Record<string, unknown>, defaults!);
+      return completed({ status: 'completed', computer, defaults: await readRemoteProjectDefaults(project!.path), message: 'Project defaults saved on the receiving computer.' });
+    }
+    if (operation === 'cancel-import') {
+      const cancellation = await cancelProjectImportForUser(String(input.importId), String(input.destination));
+      if (cancellation.ok === false) return refused(cancellation.reason, cancellation.message);
+      return completed({ status: 'completed', computer, importCancellation: cancellation.value, message: cancellation.value.status === 'cancellation_requested' ? 'Cancellation requested. Read import progress for the final outcome; created files are preserved.' : 'This import is no longer running; existing files are preserved.' });
+    }
     const changes: Record<string, string | undefined> = {};
     for (const field of ['displayName', 'color', 'orchestrator']) if (input[field] !== undefined) changes[field] = input[field] === null ? undefined : String(input[field]).trim();
     if (typeof input.icon === 'string') changes.icon = await projects.saveCroppedIcon(projectId!, input.icon);

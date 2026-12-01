@@ -2948,9 +2948,10 @@ export async function requestProjectManagement(machine: string, operation: impor
   const computer = satelliteFor(machine)?.alias ?? machine;
   const projectId = typeof input.projectId === 'string' ? input.projectId : '';
   const { projectId: _projectId, ...body } = input;
-  const route = operation === 'add' ? 'add' : `${encodeURIComponent(projectId)}/${operation === 'preview' ? 'close-preview' : operation === 'update' ? 'settings' : operation}`;
+  const route = operation === 'add' ? 'add' : operation === 'imports' ? 'imports' : operation === 'cancel-import' ? 'imports/cancel' : `${encodeURIComponent(projectId)}/${operation === 'preview' ? 'close-preview' : operation === 'update' ? 'settings' : operation === 'save-defaults' ? 'defaults' : operation}`;
+  const readOnly = ['preview', 'settings', 'defaults', 'reset-preview', 'imports'].includes(operation);
   try {
-    const response = await satelliteJson(machine, operation === 'preview' || operation === 'settings' ? 'GET' : 'POST', `/api/v1/mobile/projects/${route}`, operation === 'preview' || operation === 'settings' ? undefined : body);
+    const response = await satelliteJson(machine, readOnly ? 'GET' : 'POST', `/api/v1/mobile/projects/${route}`, readOnly ? undefined : body);
     if (response.status === 404 || response.status === 405) return { status: 'unavailable', computer, message: `Not available on ${computer} (older version).` };
     const result = response.body as import('../../shared/remote-project-management').ProjectManagementResult;
     if (result && ['completed', 'queued', 'needs_approval', 'refused', 'indeterminate'].includes(result.status) && typeof result.computer === 'string') return result;

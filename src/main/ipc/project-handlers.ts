@@ -1,8 +1,8 @@
+import { resetProjectDirectory } from '../services/project-maintenance';
 import { hydrateProjectLinks, changeProjectLinks, projectLinksStore } from '../services/project-links-store';
 import { getHandoffTransferBounds, setHandoffTransferBounds } from '../services/handoff-transfer-settings';
 import { getHandoffSecretSettings, setHandoffSecretSettings } from '../services/handoff-secret-settings';
 import { HANDOFF_SECRET_MAX_PATHS } from '../../shared/handoff-secret-settings';
-import { auditChanged, projectAuditTarget } from '../services/settings-audit';
 import { ipcMain, dialog, BrowserWindow } from 'electron';
 import { execSync } from 'child_process';
 import * as fsp from 'fs/promises';
@@ -195,23 +195,9 @@ export function registerProjectHandlers(): void {
 
   ipcMain.handle(IPC.PROJECT.RESET_PROJECT, withValidatedArgs([stringArg()], async (_event, projectPath: string): Promise<boolean> => {
     await assertAllowedPath(projectPath);
-    await auditChanged('project', 'project.reset', projectAuditTarget(projectPath as string));
-    const clubhouseDir = path.join(projectPath, '.clubhouse');
-    try {
-      await fsp.access(clubhouseDir);
-    } catch {
-      return true; // Directory does not exist — nothing to reset
-    }
-    try {
-      appLog('core:project', 'warn', 'Resetting project .clubhouse directory', {
-        meta: { projectPath },
-      });
-      await fsp.rm(clubhouseDir, { recursive: true, force: true });
-      return true;
-    } catch (err) {
-      appLog('core:project', 'error', 'Failed to reset project directory', {
-        meta: { projectPath, error: err instanceof Error ? err.message : String(err) },
-      });
+    try { await resetProjectDirectory(projectPath); return true; }
+    catch (err) {
+      appLog('core:project', 'error', 'Failed to reset project directory', { meta: { projectPath, error: err instanceof Error ? err.message : String(err) } });
       return false;
     }
   }));
