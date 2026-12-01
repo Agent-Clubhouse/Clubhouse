@@ -68,13 +68,6 @@
       "file": "researcher.md"
     },
     {
-      "id": "builtin-block-code-reviewer",
-      "name": "Code reviewer",
-      "description": "Adversarial review of changes.",
-      "file": "code-reviewer.md",
-      "retired": true
-    },
-    {
       "id": "builtin-block-helper",
       "name": "Helper",
       "description": "Does one task for the agent that started it, then reports back.",
@@ -142,14 +135,6 @@
       "skillName": "post-result",
       "description": "Posts a review verdict or a finished task's outcome as a comment on its pull request on GitHub or Azure DevOps, starting with Approve or Reject. Use when you reviewed a pull request, or finished work that has one.",
       "file": "skills/post-result-pr/SKILL.md"
-    },
-    {
-      "id": "builtin-skill-post-result",
-      "name": "Post result",
-      "skillName": "post-result",
-      "description": "Delivers a finished result or review verdict to the right place, choosing between the parent agent, the Clubhouse group project board, the pull request and the conversation. Use when a task or review is done and its result needs reporting.",
-      "file": "skills/post-result/SKILL.md",
-      "retired": true
     }
   ],
   "templates": [

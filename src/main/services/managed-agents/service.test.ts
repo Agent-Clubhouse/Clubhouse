@@ -113,10 +113,10 @@ describe('built-ins', () => {
       'Merging', 'Orchestrator', 'Product owner', 'Pull requests', 'Quality assurance', 'Researcher',
     ]);
     expect(blocks.filter((b) => b.retired)).toEqual([]);
-    // The cut ones are in the manifest, retired, so an install that had them can turn them into copies.
-    // Ones no released build installed are removed (#3958).
-    expect(BUILTIN_MANIFEST.blocks.filter((b) => b.retired).map((b) => b.id)).toEqual([BUILTIN_BLOCK_IDS.reviewer]);
-    for (const id of ['builtin-block-project-manager', 'builtin-block-developer-full-merge', 'builtin-block-developer-no-merge']) {
+    // A cut block stays in the manifest, retired, while an install that had it may still need a copy (D99).
+    // The ones no released build installed are removed (#3958, D257, D258).
+    expect(BUILTIN_MANIFEST.blocks.filter((b) => b.retired)).toEqual([]);
+    for (const id of ['builtin-block-project-manager', 'builtin-block-developer-full-merge', 'builtin-block-developer-no-merge', 'builtin-block-code-reviewer']) {
       expect(BUILTIN_MANIFEST.blocks.map((b) => b.id), id).not.toContain(id);
     }
     const templates = await user(() => service.listTemplates());
@@ -155,9 +155,10 @@ describe('built-ins', () => {
     expect(skills.filter(isListed).map((p) => p.name)).toEqual([
       'Build', 'Lint', 'Post result to parent', 'Post result to the board', 'Post result to the pull request', 'Test', 'Validate',
     ]);
-    // The generic Post result was cut: retired in the manifest, not installed (D99).
+    // The generic Post result was cut before any release, so it is removed (D258).
     expect(skills.filter((p) => p.retired)).toEqual([]);
-    expect(BUILTIN_MANIFEST.skills.filter((sk) => sk.retired).map((sk) => sk.id)).toEqual([BUILTIN_SKILL_IDS.postResult]);
+    expect(BUILTIN_MANIFEST.skills.filter((sk) => sk.retired)).toEqual([]);
+    expect(BUILTIN_MANIFEST.skills.map((sk) => sk.id)).not.toContain('builtin-skill-post-result');
     const validate = await user(() => service.getPart(BUILTIN_SKILL_IDS.validate));
     expect(validate).toMatchObject({ builtin: true, kind: 'skill' });
     expect(validate.description).not.toBe('');
@@ -205,7 +206,7 @@ describe('built-ins', () => {
 
   it('gives each QA template exactly one post-result variant, the one for where it reports (#2902)', async () => {
     const S = BUILTIN_SKILL_IDS;
-    const variants = new Set<string>([S.postResult, S.postResultParent, S.postResultBoard, S.postResultPr]);
+    const variants = new Set<string>(['builtin-skill-post-result', S.postResultParent, S.postResultBoard, S.postResultPr]);
     const want: Record<string, string> = {
       'builtin-template-quality-assurance': S.postResultPr,
       'builtin-template-qa-group-project': S.postResultBoard,

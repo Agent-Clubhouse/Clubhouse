@@ -292,11 +292,11 @@ describe('builder tools for the Dispatcher (#2900)', () => {
   it('has no retired built-ins: they are not installed, and nothing lists them (D99)', async () => {
     const parts = (await call('list_agent_parts', { kind: 'block' })).json as Array<{ id: string }>;
     expect(parts.map((p) => p.id)).toContain(BUILTIN_BLOCK_IDS.identity);
-    expect(parts.map((p) => p.id)).not.toContain(BUILTIN_BLOCK_IDS.reviewer);
+    expect(parts.map((p) => p.id)).not.toContain('builtin-block-code-reviewer');
     const templates = (await call('list_agent_templates', {})).json as Array<{ id: string }>;
     expect(templates.map((t) => t.id)).toContain('builtin-template-product-owner');
     expect(templates.map((t) => t.id)).not.toContain('builtin-template-project-manager');
-    expect((await call('get_agent_part', { id: BUILTIN_BLOCK_IDS.reviewer })).isError).toBe(true);
+    expect((await call('get_agent_part', { id: 'builtin-block-code-reviewer' })).isError).toBe(true);
   });
 
   it('refuses to edit a built-in, and sets a managed agent\'s setup', async () => {

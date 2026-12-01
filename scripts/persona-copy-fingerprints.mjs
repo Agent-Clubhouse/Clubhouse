@@ -36,7 +36,7 @@ export const PERSONA_SOURCES = {
   'executor-merge': { name: 'Executor (Full Merge)', files: ['src/renderer/features/personas/executor-merge.md', 'src/main/services/managed-agents/legacy-persona-text/developer-full-merge.md'] },
   'executor-pr-only': { name: 'Executor (PR Only)', files: ['src/renderer/features/personas/executor-pr-only.md', 'src/main/services/managed-agents/legacy-persona-text/developer-no-merge.md'] },
   'researcher': { name: 'Researcher', files: ['src/renderer/features/personas/researcher.md', 'src/main/services/managed-agents/builtin-text/researcher.md'] },
-  'judge': { name: 'Judge', files: ['src/renderer/features/personas/judge.md', 'src/main/services/managed-agents/builtin-text/code-reviewer.md'] },
+  'judge': { name: 'Judge', files: ['src/renderer/features/personas/judge.md', 'src/main/services/managed-agents/legacy-persona-text/code-reviewer.md'] },
   'workhorse': { name: 'Workhorse', files: ['src/renderer/features/personas/workhorse.md', 'src/main/services/managed-agents/builtin-text/helper.md'] },
   'ui-lead': { name: 'UI/Design Lead', files: ['src/renderer/features/personas/ui-lead.md', 'src/main/services/managed-agents/legacy-persona-text/ui-lead.md'] },
   'quality-auditor': { name: 'Quality Auditor', files: ['src/renderer/features/personas/quality-auditor.md', 'src/main/services/managed-agents/legacy-persona-text/quality-auditor.md'] },
