@@ -1,3 +1,4 @@
+import { initializeMarketplaceHostBridge } from './marketplace-host-bridge';
 import type { PluginContext, PluginModule, PluginManifest, PluginRegistryEntry, PluginThemeDeclaration } from '../../shared/plugin-types';
 import { PERMISSION_RISK_LEVELS } from '../../shared/plugin-types';
 import type { ThemeDefinition, ThemeColors, HljsColors, TerminalColors, ThemeFonts, ThemeGradients } from '../../shared/types';
@@ -244,6 +245,7 @@ export function getBuiltinProjectPluginIds(experimentalFlags: ExperimentalFlags 
 }
 
 export async function initializePluginSystem(): Promise<void> {
+  initializeMarketplaceHostBridge();
   const store = usePluginStore.getState();
 
   // Main decides safe mode at startup (crash-loop dialog or --safe-mode).

@@ -4,6 +4,13 @@ import { PluginMarketplaceDialog } from './PluginMarketplaceDialog';
 import { usePluginStore } from '../../plugins/plugin-store';
 import { DEPRECATED_PLUGIN_API_VERSIONS, type MarketplaceFetchResult } from '../../../shared/marketplace-types';
 
+// Isolate marketplace flows from unrelated widget/chat activation imports; real refreshCommunityPlugins still runs.
+vi.mock('../../plugins/plugin-api-factory', () => ({ createPluginAPI: vi.fn(), computeWorkspaceRoot: vi.fn() }));
+vi.mock('../../plugins/builtin', () => ({ getBuiltinPlugins: vi.fn(() => []), getDefaultEnabledIds: vi.fn(() => []) }));
+
+const hostFixture = vi.hoisted(() => ({ satellites: [] as Array<{ fingerprint: string; alias: string; state: string }> }));
+vi.mock('../../stores/annexClientStore', () => ({ useAnnexClientStore: (select: (value: typeof hostFixture) => unknown) => select(hostFixture) }));
+
 const sampleResult: MarketplaceFetchResult = {
   registry: {
     version: 1,
@@ -81,6 +88,7 @@ const sampleResult: MarketplaceFetchResult = {
 };
 
 beforeEach(() => {
+  hostFixture.satellites = [];
   usePluginStore.setState({
     plugins: {},
     projectEnabled: {},
@@ -395,5 +403,74 @@ describe('PluginMarketplaceDialog', () => {
     await waitFor(() => {
       expect(screen.getByText('Integrity check failed')).toBeInTheDocument();
     });
+  });
+});
+
+describe('selected-host marketplace from the real dialog entry', () => {
+  let hostA: string; let hostB: string;
+  const catalog = (name = 'Host plugin') => ({ protocol: 1 as const, warnings: [], installedPlugins: [], entries: [{ id: 'fixture-plugin', name, description: 'Host catalog entry', author: 'Host author', version: '2.0.0', api: 0.9, size: 100, permissions: ['storage'], source: 'Official', installedVersion: '1.0.0', warnings: ['pending-permissions' as const], review: 'host-resolved-review', action: 'update' as const }] });
+  beforeEach(() => {
+    hostA = `host-a-${crypto.randomUUID()}`; hostB = `host-b-${crypto.randomUUID()}`;
+    hostFixture.satellites = [{ fingerprint: hostA, alias: 'Machine A', state: 'connected' }, { fingerprint: hostB, alias: 'Machine B', state: 'connected' }];
+    window.clubhouse.marketplace.fetchRegistry = vi.fn(async () => sampleResult);
+    window.clubhouse.marketplace.installPlugin = vi.fn(async () => ({ success: true }));
+    window.clubhouse.annexClient.marketplaceCatalog = vi.fn(async () => catalog());
+    window.clubhouse.annexClient.marketplaceSubmit = vi.fn(async (_host, input) => ({ operation: input.operation, pluginId: 'fixture-plugin', version: '2.0.0', state: 'installed', phase: 'complete', warnings: ['pending-permissions'] }));
+    window.clubhouse.annexClient.marketplaceStatus = vi.fn();
+  });
+  function openHost(host: string) {
+    render(<PluginMarketplaceDialog onClose={vi.fn()} />);
+    fireEvent.change(screen.getByLabelText('Marketplace computer'), { target: { value: host } });
+  }
+  it('shows host warnings/review and sends the human click to that host without controller-local effects', async () => {
+    openHost(hostA);
+    expect(await screen.findByText('Host plugin · 2.0.0 · Official · by Host author')).toBeInTheDocument();
+    expect(screen.getByText('New permissions are pending approval on the host.')).toBeInTheDocument();
+    expect(screen.getByText('View permissions (1)')).toBeInTheDocument();
+    fireEvent.click(screen.getByRole('button', { name: 'Update to 2.0.0' }));
+    await waitFor(() => expect(window.clubhouse.annexClient.marketplaceSubmit).toHaveBeenCalledOnce());
+    expect(window.clubhouse.annexClient.marketplaceSubmit).toHaveBeenCalledWith(hostA, { operation: expect.any(String), review: 'host-resolved-review' });
+    expect(await screen.findByText('Machine A: installed')).toBeInTheDocument();
+    expect(window.clubhouse.marketplace.installPlugin).not.toHaveBeenCalled();
+  });
+  it('ignores a late old-host catalog when the human switches computers', async () => {
+    let finish!: (value: ReturnType<typeof catalog>) => void;
+    vi.mocked(window.clubhouse.annexClient.marketplaceCatalog).mockImplementation(host => host === hostA ? new Promise(resolve => { finish = resolve; }) : Promise.resolve(catalog('Machine B plugin')));
+    openHost(hostA);
+    fireEvent.change(screen.getByLabelText('Marketplace computer'), { target: { value: hostB } });
+    expect(await screen.findByText('Machine B plugin · 2.0.0 · Official · by Host author')).toBeInTheDocument();
+    finish(catalog('Old Machine A plugin'));
+    await waitFor(() => expect(screen.queryByText(/Old Machine A plugin/)).toBeNull());
+    fireEvent.click(screen.getByRole('button', { name: 'Update to 2.0.0' }));
+    await waitFor(() => expect(window.clubhouse.annexClient.marketplaceSubmit).toHaveBeenCalledWith(hostB, expect.anything()));
+  });
+  it('deduplicates clicks and queries a lost submission outcome without any automatic resubmission', async () => {
+    let reject!: (error: Error) => void;
+    vi.mocked(window.clubhouse.annexClient.marketplaceSubmit).mockImplementation(() => new Promise((_resolve, fail) => { reject = fail; }));
+    openHost(hostA); const button = await screen.findByRole('button', { name: 'Update to 2.0.0' });
+    fireEvent.click(button); fireEvent.click(button);
+    expect(window.clubhouse.annexClient.marketplaceSubmit).toHaveBeenCalledOnce();
+    reject(new Error('Connection closed after submission'));
+    expect(await screen.findByText('Machine A: outcome unconfirmed. No install was resubmitted.')).toBeInTheDocument();
+    const input = vi.mocked(window.clubhouse.annexClient.marketplaceSubmit).mock.calls[0][1];
+    vi.mocked(window.clubhouse.annexClient.marketplaceStatus).mockResolvedValue({ operation: input.operation, pluginId: 'fixture-plugin', version: '2.0.0', state: 'installed', phase: 'complete', warnings: [] });
+    fireEvent.click(screen.getByRole('button', { name: 'Check outcome on Machine A' }));
+    expect(await screen.findByText('Machine A: installed')).toBeInTheDocument();
+    expect(window.clubhouse.annexClient.marketplaceStatus).toHaveBeenCalledWith(hostA, input.operation);
+    expect(window.clubhouse.annexClient.marketplaceSubmit).toHaveBeenCalledOnce();
+  });
+  it('surfaces stale host review without resubmitting', async () => {
+    vi.mocked(window.clubhouse.annexClient.marketplaceSubmit).mockRejectedValue(new Error('marketplace_review_expired'));
+    openHost(hostA); fireEvent.click(await screen.findByRole('button', { name: 'Update to 2.0.0' }));
+    expect(await screen.findByText(/Host refused the reviewed action/)).toBeInTheDocument();
+    expect(window.clubhouse.annexClient.marketplaceSubmit).toHaveBeenCalledOnce();
+  });
+  it('shows host-reported progress and failure rather than controller-local success', async () => {
+    vi.mocked(window.clubhouse.annexClient.marketplaceSubmit).mockImplementation(async (_host, input) => ({ operation: input.operation, pluginId: 'fixture-plugin', version: '2.0.0', state: 'running', phase: 'downloading', warnings: [] }));
+    vi.mocked(window.clubhouse.annexClient.marketplaceStatus).mockImplementation(async (_host, operation) => ({ operation, pluginId: 'fixture-plugin', version: '2.0.0', state: 'failed', phase: 'complete', warnings: [], error: 'marketplace_install_failed' }));
+    openHost(hostA); fireEvent.click(await screen.findByRole('button', { name: 'Update to 2.0.0' }));
+    expect(await screen.findByText('Machine A: downloading…')).toBeInTheDocument();
+    expect(await screen.findByText('Machine A: failed')).toBeInTheDocument();
+    expect(window.clubhouse.marketplace.installPlugin).not.toHaveBeenCalled();
   });
 });

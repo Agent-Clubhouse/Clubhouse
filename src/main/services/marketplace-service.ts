@@ -1,3 +1,5 @@
+import * as fs from 'fs';
+import { validateManifest } from '../../shared/manifest-validator';
 import * as fsp from 'fs/promises';
 import * as path from 'path';
 import * as crypto from 'crypto';
@@ -257,24 +259,46 @@ interface InstallTrack {
   bytes: number;
 }
 
+export interface MarketplaceInstallExecution {
+  check(): void;
+  progress?(phase: 'downloading' | 'verifying' | 'extracting' | 'installing'): void;
+  expected: { api: number; permissions: string[]; installedIdentity: string | null };
+}
+const installLocks = new Map<string, Promise<unknown>>();
+/** Public manifest identity only, read on the host; never accepts renderer paths. */
+export function installedPluginIdentity(pluginId: string): string | null {
+  const dir = resolvePluginInstallDir(getCommunityPluginsDir(), pluginId);
+  try { return crypto.createHash('sha256').update(JSON.stringify(JSON.parse(fs.readFileSync(path.join(dir, 'manifest.json'), 'utf8')))).digest('hex'); }
+  catch (error) {
+    if ((error as NodeJS.ErrnoException).code === 'ENOENT' && !fs.existsSync(dir)) return null;
+    throw new Error('installed_plugin_identity_unavailable');
+  }
+}
+
 /**
  * Install a marketplace plugin, measured as `clubhouse.plugin.install`
  * (spec §4.11): the failure stage and download size bucket, never the id
  * (hashed) or the asset URL.
  */
-export async function installPlugin(req: MarketplaceInstallRequest): Promise<MarketplaceInstallResult> {
+export async function installPlugin(req: MarketplaceInstallRequest, execution?: MarketplaceInstallExecution): Promise<MarketplaceInstallResult> {
+  const before = installLocks.get(req.pluginId) ?? Promise.resolve();
+  const work = before.catch(() => {}).then(() => installPluginMeasured(req, execution));
+  installLocks.set(req.pluginId, work);
+  try { return await work; } finally { if (installLocks.get(req.pluginId) === work) installLocks.delete(req.pluginId); }
+}
+async function installPluginMeasured(req: MarketplaceInstallRequest, execution?: MarketplaceInstallExecution): Promise<MarketplaceInstallResult> {
   const track: InstallTrack = { stage: 'invalid_id', bytes: 0 };
   return tel.flow('clubhouse.plugin.install', {
     attrs: [ATTR.pluginRef('other'), ATTR.pluginIdHash(req.pluginId), ATTR.pluginOrigin('marketplace')],
   }, async (span) => {
-    const result = await installPluginNow(req, track);
+    const result = await installPluginNow(req, track, execution);
     if (track.bytes > 0) span.set(ATTR.sizeBucket(byteSizeBucket(track.bytes)));
     if (!result.success) span.set(ATTR.installFailureStage(track.stage));
     return result;
   }, { classify: (r) => (r.success ? 'ok' : { error: 'install_failed' }) });
 }
 
-async function installPluginNow(req: MarketplaceInstallRequest, track: InstallTrack): Promise<MarketplaceInstallResult> {
+async function installPluginNow(req: MarketplaceInstallRequest, track: InstallTrack, execution?: MarketplaceInstallExecution): Promise<MarketplaceInstallResult> {
   const { pluginId, assetUrl, sha256 } = req;
 
   const pluginsDir = getCommunityPluginsDir();
@@ -286,6 +310,9 @@ async function installPluginNow(req: MarketplaceInstallRequest, track: InstallTr
     appLog('marketplace', 'error', `Refusing to install plugin: ${message}`);
     return { success: false, error: message };
   }
+
+  execution?.check();
+  if (execution && installedPluginIdentity(pluginId) !== execution.expected.installedIdentity) return { success: false, error: 'stale_installed_plugin' };
 
   appLog('marketplace', 'info', `Installing plugin: ${pluginId} from ${assetUrl}`);
 
@@ -305,6 +332,7 @@ async function installPluginNow(req: MarketplaceInstallRequest, track: InstallTr
   let preserveStaging = false;
 
   try {
+    execution?.check(); execution?.progress?.('downloading');
     // 1. Download the zip
     track.stage = 'download_http';
     const res = await fetch(assetUrl, { signal: AbortSignal.timeout(DOWNLOAD_TIMEOUT_MS) });
@@ -314,6 +342,7 @@ async function installPluginNow(req: MarketplaceInstallRequest, track: InstallTr
     const buffer = Buffer.from(await res.arrayBuffer());
     track.bytes = buffer.length;
 
+    execution?.check(); execution?.progress?.('verifying');
     // 2. Verify SHA-256
     track.stage = 'integrity';
     const hash = crypto.createHash('sha256').update(buffer).digest('hex');
@@ -321,6 +350,7 @@ async function installPluginNow(req: MarketplaceInstallRequest, track: InstallTr
       return { success: false, error: `Integrity check failed: expected ${sha256}, got ${hash}` };
     }
 
+    execution?.check(); execution?.progress?.('extracting');
     // 3. Write zip to the staging directory
     track.stage = 'extract';
     await fsp.writeFile(tmpZipPath, buffer);
@@ -352,6 +382,14 @@ async function installPluginNow(req: MarketplaceInstallRequest, track: InstallTr
       return { success: false, error: 'Downloaded plugin does not contain a manifest.json' };
     }
 
+    if (execution) {
+      const raw = JSON.parse(await fsp.readFile(path.join(extractDir, 'manifest.json'), 'utf8'));
+      const checked = validateManifest(raw);
+      if (!checked.valid || !checked.manifest || checked.manifest.id !== pluginId || checked.manifest.version !== req.version || checked.manifest.engine?.api !== execution.expected.api || JSON.stringify([...(checked.manifest.permissions ?? [])].sort()) !== JSON.stringify([...execution.expected.permissions].sort())) return { success: false, error: 'reviewed_artifact_manifest_mismatch' };
+      execution.check();
+      if (installedPluginIdentity(pluginId) !== execution.expected.installedIdentity) return { success: false, error: 'stale_installed_plugin' };
+    }
+    execution?.progress?.('installing');
     // 7. Write .marketplace marker so the client knows this was installed from the marketplace
     track.stage = 'swap';
     await fsp.writeFile(path.join(extractDir, '.marketplace'), '', 'utf-8');
@@ -359,6 +397,8 @@ async function installPluginNow(req: MarketplaceInstallRequest, track: InstallTr
     // 8. Swap into place: move the old install aside, move the new one in,
     //    and restore the old one if the second move fails.
     let hadPrevious = false;
+    execution?.check();
+    if (execution && installedPluginIdentity(pluginId) !== execution.expected.installedIdentity) return { success: false, error: 'stale_installed_plugin' };
     try {
       await fsp.rename(pluginDir, backupDir);
       hadPrevious = true;
@@ -366,6 +406,7 @@ async function installPluginNow(req: MarketplaceInstallRequest, track: InstallTr
       if (!isErrnoCode(err, 'ENOENT')) throw err;
     }
     try {
+      execution?.check();
       await fsp.rename(extractDir, pluginDir);
     } catch (err: unknown) {
       if (hadPrevious) {

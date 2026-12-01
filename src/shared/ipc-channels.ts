@@ -495,6 +495,10 @@ export const IPC = {
     POPOUTS_CHANGED: 'window:popouts-changed',
   },
   MARKETPLACE: {
+    HOST_READY: 'marketplace:host-ready',
+    HOST_CLAIM: 'marketplace:host-claim',
+    HOST_TASK: 'marketplace:host-task',
+    HOST_REPLY: 'marketplace:host-reply',
     FETCH_REGISTRY: 'marketplace:fetch-registry',
     INSTALL_PLUGIN: 'marketplace:install-plugin',
     CHECK_PLUGIN_UPDATES: 'marketplace:check-plugin-updates',
@@ -534,6 +538,7 @@ export const IPC = {
     PURGE_SERVER_CONFIG: 'annex:purge-server-config',
   },
   ANNEX_CLIENT: {
+    MARKETPLACE: 'annex-client:marketplace',
     GET_SATELLITES: 'annex-client:get-satellites',
     CONNECT: 'annex-client:connect',
     DISCONNECT: 'annex-client:disconnect',
