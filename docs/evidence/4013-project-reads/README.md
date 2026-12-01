@@ -18,7 +18,7 @@ The source retains its local group, catalog grant and exact consumed Ask scope, 
 
 2. **Authenticated, cancellable, non-retained GET.** The only catalog route is `GET /api/v1/network/agent-project-catalog?callerId=...&sender=...&receiver=...`. It accepts exactly those bounded caller/original-publication fields, derives the computer from authentication, and fixes the operation to list_projects with no model tool/role/target arguments. It sends `Cache-Control: no-store`. The pinned client uses existing GET transport semantics, a 10-second bound, AbortSignal and a 512 KiB byte cap. Catalog dispatch is removed from mutation POST /network/agent-call; hand-crafted catalog POSTs refuse. Ordinary mutation transport/replay is unchanged. No production annex-control change is made.
 
-Existing reverse GET runRead ends/cuts off on cancellation and retains no result by ID. Real route/control fixtures verify deferred metadata cancellation, discarded continuation, then the same ID after policy or registration retirement. Completed GETs with the same ID also read afresh after retirement. No old private response, metadata continuation after retirement, replay or local fallback occurs. Direct loopback HTTP cancellation and policy/registry/pin retirement during serialization expose no partial private bytes. Only generated loopback TLS identities, actual route/control/catalog/primary-reader code and mocked policy/metadata leaves are exercised; there are no live devices, agent effects or OS preference changes.
+Existing reverse GET runRead ends/cuts off on cancellation and retains no result by ID. Real route/control fixtures verify deferred metadata cancellation, discarded continuation, then the same ID after policy or registration retirement. Completed GETs with the same ID also read afresh after retirement. No old private response, subsequent metadata probe, replay or local fallback occurs after retirement. An already-running metadata leaf may settle after cancellation; its result is discarded before further reads or serialization. Direct loopback HTTP cancellation and policy/registry/pin retirement during serialization expose no partial private bytes. Only generated loopback TLS identities, actual route/control/catalog/primary-reader code and mocked policy/metadata leaves are exercised; there are no live devices, agent effects or OS preference changes.
 
 ## Exact proof
 
@@ -41,6 +41,8 @@ vitest run --project main src/main/services/annex-server.test.ts src/main/servic
 vitest run --project main src/main/services/annex-control.test.ts --maxWorkers=1 -t 'reads are not remembered: the same id runs again|a request cancelled on the requester still runs to its end|the same id with a different request is a conflict|a retry while the original is still running waits for it'
 vitest run --project main src/main/telemetry/annex-telemetry.test.ts --maxWorkers=1 -t 'covers every satellite route with a registered template'
 ```
+
+The combined two-finding focus also passed **20** cases (1248 filtered) on evidence-only head `943b6479e42f06fb25f3178b27a4e1554c3ca55b`; see correction-focused.txt. The product bytes are unchanged from ba3f0db50.
 
 Prior checkpoint logs remain immutable historical evidence: 444 at e996e9545, 445 at 66091b8a7, 34 focused at 193713632. The earlier POST transport described by those checkpoints is superseded by the GET correction above, not current behavior.
 
