@@ -22,6 +22,8 @@ export interface PatchRemovalOptions {
   current(): void;
   /** Must be synchronous. Native adapters invoke this immediately before their actual effect. */
   beforeEffect(original: Readonly<OriginalPatchRemovalTarget>): void;
+  /** Opt-in original branch/ref and metadata fence, distinct from a source path already observed gone. */
+  beforeBranch?(original: Readonly<OriginalPatchRemovalTarget>): void;
   /** Metadata-only transition; permits later membership writes only for observed original removal. */
   observed(original: Readonly<OriginalPatchRemovalTarget>): void;
   /** Main-owned reviewed membership scope, including the intended cross-project helper rows. */
@@ -145,6 +147,7 @@ export function selectedPatchRemoval(projectPath: string, agent: DurableAgentCon
   const current = () => { if (!scope.active) throw new Error('patch_native_admission_retired_or_missing'); scope.current?.(); options.current(); };
   current(); return { original: Object.freeze({ ...original }), current,
     beforeEffect: options.beforeEffect.bind(options), observed: options.observed.bind(options),
+    beforeBranch: options.beforeBranch?.bind(options),
     beforeMembership: options.beforeMembership?.bind(options), report: options.report?.bind(options),
     ...(options.commitMembership && { commitMembership: async (original, target, before, after) => {
       current(); await options.commitMembership!(original, target, before, after); current();

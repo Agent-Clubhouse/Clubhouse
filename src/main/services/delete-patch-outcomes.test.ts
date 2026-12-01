@@ -8,6 +8,7 @@ import { DeletePatchArtifacts, DELETE_PATCH_LIMITS } from './delete-patch-artifa
 import { DeletePatchOutcomes, type PatchOutcomeTarget } from './delete-patch-outcomes';
 import { PatchRemovalProgress, type PatchRemovalProgressReceipt } from './delete-patch-removal';
 import type { DeletePatchOutputSummary, DeletePatchRetainedOutput } from '../../shared/delete-patch-command';
+import type { PatchScopedPublication } from './delete-patch-native-metadata';
 const sha = (bytes: Buffer | string) => createHash('sha256').update(bytes).digest('hex');
 const owner = { host: 'original-host', requester: 'desktop', pairing: 'effective-original' };
 const ref = (index: number) => ({ projectId: index ? 'foreign-project' : 'root-project', agentId: index ? 'helper' : 'root' });
@@ -198,4 +199,31 @@ it('does not adopt a replacement final retention check across awaited preparatio
   const pending = DeletePatchOutcomes.prepare(targets, summary, batch, caller(), ports());
   batch.assertBeforeFirstEffectSync = () => {}; release();
   await expect(pending).rejects.toThrow('original_retention_refused');
+});
+it('projects original publication evidence without private fields and requires it in addition to membership', async () => {
+  const values: PatchScopedPublication[][] = [[{ scope: 0, publication: 'renamed', disk: 'observed', cache: 'accepted', stage: 'removed' }], []];
+  const ledger = await DeletePatchOutcomes.prepare(targets, summary, retained(), caller(), { ...ports(), publications: target => values[target.target.agentId === 'root' ? 0 : 1].map(value => ({ ...value, privatePath: '/must/not/be/projected' })) });
+  finish(ledger, 0); finish(ledger, 1); ledger.settled();
+  const missing = await ledger.reconcile(); expect(missing.state).toBe('partial'); expect(JSON.stringify(missing)).not.toContain('privatePath');
+  values[1] = [{ scope: 0, publication: 'renamed', disk: 'observed', cache: 'accepted', stage: 'removed' }];
+  expect((await ledger.reconcile()).state).toBe('completed');
+  expect((await ledger.reconcile()).targets[0].metadata).toEqual(values[0]);
+});
+it.each(['publication', 'disk', 'cache', 'stage', 'scope'] as const)('does not infer completion with uncertain or invalid metadata %s evidence', async kind => {
+  const value: PatchScopedPublication = { scope: 0, publication: 'renamed', disk: 'observed', cache: 'accepted', stage: 'removed' };
+  if (kind === 'publication') value.publication = 'unknown'; if (kind === 'disk') value.disk = 'unknown';
+  if (kind === 'cache') value.cache = 'not_accepted'; if (kind === 'stage') value.stage = 'retained'; if (kind === 'scope') value.scope = 999;
+  const ledger = await DeletePatchOutcomes.prepare(targets, summary, retained(), caller(), { ...ports(), publications: () => [value] });
+  finish(ledger, 0); finish(ledger, 1); ledger.settled();
+  const observed = await ledger.reconcile(); expect(observed.state).toBe('partial'); expect(observed.targets.every(target => target.removal === 'observed')).toBe(true);
+  if (kind !== 'scope') expect(observed.targets[0].metadata).toEqual([value]); else expect(observed.targets[0].metadata).toEqual([]);
+});
+it('rechecks publication history after the final awaited artifact read, then reconciles by read only', async () => {
+  const values: PatchScopedPublication[] = [{ scope: 0, publication: 'renamed', disk: 'observed', cache: 'accepted', stage: 'removed' }];
+  let reading = false; const status = store.status.bind(store);
+  const ledger = await DeletePatchOutcomes.prepare(targets, summary, retained(), caller(), { membership, publications: () => structuredClone(values),
+    store: { assertAvailable: store.assertAvailable.bind(store), status: async (...args) => { const result = await status(...args); if (reading) values[0].cache = 'unknown'; return result; } } });
+  finish(ledger, 0); finish(ledger, 1); ledger.settled(); reading = true;
+  await expect(ledger.reconcile()).rejects.toThrow('publication_changed');
+  expect((await ledger.reconcile()).state).toBe('partial'); expect(ledger.observations()).toHaveLength(2);
 });

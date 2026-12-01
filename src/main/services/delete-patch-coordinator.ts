@@ -5,10 +5,11 @@ import type { DeletePatchOutputSummary, DeletePatchRetainedOutput } from '../../
 import type { DeletePatchArtifacts, PatchArtifactOwner } from './delete-patch-artifacts';
 import { DeletePatchOutcomes, type PatchOutcomeTarget } from './delete-patch-outcomes';
 import { withPatchRemoval, type OriginalPatchRemovalTarget, type PatchMembershipTarget, type PatchRemovalProgressReceipt } from './delete-patch-removal';
+import type { PatchScopedPublication } from './delete-patch-native-metadata';
 
 type Ref = PatchOutcomeTarget['target'];
 type Reports = readonly PatchRemovalProgressReceipt[];
-interface SourceSequence { assertBeforeEffect(original: Readonly<OriginalPatchRemovalTarget>): void; dispose(): void }
+interface SourceSequence { assertBeforeEffect(original: Readonly<OriginalPatchRemovalTarget>): void; assertRemaining?(): void; dispose(): void }
 interface Retained {
   artifacts: DeletePatchRetainedOutput[];
   assertBeforeFirstEffect(): Promise<void>;
@@ -25,18 +26,21 @@ interface Plan {
   createMembershipReader(summaries: readonly DeletePatchOutputSummary[]): Parameters<typeof DeletePatchOutcomes.prepare>[4]['membership'];
   captureSourceSequence(summaries: readonly DeletePatchOutputSummary[], observations: () => Reports): Promise<SourceSequence>;
 }
+interface Metadata {
+  beforeEffect(target: Readonly<PatchOutcomeTarget>, observations: Reports): void;
+  beforeMembership(target: Readonly<PatchOutcomeTarget>, scope: Readonly<PatchMembershipTarget>, observations: Reports): void;
+  beforeBranch?(target: Readonly<PatchOutcomeTarget>, observations: Reports): void;
+  commit(target: Readonly<PatchOutcomeTarget>, scope: Readonly<PatchMembershipTarget>, before: readonly DurableAgentConfig[], after: readonly DurableAgentConfig[], observations: Reports): Promise<void>;
+  settle(target: Readonly<PatchOutcomeTarget>, observations: Reports): Promise<void>;
+  publications?(target: Readonly<PatchOutcomeTarget>): PatchScopedPublication[];
+  dispose?(): void;
+}
 interface Ports {
   store: Pick<DeletePatchArtifacts, 'status' | 'assertAvailable'>;
   /** Original live mutation admission (deadline/task/pairing/host). Never the now-removed source's existence check. */
   current(): void;
-  metadata: {
-    /** Main-owned, original registry/cache/primary-file witnesses across only receipt-explained transitions. */
-    beforeEffect(target: Readonly<PatchOutcomeTarget>, observations: Reports): void;
-    beforeMembership(target: Readonly<PatchOutcomeTarget>, scope: Readonly<PatchMembershipTarget>, observations: Reports): void;
-    commit(target: Readonly<PatchOutcomeTarget>, scope: Readonly<PatchMembershipTarget>, before: readonly DurableAgentConfig[], after: readonly DurableAgentConfig[], observations: Reports): Promise<void>;
-    /** Await owned persistence, then prove cache AND primary convergence. This is not an automatic retry port. */
-    settle(target: Readonly<PatchOutcomeTarget>, observations: Reports): Promise<void>;
-  };
+  /** Production factory captures original row/cache/primary witnesses only AFTER all-target retention, before native effects. */
+  metadata: Metadata | ((originalMutationCurrent: () => void) => Metadata);
   /** Main-owned local lifecycle entry, invoked exactly once per original target. Fixtures must keep effects inert. */
   run(target: Readonly<PatchOutcomeTarget>): Promise<unknown>;
 }
@@ -65,16 +69,21 @@ export async function prepareDeletePatchCoordinator(plan: Plan, rawSummaries: re
   const order = structuredClone(plan.removalOrder), artifacts = structuredClone(rawRetained.artifacts);
   const beforeFirst = rawRetained.assertBeforeFirstEffect.bind(rawRetained), beforeFirstSync = rawRetained.assertBeforeFirstEffectSync.bind(rawRetained);
   const store = { status: ports.store.status.bind(ports.store), assertAvailable: ports.store.assertAvailable.bind(ports.store) };
-  const metadata = { beforeEffect: ports.metadata.beforeEffect.bind(ports.metadata), beforeMembership: ports.metadata.beforeMembership.bind(ports.metadata),
-    commit: ports.metadata.commit.bind(ports.metadata), settle: ports.metadata.settle.bind(ports.metadata) };
+  const bindMetadata = (value: Metadata): Metadata => ({ beforeEffect: value.beforeEffect.bind(value), beforeMembership: value.beforeMembership.bind(value),
+    beforeBranch: value.beforeBranch?.bind(value), commit: value.commit.bind(value), settle: value.settle.bind(value), publications: value.publications?.bind(value), dispose: value.dispose?.bind(value) });
+  const createMetadata = typeof ports.metadata === 'function' ? ports.metadata.bind(ports) : undefined;
+  let metadata = createMetadata ? undefined : bindMetadata(ports.metadata as Metadata);
+  const publicationProof = !!createMetadata || !!metadata?.publications;
   const run = ports.run.bind(ports), capture = plan.captureSourceSequence.bind(plan), membership = plan.createMembershipReader(summaries);
   if (order.length !== targets.length || new Set(order.map(key)).size !== targets.length || order.some(ref => !targets.some(target => key(target.target) === key(ref)))) fail();
   const retained = { artifacts, assertBeforeFirstEffect: async () => { current(); await beforeFirst(); current(); },
     assertBeforeFirstEffectSync: () => { current(); synchronous(beforeFirstSync); current(); } };
-  const ledger = await DeletePatchOutcomes.prepare(targets, summaries, retained, intent, { store, membership }); current();
+  const ledger = await DeletePatchOutcomes.prepare(targets, summaries, retained, intent, { store, membership,
+    ...(publicationProof && { publications: (target: Readonly<PatchOutcomeTarget>) => metadata?.publications?.(target) ?? [] }) }); current();
   let sequence: SourceSequence | undefined;
-  try { sequence = await capture(summaries, ledger.observations.bind(ledger)); current(); }
-  catch (error) { sequence?.dispose(); throw error; }
+  try { sequence = await capture(summaries, ledger.observations.bind(ledger)); current(); if (createMetadata) metadata = bindMetadata(createMetadata(current)); current(); }
+  catch (error) { sequence?.dispose(); metadata?.dispose?.(); throw error; }
+  const originalMetadata = metadata!;
   const originalSequence = sequence;
   let started = false, closed = false, active: PatchOutcomeTarget | undefined, firstEffect = true;
   const retainedCurrent = () => { current(); for (const output of artifacts) synchronous(() => store.assertAvailable(intent.owner, output.artifact, current)); current(); };
@@ -90,23 +99,28 @@ export async function prepareDeletePatchCoordinator(plan: Plan, rawSummaries: re
         selectedCurrent(); if (!equal(original, selected.original)) fail();
         if (firstEffect) synchronous(beforeFirstSync);
         synchronous(() => originalSequence.assertBeforeEffect(original));
-        synchronous(() => metadata.beforeEffect(structuredClone(selected), ledger.observations()));
+        synchronous(() => originalMetadata.beforeEffect(structuredClone(selected), ledger.observations()));
         selectedCurrent(); firstEffect = false;
       },
       observed(original: Readonly<OriginalPatchRemovalTarget>) { selectedCurrent(); if (!equal(original, selected.original)) fail(); },
+      beforeBranch(original: Readonly<OriginalPatchRemovalTarget>) {
+        selectedCurrent(); if (!equal(original, selected.original) || !originalSequence.assertRemaining || !originalMetadata.beforeBranch) fail();
+        synchronous(() => originalSequence.assertRemaining!());
+        synchronous(() => originalMetadata.beforeBranch!(structuredClone(selected), ledger.observations())); selectedCurrent();
+      },
       beforeMembership(original: Readonly<OriginalPatchRemovalTarget>, scope: Readonly<PatchMembershipTarget>) {
         selectedCurrent();
         const reports = ledger.observations(), report = reports.find(value => equal(value.original, selected.original));
         if (report?.removal?.state !== 'observed' || !equal(original, selected.original)
           || !selected.membership.some(expected => equal({ ...expected, agentIds: [...expected.agentIds].sort() }, { ...scope, agentIds: [...scope.agentIds].sort() }))) fail();
-        synchronous(() => metadata.beforeMembership(structuredClone(selected), structuredClone(scope), reports)); selectedCurrent();
+        synchronous(() => originalMetadata.beforeMembership(structuredClone(selected), structuredClone(scope), reports)); selectedCurrent();
       },
       async commitMembership(original: Readonly<OriginalPatchRemovalTarget>, scope: Readonly<PatchMembershipTarget>, before: readonly DurableAgentConfig[], after: readonly DurableAgentConfig[]) {
         selectedCurrent();
         const reports = ledger.observations(), report = reports.find(value => equal(value.original, selected.original));
         if (!equal(original, selected.original) || report?.removal?.state !== 'observed'
           || !selected.membership.some(expected => equal({ ...expected, agentIds: [...expected.agentIds].sort() }, { ...scope, agentIds: [...scope.agentIds].sort() }))) fail();
-        await metadata.commit(structuredClone(selected), structuredClone(scope), structuredClone(before), structuredClone(after), reports); selectedCurrent();
+        await originalMetadata.commit(structuredClone(selected), structuredClone(scope), structuredClone(before), structuredClone(after), reports); selectedCurrent();
       },
       report: ledger.observer(selected.target),
     };
@@ -122,7 +136,7 @@ export async function prepareDeletePatchCoordinator(plan: Plan, rawSummaries: re
           const report = ledger.observations().find(value => equal(value.original, active!.original));
           if (report?.removal?.state !== 'observed' || report.membership !== 'writes_acknowledged'
             || active.original.branch && !report.branch) break;
-          await metadata.settle(structuredClone(active), ledger.observations()); activeCurrent();
+          await originalMetadata.settle(structuredClone(active), ledger.observations()); activeCurrent();
           // A lifecycle return/cache acknowledgment cannot advance the next destructive target.
           const read = await ledger.reconcile(); activeCurrent();
           const observed = read.targets.find(target => key(target.target) === key(active!.target));
@@ -132,13 +146,13 @@ export async function prepareDeletePatchCoordinator(plan: Plan, rawSummaries: re
         // Keep the original private observations; no retry, fallback to legacy execution or invented success.
         intent.current();
       } finally {
-        active = undefined; closed = true; originalSequence.dispose(); ledger.settled();
+        active = undefined; closed = true; originalSequence.dispose(); originalMetadata.dispose?.(); ledger.settled();
       }
       return ledger.reconcile();
     },
     /** Read-only. A lost response never calls the native port again. */
     reconcile: () => ledger.reconcile(),
     /** Retire an unsubmitted coordinator without losing retained artifacts or original observations. */
-    dispose() { closed = true; originalSequence.dispose(); },
+    dispose() { closed = true; originalSequence.dispose(); originalMetadata.dispose?.(); },
   };
 }

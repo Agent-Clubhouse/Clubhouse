@@ -24,7 +24,8 @@ const target = (id: string): PatchOutcomeTarget => ({ target: { projectId: 'proj
 membership: [{ projectPath: path.join(root, 'project'), agentIds: [id] }] });
 let beforeFirst: ReturnType<typeof vi.fn>, beforeFirstSync: ReturnType<typeof vi.fn>;
 let source: { assertBeforeEffect: ReturnType<typeof vi.fn>; dispose: ReturnType<typeof vi.fn> };
-let plan: Parameters<typeof prepareDeletePatchCoordinator>[0], ports: Parameters<typeof prepareDeletePatchCoordinator>[4];
+let plan: Parameters<typeof prepareDeletePatchCoordinator>[0], ports: Parameters<typeof prepareDeletePatchCoordinator>[4]
+  & { metadata: Extract<Parameters<typeof prepareDeletePatchCoordinator>[4]['metadata'], { beforeEffect: unknown }> };
 const prepare = () => prepareDeletePatchCoordinator(plan, summaries, { artifacts, assertBeforeFirstEffect: beforeFirst, assertBeforeFirstEffectSync: beforeFirstSync }, intent(), ports);
 
 beforeEach(async () => {
@@ -222,4 +223,34 @@ it('retains artifacts and makes no lifecycle call when an unsubmitted coordinato
   const coordinator = await prepare(); coordinator.dispose();
   await expect(coordinator.execute()).rejects.toThrow('admission_refused'); expect(ports.run).not.toHaveBeenCalled();
   expect((await coordinator.reconcile()).artifacts.every(output => output.availability === 'available')).toBe(true);
+});
+it('creates original metadata predicates only after retained outputs and source capture, disposing them before status-only reads', async () => {
+  const dispose = vi.fn(); let created = false;
+  const coordinator = await prepareDeletePatchCoordinator(plan, summaries, { artifacts, assertBeforeFirstEffect: beforeFirst, assertBeforeFirstEffectSync: beforeFirstSync }, intent(), {
+    ...ports, metadata: originalCurrent => {
+      originalCurrent(); expect(events).toContain('capture'); expect(beforeFirst).toHaveBeenCalledOnce(); expect(ports.run).not.toHaveBeenCalled(); created = true;
+      return { ...ports.metadata, dispose, publications: target => metadata.has(target.target.agentId) ? [{ scope: 0, publication: 'renamed', disk: 'observed', cache: 'accepted', stage: 'removed' }] : [] };
+    },
+  });
+  expect(created).toBe(true); expect((await coordinator.execute()).state).toBe('completed'); expect(dispose).toHaveBeenCalledOnce();
+  expect((await coordinator.reconcile()).targets.every(target => target.metadata?.length === 1)).toBe(true); expect(ports.run).toHaveBeenCalledTimes(2);
+});
+it('disposes the original source capture and starts no lifecycle operation if metadata admission refuses', async () => {
+  await expect(prepareDeletePatchCoordinator(plan, summaries, { artifacts, assertBeforeFirstEffect: beforeFirst, assertBeforeFirstEffectSync: beforeFirstSync }, intent(), {
+    ...ports, metadata: () => { throw new Error('pristine_cache_required'); },
+  })).rejects.toThrow('pristine_cache_required');
+  expect(ports.run).not.toHaveBeenCalled(); expect(source.dispose).toHaveBeenCalledOnce();
+});
+it('carries the same remaining-source and original metadata predicates to branch cleanup after observed removal', async () => {
+  const remaining = vi.fn(); Object.assign(source, { assertRemaining: remaining }); ports.metadata.beforeBranch = vi.fn();
+  let captured: PatchRemovalOptions | undefined;
+  ports.run = vi.fn(async target => {
+    captured = selectedPatchRemoval(target.original.projectPath, { id: target.original.agentId, name: 'original', color: 'blue', createdAt: target.original.createdAt,
+      branch: target.original.branch, worktreePath: target.original.path })!;
+    new PatchRemovalProgress(captured).removed({ state: 'observed', gone: true, effects: ['git'] });
+    captured.beforeBranch!(captured.original); throw new Error('inert branch-port stop');
+  });
+  const coordinator = await prepare(); expect((await coordinator.execute()).state).toBe('partial');
+  expect(remaining).toHaveBeenCalledOnce(); expect(ports.metadata.beforeBranch).toHaveBeenCalledOnce();
+  expect(() => captured!.beforeBranch!(captured!.original)).toThrow(); expect(ports.run).toHaveBeenCalledOnce();
 });

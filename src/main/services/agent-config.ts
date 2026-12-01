@@ -3639,7 +3639,9 @@ async function removeAgentWorktree(projectPath: string, agent: DurableAgentConfi
     const outcome = await removeOriginalPatchWorktree(progress.options, patchRemovalEffects(hasGit));
     progress.removed(outcome);
     if (outcome.state !== 'observed') throw new PatchRemovalError(outcome);
-    if (hasGit && branchAgent.branch) await deleteAgentBranch(projectPath, branchAgent, value => { progress.branch(value); }, progress.options.current);
+    if (hasGit && branchAgent.branch) await deleteAgentBranch(projectPath, branchAgent, value => { progress.branch(value); }, () => {
+      progress.options.current(); progress.options.beforeBranch?.(progress.options.original); progress.options.current();
+    });
     return progress.snapshot().branch;
   }
   if (hasGit) {

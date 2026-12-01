@@ -1,9 +1,10 @@
 /** Main-private observation/reconciliation only. This module contains no native execution or effect permit. */
 import { isAbsolute } from 'node:path';
 import { canonical } from '../../shared/canonical';
-import type { DeletePatchOutputSummary, DeletePatchRetainedOutput } from '../../shared/delete-patch-command';
+import type { DeletePatchOutputSummary, DeletePatchRetainedOutput, DeletePatchTargetOutcome } from '../../shared/delete-patch-command';
 import type { OriginalPatchRemovalTarget, PatchMembershipTarget, PatchRemovalProgressReceipt } from './delete-patch-removal';
 import { DELETE_PATCH_LIMITS, type DeletePatchArtifacts, type PatchArtifactOwner } from './delete-patch-artifacts';
+import type { PatchScopedPublication } from './delete-patch-native-metadata';
 
 export interface PatchOutcomeTarget {
   target: { projectId: string; agentId: string };
@@ -26,15 +27,10 @@ interface ReadPorts {
   store: Pick<DeletePatchArtifacts, 'status' | 'assertAvailable'>;
   /** Read both intended live/cache and persisted state; never flush, repair or mutate. */
   membership(target: Readonly<PatchOutcomeTarget>, current: () => void, observations: readonly PatchRemovalProgressReceipt[]): Promise<{ state: PatchMembershipObservation; check(): void }>;
+  /** Original-intent publication evidence only; never invokes a writer or captures new cache/primary authority. */
+  publications?(target: Readonly<PatchOutcomeTarget>): readonly PatchScopedPublication[];
 }
-export interface PatchTargetDisposition {
-  target: PatchOutcomeTarget['target'];
-  removal: 'not_observed' | 'observed' | 'already_absent' | 'refused' | 'partial';
-  gone: boolean | null;
-  effects: Array<'git' | 'folder'>;
-  membership: PatchMembershipObservation;
-  branch?: { status: 'removed' | 'kept'; reason?: string };
-}
+export type PatchTargetDisposition = DeletePatchTargetOutcome;
 export interface PatchBatchDisposition {
   state: 'refused' | 'completed' | 'partial' | 'unknown';
   targets: PatchTargetDisposition[];
@@ -74,7 +70,7 @@ export class DeletePatchOutcomes {
     current();
     const original = { owner: { ...caller.owner }, epoch: caller.epoch, id: caller.id, current };
     const plan = structuredClone(targets) as PatchOutcomeTarget[], outputs = structuredClone(retained.artifacts);
-    const reads = { store: { status: ports.store.status.bind(ports.store), assertAvailable: ports.store.assertAvailable.bind(ports.store) }, membership: ports.membership.bind(ports) };
+    const reads = { store: { status: ports.store.status.bind(ports.store), assertAvailable: ports.store.assertAvailable.bind(ports.store) }, membership: ports.membership.bind(ports), publications: ports.publications?.bind(ports) };
     const guards = { prepare: retained.assertBeforeFirstEffect.bind(retained), check: retained.assertBeforeFirstEffectSync.bind(retained) };
     if (!plan.length || plan.length > 8 || summaries.length !== plan.length || outputs.length !== plan.length * 2
       || ![original.owner.host, original.owner.requester, original.owner.pairing, original.epoch, original.id].every(v => validString(v))
@@ -154,6 +150,7 @@ export class DeletePatchOutcomes {
     const reports = new Map([...this.reports].map(([id, report]) => [id, structuredClone(report)]));
     const targets: PatchTargetDisposition[] = [];
     const membershipChecks: Array<{ index: number; check(): void }> = [];
+    const publicationChecks: Array<() => void> = [];
     for (const target of this.targets) {
       const report = reports.get(key(target.target)), removal = report?.removal;
       let membership: PatchMembershipObservation = 'pending';
@@ -169,8 +166,23 @@ export class DeletePatchOutcomes {
         } catch { this.original.current(); membership = 'unknown'; } // telemetry-exempt: uncertainty is a public state, private errors stay in main.
       }
       const branch = report?.branch;
+      let metadata: PatchScopedPublication[] | undefined;
+      if (this.ports.publications) {
+        metadata = [];
+        try {
+          const read = this.ports.publications, raw = read(structuredClone(target));
+          if (!Array.isArray(raw) || raw.length > target.membership.length || new Set(raw.map(value => value.scope)).size !== raw.length
+            || raw.some(value => !Number.isSafeInteger(value.scope) || value.scope < 0 || value.scope >= target.membership.length
+              || !['not_attempted', 'renamed', 'unknown'].includes(value.publication) || !['original', 'observed', 'unknown'].includes(value.disk)
+              || !['not_accepted', 'accepted', 'unknown'].includes(value.cache) || !['removed', 'retained'].includes(value.stage))) throw new Error('patch_outcome_invalid_publication');
+          metadata = raw.map(value => ({ scope: value.scope, publication: value.publication, disk: value.disk, cache: value.cache, stage: value.stage }));
+          const signature = canonical(raw);
+          publicationChecks.push(() => { if (canonical(read(structuredClone(target))) !== signature) throw new Error('patch_outcome_publication_changed'); });
+        } catch { this.original.current(); } // telemetry-exempt: missing/invalid publication evidence cannot become completion.
+      }
       targets.push({ target: { ...target.target }, removal: removal?.state ?? 'not_observed', gone: removal?.gone ?? null,
         effects: [...(removal?.effects ?? [])], membership,
+        ...(metadata && { metadata }),
         ...(branch && { branch: { status: branch.status, ...(branch.status === 'kept' && { reason: branch.reason && keptReasons.has(branch.reason) ? branch.reason : 'host_kept_branch' }) } }) });
     }
     const artifacts: PatchBatchDisposition['artifacts'] = [];
@@ -196,8 +208,12 @@ export class DeletePatchOutcomes {
     }
     // A late main-private report during any await invalidates this combined read; do not publish an obsolete completion.
     if (revision !== this.revision) throw new Error('patch_outcome_observation_changed');
+    for (const check of publicationChecks) { synchronous(check); this.original.current(); }
+    if (revision !== this.revision) throw new Error('patch_outcome_observation_changed');
     const all = this.nativeSettled && targets.every((target, index) => target.removal === 'observed' && target.membership === 'observed'
-      && (!this.targets[index].original.branch || target.branch !== undefined));
+      && (!this.targets[index].original.branch || target.branch !== undefined)
+      && (!this.ports.publications || target.metadata?.length === this.targets[index].membership.length
+        && target.metadata.every(value => value.publication === 'renamed' && value.disk === 'observed' && value.cache === 'accepted' && value.stage === 'removed')));
     const observed = targets.some(target => target.removal === 'observed');
     const attempted = targets.some(target => target.effects.length > 0);
     const refused = this.nativeSettled && targets.every(target => target.removal === 'refused' || target.removal === 'already_absent');

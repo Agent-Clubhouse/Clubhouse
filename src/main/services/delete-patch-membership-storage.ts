@@ -4,6 +4,7 @@ import * as fsp from 'node:fs/promises';
 import * as path from 'node:path';
 import { createHash } from 'node:crypto';
 import type { DurableAgentConfig } from '../../shared/types';
+import type { DeletePatchMetadataOutcome } from '../../shared/delete-patch-command';
 import { canonical } from '../../shared/canonical';
 import { createReadOnlyMetadataBudget, readReadOnlyPrimaryMetadata } from './read-only-agent-target-witness';
 
@@ -14,12 +15,7 @@ export interface PatchMembershipCacheCommit {
   accept(rows: readonly DurableAgentConfig[]): void;
   release(): void;
 }
-export interface PatchMembershipPublication {
-  publication: 'not_attempted' | 'renamed' | 'unknown';
-  disk: 'original' | 'observed' | 'unknown';
-  cache: 'not_accepted' | 'accepted' | 'unknown';
-  stage: 'removed' | 'retained';
-}
+export type PatchMembershipPublication = Omit<DeletePatchMetadataOutcome, 'scope'>;
 export class PatchMembershipPublicationError extends Error {
   constructor(readonly receipt: PatchMembershipPublication) { super('patch_membership_publication_incomplete'); }
 }

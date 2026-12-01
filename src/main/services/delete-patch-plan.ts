@@ -20,6 +20,7 @@ import { inspectDeletePatchWorktree, type PatchInspection, type PatchInspectionT
 import { createDeletePatchMembershipReader, type PatchMembershipChange } from './delete-patch-membership';
 import { captureOriginalPatchSourceSequence } from './delete-patch-sequence-source';
 import type { PatchRemovalProgressReceipt } from './delete-patch-removal';
+import { captureDeletePatchNativeMetadata } from './delete-patch-native-metadata';
 
 export class DeletePatchPlanError extends Error { constructor(readonly code: string) { super(code); } }
 const fail = (code = 'patch_plan_changed'): never => { throw new DeletePatchPlanError(code); };
@@ -192,6 +193,10 @@ export async function prepareHostDeletePatchPlan(rawSelection: DeletePatchSelect
           path: row.config.worktreePath!, branch: row.config.branch, head: output.head, registration: row.registration }, membership };
       });
   };
+  const membershipTransitions = (targets: readonly PatchOutcomeTarget[]) => targets.map(target => ({ target, changes: target.membership.flatMap(scope => scope.agentIds.map(agentId => ({
+    projectPath: scope.projectPath, agentId, kind: agentId === target.original.agentId && scope.projectPath === target.original.projectPath
+      ? (target.target.agentId === root.config.id ? 'delete' : 'dispose') : 'release',
+  } satisfies PatchMembershipChange))) }));
   return {
     review: structuredClone(review), targets: destructive.map(row => ({ projectId: row.project.id, agentId: row.config.id })), resolve,
     /** Suggested descendant-before-parent order, not an effect permission or a substitute for local cascade guards. */
@@ -206,12 +211,16 @@ export async function prepareHostDeletePatchPlan(rawSelection: DeletePatchSelect
       const paths = new Set(targets.flatMap(target => target.membership.map(scope => scope.projectPath)));
       const inventories = projects.filter(project => paths.has(project.path)).map(project => ({ projectPath: project.path,
         agents: rows.filter(row => row.project.id === project.id).map(row => row.config) }));
-      const transitions = targets.map(target => ({ target, changes: target.membership.flatMap(scope => scope.agentIds.map(agentId => ({
-        projectPath: scope.projectPath, agentId, kind: agentId === target.original.agentId && scope.projectPath === target.original.projectPath
-          ? (target.target.agentId === root.config.id ? 'delete' : 'dispose') : 'release',
-      } satisfies PatchMembershipChange))) }));
+      const transitions = membershipTransitions(targets);
       const reader = createDeletePatchMembershipReader(inventories, transitions, membershipRegistrationCurrent);
       roleCurrent(); return reader;
+    },
+    /** Called by the coordinator after all-target retention/source capture, never from an unsubmitted preview. */
+    createNativeMetadata(summaries: readonly DeletePatchOutputSummary[], originalMutationCurrent: () => void) {
+      roleCurrent(); const targets = bindPreparedOutputs(summaries);
+      const inventories = projects.map(project => ({ projectPath: project.path, agents: rows.filter(row => row.project.id === project.id).map(row => row.config) }));
+      const metadata = captureDeletePatchNativeMetadata(inventories, membershipTransitions(targets), membershipRegistrationCurrent, originalMutationCurrent);
+      try { roleCurrent(); return metadata; } catch (error) { metadata.dispose(); throw error; }
     },
     /** Original source observations only; the caller still needs retained artifacts, task authority and metadata-write fences. */
     async captureSourceSequence(summaries: readonly DeletePatchOutputSummary[], originalObservations: () => readonly PatchRemovalProgressReceipt[]) {

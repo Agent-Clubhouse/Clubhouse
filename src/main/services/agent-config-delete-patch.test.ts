@@ -187,3 +187,15 @@ it('binds a foreign release commit to the intended scope and does not change its
   expect(disk(foreign)[0]).toHaveProperty('parentAgentId', 'root'); expect(peekCachedDurableConfig(foreign, 'foreign-helper')).toHaveProperty('parentAgentId', 'root');
   expect(receipts.at(-1)).toMatchObject({ removal: { state: 'observed' }, membership: 'pending', acknowledged: [{ projectPath: project, agentIds: ['helper', 'root'] }] });
 });
+it('checks the opt-in original metadata/ref fence after the last branch lookup, preserving observed removal and withholding branch deletion', async () => {
+  files.set(config(project), JSON.stringify([{ ...rootAgent, branch: 'owned/standby', branchOwned: true, branchStartSha: 'a'.repeat(40) }, localHelper]));
+  vi.mocked(isInsideGitRepo).mockResolvedValue(true); let metadataChanged = false;
+  vi.mocked(execFile).mockImplementation((_file, args, _opts, callback) => {
+    if ((args as string[])[0] === 'rev-parse') metadataChanged = true;
+    (callback as (error: null, stdout: string) => void)(null, 'a'.repeat(40)); return {} as never;
+  });
+  await expect(withPatchRemoval((root, row) => ({ ...options(root, row), beforeBranch: () => { if (metadataChanged) throw new Error('original metadata changed during branch lookup'); } }),
+    () => deleteDurable(project, 'root'), current)).rejects.toThrow('metadata changed during branch lookup');
+  expect(runPatchBranchDeletion).not.toHaveBeenCalled();
+  expect(receipts.at(-1)).toMatchObject({ removal: { state: 'observed' }, membership: 'pending', acknowledged: [], branch: { status: 'kept', reason: 'original authority changed before branch deletion' } });
+});

@@ -21,10 +21,28 @@ export interface DeletePatchArtifactRef { id: string; bytes: number; sha256: str
 export interface DeletePatchRetainedOutput {
   format: 'exact-restore' | 'plain-patch'; target: { projectId: string; agentId: string }; artifact: DeletePatchArtifactRef;
 }
+/** A host-built membership step index, never an arbitrary destination or authority assertion. */
+export interface DeletePatchMetadataOutcome {
+  scope: number;
+  publication: 'not_attempted' | 'renamed' | 'unknown';
+  disk: 'original' | 'observed' | 'unknown';
+  cache: 'not_accepted' | 'accepted' | 'unknown';
+  stage: 'removed' | 'retained';
+}
+export interface DeletePatchTargetOutcome {
+  target: { projectId: string; agentId: string };
+  removal: 'not_observed' | 'observed' | 'already_absent' | 'refused' | 'partial';
+  gone: boolean | null;
+  effects: Array<'git' | 'folder'>;
+  membership: 'observed' | 'pending' | 'conflict' | 'unknown';
+  branch?: { status: 'removed' | 'kept'; reason?: string };
+  metadata?: DeletePatchMetadataOutcome[];
+}
 export interface DeletePatchOutcome {
   state: 'refused' | 'completed' | 'partial' | 'unknown';
   artifacts: DeletePatchRetainedOutput[];
   result?: AgentDeleteResult;
+  targets?: DeletePatchTargetOutcome[];
   reason?: string;
 }
 
