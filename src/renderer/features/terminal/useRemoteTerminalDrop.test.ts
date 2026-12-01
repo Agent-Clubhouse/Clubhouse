@@ -1,0 +1,60 @@
+import { act, renderHook, waitFor } from '@testing-library/react';
+import { expect, it, vi } from 'vitest';
+import { useRemoteTerminalDrop } from './useRemoteTerminalDrop';
+import type { TerminalDropReceipt } from '../../../shared/terminal-file-drop';
+const fixture = vi.hoisted(() => ({ generation: 'original', upload: vi.fn() }));
+vi.mock('./remoteTerminalDrop', () => ({ uploadTerminalDrop: fixture.upload }));
+vi.mock('../actions/remoteHumanLifetime', () => ({ remoteHumanLifetime: () => fixture.generation, useRemoteHumanLifetime: () => fixture.generation }));
+const receipt = (operation: string, state: TerminalDropReceipt['state']): TerminalDropReceipt => ({ version: 1, operation, state, files: 1 });
+it('keeps a lost result across remount and uses only status recovery without uploading again', async () => {
+  fixture.generation = 'original'; fixture.upload.mockReset();
+  fixture.upload.mockImplementation(async (_api, _host, _terminal, _files, _current, committing) => { committing('lost-operation'); throw new Error('lost response'); });
+  const status = vi.fn(async () => receipt('lost-operation', 'inserted'));
+  window.clubhouse.annexClient.terminalDropStatus = status;
+  const first = renderHook(() => useRemoteTerminalDrop('remount-host', 'shell', 'owner'));
+  await act(() => first.result.current.drop([])); expect(first.result.current.canCheck).toBe(true); first.unmount();
+  const second = renderHook(() => useRemoteTerminalDrop('remount-host', 'shell', 'owner'));
+  expect(second.result.current.canCheck).toBe(true); await act(() => second.result.current.checkStatus());
+  expect(second.result.current.feedback).toContain('Files inserted'); expect(second.result.current.canCheck).toBe(false);
+  expect(status).toHaveBeenCalledExactlyOnceWith('remount-host', 'lost-operation'); expect(fixture.upload).toHaveBeenCalledTimes(1); second.unmount();
+});
+it('an old status result cannot erase a newer lost operation through a connection ABA and remount', async () => {
+  fixture.generation = 'first'; fixture.upload.mockReset(); let next = 0;
+  fixture.upload.mockImplementation(async (_api, _host, _terminal, _files, _current, committing) => { committing(`operation-${++next}`); throw new Error('lost response'); });
+  let finishOld!: (value: TerminalDropReceipt) => void;
+  const status = vi.fn().mockImplementationOnce(() => new Promise(resolve => { finishOld = resolve; }))
+    .mockResolvedValueOnce(receipt('operation-1', 'inserted')).mockResolvedValueOnce(receipt('operation-2', 'unknown'));
+  window.clubhouse.annexClient.terminalDropStatus = status;
+  const view = renderHook(() => useRemoteTerminalDrop('aba-host', 'shell', 'owner'));
+  await act(() => view.result.current.drop([]));
+  let old!: Promise<void>; act(() => { old = view.result.current.checkStatus(); });
+  fixture.generation = 'second'; view.rerender();
+  await act(() => view.result.current.checkStatus());
+  await act(() => view.result.current.drop([])); expect(view.result.current.canCheck).toBe(true);
+  await act(async () => { finishOld(receipt('operation-1', 'inserted')); await old; });
+  expect(view.result.current.canCheck).toBe(true); view.unmount();
+  const remount = renderHook(() => useRemoteTerminalDrop('aba-host', 'shell', 'owner'));
+  await act(() => remount.result.current.checkStatus());
+  expect(status.mock.calls.at(-1)).toEqual(['aba-host', 'operation-2']);
+  expect(remount.result.current.canCheck).toBe(true); expect(fixture.upload).toHaveBeenCalledTimes(2); remount.unmount();
+});
+it('a view retired during hashing cannot start the old begin or publish feedback into its replacement', async () => {
+  fixture.generation = 'before'; fixture.upload.mockReset(); let current!: () => boolean, finish!: (value: TerminalDropReceipt) => void;
+  fixture.upload.mockImplementation((_api, _host, _terminal, _files, check) => { current = check; return new Promise(resolve => { finish = resolve; }); });
+  const view = renderHook(() => useRemoteTerminalDrop('hash-host', 'shell', 'owner'));
+  let pending!: Promise<void>; act(() => { pending = view.result.current.drop([]); });
+  await waitFor(() => expect(fixture.upload).toHaveBeenCalled());
+  expect(current()).toBe(true); fixture.generation = 'after'; view.rerender(); expect(current()).toBe(false);
+  await act(async () => { finish(receipt('never-submitted', 'inserted')); await pending; });
+  expect(view.result.current.feedback).toBe(''); expect(view.result.current.canCheck).toBe(false); view.unmount();
+});
+
+it('observes an adapter host switch even when a stable IO object has not rerendered', async () => {
+  fixture.generation = 'same'; fixture.upload.mockReset(); let original = true, current!: () => boolean, finish!: (value: TerminalDropReceipt) => void;
+  fixture.upload.mockImplementation((_api, _host, _terminal, _files, check) => { current = check; return new Promise(resolve => { finish = resolve; }); });
+  const view = renderHook(() => useRemoteTerminalDrop('getter-host', 'shell', 'stable-io', () => original));
+  let pending!: Promise<void>; act(() => { pending = view.result.current.drop([]); });
+  expect(current()).toBe(true); original = false; expect(current()).toBe(false);
+  await act(async () => { finish(receipt('never-submitted', 'inserted')); await pending; });
+  expect(view.result.current.feedback).not.toContain('Files inserted'); view.unmount();
+});

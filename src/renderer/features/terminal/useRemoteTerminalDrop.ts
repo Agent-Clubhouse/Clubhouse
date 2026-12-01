@@ -4,8 +4,9 @@ import { remoteHumanLifetime, useRemoteHumanLifetime } from '../actions/remoteHu
 import { uploadTerminalDrop } from './remoteTerminalDrop';
 interface Pending { operation: string }
 const pending = new Map<string, Pending>();
-export function useRemoteTerminalDrop(host: string | undefined, terminal: string, owner: unknown) {
+export function useRemoteTerminalDrop(host: string | undefined, terminal: string, owner: unknown, ownerCurrent?: () => boolean) {
   const lifetime = useRemoteHumanLifetime(host ?? '');
+  const ownerCheck = useRef(ownerCurrent); ownerCheck.current = ownerCurrent;
   const key = JSON.stringify([host, terminal]), latest = useRef<object>({}), active = useRef(true);
   const [feedback, setFeedback] = useState(''), [busy, setBusy] = useState(false), [outcome, setOutcome] = useState<Pending | undefined>(() => pending.get(key));
   const context = useRef({ host, terminal, owner, lifetime });
@@ -21,7 +22,7 @@ export function useRemoteTerminalDrop(host: string | undefined, terminal: string
   const drop = async (files: File[]) => {
     if (!host || busy || pending.has(key)) { setFeedback('Check the existing file drop status before another drop.'); return; }
     const request = {}, captured = context.current; latest.current = request;
-    const current = () => active.current && latest.current === request && context.current === captured && remoteHumanLifetime(host) === lifetime;
+    const current = () => active.current && latest.current === request && context.current === captured && remoteHumanLifetime(host) === lifetime && (ownerCheck.current?.() ?? true);
     setBusy(true); setFeedback('Uploading files…'); let original: Pending | undefined;
     try {
       const receipt = await uploadTerminalDrop(window.clubhouse.annexClient, host, terminal, files, current, operation => {
@@ -35,11 +36,12 @@ export function useRemoteTerminalDrop(host: string | undefined, terminal: string
   };
   const checkStatus = async () => {
     const original = pending.get(key); if (!host || !original || busy) return;
-    const request = {}; latest.current = request; setBusy(true);
-    const current = () => active.current && latest.current === request && pending.get(key) === original;
+    const request = {}, captured = context.current; latest.current = request; setBusy(true);
+    const live = () => active.current && latest.current === request && context.current === captured && (ownerCheck.current?.() ?? true);
+    const current = () => live() && pending.get(key) === original;
     try { const receipt = await window.clubhouse.annexClient.terminalDropStatus(host, original.operation); if (current()) report(receipt, original); }
     catch { if (current()) setFeedback('Status is unavailable. No insertion was retried.'); }
-    finally { if (current()) setBusy(false); }
+    finally { if (live()) setBusy(false); }
   };
   return { drop, feedback, busy, canCheck: !!outcome, checkStatus };
 }

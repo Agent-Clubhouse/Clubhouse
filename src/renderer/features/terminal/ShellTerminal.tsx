@@ -93,7 +93,7 @@ export function ShellTerminal({ sessionId, focused, io, remoteWindowsPty }: Prop
   const fitControlsRef = useRef<TerminalFitControls | null>(null);
   const [dropRefusedFor, setDropRefusedFor] = useState<string | null>(null);
   const dropHost = io?.fileDropHost?.();
-  const remoteDrop = useRemoteTerminalDrop(dropHost, sessionId, io);
+  const remoteDrop = useRemoteTerminalDrop(dropHost, sessionId, io, () => ptyRef.current === io && io?.fileDropHost?.() === dropHost);
 
   const terminalColors = useThemeStore((s) => s.theme.terminal);
   const hasGradientBg = useThemeStore((s) => s.experimentalGradients && !!s.theme.gradients?.background);

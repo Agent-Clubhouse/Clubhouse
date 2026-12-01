@@ -1,4 +1,4 @@
-import { afterEach, beforeEach, expect, it } from 'vitest';
+import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import * as fs from 'node:fs/promises';
 import * as os from 'node:os';
 import * as path from 'node:path';
@@ -85,4 +85,22 @@ it('startup sweep reclaims only expired known orphan staging', async () => {
   const reopened = new TerminalDropTempStore(root, 'posix', SEEN_TTL_MS, () => now);
   try { await reopened.start(); await expect(fs.stat(path.join(root, 'staging', operation))).rejects.toMatchObject({ code: 'ENOENT' }); }
   finally { reopened.dispose(); }
+});
+
+it('keeps the active 30-minute publication promise across a forward wall jump and rollback', async () => {
+  const wall = Date.now(); let elapsed = 0;
+  const wallClock = vi.spyOn(Date, 'now').mockReturnValue(wall);
+  const monotonic = vi.spyOn(performance, 'now').mockImplementation(() => elapsed);
+  const active = new TerminalDropTempStore(path.join(parent, 'clock-store'), 'posix', SEEN_TTL_MS);
+  try {
+    const first = await active.create(operation, manifest()); await first.append(0, 0, bytes); await first.finish();
+    const published = path.join(parent, 'clock-store', 'retained', operation, 'file-1.txt');
+    wallClock.mockReturnValue(wall + LIMIT.retainedMs * 5); elapsed = 100;
+    const second = await active.create(randomUUID(), manifest()); await second.remove();
+    expect(await fs.readFile(published)).toEqual(bytes);
+    wallClock.mockReturnValue(wall - LIMIT.retainedMs * 5); elapsed = LIMIT.retainedMs - 1;
+    await active.start(); expect(await fs.readFile(published)).toEqual(bytes);
+    elapsed = LIMIT.retainedMs + 1; await active.start();
+    await expect(fs.stat(published)).rejects.toMatchObject({ code: 'ENOENT' });
+  } finally { active.dispose(); wallClock.mockRestore(); monotonic.mockRestore(); }
 });

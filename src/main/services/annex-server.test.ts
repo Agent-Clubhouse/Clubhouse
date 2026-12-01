@@ -14,6 +14,11 @@ const helperSettingsHostFixture = vi.hoisted(() => ({ read: vi.fn(), admission: 
 vi.mock('./annex-helper-settings-host', () => ({ annexHelperSettings: helperSettingsHostFixture }));
 import { currentSettingsOrigin } from './settings-audit';
 import { localAnnexClientInfo } from './annex-client-info';
+const terminalDropHostFixture = vi.hoisted(() => ({
+  operations: { begin: vi.fn(), chunk: vi.fn(), commit: vi.fn(), status: vi.fn() }, startExisting: vi.fn(async () => {}), dispose: vi.fn(),
+}));
+vi.mock('./annex-terminal-file-drops', () => ({ createTerminalDropHost: () => terminalDropHostFixture }));
+
 import * as annexStatusModel from './annex-status';
 import { parseAnnexClientHeader } from '../../shared/annex-client-info';
 import * as selectedDispatcherDetails from './selected-dispatcher-details';
@@ -247,6 +252,7 @@ vi.mock('./pty-manager', () => ({
   getSerializedBufferSnapshot: vi.fn().mockResolvedValue({ data: '', seq: 0 }),
   isRunning: vi.fn().mockReturnValue(false),
   isStopping: vi.fn().mockReturnValue(false),
+  processIdentity: vi.fn(),
   getShellCwd: vi.fn(),
   write: vi.fn(),
   resize: vi.fn(),
@@ -13423,13 +13429,50 @@ describe('annex-server', () => {
         } finally { socket.destroy(); }
       });
 
-      it.each([
-        ['legacy known set', ['request', 'subscribe', 'ws-control'], undefined, false],
-        ['offered but unselected', ['request', 'subscribe', 'ws-control'], ['request', 'subscribe', 'ws-control', 'stream-scope'], false],
-        ['negotiated', ['request', 'subscribe', 'ws-control', 'stream-scope'], undefined, true],
-      ] as const)('K stream scope reverse privacy: %s', async (_label, offered, selected, receives) => {
+      it.each(['current', 'other-shell-owner', 'replaced-pty', 'retired-stream'] as const)('K file-drop route binds the exact scope, shell owner and PTY before insertion: %s', async mode => {
         await startAndPair();
-        const sub = subscribed([...offered], selected && [...selected]);
+        const sub = subscribed(['request', 'subscribe', 'ws-control', 'stream-scope']);
+        await vi.waitFor(() => expect(sub.frames().some(frame => frame.type === 'annex:stream-scope')).toBe(true));
+        const scope = sub.frames().find(frame => frame.type === 'annex:stream-scope').payload.token;
+        const operation = 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa', admission = { version: 1 as const, operation, admission: 'a'.repeat(64) };
+        const shell = 'K-owned-shell', originalPty = 'original-pty';
+        vi.mocked(ptyManagerModule.processIdentity).mockReturnValue(originalPty);
+        const originalSocket = sub.virtual()[0];
+        annexServer._testing.shellOwners.set(shell, mode === 'other-shell-owner' ? {} as never : originalSocket);
+        let target: import('./terminal-file-drop').TerminalDropTarget | undefined;
+        terminalDropHostFixture.operations.begin.mockImplementation(async (_owner, _manifest, captured) => { target = captured; captured.current(); return admission; });
+        terminalDropHostFixture.operations.commit.mockImplementation(async (_owner, _admission, current) => {
+          current(); target!.insert("\x1b[200~'/host/generated/file-1'\x1b[201~", () => {});
+          return { version: 1, operation, state: 'inserted', files: 1 };
+        });
+        terminalDropHostFixture.operations.status.mockReturnValue({ version: 1, operation, state: 'inserted', files: 1 });
+        try {
+          const begun = await sub.ask('POST', `/api/v1/terminals/${shell}/file-drops`, { version: 1, connection: scope, files: [{ name: 'safe.txt', bytes: 1, digest: 'a'.repeat(64) }] });
+          if (mode === 'other-shell-owner') { expect(begun.status).toBe(403); expect(ptyManagerModule.write).not.toHaveBeenCalled(); return; }
+          expect(begun).toMatchObject({ status: 200, headers: { 'cache-control': 'no-store' }, body: admission });
+          if (mode === 'replaced-pty') vi.mocked(ptyManagerModule.processIdentity).mockReturnValue('replacement-pty');
+          if (mode === 'retired-stream') originalSocket.emit('close');
+          // A new HTTP/control request cannot replace the original WS/PTY witness captured by begin.
+          const reply = await sub.ask('POST', `/api/v1/terminal-file-drops/${operation}/commit`, { version: 1, admission: admission.admission });
+          if (mode === 'current') {
+            expect(reply).toMatchObject({ status: 200, body: { state: 'inserted' } });
+            expect(ptyManagerModule.write).toHaveBeenCalledExactlyOnceWith(shell, "\x1b[200~'/host/generated/file-1'\x1b[201~");
+            const before = vi.mocked(ptyManagerModule.write).mock.calls.length;
+            expect(await sub.ask('GET', `/api/v1/terminal-file-drops/${operation}/status`)).toMatchObject({ status: 200, body: { state: 'inserted' } });
+            expect(ptyManagerModule.write).toHaveBeenCalledTimes(before);
+          } else { expect(reply.status).not.toBe(200); expect(ptyManagerModule.write).not.toHaveBeenCalled(); }
+        } finally { annexServer._testing.shellOwners.delete(shell); }
+      });
+
+      // Source-pinned N−1 set at aa6475928 (onHello line 827); these are inert source/fixture peers, not binary builds.
+      const priorFeatures = ['request', 'subscribe', 'ws-control', 'bulk', 'capacity-providers', 'snapshot-versions', 'delete-review-mode'];
+      it.each([
+        { label: 'N−1 known set', selected: undefined, offered: priorFeatures, receives: false },
+        { label: 'offered but unselected', selected: [...priorFeatures, 'stream-scope'], offered: priorFeatures, receives: false },
+        { label: 'negotiated', selected: undefined, offered: [...priorFeatures, 'stream-scope'], receives: true },
+      ])('K stream scope reverse privacy: $label', async ({ offered, selected, receives }) => {
+        await startAndPair();
+        const sub = subscribed(offered, selected);
         await vi.waitFor(() => expect(sub.frames()[0]).toMatchObject({ type: 'snapshot' }));
         await nextTurn();
         const scopes = sub.frames().filter(frame => frame.type === 'annex:stream-scope');

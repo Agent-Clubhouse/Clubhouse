@@ -818,6 +818,19 @@ describe('route-budget disposition (#3714)', () => {
 });
 
 describe('capability hello and mixed versions', () => {
+  it.each(['old-offer', 'old-acceptor', 'both-current'] as const)('K stream scope negotiates against source-pinned N−1 set: %s', async mode => {
+    const prior = ['request', 'subscribe', 'ws-control', 'bulk', 'capacity-providers', 'snapshot-versions', 'delete-review-mode'];
+    if (mode === 'old-acceptor') control._setAcceptedFeaturesForTesting(prior);
+    try {
+      const { requesterWs, targetWs } = await connected(mode === 'old-offer' ? prior : [...prior, 'stream-scope']);
+      const offer = sentOfType(targetWs, 'hello')[0], answer = sentOfType(requesterWs, 'hello')[0];
+      expect(offer.features.includes('stream-scope')).toBe(mode !== 'old-offer');
+      expect(answer.features).toEqual(mode === 'both-current' ? [...prior, 'stream-scope'] : prior);
+      expect(control.hasReverseLink(TARGET, 'stream-scope')).toBe(mode === 'both-current');
+      expect(requesterWs.closed).toBeNull(); expect(targetWs.closed).toBeNull();
+    } finally { control._setAcceptedFeaturesForTesting(undefined); }
+  });
+
   it('the accepting side sends nothing until the opener says hello, then only what both support', async () => {
     const ws = new FakeSocket();
     control._attachForTesting(ws as never, TARGET, TARGET_PIN, 'in');

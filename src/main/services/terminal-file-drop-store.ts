@@ -27,11 +27,16 @@ export function terminalDropPathText(paths: string[], shell: TerminalDropShell):
   return `\x1b[200~${quoted}\x1b[201~`;
 }
 interface Metadata { version: 1; bytes: number; expires: number; files: string[] }
+/** Stable wall-time anchor for this process; clock corrections cannot shorten an active retention promise. */
+function retentionClock(): () => number {
+  const wall = Date.now(), elapsed = performance.now();
+  return () => wall + Math.floor(Math.max(0, performance.now() - elapsed));
+}
 /** App-owned private staging; construction performs no I/O. Caller supplies only a host-owned root. */
 export class TerminalDropTempStore implements TerminalDropStore {
   private tail: Promise<unknown> = Promise.resolve();
   private timer?: ReturnType<typeof setTimeout>;
-  constructor(private readonly root: string, private readonly shell: TerminalDropShell, private readonly seenTtlMs: number, private readonly now: () => number = Date.now) {}
+  constructor(private readonly root: string, private readonly shell: TerminalDropShell, private readonly seenTtlMs: number, private readonly now: () => number = retentionClock()) {}
   private async locked<T>(action: () => Promise<T>): Promise<T> {
     const previous = this.tail; let release!: () => void; this.tail = new Promise<void>(resolve => { release = resolve; });
     await previous; try { return await action(); } finally { release(); }
