@@ -1692,14 +1692,16 @@ export async function readDurableRegistrationLease(
     if (!active || !valid) return false;
     let fd: number | undefined;
     try {
-      if (!cacheMatches() || !directoriesMatch()) { valid = false; return false; }
+      if (!cacheMatches()) { refused('local_registration_changed'); valid = false; return false; }
+      if (!directoriesMatch()) { refused('registration_directory_changed'); valid = false; return false; }
       fd = fs.openSync(file, fs.constants.O_RDONLY | fs.constants.O_NONBLOCK);
       const snapshot = fs.fstatSync(fd, { bigint: true });
       if (!snapshot.isFile()) { refused('primary_not_file'); valid = false; return false; }
       const bytes = fs.readFileSync(fd);
-      valid = sameFile(snapshot, fs.fstatSync(fd, { bigint: true }))
-        && sameFile(snapshot, fs.statSync(file, { bigint: true })) && directoriesMatch()
-        && registrationMatches(bytes);
+      const descriptorStable = sameFile(snapshot, fs.fstatSync(fd, { bigint: true }));
+      const primaryStable = sameFile(snapshot, fs.statSync(file, { bigint: true }));
+      if (!descriptorStable || !primaryStable) refused('primary_changed_during_registration_check');
+      valid = descriptorStable && primaryStable && directoriesMatch() && registrationMatches(bytes);
       return valid;
     } catch (error) {
       if (!readFailure(error)) throw error;
