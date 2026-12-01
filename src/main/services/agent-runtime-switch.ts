@@ -1,0 +1,105 @@
+import { isDeepStrictEqual } from 'node:util';
+import type { Project, DurableAgentConfig } from '../../shared/types';
+import { isDisposedAgent } from '../../shared/agent-helpers';
+import type { AgentRuntime } from '../../shared/chat';
+import type { AgentRuntimeInfo, AgentRuntimeSwitchResult, RuntimeMode } from '../../shared/agent-runtime-switch';
+import * as agentConfig from './agent-config';
+import { agentRegistry, resolveOrchestrator } from './agent-registry';
+import { getAgentRuntime, resolveChatDriver } from './agent-runtime';
+import { isAgentRunning, killAgent, spawnAgent } from './agent-system';
+import { isChatEnabled, resolveRuntimeMode } from './chat-runtime-settings';
+import { withAgentTransition } from './agent-transition';
+import { processIdentity } from './pty-manager';
+import { hasSessionCaptureFailure, noteSessionCaptureFailure, sessionCaptureFor } from './session-capture-barrier';
+
+export class RuntimeSwitchError extends Error {
+  constructor(readonly code: string, message: string, readonly status = 409) { super(message); }
+}
+const fail = (code: string, message: string, status = 409): never => { throw new RuntimeSwitchError(code, message, status); };
+const identity = (agentId: string): AgentRuntime | string | undefined => {
+  const runtime = getAgentRuntime(agentId);
+  return runtime?.kind === 'chat' ? runtime : processIdentity(agentId);
+};
+const currentMode = (agentId: string): RuntimeMode => getAgentRuntime(agentId)?.kind === 'chat' ? 'chat' : 'terminal';
+async function configFor(project: Project, agentId: string): Promise<DurableAgentConfig> {
+  const config = await agentConfig.getDurableConfig(project.path, agentId, { forLaunch: true });
+  if (!config || isDisposedAgent(config)) return fail('agent_not_found', 'This durable agent is no longer available.', 404);
+  return structuredClone(config);
+}
+function sameConfig(project: Project, agentId: string, pinned: DurableAgentConfig): void {
+  const current = agentConfig.peekCachedDurableConfig(project.path, agentId);
+  const withoutSleep = (value: Readonly<DurableAgentConfig>) => { const snapshot = { ...value }; delete snapshot.lastSleep; return snapshot; };
+  if (!current || !isDeepStrictEqual(withoutSleep(current), withoutSleep(pinned))) fail('stale_state', 'Agent settings changed. Refresh before switching.');
+}
+
+/** Host preference and live registry evidence; never infer the host flag from a controller. */
+export async function readAgentRuntimeInfo(project: Project, agentId: string, assertAuthorized: () => void = () => {}): Promise<AgentRuntimeInfo> {
+  assertAuthorized();
+  const config = await configFor(project, agentId);
+  const provider = await resolveOrchestrator(project.path, config.orchestrator);
+  assertAuthorized();
+  const runtime = getAgentRuntime(agentId);
+  const running = isAgentRunning(agentId);
+  const chat = running && runtime?.kind === 'chat';
+  const mode = resolveRuntimeMode(provider.id, config.runtimeMode);
+  const chatAvailable = isChatEnabled() && !!resolveChatDriver(provider.id, mode.driver);
+  const nextRuntime = mode.mode === 'chat' && chatAvailable ? 'chat' : 'terminal';
+  return { version: 1, agentId, running, chat, chatAvailable,
+    switchAvailable: running && !!identity(agentId) && (!agentRegistry.get(agentId) || agentRegistry.get(agentId)?.orchestrator === provider.id),
+    runtime: running ? currentMode(agentId) : nextRuntime, nextRuntime, sessionId: runtime?.getSessionId?.() ?? null };
+}
+
+/** The same runtime-only transition for the local UI and paired controller UI.
+ * It owns no generic restart behavior: preserve native context, wait for exit bookkeeping, then resume. */
+export async function switchDurableAgentRuntime(project: Project, agentId: string, mode: RuntimeMode, assertAuthorized: () => void = () => {}, expectedRuntime?: RuntimeMode): Promise<AgentRuntimeSwitchResult> {
+  if (mode !== 'chat' && mode !== 'terminal' || expectedRuntime !== undefined && expectedRuntime !== 'chat' && expectedRuntime !== 'terminal') return fail('invalid_runtime', 'Choose Chat or Terminal.', 400);
+  return withAgentTransition(agentId, async () => {
+    assertAuthorized();
+    const original = identity(agentId);
+    const originalProvider = agentRegistry.get(agentId)?.orchestrator;
+    const assertOriginal = () => {
+      assertAuthorized();
+      if (!original || !isAgentRunning(agentId) || identity(agentId) !== original) fail('stale_state', 'The running agent changed. A replacement was not switched.');
+      if (expectedRuntime && currentMode(agentId) !== expectedRuntime) fail('stale_state', 'The runtime changed. Refresh before switching.');
+    };
+    assertOriginal();
+    const config = await configFor(project, agentId); // Strict policy read before any settings write.
+    const provider = await resolveOrchestrator(project.path, config.orchestrator);
+    assertOriginal(); sameConfig(project, agentId, config);
+    if (originalProvider && originalProvider !== provider.id) return fail('provider_changed', 'The saved CLI differs from the running CLI. Check Settings before switching.');
+    const target = resolveRuntimeMode(provider.id, mode);
+    if (mode === 'chat' && (!isChatEnabled() || !resolveChatDriver(provider.id, target.driver))) return fail('chat_unavailable', 'Chat is not available for this CLI on the host.');
+    if (currentMode(agentId) === mode) return { version: 1, agentId, runtime: mode, resumed: false, sessionId: getAgentRuntime(agentId)?.getSessionId?.() ?? null };
+    await agentConfig.updateDurableConfig(project.path, agentId, { runtimeMode: mode }, () => { assertOriginal(); sameConfig(project, agentId, config); });
+    await agentConfig.flushAgentConfig(project.path);
+    const prepared = await configFor(project, agentId);
+    const beforeStop = () => { assertOriginal(); sameConfig(project, agentId, prepared); };
+    beforeStop();
+    await killAgent(agentId, project.path, provider.id, 'user', { waitForExit: true, throwOnFailure: true, beforeStop });
+    const assertStopped = (candidate?: AgentRuntime) => {
+      assertAuthorized();
+      const current = identity(agentId);
+      if (isAgentRunning(agentId) || (candidate && (current !== candidate || candidate.isRunning())) || (!candidate && current && current !== original)) fail('stale_state', 'The previous runtime did not stop, or another runtime replaced it. Nothing was started.');
+    };
+    assertStopped();
+    while (sessionCaptureFor(agentId)) await sessionCaptureFor(agentId);
+    try { await agentConfig.flushAgentConfig(project.path); }
+    catch { noteSessionCaptureFailure(agentId); throw new RuntimeSwitchError('session_capture_failed', 'The previous CLI session could not be saved. Nothing was restarted. Check the host before waking this agent.'); }
+    if (hasSessionCaptureFailure(agentId)) return fail('session_capture_failed', 'The previous CLI session could not be saved. Nothing was restarted. Check the host before waking this agent.');
+    const saved = await configFor(project, agentId); // Read the session id persisted by the completed exit.
+    assertStopped();
+    if (saved.createdAt !== config.createdAt || saved.runtimeMode !== mode || saved.orchestrator !== prepared.orchestrator) return fail('stale_state', 'Agent configuration changed while stopping. Nothing was started.');
+    if (!saved.lastSessionId) return fail('session_capture_missing', 'The previous CLI session could not be verified. Nothing was restarted. Check the host before waking this agent.');
+    let createdChat: AgentRuntime | undefined;
+    let createdTerminal: string | undefined;
+    const beforeCreate = (candidate?: AgentRuntime) => { assertStopped(candidate); sameConfig(project, agentId, saved); createdChat = candidate; };
+    beforeCreate();
+    await spawnAgent({ agentId, projectPath: project.path, cwd: saved.worktreePath || project.path, kind: 'durable',
+      model: saved.model, orchestrator: provider.id, freeAgentMode: saved.freeAgentMode,
+      resume: true, strictResume: true, sessionId: saved.lastSessionId, beforeCreate, onRuntimeCreated: (value) => { createdTerminal = value; } });
+    assertAuthorized();
+    const started = identity(agentId);
+    if (!isAgentRunning(agentId) || !started || started === original || started !== (mode === 'chat' ? createdChat : createdTerminal) || currentMode(agentId) !== mode) return fail('runtime_not_started', 'The requested runtime did not start. Check the host before trying again.');
+    return { version: 1, agentId, runtime: mode, resumed: true, sessionId: getAgentRuntime(agentId)?.getSessionId?.() ?? null };
+  });
+}

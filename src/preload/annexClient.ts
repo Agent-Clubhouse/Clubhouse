@@ -1,3 +1,4 @@
+import type { AgentRuntimeInfo, AgentRuntimeSwitchResult, RuntimeMode } from '../shared/agent-runtime-switch';
 import type { SelectedDispatcherDetails, SelectedDispatcherPageQuery } from '../shared/selected-dispatcher-details';
 import type { RemoteDetailsQuery } from '../shared/remote-details-query';
 import { ipcRenderer } from 'electron';
@@ -71,6 +72,10 @@ export const annexClient = {
     ipcRenderer.invoke(IPC.ANNEX_CLIENT.CHAT_ANSWER, satelliteId, command),
   helperAnswer: (satelliteId: string, requestId: string, answer: 'approve' | 'decline', force?: boolean): Promise<unknown> =>
     ipcRenderer.invoke(IPC.ANNEX_CLIENT.HELPER_ANSWER, satelliteId, requestId, answer, force),
+  runtimeInfo: (satelliteId: string, agentId: string): Promise<AgentRuntimeInfo> =>
+    ipcRenderer.invoke(IPC.ANNEX_CLIENT.RUNTIME_INFO, satelliteId, agentId),
+  runtimeSwitch: (satelliteId: string, agentId: string, mode: RuntimeMode, expectedRuntime?: RuntimeMode): Promise<AgentRuntimeSwitchResult> =>
+    ipcRenderer.invoke(IPC.ANNEX_CLIENT.RUNTIME_SWITCH, satelliteId, agentId, mode, expectedRuntime),
   chatCommand: (satelliteId: string, command: Record<string, unknown>): Promise<unknown> =>
     ipcRenderer.invoke(IPC.ANNEX_CLIENT.CHAT_COMMAND, satelliteId, command),
   respondPermission: (satelliteId: string, agentId: string, requestId: string, decision: 'allow' | 'deny'): Promise<PermissionResolveOutcome> =>

@@ -1,3 +1,6 @@
+import { switchDurableAgentRuntime } from '../services/agent-runtime-switch';
+import * as runtimeProjects from '../services/project-store';
+import type { RuntimeMode } from '../../shared/agent-runtime-switch';
 import { LogRedactor } from '../../shared/log-redaction';
 import { contextWindowOptionsFor } from '../services/context-window';
 import { readAgentGrants, resetAgentGrants, setAgentGrant } from '../services/agent-grants-service';
@@ -606,6 +609,23 @@ export function registerAgentHandlers(): void {
         });
         throw err;
       }
+    },
+  ));
+
+  ipcMain.handle(IPC.AGENT.SWITCH_RUNTIME, withValidatedArgs(
+    [stringArg(), stringArg(), stringArg()],
+    async (_event, projectId, agentId, mode) => {
+      const version = runtimeProjects.projectRegistryMutationState();
+      const project = (await runtimeProjects.list()).find((entry) => entry.id === projectId);
+      if (!project) throw new Error('Project not found');
+      const assertCurrent = () => {
+        const now = runtimeProjects.projectRegistryMutationState();
+        if (now.pending || now.generation !== version.generation) throw new Error('Project changed. Refresh before switching runtime.');
+      };
+      assertCurrent();
+      const result = await switchDurableAgentRuntime(project, agentId, mode as RuntimeMode, assertCurrent);
+      broadcastSnapshotRefresh();
+      return result;
     },
   ));
 

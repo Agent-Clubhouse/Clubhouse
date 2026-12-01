@@ -1,0 +1,114 @@
+import { beforeEach, describe, expect, it, vi } from 'vitest';
+import type { DurableAgentConfig, Project } from '../../shared/types';
+const s = vi.hoisted(() => ({ mode: 'terminal' as 'chat' | 'terminal', running: true, identity: 'original', enabled: true, driver: true,
+  config: { id: 'a', name: 'Agent', color: 'blue', createdAt: 'created', orchestrator: 'claude-code', lastSessionId: 'old-session' } as Record<string, unknown>,
+  phases: [] as string[], authorized: true, replacement: false, noSession: false, beforeFlush: undefined as (() => void) | undefined }));
+const chat = vi.hoisted(() => ({ kind: 'chat', isRunning: () => s.running, getSessionId: () => 'app-session' }));
+vi.mock('./agent-config', () => ({
+  getDurableConfig: vi.fn(async () => { s.phases.push('read'); return structuredClone(s.config); }),
+  peekCachedDurableConfig: vi.fn(() => structuredClone(s.config)),
+  updateDurableConfig: vi.fn(async (_p, _a, patch, before) => { await before?.(); s.phases.push('write'); Object.assign(s.config, patch); }),
+  flushAgentConfig: vi.fn(async () => { s.phases.push('flush'); s.beforeFlush?.(); }),
+}));
+vi.mock('./agent-registry', () => ({ agentRegistry: { get: () => s.running ? { orchestrator: 'claude-code' } : undefined }, resolveOrchestrator: vi.fn(async () => ({ id: 'claude-code' })) }));
+vi.mock('./agent-runtime', () => ({ getAgentRuntime: () => s.mode === 'chat' ? chat : undefined, resolveChatDriver: () => s.driver ? {} : undefined }));
+vi.mock('./pty-manager', () => ({ processIdentity: () => s.running && s.mode === 'terminal' ? s.identity : undefined }));
+vi.mock('./chat-runtime-settings', () => ({ isChatEnabled: () => s.enabled, resolveRuntimeMode: (_provider: string, override?: string) => ({ mode: !s.enabled ? 'terminal' : override ?? 'chat' }) }));
+vi.mock('./agent-system', () => ({
+  isAgentRunning: () => s.running,
+  killAgent: vi.fn(async (_a, _p, _o, _t, options) => {
+    options.beforeStop(); s.phases.push('kill'); s.running = false;
+    if (s.noSession) delete s.config.lastSessionId; else s.config.lastSessionId = 'exit-captured-session';
+    if (s.replacement) { s.running = true; s.identity = 'replacement'; }
+  }),
+  spawnAgent: vi.fn(async (params) => {
+    if (s.config.runtimeMode === 'chat') { s.mode = 'chat'; params.beforeCreate(chat); } else params.beforeCreate();
+    s.phases.push('spawn'); s.mode = s.config.runtimeMode as typeof s.mode; s.running = true; s.identity = 'resumed';
+    if (s.mode === 'terminal') params.onRuntimeCreated('resumed');
+  }),
+}));
+import * as config from './agent-config';
+import * as system from './agent-system';
+import { clearSessionCaptures, noteSessionCaptureFailure } from './session-capture-barrier';
+import { readAgentRuntimeInfo, switchDurableAgentRuntime } from './agent-runtime-switch';
+const project: Project = { id: 'p', name: 'Project', path: '/project' };
+const authorized = () => { if (!s.authorized) throw new Error('Access revoked'); };
+
+beforeEach(() => {
+  vi.clearAllMocks(); clearSessionCaptures(); s.mode = 'terminal'; s.running = true; s.identity = 'original'; s.enabled = true; s.driver = true;
+  s.config = { id: 'a', name: 'Agent', color: 'blue', createdAt: 'created', orchestrator: 'claude-code', lastSessionId: 'old-session' };
+  s.phases = []; s.authorized = true; s.replacement = false; s.noSession = false; s.beforeFlush = undefined;
+});
+describe('shared host runtime transition', () => {
+  it.each(['chat', 'terminal'] as const)('waits exit capture then resumes the same native session in %s', async (mode) => {
+    s.mode = mode === 'chat' ? 'terminal' : 'chat';
+    const result = await switchDurableAgentRuntime(project, 'a', mode, authorized, s.mode);
+    expect(result).toMatchObject({ version: 1, agentId: 'a', runtime: mode, resumed: true });
+    expect(s.phases).toEqual(['read', 'write', 'flush', 'read', 'kill', 'flush', 'read', 'spawn']);
+    expect(system.killAgent).toHaveBeenCalledWith('a', '/project', 'claude-code', 'user', expect.objectContaining({ waitForExit: true, throwOnFailure: true }));
+    expect(system.spawnAgent).toHaveBeenCalledWith(expect.objectContaining({ sessionId: 'exit-captured-session', resume: true, strictResume: true }));
+  });
+  it('honors the host flag and reports next wake without claiming a sleeping runtime is live', async () => {
+    s.running = false; s.config.runtimeMode = 'chat'; s.enabled = false;
+    expect(await readAgentRuntimeInfo(project, 'a', authorized)).toMatchObject({ running: false, chatAvailable: false, switchAvailable: false, nextRuntime: 'terminal' });
+    s.enabled = true;
+    expect(await readAgentRuntimeInfo(project, 'a', authorized)).toMatchObject({ running: false, nextRuntime: 'chat' });
+  });
+  it('refuses unavailable Chat before saving or stopping', async () => {
+    s.enabled = false;
+    await expect(switchDurableAgentRuntime(project, 'a', 'chat', authorized)).rejects.toMatchObject({ code: 'chat_unavailable' });
+    expect(config.updateDurableConfig).not.toHaveBeenCalled(); expect(system.killAgent).not.toHaveBeenCalled();
+  });
+  it('allows leaving a live Chat after the host flag is off', async () => {
+    s.mode = 'chat'; s.enabled = false;
+    expect(await readAgentRuntimeInfo(project, 'a', authorized)).toMatchObject({ chat: true, chatAvailable: false, switchAvailable: true });
+    await expect(switchDurableAgentRuntime(project, 'a', 'terminal', authorized)).resolves.toMatchObject({ runtime: 'terminal' });
+  });
+  it('fails closed on a strict policy read error without mutating or stopping', async () => {
+    vi.mocked(config.getDurableConfig).mockRejectedValueOnce(new Error('Cannot verify execution policy'));
+    await expect(switchDurableAgentRuntime(project, 'a', 'chat', authorized)).rejects.toThrow('Cannot verify');
+    expect(system.killAgent).not.toHaveBeenCalled(); expect(config.updateDurableConfig).not.toHaveBeenCalled();
+  });
+  it('rechecks authorization after save and before stop', async () => {
+    s.beforeFlush = () => { s.authorized = false; };
+    await expect(switchDurableAgentRuntime(project, 'a', 'chat', authorized)).rejects.toThrow('Access revoked');
+    expect(system.killAgent).not.toHaveBeenCalled(); expect(system.spawnAgent).not.toHaveBeenCalled();
+  });
+  it('does not stop a replacement process or a stale expected runtime', async () => {
+    s.beforeFlush = () => { s.identity = 'replacement'; };
+    await expect(switchDurableAgentRuntime(project, 'a', 'chat', authorized)).rejects.toMatchObject({ code: 'stale_state' });
+    expect(system.killAgent).not.toHaveBeenCalled();
+    s.beforeFlush = undefined;
+    await expect(switchDurableAgentRuntime(project, 'a', 'chat', authorized, 'chat')).rejects.toMatchObject({ code: 'stale_state' });
+  });
+  it('refuses a competing replacement after stop and never starts over it', async () => {
+    s.replacement = true;
+    await expect(switchDurableAgentRuntime(project, 'a', 'chat', authorized)).rejects.toMatchObject({ code: 'stale_state' });
+    expect(system.spawnAgent).not.toHaveBeenCalled();
+  });
+  it('refuses a failed exit capture even when an older saved session remains', async () => {
+    vi.mocked(system.killAgent).mockImplementationOnce(async () => { s.running = false; noteSessionCaptureFailure('a'); });
+    await expect(switchDurableAgentRuntime(project, 'a', 'chat', authorized)).rejects.toMatchObject({ code: 'session_capture_failed' });
+    expect(s.config.lastSessionId).toBe('old-session');
+    expect(system.spawnAgent).not.toHaveBeenCalled();
+  });
+  it('refuses missing exit session capture instead of silently starting fresh', async () => {
+    s.noSession = true;
+    await expect(switchDurableAgentRuntime(project, 'a', 'chat', authorized)).rejects.toMatchObject({ code: 'session_capture_missing' });
+    expect(system.spawnAgent).not.toHaveBeenCalled();
+  });
+  it('does not confirm a replacement terminal as the runtime created by this switch', async () => {
+    s.mode = 'chat';
+    vi.mocked(system.spawnAgent).mockImplementationOnce(async (params) => {
+      params.beforeCreate?.(); s.mode = 'terminal'; params.onRuntimeCreated?.('created');
+      s.running = true; s.identity = 'replacement';
+    });
+    await expect(switchDurableAgentRuntime(project, 'a', 'terminal', authorized)).rejects.toMatchObject({ code: 'runtime_not_started' });
+  });
+  it('propagates stop/start failure and never reports a requested mode that did not start', async () => {
+    vi.mocked(system.killAgent).mockRejectedValueOnce(new Error('Stop refused'));
+    await expect(switchDurableAgentRuntime(project, 'a', 'chat', authorized)).rejects.toThrow('Stop refused');
+    vi.mocked(system.spawnAgent).mockRejectedValueOnce(new Error('Start refused'));
+    await expect(switchDurableAgentRuntime(project, 'a', 'chat', authorized)).rejects.toThrow('Start refused');
+  });
+});

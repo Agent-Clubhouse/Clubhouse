@@ -18,6 +18,7 @@ vi.mock('electron', () => ({
 const configChange = vi.hoisted(() => ({ listener: null as ((projectPath: string) => void) | null }));
 
 vi.mock('../services/free-agent-settings');
+vi.mock('../services/agent-runtime-switch', () => ({ switchDurableAgentRuntime: vi.fn() }));
 vi.mock('../services/disposed-helper-cleanup', () => ({ removeDisposedHelpersOf: vi.fn(async () => 0) }));
 vi.mock('../services/agent-config', () => ({
   onAgentConfigChanged: (listener: (projectPath: string) => void) => { configChange.listener = listener; return () => {}; },
@@ -97,6 +98,7 @@ vi.mock('../services/helper-index', () => ({
 }));
 
 vi.mock('../services/project-store', () => ({
+  projectRegistryMutationState: vi.fn(() => ({ pending: false, generation: 0 })),
   list: vi.fn(async () => []),
 }));
 
@@ -138,6 +140,7 @@ import * as permissionQueue from '../services/annex-permission-queue';
 import * as finishedQuickStore from '../services/finished-quick-agents-store';
 import * as helperIndex from '../services/helper-index';
 import * as projectStore from '../services/project-store';
+import { switchDurableAgentRuntime } from '../services/agent-runtime-switch';
 import * as os from 'os';
 import * as nodePath from 'path';
 
@@ -173,6 +176,23 @@ describe('agent-handlers', () => {
     for (const channel of expectedChannels) {
       expect(handlers.has(channel)).toBe(true);
     }
+  });
+
+  it('SWITCH_RUNTIME returns the shared host receipt and refreshes only after success', async () => {
+    const project = { id: 'p', name: 'Project', path: '/project' };
+    vi.mocked(projectStore.list).mockResolvedValueOnce([project]);
+    const result = { version: 1 as const, agentId: 'a', runtime: 'chat' as const, sessionId: 'session', resumed: true };
+    vi.mocked(switchDurableAgentRuntime).mockResolvedValueOnce(result);
+    expect(await handlers.get(IPC.AGENT.SWITCH_RUNTIME)!({}, 'p', 'a', 'chat')).toEqual(result);
+    expect(switchDurableAgentRuntime).toHaveBeenCalledWith(project, 'a', 'chat', expect.any(Function));
+    expect(broadcastSnapshotRefresh).toHaveBeenCalledOnce();
+  });
+
+  it('SWITCH_RUNTIME propagates host failure without a success refresh', async () => {
+    vi.mocked(projectStore.list).mockResolvedValueOnce([{ id: 'p', name: 'Project', path: '/project' }]);
+    vi.mocked(switchDurableAgentRuntime).mockRejectedValueOnce(new Error('Stop refused'));
+    await expect(handlers.get(IPC.AGENT.SWITCH_RUNTIME)!({}, 'p', 'a', 'chat')).rejects.toThrow('Stop refused');
+    expect(broadcastSnapshotRefresh).not.toHaveBeenCalled();
   });
 
   // --- CRUD ---
