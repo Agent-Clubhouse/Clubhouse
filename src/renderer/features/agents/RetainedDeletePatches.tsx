@@ -1,10 +1,11 @@
 import { useEffect, useRef, useState } from 'react';
+import type { DeletePatchArtifactRef } from '../../../shared/delete-patch-command';
 import type { LocalDeletePatchEntry } from '../../../shared/delete-patch-recovery';
 import { downloadRetainedDeletePatch, retainedDeletePatchFilename, validateLocalDeletePatches, type RetainedPatchReadPort } from './retained-delete-patch-transfer';
 export interface RetainedDeletePatchPort extends RetainedPatchReadPort {
   list(): Promise<LocalDeletePatchEntry[]>;
   /** Existing host-human/controller Save adapter, supplied only at the allocated integration seam. */
-  save(bytes: Uint8Array, suggestedName: string): Promise<{ state: 'saved' | 'cancelled' | 'failed' | 'unknown' }>;
+  save(bytes: Uint8Array, suggestedName: string, reference: DeletePatchArtifactRef): Promise<{ state: 'saved' | 'cancelled' | 'failed' | 'unknown' }>;
 }
 /** Independent child/read port. No IPC registration, remote rebinding or OS Save is implemented here. */
 export function RetainedDeletePatches({ hostLifetime, port }: { hostLifetime: string; port: RetainedDeletePatchPort }) {
@@ -45,7 +46,7 @@ function HostRetainedDeletePatches({ port }: { port: RetainedDeletePatchPort }) 
     setBusy(true);
     try {
       const bytes = await downloadRetainedDeletePatch(port, entry.artifact, controller.signal, current);
-      current(); const result = await port.save(bytes, retainedDeletePatchFilename(entry)); current();
+      current(); const result = await port.save(bytes, retainedDeletePatchFilename(entry), entry.artifact); current();
       show(result.state === 'saved' ? 'Saved on this computer.' : result.state === 'cancelled' ? 'Save cancelled. The host copy remains until expiry.'
         : result.state === 'failed' ? 'Save failed. The host copy remains until expiry.' : 'Save outcome is unknown. No save was retried.');
     } catch { if (life.active && life.request === request) setOutcomes(previous => ({ ...previous, [entry.artifact.id]: 'The file could not be saved. Read or save outcome is unconfirmed; the host copy may have expired.' })); }

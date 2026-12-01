@@ -249,6 +249,9 @@ export const IPC = {
     RESOLVE_PENDING_PERMISSION: 'agent:resolve-pending-permission', // Renderer → Main
     PERMISSION_PENDING: 'agent:permission-pending',            // Main → Renderer
     PERMISSION_SETTLED: 'agent:permission-settled',            // Main → Renderer
+    LIST_RECOVERED_PATCHES: 'agent:list-recovered-patches',
+    READ_RECOVERED_PATCH: 'agent:read-recovered-patch',
+    SAVE_RECOVERED_PATCH: 'agent:save-recovered-patch',
   },
   CHAT: {
     EVENT: 'chat:event',                                       // Main → Renderer

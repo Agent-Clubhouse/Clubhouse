@@ -5,6 +5,7 @@ export interface DeletePatchArtifactLabel {
   target: { projectId: string; agentId: string };
 }
 export interface LocalDeletePatchEntry { artifact: DeletePatchArtifactRef; output?: DeletePatchArtifactLabel }
+export interface LocalDeletePatchSaveResult { state: 'saved' | 'cancelled' | 'failed' | 'unknown'; reason?: string }
 export interface DeletePatchArtifactChunk { artifact: DeletePatchArtifactRef; data: string; offset: number; eof: boolean }
 export function isDeletePatchArtifactLabel(value: unknown): value is DeletePatchArtifactLabel {
   if (!value || typeof value !== 'object' || Array.isArray(value)) return false;

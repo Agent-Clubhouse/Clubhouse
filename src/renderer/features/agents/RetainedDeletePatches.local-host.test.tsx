@@ -6,7 +6,11 @@ import * as os from 'node:os';
 import * as path from 'node:path';
 import { webcrypto } from 'node:crypto';
 import { DELETE_PATCH_LIMITS, DeletePatchArtifacts } from '../../../main/services/delete-patch-artifacts';
-import { RetainedDeletePatches, type RetainedDeletePatchPort } from './RetainedDeletePatches';
+import type { RetainedDeletePatchPort } from './RetainedDeletePatches';
+import { AboutSettingsView } from '../settings/AboutSettingsView';
+vi.mock('../settings/RemoteAppSettingsPanel', () => ({ RemoteAppSettingsPanel: () => null }));
+vi.mock('../settings/RemoteHostAvailabilityPanel', () => ({ RemoteHostAvailabilityPanel: () => null }));
+vi.mock('../settings/RemoteStartupStatusPanel', () => ({ RemoteStartupStatusPanel: () => null }));
 
 it.each(['cancelled', 'permission', 'expiry'] as const)('recovers an absent agent’s retained file after storage reopen and fences %s during read/Save', async outcome => {
   const temporary = await fs.mkdtemp(path.join(os.tmpdir(), 'patch-local-human-'));
@@ -25,6 +29,7 @@ it.each(['cancelled', 'permission', 'expiry'] as const)('recovers an absent agen
   };
   let service = new DeletePatchArtifacts(options);
   let view: ReturnType<typeof render> | undefined;
+  const priorApi = window.clubhouse;
   try {
     await fs.mkdir(source); await fs.writeFile(path.join(source, 'a'), bytes);
     const artifact = await service.publish(owner, { operationEpoch: 'old-process', intentId: 'original-reviewed-intent', reviewedDigest: 'a'.repeat(64), worktreeVersion: 'b'.repeat(64),
@@ -38,7 +43,12 @@ it.each(['cancelled', 'permission', 'expiry'] as const)('recovers an absent agen
       save: vi.fn(async actual => { expect(Buffer.from(actual)).toEqual(bytes); return { state: 'cancelled' }; }),
     };
     Object.defineProperty(crypto, 'subtle', { configurable: true, value: webcrypto.subtle });
-    view = render(<RetainedDeletePatches hostLifetime="new-process-local-human" port={api} />);
+    window.clubhouse = { ...priorApi, app: { ...priorApi.app, getVersion: vi.fn(async () => 'fixture-version'), getArchInfo: vi.fn(async () => ({ arch: 'fixture', platform: process.platform, rosetta: false })), getCliInstallStatus: vi.fn(async () => ({ supported: false, installed: false })) },
+      agent: { ...priorApi.agent, listRecoveredPatches: api.list, readRecoveredPatch: (id, offset, length) => api.read(id, offset, length, new AbortController().signal),
+        saveRecoveredPatch: reference => { expect(reference).toEqual(artifact); return api.save(bytes, `${artifact.id}.patch`, reference); } } } as typeof window.clubhouse;
+    view = render(<AboutSettingsView />);
+    expect(api.save).not.toHaveBeenCalled();
+    fireEvent.click(screen.getByRole('button', { name: 'Show recovered patches' }));
     const button = await screen.findByRole('button', { name: 'Save plain patch' });
     expect(screen.getByText(/already-absent-agent/)).toBeInTheDocument();
     expect(api.save).not.toHaveBeenCalled(); await expect(fs.stat(source)).rejects.toMatchObject({ code: 'ENOENT' });
@@ -58,6 +68,6 @@ it.each(['cancelled', 'permission', 'expiry'] as const)('recovers an absent agen
     await waitFor(() => expect(button).toBeEnabled());
     expect(screen.queryByText('Saved on this computer.')).toBeNull();
   } finally {
-    await act(async () => view?.unmount()); await service.close(); await fs.rm(temporary, { recursive: true, force: true });
+    await act(async () => view?.unmount()); await service.close(); window.clubhouse = priorApi; await fs.rm(temporary, { recursive: true, force: true });
   }
 });

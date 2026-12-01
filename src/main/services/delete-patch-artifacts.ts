@@ -381,6 +381,14 @@ export class DeletePatchArtifacts {
       }));
     });
   }
+  /** Final no-await fence for a person's explicit local Save of the host-resolved bytes. */
+  assertForLocalHuman(reference: PatchArtifactReference, current: PatchArtifactAuthority): void {
+    current();
+    if (this.closed || this.cleanupError) fail('artifact_storage_needs_attention');
+    const record = this.records.get(reference.id);
+    if (!record || record.state !== 'available' || record.bytes !== reference.bytes || record.sha256 !== reference.sha256 || record.expiresAt !== reference.expiresAt) fail('artifact_not_found');
+    if (!this.liveAtReturn(record, current)) fail('artifact_expired');
+  }
   async readForLocalHuman(id: string, offset: number, length: number, current: PatchArtifactAuthority) {
     return this.readMatching(id, offset, length, current, () => true);
   }

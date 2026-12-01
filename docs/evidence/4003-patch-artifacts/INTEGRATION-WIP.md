@@ -1,7 +1,7 @@
 # L integration work in progress
 
 This successor merges preserved artifact checkpoint 044eb7303 with landed main
-b5fed3b8f. No executor, capability, command, route, approval or Save wiring exists.
+b5fed3b8f. No destructive executor, capability, command, remote route or approval wiring exists. Local host-human recovery/Save integration is described below.
 
 The isolated producer builds a versioned JSON `.clubhouse-patch` package:
 reachable HEAD history as a Git bundle, a separate full-index binary staged
@@ -242,3 +242,47 @@ incarnation PR before executor/capability release: unchanged saved requester
 retrieval after restart, and same-scalar replacement denial. Session-only remote
 retrieval remains process-bound and must refuse after restart. Fixed-owner
 storage reopen fixtures are not proof of that production pairing contract.
+
+## Allocated local recovery bridge successor
+
+Settings → About now contains the independent “Recovered patches on this
+computer” entry. Opening it lists host app-data retention even when no project
+or agent is selected or exists. A mounted normal About fixture reopens real
+bounded temporary storage with its original disposable source already absent.
+No remote selector, approval answer or generic picker behavior changes.
+
+Three end-appended AGENT channels expose local list/read and explicit Save,
+with a dedicated handler and one registration. Main captures the original
+BrowserWindow/main frame before asynchronous work, retires on destruction,
+renderer loss or main-frame navigation, checks throughout the store readers,
+and withholds late private bytes. No renderer-supplied owner, bytes or path
+controls local recovery. Preload Save accepts only the retained reference.
+
+Explicit local Save uses showSaveDialog on that original focused main window.
+Main resolves format/reference from retained host state, then after the picker
+rereads complete bounded bytes, compares identity and SHA-256, refuses a
+resolved destination within retention storage, and rechecks original human
+window and retained TTL synchronously after the last awaited destination
+lookup immediately before dispatching the chosen write. Cancellation dispatches
+no read/write and never removes retention. Pre-dispatch refusal is failed;
+write failure or authority retirement after dispatch is unknown, without
+replay. “Saved” means the chosen native write completed under the original
+window; destination power-loss durability, physical kill and another same-UID
+writer racing the chosen pathname are not proved. The retained copy's durable
+publication contract is separate from the controller destination write.
+
+Save requests are serialized per original window, bounded to eight pending
+windows and 64 MiB aggregate reserved payload. List/read/store bounds remain
+sixteen retained records, 256 MiB disk, 64 MiB per file, 256 KiB chunks and the
+original fixed 24-hour TTL. Local reads and saving do not extend deadlines or
+rebind original remote ownership. Windows storage fixtures supply inert
+inspection/directory-sync policy; production Windows private storage remains
+unsupported without a real ACL/durability policy.
+
+Native dialog/destination-write fixtures are entirely mocked. Real disposable
+retention plus mocked pending picker cases cover cancel, TTL crossing, original
+window retirement and exact host-resolved write bytes; all destination writes
+remain inert. Existing shared/local delete and agent grant paths are unchanged.
+The destructive executor, mobile/control feature advertisement, remote GET,
+remaining opt-in membership/branch integration and actually landed durable
+pairing-incarnation restart proof remain pending. No PR or release is implied.
