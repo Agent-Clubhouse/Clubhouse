@@ -34,8 +34,13 @@ vi.mock('fs/promises', () => ({
 
 // Lead and admin are grants on one group project (#3360), kept here instead of agent-grants.json.
 const grantFx = vi.hoisted(() => ({ changes: new Map<string, unknown>() }));
+const groupForwardFx = vi.hoisted(() => ({ forward: vi.fn(), followUp: vi.fn((_caller: string, _id: unknown) => undefined as undefined | { refuse: true; code: string; message: string }) }));
+vi.mock('../../annex-agent-calls', async original => ({ ...await original<typeof import('../../annex-agent-calls')>(),
+  forwardGroupAgentCall: groupForwardFx.forward, groupCallFollowUpRefusal: groupForwardFx.followUp,
+}));
 vi.mock('../../agent-grants-store', () => ({
   getAgentGrantChanges: (id: string) => grantFx.changes.get(id),
+  getAgentGrantRevision: (id: string) => JSON.stringify(grantFx.changes.get(id)) ?? 'legacy',
   listAgentsWithGrantChanges: () => [...grantFx.changes.keys()],
   updateAgentGrantChanges: async (id: string, fn: (current: unknown) => unknown) => {
     const next = fn(grantFx.changes.get(id));
@@ -255,6 +260,56 @@ describe('GroupProjectTools', () => {
         expect((await callTool('agent-1', groupToolName(binding, 'member_probe'), { target_agent_id: `missing@${OTHER}`, group_member: true })).isError).toBe(true);
         expect(handler).not.toHaveBeenCalled(); expect(listGrantRequests()).toEqual([]);
       } finally { _resetGrantRequestsForTesting(); }
+    });
+
+    describe('opt-in remote lifecycle caller dispatch', () => {
+      const register = () => {
+        resetToolRegistry();
+        const handler = vi.fn();
+        registerToolTemplate('group-project', 'sleep_agent', { description: 'Sleep', inputSchema: { type: 'object', properties: { target_agent_id: { type: 'string' }, force: { type: 'boolean' } }, required: ['target_agent_id'] } }, handler,
+          { grant: [{ actions: ['group_project.lead'], target: 'bound' }, declaration] });
+        groupProjectRegistry._setForTesting({ ...group, scope: { level: 'app', reach: 'network' }, host: { machine: SELF } });
+        const binding = { agentId: 'agent-1', targetId: group.id, targetKind: 'group-project' as const, label: 'Members' };
+        bindingManager.bind('agent-1', binding);
+        groupForwardFx.forward.mockReset(); groupForwardFx.followUp.mockReset(); groupForwardFx.followUp.mockReturnValue(undefined);
+        grantFx.changes.set('agent-1', { changes: [
+          { action: 'group_project.lead', target: { kind: 'group_project', id: group.id }, mode: 'allow' },
+          { action: 'agent.sleep', target: { kind: 'group_members' }, mode: 'allow' },
+        ] });
+        return { binding, handler, tool: groupToolName(binding, 'sleep_agent') };
+      };
+      it('passes the exact selected host/member/group and fresh independent grant checks to the distinct forwarder', async () => {
+        const { tool, handler } = register();
+        groupForwardFx.forward.mockImplementation(async (caller, target, intent, action, args, options) => {
+          expect([caller, target, intent, action, args]).toEqual(['agent-1', `member@${OTHER}`, { version: 1, id: group.id, createdAt: group.createdAt }, 'sleep_agent', { force: true }]);
+          expect(options.current()).toBe(true); expect(await options.authorize()).toBe(true);
+          grantFx.changes.set('agent-1', { changes: [] });
+          expect(options.current()).toBe(false); expect(await options.authorize()).toBe(false);
+          return { content: [{ type: 'text', text: 'distinct group outcome' }] };
+        });
+        expect((await callTool('agent-1', tool, { target_agent_id: `member@${OTHER}`, force: true })).isError).not.toBe(true);
+        expect(groupForwardFx.forward).toHaveBeenCalledOnce(); expect(handler).not.toHaveBeenCalled();
+        expect(mockSpawnAgent).not.toHaveBeenCalled(); expect(mockKillAgent).not.toHaveBeenCalled();
+      });
+      it.each(['lead', 'member'] as const)('refuses missing local %s permission before the remote forwarder', async missing => {
+        const { tool, handler } = register();
+        const changes = (grantFx.changes.get('agent-1') as { changes: { action: string }[] }).changes;
+        grantFx.changes.set('agent-1', { changes: [
+          ...changes.filter(row => row.action !== (missing === 'lead' ? 'group_project.lead' : 'agent.sleep')),
+          ...(missing === 'member' ? [{ action: 'agent.sleep', target: { kind: 'group_members' }, mode: 'off' }] : []),
+        ] });
+        expect((await callTool('agent-1', tool, { target_agent_id: `member@${OTHER}` })).isError).toBe(true);
+        expect(groupForwardFx.forward).not.toHaveBeenCalled(); expect(handler).not.toHaveBeenCalled();
+      });
+      it('refuses a stale or wrong-owner follow-up before member discovery, Ask or dispatch', async () => {
+        const { tool, handler } = register();
+        const queue = await import('../../grant-requests'); queue._resetGrantRequestsForTesting();
+        groupForwardFx.followUp.mockReturnValue({ refuse: true, code: 'group_follow_up_unavailable', message: 'Unavailable.' });
+        vi.mocked(groupProjectHost.resolveMembers).mockClear();
+        expect((await callTool('agent-1', tool, { target_agent_id: `member@${OTHER}`, group_call_id: 'spent', approval_request_ids: ['opaque'] })).isError).toBe(true);
+        expect(groupProjectHost.resolveMembers).not.toHaveBeenCalled(); expect(queue.listGrantRequests()).toEqual([]);
+        expect(groupForwardFx.forward).not.toHaveBeenCalled(); expect(handler).not.toHaveBeenCalled();
+      });
     });
   });
 

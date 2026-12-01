@@ -34,7 +34,7 @@ export const agentCallPayloadHash = (body: DurableAgentCall): string => delivery
 export function validGroupAgentCallIntent(value: unknown): value is GroupAgentCallIntent {
   if (!value || typeof value !== 'object' || Array.isArray(value)) return false;
   const group = value as Record<string, unknown>;
-  return group.version === 1 && typeof group.id === 'string' && /^[A-Za-z0-9_-]{1,200}$/.test(group.id)
+  return group.version === 1 && typeof group.id === 'string' && /^[A-Za-z0-9_-]{1,128}$/.test(group.id)
     && typeof group.createdAt === 'string' && group.createdAt.length > 0 && group.createdAt.length <= 100
     && Object.keys(group).every(key => ['version', 'id', 'createdAt'].includes(key));
 }

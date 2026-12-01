@@ -165,6 +165,8 @@ export async function sleepAgent({ callerId, targetId, targetName, force, assert
 }
 
 export interface WakeAgentRequest {
+  /** Main-only group adapter capability; never selected by tool arguments. */
+  groupWakeRegistration?: import('../../group-wake-registration').GroupWakeRegistrationFence;
   /** Explicit group-tool choice; omitted keeps the ordinary wire's resume behavior. */
   resume?: boolean;
   /** Main-only task correlation, generated/validated by the local handler. */
@@ -195,7 +197,7 @@ const waking = new Set<string>();
  * still stopping is waited on and then woken for real, so the mission goes to
  * a new session instead of the one that is exiting.
  */
-export async function wakeWiredAgent({ taskId, callerId, targetId, targetName, mission, missionRouted, locate = findDurableAgentConfig, admission, authorize, resume: requestedResume }: WakeAgentRequest): Promise<McpToolResult> {
+export async function wakeWiredAgent({ taskId, callerId, targetId, targetName, mission, missionRouted, locate = findDurableAgentConfig, admission, authorize, resume: requestedResume, groupWakeRegistration }: WakeAgentRequest): Promise<McpToolResult> {
   const target = { agentId: targetId, agentName: targetName };
   const undelivered = mission ? { messageDelivered: false } : {};
   const stillStopping = () => jsonResult({
@@ -239,6 +241,7 @@ export async function wakeWiredAgent({ taskId, callerId, targetId, targetName, m
     announced = true;
     broadcastToAllWindows(IPC.AGENT.AGENT_WAKING, targetId);
     await agentSystem.spawnAgent({
+      ...(groupWakeRegistration && { groupWakeRegistration }),
       agentId: targetId,
       projectPath,
       cwd: agentConfig.worktreePath || projectPath,

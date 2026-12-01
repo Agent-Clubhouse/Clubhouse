@@ -9,10 +9,13 @@ import { callerGrants } from './clubhouse-mcp/grant-check';
 import { getAgentGrantRevision } from './agent-grants-store';
 import { agentRegistry } from './agent-registry';
 import { projectRegistryMutationState } from './project-store';
-import { authorizeRemoteGrant } from './remote-grant-approval';
-import { sleepAgent, wakeWiredAgent } from './clubhouse-mcp/tools/agent-lifecycle';
+import { authorizeRemoteGrant, remoteGrantCallerContext } from './remote-grant-approval';
+import { sleepAgent, wakeWiredAgent, findDurableAgentConfig } from './clubhouse-mcp/tools/agent-lifecycle';
+import { createGroupWakeRegistrationFence } from './group-wake-registration';
 
 export const GROUP_AGENT_CALL_TOOLS = ['sleep_agent', 'wake_agent'] as const;
+/** Switched on only after the caller/receiver and mixed-version proof is complete. */
+export const GROUP_AGENT_CALL_ACTIVATED: boolean = false;
 export type GroupCallResult = { kind: 'pending'; requestIds: string[]; expiresAt: string }
   | { kind: 'refused'; code: string } | { kind: 'completed'; result: McpToolResult };
 export interface GroupCallAdmission {
@@ -33,24 +36,30 @@ export const nativeGroupCallReceiver: GroupCallReceiver = {
     const address = formatAgentAddress({ agentId: body.from.agentId, machine });
     const policy = canonical(callerGrants(address)), revision = getAgentGrantRevision(address);
     const target = agentRegistry.get(body.to), nonce = target?.nonce;
+    let expectedTarget = target, ownsRegistration = false;
     const registration = { ...projectRegistryMutationState() };
     const self = groupProjectHost.selfMachine();
     const approved = new Set<string>();
     const pending = new Map<string, { id: string; expiresAt: string }>();
     let membership: string | undefined;
-    const current = () => {
+    const independent = () => {
       assertOperation();
       if (!original || original.createdAt !== group.createdAt || groupProjectRegistry.getSync(group.id) !== original
         || canonical([original.id, original.host, original.scope, original.createdAt]) !== basis
         || original.scope?.reach !== 'network' || groupProjectHost.selfMachine() !== self
         || canonical(callerGrants(address)) !== policy || getAgentGrantRevision(address) !== revision
-        || agentRegistry.get(body.to) !== target || target?.nonce !== nonce
         || registration.pending || projectRegistryMutationState().pending
         || projectRegistryMutationState().generation !== registration.generation) throw new Error('group_call_authorization_retired');
     };
+    const current = () => {
+      independent();
+      if (agentRegistry.get(body.to) !== expectedTarget || !ownsRegistration && target?.nonce !== nonce) throw new Error('group_call_target_retired');
+    };
     current();
     return { current, async run(assertRequest, requestIds) {
-      const check = () => { current(); assertRequest(); };
+      let active = true;
+      const check = () => { if (!active) throw new Error('group_call_scope_retired'); current(); assertRequest(); };
+      try {
       check();
       if (!GROUP_AGENT_CALL_TOOLS.includes(body.tool as typeof GROUP_AGENT_CALL_TOOLS[number])) return { kind: 'refused', code: 'group_tool_unsupported' };
       // Prompt delivery has another native input boundary. It is not enabled by this slice.
@@ -58,9 +67,10 @@ export const nativeGroupCallReceiver: GroupCallReceiver = {
       if (Object.keys(body.args).some(key => !fields.includes(key)) || body.args.force !== undefined && typeof body.args.force !== 'boolean'
         || body.args.resume !== undefined && typeof body.args.resume !== 'boolean') return { kind: 'refused', code: 'invalid_group_args' };
       if (requestIds && canonical([...requestIds].sort()) !== canonical([...pending.values()].map(p => p.id).sort())) return { kind: 'refused', code: 'approval_changed' };
-      return groupProjectHost.exclusive(group.id, async () => {
+      return await groupProjectHost.exclusive(group.id, async () => {
         check();
-        const saved = canonical(await groupProjectHost.getMembership(group.id));
+        const membershipRecord = await groupProjectHost.getMembership(group.id);
+        const saved = canonical(membershipRecord);
         check();
         if (membership !== undefined && membership !== saved) throw new Error('group_call_membership_retired');
         membership = saved;
@@ -68,6 +78,11 @@ export const nativeGroupCallReceiver: GroupCallReceiver = {
         check();
         const caller = groupProjectHost.addressOf(original, address), member = groupProjectHost.addressOf(original, body.to);
         if (members.filter(row => row.address === caller).length !== 1 || members.filter(row => row.address === member).length !== 1) return { kind: 'refused', code: 'not_group_member' };
+        if (membershipRecord.disabledTools?.[caller]?.includes(body.tool)) return { kind: 'refused', code: 'group_tool_disabled' };
+        const durable = target?.projectPath ? undefined : await findDurableAgentConfig(body.to);
+        check();
+        const recipientPath = target?.projectPath ?? durable?.projectPath;
+        if (!recipientPath) return { kind: 'refused', code: 'group_target_unavailable' };
         // Role is a host-resolved relation. Lead is its own grant, never a role supplied by a peer.
         const requirements = [
           { action: 'group_project.lead' as const, target: { kind: 'group_project' as const, groupProjectId: group.id, groupRole: 'member' as const } },
@@ -79,9 +94,10 @@ export const nativeGroupCallReceiver: GroupCallReceiver = {
           const waiting = pending.get(requirement.action);
           // A continuation without the exact opaque host-issued identities cannot consume an answer.
           if (waiting && !requestIds) continue;
+          const toolName = `group_project.${body.tool}`, exactArgs = { group, target: body.to, args: body.args };
           const result = await authorizeRemoteGrant({ callerAddress: address, machine,
-            recipient: { agentId: body.to, projectPath: target?.projectPath ?? '__app__' },
-            ...requirement, toolName: `group_project.${body.tool}`, args: { group, target: body.to, args: body.args },
+            recipient: { agentId: body.to, projectPath: recipientPath },
+            ...requirement, toolName, args: exactArgs, callerContext: remoteGrantCallerContext(address, toolName, exactArgs),
             details: `Run ${body.tool} for the selected member of ${original.name}.`, assertAuthorized: check,
             ...(waiting && { requestId: waiting.id }),
           });
@@ -92,12 +108,20 @@ export const nativeGroupCallReceiver: GroupCallReceiver = {
         }
         if (pending.size) return { kind: 'pending', requestIds: [...pending.values()].map(p => p.id), expiresAt: [...pending.values()].map(p => p.expiresAt).sort()[0] };
         check();
+        const groupWakeRegistration = body.tool === 'wake_agent' ? createGroupWakeRegistrationFence(check, record => {
+          if (!active) throw new Error('group_call_scope_retired'); independent(); assertRequest();
+          if (agentRegistry.get(body.to) !== record || record.projectPath !== recipientPath) throw new Error('group_call_registration_changed');
+          // The capability is called synchronously by spawnAgent for this call's own registration.
+          expectedTarget = record; ownsRegistration = true;
+        }) : undefined;
         const result = body.tool === 'sleep_agent'
           ? await sleepAgent({ callerId: address, targetId: body.to, targetName: body.to, force: body.args.force === true, assertAuthorized: check })
           : await wakeWiredAgent({ callerId: address, targetId: body.to, targetName: body.to, resume: body.args.resume === true,
+            groupWakeRegistration,
             admission: () => { try { check(); return true; } catch { return false; } } });
         return { kind: 'completed', result };
       });
+      } finally { active = false; }
     } };
   },
 };

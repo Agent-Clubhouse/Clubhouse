@@ -5,6 +5,7 @@ import { startLinkedProjectStateNetwork } from '../services/linked-project-state
 import type { ReplicaNetworkOptions } from '../services/replica-network';
 import { startFederatedRequests } from '../services/dispatcher-federation-runtime';
 import { federationReceiver } from '../services/dispatcher-federation-receiver';
+import { GROUP_AGENT_CALL_ACTIVATED, nativeGroupCallReceiver } from '../services/annex-group-agent-calls';
 /**
  * IPC handlers for MCP binding management.
  */
@@ -588,6 +589,7 @@ export function restorePersistedBindings(): Promise<void> {
       },
     });
     startAgentCalls({
+      ...(GROUP_AGENT_CALL_ACTIVATED && { groupReceiver: nativeGroupCallReceiver }),
       remoteDispatcher: federationReceiver,
       federation: {
         local: localFederationController, learn: learnFederationController,

@@ -25,6 +25,7 @@ import {
   remoteAgentName, shareForAnswer, startAgentCalls, _clearOutboxForTesting, syncDirectionsWith, federationExtraForShare, waitingFor, flushOutbox, isNetworkComputer, getDelivery, reconcileDirectCall, receiveDirectCallReceipt, DirectCallReceiptStoreError,
   type DirectCallReceiptQuery, type AgentCallTransport, type RemoteCaller, type StartAgentCallsOptions,
   forwardGroupAgentCall,
+  groupCallFollowUpRefusal,
 } from './annex-agent-calls';
 import { createAnnexDeliveryStore, deliveryHash, DELIVERY_MAX_AGE_MS, DELIVERY_RETENTION_MS, type AnnexDeliveryStore, type DeliveryFile } from './annex-delivery-store';
 import {
@@ -171,6 +172,40 @@ describe('distinct group-intent delivery', () => {
     stop(); stop = startFixture(createAnnexDeliveryStore('group-receiver.json'), { groupReceiver: { capture: () => { throw new Error('must not recapture'); } } });
     expect(await receiveAgentCall(OTHER, { ...body, groupApproval: ['opaque'] }, now, authority())).toMatchObject({ delivery: { state: 'indeterminate' } });
     expect(run).toHaveBeenCalledOnce();
+  });
+  it('requires the original live sender as well as fresh admission for an explicit human follow-up', async () => {
+    vi.spyOn(transport, 'supportsGroupCalls').mockResolvedValue(true);
+    let original = true;
+    respond = (_path, body) => ({ status: 200, body: { result: ok(JSON.stringify({ status: 'needs_approval', callId: body.callId, requestIds: ['original-request'], expiresAt: new Date(Date.now() + 60_000).toISOString() })),
+      delivery: { callId: body.callId, state: 'retry_later', reason: 'group_approval_pending', receiptAt: new Date().toISOString() } } });
+    const first = JSON.parse(textOf(await forwardGroupAgentCall('here', `there@${OTHER}`, group, 'sleep_agent', {}, { current: () => original, authorize: () => true })));
+    expect(groupCallFollowUpRefusal('here', first.callId)).toBeUndefined();
+    expect(groupCallFollowUpRefusal('other-caller', first.callId)).toMatchObject({ refuse: true });
+    const wrong = await forwardGroupAgentCall('here', `there@${OTHER}`, { ...group, id: 'changed' }, 'sleep_agent', {}, { callId: first.callId, requestIds: ['original-request'], authorize: () => true });
+    expect(JSON.parse(textOf(wrong)).error).toBe('idempotency_conflict');
+    original = false;
+    expect(groupCallFollowUpRefusal('here', first.callId)).toMatchObject({ refuse: true });
+    const later = await forwardGroupAgentCall('here', `there@${OTHER}`, group, 'sleep_agent', {}, { callId: first.callId, requestIds: ['original-request'], current: () => true, authorize: () => true });
+    expect(JSON.parse(textOf(later))).toMatchObject({ status: 'not_sent', error: 'group_follow_up_unavailable' });
+    expect(posts.filter(post => post.path === '/api/v1/network/agent-call')).toHaveLength(1);
+  });
+  it('keeps an explicit successful group follow-up one-shot and blocks spent/unknown local handles', async () => {
+    vi.spyOn(transport, 'supportsGroupCalls').mockResolvedValue(true);
+    respond = (_path, body) => ({ status: 200, body: { result: ok(JSON.stringify({ status: 'needs_approval', callId: body.callId, requestIds: ['opaque'], expiresAt: new Date(Date.now() + 60_000).toISOString() })),
+      delivery: { callId: body.callId, state: 'retry_later', reason: 'group_approval_pending', receiptAt: new Date().toISOString() } } });
+    const first = JSON.parse(textOf(await forwardGroupAgentCall('here', `there@${OTHER}`, group, 'sleep_agent', {}, { authorize: () => true })));
+    respond = (_path, body) => delivered(body, 'unchanged native shape');
+    const result = await forwardGroupAgentCall('here', `there@${OTHER}`, group, 'sleep_agent', {}, { callId: first.callId, requestIds: ['opaque'], authorize: () => true });
+    expect(result).toEqual(ok('unchanged native shape'));
+    expect(groupCallFollowUpRefusal('here', first.callId)).toMatchObject({ refuse: true });
+    expect(groupCallFollowUpRefusal('here', 'unknown')).toMatchObject({ refuse: true });
+    await forwardGroupAgentCall('here', `there@${OTHER}`, group, 'sleep_agent', {}, { callId: first.callId, requestIds: ['opaque'], authorize: () => true });
+    expect(posts.filter(post => post.path === '/api/v1/network/agent-call')).toHaveLength(2);
+  });
+  it('refuses an expired group intent even after receiver retention without claiming or executing it', async () => {
+    const capture = vi.fn(); stop(); stop = startFixture(undefined, { groupReceiver: { capture } });
+    expect(await receiveAgentCall(OTHER, groupBody({ groupIssuedAt: new Date(Date.now() - DELIVERY_MAX_AGE_MS - 1).toISOString() }), now, authority())).toMatchObject({ error: 'group_call_expired' });
+    expect(capture).not.toHaveBeenCalled();
   });
 });
 

@@ -27,6 +27,12 @@ import { canonical } from '../../../../shared/canonical';
 import { toolGrantDeclarations, type ToolGrant } from '../tool-grants';
 import type { ArgTargets } from '../arg-targets';
 import type { GrantCallTarget } from '../../../../shared/agent-grants';
+import { GROUP_AGENT_CALL_ACTIVATED } from '../../annex-group-agent-calls';
+
+const groupFollowUpSchema = {
+  group_call_id: { type: 'string', description: 'Only after a known needs_approval reply and the human answer: the original opaque callId. Unknown outcomes must not be resubmitted.' },
+  approval_request_ids: { type: 'array', items: { type: 'string' }, description: 'Exact opaque requestIds from that needs_approval reply. This does not supply permission.' },
+};
 
 /**
  * Pre-check for explicitly network-aware named-member tools. This identifies
@@ -418,7 +424,7 @@ export function registerGroupProjectTools(): void {
     id: 'group-project.wake_agent',
     category: 'group-project',
     label: 'Wake Agent',
-    mcp: { targetKind: 'group-project', nameSuffix: 'wake_agent', grant: [{ actions: ['group_project.lead'], target: 'bound' }, { actions: ['agent.wake'], target: 'group_members' }, { actions: ['agent.message'], target: 'group_members', ifArgs: ['message'] }] },
+    mcp: { targetKind: 'group-project', nameSuffix: 'wake_agent', grant: [{ actions: ['group_project.lead'], target: 'bound' }, { actions: ['agent.wake'], target: 'group_members', ...(GROUP_AGENT_CALL_ACTIVATED && { allowRemote: true }) }, { actions: ['agent.message'], target: 'group_members', ifArgs: ['message'] }] },
       description:
         'Wake a sleeping agent connected to this group project.\n\n' +
         'Use list_members to find agents with status "sleeping", then call this tool ' +
@@ -444,6 +450,7 @@ export function registerGroupProjectTools(): void {
               + 'Resume only to follow up on an open task this agent already worked on: fixes after a review, a re-review after a fix, finishing an interrupted task. '
               + 'For new work (a new issue or task, a first review, a first judge pass) leave this out and put everything the agent needs in message.',
           },
+          ...(GROUP_AGENT_CALL_ACTIVATED && groupFollowUpSchema),
         },
         required: ['target_agent_id'],
       },
@@ -538,7 +545,7 @@ export function registerGroupProjectTools(): void {
     id: 'group-project.sleep_agent',
     category: 'group-project',
     label: 'Sleep Agent',
-    mcp: { targetKind: 'group-project', nameSuffix: 'sleep_agent', grant: [{ actions: ['group_project.lead'], target: 'bound' }, { actions: ['agent.sleep'], target: 'group_members' }] },
+    mcp: { targetKind: 'group-project', nameSuffix: 'sleep_agent', grant: [{ actions: ['group_project.lead'], target: 'bound' }, { actions: ['agent.sleep'], target: 'group_members', ...(GROUP_AGENT_CALL_ACTIVATED && { allowRemote: true }) }] },
       description:
         'Put a connected agent in this group project to sleep.\n\n' +
         'Gracefully stops the target agent using the same lifecycle path as the Clubhouse UI stop action, ' +
@@ -556,6 +563,7 @@ export function registerGroupProjectTools(): void {
             type: 'boolean',
             description: 'Stop it even if it is mid-turn or its turn state is unknown. The turn in progress is lost. Defaults to false.',
           },
+          ...(GROUP_AGENT_CALL_ACTIVATED && groupFollowUpSchema),
         },
         required: ['target_agent_id'],
       },

@@ -30,12 +30,14 @@ import { recordDispatcherControl } from '../../telemetry/dispatcher-telemetry';
 import { CONNECTION_TOOLS, WAKE_TOOL } from '../../../shared/connection-grants';
 import { getConnectionDirection, localConnectionWakeOn } from '../connection-grants-store';
 import { localizeAgentArgs } from './agent-addresses';
-import { forwardAgentCall, remoteMachineOf } from '../annex-agent-calls';
+import { forwardAgentCall, forwardGroupAgentCall, groupCallFollowUpRefusal, remoteMachineOf } from '../annex-agent-calls';
 import { federationDirection } from '../dispatcher-federation-policy';
 import { getProvider } from '../../orchestrators';
 import { formatAgentAddress, parseAgentAddress } from '../../../shared/agent-address';
 import { remoteFederationController } from '../dispatcher-federation';
 import { getDispatcherPresence } from '../dispatcher-presence';
+import { canonical } from '../../../shared/canonical';
+import { getAgentGrantRevision } from '../agent-grants-store';
 
 /** The refusal a Dispatcher tool returns for any other agent. */
 export const DISPATCHER_ONLY_MESSAGE = 'Only the Dispatcher can use this tool.';
@@ -1085,6 +1087,29 @@ export async function callTool(
   // A group project's lead and admin tools are refused by the grant check below
   // (#3360); a tool switched off on this wire was refused above (#3176).
 
+  const groupLifecycle = binding.targetKind === 'group-project' && ['sleep_agent', 'wake_agent'].includes(parsed.suffix);
+  if (groupLifecycle && args.group_call_id !== undefined) {
+    const refused = groupCallFollowUpRefusal(agentId, args.group_call_id);
+    if (refused) return refuse('tool_denied', refused.message);
+    if (typeof args.target_agent_id !== 'string' || !remoteMachineOf(args.target_agent_id)) return refuse('tool_denied', 'This group follow-up is unavailable or no longer current.');
+  }
+  const remoteGroup = groupLifecycle && typeof args.target_agent_id === 'string' && !!remoteMachineOf(args.target_agent_id)
+    && !!template.grant && toolGrantDeclarations(template.grant).some(d => d.target === 'group_members' && d.allowRemote);
+  const originalGroup = remoteGroup ? groupProjectRegistry.getSync(binding.targetId) : undefined;
+  const groupBasis = originalGroup && canonical([originalGroup.id, originalGroup.host, originalGroup.scope, originalGroup.createdAt]);
+  const originalPolicy = remoteGroup && canonical(callerGrants(agentId)), originalRevision = remoteGroup && getAgentGrantRevision(agentId);
+  const currentGroupSource = () => !!originalGroup && groupProjectRegistry.getSync(binding.targetId) === originalGroup
+    && canonical([originalGroup.id, originalGroup.host, originalGroup.scope, originalGroup.createdAt]) === groupBasis
+    && agentRegistry.get(agentId) === originalCaller && originalCaller?.nonce === originalNonce && mcpCallAccess(agentId, originalCaller?.projectPath) !== 'closed'
+    && bindingManager.getBindingsForAgent(agentId).includes(binding) && !binding.disabledTools?.includes(parsed.suffix)
+    && canonical(callerGrants(agentId)) === originalPolicy && getAgentGrantRevision(agentId) === originalRevision;
+  const groupFinalRefusal = () => currentGroupSource() && !groupCallFollowUpRefusal(agentId, args.group_call_id)
+    ? undefined : { refuse: true as const, code: 'group_call_retired', message: 'The original group call is no longer current.' };
+  if (remoteGroup) {
+    const fields = ['target_agent_id', 'group_call_id', 'approval_request_ids', parsed.suffix === 'sleep_agent' ? 'force' : 'resume'];
+    if (Object.keys(args).some(key => !fields.includes(key))) return refuse('invalid_args', 'This remote group call supports sleep or wake without a first prompt.');
+  }
+
   const localized = localizeAgentArgs(template.grant, args);
   if ('message' in localized) return refuse('other_machine', localized.message);
   args = localized.args;
@@ -1092,17 +1117,39 @@ export async function callTool(
   if ('message' in groups) return refuse('invalid_args', groups.message);
   args = groups.args;
   let targets = await resolveArgTargets(agentId, template.grant, args, groups.targets);
-  if (binding.targetKind === 'group-project' && template.grant && toolGrantDeclarations(template.grant).some(d => d.target === 'group_members' && d.allowRemote)) {
+  if (binding.targetKind === 'group-project' && typeof args.target_agent_id === 'string' && remoteMachineOf(args.target_agent_id)
+    && template.grant && toolGrantDeclarations(template.grant).some(d => d.target === 'group_members' && d.allowRemote)) {
     const { resolveGroupProjectMemberArgs } = await import('./tools/group-project-tools');
     const members = await resolveGroupProjectMemberArgs(binding.targetId, template.grant, args, targets);
     args = members.args; targets = members.targets;
   }
   const granted = checkToolGrant(agentId, template.grant, args, wireOf(binding), targets);
+  if (remoteGroup) { const refused = groupFinalRefusal(); if (refused) return refuse('tool_denied', refused.message); }
   let wireApproval: ConsumedCallApproval | undefined;
   if (granted.ok === false) {
-    const outcome = await grantRefusal(agentId, toolName, granted, args, grantApprovalContext(agentId, toolName, args, template.grant, targets, wireOf(binding)));
+    const context = grantApprovalContext(agentId, toolName, args, template.grant, targets, wireOf(binding));
+    const outcome = remoteGroup ? await grantRefusal(agentId, toolName, granted, args, context, undefined, groupFinalRefusal)
+      : await grantRefusal(agentId, toolName, granted, args, context);
     if ('refusal' in outcome) return outcome.refusal;
     wireApproval = outcome.approval;
+  }
+
+  if (remoteGroup && originalGroup && template.grant) {
+    const stableArgs = structuredClone(args), grant = template.grant;
+    const authorize = async () => {
+      if (!currentGroupSource()) return false;
+      const { resolveGroupProjectMemberArgs } = await import('./tools/group-project-tools');
+      const members = await resolveGroupProjectMemberArgs(binding.targetId, grant, stableArgs, targets);
+      if (!currentGroupSource() || members.args.target_agent_id !== stableArgs.target_agent_id) return false;
+      const check = checkToolGrant(agentId, grant, stableArgs, wireOf(binding), members.targets);
+      const context = grantApprovalContext(agentId, toolName, stableArgs, grant, members.targets, wireOf(binding));
+      return approvedCall.run({ key: callKey(agentId, toolName, stableArgs), approval: wireApproval },
+        () => callGrantIsApproved(agentId, toolName, stableArgs, check, context));
+    };
+    const wireArgs = parsed.suffix === 'sleep_agent' ? { force: stableArgs.force === true } : { resume: stableArgs.resume === true };
+    return forwardGroupAgentCall(agentId, stableArgs.target_agent_id as string, { version: 1, id: originalGroup.id, createdAt: originalGroup.createdAt }, parsed.suffix, wireArgs,
+      { authorize, current: currentGroupSource, ...(typeof stableArgs.group_call_id === 'string' && { callId: stableArgs.group_call_id }),
+        ...(Array.isArray(stableArgs.approval_request_ids) && { requestIds: stableArgs.approval_request_ids as string[] }) });
   }
 
   // A wire to an agent on another machine runs there, which checks it again against its own store (#3064).

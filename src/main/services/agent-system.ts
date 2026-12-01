@@ -38,6 +38,7 @@ import type { DurableAgentConfig, LaunchWrapperConfig, FreeAgentPermissionMode, 
 import type { AgentRuntime, RoutedMessagePart } from '../../shared/chat';
 import { claudeMcpToolPrefix } from '../../shared/chat/provider-inventory';
 import { agentRegistry, resolveOrchestrator, untrackAgent, readProjectOrchestrator, DEFAULT_ORCHESTRATOR } from './agent-registry';
+import { assertGroupWakeRegistrationFence, registerGroupWake } from './group-wake-registration';
 import { waitReady as waitMcpBridgeReady, getCurrentAgentConnection } from './clubhouse-mcp/bridge-server';
 import { onAgentMcpConnected } from './clubhouse-mcp/connection-events';
 import { ANTIGRAVITY_BRIDGE_AUTH_DEADLINE_MS, AntigravityMcpConfigError, awaitAuthenticatedBridge, checkClubhouseCollisions, FENCE_REASONS } from '../orchestrators/antigravity/mcp-config';
@@ -105,6 +106,8 @@ export function expandHome(p: string): string {
 export { getAgentProjectPath, getAgentOrchestrator, getAgentNonce, untrackAgent, resolveOrchestrator } from './agent-registry';
 
 export interface SpawnAgentParams extends ExecutionPolicy {
+  /** Branded main-only capability, absent from IPC/MCP/Annex DTOs. */
+  groupWakeRegistration?: import('./group-wake-registration').GroupWakeRegistrationFence;
   agentId: string;
   projectPath: string;
   cwd: string;
@@ -326,6 +329,7 @@ function announceAwake(agentId: string): void {
 export const RESUME_BLOCKED_NOTICE = "That session kept failing every turn, so it isn't resumed. A new session started instead.";
 
 export async function spawnAgent(params: SpawnAgentParams): Promise<void> {
+  assertGroupWakeRegistrationFence(params.groupWakeRegistration);
   // Quit and update close this before stopping runtimes (#2053).
   assertLaunchesOpen();
   retireProviderAttempt(params.agentId);
@@ -533,13 +537,15 @@ async function spawnAgentInner(inParams: SpawnAgentParams, facts: SpawnFacts, ma
     }
   });
 
-  agentRegistry.register(params.agentId, {
+  const spawnRegistration = registerGroupWake(params.groupWakeRegistration, () => {
+    agentRegistry.register(params.agentId, {
     projectPath: params.projectPath,
     cwd: params.cwd,
     orchestrator: provider.id as OrchestratorId,
     runtime: 'pty',
+    });
+    return agentRegistry.get(params.agentId)!;
   });
-  const spawnRegistration = agentRegistry.get(params.agentId);
   const observeQuickRuntime = (isCurrent: () => boolean) => {
     if (quickRun) noteQuickAgentRuntime(quickRun, spawnRegistration, () => agentRegistry.get(params.agentId) === spawnRegistration && isCurrent());
   };
