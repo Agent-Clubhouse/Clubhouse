@@ -25,7 +25,7 @@
       "agentId": "durable_dispatcher",
       "name": "Dispatcher"
     },
-    "allowEffect": "Restart now interrupts the listed working agents, then stops any that do not become idle. Stopped agents will not resume. Restart when idle waits up to 30 minutes and never interrupts agents. Agent conversations resume, not interrupted turns.",
+    "allowEffect": "Restart now interrupts the listed working agents, then stops any that do not become idle. Stopped agents will not resume. Restart when idle waits up to 30 minutes and never interrupts agents. Agent sessions resume, not interrupted turns.",
     "answers": [
       "allow_once",
       "decline"
