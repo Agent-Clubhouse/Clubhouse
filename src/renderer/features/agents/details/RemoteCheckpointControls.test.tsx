@@ -74,6 +74,7 @@ it('does not offer force from an old conflict when another session reuses the sa
   await waitFor(() => expect(screen.getByRole('button', { name: 'Revert last turn…' })).toBeEnabled());
   await begin(); await confirm();
   await screen.findByRole('button', { name: 'Overwrite those too…' });
+  await waitFor(() => expect(screen.getByRole('button', { name: 'Read checkpoint state' })).toBeEnabled());
   view = { ...view, revision: 'b'.repeat(64), turn: { ...view.turn!, sessionId: 'new-session' } };
   fireEvent.click(screen.getByRole('button', { name: 'Read checkpoint state' }));
   await waitFor(() => expect(screen.queryByRole('button', { name: 'Overwrite those too…' })).not.toBeInTheDocument());
