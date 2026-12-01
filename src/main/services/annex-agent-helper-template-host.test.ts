@@ -110,3 +110,9 @@ it('rejects an active-cache choice changed during catalog lookup before returnin
   deps.templates = async () => { cached.helperTemplateId = 'newer-local-choice'; return [{ id: 'default', name: 'Default' }, { id: 'chosen', name: 'Chosen' }]; };
   await expect(prepare()).rejects.toThrow('agent_helper_template_stale'); expect(deps.apply).not.toHaveBeenCalled(); expect(deps.flush).not.toHaveBeenCalled();
 });
+
+it('known target retirement after cache acceptance stays applied/unknown and does not initiate a new flush', async () => {
+  afterAccept = () => { registered = false; };
+  expect(await (await prepare()).apply('chosen', current)).toMatchObject({ applied: true, persistence: 'unknown' });
+  expect(cached.helperTemplateId).toBe('chosen'); expect(deps.flush).not.toHaveBeenCalled();
+});

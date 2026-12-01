@@ -121,6 +121,7 @@ export function createAgentHelperTemplateHost(overrides: Partial<AgentHelperTemp
         if (!applied) return { applied: null, persistence: 'unknown', error: 'agent_helper_template_acceptance_unconfirmed' };
         try {
           // This drains an already accepted native change. It does not reapply the intent or extend its authority.
+          projectCurrent();
           await deps.flush(project.path);
           const primary = await deps.primary(project.path), registered = await deps.projects();
           projectCurrent();
