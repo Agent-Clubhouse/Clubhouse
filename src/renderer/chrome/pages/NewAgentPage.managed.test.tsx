@@ -5,6 +5,11 @@ import { render, screen, fireEvent, waitFor, within, act } from '@testing-librar
 vi.mock('../../hooks/useModelOptions', () => ({
   useModelOptions: () => ({ options: [{ id: 'default', label: 'Default' }, { id: 'opus', label: 'Opus' }], loading: false }),
 }));
+vi.mock('../../features/agents/chat/Composer', () => ({
+  Composer: () => null,
+  // Keep the formatter used by Settings while isolating the editor dependencies.
+  effortWord: (effort: string) => effort === 'xhigh' ? 'Extra high' : `${effort.charAt(0).toUpperCase()}${effort.slice(1)}`,
+}));
 const createDurableAgent = vi.fn();
 vi.mock('../../features/agents/create-agent', () => ({ createDurableAgent: (...args: unknown[]) => createDurableAgent(...args) }));
 
@@ -563,6 +568,7 @@ describe('NewAgentPage with Clubhouse-managed agents (#2893)', () => {
 
   it('offers remote managed creation through the isolated host form without local setup reads or creation', async () => {
     const projectId = 'remote||sat||p9';
+    useUIStore.setState({ activeHostId: 'sat' });
     useProjectStore.setState({ projects: [...projects, { id: projectId, name: 'Far', path: '/far' }] as never });
     useRemoteProjectStore.setState({ satelliteProjects: { sat: [{ id: projectId, name: 'Far', path: '/host/far', remote: true, satelliteId: 'sat' }] as never } });
     useAnnexClientStore.setState({ satellites: [{ id: 'sat', alias: 'Studio', state: 'connected' }] as never });

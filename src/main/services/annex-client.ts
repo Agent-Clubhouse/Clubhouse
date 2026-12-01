@@ -3471,6 +3471,15 @@ async function postRestartCommand(fingerprint: string, command: Record<string, u
 
 async function postMobileCommand(fingerprint: string, command: Record<string, unknown>, commandId?: string): Promise<unknown> {
   // A caller that retries across connections (the lead's outbox, #3353) keeps one id, so the satellite takes it once.
+  if (command.type === 'agent.spawn' && command.contractVersion === 2) {
+    const epoch = command.epoch;
+    if (typeof epoch !== 'string' || !epoch || epoch.length > 128 || (/[\s]/.test(epoch) || Array.from(epoch).some(char => char.charCodeAt(0) < 32 || char.charCodeAt(0) === 127))) throw new Error('A reviewed host epoch is required for quick-start choices. Reload the form.');
+    const originalCommandId = commandId ?? randomUUID();
+    // Explicit choices belong to this reviewed host incarnation. Never refresh
+    // its epoch or turn a refusal into a new/downgraded spawn attempt.
+    const response = await satelliteJson(fingerprint, 'POST', '/api/v1/mobile/commands', { ...command, version: 1, epoch, commandId: originalCommandId });
+    return response.body;
+  }
   const send = async (fresh: boolean) => {
     const epoch = await currentEpoch(fingerprint, fresh);
     return satelliteJson(fingerprint, 'POST', '/api/v1/mobile/commands', { ...command, version: 1, epoch, commandId: commandId ?? randomUUID() });

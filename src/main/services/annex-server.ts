@@ -40,8 +40,8 @@ import { isLinkedProject } from './linked-project-state-service';
 import { HandoffTransferBusy } from '../../shared/handoff-transfer';
 import { hasSessionCaptureFailure } from './session-capture-barrier';
 import { legacyDefaultsNotCopied } from './legacy-defaults';
-import { accessFromLegacy, legacyFreeAgentMode, type AccessLevel } from '../../shared/agent-access';
-import { agentAccess, getPermissionMode, quickAgentAccess } from './free-agent-settings';
+import { accessFromLegacy, accessLevelsFor, isAccessLevel, legacyFreeAgentMode, type AccessLevel } from '../../shared/agent-access';
+import { agentAccess, getDefaultAccess, getPermissionMode, quickAgentAccess } from './free-agent-settings';
 import { waitForAgentStopped } from './agent-system';
 import { captureRemoteSessionHistoryBinding } from './remote-session-history-binding';
 import { previewAgentProvider, changeAgentProvider, persistGuidedSessionCapture, providerNextWake, verifyProviderStartPreview } from './agent-provider-control';
@@ -184,7 +184,8 @@ import { generateQuickAgentId } from '../../shared/agent-id';
 import { HostAvailabilityError } from './host-availability';
 import { observeQuickAgents, startQuickAgent } from './quick-agent-service';
 import { knownQuickAgents, observeQuickAgentRuntimes, quickRuntimeIsCurrent, type QuickAgentRun } from './quick-agent-events';
-import { captureReadOnlyProjectWitness } from './read-only-agent-target-witness';
+import { captureReadOnlyProjectWitness, captureReadOnlyAgentTargetWitness } from './read-only-agent-target-witness';
+import { resolveAgentConfigTarget } from './agent-config-reader';
 import { ANNEX_PROTOCOL_VERSION } from '../../shared/types';
 import { handshakeAttributes, parseTelemetryHello, telemetryHelloAck } from '../telemetry/annex-handshake';
 import { rememberAnnexIncidentPhone, rememberAnnexIncidentTrace } from '../telemetry/feedback-incident';
@@ -5357,7 +5358,7 @@ async function handleMobileCreateOptionsRoute(ctx: AnnexRouteContext, match: Reg
   try {
     const project = await findProjectById(decodeURIComponent(match[1]));
     if (!project) { sendJson(ctx.res, 404, { error: 'project_not_found' }); return; }
-    sendJson(ctx.res, 200, { version: 1, epoch: mobileCommands.epoch, ...await buildCreateOptions({ id: project.id, path: project.path }) });
+    sendJson(ctx.res, 200, { version: 1, epoch: mobileCommands.epoch, ...await buildCreateOptions({ id: project.id, path: project.path }), quickSpawn: { contractVersion: 2 } });
   } catch {
     // telemetry-exempt: settings and catalog read errors are bounded in the API response.
     sendJson(ctx.res, 500, { error: 'create_options_failed' });
@@ -5536,25 +5537,63 @@ async function runMobileCommand(input: MobileCommand, assertAuthorized: () => vo
     return { projectId: project.id, finishedQuickAgents: finishedQuickAgentList(project.id) };
   }
   if (command.type === 'agent.spawn') {
-    const project = await findProjectById(command.projectId);
+    // A human quick run may use a registered parent's defaults/worktree, but
+    // neither an arbitrary cwd nor that parent's model authority is delegated.
+    const projectGeneration = projectStore.projectRegistryMutationState().generation;
+    const configGeneration = agentConfig.agentConfigGeneration();
+    const trust = () => { const peer = principal && findPairedPeer(principal); return peer && JSON.stringify([annexPeers.trustOf(peer), peer.kind]); };
+    const originalTrust = trust();
+    let targetCurrent = () => true, accessCurrent = () => true;
+    let starting: { cancelled: boolean } | undefined;
+    const current = () => {
+      assertAuthorized();
+      const registry = projectStore.projectRegistryMutationState();
+      if (principal && (!originalTrust || trust() !== originalTrust)) throw new MobileControlError('authorization_revoked', 403);
+      if (registry.pending || registry.generation !== projectGeneration || agentConfig.agentConfigGeneration() !== configGeneration || !targetCurrent() || !accessCurrent()) throw new MobileControlError('selection_changed', 409);
+      if (starting?.cancelled) throw new MobileControlError('start_cancelled', 409, 'failed');
+    };
+    current();
+    const registered = await projectStore.peekProjectsChecked({ strict: true });
+    current();
+    if (!registered.readable) throw new MobileControlError('project_unavailable', 503);
+    const project = registered.projects.find(project => project.id === command.projectId);
     if (!project) throw new MobileControlError('project_not_found', 404);
-    assertAuthorized();
-    const id = generateQuickAgentId();
-    const name = generateQuickName();
-    const orchestrator = command.orchestrator ?? project.orchestrator ?? 'claude-code';
-    // All paths come from the registered project. A quick agent from a phone asks first.
+    const projectWitness = captureReadOnlyProjectWitness(project);
+    targetCurrent = projectWitness.current;
+    let parent: Awaited<ReturnType<typeof resolveAgentConfigTarget>> | undefined;
+    if (command.parentAgentId !== undefined) {
+      try { parent = await resolveAgentConfigTarget(command.parentAgentId, project.path, { strict: true }); }
+      catch { throw new MobileControlError('parent_not_found', 404); /* telemetry-exempt: no other project/agent details in a refused selection. */ }
+      current();
+      if (parent.agent.id !== command.parentAgentId || parent.project.id !== project.id || parent.project.path !== project.path || isDisposedAgent(parent.agent)) throw new MobileControlError('parent_not_found', 404);
+      const parentWitness = captureReadOnlyAgentTargetWitness(parent);
+      targetCurrent = () => projectWitness.current() && parentWitness.current();
+    }
+    const provider = await resolveOrchestrator(project.path, command.orchestrator ?? parent?.agent.orchestrator ?? project.orchestrator);
+    current();
+    const orchestrator = provider.id;
+    const defaults = parent?.agent.quickAgentDefaults;
+    const hostDefault = getDefaultAccess();
+    const parentSetsAccess = defaults && (isAccessLevel(defaults.access) || defaults.freeAgentMode !== undefined);
+    const access = provider.getCapabilities().permissions !== true ? 'ask'
+      : command.access ?? (parentSetsAccess ? quickAgentAccess(parent!.agent, project.path) : hostDefault);
+    if (command.access !== undefined && (!accessLevelsFor(orchestrator).includes(command.access) || access !== command.access)) throw new MobileControlError('access_unavailable', 409);
+    if (command.access === undefined && !parentSetsAccess) accessCurrent = () => getDefaultAccess() === hostDefault;
+    const cwd = parent?.agent.worktreePath || project.path;
+    const model = command.model && command.model !== 'default' ? command.model : defaults?.defaultModel || command.model;
+    current();
+    const id = generateQuickAgentId(), name = generateQuickName();
     const tracked: TrackedQuickAgent = { id, name, kind: 'quick', status: 'starting', prompt: command.prompt,
-      model: command.model ?? null, orchestrator, freeAgentMode: false, parentAgentId: null, projectId: project.id, spawnedAt: Date.now() };
+      model: model ?? null, orchestrator, freeAgentMode: legacyFreeAgentMode(access), parentAgentId: parent?.agent.id ?? null, projectId: project.id, spawnedAt: Date.now() };
     setTrackedQuickAgent(id, tracked);
-    // A copy: the replay buffer keeps this payload, and the entry goes on changing.
     broadcastAndBuffer('agent:spawned', quickAgentWireFields(tracked));
-    const starting = { cancelled: false };
+    starting = { cancelled: false };
     mobileStartingAgents.set(id, starting);
     try {
-      await spawnAgent({ agentId: id, projectPath: project.path, cwd: project.path, kind: 'quick', name,
-        // A phone starts an agent to follow and talk to: chat or terminal per the
-        // provider setting, never a headless one-shot it couldn't see.
-        mission: command.prompt, model: command.model, orchestrator, freeAgentMode: false, interactive: true });
+      await spawnAgent({ agentId: id, projectPath: project.path, cwd, kind: 'quick', name,
+        mission: command.prompt, model, orchestrator, access, freeAgentMode: legacyFreeAgentMode(access), interactive: true,
+        ...(parent && { parentAgentId: parent.agent.id, systemPrompt: defaults?.systemPrompt }),
+        quickOwner: { kind: 'user' }, chain: [], beforeCreate: current });
       if (starting.cancelled) {
         await killAgent(id, project.path, orchestrator);
         throw new MobileControlError('start_cancelled', 409, 'failed');
@@ -5742,7 +5781,7 @@ async function handleMobileCommandReceiptRoute(ctx: AnnexRouteContext): Promise<
     sendJson(ctx.res, 400, { error: 'invalid_receipt' }); return;
   }
   const pairing = commandPairing(ctx);
-  const response = mobileCommands.lookup(pairing ? ctx.mobilePrincipal : undefined, query.get('epoch'), query.get('commandId'), pairing);
+  const response = mobileCommands.lookup(pairing ? ctx.mobilePrincipal : undefined, query.get('epoch'), query.get('commandId'), pairing, ctx.mobilePrincipal ? humanPairings.capture(ctx.mobilePrincipal).key : undefined);
   sendJson(ctx.res, response.statusCode, response.body);
 }
 
@@ -5779,8 +5818,11 @@ async function handleMobileCommandRoute(ctx: AnnexRouteContext): Promise<void> {
     const response = mobileCommands.reject('client_certificate_required', 403);
     sendJson(ctx.res, response.statusCode, response.body); return;
   }
+  // Capture before reading the body; a renewed equal-scalar pairing is a new authority.
+  const originalHumanPairing = humanPairings.capture(ctx.mobilePrincipal);
   try {
     const input: unknown = JSON.parse((await readCappedBody(ctx.req, MAX_BODY_SIZE)).toString());
+    const quickV2 = !!input && typeof input === 'object' && (input as MobileCommand).type === 'agent.spawn' && (input as { contractVersion?: unknown }).contractVersion === 2;
     // A peer can be revoked while its body is streaming; recheck before execution.
     const peer = findPairedPeer(ctx.mobilePrincipal);
     const principal = ctx.reauthorize().ok && pairing && commandPairing(ctx) === pairing ? ctx.mobilePrincipal : undefined;
@@ -5788,13 +5830,13 @@ async function handleMobileCommandRoute(ctx: AnnexRouteContext): Promise<void> {
     // Checked against the pairing only, not the socket: a phone dropping mid-command (no peer certificate once
     // closed) must not leave a cached refusal for its commandId.
     const assertAuthorized = () => {
-      if (mobileCommands.epoch !== epoch || !principal || commandPairing(ctx) !== pairing) {
+      if (mobileCommands.epoch !== epoch || !principal || commandPairing(ctx) !== pairing || quickV2 && !originalHumanPairing.current()) {
         throw new MobileControlError('authorization_revoked', 403);
       }
     };
     const response = await mobileCommands.execute(principal, input, (command) => runMobileCommand(command, assertAuthorized, principal!, approvalFeatures(ctx.req.headers[APPROVAL_FEATURES_HEADER])),
-      peer ? controllerSurface(peer) : 'mobile', pairing);
-    if (principal && (commandPairing(ctx) !== pairing || mobileCommands.epoch !== epoch)) {
+      peer ? controllerSurface(peer) : 'mobile', pairing, quickV2 ? originalHumanPairing.key : undefined);
+    if (principal && (commandPairing(ctx) !== pairing || mobileCommands.epoch !== epoch || quickV2 && !originalHumanPairing.current())) {
       if (response.body.status === 'rejected' && response.body.error?.code === 'authorization_revoked') {
         const denied = mobileCommands.reject('authorization_revoked', 403, response.body.commandId);
         sendJson(ctx.res, denied.statusCode, denied.body);

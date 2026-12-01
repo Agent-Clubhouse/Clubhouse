@@ -390,14 +390,24 @@ vi.mock('./remote-project-management', () => ({ manageRemoteProject: async (_pri
 vi.mock('./project-store', () => ({
   projectRegistryMutationState: () => ({ generation: 0, pending: false }),
   list: async () => { if (W.projectsThrow) throw new Error('disk gone'); return W.projects; },
+  peekProjectsChecked: async () => ({ readable: !W.projectsThrow, projects: W.projectsThrow ? [] : W.projects }),
   readIconData: async (icon: string) => (icon ? 'data:image/png;base64,iVBORw0KGgo=' : null),
   onProjectsChanged: () => () => {},
   iconFilePath: async (icon: string) => (icon ? `iVBORw0KGgo=|${icon}` : null),
+}));
+// Registry I/O is modeled by W in this protocol fixture, including the quick-start identity receipt.
+vi.mock('./read-only-agent-target-witness', async original => ({
+  ...await original<typeof import('./read-only-agent-target-witness')>(),
+  captureReadOnlyProjectWitness: (project: { id: string; path: string }) => {
+    const signature = JSON.stringify(W.projects.find(item => item.id === project.id && item.path === project.path));
+    return { current: () => !W.projectsThrow && signature !== undefined && JSON.stringify(W.projects.find(item => item.id === project.id && item.path === project.path)) === signature };
+  },
 }));
 vi.mock('./agent-config', async () => {
   const find = (projectPath: string, id: string) => (W.durables[projectPath] ?? []).find((d) => d.id === id) ?? null;
   const access = await import('../../shared/agent-access');
   return {
+    agentConfigGeneration: () => 0,
     flushAgentConfig: async () => { W.providerV2Flushes++; },
     listDurable: async (projectPath: string) => W.durables[projectPath] ?? [],
     peekDurableConfigs: async (projectPath: string) => W.durables[projectPath] ?? [],
@@ -1593,7 +1603,8 @@ describe('Annex mobile contract fixtures', { timeout: TEST_TIMEOUT_MS }, () => {
     await command('agent_not_found', { type: 'agent.start', agentId: 'missing' });
     await command('accepted', { type: 'agent.stop', agentId: 'durable_term' });
     await command('agent_not_found', { type: 'agent.stop', agentId: 'missing' });
-    await command('accepted', { type: 'agent.spawn', projectId: 'proj_app', prompt: 'Fix the flaky test', model: 'sonnet', orchestrator: 'claude-code' });
+    const quick = await command('accepted', { type: 'agent.spawn', projectId: 'proj_app', prompt: 'Fix the flaky test', model: 'sonnet', orchestrator: 'claude-code' });
+    expect(quick.body.status, JSON.stringify(quick)).toBe('completed');
     await command('project_not_found', { type: 'agent.spawn', projectId: 'missing', prompt: 'x' });
     annexServer._testing.trackedQuickAgents.delete('quick_new');
 
