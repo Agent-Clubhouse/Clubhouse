@@ -1,0 +1,79 @@
+import { afterAll, beforeEach, expect, it, vi } from 'vitest';
+import * as fs from 'node:fs';
+import * as path from 'node:path';
+import { execFileSync } from 'node:child_process';
+const tmp = vi.hoisted(() => {
+  const fs = require('node:fs');
+  const root = fs.mkdtempSync(require('node:path').join(require('node:os').tmpdir(), 'close-project-'));
+  return { root, base: require('node:path').join(root, 'home') };
+});
+const state = vi.hoisted(() => ({ approved: false, agents: [] as { id: string; name: string; worktreePath?: string }[], running: new Map(), tools: new Map<string, { handler: (id: string, args: Record<string, unknown>) => Promise<any>; options: any }>(), describe: undefined as undefined | ((args: Record<string, unknown>) => Promise<string>) }));
+vi.mock('../tool-registry', () => ({ approvedClosePreview: () => state.approved, registerGlobalTool: (name: string, _def: unknown, handler: any, options: any) => state.tools.set(name, { handler, options }) }));
+vi.mock('../ask-first', () => ({ describeCallsForAsk: (_name: string, fn: any) => { state.describe = fn; } }));
+vi.mock('../../base-dir', () => ({ getBaseDirPath: () => tmp.base }));
+vi.mock('../../agent-config', () => ({ initializeDurableProjects: vi.fn(), listDurable: async () => state.agents }));
+vi.mock('../../agent-registry', () => ({ agentRegistry: { getAllRegistrations: () => state.running } }));
+vi.mock('../../log-service', () => ({ appLog: vi.fn() }));
+vi.mock('../../badge-settings', () => ({ getSettings: () => ({}), saveSettings: vi.fn() }));
+vi.mock('../../sound-service', () => ({ getSettings: () => ({}), saveSettings: vi.fn() }));
+import * as store from '../../project-store';
+import { closePolicy, closeRefusesAwake, closeRefusesRisk, previewCloseProject, registerProjectCloseTools } from './project-close-tools';
+const call = async (projectId: string, force = false) => JSON.parse((await state.tools.get('close_project')!.handler('dispatcher', { projectId, force })).content[0].text);
+const snapshot = (dir: string): unknown => Object.fromEntries(fs.readdirSync(dir).sort().map(name => { const target = path.join(dir, name); return [name, fs.lstatSync(target).isDirectory() ? snapshot(target) : fs.readFileSync(target).toString('base64')]; }));
+let count = 0;
+async function fixture(gitRepo = false) {
+  const dir = path.join(tmp.root, `project-${++count}`); fs.mkdirSync(path.join(dir, '.clubhouse'), { recursive: true });
+  fs.writeFileSync(path.join(dir, '.clubhouse', 'agents.json'), '{"agents":{}}');
+  if (gitRepo) { const git = (...args: string[]) => execFileSync('git', ['-C', dir, ...args], { stdio: 'ignore' }); git('init'); git('add', '.'); git('-c', 'user.name=Test', '-c', 'user.email=test@example.invalid', 'commit', '-m', 'fixture'); }
+  state.agents = [{ id: 'sleeping', name: 'Sleeping' }];
+  return store.add(dir);
+}
+beforeEach(() => { state.approved = false; state.running.clear(); registerProjectCloseTools(); });
+afterAll(() => fs.rmSync(tmp.root, { recursive: true, force: true }));
+it('centralizes the pending keep/refuse/force defaults', () => {
+  expect(closePolicy).toEqual({ agents: 'keep', workAtRisk: 'refuse_unless_forced', awake: 'refuse' });
+  expect(closeRefusesAwake([{ state: 'running' }])).toBe(true);
+  expect(closeRefusesRisk(true, false)).toBe(true);
+  expect(closeRefusesRisk(true, true)).toBe(false);
+});
+it('registers read and remove grants for the project', () => {
+  expect(state.tools.get('close_project')!.options.grant.actions).toEqual(['project.remove']);
+  expect(state.tools.get('preview_close_project')!.options.grant.actions).toEqual(['project.read']);
+});
+it('preview and close preserve folder bytes, agents and settings through re-add', async () => {
+  const project = await fixture();
+  const iconSource = path.join(tmp.root, 'icon.png'); fs.writeFileSync(iconSource, Buffer.from('fixture-icon'));
+  await store.setIcon(project.id, iconSource);
+  await store.update(project.id, { displayName: 'Keep me', color: '#123456' });
+  const before = snapshot(project.path);
+  expect((await previewCloseProject(project.id)).agents[0].state).toBe('sleeping');
+  expect(snapshot(project.path)).toEqual(before);
+  expect((await call(project.id)).status).toBe('closed');
+  expect(snapshot(project.path)).toEqual(before);
+  const restored = await store.add(project.path);
+  expect(restored.icon).toBeTruthy();
+  expect(await store.readIconData(restored.icon!)).toContain(Buffer.from('fixture-icon').toString('base64'));
+  expect(restored.displayName).toBe('Keep me'); expect(restored.color).toBe('#123456');
+  expect((await previewCloseProject(restored.id)).agents).toHaveLength(1);
+});
+it('refuses running agents even with force', async () => {
+  const project = await fixture(); state.running.set('helper', { projectPath: project.path });
+  expect((await call(project.id, true)).reason).toBe('agents_awake');
+});
+it('reports unpushed commits and dirty files; force needs reviewed human approval', async () => {
+  const project = await fixture(true);
+  const tree = path.join(tmp.root, 'linked-tree');
+  execFileSync('git', ['-C', project.path, 'worktree', 'add', '-b', 'linked', tree], { stdio: 'ignore' });
+  const treeBefore = snapshot(tree);
+  fs.writeFileSync(path.join(project.path, 'dirty'), 'work');
+  const before = snapshot(project.path); const preview = await previewCloseProject(project.id);
+  expect(preview.worktrees.some(w => w.path === tree)).toBe(true);
+  expect(preview.worktrees[0].hasRemote).toBe(false); expect(preview.worktrees[0].unpushedCommits).toContain('fixture');
+  expect(preview.worktrees[0].uncommittedFiles).toContain('dirty');
+  expect(await state.describe!({ projectId: project.id, force: true })).toContain('WARNING');
+  expect((await call(project.id)).reason).toBe('work_at_risk');
+  expect((await call(project.id, true)).reason).toBe('work_at_risk');
+  state.approved = true; expect((await call(project.id, true)).status).toBe('closed');
+  expect(snapshot(project.path)).toEqual(before);
+  expect(snapshot(tree)).toEqual(treeBefore);
+});

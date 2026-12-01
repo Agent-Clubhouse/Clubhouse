@@ -43,6 +43,10 @@ import type { McpRefusalReason } from '../../telemetry/agent-signals';
 
 const approvedCall = new AsyncLocalStorage<{ key: string; approval?: ConsumedCallApproval }>();
 
+export function approvedClosePreview(preview: unknown): boolean {
+  return approvedCall.getStore()?.approval?.scope.context.endsWith(JSON.stringify(preview)) === true;
+}
+
 /** Main-only local context, not a durable or forwardable authorization token. */
 export function grantApprovalContext(agentId: string, toolName: string, args: Record<string, unknown>, grant: ToolGrant | undefined, targets: ArgTargets, wire?: GrantCheckWire): string {
   const caller = agentRegistry.get(agentId);
@@ -382,6 +386,8 @@ const TOOL_ANNOTATIONS: Partial<Record<'global' | BindingTargetKind, Readonly<Re
     remove_device: INTERNAL_DESTRUCTIVE,
     start_adding_device: INTERNAL_WRITE,
     add_project: INTERNAL_WRITE,
+    close_project: INTERNAL_WRITE,
+    preview_close_project: INTERNAL_READ,
     list_project_links: INTERNAL_READ,
     link_projects: INTERNAL_WRITE,
     unlink_project: INTERNAL_DESTRUCTIVE,
@@ -942,6 +948,12 @@ export async function callTool(
       }
     }
     // An agent named with this machine's address is the bare id from here on; another machine's is refused (#3063).
+    if (['add_project', 'preview_close_project', 'close_project'].includes(toolName) && args.machine !== undefined) {
+      const { resolveRemoteDispatcher } = await import('./tools/remote-dispatcher-tools');
+      const peer = resolveRemoteDispatcher(args.machine);
+      const { machine: _machine, ...remoteArgs } = args;
+      return forwardAgentCall(agentId, peer.address!, peer.label, toolName, remoteArgs);
+    }
     const localized = localizeAgentArgs(globalTool.grant, args);
     if ('message' in localized) return refuse('other_machine', localized.message);
     args = localized.args;
@@ -950,10 +962,20 @@ export async function callTool(
     if ('message' in groups) return refuse('invalid_args', groups.message);
     args = groups.args;
     const targets = await resolveArgTargets(agentId, globalTool.grant, args, groups.targets);
-    const granted = checkToolGrant(agentId, globalTool.grant, args, undefined, targets);
+    let granted = checkToolGrant(agentId, globalTool.grant, args, undefined, targets);
+    let closePreview: Awaited<ReturnType<typeof import('./tools/project-close-tools').previewCloseProject>> | undefined;
+    if (toolName === 'close_project' && (granted.ok || granted.reason === 'ask_first')) {
+      const closeTools = await import('./tools/project-close-tools');
+      try { closePreview = await closeTools.previewCloseProject(String(args.projectId)); }
+      catch { return refuse('invalid_args', 'Could not inspect the registered project. Nothing was closed.'); }
+      const closeRefusal = closeTools.closeRefusesAwake(closePreview.agents) ? 'agents_awake'
+        : closeTools.closeRefusesRisk(closePreview.worktrees.some(w => !!(w.uncommittedFiles || w.unpushedCommits || w.inspectionError)), args.force === true) ? 'work_at_risk' : undefined;
+      if (closeRefusal) return { content: [{ type: 'text', text: JSON.stringify({ status: 'refused', reason: closeRefusal, preview: closePreview }) }], isError: true };
+      if (args.force === true && granted.ok) granted = { ok: false, reason: 'ask_first', message: 'Force requires human approval of the warning.', asks: [{ action: 'project.remove', where: 'projects' }] };
+    }
     let approval: ConsumedCallApproval | undefined;
     if (granted.ok === false) {
-      const outcome = await grantRefusal(agentId, toolName, granted, args, grantApprovalContext(agentId, toolName, args, globalTool.grant, targets));
+      const outcome = await grantRefusal(agentId, toolName, granted, args, grantApprovalContext(agentId, toolName, args, globalTool.grant, targets) + (closePreview ? JSON.stringify(closePreview) : ''), closePreview);
       if ('refusal' in outcome) return outcome.refusal;
       approval = outcome.approval;
     }
@@ -1112,9 +1134,9 @@ function wireOf(binding: McpBinding): GrantCheckWire {
  * (#2970). An approval retains the user's original scope; a refusal never
  * says whether the target exists.
  */
-async function grantRefusal(agentId: string, toolName: string, check: Extract<GrantCheck, { ok: false }>, args: Record<string, unknown>, context: string): Promise<{ refusal: McpToolResult } | { approval: ConsumedCallApproval }> {
+async function grantRefusal(agentId: string, toolName: string, check: Extract<GrantCheck, { ok: false }>, args: Record<string, unknown>, context: string, closePreview?: unknown): Promise<{ refusal: McpToolResult } | { approval: ConsumedCallApproval }> {
   if (check.reason === 'ask_first') {
-    const outcome = await askFirst(agentId, toolName, args, check.asks, context);
+    const outcome = await askFirst(agentId, toolName, args, check.asks, context, undefined, closePreview ? `Close this registration only. Agents and files stay untouched; re-adding restores the project. ${args.force === true ? 'WARNING: force allows the work at risk below.' : ''}\n${JSON.stringify(closePreview, null, 2)}` : undefined);
     if (outcome.kind === 'approved') return { approval: outcome.approval };
     // Only a new request is recorded: a retry while it waits, or a request that couldn't be placed, isn't an ask.
     if (outcome.created) recordGrantDecision({ agentId, toolName, decision: 'asked', reason: 'ask_first', actions: [...new Set(check.asks.map((a) => a.action))] });

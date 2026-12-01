@@ -149,6 +149,8 @@ global:reconnect_device readOnly=false destructive=false openWorld=false
 global:remove_device readOnly=false destructive=true openWorld=false
 global:start_adding_device readOnly=false destructive=false openWorld=false
 global:add_project readOnly=false destructive=false openWorld=false
+global:preview_close_project readOnly=true destructive=false openWorld=false
+global:close_project readOnly=false destructive=false openWorld=false
 global:list_project_links readOnly=true destructive=false openWorld=false
 global:link_projects readOnly=false destructive=false openWorld=false
 global:unlink_project readOnly=false destructive=true openWorld=false

@@ -275,6 +275,8 @@ describe('tool grant declarations (#2967)', () => {
       remove_device: device.manage on app
       start_adding_device: device.manage on app
       add_project: project.add on project_arg
+      preview_close_project: project.read on project_arg
+      close_project: project.remove on project_arg
       list_project_links: project.read on all_projects
       link_projects: project.link on project_arg
       unlink_project: project.link on project_arg
