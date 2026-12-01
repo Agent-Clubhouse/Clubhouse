@@ -986,7 +986,7 @@ describe('PHONE16 mobile service guarded acceptance', () => {
         primaryRow(saved, drift as unknown as Partial<DurableAgentConfig>);
       });
       const result = await updateMobileAgent(project, original, { agentId: original.id, ...patch }, { ...live, policy });
-      expect(result.settings).toMatchObject({ name: 'human-named' });
+      expect(result.settings).toMatchObject({ name: { value: 'human-named' } });
       expect(agentConfig.updateDurableConfig).toHaveBeenCalledOnce();
     });
     it.each([
