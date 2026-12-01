@@ -36,7 +36,8 @@ export class HostAvailabilityService {
         if (typeof raw.openAtLogin === 'boolean') {
           if (platform === 'darwin') {
             const status = raw.status;
-            const known = ['enabled', 'not-registered', 'requires-approval', 'not-found'].includes(status ?? '');
+            const known = ['enabled', 'not-registered', 'requires-approval', 'not-found'].includes(status ?? '')
+              && !(status === 'enabled' && !raw.openAtLogin);
             login = { supported: true, openAtLogin: raw.openAtLogin, effective: known ? status === 'enabled' && raw.openAtLogin : null,
               status: status === 'not-registered' ? 'disabled' : known ? status as 'enabled' | 'requires-approval' | 'not-found' : 'unknown' };
           } else {
