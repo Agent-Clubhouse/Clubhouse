@@ -1,6 +1,7 @@
 import { DESKTOP_REMOTE_COMMANDS } from '../../shared/desktop-mobile-commands';
 import type { RemoteMarketplaceCatalog, RemoteMarketplaceIntent, RemoteMarketplaceOperation } from '../../shared/annex-marketplace';
 import type { RemoteAppSettings, RemoteAppSettingsPatch } from '../../shared/remote-app-settings';
+import { isHostAvailability, type HostAvailability, type HostAvailabilityChange, type HostAvailabilityResult } from '../../shared/host-availability';
 import { receiveRemoteReorder, retireRemoteReorders } from './remote-reorder-commands';
 import { receiveRemoteShellReply, retireRemoteShellRequests } from './remote-shell-commands';
 import { SNAPSHOT_VERSIONS, acceptsSnapshotVersion, snapshotVersionProblem } from '../../shared/annex-snapshot-protocol';
@@ -3316,6 +3317,7 @@ async function currentEpoch(fingerprint: string, fresh = false): Promise<string>
  */
 export async function sendChatCommand(fingerprint: string, command: Record<string, unknown>, commandId?: string): Promise<unknown> {
   if (!(REMOTE_CHAT_COMMANDS as readonly unknown[]).includes(command.type)) throw new Error('Unsupported remote command');
+  if (command.type === 'agent.restart' || command.type === 'dispatcher.restart') return postRestartCommand(fingerprint, command);
   return postMobileCommand(fingerprint, command, commandId);
 }
 
@@ -3380,6 +3382,29 @@ export async function requestMobileRead(fingerprint: string, resource: string, i
   const epoch = (response.body as { epoch?: unknown } | null)?.epoch;
   if (typeof epoch === 'string' && epoch) satelliteEpochs.set(fingerprint, epoch);
   return response.body;
+}
+
+/** Long turn-end restarts retain one command identity while waiting for the host's receipt. */
+async function postRestartCommand(fingerprint: string, command: Record<string, unknown>): Promise<unknown> {
+  let epoch = await currentEpoch(fingerprint, false);
+  let commandId = randomUUID();
+  const deadline = Date.now() + 31 * 60_000;
+  let retriedEpoch = false;
+  while (Date.now() < deadline) {
+    const response = await satelliteJson(fingerprint, 'POST', '/api/v1/mobile/commands?receiptVersion=1', { ...command, version: 1, epoch, commandId });
+    const receipt = response.body as import('../../shared/mobile-control').MobileReceipt;
+    if (receipt?.error?.code === 'epoch_mismatch' && !retriedEpoch) {
+      retriedEpoch = true;
+      epoch = await currentEpoch(fingerprint, true);
+      commandId = randomUUID();
+      continue;
+    }
+    if (receipt?.status !== 'pending') return response.body;
+    // Once accepted, an epoch change leaves the outcome unknown; never restart it again.
+    retriedEpoch = true;
+    await new Promise((resolve) => setTimeout(resolve, 1000));
+  }
+  throw new Error('Restart outcome is unknown. Check the host before retrying.');
 }
 
 async function postMobileCommand(fingerprint: string, command: Record<string, unknown>, commandId?: string): Promise<unknown> {
@@ -4008,6 +4033,27 @@ export function _receiveSatelliteMessageForTesting(fingerprint: string, msg: Rec
 export function _receiveSatelliteDisconnectForTesting(fingerprint: string): void {
   const sat = satellites.get(fingerprint);
   if (sat) setState(sat, 'disconnected');
+}
+
+/** Dedicated selected-host OS availability requests; a PATCH is never retried. */
+export async function requestHostAvailability(fingerprint: string, signal?: AbortSignal): Promise<HostAvailability> {
+  return requestAvailability(fingerprint, undefined, signal) as Promise<HostAvailability>;
+}
+export async function patchHostAvailability(fingerprint: string, change: HostAvailabilityChange, signal?: AbortSignal): Promise<HostAvailabilityResult> {
+  return requestAvailability(fingerprint, change, signal) as Promise<HostAvailabilityResult>;
+}
+async function requestAvailability(fingerprint: string, change?: HostAvailabilityChange, signal?: AbortSignal): Promise<HostAvailability | HostAvailabilityResult> {
+  const response = await requestSatelliteRaw(fingerprint, { method: change ? 'PATCH' : 'GET', path: '/api/v1/app/availability',
+    timeoutMs: 15_000, maxResponseBytes: 16 * 1024, signal,
+    ...(change && { body: JSON.stringify(change), headers: { 'content-type': 'application/json' } }),
+  });
+  if (response.status !== 200) throw new Error(response.status === 404 ? 'availability_not_supported' : response.status === 409 ? 'availability_changed' : 'availability_unconfirmed');
+  const value = JSON.parse(response.body.toString('utf8'));
+  if (change ? !value || !['applied', 'unchanged', 'unconfirmed'].includes(value.outcome) || !isHostAvailability(value.availability)
+    || value.reason !== undefined && !['os-approval-required', 'os-state-unconfirmed', 'os-change-unconfirmed'].includes(value.reason) : !isHostAvailability(value)) {
+    throw new Error('availability_unconfirmed');
+  }
+  return value;
 }
 
 /** Each call uses one original authenticated transport lease; never retries a mutation or returns a dial. */
