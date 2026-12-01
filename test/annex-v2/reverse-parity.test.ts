@@ -1043,6 +1043,18 @@ describe('full-server audit inventory over one A to B forward', () => {
     await linkRestored();
   }, 30_000);
 
+  it.each(['A', 'B'] as const)('R/status %s: client metadata and the authorized redacted status use the existing direct/reverse lane', async (who) => {
+    const answer = await wire(who, { method: 'GET', path: '/api/v1/annex/status?debug=1' });
+    expect(answer.status).toBe(200);
+    expect(answer.headers['x-clubhouse-server']).toContain('app=clubhouse-desktop; version=0.0.0-parity');
+    const report = json(answer) as { machine: { name: string; client: { app: string; version: string } }; peers: Array<{ id: string; version: unknown }>; links: Array<{ duplex: boolean; endpoint?: unknown }>; debug: unknown };
+    expect(report.machine).toMatchObject({ name: who === 'A' ? 'B' : 'A', client: { app: 'clubhouse-desktop', version: '0.0.0-parity' } });
+    expect(report.peers[0].version).toMatchObject({ app: 'clubhouse-desktop', version: '0.0.0-parity' });
+    expect(report.links.some((link) => link.duplex)).toBe(true);
+    expect(report.links.every((link) => link.endpoint === undefined)).toBe(true);
+    expect(report.debug).toEqual({ requested: true, allowed: false });
+  });
+
   it('mixed versions: a peer without the control capability falls back to direct, with no reverse attempt and no dial', async () => {
     const dials = (await status('B')).attempts.length;
     const accepts = guard.accepts();

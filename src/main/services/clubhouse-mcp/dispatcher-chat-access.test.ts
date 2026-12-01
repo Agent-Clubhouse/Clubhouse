@@ -29,6 +29,15 @@ vi.mock('../dispatcher/dispatcher-channel', async (original) => ({
   handOffToDispatcher: handOff,
 }));
 
+const reports = vi.hoisted(() => ({ fetch: vi.fn(), cache: vi.fn(), granted: false }));
+vi.mock('../annex-peer-reports', () => ({ fetchAnnexPeerReport: reports.fetch, getAnnexPeerReportCached: reports.cache }));
+vi.mock('../agent-grants-store', async (original) => {
+  const actual = await original<typeof import('../agent-grants-store')>();
+  return { ...actual, getAgentGrantChanges: (id: string) => id === 'report-reader'
+    ? { changes: reports.granted ? [{ action: 'annex.read', target: { kind: 'app' }, mode: 'allow' }] : [] }
+    : actual.getAgentGrantChanges(id) };
+});
+
 import { callTool, getScopedToolList, listToolGrants, _resetForTesting } from './tool-registry';
 import { toolGrantDeclarations } from './tool-grants';
 import { mcpAdapter } from './mcp-adapter';
@@ -66,13 +75,18 @@ beforeEach(() => {
   setDispatcherChatAgent('chat', true);
   setDispatcherAgent('dispatcher', true);
   handOff.mockClear();
+  reports.granted = false; reports.fetch.mockReset(); reports.cache.mockReset();
+  reports.cache.mockReturnValue(null); reports.fetch.mockResolvedValue({ label: 'reported by Mini at time', fetchedAt: 'time' });
 });
 
 describe('the Dispatcher\'s chat', () => {
   it('is offered reading tools and start_work, and nothing that acts', () => {
     // update_agent and update_project name their target in the arguments, so a listing can't
     // check it; the call is refused (below: the chat holds no agent.display or project.display).
-    expect(names('chat')).toEqual(['get_annex_link_health', 'get_annex_network_settings', 'get_annex_peer', 'get_annex_status', 'get_annex_versions', 'get_delivery', 'inspect_helper', 'list_abilities', 'list_agents', 'list_annex_discovered', 'list_annex_links', 'list_annex_peers', 'list_group_projects', 'list_other_dispatchers', 'list_projects', 'list_settings', 'read_agent_config', 'read_helper_presets', 'read_memory', 'read_settings', 'search_memory', 'start_work', 'update_agent', 'update_project']);
+    expect(names('chat')).toEqual(['get_annex_link_health', 'get_annex_network_settings', 'get_annex_peer', 'get_annex_peer_report_cached', 'get_annex_status', 'get_annex_versions', 'get_delivery', 'inspect_helper', 'list_abilities', 'list_agents', 'list_annex_discovered', 'list_annex_links', 'list_annex_peers', 'list_group_projects', 'list_other_dispatchers', 'list_projects', 'list_settings', 'read_agent_config', 'read_helper_presets', 'read_memory', 'read_settings', 'search_memory', 'start_work', 'update_agent', 'update_project']);
+    expect(names('chat')).not.toContain('fetch_annex_peer_report');
+    expect(names('dispatcher')).toContain('fetch_annex_peer_report');
+    expect(names('chat')).toContain('get_annex_peer_report_cached');
     expect(names('chat')).not.toContain('probe_capacity');
     expect(names('chat')).not.toContain('list_devices');
     expect(names('chat')).not.toContain('open_group_project_directory');
@@ -84,6 +98,29 @@ describe('the Dispatcher\'s chat', () => {
       const actions = toolGrantDeclarations(tool.grant!).flatMap((d) => d.actions);
       expect(actions.some((action) => callerGrants('chat').some((g) => g.action === action)), name).toBe(false);
     }
+  });
+
+  it('refuses a stale fetch call from chat without traffic and permits only its cache reader', async () => {
+    const peer_id = Array(16).fill('aa').join(':');
+    expect((await callTool('chat', 'fetch_annex_peer_report', { peer_id })).isError).toBe(true);
+    expect(reports.fetch).not.toHaveBeenCalled();
+    const cached = await callTool('chat', 'get_annex_peer_report_cached', { peer_id });
+    expect(cached.isError).toBeFalsy();
+    expect(cached.content[0].text).toContain('none fetched yet');
+    expect(reports.fetch).not.toHaveBeenCalled();
+  });
+  it('lets an ordinary annex.read agent fetch, then refuses its stale tool after revocation before source access', async () => {
+    setMcpCaller('report-reader', PROJECT, {});
+    const peer_id = Array(16).fill('aa').join(':');
+    expect((await callTool('report-reader', 'fetch_annex_peer_report', { peer_id })).isError).toBe(true);
+    expect(reports.fetch).not.toHaveBeenCalled();
+    reports.granted = true;
+    expect(names('report-reader')).toContain('fetch_annex_peer_report');
+    expect((await callTool('report-reader', 'fetch_annex_peer_report', { peer_id })).isError).toBeFalsy();
+    expect(reports.fetch).toHaveBeenCalledTimes(1);
+    reports.fetch.mockClear(); reports.granted = false;
+    expect((await callTool('report-reader', 'fetch_annex_peer_report', { peer_id })).isError).toBe(true);
+    expect(reports.fetch).not.toHaveBeenCalled();
   });
 
   it('never gets the orchestration tools, whatever its policy says', () => {

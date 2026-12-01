@@ -349,7 +349,7 @@ export interface FileOptions {
 /** Read at call time, so loading this module never touches `fs` (callers' test mocks may lack `constants`). */
 const nofollow = (): number => fs.constants.O_NOFOLLOW ?? 0;
 const unsafe = (relFile: string, what: string) =>
-  new AntigravityWorkspaceError('unsafe_path', `${relFile}: ${what}; Clubhouse will not write through it. Fix the path, then start the agent again.`);
+  new AntigravityWorkspaceError('unsafe_path', `${relFile}: ${what}; Clubhouse will not write through it. Fix the path, then wake the agent again.`);
 
 async function lstatOrNull(p: string): Promise<fs.Stats | null> {
   try { return await fsp.lstat(p); }
@@ -541,7 +541,7 @@ async function dropMovedAside(file: string, relFile: string, beforeHash: string)
 
 async function restoreMovedAside(file: string, relFile: string, beforeHash: string): Promise<void> {
   const matches = await movedAsideMatching(file, relFile, beforeHash);
-  const interrupted = (detail: string) => new AntigravityWorkspaceError('interrupted', `${relFile}: an earlier Clubhouse edit was interrupted and the file is missing; ${detail}. Restore the file, then start the agent again.`);
+  const interrupted = (detail: string) => new AntigravityWorkspaceError('interrupted', `${relFile}: an earlier Clubhouse edit was interrupted and the file is missing; ${detail}. Restore the file, then wake the agent again.`);
   if (matches.length !== 1) throw interrupted(matches.length ? `${matches.length} saved copies match, so Clubhouse can't choose` : 'no saved copy of its contents was found');
   if (await linkOrConflict(matches[0], file).catch((): 'failed' => 'failed') !== 'done') throw interrupted(`its earlier contents are at ${matches[0]}`);
   await fsp.unlink(matches[0]).catch(() => { /* telemetry-exempt: the bytes are back in place; the extra link is harmless */ });
@@ -594,7 +594,7 @@ export async function transact(
     }
     if (swapped === 'conflict') {
       await receiptStore.set(file, ownsNothing(owned) && !owned.created ? undefined : { committed: owned });
-      throw new AntigravityWorkspaceError('concurrent_edit', `${relFile} changed while Clubhouse edited it; nothing was written. Start the agent again.`);
+      throw new AntigravityWorkspaceError('concurrent_edit', `${relFile} changed while Clubhouse edited it; nothing was written. Wake the agent again.`);
     }
     const deleted = result.next === null;
     await receiptStore.set(file, deleted || (ownsNothing(committed) && !committed.created) ? undefined : { committed });
@@ -611,7 +611,7 @@ export const finalText = (text: string, owned: CommittedOwnership, skeleton: str
   owned.created && ownsNothing(owned) && text === skeleton ? null : text;
 
 export const fail = (relFile: string, code: AntigravityWorkspaceErrorCode, reason: string): never => {
-  throw new AntigravityWorkspaceError(code, `${relFile}: ${reason}. Fix the file, then start the agent again.`);
+  throw new AntigravityWorkspaceError(code, `${relFile}: ${reason}. Fix the file, then wake the agent again.`);
 };
 
 // ── One owned member (hooks.json and similar) ──────────────────────────────

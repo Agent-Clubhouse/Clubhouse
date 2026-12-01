@@ -1,4 +1,16 @@
+import { accessLabel, isAccessLevel } from '../../../shared/agent-access';
+import type { ManagedTemplateSettings } from '../../../shared/managed-agents-types';
 import type { ImportedAgentReview, ImportPlan } from '../../../shared/project-import';
+
+/**
+ * The Access level the new agent starts at, named as the Access picker names it.
+ * Creation saves `access` and derives the legacy `freeAgentMode` from it, so the
+ * level is what applies. A review without a level can only say which side the flag is on.
+ */
+function reviewAccess(settings: ManagedTemplateSettings): string {
+  if (isAccessLevel(settings.access)) return accessLabel(settings.access);
+  return settings.freeAgentMode ? 'Auto or Full access' : accessLabel('ask');
+}
 
 export function ImportReview({ plan }: { plan: ImportPlan }) {
   return <div className="rounded bg-ctp-mantle p-2 text-xs flex flex-col gap-1 break-words" data-testid="import-review">
@@ -23,7 +35,7 @@ export function ImportAgentReview({ review }: { review: ImportedAgentReview }) {
     <p>Project: {review.projectPath}</p>
     <p>Template: {review.templateName ?? review.templateId ?? 'From scratch'}</p>
     <p>CLI: {settings.orchestrator}; model: {settings.model}; effort: {settings.effort ?? 'CLI default'}</p>
-    <p>Access: {settings.access}; Free Agent Mode: {settings.freeAgentMode ? 'On' : 'Off'}</p>
+    <p>Access: {reviewAccess(settings)}</p>
     <p>Orchestration: {settings.orchestration?.orchestrate ? 'On' : 'Off'}; cross-project helpers: {settings.orchestration?.crossProjectHelpers ? 'On' : 'Off'}</p>
     <p>Connect to Dispatcher: {review.connectToDispatcher ? 'Yes, separately authorized bootstrap' : 'No'}</p>
     {review.effects.map((effect) => <p key={effect}>{effect}</p>)}

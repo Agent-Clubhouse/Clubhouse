@@ -380,7 +380,7 @@ export function ChatViewBody({ agent, state, actions, loading, onSwitchToTermina
           running={running}
           sending={!!pendingSend}
           disabled={ended || loading}
-          disabledReason={loading ? 'Loading the conversation…' : 'This session has ended. Wake the agent to continue.'}
+          disabledReason={loading ? 'Loading the session…' : 'This session has ended. Wake the agent to continue.'}
           level={state.level}
           model={state.model}
           modelUnknown={state.modelUnknown}

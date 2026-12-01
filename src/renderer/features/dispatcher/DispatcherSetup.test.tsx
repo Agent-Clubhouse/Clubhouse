@@ -112,7 +112,7 @@ describe('DispatcherSetup: Behavior and Runs on', () => {
     fireEvent.click(screen.getByTestId('dispatcher-setup-behavior-thorough'));
     fireEvent.change(screen.getByTestId('dispatcher-setup-provider'), { target: { value: 'codex-cli' } });
     await waitFor(() => expect(d.checkBehavior).toHaveBeenLastCalledWith('codex-cli', 'thorough'));
-    expect(screen.getByText(/starts a fresh conversation on the new provider/)).toBeTruthy();
+    expect(screen.getByText(/starts a fresh session on the new CLI/)).toBeTruthy();
     expect(screen.getByTestId('dispatcher-setup-preview').textContent).toContain('Thorough on Codex CLI');
     // Only enabled providers are offered, and the one it runs on now.
     const options = within(screen.getByTestId('dispatcher-setup-provider')).getAllByRole('option').map((o) => o.textContent);

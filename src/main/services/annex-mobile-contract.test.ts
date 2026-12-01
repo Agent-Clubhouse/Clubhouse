@@ -1,3 +1,5 @@
+import { serializeAnnexClientHeader } from '../../shared/annex-client-info';
+import clientInfoContract from '../../../test/fixtures/annex-mobile/client-info-v1.json';
 /**
  * Canonical Annex mobile protocol fixtures (test/fixtures/annex-mobile/).
  *
@@ -286,6 +288,11 @@ vi.mock('./finished-quick-agents-store', async () => {
     setForTests: (next: import('../../shared/finished-quick-agents').FinishedQuickAgents) => { state = next; },
   };
 });
+vi.mock('./annex-client-info', async () => {
+  const { default: contract } = await import('../../../test/fixtures/annex-mobile/client-info-v1.json');
+  return { localAnnexClientInfo: () => contract.json.capabilities.client };
+});
+
 // Real sockets on loopback only; never advertise fixtures on the LAN.
 // Membership has its own tests (annex-network-membership.test.ts).
 // Membership has its own tests; here it answers with a fixed network, so the fixtures are the same every run.
@@ -493,6 +500,7 @@ vi.mock('./annex-tls', async (importOriginal) => {
   };
 });
 vi.mock('./annex-peers', () => ({
+  readClientInfo: () => null,
   withSavedRoutes: (_previous: unknown, next: unknown) => next,
   controlsThisMachine: (p?: { role?: string } | null) => p?.role === 'controller' || p?.role === 'member',
   controlledFromHere: (p?: { role?: string; kind?: string } | null) => p?.role === 'satellite' || (p?.role === 'member' && p.kind !== 'phone'),
@@ -773,7 +781,7 @@ const ROUTING_PROFILE = process.env.ANNEX_MOBILE_ROUTING_FIXTURES;
 const ROUTING_FILES = new Set(['capabilities.json', 'commands/_fields.json', 'commands/helperRouting.update.json',
   'helper-routing.json', 'helper-routing-changed.json', 'helper-routing-quota.json', 'helper-routing-helper.json', 'helper-routing-auto.json']);
 const NOW = 1_800_000_000_000; // 2027-01-15T08:00:00.000Z
-const fixtures = new Map<string, unknown>();
+const fixtures = new Map<string, unknown>([['client-info-v1.json', clientInfoContract]]);
 
 /** Recursively sorted keys, two-space indent, trailing newline. */
 function stable(value: unknown): unknown {
@@ -1357,7 +1365,7 @@ describe('Annex mobile contract fixtures', { timeout: TEST_TIMEOUT_MS }, () => {
     };
     const onTheWire = () => {
       const bytes = JSON.stringify(refusal());
-      return { statusLine: 'HTTP/1.1 413 Payload Too Large', headers: { 'Access-Control-Allow-Headers': 'Authorization, Content-Type', 'Access-Control-Allow-Methods': 'GET, POST, OPTIONS', 'Content-Type': 'application/json', 'Content-Length': String(Buffer.byteLength(bytes)), Connection: 'close' }, bytes };
+      return { statusLine: 'HTTP/1.1 413 Payload Too Large', headers: { 'Access-Control-Allow-Headers': 'Authorization, Content-Type', 'Access-Control-Allow-Methods': 'GET, POST, OPTIONS', 'x-clubhouse-server': serializeAnnexClientHeader(clientInfoContract.json.capabilities.client), 'Content-Type': 'application/json', 'Content-Length': String(Buffer.byteLength(bytes)), Connection: 'close' }, bytes };
     };
 
     it('takes exactly 1 MiB and refuses one byte more', async () => {
@@ -3446,7 +3454,7 @@ describe('Annex mobile contract fixtures', { timeout: TEST_TIMEOUT_MS }, () => {
     // Listing machines.
     const listed = await exchange('GET', '/api/v1/mobile/network');
     expect(listed.response.body).toMatchObject({ version: 1, joined: true });
-    expect(listed.response.body.members.find((m: { self?: boolean }) => m.self)).toMatchObject({ fingerprint: NET.self.fingerprint, online: true });
+    expect(listed.response.body.members.find((m: { self?: boolean }) => m.self)).toMatchObject({ fingerprint: NET.self.fingerprint, online: true, client: clientInfoContract.json.capabilities.client });
     fixtures.set('network-list.json', { member: listed, oneToOne });
 
     // Joining a new computer through the phone: members are sent exactly as they were listed.

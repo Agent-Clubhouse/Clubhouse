@@ -1,3 +1,5 @@
+import { ANNEX_CLIENT_HEADER, ANNEX_SERVER_HEADER, parseAnnexClientHeader, serializeAnnexClientHeader } from '../../shared/annex-client-info';
+import { localAnnexClientInfo } from './annex-client-info';
 import { readRemoteChatMedia, uploadRemoteChatImage } from './annex-chat-images';
 import { isSelectedDispatcherDetails, isSelectedDispatcherPage, isSelectedDispatcherPageQuery, type SelectedDispatcherDetails, type SelectedDispatcherPageQuery } from '../../shared/selected-dispatcher-details';
 import { isRemoteCanvasBoardPage, REMOTE_CANVAS_BOARD_SOURCE } from '../../shared/remote-canvas-board-page';
@@ -1278,6 +1280,7 @@ async function connectToSatellite(sat: SatelliteConnectionInternal): Promise<voi
   connectStarted(sat.fingerprint, sat.host);
 
   const attemptConnection = (): void => {
+    const expectedPin = annexPeers.getPeer(sat.fingerprint)?.tlsCertificateFingerprint;
     const tlsOptions = pinnedTlsOptionsFor(sat.fingerprint);
     const wsUrl = satelliteUrl(sat, '/ws?client=desktop', 'wss');
 
@@ -1286,7 +1289,11 @@ async function connectToSatellite(sat: SatelliteConnectionInternal): Promise<voi
     });
 
     // The pinned certificate is checked during the TLS handshake, before the upgrade request is written.
-    const ws = new WebSocket(wsUrl, { ...tlsOptions, handshakeTimeout: 10_000 });
+    const ws = new WebSocket(wsUrl, { ...tlsOptions, handshakeTimeout: 10_000, headers: { [ANNEX_CLIENT_HEADER]: serializeAnnexClientHeader(localAnnexClientInfo())! } });
+    ws.on('upgrade', (response) => {
+      if (sat.ws !== ws || sat.connectionAttempt !== attempt) return;
+      if (expectedPin && response.headers?.[ANNEX_SERVER_HEADER] !== undefined) annexPeers.recordClientInfo(sat.fingerprint, expectedPin, parseAnnexClientHeader(response.headers?.[ANNEX_SERVER_HEADER]));
+    });
 
     sat.ws = ws;
 
@@ -2094,11 +2101,12 @@ function stopDiscovery(): void {
 // ---------------------------------------------------------------------------
 
 /** Physical event sockets only; reverse streams belong to the control link. */
-export function getLiveStatusLinks(): AnnexLiveLink[] {
+export function getLiveStatusLinks(includeAddresses = false): AnnexLiveLink[] {
   return [...satellites.values()].flatMap((sat): AnnexLiveLink[] => {
     const status = sat.ws && statusConnectedAt.get(sat.ws);
     if (!sat.ws || sat.ws.readyState !== WebSocket.OPEN || !status) return [];
     return [{ id: `${annexLinkId(sat.fingerprint, 'events', 'out')}:${status.epoch}`, healthId: annexLinkId(sat.fingerprint, 'events', 'out'), peerId: sat.fingerprint,
+      ...(includeAddresses && { endpoint: { host: sat.host, port: sat.mainPort } }),
       channel: 'events' as const, direction: 'out' as const, transport: annexTransport(sat.host), connectedAt: status.connectedAt,
       controlReady: false, negotiatedFeatures: [], reverseSubscriptionActive: false, duplex: false }];
   });
@@ -2784,7 +2792,7 @@ async function requestSatelliteRaw(fingerprint: string, input: SatelliteRequest)
         try {
           const req = https.request(`https://${bracketHost(route.route.host)}:${route.route.port}${input.path}`, {
             ...tlsOptions, method: input.method, timeout: input.timeoutMs, signal,
-            headers: { ...input.headers, ...(input.body !== undefined && { 'Content-Length': Buffer.byteLength(input.body) }) },
+            headers: { ...input.headers, [ANNEX_CLIENT_HEADER]: serializeAnnexClientHeader(localAnnexClientInfo())!, ...(input.body !== undefined && { 'Content-Length': Buffer.byteLength(input.body) }) },
           }, (res) => {
             const chunks: Buffer[] = [];
             let bytes = 0;
@@ -2822,6 +2830,10 @@ async function requestSatelliteRaw(fingerprint: string, input: SatelliteRequest)
         input.signal?.aborted ? 'cancelled' : leaseRetirement(lease), !['GET', 'HEAD'].includes(input.method), requestId,
       );
       throw new Error('Annex request aborted.');
+    }
+    if (response.headers?.[ANNEX_SERVER_HEADER] !== undefined && lease.trust === controllerReadTrust(key)) {
+      const pin = annexPeers.getPeer(key)?.tlsCertificateFingerprint;
+      if (pin) annexPeers.recordClientInfo(key, pin, parseAnnexClientHeader(response.headers?.[ANNEX_SERVER_HEADER]));
     }
     if (sat && response.status === 401) noteRestRefusal(sat, response.status, response.body.toString('utf8'));
     return response;
@@ -2861,6 +2873,13 @@ const satelliteEpochs = new Map<string, string>();
 export const REMOTE_CHAT_COMMANDS = ['chat.send', 'chat.interrupt', 'chat.queue.remove', 'chat.permission', 'chat.question', 'chat.setModel', 'chat.setLevel'] as const;
 
 /** A JSON POST to another machine over the pinned connection (#3064, agent calls and connections). */
+/** Explicit peer report fetch only; local/cache status readers never call this. */
+export async function requestAnnexPeerStatus(machine: string, debug = false): Promise<unknown> {
+  const response = await requestSatelliteRaw(machine, { method: 'GET', path: `/api/v1/annex/status${debug ? '?debug=1' : ''}`, timeoutMs: 15_000, maxResponseBytes: 1024 * 1024 });
+  if (response.status !== 200) throw new Error('annex_peer_status_refused');
+  return JSON.parse(response.body.toString('utf8'));
+}
+
 export function postToMachine(machine: string, urlPath: string, body: Record<string, unknown>, options?: { signal?: AbortSignal; maxResponseBytes?: number }): Promise<{ status: number; body: unknown }> {
   return satelliteJson(machine, 'POST', urlPath, body, options);
 }
@@ -3635,7 +3654,7 @@ function pinnedJsonPost(host: string, port: number, urlPath: string, tlsOptions:
       ...tlsOptions,
       method: 'POST',
       agent: false,
-      headers: { 'Content-Type': 'application/json', 'Content-Length': Buffer.byteLength(json) },
+      headers: { 'Content-Type': 'application/json', 'Content-Length': Buffer.byteLength(json), [ANNEX_CLIENT_HEADER]: serializeAnnexClientHeader(localAnnexClientInfo())! },
     }, (res) => {
       const chunks: Buffer[] = [];
       res.on('data', (c: Buffer) => { chunks.push(c); });

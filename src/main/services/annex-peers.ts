@@ -5,6 +5,7 @@
  * Includes brute-force protection for the pairing endpoint.
  */
 import * as fs from 'fs';
+import { AnnexPeerClientsStore } from './annex-peer-clients';
 import { createHash } from 'crypto';
 import * as path from 'path';
 import { app } from 'electron';
@@ -32,6 +33,16 @@ const BACKOFF_DELAYS_MS = [5_000, 15_000, 45_000]; // delays for attempts 4, 5, 
 // ---------------------------------------------------------------------------
 
 let cachedPeers: AnnexPeer[] | null = null;
+let peerClients: AnnexPeerClientsStore | undefined;
+function clientStore(): AnnexPeerClientsStore | undefined {
+  try { return peerClients ??= new AnnexPeerClientsStore(annexEphemeralSession() ? null : path.join(app.getPath('userData'), 'annex-peer-clients.json')); }
+  catch { return undefined; /* telemetry-exempt: informational metadata must not affect peer-store availability */ }
+}
+function clientAssociation(peer: AnnexPeer): string {
+  return createHash('sha256').update(JSON.stringify(trustOf(peer))).digest('hex');
+}
+/** Cached informational metadata only; never loads credentials or files. */
+export function readClientInfo(peer: AnnexPeer) { return peerClients?.get(peer.fingerprint, clientAssociation(peer)) ?? null; }
 
 // Brute-force state: per-source IP
 interface BruteForceEntry {
@@ -50,6 +61,7 @@ function getPeersPath(): string {
 }
 
 function loadPeers(): AnnexPeer[] {
+  clientStore();
   if (annexEphemeralSession()) return cachedPeers ?? (cachedPeers = []);
   if (cachedPeers) return cachedPeers;
 
@@ -407,6 +419,15 @@ export function withSavedRoutes(previous: AnnexPeer | undefined, next: AnnexPeer
  * Records when the connection to a peer was last confirmed alive (#3349), so a
  * long-lived connection's last seen isn't the time it opened. Never moves backwards.
  */
+/** The caller has authenticated this pin. Metadata never changes trust or routes. */
+export function recordClientInfo(fingerprint: string, pin: string, raw: unknown): boolean {
+  if (raw === undefined) return false; // Older peers don't erase last-reported information.
+  const peers = loadPeers();
+  const peer = peers.find((item) => item.fingerprint === fingerprint && item.tlsCertificateFingerprint === pin);
+  if (!peer) return false;
+  return clientStore()?.observe(peer.fingerprint, clientAssociation(peer), raw) ?? false;
+}
+
 export function recordLastSeen(fingerprint: string, at: Date): void {
   const peers = loadPeers();
   const peer = peers.find((p) => p.fingerprint.toLowerCase() === fingerprint.toLowerCase());
@@ -545,5 +566,7 @@ export function isPairingLocked(): boolean {
 
 export function resetForTests(): void {
   cachedPeers = null;
+  peerClients?.dispose();
+  peerClients = undefined;
   bruteForceState.clear();
 }

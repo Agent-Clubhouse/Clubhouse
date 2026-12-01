@@ -66,7 +66,7 @@ describe('the Dispatcher\'s group chat', () => {
 
   it('keeps a turn that failed or was stopped, questions, notices and errors', () => {
     const failed: ChatItem = { ...base(), kind: 'turn_end', stopReason: 'error' };
-    const notice: ChatItem = { ...base(), kind: 'notice', level: 'info', code: 'context_cleared', message: 'Started a new conversation.' };
+    const notice: ChatItem = { ...base(), kind: 'notice', level: 'info', code: 'context_cleared', message: 'Started a new session.' };
     const error: ChatItem = { ...base(), kind: 'error', code: 'x', message: 'boom', fatal: false };
     for (const item of [failed, notice, error]) expect(groupChatItem(item, ctx)).toBe(item);
   });

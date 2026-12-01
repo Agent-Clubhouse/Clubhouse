@@ -1,3 +1,4 @@
+import { serializeAnnexClientHeader, parseAnnexClientInfo, type AnnexClientInfo } from '../../shared/annex-client-info';
 /**
  * The Annex control connection (#3613 P3). See `annex-control-protocol.ts`.
  *
@@ -176,6 +177,9 @@ export interface DispatchContext {
 
 /** What the target side needs from the server: the authorizer and the route table. */
 export interface ControlTarget {
+  /** Optional informational exchange; absent hooks preserve older/test peers. */
+  clientInfo?(): AnnexClientInfo;
+  observeClientInfo?(fingerprint: string, pin: string, info: AnnexClientInfo | null): void;
   /** The P1 authorizer, for a caller that is always `via: 'reverse'`. */
   authorize(caller: AnnexCaller): AnnexAuthResult;
   /** Whether that principal is still authorized now. */
@@ -275,6 +279,7 @@ interface CancelledRequest {
 
 interface Link {
   connectedAt: string;
+  remotePort?: number;
   bulk: ControlBulkLane;
   ws: WebSocket;
   /** The other side's identity. */
@@ -706,9 +711,9 @@ function inboundStillAllowed(link: Link): boolean {
   return false;
 }
 
-function attach(ws: WebSocket, fingerprint: string, pin: string, direction: 'in' | 'out', remoteAddress: string | undefined): Link {
+function attach(ws: WebSocket, fingerprint: string, pin: string, direction: 'in' | 'out', remoteAddress: string | undefined, remotePort?: number): Link {
   const link = {
-    ws, fingerprint, pin, direction, remoteAddress, connectedAt: new Date().toISOString(), features: null, announcedReady: false, requestEpoch: ++nextLinkEpoch, offered: null, closed: false,
+    ws, fingerprint, pin, direction, remoteAddress, remotePort, connectedAt: new Date().toISOString(), features: null, announcedReady: false, requestEpoch: ++nextLinkEpoch, offered: null, closed: false,
     helloTimer: null, heartbeat: null, alive: true, pending: new Map(), cancelled: new Map(), replying: new Map(), subscriptions: new Map(), subscription: null,
   } as Link;
   link.bulk = makeBulkLane(link);
@@ -800,9 +805,14 @@ function rawLength(data: RawData): number {
 }
 
 /** The opener's hello: what it supports. It speaks first. */
+function informationalClient(): AnnexClientInfo | undefined {
+  try { return parseAnnexClientInfo(target?.clientInfo?.()) ?? undefined; }
+  catch { /* telemetry-exempt: missing display metadata never affects a connection */ return undefined; }
+}
+
 function sendOffer(link: Link, features: string[]): void {
   link.offered = new Set(features);
-  rawSend(link, { v: CONTROL_PROTOCOL_VERSION, type: 'hello', features });
+  rawSend(link, { v: CONTROL_PROTOCOL_VERSION, type: 'hello', features, ...(target?.clientInfo && { client: informationalClient() }) });
 }
 
 function onHello(link: Link, message: ControlMessage): void {
@@ -812,11 +822,18 @@ function onHello(link: Link, message: ControlMessage): void {
     // The opener's offer. Answer with what both support; nothing else is ever sent on this connection.
     const agreed = new Set(message.features.filter((f): f is ControlFeature => known.has(f) && (!acceptedFeaturesForTests || acceptedFeaturesForTests.includes(f))));
     link.features = agreed;
-    rawSend(link, { v: 1, type: 'hello', features: [...agreed] });
+    rawSend(link, { v: 1, type: 'hello', features: [...agreed], ...(target?.clientInfo && { client: informationalClient() }) });
   } else {
     // The answer may only narrow the offer.
     if (!link.offered || !message.features.every((f) => link.offered!.has(f) && known.has(f))) { refuseLink(link, CONTROL_CLOSE_PROTOCOL, 'protocol', 'hello beyond offer'); return; }
     link.features = new Set(message.features as ControlFeature[]);
+  }
+  // Invalid/missing metadata never refuses the link; only authenticated peers can record it.
+  if (message.client !== undefined && (link.direction === 'in'
+    ? inboundAuthority?.stillAllowed(link.fingerprint, link.pin)
+    : target?.authorize({ fingerprint: link.fingerprint, pin: link.pin, via: 'reverse' }).ok)) {
+    try { target?.observeClientInfo?.(link.fingerprint, link.pin, message.client); }
+    catch { appLog('core:annex', 'warn', 'Could not retain Annex client metadata', { meta: { code: 'client_info_store_failed' } }); }
   }
   if (link.helloTimer) clearTimeout(link.helloTimer);
   link.helloTimer = null;
@@ -1222,7 +1239,7 @@ function requestReady(link: Link | undefined): boolean {
 }
 
 /** Fresh projection of live physical control sockets; never reconciles or dials. */
-export function getLiveStatusLinks(): AnnexLiveLink[] {
+export function getLiveStatusLinks(includeAddresses = false): AnnexLiveLink[] {
   return [...links].filter((link) => !link.closed && link.ws.readyState === WebSocket.OPEN).map((link) => {
     const controlReady = link.features !== null;
     const negotiatedFeatures = [...(link.features ?? [])];
@@ -1230,6 +1247,7 @@ export function getLiveStatusLinks(): AnnexLiveLink[] {
       id: `${annexLinkId(link.fingerprint, 'control', link.direction)}:${link.requestEpoch}`,
       healthId: annexLinkId(link.fingerprint, 'control', link.direction), peerId: link.fingerprint,
       channel: 'control', direction: link.direction, transport: annexTransport(link.remoteAddress),
+      ...(includeAddresses && link.remoteAddress && { endpoint: { host: link.remoteAddress, port: link.remotePort } }),
       connectedAt: link.connectedAt, controlReady, negotiatedFeatures,
       reverseSubscriptionActive: link.subscriptions.size > 0 || !!link.subscription?.handle,
       duplex: controlReady && negotiatedFeatures.includes('request') && negotiatedFeatures.includes('subscribe'),
@@ -1365,11 +1383,17 @@ export function handleControlUpgrade(req: IncomingMessage, socket: Duplex, head:
     refuseUpgrade(socket, decision.status, { error: decision.error, message: decision.message });
     return;
   }
-  wss ??= new WebSocketServer({ noServer: true, maxPayload: CONTROL_EVENT_FRAME_MAX_BYTES });
+  if (!wss) {
+    wss = new WebSocketServer({ noServer: true, maxPayload: CONTROL_EVENT_FRAME_MAX_BYTES });
+    wss.on('headers', (headers) => {
+      const client = informationalClient();
+      if (client) headers.push(`X-Clubhouse-Server: ${serializeAnnexClientHeader(client)}`);
+    });
+  }
   wss.handleUpgrade(req, socket, head, (ws) => {
     // One incoming connection per computer: a new one replaces the old (it reconnected, or the old is dead).
     closeFor(decision.fingerprint, 'in');
-    attach(ws, decision.fingerprint, decision.pin, 'in', req.socket.remoteAddress);
+    attach(ws, decision.fingerprint, decision.pin, 'in', req.socket.remoteAddress, req.socket.remotePort);
   });
 }
 
@@ -1438,7 +1462,7 @@ function openOutgoing(fingerprint: string, host: string, port: number, tlsOption
       try { ws.terminate(); } catch { /* telemetry-exempt: refused */ }
       return;
     }
-    link = attach(ws, fingerprint, pin!, 'out', host);
+    link = attach(ws, fingerprint, pin!, 'out', host, port);
     link.onReady = () => {
       if (!hooks) return;
       if (!hooks.current()) { closeLink(link!, 1000, 'route_changed'); return; }

@@ -76,7 +76,7 @@ export function findClubhouseCollision(projectServers: Record<string, unknown> |
   if (!projectServers) return undefined;
   const names = Array.isArray(projectServers) ? projectServers : Object.keys(projectServers);
   return names.includes(CLUBHOUSE_MCP_SERVER_NAME)
-    ? 'The project configures an MCP server named "clubhouse", which Antigravity would run instead of the Clubhouse bridge. Rename it, then start the agent again.'
+    ? 'The project configures an MCP server named "clubhouse", which Antigravity would run instead of the Clubhouse bridge. Rename it, then wake the agent again.'
     : undefined;
 }
 
@@ -94,10 +94,10 @@ export async function checkClubhouseCollisions(input: { home?: string; projectSe
   if (project) return { ok: false, code: 'collision', reason: project };
   const global = await readGlobalMcpServerNames(input.home);
   if (global.status === 'unreadable') {
-    return { ok: false, code: 'unparsable', reason: `Your Antigravity MCP config (~/.gemini/config/mcp_config.json) could not be checked for a "clubhouse" server: ${global.reason}. Fix the file, then start the agent again.` };
+    return { ok: false, code: 'unparsable', reason: `Your Antigravity MCP config (~/.gemini/config/mcp_config.json) could not be checked for a "clubhouse" server: ${global.reason}. Fix the file, then wake the agent again.` };
   }
   if (global.status === 'ok' && global.names.includes(CLUBHOUSE_MCP_SERVER_NAME)) {
-    return { ok: false, code: 'collision', reason: 'Your Antigravity MCP config (~/.gemini/config/mcp_config.json) defines a server named "clubhouse", which Antigravity would run instead of the Clubhouse bridge. Rename it, then start the agent again.' };
+    return { ok: false, code: 'collision', reason: 'Your Antigravity MCP config (~/.gemini/config/mcp_config.json) defines a server named "clubhouse", which Antigravity would run instead of the Clubhouse bridge. Rename it, then wake the agent again.' };
   }
   return { ok: true };
 }

@@ -31,7 +31,7 @@ describe('the Dispatcher\'s group chat rules', () => {
       ev('queue_state', { queuedMessageIds: [], transition: { messageIds: [], status: 'delivered' } }),
       ev('permission_request', { requestId: 'r', title: 'Run', options: [] }),
       ev('question', { requestId: 'q', questions: [] }),
-      ev('notice', { level: 'info', code: 'x', message: 'Started a new conversation.' }),
+      ev('notice', { level: 'info', code: 'x', message: 'Started a new session.' }),
       ev('agent_message_chunk', { messageId: 'a', text: 'On it (task_id=t_1abcdef)' }),
     ]) expect(groupChatEvent(event, ctx), event.type).toBe(event);
   });

@@ -18,6 +18,7 @@ import { useAgentStore } from '../../stores/agentStore';
 import { getAgentColorHex } from '../../../shared/name-generator';
 import { EmptyState } from '../../components/EmptyState';
 import { AgentAvatar } from '../agents/AgentAvatar';
+import { MoonIcon } from '../agents/chat/icons';
 import { agentDot, DOT_LABEL, StatusDot, statusCounts, STATUS_TONE, statusRingColor, statusText } from '../agents/agent-status';
 import type { Agent, AgentDetailedStatus } from '../../../shared/types';
 
@@ -77,7 +78,7 @@ function RemoteAgentRow({ agent, satelliteId, detailedStatus, iconDataUrl, navig
   }, [satelliteId, originalAgentId, agent.status, sendAgentWake]);
 
   const primaryAction = agent.status === 'running'
-    ? { id: 'stop', title: isDurable ? 'Sleep' : 'Stop', icon: <span>{'\u25A0'}</span>, hoverColor: 'hover:text-status-warning', handler: handleStop }
+    ? { id: 'stop', title: isDurable ? 'Sleep' : 'Stop', icon: isDurable ? <MoonIcon size={12} /> : <span>{'\u25A0'}</span>, hoverColor: 'hover:text-status-warning', handler: handleStop }
     : isDurable && (agent.status === 'sleeping' || agent.status === 'error')
       ? { id: 'wake', title: 'Wake', icon: <span>{'\u25B6'}</span>, hoverColor: 'hover:text-ctp-success', handler: handleWake }
       : null;

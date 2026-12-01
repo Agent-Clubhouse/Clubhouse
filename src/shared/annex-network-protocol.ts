@@ -111,6 +111,15 @@ function isTime(value: unknown): value is string {
 
 const MEMBER_KEYS = ['fingerprint', 'publicKey', 'certFingerprint', 'certPem', 'name', 'icon', 'color', 'kind', 'hosts', 'port', 'joinedAt', 'pairingId'] as const;
 
+/** A phone may echo its GET view. Observations are read-only, never membership authority. */
+export function phoneMemberRecord<T extends object>(value: T): Omit<T, 'online' | 'self' | 'client'>;
+export function phoneMemberRecord(value: unknown): unknown;
+export function phoneMemberRecord(value: unknown): unknown {
+  if (typeof value !== 'object' || value === null) return value;
+  const { online: _online, self: _self, client: _client, ...record } = value as Record<string, unknown>;
+  return record;
+}
+
 /** A pairing id: what `randomUUID` makes, or anything as plain and short. */
 const PAIRING_ID = /^[A-Za-z0-9-]{8,64}$/;
 

@@ -38,7 +38,6 @@ import orchestratorText from './builtin-text/orchestrator.md';
 import groupProjectLeadText from './builtin-text/group-project-lead.md';
 import qualityAssuranceText from './builtin-text/quality-assurance.md';
 import researcherText from './builtin-text/researcher.md';
-import codeReviewerText from './builtin-text/code-reviewer.md';
 import helperText from './builtin-text/helper.md';
 import uiLeadText from './legacy-persona-text/ui-lead.md';
 import qualityAuditorText from './legacy-persona-text/quality-auditor.md';
@@ -46,6 +45,7 @@ import docUpdaterText from './legacy-persona-text/doc-updater.md';
 import projectManagerText from './legacy-persona-text/project-manager.md';
 import developerFullMergeText from './legacy-persona-text/developer-full-merge.md';
 import developerNoMergeText from './legacy-persona-text/developer-no-merge.md';
+import codeReviewerText from './legacy-persona-text/code-reviewer.md';
 
 /** The persona whose front matter supplied project-wide orchestration defaults. */
 export const LEGACY_ORCHESTRATOR_PERSONA = 'orchestrator';
@@ -53,8 +53,8 @@ export const LEGACY_ORCHESTRATOR_PERSONA = 'orchestrator';
 /**
  * The old built-in personas' text, by persona id. Most of it Clubhouse still
  * ships as the role blocks (builtins.ts). `ui-lead`, `quality-auditor`,
- * `doc-updater`, `project-manager`, `executor-merge` and `executor-pr-only`
- * are no blocks any more: their text is kept here only so an agent that used
+ * `doc-updater`, `project-manager`, `executor-merge`, `executor-pr-only` and
+ * `judge` are no blocks any more: their text is kept here only so an agent that used
  * one keeps it when it switches (legacy-persona-text/). The
  * Dispatcher's text is its own (dispatcher-instructions.md). A Map, so an id
  * like `constructor` finds nothing.

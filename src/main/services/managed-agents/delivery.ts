@@ -892,7 +892,7 @@ export async function deliverManagedSetup(params: {
     if (!antigravity || isManagedStartRefused(err)) throw err;
     // Part of the setup may be on disk: the start doesn't go ahead on it.
     throw new ManagedStartRefused('antigravity_delivery_incomplete',
-      `The agent's setup couldn't be written in full (${err instanceof Error ? err.message : String(err)}), so it did not start. Start it again; text outside Clubhouse's block in AGENTS.md is kept.`, { cause: err });
+      `The agent's setup couldn't be written in full (${err instanceof Error ? err.message : String(err)}), so it did not start. Wake it again; text outside Clubhouse's block in AGENTS.md is kept.`, { cause: err });
   }
   const record = setupFingerprint(agent, resolved);
   return {
@@ -930,7 +930,7 @@ export const _keepTextBesideAntigravityBlockForTesting = (agentId: string, workt
 async function keepTextBesideAntigravityBlock(agentId: string, worktree: string): Promise<void> {
   const file = path.join(worktree, ANTIGRAVITY_PATHS.instructions);
   const unknown = (why: string) => new ManagedStartRefused('antigravity_instructions_unsafe',
-    `Clubhouse can't read ${ANTIGRAVITY_PATHS.instructions} (${why}), so it can't tell whether an Antigravity start left your text in it, and Codex won't write over it. Nothing was written and the agent did not start. Make AGENTS.md a plain, readable file (or remove it), then start it again.`);
+    `Clubhouse can't read ${ANTIGRAVITY_PATHS.instructions} (${why}), so it can't tell whether an Antigravity start left your text in it, and Codex won't write over it. Nothing was written and the agent did not start. Make AGENTS.md a plain, readable file (or remove it), then wake it again.`);
   const code = (err: unknown) => (err as NodeJS.ErrnoException).code ?? 'unknown';
   let st;
   try {
@@ -997,7 +997,7 @@ async function keepTextBesideAntigravityBlock(agentId: string, worktree: string)
     kept = await backupInstructions(agentId, ANTIGRAVITY_PATHS.instructions, bytes);
   } catch (err) {
     throw new ManagedStartRefused('antigravity_codex_backup_failed',
-      `Clubhouse couldn't keep a copy of ${ANTIGRAVITY_PATHS.instructions} (${err instanceof Error ? err.message : String(err)}), which has your text beside the Antigravity block, so Codex won't write over it. Nothing was written and the agent did not start. Move your text out of AGENTS.md, or free space in Clubhouse's app data, then start it again.`, { cause: err });
+      `Clubhouse couldn't keep a copy of ${ANTIGRAVITY_PATHS.instructions} (${err instanceof Error ? err.message : String(err)}), which has your text beside the Antigravity block, so Codex won't write over it. Nothing was written and the agent did not start. Move your text out of AGENTS.md, or free space in Clubhouse's app data, then wake it again.`, { cause: err });
   }
   // A file name in app data only, never content.
   appLog('core:managed', 'info', 'Kept a copy of AGENTS.md before Codex replaces it', { meta: { agentId, copy: kept } });

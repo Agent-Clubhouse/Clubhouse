@@ -2,7 +2,8 @@
  * Built-ins an app update retired become the person's own copies (D99). The
  * catalog starts as an earlier version left it: every built-in installed,
  * the retired ones included, with agents and templates using them. No
- * retired built-in template ships now (#3958), so these tests add one.
+ * retired built-in ships now (#3958), so these tests add a block, a skill and
+ * a template (test/retired-builtins-fixture.ts).
  */
 import * as fs from 'node:fs';
 import * as os from 'node:os';
@@ -14,30 +15,21 @@ import { CLUBHOUSE_MCP_PART_ID, isListed, type ManagedAgentSetup } from '../../.
 
 vi.mock('electron', () => ({ app: { isPackaged: false, getPath: () => os.tmpdir() } }));
 vi.mock('../log-service', () => ({ appLog: vi.fn() }));
-// A retired built-in template, as a later sync could make one: the D99 template pass needs one to work on.
-vi.mock('./builtins', async (importOriginal) => {
-  const actual = await importOriginal<typeof import('./builtins')>();
-  const B = actual.BUILTIN_BLOCK_IDS;
-  return {
-    ...actual,
-    builtinTemplates: () => [...actual.builtinTemplates(), {
-      id: 'builtin-template-old-reviews', name: 'Old Reviews', description: 'Replaced by Quality Assurance.', builtin: true as const, retired: true as const,
-      setup: { blocks: [B.identity, B.basics, B.reviewer], skills: [], mcps: ['builtin-mcp-clubhouse'] },
-      settings: { orchestration: { orchestrate: true, autoHelpers: true } },
-    }],
-  };
-});
+// Retired built-ins, as a later sync could make them: D99 needs some to work on.
+vi.mock('./builtins', async (importOriginal) =>
+  (await import('../../../../test/retired-builtins-fixture')).withRetiredBuiltins(await importOriginal()));
 
 import { createAssetCatalogStore, installBuiltinAsset, type AssetCatalogStore } from '../asset-catalog/store';
 import { withSettingsSurface, _resetSettingsAuditForTesting } from '../settings-audit';
 import { createManagedStateStore, type ManagedStateStore } from './state-store';
 import { createManagedAgentsService, type ManagedAgentsDeps, type ManagedAgentsService } from './service';
 import { BUILTIN_BLOCK_IDS, BUILTIN_SKILL_IDS, builtinParts } from './builtins';
+import { RETIRED_BLOCK_ID, RETIRED_SKILL_ID, RETIRED_TEMPLATE_ID } from '../../../../test/retired-builtins-fixture';
 import { deliverManagedSetup } from './delivery';
 import type { OrchestratorProvider } from '../../orchestrators/types';
 
 const user = <T>(fn: () => T) => withSettingsSurface('ui', undefined, fn);
-const OLD_TEMPLATE = 'builtin-template-old-reviews';
+const OLD_TEMPLATE = RETIRED_TEMPLATE_ID;
 
 let root: string;
 let project: string;
@@ -128,14 +120,14 @@ describe('retired built-ins become the person\'s own copies (D99)', () => {
       helperTemplateId: OLD_TEMPLATE,
       managed: {
         version: 1, templateId: OLD_TEMPLATE,
-        blocks: [BUILTIN_BLOCK_IDS.identity, BUILTIN_BLOCK_IDS.basics, BUILTIN_BLOCK_IDS.reviewer],
-        skills: [BUILTIN_SKILL_IDS.build, BUILTIN_SKILL_IDS.postResult],
+        blocks: [BUILTIN_BLOCK_IDS.identity, BUILTIN_BLOCK_IDS.basics, RETIRED_BLOCK_ID],
+        skills: [BUILTIN_SKILL_IDS.build, RETIRED_SKILL_ID],
         mcps: [CLUBHOUSE_MCP_PART_ID],
-        helperChanges: { added: [BUILTIN_BLOCK_IDS.reviewer], removed: [] },
+        helperChanges: { added: [RETIRED_BLOCK_ID], removed: [] },
       },
     });
     agent('plain');
-    const mine = await user(() => service.saveTemplate({ name: 'Reviews', description: '', setup: { blocks: [BUILTIN_BLOCK_IDS.reviewer], skills: [], mcps: [] }, settings: { helperTemplateId: OLD_TEMPLATE } }));
+    const mine = await user(() => service.saveTemplate({ name: 'Reviews', description: '', setup: { blocks: [RETIRED_BLOCK_ID], skills: [], mcps: [] }, settings: { helperTemplateId: OLD_TEMPLATE } }));
     await state.update((s) => { s.defaultHelperTemplateId = OLD_TEMPLATE; });
 
     // What the agent gets before the update.
@@ -153,9 +145,9 @@ describe('retired built-ins become the person\'s own copies (D99)', () => {
       expect(copy.retired).toBeUndefined();
       expect(isListed(copy)).toBe(true);
     }
-    expect(reviewerCopy.description).toBe(builtinParts().find((p) => p.id === BUILTIN_BLOCK_IDS.reviewer)!.description);
+    expect(reviewerCopy.description).toBe(builtinParts().find((p) => p.id === RETIRED_BLOCK_ID)!.description);
     // The built-ins themselves are gone.
-    for (const id of [BUILTIN_BLOCK_IDS.reviewer, BUILTIN_SKILL_IDS.postResult]) {
+    for (const id of [RETIRED_BLOCK_ID, RETIRED_SKILL_ID]) {
       await expect(user(() => service.getPart(id)), id).rejects.toMatchObject({ code: 'not_found' });
     }
 
@@ -192,7 +184,7 @@ describe('retired built-ins become the person\'s own copies (D99)', () => {
   });
 
   it('does it once: a second start makes no more copies', async () => {
-    agent('pm', { managed: { version: 1, blocks: [BUILTIN_BLOCK_IDS.reviewer], skills: [], mcps: [CLUBHOUSE_MCP_PART_ID] } });
+    agent('pm', { managed: { version: 1, blocks: [RETIRED_BLOCK_ID], skills: [], mcps: [CLUBHOUSE_MCP_PART_ID] } });
     await service.ensureBuiltins();
     const first = await user(() => service.listParts('block'));
     await service.ensureBuiltins();
@@ -200,13 +192,13 @@ describe('retired built-ins become the person\'s own copies (D99)', () => {
     expect((await user(() => service.listParts('block'))).map((b) => b.id).sort()).toEqual(first.map((b) => b.id).sort());
     expect(first.filter((b) => b.name === 'Code reviewer')).toHaveLength(1);
     // The map from built-in to copy is kept on disk.
-    expect((await createManagedStateStore(path.join(root, 'managed')).read()).retiredCopies?.[BUILTIN_BLOCK_IDS.reviewer]).toBe(first.find((b) => b.name === 'Code reviewer')!.id);
+    expect((await createManagedStateStore(path.join(root, 'managed')).read()).retiredCopies?.[RETIRED_BLOCK_ID]).toBe(first.find((b) => b.name === 'Code reviewer')!.id);
   });
 
   it('keeps the name, unless the person already has a part by that name', async () => {
     // A retired built-in's name was free for new parts (D71).
     const theirs = await user(() => service.createPart({ name: 'Code reviewer', content: { kind: 'block', content: 'Mine.' } }));
-    agent('r', { managed: { version: 1, blocks: [BUILTIN_BLOCK_IDS.reviewer], skills: [], mcps: [CLUBHOUSE_MCP_PART_ID] } });
+    agent('r', { managed: { version: 1, blocks: [RETIRED_BLOCK_ID], skills: [], mcps: [CLUBHOUSE_MCP_PART_ID] } });
     await service.ensureBuiltins();
     const blocks = await user(() => service.listParts('block'));
     expect(blocks.find((b) => b.id === theirs.id)!.name).toBe('Code reviewer');
@@ -217,16 +209,16 @@ describe('retired built-ins become the person\'s own copies (D99)', () => {
 
   it('keeps a retired part installed while a project\'s agents can\'t be read, and finishes once they can', async () => {
     unreadable = true;
-    agent('pm', { managed: { version: 1, blocks: [BUILTIN_BLOCK_IDS.reviewer], skills: [], mcps: [CLUBHOUSE_MCP_PART_ID] } });
+    agent('pm', { managed: { version: 1, blocks: [RETIRED_BLOCK_ID], skills: [], mcps: [CLUBHOUSE_MCP_PART_ID] } });
     await service.ensureBuiltins();
     const copyId = agents.get('pm')!.managed!.blocks[0];
-    expect(copyId).not.toBe(BUILTIN_BLOCK_IDS.reviewer);
+    expect(copyId).not.toBe(RETIRED_BLOCK_ID);
     // Still there for an agent in the project that couldn't be read; hidden as before.
-    expect(await user(() => service.getPart(BUILTIN_BLOCK_IDS.reviewer))).toMatchObject({ builtin: true, retired: true });
+    expect(await user(() => service.getPart(RETIRED_BLOCK_ID))).toMatchObject({ builtin: true, retired: true });
     // A start that can read every project finishes, with the same copy.
     unreadable = false;
     await service.ensureBuiltins();
-    await expect(user(() => service.getPart(BUILTIN_BLOCK_IDS.reviewer))).rejects.toMatchObject({ code: 'not_found' });
+    await expect(user(() => service.getPart(RETIRED_BLOCK_ID))).rejects.toMatchObject({ code: 'not_found' });
     expect((await user(() => service.listParts('block'))).filter((b) => b.fromRetiredBuiltin).map((b) => b.id)).toEqual([copyId]);
   });
 
@@ -244,12 +236,12 @@ describe('retired built-ins become the person\'s own copies (D99)', () => {
   it('copies the shipped text for an agent that names a retired built-in this install never had', async () => {
     catalog = createAssetCatalogStore({ dir: path.join(root, 'catalog-fresh') });
     state = createManagedStateStore(path.join(root, 'managed-fresh'));
-    agent('synced', { managed: { version: 1, blocks: [BUILTIN_BLOCK_IDS.reviewer], skills: [], mcps: [CLUBHOUSE_MCP_PART_ID] } });
+    agent('synced', { managed: { version: 1, blocks: [RETIRED_BLOCK_ID], skills: [], mcps: [CLUBHOUSE_MCP_PART_ID] } });
     const fresh = makeService();
     await fresh.ensureBuiltins();
     const copyId = agents.get('synced')!.managed!.blocks[0];
     const copy = await user(() => fresh.getPart(copyId));
-    const shipped = builtinParts().find((p) => p.id === BUILTIN_BLOCK_IDS.reviewer)!;
+    const shipped = builtinParts().find((p) => p.id === RETIRED_BLOCK_ID)!;
     expect(copy.content).toEqual({ kind: 'block', content: (shipped.payload as { content: string }).content });
   });
 });
@@ -265,7 +257,7 @@ describe('a project whose agents can\'t be read keeps the retired parts (D99)', 
 
   async function adoptWith(other: string): Promise<void> {
     const { peekDurableConfigsChecked } = await import('../agent-config');
-    const a = projectWith('a', JSON.stringify([{ id: 'pm', name: 'pm', color: 'indigo', createdAt: '', worktreePath: path.join(root, 'a', 'wt'), managed: { version: 1, blocks: [BUILTIN_BLOCK_IDS.reviewer], skills: [], mcps: [CLUBHOUSE_MCP_PART_ID] } }]));
+    const a = projectWith('a', JSON.stringify([{ id: 'pm', name: 'pm', color: 'indigo', createdAt: '', worktreePath: path.join(root, 'a', 'wt'), managed: { version: 1, blocks: [RETIRED_BLOCK_ID], skills: [], mcps: [CLUBHOUSE_MCP_PART_ID] } }]));
     agents.set('pm', JSON.parse(fs.readFileSync(path.join(a, '.clubhouse', 'agents.json'), 'utf-8'))[0]);
     // The real read path: agent-config's peek, on real folders.
     await makeService({
@@ -276,30 +268,30 @@ describe('a project whose agents can\'t be read keeps the retired parts (D99)', 
 
   it('keeps them when a registered project\'s folder is gone (an unmounted drive)', async () => {
     await adoptWith(path.join(root, 'unmounted', 'project'));
-    expect(agents.get('pm')!.managed!.blocks[0]).not.toBe(BUILTIN_BLOCK_IDS.reviewer);
-    expect(await user(() => service.getPart(BUILTIN_BLOCK_IDS.reviewer))).toMatchObject({ builtin: true, retired: true });
+    expect(agents.get('pm')!.managed!.blocks[0]).not.toBe(RETIRED_BLOCK_ID);
+    expect(await user(() => service.getPart(RETIRED_BLOCK_ID))).toMatchObject({ builtin: true, retired: true });
   });
 
   it('keeps them when a project\'s agents.json doesn\'t parse', async () => {
     await adoptWith(projectWith('corrupt', '[{"id": "x", '));
-    expect(await user(() => service.getPart(BUILTIN_BLOCK_IDS.reviewer))).toMatchObject({ builtin: true, retired: true });
+    expect(await user(() => service.getPart(RETIRED_BLOCK_ID))).toMatchObject({ builtin: true, retired: true });
   });
 
   it('removes them when the other project simply has no agents yet', async () => {
     await adoptWith(projectWith('empty', null));
-    await expect(user(() => service.getPart(BUILTIN_BLOCK_IDS.reviewer))).rejects.toMatchObject({ code: 'not_found' });
+    await expect(user(() => service.getPart(RETIRED_BLOCK_ID))).rejects.toMatchObject({ code: 'not_found' });
   });
 
   it('keeps them when the project list can\'t be read', async () => {
-    agent('pm', { managed: { version: 1, blocks: [BUILTIN_BLOCK_IDS.reviewer], skills: [], mcps: [CLUBHOUSE_MCP_PART_ID] } });
+    agent('pm', { managed: { version: 1, blocks: [RETIRED_BLOCK_ID], skills: [], mcps: [CLUBHOUSE_MCP_PART_ID] } });
     await makeService({ listProjectsChecked: async () => ({ projects: [], readable: false }) }).ensureBuiltins();
-    expect(await user(() => service.getPart(BUILTIN_BLOCK_IDS.reviewer))).toMatchObject({ builtin: true, retired: true });
+    expect(await user(() => service.getPart(RETIRED_BLOCK_ID))).toMatchObject({ builtin: true, retired: true });
   });
 });
 
 describe('the copy of the retired Post result skill (D74, D99)', () => {
   it('still leaves a skill folder the project tracks to the project, as the built-in did', async () => {
-    const pm = agent('qa', { managed: { version: 1, blocks: [], skills: [BUILTIN_SKILL_IDS.postResult], mcps: [CLUBHOUSE_MCP_PART_ID] } });
+    const pm = agent('qa', { managed: { version: 1, blocks: [], skills: [RETIRED_SKILL_ID], mcps: [CLUBHOUSE_MCP_PART_ID] } });
     const wt = pm.worktreePath!;
     const { execFileSync } = await import('node:child_process');
     const git = (...args: string[]) => execFileSync('git', args, { cwd: wt, stdio: 'ignore' });
@@ -315,7 +307,7 @@ describe('the copy of the retired Post result skill (D74, D99)', () => {
 
     await service.ensureBuiltins();
     const after = agents.get('qa')!;
-    expect(after.managed!.skills[0]).not.toBe(BUILTIN_SKILL_IDS.postResult);
+    expect(after.managed!.skills[0]).not.toBe(RETIRED_SKILL_ID);
     await user(() => deliverManagedSetup({ service, projectPath: project, agent: after, provider }));
     const files = filesOf(wt);
     for (const f of Object.keys(files).filter((f) => !f.startsWith(`.git${path.sep}`))) expect(files[f], f).toBe(before[f]);
@@ -325,16 +317,16 @@ describe('the copy of the retired Post result skill (D74, D99)', () => {
 
 describe('a copy cut short (D99)', () => {
   it('finds the copy made just before the app stopped instead of making a second one', async () => {
-    agent('r', { managed: { version: 1, blocks: [BUILTIN_BLOCK_IDS.reviewer], skills: [], mcps: [CLUBHOUSE_MCP_PART_ID] } });
+    agent('r', { managed: { version: 1, blocks: [RETIRED_BLOCK_ID], skills: [], mcps: [CLUBHOUSE_MCP_PART_ID] } });
     // The intent was recorded and the catalog made the copy, then the app stopped before managed state said what it was.
     const at = new Date(Date.now() - 1000).toISOString();
-    await state.update((s) => { s.retiredPending = { [BUILTIN_BLOCK_IDS.reviewer]: { name: 'Code reviewer', at } }; });
-    const orphan = await withSettingsSurface('ui', undefined, () => catalog.createAsset({ kind: 'block', name: 'Code reviewer', payload: builtinParts().find((p) => p.id === BUILTIN_BLOCK_IDS.reviewer)!.payload as never }));
+    await state.update((s) => { s.retiredPending = { [RETIRED_BLOCK_ID]: { name: 'Code reviewer', at } }; });
+    const orphan = await withSettingsSurface('ui', undefined, () => catalog.createAsset({ kind: 'block', name: 'Code reviewer', payload: builtinParts().find((p) => p.id === RETIRED_BLOCK_ID)!.payload as never }));
     await service.ensureBuiltins();
     const copies = (await user(() => service.listParts('block'))).filter((b) => b.name.startsWith('Code reviewer'));
     expect(copies.map((c) => c.id)).toEqual([orphan.id]);
     expect(copies[0].fromRetiredBuiltin).toBe(true);
     expect(agents.get('r')!.managed!.blocks).toEqual([orphan.id]);
-    expect((await state.read()).retiredPending?.[BUILTIN_BLOCK_IDS.reviewer]).toBeUndefined();
+    expect((await state.read()).retiredPending?.[RETIRED_BLOCK_ID]).toBeUndefined();
   });
 });

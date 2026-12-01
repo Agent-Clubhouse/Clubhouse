@@ -7,6 +7,7 @@ import { useAgentStore } from '../../stores/agentStore';
 import { useProjectStore } from '../../stores/projectStore';
 import { NARROW_PANE_PX } from '../agents/pane/useNarrow';
 import { wakeDurableAgent } from '../agents/wake-durable-agent';
+import { MoonIcon } from '../agents/chat/icons';
 import { useLocalProject } from '../dispatcher/dispatcherStore';
 
 /**
@@ -101,7 +102,7 @@ export function PopoutAgentActions({ agentId, projectId }: { agentId: string; pr
       {action('popout-view-button', 'Show in main window', 'quiet', <ShowIcon />, handleView)}
       {/* A durable agent's CLI ends and the agent sleeps; only a quick agent's run stops (#2764). */}
       {isRunning && (agent.kind === 'durable'
-        ? action('popout-stop-button', 'Sleep agent', 'danger', <StopGlyph />, () => { void handleKill(); }, 'Sleep')
+        ? action('popout-stop-button', 'Sleep agent', 'danger', <MoonIcon />, () => { void handleKill(); }, 'Sleep')
         : action('popout-stop-button', 'Stop agent', 'danger', <StopGlyph />, () => { void handleKill(); }, 'Stop'))}
       {!isRunning && agent.kind === 'durable' && action('popout-wake-button', 'Wake agent', 'quiet', <WakeGlyph />, () => { void handleWake(); }, 'Wake')}
     </span>

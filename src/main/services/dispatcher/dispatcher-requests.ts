@@ -488,7 +488,7 @@ export function endWaitingRequests(ending: RequestEnding, waiting: WaitingReques
   }
   const owed = new Set(waiting.ids);
   const ended = all.filter((r) => owed.has(r.id) && r.status === 'under_way' && r.turn !== 'sending');
-  for (const r of ended) end(r, ending, now, 'The controller conversation started fresh before this request had an outcome.');
+  for (const r of ended) end(r, ending, now, 'The controller session started fresh before this request had an outcome.');
   if (ended.length) changed(now);
   return ended.length;
 }

@@ -7,6 +7,7 @@ import table from './persona-copy-fingerprints.json';
 import projectManagerText from './legacy-persona-text/project-manager.md';
 import developerFullMergeText from './legacy-persona-text/developer-full-merge.md';
 import developerNoMergeText from './legacy-persona-text/developer-no-merge.md';
+import codeReviewerText from './legacy-persona-text/code-reviewer.md';
 
 /** Two versions of one persona, as the loop appended them at two saves. */
 const OLD = '# Orchestrator\n\nYou plan work and start helpers.\n\n## Plan\n\n1. Read the work.\n';
@@ -82,8 +83,8 @@ describe('findPersonaCopies', () => {
     expect((table as PersonaFingerprintTable).personas['group-project-pm'].name).toBe('Group Project PM');
   });
 
-  it('still finds the personas whose blocks were removed (#3958), by their kept text', () => {
-    for (const [id, body] of [['project-manager', projectManagerText], ['executor-merge', developerFullMergeText], ['executor-pr-only', developerNoMergeText]]) {
+  it('still finds the personas whose blocks were removed (#3958, D257, D258), by their kept text', () => {
+    for (const [id, body] of [['project-manager', projectManagerText], ['executor-merge', developerFullMergeText], ['executor-pr-only', developerNoMergeText], ['judge', codeReviewerText]]) {
       const [found] = findPersonaCopies(`${body}\n\n${body}`);
       expect(found?.personaId, id).toBe(id);
     }
