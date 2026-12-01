@@ -6024,7 +6024,8 @@ describe('annex-client', () => {
       answers.push({ status: 200, body: { status: 'completed', result: { type } } });
       expect(await annexClient.sendChatCommand(FP, { type })).toEqual({ status: 'completed', result: { type } });
       expect(requests[1]).toMatchObject({ method: 'POST', body: { type, version: 1, epoch: 'host-epoch' } });
-      expect(requests[1].url).toMatch(/\/api\/v1\/mobile\/commands$/);
+      expect(new URL(requests[1].url).pathname).toBe('/api/v1/mobile/commands');
+      expect(new URL(requests[1].url).search).toBe(type === 'agent.restart' || type === 'dispatcher.restart' ? '?receiptVersion=1' : '');
       answers.push({ status: 403, body: { status: 'rejected', error: { code: 'authorization_revoked', message: 'No longer permitted' } } });
       expect(await annexClient.sendChatCommand(FP, { type })).toMatchObject({ status: 'rejected', error: { message: 'No longer permitted' } });
     });
