@@ -11,7 +11,8 @@ vi.mock('electron', async () => { const os = await import('os'); return { app: {
 vi.mock('./log-service', () => ({ appLog: vi.fn() }));
 vi.mock('./annex-identity', () => ({ getIdentity: () => ({ fingerprint: SELF }) }));
 vi.mock('./annex-network-membership', () => ({ ownPairing: () => ({ id: 'self-pairing' }) }));
-vi.mock('./annex-peers', () => ({ listPeers: () => [{ fingerprint: PEER, alias: 'Laptop', role: 'member', kind: 'desktop', pairingId: state.pairing }] }));
+vi.mock('./annex-peers', async original => ({
+  ...await original<typeof import('./annex-peers')>(), listPeers: () => [{ fingerprint: PEER, alias: 'Laptop', role: 'member', kind: 'desktop', pairingId: state.pairing }] }));
 vi.mock('./dispatcher/dispatcher-service', () => ({
   getDispatcherAgentId: () => 'controller', getDispatcherPath: () => state.base,
   isDispatcherAgentId: (id: string) => id === 'controller', isDispatcherIdentityAgentId: (id: string) => id === 'controller' || id === 'chat',

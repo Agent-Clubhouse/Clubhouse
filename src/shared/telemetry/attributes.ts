@@ -1040,6 +1040,7 @@ export const ATTR = {
     'POST /api/v1/network/agent-call',
     'GET /api/v1/network/agent-call-receipt',
     'GET /api/v1/network/agent-project-catalog',
+    'GET /api/v1/network/agent-actions-catalog',
     'GET /api/v1/network/dispatcher/controller/chat',
     'GET /api/v1/network/dispatcher/controller/chat/sessions',
     'POST /api/v1/network/agent-delivery-capabilities',

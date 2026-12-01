@@ -7,7 +7,8 @@ const state = vi.hoisted(() => ({ base: '', selfPairing: 'self', local: 'control
 vi.mock('electron', () => ({ app: { getPath: () => state.base, isPackaged: false } }));
 vi.mock('./log-service', () => ({ appLog: vi.fn() }));
 vi.mock('./annex-network-membership', () => ({ ownPairing: () => ({ id: state.selfPairing }) }));
-vi.mock('./annex-peers', () => ({ listPeers: () => state.peers }));
+vi.mock('./annex-peers', async original => ({
+  ...await original<typeof import('./annex-peers')>(), listPeers: () => state.peers }));
 vi.mock('./dispatcher/dispatcher-service', () => ({
   getDispatcherAgentId: () => state.local, isDispatcherEnabled: () => state.enabled,
   getDispatcherState: () => ({ workRunning: true, requestsUnderWay: 0 }),

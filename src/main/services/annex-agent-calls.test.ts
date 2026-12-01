@@ -21,7 +21,7 @@ vi.mock('./annex-peers', () => ({ trustOf: (peer: Record<string, unknown>) => ({
 state.base = fs.mkdtempSync(path.join(os.tmpdir(), 'annex-agent-calls-'));
 
 import {
-  AGENT_CALL_VERSION, LOOP_LIMIT, RATE_LIMIT, READINESS_RETRY_MS, currentRemoteCaller, captureRemoteCallAdmission, captureControllerPublication, receiveProjectCatalog, forwardProjectRead, forwardAgentCall, forwardPreparedAgentCall, receiveAgentCall, receiveDirections,
+  AGENT_CALL_VERSION, LOOP_LIMIT, RATE_LIMIT, READINESS_RETRY_MS, currentRemoteCaller, captureRemoteCallAdmission, captureControllerPublication, receiveProjectCatalog, receiveActionsCatalog, forwardActionsRead, canContinueActionsRead, forwardProjectRead, forwardAgentCall, forwardPreparedAgentCall, receiveAgentCall, receiveDirections,
   remoteAgentName, shareForAnswer, startAgentCalls, _clearOutboxForTesting, syncDirectionsWith, federationExtraForShare, waitingFor, flushOutbox, isNetworkComputer, getDelivery, reconcileDirectCall, receiveDirectCallReceipt, DirectCallReceiptStoreError,
   type DirectCallReceiptQuery, type AgentCallTransport, type RemoteCaller, type StartAgentCallsOptions,
 } from './annex-agent-calls';
@@ -2014,6 +2014,37 @@ describe('read_agent_config member transport', () => {
   });
 });
 
+describe('unledgered Actions reader dispatch', () => {
+  const query = () => ({ callerId: 'sender', epoch: { sender: state.peerPairing, receiver: state.pairing } });
+  it('installs only the verified foreign reader and preserves it for final serialization without an input ledger', async () => {
+    const store = createAnnexDeliveryStore(), before = store.get();
+    const reader = vi.fn(async (current: () => void) => {
+      expect(currentRemoteCaller()).toMatchObject({ agentId: 'sender', machineId: OTHER });
+      return { result: ok('authorized Actions'), assertCurrent: () => { current(); expect(currentRemoteCaller()).toMatchObject({ agentId: 'sender', machineId: OTHER }); } };
+    });
+    stop(); stop = startFixture(store, { actionsReader: reader });
+    const read = await receiveActionsCatalog(OTHER, query(), () => {});
+    expect(read).toHaveProperty('result'); if ('result' in read) read.assertCurrent();
+    expect(currentRemoteCaller()).toBeUndefined(); expect(store.get()).toEqual(before); expect(seen).toEqual([]);
+  });
+  it.each(['caller', 'epoch', 'publication', 'request'])('returns no private result when %s is invalid or retires', async change => {
+    let active = true; const current = () => { if (!active) throw new Error('retired'); };
+    const reader = vi.fn(async () => {
+      if (change === 'publication') state.peerPairing = 'replaced';
+      if (change === 'request') active = false;
+      return { result: ok('PRIVATE-ROW'), assertCurrent: current };
+    });
+    stop(); stop = startFixture(createAnnexDeliveryStore(), { actionsReader: reader });
+    const value = query(); if (change === 'caller') value.callerId = 'spoof@machine'; if (change === 'epoch') value.epoch.sender = 'old';
+    const read = await receiveActionsCatalog(OTHER, value, current);
+    expect(read).not.toHaveProperty('result'); expect(JSON.stringify(read)).not.toContain('PRIVATE-ROW');
+    if (change === 'caller' || change === 'epoch') expect(reader).not.toHaveBeenCalled();
+  });
+  it('rejects hand-crafted list_actions on the cached mutation path', async () => {
+    expect(await receiveAgentCall(OTHER, call({ tool: 'list_actions', to: '__app__', args: {} }))).toMatchObject({ status: 403, error: 'tool_not_allowed' });
+  });
+});
+
 describe('explicit unledgered remote project catalogs', () => {
   const catalog = ok('authorized catalog');
   const readQuery = () => ({ callerId: 'sender', epoch: { sender: state.peerPairing, receiver: state.pairing } });
@@ -2096,5 +2127,40 @@ describe('explicit unledgered remote project catalogs', () => {
       finish({ status: 200, body: { result: ok('PRIVATE late catalog') } });
       await Promise.resolve(); expect(JSON.stringify(result)).not.toContain('PRIVATE'); expect(get).toHaveBeenCalledTimes(1);
     } finally { vi.useRealTimers(); }
+  });
+});
+
+
+describe('explicit nonretained Actions sender follow-ups', () => {
+  const get = vi.fn<NonNullable<AgentCallTransport['readActionsCatalog']>>();
+  const followUp = { operationId: 'original-read', requestId: 'original-request' };
+  const pending = () => ok(JSON.stringify({ machine: { fingerprint: OTHER }, access: { approvals: [{ ...followUp, expiresAt: new Date(Date.now() + 60000).toISOString() }] } }));
+  beforeEach(() => { transport.readActionsCatalog = get; get.mockReset(); stop(); stop = startFixture(); });
+  it('keeps the initial GET shape and requires an explicit exact one-shot follow-up, with no mutation or replay', async () => {
+    get.mockResolvedValueOnce({ status: 200, body: { result: pending() } }).mockResolvedValueOnce({ status: 200, body: { result: ok('PRIVATE-FRESH-ROW') } });
+    await forwardActionsRead('here', 'Studio', () => true);
+    expect(get).toHaveBeenNthCalledWith(1, OTHER, { callerId: 'here', epoch: { sender: state.pairing, receiver: state.peerPairing } }, expect.objectContaining({ signal: expect.any(AbortSignal) }));
+    expect(canContinueActionsRead('here', OTHER, followUp)).toBe(true);
+    const result = await forwardActionsRead('here', OTHER, () => true, followUp); expect(textOf(result)).toBe('PRIVATE-FRESH-ROW');
+    expect(canContinueActionsRead('here', OTHER, followUp)).toBe(false);
+    expect((await forwardActionsRead('here', OTHER, () => true, followUp)).isError).toBe(true); expect(get).toHaveBeenCalledTimes(2); expect(posts).toEqual([]);
+  });
+  it.each(['original', 'current', 'caller', 'epoch', 'pin', 'alias'] as const)('rejects changed %s before transport and never renews the handle', async change => {
+    let original = true; get.mockResolvedValueOnce({ status: 200, body: { result: pending() } });
+    await forwardActionsRead('here', 'Studio', () => original);
+    if (change === 'original') original = false;
+    if (change === 'epoch') state.peerPairing = 'replacement';
+    if (change === 'pin') state.peerPin = 'replacement';
+    const machine = change === 'alias' ? 'Studio' : OTHER;
+    const read = await forwardActionsRead(change === 'caller' ? 'other' : 'here', machine, () => change !== 'current', followUp);
+    expect(read.isError).toBe(true); expect(get).toHaveBeenCalledOnce(); expect(posts).toEqual([]);
+  });
+  it('keeps a lost consumed reply spent after reconnect, without cached private rows or automatic read', async () => {
+    get.mockResolvedValueOnce({ status: 200, body: { result: pending() } }).mockRejectedValueOnce(new Error('lost reply'));
+    await forwardActionsRead('here', OTHER, () => true);
+    expect((await forwardActionsRead('here', OTHER, () => true, followUp)).isError).toBe(true);
+    connectedListener?.(OTHER); await flushOutbox(OTHER);
+    expect((await forwardActionsRead('here', OTHER, () => true, followUp)).isError).toBe(true);
+    expect(get).toHaveBeenCalledTimes(2); expect(posts.filter(post => post.path.includes('agent-call'))).toEqual([]);
   });
 });

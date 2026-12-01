@@ -42,7 +42,8 @@ vi.mock('../services/annex-client', () => ({
 
 vi.mock('../services/annex-control', () => ({ refreshConnections: vi.fn() }));
 
-vi.mock('../services/annex-peers', () => ({
+vi.mock('../services/annex-peers', async original => ({
+  ...await original<typeof import('../services/annex-peers')>(),
   listPeers: vi.fn(() => []),
   listPeersForDisplay: vi.fn(() => []),
   removePeer: vi.fn(() => true),
