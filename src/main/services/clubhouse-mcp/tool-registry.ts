@@ -1136,7 +1136,9 @@ function wireOf(binding: McpBinding): GrantCheckWire {
  */
 async function grantRefusal(agentId: string, toolName: string, check: Extract<GrantCheck, { ok: false }>, args: Record<string, unknown>, context: string, closePreview?: unknown): Promise<{ refusal: McpToolResult } | { approval: ConsumedCallApproval }> {
   if (check.reason === 'ask_first') {
-    const outcome = await askFirst(agentId, toolName, args, check.asks, context, undefined, closePreview ? `Close this registration only. Agents and files stay untouched; re-adding restores the project. ${args.force === true ? 'WARNING: force allows the work at risk below.' : ''}\n${JSON.stringify(closePreview, null, 2)}` : undefined);
+    const outcome = closePreview
+      ? await askFirst(agentId, toolName, args, check.asks, context, undefined, `Close this registration only. Agents and files stay untouched; re-adding restores the project. ${args.force === true ? 'WARNING: force allows the work at risk below.' : ''}\n${JSON.stringify(closePreview, null, 2)}`)
+      : await askFirst(agentId, toolName, args, check.asks, context);
     if (outcome.kind === 'approved') return { approval: outcome.approval };
     // Only a new request is recorded: a retry while it waits, or a request that couldn't be placed, isn't an ask.
     if (outcome.created) recordGrantDecision({ agentId, toolName, decision: 'asked', reason: 'ask_first', actions: [...new Set(check.asks.map((a) => a.action))] });
