@@ -9,7 +9,8 @@ vi.mock('./log-service', () => ({ appLog: vi.fn() }));
 vi.mock('./dispatcher/dispatcher-service', () => ({ getDispatcherState: () => ({ config: null }), getDispatcherChatConfig: () => null }));
 vi.mock('./project-store', () => ({ peekProjects: async () => [{ path: '/p' }], onProjectsChanged: () => () => {} }));
 vi.mock('./annex-identity', () => ({ getIdentity: () => ({ fingerprint: Array(16).fill('aa').join(':') }) }));
-vi.mock('./annex-peers', () => ({ listPeers: () => [{ fingerprint: Array(16).fill('bb').join(':'), alias: 'Far', role: 'member', kind: 'desktop' }] }));
+vi.mock('./annex-peers', async original => ({
+  ...await original<typeof import('./annex-peers')>(), listPeers: () => [{ fingerprint: Array(16).fill('bb').join(':'), alias: 'Far', role: 'member', kind: 'desktop' }] }));
 vi.mock('./agent-config', () => ({ peekDurableConfigs: async () => [{ id: 'a', name: 'alpha' }, { id: 'b', name: 'beta' }], onAgentConfigChanged: () => () => {} }));
 state.base = fs.mkdtempSync(path.join(os.tmpdir(), 'connection-grants-'));
 
