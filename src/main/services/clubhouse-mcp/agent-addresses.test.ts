@@ -55,6 +55,15 @@ describe('machine-qualified agents in tool calls (#3063)', () => {
     });
   });
 
+  it('retains only the explicitly declared remote group member argument', () => {
+    const group = { actions: ['agent.wake'], target: 'group_members', allowRemote: true } as ToolGrant;
+    expect(localizeAgentArgs(group, { target_agent_id: `member@${OTHER}`, agent_id: `other@${OTHER}` })).toEqual({
+      args: { target_agent_id: `member@${OTHER}`, agent_id: `other@${OTHER}` },
+    });
+    expect(localizeAgentArgs(group, { target_agent_id: `member@${SELF}` })).toEqual({ args: { target_agent_id: 'member' } });
+    expect(localizeAgentArgs({ actions: ['agent.wake'], target: 'group_members' }, { target_agent_id: `member@${OTHER}` })).toMatchObject({ otherMachine: OTHER });
+  });
+
   it('leaves a wire call to another machine as it is: the wire leads there (#3064)', () => {
     expect(localizeAgentArgs('called_tool' as ToolGrant, { target: `durable_a@${OTHER}`, tool: 'send_message' })).toEqual({ args: { target: `durable_a@${OTHER}`, tool: 'send_message' } });
   });

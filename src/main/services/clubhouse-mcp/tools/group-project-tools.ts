@@ -22,6 +22,55 @@ import { findDurableAgentConfig, sleepAgent } from './agent-lifecycle';
 import { broadcastToAllWindows } from '../../../util/ipc-broadcast';
 import { IPC } from '../../../../shared/ipc-channels';
 
+import { formatAgentAddress, isMachineFingerprint, parseAgentAddress } from '../../../../shared/agent-address';
+import { canonical } from '../../../../shared/canonical';
+import { toolGrantDeclarations, type ToolGrant } from '../tool-grants';
+import type { ArgTargets } from '../arg-targets';
+import type { GrantCallTarget } from '../../../../shared/agent-grants';
+
+/**
+ * Pre-check for explicitly network-aware named-member tools. This identifies
+ * the concrete member for the caller's existing grant check; it is not an
+ * execution admission or a substitute for recipient authorization.
+ * Native lifecycle declarations stay local until that admission is wired.
+ */
+export async function resolveGroupProjectMemberArgs(groupId: string, grant: ToolGrant | undefined,
+  args: Record<string, unknown>, targets: ArgTargets): Promise<{ args: Record<string, unknown>; targets: ArgTargets }> {
+  const declarations = grant ? toolGrantDeclarations(grant).filter(d => d.target === 'group_members' && d.allowRemote) : [];
+  if (!declarations.length) return { args, targets };
+  const out = new Map(targets);
+  const refuse = () => {
+    for (const declaration of declarations) out.set(declaration, [{ kind: 'agent', relations: [], notGroupMember: true }]);
+    return { args, targets: out };
+  };
+  const reference = typeof args.target_agent_id === 'string' ? args.target_agent_id.trim() : '';
+  const parsed = parseAgentAddress(reference);
+  if (!/^[A-Za-z0-9_.:-]{1,200}$/.test(parsed.agentId) || parsed.agentId === 'all') return refuse();
+  // A known published record is necessary; do not adopt a replacement after I/O.
+  const project = groupProjectRegistry.getSync(groupId);
+  if (!project) return refuse();
+  const basis = (value: typeof project) => canonical([value?.id, value?.host, value?.scope, value?.createdAt]);
+  const original = basis(project), self = groupProjectHost.selfMachine();
+  try {
+    const members = await groupProjectHost.resolveMembers(groupId);
+    if (groupProjectRegistry.getSync(groupId) !== project || basis(project) !== original || groupProjectHost.selfMachine() !== self) return refuse();
+    const wanted = groupProjectHost.addressOf(project, reference);
+    const matches = members.filter(member => member.address === wanted);
+    if (matches.length !== 1) return refuse();
+    const member = parseAgentAddress(matches[0].address);
+    if (!/^[A-Za-z0-9_.:-]{1,200}$/.test(member.agentId)) return refuse();
+    const machine = member.machine ?? project.host?.machine ?? self;
+    if (machine && !isMachineFingerprint(machine)) return refuse();
+    const address = formatAgentAddress({ agentId: member.agentId, ...(machine && machine !== self && { machine }) });
+    const resolved: GrantCallTarget = { kind: 'agent', agentId: address, relations: ['group_member'] };
+    for (const declaration of declarations) out.set(declaration, [resolved]);
+    return { args: { ...args, target_agent_id: address }, targets: out };
+  } catch {
+    // telemetry-exempt: no row, machine, path or membership detail escapes a failed pre-check.
+    return refuse();
+  }
+}
+
 function findProjectMember(targetId: string, targetAgentId: string) {
   const allBindings = bindingManager.getAllBindings();
   return allBindings.find(

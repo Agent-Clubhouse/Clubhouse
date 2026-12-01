@@ -112,9 +112,9 @@ import { groupProjectRegistry } from '../../group-project-registry';
 import { groupProjectHost } from '../../group-project-host';
 import { agentRegistry } from '../../agent-registry';
 import { clearChatRuntimes, registerChatRuntime } from '../../agent-runtime';
-import { registerGroupProjectTools } from './group-project-tools';
+import { registerGroupProjectTools, resolveGroupProjectMemberArgs } from './group-project-tools';
 import { checkToolGrant } from '../grant-check';
-import { getScopedToolList, callTool, buildToolName, listToolGrants } from '../tool-registry';
+import { getScopedToolList, callTool, buildToolName, listToolGrants, registerToolTemplate } from '../tool-registry';
 import type { McpBinding } from '../types';
 import type { AgentRuntime, ChatSessionState } from '../../../../shared/chat';
 
@@ -149,6 +149,113 @@ describe('GroupProjectTools', () => {
     _resetAllBoardsForTesting();
     groupProjectRegistry._resetForTesting();
     registerGroupProjectTools();
+  });
+
+  describe('host-resolved named member pre-check', () => {
+    const SELF = Array(16).fill('01').join(':'), OTHER = Array(16).fill('ab').join(':');
+    const declaration = { actions: ['agent.sleep'] as const, target: 'group_members' as const, allowRemote: true };
+    const group = { id: 'gp_member_check', name: 'Members', description: '', instructions: '', createdAt: 'original', metadata: {} };
+    beforeEach(() => {
+      groupProjectRegistry._setForTesting({ ...group, host: { machine: SELF } });
+      vi.mocked(groupProjectHost.selfMachine).mockReturnValue(SELF);
+      vi.mocked(groupProjectHost.resolveMembers).mockReset();
+      vi.mocked(groupProjectHost.resolveMembers).mockResolvedValue([{ address: 'member', name: 'Same name' }, { address: `member@${OTHER}`, name: 'Same name' }]);
+      vi.mocked(groupProjectHost.addressOf).mockImplementation((project, reference) => {
+        const at = reference.lastIndexOf('@');
+        const machine = at > 0 ? reference.slice(at + 1).toLowerCase() : groupProjectHost.selfMachine();
+        const id = at > 0 ? reference.slice(0, at) : reference;
+        return machine === (project.host?.machine ?? SELF) ? id : `${id}@${machine}`;
+      });
+    });
+    afterEach(() => {
+      vi.mocked(groupProjectHost.selfMachine).mockReturnValue(null);
+      vi.mocked(groupProjectHost.addressOf).mockImplementation((_project, reference) => reference);
+      vi.mocked(groupProjectHost.resolveMembers).mockResolvedValue([]);
+    });
+    const resolve = (reference: string, args: Record<string, unknown> = {}) => resolveGroupProjectMemberArgs(group.id, declaration,
+      { ...args, target_agent_id: reference }, new Map());
+
+    it('retains the exact host-resolved foreign address, never a same-named local agent or supplied relation', async () => {
+      const result = await resolve(`member@${OTHER.toUpperCase()}`, { groupRole: 'admin', argTargets: [{ agentId: 'member' }] });
+      expect(result.args.target_agent_id).toBe(`member@${OTHER}`);
+      expect(result.targets.get(declaration)).toEqual([{ kind: 'agent', agentId: `member@${OTHER}`, relations: ['group_member'] }]);
+      const local = await resolve('member');
+      expect(local.targets.get(declaration)).toEqual([{ kind: 'agent', agentId: 'member', relations: ['group_member'] }]);
+    });
+
+    it('keeps host-relative and caller-local identities distinct on a replica with the same agent id', async () => {
+      vi.mocked(groupProjectHost.selfMachine).mockReturnValue(OTHER);
+      const remote = await resolve(`member@${SELF}`), local = await resolve('member');
+      expect(remote.args.target_agent_id).toBe(`member@${SELF}`);
+      expect(remote.targets.get(declaration)?.[0].agentId).toBe(`member@${SELF}`);
+      expect(local.args.target_agent_id).toBe('member');
+      expect(local.targets.get(declaration)?.[0].agentId).toBe('member');
+    });
+
+    it.each(['missing', 'Same name', 'member@bad-machine', 'remote||bad||member', '/host/private/path', '', 'all'])('refuses unresolved or malformed member %j without trusting argument claims', async reference => {
+      const result = await resolve(reference, { group_member: true, groupRole: 'admin' });
+      expect(result.targets.get(declaration)).toEqual([{ kind: 'agent', relations: [], notGroupMember: true }]);
+      grantFx.changes.set('agent-1', { changes: [{ action: 'agent.sleep', target: { kind: 'any' }, mode: 'allow' }] });
+      expect(checkToolGrant('agent-1', declaration, result.args, undefined, result.targets).ok).toBe(false);
+    });
+
+    it('refuses duplicate member rows and unavailable membership without exposing their details', async () => {
+      vi.mocked(groupProjectHost.resolveMembers).mockResolvedValueOnce([{ address: 'member', name: 'first' }, { address: 'member', name: 'private row' }]);
+      expect((await resolve('member')).targets.get(declaration)?.[0].notGroupMember).toBe(true);
+      vi.mocked(groupProjectHost.resolveMembers).mockRejectedValueOnce(new Error('/private/catalog unavailable'));
+      const unavailable = await resolve('member');
+      expect(unavailable.targets.get(declaration)?.[0].notGroupMember).toBe(true);
+      expect(JSON.stringify([...unavailable.targets.values()])).not.toMatch(/private|catalog|member@/);
+    });
+
+    it.each(['replace', 'host', 'identity'] as const)('refuses %s retirement during member discovery', async change => {
+      vi.mocked(groupProjectHost.resolveMembers).mockImplementationOnce(async () => {
+        await Promise.resolve();
+        if (change === 'replace') groupProjectRegistry._setForTesting({ ...group, host: { machine: SELF }, createdAt: 'replacement' });
+        else if (change === 'host') groupProjectRegistry.getSync(group.id)!.host = { machine: OTHER };
+        else vi.mocked(groupProjectHost.selfMachine).mockReturnValue(OTHER);
+        return [{ address: 'member', name: 'Member' }];
+      });
+      expect((await resolve('member')).targets.get(declaration)?.[0].notGroupMember).toBe(true);
+    });
+
+    it('leaves ordinary local/no-hook declarations byte-identical without reading membership', async () => {
+      const args = { target_agent_id: 'member' }, targets = new Map();
+      const result = await resolveGroupProjectMemberArgs(group.id, { ...declaration, allowRemote: false }, args, targets);
+      expect(result.args).toBe(args); expect(result.targets).toBe(targets);
+      expect(groupProjectHost.resolveMembers).not.toHaveBeenCalled();
+    });
+
+    it('feeds the real callTool grant check and handler the same concrete address, without granting execution', async () => {
+      const handler = vi.fn(async (_group: string, _caller: string, args: Record<string, unknown>) => ({ content: [{ type: 'text' as const, text: String(args.target_agent_id) }] }));
+      // Inert opt-in fixture only. No native lifecycle declaration is enabled remotely by this preparation.
+      registerToolTemplate('group-project', 'member_probe', { description: 'Probe', inputSchema: { type: 'object', properties: { target_agent_id: { type: 'string' } }, required: ['target_agent_id'] } }, handler, { grant: declaration });
+      const binding = { agentId: 'agent-1', targetId: group.id, targetKind: 'group-project' as const, label: 'Members' };
+      bindingManager.bind('agent-1', binding);
+      const tool = groupToolName(binding, 'member_probe');
+      grantFx.changes.set('agent-1', { changes: [{ action: 'agent.sleep', target: { kind: 'group_members' }, mode: 'allow' }] });
+      expect((await callTool('agent-1', tool, { target_agent_id: `member@${OTHER}` })).isError).not.toBe(true);
+      expect(handler).toHaveBeenCalledWith(group.id, 'agent-1', { target_agent_id: `member@${OTHER}` });
+      handler.mockClear();
+      grantFx.changes.set('agent-1', { changes: [{ action: 'agent.sleep', target: { kind: 'group_members' }, mode: 'off' }] });
+      expect((await callTool('agent-1', tool, { target_agent_id: `member@${OTHER}` })).isError).toBe(true);
+      expect(handler).not.toHaveBeenCalled();
+      expect(mockSpawnAgent).not.toHaveBeenCalled(); expect(mockKillAgent).not.toHaveBeenCalled(); expect(mockPtyWrite).not.toHaveBeenCalled();
+    });
+
+    it('refuses a missing member before a local Ask prompt or handler even under broad permission', async () => {
+      const handler = vi.fn();
+      registerToolTemplate('group-project', 'member_probe', { description: 'Probe', inputSchema: { type: 'object' } }, handler, { grant: declaration });
+      const binding = { agentId: 'agent-1', targetId: group.id, targetKind: 'group-project' as const, label: 'Members' };
+      bindingManager.bind('agent-1', binding);
+      grantFx.changes.set('agent-1', { changes: [{ action: 'agent.sleep', target: { kind: 'any' }, mode: 'ask' }] });
+      const { listGrantRequests, _resetGrantRequestsForTesting } = await import('../../grant-requests');
+      _resetGrantRequestsForTesting();
+      try {
+        expect((await callTool('agent-1', groupToolName(binding, 'member_probe'), { target_agent_id: `missing@${OTHER}`, group_member: true })).isError).toBe(true);
+        expect(handler).not.toHaveBeenCalled(); expect(listGrantRequests()).toEqual([]);
+      } finally { _resetGrantRequestsForTesting(); }
+    });
   });
 
   it('every group project tool declares the grant action and target it needs (#3360)', () => {

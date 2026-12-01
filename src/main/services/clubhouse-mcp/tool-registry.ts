@@ -1091,7 +1091,12 @@ export async function callTool(
   const groups = await resolveGroupProjectArgs(agentId, template.grant, args);
   if ('message' in groups) return refuse('invalid_args', groups.message);
   args = groups.args;
-  const targets = await resolveArgTargets(agentId, template.grant, args, groups.targets);
+  let targets = await resolveArgTargets(agentId, template.grant, args, groups.targets);
+  if (binding.targetKind === 'group-project' && template.grant && toolGrantDeclarations(template.grant).some(d => d.target === 'group_members' && d.allowRemote)) {
+    const { resolveGroupProjectMemberArgs } = await import('./tools/group-project-tools');
+    const members = await resolveGroupProjectMemberArgs(binding.targetId, template.grant, args, targets);
+    args = members.args; targets = members.targets;
+  }
   const granted = checkToolGrant(agentId, template.grant, args, wireOf(binding), targets);
   let wireApproval: ConsumedCallApproval | undefined;
   if (granted.ok === false) {
