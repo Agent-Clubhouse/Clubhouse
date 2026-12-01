@@ -1,0 +1,24 @@
+2026-12-01T21:58:49.6134862Z 
+2026-12-01T21:58:49.6136673Z  FAIL   main  src/main/ipc/annex-handlers.test.ts [ src/main/ipc/annex-handlers.test.ts ]
+2026-12-01T21:58:49.6142606Z Error: [vitest] No "trustOf" export is defined on the "../services/annex-peers" mock. Did you forget to return it from "vi.mock"?
+2026-12-01T21:58:49.6143377Z If you need to partially mock a module, you can use "importOriginal" helper inside:
+2026-12-01T21:58:49.6143771Z 
+2026-12-01T21:58:49.6144106Z vi.mock(import("../services/annex-peers"), async (importOriginal) => {
+2026-12-01T21:58:49.6144481Z   const actual = await importOriginal()
+2026-12-01T21:58:49.6144720Z   return {
+2026-12-01T21:58:49.6144896Z     ...actual,
+2026-12-01T21:58:49.6145096Z     // your mocked methods
+2026-12-01T21:58:49.6145298Z   }
+2026-12-01T21:58:49.6145473Z })
+2026-12-01T21:58:49.6145563Z 
+2026-12-01T21:58:49.6145872Z  ❯ src/main/services/annex-agent-calls.ts:177:15
+2026-12-01T21:58:49.6154789Z     175|   const peer = annexPeers.listPeers().find(peer => peer.fingerprint.to…
+2026-12-01T21:58:49.6155583Z     176|   return peer ? { peer, session: false } : undefined;
+2026-12-01T21:58:49.6156033Z     177| }, annexPeers.trustOf);
+2026-12-01T21:58:49.6156355Z        |               ^
+2026-12-01T21:58:49.6156857Z     178| let configReader: StartAgentCallsOptions['configReader'];
+2026-12-01T21:58:49.6157363Z     179| let projectReader: StartAgentCallsOptions['projectReader'];
+2026-12-01T21:58:49.6157993Z  ❯ src/main/services/clubhouse-mcp/tool-registry.ts:33:1
+2026-12-01T21:58:49.6158410Z 
+2026-12-01T21:58:49.6158650Z ⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯[1/1]⎯
+2026-12-01T21:58:49.6158834Z 

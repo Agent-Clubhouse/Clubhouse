@@ -13381,7 +13381,7 @@ describe('annex-server', () => {
   // ── mTLS and brute-force security gates coverage (F-14-3) ──
   describe('principal and authorizer (#3613)', () => {
     /** Headers go out as TEST_CONTROLLER; `between` runs before the body is sent. Resolves with the raw answer. */
-    function postWithHeldBody(port: number, route: string, body: string, between: () => void): Promise<string> {
+    function postWithHeldBody(port: number, route: string, body: string, between: (socket: tlsLib.TLSSocket) => void): Promise<string> {
       return new Promise<string>((resolve, reject) => {
         let data = '';
         const socket = tlsLib.connect({ host: '127.0.0.1', port, rejectUnauthorized: false, ...suiteCredentials() }, () => {
@@ -13389,13 +13389,42 @@ describe('annex-server', () => {
             `POST ${route} HTTP/1.1`, 'Host: 127.0.0.1', 'Connection: close',
             'Content-Type: application/json', `Content-Length: ${Buffer.byteLength(body)}`, '', '',
           ].join('\r\n'));
-          setTimeout(() => { between(); socket.write(body); }, 200);
+          setTimeout(() => { between(socket); if (!socket.destroyed) socket.write(body); }, 200);
         });
         socket.on('data', (chunk) => { data += chunk; });
         socket.on('error', reject);
         socket.on('close', () => resolve(data));
       });
     }
+
+    it.each(['unchanged', 'pairing', 'transport', 'legacy'] as const)('binds only group calls to original pre-body authority: %s', async mode => {
+      let member = { ...TEST_CONTROLLER, role: 'member' as const, kind: 'desktop' as const };
+      vi.mocked(annexPeers.getPeer).mockImplementation(() => member);
+      vi.mocked(annexPeers.listPeers).mockImplementation(() => [member]);
+      const queue = await import('./grant-requests'); const before = queue.listGrantRequests().length;
+      let effects = 0;
+      const receive = vi.spyOn(agentCalls, 'receiveAgentCall').mockImplementation(async (_machine, _body, _now, authority) => {
+        authority?.assertRequest(); effects++; return { result: { content: [{ type: 'text', text: 'unchanged native result' }] } };
+      });
+      try {
+        const { port } = await startAndPair();
+        const input = { v: 1, callId: 'group-route', from: { agentId: 'sender', name: 'Sender' }, to: 'target', tool: 'sleep_agent', args: {},
+          ...(mode !== 'legacy' && { group: { version: 1, id: 'gp', createdAt: 'original', host: TEST_CONTROLLER.fingerprint.toLowerCase() }, groupIssuedAt: new Date().toISOString() }) };
+        const answer = await postWithHeldBody(port, '/api/v1/network/agent-call', JSON.stringify(input), socket => {
+          if (mode === 'pairing' || mode === 'legacy') member = { ...member, pairedAt: 'replacement lifetime' };
+          if (mode === 'transport') socket.destroy();
+        });
+        if (mode === 'pairing') { expect(answer).toContain('403'); expect(answer).toContain('authorization_revoked'); }
+        if (mode === 'transport') expect(answer).toBe('');
+        if (mode === 'unchanged' || mode === 'legacy') {
+          expect(answer).toContain('200'); expect(answer).toContain('{"result":{"content":[{"type":"text","text":"unchanged native result"}]}}');
+          expect(receive.mock.calls[0][1]).toEqual(input);
+          if (mode === 'legacy') expect(receive.mock.calls[0][3]).toBeUndefined();
+        }
+        expect(effects).toBe(mode === 'pairing' || mode === 'transport' ? 0 : 1);
+        expect(queue.listGrantRequests()).toHaveLength(before);
+      } finally { receive.mockRestore(); }
+    });
 
     it('refuses a request whose connection presents another paired identity before the body arrives', async () => {
       vi.mocked(projectStore.list).mockReturnValue([{ id: 'test-proj-id', name: 'Test Project', path: '/test/path', icon: '' } as any]);
@@ -13869,6 +13898,74 @@ describe('annex-server', () => {
         const failed = await link.ask('POST', route + '/reviews', proposal); expect(failed.status).toBe(503);
         expect(JSON.stringify(failed)).not.toContain('PRIVATE_INSTRUCTION_NATIVE_FAILURE');
         expect(JSON.stringify(vi.mocked(appLog).mock.calls)).not.toContain('PRIVATE_INSTRUCTION_NATIVE_FAILURE');
+      });
+    });
+
+    describe('guarded group-call route publication', () => {
+      beforeEach(() => { vi.mocked(annexPeers.listPeers).mockImplementation(() => { const peer = annexPeers.getPeer(MEMBER.fingerprint); return peer ? [peer] : []; }); });
+      const route = '/api/v1/network/agent-call';
+      const legacy = { v: 1, callId: 'native-original', from: { agentId: 'sender', name: 'Sender' }, to: 'target', tool: 'sleep_agent', args: {} };
+      const group = { ...legacy, group: { version: 1, id: 'group', createdAt: 'original', host: MEMBER.fingerprint.toLowerCase() }, groupIssuedAt: '2026-01-01' };
+      it.each(['group', 'malformed', 'legacy'] as const)('classifies the resolved %s envelope without changing legacy replay bytes', async kind => {
+        const receive = vi.spyOn(agentCalls, 'receiveAgentCall').mockResolvedValue({ result: { content: [{ type: 'text', text: 'PRIVATE_GROUP_CALL_RESULT' }] } });
+        await startAndPair(); const link = targetLink();
+        const input = kind === 'group' ? group : kind === 'legacy' ? legacy : { invalid: true };
+        const id = 'group-classifier-' + ++nextId;
+        const first = await link.ask('POST', route, input, id); expect(first.status).toBe(200);
+        const second = await link.ask('POST', route, input, id);
+        if (kind === 'legacy') expect(second).toEqual(first); else expect(second).toEqual({ error: 'replay_unavailable' });
+        expect(receive).toHaveBeenCalledOnce();
+        expect(JSON.stringify(vi.mocked(appLog).mock.calls)).not.toContain('PRIVATE_GROUP_CALL_RESULT');
+      });
+      it('refuses direct late grant publication before a private body byte without rewriting a prior modeled effect', async () => {
+        let live = true, effects = 0;
+        vi.spyOn(agentCalls, 'receiveAgentCall').mockImplementation(async (_machine, _body, _time, authority) => {
+          effects++; authority?.bindPublication?.(() => { if (!live) throw new Error('private authority retired'); });
+          return { result: { content: [{ type: 'text', text: 'PRIVATE_GROUP_CALL_RESULT' }] } };
+        });
+        const { port } = await startAndPair(), selected = annexServer.resolveAnnexHttpRoute('POST', route)!, original = selected.handler;
+        const bodies: string[] = [];
+        vi.spyOn(selected, 'handler').mockImplementation(async (ctx, match) => {
+          const header = ctx.res.setHeader.bind(ctx.res), end = ctx.res.end.bind(ctx.res);
+          ctx.res.setHeader = ((name: string, value: string) => { const result = header(name, value); if (name === 'Content-Type') live = false; return result; }) as typeof ctx.res.setHeader;
+          ctx.res.end = ((body: string) => { bodies.push(body); return end(body); }) as typeof ctx.res.end;
+          await original(ctx, match);
+        });
+        try {
+          const result = await request(port, 'POST', route, group);
+          expect(result.status).toBe(403); expect(bodies).toEqual(['{"error":"authorization_revoked"}']); expect(effects).toBe(1);
+          expect(JSON.stringify(vi.mocked(appLog).mock.calls)).not.toContain('PRIVATE_GROUP_CALL_RESULT');
+        } finally { selected.handler = original; }
+      });
+
+      it.each(['pairing', 'same-scalar-pin', 'grant'] as const)('withholds the original buffered group answer after %s retirement', async kind => {
+        let live = true;
+        const receive = vi.spyOn(agentCalls, 'receiveAgentCall').mockImplementation(async (_machine, _body, _time, authority) => {
+          authority?.bindPublication?.(() => { if (!live) throw new Error('PRIVATE_GROUP_CALL_GRANT'); });
+          return { result: { content: [{ type: 'text', text: 'PRIVATE_GROUP_CALL_RESULT' }] } };
+        });
+        const { port } = await startAndPair(); const link = targetLink();
+        const selected = annexServer.resolveAnnexHttpRoute('POST', route)!, original = selected.handler;
+        let release!: () => void, completed = false;
+        vi.spyOn(selected, 'handler').mockImplementation(async (...args) => { await original(...args); completed = true; await new Promise<void>(resolve => { release = resolve; }); });
+        try {
+          const id = 'group-final-' + ++nextId;
+          link.send('POST', route, group, id); await vi.waitFor(() => expect(completed).toBe(true));
+          expect(receive).toHaveBeenCalledOnce();
+          if (kind === 'pairing') current = { ...MEMBER, pairedAt: 'replacement-same-pin' };
+          if (kind === 'grant') live = false;
+          if (kind === 'same-scalar-pin') {
+            vi.mocked(annexIdentity.computeFingerprint).mockReturnValue(MEMBER.fingerprint);
+            vi.mocked(annexTls.extractPeerCertificateDer).mockReturnValue(Buffer.from('inert presented certificate'));
+            const publicKey = nodeCrypto.generateKeyPairSync('ed25519').publicKey.export({ format: 'der', type: 'spki' }).toString('base64');
+            expect((await request(port, 'POST', '/pair', { publicKey, pin: annexServer.getStatus().pin })).status).toBe(200);
+            expect(annexPeers.getPeer(MEMBER.fingerprint)).toBe(MEMBER);
+          }
+          release(); await vi.waitFor(() => expect(link.ws.sent.filter(frame => frame.id === id)).toHaveLength(1));
+          expect(link.ws.sent.find(frame => frame.id === id)?.code).toBe('authorization_revoked');
+          expect(JSON.stringify(link.ws.sent)).not.toContain('PRIVATE_GROUP_CALL_RESULT');
+          expect(JSON.stringify(vi.mocked(appLog).mock.calls)).not.toMatch(/PRIVATE_GROUP_CALL_RESULT|PRIVATE_GROUP_CALL_GRANT/);
+        } finally { release?.(); selected.handler = original; }
       });
     });
 

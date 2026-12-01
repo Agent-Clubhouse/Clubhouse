@@ -9,6 +9,7 @@ state.base = fs.mkdtempSync(path.join(os.tmpdir(), 'annex-delivery-store-'));
 
 import {
   createAnnexDeliveryStore, deliveryHash, DELIVERY_MAX_BYTES, DELIVERY_MAX_RECORDS, DELIVERY_MAX_RESULT_BYTES, DELIVERY_RETENTION_MS, type DeliveryFile, type ReceiverDelivery,
+  agentCallPayloadHash, validGroupAgentCallIntent, type DurableAgentCall,
 } from './annex-delivery-store';
 
 afterEach(() => vi.restoreAllMocks());
@@ -19,6 +20,17 @@ const receipt = (id: number, at: number): ReceiverDelivery => ({
 });
 
 describe('durable Annex delivery store', () => {
+  it('preserves golden legacy bytes/hash and binds the group identity without accepting a role', () => {
+    const body: DurableAgentCall = { v: 1, callId: 'call', from: { agentId: 'sender', name: 'Sender' }, to: 'receiver', tool: 'sleep_agent', args: { force: false }, context: { rootId: 'root', depth: 0 }, epoch: { sender: 'a', receiver: 'b' } };
+    expect(JSON.stringify(body)).toBe('{"v":1,"callId":"call","from":{"agentId":"sender","name":"Sender"},"to":"receiver","tool":"sleep_agent","args":{"force":false},"context":{"rootId":"root","depth":0},"epoch":{"sender":"a","receiver":"b"}}');
+    expect(agentCallPayloadHash(body)).toBe('8da7f2c3ee5f480474ea466f4cec0c50edd032f48de41a0b7c48c118cea4abaa');
+    const group = { version: 1 as const, id: 'gp_original', createdAt: 'original', host: Array(16).fill('aa').join(':') };
+    expect(agentCallPayloadHash({ ...body, group })).not.toBe(agentCallPayloadHash(body));
+    expect(agentCallPayloadHash({ ...body, group })).not.toBe(agentCallPayloadHash({ ...body, group: { ...group, id: 'gp_other' } }));
+    expect(agentCallPayloadHash({ ...body, group, groupApproval: ['opaque'] })).toBe(agentCallPayloadHash({ ...body, group }));
+    expect(validGroupAgentCallIntent(group)).toBe(true);
+    expect(validGroupAgentCallIntent({ ...group, role: 'lead' })).toBe(false);
+  });
   it('checks sender approval at the atomic admission barrier and rolls back a revoked write', async () => {
     const store = createAnnexDeliveryStore('revoked-admission.json');
     let current = true;

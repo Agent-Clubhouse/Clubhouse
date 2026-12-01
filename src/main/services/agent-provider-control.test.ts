@@ -46,6 +46,26 @@ beforeEach(() => {
   dispatcherModels.byHand = false;
 });
 describe('guided provider control', () => {
+  it.each([false, true])('keeps the v1 recipient final mutation fence (retired=%s)', async (retired) => {
+    let admitted = true;
+    const recipient = { key: 'recipient:original', assertAuthorized: () => {}, assertLegacyCommitAuthorized: () => {
+      if (!admitted) throw new Error('original recipient retired');
+    } };
+    const original = structuredClone(w.config);
+    const p = await previewAgentProvider('/fixture', 'a', 'codex-cli', recipient);
+    w.beforeEffect = () => { admitted = !retired; };
+    const result = changeAgentProvider('/fixture', 'a', 'codex-cli', p.expectedState, recipient);
+    if (retired) {
+      await expect(result).rejects.toThrow('original recipient retired');
+      expect(w.config).toEqual(original);
+    } else {
+      await expect(result).resolves.toMatchObject({ status: 'changed' });
+      expect(w.config.orchestrator).toBe('codex-cli');
+    }
+    expect(updateDurableConfig).toHaveBeenCalledWith('/fixture', 'a', { orchestrator: 'codex-cli' }, expect.any(Function),
+      { prepare: expect.any(Function), check: expect.any(Function) });
+  });
+
   // Independent QA3731 regression, copied with attribution from qa-provider-apply-v2.
   it.skipIf(!managedProviderPlatformCapability().supported)('QA3731 newly granted skill at Apply mutation must refuse and retain native preparation', async () => {
     const cwd = await fsp.mkdtemp(path.join(os.tmpdir(), 'qa3731-grant-'));

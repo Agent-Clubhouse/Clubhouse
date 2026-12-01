@@ -22,7 +22,8 @@ vi.mock('./group-project-host', () => ({ groupProjectHost: { onChange: () => () 
 
 import { remoteGroupProjectGrantGate } from './group-project-remote-grants';
 import { setGroupProjectRole } from './group-project-roles';
-import { _resetGrantRequestsForTesting, takeGrantRequest, finishGrantAnswer } from './grant-requests';
+import { _resetGrantRequestsForTesting, takeGrantRequest, finishGrantAnswer, listGrantRequests } from './grant-requests';
+import { remoteGrantCallerContext } from './remote-grant-approval';
 
 const OTHER = Array.from({ length: 32 }, () => 'bb').join(':');
 const address = `builder@${OTHER}`;
@@ -65,6 +66,16 @@ describe('remote group project writes against grants (#3363, #3360)', () => {
     finishGrantAnswer(pending.requestId);
     expect(await remoteGroupProjectGrantGate({ project, machine: OTHER, write, address, isMember: true, assertAuthorized: () => {}, action: 'group_project.admin', approvalRequestId: pending.requestId })).toBeUndefined();
     expect(await remoteGroupProjectGrantGate({ project, machine: OTHER, write, address, isMember: true, assertAuthorized: () => {}, action: 'group_project.admin', approvalRequestId: pending.requestId })).toContain('already used');
+  });
+
+  it('derives metadata from authenticated host inputs rather than write claims', async () => {
+    await setGroupProjectRole(project.id, address, 'admin', 'ask');
+    const claimed = { ...write, callerContext: { address: 'forged@elsewhere', toolName: 'anything', argsDigest: 'fake' } };
+    const result = await remoteGroupProjectGrantGate({ project, machine: OTHER, write: claimed, address,
+      isMember: true, action: 'group_project.admin', assertAuthorized: () => {} });
+    expect(result).toMatchObject({ status: 'needs_approval' });
+    expect(listGrantRequests()[0].callerContext).toEqual(remoteGrantCallerContext(address, 'group_project.post', { write: claimed }));
+    expect(result).not.toHaveProperty('callerContext');
   });
 });
 

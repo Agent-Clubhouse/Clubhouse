@@ -387,6 +387,7 @@ import {
 import * as os from 'os';
 import { broadcastAgentExit } from './agent-exit-broadcast';
 import { agentRegistry } from './agent-registry';
+import { createGroupWakeRegistrationFence } from './group-wake-registration';
 import { resolveProjectMcpServers } from './agent-mcp-servers';
 import { onAppEvent, publishAppEvent, resetAppEventBus, type AppEvent } from './app-event-bus';
 import { beginQuickAgentRun, clearQuickAgentRuns, knownQuickAgents, quickRuntimeDisplay, quickRuntimeIsCurrent, type QuickAgentRun } from './quick-agent-events';
@@ -585,6 +586,56 @@ describe('agent-system', () => {
         beforeCreate: () => { if (!permitted) throw new Error('restart authority changed'); },
       })).rejects.toThrow('restart authority changed');
       expect(effect).not.toHaveBeenCalled();
+    });
+
+    it.each(['unchanged', 'replacement'] as const)('binds the group wake to its exact native registration through PTY preparation: %s', async mode => {
+      const original = agentRegistry.get('agent-1');
+      let own: ReturnType<typeof agentRegistry.get>;
+      const effect = vi.fn();
+      const groupWakeRegistration = createGroupWakeRegistrationFence(() => {
+        expect(agentRegistry.get('agent-1')).toBe(original);
+      }, record => { own = record; expect(agentRegistry.get('agent-1')).toBe(record); });
+      mockPtySpawn.mockImplementationOnce(async (...args: Parameters<typeof import('./pty-manager').spawn>) => {
+        await Promise.resolve();
+        if (mode === 'replacement') agentRegistry.register('agent-1', { ...own!, cwd: '/unrelated' });
+        args[7]?.beforeCreate(); effect();
+      });
+      const run = spawnAgent({ agentId: 'agent-1', projectPath: '/project', cwd: '/project', kind: 'durable', groupWakeRegistration,
+        beforeCreate: () => { if (!own || agentRegistry.get('agent-1') !== own) throw new Error('group wake target replaced'); } });
+      if (mode === 'replacement') { await expect(run).rejects.toThrow('group wake target replaced'); expect(effect).not.toHaveBeenCalled(); }
+      else { await run; expect(effect).toHaveBeenCalledOnce(); }
+      expect(own).toBeDefined();
+    });
+
+    it.each(['own', 'replacement'] as const)('cleans only its own installed registration when group registered() rejects: %s', async kind => {
+      let installed: ReturnType<typeof agentRegistry.get>;
+      const groupWakeRegistration = createGroupWakeRegistrationFence(() => {}, record => {
+        installed = record;
+        if (kind === 'replacement') agentRegistry.register('agent-1', { ...record, cwd: '/unrelated' });
+        throw new Error('registered rejected');
+      });
+      await expect(spawnAgent({ agentId: 'agent-1', projectPath: '/project', cwd: '/project', kind: 'durable', groupWakeRegistration })).rejects.toThrow('registered rejected');
+      expect(installed).toBeDefined();
+      if (kind === 'own') expect(agentRegistry.get('agent-1')).toBeUndefined();
+      else expect(agentRegistry.get('agent-1')?.cwd).toBe('/unrelated');
+      expect(mockPtySpawn).not.toHaveBeenCalled();
+    });
+
+    it('rejects a wire-shaped or forged group registration hook before provider preparation or runtime creation', async () => {
+      const before = vi.fn(), registered = vi.fn();
+      for (const groupWakeRegistration of [{ beforeRegister: 'claimed', registered: 'claimed' }, { beforeRegister: before, registered }]) {
+        await expect(spawnAgent({ agentId: 'agent-1', projectPath: '/project', cwd: '/project', kind: 'durable', groupWakeRegistration: groupWakeRegistration as never })).rejects.toThrow('untrusted_group_wake_registration');
+      }
+      expect(before).not.toHaveBeenCalled(); expect(registered).not.toHaveBeenCalled(); expect(mockPtySpawn).not.toHaveBeenCalled();
+    });
+
+    it('rechecks original group authority after provider availability and before registering anything', async () => {
+      const original = agentRegistry.get('agent-1'); let current = true;
+      const registered = vi.fn();
+      mockProvider.checkAvailability.mockImplementationOnce(async () => { await Promise.resolve(); current = false; return { available: true }; });
+      const groupWakeRegistration = createGroupWakeRegistrationFence(() => { if (!current) throw new Error('original group authority retired'); }, registered);
+      await expect(spawnAgent({ agentId: 'agent-1', projectPath: '/project', cwd: '/project', kind: 'durable', groupWakeRegistration })).rejects.toThrow('original group authority retired');
+      expect(registered).not.toHaveBeenCalled(); expect(agentRegistry.get('agent-1')).toBe(original); expect(mockPtySpawn).not.toHaveBeenCalled();
     });
 
     it('starts under its own transition reservation while refusing a competing activity', async () => {
