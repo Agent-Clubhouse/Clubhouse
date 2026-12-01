@@ -61,7 +61,7 @@ describe('the follower’s Dispatcher pane (#3352, #3353)', () => {
       { machine: 'mini', name: 'Mini', self: false, online: true, dispatcherOn: true },
     ] } });
     const request = { requestId: 'gr_connection', kind: 'call', agent: { agentId: 'd', name: 'Dispatcher' }, actions: ['connection.manage'], toolName: 'connect_agents', arguments: JSON.stringify({ from: 'd', to: `a@${machine}` }), summary: 'Wants to connect agents.', requestedAt: '2026-11-17T10:00:00Z', answers: ['allow_once', 'decline'] } as MobileGrantRequest;
-    useAnnexClientStore.setState({ satellites: [{ id: 'mini', fingerprint: 'MINI', state: 'connected', snapshot: { grantRequests: [request] } }] } as never);
+    useAnnexClientStore.setState({ satellites: [{ id: 'mini', alias: 'Mini', fingerprint: 'MINI', state: 'connected', snapshot: { grantRequests: [request] } }] } as never);
     window.clubhouse.dispatcher.answerRemoteApproval = vi.fn(async () => {});
     render(<FollowerDispatcherView lead={lead()} localChatId="local-chat" localName="Rex" />);
     expect(screen.getByTestId('runtime-pane')).toBeTruthy();

@@ -131,8 +131,20 @@ export function startFederatedRequests(): () => void {
       if (!local) return result('request_id must identify your own existing Dispatcher request.', true);
       const peer = listPeers().find((p) => p.fingerprint.toLowerCase() === target.machine)?.alias ?? 'the other computer';
       try {
-        const request = await instance.offer(callerId, target.machine, target.agentId, args.request_id, args.request, args.caused_by);
-        return result({ request, message: `Waiting for ${peer}. Delivery and its explicit work outcome are recorded separately.` });
+        const retry = args.retry_of !== undefined || args.new_intent_id !== undefined;
+        if (retry && (typeof args.retry_of !== 'string' || typeof args.new_intent_id !== 'string')) return result('Give both retry_of and a stable new_intent_id for an explicit separate submission.', true);
+        const request = await instance.offer(callerId, target.machine, target.agentId, args.request_id, args.request, args.caused_by,
+          retry ? { of: args.retry_of as string, intentId: args.new_intent_id as string } : undefined);
+        const finalOutcome = ['answered', 'declined', 'failed'].includes(request.outcome);
+        const stopped = request.outcome !== 'answered' && (request.delivery === 'refused' || request.delivery === 'expired' || finalOutcome);
+        const uncertain = request.deliveryUncertain || request.deliveryId && getDelivery(callerId, request.deliveryId)?.state === 'indeterminate';
+        let message: string;
+        if (finalOutcome) message = `${peer} reports ${request.outcome}. ${request.reason ?? ''}`;
+        else if (uncertain) message = `Delivery outcome on ${peer} is unknown. The recipient may have started work. Inspect that host before an explicit separate submission. ${request.reason ?? ''}`;
+        else if (request.delivery === 'refused' || request.delivery === 'expired') message = `Delivery to ${peer} is ${request.delivery}. ${request.reason ?? ''}`;
+        else if (request.delivery === 'delivered') message = `Delivered to ${peer}; explicit work outcome: ${request.outcome}. Delivery does not confirm completion.`;
+        else message = `Queued for ${peer}; recipient acceptance and completion are unconfirmed. Explicit work outcome: ${request.outcome}.`;
+        return result({ request, message, ...(stopped && { nextIntent: { retry_of: request.id, instruction: 'Inspect this retained outcome. To submit a separate request, call hand_off_request explicitly with retry_of and a fresh stable new_intent_id. Repeating those ids observes that intent without resending it.' } }) }, stopped);
       }
       catch (err) { return result(err instanceof FederationRefusal ? { error: err.details() } : err instanceof Error ? err.message : String(err), true); }
     },
