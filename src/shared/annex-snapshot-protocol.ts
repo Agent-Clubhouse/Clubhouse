@@ -11,6 +11,14 @@ export function parseSnapshotVersions(raw: unknown): SnapshotVersions | null {
   return Number.isSafeInteger(min) && min > 0 && Number.isSafeInteger(max) && max >= min ? { min, max } : null;
 }
 
+/** Query offers must be canonical and unambiguous; absence alone means legacy. */
+export function snapshotVersionsFromQuery(query: URLSearchParams): SnapshotVersions | null | undefined {
+  const mins = query.getAll('snapshotMin'), maxes = query.getAll('snapshotMax');
+  if (!mins.length && !maxes.length) return undefined;
+  if (mins.length !== 1 || maxes.length !== 1 || !/^[1-9][0-9]{0,15}$/.test(mins[0]) || !/^[1-9][0-9]{0,15}$/.test(maxes[0])) return null;
+  return parseSnapshotVersions({ min: Number(mins[0]), max: Number(maxes[0]) });
+}
+
 /** Highest mutually implemented shape. An absent offer denotes the shipped v2 peer. */
 export function negotiateSnapshotVersion(remote: unknown, local: SnapshotVersions = SNAPSHOT_VERSIONS): number | null {
   const range = remote === undefined ? { min: LEGACY_SNAPSHOT_VERSION, max: LEGACY_SNAPSHOT_VERSION } : parseSnapshotVersions(remote);

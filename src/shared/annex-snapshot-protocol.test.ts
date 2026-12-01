@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { acceptsSnapshotVersion, negotiateSnapshotVersion, parseSnapshotVersions, SNAPSHOT_VERSIONS, snapshotVersionProblem } from './annex-snapshot-protocol';
+import { acceptsSnapshotVersion, negotiateSnapshotVersion, parseSnapshotVersions, SNAPSHOT_VERSIONS, snapshotVersionProblem, snapshotVersionsFromQuery } from './annex-snapshot-protocol';
 import { ANNEX_PROTOCOL_VERSION } from './types';
 
 describe('snapshot wire negotiation', () => {
@@ -26,6 +26,13 @@ describe('snapshot wire negotiation', () => {
     expect(parseSnapshotVersions(offer)).toBeNull();
     expect(negotiateSnapshotVersion(offer)).toBeNull();
     expect(acceptsSnapshotVersion(2, offer)).toBe(false);
+  });
+  it.each(['snapshotMin=2', 'snapshotMax=2', 'snapshotMin=2&snapshotMin=3&snapshotMax=2', 'snapshotMin=0x2&snapshotMax=2', 'snapshotMin=2e0&snapshotMax=2', 'snapshotMin=02&snapshotMax=2', 'snapshotMin=2&snapshotMax=9007199254740992', 'snapshotMin=2&snapshotMax=', 'snapshotMin=+2&snapshotMax=2'])('refuses ambiguous or noncanonical URL offer %s', (query) => {
+    expect(snapshotVersionsFromQuery(new URLSearchParams(query))).toBeNull();
+  });
+  it('distinguishes absent URL offers from valid and invalid offers', () => {
+    expect(snapshotVersionsFromQuery(new URLSearchParams('client=desktop'))).toBeUndefined();
+    expect(snapshotVersionsFromQuery(new URLSearchParams('snapshotMin=2&snapshotMax=3'))).toEqual({ min: 2, max: 3 });
   });
   it('diagnoses the side behind only for ordered disjoint ranges', () => {
     expect(snapshotVersionProblem({ min: 3, max: 4 })).toBe('incompatible-local');
