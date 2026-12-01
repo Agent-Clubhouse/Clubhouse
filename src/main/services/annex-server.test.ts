@@ -4929,6 +4929,24 @@ describe('annex-server', () => {
       vi.restoreAllMocks();
     });
 
+    it('revoke-all closes session phones and shells even when persistent trust cannot be overwritten', async () => {
+      await startServer();
+      const phone = device();
+      expect((await pair(phone, { pairingMode: 'session' })).status).toBe(200);
+      const ws = Object.assign(new EventEmitter(), { readyState: 1, send: vi.fn(), ping: vi.fn(), close: vi.fn(), terminate: vi.fn() });
+      annexServer._testing.registerPeerSocket(ws as never, phone.fingerprint, phone.certFingerprint);
+      annexServer._testing.wss!.clients.add(ws as never);
+      annexServer._testing.shellOwners.set('blocked-session-shell', ws as never);
+      vi.mocked(ptyManagerModule.isRunning).mockImplementation((id) => id === 'blocked-session-shell');
+      vi.mocked(annexPeers.removeAllPeers).mockImplementationOnce(() => { throw new Error('Saved pairings unreadable. Use Reset Annex.'); });
+      expect(() => annexServer.revokeAllPeers()).toThrow(/Reset Annex/);
+      expect(annexServer.sessionOnlyPeers()).toEqual([]);
+      expect(ws.close).toHaveBeenCalledWith(annexServer.PEER_REVOKED_CLOSE_CODE, 'peer_not_paired');
+      expect(ptyManagerModule.killShell).toHaveBeenCalledWith('blocked-session-shell');
+      expect(annexServer._testing.shellOwners.has('blocked-session-shell')).toBe(false);
+      annexServer._testing.wss!.clients.delete(ws as never);
+    });
+
     it.each(['root', 'agent'])('#4001 %s refuses a same-pin session pairing replacement during final discovery', async (scope) => {
       const folder = await fsp.mkdtemp(path.join(os.tmpdir(), 'annex-session-git-'));
       try {

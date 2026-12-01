@@ -1,3 +1,4 @@
+import { flushPeerObservations } from './annex-peer-store';
 import { DESKTOP_REMOTE_COMMANDS } from '../../shared/desktop-mobile-commands';
 import type { RemoteMarketplaceCatalog, RemoteMarketplaceIntent, RemoteMarketplaceOperation } from '../../shared/annex-marketplace';
 import type { RemoteAppSettings, RemoteAppSettingsPatch } from '../../shared/remote-app-settings';
@@ -3997,6 +3998,7 @@ export function stopClient(): void {
   networkChannel.closeAll('out');
   annexControl.closeAll('out');
   stopDiscovery();
+  flushPeerObservations();
 }
 
 /** For testing only: register a connected satellite without a socket. */

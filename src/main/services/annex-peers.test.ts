@@ -1,3 +1,4 @@
+import { flushPeerObservations } from './annex-peer-store';
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
 import fs from 'fs';
 import { syncBuiltinESMExports } from 'module';
@@ -146,6 +147,7 @@ describe('annex-peers', () => {
       expect(getPeer('AA:BB:CC')!.lastSeen).toBe('2026-11-13T11:30:00.000Z');
       recordLastSeen('AA:BB:CC', new Date('2026-11-13T09:00:00.000Z'));
       expect(getPeer('AA:BB:CC')!.lastSeen).toBe('2026-11-13T11:30:00.000Z');
+      flushPeerObservations();
       resetForTests();
       expect(getPeer('AA:BB:CC')!.lastSeen).toBe('2026-11-13T11:30:00.000Z');
     });
@@ -220,6 +222,7 @@ describe('annex-peers', () => {
 
       // An ordinary later save persists provenance without replacing the pairing or the old route.
       recordLastSeen(legacy.fingerprint, new Date('2026-11-03T09:00:00.000Z'));
+      flushPeerObservations();
       resetForTests();
       expect(getPeer(legacy.fingerprint)).toMatchObject({
         ...legacy, lastSeen: '2026-11-03T09:00:00.000Z', privateHosts: ['studio.ts.net'],
@@ -382,6 +385,7 @@ describe('annex-peers', () => {
     it('remembers the host it was reached at first, and its port, across a restart', () => {
       addPeer({ ...makePeer('aa:bb:cc'), role: 'satellite', knownHosts: ['10.0.0.4', 'studio.local'], mainPort: 9000 });
       noteReached('aa:bb:cc', 'Studio.local', 9443);
+      flushPeerObservations();
       resetForTests();
       expect(getPeer('aa:bb:cc')).toMatchObject({
         knownHosts: ['studio.local', '10.0.0.4'], mainPort: 9443,
@@ -402,6 +406,7 @@ describe('annex-peers', () => {
       noteReached('legacy', '127.0.0.1', 7443);
       noteReached('legacy', '192.168.1.5', 9443);
       noteReached('mixed', '192.168.1.6', 9000);
+      flushPeerObservations();
       resetForTests();
       const peer = getPeer('legacy')!;
       expect(peer).toMatchObject({ ...legacy, lastSeen: expect.any(String), knownHosts: ['192.168.1.5', '127.0.0.1', 'Studio.local'] });
@@ -409,6 +414,7 @@ describe('annex-peers', () => {
         ['192.168.1.5', 9443], ['127.0.0.1', 7443], ['studio.local', 9443],
       ]);
       expect(getPeer('mixed')?.hostPorts).toEqual({ '127.0.0.1': 7443, '::1': 8443, '192.168.1.6': 9000 });
+      flushPeerObservations();
       const saved = JSON.parse(fs.readFileSync(path.join(tmpDir, 'annex-peers.json'), 'utf8')) as AnnexPeer[];
       expect(saved).toHaveLength(3);
       // Older builds ignore hostPorts and can still use the original direct hosts and default.
@@ -430,6 +436,7 @@ describe('annex-peers', () => {
     it.each(['127.0.0.1', '0x7f000001', '0x7f.0.0.1'])('keeps the direct default after reaching loopback host %s', (host) => {
       addPeer({ ...makePeer('aa:bb:cc'), role: 'satellite', knownHosts: ['10.0.0.4'], mainPort: 9443 });
       noteReached('aa:bb:cc', host, 7443);
+      flushPeerObservations();
       resetForTests();
       expect(getPeer('aa:bb:cc')).toMatchObject({
         mainPort: 9443, knownHosts: [host, '10.0.0.4'], hostPorts: { [host]: 7443, '10.0.0.4': 9443 },
@@ -454,6 +461,7 @@ describe('annex-peers', () => {
         { host: '127.0.0.1', port: 7443, source: 'known' },
       ]);
       noteReached('aa:bb:cc', '192.168.1.5', 9000);
+      flushPeerObservations();
       resetForTests();
       expect(getPeer('aa:bb:cc')?.hostPorts).toEqual({ '192.168.1.5': 9000, '127.0.0.1': 7443 });
     });
@@ -553,9 +561,11 @@ describe('annex-peers', () => {
       expect(peerNeedsPairing({ ...makePeer('x'), role: undefined, tlsCertificateFingerprint: 'AB' })).toBe(true);
     });
 
-    it('treats a file that is not a list as empty rather than failing', () => {
+    it('refuses to overwrite a malformed list', () => {
       fs.writeFileSync(path.join(tmpDir, 'annex-peers.json'), JSON.stringify({ peers: [] }));
       expect(listPeers()).toEqual([]);
+      expect(() => addPeer(makePeer('new'))).toThrow(/unreadable/);
+      expect(fs.readFileSync(path.join(tmpDir, 'annex-peers.json'), 'utf8')).toBe(JSON.stringify({ peers: [] }));
     });
 
     it('re-pairing an entry replaces it in place with the pinned one', () => {

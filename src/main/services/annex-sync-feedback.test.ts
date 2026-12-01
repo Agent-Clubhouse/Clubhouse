@@ -38,17 +38,18 @@ async function endpoint(id: string, other: string, legacy = false) {
   vi.doMock('electron', () => ({ app: { getPath: () => userData, isPackaged: false } }));
   const peers = await import('./annex-peers');
   const signal = await import('./annex-device-signal');
+  const persistence = await import('./annex-peer-store');
   const federation = await import('./dispatcher-federation');
   peers.addPeer(member(other));
   await federation.learnFederationController(other, controller);
-  const ui = vi.fn(); const presence = vi.fn();
+  const ui = vi.fn(); const presence = vi.fn(() => peers.getPeer(other)?.lastSeen);
   signal.onDevicesChanged(ui); signal.onDevicePresenceChanged(presence);
   let send: () => Promise<void> = async () => {};
   const resync = vi.fn(() => { queue.push(send); });
   // Older peers resync on every device notification, including lastSeen.
   const stop = legacy ? signal.onDevicesChanged(resync) : federation.watchFederation(resync);
   cleanups.push(stop, signal.resetDeviceSignalForTests);
-  return { peers, signal, federation, ui, presence, resync,
+  return { peers, signal, federation, ui, presence, resync, flushObservations: persistence.flushPeerObservations,
     sendTo(receive: () => Promise<void>) { send = receive; },
     async receive() {
       peers.updateLastSeen(other);
@@ -70,12 +71,16 @@ describe('Annex connection sync feedback', () => {
     const a = await endpoint('a', 'b'); const b = await endpoint('b', 'a', legacy);
     a.sendTo(b.receive); b.sendTo(a.receive);
     const receivedAt = new Date().toISOString();
-    await a.receive();
+    const receiving = a.receive();
+    expect(a.peers.getPeer('b')?.lastSeen).toBe(receivedAt);
+    expect(a.presence).toHaveLastReturnedWith(receivedAt);
+    await receiving;
     await drain();
     expect(a.resync).not.toHaveBeenCalled();
     expect(b.resync).not.toHaveBeenCalled();
     expect(a.ui).toHaveBeenCalledWith('last-seen');
     expect(a.presence).toHaveBeenCalled();
+    a.flushObservations(); // A clean restart flushes; a crash may lose only observations.
     a.peers.resetForTests();
     expect(a.peers.getPeer('b')?.lastSeen).toBe(receivedAt);
     // A genuine local change reaches the other machine. Its old implementation
