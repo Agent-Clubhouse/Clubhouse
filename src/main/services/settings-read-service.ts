@@ -122,6 +122,10 @@ function savedLevel(file: AppFiles[keyof AppFiles], ...keys: string[]): { stored
 }
 
 // ── The catalog ──────────────────────────────────────────────────────────
+//
+// Retired settings aren't listed (#3958): persona, mission, Clubhouse Mode,
+// profiles, the MCP switches, the legacy ACP driver and free_agent_mode, which
+// access replaced. Asking for one is an unknown key, like any other name.
 
 interface AppContext {
   files: AppFiles;
@@ -163,15 +167,6 @@ function held(value: unknown, source: SettingSource): SettingValue {
 function appValue(file: AppFiles[keyof AppFiles], key: string | string[], effective: unknown): SettingValue {
   return { ...savedLevel(file, ...[key].flat()), effective };
 }
-
-/** A retired setting (#2901): nothing applies, whatever an old config still holds. Kept so a reader's key doesn't vanish. */
-const retired = (): SettingValue => ({ stored: null, effective: null, source: 'default' });
-
-/**
- * The Clubhouse MCP always runs (the maintainer, 2026-11-07): no setting turns
- * it off, so these keys always read on. Kept so a reader's key doesn't vanish.
- */
-const alwaysOn = (): SettingValue => ({ stored: null, effective: true, source: 'default' });
 
 /** Agent over project. `effective` is the resolver's answer. */
 function agentOverProject(own: unknown, project: unknown, effective: unknown): SettingValue {
@@ -249,14 +244,6 @@ const AGENT_SECTIONS: ReadonlyArray<Section<AgentContext>> = [
     ],
   },
   {
-    name: 'agent.persona',
-    fields: [
-      // Personas and Clubhouse Mode's missions were retired (#2901): always null.
-      ['persona', retired],
-      ['mission', retired],
-    ],
-  },
-  {
     name: 'agent.access',
     fields: [
       // Access (#2761): the saved level, and the level the running session started at.
@@ -266,15 +253,6 @@ const AGENT_SECTIONS: ReadonlyArray<Section<AgentContext>> = [
           stored: config.access ?? null,
           effective: running ? accessFromLegacy(running.freeAgentMode, running.permissionMode) : freeAgentSettings.agentAccess(config, path),
           source: config.access === undefined && config.freeAgentMode === undefined ? 'default' : 'agent',
-        };
-      }],
-      ['free_agent_mode', ({ config, view }) => {
-        const running = agentRegistry.get(config.id);
-        const supported = view.settings.freeAgentMode.editable !== 'never';
-        return {
-          stored: config.freeAgentMode ?? null,
-          effective: running ? running.launchAccess?.freeAgentMode === true : supported && !!config.freeAgentMode,
-          source: config.freeAgentMode === undefined ? 'default' : 'agent',
         };
       }],
       ['permission_mode', (ctx) => {
@@ -290,11 +268,6 @@ const AGENT_SECTIONS: ReadonlyArray<Section<AgentContext>> = [
   {
     name: 'agent.mcp',
     fields: [
-      // The Clubhouse MCP always runs, for every agent: always on.
-      ['clubhouse_mcp', alwaysOn],
-      ['clubhouse_bridge', alwaysOn],
-      // Clubhouse Mode was retired (#2901): always null.
-      ['clubhouse_mode', retired],
       ['mcp_ids', ({ config, defaultMcps }) => agentOverProject(config.mcpIds, defaultMcps.length > 0 ? defaultMcps : undefined, config.mcpIds || defaultMcps)],
     ],
   },
@@ -349,13 +322,6 @@ const PROJECT_SECTIONS: ReadonlyArray<Section<ProjectContext>> = [
         effective: projectOrchestrator ?? DEFAULT_ORCHESTRATOR,
         source: projectOrchestrator ? 'project' : 'default',
       })],
-      ['persona', retired],
-      ['mission', retired],
-      // The project's free agent default was retired with Access (#2761, #3245): new agents
-      // start at the app's Default access, so a saved value decides nothing. Always null.
-      ['free_agent_mode', retired],
-      // Provider profiles were removed (#2749): always null, kept so phones and read_settings callers keep the key.
-      ['profile_id', retired],
       ['source_control_provider', ({ defaults }) => held(defaults.sourceControlProvider, 'project')],
       ['default_mcps', ({ defaultMcps }) => ({ stored: defaultMcps, effective: defaultMcps, source: defaultMcps.length > 0 ? 'project' : 'default' })],
     ],
@@ -363,9 +329,6 @@ const PROJECT_SECTIONS: ReadonlyArray<Section<ProjectContext>> = [
   {
     name: 'project.modes',
     fields: [
-      ['clubhouse_mode', retired],
-      // The Clubhouse MCP always runs: always on.
-      ['mcp', alwaysOn],
       ['permission_mode', (ctx) => ({
         stored: freeAgentSettings.getSettings().projectOverrides?.[ctx.project.path] ?? null,
         effective: freeAgentSettings.getPermissionMode(ctx.project.path),
@@ -395,9 +358,6 @@ const APP_SECTIONS: ReadonlyArray<Section<AppContext>> = [
         if (files.chatRuntime === 'unreadable') return { stored: null, effective, source: 'uncertain' };
         return { stored, effective, source: Object.keys(stored).length > 0 ? 'app' : 'default' };
       }],
-      // The Clubhouse MCP always runs: always on.
-      ['mcp_enabled', alwaysOn],
-      ['clubhouse_mode_enabled', retired],
       ['permission_mode', ({ files }) => appValue(files.freeAgent, 'defaultMode', freeAgentSettings.getSettings().defaultMode)],
       ['default_access', ({ files }) => appValue(files.freeAgent, 'defaultAccess', freeAgentSettings.getDefaultAccess())],
       ['global_helper_cap', ({ files }) => {
@@ -417,8 +377,6 @@ const APP_SECTIONS: ReadonlyArray<Section<AppContext>> = [
       ['experimental_chat', ({ files }) => appValue(files.experimental, chatFlag, chatRuntimeSettings.isChatEnabled())],
       // Deprecated raw flag: retained for clients, but no longer a driver selector.
       ['experimental_copilot_sdk', ({ files }) => appValue(files.experimental, COPILOT_SDK_FLAG, false)],
-      // The legacy ACP driver was removed (#2868); kept so a reader's key doesn't vanish.
-      ['experimental_copilot_legacy_acp', retired],
       ['annex_server_enabled', ({ files }) => appValue(files.annex, ['enableServer', 'enabled'], annexSettings.getSettings().enableServer)],
       ['annex_client_enabled', ({ files }) => appValue(files.annex, ['enableClient', 'enabled'], annexSettings.getSettings().enableClient)],
       ['annex_network_enabled', ({ files }) => appValue(files.annex, 'networkEnabled', annexSettings.networkEnabled())],

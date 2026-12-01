@@ -73,7 +73,7 @@ Import never creates/connects an agent or changes its authority.
 
 After registration, a requested durable agent uses `list_agent_templates` and
 `create_managed_agent` with `importId` and the user's effective
-CLI/model/access/template choices, including Free Agent Mode and orchestration.
+CLI/model/access/template choices, including orchestration.
 The gateway reuses the managed builder and bootstrap; it does not add a creation
 engine. Template/settings changes invalidate the exact creation review. Access
 and template grants remain capped to the caller; a connection requires its

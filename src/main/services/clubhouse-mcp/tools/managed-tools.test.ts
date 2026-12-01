@@ -820,7 +820,9 @@ describe('templates', () => {
         await setOrchestrationPolicy('/proj', target.id, { connectToDispatcher: false });
       }
       const { connectToDispatcher: _connection, ...orchestration } = template.settings.orchestration!;
-      const args = { id: template.id, ...template.setup, settings: { ...template.settings, orchestration }, agents: [target.id] };
+      // The settings as list_agent_templates shows them, without the saved legacy flag (#3958).
+      const { freeAgentMode: _legacy, ...shown } = template.settings;
+      const args = { id: template.id, ...template.setup, settings: { ...shown, orchestration }, agents: [target.id] };
       const preview = await call('push_agent_template', args);
       expect(preview.json.status).toBe('needs_confirmation');
       const pushed = await call('push_agent_template', { ...args, confirm: preview.json.confirm });
@@ -895,25 +897,29 @@ describe('templates', () => {
     expect(preview.json.changes).toEqual([expect.objectContaining({ kind: 'add', id: BUILTIN_BLOCK_IDS.identity })]);
   });
 
-  it('a level sent back with its read-back legacy flag is saved as the level, never higher (#2997)', async () => {
+  it('templates come back without the legacy flag, which is still saved beside the level (#2997, #3958)', async () => {
     const t = (await call('save_agent_template', { name: 'Free', blocks: [], mcps: [CLUBHOUSE_MCP_PART_ID], settings: { access: 'full_access' } })).json;
+    expect(t.settings).toEqual({ access: 'full_access' });
     const read = (await call('list_agent_templates', {})).json.find((x: { id: string }) => x.id === t.id);
-    expect(read.settings).toMatchObject({ access: 'full_access', freeAgentMode: true });
+    expect(read.settings).toEqual({ access: 'full_access' });
+    expect((await call('list_agent_templates', {})).json.every((x: { settings: object }) => !('freeAgentMode' in x.settings))).toBe(true);
+    // The saved template keeps the legacy flag for older readers and a rollback.
+    expect((await managedAgents().getTemplate(t.id)).settings).toMatchObject({ access: 'full_access', freeAgentMode: true });
     // Lower only the level, sending back the rest as read.
     const lowered = (await call('save_agent_template', { id: t.id, settings: { ...read.settings, access: 'plan' } })).json;
-    expect(lowered.settings).toMatchObject({ access: 'plan', freeAgentMode: false });
-    // And the other way: raising it with the old flag beside it.
+    expect(lowered.settings).toEqual({ access: 'plan' });
+    expect((await managedAgents().getTemplate(t.id)).settings).toMatchObject({ access: 'plan', freeAgentMode: false });
     const raised = (await call('save_agent_template', { id: t.id, settings: { ...lowered.settings, access: 'auto' } })).json;
-    expect(raised.settings).toMatchObject({ access: 'auto', freeAgentMode: true });
+    expect(raised.settings).toEqual({ access: 'auto' });
     // A push previews the level it was sent.
     const preview = await call('push_agent_template', { id: t.id, blocks: [], skills: [], mcps: [CLUBHOUSE_MCP_PART_ID], settings: { ...raised.settings, access: 'ask' } });
     expect(JSON.stringify(preview.json.changes)).toContain('Ask first');
     expect(JSON.stringify(preview.json.changes)).not.toContain('Full access');
   });
 
-  it('refuses a level or legacy flag it can\'t read, never reading it as some level (#2997)', async () => {
+  it('refuses a level it can\'t read, never reading it as some level (#2997)', async () => {
     const t = (await call('save_agent_template', { name: 'Plan', blocks: [], mcps: [CLUBHOUSE_MCP_PART_ID], settings: { access: 'plan' } })).json;
-    for (const settings of [{ freeAgentMode: 'false' }, { freeAgentMode: 1 }, { access: 'full' }, { access: 'full', freeAgentMode: true }]) {
+    for (const settings of [{ access: 'full' }, { access: 1 }]) {
       const saved = await call('save_agent_template', { id: t.id, settings });
       expect(saved.isError, JSON.stringify(settings)).toBe(true);
       const pushed = await call('push_agent_template', { id: t.id, blocks: [], skills: [], mcps: [CLUBHOUSE_MCP_PART_ID], settings });
@@ -924,15 +930,36 @@ describe('templates', () => {
     expect((await call('list_agent_templates', {})).json.find((x: { id: string }) => x.id === t.id).settings).toMatchObject({ access: 'plan' });
   });
 
-  it('a new template with only a legacy flag maps it as a legacy record does, not to the Default access', async () => {
-    const t = (await call('save_agent_template', { name: 'Off', blocks: [], mcps: [CLUBHOUSE_MCP_PART_ID], settings: { freeAgentMode: false } })).json;
-    expect(t.settings).toMatchObject({ access: 'ask', freeAgentMode: false });
+  it('refuses freeAgentMode in settings on every template and creation tool, changing nothing (#3958)', async () => {
+    const t = (await call('save_agent_template', { name: 'Auto', blocks: [], mcps: [CLUBHOUSE_MCP_PART_ID], settings: { access: 'auto' } })).json;
+    const saved = await managedAgents().getTemplate(t.id);
+    const count = (await managedAgents().listTemplates()).length;
+    const replaced = 'settings.freeAgentMode was replaced by access. Pass settings.access instead (plan, ask, auto_edit, auto or full_access). Nothing was changed.';
+    // Alone, beside a level, and in any shape: one refusal, never read as a level.
+    for (const settings of [{ freeAgentMode: true }, { freeAgentMode: false }, { access: 'auto', freeAgentMode: true }, { freeAgentMode: 'false' }]) {
+      const calls = [
+        ['save_agent_template', { name: 'New', blocks: [], mcps: [CLUBHOUSE_MCP_PART_ID], settings }],
+        ['save_agent_template', { id: t.id, settings }],
+        ['push_agent_template', { id: t.id, blocks: [], skills: [], mcps: [CLUBHOUSE_MCP_PART_ID], settings }],
+        ['create_managed_agent', { project: 'Clubhouse', name: 'legacy', templateId: t.id, settings }],
+        ['create_managed_agent', { project: 'Clubhouse', name: 'legacy-plain', managed: false, settings }],
+      ] as const;
+      for (const [tool, args] of calls) {
+        const r = await call(tool, args);
+        expect(r.isError, `${tool} ${JSON.stringify(settings)}`).toBe(true);
+        expect(r.content[0].text).toBe(replaced);
+      }
+    }
+    expect(await managedAgents().getTemplate(t.id)).toEqual(saved);
+    expect((await managedAgents().listTemplates()).length).toBe(count);
+    expect(state.agents.has('new-legacy')).toBe(false);
+    expect(state.agents.has('new-legacy-plain')).toBe(false);
   });
 
-  it('a bare legacy flag keeps the template\'s level on that side (#2997)', async () => {
-    const t = (await call('save_agent_template', { name: 'Auto', blocks: [], mcps: [CLUBHOUSE_MCP_PART_ID], settings: { access: 'auto' } })).json;
-    const kept = (await call('save_agent_template', { id: t.id, settings: { freeAgentMode: true } })).json;
-    expect(kept.settings).toMatchObject({ access: 'auto' });
+  it('the template and creation tools no longer mention freeAgentMode (#3958)', async () => {
+    const tools = getScopedToolList('dispatcher').filter((t) => ['create_managed_agent', 'save_agent_template', 'push_agent_template'].includes(t.name));
+    expect(tools).toHaveLength(3);
+    for (const t of tools) expect(JSON.stringify(t), t.name).not.toContain('freeAgentMode');
   });
 
   it('push refuses a stale token after the template changed, and changes nothing', async () => {
@@ -1348,22 +1375,11 @@ describe('no agent sets Access above its own (D126)', () => {
     expect(ok.isError).toBeFalsy();
   });
 
-  it('a legacy flag is read as creation reads it, from the Default access, and one that isn\'t on/off is refused', async () => {
+  it('with no level named, the Default access itself is checked', async () => {
     const { setDefaultAccess } = await import('../../free-agent-settings');
     await runAt('auto');
     await setDefaultAccess('full_access');
     try {
-      // On keeps a Default that is already on: Full access, above Auto.
-      const on = await call('create_managed_agent', { project: 'Clubhouse', name: 'legacy-on', managed: false, settings: { freeAgentMode: true } });
-      expect(on.content[0].text).toMatch(/^You run at Auto, so you can't create an agent at Full access/);
-      expect(state.agents.has('new-legacy-on')).toBe(false);
-      for (const freeAgentMode of ['x', 1]) {
-        const odd = await call('create_managed_agent', { project: 'Clubhouse', name: 'legacy-odd', managed: false, settings: { freeAgentMode } });
-        expect(odd.isError).toBe(true);
-        expect(odd.content[0].text).toContain('freeAgentMode must be true or false');
-      }
-      expect(state.agents.has('new-legacy-odd')).toBe(false);
-      // With nothing named, the Default access itself is checked.
       const bare = await call('create_managed_agent', { project: 'Clubhouse', name: 'bare', managed: false });
       expect(bare.content[0].text).toContain('The Default access for new agents sets Full access.');
     } finally {

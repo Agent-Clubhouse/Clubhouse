@@ -65,16 +65,15 @@ Only the keys below ever come out. Each is read by name from its source, never b
 | --- | --- |
 | `agent.identity` | `name`, `color`, `emoji`, `has_image` |
 | `agent.cli` | `provider`, `model`, `runtime` |
-| `agent.persona` | `persona` (always null), `mission` (always null) |
-| `agent.access` | `access`, `free_agent_mode`, `permission_mode` |
-| `agent.mcp` | `clubhouse_mcp` (always on), `clubhouse_bridge` (always on), `clubhouse_mode` (always null), `mcp_ids` (ids) |
+| `agent.access` | `access`, `permission_mode` |
+| `agent.mcp` | `mcp_ids` (ids) |
 | `agent.idle` | `idle_sleep` |
 | `agent.orchestration` | `orchestrate`, `helper_access`, `helper_approvals`, `max_helpers`, `cross_project_helpers`, `connect_to_dispatcher`, `auto_helpers` |
 | `project.identity` | `name`, `display_name`, `color`, `emoji`, `has_image` |
-| `project.defaults` | `provider`, `persona` (always null), `mission` (always null), `free_agent_mode` (always null: the project free agent default was retired with Access, #2761, #3245), `profile_id` (always null: provider profiles were removed, #2749), `source_control_provider`, `default_mcps` |
-| `project.modes` | `clubhouse_mode` (always null), `mcp` (always on), `permission_mode` |
-| `app.defaults` | `idle_timeout_minutes`, `chat_enabled`, `provider_runtime`, `mcp_enabled` (always on), `clubhouse_mode_enabled` (always null), `permission_mode`, `default_access`, `global_helper_cap`, `enabled_providers` |
-| `app.system` | `dispatcher_enabled`, `experimental_chat`, `experimental_copilot_sdk`, `experimental_copilot_legacy_acp` (always null: the legacy ACP driver was removed, #2868), `annex_server_enabled`, `annex_client_enabled`, `annex_network_enabled`, `annex_loopback_only`, `annex_discovery_enabled` |
+| `project.defaults` | `provider`, `source_control_provider`, `default_mcps` |
+| `project.modes` | `permission_mode` |
+| `app.defaults` | `idle_timeout_minutes`, `chat_enabled`, `provider_runtime`, `permission_mode`, `default_access`, `global_helper_cap`, `enabled_providers` |
+| `app.system` | `dispatcher_enabled`, `experimental_chat`, `experimental_copilot_sdk`, `annex_server_enabled`, `annex_client_enabled`, `annex_network_enabled`, `annex_loopback_only`, `annex_discovery_enabled` |
 
 `app.defaults` is open to every agent because those values feed its own effective settings.
 
@@ -103,11 +102,20 @@ Five keys were renamed in #2775, so the names say provider for the CLI an agent 
 - **Session and work data:** session ids and history, `pendingTask`, handoff notes.
 - **Editor, Goobers and security settings.** Nothing an agent needs to explain its own behavior. The security store only holds the retired `allowLocalFileWebviews` key, which nothing reads (#3869).
 
-Personas were retired (#2901). `agent.persona.persona` and `project.defaults.persona` stay in the allowlist so a reader's keys don't vanish, but they always read `stored: null`, `effective: null`, `source: default`, whatever an old config still holds. Only the switch to managed reads a saved persona id.
+### Removed keys
 
-Clubhouse Mode was retired too, in step 4 of #2901, and with it missions, which only Clubhouse Mode filled `@@Mission` with. `agent.mcp.clubhouse_mode`, `project.modes.clubhouse_mode`, `app.defaults.clubhouse_mode_enabled`, `agent.persona.mission` and `project.defaults.mission` read the same way. Only the switch to managed reads the saved Clubhouse Mode settings and mission id. Clubhouse Mode no longer turns MCP on.
+These keys always read the same value, so they were removed (#3958). Asking for one, or for the `agent.persona` section, gets the same `Unknown setting` refusal as any other name. Old saved values stay on disk, and only the switch to managed reads them.
 
-The Clubhouse MCP always runs, and no setting turns it off (managed-agents D69, maintainer 2026-11-07). The MCP keys are kept in the read contract so a reader's keys don't vanish: `agent.mcp.clubhouse_mcp`, `agent.mcp.clubhouse_bridge`, `project.modes.mcp` and `app.defaults.mcp_enabled` always read `stored: null`, `effective: true`, `source: default`, whatever an old `mcp-settings.json` or a saved `mcpOverride` still holds.
+| Removed | Why |
+| --- | --- |
+| `agent.persona.persona`, `agent.persona.mission`, `project.defaults.persona`, `project.defaults.mission` | Personas and Clubhouse Mode's missions were retired (#2901). |
+| `agent.mcp.clubhouse_mode`, `project.modes.clubhouse_mode`, `app.defaults.clubhouse_mode_enabled` | Clubhouse Mode was retired (#2901). |
+| `agent.mcp.clubhouse_mcp`, `agent.mcp.clubhouse_bridge`, `project.modes.mcp`, `app.defaults.mcp_enabled` | The Clubhouse MCP always runs, and no setting turns it off (managed-agents D69). |
+| `agent.access.free_agent_mode`, `project.defaults.free_agent_mode` | Access replaced Free Agent Mode (#2761, #3245). Read `agent.access.access`. |
+| `project.defaults.profile_id` | Provider profiles were removed (#2749). |
+| `app.system.experimental_copilot_legacy_acp` | The legacy ACP driver was removed (#2868). |
+
+A computer running an older Clubhouse still lists these keys, and a read there answers for that computer.
 
 ## Values and sources
 
@@ -133,12 +141,12 @@ Each value has `effective` and `source`, and `stored` with `detail`.
 - **`uncertain` still has an `effective`.** It's what the app is using: its in-memory value, or the default if it never loaded the file.
 - **`chat_enabled` and `experimental_chat`** are on when nothing is saved: `stored: null`, `effective: true`, `source: default`. A saved `false` reads `effective: false`, `source: app`, in every build. While `experimental-settings.json` can't be read they read `effective: false`, `source: uncertain`, since a saved `false` may be in it.
 - **A preview-only experimental flag in a stable build** keeps `stored` and `source: app` when it's saved, and its `effective` is `false`. The flag is still in the file and comes back with Preview, but the build doesn't honour it. Compare `stored` with `detail` on.
-- **`experimental_copilot_sdk` is a retired control**, not a temporarily gated flag: its `effective` is always `false`, while raw `stored` and `source` remain available for provenance. Copilot SDK itself is standard. `experimental_copilot_legacy_acp` is retired too: the legacy ACP driver was removed (#2868), so it always reads `stored: null`, `effective: null`, `source: default`. The key stays so a reader's selection doesn't fail.
+- **`experimental_copilot_sdk` is a retired control**, not a temporarily gated flag: its `effective` is always `false`, while raw `stored` and `source` remain available for provenance. Copilot SDK itself is standard.
 - **Fixed rules read `default`.** A helper is never connected to the Dispatcher, whatever is saved. Compare `stored` with `detail` on.
-- **A sleeping helper's `free_agent_mode`** is its saved value, before its orchestrator's ceiling applies at the next start. Awake, it's what the helper runs with.
+- **A sleeping helper's `access`** is its saved level, before its orchestrator's ceiling applies at the next start. Awake, it's what the helper runs with.
 - **`agent.cli.model`** reads `default` when the CLI picks. No CLI is asked which model that means, since that can spawn a process.
 - **A saved Free Agent permission mode has no agent level**, so `agent.access.permission_mode` has a `stored` of `null`. See `project.modes` and `app.defaults` for the saved values.
-- **Access (#2761).** `agent.access.access` is the agent's Access level: `plan`, `ask`, `auto_edit`, `auto` or `full_access`. `stored` is the saved `access`, or `null` for an agent saved before #2761. `effective` is the level an awake agent's session started at, or for a sleeping one the level its next start uses, which for an older agent comes from its legacy `freeAgentMode` and the old permission mode. `source` is `agent` when either `access` or `freeAgentMode` is saved. `app.defaults.default_access` is the app's Default access for new agents, `ask` when nothing is saved. `free_agent_mode` and `permission_mode` stay as legacy keys, derived from the level, and nothing edits the old permission mode any more.
+- **Access (#2761).** `agent.access.access` is the agent's Access level: `plan`, `ask`, `auto_edit`, `auto` or `full_access`. `stored` is the saved `access`, or `null` for an agent saved before #2761. `effective` is the level an awake agent's session started at, or for a sleeping one the level its next start uses, which for an older agent comes from its legacy `freeAgentMode` and the old permission mode. `source` is `agent` when either `access` or `freeAgentMode` is saved. `app.defaults.default_access` is the app's Default access for new agents, `ask` when nothing is saved. `permission_mode` stays as a legacy key, derived from the level, and nothing edits the old permission mode any more.
 
 ### Derived off
 
