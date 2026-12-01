@@ -1,0 +1,9 @@
+{
+  "base": "f0165145f2f1a390de69ab90ebb92b07c8a203b2",
+  "head": "257bd29052c83f7ede79ee91518f65ce8abe836e",
+  "baseDiagnostics": 106,
+  "headDiagnostics": 106,
+  "new": [],
+  "resolved": [],
+  "normalization": "file + TS code + complete message, ignoring line/column"
+}
