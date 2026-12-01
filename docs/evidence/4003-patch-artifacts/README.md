@@ -84,9 +84,14 @@ Publication, duplicate publication, status and chunk returns also check the
 absolute expiry synchronously after their final awaited work. Expired status
 contains no available reference; an expired chunk returns no bytes. Cleanup is
 queued through the existing serialized service; original TTL is never refreshed.
-In process, effective time is the nondecreasing maximum of wall time and elapsed
-monotonic time from the process anchor, so wall-clock rollback does not extend
-retention. Monotonic time is not persisted across process exit/reboot. With an
+In process, each monotonic elapsed delta advances the last effective-time sample,
+then a later wall time can advance it further. This carries forward the effect
+of a pre-admission forward jump after the wall clock is corrected backward;
+fractional deltas are retained. Duplicate reuse does not refresh the original
+expiry, and a bounded in-process expiry tombstone refuses reuse of that old
+intent while retained. This is not a durable command-replay ledger: #4046 must
+still refuse old mutation intents beyond artifact tombstone retention.
+Monotonic time is not persisted across process exit/reboot. With an
 incorrect wall clock after restart, real elapsed retention cannot be established
 from these manifests alone; sleep/monotonic behavior is platform dependent.
 Recovery refuses timestamps beyond its bounded future window, but this is not a

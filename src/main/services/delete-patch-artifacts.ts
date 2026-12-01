@@ -54,7 +54,7 @@ const fail = (code: string): never => { throw new PatchArtifactError(code); };
 
 export class DeletePatchArtifacts {
   private readonly records = new Map<string, RecordState>();
-  private readonly expired = new Map<string, string>();
+  private readonly expired = new Map<string, { owner: string; epoch: string; intentId: string }>();
   private readonly root: string;
   private tail: Promise<unknown> = Promise.resolve();
   private queued = 0;
@@ -64,7 +64,7 @@ export class DeletePatchArtifacts {
   private cleanupError?: unknown;
   private rootIdentity?: string;
   private readonly wallStarted: number;
-  private readonly elapsedStarted: number;
+  private latestElapsed: number;
   private latestTime: number;
 
   constructor(private readonly options: Options) {
@@ -72,9 +72,9 @@ export class DeletePatchArtifacts {
     this.root = path.resolve(options.root);
     if (instances.has(this.root)) fail('artifact_store_already_open');
     this.wallStarted = options.now?.() ?? Date.now();
-    this.elapsedStarted = options.monotonicNow?.() ?? performance.now();
+    this.latestElapsed = options.monotonicNow?.() ?? performance.now();
     this.latestTime = this.wallStarted;
-    if (!Number.isSafeInteger(this.wallStarted) || !Number.isFinite(this.elapsedStarted)) fail('invalid_artifact_clock');
+    if (!Number.isSafeInteger(this.wallStarted) || !Number.isFinite(this.latestElapsed)) fail('invalid_artifact_clock');
     instances.add(this.root);
   }
   /** Releases only this service/timer. Published files survive process exit. */
@@ -89,11 +89,13 @@ export class DeletePatchArtifacts {
   }
   private now() {
     const wall = this.options.now?.() ?? Date.now();
-    const elapsed = (this.options.monotonicNow?.() ?? performance.now()) - this.elapsedStarted;
+    const elapsed = this.options.monotonicNow?.() ?? performance.now();
     if (!Number.isSafeInteger(wall) || !Number.isFinite(elapsed)) fail('invalid_artifact_clock');
-    // Rollback cannot extend an admitted artifact's lifetime within this process.
-    this.latestTime = Math.floor(Math.max(this.latestTime, wall, this.wallStarted + Math.max(0, elapsed)));
-    return this.latestTime;
+    // Carry each elapsed delta from the last sample, including after a forward
+    // wall jump. Keep fractions so frequent sampling cannot discard elapsed time.
+    this.latestTime = Math.max(this.latestTime + Math.max(0, elapsed - this.latestElapsed), wall);
+    this.latestElapsed = Math.max(this.latestElapsed, elapsed);
+    return Math.floor(this.latestTime);
   }
   private directory(id: string) { return path.join(this.root, id); }
   private file(id: string, name: string) { return path.join(this.directory(id), name); }
@@ -251,7 +253,7 @@ export class DeletePatchArtifacts {
     for (const r of this.records.values()) if (r.expiresAt <= this.now()) {
       await this.remove(r.id, r.directoryIdentity); this.records.delete(r.id);
       if (this.expired.size >= DELETE_PATCH_LIMITS.artifacts * 2) this.expired.delete(this.expired.keys().next().value!);
-      this.expired.set(r.id, r.owner);
+      this.expired.set(r.id, { owner: r.owner, epoch: r.binding.operationEpoch, intentId: r.binding.intentId });
     }
     clearTimeout(this.timer);
     if (!this.closed && this.records.size) {
@@ -284,6 +286,7 @@ export class DeletePatchArtifacts {
     const pinnedBinding = { operationEpoch: binding.operationEpoch, intentId: binding.intentId, reviewedDigest: binding.reviewedDigest, worktreeVersion: binding.worktreeVersion };
     return this.run(async () => {
       current();
+      if ([...this.expired.values()].some(r => r.owner === ownerKey && r.epoch === pinnedBinding.operationEpoch && r.intentId === pinnedBinding.intentId)) fail('artifact_expired');
       const prior = [...this.records.values()].find(r => r.owner === ownerKey && r.binding.operationEpoch === pinnedBinding.operationEpoch && r.binding.intentId === pinnedBinding.intentId);
       if (prior) {
         if (JSON.stringify(prior.binding) !== JSON.stringify(pinnedBinding) || prior.sha256 !== sha(copy)) fail('artifact_intent_conflict');
@@ -339,7 +342,7 @@ export class DeletePatchArtifacts {
       current();
       if (!idPattern.test(id)) return { state: 'unknown' };
       const r = this.records.get(id);
-      if (!r || r.owner !== key) return { state: this.expired.get(id) === key ? 'expired' : 'unknown' };
+      if (!r || r.owner !== key) return { state: this.expired.get(id)?.owner === key ? 'expired' : 'unknown' };
       await this.privateDirectory(this.directory(id));
       await this.contents(r, 0, 0);
       if (!this.liveAtReturn(r, current)) return { state: 'expired' };

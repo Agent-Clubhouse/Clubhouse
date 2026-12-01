@@ -224,6 +224,21 @@ describe('isolated retained delete-patch artifacts (no executor or Save dialog)'
     expect(await s.status(owner, a.id, current)).toEqual({ state: 'expired' });
     expect(await fs.readdir(root)).toEqual([]);
   });
+  it.each(['status', 'read', 'duplicate'] as const)('expires %s after a pre-admission forward wall jump is corrected backward', async operation => {
+    const s = store();
+    clock += 60 * 60 * 1000; // Service started at T; admission happens at wall T+1h.
+    const a = await s.publish(owner, binding, patch, current);
+    const fixedExpiry = a.expiresAt;
+    clock -= 60 * 60 * 1000;
+    elapsed = 1000;
+    expect(await s.publish(owner, binding, patch, current)).toEqual(a);
+    expect(a.expiresAt).toBe(fixedExpiry);
+    elapsed = LIMIT.ttlMs; // Exactly 24h since admission, not since the wall correction.
+    if (operation === 'status') expect(await s.status(owner, a.id, current)).toEqual({ state: 'expired' });
+    else if (operation === 'read') await expect(s.read(owner, a.id, 0, 1, current)).rejects.toMatchObject({ code: 'artifact_not_found' });
+    else await expect(s.publish(owner, binding, patch, current)).rejects.toMatchObject({ code: 'artifact_expired' });
+    expect(await fs.readdir(root)).toEqual([]);
+  });
   it('recovers published bytes and original-owner isolation after service restart', async () => {
     let s = store(); const a = await s.publish(owner, binding, patch, current);
     await s.close(); s = store();
