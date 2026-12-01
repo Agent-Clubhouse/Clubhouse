@@ -2,6 +2,7 @@ import { act, fireEvent, render, screen, waitFor } from '@testing-library/react'
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import type { Agent } from '../../../../shared/types';
 import { useAnnexClientStore } from '../../../stores/annexClientStore';
+import { useAgentStore } from '../../../stores/agentStore';
 import { useAgentDetailsStore } from './detailsStore';
 import { SettingsCard } from './SettingsCard';
 
@@ -40,13 +41,34 @@ describe('remote Settings read parity (#3733)', () => {
     expect(screen.getByTestId('details-setting-execution-policy')).toHaveTextContent('workspace-write');
     expect(screen.getByTestId('details-setting-auto-sleep')).toHaveTextContent('15 min');
     expect(screen.getByText(/desired setup/i)).toBeInTheDocument();
-    expect(screen.getByText('Change on Studio Mac')).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Edit settings on Studio Mac' })).toBeInTheDocument();
     expect(screen.queryByRole('combobox')).not.toBeInTheDocument();
     expect(screen.queryByText('All settings')).not.toBeInTheDocument();
     expect(window.clubhouse.agent.getDurableConfig).not.toHaveBeenCalled();
     expect(window.clubhouse.managed.getSetup).not.toHaveBeenCalled();
     expect(window.clubhouse.agentSettings.readInstructions).not.toHaveBeenCalled();
   });
+  it('opens the selected remote agent editor after a successful host read', async () => {
+    const open = vi.fn();
+    useAgentStore.setState({ openAgentSettings: open });
+    show();
+    await screen.findByTestId('details-setting-template');
+    fireEvent.click(screen.getByRole('button', { name: 'Edit settings on Studio Mac' }));
+    expect(open).toHaveBeenCalledWith(agent.id);
+    expect(window.clubhouse.agent.getDurableConfig).not.toHaveBeenCalled();
+  });
+
+  it('opens the remote editor even when the read failed, without claiming a save', async () => {
+    read.mockResolvedValue({ status: 'error' });
+    const open = vi.fn();
+    useAgentStore.setState({ openAgentSettings: open });
+    show();
+    await screen.findByText(/Couldn’t read settings/);
+    fireEvent.click(screen.getByRole('button', { name: 'Edit settings on Studio Mac' }));
+    expect(open).toHaveBeenCalledWith(agent.id);
+    expect(window.clubhouse.agent.getDurableConfig).not.toHaveBeenCalled();
+  });
+
   it('keeps the Settings card visible while reading and explains old-host support', async () => {
     let finish!: (x: unknown) => void;
     read.mockImplementationOnce(() => new Promise((resolve) => { finish = resolve; }));

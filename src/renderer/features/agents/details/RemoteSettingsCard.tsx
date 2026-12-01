@@ -1,3 +1,4 @@
+import { useAgentStore } from '../../../stores/agentStore';
 import { useEffect, useState, type ReactNode } from 'react';
 import type { Agent } from '../../../../shared/types';
 import type { RemoteAgentSettings } from '../../../../shared/remote-agent-settings';
@@ -103,7 +104,7 @@ export function RemoteSettingsCard({ agent, chat, result: supplied, onRetry, run
       {message(result) && <CardNote><span role="status">{message(result)}</span></CardNote>}
       {children}
       {['error', 'rate_limited'].includes(result.status) && <Button kind="ghost" onClick={() => supplied ? onRetry?.() : setRetry((n) => n + 1)}>Try again</Button>}
-      <CardNote><span data-testid="details-settings-remote">Change on {host}</span></CardNote>
+      <Button kind="ghost" data-testid="details-settings-remote" onClick={() => useAgentStore.getState().openAgentSettings(agent.id)}>Edit settings on {host}</Button>
     </DetailsCard>
   );
 }
