@@ -485,6 +485,7 @@ function LocalAgentSettingsView({ agent }: Props) {
   const [instructionsDirty, setInstructionsDirty] = useState(false);
   const [instructionsSaving, setInstructionsSaving] = useState(false);
   const [instructionsLoaded, setInstructionsLoaded] = useState(false);
+  const instructionsGeneration = useRef(0);
 
   // Permissions state (main agent — stored in .claude/settings.local.json)
   const [permAllow, setPermAllow] = useState('');
@@ -712,22 +713,27 @@ function LocalAgentSettingsView({ agent }: Props) {
     }
   };
 
-  // Load instructions file for agent's orchestrator
+  // Bind the literal editor to this selected agent and its effective provider.
   useEffect(() => {
     const readPath = worktreePath || projectPath;
     if (!readPath || !projectPath) return;
+    let current = true;
+    ++instructionsGeneration.current; setInstructionsSaving(false);
+    setInstructionsLoaded(false); setInstructions(''); setInstructionsBase(''); setInstructionsDirty(false);
     (async () => {
       try {
-        const content = await window.clubhouse.agentSettings.readInstructions(readPath, projectPath);
-        setInstructions(content || '');
-        setInstructionsBase(content || '');
-        setInstructionsLoaded(true);
-        setInstructionsDirty(false);
+        const content = await (isDispatcherAgent(agent)
+          ? window.clubhouse.agentSettings.readInstructions(readPath, projectPath)
+          : window.clubhouse.agentSettings.readInstructions(readPath, projectPath, agent.id));
+        if (!current) return;
+        setInstructions(content || ''); setInstructionsBase(content || '');
+        setInstructionsLoaded(true); setInstructionsDirty(false);
       } catch {
-        setInstructionsLoaded(true);
+        if (current) setInstructionsLoaded(true);
       }
     })();
-  }, [worktreePath, projectPath, refreshKey]);
+    return () => { current = false; ++instructionsGeneration.current; };
+  }, [worktreePath, projectPath, agent.id, agentOrchestrator, refreshKey]);
 
   // Load permissions from settings file (convention-aware)
   useEffect(() => {
@@ -751,13 +757,16 @@ function LocalAgentSettingsView({ agent }: Props) {
   const handleSaveInstructions = async () => {
     const writePath = worktreePath || projectPath;
     if (!writePath || !projectPath) return;
+    const generation = instructionsGeneration.current;
     setInstructionsSaving(true);
     try {
-      await window.clubhouse.agentSettings.saveInstructions(writePath, instructions, projectPath);
+      if (isDispatcherAgent(agent)) await window.clubhouse.agentSettings.saveInstructions(writePath, instructions, projectPath);
+      else await window.clubhouse.agentSettings.saveInstructions(writePath, instructions, projectPath, agent.id);
+      if (generation !== instructionsGeneration.current) return;
       setInstructionsBase(instructions);
       setInstructionsDirty(false);
     } finally {
-      setInstructionsSaving(false);
+      if (generation === instructionsGeneration.current) setInstructionsSaving(false);
     }
   };
 
@@ -1215,7 +1224,7 @@ function LocalAgentSettingsView({ agent }: Props) {
         disabled={isRunning}
       />
       <div className="flex items-center gap-2 mt-2 text-xs text-ctp-overlay1 min-w-0">
-        <span className="flex-shrink-0">Written to the agent worktree at</span>
+        <span className="flex-shrink-0">{worktreePath ? 'Written to the agent worktree at' : 'Written to the shared project root at'}</span>
         <span className="font-mono text-ctp-subtext1 truncate">{relativeWorktree}</span>
         <Button kind="quiet" onClick={handleOpenAgentRoot} className="ml-auto">
           Open in Finder
