@@ -191,3 +191,11 @@ it('counts deferred preparations inside the same bound and retires an expired re
   finally { await lease.release(); }
   expect(JSON.parse(await fsp.readFile(primary, 'utf8'))[0]).toMatchObject({ name: 'Native fixture', sandbox: 'read-only' });
 });
+
+it('preserves existing launch-wrapper and command-prefix settings without adding a remote-only edit restriction', async () => {
+  const settings = JSON.stringify({ launchWrapper: { command: 'inert-never-run' }, agentDefaults: { commandPrefix: 'inert-never-run' } });
+  await fsp.writeFile(path.join(root, '.clubhouse', 'settings.json'), settings);
+  const view = await read(); await commit(view);
+  expect(JSON.parse(await fsp.readFile(primary, 'utf8'))[0]).toMatchObject({ sandbox: 'workspace-write', approvalPolicy: 'never', access: 'ask' });
+  expect(await fsp.readFile(path.join(root, '.clubhouse', 'settings.json'), 'utf8')).toBe(settings);
+});

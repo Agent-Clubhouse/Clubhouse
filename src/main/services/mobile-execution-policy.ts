@@ -1,5 +1,5 @@
 /** One-use original human/registered-target read handles for agent.update policy axes. */
-import { randomBytes } from 'node:crypto';
+import { randomBytes, createHash } from 'node:crypto';
 import { isDeepStrictEqual } from 'node:util';
 import type { DurableAgentConfig, DurableConfigUpdates } from '../../shared/types';
 import type { MobileAgentUpdate } from '../../shared/mobile-control';
@@ -8,7 +8,9 @@ import { assertExecutionPolicy, supportsIndependentCodexPolicy, validateStoredEx
 import * as config from './agent-config';
 import * as projects from './project-store';
 import { captureReadOnlyAgentTargetWitness } from './read-only-agent-target-witness';
-import { providerSettingsCommitFence } from './managed-provider-transition';
+import * as path from 'node:path';
+import { peekMetadataFileForDisplaySync } from './settings-store';
+import { DISPLAY_SETTINGS_MAX_BYTES } from './display-settings';
 import { captureDisplayProvider } from './display-provider';
 import { readRuntimeModeForDisplay } from './chat-runtime-settings';
 import { resolveChatDriver } from './agent-runtime/chat-drivers';
@@ -25,7 +27,18 @@ const defaults = {
   cached: (root: string, id: string) => config.peekCachedDurableConfig(root, id),
   witness: (...args: Parameters<typeof captureReadOnlyAgentTargetWitness>) => captureReadOnlyAgentTargetWitness(...args),
   registration: (...args: Parameters<typeof config.readDurableRegistrationLease>) => config.readDurableRegistrationLease(...args),
-  settings: (root: string) => providerSettingsCommitFence(root),
+  settings: (root: string) => {
+    const file = path.join(root, '.clubhouse', 'settings.json');
+    const read = () => {
+      const raw = peekMetadataFileForDisplaySync(file, DISPLAY_SETTINGS_MAX_BYTES);
+      if (raw === 'unreadable') return fail();
+      return createHash('sha256').update(JSON.stringify(raw)).digest('hex');
+    };
+    const original = read();
+    // Observe existing settings, including wrappers; do not inherit a managed
+    // provider-transition lane's unrelated delivery restrictions into this edit.
+    return () => { if (read() !== original) return fail(); };
+  },
   facts: (target: Parameters<typeof captureDisplayProvider>[0], facts: Facts) => {
     const provider = captureDisplayProvider(target);
     if (provider.selection.state !== 'ok' || !provider.provider || provider.selection.value !== facts.provider) return fail();
