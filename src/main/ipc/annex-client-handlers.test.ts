@@ -35,7 +35,8 @@ vi.mock('../services/annex-client', () => ({
   disconnect: vi.fn(),
   retry: vi.fn(),
   scan: vi.fn(),
-  sendToSatellite: vi.fn(() => true),
+  sendToSatellite: vi.fn(() => ({ sent: true })),
+  sendLifecycleCommand: vi.fn(async () => ({ agentId: 'a1' })),
   forgetSatellite: vi.fn(),
   forgetAllSatellites: vi.fn(),
   requestFileTree: vi.fn(async () => []),
@@ -297,6 +298,28 @@ describe('annex-client-handlers', () => {
 
   it('registers PTY_SPAWN_SHELL handler', () => {
     expect(handlers.has(IPC.ANNEX_CLIENT.PTY_SPAWN_SHELL)).toBe(true);
+  });
+
+  it.each([
+    [IPC.ANNEX_CLIENT.AGENT_WAKE, ['sat', 'a1', { resume: true, mission: 'Task' }], { type: 'agent.start', agentId: 'a1', resume: true, message: 'Task' }],
+    [IPC.ANNEX_CLIENT.AGENT_KILL, ['sat', 'a1'], { type: 'agent.stop', agentId: 'a1', waitForStopped: true }],
+    [IPC.ANNEX_CLIENT.AGENT_SPAWN, ['sat', { projectId: 'p1', prompt: 'Task' }], { type: 'agent.spawn', projectId: 'p1', prompt: 'Task' }],
+  ])('uses host results for %s and propagates failure', async (channel, args, command) => {
+    const handler = handlers.get(channel)!;
+    await expect(handler({}, ...args)).resolves.toEqual(channel === IPC.ANNEX_CLIENT.AGENT_SPAWN ? 'a1' : { agentId: 'a1' });
+    expect(annexClient.sendLifecycleCommand).toHaveBeenLastCalledWith('sat', command);
+    vi.mocked(annexClient.sendLifecycleCommand).mockRejectedValueOnce(new Error('Host refused'));
+    await expect(handler({}, ...args)).rejects.toThrow('Host refused');
+  });
+
+  it.each([
+    [IPC.ANNEX_CLIENT.PTY_SPAWN_SHELL, ['sat', 'session', 'project']],
+    [IPC.ANNEX_CLIENT.AGENT_REORDER, ['sat', 'project', ['a']]],
+    [IPC.ANNEX_CLIENT.CANVAS_MUTATION, ['sat', 'project', 'canvas', 'project', {}]],
+  ])('reports transmission failure for %s', (channel, args) => {
+    vi.mocked(annexClient.sendToSatellite).mockReturnValueOnce({ sent: false, error: 'not_connected' });
+    expect(() => handlers.get(channel)!({}, ...args)).toThrow('not_connected');
+    expect(() => handlers.get(channel)!({}, ...args)).not.toThrow();
   });
 
   it('PTY_SPAWN_SHELL delegates to annexClient.sendToSatellite', () => {

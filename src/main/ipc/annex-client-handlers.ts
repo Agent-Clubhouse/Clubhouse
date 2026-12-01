@@ -20,6 +20,11 @@ function noLongerController(fingerprint: string | undefined): void {
   broadcastToAllWindows(IPC.ANNEX.PEERS_CHANGED, annexPeers.listPeersForDisplay());
 }
 
+function sendChecked(satelliteId: string, message: Record<string, unknown>): void {
+  const result = annexClient.sendToSatellite(satelliteId, message);
+  if (!result.sent) throw new Error(`Could not send to the other computer: ${result.error || 'connection unavailable'}. Reconnect and try again.`);
+}
+
 export function registerAnnexClientHandlers(): void {
   // A saved loopback address on a port Annex listens on now reaches this machine (#3608).
   annexClient.setOwnListenerPortsProvider(annexServer.liveListenerPorts);
@@ -120,11 +125,10 @@ export function registerAnnexClientHandlers(): void {
   // Proxy IPC: spawn agent on a satellite
   ipcMain.handle(IPC.ANNEX_CLIENT.AGENT_SPAWN, withValidatedArgs(
     [stringArg(), objectArg()],
-    (_event, satelliteId, params) => {
-      return annexClient.sendToSatellite(satelliteId, {
-        type: 'agent:spawn',
-        payload: params,
-      });
+    async (_event, satelliteId, params) => {
+      const result = await annexClient.sendLifecycleCommand(satelliteId, { ...params, type: 'agent.spawn' }) as { agentId?: string };
+      if (!result?.agentId) throw new Error('The host did not return the spawned agent. Check it before retrying.');
+      return result.agentId;
     },
   ));
 
@@ -132,10 +136,7 @@ export function registerAnnexClientHandlers(): void {
   ipcMain.handle(IPC.ANNEX_CLIENT.AGENT_KILL, withValidatedArgs(
     [stringArg(), stringArg()],
     (_event, satelliteId, agentId) => {
-      return annexClient.sendToSatellite(satelliteId, {
-        type: 'agent:kill',
-        payload: { agentId },
-      });
+      return annexClient.sendLifecycleCommand(satelliteId, { type: 'agent.stop', agentId, waitForStopped: true });
     },
   ));
 
@@ -143,10 +144,7 @@ export function registerAnnexClientHandlers(): void {
   ipcMain.handle(IPC.ANNEX_CLIENT.AGENT_WAKE, withValidatedArgs(
     [stringArg(), stringArg(), objectArg({ optional: true })],
     (_event, satelliteId, agentId, options) => {
-      return annexClient.sendToSatellite(satelliteId, {
-        type: 'agent:wake',
-        payload: { agentId, ...options },
-      });
+      return annexClient.sendLifecycleCommand(satelliteId, { type: 'agent.start', agentId, resume: options?.resume, message: options?.mission });
     },
   ));
 
@@ -265,7 +263,7 @@ export function registerAnnexClientHandlers(): void {
   ipcMain.handle(IPC.ANNEX_CLIENT.PTY_SPAWN_SHELL, withValidatedArgs(
     [stringArg(), stringArg(), stringArg()],
     (_event, satelliteId, sessionId, projectId) => {
-      return annexClient.sendToSatellite(satelliteId, {
+      return sendChecked(satelliteId, {
         type: 'pty:spawn-shell',
         payload: { sessionId, projectId },
       });
@@ -336,7 +334,7 @@ export function registerAnnexClientHandlers(): void {
   ipcMain.handle(IPC.ANNEX_CLIENT.AGENT_REORDER, withValidatedArgs(
     [stringArg(), stringArg(), arrayArg(stringArg())],
     (_event, satelliteId, projectId, orderedIds) => {
-      return annexClient.sendToSatellite(satelliteId, {
+      return sendChecked(satelliteId, {
         type: 'agent:reorder',
         payload: { projectId, orderedIds },
       });
@@ -347,7 +345,7 @@ export function registerAnnexClientHandlers(): void {
   ipcMain.handle(IPC.ANNEX_CLIENT.CANVAS_MUTATION, withValidatedArgs(
     [stringArg(), stringArg(), stringArg(), stringArg(), objectArg()],
     (_event, satelliteId, projectId, canvasId, scope, mutation) => {
-      return annexClient.sendToSatellite(satelliteId, {
+      return sendChecked(satelliteId, {
         type: 'canvas:mutation',
         payload: { projectId, canvasId, scope, mutation },
       });

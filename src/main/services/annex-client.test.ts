@@ -5801,6 +5801,15 @@ describe('annex-client', () => {
       expect(requests[1].body.commandId).toEqual(expect.any(String));
     });
 
+    it.each(['agent.start', 'agent.stop', 'agent.spawn'])('requires a host completion receipt for %s', async (type) => {
+      answers.push({ status: 200, body: { epoch: 'ep' } });
+      answers.push({ status: 200, body: { status: 'completed', result: { agentId: 'a' } } });
+      await expect(annexClient.sendLifecycleCommand(FP, { type, agentId: 'a' })).resolves.toEqual({ agentId: 'a' });
+      expect(requests[1]).toMatchObject({ method: 'POST', body: { type, version: 1, epoch: 'ep' } });
+      answers.push({ status: 409, body: { status: 'failed', error: { code: 'start_failed', message: 'Provider refused' } } });
+      await expect(annexClient.sendLifecycleCommand(FP, { type, agentId: 'a' })).rejects.toThrow('Provider refused');
+    });
+
     it('withdraws the cached command epoch on a main drop without closing independent control', async () => {
       answers.push({ status: 200, body: { epoch: 'before-drop', events: [] } });
       await annexClient.requestChatPage(FP, 'durable_chat');

@@ -1525,6 +1525,7 @@ function handleSatelliteMessage(sat: SatelliteConnectionInternal, msg: Record<st
     case 'agent:spawned':
     case 'agent:woken':
     case 'agent:completed':
+    case 'canvas:mutation:error':
     case 'permission:request':
     case 'permission:response':
     case 'theme:changed':
@@ -2870,7 +2871,7 @@ async function satelliteHttpsRequest(
 const satelliteEpochs = new Map<string, string>();
 
 /** The chat commands a controller may send for a satellite's agent. */
-export const REMOTE_CHAT_COMMANDS = ['chat.send', 'chat.interrupt', 'chat.queue.remove', 'chat.permission', 'chat.question', 'chat.setModel', 'chat.setLevel'] as const;
+export const REMOTE_CHAT_COMMANDS = ['chat.send', 'chat.interrupt', 'chat.queue.remove', 'chat.permission', 'chat.question', 'chat.setModel', 'chat.setLevel', 'quick.dismiss'] as const;
 
 /** A JSON POST to another machine over the pinned connection (#3064, agent calls and connections). */
 /** Explicit peer report fetch only; local/cache status readers never call this. */
@@ -3212,6 +3213,14 @@ export function wakeChatAgentWithMessage(fingerprint: string, agentId: string, m
  */
 export function answerRemoteGrantRequest(fingerprint: string, requestId: string, answer: string, reviewedDigest?: string): Promise<unknown> {
   return postMobileCommand(fingerprint, { type: 'grant.answer', requestId, answer, ...(reviewedDigest && { reviewedDigest }) });
+}
+
+/** Existing phone lifecycle commands, with host-confirmed completion. */
+export async function sendLifecycleCommand(fingerprint: string, command: Record<string, unknown>): Promise<unknown> {
+  if (!['agent.start', 'agent.stop', 'agent.spawn'].includes(String(command.type))) throw new Error('Unsupported lifecycle command');
+  const receipt = await postMobileCommand(fingerprint, command) as import('../../shared/mobile-control').MobileReceipt;
+  if (receipt?.status !== 'completed') throw new Error(receipt?.error?.message || receipt?.error?.code || 'The host did not confirm this action. Check the agent before retrying.');
+  return receipt.result;
 }
 
 async function postMobileCommand(fingerprint: string, command: Record<string, unknown>, commandId?: string): Promise<unknown> {
