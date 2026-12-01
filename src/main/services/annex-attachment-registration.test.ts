@@ -378,6 +378,30 @@ describe('authoritative attachment registration (#3715), direct pinned HTTPS onl
     },
   );
 
+  it.runIf(process.platform !== 'win32')('refuses an unprovable primary after two moving snapshots without staging an image', async () => {
+    const actual = await vi.importActual<typeof import('fs')>('fs');
+    const before = await savedFiles();
+    let replaceNext = false;
+    let replacements = 0;
+    vi.mocked(fs.openSync).mockImplementation(((...args: Parameters<typeof actual.openSync>) => {
+      const fd = actual.openSync(...args);
+      if (args[0] === primary) replaceNext = true;
+      return fd;
+    }) as typeof actual.openSync);
+    vi.mocked(fs.fstatSync).mockImplementation(((...args: Parameters<typeof actual.fstatSync>) => {
+      const snapshot = actual.fstatSync(...args);
+      if (replaceNext) {
+        replaceNext = false;
+        actual.writeFileSync(`${primary}.rewrite`, JSON.stringify([{ ...agent, name: `moving-${++replacements}` }]));
+        actual.renameSync(`${primary}.rewrite`, primary);
+      }
+      return snapshot;
+    }) as typeof actual.fstatSync);
+    expect(await upload()).toMatchObject({ status: 404, body: { error: 'agent_not_found' } });
+    expect(replacements).toBe(2);
+    expect(await savedFiles()).toEqual(before);
+  });
+
   it.runIf(process.platform === 'win32').each(['primary', 'backup'] as const)(
     'persists a real save after a reader releases the held %s file on Windows',
     async (which) => {
