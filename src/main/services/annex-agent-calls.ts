@@ -340,16 +340,18 @@ async function send(machine: string, body: AgentCallBody, machineName: string): 
     const response = await transport!.post(machine, '/api/v1/network/agent-call', body as unknown as Record<string, unknown>);
     const result = (response.body as { result?: McpToolResult } | null)?.result;
     if (response.status === 200 && result && Array.isArray(result.content)) return result;
-    const message = (response.body as { message?: unknown } | null)?.message;
-    return text(typeof message === 'string' ? message : `${machineName} didn't take the call.`, true);
+    const refusal = response.body as { error?: unknown; message?: unknown } | null;
+    if ([400, 403, 404, 429].includes(response.status) && typeof refusal?.error === 'string' && typeof refusal.message === 'string') {
+      return text(refusal.message, true);
+    }
   } catch (err) {
     appLog('core:annex', 'warn', 'An agent call to another machine failed', { meta: { tool: body.tool, error: err instanceof Error ? err.message : String(err) } });
-    if (READ_TOOLS.has(body.tool)) return text(`No reply to the read from ${machineName}. Try again when the connection is available.`, true);
-    return text(JSON.stringify({
-      status: 'indeterminate', callId: body.callId,
-      message: `No receipt arrived from ${machineName}. The operation may have taken effect. Check the target before issuing another call.`,
-    }), true);
   }
+  if (READ_TOOLS.has(body.tool)) return text(`No usable reply to the read from ${machineName}. Try again when the connection is available.`, true);
+  return text(JSON.stringify({
+    status: 'indeterminate', callId: body.callId,
+    message: `No definitive receipt arrived from ${machineName}. The operation may have taken effect. Check the target before issuing another call.`,
+  }), true);
 }
 
 async function queue(machine: string, body: AgentCallBody, targetId: string, direct?: { authorization: { policyHash: string }; current(): boolean }): Promise<void> {

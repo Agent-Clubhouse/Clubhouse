@@ -240,6 +240,16 @@ describe('sending a call to another machine', () => {
     expect(JSON.parse(textOf(result))).toMatchObject({ status: 'indeterminate', callId: post.mock.calls[0][2].callId });
   });
 
+  it.each([
+    { status: 500, body: { error: 'internal_error', message: 'receiver failed while writing response' } },
+    { status: 200, body: { result: {} } },
+  ])('retains the original call ID on an ambiguous $status reply after dispatch', async (reply) => {
+    const post = vi.spyOn(transport, 'post').mockResolvedValueOnce(reply);
+    const result = await forwardAgentCall('here', `there@${OTHER}`, 'Far agent', 'clear_agent', {});
+    expect(post).toHaveBeenCalledTimes(1);
+    expect(JSON.parse(textOf(result))).toMatchObject({ status: 'indeterminate', callId: post.mock.calls[0][2].callId });
+  });
+
   it.each(['Dispatcher', 'Rosie'])('serializes physical Dispatcher sender roles for chat named %s without expanding local endpoint eligibility', async (chatName) => {
     stop();
     const nameOfLocalSender = vi.fn((id: string) => id === 'dispatcher-work' ? 'Dispatcher controller' : id === 'dispatcher-chat' ? chatName : undefined);

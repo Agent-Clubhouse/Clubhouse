@@ -1,3 +1,4 @@
+import receiptFixture from '../../../test/fixtures/annex-mobile/command-receipts-v1.json';
 import { describe, expect, it, vi } from 'vitest';
 import type { AgentRuntime, ChatEvent } from '../../shared/chat';
 import { MobileCommandService, MobileControlError, parseMobileCommand, executeChatCommand, pendingInteractions, MOBILE_COMMAND_TTL_MS, MOBILE_COMMAND_WAIT_MS, chatControls } from './mobile-control';
@@ -106,7 +107,8 @@ describe('mobile command receipts', () => {
     vi.useFakeTimers();
     try {
       const service = new MobileCommandService(Date.now, 1);
-      const cmd = command(service);
+      service.epoch = receiptFixture.request.epoch as typeof service.epoch;
+      const cmd = receiptFixture.request;
       let finish!: () => void;
       const run = vi.fn(() => new Promise<string>((resolve, reject) => {
         finish = () => success ? resolve('private result') : reject(new Error('handler failure'));
@@ -114,7 +116,7 @@ describe('mobile command receipts', () => {
       const first = service.execute('peer', cmd, run);
       expect(service.lookup('other', cmd.epoch, cmd.commandId).statusCode).toBe(404);
       await vi.advanceTimersByTimeAsync(MOBILE_COMMAND_WAIT_MS);
-      expect(await first).toMatchObject({ statusCode: 202, body: { status: 'pending' } });
+      expect(await first).toEqual(receiptFixture.pending);
       expect(await service.execute('peer', cmd, run)).toEqual(await first);
       expect(service.lookup('peer', cmd.epoch, cmd.commandId)).toEqual(await first);
       expect((await service.execute('peer', { ...cmd, text: 'different' }, run)).statusCode).toBe(409);
@@ -123,15 +125,22 @@ describe('mobile command receipts', () => {
       await vi.advanceTimersByTimeAsync(0);
       const final = await service.execute('peer', cmd, run);
       expect(final.body.status).toBe(success ? 'completed' : 'failed');
-      expect(service.lookup('peer', cmd.epoch, cmd.commandId).body).toEqual({
-        version: 1, commandId: cmd.commandId, epoch: cmd.epoch, status: final.body.status,
-      });
+      expect(service.lookup('peer', cmd.epoch, cmd.commandId)).toEqual(success ? receiptFixture.completedLookup : receiptFixture.failedLookup);
       await vi.advanceTimersByTimeAsync(MOBILE_COMMAND_TTL_MS + 1);
       expect(service.lookup('peer', cmd.epoch, cmd.commandId).statusCode).toBe(404);
       service.reset();
       expect(service.lookup('peer', cmd.epoch, cmd.commandId).statusCode).toBe(409);
       expect(run).toHaveBeenCalledOnce();
     } finally { vi.useRealTimers(); }
+  });
+  it('withholds a receipt and refuses to rerun the intent after pairing replacement', async () => {
+    const service = new MobileCommandService();
+    const cmd = command(service);
+    const run = vi.fn().mockResolvedValue({});
+    await service.execute('peer', cmd, run, 'mobile', 'original-pairing');
+    expect(service.lookup('peer', cmd.epoch, cmd.commandId, 'replacement-pairing').statusCode).toBe(404);
+    expect((await service.execute('peer', cmd, run, 'mobile', 'replacement-pairing')).statusCode).toBe(409);
+    expect(run).toHaveBeenCalledOnce();
   });
   it('rejects ID reuse with different content but scopes IDs to a peer', async () => {
     const service = new MobileCommandService(); const run = vi.fn().mockResolvedValue({});

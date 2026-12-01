@@ -4311,7 +4311,7 @@ async function handleMobileCapabilitiesRoute(ctx: AnnexRouteContext): Promise<vo
     client: localAnnexClientInfo(),
     version: 1, epoch: mobileCommands.epoch, controlAuth: 'mtls-pinned-client',
     controlAvailable: !!ctx.mobilePrincipal, commands: MOBILE_COMMAND_TYPES,
-    commandReceipts: { version: 1, path: '/api/v1/mobile/command-receipt?epoch={epoch}&commandId={commandId}', pendingStatus: 202 },
+    commandReceipts: { version: 1, submitPath: '/api/v1/mobile/commands?receiptVersion=1', path: '/api/v1/mobile/command-receipt?epoch={epoch}&commandId={commandId}', pendingStatus: 202 },
     pairing: { sessionRevokePath: '/api/v1/mobile/pairing' },
     richContent: { version: 1, enabled: isGraduatedFeatureOn(RICH_CHAT_CONTENT_FLAG), maximumBytes: 8 * 1024 * 1024 },
     // Where a chat link points, and a folder's listing (#3208). Behind richContent.enabled like /content.
@@ -5091,15 +5091,28 @@ function refuseOversizedMobileCommand(req: http.IncomingMessage, res: http.Serve
   sendJsonAndDrain(req, res, response.statusCode, response.body);
 }
 
+/** Both direct and reverse reads must still belong to the same authorized pairing. */
+function commandPairing(ctx: AnnexRouteContext): string | undefined {
+  const auth = reauthorize(ctx.principal, authorizerDeps);
+  if (isRefusal(auth)) return undefined;
+  return JSON.stringify([auth.principal.pin, auth.peer.pairingId ?? auth.peer.pairedAt, auth.principal.role]);
+}
+
 async function handleMobileCommandReceiptRoute(ctx: AnnexRouteContext): Promise<void> {
   ctx.res.setHeader('Cache-Control', 'no-store');
   if (ctx.requireMtls()) return;
   const query = new URL(ctx.req.url ?? '/', 'https://localhost').searchParams;
-  const response = mobileCommands.lookup(ctx.mobilePrincipal, query.get('epoch'), query.get('commandId'));
+  if (query.getAll('epoch').length !== 1 || query.getAll('commandId').length !== 1) {
+    sendJson(ctx.res, 400, { error: 'invalid_receipt' }); return;
+  }
+  const pairing = commandPairing(ctx);
+  const response = mobileCommands.lookup(pairing ? ctx.mobilePrincipal : undefined, query.get('epoch'), query.get('commandId'), pairing);
   sendJson(ctx.res, response.statusCode, response.body);
 }
 
 async function handleMobileCommandRoute(ctx: AnnexRouteContext): Promise<void> {
+  const versions = new URL(ctx.url, 'https://localhost').searchParams.getAll('receiptVersion');
+  const pairing = commandPairing(ctx);
   // Mobile requires pinned mTLS even on the legacy HTTP fallback listener.
   if (!ctx.mobilePrincipal) {
     const response = mobileCommands.reject('client_certificate_required', 403);
@@ -5109,17 +5122,30 @@ async function handleMobileCommandRoute(ctx: AnnexRouteContext): Promise<void> {
     const input: unknown = JSON.parse((await readCappedBody(ctx.req, MAX_BODY_SIZE)).toString());
     // A peer can be revoked while its body is streaming; recheck before execution.
     const peer = findPairedPeer(ctx.mobilePrincipal);
-    const principal = ctx.reauthorize().ok ? ctx.mobilePrincipal : undefined;
+    const principal = ctx.reauthorize().ok && pairing && commandPairing(ctx) === pairing ? ctx.mobilePrincipal : undefined;
     const epoch = mobileCommands.epoch;
     // Checked against the pairing only, not the socket: a phone dropping mid-command (no peer certificate once
     // closed) must not leave a cached refusal for its commandId.
     const assertAuthorized = () => {
-      if (mobileCommands.epoch !== epoch || !principal || !stillAuthorized(ctx.principal, authorizerDeps)) {
+      if (mobileCommands.epoch !== epoch || !principal || commandPairing(ctx) !== pairing) {
         throw new MobileControlError('authorization_revoked', 403);
       }
     };
     const response = await mobileCommands.execute(principal, input, (command) => runMobileCommand(command, assertAuthorized, principal!),
-      peer ? controllerSurface(peer) : 'mobile');
+      peer ? controllerSurface(peer) : 'mobile', pairing);
+    if (principal && (commandPairing(ctx) !== pairing || mobileCommands.epoch !== epoch)) {
+      if (response.body.status === 'rejected' && response.body.error?.code === 'authorization_revoked') {
+        const denied = mobileCommands.reject('authorization_revoked', 403, response.body.commandId);
+        sendJson(ctx.res, denied.statusCode, denied.body);
+      } else {
+        sendJson(ctx.res, 403, { error: 'authorization_changed' });
+      }
+      return;
+    }
+    if (response.body.status === 'pending' && versions.length === 0) {
+      // Legacy callers understand only terminal receipts. Their transport keeps a missing outcome unknown.
+      sendJson(ctx.res, 504, { error: 'command_outcome_unknown', commandId: response.body.commandId, epoch }); return;
+    }
     logRefusedMobileCommand(response, input);
     sendJson(ctx.res, response.statusCode, response.body);
   } catch (err) {
@@ -5244,7 +5270,7 @@ const ANNEX_HTTP_ROUTE_TABLE: AnnexHttpRoute[] = [
   { method: 'GET', pattern: /^\/api\/v1\/mobile\/agents\/([^/]+)\/chat\/sessions$/, handler: handleMobileChatSessionsRoute },
   { method: 'GET', pattern: /^\/api\/v1\/mobile\/agents\/([^/]+)\/chat\/events\/([^/?]+)(\?.*)?$/, handler: handleMobileFullEventRoute },
   { method: 'GET', pattern: /^\/api\/v1\/mobile\/command-receipt(\?.*)?$/, handler: handleMobileCommandReceiptRoute },
-  { method: 'POST', pattern: /^\/api\/v1\/mobile\/commands$/, handler: handleMobileCommandRoute },
+  { method: 'POST', pattern: /^\/api\/v1\/mobile\/commands(?:\?receiptVersion=1)?$/, handler: handleMobileCommandRoute },
   { method: 'GET', pattern: /^\/api\/v1\/mobile\/projects\/([^/]+)\/create-options$/, handler: handleMobileCreateOptionsRoute },
   { method: 'GET', pattern: /^\/api\/v1\/mobile\/agents\/([^/]+)\/settings$/, handler: handleMobileAgentSettingsRoute },
   { method: 'GET', pattern: /^\/api\/v1\/mobile\/helper-routing(\?.*)?$/, handler: handleMobileHelperRoutingRoute },

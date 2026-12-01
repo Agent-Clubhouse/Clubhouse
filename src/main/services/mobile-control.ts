@@ -157,6 +157,7 @@ function canonical(value: unknown): string {
 }
 interface Entry {
   fingerprint: string;
+  pairing: string | undefined;
   expires: number;
   firstResponse: Promise<MobileResponse>;
   latest: MobileResponse;
@@ -174,18 +175,18 @@ export class MobileCommandService {
     return { statusCode, body: { version: 1, epoch: this.epoch, commandId, status: 'rejected', error: { code, message: code } } };
   }
   /** Read-only lookup never starts or repeats a command, even after expiry. */
-  lookup(principal: string | undefined, epoch: string | null, commandId: string | null): MobileResponse {
+  lookup(principal: string | undefined, epoch: string | null, commandId: string | null, pairing?: string): MobileResponse {
     if (!principal) return this.reject('client_certificate_required', 403);
     if (!text(commandId, 128) || !text(epoch, 128)) return this.reject('invalid_receipt', 400);
     if (epoch !== this.epoch) return this.reject('epoch_mismatch', 409, commandId);
     const entry = this.entries.get(JSON.stringify([principal, commandId]));
-    if (!entry || entry.expires <= this.now()) return this.reject('receipt_unknown', 404, commandId);
+    if (!entry || entry.pairing !== pairing || entry.expires <= this.now()) return this.reject('receipt_unknown', 404, commandId);
     // Only disposition is returned here. Detailed results belong to the original request.
     const { status } = entry.latest.body;
     return { statusCode: status === 'pending' ? 202 : 200, body: { version: 1, commandId, epoch, status } };
   }
   /** `surface` is the controlling device's kind for the audit: `mobile` for a phone, `annex_desktop` for another computer. */
-  async execute(principal: string | undefined, input: unknown, run: (command: MobileCommand) => Promise<unknown>, surface: SettingsAuditSurface = 'mobile'): Promise<MobileResponse> {
+  async execute(principal: string | undefined, input: unknown, run: (command: MobileCommand) => Promise<unknown>, surface: SettingsAuditSurface = 'mobile', pairing?: string): Promise<MobileResponse> {
     // Enforced again here even if a new transport forgets its gate.
     if (!principal) return this.reject('client_certificate_required', 403);
     let command: MobileCommand;
@@ -198,6 +199,7 @@ export class MobileCommandService {
     const fingerprint = createHash('sha256').update(canonical(command)).digest('hex');
     const existing = this.entries.get(key);
     if (existing) {
+      if (existing.pairing !== pairing) return this.reject('command_scope_changed', 409, command.commandId);
       if (existing.fingerprint !== fingerprint) return this.reject('command_conflict', 409, command.commandId);
       return existing.latest.body.status === 'pending' ? existing.firstResponse : existing.latest;
     }
@@ -230,7 +232,7 @@ export class MobileCommandService {
         resolve(final);
       });
     });
-    const entry: Entry = { fingerprint, expires: Infinity, firstResponse, latest: pending };
+    const entry: Entry = { fingerprint, pairing, expires: Infinity, firstResponse, latest: pending };
     this.entries.set(key, entry);
     return firstResponse;
   }

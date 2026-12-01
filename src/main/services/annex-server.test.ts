@@ -1,3 +1,4 @@
+import commandReceiptFixture from '../../../test/fixtures/annex-mobile/command-receipts-v1.json';
 import { localAnnexClientInfo } from './annex-client-info';
 import * as annexStatusModel from './annex-status';
 import { parseAnnexClientHeader } from '../../shared/annex-client-info';
@@ -4214,7 +4215,24 @@ describe('annex-server', () => {
       expect(pair.status).toBe(200);
       expect(peers.get('mobile-test-identity')?.tlsCertificateFingerprint).toBe(new crypto.X509Certificate(credentials.cert).fingerprint256);
       const capability = await secureRequest('GET', '/api/v1/mobile/capabilities', undefined);
+      expect(capability.body.commandReceipts).toEqual(commandReceiptFixture.capability);
       expect(capability.body.controlAvailable).toBe(true);
+      const { MobileCommandService } = await import('./mobile-control');
+      const command = { ...commandReceiptFixture.request, epoch: capability.body.epoch };
+      const pending = { ...commandReceiptFixture.pending.body, epoch: command.epoch, status: 'pending' as const, version: 1 as const };
+      const execute = vi.spyOn(MobileCommandService.prototype, 'execute').mockResolvedValue({ statusCode: 202, body: pending });
+      try {
+        expect(await secureRequest('POST', commandReceiptFixture.capability.submitPath, command)).toEqual({ status: 202, body: pending });
+        expect(await secureRequest('POST', '/api/v1/mobile/commands', command)).toEqual({
+          status: 504, body: { ...commandReceiptFixture.legacyUnknown.body, epoch: command.epoch },
+        });
+        for (const query of ['receiptVersion=2', 'receiptVersion=1&receiptVersion=1']) {
+          expect((await secureRequest('POST', '/api/v1/mobile/commands?' + query, command)).status).toBe(404);
+        }
+        expect(execute).toHaveBeenCalledTimes(2);
+      } finally {
+        execute.mockRestore();
+      }
       // Disconnect leaves a lasting pairing paired: it reconnects (#3105 changes only session-only pairings).
       annexServer.disconnectPeer('mobile-test-identity');
       expect(peers.has('mobile-test-identity')).toBe(true);
@@ -4256,7 +4274,7 @@ describe('annex-server', () => {
       expect(declined.body).toMatchObject({ status: 'completed', result: { requestId: 'hstart_1', kind: 'start', declined: true } });
       expect(runHelperCommand).toHaveBeenCalledWith(expect.objectContaining({ type: 'helper.decline', requestId: 'hstart_1' }),
         expect.objectContaining({ assertAuthorized: expect.any(Function), reloadProject: expect.any(Function) }));
-      const accepted = await secureRequest('POST', '/api/v1/mobile/commands', input);
+      const accepted = await secureRequest('POST', commandReceiptFixture.capability.submitPath, input);
       const lookup = '/api/v1/mobile/command-receipt?' + new URLSearchParams({ epoch: input.epoch, commandId: input.commandId });
       expect(await secureRequest('GET', lookup, undefined)).toEqual({
         status: 200, body: { version: 1, commandId: input.commandId, epoch: input.epoch, status: 'completed' },
