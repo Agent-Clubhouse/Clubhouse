@@ -169,6 +169,16 @@ describe('ProjectTree menus', () => {
     expect(props.onReorder).toHaveBeenLastCalledWith(['a', 'c', 'b', 'old']);
   });
 
+  it('exposes remote settings and close through their host-aware callbacks', () => {
+    const props = setup({ isRemoteProject: id => id === 'b' });
+    fireEvent.click(screen.getByTestId('project-menu-button-b'));
+    fireEvent.click(screen.getByTestId('project-menu-settings'));
+    expect(props.onOpenSettings).toHaveBeenCalledWith('b');
+    fireEvent.click(screen.getByTestId('project-menu-button-b'));
+    fireEvent.click(screen.getByTestId('project-menu-close-project'));
+    expect(props.onCloseProject).toHaveBeenCalledWith('b');
+  });
+
   it('opens project settings and pins from the menu', () => {
     const props = setup();
     fireEvent.click(screen.getByTestId('project-menu-button-b'));

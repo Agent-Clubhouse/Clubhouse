@@ -15,9 +15,12 @@ import type { RemoteActionIntent, RemoteActionReceipt, RemoteActionsCatalog, Rem
 import type { RemoteHelperSettings, HelperSettingsAdmission, HelperSettingsIntent, HelperSettingsReceipt } from '../shared/remote-helper-settings';
 
 import type { HostAvailability, HostAvailabilityChange, HostAvailabilityResult, HostAvailabilityTarget } from '../shared/host-availability';
+import type { RemoteFileRequest, RemoteFileResults } from '../shared/annex-files';
 
 export const annexClient = {
   annexClient: {
+  projectManagement: (machine: string, operation: import('../shared/remote-project-management').ProjectManagementOperation, input: Record<string, unknown>): Promise<import('../shared/remote-project-management').ProjectManagementResult> =>
+    ipcRenderer.invoke(IPC.ANNEX_CLIENT.PROJECT_MANAGEMENT, machine, operation, input),
   helperSettings: (host: string): Promise<RemoteHelperSettings> => ipcRenderer.invoke(IPC.ANNEX_CLIENT.HUMAN_HELPER_SETTINGS, host, 'read'),
   helperSettingsAdmission: (host: string): Promise<HelperSettingsAdmission> => ipcRenderer.invoke(IPC.ANNEX_CLIENT.HUMAN_HELPER_SETTINGS, host, 'admission'),
   helperSettingsSubmit: (host: string, intent: HelperSettingsIntent): Promise<HelperSettingsReceipt> => ipcRenderer.invoke(IPC.ANNEX_CLIENT.HUMAN_HELPER_SETTINGS, host, 'submit', intent),
@@ -57,6 +60,8 @@ export const annexClient = {
   /** The buffer plus the seq it includes; live `pty:data` events carry the same seq. */
   ptyGetBufferSnapshot: (satelliteId: string, agentId: string): Promise<{ data: string; seq: number }> =>
     ipcRenderer.invoke(IPC.ANNEX_CLIENT.PTY_GET_BUFFER_SNAPSHOT, satelliteId, agentId),
+  fileOperation: <K extends RemoteFileRequest['op']>(satelliteId: string, projectId: string, request: RemoteFileRequest & { op: K }): Promise<RemoteFileResults[K]> =>
+    ipcRenderer.invoke(IPC.ANNEX_CLIENT.FILE_OPERATION, satelliteId, projectId, request),
   fileTree: (satelliteId: string, projectId: string, options?: { path?: string; depth?: number; includeHidden?: boolean }): Promise<unknown[]> =>
     ipcRenderer.invoke(IPC.ANNEX_CLIENT.FILE_TREE, satelliteId, projectId, options),
   fileRead: (satelliteId: string, projectId: string, path: string): Promise<string> =>
@@ -188,5 +193,7 @@ export const annexClient = {
   hostAvailability: (target: HostAvailabilityTarget): Promise<HostAvailability> => ipcRenderer.invoke(IPC.ANNEX_CLIENT.HOST_AVAILABILITY, target),
   changeHostAvailability: (target: HostAvailabilityTarget, change: HostAvailabilityChange): Promise<HostAvailabilityResult> => ipcRenderer.invoke(IPC.ANNEX_CLIENT.HOST_AVAILABILITY, target, change),
 
+  startupStatus: (fingerprint: string): Promise<import('../shared/startup-status').StartupStatus> =>
+    ipcRenderer.invoke(IPC.ANNEX_CLIENT.STARTUP_STATUS, fingerprint),
   },
 };

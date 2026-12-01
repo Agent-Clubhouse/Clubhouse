@@ -128,3 +128,10 @@ it('retains urgent through snapshot parsing while tolerating newer message field
   Object.assign(board.board.messages[0], { urgent: true, futureField: 'ignored' });
   expect(readSyncResponse({ v: 1, projects: [board], unchanged: [], tombstones: [] }, HOST).projects[0].board.messages[0]).toMatchObject({ urgent: true });
 });
+
+it('preserves explicit person and agent authors and never promotes an older absent author', () => {
+  const request = { v: 1, requestId: 'rc_author', name: 'Team', scope: { level: 'app' }, membership: { autoJoin: false, includeLinkedComputers: false, excluded: [] } };
+  expect(readRemoteCreateRequest(request)).not.toHaveProperty('author');
+  for (const author of [{ kind: 'person' }, { kind: 'agent', address: `a@${OTHER}` }]) expect(readRemoteCreateRequest({ ...request, author }).author).toEqual(author);
+  for (const author of [null, { kind: 'agent' }, { kind: 'person', address: 'a' }, { kind: 'message' }]) expect(() => readRemoteCreateRequest({ ...request, author })).toThrow();
+});

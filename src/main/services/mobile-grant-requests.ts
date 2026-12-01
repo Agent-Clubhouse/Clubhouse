@@ -1,3 +1,5 @@
+import { deleteReviewError, hasSavePatchReview } from '../../shared/delete-agents';
+import { DELETE_REVIEW_MODE } from '../../shared/approval-features';
 /**
  * Clubhouse permission requests for a device that controls this computer
  * (#3205): a paired phone, or a desktop or phone in its Annex Network. The
@@ -86,10 +88,15 @@ export function toMobileGrantRequest(request: GrantRequest, places: GrantRequest
   const place = placeOf(places, request);
   if (!place) return null;
   const review = reviewApprovalView(request);
-  const unavailable = review !== null && !review.canonical;
+  const unavailable = review !== null && !review.canonical || (request.argumentsText?.length ?? 0) > 20_000 || (request.details?.length ?? 0) > 20_000;
+  // Ordinary producers already expose these exact bytes as detail + arguments. Preserve any additional review text.
+  const details = !request.importReview && !request.agentReview && (request.details === request.detail || request.details === [request.detail, request.argumentsText].filter(Boolean).join('\n\n')) ? undefined : request.details;
   return {
     requestId: request.requestId,
     ...(unavailable && { reviewUnavailable: true }),
+    ...(!unavailable && request.importReview && { importReview: request.importReview }),
+    ...(!unavailable && request.agentReview && { agentReview: request.agentReview }),
+    ...(!unavailable && details && { details }),
     ...(!unavailable && request.deleteReview && { deleteReview: request.deleteReview }),
     ...(!unavailable && request.remoteCreateReview && { remoteCreateReview: request.remoteCreateReview }),
     ...(!unavailable && request.browserEvaluateReview && { browserEvaluateReview: request.browserEvaluateReview }),
@@ -113,7 +120,7 @@ export function toMobileGrantRequest(request: GrantRequest, places: GrantRequest
   };
 }
 
-/** Every waiting request Needs you shows, oldest first. Each device's snapshot then leaves out its own (grantRowVisibleTo). */
+/** Every waiting request Needs you shows, oldest first, with the same per-device answer eligibility. */
 export function buildMobileGrantRequests(places: GrantRequestPlaces): MobileGrantRequest[] {
   const rows: MobileGrantRequest[] = [];
   for (const request of listGrantRequests()) {
@@ -134,9 +141,14 @@ export function setGrantRequestRelay(value: GrantRequestRelay | null): void { re
 /** Snapshots never relay a relay to another desktop. The phone sees its connected host's remote queue too. */
 export function grantSnapshotForPeer(rows: MobileGrantRequest[], viewer: {
   fingerprint: string; peer?: AnnexPeer; networkEnabled: boolean; sessionOnly: boolean; hostLabel: string;
+  surface?: 'mobile' | 'annex_desktop'; features?: readonly string[];
 }): { grantRequests: MobileGrantRequest[]; pendingGrantRequests?: DesktopPendingGrantRequest[] } {
-  const phone = viewer.peer?.kind === 'phone' || !viewer.peer?.kind && /phone|pad|tablet|mobile/i.test(viewer.peer?.icon ?? '') || viewer.sessionOnly;
-  return { grantRequests: [...rows, ...(phone ? relay?.list() ?? [] : [])] };
+  const phone = viewer.surface === 'mobile' || viewer.peer?.kind === 'phone' || viewer.sessionOnly;
+  return { grantRequests: [...rows, ...(phone ? relay?.list() ?? [] : [])].map((row): MobileGrantRequest => {
+    if (!hasSavePatchReview(row.deleteReview) || viewer.features?.includes(DELETE_REVIEW_MODE)) return row;
+    const { deleteReview: _deleteReview, importReview: _importReview, agentReview: _agentReview, details: _details, ...fallback } = row;
+    return { ...fallback, reviewUnavailable: true, reviewUnavailableReason: 'newer_client', summary: 'Review on a newer Clubhouse.', arguments: null, detail: null, reason: null, answers: [] };
+  }) };
 }
 
 /**
@@ -155,6 +167,7 @@ export interface GrantCommandDeps {
   assertAuthorized: () => void;
   /** The answering device's fingerprint. */
   viewer: string;
+  features?: readonly string[];
 }
 
 export interface GrantCommandResult {
@@ -173,17 +186,18 @@ export async function runGrantCommand(command: GrantCommand, places: GrantReques
   const { requestId, answer, updateMode } = command;
   const relayed = relay?.list().find((row) => row.requestId === requestId);
   if (relayed) {
-    validateGrantCommand(command, relayed);
+    validateGrantCommand(command, relayed, deps.features);
     deps.assertAuthorized();
     await relay!.answer(relayed, command);
     return { requestId, kind: relayed.kind, answer };
   }
   // The answer rechecks the row and authorization if loading the update service yields.
   const request = peekGrantRequest(requestId);
+  if (request && deleteReviewError(request.deleteReview, request.toolName)) throw new MobileControlError('invalid_review', 409);
   const row = request ? toMobileGrantRequest(request, places) : null;
   // A device answers only what it could have been shown.
   if (!request || !row || !grantRowVisibleTo(row, deps.viewer)) throw new MobileControlError('grant_request_not_found', 404, 'rejected', GONE);
-  validateGrantCommand(command, row);
+  validateGrantCommand(command, row, deps.features);
   deps.assertAuthorized();
   const result = await answerGrantRequest(requestId, answer !== 'decline', updateMode, deps.assertAuthorized, command.reviewedDigest);
   if (result.ok === false) {
@@ -196,7 +210,9 @@ export async function runGrantCommand(command: GrantCommand, places: GrantReques
 }
 
 /** The relay and local route validate exactly the row shown, before any answer is forwarded or taken. */
-function validateGrantCommand(command: GrantCommand, row: MobileGrantRequest): void {
+function validateGrantCommand(command: GrantCommand, row: MobileGrantRequest, features?: readonly string[]): void {
+  if (deleteReviewError(row.deleteReview, row.toolName)) throw new MobileControlError('invalid_review', 409);
+  if (hasSavePatchReview(row.deleteReview) && !features?.includes(DELETE_REVIEW_MODE)) throw new MobileControlError('review_unavailable', 409, 'rejected', 'Review on a newer Clubhouse.');
   const { answer, updateMode } = command;
   if (answer !== 'decline' && answer !== (row.kind === 'call' ? 'allow_once' : 'allow_lasting')) {
     throw new MobileControlError('grant_answer_not_offered', 409, 'rejected', row.kind === 'call'

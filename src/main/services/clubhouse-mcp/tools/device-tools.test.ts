@@ -1,3 +1,4 @@
+vi.mock('./host-window-location', () => ({ hostWindowLocation: () => 'Studio' }));
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import type { AnnexDevice } from '../../../../shared/types';
 
@@ -105,7 +106,8 @@ describe('See devices and Manage devices (#3068)', () => {
     const opened = await call('start_adding_device');
     expect(opened.isError).toBe(false);
     expect(host.openAddDevice).toHaveBeenCalled();
-    expect(opened.text).toBe('Opened Settings > Annex Network on this computer. A person at the new device finishes the pairing there.');
+    expect(opened.text).toContain('host computer “Studio”');
+    expect(opened.text).toContain('list_devices');
     // With no window to show it in, it says so.
     host.openAddDevice.mockReturnValue(false);
     expect((await call('start_adding_device')).isError).toBe(true);

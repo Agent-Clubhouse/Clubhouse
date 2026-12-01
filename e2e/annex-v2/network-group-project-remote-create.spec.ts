@@ -2,11 +2,10 @@
  * Creating a group project on another computer (#3547, #3552), two desktops over the
  * real Annex Network, on one machine.
  *
- * Studio asks Desk to host a group project. A person's request is always Ask first on
- * Desk: Studio is paired and still creates nothing until a person on Desk allows it.
- * Studio never sees the request, so it can't answer it. A declined request creates
- * nothing; an allowed one creates the group once, on Desk, and Studio then shows a
- * copy of it. Fake CLIs only: no agent or model is started.
+ * Studio's human asks Desk to host a group project, without a second consent.
+ * The host Dispatcher can be off. Exact retries create one group and one copy.
+ * Agent and older-sender host consent is covered by the service simulations.
+ * Fake CLIs only: no agent or model is started.
  */
 import { test, expect, type Page } from '@playwright/test';
 import * as fs from 'fs';
@@ -58,7 +57,7 @@ async function launchDesktop(profile: DisposableProfile, label: string, fakes: F
     args: ['--disable-gpu'],
     userDataFiles: {
       'orchestrator-settings.json': { enabled: ['claude-code'], autoDetected: true },
-      // The host's Dispatcher is where the approval shows; with it off a remote create is refused.
+      // Creation by a human works independently of the host's Dispatcher.
       'dispatcher-settings.json': { setup: { status: 'done', upgrade: false } },
       'annex-settings.json': { enableServer: false, enableClient: false, deviceName, alias: deviceName, icon: 'computer', color: 'indigo', autoReconnect: true },
     },
@@ -86,7 +85,7 @@ const namesOn = async (w: Page): Promise<string[]> =>
 const askedOn = (w: Page): Promise<Asked[]> => w.evaluate(() => (window as any).clubhouse.agent.listGrantRequests());
 const askedFor = async (w: Page, name: string): Promise<Asked | undefined> => (await askedOn(w)).find((r) => r.remoteCreateReview?.name === name);
 
-test('a person on another computer can only ask: the host allows or declines, and nothing is created before', async () => {
+test('a human creates once on another host with its Dispatcher off and no extra approval', async () => {
   scratch = await fs.promises.mkdtemp(path.join(os.tmpdir(), 'network-group-project-remote-create-'));
   const fixture = await quietFixture(scratch);
   fakesDesk = await installFakeClis({ claude: fixture });
@@ -117,36 +116,17 @@ test('a person on another computer can only ask: the host allows or declines, an
     return hosts.find((h) => h.machine === deskFp)?.state;
   }, { timeout: 30_000 }).toBe('online');
 
-  // Paired is not approved: the request waits, nothing exists on either computer, and only Desk can see it.
+  await desk.window.evaluate(() => (window as any).clubhouse.dispatcher.setEnabled(false));
   const first = await createOn(studio.window, deskFp, 'Asked first');
-  expect(first.status).toBe('waiting');
-  await expect.poll(() => askedFor(desk!.window, 'Asked first'), { timeout: 30_000 }).toBeTruthy();
+  expect(first.status).toBe('created');
+  expect(await askedFor(desk.window, 'Asked first')).toBeUndefined();
   expect(await askedFor(studio.window, 'Asked first')).toBeUndefined();
-  expect(await namesOn(desk.window)).not.toContain('Asked first');
-  expect(await namesOn(studio.window)).not.toContain('Asked first');
-  // Asking again with the same id is still waiting, and doesn't make a second request.
-  expect((await createOn(studio.window, deskFp, 'Asked first', first.requestId)).status).toBe('waiting');
-  expect((await askedOn(desk.window)).filter((r) => r.remoteCreateReview?.name === 'Asked first')).toHaveLength(1);
-
-  // A person on Desk allows it: the group is created once, on Desk, and Studio shows a copy.
-  const request = (await askedFor(desk.window, 'Asked first'))!;
-  expect(await desk.window.evaluate((id) => (window as any).clubhouse.agent.answerGrantRequest(id, true), request.requestId)).toMatchObject({ ok: true });
-  let allowed: Outcome | undefined;
-  await expect.poll(async () => { allowed = await createOn(studio!.window, deskFp, 'Asked first', first.requestId); return allowed.status; }, { timeout: 60_000 }).toBe('created');
-  expect(allowed!.requestId).toBe(first.requestId);
+  expect((await createOn(studio.window, deskFp, 'Edited name ignored', first.requestId))).toMatchObject({ status: 'created', groupProjectId: first.groupProjectId });
   await expect.poll(async () => (await namesOn(desk!.window)).filter((n) => n === 'Asked first').length, { timeout: 30_000 }).toBe(1);
   await expect.poll(async () => (await namesOn(studio!.window)).filter((n) => n === 'Asked first').length, { timeout: 30_000 }).toBe(1);
-  // The same request is used up: asking again returns the same group and creates no second one.
-  expect((await createOn(studio.window, deskFp, 'Asked first', first.requestId)).groupProjectId).toBe(allowed!.groupProjectId);
-  expect((await namesOn(desk.window)).filter((n) => n === 'Asked first')).toHaveLength(1);
-
-  // A declined request creates nothing, and needs a new request to ask again.
+  expect((await askedOn(desk.window)).filter((r) => r.remoteCreateReview?.name === 'Asked first')).toHaveLength(0);
   const second = await createOn(studio.window, deskFp, 'Asked second');
-  expect(second.status).toBe('waiting');
-  await expect.poll(() => askedFor(desk!.window, 'Asked second'), { timeout: 30_000 }).toBeTruthy();
-  const declined = (await askedFor(desk.window, 'Asked second'))!;
-  expect(await desk.window.evaluate((id) => (window as any).clubhouse.agent.answerGrantRequest(id, false), declined.requestId)).toMatchObject({ ok: true });
-  await expect.poll(async () => (await createOn(studio!.window, deskFp, 'Asked second', second.requestId)).status, { timeout: 60_000 }).toBe('declined');
-  expect(await namesOn(desk.window)).not.toContain('Asked second');
-  expect(await namesOn(studio.window)).not.toContain('Asked second');
+  expect(second.status).toBe('created');
+  await expect.poll(async () => (await namesOn(desk!.window)).filter((n) => n === 'Asked second').length, { timeout: 30_000 }).toBe(1);
+  await expect.poll(async () => (await namesOn(studio!.window)).filter((n) => n === 'Asked second').length, { timeout: 30_000 }).toBe(1);
 });

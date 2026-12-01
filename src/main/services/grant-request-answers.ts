@@ -1,3 +1,4 @@
+import { deleteReviewError } from '../../shared/delete-agents';
 /**
  * The user's answer to a Clubhouse permission request (#2970). Only the
  * user's own surfaces call this: Needs you, and `grant.answer` (#3205) from
@@ -43,6 +44,7 @@ function what(request: GrantRequest): string {
 
 export async function answerGrantRequest(requestId: string, allow: boolean, updateMode?: import('../../shared/app-update').AppUpdateMode, assertAuthorized?: () => void, reviewedDigest?: string): Promise<GrantRequestAnswer> {
   const pending = peekGrantRequest(requestId);
+  if (pending && deleteReviewError(pending.deleteReview, pending.toolName)) return { ok: false, error: 'This deletion review is invalid.' };
   if (pending?.browserEvaluateReview) {
     if (updateMode !== undefined) return { ok: false, error: 'This request is not an update approval.' };
     return answerBrowserEvaluateApproval(requestId, allow, reviewedDigest, assertAuthorized);

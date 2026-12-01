@@ -643,7 +643,7 @@ export async function createInventoryPeer(alias: string) {
     },
     async networkGroup(id: string) {
       const group = await groupProjectHost.get(id);
-      return group ? { group, messages: await getBulletinBoard(id).getAllMessages() } : null;
+      return group ? { group, messages: await getBulletinBoard(id).getAllMessages(), protectedTopics: getBulletinBoard(id).getProtectedTopics() } : null;
     },
     networkPost(input: { id: string; body: string }) {
       return groupProjectHost.post(input.id, 'user', 'general', input.body, { author: { label: 'user' } });
@@ -665,6 +665,8 @@ export async function createInventoryPeer(alias: string) {
         case 'protect': return groupProjectHost.setTopicProtected(input.id, 'agent-grants', true, { author });
       }
     },
+    networkGrantAsks() { return listGrantRequests().filter(request => request.toolName?.startsWith('group_project.')); },
+    networkFlushWrites() { if (!remote) throw new Error('Inventory peer is not configured'); return groupProjectHost.flushOutbox(remote.fingerprint); },
     networkRoster(id: string) { return groupProjectRoster.describe(id); },
     async controllerGroup(input: {
       groupId: string;

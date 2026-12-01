@@ -538,6 +538,8 @@ export const IPC = {
     DISCONNECT_CONTROLLER: 'annex:disconnect-controller',
     DISABLE_AND_DISCONNECT: 'annex:disable-and-disconnect',
     PURGE_SERVER_CONFIG: 'annex:purge-server-config',
+    READ_DIAGNOSTIC_STATUS: 'annex:read-diagnostic-status',
+    READ_PEER_DIAGNOSTIC_STATUS: 'annex:read-peer-diagnostic-status',
   },
   ANNEX_CLIENT: {
     MARKETPLACE: 'annex-client:marketplace',
@@ -566,6 +568,7 @@ export const IPC = {
     FORGET_SATELLITE: 'annex-client:forget-satellite',
     SET_SATELLITE_HOST: 'annex-client:set-satellite-host',
     FORGET_ALL_SATELLITES: 'annex-client:forget-all-satellites',
+    FILE_OPERATION: 'annex-client:file-operation',
     FILE_TREE: 'annex-client:file-tree',
     HUMAN_ACTIONS: 'annex-client:human-actions',
     HUMAN_HELPER_SETTINGS: 'annex-client:human-helper-settings',
@@ -583,6 +586,7 @@ export const IPC = {
     AGENT_CHANGES: 'annex-client:agent-changes',
     CONTROLLER_CHAT_PAGE: 'annex-client:controller-chat-page',
     CONTROLLER_CHAT_SESSIONS: 'annex-client:controller-chat-sessions',
+    PROJECT_MANAGEMENT: 'annex-client:project-management',
     CHAT_COMMAND: 'annex-client:chat-command',
     RUNTIME_INFO: 'annex-client:runtime-info',
     RUNTIME_SWITCH: 'annex-client:runtime-switch',
@@ -617,6 +621,7 @@ export const IPC = {
     /** Give an agent lead or admin on a satellite group project (#3360). */
     GP_SET_ROLE: 'annex-client:gp-set-role',
     HOST_AVAILABILITY: 'annex-client:host-availability',
+    STARTUP_STATUS: 'annex-client:startup-status',
   },
   GROUP_PROJECT: {
     CREATE: 'group-project:create',

@@ -18,6 +18,7 @@ import { parseHostAvailabilityTarget, parseHostAvailabilityChange } from '../../
 import { withSettingsSurface } from '../services/settings-audit';
 import type { RemoteActionIntent } from '../../shared/remote-actions';
 import type { HelperSettingsIntent } from '../../shared/remote-helper-settings';
+import type { RemoteFileRequest } from '../../shared/annex-files';
 
 /**
  * After this machine pairs with a peer as its satellite, or forgets it, that peer
@@ -35,6 +36,10 @@ function sendChecked(satelliteId: string, message: Record<string, unknown>): voi
 }
 
 export function registerAnnexClientHandlers(): void {
+  ipcMain.handle(IPC.ANNEX_CLIENT.PROJECT_MANAGEMENT, withValidatedArgs([stringArg(), stringArg(), objectArg()], (_event, machine, operation, input) => {
+    if (!['add', 'preview', 'close', 'settings', 'update'].includes(operation)) throw new Error('Unknown project operation');
+    return annexClient.requestProjectManagement(machine, operation as import('../../shared/remote-project-management').ProjectManagementOperation, input as Record<string, unknown>);
+  }));
   ipcMain.handle(IPC.ANNEX_CLIENT.GET_APP_SETTINGS, withValidatedArgs([stringArg()], (_event, fingerprint) => annexClient.requestAppSettings(fingerprint)));
   ipcMain.handle(IPC.ANNEX_CLIENT.PATCH_APP_SETTINGS, withValidatedArgs([stringArg(), objectArg()], async (event, fingerprint, input) => {
     if (!BrowserWindow.fromWebContents(event.sender) || !event.senderFrame || event.senderFrame !== event.sender.mainFrame) throw new Error('App settings require a local Clubhouse window.');
@@ -279,6 +284,11 @@ export function registerAnnexClientHandlers(): void {
     // Members also had connections to this machine: cut those too.
     for (const fingerprint of forgotten) noLongerController(fingerprint);
   });
+
+  ipcMain.handle(IPC.ANNEX_CLIENT.FILE_OPERATION, withValidatedArgs(
+    [stringArg(), stringArg(), objectArg<RemoteFileRequest>()],
+    (_event, satelliteId, projectId, request) => annexClient.requestFileOperation(satelliteId, projectId, request),
+  ));
 
   ipcMain.handle(IPC.ANNEX_CLIENT.HUMAN_ACTIONS, async (event, host: string, action: string, value?: unknown) => {
     if (!BrowserWindow.fromWebContents(event.sender) || !event.senderFrame || event.senderFrame !== event.sender.mainFrame) throw new Error('actions_human_window_required');
@@ -583,4 +593,20 @@ export function registerAnnexClientHandlers(): void {
     } finally { event.sender.off('destroyed', retired); }
   });
 
+  ipcMain.handle(IPC.ANNEX_CLIENT.STARTUP_STATUS, async (event, fingerprint: unknown) => {
+    if (typeof fingerprint !== 'string' || !fingerprint || fingerprint.length > 256) throw new Error('invalid_startup_target');
+    const frame = event.senderFrame, controller = new AbortController();
+    const current = () => {
+      if (controller.signal.aborted || !BrowserWindow.fromWebContents(event.sender) || !frame || frame !== event.sender.mainFrame) throw new Error('startup_human_window_required');
+    };
+    current();
+    const retired = () => controller.abort();
+    event.sender.once('destroyed', retired);
+    try {
+      const { probeStartupStatus } = await import('../services/annex-startup-probe');
+      current();
+      const result = await probeStartupStatus(fingerprint, current, controller.signal);
+      current(); return result;
+    } finally { event.sender.off('destroyed', retired); }
+  });
 }
