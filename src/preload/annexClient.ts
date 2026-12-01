@@ -12,6 +12,8 @@ import type { ControllerChatQuery, ControllerChatPage, ControllerChatSessions, C
 import type { PermissionResolveOutcome } from '../shared/permission-types';
 import type { RemoteActionIntent, RemoteActionReceipt, RemoteActionsCatalog, RemoteActionHistory, RemoteActionAdmission } from '../shared/remote-actions';
 
+import type { HostAvailability, HostAvailabilityChange, HostAvailabilityResult, HostAvailabilityTarget } from '../shared/host-availability';
+
 export const annexClient = {
   annexClient: {
   actionsCatalog: (host: string): Promise<RemoteActionsCatalog> => ipcRenderer.invoke(IPC.ANNEX_CLIENT.HUMAN_ACTIONS, host, 'catalog'),
@@ -171,5 +173,8 @@ export const annexClient = {
     ipcRenderer.on(IPC.ANNEX_CLIENT.SATELLITE_EVENT, listener);
     return () => { ipcRenderer.removeListener(IPC.ANNEX_CLIENT.SATELLITE_EVENT, listener); };
   },
+  hostAvailability: (target: HostAvailabilityTarget): Promise<HostAvailability> => ipcRenderer.invoke(IPC.ANNEX_CLIENT.HOST_AVAILABILITY, target),
+  changeHostAvailability: (target: HostAvailabilityTarget, change: HostAvailabilityChange): Promise<HostAvailabilityResult> => ipcRenderer.invoke(IPC.ANNEX_CLIENT.HOST_AVAILABILITY, target, change),
+
   },
 };

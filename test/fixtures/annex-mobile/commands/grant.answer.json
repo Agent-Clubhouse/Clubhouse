@@ -172,7 +172,7 @@
       }
     },
     {
-      "name": "grant_request_not_found (names this device)",
+      "name": "accepted decline (names this device)",
       "request": {
         "answer": "decline",
         "commandId": "cmd_226",
@@ -185,14 +185,15 @@
         "body": {
           "commandId": "cmd_226",
           "epoch": "00000000-0000-4000-8000-000000000001",
-          "error": {
-            "code": "grant_request_not_found",
-            "message": "This request has expired or was already answered."
+          "result": {
+            "answer": "decline",
+            "kind": "call",
+            "requestId": "grant_00000000-0000-4000-8000-000000000014"
           },
-          "status": "rejected",
+          "status": "completed",
           "version": 1
         },
-        "status": 404
+        "status": 200
       }
     },
     {
@@ -244,7 +245,7 @@
       }
     },
     {
-      "name": "grant_request_not_found (app-row routing awaits #3990)",
+      "name": "grant_answer_failed (an app update needs a restart choice)",
       "request": {
         "answer": "allow_once",
         "commandId": "cmd_237",
@@ -258,13 +259,13 @@
           "commandId": "cmd_237",
           "epoch": "00000000-0000-4000-8000-000000000001",
           "error": {
-            "code": "grant_request_not_found",
-            "message": "This request has expired or was already answered."
+            "code": "grant_answer_failed",
+            "message": "Choose Restart now or Restart when idle to approve this update."
           },
           "status": "rejected",
           "version": 1
         },
-        "status": 404
+        "status": 409
       }
     }
   ],

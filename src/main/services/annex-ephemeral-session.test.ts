@@ -13,7 +13,7 @@ vi.mock('fs', async () => {
   const denied = () => { throw new Error('Credential filesystem access forbidden'); };
   return { ...actual, readFileSync: vi.fn(denied), writeFileSync: vi.fn(denied),
     chmodSync: vi.fn(denied), unlinkSync: vi.fn(denied), existsSync: vi.fn(denied), copyFileSync: vi.fn(denied),
-    openSync: vi.fn(denied), readSync: vi.fn(denied), closeSync: vi.fn(denied), fstatSync: vi.fn(denied),
+    fsyncSync: vi.fn(denied), openSync: vi.fn(denied), readSync: vi.fn(denied), closeSync: vi.fn(denied), fstatSync: vi.fn(denied),
     mkdirSync: vi.fn(denied), renameSync: vi.fn(denied), rmSync: vi.fn(denied),
     promises: { ...actual.promises, open: vi.fn(denied), mkdir: vi.fn(denied), rename: vi.fn(denied),
       readFile: vi.fn(denied), writeFile: vi.fn(denied), rm: vi.fn(denied), chmod: vi.fn(denied) } };
@@ -77,7 +77,7 @@ describe('memory-only Annex credentials', () => {
     peers.addPeer(peer);
     expect(peers.readClientInfo(peer)).toBeNull();
     await vi.advanceTimersByTimeAsync(10_000);
-    for (const operation of [app.getPath, fs.openSync, fs.readSync, fs.closeSync, fs.fstatSync,
+    for (const operation of [app.getPath, fs.fsyncSync, fs.openSync, fs.readSync, fs.closeSync, fs.fstatSync,
       fs.readFileSync, fs.writeFileSync, fs.chmodSync, fs.unlinkSync, fs.existsSync, fs.copyFileSync,
       fs.mkdirSync, fs.renameSync, fs.rmSync, fs.promises.open, fs.promises.mkdir, fs.promises.rename,
       fs.promises.readFile, fs.promises.writeFile, fs.promises.rm, fs.promises.chmod]) expect(operation).not.toHaveBeenCalled();
