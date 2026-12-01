@@ -124,20 +124,20 @@ function RemoteHostForm({ satelliteId, host, onClose }: { satelliteId: string; h
     catch (e) { setError(messageOf(e)); }
     finally { setBusy(false); }
   };
-  const switchEnabled = () => void act('Host confirmed the Dispatcher setting.', async () => {
+  const switchEnabled = (): void => void act('Host confirmed the Dispatcher setting.', async () => {
     const result = await remoteCommand<{ enabled?: boolean }>(satelliteId, { type: 'dispatcher.setEnabled', enabled: !enabled });
     if (typeof result?.enabled !== 'boolean') throw new Error('The host did not return the Dispatcher state. Refresh before trying again.');
     setEnabled(result.enabled);
     if (result.enabled) await load();
   });
-  const saveDispatcher = () => void act('Host confirmed the Dispatcher settings.', async () => {
+  const saveDispatcher = (): void => void act('Host confirmed the Dispatcher settings.', async () => {
     if (!draft) return;
     const fields = Object.fromEntries([...changedFields].map((field) => [field, field === 'personality' ? { text: draft.personality } : field === 'emoji' ? draft.emoji || null : draft[field]]));
     const value = await remoteCommand(satelliteId, { type: 'dispatcher.update', ...fields });
     if (!validDispatcher(value)) throw new Error('The host confirmed the change but its settings could not be refreshed. Reload to verify saved values.');
     setSettings(value); setDraft(draftOf(value)); setDispatcherDirty(false); setChangedFields(new Set());
   });
-  const saveModels = () => void act('Host confirmed the model choices.', async () => {
+  const saveModels = (): void => void act('Host confirmed the model choices.', async () => {
     if (!settings) throw new Error('Read the host model choices first.');
     const value = await remoteCommand(satelliteId, byHand !== settings.models.byHand
       ? { type: 'dispatcher.setModels', byHand }
@@ -145,7 +145,7 @@ function RemoteHostForm({ satelliteId, host, onClose }: { satelliteId: string; h
     if (!validDispatcher(value)) throw new Error('The host confirmed the change but its model settings could not be refreshed. Reload to verify.');
     setSettings(value); setByHand(value.models.byHand); pickRole(value, role);
   });
-  const saveRouting = (cell = false, reset = false) => void act('Host confirmed the helper presets.', async () => {
+  const saveRouting = (cell = false, reset = false): void => void act('Host confirmed the helper presets.', async () => {
     if (!routing) throw new Error('Read helper presets before changing them.');
     const value = await remoteCommand(satelliteId, { type: 'helperRouting.update', scope: 'app', revision: routing.revision, ...(reset ? { reset: {} } : cell ? { cells: [{ provider, difficulty: level, model, effort: effort || null }] } : { ...(routingChanges.auto && { auto }), ...(routingChanges.copilotAuto && { copilotAuto }) }) });
     if (!validRouting(value)) throw new Error('The host confirmed the change but its helper presets could not be refreshed. Reload to verify.');

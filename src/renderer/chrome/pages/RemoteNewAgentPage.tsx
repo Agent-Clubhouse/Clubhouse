@@ -1,3 +1,4 @@
+import { reportChromeActionFailed } from '../telemetry';
 import { useEffect, useRef, useState } from 'react';
 import { AGENT_COLORS, generateDurableName } from '../../../shared/name-generator';
 import type { AgentStatus } from '../../../shared/types';
@@ -114,6 +115,7 @@ export function RemoteNewAgentPage({ request, satelliteId }: { request: NewAgent
         useToastStore.getState().addToast(`Created ${created.name || name.trim()} on ${computer}.`, 'info');
       }
     } catch (err) {
+      reportChromeActionFailed('agent_create', err);
       const message = err instanceof Error ? err.message : String(err);
       if (stillOpen()) setError(message);
       else {
