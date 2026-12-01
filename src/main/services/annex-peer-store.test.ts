@@ -34,6 +34,24 @@ afterEach(() => {
 const writesTo = (spy: { mock: { calls: readonly (readonly unknown[])[] } }, target: string) => spy.mock.calls.filter((call) => call[1] === target).length;
 
 describe('atomic Annex pairing trust', () => {
+  it('retains legacy display-only rows and independent malformed metadata without resetting the warm cache', () => {
+    const retained = [{ fingerprint: 'offline-machine', alias: 'Offline studio', role: 'member', kind: 'desktop', pairingId: 'test-pair' },
+      { fingerprint: 'other-machine', alias: 42, pairingId: { invalid: true } }];
+    fs.writeFileSync(file, JSON.stringify(retained), { mode: 0o600 });
+    const before = fs.readFileSync(file);
+    expect(peers.listPeers()).toEqual(retained);
+    expect(peers.getPeer('offline-machine')?.pairingId).toBe('test-pair');
+    expect(peekPeerStoreProblem()).toBeUndefined();
+    const reads = vi.spyOn(fs, 'readFileSync'); const writes = vi.spyOn(fs, 'writeFileSync'); syncBuiltinESMExports();
+    const receipts: Array<{ current(): boolean }> = [];
+    expect(peers.capturePeerPairingForDisplay('offline-machine', { receipts }).state).toBe('unavailable');
+    expect(peers.readPeerMetadataForDisplay('offline-machine').state).toBe('ok');
+    expect(receipts[0].current()).toBe(true);
+    expect(reads).not.toHaveBeenCalled(); expect(writes).not.toHaveBeenCalled();
+    reads.mockRestore(); writes.mockRestore(); syncBuiltinESMExports();
+    expect(fs.readFileSync(file)).toEqual(before);
+  });
+
   it.each(['ENOSPC', 'crash-before-rename'])('keeps previous main and backup byte-identical after %s', (failure) => {
     peers.addPeer(peer());
     const before = fs.readFileSync(file); const backup = fs.readFileSync(`${file}.bak`);
@@ -177,8 +195,9 @@ describe('coalesced observations keep reconnects off synchronous disk writes', (
     vi.advanceTimersByTime(PEER_OBSERVATION_FLUSH_MS);
     expect(writesTo(rename, file)).toBe(1);
     expect(writesTo(rename, `${file}.bak`)).toBe(1);
-    console.log('annex_flap_write_counts', JSON.stringify({ reconnects: 100, beforeMainWrites,
-      afterImmediateMainWrites, afterWindowMainWrites: writesTo(rename, file), afterWindowBackupWrites: writesTo(rename, `${file}.bak`) }));
+    const counts = { reconnects: 100, beforeMainWrites, afterImmediateMainWrites, afterWindowMainWrites: writesTo(rename, file), afterWindowBackupWrites: writesTo(rename, `${file}.bak`) };
+    expect(counts).toEqual({ reconnects: 100, beforeMainWrites: 100, afterImmediateMainWrites: 0, afterWindowMainWrites: 1, afterWindowBackupWrites: 1 });
+    process.stdout.write(`annex_flap_write_counts ${JSON.stringify(counts)}\n`);
     const saved = peers.getPeer(peer().fingerprint)!;
     rename.mockClear(); peers.addPeer(saved);
     expect(rename).not.toHaveBeenCalled();

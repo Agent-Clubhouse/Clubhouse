@@ -93,7 +93,9 @@ export function retryPeerStoreAfterRepair(): void {
 
 function withHostPorts(peer: AnnexPeer): AnnexPeer {
   // A typed address saved by an older build is this machine's own too (#3608).
-  const typed = peer.typedHost ? parseTypedHost(peer.typedHost) : null;
+  if (peer.knownHosts !== undefined && (!Array.isArray(peer.knownHosts) || !peer.knownHosts.every((host) => typeof host === 'string'))) return peer;
+  if (peer.privateHosts !== undefined && (!Array.isArray(peer.privateHosts) || !peer.privateHosts.every((host) => typeof host === 'string'))) return peer;
+  const typed = typeof peer.typedHost === 'string' && peer.typedHost ? parseTypedHost(peer.typedHost) : null;
   if (typed && !isPrivateHost(peer, typed.host)) peer = { ...peer, privateHosts: withPrivateHost(peer.privateHosts, typed.host) };
   if (!peer.knownHosts?.length) return peer;
   return { ...peer, hostPorts: hostPortsWithFallback(peer.knownHosts, peer.mainPort, peer.hostPorts) };

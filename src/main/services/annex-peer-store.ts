@@ -20,12 +20,10 @@ let quitHooksInstalled = false;
 
 function parsePeers(raw: string): AnnexPeer[] {
   const rows: unknown = JSON.parse(raw);
-  if (!Array.isArray(rows) || !rows.every((row) => row && typeof row === 'object' && !Array.isArray(row)
-    && typeof row.fingerprint === 'string' && row.fingerprint.length > 0 && typeof row.publicKey === 'string'
-    && typeof row.pairedAt === 'string'
-    && ['alias', 'icon', 'color', 'lastSeen', 'typedHost', 'typedHostCert', 'tlsCertificateFingerprint', 'tlsCertificatePem', 'pairingId']
-      .every((key) => row[key] === undefined || typeof row[key] === 'string')
-    && ['knownHosts', 'privateHosts'].every((key) => row[key] === undefined || Array.isArray(row[key]) && row[key].every((host: unknown) => typeof host === 'string')))) throw new Error('annex_peer_store_invalid');
+  // Legacy rows may contain only retained display/pairing fields. Preserve
+  // them without inferring transport authority or discarding the whole cache.
+  // A truncated/non-list store is unreadable, never an empty writable list.
+  if (!Array.isArray(rows) || !rows.every((row) => row && typeof row === 'object' && !Array.isArray(row))) throw new Error('annex_peer_store_invalid');
   return rows as AnnexPeer[];
 }
 type ReadResult = { state: 'good'; rows: AnnexPeer[] } | { state: 'missing' | 'unreadable' };
