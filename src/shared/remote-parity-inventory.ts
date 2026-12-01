@@ -554,6 +554,10 @@ export const REMOTE_PARITY_INVENTORY: Readonly<Record<string, ParityEntry>> = {
   "annex-client:host-availability": legacy,
   "annex-client:agent-helper-template": legacy,
   "annex-client:startup-status": legacy,
+  "annex-client:relationship-view": {"kind":"remote","equivalent":{"route":{"method":"GET","path":"/api/v1/relationships/view"}},"reason":"Selected-host relationship control route (#4066)."},
+  "annex-client:relationship-admit": {"kind":"remote","equivalent":{"route":{"method":"POST","path":"/api/v1/relationships/admission"}},"reason":"Selected-host relationship control route (#4066)."},
+  "annex-client:relationship-submit": {"kind":"remote","equivalent":{"route":{"method":"POST","path":"/api/v1/relationships/operations"}},"reason":"Selected-host relationship control route (#4066)."},
+  "annex-client:relationship-status": {"kind":"remote","equivalent":{"route":{"method":"GET","path":"/api/v1/relationships/operations/example"}},"reason":"Selected-host relationship control route (#4066)."},
   "annex-client:sound-pack-imports": legacy,
   "annex-client:pairing-recovery": legacy,
   // GROUP_PROJECT
