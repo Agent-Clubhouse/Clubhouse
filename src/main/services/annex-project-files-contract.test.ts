@@ -26,11 +26,12 @@ const NOTE = 'Every case is a request body for POST /api/v1/projects/{projectId}
   + 'big has 501 files named f000 to f500 and is listed 500 at a time; the answer shows the count and the first and last entry of a full page. '
   + 'A larger-than-limit file is 64 MiB + 1 byte.';
 
-let base: string, root: string, realRoot: string;
+let base: string, root: string;
 beforeEach(async () => {
   base = fs.mkdtempSync(path.join(os.tmpdir(), 'annex-files-contract-'));
   root = path.join(base, 'project'); fs.mkdirSync(root);
-  realRoot = fs.realpathSync(root);
+  const spellings = [...new Set([root, fs.realpathSync(root), fs.realpathSync.native(root)])].sort((a, b) => b.length - a.length);
+  rootSpellings = new RegExp(spellings.map(spelling => spelling.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')).join('|'), process.platform === 'win32' ? 'gi' : 'g');
   vi.mocked(projects.list).mockResolvedValue([{ id: 'p', name: 'fixture', path: root }]);
 });
 afterEach(() => { fs.rmSync(base, { recursive: true, force: true }); });
@@ -38,8 +39,13 @@ afterEach(() => { fs.rmSync(base, { recursive: true, force: true }); });
 const current = async () => {};
 const HEX64 = /^[a-f0-9]{64}$/;
 const UUID = /^[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$/;
+/**
+ * The host spells the root its own way: the temp folder as given, its resolved path, or (on Windows) its long form, where the
+ * folder is reached by an 8.3 short name, and drive letters and folders may differ in case. Every spelling is the root.
+ */
+let rootSpellings: RegExp;
 function text(value: string): string {
-  let out = value.split(realRoot).join('<root>').split(root).join('<root>');
+  let out = value.replace(rootSpellings, '<root>');
   if (out.includes('<root>')) out = out.replace(/\\/g, '/');
   return out;
 }
