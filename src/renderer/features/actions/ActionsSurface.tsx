@@ -35,7 +35,7 @@ export function RemoteActionsSurface({ host, label, children }: { host: string; 
   const [notice, setNotice] = useState('');
   const [review, setReview] = useState<{ intent: RemoteActionIntent; catalog: RemoteActionsCatalog; lifetime: string }>();
   const live = useRef(true), active = useRef(false), pendingRef = useRef(pending);
-  const viewed = useRef(new WeakMap<ActionView, string>()), catalogLifetime = useRef<string>();
+  const viewed = useRef(new WeakMap<ActionView, string>()), catalogLifetime = useRef<string | undefined>(undefined);
   const listeners = useRef(new Set<() => void>());
   const api = useMemo<ActionsApi>(() => {
     const notify = () => { for (const listener of listeners.current) listener(); };
