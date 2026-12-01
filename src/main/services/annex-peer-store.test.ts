@@ -34,6 +34,57 @@ afterEach(() => {
 const writesTo = (spy: { mock: { calls: readonly (readonly unknown[])[] } }, target: string) => spy.mock.calls.filter((call) => call[1] === target).length;
 
 describe('atomic Annex pairing trust', () => {
+  it('pairs a new device and flushes observations without migrating an unchanged legacy row', () => {
+    const legacy = { fingerprint: 'legacy', alias: '  Original name  ', role: 'member',
+      knownHosts: ['legacy.local'], mainPort: 7432, typedHost: 'legacy.local:7432', retained: { value: ' original ' } };
+    const legacyBytes = JSON.stringify(legacy);
+    fs.writeFileSync(file, JSON.stringify([legacy]), { mode: 0o600 });
+    expect(JSON.stringify(peers.listPeers()[0])).toBe(legacyBytes);
+    peers.addPeer(peer('new-device'));
+    expect(JSON.stringify(JSON.parse(fs.readFileSync(file, 'utf8'))[0])).toBe(legacyBytes);
+    peers.updateLastSeen('new-device');
+    expect(peers.getPeer('new-device')?.lastSeen).toBe('2026-12-01T00:00:00.000Z');
+    expect(annexPeerStore().flush()).toBe(true);
+    const saved = JSON.parse(fs.readFileSync(file, 'utf8'));
+    expect(JSON.stringify(saved[0])).toBe(legacyBytes);
+    expect(saved[1].lastSeen).toBe('2026-12-01T00:00:00.000Z');
+    expect(peekPeerStoreProblem()).toBeUndefined();
+  });
+
+  it('retains existing case duplicates on an unrelated write without permitting a new duplicate', () => {
+    const retained = [{ ...peer('legacy'), typedHost: 'legacy.local:7432', knownHosts: ['legacy.local'] }, peer('LEGACY')];
+    fs.writeFileSync(file, JSON.stringify(retained), { mode: 0o600 });
+    expect(peers.listPeers()).toEqual(retained);
+    peers.addPeer(peer('unrelated'));
+    const bytes = fs.readFileSync(file);
+    expect(JSON.parse(bytes.toString()).slice(0, 2).map((row: AnnexPeer) => JSON.stringify(row))).toEqual(retained.map((row) => JSON.stringify(row)));
+    expect(peekPeerStoreProblem()).toBeUndefined();
+    expect(() => annexPeerStore().save([...peers.listPeers(), peer('Unrelated')])).toThrow(/invalid/);
+    expect(fs.readFileSync(file)).toEqual(bytes);
+    expect(peekPeerStoreProblem()?.code).toBe('write-failed');
+  });
+
+  it('updates the existing device when paired again with a case-variant fingerprint', () => {
+    peers.addPeer(peer('Device'));
+    peers.addPeer({ ...peer('DEVICE'), alias: 'Updated name' });
+    expect(peers.listPeers()).toEqual([{ ...peer('DEVICE'), alias: 'Updated name' }]);
+    expect(JSON.parse(fs.readFileSync(file, 'utf8'))).toEqual(peers.listPeers());
+    expect(peekPeerStoreProblem()).toBeUndefined();
+  });
+
+  it('refuses a new or changed invalid row and raises the write-failed notice', () => {
+    const legacy = { fingerprint: 'legacy', alias: 'Retained' };
+    fs.writeFileSync(file, JSON.stringify([legacy]), { mode: 0o600 });
+    const before = fs.readFileSync(file);
+    expect(() => peers.addPeer({ ...peer('invalid-new'), publicKey: undefined } as unknown as AnnexPeer)).toThrow(/invalid/);
+    expect(peekPeerStoreProblem()?.code).toBe('write-failed');
+    expect(peers.listPeers()).toEqual([legacy]);
+    expect(() => peers.addPeer({ ...legacy, alias: 'Changed invalid legacy row' } as AnnexPeer)).toThrow(/invalid/);
+    expect(fs.readFileSync(file)).toEqual(before);
+    expect(peers.listPeers()).toEqual([legacy]);
+    expect(peekPeerStoreProblem()?.code).toBe('write-failed');
+  });
+
   it('retains legacy display-only rows and independent malformed metadata without resetting the warm cache', () => {
     const retained = [{ fingerprint: 'offline-machine', alias: 'Offline studio', role: 'member', kind: 'desktop', pairingId: 'test-pair' },
       { fingerprint: 'other-machine', alias: 42, pairingId: { invalid: true } }];

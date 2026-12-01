@@ -8,7 +8,7 @@ import { AnnexPeerClientsStore } from './annex-peer-clients';
 import { createHash } from 'crypto';
 import * as path from 'path';
 import { app } from 'electron';
-import { annexPeerStore, peerStoreIsReadOnly, resetPeerPersistenceForTests } from './annex-peer-store';
+import { annexPeerStore, isStrictPeerSnapshotRow, peerStoreIsReadOnly, resetPeerPersistenceForTests } from './annex-peer-store';
 import { annexEphemeralSession } from './annex-network-profile';
 import { appLog } from './log-service';
 import { devicesChanged, type DeviceChange } from './annex-device-signal';
@@ -58,7 +58,14 @@ const bruteForceState = new Map<string, BruteForceEntry>();
 function loadPeers(): AnnexPeer[] {
   clientStore();
   if (cachedPeers) return cachedPeers;
-  cachedPeers = annexPeerStore().load().map(withHostPorts);
+  const rows = annexPeerStore().load();
+  const identities = new Map<string, number>();
+  for (const row of rows) {
+    if (typeof row.fingerprint !== 'string') continue;
+    const key = row.fingerprint.toLowerCase();
+    identities.set(key, (identities.get(key) ?? 0) + 1);
+  }
+  cachedPeers = rows.map((row) => typeof row.fingerprint === 'string' && (identities.get(row.fingerprint.toLowerCase()) ?? 0) > 1 ? row : withHostPorts(row));
   return cachedPeers;
 }
 
@@ -88,10 +95,12 @@ export function resetPeerStore(): void {
 /** Local Settings refresh can recognize a user-repaired file; status peeks never do IO. */
 export function retryPeerStoreAfterRepair(): void {
   if (!annexPeerStore().readOnly) return;
-  cachedPeers = annexPeerStore().load().map(withHostPorts);
+  cachedPeers = null;
+  loadPeers();
 }
 
 function withHostPorts(peer: AnnexPeer): AnnexPeer {
+  if (!isStrictPeerSnapshotRow(peer)) return peer;
   // A typed address saved by an older build is this machine's own too (#3608).
   if (peer.knownHosts !== undefined && (!Array.isArray(peer.knownHosts) || !peer.knownHosts.every((host) => typeof host === 'string'))) return peer;
   if (peer.privateHosts !== undefined && (!Array.isArray(peer.privateHosts) || !peer.privateHosts.every((host) => typeof host === 'string'))) return peer;
@@ -256,7 +265,8 @@ export function controlledFromHere(peer: Pick<AnnexPeer, 'role' | 'kind'> | unde
 export function addPeer(peer: AnnexPeer): void {
   peer = withHostPorts(peer);
   const peers = loadPeers().map((peer) => ({ ...peer }));
-  const existing = peers.findIndex((p) => p.fingerprint === peer.fingerprint);
+  const key = typeof peer.fingerprint === 'string' ? peer.fingerprint.toLowerCase() : undefined;
+  const existing = key === undefined ? -1 : peers.findIndex((p) => typeof p.fingerprint === 'string' && p.fingerprint.toLowerCase() === key);
   if (existing !== -1) {
     // Update existing peer
     peers[existing] = peer;

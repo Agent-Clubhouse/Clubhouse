@@ -56,6 +56,34 @@ function parseTrustedPeers(raw: string): AnnexPeer[] {
   }
   return rows;
 }
+/** A row can be normalized only if doing so does not migrate retained legacy data. */
+export function isStrictPeerSnapshotRow(row: AnnexPeer): boolean {
+  try { parseTrustedPeers(JSON.stringify([row])); return true; } catch { return false; }
+}
+
+function validateProposedPeers(raw: string, committed: string | undefined): void {
+  const rows = parseMainPeers(raw);
+  const retained = new Map<string, number>();
+  for (const row of committed ? parseMainPeers(committed) : []) {
+    const key = JSON.stringify(row);
+    retained.set(key, (retained.get(key) ?? 0) + 1);
+  }
+  const identities = new Map<string, number>();
+  for (const row of rows) {
+    if (typeof row.fingerprint !== 'string') continue;
+    const key = row.fingerprint.toLowerCase();
+    identities.set(key, (identities.get(key) ?? 0) + 1);
+  }
+  for (const row of rows) {
+    const bytes = JSON.stringify(row);
+    const remaining = retained.get(bytes) ?? 0;
+    if (remaining > 0) { retained.set(bytes, remaining - 1); continue; }
+    // An unchanged legacy row is retained, never blessed as a newly valid row.
+    // New/changed rows must validate, and cannot collide with any retained row.
+    parseTrustedPeers(JSON.stringify([row]));
+    if ((identities.get(row.fingerprint.toLowerCase()) ?? 0) > 1) throw new Error('annex_peer_snapshot_invalid');
+  }
+}
 type ReadResult = { state: 'good'; rows: AnnexPeer[] } | { state: 'missing' | 'corrupt' | 'io-failed' };
 const READ_RETRY_CODES = new Set(['EMFILE', 'ENFILE', 'EACCES', 'EPERM', 'EBUSY', 'EIO', 'EAGAIN', 'ETIMEDOUT']);
 const READ_RETRY_DELAYS_MS = [10, 20];
@@ -168,7 +196,8 @@ export class AnnexPeerStore {
     if (!explicitReset) this.assertWritable();
     const body = JSON.stringify(rows, null, 2);
     if (this.file === null) { this.committed = body; this.committedTrust = trustSignature(rows); this.clearPending(); return; }
-    parseTrustedPeers(body); // Reading retained legacy rows never blesses an invalid write/recovery snapshot.
+    try { validateProposedPeers(body, this.committed); }
+    catch (error) { this.report('write-failed'); throw error; }
     if (body === this.committed && !this.blocked && !this.needsMainRestore) { this.clearPending(); this.refreshBackup(); return; }
     try {
       if (this.preserveCorruptMain) { backupUnreadableFile(this.file, PRIVATE_MODE); this.preserveCorruptMain = false; }
@@ -205,7 +234,7 @@ export class AnnexPeerStore {
 
   flush(): boolean {
     if (!this.pending || this.file === null || this.blocked) return true;
-    try { this.save(parseTrustedPeers(this.pending)); return true; }
+    try { this.save(parseMainPeers(this.pending)); return true; }
     catch {
       if (!this.notice) this.report('write-failed');
       return false; // No timer/quit exception; keep the last complete snapshot.
