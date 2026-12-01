@@ -5,7 +5,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { tel } from '../telemetry/facade';
 import { setFederationLookup, setFederationMessageLookup, setFederationRequestRouter } from './dispatcher-federation-policy';
 
-const state = vi.hoisted(() => ({ base: '', pairing: 'self-epoch', peerPairing: 'peer-epoch', peerPin: 'peer-pin', thirdRole: 'satellite' as 'member' | 'satellite', thirdKind: 'desktop' as 'desktop' | 'phone', thirdPending: false, localMachine: Array(16).fill('aa').join(':') }));
+const state = vi.hoisted(() => ({ base: '', pairing: 'self-epoch', peerPairing: 'peer-epoch', peerPin: 'peer-pin', peerKey: 'peer-key', thirdRole: 'satellite' as 'member' | 'satellite', thirdKind: 'desktop' as 'desktop' | 'phone', thirdPending: false, localMachine: Array(16).fill('aa').join(':') }));
 const SELF = Array(16).fill('aa').join(':');
 const OTHER = Array(16).fill('bb').join(':');
 const THIRD = Array(16).fill('cc').join(':');
@@ -14,7 +14,7 @@ vi.mock('./log-service', () => ({ appLog: vi.fn() }));
 vi.mock('./annex-identity', () => ({ getIdentity: () => ({ fingerprint: state.localMachine.toUpperCase() }) }));
 vi.mock('./annex-network-membership', () => ({ ownPairing: () => ({ id: state.pairing }) }));
 vi.mock('./annex-peers', () => ({ trustOf: (peer: Record<string, unknown>) => ({ fingerprint: peer.fingerprint, publicKey: peer.publicKey, role: peer.role, tlsCertificateFingerprint: peer.tlsCertificateFingerprint, pairingId: peer.pairingId, pairedAt: peer.pairedAt, networkPending: peer.networkPending }), listPeers: () => [
-  { fingerprint: (state.localMachine === OTHER ? SELF : OTHER).toUpperCase(), alias: 'Studio', role: 'member', kind: 'desktop', pairingId: state.peerPairing, tlsCertificateFingerprint: state.peerPin },
+  { fingerprint: (state.localMachine === OTHER ? SELF : OTHER).toUpperCase(), alias: 'Studio', role: 'member', kind: 'desktop', pairingId: state.peerPairing, tlsCertificateFingerprint: state.peerPin, publicKey: state.peerKey },
   // A one-to-one pairing: not in the network.
   { fingerprint: THIRD.toUpperCase(), alias: 'Old Mac', role: state.thirdRole, kind: state.thirdKind, networkPending: state.thirdPending },
 ] }));
@@ -71,6 +71,7 @@ beforeEach(async () => {
   state.pairing = 'self-epoch';
   state.peerPairing = 'peer-epoch';
   state.peerPin = 'peer-pin';
+  state.peerKey = 'peer-key';
   state.thirdRole = 'satellite'; state.thirdKind = 'desktop'; state.thirdPending = false;
   posts = [];
   seen.length = 0;
@@ -172,6 +173,41 @@ describe('receiving a call from another machine (#3064)', () => {
     release(); await result;
     expect(effects).toBe(change === 'unchanged' ? 1 : 0);
   });
+
+  it.each(['description', 'claim'].flatMap(stage => ['unchanged', 'pin', 'trust', 'direction'].map(change => ({ stage, change }))))(
+    'MCP05 retains admission from before deferred $stage across $change replacement', async ({ stage, change }) => {
+      const store = useMemoryDeliveryStore();
+      await setConnectionLink(inbound.from, inbound.to, true);
+      let enter!: () => void, release!: () => void, effects = 0;
+      const entered = new Promise<void>(resolve => { enter = resolve; });
+      const preparation = new Promise<void>(resolve => { release = resolve; });
+      const update = store.update.bind(store);
+      if (stage === 'claim') vi.spyOn(store, 'update').mockImplementationOnce(async (mutate, at) => {
+        await update(mutate, at); enter(); await preparation;
+      });
+      stop(); stop = startFixture(store, {
+        describeLocalAgent: async () => { if (stage === 'description') { enter(); await preparation; } return { name: 'Target' }; },
+        runTool: async (tool, targetId, _callerId, args) => {
+          // This is the same witness the real handler carries through beforeCreate.
+          const admission = captureRemoteCallAdmission(targetId, tool, args)!;
+          if (admission()) effects++;
+          return ok('modeled creation');
+        },
+      });
+      const pending = receiveAgentCall(OTHER, call({ tool: 'wake_agent', args: {}, epoch: { sender: state.peerPairing, receiver: state.pairing } }), now);
+      await entered;
+      if (change === 'pin') state.peerPin = 'replacement-pin';
+      if (change === 'trust') state.peerKey = 'replacement-public-key';
+      if (change === 'direction') {
+        const original = getConnectionDirection(inbound.from, inbound.to)!;
+        const replacementAt = new Date(Date.parse(original.updatedAt) + 1000).toISOString();
+        expect(await putConnectionDirection({ ...original, link: { createdAt: replacementAt }, updatedAt: replacementAt })).toBe(true);
+      }
+      release(); const outcome = await pending;
+      expect(effects).toBe(change === 'unchanged' ? 1 : 0);
+      if (change !== 'unchanged') expect(outcome).toMatchObject({ result: { isError: true }, delivery: { state: 'refused', reason: 'authorization_revoked' } });
+    },
+  );
 
   it('MCP05 requires the recipient message switch as well as wake for an optional first prompt', async () => {
     await setConnectionLink(inbound.from, inbound.to, true);

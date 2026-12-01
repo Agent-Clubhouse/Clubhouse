@@ -94,28 +94,42 @@ export interface RemoteCaller {
   context: AnnexCallContext;
 }
 
-const remoteCallers = new AsyncLocalStorage<RemoteCaller>();
+interface RemoteCallAdmission {
+  targetId: string;
+  tool: string;
+  argsHash: string;
+  current(): boolean;
+}
+const remoteCallers = new AsyncLocalStorage<RemoteCaller & { admission?: RemoteCallAdmission }>();
 
 /** The other machine's agent this call is for, if the call came from one. */
 export function currentRemoteCaller(): RemoteCaller | undefined {
   return remoteCallers.getStore();
 }
 
-/** Main-only recipient authority for a running wire handler, never a model-supplied token. */
+/** Main-only recipient authority captured by receiveAgentCall before its first await. */
 export function captureRemoteCallAdmission(targetId: string, tool: string, args: Record<string, unknown> = {}): (() => boolean) | undefined {
-  const caller = currentRemoteCaller();
+  const caller = remoteCallers.getStore();
   if (!caller) return undefined;
-  const publication = captureControllerPublication(caller.machineId);
-  const trust = () => { const peer = annexPeers.listPeers().find(p => p.fingerprint.toLowerCase() === caller.machineId); return peer && JSON.stringify([annexPeers.trustOf(peer), peer.kind]); };
+  const admission = caller.admission;
+  // A handler cannot mint replacement authority after description/claim I/O,
+  // nor reuse this witness for a different operation or target.
+  return () => !!admission && admission.targetId === targetId && admission.tool === tool
+    && admission.argsHash === deliveryHash(args) && admission.current();
+}
+
+function receiveWakeAdmission(machine: string, agentId: string, targetId: string, args: Record<string, unknown>): RemoteCallAdmission {
+  const publication = captureControllerPublication(machine);
+  const trust = () => { const peer = annexPeers.listPeers().find(p => p.fingerprint.toLowerCase() === machine); return peer && JSON.stringify([annexPeers.trustOf(peer), peer.kind]); };
   const originalTrust = trust();
-  const needsMessage = tool === WAKE_TOOL && args.message !== undefined && args.message !== null;
-  const from: ConnectionEnd = { agentId: caller.agentId, machineId: caller.machineId };
+  const needsMessage = args.message !== undefined && args.message !== null;
+  const from: ConnectionEnd = { agentId, machineId: machine };
   const to: ConnectionEnd = { agentId: targetId };
   const direction = deliveryHash(getConnectionDirection(from, to));
-  return () => !!originalTrust && trust() === originalTrust && publication.current() && AGENT_CALL_TOOLS.has(tool)
+  return { targetId, tool: WAKE_TOOL, argsHash: deliveryHash(args), current: () => !!originalTrust && trust() === originalTrust && publication.current()
     && direction === deliveryHash(getConnectionDirection(from, to))
-    && directPermission(caller.machineId, caller.agentId, targetId, tool, true)
-    && (!needsMessage || directPermission(caller.machineId, caller.agentId, targetId, 'send_message', true));
+    && directPermission(machine, agentId, targetId, WAKE_TOOL, true)
+    && (!needsMessage || directPermission(machine, agentId, targetId, 'send_message', true)) };
 }
 
 // ── Transport and the tool runner (set at startup; tests set fakes) ────────
@@ -975,6 +989,8 @@ export async function receiveAgentCall(senderMachine: string, raw: unknown, now 
     return { status: 403, error: 'tool_denied', message: 'Sending a first prompt is turned off on this connection.' };
   }
   if (federationDirection(from, { agentId: to.agentId }) && !FEDERATION_TOOLS.has(body.tool)) return { status: 403, error: 'tool_denied', message: 'That tool is fixed off on controller connections.' };
+  // Keep the admitted authority, rather than recapturing it in the handler after I/O.
+  const admission = !dispatcher && body.tool === WAKE_TOOL ? receiveWakeAdmission(machine, body.from.agentId, to.agentId, body.args) : undefined;
   const key = `${machine}/${deliveryHash(currentEpoch)}/${body.callId}`;
   const hash = payloadHash(body);
   let saved: ReceiverDelivery | undefined;
@@ -1002,7 +1018,8 @@ export async function receiveAgentCall(senderMachine: string, raw: unknown, now 
   appLog('core:annex', 'info', 'Agent call from another machine', { meta: { tool: body.tool, targetAgent: to.agentId } });
   const running = (async (): Promise<AgentCallOutcome> => {
     const target = await describe(to.agentId);
-    const caller: RemoteCaller = {
+    const caller: RemoteCaller & { admission?: RemoteCallAdmission } = {
+      ...(admission && { admission }),
       name: body.from.name,
       machineName: annexPeers.listPeers().find((p) => p.fingerprint.toLowerCase() === machine)?.alias || 'another computer',
       ...(body.from.projectName && { projectName: body.from.projectName }),
@@ -1032,6 +1049,7 @@ export async function receiveAgentCall(senderMachine: string, raw: unknown, now 
     const current = getConnectionDirection(from, { agentId: to.agentId });
     let result: AgentToolRunResult;
     if (generation !== lifecycle || !isNetworkComputer(machine) || deliveryHash(currentEpoch) !== deliveryHash(outgoingEpoch(machine))
+      || admission && !admission.current()
       || (dispatcher ? !dispatcher.isTarget(to.agentId) || !dispatcher.isAvailable(to.agentId) : (!current?.link && !current?.cardLink && !activeAgentLinks(current).length) || current.disabledTools.includes(body.tool))) {
       result = { ...text('The connection was revoked before this call ran.', true), annexDelivery: { state: 'refused', reason: 'authorization_revoked' } };
     } else {
