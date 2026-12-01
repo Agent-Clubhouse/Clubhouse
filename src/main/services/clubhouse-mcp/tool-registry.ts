@@ -38,6 +38,7 @@ import { remoteFederationController } from '../dispatcher-federation';
 import { getDispatcherPresence } from '../dispatcher-presence';
 import { canonical } from '../../../shared/canonical';
 import { getAgentGrantRevision } from '../agent-grants-store';
+import { captureGroupCallRegistration, resetGroupCallRegistrationsForTesting } from '../group-call-registration';
 
 /** The refusal a Dispatcher tool returns for any other agent. */
 export const DISPATCHER_ONLY_MESSAGE = 'Only the Dispatcher can use this tool.';
@@ -1096,6 +1097,7 @@ export async function callTool(
   const remoteGroup = groupLifecycle && typeof args.target_agent_id === 'string' && !!remoteMachineOf(args.target_agent_id)
     && !!template.grant && toolGrantDeclarations(template.grant).some(d => d.target === 'group_members' && d.allowRemote);
   const originalGroup = remoteGroup ? groupProjectRegistry.getSync(binding.targetId) : undefined;
+  const groupRegistrationCurrent = remoteGroup ? captureGroupCallRegistration(binding.targetId) : () => false;
   const groupBasis = originalGroup && canonical([originalGroup.id, originalGroup.host, originalGroup.scope, originalGroup.createdAt]);
   const originalPolicy = remoteGroup && canonical(callerGrants(agentId)), originalRevision = remoteGroup && getAgentGrantRevision(agentId);
   const callerBasis = canonical([originalCaller?.projectPath, originalCaller?.orchestrator, originalCaller?.runtime, originalCaller?.launchAccess]);
@@ -1105,7 +1107,7 @@ export async function callTool(
   const releaseGroupLifetime = remoteGroup ? bindingManager.onChange(changed => {
     if (changed === agentId && (!bindingManager.getBindingsForAgent(agentId).includes(binding) || bindingBasis() !== originalBinding)) bindingRetired = true;
   }) : () => {};
-  const currentGroupSource = () => !bindingRetired && !!originalGroup && groupProjectRegistry.getSync(binding.targetId) === originalGroup
+  const currentGroupSource = () => !bindingRetired && groupRegistrationCurrent() && !!originalGroup
     && canonical([originalGroup.id, originalGroup.host, originalGroup.scope, originalGroup.createdAt]) === groupBasis
     && agentRegistry.get(agentId) === originalCaller && originalCaller?.nonce === originalNonce && mcpCallAccess(agentId, originalCaller?.projectPath) !== 'closed'
     && canonical([originalCaller?.projectPath, originalCaller?.orchestrator, originalCaller?.runtime, originalCaller?.launchAccess]) === callerBasis
@@ -1271,6 +1273,7 @@ export function _annotationCatalogKeysForTesting(): string[] {
 
 /** For testing: clear all registered templates and global tools. */
 export function _resetForTesting(): void {
+  resetGroupCallRegistrationsForTesting();
   handoffParticipantCheck = () => false;
   connectedToDispatcher = () => false;
   toolTemplates.clear();

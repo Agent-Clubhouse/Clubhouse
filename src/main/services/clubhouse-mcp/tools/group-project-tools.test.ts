@@ -223,6 +223,13 @@ describe('GroupProjectTools', () => {
       });
       expect((await resolve('member')).targets.get(declaration)?.[0].notGroupMember).toBe(true);
     });
+    it('retains the same published group lifetime across an unchanged replica object refresh', async () => {
+      vi.mocked(groupProjectHost.resolveMembers).mockImplementationOnce(async () => {
+        await Promise.resolve(); groupProjectRegistry._setForTesting({ ...group, host: { machine: SELF } });
+        return [{ address: `member@${OTHER}`, name: 'Member' }];
+      });
+      expect((await resolve(`member@${OTHER}`)).targets.get(declaration)?.[0].agentId).toBe(`member@${OTHER}`);
+    });
 
     it('leaves ordinary local/no-hook declarations byte-identical without reading membership', async () => {
       const args = { target_agent_id: 'member' }, targets = new Map();

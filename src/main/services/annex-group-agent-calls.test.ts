@@ -7,10 +7,13 @@ import { AsyncLocalStorage } from 'async_hooks';
 const fx = vi.hoisted(() => ({ base: '', group: undefined as any, target: undefined as undefined | { nonce?: string; projectPath: string },
   registration: { pending: false, generation: 1 }, members: [] as { address: string }[], membership: 'original', effects: 0,
   discover: undefined as (() => Promise<void>) | undefined, prepare: undefined as (() => Promise<void>) | undefined,
-  late: undefined as undefined | (() => boolean), queueScope: undefined as undefined | import('async_hooks').AsyncLocalStorage<boolean>, inheritedQueue: undefined as boolean | undefined }));
+  late: undefined as undefined | (() => boolean), queueScope: undefined as undefined | import('async_hooks').AsyncLocalStorage<boolean>, inheritedQueue: undefined as boolean | undefined,
+  nextProject: '/project', nextCwd: '/project', registrationListeners: new Set<() => void>() }));
 vi.mock('electron', () => ({ app: { isPackaged: false, getPath: () => fx.base } }));
 vi.mock('./log-service', () => ({ appLog: vi.fn() }));
-vi.mock('./group-project-registry', () => ({ groupProjectRegistry: { getSync: () => fx.group } }));
+vi.mock('./group-project-registry', () => ({ groupProjectRegistry: { getSync: () => fx.group,
+  onChange: (listener: () => void) => { fx.registrationListeners.add(listener); return () => { fx.registrationListeners.delete(listener); }; },
+} }));
 vi.mock('./group-project-host', () => ({ groupProjectHost: {
   selfMachine: () => 'local', addressOf: (_group: unknown, id: string) => id,
   exclusive: async (_id: string, run: () => Promise<unknown>) => fx.queueScope!.run(true, run),
@@ -25,7 +28,8 @@ vi.mock('./clubhouse-mcp/tools/agent-lifecycle', () => ({
   wakeWiredAgent: vi.fn(async (input: { admission(): boolean; groupWakeRegistration?: import('./group-wake-registration').GroupWakeRegistrationFence }) => {
     fx.inheritedQueue = fx.queueScope?.getStore();
     const { registerGroupWake } = await import('./group-wake-registration');
-    registerGroupWake(input.groupWakeRegistration, () => { fx.target = { ...fx.target, projectPath: '/project' }; return fx.target as never; });
+    const next = { projectPath: fx.nextProject, cwd: fx.nextCwd, orchestrator: 'claude-code', runtime: 'pty' };
+    registerGroupWake(input.groupWakeRegistration, next as never, () => { fx.target = next; return next as never; });
     await fx.prepare?.(); fx.late = input.admission;
     if (!input.admission()) throw new Error('retired before modeled create'); fx.effects++; return { content: [{ type: 'text', text: 'woke' }] };
   }),
@@ -36,6 +40,7 @@ import { _resetGrantRequestsForTesting, listGrantRequests, takeGrantRequest, fin
 import { resetAllSettingsStoresForTests } from './settings-store';
 import type { DurableAgentCall } from './annex-delivery-store';
 import { sleepAgent } from './clubhouse-mcp/tools/agent-lifecycle';
+import { resetGroupCallRegistrationsForTesting } from './group-call-registration';
 
 const machine = Array(16).fill('ab').join(':'), address = `sender@${machine}`;
 const body = (): DurableAgentCall => ({ v: 1, callId: 'original', from: { agentId: 'sender', name: 'Sender' }, to: 'target', tool: 'sleep_agent', args: { force: false }, group: { version: 1, id: 'gp', createdAt: 'original' } });
@@ -46,11 +51,13 @@ async function grants(action: 'agent.sleep' | 'agent.wake', mode: 'allow' | 'ask
   ] }));
 }
 beforeEach(() => {
+  resetGroupCallRegistrationsForTesting(); fx.registrationListeners.clear();
   fx.base = fs.mkdtempSync(path.join(os.tmpdir(), 'group-call-admission-')); fx.effects = 0;
   fx.group = { id: 'gp', name: 'Team', createdAt: 'original', scope: { level: 'app', reach: 'network' } };
   fx.target = { nonce: 'original', projectPath: '/project' }; fx.registration = { pending: false, generation: 1 };
   fx.members = [{ address }, { address: 'target' }]; fx.membership = 'original'; fx.discover = undefined; fx.prepare = undefined; fx.late = undefined;
   fx.queueScope = new AsyncLocalStorage(); fx.inheritedQueue = undefined;
+  fx.nextProject = '/project'; fx.nextCwd = '/project';
   _resetGrantRequestsForTesting();
 });
 afterEach(() => { _resetGrantRequestsForTesting(); resetAllSettingsStoresForTests(); fs.rmSync(fx.base, { recursive: true, force: true }); vi.clearAllMocks(); });
@@ -113,7 +120,7 @@ it.each(['group', 'registration', 'target', 'request', 'policy', 'membership'] a
   const admission = nativeGroupCallReceiver.capture(machine, body(), () => { if (!current) throw new Error('retired'); });
   const result = await admission.run(() => {}); if (result.kind !== 'pending') throw new Error('pending expected');
   takeGrantRequest(result.requestIds[0], true); finishGrantAnswer(result.requestIds[0]);
-  if (kind === 'group') fx.group = { ...fx.group };
+  if (kind === 'group') fx.group = { ...fx.group, createdAt: 'replacement' };
   if (kind === 'registration') fx.registration.generation++;
   if (kind === 'target') fx.target = { ...fx.target };
   if (kind === 'request') current = false;
@@ -142,11 +149,37 @@ it('rejects an unrelated registration replacing the native-owned wake during asy
   fx.prepare = async () => { await Promise.resolve(); fx.target = { ...fx.target!, nonce: 'unrelated replacement' }; };
   await expect(admission.run(() => {})).rejects.toThrow('retired'); expect(fx.effects).toBe(0);
 });
+it.each(['project', 'worktree'])('refuses an unexpected native %s before replacing the original registration', async change => {
+  await grants('agent.wake', 'allow'); const original = fx.target;
+  if (change === 'project') fx.nextProject = '/moved'; else fx.nextCwd = '/other-worktree';
+  const admission = nativeGroupCallReceiver.capture(machine, { ...body(), tool: 'wake_agent', args: {} }, () => {});
+  await expect(admission.run(() => {})).rejects.toThrow('target_moved');
+  expect(fx.target).toBe(original); expect(fx.effects).toBe(0);
+});
+it('allows native nonce initialization on its own registration but refuses an in-place location move before create', async () => {
+  await grants('agent.wake', 'allow');
+  let admission = nativeGroupCallReceiver.capture(machine, { ...body(), tool: 'wake_agent', args: {} }, () => {});
+  fx.prepare = async () => { fx.target!.nonce = 'native MCP nonce'; };
+  expect(await admission.run(() => {})).toMatchObject({ kind: 'completed' }); expect(fx.effects).toBe(1);
+  admission = nativeGroupCallReceiver.capture(machine, { ...body(), callId: 'next', tool: 'wake_agent', args: {} }, () => {});
+  fx.prepare = async () => { fx.target!.projectPath = '/unrelated'; };
+  await expect(admission.run(() => {})).rejects.toThrow('retired'); expect(fx.effects).toBe(1);
+});
 it('ignores a supplied lead/admin assertion and requires the recipient lead grant', async () => {
   await updateAgentGrantChanges(address, () => ({ changes: [{ action: 'agent.sleep', target: { kind: 'group_members' }, mode: 'allow' }] }));
   const input = { ...body(), role: 'lead', groupRole: 'admin' };
   expect(await nativeGroupCallReceiver.capture(machine, input, () => {}).run(() => {})).toMatchObject({ kind: 'refused' });
   expect(fx.effects).toBe(0); expect(listGrantRequests()).toEqual([]);
+});
+it('accepts an unchanged replica refresh but never revives a removed registration with equal metadata', async () => {
+  await grants('agent.sleep', 'allow');
+  const admission = nativeGroupCallReceiver.capture(machine, body(), () => {});
+  const original = fx.group; fx.group = { ...original }; for (const listener of fx.registrationListeners) listener();
+  expect(await admission.run(() => {})).toMatchObject({ kind: 'completed' }); expect(fx.effects).toBe(1);
+  const pending = nativeGroupCallReceiver.capture(machine, { ...body(), callId: 'after-refresh' }, () => {});
+  fx.group = undefined; for (const listener of fx.registrationListeners) listener();
+  fx.group = { ...original }; for (const listener of fx.registrationListeners) listener();
+  expect(() => pending.current()).toThrow(); expect(fx.effects).toBe(1);
 });
 it.each(['mid_turn', 'turn_state_unknown'])('preserves a proven native zero-effect sleep refusal: %s', async reason => {
   await grants('agent.sleep', 'allow');

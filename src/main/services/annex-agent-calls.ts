@@ -1090,8 +1090,10 @@ export async function forwardGroupAgentCall(callerId: string, targetId: string, 
     const original = held;
     original.busy = true;
     const current = () => freshCurrent() && original.current();
-    const authorized = async () => current() && await original.authorize()
-      && (options.authorize === original.authorize || await options.authorize()) && current();
+    const authorized = async () => {
+      try { return current() && await original.authorize() && (options.authorize === original.authorize || await options.authorize()) && current(); }
+      catch { return false; /* telemetry-exempt: unreadable current authorization never permits a send. */ }
+    };
     try {
       try {
         if (!await authorized()) return failure('not_sent', 'authorization_changed');
@@ -1108,7 +1110,16 @@ export async function forwardGroupAgentCall(callerId: string, targetId: string, 
         }, Date.now(), { prepare: async () => { if (!await authorized()) throw new Error('group_call_retired'); }, check: () => { if (!current()) throw new Error('group_call_retired'); } });
       } catch { return failure('not_sent', 'group_admission_unavailable'); }
       try {
-        if (!await authorized()) return failure('not_sent', 'authorization_changed');
+        if (!await authorized()) {
+          const result = failure('not_sent', 'authorization_changed');
+          try {
+            await store.update(file => {
+              const record = file.deliveries.find(record => record.callId === callId && record.payloadHash === hash && record.callerId === callerId);
+              if (record) Object.assign(record, { state: 'refused', reason: 'authorization_changed', result, updatedAt: new Date().toISOString() });
+            });
+          } catch { /* telemetry-exempt: failure to record a proven non-dispatch does not authorize retry. */ }
+          return result;
+        }
         const response = await owner.post(machine, '/api/v1/network/agent-call', body as unknown as Record<string, unknown>);
         if (!current()) return failure('unknown', 'authorization_changed');
         const receipt = receiptOf(response.body, callId), result = (response.body as { result?: McpToolResult } | null)?.result;

@@ -161,6 +161,19 @@ describe('distinct group-intent delivery', () => {
     expect(JSON.parse(textOf(later)).status).toBe('unknown');
     expect(vi.mocked(transport.post).mock.calls.filter(([, route]) => route === '/api/v1/network/agent-call')).toHaveLength(1);
   });
+  it('records a proven non-dispatch if original authorization retires just after the durable sender marker', async () => {
+    const store = createAnnexDeliveryStore('group-before-send.json'); stop(); stop = startFixture(store);
+    vi.spyOn(transport, 'supportsGroupCalls').mockResolvedValue(true);
+    let current = true; const update = store.update.bind(store), dispose = vi.fn();
+    vi.spyOn(store, 'update').mockImplementation(async (...args) => {
+      await update(...args);
+      if (store.get().deliveries.some(record => record.groupCall && record.state === 'indeterminate')) current = false;
+    });
+    const result = JSON.parse(textOf(await forwardGroupAgentCall('here', `there@${OTHER}`, group, 'sleep_agent', {}, { authorize: () => current, current: () => current, dispose })));
+    expect(result).toMatchObject({ status: 'not_sent', error: 'authorization_changed' });
+    expect(getDelivery(result.callId, 'here')).toMatchObject({ state: 'refused', reason: 'authorization_changed' });
+    expect(posts).toEqual([]); expect(dispose).toHaveBeenCalledOnce();
+  });
   it('requires the main-only route witness and rejects forged roles without invoking any runner', async () => {
     const capture = vi.fn(); stop(); stop = startFixture(undefined, { groupReceiver: { capture } });
     expect(await receiveAgentCall(OTHER, groupBody())).toMatchObject({ status: 403, error: 'group_calls_unavailable' });

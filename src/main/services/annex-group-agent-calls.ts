@@ -13,6 +13,7 @@ import { authorizeRemoteGrant, remoteGrantCallerContext } from './remote-grant-a
 import { sleepAgent, wakeWiredAgent, findDurableAgentConfig } from './clubhouse-mcp/tools/agent-lifecycle';
 import { createGroupWakeRegistrationFence } from './group-wake-registration';
 import { AsyncLocalStorage } from 'async_hooks';
+import { captureGroupCallRegistration } from './group-call-registration';
 
 export const GROUP_AGENT_CALL_TOOLS = ['sleep_agent', 'wake_agent'] as const;
 /** Switched on only after the caller/receiver and mixed-version proof is complete. */
@@ -33,11 +34,13 @@ export const nativeGroupCallReceiver: GroupCallReceiver = {
   capture(machine, body, assertOperation) {
     const group = body.group!;
     const original = groupProjectRegistry.getSync(group.id);
+    const registrationCurrent = captureGroupCallRegistration(group.id);
     const basis = canonical([original?.id, original?.host, original?.scope, original?.createdAt]);
     const address = formatAgentAddress({ agentId: body.from.agentId, machine });
     const policy = canonical(callerGrants(address)), revision = getAgentGrantRevision(address);
     const target = agentRegistry.get(body.to), nonce = target?.nonce;
     let expectedTarget = target, ownsRegistration = false;
+    let expectedLocation = canonical([target?.projectPath, target?.cwd]);
     const registration = { ...projectRegistryMutationState() };
     const self = groupProjectHost.selfMachine();
     const approved = new Set<string>();
@@ -45,7 +48,7 @@ export const nativeGroupCallReceiver: GroupCallReceiver = {
     let membership: string | undefined;
     const independent = () => {
       assertOperation();
-      if (!original || original.createdAt !== group.createdAt || groupProjectRegistry.getSync(group.id) !== original
+      if (!registrationCurrent() || !original || original.createdAt !== group.createdAt
         || canonical([original.id, original.host, original.scope, original.createdAt]) !== basis
         || original.scope?.reach !== 'network' || groupProjectHost.selfMachine() !== self
         || canonical(callerGrants(address)) !== policy || getAgentGrantRevision(address) !== revision
@@ -54,7 +57,8 @@ export const nativeGroupCallReceiver: GroupCallReceiver = {
     };
     const current = () => {
       independent();
-      if (agentRegistry.get(body.to) !== expectedTarget || !ownsRegistration && target?.nonce !== nonce) throw new Error('group_call_target_retired');
+      if (agentRegistry.get(body.to) !== expectedTarget || canonical([expectedTarget?.projectPath, expectedTarget?.cwd]) !== expectedLocation
+        || !ownsRegistration && target?.nonce !== nonce) throw new Error('group_call_target_retired');
     };
     current();
     return { current, async run(assertRequest, requestIds) {
@@ -87,6 +91,7 @@ export const nativeGroupCallReceiver: GroupCallReceiver = {
           check();
           const recipientPath = target?.projectPath ?? durable?.projectPath;
           if (!recipientPath) return { kind: 'refused', code: 'group_target_unavailable' };
+          const recipientCwd = target?.cwd || durable?.agentConfig.worktreePath || recipientPath;
           // Role is a host-resolved relation. Lead is its own grant, never a role supplied by a peer.
           const requirements = [
             { action: 'group_project.lead' as const, target: { kind: 'group_project' as const, groupProjectId: group.id, groupRole: 'member' as const } },
@@ -114,11 +119,14 @@ export const nativeGroupCallReceiver: GroupCallReceiver = {
           }
           if (pending.size) return { kind: 'pending', requestIds: [...pending.values()].map(p => p.id), expiresAt: [...pending.values()].map(p => p.expiresAt).sort()[0] };
           check();
-          const groupWakeRegistration = body.tool === 'wake_agent' ? createGroupWakeRegistrationFence(check, record => {
+          const groupWakeRegistration = body.tool === 'wake_agent' ? createGroupWakeRegistrationFence(next => {
+            check();
+            if (next.projectPath !== recipientPath || next.cwd !== recipientCwd) throw new Error('group_call_target_moved');
+          }, record => {
             if (!active) throw new Error('group_call_scope_retired'); independent(); assertRequest();
             if (agentRegistry.get(body.to) !== record || record.projectPath !== recipientPath) throw new Error('group_call_registration_changed');
             // The capability is called synchronously by spawnAgent for this call's own registration.
-            expectedTarget = record; ownsRegistration = true;
+            expectedTarget = record; expectedLocation = canonical([record.projectPath, record.cwd]); ownsRegistration = true;
           }) : undefined;
           const result = await outsideGroupQueue(() => body.tool === 'sleep_agent'
             ? sleepAgent({ callerId: address, targetId: body.to, targetName: body.to, force: body.args.force === true, assertAuthorized: check })

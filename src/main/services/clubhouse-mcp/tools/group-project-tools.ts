@@ -28,6 +28,7 @@ import { toolGrantDeclarations, type ToolGrant } from '../tool-grants';
 import type { ArgTargets } from '../arg-targets';
 import type { GrantCallTarget } from '../../../../shared/agent-grants';
 import { GROUP_AGENT_CALL_ACTIVATED } from '../../annex-group-agent-calls';
+import { captureGroupCallRegistration } from '../../group-call-registration';
 
 const groupFollowUpSchema = {
   group_call_id: { type: 'string', description: 'Only after a known needs_approval reply and the human answer: the original opaque callId. Unknown outcomes must not be resubmitted.' },
@@ -55,11 +56,13 @@ export async function resolveGroupProjectMemberArgs(groupId: string, grant: Tool
   // A known published record is necessary; do not adopt a replacement after I/O.
   const project = groupProjectRegistry.getSync(groupId);
   if (!project) return refuse();
+  const registrationCurrent = captureGroupCallRegistration(groupId);
   const basis = (value: typeof project) => canonical([value?.id, value?.host, value?.scope, value?.createdAt]);
   const original = basis(project), self = groupProjectHost.selfMachine();
   try {
     const members = await groupProjectHost.resolveMembers(groupId);
-    if (groupProjectRegistry.getSync(groupId) !== project || basis(project) !== original || groupProjectHost.selfMachine() !== self) return refuse();
+    const current = groupProjectRegistry.getSync(groupId);
+    if (!registrationCurrent() || !current || basis(current) !== original || groupProjectHost.selfMachine() !== self) return refuse();
     const wanted = groupProjectHost.addressOf(project, reference);
     const matches = members.filter(member => member.address === wanted);
     if (matches.length !== 1) return refuse();

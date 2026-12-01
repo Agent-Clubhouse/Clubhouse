@@ -537,13 +537,9 @@ async function spawnAgentInner(inParams: SpawnAgentParams, facts: SpawnFacts, ma
     }
   });
 
-  const spawnRegistration = registerGroupWake(params.groupWakeRegistration, () => {
-    agentRegistry.register(params.agentId, {
-      projectPath: params.projectPath,
-      cwd: params.cwd,
-      orchestrator: provider.id as OrchestratorId,
-      runtime: 'pty',
-    });
+  const nextRegistration = { projectPath: params.projectPath, cwd: params.cwd, orchestrator: provider.id as OrchestratorId, runtime: 'pty' as const };
+  const spawnRegistration = registerGroupWake(params.groupWakeRegistration, nextRegistration, () => {
+    agentRegistry.register(params.agentId, nextRegistration);
     return agentRegistry.get(params.agentId)!;
   });
   const observeQuickRuntime = (isCurrent: () => boolean) => {
