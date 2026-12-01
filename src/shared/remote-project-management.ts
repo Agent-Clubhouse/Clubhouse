@@ -1,5 +1,8 @@
 import type { ProjectAgentDefaults, LaunchWrapperConfig, McpCatalogEntry, WrapperCatalogSnapshot } from './types';
 import type { ImportStatus } from './project-import';
+/** Leave room for base64 expansion and the remaining fields within the 1 MiB REST body cap. */
+export const REMOTE_PROJECT_ICON_MAX_BYTES = 700 * 1024;
+export const REMOTE_PROJECT_ICON_MAX_DATA_URL_CHARS = Math.ceil(REMOTE_PROJECT_ICON_MAX_BYTES / 3) * 4 + 'data:image/webp;base64,'.length;
 /** Additive REST contract; Annex and MobileCommand versions stay unchanged. */
 export const PROJECT_MANAGEMENT_CAPABILITY = {
   version: 1,
