@@ -1,4 +1,4 @@
-import { render, screen, fireEvent } from '@testing-library/react';
+import { render, screen, fireEvent, waitFor } from '@testing-library/react';
 import { describe, it, expect, beforeEach, vi } from 'vitest';
 import { useAnnexClientStore } from '../../stores/annexClientStore';
 import { useRemoteProjectStore } from '../../stores/remoteProjectStore';
@@ -284,6 +284,20 @@ describe('SatelliteDashboard', () => {
     fireEvent.click(agentRow);
 
     expect(useProjectStore.getState().activeProjectId).toBe('remote||sat-1||p1');
+  });
+
+  it.each(['sleeping', 'running'] as const)('handles host failure and success for a %s agent', async (status) => {
+    const action = vi.fn().mockRejectedValueOnce(new Error('Host refused')).mockResolvedValueOnce(undefined);
+    useAnnexClientStore.setState({ satellites: [makeSatellite()], sendAgentWake: action, sendAgentKill: action });
+    useRemoteProjectStore.setState({ satelliteProjects: { 'sat-1': [makeRemoteProject({ id: 'remote||sat-1||p1' })] }, remoteAgents: {
+      'remote||sat-1||a': { id: 'remote||sat-1||a', projectId: 'remote||sat-1||p1', name: 'Agent', kind: 'durable', status, color: 'blue' },
+    } });
+    render(<SatelliteDashboard activeHostId="sat-1" />);
+    const button = screen.getByTestId(`satellite-action-${status === 'running' ? 'stop' : 'wake'}`);
+    fireEvent.click(button);
+    await waitFor(() => expect(action).toHaveBeenCalledTimes(1));
+    fireEvent.click(button);
+    await waitFor(() => expect(action).toHaveBeenCalledTimes(2));
   });
 
   it('shows wake button for sleeping durable agents', () => {

@@ -19,7 +19,7 @@ function Target({ target, remove }: { target: DeleteAgentReviewTarget; remove: b
 
 export function DeleteAgentsReview({ review }: { review: Review }) {
   return <div className="flex flex-col gap-2" aria-label="Deletion batch review">
-    <p className="text-ctp-subtext1">Allow approves all ready targets together. Refused targets stay. Running agents and quick agents in their worktrees are stopped. This approval expires after 24 hours and must be answered on this computer.</p>
+    <p className="text-ctp-subtext1">Allow approves all ready targets together. Refused targets stay. Running agents and quick agents in their worktrees are stopped. This approval expires after 24 hours.</p>
     <p className="text-ctp-subtext1">Ignored files and work inside untracked nested repositories are not checked and can be deleted even without force. Git can also omit edits hidden by skip-worktree or assume-unchanged flags from the work list. Their flags and contents are fingerprinted to detect later changes, but existing hidden edits are not listed.</p>
     <ol className="flex flex-col gap-3 list-decimal pl-5">
       {review.items.map((item) => <li key={item.index} className="border-b border-surface-0 pb-2">

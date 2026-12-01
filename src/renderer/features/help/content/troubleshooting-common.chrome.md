@@ -8,7 +8,7 @@ Check these in order:
 
 1. **Is the CLI installed?** In **Settings > Agents & CLIs**, a CLI that wasn't found shows **Not found** with its error, and can't be turned on. Install the CLI so it's on your `PATH`, then open that page again to check. **New agent** also warns when the CLI it would run on isn't found.
 2. **Is it turned on?** Check its switch on the same page.
-3. **Is it signed in?** Most providers need an API key or a login. See the provider's own docs.
+3. **Is it signed in?** Most CLIs need an API key or a login. See the CLI's own docs.
 
 ## An agent says Needs you
 

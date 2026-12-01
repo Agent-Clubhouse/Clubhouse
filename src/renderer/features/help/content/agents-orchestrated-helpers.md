@@ -52,7 +52,7 @@ Creating a worktree can take up to a minute on a large repository, so `start_hel
 
 The orchestrator keeps track of its helpers with `list_helpers`, which shows each one's project, status, branch, worktree and uncommitted work. It can pause a helper with `sleep_helper` and resume it with `wake_helper`, with an optional message.
 
-The **Clubhouse helpers** section inside **Orchestration** lists helpers with their status, branch and unsaved work. From there you can open a helper, put it to sleep, wake it, or dispose of it. These are Clubhouse-managed agents, not the provider's **Subagents**, which remain a separate accordion immediately after Orchestration. A sleeping orchestrator shows the same Orchestration card under its wake composer.
+The **Clubhouse helpers** section inside **Orchestration** lists helpers with their status, branch and unsaved work. From there you can open a helper, put it to sleep, wake it, or dispose of it. These are Clubhouse-managed agents, not the CLI's **Subagents**, which remain a separate accordion immediately after Orchestration. A sleeping orchestrator shows the same Orchestration card under its wake composer.
 
 ## Helpers in other projects
 

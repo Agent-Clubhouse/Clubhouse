@@ -13,7 +13,7 @@ export function filterNeedsAttention(
   return agents.filter((a) => {
     if (a.status === 'error') return true;
     const d = detailedStatuses.get(a.id);
-    return d?.state === 'needs_permission' || d?.state === 'tool_error';
+    return d?.state === 'needs_permission' || d?.state === 'waiting_input' || d?.state === 'tool_error';
   });
 }
 

@@ -1,3 +1,4 @@
+import { terminalPromptState } from './terminal-prompt-state';
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import * as http from 'http';
 import { agentRegistry as realRegistry } from './agent-registry';
@@ -160,6 +161,7 @@ describe('hook-server', () => {
 
   afterEach(() => {
     stop();
+    terminalPromptState.clear('agent-1');
   });
 
   describe('the CLI routes (#2598)', () => {
@@ -864,30 +866,44 @@ describe('hook-server', () => {
       );
     });
 
-    it('broadcasts permission_resolved with "ask" on timeout', async () => {
-      mockCreatePermission.mockReturnValue({
-        requestId: 'req-resolved-timeout',
-        decision: Promise.resolve('timeout'),
+    it('keeps a terminal waiting for input when the 110 s hook window returns ask', async () => {
+      realRegistry.register('agent-1', { projectPath: '/my/project', orchestrator: 'claude-code', runtime: 'pty' });
+      let now = Date.now();
+      const clock = vi.spyOn(Date, 'now').mockImplementation(() => now);
+      mockCreatePermission.mockImplementation(() => {
+        now += 110_000;
+        return { requestId: 'req-resolved-timeout', decision: Promise.resolve('timeout') };
       });
       mockResolveOrchestrator.mockResolvedValue({
-        parseHookEvent: vi.fn(() => ({
-          kind: 'permission_request',
-          toolName: 'Bash',
-          toolInput: undefined,
-          message: undefined,
-        })),
+        parseHookEvent: vi.fn(() => ({ kind: 'permission_request', toolName: 'Bash' })),
         toolVerb: vi.fn(() => 'Running command'),
       });
+      try {
+        const response = await postToServerWithBody(port, '/hook/agent-1', {
+          hook_event_name: 'PermissionRequest',
+        }, { 'X-Clubhouse-Nonce': VALID_NONCE });
+        expect(JSON.parse(response.body).hookSpecificOutput.permissionDecision).toBe('ask');
+        expect(terminalPromptState.get('agent-1')).toMatchObject({ state: 'waiting_input', terminalPrompt: { kind: 'permission' } });
+        expect(mockSend).toHaveBeenCalledWith('agent:hook-event', 'agent-1', expect.objectContaining({
+          kind: 'permission_resolved', message: 'ask', terminalPrompt: { state: 'waiting_input', kind: 'permission', label: 'Permission required in terminal' },
+        }));
+        expect(mockEmitHookEvent).toHaveBeenCalledWith('agent-1', expect.objectContaining({ terminalPrompt: expect.objectContaining({ kind: 'permission' }) }));
+      } finally {
+        realRegistry.untrack('agent-1');
+        clock.mockRestore();
+      }
+    });
 
-      await postToServerWithBody(port, '/hook/agent-1', {
-        hook_event_name: 'PermissionRequest',
-      }, { 'X-Clubhouse-Nonce': VALID_NONCE });
-
-      expect(mockSend).toHaveBeenCalledWith(
-        'agent:hook-event',
-        'agent-1',
-        expect.objectContaining({ kind: 'permission_resolved', message: 'ask' }),
-      );
+    it('does not treat withdrawal before the deadline as a CLI prompt', async () => {
+      realRegistry.register('agent-1', { projectPath: '/my/project', orchestrator: 'claude-code', runtime: 'pty' });
+      mockCreatePermission.mockReturnValue({ requestId: 'withdrawn', decision: Promise.resolve('timeout') });
+      mockResolveOrchestrator.mockResolvedValue({
+        parseHookEvent: vi.fn(() => ({ kind: 'permission_request', toolName: 'Bash' })), toolVerb: vi.fn(),
+      });
+      try {
+        await postToServerWithBody(port, '/hook/agent-1', {}, { 'X-Clubhouse-Nonce': VALID_NONCE });
+        expect(terminalPromptState.get('agent-1')).toBeUndefined();
+      } finally { realRegistry.untrack('agent-1'); }
     });
 
     it('broadcasts hook event to renderer before holding for permission', async () => {

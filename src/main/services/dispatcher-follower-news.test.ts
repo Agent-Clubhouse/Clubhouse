@@ -72,8 +72,10 @@ describe('sending news to the lead (#3352)', () => {
     expect(localNewsState().count).toBe(0);
   });
 
-  it('news the lead refuses after it was queued reaches this computer’s chat instead', async () => {
-    h.result = { content: [{ type: 'text', text: 'Queued for Dispatcher on Laptop. delivery_id=call_42. This confirms a durable queue, not model execution.' }] };
+  it.each(['json', 'legacy'] as const)('news the lead refuses after it was queued reaches this computer’s chat instead (%s receipt)', async (format) => {
+    h.result = { content: [{ type: 'text', text: format === 'json'
+      ? JSON.stringify({ status: 'queued', delivery_id: 'call_42', expires_at: '2026-12-08T00:00:00.000Z', message: 'Waiting for delivery.' })
+      : 'Queued for Dispatcher on Laptop. delivery_id=call_42. This confirms a durable queue, not model execution.' }] };
     expect(await forwardNewsToLead(MESSAGE)).toBe(true);
     const notice = { callId: 'call_42', callerId: 'my-controller', targetId: 'lead-controller@laptop', tool: 'send_message', state: 'refused' as const,
       queuedAt: '', updatedAt: '', attempts: 1, reason: 'not_lead' };
@@ -105,10 +107,10 @@ describe('one place for each piece of news (#3352)', () => {
   });
 
   it('forgets news the lead has taken', async () => {
-    h.result = { content: [{ type: 'text', text: 'Queued. delivery_id=call_1. This confirms a durable queue, not model execution.' }] };
+    h.result = { content: [{ type: 'text', text: JSON.stringify({ status: 'queued', delivery_id: 'call_1', message: 'Waiting for delivery.' }) }] };
     await forwardNewsToLead(MESSAGE);
     h.delivered.add('call_1');
-    h.result = { content: [{ type: 'text', text: 'Queued. delivery_id=call_2. This confirms a durable queue, not model execution.' }] };
+    h.result = { content: [{ type: 'text', text: JSON.stringify({ status: 'queued', delivery_id: 'call_2', message: 'Waiting for delivery.' }) }] };
     await forwardNewsToLead(MESSAGE);
     // call_1 was taken, so a late failure for it isn't news any more.
     expect(await newsDeliveryFailed(notice('call_1'))).toBe(false);

@@ -1,6 +1,6 @@
 # Antigravity CLI
 
-Antigravity CLI is Google's `agy` command line agent. Clubhouse runs it in chat, through its Agent Client Protocol (ACP) server, or in a terminal (the CLI view), as you choose for each agent. It is experimental and off by default. It never becomes your default agent provider, and the Dispatcher does not offer it.
+Antigravity CLI is Google's `agy` command line agent. Clubhouse runs it in chat, through its Agent Client Protocol (ACP) server, or in a terminal (the CLI view), as you choose for each agent. It is experimental and off by default. It never becomes your default CLI, and the Dispatcher does not offer it.
 
 This page paraphrases Google's documentation as read on 2026-11-23. Google changes these pages without dated notes, so follow the links when a detail matters to you.
 
@@ -26,7 +26,7 @@ Chat and the CLI view never stand in for each other. If chat can't start, the ag
 
 ## Why headless is not offered
 
-Antigravity has a headless mode, `agy -p`. Google's [FAQ](https://antigravity.google/docs/faq/) says it is for direct scripting and CI, and that wrapping `agy` in third-party coding agents or applications is "not supported under consumer plans". No page we found says what other plans allow. Clubhouse does not use headless mode with Antigravity, so features that run a provider headless, such as a headless quick agent, do not run on it.
+Antigravity has a headless mode, `agy -p`. Google's [FAQ](https://antigravity.google/docs/faq/) says it is for direct scripting and CI, and that wrapping `agy` in third-party coding agents or applications is "not supported under consumer plans". No page we found says what other plans allow. Clubhouse does not use headless mode with Antigravity, so features that run a CLI headless, such as a headless quick agent, do not run on it.
 
 ## Terms and plans
 

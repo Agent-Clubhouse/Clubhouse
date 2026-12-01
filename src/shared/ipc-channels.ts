@@ -561,6 +561,8 @@ export const IPC = {
     HUMAN_ACTIONS: 'annex-client:human-actions',
     FILE_READ: 'annex-client:file-read',
     PTY_SPAWN_SHELL: 'annex-client:pty-spawn-shell',
+    PTY_CLOSE_SHELL: 'annex-client:pty-close-shell',
+    PTY_REATTACH_SHELL: 'annex-client:pty-reattach-shell',
     CLIPBOARD_IMAGE: 'annex-client:clipboard-image',
     GIT_OPERATION: 'annex-client:git-operation',
     CHAT_PAGE: 'annex-client:chat-page',
