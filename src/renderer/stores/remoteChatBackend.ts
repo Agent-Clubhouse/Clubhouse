@@ -7,7 +7,7 @@
  * (transcript, state, pending prompts) and its chat commands, the same pinned
  * routes its phones use. Nothing here ever calls a local `window.clubhouse.chat`.
  */
-import type { ChatEvent, MessageDelivery, PermissionLevel, RuntimeSendResult } from '../../shared/chat';
+import type { PermissionResponseExtras, ChatEvent, MessageDelivery, PermissionLevel, RuntimeSendResult } from '../../shared/chat';
 import { parseNamespacedId, namespacedAgentId } from './remoteProjectStore';
 import { isRemoteSessionHistoryBinding, type RemoteSessionHistoryBinding } from '../../shared/remote-session-history';
 
@@ -54,6 +54,23 @@ export function localizeRemoteEvent(satelliteId: string, event: ChatEvent): Chat
   return { ...event, agentId: namespacedAgentId(satelliteId, event.agentId) } as ChatEvent;
 }
 
+const reviewed = new Map<string, string>();
+const reviewKey = (nsId: string, sessionId: string, requestId: string) => JSON.stringify([nsId, sessionId, requestId]);
+/** Fetch only a pending preview; failure keeps the preview unapprovable. */
+async function completePermission(nsId: string, event: ChatEvent): Promise<ChatEvent> {
+  if (event.type !== 'permission_request' || !('truncated' in event.data)) return event;
+  const target = remoteChatTarget(nsId);
+  if (!target) return event;
+  try {
+    const full = await window.clubhouse.annexClient.chatPage(target.satelliteId, target.agentId, { fullEventSeq: event.seq, sessionId: event.sessionId }) as { event?: ChatEvent; digest?: string };
+    if (!full.event || full.event.type !== event.type || full.event.agentId !== target.agentId || full.event.sessionId !== event.sessionId || full.event.seq !== event.seq || full.event.data.requestId !== event.data.requestId || typeof full.digest !== 'string') return event;
+    const key = reviewKey(nsId, event.sessionId, event.data.requestId);
+    reviewed.delete(key); reviewed.set(key, full.digest);
+    if (reviewed.size > 256) reviewed.delete(reviewed.keys().next().value!);
+    return full.event;
+  } catch { return event; } // telemetry-exempt: original preview stays visible, with no approval controls.
+}
+
 /**
  * The agent's transcript as the satellite has it (newest `tail`, at most 2000),
  * pending prompts included, and whether a chat session is running it now.
@@ -66,6 +83,17 @@ export async function readRemoteTranscript(nsId: string, tail?: number): Promise
   const bySeq = new Map<string, ChatEvent>();
   for (const event of [...(page.events ?? []), ...(page.pendingPermissions ?? []), ...(page.pendingQuestions ?? [])]) {
     bySeq.set(`${event.sessionId}:${event.seq}`, localizeRemoteEvent(target.satelliteId, event));
+  }
+  const pending = new Set<string>();
+  for (const event of [...bySeq.values()].sort((a, b) => a.seq - b.seq)) {
+    if (event.type === 'permission_request') pending.add(event.data.requestId);
+    if (event.type === 'permission_resolved') pending.delete(event.data.requestId);
+  }
+  for (const [key, event] of bySeq) {
+    if (event.type === 'permission_request' && pending.has(event.data.requestId)) {
+      const raw = { ...event, agentId: target.agentId } as ChatEvent;
+      bySeq.set(key, localizeRemoteEvent(target.satelliteId, await completePermission(nsId, raw)));
+    }
   }
   // One session's page (the current one): seq orders it.
   const events = [...bySeq.values()].sort((a, b) => a.seq - b.seq);
@@ -142,8 +170,20 @@ export const remoteChat = {
     const result = await command(nsId, 'chat.queue.remove', { sessionId: needSession(sessionId), messageIds });
     return Array.isArray(result.removed) ? (result.removed as string[]) : [];
   },
-  async respondPermission(nsId: string, sessionId: string | null | undefined, requestId: string, optionId: string, reviewedDigest?: string): Promise<void> {
-    await command(nsId, 'chat.permission', { sessionId: needSession(sessionId), requestId, optionId, ...(reviewedDigest !== undefined && { reviewedDigest }) });
+  async respondPermission(nsId: string, sessionId: string | null | undefined, requestId: string, optionId: string, reviewedDigest?: string, extras?: PermissionResponseExtras): Promise<void> {
+    const digest = reviewedDigest ?? reviewed.get(reviewKey(nsId, needSession(sessionId), requestId));
+    // The local UI builds a complete plan input; only the edited text crosses
+    // Annex. The host reconstructs the rest from its current reviewed request.
+    let wireExtras: { message?: string; updatedInput?: { plan: string } } | undefined;
+    if (extras) {
+      wireExtras = extras.message === undefined ? {} : { message: extras.message };
+      if (extras.updatedInput !== undefined) {
+        const input = extras.updatedInput as { plan?: unknown } | null;
+        if (!input || typeof input !== 'object' || typeof input.plan !== 'string') throw new Error('Only plan text can be edited in a remote approval.');
+        wireExtras.updatedInput = { plan: input.plan };
+      }
+    }
+    await command(nsId, 'chat.permission', { sessionId: needSession(sessionId), requestId, optionId, ...(digest !== undefined && { reviewedDigest: digest }), ...(wireExtras && { extras: wireExtras }) });
   },
   async answerQuestion(nsId: string, sessionId: string | null | undefined, requestId: string, answers: unknown): Promise<void> {
     await command(nsId, 'chat.question', { sessionId: needSession(sessionId), requestId, answers });
