@@ -209,6 +209,10 @@ export function registerAnnexClientHandlers(): void {
       ...(typeof (opts as { limit?: unknown } | undefined)?.limit === 'number' && { limit: (opts as { limit: number }).limit }),
     }),
   ));
+  ipcMain.handle(IPC.ANNEX_CLIENT.MOBILE_READ, withValidatedArgs(
+    [stringArg(), stringArg(), stringArg({ optional: true })],
+    (_event, satelliteId, resource, id) => annexClient.requestMobileRead(satelliteId, resource, id),
+  ));
   ipcMain.handle(IPC.ANNEX_CLIENT.CHAT_COMMAND, withValidatedArgs(
     [stringArg(), objectArg()],
     (_event, satelliteId, command) => annexClient.sendChatCommand(satelliteId, command as Record<string, unknown>),

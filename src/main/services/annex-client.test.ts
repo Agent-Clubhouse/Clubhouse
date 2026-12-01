@@ -1,3 +1,4 @@
+import { MOBILE_COMMAND_TYPES } from '../../shared/mobile-control';
 import { localAnnexClientInfo } from './annex-client-info';
 import { serializeAnnexClientHeader } from '../../shared/annex-client-info';
 import { REMOTE_DETAILS_CARD_IDS, REMOTE_DETAILS_MAX_BYTES, type RemoteAgentDetails, type RemoteDetailsCard } from '../../shared/remote-agent-details';
@@ -5907,14 +5908,44 @@ describe('annex-client', () => {
       expect(requests[1].url).toMatch(/^https:.*\/api\/v1\/mobile\/commands$/);
       expect(annexTls.createPinnedTlsClientOptions).toHaveBeenCalledWith(LOCAL_IDENTITY, { certPem: 'B-CERT', fingerprint: 'B-PIN' });
       expect(https.request).toHaveBeenLastCalledWith(expect.any(String), expect.objectContaining({ pinned: true, method: 'POST' }), expect.any(Function));
-      await expect(annexClient.sendChatCommand(FP, { type: 'grant.answer', requestId: 'gr_connection', answer: 'allow_once' })).rejects.toThrow('Not a chat command');
+      answers.push({ status: 200, body: { status: 'completed', result: { requestId: 'gr_connection' } } });
+      await expect(annexClient.sendChatCommand(FP, { type: 'grant.answer', requestId: 'gr_connection', answer: 'allow_once' })).resolves.toMatchObject({ status: 'completed' });
     });
 
-    it('answers a refusal as its receipt, and refuses anything but a chat command', async () => {
+    it.each(MOBILE_COMMAND_TYPES)('forwards the existing phone command %s and retains host rejection', async (type) => {
+      answers.push({ status: 200, body: { epoch: 'host-epoch' } });
+      answers.push({ status: 200, body: { status: 'completed', result: { type } } });
+      expect(await annexClient.sendChatCommand(FP, { type })).toEqual({ status: 'completed', result: { type } });
+      expect(requests[1]).toMatchObject({ method: 'POST', body: { type, version: 1, epoch: 'host-epoch' } });
+      expect(requests[1].url).toMatch(/\/api\/v1\/mobile\/commands$/);
+      answers.push({ status: 403, body: { status: 'rejected', error: { code: 'authorization_revoked', message: 'No longer permitted' } } });
+      expect(await annexClient.sendChatCommand(FP, { type })).toMatchObject({ status: 'rejected', error: { message: 'No longer permitted' } });
+    });
+
+    it.each([
+      ['agent-settings', 'a/b', '/api/v1/mobile/agents/a%2Fb/settings'],
+      ['create-options', 'p/b', '/api/v1/mobile/projects/p%2Fb/create-options'],
+      ['dispatcher-settings', undefined, '/api/v1/mobile/dispatcher/settings'],
+      ['helper-routing', undefined, '/api/v1/mobile/helper-routing'],
+    ])('reads only the fixed %s phone route and reports refusal', async (resource, id, suffix) => {
+      answers.push({ status: 200, body: { epoch: 'host-epoch', settings: {} } });
+      expect(await annexClient.requestMobileRead(FP, resource!, id)).toMatchObject({ epoch: 'host-epoch' });
+      expect(requests[0]).toMatchObject({ method: 'GET' });
+      expect(requests[0].url.endsWith(suffix!)).toBe(true);
+      answers.push({ status: 403, body: { error: 'authorization_revoked' } });
+      await expect(annexClient.requestMobileRead(FP, resource!, id)).rejects.toThrow('authorization_revoked');
+    });
+
+    it('rejects arbitrary read paths before transport', async () => {
+      await expect(annexClient.requestMobileRead(FP, '/api/v1/secret')).rejects.toThrow('Unsupported remote read');
+      expect(requests).toHaveLength(0);
+    });
+
+    it('answers a refusal as its receipt, and refuses unknown command types', async () => {
       answers.push({ status: 200, body: { epoch: 'ep' } });
       answers.push({ status: 409, body: { status: 'rejected', error: { code: 'session_mismatch' } } });
       expect(await annexClient.sendChatCommand(FP, { type: 'chat.send', agentId: 'a', sessionId: 's', text: 'x' })).toMatchObject({ status: 'rejected' });
-      await expect(annexClient.sendChatCommand(FP, { type: 'agent.delete', agentId: 'a' })).rejects.toThrow(/Not a chat command/);
+      await expect(annexClient.sendChatCommand(FP, { type: 'agent.delete', agentId: 'a' })).rejects.toThrow(/Unsupported remote command/);
     });
   });
 

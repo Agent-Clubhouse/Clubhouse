@@ -572,6 +572,7 @@ export const IPC = {
     CONTROLLER_CHAT_PAGE: 'annex-client:controller-chat-page',
     CONTROLLER_CHAT_SESSIONS: 'annex-client:controller-chat-sessions',
     CHAT_COMMAND: 'annex-client:chat-command',
+    MOBILE_READ: 'annex-client:mobile-read',
     RESPOND_PERMISSION: 'annex-client:respond-permission',
     SESSION_LIST: 'annex-client:session-list',
     SESSION_TRANSCRIPT: 'annex-client:session-transcript',

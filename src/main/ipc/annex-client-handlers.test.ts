@@ -23,6 +23,7 @@ vi.mock('../util/ipc-broadcast', () => ({ broadcastToAllWindows: vi.fn() }));
 
 vi.mock('../services/annex-client', () => ({
   requestAgentSettings: vi.fn(async () => ({ status: 'offline' })),
+  requestMobileRead: vi.fn(async () => ({ settings: {} })),
   requestDispatcherDetails: vi.fn(async () => ({ status: 'offline' })),
   requestControllerChatPage: vi.fn(async () => ({ status: 'offline' })),
   requestControllerChatSessions: vi.fn(async () => ({ status: 'offline' })),
@@ -185,6 +186,14 @@ describe('annex-client-handlers', () => {
     expect(() => handlers.get(IPC.ANNEX_CLIENT.DISPATCHER_DETAILS)!({}, 'FP:HOST', query, 7)).toThrow();
     expect(() => handlers.get(IPC.ANNEX_CLIENT.DISPATCHER_DETAILS)!({}, '')).toThrow();
     expect(() => handlers.get(IPC.ANNEX_CLIENT.DISPATCHER_DETAILS)!({}, 'x'.repeat(241))).toThrow();
+  });
+
+  it('bridges fixed mobile settings reads and propagates host failure', async () => {
+    const handler = handlers.get(IPC.ANNEX_CLIENT.MOBILE_READ)!;
+    await expect(handler({}, 'host', 'agent-settings', 'a')).resolves.toEqual({ settings: {} });
+    expect(annexClient.requestMobileRead).toHaveBeenCalledWith('host', 'agent-settings', 'a');
+    vi.mocked(annexClient.requestMobileRead).mockRejectedValueOnce(new Error('Host refused'));
+    await expect(handler({}, 'host', 'agent-settings', 'a')).rejects.toThrow('Host refused');
   });
 
   it('delegates only a fixed remote Settings read, with bounded ids', async () => {

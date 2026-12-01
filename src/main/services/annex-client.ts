@@ -1,3 +1,4 @@
+import { MOBILE_COMMAND_TYPES } from '../../shared/mobile-control';
 import { receiveRemoteReorder, retireRemoteReorders } from './remote-reorder-commands';
 import { receiveRemoteShellReply, retireRemoteShellRequests } from './remote-shell-commands';
 import { SNAPSHOT_VERSIONS, acceptsSnapshotVersion, snapshotVersionProblem } from '../../shared/annex-snapshot-protocol';
@@ -2946,8 +2947,8 @@ async function satelliteHttpsRequest(
 /** Each connected satellite's command epoch, read from its chat pages or capabilities. */
 const satelliteEpochs = new Map<string, string>();
 
-/** The chat commands a controller may send for a satellite's agent. */
-export const REMOTE_CHAT_COMMANDS = ['chat.send', 'chat.interrupt', 'chat.queue.remove', 'chat.permission', 'chat.question', 'chat.setModel', 'chat.setLevel', 'quick.dismiss'] as const;
+/** Controller desktops use the same existing command surface as phones. */
+export const REMOTE_CHAT_COMMANDS = MOBILE_COMMAND_TYPES;
 
 /** A JSON POST to another machine over the pinned connection (#3064, agent calls and connections). */
 /** Explicit peer report fetch only; local/cache status readers never call this. */
@@ -3280,7 +3281,7 @@ async function currentEpoch(fingerprint: string, fresh = false): Promise<string>
  * restarted) is read again once and the command sent again with a new id.
  */
 export async function sendChatCommand(fingerprint: string, command: Record<string, unknown>, commandId?: string): Promise<unknown> {
-  if (!(REMOTE_CHAT_COMMANDS as readonly unknown[]).includes(command.type)) throw new Error('Not a chat command');
+  if (!(REMOTE_CHAT_COMMANDS as readonly unknown[]).includes(command.type)) throw new Error('Unsupported remote command');
   return postMobileCommand(fingerprint, command, commandId);
 }
 
@@ -3308,6 +3309,31 @@ export async function sendLifecycleCommand(fingerprint: string, command: Record<
   const receipt = await postMobileCommand(fingerprint, command) as import('../../shared/mobile-control').MobileReceipt;
   if (receipt?.status !== 'completed') throw new Error(receipt?.error?.message || receipt?.error?.code || 'The host did not confirm this action. Check the agent before retrying.');
   return receipt.result;
+}
+
+/** Fixed existing phone reads needed for controller editing, never an arbitrary URL proxy. */
+export async function requestMobileRead(fingerprint: string, resource: string, id?: string): Promise<unknown> {
+  let url: string;
+  switch (resource) {
+    case 'agent-settings': if (!id) throw new Error('Agent required'); url = `/api/v1/mobile/agents/${encodeURIComponent(id)}/settings`; break;
+    case 'create-options': if (!id) throw new Error('Project required'); url = `/api/v1/mobile/projects/${encodeURIComponent(id)}/create-options`; break;
+    case 'dispatcher-settings': url = '/api/v1/mobile/dispatcher/settings'; break;
+    case 'helper-routing': url = '/api/v1/mobile/helper-routing'; break;
+    default: throw new Error('Unsupported remote read');
+  }
+  const sat = satelliteFor(fingerprint);
+  if (!sat) throw new Error('The computer is offline. Reconnect and try again.');
+  const current = captureDetailsRead(sat);
+  if (!current || !current()) throw new Error('The computer is offline. Reconnect and try again.');
+  const response = await satelliteJson(sat.fingerprint, 'GET', url, undefined, { maxResponseBytes: 1024 * 1024 });
+  if (!current()) throw new Error('The connection changed. Reload before editing.');
+  if (response.status !== 200) {
+    const error = response.body as { message?: unknown; error?: unknown } | null;
+    throw new Error(typeof error?.message === 'string' ? error.message : typeof error?.error === 'string' ? error.error : `The host refused this read (${response.status}).`);
+  }
+  const epoch = (response.body as { epoch?: unknown } | null)?.epoch;
+  if (typeof epoch === 'string' && epoch) satelliteEpochs.set(fingerprint, epoch);
+  return response.body;
 }
 
 async function postMobileCommand(fingerprint: string, command: Record<string, unknown>, commandId?: string): Promise<unknown> {
