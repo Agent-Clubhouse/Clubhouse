@@ -54,7 +54,7 @@ export function awakeCloseRefusal(preview: Awaited<ReturnType<typeof previewClos
   return {
     status: 'refused', reason: 'agents_awake', preview,
     awakeAgents: preview.agents.filter(a => a.state === 'running').map(({ id, name }) => ({ id, name })),
-    offer: { tool: 'sleep_agent', via: 'call_wire_tool', message: 'Offer to put these agents to sleep using the existing sleep_agent tool, with its normal grants and approval, then retry close_project. Closing never stops agents automatically.' },
+    offer: { tool: 'sleep_agent', via: 'call_wire_tool', message: 'Offer to put these agents to sleep using the existing sleep_agent tool, with its normal grant or required approval, then retry close_project. Closing never stops agents automatically.' },
   };
 }
 
