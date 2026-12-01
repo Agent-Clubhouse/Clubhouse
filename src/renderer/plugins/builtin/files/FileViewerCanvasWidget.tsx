@@ -1,4 +1,5 @@
-import { remoteFiles } from '../../remote-files';
+import { RemoteSaveReconciliation } from '../../RemoteSaveReconciliation';
+import { remoteFiles, remoteSaveNotice } from '../../remote-files';
 // Canvas widget for file viewing — registered as plugin:files:file-viewer.
 // Provides the same file browsing + Monaco editor experience as the
 // built-in canvas FileCanvasView, but delivered through the v0.8 widget API
@@ -61,6 +62,7 @@ export function FileViewerCanvasWidget({ widgetId: _widgetId, api, metadata, onU
   const filePath = metadata.filePath as string | undefined;
 
   const remote = useRemoteProject(projectId);
+  const remoteFileApi = useMemo(() => remote.isRemote && remote.satelliteId && remote.originalProjectId ? remoteFiles(remote.satelliteId, remote.originalProjectId) : undefined, [remote.isRemote, remote.satelliteId, remote.originalProjectId]);
 
   const activeProject = useMemo(
     () => projectId ? projects.find((p) => p.id === projectId) : null,
@@ -105,7 +107,7 @@ export function FileViewerCanvasWidget({ widgetId: _widgetId, api, metadata, onU
     setLoadedFile(null);
     let cancelled = false;
     const read = remote.isRemote && remote.satelliteId && remote.originalProjectId
-      ? api.annex.fileRead(remote.satelliteId, remote.originalProjectId, filePath)
+      ? remoteFileApi!.readFile(filePath)
       : readProjectFile(api, isAppMode, rootPath, filePath);
     read
       .then((content) => { if (!cancelled) setLoadedFile({ key: fileKey, content }); })
@@ -159,7 +161,7 @@ export function FileViewerCanvasWidget({ widgetId: _widgetId, api, metadata, onU
     if (!filePath || !fileKey || (!activeProject && !remote.isRemote) || !currentFile || currentFile.error || currentFile.preview) return;
     try {
       if (remote.isRemote && remote.satelliteId && remote.originalProjectId) {
-        await remoteFiles(remote.satelliteId, remote.originalProjectId).writeFile(filePath, content);
+        await remoteFileApi!.writeFile(filePath, content);
       } else if (isAppMode) {
         await window.clubhouse.file.write(`${rootPath}/${filePath}`, content);
       } else {
@@ -273,6 +275,10 @@ export function FileViewerCanvasWidget({ widgetId: _widgetId, api, metadata, onU
           </span>
         )}
       </div>
+
+      {remote.isRemote && projectId && filePath && <div role="note" className="px-3 py-1 text-xs text-ctp-subtext0">{remoteSaveNotice(projectId, '__remote__', filePath)}</div>}
+
+      {remoteFileApi && filePath && <RemoteSaveReconciliation key={fileKey!} files={remoteFileApi} filePath={filePath} />}
 
       {/* Split panel: tree + content */}
       <div className="flex flex-1 min-h-0">

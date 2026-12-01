@@ -131,6 +131,16 @@ describe('FileViewer', () => {
     expect(window.clubhouse.file.preview).not.toHaveBeenCalled();
   });
 
+  it('keeps the ordinary local text opening limit', async () => {
+    const api = createViewerAPI();
+    vi.mocked(api.files.stat).mockResolvedValue({ size: 2 * 1024 * 1024, isFile: true, isDirectory: false, modifiedAt: 1 });
+    render(<FileViewer api={api} />);
+    selectFile('large-local.txt');
+    expect(await screen.findByText('File too large to display')).toBeInTheDocument();
+    expect(api.files.readFile).not.toHaveBeenCalled();
+    expect(screen.queryByTestId('monaco-editor')).toBeNull();
+  });
+
   it('shows the remote save limit before save and keeps an oversized draft dirty', async () => {
     const api = createViewerAPI();
     api.context.projectId = 'remote||satellite||p1';
@@ -142,12 +152,12 @@ describe('FileViewer', () => {
     render(<FileViewer api={api} />);
     selectFile('draft.ts');
     await waitFor(() => expect(lastOnSave).not.toBeNull());
-    expect(screen.getByRole('note')).toHaveTextContent('512 KiB');
+    expect(screen.getByRole('note')).toHaveTextContent('8 MiB');
     const tab = fileState.getTabByPath('draft.ts')!;
     act(() => fileState.setTabDirty(tab.id, true));
     vi.mocked(window.clubhouse.annexClient.fileOperation).mockClear();
     let result: unknown;
-    await act(async () => { result = await lastOnSave!('x'.repeat(512 * 1024 + 1)); });
+    await act(async () => { result = await lastOnSave!('x'.repeat(8 * 1024 * 1024 + 1)); });
     expect(result).toBe(false);
     expect(window.clubhouse.annexClient.fileOperation).not.toHaveBeenCalled();
     expect(fileState.getTab(tab.id)?.isDirty).toBe(true);

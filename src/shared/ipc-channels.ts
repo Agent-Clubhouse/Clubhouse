@@ -542,6 +542,7 @@ export const IPC = {
     READ_PEER_DIAGNOSTIC_STATUS: 'annex:read-peer-diagnostic-status',
   },
   ANNEX_CLIENT: {
+    UPDATE_RECOVERY: 'annex-client:update-recovery',
     MARKETPLACE: 'annex-client:marketplace',
     GET_APP_SETTINGS: 'annex-client:get-app-settings',
     PATCH_APP_SETTINGS: 'annex-client:patch-app-settings',
@@ -623,6 +624,10 @@ export const IPC = {
     HOST_AVAILABILITY: 'annex-client:host-availability',
     AGENT_HELPER_TEMPLATE: 'annex-client:agent-helper-template',
     STARTUP_STATUS: 'annex-client:startup-status',
+    RELATIONSHIP_VIEW: 'annex-client:relationship-view',
+    RELATIONSHIP_ADMIT: 'annex-client:relationship-admit',
+    RELATIONSHIP_SUBMIT: 'annex-client:relationship-submit',
+    RELATIONSHIP_STATUS: 'annex-client:relationship-status',
     SOUND_PACK_IMPORTS: 'annex-client:sound-pack-imports',
     PAIRING_RECOVERY: 'annex-client:pairing-recovery',
   },

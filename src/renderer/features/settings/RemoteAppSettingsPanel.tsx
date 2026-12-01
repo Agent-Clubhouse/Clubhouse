@@ -1,6 +1,6 @@
 import { AGENT_COLORS } from '../../../shared/name-generator';
 import { useEffect, useRef, useState } from 'react';
-import { REMOTE_APP_SETTING_DEFINITIONS, type RemoteAppSetting, type RemoteAppSettings, type RemoteAppSettingsPatch, type RemoteSettingValue } from '../../../shared/remote-app-settings';
+import { REMOTE_APP_SETTING_DEFINITIONS, remoteAppSettingEffect, type RemoteAppSetting, type RemoteAppSettings, type RemoteAppSettingsPatch, type RemoteSettingValue } from '../../../shared/remote-app-settings';
 import { TelemetryConfirmDialog } from './TelemetryConfirmDialog';
 import { useAnnexClientStore } from '../../stores/annexClientStore';
 import { Toggle } from '../../components/Toggle';
@@ -53,20 +53,21 @@ function SelectedAppSettings({ fingerprint, name, onBusy }: { fingerprint: strin
       setSettings(value);
       if (value.result?.status === 'needs_confirmation') setConfirmation({ patch, result: value.result });
       else if (value.result?.status === 'refused') setError(value.result.message ?? `The host refused this change on ${name}.`);
-    } catch {
+    } catch (failure) {
+      const committed = (failure instanceof Error ? failure.message : String(failure)).includes('app_settings_committed_connection_changed');
       // Read back once, never repeat a write whose reply was lost.
       if (!active.current) return;
       setSettings(null);
-      setError(`The change on ${name} was not confirmed. Reading its current settings; the change will not be retried.`);
+      setError(committed ? `The change was saved on ${name}, then its connection changed. Reading its current settings; the change will not be retried.` : `The change on ${name} was not confirmed. Reading its current settings; the change will not be retried.`);
       try {
         const current = await window.clubhouse.annexClient.getAppSettings(fingerprint);
         if (active.current) {
           setSettings(current);
-          setError(`The change on ${name} was not confirmed. Current settings were read back. No change was retried.`);
+          setError(committed ? `The change was saved on ${name}, then its connection changed. Current settings were read back. No change was retried.` : `The change on ${name} was not confirmed. Current settings were read back. No change was retried.`);
         }
       } catch {
         // telemetry-exempt: the read-back failure stays visible; another write requires a successful GET.
-        if (active.current) setError(`The change on ${name} was not confirmed and its current settings could not be read. Reload before trying again.`);
+        if (active.current) setError(committed ? `The change was saved on ${name}, then its connection changed. Current settings could not be read; reload to inspect them.` : `The change on ${name} was not confirmed and its current settings could not be read. Reload before trying again.`);
       }
     } finally { pending.current = false; if (active.current) { setBusy(false); onBusy(false); } }
   };
@@ -96,6 +97,7 @@ function SelectedAppSettings({ fingerprint, name, onBusy }: { fingerprint: strin
                   <Button kind="danger" disabled={disabled} onClick={() => { void write(row, true); }}>Confirm reset on {name}</Button>
                 </> : <Button kind="danger" disabled={disabled} onClick={() => confirmReset(true)}>Reset Annex on {name}</Button>
                   : <Button disabled={disabled} onClick={() => { void write(row, true); }}>Restart {name}</Button>}
+            {row.writable && remoteAppSettingEffect(row.key) && <span className="text-xs text-ctp-subtext0">{remoteAppSettingEffect(row.key)}</span>}
             {row.source === 'unreadable' && <span role="alert">Recover the unreadable settings on {name} before changing them.</span>}
           </SettingsField>;
         })}

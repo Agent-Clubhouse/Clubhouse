@@ -514,6 +514,14 @@ describe('annex-client', () => {
       expect(options).toMatchObject({ signal: expect.any(AbortSignal), timeoutMs: 10_000, maxResponseBytes: 512 * 1024 });
       expect(https.request).not.toHaveBeenCalled();
     });
+    it('project catalog follow-up preserves the original query and adds only the two opaque IDs on GET', async () => {
+      vi.mocked(annexControl.request).mockResolvedValueOnce({ status: 200, headers: {}, body: Buffer.from('{"result":{"content":[]}}') });
+      await annexClient.requestAgentProjectCatalog(fingerprint, { callerId: 'reader', epoch: { sender: 'source', receiver: 'recipient' }, followUp: { operationId: 'original-operation', requestId: 'original-request' } }, { signal: new AbortController().signal, maxResponseBytes: 512 * 1024 });
+      const [host, input] = vi.mocked(annexControl.request).mock.calls[0];
+      expect(host).toBe(fingerprint); expect(input.method).toBe('GET'); expect(input.body).toBeUndefined();
+      expect(Object.fromEntries(new URL(input.path, 'https://fixture').searchParams)).toEqual({ callerId: 'reader', sender: 'source', receiver: 'recipient', operationId: 'original-operation', requestId: 'original-request' });
+      expect(annexControl.request).toHaveBeenCalledOnce(); expect(https.request).not.toHaveBeenCalled();
+    });
     it('project catalog cancellation never falls back to POST, another host or local reads', async () => {
       const controller = new AbortController();
       vi.mocked(annexControl.request).mockImplementationOnce(async (_host, _input, options) => new Promise((_resolve, reject) => {
@@ -564,6 +572,20 @@ describe('annex-client', () => {
       expect(annexControl.request).toHaveBeenCalledExactlyOnceWith(fingerprint,
         expect.objectContaining({ method: 'PATCH', path: '/api/v1/app/settings', body: JSON.stringify(patch) }), expect.any(Object));
       expect(https.request).not.toHaveBeenCalled();
+    });
+
+    it('#4059 keeps a committed connection change distinct and never retries it', async () => {
+      vi.mocked(annexControl.request).mockResolvedValueOnce({ status: 409, headers: {}, body: Buffer.from(JSON.stringify({ error: 'settings_committed_connection_changed', committed: true })) });
+      const patch = { version: 1 as const, expectedRevision: 'a'.repeat(64), richChatContent: false };
+      await expect(annexClient.requestAppSettings(fingerprint, patch)).rejects.toThrow('app_settings_committed_connection_changed');
+      expect(annexControl.request).toHaveBeenCalledOnce();
+      expect(https.request).not.toHaveBeenCalled();
+    });
+
+    it('#4059 reads compatible known controls from a newer host without exposing its unknown controls', async () => {
+      const view = { version: 1, revision: 'a'.repeat(64), richChatContent: { stored: false, effective: false, source: 'saved' }, startup: { safeMode: false }, catalog: [{ key: 'newer.control', revision: 'a'.repeat(64) }] };
+      vi.mocked(annexControl.request).mockResolvedValueOnce({ status: 200, headers: {}, body: Buffer.from(JSON.stringify(view)) });
+      expect(await annexClient.requestAppSettings(fingerprint)).toEqual({ ...view, catalog: [] });
     });
 
     it('#4005 refuses unsupported or malformed app settings without falling back locally', async () => {
@@ -824,6 +846,63 @@ describe('annex-client', () => {
     });
 
     describe('reverse Details admission', () => {
+      describe('pinned relationship controller transport', () => {
+        const admission = { version: 1 as const, epoch: 'relationship-epoch', id: 'intent', expiresAt: 1000, token: 'original-ticket' };
+        const capability = { version: 1, feature: 'relationship-controls', epoch: admission.epoch };
+        it('uses the selected pinned direct endpoint for capability and the single reviewed POST', async () => {
+          annexClient._addConnectedSatelliteForTesting(fingerprint);
+          const calls: Array<{ url: string; options: https.RequestOptions; body: string }> = [];
+          vi.mocked(https.request).mockImplementation(((url: string, options: https.RequestOptions, callback: (res: unknown) => void) => {
+            const call = { url, options, body: '' }; calls.push(call);
+            const request = Object.assign(new EventEmitter(), { setTimeout: vi.fn(), destroy: vi.fn(), write: (bytes: string) => { call.body += bytes; },
+              end: () => {
+                const response = Object.assign(new EventEmitter(), { statusCode: 200, headers: {} });
+                callback(response);
+                response.emit('data', Buffer.from(JSON.stringify(options.method === 'POST' ? { state: 'completed', changed: true } : capability)));
+                response.emit('end');
+              } });
+            return request;
+          }) as never);
+          expect(await annexClient.requestRelationshipSubmit(fingerprint, admission)).toEqual({ state: 'completed', changed: true });
+          expect(calls.map(call => call.options.method)).toEqual(['GET', 'POST']);
+          expect(calls[0].url).toContain('/api/v1/relationships/capabilities');
+          expect(calls[1].body).toBe(JSON.stringify({ admission }));
+          expect(calls[1].options).toMatchObject({ pinned: true });
+          expect(annexTls.createPinnedTlsClientOptions).toHaveBeenCalledWith(LOCAL_IDENTITY, { fingerprint: 'remaining-pin', certPem: 'remaining-certificate' });
+          expect(annexControl.request).not.toHaveBeenCalled();
+        });
+        it('submits once on the selected accepted reverse link and queries the original receipt with GET only', async () => {
+          vi.mocked(annexControl.request)
+            .mockResolvedValueOnce({ status: 200, headers: {}, body: Buffer.from(JSON.stringify(capability)) })
+            .mockResolvedValueOnce({ status: 202, headers: {}, body: Buffer.from('{"state":"pending"}') })
+            .mockResolvedValueOnce({ status: 200, headers: {}, body: Buffer.from('{"state":"unknown"}') });
+          expect(await annexClient.requestRelationshipSubmit(fingerprint, admission)).toEqual({ state: 'pending' });
+          expect(await annexClient.requestRelationshipStatus(fingerprint, admission)).toEqual({ state: 'unknown' });
+          expect(annexControl.request).toHaveBeenCalledTimes(3);
+          expect(annexControl.request).toHaveBeenNthCalledWith(2, fingerprint,
+            expect.objectContaining({ method: 'POST', path: '/api/v1/relationships/operations', body: JSON.stringify({ admission }) }),
+            expect.objectContaining({ maxResponseBytes: 2 * 1024 * 1024, timeoutMs: 10_000, signal: expect.any(AbortSignal) }));
+          expect(vi.mocked(annexControl.request).mock.calls[2][1]).toMatchObject({ method: 'GET', path: expect.stringContaining('/operations/intent?') });
+          expect(https.request).not.toHaveBeenCalled(); expect(https.get).not.toHaveBeenCalled();
+        });
+        it('retires the original reverse epoch during capability I/O without a mutation', async () => {
+          vi.mocked(annexControl.request).mockImplementationOnce(async () => {
+            epoch++; devicesChanged();
+            return { status: 200, headers: {}, body: Buffer.from(JSON.stringify(capability)) };
+          });
+          await expect(annexClient.requestRelationshipSubmit(fingerprint, admission)).rejects.toThrow();
+          expect(annexControl.request).toHaveBeenCalledOnce(); expect(https.request).not.toHaveBeenCalled();
+        });
+        it('does not retry a lost reverse submission or send a legacy operation', async () => {
+          vi.mocked(annexControl.request)
+            .mockResolvedValueOnce({ status: 200, headers: {}, body: Buffer.from(JSON.stringify(capability)) })
+            .mockRejectedValueOnce(new Error('connection_lost_after_submission'));
+          await expect(annexClient.requestRelationshipSubmit(fingerprint, admission)).rejects.toThrow();
+          expect(annexControl.request).toHaveBeenCalledTimes(2);
+          expect(vi.mocked(annexControl.request).mock.calls.filter(([, request]) => request.method === 'POST')).toHaveLength(1);
+          expect(https.request).not.toHaveBeenCalled();
+        });
+      });
       const agentId = 'details /agent';
       const details = (): RemoteAgentDetails => ({
         version: 1, agentId, readOnly: true, readAt: 1, providerId: 'test', running: false,
@@ -2106,6 +2185,83 @@ describe('annex-client', () => {
       messageHandler!(JSON.stringify({ type: 'snapshot', payload: { ...accepted, lastSeq: 99 } }));
       expect(annexClient.getSatellite(FINGERPRINT)?.snapshot?.lastSeq).toBe(7);
     });
+  });
+
+  it('retains pinned update recovery after disjoint snapshots without admitting ordinary commands or unrelated approvals', async () => {
+    const fingerprint = 'RECOVERY:HOST';
+    annexClient.startClient();
+    vi.mocked(annexPeers.getPeer).mockReturnValue({ fingerprint, alias: 'Host', publicKey: 'key', role: 'satellite', pairedAt: '', lastSeen: '' } as never);
+    annexClient._addConnectedSatelliteForTesting(fingerprint);
+    annexClient._receiveSatelliteMessageForTesting(fingerprint, { type: 'snapshot:incompatible', payload: { min: 99, max: 99 } });
+    expect(annexClient.getSatellite(fingerprint)?.state).toBe('disconnected');
+    const posts: Record<string, unknown>[] = [];
+    const state = { version: 1, epoch: 'recovery-epoch', machine: { fingerprint, name: 'Host' }, snapshotVersions: { min: 99, max: 99 },
+      update: { state: 'ready', currentVersion: '1', availableVersion: '2' },
+      approval: { requestId: 'update-only', version: '2', workingAgents: [], expiresAt: '2099-01-01', answers: ['allow_once', 'decline'] } };
+    vi.mocked(https.request).mockImplementation(((url: string, options: { method: string }, cb: (res: unknown) => void) => {
+      const req = new EventEmitter() as any;
+      let body = '';
+      req.write = (chunk: string) => { body += chunk; };
+      req.destroy = vi.fn();
+      req.end = () => {
+        if (options.method === 'POST') posts.push(JSON.parse(body));
+        const res = new EventEmitter() as any;
+        res.statusCode = 200; res.headers = {};
+        cb(res);
+        res.emit('data', Buffer.from(JSON.stringify(options.method === 'GET' ? state : { status: 'completed' })));
+        res.emit('end');
+      };
+      return req;
+    }) as never);
+    expect(await annexClient.requestUpdateRecovery(fingerprint)).toMatchObject({ snapshotVersions: { min: 99, max: 99 } });
+    await annexClient.requestUpdateRecovery(fingerprint, { kind: 'request' });
+    await annexClient.requestUpdateRecovery(fingerprint, { kind: 'answer', requestId: 'update-only', choice: 'allow_once', updateMode: 'when_idle' });
+    expect(posts.map((p) => p.type)).toEqual(['app.update.request', 'grant.answer']);
+    expect(posts[1]).toMatchObject({ requestId: 'update-only', updateMode: 'when_idle' });
+    await expect(annexClient.requestUpdateRecovery(fingerprint, { kind: 'answer', requestId: 'other-grant', choice: 'decline' })).rejects.toThrow('expired or changed');
+    await expect(annexClient.postToMachine(fingerprint, '/api/v1/mobile/commands', { type: 'agent.start' })).rejects.toThrow('not connected');
+    expect(posts).toHaveLength(2);
+    vi.mocked(annexPeers.getPeer).mockReturnValue(undefined);
+    await expect(annexClient.requestUpdateRecovery(fingerprint)).rejects.toThrow();
+  });
+
+  it.each(['lost restart read', 'http refusal', 'non-JSON receipt'])('reports a confirmed restart honestly and handles %s', async (scenario) => {
+    const fingerprint = 'RECOVERY:RESULT';
+    annexClient.startClient();
+    vi.mocked(annexPeers.getPeer).mockReturnValue({ fingerprint, alias: 'Host', publicKey: 'key', role: 'satellite', pairedAt: '', lastSeen: '' } as never);
+    annexClient._addConnectedSatelliteForTesting(fingerprint);
+    annexClient._receiveSatelliteMessageForTesting(fingerprint, { type: 'snapshot:incompatible', payload: { min: 99, max: 99 } });
+    const state = { version: 1, epoch: 'epoch', machine: { fingerprint, name: 'Host' }, snapshotVersions: { min: 99, max: 99 },
+      update: { state: 'ready', currentVersion: '1', availableVersion: '2', request: null },
+      approval: { requestId: 'update', version: '2', workingAgents: [], expiresAt: '2099-01-01', answers: ['allow_once'] } };
+    let reads = 0;
+    const posts: Record<string, unknown>[] = [];
+    vi.mocked(https.request).mockImplementation(((_url: string, options: { method: string }, cb: (res: unknown) => void) => {
+      const req = new EventEmitter() as any;
+      let body = '';
+      req.write = (chunk: string) => { body += chunk; }; req.destroy = vi.fn();
+      req.end = () => {
+        const post = options.method === 'POST';
+        if (post) posts.push(JSON.parse(body)); else reads++;
+        const res = new EventEmitter() as any;
+        res.statusCode = post && scenario === 'http refusal' ? 403 : !post && reads > 1 ? 503 : 200;
+        res.headers = {};
+        cb(res);
+        res.emit('data', Buffer.from(post ? scenario === 'lost restart read' ? JSON.stringify({ status: 'completed' }) : '<html>Unavailable</html>' : JSON.stringify(state)));
+        res.emit('end');
+      };
+      return req;
+    }) as never);
+    const outcome = annexClient.requestUpdateRecovery(fingerprint, { kind: 'answer', requestId: 'update', choice: 'allow_once', updateMode: 'now' });
+    if (scenario === 'lost restart read') {
+      expect(await outcome).toMatchObject({ approval: null, update: { reason: 'Update approved; host is restarting.', request: { requestId: 'update', state: 'restarting' } } });
+      expect(reads).toBe(2);
+    } else {
+      await expect(outcome).rejects.toThrow(scenario === 'http refusal' ? 'refused update access' : 'unreadable update response');
+      expect(reads).toBe(1);
+    }
+    expect(posts).toHaveLength(1);
+    expect(posts[0]).toMatchObject({ type: 'grant.answer', requestId: 'update', updateMode: 'now' });
   });
 
   // ---- mTLS reconnection ----
