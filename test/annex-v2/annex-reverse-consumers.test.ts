@@ -181,8 +181,9 @@ it('preserves binary bytes through one forward and retires the whole owned consu
     await vi.waitFor(() => expect(requester.headless.getSize(terminalId)).toBeDefined());
     const pending = requester.client.requestFileTree(peerA.fingerprint, 'p');
     await vi.waitFor(() => expect(pendingRead).toBeDefined());
+    const retired = expect(pending).rejects.toMatchObject({ code: 'transport_unavailable', indeterminate: false });
     requester.client.stopClient();
-    await pending;
+    await retired;
     await vi.waitFor(() => {
       expect(pendingRead?.aborted).toBe(true);
       expect(inFlight.size).toBe(0);
