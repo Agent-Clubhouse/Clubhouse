@@ -10,7 +10,8 @@ import type { Agent, Project } from '../../../shared/types';
 import type { BranchChanges } from '../../../shared/git-branch';
 import { useAgentStore } from '../../stores/agentStore';
 import { useUIStore } from '../../stores/uiStore';
-import { isRemoteProjectId } from '../../stores/remoteProjectStore';
+import { createReviewGit } from '../../features/agents/review/review-git';
+import { useRemoteProjectStore, isRemoteProjectId } from '../../stores/remoteProjectStore';
 import { AgentAvatar } from '../../features/agents/AgentAvatar';
 import { agentDot, isMidTurn, StatusDot } from '../../features/agents/agent-status';
 import { useAgentStatuses } from '../../features/agents/agent-status-store';
@@ -21,9 +22,10 @@ import { useBranchChanges } from '../../features/agents/details/AgentDetails';
 /** Agents with their own worktree: the ones that have a branch to compare. */
 function useBranchAgents(projectId: string): Agent[] {
   const agents = useAgentStore((s) => s.agents);
+  const remoteAgents = useRemoteProjectStore((s) => s.remoteAgents);
   return useMemo(
-    () => Object.values(agents).filter((a) => a.projectId === projectId && a.kind === 'durable' && !!a.worktreePath).sort((a, b) => a.name.localeCompare(b.name)),
-    [agents, projectId],
+    () => Object.values(isRemoteProjectId(projectId) ? remoteAgents : agents).filter((a) => a.projectId === projectId && a.kind === 'durable' && !!a.worktreePath).sort((a, b) => a.name.localeCompare(b.name)),
+    [agents, remoteAgents, projectId],
   );
 }
 
@@ -68,7 +70,7 @@ function useAgentBranches(agents: Agent[], refreshKey: unknown): Record<string, 
     void runLimited(agents.filter((a) => a.worktreePath).map((a) => async () => {
       if (cancelled) return;
       try {
-        const r = await window.clubhouse.git.branchChanges(a.worktreePath!, undefined, true);
+        const r = await createReviewGit(a.worktreePath!, a.projectId, a.id).branchChanges(undefined, true);
         if (!cancelled) setById((s) => ({ ...s, [a.id]: r }));
       } catch {
         // telemetry-exempt: that agent's row says its branch couldn't be read.
@@ -165,13 +167,12 @@ export function AgentBranches({ project, refreshKey }: { project: Project; refre
 export function ProjectHome({ project, overview }: { project: Project; overview: ReactNode }) {
   const [view, setView] = useState<'overview' | 'changes'>('overview');
   useEffect(() => { setView('overview'); }, [project.id]);
-  const remote = isRemoteProjectId(project.id);
   return (
     <div className="h-full flex flex-col min-h-0 bg-ctp-base">
       <div className="h-8 flex-shrink-0 flex items-center gap-2 pl-3.5 pr-1.5 border-b border-surface-0 text-xs text-ctp-overlay1" data-testid="project-page-bar">
         <span className="text-ctp-text truncate">{project.displayName || project.name}</span>
         <span className="truncate">project root</span>
-        {!remote && (
+        {(
           <span className="ml-auto inline-flex gap-0.5 p-0.5 rounded-[7px] bg-ctp-crust" role="radiogroup" aria-label="Project view">
             {(['overview', 'changes'] as const).map((v) => (
               <button
@@ -189,7 +190,7 @@ export function ProjectHome({ project, overview }: { project: Project; overview:
           </span>
         )}
       </div>
-      <div className="flex-1 min-h-0 flex flex-col">{view === 'changes' && !remote ? <ProjectChanges project={project} /> : overview}</div>
+      <div className="flex-1 min-h-0 flex flex-col">{view === 'changes' ? <ProjectChanges project={project} /> : overview}</div>
     </div>
   );
 }
@@ -197,10 +198,11 @@ export function ProjectHome({ project, overview }: { project: Project; overview:
 export function ProjectChanges({ project }: { project: Project }) {
   const [tick, setTick] = useState(0);
   // Re-read after a commit, stage or discard here, so the header stays right.
-  const branch = useBranchChanges(project.path, tick);
+  const branch = useBranchChanges(isRemoteProjectId(project.id) ? undefined : project.path, tick);
   return (
     <ChangesReview
       agentName={project.displayName || project.name}
+      projectId={project.id}
       cwd={project.path}
       branch={branch}
       onChanged={() => setTick((t) => t + 1)}

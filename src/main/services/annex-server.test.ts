@@ -10670,6 +10670,31 @@ describe('annex-server', () => {
       return { incoming, outgoing };
     }
 
+    it('#4001 selected Git routes use the registered target and refuse stale selection', async () => {
+      const folder = await fsp.mkdtemp(path.join(os.tmpdir(), 'annex-selected-git-'));
+      try {
+        vi.mocked(projectStore.list).mockReturnValue([PROJECT] as any);
+        vi.mocked(agentConfigModule.listDurable).mockResolvedValue([{ id: 'selected', worktreePath: folder }] as any);
+        const worktrees = vi.spyOn(gitService, 'listWorktrees').mockResolvedValue([{ path: folder }] as any);
+        const info = vi.spyOn(gitService, 'getGitInfo').mockResolvedValue({ branch: 'selected', status: [] } as any);
+        const stage = vi.spyOn(gitService, 'stage').mockResolvedValue({ ok: true });
+        const branch = vi.spyOn(gitService, 'getBranchChanges').mockResolvedValue({ available: true, files: [] });
+        await startAndPair();
+        const { ask } = targetLink();
+        const target = { agentId: 'selected', expectedWorktreePath: folder };
+        const qs = new URLSearchParams(target);
+        expect(await ask('GET', `/api/v1/projects/${PROJECT.id}/git/info?${qs}`)).toMatchObject({ status: 200, body: { branch: 'selected' } });
+        expect(info).toHaveBeenCalledWith(folder);
+        expect(await ask('GET', `/api/v1/projects/${PROJECT.id}/git/branch-changes?${qs}&counts=true`)).toMatchObject({ status: 200 });
+        expect(branch).toHaveBeenCalledWith(folder, undefined, true);
+        expect(await ask('POST', `/api/v1/projects/${PROJECT.id}/git/stage`, { ...target, path: 'agent.txt' })).toMatchObject({ status: 200, body: { ok: true } });
+        expect(stage).toHaveBeenCalledExactlyOnceWith(folder, 'agent.txt');
+        expect(await ask('POST', `/api/v1/projects/${PROJECT.id}/git/stage`, { ...target, expectedWorktreePath: '/stale', path: 'root.txt' })).toMatchObject({ status: 409, body: { error: 'git_target_changed' } });
+        expect(stage).toHaveBeenCalledTimes(1);
+        worktrees.mockRestore(); info.mockRestore(); stage.mockRestore(); branch.mockRestore();
+      } finally { await fsp.rm(folder, { recursive: true, force: true }); }
+    });
+
     it.each([9 * 1024 * 1024, 32 * 1024 * 1024, 32 * 1024 * 1024 + 1])('GET Git diff envelope real target dispatch preserves the finite boundary at %i bytes', async (size) => {
       await startAndPair();
       const link = await bulkLink();

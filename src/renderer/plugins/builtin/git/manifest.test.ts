@@ -25,11 +25,11 @@ describe('git plugin manifest', () => {
     expect(manifest.permissions).toEqual(
       expect.arrayContaining(['git', 'files', 'commands', 'notifications', 'storage', 'canvas', 'projects']),
     );
-    expect(manifest.permissions).toHaveLength(7);
+    expect(manifest.permissions).toHaveLength(8);
   });
 
-  it('does not declare annex permission', () => {
-    expect(manifest.permissions).not.toContain('annex');
+  it('declares remote Git support', () => {
+    expect(manifest.permissions).toContain('annex');
   });
 
   it('contributes tab.title', () => {
@@ -44,7 +44,7 @@ describe('git plugin manifest', () => {
     expect(widget.id).toBe('git-status');
     expect(widget.label).toBe('Git Diff');
     expect(widget.defaultSize).toEqual({ width: 700, height: 500 });
-    expect(widget.metadataKeys).toEqual(['projectId', 'worktreePath']);
+    expect(widget.metadataKeys).toEqual(['projectId', 'worktreePath', 'agentId']);
   });
 
   it('contributes help topics', () => {

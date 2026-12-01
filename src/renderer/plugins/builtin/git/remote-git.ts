@@ -29,13 +29,16 @@ export interface RemoteGitOps {
  * Create a git operations object that routes to the appropriate backend
  * based on whether the project is local or remote.
  */
-export function createGitOps(projectPath: string, projectId?: string): RemoteGitOps {
+export function createGitOps(projectPath: string, projectId?: string, agentId?: string): RemoteGitOps {
   if (projectId && isRemoteProjectId(projectId)) {
     const parsed = parseNamespacedId(projectId);
     if (!parsed) throw new Error('Invalid remote project ID');
     const { satelliteId, agentId: origProjectId } = parsed;
+    const selected = agentId ? parseNamespacedId(agentId) : null;
+    if (agentId && (!selected || selected.satelliteId !== satelliteId)) throw new Error('Git agent belongs to another host');
+    const target = selected ? { agentId: selected.agentId, expectedWorktreePath: projectPath } : {};
     const git = (operation: string, extra?: Record<string, unknown>) =>
-      window.clubhouse.annexClient.gitOperation(satelliteId, origProjectId, { operation, ...extra });
+      window.clubhouse.annexClient.gitOperation(satelliteId, origProjectId, { operation, ...target, ...extra });
 
     return {
       info: () => git('info'),
