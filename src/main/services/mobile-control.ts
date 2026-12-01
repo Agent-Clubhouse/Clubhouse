@@ -166,6 +166,8 @@ interface Entry {
   expires: number;
   firstResponse: Promise<MobileResponse>;
   latest: MobileResponse;
+  /** Host-only effective human pairing lifetime; only v2 quick-start receipts use it. */
+  humanPairing?: string;
 }
 export const MOBILE_COMMAND_WAIT_MS = 15_000;
 export const MOBILE_COMMAND_TTL_MS = 60 * 60 * 1000;
@@ -180,18 +182,18 @@ export class MobileCommandService {
     return { statusCode, body: { version: 1, epoch: this.epoch, commandId, status: 'rejected', error: { code, message: code } } };
   }
   /** Read-only lookup never starts or repeats a command, even after expiry. */
-  lookup(principal: string | undefined, epoch: string | null, commandId: string | null, pairing?: string): MobileResponse {
+  lookup(principal: string | undefined, epoch: string | null, commandId: string | null, pairing?: string, humanPairing?: string): MobileResponse {
     if (!principal) return this.reject('client_certificate_required', 403);
     if (!text(commandId, 128) || !text(epoch, 128)) return this.reject('invalid_receipt', 400);
     if (epoch !== this.epoch) return this.reject('epoch_mismatch', 409, commandId);
     const entry = this.entries.get(JSON.stringify([principal, commandId]));
-    if (!entry || entry.pairing !== pairing || entry.expires <= this.now()) return this.reject('receipt_unknown', 404, commandId);
+    if (!entry || entry.pairing !== pairing || entry.humanPairing !== undefined && entry.humanPairing !== humanPairing || entry.expires <= this.now()) return this.reject('receipt_unknown', 404, commandId);
     // Only disposition is returned here. Detailed results belong to the original request.
     const { status } = entry.latest.body;
     return { statusCode: status === 'pending' ? 202 : 200, body: { version: 1, commandId, epoch, status } };
   }
   /** `surface` is the controlling device's kind for the audit: `mobile` for a phone, `annex_desktop` for another computer. */
-  async execute(principal: string | undefined, input: unknown, run: (command: MobileCommand) => Promise<unknown>, surface: SettingsAuditSurface = 'mobile', pairing?: string): Promise<MobileResponse> {
+  async execute(principal: string | undefined, input: unknown, run: (command: MobileCommand) => Promise<unknown>, surface: SettingsAuditSurface = 'mobile', pairing?: string, humanPairing?: string): Promise<MobileResponse> {
     // Enforced again here even if a new transport forgets its gate.
     if (!principal) return this.reject('client_certificate_required', 403);
     let command: MobileCommand;
@@ -199,12 +201,15 @@ export class MobileCommandService {
     catch (e) { // telemetry-exempt: bounded validation errors are returned to the caller, with no content logged.
       const err = e as MobileControlError; return this.reject(err.code, err.statusCode); }
     if (command.epoch !== this.epoch) return this.reject('epoch_mismatch', 409, command.commandId);
+    const quickV2 = command.type === 'agent.spawn' && command.contractVersion === 2;
+    if (quickV2 && !humanPairing) return this.reject('authorization_revoked', 403, command.commandId);
+    const lifetime = quickV2 ? humanPairing : undefined;
     for (const [key, entry] of this.entries) if (entry.expires <= this.now()) this.entries.delete(key);
     const key = JSON.stringify([principal, command.commandId]);
     const fingerprint = createHash('sha256').update(canonical(command)).digest('hex');
     const existing = this.entries.get(key);
     if (existing) {
-      if (existing.pairing !== pairing) return this.reject('command_scope_changed', 409, command.commandId);
+      if (existing.pairing !== pairing || existing.humanPairing !== lifetime) return this.reject('command_scope_changed', 409, command.commandId);
       if (existing.fingerprint !== fingerprint) return this.reject('command_conflict', 409, command.commandId);
       return existing.latest.body.status === 'pending' ? existing.firstResponse : existing.latest;
     }
@@ -237,7 +242,7 @@ export class MobileCommandService {
         resolve(final);
       });
     });
-    const entry: Entry = { fingerprint, pairing, expires: Infinity, firstResponse, latest: pending };
+    const entry: Entry = { fingerprint, pairing, ...(lifetime && { humanPairing: lifetime }), expires: Infinity, firstResponse, latest: pending };
     this.entries.set(key, entry);
     return firstResponse;
   }

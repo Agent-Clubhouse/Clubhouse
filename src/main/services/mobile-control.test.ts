@@ -632,3 +632,36 @@ describe('restart command intent', () => {
     expect((await service.execute('desktop', { ...input, scope: 'work' }, run)).body).toMatchObject({ error: { code: 'command_conflict' } });
   });
 });
+
+
+describe('PHONE11 host-only receipt lifetime', () => {
+  it('isolates pending/completed v2 receipts and duplicate intent from an equal-scalar replacement', async () => {
+    const service = new MobileCommandService();
+    const input = { version: 1, epoch: service.epoch, commandId: 'same-intent', type: 'agent.spawn', contractVersion: 2, projectId: 'p', prompt: 'Synthetic' };
+    let release!: () => void;
+    const run = vi.fn(async () => { await new Promise<void>(resolve => { release = resolve; }); return { agentId: 'private-result' }; });
+    const original = service.execute('human', input, run, 'mobile', 'same-scalars', 'original-lifetime');
+    await vi.waitFor(() => expect(release).toBeTypeOf('function'));
+    expect(service.lookup('human', service.epoch, input.commandId, 'same-scalars', 'original-lifetime').body.status).toBe('pending');
+    for (const key of [undefined, 'replacement-lifetime']) {
+      expect(service.lookup('human', service.epoch, input.commandId, 'same-scalars', key).body.error?.code).toBe('receipt_unknown');
+      expect((await service.execute('human', input, run, 'mobile', 'same-scalars', key)).body.status).toBe('rejected');
+    }
+    release(); await original;
+    expect((await service.execute('human', input, run, 'mobile', 'same-scalars', 'replacement-lifetime')).body.error?.code).toBe('command_scope_changed');
+    const completed = service.lookup('human', service.epoch, input.commandId, 'same-scalars', 'original-lifetime');
+    expect(completed.body.status).toBe('completed'); expect(completed.body).not.toHaveProperty('result');
+    expect(service.lookup('human', service.epoch, input.commandId, 'same-scalars', 'replacement-lifetime').body.error?.code).toBe('receipt_unknown');
+    expect(run).toHaveBeenCalledOnce();
+    expect(() => parseMobileCommand({ ...input, humanPairing: 'forged-wire-key' })).toThrow('invalid_command');
+  });
+  it('leaves ordinary command execution/replay and lookup independent of optional human lifetime metadata', async () => {
+    const service = new MobileCommandService();
+    const input = { version: 1, epoch: service.epoch, commandId: 'legacy', type: 'agent.spawn', projectId: 'p', prompt: 'Synthetic' };
+    const run = vi.fn(async () => ({ agentId: 'legacy-result' }));
+    const result = await service.execute('human', input, run, 'mobile', 'same-scalars', 'old');
+    expect(await service.execute('human', input, run, 'mobile', 'same-scalars', 'new')).toEqual(result);
+    expect(service.lookup('human', service.epoch, input.commandId, 'same-scalars', 'new').body.status).toBe('completed');
+    expect(run).toHaveBeenCalledOnce();
+  });
+});

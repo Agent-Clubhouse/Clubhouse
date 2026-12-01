@@ -5206,7 +5206,9 @@ describe('annex-server', () => {
         ['provider', 'session'], ['provider', 'saved'], ['provider', 'shadow'],
       ] as const)('retires equal-scalar %s admission after %s renewal or shadow loss', pairingLifetimeCase);
 
-      async function pairingLifetimeCase(phase: 'body' | 'provider', mode: 'unchanged' | 'alias' | 'session' | 'saved' | 'shadow') {
+      it.each(['session', 'saved', 'shadow', 'unchanged', 'alias'] as const)('isolates completed receipt and same-ID replay across %s authority', mode => pairingLifetimeCase('completed', mode));
+
+      async function pairingLifetimeCase(phase: 'body' | 'provider' | 'completed', mode: 'unchanged' | 'alias' | 'session' | 'saved' | 'shadow') {
         const folder = fs.mkdtempSync(path.join(os.tmpdir(), 'phone11-pairing-'));
         let finishBody: (() => void) | undefined, finishProvider: (() => void) | undefined;
         try {
@@ -5233,7 +5235,7 @@ describe('annex-server', () => {
           const capabilities = await call('GET', '/api/v1/mobile/capabilities', phone);
           const epoch = capabilities.body.epoch, commandId = `phone11-${phase}-${mode}`;
           const input = { version: 1, epoch, commandId, type: 'agent.spawn', contractVersion: 2, projectId: project.id, prompt: 'Synthetic pairing fixture', access: 'ask' };
-          let answer: Promise<Answer>;
+          let answer: Promise<Answer>, terminal: Answer | undefined;
           if (phase === 'body') {
             const server = vi.mocked(createHttpsServer).mock.results.at(-1)!.value as https.Server;
             let admitted!: () => void;
@@ -5254,7 +5256,8 @@ describe('annex-server', () => {
             await bodyAdmitted;
           } else {
             answer = call('POST', '/api/v1/mobile/commands', phone, input);
-            await vi.waitFor(() => expect(finishProvider).toBeTypeOf('function'));
+            if (phase === 'provider') await vi.waitFor(() => expect(finishProvider).toBeTypeOf('function'));
+            else terminal = await answer;
           }
           if (mode === 'alias') original.alias = 'Cosmetic label only';
           else if (mode === 'session' || mode === 'saved') {
@@ -5266,10 +5269,20 @@ describe('annex-server', () => {
           } else if (mode === 'shadow') annexServer.disconnectPeer(phone.fingerprint);
           expect(annexPeers.trustOf(effective())).toEqual(originalTrust);
           finishBody?.(); finishProvider?.();
-          const result = await answer;
-          expect(creates).toBe(mode === 'unchanged' || mode === 'alias' ? 1 : 0);
+          const result = terminal ?? await answer;
+          const retired = mode !== 'unchanged' && mode !== 'alias';
+          expect(creates).toBe(phase === 'completed' || !retired ? 1 : 0);
           if (creates) expect(result.body.status).toBe('completed');
           else expect(result.body.status).not.toBe('completed');
+          const receipt = await call('GET', `/api/v1/mobile/command-receipt?epoch=${epoch}&commandId=${commandId}`, phone);
+          if (!retired) expect(receipt.body).toMatchObject({ status: 'completed', commandId });
+          else expect(receipt.body.error?.code).toBe('receipt_unknown');
+          expect(receipt.body).not.toHaveProperty('result');
+          if (retired) {
+            const replay = await call('POST', '/api/v1/mobile/commands', phone, input);
+            expect(replay.body.error?.code).toBe('command_scope_changed');
+            expect(creates).toBe(phase === 'completed' ? 1 : 0);
+          }
         } finally {
           finishBody?.(); finishProvider?.();
           fs.rmSync(folder, { recursive: true, force: true });
