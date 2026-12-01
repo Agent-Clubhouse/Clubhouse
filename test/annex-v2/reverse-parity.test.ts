@@ -859,7 +859,8 @@ describe('full-server audit inventory over one A to B forward', () => {
     // Vitest also inverts beforeEach errors; keep the real probe outside that boundary.
     beforeAll(async () => {
       if (who === 'A') await b.call('initializeProject'); else await a.initializeProject();
-      expect((await upload()).status).toBe(200);
+      const initial = await upload();
+      expect(initial.status, JSON.stringify({ target: target(who).agentId, body: json(initial) })).toBe(200);
       const config = who === 'A' ? await b.call('externalConfigEdit') : await a.externalConfigEdit();
       expect(config).toEqual({ cachedBefore: true, unchanged: true, registered: true, running: true });
       expect(await driverOnTarget(who)).toMatchObject({ registered: true, running: true, cached: false });
@@ -1039,8 +1040,8 @@ describe('full-server audit inventory over one A to B forward', () => {
     } finally {
       a.setRemotePending(false);
       a.retryControl();
+      await linkRestored();
     }
-    await linkRestored();
   }, 30_000);
 
   it('mixed versions: a peer without the control capability falls back to direct, with no reverse attempt and no dial', async () => {
@@ -1065,13 +1066,13 @@ describe('full-server audit inventory over one A to B forward', () => {
     } finally {
       await b.call('acceptOnlyFeatures', null);
       a.retryControl();
+      await linkRestored();
     }
-    await linkRestored();
   }, 30_000);
 
   it('B/revocation: losing accepted authority stops the reverse consumer and its private shell independently of #3711', async () => {
     const sessionId = 'revoke-B';
-    await send('B', 'pty:spawn-shell', { sessionId, projectId: a.info.projectId });
+    expect(await send('B', 'pty:spawn-shell', { sessionId, projectId: a.info.projectId })).toEqual({ sent: true });
     await expectSatelliteEvent('B', 'pty:spawn-shell:ack', { sessionId });
     expect(a.revokeRemote()).toBe(true);
     await vi.waitFor(async () => {

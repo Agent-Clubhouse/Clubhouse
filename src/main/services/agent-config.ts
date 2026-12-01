@@ -1622,9 +1622,12 @@ export async function readDurableRegistrationLease(
     const snapshot = await handle.stat({ bigint: true });
     if (!snapshot.isFile()) { refused('primary_not_file'); return null; }
     const bytes = await handle.readFile();
-    if (!sameFile(snapshot, await handle.stat({ bigint: true }))
-      || !sameFile(snapshot, fs.statSync(file, { bigint: true })) || !directoriesMatch()
-      || !registrationMatches(bytes)) {
+    // An unrelated local save may atomically replace the primary during these
+    // awaits. The old inode's ctime/path identity then changes even though this
+    // registration survives. This read is only preliminary: isCurrent below
+    // opens the CURRENT primary and checks its bytes, stable metadata, directory
+    // anchors and local cache synchronously before granting any lease.
+    if (!directoriesMatch() || !registrationMatches(bytes)) {
       refused('registration_changed_while_reading'); return null;
     }
   } catch (error) {

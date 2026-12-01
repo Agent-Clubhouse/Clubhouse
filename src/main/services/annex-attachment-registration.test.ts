@@ -119,9 +119,14 @@ function clientCredentials() {
   return { credentials: { cert, key: forge.pki.privateKeyToPem(keys.privateKey) }, publicKey, fingerprint };
 }
 
+// Real pinned TLS plus authoritative primary-file reads can exceed Vitest's 1s
+// default on loaded Windows runners. The fixture holds the next stage explicitly;
+// this is a failure budget, not a product latency requirement. Keep real fsync.
+const UPLOAD_STAGE_BUDGET_MS = 10_000;
+
 function upload(holdBody?: (finish: () => void, abort: () => void) => void) {
   const certificate = annexTls.getOrCreateCert(annexIdentity.getOrCreateIdentity());
-  return new Promise<{ status: number; body: Record<string, unknown> }>((resolve, reject) => {
+  const pending = new Promise<{ status: number; body: Record<string, unknown> }>((resolve, reject) => {
     const request = https.request({
       host: '127.0.0.1', port: annexServer.getStatus().port, path: route, method: 'POST',
       ...credentials, ca: certificate.certPem, rejectUnauthorized: true, agent: false,
@@ -141,6 +146,17 @@ function upload(holdBody?: (finish: () => void, abort: () => void) => void) {
     }
     else request.end(png);
   });
+  // A held request can fail before the stage waiter runs. Observe it immediately;
+  // callers still await the original rejecting promise, including during cleanup.
+  void pending.catch(() => {});
+  return pending;
+}
+
+async function waitForUploadStage(entered: () => boolean, pending: ReturnType<typeof upload>) {
+  await Promise.race([
+    vi.waitFor(() => expect(entered()).toBe(true), { timeout: UPLOAD_STAGE_BUDGET_MS }),
+    pending.then((answer) => { throw new Error(`Upload finished before the held stage: ${JSON.stringify(answer)}`); }),
+  ]);
 }
 
 async function savedFiles() {
@@ -234,7 +250,7 @@ afterAll(async () => {
  */
 const EVICTION_BUDGET_MS = agentConfig.AGENTS_FILE_CHECK_INTERVAL_MS * 2;
 
-describe('authoritative attachment registration (#3715), direct pinned HTTPS only', () => {
+describe('authoritative attachment registration (#3715), direct pinned HTTPS only', { timeout: UPLOAD_STAGE_BUDGET_MS + 10_000 }, () => {
   it('uploads exact bytes from an initialized but cold durable cache without warming it', async () => {
     agentConfig.clearAgentConfigCache(project.path);
     expect(agentConfig.peekCachedDurableConfig(project.path, agent.id)).toBeNull();
@@ -263,7 +279,7 @@ describe('authoritative attachment registration (#3715), direct pinned HTTPS onl
     expect(agentConfig.peekCachedDurableConfig(project.path, agent.id)).toBeNull();
   });
 
-  it.each(['unchanged', 'removed', 'new epoch'] as const)(
+  it.each(['unchanged', 'removed', 'new epoch', 'corrupt', 'duplicate ids'] as const)(
     'checks the current primary when an atomic %s rewrite overlaps registration acquisition',
     async (change) => {
       const actual = await vi.importActual<typeof import('fs/promises')>('fs/promises');
@@ -277,7 +293,8 @@ describe('authoritative attachment registration (#3715), direct pinned HTTPS onl
             const bytes = await read();
             const records = change === 'removed' ? [] : [{ ...agent, name: 'renamed',
               createdAt: change === 'new epoch' ? '2026-11-21T00:00:00.000Z' : agent.createdAt }];
-            await actual.writeFile(`${primary}.rewrite`, JSON.stringify(records));
+            await actual.writeFile(`${primary}.rewrite`, change === 'corrupt' ? '{corrupt primary'
+              : JSON.stringify(change === 'duplicate ids' ? [agent, agent] : records));
             await actual.rename(`${primary}.rewrite`, primary);
             return bytes;
           });
@@ -309,12 +326,12 @@ describe('authoritative attachment registration (#3715), direct pinned HTTPS onl
       pending = upload();
     }
     try {
-      await vi.waitFor(() => expect(entered).toBe(true));
+      await waitForUploadStage(() => entered, pending);
       fs.writeFileSync(`${primary}.rewrite`, JSON.stringify([{ ...agent, name: 'updated name' }]));
       fs.renameSync(`${primary}.rewrite`, primary);
       release();
       await expectUploaded(await pending);
-    } finally { release(); fixture.stage = undefined; }
+    } finally { release(); fixture.stage = undefined; await pending.catch(() => {}); }
   });
 
   it('refuses project removal while the real registration lookup is awaiting', async () => {
@@ -330,12 +347,12 @@ describe('authoritative attachment registration (#3715), direct pinned HTTPS onl
     });
     const pending = upload();
     try {
-      await vi.waitFor(() => expect(entered).toBe(true));
+      await waitForUploadStage(() => entered, pending);
       await projectStore.remove(project.id);
       release();
       expect(await pending).toMatchObject({ status: 404, body: { error: 'agent_not_found' } });
       expect(await savedFiles()).toEqual(before);
-    } finally { release(); }
+    } finally { release(); await pending.catch(() => {}); }
   });
 
   it('closes its registration lease after an actual body abort, without stranding later uploads', async () => {
@@ -353,7 +370,7 @@ describe('authoritative attachment registration (#3715), direct pinned HTTPS onl
     const pending = upload((_finish, stop) => { abort = stop; });
     const failed = expect(pending).rejects.toThrow('Fixture body aborted');
     try {
-      await vi.waitFor(() => expect(entered).toBe(true));
+      await waitForUploadStage(() => entered, pending);
       expect(opened).toBeDefined();
       expect(opened?.fd).toBe(-1);
       const result = acquired.mock.results[0];
@@ -364,7 +381,7 @@ describe('authoritative attachment registration (#3715), direct pinned HTTPS onl
       await failed;
       await vi.waitFor(() => expect(lease.isCurrent()).toBe(false));
       await expectUploaded();
-    } finally { abort(); }
+    } finally { abort(); await pending.catch(() => {}); }
   });
 
   const changes = [
@@ -406,7 +423,7 @@ describe('authoritative attachment registration (#3715), direct pinned HTTPS onl
         pending = upload();
       }
       try {
-        await vi.waitFor(() => expect(entered).toBe(true));
+        await waitForUploadStage(() => entered, pending);
         await change();
         const primaryAfterChange = fs.readFileSync(primary);
         release();
@@ -414,7 +431,7 @@ describe('authoritative attachment registration (#3715), direct pinned HTTPS onl
         expect(fs.readFileSync(primary)).toEqual(primaryAfterChange);
         fixture.stage = undefined;
         expect(await savedFiles()).toEqual(before);
-      } finally { release(); fixture.stage = undefined; }
+      } finally { release(); fixture.stage = undefined; await pending.catch(() => {}); }
     });
   });
 
@@ -429,14 +446,14 @@ describe('authoritative attachment registration (#3715), direct pinned HTTPS onl
       fixture.stageRelease = new Promise<void>((resolve) => { release = resolve; });
       const pending = upload();
       try {
-        await vi.waitFor(() => expect(entered).toBe(true));
+        await waitForUploadStage(() => entered, pending);
         expect(fs.readdirSync(fixture.attachments)).toHaveLength(before.length + 1);
         await change();
         release();
         expect(await pending).toMatchObject({ status, body: { error: code } });
         fixture.stage = undefined;
         expect(await savedFiles()).toEqual(before);
-      } finally { release(); fixture.stage = undefined; }
+      } finally { release(); fixture.stage = undefined; await pending.catch(() => {}); }
     },
   );
 
