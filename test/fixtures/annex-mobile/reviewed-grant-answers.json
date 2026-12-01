@@ -113,5 +113,5 @@
       }
     }
   ],
-  "note": "Render the complete review. SHA-256 the UTF-8 canonical string using the existing reviewedDigest field. Unchanged review required; first answer wins."
+  "note": "Render the complete review. Canonicalize requestId and the present deleteReview or remoteCreateReview with recursively sorted object keys, preserving array order and JS JSON.stringify escaping. The slash / is NOT escaped (unlike Swift JSONEncoder defaults). SHA-256 the UTF-8 canonical string into reviewedDigest. Unchanged review required; first answer wins."
 }

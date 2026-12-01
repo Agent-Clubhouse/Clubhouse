@@ -159,14 +159,14 @@ describe('a create another computer asked for (#3547)', () => {
     expect(fromDesktop).toEqual({ ok: false, error: expect.stringContaining('human approval UI') });
     expect(listGrantRequests()).toHaveLength(1);
     expect(await withSettingsSurface('ui', undefined, () => answerGrantRequest(request.requestId, true))).toEqual({ ok: true });
-    // A phone paired with this computer counts as this computer; a device that only claims the phone surface doesn't.
+    // Remote surfaces require the transport authorization callback, not a claimed device label.
     {
       const fromPhone = remoteCreate();
       expect(await withSettingsSurface('mobile', 'desk-with-phone-icon', () => answerGrantRequest(fromPhone.requestId, false))).toMatchObject({ ok: false });
       expect(await withSettingsSurface('mobile', undefined, () => answerGrantRequest(fromPhone.requestId, false))).toMatchObject({ ok: false });
       expect(await withSettingsSurface('mobile', 'phone', () => answerGrantRequest(fromPhone.requestId, false, undefined, () => {}))).toEqual({ ok: true });
     }
-    // With no check registered, no phone can.
+    // A surface label alone never substitutes for transport authorization.
     const unchecked = remoteCreate();
     expect(await withSettingsSurface('mobile', 'phone', () => answerGrantRequest(unchecked.requestId, true))).toMatchObject({ ok: false });
   });
