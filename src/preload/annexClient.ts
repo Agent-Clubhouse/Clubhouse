@@ -1,3 +1,4 @@
+import type { HandoffPolicyChange, HandoffPolicyIntent, HandoffPolicyOutcome, HandoffPolicyView } from '../shared/remote-handoff-policy';
 import type { UpdateRecovery, UpdateRecoveryAction } from '../shared/annex-update-recovery';
 import type { AgentRuntimeInfo, AgentRuntimeSwitchResult, RuntimeMode } from '../shared/agent-runtime-switch';
 import type { RemoteMarketplaceCatalog, RemoteMarketplaceIntent, RemoteMarketplaceOperation } from '../shared/annex-marketplace';
@@ -215,5 +216,8 @@ export const annexClient = {
   agentHelperTemplateSubmit: (host: string, target: AgentHelperTemplateTarget, admission: AgentHelperTemplateAdmission): Promise<AgentHelperTemplateReceipt> => ipcRenderer.invoke(IPC.ANNEX_CLIENT.AGENT_HELPER_TEMPLATE, host, 'submit', { target, ...admission }),
   agentHelperTemplateOutcome: (host: string, target: AgentHelperTemplateTarget, operation: string): Promise<AgentHelperTemplateReceipt> => ipcRenderer.invoke(IPC.ANNEX_CLIENT.AGENT_HELPER_TEMPLATE, host, 'status', { target, operation }),
   recoverPairing: (fingerprint: string, request: PairingRecoveryRequest): Promise<PairingRecoveryResult> => ipcRenderer.invoke(IPC.ANNEX_CLIENT.PAIRING_RECOVERY, fingerprint, request),
+  handoffPolicyRead: (host: string, projectId: string): Promise<HandoffPolicyView> => ipcRenderer.invoke(IPC.ANNEX_CLIENT.HANDOFF_POLICY_READ, host, projectId),
+  handoffPolicySubmit: (host: string, intent: HandoffPolicyIntent, change: HandoffPolicyChange): Promise<HandoffPolicyOutcome> => ipcRenderer.invoke(IPC.ANNEX_CLIENT.HANDOFF_POLICY_SUBMIT, host, intent, change),
+  handoffPolicyStatus: (host: string, intent: HandoffPolicyIntent): Promise<HandoffPolicyOutcome> => ipcRenderer.invoke(IPC.ANNEX_CLIENT.HANDOFF_POLICY_STATUS, host, intent),
   },
 };

@@ -556,6 +556,9 @@ export const REMOTE_PARITY_INVENTORY: Readonly<Record<string, ParityEntry>> = {
   "annex-client:startup-status": legacy,
   "annex-client:sound-pack-imports": legacy,
   "annex-client:pairing-recovery": legacy,
+  "annex-client:handoff-policy-read": { kind: "remote", equivalent: { route: { method: "GET", path: "/api/v1/projects/project/handoff-policy" } }, reason: "Selected-host human project policy; original pairing, registered target and single-use save intent." },
+  "annex-client:handoff-policy-submit": { kind: "remote", equivalent: { route: { method: "POST", path: "/api/v1/project-handoff-policy/operations" } }, reason: "Selected-host human project policy; original pairing, registered target and single-use save intent." },
+  "annex-client:handoff-policy-status": { kind: "remote", equivalent: { route: { method: "GET", path: "/api/v1/project-handoff-policy/operations/00000000-0000-4000-8000-000000000001/00000000-0000-4000-8000-000000000002" } }, reason: "Selected-host human project policy; original pairing, registered target and single-use save intent." },
   // GROUP_PROJECT
   "group-project:create": legacy,
   "group-project:create-hosts": legacy,

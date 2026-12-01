@@ -95,6 +95,8 @@ import {
 } from '../telemetry/annex-telemetry';
 import { ANNEX_FILE_LIMITS, type RemoteFileRequest, type RemoteFileResults } from '../../shared/annex-files';
 import { RemoteRelationshipClient } from './remote-relationships-client';
+import { HandoffPolicyClient } from './remote-handoff-policy-client';
+import type { HandoffPolicyChange, HandoffPolicyIntent } from '../../shared/remote-handoff-policy';
 import type { RelationshipAction, RelationshipAdmission, RelationshipSelection } from '../../shared/remote-relationships';
 import { AGENT_HELPER_TEMPLATE_LIMITS, isAgentHelperTemplateView, isAgentHelperTemplateAdmission, isAgentHelperTemplateReceipt, sameAgentHelperTemplateTarget, type AgentHelperTemplateTarget, type AgentHelperTemplateChange, type AgentHelperTemplateAdmission } from '../../shared/remote-agent-helper-template';
 
@@ -4372,3 +4374,18 @@ export async function requestPairingRecovery(fingerprint: string, request: impor
   // Copy only the known bounded fields. Never return arbitrary host content.
   return { outcome: 'ready', code: { version: 1, pairingUrl: code.pairingUrl, pairingHosts: parts.hosts, port: parts.port, expiresAt: code.expiresAt } };
 }
+
+/** Original selected host and controller lifetime, through the normal direct/reverse transport. */
+function handoffPolicyClientFor(fingerprint: string, humanCurrent: () => void) {
+  const satellite = satelliteFor(fingerprint), original = satellite && captureDetailsRead(satellite);
+  const current = () => { humanCurrent(); return !!original && original(); };
+  if (!satellite || !current()) throw new Error('handoff_policy_host_unavailable');
+  const host = satellite.fingerprint;
+  return new HandoffPolicyClient({ current, request: (method, url, body) => requestSatelliteRaw(host, {
+    method, path: url, timeoutMs: 10_000, maxResponseBytes: 128 * 1024,
+    ...(body !== undefined && { body: JSON.stringify(body), headers: { 'content-type': 'application/json' } }),
+  }) });
+}
+export const requestHandoffPolicy = (host: string, projectId: string, current: () => void) => handoffPolicyClientFor(host, current).read(projectId);
+export const submitHandoffPolicy = (host: string, intent: HandoffPolicyIntent, change: HandoffPolicyChange, current: () => void) => handoffPolicyClientFor(host, current).submit(intent, change);
+export const requestHandoffPolicyOutcome = (host: string, intent: HandoffPolicyIntent, current: () => void) => handoffPolicyClientFor(host, current).status(intent);

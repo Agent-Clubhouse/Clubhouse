@@ -492,6 +492,8 @@ import { resetAllSettingsStoresForTests } from './settings-store';
 import { localToolsFromAllow } from '../../shared/connection-grants';
 import { devicesChanged as relationshipDevicesChanged } from './annex-device-signal';
 import type { RelationshipAdmission, RelationshipView } from '../../shared/remote-relationships';
+import { HostHandoffPolicy } from './remote-handoff-policy-host';
+import type { HandoffPolicyView } from '../../shared/remote-handoff-policy';
 
 /** Real route/model/host adapter and temporary settings writer; no real project or live relationships. */
 async function temporaryRelationshipHost() {
@@ -2477,6 +2479,75 @@ describe('annex-server', () => {
       vi.mocked(annexPeers.getPeer).mockReturnValue({ ...TEST_CONTROLLER, pairingId: 'replacement-pairing' }); release();
       const response = await pending;
       expect(response.status).toBe(403); expect(JSON.parse(response.body)).toEqual({ error: 'action_authorization_revoked' }); expect(effect).not.toHaveBeenCalled();
+    });
+  });
+
+  describe('selected-host handoff policy authenticated boundary (#3999)', () => {
+    const effect = vi.fn();
+    beforeEach(() => {
+      vi.spyOn(HostHandoffPolicy.prototype, 'read').mockImplementation(async projectId => ({
+        view: { feature: 'project-handoff-policy', projectId, projectName: 'Inert host project',
+          bounds: { totalBytes: 1024, perFileBytes: 512, maxFiles: 1 }, notSecretPaths: [], historyActionIds: [] },
+        original: {}, revision: 'original',
+      }));
+      vi.spyOn(HostHandoffPolicy.prototype, 'check').mockImplementation(() => {});
+      vi.spyOn(HostHandoffPolicy.prototype, 'prepare').mockImplementation(async () => {});
+      vi.spyOn(HostHandoffPolicy.prototype, 'commit').mockImplementation(async (_snapshot, _change, fence) => {
+        await fence.prepare(); fence.check(); effect();
+      });
+    });
+    const payload = (view: HandoffPolicyView) => ({ intent: view.intent, change: { kind: 'not-secret', paths: ['fixture.txt'] } });
+    async function policy(port: number) {
+      const result = await request(port, 'GET', '/api/v1/projects/host-project/handoff-policy');
+      expect(result.status).toBe(200); return JSON.parse(result.body) as HandoffPolicyView;
+    }
+    it('uses authenticated human read/submit/status with one effect for duplicates, and refuses an unknown principal', async () => {
+      const { port } = await startAndPair(), view = await policy(port);
+      expect(JSON.parse((await request(port, 'POST', '/api/v1/project-handoff-policy/operations', payload(view))).body)).toEqual({ state: 'completed' });
+      expect(JSON.parse((await request(port, 'POST', '/api/v1/project-handoff-policy/operations', payload(view))).body)).toEqual({ state: 'completed' });
+      expect(JSON.parse((await request(port, 'GET', `/api/v1/project-handoff-policy/operations/${view.intent.epoch}/${view.intent.id}`)).body)).toEqual({ state: 'completed' });
+      expect(effect).toHaveBeenCalledOnce();
+      asUnpaired(); expect((await request(port, 'GET', '/api/v1/projects/host-project/handoff-policy')).status).toBe(401);
+    });
+    it('withholds retired original pairing at the final mocked publication boundary', async () => {
+      const { port } = await startAndPair(), view = await policy(port);
+      let release!: () => void;
+      vi.mocked(HostHandoffPolicy.prototype.commit).mockImplementationOnce(async (_snapshot, _change, fence) => {
+        await new Promise<void>(resolve => { release = resolve; }); await fence.prepare(); fence.check(); effect();
+      });
+      const pending = request(port, 'POST', '/api/v1/project-handoff-policy/operations', payload(view));
+      await vi.waitFor(() => expect(release).toBeTypeOf('function'));
+      vi.mocked(annexPeers.getPeer).mockReturnValue({ ...TEST_CONTROLLER, pairingId: 'replaced' }); release();
+      expect((await pending).status).toBe(403); expect(effect).not.toHaveBeenCalled();
+    });
+    it.each(['connected', 'cancelled'] as const)('keeps the original reverse %s lifetime through publication', async mode => {
+      vi.mocked(annexPeers.getPeer).mockReturnValue({ ...TEST_CONTROLLER, role: 'member', kind: 'desktop' });
+      const { port } = await startAndPair(), view = await policy(port);
+      const frames: Array<{ id?: string; type?: string; status?: number }> = [];
+      const ws = Object.assign(new EventEmitter(), { readyState: 1, bufferedAmount: 0,
+        send(data: string, cb?: () => void) { frames.push(JSON.parse(data)); if (cb) queueMicrotask(cb); }, ping: vi.fn(), close: vi.fn(), terminate: vi.fn() });
+      annexControl._attachForTesting(ws as never, TEST_CONTROLLER.fingerprint, TEST_CONTROLLER.tlsCertificateFingerprint, 'out');
+      annexControl._sendHelloForTesting(TEST_CONTROLLER.fingerprint);
+      ws.emit('message', Buffer.from(JSON.stringify({ v: 1, type: 'hello', features: ['request'] })), false);
+      let entered = false;
+      vi.mocked(HostHandoffPolicy.prototype.commit).mockImplementationOnce(async (_snapshot, _change, fence) => {
+        entered = true;
+        if (mode === 'cancelled') ws.emit('message', Buffer.from(JSON.stringify({ v: 1, type: 'cancel', id: 'handoff-policy' })), false);
+        await nextTurn(); await fence.prepare(); fence.check(); effect();
+      });
+      try {
+        ws.emit('message', Buffer.from(JSON.stringify({ v: 1, type: 'request', id: 'handoff-policy', method: 'POST', path: '/api/v1/project-handoff-policy/operations',
+          body: JSON.stringify(payload(view)), headers: { 'content-type': 'application/json' } })), false);
+        await vi.waitFor(() => expect(entered).toBe(true));
+        if (mode === 'connected') {
+          await vi.waitFor(() => expect(frames.find(f => f.id === 'handoff-policy' && f.type === 'response')?.status).toBe(200));
+          expect(effect).toHaveBeenCalledOnce();
+        } else {
+          await vi.waitFor(async () => expect(JSON.parse((await request(port, 'GET', `/api/v1/project-handoff-policy/operations/${view.intent.epoch}/${view.intent.id}`)).body)).toEqual({ state: 'unknown' }));
+          expect(effect).not.toHaveBeenCalled();
+          expect(frames.some(f => f.id === 'handoff-policy' && f.status === 200)).toBe(false);
+        }
+      } finally { ws.readyState = 3; ws.emit('close', 1000, Buffer.from('fixture cleanup')); }
     });
   });
 

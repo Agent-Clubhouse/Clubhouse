@@ -1,0 +1,94 @@
+import { act, fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { beforeEach, expect, it, vi } from 'vitest';
+import { ProjectSettings } from './ProjectSettings';
+import { resetHandoffPolicyDraftsForTesting } from './RemoteHandoffProjectSettings';
+import { useAnnexClientStore } from '../../stores/annexClientStore';
+import { namespacedProjectId, useRemoteProjectStore } from '../../stores/remoteProjectStore';
+import { HANDOFF_TRANSFER_DEFAULTS } from '../../../shared/handoff-manifest';
+import type { HandoffPolicyOutcome, HandoffPolicyView } from '../../../shared/remote-handoff-policy';
+const project = (host: string) => namespacedProjectId(host, 'same-project');
+let nextId: number;
+const view = (): HandoffPolicyView => ({ feature: 'project-handoff-policy', projectId: 'same-project', projectName: 'Same', bounds: HANDOFF_TRANSFER_DEFAULTS, notSecretPaths: [], historyActionIds: [],
+  intent: { epoch: '00000000-0000-4000-8000-000000000001', id: `00000000-0000-4000-8000-${String(++nextId).padStart(12, '0')}` } });
+function deferred<T>() { let resolve!: (v: T) => void; let reject!: (e: Error) => void; const promise = new Promise<T>((a, b) => { resolve = a; reject = b; }); return { resolve, reject, promise }; }
+beforeEach(() => {
+  resetHandoffPolicyDraftsForTesting(); nextId = 0;
+  useAnnexClientStore.setState({ satellites: ['a', 'b'].map(host => ({ fingerprint: host, alias: host.toUpperCase(), connectionGeneration: 1 })) as never });
+  useRemoteProjectStore.setState({ satelliteProjects: Object.fromEntries(['a', 'b'].map(host => [host, [{ id: project(host), name: 'Same', path: '__remote__', remote: true, satelliteId: host, satelliteName: host.toUpperCase() }]])) });
+  window.clubhouse.annexClient.handoffPolicyRead = vi.fn(async () => view());
+  window.clubhouse.annexClient.handoffPolicySubmit = vi.fn(async () => ({ state: 'completed' }));
+  window.clubhouse.annexClient.handoffPolicyStatus = vi.fn(async () => ({ state: 'unknown' }));
+  window.clubhouse.project.setHandoffTransferBounds = vi.fn();
+  window.clubhouse.project.setHandoffSecretSettings = vi.fn();
+});
+const save = () => {
+  const input = screen.getByLabelText('Remote handoff total MiB') as HTMLInputElement;
+  if (input.value === '1024') fireEvent.change(input, { target: { value: '2000' } });
+  fireEvent.click(screen.getByRole('button', { name: 'Save transfer limits on A' }));
+};
+it('uses the normal ProjectSettings entry for same-name remote projects and never calls local policy writers', async () => {
+  const mounted = render(<ProjectSettings projectId={project('a')} />);
+  await screen.findByLabelText('Remote handoff total MiB');
+  fireEvent.change(screen.getByLabelText('Remote handoff total MiB'), { target: { value: '2000' } }); save();
+  await screen.findByText(/Save outcome: completed/);
+  expect(window.clubhouse.annexClient.handoffPolicySubmit).toHaveBeenCalledWith('a', expect.any(Object), expect.objectContaining({ kind: 'bounds' }));
+  mounted.rerender(<ProjectSettings projectId={project('b')} />);
+  await screen.findByRole('button', { name: 'Save transfer limits on B' });
+  expect(window.clubhouse.annexClient.handoffPolicyRead).toHaveBeenLastCalledWith('b', 'same-project');
+  expect(window.clubhouse.project.setHandoffTransferBounds).not.toHaveBeenCalled();
+  expect(window.clubhouse.project.setHandoffSecretSettings).not.toHaveBeenCalled();
+});
+it('retains dirty draft on disconnect; status and fresh review send nothing, only separate human Save gets a new ID', async () => {
+  vi.mocked(window.clubhouse.annexClient.handoffPolicySubmit).mockRejectedValueOnce(new Error('offline'));
+  const mounted = render(<ProjectSettings projectId={project('a')} />);
+  fireEvent.change(await screen.findByLabelText('Remote handoff total MiB'), { target: { value: '2222' } }); save(); save();
+  await screen.findByText(/save outcome is unknown/);
+  mounted.unmount(); render(<ProjectSettings projectId={project('a')} />);
+  expect(screen.getByLabelText('Remote handoff total MiB')).toHaveValue(2222);
+  fireEvent.click(screen.getByText('Check original save status'));
+  await waitFor(() => expect(window.clubhouse.annexClient.handoffPolicyStatus).toHaveBeenCalledOnce());
+  await waitFor(() => expect(screen.getByText('Read current host policy for a new save')).toBeEnabled());
+  fireEvent.click(screen.getByText('Read current host policy for a new save'));
+  await screen.findByText(/Current host policy read/);
+  expect(window.clubhouse.annexClient.handoffPolicySubmit).toHaveBeenCalledTimes(1);
+  expect(screen.getByLabelText('Remote handoff total MiB')).toHaveValue(2222);
+  save(); await screen.findByText(/Save outcome: completed/);
+  const calls = vi.mocked(window.clubhouse.annexClient.handoffPolicySubmit).mock.calls;
+  expect(calls).toHaveLength(2); expect(calls[0][1].id).not.toBe(calls[1][1].id);
+});
+it('keeps intent 2 unknown after A→B→A while late intent 1 replies/finally arrive; recovers 2 only by its own GET', async () => {
+  const first = deferred<HandoffPolicyOutcome>(), second = deferred<HandoffPolicyOutcome>();
+  vi.mocked(window.clubhouse.annexClient.handoffPolicySubmit).mockImplementationOnce(() => first.promise).mockImplementationOnce(() => second.promise);
+  const mounted = render(<ProjectSettings projectId={project('a')} />);
+  await screen.findByLabelText('Remote handoff total MiB'); save();
+  const old = vi.mocked(window.clubhouse.annexClient.handoffPolicySubmit).mock.calls[0][1];
+  mounted.rerender(<ProjectSettings projectId={project('b')} />);
+  await screen.findByRole('button', { name: 'Save transfer limits on B' });
+  mounted.rerender(<ProjectSettings projectId={project('a')} />);
+  vi.mocked(window.clubhouse.annexClient.handoffPolicyStatus).mockResolvedValueOnce({ state: 'completed' });
+  fireEvent.click(await screen.findByText('Check original save status'));
+  await screen.findByText(/Save outcome: completed/);
+  fireEvent.click(screen.getByText('Read current host policy for a new save'));
+  await screen.findByText(/Current host policy read/); save();
+  const current = vi.mocked(window.clubhouse.annexClient.handoffPolicySubmit).mock.calls[1][1];
+  expect(current.id).not.toBe(old.id);
+  await act(async () => first.resolve({ state: 'completed' }));
+  expect(screen.queryByText(/Save outcome: completed/)).not.toBeInTheDocument();
+  expect(screen.getByText('Check original save status')).toBeDisabled();
+  await act(async () => second.reject(new Error('offline')));
+  mounted.unmount(); render(<ProjectSettings projectId={project('a')} />);
+  expect(screen.getByText(/Save outcome: unknown/)).toBeInTheDocument();
+  fireEvent.click(screen.getByText('Check original save status'));
+  await waitFor(() => expect(window.clubhouse.annexClient.handoffPolicyStatus).toHaveBeenLastCalledWith('a', current));
+  expect(window.clubhouse.annexClient.handoffPolicySubmit).toHaveBeenCalledTimes(2);
+});
+it('withholds a stale host read and leaves the new selected project intact', async () => {
+  const old = deferred<HandoffPolicyView>();
+  vi.mocked(window.clubhouse.annexClient.handoffPolicyRead).mockImplementationOnce(() => old.promise);
+  const mounted = render(<ProjectSettings projectId={project('a')} />);
+  mounted.rerender(<ProjectSettings projectId={project('b')} />);
+  await screen.findByRole('button', { name: 'Save transfer limits on B' });
+  await act(async () => old.resolve({ ...view(), notSecretPaths: ['old-host.txt'] }));
+  expect(screen.getByLabelText('Remote confirmed non-secret paths')).toHaveValue('');
+  expect(window.clubhouse.annexClient.handoffPolicySubmit).not.toHaveBeenCalled();
+});
