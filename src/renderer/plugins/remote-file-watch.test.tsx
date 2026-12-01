@@ -2,7 +2,7 @@ import { createFilesAPI } from './plugin-api-files';
 import { act, renderHook } from '@testing-library/react';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { remoteFiles, rebindRemoteFiles } from './remote-files';
-import { useRemoteWatchStatus } from './remote-file-watch';
+import { useRemoteWatchStatus, copyRemoteWatchCapability, remoteWatchCapability } from './remote-file-watch';
 import { useAnnexClientStore } from '../stores/annexClientStore';
 import type { RemoteFileWatchUpdate } from '../../shared/remote-file-watch';
 const callbacks = new Set<(value: RemoteFileWatchUpdate) => void>();
@@ -16,10 +16,11 @@ beforeEach(() => {
 });
 afterEach(() => { for (const disposable of disposables.splice(0)) disposable.dispose(); });
 const emit = (value: RemoteFileWatchUpdate) => act(() => { for (const callback of callbacks) callback(value); });
-it('the actual remote plugin API refuses missing files.watch permission before any IPC, and permits an admitted manifest', async () => {
+it('the actual remote plugin API retains a no-op Disposable for missing files.watch permission before any IPC, and permits an admitted manifest', async () => {
   const context = { pluginId: 'watch-fixture', pluginPath: '/unused', scope: 'project', projectId: 'remote||host||project', projectPath: '__remote__', subscriptions: [], settings: {} };
   const denied = createFilesAPI(context as never, { permissions: [] } as never);
-  expect(() => denied.watch('**/*', vi.fn())).toThrow("requires 'files.watch' permission"); expect(start).not.toHaveBeenCalled();
+  const callback = vi.fn(), disposable = denied.watch('**/*', callback); disposable.dispose();
+  expect(callback).not.toHaveBeenCalled(); expect(start).not.toHaveBeenCalled(); expect(stop).not.toHaveBeenCalled();
   const admitted = createFilesAPI(context as never, { permissions: ['files.watch'] } as never);
   disposables.push(admitted.watch('**/*', vi.fn())); expect(start).toHaveBeenCalledTimes(1); await act(async () => {});
 });
@@ -32,9 +33,14 @@ it('retains public Disposable and passes only the intended root, agent and relat
   emit({ watch: id, state: 'active', events: [{ type: 'modified', path: 'src/a.txt' }] }); expect(callback).toHaveBeenCalledExactlyOnceWith([{ type: 'modified', path: '/host/worktree/src/a.txt' }]);
   expect(Object.keys(disposables[0])).toEqual(['dispose']);
 });
-it('keeps the permission closure through spreading and root rebinding; refusal has zero remote calls', () => {
+it('keeps capability non-enumerable and preserves its permission only through trusted copying/rebinding', () => {
   const permission = vi.fn(() => { throw new Error('files.watch denied'); });
-  const original = { ...remoteFiles('host', 'project', '/host/root', undefined, permission) };
+  const source = remoteFiles('host', 'project', '/host/root', undefined, permission);
+  const spread = { ...source }; expect(remoteWatchCapability(spread)).toBeUndefined();
+  const symbol = Object.getOwnPropertySymbols(source).find(key => Reflect.get(source, key) === remoteWatchCapability(source))!;
+  expect(Object.getOwnPropertyDescriptor(source, symbol)?.enumerable).toBe(false);
+  const original = copyRemoteWatchCapability(source, spread);
+  expect(Object.getOwnPropertyDescriptor(original, symbol)?.enumerable).toBe(false);
   const rebound = rebindRemoteFiles(original, 'host', 'project', '/host/worktree', 'agent');
   expect(() => rebound.watch('**/*', vi.fn())).toThrow('files.watch denied'); expect(permission).toHaveBeenCalledOnce(); expect(start).not.toHaveBeenCalled();
 });
@@ -67,4 +73,12 @@ it('disposed begin resolving late is stopped again and cannot deliver to a remou
   const old = api.watch('**/*', oldCallback), stale = [...callbacks][0], id = start.mock.calls[0][1]; old.dispose(); disposables.push(api.watch('**/*', nextCallback));
   stale({ watch: id, state: 'active', events: [{ type: 'modified', path: 'old.txt' }] }); await act(async () => finish());
   expect(oldCallback).not.toHaveBeenCalled(); expect(nextCallback).not.toHaveBeenCalled(); expect(stop.mock.calls.filter(call => call[0] === id)).toHaveLength(2); expect(callbacks.size).toBe(1);
+});
+
+it('preserves the admitted manifest capability on the actual dataDir API wrapper and scope rebinding', async () => {
+  const context = { pluginId: 'watch-fixture', pluginPath: '/unused', scope: 'project', projectId: 'remote||host||project', projectPath: '__remote__', subscriptions: [], settings: {} };
+  const api = createFilesAPI(context as never, { permissions: ['files.watch'] } as never);
+  expect(remoteWatchCapability(api)).toBeDefined(); expect(remoteWatchCapability({ ...api })).toBeUndefined();
+  const rebound = rebindRemoteFiles(api, 'host', 'project', '/host/worktree', 'agent');
+  disposables.push(rebound.watch('**/*', vi.fn())); expect(start).toHaveBeenCalledWith('host', expect.any(String), expect.objectContaining({ target: { projectId: 'project', agentId: 'agent', root: '/host/worktree' } })); await act(async () => {});
 });

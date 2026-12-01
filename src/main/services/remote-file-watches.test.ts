@@ -120,3 +120,31 @@ it('shares pairing/window limits across direct and reverse owners without allowi
   await expect(service.start('direct-owner', 'third-window', intent, target, 'effective-pair')).rejects.toThrow('watch_busy');
   await expect(service.poll('direct-owner', 'same-window', tickets[0], 0, signal())).rejects.toThrow('watch_unavailable'); expect(close).not.toHaveBeenCalled();
 });
+
+it('two hundred failed starts by one pairing never retain unissued tickets or block another pairing', async () => {
+  const broken = { current() {}, open: vi.fn(async () => { throw new Error('/private/failed-native-open'); }) };
+  for (let i = 0; i < 200; i++) await expect(service.start('owner-A', 'window-A', intent, broken, 'pair-A')).rejects.toThrow('watch_failed');
+  expect(broken.open).toHaveBeenCalledTimes(200);
+  const admitted = await service.start('owner-B', 'window-B', intent, target, 'pair-B'); expect(admitted.watch).toBeTruthy(); expect(target.open).toHaveBeenCalledTimes(1);
+});
+it('charges retained tombstones to the originating pair with a bounded budget, leaving all native capacity for others', async () => {
+  let oldest: RemoteFileWatchTicket | undefined;
+  for (let i = 0; i < 200; i++) {
+    const ticket = await service.start('owner-A', 'window-A', intent, target, 'pair-A'); oldest ??= ticket; service.stop('owner-A', 'window-A', ticket);
+  }
+  await expect(service.poll('owner-A', 'window-A', oldest!, 0, signal())).rejects.toThrow('watch_unavailable');
+  for (let i = 0; i < LIMIT.host; i++) await service.start('owner-B-' + Math.floor(i / LIMIT.perPair), 'window-' + i, intent, target, 'pair-B-' + Math.floor(i / LIMIT.perPair));
+  expect(target.open).toHaveBeenCalledTimes(200 + LIMIT.host); expect(close).toHaveBeenCalledTimes(200);
+});
+it('reverse polling holds ten seconds so sixteen queued leases can rotate below expiry; the default direct hold remains twenty seconds', async () => {
+  vi.useFakeTimers(); const reverse = await start(), direct = await start();
+  let reverseDone = false, directDone = false;
+  const first = service.poll('original-pair', 'original-window', reverse, 0, signal(), LIMIT.reversePollMs).then(() => { reverseDone = true; });
+  const second = poll(direct).then(() => { directDone = true; });
+  await vi.advanceTimersByTimeAsync(LIMIT.reversePollMs); expect(reverseDone).toBe(true); expect(directDone).toBe(false);
+  await vi.advanceTimersByTimeAsync(LIMIT.pollMs - LIMIT.reversePollMs); await Promise.all([first, second]); expect(directDone).toBe(true); expect(close).not.toHaveBeenCalled();
+});
+
+it('host disposal clears the lease/tombstone timer and closes native resources once', async () => {
+  vi.useFakeTimers(); await start(); service.dispose(); expect(close).toHaveBeenCalledTimes(1); expect(vi.getTimerCount()).toBe(0);
+});

@@ -13939,7 +13939,7 @@ describe('annex-server', () => {
         try {
           const ticket = (await f.begin()).body, id = `watch-cancel-${++nextId}`, poll = vi.spyOn(RemoteFileWatches.prototype, 'poll');
           f.sub.send('GET', `/api/v1/file-watches/${ticket.watch}/events?after=0`, undefined, id, f.credential(ticket));
-          await vi.waitFor(() => expect(poll).toHaveBeenCalledTimes(1)); f.sub.cancel(id);
+          await vi.waitFor(() => expect(poll).toHaveBeenCalledTimes(1)); expect(poll.mock.calls[0][5]).toBe(10000); f.sub.cancel(id);
           await vi.waitFor(() => expect(f.closes[0]).toHaveBeenCalledTimes(1));
           expect(f.sub.ws.sent.filter(frame => frame.id === id && frame.type === 'response')).toHaveLength(0);
         } finally { await f.close(); }

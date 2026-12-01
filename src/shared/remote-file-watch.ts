@@ -1,6 +1,6 @@
 export const REMOTE_FILE_WATCH_LIMITS = {
   version: 1, debounceMs: 200, pending: 1000, events: 256, responseBytes: 256 * 1024,
-  pathBytes: 4096, perWindow: 8, perPair: 16, host: 64, leaseMs: 60_000, pollMs: 20_000,
+  pathBytes: 4096, perWindow: 8, perPair: 16, host: 64, leaseMs: 60_000, pollMs: 20_000, reversePollMs: 10_000, reversePolls: 4, tombstonesPerPair: 16,
 } as const;
 export interface RemoteFileWatchTarget { projectId: string; agentId?: string; root?: string }
 export interface RemoteFileWatchIntent { version: 1; target: RemoteFileWatchTarget; glob: string }

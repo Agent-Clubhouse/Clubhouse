@@ -12,6 +12,34 @@ interface Entry { host: string; window: number; windowKey: string; local: string
 export class RemoteFileWatchClient {
   private readonly entries = new Map<string, Entry>();
   private readonly windows = new Map<number, string>();
+  private readonly reversePolls = new Map<string, { active: number; waiting: Array<{ signal: AbortSignal; grant(): void; abort(): void }> }>();
+  /** FIFO admission leaves reverse control slots free for unrelated reads and disposal. */
+  private acquirePoll(e: Entry): Promise<() => void> {
+    const host = e.host.toLowerCase(), signal = e.controller.signal;
+    let budget = this.reversePolls.get(host);
+    if (!budget) { budget = { active: 0, waiting: [] }; this.reversePolls.set(host, budget); }
+    const queue = budget;
+    return new Promise((resolve, reject) => {
+      const waiter = { signal, grant: () => {
+        signal.removeEventListener('abort', waiter.abort); queue.active++;
+        let released = false;
+        resolve(() => {
+          if (released) return; released = true; queue.active--;
+          const next = queue.waiting.shift();
+          if (next) next.grant();
+          else if (!queue.active) this.reversePolls.delete(host);
+        });
+      }, abort: () => {
+        const index = queue.waiting.indexOf(waiter); if (index >= 0) queue.waiting.splice(index, 1);
+        signal.removeEventListener('abort', waiter.abort);
+        if (!queue.active && !queue.waiting.length) this.reversePolls.delete(host);
+        reject(new Error('watch_cancelled'));
+      } };
+      if (signal.aborted) { waiter.abort(); return; }
+      if (queue.active < LIMIT.reversePolls && !queue.waiting.length) waiter.grant();
+      else { queue.waiting.push(waiter); signal.addEventListener('abort', waiter.abort, { once: true }); }
+    });
+  }
   constructor(private readonly port: WatchClientPort) {}
   private key(window: number, local: string) { return JSON.stringify([window, local]); }
   private live(e: Entry) { return this.entries.get(this.key(e.window, e.local)) === e && !e.controller.signal.aborted && e.scope.current() && e.current(); }
@@ -47,7 +75,12 @@ export class RemoteFileWatchClient {
     let after = 0;
     try {
       while (this.live(e)) {
-        const raw = await this.port.request(e.host, 'GET', `/api/v1/file-watches/${e.ticket!.watch}/events?after=${after}`, undefined, this.credential(e), e.controller.signal, e.scope.via);
+        const release = e.scope.via === 'reverse' ? await this.acquirePoll(e) : () => {};
+        let raw: unknown;
+        try {
+          if (!this.live(e)) { this.retire(e); return; }
+          raw = await this.port.request(e.host, 'GET', `/api/v1/file-watches/${e.ticket!.watch}/events?after=${after}`, undefined, this.credential(e), e.controller.signal, e.scope.via);
+        } finally { release(); }
         if (!this.live(e)) { this.retire(e); return; }
         const b = raw as RemoteFileWatchBatch;
         if (!b || b.version !== 1 || b.watch !== e.ticket!.watch || b.generation !== e.ticket!.generation || !Number.isSafeInteger(b.sequence) || b.sequence < after

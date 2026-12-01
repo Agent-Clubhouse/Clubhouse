@@ -45,10 +45,20 @@ export class RemoteFileWatches {
     if (!r.waiter || r.sequence <= r.waiter.after && r.state === 'active') return;
     const waiting = r.waiter; r.waiter = undefined; waiting.cleanup(); waiting.resolve(this.batch(r));
   }
+
+  private trimTombstones(pair: string) {
+    const oldest = (entries: Entry[]) => entries.sort((a, b) => a.expires - b.expires);
+    const own = oldest([...this.entries.values()].filter(r => r.retired && r.pair === pair));
+    for (const r of own.slice(0, Math.max(0, own.length - LIMIT.tombstonesPerPair))) this.entries.delete(r.id);
+    const all = oldest([...this.entries.values()].filter(r => r.retired));
+    for (const r of all.slice(0, Math.max(0, all.length - LIMIT.host))) this.entries.delete(r.id);
+  }
   private close(r: Entry, error: string, reset = false) {
     if (r.retired) return;
     r.retired = true; r.state = reset ? 'reset' : 'closed'; r.error = error; r.events = []; r.bytes = 0; r.sequence++;
     try { r.source?.close(); } catch { /* Teardown of one failed native watcher must not retain the other leases. */ } r.source = undefined; r.expires = this.now() + LIMIT.leaseMs; this.flush(r);
+    if (r.opening) this.entries.delete(r.id);
+    else this.trimTombstones(r.pair);
   }
   revalidate() {
     for (const r of this.entries.values()) {
@@ -72,7 +82,7 @@ export class RemoteFileWatches {
   async start(owner: string, window: string, intent: RemoteFileWatchIntent, target: RemoteWatchTarget, pair = owner): Promise<RemoteFileWatchTicket> {
     target.current();
     if (intent.version !== 1 || typeof intent.glob !== 'string' || !intent.glob || Buffer.byteLength(intent.glob) > LIMIT.pathBytes) return fail('watch_invalid');
-    if (this.entries.size >= LIMIT.host * 2 || [...this.entries.values()].filter(r => !r.retired).length >= LIMIT.host || [...this.entries.values()].filter(r => !r.retired && r.pair === pair).length >= LIMIT.perPair
+    if (this.entries.size >= LIMIT.host * 2 || [...this.entries.values()].filter(r => !r.retired).length >= LIMIT.host || ([...this.entries.values()].filter(r => !r.retired && r.pair === pair).length >= LIMIT.perPair || [...this.entries.values()].filter(r => r.pair === pair).length >= LIMIT.perPair + LIMIT.tombstonesPerPair)
       || [...this.entries.values()].filter(r => !r.retired && r.pair === pair && r.window === window).length >= LIMIT.perWindow) return fail('watch_busy');
     const r: Entry = { id: randomUUID(), token: randomBytes(32).toString('hex'), generation: randomUUID(), owner, pair, window, target,
       retired: false, opening: true, expires: this.now() + LIMIT.leaseMs, sequence: 0, ack: 0, events: [], bytes: 0, state: 'active' };
@@ -93,14 +103,14 @@ export class RemoteFileWatches {
         reset: () => this.close(r, 'watch_overflow', true),
         error: () => this.close(r, 'watch_failed'),
       });
-      r.source = source; r.opening = false;
+      r.source = source;
       if (r.retired) { source.close(); return fail('watch_unavailable'); }
-      this.current(r); return { version: 1, watch: r.id, token: r.token, generation: r.generation };
+      this.current(r); r.opening = false; return { version: 1, watch: r.id, token: r.token, generation: r.generation };
     } catch (error) { this.close(r, 'watch_failed'); throw error instanceof RemoteFileWatchError ? error : new RemoteFileWatchError('watch_failed'); }
   }
-  async poll(owner: string, window: string, ticket: RemoteFileWatchTicket, after: number, signal: AbortSignal): Promise<RemoteFileWatchBatch> {
+  async poll(owner: string, window: string, ticket: RemoteFileWatchTicket, after: number, signal: AbortSignal, pollMs: number = LIMIT.pollMs): Promise<RemoteFileWatchBatch> {
     const r = this.lookup(owner, window, ticket, true);
-    if (!Number.isSafeInteger(after) || after < r.ack || after > r.sequence || signal.aborted) return fail('watch_invalid');
+    if (!Number.isSafeInteger(pollMs) || pollMs < LIMIT.debounceMs || pollMs > LIMIT.pollMs || !Number.isSafeInteger(after) || after < r.ack || after > r.sequence || signal.aborted) return fail('watch_invalid');
     if (r.retired) return this.batch(r);
     if (r.waiter) return fail('watch_poll_in_progress');
     r.events = r.events.filter(queued => queued.sequence > after); r.ack = after; r.bytes = r.events.reduce((n, q) => n + Buffer.byteLength(JSON.stringify(q.event)), 0);
@@ -111,7 +121,7 @@ export class RemoteFileWatches {
         if (r.waiter !== waiting) return;
         try { this.current(r); } catch (error) { waiting.cleanup(); r.waiter = undefined; reject(error); return; }
         r.waiter = undefined; waiting.cleanup(); resolve(this.batch(r));
-      }, LIMIT.pollMs);
+      }, pollMs);
       timer.unref?.();
       const aborted = () => { if (r.waiter !== waiting) return; r.waiter = undefined; waiting.cleanup(); this.close(r, 'watch_cancelled'); reject(new RemoteFileWatchError('watch_cancelled')); };
       const waiting = { after, resolve, reject, cleanup: () => { clearTimeout(timer); signal.removeEventListener('abort', aborted); } };

@@ -268,7 +268,7 @@ import { TerminalDropError, type TerminalDropTarget } from './terminal-file-drop
 import { TERMINAL_FILE_DROP_LIMITS } from '../../shared/terminal-file-drop';
 import { RemoteFileWatches, RemoteFileWatchError } from './remote-file-watches';
 import { fileWatchTarget } from './annex-file-watch-target';
-import { REMOTE_FILE_WATCH_HEADER, parseRemoteWatchCredential, parseRemoteWatchIntent } from '../../shared/remote-file-watch';
+import { REMOTE_FILE_WATCH_LIMITS, REMOTE_FILE_WATCH_HEADER, parseRemoteWatchCredential, parseRemoteWatchIntent } from '../../shared/remote-file-watch';
 
 // ---------------------------------------------------------------------------
 // Server state
@@ -6661,7 +6661,7 @@ async function handleFileWatchRoute(ctx: AnnexRouteContext, match: RegExpMatchAr
     if (!after || !/^(0|[1-9][0-9]*)$/.test(after)) throw new RemoteFileWatchError('watch_invalid');
     const controller = new AbortController(), abort = () => { if (!ctx.res.writableFinished) controller.abort(); };
     ctx.req.once('aborted', abort); ctx.res.once('close', abort);
-    try { await host.poll(owner, window, credential, Number(after), controller.signal); requestCurrent(); sendJson(ctx.res, 200, host.currentBatch(owner, window, credential)); }
+    try { await host.poll(owner, window, credential, Number(after), controller.signal, principal.via === 'reverse' ? REMOTE_FILE_WATCH_LIMITS.reversePollMs : REMOTE_FILE_WATCH_LIMITS.pollMs); requestCurrent(); sendJson(ctx.res, 200, host.currentBatch(owner, window, credential)); }
     finally { ctx.req.off('aborted', abort); ctx.res.off('close', abort); }
   } catch (error) {
     if (isBodyTooLarge(error)) { refuseOversizedBody(ctx.req, ctx.res); return; }

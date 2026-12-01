@@ -33,7 +33,7 @@ const encoded = (bytes: Uint8Array) => {
 };
 
 /** All paths stay on the selected host, including selected worktree roots. */
-export function remoteFiles(satelliteId: string, projectId: string, root?: string, agentId?: string, watchPermission?: () => void): Omit<FilesAPI, 'dataDir'> {
+export function remoteFiles(satelliteId: string, projectId: string, root?: string, agentId?: string, watchPermission?: () => boolean | void): Omit<FilesAPI, 'dataDir'> {
   const displayRoot = root ?? '__remote__';
   const hostRoot = root === '__remote__' ? undefined : root;
   const hostPath = (value?: string) => value?.startsWith(`${displayRoot}/`) ? value.slice(displayRoot.length + 1) : value;

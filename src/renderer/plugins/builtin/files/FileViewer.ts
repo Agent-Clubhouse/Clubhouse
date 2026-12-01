@@ -488,7 +488,7 @@ export function FileViewer({ api: rawApi }: { api: PluginAPI }) {
     let active = true;
     const disposable = api.files.watch('**/*', async (events) => {
       if (!active) return;
-      const changes = events.some(event => event.path === api.context.projectPath)
+      const changes = !isRemoteProjectId(api.context.projectId || '') ? events : events.some(event => event.path === api.context.projectPath)
         ? fileState.getOrderedTabs().map(tab => ({ type: 'modified' as const, path: tab.filePath }))
         : events.map(event => ({ ...event, path: api.context.projectPath && event.path.startsWith(`${api.context.projectPath}/`) ? event.path.slice(api.context.projectPath.length + 1) : event.path }));
       for (const evt of changes) {
