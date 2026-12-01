@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto';
 import { DESKTOP_HUMAN_ANSWER_COMMANDS } from '../../shared/desktop-mobile-commands';
 import { MOBILE_COMMAND_TYPES } from '../../shared/mobile-control';
 import { localAnnexClientInfo } from './annex-client-info';
@@ -2195,7 +2196,7 @@ describe('annex-client', () => {
     expect(annexClient.getSatellite(fingerprint)?.state).toBe('disconnected');
     const posts: Record<string, unknown>[] = [];
     const state = { version: 1, epoch: 'recovery-epoch', machine: { fingerprint, name: 'Host' }, snapshotVersions: { min: 99, max: 99 },
-      update: { state: 'ready', currentVersion: '1', availableVersion: '2' },
+      update: { state: 'ready', currentVersion: '1', availableVersion: '2', downloadProgress: 100, reason: null, request: null },
       approval: { requestId: 'update-only', version: '2', workingAgents: [], expiresAt: '2099-01-01', answers: ['allow_once', 'decline'] } };
     vi.mocked(https.request).mockImplementation(((url: string, options: { method: string }, cb: (res: unknown) => void) => {
       const req = new EventEmitter() as any;
@@ -2220,6 +2221,14 @@ describe('annex-client', () => {
     await expect(annexClient.requestUpdateRecovery(fingerprint, { kind: 'answer', requestId: 'other-grant', choice: 'decline' })).rejects.toThrow('expired or changed');
     await expect(annexClient.postToMachine(fingerprint, '/api/v1/mobile/commands', { type: 'agent.start' })).rejects.toThrow('not connected');
     expect(posts).toHaveLength(2);
+    annexClient.connect(fingerprint);
+    expect(annexClient.getSatellite(fingerprint)?.state).toBe('connecting');
+    expect(await annexClient.requestUpdateRecovery(fingerprint)).toMatchObject({ epoch: 'recovery-epoch' });
+    await expect(annexClient.postToMachine(fingerprint, '/api/v1/mobile/commands', { type: 'agent.start' })).rejects.toThrow('not connected');
+    // Malformed pinned-host responses must never reach the renderer or authorize an answer.
+    Object.assign(state, { snapshotVersions: null });
+    await expect(annexClient.requestUpdateRecovery(fingerprint, { kind: 'answer', requestId: 'update-only', choice: 'decline' })).rejects.toThrow('Invalid host update recovery response');
+    expect(posts).toHaveLength(2);
     vi.mocked(annexPeers.getPeer).mockReturnValue(undefined);
     await expect(annexClient.requestUpdateRecovery(fingerprint)).rejects.toThrow();
   });
@@ -2231,7 +2240,7 @@ describe('annex-client', () => {
     annexClient._addConnectedSatelliteForTesting(fingerprint);
     annexClient._receiveSatelliteMessageForTesting(fingerprint, { type: 'snapshot:incompatible', payload: { min: 99, max: 99 } });
     const state = { version: 1, epoch: 'epoch', machine: { fingerprint, name: 'Host' }, snapshotVersions: { min: 99, max: 99 },
-      update: { state: 'ready', currentVersion: '1', availableVersion: '2', request: null },
+      update: { state: 'ready', currentVersion: '1', availableVersion: '2', downloadProgress: 100, reason: null, request: null },
       approval: { requestId: 'update', version: '2', workingAgents: [], expiresAt: '2099-01-01', answers: ['allow_once'] } };
     let reads = 0;
     const posts: Record<string, unknown>[] = [];
@@ -5498,6 +5507,61 @@ describe('annex-client', () => {
       });
     });
 
+    describe('HOST-15 reviewed icon and folder transport', () => {
+      const target = { projectId: 'project', agentId: 'agent' };
+      const png = Buffer.concat([Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]), Buffer.alloc(32, 1)]);
+      const image = `data:image/png;base64,${png.toString('base64')}`;
+      const digest = createHash('sha256').update(png).digest('hex');
+      const view = { version: 1, target, revision: 'a'.repeat(64), hasImage: false, emoji: null, editable: true };
+      const ticket = (summary: unknown) => ({ operation: crypto.randomUUID(), admission: 'a'.repeat(64), summary });
+      beforeEach(() => { vi.mocked(annexPeers.getPeer).mockReturnValue({ fingerprint: FP, role: 'satellite', kind: 'desktop', tlsCertificateFingerprint: 'pin' } as never); });
+      it('sends only the cropped image to dedicated routes and recovers by GET only', async () => {
+        const admission = ticket({ action: 'set', bytes: png.length, digest }), receipt = { operation: admission.operation, subject: target, state: 'settled', applied: true };
+        answers.push({ status: 200, body: view }, { status: 200, body: admission }, { status: 202, body: receipt }, { status: 200, body: receipt });
+        expect(await annexClient.requestAgentIcon(FP, target)).toEqual(view);
+        await annexClient.reviewAgentIcon(FP, { target, revision: view.revision, action: 'set', image });
+        expect(await annexClient.submitAgentIcon(FP, target, admission)).toMatchObject({ applied: true });
+        await expect(annexClient.submitAgentIcon(FP, target, admission)).rejects.toThrow('agent_icon_transport_retired');
+        expect(await annexClient.requestAgentIconOutcome(FP, target, admission.operation)).toMatchObject({ state: 'settled' });
+        expect(requests.map(r => [r.method, new URL(r.url).pathname])).toEqual([
+          ['GET', '/api/v1/projects/project/agents/agent/icon'], ['POST', '/api/v1/projects/project/agents/agent/icon/reviews'],
+          ['POST', '/api/v1/agent-icon/operations'], ['GET', `/api/v1/agent-icon/operations/${admission.operation}`]]);
+        expect(requests[1].body).toEqual({ revision: view.revision, action: 'set', image });
+      });
+      it('discards a review that describes different bytes, and cross-target submits', async () => {
+        const wrong = ticket({ action: 'set', bytes: png.length, digest: 'f'.repeat(64) });
+        answers.push({ status: 200, body: wrong });
+        await expect(annexClient.reviewAgentIcon(FP, { target, revision: view.revision, action: 'set', image })).rejects.toThrow('agent_icon_invalid_response');
+        await expect(annexClient.submitAgentIcon(FP, target, wrong)).rejects.toThrow('agent_icon_transport_retired');
+        const good = ticket({ action: 'remove', bytes: 0, digest: null }); answers.push({ status: 200, body: good });
+        await annexClient.reviewAgentIcon(FP, { target, revision: view.revision, action: 'remove' });
+        await expect(annexClient.submitAgentIcon(FP, { ...target, agentId: 'other' }, good)).rejects.toThrow('agent_icon_transport_retired');
+        expect(requests).toHaveLength(2);
+      });
+      it('shows only coded refusals and never host text or paths', async () => {
+        answers.push({ status: 409, body: { error: 'agent_icon_stale' } }, { status: 404, body: { error: '/private/native/path' } }, { status: 500, body: { error: 'folder_setting_path_invalid' } });
+        await expect(annexClient.reviewAgentIcon(FP, { target, revision: view.revision, action: 'remove' })).rejects.toThrow('agent_icon_stale');
+        await expect(annexClient.requestAgentIcon(FP, target)).rejects.toThrow('agent_icon_not_supported_or_outcome_unknown');
+        await expect(annexClient.requestAgentIcon(FP, target)).rejects.toThrow('agent_icon_request_refused');
+      });
+      it('reads folder settings and reviews a typed host path through the same lease rules', async () => {
+        const row = { target: { kind: 'goobers.instanceRoot' }, label: 'Goobers instance root', scope: 'App', value: '', revision: 'b'.repeat(64) };
+        const change = { target: row.target, revision: row.revision, expected: '', value: '/host/path' } as const;
+        const admission = ticket({ value: '/host/path' }), receipt = { operation: admission.operation, subject: row.target, state: 'settled', applied: true };
+        answers.push({ status: 200, body: { version: 1, settings: [row], truncated: false } }, { status: 200, body: admission }, { status: 202, body: receipt });
+        expect((await annexClient.requestFolderSettings(FP)).settings).toHaveLength(1);
+        await annexClient.reviewFolderSetting(FP, change);
+        expect(await annexClient.submitFolderSetting(FP, row.target as never, admission)).toMatchObject({ applied: true });
+        expect(requests.map(r => [r.method, new URL(r.url).pathname])).toEqual([['GET', '/api/v1/folder-settings'], ['POST', '/api/v1/folder-settings/reviews'], ['POST', '/api/v1/folder-settings/operations']]);
+        expect(requests[1].body).toEqual(change);
+      });
+      it('refuses a review whose path turned into a clear or the reverse', async () => {
+        const target2 = { kind: 'goobers.instanceRoot' } as const;
+        answers.push({ status: 200, body: ticket({ value: '' }) });
+        await expect(annexClient.reviewFolderSetting(FP, { target: target2, revision: 'b'.repeat(64), expected: '', value: '/x' })).rejects.toThrow('folder_setting_invalid_response');
+      });
+    });
+
     describe('selected-host Actions transport (#4000)', () => {
       const value = { actions: [], usage: [], context: { agents: [], projects: [], devices: [], groupProjects: [], orchestrators: [] } };
       beforeEach(() => { vi.mocked(annexPeers.getPeer).mockReturnValue({ fingerprint: FP, role: 'satellite', kind: 'desktop', tlsCertificateFingerprint: 'pin' } as never); });
@@ -6410,6 +6474,17 @@ describe('annex-client', () => {
       answers.push({ status: 429, body: { error: 'rate_limited' }, headers: header ? { 'retry-after': header } : {} });
       expect(await annexClient.requestControllerChatPage(FP)).toEqual({ status: 'rate_limited', retryAfterMs: expected });
       expect(requests).toHaveLength(1);
+    });
+
+    it('fetches complete chat and native permission reviews through their pinned host routes', async () => {
+      answers.push({ status: 200, body: { event: { seq: 9 }, digest: 'sha256:chat' } });
+      expect(await annexClient.requestChatPage(FP, 'durable_chat', { fullEventSeq: 9, sessionId: 's1' })).toMatchObject({ digest: 'sha256:chat' });
+      expect(requests[0].url).toMatch(/\/chat\/events\/9\?sessionId=s1$/);
+      answers.push({ status: 200, body: { request: { requestId: 'native' }, digest: 'sha256:native' } });
+      expect(await annexClient.requestChatPage(FP, 'durable_term', { permissionRequestId: 'native' })).toMatchObject({ digest: 'sha256:native' });
+      expect(requests[1].url).toMatch(/\/api\/v1\/agents\/durable_term\/permissions\/native$/);
+      await expect(annexClient.requestChatPage(FP, 'durable_chat', { fullEventSeq: -1, sessionId: 's1' })).rejects.toThrow('Invalid full-event query');
+      expect(requests).toHaveLength(2);
     });
 
     it('reads a chat page through the satellite\'s phone route, and remembers its epoch', async () => {

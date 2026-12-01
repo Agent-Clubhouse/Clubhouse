@@ -347,8 +347,7 @@ export function ChatViewBody({ agent, state, actions, loading, onSwitchToTermina
         autoFocus={false}
         key={permission.requestId}
         agentName={agent.name}
-        // Another desktop's permission command carries only the choice: no plan edits or feedback (#2390).
-        extras={remote ? undefined : state.capabilities?.permissionExtras}
+        extras={state.capabilities?.permissionExtras}
         request={permission}
         busy={permissionBusy}
         plan={plan}
@@ -365,7 +364,7 @@ export function ChatViewBody({ agent, state, actions, loading, onSwitchToTermina
   const inlineApproval = (requestId: string, busy: boolean) => {
     const p = state.pendingPermissions.find((r) => r.requestId === requestId);
     if (p) return <PermissionCard autoFocus={false} busy={busy || answered.has(requestId)} key={p.requestId} request={p} agentName={agent.name} queueSize={1}
-      extras={remote ? undefined : state.capabilities?.permissionExtras} plan={planForRequest(state.items, p)}
+      extras={state.capabilities?.permissionExtras} plan={planForRequest(state.items, p)}
       diffs={diffsForRequest(state.items, p)} command={commandForRequest(state.items, p)} onRespond={respondPermission} />;
     const q = state.pendingQuestions.find((r) => r.requestId === requestId);
     return q ? <QuestionCard busy={busy || answered.has(requestId)} key={q.requestId} request={q} autoFocus={false} onAnswer={answerQuestion} /> : null;

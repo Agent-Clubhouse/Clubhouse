@@ -25,7 +25,7 @@ describe('machine-qualified agents in tool calls (#3063)', () => {
   it('refuses an agent on another machine, naming the machine', () => {
     expect(localizeAgentArgs(grant, { agent_id: `durable_a@${OTHER}` })).toEqual({
       otherMachine: OTHER,
-      message: 'That agent is on another machine. An agent on another machine is reached through a connection the person made, with the tools it gives you.',
+      message: 'This tool does not accept an agent on another machine. Use a listed tool on an existing connection to that target. If call_wire_tool is offered, pass the connection’s machine-qualified target and supported tool name. Your grants, connection controls and the receiving host’s permissions still apply.',
     });
     expect(localizeAgentArgs(grant, { agent_ids: ['durable_b', `durable_a@${OTHER}`] })).toMatchObject({ otherMachine: OTHER });
   });
@@ -45,6 +45,14 @@ describe('machine-qualified agents in tool calls (#3063)', () => {
     expect(localizeAgentArgs(group, { target_agent_id: `a@${OTHER}` })).toMatchObject({ otherMachine: OTHER });
     const helpers = { actions: ['agent.read'], target: 'my_helpers' } as unknown as ToolGrant;
     expect(localizeAgentArgs(helpers, { helper: `h@${SELF}` })).toEqual({ args: { helper: 'h' } });
+  });
+
+  it('preserves explicitly supported remote arguments while localizing references to this machine', () => {
+    const supported = { actions: ['connection.manage'], target: 'agent_arg', allowRemote: true,
+      from: { args: ['agent_id', 'agent_ids'] } } as unknown as ToolGrant;
+    expect(localizeAgentArgs(supported, { agent_id: `a@${OTHER}`, agent_ids: [`b@${SELF}`, `c@${OTHER}`] })).toEqual({
+      args: { agent_id: `a@${OTHER}`, agent_ids: ['b', `c@${OTHER}`] },
+    });
   });
 
   it('leaves a wire call to another machine as it is: the wire leads there (#3064)', () => {
