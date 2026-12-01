@@ -169,7 +169,7 @@ vi.mock('./dispatcher/dispatcher-service', () => {
 // The services count clears and forgets, which a confirmation is bound to, with the memory as it is (#3206).
 vi.mock('./dispatcher/dispatcher-clear-chat', () => {
   let clears = 0;
-  return { clearDispatcherChat: async () => { clears++; return { cleared: 'next_start' }; }, getClearChatGeneration: () => clears };
+  return { startDispatcherFresh: async () => ({ work: 'next_start' }), clearDispatcherChat: async () => { clears++; return { cleared: 'next_start' }; }, getClearChatGeneration: () => clears };
 });
 vi.mock('./dispatcher/dispatcher-forget', () => {
   let forgets = 0;
@@ -614,7 +614,7 @@ vi.mock('./managed-agents', () => {
     { id: 'builtin-retired', name: 'Retired', description: '', builtin: true, retired: true, settings: {}, setup: { blocks: [], skills: [], mcps: [] } },
     { id: 'builtin-template-helper', name: 'Helper', description: 'A focused helper', builtin: true, settings: {}, setup: { blocks: ['builtin-block-identity'], skills: [], mcps: ['builtin-mcp-clubhouse'] } },
   ];
-  return { managedAgents: () => ({
+  return { restartManagedAgent: async (_path: string, _id: string, options: { authorize: () => Promise<() => void> }) => { (await options.authorize())(); return { resumed: true }; }, managedAgents: () => ({
     listTemplates: async () => templates,
     setupFromTemplate: async (id: string) => {
       const t = templates.find((t) => t.id === id);
@@ -4244,6 +4244,14 @@ describe('Annex mobile contract fixtures', { timeout: TEST_TIMEOUT_MS }, () => {
       oldHost, contextReview, catalogEvidence,
       preview, windowsRefusals, claudeAlias: { preview: claudeAliasPreview, apply: claudeAliasApply }, codexSuffixPreview, codexSuffixApply, savedDefaultsPreview, staleApplyDefaults, unsupported, malformedV2, unsupportedVersion, authorityDenied, retainedPreparation, unverifiedPersistence, persistedSaveBlocked, persistedSaveUnverified, postcommitSavedReadFailure, postcommitObserverFailure, acknowledgedProviderConflict, acknowledgedInheritedUnknown, acknowledgedIntentConflicts, legacyDefaultStored, sameCommandChangedPayload, epochLost, legacyOnNewHost: { preview: legacyPreview, apply: legacyApply, start: legacyStart }, inheritedPreview, inheritedAlready, unsupportedStart, applied, selectedPreview, selectedApply, defaultPreview, defaultApply, alreadySelected: already, catalogStale, stale, startAdmissionDrift, started, lostResponseReplay: replay, alreadyRunning: running, failedAfterCreation: failed, refusedBeforeCreation: refused, immediateExit: exited });
     delete config.managed; delete config.providerTransition; W.guidedAvailable = false; W.providerV2Identity = null;
+  });
+
+  it('records native restart commands with host-confirmed receipts', async () => {
+    resetWorld();
+    const managed = await command('accepted', { type: 'agent.restart', agentId: 'durable_term', whenTurnEnds: true }, { commandId: 'restart-managed-contract' });
+    expect(managed.body).toMatchObject({ status: 'completed', result: { resumed: true } });
+    const dispatcher = await command('accepted', { type: 'dispatcher.restart', scope: 'work' }, { commandId: 'restart-dispatcher-contract' });
+    expect(dispatcher.body).toMatchObject({ status: 'completed', result: { work: 'next_start' } });
   });
 
   it('every command type has an accepted request and receipt', () => {

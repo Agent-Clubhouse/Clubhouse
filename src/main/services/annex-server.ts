@@ -5183,6 +5183,22 @@ function localizeCommandAgent(command: MobileCommand): MobileCommand {
 async function runMobileCommand(input: MobileCommand, assertAuthorized: () => void, principal: string, features: readonly string[] = []): Promise<unknown> {
   assertAuthorized();
   const command = localizeCommandAgent(input);
+  if (command.type === 'dispatcher.restart') {
+    const { startDispatcherFresh } = await import('./dispatcher/dispatcher-clear-chat');
+    assertAuthorized();
+    try { return await startDispatcherFresh(command.scope, { assertAuthorized }); }
+    catch (error) { throw new MobileControlError('restart_failed', 409, 'failed', error instanceof Error ? error.message : 'Dispatcher restart failed.'); }
+  }
+  if (command.type === 'agent.restart') {
+    const info = await findMobileAgent(command.agentId);
+    if (!info || isDisposedAgent(info.config)) throw new MobileControlError('agent_not_found', 404);
+    assertAuthorized();
+    const { restartManagedAgent } = await import('./managed-agents');
+    try { return await restartManagedAgent(info.project.path, command.agentId, {
+      fresh: command.fresh, whenTurnEnds: command.whenTurnEnds,
+      authorize: async () => { assertAuthorized(); return assertAuthorized; },
+    }); } catch (error) { throw new MobileControlError('restart_failed', 409, 'failed', error instanceof Error ? error.message : 'Managed restart failed.'); }
+  }
   if (command.type === 'app.update.check') return checkAppUpdate();
   if (command.type === 'app.update.request') return requestAppUpdate(assertAuthorized);
   if (command.type === 'app.update.cancel') return cancelAppUpdate(command.requestId);
@@ -5457,6 +5473,31 @@ async function handleMobileCommandReceiptRoute(ctx: AnnexRouteContext): Promise<
   sendJson(ctx.res, response.statusCode, response.body);
 }
 
+/** Host-derived menu eligibility and turn state, with no mutation. */
+async function handleManagedRemoteRoute(ctx: AnnexRouteContext): Promise<void> {
+  ctx.res.setHeader('Cache-Control', 'no-store');
+  if (ctx.requireMtls()) { ctx.req.resume(); return; }
+  const pairing = commandPairing(ctx);
+  const assertAuthorized = () => {
+    if (!pairing || commandPairing(ctx) !== pairing || !ctx.reauthorize().ok) throw new Error('Authorization changed.');
+  };
+  try {
+    const input = JSON.parse((await readCappedBody(ctx.req, 4096)).toString());
+    if (!input || typeof input !== 'object' || Array.isArray(input) || Object.keys(input).some((k) => !['operation'].includes(k))
+      || !['status', 'working'].includes(input.operation)) throw new Error('Invalid managed request.');
+    assertAuthorized();
+    const id = decodeURIComponent(new URL(ctx.url, 'https://localhost').pathname.split('/')[4]);
+    const info = await findMobileAgent(id);
+    if (!info || isDisposedAgent(info.config)) throw new Error('Agent no longer exists.');
+    const managed = await import('./managed-agents');
+    const value = input.operation === 'status' ? await managed.statusFor(info.project.path, id) : await managed.isAgentWorking(id);
+    assertAuthorized();
+    sendJson(ctx.res, 200, { ok: true, value });
+  } catch (error) {
+    sendJson(ctx.res, 200, { ok: false, code: 'failed', message: error instanceof Error ? error.message : 'Managed operation failed.' });
+  }
+}
+
 async function handleMobileCommandRoute(ctx: AnnexRouteContext): Promise<void> {
   const versions = new URL(ctx.url, 'https://localhost').searchParams.getAll('receiptVersion');
   const pairing = commandPairing(ctx);
@@ -5622,6 +5663,7 @@ const ANNEX_HTTP_ROUTE_TABLE: AnnexHttpRoute[] = [
   { method: 'GET', pattern: /^\/api\/v1\/mobile\/agents\/([^/]+)\/chat\/sessions$/, handler: handleMobileChatSessionsRoute },
   { method: 'GET', pattern: /^\/api\/v1\/mobile\/agents\/([^/]+)\/chat\/events\/([^/?]+)(\?.*)?$/, handler: handleMobileFullEventRoute },
   { method: 'GET', pattern: /^\/api\/v1\/mobile\/command-receipt(\?.*)?$/, handler: handleMobileCommandReceiptRoute },
+  { method: 'POST', pattern: /^\/api\/v1\/agents\/([^/]+)\/managed$/, handler: handleManagedRemoteRoute },
   { method: 'POST', pattern: /^\/api\/v1\/mobile\/commands(?:\?receiptVersion=1)?$/, handler: handleMobileCommandRoute },
   { method: 'GET', pattern: /^\/api\/v1\/mobile\/projects\/([^/]+)\/create-options$/, handler: handleMobileCreateOptionsRoute },
   { method: 'GET', pattern: /^\/api\/v1\/mobile\/agents\/([^/]+)\/settings$/, handler: handleMobileAgentSettingsRoute },
@@ -8102,6 +8144,7 @@ export function getWsAuthType(ws: WebSocket): WsAuthType {
 
 /** @internal Exposed for testing only. */
 export const _testing = {
+  handleManagedRemoteRoute,
   controllerSurface,
   mobileEpoch: () => mobileCommands.epoch,
   PROJECTS_CHANGED_DEBOUNCE_MS,

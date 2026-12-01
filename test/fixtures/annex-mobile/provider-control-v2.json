@@ -8686,6 +8686,8 @@
           "chat.queue.remove",
           "agent.start",
           "agent.stop",
+          "agent.restart",
+          "dispatcher.restart",
           "agent.spawn",
           "agent.create",
           "agent.update",

@@ -3317,6 +3317,7 @@ async function currentEpoch(fingerprint: string, fresh = false): Promise<string>
  */
 export async function sendChatCommand(fingerprint: string, command: Record<string, unknown>, commandId?: string): Promise<unknown> {
   if (!(REMOTE_CHAT_COMMANDS as readonly unknown[]).includes(command.type)) throw new Error('Unsupported remote command');
+  if (command.type === 'agent.restart' || command.type === 'dispatcher.restart') return postRestartCommand(fingerprint, command);
   return postMobileCommand(fingerprint, command, commandId);
 }
 
@@ -3381,6 +3382,29 @@ export async function requestMobileRead(fingerprint: string, resource: string, i
   const epoch = (response.body as { epoch?: unknown } | null)?.epoch;
   if (typeof epoch === 'string' && epoch) satelliteEpochs.set(fingerprint, epoch);
   return response.body;
+}
+
+/** Long turn-end restarts retain one command identity while waiting for the host's receipt. */
+async function postRestartCommand(fingerprint: string, command: Record<string, unknown>): Promise<unknown> {
+  let epoch = await currentEpoch(fingerprint, false);
+  let commandId = randomUUID();
+  const deadline = Date.now() + 31 * 60_000;
+  let retriedEpoch = false;
+  while (Date.now() < deadline) {
+    const response = await satelliteJson(fingerprint, 'POST', '/api/v1/mobile/commands?receiptVersion=1', { ...command, version: 1, epoch, commandId });
+    const receipt = response.body as import('../../shared/mobile-control').MobileReceipt;
+    if (receipt?.error?.code === 'epoch_mismatch' && !retriedEpoch) {
+      retriedEpoch = true;
+      epoch = await currentEpoch(fingerprint, true);
+      commandId = randomUUID();
+      continue;
+    }
+    if (receipt?.status !== 'pending') return response.body;
+    // Once accepted, an epoch change leaves the outcome unknown; never restart it again.
+    retriedEpoch = true;
+    await new Promise((resolve) => setTimeout(resolve, 1000));
+  }
+  throw new Error('Restart outcome is unknown. Check the host before retrying.');
 }
 
 async function postMobileCommand(fingerprint: string, command: Record<string, unknown>, commandId?: string): Promise<unknown> {
