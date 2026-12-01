@@ -11,6 +11,8 @@ import type { PermissionResolveOutcome } from '../shared/permission-types';
 
 export const annexClient = {
   annexClient: {
+  projectManagement: (machine: string, operation: import('../shared/remote-project-management').ProjectManagementOperation, input: Record<string, unknown>): Promise<import('../shared/remote-project-management').ProjectManagementResult> =>
+    ipcRenderer.invoke(IPC.ANNEX_CLIENT.PROJECT_MANAGEMENT, machine, operation, input),
   getSatellites: () =>
     ipcRenderer.invoke(IPC.ANNEX_CLIENT.GET_SATELLITES),
   connect: (fingerprint: string, bearerToken?: string) =>

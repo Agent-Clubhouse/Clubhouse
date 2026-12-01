@@ -449,8 +449,8 @@ export function ProjectTree(props: ProjectTreeProps) {
       onAgentReorderHint={props.onReorderAgents && !onReorderAgents && !remoteOf(project.id) ? onAgentReorderHint : undefined}
       canMoveUp={neighbour(project.id, -1) !== null}
       canMoveDown={neighbour(project.id, 1) !== null}
-      onOpenSettings={remoteOf(project.id) ? undefined : props.onOpenSettings}
-      onCloseProject={remoteOf(project.id) ? undefined : props.onCloseProject}
+      onOpenSettings={props.onOpenSettings}
+      onCloseProject={props.onCloseProject}
       onReorderAgents={remoteOf(project.id) ? undefined : onReorderAgents}
       agentMachine={props.agentMachine}
       machines={props.projectMachines?.(project.id)}
