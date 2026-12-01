@@ -2026,7 +2026,7 @@ describe('explicit unledgered remote project catalogs', () => {
   it('uses the host callback without a target agent, Dispatcher runtime, connection or input ledger', async () => {
     const store = createAnnexDeliveryStore(), before = store.get();
     expect(await receiveProjectCatalog(OTHER, readQuery(), () => {})).toMatchObject({ result: catalog });
-    expect(reader).toHaveBeenCalledWith(OTHER, 'sender', expect.any(Function));
+    expect(reader).toHaveBeenCalledWith(OTHER, 'sender', expect.any(Function), { epoch: readQuery().epoch, assertOperationCurrent: expect.any(Function) });
     expect(seen).toEqual([]); expect(store.get()).toEqual(before);
   });
   it.each(['pin', 'pairing', 'service'])('discards callback bytes when original %s retires', async change => {

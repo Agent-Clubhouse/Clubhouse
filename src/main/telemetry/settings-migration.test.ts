@@ -16,6 +16,8 @@ import {
   getTelemetrySettings,
   migrateLegacySecrets,
   migrateTelemetrySettings,
+  takeDeveloperRuleSwitchedOff,
+  updateTelemetrySettings,
   resolveDestination,
   withDestination,
 } from './settings';
@@ -174,5 +176,29 @@ describe('migrateLegacySecretsOnReady', () => {
     // enabled with a destination but no recorded consent: never starts exporting.
     const enabled = withDestination(getTelemetrySettings(), 'otlp', (d) => ({ ...d, enabled: true }));
     expect(isTelemetryConfigured({ ...enabled, consentVersion: 0 })).toBe(false);
+  });
+});
+
+describe('revision-fenced telemetry primary rebuild (#4059)', () => {
+  it.each([null, {}, { sampleRate: 0.5 }])('matches the local defaults merge for primary %j', async (primary) => {
+    const file = path.join(userData.dir, 'telemetry-settings.json');
+    await fsp.rm(file, { force: true });
+    if (primary !== null) await fsp.writeFile(file, JSON.stringify(primary));
+    resetAllSettingsStoresForTests();
+    const local = getTelemetrySettings();
+    let seen: ReturnType<typeof getTelemetrySettings> | undefined;
+    await updateTelemetrySettings((settings) => { seen = settings; return settings; }, { prepare: async () => {}, check: () => {} });
+    expect(seen!.destinations).toEqual(local.destinations);
+    expect(seen!.sampleRate).toBe(local.sampleRate);
+    expect(seen!.consentVersion).toBe(local.consentVersion);
+  });
+
+  it('rebuilds developer-rule state without announcing another startup migration', () => {
+    const old = { destinations: [{ id: 'framebriar', kind: 'framebriar', enabled: true, confirmedHost: 'feedback.example', framebriar: { userOff: false } }] };
+    takeDeveloperRuleSwitchedOff();
+    expect(migrateTelemetrySettings(old, false).destinations.find((d) => d.kind === 'framebriar')?.framebriar?.userOff).toBe(true);
+    expect(takeDeveloperRuleSwitchedOff()).toBe(false);
+    migrateTelemetrySettings(old);
+    expect(takeDeveloperRuleSwitchedOff()).toBe(true);
   });
 });
