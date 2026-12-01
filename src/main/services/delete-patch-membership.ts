@@ -69,7 +69,7 @@ export function createDeletePatchMembershipReader(rawInventories: readonly Patch
   synchronous(registration);
   if (!rawInventories.length || rawInventories.length > 8 || !rawTransitions.length || rawTransitions.length > 8
     || rawInventories.reduce((sum, view) => sum + view.agents.length, 0) > MAX_ROWS
-    || Buffer.byteLength(JSON.stringify(rawInventories)) > MAX_BYTES) fail();
+    || Buffer.byteLength(JSON.stringify(rawInventories)) > MAX_BYTES || Buffer.byteLength(JSON.stringify(rawTransitions)) > 64 * 1024) fail();
   const inventories = structuredClone(rawInventories), transitions = structuredClone(rawTransitions);
   if (new Set(inventories.map(view => view.projectPath)).size !== inventories.length
     || new Set(transitions.map(view => key(view.target.target))).size !== transitions.length) fail();

@@ -12,6 +12,8 @@ const actionsHostFixture = vi.hoisted(() => ({ catalog: vi.fn(), admission: vi.f
 vi.mock('./annex-actions-host', () => ({ annexActions: actionsHostFixture }));
 const helperSettingsHostFixture = vi.hoisted(() => ({ read: vi.fn(), admission: vi.fn(), submit: vi.fn(), status: vi.fn() }));
 vi.mock('./annex-helper-settings-host', () => ({ annexHelperSettings: helperSettingsHostFixture }));
+const deletePatchHostFixture = vi.hoisted(() => ({ read: vi.fn(), assertAvailable: vi.fn() }));
+vi.mock('./delete-patch-artifact-host', () => ({ hostDeletePatchArtifacts: () => deletePatchHostFixture }));
 import { currentSettingsOrigin } from './settings-audit';
 import { localAnnexClientInfo } from './annex-client-info';
 import * as annexStatusModel from './annex-status';
@@ -2528,6 +2530,65 @@ describe('annex-server', () => {
       vi.mocked(annexPeers.getPeer).mockReturnValue({ ...TEST_CONTROLLER, pairingId: 'replacement-pairing' }); release();
       const response = await pending;
       expect(response.status).toBe(403); expect(JSON.parse(response.body)).toEqual({ error: 'action_authorization_revoked' }); expect(effect).not.toHaveBeenCalled();
+    });
+  });
+
+  describe('owner-bound retained patch artifact GET (#4003)', () => {
+    const id = '11111111-1111-4111-8111-111111111111', route = `/api/v1/delete-patch-artifacts/${id}`;
+    const reference = { id, bytes: 5, sha256: 'a'.repeat(64), expiresAt: Date.now() + 86_400_000 };
+    beforeEach(() => {
+      deletePatchHostFixture.read.mockImplementation(async (_owner, _id, offset) => ({ artifact: reference, offset, eof: true, data: Buffer.from('patch') }));
+      deletePatchHostFixture.assertAvailable.mockImplementation((_owner, _reference, current) => current());
+    });
+    it.each(['desktop', 'phone'] as const)('uses pinned %s authority and opaque ID without looking up the absent original agent', async kind => {
+      const { port } = await startAndPair(); vi.mocked(annexPeers.getPeer).mockReturnValue({ ...TEST_CONTROLLER, kind });
+      const result = await request(port, 'GET', route);
+      expect(result.status).toBe(200); expect(JSON.parse(result.body)).toMatchObject({ state: 'available', data: Buffer.from('patch').toString('base64') });
+      expect(deletePatchHostFixture.read).toHaveBeenCalledWith({ host: expect.any(String), requester: TEST_CONTROLLER.fingerprint, pairing: expect.any(String) }, id, 0, 262144, expect.any(Function));
+      expect(deletePatchHostFixture.assertAvailable).toHaveBeenCalledOnce();
+    });
+    it('sends no-store and refuses unpaired or invalid-range requests before touching retained storage', async () => {
+      const { port } = await startAndPair();
+      const cache = await new Promise<string | string[] | undefined>((resolve, reject) => {
+        const req = https.get({ hostname: '127.0.0.1', port, path: route, ...suiteCredentials(), rejectUnauthorized: false, agent: false }, res => {
+          res.resume(); res.on('end', () => resolve(res.headers['cache-control']));
+        }); req.on('error', reject);
+      });
+      expect(cache).toBe('no-store'); deletePatchHostFixture.read.mockClear();
+      expect((await request(port, 'GET', route + '?length=262145')).status).toBe(400);
+      asUnpaired(); expect((await request(port, 'GET', route)).status).toBe(401);
+      expect(deletePatchHostFixture.read).not.toHaveBeenCalled();
+    });
+    it('withholds bytes after equal-scalar saved incarnation replacement during the awaited read', async () => {
+      const { freshSavedPairing } = await import('./annex-pairing-incarnation');
+      const original = freshSavedPairing({ ...TEST_CONTROLLER, kind: 'desktop' }); vi.mocked(annexPeers.getPeer).mockReturnValue(original);
+      const { port } = await startAndPair(); let release!: () => void;
+      deletePatchHostFixture.read.mockImplementationOnce(async () => { await new Promise<void>(resolve => { release = resolve; }); return { artifact: reference, offset: 0, eof: true, data: Buffer.from('patch') }; });
+      const pending = request(port, 'GET', route); await vi.waitFor(() => expect(release).toBeTypeOf('function'));
+      vi.mocked(annexPeers.getPeer).mockReturnValue(freshSavedPairing({ ...original })); release();
+      const result = await pending; expect(result.status).toBe(403); expect(JSON.parse(result.body)).toEqual({ version: 1, state: 'refused' });
+      expect(deletePatchHostFixture.assertAvailable).not.toHaveBeenCalled(); expect(deletePatchHostFixture.read).toHaveBeenCalledOnce();
+    });
+    it.each(['connected', 'cancelled'] as const)('keeps the original reverse %s request through the final byte publication', async mode => {
+      vi.mocked(annexPeers.getPeer).mockReturnValue({ ...TEST_CONTROLLER, role: 'member', kind: 'desktop' }); await startAndPair();
+      const frames: Array<{ id?: string; type?: string; status?: number }> = [];
+      const ws = Object.assign(new EventEmitter(), { readyState: 1, bufferedAmount: 0,
+        send(data: string, cb?: () => void) { frames.push(JSON.parse(data)); if (cb) queueMicrotask(cb); }, ping: vi.fn(), close: vi.fn(), terminate: vi.fn() });
+      annexControl._attachForTesting(ws as never, TEST_CONTROLLER.fingerprint, TEST_CONTROLLER.tlsCertificateFingerprint, 'out');
+      annexControl._sendHelloForTesting(TEST_CONTROLLER.fingerprint);
+      ws.emit('message', Buffer.from(JSON.stringify({ v: 1, type: 'hello', features: ['request'] })), false);
+      let entered = false;
+      deletePatchHostFixture.read.mockImplementationOnce(async () => {
+        entered = true; if (mode === 'cancelled') ws.emit('message', Buffer.from(JSON.stringify({ v: 1, type: 'cancel', id: 'patch-artifact' })), false);
+        await nextTurn(); return { artifact: reference, offset: 0, eof: true, data: Buffer.from('patch') };
+      });
+      try {
+        ws.emit('message', Buffer.from(JSON.stringify({ v: 1, type: 'request', id: 'patch-artifact', method: 'GET', path: route })), false);
+        await vi.waitFor(() => expect(entered).toBe(true));
+        if (mode === 'connected') await vi.waitFor(() => expect(frames.find(frame => frame.id === 'patch-artifact' && frame.type === 'response')?.status).toBe(200));
+        else { await nextTurn(); expect(frames.some(frame => frame.id === 'patch-artifact' && frame.status === 200)).toBe(false); expect(deletePatchHostFixture.assertAvailable).not.toHaveBeenCalled(); }
+        expect(deletePatchHostFixture.read).toHaveBeenCalledOnce();
+      } finally { ws.readyState = 3; ws.emit('close', 1000, Buffer.from('fixture cleanup')); }
     });
   });
 

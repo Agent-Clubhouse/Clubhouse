@@ -256,6 +256,8 @@ import { freshSavedPairing } from './annex-pairing-incarnation';
 import { HostOperationError } from './annex-host-operations';
 import { createAnnexAgentIcons } from './annex-agent-icon-host';
 import { createAnnexFolderSettings } from './annex-folder-setting-host';
+import { captureDeletePatchArtifactRequester, respondDeletePatchArtifactRead } from './annex-delete-patch-artifacts';
+import { hostDeletePatchArtifacts } from './delete-patch-artifact-host';
 import { AGENT_ICON_ERROR_PREFIX, AGENT_ICON_LIMITS } from '../../shared/remote-agent-icon';
 import { FOLDER_SETTING_ERROR_PREFIX, FOLDER_SETTING_LIMITS } from '../../shared/remote-folder-setting';
 import { HOST_OPERATION_LIMITS } from '../../shared/remote-host-operation';
@@ -3901,6 +3903,25 @@ async function handleIdentityRoute(ctx: AnnexRouteContext): Promise<void> {
   });
 }
 
+async function handleDeletePatchArtifactRoute(ctx: AnnexRouteContext, match: RegExpMatchArray): Promise<void> {
+  ctx.res.setHeader('Cache-Control', 'no-store');
+  ctx.req.resume();
+  if (ctx.requireMtls()) return;
+  const principal = { ...ctx.principal }, pairing = humanPairings.capture(principal.fingerprint);
+  const server = tlsServer, generation = serverGeneration, host = annexIdentity.getPublicIdentity()?.fingerprint ?? '';
+  try {
+    const requester = captureDeletePatchArtifactRequester({ host, requester: principal.fingerprint, pairing,
+      authorized: () => !!server && server === tlsServer && generation === serverGeneration
+        && annexIdentity.getPublicIdentity()?.fingerprint === host && !ctx.req.aborted && !ctx.req.socket?.destroyed
+        && !ctx.res.destroyed && !ctx.res.writableEnded && reverseRequestLive(ctx.req) && ctx.reauthorize().ok });
+    await respondDeletePatchArtifactRead(match[1], new URL(ctx.url, 'http://localhost').searchParams, requester, hostDeletePatchArtifacts(),
+      (status, body) => sendJson(ctx.res, status, body));
+  } catch {
+    // telemetry-exempt: never disclose paths, retained owner keys, bytes or native errors after retirement.
+    sendJson(ctx.res, 403, { version: 1, state: 'refused' });
+  }
+}
+
 async function handleProjectFileOperationRoute(ctx: AnnexRouteContext, match: RegExpMatchArray): Promise<void> {
   if (ctx.requireMtls()) { ctx.req.resume(); return; }
   const pairing = () => {
@@ -6593,6 +6614,7 @@ const ANNEX_HTTP_ROUTE_TABLE: AnnexHttpRoute[] = [
   { method: 'GET', pattern: /^\/api\/v1\/agents\/([^/]+)\/settings-details$/, handler: handleAgentSettingsDetailsRoute },
   { method: 'GET', pattern: /^\/api\/v1\/agents\/([^/?]+)\/(details)(\?.*)?$/, handler: handleAgentSettingsDetailsRoute },
   { method: 'GET', pattern: /^\/api\/v1\/agents\/([^/?]+)\/(changes)(\?.*)?$/, handler: handleAgentSettingsDetailsRoute },
+  { method: 'GET', pattern: /^\/api\/v1\/delete-patch-artifacts\/([^/?#]+)(\?.*)?$/, handler: handleDeletePatchArtifactRoute },
   { method: 'POST', pattern: /^\/api\/v1\/projects\/([^/]+)\/files\/operation$/, handler: handleProjectFileOperationRoute },
   { method: 'GET', pattern: /^\/api\/v1\/projects\/([^/]+)\/files\/tree(\?.*)?$/, handler: handleProjectFilesTreeRoute },
   { method: 'GET', pattern: /^\/api\/v1\/projects\/([^/]+)\/files\/read(\?.*)?$/, handler: handleProjectFilesReadRoute },
