@@ -424,6 +424,12 @@ describe('annex-client', () => {
       expect(https.request).not.toHaveBeenCalled();
     });
 
+    it('rejects malformed file tree JSON without reporting an empty tree', async () => {
+      vi.mocked(annexControl.request).mockResolvedValueOnce({ status: 200, headers: {}, body: Buffer.from('invalid json') });
+      await expect(annexClient.requestFileTree(fingerprint, 'p')).rejects.toThrow(SyntaxError);
+      expect(annexControl.request).toHaveBeenCalledTimes(1);
+    });
+
     it('preserves UTF-8 file bytes and the completed reverse 404 disposition', async () => {
       vi.mocked(annexControl.request).mockResolvedValueOnce({ status: 200, headers: {}, body: Buffer.from(JSON.stringify({ data: Buffer.from('file é\n').toString('base64'), offset: 0, length: 8, total: 8, eof: true, version: 'v1' })) });
       await expect(annexClient.requestFileRead(fingerprint, 'p', 'f /')).resolves.toBe('file é\n');
@@ -3103,23 +3109,6 @@ describe('annex-client', () => {
           setTimeout: vi.fn(),
           destroy: vi.fn(),
         };
-        return req as any;
-      });
-    }
-
-    function mockHttpsGetMalformedJson() {
-      vi.mocked(https.get).mockImplementation((_url: any, _opts: any, cb: any) => {
-        const res = {
-          statusCode: 200,
-          resume: vi.fn(),
-          on: vi.fn().mockImplementation((event: string, handler: any) => {
-            if (event === 'data') handler(Buffer.from('not json!!!'));
-            if (event === 'end') handler();
-            return res;
-          }),
-        };
-        cb(res);
-        const req = { on: vi.fn().mockReturnThis(), setTimeout: vi.fn(), destroy: vi.fn() };
         return req as any;
       });
     }
