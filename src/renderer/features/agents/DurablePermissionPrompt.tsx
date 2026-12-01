@@ -2,7 +2,7 @@ import { useCallback, useEffect, useMemo, useState } from 'react';
 import { usePendingPermissionStore, selectPendingForAgent } from '../../stores/pendingPermissionStore';
 import type { PendingPermissionInfo, PermissionResolveRejection } from '../../../shared/permission-types';
 import { useRemoteComputerName } from './useRemoteComputerName';
-import { isRemoteAgentId } from '../../stores/remoteProjectStore';
+import { isRemoteAgentId, parseNamespacedId } from '../../stores/remoteProjectStore';
 
 /** Human-readable explanation for a refused decision. */
 export function explainRejection(reason: PermissionResolveRejection): string {
@@ -55,7 +55,9 @@ export function DurablePermissionPrompt({ agentId }: Props) {
   const byRequestId = usePendingPermissionStore((s) => s.byRequestId);
   const resolve = usePendingPermissionStore((s) => s.resolve);
   const [now, setNow] = useState(() => Date.now());
+  const [expanded, setExpanded] = useState(false);
   const [busy, setBusy] = useState(false);
+  const [review, setReview] = useState<{ requestId: string; input: Record<string, unknown>; digest: string } | null>(null);
   const [error, setError] = useState<string | null>(null);
 
   const pending = useMemo(
@@ -63,6 +65,23 @@ export function DurablePermissionPrompt({ agentId }: Props) {
     [byRequestId, agentId],
   );
   const permission = pending[0];
+
+  const needsFullReview = isRemoteAgentId(agentId) && !!permission?.toolInputTruncated;
+  useEffect(() => {
+    setReview(null);
+    setExpanded(false);
+    if (!permission || !needsFullReview) return;
+    const target = parseNamespacedId(agentId), request = parseNamespacedId(permission.requestId);
+    if (!target || !request || request.satelliteId !== target.satelliteId) return;
+    let active = true;
+    void window.clubhouse.annexClient.chatPage(target.satelliteId, target.agentId, { permissionRequestId: request.agentId }).then((value) => {
+      const full = value as { request?: PendingPermissionInfo; digest?: string };
+      if (!full.request || full.request.requestId !== request.agentId || full.request.agentId !== target.agentId || typeof full.digest !== 'string') throw new Error('The complete request did not match this prompt.');
+      if (active) setReview({ requestId: permission.requestId, input: full.request.toolInput ?? {}, digest: full.digest });
+    }).catch(() => { if (active) setError('Could not load the complete request. Reopen the agent to try again.'); });
+    return () => { active = false; };
+  }, [agentId, permission?.requestId, permission?.toolInputTruncated?.originalBytes, needsFullReview]);
+  const reviewed = review?.requestId === permission?.requestId ? review : null;
 
   // Tick the countdown only while a prompt is on screen.
   useEffect(() => {
@@ -78,18 +97,20 @@ export function DurablePermissionPrompt({ agentId }: Props) {
   }, [permission?.requestId]);
 
   const handleDecision = useCallback(async (decision: 'allow' | 'deny') => {
-    if (!permission || busy) return;
+    if (!permission || busy || decision === 'allow' && needsFullReview && !reviewed) return;
     setBusy(true);
     setError(null);
     try {
-      const outcome = await resolve(agentId, permission.requestId, decision);
+      const outcome = reviewed
+        ? await resolve(agentId, permission.requestId, decision, reviewed.digest)
+        : await resolve(agentId, permission.requestId, decision);
       if (outcome.status === 'rejected') setError(explainRejection(outcome.reason));
     } catch (err) {
       setError(isRemoteAgentId(agentId) && err instanceof Error ? err.message : 'Could not reach the agent to send that decision.');
     } finally {
       setBusy(false);
     }
-  }, [permission, busy, resolve, agentId]);
+  }, [permission, busy, resolve, agentId, needsFullReview, reviewed]);
 
   if (!permission) {
     // Surface the tail of a refused decision even after the prompt clears.
@@ -105,7 +126,7 @@ export function DurablePermissionPrompt({ agentId }: Props) {
   }
 
   const remaining = secondsRemaining(permission, now);
-  const input = primaryInput(permission);
+  const input = reviewed ? expanded ? JSON.stringify(reviewed.input, null, 2) : null : primaryInput(permission);
 
   return (
     <div
@@ -132,6 +153,7 @@ export function DurablePermissionPrompt({ agentId }: Props) {
         {permission.message && (
           <p className="text-xs text-ctp-subtext0 mb-1.5 line-clamp-2">{permission.message}</p>
         )}
+        {reviewed && <button type="button" className="text-xs underline mb-1.5" onClick={() => setExpanded(!expanded)}>{expanded ? 'Collapse complete input' : 'Show complete input'}</button>}
         {input && (
           <pre className="text-xs text-ctp-subtext1 font-mono bg-ctp-mantle rounded px-2 py-1 mb-1.5 max-h-16 overflow-auto whitespace-pre-wrap break-words">
             {input}
@@ -158,7 +180,7 @@ export function DurablePermissionPrompt({ agentId }: Props) {
           <button
             className="px-2.5 py-1 text-xs rounded bg-ctp-accent text-ctp-on-accent hover:bg-ctp-accent/80 transition-colors disabled:opacity-50"
             onClick={() => handleDecision('allow')}
-            disabled={busy}
+            disabled={busy || needsFullReview && !reviewed}
             data-testid="durable-permission-approve"
           >
             Approve

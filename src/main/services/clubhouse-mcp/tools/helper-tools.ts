@@ -115,7 +115,8 @@ import { managedAgents } from '../../managed-agents';
 import { helperTemplateModel, managedHelperSetup } from '../../managed-agents/helpers';
 import { capToHolder, checkToolGrant } from '../grant-check';
 import { mcpCallAccess } from '../mcp-call-gate';
-import { forwardProjectRead } from '../../annex-agent-calls';
+import { getAgentGrantRevision } from '../../agent-grants-store';
+import { forwardProjectRead, canContinueProjectRead } from '../../annex-agent-calls';
 import { applyTemplateGrants } from '../../agent-grants-service';
 
 // ── Results ──────────────────────────────────────────────────────────────
@@ -1414,13 +1415,19 @@ async function listProjects(agentId: string, args: Record<string, unknown>): Pro
   if (args.machine !== undefined) {
     if (typeof args.machine !== 'string' || !args.machine.trim()) throw new HelperToolError('Name a paired Annex Network computer.');
     const original = agentRegistry.get(agentId), nonce = original?.nonce, projectPath = original?.projectPath;
-    const stableArgs = structuredClone(args);
+    const stableArgs = structuredClone(args), grantRevision = getAgentGrantRevision(agentId);
     const authorize = () => agentRegistry.get(agentId) === original && original?.nonce === nonce && original?.projectPath === projectPath
-      && mcpCallAccess(agentId, projectPath) === 'open' && getScopedToolList(agentId).some(tool => tool.name === 'list_projects')
+      && getAgentGrantRevision(agentId) === grantRevision && mcpCallAccess(agentId, projectPath) === 'open' && getScopedToolList(agentId).some(tool => tool.name === 'list_projects')
       && callGrantIsApproved(agentId, 'list_projects', stableArgs, checkToolGrant(agentId, LIST_PROJECTS_GRANT, stableArgs),
         grantApprovalContext(agentId, 'list_projects', stableArgs, LIST_PROJECTS_GRANT, new Map()));
+    if (args.operationId !== undefined || args.requestId !== undefined) {
+      if (typeof args.operationId !== 'string' || typeof args.requestId !== 'string'
+        || !/^[A-Za-z0-9_-]{1,128}$/.test(args.operationId) || !/^[A-Za-z0-9_-]{1,128}$/.test(args.requestId)) throw new HelperToolError('Use both opaque IDs from the original pending read.');
+      return forwardProjectRead(agentId, args.machine, authorize, { operationId: args.operationId, requestId: args.requestId });
+    }
     return forwardProjectRead(agentId, args.machine, authorize);
   }
+  if (args.operationId !== undefined || args.requestId !== undefined) throw new HelperToolError('A remote read follow-up requires its original computer.');
   const caller = await resolveCaller(agentId);
   const [projects, homeGit] = await Promise.all([projectStore.list(), findGitCommonDir(caller.projectPath)]);
   return jsonResult({ projects: await Promise.all(projects.map((p) => describeProject(p, caller.projectPath, homeGit))) });
@@ -1556,15 +1563,24 @@ export function registerHelperTools(): void {
     'list_projects',
     {
       description:
-        'List registered Clubhouse projects (name, path, default branch). Omit machine for this computer; name a paired computer for its authorized catalog, labelled by computer and observation time, even when its Dispatcher is off. Hidden rows are counted without names or paths; Ask does not create a pending request yet. ' +
+        'List registered Clubhouse projects (name, path, default branch). Omit machine for this computer; name a paired computer for its authorized catalog, labelled by computer and observation time, even when its Dispatcher is off. Hidden rows are counted without names or paths. Recipient Ask returns opaque operationId/requestId/expiry; only after a human answer, explicitly repeat with those exact IDs and the original computer’s full fingerprint (aliases are not accepted for follow-up). Uncertain outcomes never auto-retry. ' +
         'Local helper markers say which can take a helper from you: your own project is marked "yours"; ' +
         'projects marked "sameRepository" (the same git repository as yours) or "notGit" can\'t take a helper from you.',
-      inputSchema: { type: 'object', properties: { machine: { type: 'string', description: 'Paired computer name or full fingerprint. Omit for this computer; an invalid or unavailable remote never falls back locally.' } } },
+      inputSchema: { type: 'object', properties: { machine: { type: 'string', description: 'Paired computer name or full fingerprint. Omit for this computer; an invalid or unavailable remote never falls back locally.' }, operationId: { type: 'string', description: 'Original opaque pending read operation; only for explicit follow-up.' }, requestId: { type: 'string', description: 'Original recipient approval request; requires operationId and machine.' } } },
     },
     (agentId, args) => guarded('list_projects', agentId, () => listProjects(agentId, args)),
     // The Dispatcher (#2536) gets it too; it is in no project, so nothing is "yours". Its chat (#3913)
     // reads it so a project with no agents is still found; project.read only, names, paths and branches.
-    { group: ['crossProject', 'dispatcher', 'dispatcherChat'], grant: LIST_PROJECTS_GRANT },
+    { group: ['crossProject', 'dispatcher', 'dispatcherChat'], grant: LIST_PROJECTS_GRANT,
+      preGrantRefusal: (args, caller) => {
+        if (args.operationId === undefined && args.requestId === undefined) return;
+        try {
+          if (typeof args.machine === 'string' && typeof args.operationId === 'string' && typeof args.requestId === 'string'
+            && canContinueProjectRead(caller, args.machine, { operationId: args.operationId, requestId: args.requestId })) return;
+        } catch { /* telemetry-exempt: unreadable original admission refuses without a prompt or lookup. */ }
+        return { refuse: true, code: 'read_unavailable', message: 'The original read handle is unavailable. No read or approval was requested.' };
+      },
+    },
   );
 
   registerGlobalTool(

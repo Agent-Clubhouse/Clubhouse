@@ -1,0 +1,286 @@
+(!) Your Vite config uses features that are unsupported by `configLoader: 'native'`, which is planned to become the default in a future major version of Vite:
+  - ESM syntax in a file loaded as CommonJS (vitest.config.ts:1:1). Use a `.mjs` extension or set `"type": "module"` in the closest package.json
+Set `VITE_CONFIG_NATIVE_IGNORE_WARNING=true` to suppress this warning.
+
+ RUN  v4.1.12 /Users/masonallen/source/Clubhouse/.clubhouse/agents/WorktreeGit4001
+
+ ❯ |main| src/main/services/clubhouse-mcp/tools/helper-tools.test.ts (189 tests | 6 failed | 183 skipped) 452ms
+       × refuses the original reassigned alias before Ask while the original fingerprint still works 21ms
+       × refuses the original ambiguous alias before Ask while the original fingerprint still works 3ms
+       × does not enqueue after deferred description-retire preparation retires or spends a live handle 55ms
+       × does not enqueue after deferred name-retire preparation retires or spends a live handle 54ms
+       × does not enqueue after deferred description-consume preparation retires or spends a live handle 59ms
+       × does not enqueue after deferred name-consume preparation retires or spends a live handle 57ms
+
+⎯⎯⎯⎯⎯⎯⎯ Failed Tests 6 ⎯⎯⎯⎯⎯⎯⎯
+
+ FAIL  |main| src/main/services/clubhouse-mcp/tools/helper-tools.test.ts > helpers in another project > list_projects > refuses the original reassigned alias before Ask while the original fingerprint still works
+AssertionError: expected [ { kind: 'call', …(11) } ] to deeply equal []
+
+- Expected
++ Received
+
+- []
++ [
++   {
++     "actions": [
++       "project.read",
++     ],
++     "agentId": "orch",
++     "agentName": "Orch",
++     "argumentsText": "{
++   \"machine\": \"Studio\",
++   \"operationId\": \"original-operation\",
++   \"requestId\": \"recipient-approval\"
++ }",
++     "createdAt": "2026-12-01T13:20:46.658Z",
++     "details": "{
++   \"machine\": \"Studio\",
++   \"operationId\": \"original-operation\",
++   \"requestId\": \"recipient-approval\"
++ }",
++     "expiresAt": "2026-12-02T13:20:46.658Z",
++     "kind": "call",
++     "projectPath": "/tmp/project",
++     "requestId": "grant_bae1a9f5-5d79-48c0-b458-589901b15bb8",
++     "toolName": "list_projects",
++     "where": "projects",
++   },
++ ]
+
+ ❯ src/main/services/clubhouse-mcp/tools/helper-tools.test.ts:2367:52
+    2365|         await fixture.admitted(fixture.initial); fixture.alias(scenari…
+    2366|         expect((await callTool('orch', 'list_projects', { ...fixture.f…
+    2367|         expect(fixture.grants.listGrantRequests()).toEqual([]); expect…
+       |                                                    ^
+    2368|         expect(parse(await fixture.admitted(fixture.follow))).toMatchO…
+    2369|         expect(fixture.get).toHaveBeenCalledTimes(2); expect(fixture.g…
+
+⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯[1/6]⎯
+
+ FAIL  |main| src/main/services/clubhouse-mcp/tools/helper-tools.test.ts > helpers in another project > list_projects > refuses the original ambiguous alias before Ask while the original fingerprint still works
+AssertionError: expected [ { kind: 'call', …(11) } ] to deeply equal []
+
+- Expected
++ Received
+
+- []
++ [
++   {
++     "actions": [
++       "project.read",
++     ],
++     "agentId": "orch",
++     "agentName": "Orch",
++     "argumentsText": "{
++   \"machine\": \"Studio\",
++   \"operationId\": \"original-operation\",
++   \"requestId\": \"recipient-approval\"
++ }",
++     "createdAt": "2026-12-01T13:20:46.669Z",
++     "details": "{
++   \"machine\": \"Studio\",
++   \"operationId\": \"original-operation\",
++   \"requestId\": \"recipient-approval\"
++ }",
++     "expiresAt": "2026-12-02T13:20:46.669Z",
++     "kind": "call",
++     "projectPath": "/tmp/project",
++     "requestId": "grant_aae556ff-986f-4b9f-b5b6-23d759ba62ec",
++     "toolName": "list_projects",
++     "where": "projects",
++   },
++ ]
+
+ ❯ src/main/services/clubhouse-mcp/tools/helper-tools.test.ts:2367:52
+    2365|         await fixture.admitted(fixture.initial); fixture.alias(scenari…
+    2366|         expect((await callTool('orch', 'list_projects', { ...fixture.f…
+    2367|         expect(fixture.grants.listGrantRequests()).toEqual([]); expect…
+       |                                                    ^
+    2368|         expect(parse(await fixture.admitted(fixture.follow))).toMatchO…
+    2369|         expect(fixture.get).toHaveBeenCalledTimes(2); expect(fixture.g…
+
+⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯[2/6]⎯
+
+ FAIL  |main| src/main/services/clubhouse-mcp/tools/helper-tools.test.ts > helpers in another project > list_projects > does not enqueue after deferred description-retire preparation retires or spends a live handle
+AssertionError: expected [ { kind: 'call', …(11) } ] to deeply equal []
+
+- Expected
++ Received
+
+- []
++ [
++   {
++     "actions": [
++       "project.read",
++     ],
++     "agentId": "orch",
++     "agentName": "Orch",
++     "argumentsText": "{
++   \"machine\": \"bb:bb:bb:bb:bb:bb:bb:bb:bb:bb:bb:bb:bb:bb:bb:bb\",
++   \"operationId\": \"original-operation\",
++   \"requestId\": \"recipient-approval\"
++ }",
++     "createdAt": "2026-12-01T13:20:46.724Z",
++     "details": "{
++   \"machine\": \"bb:bb:bb:bb:bb:bb:bb:bb:bb:bb:bb:bb:bb:bb:bb:bb\",
++   \"operationId\": \"original-operation\",
++   \"requestId\": \"recipient-approval\"
++ }",
++     "expiresAt": "2026-12-02T13:20:46.724Z",
++     "kind": "call",
++     "projectPath": "/tmp/project",
++     "requestId": "grant_ab6865e9-41d5-4052-b7c0-68794ae5580c",
++     "toolName": "list_projects",
++     "where": "projects",
++   },
++ ]
+
+ ❯ src/main/services/clubhouse-mcp/tools/helper-tools.test.ts:2388:87
+    2386|         expect(fixture.grants.listGrantRequests()).toEqual([]);
+    2387|         release(); const result = await waiting;
+    2388|         expect(result.isError).toBe(true); expect(fixture.grants.listG…
+       |                                                                                       ^
+    2389|         expect(fixture.get).toHaveBeenCalledTimes(reads); expect(fixtu…
+    2390|       } finally { describeCallsForAsk('list_projects', () => undefined…
+
+⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯[3/6]⎯
+
+ FAIL  |main| src/main/services/clubhouse-mcp/tools/helper-tools.test.ts > helpers in another project > list_projects > does not enqueue after deferred name-retire preparation retires or spends a live handle
+AssertionError: expected [ { kind: 'call', …(11) } ] to deeply equal []
+
+- Expected
++ Received
+
+- []
++ [
++   {
++     "actions": [
++       "project.read",
++     ],
++     "agentId": "orch",
++     "agentName": "Orch",
++     "argumentsText": "{
++   \"machine\": \"bb:bb:bb:bb:bb:bb:bb:bb:bb:bb:bb:bb:bb:bb:bb:bb\",
++   \"operationId\": \"original-operation\",
++   \"requestId\": \"recipient-approval\"
++ }",
++     "createdAt": "2026-12-01T13:20:46.778Z",
++     "details": "{
++   \"machine\": \"bb:bb:bb:bb:bb:bb:bb:bb:bb:bb:bb:bb:bb:bb:bb:bb\",
++   \"operationId\": \"original-operation\",
++   \"requestId\": \"recipient-approval\"
++ }",
++     "expiresAt": "2026-12-02T13:20:46.778Z",
++     "kind": "call",
++     "projectPath": "/tmp/project",
++     "requestId": "grant_8b4e311d-8d82-476e-943f-24a374719e25",
++     "toolName": "list_projects",
++     "where": "projects",
++   },
++ ]
+
+ ❯ src/main/services/clubhouse-mcp/tools/helper-tools.test.ts:2388:87
+    2386|         expect(fixture.grants.listGrantRequests()).toEqual([]);
+    2387|         release(); const result = await waiting;
+    2388|         expect(result.isError).toBe(true); expect(fixture.grants.listG…
+       |                                                                                       ^
+    2389|         expect(fixture.get).toHaveBeenCalledTimes(reads); expect(fixtu…
+    2390|       } finally { describeCallsForAsk('list_projects', () => undefined…
+
+⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯[4/6]⎯
+
+ FAIL  |main| src/main/services/clubhouse-mcp/tools/helper-tools.test.ts > helpers in another project > list_projects > does not enqueue after deferred description-consume preparation retires or spends a live handle
+AssertionError: expected [ { kind: 'call', …(11) } ] to deeply equal []
+
+- Expected
++ Received
+
+- []
++ [
++   {
++     "actions": [
++       "project.read",
++     ],
++     "agentId": "orch",
++     "agentName": "Orch",
++     "argumentsText": "{
++   \"machine\": \"bb:bb:bb:bb:bb:bb:bb:bb:bb:bb:bb:bb:bb:bb:bb:bb\",
++   \"operationId\": \"original-operation\",
++   \"requestId\": \"recipient-approval\"
++ }",
++     "createdAt": "2026-12-01T13:20:46.837Z",
++     "details": "{
++   \"machine\": \"bb:bb:bb:bb:bb:bb:bb:bb:bb:bb:bb:bb:bb:bb:bb:bb\",
++   \"operationId\": \"original-operation\",
++   \"requestId\": \"recipient-approval\"
++ }",
++     "expiresAt": "2026-12-02T13:20:46.837Z",
++     "kind": "call",
++     "projectPath": "/tmp/project",
++     "requestId": "grant_e3b5a4bd-cbde-4225-9592-568f1eb0a93f",
++     "toolName": "list_projects",
++     "where": "projects",
++   },
++ ]
+
+ ❯ src/main/services/clubhouse-mcp/tools/helper-tools.test.ts:2388:87
+    2386|         expect(fixture.grants.listGrantRequests()).toEqual([]);
+    2387|         release(); const result = await waiting;
+    2388|         expect(result.isError).toBe(true); expect(fixture.grants.listG…
+       |                                                                                       ^
+    2389|         expect(fixture.get).toHaveBeenCalledTimes(reads); expect(fixtu…
+    2390|       } finally { describeCallsForAsk('list_projects', () => undefined…
+
+⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯[5/6]⎯
+
+ FAIL  |main| src/main/services/clubhouse-mcp/tools/helper-tools.test.ts > helpers in another project > list_projects > does not enqueue after deferred name-consume preparation retires or spends a live handle
+AssertionError: expected [ { kind: 'call', …(11) } ] to deeply equal []
+
+- Expected
++ Received
+
+- []
++ [
++   {
++     "actions": [
++       "project.read",
++     ],
++     "agentId": "orch",
++     "agentName": "Orch",
++     "argumentsText": "{
++   \"machine\": \"bb:bb:bb:bb:bb:bb:bb:bb:bb:bb:bb:bb:bb:bb:bb:bb\",
++   \"operationId\": \"original-operation\",
++   \"requestId\": \"recipient-approval\"
++ }",
++     "createdAt": "2026-12-01T13:20:46.894Z",
++     "details": "{
++   \"machine\": \"bb:bb:bb:bb:bb:bb:bb:bb:bb:bb:bb:bb:bb:bb:bb:bb\",
++   \"operationId\": \"original-operation\",
++   \"requestId\": \"recipient-approval\"
++ }",
++     "expiresAt": "2026-12-02T13:20:46.894Z",
++     "kind": "call",
++     "projectPath": "/tmp/project",
++     "requestId": "grant_4cb222c6-3a33-4c9b-8638-8350dbd47f30",
++     "toolName": "list_projects",
++     "where": "projects",
++   },
++ ]
+
+ ❯ src/main/services/clubhouse-mcp/tools/helper-tools.test.ts:2388:87
+    2386|         expect(fixture.grants.listGrantRequests()).toEqual([]);
+    2387|         release(); const result = await waiting;
+    2388|         expect(result.isError).toBe(true); expect(fixture.grants.listG…
+       |                                                                                       ^
+    2389|         expect(fixture.get).toHaveBeenCalledTimes(reads); expect(fixtu…
+    2390|       } finally { describeCallsForAsk('list_projects', () => undefined…
+
+⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯[6/6]⎯
+
+
+ Test Files  1 failed (1)
+      Tests  6 failed | 183 skipped (189)
+   Start at  05:20:45
+   Duration  1.46s (transform 713ms, setup 4ms, import 910ms, tests 452ms, environment 0ms)
+

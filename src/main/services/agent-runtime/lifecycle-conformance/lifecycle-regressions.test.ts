@@ -60,7 +60,7 @@ describe('a provider closing a permission request while Clubhouse answers it', (
     const { runtime, session, resolved } = await heldAnswer('race-provider-first');
     session.resolvePermissionNatively('p1', 'cancelled');
     await settle();
-    await runtime.respondPermission('p1', 'allow');
+    await expect(runtime.respondPermission('p1', 'allow')).rejects.toThrow('already answered');
     expect(session.responses).toEqual([]);
     expect(resolved()).toEqual([{ requestId: 'p1', decision: 'cancelled', by: 'agent' }]);
     expect(runtime.getPendingPermissionOptions('p1')).toBeUndefined();
@@ -97,7 +97,7 @@ describe('a provider closing a permission request while Clubhouse answers it', (
     expect(permissionQueue.listPendingForAgent('race-answer-refused')).toHaveLength(0);
     expect(runtime.getState()).toBe('running');
     // Not forwarded a second time.
-    await runtime.respondPermission('p1', 'allow');
+    await expect(runtime.respondPermission('p1', 'allow')).rejects.toThrow('already answered');
     expect(session.responses).toHaveLength(1);
   });
 

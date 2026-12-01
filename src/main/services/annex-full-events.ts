@@ -11,6 +11,7 @@
  */
 
 import { createHash } from 'crypto';
+import type { PendingPermissionInfo } from '../../shared/permission-types';
 import type { ChatEvent } from '../../shared/chat';
 
 /** The largest event a phone can fetch. It's an HTTP response, not a frame, so it isn't held to the socket's 16 MiB. Tunable. */
@@ -27,7 +28,7 @@ function canonical(value: unknown): string {
 }
 
 /** What a phone quotes back to say which version of an event it reviewed. */
-export function fullEventDigest(event: ChatEvent): string {
+export function fullEventDigest(event: unknown): string {
   return `sha256:${createHash('sha256').update(canonical(event)).digest('hex')}`;
 }
 
@@ -36,7 +37,11 @@ export function findFullEvent(events: readonly ChatEvent[], sessionId: string, s
   return events.find((e) => e.sessionId === sessionId && e.seq === seq);
 }
 
-type PermissionRequest = Extract<ChatEvent, { type: 'permission_request' }>;
+type ReviewableRequest = { agentId: string; sessionId: string; data: { requestId: string } };
+/** Same reviewed-request mechanism for the hook queue's complete native prompt. */
+export function queuedPermissionReview(request: PendingPermissionInfo) {
+  return { agentId: request.agentId, sessionId: 'native-permission-queue', data: { requestId: request.requestId, request } };
+}
 
 /**
  * Permission requests each paired device fetched whole, by device. Kept in
@@ -49,7 +54,7 @@ const reviewKey = (principal: string, event: { agentId: string; sessionId: strin
   JSON.stringify([principal, event.agentId, event.sessionId, event.data.requestId]);
 
 /** This device was sent the whole of this request. `epoch` is the server run's, so a restart starts over. */
-export function rememberReviewed(principal: string, epoch: string, event: PermissionRequest): void {
+export function rememberReviewed(principal: string, epoch: string, event: ReviewableRequest): void {
   const key = reviewKey(principal, event);
   reviewed.delete(key);
   reviewed.set(key, { digest: fullEventDigest(event), epoch });
@@ -61,7 +66,7 @@ export function rememberReviewed(principal: string, epoch: string, event: Permis
  * `event` must be the pending request from the transcript, so a request whose
  * content changed since the fetch, or another device's fetch, doesn't count.
  */
-export function wasReviewed(principal: string | undefined, epoch: string, event: PermissionRequest, quoted: string | undefined): boolean {
+export function wasReviewed(principal: string | undefined, epoch: string, event: ReviewableRequest, quoted: string | undefined): boolean {
   if (!principal || !quoted) return false;
   const record = reviewed.get(reviewKey(principal, event));
   if (!record || record.epoch !== epoch) return false;

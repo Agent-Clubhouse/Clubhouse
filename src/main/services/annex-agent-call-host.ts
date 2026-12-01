@@ -2,7 +2,7 @@ import { formatAgentAddress } from '../../shared/agent-address';
 import type { McpToolResult } from './clubhouse-mcp/types';
 import { callerGrants, decideGrant } from './clubhouse-mcp/grant-check';
 import { remoteFederationController } from './dispatcher-federation';
-import { isNetworkComputer, type AuthorizedProjectCatalog } from './annex-agent-calls';
+import { isNetworkComputer, type AuthorizedProjectCatalog, type ProjectCatalogReadContext } from './annex-agent-calls';
 import { readAgentConfig } from './agent-config-reader';
 import { activeAgentLinks } from '../../shared/connection-grants';
 import { evaluateGrant } from '../../shared/agent-grants';
@@ -23,6 +23,10 @@ import { federatedRequests } from './dispatcher-federation-runtime';
 import { getDefaultBranch } from './git-service';
 import { getIdentity } from './annex-identity';
 import { peekStatusSettings } from './annex-settings';
+import { captureReadOnlyProjectWitness } from './read-only-agent-target-witness';
+import { ProjectReadApprovalStore, type ProjectReadApprovalHandle } from './annex-project-read-approval';
+import { getAgentGrantRevision } from './agent-grants-store';
+import { authorizeRemoteGrant } from './remote-grant-approval';
 
 /** Recovered work uses saved grants too: a sleeping sender is not revoked. */
 export async function authorizeQueuedAnnexCall(item: DeliveryOutboxItem): Promise<{ allowed: true } | { allowed: false; reason: string; notReady?: true }> {
@@ -177,8 +181,22 @@ export async function readConfigForRemoteCaller(machine: string, agentId: string
   }
 }
 
+const projectReadApprovals = new ProjectReadApprovalStore(authorizeRemoteGrant);
+
+/** Only primitives/one target witness survive the human wait, never catalog/result arrays. */
+function projectReadApprovalAuthority(machine: string, address: string, identity: string, policy: string, revision: string, generation: number,
+  project: { id: string; path: string }, assertOperationCurrent: () => void): () => void {
+  const witness = captureReadOnlyProjectWitness({ id: project.id, path: project.path, name: '' }); // Receipt selects by ID/path; no private display fields are retained.
+  return () => {
+    assertOperationCurrent();
+    const registry = projectRegistryMutationState();
+    if (registry.pending || registry.generation !== generation || getIdentity()?.fingerprint.toLowerCase() !== identity
+      || !isNetworkComputer(machine) || getAgentGrantRevision(address) !== revision || JSON.stringify(callerGrants(address)) !== policy || !witness.current()) throw new Error('project_read_operation_retired');
+  };
+}
+
 /** Project catalog for an authenticated foreign principal; never a human snapshot. */
-export async function readProjectsForRemoteCaller(machine: string, agentId: string, assertAuthorized: () => void): Promise<AuthorizedProjectCatalog> {
+export async function readProjectsForRemoteCaller(machine: string, agentId: string, assertAuthorized: () => void, context?: ProjectCatalogReadContext): Promise<AuthorizedProjectCatalog> {
   const address = formatAgentAddress({ agentId, machine });
   const refused = (): AuthorizedProjectCatalog => ({ result: { content: [{ type: 'text', text: 'The original authority or registered project catalog changed while reading.' }], isError: true }, assertCurrent: assertAuthorized });
   const unavailable = (): AuthorizedProjectCatalog => ({ result: { content: [{ type: 'text', text: 'The current registered project catalog is unavailable. No project data was returned.' }], isError: true }, assertCurrent: assertAuthorized });
@@ -186,14 +204,14 @@ export async function readProjectsForRemoteCaller(machine: string, agentId: stri
     assertAuthorized();
     const identity = getIdentity()?.fingerprint.toLowerCase();
     if (!identity || !isNetworkComputer(machine)) return refused();
-    const originalPolicy = JSON.stringify(callerGrants(address));
+    const originalPolicy = JSON.stringify(callerGrants(address)), originalRevision = getAgentGrantRevision(address);
     const registry = projectRegistryMutationState();
     if (registry.pending) return unavailable();
     const current = () => {
       assertAuthorized();
       const now = projectRegistryMutationState();
       if (getIdentity()?.fingerprint.toLowerCase() !== identity || !isNetworkComputer(machine)
-        || now.pending || now.generation !== registry.generation || JSON.stringify(callerGrants(address)) !== originalPolicy) throw new Error('project_read_policy_changed');
+        || now.pending || now.generation !== registry.generation || getAgentGrantRevision(address) !== originalRevision || JSON.stringify(callerGrants(address)) !== originalPolicy) throw new Error('project_read_policy_changed');
     };
     const initial = await peekProjectsChecked({ strict: true });
     current();
@@ -203,11 +221,31 @@ export async function readProjectsForRemoteCaller(machine: string, agentId: stri
     const originalDecisions = decisions();
     const originalCatalog = JSON.stringify(registered.map(({ id, path, name, displayName }) => ({ id, path, name, displayName })));
     const projects: Array<{ id: string; name: string; path: string; defaultBranch: string | null }> = [];
+    const scope = context && { machine, callerId: agentId, epoch: context.epoch };
+    const approvals: ProjectReadApprovalHandle[] = [];
+    let approvedId: string | undefined, approvalCurrent = () => {};
+    if (context?.followUp && scope) {
+      const target = projectReadApprovals.target(scope, context.followUp);
+      const row = target && registered.find(project => project.id === target.id && project.path === target.path);
+      if (!row) return refused();
+      const resumed = await projectReadApprovals.resume(scope, context.followUp, row, current);
+      current(); approvalCurrent = resumed.assertCurrent;
+      if (resumed.pending) approvals.push(resumed.pending);
+      else if (resumed.allowed) approvedId = row.id;
+      else return refused();
+    }
+
     for (let i = 0; i < registered.length; i++) {
-      if (originalDecisions[i].outcome !== 'allow') continue;
-      current();
       const project = registered[i];
-      if (decideGrant(address, 'project.read', { kind: 'project', projectPath: project.path }).outcome !== 'allow') return refused();
+      if (originalDecisions[i].outcome === 'ask' && context && !context.followUp) {
+        const handle = await projectReadApprovals.begin({ machine, callerId: agentId, epoch: context.epoch,
+          project: { id: project.id, path: project.path, name: project.name },
+          assertAuthorized: projectReadApprovalAuthority(machine, address, identity, originalPolicy, originalRevision, registry.generation, project, context.assertOperationCurrent) });
+        current(); if (handle) approvals.push(handle);
+      }
+      if (originalDecisions[i].outcome !== 'allow' && approvedId !== project.id) continue;
+      current(); approvalCurrent();
+      if (approvedId !== project.id && decideGrant(address, 'project.read', { kind: 'project', projectPath: project.path }).outcome !== 'allow') return refused();
       let defaultBranch: string | null;
       try { defaultBranch = await getDefaultBranch(project.path); }
       catch { defaultBranch = null; /* telemetry-exempt: unavailable read-only Git metadata is represented as unknown. */ }
@@ -222,14 +260,13 @@ export async function readProjectsForRemoteCaller(machine: string, agentId: stri
       || JSON.stringify(currentCatalog.map(({ id, path, name, displayName }) => ({ id, path, name, displayName }))) !== originalCatalog
       || decisions().some((decision, i) => decision.outcome !== originalDecisions[i].outcome)) return refused();
     const denied = originalDecisions.some(decision => decision.outcome === 'refuse');
-    const askFirst = originalDecisions.some(decision => decision.outcome === 'ask');
-    // Ask is withheld, not a fabricated pending request. A's recipient approval
-    // adapter is intentionally not imported until its reviewed contract lands.
+    const askFirst = originalDecisions.some((decision, i) => decision.outcome === 'ask' && registered[i].id !== approvedId);
     return { result: { content: [{ type: 'text', text: JSON.stringify({
       machine: { fingerprint: identity, name: peekStatusSettings()?.alias || identity }, observedAt: new Date().toISOString(),
       projects, hiddenCount: registered.length - projects.length,
-      access: { denied, askFirst, approvalRequested: false },
-    }) }] }, assertCurrent: current };
+      access: { denied, askFirst, approvalRequested: approvals.length > 0, ...(context && { approvals }),
+        ...(context?.followUp && { followUp: { ...context.followUp, status: approvals.length ? 'needs_approval' : 'consumed' } }) },
+    }) }] }, assertCurrent: () => { current(); approvalCurrent(); } };
   } catch {
     // telemetry-exempt: authority/read errors return no project identities or native details.
     return refused();

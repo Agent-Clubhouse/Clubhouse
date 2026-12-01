@@ -1,6 +1,7 @@
 import { DELETE_REVIEW_MODE, APPROVAL_FEATURES_HEADER } from '../../shared/approval-features';
 import type { SnapshotVersions } from '../../shared/annex-snapshot-protocol';
 import { serializeAnnexClientHeader, parseAnnexClientInfo, type AnnexClientInfo } from '../../shared/annex-client-info';
+import { ANNEX_STREAM_SCOPE_FEATURE } from '../../shared/annex-stream-scope';
 /**
  * The Annex control connection (#3613 P3). See `annex-control-protocol.ts`.
  *
@@ -517,11 +518,12 @@ export function responseBodyLimit(path: string, method?: ControlMethod): number 
   if (method === 'GET' && /^\/api\/v1\/projects\/[^/?#]+\/git\/diff(?:\?[^#]*)?$/.test(path)) return GIT_DIFF_RESPONSE_MAX_BYTES;
   if (method === 'GET' && LARGE_READ_PATHS.some((pattern) => pattern.test(path))) return LARGE_READ_RESPONSE_MAX_BYTES;
   if (/^\/api\/v1\/projects\/[^/]+\/files\/read(?:\?|$)/.test(path)) return Infinity;
+  if (method === 'GET' && /^\/api\/v1\/agents\/[^/?]+\/permissions\/[^/?]+$/.test(path)) return FULL_EVENT_MAX_BYTES;
   if (/\/chat\/events\/\d+(?:\?|$)/.test(path)) return FULL_EVENT_MAX_BYTES;
   if (/\/icons\//.test(path)) return ICON_SERVED_MAX_BYTES;
   if (/\/handoffs\/transfer$/.test(path)) return HANDOFF_TRANSFER_BODY_BYTES;
   // The content route caps raw bytes at 8 MiB, then base64 encodes them.
-  if (/\/content(?:\?|$)/.test(path)) return MOBILE_CONTENT_MAX_BASE64 + 64 * 1024;
+  if (/\/content(?:\?|$)/.test(path) || /^\/api\/v1\/mobile\/agents\/[^/?#]+\/attachments\/[^/?#]+(?:\?[^#]*)?$/.test(path)) return MOBILE_CONTENT_MAX_BASE64 + 64 * 1024;
   return CONTROL_FRAME_MAX_BYTES + 64 * 1024;
 }
 function bulkAllowed(link: Link): boolean {
@@ -1103,8 +1105,9 @@ function onSubscribe(link: Link, id: string, snapshotVersions?: SnapshotVersions
     end,
   };
   served.sink = sink;
-  const handle = link.features.has(DELETE_REVIEW_MODE)
-    ? server.subscribe(principal, sink, snapshotVersions, [DELETE_REVIEW_MODE])
+  const subscriptionFeatures = ([DELETE_REVIEW_MODE, ANNEX_STREAM_SCOPE_FEATURE] as const).filter(feature => link.features.has(feature));
+  const handle = subscriptionFeatures.length
+    ? server.subscribe(principal, sink, snapshotVersions, subscriptionFeatures)
     : server.subscribe(principal, sink, snapshotVersions);
   if (!handle) {
     served.ended = true;

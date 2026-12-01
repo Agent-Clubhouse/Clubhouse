@@ -1968,7 +1968,7 @@ describe('ChatAgentRuntime', () => {
     expect(resolved?.type === 'question_resolved' && resolved.data.answers).toEqual({ [id]: 'a' });
   });
 
-  it('ignores a second or late answer to the same request instead of failing', async () => {
+  it('refuses a second or late answer rather than reporting it applied', async () => {
     const driver = new FakeChatDriver();
     const { runtime } = makeRuntime(driver);
     await runtime.start();
@@ -1977,13 +1977,13 @@ describe('ChatAgentRuntime', () => {
     await flush();
 
     // Two views answer at once, then one answers again after it resolved.
-    await Promise.all([runtime.respondPermission('p1', 'ok'), runtime.respondPermission('p1', 'ok')]);
-    await runtime.respondPermission('p1', 'ok');
-    await Promise.all([runtime.answerQuestion('q1', { a: 'x' }), runtime.answerQuestion('q1', { a: 'y' })]);
-    await runtime.answerQuestion('q1', { a: 'z' });
+    expect((await Promise.allSettled([runtime.respondPermission('p1', 'ok'), runtime.respondPermission('p1', 'ok')])).map(result => result.status)).toEqual(['fulfilled', 'rejected']);
+    await expect(runtime.respondPermission('p1', 'ok')).rejects.toThrow('already answered');
+    expect((await Promise.allSettled([runtime.answerQuestion('q1', { a: 'x' }), runtime.answerQuestion('q1', { a: 'y' })])).map(result => result.status)).toEqual(['fulfilled', 'rejected']);
+    await expect(runtime.answerQuestion('q1', { a: 'z' })).rejects.toThrow('already answered');
     // Never asked.
-    await runtime.respondPermission('nope', 'ok');
-    await runtime.answerQuestion('nope', { a: 'x' });
+    await expect(runtime.respondPermission('nope', 'ok')).rejects.toThrow('already answered');
+    await expect(runtime.answerQuestion('nope', { a: 'x' })).rejects.toThrow('already answered');
     await flush();
 
     expect(driver.last.responses).toEqual([{ requestId: 'p1', optionId: 'ok' }]);
@@ -2055,7 +2055,7 @@ describe('ChatAgentRuntime', () => {
 
     expect(permissionQueue.resolvePermissionDetailed(mirrored.requestId, 'deny', { expectedAgentId: 'agent-1', source: 'annex' }))
       .toEqual({ status: 'resolved' });
-    await runtime.respondPermission('queue-first', 'ok');
+    await expect(runtime.respondPermission('queue-first', 'ok')).rejects.toThrow('already answered');
     await flush();
 
     expect(driver.last.responses).toEqual([{ requestId: 'queue-first', optionId: 'no' }]);

@@ -1,5 +1,6 @@
 import { useNotificationStore } from './notificationStore';
 import { IPC } from '../../shared/ipc-channels';
+import type { AnnexProblem } from '../../shared/annex-problems';
 import { useToastStore } from './toastStore';
 /**
  * Zustand store for Annex V2 client state (controller side).
@@ -55,7 +56,11 @@ export interface SatelliteConnection {
   snapshotReceipt?: string;
   /** Existing main-process connection epoch; no role data is retained here. */
   connectionGeneration?: number;
+  /** Epoch ms when `snapshot` was last received from the host (#3961); absent when unknown. */
+  snapshotAt?: number;
   lastError: string | null;
+  /** The classified reason behind `lastError`, with what to do about it. */
+  problem?: AnnexProblem;
   /** This connection's satellite can't build a snapshot yet, and is retrying. */
   snapshotUnavailable?: boolean;
   /** Renderer-only: cached catalog reconciliation was incomplete; await a live snapshot. */
@@ -344,6 +349,7 @@ function startupJournal() {
             requestId: permission.requestId, agentId: permission.agentId, toolName: permission.toolName,
             createdAt: permission.createdAt, timeoutMs: permission.timeoutMs,
             ...(permission.toolInput && { toolInput: permission.toolInput }),
+            ...(permission.toolInputTruncated && { toolInputTruncated: permission.toolInputTruncated }),
             ...(typeof permission.message === 'string' && { message: permission.message }),
           } });
         }

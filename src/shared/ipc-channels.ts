@@ -454,6 +454,8 @@ export const IPC = {
     CLEANUP_PROJECT_INJECTIONS: 'plugin:cleanup-project-injections',
     LIST_PROJECT_INJECTIONS: 'plugin:list-project-injections',
     LIST_ORPHANED_PLUGIN_IDS: 'plugin:list-orphaned-plugin-ids',
+    /** Main to windows: a paired computer saved a plugin directory setting, which windows hold in memory. */
+    SETTING_SYNCED: 'plugin:setting-synced',
   },
   LOG: {
     GET_LOG_SETTINGS: 'log:get-settings',
@@ -596,6 +598,7 @@ export const IPC = {
     HELPER_ANSWER: 'annex-client:helper-answer',
     RESPOND_PERMISSION: 'annex-client:respond-permission',
     SESSION_LIST: 'annex-client:session-list',
+    SESSION_RESUME: 'annex-client:session-resume',
     SESSION_TRANSCRIPT: 'annex-client:session-transcript',
     SESSION_SUMMARY: 'annex-client:session-summary',
     AGENT_CREATE_DURABLE: 'annex-client:agent-create-durable',
@@ -623,6 +626,8 @@ export const IPC = {
     GP_SET_ROLE: 'annex-client:gp-set-role',
     HOST_AVAILABILITY: 'annex-client:host-availability',
     AGENT_HELPER_TEMPLATE: 'annex-client:agent-helper-template',
+    AGENT_ICON: 'annex-client:agent-icon',
+    FOLDER_SETTINGS: 'annex-client:folder-settings',
     STARTUP_STATUS: 'annex-client:startup-status',
     RELATIONSHIP_VIEW: 'annex-client:relationship-view',
     RELATIONSHIP_ADMIT: 'annex-client:relationship-admit',
@@ -630,6 +635,14 @@ export const IPC = {
     RELATIONSHIP_STATUS: 'annex-client:relationship-status',
     SOUND_PACK_IMPORTS: 'annex-client:sound-pack-imports',
     PAIRING_RECOVERY: 'annex-client:pairing-recovery',
+    TERMINAL_DROP_CAPTURE: 'annex-client:terminal-drop-capture',
+    TERMINAL_DROP_BEGIN: 'annex-client:terminal-drop-begin',
+    TERMINAL_DROP_CHUNK: 'annex-client:terminal-drop-chunk',
+    TERMINAL_DROP_COMMIT: 'annex-client:terminal-drop-commit',
+    TERMINAL_DROP_STATUS: 'annex-client:terminal-drop-status',
+    HANDOFF_POLICY_READ: 'annex-client:handoff-policy-read',
+    HANDOFF_POLICY_SUBMIT: 'annex-client:handoff-policy-submit',
+    HANDOFF_POLICY_STATUS: 'annex-client:handoff-policy-status',
   },
   GROUP_PROJECT: {
     CREATE: 'group-project:create',
@@ -895,6 +908,8 @@ export const IPC = {
     STATE_CHANGED: 'goobers:state-changed',
     /** Main → renderer broadcast: targeted cache invalidation. */
     DATA_INVALIDATED: 'goobers:data-invalidated',
+    /** Main → renderer broadcast: the saved Goobers settings changed outside a window (a paired computer saved one). */
+    SETTINGS_CHANGED: 'goobers:settings-changed',
   },
   TELEMETRY: {
     /** Renderer → main, fire-and-forget: a batch of renderer telemetry items. */

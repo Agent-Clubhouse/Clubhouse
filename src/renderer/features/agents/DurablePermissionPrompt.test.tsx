@@ -117,6 +117,41 @@ describe('DurablePermissionPrompt', () => {
     expect(usePendingPermissionStore.getState().byRequestId[permission.requestId]).toBeDefined();
   });
 
+  it('renders the complete remote native prompt before enabling approval and sends its digest', async () => {
+    const remote = vi.spyOn(window.clubhouse.annexClient, 'respondPermission').mockResolvedValue({ status: 'resolved' });
+    let finish!: (value: unknown) => void;
+    const fetch = vi.spyOn(window.clubhouse.annexClient, 'chatPage').mockImplementation(() => new Promise(resolve => { finish = resolve; }));
+    const permission = makePermission({ agentId: 'remote||sat||agent', requestId: 'remote||sat||full-native', toolInput: { command: 'preview' }, toolInputTruncated: { originalBytes: 2000000 } });
+    seed(permission);
+    render(<DurablePermissionPrompt agentId={permission.agentId} />);
+    expect(screen.getByTestId('durable-permission-approve')).toBeDisabled();
+    expect(remote).not.toHaveBeenCalled();
+    expect(fetch).toHaveBeenCalledWith('sat', 'agent', { permissionRequestId: 'full-native' });
+    await act(async () => finish({ request: { ...permission, agentId: 'agent', requestId: 'full-native', toolInput: { command: 'the complete operation' } }, digest: 'sha256:native' }));
+    expect(screen.queryByText(/the complete operation/)).toBeNull();
+    fireEvent.click(screen.getByText('Show complete input'));
+    expect(screen.getByText(/the complete operation/)).toBeVisible();
+    fireEvent.click(screen.getByText('Collapse complete input'));
+    expect(screen.queryByText(/the complete operation/)).toBeNull();
+    expect(screen.getByTestId('durable-permission-approve')).toBeEnabled();
+    fireEvent.click(screen.getByTestId('durable-permission-approve'));
+    await waitFor(() => expect(remote).toHaveBeenCalledWith('sat', 'agent', 'full-native', 'allow', 'sha256:native'));
+    expect(resolveSpy).not.toHaveBeenCalled();
+  });
+
+  it('leaves a failed full native fetch unapprovable while allowing a human denial', async () => {
+    vi.spyOn(window.clubhouse.annexClient, 'chatPage').mockRejectedValue(new Error('offline'));
+    const remote = vi.spyOn(window.clubhouse.annexClient, 'respondPermission').mockResolvedValue({ status: 'resolved' });
+    const permission = makePermission({ agentId: 'remote||sat||agent', requestId: 'remote||sat||failed-native', toolInputTruncated: { originalBytes: 2000000 } });
+    seed(permission);
+    render(<DurablePermissionPrompt agentId={permission.agentId} />);
+    await waitFor(() => expect(screen.getByTestId('permission-prompt-error')).toHaveTextContent('Could not load'));
+    expect(screen.getByTestId('durable-permission-approve')).toBeDisabled();
+    expect(remote).not.toHaveBeenCalled();
+    fireEvent.click(screen.getByTestId('durable-permission-deny'));
+    await waitFor(() => expect(remote).toHaveBeenCalledWith('sat', 'agent', 'failed-native', 'deny'));
+  });
+
   it('names the remote host when a person successfully answers its prompt', async () => {
     useAnnexClientStore.setState({ satellites: [{ id: 'sat', alias: 'Studio' }] as never });
     vi.spyOn(window.clubhouse.annexClient, 'respondPermission').mockResolvedValue({ status: 'resolved' });

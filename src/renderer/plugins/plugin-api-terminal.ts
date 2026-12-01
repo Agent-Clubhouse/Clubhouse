@@ -1,7 +1,7 @@
 import React from 'react';
 import type { PluginContext, TerminalAPI, Disposable } from '../../shared/plugin-types';
 import { isRemoteProjectId, parseNamespacedId } from '../stores/remoteProjectStore';
-import { satellitePtyDataBus, satellitePtyExitBus } from '../stores/annexClientStore';
+import { satellitePtyDataBus, satellitePtyExitBus, useAnnexClientStore } from '../stores/annexClientStore';
 import type { TerminalIO } from '../features/terminal/ShellTerminal';
 
 /**
@@ -11,6 +11,7 @@ import type { TerminalIO } from '../features/terminal/ShellTerminal';
  */
 export function createRemoteTerminalIO(satelliteId: string): TerminalIO {
   return {
+    fileDropHost: () => useAnnexClientStore.getState().satellites.find(sat => sat.id === satelliteId)?.fingerprint,
     write(sessionId: string, data: string): void {
       window.clubhouse.annexClient.ptyInput(satelliteId, sessionId, data);
     },

@@ -266,6 +266,28 @@ describe('list_agents', () => {
       expect(rows[0]).toMatchObject({ connected_to_dispatcher: false });
     } finally { satellites.length = 0; }
   });
+  it('marks another computer\'s rows with their source and age (MCP-10)', async () => {
+    await runDispatcher();
+    const at = Date.now() - 90_000;
+    satellites.push(
+      { fingerprint: 'member', alias: 'Mini', state: 'disconnected', snapshotAt: at, snapshot: { agents: { project: [{ id: 'remote', name: 'Remote', status: 'running' }] } } },
+      { fingerprint: 'member', alias: 'Mini', state: 'connected', snapshot: { agents: { project: [{ id: 'old', name: 'Old' }] } } },
+    );
+    try {
+      const body = parse(await callTool('dispatcher', 'list_agents', {})) as { agents: Array<Record<string, any>>; remote_sources: Array<Record<string, any>> };
+      const cached = body.agents.find((row) => row.id === 'remote@member')!;
+      expect(cached.machine).toMatchObject({ connection: 'disconnected' });
+      expect(cached.snapshot).toMatchObject({ source: 'cached', as_of: new Date(at).toISOString() });
+      expect(cached.snapshot.age_seconds).toBeGreaterThanOrEqual(90);
+      // No receipt time kept: unknown, not zero or now.
+      expect(body.agents.find((row) => row.id === 'old@member')!.snapshot).toEqual({ source: 'connected', as_of: null, age_seconds: null });
+      expect(body.remote_sources).toHaveLength(2);
+    } finally { satellites.length = 0; }
+  });
+  it('omits remote_sources when no other computer contributes rows', async () => {
+    await runDispatcher();
+    expect(parse(await callTool('dispatcher', 'list_agents', {}))).not.toHaveProperty('remote_sources');
+  });
   it('lists connected agents across projects with status, connection, branch and helpers', async () => {
     await runDispatcher();
     addAgent(PROJECT_A, { id: 'lead-a', name: 'Lead A' });
