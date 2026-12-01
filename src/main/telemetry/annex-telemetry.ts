@@ -49,7 +49,7 @@ export function routeTemplate(method: string, pattern: RegExp): Parameters<typeo
   const path = pattern.source
     .replace(/^\^|\$$/g, '')
     .replace(/\((?:\?:)?\\\?[^()]*\)\?$/, '')
-    .replace(/\(\[\^\/\]\+\?\)|\(\[\^\/\]\+\)|\(\[\^\/\?\]\+\)/g, ':id')
+    .replace(/\(\[\^\/\]\+\?\)|\(\[\^\/\]\+\)|\(\[\^\/\?\]\+\)|\(\[\^\/\?#\]\+\)/g, ':id')
     .replace(/\(stage\|[^)]*\)/g, ':op')
     // A single-literal group only names the handler's branch: `(details)` is the path segment `details`.
     .replace(/\(([a-z-]+)\)/g, '$1')

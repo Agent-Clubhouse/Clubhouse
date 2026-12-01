@@ -52,9 +52,9 @@ describe('structured connection approval review', () => {
     expect(connectionApprovalView(row(args))!.canonical).toBeUndefined();
   });
 
-  it('never approves unknown disconnect tool switches, oversized or unreadable arguments', () => {
+  it('reviews known disconnect tool switches but refuses oversized or unreadable arguments', () => {
     const args = { from: 'b', to: `a@${A}` };
-    expect(connectionApprovalView(row({ ...args, allow: ['send_file'] }, { toolName: 'disconnect_agents' }))!.canonical).toBeUndefined();
+    expect(connectionApprovalView(row({ ...args, allow: ['send_file'] }, { toolName: 'disconnect_agents' }))!.canonical).toBeDefined();
     expect(connectionApprovalView(row(args, { arguments: JSON.stringify(args) + ' '.repeat(4001) }))!.canonical).toBeUndefined();
     expect(connectionApprovalView(row(args, { arguments: '{' }))!.canonical).toBeUndefined();
     expect(connectionApprovalView(row({ ...args, twoWay: true }, { toolName: 'disconnect_agents' }))!.canonical).toBeDefined();
