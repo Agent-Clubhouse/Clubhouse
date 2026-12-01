@@ -1,5 +1,5 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
-import type { DurableAgentConfig, Project } from '../../shared/types';
+import type { Project } from '../../shared/types';
 const s = vi.hoisted(() => ({ mode: 'terminal' as 'chat' | 'terminal', running: true, identity: 'original', enabled: true, driver: true,
   config: { id: 'a', name: 'Agent', color: 'blue', createdAt: 'created', orchestrator: 'claude-code', lastSessionId: 'old-session' } as Record<string, unknown>,
   phases: [] as string[], authorized: true, replacement: false, noSession: false, beforeFlush: undefined as (() => void) | undefined }));
