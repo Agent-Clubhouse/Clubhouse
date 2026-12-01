@@ -1,5 +1,4 @@
 import { RemoteProjectDialog } from '../features/projects/RemoteProjectDialog';
-import { parseNamespacedId } from '../stores/remoteProjectStore';
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useAgentStatuses } from '../features/agents/agent-status-store';
 import { useProjectStore } from '../stores/projectStore';

@@ -40,7 +40,7 @@ export async function manageRemoteProject(principal: AnnexPrincipal, operation: 
   let targetPath = project?.path;
   if (operation === 'add') {
     const folder = await checkProjectFolder(typeof input.path === 'string' ? input.path.trim() : '');
-    if (!folder.ok) return refused(folder.reason, folder.message);
+    if (folder.ok === false) return refused(folder.reason, folder.message);
     targetPath = folder.path;
     const existing = await projects.findByPath(targetPath);
     if (existing) targetPath = existing.path;
