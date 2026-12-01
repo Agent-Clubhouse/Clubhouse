@@ -1,4 +1,4 @@
-import type { RemoteFileRequest, RemoteFileResults } from '../../shared/annex-files';
+import { ANNEX_FILE_LIMITS, type RemoteFileRequest, type RemoteFileResults } from '../../shared/annex-files';
 import { ANNEX_CLIENT_HEADER, ANNEX_SERVER_HEADER, parseAnnexClientHeader, serializeAnnexClientHeader } from '../../shared/annex-client-info';
 import { localAnnexClientInfo } from './annex-client-info';
 import { readRemoteChatMedia, uploadRemoteChatImage } from './annex-chat-images';
@@ -2412,23 +2412,24 @@ export function requestFileTree(fingerprint: string, projectId: string, options?
 }
 
 /**
- * Read a file from a satellite project via HTTPS REST.
+ * The existing whole-text read contract, including peers without file operations.
+ * Editors that need chunk/version/root binding use requestFileOperation instead.
  */
 export function requestFileRead(fingerprint: string, projectId: string, path: string): Promise<string> {
-  return (async () => {
-    const chunks: Buffer[] = [];
-    let offset = 0;
-    let version: string | undefined;
-    let session: string | undefined;
-    while (true) {
-      const chunk = await requestFileOperation(fingerprint, projectId, { op: 'read', path, offset, version, session });
-      if (chunk.offset !== offset || version !== undefined && chunk.version !== version || chunk.total > 64 * 1024 * 1024) throw new Error('changed');
-      const data = Buffer.from(chunk.data, 'base64');
-      if (data.length !== chunk.length || !chunk.eof && !chunk.length) throw new Error('invalid_chunk');
-      chunks.push(data); offset += chunk.length; version = chunk.version; session = chunk.session;
-      if (chunk.eof) return Buffer.concat(chunks).toString('utf8');
+  return requestSatelliteRaw(fingerprint, {
+    method: 'GET', path: `/api/v1/projects/${encodeURIComponent(projectId)}/files/read?path=${encodeURIComponent(path)}`,
+    timeoutMs: 10_000, maxResponseBytes: ANNEX_FILE_LIMITS.reviewBytes,
+  }).then((response) => {
+    if (response.status !== 200) {
+      let code = `HTTP ${response.status}`;
+      try {
+        const error: unknown = JSON.parse(response.body.toString('utf8'));
+        if (error && typeof error === 'object' && 'error' in error && typeof error.error === 'string') code = error.error;
+      } catch { /* A legacy refusal need not be JSON; preserve the HTTP failure. */ }
+      throw new Error(code);
     }
-  })();
+    return response.body.toString('utf8');
+  });
 }
 
 /**

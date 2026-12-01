@@ -424,12 +424,63 @@ describe('annex-client', () => {
       expect(https.request).not.toHaveBeenCalled();
     });
 
+    it('rejects malformed file tree JSON without reporting an empty tree', async () => {
+      vi.mocked(annexControl.request).mockResolvedValueOnce({ status: 200, headers: {}, body: Buffer.from('invalid json') });
+      await expect(annexClient.requestFileTree(fingerprint, 'p')).rejects.toThrow(SyntaxError);
+      expect(annexControl.request).toHaveBeenCalledTimes(1);
+    });
+
     it('preserves UTF-8 file bytes and the completed reverse 404 disposition', async () => {
-      vi.mocked(annexControl.request).mockResolvedValueOnce({ status: 200, headers: {}, body: Buffer.from(JSON.stringify({ data: Buffer.from('file é\n').toString('base64'), offset: 0, length: 8, total: 8, eof: true, version: 'v1' })) });
-      await expect(annexClient.requestFileRead(fingerprint, 'p', 'f /')).resolves.toBe('file é\n');
+      vi.mocked(annexControl.request).mockResolvedValueOnce({ status: 200, headers: { 'content-type': 'text/plain; charset=utf-8' }, body: Buffer.from('file é\n') });
+      await expect(annexClient.requestFileRead(fingerprint, 'p /', 'f /')).resolves.toBe('file é\n');
+      expect(annexControl.request).toHaveBeenLastCalledWith(fingerprint,
+        expect.objectContaining({ method: 'GET', path: '/api/v1/projects/p%20%2F/files/read?path=f%20%2F' }),
+        expect.objectContaining({ maxResponseBytes: 64 * 1024 * 1024, timeoutMs: 10_000, signal: expect.any(AbortSignal) }));
       vi.mocked(annexControl.request).mockResolvedValueOnce({ status: 404, headers: {}, body: Buffer.from('{"error":"ENOENT"}') });
       await expect(annexClient.requestFileRead(fingerprint, 'p', 'f')).rejects.toThrow('ENOENT');
       expect(annexControl.request).toHaveBeenCalledTimes(2);
+      expect(https.get).not.toHaveBeenCalled();
+    });
+
+    it.each([
+      [404, '{"error":"file_not_found"}', 'file_not_found'],
+      [403, '{"error":"path_traversal"}', 'path_traversal'],
+      [500, '{"error":"read_failed"}', 'read_failed'],
+      [403, 'legacy non-JSON refusal', 'HTTP 403'],
+    ] as const)('rejects legacy file-read %i without falling back to a new operation route', async (status, body, message) => {
+      vi.mocked(annexControl.request).mockResolvedValueOnce({ status, headers: {}, body: Buffer.from(body) });
+      await expect(annexClient.requestFileRead(fingerprint, 'p', 'f')).rejects.toThrow(message);
+      expect(annexControl.request).toHaveBeenCalledExactlyOnceWith(fingerprint,
+        expect.objectContaining({ method: 'GET', path: '/api/v1/projects/p/files/read?path=f' }), expect.any(Object));
+      expect(https.request).not.toHaveBeenCalled();
+    });
+
+    it('keeps versioned chunk reads on the explicit operation contract', async () => {
+      const chunk = { data: Buffer.from('file é\n').toString('base64'), offset: 0, length: 8, total: 8, eof: true, version: 'v1', session: 's1' };
+      vi.mocked(annexControl.request).mockResolvedValueOnce({ status: 200, headers: {}, body: Buffer.from(JSON.stringify(chunk)) });
+      await expect(annexClient.requestFileOperation(fingerprint, 'p', { op: 'read', path: 'f', offset: 0, root: '/host/worktree', agentId: 'a' })).resolves.toEqual(chunk);
+      expect(annexControl.request).toHaveBeenCalledExactlyOnceWith(fingerprint,
+        expect.objectContaining({ method: 'POST', path: '/api/v1/projects/p/files/operation',
+          body: JSON.stringify({ op: 'read', path: 'f', offset: 0, root: '/host/worktree', agentId: 'a' }) }), expect.any(Object));
+    });
+
+    it.each(['pin', 'pending', 'link'] as const)('discards a late legacy file body after %s changes without another route attempt', async (change) => {
+      vi.mocked(annexPeers.trustOf).mockImplementation((p) => ({
+        fingerprint: p.fingerprint, publicKey: p.publicKey, role: p.role,
+        tlsCertificateFingerprint: p.tlsCertificateFingerprint, tlsCertificatePem: p.tlsCertificatePem,
+        pairingId: p.pairingId, pairedAt: p.pairedAt, networkPending: p.networkPending,
+      }));
+      vi.mocked(annexControl.request).mockImplementationOnce(async () => {
+        if (change === 'pin') peer.tlsCertificateFingerprint = 'replaced-pin';
+        if (change === 'pending') peer.networkPending = true;
+        if (change === 'link') epoch++;
+        return { status: 200, headers: {}, body: Buffer.from('PRIVATE_LATE_FILE') };
+      });
+      await expect(annexClient.requestFileRead(fingerprint, 'p', 'f')).rejects.toMatchObject({
+        code: change === 'link' ? 'transport_unavailable' : 'authorization_revoked',
+      });
+      expect(annexControl.request).toHaveBeenCalledOnce();
+      expect(https.request).not.toHaveBeenCalled();
       expect(https.get).not.toHaveBeenCalled();
     });
 
@@ -3103,23 +3154,6 @@ describe('annex-client', () => {
           setTimeout: vi.fn(),
           destroy: vi.fn(),
         };
-        return req as any;
-      });
-    }
-
-    function mockHttpsGetMalformedJson() {
-      vi.mocked(https.get).mockImplementation((_url: any, _opts: any, cb: any) => {
-        const res = {
-          statusCode: 200,
-          resume: vi.fn(),
-          on: vi.fn().mockImplementation((event: string, handler: any) => {
-            if (event === 'data') handler(Buffer.from('not json!!!'));
-            if (event === 'end') handler();
-            return res;
-          }),
-        };
-        cb(res);
-        const req = { on: vi.fn().mockReturnThis(), setTimeout: vi.fn(), destroy: vi.fn() };
         return req as any;
       });
     }
