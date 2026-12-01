@@ -1,5 +1,5 @@
 import { StrictMode } from 'react';
-import { act, fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { beforeEach, expect, it, vi } from 'vitest';
 import { CheckpointControls, clearCheckpointIntentsForTesting, type CheckpointPort } from './RemoteCheckpointControls';
 import type { CheckpointChange, CheckpointReceipt, CheckpointView } from '../../../../shared/remote-checkpoint-operation';
@@ -77,6 +77,11 @@ it('shows conflict and skipped arrays, and requires a fresh review and explicit 
   await waitFor(() => expect(force).toBeEnabled());
   fireEvent.click(force);
   await screen.findByRole('button', { name: 'Overwrite', exact: true });
+  const confirmation = within(screen.getByTestId('remote-checkpoint-confirm'));
+  expect(confirmation.getByText(/Overwrite the 1 previously conflicting file as part of this force revert/)).toBeInTheDocument();
+  expect(confirmation.getByText('Previously conflicting: changed.ts.')).toBeInTheDocument();
+  expect(confirmation.getByText(/The host review covers 2 files in this checkpoint/)).toHaveTextContent('Force can overwrite current edits across that reviewed scope.');
+  expect(confirmation.queryByText(/Force revert 2 checkpoint files/)).not.toBeInTheDocument();
   expect(api.review).toHaveBeenLastCalledWith('host', { target, revision: 'b'.repeat(64), action: 'revert', force: true });
   expect(api.submit).toHaveBeenCalledTimes(1);
   fireEvent.click(screen.getByRole('button', { name: 'Overwrite', exact: true }));

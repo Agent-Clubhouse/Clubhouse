@@ -26,7 +26,7 @@ interface Intent { operation: string; sessionId: string; summary: CheckpointAdmi
 const intents = new Map<string, Intent>();
 export const clearCheckpointIntentsForTesting = () => intents.clear();
 const unresolved = (intent?: Intent) => !!intent && (!intent.receipt || intent.receipt.state === 'pending' || intent.receipt.applied === null);
-type Confirmation = { token: symbol; admission: CheckpointAdmission; accept(): void; cancel(): void };
+type Confirmation = { token: symbol; admission: CheckpointAdmission; conflicts: string[]; accept(): void; cancel(): void };
 const count = (files: number) => `${files} ${files === 1 ? 'file' : 'files'}`;
 
 export function CheckpointControls({ host, target, generation, connected, onChanged, api = port }: {
@@ -85,6 +85,7 @@ export function CheckpointControls({ host, target, generation, connected, onChan
     if (lock.current || !connected || !view || unresolved(intents.get(key)) || !live(token)) return;
     if (action === 'revert' ? !view.canRevert : !view.canUndo) return;
     const candidate = token;
+    const priorConflicts = force ? [...(intents.get(key)?.receipt?.result?.conflicts ?? [])] : [];
     lock.current = true; setBusy(true); setError(undefined); setMessage(undefined);
     let canceled = false;
     try {
@@ -96,7 +97,7 @@ export function CheckpointControls({ host, target, generation, connected, onChan
           if (!live(candidate)) throw new ReviewedOperationError(false);
           // Undo is one click locally. Revert and force retain the local confirmation, using the host's exact review.
           if (action === 'revert') await new Promise<void>((resolve, reject) => {
-            const next: Confirmation = { token: candidate, admission,
+            const next: Confirmation = { token: candidate, admission, conflicts: priorConflicts,
               accept: () => { waiting.current = undefined; setConfirmation(undefined); resolve(); },
               cancel: () => { canceled = true; waiting.current = undefined; setConfirmation(undefined); reject(new ReviewedOperationError(false)); },
             };
@@ -168,8 +169,12 @@ export function CheckpointControls({ host, target, generation, connected, onChan
     {view && !view.canRevert && !view.canUndo && <CardNote>No checkpoint action is available for this host turn.</CardNote>}
     {activeConfirmation && <div className="pl-[33px] pr-3.5 py-2 flex flex-col gap-2 text-ctp-subtext0" data-testid="remote-checkpoint-confirm">
       <p>{activeConfirmation.admission.summary.force
-        ? `Force revert ${activeConfirmation.admission.summary.files} checkpoint ${activeConfirmation.admission.summary.files === 1 ? 'file' : 'files'}? Current versions are backed up first; Undo revert brings them back.`
+        ? `Overwrite the ${activeConfirmation.conflicts.length} previously conflicting ${activeConfirmation.conflicts.length === 1 ? 'file' : 'files'} as part of this force revert? Current versions are backed up first; Undo revert brings them back.`
         : `Restore ${count(activeConfirmation.admission.summary.files)} to before the last turn? Current versions are backed up first, so you can undo.`}</p>
+      {activeConfirmation.admission.summary.force && <>
+        <p>Previously conflicting: {activeConfirmation.conflicts.join(', ')}.</p>
+        <p>The host review covers {count(activeConfirmation.admission.summary.files)} in this checkpoint. Force can overwrite current edits across that reviewed scope.</p>
+      </>}
       <p>Reviewed turn: {activeConfirmation.admission.summary.turnId}.</p>
       {activeConfirmation.admission.summary.shared && <p className="text-ctp-warning">Another agent was working in this folder during this turn. Its edits to these files are reverted too.</p>}
       <span className="flex gap-2"><Button kind="danger-solid" onClick={activeConfirmation.accept}>{activeConfirmation.admission.summary.force ? 'Overwrite' : 'Revert'}</Button><Button kind="ghost" onClick={activeConfirmation.cancel}>Cancel</Button></span>
