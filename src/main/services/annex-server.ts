@@ -1,3 +1,6 @@
+import { readAgentRuntimeInfo, switchDurableAgentRuntime, RuntimeSwitchError } from './agent-runtime-switch';
+import type { RuntimeMode } from '../../shared/agent-runtime-switch';
+import { peekPeerStoreProblem, flushPeerObservations } from './annex-peer-store';
 import { onWindowBroadcast } from '../util/ipc-broadcast';
 import { annexMarketplace } from './annex-marketplace-host';
 import { MarketplaceRefusal } from './annex-marketplace';
@@ -5554,6 +5557,42 @@ function logRefusedMobileCommand(response: MobileResponse, input?: unknown): voi
   });
 }
 
+/** A paired controller uses the same runtime-only transition as this host's local UI. */
+async function handleAgentRuntimeRoute(ctx: AnnexRouteContext, match: RegExpMatchArray): Promise<void> {
+  if (ctx.requireMtls()) return;
+  try {
+    const agentId = decodeURIComponent(match[1]);
+    if (!agentId || agentId.length > 240) throw new RuntimeSwitchError('invalid_agent', 'Invalid agent identity.', 400);
+    let input: { mode: RuntimeMode; expectedRuntime?: RuntimeMode } | undefined;
+    if (ctx.method === 'POST') {
+      const raw: unknown = JSON.parse((await readCappedBody(ctx.req, 1024)).toString('utf8'));
+      if (!raw || typeof raw !== 'object' || Array.isArray(raw) || Object.keys(raw).some((key) => key !== 'mode' && key !== 'expectedRuntime')) throw new RuntimeSwitchError('invalid_runtime', 'Choose Chat or Terminal.', 400);
+      input = raw as typeof input;
+      if (!input || input.mode !== 'chat' && input.mode !== 'terminal' || input.expectedRuntime !== undefined && input.expectedRuntime !== 'chat' && input.expectedRuntime !== 'terminal') throw new RuntimeSwitchError('invalid_runtime', 'Choose Chat or Terminal.', 400);
+    }
+    const version = projectStore.projectRegistryMutationState();
+    const assertCurrent = () => {
+      if (!stillAuthorized(ctx.principal, authorizerDeps) || ctx.principal?.via === 'reverse' && !reverseRequestLive(ctx.req)) throw new RuntimeSwitchError('authorization_revoked', 'Control access changed. Reconnect before trying again.', 403);
+      const now = projectStore.projectRegistryMutationState();
+      if (now.pending || now.generation !== version.generation) throw new RuntimeSwitchError('stale_state', 'The project changed. Refresh before trying again.');
+    };
+    assertCurrent();
+    const target = await findAgentAcrossProjects(agentId);
+    assertCurrent();
+    if (!target) throw new RuntimeSwitchError('agent_not_found', 'This durable agent is no longer available.', 404);
+    if (!input) { sendJson(ctx.res, 200, await readAgentRuntimeInfo(target.project, agentId, assertCurrent)); return; }
+    const result = await switchDurableAgentRuntime(target.project, agentId, input.mode, assertCurrent, input.expectedRuntime);
+    broadcastSnapshotRefresh();
+    sendJson(ctx.res, 200, result);
+  } catch (error) {
+    if (isBodyTooLarge(error)) { sendJsonAndDrain(ctx.req, ctx.res, 413, { error: { code: 'too_large', message: 'Runtime request is too large.' } }); return; }
+    if (error instanceof RuntimeSwitchError) { sendJson(ctx.res, error.status, { error: { code: error.code, message: error.message } }); return; }
+    if (error instanceof SyntaxError || error instanceof URIError) { sendJson(ctx.res, 400, { error: { code: 'invalid_runtime', message: 'Invalid runtime request.' } }); return; }
+    appLog('core:annex', 'warn', 'Runtime switch request failed', { meta: { code: 'runtime_switch_failed' } });
+    sendJson(ctx.res, 409, { error: { code: 'runtime_switch_failed', message: 'The runtime request failed. The agent may be stopped. Check the host before retrying.' } });
+  }
+}
+
 /**
  * A phone uploads one image (raw bytes, image/* or application/octet-stream)
  * for a chat agent that takes images; chat.send then names it in
@@ -5682,6 +5721,8 @@ const ANNEX_HTTP_ROUTE_TABLE: AnnexHttpRoute[] = [
   { method: 'GET', pattern: /^\/api\/v1\/status$/, handler: handleStatusRoute },
   { method: 'GET', pattern: /^\/api\/v1\/projects$/, handler: handleProjectsRoute },
   { method: 'GET', pattern: /^\/api\/v1\/projects\/([^/]+)\/agents$/, handler: handleProjectAgentsRoute },
+  { method: 'GET', pattern: /^\/api\/v1\/agents\/([^/]+)\/runtime$/, handler: handleAgentRuntimeRoute },
+  { method: 'POST', pattern: /^\/api\/v1\/agents\/([^/]+)\/runtime$/, handler: handleAgentRuntimeRoute },
   { method: 'GET', pattern: /^\/api\/v1\/agents\/([^/]+)\/buffer$/, handler: handleAgentBufferRoute },
   { method: 'GET', pattern: /^\/api\/v1\/dispatcher\/details(\?.*)?$/, handler: handleSelectedDispatcherDetailsRoute },
   { method: 'GET', pattern: /^\/api\/v1\/agents\/([^/]+)\/settings-details$/, handler: handleAgentSettingsDetailsRoute },
@@ -7508,6 +7549,7 @@ export function stop(): void {
   // Starts already accepted may still be awaiting a driver; stop them on completion.
   for (const starting of mobileStartingAgents.values()) starting.cancelled = true;
 
+  flushPeerObservations();
   appLog('core:annex', 'info', 'Annex server stopped');
 }
 
@@ -7521,6 +7563,7 @@ export function getStatus(): AnnexStatus & { pairingPort: number; tlsEnabled: bo
   const identity = annexIdentity.getPublicIdentity();
   const certFingerprint = tlsServer ? annexTls.getCertificateFingerprint() : undefined;
   return {
+    ...(peekPeerStoreProblem() && { peerStoreProblem: peekPeerStoreProblem() }),
     advertising: !!bonjourService,
     port: serverPort,
     pin: currentPin,
@@ -8098,15 +8141,18 @@ export function closeSocketsUnlessController(fingerprint: string): void {
 
 /** Remove every pairing and close every peer connection. */
 export function revokeAllPeers(): void {
-  const fingerprints = new Set([...annexPeers.listPeers().map((p) => p.fingerprint), ...mobileSessionPeers.keys()]);
+  const fingerprints = new Set([...annexPeers.listPeers().map((p) => p.fingerprint), ...mobileSessionPeers.keys(),
+    ...[...(wss?.clients ?? [])].map((ws) => wsPeerFingerprints.get(ws)).filter((fp): fp is string => !!fp)]);
   mobileSessionPeers.clear();
-  annexPeers.removeAllPeers();
-  awaitingFirstConnection.clear();
-  loggedRefusals.clear();
-  for (const fingerprint of fingerprints) {
-    endShellsOfPeer(fingerprint);
-    closePeerSockets(fingerprint, PEER_REVOKED_CLOSE_CODE, 'peer_not_paired', true);
-    networkChannel.closeFor(fingerprint);
+  try { annexPeers.removeAllPeers(); }
+  finally {
+    awaitingFirstConnection.clear();
+    loggedRefusals.clear();
+    for (const fingerprint of fingerprints) {
+      endShellsOfPeer(fingerprint);
+      closePeerSockets(fingerprint, PEER_REVOKED_CLOSE_CODE, 'peer_not_paired', true);
+      networkChannel.closeFor(fingerprint);
+    }
   }
 }
 

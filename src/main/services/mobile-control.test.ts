@@ -303,6 +303,48 @@ describe('mobile validation and chat dispatch', () => {
     expect(await executeChatCommand(cmd as any, rt, async () => true)).toEqual({ delivery: 'queued', messageId: 'message-1' });
     expect(rt.sendMessage).toHaveBeenCalledWith([{ type: 'text', text: 'hello' }], { source: 'annex', delivery: 'steer', clientCommandId: 'cmd-1' });
   });
+  it.each(['/clear', ' /clear \n'])('executes bare %s as a fresh host context without sending a prompt', async (text) => {
+    const rt = runtime(); rt.clearContext = vi.fn().mockResolvedValue(undefined);
+    const cmd = parseMobileCommand(command(new MobileCommandService(), { text }));
+    await expect(executeChatCommand(cmd as any, rt, async () => true)).resolves.toEqual({ delivery: 'prompt' });
+    expect(rt.clearContext).toHaveBeenCalledOnce();
+    expect(rt.sendMessage).not.toHaveBeenCalled();
+  });
+  it('propagates a host clear failure without claiming delivery or falling through to send', async () => {
+    const rt = runtime(); rt.clearContext = vi.fn().mockRejectedValue(new Error('Host clear failed'));
+    const cmd = parseMobileCommand(command(new MobileCommandService(), { text: '/clear' }));
+    await expect(executeChatCommand(cmd as any, rt, async () => true)).rejects.toThrow('Host clear failed');
+    expect(rt.sendMessage).not.toHaveBeenCalled();
+  });
+  it.each(['stale_session', 'authorization', 'can_send', 'session_changed_during_check'] as const)('blocks bare clear before mutation when %s', async (failure) => {
+    const rt = runtime(); rt.clearContext = vi.fn();
+    const cmd = parseMobileCommand(command(new MobileCommandService(), { text: '/clear', ...(failure === 'stale_session' && { sessionId: 'old-session' }) }));
+    let authorizationChecks = 0;
+    const assertCurrent = () => { if (failure === 'authorization' && ++authorizationChecks === 2) throw new MobileControlError('authorization_revoked', 403); };
+    const canSend = async () => {
+      if (failure === 'session_changed_during_check') rt.getSessionId = () => 'replacement-session';
+      return failure !== 'can_send';
+    };
+    const code = failure === 'authorization' ? 'authorization_revoked' : failure === 'can_send' ? 'revert_in_progress' : 'session_mismatch';
+    await expect(executeChatCommand(cmd as any, rt, canSend, assertCurrent)).rejects.toMatchObject({ code });
+    expect(rt.clearContext).not.toHaveBeenCalled();
+    expect(rt.sendMessage).not.toHaveBeenCalled();
+  });
+  it.each(['/compact', '/compact focus on tests', '/clear please', 'explain /clear'])('keeps %s as a guarded host message', async (text) => {
+    const rt = runtime(); rt.clearContext = vi.fn();
+    const cmd = parseMobileCommand(command(new MobileCommandService(), { text }));
+    await executeChatCommand(cmd as any, rt, async () => true);
+    expect(rt.clearContext).not.toHaveBeenCalled();
+    expect(rt.sendMessage).toHaveBeenCalledWith([{ type: 'text', text }], { source: 'annex', delivery: 'auto', clientCommandId: 'cmd-1' });
+  });
+  it('keeps attached clear as a message and resolves its images without clearing context', async () => {
+    const rt = runtime(); rt.clearContext = vi.fn(); rt.getCapabilities = () => ({ images: true }) as never;
+    const image = { type: 'image', mimeType: 'image/png', path: '/staged/host.png' } as const;
+    const cmd = parseMobileCommand(command(new MobileCommandService(), { text: '/clear', attachmentIds: ['att-1'] }));
+    await executeChatCommand(cmd as any, rt, async () => true, () => {}, async () => [image]);
+    expect(rt.clearContext).not.toHaveBeenCalled();
+    expect(rt.sendMessage).toHaveBeenCalledWith([{ type: 'text', text: '/clear' }, image], expect.objectContaining({ source: 'annex' }));
+  });
   it.each([{ attachmentIds: [] }, { attachmentIds: 'a' }, { attachmentIds: [''] }, { attachmentIds: ['a', 'a'] },
     { attachmentIds: Array.from({ length: 11 }, (_, i) => `a${i}`) }, { attachmentIds: ['x'.repeat(129)] }, { text: '', attachmentIds: [] },
   ])('rejects malformed attachmentIds %j', (bad) => {

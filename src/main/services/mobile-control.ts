@@ -316,6 +316,11 @@ export async function executeChatCommand(command: Extract<MobileCommand, { sessi
     assertCurrent();
     // A session can change while waiting for a revert check.
     if (runtime.getSessionId?.() !== command.sessionId) throw new MobileControlError('session_mismatch');
+    // Match local chat SEND: clear starts a fresh context; compact remains an ordinary guarded slash send.
+    if (!command.attachmentIds?.length && command.text.trim() === '/clear') {
+      await runtime.clearContext();
+      return { delivery: 'prompt' };
+    }
     const blocks: ContentBlock[] = command.text ? [{ type: 'text', text: command.text }] : [];
     if (command.attachmentIds?.length) {
       const caps = runtime.getCapabilities?.();

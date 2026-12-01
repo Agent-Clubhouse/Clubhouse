@@ -123,6 +123,9 @@ export function AnnexNetworkSettingsView() {
           <Toggle aria-label="Accept handoffs from other computers" checked={settings.acceptHandoffs !== false}
             onChange={(value) => { void saveCurrentSettings({ acceptHandoffs: value }); }} />
         </SettingsField>
+        {status.peerStoreProblem && <p className={settingsError} role="alert" data-testid="annex-peer-store-notice">
+          {status.peerStoreProblem.message} {status.peerStoreProblem.action}
+        </p>}
         {settingsLoadFailed && <p className={settingsError} role="alert">Couldn&apos;t load Annex settings, so nothing was changed. Try again.</p>}
       </div>
 
