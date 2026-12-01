@@ -1,5 +1,5 @@
 import React from 'react';
-import { act, render, screen, waitFor } from '@testing-library/react';
+import { act, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 const selected = vi.hoisted(() => ({ scope: { cwd: '/same', agentId: 'remote||a||agent', blocked: false } }));
 vi.mock('./useGitScope', () => ({ useGitScope: () => selected.scope }));
@@ -45,5 +45,19 @@ describe('full Git target identity', () => {
     await act(async () => { finishOldLog([{ hash: 'old', subject: 'Old host commit' }]); });
     await waitFor(() => expect(screen.queryByText('Old host commit')).toBeNull());
     expect(screen.queryByText('old.txt')).toBeNull();
+  });  it('REST-20 normal Stage checks the original receipt without a second mutation', async () => {
+    const pending = { ok: false, message: 'Original Git pending', operationReceipt: { id: 'git-intent', host: 'a', state: 'pending', lookup: 'available' } };
+    window.clubhouse.annexClient.gitOperation = vi.fn(async (_host, _project, p) => p.operation === 'stage' ? pending : p.operation === 'info' ? status : []);
+    window.clubhouse.annexClient.operationReceipt = vi.fn().mockResolvedValue({ ok: true });
+    render(<SidebarPanel api={createMockAPI({ context: { mode: 'project', projectId: 'remote||a||receipt-project', projectPath: '/same' } })} />);
+    fireEvent.click(await screen.findByTitle('Stage'));
+    await screen.findByText('Original Git pending');
+    expect(screen.getByTitle('Stage')).toBeDisabled();
+    fireEvent.click(screen.getByRole('button', { name: 'Check outcome' }));
+    await waitFor(() => expect(screen.queryByText('Original Git pending')).toBeNull());
+    expect(window.clubhouse.annexClient.operationReceipt).toHaveBeenCalledExactlyOnceWith('a', 'git-intent');
+    const writes = vi.mocked(window.clubhouse.annexClient.gitOperation).mock.calls.filter(c => c[2].operation === 'stage');
+    expect(writes).toEqual([['a', 'receipt-project', { operation: 'stage', agentId: 'agent', expectedWorktreePath: '/same', path: 'old.txt' }]]);
   });
+
 });

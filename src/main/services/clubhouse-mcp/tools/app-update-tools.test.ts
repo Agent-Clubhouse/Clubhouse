@@ -2,8 +2,11 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 const fake = vi.hoisted(() => ({
   request: vi.fn(),
+  remote: vi.fn(),
   handler: undefined as ((agentId: string, args: Record<string, unknown>) => Promise<unknown>) | undefined,
 }));
+vi.mock('../../annex-identity', () => ({ getIdentity: () => ({ fingerprint: 'local-computer' }) }));
+vi.mock('../../annex-client', () => ({ requestRemoteAppUpdate: fake.remote }));
 vi.mock('../../app-update-request', () => ({ requestAppUpdate: fake.request }));
 vi.mock('../../log-service', () => ({ appLog: vi.fn() }));
 vi.mock('../tool-registry', () => ({
@@ -38,4 +41,29 @@ describe('update request diagnostics', () => {
       content: [{ text: 'Wait until the update is ready to install.' }], isError: true,
     });
   });
+});
+
+
+it('routes a computer-targeted request to that host and never treats it as installation', async () => {
+  fake.remote.mockResolvedValue({ state: 'pending_approval', requestId: 'host-update' });
+  const result = await fake.handler!('dispatcher', { computer: 'AA:BB' });
+  expect(fake.remote).toHaveBeenCalledWith('AA:BB');
+  expect(fake.request).not.toHaveBeenCalled();
+  expect(result).toMatchObject({ content: [{ text: JSON.stringify({ computer: 'aa:bb', request: { state: 'pending_approval', requestId: 'host-update' } }) }] });
+});
+
+it('keeps omitted and explicitly local computer requests on the local approval path', async () => {
+  fake.request.mockResolvedValue({ state: 'pending_approval' });
+  await fake.handler!('dispatcher', {});
+  await fake.handler!('dispatcher', { computer: 'local-computer' });
+  expect(fake.request).toHaveBeenCalledTimes(2);
+  expect(fake.remote).not.toHaveBeenCalled();
+});
+
+it('rejects invalid target arguments and reports remote failure without a local fallback', async () => {
+  expect(await fake.handler!('dispatcher', { computer: '' })).toMatchObject({ isError: true });
+  expect(await fake.handler!('dispatcher', { computer: 'host', approve: true })).toMatchObject({ isError: true });
+  fake.remote.mockRejectedValue(new Error('unavailable'));
+  expect(await fake.handler!('dispatcher', { computer: 'host' })).toMatchObject({ isError: true });
+  expect(fake.request).not.toHaveBeenCalled();
 });

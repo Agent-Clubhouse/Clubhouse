@@ -1,3 +1,5 @@
+import { isRecoveryTerminal } from '../../../shared/provider-recovery';
+import { DispatcherRecoveryTerminal } from './DispatcherRecoveryTerminal';
 import { useEffect, useId, useState, type ReactNode } from 'react';
 import { rendererLog } from '../../plugins/renderer-logger';
 import { useAgentStore } from '../../stores/agentStore';
@@ -15,7 +17,7 @@ import { DispatcherInspector } from './inspector/DispatcherInspector';
 import { DispatcherWorkView } from './DispatcherWorkView';
 import { usePopouts } from '../../hooks/usePopouts';
 import { PoppedOutPlaceholder } from '../popout/PoppedOutPlaceholder';
-import { useFollowedLead } from './leadStore';
+import { useFollowedLead, useLeadStore } from './leadStore';
 import { FollowerDispatcherView } from './FollowerDispatcherView';
 import { useRemoteDispatcherSelection } from './remoteDispatcherSelection';
 import { useRemoteProjectStore } from '../../stores/remoteProjectStore';
@@ -103,7 +105,16 @@ export function DispatcherView() {
   if (remoteMachine && remoteController) return <RemoteControllerChatView key={remoteMachine} machine={remoteMachine} />;
   if (remoteTarget?.kind === 'details') return <RemoteDispatcherDetails machineId={remoteMachine!} />;
   // The live copy follows run state; the snapshot's copy shows it until that arrives.
-  if (remoteChat) return <AgentRuntimePane key={remoteChat.id} agent={{ ...(remoteAgent ?? remoteChat), executionMode: 'chat' }} terminal={null} canSwitch={false} />;
+  if (remoteChat) {
+    const shown = remoteAgent ?? remoteChat;
+    if (isRecoveryTerminal(shown) && !localSelected && !approvalsOnly && satellites.some((sat) => sat.fingerprint.toLowerCase() === remoteMachine?.toLowerCase() && sat.state === 'connected')) return <DispatcherRecoveryTerminal key={`${shown.id}:${shown.providerRecovery!.attemptId}`} agent={shown} isSelectionCurrent={() => {
+      const pick = useRemoteDispatcherSelection.getState();
+      if (pick.machine !== remoteMachine || pick.controller || pick.local || pick.approvalsOnly) return false;
+      const target = resolveRemoteDispatcherTarget(pick.machine!, useAnnexClientStore.getState().satellites, useLeadStore.getState().state?.lead?.machine);
+      return target.kind === 'chat' && target.chat.id === shown.id;
+    }} />;
+    return <AgentRuntimePane key={remoteChat.id} agent={{ ...shown, executionMode: 'chat' }} terminal={null} canSwitch={false} />;
+  }
 
   if (workOpen && state?.agentId) return <DispatcherWorkView agentId={state.agentId} />;
 

@@ -124,11 +124,13 @@ export async function createClientPeer(alias: string) {
     const body: unknown = bytes?.length ? JSON.parse(bytes.toString()) : undefined;
     received.push({ path: request.path, caller: principal.fingerprint, via: principal.via, body });
     if (request.path === '/api/v1/status') return json({ alias });
+    // This synthetic peer models an authenticated legacy host, not a failed probe.
+    if (request.path === '/api/v1/operations/capabilities') return json({ error: 'not_found' }, 404);
     if (request.path === '/api/v1/mobile/capabilities') return json({ epoch: 'fixture-epoch' });
     if (request.path.endsWith('/chat')) return json({ epoch: 'fixture-epoch', marker: `history:${alias}`, events: [] });
     if (request.path === '/api/v1/mobile/commands') return json({ status: 'applied', marker: `chat:${alias}` });
     if (request.path.includes('/files/read')) return { status: 200, headers: { 'content-type': 'text/plain' }, body: Buffer.from(`file:${alias}`), complete: true };
-    if (request.path.endsWith('/git/commit')) return json({ success: true, marker: `git:${alias}` });
+    if (request.path.endsWith('/git/commit')) return json({ ok: true, success: true, marker: `git:${alias}` });
     if (request.path === GROUP_PROJECT_WRITE_PATH) return json({ v: 1, results: [{ id: 'probe-write', status: 'applied', seq: 1 }] });
     if (request.path === '/api/v1/network/agent-call') {
       const outcome = await agentCalls.receiveAgentCall(principal.fingerprint, body);

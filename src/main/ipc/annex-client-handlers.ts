@@ -37,6 +37,10 @@ function sendChecked(satelliteId: string, message: Record<string, unknown>): voi
 }
 
 export function registerAnnexClientHandlers(): void {
+  ipcMain.handle(IPC.ANNEX_CLIENT.PROJECT_MANAGEMENT, withValidatedArgs([stringArg(), stringArg(), objectArg()], (_event, machine, operation, input) => {
+    if (!['add', 'preview', 'close', 'settings', 'update'].includes(operation)) throw new Error('Unknown project operation');
+    return annexClient.requestProjectManagement(machine, operation as import('../../shared/remote-project-management').ProjectManagementOperation, input as Record<string, unknown>);
+  }));
   ipcMain.handle(IPC.ANNEX_CLIENT.GET_APP_SETTINGS, withValidatedArgs([stringArg()], (_event, fingerprint) => annexClient.requestAppSettings(fingerprint)));
   ipcMain.handle(IPC.ANNEX_CLIENT.PATCH_APP_SETTINGS, withValidatedArgs([stringArg(), objectArg()], async (event, fingerprint, input) => {
     if (!BrowserWindow.fromWebContents(event.sender) || !event.senderFrame || event.senderFrame !== event.sender.mainFrame) throw new Error('App settings require a local Clubhouse window.');
@@ -374,6 +378,11 @@ export function registerAnnexClientHandlers(): void {
   ));
 
   // Git proxy: execute git operation on satellite
+  ipcMain.handle(IPC.ANNEX_CLIENT.OPERATION_RECEIPT, withValidatedArgs(
+    [stringArg(), stringArg()],
+    (_event, satelliteId, id) => annexClient.requestOperationReceipt(satelliteId, id),
+  ));
+
   ipcMain.handle(IPC.ANNEX_CLIENT.GIT_OPERATION, withValidatedArgs(
     [stringArg(), stringArg(), objectArg()],
     async (_event, satelliteId, projectId, params) => {

@@ -1,0 +1,60 @@
+{
+  "add": {
+    "request": {
+      "body": {
+        "operationId": "chosen-project",
+        "path": "/projects/chosen"
+      },
+      "method": "POST",
+      "path": "/api/v1/mobile/projects/add"
+    },
+    "response": {
+      "body": {
+        "computer": "Studio",
+        "message": "Review in Needs you, then retry the same operation.",
+        "preview": {
+          "path": "/projects/chosen"
+        },
+        "requestId": "gr_project_add",
+        "status": "needs_approval"
+      },
+      "status": 202
+    }
+  },
+  "close": {
+    "request": {
+      "body": {
+        "operationId": "close-project"
+      },
+      "method": "POST",
+      "path": "/api/v1/mobile/projects/proj_app/close"
+    },
+    "response": {
+      "body": {
+        "computer": "Studio",
+        "message": "Project closed. Files and agents are untouched; re-add the folder to restore it.",
+        "status": "completed"
+      },
+      "status": 200
+    }
+  },
+  "queued": {
+    "request": {
+      "body": {
+        "operationId": "empty-host",
+        "path": "/projects/empty-host"
+      },
+      "method": "POST",
+      "path": "/api/v1/mobile/projects/add"
+    },
+    "response": {
+      "body": {
+        "computer": "Studio",
+        "message": "Review queued; app-owned placement is pending (#3990). Nothing has changed.",
+        "requestId": "gr_empty_host",
+        "status": "queued"
+      },
+      "status": 202
+    }
+  }
+}

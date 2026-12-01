@@ -413,6 +413,64 @@ describe('annex-client', () => {
       vi.mocked(annexControl.subscribe).mockRestore();
     });
 
+    it.each([false, true])('REST-20 enforces an absolute deadline with dispatch boundary truth (POST started=%s)', async (started) => {
+      vi.useFakeTimers();
+      try {
+        vi.mocked(annexControl.request).mockImplementation((_host, input, options) => {
+          if (started && input.method === 'GET') return Promise.resolve({ status: 200, headers: {}, body: Buffer.from(JSON.stringify({ version: 1, epoch: '00000000-0000-4000-8000-000000000099' })) });
+          return new Promise((_resolve, reject) => {
+            const fail = () => reject(new annexControl.ControlRequestError('cancelled', input.method === 'POST', 'held-original'));
+            options?.signal?.addEventListener('abort', fail, { once: true });
+          });
+        });
+        const result = annexClient.requestDeleteDurable(fingerprint, `deadline-${started}`, 'agent', 'force');
+        await vi.advanceTimersByTimeAsync(10_001);
+        expect(await result).toMatchObject({ operationReceipt: { state: started ? 'unknown' : 'not-sent' } });
+        expect(vi.mocked(annexControl.request).mock.calls.filter(c => c[1].method === 'POST')).toHaveLength(started ? 1 : 0);
+        expect(https.request).not.toHaveBeenCalled();
+      } finally { vi.useRealTimers(); }
+    });
+
+    it('REST-20 preserves a scoped, proven predispatch refusal without lookup or resubmission', async () => {
+      const epochId = '00000000-0000-4000-8000-000000000099';
+      vi.mocked(annexControl.request).mockImplementation(async (_host, input) => {
+        if (input.method === 'GET') return { status: 200, headers: {}, body: Buffer.from(JSON.stringify({ version: 1, epoch: epochId })) };
+        const body = JSON.parse(input.body as string);
+        const intentHash = (await import('./operation-receipts')).operationIntentHash(input.path, body);
+        return { status: 409, headers: { 'x-clubhouse-operation-refusal': JSON.stringify({ ...body._operationReceipt, intentHash, notDispatched: true }) }, body: Buffer.from(JSON.stringify({ error: 'operation_epoch_mismatch' })) };
+      });
+      await expect(annexClient.requestDeleteDurable(fingerprint, 'refusal-project', 'agent', 'force')).rejects.toThrow('HTTP 409');
+      expect(vi.mocked(annexControl.request).mock.calls.map(c => c[1].method)).toEqual(['GET', 'POST']);
+    });
+
+    it('REST-20 final Git POST preserves the selected target and queries only its original receipt after timeout', async () => {
+      const epochId = '00000000-0000-4000-8000-000000000099';
+      let claim!: { version: 1; epoch: string; intentId: string };
+      let hash!: string;
+      vi.mocked(annexControl.request).mockImplementation(async (_host, input) => {
+        if (input.path === '/api/v1/operations/capabilities') return { status: 200, headers: {}, body: Buffer.from(JSON.stringify({ version: 1, epoch: epochId })) };
+        if (input.method === 'POST') {
+          const body = JSON.parse(input.body as string);
+          claim = body._operationReceipt;
+          hash = (await import('./operation-receipts')).operationIntentHash(input.path, body);
+          throw new annexControl.ControlRequestError('timeout', true, 'original-write');
+        }
+        expect(input.path).toBe(`/api/v1/operations/receipt?${new URLSearchParams({ epoch: epochId, intentId: claim.intentId, intentHash: hash })}`);
+        return { status: 200, headers: {}, body: Buffer.from(JSON.stringify({ ...claim, intentHash: hash, state: 'completed', response: { status: 200, body: { ok: true, message: 'Staged' } } })) };
+      });
+      const params = { operation: 'stage', path: 'same.txt', agentId: 'selected', expectedWorktreePath: '/selected', message: 'message', branch: 'branch', isUntracked: true, url: 'https://github.com/example/project/pull/1' };
+      const pending = await annexClient.requestGitOperation(fingerprint, 'project /', params) as import('../../shared/operation-receipt').OperationOutcome;
+      expect(pending.operationReceipt).toMatchObject({ host: fingerprint, state: 'unknown' });
+      const post = vi.mocked(annexControl.request).mock.calls.find(c => c[1].method === 'POST')!;
+      expect(post[1].path).toBe('/api/v1/projects/project%20%2F/git/stage');
+      const { operation: _operation, ...body } = params;
+      expect(JSON.parse(post[1].body as string)).toEqual({ ...body, _operationReceipt: claim });
+      expect(post[2]).toMatchObject({ timeoutMs: 10_000, maxResponseBytes: 128 * 1024 });
+      expect(await annexClient.requestOperationReceipt(fingerprint, pending.operationReceipt.id)).toEqual({ ok: true, message: 'Staged' });
+      expect(vi.mocked(annexControl.request).mock.calls.map(c => c[1].method)).toEqual(['GET', 'POST', 'GET']);
+      expect(https.request).not.toHaveBeenCalled();
+    });
+
     it.each([
       ['tree', () => annexClient.requestFileTree(fingerprint, 'p /'), '/api/v1/projects/p%20%2F/files/tree'],
       ['digest', () => annexClient.requestBulletinDigest(fingerprint, 'g'), '/api/v1/group-projects/g/bulletin/digest'],
@@ -6013,6 +6071,19 @@ describe('annex-client', () => {
       const count = requests.length;
       expect(await annexClient.requestAgentChanges(FP, 'a1', { scope: 'branch', path: '/private' })).toEqual({ status: 'error' });
       expect(requests).toHaveLength(count);
+    });
+
+    it.each([404, 405])('represents older project-management routes (%s) without retrying', async status => {
+      answers.push({ status, body: {} });
+      expect(await annexClient.requestProjectManagement(FP, 'settings', { projectId: 'p' })).toMatchObject({ status: 'unavailable', message: expect.stringMatching(/older version/) });
+      expect(requests).toHaveLength(1);
+      expect(requests[0].url).toMatch(/\/mobile\/projects\/p\/settings$/);
+    });
+    it('preserves the receiving host project approval status without turning it into completion', async () => {
+      const result = { status: 'needs_approval', computer: 'Studio', requestId: 'review' };
+      answers.push({ status: 202, body: result });
+      expect(await annexClient.requestProjectManagement(FP, 'add', { path: '/typed/on/host', operationId: 'chosen' })).toEqual(result);
+      expect(requests[0]).toMatchObject({ method: 'POST', body: { path: '/typed/on/host', operationId: 'chosen' } });
     });
 
     it.each([404, 405])('represents an older Settings host (%s) without retries or local fallback', async (status) => {

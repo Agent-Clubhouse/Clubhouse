@@ -1,5 +1,6 @@
+import { useOperationReceipt } from '../../utils/use-operation-receipt';
 import { useRemoteComputerName } from './useRemoteComputerName';
-import { useState, useEffect, useCallback } from 'react';
+import { useState, useEffect, useCallback, useMemo, useRef } from 'react';
 import { createPortal } from 'react-dom';
 import { useAgentStore, DeleteMode } from '../../stores/agentStore';
 import { useProjectStore } from '../../stores/projectStore';
@@ -74,6 +75,17 @@ const HELPER_OPTIONS: Array<{ choice: HelperDeleteChoice; label: string; descrip
 ];
 
 export function DeleteAgentDialog() {
+  const id = useAgentStore((s) => s.deleteDialogAgent);
+  const local = useAgentStore((s) => id ? s.agents[id] : undefined);
+  const remote = useRemoteProjectStore((s) => id ? s.remoteAgents[id] : undefined);
+  const retained = useRef({ id, agent: remote ?? local });
+  if (retained.current.id !== id || remote || local) retained.current = { id, agent: remote ?? local };
+  const agent = retained.current.agent;
+  // Keep the original receipt accessible if its successful deletion removes the snapshot row.
+  return <SelectedDeleteAgentDialog key={JSON.stringify([id, agent?.projectId, agent?.worktreePath])} retainedAgent={agent} />;
+}
+
+function SelectedDeleteAgentDialog({ retainedAgent }: { retainedAgent: import('../../../shared/types').Agent | undefined }) {
   const { deleteDialogAgent, closeDeleteDialog, executeDelete, agents } = useAgentStore();
   const computerName = useRemoteComputerName(deleteDialogAgent);
   const remoteAgents = useRemoteProjectStore((s) => s.remoteAgents);
@@ -82,16 +94,20 @@ export function DeleteAgentDialog() {
   const requestWorktreeStatus = useAnnexClientStore((s) => s.requestWorktreeStatus);
 
   const isRemote = deleteDialogAgent ? isRemoteAgentId(deleteDialogAgent) : false;
-  const remoteParts = deleteDialogAgent && isRemote ? parseNamespacedId(deleteDialogAgent) : null;
+  const remoteParts = useMemo(() => deleteDialogAgent && isRemote ? parseNamespacedId(deleteDialogAgent) : null, [deleteDialogAgent, isRemote]);
   const agent = deleteDialogAgent
-    ? (isRemote ? remoteAgents[deleteDialogAgent] : agents[deleteDialogAgent])
+    ? (isRemote ? remoteAgents[deleteDialogAgent] : agents[deleteDialogAgent]) ?? retainedAgent
     : null;
   // The agent's own project: the new chrome's tree opens this dialog for agents
   // outside the active project. The active project is the fallback.
   const ownProjectId = agent?.projectId ?? activeProjectId;
   const activeProject = projects.find((p) => p.id === ownProjectId) ?? projects.find((p) => p.id === activeProjectId);
-  const remoteProjectParts = ownProjectId && isRemoteProjectId(ownProjectId) ? parseNamespacedId(ownProjectId) : null;
+  const remoteProjectParts = useMemo(() => ownProjectId && isRemoteProjectId(ownProjectId) ? parseNamespacedId(ownProjectId) : null, [ownProjectId]);
 
+  const remoteTargetValid = !!remoteParts?.agentId && !!remoteProjectParts?.agentId
+    && remoteParts.satelliteId === remoteProjectParts.satelliteId;
+
+  const receipt = useOperationReceipt(JSON.stringify([deleteDialogAgent, ownProjectId, agent?.worktreePath]));
   const [status, setStatus] = useState<WorktreeStatus | null>(null);
   const [loading, setLoading] = useState(true);
   // Helpers (#2224): an orchestrator's helpers are disposed or kept before it goes.
@@ -109,7 +125,8 @@ export function DeleteAgentDialog() {
     if (!deleteDialogAgent) return;
     setLoading(true);
     try {
-      if (isRemote && remoteParts && remoteProjectParts) {
+      if (isRemote) {
+        if (!remoteTargetValid) throw new Error('The original remote deletion target is no longer selected.');
         const s = await requestWorktreeStatus(
           remoteParts.satelliteId,
           remoteProjectParts.agentId, // original project ID
@@ -136,7 +153,7 @@ export function DeleteAgentDialog() {
       });
     }
     setLoading(false);
-  }, [deleteDialogAgent, activeProject, isRemote, remoteParts, remoteProjectParts, requestWorktreeStatus]);
+  }, [deleteDialogAgent, activeProject, isRemote, remoteParts, remoteProjectParts, remoteTargetValid, requestWorktreeStatus]);
 
   useEffect(() => {
     fetchStatus();
@@ -153,32 +170,34 @@ export function DeleteAgentDialog() {
   if (!agent || (!activeProject && !isRemote)) return null;
 
   const handleExecute = async (mode: DeleteMode, choice: HelperDeleteChoice | null = helperChoice) => {
-    setExecuting(true);
+    if (isRemote && !remoteTargetValid) { setError('The original remote deletion target is no longer selected.'); return; }
+    if (!isRemote) setExecuting(true);
     setError(null);
     try {
       if (isRemote && remoteParts && remoteProjectParts) {
-        const result = await sendAgentDeleteDurable(
+        await receipt.run(() => sendAgentDeleteDurable(
           remoteParts.satelliteId,
           remoteProjectParts.agentId, // original project ID
           remoteParts.agentId,         // original agent ID
           mode,
           choice ?? undefined,
-        ) as AgentDeleteResult;
-        if (result.ok) {
-          // Remove from local remote agents store and close dialog
-          useRemoteProjectStore.getState().removeRemoteAgent(remoteParts.satelliteId, remoteParts.agentId);
-          closeDeleteDialog();
-        } else if (result.needsHelperChoice) {
-          // Its desktop found helpers: ask, then send the same mode with the choice.
-          setRemoteHelperCount(result.needsHelperChoice.helpers.length);
-          setPendingRemoteMode(mode);
-          setHelperChoice(null);
-        } else if (result.message !== 'cancelled') {
-          setError(result.message);
-          // Helpers that blocked it get the choice again, for the same mode.
-          if (choice) setPendingRemoteMode(mode);
-          setHelperChoice(null);
-        }
+        ), (result: AgentDeleteResult) => {
+          if (result.ok) {
+            // Remove from local remote agents store and close dialog
+            useRemoteProjectStore.getState().removeRemoteAgent(remoteParts.satelliteId, remoteParts.agentId);
+            closeDeleteDialog();
+          } else if (result.needsHelperChoice) {
+            // Its desktop found helpers: ask, then send the same mode with the choice.
+            setRemoteHelperCount(result.needsHelperChoice.helpers.length);
+            setPendingRemoteMode(mode);
+            setHelperChoice(null);
+          } else if (result.message !== 'cancelled') {
+            setError(result.message);
+            // Helpers that blocked it get the choice again, for the same mode.
+            if (choice) setPendingRemoteMode(mode);
+            setHelperChoice(null);
+          }
+        });
       } else if (activeProject) {
         const result = helperChoice
           ? await executeDelete(mode, activeProject.path, helperChoice)
@@ -195,7 +214,7 @@ export function DeleteAgentDialog() {
       // telemetry-exempt: the delete flow in main records it; the dialog shows why.
       setError(ipcErrorMessage(err) || 'An error occurred');
     }
-    setExecuting(false);
+    if (!isRemote) setExecuting(false);
   };
 
   const chooseHelpers = (choice: HelperDeleteChoice) => {
@@ -223,6 +242,10 @@ export function DeleteAgentDialog() {
           <p className="text-sm text-ctp-subtext0 mb-3">
             {agent.name} has {shownHelperCount === 1 ? '1 helper' : `${shownHelperCount} helpers`}. Choose what happens to {shownHelperCount === 1 ? 'it' : 'them'} first.
           </p>
+          {((receipt.message && !error && receipt.message !== 'cancelled') || receipt.pending) && <div role="status" className="mb-3 text-xs text-ctp-warning" data-testid="delete-operation-outcome">
+            {receipt.message}
+            {receipt.pending && <button type="button" className="ml-2 underline" disabled={receipt.busy} onClick={() => { void receipt.check(); }}>Check outcome</button>}
+          </div>}
           {error && (
             <div className="mb-3 px-3 py-2 rounded bg-ctp-error/10 border border-ctp-error/30 text-ctp-error text-xs">
               {error}
@@ -233,7 +256,7 @@ export function DeleteAgentDialog() {
               <button
                 key={opt.choice}
                 onClick={() => chooseHelpers(opt.choice)}
-                disabled={executing}
+                disabled={executing || receipt.blocked}
                 data-testid={`delete-agent-helpers-${opt.choice}`}
                 className="w-full text-left px-3 py-2.5 rounded-lg border border-surface-0 hover:border-surface-2 hover:bg-surface-0 transition-colors cursor-pointer"
               >
@@ -272,6 +295,10 @@ export function DeleteAgentDialog() {
           <p className="text-sm text-ctp-subtext0 mb-4">
             This agent has no worktree. It will be removed from the sidebar.
           </p>
+          {((receipt.message && !error && receipt.message !== 'cancelled') || receipt.pending) && <div role="status" className="mb-3 text-xs text-ctp-warning" data-testid="delete-operation-outcome">
+            {receipt.message}
+            {receipt.pending && <button type="button" className="ml-2 underline" disabled={receipt.busy} onClick={() => { void receipt.check(); }}>Check outcome</button>}
+          </div>}
           {error && (
             <div className="mb-3 px-3 py-2 rounded bg-ctp-error/10 border border-ctp-error/30 text-ctp-error text-xs">
               {error}
@@ -280,7 +307,7 @@ export function DeleteAgentDialog() {
           <div className="flex justify-end gap-2">
             <button
               onClick={closeDeleteDialog}
-              disabled={executing}
+              disabled={executing || receipt.blocked}
               className="px-3 py-1.5 text-xs rounded bg-surface-1 text-ctp-subtext1
                 hover:bg-surface-2 cursor-pointer disabled:opacity-50"
             >
@@ -288,7 +315,7 @@ export function DeleteAgentDialog() {
             </button>
             <button
               onClick={() => handleExecute('unregister')}
-              disabled={executing}
+              disabled={executing || receipt.blocked}
               className="px-4 py-1.5 text-xs rounded bg-ctp-error/80 text-white
                 hover:bg-ctp-error cursor-pointer font-medium disabled:opacity-50 flex items-center gap-1.5"
             >
@@ -345,7 +372,11 @@ export function DeleteAgentDialog() {
                 : 'This agent\'s worktree could not be inspected. It may have already been removed.'}
             </p>
 
-            {error && (
+            {((receipt.message && !error && receipt.message !== 'cancelled') || receipt.pending) && <div role="status" className="mb-3 text-xs text-ctp-warning" data-testid="delete-operation-outcome">
+            {receipt.message}
+            {receipt.pending && <button type="button" className="ml-2 underline" disabled={receipt.busy} onClick={() => { void receipt.check(); }}>Check outcome</button>}
+          </div>}
+          {error && (
               <div className="mb-3 px-3 py-2 rounded bg-ctp-error/10 border border-ctp-error/30 text-ctp-error text-xs">
                 {error}
               </div>
@@ -354,7 +385,7 @@ export function DeleteAgentDialog() {
             <div className="flex justify-end gap-2">
               <button
                 onClick={closeDeleteDialog}
-                disabled={executing}
+                disabled={executing || receipt.blocked}
                 className="px-3 py-1.5 text-xs rounded bg-surface-1 text-ctp-subtext1
                   hover:bg-surface-2 cursor-pointer disabled:opacity-50"
               >
@@ -362,7 +393,7 @@ export function DeleteAgentDialog() {
               </button>
               <button
                 onClick={handleLeaveFiles}
-                disabled={executing}
+                disabled={executing || receipt.blocked}
                 className="px-3 py-1.5 text-xs rounded bg-surface-1 text-ctp-subtext1
                   hover:bg-surface-2 cursor-pointer disabled:opacity-50"
               >
@@ -371,7 +402,7 @@ export function DeleteAgentDialog() {
               {!checkFailed && (
                 <button
                   onClick={handleSimpleDelete}
-                  disabled={executing}
+                  disabled={executing || receipt.blocked}
                   className="px-4 py-1.5 text-xs rounded bg-ctp-error/80 text-white
                     hover:bg-ctp-error cursor-pointer font-medium disabled:opacity-50 flex items-center gap-1.5"
                 >
@@ -393,7 +424,11 @@ export function DeleteAgentDialog() {
                 : `This agent has unsaved work. Choose how to handle it${!status.hasRemote ? ' (local only — no remote)' : ''}.`}
             </p>
 
-            {error && (
+            {((receipt.message && !error && receipt.message !== 'cancelled') || receipt.pending) && <div role="status" className="mb-3 text-xs text-ctp-warning" data-testid="delete-operation-outcome">
+            {receipt.message}
+            {receipt.pending && <button type="button" className="ml-2 underline" disabled={receipt.busy} onClick={() => { void receipt.check(); }}>Check outcome</button>}
+          </div>}
+          {error && (
               <div className="mb-3 px-3 py-2 rounded bg-ctp-error/10 border border-ctp-error/30 text-ctp-error text-xs">
                 {error}
               </div>
@@ -445,7 +480,7 @@ export function DeleteAgentDialog() {
                   <button
                     key={opt.mode}
                     onClick={() => handleExecute(opt.mode)}
-                    disabled={executing}
+                    disabled={executing || receipt.blocked}
                     className={`w-full text-left px-3 py-2.5 rounded-lg border transition-colors cursor-pointer disabled:opacity-50 flex items-start gap-3 ${
                       opt.destructive
                         ? 'border-ctp-error/20 hover:border-ctp-error/40 hover:bg-ctp-error/5'
@@ -470,7 +505,7 @@ export function DeleteAgentDialog() {
             <div className="flex justify-end">
               <button
                 onClick={closeDeleteDialog}
-                disabled={executing}
+                disabled={executing || receipt.blocked}
                 className="px-3 py-1.5 text-xs rounded bg-surface-1 text-ctp-subtext1
                   hover:bg-surface-2 cursor-pointer disabled:opacity-50"
               >
