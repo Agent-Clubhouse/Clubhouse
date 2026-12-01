@@ -4121,7 +4121,7 @@ describe('annex-server', () => {
     const { port, token } = await startAndPair();
     const body = JSON.parse((await request(port, 'GET', '/api/v1/mobile/capabilities', undefined, authHeaders(token))).body);
     expect(body.commands).toEqual(expect.arrayContaining(['helper.approve', 'helper.decline']));
-    expect(body.helperRequests).toEqual({ version: 1, snapshotField: 'helperRequests', commands: ['helper.approve', 'helper.decline'] });
+    expect(body.helperRequests).toEqual({ version: 1, snapshotField: 'helperRequests', commands: ['helper.approve', 'helper.decline'], followUps: ['recheck', 'sleep'] });
   });
 
   it('lists helper requests in the snapshot from the projects and their agents (#159)', async () => {

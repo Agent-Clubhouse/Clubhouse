@@ -599,3 +599,35 @@ it('relays a phone human click only after checking the displayed digest and curr
   expect(mobileGrants.grantSnapshotForPeer([], { fingerprint: 'phone', peer: { kind: 'phone' } as AnnexPeer, networkEnabled: true, sessionOnly: false, hostLabel: 'Here' }).grantRequests).toEqual([row]);
   expect(mobileGrants.grantSnapshotForPeer([], { fingerprint: 'desktop', peer: { kind: 'desktop' } as AnnexPeer, networkEnabled: true, sessionOnly: false, hostLabel: 'Here' }).grantRequests).toEqual([]);
 });
+
+it('negotiates save-patch review visibility and refuses an older viewer even with a matching digest', async () => {
+  const recorded = recordGrantRequest('save-patch', { kind: 'call', agentId: 'a1', agentName: 'Ada', projectPath: '/p', actions: ['agent.dispose'], where: 'batch', toolName: 'agent.deleteWithPatch', deleteReview: { items: [{ index: 0, requestedProject: '/p', requestedAgent: 'a1', status: 'ready', mode: 'save-patch', worktree: 'delete', helpers: 'keep', force: false, helperTargets: [] }] } }, NOW);
+  if (!recorded.ok) throw new Error('not recorded');
+  const row = buildMobileGrantRequests(places)[0];
+  const viewer = { fingerprint: 'peer', sessionOnly: false, networkEnabled: true, hostLabel: 'Host' };
+  expect(mobileGrants.grantSnapshotForPeer([row], viewer).grantRequests[0]).toMatchObject({ reviewUnavailable: true, reviewUnavailableReason: 'newer_client', answers: [] });
+  expect(mobileGrants.grantSnapshotForPeer([row], viewer).grantRequests[0].deleteReview).toBeUndefined();
+  expect(mobileGrants.grantSnapshotForPeer([row], { ...viewer, features: ['delete-review-mode'] }).grantRequests).toEqual([row]);
+  const cmd = { ...command(row.requestId, 'allow_once'), reviewedDigest: createHash('sha256').update(reviewApprovalView(row)!.canonical!).digest('hex') };
+  const run = (features: string[]) => withSettingsSurface('mobile', 'peer', () => runGrantCommand(cmd, places, { viewer: 'peer', features, assertAuthorized: () => {} }));
+  await expect(run([])).rejects.toMatchObject({ code: 'review_unavailable' });
+  expect(peekGrantRequest(row.requestId)).not.toBeNull();
+  await expect(run(['delete-review-mode'])).resolves.toMatchObject({ answer: 'allow_once' });
+});
+
+it('refuses a save-patch review on the legacy delete path', async () => {
+  const recorded = recordGrantRequest('invalid-mode', { kind: 'call', agentId: 'a1', agentName: 'Ada', projectPath: '/p', actions: ['agent.dispose'], where: 'batch', toolName: 'delete_agents', deleteReview: { items: [{ index: 0, requestedProject: '/p', requestedAgent: 'a1', status: 'ready', mode: 'save-patch', worktree: 'delete', helpers: 'keep', force: false, helperTargets: [] }] } }, NOW);
+  if (!recorded.ok) throw new Error('not recorded');
+  await expect(withSettingsSurface('mobile', 'peer', () => runGrantCommand(command(recorded.request.requestId, 'allow_once'), places, { viewer: 'peer', features: ['delete-review-mode'], assertAuthorized: () => {} }))).rejects.toMatchObject({ code: 'invalid_review' });
+});
+
+it('projects the entire import review and binds its metadata and full review text', async () => {
+  const importReview = { id: 'plan', agentId: 'a1', createdAt: NOW, url: 'https://example.test/repo', destination: '/new', parent: '/', parentIdentity: 'identity', branch: 'main', commit: 'a'.repeat(40), headCommit: 'a'.repeat(40), defaultBranch: 'main', expiresAt: NOW + 10000, effects: ['Clone exactly this commit'] } as import('../../shared/project-import').ImportPlan;
+  const recorded = recordGrantRequest('import-review', { kind: 'call', agentId: 'a1', agentName: 'Ada', projectPath: '/p', actions: ['agent.dispose'], where: 'project', toolName: 'import_project', importReview, details: 'x'.repeat(5000), argumentsText: '{"exact":true}' }, NOW);
+  if (!recorded.ok) throw new Error('not recorded');
+  const row = buildMobileGrantRequests(places)[0];
+  expect(row.importReview).toEqual(importReview);
+  expect(row.details).toHaveLength(5000);
+  expect(reviewApprovalView(row)?.canonical).toBe(reviewApprovalView(recorded.request)?.canonical);
+  expect(reviewApprovalView({ ...row, importReview: { ...importReview, commit: 'b'.repeat(40) } })?.canonical).not.toBe(reviewApprovalView(row)?.canonical);
+});

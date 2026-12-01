@@ -1,3 +1,4 @@
+import { APPROVAL_FEATURES, APPROVAL_FEATURES_HEADER } from '../../shared/approval-features';
 import { isAgentRuntimeInfo, isRuntimeSwitchResult, type AgentRuntimeInfo, type AgentRuntimeSwitchResult, type RuntimeMode } from '../../shared/agent-runtime-switch';
 import { flushPeerObservations } from './annex-peer-store';
 import { DESKTOP_REMOTE_COMMANDS } from '../../shared/desktop-mobile-commands';
@@ -1304,7 +1305,7 @@ async function connectToSatellite(sat: SatelliteConnectionInternal): Promise<voi
   const attemptConnection = (): void => {
     const expectedPin = annexPeers.getPeer(sat.fingerprint)?.tlsCertificateFingerprint;
     const tlsOptions = pinnedTlsOptionsFor(sat.fingerprint);
-    const wsUrl = satelliteUrl(sat, `/ws?client=desktop&snapshotMin=${SNAPSHOT_VERSIONS.min}&snapshotMax=${SNAPSHOT_VERSIONS.max}`, 'wss');
+    const wsUrl = satelliteUrl(sat, `/ws?client=desktop&snapshotMin=${SNAPSHOT_VERSIONS.min}&snapshotMax=${SNAPSHOT_VERSIONS.max}&approvalFeatures=${APPROVAL_FEATURES.join(',')}`, 'wss');
 
     appLog('core:annex-client', 'info', 'Connecting to satellite', {
       meta: { fingerprint: sat.fingerprint, host: sat.host, port: sat.mainPort },
@@ -3052,7 +3053,7 @@ export async function respondPermission(satelliteId: string, agentId: string, re
 async function satelliteJson(fingerprint: string, method: 'GET' | 'POST', urlPath: string, body?: Record<string, unknown>, options?: { signal?: AbortSignal; maxResponseBytes?: number }): Promise<{ status: number; body: unknown; retryAfterMs?: number }> {
   const response = await requestSatelliteRaw(fingerprint, {
     method, path: urlPath, timeoutMs: 30_000, ...options,
-    ...(body && { body: JSON.stringify(body), headers: { 'content-type': 'application/json' } }),
+    ...(body && { body: JSON.stringify(body), headers: { 'content-type': 'application/json', ...(body.type === 'grant.answer' && { [APPROVAL_FEATURES_HEADER]: APPROVAL_FEATURES.join(',') }) } }),
   });
   const text = response.body.toString('utf8');
   const sat = satelliteFor(fingerprint);
