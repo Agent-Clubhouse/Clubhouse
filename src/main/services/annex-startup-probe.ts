@@ -17,10 +17,14 @@ export async function probeStartupStatus(fingerprint: string, assertCurrent: () 
   const cancelled = new Promise<never>((_resolve, reject) => { rejectAbort = () => reject(new Error('startup_status_unavailable')); });
   combined.addEventListener('abort', rejectAbort, { once: true });
   if (combined.aborted) rejectAbort();
-  try { return await Promise.race([probe(fingerprint, assertCurrent, combined), cancelled]); }
+  try {
+    const read = await Promise.race([probe(fingerprint, assertCurrent, combined), cancelled]);
+    read.current();
+    return read.result;
+  }
   finally { clearTimeout(timer); combined.removeEventListener('abort', rejectAbort); }
 }
-async function probe(fingerprint: string, assertCurrent: () => void, signal: AbortSignal): Promise<StartupStatus> {
+async function probe(fingerprint: string, assertCurrent: () => void, signal: AbortSignal): Promise<{ result: StartupStatus; current(): void }> {
   assertCurrent();
   const getPeer = () => peekStatusPeers()?.find(value => value.fingerprint === fingerprint);
   const peer = getPeer();
@@ -45,11 +49,12 @@ async function probe(fingerprint: string, assertCurrent: () => void, signal: Abo
     const route = peerRoutes(peer, { localFingerprint: identity.fingerprint })[0];
     const tlsOptions = await existingPinnedTlsClientOptions(identity, { certPem: peer.tlsCertificatePem, fingerprint: peer.tlsCertificateFingerprint });
     if (!route || !tlsOptions) throw new Error('startup_status_unavailable');
-    current();
+    const authorized = () => { current(); if (!tlsOptions.current()) throw new Error('startup_status_retired'); };
+    authorized();
     const result = await new Promise<StartupStatus>((resolve, reject) => {
       const host = route.host.includes(':') ? `[${route.host}]` : route.host;
       const req = https.request(`https://${host}:${route.port}/api/v1/app/startup`, {
-        ...tlsOptions, method: 'GET', signal: requestSignal, timeout: 5000, agent: false,
+        ...tlsOptions.options, method: 'GET', signal: requestSignal, timeout: 5000, agent: false,
       }, res => {
         const chunks: Buffer[] = []; let bytes = 0;
         res.on('error', () => reject(new Error('startup_status_unavailable')));
@@ -60,7 +65,7 @@ async function probe(fingerprint: string, assertCurrent: () => void, signal: Abo
         });
         res.on('end', () => {
           try {
-            current();
+            authorized();
             const value: unknown = JSON.parse(Buffer.concat(chunks).toString('utf8'));
             if (requestSignal.aborted || res.statusCode !== 200 || !isStartupStatus(value)) throw new Error('startup_status_unavailable');
             resolve(value);
@@ -72,6 +77,6 @@ async function probe(fingerprint: string, assertCurrent: () => void, signal: Abo
       req.on('timeout', () => { req.destroy(); reject(new Error('startup_status_unavailable')); });
       req.end();
     });
-    current(); return result;
+    authorized(); return { result, current: authorized };
   } finally { signal.removeEventListener('abort', stopObserving); stopObserving(); }
 }

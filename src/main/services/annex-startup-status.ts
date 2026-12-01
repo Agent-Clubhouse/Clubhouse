@@ -56,10 +56,10 @@ export function openStartupStatus(signal: AbortSignal): StartupStatusLease {
     admitted();
     const options = identity && await existingTlsServerOptions(identity.identity);
     if (!identity || !options || !savedInput || !portInput || retired || signal.aborted) throw new Error('startup_status_unavailable');
-    const current = () => !retired && !signal.aborted && identity.current() && savedInput.current() && portInput.current()
+    const current = () => !retired && !signal.aborted && identity.current() && options.current() && savedInput.current() && portInput.current()
       && JSON.stringify(annexNetworkProfile(process.env, saved.loopbackOnly === true)) === JSON.stringify(profile);
     if (!current()) throw new Error('startup_status_retired');
-    server = https.createServer({ ...options, handshakeTimeout: 5000 }, async (req, res) => {
+    server = https.createServer({ ...options.options, handshakeTimeout: 5000 }, async (req, res) => {
       const refuse = (status: number, error: string) => {
         req.resume();
         if (req.aborted || req.socket.destroyed || res.destroyed || res.writableEnded) return;
@@ -79,6 +79,7 @@ export function openStartupStatus(signal: AbortSignal): StartupStatusLease {
         if (!auth) { refuse(401, 'startup_status_unauthorized'); return; }
         if (isRefusal(auth)) { refuse(auth.status, 'startup_status_unauthorized'); return; }
         if (req.method !== 'GET' || req.url !== '/api/v1/app/startup') { refuse(503, 'startup_choice_pending'); return; }
+        if (!current() || !peers.current()) { refuse(403, 'startup_status_unauthorized'); return; }
         const original = JSON.stringify(trustOf(auth.peer));
         const data = JSON.stringify(readStartupStatus());
         const peer = getPeer(fingerprint!);
@@ -90,10 +91,17 @@ export function openStartupStatus(signal: AbortSignal): StartupStatusLease {
     server.on('connection', socket => { if (retired) { socket.destroy(); return; } sockets.add(socket); socket.once('close', () => sockets.delete(socket)); });
     server.on('upgrade', (_request, socket) => socket.destroy());
     return new Promise<void>((resolve, reject) => {
-      server!.on('error', () => { void close().catch(() => {}); reject(new Error('startup_status_unavailable')); });
-      server!.listen({ port: Number(ports.mainPort), host: profile.host, signal: binding.signal }, () => {
-        if (retired || signal.aborted || !current()) { server!.close(); reject(new Error('startup_status_retired')); } else resolve();
-      });
+      const fail = () => { reject(new Error('startup_status_unavailable')); void close().catch(() => {}); };
+      server!.on('error', fail);
+      try {
+        if (!current()) throw new Error('startup_status_retired');
+        server!.listen({ port: Number(ports.mainPort), host: profile.host, signal: binding.signal }, () => {
+          try {
+            if (!current()) throw new Error('startup_status_retired');
+            resolve();
+          } catch { fail(); }
+        });
+      } catch { fail(); }
     });
   });
   return { ready, close };

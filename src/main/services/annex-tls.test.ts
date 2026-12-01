@@ -82,11 +82,21 @@ describe('annex-tls', () => {
       const cert = getOrCreateCert(identity); // Disposable synthetic credential fixture only.
       resetForTests();
       const file = path.join(tmpDir, 'annex-tls-cert.json'), original = fs.readFileSync(file, 'utf8');
-      expect(await existingTlsServerOptions(identity)).toMatchObject({ cert: cert.certPem, key: cert.keyPem, requestCert: true, rejectUnauthorized: false });
+      expect(await existingTlsServerOptions(identity)).toMatchObject({ options: { cert: cert.certPem, key: cert.keyPem, requestCert: true, rejectUnauthorized: false } });
       expect(await existingTlsServerOptions({ ...identity, fingerprint: 'another-identity' })).toBeNull();
       expect(fs.readFileSync(file, 'utf8')).toBe(original);
-      expect(await existingPinnedTlsClientOptions(identity, { certPem: cert.certPem, fingerprint: certificateFingerprint(cert.certPem) })).toMatchObject({ rejectUnauthorized: true, ca: [cert.certPem] });
+      expect(await existingPinnedTlsClientOptions(identity, { certPem: cert.certPem, fingerprint: certificateFingerprint(cert.certPem) })).toMatchObject({ options: { rejectUnauthorized: true, ca: [cert.certPem] } });
       expect(fs.readFileSync(file, 'utf8')).toBe(original);
+    });
+    it('retains the original TLS-file witness after equal-byte replacement and withdrawal', async () => {
+      const cert = getOrCreateCert(identity); // Disposable synthetic credential fixture only.
+      const server = await existingTlsServerOptions(identity);
+      const client = await existingPinnedTlsClientOptions(identity, { certPem: cert.certPem, fingerprint: certificateFingerprint(cert.certPem) });
+      expect(server?.current()).toBe(true); expect(client?.current()).toBe(true);
+      const file = path.join(tmpDir, 'annex-tls-cert.json'), original = fs.readFileSync(file, 'utf8');
+      fs.writeFileSync(file + '.next', original); fs.renameSync(file + '.next', file);
+      expect(server?.current()).toBe(false); expect(client?.current()).toBe(false);
+      fs.unlinkSync(file); expect(server?.current()).toBe(false); expect(client?.current()).toBe(false);
     });
   });
 
