@@ -471,11 +471,23 @@ import { appLog } from './log-service';
 import { nativeImage } from 'electron';
 import { ANNEX_FRAME_MAX_BYTES, MOBILE_WS_FRAME_MAX_BYTES, SNAPSHOT_FRAME_MAX_BYTES, SNAPSHOT_ICONS_MAX_BYTES } from '../../shared/icon-limits';
 import Bonjour from 'bonjour-service';
+
 import { getAgentRuntime, registerChatRuntime, clearChatRuntimes, publishChatEvent } from './agent-runtime';
 import { HostAvailabilityService } from './host-availability';
 import { recordStartupChoice, markStartupReady } from './startup-status';
 import { projectFileOperation } from './annex-project-files';
 vi.mock('./annex-project-files', async original => ({ ...(await original<typeof import('./annex-project-files')>()), projectFileOperation: vi.fn() }));
+const soundImportFixture = vi.hoisted(() => ({ capabilities: vi.fn(), catalog: vi.fn(), review: vi.fn(), commit: vi.fn(), status: vi.fn(), requireSupported: vi.fn(), receive: vi.fn() }));
+vi.mock('./sound-pack-import-host', () => ({ soundPackImportHost: () => ({ ...soundImportFixture, operations: soundImportFixture }) }));
+function setupSoundImports() {
+  soundImportFixture.capabilities.mockResolvedValue({ version: 1, supported: true });
+  soundImportFixture.catalog.mockResolvedValue({ packs: [] });
+  soundImportFixture.receive.mockReturnValue(() => {});
+  soundImportFixture.requireSupported.mockResolvedValue(undefined);
+  soundImportFixture.review.mockImplementation(async (_owner, _raw, current) => { current(); return { operation: 'fixture-operation', admission: 'inert' }; });
+  soundImportFixture.commit.mockImplementation(async (_owner, _raw, current) => { current(); return { operation: 'fixture-operation', packId: 'Fixture pack', state: 'pending' }; });
+  soundImportFixture.status.mockImplementation((_owner, _raw, current) => { current(); return { operation: 'fixture-operation', packId: 'Fixture pack', state: 'completed' }; });
+}
 
 /** Throwaway TLS credentials for the suite's server and clients (loopback only). */
 let testCredentials: { cert: string; key: string } | null = null;
@@ -2174,6 +2186,42 @@ describe('annex-server', () => {
       vi.mocked(annexPeers.getPeer).mockReturnValue({ ...TEST_CONTROLLER, pairingId: 'replacement-pairing' }); release();
       const response = await pending;
       expect(response.status).toBe(403); expect(JSON.parse(response.body)).toEqual({ error: 'action_authorization_revoked' }); expect(effect).not.toHaveBeenCalled();
+    });
+  });
+
+  describe('selected-host sound-pack imports HOST15', () => {
+    beforeEach(setupSoundImports);
+    it('uses authenticated catalog/capabilities, bounded review and one original-owner operation/status', async () => {
+      const { port } = await startAndPair();
+      expect((await request(port, 'GET', '/api/v1/sound-pack-imports')).status).toBe(200);
+      expect((await request(port, 'GET', '/api/v1/sound-pack-imports/capabilities')).status).toBe(200);
+      expect(soundImportFixture.commit).not.toHaveBeenCalled();
+      expect((await request(port, 'POST', '/api/v1/sound-pack-imports/reviews', { packId: 'Fixture pack' })).status).toBe(200);
+      expect((await request(port, 'POST', '/api/v1/sound-pack-imports/operations', { operation: 'fixture-operation', admission: 'inert' })).status).toBe(202);
+      const owner = soundImportFixture.commit.mock.calls[0][0];
+      expect(owner.requester).toBe(TEST_CONTROLLER.fingerprint); expect(owner.pairing).toContain(TEST_CONTROLLER.tlsCertificateFingerprint);
+      expect((await request(port, 'GET', '/api/v1/sound-pack-imports/operations/fixture-operation')).status).toBe(200);
+      expect(soundImportFixture.status).toHaveBeenCalledWith(owner, 'fixture-operation', expect.any(Function));
+      const fence = soundImportFixture.commit.mock.calls[0][2];
+      expect(() => fence()).not.toThrow(); // A healthy direct POST reply does not cancel its accepted work.
+      vi.mocked(annexPeers.getPeer).mockReturnValue(undefined);
+      expect(() => fence()).toThrow('sound_pack_authorization_revoked');
+      expect((await request(port, 'POST', '/api/v1/sound-pack-imports/operations', {})).status).toBe(401);
+      expect(soundImportFixture.commit).toHaveBeenCalledTimes(1);
+    });
+    it('retirement during a review refuses before the mocked publication', async () => {
+      const { port } = await startAndPair();
+      let release!: () => void;
+      soundImportFixture.review.mockImplementation(async (_owner, _raw, current) => { await new Promise<void>(resolve => { release = resolve; }); current(); return {}; });
+      const response = request(port, 'POST', '/api/v1/sound-pack-imports/reviews', {});
+      await vi.waitFor(() => expect(release).toBeTypeOf('function'));
+      vi.mocked(annexPeers.getPeer).mockReturnValue({ ...TEST_CONTROLLER, pairingId: 'new-pairing' }); release();
+      expect((await response).status).toBe(403); expect(soundImportFixture.commit).not.toHaveBeenCalled();
+    });
+    it('does not call a host publisher on an oversized commit body', async () => {
+      const { port } = await startAndPair();
+      expect((await request(port, 'POST', '/api/v1/sound-pack-imports/operations', { oversized: 'a'.repeat(5000) })).status).toBe(413);
+      expect(soundImportFixture.commit).not.toHaveBeenCalled();
     });
   });
 
@@ -12201,6 +12249,19 @@ describe('annex-server', () => {
         expect(answer.status).toBe(200); expect(answer.headers?.['cache-control']).toBe('no-store');
         expect(answer.body).toEqual({ version: 1, generation: expect.any(String), phase: 'ready', decisionRequired: false, safeMode: true });
       } finally { recordStartupChoice(false); }
+    });
+
+    it('HOST15 sound import uses the same original pairing over its owned reverse link and GET-only recovery', async () => {
+      setupSoundImports(); await startAndPair();
+      const { ask, ws } = targetLink();
+      expect(await ask('GET', '/api/v1/sound-pack-imports/capabilities')).toMatchObject({ status: 200, headers: { 'cache-control': 'no-store' } });
+      expect(await ask('POST', '/api/v1/sound-pack-imports/reviews', { packId: 'Fixture pack' })).toMatchObject({ status: 200 });
+      expect(await ask('POST', '/api/v1/sound-pack-imports/operations', { operation: 'fixture-operation', admission: 'inert' })).toMatchObject({ status: 202, body: { state: 'pending' } });
+      const owner = soundImportFixture.commit.mock.calls[0][0], fence = soundImportFixture.commit.mock.calls[0][2];
+      expect(await ask('GET', '/api/v1/sound-pack-imports/operations/fixture-operation')).toMatchObject({ status: 200, body: { state: 'completed' } });
+      expect(soundImportFixture.status).toHaveBeenCalledWith(owner, 'fixture-operation', expect.any(Function));
+      expect(soundImportFixture.commit).toHaveBeenCalledTimes(1);
+      ws.emit('close'); expect(() => fence()).toThrow('sound_pack_authorization_revoked');
     });
 
     it('#4004 settles reverse route and body failures with the same safe structured 500', async () => {

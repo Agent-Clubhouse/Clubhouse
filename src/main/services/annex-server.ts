@@ -161,6 +161,9 @@ import { AgentStoppingError } from './agent-runtime/agent-stopping';
 import { spawnAgent, killAgent, getAvailableOrchestrators, isHeadlessAgent, resolveOrchestrator } from './agent-system';
 import { appLog } from './log-service';
 import { trackOperation } from './main-stall-monitor';
+import { SoundPackImportError } from './sound-pack-import-model';
+import { soundPackImportHost } from './sound-pack-import-host';
+import { SOUND_PACK_IMPORT_LIMITS, type SoundPackImportCommit } from '../../shared/remote-sound-pack-import';
 import { buildChatPage } from './annex-chat-pages';
 import { readControllerChat, resetControllerChatReads } from './annex-controller-chat';
 import { forgetAppendedNotes, MOBILE_PERSISTENT_APPROVALS, OUTER_TOOL_INPUT_MAX_BYTES, PERMISSION_INPUT_MAX_BYTES, boundChatEvent, boundToolInput, toolInputSizeBucket } from './annex-chat-bounds';
@@ -3441,6 +3444,59 @@ async function handleGroupProjectBulletinProtectionRoute(ctx: AnnexRouteContext,
   });
 }
 
+/** Bounded controller-selected bytes only; no arbitrary host path or native dialog. */
+async function handleSoundPackImportsRoute(ctx: AnnexRouteContext, match: RegExpMatchArray): Promise<void> {
+  ctx.res.setHeader('Cache-Control', 'no-store');
+  if (ctx.requireMtls()) { ctx.req.resume(); return; }
+  const principal = ctx.principal, server = tlsServer, generation = serverGeneration;
+  const pairing = humanPairings.capture(principal.fingerprint);
+  const owner = { host: annexIdentity.getPublicIdentity()?.fingerprint ?? '', requester: principal.fingerprint,
+    pairing: JSON.stringify([principal.pin, principal.role, pairing.key]), generation: String(generation) };
+  let handedOff = false;
+  const current = () => {
+    if (!server || server !== tlsServer || generation !== serverGeneration || !pairing.current()
+      || !stillAuthorized(principal, authorizerDeps) || !reverseRequestLive(ctx.req)
+      || !handedOff && (ctx.req.aborted || ctx.res.destroyed || ctx.req.socket?.destroyed)) {
+      throw new SoundPackImportError('sound_pack_authorization_revoked');
+    }
+  };
+  let release: (() => void) | undefined;
+  try {
+    current();
+    const host = soundPackImportHost();
+    let result: unknown;
+    if (ctx.method === 'GET') {
+      result = match[1] ? host.operations.status(owner, decodeURIComponent(match[1]), current)
+        : ctx.url.endsWith('/capabilities') ? await host.capabilities() : await host.catalog();
+    } else {
+      release = host.receive(); // Bound concurrent body buffers before any await.
+      await host.requireSupported(); current();
+      let raw: unknown;
+      try { raw = JSON.parse((await readCappedBody(ctx.req, ctx.url.endsWith('/reviews') ? SOUND_PACK_IMPORT_LIMITS.bodyBytes : 4096)).toString('utf8')); }
+      catch (error) {
+        if (isBodyTooLarge(error)) sendJsonAndDrain(ctx.req, ctx.res, 413, { error: 'invalid_sound_pack_import' });
+        else sendJson(ctx.res, 400, { error: 'invalid_sound_pack_import' });
+        return;
+      }
+      current();
+      if (ctx.url.endsWith('/reviews')) result = await host.operations.review(owner, raw, current);
+      else {
+        result = await host.operations.commit(owner, raw as SoundPackImportCommit, current, ctx.trackOperation);
+        // Healthy response completion hands pending work to its original pairing/server lifetime.
+        // Reverse work additionally keeps its original link/deadline and tracked request slot.
+        ctx.res.once('finish', () => { handedOff = true; });
+      }
+    }
+    current(); sendJson(ctx.res, ctx.method === 'POST' && ctx.url.endsWith('/operations') ? 202 : 200, result);
+  } catch (error) {
+    const code = error instanceof SoundPackImportError ? error.code : 'sound_pack_import_unavailable';
+    const status = code === 'sound_pack_authorization_revoked' ? 403 : code === 'sound_pack_outcome_unknown' ? 404
+      : code === 'sound_pack_import_busy' ? 429 : code === 'sound_pack_import_unavailable' ? 503 : 409;
+    if (ctx.method === 'POST') sendJsonAndDrain(ctx.req, ctx.res, status, { error: code });
+    else sendJson(ctx.res, status, { error: code });
+  } finally { release?.(); }
+}
+
 /** Dedicated human Actions surface, independent of cross-host Action targets and the mobile command allowlist. */
 async function handleHumanActionsRoute(ctx: AnnexRouteContext, match: RegExpMatchArray): Promise<void> {
   ctx.res.setHeader('Cache-Control', 'no-store');
@@ -6035,6 +6091,11 @@ const ANNEX_HTTP_ROUTE_TABLE: AnnexHttpRoute[] = [
   { method: 'GET', pattern: /^\/api\/v1\/mobile\/agents\/([^/]+)\/settings$/, handler: handleMobileAgentSettingsRoute },
   { method: 'GET', pattern: /^\/api\/v1\/mobile\/helper-routing(\?.*)?$/, handler: handleMobileHelperRoutingRoute },
   { method: 'GET', pattern: /^\/api\/v1\/mobile\/dispatcher\/settings$/, handler: handleMobileDispatcherSettingsRoute },
+  { method: 'GET', pattern: /^\/api\/v1\/sound-pack-imports$/, handler: handleSoundPackImportsRoute },
+  { method: 'GET', pattern: /^\/api\/v1\/sound-pack-imports\/capabilities$/, handler: handleSoundPackImportsRoute },
+  { method: 'POST', pattern: /^\/api\/v1\/sound-pack-imports\/reviews$/, handler: handleSoundPackImportsRoute },
+  { method: 'POST', pattern: /^\/api\/v1\/sound-pack-imports\/operations$/, handler: handleSoundPackImportsRoute },
+  { method: 'GET', pattern: /^\/api\/v1\/sound-pack-imports\/operations\/([^/?]+)$/, handler: handleSoundPackImportsRoute },
   { method: 'GET', pattern: /^\/api\/v1\/actions\/catalog$/, handler: handleHumanActionsRoute },
   { method: 'GET', pattern: /^\/api\/v1\/helper-settings$/, handler: handleHumanHelperSettingsRoute },
   { method: 'GET', pattern: /^\/api\/v1\/helper-settings\/admission$/, handler: handleHumanHelperSettingsRoute },
