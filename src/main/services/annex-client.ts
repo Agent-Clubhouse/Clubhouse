@@ -8,6 +8,7 @@ import { receiveRemoteReorder, retireRemoteReorders } from './remote-reorder-com
 import { receiveRemoteShellReply, retireRemoteShellRequests } from './remote-shell-commands';
 import { SNAPSHOT_VERSIONS, acceptsSnapshotVersion, snapshotVersionProblem } from '../../shared/annex-snapshot-protocol';
 import type { RemoteActionsCatalog, RemoteActionHistory, RemoteActionIntent, RemoteActionReceipt, RemoteActionAdmission } from '../../shared/remote-actions';
+import type { HelperSettingsAdmission, HelperSettingsIntent, HelperSettingsReceipt, RemoteHelperSettings } from '../../shared/remote-helper-settings';
 import { ANNEX_CLIENT_HEADER, ANNEX_SERVER_HEADER, parseAnnexClientHeader, serializeAnnexClientHeader } from '../../shared/annex-client-info';
 import { localAnnexClientInfo } from './annex-client-info';
 import { readRemoteChatMedia, uploadRemoteChatImage } from './annex-chat-images';
@@ -2495,6 +2496,22 @@ export const requestActionsOutcome = (host: string, operation: string) => reques
 export const requestMarketplaceCatalog = (fingerprint: string) => marketplaceRequest<RemoteMarketplaceCatalog>(fingerprint, 'catalog');
 export const requestMarketplaceSubmit = (fingerprint: string, intent: RemoteMarketplaceIntent) => marketplaceRequest<RemoteMarketplaceOperation>(fingerprint, 'operations', intent);
 export const requestMarketplaceStatus = (fingerprint: string, operation: string) => marketplaceRequest<RemoteMarketplaceOperation>(fingerprint, `operations/${encodeURIComponent(operation)}`);
+
+async function requestHelperSettingsRaw<T>(host: string, suffix = '', intent?: HelperSettingsIntent): Promise<T> {
+  const response = await requestSatelliteRaw(host, { method: intent ? 'POST' : 'GET', path: `/api/v1/helper-settings${suffix}`,
+    ...(intent && { body: JSON.stringify(intent), headers: { 'content-type': 'application/json' } }), timeoutMs: 30000, maxResponseBytes: 256 * 1024 });
+  if (response.status !== 200) {
+    let code = response.status === 404 ? 'helper_settings_not_supported_or_outcome_unknown' : 'helper_settings_request_refused';
+    try { const body = JSON.parse(response.body.toString('utf8')); if (typeof body.error === 'string' && /^[a-z_]{1,100}$/.test(body.error)) code = body.error; }
+    catch { /* telemetry-exempt: no arbitrary host error is exposed. */ }
+    throw new Error(code);
+  }
+  return JSON.parse(response.body.toString('utf8')) as T;
+}
+export const requestHelperSettings = (host: string) => requestHelperSettingsRaw<RemoteHelperSettings>(host);
+export const requestHelperSettingsAdmission = (host: string) => requestHelperSettingsRaw<HelperSettingsAdmission>(host, '/admission');
+export const submitHelperSettingsIntent = (host: string, intent: HelperSettingsIntent) => requestHelperSettingsRaw<HelperSettingsReceipt>(host, '/operations', intent);
+export const requestHelperSettingsOutcome = (host: string, operation: string) => requestHelperSettingsRaw<HelperSettingsReceipt>(host, `/operations/${encodeURIComponent(operation)}`);
 
 export function requestFileTree(fingerprint: string, projectId: string, options?: { path?: string; depth?: number; includeHidden?: boolean }): Promise<unknown[]> {
   const sat = satellites.get(fingerprint);

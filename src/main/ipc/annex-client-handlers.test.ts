@@ -23,6 +23,8 @@ vi.mock('../services/annex-peers', () => ({
 vi.mock('../util/ipc-broadcast', () => ({ onWindowBroadcast: () => () => {}, broadcastToAllWindows: vi.fn() }));
 
 vi.mock('../services/annex-client', () => ({
+  requestHelperSettings: vi.fn(async () => ({})), requestHelperSettingsAdmission: vi.fn(async () => ({ operation: 'fixture', admission: 'inert' })),
+  submitHelperSettingsIntent: vi.fn(async () => ({ state: 'completed' })), requestHelperSettingsOutcome: vi.fn(async () => ({ state: 'completed' })),
   requestActionsCatalog: vi.fn(async () => ({ actions: [] })), requestActionsHistory: vi.fn(async () => []),
   requestActionsAdmission: vi.fn(async () => ({ operation: 'fixture', admission: 'inert-host-admission' })),
   submitActionsIntent: vi.fn(async () => ({ state: 'completed' })), requestActionsOutcome: vi.fn(async () => ({ state: 'completed' })),
@@ -163,6 +165,17 @@ describe('annex-client-handlers', () => {
     expect(annexClient.submitActionsIntent).toHaveBeenCalledTimes(1);
     await handler(event, 'selected-host', 'status', 'fixture');
     expect(annexClient.requestActionsOutcome).toHaveBeenCalledWith('selected-host', 'fixture');
+  });
+  it('keeps helper settings calls on the selected host behind the same local main-frame human boundary', async () => {
+    const frame = {}, event = { sender: { mainFrame: frame }, senderFrame: frame };
+    const handler = handlers.get(IPC.ANNEX_CLIENT.HUMAN_HELPER_SETTINGS)!;
+    await handler(event, 'selected-host', 'read'); expect(annexClient.requestHelperSettings).toHaveBeenCalledWith('selected-host');
+    await handler(event, 'selected-host', 'admission'); expect(annexClient.requestHelperSettingsAdmission).toHaveBeenCalledWith('selected-host');
+    const intent = { operation: 'fixture', admission: 'inert', change: { key: 'templateChoice', expected: false, value: true } };
+    await handler(event, 'selected-host', 'submit', intent); expect(annexClient.submitHelperSettingsIntent).toHaveBeenCalledWith('selected-host', intent);
+    await expect(handler({ ...event, senderFrame: {} }, 'selected-host', 'submit', intent)).rejects.toThrow('helper_settings_human_window_required');
+    expect(annexClient.submitHelperSettingsIntent).toHaveBeenCalledTimes(1);
+    await handler(event, 'selected-host', 'status', 'fixture'); expect(annexClient.requestHelperSettingsOutcome).toHaveBeenCalledWith('selected-host', 'fixture');
   });
 
   it('GET_SATELLITES delegates to annexClient.getSatellites', () => {

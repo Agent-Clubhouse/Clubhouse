@@ -1,4 +1,5 @@
 import type { DisplayReceipt } from '../display-settings';
+import type { SettingsCommitPrecondition } from '../settings-store';
 import { validateExecutionPolicy } from '../../../shared/execution-policy';
 /**
  * Clubhouse-managed agents (#2819): agent parts, templates and per-agent
@@ -1292,13 +1293,19 @@ export function createManagedAgentsService(deps: ManagedAgentsDeps) {
       return DEFAULT_HELPER_TEMPLATE_ID;
     },
 
-    async setDefaultHelperTemplateId(id: string): Promise<void> {
+    async setDefaultHelperTemplateId(id: string, options: { expected?: string; precondition?: SettingsCommitPrecondition } = {}): Promise<void> {
+      options.precondition?.check();
       await api.getTemplate(id);
-      const before = await api.defaultHelperTemplateId();
-      await state.update((s) => {
+      const before = await state.update((s) => {
+        options.precondition?.check();
+        if (!BUILTIN_TEMPLATES.has(id) && !s.templates[id]) throw new ManagedError('not_found');
+        const previous = s.defaultHelperTemplateId;
+        const was = previous && ((BUILTIN_TEMPLATES.has(previous) && isListed(BUILTIN_TEMPLATES.get(previous)!)) || s.templates[previous]) ? previous : DEFAULT_HELPER_TEMPLATE_ID;
+        if (options.expected !== undefined && was !== options.expected) throw new ManagedError('stale');
         if (id === DEFAULT_HELPER_TEMPLATE_ID) delete s.defaultHelperTemplateId;
         else s.defaultHelperTemplateId = id;
-      });
+        return was;
+      }, options.precondition);
       await auditManagedSetting('defaultHelperTemplate', before, id);
       changed();
     },
@@ -1308,13 +1315,15 @@ export function createManagedAgentsService(deps: ManagedAgentsDeps) {
       return (await state.read()).helperTemplateChoice === true;
     },
 
-    async setHelperTemplateChoice(on: boolean): Promise<void> {
+    async setHelperTemplateChoice(on: boolean, options: { expected?: boolean; precondition?: SettingsCommitPrecondition } = {}): Promise<void> {
       const before = await state.update((s) => {
+        options.precondition?.check();
         const was = s.helperTemplateChoice === true;
+        if (options.expected !== undefined && was !== options.expected) throw new ManagedError('stale');
         if (on) s.helperTemplateChoice = true;
         else delete s.helperTemplateChoice;
         return was;
-      });
+      }, options.precondition);
       await auditManagedSetting('helperTemplateChoice', before, on);
       changed();
     },
