@@ -513,6 +513,14 @@ describe('annex-client', () => {
       expect(options).toMatchObject({ signal: expect.any(AbortSignal), timeoutMs: 10_000, maxResponseBytes: 512 * 1024 });
       expect(https.request).not.toHaveBeenCalled();
     });
+    it('project catalog follow-up preserves the original query and adds only the two opaque IDs on GET', async () => {
+      vi.mocked(annexControl.request).mockResolvedValueOnce({ status: 200, headers: {}, body: Buffer.from('{"result":{"content":[]}}') });
+      await annexClient.requestAgentProjectCatalog(fingerprint, { callerId: 'reader', epoch: { sender: 'source', receiver: 'recipient' }, followUp: { operationId: 'original-operation', requestId: 'original-request' } }, { signal: new AbortController().signal, maxResponseBytes: 512 * 1024 });
+      const [host, input] = vi.mocked(annexControl.request).mock.calls[0];
+      expect(host).toBe(fingerprint); expect(input.method).toBe('GET'); expect(input.body).toBeUndefined();
+      expect(Object.fromEntries(new URL(input.path, 'https://fixture').searchParams)).toEqual({ callerId: 'reader', sender: 'source', receiver: 'recipient', operationId: 'original-operation', requestId: 'original-request' });
+      expect(annexControl.request).toHaveBeenCalledOnce(); expect(https.request).not.toHaveBeenCalled();
+    });
     it('project catalog cancellation never falls back to POST, another host or local reads', async () => {
       const controller = new AbortController();
       vi.mocked(annexControl.request).mockImplementationOnce(async (_host, _input, options) => new Promise((_resolve, reject) => {
@@ -563,6 +571,20 @@ describe('annex-client', () => {
       expect(annexControl.request).toHaveBeenCalledExactlyOnceWith(fingerprint,
         expect.objectContaining({ method: 'PATCH', path: '/api/v1/app/settings', body: JSON.stringify(patch) }), expect.any(Object));
       expect(https.request).not.toHaveBeenCalled();
+    });
+
+    it('#4059 keeps a committed connection change distinct and never retries it', async () => {
+      vi.mocked(annexControl.request).mockResolvedValueOnce({ status: 409, headers: {}, body: Buffer.from(JSON.stringify({ error: 'settings_committed_connection_changed', committed: true })) });
+      const patch = { version: 1 as const, expectedRevision: 'a'.repeat(64), richChatContent: false };
+      await expect(annexClient.requestAppSettings(fingerprint, patch)).rejects.toThrow('app_settings_committed_connection_changed');
+      expect(annexControl.request).toHaveBeenCalledOnce();
+      expect(https.request).not.toHaveBeenCalled();
+    });
+
+    it('#4059 reads compatible known controls from a newer host without exposing its unknown controls', async () => {
+      const view = { version: 1, revision: 'a'.repeat(64), richChatContent: { stored: false, effective: false, source: 'saved' }, startup: { safeMode: false }, catalog: [{ key: 'newer.control', revision: 'a'.repeat(64) }] };
+      vi.mocked(annexControl.request).mockResolvedValueOnce({ status: 200, headers: {}, body: Buffer.from(JSON.stringify(view)) });
+      expect(await annexClient.requestAppSettings(fingerprint)).toEqual({ ...view, catalog: [] });
     });
 
     it('#4005 refuses unsupported or malformed app settings without falling back locally', async () => {

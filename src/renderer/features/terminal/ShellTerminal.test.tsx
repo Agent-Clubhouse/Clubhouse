@@ -745,4 +745,33 @@ describe('ShellTerminal', () => {
       expect(rafQueue.length).toBe(queueLengthAfterMount);
     });
   });
+  describe('file drops (#4081)', () => {
+    const fileDrop = () => ({ dataTransfer: { types: ['Files'], files: [new File(['inert'], 'selected file.txt')] } });
+    it('refuses remote drops with feedback and sends no input to either terminal', () => {
+      window.clubhouse.getPathForFile = vi.fn(() => '/controller/private/selected file.txt');
+      const io = { ...window.clubhouse.pty, write: vi.fn() };
+      const view = render(<ShellTerminal sessionId="remote-shell" io={io} />);
+      fireEvent.drop(view.getByTestId('shell-terminal'), fileDrop());
+      expect(view.getByRole('status')).toHaveTextContent('File drop is not supported on remote agents');
+      expect(io.write).not.toHaveBeenCalled();
+      expect(window.clubhouse.pty.write).not.toHaveBeenCalled();
+    });
+    it('preserves the existing local quoted path insertion without a submit', () => {
+      window.clubhouse.getPathForFile = vi.fn(() => '/controller/private/selected file.txt');
+      const view = render(<ShellTerminal sessionId="local-shell" />);
+      fireEvent.drop(view.getByTestId('shell-terminal'), fileDrop());
+      expect(window.clubhouse.pty.write).toHaveBeenCalledExactlyOnceWith('local-shell', "'/controller/private/selected file.txt'");
+      expect(view.queryByRole('status')).toBeNull();
+    });
+    it('uses the current IO after a local-to-remote switch with the same session ID', () => {
+      window.clubhouse.getPathForFile = vi.fn(() => '/controller/private/file.txt');
+      const view = render(<ShellTerminal sessionId="same-shell" />);
+      const io = { ...window.clubhouse.pty, write: vi.fn() };
+      view.rerender(<ShellTerminal sessionId="same-shell" io={io} />);
+      fireEvent.drop(view.getByTestId('shell-terminal'), fileDrop());
+      expect(io.write).not.toHaveBeenCalled(); expect(window.clubhouse.pty.write).not.toHaveBeenCalled();
+      expect(view.getByRole('status')).toBeInTheDocument();
+    });
+  });
+
 });

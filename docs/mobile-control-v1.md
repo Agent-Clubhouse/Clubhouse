@@ -1756,6 +1756,31 @@ atomic replacement. Another computer's selected settings are never written to
 this computer's local stores. A missing reply has an uncertain outcome: GET once
 to read back, and never resubmit the mutation automatically.
 
+Errors before a completed operation are HTTP 400 `invalid_settings`, HTTP 403
+`authorization_changed`, HTTP 409 `settings_changed`, `settings_unreadable` or
+`setting_unavailable`, and HTTP 500 `settings_write_failed` for an unconfirmed
+failure. Each retains the ordinary host validation and consent gates. When a
+completed operation loses its original pairing, server generation or request
+connection before its reply, the host returns HTTP 409
+`{error:"settings_committed_connection_changed", committed:true}` if it can still
+reply. This body contains no settings catalog. The change and its runtime effects
+stand; perform a GET when reachable to inspect the current state, never retry the
+mutation automatically. A closed transport can lose any reply, so a missing reply
+still proves neither success nor refusal.
+
+Local and remote Annex changes share the same queue, including their runtime
+reconciliation; the preceding state is captured only when a change enters that
+queue. A queued remote change must still pass its original revision and pairing
+checks at persistence. Annex reset/disconnect and the existing verified
+scope-change path join the same queue.
+
+Newer hosts may add catalog keys. Desktop clients discard unknown rows, retaining
+validated known rows and the legacy rich-content view; malformed known rows or
+out-of-bounds result/runtime metadata still refuse the read. Each GET shares one
+read of its persisted primary sources and encrypted recipient file, while every
+commit fence uses a fresh read. Flag rows state when existing host views may need
+reopening or restart to reflect a saved remote choice.
+
 The catalog includes the local Chat/rich-content/layout/gradient controls,
 locally offered experimental flags (only when this host build is eligible),
 the local composite Annex Network switch, scope/handoff switches and editable name,

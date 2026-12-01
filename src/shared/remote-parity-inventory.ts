@@ -477,6 +477,7 @@ export const REMOTE_PARITY_INVENTORY: Readonly<Record<string, ParityEntry>> = {
   "annex:read-diagnostic-status": legacy,
   "annex:read-peer-diagnostic-status": legacy,
   // ANNEX_CLIENT
+  "annex-client:update-recovery": {"kind":"remote","equivalent":{"route":{"method":"GET","path":"/api/v1/annex/update-recovery"}},"reason":"Host update recovery route (#4056)."},
   "annex-client:marketplace": legacy,
   "annex-client:get-app-settings": legacy,
   "annex-client:patch-app-settings": legacy,

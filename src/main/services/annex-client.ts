@@ -6,7 +6,7 @@ import { isAgentRuntimeInfo, isRuntimeSwitchResult, type AgentRuntimeInfo, type 
 import { flushPeerObservations } from './annex-peer-store';
 import { DESKTOP_REMOTE_COMMANDS } from '../../shared/desktop-mobile-commands';
 import type { RemoteMarketplaceCatalog, RemoteMarketplaceIntent, RemoteMarketplaceOperation } from '../../shared/annex-marketplace';
-import { isRemoteAppSettings, type RemoteAppSettings, type RemoteAppSettingsPatch } from '../../shared/remote-app-settings';
+import { parseRemoteAppSettings, type RemoteAppSettings, type RemoteAppSettingsPatch } from '../../shared/remote-app-settings';
 import { isHostAvailability, type HostAvailability, type HostAvailabilityChange, type HostAvailabilityResult } from '../../shared/host-availability';
 import { receiveRemoteReorder, retireRemoteReorders } from './remote-reorder-commands';
 import { receiveRemoteShellReply, retireRemoteShellRequests } from './remote-shell-commands';
@@ -3058,6 +3058,7 @@ export async function requestDirectCallReceipt(machine: string, query: import('.
 export async function requestAgentProjectCatalog(machine: string, query: import('./annex-agent-calls').ProjectCatalogQuery,
   options: { signal: AbortSignal; maxResponseBytes: number }): Promise<{ status: number; body: unknown }> {
   const params = new URLSearchParams({ callerId: query.callerId, sender: query.epoch.sender, receiver: query.epoch.receiver });
+  if (query.followUp) { params.set('operationId', query.followUp.operationId); params.set('requestId', query.followUp.requestId); }
   const response = await requestSatelliteRaw(machine, { method: 'GET', path: `/api/v1/network/agent-project-catalog?${params}`,
     timeoutMs: 10_000, signal: options.signal, maxResponseBytes: Math.min(options.maxResponseBytes, 512 * 1024) });
   return { status: response.status, body: JSON.parse(response.body.toString('utf8')) };
@@ -3622,9 +3623,17 @@ export async function requestAppSettings(fingerprint: string, patch?: RemoteAppS
     method: patch ? 'PATCH' : 'GET', path: '/api/v1/app/settings', timeoutMs: 15_000, maxResponseBytes: 16 * 1024, signal,
     ...(patch && { body: JSON.stringify(patch), headers: { 'content-type': 'application/json' } }),
   });
-  if (response.status !== 200) throw new Error(response.status === 404 ? 'app_settings_not_supported' : response.status === 409 ? 'app_settings_changed' : 'app_settings_unconfirmed');
-  const body = JSON.parse(response.body.toString('utf8')) as RemoteAppSettings;
-  if (!isRemoteAppSettings(body)) throw new Error('app_settings_unconfirmed');
+  if (response.status !== 200) {
+    if (response.status === 409) {
+      let code: unknown;
+      try { code = JSON.parse(response.body.toString('utf8'))?.error; }
+      catch { /* telemetry-exempt: a malformed error body is an unconfirmed settings result. */ }
+      throw new Error(code === 'settings_committed_connection_changed' ? 'app_settings_committed_connection_changed' : 'app_settings_changed');
+    }
+    throw new Error(response.status === 404 ? 'app_settings_not_supported' : 'app_settings_unconfirmed');
+  }
+  const body = parseRemoteAppSettings(JSON.parse(response.body.toString('utf8')));
+  if (!body) throw new Error('app_settings_unconfirmed');
   return body;
 }
 
