@@ -401,6 +401,7 @@ export const REMOTE_PARITY_INVENTORY: Readonly<Record<string, ParityEntry>> = {
   "plugin:cleanup-project-injections": legacy,
   "plugin:list-project-injections": legacy,
   "plugin:list-orphaned-plugin-ids": legacy,
+  "goobers:settings-changed": {"kind":"host-only","reason":"Main-to-window event that reloads a window's Goobers settings after a paired computer saved one; it is not a request."},
   "plugin:setting-synced": {"kind":"host-only","reason":"Main-to-window event that refreshes an in-memory plugin setting after a paired computer saved it; it is not a request."},
   // LOG
   "log:get-settings": legacy,

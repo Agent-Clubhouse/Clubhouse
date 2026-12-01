@@ -28,7 +28,10 @@ export function parseFolderSettingChange(raw: unknown): FolderSettingRequest {
  * The host's own check of a typed path. Nothing is read from the controller; the answer depends
  * only on this computer's filesystem. Returns the normalized absolute path to save.
  */
-export async function validateHostFolder(typed: string): Promise<string> {
+export async function validateHostFolder(typed: string, platform: NodeJS.Platform = process.platform): Promise<string> {
+  // On Windows a path that starts with two separators is a UNC or device path (\\server\share, \\?\, \\.\).
+  // Resolving one can open an outbound SMB connection, so it is refused before any filesystem call.
+  if (platform === 'win32' && /^[\\/]{2}/.test(typed)) return fail('path_invalid');
   if (!typed || typed.length > LIMIT.pathChars || hasControlCharacter(typed) || !path.isAbsolute(typed)) return fail('path_invalid');
   const resolved = path.resolve(typed);
   let real: string;
@@ -53,7 +56,7 @@ const defaults = {
   readSettings: (scope: string, pluginId: string) => readPluginStorage({ pluginId: '_system', scope: 'global', key: settingsStorageKey(scope, pluginId) }),
   writeSettings: (scope: string, pluginId: string, value: Record<string, unknown>) =>
     writePluginStorage({ pluginId: '_system', scope: 'global', key: settingsStorageKey(scope, pluginId), value }),
-  validatePath: validateHostFolder,
+  validatePath: (typed: string) => validateHostFolder(typed),
 };
 export type FolderSettingHostDeps = typeof defaults;
 type State = { value: string; revision: string; label: string; scope: string; description?: string; check?: FolderSettingRow['check']; stored?: Record<string, unknown> };

@@ -26,6 +26,13 @@ describe('validateHostFolder', () => {
   });
 });
 
+describe('validateHostFolder on Windows', () => {
+  // These shapes would reach a network share if resolved; the rule applies before any filesystem call.
+  it.each(['\\\\server\\share', '//server/share', '\\\\?\\C:\\x', '\\\\.\\pipe\\x', '\\/host/share'])('refuses %s', async typed => {
+    await expect(validateHostFolder(typed, 'win32')).rejects.toThrow('folder_setting_path_invalid');
+  });
+});
+
 describe('parseFolderSettingChange', () => {
   const target: FolderSettingTarget = { kind: 'goobers.instanceRoot' };
   it('accepts only the four typed fields', () => {

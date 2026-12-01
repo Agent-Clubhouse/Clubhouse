@@ -36,6 +36,7 @@ import { useSessionSettingsStore } from './stores/sessionSettingsStore';
 import { initAnnexListener } from './stores/annexStore';
 import { initAnnexClientListener } from './stores/annexClientStore';
 import { initPluginSettingSyncListener } from './plugins/plugin-setting-sync';
+import { initGoobersSettingsSyncListener } from './stores/goobersSettingsStore';
 import { useLockStore } from './stores/lockStore';
 import { initMcpBindingListener, useMcpBindingStore } from './stores/mcpBindingStore';
 import { initChatEventListener } from './stores/chatStore';
@@ -943,6 +944,7 @@ export function initAppEventBridge(): () => void {
   cleanups.push(initAnnexListener());
   cleanups.push(initAnnexClientListener());
   cleanups.push(initPluginSettingSyncListener());
+  cleanups.push(initGoobersSettingsSyncListener());
   cleanups.push(initAnnexLockStateListener());
 
   // MCP binding listener — load initial bindings and subscribe to changes

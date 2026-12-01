@@ -898,6 +898,8 @@ export const IPC = {
     STATE_CHANGED: 'goobers:state-changed',
     /** Main → renderer broadcast: targeted cache invalidation. */
     DATA_INVALIDATED: 'goobers:data-invalidated',
+    /** Main → renderer broadcast: the saved Goobers settings changed outside a window (a paired computer saved one). */
+    SETTINGS_CHANGED: 'goobers:settings-changed',
   },
   TELEMETRY: {
     /** Renderer → main, fire-and-forget: a batch of renderer telemetry items. */

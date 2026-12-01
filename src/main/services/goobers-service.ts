@@ -335,6 +335,9 @@ export class GoobersService {
     await this.settings.saveSettings(next);
     if (isSettingsKey('goobers')) settingsChanged('goobers');
     this.onSettingsChanged(next);
+    // A window's settings store holds the whole snapshot and saves all of it on its next change,
+    // so it must reload this one now or it would write the old root back.
+    broadcastToAllWindows(IPC.GOOBERS.SETTINGS_CHANGED);
   }
 
   /** `win32` is never activated (spec §7.8). Handlers must check this and
