@@ -49,6 +49,7 @@ vi.mock('../services/annex-client', () => ({
   requestPtyBuffer: vi.fn(async () => ''),
   requestPtyBufferSnapshot: vi.fn().mockResolvedValue({ data: '', seq: 0 }),
   resizeRemoteBuffer: vi.fn(),
+  requestOperationReceipt: vi.fn(async () => ({ ok: true })),
   requestGitOperation: vi.fn(async () => ({})),
   requestSessionList: vi.fn(async () => []),
   requestSessionTranscript: vi.fn(async () => ({})),
@@ -110,6 +111,12 @@ describe('annex-client-handlers', () => {
     const handler = handlers.get(IPC.ANNEX_CLIENT.GET_DISCOVERED)!;
     handler({});
     expect(annexClient.getDiscoveredServices).toHaveBeenCalled();
+  });
+
+  it('OPERATION_RECEIPT forwards only the original host and allocated handle', async () => {
+    const handler = handlers.get(IPC.ANNEX_CLIENT.OPERATION_RECEIPT)!;
+    expect(await handler({}, 'original-host', 'intent')).toEqual({ ok: true });
+    expect(annexClient.requestOperationReceipt).toHaveBeenCalledExactlyOnceWith('original-host', 'intent');
   });
 
   it('AGENT_DELETE_DURABLE passes the helper choice to the satellite (#3199)', async () => {

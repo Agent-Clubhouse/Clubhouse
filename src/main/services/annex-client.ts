@@ -3331,12 +3331,16 @@ async function postMobileCommand(fingerprint: string, command: Record<string, un
 const operationClient = new AnnexOperationClient({
   trust: controllerReadTrust,
   request: async (host, method, path, body) => {
-    const response = await requestSatelliteRaw(host, { method, path, timeoutMs: 10_000, maxResponseBytes: 128 * 1024,
-      ...(body && { body: JSON.stringify(body), headers: { 'content-type': 'application/json' } }) });
-    let parsed: unknown;
-    try { parsed = JSON.parse(response.body.toString('utf8')); }
-    catch { throw new Error('Incomplete operation response'); /* telemetry-exempt: receipt client reports not-sent/unknown at the dispatch boundary. */ }
-    return { status: response.status, body: parsed };
+    const deadline = new AbortController();
+    const timer = setTimeout(() => deadline.abort(), 10_000);
+    try {
+      const response = await requestSatelliteRaw(host, { method, path, timeoutMs: 10_000, signal: deadline.signal, maxResponseBytes: 128 * 1024,
+        ...(body && { body: JSON.stringify(body), headers: { 'content-type': 'application/json' } }) });
+      let parsed: unknown;
+      try { parsed = JSON.parse(response.body.toString('utf8')); }
+      catch { throw new Error('Incomplete operation response'); /* telemetry-exempt: receipt client reports not-sent/unknown at the dispatch boundary. */ }
+      return { status: response.status, body: parsed };
+    } finally { clearTimeout(timer); }
   },
 });
 

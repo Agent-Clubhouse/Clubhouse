@@ -7,6 +7,7 @@ interface Attempt {
   id: string; host: string; trust: string; hash: string; key: string; createdAt: number;
   claim?: OperationReceiptClaim; legacy: boolean; sent: boolean; uncertain: boolean;
   state: 'not-sent' | 'pending' | 'unknown';
+  resolved?: boolean;
   sending?: Promise<unknown>;
 }
 interface Dependencies {
@@ -32,7 +33,12 @@ export class AnnexOperationClient {
     operationReceipt: { id: attempt.id, host: attempt.host, state, lookup } };
   }
   private terminal(attempt: Attempt, response: OperationReply): unknown {
+    if (response.status >= 200 && response.status < 300) {
+      if (response.status === 202 || !response.body || typeof response.body !== 'object'
+        || typeof (response.body as { ok?: unknown }).ok !== 'boolean') throw new Error('Invalid terminal operation result');
+    }
     this.intents.delete(attempt.key);
+    attempt.resolved = true;
     if (response.status >= 200 && response.status < 300) return response.body;
     throw new TerminalHttpError(`HTTP ${response.status}: ${JSON.stringify(response.body).slice(0, 200)}`);
   }
@@ -45,7 +51,7 @@ export class AnnexOperationClient {
     const previous = this.intents.get(key);
     if (previous) return previous.sending ?? this.outcome(previous);
     for (const [id, attempt] of this.attempts) {
-      if (!attempt.uncertain && !attempt.sending && this.now() - attempt.createdAt >= RETENTION_MS) this.attempts.delete(id);
+      if ((!attempt.uncertain || attempt.resolved) && !attempt.sending && this.now() - attempt.createdAt >= RETENTION_MS) this.attempts.delete(id);
     }
     if (this.attempts.size >= MAX_ATTEMPTS) throw new Error('Not sent. Operation receipt capacity is full.');
     // Allocate the handle under the selected host/intent before the first network request.
@@ -73,8 +79,8 @@ export class AnnexOperationClient {
       const response = await this.deps.request(attempt.host, 'POST', path,
         attempt.claim ? { ...body, [OPERATION_RECEIPT_FIELD]: attempt.claim } : body);
       if (!this.current(attempt)) throw new Error('Original pairing changed');
-      if (response.status === 202 && attempt.claim) {
-        if (!isOperationReceipt(response.body, attempt.claim, attempt.hash)) throw new Error('Invalid operation receipt');
+      if (response.status === 202) {
+        if (!attempt.claim || !isOperationReceipt(response.body, attempt.claim, attempt.hash)) throw new Error('Invalid operation receipt');
         if (response.body.state === 'completed') return this.terminal(attempt, response.body.response!);
         attempt.state = response.body.state;
         attempt.uncertain = true;
@@ -92,7 +98,10 @@ export class AnnexOperationClient {
   async lookup(host: string, id: string): Promise<unknown> {
     const attempt = this.attempts.get(id);
     if (!attempt || attempt.host !== host || !attempt.uncertain) throw new Error('No uncertain operation for this computer and handle.');
-    if (!this.current(attempt)) return this.outcome(attempt, 'Outcome unknown. The original pairing is no longer authorized for lookup.');
+    if (!this.current(attempt)) {
+      attempt.state = 'unknown';
+      return this.outcome(attempt, 'Outcome unknown. The original pairing is no longer authorized for lookup.');
+    }
     if (!attempt.claim) return this.outcome(attempt, 'Outcome unknown. This older computer does not support receipt lookup. Do not submit again.');
     try {
       const query = new URLSearchParams({ epoch: attempt.claim.epoch, intentId: attempt.id, intentHash: attempt.hash });
@@ -105,7 +114,7 @@ export class AnnexOperationClient {
       attempt.state = response.body.state;
       return this.outcome(attempt);
     } catch (error) {
-      if (error instanceof TerminalHttpError) throw error;
+      if (error instanceof TerminalHttpError) return { ok: false, message: `The original operation returned an error. Earlier effects may remain. ${error.message}` };
       attempt.state = 'unknown';
       return this.outcome(attempt);
     }

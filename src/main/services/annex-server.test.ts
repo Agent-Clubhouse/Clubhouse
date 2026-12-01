@@ -1,3 +1,4 @@
+import { operationIntentHash } from './operation-receipts';
 import commandReceiptFixture from '../../../test/fixtures/annex-mobile/command-receipts-v1.json';
 import { localAnnexClientInfo } from './annex-client-info';
 import * as annexStatusModel from './annex-status';
@@ -4556,7 +4557,7 @@ describe('annex-server', () => {
       vi.restoreAllMocks();
     });
 
-    it.each(['root', 'agent'])('#4001 %s refuses a same-pin session pairing replacement during final discovery', async (scope) => {
+    it.each([{ scope: 'root', receipt: false }, { scope: 'agent', receipt: false }, { scope: 'root', receipt: true }, { scope: 'agent', receipt: true }])('#4001 $scope refuses a same-pin session pairing replacement during final discovery (receipt=$receipt)', async ({ scope, receipt }) => {
       const folder = await fsp.mkdtemp(path.join(os.tmpdir(), 'annex-session-git-'));
       try {
         await startServer();
@@ -4590,8 +4591,12 @@ describe('annex-server', () => {
           effects++;
           return { ok: true };
         });
-        const body = scope === 'agent' ? { agentId: 'selected', expectedWorktreePath: folder } : {};
-        expect(await call('POST', `/api/v1/projects/${project.id}/git/push`, phone, body)).toMatchObject({ status: 500, body: { error: 'git_authorization_changed' } });
+        const capabilities = receipt ? await call('GET', '/api/v1/operations/capabilities', phone) : null;
+        const body = { ...(scope === 'agent' ? { agentId: 'selected', expectedWorktreePath: folder } : {}),
+          ...(receipt && { _operationReceipt: { version: 1, epoch: capabilities!.body.epoch, intentId: '00000000-0000-4000-8000-000000000001' } }) };
+        expect(await call('POST', `/api/v1/projects/${project.id}/git/push`, phone, body)).toMatchObject(receipt
+          ? { status: 403, body: { error: 'authorization_revoked' } }
+          : { status: 500, body: { error: 'git_authorization_changed' } });
         expect(replacements).toBe(1);
         expect(effects).toBe(0);
       } finally { await fsp.rm(folder, { recursive: true, force: true }); }
@@ -9176,6 +9181,88 @@ describe('annex-server', () => {
       const res = await request(port, 'POST', '/api/v1/projects/p1/agents/durable', {}, authHeaders(token));
       expect(res.status).toBe(400);
     }, 10_000);
+
+    describe('REST-20 Git/delete operation receipts', () => {
+      const id = '00000000-0000-4000-8000-000000000001';
+      const claimFor = async (port: number) => ({ version: 1, intentId: id,
+        epoch: JSON.parse((await request(port, 'GET', '/api/v1/operations/capabilities')).body).epoch });
+      const lookupPath = (epoch: string, hash: string) => `/api/v1/operations/receipt?${new URLSearchParams({ epoch, intentId: id, intentHash: hash })}`;
+
+      it('keeps opt-in quick and legacy delete responses raw and honors the existing helper refusal', async () => {
+        vi.mocked(projectStore.list).mockReturnValue([{ id: 'p', name: 'P', path: '/p' }] as never);
+        const { port } = await startAndPair(), claim = await claimFor(port);
+        const route = '/api/v1/projects/p/agents/a/delete';
+        const refusal = { ok: false, message: 'Choose helpers', needsHelperChoice: { helpers: [{ id: 'h', name: 'Helper' }] } };
+        vi.mocked(deleteAgent).mockResolvedValue(refusal);
+        const old = await request(port, 'POST', route, { mode: 'force' });
+        const opted = await request(port, 'POST', route, { mode: 'force', _operationReceipt: claim });
+        expect(JSON.parse(old.body)).toEqual(refusal); expect(JSON.parse(opted.body)).toEqual(refusal);
+        expect(old.status).toBe(200); expect(opted.status).toBe(200);
+        expect(deleteAgent).toHaveBeenCalledTimes(2);
+      });
+
+      it('retains a delayed deletion through agent/project removal and hides it from a replacement pairing', async () => {
+        vi.mocked(projectStore.list).mockReturnValue([{ id: 'p', name: 'P', path: '/p' }] as never);
+        let finish!: (result: import('../../shared/types').AgentDeleteResult) => void;
+        vi.mocked(deleteAgent).mockImplementation(() => new Promise(resolve => { finish = resolve; }));
+        const { port } = await startAndPair(), claim = await claimFor(port);
+        const route = '/api/v1/projects/p/agents/a/delete', body = { mode: 'force', helpers: 'keep', _operationReceipt: claim };
+        const pending = await request(port, 'POST', route, body);
+        expect(pending.status).toBe(202); expect(JSON.parse(pending.body)).toMatchObject({ state: 'pending', intentId: id });
+        const query = lookupPath(claim.epoch, operationIntentHash(route, body));
+        expect(JSON.parse((await request(port, 'GET', query)).body)).toMatchObject({ state: 'pending' });
+        const terminal = { ok: true, deleted: true, message: 'Deleted' };
+        vi.mocked(agentConfigModule.listDurable).mockResolvedValue([]);
+        vi.mocked(projectStore.list).mockReturnValue([]);
+        finish(terminal);
+        await vi.waitFor(async () => expect(JSON.parse((await request(port, 'GET', query)).body)).toMatchObject({ state: 'completed', response: { status: 200, body: terminal } }));
+        expect(deleteAgent).toHaveBeenCalledExactlyOnceWith('/p', 'a', { mode: 'force', helpers: 'keep' });
+        vi.mocked(annexPeers.getPeer).mockReturnValue({ ...TEST_CONTROLLER, pairedAt: '2026-11-30T01:00:00Z' });
+        const rePaired = await request(port, 'GET', query);
+        expect(rePaired.status).toBe(404); expect(JSON.parse(rePaired.body)).toEqual({ error: 'operation_receipt_unknown' });
+        expect(deleteAgent).toHaveBeenCalledOnce();
+      });
+
+      it('deduplicates selected-worktree Git intents and reconciles status using only GET', async () => {
+        const folder = await fsp.mkdtemp(path.join(os.tmpdir(), 'receipt-selected-git-'));
+        try {
+          vi.mocked(projectStore.list).mockReturnValue([{ id: 'p', name: 'P', path: '/root' }] as never);
+          vi.mocked(agentConfigModule.listDurable).mockResolvedValue([{ id: 'selected', worktreePath: folder }] as never);
+          vi.spyOn(gitService, 'listWorktrees').mockResolvedValue([{ path: folder }] as never);
+          let finish!: (result: { ok: boolean }) => void;
+          const stage = vi.spyOn(gitService, 'stage').mockImplementation(() => new Promise(resolve => { finish = resolve; }));
+          const { port } = await startAndPair(), claim = await claimFor(port);
+          const route = '/api/v1/projects/p/git/stage';
+          const body = { agentId: 'selected', expectedWorktreePath: folder, path: 'same.txt', _operationReceipt: claim };
+          expect((await request(port, 'POST', route, body)).status).toBe(202);
+          expect((await request(port, 'POST', route, body)).status).toBe(202);
+          expect((await request(port, 'POST', route, { ...body, path: 'different.txt' })).status).toBe(409);
+          expect(stage).toHaveBeenCalledExactlyOnceWith(folder, 'same.txt');
+          finish({ ok: true });
+          const query = lookupPath(claim.epoch, operationIntentHash(route, body));
+          await vi.waitFor(async () => expect(JSON.parse((await request(port, 'GET', query)).body)).toMatchObject({ state: 'completed', response: { body: { ok: true } } }));
+          expect(stage).toHaveBeenCalledOnce();
+          expect((await request(port, 'GET', lookupPath(claim.epoch, operationIntentHash(route, { ...body, agentId: 'other' })))).status).toBe(404);
+          expect((await request(port, 'GET', `${query}&epoch=${claim.epoch}`)).status).toBe(400);
+        } finally { await fsp.rm(folder, { recursive: true, force: true }); }
+      });
+
+      it('refuses stale epochs before the delete effect and a re-pair during Git discovery before any effect', async () => {
+        vi.mocked(projectStore.list).mockReturnValue([{ id: 'p', name: 'P', path: '/p' }] as never);
+        const { port } = await startAndPair(), claim = await claimFor(port);
+        expect((await request(port, 'POST', '/api/v1/projects/p/agents/a/delete', { mode: 'force', _operationReceipt: { ...claim, epoch: 'old-epoch' } })).status).toBe(409);
+        expect(deleteAgent).not.toHaveBeenCalled();
+        let calls = 0;
+        vi.mocked(projectStore.list).mockImplementation(() => {
+          if (++calls === 2) vi.mocked(annexPeers.getPeer).mockReturnValue({ ...TEST_CONTROLLER, pairedAt: 'new-session' });
+          return [{ id: 'p', name: 'P', path: '/p' }] as never;
+        });
+        const stage = vi.spyOn(gitService, 'stage').mockResolvedValue({ ok: true });
+        const refused = await request(port, 'POST', '/api/v1/projects/p/git/stage', { path: 'x', _operationReceipt: claim });
+        expect([403, 500]).toContain(refused.status);
+        expect(stage).not.toHaveBeenCalled();
+      });
+    });
 
     it('POST /api/v1/projects/:id/agents/:agentId/delete deletes through the delete service, force by default', async () => {
       vi.mocked(projectStore.list).mockReturnValue([

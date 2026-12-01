@@ -44,7 +44,7 @@ export class OperationReceipts {
     }
     return { status: 200, body: this.receipt(id!, entry) };
   }
-  async execute(owner: string, claim: unknown, hash: string, run: () => Promise<OperationReply>): Promise<OperationReply> {
+  async execute(owner: string, claim: unknown, hash: string, run: () => Promise<OperationReply>, track?: (work: Promise<void>) => void): Promise<OperationReply> {
     const input = claim as OperationReceiptClaim | null;
     if (!input || typeof input !== 'object' || input.version !== 1 || typeof input.intentId !== 'string'
       || !/^[0-9a-f-]{36}$/i.test(input.intentId) || typeof input.epoch !== 'string'
@@ -66,6 +66,7 @@ export class OperationReceipts {
         if (Buffer.byteLength(encoded) <= MAX_RESULT_BYTES) admitted.response = JSON.parse(encoded) as OperationReply;
       }).catch(() => { /* telemetry-exempt: an exceptional/partial effect is retained as unknown, never replayed. */ })
         .finally(() => { admitted.settled = true; });
+      track?.(admitted.finished);
     }
     let timer: ReturnType<typeof setTimeout> | undefined;
     await Promise.race([entry.finished, new Promise<void>(resolve => { timer = setTimeout(resolve, this.limits.waitMs); })]);

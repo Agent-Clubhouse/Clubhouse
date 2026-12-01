@@ -8,11 +8,11 @@ export function useOperationReceipt(scope: string) {
   if (identity.current.scope !== scope) identity.current = { scope };
   const live = useRef(false);
   useEffect(() => { live.current = true; return () => { live.current = false; }; }, []);
-  const attempt = useRef<{ identity: object; pending?: OperationOutcome; busy: boolean; terminal?: (value: any) => void } | null>(null);
+  const attempt = useRef<{ identity: object; pending?: OperationOutcome; busy: boolean; terminal?: (value: unknown) => void } | null>(null);
   const [view, setView] = useState<{ identity: object; message: string; pending?: OperationOutcome; busy: boolean } | null>(null);
   const shown = view?.identity === identity.current ? view : null;
   const current = (token: object) => live.current && identity.current === token;
-  const apply = (value: unknown, token: object, terminal?: (value: any) => void) => {
+  const apply = (value: unknown, token: object, terminal?: (value: unknown) => void) => {
     if (!current(token)) return;
     if (isOperationOutcome(value)) {
       const pending = value.operationReceipt.state === 'not-sent' ? undefined : value;
@@ -25,12 +25,16 @@ export function useOperationReceipt(scope: string) {
       terminal?.(value);
     }
   };
-  const run = async (send: () => Promise<unknown>, terminal?: (value: any) => void) => {
+  const run = async <T>(send: (current: () => boolean) => Promise<T>, terminal?: (value: T) => void) => {
     const token = identity.current;
     if (attempt.current?.identity === token && (attempt.current.busy || attempt.current.pending)) return;
     attempt.current = { identity: token, busy: true };
     setView({ identity: token, message: '', busy: true });
-    try { apply(await send(), token, terminal); }
+    try {
+      const value = await send(() => current(token));
+      apply(value, token, terminal ? (result) => terminal(result as T) : undefined);
+      return value;
+    }
     catch (error) {
       // telemetry-exempt: the action error is displayed at its originating control.
       if (!current(token)) return;

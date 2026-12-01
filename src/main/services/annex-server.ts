@@ -3522,8 +3522,8 @@ async function handleGitCommitDiffRoute(ctx: AnnexRouteContext, match: RegExpMat
 
 /** Captured before discovery/body I/O; session-only pairings use the same effective authorizer. */
 function operationOwner(ctx: AnnexRouteContext): string | undefined {
-  const pairing = commandPairing(ctx);
-  return pairing ? JSON.stringify([ctx.principal.fingerprint, pairing]) : undefined;
+  const auth = ctx.reauthorize();
+  return isRefusal(auth) ? undefined : JSON.stringify([ctx.principal.fingerprint, ctx.principal.pin, annexPeers.trustOf(auth.peer), auth.peer.kind]);
 }
 
 async function handleOperationCapabilitiesRoute(ctx: AnnexRouteContext): Promise<void> {
@@ -3549,9 +3549,9 @@ async function replyToOperation(ctx: AnnexRouteContext, body: Record<string, unk
   const current = () => !!owner && operationOwner(ctx) === owner && reverseRequestLive(ctx.req);
   const guarded = async () => current() ? run() : { status: 403, body: { error: 'authorization_revoked' } };
   const reply = body[OPERATION_RECEIPT_FIELD] === undefined ? await guarded()
-    : owner ? await operationReceipts.execute(owner, body[OPERATION_RECEIPT_FIELD], operationIntentHash(ctx.url.split('?')[0], body), guarded)
+    : owner ? await operationReceipts.execute(owner, body[OPERATION_RECEIPT_FIELD], operationIntentHash(ctx.url.split('?')[0], body), guarded, work => ctx.trackOperation?.(work))
       : { status: 403, body: { error: 'authorization_revoked' } };
-  if (!current()) { sendJson(ctx.res, 403, { error: 'authorization_revoked' }); return; }
+  if (body[OPERATION_RECEIPT_FIELD] !== undefined && !current()) { sendJson(ctx.res, 403, { error: 'authorization_revoked' }); return; }
   ctx.res.setHeader('Cache-Control', 'no-store');
   sendJson(ctx.res, reply.status, reply.body);
 }
@@ -3603,44 +3603,44 @@ async function handleGitOperationRoute(ctx: AnnexRouteContext, match: RegExpMatc
     const cwd = await selectedGitCwd(ctx, project, body);
     if (!cwd) return;
     await replyToOperation(ctx, body, owner, async () => {
-    try {
-      const registration = typeof body.agentId === 'string' ? agentRegistry.get(body.agentId) : undefined;
-      const selectionCurrent = () => authority() && agentConfig.agentConfigGeneration() === originalConfigGeneration
-        && (typeof body.agentId !== 'string' || agentRegistry.get(body.agentId) === registration);
-      const beforeEffect = gitEffectFence({ projectPath: project.path, cwd }, selectionCurrent, async () => {
-        const currentProject = await findProjectById(projectId);
-        if (!currentProject || currentProject.path !== project.path) return null;
-        const currentCwd = await resolveGitTarget(currentProject.path, body,
-          async () => {
-            const durable = await agentConfig.listDurable(currentProject.path);
-            const running = [...agentRegistry.getAllRegistrations()].filter(([, r]) => r.projectPath === currentProject.path).map(([id, r]) => ({ id, worktreePath: r.cwd }));
-            return [...durable, ...running.filter((r) => !durable.some((d) => d.id === r.id))];
-          }, () => gitService.listWorktrees(currentProject.path));
-        const finalProject = await findProjectById(projectId);
-        return finalProject?.path === project.path ? { projectPath: finalProject.path, cwd: currentCwd } : null;
-      });
-      await beforeEffect();
-      let result;
-      switch (operation) {
-        case 'discard': result = await gitService.discardFile(cwd, body.path as string, body.isUntracked === true); break;
-        case 'push-branch': result = await gitService.pushUpstream(cwd, beforeEffect); break;
-        case 'open-pull-request': result = await gitService.openPullRequest(cwd, body.url as string, (url) => shell.openExternal(url), beforeEffect); break;
-        case 'stage': result = await gitService.stage(cwd, body.path as string); break;
-        case 'unstage': result = await gitService.unstage(cwd, body.path as string); break;
-        case 'stage-all': result = await gitService.stageAll(cwd); break;
-        case 'unstage-all': result = await gitService.unstageAll(cwd); break;
-        case 'commit': result = await gitService.commit(cwd, body.message as string); break;
-        case 'push': result = await gitService.push(cwd, beforeEffect); break;
-        case 'pull': result = await gitService.pull(cwd, beforeEffect); break;
-        case 'checkout': result = await gitService.checkout(cwd, body.branch as string); break;
-        case 'stash': result = await gitService.stash(cwd); break;
-        case 'stash-pop': result = await gitService.stashPop(cwd); break;
-        default: return { status: 400, body: { error: 'unknown_operation' } };
+      try {
+        const registration = typeof body.agentId === 'string' ? agentRegistry.get(body.agentId) : undefined;
+        const selectionCurrent = () => authority() && agentConfig.agentConfigGeneration() === originalConfigGeneration
+          && (typeof body.agentId !== 'string' || agentRegistry.get(body.agentId) === registration);
+        const beforeEffect = gitEffectFence({ projectPath: project.path, cwd }, selectionCurrent, async () => {
+          const currentProject = await findProjectById(projectId);
+          if (!currentProject || currentProject.path !== project.path) return null;
+          const currentCwd = await resolveGitTarget(currentProject.path, body,
+            async () => {
+              const durable = await agentConfig.listDurable(currentProject.path);
+              const running = [...agentRegistry.getAllRegistrations()].filter(([, r]) => r.projectPath === currentProject.path).map(([id, r]) => ({ id, worktreePath: r.cwd }));
+              return [...durable, ...running.filter((r) => !durable.some((d) => d.id === r.id))];
+            }, () => gitService.listWorktrees(currentProject.path));
+          const finalProject = await findProjectById(projectId);
+          return finalProject?.path === project.path ? { projectPath: finalProject.path, cwd: currentCwd } : null;
+        });
+        await beforeEffect();
+        let result;
+        switch (operation) {
+          case 'discard': result = await gitService.discardFile(cwd, body.path as string, body.isUntracked === true); break;
+          case 'push-branch': result = await gitService.pushUpstream(cwd, beforeEffect); break;
+          case 'open-pull-request': result = await gitService.openPullRequest(cwd, body.url as string, (url) => shell.openExternal(url), beforeEffect); break;
+          case 'stage': result = await gitService.stage(cwd, body.path as string); break;
+          case 'unstage': result = await gitService.unstage(cwd, body.path as string); break;
+          case 'stage-all': result = await gitService.stageAll(cwd); break;
+          case 'unstage-all': result = await gitService.unstageAll(cwd); break;
+          case 'commit': result = await gitService.commit(cwd, body.message as string); break;
+          case 'push': result = await gitService.push(cwd, beforeEffect); break;
+          case 'pull': result = await gitService.pull(cwd, beforeEffect); break;
+          case 'checkout': result = await gitService.checkout(cwd, body.branch as string); break;
+          case 'stash': result = await gitService.stash(cwd); break;
+          case 'stash-pop': result = await gitService.stashPop(cwd); break;
+          default: return { status: 400, body: { error: 'unknown_operation' } };
+        }
+        return { status: 200, body: result };
+      } catch (err) {
+        return { status: 500, body: { error: err instanceof Error ? err.message : 'git_operation_failed' } };
       }
-      return { status: 200, body: result };
-    } catch (err) {
-      return { status: 500, body: { error: err instanceof Error ? err.message : 'git_operation_failed' } };
-    }
     });
   });
 }
@@ -3819,7 +3819,7 @@ async function handleDurableCreationRoute(ctx: AnnexRouteContext, match: RegExpM
 
 async function handleDurableDeleteRoute(ctx: AnnexRouteContext, match: RegExpMatchArray): Promise<void> {
   if (ctx.requireMtls()) return;
-  const owner = operationOwner(ctx);
+  const owner = operationOwner(ctx), generation = serverGeneration, originalServer = tlsServer;
   const projectId = decodeURIComponent(match[1]);
   const agentId = decodeURIComponent(match[2]);
   const project = await findProjectById(projectId);
@@ -3833,20 +3833,21 @@ async function handleDurableDeleteRoute(ctx: AnnexRouteContext, match: RegExpMat
     if (helpers !== undefined && helpers !== 'dispose' && helpers !== 'keep') { sendJson(ctx.res, 400, { error: 'invalid_helpers' }); return; }
     const choice = helpers as HelperDeleteChoice | undefined;
     await replyToOperation(ctx, body, owner, async () => {
-    const latest = await findProjectById(projectId);
-    if (latest?.path !== project.path || operationOwner(ctx) !== owner || !reverseRequestLive(ctx.req)) {
-      return { status: 409, body: { error: 'operation_target_changed' } };
-    }
-    try {
-      // The same service as the local delete (#3199): an orchestrator's helpers
-      // are settled first, and it refuses the same way (a choice to make, the Dispatcher).
-      const result = await deleteAgent(project.path, agentId, { mode, helpers: choice });
-      // Disposed helpers leave every window even when the agent itself stayed.
-      if (result.ok || (result.helpers?.helperIds?.length ?? 0) > 0) broadcastSnapshotRefresh();
-      return { status: 200, body: result };
-    } catch (err) {
-      return { status: 500, body: { error: err instanceof Error ? err.message : 'delete_failed' } };
-    }
+      const latest = await findProjectById(projectId);
+      if (latest?.path !== project.path || serverGeneration !== generation || tlsServer !== originalServer
+        || ctx.res.destroyed || operationOwner(ctx) !== owner || !reverseRequestLive(ctx.req)) {
+        return { status: 409, body: { error: 'operation_target_changed' } };
+      }
+      try {
+        // The same service as the local delete (#3199): an orchestrator's helpers
+        // are settled first, and it refuses the same way (a choice to make, the Dispatcher).
+        const result = await deleteAgent(project.path, agentId, { mode, helpers: choice });
+        // Disposed helpers leave every window even when the agent itself stayed.
+        if (result.ok || (result.helpers?.helperIds?.length ?? 0) > 0) broadcastSnapshotRefresh();
+        return { status: 200, body: result };
+      } catch (err) {
+        return { status: 500, body: { error: err instanceof Error ? err.message : 'delete_failed' } };
+      }
     });
   });
 }
