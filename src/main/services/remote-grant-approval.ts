@@ -66,7 +66,7 @@ export async function authorizeRemoteGrant(input: RemoteGrantInput): Promise<Rem
     kind: 'call', agentId: input.recipient.agentId, agentName: input.callerAddress, projectPath: input.recipient.projectPath,
     actions: [input.action], where: input.recipient.projectPath === '__app__' ? 'the app' : input.recipient.projectPath,
     toolName: input.toolName, details, argumentsText, detail: input.details,
-  }, Date.now(), { context, asks: [{ action: input.action, where: input.recipient.projectPath }], snapshot: identity });
+  }, Date.now(), { context, pendingOwner: `${parseAgentAddress(input.callerAddress).agentId}@${input.machine.toLowerCase()}`, asks: [{ action: input.action, where: input.recipient.projectPath }], snapshot: identity });
   if (!recorded.ok) return refuse('approval_unavailable', 'Too many requests are waiting on this recipient.');
   return { status: 'needs_approval', requestId: recorded.request.requestId, expiresAt: recorded.request.expiresAt };
 }

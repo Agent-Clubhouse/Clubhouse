@@ -30,6 +30,8 @@ type Listener = (change: GrantRequestChange) => void;
 /** Original main-only scope, separate from the model-visible request. */
 export interface CallApprovalScope {
   readonly context: string;
+  /** Main-resolved pending quota owner, independent of the UI placement agent. */
+  readonly pendingOwner?: string;
   readonly asks: readonly { readonly action: GrantAction; readonly where: string }[];
   /** Main-generated operation state, never accepted from a tool caller. */
   readonly snapshot?: unknown;
@@ -113,7 +115,8 @@ export function recordGrantRequest(
   sweep(now);
   // Creates other computers ask for (#3547) have their own cap, so they never crowd out the agent's own requests.
   const remote = !!request.remoteCreateReview;
-  let mine = [...pending.values()].filter((e) => e.request.agentId === request.agentId && !!e.request.remoteCreateReview === remote);
+  const owner = scope?.pendingOwner ?? request.agentId;
+  let mine = [...pending.values()].filter((e) => (e.scope?.pendingOwner ?? e.request.agentId) === owner && !!e.request.remoteCreateReview === remote);
   const existing = mine.find((e) => e.key === key);
   if (existing) {
     if (JSON.stringify(stable(existing.scope)) === JSON.stringify(stable(scope))) return { ok: true, request: existing.request, reused: true };

@@ -35,10 +35,15 @@ const world = vi.hoisted(() => ({
   als: null as unknown as AsyncLocalStorage<{ home: string; fp: string; projects?: Project[] }>,
   fallbackHome: '',
   links: [] as Array<Array<{ machine: string; projectId: string }>>,
+  grantModes: new Map<string, 'allow' | 'ask' | 'refuse'>(),
 }));
 
 vi.mock('electron', () => ({ app: { isPackaged: false, getPath: () => world.als?.getStore()?.home ?? world.fallbackHome } }));
 vi.mock('./log-service', () => ({ appLog: vi.fn() }));
+vi.mock('./clubhouse-mcp/grant-check', () => ({ decideGrant: () => {
+  const outcome = world.grantModes.get(world.als?.getStore()?.fp ?? '') ?? 'refuse';
+  return outcome === 'refuse' ? { outcome, reason: 'no_grant' } : { outcome };
+} }));
 vi.mock('./grant-telemetry', () => ({ recordGrantRequest: vi.fn() }));
 vi.mock('./annex-network-profile', () => ({ annexEphemeralSession: () => false }));
 vi.mock('./annex-identity', () => ({ getIdentity: () => (world.als?.getStore() ? { fingerprint: world.als.getStore()!.fp } : null) }));
@@ -175,7 +180,7 @@ beforeEach(async () => {
   const cache = path.join(process.cwd(), 'node_modules', '.cache');
   await fsp.mkdir(cache, { recursive: true });
   world.fallbackHome = await fsp.mkdtemp(path.join(cache, 'gp-rc-none-'));
-  down.clear(); old.clear(); loseNext.clear(); startedOn.clear(); world.links = [];
+  world.grantModes.clear(); down.clear(); old.clear(); loseNext.clear(); startedOn.clear(); world.links = [];
   A.projects = [{ id: 'proj_a', name: 'App', path: '/a/app', key: 'github.com/org/app', agents: [{ id: 'lead', name: 'lead' }] }];
   B.projects = [
     { id: 'proj_b', name: 'App', path: '/b/app', key: 'github.com/org/app', agents: [{ id: 'builder', name: 'builder' }] },
@@ -204,7 +209,7 @@ const projectGroup = (excluded: string[] = []) => ({
 } as const);
 
 const ask = (from: Machine, to: Machine, name: string, options: Parameters<NonNullable<Machine['remote']>['groupProjectRemoteCreate']['createOn']>[2] = appWide, retryOf?: string) =>
-  as(from, () => from.remote!.groupProjectRemoteCreate.createOn(to.fp, name, options, retryOf));
+  as(from, () => from.remote!.groupProjectRemoteCreate.createOn(to.fp, name, options, retryOf, { kind: 'person' }));
 const retry = (from: Machine, to: Machine, requestId: string) => ask(from, to, '', undefined, requestId);
 const waitingOn = (m: Machine) => as(m, () => m.grants!.listGrantRequests());
 const answersFile = (m: Machine) => path.join(m.home, '.clubhouse-dev', 'group-projects', 'network-create-answers.json');
@@ -512,9 +517,70 @@ describe('creating a group project on another computer (#3547)', { timeout: SIM_
     expect(await as(A, () => A.host!.groupProjectHost.get(id))).toMatchObject({ hostName: 'Studio' });
     // Each computer's answers are its own: C asking with A's id is a new request.
     const fromC = await as(C, () => createLinkFor(C).post(B.fp, GROUP_PROJECT_CREATE_PATH, {
-      v: 1, requestId: asked.requestId, name: 'Shared', scope: { level: 'app' }, membership: { autoJoin: false, includeLinkedComputers: false, excluded: [] },
+      v: 1, requestId: asked.requestId, name: 'Shared', author: { kind: 'person' }, scope: { level: 'app' }, membership: { autoJoin: false, includeLinkedComputers: false, excluded: [] },
     }));
     expect(fromC.body).toMatchObject({ status: 'created' });
+  });
+
+  it('an older sender without an author still needs the host human approval with Dispatcher off', async () => {
+    B.dispatcherOn = false;
+    const asked = await as(A, () => A.remote!.groupProjectRemoteCreate.createOn(B.fp, 'Legacy', { scope: { level: 'app', reach: 'network' } }));
+    expect(asked.status).toBe('waiting');
+    expect(await hosted(B)).toEqual([]);
+    const [request] = await waitingOn(B);
+    expect(request).toMatchObject({ agentId: '__app__', projectPath: '__app__', remoteCreateReview: { name: 'Legacy' } });
+    await as(B, async () => { expect(B.grants!.takeGrantRequest(request.requestId, true)).not.toBeNull(); B.grants!.finishGrantAnswer(request.requestId); });
+    await vi.waitFor(async () => expect(await hosted(B)).toHaveLength(1), SETTLE);
+  });
+
+  it('agent creates use the destination grants and ask there rather than borrowing the source grant', async () => {
+    world.links = [[{ machine: A.fp, projectId: 'proj_a' }, { machine: B.fp, projectId: 'proj_b' }]];
+    world.grantModes.set(A.fp, 'allow');
+    const author = { kind: 'agent' as const, address: `lead@${A.fp}` };
+    const create = (name: string) => as(A, () => A.remote!.groupProjectRemoteCreate.createOn(B.fp, name, projectGroup(), undefined, author));
+    expect(await create('Denied')).toMatchObject({ status: 'refused' });
+    expect(await hosted(B)).toEqual([]);
+    world.grantModes.set(B.fp, 'ask');
+    const asked = await create('Asked');
+    expect(asked.status).toBe('waiting');
+    expect(await hosted(B)).toEqual([]);
+    const [request] = await waitingOn(B);
+    expect(request.details).toContain(author.address);
+    expect(request.actions).toEqual(['group_project.admin']);
+    await as(B, async () => { expect(B.grants!.takeGrantRequest(request.requestId, true)).not.toBeNull(); B.grants!.finishGrantAnswer(request.requestId); });
+    await vi.waitFor(async () => expect(await hosted(B)).toHaveLength(1), SETTLE);
+    expect((await hosted(B))[0].name).toBe('Asked');
+    world.grantModes.set(B.fp, 'allow');
+    expect(await create('Allowed')).toMatchObject({ status: 'created' });
+    expect(await waitingOn(B)).toEqual([]);
+  });
+
+  it('a host grant revoked before the human answer still refuses agent creation', async () => {
+    world.grantModes.set(B.fp, 'ask');
+    const author = { kind: 'agent' as const, address: `lead@${A.fp}` };
+    const asked = await as(A, () => A.remote!.groupProjectRemoteCreate.createOn(B.fp, 'Revoked', appWide, undefined, author));
+    expect(asked.status).toBe('waiting');
+    const [request] = await waitingOn(B);
+    world.grantModes.set(B.fp, 'refuse');
+    await as(B, async () => { expect(B.grants!.takeGrantRequest(request.requestId, true)).not.toBeNull(); B.grants!.finishGrantAnswer(request.requestId); });
+    await vi.waitFor(async () => expect(await as(A, () => A.remote!.groupProjectRemoteCreate.createOn(B.fp, '', undefined, asked.requestId, author))).toMatchObject({ status: 'refused' }), SETTLE);
+    expect(await hosted(B)).toEqual([]);
+  });
+
+  it('a legacy request is declined by the host human rather than treated as a person', async () => {
+    const asked = await as(A, () => A.remote!.groupProjectRemoteCreate.createOn(B.fp, 'Legacy decline', appWide));
+    expect(asked.status).toBe('waiting');
+    const [request] = await waitingOn(B);
+    await as(B, async () => { expect(B.grants!.takeGrantRequest(request.requestId, false)).not.toBeNull(); B.grants!.finishGrantAnswer(request.requestId); });
+    await vi.waitFor(async () => expect(await as(A, () => A.remote!.groupProjectRemoteCreate.createOn(B.fp, '', undefined, asked.requestId))).toMatchObject({ status: 'declined' }), SETTLE);
+    expect(await hosted(B)).toEqual([]);
+  });
+
+  it('refuses an agent author belonging to another authenticated computer', async () => {
+    world.grantModes.set(B.fp, 'allow');
+    const asked = await as(A, () => A.remote!.groupProjectRemoteCreate.createOn(B.fp, 'Forged', projectGroup(), undefined, { kind: 'agent', address: `builder@${C.fp}` }));
+    expect(asked.status).toBe('refused');
+    expect(await hosted(B)).toEqual([]);
   });
 
   it('existing groups are left alone', async () => {

@@ -340,6 +340,32 @@ describe('network group projects across two desktops (#3363)', () => {
     expect(gate).toHaveBeenCalledTimes(calls);
   });
 
+  it('a pending caller does not block unrelated direct or queued writes to the same host', async () => {
+    const id = await sharedProject();
+    await as(A, h => h.groupProjectHost.updateMembership(id, draft => {
+      draft.explicit.push({ address: `builder@${B.fp}`, kind: 'durable', addedAt: 'x' });
+    }));
+    await as(B, h => h.groupProjectHost.syncFrom(A.fp));
+    let approved = false;
+    A.host!.groupProjectHost.setRemoteWriteGate(check => approved ? undefined : ({ status: 'needs_approval', requestId: `review_${check.write.id}`, expiresAt: new Date(Date.now() + 60_000).toISOString() }));
+    const agentPost = (body: string) => as(B, h => h.groupProjectHost.post(id, 'builder', 'work', body, { author: { agentId: 'builder', label: 'Builder' } }));
+    expect((await agentPost('agent first')).pending).toBeDefined();
+    expect((await as(B, h => h.groupProjectHost.post(id, 'user', 'work', 'unrelated direct'))).pending).toBeUndefined();
+    expect((await as(A, h => h.groupProjectHost.readTopic(id, 'work'))).map(message => message.body)).toEqual(['unrelated direct']);
+    down.add('Desk');
+    await agentPost('agent second');
+    await as(B, h => h.groupProjectHost.post(id, 'user', 'work', 'unrelated queued'));
+    down.delete('Desk');
+    await as(B, h => h.groupProjectHost.flushOutbox(A.fp));
+    expect((await as(A, h => h.groupProjectHost.readTopic(id, 'work'))).map(message => message.body)).toEqual(['unrelated direct', 'unrelated queued']);
+    expect(await as(B, h => h.groupProjectHost.get(id))).toMatchObject({ network: { waitingWrites: 2 } });
+    approved = true;
+    await as(B, h => h.groupProjectHost.flushOutbox(A.fp));
+    expect((await as(A, h => h.groupProjectHost.readTopic(id, 'work'))).map(message => message.body)).toEqual(['unrelated direct', 'unrelated queued', 'agent first', 'agent second']);
+    await as(B, h => h.groupProjectHost.flushOutbox(A.fp));
+    expect((await as(A, h => h.groupProjectHost.readTopic(id, 'work')))).toHaveLength(4);
+  });
+
   it('removing the host leaves a read-only copy with a message', async () => {
     const id = await sharedProject();
     await as(A, (h) => h.groupProjectHost.post(id, 'a', 'work', 'kept'));

@@ -53,3 +53,12 @@ describe('recipient-side ordinary Ask first', () => {
     expect(listGrantRequests()).toEqual([]);
   });
 });
+
+it('caps pending asks per remote caller while keeping the shared app placement', async () => {
+  for (let n = 0; n < 3; n++) expect(await authorizeRemoteGrant({ ...input, args: { n } })).toMatchObject({ status: 'needs_approval' });
+  expect(await authorizeRemoteGrant({ ...input, args: { n: 4 } })).toMatchObject({ status: 'refused', code: 'approval_unavailable' });
+  const otherMachine = Array(16).fill('cd').join(':');
+  expect(await authorizeRemoteGrant({ ...input, callerAddress: `other@${otherMachine}`, machine: otherMachine, args: { n: 4 } })).toMatchObject({ status: 'needs_approval' });
+  expect(listGrantRequests()).toHaveLength(4);
+  expect(listGrantRequests().every(request => request.agentId === '__app__')).toBe(true);
+});
