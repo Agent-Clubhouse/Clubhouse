@@ -17,6 +17,8 @@ import * as protectedGit from './read-only-repository-changes';
 import { DeletePatchPreparation } from './delete-patch-preparation';
 import { DeletePatchArtifacts } from './delete-patch-artifacts';
 import { DeletePatchOutcomes } from './delete-patch-outcomes';
+import { prepareDeletePatchCoordinator } from './delete-patch-coordinator';
+import { PatchRemovalProgress, removeOriginalPatchWorktree, selectedPatchRemoval } from './delete-patch-removal';
 const nativeIt = process.platform === 'win32' ? it.skip : it;
 const execute = promisify(execFile);
 async function git(root: string, ...args: string[]): Promise<string> {
@@ -161,4 +163,56 @@ nativeIt('refuses sequence admission when deleting the worktree would remove ano
   await expect(plan.captureSourceSequence(summaries, () => [])).rejects.toThrow('patch_plan_registered_root_in_source');
   expect(await fs.readFile(path.join(nested, '.clubhouse/agents.json'), 'utf8')).toBe('[]');
   expect(await fs.readFile(path.join(worktree, 'tracked.txt'), 'utf8')).toBe('working\n');
+});
+nativeIt('coordinates real host review, independent replay, four retained outputs and primary membership through inert lifecycle effects', async () => {
+  await hostPlan();
+  const helper = path.join(state.base, 'coordinator-helper'); await git(project, 'worktree', 'add', '-b', 'helper', helper, base);
+  await fs.writeFile(path.join(helper, 'tracked.txt'), 'helper working\n');
+  const primary = path.join(project, '.clubhouse/agents.json');
+  const rows = [
+    { id: 'agent', name: 'Agent', createdAt: 'original', color: 'blue', branch: 'agent', branchStartSha: base, worktreePath: worktree },
+    { id: 'helper', name: 'Helper', createdAt: 'original-helper', color: 'blue', branch: 'helper', branchStartSha: base, worktreePath: helper, parentAgentId: 'agent' },
+  ];
+  await fs.writeFile(primary, JSON.stringify(rows));
+  const plan = await prepareHostDeletePatchPlan({ projectId: 'project', agentId: 'agent', helpers: 'dispose', force: false }, current);
+  const retainedRoot = path.join(state.base, 'retained'), owner = { host: 'host', requester: 'desktop', pairing: 'original' };
+  const store = new DeletePatchArtifacts({ root: retainedRoot }); stores.push(store);
+  const batch = await new DeletePatchPreparation({ resolve: plan.resolve, store, artifactRoot: retainedRoot })
+    .prepare(plan.targets, { owner, epoch: 'epoch', id: 'coordinated-intent', current }); handles.push(batch);
+  const retained = await batch.retain('d'.repeat(64)); expect(retained.artifacts).toHaveLength(4);
+  const indices = await Promise.all([worktree, helper].map(async root => { const file = path.resolve(root, await git(root, 'rev-parse', '--git-path', 'index')); return { file, bytes: await fs.readFile(file) }; }));
+  const present = new Set(['agent', 'helper']), events: string[] = [];
+  const coordinator = await prepareDeletePatchCoordinator(plan, batch.summary, retained, { owner, epoch: 'epoch', id: 'coordinated-intent', current }, {
+    current, store,
+    // Metadata-write admission is still an INERT port here. Primary-file reconciliation below is real.
+    metadata: { beforeEffect: () => { current(); }, beforeMembership: () => { current(); }, settle: async target => { events.push(`settled:${target.target.agentId}`); } },
+    run: async target => {
+      const row = rows.find(row => row.id === target.target.agentId)!;
+      const options = selectedPatchRemoval(project, row)!;
+      const progress = new PatchRemovalProgress(options);
+      const outcome = await removeOriginalPatchWorktree(options, { exists: async () => present.has(row.id),
+        gitRemove: async (_original, before) => {
+          before();
+          for (const output of retained.artifacts) expect((await store.status(owner, output.artifact.id, current)).state).toBe('available');
+          events.push(`effect:${row.id}`); present.delete(row.id); // No real Git/worktree removal.
+        }, removeFolder: async () => { throw new Error('unexpected_native_fallback'); } });
+      progress.removed(outcome); expect(outcome.state).toBe('observed');
+      progress.branch({ status: 'kept', reason: 'it has moved since the agent was created' });
+      const scope = target.membership[0], still = progress.stillCurrent(scope); still();
+      const currentRows = JSON.parse(await fs.readFile(primary, 'utf8')); still();
+      if (row.id === 'helper') { const helperRow = currentRows.find((value: { id: string }) => value.id === 'helper'); delete helperRow.worktreePath; helperRow.disposedAt = '2026-12-01T00:00:00.000Z'; }
+      await fs.writeFile(primary, JSON.stringify(row.id === 'agent' ? currentRows.filter((value: { id: string }) => value.id !== 'agent') : currentRows));
+      progress.acknowledged(scope); still(); progress.finished();
+      return { ok: true };
+    },
+  }); handles.push(coordinator);
+  const outcome = await coordinator.execute(); expect(outcome.state).toBe('completed'); expect(outcome.targets.every(value => value.membership === 'observed')).toBe(true);
+  expect(events).toEqual(['effect:helper', 'settled:helper', 'effect:agent', 'settled:agent']);
+  expect(outcome.artifacts.every(value => value.availability === 'available')).toBe(true);
+  expect(() => retained.assertBeforeFirstEffectSync()).toThrow(); // The original whole-plan gate stays retired after own metadata writes.
+  for (const index of indices) expect(await fs.readFile(index.file)).toEqual(index.bytes);
+  expect(await fs.readFile(path.join(worktree, 'tracked.txt'), 'utf8')).toBe('working\n');
+  expect(await fs.readFile(path.join(helper, 'tracked.txt'), 'utf8')).toBe('helper working\n');
+  expect((await coordinator.reconcile()).state).toBe('completed');
+  await expect(coordinator.execute()).rejects.toThrow('admission_refused');
 });
