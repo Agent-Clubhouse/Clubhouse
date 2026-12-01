@@ -74,7 +74,7 @@ vi.mock('./group-project-host', async () =>
 vi.mock('./clubhouse-mcp/tools/annex-network-tools', () => ({
   setAnnexNetworkToolHost: (host: import('./clubhouse-mcp/tools/annex-network-tools').AnnexNetworkToolHost) => { networkToolHost.host = host; },
 }));
-vi.mock('./annex-client', () => ({ scan: vi.fn(), startClient: vi.fn(), stopClient: vi.fn(), connect: vi.fn(), forgetSatellite: vi.fn(), retry: vi.fn() }));
+vi.mock('./annex-client', () => ({ getSatellites: vi.fn(() => []), scan: vi.fn(), startClient: vi.fn(), stopClient: vi.fn(), connect: vi.fn(), forgetSatellite: vi.fn(), retry: vi.fn() }));
 vi.mock('./annex-devices', () => ({ listDevices: () => [], removeDevice: () => false }));
 vi.mock('./annex-chat-content', () => ({ readMobileChatContent: vi.fn() }));
 import { agentFolders } from './agent-runtime/chat-files';
@@ -8533,6 +8533,38 @@ describe('annex-server', () => {
       const [raced, fresh] = sent(live).filter((f) => f.type === 'snapshot');
       expect(raced.payload.lastSeq).toBe(before);
       expect(fresh.payload.lastSeq).toBe(spawned);
+    });
+
+    it('lets a requested refresh replace a delayed raced follow-up without another build', async () => {
+      const live = Object.assign(new EventEmitter(), { readyState: 1, send: vi.fn(), ping: () => {}, close: vi.fn() });
+      annexServer._testing.wsAuthTypes.set(live as never, 'bearer');
+      annexServer._testing.wss!.clients.add(live as never);
+      annexServer._testing.wss!.emit('connection', live);
+      await vi.waitFor(() => expect(live.send).toHaveBeenCalled());
+      live.send.mockClear();
+      vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+      try {
+        let finishRead: (value: unknown) => void = () => {};
+        vi.mocked(pluginStorage.readKey).mockImplementationOnce(() => new Promise((resolve) => { finishRead = resolve; }) as never);
+        annexServer.broadcastSnapshotRefresh();
+        await vi.advanceTimersByTimeAsync(0);
+        _eventReplay.pushEvent('agent:spawned', { id: 'raced' });
+        finishRead(null);
+        await vi.advanceTimersByTimeAsync(0);
+        expect(sent(live).filter((f) => f.type === 'snapshot')).toHaveLength(1);
+
+        // A fresh requested read covers the race, even if it outlasts the old timer.
+        vi.mocked(pluginStorage.readKey).mockImplementationOnce(() => new Promise((resolve) => { finishRead = resolve; }) as never);
+        annexServer.broadcastSnapshotRefresh();
+        await vi.advanceTimersByTimeAsync(300);
+        finishRead(null);
+        await vi.advanceTimersByTimeAsync(0);
+        expect(sent(live).filter((f) => f.type === 'snapshot')).toHaveLength(2);
+        await vi.advanceTimersByTimeAsync(300);
+        expect(sent(live).filter((f) => f.type === 'snapshot')).toHaveLength(2);
+      } finally {
+        vi.useRealTimers();
+      }
     });
 
     it('counts an event type it does not know as a state change', async () => {

@@ -12,7 +12,7 @@ These are display labels, not saved identities. Existing agent IDs, connections,
 
 ## Approvals across computers (#3696)
 
-With no lead elected, a paired desktop network member shows the remote permission requests the host already authorizes it to answer. No lead is elected automatically. When a lead is elected, existing routing remains: the lead sees all remote requests, and other computers see connection requests involving themselves and reviewed deletion or remote-create requests. Local approvals are unchanged.
+Every paired desktop shows the approval rows offered by each connected host, including one-to-one pairings, regardless of lead selection or its local Dispatcher. Only human UI clicks answer; host grants and current-request checks still decide. Updates offer the same restart choices as local approvals.
 
 The host remains authoritative: it checks the authenticated machine, current pairing, request visibility, expiry and offered answer again before consuming a request. The stored request binds the answer to its requesting agent and exact call; the answer cannot supply a different requester. The first answer wins. An exact transport retry returns its cached receipt without applying anything again; a new command answering a consumed request is rejected.
 
@@ -243,3 +243,7 @@ Terminal remote input waits durably while a tracked turn or recently submitted i
 `dispatcher-telemetry.ts` records link state transitions, remote triage, delivery/outcome codes and limit trips. Only bounded state codes are recorded, with no raw or hashed identifiers, names, labels, task text, file content or approval text. Tests cover each state and telemetry-off behavior.
 
 The explicit Annex CI shard list includes `e2e/annex-v2/dispatcher-federation.spec.ts`: two real desktops with fake CLIs cover joining, controller requests and correlated reports, offline delivery, fixed-loop limits, removal, direct authorized-agent news/files and normal Handoff agreements. The lead/follower and Ask-first E2E specs cover lead selection, live chat, manual Take back and machine-labelled approvals, using the same token-free MCP kit. These specs run in CI, never against paid models.
+
+Paired phones also receive one-hop, machine-labelled approval rows from the connected desktop's other hosts. Relay ids are opaque and stable per host/request. The relay validates the exact displayed digest, translates only its transport request id, and forwards through the existing authenticated desktop answer path. The origin rechecks its current request, digest, expiry and first answer. Disconnects remove the relayed rows; received relays are never relayed again. Managing a paired device itself is reviewable, including rename, reconnect and remove.
+
+App-owned requests use agentId and projectPath `__app__`. `places.app` places them on an empty host without a registered project or visible Dispatcher; Needs you shows the same local review controls.
