@@ -450,6 +450,7 @@ import * as annexIdentity from './annex-identity';
 import * as annexTls from './annex-tls';
 import * as networkChannel from './annex-network-channel';
 import * as annexControl from './annex-control';
+import { canonical } from '../../shared/canonical';
 import { annexNetworkProfile } from './annex-network-profile';
 
 /** A positive, minimally encoded certificate serial (first byte 0x01 to 0x7f). See #2992. */
@@ -627,7 +628,7 @@ function authHeaders(token: string): Record<string, string> {
 }
 
 /** Actual catalog owner/primary reader; only metadata and saved policy leaves are inert. */
-async function projectCatalogFixture() {
+async function projectCatalogFixture(machine = TEST_CONTROLLER.fingerprint) {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'catalog-route-'));
   const base = await import('./base-dir');
   vi.spyOn(base, 'getBaseDirPath').mockReturnValue(dir);
@@ -635,16 +636,19 @@ async function projectCatalogFixture() {
   vi.mocked(membership.ownPairing).mockReturnValue({ id: 'catalog-recipient', joinedAt: '2026-01-01T00:00:00.000Z' });
   vi.mocked(annexIdentity.getIdentity).mockReturnValue({ publicKey: 'fixture', privateKey: 'fixture', fingerprint: 'aa:bb:cc', createdAt: '2026-01-01' });
   const lookup = vi.mocked(annexPeers.getPeer).getMockImplementation()!;
-  vi.mocked(annexPeers.getPeer).mockImplementation(fp => { const peer = lookup(fp); return peer ? { ...peer, pairingId: 'catalog-source' } : undefined; });
-  vi.mocked(annexPeers.listPeers).mockImplementation(() => { const peer = annexPeers.getPeer(TEST_CONTROLLER.fingerprint); return peer ? [peer] : []; });
+  vi.mocked(annexPeers.getPeer).mockImplementation(fp => { const peer = lookup(fp === machine ? TEST_CONTROLLER.fingerprint : fp); return peer ? { ...peer, fingerprint: machine, pairingId: 'catalog-source' } : undefined; });
+  vi.mocked(annexTls.extractPeerFingerprint).mockReturnValue(machine);
+  vi.mocked(annexPeers.listPeers).mockImplementation(() => { const peer = annexPeers.getPeer(machine); return peer ? [peer] : []; });
   const row = { id: 'PRIVATE-CATALOG-ID', name: 'PRIVATE-CATALOG-NAME', path: path.join(dir, 'project') };
   fs.mkdirSync(row.path);
   const primary = path.join(dir, 'projects.json');
   fs.writeFileSync(primary, JSON.stringify([row]));
-  let allowed = true;
+  let revision = 'original-grant';
+  let mode: 'allow' | 'off' | 'ask' = 'allow';
   const grants = await import('./agent-grants-store');
-  vi.spyOn(grants, 'getAgentGrantChanges').mockImplementation(address => address === `reader@${TEST_CONTROLLER.fingerprint}`
-    ? { changes: [{ action: 'project.read', target: { kind: 'project', project: { path: row.path } }, mode: allowed ? 'allow' : 'off' }] } : undefined);
+  vi.spyOn(grants, 'getAgentGrantRevision').mockImplementation(() => revision);
+  vi.spyOn(grants, 'getAgentGrantChanges').mockImplementation(address => address === `reader@${machine}`
+    ? { changes: [{ action: 'project.read', target: { kind: 'project', project: { path: row.path } }, mode }] } : undefined);
   const owner = await import('./annex-agent-call-host');
   let file: import('./annex-delivery-store').DeliveryFile = { version: 1, inbox: [], outbox: [], deliveries: [] };
   const stop = agentCalls.startAgentCalls({
@@ -655,7 +659,7 @@ async function projectCatalogFixture() {
   });
   const query = '/api/v1/network/agent-project-catalog?' + new URLSearchParams({ callerId: 'reader', sender: 'catalog-source', receiver: 'catalog-recipient' });
   const metadata = vi.spyOn(gitService, 'getDefaultBranch').mockResolvedValue('main');
-  return { query, row, primary, metadata, deny: () => { allowed = false; }, remove: () => fs.writeFileSync(primary, '[]'),
+  return { query, row, primary, metadata, renewGrant: () => { revision = 'replaced-with-equal-policy'; }, ask: () => { mode = 'ask'; }, deny: () => { mode = 'off'; }, addHidden: () => fs.writeFileSync(primary, JSON.stringify([row, { id: 'OTHER-PRIVATE-ID', name: 'OTHER-PRIVATE-NAME', path: path.join(dir, 'other-private-project') }])), remove: () => fs.writeFileSync(primary, '[]'),
     close: () => { stop(); fs.rmSync(dir, { recursive: true, force: true }); } };
 }
 const availabilityRoute = vi.hoisted(() => ({ read: vi.fn(), change: vi.fn() }));
@@ -12749,15 +12753,15 @@ describe('annex-server', () => {
      * A control connection this machine opened to MEMBER (so this machine is the target), with hellos exchanged.
      * `ask` sends a request frame as MEMBER would and resolves with the answer frame.
      */
-    function targetLink(pin = MEMBER.tlsCertificateFingerprint) {
+    function targetLink(pin = MEMBER.tlsCertificateFingerprint, machine = MEMBER.fingerprint) {
       const ws = Object.assign(new EventEmitter(), {
         readyState: 1, sent: [] as any[], bufferedAmount: 0,
         send(data: string, cb?: () => void) { this.sent.push(JSON.parse(data)); if (cb) queueMicrotask(cb); },
         ping: vi.fn(), terminate: vi.fn(),
         close: vi.fn(function (this: { readyState: number }) { this.readyState = 3; }),
       });
-      annexControl._attachForTesting(ws as never, MEMBER.fingerprint, pin, 'out');
-      annexControl._sendHelloForTesting(MEMBER.fingerprint);
+      annexControl._attachForTesting(ws as never, machine, pin, 'out');
+      annexControl._sendHelloForTesting(machine);
       ws.emit('message', Buffer.from(JSON.stringify({ v: 1, type: 'hello', features: ['request', 'subscribe', 'ws-control'] })), false);
       const send = (method: string, path: string, body: unknown, id: string) =>
         ws.emit('message', Buffer.from(JSON.stringify({ v: 1, type: 'request', id, method, path, ...(body !== undefined && { body: JSON.stringify(body), headers: { 'content-type': 'application/json' } }) })), false);
@@ -12773,6 +12777,78 @@ describe('annex-server', () => {
       };
       return { ws, ask, send, cancel };
     }
+
+    it('project catalog Ask keeps one target in the human queue, continues explicitly after normal response completion, and never replays a consumed GET', async () => {
+      const machine = Array(16).fill('c0').join(':');
+      const fixture = await projectCatalogFixture(machine);
+      const grants = await import('./grant-requests'); grants._resetGrantRequestsForTesting();
+      try {
+        fixture.ask(); fixture.addHidden(); await startAndPair(); const link = targetLink(undefined, machine);
+        const first = await link.ask('GET', fixture.query);
+        expect(first.status).toBe(200);
+        const catalog = JSON.parse(first.body.result.content[0].text);
+        expect(catalog).toMatchObject({ projects: [], hiddenCount: 2, access: { askFirst: true, approvalRequested: true } });
+        expect(JSON.stringify(first)).not.toMatch(/PRIVATE-CATALOG|OTHER-PRIVATE|other-private-project/);
+        expect(fixture.metadata).not.toHaveBeenCalled();
+        const handle = catalog.access.approvals[0];
+        const [review] = grants.listGrantRequests();
+        expect(grants.listGrantRequests()).toHaveLength(1);
+        expect(review.details.split(canonical({ kind: 'project', projectPath: fixture.row.path }))).toHaveLength(2); // exactly one canonical host human target, including Windows escaping
+        expect(JSON.stringify(review)).not.toMatch(/OTHER-PRIVATE|other-private-project|PRIVATE-CATALOG-NAME|PRIVATE-CATALOG-ID/);
+        const followUp = fixture.query + '&' + new URLSearchParams({ operationId: handle.operationId, requestId: handle.requestId });
+        const before = await link.ask('GET', followUp);
+        expect(JSON.parse(before.body.result.content[0].text)).toMatchObject({ projects: [], access: { followUp: { status: 'needs_approval' } } });
+        expect(grants.listGrantRequests()).toHaveLength(1);
+        grants.takeGrantRequest(handle.requestId, true); // synthetic in-memory answer only
+        const id = 'ask-consumed-' + ++nextId;
+        const allowed = await link.ask('GET', followUp, undefined, id);
+        const data = JSON.parse(allowed.body.result.content[0].text);
+        expect(data).toMatchObject({ projects: [{ id: fixture.row.id, path: fixture.row.path }], hiddenCount: 1, access: { followUp: { status: 'consumed' } } });
+        expect(JSON.stringify(allowed)).not.toMatch(/OTHER-PRIVATE|other-private-project/);
+        const replay = await link.ask('GET', followUp, undefined, id);
+        expect(replay.body.result.isError).toBe(true); expect(JSON.stringify(replay)).not.toContain('PRIVATE-CATALOG');
+        expect(grants.listGrantRequests()).toEqual([]); expect(fixture.metadata).toHaveBeenCalledOnce();
+      } finally { grants._resetGrantRequestsForTesting(); fixture.close(); }
+    });
+    it.each(['policy', 'grant-revision', 'registration', 'pairing'])('project catalog Ask withholds the row if original %s retires across the human wait', async retirement => {
+      const machine = Array(16).fill('c0').join(':');
+      const fixture = await projectCatalogFixture(machine); const grants = await import('./grant-requests'); grants._resetGrantRequestsForTesting();
+      try {
+        fixture.ask(); await startAndPair(); const link = targetLink(undefined, machine);
+        const first = await link.ask('GET', fixture.query);
+        const handle = JSON.parse(first.body.result.content[0].text).access.approvals[0];
+        grants.takeGrantRequest(handle.requestId, true);
+        if (retirement === 'policy') fixture.deny();
+        if (retirement === 'grant-revision') fixture.renewGrant();
+        if (retirement === 'registration') fixture.remove();
+        if (retirement === 'pairing') current = { ...MEMBER, pairedAt: 'retired-original' };
+        const followUp = fixture.query + '&' + new URLSearchParams({ operationId: handle.operationId, requestId: handle.requestId });
+        const result = await link.ask('GET', followUp);
+        expect(JSON.stringify(result)).not.toContain('PRIVATE-CATALOG'); expect(fixture.metadata).not.toHaveBeenCalled();
+        expect(grants.listGrantRequests()).toEqual([]);
+      } finally { grants._resetGrantRequestsForTesting(); fixture.close(); }
+    });
+
+    it('project catalog Ask discards an answered read after GET cancellation and refuses its consumed handle on the same control ID', async () => {
+      const machine = Array(16).fill('c0').join(':'); const fixture = await projectCatalogFixture(machine);
+      const grants = await import('./grant-requests'); grants._resetGrantRequestsForTesting();
+      try {
+        fixture.ask(); await startAndPair(); const link = targetLink(undefined, machine);
+        const first = await link.ask('GET', fixture.query); const handle = JSON.parse(first.body.result.content[0].text).access.approvals[0];
+        grants.takeGrantRequest(handle.requestId, true);
+        const followUp = fixture.query + '&' + new URLSearchParams({ operationId: handle.operationId, requestId: handle.requestId }), id = 'ask-cancel-' + ++nextId;
+        let release!: () => void;
+        fixture.metadata.mockImplementationOnce(() => new Promise(resolve => { release = () => resolve('main'); }));
+        const reads = vi.spyOn(agentCalls, 'receiveProjectCatalog');
+        link.send('GET', followUp, undefined, id); await vi.waitFor(() => expect(release).toBeTypeOf('function'));
+        link.cancel(id); await nextTurn(); release();
+        expect(await reads.mock.results[0].value).toMatchObject({ status: 403, error: 'authorization_revoked' });
+        await nextTurn(); expect(JSON.stringify(link.ws.sent)).not.toContain('PRIVATE-CATALOG');
+        const replay = await link.ask('GET', followUp, undefined, id);
+        expect(replay.body.result.isError).toBe(true); expect(JSON.stringify(replay)).not.toContain('PRIVATE-CATALOG');
+        expect(grants.listGrantRequests()).toEqual([]); expect(fixture.metadata).toHaveBeenCalledOnce();
+      } finally { grants._resetGrantRequestsForTesting(); fixture.close(); }
+    });
 
     describe('P recovery control privacy', () => {
       const path = '/api/v1/annex/pairing/recovery';
