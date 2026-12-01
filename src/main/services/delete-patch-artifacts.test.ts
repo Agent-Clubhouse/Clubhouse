@@ -12,6 +12,7 @@ const hash = (b: Uint8Array) => createHash('sha256').update(b).digest('hex');
 let temporary: string;
 let root: string;
 let clock: number;
+let elapsed: number;
 let current: ReturnType<typeof vi.fn>;
 let services: DeletePatchArtifacts[];
 
@@ -22,14 +23,14 @@ const fixtureInspection = process.getuid ? undefined : async (directory: string)
   if (!s.isDirectory() || s.isSymbolicLink()) throw new Error('unsafe fixture directory');
 };
 function store(extra: Partial<ConstructorParameters<typeof DeletePatchArtifacts>[0]> = {}) {
-  const s = new DeletePatchArtifacts({ root, now: () => clock, inspectDirectory: fixtureInspection,
+  const s = new DeletePatchArtifacts({ root, now: () => clock, monotonicNow: () => elapsed, inspectDirectory: fixtureInspection,
     ...(process.platform === 'win32' && { syncDirectory: async () => {} }), ...extra });
   services.push(s); return s;
 }
 beforeEach(async () => {
   temporary = await fs.mkdtemp(path.join(os.tmpdir(), 'delete-patch-fixture-'));
   root = path.join(temporary, 'artifacts');
-  clock = Date.now(); current = vi.fn(); services = [];
+  clock = Date.now(); elapsed = 0; current = vi.fn(); services = [];
 });
 afterEach(async () => {
   for (const service of services) await service.close();
@@ -37,6 +38,28 @@ afterEach(async () => {
 });
 
 describe('isolated retained delete-patch artifacts (no executor or Save dialog)', () => {
+  it('flushes the root name in its established parent, retrying even after mkdir succeeded', async () => {
+    let attempts = 0;
+    const s = store({ syncDirectory: async directory => {
+      if (directory === temporary) {
+        attempts++;
+        expect(await fs.readdir(root)).toEqual([]);
+        if (attempts === 1) throw new Error('parent flush failed');
+      }
+    } });
+    await expect(s.publish(owner, binding, patch, current)).rejects.toThrow('parent flush failed');
+    expect((await fs.lstat(root)).isDirectory()).toBe(true);
+    expect(await fs.readdir(root)).toEqual([]);
+    const a = await s.publish(owner, binding, patch, current);
+    expect(attempts).toBe(2);
+    expect(await s.status(owner, a.id, current)).toEqual({ state: 'available', artifact: a });
+  });
+  it('requires an established parent instead of creating an unflushed ancestor chain', async () => {
+    const missing = path.join(temporary, 'not-established');
+    const s = store({ root: path.join(missing, 'artifacts') });
+    await expect(s.publish(owner, binding, patch, current)).rejects.toMatchObject({ code: 'ENOENT' });
+    await expect(fs.lstat(missing)).rejects.toMatchObject({ code: 'ENOENT' });
+  });
   it('retains exact bytes independently of any worktree and reports no delete/save outcome', async () => {
     const s = store();
     const artifact = await s.publish(owner, binding, patch, current);
@@ -158,6 +181,47 @@ describe('isolated retained delete-patch artifacts (no executor or Save dialog)'
     clock += LIMIT.ttlMs;
     expect(await s.status(owner, a.id, current)).toEqual({ state: 'expired' });
     await expect(s.read(owner, a.id, 0, 1, current)).rejects.toMatchObject({ code: 'artifact_not_found' });
+    expect(await fs.readdir(root)).toEqual([]);
+  });
+  it.each(['read', 'status'] as const)('withholds an artifact expiring during awaited %s inspection', async operation => {
+    let cross = false;
+    let expires = 0;
+    const s = store({ inspectDirectory: async directory => {
+      if (cross && directory !== root) {
+        await Promise.resolve(); clock = expires; cross = false;
+      }
+    } });
+    const a = await s.publish(owner, binding, patch, current);
+    expires = a.expiresAt; cross = true;
+    if (operation === 'read') await expect(s.read(owner, a.id, 0, 1, current)).rejects.toMatchObject({ code: 'artifact_expired' });
+    else expect(await s.status(owner, a.id, current)).toEqual({ state: 'expired' });
+  });
+  it('refuses a duplicate that expires after its awaited content verification', async () => {
+    const s = store(); const a = await s.publish(owner, binding, patch, current);
+    let checks = 0;
+    const late = () => { if (++checks === 3) clock = a.expiresAt; };
+    await expect(s.publish(owner, binding, patch, late)).rejects.toMatchObject({ code: 'artifact_expired' });
+    expect(checks).toBe(3);
+  });
+  it('rechecks expiry after final publication awaits even when the preceding expiry sweep passed', async () => {
+    let flushed = false;
+    let checksAfterFlush = 0;
+    const s = store({ syncDirectory: async directory => {
+      if (directory !== root && directory !== temporary && (await fs.readdir(directory)).includes('content')) flushed = true;
+    } });
+    const late = () => {
+      if (flushed && ++checksAfterFlush === 2) clock += LIMIT.ttlMs;
+    };
+    await expect(s.publish(owner, binding, patch, late)).rejects.toMatchObject({ code: 'artifact_expired' });
+    expect(await fs.readdir(root)).toEqual([]);
+  });
+  it('does not extend original TTL on reuse or wall-clock rollback within a process', async () => {
+    const s = store(); const a = await s.publish(owner, binding, patch, current);
+    clock += 1000; elapsed += 1000;
+    expect(await s.publish(owner, binding, patch, current)).toEqual(a);
+    clock -= LIMIT.ttlMs * 2;
+    elapsed = LIMIT.ttlMs;
+    expect(await s.status(owner, a.id, current)).toEqual({ state: 'expired' });
     expect(await fs.readdir(root)).toEqual([]);
   });
   it('recovers published bytes and original-owner isolation after service restart', async () => {

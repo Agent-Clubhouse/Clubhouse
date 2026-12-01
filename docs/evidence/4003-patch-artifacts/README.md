@@ -57,6 +57,12 @@ Manifests are at most 4 KiB on recovery, plus a temporary manifest per publicati
 filesystem allocation/directory metadata is additional to the payload budget.
 No second publisher copies bytes while a service call is active.
 
+The root's immediate app-data parent must already exist and be established by
+the caller. The service creates no ancestor chain. Initialization flushes that
+parent's directory entry naming the root before it can return an artifact,
+including retry after a previous mkdir succeeded but the parent flush failed.
+An unsafe/missing parent or failed flush prevents publication.
+
 Publication writes/fsyncs a reservation before content, verifies complete bytes,
 fsyncs content, publishes/fsyncs the manifest and checks root/directory/content
 identity before returning. Failure never tells a caller to proceed to deletion.
@@ -74,6 +80,18 @@ ownership boundary. Same-UID privileged mutation of the private store remains an
 OS race limitation; pathname checks do not claim a sandbox against that actor.
 
 Active-process expiry uses an unref'd timer and runs before admissions/reads.
+Publication, duplicate publication, status and chunk returns also check the
+absolute expiry synchronously after their final awaited work. Expired status
+contains no available reference; an expired chunk returns no bytes. Cleanup is
+queued through the existing serialized service; original TTL is never refreshed.
+In process, effective time is the nondecreasing maximum of wall time and elapsed
+monotonic time from the process anchor, so wall-clock rollback does not extend
+retention. Monotonic time is not persisted across process exit/reboot. With an
+incorrect wall clock after restart, real elapsed retention cannot be established
+from these manifests alone; sleep/monotonic behavior is platform dependent.
+Recovery refuses timestamps beyond its bounded future window, but this is not a
+trusted-time or reboot-independent 24-hour real-time guarantee.
+
 Process exit itself runs no cleanup. Next initialization validates bounded owned
 manifests, hashes live published bytes, removes interrupted reservations and
 expires retained artifacts before admitting new ones. Only known regular private

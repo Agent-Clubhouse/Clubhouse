@@ -7,6 +7,7 @@ import * as fs from 'node:fs/promises';
 import { constants, lstatSync, type Stats } from 'node:fs';
 import * as path from 'node:path';
 import { createHash, randomUUID } from 'node:crypto';
+import { performance } from 'node:perf_hooks';
 
 export const DELETE_PATCH_LIMITS = {
   artifactBytes: 64 * 1024 * 1024,
@@ -37,6 +38,7 @@ interface Options {
   /** Trusted host app-data child, never a renderer path or worktree path. */
   root: string;
   now?: () => number;
+  monotonicNow?: () => number;
   /** Main-owned platform policy; default verifies POSIX ownership/mode. */
   inspectDirectory?: (directory: string) => Promise<void>;
   /** Injection for inert durability-failure fixtures. */
@@ -61,11 +63,18 @@ export class DeletePatchArtifacts {
   private timer?: ReturnType<typeof setTimeout>;
   private cleanupError?: unknown;
   private rootIdentity?: string;
+  private readonly wallStarted: number;
+  private readonly elapsedStarted: number;
+  private latestTime: number;
 
   constructor(private readonly options: Options) {
     if (!path.isAbsolute(options.root)) fail('invalid_artifact_root');
     this.root = path.resolve(options.root);
     if (instances.has(this.root)) fail('artifact_store_already_open');
+    this.wallStarted = options.now?.() ?? Date.now();
+    this.elapsedStarted = options.monotonicNow?.() ?? performance.now();
+    this.latestTime = this.wallStarted;
+    if (!Number.isSafeInteger(this.wallStarted) || !Number.isFinite(this.elapsedStarted)) fail('invalid_artifact_clock');
     instances.add(this.root);
   }
   /** Releases only this service/timer. Published files survive process exit. */
@@ -78,7 +87,14 @@ export class DeletePatchArtifacts {
     });
     instances.delete(this.root);
   }
-  private now() { return this.options.now?.() ?? Date.now(); }
+  private now() {
+    const wall = this.options.now?.() ?? Date.now();
+    const elapsed = (this.options.monotonicNow?.() ?? performance.now()) - this.elapsedStarted;
+    if (!Number.isSafeInteger(wall) || !Number.isFinite(elapsed)) fail('invalid_artifact_clock');
+    // Rollback cannot extend an admitted artifact's lifetime within this process.
+    this.latestTime = Math.floor(Math.max(this.latestTime, wall, this.wallStarted + Math.max(0, elapsed)));
+    return this.latestTime;
+  }
   private directory(id: string) { return path.join(this.root, id); }
   private file(id: string, name: string) { return path.join(this.directory(id), name); }
   private ownerKey(owner: PatchArtifactOwner): string {
@@ -112,6 +128,24 @@ export class DeletePatchArtifacts {
   }
   private reference(r: RecordState): PatchArtifactReference {
     return { id: r.id, bytes: r.bytes, sha256: r.sha256, expiresAt: r.expiresAt };
+  }
+  private armExpiry(delay: number) {
+    clearTimeout(this.timer);
+    if (this.closed) return;
+    this.timer = setTimeout(() => {
+      this.run(async () => {}).catch(error => {
+        // telemetry-exempt: retained; subsequent calls refuse with this cleanup failure.
+        this.cleanupError = error;
+      });
+    }, Math.max(1, delay));
+    this.timer.unref();
+  }
+  /** No await between this absolute deadline/authority check and returning data. */
+  private liveAtReturn(r: RecordState, current: PatchArtifactAuthority): boolean {
+    current(); this.assertStorage(r);
+    if (r.expiresAt > this.now()) return true;
+    this.armExpiry(1); // Cleanup stays in the service's existing serialized queue.
+    return false;
   }
   private assertStorage(r?: RecordState) {
     const root = lstatSync(this.root);
@@ -156,8 +190,19 @@ export class DeletePatchArtifacts {
   }
   private async initialize() {
     if (this.initialized) return;
-    await fs.mkdir(this.root, { recursive: true, mode: 0o700 });
+    // The caller must supply an already established app-data parent. Do not
+    // create an ancestor chain whose naming entries have not been flushed.
+    const parent = path.dirname(this.root);
+    const parentStat = await fs.lstat(parent);
+    if (!parentStat.isDirectory() || parentStat.isSymbolicLink()
+      || process.getuid && (parentStat.uid !== process.getuid() || (parentStat.mode & 0o022))) fail('artifact_storage_needs_attention');
+    try { await fs.mkdir(this.root, { mode: 0o700 }); } catch (error) {
+      // telemetry-exempt: retrying establishment must also flush an existing root.
+      if ((error as NodeJS.ErrnoException).code !== 'EEXIST') throw error;
+    }
     await this.privateDirectory(this.root);
+    await this.syncDirectory(parent);
+    if (directoryIdentity(lstatSync(parent)) !== directoryIdentity(parentStat)) fail('artifact_storage_needs_attention');
     this.rootIdentity = directoryIdentity(await fs.lstat(this.root));
     this.records.clear();
     const ids = await fs.readdir(this.root);
@@ -211,13 +256,7 @@ export class DeletePatchArtifacts {
     clearTimeout(this.timer);
     if (!this.closed && this.records.size) {
       const next = Math.min(...[...this.records.values()].map(r => r.expiresAt));
-      this.timer = setTimeout(() => {
-        this.run(async () => {}).catch(error => {
-          // telemetry-exempt: retained; all subsequent calls refuse with this cleanup failure.
-          this.cleanupError = error;
-        });
-      }, Math.max(1, next - this.now()));
-      this.timer.unref();
+      this.armExpiry(next - this.now());
     }
   }
   private async run<T>(work: () => Promise<T>): Promise<T> {
@@ -249,8 +288,8 @@ export class DeletePatchArtifacts {
       if (prior) {
         if (JSON.stringify(prior.binding) !== JSON.stringify(pinnedBinding) || prior.sha256 !== sha(copy)) fail('artifact_intent_conflict');
         if (sha(await this.contents(prior)) !== prior.sha256) fail('artifact_content_changed');
-        this.assertStorage(prior);
-        current(); return this.reference(prior);
+        if (!this.liveAtReturn(prior, current)) fail('artifact_expired');
+        return this.reference(prior);
       }
       if (this.records.size >= DELETE_PATCH_LIMITS.artifacts
         || [...this.records.values()].reduce((sum, r) => sum + r.bytes, 0) + copy.length > DELETE_PATCH_LIMITS.diskBytes) fail('artifact_capacity');
@@ -278,7 +317,7 @@ export class DeletePatchArtifacts {
         await this.expire();
         current();
         if (!this.records.has(r.id)) fail('artifact_expired');
-        this.assertStorage(r);
+        if (!this.liveAtReturn(r, current)) fail('artifact_expired');
         return this.reference(r);
       } catch (error) {
         // No caller has received permission to proceed to deletion. Preserve failure and refuse.
@@ -303,7 +342,8 @@ export class DeletePatchArtifacts {
       if (!r || r.owner !== key) return { state: this.expired.get(id) === key ? 'expired' : 'unknown' };
       await this.privateDirectory(this.directory(id));
       await this.contents(r, 0, 0);
-      current(); this.assertStorage(r); return { state: 'available', artifact: this.reference(r) };
+      if (!this.liveAtReturn(r, current)) return { state: 'expired' };
+      return { state: 'available', artifact: this.reference(r) };
     });
   }
   async read(owner: PatchArtifactOwner, id: string, offset: number, length: number, current: PatchArtifactAuthority): Promise<{ data: Buffer; artifact: PatchArtifactReference; offset: number; eof: boolean }> {
@@ -315,7 +355,7 @@ export class DeletePatchArtifacts {
       if (offset > r.bytes) fail('invalid_artifact_range');
       await this.privateDirectory(this.directory(id));
       const data = await this.contents(r, offset, Math.min(length, r.bytes - offset));
-      current(); this.assertStorage(r);
+      if (!this.liveAtReturn(r, current)) fail('artifact_expired');
       return { data, artifact: this.reference(r), offset, eof: offset + data.length === r.bytes };
     });
   }
