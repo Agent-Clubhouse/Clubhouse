@@ -4631,6 +4631,20 @@ describe('annex-server', () => {
     expect(body.permissions).toEqual({ version: 1, persistentApprovals: true, freeAgentMode: true });
   });
 
+  it('serves only pinned host update recovery independently of snapshot selection', async () => {
+    vi.mocked(annexIdentity.getIdentity).mockReturnValue({ publicKey: 'fixture', privateKey: 'fixture', fingerprint: 'aa:bb:cc', createdAt: '2026-01-01' });
+    const { port } = await startAndPair();
+    const route = '/api/v1/annex/update-recovery';
+    asUnpaired();
+    expect((await request(port, 'GET', route)).status).toBe(401);
+    const response = await request(port, 'GET', route);
+    expect(response.status).toBe(200);
+    const body = JSON.parse(response.body);
+    expect(Object.keys(body).sort()).toEqual(['approval', 'epoch', 'machine', 'snapshotVersions', 'update', 'version']);
+    expect(body).toMatchObject({ version: 1, epoch: expect.any(String), machine: { fingerprint: expect.any(String), name: expect.any(String) }, snapshotVersions: { min: expect.any(Number), max: expect.any(Number) }, update: { currentVersion: expect.any(String) }, approval: null });
+    expect((await request(port, 'POST', route, { type: 'agent.start' })).status).toBe(404);
+  });
+
   it('serves create options per registered project', async () => {
     vi.mocked(projectStore.list).mockReturnValue([{ id: 'p', name: 'Project', path: '/test/project' }] as never);
     const { port, token } = await startAndPair();
