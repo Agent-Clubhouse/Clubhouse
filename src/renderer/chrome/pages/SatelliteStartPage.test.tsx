@@ -50,6 +50,22 @@ describe('SatelliteStartPage', () => {
     expect(useUIStore.getState().activeHostId).toBeNull();
   });
 
+  it("names the computer in the empty state, using its snapshot's name when it has no alias (#2766)", () => {
+    useRemoteProjectStore.setState({ satelliteProjects: {}, remoteAgents: {} });
+    useAnnexClientStore.setState({ satellites: [{ ...sat, alias: '', snapshot: { machine: { fingerprint: 'f', name: 'Mac mini' } } }] as never });
+    render(<SatelliteStartPage activeHostId="s1" />);
+    expect(screen.getByRole('heading', { level: 1 }).textContent).toBe('Mac mini');
+    expect(screen.getByText('Nothing is open on Mac mini yet. Open a project in Clubhouse on that computer and it shows up here.')).toBeTruthy();
+  });
+
+  it('falls back to Other computer with no name, and says that computer in sentences', () => {
+    useRemoteProjectStore.setState({ satelliteProjects: {}, remoteAgents: {} });
+    useAnnexClientStore.setState({ satellites: [{ ...sat, alias: '', state: 'disconnected' }] as never });
+    render(<SatelliteStartPage activeHostId="s1" />);
+    expect(screen.getByRole('heading', { level: 1 }).textContent).toBe('Other computer');
+    expect(screen.getByText("That computer isn't reachable right now. Its projects show up here when it reconnects.")).toBeTruthy();
+  });
+
   it.each([false, true])('keeps connected state and safe rows without claiming an incomplete catalog is empty (known rows: %s)', (knownRows) => {
     useAnnexClientStore.setState({ satellites: [{ ...sat, catalogIncomplete: true }] as never });
     if (!knownRows) useRemoteProjectStore.setState({ satelliteProjects: {}, remoteAgents: {} });

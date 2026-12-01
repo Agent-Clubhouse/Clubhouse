@@ -4,6 +4,7 @@ import { BrowserCanvasWidget } from './BrowserCanvasWidget';
 import { createMockAPI, createMockContext } from '../../testing';
 import { createPluginAPI } from '../../plugin-api-factory';
 import { manifest } from './manifest';
+import { useAnnexClientStore } from '../../../stores/annexClientStore';
 
 // ── Mock mcpBindingStore ────────────────────────────────────────────────
 
@@ -185,6 +186,23 @@ describe('BrowserCanvasWidget', () => {
     it('shows empty state when no URL provided', () => {
       render(<BrowserCanvasWidget {...defaultProps} metadata={{}} />);
       expect(screen.getByText('Enter a URL above to browse')).toBeInTheDocument();
+    });
+  });
+
+  describe("another computer's project (#2766)", () => {
+    const remoteMetadata = { url: 'https://example.com', projectId: 'remote||sat-1||proj-1' };
+    afterEach(() => useAnnexClientStore.setState({ satellites: [] }));
+
+    it("names the computer the page is open on when it's known", () => {
+      useAnnexClientStore.setState({ satellites: [{ id: 'sat-1', alias: 'Office Mac', snapshot: null }] as never });
+      render(<BrowserCanvasWidget {...defaultProps} metadata={remoteMetadata} />);
+      expect(screen.getByText('Viewing https://example.com on Office Mac.')).toBeInTheDocument();
+    });
+
+    it('says the other computer when it has no name', () => {
+      useAnnexClientStore.setState({ satellites: [] });
+      render(<BrowserCanvasWidget {...defaultProps} metadata={remoteMetadata} />);
+      expect(screen.getByText('Viewing https://example.com on the other computer.')).toBeInTheDocument();
     });
   });
 });

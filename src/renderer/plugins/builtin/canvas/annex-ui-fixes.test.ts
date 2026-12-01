@@ -49,7 +49,9 @@ describe('annex UI fixes', () => {
       const source = fs.readFileSync(CANVAS_WORKSPACE_PATH, 'utf-8');
       expect(source).toContain('Remote control paused');
       expect(source).not.toContain('Session paused');
-      expect(source).toContain('That computer has paused remote control.');
+      // Names the paused computer when it's known, else says That computer (#2766).
+      expect(source).toContain("{pausedComputerName ?? 'That computer'} has paused remote control.");
+      expect(source).toContain('useSatelliteName(activeSatelliteId)');
     });
   });
 

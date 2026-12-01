@@ -8,6 +8,7 @@ import { validateUrl, normalizeAddress } from './url-validation';
 import type { ProtocolSettings } from './url-validation';
 import { useMcpBindingStore } from '../../../stores/mcpBindingStore';
 import { useRemoteProject } from '../../../hooks/useRemoteProject';
+import { useSatelliteName } from '../../../hooks/useSatelliteName';
 import { AnnexUnsupportedPlaceholder } from '../../../features/annex/AnnexUnsupportedPlaceholder';
 import { EmptyState } from '../../../components/EmptyState';
 import { Button } from '../../../components/Button';
@@ -20,6 +21,7 @@ export function BrowserCanvasWidget({ widgetId, api, metadata, onUpdateMetadata,
 
   const projectId = (metadata.projectId as string) || (isAppMode ? undefined : api.context.projectId);
   const remote = useRemoteProject(projectId);
+  const computerName = useSatelliteName(remote.satelliteId);
 
   // Browser webviews cannot be rendered over annex connections
   if (remote.isRemote) {
@@ -27,7 +29,7 @@ export function BrowserCanvasWidget({ widgetId, api, metadata, onUpdateMetadata,
     return (
       <AnnexUnsupportedPlaceholder
         widgetType="Browser"
-        reason={url ? `Viewing ${url} on the other computer.` : 'Browser webviews cannot be streamed over Annex.'}
+        reason={url ? `Viewing ${url} on ${computerName ?? 'the other computer'}.` : 'Browser webviews cannot be streamed over Annex.'}
       />
     );
   }
