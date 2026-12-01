@@ -158,6 +158,8 @@ export const IPC = {
     REPORT_DISPOSE_DECISION: 'agent:report-dispose-decision',
     /** Main → renderer: a project's agents.json changed (parent links, creation, disposal, handoff). Payload: the project path. */
     CONFIGS_CHANGED: 'agent:configs-changed',
+    /** Main → renderer: a paired computer set or removed an agent's icon. A set keeps the file name, so windows re-read the image. Payload: the agent id. */
+    ICON_CHANGED: 'agent:icon-changed',
     /** Main → renderer (#2234): a helper start waiting on the user's approval. */
     HELPER_START_REQUEST: 'agent:helper-start-request',
     /** Main → renderer (#2234): start requests that were answered, expired or dropped. */

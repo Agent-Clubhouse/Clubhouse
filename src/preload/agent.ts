@@ -125,6 +125,12 @@ export const agent = {
     ipcRenderer.on(IPC.AGENT.CONFIGS_CHANGED, listener);
     return () => { ipcRenderer.removeListener(IPC.AGENT.CONFIGS_CHANGED, listener); };
   },
+  /** A paired computer set or removed an agent's icon. A set keeps the file name, so the image has to be read again. */
+  onIconChanged: (callback: (agentId: string) => void) => {
+    const listener = (_event: Electron.IpcRendererEvent, agentId: string) => callback(agentId);
+    ipcRenderer.on(IPC.AGENT.ICON_CHANGED, listener);
+    return () => { ipcRenderer.removeListener(IPC.AGENT.ICON_CHANGED, listener); };
+  },
   /** A helper start waiting on the user's approval (#2234). Sent to the main window only. */
   onHelperStartRequest: (callback: (request: HelperStartRequest) => void) => {
     const listener = (_event: Electron.IpcRendererEvent, request: HelperStartRequest) => callback(request);
