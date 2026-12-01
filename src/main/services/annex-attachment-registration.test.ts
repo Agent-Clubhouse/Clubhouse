@@ -263,6 +263,38 @@ describe('authoritative attachment registration (#3715), direct pinned HTTPS onl
     expect(agentConfig.peekCachedDurableConfig(project.path, agent.id)).toBeNull();
   });
 
+  it.each(['unchanged', 'removed', 'new epoch'] as const)(
+    'checks the current primary when an atomic %s rewrite overlaps registration acquisition',
+    async (change) => {
+      const actual = await vi.importActual<typeof import('fs/promises')>('fs/promises');
+      let replaced = false;
+      vi.mocked(fsp.open).mockImplementation(async (...args) => {
+        const handle = await actual.open(...args);
+        if (args[0] === primary && !replaced) {
+          replaced = true;
+          const read = handle.readFile.bind(handle);
+          vi.spyOn(handle, 'readFile').mockImplementation(async () => {
+            const bytes = await read();
+            const records = change === 'removed' ? [] : [{ ...agent, name: 'renamed',
+              createdAt: change === 'new epoch' ? '2026-11-21T00:00:00.000Z' : agent.createdAt }];
+            await actual.writeFile(`${primary}.rewrite`, JSON.stringify(records));
+            await actual.rename(`${primary}.rewrite`, primary);
+            return bytes;
+          });
+        }
+        return handle;
+      });
+      const before = await savedFiles();
+      const answer = await upload();
+      expect(replaced).toBe(true);
+      if (change === 'unchanged') await expectUploaded(answer);
+      else {
+        expect(answer).toMatchObject({ status: 404, body: { error: 'agent_not_found' } });
+        expect(await savedFiles()).toEqual(before);
+      }
+    },
+  );
+
   it.each(['body', 'staging'] as const)('keeps its registration through a benign atomic rewrite during %s', async (phase) => {
     let entered = false;
     let release = () => {};
