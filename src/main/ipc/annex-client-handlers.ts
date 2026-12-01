@@ -20,6 +20,8 @@ import { withSettingsSurface } from '../services/settings-audit';
 import type { RemoteActionIntent } from '../../shared/remote-actions';
 import type { HelperSettingsIntent } from '../../shared/remote-helper-settings';
 import type { RemoteFileRequest } from '../../shared/annex-files';
+import { parseSoundPackImport } from '../services/sound-pack-import-model';
+import type { SoundPackImportCommit } from '../../shared/remote-sound-pack-import';
 
 /**
  * After this machine pairs with a peer as its satellite, or forgets it, that peer
@@ -47,7 +49,7 @@ export function registerAnnexClientHandlers(): void {
     finally { event.sender.off('destroyed', retired); }
   }));
   ipcMain.handle(IPC.ANNEX_CLIENT.PROJECT_MANAGEMENT, withValidatedArgs([stringArg(), stringArg(), objectArg()], (_event, machine, operation, input) => {
-    if (!['add', 'preview', 'close', 'settings', 'update'].includes(operation)) throw new Error('Unknown project operation');
+    if (!['add', 'preview', 'close', 'settings', 'update', 'defaults', 'save-defaults', 'reset-preview', 'reset', 'imports', 'cancel-import'].includes(operation)) throw new Error('Unknown project operation');
     return annexClient.requestProjectManagement(machine, operation as import('../../shared/remote-project-management').ProjectManagementOperation, input as Record<string, unknown>);
   }));
   ipcMain.handle(IPC.ANNEX_CLIENT.GET_APP_SETTINGS, withValidatedArgs([stringArg()], (_event, fingerprint) => annexClient.requestAppSettings(fingerprint)));
@@ -387,6 +389,11 @@ export function registerAnnexClientHandlers(): void {
   ));
 
   // Git proxy: execute git operation on satellite
+  ipcMain.handle(IPC.ANNEX_CLIENT.OPERATION_RECEIPT, withValidatedArgs(
+    [stringArg(), stringArg()],
+    (_event, satelliteId, id) => annexClient.requestOperationReceipt(satelliteId, id),
+  ));
+
   ipcMain.handle(IPC.ANNEX_CLIENT.GIT_OPERATION, withValidatedArgs(
     [stringArg(), stringArg(), objectArg()],
     async (_event, satelliteId, projectId, params) => {
@@ -614,4 +621,23 @@ export function registerAnnexClientHandlers(): void {
       current(); return result;
     } finally { event.sender.off('destroyed', retired); }
   });
+  ipcMain.handle(IPC.ANNEX_CLIENT.SOUND_PACK_IMPORTS, async (event, host: string, action: string, value?: unknown) => {
+    if (!BrowserWindow.fromWebContents(event.sender) || !event.senderFrame || event.senderFrame !== event.sender.mainFrame) throw new Error('sound_pack_human_window_required');
+    stringArg({ minLength: 1, maxLength: 256 })(host, 'host');
+    if (action === 'capabilities') return annexClient.requestSoundPackImportCapabilities(host);
+    if (action === 'catalog') return annexClient.requestSoundPackImportCatalog(host);
+    if (action === 'review') return annexClient.reviewSoundPackImport(host, parseSoundPackImport(value).input);
+    if (action === 'status') {
+      stringArg({ minLength: 36, maxLength: 36 })(value, 'operation');
+      return annexClient.requestSoundPackImportOutcome(host, value as string);
+    }
+    if (action === 'submit') {
+      if (!value || typeof value !== 'object' || Array.isArray(value) || Object.keys(value).some(k => !['operation', 'admission'].includes(k))) throw new Error('invalid_sound_pack_admission');
+      const commit = value as SoundPackImportCommit;
+      if (!/^[a-f0-9-]{36}$/.test(commit.operation) || !/^[a-f0-9]{64}$/.test(commit.admission)) throw new Error('invalid_sound_pack_admission');
+      return annexClient.submitSoundPackImport(host, commit);
+    }
+    throw new Error('invalid_sound_pack_request');
+  });
+
 }

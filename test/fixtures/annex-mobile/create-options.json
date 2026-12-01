@@ -179,6 +179,9 @@
       ],
       "personas": [],
       "projectId": "proj_app",
+      "quickSpawn": {
+        "contractVersion": 2
+      },
       "suggestedName": "brave-otter",
       "version": 1
     },

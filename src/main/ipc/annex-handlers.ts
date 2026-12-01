@@ -1,3 +1,5 @@
+import { setRemoteAnnexSettingsHost } from '../services/remote-app-settings-host';
+import type { SettingsCommitPrecondition } from '../services/settings-store';
 import { createGrantRelay } from '../services/remote-grant-relay';
 import { setGrantRequestRelay } from '../services/mobile-grant-requests';
 import { answerFollowerApproval } from '../services/dispatcher-lead-approvals';
@@ -275,10 +277,23 @@ export function registerAnnexHandlers(): void {
   });
 
   // Purge all server-side annex config: stop server, delete identity, TLS cert, peers, reset settings
-  ipcMain.handle(IPC.ANNEX.PURGE_SERVER_CONFIG, async () => {
+  const resetAnnexConfig = async (precondition?: SettingsCommitPrecondition) => {
     appLog('core:annex', 'info', 'Purging all Annex server configuration');
 
-    // Stop everything first
+    // Reset settings to defaults (disabled)
+    const defaults: AnnexSettings = {
+      enableServer: false,
+      enableClient: false,
+      deviceName: annexSettings.getSettings().deviceName, // keep device name
+      alias: annexSettings.getSettings().alias, // keep alias
+      icon: 'computer',
+      color: 'indigo',
+      autoReconnect: true,
+    };
+    if (precondition) await annexSettings.saveSettings(defaults, precondition);
+    else await annexSettings.saveSettings(defaults);
+
+    // Configuration committed before revoking the connection that authorized it.
     annexServer.stop();
     annexClient.stopClient();
 
@@ -287,21 +302,12 @@ export function registerAnnexHandlers(): void {
     annexIdentity.deleteIdentity();
     annexTls.deleteCert();
 
-    // Reset settings to defaults (disabled)
-    await annexSettings.saveSettings({
-      enableServer: false,
-      enableClient: false,
-      deviceName: annexSettings.getSettings().deviceName, // keep device name
-      alias: annexSettings.getSettings().alias, // keep alias
-      icon: 'computer',
-      color: 'indigo',
-      autoReconnect: true,
-    });
-
     broadcastStatusChanged();
     broadcastPeersChanged();
     appLog('core:annex', 'info', 'Annex server configuration purged');
-  });
+  };
+  setRemoteAnnexSettingsHost({ apply: applyNetworkSettings, reset: resetAnnexConfig, serverListening: () => { const status = annexServer.getStatus(); return !!(status.tlsEnabled && status.port); } });
+  ipcMain.handle(IPC.ANNEX.PURGE_SERVER_CONFIG, () => resetAnnexConfig());
 }
 
 /** Conditionally start Annex server if enableServer is on. Annex is now a stable feature. */

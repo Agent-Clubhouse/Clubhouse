@@ -1732,6 +1732,56 @@ The canonical `test/fixtures/annex-mobile/project-links.json` includes an accept
 link, its snapshot value, a Keep separate removal, a manual link and an unlink
 change. The fixture uses qualified references even when only one desktop answers.
 
+### Selected-computer app settings catalog (#4005 N1)
+
+The existing authenticated `GET /api/v1/app/settings` adds an optional `catalog`.
+Each allowlisted row names its `key`, opaque `revision`, `stored` and `effective`
+values, `source`, and whether it is `writable`. Host build eligibility and
+unreadable settings remain visible. `annexRuntime` reports the effective listening
+scope and any host-process restriction, without exposing process configuration.
+`startup.instanceId` identifies this app run; a lost restart reply does not prove
+that a new run started. Older `richChatContent` reads and patches remain supported.
+
+Write one displayed row with `PATCH` on the same route:
+`{version:1, expectedRevision:row.revision, key:row.key, value}`. Unknown keys,
+batches, wrong types and oversized text are rejected. The revision covers the
+persisted sources for that key; authorization and the revision are rechecked at
+atomic replacement. Another computer's selected settings are never written to
+this computer's local stores. A missing reply has an uncertain outcome: GET once
+to read back, and never resubmit the mutation automatically.
+
+The catalog includes the local Chat/rich-content/layout/gradient controls,
+locally offered experimental flags (only when this host build is eligible),
+the local composite Annex Network switch, scope/handoff switches and editable name,
+color and reachable-as fields. `annex.on` writes server and client together, and
+sets networkEnabled true when turning on, exactly as the local switch does. Turning
+off preserves the saved networkEnabled value. There are no standalone server, client,
+networkEnabled or autoReconnect controls. The host's process-level scope restrictions still
+apply. Disabling Annex or changing its scope can sever the requesting connection.
+`annex.reset: true` uses the same local reset confirmation and host action: save
+disabled settings, stop Annex, remove identity/certificate/pairings. Pairing recovery
+is a separate capability. `app.restart: true` uses the existing local bounded
+shutdown and relaunch; it does not introduce an agent restart policy.
+
+The three `telemetry.{azure,otlp,framebriar}.enabled` choices use the same local
+telemetry control, consent version, actual destination and secure-storage checks.
+An enable needing local consent returns `result.status: "needs_confirmation"`
+with `needs`, `host`, `hosts` and optionally `followHost`. Render the same consent
+copy and recipients; only the person's confirmation click resubmits that explicit
+choice with `acknowledgements: {consent, host?, followHost?, weakStorage?}` and the
+original reviewed revision. No acknowledgement is inferred from pairing, an agent
+message or a transport retry. `refused` contains the host's explanation. Secrets,
+configuration credentials and hash salts are never projected; the revision also
+binds telemetry's configured encrypted secret file. No destination configuration,
+secret editing, install-ID resets or data deletion is added by this package.
+
+Runtime acceptance on two desktops and a phone is deferred. Exercise selection
+of each computer, stored/effective values, host build and process restrictions,
+simultaneous/stale writes, pairing revocation during persistence, local and remote
+telemetry consent equivalence, request/reply loss, restart, and a reset which
+revokes its own transport. Availability/login controls, picker alternatives,
+pairing recovery and agent restart policy belong to separate packages.
+
 ### Project management over authenticated REST (#4010)
 
 `capabilities.projectManagement` advertises additive version-1 routes. These use the same pinned controller/member HTTP authorization, direct or reverse, without changing Annex or MobileCommand versions or the desktop command allowlist.
@@ -1743,6 +1793,19 @@ change. The fixture uses qualified references even when only one desktop answers
 | POST | `/api/v1/mobile/projects/{projectId}/close` | `operationId`, optional `force` |
 | GET | `/api/v1/mobile/projects/{projectId}/settings` | none |
 | POST | `/api/v1/mobile/projects/{projectId}/settings` | `operationId`, changed `displayName`, `color`, `icon`, `orchestrator` |
+
+The same capability also advertises package M maintenance routes:
+
+| Method | Route | Body |
+| --- | --- | --- |
+| GET | `/api/v1/mobile/projects/{projectId}/defaults` | none |
+| POST | `/api/v1/mobile/projects/{projectId}/defaults` | `operationId`, changed `patch` |
+| GET | `/api/v1/mobile/projects/{projectId}/reset-preview` | none |
+| POST | `/api/v1/mobile/projects/{projectId}/reset` | `operationId`, exact `confirmName`, `expectedDigest` from preview |
+| GET | `/api/v1/mobile/projects/imports` | none |
+| POST | `/api/v1/mobile/projects/imports/cancel` | `operationId`, exact `importId` and `destination` |
+
+The defaults patch accepts environment `agentDefaults` (`sourceControlProvider`, `commandPrefix`, `helperAuto`), `defaultMcps` from the host catalog, `acknowledgeCatalog`, or a separate `removeWrapper` operation. Legacy and plugin-owned defaults are preserved. Reset permanently deletes `.clubhouse` using the local reset routine, then removes the project registration; the host binds approval to a bounded display list and full filesystem metadata digest. A changed digest refuses the reset and requires a fresh preview. Import listing exposes the existing host receipts and progress. Cancellation requests preserve files and registrations; `cancellation_requested` means read progress for the final outcome, not that the import has already stopped. See `test/fixtures/annex-mobile/project-maintenance-v1.json`.
 
 An operation ID is a caller-chosen stable alphanumeric/underscore/hyphen identifier, at most 100 characters. Retry the identical request after approval; the host binds consent to the authenticated device, exact request, preview and current grants. A changed preview requires review again. Completed receipts are retained in memory for up to 24 hours (bounded to 1,000); reconnect/restart never authorizes an automatic write retry.
 

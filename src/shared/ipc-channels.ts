@@ -579,6 +579,7 @@ export const IPC = {
     PTY_REATTACH_SHELL: 'annex-client:pty-reattach-shell',
     CLIPBOARD_IMAGE: 'annex-client:clipboard-image',
     GIT_OPERATION: 'annex-client:git-operation',
+    OPERATION_RECEIPT: 'annex-client:operation-receipt',
     CHAT_PAGE: 'annex-client:chat-page',
     AGENT_SETTINGS: 'annex-client:agent-settings',
     AGENT_DETAILS: 'annex-client:agent-details',
@@ -622,6 +623,7 @@ export const IPC = {
     GP_SET_ROLE: 'annex-client:gp-set-role',
     HOST_AVAILABILITY: 'annex-client:host-availability',
     STARTUP_STATUS: 'annex-client:startup-status',
+    SOUND_PACK_IMPORTS: 'annex-client:sound-pack-imports',
   },
   GROUP_PROJECT: {
     CREATE: 'group-project:create',

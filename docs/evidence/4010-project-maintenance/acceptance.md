@@ -1,0 +1,9 @@
+# Package M: remote project maintenance (#4010, #4013)
+
+Desktop settings expose reset and project defaults on the selected paired host. The import progress surface follows the selected host and uses its existing recorded imports. Additive authenticated REST routes advertise reset preview/reset, defaults read/save and import list/cancel; no protocol or command allowlist changes.
+
+Host effects reuse local reset deletion, local defaults writers and local import user operations. The receiver evaluates its own grants. Only existing human approval answers count. Reset requires the exact project name and current full directory metadata digest; cancellation names an exact host receipt and destination. A cancellation receipt reports a request, with final outcome left to import progress.
+
+Risk-targeted tests cover stale reset previews, filesystem boundaries and symlinks, legacy defaults preservation, wrapper removal, exact import cancellation scope, unchanged approval retries, older peers, HTTP routing and fixture shape. `git diff --check` passed. Typecheck, targeted tests (Vitest maxWorkers=2), in-worktree npm ci, fixture producer and lint were submitted through the desktop test gate; the gate refused with exit 75 (`unreadable_or_free_swap_below_1024`). They are NOT RUN locally; CI is authoritative. Fixture JSON was updated from the deterministic route examples and must be verified by CI's producer comparison.
+
+Deferred acceptance: no paired desktop or phone runtime exercise has been performed. Phone UI is out of scope. Wrapper Refresh remains deferred because it invokes a renderer-owned plugin command with no host RPC. App-owned `places.app` placement is a TODO pending #3990 PR A; current placement remains in use. On an empty host with the Dispatcher off, requests remain stored/queued and are never answered implicitly.

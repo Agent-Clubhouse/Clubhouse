@@ -1,4 +1,4 @@
-import { onGrantRequestsChanged } from './grant-requests';
+import { listGrantRequests, onGrantRequestsChanged } from './grant-requests';
 /**
  * Network group projects over Annex (#3363): the requests between computers.
  *
@@ -143,9 +143,14 @@ export function startGroupProjectNetwork(start: StartGroupProjectNetworkOptions)
       await postJson(machine, GROUP_PROJECT_CHANGED_PATH, notice as unknown as Record<string, unknown>).catch((err) => logFailure('telling of a change', machine, err));
     }
   };
+  const approvalIds = new Set(listGrantRequests().filter(request => request.toolName?.startsWith('group_project.')).map(request => request.requestId));
   const offApprovals = onGrantRequestsChanged((change) => {
-    // A queued write waits for its host's human answer. Existing changed notices wake its source's outbox.
-    if (change.kind === 'closed' && !timer) {
+    if (change.kind === 'added') {
+      if (change.request.toolName?.startsWith('group_project.')) approvalIds.add(change.request.requestId);
+      return;
+    }
+    const relevant = change.requestIds.reduce((found, id) => approvalIds.delete(id) || found, false);
+    if (relevant && !timer) {
       timer = setTimeout(() => { void notify(); }, NOTICE_DELAY_MS);
       timer.unref?.();
     }

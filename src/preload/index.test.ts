@@ -112,6 +112,11 @@ describe('preload IPC bridge', () => {
     expect(invoke).toHaveBeenLastCalledWith('annex-client:dispatcher-details', 'pinned-host', { card: 'connections', source: 'incoming', offset: 25, projectOffset: 0 }, 'role1');
   });
 
+  it('forwards original host and intent handle through the read-only operation receipt bridge', async () => {
+    await expect(api.annexClient.operationReceipt('original-host', 'intent')).resolves.toBe('bridge-result');
+    expect(invoke).toHaveBeenCalledExactlyOnceWith('annex-client:operation-receipt', 'original-host', 'intent');
+  });
+
   it.each([
     { name: 'local runtime switch', call: () => api.agent.switchRuntime('project', 'agent', 'chat'), expected: ['agent:switch-runtime', 'project', 'agent', 'chat'] },
     { name: 'remote runtime read', call: () => api.annexClient.runtimeInfo('host', 'agent'), expected: ['annex-client:runtime-info', 'host', 'agent'] },

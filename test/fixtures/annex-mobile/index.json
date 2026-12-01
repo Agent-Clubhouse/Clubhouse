@@ -91,6 +91,7 @@
     "pairing-revoke.json",
     "pairing.json",
     "project-links.json",
+    "project-maintenance-v1.json",
     "provider-control-v2.json",
     "pty-reattach.json",
     "pty.json",

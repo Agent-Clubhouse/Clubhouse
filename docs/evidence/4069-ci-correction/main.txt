@@ -1,0 +1,12 @@
+(!) Your Vite config uses features that are unsupported by `configLoader: 'native'`, which is planned to become the default in a future major version of Vite:
+  - ESM syntax in a file loaded as CommonJS (vitest.config.ts:1:1). Use a `.mjs` extension or set `"type": "module"` in the closest package.json
+Set `VITE_CONFIG_NATIVE_IGNORE_WARNING=true` to suppress this warning.
+
+ RUN  v4.1.12 /Users/masonallen/source/Clubhouse/.clubhouse/agents/WorktreeGit4001
+
+
+ Test Files  3 passed (3)
+      Tests  56 passed | 1419 skipped (1475)
+   Start at  02:38:42
+   Duration  5.94s (transform 1.92s, setup 10ms, import 2.43s, tests 3.19s, environment 0ms)
+

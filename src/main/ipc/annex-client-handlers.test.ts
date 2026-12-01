@@ -25,6 +25,9 @@ vi.mock('../util/ipc-broadcast', () => ({ onWindowBroadcast: () => () => {}, bro
 vi.mock('../services/annex-client', () => ({
   requestHelperSettings: vi.fn(async () => ({})), requestHelperSettingsAdmission: vi.fn(async () => ({ operation: 'fixture', admission: 'inert' })),
   submitHelperSettingsIntent: vi.fn(async () => ({ state: 'completed' })), requestHelperSettingsOutcome: vi.fn(async () => ({ state: 'completed' })),
+  requestSoundPackImportCapabilities: vi.fn(async () => ({ supported: true })), requestSoundPackImportCatalog: vi.fn(async () => ({ packs: [] })),
+  reviewSoundPackImport: vi.fn(async () => ({ operation: 'inert' })), submitSoundPackImport: vi.fn(async () => ({ state: 'pending' })),
+  requestSoundPackImportOutcome: vi.fn(async () => ({ state: 'completed' })),
   requestActionsCatalog: vi.fn(async () => ({ actions: [] })), requestActionsHistory: vi.fn(async () => []),
   requestActionsAdmission: vi.fn(async () => ({ operation: 'fixture', admission: 'inert-host-admission' })),
   submitActionsIntent: vi.fn(async () => ({ state: 'completed' })), requestActionsOutcome: vi.fn(async () => ({ state: 'completed' })),
@@ -65,6 +68,7 @@ vi.mock('../services/annex-client', () => ({
   requestPtyBuffer: vi.fn(async () => ''),
   requestPtyBufferSnapshot: vi.fn().mockResolvedValue({ data: '', seq: 0 }),
   resizeRemoteBuffer: vi.fn(),
+  requestOperationReceipt: vi.fn(async () => ({ ok: true })),
   requestGitOperation: vi.fn(async () => ({})),
   requestSessionList: vi.fn(async () => []),
   requestSessionTranscript: vi.fn(async () => ({})),
@@ -190,6 +194,24 @@ describe('annex-client-handlers', () => {
     await handler(event, 'selected-host', 'status', 'fixture'); expect(annexClient.requestHelperSettingsOutcome).toHaveBeenCalledWith('selected-host', 'fixture');
   });
 
+  it('HOST15 limits sound import to main-frame humans and parsed recognized files without a local picker fallback', async () => {
+    const frame = {}, event = { sender: { mainFrame: frame }, senderFrame: frame };
+    const handler = handlers.get(IPC.ANNEX_CLIENT.SOUND_PACK_IMPORTS)!;
+    await handler(event, 'selected-host', 'catalog');
+    expect(annexClient.requestSoundPackImportCatalog).toHaveBeenCalledWith('selected-host');
+    const input = { packId: 'Human pack', metadata: {}, mode: 'create', expectedRevision: null, files: [{ event: 'notification', extension: '.wav', data: 'aQ==' }] };
+    await handler(event, 'selected-host', 'review', input);
+    expect(annexClient.reviewSoundPackImport).toHaveBeenCalledWith('selected-host', input);
+    await expect(handler({ ...event, senderFrame: {} }, 'selected-host', 'review', input)).rejects.toThrow('sound_pack_human_window_required');
+    await expect(handler(event, 'selected-host', 'review', { ...input, path: '/not/accepted' })).rejects.toThrow('invalid_sound_pack_import');
+    const commit = { operation: 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa', admission: 'a'.repeat(64) };
+    await handler(event, 'selected-host', 'submit', commit);
+    await handler(event, 'selected-host', 'status', commit.operation);
+    expect(annexClient.requestSoundPackImportOutcome).toHaveBeenCalledWith('selected-host', commit.operation);
+    expect(annexClient.submitSoundPackImport).toHaveBeenCalledTimes(1);
+    await expect(handler(event, 'selected-host', 'submit', { ...commit, path: '/not/accepted' })).rejects.toThrow('invalid_sound_pack_admission');
+  });
+
   it('GET_SATELLITES delegates to annexClient.getSatellites', () => {
     const handler = handlers.get(IPC.ANNEX_CLIENT.GET_SATELLITES)!;
     handler({});
@@ -200,6 +222,12 @@ describe('annex-client-handlers', () => {
     const handler = handlers.get(IPC.ANNEX_CLIENT.GET_DISCOVERED)!;
     handler({});
     expect(annexClient.getDiscoveredServices).toHaveBeenCalled();
+  });
+
+  it('OPERATION_RECEIPT forwards only the original host and allocated handle', async () => {
+    const handler = handlers.get(IPC.ANNEX_CLIENT.OPERATION_RECEIPT)!;
+    expect(await handler({}, 'original-host', 'intent')).toEqual({ ok: true });
+    expect(annexClient.requestOperationReceipt).toHaveBeenCalledExactlyOnceWith('original-host', 'intent');
   });
 
   it('AGENT_DELETE_DURABLE passes the helper choice to the satellite (#3199)', async () => {

@@ -26,7 +26,25 @@
         "path": "/api/v1/app/settings",
         "version": 1,
         "writes": [
-          "richChatContent"
+          "richChatContent",
+          "experimental.chat",
+          "experimental.richChatContent",
+          "experimental.themeGradients",
+          "experimental.newChrome",
+          "experimental.goobers",
+          "experimental.dispatcherDebug",
+          "experimental.antigravityProvider",
+          "annex.on",
+          "annex.loopbackOnly",
+          "annex.acceptHandoffs",
+          "annex.alias",
+          "annex.color",
+          "annex.reachableAs",
+          "telemetry.azure.enabled",
+          "telemetry.otlp.enabled",
+          "telemetry.framebriar.enabled",
+          "app.restart",
+          "annex.reset"
         ]
       },
       "appUpdate": {
@@ -352,8 +370,13 @@
       "projectManagement": {
         "add": "/api/v1/mobile/projects/add",
         "approval": "grant.answer",
+        "cancelImport": "/api/v1/mobile/projects/imports/cancel",
         "close": "/api/v1/mobile/projects/{projectId}/close",
+        "defaults": "/api/v1/mobile/projects/{projectId}/defaults",
+        "imports": "/api/v1/mobile/projects/imports",
         "preview": "/api/v1/mobile/projects/{projectId}/close-preview",
+        "reset": "/api/v1/mobile/projects/{projectId}/reset",
+        "resetPreview": "/api/v1/mobile/projects/{projectId}/reset-preview",
         "settings": "/api/v1/mobile/projects/{projectId}/settings",
         "version": 1
       },
