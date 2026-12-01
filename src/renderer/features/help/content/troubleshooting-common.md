@@ -49,7 +49,7 @@ Yellow banner = no `.git` directory found. Options:
 ## Missing Models
 
 Models come from the CLI, not Clubhouse. If models are missing:
-- Update the provider's CLI to the latest version
+- Update the CLI to the latest version
 - Verify API keys are valid with the required permissions
 - Check **Settings > Agents & CLIs** for status indicators
 
