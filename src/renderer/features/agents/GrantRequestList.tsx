@@ -5,6 +5,8 @@
  * closes the request, which removes it here.
  */
 
+import { reviewApprovalView } from '../../../shared/approval-routing';
+import { BrowserEvaluateReview } from './BrowserEvaluateReview';
 import { useMemo, useRef, useState } from 'react';
 import { describeGrantRequest, grantRequestAllowEffect, type GrantRequest } from '../../../shared/grant-requests';
 import { Button } from '../../components/Button';
@@ -30,7 +32,13 @@ export function useGrantAnswering(onAnswered?: () => void) {
     setBusy(request.requestId);
     setError(null);
     try {
-      const result = updateMode
+      const canonical = request.browserEvaluateReview ? reviewApprovalView(request)?.canonical : undefined;
+      if (request.browserEvaluateReview && !canonical) throw new Error('Browser request cannot be reviewed completely');
+      const bytes = canonical ? await crypto.subtle.digest('SHA-256', new TextEncoder().encode(canonical)) : null;
+      const digest = bytes ? Array.from(new Uint8Array(bytes), (b) => b.toString(16).padStart(2, '0')).join('') : undefined;
+      const result = digest
+        ? await window.clubhouse.agent.answerGrantRequest(request.requestId, allow, undefined, digest)
+        : updateMode
         ? await window.clubhouse.agent.answerGrantRequest(request.requestId, allow, updateMode)
         : await window.clubhouse.agent.answerGrantRequest(request.requestId, allow);
       if (result.ok === true) {
@@ -58,6 +66,7 @@ export function GrantRequestBody({ r }: { r: GrantRequest }) {
       {r.reason && <p className="text-ctp-subtext1">Its reason: {r.reason}</p>}
       {r.importReview && <ImportReview plan={r.importReview} />}
       {r.agentReview && <ImportAgentReview review={r.agentReview} />}
+      {r.browserEvaluateReview && <BrowserEvaluateReview review={r.browserEvaluateReview} expiresAt={r.expiresAt} />}
       {r.deleteReview && <DeleteAgentsReview review={r.deleteReview} />}
       {r.details && (
         <pre className="max-h-40 overflow-auto rounded bg-ctp-mantle p-2 text-xs text-ctp-subtext1 whitespace-pre-wrap break-words">{r.details}</pre>

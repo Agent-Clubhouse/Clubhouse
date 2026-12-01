@@ -51,9 +51,6 @@ const ALLOWED_FILES: Record<string, string> = {
   'telemetry/health.ts': 'getFocusedWindow checks whether any window is focused; no IPC',
   'services/actions/index.ts': 'getFocusedWindow checks app focus for return triggers; it does not target IPC at one window',
 
-  // getAllWindows()[0] used as dialog parent for user confirmation before
-  // executing agent-supplied JavaScript in browser widgets (SEC-04).
-  'services/clubhouse-mcp/tools/browser-tools.ts': 'getAllWindows()[0] used as dialog parent for evaluate confirmation',
 };
 
 /**

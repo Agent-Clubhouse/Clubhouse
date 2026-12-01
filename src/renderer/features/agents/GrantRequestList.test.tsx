@@ -1,3 +1,5 @@
+import { createHash, webcrypto } from 'node:crypto';
+import { reviewApprovalView } from '../../../shared/approval-routing';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
@@ -18,6 +20,20 @@ beforeEach(() => {
 });
 
 describe('permission requests (#2970)', () => {
+  it('shows complete Browser code and sends its exact review digest only on a human click', async () => {
+    vi.stubGlobal('crypto', webcrypto);
+    const expression = 'fetch("/api");' + ' '.repeat(600) + 'document.cookie';
+    const r = request({ kind: 'call', browserEvaluateReview: { agentId: 'a1', widgetId: 'widget', webContentsId: 42, url: 'https://example.com/', uniqueContextId: 'ctx', expression } });
+    useGrantRequestStore.getState().add(r);
+    render(<GrantRequestList agentId="a1" agentName="Ada" />);
+    expect(screen.getByTestId('browser-evaluate-review').querySelector('pre')?.textContent).toBe(expression);
+    expect(screen.getByTestId('browser-evaluate-review')).toHaveTextContent('Expires at');
+    expect(window.clubhouse.agent.answerGrantRequest).not.toHaveBeenCalled();
+    fireEvent.click(screen.getByTestId('grant-request-allow'));
+    const digest = createHash('sha256').update(reviewApprovalView(r)!.canonical!).digest('hex');
+    await waitFor(() => expect(window.clubhouse.agent.answerGrantRequest).toHaveBeenCalledWith('g1', true, undefined, digest));
+  });
+
   it('says what is asked, why, and what Allow does', () => {
     useGrantRequestStore.getState().add(request());
     render(<GrantRequestList agentId="a1" agentName="Ada" />);
