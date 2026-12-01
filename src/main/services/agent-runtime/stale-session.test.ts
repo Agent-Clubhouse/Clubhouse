@@ -8,7 +8,7 @@ vi.mock('../agent-config', () => ({
 }));
 vi.mock('../log-service', () => ({ appLog: vi.fn() }));
 const mockBroadcast = vi.fn();
-vi.mock('../../util/ipc-broadcast', () => ({
+vi.mock('../../util/ipc-broadcast', () => ({ onWindowBroadcast: () => () => {},
   broadcastToAllWindows: (...args: unknown[]) => mockBroadcast(...args),
 }));
 

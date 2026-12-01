@@ -1,3 +1,4 @@
+import { onWindowBroadcast } from '../util/ipc-broadcast';
 import { annexMarketplace } from './annex-marketplace-host';
 import { MarketplaceRefusal } from './annex-marketplace';
 import type { RemoteMarketplaceIntent } from '../../shared/annex-marketplace';
@@ -378,7 +379,11 @@ function releaseMtlsLockIfLastClient(hasMtlsClient: boolean): boolean {
 }
 
 /** Unsubscribe all event bus listeners to prevent accumulation on restart cycles. */
+let unsubNotices: (() => void) | undefined;
+
 function unsubscribeEventBus(): void {
+  unsubNotices?.();
+  unsubNotices = undefined;
   unsubAppUpdate?.();
   unsubAppUpdate = null;
   unsubPtyData?.();
@@ -6833,6 +6838,14 @@ function startServer(strict = false): Promise<void> {
   // Subscribe to event bus (clean up any stale listeners first)
   unsubscribeEventBus();
   annexEventBus.setActive(true);
+  // The same notices reach every connected peer, including phones. No approval
+  // is answered here; this is presentation only.
+  unsubNotices = onWindowBroadcast((channel, args) => {
+    if (![IPC.APP.AGENT_ATTENTION, IPC.AGENT.AGENT_WAKE_FAILED,
+      IPC.AGENT.AGENT_SLEEP_REASON, IPC.CHAT.RUNTIME_NOTICE,
+      IPC.ACTIONS.NOTICE].some((allowed) => allowed === channel)) return;
+    broadcastAndBuffer('host:notice', { channel, args, ...thisMachine(), nextAction: channel === IPC.ACTIONS.NOTICE ? 'Open Actions to review the run.' : 'Open the agent to review and respond.' });
+  });
 
   unsubPtyData = annexEventBus.onPtyData((agentId, data, outputSeq) => {
     // A controller's shell is private: only it reads the output, and replay keeps none (#2476).

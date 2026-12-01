@@ -237,6 +237,9 @@ export async function wakeWiredAgent({ taskId, callerId, targetId, targetName, m
       freeAgentMode: agentConfig.freeAgentMode,
       resume,
       sessionId: resume ? agentConfig.lastSessionId : undefined,
+      ...(admission && { beforeCreate: () => {
+        if (!admission()) throw new Error('The connection was revoked before the agent could be woken.');
+      } }),
     });
     appLog('core:mcp', 'info', 'wake_agent: target woken', { meta: { callerId, targetId, projectPath, resume } });
     return jsonResult({ ...target, status: 'running', resumed: resume, ...(mission && { messageDelivered: true }) });
