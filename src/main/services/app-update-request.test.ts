@@ -8,6 +8,8 @@ const fake = vi.hoisted(() => ({
   unsupported: null as string | null,
   readyProblem: null as string | null,
   enabled: true,
+  configured: true,
+  preflight: vi.fn(async () => {}),
   live: [] as LiveAgentInfo[],
   registrations: new Map<string, AgentRegistration>(),
   listeners: new Set<() => void>(),
@@ -19,6 +21,8 @@ const fake = vi.hoisted(() => ({
 vi.mock('electron', () => ({ app: { getVersion: () => '1.0.0' } }));
 vi.mock('./auto-update-service', () => ({
   checkForUpdates: fake.check,
+  preflightUpdate: fake.preflight,
+  getUpdateInstallNotice: () => null,
   getStatus: () => ({ ...fake.status }),
   getSelfUpdateUnsupportedReason: () => fake.unsupported,
   getReadyUpdateProblem: () => fake.readyProblem,
@@ -27,7 +31,7 @@ vi.mock('./auto-update-service', () => ({
 }));
 vi.mock('./dispatcher/dispatcher-service', () => ({
   getDispatcherPath: () => '/dispatcher',
-  getDispatcherState: () => ({ enabled: fake.enabled, agentId: 'dispatcher', chatAgentId: 'dispatcher-chat', config: { name: 'Dispatcher' } }),
+  getDispatcherState: () => ({ enabled: fake.enabled, agentId: fake.configured ? 'dispatcher' : null, chatAgentId: fake.configured ? 'dispatcher-chat' : null, config: { name: 'Dispatcher' } }),
 }));
 vi.mock('./agent-config', () => ({ getDurableConfig: fake.name }));
 vi.mock('./agent-registry', () => ({ agentRegistry: { get: (id: string) => fake.registrations.get(id) } }));
@@ -60,10 +64,16 @@ beforeEach(() => {
   fake.unsupported = null;
   fake.readyProblem = null;
   fake.enabled = true;
+  fake.configured = true;
+  fake.preflight.mockResolvedValue(undefined);
   fake.live = [];
   fake.registrations.clear();
   fake.listeners.clear();
-  fake.apply.mockResolvedValue(undefined);
+  fake.apply.mockImplementation(async (_data, validate, beforeShutdown) => {
+    (validate as (() => void) | undefined)?.();
+    await (beforeShutdown as (() => Promise<void>) | undefined)?.();
+    (validate as (() => void) | undefined)?.();
+  });
   fake.resolve.mockImplementation(async () => { fake.live = []; return { status: 'resolved', isWorking: false }; });
   fake.name.mockResolvedValue({ name: 'Builder' });
 });
@@ -101,19 +111,59 @@ describe('human-approved Clubhouse updates', () => {
     await expect(requestAppUpdate()).rejects.toMatchObject({ code: 'update_request_active' });
   });
 
-  it('refuses unsupported, unready, disabled-Dispatcher and deauthorized requests without side effects', async () => {
+  it('refuses unsupported, unready and deauthorized requests without side effects', async () => {
     fake.unsupported = 'This is a development build.';
     await expect(requestAppUpdate()).rejects.toMatchObject({ code: 'update_unsupported', detail: fake.unsupported });
     fake.unsupported = null;
-    fake.enabled = false;
-    await expect(requestAppUpdate()).rejects.toMatchObject({ code: 'dispatcher_unavailable' });
-    fake.enabled = true;
     fake.status.state = 'downloading';
     await expect(requestAppUpdate()).rejects.toMatchObject({ code: 'update_not_ready' });
     fake.status.state = 'ready';
     await expect(requestAppUpdate(() => { throw new Error('revoked'); })).rejects.toThrow('revoked');
     expect(listGrantRequests()).toEqual([]);
     expect(fake.apply).not.toHaveBeenCalled();
+  });
+
+  it.each([false, true])('records app-owned human review with Dispatcher off (configured: %s)', async (configured) => {
+    fake.enabled = false; fake.configured = configured;
+    await requestAppUpdate();
+    expect(listGrantRequests()).toMatchObject([{ agentId: '__app__', projectPath: '__app__', agentName: 'Clubhouse', actions: ['app.update'] }]);
+    expect(fake.apply).not.toHaveBeenCalled();
+    expect(fake.resolve).not.toHaveBeenCalled();
+  });
+
+  it('fails prerequisite checks before interrupting any reviewed agent', async () => {
+    fake.live = [working()];
+    const pending = await requestAppUpdate();
+    fake.preflight.mockRejectedValue(new AppUpdateError('prerequisites'));
+    expect(answerAppUpdateRequest(pending.requestId, true, 'now').ok).toBe(true);
+    await vi.advanceTimersByTimeAsync(250);
+    expect(fake.resolve).not.toHaveBeenCalled();
+    expect(fake.apply).not.toHaveBeenCalled();
+    expect(getAppUpdateStatus().request).toMatchObject({ state: 'failed', error: APP_UPDATE_FAILURE_MESSAGES.prerequisites });
+  });
+
+  it('keeps reviewed agents running when installation fails before the shutdown callback', async () => {
+    fake.live = [working()];
+    const pending = await requestAppUpdate();
+    fake.apply.mockRejectedValue(new AppUpdateError('elevation'));
+    answerAppUpdateRequest(pending.requestId, true, 'now');
+    await vi.advanceTimersByTimeAsync(250);
+    expect(fake.resolve).not.toHaveBeenCalled();
+    expect(fake.live[0].isWorking).toBe(true);
+    expect(getAppUpdateStatus().request?.error).toBe(APP_UPDATE_FAILURE_MESSAGES.elevation);
+  });
+
+  it('refuses to interrupt a newly working agent after the Linux installation completes', async () => {
+    fake.live = [working()];
+    const pending = await requestAppUpdate();
+    fake.apply.mockImplementationOnce(async (_data, _validate, beforeShutdown) => {
+      fake.live.push(working('new-agent'));
+      await (beforeShutdown as () => Promise<void>)();
+    });
+    answerAppUpdateRequest(pending.requestId, true, 'now');
+    await vi.advanceTimersByTimeAsync(250);
+    expect(fake.resolve).not.toHaveBeenCalled();
+    expect(getAppUpdateStatus().request?.state).toBe('failed');
   });
 
   it('serializes competing requests while agent names are read', async () => {
@@ -217,7 +267,7 @@ describe('human-approved Clubhouse updates', () => {
     fake.live = [];
     await vi.advanceTimersByTimeAsync(1000);
     expect(fake.apply).toHaveBeenCalledTimes(1);
-    expect(fake.apply).toHaveBeenCalledWith({ agentNames: {} }, expect.any(Function));
+    expect(fake.apply).toHaveBeenCalledWith({ agentNames: {} }, expect.any(Function), expect.any(Function));
   });
 
   it('restart now uses bounded interrupt then stop, and refuses cancellation once begun', async () => {
@@ -231,14 +281,14 @@ describe('human-approved Clubhouse updates', () => {
     expect(fake.apply).toHaveBeenCalledTimes(1);
   });
 
-  it('does not install when stopping fails', async () => {
+  it('reports failure when the post-install shutdown cannot stop a reviewed agent', async () => {
     fake.live = [working()];
     fake.resolve.mockResolvedValue({ status: 'timeout', isWorking: true });
     const pending = await requestAppUpdate();
     answerAppUpdateRequest(pending.requestId, true, 'now');
     await vi.advanceTimersByTimeAsync(250);
     expect(getAppUpdateStatus().request?.state).toBe('failed');
-    expect(fake.apply).not.toHaveBeenCalled();
+    expect(fake.apply).toHaveBeenCalledOnce();
   });
 
   it('refuses newly working or replaced agents rather than silently extending the approval', async () => {

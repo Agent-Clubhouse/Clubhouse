@@ -8,7 +8,7 @@ import * as crypto from 'crypto';
 import { spawn, execFileSync } from 'child_process';
 import { IPC } from '../../shared/ipc-channels';
 import { UpdateSettings, UpdateStatus, UpdateState, UpdateManifest, UpdateArtifact, PendingReleaseNotes, VersionHistoryEntry } from '../../shared/types';
-import { AppUpdateError } from '../../shared/app-update';
+import { AppUpdateError, APP_UPDATE_FAILURE_MESSAGES } from '../../shared/app-update';
 import { getSettings, saveSettings } from './update-settings';
 import { appLog, flush as flushLogs, flushSync as flushLogsSync } from './log-service';
 import { pathExists } from './fs-utils';
@@ -610,7 +610,7 @@ export async function checkForUpdates(
   trigger: 'startup' | 'periodic' | 'manual' = manual ? 'manual' : 'periodic',
 ): Promise<UpdateStatus> {
   const checkStartMs = Date.now();
-  if (status.state === 'downloading') {
+  if (status.state === 'downloading' || linuxInstalling) {
     recordUpdateCheck({ startMs: checkStartMs, trigger, preview: getSettings().previewChannel, result: 'skipped_busy' });
     return status;
   }
@@ -1051,30 +1051,84 @@ function waitForChildSpawn(child: ReturnType<typeof spawn>): Promise<void> {
   });
 }
 
-export async function applyLinuxUpdate(context: ApplyContext, { relaunch, beforeExit, onCommit }: ApplyOptions): Promise<boolean> {
-  const { downloadPath } = context;
-  if (!downloadPath || !await pathExists(downloadPath)) return false;
+/** An installed package may still need an app restart after a follow-up failure.
+ * Keep that phase separate so retrying never runs its package scripts twice. */
+let linuxInstalledUpdate: { version: string; artifactUrl: string | null } | null = null;
+let linuxInstalling = false;
+let linuxInstallIndeterminate = false;
 
-  if (downloadPath.endsWith('.rpm')) {
-    execFileSync('pkexec', ['rpm', '-Uvh', downloadPath], { timeout: 120_000 });
-    appLog(relaunch ? 'update:apply' : 'update:apply-on-quit', 'info', 'Linux: .rpm installed successfully', {
-      meta: { downloadPath },
-    });
-    if (relaunch) {
-      await beforeExit?.();
-      app.relaunch();
-      onCommit?.();
-      await flushBeforeExit();
-      app.exit(0);
+export const linuxInstallerTools = {
+  async executable(name: string): Promise<string> {
+    for (const directory of ['/usr/bin', '/bin', '/usr/sbin', '/sbin']) {
+      const candidate = path.join(directory, name);
+      try { await fsp.access(candidate, fs.constants.X_OK); return candidate; }
+      catch { /* A different system directory may contain the tool. */ }
     }
-    return true;
-  }
+    throw new AppUpdateError('prerequisites');
+  },
+};
 
-  if (!downloadPath.endsWith('.deb')) return false;
-  execFileSync('pkexec', ['dpkg', '-i', downloadPath], { timeout: 120_000 });
-  appLog(relaunch ? 'update:apply' : 'update:apply-on-quit', 'info', 'Linux: .deb installed successfully', {
-    meta: { downloadPath },
+async function linuxInstaller(context: ApplyContext): Promise<{ executable: string; args: string[] }> {
+  const file = context.downloadPath;
+  if (!file || !path.isAbsolute(file) || !/\.(deb|rpm)$/.test(file)) throw new AppUpdateError('missing');
+  try {
+    if (!(await fsp.stat(file)).isFile()) throw new Error('not a regular file');
+    await fsp.access(file, fs.constants.R_OK);
+  } catch (cause) { throw new AppUpdateError('missing', { cause }); }
+  const manager = file.endsWith('.rpm') ? 'rpm' : 'dpkg';
+  const [executable, packageManager] = await Promise.all([
+    linuxInstallerTools.executable('pkexec'), linuxInstallerTools.executable(manager),
+  ]);
+  return { executable, args: ['--disable-internal-agent', packageManager, ...(manager === 'rpm' ? ['-Uvh'] : ['-i']), file] };
+}
+
+/** No authorization prompt or package manager runs during this prerequisite check. */
+export async function preflightUpdate(updateStatus: UpdateStatus = status, platform: NodeJS.Platform = process.platform): Promise<void> {
+  if (platform !== 'linux') return;
+  if (linuxInstalledUpdate?.version === updateStatus.availableVersion && linuxInstalledUpdate.artifactUrl === updateStatus.artifactUrl) return;
+  await linuxInstaller({ downloadPath: updateStatus.downloadPath, version: updateStatus.availableVersion!, artifactUrl: updateStatus.artifactUrl });
+}
+
+export function getUpdateInstallNotice(): string | null {
+  return process.platform === 'linux' ? linuxInstalling
+    ? 'Linux installation is still running. OS authorization may be needed on this computer; agents will stop only after installation succeeds.'
+    : linuxInstalledUpdate ? 'The package was installed. Retry the update to finish restarting Clubhouse; the installer will not run again.'
+      : 'Linux may require OS authorization on the computer being updated.' : null;
+}
+
+function runLinuxInstaller(executable: string, args: string[]): Promise<void> {
+  return new Promise((resolve, reject) => {
+    // Do not kill a package manager on a timer: it may be changing the package database.
+    // No terminal fallback; Polkit still owns all OS authorization decisions.
+    const child = spawn(executable, args, { stdio: ['ignore', 'ignore', 'pipe'] });
+    let diagnostic = '';
+    child.stderr?.on('data', (chunk: Buffer) => { if (diagnostic.length < 64 * 1024) diagnostic += chunk.toString().slice(0, 64 * 1024 - diagnostic.length); });
+    let spawnFailed = false;
+    child.once('error', (cause) => { spawnFailed = true; reject(new AppUpdateError('install', { cause })); });
+    child.once('close', (code, signal) => {
+      if (spawnFailed) return;
+      if (code === 0 && !signal) { resolve(); return; }
+      const category = code === 126 || code === 127 ? 'elevation' : 'install_unknown';
+      if (category === 'install_unknown') linuxInstallIndeterminate = true;
+      reject(new AppUpdateError(category, { cause: new Error(`Installer exited ${code} (${signal ?? 'no signal'}): ${diagnostic}`) }));
+    });
   });
+}
+
+export async function applyLinuxUpdate(context: ApplyContext, { relaunch, beforeExit, onCommit }: ApplyOptions): Promise<boolean> {
+  const sameInstalled = linuxInstalledUpdate?.version === context.version && linuxInstalledUpdate.artifactUrl === context.artifactUrl;
+  if (!sameInstalled) {
+    if (linuxInstallIndeterminate) throw new AppUpdateError('install_unknown');
+    const installer = await linuxInstaller(context);
+    if (linuxInstalling) throw new AppUpdateError('install_running');
+    linuxInstalling = true;
+    broadcastStatus();
+    try {
+      await runLinuxInstaller(installer.executable, installer.args);
+      linuxInstalledUpdate = { version: context.version, artifactUrl: context.artifactUrl };
+    } finally { linuxInstalling = false; broadcastStatus(); }
+    appLog(relaunch ? 'update:apply' : 'update:apply-on-quit', 'info', 'Linux package installed successfully', { meta: { version: context.version } });
+  }
   if (relaunch) {
     await beforeExit?.();
     app.relaunch();
@@ -1106,7 +1160,7 @@ export async function applyPlatformUpdate(
   return false;
 }
 
-export async function applyUpdate(updateStatus: UpdateStatus = status, options: { requireApplied?: boolean } = {}): Promise<void> {
+export async function applyUpdate(updateStatus: UpdateStatus = status, options: { requireApplied?: boolean; beforeRestart?: () => Promise<void> } = {}): Promise<void> {
   if (updateStatus.state !== 'ready') {
     throw new Error('No update ready to apply');
   }
@@ -1120,7 +1174,7 @@ export async function applyUpdate(updateStatus: UpdateStatus = status, options: 
     throw new AppUpdateError('prepare', { cause });
   }
 
-  setState('idle', {
+  if (process.platform !== 'linux') setState('idle', {
     availableVersion: null,
     releaseNotes: null,
     releaseMessage: null,
@@ -1152,7 +1206,7 @@ export async function applyUpdate(updateStatus: UpdateStatus = status, options: 
 
   try {
     const applied = await applyPlatformUpdate(context, {
-      relaunch: true, beforeExit: recordOnce, onCommit,
+      relaunch: true, beforeExit: options.beforeRestart ? async () => { await options.beforeRestart!(); await recordOnce(); } : recordOnce, onCommit,
       ...(options.requireApplied && { requireApprovedVersion: true }),
     });
     if (applied) {
@@ -1171,13 +1225,13 @@ export async function applyUpdate(updateStatus: UpdateStatus = status, options: 
           // Opening the file manager is only a convenience fallback.
         }
       }
-      setState('error', {
-        error: 'Automatic install cancelled — use "Download manually" to install the update',
-        errorCategory: 'install',
-        availableVersion: context.version,
-        artifactUrl: context.artifactUrl,
+      const installed = linuxInstalledUpdate?.version === context.version && linuxInstalledUpdate.artifactUrl === context.artifactUrl;
+      const category = err instanceof AppUpdateError ? err.category : installed ? 'restart_installed' : 'install';
+      setState(installed ? 'ready' : 'error', {
+        error: APP_UPDATE_FAILURE_MESSAGES[category], errorCategory: category,
+        availableVersion: context.version, artifactUrl: context.artifactUrl, downloadPath: context.downloadPath,
       });
-      if (options.requireApplied) throw new AppUpdateError('install', { cause: err });
+      if (options.requireApplied) throw err instanceof AppUpdateError ? err : new AppUpdateError(category, { cause: err });
       return;
     }
     setState('error', { error: `Update failed: ${msg}`, errorCategory: err instanceof AppUpdateError ? err.category : 'install', availableVersion: context.version, artifactUrl: context.artifactUrl });
@@ -1473,6 +1527,9 @@ export function getReadyUpdateProblem(): string | null {
 export function _setStatusForTesting(nextStatus: UpdateStatus): void {
   status = { ...nextStatus };
   linuxSelfUpdateSupported = undefined;
+  linuxInstalledUpdate = null;
+  linuxInstalling = false;
+  linuxInstallIndeterminate = false;
 }
 
 /**

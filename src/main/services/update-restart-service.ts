@@ -22,20 +22,30 @@ export async function captureAndShutDown(data: RestartData, validate?: () => voi
 let updateRestart: Promise<void> | null = null;
 
 /** Desktop and remote approvals join the same capture, shutdown and apply. */
-export function applyUpdateRestart(data?: RestartData, validate?: () => void): Promise<void> {
+export function applyUpdateRestart(data?: RestartData, validate?: () => void, beforeShutdown?: () => Promise<void>): Promise<void> {
   if (updateRestart) return updateRestart;
   if (autoUpdateService.getStatus().state !== 'ready') return Promise.reject(new Error('No update ready to apply'));
   const run = (async () => {
     try {
-      if (validate) { closeLaunches('restarting'); closeAgentWork(); validate(); }
-      if (data) await captureAndShutDown(data, validate);
-      else await runAppShutdown('update', undefined, validate);
-      validate?.();
-      if (validate) {
-        await autoUpdateService.applyUpdate(undefined, { requireApplied: true });
-        // A successful installer exits. Returning must not leave a stale resume file.
-        await clearPendingResume();
-      } else await autoUpdateService.applyUpdate();
+      await autoUpdateService.preflightUpdate();
+      const shutDown = async () => {
+        if (validate) { closeLaunches('restarting'); closeAgentWork(); validate(); }
+        await beforeShutdown?.();
+        if (data) await captureAndShutDown(data, validate);
+        else await runAppShutdown('update', undefined, validate);
+        validate?.();
+      };
+      // Linux package installation and its OS authorization happen while agents
+      // are still running. Only successful installation permits shutdown.
+      if (process.platform === 'linux') {
+        validate?.();
+        await autoUpdateService.applyUpdate(undefined, { requireApplied: true, beforeRestart: shutDown });
+      } else {
+        await shutDown();
+        if (validate) await autoUpdateService.applyUpdate(undefined, { requireApplied: true });
+        else await autoUpdateService.applyUpdate();
+      }
+      if (validate) await clearPendingResume();
     } catch (err) {
       if (validate) await clearPendingResume();
       throw err;

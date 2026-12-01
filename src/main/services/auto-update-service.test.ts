@@ -5,7 +5,7 @@ import type { IncomingMessage } from 'http';
 import * as https from 'https';
 import { execFileSync, spawn } from 'child_process';
 import { app } from 'electron';
-import { isNewerVersion, parseVersion, verifySHA256, appendTelemetryParams, isTransientError, withRetry, shellEscape, buildMacUpdateScript, buildMacQuitUpdateScript, getSquirrelReleasesUrl, getSquirrelUpdateExePath, applyUpdate, applyUpdateOnQuit, applyLinuxUpdate, applyMacUpdate, applyPlatformUpdate, applyWindowsUpdate, platformUpdateHandlers, writePendingUpdateInfo, readPendingUpdateInfo, readApplyAttempt, platformKey } from './auto-update-service';
+import { isNewerVersion, parseVersion, verifySHA256, appendTelemetryParams, isTransientError, withRetry, shellEscape, buildMacUpdateScript, buildMacQuitUpdateScript, getSquirrelReleasesUrl, getSquirrelUpdateExePath, applyUpdate, applyUpdateOnQuit, applyLinuxUpdate, applyMacUpdate, applyPlatformUpdate, applyWindowsUpdate, platformUpdateHandlers, writePendingUpdateInfo, readPendingUpdateInfo, readApplyAttempt, platformKey, linuxInstallerTools, preflightUpdate, _setStatusForTesting, getStatus, checkForUpdates } from './auto-update-service';
 import * as telemetry from '../telemetry/facade';
 import * as fsUtils from './fs-utils';
 import * as fs from 'fs';
@@ -19,11 +19,20 @@ vi.mock('child_process', () => ({
 }));
 vi.mock('https', () => ({ get: vi.fn() }));
 
+function successfulInstallerChild(): ReturnType<typeof spawn> {
+  const child = new EventEmitter();
+  queueMicrotask(() => { child.emit('spawn'); child.emit('close', 0, null); });
+  return child as ReturnType<typeof spawn>;
+}
+
 const testUserDataPath = fs.mkdtempSync(path.join(os.tmpdir(), 'clubhouse-auto-update-'));
 
 describe('auto-update-service', () => {
   beforeEach(() => {
     fs.mkdirSync(testUserDataPath, { recursive: true });
+    _setStatusForTesting(getStatus());
+    vi.spyOn(linuxInstallerTools, 'executable').mockImplementation(async (name) => `/usr/bin/${name}`);
+    vi.mocked(spawn).mockImplementation(successfulInstallerChild);
     const getPath = app.getPath;
     vi.spyOn(app, 'getPath').mockImplementation((name) =>
       name === 'userData' || name === 'temp' ? testUserDataPath : getPath(name),
@@ -32,6 +41,69 @@ describe('auto-update-service', () => {
 
   afterEach(() => {
     fs.rmSync(testUserDataPath, { recursive: true, force: true });
+  });
+
+  describe('Linux installer recovery fixtures', () => {
+    const context = () => {
+      const downloadPath = path.join(testUserDataPath, 'approved.deb');
+      fs.writeFileSync(downloadPath, 'fixture only');
+      return { downloadPath, version: '2.0.0', artifactUrl: null };
+    };
+    it('preflights prerequisites without running an installer or an OS prompt', async () => {
+      const update = context();
+      vi.mocked(linuxInstallerTools.executable).mockRejectedValueOnce(new Error('missing tool'));
+      await expect(preflightUpdate({ state: 'ready', availableVersion: update.version, downloadPath: update.downloadPath } as never, 'linux')).rejects.toThrow('missing tool');
+      expect(spawn).not.toHaveBeenCalled();
+      expect(execFileSync).not.toHaveBeenCalled();
+    });
+    it.each([126, 127])('keeps the event loop and agents responsive while pending; refusal %s never enters shutdown', async (code) => {
+      const child = new EventEmitter();
+      vi.mocked(spawn).mockReturnValueOnce(child as ReturnType<typeof spawn>);
+      const beforeExit = vi.fn(async () => {});
+      const pending = applyLinuxUpdate(context(), { relaunch: true, beforeExit });
+      const rejected = expect(pending).rejects.toMatchObject({ category: 'elevation' });
+      await vi.waitFor(() => expect(spawn).toHaveBeenCalledOnce());
+      await new Promise((resolve) => setTimeout(resolve, 0));
+      await checkForUpdates(true);
+      expect(https.get).not.toHaveBeenCalled();
+      expect(beforeExit).not.toHaveBeenCalled();
+      child.emit('close', code, null);
+      await rejected;
+      expect(beforeExit).not.toHaveBeenCalled();
+    });
+    it('does not reinstall when shutdown failed after a successful package install', async () => {
+      const update = context();
+      const beforeExit = vi.fn(async () => { throw new Error('activity changed'); });
+      await expect(applyLinuxUpdate(update, { relaunch: true, beforeExit })).rejects.toThrow('activity changed');
+      await expect(applyLinuxUpdate(update, { relaunch: true, beforeExit })).rejects.toThrow('activity changed');
+      expect(spawn).toHaveBeenCalledOnce();
+      expect(beforeExit).toHaveBeenCalledTimes(2);
+    });
+    it('distinguishes failure to spawn from an indeterminate running installer', async () => {
+      const child = new EventEmitter();
+      vi.mocked(spawn).mockReturnValueOnce(child as ReturnType<typeof spawn>);
+      const update = context();
+      const pending = applyLinuxUpdate(update, { relaunch: false });
+      const rejected = expect(pending).rejects.toMatchObject({ category: 'install' });
+      await vi.waitFor(() => expect(spawn).toHaveBeenCalledOnce());
+      child.emit('error', new Error('ENOENT'));
+      child.emit('close', -2, null);
+      await rejected;
+      await expect(applyLinuxUpdate(update, { relaunch: false })).resolves.toBe(true);
+      expect(spawn).toHaveBeenCalledTimes(2);
+    });
+    it('reports a signal as indeterminate and refuses to automatically rerun package scripts', async () => {
+      const child = new EventEmitter();
+      vi.mocked(spawn).mockReturnValueOnce(child as ReturnType<typeof spawn>);
+      const update = context();
+      const pending = applyLinuxUpdate(update, { relaunch: false });
+      const rejected = expect(pending).rejects.toMatchObject({ category: 'install_unknown' });
+      await vi.waitFor(() => expect(spawn).toHaveBeenCalledOnce());
+      child.emit('close', null, 'SIGTERM');
+      await rejected;
+      await expect(applyLinuxUpdate(update, { relaunch: false })).rejects.toMatchObject({ category: 'install_unknown' });
+      expect(spawn).toHaveBeenCalledOnce();
+    });
   });
 
   describe('platform update dispatch', () => {
@@ -67,7 +139,7 @@ describe('auto-update-service', () => {
       handler.mockRestore();
     });
 
-    it('uses execFileSync argument arrays for Linux package installation', async () => {
+    it('uses asynchronous argument arrays for Linux package installation', async () => {
       const downloadPath = path.join(testUserDataPath, 'Clubhouse update.deb');
       fs.writeFileSync(downloadPath, '');
       try {
@@ -75,10 +147,10 @@ describe('auto-update-service', () => {
           { downloadPath, version: '1.0.0', artifactUrl: null },
           { relaunch: false },
         );
-        expect(execFileSync).toHaveBeenCalledWith(
-          'pkexec',
-          ['dpkg', '-i', downloadPath],
-          { timeout: 120_000 },
+        expect(spawn).toHaveBeenCalledWith(
+          '/usr/bin/pkexec',
+          ['--disable-internal-agent', '/usr/bin/dpkg', '-i', downloadPath],
+          { stdio: ['ignore', 'ignore', 'pipe'] },
         );
       } finally {
         fs.unlinkSync(downloadPath);
@@ -93,10 +165,10 @@ describe('auto-update-service', () => {
           { downloadPath, version: '1.0.0', artifactUrl: null },
           { relaunch: false },
         );
-        expect(execFileSync).toHaveBeenCalledWith(
-          'pkexec',
-          ['rpm', '-Uvh', downloadPath],
-          { timeout: 120_000 },
+        expect(spawn).toHaveBeenCalledWith(
+          '/usr/bin/pkexec',
+          ['--disable-internal-agent', '/usr/bin/rpm', '-Uvh', downloadPath],
+          { stdio: ['ignore', 'ignore', 'pipe'] },
         );
       } finally {
         fs.unlinkSync(downloadPath);
@@ -349,7 +421,7 @@ describe('auto-update-service', () => {
       delete mockApp.exit;
       delete mockApp.relaunch;
       vi.mocked(spawn).mockReset();
-      vi.mocked(spawn).mockImplementation(() => new EventEmitter() as ReturnType<typeof spawn>);
+      vi.mocked(spawn).mockImplementation(successfulInstallerChild);
       vi.mocked(execFileSync).mockReset();
     });
 
@@ -437,6 +509,23 @@ describe('auto-update-service', () => {
       }
     });
 
+    it('preserves the installed phase and retry artifact if post-install shutdown fails', async () => {
+      const platformSpy = vi.spyOn(process, 'platform', 'get').mockReturnValue('linux');
+      const downloadPath = path.join(testUserDataPath, 'restart-pending.deb');
+      fs.writeFileSync(downloadPath, 'fixture');
+      const ready = { ...readyStatus, downloadPath };
+      _setStatusForTesting(ready);
+      const beforeRestart = vi.fn(async () => { throw new Error('a new agent is working'); });
+      try {
+        await expect(applyUpdate(ready, { requireApplied: true, beforeRestart })).rejects.toMatchObject({ category: 'restart_installed' });
+        expect(getStatus()).toMatchObject({ state: 'ready', downloadPath, availableVersion: ready.availableVersion, errorCategory: 'restart_installed' });
+        expect(fs.existsSync(attemptPath)).toBe(false);
+        expect(mockApp.relaunch).not.toHaveBeenCalled();
+        await expect(applyUpdate(getStatus(), { requireApplied: true, beforeRestart })).rejects.toMatchObject({ category: 'restart_installed' });
+        expect(spawn).toHaveBeenCalledOnce();
+      } finally { platformSpy.mockRestore(); }
+    });
+
     it.each([false, true])('reports Linux installer failure without changing desktop fallback behavior (requireApplied: %s)', async (requireApplied) => {
       const platformSpy = vi.spyOn(process, 'platform', 'get').mockReturnValue('linux');
       const handler = vi.spyOn(platformUpdateHandlers, 'applyLinuxUpdate').mockRejectedValue(new Error('Elevation cancelled'));
@@ -468,7 +557,11 @@ describe('auto-update-service', () => {
         const handler = route === 'fallback'
           ? vi.spyOn(platformUpdateHandlers, process.platform === 'darwin' ? 'applyMacUpdate' : process.platform === 'win32' ? 'applyWindowsUpdate' : 'applyLinuxUpdate').mockResolvedValue(false)
           : undefined;
-        const context = { downloadPath: `/tmp/update.${route}`, version: '2.0.0', artifactUrl: null };
+        const context = { downloadPath: path.join(testUserDataPath, `update.${route}`), version: '2.0.0', artifactUrl: null };
+        if (route === 'deb' || route === 'rpm') {
+          fs.writeFileSync(context.downloadPath, 'fixture');
+          vi.mocked(spawn).mockImplementation(successfulInstallerChild);
+        }
         try {
           const pending = route === 'mac' ? applyMacUpdate(context, { relaunch: true })
             : route === 'windows' ? applyWindowsUpdate(context, { relaunch: true })

@@ -90,6 +90,7 @@ vi.mock('../services/auto-update-service', () => ({
   getStatus: vi.fn(() => ({ state: 'idle' })),
   onStatusChanged: vi.fn(() => vi.fn()),
   applyUpdate: vi.fn(async () => {}),
+  preflightUpdate: vi.fn(async () => {}),
   getPendingReleaseNotes: vi.fn(() => null),
   clearPendingReleaseNotes: vi.fn(),
   getVersionHistory: vi.fn(() => []),
