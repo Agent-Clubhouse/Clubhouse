@@ -4,7 +4,7 @@ import type { RelationshipAdmission, RelationshipOutcome, RelationshipView } fro
 import { RemoteRelationshipControls, clearRelationshipControlSessionsForTesting, type RelationshipControlPort } from './RemoteRelationshipControls';
 
 const selection = { projectId: 'p1', agentId: 'a1' };
-const view: RelationshipView = { version: 1, epoch: 'e', revision: 'rev1', selection, agentName: 'One', complete: true, unreadable: [],
+const view: RelationshipView = { version: 1, epoch: 'e', revision: 'rev1', readToken: 'original-host-read-token', selection, agentName: 'One', complete: true, unreadable: [],
   candidates: [{ id: 'a3', name: 'Three', projectId: 'p2' }],
   directions: [{ fromId: 'a1', toId: 'a2', fromName: 'One', toName: 'Two', sources: ['card_link', 'helper'],
     allow: ['get_status'], bound: true, editableTools: true, editableWake: false, removable: ['card_link'] }] };
@@ -27,7 +27,7 @@ it('renders ownership and only the allocated personal source, with the normal re
   expect(port.admit).not.toHaveBeenCalled();
   fireEvent.click(screen.getByRole('button', { name: 'Confirm remove Made in Connections' }));
   await screen.findByText('Host confirmed the change.');
-  expect(port.admit).toHaveBeenCalledWith('sat', selection, 'rev1', { kind: 'remove-source', fromId: 'a1', toId: 'a2', source: 'card_link' });
+  expect(port.admit).toHaveBeenCalledWith('sat', selection, view.readToken, { kind: 'remove-source', fromId: 'a1', toId: 'a2', source: 'card_link' });
   expect(port.submit).toHaveBeenCalledOnce();
 });
 it('prevents duplicate submissions before the first admission resolves', async () => {

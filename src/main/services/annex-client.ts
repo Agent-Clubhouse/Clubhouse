@@ -82,6 +82,8 @@ import {
   recordHeartbeatRtt,
   recordReconnectScheduled,
 } from '../telemetry/annex-telemetry';
+import { RemoteRelationshipClient } from './remote-relationships-client';
+import type { RelationshipAction, RelationshipAdmission, RelationshipSelection } from '../../shared/remote-relationships';
 
 /**
  * When each machine's connection was last confirmed alive: its open and every
@@ -3952,3 +3954,19 @@ export function _receiveSatelliteDisconnectForTesting(fingerprint: string): void
   const sat = satellites.get(fingerprint);
   if (sat) setState(sat, 'disconnected');
 }
+
+/** Dedicated human relationship requests share the existing pinned direct/reverse transport. */
+function relationshipClientFor(fingerprint: string) {
+  const sat = satelliteFor(fingerprint);
+  const current = sat && captureDetailsRead(sat);
+  if (!sat || !current || !current()) throw new Error('relationship_host_unavailable');
+  const original = sat.fingerprint;
+  return new RemoteRelationshipClient({ current, request: (method, urlPath, body) => requestSatelliteRaw(original, {
+    method, path: urlPath, timeoutMs: 10_000, maxResponseBytes: 2 * 1024 * 1024,
+    ...(body && { body: JSON.stringify(body), headers: { 'content-type': 'application/json' } }),
+  }) });
+}
+export const requestRelationshipView = (host: string, selection: RelationshipSelection) => relationshipClientFor(host).read(selection);
+export const requestRelationshipAdmit = (host: string, selection: RelationshipSelection, readToken: string, action: RelationshipAction) => relationshipClientFor(host).admit(selection, readToken, action);
+export const requestRelationshipSubmit = (host: string, admission: RelationshipAdmission) => relationshipClientFor(host).submit(admission);
+export const requestRelationshipStatus = (host: string, admission: RelationshipAdmission) => relationshipClientFor(host).status(admission);

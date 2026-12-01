@@ -13,6 +13,7 @@ import * as annexPeers from '../services/annex-peers';
 import { broadcastToAllWindows } from '../util/ipc-broadcast';
 import { withValidatedArgs, stringArg, numberArg, objectArg, arrayArg, booleanArg, digestSinceArg } from './validation';
 import type { DigestSince } from '../../shared/group-project-types';
+import { parseRelationshipAction, parseRelationshipAdmission, parseRelationshipSelection } from '../../shared/remote-relationships';
 
 /**
  * After this machine pairs with a peer as its satellite, or forgets it, that peer
@@ -499,4 +500,22 @@ export function registerAnnexClientHandlers(): void {
       return annexClient.requestGroupProjectSetRole(satelliteId, groupProjectId, agentId, role, mode);
     },
   ));
+
+  const relationshipHuman = (event: Electron.IpcMainInvokeEvent) => {
+    if (!BrowserWindow.fromWebContents(event.sender) || !event.senderFrame || event.senderFrame !== event.sender.mainFrame) {
+      throw new Error('Relationship controls require the application main-frame human UI.');
+    }
+  };
+  ipcMain.handle(IPC.ANNEX_CLIENT.RELATIONSHIP_VIEW, withValidatedArgs([stringArg(), objectArg()], (event, host, selection) => {
+    relationshipHuman(event); return annexClient.requestRelationshipView(host, parseRelationshipSelection(selection));
+  }));
+  ipcMain.handle(IPC.ANNEX_CLIENT.RELATIONSHIP_ADMIT, withValidatedArgs([stringArg(), objectArg(), stringArg({ maxLength: 8192 }), objectArg()], (event, host, selection, readToken, action) => {
+    relationshipHuman(event); return annexClient.requestRelationshipAdmit(host, parseRelationshipSelection(selection), readToken, parseRelationshipAction(action));
+  }));
+  ipcMain.handle(IPC.ANNEX_CLIENT.RELATIONSHIP_SUBMIT, withValidatedArgs([stringArg(), objectArg()], (event, host, admission) => {
+    relationshipHuman(event); return annexClient.requestRelationshipSubmit(host, parseRelationshipAdmission(admission));
+  }));
+  ipcMain.handle(IPC.ANNEX_CLIENT.RELATIONSHIP_STATUS, withValidatedArgs([stringArg(), objectArg()], (event, host, admission) => {
+    relationshipHuman(event); return annexClient.requestRelationshipStatus(host, parseRelationshipAdmission(admission));
+  }));
 }

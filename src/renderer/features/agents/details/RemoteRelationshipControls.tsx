@@ -5,7 +5,7 @@ import type { RelationshipAction, RelationshipAdmission, RelationshipOutcome, Re
 
 export interface RelationshipControlPort {
   read(host: string, selection: RelationshipSelection): Promise<RelationshipView>;
-  admit(host: string, selection: RelationshipSelection, revision: string, action: RelationshipAction): Promise<RelationshipAdmission>;
+  admit(host: string, selection: RelationshipSelection, readToken: string, action: RelationshipAction): Promise<RelationshipAdmission>;
   submit(host: string, admission: RelationshipAdmission): Promise<RelationshipOutcome>;
   status(host: string, admission: RelationshipAdmission): Promise<RelationshipOutcome>;
 }
@@ -59,9 +59,10 @@ export function RemoteRelationshipControls({ host, hostName, selection, generati
     try {
       const view = await port.read(host, selection);
       if (live()) update(s => ({ ...s, view, freshForNew: forNew, error: undefined }));
-    } catch {
+    } catch (error) {
       // telemetry-exempt: the retained draft and visible error reach the human; no local fallback.
-      if (live()) update(s => ({ ...s, view: undefined, error: `Could not read connections on ${hostName}. Refresh to try again.` }));
+      const unsupported = error instanceof Error && error.message.includes('relationships_not_supported');
+      if (live()) update(s => ({ ...s, view: undefined, error: unsupported ? `Update ${hostName} to manage its connections.` : `Could not read connections on ${hostName}. Refresh to try again.` }));
     } finally { settled(); }
   };
   useEffect(() => {
@@ -79,7 +80,7 @@ export function RemoteRelationshipControls({ host, hostName, selection, generati
     update(s => ({ ...s, busy: true, confirm: undefined, error: undefined }));
     let posted = false;
     try {
-      const admission = await port.admit(host, selection, latest.view.revision, action);
+      const admission = await port.admit(host, selection, latest.view.readToken, action);
       if (!live()) return; // Host switch after read/admission sends no POST.
       update(s => ({ ...s, admission, outcome: { state: 'unknown' }, freshForNew: false,
         previous: s.admission ? [...s.previous.filter(p => p.outcome.state === 'pending' || p.outcome.state === 'unknown').slice(-15), { admission: s.admission, outcome: s.outcome ?? { state: 'unknown' } }] : s.previous }));

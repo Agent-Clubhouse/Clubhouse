@@ -2,10 +2,13 @@
 
 Started from verified main `063b88ac72be13747bb8cf0fc4544afd5fa0931e` after #4043
 landed. The independent DTO/model/child checkpoint was composed with fetched main
-`b29193354160996e492b836f5fdb64febad4acf4`. Shared integration is allocated but is
-not part of this first checkpoint. No capability, route, IPC method or card entry
-has been enabled yet. No relationship, handoff, grant, access or user file was
-mutated during development.
+`b29193354160996e492b836f5fdb64febad4acf4`. The successor adds the allocated host
+adapter, optional local-writer fences, pinned client methods, human IPC/preload
+bridge and the selected-host card entry. **No host route or capability is enabled.**
+Host registration awaits the actual landed original-effective-pairing helper from
+#4039; its currently open branch must not be treated as merged main. Until then,
+the card reports that the selected host needs an update. No relationship,
+handoff, grant, access or user file was mutated during development.
 
 ## First slice
 
@@ -39,21 +42,43 @@ Displayed host choices are distinct from retained unsaved checkbox drafts.
   unknown state. Earlier uncertain intents remain status-only. A read/refresh or
   accepting current state never submits another mutation.
 
-All model effects and child ports are inert fixtures. These do not prove the
-actual Annex principal, pairing nonce, direction writer, IPC sender or transport
-boundaries. The later production adapter must derive them in main and forward
-the exact commit precondition through the existing writer. Do not advertise the
-capability until that adapter and selected-host path exist.
+The host adapter reads the registered host catalog and pins registry/config,
+binding/source and file versions. Its original direction comparison runs under
+the existing serialized settings writer, with the exact original precondition
+through the final post-I/O rename check. It uses normal human card/user-source
+writers and local tool semantics, without an agent actor. Optional fences leave
+ordinary local calls intact. The controller uses the existing pinned direct or
+reverse route, current host/transport checks around every request, and a signed
+read witness binding admission to the original host owner and graph revision.
 
-## Allocated integration (pending)
+Fixtures exercise inert host services and actual temporary connection-grants
+writes, IPC main-frame rejection, pinned direct/reverse request mocks, the real
+RemoteConnectionsCard entry, and the independent child. They do not yet prove an
+actual Annex-authenticated original effective pairing through the host writer:
+that final route integration and its independent authority review remain pending.
+No native plugin/runtime or device effects were exercised.
 
-Add dedicated `/api/v1/relationships/...` registrations after app/settings and
-availability; append IPC/preload/telemetry entries at the end; pinned direct and
-reverse client methods; RemoteConnectionsCard child and refresh signal; scoped
-commit preconditions in connection-card, connection-grants and
-connection-grants-store. Preserve current source paging/Evidence and all local
-default call behavior. Existing SettingsCommitPrecondition provides the final
-prepare/check hook; no global settings-store change is allocated.
+## Remaining allocated integration
+
+Register dedicated `/api/v1/relationships/...` routes only after the real pairing
+helper is available. The coordinated order is app/settings → O availability →
+G relationships → O app/startup, followed by sound imports. Append telemetry
+templates together with real route registration, preserving the inventory check.
+Keep current source paging/Evidence and all local default call behavior.
+Existing SettingsCommitPrecondition provides the final prepare/check hook; no
+global settings-store change is allocated.
+
+The bounded slice has at most 500 direction rows and 500 candidates; an incomplete
+inventory refuses new connections. Current catalog bounds are 200 registered
+projects and 5,000 ordinary durable records. Read/admission witnesses expire in
+five minutes, finished receipts in fifteen minutes, with 512 receipt slots and
+64 host revision snapshots. Restart loses private witnesses and receipts, so old
+intents cannot execute and their status is unknown. The UI retains at most 16
+host/agent drafts and 16 prior uncertain receipts per draft; these are app-session
+memory, not a durable recovery store. Fresh read and a separate explicit human
+submission are required after uncertainty. External same-user file writers are
+outside the cooperating writer lock; synchronous metadata checks narrow their
+race but do not provide OS-level compare-and-swap guarantees.
 
 A exclusively owns approval-routing/connectionApprovalView/canonicalization.
 This human management path must not invent a Dispatcher actor, answer an approval

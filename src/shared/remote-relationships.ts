@@ -17,7 +17,7 @@ export interface RelationshipDirection {
   note?: string;
 }
 export interface RelationshipView {
-  version: 1; epoch: string; revision: string; selection: RelationshipSelection;
+  version: 1; epoch: string; revision: string; readToken: string; selection: RelationshipSelection;
   agentName: string; directions: RelationshipDirection[]; candidates: RelationshipAgent[];
   complete: boolean; unreadable: string[];
 }
@@ -57,6 +57,11 @@ export function parseRelationshipAction(value: unknown): RelationshipAction {
     return { kind: 'remove-source', fromId: value.fromId, toId: value.toId, source: value.source };
   }
   throw new Error('invalid_relationship_action');
+}
+export function parseRelationshipAdmission(value: unknown): RelationshipAdmission {
+  if (!object(value) || !keys(value, ['version', 'epoch', 'id', 'expiresAt', 'token']) || value.version !== 1 || !id(value.epoch) || !id(value.id)
+    || !Number.isSafeInteger(value.expiresAt) || typeof value.token !== 'string' || !value.token || value.token.length > 8192) throw new Error('invalid_relationship_admission');
+  return { version: 1, epoch: value.epoch, id: value.id, expiresAt: value.expiresAt as number, token: value.token };
 }
 
 /** Uses host-derived eligibility; source presence is not permission to remove all owners. */

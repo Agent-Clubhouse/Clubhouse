@@ -7,12 +7,12 @@ import { RELATIONSHIP_LIMITS as LIMIT, parseRelationshipAction, parseRelationshi
 import type { SettingsCommitPrecondition } from './settings-store';
 
 interface Claims {
-  version: 1; epoch: string; id: string; expiresAt: number; owner: string;
+  kind: 'intent'; version: 1; epoch: string; id: string; expiresAt: number; owner: string;
   selection: RelationshipSelection; revision: string; action: RelationshipAction;
 }
 interface RecordState { token: string; outcome: RelationshipOutcome; finishedAt?: number }
 export interface RelationshipDependencies {
-  read(selection: RelationshipSelection): Promise<Omit<RelationshipView, 'epoch'>>;
+  read(selection: RelationshipSelection): Promise<Omit<RelationshipView, 'epoch' | 'readToken'>>;
   /** Rechecks original target/source identity after I/O; must not adopt replacement authority. */
   prepare(original: RelationshipView): Promise<void>;
   /** Local writers receive this exact original main-owned precondition through their commit. */
@@ -40,14 +40,23 @@ export class RemoteRelationships {
     return Math.floor(this.latestWall);
   }
   private signature(bytes: string) { return createHmac('sha256', this.secret).update(bytes).digest('base64url'); }
-  private decode(owner: string, admission: RelationshipAdmission): Claims {
-    if (!admission || admission.version !== 1 || admission.epoch !== this.epoch || typeof admission.token !== 'string' || admission.token.length > 8192) throw new RelationshipError('invalid_relationship_admission');
-    const parts = admission.token.split('.');
+  private sign(value: unknown) {
+    const bytes = Buffer.from(canonical(value)).toString('base64url');
+    return `${bytes}.${this.signature(bytes)}`;
+  }
+  private verified(token: string): unknown {
+    if (typeof token !== 'string' || token.length > 8192) throw new RelationshipError('invalid_relationship_admission');
+    const parts = token.split('.');
     if (parts.length !== 2) throw new RelationshipError('invalid_relationship_admission');
     const expected = Buffer.from(this.signature(parts[0]));
     const actual = Buffer.from(parts[1]);
     if (expected.length !== actual.length || !timingSafeEqual(expected, actual)) throw new RelationshipError('invalid_relationship_admission');
-    const claims = JSON.parse(Buffer.from(parts[0], 'base64url').toString('utf8')) as Claims;
+    return JSON.parse(Buffer.from(parts[0], 'base64url').toString('utf8'));
+  }
+  private decode(owner: string, admission: RelationshipAdmission): Claims {
+    if (!admission || admission.version !== 1 || admission.epoch !== this.epoch) throw new RelationshipError('invalid_relationship_admission');
+    const claims = this.verified(admission.token) as Claims;
+    if (claims.kind !== 'intent' || typeof claims.id !== 'string' || !claims.id || !Number.isSafeInteger(claims.expiresAt)) throw new RelationshipError('invalid_relationship_admission');
     if (claims.owner !== owner || claims.epoch !== this.epoch || claims.id !== admission.id || claims.expiresAt !== admission.expiresAt) throw new RelationshipError('relationship_owner_changed', 403);
     return claims;
   }
@@ -66,28 +75,33 @@ export class RemoteRelationships {
     this.chains.set(key, next);
     try { return await next; } finally { if (this.chains.get(key) === next) this.chains.delete(key); }
   }
-  async read(selection: RelationshipSelection, current: () => void): Promise<RelationshipView> {
+  async read(owner: string, selection: RelationshipSelection, current: () => void): Promise<RelationshipView> {
     current(); const selected = parseRelationshipSelection(selection);
     const view = await this.deps.read(selected);
     current();
     if (view.version !== 1 || view.selection.projectId !== selected.projectId || view.selection.agentId !== selected.agentId
       || view.directions.length > LIMIT.rows || view.candidates.length > LIMIT.candidates || !view.revision) throw new RelationshipError('invalid_relationship_view');
-    return structuredClone({ ...view, epoch: this.epoch });
+    const readToken = this.sign({ kind: 'read', owner, epoch: this.epoch, selection: selected, revision: view.revision, expiresAt: this.now() + LIMIT.admissionMs });
+    current();
+    return structuredClone({ ...view, epoch: this.epoch, readToken });
   }
   /** Admission is bookkeeping behind a human click, not an extra human approval. */
-  async admit(owner: string, selection: RelationshipSelection, revision: string, raw: RelationshipAction, current: () => void): Promise<RelationshipAdmission> {
+  async admit(owner: string, selection: RelationshipSelection, readToken: string, raw: RelationshipAction, current: () => void): Promise<RelationshipAdmission> {
     current(); const action = parseRelationshipAction(raw);
-    const view = await this.read(selection, current);
-    if (view.revision !== revision) throw new RelationshipError('relationship_revision_changed');
+    const reviewed = this.verified(readToken) as { kind: string; owner: string; epoch: string; selection: RelationshipSelection; revision: string; expiresAt: number };
+    if (reviewed.kind !== 'read' || reviewed.owner !== owner || reviewed.epoch !== this.epoch || canonical(reviewed.selection) !== canonical(parseRelationshipSelection(selection))) throw new RelationshipError('relationship_owner_changed', 403);
+    if (this.now() >= reviewed.expiresAt) throw new RelationshipError('relationship_read_expired');
+    const view = await this.read(owner, selection, current);
+    if (view.revision !== reviewed.revision) throw new RelationshipError('relationship_revision_changed');
+    if (this.now() >= reviewed.expiresAt) throw new RelationshipError('relationship_read_expired');
     const reason = relationshipActionRefusal(view, action);
     if (reason) throw new RelationshipError(reason);
     this.prune();
     if (this.records.size >= LIMIT.receipts) throw new RelationshipError('relationship_capacity', 429);
-    const claims: Claims = { version: 1, epoch: this.epoch, id: randomUUID(), expiresAt: this.now() + LIMIT.admissionMs, owner,
-      selection: { ...view.selection }, revision, action };
-    const bytes = Buffer.from(canonical(claims)).toString('base64url');
+    const claims: Claims = { kind: 'intent', version: 1, epoch: this.epoch, id: randomUUID(), expiresAt: this.now() + LIMIT.admissionMs, owner,
+      selection: { ...view.selection }, revision: view.revision, action };
     current();
-    return { version: 1, epoch: this.epoch, id: claims.id, expiresAt: claims.expiresAt, token: `${bytes}.${this.signature(bytes)}` };
+    return { version: 1, epoch: this.epoch, id: claims.id, expiresAt: claims.expiresAt, token: this.sign(claims) };
   }
   async submit(owner: string, admission: RelationshipAdmission, current: () => void): Promise<RelationshipOutcome> {
     current(); const claims = this.decode(owner, admission); this.prune();
@@ -105,7 +119,7 @@ export class RemoteRelationships {
     let attempted = false;
     let commitEntered = false;
     try {
-      const view = await this.read(claims.selection, current);
+      const view = await this.read(owner, claims.selection, current);
       const reason = view.revision !== claims.revision ? 'relationship_revision_changed' : relationshipActionRefusal(view, claims.action);
       if (reason) { record.outcome = refuse(reason); return record.outcome; }
       const fence: SettingsCommitPrecondition = {
