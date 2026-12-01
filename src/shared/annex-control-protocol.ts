@@ -1,3 +1,4 @@
+import { parseSnapshotVersions, type SnapshotVersions } from './annex-snapshot-protocol';
 import { parseAnnexClientInfo, type AnnexClientInfo } from './annex-client-info';
 /**
  * The Annex control connection (#3613 P3): a desktop-only WebSocket that lets
@@ -49,7 +50,7 @@ export const CONTROL_EVENT_FRAME_MAX_BYTES = CONTROL_FRAME_MAX_BYTES + 64 * 1024
  *   (terminals, agent lifecycle, canvas, clipboard image) to it (P5).
  * - `bulk`: credit-controlled binary bodies with sequence and final digest (P6).
  */
-export const CONTROL_FEATURES = ['request', 'subscribe', 'ws-control', 'bulk', 'capacity-providers'] as const;
+export const CONTROL_FEATURES = ['request', 'subscribe', 'ws-control', 'bulk', 'capacity-providers', 'snapshot-versions'] as const;
 
 /**
  * The /ws client frames a subscriber may send over `ws-control` (P5): the /ws
@@ -155,7 +156,7 @@ export type ControlMessage =
   /** Opener → accepter: the request (or subscribe) has no response. */
   | { v: 1; type: 'error'; id: string; code: ControlErrorCode }
   /** Accepter → opener: start receiving the opener's /ws stream, beginning with a fresh snapshot. One at a time per connection. */
-  | { v: 1; type: 'subscribe'; id: string }
+  | { v: 1; type: 'subscribe'; id: string; snapshotVersions?: SnapshotVersions }
   /** Accepter → opener: stop it. A no-op once it has ended. */
   | { v: 1; type: 'unsubscribe'; id: string }
   /** Opener → accepter: one /ws frame, exactly as a /ws socket from the accepter would receive it. */
@@ -244,7 +245,13 @@ export function parseControlMessage(text: string): ControlParse {
       if (!validId(raw.id)) return { ok: false, reason: 'shape', detail: 'id' };
       if (!CONTROL_WIRE_ERRORS.includes(raw.code as ControlErrorCode)) return { ok: false, reason: 'shape', detail: 'code' };
       return { ok: true, message: { v: 1, type: 'error', id: raw.id, code: raw.code as ControlErrorCode } };
-    case 'subscribe':
+    case 'subscribe': {
+      if (!validId(raw.id)) return { ok: false, reason: 'shape', detail: 'id' };
+      if (raw.snapshotVersions === undefined) return { ok: true, message: { v: 1, type: 'subscribe', id: raw.id } };
+      const snapshotVersions = parseSnapshotVersions(raw.snapshotVersions);
+      if (!snapshotVersions) return { ok: false, reason: 'shape', detail: 'snapshotVersions' };
+      return { ok: true, message: { v: 1, type: 'subscribe', id: raw.id, snapshotVersions } };
+    }
     case 'unsubscribe':
       if (!validId(raw.id)) return { ok: false, reason: 'shape', detail: 'id' };
       return { ok: true, message: { v: 1, type: raw.type, id: raw.id } };

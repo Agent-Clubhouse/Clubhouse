@@ -77,7 +77,7 @@ describe('remote full Details host evidence', () => {
     const child = screen.getByTestId('agent-map-node');
     expect(child).toHaveAttribute('data-subagent-id', 'initial-sub');
     expect(within(child).getByRole('button', { name: /Initial reviewer/ })).toHaveAttribute('aria-expanded', 'true');
-    fireEvent.click(within(child).getByRole('button', { name: 'Show in conversation' }));
+    fireEvent.click(within(child).getByRole('button', { name: 'Show in session' }));
     expect(jump).toHaveBeenCalledExactlyOnceWith('initial-sub');
     fireEvent.click(screen.getByTestId('details-card-subagents-toggle'));
     view.rerender(<AgentDetails agent={{ ...agent, name: 'Renamed remote' }} onShowInStream={jump} />);
@@ -199,7 +199,7 @@ describe('remote full Details host evidence', () => {
     const toggle = screen.getByTestId('details-card-session-toggle');
     if (toggle.getAttribute('aria-expanded') !== 'true') fireEvent.click(toggle);
     expect(screen.getByTestId('details-card-session')).toHaveTextContent('0 tokens');
-    expect(screen.getByTestId('details-card-session')).toHaveTextContent('Earlier resumed conversation usage is separate');
+    expect(screen.getByTestId('details-card-session')).toHaveTextContent('Earlier resumed session usage is separate');
   });
 
   it.each(['stop', 'offline', 'snapshot-loss', 'forbidden', 'unmount'] as const)('ticks elapsed body and collapsed summary without host events, then cleans up on %s', async (transition) => {

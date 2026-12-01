@@ -303,7 +303,7 @@ function UpdatesStage() {
 
 export const updates: SceneDef = {
   title: 'Edit a part once and every agent gets it',
-  text: 'Before you save, Clubhouse shows which agents and templates use the part. Each agent picks up the change at its next start. A running one offers Restart, which keeps the conversation. Built-in parts update the same way when Clubhouse updates.',
+  text: 'Before you save, Clubhouse shows which agents and templates use the part. Each agent picks up the change at its next start. A running one offers Restart, which keeps the session. Built-in parts update the same way when Clubhouse updates.',
   Extra: () => <div className="wt-x"><ManagedHelp /></div>,
   Stage: UpdatesStage,
   play: (c) => {
@@ -333,7 +333,7 @@ export const updates: SceneDef = {
     c.status(4400, '.n-r2', 'Gets it at its next start');
     c.status(4400, '.n-r3', 'Gets it at its next start');
     c.status(4400, '.n-r4', 'Agents made from it later get it too');
-    c.status(5300, '.n-r1', 'Restarted. Conversation kept.', 'ok');
+    c.status(5300, '.n-r1', 'Restarted. Session kept.', 'ok');
     c.at(5300, () => {
       c.qa('.an.lit').forEach((e) => e.classList.remove('lit'));
       c.qa('.w.hot').forEach((e) => e.classList.remove('hot'));
