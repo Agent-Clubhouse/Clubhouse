@@ -1,7 +1,7 @@
 import { Button } from '../../components/Button';
 import { Toggle } from '../../components/Toggle';
 import { SettingsField, SettingsSection } from './SettingsLayout';
-import { duplexStatus, statusOnOff, statusYesNo, type StatusObservation, type StatusSnapshot, type StatusVersion } from './annexStatusPresentation';
+import { discoveryRoleText, duplexStatus, statusOnOff, statusYesNo, type StatusObservation, type StatusSnapshot, type StatusVersion } from './annexStatusPresentation';
 
 export function StatusVersionText({ version }: { version?: StatusVersion }) {
   return <span>App {version?.app ?? 'unknown'} · Version {version?.version ?? 'unknown'} · Build {version?.build ?? 'unknown'} · Platform {version?.platform ?? 'unknown'} · Protocol {version?.protocol ?? 'unknown'}</span>;
@@ -22,6 +22,8 @@ export function AnnexStatusSection({ observation, pending, error, debug, onDebug
       <p className="text-xs text-ctp-subtext0"><StatusVersionText version={snapshot?.machine.version} /></p>
       <p className="text-xs text-ctp-subtext0">Server {statusOnOff(settings?.server)} · Client {statusOnOff(settings?.client)} · Network {statusOnOff(settings?.network)}</p>
       <p className="text-xs text-ctp-subtext0">Scope {settings?.scope === 'loopback' ? 'This computer only' : settings?.scope === 'network' ? 'Network' : settings?.scope === 'selected_interface' ? 'Selected interface' : 'Unknown'} · Discovery {statusOnOff(settings?.discovery)} · Process restriction {statusYesNo(settings?.restricted)}</p>
+      <p className="text-xs text-ctp-subtext0" data-testid="annex-status-discovery">{discoveryRoleText(snapshot?.discovery?.advertise, 'Advertising')} · {discoveryRoleText(snapshot?.discovery?.discover, 'Browsing')}</p>
+      <p className="text-xs text-ctp-overlay1">The operating system's Local Network and firewall permissions are not visible to Clubhouse.{snapshot?.discovery?.possibleOsBlock ? ' The error above is one macOS and firewalls report when they block local network traffic. Check System Settings › Privacy & Security › Local Network and your firewall.' : ''}</p>
       {snapshot && <p className="text-xs text-ctp-subtext0">{snapshot.peerStoreLoaded ? snapshot.peers.length : 'Unknown'} paired devices · {snapshot.links.length} observed live links · {snapshot.links.filter(link => link.channel === 'control' && link.duplex).length} links negotiated for duplex</p>}
       {snapshot && !snapshot.peerStoreLoaded && <p className="text-xs text-ctp-warning">Saved peer status has not been loaded. An empty list does not mean no devices are paired.</p>}
       <StatusObservationText observation={observation} pending={pending} error={error} />

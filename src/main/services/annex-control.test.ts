@@ -21,10 +21,13 @@ vi.mock('./annex-device-signal', () => ({ devicesChanged: vi.fn() }));
 import * as control from './annex-control';
 import { annexLinkHealth } from './annex-link-status';
 import { devicesChanged } from './annex-device-signal';
+import { appLog } from './log-service';
 import { authorize, stillAuthorized, type AnnexAuthorizerDeps, type AnnexPrincipal } from './annex-authorizer';
 import type { ControlHttpRequest } from '../../shared/annex-control-protocol';
 import { CONTROL_CLOSE_BACKLOG, CONTROL_CLOSE_PROTOCOL, CONTROL_CLOSE_REVOKED, CONTROL_CLOSE_VERSION, CONTROL_FRAME_MAX_BYTES } from '../../shared/annex-control-protocol';
 import type { AnnexPeer } from '../../shared/types';
+import { MOBILE_CONTENT_MAX_BASE64 } from '../../shared/annex-binary-limits';
+import { RemoteFileWatchClient } from './remote-file-watch-client';
 
 /** B: the computer with no route back. It accepted the connection and sends requests. */
 const REQUESTER = 'b0:b0:b0:b0';
@@ -87,7 +90,7 @@ const deps: AnnexAuthorizerDeps = {
   networkEnabled: () => world.networkEnabled !== false,
 };
 
-type Handler = (principal: AnnexPrincipal, request: ControlHttpRequest, ctx: control.DispatchContext) => Promise<control.ControlResult & { complete?: boolean }>;
+type Handler = (principal: AnnexPrincipal, request: ControlHttpRequest, ctx: control.DispatchContext) => Promise<control.ControlResult & { complete?: boolean; assertRecoveryCurrent?: () => void }>;
 let handler: Handler;
 /** A handler's answer is complete unless it says otherwise (a response cut off before end()). */
 const dispatch = vi.fn(async (principal: AnnexPrincipal, request: ControlHttpRequest, ctx: control.DispatchContext): Promise<control.DispatchResult> => ({ complete: true, ...(await handler(principal, request, ctx)) }));
@@ -817,6 +820,19 @@ describe('route-budget disposition (#3714)', () => {
 });
 
 describe('capability hello and mixed versions', () => {
+  it.each(['old-offer', 'old-acceptor', 'both-current'] as const)('K stream scope negotiates against source-pinned N−1 set: %s', async mode => {
+    const prior = ['request', 'subscribe', 'ws-control', 'bulk', 'capacity-providers', 'snapshot-versions', 'delete-review-mode'];
+    if (mode === 'old-acceptor') control._setAcceptedFeaturesForTesting(prior);
+    try {
+      const { requesterWs, targetWs } = await connected(mode === 'old-offer' ? prior : [...prior, 'stream-scope']);
+      const offer = sentOfType(targetWs, 'hello')[0], answer = sentOfType(requesterWs, 'hello')[0];
+      expect(offer.features.includes('stream-scope')).toBe(mode !== 'old-offer');
+      expect(answer.features).toEqual(mode === 'both-current' ? [...prior, 'stream-scope'] : prior);
+      expect(control.hasReverseLink(TARGET, 'stream-scope')).toBe(mode === 'both-current');
+      expect(requesterWs.closed).toBeNull(); expect(targetWs.closed).toBeNull();
+    } finally { control._setAcceptedFeaturesForTesting(undefined); }
+  });
+
   it('the accepting side sends nothing until the opener says hello, then only what both support', async () => {
     const ws = new FakeSocket();
     control._attachForTesting(ws as never, TARGET, TARGET_PIN, 'in');
@@ -1290,6 +1306,245 @@ describe('request ids, dedup and replay', () => {
     handler = async () => { await new Promise(() => {}); return ok({}); };
     void control.request(TARGET, { method: 'GET', path: '/a' }, { requestId: 'dup' }).catch(() => {});
     await expect(control.request(TARGET, { method: 'GET', path: '/a' }, { requestId: 'dup' })).rejects.toMatchObject({ code: 'duplicate_id', indeterminate: false });
+  });
+});
+
+describe('private watch disposal fresh dispatch', () => {
+  const path = '/api/v1/file-watches/watch';
+  beforeEach(() => installServer({ isWatchDisposal: request => request.method === 'DELETE' && request.path === path }));
+  it('never retains a watch disposal result; repeated ids recheck the current private owner while other POST/DELETE keep their receipts', async () => {
+    await connected(); let originalOwner = true;
+    handler = async () => originalOwner ? ok({ version: 1 }) : ok({ error: 'watch_unavailable' }, 404);
+    expect((await control.request(TARGET, { method: 'DELETE', path }, { requestId: 'watch-dispose' })).status).toBe(200);
+    expect((await control.request(TARGET, { method: 'DELETE', path }, { requestId: 'watch-dispose' })).status).toBe(200);
+    expect(control._seenSizeForTesting()).toBe(0);
+    originalOwner = false;
+    const retired = await control.request(TARGET, { method: 'DELETE', path }, { requestId: 'watch-dispose' });
+    expect(retired.status).toBe(404); expect(retired.body.toString()).toBe('{"error":"watch_unavailable"}'); expect(dispatch).toHaveBeenCalledTimes(3);
+    for (const request of [{ method: 'POST', path }, { method: 'DELETE', path: '/ordinary' }]) {
+      await control.request(TARGET, request, { requestId: request.method }); await control.request(TARGET, request, { requestId: request.method });
+    }
+    expect(dispatch).toHaveBeenCalledTimes(5); expect(control._seenSizeForTesting()).toBe(2);
+  });
+  it('cancels an in-flight watch disposal as a fresh dispatch without retaining an answer or replaying work', async () => {
+    await connected(); let cancelled!: Promise<void>;
+    handler = async (_p, _r, ctx) => {
+      cancelled = new Promise<void>(resolve => ctx.signal.addEventListener('abort', () => resolve(), { once: true }));
+      await cancelled; return ok({ version: 1 });
+    };
+    const controller = new AbortController(), result = control.request(TARGET, { method: 'DELETE', path }, { requestId: 'cancel-dispose', signal: controller.signal });
+    const refused = expect(result).rejects.toMatchObject({ code: 'cancelled' }); await flush(); controller.abort(); await refused; await cancelled; await flush();
+    expect(control._seenSizeForTesting()).toBe(0); expect(dispatch).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe('reverse watch poll budget on the real control dispatcher', () => {
+  it('admits unrelated GET and watch DELETE with sixteen open watches, and queued polls advance fairly', async () => {
+    installServer({ isWatchDisposal: request => request.method === 'DELETE' && /^\/api\/v1\/file-watches\/[^/]+$/.test(request.path) });
+    await connected();
+    const tickets: Array<{ version: 1; watch: string; generation: string; token: string }> = [];
+    const waiting: Array<{ watch: string; release(): void }> = [], polled: string[] = [], disposed: string[] = [];
+    handler = async (_principal, request, ctx) => {
+      if (request.method === 'POST') { const ticket = { version: 1 as const, watch: randomUUID(), generation: randomUUID(), token: 'a'.repeat(64) }; tickets.push(ticket); return ok(ticket); }
+      if (request.path === '/unrelated') return ok({ admitted: true });
+      const id = request.path.split('/')[4], ticket = tickets.find(ticket => ticket.watch === id)!;
+      if (request.method === 'DELETE') { disposed.push(id); return ok({ version: 1 }); }
+      polled.push(id);
+      return new Promise(resolve => {
+        const finish = () => resolve(ok({ version: 1, watch: id, generation: ticket.generation, sequence: 0, state: 'active', events: [] }));
+        waiting.push({ watch: id, release: finish }); ctx.signal.addEventListener('abort', finish, { once: true });
+      });
+    };
+    let live = true;
+    const client = new RemoteFileWatchClient({
+      capture: () => ({ token: 'private-test-scope', via: 'reverse', current: () => live, onRetired: () => () => {} }),
+      request: async (_host, method, path, body, headers, signal) => {
+        const result = await control.request(TARGET, { method, path, headers, ...(body !== undefined && { body: JSON.stringify(body) }) }, { signal });
+        return JSON.parse(result.body.toString());
+      },
+    });
+    try {
+      for (let i = 0; i < 16; i++) await client.start(i < 8 ? 1 : 2, TARGET, 'watch-' + i, { version: 1, target: { projectId: 'project' }, glob: '**/*' }, () => {}, () => true);
+      await flush(); expect(tickets).toHaveLength(16); expect(polled).toHaveLength(4);
+      expect(JSON.parse((await control.request(TARGET, { method: 'GET', path: '/unrelated' })).body.toString())).toEqual({ admitted: true });
+      expect((await control.request(TARGET, { method: 'DELETE', path: `/api/v1/file-watches/${tickets[15].watch}` })).status).toBe(200);
+      expect(disposed).toEqual([tickets[15].watch]);
+      for (let round = 0; round < 3; round++) {
+        waiting.splice(0, 4).forEach(poll => poll.release()); await flush();
+        expect(polled.slice(round * 4 + 4, round * 4 + 8)).toEqual(tickets.slice(round * 4 + 4, round * 4 + 8).map(ticket => ticket.watch));
+      }
+      expect(new Set(polled).size).toBe(16);
+    } finally { live = false; client.retireWindow(1); client.retireWindow(2); await flush(); }
+  });
+});
+
+describe('guarded group write response non-retention', () => {
+  const write = { method: 'POST', path: '/api/v1/network/group-projects/write', body: '{"v":1,"writes":[]}' };
+  let lifetime: number;
+  beforeEach(() => {
+    lifetime = 1;
+    installServer({ isGuardedGroupWriteRequest: request => request.method === write.method && request.path === write.path });
+    handler = async () => {
+      const original = lifetime;
+      return { ...ok({ value: 'PRIVATE_GROUP_OUTCOME' }), assertRecoveryCurrent: () => { if (lifetime !== original) throw new Error('retired'); } };
+    };
+  });
+
+  it('delivers only the original answer, stores no body or closure and preserves unrelated receipts', async () => {
+    const { targetWs } = await connected(['request', 'bulk']);
+    const result = await control.request(TARGET, write, { requestId: 'group-original' });
+    expect(JSON.parse(result.body.toString())).toEqual({ value: 'PRIVATE_GROUP_OUTCOME' });
+    expect(await control._seenShapeForTesting({ fingerprint: REQUESTER, pin: REQUESTER_PIN }, write, 'group-original')).toEqual(['kind']);
+    await expect(control.request(TARGET, write, { requestId: 'group-original' })).rejects.toMatchObject({ code: 'replay_unavailable', indeterminate: true });
+    const conflict = await control.request(TARGET, { ...write, body: '{}' }, { requestId: 'group-original' });
+    expect(conflict.status).toBe(409);
+    expect(sentOfType(targetWs, 'bulk')).toEqual([]);
+    for (const kind of ['sync', 'changed', 'create']) {
+      const ordinary = { ...write, path: `/api/v1/network/group-projects/${kind}` };
+      const first = await control.request(TARGET, ordinary, { requestId: 'retained-' + kind });
+      expect(await control.request(TARGET, ordinary, { requestId: 'retained-' + kind })).toEqual(first);
+      expect(await control._seenShapeForTesting({ fingerprint: REQUESTER, pin: REQUESTER_PIN }, ordinary, 'retained-' + kind)).toEqual(['kind', 'response']);
+    }
+    expect(dispatch).toHaveBeenCalledTimes(4);
+    expect(JSON.stringify(vi.mocked(appLog).mock.calls)).not.toContain('PRIVATE_GROUP_OUTCOME');
+  });
+
+  it('refuses a same-link duplicate immediately, waits on another link, and conflicts on a different body', async () => {
+    const { targetWs } = await connected();
+    let release!: () => void;
+    handler = async () => { await new Promise<void>(resolve => { release = resolve; }); return { ...ok({ value: 'PRIVATE_GROUP_OUTCOME' }), assertRecoveryCurrent: () => {} }; };
+    const frame = { v: 1, type: 'request', id: 'group-pending', ...write };
+    targetWs.deliver(frame); await flush();
+    targetWs.deliver(frame); await flush();
+    expect(targetWs.sent.filter(message => message.id === frame.id)).toEqual([{ v: 1, type: 'error', id: frame.id, code: 'replay_unavailable' }]);
+    targetWs.deliver({ ...frame, body: '{}' }); await flush();
+    expect(targetWs.sent.filter(message => message.id === frame.id).at(-1)).toMatchObject({ type: 'response', status: 409 });
+    control.closeFor(REQUESTER, 'out'); control.closeFor(TARGET, 'in'); await flush();
+    const { targetWs: other } = await connected();
+    const retry = control.request(TARGET, write, { requestId: frame.id });
+    const denied = expect(retry).rejects.toMatchObject({ code: 'replay_unavailable' });
+    await flush(); expect(other.sent.filter(message => message.id === frame.id)).toEqual([]);
+    expect(dispatch).toHaveBeenCalledTimes(1);
+    release(); await denied;
+    expect(other.sent.filter(message => message.id === frame.id)).toEqual([{ v: 1, type: 'error', id: frame.id, code: 'replay_unavailable' }]);
+    expect(JSON.stringify(other.sent)).not.toContain('PRIVATE_GROUP_OUTCOME');
+    expect(dispatch).toHaveBeenCalledTimes(1);
+  });
+
+  it('withholds a completed answer if the original pairing retires at actual socket publication', async () => {
+    const { targetWs } = await connected();
+    let effects = 0;
+    handler = async () => { const original = lifetime; effects++; return { ...ok({ value: 'PRIVATE_GROUP_OUTCOME' }), assertRecoveryCurrent: () => { if (lifetime !== original) throw new Error('retired'); } }; };
+    let retire = true;
+    Object.defineProperty(targetWs, 'bufferedAmount', { get: () => { if (retire) { retire = false; lifetime++; } return 0; } });
+    await expect(control.request(TARGET, write, { requestId: 'group-retired' })).rejects.toMatchObject({ code: 'authorization_revoked' });
+    expect(effects).toBe(1); // The prior modeled effect is not rewritten as a refusal.
+    expect(JSON.stringify(targetWs.sent)).not.toContain('PRIVATE_GROUP_OUTCOME');
+    await expect(control.request(TARGET, write, { requestId: 'group-retired' })).rejects.toMatchObject({ code: 'replay_unavailable' });
+    expect(effects).toBe(1);
+  });
+
+  it('does not log a private native error or re-dispatch an unknown write', async () => {
+    await connected();
+    handler = async () => { throw new Error('PRIVATE_GROUP_NATIVE_ERROR'); };
+    expect((await control.request(TARGET, write, { requestId: 'group-unknown' })).status).toBe(500);
+    await expect(control.request(TARGET, write, { requestId: 'group-unknown' })).rejects.toMatchObject({ code: 'replay_unavailable' });
+    expect(dispatch).toHaveBeenCalledTimes(1);
+    expect(JSON.stringify(vi.mocked(appLog).mock.calls)).not.toContain('PRIVATE_GROUP_NATIVE_ERROR');
+  });
+
+  it('admits a fresh authorized dispatch after the existing TTL (native deduplication is separately required)', async () => {
+    // SeenCache captures its clock at module creation. Install the fixture
+    // clock before importing this independent real transport instance.
+    const now = Date.now();
+    const clock = vi.spyOn(Date, 'now').mockReturnValue(now);
+    vi.resetModules();
+    const fresh = await import('./annex-control');
+    fresh.setControlTarget({ authorize: caller => authorize(caller, deps), stillAuthorized: principal => stillAuthorized(principal, deps),
+      dispatch, isGuardedGroupWriteRequest: request => request.method === write.method && request.path === write.path });
+    fresh.setInboundAuthority({ accept: () => ({ ok: false, status: 401, error: 'unauthorized', message: '' }), stillAllowed: () => true });
+    const requesterWs = new FakeSocket(), targetWs = new FakeSocket(); requesterWs.peer = targetWs; targetWs.peer = requesterWs;
+    fresh._attachForTesting(requesterWs as never, TARGET, TARGET_PIN, 'in'); fresh._attachForTesting(targetWs as never, REQUESTER, REQUESTER_PIN, 'out');
+    fresh._sendHelloForTesting(REQUESTER); await flush();
+    try {
+      await fresh.request(TARGET, write, { requestId: 'group-expired' });
+      await expect(fresh.request(TARGET, write, { requestId: 'group-expired' })).rejects.toMatchObject({ code: 'replay_unavailable' });
+      clock.mockReturnValue(now + fresh.SEEN_TTL_MS + 1);
+      expect((await fresh.request(TARGET, write, { requestId: 'group-expired' })).status).toBe(200);
+    } finally { fresh.resetControlForTests(); clock.mockRestore(); }
+    expect(dispatch).toHaveBeenCalledTimes(2);
+  });
+});
+
+describe('recovery response non-retention (#4007)', () => {
+  const recovery = { method: 'POST', path: '/api/v1/annex/pairing/recovery', body: '{"version":1,"action":"allow-pairing"}' };
+  const secret = 'INERT_RECOVERY_SECRET';
+  let lifetime: number;
+  beforeEach(() => {
+    lifetime = 1;
+    installServer({ isPairingRecoveryRequest: request => request.method === recovery.method && request.path === recovery.path });
+    handler = async () => {
+      const original = lifetime;
+      return { ...ok({ code: secret }), assertRecoveryCurrent: () => { if (lifetime !== original) throw new Error('retired'); } };
+    };
+  });
+  it('delivers only the original answer; completed slots contain neither response nor publication closure', async () => {
+    await connected();
+    const first = await control.request(TARGET, recovery, { requestId: 'recovery' });
+    expect(JSON.parse(first.body.toString())).toEqual({ code: secret });
+    expect(await control._seenShapeForTesting({ fingerprint: REQUESTER, pin: REQUESTER_PIN }, recovery, 'recovery')).toEqual(['kind']);
+    await expect(control.request(TARGET, recovery, { requestId: 'recovery' })).rejects.toMatchObject({ code: 'replay_unavailable', indeterminate: true });
+    lifetime++; // Same certificate/PIN, different effective pairing lifetime.
+    await expect(control.request(TARGET, recovery, { requestId: 'recovery' })).rejects.toMatchObject({ code: 'replay_unavailable' });
+    expect(dispatch).toHaveBeenCalledTimes(1);
+    expect(JSON.stringify(vi.mocked(appLog).mock.calls)).not.toContain(secret);
+    const conflict = await control.request(TARGET, { ...recovery, body: '{}' }, { requestId: 'recovery' });
+    expect(conflict.status).toBe(409); expect(JSON.parse(conflict.body.toString()).error).toBe('request_conflict');
+    expect((await control.request(TARGET, recovery, { requestId: 'explicit-reopen' })).status).toBe(200);
+    expect(dispatch).toHaveBeenCalledTimes(2);
+  });
+  it('concurrent duplicates on the original link and after reconnect never receive the first secret or reissue', async () => {
+    const { targetWs } = await connected();
+    let release!: () => void;
+    handler = async () => { await new Promise<void>(resolve => { release = resolve; }); return { ...ok({ code: secret }), assertRecoveryCurrent: () => {} }; };
+    const frame = { v: 1, type: 'request', id: 'pending-recovery', ...recovery };
+    targetWs.deliver(frame); await flush(); targetWs.deliver(frame); await flush();
+    expect(targetWs.sent.filter(m => m.id === frame.id)).toEqual([{ v: 1, type: 'error', id: frame.id, code: 'replay_unavailable' }]);
+    control.closeFor(REQUESTER, 'out'); control.closeFor(TARGET, 'in'); await flush(); await connected();
+    const retry = control.request(TARGET, recovery, { requestId: frame.id });
+    const denied = expect(retry).rejects.toMatchObject({ code: 'replay_unavailable' });
+    await flush(); expect(dispatch).toHaveBeenCalledTimes(1); release(); await denied;
+    expect(await control._seenShapeForTesting({ fingerprint: REQUESTER, pin: REQUESTER_PIN }, recovery, frame.id)).toEqual(['kind']);
+  });
+  it('rechecks original authority after serialization immediately before socket publication', async () => {
+    const { targetWs } = await connected();
+    let retire = true;
+    Object.defineProperty(targetWs, 'bufferedAmount', { get: () => { if (retire) { retire = false; lifetime++; } return 0; } });
+    await expect(control.request(TARGET, recovery, { requestId: 'retired' })).rejects.toMatchObject({ code: 'authorization_revoked' });
+    expect(JSON.stringify(targetWs.sent)).not.toContain(secret);
+    await expect(control.request(TARGET, recovery, { requestId: 'retired' })).rejects.toMatchObject({ code: 'replay_unavailable' });
+    expect(dispatch).toHaveBeenCalledTimes(1);
+  });
+  it('unknown issuance never reissues, while unrelated mutation receipts retain their exact original response', async () => {
+    await connected(); handler = async () => { throw new Error('inert failure'); };
+    expect((await control.request(TARGET, recovery, { requestId: 'unknown' })).status).toBe(500);
+    await expect(control.request(TARGET, recovery, { requestId: 'unknown' })).rejects.toMatchObject({ code: 'replay_unavailable' });
+    expect(dispatch).toHaveBeenCalledTimes(1);
+    handler = async () => ok({ receipt: 'unchanged' });
+    const ordinary = { method: 'POST', path: '/api/v1/mobile/commands', body: '{}' };
+    const first = await control.request(TARGET, ordinary, { requestId: 'ordinary' });
+    const retry = await control.request(TARGET, ordinary, { requestId: 'ordinary' });
+    expect(retry).toEqual(first); expect(dispatch).toHaveBeenCalledTimes(2);
+    expect(await control._seenShapeForTesting({ fingerprint: REQUESTER, pin: REQUESTER_PIN }, ordinary, 'ordinary')).toEqual(['kind', 'response']);
+  });
+  it('expired IDs require fresh authorization before any new issuance', async () => {
+    await connected(); await control.request(TARGET, recovery, { requestId: 'expired' });
+    const now = Date.now(); const clock = vi.spyOn(Date, 'now').mockReturnValue(now + control.SEEN_TTL_MS + 1);
+    try {
+      world.peer = undefined;
+      expect((await control.request(TARGET, recovery, { requestId: 'expired' })).status).toBe(401);
+      expect(dispatch).toHaveBeenCalledTimes(1);
+    } finally { clock.mockRestore(); }
   });
 });
 
@@ -1865,7 +2120,7 @@ describe('binary bulk lane (P6)', () => {
 
   it('full event at 32 MiB and an uncapped text file above it round trip without a JSON body envelope', async () => {
     await connected();
-    for (const [path, size] of [['/api/v1/mobile/agents/a/chat/events/1?sessionId=s', 32 * 1024 * 1024], ['/api/v1/projects/p/files/read?path=big', 33 * 1024 * 1024]] as const) {
+    for (const [path, size] of [['/api/v1/mobile/agents/a/chat/events/1?sessionId=s', 32 * 1024 * 1024], ['/api/v1/agents/a/permissions/r', 32 * 1024 * 1024], ['/api/v1/projects/p/files/read?path=big', 33 * 1024 * 1024]] as const) {
       const bytes = Buffer.alloc(size, 0x80);
       handler = async () => ({ status: 200, headers: {}, body: bytes });
       expect((await control.request(TARGET, { method: 'GET', path })).body.equals(bytes)).toBe(true);
@@ -1956,11 +2211,18 @@ describe('P6 existing binary response families', () => {
   it.each([
     ['/api/v1/network/handoffs/transfer', 3 * 1024 * 1024],
     ['/api/v1/mobile/agents/a/content?ref=r', 8 * 1024 * 1024],
+    ['/api/v1/mobile/agents/a/attachments/att_reference?sessionId=s&preview=1', MOBILE_CONTENT_MAX_BASE64 + 64 * 1024],
     ['/api/v1/icons/agents/a', 72 * 1024],
   ] as const)('%s carries its existing cap without a tighter frame cap', async (path, size) => {
     await connected(); const bytes = Buffer.alloc(size, 0xff);
     handler = async () => ({ status: 200, headers: {}, body: bytes });
     expect((await control.request(TARGET, { method: 'GET', path })).body.equals(bytes)).toBe(true);
+  });
+  it('refuses an attachment preview response one byte above its encoded envelope', async () => {
+    const path = '/api/v1/mobile/agents/a/attachments/att_reference?sessionId=s&preview=1';
+    await connected();
+    handler = async () => ({ status: 200, headers: {}, body: Buffer.alloc(MOBILE_CONTENT_MAX_BASE64 + 64 * 1024 + 1) });
+    await expect(control.request(TARGET, { method: 'GET', path })).rejects.toMatchObject({ code: 'response_too_large', indeterminate: false });
   });
   it('negotiated binary flows cannot bypass the digest with a legacy JSON client frame', async () => {
     const { targetWs } = await connected();

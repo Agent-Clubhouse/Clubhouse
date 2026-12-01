@@ -162,11 +162,14 @@ const asMember = async (id: string) => {
 };
 const agentB = { agentId: 'agent_b', label: 'builder@Studio' };
 /** The next write of this computer's file fails, as a power cut would leave it. */
-const failRenameOf = (m: Machine, name: string, times = 1) => {
+const failRenameOf = (m: Machine, name: string, times = 1, skip = 0) => {
   const rename = fs.promises.rename;
   let left = times;
   return vi.spyOn(fs.promises, 'rename').mockImplementation(async (from, to) => {
-    if (left > 0 && String(to).startsWith(m.home) && path.basename(String(to)) === name) { left -= 1; throw new Error('power cut'); }
+    if (left > 0 && String(to).startsWith(m.home) && path.basename(String(to)) === name) {
+      if (skip > 0) skip -= 1;
+      else { left -= 1; throw new Error('power cut'); }
+    }
     await rename(from, to);
   });
 };
@@ -205,7 +208,7 @@ describe('queued, applied and refused outcomes for changes made on a copy (#3550
     expect((await as(A, (h) => h.groupProjectHost.get(id)))!.description).toBe('while away');
   });
 
-  it('a queued write whose answer was lost and is replayed settles exactly once, with no new id', async () => {
+  it('a queued write whose answer was lost settles through an exact host record without another POST', async () => {
     const id = await sharedProject();
     down.add('Desk');
     await as(B, (h) => h.groupProjectHost.post(id, 'user', 'work', 'once', { author: { label: 'user' } }));
@@ -216,13 +219,16 @@ describe('queued, applied and refused outcomes for changes made on a copy (#3550
 
     // The host applies it and the answer never arrives; the write stays in the outbox.
     loseAnswers = 1;
-    await expect(as(B, (h) => h.groupProjectHost.flushOutbox(A.fp))).rejects.toThrow('connection dropped');
-    expect(await outboxIds(B)).toEqual([queuedId]);
-    expect((await operations(B, id)).operations).toEqual([expect.objectContaining({ id: queuedId, outcome: expect.objectContaining({ status: 'queued' }) })]);
+    await as(B, (h) => h.groupProjectHost.flushOutbox(A.fp));
+    expect(await outboxIds(B)).toEqual([]);
+    expect((await operations(B, id)).operations).toEqual([expect.objectContaining({ id: queuedId, outcome: { status: 'applied' } })]);
 
-    // The replay carries the same id; the host answers as before and the post is made once.
+    const sendWrites = vi.fn(linkFor(B).sendWrites);
+    B.host!.groupProjectHost.setNetworkLink({ ...linkFor(B), sendWrites });
+    // Read reconciliation identified the original post; reconnect never resends it.
     await as(B, (h) => h.groupProjectHost.flushOutbox(A.fp));
     await as(B, (h) => h.groupProjectHost.flushOutbox(A.fp));
+    expect(sendWrites).not.toHaveBeenCalled();
     const final = (await operations(B, id)).operations;
     expect(final).toEqual([expect.objectContaining({ id: queuedId, outcome: { status: 'applied' } })]);
     const ring = JSON.parse(fs.readFileSync(path.join(B.home, '.clubhouse-dev', 'group-projects', 'network-operations.json'), 'utf-8')) as { items: Array<{ id: string }> };
@@ -231,25 +237,27 @@ describe('queued, applied and refused outcomes for changes made on a copy (#3550
     expect(events.length).toBeGreaterThan(0);
   });
 
-  it('a crash after the answer is settled but before the outbox is saved: Applied shows, and the restart replay settles once', async () => {
+  it('a crash after the answer is settled but before claim removal: Applied shows, and restart cleans up without POST', async () => {
     const id = await sharedProject();
     down.add('Desk');
     await as(B, (h) => h.groupProjectHost.post(id, 'user', 'work', 'once', { author: { label: 'user' } }));
     const [queuedId] = await outboxIds(B);
     down.delete('Desk');
 
-    const spy = failRenameOf(B, 'network-outbox.json');
+    const spy = failRenameOf(B, 'network-outbox.json', 1, 1);
     await expect(as(B, (h) => h.groupProjectHost.flushOutbox(A.fp))).rejects.toThrow('power cut');
     spy.mockRestore();
     // The host applied it and the status was settled; the write is still in the outbox.
     expect(await outboxIds(B)).toEqual([queuedId]);
     expect((await operations(B, id)).operations).toEqual([expect.objectContaining({ id: queuedId, outcome: { status: 'applied' } })]);
 
-    // Restart: the replay carries the same id, the host answers as before, nothing is settled twice.
+    // Restart uses the durable answer and never sends the claimed operation again.
     B.host!.groupProjectHost._resetForTesting();
-    B.host!.groupProjectHost.setNetworkLink(linkFor(B));
+    const sendWrites = vi.fn(linkFor(B).sendWrites);
+    B.host!.groupProjectHost.setNetworkLink({ ...linkFor(B), sendWrites });
     expect((await operations(B, id)).operations).toEqual([expect.objectContaining({ id: queuedId, outcome: { status: 'applied' } })]);
     await as(B, (h) => h.groupProjectHost.flushOutbox(A.fp));
+    expect(sendWrites).not.toHaveBeenCalled();
     expect(await outboxIds(B)).toEqual([]);
     expect(ringIds(B)).toEqual([queuedId]);
     expect((await operations(B, id)).operations).toEqual([expect.objectContaining({ id: queuedId, outcome: { status: 'applied' } })]);

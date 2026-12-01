@@ -1,8 +1,24 @@
 import type { FileNode, FileSearchOptions, FileSearchResult } from './types';
 
-export const ANNEX_FILE_LIMITS = { protocol: 1, chunkBytes: 256 * 1024, reviewBytes: 64 * 1024 * 1024, pageEntries: 500, writeBytes: 512 * 1024, sessionTtlMs: 300000 } as const;
+export const ANNEX_FILE_LIMITS = { protocol: 1, stagedWriteBytes: 8 * 1024 * 1024, stagedSessions: 8, stagedDiskBytes: 64 * 1024 * 1024, stagedIdleMs: 30000, chunkBytes: 256 * 1024, reviewBytes: 64 * 1024 * 1024, pageEntries: 500, writeBytes: 512 * 1024, sessionTtlMs: 300000 } as const;
+/**
+ * What a paired phone can rely on to browse and read a project (#3718): the read half of
+ * the Files route, advertised as `projectFiles` in mobile capabilities. Same route and
+ * authority as any paired controller; nothing here widens a grant. Writes are not part of
+ * this contract.
+ */
+export const MOBILE_PROJECT_FILES_CAPABILITY = {
+  version: 1,
+  route: { method: 'POST', path: '/api/v1/projects/{projectId}/files/operation' },
+  operations: ['capabilities', 'stat', 'read', 'list'],
+  /** `agentId` in the request selects that agent's worktree; without it the project root. */
+  scopes: ['project', 'agentWorktree'],
+  read: { chunkBytes: ANNEX_FILE_LIMITS.chunkBytes, maxFileBytes: ANNEX_FILE_LIMITS.reviewBytes, sessionTtlMs: ANNEX_FILE_LIMITS.sessionTtlMs, align: ['utf8'] },
+  list: { pageEntries: ANNEX_FILE_LIMITS.pageEntries },
+  errors: ['invalid_path', 'path_denied', 'invalid_range', 'unsupported', 'too_large', 'changed', 'session_budget', 'stale_target', 'authorization_revoked', 'ENOENT'],
+} as const;
 export interface RemoteFileRequest {
-  op: 'capabilities' | 'tree' | 'read' | 'list' | 'stat' | 'write' | 'mkdir' | 'delete' | 'rename' | 'copy' | 'search';
+  op: 'capabilities' | 'tree' | 'read' | 'list' | 'stat' | 'write' | 'mkdir' | 'delete' | 'rename' | 'copy' | 'search' | 'saveBegin' | 'saveChunk' | 'saveCommit' | 'saveStatus' | 'saveAbort' | 'saveCheck';
   path?: string;
   /** Only a currently registered agent in this project can select another root. */
   agentId?: string;
@@ -10,9 +26,15 @@ export interface RemoteFileRequest {
   root?: string;
   destination?: string;
   content?: string;
+  data?: string;
+  total?: number;
+  digest?: string;
   offset?: number;
   length?: number;
+  /** `read` only: end the chunk on a UTF-8 character boundary, so a text chunk decodes alone. The chunk may then be shorter than `length`; continue at `next`. */
+  align?: 'utf8';
   version?: string;
+  readToken?: string;
   session?: string;
   cursor?: string;
   depth?: number;
@@ -20,10 +42,25 @@ export interface RemoteFileRequest {
   query?: string;
   options?: FileSearchOptions;
 }
-export interface RemoteFileChunk { data: string; encoding: 'base64'; offset: number; length: number; total: number; eof: boolean; version: string; session: string; name: string; mime: string; }
-export interface RemoteDirectoryPage { entries: FileNode[]; cursor?: string; truncated: boolean; version: string; }
+export interface RemoteFileChunk {
+  data: string; encoding: 'base64'; offset: number; length: number; total: number; eof: boolean; version: string; session: string; name: string; mime: string;
+  /** More of the file follows: `!eof`. */
+  truncated: boolean;
+  /** Where the next chunk starts: `offset + length`. Absent at the end. */
+  next?: number;
+}
+export interface RemoteDirectoryEntry extends FileNode {
+  /** `file`, `directory`, `symlink` or `other`. Symlinks are listed as themselves. */
+  kind: 'file' | 'directory' | 'symlink' | 'other';
+  /** Regular files only. */
+  size?: number;
+}
+export interface RemoteDirectoryPage { entries: RemoteDirectoryEntry[]; cursor?: string; truncated: boolean; version: string; }
 export interface RemoteFileStat { size: number; isDirectory: boolean; isFile: boolean; modifiedAt: number; version: string; }
+export interface RemoteSaveDisposition { session: string; state: 'receiving' | 'committing' | 'committed' | 'aborted' | 'failed' | 'unknown'; offset: number; reason?: string; version?: string; readToken?: string; }
 export interface RemoteFileResults {
+  saveCheck: { supported: boolean; reason?: string; maximumBytes: number };
+  saveBegin: RemoteSaveDisposition; saveChunk: RemoteSaveDisposition; saveCommit: RemoteSaveDisposition; saveStatus: RemoteSaveDisposition; saveAbort: RemoteSaveDisposition;
   capabilities: typeof ANNEX_FILE_LIMITS;
   tree: FileNode[];
   read: RemoteFileChunk;

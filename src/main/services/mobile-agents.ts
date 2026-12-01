@@ -6,6 +6,7 @@
  * it can already approve every request one by one.
  */
 
+import { isDeepStrictEqual } from 'node:util';
 import { isListed } from '../../shared/managed-agents-types';
 import { managedAgents } from './managed-agents';
 import { createManagedAgent, prepareManagedAgentCreation, type CreateManagedAgentInput } from './managed-agents/agents';
@@ -29,9 +30,11 @@ import { checkAvailability, getAvailableOrchestrators, resolveOrchestrator } fro
 import { readDefaultMcps, readMcpCatalog } from './agent-settings-service';
 import * as orchestratorSettings from './orchestrator-settings';
 import { chatIdleSettings } from './chat-idle-settings';
-import { isChatEnabled, resolveRuntimeMode } from './chat-runtime-settings';
+import { isChatEnabled, resolveRuntimeMode, readRuntimeModeForDisplay } from './chat-runtime-settings';
 import { resolveChatDriver } from './agent-runtime/chat-drivers';
-import { isChatAgent } from './agent-runtime';
+import { isChatAgent, getAgentRuntime } from './agent-runtime';
+import { namesExecutionPolicy, policyUpdates, type MobilePolicyCommit } from './mobile-execution-policy';
+import { validateStoredExecutionPolicy } from '../../shared/execution-policy';
 import { getBranchChanges, isInsideGitRepo } from './git-service';
 import { MobileControlError } from './mobile-control';
 import * as orchestrationPolicy from './orchestration-policy';
@@ -314,15 +317,26 @@ async function assertContextWindow(project: MobileAgentProject, orchestrator: st
  * runtime, Access and auto-sleep, at any time (they apply the next time it
  * starts); its name, colour, emoji and orchestration never.
  */
+/** Passive current-runtime evidence only. Never probes or guesses the installed CLI. */
+export function mobileExecutionPolicyFacts(config: DurableAgentConfig, provider: string) {
+  const runtime = getAgentRuntime(config.id);
+  const evidence = runtime?.kind === 'chat' && runtime.isRunning() ? runtime.getDetailsEvidence?.() : undefined;
+  const cliVersion = evidence?.providerId === provider && evidence.agentId === config.id && evidence.sessionId === runtime?.getSessionId?.() && evidence.runId === runtime?.getDisplayRunId?.()
+    && evidence.nativeSessionId === (runtime?.getNativeSessionId?.() ?? null) && typeof evidence.values.cliVersion === 'string' && /^\d+\.\d+\.\d+$/.test(evidence.values.cliVersion) ? evidence.values.cliVersion : undefined;
+  return { version: 1 as const, provider, runtime: nextRuntime(provider, config.runtimeMode), ...(cliVersion && { cliVersion }) };
+}
+
 export async function buildAgentSettings(
   project: MobileAgentProject,
   config: DurableAgentConfig,
   live: 'running' | 'starting' | undefined,
-  { dispatcher = false }: { dispatcher?: boolean } = {},
+  { dispatcher = false, policyRead = false }: { dispatcher?: boolean; policyRead?: boolean } = {},
 ) {
+  if (policyRead) validateStoredExecutionPolicy(config);
   const state = stateOf(config, live);
+  let providerVerified = !!config.orchestrator;
   const orchestrator = config.orchestrator
-    || await resolveOrchestrator(project.path).then((p) => p.id).catch(() => DEFAULT_ORCHESTRATOR);
+    || await resolveOrchestrator(project.path).then((p) => { providerVerified = true; return p.id; }).catch(() => DEFAULT_ORCHESTRATOR);
   /** What a spawn setting's `sleeping` becomes: any time for the Dispatcher, never for its locked ones. */
   const spawn: MobileSettingEditable = dispatcher ? 'always' : 'sleeping';
   const identity: MobileSettingEditable = dispatcher ? 'never' : 'sleeping';
@@ -339,6 +353,7 @@ export async function buildAgentSettings(
   const routing = mobileHelperRoutingDetail(config.routing);
   return {
     ...(routing && { routing }),
+    ...(!dispatcher && policyRead && providerVerified && orchestrator === 'codex-cli' && { executionPolicy: mobileExecutionPolicyFacts(config, orchestrator) }),
     agentId: config.id,
     projectId: project.id,
     ...(dispatcher && { isDispatcher: true as const }),
@@ -354,6 +369,10 @@ export async function buildAgentSettings(
       color: field(config.color, identity),
       emoji: field(config.emoji ?? null, identity),
       hasImageIcon: !!config.icon,
+      ...(!dispatcher && policyRead && providerVerified && orchestrator === 'codex-cli' && {
+        sandbox: field(config.sandbox ?? null, config.managed ? 'always' : 'sleeping'),
+        approvalPolicy: field(config.approvalPolicy ?? null, config.managed ? 'always' : 'sleeping'),
+      }),
       // A new CLI can't resume this session (#2593), so a phone can warn before sending the change.
       orchestrator: { ...field(config.orchestrator ?? null, spawn), resolved: orchestrator, changeStartsNewSession: !!config.lastSessionId },
       model: field(config.model ?? 'default', spawn),
@@ -604,7 +623,7 @@ export async function updateMobileAgent(
   project: MobileAgentProject,
   config: DurableAgentConfig,
   command: MobileAgentUpdate,
-  { live, assertAuthorized }: { live: 'running' | 'starting' | undefined; assertAuthorized: () => void },
+  { live, assertAuthorized, policy, liveState = () => live }: { live: 'running' | 'starting' | undefined; assertAuthorized: () => void; policy?: MobilePolicyCommit; liveState?: () => 'running' | 'starting' | undefined },
 ) {
   const state = stateOf(config, live);
   if (state === 'creating') throw new MobileControlError('agent_creating');
@@ -616,6 +635,7 @@ export async function updateMobileAgent(
   // `persona: null` changes nothing, so it doesn't count.
   if (awake && SPAWN_SETTINGS.some((k) => (k === 'persona' ? command.persona != null : command[k] !== undefined))) throw new MobileControlError('agent_running', 409, 'rejected', LOCKED_DETAIL);
 
+  if (namesExecutionPolicy(command) && (!policy || awake && !config.managed)) throw new MobileControlError('execution_policy_unavailable', 409, 'rejected', LOCKED_DETAIL);
   const identity: { name?: string; color?: string; emoji?: string | null } = {};
   const updates: DurableConfigUpdates = {};
   if (command.name !== undefined) {
@@ -652,6 +672,65 @@ export async function updateMobileAgent(
   assertAuthorized();
   const hadSession = !!config.lastSessionId;
   const previousChoice = config.contextWindow;
+  if (namesExecutionPolicy(command)) {
+    if (!policy) throw new MobileControlError('execution_policy_stale', 409);
+    const runtimeMode = command.runtime === undefined ? config.runtimeMode : command.runtime === 'default' ? undefined : command.runtime;
+    if (orchestrator !== policy.facts.provider) throw new MobileControlError('execution_policy_stale', 409);
+    const checkedRuntime = () => {
+      const evidence = readRuntimeModeForDisplay(orchestrator, runtimeMode);
+      if (evidence.state !== 'ok') throw new MobileControlError('execution_policy_unavailable', 409);
+      return evidence.value.mode === 'chat' && resolveChatDriver(orchestrator, evidence.value.driver) ? 'chat' as const : 'terminal' as const;
+    };
+    const runtime = checkedRuntime();
+    const validatePolicy = () => {
+      if (checkedRuntime() !== runtime) throw new MobileControlError('execution_policy_stale', 409);
+      return policyUpdates(config, command, { ...policy.facts, ...mobileExecutionPolicyFacts(config, orchestrator), runtime });
+    };
+    Object.assign(updates, validatePolicy());
+    const precondition: agentConfig.ManagedSetupCommitPrecondition = {
+      prepare: async () => { assertAuthorized(); await policy.precondition.prepare(); },
+      check: (agent) => {
+        assertAuthorized(); validatePolicy();
+        if (!agent.managed && liveState()) throw new MobileControlError('agent_running', 409, 'rejected', LOCKED_DETAIL);
+        policy.precondition.check(agent);
+      },
+    };
+    try {
+      if (orchestration) {
+        const result = await orchestrationPolicy.setOrchestrationPolicy(project.path, config.id, orchestration, {
+          surface: 'mobile', agentPrecondition: precondition, settingsUpdates: updates,
+          ...(Object.keys(identity).length && { identityUpdates: identity }),
+        });
+        if (!result.ok) throw new MobileControlError('orchestration_refused', 409, 'rejected', result.message);
+      } else await agentConfig.updateDurableConfig(project.path, config.id, updates, undefined, precondition, undefined,
+        Object.keys(identity).length ? identity : undefined);
+      const accepted = agentConfig.peekCachedDurableConfig(project.path, config.id);
+      if (!accepted) throw new Error('Accepted native settings could not be observed.');
+      await agentConfig.flushAgentConfig(project.path);
+      assertAuthorized(); policy.assertAuthorized();
+      const primary = await agentConfig.peekDurableConfigsChecked(project.path, { strict: true });
+      assertAuthorized(); policy.assertAuthorized();
+      const rows = primary.agents.filter(agent => agent.id === config.id && agent.createdAt === config.createdAt);
+      if (!primary.readable || rows.length !== 1) throw new Error('Saved agent could not be confirmed.');
+      const saved = rows[0];
+      // Flush can leave accepted cache dirty without throwing. Confirm the whole
+      // native record, including mixed identity/orchestration, in the primary.
+      if (!isDeepStrictEqual(saved, JSON.parse(JSON.stringify(accepted)))) throw new Error('Saved native settings could not be confirmed.');
+      for (const [key, value] of Object.entries(identity)) {
+        const expected = key === 'emoji' && (value === null || value === '') ? undefined : value;
+        if (saved[key as keyof typeof identity] !== expected) throw new Error('Saved identity could not be confirmed.');
+      }
+      for (const axis of ['sandbox', 'approvalPolicy'] as const) {
+        if (command[axis] !== undefined && (saved[axis] ?? null) !== command[axis]) throw new Error('Saved execution policy could not be confirmed.');
+      }
+      return { ...await buildAgentSettings(project, saved, live), ...sessionReset(command, hadSession, saved), ...contextWindowReset(previousChoice, saved, command) };
+    } catch (error) {
+      // Cache acceptance may precede a failed disk flush or reply. Never call it an unapplied refusal.
+      if (policy.accepted()) throw new MobileControlError('execution_policy_outcome_unknown', 500, 'failed', 'The host could not confirm the saved settings. Read settings before another explicit edit.');
+      if (error instanceof orchestrationPolicy.OrchestrationPolicyChangedError) throw new MobileControlError('orchestration_stale', 409, 'rejected', error.message);
+      throw error;
+    }
+  }
   // First, so a refused policy change (helpers to settle) leaves the other settings unwritten too.
   if (orchestration) await writeOrchestration(project.path, config.id, orchestration);
   if (Object.keys(updates).length > 0) await agentConfig.updateDurableConfig(project.path, config.id, updates);
@@ -685,6 +764,7 @@ export async function updateMobileDispatcher(
   command: MobileAgentUpdate,
   { live, assertAuthorized }: { live: 'running' | 'starting' | undefined; assertAuthorized: () => void },
 ) {
+  if (namesExecutionPolicy(command)) throw new MobileControlError('execution_policy_unavailable', 409, 'rejected', 'The Dispatcher does not offer execution-policy editing here.');
   const locked = DISPATCHER_LOCKED.filter((k) => command[k] !== undefined);
   if (locked.length > 0) {
     throw new MobileControlError('dispatcher_locked', 409, 'rejected', `The Dispatcher's ${locked.join(', ')} can't be changed.`);

@@ -179,8 +179,8 @@ test('a Browser webview takes agent tools and refuses programmatic file:// loads
   // An agent on the fake CLI, as an MCP client. The project was registered before launch.
   await expect(w.getByText(path.basename(projectDir)).first()).toBeVisible({ timeout: 15_000 });
   await w.evaluate(({ id, dir }) => window.clubhouse.agent.spawnAgent({ agentId: id, projectPath: dir, cwd: dir, kind: 'durable', orchestrator: 'claude-code' }), { id: AGENT, dir: projectDir });
-  await expect.poll(async () => (await fakes!.report('claude').catch((): undefined => undefined))?.env.CLUBHOUSE_AGENT_ID, { timeout: 30_000 }).toBe(AGENT);
-  const mcp = await connectMcp((await fakes.report('claude')).env);
+  await expect.poll(async () => (await fakes!.report('claude', AGENT).catch((): undefined => undefined))?.env.CLUBHOUSE_AGENT_ID, { timeout: 30_000 }).toBe(AGENT);
+  const mcp = await connectMcp((await fakes.report('claude', AGENT)).env);
 
   // The real Browser widget, on the app-wide canvas. The widget uses the Browser API
   // of whichever activation (app or project) registered the widget type, so both

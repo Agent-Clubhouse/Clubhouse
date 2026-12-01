@@ -1,4 +1,8 @@
+import { editedPlanInput, PERMISSION_PLAN_MAX_CHARS, PERMISSION_MESSAGE_MAX_CHARS } from '../../shared/chat/permission-input';
+import type { PermissionResponseExtras } from '../../shared/chat';
+import { PendingChatRequestError } from '../../shared/chat';
 import { canonical } from '../../shared/canonical';
+import { SANDBOX_MODES, APPROVAL_POLICIES } from '../../shared/execution-policy';
 import { isAutoBudgetPolicy } from '../../shared/helper-auto-budget';
 import { AgentResumeError, AgentTransitionError } from './agent-transition';
 import { withSettingsSurface, type SettingsAuditSurface } from './settings-audit';
@@ -32,7 +36,7 @@ export const MOBILE_COMMAND_FIELDS: Readonly<Record<MobileCommand['type'], reado
   'chat.send': ['agentId', 'sessionId', 'text', 'delivery', 'attachmentIds'],
   'chat.interrupt': ['agentId', 'sessionId'],
   'chat.queue.remove': ['agentId', 'sessionId', 'messageIds'],
-  'chat.permission': ['agentId', 'sessionId', 'requestId', 'optionId', 'reviewedDigest'],
+  'chat.permission': ['agentId', 'sessionId', 'requestId', 'optionId', 'reviewedDigest', 'extras'],
   'chat.question': ['agentId', 'sessionId', 'requestId', 'answers'],
   'chat.setModel': ['agentId', 'sessionId', 'model', 'effort'],
   'chat.setLevel': ['agentId', 'sessionId', 'level'],
@@ -44,7 +48,7 @@ export const MOBILE_COMMAND_FIELDS: Readonly<Record<MobileCommand['type'], reado
   'agent.providerChange': ['agentId', 'provider', 'expectedState', 'contractVersion', 'model', 'effort'],
   'agent.spawn': ['projectId', 'prompt', 'model', 'orchestrator', 'contractVersion', 'access', 'parentAgentId'],
   'agent.create': ['managed', 'templateId', 'blank', 'projectId', 'name', 'color', 'orchestrator', 'model', 'persona', 'freeAgentMode', 'access', 'useWorktree', 'mcpIds', 'branchName', 'branchFrom', 'folderName', 'orchestration'],
-  'agent.update': ['agentId', 'name', 'color', 'emoji', 'orchestrator', 'model', 'runtime', 'persona', 'clubhouseMode', 'freeAgentMode', 'access', 'idleSleep', 'contextWindow', 'orchestration'],
+  'agent.update': ['agentId', 'name', 'color', 'emoji', 'orchestrator', 'model', 'runtime', 'persona', 'clubhouseMode', 'freeAgentMode', 'access', 'idleSleep', 'contextWindow', 'orchestration', 'sandbox', 'approvalPolicy', 'expectedState'],
   'project.setPinned': ['projectId', 'pinned'],
   'project.setInactive': ['projectId', 'inactive'],
   'helper.approve': ['requestId', 'force', 'followUp'],
@@ -63,7 +67,7 @@ export const MOBILE_COMMAND_FIELDS: Readonly<Record<MobileCommand['type'], reado
   'helperRouting.update': ['revision', 'scope', 'projectId', 'cells', 'reset', 'auto', 'copilotAuto', 'autoBudgetPolicy'],
 };
 /** Fields a command may leave out. Every agent.update setting is optional, but it needs at least one. */
-const OPTIONAL = new Set(['followUp', 'reviewedDigest', 'delivery', 'message', 'resume', 'model', 'orchestrator', 'attachmentIds', 'force', 'effort', 'cells', 'reset', 'expectedProvider', 'expectedSessionId', 'waitForStopped', 'fresh', 'whenTurnEnds', 'updateMode']);
+const OPTIONAL = new Set(['extras', 'followUp', 'reviewedDigest', 'delivery', 'message', 'resume', 'model', 'orchestrator', 'attachmentIds', 'force', 'effort', 'cells', 'reset', 'expectedProvider', 'expectedSessionId', 'waitForStopped', 'fresh', 'whenTurnEnds', 'updateMode']);
 const ROUTING_OPTIONAL = new Set(['projectId', 'auto', 'copilotAuto', 'autoBudgetPolicy']);
 const CREATE_OPTIONAL = new Set(['managed', 'templateId', 'blank', 'orchestrator', 'model', 'persona', 'freeAgentMode', 'access', 'useWorktree', 'mcpIds', 'branchName', 'branchFrom', 'folderName', 'orchestration']);
 /** Commands whose fields are all optional, with at least one set: Settings > Dispatcher's (#3206). */
@@ -75,7 +79,7 @@ export const isOptionalCommandField = (type: MobileCommand['type'], key: string)
       : OPTIONAL.has(key);
 const BOOLEAN_FIELDS = new Set(['managed', 'blank', 'fresh', 'whenTurnEnds', 'waitForStopped', 'resume', 'useWorktree', 'clubhouseMode', 'pinned', 'inactive', 'force', 'freeAgentMode', 'enabled', 'byHand', 'copilotAuto']);
 /** Fields agent.update clears with null. */
-export const NULLABLE_ON_UPDATE = new Set(['emoji', 'persona', 'orchestration', 'contextWindow']);
+export const NULLABLE_ON_UPDATE = new Set(['emoji', 'persona', 'orchestration', 'contextWindow', 'sandbox', 'approvalPolicy']);
 const record = (v: unknown): v is Record<string, unknown> => !!v && typeof v === 'object' && !Array.isArray(v);
 const text = (v: unknown, max = 256): v is string => typeof v === 'string' && v.length > 0 && v.length <= max;
 const idleSleep = (v: unknown): boolean => v === 'inherit' || v === 'never' || (AGENT_IDLE_SLEEP_MINUTES as readonly unknown[]).includes(v);
@@ -92,6 +96,10 @@ export function parseMobileCommand(value: unknown): MobileCommand {
   for (const key of fields) {
     const v = value[key];
     if (isOptionalCommandField(type, key) && v === undefined) continue;
+    if (key === 'extras') {
+      if (!record(v) || Object.keys(v).some(k => !['message', 'updatedInput'].includes(k)) || v.message !== undefined && typeof v.message !== 'string') throw new MobileControlError('invalid_command', 400);
+      continue;
+    }
     if (key === 'followUp') { if (v !== 'recheck' && v !== 'sleep') throw new MobileControlError('invalid_command', 400); continue; }
     if (key === 'contractVersion') { if (v !== 2) throw new MobileControlError('unsupported_version', 400); continue; }
     if (type === 'agent.spawn' && key === 'parentAgentId') {
@@ -110,7 +118,9 @@ export function parseMobileCommand(value: unknown): MobileCommand {
       continue;
     }
     if ((type === 'agent.update' || ANY_OF.has(type)) && NULLABLE_ON_UPDATE.has(key) && v === null) continue;
-    if (BOOLEAN_FIELDS.has(key)) { if (typeof v !== 'boolean') throw new MobileControlError('invalid_command', 400); }
+    if (key === 'sandbox') { if (!(SANDBOX_MODES as readonly unknown[]).includes(v)) throw new MobileControlError('invalid_command', 400); }
+    else if (key === 'approvalPolicy') { if (!(APPROVAL_POLICIES as readonly unknown[]).includes(v)) throw new MobileControlError('invalid_command', 400); }
+    else if (BOOLEAN_FIELDS.has(key)) { if (typeof v !== 'boolean') throw new MobileControlError('invalid_command', 400); }
     else if (key === 'attachmentIds') {
       if (!Array.isArray(v) || v.length === 0 || v.length > CHAT_ATTACHMENTS_MAX || v.some((id) => !text(id, 128)) || new Set(v).size !== v.length) throw new MobileControlError('invalid_command', 400);
     } else if (key === 'text' && value.type === 'chat.send' && v === '' && value.attachmentIds !== undefined) continue; // image-only message
@@ -145,6 +155,8 @@ export function parseMobileCommand(value: unknown): MobileCommand {
     else if (!text(v, ['text', 'message', 'prompt'].includes(key) ? 65536 : key === 'emoji' ? 16 : 256)) throw new MobileControlError('invalid_command', 400);
   }
   if (value.delivery !== undefined && !['auto', 'prompt', 'steer', 'queued'].includes(value.delivery as string)) throw new MobileControlError('invalid_command', 400);
+  if (type === 'agent.update' && (value.sandbox !== undefined || value.approvalPolicy !== undefined) && (!text(value.expectedState, 48) || !/^[a-f0-9]{48}$/.test(value.expectedState))) throw new MobileControlError('invalid_command', 400);
+  if (type === 'agent.update' && value.expectedState !== undefined && value.sandbox === undefined && value.approvalPolicy === undefined) throw new MobileControlError('invalid_command', 400);
   if ((type === 'agent.update' || ANY_OF.has(type)) && !fields.some((k) => k !== 'agentId' && value[k] !== undefined)) throw new MobileControlError('invalid_command', 400);
   if (type === 'helperRouting.update' && value.cells === undefined && value.reset === undefined && value.auto === undefined && value.copilotAuto === undefined && value.autoBudgetPolicy === undefined) throw new MobileControlError('invalid_command', 400);
   if (type === 'agent.start' && value.expectedSessionId !== undefined && (value.resume !== true || !text(value.expectedProvider))) throw new MobileControlError('invalid_command', 400);
@@ -202,8 +214,9 @@ export class MobileCommandService {
       const err = e as MobileControlError; return this.reject(err.code, err.statusCode); }
     if (command.epoch !== this.epoch) return this.reject('epoch_mismatch', 409, command.commandId);
     const quickV2 = command.type === 'agent.spawn' && command.contractVersion === 2;
-    if (quickV2 && !humanPairing) return this.reject('authorization_revoked', 403, command.commandId);
-    const lifetime = quickV2 ? humanPairing : undefined;
+    const policyUpdate = command.type === 'agent.update' && (command.sandbox !== undefined || command.approvalPolicy !== undefined);
+    if ((quickV2 || policyUpdate) && !humanPairing) return this.reject('authorization_revoked', 403, command.commandId);
+    const lifetime = quickV2 || policyUpdate ? humanPairing : undefined;
     for (const [key, entry] of this.entries) if (entry.expires <= this.now()) this.entries.delete(key);
     const key = JSON.stringify([principal, command.commandId]);
     const fingerprint = createHash('sha256').update(canonical(command)).digest('hex');
@@ -372,10 +385,32 @@ export async function executeChatCommand(command: Extract<MobileCommand, { sessi
       throw new MobileControlError('incomplete_representation', 409, 'rejected', hasSupportedDeny(request.data.options) ? INCOMPLETE_APPROVE_REFUSED : INCOMPLETE_APPROVE_REFUSED_DESKTOP_ONLY);
     }
     if (!option || !activeOption || activeOption.kind !== option.kind) throw new MobileControlError('pending_request_not_found');
-    await runtime.respondPermission(command.requestId, command.optionId);
+    const offered = command.extras;
+    const supports = runtime.getCapabilities?.()?.permissionExtras;
+    let extras: PermissionResponseExtras | undefined;
+    if (offered?.message !== undefined) {
+      if (!supports?.denyMessage || !DENY_OPTION_KINDS.has(option.kind) || typeof offered.message !== 'string' || offered.message.length > PERMISSION_MESSAGE_MAX_CHARS) throw new MobileControlError('permission_extra_not_supported', 409);
+      const message = offered.message.trim();
+      if (message) extras = { message };
+    }
+    if (offered?.updatedInput !== undefined) {
+      const edit: unknown = offered.updatedInput;
+      // A remote edit may change only the text of the pending plan tool. The host
+      // builds its input from the reviewed original, never from caller-supplied fields.
+      if (!supports?.updatedInput || DENY_OPTION_KINDS.has(option.kind) || request?.data.toolName !== 'ExitPlanMode'
+        || !record(request.data.rawInput) || !record(edit) || Object.keys(edit).length !== 1
+        || typeof edit.plan !== 'string' || !edit.plan.trim() || edit.plan.length > PERMISSION_PLAN_MAX_CHARS) throw new MobileControlError('permission_extra_not_supported', 409);
+      extras = { ...extras, updatedInput: editedPlanInput(request.data.rawInput, edit.plan) };
+    }
+    try {
+      if (extras === undefined) await runtime.respondPermission(command.requestId, command.optionId);
+      else await runtime.respondPermission(command.requestId, command.optionId, extras);
+    }
+    catch (error) { if (error instanceof PendingChatRequestError) throw new MobileControlError('pending_request_not_found', 409); throw error; }
   } else {
     if (!pending.pendingQuestions.some((e) => e.data.requestId === command.requestId) || !runtime.hasPendingQuestion?.(command.requestId)) throw new MobileControlError('pending_request_not_found');
-    await runtime.answerQuestion(command.requestId, command.answers);
+    try { await runtime.answerQuestion(command.requestId, command.answers); }
+    catch (error) { if (error instanceof PendingChatRequestError) throw new MobileControlError('pending_request_not_found', 409); throw error; }
   }
   return { answered: true, requestId: command.requestId };
 }

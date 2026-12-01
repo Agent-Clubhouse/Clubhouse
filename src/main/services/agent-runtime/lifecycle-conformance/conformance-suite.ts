@@ -200,8 +200,8 @@ const CASES: Record<ConformanceCaseId, Case> = {
     expect(permissionQueue.listPendingForAgent(run.runtime.agentId)).toHaveLength(1);
     const allow = optionOf(request.data.options, 'allow_once');
     await run.runtime.respondPermission(request.data.requestId, allow);
-    // A second answer from another view is ignored, not sent twice.
-    await run.runtime.respondPermission(request.data.requestId, allow);
+    // A second answer is refused and never sent twice.
+    await expect(run.runtime.respondPermission(request.data.requestId, allow)).rejects.toThrow('already answered');
     await settle();
     expect(run.of('permission_resolved').map((e) => [e.data.decision, e.data.by])).toEqual([['allow', 'user']]);
     expect(run.runtime.getPendingPermissionOptions(request.data.requestId)).toBeUndefined();
@@ -230,7 +230,7 @@ const CASES: Record<ConformanceCaseId, Case> = {
     expect(permissionQueue.listPendingForAgent(run.runtime.agentId)).toHaveLength(0);
     expect(run.runtime.getState()).toBe('running');
     // A late answer is refused here and never reaches the provider.
-    await run.runtime.respondPermission(request.data.requestId, optionOf(request.data.options, 'allow_once'));
+    await expect(run.runtime.respondPermission(request.data.requestId, optionOf(request.data.options, 'allow_once'))).rejects.toThrow('already answered');
     await settle();
     expect(native.answered()).toBe(answeredBefore);
     expect(run.of('permission_resolved')).toHaveLength(1);
@@ -251,7 +251,7 @@ const CASES: Record<ConformanceCaseId, Case> = {
     const [question] = run.of('question');
     const answers = { [question.data.questions[0].id]: 'yes' };
     await run.runtime.answerQuestion(question.data.requestId, answers);
-    await run.runtime.answerQuestion(question.data.requestId, answers);
+    await expect(run.runtime.answerQuestion(question.data.requestId, answers)).rejects.toThrow('already answered');
     await settle();
     expect(run.of('question_resolved')).toHaveLength(1);
     expect(run.runtime.hasPendingQuestion(question.data.requestId)).toBe(false);

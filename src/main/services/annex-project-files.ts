@@ -7,22 +7,37 @@ import * as files from './file-service';
 import * as search from './search-service';
 import { assertAllowedPath, isPathAllowed, resolveLocation, resolveRealPath } from './path-sandbox';
 
-export class RemoteFileError extends Error {
-  constructor(public code: string) { super(code); }
-}
-const versionOf = (s: import('fs').Stats) => createHash('sha256').update(`${s.dev}:${s.ino}:${s.size}:${s.mtimeMs}:${s.ctimeMs}`).digest('hex');
+import { RemoteFileError, fileVersion as versionOf, type FileAuthority } from './annex-file-identity';
+export { RemoteFileError } from './annex-file-identity';
+import { stagedFileSaves } from './annex-staged-file-saves';
 const integer = (n: unknown, fallback: number, max: number) => {
   if (n === undefined) return fallback;
   if (typeof n !== 'number' || !Number.isSafeInteger(n) || n < 0 || n > max) throw new RemoteFileError('invalid_range');
   return n;
 };
 
+/**
+ * How many of the chunk's leading bytes to keep so it ends between UTF-8 characters:
+ * all of them unless it ends partway through a multibyte sequence. Never none (a
+ * chunk that is only part of one character is sent as it is, so reading always advances).
+ */
+export function utf8Boundary(chunk: Uint8Array): number {
+  const end = chunk.length;
+  for (let back = 1; back <= Math.min(3, end); back++) {
+    const byte = chunk[end - back];
+    if ((byte & 0xc0) === 0x80) continue;
+    const need = byte >= 0xf0 ? 4 : byte >= 0xe0 ? 3 : byte >= 0xc0 ? 2 : 1;
+    return need > back && end - back > 0 ? end - back : end;
+  }
+  return end;
+}
+
 const readSessions = new Map<string, { owner: string; target: string; version: string; bytes: number; expires: number }>();
 const mediaMime = (target: string) => ({ '.png': 'image/png', '.jpg': 'image/jpeg', '.jpeg': 'image/jpeg', '.gif': 'image/gif', '.webp': 'image/webp', '.svg': 'image/svg+xml', '.pdf': 'application/pdf', '.mp4': 'video/mp4', '.mp3': 'audio/mpeg', '.wav': 'audio/wav' }[path.extname(target).toLowerCase()] ?? 'application/octet-stream');
 
 /** Host-only adapter over the same services and sandbox used by local IPC. */
-export async function projectFileOperation(root: string, request: RemoteFileRequest, current: () => Promise<void>, owner = 'fixture'): Promise<unknown> {
-  const check = async () => { await current(); };
+export async function projectFileOperation(root: string, request: RemoteFileRequest, current: FileAuthority, owner = 'fixture'): Promise<unknown> {
+  const check = Object.assign(async () => { await current(); }, { check: current.check });
   await check();
   if (request.op === 'capabilities') return ANNEX_FILE_LIMITS;
   const canonicalRoot = await resolveRealPath(root);
@@ -38,6 +53,11 @@ export async function projectFileOperation(root: string, request: RemoteFileRequ
   };
   const link = request.op === 'delete' || request.op === 'rename';
   const target = await locate(request.path ?? '.', link);
+  if (request.op.startsWith('save')) {
+    const outcome = await stagedFileSaves.operation(target, request, owner, check);
+    await check();
+    return outcome;
+  }
   let result: unknown;
   switch (request.op) {
     case 'stat': {
@@ -71,11 +91,17 @@ export async function projectFileOperation(root: string, request: RemoteFileRequ
         if (!state || state.owner !== owner || state.target !== target || state.version !== version) throw new RemoteFileError('changed');
         if (state.bytes + Math.min(length, Math.max(0, before.size - offset)) > ANNEX_FILE_LIMITS.reviewBytes) throw new RemoteFileError('session_budget');
         const buffer = Buffer.alloc(length);
-        const { bytesRead } = await handle.read(buffer, 0, length, offset);
+        const read = await handle.read(buffer, 0, length, offset);
+        // Only a chunk that does not reach the end of the file can end inside a character.
+        const bytesRead = request.align === 'utf8' && offset + read.bytesRead < before.size ? utf8Boundary(buffer.subarray(0, read.bytesRead)) : read.bytesRead;
         if (versionOf(await handle.stat()) !== version || versionOf(await fs.stat(target)) !== version) throw new RemoteFileError('changed');
         state.bytes += bytesRead;
-        if (offset + bytesRead >= before.size) readSessions.delete(session);
-        result = { session, name: path.basename(target), mime: mediaMime(target), data: buffer.subarray(0, bytesRead).toString('base64'), encoding: 'base64', offset, length: bytesRead, total: before.size, eof: offset + bytesRead >= before.size, version };
+        if (offset + bytesRead >= before.size) {
+          readSessions.delete(session);
+          stagedFileSaves.rememberRead(owner, target, version, session);
+        }
+        const eof = offset + bytesRead >= before.size;
+        result = { session, name: path.basename(target), mime: mediaMime(target), data: buffer.subarray(0, bytesRead).toString('base64'), encoding: 'base64', offset, length: bytesRead, total: before.size, eof, truncated: !eof, ...(!eof && { next: offset + bytesRead }), version };
       } finally { await handle.close(); }
       break;
     }
@@ -88,7 +114,11 @@ export async function projectFileOperation(root: string, request: RemoteFileRequ
         offset = Number(n);
         if (v !== version || !Number.isSafeInteger(offset) || offset < 0 || offset > names.length) throw new RemoteFileError('changed');
       }
-      const entries = names.slice(offset, offset + ANNEX_FILE_LIMITS.pageEntries).map(e => ({ name: e.name, path: path.join(target, e.name), isDirectory: e.isDirectory() }));
+      const entries = await Promise.all(names.slice(offset, offset + ANNEX_FILE_LIMITS.pageEntries).map(async e => {
+        const kind = e.isDirectory() ? 'directory' as const : e.isFile() ? 'file' as const : e.isSymbolicLink() ? 'symlink' as const : 'other' as const;
+        const size = kind === 'file' ? (await fs.lstat(path.join(target, e.name)).catch((): null => null))?.size : undefined;
+        return { name: e.name, path: path.join(target, e.name), isDirectory: e.isDirectory(), kind, ...(size !== undefined && { size }) };
+      }));
       const next = offset + entries.length;
       result = { entries, version, truncated: next < names.length, ...(next < names.length && { cursor: `${version}:${next}` }) };
       break;
@@ -99,7 +129,7 @@ export async function projectFileOperation(root: string, request: RemoteFileRequ
       result = await search.searchFiles(target, request.query, { ...request.options, maxResults: integer(request.options?.maxResults, 1000, 1000), contextLines: integer(request.options?.contextLines, 0, 20) }); break;
     case 'write':
       if (typeof request.content !== 'string' || Buffer.byteLength(request.content) > 512 * 1024) throw new RemoteFileError('too_large');
-      await check(); await files.writeFile(target, request.content); result = null; break;
+      await stagedFileSaves.serialize(target, async () => { await check(); await files.writeFile(target, request.content!); }); result = null; break;
     case 'mkdir': await check(); await files.mkdir(target); result = null; break;
     case 'delete':
       if (target === canonicalRoot) throw new RemoteFileError('path_denied');

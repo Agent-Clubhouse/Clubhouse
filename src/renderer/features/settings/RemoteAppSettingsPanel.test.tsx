@@ -1,6 +1,6 @@
 import { act, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
-import type { RemoteAppSettings } from '../../../shared/remote-app-settings';
+import type { RemoteAppSettings, RemoteAppSetting } from '../../../shared/remote-app-settings';
 const fake = vi.hoisted(() => ({ satellites: [
   { fingerprint: 'host-a', alias: 'Computer A', connectionGeneration: 1 },
   { fingerprint: 'host-b', alias: 'Computer B', connectionGeneration: 1 },
@@ -16,6 +16,53 @@ beforeEach(() => {
 });
 const choose = (value: string) => fireEvent.change(screen.getByRole('combobox', { name: 'Computer for app settings' }), { target: { value } });
 describe('selected computer app settings', () => {
+  it('reports an acknowledged commit separately, reads back, and never repeats the write', async () => {
+    vi.mocked(window.clubhouse.annexClient.patchAppSettings).mockRejectedValue(new Error('app_settings_committed_connection_changed'));
+    render(<RemoteAppSettingsPanel />); choose('host-a');
+    fireEvent.click(await screen.findByRole('switch'));
+    await waitFor(() => expect(screen.getByRole('alert')).toHaveTextContent('Current settings were read back'));
+    expect(screen.getByRole('alert')).toHaveTextContent('The change was saved on Computer A, then its connection changed.');
+    expect(window.clubhouse.annexClient.getAppSettings).toHaveBeenCalledTimes(2);
+    expect(window.clubhouse.annexClient.patchAppSettings).toHaveBeenCalledOnce();
+  });
+  it('explains the effect of a saved remote flag on the host’s open views per row', async () => {
+    vi.mocked(window.clubhouse.annexClient.getAppSettings).mockResolvedValue({ ...settings(), catalog: [{ key: 'experimental.dispatcherDebug', revision: 'a'.repeat(64), stored: true, effective: true, source: 'saved', writable: true }] });
+    render(<RemoteAppSettingsPanel />); choose('host-a');
+    await screen.findByRole('switch');
+    expect(screen.getByText(/open Dispatcher view may need reopening or a restart/)).toBeInTheDocument();
+  });
+  it('writes one catalog key to the selected host with that row’s revision', async () => {
+    const catalog: RemoteAppSetting[] = [{ key: 'annex.acceptHandoffs', stored: true, effective: true, source: 'saved', writable: true, revision: 'b'.repeat(64) }];
+    vi.mocked(window.clubhouse.annexClient.getAppSettings).mockResolvedValue({ ...settings(), catalog });
+    render(<RemoteAppSettingsPanel />); choose('host-b');
+    fireEvent.click(await screen.findByRole('switch', { name: 'Accept handoffs from other computers on Computer B' }));
+    await waitFor(() => expect(window.clubhouse.annexClient.patchAppSettings).toHaveBeenCalledWith('host-b', { version: 1, key: 'annex.acceptHandoffs', value: false, expectedRevision: 'b'.repeat(64) }));
+    expect(window.clubhouse.app.saveExperimentalSettings).not.toHaveBeenCalled();
+  });
+  it('uses the local reset confirmation and sends no reset before its human confirmation', async () => {
+    const catalog: RemoteAppSetting[] = [{ key: 'annex.reset', stored: null, effective: false, source: 'default', writable: true, revision: 'b'.repeat(64) }];
+    vi.mocked(window.clubhouse.annexClient.getAppSettings).mockResolvedValue({ ...settings(), catalog });
+    render(<RemoteAppSettingsPanel />); choose('host-a');
+    fireEvent.click(await screen.findByRole('button', { name: 'Reset Annex on Computer A' }));
+    expect(window.clubhouse.annexClient.patchAppSettings).not.toHaveBeenCalled();
+    fireEvent.click(screen.getByRole('button', { name: 'Confirm reset on Computer A' }));
+    await waitFor(() => expect(window.clubhouse.annexClient.patchAppSettings).toHaveBeenCalledWith('host-a', { version: 1, key: 'annex.reset', value: true, expectedRevision: 'b'.repeat(64) }));
+  });
+  it('shows the host’s telemetry recipients and local consent copy, and only sends consent from its human click', async () => {
+    const catalog: RemoteAppSetting[] = [{ key: 'telemetry.otlp.enabled', stored: false, effective: false, source: 'saved', writable: true, revision: 'b'.repeat(64) }];
+    const current = { ...settings(), catalog };
+    vi.mocked(window.clubhouse.annexClient.getAppSettings).mockResolvedValue(current);
+    vi.mocked(window.clubhouse.annexClient.patchAppSettings).mockResolvedValueOnce({ ...current, result: { status: 'needs_confirmation', needs: ['consent', 'destination'], host: 'collector.example', hosts: ['collector.example'] } });
+    render(<RemoteAppSettingsPanel />); choose('host-a');
+    fireEvent.click(await screen.findByRole('switch', { name: 'OTLP export on Computer A' }));
+    const consent = await screen.findByRole('dialog', { name: 'Before telemetry starts on Computer A' });
+    expect(consent).toHaveTextContent('collector.example');
+    expect(consent).toHaveTextContent("Clubhouse can't see or control what these services do with it.");
+    expect(consent).toHaveTextContent('Prompts, tasks, instructions and agent messages');
+    expect(window.clubhouse.annexClient.patchAppSettings).toHaveBeenCalledTimes(1);
+    fireEvent.click(screen.getByRole('button', { name: 'Continue' }));
+    await waitFor(() => expect(window.clubhouse.annexClient.patchAppSettings).toHaveBeenCalledWith('host-a', { version: 1, key: 'telemetry.otlp.enabled', value: true, expectedRevision: 'b'.repeat(64), acknowledgements: { consent: true, host: 'collector.example' } }));
+  });
   it('reads only after explicit computer selection and captures destination and reviewed revision on human click', async () => {
     render(<RemoteAppSettingsPanel />);
     expect(window.clubhouse.annexClient.getAppSettings).not.toHaveBeenCalled();
@@ -42,7 +89,8 @@ describe('selected computer app settings', () => {
     render(<RemoteAppSettingsPanel />); choose('host-a');
     fireEvent.click(await screen.findByRole('switch'));
     expect(await screen.findByRole('alert')).toHaveTextContent('not confirmed');
-    expect(screen.queryByRole('switch')).toBeNull();
+    await screen.findByRole('switch');
+    expect(window.clubhouse.annexClient.getAppSettings).toHaveBeenCalledTimes(2);
     expect(window.clubhouse.annexClient.patchAppSettings).toHaveBeenCalledOnce();
     expect(window.clubhouse.app.saveExperimentalSettings).not.toHaveBeenCalled();
   });

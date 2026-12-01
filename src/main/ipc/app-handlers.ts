@@ -1,3 +1,4 @@
+import { setRemoteAppRestartHost } from '../services/remote-app-settings-host';
 import { readUsageSummary } from '../services/usage-summary';
 import { USAGE_SUMMARY_DAYS, type UsageSummaryDays } from '../../shared/usage-summary';
 import { execSync } from 'child_process';
@@ -480,12 +481,14 @@ export function registerAppHandlers(): void {
   ));
 
   // --- App Restart ---
-  ipcMain.handle(IPC.APP.RESTART, async () => {
+  const restartApp = async () => {
     await runAppShutdown('restart');
     await flushBeforeExit();
     app.relaunch();
     app.exit(0);
-  });
+  };
+  setRemoteAppRestartHost(restartApp);
+  ipcMain.handle(IPC.APP.RESTART, restartApp);
 
   // --- Experimental Settings ---
   ipcMain.handle(IPC.APP.GET_EXPERIMENTAL_SETTINGS, () => {

@@ -1,3 +1,4 @@
+import { useRemoteWatchStatus } from '../../remote-file-watch';
 import React, { useState, useEffect, useCallback, useRef, useMemo } from 'react';
 import type { PluginAPI } from '../../../../shared/plugin-types';
 import type { FileNode } from '../../../../shared/types';
@@ -443,6 +444,7 @@ export function FileTree({ api, scopeRoot = null, scopeKey = null }: {
   scopeRoot?: string | null;
   scopeKey?: string | null;
 }) {
+  const watchStatus = useRemoteWatchStatus(api.files);
   const [tree, setTree] = useState<FileNode[]>([]);
   const [expanded, setExpanded] = useState<Set<string>>(new Set());
   const [focusedPath, setFocusedPath] = useState<string | null>(null);
@@ -482,6 +484,9 @@ export function FileTree({ api, scopeRoot = null, scopeKey = null }: {
   const expandedKey = scopeKey ? `files:expandedPaths:${scopeKey}` : 'files:expandedPaths';
   const [showHidden, setShowHidden] = useState(() => api.settings.get<boolean>('showHiddenFiles') ?? true);
   const loadVersionRef = useRef(0);
+  const loadLifetime = useMemo(() => ({}), [api, rootPath, projectPath, showHidden]);
+  const loadLifetimeRef = useRef<object | null>(loadLifetime); loadLifetimeRef.current = loadLifetime;
+  useEffect(() => { loadLifetimeRef.current = loadLifetime; return () => { if (loadLifetimeRef.current === loadLifetime) loadLifetimeRef.current = null; }; }, [loadLifetime]);
 
   // Compute filtered view whenever filter text or tree changes
   const filterResult = useMemo(() => {
@@ -517,7 +522,7 @@ export function FileTree({ api, scopeRoot = null, scopeKey = null }: {
     const version = ++loadVersionRef.current;
     try {
       const nodes = await api.files.readTree(rootPath, { includeHidden: showHidden, depth: 1 });
-      if (loadVersionRef.current !== version) return;
+      if (loadLifetimeRef.current !== loadLifetime || loadVersionRef.current !== version) return;
 
       // Re-fetch children for currently expanded folders so content stays fresh
       const currentExpanded = expandedRef.current;
@@ -535,7 +540,7 @@ export function FileTree({ api, scopeRoot = null, scopeKey = null }: {
             }
           }),
         );
-        if (loadVersionRef.current !== version) return;
+        if (loadLifetimeRef.current !== loadLifetime || loadVersionRef.current !== version) return;
         expandedResults = results.filter((r): r is { dirPath: string; children: FileNode[] } => r !== null);
       }
 
@@ -548,34 +553,38 @@ export function FileTree({ api, scopeRoot = null, scopeKey = null }: {
         return merged;
       });
     } catch {
-      if (loadVersionRef.current !== version) return;
+      if (loadLifetimeRef.current !== loadLifetime || loadVersionRef.current !== version) return;
       setTree([]);
     }
-  }, [api, showHidden, rootPath, projectPath]);
+  }, [api, showHidden, rootPath, projectPath, loadLifetime]);
 
   // Load git status
   const loadGitStatus = useCallback(async () => {
     try {
       const statuses = await api.git.status();
+      if (loadLifetimeRef.current !== loadLifetime) return;
       const map = new Map<string, string>();
       for (const s of statuses) {
         map.set(s.path, s.status);
       }
       setGitMap(map);
     } catch {
+      if (loadLifetimeRef.current !== loadLifetime) return;
       setGitMap(new Map());
     }
-  }, [api]);
+  }, [api, loadLifetime]);
 
   // Load current branch — when viewing a worktree, resolve branch from that directory
   const loadBranch = useCallback(async () => {
     try {
       const branch = await api.git.currentBranch(rootPath !== '.' ? rootPath : undefined);
+      if (loadLifetimeRef.current !== loadLifetime) return;
       setCurrentBranch(branch);
     } catch {
+      if (loadLifetimeRef.current !== loadLifetime) return;
       setCurrentBranch('');
     }
-  }, [api, rootPath]);
+  }, [api, rootPath, loadLifetime]);
 
   // Stable refs for load functions — used inside effects to avoid re-registration
   const loadTreeRef = useRef(loadTree);
@@ -589,11 +598,13 @@ export function FileTree({ api, scopeRoot = null, scopeKey = null }: {
   const loadWorktrees = useCallback(async () => {
     try {
       const entries = await api.files.readTree('.clubhouse/agents', { depth: 1 });
+      if (loadLifetimeRef.current !== loadLifetime) return;
       setWorktrees(entries.filter((e) => e.isDirectory).map((e) => e.name));
     } catch {
+      if (loadLifetimeRef.current !== loadLifetime) return;
       setWorktrees([]);
     }
-  }, [api]);
+  }, [api, loadLifetime]);
   const loadWorktreesRef = useRef(loadWorktrees);
   loadWorktreesRef.current = loadWorktrees;
 
@@ -736,9 +747,12 @@ export function FileTree({ api, scopeRoot = null, scopeKey = null }: {
   // File watching — auto-refresh tree on external changes
   // Uses refs so the watcher doesn't re-register when callbacks change
   useEffect(() => {
+    let active = true;
     const disposable = api.files.watch('**/*', () => {
+      if (!active) return;
       if (watchDebounceRef.current) clearTimeout(watchDebounceRef.current);
       watchDebounceRef.current = setTimeout(() => {
+        if (!active) return;
         loadTreeRef.current();
         loadGitStatusRef.current();
         loadBranchRef.current();
@@ -746,10 +760,11 @@ export function FileTree({ api, scopeRoot = null, scopeKey = null }: {
       }, 500);
     });
     return () => {
+      active = false;
       if (watchDebounceRef.current) clearTimeout(watchDebounceRef.current);
       disposable.dispose();
     };
-  }, [api]);
+  }, [api, watchStatus.revision]);
 
   // Expand directory — lazy load children
   const toggleExpand = useCallback(async (dirPath: string) => {
@@ -1260,6 +1275,7 @@ export function FileTree({ api, scopeRoot = null, scopeKey = null }: {
     onFocus: handleFocus,
     onDragEnter: handleDragEnter,
   },
+    watchStatus.paused ? React.createElement('div', { role: 'status', className: 'px-3 py-1 text-xs text-ctp-subtext0' }, 'Live updates paused. ', React.createElement('button', { type: 'button', onClick: watchStatus.retry }, 'Retry')) : null,
     // Header: one row (filter, new file, more). The classic layout adds its worktree picker above it.
     React.createElement('div', {
       className: 'flex flex-col flex-shrink-0 pt-1.5',

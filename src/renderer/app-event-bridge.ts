@@ -35,6 +35,8 @@ import { useSoundStore } from './stores/soundStore';
 import { useSessionSettingsStore } from './stores/sessionSettingsStore';
 import { initAnnexListener } from './stores/annexStore';
 import { initAnnexClientListener } from './stores/annexClientStore';
+import { initPluginSettingSyncListener } from './plugins/plugin-setting-sync';
+import { initGoobersSettingsSyncListener } from './stores/goobersSettingsStore';
 import { useLockStore } from './stores/lockStore';
 import { initMcpBindingListener, useMcpBindingStore } from './stores/mcpBindingStore';
 import { initChatEventListener } from './stores/chatStore';
@@ -226,6 +228,11 @@ function initWindowListeners(): (() => void)[] {
 
 /** A change made outside this window (an agent, the CLI, a hand edit) shows at once (#2597, #3183). */
 function initDisplaySyncListeners(): (() => void)[] {
+  // Older preloads (and partial test doubles) may not offer the event.
+  const onIconChanged = (callback: (agentId: string) => void): (() => void) => {
+    const off = window.clubhouse.agent.onIconChanged?.(callback);
+    return () => off?.();
+  };
   return [
     window.clubhouse.agent.onConfigsChanged((projectPath: string) => {
       useAgentStore.getState().syncDurableDisplay(projectPath).catch(() => { /* best-effort: the next change or load catches up */ });
@@ -236,6 +243,11 @@ function initDisplaySyncListeners(): (() => void)[] {
       if (project) {
         useAgentStore.getState().syncDurableMembership(project.id, project.path).catch(() => { /* best-effort: the next change or load catches up */ });
       }
+    }),
+    // A paired computer replaced an icon under the same file name, which the sync above cannot see.
+    onIconChanged((agentId: string) => {
+      const agent = useAgentStore.getState().agents[agentId];
+      if (agent?.kind === 'durable' && agent.icon) useAgentStore.getState().loadAgentIcon(agent).catch(() => { /* best-effort: the next load catches up */ });
     }),
     window.clubhouse.project.onChanged(() => {
       useProjectStore.getState().syncProjectDisplay().catch(() => { /* best-effort: the next change or load catches up */ });
@@ -941,6 +953,8 @@ export function initAppEventBridge(): () => void {
   cleanups.push(initKeyboardShortcuts());
   cleanups.push(initAnnexListener());
   cleanups.push(initAnnexClientListener());
+  cleanups.push(initPluginSettingSyncListener());
+  cleanups.push(initGoobersSettingsSyncListener());
   cleanups.push(initAnnexLockStateListener());
 
   // MCP binding listener — load initial bindings and subscribe to changes

@@ -1,3 +1,8 @@
+import type { RemoteFileWatchIntent, RemoteFileWatchUpdate } from '../shared/remote-file-watch';
+import type { CheckpointTarget, CheckpointView, CheckpointChange, CheckpointAdmission, CheckpointReceipt } from '../shared/remote-checkpoint-operation';
+import type { AgentSessionResumeResult } from '../shared/agent-session-resume';
+import type { HandoffPolicyChange, HandoffPolicyIntent, HandoffPolicyOutcome, HandoffPolicyView } from '../shared/remote-handoff-policy';
+import type { UpdateRecovery, UpdateRecoveryAction } from '../shared/annex-update-recovery';
 import type { AgentRuntimeInfo, AgentRuntimeSwitchResult, RuntimeMode } from '../shared/agent-runtime-switch';
 import type { RemoteMarketplaceCatalog, RemoteMarketplaceIntent, RemoteMarketplaceOperation } from '../shared/annex-marketplace';
 import type { RemoteAppSettings, RemoteAppSettingsPatch } from '../shared/remote-app-settings';
@@ -14,12 +19,20 @@ import type { PermissionResolveOutcome } from '../shared/permission-types';
 import type { SoundPackImportAdmission, SoundPackImportCapabilities, SoundPackImportCatalog, SoundPackImportInput, SoundPackImportCommit, SoundPackImportReceipt } from '../shared/remote-sound-pack-import';
 import type { RemoteActionIntent, RemoteActionReceipt, RemoteActionsCatalog, RemoteActionHistory, RemoteActionAdmission } from '../shared/remote-actions';
 import type { RemoteHelperSettings, HelperSettingsAdmission, HelperSettingsIntent, HelperSettingsReceipt } from '../shared/remote-helper-settings';
+import type { PairingRecoveryRequest, PairingRecoveryResult } from '../shared/annex-pairing-recovery';
 
 import type { HostAvailability, HostAvailabilityChange, HostAvailabilityResult, HostAvailabilityTarget } from '../shared/host-availability';
 import type { RemoteFileRequest, RemoteFileResults } from '../shared/annex-files';
+import type { RelationshipAction, RelationshipAdmission, RelationshipOutcome, RelationshipSelection, RelationshipView } from '../shared/remote-relationships';
+import type { AgentHelperTemplateTarget, AgentHelperTemplateView, AgentHelperTemplateChange, AgentHelperTemplateAdmission, AgentHelperTemplateReceipt } from '../shared/remote-agent-helper-template';
+import type { AgentIconTarget, AgentIconView, AgentIconChange, AgentIconAdmission, AgentIconReceipt } from '../shared/remote-agent-icon';
+import type { FolderSettingTarget, FolderSettingsView, FolderSettingChange, FolderSettingAdmission, FolderSettingReceipt } from '../shared/remote-folder-setting';
+
+import type { LocalTerminalDropIntent, TerminalDropManifest, TerminalDropAdmission, TerminalDropReceipt } from '../shared/terminal-file-drop';
 
 export const annexClient = {
   annexClient: {
+  updateRecovery: (fingerprint: string, action?: UpdateRecoveryAction): Promise<UpdateRecovery> => ipcRenderer.invoke(IPC.ANNEX_CLIENT.UPDATE_RECOVERY, fingerprint, action),
   projectManagement: (machine: string, operation: import('../shared/remote-project-management').ProjectManagementOperation, input: Record<string, unknown>): Promise<import('../shared/remote-project-management').ProjectManagementResult> =>
     ipcRenderer.invoke(IPC.ANNEX_CLIENT.PROJECT_MANAGEMENT, machine, operation, input),
   helperSettings: (host: string): Promise<RemoteHelperSettings> => ipcRenderer.invoke(IPC.ANNEX_CLIENT.HUMAN_HELPER_SETTINGS, host, 'read'),
@@ -89,7 +102,7 @@ export const annexClient = {
   controllerChatSessions: (machine: string): Promise<ControllerReadResult<ControllerChatSessions>> =>
     ipcRenderer.invoke(IPC.ANNEX_CLIENT.CONTROLLER_CHAT_SESSIONS, machine),
   /** A page of a satellite chat agent's transcript and state (#2390). */
-  chatPage: (satelliteId: string, agentId: string, opts?: { beforeSeq?: number; limit?: number }): Promise<unknown> =>
+  chatPage: (satelliteId: string, agentId: string, opts?: { beforeSeq?: number; limit?: number; fullEventSeq?: number; sessionId?: string; permissionRequestId?: string }): Promise<unknown> =>
     ipcRenderer.invoke(IPC.ANNEX_CLIENT.CHAT_PAGE, satelliteId, agentId, opts ?? {}),
   /** Sends a chat command (chat.send, chat.permission, …) for a satellite's agent; answers its receipt (#2390). */
   mobileRead: (satelliteId: string, resource: 'agent-settings' | 'create-options' | 'dispatcher-settings' | 'helper-routing', id?: string) =>
@@ -104,12 +117,14 @@ export const annexClient = {
     ipcRenderer.invoke(IPC.ANNEX_CLIENT.RUNTIME_SWITCH, satelliteId, agentId, mode, expectedRuntime),
   chatCommand: (satelliteId: string, command: Record<string, unknown>): Promise<unknown> =>
     ipcRenderer.invoke(IPC.ANNEX_CLIENT.CHAT_COMMAND, satelliteId, command),
-  respondPermission: (satelliteId: string, agentId: string, requestId: string, decision: 'allow' | 'deny'): Promise<PermissionResolveOutcome> =>
-    ipcRenderer.invoke(IPC.ANNEX_CLIENT.RESPOND_PERMISSION, satelliteId, agentId, requestId, decision),
+  respondPermission: (satelliteId: string, agentId: string, requestId: string, decision: 'allow' | 'deny', reviewedDigest?: string): Promise<PermissionResolveOutcome> =>
+    ipcRenderer.invoke(IPC.ANNEX_CLIENT.RESPOND_PERMISSION, satelliteId, agentId, requestId, decision, ...(reviewedDigest ? [reviewedDigest] : [])),
   operationReceipt: (satelliteId: string, id: string): Promise<unknown> =>
     ipcRenderer.invoke(IPC.ANNEX_CLIENT.OPERATION_RECEIPT, satelliteId, id),
   gitOperation: (satelliteId: string, projectId: string, params: { operation: string; [key: string]: unknown }): Promise<unknown> =>
     ipcRenderer.invoke(IPC.ANNEX_CLIENT.GIT_OPERATION, satelliteId, projectId, params),
+  sessionResume: (satelliteId: string, agentId: string, sessionId: string, message?: string): Promise<AgentSessionResumeResult> =>
+    ipcRenderer.invoke(IPC.ANNEX_CLIENT.SESSION_RESUME, satelliteId, agentId, sessionId, message),
   sessionList: (satelliteId: string, agentId: string, projectId: string, orchestrator?: string): Promise<unknown> =>
     ipcRenderer.invoke(IPC.ANNEX_CLIENT.SESSION_LIST, satelliteId, agentId, projectId, orchestrator),
   sessionTranscript: (satelliteId: string, agentId: string, sessionId: string, projectId: string, offset: number, limit: number, orchestrator?: string): Promise<unknown> =>
@@ -196,10 +211,46 @@ export const annexClient = {
 
   startupStatus: (fingerprint: string): Promise<import('../shared/startup-status').StartupStatus> =>
     ipcRenderer.invoke(IPC.ANNEX_CLIENT.STARTUP_STATUS, fingerprint),
+  relationshipView: (host: string, selection: RelationshipSelection): Promise<RelationshipView> => ipcRenderer.invoke(IPC.ANNEX_CLIENT.RELATIONSHIP_VIEW, host, selection),
+  relationshipAdmit: (host: string, selection: RelationshipSelection, readToken: string, action: RelationshipAction): Promise<RelationshipAdmission> => ipcRenderer.invoke(IPC.ANNEX_CLIENT.RELATIONSHIP_ADMIT, host, selection, readToken, action),
+  relationshipSubmit: (host: string, admission: RelationshipAdmission): Promise<RelationshipOutcome> => ipcRenderer.invoke(IPC.ANNEX_CLIENT.RELATIONSHIP_SUBMIT, host, admission),
+  relationshipStatus: (host: string, admission: RelationshipAdmission): Promise<RelationshipOutcome> => ipcRenderer.invoke(IPC.ANNEX_CLIENT.RELATIONSHIP_STATUS, host, admission),
   soundPackImportCapabilities: (host: string): Promise<SoundPackImportCapabilities> => ipcRenderer.invoke(IPC.ANNEX_CLIENT.SOUND_PACK_IMPORTS, host, 'capabilities'),
   soundPackImportCatalog: (host: string): Promise<SoundPackImportCatalog> => ipcRenderer.invoke(IPC.ANNEX_CLIENT.SOUND_PACK_IMPORTS, host, 'catalog'),
   soundPackImportReview: (host: string, input: SoundPackImportInput): Promise<SoundPackImportAdmission> => ipcRenderer.invoke(IPC.ANNEX_CLIENT.SOUND_PACK_IMPORTS, host, 'review', input),
   soundPackImportSubmit: (host: string, input: SoundPackImportCommit): Promise<SoundPackImportReceipt> => ipcRenderer.invoke(IPC.ANNEX_CLIENT.SOUND_PACK_IMPORTS, host, 'submit', input),
   soundPackImportOutcome: (host: string, operation: string): Promise<SoundPackImportReceipt> => ipcRenderer.invoke(IPC.ANNEX_CLIENT.SOUND_PACK_IMPORTS, host, 'status', operation),
+  agentHelperTemplateRead: (host: string, target: AgentHelperTemplateTarget): Promise<AgentHelperTemplateView> => ipcRenderer.invoke(IPC.ANNEX_CLIENT.AGENT_HELPER_TEMPLATE, host, 'read', target),
+  agentHelperTemplateAdmit: (host: string, change: AgentHelperTemplateChange): Promise<AgentHelperTemplateAdmission> => ipcRenderer.invoke(IPC.ANNEX_CLIENT.AGENT_HELPER_TEMPLATE, host, 'admit', change),
+  agentHelperTemplateSubmit: (host: string, target: AgentHelperTemplateTarget, admission: AgentHelperTemplateAdmission): Promise<AgentHelperTemplateReceipt> => ipcRenderer.invoke(IPC.ANNEX_CLIENT.AGENT_HELPER_TEMPLATE, host, 'submit', { target, ...admission }),
+  agentHelperTemplateOutcome: (host: string, target: AgentHelperTemplateTarget, operation: string): Promise<AgentHelperTemplateReceipt> => ipcRenderer.invoke(IPC.ANNEX_CLIENT.AGENT_HELPER_TEMPLATE, host, 'status', { target, operation }),
+  checkpointRead: (host: string, target: CheckpointTarget): Promise<CheckpointView> => ipcRenderer.invoke(IPC.ANNEX_CLIENT.CHECKPOINT_OPERATION, host, 'read', target),
+  checkpointReview: (host: string, change: CheckpointChange): Promise<CheckpointAdmission> => ipcRenderer.invoke(IPC.ANNEX_CLIENT.CHECKPOINT_OPERATION, host, 'review', change),
+  checkpointSubmit: (host: string, target: CheckpointTarget, admission: { operation: string; admission: string }): Promise<CheckpointReceipt> => ipcRenderer.invoke(IPC.ANNEX_CLIENT.CHECKPOINT_OPERATION, host, 'submit', { target, operation: admission.operation, admission: admission.admission }),
+  checkpointOutcome: (host: string, target: CheckpointTarget, operation: string): Promise<CheckpointReceipt> => ipcRenderer.invoke(IPC.ANNEX_CLIENT.CHECKPOINT_OPERATION, host, 'status', { target, operation }),
+  agentIconRead: (host: string, target: AgentIconTarget): Promise<AgentIconView> => ipcRenderer.invoke(IPC.ANNEX_CLIENT.AGENT_ICON, host, 'read', target),
+  agentIconReview: (host: string, change: AgentIconChange): Promise<AgentIconAdmission> => ipcRenderer.invoke(IPC.ANNEX_CLIENT.AGENT_ICON, host, 'review', change),
+  agentIconSubmit: (host: string, target: AgentIconTarget, admission: { operation: string; admission: string }): Promise<AgentIconReceipt> => ipcRenderer.invoke(IPC.ANNEX_CLIENT.AGENT_ICON, host, 'submit', { target, operation: admission.operation, admission: admission.admission }),
+  agentIconOutcome: (host: string, target: AgentIconTarget, operation: string): Promise<AgentIconReceipt> => ipcRenderer.invoke(IPC.ANNEX_CLIENT.AGENT_ICON, host, 'status', { target, operation }),
+  folderSettingsRead: (host: string): Promise<FolderSettingsView> => ipcRenderer.invoke(IPC.ANNEX_CLIENT.FOLDER_SETTINGS, host, 'read'),
+  folderSettingReview: (host: string, change: FolderSettingChange): Promise<FolderSettingAdmission> => ipcRenderer.invoke(IPC.ANNEX_CLIENT.FOLDER_SETTINGS, host, 'review', change),
+  folderSettingSubmit: (host: string, target: FolderSettingTarget, admission: { operation: string; admission: string }): Promise<FolderSettingReceipt> => ipcRenderer.invoke(IPC.ANNEX_CLIENT.FOLDER_SETTINGS, host, 'submit', { target, operation: admission.operation, admission: admission.admission }),
+  folderSettingOutcome: (host: string, target: FolderSettingTarget, operation: string): Promise<FolderSettingReceipt> => ipcRenderer.invoke(IPC.ANNEX_CLIENT.FOLDER_SETTINGS, host, 'status', { target, operation }),
+  recoverPairing: (fingerprint: string, request: PairingRecoveryRequest): Promise<PairingRecoveryResult> => ipcRenderer.invoke(IPC.ANNEX_CLIENT.PAIRING_RECOVERY, fingerprint, request),
+  terminalDropCapture: (host: string, terminal: string): Promise<LocalTerminalDropIntent> => ipcRenderer.invoke(IPC.ANNEX_CLIENT.TERMINAL_DROP_CAPTURE, host, terminal),
+  terminalDropBegin: (host: string, terminal: string, intent: LocalTerminalDropIntent, manifest: TerminalDropManifest): Promise<TerminalDropAdmission> => ipcRenderer.invoke(IPC.ANNEX_CLIENT.TERMINAL_DROP_BEGIN, host, terminal, intent, manifest),
+  terminalDropChunk: (host: string, admission: TerminalDropAdmission, index: number, offset: number, data: string): Promise<void> => ipcRenderer.invoke(IPC.ANNEX_CLIENT.TERMINAL_DROP_CHUNK, host, admission, index, offset, data),
+  terminalDropCommit: (host: string, admission: TerminalDropAdmission): Promise<TerminalDropReceipt> => ipcRenderer.invoke(IPC.ANNEX_CLIENT.TERMINAL_DROP_COMMIT, host, admission),
+  terminalDropStatus: (host: string, operation: string): Promise<TerminalDropReceipt> => ipcRenderer.invoke(IPC.ANNEX_CLIENT.TERMINAL_DROP_STATUS, host, operation),
+  handoffPolicyRead: (host: string, projectId: string): Promise<HandoffPolicyView> => ipcRenderer.invoke(IPC.ANNEX_CLIENT.HANDOFF_POLICY_READ, host, projectId),
+  handoffPolicySubmit: (host: string, intent: HandoffPolicyIntent, change: HandoffPolicyChange): Promise<HandoffPolicyOutcome> => ipcRenderer.invoke(IPC.ANNEX_CLIENT.HANDOFF_POLICY_SUBMIT, host, intent, change),
+  handoffPolicyStatus: (host: string, intent: HandoffPolicyIntent): Promise<HandoffPolicyOutcome> => ipcRenderer.invoke(IPC.ANNEX_CLIENT.HANDOFF_POLICY_STATUS, host, intent),
+  fileWatchStart: (host: string, watch: string, intent: RemoteFileWatchIntent): Promise<void> => ipcRenderer.invoke(IPC.ANNEX_CLIENT.FILE_WATCH_START, host, watch, intent),
+  fileWatchStop: (watch: string): Promise<void> => ipcRenderer.invoke(IPC.ANNEX_CLIENT.FILE_WATCH_STOP, watch),
+  onFileWatchEvent: (callback: (update: RemoteFileWatchUpdate) => void): (() => void) => {
+    const handler = (_event: Electron.IpcRendererEvent, update: RemoteFileWatchUpdate) => callback(update);
+    ipcRenderer.on(IPC.ANNEX_CLIENT.FILE_WATCH_EVENT, handler);
+    return () => { ipcRenderer.removeListener(IPC.ANNEX_CLIENT.FILE_WATCH_EVENT, handler); };
+  },
   },
 };

@@ -1,3 +1,4 @@
+import { PendingChatRequestError } from '../../../shared/chat';
 import { activateLocalCausalInput, withLocalCausalInput } from '../dispatcher-federation-local-work';
 /**
  * AgentRuntime over a chat driver session.
@@ -65,6 +66,7 @@ import { broadcastToAllWindows } from '../../util/ipc-broadcast';
 import { IPC } from '../../../shared/ipc-channels';
 import { appLog } from '../log-service';
 import { ChatMediaPolicy } from './chat-media';
+import { withSentFileAttachments } from './chat-sent-files';
 import { isConcealedTool } from './concealed-tools';
 import { agentRegistry } from '../agent-registry';
 import { fiveLevelOf, launchAccessForChatLevel } from '../../../shared/orchestration-policy';
@@ -1306,10 +1308,10 @@ export class ChatAgentRuntime implements AgentRuntime {
     assertAgentWorkOpen();
     const session = this.requireSession();
     const pending = this.permissions.get(requestId);
-    // Already answered (another view, the desktop prompt or Annex got there first): nothing to do.
-    if (!pending || pending.settled) return;
+    // A competing answer must be reported as refused, never as a successful response.
+    if (!pending || pending.settled) throw new PendingChatRequestError();
     const release = pending.queueRequestId ? permissionQueue.claimPermission(pending.queueRequestId, this.agentId) : undefined;
-    if (pending.queueRequestId && !release) return;
+    if (pending.queueRequestId && !release) throw new PendingChatRequestError();
     pending.settled = true;
     const undo = this.answerHere('p', requestId);
     try {
@@ -1335,8 +1337,8 @@ export class ChatAgentRuntime implements AgentRuntime {
   async answerQuestion(requestId: string, answers: ChatQuestionAnswers): Promise<void> {
     assertAgentWorkOpen();
     const session = this.requireSession();
-    // Already answered from another view: nothing to do.
-    if (!this.questions.delete(requestId)) return;
+    // A competing answer must be reported as refused.
+    if (!this.questions.delete(requestId)) throw new PendingChatRequestError();
     const undo = this.answerHere('q', requestId);
     try {
       await session.answerQuestion(requestId, answers);
@@ -1456,17 +1458,19 @@ export class ChatAgentRuntime implements AgentRuntime {
     const traceContext = draft.type === 'user_message'
       ? captureChatTrace(currentRequestTraceparent()) : this.turnTrace;
     const next = this.emitChain.then(async () => {
+      const sessionId = this.sessionId;
       const prepared = await this.media.apply(draft).catch((err: unknown) => {
         // Never lose the event: write it without its images instead.
         appLog('core:chat', 'warn', 'Chat media step failed', { meta: { agentId: this.agentId, error: err instanceof Error ? err.message : String(err) } });
         return this.media.withoutMedia(draft);
       });
       if (!prepared) return;
-      draft = prepared;
+      draft = prepared.type === 'user_message' && prepared.data.content.some(block => block.type === 'file')
+        ? await withSentFileAttachments(this.agentId, sessionId, prepared) : prepared;
       const event = {
         v: CHAT_CONTRACT_VERSION,
         agentId: this.agentId,
-        sessionId: this.sessionId,
+        sessionId,
         ...(draft.turnId ? { turnId: draft.turnId } : {}),
         seq: ++this.seq,
         ts: this.now(),

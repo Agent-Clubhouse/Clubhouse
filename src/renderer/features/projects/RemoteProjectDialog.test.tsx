@@ -1,8 +1,17 @@
 import { fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { beforeEach, expect, it, vi } from 'vitest';
 import { RemoteProjectDialog } from './RemoteProjectDialog';
+import { REMOTE_PROJECT_ICON_MAX_BYTES } from '../../../shared/remote-project-management';
 const computers = [{ id: 'host', alias: 'Studio' }];
 beforeEach(() => { window.clubhouse.annexClient.projectManagement = vi.fn(); });
+it('states the actual icon cap before uploading a file that cannot fit the host body limit', async () => {
+  vi.mocked(window.clubhouse.annexClient.projectManagement).mockResolvedValueOnce({ status: 'completed', computer: 'Studio', project: { id: 'p', name: 'Alpha', path: '/projects/alpha' } });
+  render(<RemoteProjectDialog mode="settings" computers={computers} initialMachine="host" projectId="p" onDismiss={vi.fn()} />);
+  await screen.findByDisplayValue('Alpha');
+  fireEvent.change(screen.getByLabelText('Icon'), { target: { files: [new File([new Uint8Array(REMOTE_PROJECT_ICON_MAX_BYTES + 1)], 'large.png', { type: 'image/png' })] } });
+  await screen.findByText('Choose an image up to 700 KiB.');
+  expect(window.clubhouse.annexClient.projectManagement).toHaveBeenCalledOnce();
+});
 it('typed-path add waits for approval and retries the exact request without claiming completion', async () => {
   vi.mocked(window.clubhouse.annexClient.projectManagement).mockResolvedValueOnce({ status: 'needs_approval', computer: 'Studio', requestId: 'review', message: 'Review in Needs you.' }).mockResolvedValueOnce({ status: 'completed', computer: 'Studio' });
   render(<RemoteProjectDialog mode="add" computers={computers} onDismiss={vi.fn()} />);

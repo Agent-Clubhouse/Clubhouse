@@ -1,3 +1,4 @@
+import * as permissionQueue from './annex-permission-queue';
 import { setGrantRequestRelay } from './mobile-grant-requests';
 /** Real mTLS mobile-route tests, isolated from the canonical fixture suite.
  * Leaves use the same fixture mocks; each file owns its server and module state. */
@@ -1169,5 +1170,27 @@ it('gates save-patch review projection and answers by the negotiated phone viewe
     resetWorld();
   }
 });
+
+  it('fetches a complete native permission over mTLS and binds approval to its current bytes', async () => {
+    const input = { command: 'x'.repeat(2 * 1024 * 1024) };
+    const pending = permissionQueue.createPermission('durable_term', 'Bash', input, undefined, 60_000);
+    const route = `/api/v1/agents/durable_term/permissions/${pending.requestId}`;
+    try {
+      expect((await send('GET', route, undefined, { client: null })).status).toBe(401);
+      expect((await send('GET', '/api/v1/agents/%/permissions/%')).status).toBe(400);
+      const full = await send('GET', route);
+      expect(full.status).toBe(200);
+      expect(full.body.request.toolInput).toEqual(input);
+      const answer = (reviewedDigest?: string) => send('POST', '/api/v1/agents/durable_term/permission-response', { requestId: pending.requestId, decision: 'allow', reviewedDigest });
+      expect((await answer()).status).toBe(409);
+      expect((await answer('wrong')).status).toBe(409);
+      input.command += 'changed';
+      expect((await answer(full.body.digest)).status).toBe(409);
+      input.command = input.command.slice(0, -7);
+      expect((await answer(full.body.digest)).status).toBe(200);
+      expect(await pending.decision).toBe('allow');
+      expect((await answer(full.body.digest)).status).toBe(404);
+    } finally { permissionQueue.resolvePermission(pending.requestId, 'deny'); }
+  });
 
 });

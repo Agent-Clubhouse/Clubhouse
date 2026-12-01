@@ -5,6 +5,7 @@
  * Includes brute-force protection for the pairing endpoint.
  */
 import { AnnexPeerClientsStore } from './annex-peer-clients';
+import { copySavedPairing, freshSavedPairing, savedPairingIncarnation } from './annex-pairing-incarnation';
 import { createHash } from 'crypto';
 import * as path from 'path';
 import { app } from 'electron';
@@ -65,11 +66,13 @@ function loadPeers(): AnnexPeer[] {
     const key = row.fingerprint.toLowerCase();
     identities.set(key, (identities.get(key) ?? 0) + 1);
   }
-  cachedPeers = rows.map((row) => typeof row.fingerprint === 'string' && (identities.get(row.fingerprint.toLowerCase()) ?? 0) > 1 ? row : withHostPorts(row));
+  cachedPeers = rows.map((row) => typeof row.fingerprint === 'string' && (identities.get(row.fingerprint.toLowerCase()) ?? 0) > 1 ? row : copySavedPairing(row, withHostPorts(row)));
   return cachedPeers;
 }
 
 function savePeers(peers: AnnexPeer[], change: DeviceChange = 'topology', observation = false): void {
+  // Internal record clones retain private ownership without adding enumerable fields.
+  peers = peers.map(peer => copySavedPairing(cachedPeers?.find(old => old.fingerprint === peer.fingerprint), peer));
   const store = annexPeerStore();
   if (observation) store.observe(peers);
   else {
@@ -263,10 +266,17 @@ export function controlledFromHere(peer: Pick<AnnexPeer, 'role' | 'kind'> | unde
 }
 
 export function addPeer(peer: AnnexPeer): void {
-  peer = withHostPorts(peer);
-  const peers = loadPeers().map((peer) => ({ ...peer }));
+  peer = copySavedPairing(peer, withHostPorts(peer));
+  const retained = loadPeers();
+  const peers = retained.map((peer) => ({ ...peer }));
   const key = typeof peer.fingerprint === 'string' ? peer.fingerprint.toLowerCase() : undefined;
   const existing = key === undefined ? -1 : peers.findIndex((p) => typeof p.fingerprint === 'string' && p.fingerprint.toLowerCase() === key);
+  // Membership can admit a trusted saved row without a PIN factory. Mint before
+  // the atomic save exposes it; ordinary copies retain an existing incarnation.
+  peer = copySavedPairing(existing !== -1 ? retained[existing] : undefined, peer);
+  if (!savedPairingIncarnation(peer) && peer.role && peer.tlsCertificateFingerprint && isStrictPeerSnapshotRow(peer)) {
+    peer = freshSavedPairing(peer);
+  }
   if (existing !== -1) {
     // Update existing peer
     peers[existing] = peer;
@@ -287,6 +297,31 @@ export function removePeer(fingerprint: string): boolean {
   savePeers(peers);
   appLog('core:annex', 'info', 'Peer removed', { meta: { fingerprint } });
   return true;
+}
+
+/** Recovery must not reset or repair a blocked trust store. */
+export function assertPairingStoreWritable(): void {
+  loadPeers();
+  if (annexPeerStore().readOnly) throw new Error('pairing_store_unavailable');
+}
+
+export function assertSavedPairingCurrent(expected: PeerTrust & Pick<AnnexPeer, 'kind'>): void {
+  assertPairingStoreWritable();
+  const matches = loadPeers().filter(peer => typeof peer.fingerprint === 'string' && peer.fingerprint.toLowerCase() === expected.fingerprint.toLowerCase());
+  if (matches.length !== 1 || matches[0].kind !== expected.kind || !sameTrust(trustOf(matches[0]), expected)) throw new Error('pairing_changed');
+}
+
+/** Exact original saved pairing only. The store may commit its rename before
+ * reporting a failed directory flush; that disposition still requires cleanup. */
+export function removePeerIfCurrent(expected: PeerTrust & Pick<AnnexPeer, 'kind'>, current: () => void): 'removed' | 'not-removed' | 'removed-unconfirmed' {
+  current();
+  try { assertSavedPairingCurrent(expected); } catch { return 'not-removed'; }
+  const peers = loadPeers().map(peer => ({ ...peer }));
+  const matches = peers.filter(peer => typeof peer.fingerprint === 'string' && peer.fingerprint.toLowerCase() === expected.fingerprint.toLowerCase());
+  if (matches.length !== 1 || matches[0].kind !== expected.kind || !sameTrust(trustOf(matches[0]), expected)) return 'not-removed';
+  const proposed = peers.filter(peer => peer !== matches[0]);
+  try { savePeers(proposed); return 'removed'; }
+  catch { return annexPeerStore().hasCommitted(proposed) ? 'removed-unconfirmed' : 'not-removed'; }
 }
 
 export function removeAllPeers(): void {

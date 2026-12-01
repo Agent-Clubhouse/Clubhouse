@@ -2,19 +2,31 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import * as fs from 'fs';
 import * as os from 'os';
 import * as path from 'path';
-const state = vi.hoisted(() => ({ directory: '', safeMode: false }));
+const state = vi.hoisted(() => ({ directory: '', safeMode: false, preview: false }));
+vi.mock('fs', async (original) => {
+  const actual = await original<typeof import('fs')>();
+  return { ...actual, readFileSync: vi.fn(actual.readFileSync) };
+});
 vi.mock('electron', () => ({ app: { getPath: () => state.directory, isPackaged: false } }));
-vi.mock('./preview-eligible', () => ({ isPreviewEligible: () => false }));
+vi.mock('./preview-eligible', () => ({ isPreviewEligible: () => state.preview }));
+vi.mock('../telemetry/settings', () => ({ getTelemetrySettings: () => ({ destinations: [], consentVersion: 0 }) }));
+vi.mock('../telemetry/control', () => ({ setEnabled: vi.fn() }));
 vi.mock('./safe-mode', () => ({ isSafeModeActive: () => state.safeMode }));
 vi.mock('../telemetry/feature-events', () => ({ settingsChanged: vi.fn() }));
 vi.mock('../telemetry/facade', () => ({ tel: { count: vi.fn(), event: vi.fn() } }));
 import { resetAllSettingsStoresForTests } from './settings-store';
 import { getStoredSettings, setStoredFlag } from './experimental-settings';
-import { patchRemoteAppSettings, readRemoteAppSettings, remoteAppSettingsFence, RemoteAppSettingsError } from './remote-app-settings';
+import { patchRemoteAppSettings, readRemoteAppSettings, remoteAppSettingsFence, remoteAppSettingsReply, RemoteAppSettingsError } from './remote-app-settings';
+import * as annexSettings from './annex-settings';
+import * as settingsStore from './settings-store';
+import { createAnnexSettingsWriteQueue } from './annex-settings-write-queue';
+import { setRemoteAnnexSettingsHost, setRemoteAppRestartHost } from './remote-app-settings-host';
+import { setEnabled } from '../telemetry/control';
+import type { RemoteAppSettingKey } from '../../shared/remote-app-settings';
 const file = () => path.join(state.directory, 'experimental-settings.json');
 const patch = (revision: string, enabled = false) => ({ version: 1, expectedRevision: revision, richChatContent: enabled });
-beforeEach(() => { state.directory = fs.mkdtempSync(path.join(os.tmpdir(), 'remote-app-settings-')); state.safeMode = false; resetAllSettingsStoresForTests(); });
-afterEach(() => { fs.rmSync(state.directory, { recursive: true, force: true }); });
+beforeEach(() => { state.directory = fs.mkdtempSync(path.join(os.tmpdir(), 'remote-app-settings-')); state.safeMode = false; state.preview = false; resetAllSettingsStoresForTests(); vi.mocked(setEnabled).mockReset(); });
+afterEach(() => { vi.restoreAllMocks(); fs.rmSync(state.directory, { recursive: true, force: true }); });
 
 describe('human remote app settings, temporary settings only', () => {
   it('projects only the allowed flag with saved/effective values and reports active safe mode', () => {
@@ -109,5 +121,119 @@ describe('human remote app settings, temporary settings only', () => {
   it('keeps two-argument local setters compatible', async () => {
     await setStoredFlag('unrelatedLocalFlag', true);
     expect(getStoredSettings().unrelatedLocalFlag).toBe(true);
+  });
+});
+
+describe('selected computer settings catalog (#4005 N1)', () => {
+  const row = (key: RemoteAppSettingKey) => readRemoteAppSettings().catalog!.find((setting) => setting.key === key)!;
+  const edit = (key: RemoteAppSettingKey, value: string | boolean) => ({ version: 1, key, value, expectedRevision: row(key).revision });
+  it('offers the local composite Annex switch and applies the exact local on/off changes', async () => {
+    setRemoteAnnexSettingsHost({ save: createAnnexSettingsWriteQueue({ read: annexSettings.getSettings, save: annexSettings.saveSettings, apply: vi.fn() }).save, reset: vi.fn() });
+    const annexFile = path.join(state.directory, 'annex-settings.json');
+    fs.writeFileSync(annexFile, JSON.stringify({ enableServer: false, enableClient: true, networkEnabled: false, autoReconnect: false }));
+    expect(row('annex.on').effective).toBe(true);
+    const keys = readRemoteAppSettings().catalog!.map((setting) => setting.key);
+    for (const old of ['annex.enableServer', 'annex.enableClient', 'annex.networkEnabled', 'annex.autoReconnect']) expect(keys).not.toContain(old);
+    await patchRemoteAppSettings(edit('annex.on', false), () => {});
+    expect(JSON.parse(fs.readFileSync(annexFile, 'utf8'))).toMatchObject({ enableServer: false, enableClient: false, networkEnabled: false, autoReconnect: false });
+    await patchRemoteAppSettings(edit('annex.on', true), () => {});
+    expect(JSON.parse(fs.readFileSync(annexFile, 'utf8'))).toMatchObject({ enableServer: true, enableClient: true, networkEnabled: true, autoReconnect: false });
+    await patchRemoteAppSettings(edit('annex.on', false), () => {});
+    expect(JSON.parse(fs.readFileSync(annexFile, 'utf8'))).toMatchObject({ enableServer: false, enableClient: false, networkEnabled: true, autoReconnect: false });
+  });
+  it('exposes only locally offered flags, preserves host build eligibility and refuses arbitrary controls', async () => {
+    const preview = row('experimental.goobers');
+    expect(preview.writable).toBe(false);
+    await expect(patchRemoteAppSettings(edit('experimental.goobers', true), () => {})).rejects.toMatchObject({ code: 'setting_unavailable' });
+    state.preview = true;
+    expect(row('experimental.goobers').writable).toBe(true);
+    await patchRemoteAppSettings(edit('experimental.goobers', true), () => {});
+    expect(row('experimental.goobers').stored).toBe(true);
+    await expect(patchRemoteAppSettings({ ...edit('experimental.chat', true), key: 'experimental.telemetry' }, () => {})).rejects.toMatchObject({ code: 'invalid_settings' });
+  });
+  it('applies an Annex key with local runtime effects, preserving fresh unrelated primary values', async () => {
+    const apply = vi.fn();
+    setRemoteAnnexSettingsHost({ save: createAnnexSettingsWriteQueue({ read: annexSettings.getSettings, save: annexSettings.saveSettings, apply }).save, reset: vi.fn() });
+    const annexFile = path.join(state.directory, 'annex-settings.json');
+    fs.writeFileSync(annexFile, JSON.stringify({ enableServer: false, enableClient: false, alias: 'old', acceptHandoffs: false }));
+    readRemoteAppSettings();
+    fs.writeFileSync(annexFile, JSON.stringify({ enableServer: false, enableClient: false, alias: 'new', acceptHandoffs: false }));
+    await patchRemoteAppSettings(edit('annex.on', true), () => {});
+    expect(JSON.parse(fs.readFileSync(annexFile, 'utf8'))).toMatchObject({ alias: 'new', enableServer: true, enableClient: true, networkEnabled: true, acceptHandoffs: false });
+    expect(apply).toHaveBeenCalledWith(expect.objectContaining({ alias: 'new', enableClient: true }), expect.objectContaining({ enableClient: false }));
+  });
+  it('rejects a concurrent Annex write at the final commit and never applies runtime effects', async () => {
+    const apply = vi.fn();
+    setRemoteAnnexSettingsHost({ save: createAnnexSettingsWriteQueue({ read: annexSettings.getSettings, save: annexSettings.saveSettings, apply }).save, reset: vi.fn() });
+    const one = edit('annex.on', true);
+    const two = edit('annex.acceptHandoffs', false);
+    const results = await Promise.allSettled([patchRemoteAppSettings(one, () => {}), patchRemoteAppSettings(two, () => {})]);
+    expect(results.filter((r) => r.status === 'fulfilled')).toHaveLength(1);
+    expect(results.find((r) => r.status === 'rejected')).toMatchObject({ reason: { code: 'settings_changed' } });
+    expect(apply).toHaveBeenCalledOnce();
+  });
+  it('fences reset and plain restart, and invokes the same local host actions once', async () => {
+    const reset = vi.fn(async (condition) => { condition.check(); });
+    const restart = vi.fn(async () => {});
+    setRemoteAnnexSettingsHost({ save: createAnnexSettingsWriteQueue({ read: annexSettings.getSettings, save: annexSettings.saveSettings, apply: vi.fn() }).save, reset });
+    setRemoteAppRestartHost(restart);
+    const resetPatch = edit('annex.reset', true);
+    await patchRemoteAppSettings(resetPatch, () => {});
+    expect(reset).toHaveBeenCalledOnce();
+    const restartPatch = edit('app.restart', true);
+    await expect(patchRemoteAppSettings(restartPatch, () => { throw new RemoteAppSettingsError('authorization_changed'); })).rejects.toMatchObject({ code: 'authorization_changed' });
+    expect(restart).not.toHaveBeenCalled();
+    await patchRemoteAppSettings(restartPatch, () => {});
+    expect(restart).toHaveBeenCalledOnce();
+  });
+  it('delegates remote consent to the exact local telemetry control without inventing consent', async () => {
+    vi.mocked(setEnabled).mockResolvedValue({ ok: false, reason: 'needs_confirmation', needs: ['consent', 'destination'], host: 'collector.example', hosts: ['collector.example'], status: {} as never });
+    const request = edit('telemetry.otlp.enabled', true);
+    const result = await patchRemoteAppSettings(request, () => {});
+    expect(setEnabled).toHaveBeenCalledWith('otlp', true, undefined, expect.objectContaining({ settings: expect.objectContaining({ check: expect.any(Function) }), optIn: expect.any(Object) }));
+    expect(result.result).toMatchObject({ status: 'needs_confirmation', host: 'collector.example', needs: ['consent', 'destination'] });
+    const ack = { consent: true, host: 'collector.example' };
+    await patchRemoteAppSettings({ ...request, acknowledgements: ack }, () => {});
+    expect(vi.mocked(setEnabled).mock.calls.at(-1)?.[2]).toEqual(ack);
+  });
+  it('binds telemetry consent to the configured secrets as well as the settings revision', async () => {
+    const request = edit('telemetry.azure.enabled', true);
+    fs.writeFileSync(path.join(state.directory, 'telemetry-secret.bin'), 'changed encrypted recipient');
+    await expect(patchRemoteAppSettings(request, () => {})).rejects.toMatchObject({ code: 'settings_changed' });
+    expect(setEnabled).not.toHaveBeenCalled();
+  });
+  it('never projects telemetry secrets, hash salt or unrelated persisted fields', () => {
+    fs.writeFileSync(path.join(state.directory, 'telemetry-settings.json'), JSON.stringify({ hashSalt: 'PRIVATE-SALT', legacyDestination: { connectionString: 'PRIVATE-CONNECTION' } }));
+    fs.writeFileSync(path.join(state.directory, 'telemetry-secret.bin'), 'PRIVATE-SECRET');
+    expect(JSON.stringify(readRemoteAppSettings())).not.toContain('PRIVATE-');
+  });
+});
+
+describe('remote settings follow-ups (#4059)', () => {
+  it('reports a committed write separately from later revocation without disclosing the catalog', async () => {
+    const view = await patchRemoteAppSettings(patch(readRemoteAppSettings().revision), () => {});
+    const ended = () => { throw new RemoteAppSettingsError('authorization_changed'); };
+    const reply = remoteAppSettingsReply(view, ended);
+    expect(reply).toEqual({ status: 409, body: { error: 'settings_committed_connection_changed', committed: true } });
+    expect(JSON.parse(fs.readFileSync(file(), 'utf8')).richChatContent).toBe(false);
+    expect(reply.body).not.toHaveProperty('catalog');
+    expect(remoteAppSettingsReply(view, () => {})).toEqual({ status: 200, body: view });
+  });
+  it('does not call an unanswered consent or a refused operation committed', () => {
+    const ended = () => { throw new RemoteAppSettingsError('authorization_changed'); };
+    for (const status of ['needs_confirmation', 'refused'] as const) {
+      const view = { ...readRemoteAppSettings(), result: { status } };
+      expect(() => remoteAppSettingsReply(view, ended)).toThrow('authorization_changed');
+    }
+  });
+  it('reads each persisted source and the encrypted recipient once per GET', () => {
+    const secret = path.join(state.directory, 'telemetry-secret.bin');
+    fs.writeFileSync(secret, 'opaque encrypted recipient');
+    readRemoteAppSettings(); // Warm the ordinary effective-value caches, as on a running host.
+    const primary = vi.spyOn(settingsStore, 'peekStoredSettingsSync');
+    const read = vi.mocked(fs.readFileSync).mockClear();
+    readRemoteAppSettings();
+    expect(primary.mock.calls.map(([name]) => name).sort()).toEqual(['annex-settings.json', 'experimental-settings.json', 'telemetry-settings.json']);
+    expect(read.mock.calls.filter(([name]) => String(name) === secret)).toHaveLength(1);
   });
 });

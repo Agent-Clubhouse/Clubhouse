@@ -8619,7 +8619,25 @@
           "path": "/api/v1/app/settings",
           "version": 1,
           "writes": [
-            "richChatContent"
+            "richChatContent",
+            "experimental.chat",
+            "experimental.richChatContent",
+            "experimental.themeGradients",
+            "experimental.newChrome",
+            "experimental.goobers",
+            "experimental.dispatcherDebug",
+            "experimental.antigravityProvider",
+            "annex.on",
+            "annex.loopbackOnly",
+            "annex.acceptHandoffs",
+            "annex.alias",
+            "annex.color",
+            "annex.reachableAs",
+            "telemetry.azure.enabled",
+            "telemetry.otlp.enabled",
+            "telemetry.framebriar.enabled",
+            "app.restart",
+            "annex.reset"
           ]
         },
         "appUpdate": {
@@ -8654,6 +8672,7 @@
           "version": 1
         },
         "chatLinks": {
+          "cursorParam": "cursor",
           "maxEntries": 500,
           "path": "/api/v1/mobile/agents/{agentId}/link?href={href}",
           "version": 1
@@ -8745,6 +8764,18 @@
           "queueState": "queue_state",
           "replayRequest": "mobile:replay",
           "transport": "annex-websocket"
+        },
+        "fileAttachments": {
+          "identity": "sent-file-version",
+          "legacy": "filename",
+          "maxFileBytes": 20971520,
+          "maxPreviewBytes": 8388608,
+          "maxReferences": 1000,
+          "maxTextBytes": 524288,
+          "path": "/api/v1/mobile/agents/{agentId}/attachments/{ref}?sessionId={sessionId}",
+          "previewQuery": "preview=1",
+          "retentionMs": 2592000000,
+          "version": 1
         },
         "finishedQuickAgents": {
           "version": 1
@@ -8930,11 +8961,66 @@
           "version": 1
         },
         "pairing": {
+          "recovery": {
+            "actions": [
+              "show-code",
+              "allow-pairing"
+            ],
+            "method": "POST",
+            "path": "/api/v1/annex/pairing/recovery",
+            "version": 1
+          },
+          "selfRevoke": {
+            "method": "DELETE",
+            "reviewPath": "/api/v1/mobile/pairing",
+            "reviewTtlMs": 60000,
+            "version": 1
+          },
           "sessionRevokePath": "/api/v1/mobile/pairing"
         },
         "permissions": {
           "freeAgentMode": true,
           "persistentApprovals": true,
+          "version": 1
+        },
+        "projectFiles": {
+          "errors": [
+            "invalid_path",
+            "path_denied",
+            "invalid_range",
+            "unsupported",
+            "too_large",
+            "changed",
+            "session_budget",
+            "stale_target",
+            "authorization_revoked",
+            "ENOENT"
+          ],
+          "list": {
+            "pageEntries": 500
+          },
+          "operations": [
+            "capabilities",
+            "stat",
+            "read",
+            "list"
+          ],
+          "read": {
+            "align": [
+              "utf8"
+            ],
+            "chunkBytes": 262144,
+            "maxFileBytes": 67108864,
+            "sessionTtlMs": 300000
+          },
+          "route": {
+            "method": "POST",
+            "path": "/api/v1/projects/{projectId}/files/operation"
+          },
+          "scopes": [
+            "project",
+            "agentWorktree"
+          ],
           "version": 1
         },
         "projectLinks": {

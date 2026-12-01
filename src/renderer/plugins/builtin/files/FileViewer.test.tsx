@@ -79,6 +79,41 @@ describe('FileViewer', () => {
     lastOnSave = null;
   });
 
+  it('preserves local watch filenames and refuses a delayed read after scope replacement', async () => {
+    const api = createViewerAPI();
+    let callback!: Parameters<typeof api.files.watch>[1];
+    api.files.watch = vi.fn((_glob, listener) => { callback = listener; return { dispose: vi.fn() }; });
+    const { rerender } = render(<FileViewer api={api} />); selectFile('hello.ts');
+    await waitFor(() => expect(lastOnSave).not.toBeNull());
+    const { updateSavedContent } = await import('./MonacoEditor'); vi.mocked(updateSavedContent).mockClear();
+    let release!: (value: string) => void;
+    vi.mocked(api.files.stat).mockResolvedValue({ size: 5, isFile: true, isDirectory: false, modifiedAt: 99 } as never);
+    vi.mocked(api.files.readFile).mockImplementationOnce(() => new Promise(resolve => { release = resolve; }));
+    act(() => { callback([{ type: 'modified', path: 'hello.ts' }]); });
+    await waitFor(() => expect(release).toBeTypeOf('function'));
+    const other = createViewerAPI(); other.context.projectPath = '/other'; rerender(<FileViewer api={other} />);
+    await act(async () => release('RETIRED-OLD-HOST-CONTENT'));
+    expect(updateSavedContent).not.toHaveBeenCalled();
+  });
+  it.each(['dir/hello.ts', 'dir\\hello.ts'])('passes local callback path %s through byte-for-byte without prefix normalization', async file => {
+    const api = createViewerAPI(); let callback!: Parameters<typeof api.files.watch>[1];
+    api.files.watch = vi.fn((_glob, listener) => { callback = listener; return { dispose() {} }; });
+    render(<FileViewer api={api} />); selectFile(file); await waitFor(() => expect(lastOnSave).not.toBeNull());
+    vi.mocked(api.files.stat).mockClear();
+    await act(async () => { callback([{ type: 'modified', path: file }]); });
+    expect(api.files.stat).toHaveBeenCalledExactlyOnceWith(file);
+    vi.mocked(api.files.stat).mockClear();
+    await act(async () => { callback([{ type: 'modified', path: `/project/${file}` }]); });
+    expect(api.files.stat).not.toHaveBeenCalled();
+  });
+  it('shows truthful paused/retry feedback for a remote API without an admitted watch factory', async () => {
+    const api = createViewerAPI(); api.context.projectId = 'remote||satellite||p1'; api.context.projectPath = '__remote__';
+    render(<FileViewer api={api} />);
+    expect(await screen.findByText('Live updates paused.')).toBeInTheDocument();
+    fireEvent.click(screen.getByRole('button', { name: 'Retry' }));
+    expect(await screen.findByText('Live updates paused.')).toBeInTheDocument();
+  });
+
   it('shows empty state when no file selected', () => {
     const api = createViewerAPI();
     render(<FileViewer api={api} />);
@@ -131,6 +166,16 @@ describe('FileViewer', () => {
     expect(window.clubhouse.file.preview).not.toHaveBeenCalled();
   });
 
+  it('keeps the ordinary local text opening limit', async () => {
+    const api = createViewerAPI();
+    vi.mocked(api.files.stat).mockResolvedValue({ size: 2 * 1024 * 1024, isFile: true, isDirectory: false, modifiedAt: 1 });
+    render(<FileViewer api={api} />);
+    selectFile('large-local.txt');
+    expect(await screen.findByText('File too large to display')).toBeInTheDocument();
+    expect(api.files.readFile).not.toHaveBeenCalled();
+    expect(screen.queryByTestId('monaco-editor')).toBeNull();
+  });
+
   it('shows the remote save limit before save and keeps an oversized draft dirty', async () => {
     const api = createViewerAPI();
     api.context.projectId = 'remote||satellite||p1';
@@ -142,12 +187,12 @@ describe('FileViewer', () => {
     render(<FileViewer api={api} />);
     selectFile('draft.ts');
     await waitFor(() => expect(lastOnSave).not.toBeNull());
-    expect(screen.getByRole('note')).toHaveTextContent('512 KiB');
+    expect(screen.getByRole('note')).toHaveTextContent('8 MiB');
     const tab = fileState.getTabByPath('draft.ts')!;
     act(() => fileState.setTabDirty(tab.id, true));
     vi.mocked(window.clubhouse.annexClient.fileOperation).mockClear();
     let result: unknown;
-    await act(async () => { result = await lastOnSave!('x'.repeat(512 * 1024 + 1)); });
+    await act(async () => { result = await lastOnSave!('x'.repeat(8 * 1024 * 1024 + 1)); });
     expect(result).toBe(false);
     expect(window.clubhouse.annexClient.fileOperation).not.toHaveBeenCalled();
     expect(fileState.getTab(tab.id)?.isDirty).toBe(true);

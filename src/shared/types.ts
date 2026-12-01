@@ -1415,7 +1415,11 @@ export interface SatelliteConnection {
   snapshotReceipt?: string;
   /** Existing main-process connection epoch; no role data is retained here. */
   connectionGeneration?: number;
+  /** Epoch ms when `snapshot` was last received from the host (#3961); absent when unknown. */
+  snapshotAt?: number;
   lastError: string | null;
+  /** The classified reason behind `lastError`, with what to do about it. */
+  problem?: AnnexProblem;
   /** This connection's satellite can't build a snapshot yet, and is retrying. */
   snapshotUnavailable?: boolean;
   /** The pairing can't be used (older version, removed on the other side, or expired certificate). Pair again to connect. */

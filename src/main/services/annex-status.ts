@@ -13,6 +13,7 @@ import * as control from './annex-control';
 import { peekStatusFingerprint } from './annex-identity';
 import { peekStatusSettings } from './annex-settings';
 import { summarizeAnnexNetworkSettings } from './annex-settings-status';
+import { observeMdns, type MdnsObservation } from './annex-mdns';
 import { annexLinkHealth, annexLinkId, HEALTH_WINDOW_MS, type AnnexLiveLink, type AnnexLinkHealth } from './annex-link-status';
 
 /** Last authenticated self-report. Always informational; never inferred from features. */
@@ -44,6 +45,8 @@ export interface AnnexStatusSources {
   peers: AnnexPeer[];
   links: AnnexLiveLink[];
   health: AnnexLinkHealth[];
+  /** What the mDNS sockets reported (HOST-07). Missing means nothing was observed. */
+  mdns?: { advertise: MdnsObservation; discover: MdnsObservation };
   discovered: Pick<client.DiscoveredService, 'fingerprint' | 'alias'>[];
 }
 
@@ -85,6 +88,13 @@ function publicLinkId(link: AnnexLiveLink, fallback: number): string {
   return `${base}:${/^\d{1,16}$/.test(epoch) ? epoch : fallback}`;
 }
 
+export type AnnexDiscoveryState = 'off' | 'unknown' | 'stopped' | 'error' | 'confirmed' | 'unconfirmed';
+function discoveryRole(observation: MdnsObservation | undefined, enabled: boolean | null) {
+  const seen = observation ?? { state: 'unknown' as const, possibleOsBlock: false };
+  const state: AnnexDiscoveryState = enabled === false ? 'off' : seen.state;
+  return { state, errorCode: state === 'error' ? seen.errorCode ?? null : null, errorAt: state === 'error' && seen.errorAt !== undefined ? new Date(seen.errorAt).toISOString() : null };
+}
+
 export function buildAnnexStatus(sources: AnnexStatusSources) {
   const validId = (id: string) => /^(?:(?:[0-9a-f]{2}:){15}|(?:[0-9a-f]{2}:){31})[0-9a-f]{2}$/i.test(id);
   const paired = new Map(sources.peers.filter((peer) => validId(peer.fingerprint)).map((peer) => [peer.fingerprint, peer]));
@@ -120,12 +130,17 @@ export function buildAnnexStatus(sources: AnnexStatusSources) {
     reconnectCount: 0, handshakeTimeouts: 0, lastError: null, sampleLimited: false,
   });
   const saved = sources.settings;
+  // The OS Local Network and firewall prompts are not visible to Clubhouse, so permission is never reported as granted.
+  const advertise = discoveryRole(sources.mdns?.advertise, saved ? saved.discovery_enabled && saved.server_enabled : null);
+  const discover = discoveryRole(sources.mdns?.discover, saved ? saved.discovery_enabled && saved.client_enabled : null);
   return {
     machine: { name: sources.machine.name === null ? null : annexStatusName(sources.machine.name), fingerprint: sources.machine.fingerprint && validId(sources.machine.fingerprint) ? sources.machine.fingerprint.split(':').slice(0, 4).join(':') : null,
       client: localInfo,
       appVersion: statusClientInfo({ version: sources.machine.appVersion })?.version ?? null, controlProtocolVersion: protocol, offeredFeatures: offered },
     settings: saved ? { server_enabled: saved.server_enabled, client_enabled: saved.client_enabled, network_enabled: saved.network_enabled,
       loopback_only: saved.loopback_only, effective_scope: saved.effective_scope, discovery_enabled: saved.discovery_enabled, process_restricted: saved.process_restricted } : null,
+    discovery: { advertise, discover, osPermission: 'unknown' as const,
+      possibleOsBlock: (advertise.state === 'error' && !!sources.mdns?.advertise.possibleOsBlock) || (discover.state === 'error' && !!sources.mdns?.discover.possibleOsBlock) },
     debug: { requested: !!sources.debugRequested, allowed: !!sources.debugRequested && !!sources.debugAllowed },
     summary: { peerStoreLoaded: sources.peerStoreLoaded ?? true, pairedPeers: peerList.length, onlinePeers: peerList.filter((peer) => peer.online).length,
       liveLinks: links.length, duplexLinks: links.filter((link) => link.duplex).length },
@@ -147,5 +162,6 @@ export function getAnnexStatus(options: { debug?: boolean } = {}) {
     peers: [...(cachedPeers ?? []).map((peer) => ({ ...peer, client: peers.readClientInfo(peer) ?? undefined })), ...server.sessionOnlyPeers()],
     links: [...client.getLiveStatusLinks(includeAddresses), ...server.getLiveStatusLinks(includeAddresses), ...control.getLiveStatusLinks(includeAddresses)],
     health: annexLinkHealth.list(), discovered: client.getDiscoveredServices(),
+    mdns: { advertise: observeMdns('advertise', HEALTH_WINDOW_MS), discover: observeMdns('discover', HEALTH_WINDOW_MS) },
   });
 }

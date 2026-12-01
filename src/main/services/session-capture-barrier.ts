@@ -4,6 +4,10 @@
  * the agent's write (#2027), and quit and update wait for all of them before
  * the final config flush (#2053), or the next launch resumes a stale id.
  */
+// Positive evidence from one terminal exit, distinct from an older saved pointer.
+const outcomes = new Map<string, { sessionId: string | null }>();
+export function noteSessionCaptureOutcome(agentId: string, sessionId: string | null): void { outcomes.set(agentId, { sessionId }); }
+export function sessionCaptureOutcome(agentId: string): Readonly<{ sessionId: string | null }> | undefined { return outcomes.get(agentId); }
 const pending = new Map<string, Promise<void>>();
 // A settled write is not proof of a persisted session. Keep failures conservative
 // for this process: later best-effort writes must not erase evidence of lost history.
@@ -35,5 +39,6 @@ export async function whenSessionCapturesSettled(): Promise<void> {
 /** For tests. */
 export function clearSessionCaptures(): void {
   pending.clear();
+  outcomes.clear();
   failed.clear();
 }

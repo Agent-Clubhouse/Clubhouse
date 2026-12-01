@@ -1,3 +1,4 @@
+import { useToastStore } from '../../stores/toastStore';
 import { useAnnexClientStore } from '../../stores/annexClientStore';
 import { cleanup, render, screen, fireEvent, waitFor, within, act } from '@testing-library/react';
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
@@ -29,13 +30,15 @@ vi.mock('../../stores/remoteProjectStore', async (orig) => {
   return { ...actual, isRemoteAgentId: vi.fn(() => false), parseNamespacedId: vi.fn(actual.parseNamespacedId) };
 });
 
+const picker = vi.hoisted(() => ({ props: undefined as undefined | { onResume: (id: string) => void | Promise<void>; onClose: () => void; remoteTarget?: { satelliteId: string; agentId: string; projectId: string } } }));
 vi.mock('./SessionPickerDialog', () => ({
-  SessionPickerDialog: ({ onResume, onClose }: { onResume: (id: string) => void; onClose: () => void }) => (
-    <div data-testid="session-picker-dialog">
-      <button data-testid="mock-resume" onClick={() => onResume('test-session-123')}>Resume Mock</button>
-      <button data-testid="mock-close" onClick={onClose}>Close Mock</button>
-    </div>
-  ),
+  SessionPickerDialog: (props: NonNullable<typeof picker.props>) => {
+    picker.props = props;
+    return <div data-testid="session-picker-dialog">
+      <button data-testid="mock-resume" onClick={() => props.onResume('test-session-123')}>Resume Mock</button>
+      <button data-testid="mock-close" onClick={props.onClose}>Close Mock</button>
+    </div>;
+  },
 }));
 
 vi.mock('./SessionNamePromptDialog', () => ({
@@ -543,7 +546,7 @@ describe('SleepingAgent', () => {
         useAnnexClientStore.setState({ satellites: [] });
         window.clubhouse.annexClient.runtimeInfo = vi.fn().mockResolvedValue({ version: 1, agentId: 'agent-9', running: false, chat: false, chatAvailable: true, switchAvailable: true, runtime: 'terminal', nextRuntime: 'chat', sessionId: null });
         vi.mocked(isRemoteAgentId).mockImplementation((id: string) => id === remoteId);
-        vi.mocked(parseNamespacedId).mockImplementation(() => ({ satelliteId: 'sat-1', agentId: 'agent-9' }) as never);
+        vi.mocked(parseNamespacedId).mockImplementation((id) => id.startsWith('remote||') ? { satelliteId: id.split('||')[1], agentId: id.split('||')[2] } : null);
       });
       afterEach(() => {
         vi.mocked(isRemoteAgentId).mockImplementation(() => false);
@@ -578,11 +581,68 @@ describe('SleepingAgent', () => {
         expect(window.clubhouse.annexClient.runtimeInfo).toHaveBeenCalledTimes(2);
       });
 
+      it('does not refetch for snapshot object churn and keeps the last view during a same-connection refresh', async () => {
+        const connection = { id: 'sat-1', alias: 'Studio', state: 'connected', connectionGeneration: 1, snapshotReceipt: 'first', snapshot: {} };
+        useAnnexClientStore.setState({ satellites: [connection] as never });
+        renderComponent({ id: remoteId, projectId: 'remote||sat-1||proj-1' });
+        await waitFor(() => expect(screen.getByTestId('remote-wake-runtime')).toHaveTextContent('Next wake on Studio: Chat.'));
+        await act(async () => useAnnexClientStore.setState({ satellites: [{ ...connection, snapshot: { unrelated: true } }] as never }));
+        expect(window.clubhouse.annexClient.runtimeInfo).toHaveBeenCalledOnce();
+        let finish!: (value: unknown) => void;
+        window.clubhouse.annexClient.runtimeInfo = vi.fn(() => new Promise((resolve) => { finish = resolve; }));
+        act(() => useAnnexClientStore.setState({ satellites: [{ ...connection, snapshotReceipt: 'second' }] as never }));
+        await waitFor(() => expect(window.clubhouse.annexClient.runtimeInfo).toHaveBeenCalledOnce());
+        expect(screen.getByTestId('remote-wake-runtime')).toHaveTextContent('Next wake on Studio: Chat.');
+        expect(screen.queryByText('Checking the host next wake view...')).not.toBeInTheDocument();
+        await act(async () => finish({ version: 1, agentId: 'agent-9', running: false, chat: false, chatAvailable: true, switchAvailable: true, runtime: 'terminal', nextRuntime: 'terminal', sessionId: null }));
+        expect(screen.getByTestId('remote-wake-runtime')).toHaveTextContent('Next wake on Studio: CLI.');
+        let nextConnection!: (value: unknown) => void;
+        window.clubhouse.annexClient.runtimeInfo = vi.fn(() => new Promise((resolve) => { nextConnection = resolve; }));
+        act(() => useAnnexClientStore.setState({ satellites: [{ ...connection, connectionGeneration: 2, snapshotReceipt: 'third' }] as never }));
+        expect(screen.getByTestId('remote-wake-runtime')).toHaveTextContent('Checking the host next wake view...');
+        await waitFor(() => expect(window.clubhouse.annexClient.runtimeInfo).toHaveBeenCalledOnce());
+        await act(async () => nextConnection({ version: 1, agentId: 'agent-9', running: false, chat: false, chatAvailable: true, switchAvailable: true, runtime: 'terminal', nextRuntime: 'chat', sessionId: null }));
+        expect(screen.getByTestId('remote-wake-runtime')).toHaveTextContent('Next wake on Studio: Chat.');
+      });
+
       it('reports unknown next wake view when an older or unreachable host cannot confirm it', async () => {
         window.clubhouse.annexClient.runtimeInfo = vi.fn().mockRejectedValue(new Error('HTTP 404'));
         renderComponent({ id: remoteId, projectId: 'remote||sat-1||proj-1', executionMode: 'chat' });
         expect(await screen.findByText('Next wake view is unknown. The host could not confirm its runtime setting.')).toBeInTheDocument();
         expect(screen.getByTestId('remote-wake-runtime')).not.toHaveTextContent(': Chat.');
+        expect(window.clubhouse.agent.getDurableConfig).not.toHaveBeenCalled();
+      });
+
+      it('offers the host session picker and sends the selected session plus draft only to that host', async () => {
+        window.clubhouse.annexClient.sessionResume = vi.fn().mockResolvedValue({ version: 1, agentId: 'agent-9', sessionId: 'chosen', resumed: true, started: true });
+        renderComponent({ id: remoteId, projectId: 'remote||sat-1||proj-1' });
+        fireEvent.change(screen.getByTestId('wake-task-input'), { target: { value: 'Continue this task' } });
+        fireEvent.click(screen.getByTestId('sessions-button'));
+        expect(picker.props?.remoteTarget).toEqual({ satelliteId: 'sat-1', agentId: 'agent-9', projectId: 'proj-1' });
+        await act(async () => { await picker.props!.onResume('chosen'); });
+        expect(window.clubhouse.annexClient.sessionResume).toHaveBeenCalledWith('sat-1', 'agent-9', 'chosen', 'Continue this task');
+        expect(screen.getByTestId('wake-task-input')).toHaveValue('');
+        expect(mockSpawnDurableAgent).not.toHaveBeenCalled();
+        expect(window.clubhouse.agent.getDurableConfig).not.toHaveBeenCalled();
+      });
+
+      it('reports the host-confirmed fresh start for a blocked selected session', async () => {
+        useToastStore.setState({ toasts: [] });
+        window.clubhouse.annexClient.sessionResume = vi.fn().mockResolvedValue({ version: 1, agentId: 'agent-9', sessionId: null, resumed: false, started: true });
+        renderComponent({ id: remoteId, projectId: 'remote||sat-1||proj-1' });
+        fireEvent.click(screen.getByTestId('sessions-button'));
+        await act(async () => { await picker.props!.onResume('blocked'); });
+        expect(useToastStore.getState().toasts.at(-1)?.message).toContain('host started a fresh session');
+      });
+
+      it('retains the picker and draft when the host refuses a selected session', async () => {
+        window.clubhouse.annexClient.sessionResume = vi.fn().mockRejectedValue(new Error('Host refused selected session'));
+        renderComponent({ id: remoteId, projectId: 'remote||sat-1||proj-1' });
+        fireEvent.change(screen.getByTestId('wake-task-input'), { target: { value: 'Keep this task' } });
+        fireEvent.click(screen.getByTestId('sessions-button'));
+        await act(async () => { await expect(picker.props!.onResume('chosen')).rejects.toThrow('Host refused selected session'); });
+        expect(screen.getByTestId('session-picker-dialog')).toBeInTheDocument();
+        expect(screen.getByTestId('wake-task-input')).toHaveValue('Keep this task');
         expect(window.clubhouse.agent.getDurableConfig).not.toHaveBeenCalled();
       });
 

@@ -1,3 +1,5 @@
+import { isCheckpointTarget } from '../../shared/remote-checkpoint-operation';
+import { isUpdateRecoveryAction, type UpdateRecoveryAction } from '../../shared/annex-update-recovery';
 import type { RuntimeMode } from '../../shared/agent-runtime-switch';
 import type { RemoteMarketplaceIntent } from '../../shared/annex-marketplace';
 import { parseRemoteAppSettingsPatch } from '../../shared/remote-app-settings';
@@ -19,8 +21,16 @@ import { withSettingsSurface } from '../services/settings-audit';
 import type { RemoteActionIntent } from '../../shared/remote-actions';
 import type { HelperSettingsIntent } from '../../shared/remote-helper-settings';
 import type { RemoteFileRequest } from '../../shared/annex-files';
+import { parseRelationshipAction, parseRelationshipAdmission, parseRelationshipSelection } from '../../shared/remote-relationships';
 import { parseSoundPackImport } from '../services/sound-pack-import-model';
 import type { SoundPackImportCommit } from '../../shared/remote-sound-pack-import';
+import type { LocalTerminalDropIntent, TerminalDropManifest, TerminalDropAdmission } from '../../shared/terminal-file-drop';
+import { parseAgentHelperTemplateChange } from '../services/annex-agent-helper-template';
+import { isAgentHelperTemplateTarget, isAgentHelperTemplateAdmission } from '../../shared/remote-agent-helper-template';
+import { isAgentIconTarget, AGENT_ICON_LIMITS } from '../../shared/remote-agent-icon';
+import { isFolderSettingTarget, isFolderSettingValue } from '../../shared/remote-folder-setting';
+import { isHostOperationCommit, isRevision } from '../../shared/remote-host-operation';
+import { parsePairingRecoveryRequest } from '../../shared/annex-pairing-recovery';
 
 /**
  * After this machine pairs with a peer as its satellite, or forgets it, that peer
@@ -38,6 +48,15 @@ function sendChecked(satelliteId: string, message: Record<string, unknown>): voi
 }
 
 export function registerAnnexClientHandlers(): void {
+  ipcMain.handle(IPC.ANNEX_CLIENT.UPDATE_RECOVERY, withValidatedArgs([stringArg(), objectArg<UpdateRecoveryAction>({ optional: true })], async (event, fingerprint, action) => {
+    if (!BrowserWindow.fromWebContents(event.sender) || !event.senderFrame || event.senderFrame !== event.sender.mainFrame) throw new Error('Update recovery requires a local Clubhouse window.');
+    if (action !== undefined && !isUpdateRecoveryAction(action)) throw new Error('Invalid update recovery action.');
+    const controller = new AbortController();
+    const retired = () => controller.abort();
+    event.sender.once('destroyed', retired);
+    try { return await annexClient.requestUpdateRecovery(fingerprint, action, controller.signal); }
+    finally { event.sender.off('destroyed', retired); }
+  }));
   ipcMain.handle(IPC.ANNEX_CLIENT.PROJECT_MANAGEMENT, withValidatedArgs([stringArg(), stringArg(), objectArg()], (_event, machine, operation, input) => {
     if (!['add', 'preview', 'close', 'settings', 'update', 'defaults', 'save-defaults', 'reset-preview', 'reset', 'imports', 'cancel-import'].includes(operation)) throw new Error('Unknown project operation');
     return annexClient.requestProjectManagement(machine, operation as import('../../shared/remote-project-management').ProjectManagementOperation, input as Record<string, unknown>);
@@ -233,6 +252,9 @@ export function registerAnnexClientHandlers(): void {
     (_event, satelliteId, agentId, opts) => annexClient.requestChatPage(satelliteId, agentId, {
       ...(typeof (opts as { beforeSeq?: unknown } | undefined)?.beforeSeq === 'number' && { beforeSeq: (opts as { beforeSeq: number }).beforeSeq }),
       ...(typeof (opts as { limit?: unknown } | undefined)?.limit === 'number' && { limit: (opts as { limit: number }).limit }),
+      ...(typeof (opts as { fullEventSeq?: unknown } | undefined)?.fullEventSeq === 'number' && { fullEventSeq: (opts as { fullEventSeq: number }).fullEventSeq }),
+      ...(typeof (opts as { sessionId?: unknown } | undefined)?.sessionId === 'string' && { sessionId: (opts as { sessionId: string }).sessionId }),
+      ...(typeof (opts as { permissionRequestId?: unknown } | undefined)?.permissionRequestId === 'string' && { permissionRequestId: (opts as { permissionRequestId: string }).permissionRequestId }),
     }),
   ));
   ipcMain.handle(IPC.ANNEX_CLIENT.MOBILE_READ, withValidatedArgs(
@@ -266,10 +288,12 @@ export function registerAnnexClientHandlers(): void {
     (_event, satelliteId, command) => annexClient.sendChatCommand(satelliteId, command as Record<string, unknown>),
   ));
   ipcMain.handle(IPC.ANNEX_CLIENT.RESPOND_PERMISSION, withValidatedArgs(
-    [stringArg(), stringArg(), stringArg(), stringArg()],
-    (_event, satelliteId, agentId, requestId, decision) => {
+    [stringArg(), stringArg(), stringArg(), stringArg(), stringArg({ optional: true, maxLength: 80 })],
+    (_event, satelliteId, agentId, requestId, decision, reviewedDigest) => {
       if (decision !== 'allow' && decision !== 'deny') throw new Error('Invalid permission decision');
-      return annexClient.respondPermission(satelliteId, agentId, requestId, decision);
+      return reviewedDigest === undefined
+        ? annexClient.respondPermission(satelliteId, agentId, requestId, decision)
+        : annexClient.respondPermission(satelliteId, agentId, requestId, decision, reviewedDigest);
     },
   ));
 
@@ -392,6 +416,10 @@ export function registerAnnexClientHandlers(): void {
   ));
 
   // Session proxy: list sessions on satellite
+  ipcMain.handle(IPC.ANNEX_CLIENT.SESSION_RESUME, withValidatedArgs(
+    [stringArg(), stringArg(), stringArg(), stringArg({ optional: true })],
+    (_event, host, agentId, sessionId, message) => annexClient.requestSessionResume(host, agentId, sessionId, message),
+  ));
   ipcMain.handle(IPC.ANNEX_CLIENT.SESSION_LIST, withValidatedArgs(
     [stringArg(), stringArg(), stringArg(), stringArg({ optional: true })],
     async (_event, satelliteId, agentId, projectId, orchestrator) => {
@@ -611,6 +639,98 @@ export function registerAnnexClientHandlers(): void {
       current(); return result;
     } finally { event.sender.off('destroyed', retired); }
   });
+
+  const relationshipHuman = (event: Electron.IpcMainInvokeEvent) => {
+    if (!BrowserWindow.fromWebContents(event.sender) || !event.senderFrame || event.senderFrame !== event.sender.mainFrame) {
+      throw new Error('Relationship controls require the application main-frame human UI.');
+    }
+  };
+  ipcMain.handle(IPC.ANNEX_CLIENT.RELATIONSHIP_VIEW, withValidatedArgs([stringArg(), objectArg()], (event, host, selection) => {
+    relationshipHuman(event); return annexClient.requestRelationshipView(host, parseRelationshipSelection(selection));
+  }));
+  ipcMain.handle(IPC.ANNEX_CLIENT.RELATIONSHIP_ADMIT, withValidatedArgs([stringArg(), objectArg(), stringArg({ maxLength: 8192 }), objectArg()], (event, host, selection, readToken, action) => {
+    relationshipHuman(event); return annexClient.requestRelationshipAdmit(host, parseRelationshipSelection(selection), readToken, parseRelationshipAction(action));
+  }));
+  ipcMain.handle(IPC.ANNEX_CLIENT.RELATIONSHIP_SUBMIT, withValidatedArgs([stringArg(), objectArg()], (event, host, admission) => {
+    relationshipHuman(event); return annexClient.requestRelationshipSubmit(host, parseRelationshipAdmission(admission));
+  }));
+  ipcMain.handle(IPC.ANNEX_CLIENT.RELATIONSHIP_STATUS, withValidatedArgs([stringArg(), objectArg()], (event, host, admission) => {
+    relationshipHuman(event); return annexClient.requestRelationshipStatus(host, parseRelationshipAdmission(admission));
+  }));
+  ipcMain.handle(IPC.ANNEX_CLIENT.AGENT_HELPER_TEMPLATE, async (event, host: string, action: string, raw: unknown) => {
+    if (!BrowserWindow.fromWebContents(event.sender) || !event.senderFrame || event.senderFrame !== event.sender.mainFrame) throw new Error('agent_helper_template_human_window_required');
+    stringArg({ minLength: 1, maxLength: 256 })(host, 'host');
+    if (action === 'read' && isAgentHelperTemplateTarget(raw)) return annexClient.requestAgentHelperTemplate(host, raw);
+    if (action === 'admit') return annexClient.admitAgentHelperTemplate(host, parseAgentHelperTemplateChange(raw));
+    if (raw && typeof raw === 'object' && !Array.isArray(raw)) {
+      const input = raw as Record<string, unknown>;
+      if (isAgentHelperTemplateTarget(input.target) && Object.keys(input).every(k => ['target', 'operation', 'admission'].includes(k))) {
+        if (action === 'submit' && isAgentHelperTemplateAdmission(input)) return annexClient.submitAgentHelperTemplate(host, input.target, input);
+        if (action === 'status' && typeof input.operation === 'string' && /^[a-f0-9-]{36}$/.test(input.operation) && input.admission === undefined) return annexClient.requestAgentHelperTemplateOutcome(host, input.target, input.operation);
+      }
+    }
+    throw new Error('agent_helper_template_invalid');
+  });
+  // Human-click surfaces only: a main-frame request from a real window, never an agent or tool.
+  const humanWindow = (event: Electron.IpcMainInvokeEvent, code: string) => {
+    if (!BrowserWindow.fromWebContents(event.sender) || !event.senderFrame || event.senderFrame !== event.sender.mainFrame) throw new Error(code);
+  };
+  const record = (v: unknown, keys: string[]): Record<string, unknown> => {
+    if (!v || typeof v !== 'object' || Array.isArray(v) || Object.keys(v).some(k => !keys.includes(k))) throw new Error('invalid_request');
+    return v as Record<string, unknown>;
+  };
+  ipcMain.handle(IPC.ANNEX_CLIENT.CHECKPOINT_OPERATION, async (event, host: string, action: string, raw: unknown) => {
+    humanWindow(event, 'checkpoint_human_window_required');
+    stringArg({ minLength: 1, maxLength: 256 })(host, 'host');
+    if (action === 'read' && isCheckpointTarget(raw)) return annexClient.requestCheckpoint(host, raw);
+    if (action === 'review') {
+      const change = record(raw, ['target', 'revision', 'action', 'force']);
+      if (!isCheckpointTarget(change.target) || !isRevision(change.revision) || change.action !== 'revert' && change.action !== 'undo'
+        || change.force !== undefined && typeof change.force !== 'boolean' || change.action === 'undo' && change.force === true) throw new Error('checkpoint_invalid');
+      return annexClient.reviewCheckpoint(host, { target: change.target, revision: change.revision, action: change.action, ...(change.force !== undefined && { force: change.force as boolean }) });
+    }
+    const input = record(raw, ['target', 'operation', 'admission']);
+    if (isCheckpointTarget(input.target)) {
+      if (action === 'submit' && isHostOperationCommit({ operation: input.operation, admission: input.admission })) return annexClient.submitCheckpoint(host, input.target, { operation: input.operation as string, admission: input.admission as string });
+      if (action === 'status' && typeof input.operation === 'string' && /^[a-f0-9-]{36}$/.test(input.operation) && input.admission === undefined) return annexClient.requestCheckpointOutcome(host, input.target, input.operation);
+    }
+    throw new Error('checkpoint_invalid');
+  });
+  ipcMain.handle(IPC.ANNEX_CLIENT.AGENT_ICON, async (event, host: string, action: string, raw: unknown) => {
+    humanWindow(event, 'agent_icon_human_window_required');
+    stringArg({ minLength: 1, maxLength: 256 })(host, 'host');
+    if (action === 'read' && isAgentIconTarget(raw)) return annexClient.requestAgentIcon(host, raw);
+    if (action === 'review') {
+      const change = record(raw, ['target', 'revision', 'action', 'image']);
+      if (!isAgentIconTarget(change.target) || !isRevision(change.revision)) throw new Error('agent_icon_invalid');
+      if (change.action === 'remove' && Object.keys(change).length === 3) return annexClient.reviewAgentIcon(host, { target: change.target, revision: change.revision, action: 'remove' });
+      if (change.action === 'set' && Object.keys(change).length === 4 && typeof change.image === 'string' && change.image.length <= AGENT_ICON_LIMITS.dataUrlChars
+        && change.image.startsWith('data:image/png;base64,')) return annexClient.reviewAgentIcon(host, { target: change.target, revision: change.revision, action: 'set', image: change.image });
+      throw new Error('agent_icon_invalid');
+    }
+    const input = record(raw, ['target', 'operation', 'admission']);
+    if (isAgentIconTarget(input.target)) {
+      if (action === 'submit' && isHostOperationCommit({ operation: input.operation, admission: input.admission })) return annexClient.submitAgentIcon(host, input.target, { operation: input.operation as string, admission: input.admission as string });
+      if (action === 'status' && typeof input.operation === 'string' && /^[a-f0-9-]{36}$/.test(input.operation) && input.admission === undefined) return annexClient.requestAgentIconOutcome(host, input.target, input.operation);
+    }
+    throw new Error('agent_icon_invalid');
+  });
+  ipcMain.handle(IPC.ANNEX_CLIENT.FOLDER_SETTINGS, async (event, host: string, action: string, raw?: unknown) => {
+    humanWindow(event, 'folder_setting_human_window_required');
+    stringArg({ minLength: 1, maxLength: 256 })(host, 'host');
+    if (action === 'read') return annexClient.requestFolderSettings(host);
+    if (action === 'review') {
+      const change = record(raw, ['target', 'revision', 'expected', 'value']);
+      if (!isFolderSettingTarget(change.target) || !isRevision(change.revision) || !isFolderSettingValue(change.expected) || !isFolderSettingValue(change.value)) throw new Error('folder_setting_invalid');
+      return annexClient.reviewFolderSetting(host, { target: change.target, revision: change.revision, expected: change.expected, value: change.value });
+    }
+    const input = record(raw, ['target', 'operation', 'admission']);
+    if (isFolderSettingTarget(input.target)) {
+      if (action === 'submit' && isHostOperationCommit({ operation: input.operation, admission: input.admission })) return annexClient.submitFolderSetting(host, input.target, { operation: input.operation as string, admission: input.admission as string });
+      if (action === 'status' && typeof input.operation === 'string' && /^[a-f0-9-]{36}$/.test(input.operation) && input.admission === undefined) return annexClient.requestFolderSettingOutcome(host, input.target, input.operation);
+    }
+    throw new Error('folder_setting_invalid');
+  });
   ipcMain.handle(IPC.ANNEX_CLIENT.SOUND_PACK_IMPORTS, async (event, host: string, action: string, value?: unknown) => {
     if (!BrowserWindow.fromWebContents(event.sender) || !event.senderFrame || event.senderFrame !== event.sender.mainFrame) throw new Error('sound_pack_human_window_required');
     stringArg({ minLength: 1, maxLength: 256 })(host, 'host');
@@ -628,6 +748,76 @@ export function registerAnnexClientHandlers(): void {
       return annexClient.submitSoundPackImport(host, commit);
     }
     throw new Error('invalid_sound_pack_request');
+  });
+  ipcMain.handle(IPC.ANNEX_CLIENT.PAIRING_RECOVERY, async (event, fingerprint: unknown, raw: unknown) => {
+    const frame = event.senderFrame, window = BrowserWindow.fromWebContents(event.sender), controller = new AbortController();
+    const current = () => {
+      if (!window || window.isDestroyed() || BrowserWindow.fromWebContents(event.sender) !== window
+        || controller.signal.aborted || !frame || frame !== event.sender.mainFrame) throw new Error('pairing_recovery_human_window_required');
+    };
+    const retire = () => controller.abort();
+    current(); stringArg({ minLength: 1, maxLength: 256 })(fingerprint, 'fingerprint');
+    const request = parsePairingRecoveryRequest(raw);
+    if (!request) throw new Error('invalid_pairing_recovery_request');
+    event.sender.once('destroyed', retire);
+    event.sender.on('did-start-navigation', retire);
+    try {
+      const result = await annexClient.requestPairingRecovery(fingerprint as string, request, controller.signal);
+      current(); return result;
+    } finally { event.sender.off('destroyed', retire); event.sender.off('did-start-navigation', retire); }
+  });
+
+  const terminalDropWindows = new WeakSet<Electron.WebContents>();
+  const terminalDropWindow = (event: Electron.IpcMainInvokeEvent, host: unknown): number => {
+    const window = BrowserWindow.fromWebContents(event.sender);
+    if (!window || window.isDestroyed() || !event.senderFrame || event.senderFrame !== event.sender.mainFrame) throw new Error('terminal_drop_human_window_required');
+    stringArg({ minLength: 1, maxLength: 256 })(host, 'host');
+    if (!terminalDropWindows.has(event.sender)) {
+      terminalDropWindows.add(event.sender);
+      const id = event.sender.id;
+      const retire = () => annexClient.retireTerminalDropWindow(id);
+      event.sender.once('destroyed', retire);
+      event.sender.on('did-start-navigation', retire);
+    }
+    return event.sender.id;
+  };
+  ipcMain.handle(IPC.ANNEX_CLIENT.TERMINAL_DROP_CAPTURE, (event, host: string, terminal: string) => {
+    const window = terminalDropWindow(event, host); stringArg({ minLength: 1, maxLength: 256 })(terminal, 'terminal');
+    return annexClient.captureTerminalDrop(window, host, terminal);
+  });
+  ipcMain.handle(IPC.ANNEX_CLIENT.TERMINAL_DROP_BEGIN, (event, host: string, terminal: string, intent: LocalTerminalDropIntent, manifest: TerminalDropManifest) => {
+    const window = terminalDropWindow(event, host); stringArg({ minLength: 1, maxLength: 256 })(terminal, 'terminal');
+    return annexClient.beginTerminalDrop(window, host, terminal, intent, manifest);
+  });
+  ipcMain.handle(IPC.ANNEX_CLIENT.TERMINAL_DROP_CHUNK, (event, host: string, admission: TerminalDropAdmission, index: number, offset: number, data: string) =>
+    annexClient.appendTerminalDrop(terminalDropWindow(event, host), host, admission, index, offset, data));
+  ipcMain.handle(IPC.ANNEX_CLIENT.TERMINAL_DROP_COMMIT, (event, host: string, admission: TerminalDropAdmission) =>
+    annexClient.commitTerminalDrop(terminalDropWindow(event, host), host, admission));
+  ipcMain.handle(IPC.ANNEX_CLIENT.TERMINAL_DROP_STATUS, (event, host: string, operation: string) =>
+    annexClient.terminalDropStatus(terminalDropWindow(event, host), host, operation));
+
+  const fileWatchWindows = new WeakSet<Electron.WebContents>();
+  const fileWatchWindow = (event: Electron.IpcMainInvokeEvent) => {
+    const frame = event.senderFrame, window = BrowserWindow.fromWebContents(event.sender);
+    if (!window || window.isDestroyed() || !frame || frame !== event.sender.mainFrame) throw new Error('watch_human_window_required');
+    const sender = event.sender, id = sender.id;
+    if (!fileWatchWindows.has(sender)) {
+      fileWatchWindows.add(sender);
+      const retire = () => annexClient.retireRemoteFileWatchWindow(id);
+      sender.once('destroyed', retire); sender.on('did-start-navigation', retire);
+    }
+    return { id, current: () => !sender.isDestroyed() && !window.isDestroyed() && BrowserWindow.fromWebContents(sender) === window && sender.mainFrame === frame };
+  };
+  ipcMain.handle(IPC.ANNEX_CLIENT.FILE_WATCH_START, (event, host: string, watch: string, intent: unknown) => {
+    const window = fileWatchWindow(event);
+    stringArg({ minLength: 1, maxLength: 256 })(host, 'host'); stringArg({ minLength: 1, maxLength: 128 })(watch, 'watch');
+    return annexClient.startRemoteFileWatch(window.id, host, watch, intent, update => {
+      if (window.current()) event.sender.send(IPC.ANNEX_CLIENT.FILE_WATCH_EVENT, update);
+    }, window.current);
+  });
+  ipcMain.handle(IPC.ANNEX_CLIENT.FILE_WATCH_STOP, (event, watch: string) => {
+    const window = fileWatchWindow(event); stringArg({ minLength: 1, maxLength: 128 })(watch, 'watch');
+    annexClient.stopRemoteFileWatch(window.id, watch);
   });
 
 }

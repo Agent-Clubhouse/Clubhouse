@@ -57,6 +57,39 @@ describe('preload IPC bridge', () => {
     invoke.mockResolvedValue('bridge-result');
   });
 
+  it('forwards checkpoint read, review, submit and status without hiding host refusal', async () => {
+    const target = { projectId: 'project', agentId: 'agent' };
+    const change = { target, revision: 'a'.repeat(64), action: 'revert' as const };
+    const admission = { operation: 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa', admission: 'a'.repeat(64) };
+    const calls = [
+      { call: () => api.annexClient.checkpointRead('host', target), args: ['host', 'read', target] },
+      { call: () => api.annexClient.checkpointReview('host', change), args: ['host', 'review', change] },
+      { call: () => api.annexClient.checkpointSubmit('host', target, admission), args: ['host', 'submit', { target, ...admission }] },
+      { call: () => api.annexClient.checkpointOutcome('host', target, admission.operation), args: ['host', 'status', { target, operation: admission.operation }] },
+    ];
+    for (const entry of calls) {
+      const result = { state: 'pending', applied: null };
+      invoke.mockResolvedValueOnce(result);
+      await expect(entry.call()).resolves.toEqual(result);
+      expect(invoke).toHaveBeenLastCalledWith('annex-client:checkpoint-operation', ...entry.args);
+      invoke.mockRejectedValueOnce(new Error('checkpoint_transport_retired'));
+      await expect(entry.call()).rejects.toThrow('checkpoint_transport_retired');
+    }
+  });
+
+  it('keeps unknown status dismissal on its exact human-only local channel', async () => {
+    invoke.mockResolvedValueOnce(true);
+    await expect(api.groupProject.dismissUnknown('gp-unknown', 'original-operation')).resolves.toBe(true);
+    expect(invoke).toHaveBeenCalledExactlyOnceWith('group-project:dismiss-unknown', 'gp-unknown', 'original-operation');
+    expect(send).not.toHaveBeenCalled();
+  });
+
+  it('does not retry or forward an unknown dismissal when the human host refuses it', async () => {
+    invoke.mockRejectedValueOnce(new Error('human_window_required'));
+    await expect(api.groupProject.dismissUnknown('gp-unknown', 'original-operation')).rejects.toThrow('human_window_required');
+    expect(invoke).toHaveBeenCalledTimes(1); expect(send).not.toHaveBeenCalled();
+  });
+
   it('exposes the complete composed API surface', () => {
     const domainSlices = [
       pty,
@@ -128,6 +161,28 @@ describe('preload IPC bridge', () => {
     expect(invoke).toHaveBeenLastCalledWith(...expected);
     invoke.mockRejectedValueOnce(new Error('Host runtime refused'));
     await expect(call()).rejects.toThrow('Host runtime refused');
+    expect(invoke).toHaveBeenCalledTimes(2);
+  });
+
+  it.each([undefined, 'Continue this conversation'])('passes the selected remote session and optional task through the session resume bridge (%s)', async message => {
+    const receipt = { version: 1, agentId: 'agent', sessionId: 'native-session', resumed: true, started: true };
+    invoke.mockResolvedValueOnce(receipt);
+    await expect(api.annexClient.sessionResume('host', 'agent', 'native-session', message)).resolves.toBe(receipt);
+    expect(invoke).toHaveBeenLastCalledWith('annex-client:session-resume', 'host', 'agent', 'native-session', message);
+    invoke.mockRejectedValueOnce(new Error('Selected session unavailable'));
+    await expect(api.annexClient.sessionResume('host', 'agent', 'native-session', message)).rejects.toThrow('Selected session unavailable');
+    expect(invoke).toHaveBeenCalledTimes(2);
+    expect(send).not.toHaveBeenCalled();
+  });
+
+  it('passes remote session-list rows and failures through without local history fallback', async () => {
+    const rows = [{ sessionId: 'native-session', title: 'Host conversation' }];
+    invoke.mockResolvedValueOnce(rows);
+    await expect(api.annexClient.sessionList('host', 'agent', 'project', 'codex-cli')).resolves.toBe(rows);
+    expect(invoke).toHaveBeenLastCalledWith('annex-client:session-list', 'host', 'agent', 'project', 'codex-cli');
+    invoke.mockRejectedValueOnce(new Error('Host unavailable'));
+    await expect(api.annexClient.sessionList('host', 'agent', 'project')).rejects.toThrow('Host unavailable');
+    expect(invoke).toHaveBeenLastCalledWith('annex-client:session-list', 'host', 'agent', 'project', undefined);
     expect(invoke).toHaveBeenCalledTimes(2);
   });
 
