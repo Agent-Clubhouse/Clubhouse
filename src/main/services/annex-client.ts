@@ -2398,38 +2398,16 @@ export async function requestFileOperation<K extends RemoteFileRequest['op']>(fi
 }
 
 export function requestFileTree(fingerprint: string, projectId: string, options?: { path?: string; depth?: number; includeHidden?: boolean }): Promise<unknown[]> {
-  const sat = satellites.get(fingerprint);
   const params = new URLSearchParams();
   if (options?.path) params.set('path', options.path);
   if (options?.depth !== undefined) params.set('depth', String(options.depth));
   if (options?.includeHidden) params.set('includeHidden', 'true');
   const qs = params.toString() ? `?${params.toString()}` : '';
-  if (!sat || sat.state !== 'connected') {
-    return reverseControllerReadReady(fingerprint)
-      ? requestReverseArray(fingerprint, `/api/v1/projects/${encodeURIComponent(projectId)}/files/tree${qs}`, 'File tree')
-      : Promise.reject(new Error('Satellite not connected'));
-  }
-  const tlsOptions = pinnedTlsOptionsFor(sat.fingerprint);
-
-  return new Promise<unknown[]>((resolve) => {
-    const url = satelliteUrl(sat, `/api/v1/projects/${encodeURIComponent(projectId)}/files/tree${qs}`);
-    const req = https.get(url, { ...tlsOptions, timeout: 10000 }, (res) => {
-      if (res.statusCode !== 200) { drainRefusal(sat, res); resolve([]); return; }
-      const chunks: Buffer[] = [];
-      res.on('data', (chunk: Buffer) => chunks.push(chunk));
-      res.on('end', () => {
-        try { resolve(JSON.parse(Buffer.concat(chunks).toString('utf-8'))); }
-        catch (err) {
-          appLog('core:annex-client', 'warn', 'File tree response JSON parse failed', { meta: { fingerprint, error: String(err) } });
-          resolve([]);
-        }
-      });
-    });
-    req.on('error', (err) => {
-      appLog('core:annex-client', 'warn', 'File tree request failed', { meta: { fingerprint, error: err.message } });
-      resolve([]);
-    });
-    req.on('timeout', () => { req.destroy(); resolve([]); });
+  return requestSatelliteRaw(fingerprint, { method: 'GET', path: `/api/v1/projects/${encodeURIComponent(projectId)}/files/tree${qs}`, timeoutMs: 10_000, maxResponseBytes: 4 * 1024 * 1024 }).then(response => {
+    if (response.status !== 200) throw new Error(`HTTP ${response.status}`);
+    const value: unknown = JSON.parse(response.body.toString('utf8'));
+    if (!Array.isArray(value)) throw new Error('invalid_tree');
+    return value;
   });
 }
 
@@ -2441,12 +2419,13 @@ export function requestFileRead(fingerprint: string, projectId: string, path: st
     const chunks: Buffer[] = [];
     let offset = 0;
     let version: string | undefined;
+    let session: string | undefined;
     while (true) {
-      const chunk = await requestFileOperation(fingerprint, projectId, { op: 'read', path, offset, version });
+      const chunk = await requestFileOperation(fingerprint, projectId, { op: 'read', path, offset, version, session });
       if (chunk.offset !== offset || version !== undefined && chunk.version !== version || chunk.total > 64 * 1024 * 1024) throw new Error('changed');
       const data = Buffer.from(chunk.data, 'base64');
       if (data.length !== chunk.length || !chunk.eof && !chunk.length) throw new Error('invalid_chunk');
-      chunks.push(data); offset += chunk.length; version = chunk.version;
+      chunks.push(data); offset += chunk.length; version = chunk.version; session = chunk.session;
       if (chunk.eof) return Buffer.concat(chunks).toString('utf8');
     }
   })();

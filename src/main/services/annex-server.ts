@@ -3311,21 +3311,34 @@ async function handleIdentityRoute(ctx: AnnexRouteContext): Promise<void> {
 
 async function handleProjectFileOperationRoute(ctx: AnnexRouteContext, match: RegExpMatchArray): Promise<void> {
   if (ctx.requireMtls()) { ctx.req.resume(); return; }
+  const pairing = () => {
+    const peer = ctx.principal && (mobileSessionPeers.get(ctx.principal.fingerprint) ?? annexPeers.getPeer(ctx.principal.fingerprint));
+    return JSON.stringify([peer?.pairingId, peer?.tlsCertificateFingerprint, peer?.role]);
+  };
+  const originalPairing = pairing();
+  const authorized = () => {
+    if (ctx.req.socket?.destroyed || ctx.principal?.via === 'reverse' && !reverseRequestLive(ctx.req) || pairing() !== originalPairing || !ctx.reauthorize().ok) throw new RemoteFileError('authorization_revoked');
+  };
   const projectId = decodeURIComponent(match[1]);
   const project = await findProjectById(projectId);
   if (!project) { ctx.req.resume(); sendJson(ctx.res, 404, { error: 'project_not_found' }); return; }
-  const body = await readAgentCallBody(ctx);
-  if (!body || typeof body !== 'object' || ctx.requireMtls()) return;
+  let body: unknown;
+  try { body = JSON.parse((await readCappedBody(ctx.req, MAX_BODY_SIZE)).toString('utf8')); }
+  catch (error) { if (isBodyTooLarge(error)) refuseOversizedBody(ctx.req, ctx.res); else sendJson(ctx.res, 400, { error: 'invalid_json' }); return; }
+  if (ctx.requireMtls()) return;
+  if (!body || typeof body !== 'object' || Array.isArray(body)) { sendJson(ctx.res, 400, { error: 'invalid_request' }); return; }
   const request = body as RemoteFileRequest;
   if (request.agentId !== undefined && typeof request.agentId !== 'string') { sendJson(ctx.res, 400, { error: 'invalid_target' }); return; }
   const root = await resolveShellCwd(project, request.agentId);
   if (!root || request.root !== undefined && request.root !== root) { sendJson(ctx.res, 409, { error: 'stale_target' }); return; }
   const current = async () => {
-    if (ctx.req.socket?.destroyed || ctx.principal?.via === 'reverse' && !reverseRequestLive(ctx.req) || !ctx.reauthorize().ok) throw new RemoteFileError('authorization_revoked');
+    authorized();
     const now = await findProjectById(projectId);
     if (!now || now.path !== project.path || await resolveShellCwd(now, request.agentId) !== root) throw new RemoteFileError('stale_target');
+    // The lookups above can yield to disconnect/re-pair. This is the last synchronous fence before the service acts.
+    authorized();
   };
-  try { sendJson(ctx.res, 200, await projectFileOperation(root, request, current)); }
+  try { sendJson(ctx.res, 200, await projectFileOperation(root, request, current, ctx.principal?.fingerprint ?? '')); }
   catch (error) {
     const code = error instanceof RemoteFileError ? error.code : (error as NodeJS.ErrnoException).code;
     const safe = ['ENOENT', 'EACCES', 'EPERM', 'EISDIR', 'ENOTDIR'].includes(code ?? '') ? code : error instanceof RemoteFileError ? code : 'file_operation_failed';

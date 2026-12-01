@@ -1,5 +1,4 @@
-import { remoteFiles } from '../../remote-files';
-import { isRemoteProjectId, parseNamespacedId } from '../../../stores/remoteProjectStore';
+import { remoteFiles, useSelectedRemoteFileScope, isRemoteProjectId, parseNamespacedId } from '../../remote-files';
 import { useMemo } from 'react';
 import type { FileSearchResult } from '../../../../shared/types';
 import type { FilesAPI, GitAPI, PluginAPI, PluginContext } from '../../../../shared/plugin-types';
@@ -96,7 +95,9 @@ export function scopeFilesApi(api: PluginAPI, cwd: string): PluginAPI {
 }
 
 export function useFilesScope(api: PluginAPI): FilesScope {
-  const scope = useChromeScope(api.context.projectId);
+  const localScope = useChromeScope(api.context.projectId);
+  const remoteScope = useSelectedRemoteFileScope(api.context.projectId);
+  const scope = api.context.projectId && isRemoteProjectId(api.context.projectId) ? remoteScope : localScope;
   const cwd = scope?.cwd ?? null;
   const key = scope?.isWorktree && scope.agentId ? `agent:${scope.agentId}` : null;
   const scopedApi = useMemo(() => {

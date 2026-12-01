@@ -1,6 +1,7 @@
 import * as fs from 'fs/promises';
+import { constants } from 'fs';
 import * as path from 'path';
-import { createHash } from 'crypto';
+import { randomUUID, createHash } from 'crypto';
 import { ANNEX_FILE_LIMITS, type RemoteFileRequest } from '../../shared/annex-files';
 import * as files from './file-service';
 import * as search from './search-service';
@@ -16,8 +17,11 @@ const integer = (n: unknown, fallback: number, max: number) => {
   return n;
 };
 
+const readSessions = new Map<string, { owner: string; target: string; version: string; bytes: number; expires: number }>();
+const mediaMime = (target: string) => ({ '.png': 'image/png', '.jpg': 'image/jpeg', '.jpeg': 'image/jpeg', '.gif': 'image/gif', '.webp': 'image/webp', '.svg': 'image/svg+xml', '.pdf': 'application/pdf', '.mp4': 'video/mp4', '.mp3': 'audio/mpeg', '.wav': 'audio/wav' }[path.extname(target).toLowerCase()] ?? 'application/octet-stream');
+
 /** Host-only adapter over the same services and sandbox used by local IPC. */
-export async function projectFileOperation(root: string, request: RemoteFileRequest, current: () => Promise<void>): Promise<unknown> {
+export async function projectFileOperation(root: string, request: RemoteFileRequest, current: () => Promise<void>, owner = 'fixture'): Promise<unknown> {
   const check = async () => { await current(); };
   await check();
   if (request.op === 'capabilities') return ANNEX_FILE_LIMITS;
@@ -45,17 +49,33 @@ export async function projectFileOperation(root: string, request: RemoteFileRequ
     case 'read': {
       const offset = integer(request.offset, 0, ANNEX_FILE_LIMITS.reviewBytes);
       const length = integer(request.length, ANNEX_FILE_LIMITS.chunkBytes, ANNEX_FILE_LIMITS.chunkBytes);
-      const handle = await fs.open(target, 'r');
+      const beforeOpen = await fs.lstat(target);
+      if (!beforeOpen.isFile()) throw new RemoteFileError('unsupported');
+      // Nonblocking also prevents a replacement FIFO from hanging between lstat and open.
+      const handle = await fs.open(target, constants.O_RDONLY | constants.O_NONBLOCK | constants.O_NOFOLLOW);
       try {
         const before = await handle.stat();
+        if (versionOf(beforeOpen) !== versionOf(before)) throw new RemoteFileError('changed');
         if (!before.isFile()) throw new RemoteFileError('unsupported');
         if (before.size > ANNEX_FILE_LIMITS.reviewBytes) throw new RemoteFileError('too_large');
         const version = versionOf(before);
         if (request.version !== undefined && request.version !== version) throw new RemoteFileError('changed');
+        const now = Date.now();
+        for (const [key, state] of readSessions) if (state.expires < now) readSessions.delete(key);
+        const session = request.session ?? randomUUID();
+        if (!request.session) {
+          if (offset !== 0 || readSessions.size >= 128) throw new RemoteFileError('session_budget');
+          readSessions.set(session, { owner, target, version, bytes: 0, expires: now + ANNEX_FILE_LIMITS.sessionTtlMs });
+        }
+        const state = readSessions.get(session);
+        if (!state || state.owner !== owner || state.target !== target || state.version !== version) throw new RemoteFileError('changed');
+        if (state.bytes + Math.min(length, Math.max(0, before.size - offset)) > ANNEX_FILE_LIMITS.reviewBytes) throw new RemoteFileError('session_budget');
         const buffer = Buffer.alloc(length);
         const { bytesRead } = await handle.read(buffer, 0, length, offset);
         if (versionOf(await handle.stat()) !== version || versionOf(await fs.stat(target)) !== version) throw new RemoteFileError('changed');
-        result = { data: buffer.subarray(0, bytesRead).toString('base64'), encoding: 'base64', offset, length: bytesRead, total: before.size, eof: offset + bytesRead >= before.size, version };
+        state.bytes += bytesRead;
+        if (offset + bytesRead >= before.size) readSessions.delete(session);
+        result = { session, name: path.basename(target), mime: mediaMime(target), data: buffer.subarray(0, bytesRead).toString('base64'), encoding: 'base64', offset, length: bytesRead, total: before.size, eof: offset + bytesRead >= before.size, version };
       } finally { await handle.close(); }
       break;
     }

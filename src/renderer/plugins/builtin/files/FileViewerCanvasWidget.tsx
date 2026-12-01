@@ -1,3 +1,4 @@
+import { remoteFiles } from '../../remote-files';
 // Canvas widget for file viewing — registered as plugin:files:file-viewer.
 // Provides the same file browsing + Monaco editor experience as the
 // built-in canvas FileCanvasView, but delivered through the v0.8 widget API
@@ -155,9 +156,11 @@ export function FileViewerCanvasWidget({ widgetId: _widgetId, api, metadata, onU
 
   const handleSave = useCallback(async (content: string) => {
     // Only save over the file whose content is actually loaded
-    if (!filePath || !fileKey || !activeProject || remote.isRemote || !currentFile || currentFile.error || currentFile.preview) return;
+    if (!filePath || !fileKey || (!activeProject && !remote.isRemote) || !currentFile || currentFile.error || currentFile.preview) return;
     try {
-      if (isAppMode) {
+      if (remote.isRemote && remote.satelliteId && remote.originalProjectId) {
+        await remoteFiles(remote.satelliteId, remote.originalProjectId).writeFile(filePath, content);
+      } else if (isAppMode) {
         await window.clubhouse.file.write(`${rootPath}/${filePath}`, content);
       } else {
         await api.project.writeFile(filePath, content);
@@ -261,7 +264,7 @@ export function FileViewerCanvasWidget({ widgetId: _widgetId, api, metadata, onU
             ))}
           </span>
         )}
-        {remote.isRemote || currentFile?.preview ? (
+        {currentFile?.preview ? (
           <span className="text-xs text-ctp-overlay1 flex-shrink-0 pl-1.5">Read-only</span>
         ) : (
           <span className="flex items-center gap-2 flex-shrink-0 pl-1.5">
@@ -294,7 +297,7 @@ export function FileViewerCanvasWidget({ widgetId: _widgetId, api, metadata, onU
             <ReadOnlyMonacoEditor
               value={fileContent}
               filePath={filePath}
-              readOnly={remote.isRemote || readOnly}
+              readOnly={readOnly}
               onSave={handleSave}
             />
           ) : filePath && currentFile?.error ? (

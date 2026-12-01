@@ -32,7 +32,7 @@ describe('remote project files on temporary fixtures', () => {
     const data = Buffer.from('a💛\n' + 'long line'.repeat(40000));
     await fs.writeFile(path.join(root, 'data'), data);
     const a = await run(root, { op: 'read', path: 'data', length: 3 }, current) as RemoteFileChunk;
-    const b = await run(root, { op: 'read', path: 'data', offset: 3, length: 10, version: a.version }, current) as RemoteFileChunk;
+    const b = await run(root, { op: 'read', path: 'data', offset: 3, length: 10, version: a.version, session: a.session }, current) as RemoteFileChunk;
     expect(Buffer.concat([Buffer.from(a.data, 'base64'), Buffer.from(b.data, 'base64')])).toEqual(data.subarray(0, 13));
     await fs.writeFile(path.join(root, 'data'), Buffer.from([0, 255, 128, 1]));
     await expect(run(root, { op: 'read', path: 'data', version: a.version }, current)).rejects.toThrow('changed');
@@ -65,6 +65,19 @@ describe('remote project files on temporary fixtures', () => {
     expect(await fs.readFile(path.join(root, 'f'), 'utf8')).toBe('old');
     let checks = 0;
     await expect(run(root, { op: 'read', path: 'f' }, async () => { if (++checks === 3) throw new Error('revoked'); })).rejects.toThrow('revoked');
+  });
+  it('refuses oversized edits without changing the existing file', async () => {
+    await fs.writeFile(path.join(root, 'existing'), 'preserve me');
+    await expect(run(root, { op: 'write', path: 'existing', content: 'x'.repeat(512 * 1024 + 1) }, current)).rejects.toThrow('too_large');
+    expect(await fs.readFile(path.join(root, 'existing'), 'utf8')).toBe('preserve me');
+  });
+  it('refuses directories and FIFOs before opening them', async () => {
+    await expect(run(root, { op: 'read', path: '.' }, current)).rejects.toThrow('unsupported');
+    if (process.platform !== 'win32') {
+      const { execFile } = await import('child_process');
+      await new Promise<void>((resolve, reject) => execFile('mkfifo', [path.join(root, 'pipe')], error => error ? reject(error) : resolve()));
+      await expect(run(root, { op: 'read', path: 'pipe' }, current)).rejects.toThrow('unsupported');
+    }
   });
   it('rejects excessive reads and unknown operations explicitly', async () => {
     await fs.writeFile(path.join(root, 'f'), 'x');

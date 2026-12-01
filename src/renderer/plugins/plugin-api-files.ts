@@ -1,6 +1,5 @@
 import { remoteFiles } from './remote-files';
 import type { PluginContext, PluginManifest, FilesAPI, Disposable } from '../../shared/plugin-types';
-import type { FileNode } from '../../shared/types';
 import { hasPermission } from './plugin-api-shared';
 import { rendererLog } from './renderer-logger';
 import { pluginDiagNamespace } from '../../shared/telemetry/diag';
