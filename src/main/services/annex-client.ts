@@ -2980,6 +2980,24 @@ async function satelliteHttpsRequest(
 // pinned routes and commands its phones use (docs/mobile-control-v1.md).
 // ---------------------------------------------------------------------------
 
+/** Project REST routes share pinned direct/reverse HTTP transport, without command allowlist changes. */
+export async function requestProjectManagement(machine: string, operation: import('../../shared/remote-project-management').ProjectManagementOperation, input: Record<string, unknown>): Promise<import('../../shared/remote-project-management').ProjectManagementResult> {
+  const computer = satelliteFor(machine)?.alias ?? machine;
+  const projectId = typeof input.projectId === 'string' ? input.projectId : '';
+  const { projectId: _projectId, ...body } = input;
+  const route = operation === 'add' ? 'add' : `${encodeURIComponent(projectId)}/${operation === 'preview' ? 'close-preview' : operation === 'update' ? 'settings' : operation}`;
+  try {
+    const response = await satelliteJson(machine, operation === 'preview' || operation === 'settings' ? 'GET' : 'POST', `/api/v1/mobile/projects/${route}`, operation === 'preview' || operation === 'settings' ? undefined : body);
+    if (response.status === 404 || response.status === 405) return { status: 'unavailable', computer, message: `Not available on ${computer} (older version).` };
+    const result = response.body as import('../../shared/remote-project-management').ProjectManagementResult;
+    if (result && ['completed', 'queued', 'needs_approval', 'refused', 'indeterminate'].includes(result.status) && typeof result.computer === 'string') return result;
+    return { status: 'refused', computer, message: `The request was refused by ${computer} (HTTP ${response.status}).` };
+  } catch {
+    // telemetry-exempt: no completed result was received; writes are never silently retried.
+    return { status: 'indeterminate', computer, message: `Could not confirm the operation on ${computer}. Reconnect and refresh before retrying.` };
+  }
+}
+
 /** Each connected satellite's command epoch, read from its chat pages or capabilities. */
 const satelliteEpochs = new Map<string, string>();
 

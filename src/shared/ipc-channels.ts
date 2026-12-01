@@ -585,6 +585,7 @@ export const IPC = {
     AGENT_CHANGES: 'annex-client:agent-changes',
     CONTROLLER_CHAT_PAGE: 'annex-client:controller-chat-page',
     CONTROLLER_CHAT_SESSIONS: 'annex-client:controller-chat-sessions',
+    PROJECT_MANAGEMENT: 'annex-client:project-management',
     CHAT_COMMAND: 'annex-client:chat-command',
     RUNTIME_INFO: 'annex-client:runtime-info',
     RUNTIME_SWITCH: 'annex-client:runtime-switch',
