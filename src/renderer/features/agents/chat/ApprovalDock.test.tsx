@@ -16,6 +16,20 @@ const request = (over: Partial<PendingPermission> = {}): PendingPermission => ({
 });
 
 describe('PermissionCard', () => {
+  it('blocks preview approval by click and keyboard until the full request replaces it', () => {
+    const respond = vi.fn(async () => true);
+    const preview = { ...request(), truncated: { originalBytes: 300000 } };
+    const props = { queueSize: 1, agentName: 'a', onRespond: respond };
+    const view = render(<PermissionCard {...props} request={preview} />);
+    expect(screen.getByRole('button', { name: /Allow once/ })).toBeDisabled();
+    fireEvent.keyDown(screen.getByTestId('chat-permission'), { key: '1' });
+    expect(respond).not.toHaveBeenCalled();
+    view.rerender(<PermissionCard {...props} request={request()} />);
+    expect(screen.getByRole('button', { name: /Allow once/ })).toBeEnabled();
+    fireEvent.click(screen.getByRole('button', { name: /Allow once/ }));
+    expect(respond).toHaveBeenCalledWith('r1', 'allow_once');
+  });
+
   it('the pinned card scrolls its request above its options, which sit in a footer of their own (#3606)', () => {
     render(
       <PermissionCard

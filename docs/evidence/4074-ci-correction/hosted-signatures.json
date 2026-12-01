@@ -1,0 +1,54 @@
+{
+  "head": "3d370cbc570877c36f39e40b4adb01660f68fbf4",
+  "checkout": "dd1af0d49513bb2531c92d85397e61ce9b62c600",
+  "identical_tree": "efbf635abe5d417af96b50065c202b8e644de468",
+  "original_shards": [
+    {
+      "log": "/tmp/mini-ci-original-4075-4074/4074-142701210764.plain.txt",
+      "sha256": "7ff135a38263b01c237cc1f80f9f9f40574e32466e228321f9366c0dd386f2be",
+      "failures": [
+        "main  src/main/services/annex-server.test.ts > annex-server > reverse requests over the control connection (#3613 P3) > project catalog Ask keeps one target in the human queue, continues explicitly after normal response completion, and never replays a consumed GET",
+        "main  src/main/services/annex-server.test.ts > annex-server > reverse requests over the control connection (#3613 P3) > GET Git diff envelope real target dispatch preserves the finite boundary at 9437184 bytes",
+        "main  src/main/services/annex-server.test.ts > annex-server > reverse requests over the control connection (#3613 P3) > GET Git diff envelope real target dispatch preserves the finite boundary at 33554432 bytes",
+        "main  src/main/services/annex-server.test.ts > annex-server > reverse requests over the control connection (#3613 P3) > GET Git diff envelope real target dispatch preserves the finite boundary at 33554433 bytes",
+        "main  src/main/services/annex-server.test.ts > annex-server > reverse requests over the control connection (#3613 P3) > P6 bulk reaches real attachment staging and retains the uploader identity for chat.send",
+        "main  src/main/services/annex-server.test.ts > annex-server > reverse requests over the control connection (#3613 P3) > P6 attachment stopped during real staging readdir refuses before write",
+        "main  src/main/services/annex-server.test.ts > annex-server > reverse requests over the control connection (#3613 P3) > P6 attachment replaced during real staging readdir refuses before write",
+        "main  src/main/services/annex-server.test.ts > annex-server > reverse requests over the control connection (#3613 P3) > P6 attachment disposed during real staging readdir refuses before write",
+        "main  src/main/services/annex-server.test.ts > annex-server > reverse requests over the control connection (#3613 P3) > P6 attachment removed during real staging readdir refuses before write",
+        "main  src/main/services/annex-server.test.ts > annex-server > reverse requests over the control connection (#3613 P3) > P6 attachment project-removed during real staging readdir refuses before write",
+        "main  src/main/services/annex-server.test.ts > annex-server > reverse requests over the control connection (#3613 P3) > P6 real file route preserves uncapped text beyond the old control-frame cap"
+      ]
+    },
+    {
+      "log": "/tmp/mini-ci-original-4075-4074/4074-142701210793.plain.txt",
+      "sha256": "db6428e193f1a38378e3f13ec5827e7a5916d1affd6f6a697dee7094a4df87fd",
+      "failures": [
+        "main  src/main/services/clubhouse-mcp/local-wake.test.ts > wake on a local connection (#3215) > still needs the agent.wake grant: Ask first asks, Off refuses"
+      ]
+    },
+    {
+      "log": "/tmp/mini-ci-original-4075-4074/4074-142701210848.plain.txt",
+      "sha256": "baea9cabead53c0524fc2fa43b6800a92b76dd9eb100af06d3e137e963ccfe35",
+      "failures": [
+        "main  src/main/services/clubhouse-mcp/local-wake.test.ts > wake on a local connection (#3215) > still needs the agent.wake grant: Ask first asks, Off refuses"
+      ]
+    },
+    {
+      "log": "/tmp/mini-ci-original-4075-4074/4074-142701210907.plain.txt",
+      "sha256": "f5063749492cb3a17b4e5a783a16f55b10b03ee1b95414089e3c36795fe243a0",
+      "failures": [
+        "main  src/main/services/annex-server.test.ts > annex-server > reverse requests over the control connection (#3613 P3) > GET Git diff envelope real target dispatch preserves the finite boundary at 9437184 bytes",
+        "main  src/main/services/annex-server.test.ts > annex-server > reverse requests over the control connection (#3613 P3) > GET Git diff envelope real target dispatch preserves the finite boundary at 33554432 bytes",
+        "main  src/main/services/annex-server.test.ts > annex-server > reverse requests over the control connection (#3613 P3) > GET Git diff envelope real target dispatch preserves the finite boundary at 33554433 bytes",
+        "main  src/main/services/annex-server.test.ts > annex-server > reverse requests over the control connection (#3613 P3) > P6 bulk reaches real attachment staging and retains the uploader identity for chat.send",
+        "main  src/main/services/annex-server.test.ts > annex-server > reverse requests over the control connection (#3613 P3) > P6 attachment stopped during real staging readdir refuses before write",
+        "main  src/main/services/annex-server.test.ts > annex-server > reverse requests over the control connection (#3613 P3) > P6 attachment replaced during real staging readdir refuses before write",
+        "main  src/main/services/annex-server.test.ts > annex-server > reverse requests over the control connection (#3613 P3) > P6 attachment disposed during real staging readdir refuses before write",
+        "main  src/main/services/annex-server.test.ts > annex-server > reverse requests over the control connection (#3613 P3) > P6 attachment removed during real staging readdir refuses before write",
+        "main  src/main/services/annex-server.test.ts > annex-server > reverse requests over the control connection (#3613 P3) > P6 attachment project-removed during real staging readdir refuses before write",
+        "main  src/main/services/annex-server.test.ts > annex-server > reverse requests over the control connection (#3613 P3) > P6 real file route preserves uncapped text beyond the old control-frame cap"
+      ]
+    }
+  ]
+}

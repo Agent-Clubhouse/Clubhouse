@@ -46,7 +46,7 @@ A 404 means unsupported: do not send mobile commands. Gate durable-agent creatio
 - `chat.send`: `{agentId, sessionId, text, delivery?, attachmentIds?}`; delivery `auto|prompt|steer|queued` (default auto). `attachmentIds` (1–10 distinct ids from the upload route below) sends images; `text` may then be `""` for an image-only message. See [Image attachments](#image-attachments).
 - `chat.queue.remove`: `{agentId, sessionId, messageIds:["id"]}`; removes only messages still held in the runtime queue, returns `{removed:["id"]}`. A native-provider queue may return no removed IDs.
 - `chat.interrupt`: `{agentId, sessionId}`; cancels the turn and keeps the session.
-- `chat.permission`: `{agentId, sessionId, requestId, optionId, reviewedDigest?}`; exact pending option required. `reviewedDigest` approves a request sent only as a preview, after fetching it whole (see "Large permission requests"). Any offered option, persistent ones (`allow_session`, `allow_always`, `reject_always`) included, is answered as the desktop's approval dock answers it, when capabilities have `permissions.persistentApprovals`. Older desktops refuse persistent options with 403 `persistent_approval_not_supported`.
+- `chat.permission`: `{agentId, sessionId, requestId, optionId, reviewedDigest?, extras?}`; exact pending option required. `reviewedDigest` approves a request sent only as a preview, after fetching it whole (see "Large permission requests"). Any offered option, persistent ones (`allow_session`, `allow_always`, `reject_always`) included, is answered as the desktop's approval dock answers it, when capabilities have `permissions.persistentApprovals`. Older desktops refuse persistent options with 403 `persistent_approval_not_supported`.
 - `chat.question`: `{agentId, sessionId, requestId, answers}`; question-ID to string/string-array map. Send each key exactly as the question's `id`, with no trimming or normalizing: a Claude question's `id` is its full text. Up to 100 keys, each key and answer string 1 to 65536 UTF-16 code units (an emoji is two), and up to 100 strings in an array. Older desktops refuse a key over 256 with 400 `invalid_command`.
 
   The whole request also has to fit the route's 1 MiB (1048576 bytes) limit, measured as UTF-8 JSON. Over it, the desktop [refuses it with 413 `too_large`](#oversized-commands). One key at the limit always fits, but a request can only hold so many: 15 of ASCII text, 7 of emoji, 5 of three-byte text such as CJK, or 2 when every character is escaped as `\uXXXX`. Answers count toward the same limit.
@@ -1756,6 +1756,31 @@ atomic replacement. Another computer's selected settings are never written to
 this computer's local stores. A missing reply has an uncertain outcome: GET once
 to read back, and never resubmit the mutation automatically.
 
+Errors before a completed operation are HTTP 400 `invalid_settings`, HTTP 403
+`authorization_changed`, HTTP 409 `settings_changed`, `settings_unreadable` or
+`setting_unavailable`, and HTTP 500 `settings_write_failed` for an unconfirmed
+failure. Each retains the ordinary host validation and consent gates. When a
+completed operation loses its original pairing, server generation or request
+connection before its reply, the host returns HTTP 409
+`{error:"settings_committed_connection_changed", committed:true}` if it can still
+reply. This body contains no settings catalog. The change and its runtime effects
+stand; perform a GET when reachable to inspect the current state, never retry the
+mutation automatically. A closed transport can lose any reply, so a missing reply
+still proves neither success nor refusal.
+
+Local and remote Annex changes share the same queue, including their runtime
+reconciliation; the preceding state is captured only when a change enters that
+queue. A queued remote change must still pass its original revision and pairing
+checks at persistence. Annex reset/disconnect and the existing verified
+scope-change path join the same queue.
+
+Newer hosts may add catalog keys. Desktop clients discard unknown rows, retaining
+validated known rows and the legacy rich-content view; malformed known rows or
+out-of-bounds result/runtime metadata still refuse the read. Each GET shares one
+read of its persisted primary sources and encrypted recipient file, while every
+commit fence uses a fresh read. Flag rows state when existing host views may need
+reopening or restart to reflect a saved remote choice.
+
 The catalog includes the local Chat/rich-content/layout/gradient controls,
 locally offered experimental flags (only when this host build is eligible),
 the local composite Annex Network switch, scope/handoff switches and editable name,
@@ -1815,7 +1840,7 @@ The defaults patch accepts environment `agentDefaults` (`sourceControlProvider`,
 
 An operation ID is a caller-chosen stable alphanumeric/underscore/hyphen identifier, at most 100 characters. Retry the identical request after approval; the host binds consent to the authenticated device, exact request, preview and current grants. A changed preview requires review again. Completed receipts are retained in memory for up to 24 hours (bounded to 1,000); reconnect/restart never authorizes an automatic write retry.
 
-Responses name `computer` and report `completed`, `needs_approval`, `queued`, `refused` or `indeterminate`. HTTP 202 means awaiting human approval, not completion. Only existing human `grant.answer` clicks answer these requests. The receiver's project grants remain authoritative; force always requires the displayed risk warning. Closing uses registration removal only, leaves files and agents untouched, and refuses running agents. Settings cover project name, color, icon and CLI only; `icon` is a PNG/JPEG/WebP data URL or null to clear, and `orchestrator: null` restores the default.
+Responses name `computer` and report `completed`, `needs_approval`, `queued`, `refused` or `indeterminate`. HTTP 202 means awaiting human approval, not completion. Reviews are app-owned Needs you requests, including on empty hosts with the Dispatcher off. They have a separate bounded pending owner, are not withdrawn with a Dispatcher, and never tell an agent to repeat a call it did not make. Only existing human `grant.answer` clicks answer these requests. The receiver's project grants remain authoritative; force always requires the displayed risk warning. Closing uses registration removal only, leaves files and agents untouched, and refuses running agents. Settings cover project name, color, icon and CLI only; `icon` is a PNG/JPEG/WebP data URL or null to clear, and `orchestrator: null` restores the default. Icon files are limited to 700 KiB in the desktop dialog, with a matching bounded data-URL limit on the host, leaving room for base64 and the other fields within the 1 MiB request cap. An empty or whitespace-only display name clears the override through the same local project-store behavior. Folder paths retain literal leading/trailing spaces.
 
 On a host with no registered project and the Dispatcher off, the review is queued but has no Needs you placement until app-owned placement lands (#3990). The request remains stored and is never answered implicitly. A host missing these routes returns 404/405; desktop clients show “not available on <computer> (older version)”. See `test/fixtures/annex-mobile/project-management-v1.json` for Go response examples.
 
@@ -1828,3 +1853,29 @@ Grant rows carry the host's complete `importReview`, `agentReview` and any addit
 `helperRequests.followUps` advertises `recheck` and `sleep`. Dispose rows offer `followUps: ["recheck"]` when checks failed or `["sleep"]` when the helper is running with readable checks. A human sends `helper.approve` with the current `requestId` and `followUp`. Check again rotates the request ID after fresh checks; Just sleep claims the current request before stopping the helper and keeps its files. Neither action deletes files. See `helper-follow-ups.json` and `reviewed-grant-answers.json` in the mobile fixtures. Phone rendering is in Clubhouse Go; runtime acceptance with two desktops and a phone is deferred.
 
 Recipient-side Ask first uses `authorizeRemoteGrant(input)` in `remote-grant-approval.ts`. Inputs are the authenticated `callerAddress` and `machine`, recipient `{agentId, projectPath}` (or both `__app__`), `action`, host-resolved concrete `target`, `toolName`, exact `args`, review `details`, and `assertAuthorized()`. An optional `requestId` identifies an exact retry. It returns `allow`, `needs_approval` with request ID/expiry, or `refused` with code/reason immediately, without awaiting a human. Callers keep the exact operation pending and retry after the ordinary human answer. Existing host grants stay authoritative and one-shot approvals retain their exact context. RemoteCreateRequest carries an author set by main: person only at the human IPC boundary, or agent with its caller address at the MCP boundary. A person's request uses the normal host create path without extra consent. An agent request uses the destination host's grants and ordinary Ask first through authorizeRemoteGrant. An older request with no author retains the host approval, including when the Dispatcher is off. Pending quotas are per authenticated caller, separately from app-owned UI placement.
+
+### Complete native permission prompts and response extras (#2396)
+
+A truncated hook/PTY permission prompt can be fetched whole with authenticated
+`GET /api/v1/agents/:agentId/permissions/:requestId`. The response is
+`{version:1, request, digest}` with `Cache-Control: no-store`, bounded to the same
+32 MiB limit as full chat events. Render the complete `request.toolInput` before
+enabling Allow, then include `reviewedDigest: digest` in the existing
+`POST /api/v1/agents/:agentId/permission-response` body. The host checks the
+fetching principal, current epoch, current request and exact digest. A preview
+alone cannot approve a truncated request. Deny remains available. These reads
+and human UI answers use the existing pairing and answer authorization.
+
+`chat.permission.extras` optionally carries `{message?: string, updatedInput?: {plan: string}}`.
+Send `message` only with a deny option when live `capabilities.permissionExtras.denyMessage`
+is true, and `updatedInput` only with an allow option when
+`capabilities.permissionExtras.updatedInput` is true and the pending tool is `ExitPlanMode`.
+Only a nonempty plan string of at most 262144 JavaScript characters is accepted;
+no other updated input keys or tool kinds are allowed. The host rebuilds the
+input from the reviewed original using `editedPlanInput`, replacing only `plan`.
+Feedback is trimmed and limited to 16384 JavaScript characters. The host refuses unsupported
+extras with `permission_extra_not_supported` instead of silently dropping them.
+The existing command body limit applies. A lost claim or already answered
+request returns `pending_request_not_found`, never `answered: true`.
+Stopping the Annex transport preserves pending permissions; the owner runtime,
+human answer or original timeout ends them.

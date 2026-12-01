@@ -1,3 +1,4 @@
+import { createAnnexSettingsWriteQueue } from '../services/annex-settings-write-queue';
 import { setRemoteAnnexSettingsHost } from '../services/remote-app-settings-host';
 import type { SettingsCommitPrecondition } from '../services/settings-store';
 import { createGrantRelay } from '../services/remote-grant-relay';
@@ -78,6 +79,7 @@ function assertNetworkSettingsReady(settings: AnnexSettings): void {
 }
 
 export function registerAnnexHandlers(): void {
+  const settingsWrites = createAnnexSettingsWriteQueue({ read: annexSettings.getSettings, save: annexSettings.saveSettings, apply: applyNetworkSettings });
   const approvalRelay = createGrantRelay(() => annexClient.getSatellites() ?? [], answerFollowerApproval);
   setGrantRequestRelay(approvalRelay);
   let previousRemoteApprovals = JSON.stringify(approvalRelay.list());
@@ -88,7 +90,7 @@ export function registerAnnexHandlers(): void {
     annexServer.broadcastSnapshotRefresh();
   });
   setAnnexNetworkToolHost({
-    applyLoopbackOnly: async (value, assertAuthorized) => {
+    applyLoopbackOnly: (value, assertAuthorized) => settingsWrites.run(async () => {
       const previous = annexSettings.getSettings();
       const settings = await annexSettings.updateSettings((current) => {
         assertAuthorized();
@@ -136,7 +138,7 @@ export function registerAnnexHandlers(): void {
         broadcastStatusChanged();
         throw new Error('The Annex change failed to start its secure listeners. The previous setting and secure runtime were restored; no change was confirmed.');
       }
-    },
+    }),
   });
   // See devices and Manage devices (#3068): what the agent tools act through.
   setDeviceToolHost({
@@ -195,21 +197,13 @@ export function registerAnnexHandlers(): void {
     return annexSettings.getSettings();
   });
 
-  let settingsWrites: Promise<void> = Promise.resolve();
   ipcMain.handle(IPC.ANNEX.SAVE_SETTINGS, withValidatedArgs(
     [objectArg<AnnexSettings>()],
     (_event, settings) => {
       const requested = structuredClone(settings);
-      const apply = async () => {
-        const previous = annexSettings.getSettings();
-        await annexSettings.saveSettings(requested);
-        settingsChanged('annex');
-        applyNetworkSettings(requested, previous);
-      };
-      const saved = settingsWrites.then(apply, apply);
-      settingsWrites = saved;
-      return saved;
-  }));
+      return settingsWrites.save(() => requested).then(() => {});
+    },
+  ));
 
   ipcMain.handle(IPC.ANNEX.GET_STATUS, () => {
     annexPeers.retryPeerStoreAfterRepair();
@@ -269,15 +263,15 @@ export function registerAnnexHandlers(): void {
     },
   ));
 
-  ipcMain.handle(IPC.ANNEX.DISABLE_AND_DISCONNECT, async () => {
+  ipcMain.handle(IPC.ANNEX.DISABLE_AND_DISCONNECT, () => settingsWrites.run(async () => {
     annexServer.stop();
     annexClient.stopClient();
     await annexSettings.saveSettings({ ...annexSettings.getSettings(), enableServer: false, enableClient: false });
     broadcastStatusChanged();
-  });
+  }));
 
   // Purge all server-side annex config: stop server, delete identity, TLS cert, peers, reset settings
-  const resetAnnexConfig = async (precondition?: SettingsCommitPrecondition) => {
+  const resetAnnexConfig = (precondition?: SettingsCommitPrecondition) => settingsWrites.run(async () => {
     appLog('core:annex', 'info', 'Purging all Annex server configuration');
 
     // Reset settings to defaults (disabled)
@@ -305,8 +299,8 @@ export function registerAnnexHandlers(): void {
     broadcastStatusChanged();
     broadcastPeersChanged();
     appLog('core:annex', 'info', 'Annex server configuration purged');
-  };
-  setRemoteAnnexSettingsHost({ apply: applyNetworkSettings, reset: resetAnnexConfig, serverListening: () => { const status = annexServer.getStatus(); return !!(status.tlsEnabled && status.port); } });
+  });
+  setRemoteAnnexSettingsHost({ save: settingsWrites.save, reset: resetAnnexConfig, serverListening: () => { const status = annexServer.getStatus(); return !!(status.tlsEnabled && status.port); } });
   ipcMain.handle(IPC.ANNEX.PURGE_SERVER_CONFIG, () => resetAnnexConfig());
 }
 

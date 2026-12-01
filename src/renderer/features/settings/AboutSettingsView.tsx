@@ -1,4 +1,5 @@
 import { RemoteAppSettingsPanel } from './RemoteAppSettingsPanel';
+import { RemoteFolderSettings } from './RemoteFolderSettings';
 import { RemoteHostAvailabilityPanel } from './RemoteHostAvailabilityPanel';
 import { RemoteStartupStatusPanel } from './RemoteStartupStatusPanel';
 import { RecoveredPatchesSection } from './RecoveredPatchesSection';
@@ -94,6 +95,7 @@ export function AboutSettingsView() {
 
         <CliInstallField />
         <RemoteAppSettingsPanel />
+        <RemoteFolderSettings />
         <RemoteHostAvailabilityPanel />
         <RemoteStartupStatusPanel />
         <RecoveredPatchesSection />

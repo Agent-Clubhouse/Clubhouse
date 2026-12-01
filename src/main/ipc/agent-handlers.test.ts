@@ -1,3 +1,5 @@
+import { AgentResumeError, AgentTransitionError } from '../services/agent-transition';
+import { runtimeSwitchErrorDetails } from '../services/agent-runtime-switch-errors';
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
 import { setProducingRuntime } from '../telemetry/__test-utils__/producing-runtime';
 import { errorTypeOf, type Classification, type TelemetryRuntime } from '../telemetry/types';
@@ -210,6 +212,14 @@ describe('agent-handlers', () => {
     vi.mocked(projectStore.list).mockResolvedValueOnce([{ id: 'p', name: 'Project', path: '/project' }]);
     vi.mocked(switchDurableAgentRuntime).mockRejectedValueOnce(new Error('Stop refused'));
     await expect(handlers.get(IPC.AGENT.SWITCH_RUNTIME)!({}, 'p', 'a', 'chat')).rejects.toThrow('Stop refused');
+    expect(broadcastSnapshotRefresh).not.toHaveBeenCalled();
+  });
+
+  it.each([new AgentTransitionError(), new AgentResumeError('resume_unverified'), new AgentResumeError('resume_failed')])('SWITCH_RUNTIME preserves the translated $code message without a success refresh', async (cause) => {
+    vi.mocked(projectStore.list).mockResolvedValueOnce([{ id: 'p', name: 'Project', path: '/project' }]);
+    const detail = runtimeSwitchErrorDetails(cause)!;
+    vi.mocked(switchDurableAgentRuntime).mockRejectedValueOnce(Object.assign(new Error(detail.message), { code: detail.code }));
+    await expect(handlers.get(IPC.AGENT.SWITCH_RUNTIME)!({}, 'p', 'a', 'chat')).rejects.toThrow(detail.message);
     expect(broadcastSnapshotRefresh).not.toHaveBeenCalled();
   });
 

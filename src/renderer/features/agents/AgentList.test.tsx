@@ -1,6 +1,7 @@
 import { render, screen, fireEvent, act, renderHook, within, waitFor } from '@testing-library/react';
 import { memo } from 'react';
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
+import { useRemoteProjectStore } from '../../stores/remoteProjectStore';
 import { useAgentStore } from '../../stores/agentStore';
 import { useProjectStore } from '../../stores/projectStore';
 import { useOrchestratorStore } from '../../stores/orchestratorStore';
@@ -22,7 +23,7 @@ vi.mock('./AgentListItem', () => {
     isThinkingCaptures.push(props.isThinking);
     itemRenderCounts[props.agent.id] = (itemRenderCounts[props.agent.id] ?? 0) + 1;
     return (
-      <div data-testid={`agent-item-${props.agent.id}`} data-thinking={props.isThinking} data-indent={props.indent} data-nested={props.isNested ? 'true' : undefined} data-rollup={props.helperRollup ? JSON.stringify(props.helperRollup) : undefined}>{props.agent.name}{withQuickChildButton && <button data-testid={`quick-child-${props.agent.id}`} onClick={() => props.onSpawnQuickChild?.(props.agent.id)}>Quick child</button>}</div>
+      <div data-testid={`agent-item-${props.agent.id}`} data-thinking={props.isThinking} data-indent={props.indent} data-nested={props.isNested ? 'true' : undefined} data-rollup={props.helperRollup ? JSON.stringify(props.helperRollup) : undefined}>{props.agent.name}{withQuickChildButton && props.onSpawnQuickChild && <button data-testid={`quick-child-${props.agent.id}`} onClick={() => props.onSpawnQuickChild?.(props.agent.id)}>Quick child</button>}</div>
     );
   };
   const MemoizedAgentListItem = memo(renderItem);
@@ -72,6 +73,7 @@ const defaultAgent: Agent = {
 };
 
 function resetStores() {
+  useRemoteProjectStore.setState({ remoteAgents: {}, satelliteProjects: {} });
   Object.keys(itemRenderCounts).forEach((key) => delete itemRenderCounts[key]);
   useAgentStore.setState({
     agents: { [defaultAgent.id]: defaultAgent },
@@ -189,6 +191,63 @@ describe('AgentList dropdown', () => {
     expect(createDurableSpy).toHaveBeenCalledWith(
       '/project', 'new-durable', 'indigo', undefined, false, 'claude-code', 'auto_edit', undefined,
     );
+  });
+
+  describe('classic remote creation guard (ACT-14)', () => {
+    const projectId = 'remote||sat||project';
+    const agentId = 'remote||sat||parent';
+    function selectRemote(withHelper = false) {
+      const parent: Agent = { ...defaultAgent, id: agentId, projectId };
+      const helper: Agent = { ...parent, id: 'remote||sat||helper', parentAgentId: agentId };
+      useRemoteProjectStore.setState({
+        satelliteProjects: { sat: [{ id: projectId, name: 'Host project', path: '/host/only', remote: true, satelliteId: 'sat', satelliteName: 'Host' }] },
+        remoteAgents: { [agentId]: parent, ...(withHelper ? { [helper.id]: helper } : {}) },
+      });
+      useProjectStore.setState({ activeProjectId: projectId });
+    }
+    beforeEach(() => { withQuickChildButton = true; });
+    afterEach(() => { withQuickChildButton = false; });
+
+    it.each([false, true])('offers no local creation or quick-child action for remote rows (folded=%s)', async (folded) => {
+      selectRemote(folded);
+      render(<AgentList />);
+      if (folded) act(() => useChromeStore.setState({ collapsedAgentIds: [agentId] }));
+      expect(screen.getByTestId(`agent-item-${agentId}`)).toBeInTheDocument();
+      expect(screen.queryByText('+ Agent')).not.toBeInTheDocument();
+      expect(screen.queryByText('Quick Agent')).not.toBeInTheDocument();
+      expect(screen.queryByTestId(`quick-child-${agentId}`)).not.toBeInTheDocument();
+      expect(screen.queryByPlaceholderText('What should this quick agent do?')).not.toBeInTheDocument();
+      expect(useAgentStore.getState().loadDurableAgents).not.toHaveBeenCalled();
+      expect(useAgentStore.getState().spawnQuickAgent).not.toHaveBeenCalled();
+    });
+
+    it('hides a pending local mission when switching remote and retains it for the local project', async () => {
+      window.clubhouse.agent.getDurableConfig = vi.fn().mockResolvedValue(null);
+      render(<AgentList />);
+      fireEvent.click(screen.getByTestId('quick-child-agent-1'));
+      const input = screen.getByPlaceholderText('What should this quick agent do?');
+      fireEvent.change(input, { target: { value: 'Keep the local task' } });
+      await waitFor(() => expect(window.clubhouse.agent.getDurableConfig).toHaveBeenCalled());
+      vi.mocked(window.clubhouse.agent.getDurableConfig).mockClear();
+      act(() => selectRemote());
+      expect(screen.queryByPlaceholderText('What should this quick agent do?')).not.toBeInTheDocument();
+      expect(window.clubhouse.agent.getDurableConfig).not.toHaveBeenCalled();
+      expect(useAgentStore.getState().spawnQuickAgent).not.toHaveBeenCalled();
+      act(() => useProjectStore.setState({ activeProjectId: 'proj-1' }));
+      const restored = screen.getByPlaceholderText('What should this quick agent do?');
+      expect(restored).toHaveValue('Keep the local task');
+      await act(async () => { fireEvent.keyDown(restored, { key: 'Enter' }); });
+      expect(vi.mocked(useAgentStore.getState().spawnQuickAgent).mock.calls[0].slice(0, 6)).toEqual(['proj-1', '/project', 'Keep the local task', 'default', 'agent-1', undefined]);
+    });
+
+    it('hides an already open local Add Agent form while a remote project is selected', () => {
+      render(<AgentList />);
+      fireEvent.click(screen.getByText('+ Agent'));
+      expect(screen.getByTestId('add-agent-dialog')).toBeInTheDocument();
+      act(() => selectRemote());
+      expect(screen.queryByTestId('add-agent-dialog')).not.toBeInTheDocument();
+      expect(useAgentStore.getState().spawnQuickAgent).not.toHaveBeenCalled();
+    });
   });
 
   describe('the quick agent form (#2761)', () => {
