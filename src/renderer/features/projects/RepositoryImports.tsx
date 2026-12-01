@@ -77,7 +77,7 @@ export function RepositoryImports() {
             {r.projectId && <Button onClick={() => { useProjectStore.getState().setActiveProject(r.projectId ?? null); setOpen(false); }}>Open existing project</Button>}
             {r.projectId && !r.agentCreation && dispatcher && <Button onClick={() => { setOpen(false); openDispatcher(); }}>Choose agent with Dispatcher</Button>}
           </div>
-          {r.projectId && !r.agentCreation && <p className="text-xs">Ask for a template, CLI/model, access, Free Agent Mode, orchestration and connection choices. Approve the exact creation in Needs you. Create only leaves it asleep; starting it is a separate requested and authorized action.</p>}
+          {r.projectId && !r.agentCreation && <p className="text-xs">Ask for a template, CLI/model, access, orchestration and connection choices. Approve the exact creation in Needs you. Create only leaves it asleep; starting it is a separate requested and authorized action.</p>}
         </div>)}
       </div>
     </Modal>

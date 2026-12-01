@@ -11,7 +11,7 @@ Clubhouse enforces a permission system that controls what each plugin can access
 | **git** | Git status, log, branches, diffs |
 | **terminal** | Spawn and control shell sessions |
 | **agents** | List, run, stop, resume, and monitor agents |
-| **agents.free-agent-mode** | Start agents above Ask first, at Auto or Full access (elevated, requires `agents`) |
+| **agents.free-agent-mode** | Start agents above Ask first, at Auto-accept edits, Auto or Full access (elevated, requires `agents`) |
 | **notifications** | Show notices, errors, confirmations, input prompts, open URLs |
 | **storage** | Persistent data storage (project, project-local, global scopes) |
 | **navigation** | Focus agents, switch Explorer tabs programmatically |
