@@ -629,6 +629,7 @@ export const IPC = {
     HOST_AVAILABILITY: 'annex-client:host-availability',
     AGENT_HELPER_TEMPLATE: 'annex-client:agent-helper-template',
     AGENT_ICON: 'annex-client:agent-icon',
+    CHECKPOINT_OPERATION: 'annex-client:checkpoint-operation',
     FOLDER_SETTINGS: 'annex-client:folder-settings',
     STARTUP_STATUS: 'annex-client:startup-status',
     RELATIONSHIP_VIEW: 'annex-client:relationship-view',

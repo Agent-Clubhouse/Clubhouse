@@ -1,3 +1,4 @@
+import { CHECKPOINT_ERROR_PREFIX, CHECKPOINT_LIMITS, isCheckpointView, isCheckpointAdmission, isCheckpointReceipt, sameCheckpointTarget, type CheckpointTarget, type CheckpointChange } from '../../shared/remote-checkpoint-operation';
 import { isAgentSessionResumeResult, type AgentSessionResumeResult } from '../../shared/agent-session-resume';
 import { UPDATE_RECOVERY_PATH, isUpdateRecovery, isUpdateRecoveryAction, type UpdateRecovery, type UpdateRecoveryAction } from '../../shared/annex-update-recovery';
 import { OPERATION_REFUSAL_HEADER } from '../../shared/operation-receipt';
@@ -4517,6 +4518,29 @@ async function submitHostOperation(host: string, prefix: string, route: string, 
     || !(same as (a: unknown, b: unknown) => boolean)(lease.subject, subject) || lease.expires <= performance.now() || !lease.current()) throw new Error(`${prefix}_transport_retired`);
   lease.used = true; // Even a lost result permits only a GET, never a second POST from this admission.
   return hostOperationRequest(host, prefix, route, HOST_OPERATION_LIMITS.responseBytes, { operation: commit.operation, admission: commit.admission });
+}
+
+export async function requestCheckpoint(host: string, target: CheckpointTarget) {
+  const result = await hostOperationRequest(host, CHECKPOINT_ERROR_PREFIX, `projects/${encodeURIComponent(target.projectId)}/agents/${encodeURIComponent(target.agentId)}/checkpoints`, CHECKPOINT_LIMITS.responseBytes);
+  if (!isCheckpointView(result, target)) throw new Error(`${CHECKPOINT_ERROR_PREFIX}_invalid_response`);
+  return result;
+}
+export async function reviewCheckpoint(host: string, change: CheckpointChange) {
+  const { target, ...body } = change;
+  const result = await reviewHostOperation(host, CHECKPOINT_ERROR_PREFIX, `projects/${encodeURIComponent(target.projectId)}/agents/${encodeURIComponent(target.agentId)}/checkpoints/reviews`, target, body,
+    CHECKPOINT_LIMITS.responseBytes, (v): v is { operation: string; admission: string } => isCheckpointAdmission(v, change));
+  if (!isCheckpointAdmission(result, change)) throw new Error(`${CHECKPOINT_ERROR_PREFIX}_invalid_response`);
+  return result;
+}
+export async function submitCheckpoint(host: string, target: CheckpointTarget, commit: { operation: string; admission: string }) {
+  const result = await submitHostOperation(host, CHECKPOINT_ERROR_PREFIX, 'checkpoint/operations', target, sameCheckpointTarget, commit);
+  if (!isCheckpointReceipt(result, target, commit.operation)) throw new Error(`${CHECKPOINT_ERROR_PREFIX}_invalid_response`);
+  return result;
+}
+export async function requestCheckpointOutcome(host: string, target: CheckpointTarget, operation: string) {
+  const result = await hostOperationRequest(host, CHECKPOINT_ERROR_PREFIX, `checkpoint/operations/${encodeURIComponent(operation)}`, CHECKPOINT_LIMITS.responseBytes);
+  if (!isCheckpointReceipt(result, target, operation)) throw new Error(`${CHECKPOINT_ERROR_PREFIX}_invalid_response`);
+  return result;
 }
 
 export async function requestAgentIcon(host: string, target: AgentIconTarget) {
