@@ -172,6 +172,7 @@ async function ensureDebuggerAttached(wc: Electron.WebContents): Promise<void> {
     await wc.debugger.sendCommand('Runtime.enable');
     await wc.debugger.sendCommand('DOM.enable');
   } catch (err) {
+    try { wc.debugger.detach(); } catch { /* already detached */ }
     attachedDebuggers.delete(wcId);
     executionContexts.delete(wcId);
     appLog('core:mcp', 'error', 'Failed to attach debugger', {
@@ -462,21 +463,28 @@ export function registerBrowserTools(): void {
           callbacks.add(invalidate);
           pendingEvaluations.set(targetId, callbacks);
           const checkContext = () => { if (!current()) invalidate(); };
-          wc.on('did-start-navigation', invalidate);
+          const checkRuntimeContext = (_event: unknown, method: string) => {
+            if (method === 'Runtime.executionContextCreated' || method === 'Runtime.executionContextDestroyed'
+              || method === 'Runtime.executionContextsCleared') checkContext();
+          };
+          const navigationStarted = (event: Electron.Event & { isMainFrame?: boolean }, _url?: string, _isInPlace?: boolean, legacyIsMainFrame?: boolean) => {
+            if ((event.isMainFrame ?? legacyIsMainFrame) === true) invalidate();
+          };
+          wc.on('did-start-navigation', navigationStarted);
           wc.on('destroyed', invalidate);
           wc.on('render-process-gone', invalidate);
           wc.debugger.on('detach', invalidate);
-          wc.debugger.on('message', checkContext);
+          wc.debugger.on('message', checkRuntimeContext);
           const stopBinding = bindingManager.onChange(checkContext);
           const stopCaller = agentRegistry.onAuthChange(checkContext);
           return () => {
             callbacks.delete(invalidate);
             if (!callbacks.size) pendingEvaluations.delete(targetId);
-            wc.removeListener('did-start-navigation', invalidate);
+            wc.removeListener('did-start-navigation', navigationStarted);
             wc.removeListener('destroyed', invalidate);
             wc.removeListener('render-process-gone', invalidate);
             wc.debugger.removeListener('detach', invalidate);
-            wc.debugger.removeListener('message', checkContext);
+            wc.debugger.removeListener('message', checkRuntimeContext);
             stopBinding();
             stopCaller();
           };

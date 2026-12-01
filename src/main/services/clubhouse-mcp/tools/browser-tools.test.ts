@@ -69,6 +69,7 @@ import {
 import { getScopedToolList, callTool, _resetForTesting as resetTools } from '../tool-registry';
 import { bindingManager } from '../binding-manager';
 import { mcpAdapter } from '../mcp-adapter';
+import { _resetGrantRequestsForTesting, listGrantRequests } from '../../grant-requests';
 
 function getMockWc() {
   return (webContents.fromId as any)(42);
@@ -82,6 +83,7 @@ describe('BrowserTools', () => {
   beforeEach(() => {
     resetTools();
     resetBrowserTools();
+    _resetGrantRequestsForTesting();
     mcpAdapter._resetForTesting();
     bindingManager._resetForTesting();
 
@@ -457,6 +459,65 @@ describe('BrowserTools', () => {
   });
 
   describe('evaluate', () => {
+    it.each(['details', 'legacy'])('keeps an approval pending for subframe navigation (%s event), then withdraws for the main frame', async (shape) => {
+      const approvals = await vi.importActual<typeof import('../../browser-evaluate-approval')>('../../browser-evaluate-approval');
+      vi.mocked(requestBrowserEvaluateApproval).mockImplementation(approvals.requestBrowserEvaluateApproval);
+      const evaluation = callTool('agent-1', 'browser__widget_1__evaluate', { expression: 'document.cookie' });
+      await vi.waitFor(() => expect(listGrantRequests()).toHaveLength(1));
+      const requestId = listGrantRequests()[0].requestId;
+      const navigation = getMockWc().on.mock.calls.find(([event]: [string]) => event === 'did-start-navigation')[1];
+
+      if (shape === 'details') navigation({ isMainFrame: false }, 'https://ads.example/', false, true);
+      else navigation({}, 'https://ads.example/', false, false);
+      expect(listGrantRequests().map((r) => r.requestId)).toEqual([requestId]);
+      expect(getMockDebugger().sendCommand).not.toHaveBeenCalledWith('Runtime.evaluate', expect.anything());
+
+      if (shape === 'details') navigation({ isMainFrame: true });
+      else navigation({}, 'https://example.com/next', false, true);
+      expect(listGrantRequests()).toEqual([]);
+      expect(await evaluation).toMatchObject({ isError: true, content: [{ type: 'text', text: expect.stringContaining('withdrawn') }] });
+    });
+
+    it('checks the held request only for execution-context CDP events', async () => {
+      const approvals = await vi.importActual<typeof import('../../browser-evaluate-approval')>('../../browser-evaluate-approval');
+      vi.mocked(requestBrowserEvaluateApproval).mockImplementation(approvals.requestBrowserEvaluateApproval);
+      const evaluation = callTool('agent-1', 'browser__widget_1__evaluate', { expression: 'document.cookie' });
+      await vi.waitFor(() => expect(listGrantRequests()).toHaveLength(1));
+      const messages = getMockDebugger().on.mock.calls.filter(([event]: [string]) => event === 'message').map(([, listener]: [string, (...args: unknown[]) => void]) => listener);
+      const emit = (method: string, params: Record<string, unknown> = {}) => messages.forEach((listener: (...args: unknown[]) => void) => listener({}, method, params));
+      vi.mocked(agentRegistry.get).mockClear();
+      for (const method of ['Runtime.consoleAPICalled', 'Network.requestWillBeSent', 'DOM.documentUpdated']) emit(method);
+      expect(agentRegistry.get).not.toHaveBeenCalled();
+      expect(listGrantRequests()).toHaveLength(1);
+
+      emit('Runtime.executionContextCreated', { context: { id: 2, uniqueId: 'subframe-world', auxData: { isDefault: true, frameId: 'iframe' } } });
+      expect(agentRegistry.get).toHaveBeenCalled();
+      expect(listGrantRequests()).toHaveLength(1);
+      emit('Runtime.executionContextsCleared');
+      expect(listGrantRequests()).toEqual([]);
+      expect(await evaluation).toMatchObject({ isError: true });
+    });
+
+    it('detaches after Runtime.enable fails so a later call can attach again', async () => {
+      const debuggerApi = getMockDebugger();
+      let attached = false;
+      debuggerApi.attach.mockImplementation(() => {
+        if (attached) throw new Error('already attached');
+        attached = true;
+      });
+      debuggerApi.detach.mockImplementation(() => { attached = false; });
+      debuggerApi.sendCommand.mockRejectedValueOnce(new Error('Runtime.enable failed'));
+
+      const failed = await callTool('agent-1', 'browser__widget_1__evaluate', { expression: 'document.title' });
+      expect(failed).toMatchObject({ isError: true });
+      expect(debuggerApi.detach).toHaveBeenCalledOnce();
+      expect(attached).toBe(false);
+      const retried = await callTool('agent-1', 'browser__widget_1__evaluate', { expression: 'document.title' });
+      expect(retried.isError).toBeFalsy();
+      expect(debuggerApi.attach).toHaveBeenCalledTimes(2);
+      expect(debuggerApi.sendCommand).toHaveBeenCalledWith('Runtime.evaluate', { expression: 'document.title', returnByValue: true });
+    });
+
     it('evaluates expression and returns result', async () => {
       const mockDbg = getMockDebugger();
       mockDbg.sendCommand.mockImplementation(async (cmd: string) => {
