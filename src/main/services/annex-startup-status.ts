@@ -11,6 +11,12 @@ import { readStartupStatus } from './startup-status';
 import type { StartupStatusLease } from './startup-decision';
 import type { AnnexPeer } from '../../shared/types';
 
+function savedPeerArray(value: unknown): value is AnnexPeer[] {
+  return Array.isArray(value) && value.every(peer => peer && typeof peer === 'object' && !Array.isArray(peer)
+    && typeof peer.fingerprint === 'string' && (peer.role === undefined || ['controller', 'satellite', 'member'].includes(peer.role))
+    && (peer.tlsCertificateFingerprint === undefined || typeof peer.tlsCertificateFingerprint === 'string'));
+}
+
 /** Fail closed on unreadable settings/credentials, including a missing saved
  * main port. Do not allocate a substitute port or expose a pairing endpoint. */
 export function openStartupStatus(signal: AbortSignal): StartupStatusLease {
@@ -65,8 +71,9 @@ export function openStartupStatus(signal: AbortSignal): StartupStatusLease {
         const fingerprint = extractPeerFingerprint(socket), pin = extractPeerCertificateFingerprint(socket);
         if (!fingerprint || !pin) { refuse(401, 'startup_status_unauthorized'); return; }
         const peers = await readStartupFile('annex-peers.json', 512 * 1024);
-        if (!peers || !Array.isArray(peers.value)) { refuse(401, 'startup_status_unauthorized'); return; }
-        const getPeer = (fp: string) => (peers.value as AnnexPeer[]).find(peer => peer && typeof peer === 'object' && peer.fingerprint === fp);
+        if (!peers || !savedPeerArray(peers.value)) { refuse(401, 'startup_status_unauthorized'); return; }
+        const registeredPeers = peers.value;
+        const getPeer = (fp: string) => registeredPeers.find(peer => peer.fingerprint === fp);
         const deps = { findPeer: getPeer, isSessionOnly: () => false, networkEnabled: () => saved.networkEnabled !== false };
         const auth = fingerprint && authorize({ fingerprint, pin, via: 'direct' }, deps);
         if (!auth) { refuse(401, 'startup_status_unauthorized'); return; }

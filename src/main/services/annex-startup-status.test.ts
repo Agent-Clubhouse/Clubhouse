@@ -91,4 +91,10 @@ describe('startup-only listener without real sockets or OS state', () => {
     await expect(owner.ready).rejects.toThrow('startup_status_unavailable'); await owner.close();
     expect(state.server!.listen).toHaveBeenCalledOnce(); expect(state.server!.listen.mock.calls[0][0]).toMatchObject({ port: 4567, host: '127.0.0.1' });
   });
+  it('refuses an unreadable peer catalog instead of salvaging authority from a mixed valid/malformed array', async () => {
+    const owner = openStartupStatus(new AbortController().signal); await owner.ready;
+    vi.mocked(readStartupFile).mockResolvedValueOnce({ value: [state.peer, null], current: () => true });
+    const res = await request(); expect(res.writeHead).toHaveBeenCalledWith(401, expect.any(Object));
+    expect(res.end.mock.calls[0][0]).not.toContain('decisionRequired'); await owner.close();
+  });
 });
