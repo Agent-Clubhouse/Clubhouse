@@ -7,7 +7,7 @@ import * as files from './file-service';
 import * as search from './search-service';
 import { assertAllowedPath, isPathAllowed, resolveLocation, resolveRealPath } from './path-sandbox';
 
-import { RemoteFileError, fileVersion as versionOf } from './annex-file-identity';
+import { RemoteFileError, fileVersion as versionOf, type FileAuthority } from './annex-file-identity';
 export { RemoteFileError } from './annex-file-identity';
 import { stagedFileSaves } from './annex-staged-file-saves';
 const integer = (n: unknown, fallback: number, max: number) => {
@@ -20,8 +20,8 @@ const readSessions = new Map<string, { owner: string; target: string; version: s
 const mediaMime = (target: string) => ({ '.png': 'image/png', '.jpg': 'image/jpeg', '.jpeg': 'image/jpeg', '.gif': 'image/gif', '.webp': 'image/webp', '.svg': 'image/svg+xml', '.pdf': 'application/pdf', '.mp4': 'video/mp4', '.mp3': 'audio/mpeg', '.wav': 'audio/wav' }[path.extname(target).toLowerCase()] ?? 'application/octet-stream');
 
 /** Host-only adapter over the same services and sandbox used by local IPC. */
-export async function projectFileOperation(root: string, request: RemoteFileRequest, current: () => Promise<void>, owner = 'fixture'): Promise<unknown> {
-  const check = async () => { await current(); };
+export async function projectFileOperation(root: string, request: RemoteFileRequest, current: FileAuthority, owner = 'fixture'): Promise<unknown> {
+  const check = Object.assign(async () => { await current(); }, { check: current.check });
   await check();
   if (request.op === 'capabilities') return ANNEX_FILE_LIMITS;
   const canonicalRoot = await resolveRealPath(root);

@@ -1,3 +1,4 @@
+import { RemoteSaveReconciliation } from '../../RemoteSaveReconciliation';
 import { remoteSaveNotice } from '../../remote-files';
 import React, { useState, useEffect, useCallback, useRef } from 'react';
 import type { ChatFilePreview } from '../../../../shared/chat';
@@ -768,6 +769,7 @@ export function FileViewer({ api: rawApi }: { api: PluginAPI }) {
     isRemoteProjectId(api.context.projectId || '')
       ? React.createElement('div', { className: 'px-3 py-1 text-xs text-ctp-subtext0', role: 'note' }, remoteSaveNotice(api.context.projectId!, api.context.projectPath || '', activeTab?.filePath || ''))
       : null,
+    activeTab ? React.createElement(RemoteSaveReconciliation, { key: keyOf(activeTab.filePath), files: api.files, filePath: activeTab.filePath }) : null,
     body,
     // Unsaved changes dialog
     unsavedDialog

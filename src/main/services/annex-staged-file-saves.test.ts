@@ -1,3 +1,4 @@
+import * as syncFs from 'fs';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import * as fs from 'fs/promises';
 import * as path from 'path';
@@ -6,6 +7,7 @@ import { createHash, randomUUID } from 'crypto';
 import { StagedFileSaves, inspectSaveMetadata } from './annex-staged-file-saves';
 import { fileVersion } from './annex-file-identity';
 import type { RemoteFileRequest, RemoteSaveDisposition } from '../../shared/annex-files';
+vi.mock('fs', async original => { const actual = await original<typeof import('fs')>(); return { ...actual, renameSync: vi.fn(actual.renameSync) }; });
 vi.mock('fs/promises', async original => { const actual = await original<typeof import('fs/promises')>(); return { ...actual, rename: vi.fn(actual.rename) }; });
 let root: string; let target: string; let now: number; let saves: StagedFileSaves;
 const current = async () => {};
@@ -57,9 +59,9 @@ describe('bounded staged editor saves on temporary files', () => {
   });
   it('preserves the original on a failed atomic rename and never repeats that mutation', async () => {
     const data = Buffer.from('x'.repeat(600000)); const id = await begin(data); await upload(id, data);
-    const rename = (await vi.importActual<typeof import('fs/promises')>('fs/promises')).rename;
-    const spy = vi.mocked(fs.rename).mockImplementation(async (from, to) => {
-      if (from === path.join(root, `.clubhouse-save-${id}`) && to === target) throw Object.assign(new Error('fixture rename refused'), { code: 'EACCES' });
+    const rename = (await vi.importActual<typeof import('fs')>('fs')).renameSync;
+    const spy = vi.mocked(syncFs.renameSync).mockImplementation((from, to) => {
+      if (from === path.join(root, `.clubhouse-save-${id}`, 'content') && to === target) throw Object.assign(new Error('fixture rename refused'), { code: 'EACCES' });
       return rename(from, to);
     });
     try {
@@ -77,11 +79,56 @@ describe('bounded staged editor saves on temporary files', () => {
     const data = Buffer.from('durable draft\n'.repeat(50000)); const id = await begin(data); await upload(id, data);
     expect(await call({ op: 'saveCommit', session: id })).toMatchObject({ state: 'unknown', reason: 'commit_outcome_uncertain' });
     expect(await fs.readFile(target)).toEqual(data); const inode = (await fs.stat(target)).ino;
-    const effects = vi.mocked(fs.rename).mock.calls.filter(([from, to]) => from === path.join(root, `.clubhouse-save-${id}`) && to === target).length;
+    const effects = vi.mocked(syncFs.renameSync).mock.calls.filter(([from, to]) => from === path.join(root, `.clubhouse-save-${id}`, 'content') && to === target).length;
     expect(await call({ op: 'saveStatus', session: id })).toMatchObject({ state: 'committed', reason: 'committed_reconciled_without_replay' });
     expect((await fs.stat(target)).ino).toBe(inode);
-    expect(vi.mocked(fs.rename).mock.calls.filter(([from, to]) => from === path.join(root, `.clubhouse-save-${id}`) && to === target)).toHaveLength(effects);
+    expect(vi.mocked(syncFs.renameSync).mock.calls.filter(([from, to]) => from === path.join(root, `.clubhouse-save-${id}`, 'content') && to === target)).toHaveLength(effects);
     expect(await call({ op: 'saveCommit', session: id })).toMatchObject({ state: 'committed' }); await noStage();
+  });
+  it('refuses stage byte changes during the final async fence before publication', async () => {
+    const data = Buffer.from('approved\n'.repeat(70000)); const id = await begin(data); await upload(id, data);
+    let checks = 0;
+    const result = await call({ op: 'saveCommit', session: id }, async () => {
+      if (++checks === 3) await fs.writeFile(path.join(root, `.clubhouse-save-${id}`, 'content'), Buffer.alloc(data.length, 120));
+    });
+    expect(result.state).toBe('unknown'); expect(await fs.readFile(target)).toEqual(original);
+    expect(vi.mocked(syncFs.renameSync).mock.calls.filter(([, to]) => to === target)).toHaveLength(0);
+    await noStage();
+  });
+  it('refuses a target parent whose permissions changed during the final async fence', async () => {
+    const data = Buffer.from('approved\n'.repeat(70000)); const id = await begin(data); await upload(id, data);
+    let checks = 0;
+    expect(await call({ op: 'saveCommit', session: id }, async () => { if (++checks === 3) await fs.chmod(root, 0o770); })).toMatchObject({ state: 'unknown' });
+    expect(await fs.readFile(target)).toEqual(original); await fs.chmod(root, 0o700); await noStage();
+    expect(vi.mocked(syncFs.renameSync).mock.calls.filter(([, to]) => to === target)).toHaveLength(0);
+  });
+  it('never confirms committed when post-publication bytes differ from the approved digest', async () => {
+    const data = Buffer.from('approved\n'.repeat(70000)); const id = await begin(data); await upload(id, data);
+    const actual = await vi.importActual<typeof import('fs')>('fs');
+    const spy = vi.mocked(syncFs.renameSync).mockImplementation((from, to) => {
+      actual.renameSync(from, to);
+      if (to === target) actual.writeFileSync(target, Buffer.alloc(data.length, 121));
+    });
+    try {
+      expect(await call({ op: 'saveCommit', session: id })).toMatchObject({ state: 'unknown' });
+      expect(await call({ op: 'saveStatus', session: id })).toMatchObject({ state: 'unknown' });
+      expect(await call({ op: 'saveCommit', session: id })).toMatchObject({ state: 'unknown' });
+      expect(spy.mock.calls.filter(([, to]) => to === target)).toHaveLength(1);
+      await noStage();
+    } finally { spy.mockRestore(); }
+  });
+  it('measures the synchronous integrity publication section at the 8 MiB cap', async () => {
+    const milliseconds: number[] = [];
+    for (let i = 0; i < 3; i++) {
+      const data = Buffer.alloc(8 * 1024 * 1024, 97 + i); const id = await begin(data); await upload(id, data);
+      const record = JSON.parse(await fs.readFile(path.join(root, 'journal', `${id}.json`), 'utf8'));
+      await fs.chmod(record.stage, record.mode);
+      const start = performance.now();
+      (saves as unknown as { publish(record: unknown, current: typeof current): void }).publish(record, current);
+      milliseconds.push(performance.now() - start);
+      expect(digest(await fs.readFile(target))).toBe(digest(data));
+    }
+    console.info('8 MiB integrity publication milliseconds:', milliseconds.map(n => n.toFixed(2)).join(', '));
   });
   it('refuses stale original reads and a replacement pairing', async () => {
     const data = Buffer.from('x'.repeat(600000)); const id = await begin(data); await upload(id, data);
@@ -123,7 +170,7 @@ describe('bounded staged editor saves on temporary files', () => {
   });
   it('fails closed when recovery cannot prove sibling identity', async () => {
     const id = await begin(Buffer.from('x'.repeat(600000)));
-    const stage = path.join(root, `.clubhouse-save-${id}`); await fs.rename(stage, `${stage}.held`); await fs.writeFile(stage, 'unowned replacement');
+    const stage = path.join(root, `.clubhouse-save-${id}`, 'content'); await fs.rename(stage, `${stage}.held`); await fs.writeFile(stage, 'unowned replacement');
     const restarted = new StagedFileSaves({ journalRoot: () => path.join(root, 'journal'), inspect });
     await expect(restarted.operation(target, { op: 'saveStatus', session: id }, owner, current)).rejects.toThrow('staging_recovery_needed');
     expect(await fs.readFile(stage, 'utf8')).toBe('unowned replacement');

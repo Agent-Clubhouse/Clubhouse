@@ -1,3 +1,4 @@
+import { useSyncExternalStore } from 'react';
 export { isRemoteProjectId, parseNamespacedId } from '../stores/remoteProjectStore';
 import { useAgentStore } from '../stores/agentStore';
 import { useChromeStore } from '../chrome/chromeStore';
@@ -5,6 +6,17 @@ import { useRemoteProjectStore } from '../stores/remoteProjectStore';
 import type { FileNode } from '../../shared/types';
 import type { FilesAPI } from '../../shared/plugin-types';
 import { ANNEX_FILE_LIMITS as LIMIT, type RemoteFileRequest, type RemoteFileResults, type RemoteSaveDisposition } from '../../shared/annex-files';
+
+const SAVE_REVIEW = Symbol('remote-save-review');
+export interface HostSaveReview { session: string; text: string; confirmNewIntent(): void; }
+interface ReviewCapability { pending(path: string): string | undefined; reread(path: string): Promise<HostSaveReview>; }
+const pendingListeners = new Set<() => void>();
+const notifyPending = () => { for (const listener of pendingListeners) listener(); };
+export function useRemoteSaveReview(files: object | undefined, path: string) {
+  const capability = files && (files as { [SAVE_REVIEW]?: ReviewCapability })[SAVE_REVIEW];
+  const session = useSyncExternalStore(listener => { pendingListeners.add(listener); return () => pendingListeners.delete(listener); }, () => capability?.pending(path));
+  return { session, reread: capability ? () => capability.reread(path) : undefined };
+}
 
 const readVersions = new Map<string, { version: string; readToken: string }>();
 const pendingSaves = new Map<string, { session: string; digest: string }>();
@@ -48,7 +60,22 @@ export function remoteFiles(satelliteId: string, projectId: string, root?: strin
     readVersions.set(key, { version: version!, readToken: session! });
     return result;
   };
-  return {
+  const capability: ReviewCapability = {
+    pending: path => pendingSaves.get(keyOf(path))?.session,
+    reread: async path => {
+      const key = keyOf(path); const pending = pendingSaves.get(key);
+      if (!pending) throw new Error('There is no unresolved save for this file.');
+      const text = new TextDecoder('utf-8', { ignoreBOM: true }).decode(await bytes(path));
+      const base = readVersions.get(key);
+      if (!base?.readToken) throw new Error('The fresh host read could not be bound to a new save.');
+      return { session: pending.session, text, confirmNewIntent: () => {
+        if (pendingSaves.get(key)?.session !== pending.session) throw new Error('The unresolved save changed. Review the host again.');
+        // Explicit human action retires the old intent. The editor draft is never replaced or submitted here.
+        pendingSaves.delete(key); notifyPending(); readVersions.set(key, base);
+      } };
+    },
+  };
+  const api: Omit<FilesAPI, 'dataDir'> = {
     readTree: async (path = '.', options) => {
       const nodes = await request({ op: 'tree', path, ...options });
       const rebase = (items: FileNode[], parent: string): FileNode[] => items.map(n => ({ ...n, path: `${parent}/${n.name}`, ...(n.children && { children: rebase(n.children, `${parent}/${n.name}`) }) }));
@@ -82,13 +109,13 @@ export function remoteFiles(satelliteId: string, projectId: string, root?: strin
         // A previous commit has an uncertain answer. Query only; never repeat the mutation.
         const status = await request({ op: 'saveStatus', path, session: pending.session });
         if (status.state !== 'committed') {
-          if (status.state === 'failed' || status.state === 'aborted') pendingSaves.delete(key);
+          if (status.state === 'failed' || status.state === 'aborted') { pendingSaves.delete(key); notifyPending(); }
           throw new Error(`Save ${pending.session}: ${status.state} (${status.reason ?? 'query again after reconnecting'}). Draft retained; no save was repeated.`);
         }
         const digest = Array.from(new Uint8Array(await crypto.subtle.digest('SHA-256', data))).map(n => n.toString(16).padStart(2, '0')).join('');
-        pendingSaves.delete(key);
         if (status.version) readVersions.set(key, { version: status.version, readToken: status.readToken ?? '' });
-        if (digest !== pending.digest) throw new Error('The previous save committed, but this newer draft was not sent. Reopen the host file before saving this draft.');
+        if (digest !== pending.digest) throw new Error('The previous save committed, but this newer draft was not sent. Review the current host file to start a distinct save intent.');
+        pendingSaves.delete(key); notifyPending();
         return;
       }
       if (data.length <= LIMIT.writeBytes) { await request({ op: 'write', path, content }); readVersions.delete(key); return; }
@@ -106,7 +133,7 @@ export function remoteFiles(satelliteId: string, projectId: string, root?: strin
         for (let offset = 0; offset < data.length; offset += LIMIT.chunkBytes) {
           await request({ op: 'saveChunk', path, session, offset, data: encoded(data.subarray(offset, offset + LIMIT.chunkBytes)) });
         }
-        committing = true; pendingSaves.set(key, { session, digest });
+        committing = true; pendingSaves.set(key, { session, digest }); notifyPending();
         status = await request({ op: 'saveCommit', path, session });
       } catch (error) {
         if (!committing) {
@@ -117,10 +144,10 @@ export function remoteFiles(satelliteId: string, projectId: string, root?: strin
         catch { throw new Error(`Save outcome uncertain (${session}). Draft retained. Save again after reconnecting to query its status; the mutation will not be repeated.`); }
       }
       if (status.state !== 'committed') {
-        if (status.state === 'failed' || status.state === 'aborted') pendingSaves.delete(key);
+        if (status.state === 'failed' || status.state === 'aborted') { pendingSaves.delete(key); notifyPending(); }
         throw new Error(`Save ${session}: ${status.state} (${status.reason ?? 'not committed'}). Draft retained; no save was repeated.`);
       }
-      pendingSaves.delete(key);
+      pendingSaves.delete(key); notifyPending();
       if (status.version && status.readToken) readVersions.set(key, { version: status.version, readToken: status.readToken });
       else readVersions.delete(key);
     },
@@ -133,6 +160,8 @@ export function remoteFiles(satelliteId: string, projectId: string, root?: strin
     forRoot: () => { throw new Error('not_supported'); },
     watch: () => ({ dispose() {} }),
   };
+  Object.defineProperty(api, SAVE_REVIEW, { value: capability, enumerable: true });
+  return api;
 }
 
 export function useSelectedRemoteFileScope(projectId: string | undefined) {

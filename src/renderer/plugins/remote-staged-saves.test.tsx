@@ -1,5 +1,5 @@
 import React from 'react';
-import { act, render, screen, waitFor } from '@testing-library/react';
+import { act, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import * as fs from 'fs/promises';
 import * as os from 'os';
@@ -12,9 +12,13 @@ import { StagedFileSaves } from '../../main/services/annex-staged-file-saves';
 import { fileVersion } from '../../main/services/annex-file-identity';
 import { useAgentStore } from '../stores/agentStore';
 import { useChromeStore } from '../chrome/chromeStore';
+let setDraft: ((value: string) => void) | undefined;
+let forcedReceipt: 'unknown' | 'expired' | undefined;
+let oldSession: string | undefined;
+let saveSessions: string[];
 let onSave: ((value: string) => Promise<boolean>) | undefined;
 vi.mock('./builtin/files/MonacoEditor', () => ({
-  MonacoEditor: ({ onSave: callback }: { onSave: typeof onSave }) => { onSave = callback; return <div data-testid="editor">draft editor</div>; },
+  MonacoEditor: ({ onSave: callback, value }: { onSave: typeof onSave; value: string }) => { const [draftText, changeDraft] = React.useState(value); onSave = callback; setDraft = changeDraft; return <div data-testid="editor"><textarea aria-label="Current draft" value={draftText} onChange={event => changeDraft(event.target.value)} /></div>; },
   disposeModel: vi.fn(), disposeAllModels: vi.fn(), disposeCleanModels: vi.fn(), updateSavedContent: vi.fn(), getModelContent: vi.fn(), isModelDirty: vi.fn(() => false), getOrCreateModel: vi.fn(),
 }));
 let root: string; let target: string; let saves: StagedFileSaves; let session: string;
@@ -25,7 +29,7 @@ const draft = 'é💛\n'.repeat(100000);
 beforeEach(async () => {
   root = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), 'remote-editor-save-'))); target = path.join(root, 'draft.txt');
   await fs.writeFile(target, original); saves = new StagedFileSaves({ journalRoot: () => path.join(root, 'journal'), inspect: async () => {}, syncDirectory: async directory => { if (failSync) throw new Error('injected destination directory fsync failure'); const h = await fs.open(directory, 'r'); try { await h.sync(); } finally { await h.close(); } } });
-  session = randomUUID(); commits = 0; failSync = false; dropCommit = false; dropStatus = false; onSave = undefined;
+  session = randomUUID(); commits = 0; forcedReceipt = undefined; oldSession = undefined; saveSessions = []; failSync = false; dropCommit = false; dropStatus = false; onSave = undefined;
   Object.defineProperty(crypto, 'subtle', { configurable: true, value: webcrypto.subtle });
   fileState.reset(); clearFileCache(); useAgentStore.setState({ activeAgentId: null }); useChromeStore.setState({ projectScopeId: null });
   window.clubhouse.annexClient.fileOperation = vi.fn(async (_host, _project, req) => {
@@ -36,9 +40,14 @@ beforeEach(async () => {
       if (eof) saves.rememberRead('paired-host-target', target, version, session);
       return { data: part.toString('base64'), offset, length: part.length, total: data.length, eof, version, session };
     }
-    if (req.op === 'saveCommit') commits++;
+    if (req.op === 'saveCommit') { commits++; saveSessions.push(req.session!); }
+    if (req.op === 'saveStatus' && req.session === oldSession && forcedReceipt) {
+      if (forcedReceipt === 'expired') throw new Error('save_session_not_owned');
+      return { session: req.session, state: 'unknown', offset: 0, reason: 'permanent_unknown' };
+    }
     if (req.op === 'saveStatus' && dropStatus) { dropStatus = false; throw new Error('offline'); }
     const result = await saves.operation(target, req, 'paired-host-target', async () => {});
+    if (req.op === 'saveCommit' && forcedReceipt && !oldSession) { oldSession = req.session; return { session: req.session, state: 'unknown', offset: 0, reason: 'unresolved_receipt' }; }
     if (req.op === 'saveCommit' && dropCommit) { dropCommit = false; throw new Error('response lost'); }
     return result;
   }) as typeof window.clubhouse.annexClient.fileOperation;
@@ -84,4 +93,31 @@ it('keeps the normal editor draft dirty after directory fsync fails following re
   failSync = false;
   await act(async () => { outcome = await onSave!(draft); });
   expect(outcome).toBe(true); expect(commits).toBe(1); expect(fileState.getTab(tab.id)?.isDirty).toBe(false);
+});
+
+it.each(['unknown', 'expired'] as const)('allows a distinct human-reviewed save after a %s receipt without resending the old commit', async state => {
+  mount(); await waitFor(() => expect(onSave).toBeTypeOf('function'));
+  forcedReceipt = state;
+  let outcome: unknown;
+  await act(async () => { outcome = await onSave!(draft); });
+  expect(outcome).toBe(false); expect(commits).toBe(1);
+  const newerDraft = `${draft}newer unsent draft`;
+  act(() => setDraft!(newerDraft));
+  await act(async () => { outcome = await onSave!(newerDraft); });
+  expect(outcome).toBe(false); expect(commits).toBe(1);
+  expect(screen.getByLabelText('Current draft')).toHaveValue(newerDraft);
+  fireEvent.click(screen.getByRole('button', { name: 'Review current host file' }));
+  expect(await screen.findByRole('dialog', { name: 'Review host before a new save' })).toBeInTheDocument();
+  expect(screen.getByLabelText('Current host file')).toHaveValue(draft);
+  expect(screen.getByLabelText('Current draft')).toHaveValue(newerDraft);
+  expect(commits).toBe(1);
+  fireEvent.click(screen.getByRole('button', { name: 'Use this host version for a new save' }));
+  expect(screen.queryByRole('dialog')).toBeNull();
+  expect(screen.getByLabelText('Current draft')).toHaveValue(newerDraft);
+  expect(commits).toBe(1); // Accepting the review is not a save or a replay.
+  await act(async () => { outcome = await onSave!(newerDraft); });
+  expect(outcome).toBe(true); expect(commits).toBe(2);
+  expect(saveSessions[0]).not.toBe(saveSessions[1]);
+  expect(saveSessions.filter(id => id === oldSession)).toHaveLength(1);
+  expect(await fs.readFile(target, 'utf8')).toBe(newerDraft);
 });

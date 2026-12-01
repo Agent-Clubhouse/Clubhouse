@@ -1,5 +1,6 @@
 /** File-only upload staging. No global lifecycle hook: idle expiry and lazy journal recovery own cleanup. */
 import * as fs from 'fs/promises';
+import * as syncFs from 'fs';
 import { constants, type Stats } from 'fs';
 import * as path from 'path';
 import { app } from 'electron';
@@ -7,7 +8,7 @@ import { randomUUID, createHash } from 'crypto';
 import { execFile } from 'child_process';
 import { promisify } from 'util';
 import { ANNEX_FILE_LIMITS as LIMIT, type RemoteFileRequest, type RemoteSaveDisposition } from '../../shared/annex-files';
-import { RemoteFileError, fileVersion } from './annex-file-identity';
+import { RemoteFileError, fileVersion, type FileAuthority } from './annex-file-identity';
 const exec = promisify(execFile);
 const identity = (s: Stats) => `${s.dev}:${s.ino}:${s.birthtimeMs}`;
 const token = (value: unknown): value is string => typeof value === 'string' && /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/.test(value);
@@ -36,8 +37,9 @@ export async function inspectSaveMetadata(target: string): Promise<string> {
 }
 interface RecordState extends RemoteSaveDisposition {
   owner: string; target: string; total: number; digest: string; original: string;
+  stageDirectory?: string; directoryIdentity?: string;
   stage: string; stageIdentity?: string; parentIdentity: string; mode: number; uid: number; gid: number;
-  expires: number; metadata?: string;
+  expires: number; metadata?: string; publicationParentVersion?: string; reserved?: boolean;
 }
 interface Options { journalRoot(): string; inspect?(target: string): Promise<string | void>; now?(): number; idleMs?: number; syncDirectory?(directory: string): Promise<void>; }
 export class StagedFileSaves {
@@ -85,13 +87,14 @@ export class StagedFileSaves {
       const journalStat = await fs.lstat(path.join(root, name));
       if (!journalStat.isFile() || journalStat.isSymbolicLink() || journalStat.nlink !== 1 || journalStat.uid !== process.getuid?.() || (journalStat.mode & 0o077) || journalStat.size > 16384) throw new RemoteFileError('staging_recovery_needed');
       const r = JSON.parse(await fs.readFile(path.join(root, name), 'utf8')) as RecordState;
-      if (r.session !== id || !path.isAbsolute(r.target) || r.stage !== path.join(path.dirname(r.target), `.clubhouse-save-${id}`) || !Number.isSafeInteger(r.total) || r.total < 0 || r.total > LIMIT.stagedWriteBytes) throw new RemoteFileError('staging_recovery_needed');
+      if (r.session !== id || !path.isAbsolute(r.target) || !(r.stage === path.join(path.dirname(r.target), `.clubhouse-save-${id}`) || r.stageDirectory === path.join(path.dirname(r.target), `.clubhouse-save-${id}`) && r.stage === path.join(r.stageDirectory, 'content')) || !Number.isSafeInteger(r.total) || r.total < 0 || r.total > LIMIT.stagedWriteBytes) throw new RemoteFileError('staging_recovery_needed');
       if (names.includes(`${name}.next`)) {
         const pending = await fs.lstat(path.join(root, `${name}.next`));
         if (!pending.isFile() || pending.isSymbolicLink() || pending.nlink !== 1 || pending.uid !== stat.uid || (pending.mode & 0o077) || pending.size > 16384) throw new RemoteFileError('staging_recovery_needed');
         await fs.unlink(path.join(root, `${name}.next`));
       }
       this.records.set(id, r);
+      if (!['receiving', 'committing'].includes(r.state)) await this.cleanup(r);
       if (['receiving', 'committing'].includes(r.state)) {
         // A crash around rename has no proven disposition. Never infer success or replay.
         const wasCommitting = r.state === 'committing';
@@ -109,10 +112,17 @@ export class StagedFileSaves {
     timer.unref?.(); this.timers.set(r.session, timer);
   }
   private async cleanup(r: RecordState) {
+    if (r.stageDirectory) {
+      let directory: Stats;
+      try { directory = await fs.lstat(r.stageDirectory); } catch (error) { if ((error as NodeJS.ErrnoException).code === 'ENOENT') { r.reserved = false; return; } throw error; }
+      if (identity(directory) !== r.directoryIdentity || !directory.isDirectory() || directory.isSymbolicLink() || directory.uid !== r.uid || (directory.mode & 0o077)) throw new RemoteFileError('staging_recovery_needed');
+    }
     let s: Stats;
-    try { s = await fs.lstat(r.stage); } catch (error) { if ((error as NodeJS.ErrnoException).code === 'ENOENT') return; throw error; }
+    try { s = await fs.lstat(r.stage); } catch (error) { if ((error as NodeJS.ErrnoException).code === 'ENOENT') { if (r.stageDirectory) await fs.rmdir(r.stageDirectory); r.reserved = false; return; } throw error; }
     if (!r.stageIdentity || identity(s) !== r.stageIdentity || !s.isFile() || s.nlink !== 1 || identity(await fs.lstat(path.dirname(r.target))) !== r.parentIdentity) throw new RemoteFileError('staging_recovery_needed');
     await fs.unlink(r.stage);
+    if (r.stageDirectory) await fs.rmdir(r.stageDirectory);
+    r.reserved = false;
   }
   /** Also callable by temp-fixture tests; only pinned, journaled staging is eligible. */
   async expire(id: string) {
@@ -129,7 +139,7 @@ export class StagedFileSaves {
     const parent = await fs.open(directory, 'r');
     try { await parent.sync(); } finally { await parent.close(); }
   }
-  private async reconcile(r: RecordState, current: () => Promise<void>) {
+  private async reconcile(r: RecordState, current: FileAuthority) {
     const stat = await fs.lstat(r.target);
     if (!stat.isFile() || identity(stat) !== r.stageIdentity || stat.nlink !== 1 || stat.size !== r.total || (stat.mode & 0o777) !== r.mode || stat.uid !== r.uid || stat.gid !== r.gid) return;
     if ((await this.supported(r.target)).saveMetadata !== r.metadata) return;
@@ -146,7 +156,43 @@ export class StagedFileSaves {
     if (fileVersion(await fs.stat(r.target)) !== fileVersion(observed!)) return;
     r.state = 'committed'; r.reason = 'committed_reconciled_without_replay'; r.version = fileVersion(observed!); r.readToken = randomUUID();
     this.rememberRead(r.owner, r.target, r.version, r.readToken);
-    await this.persist(r); this.schedule(r);
+    try {
+      await this.persist(r); this.schedule(r);
+      this.verifyBytesSync(r, r.target); current.check?.();
+    } catch (error) {
+      r.state = 'unknown'; r.reason = 'status_integrity_unconfirmed'; r.readToken = undefined;
+      await this.persist(r); throw error;
+    }
+  }
+  private verifyBytesSync(r: RecordState, name: string): Stats {
+    const descriptor = syncFs.openSync(name, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
+    try {
+      const before = syncFs.fstatSync(descriptor);
+      if (!before.isFile() || before.nlink !== 1 || identity(before) !== r.stageIdentity || before.size !== r.total || before.uid !== r.uid || before.gid !== r.gid || (before.mode & 0o777) !== r.mode) throw new RemoteFileError('publication_identity_changed');
+      const hash = createHash('sha256'); const buffer = Buffer.alloc(LIMIT.chunkBytes); let offset = 0;
+      while (offset < r.total) { const size = syncFs.readSync(descriptor, buffer, 0, Math.min(buffer.length, r.total - offset), offset); if (!size) throw new RemoteFileError('publication_bytes_changed'); hash.update(buffer.subarray(0, size)); offset += size; }
+      const after = syncFs.fstatSync(descriptor);
+      if (name === r.target) {
+        const parent = syncFs.lstatSync(path.dirname(r.target));
+        if (!parent.isDirectory() || parent.isSymbolicLink() || identity(parent) !== r.parentIdentity || parent.uid !== r.uid || (parent.mode & 0o022)) throw new RemoteFileError('publication_parent_changed');
+      }
+      if (fileVersion(before) !== fileVersion(after) || fileVersion(syncFs.lstatSync(name)) !== fileVersion(after) || hash.digest('hex') !== r.digest) throw new RemoteFileError('publication_bytes_changed');
+      return after;
+    } finally { syncFs.closeSync(descriptor); }
+  }
+  private publish(r: RecordState, current: FileAuthority) {
+    if (!r.stageDirectory || !r.directoryIdentity) throw new RemoteFileError('unsupported_unprotected_staging');
+    const directory = syncFs.lstatSync(r.stageDirectory);
+    const parent = syncFs.lstatSync(path.dirname(r.target));
+    if (!directory.isDirectory() || directory.isSymbolicLink() || identity(directory) !== r.directoryIdentity || directory.uid !== r.uid || (directory.mode & 0o077) || !parent.isDirectory() || parent.isSymbolicLink() || identity(parent) !== r.parentIdentity || r.publicationParentVersion && fileVersion(parent) !== r.publicationParentVersion || parent.uid !== r.uid || (parent.mode & 0o022)) throw new RemoteFileError('publication_parent_changed');
+    this.verifyBytesSync(r, r.stage);
+    if (fileVersion(syncFs.lstatSync(r.target)) !== r.original) throw new RemoteFileError('changed_since_read');
+    if (fileVersion(syncFs.lstatSync(path.dirname(r.target))) !== fileVersion(parent) || fileVersion(syncFs.lstatSync(r.stageDirectory)) !== fileVersion(directory)) throw new RemoteFileError('publication_parent_changed');
+    current.check?.();
+    // No JavaScript await/event boundary between the final checks and publication.
+    // Other same-uid OS processes can still race portable pathname APIs; post-check never confirms a mismatch.
+    syncFs.renameSync(r.stage, r.target);
+    this.verifyBytesSync(r, r.target);
   }
   private disposition(r: RecordState): RemoteSaveDisposition { return { session: r.session, state: r.state, offset: r.offset, reason: r.reason, version: r.version, readToken: r.readToken }; }
   private async supported(target: string) {
@@ -155,10 +201,14 @@ export class StagedFileSaves {
     if (s.nlink !== 1) throw new RemoteFileError('unsupported_hardlinked_file');
     await fs.access(target, constants.W_OK);
     if (s.uid !== process.getuid?.() || (s.mode & 0o7000)) throw new RemoteFileError('unsupported_file_ownership_or_special_mode');
+    const parent = await fs.lstat(path.dirname(target));
+    if (!parent.isDirectory() || parent.isSymbolicLink() || parent.uid !== process.getuid?.() || (parent.mode & 0o022)) throw new RemoteFileError('unsupported_writable_or_unowned_parent');
+    await (this.options.inspect ?? inspectSaveMetadata)(path.dirname(target));
     const metadata = await (this.options.inspect ?? inspectSaveMetadata)(target);
-    return Object.assign(s, { saveMetadata: metadata || undefined });
+    if (fileVersion(await fs.lstat(path.dirname(target))) !== fileVersion(parent)) throw new RemoteFileError('file_parent_changed_during_metadata_check');
+    return Object.assign(s, { saveMetadata: metadata || undefined, saveParentVersion: fileVersion(parent) });
   }
-  async operation(target: string, req: RemoteFileRequest, owner: string, current: () => Promise<void>): Promise<unknown> {
+  async operation(target: string, req: RemoteFileRequest, owner: string, current: FileAuthority): Promise<unknown> {
     if (req.op === 'saveCheck') {
       try { await this.supported(target); await current(); return { supported: true, maximumBytes: LIMIT.stagedWriteBytes }; }
       catch (error) { if (!(error instanceof RemoteFileError) || !error.code.startsWith('unsupported_')) throw error; return { supported: false, reason: error.code, maximumBytes: LIMIT.stagedWriteBytes }; }
@@ -172,17 +222,22 @@ export class StagedFileSaves {
         if (r) throw new RemoteFileError('save_session_exists_query_status');
         if (!Number.isSafeInteger(req.total) || req.total! < 0 || req.total! > LIMIT.stagedWriteBytes || typeof req.digest !== 'string' || !/^[a-f0-9]{64}$/.test(req.digest) || typeof req.version !== 'string') throw new RemoteFileError('invalid_save_manifest');
         const all = [...this.records.values()];
-        if (all.length >= 32 || all.filter(x => x.state === 'receiving' || x.state === 'committing').length >= LIMIT.stagedSessions || all.filter(x => x.state === 'receiving' || x.state === 'committing').reduce((n, x) => n + x.total, 0) + req.total! > LIMIT.stagedDiskBytes) throw new RemoteFileError('save_budget');
+        if (all.length >= 32 || all.filter(x => x.reserved !== false).length >= LIMIT.stagedSessions || all.filter(x => x.reserved !== false).reduce((n, x) => n + x.total, 0) + req.total! > LIMIT.stagedDiskBytes) throw new RemoteFileError('save_budget');
         const read = req.readToken && this.reads.get(req.readToken);
         if (!read || read.owner !== owner || read.target !== target || read.version !== req.version) throw new RemoteFileError('original_read_expired_or_target_changed_reread');
         const original = await this.supported(target);
         if (fileVersion(original) !== req.version) throw new RemoteFileError('changed_since_read');
         const parentIdentity = identity(await fs.lstat(path.dirname(target)));
-        r = { session: req.session!, state: 'receiving', offset: 0, owner, target, total: req.total!, digest: req.digest!, original: req.version!, stage: path.join(path.dirname(target), `.clubhouse-save-${req.session}`), parentIdentity, mode: original.mode & 0o777, uid: original.uid, gid: original.gid, metadata: original.saveMetadata, expires: this.now() + (this.options.idleMs ?? LIMIT.stagedIdleMs) };
+        r = { session: req.session!, state: 'receiving', offset: 0, reserved: true, owner, target, total: req.total!, digest: req.digest!, original: req.version!, stageDirectory: path.join(path.dirname(target), `.clubhouse-save-${req.session}`), stage: path.join(path.dirname(target), `.clubhouse-save-${req.session}`, 'content'), parentIdentity, mode: original.mode & 0o777, uid: original.uid, gid: original.gid, metadata: original.saveMetadata, expires: this.now() + (this.options.idleMs ?? LIMIT.stagedIdleMs) };
         // Reserve durable disk budget BEFORE creating a sibling. Unpinned interrupted allocation fails closed.
         await this.persist(r, true); this.records.set(r.session, r);
         try {
           await current();
+          await fs.mkdir(r.stageDirectory!, { mode: 0o700 });
+          const directory = await fs.lstat(r.stageDirectory!); r.directoryIdentity = identity(directory);
+          if (!directory.isDirectory() || directory.uid !== r.uid || (directory.mode & 0o077)) throw new RemoteFileError('unsupported_staging_directory_permissions');
+          await (this.options.inspect ?? inspectSaveMetadata)(r.stageDirectory!);
+          await this.persist(r);
           const h = await fs.open(r.stage, constants.O_RDWR | constants.O_CREAT | constants.O_EXCL | constants.O_NOFOLLOW, 0o600);
           try { const stage = await h.stat(); r.stageIdentity = identity(stage); if (stage.gid !== r.gid) throw new RemoteFileError('unsupported_file_group'); } finally { await h.close(); }
           if ((await this.supported(r.stage)).saveMetadata !== r.metadata) throw new RemoteFileError('unsupported_inherited_stage_metadata');
@@ -204,7 +259,6 @@ export class StagedFileSaves {
       if (r.state !== 'receiving') return this.disposition(r); // No mutation replay.
       try {
         if (r.expires <= this.now()) throw new RemoteFileError('upload_expired');
-        let prepared: Stats | undefined;
         const stage = await fs.lstat(r.stage);
         if (!stage.isFile() || stage.nlink !== 1 || identity(stage) !== r.stageIdentity || identity(await fs.lstat(path.dirname(target))) !== r.parentIdentity) throw new RemoteFileError('staging_recovery_needed');
         const h = await fs.open(r.stage, constants.O_RDWR | constants.O_NOFOLLOW | constants.O_NONBLOCK);
@@ -229,28 +283,29 @@ export class StagedFileSaves {
           if (hash.digest('hex') !== r.digest) throw new RemoteFileError('save_digest_mismatch');
           await h.chmod(r.mode); await h.sync();
           if ((await this.supported(r.stage)).saveMetadata !== r.metadata) throw new RemoteFileError('unsupported_inherited_stage_metadata');
-          prepared = await h.stat();
         } finally { await h.close(); }
         const original = await this.supported(target);
         if (fileVersion(original) !== r.original || original.uid !== r.uid || original.gid !== r.gid || (original.mode & 0o777) !== r.mode || original.saveMetadata !== r.metadata) throw new RemoteFileError('changed_since_read');
+        r.publicationParentVersion = original.saveParentVersion;
         r.state = 'committing'; r.expires = this.now() + LIMIT.sessionTtlMs; await this.persist(r);
         // Final async target lookup is followed by its synchronous pairing/socket fence.
         await current();
         if (fileVersion(await fs.lstat(target)) !== r.original) throw new RemoteFileError('changed_since_read');
         await current();
-        // Atomic replacement, NOT an external-writer compare-and-swap. Cooperating saves hold this target lock.
-        await fs.rename(r.stage, target);
+        // The source lives in a private directory; all final pathname/byte checks occur after the last async lookup.
+        this.publish(r, current);
         await this.syncDestination(path.dirname(target));
-        r.state = 'committed';
-        const committed = await fs.stat(target); r.version = fileVersion(committed);
-        if (prepared && identity(committed) === identity(prepared) && committed.size === prepared.size && committed.mtimeMs === prepared.mtimeMs) {
-          r.readToken = randomUUID(); this.rememberRead(owner, target, r.version, r.readToken);
-        } else r.reason = 'external_change_after_commit_reopen_before_saving';
+        const committed = this.verifyBytesSync(r, target);
+        current.check?.();
+        r.state = 'committed'; r.version = fileVersion(committed);
+        r.readToken = randomUUID(); this.rememberRead(owner, target, r.version, r.readToken);
         await this.persist(r); this.schedule(r);
+        await this.cleanup(r);
+        this.verifyBytesSync(r, target); current.check?.();
         return this.disposition(r);
       } catch (error) {
-        if (r.state === 'committed') { r.reason = 'commit_record_failed_query_status'; this.schedule(r); return this.disposition(r); }
-        if (r.state === 'committing') {
+        if (r.state === 'committed') { r.state = 'unknown'; r.reason = 'publication_integrity_or_record_unconfirmed'; r.readToken = undefined; }
+        if (r.state === 'committing' || r.state === 'unknown') {
           // rename may have happened: preserve uncertainty rather than trying the mutation again.
           r.state = 'unknown'; r.reason = 'commit_outcome_uncertain';
         } else { r.state = 'failed'; r.reason = error instanceof RemoteFileError ? error.code : 'save_failed'; }
