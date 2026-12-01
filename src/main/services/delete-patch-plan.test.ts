@@ -8,12 +8,14 @@ import type { DeletePatchOutputSummary, DeletePatchSelection } from '../../share
 import type { DurableAgentConfig, WorktreeStatus } from '../../shared/types';
 const state = vi.hoisted(() => ({ base: '', generation: 0, registry: 0, roles: new Set<string>() }));
 vi.mock('./base-dir', () => ({ getBaseDirPath: () => state.base }));
-vi.mock('./agent-config', () => ({ agentConfigGeneration: () => state.generation }));
+vi.mock('./agent-config', () => ({ agentConfigGeneration: () => state.generation, peekCachedDurableConfigs: () => ({ state: 'unloaded', current: () => true }) }));
 vi.mock('./project-store', () => ({ projectRegistryMutationState: () => ({ generation: state.registry, pending: false }) }));
 vi.mock('./dispatcher/dispatcher-service', () => ({ isDispatcherIdentityAgentId: (id: string) => state.roles.has(id), isDispatcherPath: (root: string) => root.endsWith('/dispatcher') }));
 import { prepareHostDeletePatchPlan } from './delete-patch-plan';
 import { DeletePatchReviews } from './delete-patch-reviews';
 import { deletePatchReviewCanonical } from '../../shared/delete-patch-command';
+import type { PatchOutcomeTarget } from './delete-patch-outcomes';
+import type { PatchRemovalProgressReceipt } from './delete-patch-removal';
 const selection: DeletePatchSelection = { projectId: 'p', agentId: 'root', helpers: 'dispose', force: false };
 let projects: Array<{ id: string; name: string; path: string }>, rows: Map<string, DurableAgentConfig[]>, allowed: boolean;
 let inspect: ReturnType<typeof vi.fn>;
@@ -36,6 +38,8 @@ async function write() {
 const prepare = (value = selection) => prepareHostDeletePatchPlan(value, current, { inspect: inspectionPort() });
 const summaries = (refs: Array<{ projectId: string; agentId: string }>): DeletePatchOutputSummary[] => refs.map(target => ({ target, base: 'b'.repeat(40), head: 'a'.repeat(40), sourceVersion: 'c'.repeat(64),
   exact: { bytes: 10, sha256: 'd'.repeat(64) }, plain: { bytes: 5, sha256: 'e'.repeat(64), scope: 'base-to-working' } }));
+const observed = (target: PatchOutcomeTarget): PatchRemovalProgressReceipt => ({ original: structuredClone(target.original),
+  removal: { state: 'observed', gone: true, effects: ['folder'] }, membership: 'writes_acknowledged', acknowledged: structuredClone([...target.membership]) });
 beforeEach(async () => {
   state.base = await fs.mkdtemp(path.join(os.tmpdir(), 'patch-host-plan-'));
   state.registry = 0; state.generation = 0; state.roles.clear(); allowed = true;
@@ -64,6 +68,50 @@ it.each([5_000, 5_001])('retains the cumulative registered-project inventory cei
     expect(plan.targets).toEqual([{ projectId: 'p', agentId: 'root' }]);
     expect(inspect).toHaveBeenCalledTimes(1);
   }
+});
+
+it('retains original registry/root identity while observing owned helper-first metadata transitions', async () => {
+  const plan = await prepare(), outputs = summaries(plan.targets), bound = plan.bindPreparedOutputs(outputs), read = plan.createMembershipReader(outputs);
+  const helper = rows.get('q')!.find(row => row.id === 'grandchild')!;
+  helper.disposedAt = '2026-12-01T00:00:00.000Z'; delete helper.worktreePath;
+  await fs.writeFile(path.join(projects[1].path, '.clubhouse/agents.json'), JSON.stringify(rows.get('q'))); state.generation++;
+  expect(() => plan.current()).toThrow('patch_plan_changed');
+  expect(() => plan.createMembershipReader(outputs)).toThrow('patch_plan_changed'); // Cannot rebase an old review after its own write.
+  const original = bound.find(target => target.target.agentId === 'grandchild')!;
+  const result = await read(original, current, [observed(original)]);
+  expect(result.state).toBe('observed'); result.check();
+  const root = bound.find(target => target.target.agentId === 'root')!;
+  expect((await read(root, current, [observed(original)])).state).toBe('pending');
+});
+it('observes each original intended membership after all modeled helper disposals and root deletion', async () => {
+  const plan = await prepare(), outputs = summaries(plan.targets), bound = plan.bindPreparedOutputs(outputs), read = plan.createMembershipReader(outputs);
+  for (const project of projects) {
+    const after = rows.get(project.id)!.filter(row => row.id !== 'root').map(row => ({ ...row, worktreePath: undefined, disposedAt: '2026-12-01T00:00:00.000Z' }));
+    await fs.writeFile(path.join(project.path, '.clubhouse/agents.json'), JSON.stringify(after));
+  }
+  state.generation++;
+  for (const original of bound) { const result = await read(original, current, bound.map(observed)); expect(result.state).toBe('observed'); result.check(); }
+});
+it('uses exact host-built local/foreign release changes for keep without releasing a grandchild', async () => {
+  const plan = await prepare({ ...selection, helpers: 'keep' }), outputs = summaries(plan.targets), bound = plan.bindPreparedOutputs(outputs), read = plan.createMembershipReader(outputs);
+  for (const project of projects) {
+    const after = rows.get(project.id)!.filter(row => row.id !== 'root').map(row => {
+      const copy = { ...row }; if (copy.parentAgentId === 'root') { delete copy.parentAgentId; delete copy.parentProjectPath; } return copy;
+    });
+    await fs.writeFile(path.join(project.path, '.clubhouse/agents.json'), JSON.stringify(after));
+  }
+  const result = await read(bound[0], current, bound.map(observed)); expect(result.state).toBe('observed'); result.check();
+});
+it.each(['registry', 'root-namespace', 'authority', 'role'] as const)('keeps the original %s fence through post-removal reconciliation', async kind => {
+  const plan = await prepare(), outputs = summaries(plan.targets), bound = plan.bindPreparedOutputs(outputs), read = plan.createMembershipReader(outputs);
+  if (kind === 'registry') { projects[0].path = projects[1].path; await fs.writeFile(path.join(state.base, 'projects.json'), JSON.stringify({ version: 1, projects })); }
+  if (kind === 'root-namespace') {
+    await fs.rename(projects[0].path, projects[0].path + '-retired'); await fs.mkdir(path.join(projects[0].path, '.clubhouse'), { recursive: true });
+    await fs.writeFile(path.join(projects[0].path, '.clubhouse/agents.json'), JSON.stringify(rows.get('p')));
+  }
+  if (kind === 'authority') allowed = false;
+  if (kind === 'role') state.roles.add('root');
+  await expect(read(bound[0], current, bound.map(observed))).rejects.toThrow();
 });
 
 it('builds save-patch review and exact original resolver from host IDs, keeping force false and all visible helpers', async () => {

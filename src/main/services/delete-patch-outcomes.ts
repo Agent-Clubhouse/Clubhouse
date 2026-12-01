@@ -25,7 +25,7 @@ export type PatchMembershipObservation = 'observed' | 'pending' | 'conflict' | '
 interface ReadPorts {
   store: Pick<DeletePatchArtifacts, 'status' | 'assertAvailable'>;
   /** Read both intended live/cache and persisted state; never flush, repair or mutate. */
-  membership(target: Readonly<PatchOutcomeTarget>, current: () => void): Promise<{ state: PatchMembershipObservation; check(): void }>;
+  membership(target: Readonly<PatchOutcomeTarget>, current: () => void, observations: readonly PatchRemovalProgressReceipt[]): Promise<{ state: PatchMembershipObservation; check(): void }>;
 }
 export interface PatchTargetDisposition {
   target: PatchOutcomeTarget['target'];
@@ -159,7 +159,7 @@ export class DeletePatchOutcomes {
       let membership: PatchMembershipObservation = 'pending';
       if (removal?.state === 'observed' && report?.membership === 'writes_acknowledged') {
         try {
-          const read = await this.ports.membership(structuredClone(target), this.original.current); this.original.current();
+          const read = await this.ports.membership(structuredClone(target), this.original.current, structuredClone([...reports.values()])); this.original.current();
           membership = read.state;
           if (membership === 'observed') {
             if (typeof read.check !== 'function') membership = 'unknown';

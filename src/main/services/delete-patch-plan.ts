@@ -17,6 +17,7 @@ import { readReadOnlyPrimaryMetadata, createReadOnlyMetadataBudget } from './rea
 import type { RegisteredPatchTarget, PatchTargetRef } from './delete-patch-preparation';
 import type { PatchOutcomeTarget } from './delete-patch-outcomes';
 import { inspectDeletePatchWorktree, type PatchInspection, type PatchInspectionTarget } from './delete-patch-worktree-read';
+import { createDeletePatchMembershipReader, type PatchMembershipChange } from './delete-patch-membership';
 
 export class DeletePatchPlanError extends Error { constructor(readonly code: string) { super(code); } }
 const fail = (code = 'patch_plan_changed'): never => { throw new DeletePatchPlanError(code); };
@@ -54,17 +55,24 @@ export async function prepareHostDeletePatchPlan(rawSelection: DeletePatchSelect
   const registry = projectRegistryMutationState(), configGeneration = agentConfigGeneration();
   if (registry.pending) fail();
   const budget = createReadOnlyMetadataBudget(), receipts: Array<{ current(): boolean }> = [], files = new Map<string, { value: string; namespace: boolean }>(), roots = new Map<string, string>();
+  const agentMetadataFiles = new Set<string>();
   const pin = (file: string, namespace = false) => { if (!files.has(file)) files.set(file, { value: stamp(file, namespace), namespace }); };
   const metadata = (root: string, file: 'projects.json' | '.clubhouse/agents.json') => {
     const real = fs.realpathSync(root); roots.set(root, real); pin(real, true);
     pin(root, true); pin(file === 'projects.json' ? path.join(root, file) : path.join(root, '.clubhouse'), file !== 'projects.json');
     pin(path.join(root, file)); pin(path.join(root, file + '.bak'));
+    if (file === '.clubhouse/agents.json') { agentMetadataFiles.add(path.join(root, file)); agentMetadataFiles.add(path.join(root, file + '.bak')); }
     const read = readReadOnlyPrimaryMetadata(root, file, { budget }); receipts.push(read.receipt); return read.raw;
   };
-  const current = () => {
+  const registrationCurrent = () => {
     authority(); const state = projectRegistryMutationState();
-    if (state.pending || state.generation !== registry.generation || agentConfigGeneration() !== configGeneration) fail();
+    if (state.pending || state.generation !== registry.generation) fail();
     for (const [root, real] of roots) if (fs.realpathSync(root) !== real) fail();
+    for (const [file, version] of files) if (!agentMetadataFiles.has(file) && stamp(file, version.namespace) !== version.value) fail();
+  };
+  const current = () => {
+    registrationCurrent();
+    if (agentConfigGeneration() !== configGeneration) fail();
     for (const [file, version] of files) if (stamp(file, version.namespace) !== version.value) fail();
   };
   const registryRaw = metadata(getBaseDirPath(), 'projects.json');
@@ -114,6 +122,9 @@ export async function prepareHostDeletePatchPlan(rawSelection: DeletePatchSelect
   const roleCurrent = () => {
     current(); for (const row of [root, ...visible]) if (isDispatcherIdentityAgentId(row.config.id)) fail('patch_plan_target_unsupported');
   };
+  const membershipRegistrationCurrent = () => {
+    registrationCurrent(); for (const row of [root, ...visible]) if (isDispatcherIdentityAgentId(row.config.id)) fail('patch_plan_target_unsupported');
+  };
   const branches = (row: Row) => destructive.filter(other => other.project.id === row.project.id).flatMap(other => other.config.branch ? [other.config.branch] : []).sort();
   const inspections = new Map<string, PatchInspection>();
   const rowKey = (row: Row) => key({ projectId: row.project.id, agentId: row.config.id });
@@ -156,15 +167,8 @@ export async function prepareHostDeletePatchPlan(rawSelection: DeletePatchSelect
       expectedHead: inspection.head, expectedSourceVersion: inspection.sourceVersion,
       assertReviewCurrent: () => { roleCurrent(); checkInspection(inspection); roleCurrent(); } };
   };
-  return {
-    review: structuredClone(review), targets: destructive.map(row => ({ projectId: row.project.id, agentId: row.config.id })), resolve,
-    /** Suggested descendant-before-parent order, not an effect permission or a substitute for local cascade guards. */
-    removalOrder: [...(selection.helpers === 'dispose' ? [...visible].reverse() : []), root].map(row => ({ projectId: row.project.id, agentId: row.config.id })),
-    /** Preparation-only view witness. It must not adopt metadata after the first owned effect. */
-    current: roleCurrent,
-    async assertReview() { if (canonical(await buildReview()) !== reviewVersion) fail('patch_plan_review_changed'); roleCurrent(); },
-    /** Accept only the main-owned prepared summaries; this method is never a wire parser/effect permit. */
-    bindPreparedOutputs(summaries: readonly DeletePatchOutputSummary[]): PatchOutcomeTarget[] {
+  /** Accept only the main-owned prepared summaries; never a wire parser/effect permit. */
+  const bindPreparedOutputs = (summaries: readonly DeletePatchOutputSummary[]): PatchOutcomeTarget[] => {
       roleCurrent();
       if (summaries.length !== destructive.length || new Set(summaries.map(s => key(s.target))).size !== destructive.length) fail('patch_plan_outputs_mismatch');
       return destructive.map(row => {
@@ -185,6 +189,27 @@ export async function prepareHostDeletePatchPlan(rawSelection: DeletePatchSelect
         return { target: ref, original: { projectPath: row.project.path, agentId: row.config.id, createdAt: row.config.createdAt,
           path: row.config.worktreePath!, branch: row.config.branch, head: output.head, registration: row.registration }, membership };
       });
+  };
+  return {
+    review: structuredClone(review), targets: destructive.map(row => ({ projectId: row.project.id, agentId: row.config.id })), resolve,
+    /** Suggested descendant-before-parent order, not an effect permission or a substitute for local cascade guards. */
+    removalOrder: [...(selection.helpers === 'dispose' ? [...visible].reverse() : []), root].map(row => ({ projectId: row.project.id, agentId: row.config.id })),
+    /** Preparation-only view witness. It must not adopt metadata after the first owned effect. */
+    current: roleCurrent,
+    async assertReview() { if (canonical(await buildReview()) !== reviewVersion) fail('patch_plan_review_changed'); roleCurrent(); },
+    bindPreparedOutputs,
+    /** Read-only post-effect evidence, separately pinned to the original registration and pre-effect rows. */
+    createMembershipReader(summaries: readonly DeletePatchOutputSummary[]) {
+      roleCurrent(); const targets = bindPreparedOutputs(summaries);
+      const paths = new Set(targets.flatMap(target => target.membership.map(scope => scope.projectPath)));
+      const inventories = projects.filter(project => paths.has(project.path)).map(project => ({ projectPath: project.path,
+        agents: rows.filter(row => row.project.id === project.id).map(row => row.config) }));
+      const transitions = targets.map(target => ({ target, changes: target.membership.flatMap(scope => scope.agentIds.map(agentId => ({
+        projectPath: scope.projectPath, agentId, kind: agentId === target.original.agentId && scope.projectPath === target.original.projectPath
+          ? (target.target.agentId === root.config.id ? 'delete' : 'dispose') : 'release',
+      } satisfies PatchMembershipChange))) }));
+      const reader = createDeletePatchMembershipReader(inventories, transitions, membershipRegistrationCurrent);
+      roleCurrent(); return reader;
     },
   };
 }
