@@ -13,6 +13,7 @@ import * as annexPeers from '../services/annex-peers';
 import { broadcastToAllWindows } from '../util/ipc-broadcast';
 import { withValidatedArgs, stringArg, numberArg, objectArg, arrayArg, booleanArg, digestSinceArg } from './validation';
 import type { DigestSince } from '../../shared/group-project-types';
+import type { RemoteActionIntent } from '../../shared/remote-actions';
 import { parseRelationshipAction, parseRelationshipAdmission, parseRelationshipSelection } from '../../shared/remote-relationships';
 
 /**
@@ -263,6 +264,22 @@ export function registerAnnexClientHandlers(): void {
     annexClient.forgetAllSatellites();
     // Members also had connections to this machine: cut those too.
     for (const fingerprint of forgotten) noLongerController(fingerprint);
+  });
+
+  ipcMain.handle(IPC.ANNEX_CLIENT.HUMAN_ACTIONS, async (event, host: string, action: string, value?: unknown) => {
+    if (!BrowserWindow.fromWebContents(event.sender) || !event.senderFrame || event.senderFrame !== event.sender.mainFrame) throw new Error('actions_human_window_required');
+    stringArg({ minLength: 1, maxLength: 256 })(host, 'host');
+    if (action === 'catalog') return annexClient.requestActionsCatalog(host);
+    if (action === 'admission') return annexClient.requestActionsAdmission(host);
+    if (action === 'history' || action === 'status') {
+      stringArg({ minLength: 1, maxLength: 200 })(value, 'id');
+      return action === 'history' ? annexClient.requestActionsHistory(host, value as string) : annexClient.requestActionsOutcome(host, value as string);
+    }
+    if (action === 'submit') {
+      objectArg<RemoteActionIntent>()(value, 'intent');
+      return annexClient.submitActionsIntent(host, value as RemoteActionIntent);
+    }
+    throw new Error('invalid_actions_request');
   });
 
   ipcMain.handle(IPC.ANNEX_CLIENT.MARKETPLACE, async (event, host: string, action: string, value?: unknown) => {

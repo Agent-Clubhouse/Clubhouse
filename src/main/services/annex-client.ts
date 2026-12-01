@@ -4,6 +4,7 @@ import type { RemoteAppSettings, RemoteAppSettingsPatch } from '../../shared/rem
 import { receiveRemoteReorder, retireRemoteReorders } from './remote-reorder-commands';
 import { receiveRemoteShellReply, retireRemoteShellRequests } from './remote-shell-commands';
 import { SNAPSHOT_VERSIONS, acceptsSnapshotVersion, snapshotVersionProblem } from '../../shared/annex-snapshot-protocol';
+import type { RemoteActionsCatalog, RemoteActionHistory, RemoteActionIntent, RemoteActionReceipt, RemoteActionAdmission } from '../../shared/remote-actions';
 import { ANNEX_CLIENT_HEADER, ANNEX_SERVER_HEADER, parseAnnexClientHeader, serializeAnnexClientHeader } from '../../shared/annex-client-info';
 import { localAnnexClientInfo } from './annex-client-info';
 import { readRemoteChatMedia, uploadRemoteChatImage } from './annex-chat-images';
@@ -2464,6 +2465,18 @@ export function requestPtyBufferSnapshot(fingerprint: string, agentId: string): 
 /**
  * Fetch a file tree from a satellite project via HTTPS REST.
  */
+async function requestHumanActions<T>(fingerprint: string, route: string, intent?: RemoteActionIntent): Promise<T> {
+  const response = await requestSatelliteRaw(fingerprint, { method: intent ? 'POST' : 'GET', path: `/api/v1/actions/${route}`,
+    ...(intent && { body: JSON.stringify(intent), headers: { 'content-type': 'application/json' } }), timeoutMs: 30000, maxResponseBytes: 3 * 1024 * 1024 });
+  if (response.status !== 200) {
+    let code = response.status === 404 ? 'actions_not_supported_or_outcome_unknown' : 'actions_request_refused';
+    try { const raw = JSON.parse(response.body.toString('utf8')); if (typeof raw.error === 'string' && /^[a-z_]{1,100}$/.test(raw.error)) code = raw.error; }
+    catch { /* telemetry-exempt: no arbitrary host error body is exposed. */ }
+    throw new Error(code);
+  }
+  return JSON.parse(response.body.toString('utf8')) as T;
+}
+
 async function marketplaceRequest<T>(fingerprint: string, route: string, body?: RemoteMarketplaceIntent): Promise<T> {
   const response = await requestSatelliteRaw(fingerprint, { method: body ? 'POST' : 'GET', path: `/api/v1/marketplace/${route}`, ...(body && { body: JSON.stringify(body), headers: { 'content-type': 'application/json' } }), timeoutMs: 30000, maxResponseBytes: 4 * 1024 * 1024 });
   if (response.status !== 200 && response.status !== 202) {
@@ -2473,6 +2486,11 @@ async function marketplaceRequest<T>(fingerprint: string, route: string, body?: 
   }
   return JSON.parse(response.body.toString('utf8')) as T;
 }
+export const requestActionsCatalog = (host: string) => requestHumanActions<RemoteActionsCatalog>(host, 'catalog');
+export const requestActionsAdmission = (host: string) => requestHumanActions<RemoteActionAdmission>(host, 'admission');
+export const requestActionsHistory = (host: string, id: string) => requestHumanActions<RemoteActionHistory>(host, `history/${encodeURIComponent(id)}`);
+export const submitActionsIntent = (host: string, intent: RemoteActionIntent) => requestHumanActions<RemoteActionReceipt>(host, 'operations', intent);
+export const requestActionsOutcome = (host: string, operation: string) => requestHumanActions<RemoteActionReceipt>(host, `operations/${encodeURIComponent(operation)}`);
 export const requestMarketplaceCatalog = (fingerprint: string) => marketplaceRequest<RemoteMarketplaceCatalog>(fingerprint, 'catalog');
 export const requestMarketplaceSubmit = (fingerprint: string, intent: RemoteMarketplaceIntent) => marketplaceRequest<RemoteMarketplaceOperation>(fingerprint, 'operations', intent);
 export const requestMarketplaceStatus = (fingerprint: string, operation: string) => marketplaceRequest<RemoteMarketplaceOperation>(fingerprint, `operations/${encodeURIComponent(operation)}`);
