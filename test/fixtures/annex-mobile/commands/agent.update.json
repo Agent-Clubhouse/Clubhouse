@@ -22,6 +22,11 @@
           "epoch": "00000000-0000-4000-8000-000000000001",
           "result": {
             "agentId": "durable_sleepy",
+            "executionPolicy": {
+              "provider": "claude-code",
+              "runtime": "chat",
+              "version": 1
+            },
             "orchestration": {
               "access": "same",
               "accessLevels": [
@@ -89,6 +94,10 @@
                 "editable": "sleeping",
                 "startsAt": "full_access",
                 "value": "full_access"
+              },
+              "approvalPolicy": {
+                "editable": "sleeping",
+                "value": null
               },
               "clubhouseMode": {
                 "editable": "never",
@@ -188,6 +197,10 @@
                 "editable": "sleeping",
                 "resolved": "chat",
                 "value": "chat"
+              },
+              "sandbox": {
+                "editable": "sleeping",
+                "value": null
               }
             },
             "sleeping": true,
@@ -217,6 +230,11 @@
           "epoch": "00000000-0000-4000-8000-000000000001",
           "result": {
             "agentId": "durable_sleepy",
+            "executionPolicy": {
+              "provider": "claude-code",
+              "runtime": "chat",
+              "version": 1
+            },
             "orchestration": {
               "access": "same",
               "accessLevels": [
@@ -284,6 +302,10 @@
                 "editable": "sleeping",
                 "startsAt": "full_access",
                 "value": "full_access"
+              },
+              "approvalPolicy": {
+                "editable": "sleeping",
+                "value": null
               },
               "clubhouseMode": {
                 "editable": "never",
@@ -383,6 +405,10 @@
                 "editable": "sleeping",
                 "resolved": "chat",
                 "value": "default"
+              },
+              "sandbox": {
+                "editable": "sleeping",
+                "value": null
               }
             },
             "sleeping": true,
@@ -410,6 +436,11 @@
           "epoch": "00000000-0000-4000-8000-000000000001",
           "result": {
             "agentId": "durable_sleepy",
+            "executionPolicy": {
+              "provider": "claude-code",
+              "runtime": "chat",
+              "version": 1
+            },
             "orchestration": {
               "access": "same",
               "accessLevels": [
@@ -477,6 +508,10 @@
                 "editable": "sleeping",
                 "startsAt": "full_access",
                 "value": "full_access"
+              },
+              "approvalPolicy": {
+                "editable": "sleeping",
+                "value": null
               },
               "clubhouseMode": {
                 "editable": "never",
@@ -576,6 +611,10 @@
                 "editable": "sleeping",
                 "resolved": "chat",
                 "value": "default"
+              },
+              "sandbox": {
+                "editable": "sleeping",
+                "value": null
               }
             },
             "sleeping": true,
@@ -603,6 +642,11 @@
           "epoch": "00000000-0000-4000-8000-000000000001",
           "result": {
             "agentId": "durable_chat",
+            "executionPolicy": {
+              "provider": "claude-code",
+              "runtime": "chat",
+              "version": 1
+            },
             "orchestration": {
               "access": "same",
               "accessLevels": [
@@ -670,6 +714,10 @@
                 "editable": "sleeping",
                 "startsAt": "ask",
                 "value": "ask"
+              },
+              "approvalPolicy": {
+                "editable": "sleeping",
+                "value": null
               },
               "clubhouseMode": {
                 "editable": "never",
@@ -769,6 +817,10 @@
                 "editable": "sleeping",
                 "resolved": "chat",
                 "value": "default"
+              },
+              "sandbox": {
+                "editable": "sleeping",
+                "value": null
               }
             },
             "sleeping": false,
@@ -966,6 +1018,11 @@
           "epoch": "00000000-0000-4000-8000-000000000001",
           "result": {
             "agentId": "durable_sleepy",
+            "executionPolicy": {
+              "provider": "claude-code",
+              "runtime": "chat",
+              "version": 1
+            },
             "orchestration": {
               "access": "same",
               "accessLevels": [
@@ -1033,6 +1090,10 @@
                 "editable": "sleeping",
                 "startsAt": "auto",
                 "value": "auto"
+              },
+              "approvalPolicy": {
+                "editable": "sleeping",
+                "value": null
               },
               "clubhouseMode": {
                 "editable": "never",
@@ -1132,6 +1193,10 @@
                 "editable": "sleeping",
                 "resolved": "chat",
                 "value": "default"
+              },
+              "sandbox": {
+                "editable": "sleeping",
+                "value": null
               }
             },
             "sleeping": true,
@@ -1159,6 +1224,11 @@
           "epoch": "00000000-0000-4000-8000-000000000001",
           "result": {
             "agentId": "durable_sleepy",
+            "executionPolicy": {
+              "provider": "claude-code",
+              "runtime": "chat",
+              "version": 1
+            },
             "orchestration": {
               "access": "same",
               "accessLevels": [
@@ -1226,6 +1296,10 @@
                 "editable": "sleeping",
                 "startsAt": "plan",
                 "value": "plan"
+              },
+              "approvalPolicy": {
+                "editable": "sleeping",
+                "value": null
               },
               "clubhouseMode": {
                 "editable": "never",
@@ -1325,6 +1399,10 @@
                 "editable": "sleeping",
                 "resolved": "chat",
                 "value": "default"
+              },
+              "sandbox": {
+                "editable": "sleeping",
+                "value": null
               }
             },
             "sleeping": true,
@@ -1472,6 +1550,11 @@
           "epoch": "00000000-0000-4000-8000-000000000001",
           "result": {
             "agentId": "durable_sleepy",
+            "executionPolicy": {
+              "provider": "claude-code",
+              "runtime": "chat",
+              "version": 1
+            },
             "orchestration": {
               "access": "same",
               "accessLevels": [
@@ -1539,6 +1622,10 @@
                 "editable": "sleeping",
                 "startsAt": "plan",
                 "value": "plan"
+              },
+              "approvalPolicy": {
+                "editable": "sleeping",
+                "value": null
               },
               "clubhouseMode": {
                 "editable": "never",
@@ -1638,6 +1725,10 @@
                 "editable": "sleeping",
                 "resolved": "chat",
                 "value": "default"
+              },
+              "sandbox": {
+                "editable": "sleeping",
+                "value": null
               }
             },
             "sleeping": true,
@@ -1738,6 +1829,11 @@
           "epoch": "00000000-0000-4000-8000-000000000001",
           "result": {
             "agentId": "durable_chat",
+            "executionPolicy": {
+              "provider": "claude-code",
+              "runtime": "chat",
+              "version": 1
+            },
             "orchestration": {
               "access": "auto",
               "accessLevels": [
@@ -1806,6 +1902,10 @@
                 "startsAt": "ask",
                 "value": "ask"
               },
+              "approvalPolicy": {
+                "editable": "sleeping",
+                "value": null
+              },
               "clubhouseMode": {
                 "editable": "never",
                 "projectEnabled": false,
@@ -1904,6 +2004,10 @@
                 "editable": "sleeping",
                 "resolved": "chat",
                 "value": "default"
+              },
+              "sandbox": {
+                "editable": "sleeping",
+                "value": null
               }
             },
             "sleeping": false,
@@ -1933,6 +2037,11 @@
           "epoch": "00000000-0000-4000-8000-000000000001",
           "result": {
             "agentId": "durable_chat",
+            "executionPolicy": {
+              "provider": "claude-code",
+              "runtime": "chat",
+              "version": 1
+            },
             "orchestration": {
               "access": "auto",
               "accessLevels": [
@@ -2001,6 +2110,10 @@
                 "startsAt": "ask",
                 "value": "ask"
               },
+              "approvalPolicy": {
+                "editable": "sleeping",
+                "value": null
+              },
               "clubhouseMode": {
                 "editable": "never",
                 "projectEnabled": false,
@@ -2099,6 +2212,10 @@
                 "editable": "sleeping",
                 "resolved": "chat",
                 "value": "default"
+              },
+              "sandbox": {
+                "editable": "sleeping",
+                "value": null
               }
             },
             "sleeping": false,
@@ -2126,6 +2243,11 @@
           "epoch": "00000000-0000-4000-8000-000000000001",
           "result": {
             "agentId": "durable_sleepy",
+            "executionPolicy": {
+              "provider": "claude-code",
+              "runtime": "chat",
+              "version": 1
+            },
             "orchestration": {
               "access": "same",
               "accessLevels": [
@@ -2193,6 +2315,10 @@
                 "editable": "sleeping",
                 "startsAt": "plan",
                 "value": "plan"
+              },
+              "approvalPolicy": {
+                "editable": "sleeping",
+                "value": null
               },
               "clubhouseMode": {
                 "editable": "never",
@@ -2292,6 +2418,10 @@
                 "editable": "sleeping",
                 "resolved": "chat",
                 "value": "default"
+              },
+              "sandbox": {
+                "editable": "sleeping",
+                "value": null
               }
             },
             "sleeping": true,
@@ -2969,6 +3099,11 @@
           "epoch": "00000000-0000-4000-8000-000000000001",
           "result": {
             "agentId": "durable_chat",
+            "executionPolicy": {
+              "provider": "claude-code",
+              "runtime": "chat",
+              "version": 1
+            },
             "orchestration": {
               "access": "same",
               "accessLevels": [
@@ -3036,6 +3171,10 @@
                 "editable": "sleeping",
                 "startsAt": "ask",
                 "value": "ask"
+              },
+              "approvalPolicy": {
+                "editable": "sleeping",
+                "value": null
               },
               "clubhouseMode": {
                 "editable": "never",
@@ -3135,6 +3274,10 @@
                 "editable": "sleeping",
                 "resolved": "chat",
                 "value": "default"
+              },
+              "sandbox": {
+                "editable": "sleeping",
+                "value": null
               }
             },
             "sleeping": false,
@@ -3164,6 +3307,11 @@
           "epoch": "00000000-0000-4000-8000-000000000001",
           "result": {
             "agentId": "durable_chat",
+            "executionPolicy": {
+              "provider": "claude-code",
+              "runtime": "chat",
+              "version": 1
+            },
             "orchestration": {
               "access": "same",
               "accessLevels": [
@@ -3232,6 +3380,10 @@
                 "startsAt": "ask",
                 "value": "ask"
               },
+              "approvalPolicy": {
+                "editable": "sleeping",
+                "value": null
+              },
               "clubhouseMode": {
                 "editable": "never",
                 "projectEnabled": false,
@@ -3330,6 +3482,10 @@
                 "editable": "sleeping",
                 "resolved": "chat",
                 "value": "default"
+              },
+              "sandbox": {
+                "editable": "sleeping",
+                "value": null
               }
             },
             "sleeping": false,
@@ -3359,6 +3515,11 @@
           "epoch": "00000000-0000-4000-8000-000000000001",
           "result": {
             "agentId": "durable_chat",
+            "executionPolicy": {
+              "provider": "claude-code",
+              "runtime": "chat",
+              "version": 1
+            },
             "orchestration": {
               "access": "same",
               "accessLevels": [
@@ -3427,6 +3588,10 @@
                 "startsAt": "ask",
                 "value": "ask"
               },
+              "approvalPolicy": {
+                "editable": "sleeping",
+                "value": null
+              },
               "clubhouseMode": {
                 "editable": "never",
                 "projectEnabled": false,
@@ -3525,6 +3690,10 @@
                 "editable": "sleeping",
                 "resolved": "chat",
                 "value": "default"
+              },
+              "sandbox": {
+                "editable": "sleeping",
+                "value": null
               }
             },
             "sleeping": false,
@@ -3554,6 +3723,11 @@
           "epoch": "00000000-0000-4000-8000-000000000001",
           "result": {
             "agentId": "durable_chat",
+            "executionPolicy": {
+              "provider": "claude-code",
+              "runtime": "chat",
+              "version": 1
+            },
             "orchestration": {
               "access": "same",
               "accessLevels": [
@@ -3622,6 +3796,10 @@
                 "startsAt": "ask",
                 "value": "ask"
               },
+              "approvalPolicy": {
+                "editable": "sleeping",
+                "value": null
+              },
               "clubhouseMode": {
                 "editable": "never",
                 "projectEnabled": false,
@@ -3720,6 +3898,10 @@
                 "editable": "sleeping",
                 "resolved": "chat",
                 "value": "default"
+              },
+              "sandbox": {
+                "editable": "sleeping",
+                "value": null
               }
             },
             "sleeping": false,
@@ -3773,6 +3955,11 @@
           "epoch": "00000000-0000-4000-8000-000000000001",
           "result": {
             "agentId": "durable_sleepy",
+            "executionPolicy": {
+              "provider": "claude-code",
+              "runtime": "chat",
+              "version": 1
+            },
             "orchestration": {
               "access": "same",
               "accessLevels": [
@@ -3840,6 +4027,10 @@
                 "editable": "sleeping",
                 "startsAt": "ask",
                 "value": "ask"
+              },
+              "approvalPolicy": {
+                "editable": "sleeping",
+                "value": null
               },
               "clubhouseMode": {
                 "editable": "never",
@@ -3939,6 +4130,10 @@
                 "editable": "sleeping",
                 "resolved": "chat",
                 "value": "default"
+              },
+              "sandbox": {
+                "editable": "sleeping",
+                "value": null
               }
             },
             "sleeping": true,
@@ -3966,6 +4161,11 @@
           "epoch": "00000000-0000-4000-8000-000000000001",
           "result": {
             "agentId": "durable_sleepy",
+            "executionPolicy": {
+              "provider": "claude-code",
+              "runtime": "chat",
+              "version": 1
+            },
             "orchestration": {
               "access": "same",
               "accessLevels": [
@@ -4033,6 +4233,10 @@
                 "editable": "sleeping",
                 "startsAt": "ask",
                 "value": "ask"
+              },
+              "approvalPolicy": {
+                "editable": "sleeping",
+                "value": null
               },
               "clubhouseMode": {
                 "editable": "never",
@@ -4132,6 +4336,10 @@
                 "editable": "sleeping",
                 "resolved": "chat",
                 "value": "default"
+              },
+              "sandbox": {
+                "editable": "sleeping",
+                "value": null
               }
             },
             "sleeping": true,
@@ -4211,6 +4419,11 @@
               "previous": "500000",
               "reason": "500000 isn't one this model offers."
             },
+            "executionPolicy": {
+              "provider": "claude-code",
+              "runtime": "chat",
+              "version": 1
+            },
             "orchestration": {
               "access": "same",
               "accessLevels": [
@@ -4278,6 +4491,10 @@
                 "editable": "sleeping",
                 "startsAt": "ask",
                 "value": "ask"
+              },
+              "approvalPolicy": {
+                "editable": "sleeping",
+                "value": null
               },
               "clubhouseMode": {
                 "editable": "never",
@@ -4357,6 +4574,10 @@
                 "editable": "sleeping",
                 "resolved": "chat",
                 "value": "default"
+              },
+              "sandbox": {
+                "editable": "sleeping",
+                "value": null
               }
             },
             "sleeping": true,

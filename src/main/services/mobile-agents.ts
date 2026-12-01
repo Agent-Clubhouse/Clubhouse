@@ -6,6 +6,7 @@
  * it can already approve every request one by one.
  */
 
+import { isDeepStrictEqual } from 'node:util';
 import { isListed } from '../../shared/managed-agents-types';
 import { managedAgents } from './managed-agents';
 import { createManagedAgent, prepareManagedAgentCreation, type CreateManagedAgentInput } from './managed-agents/agents';
@@ -703,6 +704,8 @@ export async function updateMobileAgent(
         if (!result.ok) throw new MobileControlError('orchestration_refused', 409, 'rejected', result.message);
       } else await agentConfig.updateDurableConfig(project.path, config.id, updates, undefined, precondition, undefined,
         Object.keys(identity).length ? identity : undefined);
+      const accepted = agentConfig.peekCachedDurableConfig(project.path, config.id);
+      if (!accepted) throw new Error('Accepted native settings could not be observed.');
       await agentConfig.flushAgentConfig(project.path);
       assertAuthorized(); policy.assertAuthorized();
       const primary = await agentConfig.peekDurableConfigsChecked(project.path, { strict: true });
@@ -710,6 +713,13 @@ export async function updateMobileAgent(
       const rows = primary.agents.filter(agent => agent.id === config.id && agent.createdAt === config.createdAt);
       if (!primary.readable || rows.length !== 1) throw new Error('Saved agent could not be confirmed.');
       const saved = rows[0];
+      // Flush can leave accepted cache dirty without throwing. Confirm the whole
+      // native record, including mixed identity/orchestration, in the primary.
+      if (!isDeepStrictEqual(saved, JSON.parse(JSON.stringify(accepted)))) throw new Error('Saved native settings could not be confirmed.');
+      for (const [key, value] of Object.entries(identity)) {
+        const expected = key === 'emoji' && (value === null || value === '') ? undefined : value;
+        if (saved[key as keyof typeof identity] !== expected) throw new Error('Saved identity could not be confirmed.');
+      }
       for (const axis of ['sandbox', 'approvalPolicy'] as const) {
         if (command[axis] !== undefined && (saved[axis] ?? null) !== command[axis]) throw new Error('Saved execution policy could not be confirmed.');
       }

@@ -1,4 +1,4 @@
-import { fireEvent, render, screen, act } from '@testing-library/react';
+import { fireEvent, render, screen, act, waitFor } from '@testing-library/react';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import type { Agent } from '../../../shared/types';
 import { useAgentStore } from '../../stores/agentStore';
@@ -245,6 +245,34 @@ describe('PHONE16 execution-policy fields', () => {
   it('refuses malformed policy fields without substituting defaults or submitting a command', async () => {
     read.mockResolvedValue(policySettings('unknown-sandbox')); show(); await screen.findByRole('alert');
     expect(screen.queryByLabelText('Sandbox')).not.toBeInTheDocument(); expect(command).not.toHaveBeenCalled();
+  });
+  it('retires a policy draft and late write acknowledgement on same-host reconnection', async () => {
+    let finish!: () => void; command.mockImplementationOnce(() => new Promise<void>(resolve => { finish = resolve; }));
+    read.mockResolvedValue(policySettings()); show();
+    fireEvent.change(await screen.findByLabelText('Sandbox'), { target: { value: 'workspace-write' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Save settings' }));
+    await waitFor(() => expect(command).toHaveBeenCalledOnce());
+    await act(async () => { useAnnexClientStore.setState({ satellites: [{ id: 'sat', fingerprint: 'sat', alias: 'Studio', state: 'connected', connectionGeneration: 2 }] as never }); });
+    await waitFor(() => expect(screen.getByLabelText('Sandbox')).toHaveValue('read-only'));
+    expect(screen.getByRole('button', { name: 'Save settings' })).toBeEnabled();
+    const reads = read.mock.calls.length; await act(async () => finish());
+    expect(read).toHaveBeenCalledTimes(reads); expect(screen.queryByText(/Saved on Studio/)).toBeNull();
+  });
+  it('keeps policy axes out of a legacy-only edit even when the host offers them', async () => {
+    const view = policySettings(); read.mockResolvedValueOnce(view).mockResolvedValue({ ...view, settings: { ...view.settings, name: { value: 'Edited', editable: 'sleeping' } } }); show();
+    fireEvent.change(await screen.findByLabelText('Name'), { target: { value: 'Edited' } }); fireEvent.click(screen.getByRole('button', { name: 'Save settings' }));
+    await screen.findByText('Saved on Studio. Values below were read back from that computer.');
+    expect(command).toHaveBeenCalledExactlyOnceWith('sat', { type: 'agent.update', agentId: 'a1', name: 'Edited' });
+  });
+  it.each(['missing-handle', 'old-cli', 'unsupported-provider'])('does not invent writable policy for %s', async mode => {
+    const value = policySettings(null, null);
+    if (mode === 'missing-handle') delete (value.executionPolicy as { expectedState?: string }).expectedState;
+    if (mode === 'old-cli') value.executionPolicy.cliVersion = '0.162.0';
+    if (mode === 'unsupported-provider') value.executionPolicy.provider = 'claude-code';
+    read.mockResolvedValue(value); show();
+    if (mode === 'missing-handle') { await screen.findByRole('alert'); expect(screen.queryByLabelText('Sandbox')).toBeNull(); }
+    else { expect(await screen.findByLabelText('Sandbox')).toBeDisabled(); expect(screen.getByLabelText('Approval policy')).toBeDisabled(); }
+    expect(command).not.toHaveBeenCalled();
   });
   it('retires a deferred policy response on same-host connection generation change', async () => {
     let release!: (value: unknown) => void;

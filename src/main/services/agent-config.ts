@@ -4062,6 +4062,7 @@ async function setOrchestrationConfigInner(
   settingsUpdates?: DurableConfigUpdates,
   identity?: DurableSettingsIdentityPatch,
 ): Promise<void> {
+  if (identity && (!settingsUpdates || !precondition)) throw new Error('Guarded mixed settings required');
   if (settingsUpdates) {
     return updateDurableConfigInner(projectPath, agentId, settingsUpdates, undefined, precondition, { config }, undefined, identity);
   }

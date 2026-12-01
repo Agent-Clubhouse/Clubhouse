@@ -688,3 +688,17 @@ describe('PHONE16 independent execution-policy command shape', () => {
     expect(() => parseMobileCommand({ ...base, type: 'agent.create', projectId: 'p', name: 'Agent', sandbox: 'read-only' })).toThrow('invalid_command');
   });
 });
+
+it('PHONE16 original effective lifetime scopes duplicate and receipt lookup independently of equal scalar pairing', async () => {
+  const service = new MobileCommandService(), run = vi.fn(async () => ({ saved: true }));
+  const input = { version: 1, epoch: service.epoch, commandId: 'policy-id', type: 'agent.update', agentId: 'registered', sandbox: null, expectedState: 'a'.repeat(48) };
+  const first = await service.execute('human', input, run, 'annex_desktop', 'same-pin-role-time', 'original-life');
+  expect(first.body.status).toBe('completed');
+  expect((await service.execute('human', input, run, 'annex_desktop', 'same-pin-role-time', 'renewed-life')).body.error?.code).toBe('command_scope_changed');
+  expect(service.lookup('human', service.epoch, input.commandId, 'same-pin-role-time', 'renewed-life').body.error?.code).toBe('receipt_unknown');
+  expect(service.lookup('human', service.epoch, input.commandId, 'same-pin-role-time', 'original-life').body).toEqual({ version: 1, epoch: service.epoch, commandId: input.commandId, status: 'completed' });
+  expect(run).toHaveBeenCalledOnce();
+});
+it.each([undefined, null, '', 'a'.repeat(47), 'a'.repeat(49), 'A'.repeat(48), {}, []])('PHONE16 refuses invalid original read handle %j', expectedState => {
+  expect(() => parseMobileCommand({ version: 1, epoch: 'e', commandId: 'id', type: 'agent.update', agentId: 'registered', sandbox: null, expectedState })).toThrow('invalid_command');
+});

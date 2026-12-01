@@ -60,36 +60,36 @@ export class MobileExecutionPolicies {
     this.prune(); current(); if (this.entries.size + this.preparing >= 128) return fail('execution_policy_busy');
     this.preparing++;
     try {
-    const generation = this.deps.generation(); if (generation.pending) return fail();
-    const registry = await this.deps.projects(); current();
-    if (!registry.readable || registry.projects.filter(p => p.id === project.id).length !== 1 || registry.projects.find(p => p.id === project.id)?.path !== project.path) return fail();
-    const primary = await this.deps.primary(project.path); current();
-    const rows = primary.agents.filter(a => a.id === selected.id);
-    if (!primary.readable || rows.length !== 1 || !rows[0].createdAt || rows[0].createdAt !== selected.createdAt || isDisposedAgent(rows[0])) return fail();
-    const original = structuredClone(this.deps.cached(project.path, selected.id) ?? rows[0]);
-    if (!isDeepStrictEqual(original, selected)) return fail();
-    validateStoredExecutionPolicy(original);
-    const target = { project: registry.projects.find(p => p.id === project.id)!, agent: rows[0] };
-    const witness = this.deps.witness(target), settingsCurrent = this.deps.settings(project.path), factsCurrent = this.deps.facts(target, facts);
-    const registration = await this.deps.registration(project.path, original.id, original.createdAt);
-    if (!registration) return fail();
-    let active = true;
-    const close = async () => { if (active) { active = false; await registration.close(); } };
-    const guard = () => {
-      current(); const version = this.deps.generation();
-      if (!active || version.pending || version.generation !== generation.generation || !registration.isCurrent() || !witness.current()) return fail();
-      settingsCurrent(); factsCurrent();
-      const latest = this.deps.cached(project.path, original.id);
-      if (latest && !isDeepStrictEqual(latest, original)) return fail();
-    };
-    try {
-      guard();
-      // Capacity is rechecked after the await so concurrent reads cannot exceed it.
-      this.prune(); if (this.entries.size >= 128) return fail('execution_policy_busy');
-      const id = randomBytes(24).toString('hex');
-      this.entries.set(id, { owner, project: { ...project }, original, facts: { ...facts }, current, guard, close, busy: false, used: false, expires: this.now() + 10 * 60_000 });
-      this.prune(); return id;
-    } catch (error) { await close(); throw error; }
+      const generation = this.deps.generation(); if (generation.pending) return fail();
+      const registry = await this.deps.projects(); current();
+      if (!registry.readable || registry.projects.filter(p => p.id === project.id).length !== 1 || registry.projects.find(p => p.id === project.id)?.path !== project.path) return fail();
+      const primary = await this.deps.primary(project.path); current();
+      const rows = primary.agents.filter(a => a.id === selected.id);
+      if (!primary.readable || rows.length !== 1 || !rows[0].createdAt || rows[0].createdAt !== selected.createdAt || isDisposedAgent(rows[0])) return fail();
+      const original = structuredClone(this.deps.cached(project.path, selected.id) ?? rows[0]);
+      if (!isDeepStrictEqual(original, selected)) return fail();
+      validateStoredExecutionPolicy(original);
+      const target = { project: registry.projects.find(p => p.id === project.id)!, agent: rows[0] };
+      const witness = this.deps.witness(target), settingsCurrent = this.deps.settings(project.path), factsCurrent = this.deps.facts(target, facts);
+      const registration = await this.deps.registration(project.path, original.id, original.createdAt);
+      if (!registration) return fail();
+      let active = true;
+      const close = async () => { if (active) { active = false; await registration.close(); } };
+      const guard = () => {
+        current(); const version = this.deps.generation();
+        if (!active || version.pending || version.generation !== generation.generation || !registration.isCurrent() || !witness.current()) return fail();
+        settingsCurrent(); factsCurrent();
+        const latest = this.deps.cached(project.path, original.id);
+        if (latest && !isDeepStrictEqual(latest, original)) return fail();
+      };
+      try {
+        guard();
+        // Capacity is rechecked after the await so concurrent reads cannot exceed it.
+        this.prune(); if (this.entries.size >= 128) return fail('execution_policy_busy');
+        const id = randomBytes(24).toString('hex');
+        this.entries.set(id, { owner, project: { ...project }, original, facts: { ...facts }, current, guard, close, busy: false, used: false, expires: this.now() + 10 * 60_000 });
+        this.prune(); return id;
+      } catch (error) { await close(); throw error; }
     } finally { this.preparing--; }
   }
   take(expected: string | undefined, project: Project, selected: DurableAgentConfig, owner: string) {

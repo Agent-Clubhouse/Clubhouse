@@ -23,6 +23,12 @@
         "worktreePath": "/work/app/.clubhouse/agents/brave-otter"
       },
       "epoch": "00000000-0000-4000-8000-000000000001",
+      "executionPolicy": {
+        "expectedState": "26e0a6fb81fc16334b25f1ab80b9bdbb930bf0b539006c24",
+        "provider": "claude-code",
+        "runtime": "chat",
+        "version": 1
+      },
       "options": {
         "accessLevels": [
           {
@@ -226,6 +232,10 @@
           "startsAt": "ask",
           "value": "ask"
         },
+        "approvalPolicy": {
+          "editable": "sleeping",
+          "value": null
+        },
         "clubhouseMode": {
           "editable": "never",
           "projectEnabled": false,
@@ -324,6 +334,10 @@
           "editable": "sleeping",
           "resolved": "chat",
           "value": "default"
+        },
+        "sandbox": {
+          "editable": "sleeping",
+          "value": null
         }
       },
       "sleeping": true,

@@ -123,7 +123,10 @@
         "access",
         "idleSleep",
         "contextWindow",
-        "orchestration"
+        "orchestration",
+        "sandbox",
+        "approvalPolicy",
+        "expectedState"
       ],
       "fields": [
         "agentId",
@@ -139,13 +142,18 @@
         "access",
         "idleSleep",
         "contextWindow",
-        "orchestration"
+        "orchestration",
+        "sandbox",
+        "approvalPolicy",
+        "expectedState"
       ],
       "nullable": [
         "emoji",
         "persona",
         "orchestration",
-        "contextWindow"
+        "contextWindow",
+        "sandbox",
+        "approvalPolicy"
       ],
       "required": [
         "agentId"

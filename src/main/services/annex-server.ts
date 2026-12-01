@@ -5925,6 +5925,7 @@ async function runMobileCommand(input: MobileCommand, assertAuthorized: () => vo
       updated = await updateAgent({ id: durable.project.id, path: durable.project.path }, durable.config, command,
         { live: mobileLiveState(command.agentId), assertAuthorized, ...(policy && { policy, liveState: () => mobileLiveState(command.agentId) }) });
     } finally { await policy?.release(); }
+    if (policy) { assertAuthorized(); policy.assertAuthorized(); }
     // The desktop's agent list reads names and colours once; tell it what the phone changed.
     const { settings } = updated;
     const update: AnnexAgentUpdate = { agentId: updated.agentId, name: settings.name.value, color: settings.color.value, emoji: settings.emoji.value,

@@ -12,7 +12,7 @@ import { RemoteAgentHelperTemplate } from './RemoteAgentHelperTemplate';
 import { ExecutionPolicyFields } from './ExecutionPolicyFields';
 import { SANDBOX_MODES, APPROVAL_POLICIES, type AgentSandbox, type AgentApprovalPolicy } from '../../../shared/execution-policy';
 import type { MobileExecutionPolicyCapability } from '../../../shared/mobile-control';
-import { useRemoteHumanLifetime } from '../actions/remoteHumanLifetime';
+import { useRemoteHumanLifetime, remoteHumanLifetime } from '../actions/remoteHumanLifetime';
 
 type Editable = 'always' | 'sleeping' | 'never';
 type Setting = { value: string | number | null; editable: Editable; resolved?: string; choices?: Array<{ id: string; label: string }> };
@@ -85,15 +85,16 @@ export function RemoteAgentSettingsView({ agent }: { agent: Agent }) {
   const satelliteId = address?.satelliteId;
   const agentId = address?.agentId;
   const humanLifetime = useRemoteHumanLifetime(satelliteId ?? '');
-  useEffect(() => {
+  const humanCurrent = () => remoteHumanLifetime(satelliteId ?? '') === humanLifetime;
+  useLayoutEffect(() => {
     const current = ++generation.current;
-    setBaseline(null); setDraft({}); setPreview(null); setNotice(null); setError(null);
+    setBaseline(null); setDraft({}); setHelperDraft({}); setProvider(''); setBusy(false); setPreview(null); setNotice(null); setError(null);
     if (!satelliteId || !agentId) { setError('This remote agent does not have a valid host address. No changes have been saved.'); return; }
     remoteRead<unknown>(satelliteId, 'agent-settings', agentId).then((raw) => {
       const value = settingsFrom(raw, agentId);
-      if (generation.current !== current) return;
+      if (generation.current !== current || !humanCurrent()) return;
       setBaseline(value); setDraft(draftFrom(value)); setHelperDraft(helpersFrom(value)); setProvider(value.settings.orchestrator.resolved || String(value.settings.orchestrator.value || ''));
-    }).catch((reason) => { if (generation.current === current) setError(errorText(reason)); });
+    }).catch((reason) => { if (generation.current === current && humanCurrent()) setError(errorText(reason)); });
     return () => { generation.current++; };
   }, [satelliteId, agentId, retry, humanLifetime]);
   const editable = (key: string) => !!baseline && (baseline.settings[key].editable === 'always' || baseline.settings[key].editable === 'sleeping' && baseline.sleeping);
@@ -106,7 +107,7 @@ export function RemoteAgentSettingsView({ agent }: { agent: Agent }) {
   useEffect(() => () => { setDirtyPages([]); setPendingLeave(null); }, [setDirtyPages, setPendingLeave]);
   const readBack = async () => settingsFrom(await remoteRead<unknown>(satelliteId!, 'agent-settings', agentId!), agentId!);
   const save = async () => {
-    if (!baseline || !satelliteId || !agentId || busy) return;
+    if (!baseline || !satelliteId || !agentId || busy || !humanCurrent()) return;
     const current = generation.current;
     setBusy(true); setError(null); setNotice(null);
     try {
@@ -122,27 +123,27 @@ export function RemoteAgentSettingsView({ agent }: { agent: Agent }) {
       if (Object.keys(update).length === 2) { setNotice('No changes to save.'); return; }
       if (policyKeys.some(key => key in update)) { update.epoch = baseline.epoch; update.expectedState = baseline.executionPolicy!.expectedState; }
       await remoteCommand(satelliteId, update);
-      if (current !== generation.current) return;
+      if (current !== generation.current || !humanCurrent()) return;
       const saved = await readBack();
       for (const key of [...keys, ...policyKeys]) if (key in update && saved.settings[key].value !== update[key]) throw new Error('The host readback differs from the requested settings.');
       for (const [key, value] of Object.entries(policy)) if (saved.orchestration?.[key as keyof HelperDraft] !== value) throw new Error('The host helper policy readback differs from the requested settings.');
-      if (current !== generation.current) return;
+      if (current !== generation.current || !humanCurrent()) return;
       setBaseline(saved); setDraft(draftFrom(saved)); setHelperDraft(helpersFrom(saved)); setPreview(null); setNotice(`Saved on ${host}. Values below were read back from that computer.`);
-    } catch (reason) { if (current === generation.current) setError(`${errorText(reason)} Your draft is still here. Check the host before retrying if the connection was interrupted.`); }
-    finally { if (current === generation.current) setBusy(false); }
+    } catch (reason) { if (current === generation.current && humanCurrent()) setError(`${errorText(reason)} Your draft is still here. Check the host before retrying if the connection was interrupted.`); }
+    finally { if (current === generation.current && humanCurrent()) setBusy(false); }
   };
   const resetHelpers = async () => {
-    if (!satelliteId || !agentId || busy || dirty) return;
+    if (!satelliteId || !agentId || busy || dirty || !humanCurrent()) return;
     const current = generation.current;
     setBusy(true); setError(null); setNotice(null);
     try {
       await remoteCommand(satelliteId, { type: 'agent.update', agentId, orchestration: null });
       const saved = await readBack();
-      if (current !== generation.current) return;
+      if (current !== generation.current || !humanCurrent()) return;
       setBaseline(saved); setDraft(draftFrom(saved)); setHelperDraft(helpersFrom(saved)); setPreview(null);
       setNotice(`Helper defaults saved on ${host}. Values below were read back from that computer.`);
-    } catch (reason) { if (current === generation.current) setError(`${errorText(reason)} The host has not confirmed the reset.`); }
-    finally { if (current === generation.current) setBusy(false); }
+    } catch (reason) { if (current === generation.current && humanCurrent()) setError(`${errorText(reason)} The host has not confirmed the reset.`); }
+    finally { if (current === generation.current && humanCurrent()) setBusy(false); }
   };
   const providerAction = async (apply: boolean) => {
     if (!satelliteId || !agentId || !baseline || busy) return;
@@ -152,18 +153,18 @@ export function RemoteAgentSettingsView({ agent }: { agent: Agent }) {
       if (!apply) {
         const result = await remoteCommand<unknown>(satelliteId, { type: 'agent.providerPreview', contractVersion: 2, agentId, provider });
         if (!object(result) || result.agentId !== agentId || result.provider !== provider || typeof result.expectedState !== 'string' || typeof result.canSave !== 'boolean' || !Array.isArray(result.settingsReset) || !result.settingsReset.every((field) => typeof field === 'string')) throw new Error('The host did not return a valid CLI preview.');
-        if (current === generation.current) setPreview(result as unknown as Preview);
+        if (current === generation.current && humanCurrent()) setPreview(result as unknown as Preview);
       } else {
         if (!preview || !preview.canSave || preview.provider !== provider) throw new Error('Preview this CLI selection again before applying it.');
         await remoteCommand(satelliteId, { type: 'agent.providerChange', contractVersion: 2, agentId, provider, expectedState: preview.expectedState });
         const saved = await readBack();
         if ((saved.settings.orchestrator.resolved || saved.settings.orchestrator.value) !== provider) throw new Error('The host did not confirm the selected CLI in readback.');
-        if (current !== generation.current) return;
+        if (current !== generation.current || !humanCurrent()) return;
         setBaseline(saved); setDraft(draftFrom(saved)); setHelperDraft(helpersFrom(saved)); setPreview(null); setProvider(saved.settings.orchestrator.resolved || String(saved.settings.orchestrator.value || ''));
         setNotice(`CLI saved on ${host}. It has not been started.`);
       }
-    } catch (reason) { if (current === generation.current) setError(`${errorText(reason)} Your selection is still here.`); }
-    finally { if (current === generation.current) setBusy(false); }
+    } catch (reason) { if (current === generation.current && humanCurrent()) setError(`${errorText(reason)} Your selection is still here.`); }
+    finally { if (current === generation.current && humanCurrent()) setBusy(false); }
   };
   return <div className="p-6 overflow-y-auto h-full" data-testid="remote-agent-settings">
     <PageTitle title="Agent settings" sub={`Saved settings on ${host}`} right={<Button kind="quiet" disabled={busy} onClick={requestCloseAgentSettings}>Close</Button>} />
