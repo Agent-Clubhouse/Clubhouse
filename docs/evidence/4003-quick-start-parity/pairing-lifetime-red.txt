@@ -1,0 +1,46 @@
+(!) Your Vite config uses features that are unsupported by `configLoader: 'native'`, which is planned to become the default in a future major version of Vite:
+  - ESM syntax in a file loaded as CommonJS (vitest.config.ts:1:1). Use a `.mjs` extension or set `"type": "module"` in the closest package.json
+Set `VITE_CONFIG_NATIVE_IGNORE_WARNING=true` to suppress this warning.
+
+ RUN  v4.1.12 /Users/masonallen/source/Clubhouse/.clubhouse/agents/WorktreeGit4001
+
+ ❯ |main| src/main/services/annex-server.test.ts (787 tests | 6 failed | 779 skipped) 1405ms
+         × retires equal-scalar body admission after session renewal or shadow loss 119ms
+         × retires equal-scalar body admission after saved renewal or shadow loss 104ms
+         × retires equal-scalar body admission after shadow renewal or shadow loss 111ms
+         × retires equal-scalar provider admission after session renewal or shadow loss 160ms
+         × retires equal-scalar provider admission after saved renewal or shadow loss 190ms
+         × retires equal-scalar provider admission after shadow renewal or shadow loss 155ms
+
+⎯⎯⎯⎯⎯⎯⎯ Failed Tests 6 ⎯⎯⎯⎯⎯⎯⎯
+
+ FAIL  |main| src/main/services/annex-server.test.ts > annex-server > pinned peer identity > PHONE11 original human pairing lifetime > retires equal-scalar body admission after session renewal or shadow loss
+ FAIL  |main| src/main/services/annex-server.test.ts > annex-server > pinned peer identity > PHONE11 original human pairing lifetime > retires equal-scalar body admission after saved renewal or shadow loss
+ FAIL  |main| src/main/services/annex-server.test.ts > annex-server > pinned peer identity > PHONE11 original human pairing lifetime > retires equal-scalar body admission after shadow renewal or shadow loss
+ FAIL  |main| src/main/services/annex-server.test.ts > annex-server > pinned peer identity > PHONE11 original human pairing lifetime > retires equal-scalar provider admission after session renewal or shadow loss
+ FAIL  |main| src/main/services/annex-server.test.ts > annex-server > pinned peer identity > PHONE11 original human pairing lifetime > retires equal-scalar provider admission after saved renewal or shadow loss
+ FAIL  |main| src/main/services/annex-server.test.ts > annex-server > pinned peer identity > PHONE11 original human pairing lifetime > retires equal-scalar provider admission after shadow renewal or shadow loss
+AssertionError: expected 1 to be +0 // Object.is equality
+
+- Expected
++ Received
+
+- 0
++ 1
+
+ ❯ pairingLifetimeCase src/main/services/annex-server.test.ts:5063:27
+    5061|           finishBody?.(); finishProvider?.();
+    5062|           const result = await answer;
+    5063|           expect(creates).toBe(mode === 'unchanged' || mode === 'alias…
+       |                           ^
+    5064|           if (creates) expect(result.body.status).toBe('completed');
+    5065|           else expect(result.body.status).not.toBe('completed');
+
+⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯[1/6]⎯
+
+
+ Test Files  1 failed (1)
+      Tests  6 failed | 2 passed | 779 skipped (787)
+   Start at  00:20:41
+   Duration  3.11s (transform 1.30s, setup 5ms, import 1.60s, tests 1.40s, environment 0ms)
+
