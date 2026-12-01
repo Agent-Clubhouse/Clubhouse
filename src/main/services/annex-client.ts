@@ -3304,7 +3304,7 @@ export function answerRemoteGrantRequest(fingerprint: string, requestId: string,
 }
 
 /** Called by human chat permission/question controls; never by the generic command channel. */
-export function answerRemoteChatInteraction(fingerprint: string, command: Record<string, unknown>): Promise<unknown> {
+export async function answerRemoteChatInteraction(fingerprint: string, command: Record<string, unknown>): Promise<unknown> {
   if (command.type !== 'chat.permission' && command.type !== 'chat.question') throw new Error('Unsupported chat answer');
   return postMobileCommand(fingerprint, command);
 }
