@@ -3099,6 +3099,44 @@ describe('annex-server', () => {
     });
   });
 
+  describe('host operation route selection (#4104)', () => {
+    type Kind = typeof hostPickFixture.icon;
+    const kinds: Array<{ name: string; fixture: () => Kind; view: string; review: string; reviewBody: Record<string, unknown>; submit: string; status: string }> = [
+      { name: 'agent icon', fixture: () => hostPickFixture.icon, view: '/api/v1/projects/p/agents/a/icon', review: '/api/v1/projects/p/agents/a/icon/reviews', reviewBody: { revision: 'a'.repeat(64), action: 'remove' }, submit: '/api/v1/agent-icon/operations', status: '/api/v1/agent-icon/operations/fixture' },
+      { name: 'checkpoint', fixture: () => hostPickFixture.checkpoint, view: '/api/v1/projects/p/agents/a/checkpoints', review: '/api/v1/projects/p/agents/a/checkpoints/reviews', reviewBody: { revision: 'a'.repeat(64), action: 'undo' }, submit: '/api/v1/checkpoint/operations', status: '/api/v1/checkpoint/operations/fixture' },
+      { name: 'folder settings', fixture: () => hostPickFixture.folder, view: '/api/v1/folder-settings', review: '/api/v1/folder-settings/reviews', reviewBody: { revision: 'a'.repeat(64), expected: '', value: '' }, submit: '/api/v1/folder-settings/operations', status: '/api/v1/folder-settings/operations/fixture' },
+    ];
+    beforeEach(setupHostPickFixture);
+    it.each(kinds)('$name: view, review, submit and status each reach their own step, and no other', async ({ fixture, view, review, reviewBody, submit, status }) => {
+      const { port } = await startAndPair(); const f = fixture();
+      const calls = () => [f.read, f.operations.admit, f.operations.submit, f.operations.status].map(m => m.mock.calls.length);
+      expect((await request(port, 'GET', view)).status).toBe(200); expect(calls()).toEqual([1, 0, 0, 0]);
+      expect((await request(port, 'POST', review, reviewBody)).status).toBe(200); expect(calls()).toEqual([1, 1, 0, 0]);
+      expect((await request(port, 'POST', submit, { operation: 'fixture', admission: 'inert' })).status).toBe(202); expect(calls()).toEqual([1, 1, 1, 0]);
+      expect((await request(port, 'GET', status)).status).toBe(200); expect(calls()).toEqual([1, 1, 1, 1]);
+    }, 20_000);
+    it('routes a project or agent named "operations" as a view or review, not as a status lookup or a submit', async () => {
+      const { port } = await startAndPair();
+      for (const [kind, noun] of [[hostPickFixture.checkpoint, 'checkpoints'], [hostPickFixture.icon, 'icon']] as const) {
+        expect((await request(port, 'GET', `/api/v1/projects/operations/agents/operations/${noun}`)).status).toBe(200);
+        expect(kind.read).toHaveBeenCalledWith({ projectId: 'operations', agentId: 'operations' }, expect.any(Function));
+        expect((await request(port, 'POST', `/api/v1/projects/operations/agents/operations/${noun}/reviews`, { revision: 'a'.repeat(64), action: noun === 'icon' ? 'remove' : 'undo' })).status).toBe(200);
+        expect(kind.operations.admit).toHaveBeenCalledWith(expect.any(String), expect.objectContaining({ target: { projectId: 'operations', agentId: 'operations' } }), expect.any(Function));
+        expect(kind.operations.status).not.toHaveBeenCalled(); expect(kind.operations.submit).not.toHaveBeenCalled();
+      }
+    }, 20_000);
+    it('answers an unregistered action or method of a kind with 404, and reaches no host step', async () => {
+      const { port } = await startAndPair();
+      for (const [method, url] of [['POST', '/api/v1/checkpoint/reviews'], ['GET', '/api/v1/checkpoint/operations'], ['GET', '/api/v1/agent-icon/reviews'],
+        ['POST', '/api/v1/folder-settings/operations/fixture'], ['POST', '/api/v1/projects/p/agents/a/checkpoints/operations']] as const) {
+        expect((await request(port, method, url, method === 'POST' ? {} : undefined)).status, `${method} ${url}`).toBe(404);
+      }
+      for (const f of [hostPickFixture.icon, hostPickFixture.folder, hostPickFixture.checkpoint]) {
+        expect(f.read).not.toHaveBeenCalled(); expect(f.operations.admit).not.toHaveBeenCalled(); expect(f.operations.submit).not.toHaveBeenCalled(); expect(f.operations.status).not.toHaveBeenCalled();
+      }
+    }, 20_000);
+  });
+
   describe('HOST-15 agent icon and folder setting routes', () => {
     const iconRoute = '/api/v1/projects/project/agents/agent/icon';
     beforeEach(setupHostPickFixture);

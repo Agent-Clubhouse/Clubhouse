@@ -3695,7 +3695,21 @@ async function handleAgentHelperTemplateRoute(ctx: AnnexRouteContext, match: Reg
  * authority, pairing and lifetime fences as the helper-template route. A feature supplies how a
  * request addresses its operations; the shared engine owns admission, single use and GET-only recovery.
  */
+type HostOperationAction = 'view' | 'review' | 'submit' | 'status';
+/** One route of a host-operation kind. A `status` route's first capture is the operation id; the others' captures are what the kind's `read` and `review` take. */
+interface HostOperationRoute {
+  action: HostOperationAction;
+  method: 'GET' | 'POST';
+  pattern: RegExp;
+  /**
+   * Main-only. Declared for a kind whose view is read from private host state (nothing set today):
+   * it would be served only to the host's own windows, never to a paired controller. Unused by any current kind.
+   */
+  privateRead?: true;
+}
 interface HostOperationFeature {
+  /** Every route of the kind. A new kind adds its routes here and needs no change to the handler. */
+  routes: readonly HostOperationRoute[];
   prefix: string;
   reviewBytes: number;
   responseBytes: number;
@@ -3725,18 +3739,36 @@ const bodyRecord = (raw: unknown, keys: string[]): Record<string, unknown> => {
 };
 const HOST_OPERATION_FEATURES: Record<'agent-icon' | 'folder-settings' | 'checkpoint', HostOperationFeature> = {
   checkpoint: {
+    routes: [
+      { action: 'view', method: 'GET', pattern: /^\/api\/v1\/projects\/([^/?]+)\/agents\/([^/?]+)\/checkpoints$/ },
+      { action: 'review', method: 'POST', pattern: /^\/api\/v1\/projects\/([^/?]+)\/agents\/([^/?]+)\/checkpoints\/reviews$/ },
+      { action: 'submit', method: 'POST', pattern: /^\/api\/v1\/checkpoint\/operations$/ },
+      { action: 'status', method: 'GET', pattern: /^\/api\/v1\/checkpoint\/operations\/([^/?]+)$/ },
+    ],
     prefix: CHECKPOINT_ERROR_PREFIX, reviewBytes: CHECKPOINT_LIMITS.bodyBytes, responseBytes: CHECKPOINT_LIMITS.responseBytes,
     operations: checkpoints.operations,
     read: (match, current) => checkpoints.read({ projectId: decodeURIComponent(match[1]), agentId: decodeURIComponent(match[2]) }, current),
     review: (match, raw) => ({ ...bodyRecord(raw, ['revision', 'action', 'force']), target: { projectId: decodeURIComponent(match[1]), agentId: decodeURIComponent(match[2]) } }),
   },
   'agent-icon': {
+    routes: [
+      { action: 'view', method: 'GET', pattern: /^\/api\/v1\/projects\/([^/?]+)\/agents\/([^/?]+)\/icon$/ },
+      { action: 'review', method: 'POST', pattern: /^\/api\/v1\/projects\/([^/?]+)\/agents\/([^/?]+)\/icon\/reviews$/ },
+      { action: 'submit', method: 'POST', pattern: /^\/api\/v1\/agent-icon\/operations$/ },
+      { action: 'status', method: 'GET', pattern: /^\/api\/v1\/agent-icon\/operations\/([^/?]+)$/ },
+    ],
     prefix: AGENT_ICON_ERROR_PREFIX, reviewBytes: AGENT_ICON_LIMITS.bodyBytes, responseBytes: HOST_OPERATION_LIMITS.responseBytes,
     operations: agentIcons.operations,
     read: (match, current) => agentIcons.read({ projectId: decodeURIComponent(match[1]), agentId: decodeURIComponent(match[2]) }, current),
     review: (match, raw) => ({ ...bodyRecord(raw, ['revision', 'action', 'image']), target: { projectId: decodeURIComponent(match[1]), agentId: decodeURIComponent(match[2]) } }),
   },
   'folder-settings': {
+    routes: [
+      { action: 'view', method: 'GET', pattern: /^\/api\/v1\/folder-settings$/ },
+      { action: 'review', method: 'POST', pattern: /^\/api\/v1\/folder-settings\/reviews$/ },
+      { action: 'submit', method: 'POST', pattern: /^\/api\/v1\/folder-settings\/operations$/ },
+      { action: 'status', method: 'GET', pattern: /^\/api\/v1\/folder-settings\/operations\/([^/?]+)$/ },
+    ],
     prefix: FOLDER_SETTING_ERROR_PREFIX, reviewBytes: FOLDER_SETTING_LIMITS.bodyBytes, responseBytes: FOLDER_SETTING_LIMITS.responseBytes,
     operations: folderSettings.operations,
     read: (_match, current) => folderSettings.read(current),
@@ -3747,10 +3779,14 @@ const hostOperationStatus = (code: string): number => /_authorization_revoked$/.
   : /_(outcome_unknown|target_unavailable)$/.test(code) ? 404 : /_busy$/.test(code) ? 429 : /_too_large$/.test(code) ? 413
     : /_(invalid|invalid_image|unsupported_image)$/.test(code) ? 400 : /_(unavailable|storage_unavailable)$/.test(code) ? 503 : 409;
 
-async function handleHostOperationRoute(ctx: AnnexRouteContext, match: RegExpMatchArray): Promise<void> {
+type HostOperationKind = keyof typeof HOST_OPERATION_FEATURES;
+/** The matched route: which kind it belongs to and what it does. Set where the route is registered, never read from the URL. */
+interface HostOperationMatch { kind: HostOperationKind; action: HostOperationAction }
+async function handleHostOperationRoute(ctx: AnnexRouteContext, match: RegExpMatchArray, route: HostOperationMatch): Promise<void> {
   ctx.res.setHeader('Cache-Control', 'no-store');
   if (ctx.requireMtls()) { ctx.req.resume(); return; }
-  const feature = ctx.url.startsWith('/api/v1/checkpoint/') || /\/agents\/[^/?]+\/checkpoints(\/|$)/.test(ctx.url) ? HOST_OPERATION_FEATURES.checkpoint : ctx.url.startsWith('/api/v1/agent-icon') || /\/agents\/[^/?]+\/icon(\/|$)/.test(ctx.url) ? HOST_OPERATION_FEATURES['agent-icon'] : HOST_OPERATION_FEATURES['folder-settings'];
+  const feature = HOST_OPERATION_FEATURES[route.kind];
+  if (!feature || !HOST_OPERATION_ACTIONS.includes(route.action)) { ctx.req.resume(); sendJson(ctx.res, 404, { error: 'not_found' }); return; }
   const principal = ctx.principal, server = tlsServer, generation = serverGeneration;
   const pairing = humanPairings.capture(principal.fingerprint);
   const owner = JSON.stringify([principal.fingerprint, principal.pin, principal.role, pairing.key, generation]);
@@ -3761,10 +3797,10 @@ async function handleHostOperationRoute(ctx: AnnexRouteContext, match: RegExpMat
   };
   try {
     current(); let result: unknown;
-    const operationRoute = /\/operations(\/|$)/.test(ctx.url);
-    if (ctx.method === 'GET') {
-      result = operationRoute ? feature.operations.status(owner, decodeURIComponent(match[1]), current) : await feature.read(match, current);
-    } else {
+    const operationRoute = route.action === 'submit' || route.action === 'status';
+    if (route.action === 'status') result = feature.operations.status(owner, decodeURIComponent(match[1]), current);
+    else if (route.action === 'view') result = await feature.read(match, current);
+    else {
       let raw: unknown;
       try { raw = JSON.parse((await readCappedBody(ctx.req, operationRoute ? 4096 : feature.reviewBytes)).toString('utf8')); }
       catch (error) {
@@ -3793,6 +3829,14 @@ async function handleHostOperationRoute(ctx: AnnexRouteContext, match: RegExpMat
     else sendJson(ctx.res, hostOperationStatus(code), { error: code });
   }
 }
+
+const HOST_OPERATION_ACTIONS: readonly HostOperationAction[] = ['view', 'review', 'submit', 'status'];
+/** Every registered kind's routes as route-table entries: a kind added to HOST_OPERATION_FEATURES is routed with no edit here. */
+const hostOperationRoutes = (): Array<{ method: string; pattern: RegExp; handler: (ctx: AnnexRouteContext, match: RegExpMatchArray) => Promise<void> }> =>
+  (Object.keys(HOST_OPERATION_FEATURES) as HostOperationKind[]).flatMap(kind => HOST_OPERATION_FEATURES[kind].routes.map(entry => ({
+    method: entry.method, pattern: entry.pattern,
+    handler: (ctx: AnnexRouteContext, match: RegExpMatchArray) => handleHostOperationRoute(ctx, match, { kind, action: entry.action }),
+  })));
 
 /** Only the selected host's three existing helper defaults; no generic app/orchestration writer. */
 async function handleHumanHelperSettingsRoute(ctx: AnnexRouteContext, match: RegExpMatchArray): Promise<void> {
@@ -6731,18 +6775,7 @@ const ANNEX_HTTP_ROUTE_TABLE: AnnexHttpRoute[] = [
   { method: 'POST', pattern: /^\/api\/v1\/projects\/([^/?]+)\/agents\/([^/?]+)\/helper-template\/reviews$/, handler: handleAgentHelperTemplateRoute },
   { method: 'POST', pattern: /^\/api\/v1\/agent-helper-template\/operations$/, handler: handleAgentHelperTemplateRoute },
   { method: 'GET', pattern: /^\/api\/v1\/agent-helper-template\/operations\/([^/?]+)$/, handler: handleAgentHelperTemplateRoute },
-  { method: 'GET', pattern: /^\/api\/v1\/projects\/([^/?]+)\/agents\/([^/?]+)\/icon$/, handler: handleHostOperationRoute },
-  { method: 'POST', pattern: /^\/api\/v1\/projects\/([^/?]+)\/agents\/([^/?]+)\/icon\/reviews$/, handler: handleHostOperationRoute },
-  { method: 'POST', pattern: /^\/api\/v1\/agent-icon\/operations$/, handler: handleHostOperationRoute },
-  { method: 'GET', pattern: /^\/api\/v1\/agent-icon\/operations\/([^/?]+)$/, handler: handleHostOperationRoute },
-  { method: 'GET', pattern: /^\/api\/v1\/projects\/([^/?]+)\/agents\/([^/?]+)\/checkpoints$/, handler: handleHostOperationRoute },
-  { method: 'POST', pattern: /^\/api\/v1\/projects\/([^/?]+)\/agents\/([^/?]+)\/checkpoints\/reviews$/, handler: handleHostOperationRoute },
-  { method: 'POST', pattern: /^\/api\/v1\/checkpoint\/operations$/, handler: handleHostOperationRoute },
-  { method: 'GET', pattern: /^\/api\/v1\/checkpoint\/operations\/([^/?]+)$/, handler: handleHostOperationRoute },
-  { method: 'GET', pattern: /^\/api\/v1\/folder-settings$/, handler: handleHostOperationRoute },
-  { method: 'POST', pattern: /^\/api\/v1\/folder-settings\/reviews$/, handler: handleHostOperationRoute },
-  { method: 'POST', pattern: /^\/api\/v1\/folder-settings\/operations$/, handler: handleHostOperationRoute },
-  { method: 'GET', pattern: /^\/api\/v1\/folder-settings\/operations\/([^/?]+)$/, handler: handleHostOperationRoute },
+  ...hostOperationRoutes(),
   { method: 'GET', pattern: /^\/api\/v1\/helper-settings$/, handler: handleHumanHelperSettingsRoute },
   { method: 'GET', pattern: /^\/api\/v1\/helper-settings\/admission$/, handler: handleHumanHelperSettingsRoute },
   { method: 'GET', pattern: /^\/api\/v1\/helper-settings\/operations\/([^/?]+)$/, handler: handleHumanHelperSettingsRoute },
