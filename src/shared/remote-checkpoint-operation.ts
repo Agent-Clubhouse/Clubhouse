@@ -11,7 +11,6 @@ export interface CheckpointView {
   turn: { sessionId: string; turnId: string; shared: boolean; undoable: boolean } | null;
   canRevert: boolean;
   canUndo: boolean;
-  reason?: string;
 }
 export interface CheckpointChange { target: CheckpointTarget; revision: string; action: 'revert' | 'undo'; force?: boolean }
 export interface CheckpointSummary { action: 'revert' | 'undo'; turnId: string; force: boolean; shared: boolean; files: number }
@@ -28,8 +27,8 @@ const isTurn = (v: unknown): v is NonNullable<CheckpointView['turn']> => object(
 export function isCheckpointView(v: unknown, target: CheckpointTarget): v is CheckpointView {
   return object(v) && v.version === 1 && isCheckpointTarget(v.target) && sameCheckpointTarget(v.target, target) && isRevision(v.revision)
     && (v.turn === null || isTurn(v.turn)) && typeof v.canRevert === 'boolean' && typeof v.canUndo === 'boolean'
-    && (v.turn !== null || !v.canRevert && !v.canUndo) && (v.reason === undefined || typeof v.reason === 'string' && /^[a-z_]{1,64}$/.test(v.reason))
-    && Object.keys(v).every(k => ['version', 'target', 'revision', 'turn', 'canRevert', 'canUndo', 'reason'].includes(k));
+    && (v.turn !== null || !v.canRevert && !v.canUndo)
+    && Object.keys(v).every(k => ['version', 'target', 'revision', 'turn', 'canRevert', 'canUndo'].includes(k));
 }
 export const isCheckpointSummary = (v: unknown): v is CheckpointSummary => object(v) && (v.action === 'revert' || v.action === 'undo')
   && opaque(v.turnId) && typeof v.force === 'boolean' && (v.action !== 'undo' || !v.force) && typeof v.shared === 'boolean'
