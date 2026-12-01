@@ -767,7 +767,7 @@ export const REMOTE_PARITY_INVENTORY: Readonly<Record<string, ParityEntry>> = {
   "annex-client:file-watch-start": { kind: 'remote', equivalent: { route: { method: 'POST', path: '/api/v1/projects/project/files/watches' } }, reason: 'Permission-bearing watch admission on the original selected host stream and physical window.' },
   "annex-client:file-watch-stop": { kind: 'remote', equivalent: { route: { method: 'DELETE', path: '/api/v1/file-watches/watch' } }, reason: 'Dispose only the original private watch lease.' },
   "annex-client:file-watch-event": { kind: 'remote', equivalent: { route: { method: 'GET', path: '/api/v1/file-watches/watch/events' } }, reason: 'Private bounded long-poll events delivered only to the original window; host capabilities stay in main.' },
-  "annex-client:agent-instructions": { kind: 'remote', equivalent: { route: { method: 'POST', path: '/api/v1/agent-instructions/operations' } }, reason: 'Original-document human instructions read/review, one submit, and same-witness GET-only reconciliation through the existing host-operation engine.' },
+  "annex-client:agent-instructions": { kind: 'remote', equivalent: { route: { method: 'POST', path: '/api/v1/agent-instructions/operations' } }, reason: 'Original-document human instructions read through the GET view route and review, one submit through the POST route, and same-witness GET-only reconciliation through the existing host-operation engine.' },
 };
 
 type ApprovalClass = GrantRequest['kind'] | Extract<keyof GrantRequest, `${string}Review`> | 'update' | `helper-${MobileHelperRequest['kind']}` | 'chat-permission' | 'chat-question';
