@@ -14,7 +14,7 @@
  */
 
 import { MOBILE_GRANT_ANSWERS } from '../../shared/mobile-control';
-import { connectionApprovalInvolves, connectionApprovalView } from '../../shared/approval-routing';
+import { connectionApprovalInvolves, connectionApprovalView, reviewApprovalView } from '../../shared/approval-routing';
 import { createHash } from 'node:crypto';
 import { getIdentity } from './annex-identity';
 import { grantRowVisibleTo } from './mobile-grant-requests';
@@ -47,11 +47,11 @@ export async function answerFollowerApproval(machine: string, requestId: string,
   if (!row) throw new Error(REFUSALS.grant_request_not_found);
   const self = getIdentity()?.fingerprint;
   if (!self || !grantRowVisibleTo(row, self)
-    || (leadRole() !== 'lead' && leadRole() !== 'peer' && !connectionApprovalInvolves(row, self))) {
+    || (leadRole() !== 'lead' && leadRole() !== 'peer' && !reviewApprovalView(row) && !connectionApprovalInvolves(row, self))) {
     throw new Error('Only the lead or a computer involved in this request can answer it.');
   }
   if (!row.answers.includes(answer as typeof row.answers[number])) throw new Error(REFUSALS.grant_answer_not_offered);
-  const connection = connectionApprovalView(row);
+  const connection = reviewApprovalView(row) ?? connectionApprovalView(row);
   if ((connection || reviewedDigest !== undefined) && (!connection?.canonical || !reviewedDigest
     || createHash('sha256').update(connection.canonical).digest('hex') !== reviewedDigest)) throw new Error(REFUSALS.grant_request_changed);
   const receipt = await (reviewedDigest !== undefined ? annexClient.answerRemoteGrantRequest(key, requestId, answer, reviewedDigest)

@@ -1,3 +1,4 @@
+import type { RemoteAppSettings, RemoteAppSettingsPatch } from '../shared/remote-app-settings';
 import type { SelectedDispatcherDetails, SelectedDispatcherPageQuery } from '../shared/selected-dispatcher-details';
 import type { RemoteDetailsQuery } from '../shared/remote-details-query';
 import { ipcRenderer } from 'electron';
@@ -13,6 +14,8 @@ export const annexClient = {
   annexClient: {
   projectManagement: (machine: string, operation: import('../shared/remote-project-management').ProjectManagementOperation, input: Record<string, unknown>): Promise<import('../shared/remote-project-management').ProjectManagementResult> =>
     ipcRenderer.invoke(IPC.ANNEX_CLIENT.PROJECT_MANAGEMENT, machine, operation, input),
+  getAppSettings: (fingerprint: string): Promise<RemoteAppSettings> => ipcRenderer.invoke(IPC.ANNEX_CLIENT.GET_APP_SETTINGS, fingerprint),
+  patchAppSettings: (fingerprint: string, patch: RemoteAppSettingsPatch): Promise<RemoteAppSettings> => ipcRenderer.invoke(IPC.ANNEX_CLIENT.PATCH_APP_SETTINGS, fingerprint, patch),
   getSatellites: () =>
     ipcRenderer.invoke(IPC.ANNEX_CLIENT.GET_SATELLITES),
   connect: (fingerprint: string, bearerToken?: string) =>
