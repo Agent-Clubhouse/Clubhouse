@@ -385,7 +385,7 @@ describe('1.0 pages in the new layout (#3902)', () => {
     it('covers the save dialog, the Setup changed bar, forking and the library with the labels that ship', () => {
       const content = topic('agents-managed').content;
       for (const label of [
-        '**Restart**', '**Save and restart**', 'Restart keeps the conversation', '**Keep mine**', '**Take theirs**', '**What changed**',
+        '**Restart**', '**Save and restart**', 'Restart keeps the session', '**Keep mine**', '**Take theirs**', '**What changed**',
         '**Fork**', '**Back to shared**', '"Coding standards, reviewer"', '**Make your copy**', '**Show parts used by one agent**',
         '**Give each agent its own copy**', '**Remove it from those agents**', '**Save template only**', '**Save as template**',
         '**Start with template**', '**Build from scratch**', '**Copy another agent**', '**Switch to plain**', '**Switch to managed**',

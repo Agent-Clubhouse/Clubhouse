@@ -161,7 +161,7 @@ export interface AgentDetailsProps {
   agent: Agent;
   /** The chat session, when the agent runs in chat. */
   chat?: ChatViewState;
-  /** Jump the conversation to a subagent ("Show in conversation"). */
+  /** Jump the conversation to a subagent ("Show in session"). */
   onShowInStream?: (subagentId: string) => void;
   /** The subagent the last jump couldn't find in the loaded conversation. */
   missedSubagentId?: string | null;
@@ -458,7 +458,7 @@ function LocalAgentDetails({ agent, chat, onShowInStream, missedSubagentId, onRe
               {ctx.window === 'input' && (
                 <span className="text-ctp-overlay1">{provider} reports the room left for input after its output reserve, so its own total can be larger.</span>
               )}
-              <span className="text-ctp-overlay1">{provider} compacts the conversation on its own near the limit.</span>
+              <span className="text-ctp-overlay1">{provider} compacts the session on its own near the limit.</span>
             </div>
           </section>
         )}

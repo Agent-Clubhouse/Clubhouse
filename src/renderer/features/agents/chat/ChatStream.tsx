@@ -175,7 +175,7 @@ const Block = memo(function Block(props: BlockProps) {
   if (block.type === 'subagent') return <SubagentCard block={block} onOpenInMap={onOpenSubagent} expansionKey={`${block.key}:subagent`} />;
   const subagentId = blockSubagentId(block);
   if (subagentId) {
-    // Inline subagent work: tag it so "Show in conversation" can find it.
+    // Inline subagent work: tag it so "Show in session" can find it.
     return (
       <div className="flex flex-col gap-1" data-subagent-id={subagentId}>
         {inlineSubagentId && onOpenSubagent && <SubagentJump subagentId={inlineSubagentId} onOpen={onOpenSubagent} />}

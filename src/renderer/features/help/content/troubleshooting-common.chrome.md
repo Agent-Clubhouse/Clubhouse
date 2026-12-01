@@ -40,10 +40,10 @@ A banner appears when the project has no `.git` folder. Click **git init** in th
 
 ## The Terminal isn't responding
 
-1. **Status says Error?** The agent crashed. Put it to sleep with **Sleep**, or **Stop** for a quick agent, and start it again.
-2. **No output?** The process may be hung. Use **Sleep** in the row menu, or **Stop** for a quick agent, then start it again.
+1. **Status says Error?** The agent crashed. Use **Sleep**, then wake it again. For a quick agent, use **Stop** and start a new one.
+2. **No output?** The process may be hung. Use **Sleep** in the row menu, then wake the agent again. For a quick agent, use **Stop** and start a new one.
 3. **Can scroll but can't type?** Press `⇧⌘T` to focus the Terminal again.
-4. **Slow to draw?** A very long output buffer can do that. Restart the agent to clear it.
+4. **Slow to draw?** A very long output buffer can do that. Sleep the agent and wake it again to clear it.
 
 ## Models are missing
 

@@ -240,6 +240,7 @@ jobs:
       - run: npm ci
       # Includes the frozen v0.4 plugin-API snapshot.
       - run: npx tsc --noEmit
+      - run: npm run typecheck:test-matchers
       # Baseline: 20 marker-bearing test files tracked by #1594.
       - run: npm run check:test-coverage-ratchet
       # The plugin-API compatibility gate, independent of the broader test suite.

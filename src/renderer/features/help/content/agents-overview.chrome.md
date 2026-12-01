@@ -37,7 +37,7 @@ Right-click a row, or use its **⋯** button, for:
 - **Pop Out**, which opens the agent in its own window and stays in sync with the main one
 - **Quick Agent**, to start a quick agent from this one
 - **Settings**, for a durable agent's name, model, instructions and more
-- **Restart** and **Restart with a new conversation**, for a running managed agent
+- **Restart** and **Restart with a new session**, for a running managed agent
 - **Change CLI**, for an agent that couldn't start
 - **Delete** for a sleeping durable agent, or **Remove** for a quick one that has stopped
 - **Move up** and **Move down**, which reorder agents within their project
@@ -54,7 +54,7 @@ Models come from the agent's CLI. Change a durable agent's model in its settings
 
 ## Agent details
 
-Use **Details** beside the conversation or CLI view to open a column of collapsible cards. Several cards can be open at once.
+Use **Details** beside the Chat or Terminal view to open a column of collapsible cards. Several cards can be open at once.
 
 **Settings** is always the first card, for both plain and Clubhouse managed agents. A managed agent shows its template, instructions, configured skills and MCP servers, runtime, model and context, with any changes waiting for its next start. **Open builder**, **Model and context** and **Restart** keep those controls within reach. Auto-sleep can change while a local chat agent is running or sleeping. Plain agents keep their own settings, and agents on another machine are read-only here.
 

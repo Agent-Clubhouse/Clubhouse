@@ -500,7 +500,7 @@ export function ChatViewBody({ agent, state, actions, loading, onSwitchToTermina
                     <button type="button" className="ml-auto" onClick={() => {
                       const item = state.items.find((i) => (i.kind === 'permission' ? i.request.requestId : i.kind === 'question' ? i.requestId : null) === selected.request.requestId);
                       if (item) setJump((j) => ({ subagentId: '', itemId: item.id, nonce: (j?.nonce ?? 0) + 1 }));
-                    }}>Show in conversation</button>
+                    }}>Show in session</button>
                   </div>
                   {approval}
                 </div>

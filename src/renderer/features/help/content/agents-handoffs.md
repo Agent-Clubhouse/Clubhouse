@@ -42,7 +42,7 @@ Files that look like they hold a secret block the handoff until they're left out
 
 ## Starting one
 
-There's no handoff button. Turn on **Offer handoffs** for the agent, then ask it in plain words to hand its work off, to another agent or to another computer. The agent follows the prepare-handoff skill and tells you the offer's id. Updates about the offer, such as accepted, declined or applied, arrive in each agent's conversation as Clubhouse messages.
+There's no handoff button. Turn on **Offer handoffs** for the agent, then ask it in plain words to hand its work off, to another agent or to another computer. The agent follows the prepare-handoff skill and tells you the offer's id. Updates about the offer, such as accepted, declined or applied, arrive in each agent's session as Clubhouse messages.
 
 ## After it's accepted
 
