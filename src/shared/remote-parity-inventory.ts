@@ -767,6 +767,9 @@ export const REMOTE_PARITY_INVENTORY: Readonly<Record<string, ParityEntry>> = {
   "annex-client:terminal-drop-chunk": { kind: 'remote', equivalent: { route: { method: 'POST', path: '/api/v1/terminal-file-drops/operation/chunks' } }, reason: 'Bounded bytes for the original admitted terminal batch.' },
   "annex-client:terminal-drop-commit": { kind: 'remote', equivalent: { route: { method: 'POST', path: '/api/v1/terminal-file-drops/operation/commit' } }, reason: 'One quoted insertion into the original terminal incarnation.' },
   "annex-client:terminal-drop-status": { kind: 'remote', equivalent: { route: { method: 'GET', path: '/api/v1/terminal-file-drops/operation/status' } }, reason: 'Read-only original-owner outcome reconciliation.' },
+  "annex-client:file-watch-start": { kind: 'remote', equivalent: { route: { method: 'POST', path: '/api/v1/projects/project/files/watches' } }, reason: 'Permission-bearing watch admission on the original selected host stream and physical window.' },
+  "annex-client:file-watch-stop": { kind: 'remote', equivalent: { route: { method: 'DELETE', path: '/api/v1/file-watches/watch' } }, reason: 'Dispose only the original private watch lease.' },
+  "annex-client:file-watch-event": { kind: 'remote', equivalent: { route: { method: 'GET', path: '/api/v1/file-watches/watch/events' } }, reason: 'Private bounded long-poll events delivered only to the original window; host capabilities stay in main.' },
 };
 
 type ApprovalClass = GrantRequest['kind'] | Extract<keyof GrantRequest, `${string}Review`> | 'update' | `helper-${MobileHelperRequest['kind']}` | 'chat-permission' | 'chat-question';

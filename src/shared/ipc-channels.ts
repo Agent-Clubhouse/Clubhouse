@@ -649,6 +649,9 @@ export const IPC = {
     HANDOFF_POLICY_READ: 'annex-client:handoff-policy-read',
     HANDOFF_POLICY_SUBMIT: 'annex-client:handoff-policy-submit',
     HANDOFF_POLICY_STATUS: 'annex-client:handoff-policy-status',
+    FILE_WATCH_START: 'annex-client:file-watch-start',
+    FILE_WATCH_STOP: 'annex-client:file-watch-stop',
+    FILE_WATCH_EVENT: 'annex-client:file-watch-event',
   },
   GROUP_PROJECT: {
     CREATE: 'group-project:create',

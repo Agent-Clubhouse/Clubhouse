@@ -184,6 +184,8 @@ export interface ControlTarget {
   isPairingRecoveryRequest?(request: ControlHttpRequest): boolean;
   /** Router-owned write whose private ledger, not this transport, owns outcome reconciliation. */
   isGuardedGroupWriteRequest?(request: ControlHttpRequest): boolean;
+  /** Router-owned watch disposal rechecks its private lease on every request, including a repeated id. */
+  isWatchDisposal?(request: ControlHttpRequest): boolean;
   /** Optional informational exchange; absent hooks preserve older/test peers. */
   clientInfo?(): AnnexClientInfo;
   observeClientInfo?(fingerprint: string, pin: string, info: AnnexClientInfo | null): void;
@@ -911,7 +913,7 @@ async function onRequest(link: Link, message: Extract<ControlMessage, { type: 'r
   link.replying.set(id, reply);
   // The slot is held until the answer has been written out, not just queued.
   const release = () => { if (link.replying.get(id) === reply) link.replying.delete(id); };
-  const outcome = isReadOnlyMethod(request.method)
+  const outcome = (isReadOnlyMethod(request.method) || server.isWatchDisposal?.(request) === true)
     ? await runRead(server, principal, request, link, reply.signal)
     : await runOnce(server, principal, request, id, link, reply.signal, guarded);
   // Cancelled, or the connection went: nothing is sent.
