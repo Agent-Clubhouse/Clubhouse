@@ -1,3 +1,4 @@
+import { isProviderRecovery } from '../../shared/provider-recovery';
 /**
  * Zustand store for remote satellite projects and agents (#866).
  *
@@ -288,6 +289,7 @@ function projectSnapshot(satelliteId: string, satelliteName: string, snapshot: S
       const nsId = namespacedAgentId(satelliteId, agent.id);
       newAgents[nsId] = {
         ...agent,
+        providerRecovery: isProviderRecovery(agent.providerRecovery) ? agent.providerRecovery : undefined,
         id: nsId,
         projectId: namespacedProjectId(satelliteId, agent.projectId),
         ...(agent.parentAgentId && { parentAgentId: namespacedParentId(satelliteId, agent.parentAgentId) }),
@@ -300,7 +302,7 @@ function projectSnapshot(satelliteId: string, satelliteName: string, snapshot: S
   const dispatcher = snapshot.dispatcher?.agent;
   if (dispatcher?.id) {
     const nsId = namespacedAgentId(satelliteId, dispatcher.id);
-    newAgents[nsId] = { ...dispatcher, id: nsId, projectId: namespacedProjectId(satelliteId, dispatcher.projectId || DISPATCHER_PROJECT_ID) };
+    newAgents[nsId] = { ...dispatcher, providerRecovery: isProviderRecovery(dispatcher.providerRecovery) ? dispatcher.providerRecovery : undefined, id: nsId, projectId: namespacedProjectId(satelliteId, dispatcher.projectId || DISPATCHER_PROJECT_ID) };
   }
 
   for (const [projectId, quicks] of Object.entries(snapshot.quickAgents ?? {})) {

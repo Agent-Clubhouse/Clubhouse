@@ -1,4 +1,10 @@
-import { useMemo, useState } from 'react';
+import { isRecoveryTerminal } from '../../../shared/provider-recovery';
+import { DispatcherRecoveryTerminal } from './DispatcherRecoveryTerminal';
+import { useLeadStore } from './leadStore';
+import { useRemoteDispatcherSelection } from './remoteDispatcherSelection';
+import { remoteDispatcherChat } from './remoteDispatcherTarget';
+import { useAnnexClientStore } from '../../stores/annexClientStore';
+import { useMemo, useState, useRef } from 'react';
 import type { Agent } from '../../../shared/types';
 import type { LeadOutboxState } from '../../../shared/dispatcher-lead';
 import { createChatViewState } from '../../stores/chatStore';
@@ -30,6 +36,8 @@ export function FollowerDispatcherView({ lead, localChatId, localName, earlier: 
   const [error, setError] = useState<string | null>(null);
   const machine = lead.machineName;
   const leadName = lead.agent?.name ?? 'the Dispatcher';
+  const selection = useRef({ earlier, id: lead.agent?.id, machine: lead.state.lead?.machine });
+  selection.current = { earlier, id: lead.agent?.id, machine: lead.state.lead?.machine };
 
   const run = async (action: () => Promise<unknown>, failed: string) => {
     setError(null);
@@ -47,7 +55,15 @@ export function FollowerDispatcherView({ lead, localChatId, localName, earlier: 
         {lead.online ? `${machine}’s Dispatcher is off. Its chat shows here when it’s on.` : `Waiting for ${machine} to connect.`}
       </p>
     );
-  } else if (lead.online) body = <AgentRuntimePane key={lead.agent.id} agent={lead.agent} terminal={null} canSwitch={false} />;
+  } else if (lead.online && isRecoveryTerminal(lead.agent)) body = <DispatcherRecoveryTerminal key={`${lead.agent.id}:${lead.agent.providerRecovery!.attemptId}`} agent={lead.agent} isSelectionCurrent={() => {
+    const state = useLeadStore.getState().state;
+    const pick = useRemoteDispatcherSelection.getState();
+    const machine = lead.state.lead?.machine;
+    return !selection.current.earlier && selection.current.id === lead.agent!.id && selection.current.machine === machine
+      && !!machine && !!state?.following && state.lead?.machine === machine && !pick.machine && !pick.local && !pick.controller && !pick.approvalsOnly
+      && remoteDispatcherChat(machine, useAnnexClientStore.getState().satellites)?.id === lead.agent!.id;
+  }} />;
+  else if (lead.online) body = <AgentRuntimePane key={lead.agent.id} agent={lead.agent} terminal={null} canSwitch={false} />;
   else body = <OfflineLeadChat agent={lead.agent} machine={machine} onError={setError} />;
 
   return (

@@ -1,0 +1,23 @@
+# #4033 provider recovery / landed runtime controls composition
+
+Sole-writer integration in isolated /tmp/mini4033-provider-integration on mini/3998-provider-recovery. Handed-off remote parent 8c80158ab22d7eff8eb52724cebddb130f5b26fe; actual fetched main c7a134e611ea623591fcd72c4e66c1126d701358. Normal merge (no rebase) 24fcd58fb8f749a2c095fe30d10cc0096876c4d2 has those two parents. Committed proof head 0bb6dce40e491866c5da875239eab52eca47677e adds only the mounted integration fixture to that merge. D Ask checkpoint be43b91d0 and PHONE11/#4069 evidence/head are untouched. No actual login, credentials, provider process, terminal input, device call or policy mutation occurs.
+
+## Conflict resolution/self-review
+
+- annex-server.ts retains main's readAgentRuntimeInfo/switchDurableAgentRuntime/RuntimeSwitchError and RuntimeMode imports, plus provider-recovery exports. Existing host runtime handlers, strict target/authority checks and both families' assertions/mocks remain. Snapshot projection and deduplicated recovery broadcasts remain.
+- annex-server.test.ts retains both runtime-switch service and provider-recovery imports/tests. No test family is replaced or skipped by the resolution.
+- AgentRuntimePane.tsx keeps landed #4052 host runtime selection/capabilities, expected-runtime switching, confirmation, host context, session/result validation and revision refresh. The previous provider branch's earlier remote-chat return would bypass those controls; its recovery notice is instead rendered inside main's remote Chat context. MainTerminal keeps the existing recovery-terminal selection/focus callback. Selected/followed Dispatcher-specific identity and live PTY guards remain unchanged.
+- Outside these three conflicted files, production changes are automatic main composition. The only new authored successor file is the focused integration fixture. There is no unrelated refactor or new runtime behavior.
+
+## Exact committed proof
+
+Actual shared Vitest4.1.12, maxWorkers1, on committed 0bb6dce40e491866c5da875239eab52eca47677e:
+
+- main.txt: **41 passed**,1194 filtered /5 files. Complete provider recovery + runtime-switch service cases, actual synthetic signed-out chat/later successful recovery/deferred terminal creation, durable/Dispatcher safe recovery projection, and all paired runtime read/switch route assertions. Command: `vitest run --project main src/main/services/provider-recovery.test.ts src/main/services/agent-runtime-switch.test.ts src/main/services/annex-server.test.ts src/main/services/agent-system.test.ts src/main/services/agent-runtime/chat-spawn.test.ts --maxWorkers=1 -t 'provider sign-in recovery status|shared host runtime transition|#3998|paired runtime reads and switches|opens the terminal for a CLI that needs a login'`.
+- renderer.txt: **15 passed** /3 files: AgentRuntimePane.integration.test.tsx, ProviderRecoveryNotice.test.tsx and DispatcherRecovery.entry.test.tsx. Actual pane hook/runtime routing + notice are mounted; unrelated ChatView/toolbar/details/review/terminal leaves are mocked. New composition tests prove remote chat recovery notice and enabled host switch coexist, exact host/agent/expected runtime are forwarded, confirmed existing terminal can be focused, retired selection cannot focus, and actual host recovery/runtime report returns to Chat without an implicit switch/login. Existing tests retain selected/followed Dispatcher, legacy/disconnected/attempt guards.
+- lint.txt: affected three conflict files + new fixture ESLint --quiet exit0/no errors. Warnings not asserted absent; no rule changes/exemptions.
+- typecheck.txt: full `tsc --noEmit` remains blocked by **106 diagnostics** outside affected pane/server/provider/runtime/Dispatcher paths, including existing missing SDK/editor/Azure declarations and Claude Options mismatch. No clean typecheck claim. `git diff --check` passes.
+
+Broader-pane-import-limit.txt records the attempted full AgentRuntimePane.test.tsx suite: it could not import missing prosemirror-model (0 tests executed in that file), while the other two suites passed13. The focused fixture avoids unrelated editor imports with explicit leaf mocks; it does not claim broader editor/pane coverage. Earlier 22-unit/18-host/15-mounted working checks are superseded for attribution by the committed41+15 receipts above.
+
+No independent whole-review restart requested: this is self-reviewed merge composition, preserving prior independent source/fixture acceptance and existing device/scheduler/provider limits. Actual paired hosts, real provider/login processes, native terminal interaction and physical-device acceptance remain deferred. MBP owns CI watch/landing after handback. This branch update does not merge the PR or rerun hosted CI.
