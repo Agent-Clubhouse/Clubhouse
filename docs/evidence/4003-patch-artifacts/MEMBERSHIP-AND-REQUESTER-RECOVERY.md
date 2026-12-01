@@ -5,6 +5,9 @@ Membership WIP was committed as `2481ada5c` before composing actual main
 `ad07dcf97bcb2451025727b87ef6faed5df51c59`, which contains the final #4085
 saved-incarnation implementation. The sole manual merge union preserved both
 the DeletePatch and landed HandoffPolicy IPC imports and registrations.
+The final proof composition also includes main
+`6cc5d2b3036364c1d07e882d9f3142281ce91211`, preserving the landed session-resume
+and terminal-drop/stream-scope routes, imports, handlers and IPC inventory.
 
 ## Membership observation, not another effect permit
 
