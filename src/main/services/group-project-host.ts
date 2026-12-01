@@ -2027,8 +2027,8 @@ class GroupProjectHostService {
     if (this.isReplica(project)) return refuse('This computer is not its host.');
     if (project.scope?.reach !== 'network') return refuse('This group project is no longer shared with your network.');
     const denied = await this.authorizeRemote(project, machine, item, approvalRequestId).catch((err: unknown) => `Not allowed: ${err instanceof Error ? err.message : String(err)}`);
-    if (denied && typeof denied === 'object') return { id: item.id, ...denied };
-    if (denied) return refuse(denied);
+    if (typeof denied === 'object') return { id: item.id, ...denied };
+    if (typeof denied === 'string' && denied) return refuse(denied);
     const write = item.write;
     const system = !item.author.agentId && !isPersonAuthor(item.author);
     try {
