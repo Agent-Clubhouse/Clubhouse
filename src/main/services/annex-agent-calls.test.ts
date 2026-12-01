@@ -319,7 +319,8 @@ describe('sending a call to another machine', () => {
     respond = (_path, body) => delivered(body, 'Runtime accepted input');
     nextRetry();
     await flushOutbox(OTHER);
-    expect(getDelivery('here', queued.delivery_id)).toMatchObject({ state: 'delivered', result: ok('Runtime accepted input') });
+    expect(getDelivery('here', queued.delivery_id)).toMatchObject({ state: 'delivered' });
+    expect(await forwardAgentCall('here', `there@${OTHER}`, 'Far agent', 'send_message', { message: 'hello', idempotency_key: 'sleeping-copy' })).toEqual(ok('Runtime accepted input'));
   });
 
   it('keeps what waited when the other machine is busy or at its limit, and drops one it refuses', async () => {
