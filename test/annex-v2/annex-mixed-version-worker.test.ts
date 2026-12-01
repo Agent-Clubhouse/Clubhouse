@@ -37,6 +37,7 @@ describe.runIf(process.env.CLUBHOUSE_ANNEX_INVENTORY_PEER === '1')('synthetic [2
         case 'configure': return peer.configure(params as Parameters<typeof peer.configure>[0]);
         case 'status': return peer.status();
         case 'negotiated': return negotiated;
+        case 'acceptOnlyFeatures': return peer.acceptOnlyFeatures(params as string[] | null);
         case 'wire': return peer.wire(params as Parameters<typeof peer.wire>[0]);
         case 'emit': return peer.emit(params as Parameters<typeof peer.emit>[0]);
         case 'driverState': return peer.driverState();

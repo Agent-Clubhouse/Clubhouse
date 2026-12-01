@@ -175,4 +175,28 @@ describe('#4012 mixed advertised ranges with the representative full-server harn
       }
     }
   });
+
+  it('keeps the reverse event stream usable when a legacy feature profile omits its snapshot offer', async () => {
+    const mark = negotiated.length;
+    await b.call('acceptOnlyFeatures', ['request', 'subscribe', 'ws-control', 'bulk']);
+    try {
+      a.retryControl();
+      await vi.waitFor(async () => {
+        expect(negotiated.slice(mark)).toContainEqual({ remote: undefined, selected: 2 });
+        expect((await status('B')).connected).toBe(true);
+      }, { timeout: 10_000 });
+      const seq = await a.emit({ type: 'agent_message', data: { messageId: 'legacy-reverse', text: 'legacy-shaped reverse stream' } });
+      await vi.waitFor(async () => {
+        expect((await status('B')).events).toEqual(expect.arrayContaining([expect.objectContaining({
+          channel: 'annex-client:satellite-event', payload: expect.objectContaining({ satelliteId: a.info.fingerprint,
+            type: 'chat:event', payload: expect.objectContaining({ event: expect.objectContaining({ seq,
+              data: expect.objectContaining({ messageId: 'legacy-reverse' }) }) }) }),
+        })]));
+      });
+      expect(guard.accepts()).toBe(0);
+    } finally {
+      await b.call('acceptOnlyFeatures', null);
+      a.retryControl();
+    }
+  }, 20_000);
 });
