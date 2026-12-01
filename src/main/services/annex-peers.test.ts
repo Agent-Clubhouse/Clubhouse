@@ -1,4 +1,5 @@
 import { flushPeerObservations } from './annex-peer-store';
+import { savedPairingIncarnation } from './annex-pairing-incarnation';
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
 import fs from 'fs';
 import { syncBuiltinESMExports } from 'module';
@@ -218,7 +219,9 @@ describe('annex-peers', () => {
       expect(loaded.privateHosts).toEqual(['studio.ts.net']);
       expect(reachCandidates({ typed: loaded.typedHost, known: loaded.knownHosts, ports: loaded.hostPorts, port: loaded.mainPort }))
         .toContainEqual({ host: 'studio.ts.net', port: 7555, source: 'typed' });
-      expect(fs.readFileSync(target, 'utf8')).toBe(original); // An offline read writes nothing.
+      const migrated = JSON.parse(fs.readFileSync(target, 'utf8'));
+      expect(migrated).toEqual([{ ...legacy, savedPairingIncarnation: savedPairingIncarnation(loaded) }]);
+      expect(savedPairingIncarnation(loaded)).toMatch(/^[a-f0-9]{32}$/); // One private trust migration, no route repair.
 
       // An ordinary later save persists provenance without replacing the pairing or the old route.
       recordLastSeen(legacy.fingerprint, new Date('2026-11-03T09:00:00.000Z'));
