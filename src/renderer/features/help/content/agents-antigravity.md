@@ -41,7 +41,7 @@ Clubhouse makes no promise about which plans, models or quotas you can use here.
 
 ## Your Antigravity profile
 
-Antigravity keeps its settings, sign-in, conversations and global customizations under `~/.gemini`. Clubhouse does not isolate them, so every Antigravity agent shares your account, your quota and your global rules, skills, hooks and MCP servers. Clubhouse never writes to `~/.gemini`.
+Antigravity keeps its settings, sign-in, sessions and global customizations under `~/.gemini`. Clubhouse does not isolate them, so every Antigravity agent shares your account, your quota and your global rules, skills, hooks and MCP servers. Clubhouse never writes to `~/.gemini`.
 
 What Clubhouse adds goes in the agent's own folder:
 
@@ -52,9 +52,9 @@ What Clubhouse adds goes in the agent's own folder:
 | `.agents/mcp_config.json` | The Clubhouse MCP connection |
 | `.agents/hooks.json` | Status hooks, on macOS and Linux |
 
-On Windows Clubhouse writes no hooks. Google does not say which shell runs a hook command there, so terminal status comes only from the terminal app until that is checked, and a resumed agent always continues the most recent conversation in its folder.
+On Windows Clubhouse writes no hooks. Google does not say which shell runs a hook command there, so terminal status comes only from the terminal app until that is checked, and a resumed agent always continues the most recent session in its folder.
 
-Resume uses the conversation id a hook reports, and otherwise the most recent conversation in the agent's folder. Clubhouse does not list or read your Antigravity conversations or transcripts, and nothing under `~/.gemini` is scanned.
+Resume uses the session id a hook reports, and otherwise the most recent session in the agent's folder. Clubhouse does not list or read your Antigravity sessions or transcripts, and nothing under `~/.gemini` is scanned.
 
 Your own entries in these files are kept, and Clubhouse restores them when the agent stops. If one of these files already has a `clubhouse` MCP server or a `clubhouse-status` hook that Clubhouse did not add, or your global Antigravity MCP settings name a `clubhouse` server, the agent does not start and says why. An agent also stops with a reason if its Clubhouse MCP connection does not sign in to Clubhouse soon after it starts. Antigravity also reads rules from parent folders, so a rules file above the agent's folder can apply too.
 

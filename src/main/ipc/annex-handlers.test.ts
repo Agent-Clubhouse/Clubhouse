@@ -34,6 +34,7 @@ vi.mock('../services/annex-client', () => ({
   scan: vi.fn(),
   connect: vi.fn(),
   forgetSatellite: vi.fn(),
+  getSatellites: vi.fn(() => []),
 }));
 
 vi.mock('../services/annex-control', () => ({ refreshConnections: vi.fn() }));
@@ -337,6 +338,15 @@ describe('annex-handlers', () => {
       vi.useRealTimers();
       resetDeviceSignalForTests();
     }
+  });
+
+  it('REMOVE_ALL_PEERS still forgets outgoing owners when persistent revocation is blocked', () => {
+    vi.mocked(annexPeers.listPeers).mockReturnValue([{ fingerprint: 'retained' }] as never);
+    vi.mocked(annexClient.getSatellites).mockReturnValue([{ fingerprint: 'live-outgoing' }] as never);
+    vi.mocked(annexServer.revokeAllPeers).mockImplementationOnce(() => { throw new Error('Use Reset Annex'); });
+    expect(() => handlers.get(IPC.ANNEX.REMOVE_ALL_PEERS)!({})).toThrow(/Reset Annex/);
+    expect(annexClient.forgetSatellite).toHaveBeenCalledWith('retained');
+    expect(annexClient.forgetSatellite).toHaveBeenCalledWith('live-outgoing');
   });
 
   it('REMOVE_ALL_PEERS captures the pairings before revocation and forgets each outgoing owner', () => {

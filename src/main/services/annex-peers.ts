@@ -8,7 +8,7 @@ import { AnnexPeerClientsStore } from './annex-peer-clients';
 import { createHash } from 'crypto';
 import * as path from 'path';
 import { app } from 'electron';
-import { annexPeerStore, peekPeerStoreProblem, resetPeerPersistenceForTests } from './annex-peer-store';
+import { annexPeerStore, peerStoreIsReadOnly, resetPeerPersistenceForTests } from './annex-peer-store';
 import { annexEphemeralSession } from './annex-network-profile';
 import { appLog } from './log-service';
 import { devicesChanged, type DeviceChange } from './annex-device-signal';
@@ -106,7 +106,7 @@ function withHostPorts(peer: AnnexPeer): AnnexPeer {
 // ---------------------------------------------------------------------------
 
 /** Status never loads credentials or warms an uninitialized peer store. */
-export function peekStatusPeers(): AnnexPeer[] | null { return peekPeerStoreProblem()?.code === 'unreadable' ? null : cachedPeers ? [...cachedPeers] : null; }
+export function peekStatusPeers(): AnnexPeer[] | null { return peerStoreIsReadOnly() ? null : cachedPeers ? [...cachedPeers] : null; }
 
 export function listPeers(): AnnexPeer[] {
   return [...loadPeers()];

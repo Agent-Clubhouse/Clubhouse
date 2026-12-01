@@ -9,7 +9,7 @@ Clubhouse keeps a record of what happens in the app on this computer. Nothing fr
 | The diagnostic log | Never |
 | Local telemetry, the app's own events | Only to a destination you turn on |
 | Settings changes | Recorded as which area changed, never the value |
-| Agent conversations and your files | Never, as part of telemetry |
+| Agent sessions and your files | Never, as part of telemetry |
 
 The record lives in `~/.clubhouse/logs`. **Settings > Logging** opens that folder, and **Record locally** turns the record off. While it's off, nothing is written and there's nothing for export to send.
 

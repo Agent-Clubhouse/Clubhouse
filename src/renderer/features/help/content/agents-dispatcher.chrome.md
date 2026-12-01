@@ -4,7 +4,7 @@ The Dispatcher is one agent for the whole app. You talk to it in plain words, an
 
 "Dispatcher" is its working name. You can give it your own name, look and personality.
 
-Your **chat** uses that name. **Dispatcher controller** is its internal agent that carries out hand-offs and holds its connections and permissions. That fixed label appears on connections, messages to other agents, Actions and diagnostic conversation titles. You still talk to it in one chat. In the restart dialog, interrupting the controller can interrupt hand-offs; it resumes when next needed.
+Your **chat** uses that name. **Dispatcher controller** is its internal agent that carries out hand-offs and holds its connections and permissions. That fixed label appears on connections, messages to other agents, Actions and diagnostic session titles. You still talk to it in one chat. In the restart dialog, interrupting the controller can interrupt hand-offs; it resumes when next needed.
 
 ## Getting started
 
@@ -48,7 +48,7 @@ Clubhouse turns each level into models for your provider through the Auto mappin
 
 To pick the models instead, turn on **Choose models yourself** in **Settings > Dispatcher**, under Behavior. It shows two rows, **Talking with you** and **Working in the background**, each with a provider, model, effort and, where the provider offers it, context. The two can use different providers. Behavior then sets only how often it checks in and keeps up its memory, and the chip says the models are yours.
 
-A new model or effort applies at once where the provider allows it, otherwise at its next start. A new provider or context applies at its next start. While it runs on its old provider, Settings says so and offers the restart that switches it, with a new conversation; Restart Dispatcher and Start new chat switch it too. Saving alone never restarts it. Turn the switch off to let Behavior choose again: it goes back to the provider and context it had before, and your picks are kept for next time. While the switch is on, change its provider here rather than from your phone's provider change. Going through setup again turns it off, since setup picks one provider.
+A new model or effort applies at once where the provider allows it, otherwise at its next start. A new provider or context applies at its next start. While it runs on its old provider, Settings says so and offers the restart that switches it, with a new session; Restart Dispatcher and Start new chat switch it too. Saving alone never restarts it. Turn the switch off to let Behavior choose again: it goes back to the provider and context it had before, and your picks are kept for next time. While the switch is on, change its provider here rather than from your phone's provider change. Going through setup again turns it off, since setup picks one provider.
 
 ## Memory
 
@@ -105,7 +105,7 @@ Permission prompts stay with the agent that asked, and an agent's message never 
 
 - **Turn on Dispatcher.** On by default. Turning it off stops it and keeps its folder and memory. It needs the new layout: on the Classic layout it can be turned off, not on.
 - **Identity:** **Set up…** to go through setup again, and its **Name**, **Color**, **Icon**, **Personality** and **What it's told**.
-- **Behavior:** the level, **Choose models yourself**, **Runs on**, auto-sleep, and what it used today, split into conversations and background work. Switching **Runs on** starts a fresh conversation on the new provider; its memory stays, so it picks up from what it remembers. With **Choose models yourself** on, each row has its own provider in place of **Runs on**.
+- **Behavior:** the level, **Choose models yourself**, **Runs on**, auto-sleep, and what it used today, split into conversations and background work. Switching **Runs on** starts a fresh session on the new provider; its memory stays, so it picks up from what it remembers. With **Choose models yourself** on, each row has its own provider in place of **Runs on**.
 - **Connected agents**, with how many of your agents are connected.
 - **Other computers**, once your Annex Network has another computer.
 - **Lead**, when there's a choice to make, even while the Dispatcher is off.

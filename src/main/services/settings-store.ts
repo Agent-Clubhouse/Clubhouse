@@ -199,9 +199,9 @@ export function backupUnreadableSettings(filename: string): void {
 }
 
 /** The same bounded, durable recovery copies for project-local settings. */
-export function backupUnreadableFile(source: string): void {
+export function backupUnreadableFile(source: string, privateMode?: number): void {
   const bytes = fs.readFileSync(source);
-  const mode = fs.statSync(source).mode & 0o777;
+  const mode = privateMode ?? (fs.statSync(source).mode & 0o777);
   for (let n = 0; n < MAX_RECOVERY_COPIES; n++) {
     const target = recoveryCopyPath(source, n);
     if (fs.existsSync(target)) {
@@ -260,6 +260,22 @@ const tempPrefix = (filePath: string): string => path.join(path.dirname(filePath
  */
 const RENAME_RETRY_CODES = new Set(['EPERM', 'EACCES', 'EBUSY']);
 const RENAME_RETRY_DELAYS_MS = [50, 100, 200, 400, 800, 1500];
+const renameWait = new Int32Array(new SharedArrayBuffer(4));
+function renameRetryDelay(attempt: number, error: unknown): number | undefined {
+  const code = (error as NodeJS.ErrnoException)?.code;
+  return process.platform === 'win32' && code && RENAME_RETRY_CODES.has(code) ? RENAME_RETRY_DELAYS_MS[attempt] : undefined;
+}
+function renameOverSync(from: string, to: string): void {
+  for (let attempt = 0; ; ++attempt) {
+    try { fs.renameSync(from, to); return; }
+    catch (error) {
+      const delay = renameRetryDelay(attempt, error);
+      if (delay === undefined) throw error;
+      Atomics.wait(renameWait, 0, 0, delay);
+    }
+  }
+}
+
 
 async function renameOver(from: string, to: string, precondition?: SettingsCommitPrecondition): Promise<void> {
   for (let attempt = 0; ; attempt++) {
@@ -268,9 +284,8 @@ async function renameOver(from: string, to: string, precondition?: SettingsCommi
       await fs.promises.rename(from, to);
       return;
     } catch (err) {
-      const code = (err as NodeJS.ErrnoException)?.code;
-      const delay = RENAME_RETRY_DELAYS_MS[attempt];
-      if (process.platform !== 'win32' || delay === undefined || !code || !RENAME_RETRY_CODES.has(code)) throw err;
+      const delay = renameRetryDelay(attempt, err);
+      if (delay === undefined) throw err;
       await new Promise((resolve) => setTimeout(resolve, delay));
     }
   }
@@ -355,7 +370,7 @@ const synchronousReplacementIO: ReplacementIO = {
       sync: () => fs.fsyncSync(fd), close: () => fs.closeSync(fd) };
   },
   chmod: (file, mode) => fs.chmodSync(file, mode),
-  rename: (from, to) => fs.renameSync(from, to),
+  rename: renameOverSync,
   remove: (file) => fs.rmSync(file, { force: true }),
 };
 

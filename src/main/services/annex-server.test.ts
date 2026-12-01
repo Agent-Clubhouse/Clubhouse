@@ -533,6 +533,25 @@ function authHeaders(token: string): Record<string, string> {
 }
 
 describe('annex-server', () => {
+  describe('synthetic snapshot version encoding', () => {
+    it('keeps bootstrap and refresh on the selected shape without mutating the shared build', () => {
+      const built = {
+        payload: { protocolVersion: 2, snapshotVersions: { min: 2, max: 3 }, projects: [], agents: {}, lastSeq: 50 },
+        icons: { iconCount: 0, iconBytes: 0, iconsLeftOut: 0 },
+      };
+      const ws = { send: vi.fn<(frame: string) => void>(), readyState: 1 };
+      annexServer._testing.wsSnapshotVersions.set(ws as never, 2);
+      expect(annexServer._testing.deliverFirstSnapshot(ws as never,
+        { cursor: 42, frames: [], bytes: 0, retrying: false } as never, built as never, 'connect' as never)).toBe(true);
+      const first = JSON.parse(ws.send.mock.calls[0][0]);
+      expect(first).toMatchObject({ type: 'snapshot', payload: { protocolVersion: 2, snapshotVersions: { min: 2, max: 3 }, lastSeq: 42 } });
+      const refreshed = JSON.parse(annexServer._testing.snapshotFrame(built as never, 'refresh', 'inline', undefined, 2));
+      expect(refreshed).toMatchObject({ type: 'snapshot', payload: { protocolVersion: 2, snapshotVersions: { min: 2, max: 3 }, lastSeq: 50 } });
+      expect(built.payload.protocolVersion).toBe(2);
+      expect(() => annexServer._testing.snapshotFrame({ ...built, payload: { ...built.payload, protocolVersion: 3 } } as never, 'refresh', 'inline', undefined, 2)).toThrow('Unsupported snapshot encoder');
+    });
+  });
+
   beforeEach(() => {
     vi.mocked(annexNetworkProfile).mockImplementation((_env, loopbackOnly) => ({ host: '127.0.0.1', advertise: !loopbackOnly }));
     vi.mocked(agentSystem.waitForAgentStopped).mockResolvedValue(true);
@@ -4511,6 +4530,24 @@ describe('annex-server', () => {
     afterEach(() => {
       annexServer._testing.setPinReusable(false);
       vi.restoreAllMocks();
+    });
+
+    it('revoke-all closes session phones and shells even when persistent trust cannot be overwritten', async () => {
+      await startServer();
+      const phone = device();
+      expect((await pair(phone, { pairingMode: 'session' })).status).toBe(200);
+      const ws = Object.assign(new EventEmitter(), { readyState: 1, send: vi.fn(), ping: vi.fn(), close: vi.fn(), terminate: vi.fn() });
+      annexServer._testing.registerPeerSocket(ws as never, phone.fingerprint, phone.certFingerprint);
+      annexServer._testing.wss!.clients.add(ws as never);
+      annexServer._testing.shellOwners.set('blocked-session-shell', ws as never);
+      vi.mocked(ptyManagerModule.isRunning).mockImplementation((id) => id === 'blocked-session-shell');
+      vi.mocked(annexPeers.removeAllPeers).mockImplementationOnce(() => { throw new Error('Saved pairings unreadable. Use Reset Annex.'); });
+      expect(() => annexServer.revokeAllPeers()).toThrow(/Reset Annex/);
+      expect(annexServer.sessionOnlyPeers()).toEqual([]);
+      expect(ws.close).toHaveBeenCalledWith(annexServer.PEER_REVOKED_CLOSE_CODE, 'peer_not_paired');
+      expect(ptyManagerModule.killShell).toHaveBeenCalledWith('blocked-session-shell');
+      expect(annexServer._testing.shellOwners.has('blocked-session-shell')).toBe(false);
+      annexServer._testing.wss!.clients.delete(ws as never);
     });
 
     it('refuses controller chat and sessions for a session-only phone fingerprint (#3474)', async () => {

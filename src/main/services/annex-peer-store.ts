@@ -4,7 +4,7 @@ import * as path from 'path';
 import { app } from 'electron';
 import type { AnnexPeer, AnnexPeerStoreProblem } from '../../shared/types';
 import { annexEphemeralSession } from './annex-network-profile';
-import { replaceFileSync } from './settings-store';
+import { backupUnreadableFile, replaceFileSync } from './settings-store';
 import { appLog } from './log-service';
 import { devicesChanged } from './annex-device-signal';
 
@@ -18,7 +18,7 @@ const trustSignature = (rows: AnnexPeer[]) => JSON.stringify(rows.map((peer) => 
 let current: AnnexPeerStore | undefined;
 let quitHooksInstalled = false;
 
-function parsePeers(raw: string): AnnexPeer[] {
+function parseMainPeers(raw: string): AnnexPeer[] {
   const rows: unknown = JSON.parse(raw);
   // Legacy rows may contain only retained display/pairing fields. Preserve
   // them without inferring transport authority or discarding the whole cache.
@@ -26,17 +26,62 @@ function parsePeers(raw: string): AnnexPeer[] {
   if (!Array.isArray(rows) || !rows.every((row) => row && typeof row === 'object' && !Array.isArray(row))) throw new Error('annex_peer_store_invalid');
   return rows as AnnexPeer[];
 }
-type ReadResult = { state: 'good'; rows: AnnexPeer[] } | { state: 'missing' | 'unreadable' };
-function read(file: string): ReadResult {
-  try { return { state: 'good', rows: parsePeers(fs.readFileSync(file, 'utf8')) }; }
-  catch (error) { return { state: (error as NodeJS.ErrnoException)?.code === 'ENOENT' ? 'missing' : 'unreadable' }; }
+function parseTrustedPeers(raw: string): AnnexPeer[] {
+  const rows = parseMainPeers(raw);
+  const seen = new Set<string>();
+  for (const row of rows) {
+    if (typeof row.fingerprint !== 'string' || !row.fingerprint.trim() || seen.has(row.fingerprint.toLowerCase())
+      || typeof row.publicKey !== 'string' || typeof row.pairedAt !== 'string') throw new Error('annex_peer_snapshot_invalid');
+    seen.add(row.fingerprint.toLowerCase());
+    if (row.role !== undefined && !['controller', 'satellite', 'member'].includes(row.role)
+      || row.kind !== undefined && !['desktop', 'phone'].includes(row.kind)
+      || row.networkPending !== undefined && typeof row.networkPending !== 'boolean') throw new Error('annex_peer_snapshot_invalid');
+    const fields = row as unknown as Record<string, unknown>;
+    const port = (value: unknown) => Number.isInteger(value) && Number(value) > 0 && Number(value) <= 65535;
+    const ports = (value: unknown) => value && typeof value === 'object' && !Array.isArray(value) && Object.values(value).every(port);
+    if (row.mainPort !== undefined && !(row.mainPort === 0 || port(row.mainPort))
+      || row.hostPorts !== undefined && !ports(row.hostPorts) || row.sharedEndpoints !== undefined && !ports(row.sharedEndpoints)) throw new Error('annex_peer_snapshot_invalid');
+    if (row.announcedReach !== undefined && (!row.announcedReach || typeof row.announcedReach !== 'object'
+      || !Array.isArray(row.announcedReach.hosts) || !row.announcedReach.hosts.every((host) => typeof host === 'string')
+      || row.announcedReach.port !== undefined && !port(row.announcedReach.port))) throw new Error('annex_peer_snapshot_invalid');
+    if (row.heldRoutes !== undefined && (!row.heldRoutes || typeof row.heldRoutes !== 'object' || Array.isArray(row.heldRoutes)
+      || row.heldRoutes.certFingerprint !== undefined && typeof row.heldRoutes.certFingerprint !== 'string'
+      || row.heldRoutes.heldAt !== undefined && typeof row.heldRoutes.heldAt !== 'string'
+      || row.heldRoutes.typedHost !== undefined && typeof row.heldRoutes.typedHost !== 'string'
+      || row.heldRoutes.knownHosts !== undefined && (!Array.isArray(row.heldRoutes.knownHosts) || !row.heldRoutes.knownHosts.every((host) => typeof host === 'string'))
+      || row.heldRoutes.hostPorts !== undefined && !ports(row.heldRoutes.hostPorts))) throw new Error('annex_peer_snapshot_invalid');
+    if (['alias', 'icon', 'color', 'lastSeen', 'typedHost', 'typedHostCert', 'tlsCertificateFingerprint', 'tlsCertificatePem', 'pairingId', 'addedBy']
+      .some((key) => fields[key] !== undefined && typeof fields[key] !== 'string')
+      || ['knownHosts', 'privateHosts'].some((key) => fields[key] !== undefined && (!Array.isArray(fields[key]) || !fields[key].every((host: unknown) => typeof host === 'string')))) throw new Error('annex_peer_snapshot_invalid');
+  }
+  return rows;
 }
+type ReadResult = { state: 'good'; rows: AnnexPeer[] } | { state: 'missing' | 'corrupt' | 'io-failed' };
+const READ_RETRY_CODES = new Set(['EMFILE', 'ENFILE', 'EACCES', 'EPERM', 'EBUSY', 'EIO', 'EAGAIN', 'ETIMEDOUT']);
+const READ_RETRY_DELAYS_MS = [10, 20];
+const readWait = new Int32Array(new SharedArrayBuffer(4));
+function read(file: string, parse: (raw: string) => AnnexPeer[]): ReadResult {
+  let raw: string;
+  for (let attempt = 0; ; ++attempt) {
+    try { raw = fs.readFileSync(file, 'utf8'); break; }
+    catch (error) {
+      const code = (error as NodeJS.ErrnoException)?.code;
+      if (code === 'ENOENT') return { state: 'missing' };
+      const delay = READ_RETRY_DELAYS_MS[attempt];
+      if (delay === undefined || !READ_RETRY_CODES.has(code ?? '')) return { state: 'io-failed' };
+      Atomics.wait(readWait, 0, 0, delay);
+    }
+  }
+  try { return { state: 'good', rows: parse(raw) }; }
+  catch { return { state: 'corrupt' }; }
+}
+const INVALID_BACKUP = JSON.stringify({ invalid: true, reason: 'trust-change' });
 const problem = (code: AnnexPeerStoreProblem['code']): AnnexPeerStoreProblem => ({
   code,
-  message: code === 'unreadable' ? 'Annex could not read its saved pairings. The pairing files have been kept and changes are blocked.'
+  message: code === 'read-failed' ? 'Annex could not open its saved pairings. Changes are blocked; the files have not been replaced.' : code === 'unreadable' ? 'Annex could not read its saved pairings. The pairing files have been kept and changes are blocked.'
     : code === 'backup-failed' ? 'Annex saved its pairings, but could not refresh their recovery backup.'
       : 'Annex could not save its pairing files. The last complete files have been kept.',
-  action: code === 'unreadable' ? 'Restore annex-peers.json or its .bak, then reopen this page; or use Reset Annex below to forget all pairings.'
+  action: code === 'read-failed' ? 'Check file permissions or close software using the pairing files, then reopen this page to retry.' : code === 'unreadable' ? 'Restore annex-peers.json or its .bak, then reopen this page; or use Reset Annex below to forget all pairings.'
     : 'Check available disk space and file permissions, then try again.',
 });
 
@@ -47,6 +92,9 @@ export class AnnexPeerStore {
   private committedTrust: string | undefined;
   private pending: string | undefined;
   private backupPending: string | undefined;
+  private backupMissing = false;
+  private needsMainRestore = false;
+  private preserveCorruptMain = false;
   private timer: ReturnType<typeof setTimeout> | undefined;
   private notice: AnnexPeerStoreProblem | undefined;
   constructor(private readonly file: string | null) {}
@@ -63,20 +111,25 @@ export class AnnexPeerStore {
   load(): AnnexPeer[] {
     this.loaded = true;
     if (this.file === null) { this.committed = '[]'; this.committedTrust = trustSignature([]); return []; }
-    const main = read(this.file);
+    const main = read(this.file, parseMainPeers);
+    if (main.state === 'io-failed') { this.blocked = true; this.report('read-failed'); return []; }
     if (main.state === 'good') {
       this.blocked = false; this.notice = undefined;
       this.committed = JSON.stringify(main.rows, null, 2);
       this.committedTrust = trustSignature(main.rows);
       return main.rows;
     }
-    const backup = read(`${this.file}.bak`);
+    const backup = read(`${this.file}.bak`, parseTrustedPeers);
+    this.backupMissing = backup.state === 'missing';
     if (backup.state === 'good') {
       this.blocked = false;
       this.committed = JSON.stringify(backup.rows, null, 2);
       this.committedTrust = trustSignature(backup.rows);
+      this.needsMainRestore = true;
+      this.preserveCorruptMain = main.state === 'corrupt';
       try {
-        replaceFileSync(this.file, this.committed, PRIVATE_MODE, { syncDirectory: true });
+        if (this.preserveCorruptMain) { backupUnreadableFile(this.file, PRIVATE_MODE); this.preserveCorruptMain = false; }
+        replaceFileSync(this.file, this.committed, PRIVATE_MODE, { syncDirectory: true, onRenamed: () => { this.needsMainRestore = false; } });
         this.notice = undefined;
         this.backupPending = this.committed;
         this.refreshBackup();
@@ -88,7 +141,7 @@ export class AnnexPeerStore {
       this.blocked = false; this.notice = undefined; this.committed = '[]'; this.committedTrust = trustSignature([]); return [];
     }
     this.blocked = true;
-    this.report('unreadable');
+    this.report(backup.state === 'io-failed' ? 'read-failed' : 'unreadable');
     return [];
   }
 
@@ -103,8 +156,9 @@ export class AnnexPeerStore {
   private refreshBackup(): void {
     if (!this.backupPending || this.file === null) return;
     try {
-      replaceFileSync(`${this.file}.bak`, this.backupPending, PRIVATE_MODE, { syncDirectory: true });
-      this.backupPending = undefined; this.notice = undefined;
+      replaceFileSync(`${this.file}.bak`, this.backupPending, PRIVATE_MODE, { syncDirectory: true,
+        onRenamed: () => { this.backupMissing = false; } });
+      this.backupPending = undefined; this.backupMissing = false; this.notice = undefined;
     } catch { this.report('backup-failed'); }
   }
 
@@ -113,12 +167,19 @@ export class AnnexPeerStore {
     if (!this.loaded) this.load();
     if (!explicitReset) this.assertWritable();
     const body = JSON.stringify(rows, null, 2);
-    parsePeers(body); // Never promote a malformed proposed snapshot into a good backup.
     if (this.file === null) { this.committed = body; this.committedTrust = trustSignature(rows); this.clearPending(); return; }
-    if (body === this.committed && !this.blocked) { this.clearPending(); this.refreshBackup(); return; }
+    parseTrustedPeers(body); // Reading retained legacy rows never blesses an invalid write/recovery snapshot.
+    if (body === this.committed && !this.blocked && !this.needsMainRestore) { this.clearPending(); this.refreshBackup(); return; }
     try {
+      if (this.preserveCorruptMain) { backupUnreadableFile(this.file, PRIVATE_MODE); this.preserveCorruptMain = false; }
+      // Invalidate DURABLY before publishing new authority. A crash anywhere
+      // after main rename, or a failed refresh, can never promote older trust.
+      if (trustSignature(rows) !== this.committedTrust && !this.backupMissing) {
+        replaceFileSync(`${this.file}.bak`, INVALID_BACKUP, PRIVATE_MODE, { syncDirectory: true });
+        this.backupPending = undefined;
+      }
       replaceFileSync(this.file, body, PRIVATE_MODE, { syncDirectory: true, onRenamed: () => {
-        this.committed = body; this.committedTrust = trustSignature(rows);
+        this.needsMainRestore = false; this.committed = body; this.committedTrust = trustSignature(rows);
         this.blocked = false; this.clearPending(); this.backupPending = body;
       } });
     } catch (error) { this.report(this.blocked ? 'unreadable' : 'write-failed'); throw error; }
@@ -144,7 +205,7 @@ export class AnnexPeerStore {
 
   flush(): boolean {
     if (!this.pending || this.file === null || this.blocked) return true;
-    try { this.save(parsePeers(this.pending)); return true; }
+    try { this.save(parseTrustedPeers(this.pending)); return true; }
     catch {
       if (!this.notice) this.report('write-failed');
       return false; // No timer/quit exception; keep the last complete snapshot.
@@ -163,6 +224,7 @@ export function annexPeerStore(): AnnexPeerStore {
   return current;
 }
 /** Read-only status access never initializes, reads, recovers or writes a store. */
+export function peerStoreIsReadOnly(): boolean { return current?.readOnly === true; }
 export function peekPeerStoreProblem(): AnnexPeerStoreProblem | undefined { return current?.problem; }
 export function flushPeerObservations(): void { current?.flush(); }
 export function resetPeerPersistenceForTests(): void { current?.dispose(); current = undefined; }

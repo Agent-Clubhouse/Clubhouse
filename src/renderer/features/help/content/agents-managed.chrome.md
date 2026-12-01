@@ -60,7 +60,7 @@ For Claude Code, `CLAUDE.md` files in folders above the agent's folder would als
 
 Saving a part that more than one agent or template uses opens a dialog first. It names each agent that uses the part, with its project and whether it's running, and each template that lists it.
 
-Each agent gets the new version at its next session start. A running agent keeps what it started with until then. Tick **Restart** beside a running agent to apply it now, and the button becomes **Save and restart**. Restart keeps the conversation, and the new setup applies from the next turn. An agent in the middle of a turn restarts when that turn ends.
+Each agent gets the new version at its next session start. A running agent keeps what it started with until then. Tick **Restart** beside a running agent to apply it now, and the button becomes **Save and restart**. Restart keeps the session, and the new setup applies from the next turn. An agent in the middle of a turn restarts when that turn ends.
 
 Agents made from those templates later get the new version too.
 
@@ -70,7 +70,7 @@ If the part was saved somewhere else while you were editing it, by you in anothe
 
 When a running agent's setup changes after its session started, a bar says what changed. It sits above the composer in Chat and under the toolbar in Terminal.
 
-- **Restart** applies the new setup. It keeps the conversation, unless the CLI changed, which starts a new one.
+- **Restart** applies the new setup. It keeps the session, unless the CLI changed, which starts a new one.
 - **What changed** opens Preview, with what it runs now beside what it gets at its next start.
 - **Dismiss**, the X, hides the bar until the next change.
 

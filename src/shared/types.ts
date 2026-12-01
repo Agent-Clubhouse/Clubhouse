@@ -1155,7 +1155,7 @@ export interface AnnexSettings {
 }
 
 export interface AnnexPeerStoreProblem {
-  code: 'unreadable' | 'write-failed' | 'backup-failed';
+  code: 'unreadable' | 'read-failed' | 'write-failed' | 'backup-failed';
   message: string;
   action: string;
 }
