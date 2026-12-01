@@ -242,6 +242,7 @@ import { AgentHelperTemplateError } from './annex-agent-helper-template';
 import { AGENT_HELPER_TEMPLATE_LIMITS } from '../../shared/remote-agent-helper-template';
 import { recoverPairing, removeOwnPairing, SelfPairingReviews, type SelfPairingWitness } from './annex-pairing-recovery';
 import { parsePairingRecoveryRequest } from '../../shared/annex-pairing-recovery';
+import { freshSavedPairing } from './annex-pairing-incarnation';
 
 // ---------------------------------------------------------------------------
 // Server state
@@ -3227,7 +3228,7 @@ async function handleTlsPair(req: http.IncomingMessage, res: http.ServerResponse
     const stored = annexPeers.getPeer(fingerprint);
     const continuity = !!stored?.tlsCertificateFingerprint
       && (stored.tlsCertificateFingerprint === certFingerprint || (stored === previous && replacesPin));
-    annexPeers.addPeer(annexPeers.withSavedRoutes(stored, pairedPeer, continuity));
+    annexPeers.addPeer(freshSavedPairing(annexPeers.withSavedRoutes(stored, pairedPeer, continuity)));
   }
   rememberClientHeader(req, fingerprint, certFingerprint);
   serverClientHeader(res);

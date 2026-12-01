@@ -8,6 +8,7 @@ import type { AnnexPeer } from '../../shared/types';
 import * as peers from './annex-peers';
 import { annexPeerStore, flushPeerObservations, peekPeerStoreProblem, PEER_OBSERVATION_FLUSH_MS } from './annex-peer-store';
 import { appLog } from './log-service';
+import { freshSavedPairing } from './annex-pairing-incarnation';
 
 vi.mock('electron', async () => {
   const { EventEmitter } = await import('events');
@@ -146,7 +147,7 @@ describe('atomic Annex pairing trust', () => {
   });
 
   it('recovers a truncated main from its good backup and ignores an orphaned crash temp', () => {
-    peers.addPeer(peer());
+    peers.addPeer(freshSavedPairing(peer()));
     const good = fs.readFileSync(`${file}.bak`);
     fs.writeFileSync(file, '[{"fingerprint":');
     fs.writeFileSync(path.join(directory, '.annex-peers.json.tmp-crashed'), '[partial', { mode: 0o600 });
@@ -270,7 +271,7 @@ describe('atomic Annex pairing trust', () => {
   });
 
   it('retries a one-off EMFILE and retains the newer main unchanged', () => {
-    peers.addPeer(peer('a')); peers.addPeer(peer('b'));
+    peers.addPeer(freshSavedPairing(peer('a'))); peers.addPeer(freshSavedPairing(peer('b')));
     fs.writeFileSync(`${file}.bak`, JSON.stringify([peer('a')]));
     const original = fs.readFileSync; const before = original(file); let failed = false;
     vi.spyOn(fs, 'readFileSync').mockImplementation((target, ...args) => {

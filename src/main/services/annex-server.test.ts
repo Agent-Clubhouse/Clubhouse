@@ -501,6 +501,7 @@ function setupAgentHelperTemplateFixture() {
 }
 
 import * as pairingMembership from './annex-network-membership';
+import { savedPairingIncarnation } from './annex-pairing-incarnation';
 import { performance as pairingPerformance } from 'node:perf_hooks';
 
 /** Throwaway TLS credentials for the suite's server and clients (loopback only). */
@@ -1208,6 +1209,23 @@ describe('annex-server', () => {
         const peer = annexPeers.getPeer(expected.fingerprint);
         if (!peer || JSON.stringify(annexPeers.trustOf(peer)) !== JSON.stringify(annexPeers.trustOf(expected as any))) throw new Error('changed');
       });
+    });
+    it('mints private incarnations for every accepted saved PIN, never for the session shadow', async () => {
+      const { port } = await startAndPair();
+      vi.mocked(annexIdentity.computeFingerprint).mockReturnValue(TEST_CONTROLLER.fingerprint);
+      vi.mocked(annexTls.extractPeerCertificateDer).mockReturnValue(Buffer.from('inert presented certificate'));
+      const publicKey = nodeCrypto.generateKeyPairSync('ed25519').publicKey.export({ format: 'der', type: 'spki' }).toString('base64');
+      const first = await request(port, 'POST', '/pair', { publicKey, pin: annexServer.getStatus().pin });
+      expect(first.status).toBe(200);
+      const one = savedPairingIncarnation(vi.mocked(annexPeers.addPeer).mock.calls[0][0])!;
+      const second = await request(port, 'POST', '/pair', { publicKey, pin: annexServer.getStatus().pin });
+      expect(second.status).toBe(200);
+      const two = savedPairingIncarnation(vi.mocked(annexPeers.addPeer).mock.calls[1][0])!;
+      expect(one).toMatch(/^[a-f0-9]{32}$/); expect(two).toMatch(/^[a-f0-9]{32}$/); expect(two).not.toBe(one);
+      expect(first.body + second.body).not.toContain(one); expect(first.body + second.body).not.toContain(two);
+      expect((await request(port, 'POST', '/pair', { publicKey, pin: annexServer.getStatus().pin, pairingMode: 'session' })).status).toBe(200);
+      expect(annexPeers.addPeer).toHaveBeenCalledTimes(2);
+      expect(savedPairingIncarnation(annexServer.sessionOnlyPeers()[0])).toBeUndefined();
     });
     it('reveals a normal expiring code only by an authenticated explicit human POST, with no status alias', async () => {
       const { port } = await startAndPair();

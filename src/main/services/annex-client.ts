@@ -1,4 +1,5 @@
 import { OPERATION_REFUSAL_HEADER } from '../../shared/operation-receipt';
+import { freshSavedPairing } from './annex-pairing-incarnation';
 import { AnnexOperationClient } from './annex-operation-client';
 import { APPROVAL_FEATURES, APPROVAL_FEATURES_HEADER } from '../../shared/approval-features';
 import { isAgentRuntimeInfo, isRuntimeSwitchResult, type AgentRuntimeInfo, type AgentRuntimeSwitchResult, type RuntimeMode } from '../../shared/agent-runtime-switch';
@@ -3874,7 +3875,7 @@ async function pairOverTls(target: {
   // pairing answer proves a new certificate belongs to it, so a changed one holds them back instead.
   const certContinuity = !!stored?.tlsCertificateFingerprint
     && annexTls.sameCertificateFingerprint(stored.tlsCertificateFingerprint, target.pinned.fingerprint);
-  annexPeers.addPeer(annexPeers.withSavedRoutes(stored, {
+  annexPeers.addPeer(freshSavedPairing(annexPeers.withSavedRoutes(stored, {
     fingerprint,
     publicKey,
     alias,
@@ -3901,7 +3902,7 @@ async function pairOverTls(target: {
       sharedEndpoints: Object.fromEntries((target.linkHosts ?? []).filter((host) => !isAnnexLoopback(host))
         .map((host) => [host.toLowerCase(), target.linkPort ?? target.port])),
     }),
-  }, certContinuity));
+  }, certContinuity)));
 
   probedCertificates.delete(fingerprint);
   if (myPairing) membership.adoptOwnPairing(myPairing);

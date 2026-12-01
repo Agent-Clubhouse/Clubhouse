@@ -5,6 +5,7 @@
  * Includes brute-force protection for the pairing endpoint.
  */
 import { AnnexPeerClientsStore } from './annex-peer-clients';
+import { copySavedPairing } from './annex-pairing-incarnation';
 import { createHash } from 'crypto';
 import * as path from 'path';
 import { app } from 'electron';
@@ -65,11 +66,13 @@ function loadPeers(): AnnexPeer[] {
     const key = row.fingerprint.toLowerCase();
     identities.set(key, (identities.get(key) ?? 0) + 1);
   }
-  cachedPeers = rows.map((row) => typeof row.fingerprint === 'string' && (identities.get(row.fingerprint.toLowerCase()) ?? 0) > 1 ? row : withHostPorts(row));
+  cachedPeers = rows.map((row) => typeof row.fingerprint === 'string' && (identities.get(row.fingerprint.toLowerCase()) ?? 0) > 1 ? row : copySavedPairing(row, withHostPorts(row)));
   return cachedPeers;
 }
 
 function savePeers(peers: AnnexPeer[], change: DeviceChange = 'topology', observation = false): void {
+  // Internal record clones retain private ownership without adding enumerable fields.
+  peers = peers.map(peer => copySavedPairing(cachedPeers?.find(old => old.fingerprint === peer.fingerprint), peer));
   const store = annexPeerStore();
   if (observation) store.observe(peers);
   else {
@@ -263,7 +266,7 @@ export function controlledFromHere(peer: Pick<AnnexPeer, 'role' | 'kind'> | unde
 }
 
 export function addPeer(peer: AnnexPeer): void {
-  peer = withHostPorts(peer);
+  peer = copySavedPairing(peer, withHostPorts(peer));
   const peers = loadPeers().map((peer) => ({ ...peer }));
   const key = typeof peer.fingerprint === 'string' ? peer.fingerprint.toLowerCase() : undefined;
   const existing = key === undefined ? -1 : peers.findIndex((p) => typeof p.fingerprint === 'string' && p.fingerprint.toLowerCase() === key);
