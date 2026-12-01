@@ -115,7 +115,8 @@ export async function initializeTrustedManifests(): Promise<void> {
   }
 }
 
-export async function refreshManifest(pluginId: string): Promise<void> {
+export async function refreshManifest(pluginId: string, current?: () => void): Promise<void> {
+  current?.();
   if (!manifestsEnabled) {
     trustedManifests.delete(pluginId);
     return;
@@ -133,6 +134,7 @@ export async function refreshManifest(pluginId: string): Promise<void> {
   }
 
   const trustedCommunityManifest = await loadTrustedCommunityManifest(pluginId);
+  current?.();
   if (!trustedCommunityManifest) {
     trustedManifests.delete(pluginId);
     return;
