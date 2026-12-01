@@ -259,6 +259,9 @@ import { parsePairingRecoveryRequest } from '../../shared/annex-pairing-recovery
 import { freshSavedPairing } from './annex-pairing-incarnation';
 import { HostOperationError } from './annex-host-operations';
 import { createAnnexAgentIcons } from './annex-agent-icon-host';
+import { createAnnexAgentInstructions } from './annex-agent-instructions-host';
+import { AGENT_INSTRUCTIONS_ERROR_PREFIX, AGENT_INSTRUCTIONS_LIMITS } from '../../shared/remote-agent-instructions';
+import { combinePrivateReadAssertions, sendPrivateJson } from './annex-private-read';
 import { createAnnexFolderSettings } from './annex-folder-setting-host';
 import { AGENT_ICON_ERROR_PREFIX, AGENT_ICON_LIMITS } from '../../shared/remote-agent-icon';
 import { FOLDER_SETTING_ERROR_PREFIX, FOLDER_SETTING_LIMITS } from '../../shared/remote-folder-setting';
@@ -3343,7 +3346,7 @@ type AnnexHttpRoute = {
   responseClass?: 'pairing-recovery' | 'guarded-group-write';
   method: string;
   pattern: RegExp;
-  handler: (ctx: AnnexRouteContext, match: RegExpMatchArray) => Promise<void>;
+  handler: ((ctx: AnnexRouteContext, match: RegExpMatchArray) => Promise<void>) & { privateRead?: true };
 };
 
 /** Unexpected host failures must settle both transports without rewriting a committed answer. */
@@ -3726,11 +3729,12 @@ const folderSettings = createAnnexFolderSettings((target, value) => {
   // A plugin setting lives in a window's memory. Windows catch up now; one opened later reads storage.
   if (target.kind === 'plugin.directory') broadcastToAllWindows(IPC.PLUGIN.SETTING_SYNCED, { pluginId: target.pluginId, scope: target.scope, key: target.key, value });
 });
+const agentInstructions = createAnnexAgentInstructions();
 const bodyRecord = (raw: unknown, keys: string[]): Record<string, unknown> => {
   if (!raw || typeof raw !== 'object' || Array.isArray(raw) || Object.keys(raw).some(k => !keys.includes(k))) throw new HostOperationError('invalid');
   return raw as Record<string, unknown>;
 };
-const HOST_OPERATION_FEATURES: Record<'agent-icon' | 'folder-settings' | 'checkpoint', HostOperationFeature> = {
+const HOST_OPERATION_FEATURES: Record<'agent-icon' | 'folder-settings' | 'checkpoint' | 'agent-instructions', HostOperationFeature> = {
   checkpoint: {
     prefix: CHECKPOINT_ERROR_PREFIX, reviewBytes: CHECKPOINT_LIMITS.bodyBytes, responseBytes: CHECKPOINT_LIMITS.responseBytes,
     operations: checkpoints.operations,
@@ -3749,6 +3753,12 @@ const HOST_OPERATION_FEATURES: Record<'agent-icon' | 'folder-settings' | 'checkp
     read: (_match, current) => folderSettings.read(current),
     review: (_match, raw) => bodyRecord(raw, ['target', 'revision', 'expected', 'value']),
   },
+  'agent-instructions': {
+    prefix: AGENT_INSTRUCTIONS_ERROR_PREFIX, reviewBytes: AGENT_INSTRUCTIONS_LIMITS.encodedBytes, responseBytes: AGENT_INSTRUCTIONS_LIMITS.encodedBytes,
+    operations: agentInstructions.operations,
+    read: (match, current, owner) => agentInstructions.read({ projectId: decodeURIComponent(match[1]), agentId: decodeURIComponent(match[2]) }, owner ?? '', current),
+    review: (match, raw) => ({ ...bodyRecord(raw, ['revision', 'content']), target: { projectId: decodeURIComponent(match[1]), agentId: decodeURIComponent(match[2]) } }),
+  },
 };
 const hostOperationStatus = (code: string): number => /_authorization_revoked$/.test(code) ? 403
   : /_(outcome_unknown|target_unavailable)$/.test(code) ? 404 : /_busy$/.test(code) ? 429 : /_too_large$/.test(code) ? 413
@@ -3760,8 +3770,8 @@ interface HostOperationMatch {
   kind: HostOperationKind;
   action: HostOperationAction;
   /**
-   * Main-only. For a kind whose view is read from private host state (none today): it would be served only to the
-   * host's own windows, never to a paired controller. Declared so such a kind adds only table rows; no current kind sets it.
+   * Main-only. The original paired requester receives the body only while its publication
+   * assertion holds. No bulk response or completed transport replay retains these bytes.
    */
   privateRead?: true;
 }
@@ -3803,8 +3813,15 @@ async function handleHostOperationRoute(ctx: AnnexRouteContext, match: RegExpMat
       }
     }
     current();
+    if (route.privateRead) {
+      const answer = result as { data?: unknown; assertRecoveryCurrent?: () => void } | null;
+      if (!answer || typeof answer.assertRecoveryCurrent !== 'function') throw new HostOperationError(`${feature.prefix}_authorization_revoked`);
+      ctx.assertRecoveryCurrent = combinePrivateReadAssertions(ctx.assertRecoveryCurrent, current, answer.assertRecoveryCurrent);
+      result = answer.data;
+    }
     if (Buffer.byteLength(JSON.stringify(result)) > feature.responseBytes) throw new HostOperationError(`${feature.prefix}_unavailable`);
-    sendJson(ctx.res, operationRoute && ctx.method === 'POST' ? 202 : 200, result);
+    if (route.privateRead) sendPrivateJson(ctx.res, 200, result, ctx.assertRecoveryCurrent!);
+    else sendJson(ctx.res, operationRoute && ctx.method === 'POST' ? 202 : 200, result);
   } catch (error) {
     const raw = error instanceof HostOperationError ? error.code : '';
     const code = raw.startsWith(`${feature.prefix}_`) ? raw : raw ? `${feature.prefix}_${raw}` : `${feature.prefix}_unavailable`;
@@ -3820,7 +3837,8 @@ const HOST_OPERATION_ACTIONS: readonly HostOperationAction[] = ['view', 'review'
  * A new kind adds rows to the table with this, and nothing else changes.
  */
 const hostOperationRoute = (kind: HostOperationKind, action: HostOperationAction, options: { privateRead?: true } = {}) =>
-  (ctx: AnnexRouteContext, match: RegExpMatchArray): Promise<void> => handleHostOperationRoute(ctx, match, { kind, action, ...options });
+  Object.assign((ctx: AnnexRouteContext, match: RegExpMatchArray): Promise<void> => handleHostOperationRoute(ctx, match, { kind, action, ...options }),
+    options.privateRead ? { privateRead: true as const } : {});
 
 /** Only the selected host's three existing helper defaults; no generic app/orchestration writer. */
 async function handleHumanHelperSettingsRoute(ctx: AnnexRouteContext, match: RegExpMatchArray): Promise<void> {
@@ -6854,6 +6872,10 @@ const ANNEX_HTTP_ROUTE_TABLE: AnnexHttpRoute[] = [
   { method: 'POST', pattern: /^\/api\/v1\/folder-settings\/reviews$/, handler: hostOperationRoute('folder-settings', 'review') },
   { method: 'POST', pattern: /^\/api\/v1\/folder-settings\/operations$/, handler: hostOperationRoute('folder-settings', 'submit') },
   { method: 'GET', pattern: /^\/api\/v1\/folder-settings\/operations\/([^/?]+)$/, handler: hostOperationRoute('folder-settings', 'status') },
+  { method: 'GET', pattern: /^\/api\/v1\/projects\/([^/?]+)\/agents\/([^/?]+)\/instructions$/, handler: hostOperationRoute('agent-instructions', 'view', { privateRead: true }) },
+  { method: 'POST', pattern: /^\/api\/v1\/projects\/([^/?]+)\/agents\/([^/?]+)\/instructions\/reviews$/, handler: hostOperationRoute('agent-instructions', 'review', { privateRead: true }) },
+  { method: 'POST', pattern: /^\/api\/v1\/agent-instructions\/operations$/, handler: hostOperationRoute('agent-instructions', 'submit') },
+  { method: 'GET', pattern: /^\/api\/v1\/agent-instructions\/operations\/([^/?]+)$/, handler: hostOperationRoute('agent-instructions', 'status') },
   { method: 'GET', pattern: /^\/api\/v1\/helper-settings$/, handler: handleHumanHelperSettingsRoute },
   { method: 'GET', pattern: /^\/api\/v1\/helper-settings\/admission$/, handler: handleHumanHelperSettingsRoute },
   { method: 'GET', pattern: /^\/api\/v1\/helper-settings\/operations\/([^/?]+)$/, handler: handleHumanHelperSettingsRoute },
@@ -7167,7 +7189,7 @@ async function dispatchReverseRequest(principal: AnnexPrincipal, request: Contro
     sendJson(res as unknown as http.ServerResponse, 404, { error: 'not_found' });
     return res.result();
   }
-  const assertRecoveryCurrent = route.responseClass === 'pairing-recovery' || route.responseClass === 'guarded-group-write' ? captureRecoveryPublication(principal, ctx) : undefined;
+  const assertRecoveryCurrent = route.responseClass === 'pairing-recovery' || route.responseClass === 'guarded-group-write' || route.handler.privateRead ? captureRecoveryPublication(principal, ctx) : undefined;
   const req = reverseIncomingMessage(request, decodeControlBody(request.body, request.encoding), ctx);
   // Only when its time is up is the response cut off. A cancel leaves it be, so a handler that finishes
   // anyway still leaves its real answer for a retry; until then the run holds its slot.
@@ -7187,16 +7209,17 @@ async function dispatchReverseRequest(principal: AnnexPrincipal, request: Contro
   serverClientHeader(serverRes);
   const operations: Array<Promise<unknown>> = [];
   const trackOperation = (operation: Promise<unknown>) => { operations.push(operation); };
+  const routeContext: AnnexRouteContext = {
+    req, res: serverRes, url, method, requireMtls, principal, reauthorize: reauthorizeNow, mobilePrincipal: principal.fingerprint, trackOperation,
+    ...(assertRecoveryCurrent && { assertRecoveryCurrent }),
+  };
   await withRemoteParent(restTraceparent(req.headers.traceparent, true), () =>
     annexRestFlow(method, route.pattern, () => res.statusCode, () =>
-      traceHttpResponse(serverRes, () => dispatchRoute({
-        req, res: serverRes, url, method, requireMtls, principal, reauthorize: reauthorizeNow, mobilePrincipal: principal.fingerprint, trackOperation,
-        ...(assertRecoveryCurrent && { assertRecoveryCurrent }),
-      }, route, match))),
+      traceHttpResponse(serverRes, () => dispatchRoute(routeContext, route, match))),
     true,
   );
   // The answer goes now; the slot is held until the route's own work has settled too, even past a cut-off response.
-  return { ...res.result(), ...(assertRecoveryCurrent && { assertRecoveryCurrent }), operations: Promise.allSettled(operations).then((): void => undefined) };
+  return { ...res.result(), ...(routeContext.assertRecoveryCurrent && { assertRecoveryCurrent: routeContext.assertRecoveryCurrent }), operations: Promise.allSettled(operations).then((): void => undefined) };
 }
 
 /** Separate factory retains no response bytes; applies through the actual ws.send. */
@@ -7301,6 +7324,7 @@ const controlTarget: annexControl.ControlTarget = {
   isPairingRecoveryRequest: request => request.method === 'POST' && resolveAnnexHttpRoute(request.method, request.path)?.responseClass === 'pairing-recovery',
   isGuardedGroupWriteRequest: request => request.method === 'POST' && resolveAnnexHttpRoute(request.method, request.path)?.responseClass === 'guarded-group-write',
   isWatchDisposal: request => request.method === 'DELETE' && resolveAnnexHttpRoute(request.method, request.path)?.handler === handleFileWatchRoute,
+  isGuardedPrivateReadRequest: request => resolveAnnexHttpRoute(request.method, request.path)?.handler.privateRead === true,
   clientInfo: localAnnexClientInfo,
   observeClientInfo: rememberAuthenticatedClient,
   // Always as a reverse principal: the direction of the connection never grants anything.

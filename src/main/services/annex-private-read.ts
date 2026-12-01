@@ -7,6 +7,11 @@ interface PrivateJsonResponse {
   end(body: string): unknown;
 }
 
+/** Separate factory holds only main-owned assertions, never response text. */
+export function combinePrivateReadAssertions(...assertions: Array<(() => void) | undefined>): () => void {
+  return () => { for (const assertion of assertions) assertion?.(); };
+}
+
 /** Opt-in only. Serialize first, then assert immediately before the first native body write. */
 export function sendPrivateJson(response: PrivateJsonResponse, status: number, body: unknown,
   assertRecoveryCurrent: NonNullable<DispatchResult['assertRecoveryCurrent']>): boolean {
