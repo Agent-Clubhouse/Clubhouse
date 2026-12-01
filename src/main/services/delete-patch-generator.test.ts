@@ -1,14 +1,16 @@
 /** Disposable real Git producer/consumer fixtures only; never calls a delete or user Save. */
-import { afterEach, beforeEach, expect, it } from 'vitest';
+import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import * as fs from 'node:fs/promises';
 import * as path from 'node:path';
 import * as os from 'node:os';
 import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
 import { generateDeletePatch, type DeletePatchPackage } from './delete-patch-generator';
+import { parseDeletePatchPackage } from './delete-patch-package';
 
+vi.mock('node:fs/promises', async original => { const actual = await original<typeof import('node:fs/promises')>(); return { ...actual, readdir: vi.fn(actual.readdir) }; });
 const exec = promisify(execFile);
-let fixture: string, source: string;
+let fixture: string, source: string, base: string;
 async function git(root: string, ...args: string[]) {
   const env = { ...process.env }; for (const key of Object.keys(env)) if (/^GIT_/i.test(key)) delete env[key];
   Object.assign(env, { GIT_CONFIG_GLOBAL: os.devNull, GIT_CONFIG_SYSTEM: os.devNull, GIT_CONFIG_NOSYSTEM: '1', GIT_OPTIONAL_LOCKS: '0',
@@ -20,6 +22,7 @@ beforeEach(async () => {
   await git(source, 'init', '--template=', '-b', 'fixture');
   await fs.writeFile(path.join(source, 'tracked.txt'), 'base\n'); await fs.writeFile(path.join(source, '.gitignore'), 'ignored.bin\n');
   await git(source, 'add', '.'); await git(source, 'commit', '-m', 'original commit');
+  base = (await git(source, 'rev-parse', 'HEAD')).toString().trim();
 });
 afterEach(async () => { await fs.rm(fixture, { recursive: true, force: true }); });
 
@@ -49,7 +52,7 @@ it('round trips original commit identities, distinct staged/working bytes, binar
   const binary = Buffer.from([0, 255, 128, 1, 0, 13, 10]);
   await fs.writeFile(path.join(source, 'untracked.bin'), binary); await fs.writeFile(path.join(source, 'ignored.bin'), binary);
   const beforeIndex = await fs.readFile(path.join(source, '.git', 'index')), beforeStatus = await git(source, 'status', '--porcelain', '-z');
-  const generated = await generateDeletePatch(source, () => {});
+  const generated = await generateDeletePatch(source, () => {}, base);
   expect(await fs.readFile(path.join(source, '.git', 'index'))).toEqual(beforeIndex);
   expect(await git(source, 'status', '--porcelain', '-z')).toEqual(beforeStatus);
   const { destination, archive } = await restore(generated.bytes);
@@ -65,23 +68,165 @@ it('round trips original commit identities, distinct staged/working bytes, binar
 it('preserves staged deletes, renames and executable working mode', async () => {
   await git(source, 'mv', 'tracked.txt', 'renamed file.txt');
   await fs.writeFile(path.join(source, 'script.sh'), '#!/bin/sh\nexit 0\n', { mode: 0o755 });
-  const { destination } = await restore((await generateDeletePatch(source, () => {})).bytes);
+  const { destination } = await restore((await generateDeletePatch(source, () => {}, base)).bytes);
   expect(await git(destination, 'ls-files', '--stage', '-z')).toEqual(await git(source, 'ls-files', '--stage', '-z'));
   expect(await fs.readFile(path.join(destination, 'renamed file.txt'), 'utf8')).toBe('base\n');
   expect((await fs.stat(path.join(destination, 'script.sh'))).mode & 0o111).toBeTruthy();
 });
 it.each(['working', 'index', 'commit', 'root'] as const)('refuses original %s drift after generation', async kind => {
-  const generated = await generateDeletePatch(source, () => {});
+  await fs.writeFile(path.join(source, 'tracked.txt'), 'draft before review');
+  const generated = await generateDeletePatch(source, () => {}, base);
   if (kind === 'working') await fs.writeFile(path.join(source, 'tracked.txt'), 'newer');
   if (kind === 'index') { await fs.writeFile(path.join(source, 'tracked.txt'), 'newer'); await git(source, 'add', 'tracked.txt'); await fs.writeFile(path.join(source, 'tracked.txt'), 'base\n'); }
   if (kind === 'commit') await git(source, 'commit', '--allow-empty', '-m', 'new commit');
   if (kind === 'root') { await fs.rename(source, source + '.retained'); await fs.cp(source + '.retained', source, { recursive: true }); }
   await expect(generated.assertCurrent()).rejects.toThrow('patch_source_changed');
 });
-it.each(['symlink', 'nested', 'intent-to-add', 'skip-worktree'] as const)('refuses unsupported %s without a placeholder package', async kind => {
+it.each(['symlink', 'nested', 'intent-to-add', 'skip-worktree', 'empty-directory'] as const)('refuses unsupported %s without a placeholder package', async kind => {
+  if (kind === 'empty-directory') await fs.mkdir(path.join(source, 'empty'));
   if (kind === 'symlink') await fs.symlink('tracked.txt', path.join(source, 'link'));
   if (kind === 'nested') { await fs.mkdir(path.join(source, 'nested')); await git(source, 'init', '--template=', 'nested'); }
   if (kind === 'intent-to-add') { await fs.writeFile(path.join(source, 'new.txt'), 'new'); await git(source, 'add', '-N', 'new.txt'); }
   if (kind === 'skip-worktree') await git(source, 'update-index', '--skip-worktree', 'tracked.txt');
-  await expect(generateDeletePatch(source, () => {})).rejects.toThrow(/patch_.*unsupported/);
+  await expect(generateDeletePatch(source, () => {}, base)).rejects.toThrow(/patch_.*unsupported/);
+});
+
+it.each(['working', 'index', 'commit', 'root'] as const)('refuses %s drift inside the final awaited directory sample', async kind => {
+  const actual = await vi.importActual<typeof import('node:fs/promises')>('node:fs/promises');
+  const canonical = await fs.realpath(source); let rootSamples = 0;
+  await fs.writeFile(path.join(source, 'tracked.txt'), 'draft before review');
+  vi.mocked(fs.readdir).mockImplementation(async (directory, options) => {
+    const names = await actual.readdir(directory, options);
+    if (String(directory) === canonical && ++rootSamples === 4) {
+      if (kind === 'working') await fs.writeFile(path.join(source, 'tracked.txt'), 'late edit');
+      if (kind === 'index') await git(source, 'update-index', '--assume-unchanged', 'tracked.txt');
+      if (kind === 'commit') await git(source, 'commit', '--allow-empty', '-m', 'late commit');
+      if (kind === 'root') { await fs.rename(source, source + '.retained'); await fs.cp(source + '.retained', source, { recursive: true }); }
+    }
+    return names;
+  });
+  await expect(generateDeletePatch(source, () => {}, base)).rejects.toThrow('patch_source_changed');
+  expect(rootSamples).toBe(4);
+});
+it('offers a non-yielding final metadata guard without changing source bytes or index', async () => {
+  await fs.writeFile(path.join(source, 'tracked.txt'), 'draft before review');
+  const index = await fs.readFile(path.join(source, '.git', 'index'));
+  const generated = await generateDeletePatch(source, () => {}, base);
+  expect(() => generated.assertCurrentSync()).not.toThrow();
+  await fs.writeFile(path.join(source, 'tracked.txt'), 'newer draft');
+  expect(() => generated.assertCurrentSync()).toThrow('patch_source_changed');
+  expect(await fs.readFile(path.join(source, '.git', 'index'))).toEqual(index);
+});
+
+it('refuses an unchanged checkout at the reviewed base without producing a placeholder', async () => {
+  const index = await fs.readFile(path.join(source, '.git', 'index'));
+  await expect(generateDeletePatch(source, () => {}, base)).rejects.toThrow('patch_no_changes_to_preserve');
+  expect(await fs.readFile(path.join(source, '.git', 'index'))).toEqual(index);
+});
+it('preserves clean commits beyond the immutable reviewed base', async () => {
+  await fs.writeFile(path.join(source, 'tracked.txt'), 'committed work');
+  await git(source, 'add', 'tracked.txt'); await git(source, 'commit', '-m', 'reviewed worktree commit');
+  const generated = await generateDeletePatch(source, () => {}, base);
+  const { destination, archive } = await restore(generated.bytes);
+  expect(archive.base).toBe(base);
+  expect(await git(destination, 'rev-parse', 'HEAD')).toEqual(await git(source, 'rev-parse', 'HEAD'));
+  expect(await fs.readFile(path.join(destination, 'tracked.txt'), 'utf8')).toBe('committed work');
+});
+it('refuses missing reviewed base instead of guessing a branch', async () => {
+  await expect(generateDeletePatch(source, () => {}, undefined as never)).rejects.toThrow('patch_reviewed_base_required');
+});
+it('bounds expanded historical objects even when the large file is absent from the working inventory', async () => {
+  await fs.writeFile(path.join(source, 'historical.bin'), Buffer.alloc(8 * 1024 ** 2 + 1, 0));
+  await git(source, 'add', 'historical.bin'); await git(source, 'commit', '-m', 'oversized history');
+  await fs.unlink(path.join(source, 'historical.bin')); await git(source, 'add', '-u'); await git(source, 'commit', '-m', 'remove historical file');
+  await expect(generateDeletePatch(source, () => {}, base)).rejects.toThrow('patch_expanded_history_exceeded');
+});
+
+it('bounds a staged-only blob that was removed from the physical working tree', async () => {
+  await fs.writeFile(path.join(source, 'staged.bin'), Buffer.alloc(8 * 1024 ** 2 + 1, 0));
+  await git(source, 'add', 'staged.bin'); await fs.unlink(path.join(source, 'staged.bin'));
+  const index = await fs.readFile(path.join(source, '.git', 'index'));
+  await expect(generateDeletePatch(source, () => {}, base)).rejects.toThrow('patch_expanded_history_exceeded');
+  expect(await fs.readFile(path.join(source, '.git', 'index'))).toEqual(index);
+});
+
+it('validates canonical package identities, paths, bytes, index entries and bundle integrity before recovery', async () => {
+  await fs.writeFile(path.join(source, 'tracked.txt'), 'draft to retain');
+  const generated = await generateDeletePatch(source, () => {}, base);
+  const parsed = parseDeletePatchPackage(generated.bytes);
+  expect(parsed.head).toBe(generated.roundTrip.head);
+  const alterations: Array<(value: DeletePatchPackage) => void> = [
+    value => { value.version = 2 as never; },
+    value => { value.files[0].path = '../outside'; },
+    value => { value.files.push({ ...value.files[0] }); },
+    value => { value.files[0].content = 'broken base64'; },
+    value => { value.files[0].sha256 = '0'.repeat(64); },
+    value => { value.indexEntries += value.indexEntries; },
+    value => { value.bundle = Buffer.from('truncated').toString('base64'); },
+    value => { value.head = '0'.repeat(40); },
+  ];
+  for (const alter of alterations) {
+    const candidate = structuredClone(parsed); alter(candidate);
+    expect(() => parseDeletePatchPackage(Buffer.from(JSON.stringify(candidate)))).toThrow('patch_package_invalid');
+  }
+  for (const invalid of ['null', '[]', '1', 'true', '"text"', '{', generated.bytes.toString() + ' ']) expect(() => parseDeletePatchPackage(Buffer.from(invalid))).toThrow('patch_package_invalid');
+});
+it.each(['write-failure', 'changed-replay-bytes'] as const)('refuses %s in the independent disposable replay and cleans only its scratch tree', async failure => {
+  await fs.writeFile(path.join(source, 'tracked.txt'), 'staged work'); await git(source, 'add', 'tracked.txt');
+  await fs.writeFile(path.join(source, 'tracked.txt'), 'working draft');
+  const index = await fs.readFile(path.join(source, '.git', 'index'));
+  const actual = await vi.importActual<typeof import('node:fs/promises')>('node:fs/promises');
+  const scratch: string[] = [];
+  vi.spyOn(fs, 'mkdtemp').mockImplementation(async (...args) => {
+    const result = await actual.mkdtemp(...args); if (String(result).includes('clubhouse-patch-proof-')) scratch.push(String(result)); return result;
+  });
+  vi.spyOn(fs, 'writeFile').mockImplementation(async (file, data, options) => {
+    if (String(file).includes('clubhouse-patch-proof-')) {
+      if (failure === 'write-failure' && String(file).endsWith('index.patch')) throw new Error('injected disposable replay write failure');
+      if (failure === 'changed-replay-bytes' && String(file).endsWith('recovered/tracked.txt')) return actual.writeFile(file, 'different recovery bytes', options);
+    }
+    return actual.writeFile(file, data, options);
+  });
+  await expect(generateDeletePatch(source, () => {}, base)).rejects.toThrow(failure === 'write-failure' ? 'injected disposable replay write failure' : 'patch_round_trip_mismatch');
+  expect(scratch).toHaveLength(1);
+  await expect(fs.access(scratch[0])).rejects.toMatchObject({ code: 'ENOENT' });
+  expect(await fs.readFile(path.join(source, '.git', 'index'))).toEqual(index);
+  expect(await fs.readFile(path.join(source, 'tracked.txt'), 'utf8')).toBe('working draft');
+});
+
+it('round trips a registered linked helper worktree without modifying either original index', async () => {
+  const helper = path.join(fixture, 'helper'); await git(source, 'worktree', 'add', '--detach', helper, 'HEAD');
+  await fs.writeFile(path.join(helper, 'tracked.txt'), 'helper staged'); await git(helper, 'add', 'tracked.txt');
+  await fs.writeFile(path.join(helper, 'tracked.txt'), 'helper working');
+  const helperIndex = (await git(helper, 'rev-parse', '--git-path', 'index')).toString().trim();
+  const parentIndex = await fs.readFile(path.join(source, '.git', 'index')), before = await fs.readFile(helperIndex);
+  const generated = await generateDeletePatch(helper, () => {}, base);
+  const { destination } = await restore(generated.bytes);
+  expect(await git(destination, 'show', ':tracked.txt')).toEqual(Buffer.from('helper staged'));
+  expect(await fs.readFile(path.join(destination, 'tracked.txt'), 'utf8')).toBe('helper working');
+  expect(await fs.readFile(helperIndex)).toEqual(before);
+  expect(await fs.readFile(path.join(source, '.git', 'index'))).toEqual(parentIndex);
+});
+it('round trips binary index bytes separately from working bytes and an indexed-only missing working file', async () => {
+  const staged = Buffer.from([0, 255, 128, 13, 10]), working = Buffer.from([255, 0, 10, 0]);
+  await fs.writeFile(path.join(source, 'binary.bin'), staged); await fs.writeFile(path.join(source, 'index-only.txt'), 'only in index');
+  await git(source, 'add', 'binary.bin', 'index-only.txt');
+  await fs.writeFile(path.join(source, 'binary.bin'), working); await fs.unlink(path.join(source, 'index-only.txt'));
+  const generated = await generateDeletePatch(source, () => {}, base);
+  const { destination } = await restore(generated.bytes);
+  expect(await git(destination, 'show', ':binary.bin')).toEqual(staged);
+  expect(await fs.readFile(path.join(destination, 'binary.bin'))).toEqual(working);
+  expect(await git(destination, 'show', ':index-only.txt')).toEqual(Buffer.from('only in index'));
+  await expect(fs.access(path.join(destination, 'index-only.txt'))).rejects.toMatchObject({ code: 'ENOENT' });
+});
+it('preserves raw working bytes without invoking repository clean or smudge filters', async () => {
+  await fs.writeFile(path.join(source, '.gitattributes'), 'tracked.txt filter=fixture\n');
+  await git(source, 'config', 'filter.fixture.clean', 'false'); await git(source, 'config', 'filter.fixture.smudge', 'false');
+  await git(source, 'config', 'filter.fixture.required', 'true');
+  await fs.writeFile(path.join(source, 'tracked.txt'), 'raw working bytes\r\n');
+  const index = await fs.readFile(path.join(source, '.git', 'index'));
+  const generated = await generateDeletePatch(source, () => {}, base);
+  const { destination } = await restore(generated.bytes);
+  expect(await fs.readFile(path.join(destination, 'tracked.txt'))).toEqual(Buffer.from('raw working bytes\r\n'));
+  expect(await fs.readFile(path.join(source, '.git', 'index'))).toEqual(index);
 });
