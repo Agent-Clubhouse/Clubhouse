@@ -28,7 +28,7 @@ describe('incompatible host update recovery', () => {
     render(<AnnexUpdateRecovery fingerprint="host" name="Studio" />);
     await act(async () => fireEvent.click(screen.getByText('View update recovery on Studio')));
     await act(async () => fireEvent.click(screen.getByText('Restart now')));
-    expect(screen.getByText('Update approved; host is restarting.')).toBeTruthy();
+    expect(screen.getByText(/Update approved; host is restarting\./)).toBeTruthy();
     expect(screen.queryByRole('alert')).toBeNull();
     expect(screen.queryByText('Restart now')).toBeNull();
     expect(screen.queryByText('Request update on Studio')).toBeNull();

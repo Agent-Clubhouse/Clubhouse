@@ -4171,6 +4171,7 @@ describe('annex-server', () => {
   });
 
   it('serves only pinned host update recovery independently of snapshot selection', async () => {
+    vi.mocked(annexIdentity.getIdentity).mockReturnValue({ publicKey: 'fixture', privateKey: 'fixture', fingerprint: 'aa:bb:cc', createdAt: '2026-01-01' });
     const { port } = await startAndPair();
     const route = '/api/v1/annex/update-recovery';
     asUnpaired();

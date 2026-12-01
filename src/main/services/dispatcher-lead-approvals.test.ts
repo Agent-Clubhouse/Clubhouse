@@ -131,7 +131,17 @@ describe('answering another computer’s request from the lead (#3354)', () => {
     expect(senders).toEqual(['services/annex-client.ts', 'services/dispatcher-lead-approvals.ts']);
     // Grant answers keep the dedicated human UI path and its reviewed digest.
     const client = fs.readFileSync(path.join(root, 'services', 'annex-client.ts'), 'utf8');
-    expect(client.match(/type: 'grant\.answer'/g)).toHaveLength(1);
+    // Update recovery is a second dedicated human IPC, restricted to the current app-update row.
+    const recoveryStart = client.indexOf('export async function requestUpdateRecovery(');
+    const recoveryEnd = client.indexOf('\n}\n', recoveryStart) + 3;
+    const recovery = client.slice(recoveryStart, recoveryEnd);
+    const ordinary = client.slice(0, recoveryStart) + client.slice(recoveryEnd);
+    expect(ordinary.match(/type: 'grant\.answer'/g)).toHaveLength(1);
+    expect(recovery.match(/type: 'grant\.answer'/g)).toHaveLength(1);
+    expect(recovery).toContain('approval.requestId !== action.requestId');
+    const recoveryIpc = fs.readFileSync(path.join(root, 'ipc', 'annex-client-handlers.ts'), 'utf8');
+    expect(recoveryIpc).toContain('IPC.ANNEX_CLIENT.UPDATE_RECOVERY');
+    expect(recoveryIpc).toContain('event.senderFrame !== event.sender.mainFrame');
     const sender = client.slice(client.indexOf('export function answerRemoteGrantRequest('));
     expect(sender.slice(0, sender.indexOf('\n}\n')).includes("'grant.answer'")).toBe(true);
     expect(DESKTOP_REMOTE_COMMANDS).not.toContain('grant.answer');
