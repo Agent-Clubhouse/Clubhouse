@@ -1,3 +1,4 @@
+import { isRemoteAgentId, useRemoteProjectStore } from '../../stores/remoteProjectStore';
 import type { Agent } from '../../../shared/types';
 import { AgentView } from '../agents/chat/AgentView';
 import { useAgentRuntimeInfo, useChatFlag } from '../agents/chat/AgentRuntimePane';
@@ -14,7 +15,9 @@ interface PopoutAgentViewProps {
 }
 
 export function PopoutAgentView({ agentId, projectId }: PopoutAgentViewProps) {
-  const agent = useAgentStore((s) => agentId ? s.agents[agentId] : undefined);
+  const localAgent = useAgentStore((s) => agentId ? s.agents[agentId] : undefined);
+  const remoteAgent = useRemoteProjectStore((s) => agentId ? s.remoteAgents[agentId] : undefined);
+  const agent = agentId && isRemoteAgentId(agentId) ? remoteAgent : localAgent;
 
   if (agentId && isDispatcherProjectId(projectId)) return <PopoutDispatcherView agentId={agentId} />;
 
@@ -29,7 +32,7 @@ export function PopoutAgentView({ agentId, projectId }: PopoutAgentViewProps) {
   if (!agent) {
     return (
       <div className="flex items-center justify-center h-full text-ctp-subtext0 text-sm">
-        Agent not found
+        <span role="status">{isRemoteAgentId(agentId) ? 'Remote agent unavailable. Reconnect to its computer and try again.' : 'Agent not found'}</span>
       </div>
     );
   }

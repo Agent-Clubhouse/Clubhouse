@@ -2,6 +2,12 @@ import { describe, it, expect, vi, beforeEach } from 'vitest';
 import { act, render, screen, waitFor } from '@testing-library/react';
 import { PopoutWindow } from './PopoutWindow';
 
+const { startAnnex, stopAnnex } = vi.hoisted(() => ({ startAnnex: vi.fn(), stopAnnex: vi.fn() }));
+vi.mock('../../stores/annexClientStore', () => ({
+  initAnnexClientListener: () => { startAnnex(); return stopAnnex; },
+  useAnnexClientStore: (selector: (s: unknown) => unknown) => selector({ satellites: [] }),
+}));
+
 const noop = () => {};
 
 vi.mock('../../stores/themeStore', () => ({
@@ -70,6 +76,14 @@ describe('PopoutWindow', () => {
       agentId: 'a1',
       projectId: 'proj-1',
     });
+  });
+
+  it('subscribes to remote state for a popout and cleans it up', async () => {
+    startAnnex.mockClear(); stopAnnex.mockClear();
+    const view = render(<PopoutWindow />);
+    await waitFor(() => expect(startAnnex).toHaveBeenCalledTimes(1));
+    view.unmount();
+    expect(stopAnnex).toHaveBeenCalledTimes(1);
   });
 
   it('has a bare title bar with the agent name in the new layout', async () => {
