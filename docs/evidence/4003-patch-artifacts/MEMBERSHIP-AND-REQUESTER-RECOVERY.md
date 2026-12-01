@@ -92,7 +92,7 @@ test files and response-envelope fixture, cached inventory, host plan, outcome
 ledger, preparation, generator/replay, protected worktree reader, removal/native
 adapters, reviews, artifacts, legacy refusal, actual config writer, local recovery
 handlers/storage, preload, mounted recovery/transfer, command model, IPC inventory
-and Annex telemetry. Seven filtered actual-server cases pass; the other 929
+and Annex telemetry. Seven filtered actual-server cases pass; the remaining
 server cases were not executed. They cover desktop/phone identity models,
 no-store, unpaired/range refusal, in-read saved replacement, post-encoding direct
 pairing/expiry refusal, and the temporary reverse refusal.
