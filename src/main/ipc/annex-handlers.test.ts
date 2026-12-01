@@ -29,6 +29,7 @@ vi.mock('../services/annex-server', () => ({
 }));
 
 vi.mock('../services/annex-client', () => ({
+  getSatellites: vi.fn(() => []),
   startClient: vi.fn(),
   stopClient: vi.fn(),
   scan: vi.fn(),
@@ -70,7 +71,7 @@ vi.mock('../services/log-service', () => ({
   appLog: vi.fn(),
 }));
 
-vi.mock('../util/ipc-broadcast', () => ({
+vi.mock('../util/ipc-broadcast', () => ({ onWindowBroadcast: () => () => {},
   broadcastToAllWindows: vi.fn(),
 }));
 

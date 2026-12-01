@@ -38,6 +38,8 @@ export const MOBILE_COMMAND_FIELDS: Readonly<Record<MobileCommand['type'], reado
   'chat.setLevel': ['agentId', 'sessionId', 'level'],
   'agent.start': ['agentId', 'message', 'resume', 'expectedProvider', 'expectedSessionId', 'contractVersion', 'expectedState', 'expectedNextWake'],
   'agent.stop': ['agentId', 'waitForStopped'],
+  'agent.restart': ['agentId', 'fresh', 'whenTurnEnds'],
+  'dispatcher.restart': ['scope'],
   'agent.providerPreview': ['agentId', 'provider', 'contractVersion', 'model', 'effort'],
   'agent.providerChange': ['agentId', 'provider', 'expectedState', 'contractVersion', 'model', 'effort'],
   'agent.spawn': ['projectId', 'prompt', 'model', 'orchestrator'],
@@ -61,7 +63,7 @@ export const MOBILE_COMMAND_FIELDS: Readonly<Record<MobileCommand['type'], reado
   'helperRouting.update': ['revision', 'scope', 'projectId', 'cells', 'reset', 'auto', 'copilotAuto', 'autoBudgetPolicy'],
 };
 /** Fields a command may leave out. Every agent.update setting is optional, but it needs at least one. */
-const OPTIONAL = new Set(['reviewedDigest', 'delivery', 'message', 'resume', 'model', 'orchestrator', 'attachmentIds', 'force', 'effort', 'cells', 'reset', 'expectedProvider', 'expectedSessionId', 'waitForStopped', 'updateMode']);
+const OPTIONAL = new Set(['reviewedDigest', 'delivery', 'message', 'resume', 'model', 'orchestrator', 'attachmentIds', 'force', 'effort', 'cells', 'reset', 'expectedProvider', 'expectedSessionId', 'waitForStopped', 'fresh', 'whenTurnEnds', 'updateMode']);
 const ROUTING_OPTIONAL = new Set(['projectId', 'auto', 'copilotAuto', 'autoBudgetPolicy']);
 const CREATE_OPTIONAL = new Set(['managed', 'templateId', 'blank', 'orchestrator', 'model', 'persona', 'freeAgentMode', 'access', 'useWorktree', 'mcpIds', 'branchName', 'branchFrom', 'folderName', 'orchestration']);
 /** Commands whose fields are all optional, with at least one set: Settings > Dispatcher's (#3206). */
@@ -70,7 +72,7 @@ export const isOptionalCommandField = (type: MobileCommand['type'], key: string)
   key === 'contractVersion' || (type === 'agent.start' && (key === 'expectedState' || key === 'expectedNextWake')) ? true : ANY_OF.has(type) ? true : type === 'agent.update' ? key !== 'agentId' : type === 'agent.create' ? CREATE_OPTIONAL.has(key)
     : type === 'helperRouting.update' && ROUTING_OPTIONAL.has(key) ? true
       : OPTIONAL.has(key);
-const BOOLEAN_FIELDS = new Set(['managed', 'blank', 'waitForStopped', 'resume', 'useWorktree', 'clubhouseMode', 'pinned', 'inactive', 'force', 'freeAgentMode', 'enabled', 'byHand', 'copilotAuto']);
+const BOOLEAN_FIELDS = new Set(['managed', 'blank', 'fresh', 'whenTurnEnds', 'waitForStopped', 'resume', 'useWorktree', 'clubhouseMode', 'pinned', 'inactive', 'force', 'freeAgentMode', 'enabled', 'byHand', 'copilotAuto']);
 /** Fields agent.update clears with null. */
 export const NULLABLE_ON_UPDATE = new Set(['emoji', 'persona', 'orchestration', 'contextWindow']);
 const record = (v: unknown): v is Record<string, unknown> => !!v && typeof v === 'object' && !Array.isArray(v);
@@ -82,6 +84,7 @@ export function parseMobileCommand(value: unknown): MobileCommand {
   if (!text(value.commandId, 128) || !text(value.epoch, 128) || !MOBILE_COMMAND_TYPES.includes(value.type as MobileCommand['type'])) throw new MobileControlError('invalid_command', 400);
   const type = value.type as MobileCommand['type'];
   const fields = MOBILE_COMMAND_FIELDS[type];
+  if (type === 'dispatcher.restart' && value.scope !== 'work' && value.scope !== 'both') throw new MobileControlError('invalid_command', 400);
   if (Object.keys(value).some((k) => !['version', 'commandId', 'epoch', 'type', ...fields].includes(k))) throw new MobileControlError('invalid_command', 400);
   // `model` may be left out to change the effort alone, but not both.
   if (type === 'chat.setModel' && value.model === undefined && value.effort === undefined) throw new MobileControlError('invalid_command', 400);

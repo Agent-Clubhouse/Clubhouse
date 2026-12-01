@@ -385,3 +385,17 @@ describe('a saved provider the running session isn\'t on (#3191)', () => {
     expect(deps.noteNextStart).toHaveBeenCalledWith('chat', expect.objectContaining({ code: 'dispatcher_started_fresh' }));
   });
 });
+
+it('stops a remote restart when authorization changes during the session read', async () => {
+  let allowed = true;
+  const quarantine = vi.fn();
+  await expect(startDispatcherFresh('work', {
+    workAgentId: () => 'guarded-work',
+    verifyPolicy: async () => {},
+    isRunning: () => false,
+    workSessionId: async () => { allowed = false; return 'old-session'; },
+    assertAuthorized: () => { if (!allowed) throw new Error('revoked'); },
+    quarantine,
+  })).rejects.toThrow('revoked');
+  expect(quarantine).not.toHaveBeenCalled();
+});

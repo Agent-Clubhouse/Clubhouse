@@ -50,7 +50,7 @@ const agentConfig = vi.hoisted(() => ({ touchSessionEntry: vi.fn(async () => {})
 vi.mock('../agent-config', () => agentConfig);
 const exitBroadcast = vi.hoisted(() => ({ broadcastAgentExit: vi.fn() }));
 vi.mock('../agent-exit-broadcast', () => exitBroadcast);
-vi.mock('../../util/ipc-broadcast', () => ({ broadcastToAllWindows: vi.fn() }));
+vi.mock('../../util/ipc-broadcast', () => ({ onWindowBroadcast: () => () => {}, broadcastToAllWindows: vi.fn() }));
 vi.mock('../pty-manager', () => ({ isRunning: () => false }));
 vi.mock('../annex-permission-queue', () => ({ createPermission: vi.fn(), resolvePermission: vi.fn() }));
 vi.mock('./chat-version-policy', async (importActual) => {

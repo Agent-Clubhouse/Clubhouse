@@ -567,6 +567,7 @@ export const IPC = {
     SET_SATELLITE_HOST: 'annex-client:set-satellite-host',
     FORGET_ALL_SATELLITES: 'annex-client:forget-all-satellites',
     FILE_TREE: 'annex-client:file-tree',
+    HUMAN_ACTIONS: 'annex-client:human-actions',
     FILE_READ: 'annex-client:file-read',
     PTY_SPAWN_SHELL: 'annex-client:pty-spawn-shell',
     PTY_CLOSE_SHELL: 'annex-client:pty-close-shell',
@@ -613,6 +614,7 @@ export const IPC = {
     GP_GET_ROLES: 'annex-client:gp-get-roles',
     /** Give an agent lead or admin on a satellite group project (#3360). */
     GP_SET_ROLE: 'annex-client:gp-set-role',
+    HOST_AVAILABILITY: 'annex-client:host-availability',
   },
   GROUP_PROJECT: {
     CREATE: 'group-project:create',

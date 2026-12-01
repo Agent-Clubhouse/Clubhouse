@@ -144,7 +144,7 @@ vi.mock('./log-service', () => ({
   appLog: vi.fn(),
 }));
 
-vi.mock('../util/ipc-broadcast', () => ({
+vi.mock('../util/ipc-broadcast', () => ({ onWindowBroadcast: () => () => {},
   broadcastToAllWindows: vi.fn(),
 }));
 
@@ -426,6 +426,20 @@ describe('annex-client', () => {
       expect(https.request).not.toHaveBeenCalled();
     });
 
+
+    it('reads and changes host availability only on the selected paired transport, without PATCH retry', async () => {
+      const view = { version: 1, revision: 'a'.repeat(64), platform: 'linux', keepAwake: { supported: true, requested: false, active: false },
+        startAtLogin: { supported: false, openAtLogin: null, effective: null, status: 'unsupported' } };
+      vi.mocked(annexControl.request).mockResolvedValueOnce({ status: 200, headers: {}, body: Buffer.from(JSON.stringify(view)) });
+      expect(await annexClient.requestHostAvailability(fingerprint)).toEqual(view);
+      expect(annexControl.request).toHaveBeenCalledWith(fingerprint, expect.objectContaining({ method: 'GET', path: '/api/v1/app/availability' }), expect.any(Object));
+      const error = new annexControl.ControlRequestError('timeout', true, 'availability-write');
+      vi.mocked(annexControl.request).mockRejectedValueOnce(error);
+      const input = { version: 1 as const, expectedRevision: view.revision, key: 'keepAwake' as const, value: true };
+      await expect(annexClient.patchHostAvailability(fingerprint, input)).rejects.toBe(error);
+      expect(vi.mocked(annexControl.request).mock.calls.filter(c => c[1].method === 'PATCH')).toHaveLength(1);
+      expect(https.request).not.toHaveBeenCalled();
+    });
     it('#4005 reads app settings only from the selected paired computer', async () => {
       const view = { version: 1, revision: 'a'.repeat(64), richChatContent: { stored: false, effective: false, source: 'saved' }, startup: { safeMode: true } };
       vi.mocked(annexControl.request).mockResolvedValueOnce({ status: 200, headers: {}, body: Buffer.from(JSON.stringify(view)) });
@@ -5092,6 +5106,38 @@ describe('annex-client', () => {
       });
     });
 
+    describe('selected-host Actions transport (#4000)', () => {
+      const value = { actions: [], usage: [], context: { agents: [], projects: [], devices: [], groupProjects: [], orchestrators: [] } };
+      beforeEach(() => { vi.mocked(annexPeers.getPeer).mockReturnValue({ fingerprint: FP, role: 'satellite', kind: 'desktop', tlsCertificateFingerprint: 'pin' } as never); });
+      it('uses dedicated pinned catalog/history/intent/status routes without mobile-command or local fallbacks', async () => {
+        answers.push({ status: 200, body: value }, { status: 200, body: { operation: 'fixture', admission: 'inert-host-admission' } }, { status: 200, body: [] }, { status: 200, body: { operation: 'fixture', state: 'completed', runId: 'mock-run' } }, { status: 200, body: { operation: 'fixture', state: 'completed' } });
+        expect(await annexClient.requestActionsCatalog(FP)).toEqual(value);
+        expect(await annexClient.requestActionsAdmission(FP)).toEqual({ operation: 'fixture', admission: 'inert-host-admission' });
+        expect(await annexClient.requestActionsHistory(FP, 'action?/#')).toEqual([]);
+        const intent = { operation: 'fixture', admission: 'inert-host-admission', change: { type: 'run' as const, id: 'host-action', expected: 'a'.repeat(64) } };
+        expect(await annexClient.submitActionsIntent(FP, intent)).toMatchObject({ runId: 'mock-run' });
+        await annexClient.requestActionsOutcome(FP, 'fixture');
+        expect(requests.map(r => [r.method, new URL(r.url).pathname])).toEqual([
+          ['GET', '/api/v1/actions/catalog'], ['GET', '/api/v1/actions/admission'], ['GET', '/api/v1/actions/history/action%3F%2F%23'], ['POST', '/api/v1/actions/operations'], ['GET', '/api/v1/actions/operations/fixture'],
+        ]);
+        expect(requests[3].body).toEqual(intent);
+      });
+      it('reports an old-host refusal without retrying the mutation', async () => {
+        answers.push({ status: 404, body: { private: '/host/private/body' } });
+        await expect(annexClient.submitActionsIntent(FP, { operation: 'fixture', admission: 'inert-host-admission', change: { type: 'run', id: 'action', expected: 'a'.repeat(64) } })).rejects.toThrow('actions_not_supported_or_outcome_unknown');
+        expect(requests).toHaveLength(1);
+      });
+      it('rejects a late mutation reply after host pin replacement without resubmission', async () => {
+        let release!: () => void;
+        answers.push({ status: 200, body: { operation: 'fixture', state: 'completed', runId: 'late' }, hold: done => { release = done; } });
+        const response = annexClient.submitActionsIntent(FP, { operation: 'fixture', admission: 'inert-host-admission', change: { type: 'run', id: 'action', expected: 'a'.repeat(64) } });
+        const rejected = expect(response).rejects.toThrow(/aborted|revoked/);
+        await vi.waitFor(() => expect(release).toBeTypeOf('function'));
+        vi.mocked(annexPeers.getPeer).mockReturnValue({ fingerprint: FP, role: 'satellite', kind: 'desktop', tlsCertificateFingerprint: 'replaced-pin' } as never);
+        release(); await rejected; expect(requests).toHaveLength(1);
+      });
+    });
+
     describe('remote image transport (#2398)', () => {
       const ref = `${'a'.repeat(64)}.png`;
       const png = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
@@ -5282,6 +5328,18 @@ describe('annex-client', () => {
         annexClient.stopClient();
         vi.mocked(annexControl.getLinkReadiness).mockRestore();
         vi.mocked(annexControl.request).mockRestore();
+      });
+
+      it('routes Actions management through the owned reverse lease without a return dial or mutation replay', async () => {
+        const receipt = { operation: 'fixture', state: 'completed', runId: 'mock-run' };
+        vi.mocked(annexControl.request).mockResolvedValue({ status: 200, headers: {}, body: Buffer.from(JSON.stringify(receipt)) });
+        const intent = { operation: 'fixture', admission: 'inert-host-admission', change: { type: 'run' as const, id: 'host-action', expected: 'a'.repeat(64) } };
+        expect(await annexClient.submitActionsIntent(FP, intent)).toEqual(receipt);
+        expect(annexControl.request).toHaveBeenCalledWith(FP, expect.objectContaining({ method: 'POST', path: '/api/v1/actions/operations', body: JSON.stringify(intent) }), expect.objectContaining({ signal: expect.any(AbortSignal) }));
+        expect(https.request).not.toHaveBeenCalled();
+        vi.mocked(annexControl.request).mockRejectedValueOnce(new annexControl.ControlRequestError('transport_unavailable', true, 'lost-operation'));
+        await expect(annexClient.submitActionsIntent(FP, { ...intent, operation: 'separate-fixture' })).rejects.toThrow();
+        expect(annexControl.request).toHaveBeenCalledTimes(2); expect(https.request).not.toHaveBeenCalled();
       });
 
       it('routes remote image refs and raw upload bytes through the existing reverse lease and bulk request', async () => {
@@ -6035,7 +6093,8 @@ describe('annex-client', () => {
       answers.push({ status: 200, body: { status: 'completed', result: { type } } });
       expect(await annexClient.sendChatCommand(FP, { type })).toEqual({ status: 'completed', result: { type } });
       expect(requests[1]).toMatchObject({ method: 'POST', body: { type, version: 1, epoch: 'host-epoch' } });
-      expect(requests[1].url).toMatch(/\/api\/v1\/mobile\/commands$/);
+      expect(new URL(requests[1].url).pathname).toBe('/api/v1/mobile/commands');
+      expect(new URL(requests[1].url).search).toBe(type === 'agent.restart' || type === 'dispatcher.restart' ? '?receiptVersion=1' : '');
       answers.push({ status: 403, body: { status: 'rejected', error: { code: 'authorization_revoked', message: 'No longer permitted' } } });
       expect(await annexClient.sendChatCommand(FP, { type })).toMatchObject({ status: 'rejected', error: { message: 'No longer permitted' } });
     });
