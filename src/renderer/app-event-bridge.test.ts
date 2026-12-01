@@ -81,6 +81,7 @@ vi.stubGlobal('window', {
     agent: {
       onHookEvent: vi.fn(() => mockRemovers.onHookEvent),
       onConfigsChanged: vi.fn(() => vi.fn()),
+      onIconChanged: vi.fn(() => vi.fn()),
       onAgentWaking: vi.fn(() => mockRemovers.onAgentWaking),
       onAgentAwoke: vi.fn(() => mockRemovers.onAgentAwoke),
       onAgentWakeFailed: vi.fn(() => mockRemovers.onAgentWakeFailed),
@@ -529,6 +530,26 @@ describe('initAppEventBridge', () => {
 
   // #3183: an agent created or deleted in main (an MCP tool, an Action) joins
   // or leaves the sidebar without reopening the window.
+  describe('agent icon changed by a paired computer (#4093)', () => {
+    const iconChanged = () => vi.mocked(window.clubhouse.agent.onIconChanged).mock.calls[0][0] as (agentId: string) => void;
+    const store = (agents: Record<string, unknown>) => {
+      const value = { loadAgentIcon: vi.fn(async () => undefined), syncDurableDisplay: vi.fn(async () => undefined), syncDurableMembership: vi.fn(async () => undefined), agents };
+      vi.mocked(useAgentStore.getState).mockReturnValue(value as never);
+      return value;
+    };
+    it('reads the image again for a durable agent that shows one', () => {
+      const agent = { id: 'a1', kind: 'durable', icon: 'a1.png' };
+      const value = store({ a1: agent });
+      iconChanged()('a1');
+      expect(value.loadAgentIcon).toHaveBeenCalledExactlyOnceWith(agent);
+    });
+    it('leaves an agent with no icon shown, or an unknown one, to the config sync', () => {
+      const value = store({ a1: { id: 'a1', kind: 'durable' }, q1: { id: 'q1', kind: 'quick', icon: 'q1.png' } });
+      for (const id of ['a1', 'q1', 'missing']) iconChanged()(id);
+      expect(value.loadAgentIcon).not.toHaveBeenCalled();
+    });
+  });
+
   describe('agent config changes (#3183)', () => {
     const configsChanged = () => vi.mocked(window.clubhouse.agent.onConfigsChanged).mock.calls[0][0] as (projectPath: string) => void;
     const mockStore = () => {

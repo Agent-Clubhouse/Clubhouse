@@ -145,6 +145,7 @@ export const REMOTE_PARITY_INVENTORY: Readonly<Record<string, ParityEntry>> = {
   "agent:remove-disposed-many": legacy,
   "agent:report-dispose-decision": {"kind":"remote","equivalent":{"command":"helper.decline"},"reason":"Existing human UI command on the target host."},
   "agent:configs-changed": legacy,
+  "agent:icon-changed": {"kind":"host-only","reason":"Main-to-window event that makes the host re-read an agent icon after a paired computer set or removed it; it is not a request."},
   "agent:helper-start-request": legacy,
   "agent:helper-start-requests-closed": legacy,
   "agent:list-helper-start-requests": legacy,
