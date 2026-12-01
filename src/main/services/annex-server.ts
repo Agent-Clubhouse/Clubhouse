@@ -4825,8 +4825,7 @@ async function handleAgentActionsCatalogRoute(ctx: AnnexRouteContext): Promise<v
     const body = JSON.stringify('result' in read ? { result: read.result } : { error: read.error, message: read.message });
     if (Buffer.byteLength(body) > agentCalls.AGENT_CALL_MAX_BYTES) { sendJson(ctx.res, 503, { error: 'read_too_large' }); return; }
     current(); if ('result' in read) read.assertCurrent();
-    ctx.res.writeHead('result' in read ? 200 : read.status, { 'Content-Type': 'application/json', 'Content-Length': Buffer.byteLength(body) });
-    ctx.res.end(body);
+    sendPrivateJson(ctx.res, 'result' in read ? 200 : read.status, 'result' in read ? { result: read.result } : { error: read.error, message: read.message }, ctx.assertRecoveryCurrent);
   } catch { sendJson(ctx.res, 403, { error: 'authorization_revoked' }); } // telemetry-exempt: retirement emits no private catalog or native error.
 }
 
@@ -6854,7 +6853,7 @@ const ANNEX_HTTP_ROUTE_TABLE: AnnexHttpRoute[] = [
   { method: 'GET', pattern: /^\/api\/v1\/network\/agent-project-catalog(?:\?.*)?$/, handler: handleAgentProjectCatalogRoute },
   { method: 'POST', pattern: /^\/api\/v1\/network\/agent-call$/, handler: handleNetworkAgentCallRoute },
   { method: 'POST', pattern: /^\/api\/v1\/network\/agent-delivery-capabilities$/, handler: handleNetworkAgentDeliveryCapabilitiesRoute },
-  { method: 'GET', pattern: /^\/api\/v1\/network\/agent-actions-catalog(?:\?.*)?$/, handler: handleAgentActionsCatalogRoute },
+  { method: 'GET', pattern: /^\/api\/v1\/network\/agent-actions-catalog(?:\?.*)?$/, handler: Object.assign(handleAgentActionsCatalogRoute, { privateRead: true as const }) },
   { method: 'POST', pattern: /^\/api\/v1\/network\/project-links-capabilities$/, handler: (ctx) => handleReplicaNetworkRoute(ctx, PROJECT_LINKS_ROUTE, true) },
   { method: 'POST', pattern: /^\/api\/v1\/network\/project-links$/, handler: (ctx) => handleReplicaNetworkRoute(ctx, PROJECT_LINKS_ROUTE, false) },
   { method: 'POST', pattern: /^\/api\/v1\/network\/linked-project-state-capabilities$/, handler: (ctx) => handleReplicaNetworkRoute(ctx, LINKED_PROJECT_STATE_ROUTE, true) },

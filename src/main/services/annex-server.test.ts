@@ -964,6 +964,67 @@ describe('annex-server', () => {
         expect((replay.headers as Record<string, string>)['cache-control']).toBe('no-store');
       } finally { f.stop(); }
     });
+    function actionsLink() {
+      const ws = Object.assign(new EventEmitter(), { readyState: 1, bufferedAmount: 0, sent: [] as Array<Record<string, unknown>>,
+        send(text: string, cb?: () => void) { this.sent.push(JSON.parse(text)); cb?.(); }, ping() {}, terminate() {}, close() {} });
+      annexControl._attachForTesting(ws as never, machine, TEST_CONTROLLER.tlsCertificateFingerprint, 'out');
+      annexControl._sendHelloForTesting(machine);
+      ws.emit('message', Buffer.from(JSON.stringify({ v: 1, type: 'hello', features: ['request', 'subscribe', 'ws-control'] })), false);
+      return { ws, send: (path: string, id: string) => ws.emit('message', Buffer.from(JSON.stringify({ v: 1, type: 'request', id, method: 'GET', path })), false) };
+    }
+    it.each(['pairing', 'same-scalar-pin', 'grant'] as const)('withholds Actions bytes after handler completion and %s retirement before final reverse publication', async kind => {
+      const f = await fixture(), link = actionsLink();
+      const selected = annexServer.resolveAnnexHttpRoute('GET', f.query)!, original = selected.handler;
+      let release!: () => void, completed = false;
+      const wrapped = vi.spyOn(selected, 'handler').mockImplementation(async (...args) => { await original(...args); completed = true; await new Promise<void>(resolve => { release = resolve; }); });
+      Object.assign(wrapped, { privateRead: true });
+      try {
+        link.send(f.query, 'actions-late'); await vi.waitFor(() => expect(completed).toBe(true));
+        if (kind === 'pairing') f.retire();
+        if (kind === 'grant') f.deny();
+        if (kind === 'same-scalar-pin') {
+          const before = annexPeers.getPeer(machine);
+          vi.mocked(annexIdentity.computeFingerprint).mockReturnValue(machine);
+          vi.mocked(annexTls.extractPeerCertificateDer).mockReturnValue(Buffer.from('inert presented certificate'));
+          const publicKey = nodeCrypto.generateKeyPairSync('ed25519').publicKey.export({ format: 'der', type: 'spki' }).toString('base64');
+          expect((await request(f.port, 'POST', '/pair', { publicKey, pin: annexServer.getStatus().pin })).status).toBe(200);
+          expect(annexPeers.getPeer(machine)).toBe(before);
+        }
+        release(); await vi.waitFor(() => expect(link.ws.sent.filter(row => row.id === 'actions-late')).toHaveLength(1));
+        expect(link.ws.sent.find(row => row.id === 'actions-late')?.code).toBe('authorization_revoked');
+        expect(JSON.stringify(link.ws.sent)).not.toContain('PRIVATE-ACTION');
+        expect(JSON.stringify(vi.mocked(appLog).mock.calls)).not.toContain('PRIVATE-ACTION');
+      } finally { release?.(); selected.handler = original; f.stop(); }
+    });
+    it('gives an in-flight duplicate no catalog bytes while the authorized original alone completes', async () => {
+      const f = await fixture(), link = actionsLink();
+      try {
+        f.hold(); link.send(f.query, 'actions-pending'); await vi.waitFor(() => expect(f.released()).toBeTypeOf('function'));
+        link.send(f.query, 'actions-pending'); await vi.waitFor(() => expect(link.ws.sent.some(row => row.id === 'actions-pending')).toBe(true));
+        expect(link.ws.sent.find(row => row.id === 'actions-pending')?.code).toBe('replay_unavailable');
+        expect(JSON.stringify(link.ws.sent)).not.toContain('PRIVATE-ACTION');
+        f.released()!(); await vi.waitFor(() => expect(link.ws.sent.filter(row => row.id === 'actions-pending' && row.type === 'response')).toHaveLength(1));
+        expect(JSON.stringify(link.ws.sent.filter(row => row.type === 'response'))).toContain('PRIVATE-ACTION');
+        expect(JSON.stringify(vi.mocked(appLog).mock.calls)).not.toContain('PRIVATE-ACTION');
+      } finally { f.stop(); }
+    });
+    it('checks direct authority after serialization/headers and before the first body byte', async () => {
+      const f = await fixture(), selected = annexServer.resolveAnnexHttpRoute('GET', f.query)!, original = selected.handler;
+      const bodies: string[] = [];
+      const wrapped = vi.spyOn(selected, 'handler').mockImplementation(async (ctx, match) => {
+        const setHeader = ctx.res.setHeader.bind(ctx.res), end = ctx.res.end.bind(ctx.res);
+        ctx.res.setHeader = ((name: string, value: string) => { const result = setHeader(name, value); if (name === 'Content-Type') f.deny(); return result; }) as typeof ctx.res.setHeader;
+        ctx.res.end = ((body: string) => { bodies.push(body); return end(body); }) as typeof ctx.res.end;
+        await original(ctx, match);
+      });
+      Object.assign(wrapped, { privateRead: true });
+      try {
+        const reply = await request(f.port, 'GET', f.query);
+        expect(reply.status).toBe(403); expect(JSON.parse(reply.body)).toEqual({ error: 'authorization_revoked' });
+        expect(bodies).toEqual(['{"error":"authorization_revoked"}']);
+        expect(JSON.stringify(vi.mocked(appLog).mock.calls)).not.toContain('PRIVATE-ACTION');
+      } finally { selected.handler = original; f.stop(); }
+    });
     it('discards a late projection when the original pairing retires', async () => {
       const f = await fixture();
       try {
