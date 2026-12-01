@@ -240,12 +240,12 @@ async function snapshotTree(root: string): Promise<CheckpointTreeWitness> {
 }
 
 /** Inspect a tree and associated refs in the same queue used by restore operations. */
-export function inspectCheckpointTree<T>(root: string, inspect: (tree: CheckpointTreeWitness, changeBound: (from: string, to: string) => Promise<{ filesCount: number; resultBytesBound: number }>) => Promise<T>): Promise<T> {
+export function inspectCheckpointTree<T>(root: string, inspect: (tree: CheckpointTreeWitness, changeBound: (from: string, to: string) => Promise<{ filesCount: number; resultBytesBound: number; maxPathLength: number }>) => Promise<T>): Promise<T> {
   return inRepo(root, async () => inspect(await snapshotTree(root), async (from, to) => {
     const paths = [...new Set(await changedPaths(root, from, to))];
     // RevertResult partitions these unique paths among three arrays. Include their
     // JSON escaping and UTF-8 bytes, plus keys, brackets and optional undoable.
-    return { filesCount: paths.length, resultBytesBound: Buffer.byteLength(JSON.stringify(paths), 'utf8') + 128 };
+    return { filesCount: paths.length, resultBytesBound: Buffer.byteLength(JSON.stringify(paths), 'utf8') + 128, maxPathLength: paths.reduce((longest, file) => Math.max(longest, file.length), 0) };
   }));
 }
 
@@ -497,7 +497,7 @@ async function restorePaths(root: string, commit: string, paths: string[], prese
 export interface RevertOptions {
   /** Revalidated inside the repository queue against the actual backup tree. */
   beforeApply?: (tree: CheckpointTreeWitness) => Promise<void>;
-  /** Authority and quiet-worktree admission immediately before each visible mutation. */
+  /** Authority and quiet-worktree admission immediately before the first effect only. */
   beforeWrite?: () => Promise<void>;
   fence?: () => void;
   onEffect?: () => void;
@@ -528,11 +528,23 @@ export interface RevertOutcome extends RevertResult {
  */
 export function revertChanges(root: string, start: string, end: string, opts: RevertOptions = {}): Promise<RevertOutcome> {
   return inRepo(root, async (): Promise<RevertOutcome> => {
-    const beforeEffect = async () => { await opts.beforeWrite?.(); return () => { opts.fence?.(); opts.onEffect?.(); }; };
+    let admitted = false;
+    const beforeEffect = async () => {
+      if (!admitted) await opts.beforeWrite?.();
+      return () => {
+        if (!admitted) { opts.fence?.(); admitted = true; }
+        opts.onEffect?.();
+      };
+    };
+    // Once admitted, finish the operation or restore its backup, even if its
+    // admission expires or authority changes while filesystem writes are running.
+    const rollbackEffect = async () => () => { opts.onEffect?.(); };
     const paths = await changedPaths(root, start, end);
     if (!paths.length && !opts.beforeApply && !opts.deleteRefsOnSuccess?.length) return { reverted: [], conflicts: [], skipped: [] };
 
     // Compare the actual backup witness under the queue, even for an empty operation.
+    // A local empty diff with beforeApply therefore creates an unreferenced
+    // snapshot object so the queued quiet check sees the same admission point.
     // Object writes and the private temporary index do not mutate refs or user files.
     const captured: { tree?: CheckpointTreeWitness } = {};
     const before = await commitSnapshot(root, 'Clubhouse checkpoint: before revert', (tree) => { captured.tree = tree; });
@@ -571,9 +583,10 @@ export function revertChanges(root: string, start: string, end: string, opts: Re
     try {
       await restorePaths(root, start, apply, inStart, beforeEffect);
     } catch (err) {
+      if (!admitted) throw err;
       const reason = err instanceof Error ? err.message : String(err);
       try {
-        await restorePaths(root, before, apply, inBefore, beforeEffect);
+        await restorePaths(root, before, apply, inBefore, rollbackEffect);
       } catch (rollbackErr) {
         const rollback = rollbackErr instanceof Error ? rollbackErr.message : String(rollbackErr);
         throw new Error(`Revert failed (${reason}) and so did restoring the backup (${rollback}). Your files are saved in checkpoint ${before}.`);

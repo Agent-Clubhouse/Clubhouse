@@ -313,7 +313,6 @@ export async function revertTurn(agentId: string, turnId: string, force = false)
   const { before, after, ...result } = await whileReverting(root, () => revertChanges(root, turn.start, turn.end, {
     force,
     beforeApply: async () => { await assertQuiet(agentId, root); },
-    beforeWrite: async () => { await assertQuiet(agentId, root); },
     backupRefs: {
       before: checkpointRef(agentId, turn.sessionId, turnId, 'pre-revert'),
       after: checkpointRef(agentId, turn.sessionId, turnId, 'post-revert'),
@@ -334,7 +333,6 @@ export async function undoRevert(agentId: string, turnId: string): Promise<Rever
   const { preRevert, postRevert } = turn;
   const result = await whileReverting(root, () => revertChanges(root, preRevert, postRevert, {
     beforeApply: async () => { await assertQuiet(agentId, root); },
-    beforeWrite: async () => { await assertQuiet(agentId, root); },
     deleteRefsOnSuccess: ['pre-revert', 'post-revert'].map((phase) => checkpointRef(agentId, turn.sessionId, turnId, phase as 'pre-revert' | 'post-revert')),
   }));
   appLog('core:chat', 'info', 'Undid revert', {
@@ -355,6 +353,7 @@ export interface CheckpointOperation {
   filesCount?: number;
   undoFilesCount?: number;
   resultBytesBound: number;
+  maxPathLength: number;
   canUndo: boolean;
 }
 function registeredTarget(agentId: string): string {
@@ -388,13 +387,13 @@ export async function readCheckpointOperation(agentId: string): Promise<Checkpoi
   if (!root) throw new CheckpointOperationError('unavailable', 'Checkpoints need a git repository.');
   return inspectCheckpointTree(root, async (tree, changeBound) => {
     const turns = await turnRefs(root, agentId);
-    const latest = turns.at(-1);
+    const latest = turns[turns.length - 1];
     const revision = await operationRevision(agentId, root, target, tree);
     if (registeredTarget(agentId) !== target) throw new CheckpointOperationError('stale', 'The checkpoint target changed. Review it again.');
     const { preRevert, postRevert, ...turn } = latest ?? {};
     const revertBound = latest?.end ? await changeBound(latest.start, latest.end) : undefined;
     const undoBound = preRevert && postRevert ? await changeBound(preRevert, postRevert) : undefined;
-    return { revision, root, resultBytesBound: Math.max(revertBound?.resultBytesBound ?? 128, undoBound?.resultBytesBound ?? 128), ...(latest && { turn: { ...turn, ...(preRevert && postRevert && { undoable: true }) } as CheckpointTurn }),
+    return { revision, root, maxPathLength: Math.max(revertBound?.maxPathLength ?? 0, undoBound?.maxPathLength ?? 0), resultBytesBound: Math.max(revertBound?.resultBytesBound ?? 128, undoBound?.resultBytesBound ?? 128), ...(latest && { turn: { ...turn, ...(preRevert && postRevert && { undoable: true }) } as CheckpointTurn }),
       ...(revertBound && { filesCount: revertBound.filesCount }), ...(undoBound && { undoFilesCount: undoBound.filesCount }), canUndo: !!(preRevert && postRevert) };
   });
 }
@@ -406,13 +405,15 @@ export async function applyCheckpointOperation(agentId: string, expectedRevision
   const target = registeredTarget(agentId);
   const root = await operationRoot(agentId);
   if (!root) throw new CheckpointOperationError('unavailable', 'Checkpoints need a git repository.');
-  const turn = (await turnRefs(root, agentId)).at(-1);
+  const turns = await turnRefs(root, agentId);
+  const turn = turns[turns.length - 1];
   if (!turn || (action === 'revert' ? !turn.end : !turn.preRevert || !turn.postRevert)) throw new CheckpointOperationError('unavailable', 'That checkpoint action is no longer available. Review it again.');
   const beforeApply = async (tree: CheckpointTreeWitness) => {
     await operationQuiet(agentId, root, target);
     if (await operationRevision(agentId, root, target, tree) !== expectedRevision) throw new CheckpointOperationError('stale', 'Checkpoint files or history changed. Review them again.');
     // Also pin refs selected before entering the queue, even if the caller supplied an unrelated valid revision.
-    const latest = (await turnRefs(root, agentId)).at(-1);
+    const turns = await turnRefs(root, agentId);
+    const latest = turns[turns.length - 1];
     if (JSON.stringify(latest) !== JSON.stringify(turn)) throw new CheckpointOperationError('stale', 'The latest checkpoint changed. Review it again.');
     fence();
   };

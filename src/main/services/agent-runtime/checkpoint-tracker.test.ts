@@ -1,6 +1,7 @@
 import { describe, it as rawIt, expect, vi, beforeEach, afterEach } from 'vitest';
 import { execFileSync } from 'child_process';
 import * as fs from 'fs';
+import * as fsp from 'fs/promises';
 import * as os from 'os';
 import * as path from 'path';
 import type { ChatEvent } from '../../../shared/chat';
@@ -323,7 +324,7 @@ describe('reviewed checkpoint operations', () => {
   it('applies the reviewed latest turn and undoes it with actual results', async () => {
     await runTurn('reviewed', () => fs.writeFileSync(path.join(repo, 'a.txt'), 'two\n'));
     const review = await readCheckpointOperation('agent-1');
-    expect(review.turn?.turnId).toBe('reviewed'); expect(review.filesCount).toBe(1); expect(review.canUndo).toBe(false); expect(review.resultBytesBound).toBeGreaterThan(128);
+    expect(review.turn?.turnId).toBe('reviewed'); expect(review.filesCount).toBe(1); expect(review.canUndo).toBe(false); expect(review.resultBytesBound).toBeGreaterThan(128); expect(review.maxPathLength).toBe(5);
     const effect = vi.fn();
     expect(await applyCheckpointOperation('agent-1', review.revision, 'revert', false, () => {}, effect)).toMatchObject({ reverted: ['a.txt'], undoable: true });
     expect(effect).toHaveBeenCalled(); expect(fs.readFileSync(path.join(repo, 'a.txt'), 'utf8')).toBe('one\n');
@@ -362,10 +363,36 @@ describe('reviewed checkpoint operations', () => {
     await expect(applyCheckpointOperation('agent-1', review.revision, 'revert', false, () => { if (++admissions > 1) throw new Error('Access revoked'); }, effect)).rejects.toThrow('Access revoked');
     expect(effect).not.toHaveBeenCalled(); expect(fs.readFileSync(path.join(repo, 'a.txt'), 'utf8')).toBe('two\n');
   });
-  it('reports an effect attempted before revocation and never performs the next worktree write', async () => {
-    await runTurn('reviewed', () => fs.writeFileSync(path.join(repo, 'a.txt'), 'two\n'));
-    const review = await readCheckpointOperation('agent-1'); let allowed = true; const effect = vi.fn(() => { allowed = false; });
-    await expect(applyCheckpointOperation('agent-1', review.revision, 'revert', false, () => { if (!allowed) throw new Error('Access revoked'); }, effect)).rejects.toThrow('Access revoked');
-    expect(effect).toHaveBeenCalledTimes(1); expect(fs.readFileSync(path.join(repo, 'a.txt'), 'utf8')).toBe('two\n');
+  it.each([1, 2])('completes restore/ref bookkeeping when authority ends after effect %s', async (stopAfter) => {
+    await runTurn('reviewed', () => {
+      fs.writeFileSync(path.join(repo, 'a.txt'), 'two\n'); fs.writeFileSync(path.join(repo, 'new.txt'), 'new\n');
+    });
+    const review = await readCheckpointOperation('agent-1'); let allowed = true, effects = 0;
+    const result = await applyCheckpointOperation('agent-1', review.revision, 'revert', false,
+      () => { if (!allowed) throw new Error('Admission ended'); }, () => { if (++effects >= stopAfter) allowed = false; });
+    expect(result).toMatchObject({ reverted: ['a.txt', 'new.txt'], undoable: true }); expect(effects).toBeGreaterThan(stopAfter);
+    expect(fs.readFileSync(path.join(repo, 'a.txt'), 'utf8')).toBe('one\n'); expect(fs.existsSync(path.join(repo, 'new.txt'))).toBe(false);
+    const undo = await readCheckpointOperation('agent-1'); expect(undo.canUndo).toBe(true);
+    expect(await applyCheckpointOperation('agent-1', undo.revision, 'undo')).toMatchObject({ undoable: false, conflicts: [], skipped: [] });
+    expect(fs.readFileSync(path.join(repo, 'a.txt'), 'utf8')).toBe('two\n'); expect(fs.readFileSync(path.join(repo, 'new.txt'), 'utf8')).toBe('new\n');
+  });
+
+  it('finishes a local revert when another agent starts after the first worktree write', async () => {
+    await runTurn('local', () => {
+      fs.writeFileSync(path.join(repo, 'a.txt'), 'two\n'); fs.writeFileSync(path.join(repo, 'new.txt'), 'new\n');
+    });
+    const original = fsp.rm; let started = false;
+    const remove = vi.spyOn(fsp, 'rm').mockImplementation(async (file, opts) => {
+      await original(file, opts);
+      if (String(file) === path.join(repo, 'new.txt')) { started = true; reg.others.set('new-agent', { cwd: repo, runtime: 'pty' }); }
+    });
+    try {
+      expect(await revertTurn('agent-1', 'local')).toMatchObject({ reverted: ['a.txt', 'new.txt'], undoable: true });
+      expect(started).toBe(true); expect(fs.readFileSync(path.join(repo, 'a.txt'), 'utf8')).toBe('one\n');
+      expect((await listTurns('agent-1')).find(turn => turn.turnId === 'local')).toMatchObject({ undoable: true });
+      reg.others.clear();
+      expect(await undoRevert('agent-1', 'local')).toMatchObject({ conflicts: [], skipped: [], undoable: false });
+      expect(fs.readFileSync(path.join(repo, 'a.txt'), 'utf8')).toBe('two\n'); expect(fs.readFileSync(path.join(repo, 'new.txt'), 'utf8')).toBe('new\n');
+    } finally { remove.mockRestore(); }
   });
 });
