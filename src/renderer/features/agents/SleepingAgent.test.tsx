@@ -1,3 +1,4 @@
+import { useToastStore } from '../../stores/toastStore';
 import { useAnnexClientStore } from '../../stores/annexClientStore';
 import { cleanup, render, screen, fireEvent, waitFor, within, act } from '@testing-library/react';
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
@@ -623,6 +624,15 @@ describe('SleepingAgent', () => {
         expect(screen.getByTestId('wake-task-input')).toHaveValue('');
         expect(mockSpawnDurableAgent).not.toHaveBeenCalled();
         expect(window.clubhouse.agent.getDurableConfig).not.toHaveBeenCalled();
+      });
+
+      it('reports the host-confirmed fresh start for a blocked selected session', async () => {
+        useToastStore.setState({ toasts: [] });
+        window.clubhouse.annexClient.sessionResume = vi.fn().mockResolvedValue({ version: 1, agentId: 'agent-9', sessionId: null, resumed: false, started: true });
+        renderComponent({ id: remoteId, projectId: 'remote||sat-1||proj-1' });
+        fireEvent.click(screen.getByTestId('sessions-button'));
+        await act(async () => { await picker.props!.onResume('blocked'); });
+        expect(useToastStore.getState().toasts.at(-1)?.message).toContain('host started a fresh session');
       });
 
       it('retains the picker and draft when the host refuses a selected session', async () => {

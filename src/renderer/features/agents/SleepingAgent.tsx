@@ -192,8 +192,10 @@ export function SleepingAgent({ agent, details = false }: {
     if (!isRemote && !agentProject) return;
     try {
       if (isRemote && remoteParts) {
-        if (sessionId) await window.clubhouse.annexClient.sessionResume(remoteParts.satelliteId, remoteParts.agentId, sessionId, mission);
-        else await window.clubhouse.annexClient.agentWake(remoteParts.satelliteId, remoteParts.agentId, { resume: mode === 'resume', mission });
+        if (sessionId) {
+          const result = await window.clubhouse.annexClient.sessionResume(remoteParts.satelliteId, remoteParts.agentId, sessionId, mission);
+          if (!result.resumed) useToastStore.getState().addToast('The host started a fresh session because the selected session is blocked.', 'info');
+        } else await window.clubhouse.annexClient.agentWake(remoteParts.satelliteId, remoteParts.agentId, { resume: mode === 'resume', mission });
       } else if (agentProject) {
         const config = await window.clubhouse.agent.getDurableConfig(agentProject.path, agent.id, true);
         if (!config) {
