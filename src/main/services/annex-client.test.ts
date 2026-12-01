@@ -6412,6 +6412,17 @@ describe('annex-client', () => {
       expect(requests).toHaveLength(1);
     });
 
+    it('fetches complete chat and native permission reviews through their pinned host routes', async () => {
+      answers.push({ status: 200, body: { event: { seq: 9 }, digest: 'sha256:chat' } });
+      expect(await annexClient.requestChatPage(FP, 'durable_chat', { fullEventSeq: 9, sessionId: 's1' })).toMatchObject({ digest: 'sha256:chat' });
+      expect(requests[0].url).toMatch(/\/chat\/events\/9\?sessionId=s1$/);
+      answers.push({ status: 200, body: { request: { requestId: 'native' }, digest: 'sha256:native' } });
+      expect(await annexClient.requestChatPage(FP, 'durable_term', { permissionRequestId: 'native' })).toMatchObject({ digest: 'sha256:native' });
+      expect(requests[1].url).toMatch(/\/api\/v1\/agents\/durable_term\/permissions\/native$/);
+      await expect(annexClient.requestChatPage(FP, 'durable_chat', { fullEventSeq: -1, sessionId: 's1' })).rejects.toThrow('Invalid full-event query');
+      expect(requests).toHaveLength(2);
+    });
+
     it('reads a chat page through the satellite\'s phone route, and remembers its epoch', async () => {
       answers.push({ status: 200, body: { epoch: 'ep_1', events: [] } });
       expect(await annexClient.requestChatPage(FP, 'durable_chat', { limit: 50 })).toEqual({ epoch: 'ep_1', events: [] });

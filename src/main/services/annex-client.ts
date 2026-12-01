@@ -3069,8 +3069,8 @@ export function postToMachine(machine: string, urlPath: string, body: Record<str
 }
 
 /** A person's terminal approval, over the host's existing pinned permission endpoint. */
-export async function respondPermission(satelliteId: string, agentId: string, requestId: string, decision: 'allow' | 'deny'): Promise<PermissionResolveOutcome> {
-  const res = await postToMachine(satelliteId, `/api/v1/agents/${encodeURIComponent(agentId)}/permission-response`, { requestId, decision });
+export async function respondPermission(satelliteId: string, agentId: string, requestId: string, decision: 'allow' | 'deny', reviewedDigest?: string): Promise<PermissionResolveOutcome> {
+  const res = await postToMachine(satelliteId, `/api/v1/agents/${encodeURIComponent(agentId)}/permission-response`, { requestId, decision, ...(reviewedDigest && { reviewedDigest }) });
   const body = res.body && typeof res.body === 'object' ? res.body : {};
   if (res.status === 200 && 'ok' in body && body.ok === true) return { status: 'resolved' };
   const error = 'error' in body ? body.error : undefined;
@@ -3106,7 +3106,19 @@ function rememberEpoch(fingerprint: string, body: unknown): void {
 }
 
 /** A page of a satellite chat agent's transcript, with its state, pending prompts and epoch. */
-export async function requestChatPage(fingerprint: string, agentId: string, opts: { beforeSeq?: number; limit?: number } = {}): Promise<unknown> {
+export async function requestChatPage(fingerprint: string, agentId: string, opts: { beforeSeq?: number; limit?: number; fullEventSeq?: number; sessionId?: string; permissionRequestId?: string } = {}): Promise<unknown> {
+  if (opts.fullEventSeq !== undefined || opts.permissionRequestId !== undefined) {
+    let route: string;
+    if (opts.permissionRequestId !== undefined && typeof opts.permissionRequestId === 'string' && opts.permissionRequestId.length > 0 && opts.permissionRequestId.length <= 256) {
+      route = `/api/v1/agents/${encodeURIComponent(agentId)}/permissions/${encodeURIComponent(opts.permissionRequestId)}`;
+    } else {
+      if (!Number.isSafeInteger(opts.fullEventSeq) || opts.fullEventSeq < 1 || typeof opts.sessionId !== 'string' || !opts.sessionId || opts.sessionId.length > 256) throw new Error('Invalid full-event query');
+      route = `/api/v1/mobile/agents/${encodeURIComponent(agentId)}/chat/events/${opts.fullEventSeq}?sessionId=${encodeURIComponent(opts.sessionId)}`;
+    }
+    const full = await satelliteJson(fingerprint, 'GET', route, undefined, { maxResponseBytes: 32 * 1024 * 1024 });
+    if (full.status !== 200) throw new Error(`The complete request is unavailable (HTTP ${full.status}).`);
+    return full.body;
+  }
   const query = new URLSearchParams();
   if (opts.beforeSeq !== undefined) query.set('beforeSeq', String(opts.beforeSeq));
   if (opts.limit !== undefined) query.set('limit', String(opts.limit));

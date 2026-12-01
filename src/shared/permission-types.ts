@@ -10,6 +10,8 @@ export interface PendingPermissionInfo {
   agentId: string;
   toolName: string;
   toolInput?: Record<string, unknown>;
+  /** Remote preview marker; the host queue retains the original input. */
+  toolInputTruncated?: { originalBytes: number };
   message?: string;
   /** Epoch ms when the request entered the queue. */
   createdAt: number;

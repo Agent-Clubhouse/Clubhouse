@@ -429,7 +429,9 @@ describe('annex-client-handlers', () => {
     await answer({}, 'sat', 'agent', 'request', 'deny');
     expect(annexClient.respondPermission).toHaveBeenCalledWith('sat', 'agent', 'request', 'deny');
     expect(() => answer({}, 'sat', 'agent', 'request', 'allow_session')).toThrow('Invalid permission decision');
-    expect(annexClient.respondPermission).toHaveBeenCalledTimes(1);
+    await answer({}, 'sat', 'agent', 'request', 'allow', 'sha256:review');
+    expect(annexClient.respondPermission).toHaveBeenLastCalledWith('sat', 'agent', 'request', 'allow', 'sha256:review');
+    expect(annexClient.respondPermission).toHaveBeenCalledTimes(2);
     expect(annexClient.sendChatCommand).not.toHaveBeenCalled();
   });
 
