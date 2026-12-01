@@ -57,7 +57,7 @@ describe('local Annex status', () => {
   it('reports a connected duplex peer from negotiated features, not offered features', () => {
     sources.links = [link()];
     const status = getAnnexStatus();
-    expect(status.machine).toEqual({ name: 'Studio', settingsLoaded: true, peersLoaded: true, fingerprint: 'aa:bb:cc:dd', appVersion: '0.43.0-beta.8', controlProtocolVersion: 1, offeredFeatures: [...CONTROL_FEATURES] });
+    expect(status.machine).toEqual({ name: 'Studio', fingerprint: 'aa:bb:cc:dd', appVersion: '0.43.0-beta.8', controlProtocolVersion: 1, offeredFeatures: [...CONTROL_FEATURES] });
     expect(status.peers[0]).toMatchObject({ online: true, version: null, lastSeen: '2026-11-30T23:00:00.000Z' });
     expect(status.links[0]).toMatchObject({ duplex: true, reverseSubscriptionActive: true, negotiatedFeatures: ['request', 'subscribe'] });
     expect(status.summary.duplexLinks).toBe(1);
