@@ -1385,7 +1385,8 @@ describe('guarded group write response non-retention', () => {
   beforeEach(() => {
     lifetime = 1;
     installServer({ isGuardedGroupWriteRequest: request => request.method === write.method && request.path === write.path });
-    handler = async () => {
+    handler = async (_principal, request) => {
+      if (request.path !== write.path) return ok({ receipt: 'ordinary-' + request.path });
       const original = lifetime;
       return { ...ok({ value: 'PRIVATE_GROUP_OUTCOME' }), assertRecoveryCurrent: () => { if (lifetime !== original) throw new Error('retired'); } };
     };
@@ -1403,6 +1404,7 @@ describe('guarded group write response non-retention', () => {
     for (const kind of ['sync', 'changed', 'create']) {
       const ordinary = { ...write, path: `/api/v1/network/group-projects/${kind}` };
       const first = await control.request(TARGET, ordinary, { requestId: 'retained-' + kind });
+      expect(JSON.parse(first.body.toString())).toEqual({ receipt: 'ordinary-' + ordinary.path });
       expect(await control.request(TARGET, ordinary, { requestId: 'retained-' + kind })).toEqual(first);
       expect(await control._seenShapeForTesting({ fingerprint: REQUESTER, pin: REQUESTER_PIN }, ordinary, 'retained-' + kind)).toEqual(['kind', 'response']);
     }
