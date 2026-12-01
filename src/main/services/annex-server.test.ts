@@ -749,6 +749,83 @@ describe('annex-server', () => {
     });
   });
 
+  describe('MCP Actions catalog GET', () => {
+    const machine = Array(16).fill('c0').join(':');
+    async function fixture() {
+      const membership = await import('./annex-network-membership');
+      const grants = await import('./agent-grants-store');
+      const projection = await import('./clubhouse-mcp/tools/action-reader');
+      const owner = await import('./annex-actions-read');
+      let peer = { ...TEST_CONTROLLER, fingerprint: machine, role: 'member' as const, kind: 'desktop' as const, pairingId: 'actions-source' };
+      let mode: 'allow' | 'off' = 'allow', release: (() => void) | undefined;
+      vi.mocked(annexPeers.getPeer).mockImplementation(fp => fp === machine ? peer : undefined);
+      vi.mocked(annexPeers.listPeers).mockImplementation(() => [peer]);
+      vi.mocked(annexTls.extractPeerFingerprint).mockReturnValue(machine);
+      vi.mocked(membership.ownPairing).mockReturnValue({ id: 'actions-recipient', joinedAt: 'fixture' });
+      vi.spyOn(grants, 'getAgentGrantChanges').mockImplementation(address => address === `reader@${machine}` ? { changes: [{ action: 'action.read', target: { kind: 'app' }, mode }] } : undefined);
+      vi.spyOn(grants, 'getAgentGrantRevision').mockReturnValue('original');
+      const read = vi.spyOn(projection, 'readActionCatalogForReader').mockReturnValue({ count: 1, actions: [{ id: 'PRIVATE-ACTION' }], hiddenCount: 0 } as unknown as ReturnType<typeof projection.readActionCatalogForReader>);
+      let wait = false; let file: import('./annex-delivery-store').DeliveryFile = { version: 1, inbox: [], outbox: [], deliveries: [] };
+      const stop = agentCalls.startAgentCalls({ transport: { connected: () => false, post: async () => { throw new Error('no mutation'); }, supportsDurableDelivery: async () => false, machineName: () => 'fixture', onConnected: () => () => {} },
+        runTool: async () => { throw new Error('no input'); }, describeLocalAgent: async () => undefined,
+        actionsReader: async current => { const result = await owner.readActionsForRemoteCaller(current); if (wait) { wait = false; await new Promise<void>(resolve => { release = resolve; }); } return result; },
+        deliveryStore: { get: () => structuredClone(file), update: async mutate => { const next = structuredClone(file); mutate(next); file = next; }, clearForTesting: async () => {} } });
+      const { port } = await startAndPair();
+      const query = '/api/v1/network/agent-actions-catalog?' + new URLSearchParams({ callerId: 'reader', sender: 'actions-source', receiver: 'actions-recipient' });
+      return { port, query, read, stop, hold: () => { wait = true; }, released: () => release, deny: () => { mode = 'off'; }, retire: () => { peer = { ...peer, pairingId: 'replacement' }; } };
+    }
+    it('reads under the foreign app grant, never the human catalog, and refuses retired policy', async () => {
+      const f = await fixture();
+      try {
+        const reply = await request(f.port, 'GET', f.query);
+        expect(reply.status).toBe(200); expect(reply.body).toContain('PRIVATE-ACTION');
+        expect(f.read).toHaveBeenCalledWith({ kind: 'agent', agentId: `reader@${machine}` });
+        expect(actionsHostFixture.catalog).not.toHaveBeenCalled();
+        f.deny(); const next = await request(f.port, 'GET', f.query);
+        expect(next.body).not.toContain('PRIVATE-ACTION'); expect(JSON.parse(next.body).result.isError).toBe(true);
+      } finally { f.stop(); }
+    });
+    it('cancels the actual TLS read after private projection with no private response', async () => {
+      const f = await fixture();
+      try {
+        f.hold(); let body = '';
+        const req = https.get({ hostname: '127.0.0.1', port: f.port, path: f.query, ...suiteCredentials(), rejectUnauthorized: false, agent: false }, res => { res.on('data', value => { body += value; }); });
+        req.on('error', () => {}); // Synthetic caller cancellation, no outcome inference.
+        await vi.waitFor(() => expect(f.released()).toBeTypeOf('function'));
+        req.destroy(); await nextTurn(); f.released()!(); await nextTurn();
+        expect(body).not.toContain('PRIVATE-ACTION');
+      } finally { f.stop(); }
+    });
+    it('same-ID reverse GET rereads current policy instead of retaining the prior private catalog', async () => {
+      const f = await fixture();
+      try {
+        const ws = Object.assign(new EventEmitter(), { readyState: 1, bufferedAmount: 0, sent: [] as Array<Record<string, unknown>>,
+          send(text: string, cb?: () => void) { this.sent.push(JSON.parse(text)); cb?.(); }, ping() {}, terminate() {}, close() {} });
+        annexControl._attachForTesting(ws as never, machine, TEST_CONTROLLER.tlsCertificateFingerprint, 'out');
+        annexControl._sendHelloForTesting(machine);
+        ws.emit('message', Buffer.from(JSON.stringify({ v: 1, type: 'hello', features: ['request', 'subscribe', 'ws-control'] })), false);
+        const ask = async () => {
+          const before = ws.sent.filter(row => row.id === 'actions-read').length;
+          ws.emit('message', Buffer.from(JSON.stringify({ v: 1, type: 'request', id: 'actions-read', method: 'GET', path: f.query })), false);
+          await vi.waitFor(() => expect(ws.sent.filter(row => row.id === 'actions-read')).toHaveLength(before + 1));
+          return ws.sent.filter(row => row.id === 'actions-read')[before];
+        };
+        const first = await ask(); expect(first.status).toBe(200); expect(JSON.stringify(first)).toContain('PRIVATE-ACTION');
+        f.deny(); const replay = await ask(); expect(replay.status).toBe(200); expect(JSON.stringify(replay)).not.toContain('PRIVATE-ACTION');
+        expect((replay.headers as Record<string, string>)['cache-control']).toBe('no-store');
+      } finally { f.stop(); }
+    });
+    it('discards a late projection when the original pairing retires', async () => {
+      const f = await fixture();
+      try {
+        f.hold(); const pending = request(f.port, 'GET', f.query);
+        await vi.waitFor(() => expect(f.released()).toBeTypeOf('function'));
+        f.retire(); f.released()!(); const reply = await pending;
+        expect(reply.status).toBe(403); expect(reply.body).not.toContain('PRIVATE-ACTION');
+      } finally { f.stop(); }
+    });
+  });
+
   describe('desktop controller conversation (#3474)', () => {
     const route = '/api/v1/network/dispatcher/controller/chat';
     const member = { ...TEST_CONTROLLER, role: 'member' as const, kind: 'desktop' as const };
