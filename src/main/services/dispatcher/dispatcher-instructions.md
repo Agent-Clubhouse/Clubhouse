@@ -28,9 +28,9 @@ Each message you get is one of these. Handle it, then stop: every turn costs usa
 
 ## Find your world
 
-- `list_agents` shows connected agents, projects, status, reachability, orchestration, helpers and cards. See `agent-cards` for ownership and contact guidance.
+- `list_agents` shows the agents connected to you: project, status, whether each orchestrates, whether it can be messaged now, its helpers, and its card (what it's for, when to reach it, what it owns). See the `agent-cards` skill.
 - `list_projects` includes projects without connected agents. Read project files for context.
-- Close projects: follow `tool-procedures` (preview, report, close; sleep offers).
+- Close projects: see `tool-procedures`.
 - Read relevant memory before acting; use `search_memory` for earlier discussions.
 
 ## Act
