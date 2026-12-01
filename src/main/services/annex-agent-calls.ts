@@ -47,6 +47,7 @@ import {
   getConnectionDirection, listAllConnectionDirections, onConnectionGrantsChanged, putConnectionDirection,
 } from './connection-grants-store';
 import type { GroupCallAdmission, GroupCallReceiver } from './annex-group-agent-calls';
+import { withSettingsSurface } from './settings-audit';
 
 export const AGENT_CALL_VERSION = 1;
 
@@ -1076,44 +1077,45 @@ export async function forwardGroupAgentCall(callerId: string, targetId: string, 
   const original = held;
   original.busy = true;
   const current = () => freshCurrent() && original.current();
-  const authorized = async () => current() && await original.authorize() && await options.authorize() && current();
+  const authorized = async () => current() && await original.authorize()
+    && (options.authorize === original.authorize || await options.authorize()) && current();
   try {
-  try {
-    if (!await authorized()) return failure('not_sent', 'authorization_changed');
-    if (!await owner.supportsGroupCalls?.(machine)) return failure('not_sent', 'group_calls_unsupported');
-    if (!await authorized()) return failure('not_sent', 'authorization_changed');
-  } catch { return failure('not_sent', 'group_negotiation_unavailable'); }
-  try {
-    await store.update(file => {
-      const existing = file.deliveries.find(record => record.callId === callId);
-      const at = new Date().toISOString();
-      if (existing) Object.assign(existing, { state: 'indeterminate', reason: 'group_call_in_flight', updatedAt: at, attempts: existing.attempts + 1 });
-      else file.deliveries.push({ callId, callerId, targetId, tool, state: 'indeterminate', queuedAt: body.groupIssuedAt!, updatedAt: at, attempts: 1, payloadHash: hash,
-        groupCall: { intent: body.group!, machine } });
-    }, Date.now(), { prepare: async () => { if (!await authorized()) throw new Error('group_call_retired'); }, check: () => { if (!current()) throw new Error('group_call_retired'); } });
-  } catch { return failure('not_sent', 'group_admission_unavailable'); }
-  try {
-    if (!await authorized()) return failure('not_sent', 'authorization_changed');
-    const response = await owner.post(machine, '/api/v1/network/agent-call', body as unknown as Record<string, unknown>);
-    if (!current()) return failure('unknown', 'authorization_changed');
-    const receipt = receiptOf(response.body, callId), result = (response.body as { result?: McpToolResult } | null)?.result;
-    if (response.status !== 200 || !receipt || !result || !Array.isArray(result.content)) return failure('unknown', 'group_outcome_unconfirmed');
-    const pending = receipt.state === 'retry_later' && receipt.reason === 'group_approval_pending';
-    if (!pending && receipt.state !== 'delivered' && receipt.state !== 'refused') return failure('unknown', 'group_outcome_unconfirmed');
-    if (pending) {
-      let parsed: { status?: unknown; callId?: unknown; requestIds?: unknown; expiresAt?: unknown };
-      try { parsed = JSON.parse((result.content[0] as { text: string }).text); } catch { return failure('unknown', 'invalid_group_approval_reply'); }
-      if (!parsed || parsed.status !== 'needs_approval' || parsed.callId !== callId || !Array.isArray(parsed.requestIds) || !parsed.requestIds.length || parsed.requestIds.length > 2
-        || parsed.requestIds.some(id => typeof id !== 'string' || !id || id.length > 200)
-        || typeof parsed.expiresAt !== 'string' || !(Date.parse(parsed.expiresAt) > Date.now())) return failure('unknown', 'invalid_group_approval_reply');
-      original.requestIds = [...parsed.requestIds]; original.expiresAt = parsed.expiresAt;
-    }
-    await store.update(file => {
-      const record = file.deliveries.find(record => record.callId === callId)!;
-      Object.assign(record, { state: receipt.state, reason: receipt.reason, result: boundedDeliveryResult(result), updatedAt: receipt.receiptAt });
-    });
-    return result;
-  } catch { return failure('unknown', 'group_outcome_unconfirmed'); }
+    try {
+      if (!await authorized()) return failure('not_sent', 'authorization_changed');
+      if (!await owner.supportsGroupCalls?.(machine)) return failure('not_sent', 'group_calls_unsupported');
+      if (!await authorized()) return failure('not_sent', 'authorization_changed');
+    } catch { return failure('not_sent', 'group_negotiation_unavailable'); }
+    try {
+      await store.update(file => {
+        const existing = file.deliveries.find(record => record.callId === callId);
+        const at = new Date().toISOString();
+        if (existing) Object.assign(existing, { state: 'indeterminate', reason: 'group_call_in_flight', updatedAt: at, attempts: existing.attempts + 1 });
+        else file.deliveries.push({ callId, callerId, targetId, tool, state: 'indeterminate', queuedAt: body.groupIssuedAt!, updatedAt: at, attempts: 1, payloadHash: hash,
+          groupCall: { intent: body.group!, machine } });
+      }, Date.now(), { prepare: async () => { if (!await authorized()) throw new Error('group_call_retired'); }, check: () => { if (!current()) throw new Error('group_call_retired'); } });
+    } catch { return failure('not_sent', 'group_admission_unavailable'); }
+    try {
+      if (!await authorized()) return failure('not_sent', 'authorization_changed');
+      const response = await owner.post(machine, '/api/v1/network/agent-call', body as unknown as Record<string, unknown>);
+      if (!current()) return failure('unknown', 'authorization_changed');
+      const receipt = receiptOf(response.body, callId), result = (response.body as { result?: McpToolResult } | null)?.result;
+      if (response.status !== 200 || !receipt || !result || !Array.isArray(result.content)) return failure('unknown', 'group_outcome_unconfirmed');
+      const pending = receipt.state === 'retry_later' && receipt.reason === 'group_approval_pending';
+      if (!pending && receipt.state !== 'delivered' && receipt.state !== 'refused') return failure('unknown', 'group_outcome_unconfirmed');
+      if (pending) {
+        let parsed: { status?: unknown; callId?: unknown; requestIds?: unknown; expiresAt?: unknown };
+        try { parsed = JSON.parse((result.content[0] as { text: string }).text); } catch { return failure('unknown', 'invalid_group_approval_reply'); }
+        if (!parsed || parsed.status !== 'needs_approval' || parsed.callId !== callId || !Array.isArray(parsed.requestIds) || !parsed.requestIds.length || parsed.requestIds.length > 2
+          || parsed.requestIds.some(id => typeof id !== 'string' || !id || id.length > 200)
+          || typeof parsed.expiresAt !== 'string' || !(Date.parse(parsed.expiresAt) > Date.now())) return failure('unknown', 'invalid_group_approval_reply');
+        original.requestIds = [...parsed.requestIds]; original.expiresAt = parsed.expiresAt;
+      }
+      await store.update(file => {
+        const record = file.deliveries.find(record => record.callId === callId)!;
+        Object.assign(record, { state: receipt.state, reason: receipt.reason, result: boundedDeliveryResult(result), updatedAt: receipt.receiptAt });
+      });
+      return result;
+    } catch { return failure('unknown', 'group_outcome_unconfirmed'); }
   } finally {
     original.busy = false;
     const state = store.get().deliveries.find(record => record.callId === callId)?.state;
@@ -1135,7 +1137,9 @@ async function receiveGroupAgentCall(machine: string, body: AgentCallBody, autho
   if (saved?.groupCall?.authorityKey !== undefined && saved.groupCall.authorityKey !== authority.key) return refuse('group_authority_changed');
   if (saved && !saved.groupCall) return refuse('group_authority_changed');
   const seen = seenCalls.get(key);
-  if (seen) return seen.hash === hash ? seen.outcome : { status: 400, error: 'idempotency_conflict', message: 'This call id is already running with different content.' };
+  if (seen) return seen.hash === hash
+    ? { result: text(JSON.stringify({ status: 'unknown', callId: body.callId, error: 'group_call_in_flight' }), true), delivery: { callId: body.callId, state: 'indeterminate', receiptAt: new Date().toISOString() } }
+    : { status: 400, error: 'idempotency_conflict', message: 'This call id is already running with different content.' };
   if (saved && saved.state !== 'retry_later') return replayReceipt(body, saved);
   let held = pendingGroupCalls.get(key);
   if (held && held.until <= Date.now()) { pendingGroupCalls.delete(key); held = undefined; }
@@ -1162,14 +1166,20 @@ async function receiveGroupAgentCall(machine: string, body: AgentCallBody, autho
       }, Date.now(), { prepare: async () => { current(); }, check: current });
       claimed = true;
       current();
-      const result = await original.admission.run(current, body.groupApproval);
+      const caller: RemoteCaller = { name: body.from.name, machineName: annexPeers.listPeers().find(peer => peer.fingerprint.toLowerCase() === machine)?.alias ?? 'another computer',
+        machineId: machine, agentId: body.from.agentId, deliveryId: body.callId, context: body.context ?? { rootId: body.callId, depth: 0 } };
+      const result = await remoteCallers.run(caller, () => withSettingsSurface('mcp', formatAgentAddress({ agentId: body.from.agentId, machine }),
+        () => original.admission.run(current, body.groupApproval)));
       const pending = result.kind === 'pending';
       if (pending) original.until = Math.min(original.until, Date.parse(result.expiresAt));
       const answer = result.kind === 'completed' ? result.result : text(JSON.stringify({ status: pending ? 'needs_approval' : 'refused', callId: body.callId,
         ...(pending ? { requestIds: result.requestIds, expiresAt: result.expiresAt } : { error: result.code }) }), true);
-      const state = pending ? 'retry_later' as const : result.kind === 'refused' ? 'refused' as const : answer.isError ? 'indeterminate' as const : 'delivered' as const;
-      await store.update(file => Object.assign(file.inbox.find(record => record.key === key)!, { state, result: boundedDeliveryResult(answer), updatedAt: at(), ...(pending && { reason: 'group_approval_pending' }) }));
-      return replayReceipt(body, store.get().inbox.find(record => record.key === key)!);
+      const state = pending ? 'retry_later' as const : result.kind === 'refused' || result.kind === 'completed' && result.refusedBeforeEffect
+        ? 'refused' as const : answer.isError ? 'indeterminate' as const : 'delivered' as const;
+      // Keep only the disposition, never a native private answer for a later duplicate.
+      const retained = pending ? boundedDeliveryResult(answer) : text(JSON.stringify({ status: state, callId: body.callId, error: 'group_result_not_replayed' }), state !== 'delivered');
+      await store.update(file => Object.assign(file.inbox.find(record => record.key === key)!, { state, result: retained, updatedAt: at(), ...(pending && { reason: 'group_approval_pending' }) }));
+      return { result: answer, delivery: { callId: body.callId, state, receiptAt: at(), ...(pending && { reason: 'group_approval_pending' }) } };
     } catch (error) {
       // The durable claim never turns an interrupted native boundary into a replayable refusal.
       if (claimed) return { result: text(JSON.stringify({ status: 'unknown', callId: body.callId }), true), delivery: { callId: body.callId, state: 'indeterminate', receiptAt: at() } };
@@ -1217,6 +1227,16 @@ function parseBody(raw: unknown): AgentCallBody | null {
     ...(b.groupApproval !== undefined && { groupApproval: [...b.groupApproval as string[]] }),
     ...(b.groupIssuedAt !== undefined && { groupIssuedAt: b.groupIssuedAt as string }),
   };
+}
+
+/** Cache protection only. Malformed/oversized/ambiguous envelopes never become replayable answers. */
+export function guardedGroupAgentCallEnvelope(body: string | undefined): boolean {
+  if (typeof body !== 'string' || Buffer.byteLength(body) > AGENT_CALL_MAX_BYTES) return true;
+  try {
+    const value = JSON.parse(body);
+    if (!value || typeof value !== 'object' || Array.isArray(value) || Object.prototype.hasOwnProperty.call(value, 'group')) return true;
+    return parseBody(value) === null;
+  } catch { return true; }
 }
 
 function validContext(raw: unknown): raw is AnnexCallContext {

@@ -26,6 +26,7 @@ import {
   type DirectCallReceiptQuery, type AgentCallTransport, type RemoteCaller, type StartAgentCallsOptions,
   forwardGroupAgentCall,
   groupCallFollowUpRefusal,
+  guardedGroupAgentCallEnvelope,
 } from './annex-agent-calls';
 import { createAnnexDeliveryStore, deliveryHash, DELIVERY_MAX_AGE_MS, DELIVERY_RETENTION_MS, type AnnexDeliveryStore, type DeliveryFile } from './annex-delivery-store';
 import {
@@ -33,6 +34,7 @@ import {
 } from './connection-grants-store';
 import { resetAllSettingsStoresForTests } from './settings-store';
 import type { McpToolResult } from './clubhouse-mcp/types';
+import { currentSettingsOrigin } from './settings-audit';
 
 const ok = (text: string): McpToolResult => ({ content: [{ type: 'text', text }] });
 const textOf = (r: McpToolResult) => (r.content[0] as { text: string }).text;
@@ -119,6 +121,15 @@ describe('distinct group-intent delivery', () => {
     epoch: { sender: 'peer-epoch', receiver: 'self-epoch' }, groupIssuedAt: new Date().toISOString(), ...overrides });
   const authority = () => ({ key: 'original-pairing', assertOperation: () => {}, assertRequest: () => {} });
 
+  it('classifies only valid legacy no-group envelopes as replayable without authorizing any call', () => {
+    expect(guardedGroupAgentCallEnvelope(JSON.stringify(call({ callId: 'legacy' })))).toBe(false);
+    expect(guardedGroupAgentCallEnvelope(JSON.stringify(groupBody()))).toBe(true);
+    for (const body of [undefined, '', '{', 'null', '[]', '{}', JSON.stringify(call({ group: null })), JSON.stringify(call({ v: 2 })), ' '.repeat(512 * 1024 + 1)]) {
+      expect(guardedGroupAgentCallEnvelope(body)).toBe(true);
+    }
+    expect(seen).toEqual([]); expect(posts).toEqual([]);
+  });
+
   it('refuses an old host without sending or adopting an agent-direction fallback', async () => {
     await setConnectionLink({ agentId: 'here' }, { agentId: 'there', machineId: OTHER }, true, []);
     const result = await forwardGroupAgentCall('here', `there@${OTHER}`, group, 'sleep_agent', {}, { authorize: () => true });
@@ -150,7 +161,11 @@ describe('distinct group-intent delivery', () => {
   });
   it('binds a reused ID to the exact group and keeps pending approval separate from an agent direction', async () => {
     let effects = 0, answered = false;
-    const run = vi.fn(async () => answered ? (effects++, { kind: 'completed' as const, result: ok('native result') }) : { kind: 'pending' as const, requestIds: ['opaque-original'], expiresAt: new Date(Date.now() + 60_000).toISOString() });
+    const run = vi.fn(async () => {
+      expect(currentRemoteCaller()).toMatchObject({ machineId: OTHER, agentId: 'sender', deliveryId: 'group-original' });
+      expect(currentSettingsOrigin()).toEqual({ surface: 'mcp', actorId: `sender@${OTHER}` });
+      return answered ? (effects++, { kind: 'completed' as const, result: ok('native result') }) : { kind: 'pending' as const, requestIds: ['opaque-original'], expiresAt: new Date(Date.now() + 60_000).toISOString() };
+    });
     stop(); stop = startFixture(undefined, { groupReceiver: { capture: () => ({ current: () => {}, run }) } });
     const body = groupBody({ callId: 'group-original' });
     expect(await receiveAgentCall(OTHER, body, now, authority())).toMatchObject({ delivery: { state: 'retry_later', reason: 'group_approval_pending' } });
@@ -206,6 +221,23 @@ describe('distinct group-intent delivery', () => {
     const capture = vi.fn(); stop(); stop = startFixture(undefined, { groupReceiver: { capture } });
     expect(await receiveAgentCall(OTHER, groupBody({ groupIssuedAt: new Date(Date.now() - DELIVERY_MAX_AGE_MS - 1).toISOString() }), now, authority())).toMatchObject({ error: 'group_call_expired' });
     expect(capture).not.toHaveBeenCalled();
+  });
+  it('withholds private native answers from concurrent and post-control-TTL duplicates while preserving the original answer', async () => {
+    let release!: () => void, entered!: () => void, effects = 0;
+    const ready = new Promise<void>(resolve => { entered = resolve; }), held = new Promise<void>(resolve => { release = resolve; });
+    const store = useMemoryDeliveryStore(); stop();
+    stop = startFixture(store, { groupReceiver: { capture: () => ({ current: () => {}, run: async () => {
+      entered(); await held; effects++; return { kind: 'completed', result: ok('PRIVATE_NATIVE_ANSWER') };
+    } }) } });
+    const body = groupBody({ callId: 'group-private' });
+    const first = receiveAgentCall(OTHER, body, now, authority()); await ready;
+    const duplicate = await receiveAgentCall(OTHER, body, now, authority());
+    expect(JSON.stringify(duplicate)).not.toContain('PRIVATE_NATIVE_ANSWER'); expect(duplicate).toMatchObject({ delivery: { state: 'indeterminate' } });
+    release(); expect(await first).toMatchObject({ result: ok('PRIVATE_NATIVE_ANSWER'), delivery: { state: 'delivered' } });
+    expect(JSON.stringify(store.get().inbox)).not.toContain('PRIVATE_NATIVE_ANSWER');
+    vi.spyOn(Date, 'now').mockReturnValue(Date.now() + 10 * 60_000 + 1);
+    const later = await receiveAgentCall(OTHER, body, now, authority());
+    expect(later).toMatchObject({ delivery: { state: 'delivered' } }); expect(JSON.stringify(later)).not.toContain('PRIVATE_NATIVE_ANSWER'); expect(effects).toBe(1);
   });
 });
 

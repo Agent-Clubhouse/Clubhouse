@@ -2,17 +2,18 @@ import * as fs from 'fs';
 import * as os from 'os';
 import * as path from 'path';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
+import { AsyncLocalStorage } from 'async_hooks';
 
 const fx = vi.hoisted(() => ({ base: '', group: undefined as any, target: undefined as undefined | { nonce?: string; projectPath: string },
   registration: { pending: false, generation: 1 }, members: [] as { address: string }[], membership: 'original', effects: 0,
   discover: undefined as (() => Promise<void>) | undefined, prepare: undefined as (() => Promise<void>) | undefined,
-  late: undefined as undefined | (() => boolean) }));
+  late: undefined as undefined | (() => boolean), queueScope: undefined as undefined | import('async_hooks').AsyncLocalStorage<boolean>, inheritedQueue: undefined as boolean | undefined }));
 vi.mock('electron', () => ({ app: { isPackaged: false, getPath: () => fx.base } }));
 vi.mock('./log-service', () => ({ appLog: vi.fn() }));
 vi.mock('./group-project-registry', () => ({ groupProjectRegistry: { getSync: () => fx.group } }));
 vi.mock('./group-project-host', () => ({ groupProjectHost: {
   selfMachine: () => 'local', addressOf: (_group: unknown, id: string) => id,
-  exclusive: async (_id: string, run: () => Promise<unknown>) => run(),
+  exclusive: async (_id: string, run: () => Promise<unknown>) => fx.queueScope!.run(true, run),
   getMembership: async () => ({ value: fx.membership }),
   resolveMembers: async () => { await fx.discover?.(); return fx.members; },
 } }));
@@ -20,8 +21,9 @@ vi.mock('./agent-registry', () => ({ agentRegistry: { get: () => fx.target } }))
 vi.mock('./project-store', () => ({ projectRegistryMutationState: () => fx.registration }));
 vi.mock('./clubhouse-mcp/tools/agent-lifecycle', () => ({
   findDurableAgentConfig: async () => ({ projectPath: '/project', agentConfig: { id: 'target' } }),
-  sleepAgent: vi.fn(async (input: { assertAuthorized(): void }) => { await fx.prepare?.(); input.assertAuthorized(); fx.effects++; return { content: [{ type: 'text', text: 'slept' }] }; }),
+  sleepAgent: vi.fn(async (input: { assertAuthorized(): void }) => { fx.inheritedQueue = fx.queueScope?.getStore(); await fx.prepare?.(); input.assertAuthorized(); fx.effects++; return { content: [{ type: 'text', text: 'slept' }] }; }),
   wakeWiredAgent: vi.fn(async (input: { admission(): boolean; groupWakeRegistration?: import('./group-wake-registration').GroupWakeRegistrationFence }) => {
+    fx.inheritedQueue = fx.queueScope?.getStore();
     const { registerGroupWake } = await import('./group-wake-registration');
     registerGroupWake(input.groupWakeRegistration, () => { fx.target = { ...fx.target, projectPath: '/project' }; return fx.target as never; });
     await fx.prepare?.(); fx.late = input.admission;
@@ -33,6 +35,7 @@ import { updateAgentGrantChanges } from './agent-grants-store';
 import { _resetGrantRequestsForTesting, listGrantRequests, takeGrantRequest, finishGrantAnswer } from './grant-requests';
 import { resetAllSettingsStoresForTests } from './settings-store';
 import type { DurableAgentCall } from './annex-delivery-store';
+import { sleepAgent } from './clubhouse-mcp/tools/agent-lifecycle';
 
 const machine = Array(16).fill('ab').join(':'), address = `sender@${machine}`;
 const body = (): DurableAgentCall => ({ v: 1, callId: 'original', from: { agentId: 'sender', name: 'Sender' }, to: 'target', tool: 'sleep_agent', args: { force: false }, group: { version: 1, id: 'gp', createdAt: 'original' } });
@@ -47,6 +50,7 @@ beforeEach(() => {
   fx.group = { id: 'gp', name: 'Team', createdAt: 'original', scope: { level: 'app', reach: 'network' } };
   fx.target = { nonce: 'original', projectPath: '/project' }; fx.registration = { pending: false, generation: 1 };
   fx.members = [{ address }, { address: 'target' }]; fx.membership = 'original'; fx.discover = undefined; fx.prepare = undefined; fx.late = undefined;
+  fx.queueScope = new AsyncLocalStorage(); fx.inheritedQueue = undefined;
   _resetGrantRequestsForTesting();
 });
 afterEach(() => { _resetGrantRequestsForTesting(); resetAllSettingsStoresForTests(); fs.rmSync(fx.base, { recursive: true, force: true }); vi.clearAllMocks(); });
@@ -66,7 +70,7 @@ it('uses the existing caller-isolated queue and original one-shot identities aft
   expect(await admission.run(() => {}, ['wrong-owner'])).toMatchObject({ kind: 'refused', code: 'approval_changed' });
   expect(fx.effects).toBe(0);
   expect(await admission.run(() => {}, result.requestIds)).toMatchObject({ kind: 'completed' });
-  expect(fx.effects).toBe(1); expect(listGrantRequests()).toEqual([]);
+  expect(fx.effects).toBe(1); expect(listGrantRequests()).toEqual([]); expect(fx.inheritedQueue).toBeUndefined();
 });
 it('retains separate lead/member approvals on one original operation when the human answers them separately', async () => {
   await updateAgentGrantChanges(address, () => ({ changes: [
@@ -116,6 +120,7 @@ it.each([true, false])('accepts only its native-owned wake registration (origina
   await grants('agent.wake', 'allow'); if (!registered) fx.target = undefined;
   const admission = nativeGroupCallReceiver.capture(machine, { ...body(), tool: 'wake_agent', args: { resume: false } }, () => {});
   expect(await admission.run(() => {})).toMatchObject({ kind: 'completed' }); expect(fx.effects).toBe(1);
+  expect(fx.inheritedQueue).toBeUndefined();
   expect(fx.late?.()).toBe(false);
 });
 it('rejects an unrelated registration replacing the native-owned wake during async preparation', async () => {
@@ -129,4 +134,11 @@ it('ignores a supplied lead/admin assertion and requires the recipient lead gran
   const input = { ...body(), role: 'lead', groupRole: 'admin' };
   expect(await nativeGroupCallReceiver.capture(machine, input, () => {}).run(() => {})).toMatchObject({ kind: 'refused' });
   expect(fx.effects).toBe(0); expect(listGrantRequests()).toEqual([]);
+});
+it.each(['mid_turn', 'turn_state_unknown'])('preserves a proven native zero-effect sleep refusal: %s', async reason => {
+  await grants('agent.sleep', 'allow');
+  const result = { content: [{ type: 'text' as const, text: JSON.stringify({ agentId: 'target', status: 'refused', reason }) }], isError: true };
+  vi.mocked(sleepAgent).mockResolvedValueOnce(result);
+  expect(await nativeGroupCallReceiver.capture(machine, body(), () => {}).run(() => {})).toEqual({ kind: 'completed', result, refusedBeforeEffect: true });
+  expect(fx.effects).toBe(0);
 });
