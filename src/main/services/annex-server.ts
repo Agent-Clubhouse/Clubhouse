@@ -1,3 +1,4 @@
+import { getProviderRecovery, onProviderRecoveryChanged } from './provider-recovery';
 import { SNAPSHOT_VERSIONS, negotiateSnapshotVersion, snapshotVersionsFromQuery, type SnapshotVersions } from '../../shared/annex-snapshot-protocol';
 import { ANNEX_CLIENT_HEADER, ANNEX_SERVER_HEADER, parseAnnexClientHeader, parseAnnexClientInfo, serializeAnnexClientHeader, type AnnexClientInfo } from '../../shared/annex-client-info';
 import { localAnnexClientInfo } from './annex-client-info';
@@ -242,6 +243,7 @@ let httpServer: http.Server | null = null;
 const incomingSockets = new Set<import('net').Socket>();
 let wss: WebSocketServer | null = null;
 // Existing lifecycle observations, forwarded on the existing status transport. No starts or writes.
+onProviderRecoveryChanged(() => { if (wss) broadcastSnapshotRefresh(); });
 onAgentDisplayState((agentId, status) => {
   if (wss) broadcastAndBuffer('agent:status', { agentId, status });
 });
@@ -1109,6 +1111,7 @@ function mapDurableAgent(d: DurableConfigs[number], projectId: string, policies?
     status,
     detailedStatus: isRunning ? getDetailedStatus(agentId) : null,
     executionMode: isRunning ? getAgentExecutionMode(agentId) : null,
+    ...(getProviderRecovery(agentId) && { providerRecovery: getProviderRecovery(agentId) }),
     /** There's a CLI session to resume, so a controller's default Wake can ask for one. */
     hasSession: !!d.lastSessionId,
     lastActivityAt: lastActivityAt(agentId, d.createdAt),

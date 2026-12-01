@@ -1,3 +1,4 @@
+import { beginProviderAttempt, noteProviderRecovery } from './provider-recovery';
 import { localAnnexClientInfo } from './annex-client-info';
 import * as annexStatusModel from './annex-status';
 import { parseAnnexClientHeader } from '../../shared/annex-client-info';
@@ -747,6 +748,18 @@ describe('annex-server', () => {
       expect(agentConfigReader.resolveAgentConfigTarget).toHaveBeenCalledExactlyOnceWith(id, undefined, { strict: true });
       expect(readRemoteAgentDetails).toHaveBeenCalledExactlyOnceWith(id, expect.any(Function), undefined, { maxBytes: expect.any(Number) });
       expect(await fsp.readFile(primary, 'utf8')).toBe(before);
+    });
+
+    it('#3998 retains the same safe login status for the Dispatcher snapshot', async () => {
+      vi.spyOn(dispatcherMetadataService, 'getDispatcherChatConfig').mockReturnValue({ id, name: 'Host Dispatcher', color: 'indigo', createdAt: '2026-11-20', orchestrator: 'claude-code' } as never);
+      vi.mocked(pluginManifestRegistry.listAllManifests).mockReturnValue([]);
+      const { groupProjectRegistry } = await import('./group-project-registry');
+      vi.mocked(groupProjectRegistry.list).mockResolvedValue([]);
+      const themeService = await import('./theme-service');
+      vi.mocked(themeService.getSettings).mockReturnValue({ themeId: 'catppuccin-mocha' } as never);
+      const attempt = beginProviderAttempt(id, 'claude-code'); noteProviderRecovery(id, attempt, 'login_required');
+      const snapshot = await annexServer._testing.buildSnapshot() as { dispatcher?: { agent?: { providerRecovery?: unknown } } };
+      expect(snapshot.dispatcher?.agent?.providerRecovery).toMatchObject({ attemptId: attempt, providerId: 'claude-code', state: 'login_required' });
     });
 
     it.each([
@@ -1835,6 +1848,13 @@ describe('annex-server', () => {
       const snapshot = await annexServer._testing.buildSnapshot() as { agents: Record<string, any[]>; quickAgents: Record<string, any[]> };
       return snapshot;
     }
+
+    it('#3998 retains safe provider status on an already admitted durable agent', async () => {
+      const attempt = beginProviderAttempt('durable_1', 'claude-code'); noteProviderRecovery('durable_1', attempt, 'login_required');
+      const agent = (await snapshotAgents()).agents.proj_1[0];
+      expect(agent.providerRecovery).toMatchObject({ version: 1, attemptId: attempt, providerId: 'claude-code', state: 'login_required' });
+      expect(Object.keys(agent.providerRecovery).sort()).toEqual(['attemptId', 'observedAt', 'providerId', 'state', 'version']);
+    });
 
     it('falls back to the creation time, then reports the latest recorded activity', async () => {
       expect((await snapshotAgents()).agents.proj_1[0].lastActivityAt).toBe(Date.parse('2025-01-01T00:00:00.000Z'));

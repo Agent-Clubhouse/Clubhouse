@@ -12,6 +12,7 @@ import { LogRedactor } from '../../../shared/log-redaction';
  * chat agents get status and approvals from the protocol instead.
  */
 
+import { beginProviderAttempt, noteProviderRecovery } from '../provider-recovery';
 import { isLoginRequiredError } from './login-error';
 import { assertNoCopilotTerminalHooksForChat } from '../../orchestrators/copilot-hooks-config';
 import { randomUUID } from 'crypto';
@@ -378,6 +379,7 @@ export async function tryStartChatAgent(
   // Durable agents get chat; quick agents stay fire-and-forget unless someone
   // started them to talk to (from a phone), when they follow the same setting.
   if (params.kind !== 'durable' && !(params.kind === 'quick' && params.interactive)) return 'terminal';
+  const recoveryAttempt = beginProviderAttempt(params.agentId, provider.id);
   const resolved = resolveRuntimeMode(provider.id, durableConfig?.runtimeMode);
   if (resolved.mode !== 'chat') return 'terminal';
   if (provider.id === 'copilot-cli') await assertNoCopilotTerminalHooksForChat(params.cwd);
@@ -434,7 +436,7 @@ export async function tryStartChatAgent(
   }
   onStarting?.();
   try {
-    return await runChatStart(params, provider, commandPrefix, durableConfig, candidates, binaryPath, start, facts, unavailablePreference);
+    return await runChatStart(params, provider, commandPrefix, durableConfig, candidates, binaryPath, start, facts, recoveryAttempt, unavailablePreference);
   } catch (err) {
     if (!(err instanceof ChatStartCancelledError)) {
       facts.reason = 'error';
@@ -462,6 +464,7 @@ async function runChatStart(
   binaryPath: string,
   start: InflightStart,
   facts: ChatStartFacts,
+  recoveryAttempt: string,
   unavailablePreference?: string,
 ): Promise<ChatStartResult> {
   const { signal } = start.controller;
@@ -541,6 +544,7 @@ async function runChatStart(
     checkpoint();
     if (!('error' in outcome)) {
       recordDriverSuccess(key);
+      noteProviderRecovery(params.agentId, recoveryAttempt, 'chat_ready');
       const resumeOpen = start.runtime?.getResumeOpen();
       if (resumeOpen) {
         facts.resumeHonored = resumeOpen.honored;
@@ -581,6 +585,7 @@ async function runChatStart(
     }
   }
   facts.reason = facts.attempts[facts.attempts.length - 1]?.reason ?? 'error';
+  if (login) noteProviderRecovery(params.agentId, recoveryAttempt, 'login_required');
   if (chatFailsExplicitly(provider.id)) {
     return chatStartFailed(facts, provider.id, skipped.join('; ') || 'the chat session ended before it started');
   }
@@ -589,7 +594,7 @@ async function runChatStart(
     ? {
         level: 'info',
         code: 'login_required',
-        message: `${cliLabel(provider.id)} needs you to log in. Opening the Terminal view so you can log in${login.hint ? ` (${login.hint})` : ''}. Chat starts next time.`,
+        message: `${cliLabel(provider.id)} requires sign-in. Chat did not start. A terminal has been requested for the provider's own login flow; its availability is not yet confirmed.`,
       }
     : { level: 'warn', code: 'fallback', message: `Opened in the Terminal view: ${skipped.join('; ')}${copilotRecoveryHint(provider.id, candidates[0]?.id, skipped.join('; '))}` }, params);
   return 'terminal';
