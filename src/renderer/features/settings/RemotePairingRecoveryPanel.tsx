@@ -2,6 +2,7 @@ import { useEffect, useRef, useState } from 'react';
 import { useAnnexClientStore } from '../../stores/annexClientStore';
 import { useRemoteHumanLifetime } from '../actions/remoteHumanLifetime';
 import type { PairingRecoveryAction, PairingRecoveryCode } from '../../../shared/annex-pairing-recovery';
+import { PAIRING_RECOVERY_UNDELIVERED } from '../../../shared/annex-pairing-recovery';
 import { AnnexPairingQr } from './AnnexPairingQr';
 import { SettingsSection } from './SettingsLayout';
 
@@ -41,10 +42,10 @@ export function Recovery({ host, name }: { host: string; name: string }) {
       else if (result.outcome === 'refused') {
         setPaused(result.reason === 'paused');
         setMessage(result.reason === 'paused' ? 'Pairing is paused on this host after wrong codes. Allow pairing only when you want to admit a device.' : 'The host could not provide a pairing code. Check its connection and saved pairing state.');
-      } else { setUncertain(true); setMessage('Code issuance was not confirmed. No code is shown and the request will not be repeated. Check Annex on the host.'); }
+      } else { setUncertain(true); setMessage(PAIRING_RECOVERY_UNDELIVERED); }
     } catch {
       // telemetry-exempt: do not display remote bodies or secret-bearing errors.
-      if (active.current) { setUncertain(true); setMessage('Code issuance was not confirmed. No request was repeated. Check Annex on the host.'); }
+      if (active.current) { setUncertain(true); setMessage(PAIRING_RECOVERY_UNDELIVERED); }
     } finally { if (active.current) setBusy(false); }
   };
   return <div>

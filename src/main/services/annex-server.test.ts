@@ -12058,6 +12058,59 @@ describe('annex-server', () => {
       return { ws, ask, send, cancel };
     }
 
+    describe('P recovery control privacy', () => {
+      const path = '/api/v1/annex/pairing/recovery';
+      beforeEach(() => {
+        vi.mocked(annexTls.getCertificateFingerprint).mockReturnValue('AB:'.repeat(31) + 'AB');
+        vi.mocked(annexPeers.assertPairingStoreWritable).mockImplementation(() => {});
+      });
+      it('classifies exactly the route accepted by the shared router, never unrelated routes', async () => {
+        await startAndPair(); const link = targetLink();
+        for (const spelling of [path + '/', path + '?x=1', path.replace('recovery', '%72ecovery'), path.toUpperCase()]) {
+          expect(annexServer.resolveAnnexHttpRoute('POST', spelling)).toBeUndefined();
+          expect((await link.ask('POST', spelling, { version: 1, action: 'allow-pairing' })).status).toBe(404);
+        }
+        expect(annexServer.resolveAnnexHttpRoute('POST', path)?.responseClass).toBe('pairing-recovery');
+        expect(annexServer.resolveAnnexHttpRoute('GET', path)).toBeUndefined();
+        expect(annexServer.resolveAnnexHttpRoute('POST', '/api/v1/mobile/commands')?.responseClass).toBeUndefined();
+        expect(annexPeers.unlockPairing).not.toHaveBeenCalled();
+      });
+      it('delivers a code once; later duplicate has no body and cannot issue again', async () => {
+        await startAndPair(); const link = targetLink(), id = 'p-original-' + ++nextId;
+        const first = await link.ask('POST', path, { version: 1, action: 'allow-pairing' }, id);
+        expect(first.status).toBe(200); expect(first.body.code.pairingUrl).toContain('clubhousego://pair?');
+        expect(first.headers?.['cache-control']).toBe('no-store');
+        expect(await link.ask('POST', path, { version: 1, action: 'allow-pairing' }, id)).toEqual({ error: 'replay_unavailable' });
+        expect(annexPeers.unlockPairing).toHaveBeenCalledTimes(1);
+      });
+      it('same-certificate renewal after handler completion retires original publication, concurrent and later replay', async () => {
+        const { port } = await startAndPair(); const link = targetLink(), id = 'p-renewal-' + ++nextId;
+        const route = annexServer.resolveAnnexHttpRoute('POST', path)!, original = route.handler;
+        let release!: () => void, completed = false;
+        vi.spyOn(route, 'handler').mockImplementation(async (...args) => {
+          await original(...args); completed = true; await new Promise<void>(resolve => { release = resolve; });
+        });
+        link.send('POST', path, { version: 1, action: 'allow-pairing' }, id);
+        await vi.waitFor(() => expect(completed).toBe(true));
+        expect(await link.ask('POST', path, { version: 1, action: 'allow-pairing' }, id)).toEqual({ error: 'replay_unavailable' });
+        vi.mocked(annexIdentity.computeFingerprint).mockReturnValue(MEMBER.fingerprint);
+        vi.mocked(annexTls.extractPeerCertificateDer).mockReturnValue(Buffer.from('inert presented certificate'));
+        const publicKey = nodeCrypto.generateKeyPairSync('ed25519').publicKey.export({ format: 'der', type: 'spki' }).toString('base64');
+        expect((await request(port, 'POST', '/pair', { publicKey, pin: annexServer.getStatus().pin })).status).toBe(200);
+        // Mock store deliberately returns the identical original record: the effective nonce must carry retirement.
+        expect(annexPeers.getPeer(MEMBER.fingerprint)).toBe(MEMBER);
+        release();
+        await vi.waitFor(() => expect(link.ws.sent.filter(m => m.id === id)).toHaveLength(2));
+        expect(link.ws.sent.filter(m => m.id === id).map(m => m.code)).toEqual(['replay_unavailable', 'authorization_revoked']);
+        expect(JSON.stringify(link.ws.sent)).not.toContain('clubhousego:');
+        expect(await link.ask('POST', path, { version: 1, action: 'allow-pairing' }, id)).toEqual({ error: 'replay_unavailable' });
+        expect(annexPeers.unlockPairing).toHaveBeenCalledTimes(1);
+        route.handler = original;
+        expect((await link.ask('POST', path, { version: 1, action: 'allow-pairing' })).status).toBe(200);
+        expect(annexPeers.unlockPairing).toHaveBeenCalledTimes(2);
+      });
+    });
+
     it.each([
       ['root', 'unchanged'], ['agent', 'unchanged'], ['root', 're-pair'], ['agent', 'remove'],
       ['agent', 'project-cycle'], ['root', 'expired'], ['root', 'link-closed'],

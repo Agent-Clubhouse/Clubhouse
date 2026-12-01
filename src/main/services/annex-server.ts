@@ -3254,6 +3254,8 @@ async function handleTlsPair(req: http.IncomingMessage, res: http.ServerResponse
 }
 
 type AnnexRouteContext = {
+  /** Original recovery scope captured before reverse dispatch's async work. */
+  assertRecoveryCurrent?: () => void;
   req: http.IncomingMessage;
   res: http.ServerResponse;
   url: string;
@@ -3273,6 +3275,7 @@ type AnnexRouteContext = {
 };
 
 type AnnexHttpRoute = {
+  responseClass?: 'pairing-recovery';
   method: string;
   pattern: RegExp;
   handler: (ctx: AnnexRouteContext, match: RegExpMatchArray) => Promise<void>;
@@ -5063,6 +5066,7 @@ async function handleMobilePairingDeleteRoute(ctx: AnnexRouteContext): Promise<v
 function pairingRequestFence(ctx: AnnexRouteContext): () => void {
   const server = tlsServer, generation = serverGeneration, pairing = humanPairings.capture(ctx.principal.fingerprint);
   return () => {
+    ctx.assertRecoveryCurrent?.();
     if (!server || server !== tlsServer || generation !== serverGeneration || !pairing.current()
       || !stillAuthorized(ctx.principal, authorizerDeps) || !reverseRequestLive(ctx.req)
       || ctx.req.aborted || ctx.res.destroyed || ctx.req.socket?.destroyed) throw new Error('pairing_request_retired');
@@ -6080,7 +6084,7 @@ const ANNEX_HTTP_ROUTE_TABLE: AnnexHttpRoute[] = [
   { method: 'GET', pattern: /^\/api\/v1\/mobile\/canvas\/([^/]+)$/, handler: handleMobileCanvasRoute },
   { method: 'DELETE', pattern: /^\/api\/v1\/mobile\/pairing$/, handler: handleMobilePairingDeleteRoute },
   { method: 'GET', pattern: /^\/api\/v1\/mobile\/pairing$/, handler: handleMobilePairingReviewRoute },
-  { method: 'POST', pattern: /^\/api\/v1\/annex\/pairing\/recovery$/, handler: handlePairingRecoveryRoute },
+  { method: 'POST', pattern: /^\/api\/v1\/annex\/pairing\/recovery$/, handler: handlePairingRecoveryRoute, responseClass: 'pairing-recovery' },
   { method: 'GET', pattern: /^\/api\/v1\/mobile\/agents\/state$/, handler: handleMobileAgentStateRoute },
   { method: 'GET', pattern: /^\/api\/v1\/network\/dispatcher\/controller\/chat(\?.*)?$/, handler: (ctx) => handleControllerChatRoute(ctx) },
   { method: 'GET', pattern: /^\/api\/v1\/network\/dispatcher\/controller\/chat\/sessions$/, handler: (ctx) => handleControllerChatRoute(ctx, true) },
@@ -6400,6 +6404,7 @@ async function dispatchReverseRequest(principal: AnnexPrincipal, request: Contro
     sendJson(res as unknown as http.ServerResponse, 404, { error: 'not_found' });
     return res.result();
   }
+  const assertRecoveryCurrent = route.responseClass === 'pairing-recovery' ? captureRecoveryPublication(principal, ctx) : undefined;
   const req = reverseIncomingMessage(request, decodeControlBody(request.body, request.encoding), ctx);
   // Only when its time is up is the response cut off. A cancel leaves it be, so a handler that finishes
   // anyway still leaves its real answer for a retry; until then the run holds its slot.
@@ -6423,11 +6428,22 @@ async function dispatchReverseRequest(principal: AnnexPrincipal, request: Contro
     annexRestFlow(method, route.pattern, () => res.statusCode, () =>
       traceHttpResponse(serverRes, () => dispatchRoute({
         req, res: serverRes, url, method, requireMtls, principal, reauthorize: reauthorizeNow, mobilePrincipal: principal.fingerprint, trackOperation,
+        ...(assertRecoveryCurrent && { assertRecoveryCurrent }),
       }, route, match))),
     true,
   );
   // The answer goes now; the slot is held until the route's own work has settled too, even past a cut-off response.
-  return { ...res.result(), operations: Promise.allSettled(operations).then((): void => undefined) };
+  return { ...res.result(), ...(assertRecoveryCurrent && { assertRecoveryCurrent }), operations: Promise.allSettled(operations).then((): void => undefined) };
+}
+
+/** Separate factory retains no response bytes; applies through the actual ws.send. */
+function captureRecoveryPublication(principal: AnnexPrincipal, ctx: annexControl.DispatchContext): () => void {
+  const server = tlsServer, generation = serverGeneration, original = { ...principal };
+  const pairing = humanPairings.capture(principal.fingerprint);
+  return () => {
+    if (!server || server !== tlsServer || generation !== serverGeneration || !pairing.current()
+      || !stillAuthorized(original, authorizerDeps) || ctx.signal.aborted || ctx.deadline.aborted || !ctx.linkOpen()) throw new Error('pairing_request_retired');
+  };
 }
 
 /** What the control connection asks of this server while it runs (#3613 P3). */
@@ -6518,6 +6534,7 @@ function subscribeReverse(principal: AnnexPrincipal, sink: annexControl.Subscrip
 }
 
 const controlTarget: annexControl.ControlTarget = {
+  isPairingRecoveryRequest: request => request.method === 'POST' && resolveAnnexHttpRoute(request.method, request.path)?.responseClass === 'pairing-recovery',
   clientInfo: localAnnexClientInfo,
   observeClientInfo: rememberAuthenticatedClient,
   // Always as a reverse principal: the direction of the connection never grants anything.

@@ -29,7 +29,7 @@ it('a retired selected-host component cannot reveal a late code in its replaceme
 it('an uncertain response shows no code and disables retry', async () => {
   const request = api(); request.mockResolvedValue({ outcome: 'unconfirmed' });
   render(<Recovery host="host" name="Host" />); fireEvent.click(screen.getByText('Show a new pairing code'));
-  await screen.findByText(/Code issuance was not confirmed/);
+  await screen.findByText("The recovery code wasn't delivered. Open recovery again to get a new one.");
   expect(screen.getByText('Show a new pairing code')).toBeDisabled(); expect(screen.queryByTestId('secret-qr')).not.toBeInTheDocument();
   expect(request).toHaveBeenCalledTimes(1);
 });

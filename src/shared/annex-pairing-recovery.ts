@@ -1,4 +1,5 @@
 /** Human-only pairing recovery. These contracts confer no transport authority. */
+export const PAIRING_RECOVERY_UNDELIVERED = "The recovery code wasn't delivered. Open recovery again to get a new one.";
 export type PairingRecoveryAction = 'show-code' | 'allow-pairing';
 export interface PairingRecoveryRequest { version: 1; action: PairingRecoveryAction }
 
