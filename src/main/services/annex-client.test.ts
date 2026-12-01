@@ -500,10 +500,10 @@ describe('annex-client', () => {
       expect(annexControl.request).not.toHaveBeenCalled(); expect(https.request).not.toHaveBeenCalled();
     });
 
-    it.each(['pending', 'lost', 'wrong-reply'] as const)('PHONE16 %s reply uses one original POST then exact-ID status GET only', async disposition => {
+    it.each(['pending', 'lost', 'wrong-reply', 'wrong-version', 'error-http'] as const)('PHONE16 %s reply uses one original POST then exact-ID status GET only', async disposition => {
       const terminal = { version: 1, epoch: 'reviewed-policy', commandId: 'policy-id', status: 'completed' };
       if (disposition === 'lost') vi.mocked(annexControl.request).mockRejectedValueOnce(new Error('inert lost reply'));
-      else vi.mocked(annexControl.request).mockResolvedValueOnce({ status: 202, headers: {}, body: Buffer.from(JSON.stringify({ ...terminal, status: disposition === 'pending' ? 'pending' : 'completed', commandId: disposition === 'wrong-reply' ? 'another-id' : 'policy-id' })) });
+      else vi.mocked(annexControl.request).mockResolvedValueOnce({ status: disposition === 'error-http' ? 500 : 202, headers: {}, body: Buffer.from(JSON.stringify({ ...terminal, version: disposition === 'wrong-version' ? 2 : 1, status: disposition === 'pending' ? 'pending' : 'completed', commandId: disposition === 'wrong-reply' ? 'another-id' : 'policy-id' })) });
       vi.mocked(annexControl.request).mockResolvedValueOnce({ status: 200, headers: {}, body: Buffer.from(JSON.stringify(terminal)) });
       const command = { type: 'agent.update', agentId: 'selected', sandbox: null, epoch: 'reviewed-policy', expectedState: 'a'.repeat(48) };
       expect(await annexClient.sendChatCommand(fingerprint, command, 'policy-id')).toEqual(terminal);

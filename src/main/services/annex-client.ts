@@ -3551,18 +3551,19 @@ async function postMobileCommand(fingerprint: string, command: Record<string, un
     const sat = satelliteFor(fingerprint), current = sat && captureDetailsRead(sat);
     if (!current?.()) throw new Error('The original host connection is unavailable. Reload settings.');
     const originalCommandId = commandId ?? randomUUID();
-    const valid = (body: unknown): body is import('../../shared/mobile-control').MobileReceipt => !!body && typeof body === 'object'
+    const valid = (body: unknown): body is import('../../shared/mobile-control').MobileReceipt => !!body && typeof body === 'object' && (body as { version?: unknown }).version === 1
       && (body as { epoch?: unknown }).epoch === epoch && (body as { commandId?: unknown }).commandId === originalCommandId
       && ['pending', 'completed', 'rejected', 'failed'].includes(String((body as { status?: unknown }).status));
     let response: Awaited<ReturnType<typeof satelliteJson>> | undefined;
     try { response = await satelliteJson(fingerprint, 'POST', '/api/v1/mobile/commands?receiptVersion=1', { ...command, version: 1, epoch, commandId: originalCommandId }); }
     catch { /* telemetry-exempt: an ambiguous policy reply permits only original-ID status reconciliation. */ }
     if (!current()) throw new Error('The connection changed. Settings outcome is unconfirmed; reload before editing.');
-    if (response && valid(response.body) && response.body.status !== 'pending') return response.body;
+    if (response && valid(response.body) && (response.status === 200 && response.body.status === 'completed'
+      || response.status >= 400 && (response.body.status === 'rejected' || response.body.status === 'failed'))) return response.body;
     // No new POST, host epoch, command id or transport authority after dispatch.
     const status = await satelliteJson(fingerprint, 'GET', `/api/v1/mobile/command-receipt?epoch=${encodeURIComponent(epoch)}&commandId=${encodeURIComponent(originalCommandId)}`);
     if (!current()) throw new Error('The connection changed. Settings outcome is unconfirmed; reload before editing.');
-    if (valid(status.body) && status.body.status === 'completed') return status.body;
+    if (status.status === 200 && valid(status.body) && status.body.status === 'completed') return status.body;
     throw new Error('The host has not confirmed this settings command. Read settings before another explicit edit.');
   }
   const send = async (fresh: boolean) => {
