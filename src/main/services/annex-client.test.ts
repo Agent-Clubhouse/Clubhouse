@@ -5807,6 +5807,15 @@ describe('annex-client', () => {
       expect(broadcastToAllWindows).toHaveBeenCalledWith(IPC.ANNEX_CLIENT.SATELLITE_EVENT, expect.objectContaining({ satelliteId: FP, type: 'canvas:mutation:error', payload }));
     });
 
+    it('replaces a reattached shell screen and suppresses output already covered by its snapshot', async () => {
+      annexClient.cacheRemotePtyData(FP, 'shell-replay', 'old screen\r\n', 12);
+      annexClient._receiveSatelliteMessageForTesting(FP, { type: 'pty:reattach-shell:ack', payload: { sessionId: 'shell-replay', buffer: 'output while disconnected\r\n', outputSeq: 100, cols: 80, rows: 24 } });
+      const snapshot = await annexClient.requestPtyBufferSnapshot(FP, 'shell-replay');
+      expect(snapshot.data).toContain('output while disconnected');
+      expect(snapshot.data).not.toContain('old screen');
+      expect(annexClient.cacheRemotePtyData(FP, 'shell-replay', 'disconnected\r\n', 100).data).toBe('');
+    });
+
     it.each(['agent.start', 'agent.stop', 'agent.spawn'])('requires a host completion receipt for %s', async (type) => {
       answers.push({ status: 200, body: { epoch: 'ep' } });
       answers.push({ status: 200, body: { status: 'completed', result: { agentId: 'a' } } });

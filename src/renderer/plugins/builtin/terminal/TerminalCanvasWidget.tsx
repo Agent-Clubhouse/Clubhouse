@@ -97,6 +97,7 @@ export function TerminalCanvasWidget({ widgetId, api, metadata, onUpdateMetadata
   const [worktrees, setWorktrees] = useState<GitWorktreeEntry[]>([]);
   const [loadingWorktrees, setLoadingWorktrees] = useState(true);
   const [status, setStatus] = useState<TerminalStatus>('starting');
+  const [replayVersion, setReplayVersion] = useState(0);
   const [exitCode, setExitCode] = useState<number | null>(null);
   const spawnedRef = useRef(false);
 
@@ -158,6 +159,7 @@ export function TerminalCanvasWidget({ widgetId, api, metadata, onUpdateMetadata
         await api.annex.ptySpawnShell(
           remote.satelliteId, sessionId, remote.originalProjectId, shellAgentId,
         );
+        setReplayVersion((version) => version + 1);
       } else {
         await window.clubhouse.pty.spawnShell(sessionId, dir);
       }
@@ -360,7 +362,7 @@ export function TerminalCanvasWidget({ widgetId, api, metadata, onUpdateMetadata
       </div>
       <div className="flex-1 min-h-0">
         {status !== 'starting' ? (
-          <ShellTerminal sessionId={sessionId} focused={true} io={remoteIO} remoteWindowsPty={remoteWindowsPty} />
+          <ShellTerminal key={replayVersion} sessionId={sessionId} focused={true} io={remoteIO} remoteWindowsPty={remoteWindowsPty} />
         ) : (
           <div className="flex items-center justify-center h-full text-ctp-overlay1 text-xs">
             Starting terminal

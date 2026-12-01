@@ -1,3 +1,4 @@
+import { receiveRemoteReorder, retireRemoteReorders } from './remote-reorder-commands';
 import { receiveRemoteShellReply, retireRemoteShellRequests } from './remote-shell-commands';
 import { ANNEX_CLIENT_HEADER, ANNEX_SERVER_HEADER, parseAnnexClientHeader, serializeAnnexClientHeader } from '../../shared/annex-client-info';
 import { localAnnexClientInfo } from './annex-client-info';
@@ -292,6 +293,7 @@ function satelliteStreamCurrent(sat: SatelliteConnectionInternal, stream: Satell
 
 function retireSatelliteStream(sat: SatelliteConnectionInternal): void {
   retireRemoteShellRequests(sat.id);
+  retireRemoteReorders(sat.id);
   const stream = sat.stream;
   sat.stream = undefined;
   if (!stream) return;
@@ -801,7 +803,7 @@ async function seedFromSatellite(satelliteId: string, agentId: string): Promise<
   state.seeding = null;
   // Disconnected during the fetch: output may be missing from both the
   // buffer and the cache, so seed again on a later request.
-  if ((connectionEpochs.get(satelliteId) ?? 0) !== epoch) return;
+  if ((connectionEpochs.get(satelliteId) ?? 0) !== epoch || seededBuffers.has(key)) return;
   seededBuffers.add(key);
   const bufferKey = remoteBufferKey(satelliteId, agentId);
   if (fetched?.unavailable) {
@@ -882,6 +884,7 @@ function broadcastDiscoveredChanged(): void {
 
 function broadcastSatelliteEvent(satelliteId: string, type: string, payload: unknown): void {
   receiveRemoteShellReply(satelliteId, type, payload);
+  receiveRemoteReorder(satelliteId, type, payload);
   broadcastToAllWindows(
     IPC.ANNEX_CLIENT?.SATELLITE_EVENT || 'annex-client:satellite-event',
     { satelliteId, type, payload },
@@ -1503,6 +1506,26 @@ function handleSatelliteMessage(sat: SatelliteConnectionInternal, msg: Record<st
         sat.snapshotReceipt = undefined;
         connectFailed(sat.fingerprint, 'unknown');
         broadcastSatellitesChanged();
+      }
+      broadcastSatelliteEvent(sat.id, type, msg.payload);
+      break;
+    }
+
+    case 'pty:reattach-shell:ack': {
+      const shell = msg.payload as { sessionId?: unknown; buffer?: unknown; outputSeq?: unknown; cols?: unknown; rows?: unknown };
+      if (typeof shell.sessionId === 'string' && typeof shell.buffer === 'string') {
+        const key = `${sat.id}:${shell.sessionId}`;
+        const state = remoteStream(key);
+        const bufferKey = remoteBufferKey(sat.id, shell.sessionId);
+        state.seq += shell.buffer.length;
+        state.satelliteSeq = typeof shell.outputSeq === 'number' ? shell.outputSeq : undefined;
+        state.seeding = null;
+        headlessTerminal.reset(bufferKey, {
+          ...(typeof shell.cols === 'number' && typeof shell.rows === 'number' && { cols: shell.cols, rows: shell.rows }),
+          windowsPty: satelliteWindowsPty(sat.id),
+        });
+        headlessTerminal.feedData(bufferKey, shell.buffer, state.seq);
+        seededBuffers.add(key);
       }
       broadcastSatelliteEvent(sat.id, type, msg.payload);
       break;
