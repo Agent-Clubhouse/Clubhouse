@@ -108,6 +108,8 @@ import { FOLDER_SETTING_ERROR_PREFIX, isFolderSettingAdmission, isFolderSettingR
 import { ANNEX_STREAM_SCOPE_FRAME, isAnnexStreamScope } from '../../shared/annex-stream-scope';
 import { TerminalDropClient, type LocalTerminalDropIntent } from './terminal-file-drop-client';
 import type { TerminalDropAdmission, TerminalDropManifest } from '../../shared/terminal-file-drop';
+import { RemoteFileWatchClient } from './remote-file-watch-client';
+import type { RemoteFileWatchUpdate } from '../../shared/remote-file-watch';
 
 /**
  * When each machine's connection was last confirmed alive: its open and every
@@ -282,6 +284,12 @@ type SatelliteStream =
   | { via: 'reverse'; trust: string | undefined; linkEpoch: number; snapshotAccepted: boolean; subscription?: annexControl.ControlSubscription };
 
 const privateStreamScopes = new WeakMap<SatelliteStream, string>();
+const privateScopeRetireListeners = new WeakMap<SatelliteStream, Set<() => void>>();
+function retirePrivateScope(stream: SatelliteStream) {
+  privateStreamScopes.delete(stream);
+  const listeners = privateScopeRetireListeners.get(stream); privateScopeRetireListeners.delete(stream);
+  for (const listener of listeners ?? []) { try { listener(); } catch { /* A retired recipient cannot retain other private subscriptions. */ } }
+}
 const satelliteRequests = new Set<SatelliteRequestLease>();
 let reconcilingStreams = false;
 
@@ -332,7 +340,7 @@ function retireSatelliteStream(sat: SatelliteConnectionInternal): void {
   const stream = sat.stream;
   sat.stream = undefined;
   if (!stream) return;
-  privateStreamScopes.delete(stream);
+  retirePrivateScope(stream);
   sat.iconState = undefined;
   sat.snapshotReceipt = undefined;
   if (stream.via === 'reverse') {
@@ -1486,8 +1494,9 @@ function handleSatelliteMessage(sat: SatelliteConnectionInternal, msg: Record<st
 
   switch (type) {
     case ANNEX_STREAM_SCOPE_FRAME:
-      if (isAnnexStreamScope(msg.payload)) privateStreamScopes.set(stream, msg.payload.token);
-      else privateStreamScopes.delete(stream);
+      if (isAnnexStreamScope(msg.payload)) {
+        if (privateStreamScopes.get(stream) !== msg.payload.token) { retirePrivateScope(stream); privateStreamScopes.set(stream, msg.payload.token); }
+      } else retirePrivateScope(stream);
       return;
     case 'snapshot:incompatible':
       rejectSnapshotVersion(sat, stream, msg.payload);
@@ -2901,6 +2910,8 @@ type SatelliteRequest = annexControl.ControlRequestInput & {
   updateRecovery?: boolean;
   signal?: AbortSignal;
   maxResponseBytes?: number;
+  /** Private watch requests never select a different transport from their captured stream. */
+  privateWatchVia?: 'direct' | 'reverse';
 };
 
 function updateRecoveryDirectReady(sat: SatelliteConnectionInternal | undefined): sat is SatelliteConnectionInternal {
@@ -2924,9 +2935,10 @@ async function requestSatelliteRaw(fingerprint: string, input: SatelliteRequest)
   const key = sat?.fingerprint ?? fingerprint.toLowerCase();
   if (input.updateRecovery && !fixedUpdateRecoveryRequest(input)) throw new Error('Unsupported update recovery request');
   const recoveryDirect = input.updateRecovery && updateRecoveryDirectReady(sat);
+  if (input.privateWatchVia && !/^\/api\/v1\/(?:projects\/[^/?]+\/files\/watches|file-watches\/[^/?]+(?:\/events(?:\?.*)?)?)$/.test(input.path)) throw new Error('watch_invalid_route');
   const route = selectRequestRoute(key, annexIdentity.getIdentity()?.fingerprint ?? '', {
-    direct: sat?.state === 'connected' || recoveryDirect ? { fingerprint: key, host: sat.host, port: sat.mainPort, source: 'known' } : null,
-    reverse: reverseControllerReadReady(key),
+    direct: input.privateWatchVia === 'reverse' ? null : sat?.state === 'connected' || recoveryDirect ? { fingerprint: key, host: sat.host, port: sat.mainPort, source: 'known' } : null,
+    reverse: input.privateWatchVia !== 'direct' && reverseControllerReadReady(key),
   });
   if (!route) throw new Error('Satellite not connected');
   const lease: SatelliteRequestLease = {
@@ -4593,13 +4605,22 @@ export async function requestFolderSettingOutcome(host: string, target: FolderSe
   return result;
 }
 /** Main-owned capability for fixed scoped operations. Never expose its token through IPC or snapshots. */
-export function captureAnnexStreamScope(host: string): { token: string; current(): boolean } {
+export function captureAnnexStreamScope(host: string): { token: string; via: 'direct' | 'reverse'; current(): boolean; onRetired(listener: () => void): () => void } {
   const fingerprint = host.toLowerCase(), satellite = satelliteFor(fingerprint), stream = satellite?.stream;
   const token = stream && privateStreamScopes.get(stream);
   if (!satellite || !stream || !token || !satelliteStreamCurrent(satellite, stream) || !snapshotAdmissionCurrent(satellite)) throw new Error('annex_stream_scope_unavailable');
   const lease: SatelliteRequestLease = { fingerprint, via: stream.via, trust: controllerReadTrust(fingerprint), satellite,
     connectionEpoch: connectionEpochs.get(satellite.id) ?? 0, linkEpoch: annexControl.getAcceptedLinkEpoch(fingerprint), controller: new AbortController() };
-  return { token, current: () => satelliteRequestCurrent(lease) && satellite.stream === stream && privateStreamScopes.get(stream) === token };
+  const current = () => satelliteRequestCurrent(lease) && satelliteStreamCurrent(satellite, stream) && satellite.stream === stream && privateStreamScopes.get(stream) === token;
+  return { token, via: stream.via, current, onRetired(listener) {
+    if (!current()) throw new Error('annex_stream_scope_unavailable');
+    let fired = false; const retire = () => { if (!fired) { fired = true; listener(); } };
+    let listeners = privateScopeRetireListeners.get(stream); if (!listeners) { listeners = new Set(); privateScopeRetireListeners.set(stream, listeners); }
+    listeners.add(retire);
+    const off = onDevicePresenceChanged(() => { if (!current()) retire(); });
+    return () => { off(); listeners!.delete(retire); };
+  } };
+
 }
 
 
@@ -4630,3 +4651,17 @@ export function appendTerminalDrop(window: number, host: string, admission: Term
 export function commitTerminalDrop(window: number, host: string, admission: TerminalDropAdmission) { return terminalDropClient.commit(window, host, admission); }
 export function terminalDropStatus(window: number, host: string, operation: string) { return terminalDropClient.status(window, host, operation); }
 export function retireTerminalDropWindow(window: number) { terminalDropClient.retireWindow(window); }
+
+const remoteFileWatchClient = new RemoteFileWatchClient({ capture: captureAnnexStreamScope,
+  async request(host, method, route, body, headers, signal, via) {
+    const response = await requestSatelliteRaw(host, { method, path: route, signal, privateWatchVia: via, timeoutMs: 30_000, maxResponseBytes: 256 * 1024,
+      headers: { ...headers, ...(body !== undefined && { 'content-type': 'application/json' }) }, ...(body !== undefined && { body: JSON.stringify(body) }) });
+    if (response.status !== 200) throw new Error(response.status === 404 ? 'watch_not_supported' : 'watch_unavailable');
+    try { return JSON.parse(new TextDecoder('utf-8', { fatal: true }).decode(response.body)); } catch { throw new Error('watch_invalid_response'); }
+  },
+});
+export function startRemoteFileWatch(window: number, host: string, watch: string, intent: unknown, send: (update: RemoteFileWatchUpdate) => void, current: () => boolean) {
+  return remoteFileWatchClient.start(window, host, watch, intent, send, current);
+}
+export function stopRemoteFileWatch(window: number, watch: string) { remoteFileWatchClient.stop(window, watch); }
+export function retireRemoteFileWatchWindow(window: number) { remoteFileWatchClient.retireWindow(window); }

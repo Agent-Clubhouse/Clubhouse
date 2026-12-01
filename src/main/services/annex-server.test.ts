@@ -224,6 +224,7 @@ vi.mock('./agent-config', () => {
   return {
   listDurable,
   peekDurableConfigsChecked: vi.fn(),
+  onAgentConfigChanged: vi.fn(() => () => {}),
   agentConfigGeneration: vi.fn(() => 0),
   getDurableConfig: vi.fn(),
   peekDurableConfigs: async (projectPath: string) => listDurable(projectPath),
@@ -504,6 +505,9 @@ import { devicesChanged as relationshipDevicesChanged } from './annex-device-sig
 import type { RelationshipAdmission, RelationshipView } from '../../shared/remote-relationships';
 import { HostHandoffPolicy } from './remote-handoff-policy-host';
 import type { HandoffPolicyView } from '../../shared/remote-handoff-policy';
+import * as watchTargets from './annex-file-watch-target';
+import { REMOTE_FILE_WATCH_HEADER } from '../../shared/remote-file-watch';
+import { RemoteFileWatches } from './remote-file-watches';
 
 /** Real route/model/host adapter and temporary settings writer; no real project or live relationships. */
 async function temporaryRelationshipHost() {
@@ -13181,12 +13185,12 @@ describe('annex-server', () => {
       annexControl._attachForTesting(ws as never, machine, pin, 'out');
       annexControl._sendHelloForTesting(machine, selected);
       ws.emit('message', Buffer.from(JSON.stringify({ v: 1, type: 'hello', features: offered })), false);
-      const send = (method: string, path: string, body: unknown, id: string) =>
-        ws.emit('message', Buffer.from(JSON.stringify({ v: 1, type: 'request', id, method, path, ...(body !== undefined && { body: JSON.stringify(body), headers: { 'content-type': 'application/json' } }) })), false);
+      const send = (method: string, path: string, body: unknown, id: string, headers?: Record<string, string>) =>
+        ws.emit('message', Buffer.from(JSON.stringify({ v: 1, type: 'request', id, method, path, ...(body !== undefined && { body: JSON.stringify(body) }), ...((body !== undefined || headers) && { headers: { ...(body !== undefined && { 'content-type': 'application/json' }), ...headers } }) })), false);
       const cancel = (id: string) => ws.emit('message', Buffer.from(JSON.stringify({ v: 1, type: 'cancel', id })), false);
-      const ask = async (method: string, path: string, body?: unknown, id = `t${++nextId}`): Promise<Answer> => {
+      const ask = async (method: string, path: string, body?: unknown, id = `t${++nextId}`, headers?: Record<string, string>): Promise<Answer> => {
         const before = ws.sent.filter((m) => m.id === id).length;
-        send(method, path, body, id);
+        send(method, path, body, id, headers);
         await vi.waitFor(() => expect(ws.sent.filter((m) => m.id === id).length).toBe(before + 1), { timeout: 5_000 });
         const answer = ws.sent.filter((m) => m.id === id)[before];
         if (answer.type === 'error') return { error: answer.code };
@@ -13933,6 +13937,169 @@ describe('annex-server', () => {
         const client = (frame: Record<string, unknown>) => link.ws.emit('message', Buffer.from(JSON.stringify({ v: 1, type: 'client', id, frame })), false);
         return { ...link, id, frames, ended, virtual, client };
       }
+
+      async function privateWatchFixture() {
+        const folder = await fsp.mkdtemp(path.join(os.tmpdir(), 'watch-route-inert-'));
+        const project = { id: 'watch-project', name: 'Watch fixture', path: path.join(folder, 'project'), icon: '' };
+        await fsp.mkdir(project.path); await fsp.writeFile(path.join(project.path, 'inert.txt'), 'inert');
+        await fsp.writeFile(path.join(folder, 'projects.json'), JSON.stringify({ version: 1, projects: [project] }));
+        const base = vi.spyOn(baseDir, 'getBaseDirPath').mockReturnValue(folder);
+        vi.mocked(projectStore.list).mockReturnValue([project] as never);
+        const closes: ReturnType<typeof vi.spyOn>[] = [], original = watchTargets.fileWatchTarget;
+        const targets = vi.spyOn(watchTargets, 'fileWatchTarget').mockImplementation((...args) => {
+          const target = original(...args);
+          return { ...target, async open(sink) { const source = await target.open(sink); closes.push(vi.spyOn(source, 'close')); return source; } };
+        });
+        const { port } = await startAndPair(), sub = subscribed(['request', 'subscribe', 'ws-control', 'stream-scope']);
+        await vi.waitFor(() => expect(sub.frames().some(frame => frame.type === 'annex:stream-scope')).toBe(true));
+        const connection = sub.frames().find(frame => frame.type === 'annex:stream-scope').payload.token;
+        const body = { version: 1, target: { projectId: project.id, root: project.path }, glob: '**/*', connection, window: nodeCrypto.randomUUID() };
+        const begin = () => sub.ask('POST', `/api/v1/projects/${project.id}/files/watches`, body);
+        const credential = (ticket: object, window = body.window) => ({ [REMOTE_FILE_WATCH_HEADER]: JSON.stringify({ ...ticket, window }) });
+        return { folder, project, port, sub, body, begin, credential, closes, targets, async close() { await annexServer.stop(); targets.mockRestore(); base.mockRestore(); await fsp.rm(folder, { recursive: true, force: true }); } };
+      }
+      it('watch route opens only on the exact negotiated scope and immediately closes native delivery on stream retirement', async () => {
+        const f = await privateWatchFixture();
+        try {
+          const answer = await f.begin(); expect(answer).toMatchObject({ status: 200, headers: { 'cache-control': 'no-store' }, body: { version: 1, token: expect.stringMatching(/^[a-f0-9]{64}$/) } });
+          expect(f.closes).toHaveLength(1); expect(f.closes[0]).not.toHaveBeenCalled();
+          f.sub.virtual()[0].emit('close'); expect(f.closes[0]).toHaveBeenCalledTimes(1);
+          const reply = await f.sub.ask('GET', `/api/v1/file-watches/${answer.body.watch}/events?after=0`, undefined, undefined, f.credential(answer.body));
+          expect(reply).toMatchObject({ status: 403, body: { error: 'watch_authorization_revoked' } });
+          expect(JSON.stringify(reply)).not.toContain(f.project.path); expect(JSON.stringify(mockBroadcastToAllWindows.mock.calls)).not.toContain(answer.body.token);
+        } finally { await f.close(); }
+      });
+      it('watch route keeps credential/private events off the return dial and refuses wrong window, ticket and direct transport', async () => {
+        const f = await privateWatchFixture();
+        try {
+          const answer = await f.begin(); expect(answer.status).toBe(200); const ticket = answer.body, url = `/api/v1/file-watches/${ticket.watch}`;
+          for (const header of [f.credential(ticket, nodeCrypto.randomUUID()), f.credential({ ...ticket, token: 'f'.repeat(64) })]) {
+            expect((await f.sub.ask('GET', `${url}/events?after=0`, undefined, undefined, header)).status).toBe(404);
+            expect((await f.sub.ask('DELETE', url, undefined, undefined, header)).status).toBe(404);
+          }
+          expect((await request(f.port, 'DELETE', url, undefined, f.credential(ticket))).status).toBe(404);
+          expect(f.closes[0]).not.toHaveBeenCalled();
+          expect(await f.sub.ask('DELETE', url, undefined, undefined, f.credential(ticket))).toMatchObject({ status: 200, body: { version: 1 } });
+          expect(f.closes[0]).toHaveBeenCalledTimes(1);
+          expect(await f.sub.ask('DELETE', url, undefined, undefined, f.credential(ticket))).toMatchObject({ status: 200, body: { version: 1 } });
+          expect(f.closes[0]).toHaveBeenCalledTimes(1);
+        } finally { await f.close(); }
+      });
+      it('watch route delivers an actual temporary native event only through its private bounded poll', async () => {
+        const f = await privateWatchFixture();
+        try {
+          const ticket = (await f.begin()).body, header = f.credential(ticket);
+          const pending = f.sub.ask('GET', `/api/v1/file-watches/${ticket.watch}/events?after=0`, undefined, undefined, header);
+          await fsp.writeFile(path.join(f.project.path, 'inert.txt'), 'CHANGED-INERT-CONTENT-NOT-A-WATCH-EVENT');
+          const reply = await pending;
+          expect(reply).toMatchObject({ status: 200, headers: { 'cache-control': 'no-store' }, body: { state: 'active', events: [{ type: expect.stringMatching(/^(created|modified)$/), path: 'inert.txt' }] } });
+          expect(JSON.stringify(reply)).not.toContain(f.project.path); expect(JSON.stringify(reply)).not.toContain('CHANGED-INERT-CONTENT');
+          expect(JSON.stringify(f.sub.frames())).not.toContain('inert.txt'); expect(JSON.stringify(mockBroadcastToAllWindows.mock.calls)).not.toContain(ticket.token); expect(JSON.stringify(vi.mocked(appLog).mock.calls)).not.toContain(ticket.token);
+          await f.sub.ask('DELETE', `/api/v1/file-watches/${ticket.watch}`, undefined, undefined, header); expect(f.closes[0]).toHaveBeenCalledTimes(1);
+        } finally { await f.close(); }
+      });
+      it('watch route rechecks the original stream after poll resolution before publishing any private events', async () => {
+        const f = await privateWatchFixture();
+        try {
+          const ticket = (await f.begin()).body, poll = RemoteFileWatches.prototype.poll;
+          vi.spyOn(RemoteFileWatches.prototype, 'poll').mockImplementationOnce(async function (...args) {
+            const answer = await poll.apply(this, args); f.sub.virtual()[0].emit('close'); return answer;
+          });
+          const pending = f.sub.ask('GET', `/api/v1/file-watches/${ticket.watch}/events?after=0`, undefined, undefined, f.credential(ticket));
+          await fsp.writeFile(path.join(f.project.path, 'inert.txt'), 'not-published');
+          const answer = await pending;
+          expect(answer).toMatchObject({ status: 403, body: { error: 'watch_authorization_revoked' } });
+          expect(JSON.stringify(answer)).not.toContain('inert.txt'); expect(f.closes[0]).toHaveBeenCalledTimes(1);
+        } finally { await f.close(); }
+      });
+      it('watch route cancels the actual host long poll and native watch when its original reverse request is cancelled', async () => {
+        const f = await privateWatchFixture();
+        try {
+          const ticket = (await f.begin()).body, id = `watch-cancel-${++nextId}`, poll = vi.spyOn(RemoteFileWatches.prototype, 'poll');
+          f.sub.send('GET', `/api/v1/file-watches/${ticket.watch}/events?after=0`, undefined, id, f.credential(ticket));
+          await vi.waitFor(() => expect(poll).toHaveBeenCalledTimes(1)); expect(poll.mock.calls[0][5]).toBe(10000); f.sub.cancel(id);
+          await vi.waitFor(() => expect(f.closes[0]).toHaveBeenCalledTimes(1));
+          expect(f.sub.ws.sent.filter(frame => frame.id === id && frame.type === 'response')).toHaveLength(0);
+        } finally { await f.close(); }
+      });
+      it('watch route fresh disposal rechecks the original lease for a repeated control id and never touches a different watch', async () => {
+        const f = await privateWatchFixture();
+        try {
+          const first = (await f.begin()).body, second = (await f.begin()).body, id = `watch-dispose-${++nextId}`;
+          const url = `/api/v1/file-watches/${first.watch}`, header = f.credential(first);
+          expect(await f.sub.ask('DELETE', url, undefined, id, header)).toMatchObject({ status: 200, body: { version: 1 } });
+          expect(await f.sub.ask('DELETE', url, undefined, id, header)).toMatchObject({ status: 200, body: { version: 1 } });
+          expect(f.closes[0]).toHaveBeenCalledTimes(1); expect(f.closes[1]).not.toHaveBeenCalled();
+          const wrong = await f.sub.ask('DELETE', url, undefined, id, f.credential(second));
+          expect(wrong).toMatchObject({ status: 400, body: { error: 'watch_invalid' } }); expect(f.closes[1]).not.toHaveBeenCalled();
+          current = { ...MEMBER, pairedAt: 'same-pin-renewed-pairing' };
+          const retired = await f.sub.ask('DELETE', url, undefined, id, header);
+          expect(retired).toMatchObject({ status: 404, body: { error: 'watch_unavailable' } });
+          expect(JSON.stringify(retired)).not.toContain(first.token); expect(JSON.stringify(retired)).not.toContain(f.project.path);
+          expect(f.closes[0]).toHaveBeenCalledTimes(1);
+        } finally { await f.close(); }
+      });
+      it('watch route independently refuses a valid credential presented by a different effective pairing', async () => {
+        const f = await privateWatchFixture();
+        try {
+          const ticket = (await f.begin()).body;
+          const other = { ...MEMBER, fingerprint: 'ee'.repeat(32), pairedAt: 'different-principal' };
+          vi.mocked(annexPeers.getPeer).mockImplementation(fp => (fp === MEMBER.fingerprint ? current : fp === other.fingerprint ? other : undefined) as never);
+          const stranger = targetLink(other.tlsCertificateFingerprint, other.fingerprint);
+          const url = `/api/v1/file-watches/${ticket.watch}`, header = f.credential(ticket);
+          expect(await stranger.ask('GET', `${url}/events?after=0`, undefined, undefined, header)).toMatchObject({ status: 404, body: { error: 'watch_unavailable' } });
+          expect(await stranger.ask('DELETE', url, undefined, undefined, header)).toMatchObject({ status: 404, body: { error: 'watch_unavailable' } });
+          expect(f.closes[0]).not.toHaveBeenCalled();
+          expect(await f.sub.ask('DELETE', url, undefined, undefined, header)).toMatchObject({ status: 200, body: { version: 1 } });
+          expect(f.closes[0]).toHaveBeenCalledTimes(1);
+        } finally { await f.close(); }
+      });
+      it('watch route binds the strict durable worktree and retires it when the selected primary record changes', async () => {
+        const f = await privateWatchFixture();
+        try {
+          const worktree = path.join(f.project.path, 'worktree'); await fsp.mkdir(worktree); await fsp.mkdir(path.join(f.project.path, '.clubhouse'));
+          const agent = { id: 'watch-durable', name: 'Fixture', kind: 'durable', worktreePath: worktree, createdAt: 'original' };
+          await fsp.writeFile(path.join(f.project.path, '.clubhouse', 'agents.json'), JSON.stringify([agent]));
+          vi.mocked(agentConfigModule.peekDurableConfigsChecked).mockResolvedValue({ readable: true, agents: [agent] } as never);
+          vi.mocked(agentConfigModule.listDurable).mockReturnValue([agent] as never);
+          Object.assign(f.body.target, { agentId: agent.id, root: worktree }); const ticket = (await f.begin()).body;
+          expect(ticket).toHaveProperty('token'); expect(agentConfigModule.peekDurableConfigsChecked).toHaveBeenCalledWith(f.project.path, { strict: true });
+          await fsp.writeFile(path.join(f.project.path, '.clubhouse', 'agents.json'), JSON.stringify([{ ...agent, createdAt: 'replacement' }]));
+          vi.mocked(agentConfigModule.onAgentConfigChanged).mock.calls.at(-1)![0](f.project.path);
+          expect(f.closes[0]).toHaveBeenCalledTimes(1);
+          expect(await f.sub.ask('GET', `/api/v1/file-watches/${ticket.watch}/events?after=0`, undefined, undefined, f.credential(ticket))).toMatchObject({ status: 403, body: { error: 'watch_authorization_revoked' } });
+        } finally { await f.close(); }
+      });
+      it('watch route refuses a locally registered quick run replaced during strict project lookup before any native open', async () => {
+        const f = await privateWatchFixture(), id = 'watch-quick';
+        try {
+          agentRegistry.register(id, { projectPath: f.project.path, cwd: f.project.path, orchestrator: 'claude-code', runtime: 'pty', nonce: 'original' });
+          Object.assign(f.body.target, { agentId: id });
+          vi.mocked(agentConfigModule.peekDurableConfigsChecked).mockResolvedValue({ readable: true, agents: [] });
+          let finish!: (value: Awaited<ReturnType<typeof projectStore.peekProjectsChecked>>) => void;
+          vi.spyOn(projectStore, 'peekProjectsChecked').mockImplementationOnce(() => new Promise(resolve => { finish = resolve; }));
+          const pending = f.begin(); await vi.waitFor(() => expect(finish).toBeTypeOf('function'));
+          agentRegistry.register(id, { projectPath: f.project.path, cwd: f.project.path, orchestrator: 'claude-code', runtime: 'pty', nonce: 'replacement' });
+          finish({ readable: true, projects: [f.project] }); const answer = await pending;
+          expect(answer).toMatchObject({ status: 403, body: { error: 'watch_target_retired' } }); expect(f.targets).not.toHaveBeenCalled(); expect(f.closes).toHaveLength(0);
+        } finally { agentRegistry.untrack(id); await f.close(); }
+      });
+      it.each(['malformed', 'oversized', 'extra'])('watch route rejects %s private header with no native admission or private response', async kind => {
+        const f = await privateWatchFixture();
+        try {
+          const value = kind === 'malformed' ? '{PRIVATE-INVALID' : kind === 'oversized' ? 'x'.repeat(1025) : JSON.stringify({ version: 1, watch: nodeCrypto.randomUUID(), generation: nodeCrypto.randomUUID(), token: 'a'.repeat(64), window: nodeCrypto.randomUUID(), extra: 'private' });
+          const reply = await request(f.port, 'GET', `/api/v1/file-watches/${nodeCrypto.randomUUID()}/events?after=0`, undefined, { [REMOTE_FILE_WATCH_HEADER]: value });
+          expect(reply.status).toBe(400); expect(JSON.parse(reply.body)).toEqual({ error: 'watch_invalid' }); expect(f.targets).not.toHaveBeenCalled(); expect(reply.body).not.toContain(value);
+        } finally { await f.close(); }
+      });
+      it.each(['backup', 'outside-symlink'])('watch route fails closed on %s root admission', async kind => {
+        const f = await privateWatchFixture();
+        try {
+          if (kind === 'backup') await fsp.rename(path.join(f.folder, 'projects.json'), path.join(f.folder, 'projects.json.bak'));
+          else { const outside = path.join(f.folder, 'outside'); await fsp.mkdir(outside); await fsp.symlink(outside, path.join(f.project.path, 'escape'), 'junction'); f.body.glob = 'escape/**/*'; }
+          const answer = await f.begin(); expect(answer.status).not.toBe(200); expect(f.closes).toHaveLength(0); expect(JSON.stringify(answer)).not.toContain(f.project.path);
+        } finally { await f.close(); }
+      });
 
       it.each([false, true])('K stream scope direct privacy: opt-in=%s', async optedIn => {
         const { port } = await startAndPair();

@@ -1,4 +1,5 @@
-import { remoteFiles, useSelectedRemoteFileScope, isRemoteProjectId, parseNamespacedId } from '../../remote-files';
+import { copyRemoteWatchCapability } from '../../remote-file-watch';
+import { rebindRemoteFiles, useSelectedRemoteFileScope, isRemoteProjectId, parseNamespacedId } from '../../remote-files';
 import { useMemo } from 'react';
 import type { FileSearchResult } from '../../../../shared/types';
 import type { FilesAPI, GitAPI, PluginAPI, PluginContext } from '../../../../shared/plugin-types';
@@ -104,7 +105,8 @@ export function useFilesScope(api: PluginAPI): FilesScope {
     if (api.context.projectId && isRemoteProjectId(api.context.projectId)) {
       const parsed = parseNamespacedId(api.context.projectId);
       if (!parsed) throw new Error('Invalid remote project ID');
-      const files = { dataDir: api.files.dataDir, ...remoteFiles(parsed.satelliteId, parsed.agentId, cwd ?? api.context.projectPath, scope?.agentId ? parseNamespacedId(scope.agentId)?.agentId ?? scope.agentId : undefined) };
+      const rebound = rebindRemoteFiles(api.files, parsed.satelliteId, parsed.agentId, cwd ?? api.context.projectPath, scope?.agentId ? parseNamespacedId(scope.agentId)?.agentId ?? scope.agentId : undefined);
+      const files = copyRemoteWatchCapability(rebound, { dataDir: api.files.dataDir, ...rebound });
       return new Proxy(api, { get(target, prop, receiver) {
         if (prop === 'files') return files;
         if (prop === 'context') return { ...api.context, projectPath: cwd ?? api.context.projectPath };

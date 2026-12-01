@@ -1347,17 +1347,52 @@ describe('annex-client', () => {
       expect(annexControl.subscribe).toHaveBeenCalledTimes(3);
     });
 
+    it.each(['active', 'legacy', 'retired'] as const)('watch broker stays on the original reverse transport with private headers: %s', async mode => {
+      subscriptionCapable = true; devicesChanged(); subscriptions[0].handlers.onFrame(iconSnapshot());
+      const connection = '12345678-1234-4234-8234-123456789abc';
+      subscriptions[0].handlers.onFrame({ type: 'annex:stream-scope', payload: { version: 1, token: connection } });
+      const ticket = { version: 1, watch: 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa', generation: 'bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb', token: 'c'.repeat(64) };
+      const send = vi.fn(), watched: Array<{ method: string; path: string; headers?: object; signal?: AbortSignal }> = [];
+      vi.mocked(annexControl.request).mockClear(); vi.mocked(https.request).mockClear(); vi.mocked(https.get).mockClear();
+      let finish!: () => void;
+      vi.mocked(annexControl.request).mockImplementation(async (_host, request, options) => {
+        if (!request.path.includes('file-watches') && !request.path.endsWith('/files/watches')) return { status: 404, headers: {}, body: Buffer.from('{}') };
+        watched.push({ method: request.method, path: request.path, headers: request.headers, signal: options?.signal });
+        if (request.method === 'POST') return { status: mode === 'legacy' ? 404 : 200, headers: {}, body: Buffer.from(JSON.stringify(mode === 'legacy' ? { error: 'not_found' } : ticket)) };
+        if (request.method === 'DELETE') return { status: 200, headers: {}, body: Buffer.from('{"version":1}') };
+        return new Promise((resolve, reject) => {
+          finish = () => resolve({ status: 200, headers: {}, body: Buffer.from(JSON.stringify({ version: 1, watch: ticket.watch, generation: ticket.generation, sequence: 1, state: 'reset', events: [] })) });
+          options?.signal?.addEventListener('abort', () => reject(new Error('retired')), { once: true });
+        });
+      });
+      const begin = annexClient.startRemoteFileWatch(499, fingerprint, 'local-watch', { version: 1, target: { projectId: 'project' }, glob: '**/*' }, send, () => true);
+      try {
+        if (mode === 'legacy') { await expect(begin).rejects.toThrow('watch_not_supported'); expect(watched.map(call => call.method)).toEqual(['POST']); }
+        else {
+          await begin; expect(watched.map(call => call.method)).toEqual(['POST', 'GET']);
+          expect(watched[1].headers).toHaveProperty('x-clubhouse-file-watch'); expect(watched[1].path).not.toContain(ticket.token);
+          if (mode === 'retired') { epoch++; devicesChanged(); expect(watched[1].signal?.aborted).toBe(true); }
+          else { finish(); await vi.waitFor(() => expect(watched.map(call => call.method)).toEqual(['POST', 'GET', 'DELETE'])); }
+        }
+        expect(https.get).not.toHaveBeenCalled(); expect(https.request).not.toHaveBeenCalled();
+        expect(JSON.stringify(send.mock.calls)).not.toContain(ticket.token); expect(JSON.stringify(send.mock.calls)).not.toContain(connection);
+        expect(JSON.stringify(vi.mocked(broadcastToAllWindows).mock.calls)).not.toContain(ticket.token);
+      } finally { annexClient.retireRemoteFileWatchWindow(499); }
+    });
+
     it('K private scope reverse frames stay in the original main stream and retire with it', () => {
       subscriptionCapable = true; devicesChanged(); subscriptions[0].handlers.onFrame(iconSnapshot());
       const token = '12345678-1234-4234-8234-123456789abc';
       vi.mocked(broadcastToAllWindows).mockClear();
       subscriptions[0].handlers.onFrame({ type: 'annex:stream-scope', payload: { version: 1, token } });
       const original = annexClient.captureAnnexStreamScope(fingerprint);
+      const retired = vi.fn(); original.onRetired(retired);
       expect(original.token).toBe(token); expect(original.current()).toBe(true);
+      subscriptions[0].handlers.onFrame({ type: 'annex:stream-scope', payload: { version: 1, token } }); expect(retired).not.toHaveBeenCalled();
       expect(broadcastToAllWindows).not.toHaveBeenCalled();
       subscriptions[0].handlers.onFrame({ type: 'annex:stream-scope', payload: { version: 1, token, unexpected: 'private' } });
       expect(() => annexClient.captureAnnexStreamScope(fingerprint)).toThrow('scope_unavailable');
-      expect(original.current()).toBe(false); expect(broadcastToAllWindows).not.toHaveBeenCalled();
+      expect(original.current()).toBe(false); expect(retired).toHaveBeenCalledTimes(1); expect(broadcastToAllWindows).not.toHaveBeenCalled();
       subscriptions[0].handlers.onFrame({ type: 'annex:stream-scope', payload: { version: 1, token } });
       epoch++; devicesChanged();
       expect(original.current()).toBe(false);
@@ -4017,6 +4052,20 @@ describe('annex-client', () => {
 
       return { messageCb: () => messageCb };
     }
+
+    it('watch private direct scope listeners retire before replacement frames or disconnect can deliver events', async () => {
+      const { messageCb } = await connectSatelliteAN005();
+      const frame = (type: string, payload: object) => messageCb()!(JSON.stringify({ type, payload }));
+      frame('snapshot', { projects: [], agents: {}, quickAgents: {}, lastSeq: 1, protocolVersion: 2 });
+      const token = '12345678-1234-4234-8234-123456789abc'; frame('annex:stream-scope', { version: 1, token });
+      const original = annexClient.captureAnnexStreamScope(FINGERPRINT), retired = vi.fn(); original.onRetired(retired);
+      expect(original.via).toBe('direct'); expect(original.current()).toBe(true);
+      frame('annex:stream-scope', { version: 1, token }); expect(retired).not.toHaveBeenCalled();
+      frame('annex:stream-scope', { version: 1, token: 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa' }); expect(retired).toHaveBeenCalledTimes(1); expect(original.current()).toBe(false);
+      const next = annexClient.captureAnnexStreamScope(FINGERPRINT), closed = vi.fn(); next.onRetired(closed);
+      annexClient.disconnect(FINGERPRINT); expect(closed).toHaveBeenCalledTimes(1); expect(next.current()).toBe(false);
+      expect(JSON.stringify(vi.mocked(broadcastToAllWindows).mock.calls)).not.toContain(token);
+    });
 
     it('applies snapshot with higher sequence number', async () => {
       const { messageCb } = await connectSatelliteAN005();
