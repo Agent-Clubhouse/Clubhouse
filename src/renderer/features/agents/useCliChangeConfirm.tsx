@@ -4,7 +4,7 @@ import { useOrchestratorStore } from '../../stores/orchestratorStore';
 
 /**
  * Changing an agent's CLI starts a new session on its next wake (#2593): main
- * drops the resume id, as a conversation can't move to another CLI. An agent
+ * drops the resume id, as a session can't move to another CLI. An agent
  * with a saved session asks first; one without changes at once. The saved
  * session is read when the choice is made, since a page's copy of the config
  * can predate the agent's last run. Used by each desktop page that changes it.
@@ -45,7 +45,7 @@ export function useCliChangeConfirm({ projectPath, agentId, agentName, enabled, 
     <ConfirmDestructiveAction
       open={open}
       title={`Change the CLI to ${cliName}?`}
-      description={`${agentName} starts a new session on ${cliName} the next time it wakes. Its current conversation can’t move to another CLI.`}
+      description={`${agentName} starts a new session on ${cliName} the next time it wakes. Its current session can’t move to another CLI.`}
       confirmLabel="Change CLI"
       onCancel={() => setPending(null)}
       onConfirm={() => {

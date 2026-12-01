@@ -178,7 +178,7 @@ describe('CLI row (#2593)', () => {
     it('warns and saves nothing until confirmed', async () => {
       render(<AgentDetails agent={sleeping} />);
       await pick();
-      await waitFor(() => expect(dialog()).toHaveTextContent('faithful-urchin starts a new session on Codex the next time it wakes. Its current conversation can’t move to another CLI.'));
+      await waitFor(() => expect(dialog()).toHaveTextContent('faithful-urchin starts a new session on Codex the next time it wakes. Its current session can’t move to another CLI.'));
       expect(window.clubhouse.agent.updateDurableConfig).not.toHaveBeenCalled();
       expect(cli()!.value).toBe('claude-code');
 

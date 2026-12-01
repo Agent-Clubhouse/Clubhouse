@@ -1286,7 +1286,7 @@ export class ChatAgentRuntime implements AgentRuntime {
       this.publishedQueueState = { queuedMessageIds: [], queueStateSeq: 0 };
       this.systemPromptApplied = false;
       this.nativeSessionId = undefined;
-      await this.emit({ type: 'notice', data: { level: 'info', code: 'context_cleared', message: 'Started a new conversation.' } });
+      await this.emit({ type: 'notice', data: { level: 'info', code: 'context_cleared', message: 'Started a new session.' } });
       await this.openSession(undefined);
     } finally {
       this.swapping = false;

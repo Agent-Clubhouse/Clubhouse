@@ -369,7 +369,7 @@ export class CopilotSdkChatSession implements ChatDriverSession {
       } catch (err) {
         if (!/not found/i.test((err as Error).message)) throw err;
         this.log('warn', 'Native session not found; starting a new one', { sessionId: resumeId });
-        this.push({ type: 'notice', data: { level: 'info', code: 'resume_unavailable', message: 'The agent no longer has this conversation, so it continues in a new session without the earlier context.' } });
+        this.push({ type: 'notice', data: { level: 'info', code: 'resume_unavailable', message: 'The agent no longer has this session, so it continues in a new one without the earlier context.' } });
         this.resumeFallback = 'not_found';
       }
     }

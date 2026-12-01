@@ -186,7 +186,7 @@ describe('Start fresh (#3240)', () => {
     expect(agentConfig.quarantineSession).toHaveBeenCalledWith(getDispatcherPath(), 'work', 'saved-native');
     expect(staleSession.noteNextStartNotice).toHaveBeenCalledWith('work', expect.objectContaining({
       code: 'started_fresh', level: 'warn',
-      message: 'Started fresh. The previous controller conversation failed every turn, so Clubhouse stopped resuming it.',
+      message: 'Started fresh. The previous controller session failed every turn, so Clubhouse stopped resuming it.',
     }));
   });
 

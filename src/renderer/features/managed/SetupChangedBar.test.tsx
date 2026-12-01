@@ -217,7 +217,7 @@ describe('⋯ menu restart items', () => {
     await waitFor(() => expect(ids(result.current)).toContain('restart'));
     const labels = result.current.map((a) => a.label);
     expect(labels).toContain('Restart');
-    expect(labels).toContain('Restart with a new conversation');
+    expect(labels).toContain('Restart with a new session');
   });
 
   it('stay hidden for an unmanaged agent', async () => {

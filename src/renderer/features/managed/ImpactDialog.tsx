@@ -20,7 +20,7 @@ export function needsImpactDialog(part: { usedBy: unknown[]; templates: unknown[
 /**
  * Saving a part several agents or templates use (#2897): who it reaches,
  * which agents are running, and an optional restart for the running ones.
- * Restart resumes the conversation; the caller restarts a working agent when
+ * Restart resumes the session; the caller restarts a working agent when
  * its turn ends (restartAfterSave).
  */
 export function ImpactDialog({ open, partName, consumers, templates = [], busy, error, onSave, onCancel, onForkInstead, forkLabel }: {
@@ -87,7 +87,7 @@ export function ImpactDialog({ open, partName, consumers, templates = [], busy, 
           </ul>
         </>
       )}
-      {running.length > 0 && <p className="mt-3 text-xs text-ctp-overlay1">Restart keeps the conversation. The new setup applies from the next turn. An agent in the middle of a turn restarts when that turn ends.</p>}
+      {running.length > 0 && <p className="mt-3 text-xs text-ctp-overlay1">Restart keeps the session. The new setup applies from the next turn. An agent in the middle of a turn restarts when that turn ends.</p>}
       {error && <p role="alert" className="mt-2 text-xs text-ctp-error">{error}</p>}
     </Modal>
   );

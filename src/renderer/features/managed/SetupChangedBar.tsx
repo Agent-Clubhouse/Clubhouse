@@ -18,8 +18,8 @@ import { XIcon } from '../agents/chat/icons';
 import { useManagedStatus } from './managedApi';
 import { PENDING_RESTART_NOTE, useManagedRestart } from './restart';
 
-export const RESUME_NOTE = 'Restart keeps the conversation. The new setup applies from the next turn.';
-export const CLI_CHANGED_NOTE = 'The CLI changed, so restarting starts a new conversation.';
+export const RESUME_NOTE = 'Restart keeps the session. The new setup applies from the next turn.';
+export const CLI_CHANGED_NOTE = 'The CLI changed, so restarting starts a new session.';
 
 /** "Setup changed since this session started: Coding standards was edited; Playwright was added." */
 export function setupChangedText(changes: string[]): string {

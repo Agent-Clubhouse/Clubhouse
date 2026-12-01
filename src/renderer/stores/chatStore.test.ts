@@ -416,7 +416,7 @@ describe('reduceChatEvent', () => {
       ev('permission_request', { requestId: 'p1', title: 'x', options: [] }, { sessionId: 's1' }),
     ]);
     s = fold([
-      ev('notice', { level: 'info', code: 'context_cleared', message: 'Started a new conversation.' }, { sessionId: 's2' }),
+      ev('notice', { level: 'info', code: 'context_cleared', message: 'Started a new session.' }, { sessionId: 's2' }),
       sessionStarted(ev, 's2'),
     ], s);
     expect(s.sessionId).toBe('s2');

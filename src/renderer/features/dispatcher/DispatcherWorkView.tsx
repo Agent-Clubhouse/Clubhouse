@@ -35,14 +35,14 @@ export function DispatcherWorkView({ agentId }: { agentId: string }) {
         <p data-testid="dispatcher-work-note">Debug view of the Dispatcher&rsquo;s controller. Read only.</p>
         {state.sessionId && (
           <p data-testid="dispatcher-work-conversation" data-active={activeSince !== null}>
-            Conversation{' '}
+            Session{' '}
             <span className="font-mono select-text text-ctp-subtext0" data-testid="dispatcher-work-native-id">{state.nativeSessionId ?? 'not reported yet'}</span>
             {startedAt !== null && <>, started {formatWhen(startedAt)}</>}
             , {activeSince !== null ? 'active' : 'ended'}.
           </p>
         )}
         {fresh && (
-          <p data-testid="dispatcher-work-started-fresh">Started fresh {formatWhen(fresh.ts)}. Earlier conversations are not resumed.</p>
+          <p data-testid="dispatcher-work-started-fresh">Started fresh {formatWhen(fresh.ts)}. Earlier sessions are not resumed.</p>
         )}
       </div>
       <div className="flex-1 min-h-0 flex flex-col">

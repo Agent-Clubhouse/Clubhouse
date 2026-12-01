@@ -185,8 +185,8 @@ async function startControllerAgain(deps: StartFreshDeps): Promise<'now' | 'next
 }
 
 const WORK_NOTICE: Record<StartFreshReason, string> = {
-  user: 'Started fresh. The previous controller conversation ended and is not resumed again.',
-  repeated_failures: 'Started fresh. The previous controller conversation failed every turn, so Clubhouse stopped resuming it.',
+  user: 'Started fresh. The previous controller session ended and is not resumed again.',
+  repeated_failures: 'Started fresh. The previous controller session failed every turn, so Clubhouse stopped resuming it.',
 };
 
 const CHAT_NOTICE: Record<StartFreshReason, string> = {
