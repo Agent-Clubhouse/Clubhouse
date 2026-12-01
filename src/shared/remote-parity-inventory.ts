@@ -248,8 +248,8 @@ export const REMOTE_PARITY_INVENTORY: Readonly<Record<string, ParityEntry>> = {
   "chat:retry-handshake": legacy,
   "chat:list-checkpoints": legacy,
   "chat:get-changes": legacy,
-  "chat:revert-turn": legacy,
-  "chat:undo-revert": legacy,
+  "chat:revert-turn": { kind: "remote", equivalent: { route: { method: "POST", path: "/api/v1/checkpoint/operations" } }, reason: "Reviewed host checkpoint revert through the shared single-submit operation engine." },
+  "chat:undo-revert": { kind: "remote", equivalent: { route: { method: "POST", path: "/api/v1/checkpoint/operations" } }, reason: "Reviewed host checkpoint undo through the same local repository locks and host-operation engine." },
   "chat:runtime-notice": legacy,
   // FILE
   "file:read-tree": {"kind":"remote","equivalent":{"route":{"method":"GET","path":"/api/v1/projects/project/files/tree"}},"reason":"Registered host route for this control; normal host validation applies."},
@@ -562,6 +562,7 @@ export const REMOTE_PARITY_INVENTORY: Readonly<Record<string, ParityEntry>> = {
   "annex-client:relationship-submit": {"kind":"remote","equivalent":{"route":{"method":"POST","path":"/api/v1/relationships/operations"}},"reason":"Selected-host relationship control route (#4066)."},
   "annex-client:relationship-status": {"kind":"remote","equivalent":{"route":{"method":"GET","path":"/api/v1/relationships/operations/example"}},"reason":"Selected-host relationship control route (#4066)."},
   "annex-client:sound-pack-imports": legacy,
+  "annex-client:checkpoint-operation": { kind: "remote", equivalent: { route: { method: "POST", path: "/api/v1/checkpoint/operations" } }, reason: "Human controller IPC for checkpoint review, one submit and GET-only status recovery." },
   "annex-client:agent-icon": {"kind":"remote","equivalent":{"route":{"method":"POST","path":"/api/v1/agent-icon/operations"}},"reason":"Controller-side human IPC for the reviewed agent icon routes."},
   "annex-client:folder-settings": {"kind":"remote","equivalent":{"route":{"method":"POST","path":"/api/v1/folder-settings/operations"}},"reason":"Controller-side human IPC for the reviewed folder-setting routes; the host validates the typed path."},
   "annex-client:pairing-recovery": legacy,

@@ -1,3 +1,4 @@
+import { isCheckpointTarget } from '../../shared/remote-checkpoint-operation';
 import { isUpdateRecoveryAction, type UpdateRecoveryAction } from '../../shared/annex-update-recovery';
 import type { RuntimeMode } from '../../shared/agent-runtime-switch';
 import type { RemoteMarketplaceIntent } from '../../shared/annex-marketplace';
@@ -668,6 +669,23 @@ export function registerAnnexClientHandlers(): void {
     if (!v || typeof v !== 'object' || Array.isArray(v) || Object.keys(v).some(k => !keys.includes(k))) throw new Error('invalid_request');
     return v as Record<string, unknown>;
   };
+  ipcMain.handle(IPC.ANNEX_CLIENT.CHECKPOINT_OPERATION, async (event, host: string, action: string, raw: unknown) => {
+    humanWindow(event, 'checkpoint_human_window_required');
+    stringArg({ minLength: 1, maxLength: 256 })(host, 'host');
+    if (action === 'read' && isCheckpointTarget(raw)) return annexClient.requestCheckpoint(host, raw);
+    if (action === 'review') {
+      const change = record(raw, ['target', 'revision', 'action', 'force']);
+      if (!isCheckpointTarget(change.target) || !isRevision(change.revision) || change.action !== 'revert' && change.action !== 'undo'
+        || change.force !== undefined && typeof change.force !== 'boolean' || change.action === 'undo' && change.force === true) throw new Error('checkpoint_invalid');
+      return annexClient.reviewCheckpoint(host, { target: change.target, revision: change.revision, action: change.action, ...(change.force !== undefined && { force: change.force as boolean }) });
+    }
+    const input = record(raw, ['target', 'operation', 'admission']);
+    if (isCheckpointTarget(input.target)) {
+      if (action === 'submit' && isHostOperationCommit({ operation: input.operation, admission: input.admission })) return annexClient.submitCheckpoint(host, input.target, { operation: input.operation as string, admission: input.admission as string });
+      if (action === 'status' && typeof input.operation === 'string' && /^[a-f0-9-]{36}$/.test(input.operation) && input.admission === undefined) return annexClient.requestCheckpointOutcome(host, input.target, input.operation);
+    }
+    throw new Error('checkpoint_invalid');
+  });
   ipcMain.handle(IPC.ANNEX_CLIENT.AGENT_ICON, async (event, host: string, action: string, raw: unknown) => {
     humanWindow(event, 'agent_icon_human_window_required');
     stringArg({ minLength: 1, maxLength: 256 })(host, 'host');
