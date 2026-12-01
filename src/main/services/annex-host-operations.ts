@@ -1,4 +1,4 @@
-import { randomBytes, randomUUID } from 'node:crypto';
+import { randomBytes, randomUUID, timingSafeEqual } from 'node:crypto';
 import { performance } from 'node:perf_hooks';
 import { HOST_OPERATION_LIMITS as LIMIT, isHostOperationCommit, type HostOperationAdmission, type HostOperationReceipt } from '../../shared/remote-host-operation';
 
@@ -25,6 +25,11 @@ export interface HostOperationAdapter<Request, Subject, Summary, Result = never>
 interface Entry<Subject, Summary, Result> {
   owner: string; token: string; expires: number; preparing: boolean;
   prepared?: PreparedHostOperation<Subject, Summary, Result>; receipt?: HostOperationReceipt<Subject, Result>; work?: Promise<void>;
+}
+/** Constant-time for equal lengths. Lengths are not secret: a token is a fixed 64 hex characters, and one of another length never matches. */
+export function sameAdmissionToken(a: string, b: string): boolean {
+  const left = Buffer.from(a, 'utf8'), right = Buffer.from(b, 'utf8');
+  return left.length === right.length && timingSafeEqual(left, right);
 }
 async function release(prepared?: { close(): Promise<void> }) {
   try { await prepared?.close(); } catch { /* Lease cleanup cannot reinterpret an accepted effect. */ }
@@ -69,6 +74,10 @@ export class AnnexHostOperations<Request, Subject, Summary, Result = never> {
     this.open(); current(); this.prune();
     const request = this.adapter.parse(raw);
     if (!owner || this.entries.size >= LIMIT.records) return this.fail('busy');
+    // Every admission and retained receipt the owner holds counts, so one owner cannot take all the slots.
+    let held = 0;
+    for (const r of this.entries.values()) if (r.owner === owner) held++;
+    if (held >= LIMIT.perOwner) return this.fail('busy');
     const operation = randomUUID(), entry: Entry<Subject, Summary, Result> = { owner, token: randomBytes(32).toString('hex'), expires: this.now() + LIMIT.admissionMs, preparing: true };
     this.entries.set(operation, entry); // Reserve BEFORE asynchronous host resolution.
     try {
@@ -84,7 +93,7 @@ export class AnnexHostOperations<Request, Subject, Summary, Result = never> {
     this.open(); current(); this.prune();
     if (!isHostOperationCommit(raw)) return this.fail('invalid');
     const entry = this.entries.get(raw.operation);
-    if (!entry || entry.owner !== owner || entry.token !== raw.admission || entry.preparing) return this.fail('admission_invalid');
+    if (!entry || entry.owner !== owner || !sameAdmissionToken(entry.token, raw.admission) || entry.preparing) return this.fail('admission_invalid');
     if (entry.receipt) { if (entry.work) track?.(entry.work); return structuredClone(entry.receipt); }
     if (this.now() >= entry.expires || !entry.prepared) return this.fail('expired');
     const receipt: HostOperationReceipt<Subject, Result> = { operation: raw.operation, subject: structuredClone(entry.prepared.subject), state: 'pending', applied: null };
