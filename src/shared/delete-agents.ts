@@ -40,7 +40,7 @@ export function deleteReviewError(review: DeleteAgentsReview | undefined, operat
   }
   return null;
 }
-export const hasSavePatchReview = (review: DeleteAgentsReview | undefined): boolean => !!review?.items.some((item) => item.mode === 'save-patch');
+export const hasSavePatchReview = (review: DeleteAgentsReview | undefined): boolean => Array.isArray(review?.items) && review.items.some((item) => item?.mode === 'save-patch');
 
 /** Explicit delete is the legacy absent key. Preserve every other legacy byte/field and never add a patch destination. */
 export function normalizedDeleteReview(review: DeleteAgentsReview): DeleteAgentsReview {
