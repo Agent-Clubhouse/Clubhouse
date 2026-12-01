@@ -81,8 +81,8 @@ it('incarnation and derived owner never become peer properties, spreads, display
   expect(inspect(vi.mocked(appLog).mock.calls, { depth: 8 })).not.toContain(stamp);
   expect(inspect(vi.mocked(appLog).mock.calls, { depth: 8 })).not.toContain(owner);
 });
-it.each(['before-rename', 'after-rename'] as const)('failed migration %s returns no volatile owner, then reopens consistently', (phase, context) => {
-  if (phase === 'after-rename' && process.platform === 'win32') context.skip(); // Real directory-fsync failure exists only where supported.
+it.each(['before-rename', 'after-rename'] as const)('failed migration %s returns no volatile owner, then reopens consistently', (phase) => {
+  if (phase === 'after-rename' && process.platform === 'win32') return; // it.each passes no test context; Real directory-fsync failure exists only where supported.
   fs.writeFileSync(filename(), JSON.stringify([row()])); const previous = fs.readFileSync(filename());
   const rename = fs.renameSync, flush = fs.fsyncSync; let renamed = false, injected = 0;
   vi.spyOn(fs, 'renameSync').mockImplementation((from, to) => {
