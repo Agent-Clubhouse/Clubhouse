@@ -76,7 +76,7 @@ interface Review {
   inspecting?: boolean; receipt?: SoundPackImportReceipt; receiptExpires?: number; work?: Promise<void>;
 }
 
-/** Unwired bounded model: no filesystem, dialog, playback, settings or transport implementation. */
+/** Bounded admission model: no filesystem, dialog, playback, settings or transport implementation. */
 export class SoundPackImports {
   private readonly reviews = new Map<string, Review>();
   private heldReviews = 0;
@@ -144,12 +144,12 @@ export class SoundPackImports {
     if (!record || record.owner !== ownerKey(owner) || !record.receipt) fail('sound_pack_outcome_unknown');
     return structuredClone(record.receipt);
   }
-  async commit(owner: SoundPackImportOwner, raw: SoundPackImportCommit, current: () => void): Promise<SoundPackImportReceipt> {
+  async commit(owner: SoundPackImportOwner, raw: SoundPackImportCommit, current: () => void, track?: (work: Promise<void>) => void): Promise<SoundPackImportReceipt> {
     this.open(); current(); this.prune();
     if (!object(raw) || !only(raw, ['operation', 'admission']) || typeof raw.operation !== 'string' || typeof raw.admission !== 'string') fail('invalid_sound_pack_admission');
     const record = this.reviews.get(raw.operation);
     if (!record || record.owner !== ownerKey(owner) || record.token !== raw.admission) fail('invalid_sound_pack_admission');
-    if (record.receipt) return structuredClone(record.receipt);
+    if (record.receipt) { if (record.work) track?.(record.work); return structuredClone(record.receipt); }
     if (!record.input || this.now() >= record.expiresAt) fail('sound_pack_review_expired');
     record.receipt = { operation: raw.operation, packId: record.input.packId, state: 'pending' };
     record.work = Promise.resolve().then(async () => {
@@ -166,6 +166,7 @@ export class SoundPackImports {
         record.receipt!.error = refused ? error.code : 'sound_pack_publication_unconfirmed';
       } finally { this.release(record); record.receiptExpires = this.now() + LIMIT.receiptMs; this.schedule(); }
     });
+    track?.(record.work);
     // Return a receipt immediately; status never invokes publish, even after a lost result.
     return structuredClone(record.receipt);
   }

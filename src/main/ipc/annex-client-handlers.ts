@@ -14,6 +14,8 @@ import { broadcastToAllWindows } from '../util/ipc-broadcast';
 import { withValidatedArgs, stringArg, numberArg, objectArg, arrayArg, booleanArg, digestSinceArg } from './validation';
 import type { DigestSince } from '../../shared/group-project-types';
 import type { RemoteActionIntent } from '../../shared/remote-actions';
+import { parseSoundPackImport } from '../services/sound-pack-import-model';
+import type { SoundPackImportCommit } from '../../shared/remote-sound-pack-import';
 
 /**
  * After this machine pairs with a peer as its satellite, or forgets it, that peer
@@ -531,4 +533,23 @@ export function registerAnnexClientHandlers(): void {
       return annexClient.requestGroupProjectSetRole(satelliteId, groupProjectId, agentId, role, mode);
     },
   ));
+  ipcMain.handle(IPC.ANNEX_CLIENT.SOUND_PACK_IMPORTS, async (event, host: string, action: string, value?: unknown) => {
+    if (!BrowserWindow.fromWebContents(event.sender) || !event.senderFrame || event.senderFrame !== event.sender.mainFrame) throw new Error('sound_pack_human_window_required');
+    stringArg({ minLength: 1, maxLength: 256 })(host, 'host');
+    if (action === 'capabilities') return annexClient.requestSoundPackImportCapabilities(host);
+    if (action === 'catalog') return annexClient.requestSoundPackImportCatalog(host);
+    if (action === 'review') return annexClient.reviewSoundPackImport(host, parseSoundPackImport(value).input);
+    if (action === 'status') {
+      stringArg({ minLength: 36, maxLength: 36 })(value, 'operation');
+      return annexClient.requestSoundPackImportOutcome(host, value as string);
+    }
+    if (action === 'submit') {
+      if (!value || typeof value !== 'object' || Array.isArray(value) || Object.keys(value).some(k => !['operation', 'admission'].includes(k))) throw new Error('invalid_sound_pack_admission');
+      const commit = value as SoundPackImportCommit;
+      if (!/^[a-f0-9-]{36}$/.test(commit.operation) || !/^[a-f0-9]{64}$/.test(commit.admission)) throw new Error('invalid_sound_pack_admission');
+      return annexClient.submitSoundPackImport(host, commit);
+    }
+    throw new Error('invalid_sound_pack_request');
+  });
+
 }

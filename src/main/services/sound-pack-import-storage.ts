@@ -34,6 +34,13 @@ export async function withSoundPackWriter<T>(root: string, work: () => Promise<T
   queue.tail = pending;
   try { return await pending; } finally { if (!--queue.count) queues.delete(key); }
 }
+/** Local native-picker witness only; no path supplied by a remote caller reaches this function. */
+export async function localSoundPackVersion(value: string): Promise<string> {
+  const stat = await optionalStat(value);
+  if (!stat) return 'absent';
+  const children = stat.isDirectory() ? await Promise.all((await fs.readdir(value)).sort().map(async name => [name, await localSoundPackVersion(path.join(value, name))])) : [];
+  return hash(JSON.stringify([witness(stat), stat.mode, children]));
+}
 interface PackSnapshot { revision: string; bytes: number; directory: string; files: string[] }
 interface Journal {
   version: 1; operation: string; owner: string; packId: string; digest: string;
@@ -52,7 +59,7 @@ interface Options {
 /** Inert fixture seam: model process interruption without executing another OS process. */
 export class SoundPackImportInterrupted extends Error {}
 
-/** Unwired storage. Unresolved transactions block all fresh publications, including creates. */
+/** App-owned storage. Unresolved transactions block all fresh publications, including creates. */
 export class SoundPackImportStorage {
   private readonly root: string;
   private readonly staging: string;
@@ -87,7 +94,12 @@ export class SoundPackImportStorage {
       const opened = await handle.stat(); regular(opened);
       if (witness(opened) !== witness(before)) throw new SoundPackImportError('sound_pack_target_changed');
       const bytes = Buffer.alloc(opened.size + 1);
-      const { bytesRead } = await handle.read(bytes, 0, bytes.length, 0);
+      let bytesRead = 0;
+      while (bytesRead < bytes.length) {
+        const chunk = await handle.read(bytes, bytesRead, bytes.length - bytesRead, bytesRead);
+        if (!chunk.bytesRead) break;
+        bytesRead += chunk.bytesRead;
+      }
       if (bytesRead !== opened.size || witness(await handle.stat()) !== witness(opened)) throw new SoundPackImportError('sound_pack_target_changed');
       return bytes.subarray(0, bytesRead);
     } finally { await handle.close(); }
@@ -102,7 +114,7 @@ export class SoundPackImportStorage {
       const rawExtension = path.extname(name), extension = rawExtension.toLowerCase(), event = path.basename(name, rawExtension);
       if (name !== 'manifest.json' && (!(ALL_SOUND_EVENTS as readonly string[]).includes(event)
         || !(SUPPORTED_SOUND_EXTENSIONS as readonly string[]).includes(extension) || seen.has(event))) throw new SoundPackImportError('sound_pack_storage_needs_attention');
-      const data = await this.read(path.join(value, name), name === 'manifest.json' ? 4096 : LIMIT.fileBytes);
+      const data = await this.read(path.join(value, name), name === 'manifest.json' ? 16 * 1024 : LIMIT.fileBytes);
       if (name !== 'manifest.json') { seen.add(event); bytes += data.length; }
       if (bytes > LIMIT.totalBytes) throw new SoundPackImportError('sound_pack_storage_needs_attention');
       signatures.push(`${name}:${hash(data)}:${witness(await fs.lstat(path.join(value, name)))}`);
@@ -119,6 +131,31 @@ export class SoundPackImportStorage {
   }
   private async idle() {
     if ((await this.transactions()).length) throw new SoundPackImportError('sound_pack_recovery_required');
+  }
+  async assertIdle(): Promise<void> { await this.idle(); }
+  async available(): Promise<boolean> {
+    if (!process.getuid) return false;
+    try {
+      await directory(path.dirname(this.root)); await this.flush(path.dirname(this.root));
+      if (await optionalStat(this.root)) { await directory(this.root); await this.flush(this.root); }
+      await this.idle(); return true;
+    } catch { return false; }
+  }
+  /** Bounded names and opaque revisions only: no paths, audio, manifests or private journals. */
+  async catalog(): Promise<import('../../shared/remote-sound-pack-import').SoundPackImportCatalog> {
+    await this.idle();
+    if (!await optionalStat(this.root)) return { packs: [] };
+    await directory(this.root);
+    const names = await fs.readdir(this.root);
+    if (names.length > 128) throw new SoundPackImportError('sound_pack_catalog_too_large');
+    const packs: import('../../shared/remote-sound-pack-import').SoundPackImportCatalog['packs'] = [];
+    for (const packId of names.sort()) {
+      if (!isSoundPackImportId(packId)) continue;
+      try { packs.push(await this.inspect(packId)); }
+      catch { packs.push({ packId, revision: null, replaceable: false }); }
+    }
+    await this.idle();
+    return { packs };
   }
   async inspect(packId: string): Promise<SoundPackImportTarget> {
     const value = this.target(packId);

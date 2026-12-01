@@ -5023,6 +5023,54 @@ describe('annex-client', () => {
       annexClient._addConnectedSatelliteForTesting(FP);
     });
 
+    describe('HOST15 selected-host sound import transport', () => {
+      const input = { packId: 'Human pack', metadata: { name: 'Human pack' }, mode: 'create' as const, expectedRevision: null,
+        files: [{ event: 'notification' as const, extension: '.wav' as const, data: 'aQ==' }] };
+      const admission = () => ({ operation: crypto.randomUUID(), admission: 'a'.repeat(64), expiresAt: Date.now() + 300_000,
+        summary: { ...input, files: [{ event: 'notification', extension: '.wav', bytes: 1 }], bytes: 1, digest: 'b'.repeat(64) } });
+      beforeEach(() => { vi.mocked(annexPeers.getPeer).mockReturnValue({ fingerprint: FP, role: 'satellite', kind: 'desktop', tlsCertificateFingerprint: 'pin' } as never); });
+      it('uses fixed pinned routes and only GET recovery after one admitted submission', async () => {
+        const ticket = admission(), receipt = { operation: ticket.operation, packId: input.packId, state: 'pending' };
+        answers.push({ status: 200, body: { packs: [] } }, { status: 200, body: ticket }, { status: 202, body: receipt }, { status: 200, body: { ...receipt, state: 'completed' } });
+        expect(await annexClient.requestSoundPackImportCatalog(FP)).toEqual({ packs: [] });
+        expect(await annexClient.reviewSoundPackImport(FP, input)).toEqual(ticket);
+        expect(await annexClient.submitSoundPackImport(FP, ticket)).toEqual(receipt);
+        await expect(annexClient.submitSoundPackImport(FP, ticket)).rejects.toThrow('sound_pack_transport_retired');
+        expect(await annexClient.requestSoundPackImportOutcome(FP, ticket.operation)).toMatchObject({ state: 'completed' });
+        expect(requests.map(r => [r.method, new URL(r.url).pathname])).toEqual([
+          ['GET', '/api/v1/sound-pack-imports'], ['POST', '/api/v1/sound-pack-imports/reviews'],
+          ['POST', '/api/v1/sound-pack-imports/operations'], ['GET', `/api/v1/sound-pack-imports/operations/${ticket.operation}`],
+        ]);
+      });
+      it('refuses an old-host route without a fallback or admission', async () => {
+        answers.push({ status: 404, body: { private: '/host/private/body' } });
+        await expect(annexClient.reviewSoundPackImport(FP, input)).rejects.toThrow('sound_pack_not_supported_or_outcome_unknown');
+        expect(requests).toHaveLength(1);
+      });
+      it('rejects an invalid status body instead of reporting success or posting again', async () => {
+        const ticket = admission(); answers.push({ status: 200, body: { operation: 'other', packId: input.packId, state: 'completed' } });
+        await expect(annexClient.requestSoundPackImportOutcome(FP, ticket.operation)).rejects.toThrow('sound_pack_invalid_response');
+        expect(requests).toHaveLength(1); expect(requests[0].method).toBe('GET');
+      });
+      it('a replacement connection retires an admitted review before any POST without a renderer refresh', async () => {
+        const ticket = admission(); answers.push({ status: 200, body: ticket });
+        await annexClient.reviewSoundPackImport(FP, input);
+        annexClient._addConnectedSatelliteForTesting(FP);
+        await expect(annexClient.submitSoundPackImport(FP, ticket)).rejects.toThrow('sound_pack_transport_retired');
+        expect(requests).toHaveLength(1);
+      });
+      it('does not retain a deferred admission after the original pin changes', async () => {
+        let release!: () => void; const ticket = admission();
+        answers.push({ status: 200, body: ticket, hold: done => { release = done; } });
+        const response = annexClient.reviewSoundPackImport(FP, input);
+        const assertion = expect(response).rejects.toThrow();
+        vi.mocked(annexPeers.getPeer).mockReturnValue({ fingerprint: FP, role: 'satellite', kind: 'desktop', tlsCertificateFingerprint: 'replacement' } as never);
+        release(); await assertion;
+        await expect(annexClient.submitSoundPackImport(FP, ticket)).rejects.toThrow('sound_pack_transport_retired');
+        expect(requests).toHaveLength(1);
+      });
+    });
+
     describe('selected-host Actions transport (#4000)', () => {
       const value = { actions: [], usage: [], context: { agents: [], projects: [], devices: [], groupProjects: [], orchestrators: [] } };
       beforeEach(() => { vi.mocked(annexPeers.getPeer).mockReturnValue({ fingerprint: FP, role: 'satellite', kind: 'desktop', tlsCertificateFingerprint: 'pin' } as never); });
