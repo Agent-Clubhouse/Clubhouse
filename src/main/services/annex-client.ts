@@ -1,3 +1,5 @@
+import { isAgentRuntimeInfo, isRuntimeSwitchResult, type AgentRuntimeInfo, type AgentRuntimeSwitchResult, type RuntimeMode } from '../../shared/agent-runtime-switch';
+import { flushPeerObservations } from './annex-peer-store';
 import { DESKTOP_REMOTE_COMMANDS } from '../../shared/desktop-mobile-commands';
 import type { RemoteMarketplaceCatalog, RemoteMarketplaceIntent, RemoteMarketplaceOperation } from '../../shared/annex-marketplace';
 import type { RemoteAppSettings, RemoteAppSettingsPatch } from '../../shared/remote-app-settings';
@@ -3004,6 +3006,15 @@ export async function requestDirectCallReceipt(machine: string, query: import('.
   return response.status === 200 ? response.body : undefined;
 }
 
+/** A pinned catalog GET: cancellation ends it, and reverse control never retains its body by ID. */
+export async function requestAgentProjectCatalog(machine: string, query: import('./annex-agent-calls').ProjectCatalogQuery,
+  options: { signal: AbortSignal; maxResponseBytes: number }): Promise<{ status: number; body: unknown }> {
+  const params = new URLSearchParams({ callerId: query.callerId, sender: query.epoch.sender, receiver: query.epoch.receiver });
+  const response = await requestSatelliteRaw(machine, { method: 'GET', path: `/api/v1/network/agent-project-catalog?${params}`,
+    timeoutMs: 10_000, signal: options.signal, maxResponseBytes: Math.min(options.maxResponseBytes, 512 * 1024) });
+  return { status: response.status, body: JSON.parse(response.body.toString('utf8')) };
+}
+
 export function postToMachine(machine: string, urlPath: string, body: Record<string, unknown>, options?: { signal?: AbortSignal; maxResponseBytes?: number }): Promise<{ status: number; body: unknown }> {
   return satelliteJson(machine, 'POST', urlPath, body, options);
 }
@@ -3357,6 +3368,30 @@ export async function sendLifecycleCommand(fingerprint: string, command: Record<
   const receipt = await postMobileCommand(fingerprint, command) as import('../../shared/mobile-control').MobileReceipt;
   if (receipt?.status !== 'completed') throw new Error(receipt?.error?.message || receipt?.error?.code || 'The host did not confirm this action. Check the agent before retrying.');
   return receipt.result;
+}
+
+/** Per-agent host capability/readback. A 404 from an older host is not a local default. */
+export async function requestRuntimeInfo(fingerprint: string, agentId: string): Promise<AgentRuntimeInfo> {
+  const sat = satelliteFor(fingerprint);
+  const current = sat && captureDetailsRead(sat);
+  if (!sat || !current || !current()) throw new Error('The host is offline.');
+  const response = await satelliteJson(fingerprint, 'GET', `/api/v1/agents/${encodeURIComponent(agentId)}/runtime`);
+  if (!current()) throw new Error('The host connection changed.');
+  if (response.status !== 200 || !isAgentRuntimeInfo(response.body, agentId)) throw new Error('The host does not provide runtime controls.');
+  return response.body;
+}
+
+export async function requestRuntimeSwitch(fingerprint: string, agentId: string, mode: RuntimeMode, expectedRuntime?: RuntimeMode): Promise<AgentRuntimeSwitchResult> {
+  const sat = satelliteFor(fingerprint);
+  const current = sat && captureDetailsRead(sat);
+  if (!sat || !current || !current()) throw new Error('The host is offline.');
+  const response = await satelliteJson(fingerprint, 'POST', `/api/v1/agents/${encodeURIComponent(agentId)}/runtime`, { mode, ...(expectedRuntime && { expectedRuntime }) });
+  if (!current()) throw new Error('The connection changed before the switch was confirmed. Check the host before retrying.');
+  if (response.status !== 200 || !isRuntimeSwitchResult(response.body, agentId) || response.body.runtime !== mode) {
+    const error = (response.body as { error?: { message?: unknown } } | null)?.error;
+    throw new Error(typeof error?.message === 'string' ? error.message : 'The host did not confirm the runtime switch. Check its state before retrying.');
+  }
+  return response.body;
 }
 
 /** Fixed existing phone reads needed for controller editing, never an arbitrary URL proxy. */
@@ -3998,6 +4033,7 @@ export function stopClient(): void {
   networkChannel.closeAll('out');
   annexControl.closeAll('out');
   stopDiscovery();
+  flushPeerObservations();
 }
 
 /** For testing only: register a connected satellite without a socket. */

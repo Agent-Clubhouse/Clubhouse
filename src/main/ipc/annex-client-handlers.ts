@@ -1,3 +1,4 @@
+import type { RuntimeMode } from '../../shared/agent-runtime-switch';
 import type { RemoteMarketplaceIntent } from '../../shared/annex-marketplace';
 import { parseRemoteAppSettingsPatch } from '../../shared/remote-app-settings';
 import { requestRemoteReorder } from '../services/remote-reorder-commands';
@@ -241,6 +242,17 @@ export function registerAnnexClientHandlers(): void {
     (_event, satelliteId, requestId, answer, force) => {
       if (answer !== 'approve' && answer !== 'decline') throw new Error('Unsupported helper answer');
       return annexClient.answerRemoteHelperRequest(satelliteId, requestId, answer, force);
+    },
+  ));
+  ipcMain.handle(IPC.ANNEX_CLIENT.RUNTIME_INFO, withValidatedArgs(
+    [stringArg(), stringArg()],
+    (_event, satelliteId, agentId) => annexClient.requestRuntimeInfo(satelliteId, agentId),
+  ));
+  ipcMain.handle(IPC.ANNEX_CLIENT.RUNTIME_SWITCH, withValidatedArgs(
+    [stringArg(), stringArg(), stringArg(), stringArg({ optional: true })],
+    (_event, satelliteId, agentId, mode, expectedRuntime) => {
+      if (mode !== 'chat' && mode !== 'terminal' || expectedRuntime !== undefined && expectedRuntime !== 'chat' && expectedRuntime !== 'terminal') throw new Error('Invalid runtime');
+      return annexClient.requestRuntimeSwitch(satelliteId, agentId, mode as RuntimeMode, expectedRuntime as RuntimeMode | undefined);
     },
   ));
   ipcMain.handle(IPC.ANNEX_CLIENT.CHAT_COMMAND, withValidatedArgs(

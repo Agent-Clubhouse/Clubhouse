@@ -426,6 +426,31 @@ describe('annex-client', () => {
       expect(https.request).not.toHaveBeenCalled();
     });
 
+    it('project catalog uses only the pinned cancellable GET with bounded original caller/epoch query', async () => {
+      const reply = { result: { content: [{ type: 'text', text: '{"projects":[]}' }] } };
+      vi.mocked(annexControl.request).mockResolvedValueOnce({ status: 200, headers: {}, body: Buffer.from(JSON.stringify(reply)) });
+      const signal = new AbortController().signal;
+      const result = await annexClient.requestAgentProjectCatalog(fingerprint, { callerId: 'reader /', epoch: { sender: 'original-source', receiver: 'original-recipient' } }, { signal, maxResponseBytes: 1024 * 1024 });
+      expect(result).toEqual({ status: 200, body: reply });
+      const [host, input, options] = vi.mocked(annexControl.request).mock.calls[0];
+      expect(host).toBe(fingerprint); expect(input.method).toBe('GET'); expect(input.body).toBeUndefined();
+      expect(new URL(input.path, 'https://fixture').pathname).toBe('/api/v1/network/agent-project-catalog');
+      expect(Object.fromEntries(new URL(input.path, 'https://fixture').searchParams)).toEqual({ callerId: 'reader /', sender: 'original-source', receiver: 'original-recipient' });
+      expect(options).toMatchObject({ signal: expect.any(AbortSignal), timeoutMs: 10_000, maxResponseBytes: 512 * 1024 });
+      expect(https.request).not.toHaveBeenCalled();
+    });
+    it('project catalog cancellation never falls back to POST, another host or local reads', async () => {
+      const controller = new AbortController();
+      vi.mocked(annexControl.request).mockImplementationOnce(async (_host, _input, options) => new Promise((_resolve, reject) => {
+        options?.signal?.addEventListener('abort', () => reject(new annexControl.ControlRequestError('cancelled', false, 'catalog-read')), { once: true });
+      }));
+      const result = annexClient.requestAgentProjectCatalog(fingerprint, { callerId: 'reader', epoch: { sender: 'original-source', receiver: 'original-recipient' } }, { signal: controller.signal, maxResponseBytes: 512 * 1024 });
+      const failed = expect(result).rejects.toMatchObject({ code: 'cancelled', indeterminate: false });
+      controller.abort(); await failed;
+      expect(annexControl.request).toHaveBeenCalledOnce(); expect(vi.mocked(annexControl.request).mock.calls[0][1].method).toBe('GET');
+      expect(https.request).not.toHaveBeenCalled();
+    });
+
 
     it('reads and changes host availability only on the selected paired transport, without PATCH retry', async () => {
       const view = { version: 1, revision: 'a'.repeat(64), platform: 'linux', keepAwake: { supported: true, requested: false, active: false },
@@ -5081,6 +5106,75 @@ describe('annex-client', () => {
         vi.mocked(annexPeers.getPeer).mockReturnValue({ fingerprint: FP, role: 'satellite', kind: 'desktop', tlsCertificateFingerprint: 'replacement' } as never);
         release(); await assertion;
         await expect(annexClient.submitSoundPackImport(FP, ticket)).rejects.toThrow('sound_pack_transport_retired');
+        expect(requests).toHaveLength(1);
+      });
+    });
+
+    describe('remote runtime capability and switch transport (#2397)', () => {
+      const runtimeInfo = (agentId = 'runtime-agent') => ({ version: 1, agentId, running: true, chat: false, chatAvailable: true, switchAvailable: true, runtime: 'terminal', nextRuntime: 'terminal', sessionId: 'host-session' });
+      const switched = (agentId = 'runtime-agent', runtime = 'chat') => ({ version: 1, agentId, runtime, sessionId: 'host-session', resumed: true });
+      beforeEach(() => {
+        vi.mocked(annexPeers.getPeer).mockReturnValue({ fingerprint: FP, role: 'satellite', kind: 'desktop', tlsCertificatePem: 'HOST-CERT', tlsCertificateFingerprint: 'HOST-PIN' } as never);
+      });
+
+      it('reads host capability from only the selected pinned agent route with encoded identity', async () => {
+        answers.push({ status: 200, body: runtimeInfo('runtime?/agent') });
+        await expect(annexClient.requestRuntimeInfo(FP, 'runtime?/agent')).resolves.toEqual(runtimeInfo('runtime?/agent'));
+        expect(requests).toEqual([{ url: expect.stringMatching(/\/api\/v1\/agents\/runtime%3F%2Fagent\/runtime$/), method: 'GET', body: undefined }]);
+        expect(annexTls.createPinnedTlsClientOptions).toHaveBeenCalledWith(LOCAL_IDENTITY, { certPem: 'HOST-CERT', fingerprint: 'HOST-PIN' });
+      });
+
+      it.each([
+        [404, { error: 'not_found' }],
+        [403, { error: 'forbidden' }],
+        [200, {}],
+        [200, runtimeInfo('other-agent')],
+        [200, { ...runtimeInfo(), version: 2 }],
+        [200, { ...runtimeInfo(), switchAvailable: 'yes' }],
+      ] satisfies Array<[number, object]>)('does not replace unavailable or incompatible host capability with local defaults (%s)', async (status, body) => {
+        answers.push({ status, body });
+        await expect(annexClient.requestRuntimeInfo(FP, 'runtime-agent')).rejects.toThrow('does not provide runtime controls');
+        expect(requests).toHaveLength(1);
+        expect(requests[0].method).toBe('GET');
+      });
+
+      it('returns only a confirmed selected-runtime receipt and sends the expected current runtime', async () => {
+        answers.push({ status: 200, body: switched('runtime?/agent') });
+        await expect(annexClient.requestRuntimeSwitch(FP, 'runtime?/agent', 'chat', 'terminal')).resolves.toEqual(switched('runtime?/agent'));
+        expect(requests).toEqual([{ url: expect.stringMatching(/\/api\/v1\/agents\/runtime%3F%2Fagent\/runtime$/), method: 'POST', body: { mode: 'chat', expectedRuntime: 'terminal' } }]);
+        expect(annexTls.createPinnedTlsClientOptions).toHaveBeenCalledWith(LOCAL_IDENTITY, { certPem: 'HOST-CERT', fingerprint: 'HOST-PIN' });
+      });
+
+      it('preserves the host refusal message and makes no fallback or second write', async () => {
+        answers.push({ status: 409, body: { error: { code: 'runtime_changed', message: 'The host runtime changed before switching.' } } });
+        await expect(annexClient.requestRuntimeSwitch(FP, 'runtime-agent', 'chat', 'terminal')).rejects.toThrow('The host runtime changed before switching.');
+        expect(requests).toHaveLength(1);
+      });
+
+      it.each([
+        [404, {}],
+        [200, {}],
+        [200, switched('other-agent')],
+        [200, switched('runtime-agent', 'terminal')],
+        [200, { ...switched(), version: 2 }],
+        [200, { ...switched(), resumed: 'maybe' }],
+      ] satisfies Array<[number, object]>)('rejects an older, malformed or mismatched switch result (%s)', async (status, body) => {
+        answers.push({ status, body });
+        await expect(annexClient.requestRuntimeSwitch(FP, 'runtime-agent', 'chat')).rejects.toThrow('did not confirm the runtime switch');
+        expect(requests).toHaveLength(1);
+        expect(requests[0].body).toEqual({ mode: 'chat' });
+      });
+
+      it.each(['read', 'switch'] as const)('discards a %s result after the connection is replaced', async (operation) => {
+        let finish: (() => void) | undefined;
+        answers.push({ status: 200, body: operation === 'read' ? runtimeInfo() : switched(), hold: (done) => { finish = done; } });
+        const pending = operation === 'read' ? annexClient.requestRuntimeInfo(FP, 'runtime-agent') : annexClient.requestRuntimeSwitch(FP, 'runtime-agent', 'chat', 'terminal');
+        const rejection = expect(pending).rejects.toThrow(/changed|aborted|revoked/);
+        await vi.waitFor(() => expect(finish).toBeDefined());
+        annexClient._receiveSatelliteDisconnectForTesting(FP);
+        annexClient._addConnectedSatelliteForTesting(FP);
+        finish!();
+        await rejection;
         expect(requests).toHaveLength(1);
       });
     });
