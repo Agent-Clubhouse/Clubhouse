@@ -3,9 +3,9 @@ import { act, render, screen, waitFor } from '@testing-library/react';
 import { PopoutWindow } from './PopoutWindow';
 
 const { startAnnex, stopAnnex } = vi.hoisted(() => ({ startAnnex: vi.fn(), stopAnnex: vi.fn() }));
-vi.mock('../../stores/annexClientStore', () => ({
+vi.mock('../../stores/annexClientStore', async (importOriginal) => ({
+  ...await importOriginal<typeof import('../../stores/annexClientStore')>(),
   initAnnexClientListener: () => { startAnnex(); return stopAnnex; },
-  useAnnexClientStore: (selector: (s: unknown) => unknown) => selector({ satellites: [] }),
 }));
 
 const noop = () => {};
