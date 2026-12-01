@@ -616,6 +616,7 @@ export const IPC = {
     /** Give an agent lead or admin on a satellite group project (#3360). */
     GP_SET_ROLE: 'annex-client:gp-set-role',
     HOST_AVAILABILITY: 'annex-client:host-availability',
+    AGENT_HELPER_TEMPLATE: 'annex-client:agent-helper-template',
     STARTUP_STATUS: 'annex-client:startup-status',
   },
   GROUP_PROJECT: {

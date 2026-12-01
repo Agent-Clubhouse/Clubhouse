@@ -15,6 +15,7 @@ import type { RemoteActionIntent, RemoteActionReceipt, RemoteActionsCatalog, Rem
 import type { RemoteHelperSettings, HelperSettingsAdmission, HelperSettingsIntent, HelperSettingsReceipt } from '../shared/remote-helper-settings';
 
 import type { HostAvailability, HostAvailabilityChange, HostAvailabilityResult, HostAvailabilityTarget } from '../shared/host-availability';
+import type { AgentHelperTemplateTarget, AgentHelperTemplateView, AgentHelperTemplateChange, AgentHelperTemplateAdmission, AgentHelperTemplateReceipt } from '../shared/remote-agent-helper-template';
 
 export const annexClient = {
   annexClient: {
@@ -188,5 +189,9 @@ export const annexClient = {
 
   startupStatus: (fingerprint: string): Promise<import('../shared/startup-status').StartupStatus> =>
     ipcRenderer.invoke(IPC.ANNEX_CLIENT.STARTUP_STATUS, fingerprint),
+  agentHelperTemplateRead: (host: string, target: AgentHelperTemplateTarget): Promise<AgentHelperTemplateView> => ipcRenderer.invoke(IPC.ANNEX_CLIENT.AGENT_HELPER_TEMPLATE, host, 'read', target),
+  agentHelperTemplateAdmit: (host: string, change: AgentHelperTemplateChange): Promise<AgentHelperTemplateAdmission> => ipcRenderer.invoke(IPC.ANNEX_CLIENT.AGENT_HELPER_TEMPLATE, host, 'admit', change),
+  agentHelperTemplateSubmit: (host: string, target: AgentHelperTemplateTarget, admission: AgentHelperTemplateAdmission): Promise<AgentHelperTemplateReceipt> => ipcRenderer.invoke(IPC.ANNEX_CLIENT.AGENT_HELPER_TEMPLATE, host, 'submit', { target, ...admission }),
+  agentHelperTemplateOutcome: (host: string, target: AgentHelperTemplateTarget, operation: string): Promise<AgentHelperTemplateReceipt> => ipcRenderer.invoke(IPC.ANNEX_CLIENT.AGENT_HELPER_TEMPLATE, host, 'status', { target, operation }),
   },
 };

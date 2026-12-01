@@ -223,6 +223,9 @@ import type {
   ThemeColors,
   ThemeGradients,
 } from '../../shared/types';
+import { annexAgentHelperTemplates } from './annex-agent-helper-template-host';
+import { AgentHelperTemplateError } from './annex-agent-helper-template';
+import { AGENT_HELPER_TEMPLATE_LIMITS } from '../../shared/remote-agent-helper-template';
 
 // ---------------------------------------------------------------------------
 // Server state
@@ -3514,6 +3517,50 @@ async function handleAppSettingsRoute(ctx: AnnexRouteContext): Promise<void> {
   });
 }
 
+/** One ordinary managed agent's future-helper choice. No generic native setting or template application. */
+async function handleAgentHelperTemplateRoute(ctx: AnnexRouteContext, match: RegExpMatchArray): Promise<void> {
+  ctx.res.setHeader('Cache-Control', 'no-store');
+  if (ctx.requireMtls()) { ctx.req.resume(); return; }
+  const principal = ctx.principal, server = tlsServer, generation = serverGeneration;
+  const pairing = humanPairings.capture(principal.fingerprint);
+  const owner = JSON.stringify([principal.fingerprint, principal.pin, principal.role, pairing.key, generation]);
+  let handedOff = false;
+  const current = () => {
+    if (!server || server !== tlsServer || generation !== serverGeneration || !pairing.current() || !stillAuthorized(principal, authorizerDeps)
+      || !reverseRequestLive(ctx.req) || !handedOff && (ctx.req.aborted || ctx.res.destroyed || ctx.req.socket?.destroyed)) throw new AgentHelperTemplateError('agent_helper_template_authorization_revoked');
+  };
+  try {
+    current(); let result: unknown;
+    const operationRoute = ctx.url.startsWith('/api/v1/agent-helper-template/');
+    if (operationRoute && ctx.method === 'GET') result = annexAgentHelperTemplates.status(owner, decodeURIComponent(match[1]), current);
+    else if (!operationRoute && ctx.method === 'GET') result = await annexAgentHelperTemplates.read({ projectId: decodeURIComponent(match[1]), agentId: decodeURIComponent(match[2]) }, current);
+    else {
+      let raw: unknown;
+      try { raw = JSON.parse((await readCappedBody(ctx.req, AGENT_HELPER_TEMPLATE_LIMITS.bodyBytes)).toString('utf8')); }
+      catch (error) { if (isBodyTooLarge(error)) sendJsonAndDrain(ctx.req, ctx.res, 413, { error: 'agent_helper_template_invalid' });
+        else sendJson(ctx.res, 400, { error: 'agent_helper_template_invalid' }); return; }
+      current();
+      if (operationRoute) {
+        const peer = findPairedPeer(principal.fingerprint)!;
+        result = await withSettingsSurface(controllerSurface(peer), principal.fingerprint,
+          () => annexAgentHelperTemplates.submit(owner, raw, current, ctx.trackOperation));
+        ctx.res.once('finish', () => { handedOff = true; });
+      } else {
+        if (!raw || typeof raw !== 'object' || Array.isArray(raw) || Object.keys(raw).some(k => !['revision', 'expected', 'value'].includes(k))) throw new AgentHelperTemplateError('agent_helper_template_invalid');
+        result = await annexAgentHelperTemplates.admit(owner, { ...raw, target: { projectId: decodeURIComponent(match[1]), agentId: decodeURIComponent(match[2]) } }, current);
+      }
+    }
+    current();
+    if (Buffer.byteLength(JSON.stringify(result)) > AGENT_HELPER_TEMPLATE_LIMITS.responseBytes) throw new AgentHelperTemplateError('agent_helper_template_unavailable');
+    sendJson(ctx.res, operationRoute && ctx.method === 'POST' ? 202 : 200, result);
+  } catch (error) {
+    const code = error instanceof AgentHelperTemplateError ? error.code : 'agent_helper_template_unavailable';
+    const status = code === 'agent_helper_template_authorization_revoked' ? 403 : code === 'agent_helper_template_outcome_unknown' || code === 'agent_helper_template_target_unavailable' ? 404
+      : code === 'agent_helper_template_busy' ? 429 : code === 'agent_helper_template_unavailable' ? 503 : 409;
+    if (ctx.method === 'POST') sendJsonAndDrain(ctx.req, ctx.res, status, { error: code }); else sendJson(ctx.res, status, { error: code });
+  }
+}
+
 /** Only the selected host's three existing helper defaults; no generic app/orchestration writer. */
 async function handleHumanHelperSettingsRoute(ctx: AnnexRouteContext, match: RegExpMatchArray): Promise<void> {
   ctx.res.setHeader('Cache-Control', 'no-store');
@@ -5796,6 +5843,10 @@ const ANNEX_HTTP_ROUTE_TABLE: AnnexHttpRoute[] = [
   { method: 'GET', pattern: /^\/api\/v1\/mobile\/helper-routing(\?.*)?$/, handler: handleMobileHelperRoutingRoute },
   { method: 'GET', pattern: /^\/api\/v1\/mobile\/dispatcher\/settings$/, handler: handleMobileDispatcherSettingsRoute },
   { method: 'GET', pattern: /^\/api\/v1\/actions\/catalog$/, handler: handleHumanActionsRoute },
+  { method: 'GET', pattern: /^\/api\/v1\/projects\/([^/?]+)\/agents\/([^/?]+)\/helper-template$/, handler: handleAgentHelperTemplateRoute },
+  { method: 'POST', pattern: /^\/api\/v1\/projects\/([^/?]+)\/agents\/([^/?]+)\/helper-template\/reviews$/, handler: handleAgentHelperTemplateRoute },
+  { method: 'POST', pattern: /^\/api\/v1\/agent-helper-template\/operations$/, handler: handleAgentHelperTemplateRoute },
+  { method: 'GET', pattern: /^\/api\/v1\/agent-helper-template\/operations\/([^/?]+)$/, handler: handleAgentHelperTemplateRoute },
   { method: 'GET', pattern: /^\/api\/v1\/helper-settings$/, handler: handleHumanHelperSettingsRoute },
   { method: 'GET', pattern: /^\/api\/v1\/helper-settings\/admission$/, handler: handleHumanHelperSettingsRoute },
   { method: 'GET', pattern: /^\/api\/v1\/helper-settings\/operations\/([^/?]+)$/, handler: handleHumanHelperSettingsRoute },
