@@ -6139,7 +6139,7 @@ function logRefusedMobileCommand(response: MobileResponse, input?: unknown): voi
 
 /** A paired controller uses the same runtime-only transition as this host's local UI. */
 async function handleAgentRuntimeRoute(ctx: AnnexRouteContext, match: RegExpMatchArray): Promise<void> {
-  if (ctx.requireMtls()) return;
+  if (ctx.requireMtls()) { if (ctx.method === 'POST') ctx.req.resume(); return; }
   try {
     const agentId = decodeURIComponent(match[1]);
     if (!agentId || agentId.length > 240) throw new RuntimeSwitchError('invalid_agent', 'Invalid agent identity.', 400);
@@ -6157,7 +6157,7 @@ async function handleAgentRuntimeRoute(ctx: AnnexRouteContext, match: RegExpMatc
       if (now.pending || now.generation !== version.generation) throw new RuntimeSwitchError('stale_state', 'The project changed. Refresh before trying again.');
     };
     assertCurrent();
-    const target = await findAgentAcrossProjects(agentId);
+    const target = await findMobileAgent(agentId);
     assertCurrent();
     if (!target) throw new RuntimeSwitchError('agent_not_found', 'This durable agent is no longer available.', 404);
     if (!input) { sendJson(ctx.res, 200, await readAgentRuntimeInfo(target.project, agentId, assertCurrent)); return; }
@@ -8822,6 +8822,7 @@ export function getWsAuthType(ws: WebSocket): WsAuthType {
 
 /** @internal Exposed for testing only. */
 export const _testing = {
+  handleAgentRuntimeRoute,
   handleManagedRemoteRoute,
   controllerSurface,
   mobileEpoch: () => mobileCommands.epoch,

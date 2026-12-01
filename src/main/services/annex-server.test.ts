@@ -1,3 +1,5 @@
+import { AgentResumeError, AgentTransitionError } from './agent-transition';
+import { runtimeSwitchErrorDetails } from './agent-runtime-switch-errors';
 import { operationIntentHash } from './operation-receipts';
 import * as runtimeSwitchService from './agent-runtime-switch';
 import { beginProviderAttempt, noteProviderRecovery } from './provider-recovery';
@@ -1181,6 +1183,52 @@ describe('annex-server', () => {
       expect(result.status).toBe(409);
       expect(JSON.parse(result.body)).toEqual({ error: { code: 'stale_state', message: 'Host runtime changed before this request.' } });
     });
+    it.each([new AgentTransitionError(), new AgentResumeError('resume_unverified'), new AgentResumeError('resume_failed')])('returns the shared precise outcome for $code', async (failure) => {
+      const detail = runtimeSwitchErrorDetails(failure)!;
+      vi.mocked(runtimeSwitchService.switchDurableAgentRuntime).mockRejectedValueOnce(new runtimeSwitchService.RuntimeSwitchError(detail.code, detail.message, detail.status));
+      const { port } = await startAndPair();
+      const result = await request(port, 'POST', route, { mode: 'terminal' });
+      expect(result.status).toBe(409);
+      expect(JSON.parse(result.body)).toEqual({ error: { code: detail.code, message: detail.message } });
+    });
+
+    it('reads the enabled Dispatcher in its own chat project and refuses it after it is turned off', async () => {
+      const id = 'runtime-dispatcher';
+      const config = { id, name: 'Host Dispatcher', color: 'indigo', createdAt: '2026-01-01' };
+      const chatId = vi.spyOn(dispatcherMetadataService, 'isDispatcherChatAgentId').mockImplementation((candidate) => candidate === id);
+      const state = vi.spyOn(dispatcherMetadataService, 'getDispatcherState').mockReturnValue({ ...DISPATCHER_OFF, enabled: true } as never);
+      const saved = vi.spyOn(dispatcherMetadataService, 'getDispatcherChatConfig').mockReturnValue(config as never);
+      const folder = vi.spyOn(dispatcherMetadataService, 'getDispatcherChatPath').mockReturnValue('/host/dispatcher-chat');
+      try {
+        vi.mocked(projectStore.list).mockReturnValue([] as never);
+        vi.mocked(agentConfigModule.listDurable).mockReturnValue([] as never);
+        vi.mocked(runtimeSwitchService.readAgentRuntimeInfo).mockResolvedValueOnce({ ...info, agentId: id });
+        const { port } = await startAndPair();
+        const result = await request(port, 'GET', `/api/v1/agents/${id}/runtime`);
+        expect(result.status).toBe(200);
+        expect(JSON.parse(result.body)).toMatchObject({ agentId: id, nextRuntime: 'terminal' });
+        expect(runtimeSwitchService.readAgentRuntimeInfo).toHaveBeenCalledWith({ id: DISPATCHER_PROJECT_ID, name: 'Dispatcher', path: '/host/dispatcher-chat' }, id, expect.any(Function));
+        vi.mocked(runtimeSwitchService.readAgentRuntimeInfo).mockClear();
+        state.mockReturnValue(DISPATCHER_OFF);
+        expect((await request(port, 'GET', `/api/v1/agents/${id}/runtime`)).status).toBe(404);
+        expect(runtimeSwitchService.readAgentRuntimeInfo).not.toHaveBeenCalled();
+      } finally { chatId.mockRestore(); state.mockRestore(); saved.mockRestore(); folder.mockRestore(); }
+    });
+
+    it.each(['GET', 'POST'])('drains only a refused POST body before returning from the runtime adapter (%s)', async (method) => {
+      const req = new PassThrough();
+      const resume = vi.spyOn(req, 'resume');
+      const refused = vi.fn(() => true);
+      req.end(JSON.stringify({ mode: 'terminal' }));
+      await annexServer._testing.handleAgentRuntimeRoute({ method, req, requireMtls: refused } as never, /a1/.exec('a1')!);
+      expect(refused).toHaveBeenCalledOnce();
+      if (method === 'POST') expect(resume).toHaveBeenCalledOnce();
+      else expect(resume).not.toHaveBeenCalled();
+      expect(runtimeSwitchService.readAgentRuntimeInfo).not.toHaveBeenCalled();
+      expect(runtimeSwitchService.switchDurableAgentRuntime).not.toHaveBeenCalled();
+      req.destroy();
+    });
+
     it.each(['GET', 'POST'])('refuses an unpaired %s before runtime work', async (method) => {
       const { port } = await startAndPair();
       asUnpaired();
