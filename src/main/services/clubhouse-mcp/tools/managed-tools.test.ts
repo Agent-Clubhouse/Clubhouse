@@ -2024,6 +2024,12 @@ describe('template pushes respect per-consumer configuration approval (#3480)', 
 });
 
 describe('delete_agents exact batch approval', () => {
+  it('rejects save-patch intent on the legacy operation before any deletion', async () => {
+    const result = await call('delete_agents', { items: [item('one', { mode: 'save-patch' })] });
+    expect(result.json.items[0]).toMatchObject({ status: 'refused', reason: expect.stringContaining('invalid_review') });
+    expect(deleteAgent).not.toHaveBeenCalled();
+  });
+
   const item = (agent: string, extra: Record<string, unknown> = {}) => ({ project: 'Clubhouse', agent, worktree: 'delete', helpers: 'dispose', ...extra });
   const approve = () => takeGrantRequest(listGrantRequests()[0].requestId, true);
   const add = (id: string) => {

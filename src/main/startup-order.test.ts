@@ -13,13 +13,30 @@ describe('main startup ordering', () => {
     const ready = source.slice(readyStart);
 
     // Match the call statements, not mentions in comments.
-    const safeModeCall = ready.search(/^\s*safeMode\.handleSafeModeStartup\(\);/m);
+    const safeModeCall = ready.indexOf('chosen = await coordinateStartupDecision(');
+    const normalChoice = ready.indexOf('else chosen = safeMode.handleSafeModeStartup();');
+    const decisionRecorded = ready.indexOf('recordStartupChoice(chosen);');
     const registerCall = ready.search(/^\s*registerAllHandlers\(\);/m);
 
     expect(safeModeCall).toBeGreaterThan(-1);
+    expect(normalChoice).toBeGreaterThan(safeModeCall);
+    expect(decisionRecorded).toBeGreaterThan(normalChoice);
     expect(registerCall).toBeGreaterThan(-1);
     expect(safeModeCall).toBeLessThan(registerCall);
     // Exactly one call, so a stale late call can't sneak back in.
-    expect(source.match(/^\s*safeMode\.handleSafeModeStartup\(\);/gm)).toHaveLength(1);
+    expect(source.match(/chosen = safeMode\.handleSafeModeStartup\(\);/g)).toHaveLength(1);
+    expect(decisionRecorded).toBeLessThan(registerCall);
+    expect(ready).toContain('prompt: safeMode.handleSafeModeStartupAsync, openStatus: openStartupStatus');
+  });
+  it('keeps activation from creating the renderer during an asynchronous choice or partial initialization', () => {
+    expect(source).toContain('let startupCanCreateWindow = false;');
+    const createWindow = source.slice(source.indexOf('const createWindow ='), source.indexOf('installClientCertificatePolicy(app);'));
+    expect(createWindow.indexOf('if (!startupCanCreateWindow) return;')).toBeLessThan(createWindow.indexOf('new BrowserWindow('));
+    const activation = source.slice(source.indexOf("app.on('activate'"), source.indexOf('// Quit, the update restart'));
+    expect(activation).toContain('if (!startupCanCreateWindow) return;');
+    expect(source.match(/startupCanCreateWindow = true;/g)).toHaveLength(1);
+    const ready = source.slice(source.indexOf("app.on('ready'"), source.indexOf("app.on('window-all-closed'"));
+    expect(ready.indexOf('startupCanCreateWindow = true;')).toBeGreaterThan(ready.indexOf('await durableInitialization;'));
+    expect(ready.indexOf('startupCanCreateWindow = true;')).toBeGreaterThan(ready.indexOf('registerAllHandlers();'));
   });
 });

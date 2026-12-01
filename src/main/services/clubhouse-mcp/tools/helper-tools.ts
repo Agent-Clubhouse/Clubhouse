@@ -47,7 +47,7 @@ import { HELPER_TASK_PROFILES, type HelperTaskProfile } from '../../../../shared
 
 import { ACCESS_LEVELS as FIVE_LEVELS, accessLabel } from '../../../../shared/agent-access';
 import * as path from 'path';
-import { registerGlobalTool } from '../tool-registry';
+import { callGrantIsApproved, getScopedToolList, grantApprovalContext, registerGlobalTool } from '../tool-registry';
 import { isOrchestrationEnabled, onOrchestrationGateChange } from '../orchestration-gate';
 import { waitReady as waitBridgeReady } from '../bridge-server';
 import { ensureMcpBridge } from '../../mcp-bridge-starter';
@@ -113,7 +113,9 @@ import { contextWindowCheck } from '../../context-window';
 import { helperAutoRefused, helperRouted } from '../../../telemetry/feature-events';
 import { managedAgents } from '../../managed-agents';
 import { helperTemplateModel, managedHelperSetup } from '../../managed-agents/helpers';
-import { capToHolder } from '../grant-check';
+import { capToHolder, checkToolGrant } from '../grant-check';
+import { mcpCallAccess } from '../mcp-call-gate';
+import { forwardProjectRead } from '../../annex-agent-calls';
 import { applyTemplateGrants } from '../../agent-grants-service';
 
 // ── Results ──────────────────────────────────────────────────────────────
@@ -1406,7 +1408,19 @@ async function describeProject(project: Project, homePath: string, homeGit: stri
   };
 }
 
-async function listProjects(agentId: string): Promise<McpToolResult> {
+const LIST_PROJECTS_GRANT = { actions: ['project.read'], target: 'all_projects' } as const;
+
+async function listProjects(agentId: string, args: Record<string, unknown>): Promise<McpToolResult> {
+  if (args.machine !== undefined) {
+    if (typeof args.machine !== 'string' || !args.machine.trim()) throw new HelperToolError('Name a paired Annex Network computer.');
+    const original = agentRegistry.get(agentId), nonce = original?.nonce, projectPath = original?.projectPath;
+    const stableArgs = structuredClone(args);
+    const authorize = () => agentRegistry.get(agentId) === original && original?.nonce === nonce && original?.projectPath === projectPath
+      && mcpCallAccess(agentId, projectPath) === 'open' && getScopedToolList(agentId).some(tool => tool.name === 'list_projects')
+      && callGrantIsApproved(agentId, 'list_projects', stableArgs, checkToolGrant(agentId, LIST_PROJECTS_GRANT, stableArgs),
+        grantApprovalContext(agentId, 'list_projects', stableArgs, LIST_PROJECTS_GRANT, new Map()));
+    return forwardProjectRead(agentId, args.machine, authorize);
+  }
   const caller = await resolveCaller(agentId);
   const [projects, homeGit] = await Promise.all([projectStore.list(), findGitCommonDir(caller.projectPath)]);
   return jsonResult({ projects: await Promise.all(projects.map((p) => describeProject(p, caller.projectPath, homeGit))) });
@@ -1542,15 +1556,15 @@ export function registerHelperTools(): void {
     'list_projects',
     {
       description:
-        'List every Clubhouse project registered on this machine (name, path, default branch). ' +
-        'The markers say which can take a helper from you: your own project is marked "yours"; ' +
+        'List registered Clubhouse projects (name, path, default branch). Omit machine for this computer; name a paired computer for its authorized catalog, labelled by computer and observation time, even when its Dispatcher is off. Hidden rows are counted without names or paths; Ask does not create a pending request yet. ' +
+        'Local helper markers say which can take a helper from you: your own project is marked "yours"; ' +
         'projects marked "sameRepository" (the same git repository as yours) or "notGit" can\'t take a helper from you.',
-      inputSchema: { type: 'object', properties: {} },
+      inputSchema: { type: 'object', properties: { machine: { type: 'string', description: 'Paired computer name or full fingerprint. Omit for this computer; an invalid or unavailable remote never falls back locally.' } } },
     },
-    (agentId) => guarded('list_projects', agentId, () => listProjects(agentId)),
+    (agentId, args) => guarded('list_projects', agentId, () => listProjects(agentId, args)),
     // The Dispatcher (#2536) gets it too; it is in no project, so nothing is "yours". Its chat (#3913)
     // reads it so a project with no agents is still found; project.read only, names, paths and branches.
-    { group: ['crossProject', 'dispatcher', 'dispatcherChat'], grant: { actions: ['project.read'], target: 'all_projects' } },
+    { group: ['crossProject', 'dispatcher', 'dispatcherChat'], grant: LIST_PROJECTS_GRANT },
   );
 
   registerGlobalTool(

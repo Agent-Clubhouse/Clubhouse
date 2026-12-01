@@ -2225,3 +2225,19 @@ describe('desktop client info exchange (#3961 M2)', () => {
     expect(requesterWs.closed).toBeNull();
   });
 });
+
+describe('review-mode viewer negotiation', () => {
+  it.each([true, false])('passes the viewer feature to reverse snapshots only when negotiated (%s)', async (supported) => {
+    await connected(supported ? ['subscribe', 'delete-review-mode'] : ['subscribe']);
+    control.subscribe(TARGET, { onFrame: () => {}, onEnd: () => {} });
+    await flush();
+    if (supported) expect(subscribeOnServer).toHaveBeenCalledWith(expect.anything(), expect.anything(), undefined, ['delete-review-mode']);
+    else expect(subscribeOnServer).toHaveBeenCalledWith(expect.anything(), expect.anything(), undefined);
+  });
+  it.each([true, false])('sends a viewer header only when the control parser supports it (%s)', async (supported) => {
+    await connected(supported ? ['request', 'delete-review-mode'] : ['request']);
+    await control.request(TARGET, { method: 'GET', path: '/api/v1/status', headers: { 'x-clubhouse-approval-features': 'delete-review-mode' } });
+    const headers = dispatch.mock.calls.at(-1)![1].headers;
+    expect(headers?.['x-clubhouse-approval-features']).toBe(supported ? 'delete-review-mode' : undefined);
+  });
+});

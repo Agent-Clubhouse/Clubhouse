@@ -48,6 +48,23 @@ describe('remote Settings read parity (#3733)', () => {
     expect(window.clubhouse.managed.getSetup).not.toHaveBeenCalled();
     expect(window.clubhouse.agentSettings.readInstructions).not.toHaveBeenCalled();
   });
+  it.each(['chat', 'terminal'] as const)('shows the host next wake %s while asleep instead of a cached runtime', async (runtime) => {
+    read.mockResolvedValue({ status: 'ok', value: { ...value, runtime } });
+    show({ ...agent, status: 'sleeping', executionMode: runtime === 'chat' ? 'pty' : 'chat' });
+    const row = await screen.findByTestId('details-setting-runs-in');
+    expect(row).toHaveTextContent('Next wake');
+    expect(row).toHaveTextContent(runtime === 'chat' ? 'Chat' : 'Terminal');
+    expect(window.clubhouse.agent.getDurableConfig).not.toHaveBeenCalled();
+  });
+
+  it('does not invent the next wake view when an older host cannot share settings', async () => {
+    read.mockResolvedValue({ status: 'unavailable' });
+    show({ ...agent, executionMode: 'chat' });
+    await screen.findByText(/This host doesn’t share these settings/);
+    expect(screen.queryByTestId('details-setting-runs-in')).not.toBeInTheDocument();
+    expect(window.clubhouse.agent.getDurableConfig).not.toHaveBeenCalled();
+  });
+
   it('opens the selected remote agent editor after a successful host read', async () => {
     const open = vi.fn();
     useAgentStore.setState({ openAgentSettings: open });

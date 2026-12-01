@@ -1,7 +1,7 @@
 /**
  * The host's grant check of other computers' agents' writes (#3363, #3360),
  * through the real grant engine: members post, lead and admin changes need
- * Allow on the group project, Ask first refuses.
+ * Allow on the group project or an ordinary host Ask-first review.
  */
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import type { GroupProject } from '../../shared/group-project-types';
@@ -22,6 +22,7 @@ vi.mock('./group-project-host', () => ({ groupProjectHost: { onChange: () => () 
 
 import { remoteGroupProjectGrantGate } from './group-project-remote-grants';
 import { setGroupProjectRole } from './group-project-roles';
+import { _resetGrantRequestsForTesting, takeGrantRequest, finishGrantAnswer } from './grant-requests';
 
 const OTHER = Array.from({ length: 32 }, () => 'bb').join(':');
 const address = `builder@${OTHER}`;
@@ -30,7 +31,7 @@ const write = { id: 'w1', groupProjectId: project.id, queuedAt: 't', author: { a
 const check = (action: 'group_project.post' | 'group_project.lead' | 'group_project.admin', isMember = true) =>
   remoteGroupProjectGrantGate({ project, machine: OTHER, write, address, isMember, action });
 
-beforeEach(() => fx.grants.clear());
+beforeEach(() => { fx.grants.clear(); _resetGrantRequestsForTesting(); });
 
 describe('remote group project writes against grants (#3363, #3360)', () => {
   it('lets a member post, and refuses a non-member anything', async () => {
@@ -55,8 +56,14 @@ describe('remote group project writes against grants (#3363, #3360)', () => {
       .toEqual(expect.any(String));
   });
 
-  it('refuses Ask first: no person on the host sees a remote write to ask', async () => {
+  it('queues Ask first on the host and permits the exact write after its human answer', async () => {
     await setGroupProjectRole(project.id, address, 'admin', 'ask');
-    expect(await check('group_project.admin')).toContain('can\'t ask');
+    const pending = await check('group_project.admin');
+    expect(pending).toMatchObject({ status: 'needs_approval' });
+    if (!pending || typeof pending === 'string') throw new Error('not pending');
+    expect(takeGrantRequest(pending.requestId, true)).not.toBeNull();
+    finishGrantAnswer(pending.requestId);
+    expect(await remoteGroupProjectGrantGate({ project, machine: OTHER, write, address, isMember: true, action: 'group_project.admin', approvalRequestId: pending.requestId })).toBeUndefined();
+    expect(await remoteGroupProjectGrantGate({ project, machine: OTHER, write, address, isMember: true, action: 'group_project.admin', approvalRequestId: pending.requestId })).toContain('already used');
   });
 });

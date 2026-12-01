@@ -76,7 +76,7 @@ import { remoteGroupProjectGrantGate } from '../services/group-project-remote-gr
 import { purgeGroupProjectViews } from '../services/group-project-delete-service';
 import { onMembershipChanged as onNetworkMembershipChanged } from '../services/annex-network-membership';
 import { injectPtyMessage } from '../services/group-project-lifecycle';
-import { authorizeQueuedAnnexCall, isConfigDispatcher, readConfigForRemoteCaller, reportAnnexDeliveryFailure } from '../services/annex-agent-call-host';
+import { authorizeQueuedAnnexCall, isConfigDispatcher, readConfigForRemoteCaller, readProjectsForRemoteCaller, reportAnnexDeliveryFailure } from '../services/annex-agent-call-host';
 import * as annexPeers from '../services/annex-peers';
 import * as annexClient from '../services/annex-client';
 import { runAgentToolForRemoteCaller } from '../services/clubhouse-mcp/tool-registry';
@@ -597,6 +597,7 @@ export function restorePersistedBindings(): Promise<void> {
       transport: {
         connected: (machine) => annexClient.canReachMachine(machine),
         post: (machine, urlPath, body) => annexClient.postToMachine(machine, urlPath, body),
+        readProjectCatalog: (machine, query, options) => annexClient.requestAgentProjectCatalog(machine, query, options),
         supportsDurableDelivery: async (machine) => {
           const response = await annexClient.postToMachine(machine, '/api/v1/network/agent-delivery-capabilities', {});
           if (response.status === 404) return false;
@@ -610,6 +611,7 @@ export function restorePersistedBindings(): Promise<void> {
       },
       runTool: runAgentToolForRemoteCaller,
       configReader: { isDispatcher: isConfigDispatcher, read: readConfigForRemoteCaller },
+      projectReader: readProjectsForRemoteCaller,
       describeLocalAgent: describeAgentHere,
       nameOfLocalSender: (id) => isDispatcherAgentId(id) ? dispatcherDisplayName()
         : isDispatcherChatAgentId(id) ? dispatcherDisplayName() : undefined,

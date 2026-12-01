@@ -20,6 +20,8 @@ import { sameProjectPath } from '../../utils/project-path';
 import { parseHelperCount, useGlobalHelperCap } from '../agents/helpers/orchestration-hooks';
 import { SettingsBlock, SettingsField, SettingsPage, SettingsSection, settingsHelp, settingsInput } from './SettingsLayout';
 import { errorText, managed, unwrap, useManagedTemplates } from '../managed/managedApi';
+import { useAnnexClientStore } from '../../stores/annexClientStore';
+import { RemoteHelpersSettingsView } from './RemoteHelpersSettingsView';
 
 interface OrphanRow {
   projectId: string;
@@ -134,11 +136,20 @@ function DefaultHelperTemplateSection() {
 }
 
 export function HelpersSettingsView() {
+  const [host, setHost] = useState(''), [dirty, setDirty] = useState(false);
+  const satellites = useAnnexClientStore(s => s.satellites);
+  return <><label>Computer <select aria-label="Helpers computer" value={host} disabled={dirty} onChange={event => setHost(event.target.value)}>
+    <option value="">This computer</option>{satellites.filter(s => s.fingerprint).map(s => <option key={s.fingerprint} value={s.fingerprint}>{s.alias || s.fingerprint}{s.state !== 'connected' ? ' (offline)' : ''}</option>)}
+  </select></label>{host ? <RemoteHelpersSettingsView key={host} host={host} label={satellites.find(s => s.fingerprint === host)?.alias || 'Selected computer'} onDirty={setDirty} /> : <LocalHelpersSettingsView onDirty={setDirty} />}</>;
+}
+
+function LocalHelpersSettingsView({ onDirty }: { onDirty(dirty: boolean): void }) {
   const { cap, loaded } = useGlobalHelperCap();
   const [draft, setDraft] = useState('');
   const [capError, setCapError] = useState<string | null>(null);
   const [saving, setSaving] = useState(false);
   useEffect(() => { if (loaded) setDraft(String(cap)); }, [cap, loaded]);
+  useEffect(() => { onDirty(loaded && draft !== String(cap)); return () => onDirty(false); }, [draft, cap, loaded, onDirty]);
 
   const saveCap = async () => {
     const parsed = parseHelperCount(draft, MAX_HELPER_LIMIT);
