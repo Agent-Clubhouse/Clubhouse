@@ -142,6 +142,40 @@ The platform policy is not relaxed to obtain fixture passes. OS metadata limits,
 actual lifecycle hooks, genuine A human review, transport/receipt/GET/Save wiring,
 device proof and capability advertisement remain outstanding.
 
+## Reviewed-command model checkpoint
+
+`shared/delete-patch-command.ts` consumes #3989's existing `reviewApprovalView`
+canonical body with the distinct save-patch operation and host review ID. It
+introduces no GrantRequest, fabricated actor, approval answer or legacy delete
+mode. The unwired model `delete-patch-reviews.ts` reserves an original
+owner/epoch/command ID before asynchronous preparation, returns a detached copy
+of the exact host review, and requires a separate human submission carrying the
+matching review ID, selection and reviewedDigest. It verifies the destructive
+helper set has all prepared pairs and checks each actually retained format,
+target, size and digest before the inert completion port.
+
+Status never performs target discovery or resubmits. Unknown completion retains
+the original artifact references; a fresh review creates another review/command
+ID without retaining or completing anything until a separate human submit.
+Expired review IDs remain non-reusable. Historical artifact references outlive
+the five-minute review for up to 24 hours without extending the artifact's own
+TTL or implying bytes remain available/saved. A known observed result can be
+reported after the review deadline while no further effect can be admitted.
+Original-authority retirement withholds private results. Exact completion-task
+retirement prevents late callbacks from becoming current during a later intent.
+All completion effects in these fixtures are counters; no real native adapter,
+principal/route/IPC, renderer or capability is connected.
+
+Current product decision: Wire owns a separate durable saved-pairing incarnation
+change. L must consume its actual merge and prove unchanged saved-requester
+retrieval after restart plus same-scalar replacement denial before releasing a
+destructive executor/capability. Session-only retrieval remains process-bound
+and must refuse plainly after restart. A local host-human recovery UI will read
+retained artifacts within TTL using real existing host-human access, without
+fabricated principals, remote rebinding or authority transfer. The fixed-owner
+storage reopening tests do not prove production pairing continuity. These
+dependencies and the allocated membership/branch fences remain unwired here.
+
 ## Native protocol/adapters in isolation
 
 After composing main 0d9acc88f, `delete-patch-removal.ts` models the opt-in
