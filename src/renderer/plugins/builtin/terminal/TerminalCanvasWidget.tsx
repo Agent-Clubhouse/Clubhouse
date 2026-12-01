@@ -267,15 +267,15 @@ export function TerminalCanvasWidget({ widgetId, api, metadata, onUpdateMetadata
     );
   }
 
-  // Step 2: Worktree/root picker (skipped for remote — auto-selects project root)
+  // Step 2: Worktree/root picker. Remote paths are resolved by the host.
   if (!cwd) {
     const hasMultipleWorktrees = worktrees.length > 1;
 
     if (remote.isRemote) {
-      const agents = Object.values(remoteAgents).filter((agent) => agent.projectId === projectId && agent.kind === 'durable' && agent.worktreePath);
+      const agents = Object.values(remoteAgents).filter((agent) => agent.projectId === projectId && agent.kind === 'durable');
       return <WidgetPicker searchPlaceholder="Find a directory" emptyText="No directories" sections={[{ id: 'remote-directories', rows: [
         { id: 'root', label: 'Project root', onSelect: () => onUpdateMetadata({ cwd: '__remote__', shellAgentId: null }) },
-        ...agents.map((agent) => ({ id: agent.id, label: agent.name, detail: agent.branch, onSelect: () => onUpdateMetadata({ cwd: agent.worktreePath, shellAgentId: parseNamespacedId(agent.id)?.agentId }) })),
+        ...agents.map((agent) => ({ id: agent.id, label: agent.name, detail: agent.branch, onSelect: () => onUpdateMetadata({ cwd: '__remote__', shellAgentId: parseNamespacedId(agent.id)?.agentId }) })),
       ] }]} />;
     }
 

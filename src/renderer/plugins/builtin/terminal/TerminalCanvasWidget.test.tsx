@@ -29,13 +29,30 @@ describe('remote terminal canvas spawn', () => {
     expect(useToastStore.getState().toasts).toHaveLength(0);
   });
 
-  it('offers remote project root and the selected host agent worktree', async () => {
-    useRemoteProjectStore.setState({ remoteAgents: { 'remote||sat||agent': { id: 'remote||sat||agent', projectId, name: 'Host agent', kind: 'durable', status: 'sleeping', worktreePath: '/host/worktree' } as never } });
+  it('offers host-resolved agent directories without requiring a worktree path in the snapshot', async () => {
+    // mapDurableAgent sends ids and branch, but no host worktree path.
+    useRemoteProjectStore.getState().applySatelliteSnapshot('sat', 'Host', {
+      projects: [{ id: 'project', name: 'Remote', path: '/host/project' }],
+      agents: { project: [{ id: 'agent', projectId: 'project', name: 'Host agent', kind: 'durable', color: 'blue', status: 'sleeping', branch: 'agent-branch' }] },
+      quickAgents: {}, theme: {}, orchestrators: {}, pendingPermissions: [], lastSeq: 1,
+    });
+    expect(useRemoteProjectStore.getState().remoteAgents['remote||sat||agent'].worktreePath).toBeUndefined();
     const update = vi.fn();
     setup(undefined, { projectId }, update);
     fireEvent.click(await screen.findByText('Host agent'));
-    expect(update).toHaveBeenCalledWith({ cwd: '/host/worktree', shellAgentId: 'agent' });
+    expect(update).toHaveBeenCalledWith({ cwd: '__remote__', shellAgentId: 'agent' });
     expect(screen.getByText('Project root')).toBeInTheDocument();
+  });
+
+  it.each([false, true])('resolves the selected agent directory on the host and shows refusal=%s', async (refused) => {
+    const spawn = vi.fn();
+    if (refused) spawn.mockRejectedValue(new Error('Host refused agent directory'));
+    else spawn.mockResolvedValue(undefined);
+    setup(spawn, { projectId, cwd: '__remote__', shellAgentId: 'agent' });
+    await waitFor(() => expect(spawn).toHaveBeenCalledWith('sat', 'canvas-widget-terminal:test', 'project', 'agent'));
+    await waitFor(() => expect(screen.getByTestId('canvas-terminal-status')).toHaveTextContent(refused ? 'Exited' : 'Running'));
+    if (refused) expect(useToastStore.getState().toasts[0]?.message).toContain('Host refused agent directory');
+    else expect(useToastStore.getState().toasts).toHaveLength(0);
   });
 
   it('shows a close refusal and keeps the selected terminal until a confirmed close', async () => {
