@@ -200,6 +200,7 @@ vi.mock('./agent-config', () => {
   const listDurable = vi.fn().mockReturnValue([]);
   return {
   listDurable,
+  agentConfigGeneration: vi.fn(() => 0),
   getDurableConfig: vi.fn(),
   peekDurableConfigs: async (projectPath: string) => listDurable(projectPath),
   peekCachedDurableConfig: (_projectPath: string, id: string) => listDurable(_projectPath).find((config: { id: string }) => config.id === id) ?? null,
@@ -4553,6 +4554,47 @@ describe('annex-server', () => {
     afterEach(() => {
       annexServer._testing.setPinReusable(false);
       vi.restoreAllMocks();
+    });
+
+    it.each(['root', 'agent'])('#4001 %s refuses a same-pin session pairing replacement during final discovery', async (scope) => {
+      const folder = await fsp.mkdtemp(path.join(os.tmpdir(), 'annex-session-git-'));
+      try {
+        await startServer();
+        const phone = device();
+        expect((await pair(phone, { pairingMode: 'session' })).status).toBe(200);
+        const original = annexServer.sessionOnlyPeers().find((p) => p.fingerprint === phone.fingerprint)!;
+        original.pairedAt = '2026-01-01T00:00:00.000Z';
+        expect(peers.has(phone.fingerprint)).toBe(false);
+        const project = { id: 'session-git', name: 'Session Git', path: folder, icon: '' };
+        let replaceOnDiscovery = false;
+        let replacements = 0;
+        vi.mocked(projectStore.list).mockImplementation(async () => {
+          if (replaceOnDiscovery) {
+            replaceOnDiscovery = false;
+            expect((await pair(phone, { pairingMode: 'session' })).status).toBe(200);
+            replacements++;
+            const replacement = annexServer.sessionOnlyPeers().find((p) => p.fingerprint === phone.fingerprint)!;
+            expect(replacement).not.toBe(original);
+            expect(replacement).toMatchObject({ fingerprint: original.fingerprint, publicKey: original.publicKey,
+              tlsCertificateFingerprint: original.tlsCertificateFingerprint, role: original.role });
+            expect(replacement.pairedAt).not.toBe(original.pairedAt);
+          }
+          return [project];
+        });
+        vi.mocked(agentConfigModule.listDurable).mockResolvedValue([{ id: 'selected', worktreePath: folder }] as any);
+        vi.spyOn(gitService, 'listWorktrees').mockResolvedValue([{ path: folder }] as any);
+        let effects = 0;
+        vi.spyOn(gitService, 'push').mockImplementationOnce(async (_cwd, beforeEffect) => {
+          replaceOnDiscovery = true;
+          await beforeEffect!();
+          effects++;
+          return { ok: true };
+        });
+        const body = scope === 'agent' ? { agentId: 'selected', expectedWorktreePath: folder } : {};
+        expect(await call('POST', `/api/v1/projects/${project.id}/git/push`, phone, body)).toMatchObject({ status: 500, body: { error: 'git_authorization_changed' } });
+        expect(replacements).toBe(1);
+        expect(effects).toBe(0);
+      } finally { await fsp.rm(folder, { recursive: true, force: true }); }
     });
 
     it('refuses controller chat and sessions for a session-only phone fingerprint (#3474)', async () => {
@@ -10926,6 +10968,64 @@ describe('annex-server', () => {
       await vi.waitFor(() => expect(annexControl.hasReverseLink(MEMBER.fingerprint, 'bulk')).toBe(true));
       return { incoming, outgoing };
     }
+
+    it.each(['root', 'agent'])('#4001 %s route fences final effects after authority, registration and deadline changes', async (scope) => {
+      const folder = await fsp.mkdtemp(path.join(os.tmpdir(), 'annex-git-fence-'));
+      try {
+        vi.mocked(projectStore.list).mockReturnValue([PROJECT] as any);
+        vi.mocked(agentConfigModule.listDurable).mockResolvedValue([{ id: 'selected', worktreePath: folder }] as any);
+        vi.spyOn(gitService, 'listWorktrees').mockResolvedValue([{ path: folder }] as any);
+        await startAndPair();
+        let effects = 0;
+        let refusals = 0;
+        const push = vi.spyOn(gitService, 'push');
+        for (const change of ['pairing', 'move', 'close', 'deadline'] as const) {
+          current = MEMBER;
+          vi.mocked(projectStore.list).mockReturnValue([PROJECT] as any);
+          const link = targetLink();
+          const id = `git-fence-${scope}-${change}-${++nextId}`;
+          push.mockImplementationOnce(async (_cwd, fence) => {
+            if (change === 'pairing') current = { ...MEMBER, tlsCertificateFingerprint: 'replacement' };
+            if (change === 'move') vi.mocked(projectStore.list).mockReturnValue([{ ...PROJECT, path: '/moved' }] as any);
+            if (change === 'close') vi.mocked(projectStore.list).mockReturnValue([] as any);
+            if (change === 'deadline') { link.cancel(id); await new Promise((resolve) => setTimeout(resolve, 0)); }
+            try { await fence!(); } catch (error) { refusals++; throw error; }
+            effects++;
+            return { ok: true };
+          });
+          const body = scope === 'agent' ? { agentId: 'selected', expectedWorktreePath: folder } : {};
+          const expected = refusals + 1;
+          link.send('POST', `/api/v1/projects/${PROJECT.id}/git/push`, body, id);
+          await vi.waitFor(() => expect(refusals).toBe(expected));
+          expect(effects).toBe(0);
+        }
+      } finally { await fsp.rm(folder, { recursive: true, force: true }); }
+    });
+
+    it('#4001 selected Git routes use the registered target and refuse stale selection', async () => {
+      const folder = await fsp.mkdtemp(path.join(os.tmpdir(), 'annex-selected-git-'));
+      try {
+        vi.mocked(projectStore.list).mockReturnValue([PROJECT] as any);
+        vi.mocked(agentConfigModule.listDurable).mockResolvedValue([{ id: 'selected', worktreePath: folder }] as any);
+        const worktrees = vi.spyOn(gitService, 'listWorktrees').mockResolvedValue([{ path: folder }] as any);
+        const info = vi.spyOn(gitService, 'getGitInfo').mockResolvedValue({ branch: 'selected', status: [] } as any);
+        const stage = vi.spyOn(gitService, 'stage').mockResolvedValue({ ok: true });
+        const branch = vi.spyOn(gitService, 'getBranchChanges').mockResolvedValue({ available: true, files: [] });
+        await startAndPair();
+        const { ask } = targetLink();
+        const target = { agentId: 'selected', expectedWorktreePath: folder };
+        const qs = new URLSearchParams(target);
+        expect(await ask('GET', `/api/v1/projects/${PROJECT.id}/git/info?${qs}`)).toMatchObject({ status: 200, body: { branch: 'selected' } });
+        expect(info).toHaveBeenCalledWith(folder);
+        expect(await ask('GET', `/api/v1/projects/${PROJECT.id}/git/branch-changes?${qs}&counts=true`)).toMatchObject({ status: 200 });
+        expect(branch).toHaveBeenCalledWith(folder, undefined, true);
+        expect(await ask('POST', `/api/v1/projects/${PROJECT.id}/git/stage`, { ...target, path: 'agent.txt' })).toMatchObject({ status: 200, body: { ok: true } });
+        expect(stage).toHaveBeenCalledExactlyOnceWith(folder, 'agent.txt');
+        expect(await ask('POST', `/api/v1/projects/${PROJECT.id}/git/stage`, { ...target, expectedWorktreePath: '/stale', path: 'root.txt' })).toMatchObject({ status: 409, body: { error: 'git_target_changed' } });
+        expect(stage).toHaveBeenCalledTimes(1);
+        worktrees.mockRestore(); info.mockRestore(); stage.mockRestore(); branch.mockRestore();
+      } finally { await fsp.rm(folder, { recursive: true, force: true }); }
+    });
 
     it.each([9 * 1024 * 1024, 32 * 1024 * 1024, 32 * 1024 * 1024 + 1])('GET Git diff envelope real target dispatch preserves the finite boundary at %i bytes', async (size) => {
       await startAndPair();

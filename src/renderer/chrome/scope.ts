@@ -2,6 +2,7 @@ import { useProjectStore } from '../stores/projectStore';
 import { useAgentStore } from '../stores/agentStore';
 import { useChromeStore } from './chromeStore';
 import { useChromeFlagStore } from './chromeFlag';
+import { useRemoteProjectStore, isRemoteProjectId } from '../stores/remoteProjectStore';
 import type { Agent, Project } from '../../shared/types';
 
 /**
@@ -87,4 +88,24 @@ export function useChromeScope(projectId: string | undefined | null): ChromeScop
   const projectScopeId = useChromeStore((s) => s.projectScopeId);
   if (!enabled || !projectId || projectId !== activeProjectId) return null;
   return resolveChromeScope(project, agent, projectScopeId);
+}
+
+/** Remote selections live in the remote store; never resolve their paths through local IPC. */
+export function useGitScope(projectId: string | undefined): (ChromeScope & { blocked?: boolean }) | null {
+  const local = useChromeScope(projectId);
+  const project = useRemoteProjectStore((s) => Object.values(s.satelliteProjects).flat().find((p) => p.id === projectId));
+  const activeAgentId = useAgentStore((s) => s.activeAgentId);
+  const agent = useRemoteProjectStore((s) => activeAgentId ? s.remoteAgents[activeAgentId] : undefined);
+  const projectScopeId = useChromeStore((s) => s.projectScopeId);
+  if (!projectId || !isRemoteProjectId(projectId)) return local;
+  return resolveRemoteGitScope(projectId, project, agent, activeAgentId, projectScopeId);
+}
+
+export function resolveRemoteGitScope(projectId: string, project: Project | undefined,
+  agent: Agent | undefined, activeAgentId: string | null, projectScopeId: string | null): (ChromeScope & { blocked?: boolean }) | null {
+  const blocked: ChromeScope & { blocked: true } = { kind: 'agent', projectId, agentId: activeAgentId ?? undefined, cwd: '', relativeRoot: '.', label: 'Selection unavailable', isWorktree: false, blocked: true };
+  if (!project) return blocked;
+  if (projectScopeId === projectId) return resolveChromeScope(project, undefined, projectId);
+  if (!activeAgentId || !agent || agent.projectId !== projectId) return blocked;
+  return resolveChromeScope(project, agent, null);
 }
