@@ -539,6 +539,16 @@ vi.mock('./annex-peers', () => ({
   removePeer: (fp: string) => { W.peers.delete(fp); },
   removeAllPeers: () => { W.peers.clear(); },
   unlockPairing: () => {},
+  assertPairingStoreWritable: () => {}, // Inert store boundary; real store failures have separate temp fixtures.
+  assertSavedPairingCurrent: (expected: Record<string, unknown>) => {
+    const peer = W.peers.get(String(expected.fingerprint));
+    if (!peer || Object.entries(expected).some(([key, value]) => JSON.stringify(peer[key]) !== JSON.stringify(value))) throw new Error('pairing_changed');
+  },
+  removePeerIfCurrent: (expected: Record<string, unknown>, current: () => void) => {
+    current(); const peer = W.peers.get(String(expected.fingerprint));
+    if (!peer || Object.entries(expected).some(([key, value]) => JSON.stringify(peer[key]) !== JSON.stringify(value))) return 'not-removed';
+    W.peers.delete(String(expected.fingerprint)); return 'removed';
+  },
 }));
 vi.mock('./annex-event-bus', () => ({
   setActive: () => {},
@@ -2762,8 +2772,24 @@ describe('Annex mobile contract fixtures', { timeout: TEST_TIMEOUT_MS }, () => {
     });
   }, TEST_TIMEOUT_MS);
 
-  it('session pairing revocation', async () => {
-    fixtures.set('pairing-revoke.json', { persistent: await exchange('DELETE', '/api/v1/mobile/pairing') });
+  it('reviewed and legacy pairing revocation', async () => {
+    const fingerprint = 'mobile-fixture-identity', original = W.peers.get(fingerprint)!;
+    try {
+      const review = await exchange('GET', '/api/v1/mobile/pairing');
+      expect(review.response.status).toBe(200);
+      const body = { version: 1, review: review.response.body.review };
+      const reviewed = await exchange('DELETE', '/api/v1/mobile/pairing', body);
+      expect(reviewed.response).toMatchObject({ status: 200, body: { revoked: true, pairingMode: 'persistent' } });
+      // Inert fixture restoration: a fresh request is authenticated again, but
+      // the already consumed v1 handle must never authorize another effect.
+      W.peers.set(fingerprint, original);
+      const replay = await exchange('DELETE', '/api/v1/mobile/pairing', body);
+      expect(replay.response).toMatchObject({ status: 409, body: { error: 'pairing_review_required' } });
+      const persistent = await exchange('DELETE', '/api/v1/mobile/pairing');
+      expect(persistent.response).toMatchObject({ status: 200, body: { revoked: true, pairingMode: 'persistent' } });
+      fixtures.set('pairing-revoke.json', { review, reviewed, replay, persistent,
+        note: 'Review handles are sensitive, single-use and expire after 60 seconds. A fresh GET is required before an explicit v1 retry. A new legacy bodyless request captures current pairing anew and has no durable replay identity. No extra human confirmation is required.' });
+    } finally { W.peers.set(fingerprint, original); }
   });
 
   it('context choices: each kind, current and pending, resets and the Dispatcher (#2660)', async () => {

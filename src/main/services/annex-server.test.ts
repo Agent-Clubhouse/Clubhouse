@@ -311,6 +311,9 @@ vi.mock('./annex-peers', async (importOriginal) => ({
   listPeersForDisplay: vi.fn().mockReturnValue([]),
   removePeer: vi.fn(),
   removeAllPeers: vi.fn(),
+  assertPairingStoreWritable: vi.fn(),
+  assertSavedPairingCurrent: vi.fn(),
+  removePeerIfCurrent: vi.fn().mockReturnValue('not-removed'),
   unlockPairing: vi.fn(),
   // The real rule: older entries (no role, or no pin) need pairing again.
   peerNeedsPairing: (peer: { role?: string; tlsCertificateFingerprint?: string; tlsCertificatePem?: string }) =>
@@ -497,6 +500,8 @@ function setupAgentHelperTemplateFixture() {
   agentHelperTemplateFixture.status.mockImplementation((_owner, _raw, current) => { current(); return { operation: 'fixture', state: 'settled', applied: true, persistence: 'unknown' }; });
 }
 
+import * as pairingMembership from './annex-network-membership';
+import { performance as pairingPerformance } from 'node:perf_hooks';
 
 /** Throwaway TLS credentials for the suite's server and clients (loopback only). */
 let testCredentials: { cert: string; key: string } | null = null;
@@ -1189,6 +1194,188 @@ describe('annex-server', () => {
       expect(agentSystem.spawnAgent).not.toHaveBeenCalled();
       expect(ptyManagerModule.write).not.toHaveBeenCalled();
       selected.mockRestore();
+    });
+  });
+
+  describe('P pairing recovery and self removal', () => {
+    const route = '/api/v1/annex/pairing/recovery';
+    const removeReviewed = (port: number, input: object) => request(port, 'DELETE', '/api/v1/mobile/pairing', input,
+      { 'Content-Length': String(Buffer.byteLength(JSON.stringify(input))) });
+    beforeEach(() => {
+      vi.mocked(annexTls.getCertificateFingerprint).mockReturnValue('AB:'.repeat(31) + 'AB');
+      vi.mocked(annexPeers.assertPairingStoreWritable).mockImplementation(() => {});
+      vi.mocked(annexPeers.assertSavedPairingCurrent).mockImplementation(expected => {
+        const peer = annexPeers.getPeer(expected.fingerprint);
+        if (!peer || JSON.stringify(annexPeers.trustOf(peer)) !== JSON.stringify(annexPeers.trustOf(expected as any))) throw new Error('changed');
+      });
+    });
+    it('reveals a normal expiring code only by an authenticated explicit human POST, with no status alias', async () => {
+      const { port } = await startAndPair();
+      expect((await request(port, 'GET', route)).status).toBe(404);
+      const response = await request(port, 'POST', route, { version: 1, action: 'show-code' });
+      expect(response.status).toBe(200);
+      const body = JSON.parse(response.body);
+      expect(body).toMatchObject({ outcome: 'ready', code: { version: 1, port } });
+      expect(body.code.pairingUrl.startsWith('clubhousego://pair?')).toBe(true);
+      expect(body.code.expiresAt).toBeGreaterThan(Date.now());
+      expect(annexPeers.unlockPairing).not.toHaveBeenCalled();
+      asUnpaired(); expect((await request(port, 'POST', route, { version: 1, action: 'show-code' })).status).toBe(401);
+    });
+    it('refuses blocked store and unknown authority fields without issuing a new code', async () => {
+      const { port } = await startAndPair(), pin = annexServer.getStatus().pin;
+      expect((await request(port, 'POST', route, { version: 1, action: 'show-code', fingerprint: 'other' })).status).toBe(400);
+      vi.mocked(annexPeers.assertPairingStoreWritable).mockImplementation(() => { throw new Error('blocked'); });
+      const response = await request(port, 'POST', route, { version: 1, action: 'allow-pairing' });
+      expect(JSON.parse(response.body)).toEqual({ outcome: 'refused', reason: 'unavailable' });
+      expect(annexServer.getStatus().pin).toBe(pin); expect(annexPeers.unlockPairing).not.toHaveBeenCalled();
+    });
+    it('keeps actual paused pairing locked until the explicit Allow action', async () => {
+      const { port } = await startAndPair();
+      vi.mocked(annexIdentity.computeFingerprint).mockReturnValue(TEST_CONTROLLER.fingerprint);
+      vi.mocked(annexTls.extractPeerCertificateDer).mockReturnValue(Buffer.from('inert presented certificate'));
+      const publicKey = nodeCrypto.generateKeyPairSync('ed25519').publicKey.export({ format: 'der', type: 'spki' }).toString('base64');
+      const wrong = annexServer.getStatus().pin === '000000' ? '111111' : '000000';
+      for (let index = 0; index < 10; index++) await request(port, 'POST', '/pair', { publicKey, pin: wrong });
+      expect(annexServer.getStatus().pairingPaused).toBe(true);
+      const refused = await request(port, 'POST', route, { version: 1, action: 'show-code' });
+      expect(JSON.parse(refused.body)).toEqual({ outcome: 'refused', reason: 'paused' });
+      expect(annexPeers.unlockPairing).not.toHaveBeenCalled();
+      expect((await request(port, 'POST', route, { version: 1, action: 'allow-pairing' })).status).toBe(200);
+      expect(annexPeers.unlockPairing).toHaveBeenCalledTimes(1); expect(annexServer.getStatus().pairingPaused).toBe(false);
+    });
+    it('drops issued secret bytes when original pairing retires before final serialization', async () => {
+      const { port } = await startAndPair();
+      const cert = 'AB:'.repeat(31) + 'AB'; let reads = 0;
+      vi.mocked(annexTls.getCertificateFingerprint).mockImplementation(() => {
+        if (++reads === 2) vi.mocked(annexPeers.getPeer).mockReturnValue({ ...TEST_CONTROLLER, pairingId: 'replacement' });
+        return cert;
+      });
+      const response = await request(port, 'POST', route, { version: 1, action: 'show-code' });
+      expect(response.status).toBe(409); expect(response.body).not.toContain('clubhousego:'); expect(response.body).not.toContain('pairingUrl');
+    });
+    it('preserves bodyless legacy persistent self-removal in the same original lifetime', async () => {
+      const { port } = await startAndPair();
+      const peer = { ...TEST_CONTROLLER, kind: 'phone' as const, pairingId: 'original' };
+      vi.mocked(annexPeers.getPeer).mockReturnValue(peer);
+      vi.mocked(annexPeers.removePeerIfCurrent).mockImplementation((expected, current) => {
+        current(); expect(expected.fingerprint).toBe(peer.fingerprint); expect(expected.pairingId).toBe('original');
+        vi.mocked(annexPeers.getPeer).mockReturnValue(undefined); return 'removed';
+      });
+      const response = await request(port, 'DELETE', '/api/v1/mobile/pairing');
+      expect(response.status).toBe(200); expect(JSON.parse(response.body)).toMatchObject({ revoked: true, pairingMode: 'persistent' });
+      expect(annexPeers.removePeer).not.toHaveBeenCalled(); expect(annexPeers.removePeerIfCurrent).toHaveBeenCalledTimes(1);
+    });
+    it('records legacy member partial announcement without removing a replacement pairing', async () => {
+      const { port } = await startAndPair();
+      const peer = { ...TEST_CONTROLLER, role: 'member' as const, kind: 'phone' as const, pairingId: 'original' };
+      vi.mocked(annexPeers.getPeer).mockReturnValue(peer);
+      vi.mocked(pairingMembership.noteLocalRemoval).mockImplementation(() => { vi.mocked(annexPeers.getPeer).mockReturnValue({ ...peer, pairingId: 'replacement' }); });
+      const response = await request(port, 'DELETE', '/api/v1/mobile/pairing');
+      expect(response.status).toBe(409); expect(JSON.parse(response.body)).toMatchObject({ outcome: 'unconfirmed', error: 'pairing_removal_unconfirmed' });
+      expect(annexPeers.removePeerIfCurrent).not.toHaveBeenCalled(); expect(pairingMembership.noteLocalRemoval).toHaveBeenCalledTimes(1);
+      expect(annexPeers.getPeer(peer.fingerprint)?.pairingId).toBe('replacement');
+    });
+    it('v1 reads issue a no-store, secret-free, single-use review and replay never repeats announcement', async () => {
+      const { port } = await startAndPair();
+      const peer = { ...TEST_CONTROLLER, kind: 'phone' as const, role: 'member' as const, pairingId: 'original' };
+      vi.mocked(annexPeers.getPeer).mockReturnValue(peer);
+      const review = JSON.parse((await request(port, 'GET', '/api/v1/mobile/pairing')).body);
+      expect(review).toEqual({ version: 1, pairingMode: 'persistent', review: expect.any(String), expiresInMs: 60_000 });
+      expect(JSON.stringify(review)).not.toContain('pin');
+      // A proven unchanged store following announcement is still partial.
+      vi.mocked(annexPeers.removePeerIfCurrent).mockReturnValue('not-removed');
+      const input = { version: 1, review: review.review };
+      expect(JSON.parse((await removeReviewed(port, input)).body).outcome).toBe('unconfirmed');
+      expect(JSON.parse((await removeReviewed(port, input)).body).error).toBe('pairing_review_required');
+      expect(pairingMembership.noteLocalRemoval).toHaveBeenCalledTimes(1);
+      expect(annexPeers.removePeerIfCurrent).toHaveBeenCalledTimes(1);
+      const fresh = JSON.parse((await request(port, 'GET', '/api/v1/mobile/pairing')).body);
+      expect(fresh.review).not.toBe(review.review);
+    });
+    it('review GET is no-store and refuses blocked saved trust without disclosing a handle', async () => {
+      const { port } = await startAndPair();
+      vi.mocked(annexPeers.getPeer).mockReturnValue({ ...TEST_CONTROLLER, kind: 'phone' });
+      const headers = await new Promise<http.IncomingHttpHeaders>((resolve, reject) => {
+        https.get({ hostname: '127.0.0.1', port, path: '/api/v1/mobile/pairing', ...suiteCredentials(), rejectUnauthorized: false, agent: false }, res => {
+          res.resume(); res.on('end', () => resolve(res.headers));
+        }).on('error', reject);
+      });
+      expect(headers['cache-control']).toBe('no-store');
+      vi.mocked(annexPeers.assertSavedPairingCurrent).mockImplementationOnce(() => { throw new Error('blocked'); });
+      expect(JSON.parse((await request(port, 'GET', '/api/v1/mobile/pairing')).body)).toEqual({ error: 'pairing_review_unavailable' });
+    });
+    it('a reviewed request cannot remove a replacement with the same certificate', async () => {
+      const { port } = await startAndPair();
+      const peer = { ...TEST_CONTROLLER, kind: 'phone' as const, pairingId: 'original' };
+      vi.mocked(annexPeers.getPeer).mockReturnValue(peer);
+      const review = JSON.parse((await request(port, 'GET', '/api/v1/mobile/pairing')).body);
+      vi.mocked(annexPeers.getPeer).mockReturnValue({ ...peer, pairingId: 'replacement' });
+      expect(JSON.parse((await removeReviewed(port, { version: 1, review: review.review })).body).error).toBe('pairing_review_required');
+      expect(annexPeers.removePeerIfCurrent).not.toHaveBeenCalled();
+    });
+    it('an expired v1 review refuses before announcement or store removal', async () => {
+      const { port } = await startAndPair();
+      vi.mocked(annexPeers.getPeer).mockReturnValue({ ...TEST_CONTROLLER, kind: 'phone' });
+      const clock = vi.spyOn(pairingPerformance, 'now').mockReturnValue(0);
+      try {
+        const review = JSON.parse((await request(port, 'GET', '/api/v1/mobile/pairing')).body);
+        clock.mockReturnValue(60_001);
+        expect(JSON.parse((await removeReviewed(port, { version: 1, review: review.review })).body).error).toBe('pairing_review_required');
+        expect(annexPeers.removePeerIfCurrent).not.toHaveBeenCalled(); expect(pairingMembership.noteLocalRemoval).not.toHaveBeenCalled();
+      } finally { clock.mockRestore(); }
+    });
+    it('a review from the previous server generation cannot authorize a new process lifetime', async () => {
+      const { port } = await startAndPair();
+      const peer = { ...TEST_CONTROLLER, kind: 'phone' as const };
+      vi.mocked(annexPeers.getPeer).mockReturnValue(peer);
+      const review = JSON.parse((await request(port, 'GET', '/api/v1/mobile/pairing')).body);
+      annexServer.stop(); const restarted = await startAndPair();
+      expect(JSON.parse((await removeReviewed(restarted.port, { version: 1, review: review.review })).body).error).toBe('pairing_review_required');
+      expect(annexPeers.removePeerIfCurrent).not.toHaveBeenCalled();
+    });
+    it.each(['empty legacy', 'v1 body'] as const)('a delayed %s retains its entry witness through body completion', async mode => {
+      const { port } = await startAndPair();
+      const peer = { ...TEST_CONTROLLER, kind: 'phone' as const, pairingId: 'original' };
+      vi.mocked(annexPeers.getPeer).mockReturnValue(peer);
+      const review = JSON.parse((await request(port, 'GET', '/api/v1/mobile/pairing')).body);
+      vi.mocked(annexPeers.assertSavedPairingCurrent).mockClear();
+      let upload!: http.ClientRequest;
+      const response = new Promise<{ status: number; body: string }>((resolve, reject) => {
+        upload = https.request({ hostname: '127.0.0.1', port, method: 'DELETE', path: '/api/v1/mobile/pairing',
+          ...suiteCredentials(), rejectUnauthorized: false, agent: false, headers: { 'Transfer-Encoding': 'chunked' } }, res => {
+          let body = ''; res.on('data', chunk => { body += chunk; }); res.on('end', () => resolve({ status: res.statusCode!, body }));
+        }); upload.on('error', reject); upload.flushHeaders();
+      });
+      await vi.waitFor(() => expect(annexPeers.assertSavedPairingCurrent).toHaveBeenCalled());
+      vi.mocked(annexPeers.getPeer).mockReturnValue({ ...peer, pairingId: 'replacement' });
+      upload.end(mode === 'v1 body' ? JSON.stringify({ version: 1, review: review.review }) : undefined);
+      expect(JSON.parse((await response).body).error).toBe('pairing_changed_reopen_required');
+      expect(annexPeers.removePeerIfCurrent).not.toHaveBeenCalled(); expect(pairingMembership.noteLocalRemoval).not.toHaveBeenCalled();
+    });
+    it('a wholly new legacy request captures the current pairing, without claiming replay identity', async () => {
+      const { port } = await startAndPair();
+      vi.mocked(annexPeers.getPeer).mockReturnValue({ ...TEST_CONTROLLER, kind: 'phone', pairingId: 'new-current-pairing' });
+      vi.mocked(annexPeers.removePeerIfCurrent).mockImplementation((expected, current) => {
+        current(); expect(expected.pairingId).toBe('new-current-pairing'); vi.mocked(annexPeers.getPeer).mockReturnValue(undefined); return 'removed';
+      });
+      expect((await request(port, 'DELETE', '/api/v1/mobile/pairing')).status).toBe(200);
+    });
+    it('removes only the effective session when the same identity has a saved shadow pairing', async () => {
+      const { port } = await startAndPair();
+      const saved = { ...TEST_CONTROLLER, kind: 'phone' as const, pairingId: 'saved-shadow' };
+      vi.mocked(annexPeers.getPeer).mockReturnValue(saved);
+      vi.mocked(annexIdentity.computeFingerprint).mockReturnValue(saved.fingerprint);
+      vi.mocked(annexTls.extractPeerCertificateDer).mockReturnValue(Buffer.from('inert presented certificate'));
+      const publicKey = nodeCrypto.generateKeyPairSync('ed25519').publicKey.export({ format: 'der', type: 'spki' }).toString('base64');
+      expect((await request(port, 'POST', '/pair', { publicKey, pin: annexServer.getStatus().pin, icon: 'phone', pairingMode: 'session' })).status).toBe(200);
+      expect(annexServer.sessionOnlyPeers()).toHaveLength(1);
+      const review = JSON.parse((await request(port, 'GET', '/api/v1/mobile/pairing')).body);
+      expect(review.pairingMode).toBe('session');
+      const response = await request(port, 'DELETE', '/api/v1/mobile/pairing');
+      expect(JSON.parse(response.body)).toMatchObject({ revoked: true, pairingMode: 'session' });
+      expect(annexServer.sessionOnlyPeers()).toHaveLength(0); expect(annexPeers.getPeer(saved.fingerprint)).toBe(saved);
+      expect(JSON.parse((await removeReviewed(port, { version: 1, review: review.review })).body).error).toBe('pairing_review_required');
+      expect(annexPeers.removePeerIfCurrent).not.toHaveBeenCalled(); expect(pairingMembership.noteLocalRemoval).not.toHaveBeenCalled();
     });
   });
 
@@ -4979,7 +5166,9 @@ describe('annex-server', () => {
       // A paired phone learns the routes it can use (pairingHosts orders LAN before Tailscale);
       // this server is bound to loopback, so that is its only one.
       expect(capability.body.routes).toEqual({ hosts: ['127.0.0.1'], port: status.port });
-      expect((await secureRequest('DELETE', '/api/v1/mobile/pairing', undefined)).status).toBe(409);
+      // Reading a removal review leaves this phone paired for the command
+      // assertions below. Actual legacy/reviewed removal is covered separately.
+      expect(await secureRequest('GET', '/api/v1/mobile/pairing', undefined)).toMatchObject({ status: 200, body: { pairingMode: 'persistent', version: 1 } });
       expect(peers.has('mobile-test-identity')).toBe(true);
       const input = { version: 1, epoch: capability.body.epoch, commandId: 'tls-command', type: 'agent.spawn', projectId: 'test-project', prompt: 'hello' };
       vi.mocked(projectStore.list).mockReturnValue([{ id: 'test-project', name: 'Test', path: '/test/project' }] as any);
@@ -12161,6 +12350,59 @@ describe('annex-server', () => {
       return { ws, ask, send, cancel };
     }
 
+    describe('P recovery control privacy', () => {
+      const path = '/api/v1/annex/pairing/recovery';
+      beforeEach(() => {
+        vi.mocked(annexTls.getCertificateFingerprint).mockReturnValue('AB:'.repeat(31) + 'AB');
+        vi.mocked(annexPeers.assertPairingStoreWritable).mockImplementation(() => {});
+      });
+      it('classifies exactly the route accepted by the shared router, never unrelated routes', async () => {
+        await startAndPair(); const link = targetLink();
+        for (const spelling of [path + '/', path + '?x=1', path.replace('recovery', '%72ecovery'), path.toUpperCase()]) {
+          expect(annexServer.resolveAnnexHttpRoute('POST', spelling)).toBeUndefined();
+          expect((await link.ask('POST', spelling, { version: 1, action: 'allow-pairing' })).status).toBe(404);
+        }
+        expect(annexServer.resolveAnnexHttpRoute('POST', path)?.responseClass).toBe('pairing-recovery');
+        expect(annexServer.resolveAnnexHttpRoute('GET', path)).toBeUndefined();
+        expect(annexServer.resolveAnnexHttpRoute('POST', '/api/v1/mobile/commands')?.responseClass).toBeUndefined();
+        expect(annexPeers.unlockPairing).not.toHaveBeenCalled();
+      });
+      it('delivers a code once; later duplicate has no body and cannot issue again', async () => {
+        await startAndPair(); const link = targetLink(), id = 'p-original-' + ++nextId;
+        const first = await link.ask('POST', path, { version: 1, action: 'allow-pairing' }, id);
+        expect(first.status).toBe(200); expect(first.body.code.pairingUrl).toContain('clubhousego://pair?');
+        expect(first.headers?.['cache-control']).toBe('no-store');
+        expect(await link.ask('POST', path, { version: 1, action: 'allow-pairing' }, id)).toEqual({ error: 'replay_unavailable' });
+        expect(annexPeers.unlockPairing).toHaveBeenCalledTimes(1);
+      });
+      it('same-certificate renewal after handler completion retires original publication, concurrent and later replay', async () => {
+        const { port } = await startAndPair(); const link = targetLink(), id = 'p-renewal-' + ++nextId;
+        const route = annexServer.resolveAnnexHttpRoute('POST', path)!, original = route.handler;
+        let release!: () => void, completed = false;
+        vi.spyOn(route, 'handler').mockImplementation(async (...args) => {
+          await original(...args); completed = true; await new Promise<void>(resolve => { release = resolve; });
+        });
+        link.send('POST', path, { version: 1, action: 'allow-pairing' }, id);
+        await vi.waitFor(() => expect(completed).toBe(true));
+        expect(await link.ask('POST', path, { version: 1, action: 'allow-pairing' }, id)).toEqual({ error: 'replay_unavailable' });
+        vi.mocked(annexIdentity.computeFingerprint).mockReturnValue(MEMBER.fingerprint);
+        vi.mocked(annexTls.extractPeerCertificateDer).mockReturnValue(Buffer.from('inert presented certificate'));
+        const publicKey = nodeCrypto.generateKeyPairSync('ed25519').publicKey.export({ format: 'der', type: 'spki' }).toString('base64');
+        expect((await request(port, 'POST', '/pair', { publicKey, pin: annexServer.getStatus().pin })).status).toBe(200);
+        // Mock store deliberately returns the identical original record: the effective nonce must carry retirement.
+        expect(annexPeers.getPeer(MEMBER.fingerprint)).toBe(MEMBER);
+        release();
+        await vi.waitFor(() => expect(link.ws.sent.filter(m => m.id === id)).toHaveLength(2));
+        expect(link.ws.sent.filter(m => m.id === id).map(m => m.code)).toEqual(['replay_unavailable', 'authorization_revoked']);
+        expect(JSON.stringify(link.ws.sent)).not.toContain('clubhousego:');
+        expect(await link.ask('POST', path, { version: 1, action: 'allow-pairing' }, id)).toEqual({ error: 'replay_unavailable' });
+        expect(annexPeers.unlockPairing).toHaveBeenCalledTimes(1);
+        route.handler = original;
+        expect((await link.ask('POST', path, { version: 1, action: 'allow-pairing' })).status).toBe(200);
+        expect(annexPeers.unlockPairing).toHaveBeenCalledTimes(2);
+      });
+    });
+
     it.each([
       ['root', 'unchanged'], ['agent', 'unchanged'], ['root', 're-pair'], ['agent', 'remove'],
       ['agent', 'project-cycle'], ['root', 'expired'], ['root', 'link-closed'],
@@ -12557,10 +12799,11 @@ describe('annex-server', () => {
 
     it('never reaches pairing: removing a pairing, /pair and unknown paths answer not_found', async () => {
       const { port } = await startAndPair();
-      // Directly, the same desktop is told it can't remove its lasting pairing this way.
-      expect((await request(port, 'DELETE', '/api/v1/mobile/pairing')).status).toBe(409);
+      // Direct controllers can review their own pairing; the reverse route cannot.
+      expect((await request(port, 'GET', '/api/v1/mobile/pairing')).status).toBe(200);
       const { ask } = targetLink();
       expect(await ask('DELETE', '/api/v1/mobile/pairing')).toMatchObject({ status: 404, body: { error: 'not_found' } });
+      expect(await ask('GET', '/api/v1/mobile/pairing')).toMatchObject({ status: 404, body: { error: 'not_found' } });
       expect(await ask('POST', '/pair', { pin: '123456' })).toMatchObject({ status: 404, body: { error: 'not_found' } });
       expect(await ask('GET', '/api/v1/nothing-here')).toMatchObject({ status: 404, body: { error: 'not_found' } });
       expect(annexPeers.removePeer).not.toHaveBeenCalled();

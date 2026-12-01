@@ -1047,6 +1047,8 @@ export const ATTR = {
     'GET /api/v1/mobile/canvas',
     'GET /api/v1/mobile/canvas/:id',
     'DELETE /api/v1/mobile/pairing',
+    'GET /api/v1/mobile/pairing',
+    'POST /api/v1/annex/pairing/recovery',
     'GET /api/v1/mobile/agents/state',
     'GET /api/v1/mobile/agents/:id/chat',
     'GET /api/v1/mobile/agents/:id/chat/sessions',

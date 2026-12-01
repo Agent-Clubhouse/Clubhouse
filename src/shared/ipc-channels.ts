@@ -624,6 +624,7 @@ export const IPC = {
     AGENT_HELPER_TEMPLATE: 'annex-client:agent-helper-template',
     STARTUP_STATUS: 'annex-client:startup-status',
     SOUND_PACK_IMPORTS: 'annex-client:sound-pack-imports',
+    PAIRING_RECOVERY: 'annex-client:pairing-recovery',
   },
   GROUP_PROJECT: {
     CREATE: 'group-project:create',

@@ -29,6 +29,7 @@ vi.mock('../services/annex-client', () => ({
   requestSoundPackImportCapabilities: vi.fn(async () => ({ supported: true })), requestSoundPackImportCatalog: vi.fn(async () => ({ packs: [] })),
   reviewSoundPackImport: vi.fn(async () => ({ operation: 'inert' })), submitSoundPackImport: vi.fn(async () => ({ state: 'pending' })),
   requestSoundPackImportOutcome: vi.fn(async () => ({ state: 'completed' })),
+  requestPairingRecovery: vi.fn(),
   requestActionsCatalog: vi.fn(async () => ({ actions: [] })), requestActionsHistory: vi.fn(async () => []),
   requestActionsAdmission: vi.fn(async () => ({ operation: 'fixture', admission: 'inert-host-admission' })),
   submitActionsIntent: vi.fn(async () => ({ state: 'completed' })), requestActionsOutcome: vi.fn(async () => ({ state: 'completed' })),
@@ -634,6 +635,23 @@ describe('annex-client-handlers', () => {
     await expect(handler({ sender, senderFrame: sender.mainFrame }, 'host')).rejects.toThrow('startup_human_window_required');
     expect(startupProbe).not.toHaveBeenCalled();
   });
+
+  it('pairing recovery requires the original human frame and discards late secrets on window retirement', async () => {
+    const sender = Object.assign(new EventEmitter(), { mainFrame: {} });
+    vi.mocked(BrowserWindow.fromWebContents).mockReturnValue({ isDestroyed: () => false } as never);
+    const handler = handlers.get(IPC.ANNEX_CLIENT.PAIRING_RECOVERY)!;
+    await expect(handler({ sender, senderFrame: {} }, 'host', { version: 1, action: 'show-code' })).rejects.toThrow('pairing_recovery_human_window_required');
+    let release!: () => void; let signal!: AbortSignal;
+    vi.mocked(annexClient.requestPairingRecovery).mockImplementationOnce(async (_host, _request, value) => {
+      signal = value!; await new Promise<void>(resolve => { release = resolve; }); return { outcome: 'unconfirmed' };
+    });
+    const pending = handler({ sender, senderFrame: sender.mainFrame }, 'host', { version: 1, action: 'show-code' });
+    const rejected = expect(pending).rejects.toThrow('pairing_recovery_human_window_required');
+    await vi.waitFor(() => expect(release).toBeTypeOf('function'));
+    sender.emit('destroyed'); expect(signal.aborted).toBe(true); release(); await rejected;
+    expect(sender.listenerCount('destroyed')).toBe(0); expect(sender.listenerCount('did-start-navigation')).toBe(0);
+  });
+
 });
 
 
