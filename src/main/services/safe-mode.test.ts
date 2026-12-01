@@ -378,6 +378,11 @@ describe('safe-mode', () => {
 
 
 describe('asynchronous local safe-mode choice', () => {
+  it('never enters the synchronous dialog from the asynchronous no-loop path', async () => {
+    vi.mocked(fs.readFileSync).mockReturnValueOnce(JSON.stringify({ attempt: 1 })).mockReturnValue(JSON.stringify({ attempt: 3 }));
+    expect(await handleSafeModeStartupAsync(() => {}, new AbortController().signal)).toBe(false);
+    expect(dialog.showMessageBox).not.toHaveBeenCalled(); expect(dialog.showMessageBoxSync).not.toHaveBeenCalled();
+  });
   it.each([0, 1])('commits only the real local response %s after authority recheck', async response => {
     let finish!: (value: Electron.MessageBoxReturnValue) => void;
     vi.mocked(fs.readFileSync).mockReturnValue(JSON.stringify({ attempt: 2, lastEnabledPlugins: ['fixture-plugin'] }));

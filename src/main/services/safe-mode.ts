@@ -86,9 +86,8 @@ let safeModeActive = false;
 export async function handleSafeModeStartupAsync(assertCurrent: () => void, signal: AbortSignal): Promise<boolean> {
   assertCurrent();
   const marker = readMarker();
-  if (!marker || marker.attempt < 2 || process.argv.includes('--safe-mode')) {
-    return handleSafeModeStartup();
-  }
+  if (process.argv.includes('--safe-mode')) return handleSafeModeStartup(true);
+  if (!marker || marker.attempt < 2) { safeModeActive = false; return false; }
   const response = await dialog.showMessageBox({
     type: 'warning', title: 'Clubhouse — Safe Mode',
     message: 'Clubhouse failed to start properly on the last attempt.',
