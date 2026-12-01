@@ -70,7 +70,7 @@ export async function switchDurableAgentRuntime(project: Project, agentId: strin
     if (originalProvider && originalProvider !== provider.id) return fail('provider_changed', 'The saved CLI differs from the running CLI. Check Settings before switching.');
     const target = resolveRuntimeMode(provider.id, mode);
     if (mode === 'chat' && (!isChatEnabled() || !resolveChatDriver(provider.id, target.driver))) return fail('chat_unavailable', 'Chat is not available for this CLI on the host.');
-    if (currentMode(agentId) === mode) return { version: 1, agentId, runtime: mode, resumed: false, sessionId: getAgentRuntime(agentId)?.getSessionId?.() ?? null };
+    if (currentMode(agentId) === mode) return { version: 1 as const, agentId, runtime: mode, resumed: false, sessionId: getAgentRuntime(agentId)?.getSessionId?.() ?? null };
     const captureBefore = sessionCaptureOutcome(agentId);
     let nativeBeforeStop: string | undefined;
     const assertSessionReady = () => {
@@ -125,7 +125,7 @@ export async function switchDurableAgentRuntime(project: Project, agentId: strin
     assertAuthorized();
     const started = identity(agentId);
     if (!isAgentRunning(agentId) || !started || started === original || started !== (mode === 'chat' ? createdChat : createdTerminal) || currentMode(agentId) !== mode) return fail('runtime_not_started', 'The requested runtime did not start. Check the host before trying again.');
-    return { version: 1, agentId, runtime: mode, resumed: true, sessionId: getAgentRuntime(agentId)?.getSessionId?.() ?? null };
+    return { version: 1 as const, agentId, runtime: mode, resumed: true, sessionId: getAgentRuntime(agentId)?.getSessionId?.() ?? null };
   }).catch((error: unknown) => {
     const details = runtimeSwitchErrorDetails(error);
     if (details) throw new RuntimeSwitchError(details.code, details.message, details.status);
