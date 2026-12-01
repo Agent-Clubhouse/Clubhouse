@@ -4782,18 +4782,27 @@ async function handleAgentActionsCatalogRoute(ctx: AnnexRouteContext): Promise<v
   if (ctx.requireMtls()) return;
   const machine = agentCallPeer(ctx);
   if (!machine) { sendJson(ctx.res, 403, { error: 'not_a_computer' }); return; }
+  const originalPublication = ctx.assertRecoveryCurrent;
   const server = tlsServer, generation = serverGeneration, principal = { ...ctx.principal };
   const pairing = humanPairings.capture(principal.fingerprint), publication = agentCalls.captureControllerPublication(machine);
-  const current = () => {
+  const operationCurrent = () => {
     if (!server || tlsServer !== server || serverGeneration !== generation || !pairing.current() || !publication.current()
-      || !stillAuthorized(principal, authorizerDeps) || !ctx.reauthorize().ok || agentCallPeer(ctx) !== machine
-      || ctx.req.aborted || ctx.res.destroyed || ctx.req.socket?.destroyed || !reverseRequestLive(ctx.req)) throw new Error('actions_read_retired');
+      || !stillAuthorized(principal, authorizerDeps) || !ctx.reauthorize().ok || agentCallPeer(ctx) !== machine) throw new Error('actions_read_retired');
   };
+  const current = () => {
+    originalPublication?.(); operationCurrent();
+    if (ctx.req.aborted || ctx.res.destroyed || ctx.req.socket?.destroyed || !reverseRequestLive(ctx.req)) throw new Error('actions_request_retired');
+  };
+  ctx.assertRecoveryCurrent = current;
   const params = new URL(ctx.url, 'https://localhost').searchParams, fields = ['callerId', 'sender', 'receiver'];
+  const hasFollowUp = params.has('operationId') || params.has('requestId');
+  if (hasFollowUp) fields.push('operationId', 'requestId');
   if (params.size !== fields.length || fields.some(key => params.getAll(key).length !== 1)) { sendJson(ctx.res, 400, { error: 'invalid_read' }); return; }
   try {
     current();
-    const read = await agentCalls.receiveActionsCatalog(machine, { callerId: params.get('callerId'), epoch: { sender: params.get('sender'), receiver: params.get('receiver') } }, current);
+    const read = await agentCalls.receiveActionsCatalog(machine, { callerId: params.get('callerId'), epoch: { sender: params.get('sender'), receiver: params.get('receiver') },
+      ...(hasFollowUp && { followUp: { operationId: params.get('operationId'), requestId: params.get('requestId') } }) }, current, operationCurrent);
+    ctx.assertRecoveryCurrent = () => { current(); if ('result' in read) read.assertCurrent(); };
     current(); if ('result' in read) read.assertCurrent();
     const body = JSON.stringify('result' in read ? { result: read.result } : { error: read.error, message: read.message });
     if (Buffer.byteLength(body) > agentCalls.AGENT_CALL_MAX_BYTES) { sendJson(ctx.res, 503, { error: 'read_too_large' }); return; }

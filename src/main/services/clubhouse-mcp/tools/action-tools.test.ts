@@ -140,6 +140,7 @@ vi.mock('../../actions', async () => {
 });
 
 import * as actions from '../../actions';
+import * as remoteActionReads from '../../annex-agent-calls';
 import { readActionCatalogForReader } from './action-reader';
 import { ACTION_TOOL_PERMISSIONS, actionScope, registerActionTools } from './action-tools';
 import { callTool, getScopedToolList, isGlobalTool, _resetForTesting } from '../tool-registry';
@@ -202,6 +203,34 @@ describe('action tools', () => {
     seed('by-dispatcher', { kind: 'dispatcher' });
     seed('hidden', { kind: 'app' });
     registerActionTools();
+  });
+
+  it.each(['unchanged', 'nonce', 'grant'] as const)('dispatches list_actions to the selected host with fresh native caller checks: %s', async change => {
+    agentRegistry.register('agent-a', { projectPath: 'web-root', orchestrator: 'claude-code', runtime: 'pty' });
+    const forward = vi.spyOn(remoteActionReads, 'forwardActionsRead').mockImplementationOnce(async (caller, machine, authorize) => {
+      expect(caller).toBe('agent-a'); expect(machine).toBe('Studio'); expect(authorize()).toBe(true);
+      if (change === 'nonce') agentRegistry.get('agent-a')!.nonce = 'replacement';
+      if (change === 'grant') vi.spyOn(agentGrantsStore, 'getAgentGrantChanges').mockReturnValue({ changes: [{ action: 'action.read', target: { kind: 'app' }, mode: 'off' }] });
+      expect(authorize()).toBe(change === 'unchanged'); return { content: [{ type: 'text', text: 'selected host result' }] };
+    });
+    const result = await callTool('agent-a', 'list_actions', { machine: 'Studio' });
+    expect(result.content[0].text).toBe('selected host result'); expect(forward).toHaveBeenCalledOnce();
+    agentRegistry.untrack('agent-a');
+  });
+  it.each(['unknown', 'spent', 'wrong-owner', 'stale'] as const)('refuses an unavailable %s Actions handle before local Ask or recipient transport', async requestId => {
+    _resetGrantRequestsForTesting();
+    vi.spyOn(agentGrantsStore, 'getAgentGrantChanges').mockReturnValue({ changes: [{ action: 'action.read', target: { kind: 'app' }, mode: 'ask' }] });
+    const forward = vi.spyOn(remoteActionReads, 'forwardActionsRead');
+    expect((await callTool('agent-a', 'list_actions', { machine: 'Studio', operationId: 'original', requestId })).isError).toBe(true);
+    expect(forward).not.toHaveBeenCalled(); expect(listGrantRequests()).toEqual([]);
+  });
+  it('keeps a live Actions follow-up behind the fresh local action.read grant', async () => {
+    _resetGrantRequestsForTesting();
+    vi.spyOn(remoteActionReads, 'canContinueActionsRead').mockReturnValue(true);
+    vi.spyOn(agentGrantsStore, 'getAgentGrantChanges').mockReturnValue({ changes: [{ action: 'action.read', target: { kind: 'app' }, mode: 'off' }] });
+    const forward = vi.spyOn(remoteActionReads, 'forwardActionsRead');
+    expect((await callTool('agent-a', 'list_actions', { machine: 'Studio', operationId: 'original', requestId: 'pending' })).isError).toBe(true);
+    expect(forward).not.toHaveBeenCalled(); expect(listGrantRequests()).toEqual([]);
   });
 
   it('projects native rows and lastRun for the exact foreign address, without local or Dispatcher reader fallback', () => {

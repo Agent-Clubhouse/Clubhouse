@@ -880,8 +880,9 @@ describe('annex-server', () => {
       const grants = await import('./agent-grants-store');
       const projection = await import('./clubhouse-mcp/tools/action-reader');
       const owner = await import('./annex-actions-read');
+      vi.mocked(annexIdentity.getIdentity).mockReturnValue({ publicKey: 'fixture', privateKey: 'fixture', fingerprint: Array(16).fill('cd').join(':'), createdAt: '2026-01-01' });
       let peer = { ...TEST_CONTROLLER, fingerprint: machine, role: 'member' as const, kind: 'desktop' as const, pairingId: 'actions-source' };
-      let mode: 'allow' | 'off' = 'allow', release: (() => void) | undefined;
+      let mode: 'allow' | 'off' | 'ask' = 'allow', release: (() => void) | undefined;
       vi.mocked(annexPeers.getPeer).mockImplementation(fp => fp === machine ? peer : undefined);
       vi.mocked(annexPeers.listPeers).mockImplementation(() => [peer]);
       vi.mocked(annexTls.extractPeerFingerprint).mockReturnValue(machine);
@@ -892,11 +893,11 @@ describe('annex-server', () => {
       let wait = false; let file: import('./annex-delivery-store').DeliveryFile = { version: 1, inbox: [], outbox: [], deliveries: [] };
       const stop = agentCalls.startAgentCalls({ transport: { connected: () => false, post: async () => { throw new Error('no mutation'); }, supportsDurableDelivery: async () => false, machineName: () => 'fixture', onConnected: () => () => {} },
         runTool: async () => { throw new Error('no input'); }, describeLocalAgent: async () => undefined,
-        actionsReader: async current => { const result = await owner.readActionsForRemoteCaller(current); if (wait) { wait = false; await new Promise<void>(resolve => { release = resolve; }); } return result; },
+        actionsReader: async (current, context) => { const result = await owner.readActionsForRemoteCaller(current, context); if (wait) { wait = false; await new Promise<void>(resolve => { release = resolve; }); } return result; },
         deliveryStore: { get: () => structuredClone(file), update: async mutate => { const next = structuredClone(file); mutate(next); file = next; }, clearForTesting: async () => {} } });
       const { port } = await startAndPair();
       const query = '/api/v1/network/agent-actions-catalog?' + new URLSearchParams({ callerId: 'reader', sender: 'actions-source', receiver: 'actions-recipient' });
-      return { port, query, read, stop, hold: () => { wait = true; }, released: () => release, deny: () => { mode = 'off'; }, retire: () => { peer = { ...peer, pairingId: 'replacement' }; } };
+      return { port, query, read, stop, hold: () => { wait = true; }, released: () => release, deny: () => { mode = 'off'; }, ask: () => { mode = 'ask'; }, retire: () => { peer = { ...peer, pairingId: 'replacement' }; } };
     }
     it('reads under the foreign app grant, never the human catalog, and refuses retired policy', async () => {
       const f = await fixture();
@@ -908,6 +909,22 @@ describe('annex-server', () => {
         f.deny(); const next = await request(f.port, 'GET', f.query);
         expect(next.body).not.toContain('PRIVATE-ACTION'); expect(JSON.parse(next.body).result.isError).toBe(true);
       } finally { f.stop(); }
+    });
+    it('continues exactly one original Ask through a fresh HTTP read, exposing no rows or new queue on consumed replay', async () => {
+      const f = await fixture(); const grants = await import('./grant-requests'); grants._resetGrantRequestsForTesting();
+      try {
+        f.ask(); const first = await request(f.port, 'GET', f.query);
+        expect(first.status).toBe(200); expect(first.body).not.toContain('PRIVATE-ACTION');
+        const pending = JSON.parse(JSON.parse(first.body).result.content[0].text).access.approvals[0];
+        expect(grants.listGrantRequests()).toHaveLength(1); expect(f.read).not.toHaveBeenCalled();
+        expect(grants.takeGrantRequest(pending.requestId, true)).not.toBeNull(); // inert queue answer, no IPC or policy mutation
+        const query = f.query + '&' + new URLSearchParams({ operationId: pending.operationId, requestId: pending.requestId });
+        const next = await request(f.port, 'GET', query);
+        expect(next.status).toBe(200); expect(next.body).toContain('PRIVATE-ACTION');
+        const spent = await request(f.port, 'GET', query);
+        expect(spent.body).not.toContain('PRIVATE-ACTION'); expect(JSON.parse(spent.body).result.isError).toBe(true);
+        expect(grants.listGrantRequests()).toEqual([]);
+      } finally { f.stop(); grants._resetGrantRequestsForTesting(); }
     });
     it('cancels the actual TLS read after private projection with no private response', async () => {
       const f = await fixture();
