@@ -3,7 +3,7 @@ import * as syncFs from 'node:fs';
 import * as path from 'node:path';
 import { constants, type Stats } from 'node:fs';
 import { createHash } from 'node:crypto';
-import { TERMINAL_FILE_DROP_LIMITS as LIMIT, type TerminalDropManifest } from '../../shared/terminal-file-drop';
+import { TERMINAL_FILE_DROP_LIMITS as LIMIT, hasTerminalDropControl, type TerminalDropManifest } from '../../shared/terminal-file-drop';
 import { TerminalDropError, type TerminalDropStage, type TerminalDropStore } from './terminal-file-drop';
 
 export type TerminalDropShell = 'posix' | 'powershell' | 'cmd';
@@ -16,7 +16,7 @@ const META = '.retention.json';
 /** Generated paths only; never dropped names, terminal controls, or a submit character. */
 export function terminalDropPathText(paths: string[], shell: TerminalDropShell): string {
   const quoted = paths.map(p => {
-    if (!p || /[\x00-\x1f\x7f-\x9f]/.test(p)) return fail('terminal_drop_unsafe_host_path');
+    if (!p || hasTerminalDropControl(p)) return fail('terminal_drop_unsafe_host_path');
     if (shell === 'posix') return `'${p.replace(/'/g, `'\\''`)}'`;
     if (shell === 'powershell') return `'${p.replace(/'/g, "''")}'`;
     // cmd expands percent/delayed variables even in quotes. Do not turn a path into syntax.

@@ -10,3 +10,7 @@ export interface TerminalDropAdmission { version: 1; operation: string; admissio
 export type TerminalDropState = 'receiving' | 'inserted' | 'refused' | 'unknown';
 export interface TerminalDropReceipt { version: 1; operation: string; state: TerminalDropState; files: number; error?: string }
 export interface TerminalDropChunk extends TerminalDropAdmission { index: number; offset: number; data: string }
+
+export function hasTerminalDropControl(value: string): boolean {
+  return Array.from(value).some(char => { const code = char.charCodeAt(0); return code < 32 || code >= 127 && code <= 159; });
+}
