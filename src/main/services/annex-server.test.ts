@@ -4057,6 +4057,7 @@ describe('annex-server', () => {
         const route = '/api/v1/mobile/agents/direct-quick/chat' + (mode === 'historical-session' ? '?sessionId=unrelated-session' : '');
         const response = await request(port, 'GET', route);
         expect(response.status).toBe(mode === 'same' ? 200 : mode === 'phone' || mode === 'historical-session' ? 404 : mode === 'revoked-during-read' ? 403 : mode === 'replaced-during-read' || mode === 'removed-during-read' ? 409 : 500);
+        if (mode === 'phone') expect(JSON.parse(response.body)).toEqual({ error: 'agent_not_found' });
         if (mode === 'same') {
           expect(JSON.parse(response.body)).toMatchObject({ sessionId: 's', displayRunId: 'direct-display', readOnly: false });
           expect(JSON.parse(response.body).historyBinding).toBeUndefined();
@@ -4066,6 +4067,8 @@ describe('annex-server', () => {
           expect(annexServer._testing.trackedQuickAgents.has('direct-quick')).toBe(false);
           const caps = await request(port, 'GET', '/api/v1/mobile/capabilities');
           const command = await request(port, 'POST', '/api/v1/mobile/commands', { version: 1, epoch: JSON.parse(caps.body).epoch, commandId: 'direct-read-is-not-write', type: 'chat.send', agentId: 'direct-quick', sessionId: 's', text: 'must not send' });
+          expect(command.status).toBe(404);
+          expect(JSON.parse(command.body)).toMatchObject({ commandId: 'direct-read-is-not-write', status: 'rejected', error: { code: 'agent_not_found' } });
           expect(command.body).toContain('agent_not_found');
           for (const method of ['POST', 'PUT', 'PATCH', 'DELETE']) expect((await request(port, method, route)).status).toBe(404);
         } else expect(response.body).not.toContain('direct-display');

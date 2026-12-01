@@ -620,10 +620,9 @@ const trackedQuickAgents = new Map<string, TrackedQuickAgent>();
 const localQuickRuns = new Map<string, { run: QuickAgentRun; projectId: string; current(): boolean }>();
 const localQuickProjectIds = new WeakMap<QuickAgentRun, string>();
 
-async function readLocalQuickProjects() {
-  if (!localQuickRuns.size && ![...knownQuickAgents().values()].some((run) => run.owner.kind === 'user' && run.finishedAt === undefined)) return [];
-  const inventory = await projectStore.peekProjectsChecked({ strict: true });
-  return inventory.readable ? inventory.projects : [];
+function readLocalQuickProjects(): Promise<Awaited<ReturnType<typeof projectStore.list>>> | undefined {
+  if (!localQuickRuns.size && ![...knownQuickAgents().values()].some((run) => run.owner.kind === 'user' && run.finishedAt === undefined)) return undefined;
+  return projectStore.peekProjectsChecked({ strict: true }).then((inventory) => inventory.readable ? inventory.projects : []);
 }
 
 function reconcileLocalQuickAgents(projects: Awaited<ReturnType<typeof projectStore.list>>): void {
@@ -1329,7 +1328,8 @@ type SnapshotSources = Awaited<ReturnType<typeof readSnapshotSourcesData>>;
 /** Everything that needs awaiting. Live state comes after, in assembleSnapshot. */
 async function readSnapshotSourcesData() {
   // Sample before list(), which may recover a corrupt primary from a backup.
-  const localQuickProjects = await readLocalQuickProjects();
+  const localRead = readLocalQuickProjects();
+  const localQuickProjects = localRead ? await localRead : [];
   const projects = await projectStore.list();
   try { await hydrateProjectLinks(); }
   catch (error) { // telemetry-exempt: optional link state must not prevent the phone catalog from loading
@@ -2129,8 +2129,8 @@ async function findProjectById(projectId: string) {
   return projects.find((p) => p.id === projectId);
 }
 
-async function findAgentAcrossProjects(agentId: string): Promise<{ config: Awaited<ReturnType<typeof agentConfig.listDurable>>[number]; project: Awaited<ReturnType<typeof projectStore.list>>[number] } | null> {
-  for (const proj of await projectStore.list()) {
+async function findAgentAcrossProjects(agentId: string, projects?: Awaited<ReturnType<typeof projectStore.list>>): Promise<{ config: Awaited<ReturnType<typeof agentConfig.listDurable>>[number]; project: Awaited<ReturnType<typeof projectStore.list>>[number] } | null> {
+  for (const proj of projects ?? await projectStore.list()) {
     const durables = await agentConfig.peekDurableConfigs(proj.path);
     const agent = durables.find((d) => d.id === agentId);
     if (agent) return { config: agent, project: proj };
@@ -2145,13 +2145,16 @@ async function findAgentAcrossProjects(agentId: string): Promise<{ config: Await
 async function findMobileAgent(agentId: string): ReturnType<typeof findAgentAcrossProjects> {
   // Ordinary durable lookups do not need a second inventory read.
   const targetRun = knownQuickAgents().get(agentId);
-  const localProjects = localQuickRuns.has(agentId) || targetRun ? await readLocalQuickProjects() : undefined;
-  const durable = activeDispatcher(agentId) ?? await findAgentAcrossProjects(agentId);
+  const localRead = localQuickRuns.has(agentId) || targetRun ? readLocalQuickProjects() : undefined;
+  if (!localRead) return activeDispatcher(agentId) ?? findAgentAcrossProjects(agentId);
+  const localProjects = await localRead;
+  const projects = await projectStore.list();
+  const durable = activeDispatcher(agentId) ?? await findAgentAcrossProjects(agentId, projects);
   if (targetRun && knownQuickAgents().get(agentId) !== targetRun) {
     if (localQuickRuns.delete(agentId)) untrackQuickAgent(agentId);
     return durable;
   }
-  if (localProjects) reconcileLocalQuickAgents(localProjects);
+  reconcileLocalQuickAgents(localProjects.filter((local) => projects.some((project) => project.id === local.id && project.path === local.path)));
   return durable;
 }
 
@@ -4475,7 +4478,8 @@ async function handleMobileAgentStateRoute(ctx: AnnexRouteContext): Promise<void
       };
     };
     const agents: object[] = [];
-    const localProjects = await readLocalQuickProjects();
+    const localRead = readLocalQuickProjects();
+    const localProjects = localRead ? await localRead : [];
     const projects = await projectStore.list();
     reconcileLocalQuickAgents(localProjects.filter((local) => projects.some((project) => project.id === local.id && project.path === local.path)));
     for (const project of projects) {
