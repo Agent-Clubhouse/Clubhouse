@@ -1,3 +1,4 @@
+import { hostWindowLocation } from './host-window-location';
 /**
  * See devices and Manage devices (#3068): the Annex Network's devices, for
  * agents with a grant (by default the Dispatcher: See devices allowed, Manage
@@ -180,7 +181,7 @@ export function registerDeviceTools(): void {
       const opened = host.openAddDevice();
       appLog('core:annex', 'info', 'An agent opened Add a device', { meta: { agentId, opened } });
       return opened
-        ? text('Opened Settings > Annex Network on this computer. A person at the new device finishes the pairing there.')
+        ? text(`Requested Settings > Annex Network on host computer “${hostWindowLocation()}”. A person at that computer must use the window; a person at the new device finishes pairing. Use list_devices to inspect devices remotely.`)
         : text('Clubhouse has no window open on this computer to show it in.', true);
     },
     { grant: { actions: ['device.manage'], target: 'app' } },

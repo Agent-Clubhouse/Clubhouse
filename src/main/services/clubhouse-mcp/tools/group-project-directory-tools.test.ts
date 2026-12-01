@@ -1,3 +1,4 @@
+vi.mock('./host-window-location', () => ({ hostWindowLocation: () => 'Studio' }));
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { IPC } from '../../../../shared/ipc-channels';
 
@@ -46,6 +47,9 @@ describe('Dispatcher group project directory tools', () => {
     const tool = mocks.tools.get('open_group_project_directory')!;
     expect(tool.options).toMatchObject({ grant: { actions: ['settings.app.read'], target: 'app' } });
     expect(await tool.handler()).toMatchObject({ content: [{ text: expect.stringContaining('Dispatcher pane closes') }] });
+    const receipt = await tool.handler();
+    expect(receipt).toMatchObject({ content: [{ text: expect.stringContaining('host computer “Studio”') }] });
+    expect(receipt).toMatchObject({ content: [{ text: expect.stringContaining('get_group_project_management') }] });
     expect(mocks.send).toHaveBeenCalledWith(IPC.APP.OPEN_SETTINGS, 'group-projects');
     expect(mocks.focus).toHaveBeenCalled();
     mocks.window.mockReturnValue(undefined);
