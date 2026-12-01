@@ -2119,18 +2119,19 @@ class GroupProjectHostService {
       const unknown = refused('The write outcome is unknown. No effects will be repeated; inspect the original host before making a new request.');
       await persist(unknown, 'claimed');
       return withGroupWriteScope(scope, async () => {
-        let result: WriteResult;
+        let result: WriteResult, uncertain = false;
         try { result = await this.applyRemoteWrite(machine, item, earlier?.result.status === 'needs_approval' ? earlier.result.requestId : undefined, scope.check); }
         catch { result = refused(scope.effects.size ? 'The native write outcome is unknown; no effects will be repeated.' : 'The original authority retired before a native change; no operation was resubmitted.'); }
         if (result.status === 'applied') {
           try { await groupProjectRegistry.flush(); await getBulletinBoard(item.groupProjectId).flush(); }
-          catch { result = refused('Native changes were admitted but their durable outcome is unknown. No effects will be repeated; inspect the original host.'); }
+          catch { uncertain = true; result = refused('Native changes were admitted but their durable outcome is unknown. No effects will be repeated; inspect the original host.'); }
         }
         if (result.status === 'refused' && scope.effects.size) result = refused(`The write did not complete. Native changes may already be present (${[...scope.effects].join(', ')}). No effects will be repeated; inspect the original host. ${result.reason}`);
         // Receipt settlement remains allowed after revocation: it records what
         // already happened, and must not manufacture permission to run again.
-        await persist(result, result.status === 'refused' && scope.effects.size ? 'uncertain' : 'settled');
-        if (result.status === 'refused' && scope.effects.size) throw outcomeUnknown(result.reason);
+        uncertain ||= result.status === 'refused' && scope.effects.size > 0;
+        await persist(result, uncertain ? 'uncertain' : 'settled');
+        if (uncertain && result.status === 'refused') throw outcomeUnknown(result.reason);
         return result;
       });
     });

@@ -405,6 +405,24 @@ describe('original group write authority', () => {
     expect(await as(A, h => h.groupProjectHost.readTopic(other.id, 'work'))).toEqual([]);
   });
 
+  it('keeps a recovered legacy post unknown when durability fails, even without a new native effect', async () => {
+    const id = await sharedProject();
+    const write = item(id, { op: 'post', sender: 'user', topic: 'work', body: 'legacy post before lost receipt' });
+    const { createHash } = await import('crypto');
+    const messageId = `msg_${Date.parse(write.queuedAt)}_${createHash('sha256').update(`${B.fp}\u0000${write.id}`).digest('hex').slice(0, 12)}`;
+    // Actual state of an older host interrupted after its board write but before saving its receipt.
+    await as(A, async h => {
+      await h.groupProjectHost.post(id, 'user', 'work', 'legacy post before lost receipt', { messageId });
+      await h.groupProjectHost.flushBoards();
+    });
+    const board = A.bulletin!.getBulletinBoard(id);
+    const flush = vi.spyOn(board, 'flush').mockRejectedValueOnce(new Error('durability unavailable'));
+    try { await expect(send(write, admission().authority)).rejects.toMatchObject({ code: 'outcome_unknown' }); }
+    finally { flush.mockRestore(); }
+    await expect(send(write, admission().authority)).rejects.toMatchObject({ code: 'outcome_unknown' });
+    expect((await as(A, h => h.groupProjectHost.readTopic(id, 'work'))).filter(row => row.id === messageId)).toHaveLength(1);
+  });
+
   it('retains a durable non-replayable claim when final receipt persistence fails after a post', async () => {
     const id = await sharedProject();
     const rename = fs.promises.rename;
