@@ -2,6 +2,7 @@ import { act, fireEvent, render, screen, waitFor } from '@testing-library/react'
 import { beforeEach, afterEach, describe, expect, it, vi } from 'vitest';
 import type { ImportPlan, ImportStatus, ImportedAgentReview } from '../../../shared/project-import';
 import { RepositoryImports } from './RepositoryImports';
+import { ImportAgentReview } from './ImportReview';
 import { GrantRequestList } from '../agents/GrantRequestList';
 import { useGrantRequestStore } from '../../stores/grantRequestStore';
 import { useProjectStore } from '../../stores/projectStore';
@@ -59,7 +60,7 @@ describe('repository import user review and progress (#2808)', () => {
     expect(window.clubhouse.agent.spawnAgent).not.toHaveBeenCalled();
   });
 
-  it('shows effective inherited template/CLI/model/access/Free Agent/orchestration/connection choices and keeps create-only separate from start', async () => {
+  it('shows effective inherited template/CLI/model/access/orchestration/connection choices and keeps create-only separate from start', async () => {
     const review: ImportedAgentReview = {
       importId: 'owned-import', projectId: 'real-project', projectPath: plan.destination, name: 'owner',
       templateId: 'chosen-template', templateName: 'Chosen template', connectToDispatcher: true,
@@ -71,13 +72,30 @@ describe('repository import user review and progress (#2808)', () => {
     expect(screen.getByTestId('import-agent-review')).toHaveTextContent('Create owner, asleep');
     expect(screen.getByText('Template: Chosen template')).toBeInTheDocument();
     expect(screen.getByText('CLI: copilot-cli; model: gpt-6.1-sol; effort: high')).toBeInTheDocument();
-    expect(screen.getByText('Access: auto; Free Agent Mode: On')).toBeInTheDocument();
+    expect(screen.getByText('Access: Auto')).toBeInTheDocument();
+    expect(screen.getByTestId('import-agent-review')).not.toHaveTextContent(/free agent/i);
     expect(screen.getByText('Orchestration: On; cross-project helpers: Off')).toBeInTheDocument();
     expect(screen.getByText(/separately authorized bootstrap/)).toBeInTheDocument();
     expect(screen.getByText(/Creation is not start approval/)).toBeInTheDocument();
     fireEvent.click(screen.getByTestId('grant-request-decline'));
     await waitFor(() => expect(window.clubhouse.agent.answerGrantRequest).toHaveBeenCalledWith('exact-review', false));
     expect(window.clubhouse.agent.spawnAgent).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    [{ access: 'full_access', freeAgentMode: true }, 'Access: Full access'],
+    [{ access: 'auto_edit', freeAgentMode: false }, 'Access: Auto-accept edits'],
+    [{ access: 'plan', freeAgentMode: false }, 'Access: Plan'],
+    [{ freeAgentMode: true }, 'Access: Auto or Full access'],
+    [{ freeAgentMode: false }, 'Access: Ask first'],
+  ] as const)('names the level the agent starts at, as the Access picker does (%o)', (access, text) => {
+    const review: ImportedAgentReview = {
+      importId: 'owned-import', projectId: 'real-project', projectPath: plan.destination, name: 'owner',
+      connectToDispatcher: false, settings: { orchestrator: 'claude-code', model: 'default', ...access }, effects: [],
+    };
+    render(<ImportAgentReview review={review} />);
+    expect(screen.getByText(text)).toBeInTheDocument();
+    expect(screen.getByTestId('import-agent-review')).not.toHaveTextContent(/free agent/i);
   });
 
   it('updates bounded progress responsively and cancellation names only the exact owned receipt/path', async () => {

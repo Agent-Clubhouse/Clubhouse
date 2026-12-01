@@ -220,7 +220,7 @@ export const PERMISSION_DESCRIPTIONS: Record<PluginPermission, string> = {
   'agent-config': 'Inject skills, agent templates, and instruction content into project agents',
   'agent-config.cross-project': 'Inject agent configuration into other projects where the plugin is also enabled (elevated)',
   'agent-config.permissions': 'Modify agent permission allow/deny rules (elevated)',
-  'agents.free-agent-mode': 'Start agents above Ask first: Auto-accept edits, Auto or Full access (elevated)',
+  'agents.free-agent-mode': 'Start agents above Ask first, at Auto-accept edits, Auto or Full access (elevated)',
   'agent-config.mcp': 'Inject MCP server configurations into project agents (elevated)',
   sounds: 'Register and manage custom notification sound packs',
   theme: 'Read the current theme and subscribe to theme changes',
