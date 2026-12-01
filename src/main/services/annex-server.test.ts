@@ -359,7 +359,7 @@ vi.mock('./group-project-roles', async (original) => ({
 vi.mock('./clubhouse-mcp/binding-manager', () => ({
   bindingManager: {
     getAllBindings: vi.fn().mockReturnValue([]),
-    getBindingsForAgent: vi.fn().mockReturnValue([]),
+    getBindingsForAgent: vi.fn(() => []),
     getVersion: vi.fn(() => 0),
   },
 }));
