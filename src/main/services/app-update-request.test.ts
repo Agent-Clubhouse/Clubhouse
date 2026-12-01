@@ -1,7 +1,7 @@
 import { beforeEach, afterEach, describe, expect, it, vi } from 'vitest';
 import type { LiveAgentInfo, UpdateStatus } from '../../shared/types';
 import type { AgentRegistration } from './agent-registry';
-import { APP_UPDATE_FAILURE_MESSAGES, APP_UPDATE_IDLE_WAIT_MS, AppUpdateError } from '../../shared/app-update';
+import { APP_UPDATE_FAILURE_MESSAGES, APP_UPDATE_IDLE_WAIT_MS, APP_UPDATE_OWNER_ID, APP_UPDATE_OWNER_PATH, AppUpdateError } from '../../shared/app-update';
 
 const fake = vi.hoisted(() => ({
   status: {} as UpdateStatus,
@@ -54,6 +54,9 @@ import { withSettingsSurface } from './settings-audit';
 const places: GrantRequestPlaces = { projects: [], dispatcher: { projectId: '__dispatcher__', paths: ['/dispatcher'], agentId: 'dispatcher-chat', askingIds: ['dispatcher'] } };
 const answerFromPhone = (command: Parameters<typeof runGrantCommand>[0], deps: Parameters<typeof runGrantCommand>[2]) =>
   withSettingsSurface('mobile', deps.viewer, () => runGrantCommand(command, places, deps));
+// Existing remote answer routing can place agent-origin requests. App-owned
+// row visibility and answer routing are the separate #3990 integration.
+const requestAgentUpdate = () => withSettingsSurface('mcp', 'dispatcher', () => requestAppUpdate());
 const working = (id = 'builder'): LiveAgentInfo => ({ agentId: id, projectPath: '/project', orchestrator: 'claude-code', runtime: 'chat', isWorking: true, lastActivity: null, resumeStrategy: 'auto' });
 
 beforeEach(() => {
@@ -107,7 +110,7 @@ describe('human-approved Clubhouse updates', () => {
     const pending = await requestAppUpdate();
     expect(pending.state).toBe('pending_approval');
     expect(listGrantRequests()).toMatchObject([{
-      actions: ['app.update'], kind: 'call', agentId: 'dispatcher', update: { version: '1.1.0', workingAgents: [{ agentId: 'builder', name: 'Builder' }] },
+      actions: ['app.update'], kind: 'call', agentId: APP_UPDATE_OWNER_ID, projectPath: APP_UPDATE_OWNER_PATH, agentName: 'Clubhouse', update: { version: '1.1.0', workingAgents: [{ agentId: 'builder', name: 'Builder' }] },
     }]);
     expect(fake.apply).not.toHaveBeenCalled();
     expect(fake.resolve).not.toHaveBeenCalled();
@@ -126,10 +129,35 @@ describe('human-approved Clubhouse updates', () => {
     expect(fake.apply).not.toHaveBeenCalled();
   });
 
-  it.each([false, true])('records app-owned human review with Dispatcher off (configured: %s)', async (configured) => {
-    fake.enabled = false; fake.configured = configured;
-    await requestAppUpdate();
-    expect(listGrantRequests()).toMatchObject([{ agentId: '__app__', projectPath: '__app__', agentName: 'Clubhouse', actions: ['app.update'] }]);
+  it.each([
+    ['on', true, true], ['saved off', false, true], ['never configured', false, false],
+  ] as const)('records app-owned human review with Dispatcher %s on every human surface', async (_state, enabled, configured) => {
+    fake.enabled = enabled; fake.configured = configured;
+    for (const surface of ['system', 'ui', 'mobile', 'annex_desktop'] as const) {
+      const pending = await withSettingsSurface(surface, 'human-viewer', () => requestAppUpdate());
+      expect(listGrantRequests()).toMatchObject([{
+        agentId: APP_UPDATE_OWNER_ID, projectPath: APP_UPDATE_OWNER_PATH, agentName: 'Clubhouse',
+        kind: 'call', actions: ['app.update'], where: 'the app', toolName: 'request_app_update',
+        argumentsText: JSON.stringify({ version: '1.1.0' }), update: { version: '1.1.0', workingAgents: [] },
+      }]);
+      expect(peekGrantRequest(pending.requestId)?.agentId).not.toBe('human-viewer');
+      cancelAppUpdate(pending.requestId);
+    }
+    expect(fake.apply).not.toHaveBeenCalled();
+    expect(fake.resolve).not.toHaveBeenCalled();
+  });
+
+  it.each(['mcp', 'dispatcher'] as const)('preserves existing agent-origin placement on %s', async (surface) => {
+    for (const [enabled, configured] of [[true, true], [false, true], [false, false]]) {
+      fake.enabled = enabled; fake.configured = configured;
+      const pending = await withSettingsSurface(surface, 'dispatcher', () => requestAppUpdate());
+      expect(listGrantRequests()).toMatchObject([{
+        agentId: enabled ? 'dispatcher' : APP_UPDATE_OWNER_ID,
+        projectPath: enabled ? '/dispatcher' : APP_UPDATE_OWNER_PATH,
+        agentName: enabled ? 'Dispatcher' : 'Clubhouse', actions: ['app.update'],
+      }]);
+      cancelAppUpdate(pending.requestId);
+    }
     expect(fake.apply).not.toHaveBeenCalled();
     expect(fake.resolve).not.toHaveBeenCalled();
   });
@@ -197,7 +225,7 @@ describe('human-approved Clubhouse updates', () => {
   });
 
   it('a generic older-phone Allow cannot approve, but an explicit phone choice uses the same approval once', async () => {
-    const pending = await requestAppUpdate();
+    const pending = await requestAgentUpdate();
     const command = { version: 1 as const, epoch: 'e', commandId: 'c', type: 'grant.answer' as const, requestId: pending.requestId, answer: 'allow_once' as const };
     const deps = { viewer: 'phone', assertAuthorized: vi.fn() };
     await expect(answerFromPhone(command, deps)).rejects.toMatchObject({ code: 'grant_answer_failed' });
@@ -222,7 +250,7 @@ describe('human-approved Clubhouse updates', () => {
   });
 
   it('returns the documented not-found refusal for the losing concurrent update answer', async () => {
-    const pending = await requestAppUpdate();
+    const pending = await requestAgentUpdate();
     const command = {
       version: 1 as const, epoch: 'e', commandId: 'c', type: 'grant.answer' as const,
       requestId: pending.requestId, answer: 'allow_once' as const, updateMode: 'when_idle' as const,
@@ -241,7 +269,7 @@ describe('human-approved Clubhouse updates', () => {
   });
 
   it('does not consume an update approval if phone authorization is revoked while loading its answer', async () => {
-    const pending = await requestAppUpdate();
+    const pending = await requestAgentUpdate();
     const assertAuthorized = vi.fn().mockImplementationOnce(() => {}).mockImplementationOnce(() => { throw new Error('revoked'); });
     await expect(answerFromPhone({
       version: 1, epoch: 'e', commandId: 'c', type: 'grant.answer', requestId: pending.requestId, answer: 'allow_once', updateMode: 'now',
@@ -354,7 +382,7 @@ describe('human-approved Clubhouse updates', () => {
   });
 
   it('never returns installer diagnostics in a phone approval refusal or grant row', async () => {
-    const pending = await requestAppUpdate();
+    const pending = await requestAgentUpdate();
     fake.readyProblem = '/Users/private-update-user/update.zip https://updates.example.invalid/private-updater-token';
     expect(JSON.stringify(listGrantRequests())).not.toContain('private-update-user');
     await expect(answerFromPhone({

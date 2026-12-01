@@ -126,8 +126,11 @@ export async function checkAppUpdate(): Promise<AppUpdateStatus> {
 export async function requestAppUpdate(assertAuthorized: () => void = () => {}): Promise<AppUpdateRequest> {
   const unsupported = updater.getSelfUpdateUnsupportedReason();
   if (unsupported) throw new MobileControlError('update_unsupported', 409, 'rejected', unsupported);
-  const dispatcher = getDispatcherState();
-  const owner = dispatcher.enabled && dispatcher.agentId ? { agentId: dispatcher.agentId, agentName: dispatcher.config?.name ?? 'Dispatcher', projectPath: getDispatcherPath() }
+  // Human/app requests belong to the app, independently of Dispatcher state.
+  // Keep the existing placement for agent-originated update requests.
+  const origin = currentSettingsOrigin();
+  const dispatcher = origin.surface === 'mcp' || origin.surface === 'dispatcher' ? getDispatcherState() : null;
+  const owner = dispatcher?.enabled && dispatcher.agentId ? { agentId: dispatcher.agentId, agentName: dispatcher.config?.name ?? 'Dispatcher', projectPath: getDispatcherPath() }
     : { agentId: APP_UPDATE_OWNER_ID, agentName: 'Clubhouse', projectPath: APP_UPDATE_OWNER_PATH };
   if (creating || active()) throw new MobileControlError('update_request_active', 409, 'rejected', 'An update request is already in progress.');
   const status = updater.getStatus();
