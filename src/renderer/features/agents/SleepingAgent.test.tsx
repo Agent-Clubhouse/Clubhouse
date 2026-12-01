@@ -1,4 +1,5 @@
-import { cleanup, render, screen, fireEvent, waitFor, within } from '@testing-library/react';
+import { useAnnexClientStore } from '../../stores/annexClientStore';
+import { cleanup, render, screen, fireEvent, waitFor, within, act } from '@testing-library/react';
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import { isRemoteAgentId, parseNamespacedId } from '../../stores/remoteProjectStore';
 import { SleepingAgent } from './SleepingAgent';
@@ -539,7 +540,8 @@ describe('SleepingAgent', () => {
     describe('remote agents', () => {
       const remoteId = 'remote||sat-1||agent-9';
       beforeEach(() => {
-        window.clubhouse.annexClient.runtimeInfo = vi.fn().mockResolvedValue({ agentId: 'agent-9', running: false, chat: false, chatAvailable: true, switchAvailable: true, runtime: 'terminal', nextRuntime: 'chat', sessionId: null });
+        useAnnexClientStore.setState({ satellites: [] });
+        window.clubhouse.annexClient.runtimeInfo = vi.fn().mockResolvedValue({ version: 1, agentId: 'agent-9', running: false, chat: false, chatAvailable: true, switchAvailable: true, runtime: 'terminal', nextRuntime: 'chat', sessionId: null });
         vi.mocked(isRemoteAgentId).mockImplementation((id: string) => id === remoteId);
         vi.mocked(parseNamespacedId).mockImplementation(() => ({ satelliteId: 'sat-1', agentId: 'agent-9' }) as never);
       });
@@ -549,11 +551,31 @@ describe('SleepingAgent', () => {
 
       it.each(['chat', 'terminal'] as const)('shows the host next wake %s independently of cached runtime and local feature flags', async (nextRuntime) => {
         window.clubhouse.app.getExperimentalSettings = vi.fn().mockResolvedValue({ chat: false });
-        window.clubhouse.annexClient.runtimeInfo = vi.fn().mockResolvedValue({ agentId: 'agent-9', running: false, chat: false, chatAvailable: true, switchAvailable: true, runtime: 'terminal', nextRuntime, sessionId: null });
+        window.clubhouse.annexClient.runtimeInfo = vi.fn().mockResolvedValue({ version: 1, agentId: 'agent-9', running: false, chat: false, chatAvailable: true, switchAvailable: true, runtime: 'terminal', nextRuntime, sessionId: null });
         renderComponent({ id: remoteId, executionMode: nextRuntime === 'chat' ? 'pty' : 'chat' });
         await waitFor(() => expect(screen.getByTestId('remote-wake-runtime')).toHaveTextContent(`: ${nextRuntime === 'chat' ? 'Chat' : 'CLI'}.`));
         expect(window.clubhouse.annexClient.runtimeInfo).toHaveBeenCalledWith('sat-1', 'agent-9');
         expect(window.clubhouse.agent.getDurableConfig).not.toHaveBeenCalled();
+      });
+
+      it('reports unknown runtime for a malformed host version instead of trusting its nextRuntime', async () => {
+        window.clubhouse.annexClient.runtimeInfo = vi.fn().mockResolvedValue({ version: 2, agentId: 'agent-9', running: false, chat: false, chatAvailable: true, switchAvailable: true, runtime: 'terminal', nextRuntime: 'chat', sessionId: null });
+        renderComponent({ id: remoteId });
+        expect(await screen.findByText('Next wake view is unknown. The host could not confirm its runtime setting.')).toBeInTheDocument();
+      });
+
+      it('refreshes and rejects a stale runtime read when host generation changes without an intervening rendered disconnect', async () => {
+        useAnnexClientStore.setState({ satellites: [{ id: 'sat-1', alias: 'Studio', state: 'connected', connectionGeneration: 1, snapshotReceipt: 'first' }] as never });
+        let oldRead!: (value: unknown) => void;
+        window.clubhouse.annexClient.runtimeInfo = vi.fn().mockImplementationOnce(() => new Promise((resolve) => { oldRead = resolve; }))
+          .mockResolvedValue({ version: 1, agentId: 'agent-9', running: false, chat: false, chatAvailable: true, switchAvailable: true, runtime: 'terminal', nextRuntime: 'terminal', sessionId: null });
+        renderComponent({ id: remoteId });
+        await waitFor(() => expect(window.clubhouse.annexClient.runtimeInfo).toHaveBeenCalledOnce());
+        act(() => useAnnexClientStore.setState({ satellites: [{ id: 'sat-1', alias: 'Studio', state: 'connected', connectionGeneration: 2, snapshotReceipt: 'second' }] as never }));
+        await waitFor(() => expect(screen.getByTestId('remote-wake-runtime')).toHaveTextContent('Next wake on Studio: CLI.'));
+        await act(async () => oldRead({ version: 1, agentId: 'agent-9', running: false, chat: false, chatAvailable: true, switchAvailable: true, runtime: 'terminal', nextRuntime: 'chat', sessionId: null }));
+        expect(screen.getByTestId('remote-wake-runtime')).toHaveTextContent('Next wake on Studio: CLI.');
+        expect(window.clubhouse.annexClient.runtimeInfo).toHaveBeenCalledTimes(2);
       });
 
       it('reports unknown next wake view when an older or unreachable host cannot confirm it', async () => {

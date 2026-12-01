@@ -1,3 +1,4 @@
+import { isAgentRuntimeInfo } from '../../../shared/agent-runtime-switch';
 import { useAnnexClientStore } from '../../stores/annexClientStore';
 import { useRemoteComputerName } from './useRemoteComputerName';
 import { RemoteAgentDetailsView } from './details/RemoteAgentDetailsView';
@@ -99,17 +100,20 @@ export function SleepingAgent({ agent, details = false }: {
   const remoteComputer = useRemoteComputerName(agent.id);
   const remoteSnapshot = useAnnexClientStore((state) => remoteParts ? state.satellites.find((satellite) => satellite.id === remoteParts.satelliteId)?.snapshot : undefined);
   const remoteConnection = useAnnexClientStore((state) => remoteParts ? state.satellites.find((satellite) => satellite.id === remoteParts.satelliteId)?.state : undefined);
-  const [remoteWakeView, setRemoteWakeView] = useState<{ agentId: string; nextRuntime: 'chat' | 'terminal' | null; loading: boolean }>({ agentId: agent.id, nextRuntime: null, loading: true });
+  const remoteGeneration = useAnnexClientStore((state) => remoteParts ? state.satellites.find((satellite) => satellite.id === remoteParts.satelliteId)?.connectionGeneration : undefined);
+  const remoteReceipt = useAnnexClientStore((state) => remoteParts ? state.satellites.find((satellite) => satellite.id === remoteParts.satelliteId)?.snapshotReceipt : undefined);
+  const remoteWakeKey = JSON.stringify([agent.id, remoteConnection, remoteGeneration, remoteReceipt]);
+  const [remoteWakeView, setRemoteWakeView] = useState<{ key: string; nextRuntime: 'chat' | 'terminal' | null; loading: boolean }>({ key: remoteWakeKey, nextRuntime: null, loading: true });
   useEffect(() => {
     if (!remoteParts || agent.kind !== 'durable') return;
     let current = true;
-    setRemoteWakeView({ agentId: agent.id, nextRuntime: null, loading: true });
+    setRemoteWakeView({ key: remoteWakeKey, nextRuntime: null, loading: true });
     Promise.resolve().then(() => window.clubhouse.annexClient.runtimeInfo(remoteParts.satelliteId, remoteParts.agentId)).then((value) => {
-      if (!value || value.agentId !== remoteParts.agentId || !['chat', 'terminal'].includes(value.nextRuntime)) throw new Error('The host next-wake runtime is unavailable.');
-      if (current) setRemoteWakeView({ agentId: agent.id, nextRuntime: value.nextRuntime, loading: false });
-    }).catch(() => { if (current) setRemoteWakeView({ agentId: agent.id, nextRuntime: null, loading: false }); });
+      if (!isAgentRuntimeInfo(value, remoteParts.agentId)) throw new Error('The host next-wake runtime is unavailable.');
+      if (current) setRemoteWakeView({ key: remoteWakeKey, nextRuntime: value.nextRuntime, loading: false });
+    }).catch(() => { if (current) setRemoteWakeView({ key: remoteWakeKey, nextRuntime: null, loading: false }); });
     return () => { current = false; };
-  }, [remoteParts, agent.id, agent.kind, remoteSnapshot, remoteConnection]);
+  }, [remoteParts, agent.kind, remoteSnapshot, remoteWakeKey]);
   // Use the agent's own project, not the globally-active project. The
   // Dispatcher (#2538) has its folder instead.
   const agentProject = useLocalProject(agent.projectId);
@@ -354,7 +358,7 @@ export function SleepingAgent({ agent, details = false }: {
             <p className="mt-1.5 max-w-[520px] text-[12.5px] leading-normal text-ctp-overlay1">{subline}</p>
 
             {isRemote && isDurable && <p className="mt-2 text-xs text-ctp-subtext0" role="status" data-testid="remote-wake-runtime">
-              {remoteWakeView.agentId !== agent.id || remoteWakeView.loading ? 'Checking the host next wake view...'
+              {remoteWakeView.key !== remoteWakeKey || remoteWakeView.loading ? 'Checking the host next wake view...'
                 : remoteWakeView.nextRuntime ? `Next wake on ${remoteComputer || 'the other computer'}: ${remoteWakeView.nextRuntime === 'chat' ? 'Chat' : 'CLI'}.`
                   : 'Next wake view is unknown. The host could not confirm its runtime setting.'}
             </p>}
