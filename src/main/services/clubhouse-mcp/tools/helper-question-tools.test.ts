@@ -1,3 +1,4 @@
+import { PendingChatRequestError } from '../../../../shared/chat';
 import * as path from 'path';
 import { afterEach, describe, it, expect, vi, beforeEach } from 'vitest';
 import type { DurableAgentConfig } from '../../../../shared/types';
@@ -33,6 +34,7 @@ interface FakeRuntime {
   escalated: Array<{ requestId: string; notice: string }>;
   exitListeners: Set<() => void>;
   refuse?: boolean;
+  racedAnswer?: boolean;
 }
 const runtimes = new Map<string, FakeRuntime>();
 function fakeRuntime(id: string): FakeRuntime {
@@ -53,6 +55,7 @@ vi.mock('../../agent-runtime', () => ({
       },
       hasPendingQuestion: (requestId: string) => rt.pending.has(requestId),
       answerQuestion: async (requestId: string, answers: unknown) => {
+        if (rt.racedAnswer) throw new PendingChatRequestError();
         rt.pending.delete(requestId);
         rt.answers.push({ requestId, answers });
       },
@@ -240,6 +243,17 @@ describe('a parent the call gate keeps closed', () => {
 });
 
 describe('answer_helper_question', () => {
+  it('reports a human answer race in friendly words and removes the routed question', async () => {
+    const id = await ask(helper, 'q-race', [BRANCH], orch);
+    helper.racedAnswer = true;
+    const result = await callTool('orch', 'answer_helper_question', { requestId: id, answer: 'DEV' });
+    expect(result.isError).toBe(true);
+    expect(result.content[0].text).toContain('already answered or has ended');
+    expect(helper.answers).toEqual([]);
+    helper.racedAnswer = false;
+    expect((await callTool('orch', 'answer_helper_question', { requestId: id, answer: 'DEV' })).isError).toBe(true);
+  });
+
   it('answers the helper, matching option labels', async () => {
     const id = await ask(helper, 'q1', [BRANCH], orch);
     const result = await callTool('orch', 'answer_helper_question', { requestId: id, answer: 'DEV' });
