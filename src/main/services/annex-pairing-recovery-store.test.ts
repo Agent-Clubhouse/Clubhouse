@@ -38,17 +38,24 @@ it('preserves actual #4017 blocked-store refusal without resetting or replacing 
 it.each(['before-rename', 'after-rename'] as const)('reports the real atomic-store disposition %s and reopens consistently', phase => {
   peers.addPeer(original);
   const file = path.join(fixture.root, 'annex-peers.json'), rename = fs.renameSync, flush = fs.fsyncSync;
-  let renamed = false;
+  let renamed = false, directoryFsyncFailures = 0;
   vi.spyOn(fs, 'renameSync').mockImplementation((from, to) => {
     if (String(to) === file && phase === 'before-rename') throw new Error('inert rename failure');
     rename(from, to); if (String(to) === file) renamed = true;
   });
   vi.spyOn(fs, 'fsyncSync').mockImplementation(fd => {
-    if (renamed && fs.fstatSync(fd).isDirectory()) throw new Error('inert directory flush failure');
+    if (renamed && fs.fstatSync(fd).isDirectory()) {
+      directoryFsyncFailures++;
+      throw new Error('inert directory flush failure');
+    }
     flush(fd);
   });
   syncBuiltinESMExports();
-  expect(peers.removePeerIfCurrent(expected(), current)).toBe(phase === 'before-rename' ? 'not-removed' : 'removed-unconfirmed');
+  // Windows does not attempt directory fsync; its successful rename is confirmed.
+  const unconfirmed = phase === 'after-rename' && process.platform !== 'win32';
+  expect(peers.removePeerIfCurrent(expected(), current)).toBe(phase === 'before-rename' ? 'not-removed' : unconfirmed ? 'removed-unconfirmed' : 'removed');
+  expect(renamed).toBe(phase === 'after-rename');
+  expect(directoryFsyncFailures).toBe(unconfirmed ? 1 : 0);
   expect(!!peers.getPeer(original.fingerprint)).toBe(phase === 'before-rename');
   vi.restoreAllMocks(); syncBuiltinESMExports(); peers.resetForTests();
   expect(!!peers.getPeer(original.fingerprint)).toBe(phase === 'before-rename');
