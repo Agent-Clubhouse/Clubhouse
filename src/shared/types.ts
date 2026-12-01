@@ -1975,6 +1975,7 @@ export interface RemoveDisposedManyResult {
 }
 
 export interface DeleteResult {
+  branch?: { status: 'removed' | 'kept'; reason?: string };
   ok: boolean;
   message: string;
 }

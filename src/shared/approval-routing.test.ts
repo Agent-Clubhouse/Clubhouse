@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { connectionApprovalInvolves, connectionApprovalView } from './approval-routing';
+import { connectionApprovalInvolves, connectionApprovalView, reviewApprovalView } from './approval-routing';
 import type { MobileGrantRequest } from './mobile-control';
 
 const A = Array(16).fill('ab').join(':');
@@ -60,4 +60,10 @@ describe('structured connection approval review', () => {
     expect(connectionApprovalView(row(args, { arguments: '{' }))!.canonical).toBeUndefined();
     expect(connectionApprovalView(row({ ...args, twoWay: true }, { toolName: 'disconnect_agents' }))!.canonical).toBeDefined();
   });
+});
+
+it('canonicalizes review keys recursively so a phone can reproduce the desktop digest', () => {
+  const original = { requestId: 'review', remoteCreateReview: { machine: 'asker', machineName: 'Desk', name: 'Team', scopeLabel: 'app', membershipLabel: 'none', excluded: ['one', 'two'] } };
+  const shuffle = (value: unknown): unknown => Array.isArray(value) ? value.map(shuffle) : value && typeof value === 'object' ? Object.fromEntries(Object.entries(value).reverse().map(([key, item]) => [key, shuffle(item)])) : value;
+  expect(reviewApprovalView(shuffle(original) as typeof original)?.canonical).toBe(reviewApprovalView(original)?.canonical);
 });

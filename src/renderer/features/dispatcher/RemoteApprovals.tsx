@@ -1,3 +1,4 @@
+import { DeleteAgentsReview } from '../agents/DeleteAgentsReview';
 import { useEffect, useRef, useState } from 'react';
 import type { MobileGrantAnswer } from '../../../shared/mobile-control';
 import { Button } from '../../components/Button';
@@ -6,7 +7,7 @@ import { ipcErrorMessage } from '../../utils/ipc-error';
 import { followerApprovalId, followerApprovalTime, isFollowerApprovalPending, useFollowerApprovals, type FollowerApproval } from './leadStore';
 import type { GrantRequest } from '../../../shared/grant-requests';
 import { describeGrantRequests } from '../../stores/grantRequestStore';
-import { connectionApprovalView, type ConnectionApprovalView } from '../../../shared/approval-routing';
+import { connectionApprovalView, reviewApprovalView, type ConnectionApprovalView } from '../../../shared/approval-routing';
 import { CONNECTION_SWITCHES, NEW_CONNECTION_DISABLED_TOOLS } from '../../../shared/connection-grants';
 
 /** What each answer is called on its button. */
@@ -47,7 +48,7 @@ const keyOf = (item: FollowerApproval) => `${item.machine}:${followerApprovalId(
 /** What this computer can answer: an update's restart choice, and anything newer than it knows, is answered where it is. */
 function answersHere(item: FollowerApproval): MobileGrantAnswer[] {
   if (!item.request) return [];
-  const connection = connectionApprovalView(item.request);
+  const connection = reviewApprovalView(item.request) ?? connectionApprovalView(item.request);
   return connection && !connection.canonical ? [] : offeredAnswers(item);
 }
 
@@ -86,8 +87,9 @@ function ConnectionDetails({ view }: { view: ConnectionApprovalView }) {
  * requests come and go (#3606). Requests that can only be answered on their own
  * computer don't hold up the ones behind them: they're a line each computer.
  */
-export function RemoteApprovals() {
-  const items = useFollowerApprovals();
+export function RemoteApprovals({ reviewsOnly = false }: { reviewsOnly?: boolean } = {}) {
+  const allItems = useFollowerApprovals();
+  const items = reviewsOnly ? allItems.filter((item) => item.request?.deleteReview || item.request?.remoteCreateReview || item.request?.reviewUnavailable) : allItems;
   // Answered here, until their computer's next snapshot drops them: no second answer, and they don't hold the head.
   const [answered, setAnswered] = useState<ReadonlySet<string>>(new Set());
   const [notice, setNotice] = useState(false);
@@ -149,8 +151,9 @@ export function RemoteApprovals() {
 function RemoteApproval({ item, onAnswered }: { item: FollowerApproval & { request: NonNullable<FollowerApproval['request']> }; onAnswered: () => void }) {
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
-  const answers = offeredAnswers(item);
-  const connection = connectionApprovalView(item.request);
+  const review = reviewApprovalView(item.request);
+  const answers = review && !review.canonical ? [] : offeredAnswers(item);
+  const connection = reviewApprovalView(item.request) ?? connectionApprovalView(item.request);
   const unsafeConnection = !!connection && !connection.canonical;
   // Set before the first await, so a second activation in the same tick finds it.
   const inFlight = useRef(false);
@@ -177,10 +180,17 @@ function RemoteApproval({ item, onAnswered }: { item: FollowerApproval & { reque
     }
   };
   return (
-    <div className="flex flex-col gap-1.5 rounded-lg border border-surface-0 px-3 py-2 text-sm" data-testid="dispatcher-remote-approval" data-machine={item.machine}>
+    <div className="flex flex-col gap-1.5 rounded-lg border border-surface-0 px-3 py-2 text-sm" data-testid="dispatcher-remote-approval" data-machine={item.machine} tabIndex={-1}>
       <span className="min-w-0 break-words">{approvalLine(item)}</span>
       <div className="flex max-h-[min(24vh,180px)] min-h-0 flex-col gap-1 overflow-y-auto" data-testid="dispatcher-remote-approval-details">
-        {connection && <ConnectionDetails view={connection} />}
+        {connectionApprovalView(item.request) && <ConnectionDetails view={connectionApprovalView(item.request)!} />}
+        {item.request.deleteReview && <DeleteAgentsReview review={item.request.deleteReview} />}
+        {item.request.remoteCreateReview && <div className="text-ctp-subtext1">
+          <p>{item.request.remoteCreateReview.machineName} asks to create {item.request.remoteCreateReview.name}.</p>
+          <p>Scope: {item.request.remoteCreateReview.scopeLabel}</p>
+          <p>Members: {item.request.remoteCreateReview.membershipLabel}</p>
+          <p>Excluded: {item.request.remoteCreateReview.excluded.join(', ') || 'None'}</p>
+        </div>}
         {item.request.reason && <p className="text-ctp-subtext1">Its reason: {item.request.reason}</p>}
         {item.request.detail && <p className="text-ctp-subtext1">{item.request.detail}</p>}
         {item.request.arguments && (
