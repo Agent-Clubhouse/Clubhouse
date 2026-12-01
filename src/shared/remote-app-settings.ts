@@ -49,6 +49,11 @@ export type RemoteAppSettingsPatch =
   | { version: 1; expectedRevision: string; richChatContent: boolean }
   | { version: 1; expectedRevision: string; key: RemoteAppSettingKey; value: RemoteSettingValue; acknowledgements?: TelemetryAcknowledgements };
 
+const hasControlCharacter = (value: string): boolean => [...value].some((character) => {
+  const code = character.charCodeAt(0);
+  return code < 32 || code === 127;
+});
+
 export function validRemoteSettingValue(key: RemoteAppSettingKey, value: unknown): value is RemoteSettingValue {
   const definition = REMOTE_APP_SETTING_DEFINITIONS.find((row) => row.key === key);
   if (!definition) return false;
@@ -56,7 +61,7 @@ export function validRemoteSettingValue(key: RemoteAppSettingKey, value: unknown
   if (definition.kind === 'boolean') return typeof value === 'boolean';
   if (key === 'annex.color') return AGENT_COLORS.some((color) => color.id === value);
   const limit = key === 'annex.reachableAs' ? 1024 : 200;
-  return typeof value === 'string' && value.length <= limit && !/[\u0000-\u001f\u007f\ud800-\udfff]/u.test(value);
+  return typeof value === 'string' && value.length <= limit && !hasControlCharacter(value) && !/[\ud800-\udfff]/u.test(value);
 }
 
 export function parseRemoteAppSettingsPatch(raw: unknown): RemoteAppSettingsPatch | null {
@@ -74,7 +79,7 @@ export function parseRemoteAppSettingsPatch(raw: unknown): RemoteAppSettingsPatc
     if (!key.startsWith('telemetry.') || !value.acknowledgements || typeof value.acknowledgements !== 'object' || Array.isArray(value.acknowledgements)) return null;
     const ack = value.acknowledgements as Record<string, unknown>;
     if (Object.entries(ack).some(([name, v]) => name === 'host' || name === 'followHost'
-      ? typeof v !== 'string' || v.length > 300 || /[\u0000-\u001f\u007f]/.test(v)
+      ? typeof v !== 'string' || v.length > 300 || hasControlCharacter(v)
       : name === 'consent' || name === 'weakStorage' ? typeof v !== 'boolean' : true)) return null;
     acknowledgements = { ...ack };
   }

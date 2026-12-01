@@ -3,7 +3,6 @@ import * as fs from 'fs';
 import * as path from 'path';
 import { app } from 'electron';
 import { canonical } from '../../shared/canonical';
-import { RICH_CHAT_CONTENT_FLAG } from '../../shared/chat';
 import { PREVIEW_ONLY_EXPERIMENTAL_FLAGS } from '../../shared/types';
 import { parseRemoteAppSettingsPatch, REMOTE_APP_SETTING_DEFINITIONS, validRemoteSettingValue, type RemoteAppSetting, type RemoteAppSettingKey, type RemoteAppSettings } from '../../shared/remote-app-settings';
 import * as experimental from './experimental-settings';

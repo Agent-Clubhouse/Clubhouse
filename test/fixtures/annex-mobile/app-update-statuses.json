@@ -47,42 +47,6 @@
       "currentVersion": "0.0.0-test",
       "downloadProgress": 100,
       "reason": null,
-      "request": null,
-      "state": "ready"
-    },
-    {
-      "availableVersion": "1.1.0",
-      "currentVersion": "0.0.0-test",
-      "downloadProgress": 100,
-      "reason": null,
-      "request": {
-        "error": null,
-        "expiresAt": "2027-01-16T08:00:00.000Z",
-        "requestId": "grant_00000000-0000-4000-8000-000000000002",
-        "state": "pending_approval",
-        "version": "1.1.0"
-      },
-      "state": "ready"
-    },
-    {
-      "availableVersion": "1.1.0",
-      "currentVersion": "0.0.0-test",
-      "downloadProgress": 100,
-      "reason": null,
-      "request": {
-        "error": null,
-        "expiresAt": "2027-01-15T08:30:00.000Z",
-        "requestId": "grant_00000000-0000-4000-8000-000000000002",
-        "state": "waiting_for_idle",
-        "version": "1.1.0"
-      },
-      "state": "ready"
-    },
-    {
-      "availableVersion": "1.1.0",
-      "currentVersion": "0.0.0-test",
-      "downloadProgress": 100,
-      "reason": null,
       "request": {
         "error": null,
         "expiresAt": null,
@@ -99,8 +63,50 @@
       "reason": null,
       "request": {
         "error": null,
+        "expiresAt": "2027-01-16T08:00:00.000Z",
+        "requestId": "grant_00000000-0000-4000-8000-000000000003",
+        "state": "pending_approval",
+        "version": "1.1.0"
+      },
+      "state": "ready"
+    },
+    {
+      "availableVersion": "1.1.0",
+      "currentVersion": "0.0.0-test",
+      "downloadProgress": 100,
+      "reason": null,
+      "request": {
+        "error": null,
+        "expiresAt": "2027-01-15T08:30:00.000Z",
+        "requestId": "grant_00000000-0000-4000-8000-000000000003",
+        "state": "waiting_for_idle",
+        "version": "1.1.0"
+      },
+      "state": "ready"
+    },
+    {
+      "availableVersion": "1.1.0",
+      "currentVersion": "0.0.0-test",
+      "downloadProgress": 100,
+      "reason": null,
+      "request": {
+        "error": null,
         "expiresAt": null,
         "requestId": "grant_00000000-0000-4000-8000-000000000003",
+        "state": "cancelled",
+        "version": "1.1.0"
+      },
+      "state": "ready"
+    },
+    {
+      "availableVersion": "1.1.0",
+      "currentVersion": "0.0.0-test",
+      "downloadProgress": 100,
+      "reason": null,
+      "request": {
+        "error": null,
+        "expiresAt": null,
+        "requestId": "grant_00000000-0000-4000-8000-000000000004",
         "state": "restarting",
         "version": "1.1.0"
       },
@@ -114,7 +120,7 @@
       "request": {
         "error": "The installer could not be prepared.",
         "expiresAt": null,
-        "requestId": "grant_00000000-0000-4000-8000-000000000003",
+        "requestId": "grant_00000000-0000-4000-8000-000000000004",
         "state": "failed",
         "version": "1.1.0"
       },
