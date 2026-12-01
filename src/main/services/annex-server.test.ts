@@ -474,6 +474,8 @@ import Bonjour from 'bonjour-service';
 import { getAgentRuntime, registerChatRuntime, clearChatRuntimes, publishChatEvent } from './agent-runtime';
 import { HostAvailabilityService } from './host-availability';
 import { recordStartupChoice, markStartupReady } from './startup-status';
+import { projectFileOperation } from './annex-project-files';
+vi.mock('./annex-project-files', async original => ({ ...(await original<typeof import('./annex-project-files')>()), projectFileOperation: vi.fn() }));
 import * as pairingMembership from './annex-network-membership';
 import { performance as pairingPerformance } from 'node:perf_hooks';
 
@@ -507,7 +509,7 @@ const TEST_CONTROLLER = {
   tlsCertificateFingerprint: 'AB:CD:EF:01',
 };
 
-function request(port: number, method: string, path: string, body?: object, headers?: Record<string, string>): Promise<{ status: number; body: string }> {
+function request(port: number, method: string, path: string, body?: unknown, headers?: Record<string, string>): Promise<{ status: number; body: string }> {
   return new Promise((resolve, reject) => {
     // The pairing port is plain HTTP; the main port is TLS only.
     const plain = port === (annexServer.getStatus() as { pairingPort?: number }).pairingPort;
@@ -528,7 +530,7 @@ function request(port: number, method: string, path: string, body?: object, head
       res.on('end', () => resolve({ status: res.statusCode || 0, body: data }));
     });
     req.on('error', reject);
-    if (body) req.write(JSON.stringify(body));
+    if (body !== undefined) req.write(JSON.stringify(body));
     req.end();
   });
 }
@@ -10155,6 +10157,52 @@ describe('annex-server', () => {
 
     beforeEach(() => {
       vi.mocked(projectStore.list).mockReturnValue([PROJECT]);
+    });
+
+    describe('POST /api/v1/projects/:id/files/operation', () => {
+      it('uses the project root for authenticated file operations', async () => {
+        vi.mocked(projectFileOperation).mockImplementation(async (root, req, current) => { await current(); return { root, op: req.op }; });
+        const { port, token } = await startAndPair();
+        const res = await request(port, 'POST', '/api/v1/projects/proj_1/files/operation', { op: 'stat', path: 'a' }, authHeaders(token));
+        expect(res.status).toBe(200);
+        expect(JSON.parse(res.body)).toEqual({ root: PROJECT.path, op: 'stat' });
+      }, 10_000);
+      it('rejects stale roots and unregistered agent worktrees before the file adapter', async () => {
+        const { port, token } = await startAndPair();
+        for (const target of [{ root: '/old-root' }, { agentId: 'missing-agent' }]) {
+          const res = await request(port, 'POST', '/api/v1/projects/proj_1/files/operation', { op: 'write', path: 'a', content: 'x', ...target }, authHeaders(token));
+          expect(res.status).toBe(409);
+        }
+        expect(projectFileOperation).not.toHaveBeenCalled();
+      }, 10_000);
+      it.each([null, 1, 'text', [], true])('answers valid nonobject JSON with structured 400: %j', async value => {
+        const { port, token } = await startAndPair();
+        const res = await request(port, 'POST', '/api/v1/projects/proj_1/files/operation', value, authHeaders(token));
+        expect(res.status).toBe(400); expect(JSON.parse(res.body).error).toBe('invalid_request');
+      }, 10_000);
+      it('refuses a pairing replaced during the final target lookup', async () => {
+        let lookups = 0;
+        vi.mocked(agentConfigModule.listDurable).mockImplementation(() => {
+          if (++lookups === 2) vi.mocked(annexPeers.getPeer).mockReturnValue({ ...TEST_CONTROLLER, pairingId: 'new-pairing' } as never);
+          return [{ id: 'a1', worktreePath: '/tmp/worktree' }] as never;
+        });
+        vi.mocked(projectFileOperation).mockImplementation(async (_root, _req, current) => { await current(); throw new Error('must not reach effect'); });
+        const { port, token } = await startAndPair();
+        const res = await request(port, 'POST', '/api/v1/projects/proj_1/files/operation', { op: 'delete', path: 'a', agentId: 'a1' }, authHeaders(token));
+        expect(res.status).toBe(403); expect(JSON.parse(res.body).error).toBe('authorization_revoked');
+      }, 10_000);
+      it('uses a registered selected worktree and fences changes during the operation', async () => {
+        vi.mocked(agentConfigModule.listDurable).mockReturnValue([{ id: 'a1', worktreePath: '/tmp/worktree' }] as never);
+        vi.mocked(projectFileOperation).mockImplementation(async (root, _req, current) => {
+          expect(root).toBe('/tmp/worktree');
+          vi.mocked(agentConfigModule.listDurable).mockReturnValue([]);
+          await current();
+          throw new Error('must not reach mutation');
+        });
+        const { port, token } = await startAndPair();
+        const res = await request(port, 'POST', '/api/v1/projects/proj_1/files/operation', { op: 'write', path: 'a', content: 'x', agentId: 'a1' }, authHeaders(token));
+        expect(res.status).toBe(409); expect(JSON.parse(res.body).error).toBe('stale_target');
+      }, 10_000);
     });
 
     describe('GET /api/v1/projects/:id/files/tree', () => {

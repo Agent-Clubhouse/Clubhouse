@@ -1,5 +1,5 @@
+import { remoteFiles } from './remote-files';
 import type { PluginContext, PluginManifest, FilesAPI, Disposable } from '../../shared/plugin-types';
-import type { FileNode } from '../../shared/types';
 import { hasPermission } from './plugin-api-shared';
 import { rendererLog } from './renderer-logger';
 import { pluginDiagNamespace } from '../../shared/telemetry/diag';
@@ -176,35 +176,7 @@ export function createFilesAPI(ctx: PluginContext, manifest?: PluginManifest): F
     const parsed = parseNamespacedId(ctx.projectId);
     if (!parsed) throw new Error('Invalid remote project ID');
     const { satelliteId, agentId: origProjectId } = parsed;
-    const notSupported = (op: string) => () => { throw new Error(`${op} is not supported for remote projects`); };
-
-    return {
-      dataDir: computeDataDir(ctx.pluginId, ctx.projectId),
-      async readTree(relativePath = '.', options?: { includeHidden?: boolean; depth?: number }) {
-        const tree = await window.clubhouse.annexClient.fileTree(satelliteId, origProjectId, {
-          path: relativePath,
-          depth: options?.depth,
-          includeHidden: options?.includeHidden,
-        });
-        return tree as FileNode[];
-      },
-      async readFile(relativePath: string) {
-        return window.clubhouse.annexClient.fileRead(satelliteId, origProjectId, relativePath);
-      },
-      readBinary: notSupported('readBinary'),
-      writeFile: notSupported('writeFile'),
-      stat: notSupported('stat'),
-      rename: notSupported('rename'),
-      copy: notSupported('copy'),
-      mkdir: notSupported('mkdir'),
-      delete: notSupported('delete'),
-      showInFolder: notSupported('showInFolder'),
-      search: notSupported('search'),
-      forRoot: notSupported('forRoot') as () => FilesAPI,
-      watch(): Disposable {
-        return { dispose() {} };
-      },
-    };
+    return { dataDir: computeDataDir(ctx.pluginId, ctx.projectId), ...remoteFiles(satelliteId, origProjectId, projectPath) };
   }
 
   return {

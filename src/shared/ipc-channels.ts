@@ -566,6 +566,7 @@ export const IPC = {
     FORGET_SATELLITE: 'annex-client:forget-satellite',
     SET_SATELLITE_HOST: 'annex-client:set-satellite-host',
     FORGET_ALL_SATELLITES: 'annex-client:forget-all-satellites',
+    FILE_OPERATION: 'annex-client:file-operation',
     FILE_TREE: 'annex-client:file-tree',
     HUMAN_ACTIONS: 'annex-client:human-actions',
     HUMAN_HELPER_SETTINGS: 'annex-client:human-helper-settings',
