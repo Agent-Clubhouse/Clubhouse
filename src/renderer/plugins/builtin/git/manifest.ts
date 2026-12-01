@@ -10,7 +10,7 @@ export const manifest: PluginManifest = {
   author: 'Clubhouse',
   engine: { api: 0.9 },
   scope: 'project',
-  permissions: ['git', 'files', 'commands', 'notifications', 'storage', 'canvas', 'projects'],
+  permissions: ['git', 'files', 'commands', 'notifications', 'storage', 'canvas', 'projects', 'annex'],
   contributes: {
     tab: { label: 'Git', title: 'Git', icon: GIT_ICON, layout: 'sidebar-content' },
     commands: [{ id: 'refresh', title: 'Refresh Git Status', defaultBinding: 'Meta+Shift+G' }],
@@ -20,7 +20,7 @@ export const manifest: PluginManifest = {
         label: 'Git Diff',
         icon: GIT_ICON,
         defaultSize: { width: 700, height: 500 },
-        metadataKeys: ['projectId', 'worktreePath'],
+        metadataKeys: ['projectId', 'worktreePath', 'agentId'],
       },
     ],
     help: {
