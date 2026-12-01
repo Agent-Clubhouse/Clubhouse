@@ -870,8 +870,8 @@ describe('project membership controls (#3546)', () => {
     await expect(setAutomaticMembership('gp_app', { autoJoin: true, includeLinkedComputers: true })).rejects.toThrow(/project group/);
     groupProjectRegistry._setForTesting(gp('gp_copy', { host: { machine: REMOTE } }));
     const before = await getMembership('gp_copy');
-    await expect(setAutomaticMembership('gp_copy', { autoJoin: true, includeLinkedComputers: true })).rejects.toThrow(/Only the host/);
-    await expect(confirmUnlinkedMembers('gp_copy', [])).rejects.toThrow(/Only the host/);
+    await expect(setAutomaticMembership('gp_copy', { autoJoin: true, includeLinkedComputers: true })).rejects.toThrow(/Only the computer that holds this group project/);
+    await expect(confirmUnlinkedMembers('gp_copy', [])).rejects.toThrow(/Only the computer that holds this group project/);
     expect(await getMembership('gp_copy')).toEqual(before);
   });
 });

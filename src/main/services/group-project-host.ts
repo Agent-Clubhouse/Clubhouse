@@ -686,7 +686,7 @@ class GroupProjectHostService {
       const next = validateMembership((await fn(draft)) ?? draft, hostMachine);
       const patch = membershipPatch(current, next);
       if (['autoJoin', 'includeLinkedComputers', 'membershipPolicy'].some((key) => key in patch.set)) {
-        throw new GroupProjectHostError('not_host', 'Only the host can change automatic membership.');
+        throw new GroupProjectHostError('not_host', 'Only the computer that holds this group project can change automatic membership.');
       }
       const seq = await this.seqOf(id);
       if (isEmptyPatch(patch)) return { membership: current, seq };
@@ -2039,7 +2039,7 @@ class GroupProjectHostService {
           break;
         case 'membership':
           if ((!system && ['autoJoin', 'includeLinkedComputers', 'membershipPolicy'].some((key) => key in write.patch.set))
-            || write.patch.addExplicit.some((entry) => entry.autoProject !== undefined)) return refuse('Only the host can change automatic membership.');
+            || write.patch.addExplicit.some((entry) => entry.autoProject !== undefined)) return refuse('Only the computer that holds this group project can change automatic membership.');
           await this.updateMembership(id, async (draft) => {
             const patch = system ? patchForMachine(write.patch, machine, draft) : structuredClone(write.patch);
             if (draft.membershipPolicy === 'project-3546' && project.scope?.level === 'project') {

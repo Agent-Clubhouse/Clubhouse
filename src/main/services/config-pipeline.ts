@@ -35,7 +35,7 @@ export async function removeEmptyCodexHooksDirectory(file: string): Promise<void
 }
 
 function reportCopilotRepair(file: string, detail: string, options?: ConfigCleanupOptions): void {
-  const message = `Copilot hooks at ${file}: ${detail}. Review and repair the file, then restart the agent.`;
+  const message = `Copilot hooks at ${file}: ${detail}. Review and repair the file, then wake the agent again.`;
   appLog('core:config-pipeline', 'warn', 'Copilot hooks require manual repair', { meta: { filePath: file, detail } });
   try { options?.onRepairRequired?.(message); }
   catch (err) {

@@ -651,7 +651,7 @@ function coverageLeaving(gp: GroupProject, membership: GroupProjectMembership): 
 
 export async function confirmUnlinkedMembers(groupProjectId: string, confirmLeaving: string[]): Promise<GroupProjectMembershipView> {
   const gp = await requireGroupProject(groupProjectId);
-  if (isReplica(gp)) throw new GroupProjectHostError('not_host', 'Only the host can review linked membership.');
+  if (isReplica(gp)) throw new GroupProjectHostError('not_host', 'Only the computer that holds this group project can review linked membership.');
   await groupProjectHost.updateMembership(groupProjectId, (draft) => {
     const leaving = coverageLeaving(gp, draft), confirmed = new Set(confirmLeaving);
     requireExactLeavingReview(leaving.map((member) => member.agentId), confirmLeaving);
@@ -665,7 +665,7 @@ export async function confirmUnlinkedMembers(groupProjectId: string, confirmLeav
 /** Host-only toggles. Turning either off first materialises everyone it currently includes. */
 export async function setAutomaticMembership(groupProjectId: string, options: GroupProjectMembershipOptions): Promise<GroupProjectMembershipView> {
   const gp = await requireGroupProject(groupProjectId);
-  if (isReplica(gp)) throw new GroupProjectHostError('not_host', 'Only the host can change automatic membership.');
+  if (isReplica(gp)) throw new GroupProjectHostError('not_host', 'Only the computer that holds this group project can change automatic membership.');
   if (gp.scope?.level !== 'project') throw new GroupProjectHostError('invalid', 'Automatic membership controls require a project group.');
   if (!options || typeof options.autoJoin !== 'boolean' || typeof options.includeLinkedComputers !== 'boolean') throw new Error('Invalid automatic membership options.');
   if (!(await isMembershipManaged(gp.id))) await adopt(gp, await readInventory());
@@ -724,7 +724,7 @@ async function requireGroupProject(groupProjectId: string): Promise<GroupProject
  */
 export async function beginAutoJoin(groupProjectId: string): Promise<void> {
   const gp = await requireGroupProject(groupProjectId);
-  if (isReplica(gp)) throw new GroupProjectHostError('not_host', 'Only the host can initialize membership.');
+  if (isReplica(gp)) throw new GroupProjectHostError('not_host', 'Only the computer that holds this group project can initialize membership.');
   await groupProjectHost.updateMembership(groupProjectId, (draft) => {
     if (!isManagedMembership(draft)) {
       draft.membershipPolicy = 'project-3546';

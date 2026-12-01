@@ -114,7 +114,7 @@ async function readOwnFile(file: string): Promise<{ bytes: Buffer; mode: number 
   // the same file lstat saw: a swap in between (a link, or another file)
   // refuses rather than reading or later writing through it.
   const unsafe = () => new ManagedStartRefused('antigravity_instructions_unsafe',
-    `${ANTIGRAVITY_PATHS.instructions} in the agent's folder changed while Clubhouse read it, so nothing was written. Start the agent again.`);
+    `${ANTIGRAVITY_PATHS.instructions} in the agent's folder changed while Clubhouse read it, so nothing was written. Wake the agent again.`);
   let handle: Awaited<ReturnType<typeof fsp.open>>;
   try {
     handle = await fsp.open(file, fsConstants.O_RDONLY | (fsConstants.O_NOFOLLOW ?? 0) | (fsConstants.O_NONBLOCK ?? 0));
@@ -145,7 +145,7 @@ function withFileLock<T>(file: string, fn: () => Promise<T>): Promise<T> {
 
 function changedRefused(): ManagedStartRefused {
   return new ManagedStartRefused('antigravity_instructions_changed',
-    `${ANTIGRAVITY_PATHS.instructions} changed while Clubhouse was writing its block, so Clubhouse left it as it is. Start the agent again.`);
+    `${ANTIGRAVITY_PATHS.instructions} changed while Clubhouse was writing its block, so Clubhouse left it as it is. Wake the agent again.`);
 }
 
 async function sameAs(file: string, expected: Buffer | null): Promise<boolean> {
