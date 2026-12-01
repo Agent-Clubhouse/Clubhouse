@@ -550,6 +550,22 @@ function setupAgentHelperTemplateFixture() {
 import * as pairingMembership from './annex-network-membership';
 import { performance as pairingPerformance } from 'node:perf_hooks';
 
+const hostPickFixture = vi.hoisted(() => ({
+  icon: { read: vi.fn(), operations: { admit: vi.fn(), submit: vi.fn(), status: vi.fn() } },
+  folder: { read: vi.fn(), operations: { admit: vi.fn(), submit: vi.fn(), status: vi.fn() } },
+}));
+vi.mock('./annex-agent-icon-host', () => ({ createAnnexAgentIcons: () => hostPickFixture.icon }));
+vi.mock('./annex-folder-setting-host', () => ({ createAnnexFolderSettings: () => hostPickFixture.folder }));
+function setupHostPickFixture() {
+  for (const f of [hostPickFixture.icon, hostPickFixture.folder]) {
+    f.read.mockReset(); f.operations.admit.mockReset(); f.operations.submit.mockReset(); f.operations.status.mockReset();
+    f.read.mockResolvedValue({ version: 1 });
+    f.operations.admit.mockImplementation(async (_owner, _raw, current) => { current(); return { operation: 'fixture', admission: 'inert', summary: {} }; });
+    f.operations.submit.mockImplementation(async (_owner, _raw, current) => { current(); return { operation: 'fixture', state: 'pending', applied: null, subject: {} }; });
+    f.operations.status.mockImplementation((_owner, _id, current) => { current(); return { operation: 'fixture', state: 'settled', applied: true, subject: {} }; });
+  }
+}
+
 /** Throwaway TLS credentials for the suite's server and clients (loopback only). */
 let testCredentials: { cert: string; key: string } | null = null;
 function suiteCredentials(): { cert: string; key: string } {
@@ -666,6 +682,18 @@ const availabilityRoute = vi.hoisted(() => ({ read: vi.fn(), change: vi.fn() }))
 vi.mock('./host-availability-host', () => ({ hostAvailability: { read: availabilityRoute.read }, changeHostAvailability: availabilityRoute.change }));
 
 describe('annex-server', () => {
+  it('keeps live permission requests pending when only the Annex server stops', async () => {
+    const pending = permissionQueue.createPermission('transport-stop', 'Bash', { command: 'review me' }, undefined, 60_000);
+    const decision = vi.fn();
+    void pending.decision.then(decision);
+    annexServer.stop();
+    await Promise.resolve();
+    expect(decision).not.toHaveBeenCalled();
+    expect(permissionQueue.listPending()).toContainEqual(expect.objectContaining({ requestId: pending.requestId }));
+    permissionQueue.resolvePermission(pending.requestId, 'deny');
+    expect(await pending.decision).toBe('deny');
+  });
+
   describe('synthetic snapshot version encoding', () => {
     it('keeps bootstrap and refresh on the selected shape without mutating the shared build', () => {
       const built = {
@@ -753,6 +781,7 @@ describe('annex-server', () => {
 
   afterEach(() => {
     annexServer.stop();
+    permissionQueue.reset(); // Test isolation; transport shutdown deliberately preserves live requests.
     annexServer._testing.setPinReusable(false);
   });
 
@@ -2843,6 +2872,58 @@ describe('annex-server', () => {
     });
   });
 
+  describe('HOST-15 agent icon and folder setting routes', () => {
+    const iconRoute = '/api/v1/projects/project/agents/agent/icon';
+    beforeEach(setupHostPickFixture);
+    it('reads, reviews against the URL target, submits once and recovers by GET with the original pairing', async () => {
+      const { port } = await startAndPair();
+      expect((await request(port, 'GET', iconRoute)).status).toBe(200);
+      expect(hostPickFixture.icon.read).toHaveBeenCalledWith({ projectId: 'project', agentId: 'agent' }, expect.any(Function));
+      const review = { revision: 'a'.repeat(64), action: 'set', image: 'data:image/png;base64,AAAA' };
+      expect((await request(port, 'POST', iconRoute + '/reviews', review)).status).toBe(200);
+      expect(hostPickFixture.icon.operations.admit).toHaveBeenCalledWith(expect.any(String), { ...review, target: { projectId: 'project', agentId: 'agent' } }, expect.any(Function));
+      expect((await request(port, 'POST', '/api/v1/agent-icon/operations', { operation: 'fixture', admission: 'inert' })).status).toBe(202);
+      const owner = hostPickFixture.icon.operations.submit.mock.calls[0][0], fence = hostPickFixture.icon.operations.submit.mock.calls[0][2];
+      expect(() => fence()).not.toThrow();
+      expect(JSON.parse((await request(port, 'GET', '/api/v1/agent-icon/operations/fixture')).body)).toMatchObject({ state: 'settled', applied: true });
+      expect(hostPickFixture.icon.operations.status).toHaveBeenCalledWith(owner, 'fixture', expect.any(Function));
+      vi.mocked(annexPeers.getPeer).mockReturnValue(undefined); expect(() => fence()).toThrow('agent_icon_authorization_revoked');
+      expect(hostPickFixture.icon.operations.submit).toHaveBeenCalledTimes(1);
+    });
+    it('refuses a review that names its own target, path or actor, before the host sees it', async () => {
+      const { port } = await startAndPair();
+      for (const raw of [{ target: { projectId: 'other', agentId: 'x' } }, { path: '/private' }, { actor: 'Dispatcher' }]) {
+        const response = await request(port, 'POST', iconRoute + '/reviews', raw);
+        expect(response.status).toBe(400); expect(JSON.parse(response.body)).toEqual({ error: 'agent_icon_invalid' });
+      }
+      expect(hostPickFixture.icon.operations.admit).not.toHaveBeenCalled();
+    });
+    it('maps host refusals to safe coded statuses', async () => {
+      const { port } = await startAndPair();
+      const { HostOperationError } = await import('./annex-host-operations');
+      hostPickFixture.icon.operations.admit.mockRejectedValueOnce(new HostOperationError('agent_icon_too_large'));
+      expect(await request(port, 'POST', iconRoute + '/reviews', { revision: 'a'.repeat(64), action: 'remove' })).toMatchObject({ status: 413 });
+      hostPickFixture.icon.operations.admit.mockRejectedValueOnce(new Error('/private/path'));
+      const unexpected = await request(port, 'POST', iconRoute + '/reviews', { revision: 'a'.repeat(64), action: 'remove' });
+      expect(unexpected.status).toBe(503); expect(unexpected.body).not.toContain('private');
+    });
+    it('serves the folder catalog and the same review, submit and GET-only flow', async () => {
+      const { port } = await startAndPair();
+      expect((await request(port, 'GET', '/api/v1/folder-settings')).status).toBe(200);
+      const change = { target: { kind: 'goobers.instanceRoot' }, revision: 'a'.repeat(64), expected: '', value: '/host/path' };
+      expect((await request(port, 'POST', '/api/v1/folder-settings/reviews', change)).status).toBe(200);
+      expect(hostPickFixture.folder.operations.admit).toHaveBeenCalledWith(expect.any(String), change, expect.any(Function));
+      expect((await request(port, 'POST', '/api/v1/folder-settings/operations', { operation: 'fixture', admission: 'inert' })).status).toBe(202);
+      expect((await request(port, 'GET', '/api/v1/folder-settings/operations/fixture')).status).toBe(200);
+      expect((await request(port, 'POST', '/api/v1/folder-settings/reviews', { ...change, cwd: '/x' })).status).toBe(400);
+      expect(hostPickFixture.folder.operations.submit).toHaveBeenCalledTimes(1);
+    });
+    it('requires a paired controller', async () => {
+      const { port } = await startAndPair(); vi.mocked(annexPeers.getPeer).mockReturnValue(undefined);
+      expect((await request(port, 'POST', '/api/v1/folder-settings/operations', {})).status).toBe(401);
+    });
+  });
+
   describe('selected-host helper settings routes (#4000)', () => {
     beforeEach(() => {
       helperSettingsHostFixture.read.mockResolvedValue({ defaultTemplate: 'host-template', templateChoice: false, globalHelperCap: 6, templates: [{ id: 'host-template', name: 'Host template' }] });
@@ -4753,6 +4834,27 @@ describe('annex-server', () => {
     expect(Object.keys(body).sort()).toEqual(['approval', 'epoch', 'machine', 'snapshotVersions', 'update', 'version']);
     expect(body).toMatchObject({ version: 1, epoch: expect.any(String), machine: { fingerprint: expect.any(String), name: expect.any(String) }, snapshotVersions: { min: expect.any(Number), max: expect.any(Number) }, update: { currentVersion: expect.any(String) }, approval: null });
     expect((await request(port, 'POST', route, { type: 'agent.start' })).status).toBe(404);
+  });
+
+  it('bounds recovery working agents without changing the approval or its actual total', async () => {
+    const grants = await import('./mobile-grant-requests');
+    const agents = Array.from({ length: 1000 }, (_, i) => ({ agentId: `agent-${i}`, name: 'Builder'.repeat(100) }));
+    const rows = vi.spyOn(grants, 'buildMobileGrantRequests').mockReturnValue([{
+      projectId: '__app__', requestId: 'update-many', update: { version: '2', workingAgents: agents },
+      expiresAt: '2099-01-01', answers: ['allow_once', 'decline'],
+    }] as ReturnType<typeof grants.buildMobileGrantRequests>);
+    try {
+      vi.mocked(annexIdentity.getIdentity).mockReturnValue({ publicKey: 'fixture', privateKey: 'fixture', fingerprint: 'aa:bb:cc', createdAt: '2026-01-01' });
+      const { port } = await startAndPair();
+      const response = await request(port, 'GET', '/api/v1/annex/update-recovery');
+      expect(response.status).toBe(200);
+      const body = JSON.parse(response.body);
+      expect(body.approval).toMatchObject({ requestId: 'update-many', workingAgentCount: 1000, answers: ['allow_once', 'decline'] });
+      expect(body.approval.workingAgents).toHaveLength(50);
+      expect(body.approval.workingAgents[0].name).toHaveLength(160);
+      expect(Buffer.byteLength(response.body)).toBeLessThan(128 * 1024);
+      expect(agents).toHaveLength(1000);
+    } finally { rows.mockRestore(); }
   });
 
   it('serves create options per registered project', async () => {

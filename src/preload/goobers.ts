@@ -43,6 +43,11 @@ export const goobers = {
       ipcRenderer.on(IPC.GOOBERS.STATE_CHANGED, listener);
       return () => { ipcRenderer.removeListener(IPC.GOOBERS.STATE_CHANGED, listener); };
     },
+    onSettingsChanged: (callback: () => void) => {
+      const listener = () => callback();
+      ipcRenderer.on(IPC.GOOBERS.SETTINGS_CHANGED, listener);
+      return () => { ipcRenderer.removeListener(IPC.GOOBERS.SETTINGS_CHANGED, listener); };
+    },
     onDataInvalidated: (callback: (payload: unknown) => void) => {
       const listener = (_event: Electron.IpcRendererEvent, payload: unknown) => callback(payload);
       ipcRenderer.on(IPC.GOOBERS.DATA_INVALIDATED, listener);
