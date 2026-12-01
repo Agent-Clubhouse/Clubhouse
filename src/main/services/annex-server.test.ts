@@ -9831,28 +9831,31 @@ describe('annex-server', () => {
 
   describe('buildSnapshot error handling', () => {
     it('logs error when buildSnapshot throws during WS connect', async () => {
+      // Keep startup refreshes pending too: they share the connection's build.
+      // Failing before the socket joins would exercise startup backoff instead.
+      let failBuild!: (error: Error) => void;
+      const build = new Promise<never>((_resolve, reject) => { failBuild = reject; });
+      vi.mocked(projectStore.list).mockImplementation(() => build as never);
       const { port, token } = await startAndPair();
-      vi.mocked(projectStore.list).mockImplementation(() => { throw new Error('store crashed'); });
-
-      // Trigger a WS connection using raw TCP to exercise the snapshot path
-      await new Promise<void>((resolve) => {
-        const socket = tlsLib.connect({ host: '127.0.0.1', port, rejectUnauthorized: false, ...suiteCredentials() }, () => {
-          const wsKey = Buffer.from(`test-${Date.now()}`).toString('base64');
-          socket.write([
-            `GET /ws?token=${encodeURIComponent(token)} HTTP/1.1`,
-            'Host: 127.0.0.1', 'Connection: Upgrade', 'Upgrade: websocket',
-            'Sec-WebSocket-Version: 13', `Sec-WebSocket-Key: ${wsKey}`, '', '',
-          ].join('\r\n'));
-        });
-        // Wait for server to process the connection
-        setTimeout(() => { socket.destroy(); resolve(); }, 1_000);
+      const socket = tlsLib.connect({ host: '127.0.0.1', port, rejectUnauthorized: false, ...suiteCredentials() }, () => {
+        const wsKey = nodeCrypto.randomBytes(16).toString('base64');
+        socket.write([
+          `GET /ws?token=${encodeURIComponent(token)} HTTP/1.1`,
+          'Host: 127.0.0.1', 'Connection: Upgrade', 'Upgrade: websocket',
+          'Sec-WebSocket-Version: 13', `Sec-WebSocket-Key: ${wsKey}`, '', '',
+        ].join('\r\n'));
       });
-
-      // The key assertion: the error was caught and logged instead of crashing
-      expect(appLog).toHaveBeenCalledWith(
-        'core:annex', 'error', 'Failed to send snapshot on connect',
-        expect.objectContaining({ meta: expect.objectContaining({ error: expect.any(String) }) }),
-      );
+      try {
+        await vi.waitFor(() => expect(annexServer.getStatus().connectedCount).toBe(1), { timeout: 5_000 });
+        await vi.waitFor(() => expect(projectStore.list).toHaveBeenCalled(), { timeout: 5_000 });
+        failBuild(new Error('store crashed'));
+        await vi.waitFor(() => expect(appLog).toHaveBeenCalledWith(
+          'core:annex', 'error', 'Failed to send snapshot on connect',
+          expect.objectContaining({ meta: expect.objectContaining({ error: 'store crashed' }) }),
+        ));
+      } finally {
+        socket.destroy();
+      }
     }, 10_000);
   });
 

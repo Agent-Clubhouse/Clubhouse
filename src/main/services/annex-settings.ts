@@ -1,8 +1,8 @@
 import * as os from 'os';
-import { createSettingsStore } from './settings-store';
+import { createSettingsStore, type SettingsCommitPrecondition } from './settings-store';
 import type { AnnexSettings } from '../../shared/types';
 
-const store = createSettingsStore<AnnexSettings>('annex-settings.json', {
+const defaults: AnnexSettings = {
   enableServer: false,
   enableClient: false,
   loopbackOnly: false,
@@ -12,7 +12,12 @@ const store = createSettingsStore<AnnexSettings>('annex-settings.json', {
   color: 'indigo',
   autoReconnect: true,
   statusDebug: false,
-}, undefined, { rollBackFailedSaves: true, audit: { key: 'annex' } });
+};
+const store = createSettingsStore<AnnexSettings>('annex-settings.json', defaults, undefined, { rollBackFailedSaves: true, audit: { key: 'annex' } });
+
+export function settingsFromPrimary(raw: Readonly<Record<string, unknown>> | 'missing'): AnnexSettings {
+  return migrateSettings({ ...defaults, ...(raw === 'missing' ? {} : raw) });
+}
 
 /** Migrate legacy `enabled` field to `enableServer` + `enableClient`. */
 function migrateSettings(settings: AnnexSettings): AnnexSettings {
@@ -37,21 +42,21 @@ export function getSettings(): AnnexSettings {
   return migrateSettings(store.get());
 }
 
-export async function saveSettings(settings: AnnexSettings): Promise<void> {
+export async function saveSettings(settings: AnnexSettings, precondition?: SettingsCommitPrecondition): Promise<void> {
   const migrated = migrateSettings(settings);
   // Strip legacy field on save
   const clean = { ...migrated };
   delete clean.enabled;
-  return store.save(clean);
+  return store.save(clean, precondition);
 }
 
-export async function updateSettings(change: (current: AnnexSettings) => AnnexSettings): Promise<AnnexSettings> {
+export async function updateSettings(change: (current: AnnexSettings) => AnnexSettings, precondition?: SettingsCommitPrecondition): Promise<AnnexSettings> {
   return store.update((current) => {
     const updated = change(migrateSettings(current));
     const clean = { ...updated };
     delete clean.enabled;
     return clean;
-  });
+  }, precondition);
 }
 
 /** Whether Annex Network is on for this machine (#3061). On unless turned off. */
