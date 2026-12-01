@@ -48,7 +48,7 @@ Clubhouse turns each level into models for your CLI through the Auto mapping, an
 
 To pick the models instead, turn on **Choose models yourself** in **Settings > Dispatcher**, under Behavior. It shows two rows, **Talking with you** and **Working in the background**, each with a CLI, model, effort and, where the CLI offers it, context. The two can use different CLIs. Behavior then sets only how often it checks in and keeps up its memory, and the chip says the models are yours.
 
-A new model or effort applies at once where the CLI allows it, otherwise at its next start. A new CLI or context applies at its next start. While it runs on its old CLI, Settings says so and offers the restart that switches it, with a new session; Restart Dispatcher and Start new chat switch it too. Saving alone never restarts it. Turn the switch off to let Behavior choose again: it goes back to the CLI and context it had before, and your picks are kept for next time. While the switch is on, change its CLI here rather than from your phone's CLI change. Going through setup again turns it off, since setup picks one CLI.
+A new model or effort applies at once where the CLI allows it, otherwise at its next start. A new CLI or context applies at its next start. While it runs on its old CLI, Settings says so and offers the restart that switches it, with a new session; Restart Dispatcher and Start new chat switch it too. Saving alone never restarts it. Turn the switch off to let Behavior choose again: it goes back to the CLI and context it had before, and your picks are kept for next time. While the switch is on, change its CLI here, not from your phone. Going through setup again turns it off, since setup picks one CLI.
 
 ## Memory
 
