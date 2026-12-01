@@ -229,7 +229,7 @@
           "epoch": "00000000-0000-4000-8000-000000000001",
           "error": {
             "code": "helper_check_failed",
-            "message": "Docs can’t be disposed because it couldn’t be checked (git status failed). Check again on the desktop, or decline."
+            "message": "Docs can’t be disposed because it couldn’t be checked (git status failed). Choose Check again, or decline."
           },
           "status": "rejected",
           "version": 1

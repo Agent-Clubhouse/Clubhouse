@@ -12,7 +12,6 @@ import * as path from 'path';
 import {
   GROUP_PROJECT_CREATE_CAPABILITIES_PATH, GROUP_PROJECT_CREATE_PATH, readSyncRequest, readSyncResponse, readWriteRequest, readWriteResponse,
 } from '../../shared/group-project-network';
-import { REMOTE_CREATE_TOOL } from '../../shared/grant-requests';
 
 type Project = { id: string; name: string; path: string; key: string; agents: Array<{ id: string; name: string }> };
 
@@ -208,20 +207,15 @@ const ask = (from: Machine, to: Machine, name: string, options: Parameters<NonNu
   as(from, () => from.remote!.groupProjectRemoteCreate.createOn(to.fp, name, options, retryOf));
 const retry = (from: Machine, to: Machine, requestId: string) => ask(from, to, '', undefined, requestId);
 const waitingOn = (m: Machine) => as(m, () => m.grants!.listGrantRequests());
-/** The person on the host answers in Needs you: the request is used up, as answerGrantRequest does. */
-const answer = async (m: Machine, requestId: string, allow: boolean) => {
-  await as(m, async () => {
-    expect(m.grants!.takeGrantRequest(requestId, allow)).not.toBeNull();
-    m.grants!.finishGrantAnswer(requestId);
-  });
-  // Let the host record the answer, and create on Allow.
-  await vi.waitFor(async () => {
-    const answers = JSON.parse(await fsp.readFile(path.join(m.home, '.clubhouse-dev', 'group-projects', 'network-create-answers.json'), 'utf-8')) as { items: Array<{ grantRequestId?: string; answer: { status: string } }> };
-    expect(answers.items.some((e) => e.grantRequestId === requestId && e.answer.status === 'waiting')).toBe(false);
-  }, SETTLE);
-};
 const answersFile = (m: Machine) => path.join(m.home, '.clubhouse-dev', 'group-projects', 'network-create-answers.json');
 const hosted = (m: Machine) => as(m, async () => (await m.host!.groupProjectHost.list()).filter((p) => !m.host!.groupProjectHost.isReplica(p)));
+
+/** A crash loses the final answer, while the group's durable mark remains. */
+async function staleWaitingReceipt(machine: Machine): Promise<string> {
+  const saved = JSON.parse(await fsp.readFile(answersFile(machine), 'utf8'));
+  for (const item of saved.items) if (item.answer.status === 'created') item.answer = { v: 1, requestId: item.requestId, status: 'waiting', expiresAt: new Date(Date.now() + 60_000).toISOString() };
+  return JSON.stringify(saved);
+}
 
 /**
  * Budgets for this multi-computer simulation, whose steps (create, save, start,
@@ -234,72 +228,21 @@ const SETTLE = { timeout: 10_000 };
 const SIM_TEST_BUDGET_MS = 30_000;
 
 describe('creating a group project on another computer (#3547)', { timeout: SIM_TEST_BUDGET_MS }, () => {
-  it('a person\'s request waits for approval on the host, never created on the request alone, and Allow creates it once', async () => {
+  it('a human request creates once on its chosen host with no second approval', async () => {
     const asked = await ask(A, B, 'Launch');
-    expect(asked).toMatchObject({ status: 'waiting', host: B.fp, hostName: 'Studio' });
-    // No bypass: the person is trusted for writes, but a create waits. Nothing was made on either computer.
-    expect(await hosted(B)).toEqual([]);
-    expect(await hosted(A)).toEqual([]);
-
-    const [request] = await waitingOn(B);
-    expect(request).toMatchObject({
-      kind: 'call', agentId: 'dispatcher', toolName: REMOTE_CREATE_TOOL, actions: ['connection.manage'],
-      remoteCreateReview: { machine: A.fp, machineName: 'Desk', name: 'Launch', scopeLabel: expect.stringContaining('whole app'), excluded: [] },
-      argumentsText: JSON.stringify({ machine: A.fp, requestId: asked.requestId }),
-    });
-    expect(request.details).toContain('Create the group project "Launch" on this computer, as Desk asked.');
-    // Single use, bounded: the ordinary 24-hour expiry.
-    expect(Date.parse(request.expiresAt) - Date.parse(request.createdAt)).toBe(24 * 60 * 60 * 1000);
-
-    // Asking again with the same id while it waits makes no second request.
-    expect(await retry(A, B, asked.requestId)).toMatchObject({ status: 'waiting' });
-    expect(await waitingOn(B)).toHaveLength(1);
-
-    await answer(B, request.requestId, true);
+    expect(asked).toMatchObject({ status: 'created', host: B.fp, hostName: 'Studio' });
+    expect(await waitingOn(B)).toEqual([]);
     const made = await hosted(B);
     expect(made).toHaveLength(1);
     expect(made[0]).toMatchObject({ name: 'Launch', scope: { level: 'app', reach: 'network' }, metadata: { remoteCreate: { machine: A.fp, requestId: asked.requestId } } });
     expect(await as(B, () => B.host!.groupProjectHost.getMembership(made[0].id))).toMatchObject({ membershipPolicy: 'project-3546', autoJoin: false });
-
-    const done = await retry(A, B, asked.requestId);
-    expect(done).toMatchObject({ status: 'created', groupProjectId: made[0].id, project: { id: made[0].id, hostName: 'Studio', network: { role: 'replica' } } });
-    // The approval was used once: it can't make another.
-    expect(await as(B, () => B.grants!.hasCallApproval(B.grants!.callKey('dispatcher', REMOTE_CREATE_TOOL, { machine: A.fp, requestId: asked.requestId })))).toBe(false);
+    expect(await retry(A, B, asked.requestId)).toMatchObject({ status: 'created', groupProjectId: made[0].id, project: { id: made[0].id, hostName: 'Studio', network: { role: 'replica' } } });
     expect(await hosted(B)).toHaveLength(1);
-    expect(startedOn.get('Studio')).toEqual([made[0].id]);
-  });
-
-  it('Decline creates nothing, and a retry with the same id is told so', async () => {
-    const asked = await ask(A, B, 'Nope');
-    const [request] = await waitingOn(B);
-    await answer(B, request.requestId, false);
-    expect(await retry(A, B, asked.requestId)).toMatchObject({ status: 'declined', reason: expect.stringContaining('declined') });
-    expect(await retry(A, B, asked.requestId)).toMatchObject({ status: 'declined' });
-    expect(await hosted(B)).toEqual([]);
-  });
-
-  it('an approval nobody answers expires, and creates nothing', async () => {
-    const asked = await ask(A, B, 'Later');
-    vi.useFakeTimers({ toFake: ['Date'], now: Date.now() + 24 * 60 * 60 * 1000 + 1000 });
-    expect(await waitingOn(B)).toEqual([]);
-    vi.useRealTimers();
-    await vi.waitFor(async () => expect(await retry(A, B, asked.requestId)).toMatchObject({ status: 'expired', reason: expect.stringContaining('in time') }), SETTLE);
-    expect(await hosted(B)).toEqual([]);
-  });
-
-  it('a host restart before an answer ends the request: approvals live in memory', async () => {
-    const asked = await ask(A, B, 'Restarted');
-    await unload(B);
-    await load(B);
-    expect(await waitingOn(B)).toEqual([]);
-    expect(await retry(A, B, asked.requestId)).toMatchObject({ status: 'expired', reason: expect.stringContaining('restarted') });
-    expect(await hosted(B)).toEqual([]);
+    expect(await hosted(A)).toEqual([]);
   });
 
   it('a retry after a lost answer returns the same group, never a second one', async () => {
     const asked = await ask(A, B, 'Once');
-    const [request] = await waitingOn(B);
-    await answer(B, request.requestId, true);
     loseNext.add('Studio');
     expect(await retry(A, B, asked.requestId)).toMatchObject({ status: 'unreachable', reason: expect.stringContaining('Retry is safe') });
     const again = await retry(A, B, asked.requestId);
@@ -312,15 +255,13 @@ describe('creating a group project on another computer (#3547)', { timeout: SIM_
     loseNext.add('Studio');
     const asked = await ask(A, B, 'Lost');
     expect(asked.status).toBe('unreachable');
-    expect(await waitingOn(B)).toHaveLength(1);
-    expect(await retry(A, B, asked.requestId)).toMatchObject({ status: 'waiting' });
-    expect(await waitingOn(B)).toHaveLength(1);
+    expect(await waitingOn(B)).toHaveLength(0);
+    expect(await retry(A, B, asked.requestId)).toMatchObject({ status: 'created' });
+    expect(await waitingOn(B)).toHaveLength(0);
   });
 
   it('a group made before a crash lost its answer is found by its mark', async () => {
     const asked = await ask(A, B, 'Crash');
-    const [request] = await waitingOn(B);
-    await answer(B, request.requestId, true);
     // The answer file is lost; the group's own record still names the request.
     await fsp.rm(path.join(B.home, '.clubhouse-dev', 'group-projects', 'network-create-answers.json'));
     await unload(B);
@@ -331,9 +272,7 @@ describe('creating a group project on another computer (#3547)', { timeout: SIM_
 
   it('a crash after the create but before its answer was saved still answers created after a restart (QA #3569)', async () => {
     const asked = await ask(A, B, 'Crash window');
-    const [request] = await waitingOn(B);
-    const waitingFile = await fsp.readFile(answersFile(B), 'utf-8');
-    await answer(B, request.requestId, true);
+    const waitingFile = await staleWaitingReceipt(B);
     expect(await hosted(B)).toHaveLength(1);
     // The group was made and flushed; the answer never reached the file, and nothing after the create ran.
     await fsp.writeFile(answersFile(B), waitingFile);
@@ -355,9 +294,7 @@ describe('creating a group project on another computer (#3547)', { timeout: SIM_
   describe('a failed lookup during the recovery start (#3592 L1)', () => {
     async function crashWindow(name: string) {
       const asked = await ask(A, B, name);
-      const [request] = await waitingOn(B);
-      const waitingFile = await fsp.readFile(answersFile(B), 'utf-8');
-      await answer(B, request.requestId, true);
+      const waitingFile = await staleWaitingReceipt(B);
       // Allow records the create, then starts the group and records that, in the background. Wait for that
       // last write: a late one would replace the stale file below, and the crash this simulates (the create
       // made, its answer not saved) would be lost, so recovery would find nothing to start (#3824).
@@ -429,9 +366,7 @@ describe('creating a group project on another computer (#3547)', { timeout: SIM_
 
   it('a stale answer is never given over the group its request made', async () => {
     const asked = await ask(A, B, 'Stale');
-    const [request] = await waitingOn(B);
     const waitingFile = JSON.parse(await fsp.readFile(answersFile(B), 'utf-8')) as { items: Array<{ answer: Record<string, unknown> }> };
-    await answer(B, request.requestId, true);
     // Left with an older non-created answer, the mark still wins.
     waitingFile.items[0].answer = { v: 1, requestId: asked.requestId, status: 'expired', reason: 'old' };
     await fsp.writeFile(answersFile(B), JSON.stringify(waitingFile));
@@ -441,31 +376,23 @@ describe('creating a group project on another computer (#3547)', { timeout: SIM_
     expect(await hosted(B)).toHaveLength(1);
   });
 
-  it('a failed save after the create records no refusal; the retry finds the group by its mark', async () => {
-    const asked = await ask(A, B, 'Flush fails');
-    const [request] = await waitingOn(B);
+  it('a failed save after create is recovered by its group mark', async () => {
     const flush = vi.spyOn(B.host!.groupProjectHost, 'flushRegistry').mockRejectedValueOnce(new Error('disk full'));
-    await as(B, () => { B.grants!.takeGrantRequest(request.requestId, true); B.grants!.finishGrantAnswer(request.requestId); });
-    await vi.waitFor(() => expect(flush).toHaveBeenCalled(), SETTLE);
-    await vi.waitFor(async () => expect(await hosted(B)).toHaveLength(1), SETTLE);
+    const asked = await ask(A, B, 'Flush fails');
+    expect(flush).toHaveBeenCalled();
     flush.mockRestore();
-    expect(startedOn.get('Studio')).toBeUndefined();
+    expect(await hosted(B)).toHaveLength(1);
     expect(await retry(A, B, asked.requestId)).toMatchObject({ status: 'created' });
     expect(await retry(A, B, asked.requestId)).toMatchObject({ status: 'created' });
     expect(await hosted(B)).toHaveLength(1);
-    // Found by its mark, it is started once.
     expect(startedOn.get('Studio')).toEqual([(await hosted(B))[0].id]);
   });
 
-  it('an Allow stays an Allow when the Dispatcher\'s permissions change right after it', async () => {
+  it('Dispatcher permission changes cannot add another approval to a completed human create', async () => {
     const asked = await ask(A, B, 'Kept');
-    const [request] = await waitingOn(B);
-    await as(B, () => {
-      B.grants!.takeGrantRequest(request.requestId, true);
-      B.grants!.dropCallApprovalsFor('dispatcher');
-      B.grants!.finishGrantAnswer(request.requestId);
-    });
-    await vi.waitFor(async () => expect(await retry(A, B, asked.requestId)).toMatchObject({ status: 'created' }), SETTLE);
+    await as(B, () => B.grants!.dropCallApprovalsFor('dispatcher'));
+    expect(await retry(A, B, asked.requestId)).toMatchObject({ status: 'created' });
+    expect(await waitingOn(B)).toEqual([]);
   });
 
   it('the mark can\'t be written by an update, here or from another computer, so it can\'t forge a created answer', async () => {
@@ -490,15 +417,15 @@ describe('creating a group project on another computer (#3547)', { timeout: SIM_
     // Coming back sends nothing by itself.
     await as(A, () => A.host!.groupProjectHost.flushOutbox(B.fp));
     expect(await waitingOn(B)).toEqual([]);
-    expect(await retry(A, B, asked.requestId)).toMatchObject({ status: 'waiting' });
+    expect(await retry(A, B, asked.requestId)).toMatchObject({ status: 'created' });
   });
 
   it('a retry sends the saved request exactly, whatever the form says now', async () => {
     down.add('Studio');
     const asked = await ask(A, B, 'Saved name');
     down.delete('Studio');
-    expect(await ask(A, B, 'Edited name', appWide, asked.requestId)).toMatchObject({ status: 'waiting' });
-    expect((await waitingOn(B))[0].remoteCreateReview?.name).toBe('Saved name');
+    expect(await ask(A, B, 'Edited name', appWide, asked.requestId)).toMatchObject({ status: 'created' });
+    expect((await hosted(B))[0].name).toBe('Saved name');
     await expect(ask(A, C, 'Saved name', appWide, asked.requestId)).rejects.toThrow('no longer saved');
   });
 
@@ -511,15 +438,7 @@ describe('creating a group project on another computer (#3547)', { timeout: SIM_
     // A matching repository isn't consent: only an explicit link counts (#3546).
     world.links = [[{ machine: A.fp, projectId: 'proj_a' }, { machine: B.fp, projectId: 'proj_b' }]];
     const linked = await ask(A, B, 'Team', projectGroup(['lead', `builder@${B.fp}`]));
-    expect(linked.status).toBe('waiting');
-    const [request] = await waitingOn(B);
-    expect(request.remoteCreateReview).toMatchObject({
-      scopeLabel: expect.stringContaining('App on this computer'),
-      membershipLabel: expect.stringContaining('linked computers'),
-      // Relative to the host: its own agent bare, the asker's qualified.
-      excluded: ['builder', `lead@${A.fp}`].sort(),
-    });
-    await answer(B, request.requestId, true);
+    expect(linked.status).toBe('created');
     const [made] = await hosted(B);
     expect(made.scope).toEqual({ level: 'project', projectId: 'proj_b', reach: 'network' });
     const membership = await as(B, () => B.host!.groupProjectHost.getMembership(made.id));
@@ -527,13 +446,9 @@ describe('creating a group project on another computer (#3547)', { timeout: SIM_
     expect(membership.excluded.map((e) => e.address).sort()).toEqual(['builder', `lead@${A.fp}`].sort());
   });
 
-  it('a link removed after asking makes Allow refuse instead of creating', async () => {
-    world.links = [[{ machine: A.fp, projectId: 'proj_a' }, { machine: B.fp, projectId: 'proj_b' }]];
-    const asked = await ask(A, B, 'Team', projectGroup());
-    const [request] = await waitingOn(B);
+  it('a link removed before the request reaches its host is refused', async () => {
     world.links = [];
-    await answer(B, request.requestId, true);
-    expect(await retry(A, B, asked.requestId)).toMatchObject({ status: 'refused', reason: expect.stringContaining('approved, but') });
+    expect(await ask(A, B, 'Unlinked', projectGroup())).toMatchObject({ status: 'refused' });
     expect(await hosted(B)).toEqual([]);
   });
 
@@ -552,35 +467,22 @@ describe('creating a group project on another computer (#3547)', { timeout: SIM_
       v: 1, requestId: asked.requestId, name: 'Second', scope: { level: 'app' }, membership: { autoJoin: false, includeLinkedComputers: false, excluded: [] },
     }));
     expect(raw.body).toMatchObject({ status: 'refused', reason: expect.stringContaining('different group project') });
-    expect(await waitingOn(B)).toHaveLength(1);
+    expect(await waitingOn(B)).toHaveLength(0);
   });
 
-  it('a host whose Dispatcher is off can\'t show the approval, so it refuses; Retry works once it is on', async () => {
+  it('creates with the host Dispatcher off without another approval', async () => {
     B.dispatcherOn = false;
     const asked = await ask(A, B, 'Quiet');
-    // Not final: the asker is offered Retry.
-    expect(asked).toMatchObject({ status: 'busy', reason: expect.stringContaining('Dispatcher is off') });
-    B.dispatcherOn = true;
-    expect(await retry(A, B, asked.requestId)).toMatchObject({ status: 'waiting' });
+    expect(asked).toMatchObject({ status: 'created' });
+    expect(await waitingOn(B)).toEqual([]);
+    expect(await retry(A, B, asked.requestId)).toMatchObject({ status: 'created' });
   });
 
-  it('one computer can\'t flood the host\'s Needs you', async () => {
-    expect((await ask(A, B, 'One')).status).toBe('waiting');
-    expect((await ask(A, B, 'Two')).status).toBe('waiting');
-    expect(await ask(A, B, 'Three')).toMatchObject({ status: 'busy', reason: expect.stringContaining('still waiting') });
-    expect(await waitingOn(B)).toHaveLength(2);
-    // Busy isn't final: the same id goes through once there's room.
-    const third = (await ask(A, B, 'Three again'));
-    for (const request of await waitingOn(B)) await answer(B, request.requestId, false);
-    expect(await retry(A, B, third.requestId)).toMatchObject({ status: 'waiting' });
-    // And new requests are limited per window, answered or not: five, then busy.
-    for (const request of await waitingOn(B)) await answer(B, request.requestId, false);
-    expect((await ask(A, B, 'Four')).status).toBe('waiting');
-    expect((await ask(A, B, 'Five')).status).toBe('waiting');
-    for (const request of await waitingOn(B)) await answer(B, request.requestId, false);
-    expect(await ask(A, B, 'Six')).toMatchObject({ status: 'busy', reason: expect.stringContaining('Too many create requests') });
-    // Another computer isn't held back by this one.
-    expect((await ask(C, B, 'From the attic')).status).toBe('waiting');
+  it('retains per-computer admission bounds without an approval queue', async () => {
+    for (const name of ['One', 'Two', 'Three', 'Four', 'Five']) expect((await ask(A, B, name)).status).toBe('created');
+    expect(await ask(A, B, 'Six')).toMatchObject({ status: 'busy' });
+    expect(await waitingOn(B)).toEqual([]);
+    expect((await ask(C, B, 'From the attic')).status).toBe('created');
   });
 
   it('an older computer is listed as needing an update, and a create sent to it says so', async () => {
@@ -596,17 +498,12 @@ describe('creating a group project on another computer (#3547)', { timeout: SIM_
     expect(await hosted(C)).toEqual([]);
   });
 
-  it('three desktops: one asks another to host, the third gets the copy, and the asker can review its own request as a human', async () => {
+  it('three desktops: a human creates on another host and every copy catches up without another approval', async () => {
     expect((await as(A, () => A.remote!.groupProjectRemoteCreate.listHosts())).map((h) => [h.name, h.state])).toEqual([
       ['This computer', 'online'], ['Studio', 'online'], ['Attic', 'online'],
     ]);
     const asked = await ask(A, B, 'Shared');
-    const [request] = await waitingOn(B);
-    const { grantRowVisibleTo } = await import('./mobile-grant-requests');
-    const row = { kind: request.kind, actions: request.actions, arguments: request.argumentsText ?? null, toolName: request.toolName };
-    expect(grantRowVisibleTo(row, A.fp)).toBe(true);
-    expect(grantRowVisibleTo(row, C.fp)).toBe(true);
-    await answer(B, request.requestId, true);
+    expect(await waitingOn(B)).toEqual([]);
     const done = await retry(A, B, asked.requestId);
     expect(done.status).toBe('created');
     const id = (done as { groupProjectId: string }).groupProjectId;
@@ -617,15 +514,13 @@ describe('creating a group project on another computer (#3547)', { timeout: SIM_
     const fromC = await as(C, () => createLinkFor(C).post(B.fp, GROUP_PROJECT_CREATE_PATH, {
       v: 1, requestId: asked.requestId, name: 'Shared', scope: { level: 'app' }, membership: { autoJoin: false, includeLinkedComputers: false, excluded: [] },
     }));
-    expect(fromC.body).toMatchObject({ status: 'waiting' });
+    expect(fromC.body).toMatchObject({ status: 'created' });
   });
 
   it('existing groups are left alone', async () => {
     const existing = await as(B, () => B.host!.groupProjectHost.create('Already here', { scope: { level: 'app', reach: 'network' } }));
     const before = await as(B, () => B.host!.groupProjectHost.get(existing.id));
     const asked = await ask(A, B, 'New one');
-    const [request] = await waitingOn(B);
-    await answer(B, request.requestId, true);
     await retry(A, B, asked.requestId);
     expect(await as(B, () => B.host!.groupProjectHost.get(existing.id))).toEqual(before);
   });

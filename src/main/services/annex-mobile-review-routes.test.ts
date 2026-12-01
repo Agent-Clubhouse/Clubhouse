@@ -1141,4 +1141,31 @@ describe('one-to-one phone review routes', { timeout: TEST_TIMEOUT_MS }, () => {
       resetWorld();
     }
   });
+
+it('gates save-patch review projection and answers by the negotiated phone viewer capability', async () => {
+  resetWorld();
+  const recorded = recordGrantRequest('patch-review-route', {
+    kind: 'call', agentId: 'durable_chat', agentName: 'planner', projectPath: APP, actions: ['agent.dispose'], where: 'App', toolName: 'agent.deleteWithPatch',
+    deleteReview: { items: [{ index: 0, requestedProject: 'App', requestedAgent: 'planner', status: 'ready', mode: 'save-patch', worktree: 'delete', helpers: 'keep', force: false, helperTargets: [] }] },
+  }, NOW);
+  if (!recorded.ok) throw new Error('not recorded');
+  const ws = await connect();
+  try {
+    const snapshot = frames(ws).find((frame) => frame.type === 'snapshot').payload;
+    const row = snapshot.grantRequests.find((request: { requestId: string }) => request.requestId === recorded.request.requestId);
+    expect(row).toMatchObject({ reviewUnavailable: true, reviewUnavailableReason: 'newer_client', answers: [] });
+    expect(row.deleteReview).toBeUndefined();
+    const canonical = reviewApprovalView(recorded.request)!.canonical!;
+    const command = { version: 1, epoch, commandId: 'patch-no-viewer-feature', type: 'grant.answer', requestId: row.requestId, answer: 'allow_once', reviewedDigest: crypto.createHash('sha256').update(canonical).digest('hex') };
+    expect(await send('POST', '/api/v1/mobile/commands', command)).toMatchObject({ status: 409, body: { error: { code: 'review_unavailable' } } });
+    expect(await send('POST', '/api/v1/mobile/commands', { ...command, commandId: 'patch-with-viewer-feature' }, { headers: { 'x-clubhouse-approval-features': 'delete-review-mode' } })).toMatchObject({ status: 200, body: { status: 'completed' } });
+    expect(await send('POST', '/api/v1/mobile/commands', { ...command, commandId: 'patch-second-answer' }, { headers: { 'x-clubhouse-approval-features': 'delete-review-mode' } })).toMatchObject({ status: 404 });
+  } finally {
+    ws.readyState = 3;
+    ws.emit('close', 1000);
+    annexServer._testing.wss?.clients.delete(ws as never);
+    resetWorld();
+  }
+});
+
 });

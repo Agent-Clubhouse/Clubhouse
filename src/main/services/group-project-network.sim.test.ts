@@ -315,6 +315,31 @@ describe('network group projects across two desktops (#3363)', () => {
     expect((await as(A, (h) => h.groupProjectHost.getMembership(id))).excluded.map((e) => e.address)).toContain(`builder@${B.fp}`);
   });
 
+  it('keeps a host batch pending in order and resumes each receipt only after approval', async () => {
+    const id = await sharedProject();
+    await as(A, (h) => h.groupProjectHost.updateMembership(id, (draft) => {
+      draft.explicit.push({ address: `builder@${B.fp}`, kind: 'durable', addedAt: 'x' });
+    }));
+    let approved = false;
+    const gate = vi.fn((check: import('./group-project-host').RemoteWriteCheck) => approved ? undefined : ({ status: 'needs_approval' as const, requestId: `review_${check.write.id}`, expiresAt: new Date(Date.now() + 60_000).toISOString() }));
+    A.host!.groupProjectHost.setRemoteWriteGate(gate);
+    const request = readWriteRequest(wire({ v: 1, writes: ['First', 'Second'].map((name, index) => ({
+      id: `approval-write-${index}`, groupProjectId: id, queuedAt: new Date().toISOString(), author: { agentId: 'builder', label: 'Builder' },
+      write: { op: 'update', fields: { name } },
+    })) }));
+    const send = () => as(A, (h) => h.groupProjectHost.applyRemoteWrites(B.fp, request));
+    expect((await send()).results).toMatchObject([{ status: 'needs_approval', requestId: 'review_approval-write-0' }]);
+    expect(gate).toHaveBeenCalledTimes(1);
+    expect((await as(A, h => h.groupProjectHost.get(id)))?.name).not.toBe('First');
+    approved = true;
+    expect((await send()).results.map(result => result.status)).toEqual(['applied', 'applied']);
+    expect(gate.mock.calls[1][0].approvalRequestId).toBe('review_approval-write-0');
+    expect((await as(A, h => h.groupProjectHost.get(id)))?.name).toBe('Second');
+    const calls = gate.mock.calls.length;
+    expect((await send()).results.map(result => result.status)).toEqual(['applied', 'applied']);
+    expect(gate).toHaveBeenCalledTimes(calls);
+  });
+
   it('removing the host leaves a read-only copy with a message', async () => {
     const id = await sharedProject();
     await as(A, (h) => h.groupProjectHost.post(id, 'a', 'work', 'kept'));

@@ -5,15 +5,10 @@
  * every retry sends the same request with the same id. Nothing is queued: a
  * host that doesn't answer gets nothing, and the person retries.
  *
- * The host answers each (computer, request id) once. It never creates on a
- * request alone: a person's request from another computer always waits for
- * approval on the host (#3543 decision 3: the destination's approval applies,
- * a person's request isn't exempt, and pairing doesn't waive it). The approval
- * is an ordinary Ask-first call request in the host's Needs you, on its
- * Dispatcher like an update request from a phone, with the exact create shown.
- * Allow is used once, after the host checks everything again; Decline,
- * expiry, or a host restart before an answer ends the request, and asking
- * again takes a new request id.
+ * The host answers each (computer, request id) once. An authenticated human
+ * create request uses the host's normal create path without a second remote-only
+ * approval. The saved request and group mark preserve idempotent retry and recovery.
+ * Legacy persisted approvals retain their original current-request checks.
  *
  * The host checks everything for itself: its network is on, the name, and
  * that a project scope names one of its projects explicitly linked to the
@@ -29,7 +24,6 @@ import {
 import type {
   GroupProject, GroupProjectCreateHost, GroupProjectCreateOptions, GroupProjectScope, RemoteCreateOutcome,
 } from '../../shared/group-project-types';
-import { REMOTE_CREATE_TOOL, type RemoteCreateReview } from '../../shared/grant-requests';
 import { canonicalMemberAddress } from '../../shared/group-project-members';
 import { parseAgentAddress } from '../../shared/agent-address';
 import { readJsonFile, writeJsonFile } from './group-project-json-file';
@@ -38,7 +32,7 @@ import { groupProjectHost } from './group-project-host';
 import { linkedProjectCopies } from './group-project-linked-agents';
 import * as projectStore from './project-store';
 import {
-  callKey, consumeCallApprovalScope, onGrantRequestsChanged, peekGrantRequest, recordGrantRequest, type ConsumedCallApproval,
+  consumeCallApprovalScope, onGrantRequestsChanged, peekGrantRequest, type ConsumedCallApproval,
 } from './grant-requests';
 import { appLog } from './log-service';
 
@@ -48,8 +42,6 @@ const ANSWERS_TTL_MS = 7 * 24 * 60 * 60 * 1000;
 /** New requests one computer may make in a window; retries of a known id don't count. */
 const RATE_MAX = 5;
 const RATE_WINDOW_MS = 10 * 60 * 1000;
-/** Approvals one computer may have waiting here at once. */
-const WAITING_PER_MACHINE = 2;
 /** Requests the asking computer keeps, and for how long. */
 const REQUESTS_MAX = 100;
 const REQUESTS_TTL_MS = 7 * 24 * 60 * 60 * 1000;
@@ -288,23 +280,16 @@ class GroupProjectRemoteCreate {
       }
     }
     if (earlier?.started === false) await this.start(machine, requestId);
-    if (earlier) {
-      if (earlier.answer.status === 'waiting' && Date.parse(earlier.answer.expiresAt) <= Date.now()) {
-        const expired = this.finalEntry(earlier, { status: 'expired', reason: 'Nobody answered the approval in time. Nothing was created. Ask again.' });
-        await this.saveAnswer(expired);
-        return expired.answer;
-      }
-      return earlier.answer;
-    }
+    if (earlier && earlier.answer.status !== 'waiting') return earlier.answer;
 
-    // A new request: limited per computer, so a paired computer can't flood Needs you.
+    // Keep the existing per-computer admission bound; pairing never bypasses host scope validation.
     const now = Date.now();
-    const recent = (this.rate.get(machine) ?? []).filter((t) => now - t < RATE_WINDOW_MS);
-    if (recent.length >= RATE_MAX) return transient('busy', 'Too many create requests from your computer. Wait a few minutes, then retry.');
-    const waiting = (await this.loadAnswers()).filter((e) => e.machine === machine && e.answer.status === 'waiting').length;
-    if (waiting >= WAITING_PER_MACHINE) return transient('busy', 'Your earlier create requests are still waiting for approval here. Wait for an answer, then retry.');
-    recent.push(now);
-    this.rate.set(machine, recent);
+    if (!earlier) {
+      const recent = (this.rate.get(machine) ?? []).filter((t) => now - t < RATE_WINDOW_MS);
+      if (recent.length >= RATE_MAX) return transient('busy', 'Too many create requests from your computer. Wait a few minutes, then retry.');
+      recent.push(now);
+      this.rate.set(machine, recent);
+    }
 
     let plan: Plan;
     try {
@@ -315,33 +300,11 @@ class GroupProjectRemoteCreate {
       await this.saveAnswer(refused);
       return refused.answer;
     }
-    const place = this.deps?.approvalPlace() ?? null;
-    if (!place) return transient('busy', 'That computer can\'t show the approval while its Dispatcher is off. Nothing was created. Retry once it is on.');
-
-    const key = callKey(place.agentId, REMOTE_CREATE_TOOL, { machine, requestId });
-    const context = `${REMOTE_CREATE_TOOL}\0${machine}\0${requestId}\0${hashOf(plan)}`;
-    const review: RemoteCreateReview = {
-      machine, machineName: this.nameOf(machine), name: plan.name,
-      scopeLabel: await this.scopeLabel(plan.scope), membershipLabel: membershipLabel(plan), excluded: plan.membership.excluded,
-    };
-    const details = [
-      `Create the group project "${plan.name}" on this computer, as ${review.machineName} asked.`,
-      `Covers: ${review.scopeLabel}.`, `Starting members: ${review.membershipLabel}.`,
-      ...(plan.membership.excluded.length ? [`Kept out: ${plan.membership.excluded.join(', ')}.`] : []),
-    ].join('\n');
-    const recorded = recordGrantRequest(key, {
-      kind: 'call', agentId: place.agentId, agentName: place.agentName, projectPath: place.projectPath,
-      actions: ['connection.manage'], where: 'a new group project on this computer', toolName: REMOTE_CREATE_TOOL,
-      detail: details.split('\n')[0], details, argumentsText: JSON.stringify({ machine, requestId }), remoteCreateReview: review,
-    }, Date.now(), { context, asks: [{ action: 'connection.manage', where: 'a new group project on this computer' }], snapshot: plan });
-    if (!recorded.ok) return transient('busy', 'Too many approvals are waiting on this computer. Nothing was created. Retry after they are answered.');
-    const pending: AnswerEntry = {
-      ...entry, answer: { v: 1, requestId, status: 'waiting', expiresAt: recorded.request.expiresAt },
-      request, grantRequestId: recorded.request.requestId, key, context, plan,
-    };
-    await this.saveAnswer(pending);
-    appLog('core:group-project', 'info', 'A remote create waits for approval', { meta: { machine, requestId, grantRequestId: recorded.request.requestId } });
-    return pending.answer;
+    // This request came from the authenticated human create UI. It uses the same host create path,
+    // without a second approval solely because the person chose another computer.
+    await this.createPrepared({ ...entry, request, plan }, plan);
+    return (await this.loadAnswers()).find((saved) => saved.machine === machine && saved.requestId === requestId)?.answer
+      ?? transient('busy', 'The host has not confirmed the create was saved. Retry this same request.');
   }
 
   /** The create the host would make: everything checked here, nothing taken from the sender's view. */
@@ -373,12 +336,6 @@ class GroupProjectRemoteCreate {
         excluded: projectGroup ? excluded : [],
       },
     };
-  }
-
-  private async scopeLabel(scope: GroupProjectScope): Promise<string> {
-    if (scope.level === 'app') return 'the whole app, shared with your network';
-    const project = (await projectStore.list()).find((p) => p.id === scope.projectId) as { name?: string; displayName?: string } | undefined;
-    return `${project?.displayName || project?.name || scope.projectId} on this computer, shared with your network`;
   }
 
   /** Approvals answered, expired or withdrawn in Needs you. */
@@ -421,6 +378,12 @@ class GroupProjectRemoteCreate {
       await refuse('Something it depends on changed after it was approved. Nothing was created. Ask again.');
       return;
     }
+    await this.createPrepared(entry, plan);
+  }
+
+  /** Same host executor for a current human request and recovery of an older approved request. */
+  private async createPrepared(entry: AnswerEntry, plan: Plan): Promise<void> {
+    const refuse = async (reason: string) => { await this.saveAnswer(this.finalEntry(entry, { status: 'refused', reason })); };
     let project: GroupProject;
     try {
       project = await groupProjectHost.create(plan.name, { scope: plan.scope, membership: plan.membership }, {
@@ -428,7 +391,7 @@ class GroupProjectRemoteCreate {
       });
     } catch (err) {
       // telemetry-exempt: answered to the asking computer, which shows it
-      await refuse(`It was approved, but creating it failed: ${errorText(err)} Nothing was created.`);
+      await refuse(`Creating it failed: ${errorText(err)} Nothing was created.`);
       return;
     }
     try {
@@ -578,14 +541,6 @@ class GroupProjectRemoteCreate {
     this.rate.clear();
     this.capabilityCache.clear();
   }
-}
-
-function membershipLabel(plan: Plan): string {
-  if (plan.scope.level === 'app') return 'none; app-wide group projects start with no members';
-  if (!plan.membership.autoJoin) return 'none; agents are added by hand';
-  return plan.membership.includeLinkedComputers
-    ? 'every agent in the project here and on linked computers, now and later'
-    : 'every agent in the project here, now and later';
 }
 
 export const groupProjectRemoteCreate = new GroupProjectRemoteCreate();

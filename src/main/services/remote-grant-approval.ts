@@ -28,7 +28,8 @@ export type RemoteGrantOutcome =
 function callTarget(input: RemoteGrantInput): GrantCallTarget | null {
   const target = input.target;
   if (target.kind === 'group_project' && 'id' in target) return { kind: 'group_project', groupProjectId: target.id, groupRole: 'member' };
-  if (target.kind === 'project' && 'project' in target) return { kind: 'project', projectPath: typeof target.project === 'object' ? target.project.path : input.recipient.projectPath };
+  if (target.kind === 'project' && 'project' in target) return typeof target.project === 'object' ? { kind: 'project', projectPath: target.project.path } : null;
+  if (target.kind === 'group_project' && 'role' in target) return null;
   if (target.kind === 'action' && 'id' in target) return { kind: 'action', actionId: target.id };
   if (['agent', 'browser', 'project', 'group_project', 'app', 'library', 'action'].includes(target.kind)) return target as GrantCallTarget;
   return null;

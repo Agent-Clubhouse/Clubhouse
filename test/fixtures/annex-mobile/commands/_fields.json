@@ -303,7 +303,8 @@
     "helper.approve": {
       "fields": [
         "requestId",
-        "force"
+        "force",
+        "followUp"
       ],
       "required": [
         "requestId"

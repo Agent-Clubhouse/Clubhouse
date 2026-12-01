@@ -285,12 +285,14 @@ describe('mobile validation and chat dispatch', () => {
     const service = new MobileCommandService();
     const base = { version: 1, epoch: service.epoch, commandId: 'h-1' };
     expect(parseMobileCommand({ ...base, type: 'helper.approve', requestId: 'hdispose_1', force: true })).toMatchObject({ type: 'helper.approve', force: true });
+    for (const followUp of ['recheck', 'sleep']) expect(parseMobileCommand({ ...base, type: 'helper.approve', requestId: 'hdispose_1', followUp })).toMatchObject({ followUp });
     expect(parseMobileCommand({ ...base, type: 'helper.approve', requestId: 'hstart_1' })).toMatchObject({ requestId: 'hstart_1' });
     expect(parseMobileCommand({ ...base, type: 'helper.decline', requestId: 'hstart_1' })).toMatchObject({ type: 'helper.decline' });
     for (const bad of [
       { type: 'helper.approve' },
       { type: 'helper.approve', requestId: '' },
       { type: 'helper.approve', requestId: 'hstart_1', force: 'yes' },
+      { type: 'helper.approve', requestId: 'hdispose_1', followUp: 'delete' },
       { type: 'helper.decline', requestId: 'hstart_1', force: true },
       { type: 'helper.approve', requestId: 'hstart_1', helperId: 'h' },
     ]) expect(() => parseMobileCommand({ ...base, ...bad })).toThrow(MobileControlError);
