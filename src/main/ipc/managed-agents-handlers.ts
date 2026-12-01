@@ -1,3 +1,4 @@
+import { remoteManaged } from '../services/remote-managed';
 /**
  * IPC for Clubhouse-managed agents (#2819). Every call returns a
  * ManagedResult so the renderer gets a code and plain message, never a raw
@@ -25,6 +26,7 @@ import { arrayArg, booleanArg, numberArg, objectArg, stringArg, withValidatedArg
 
 const KINDS: ManagedPartKind[] = ['block', 'skill', 'mcp'];
 const idArg = () => stringArg({ maxLength: 128 });
+const remoteIdArg = () => stringArg({ maxLength: 512 });
 const kindArg = (): ArgValidator<ManagedPartKind> => (value, name) => {
   const v = stringArg({ maxLength: 16 })(value, name);
   if (!(KINDS as string[]).includes(v)) throw new Error(`Invalid ${name}`);
@@ -96,6 +98,11 @@ function contentShape(value: unknown): void {
 export function withoutActor<T extends object>(input: T): Omit<T, 'actor'> {
   const { actor: _ignored, ...rest } = input as T & { actor?: unknown };
   return rest;
+}
+
+function remoteValue<T>(remote: ManagedResult<T>): T {
+  if (!remote.ok) throw new ManagedError(remote.code, remote.message ?? remote.code);
+  return remote.value;
 }
 
 async function result<T>(fn: () => Promise<T>): Promise<ManagedResult<T>> {
@@ -256,15 +263,27 @@ export function registerManagedAgentsHandlers(): void {
     (_e, projectPath, agentId) => result(() => previewConvert(projectPath, agentId))));
   ipcMain.handle(IPC.MANAGED.APPLY_SETTINGS, withValidatedArgs([stringArg(), idArg(), objectArg<ManagedTemplateSettings>()],
     (_e, projectPath, agentId, settings) => result(() => applyManagedSettings(projectPath, agentId, settings))));
-  ipcMain.handle(IPC.MANAGED.STATUS, withValidatedArgs([stringArg(), idArg()], (_e, projectPath, agentId) => result(() => statusFor(projectPath, agentId))));
+  ipcMain.handle(IPC.MANAGED.STATUS, withValidatedArgs([stringArg(), remoteIdArg()],
+    (_e, projectPath, agentId) => result(async () => {
+      const remote = await remoteManaged<Awaited<ReturnType<typeof statusFor>>>(agentId, 'status');
+      if (remote) return remoteValue(remote);
+      return statusFor(projectPath, agentId);
+    })));
   ipcMain.handle(IPC.MANAGED.DISMISS_MIGRATION_NOTICE, withValidatedArgs([stringArg(), idArg()],
     (_e, projectPath, agentId) => result(() => dismissMigrationNotice(projectPath, agentId))));
   ipcMain.handle(IPC.MANAGED.PROJECT_GIT_EXCLUDES, withValidatedArgs([stringArg()],
     (_e, projectPath) => result(async () => (await import('../services/managed-agents/git-excludes')).managedRootExcludesInEffect(projectPath))));
-  ipcMain.handle(IPC.MANAGED.IS_WORKING, withValidatedArgs([idArg()], (_e, agentId) => result(() => isAgentWorking(agentId))));
+  ipcMain.handle(IPC.MANAGED.IS_WORKING, withValidatedArgs([remoteIdArg()],
+    (_e, agentId) => result(async () => {
+      const remote = await remoteManaged<boolean>(agentId, 'working');
+      return remote ? remoteValue(remote) : isAgentWorking(agentId);
+    })));
   ipcMain.handle(IPC.MANAGED.RESTART, withValidatedArgs(
-    [stringArg(), idArg(), objectArg<{ fresh?: boolean; whenTurnEnds?: boolean }>({ optional: true })],
-    (_e, projectPath, agentId, options) => result(() => restartManagedAgent(projectPath, agentId, options ?? {})),
+    [stringArg(), remoteIdArg(), objectArg<{ fresh?: boolean; whenTurnEnds?: boolean }>({ optional: true })],
+    (_e, projectPath, agentId, options) => result(async () => {
+      const remote = await remoteManaged<Awaited<ReturnType<typeof restartManagedAgent>>>(agentId, 'restart', options);
+      return remote ? remoteValue(remote) : restartManagedAgent(projectPath, agentId, options ?? {});
+    }),
   ));
   // Reached only through the preload's executableBits(File[]): the paths come from
   // webUtils.getPathForFile, so they are files the person dropped or picked.
