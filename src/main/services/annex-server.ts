@@ -5368,7 +5368,8 @@ async function handleUpdateRecoveryRoute(ctx: AnnexRouteContext): Promise<void> 
   if (!ctx.reauthorize().ok || !ctx.mobilePrincipal) { sendJson(ctx.res, 403, { error: 'authorization_revoked' }); return; }
   const machine = thisMachine().machine;
   if (!machine) { sendJson(ctx.res, 503, { error: 'identity_unavailable' }); return; }
-  const rows = buildMobileGrantRequests({ projects: [], app: { projectId: '__app__', agentId: '__app__' } });
+  const places: GrantRequestPlaces = { projects: [], app: { projectId: '__app__', agentId: '__app__' }, dispatcher: null };
+  const rows = buildMobileGrantRequests(places);
   const row = rows.find((r) => r.update && r.projectId === '__app__' && !r.origin);
   const payload: UpdateRecovery = {
     version: 1, epoch: mobileCommands.epoch, machine, snapshotVersions: SNAPSHOT_VERSIONS,

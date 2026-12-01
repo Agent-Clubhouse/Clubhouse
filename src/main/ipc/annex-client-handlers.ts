@@ -1,4 +1,4 @@
-import { isUpdateRecoveryAction } from '../../shared/annex-update-recovery';
+import { isUpdateRecoveryAction, type UpdateRecoveryAction } from '../../shared/annex-update-recovery';
 import type { RemoteMarketplaceIntent } from '../../shared/annex-marketplace';
 import { parseRemoteAppSettingsPatch } from '../../shared/remote-app-settings';
 import { requestRemoteReorder } from '../services/remote-reorder-commands';
@@ -31,7 +31,7 @@ function sendChecked(satelliteId: string, message: Record<string, unknown>): voi
 }
 
 export function registerAnnexClientHandlers(): void {
-  ipcMain.handle(IPC.ANNEX_CLIENT.UPDATE_RECOVERY, withValidatedArgs([stringArg(), objectArg({ optional: true })], async (event, fingerprint, action) => {
+  ipcMain.handle(IPC.ANNEX_CLIENT.UPDATE_RECOVERY, withValidatedArgs([stringArg(), objectArg<UpdateRecoveryAction>({ optional: true })], async (event, fingerprint, action) => {
     if (!BrowserWindow.fromWebContents(event.sender) || !event.senderFrame || event.senderFrame !== event.sender.mainFrame) throw new Error('Update recovery requires a local Clubhouse window.');
     if (action !== undefined && !isUpdateRecoveryAction(action)) throw new Error('Invalid update recovery action.');
     const controller = new AbortController();
