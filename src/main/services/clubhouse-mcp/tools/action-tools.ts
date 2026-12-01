@@ -589,6 +589,7 @@ export function actionOwnerFromArgs(args: Record<string, unknown>): { actionId: 
 
 async function remoteActionsRead(callerId: string, args: Obj): Promise<McpToolResult> {
   try { actionScope(callerId); } catch (error) {
+    // telemetry-exempt: expected caller-scope refusal is returned through the existing typed tool error without logging reader details.
     return actionToolError(error instanceof ActionError ? error.code : 'internal', error instanceof Error ? error.message : 'The caller is unavailable.');
   }
   if (typeof args.machine !== 'string' || !args.machine.trim()) return actionToolError('invalid_input', 'Name the original paired Annex Network computer.');

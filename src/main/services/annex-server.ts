@@ -4826,7 +4826,10 @@ async function handleAgentActionsCatalogRoute(ctx: AnnexRouteContext): Promise<v
     if (Buffer.byteLength(body) > agentCalls.AGENT_CALL_MAX_BYTES) { sendJson(ctx.res, 503, { error: 'read_too_large' }); return; }
     current(); if ('result' in read) read.assertCurrent();
     sendPrivateJson(ctx.res, 'result' in read ? 200 : read.status, 'result' in read ? { result: read.result } : { error: read.error, message: read.message }, ctx.assertRecoveryCurrent);
-  } catch { sendJson(ctx.res, 403, { error: 'authorization_revoked' }); } // telemetry-exempt: retirement emits no private catalog or native error.
+  } catch {
+    // telemetry-exempt: retirement emits no private catalog or native error.
+    sendJson(ctx.res, 403, { error: 'authorization_revoked' });
+  }
 }
 
 /** A group project's roles and own grants, and giving one, for a network desktop's card (#3360). */

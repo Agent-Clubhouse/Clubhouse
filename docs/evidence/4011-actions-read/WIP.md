@@ -1,3 +1,5 @@
+> Superseded checkpoint: see [final-publication/](final-publication/README.md) for the composed implementation and proof. This original record and its revision-specific attribution are preserved unchanged below.
+
 # #4011 list_actions read — reader/GET checkpoint, incomplete
 
 Started mini/4011-actions-read at actual main e0003767fe2b86101288aa27cab13c69f34f3b74, separate from MBP-owned #4074. Product checkpoint b56aec0d697bb6e2ae15ae2eac405e0fcfa13711 composes main0d9acc88fcdb853df32ceaea9f2e5a5a924fb6b9 (#4076 included). Merge preserved both independently appended client tests (MCP Actions and PHONE11); no rebase or watched-branch edit.

@@ -248,6 +248,8 @@ describe('action tools', () => {
     expect(JSON.stringify(catalog)).not.toMatch(/PRIVATE-device-row|PRIVATE-activity-row|PRIVATE-run/);
     expect(catalog.actions.find(row => row.id === ids['own-a'])).not.toHaveProperty('lastRun');
     expect(catalog.actions.map(row => row.id)).not.toContain(ids.hidden);
+    expect(catalog).not.toHaveProperty('hiddenCount');
+    expect(readActionCatalogForReader({ kind: 'agent', agentId: 'agent-a' })).toMatchObject({ hiddenCount: 0 });
     expect(catalog).not.toHaveProperty('context'); expect(catalog).not.toHaveProperty('usage');
     h.deviceModes.set(address, 'allow'); h.activityModes.set(address, 'allow');
     expect(readActionCatalogForReader(reader).actions.map(row => row.id)).toEqual(expect.arrayContaining([device.id, activity.id]));
