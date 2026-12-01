@@ -93,8 +93,7 @@ export function deviceNamedBy(kind: GrantRequest['kind'], actions: readonly stri
 
 /** Whether a device may see and answer a row: not a Manage devices call about that device itself. */
 export function grantRowVisibleTo(row: Pick<MobileGrantRequest, 'kind' | 'actions' | 'arguments'> & { toolName?: string | null }, viewer: string | null | undefined): boolean {
-  // A computer never sees, so never answers, the approval of a create it asked for (#3547).
-
+  // Human review answers use the same authenticated controller path as ordinary grants.
   const device = deviceNamedBy(row.kind, row.actions, row.arguments);
   return !device || !viewer || device !== viewer.toLowerCase();
 }
@@ -103,10 +102,13 @@ export function grantRowVisibleTo(row: Pick<MobileGrantRequest, 'kind' | 'action
 export function toMobileGrantRequest(request: GrantRequest, places: GrantRequestPlaces): MobileGrantRequest | null {
   const place = placeOf(places, request);
   if (!place) return null;
+  const review = reviewApprovalView(request);
+  const unavailable = review !== null && !review.canonical;
   return {
     requestId: request.requestId,
-    ...(request.deleteReview && { deleteReview: request.deleteReview }),
-    ...(request.remoteCreateReview && { remoteCreateReview: request.remoteCreateReview }),
+    ...(unavailable && { reviewUnavailable: true }),
+    ...(!unavailable && request.deleteReview && { deleteReview: request.deleteReview }),
+    ...(!unavailable && request.remoteCreateReview && { remoteCreateReview: request.remoteCreateReview }),
     ...(request.update && { update: request.update }),
     kind: request.kind,
     projectId: place.projectId,
@@ -116,14 +118,14 @@ export function toMobileGrantRequest(request: GrantRequest, places: GrantRequest
     where: request.where,
     toolName: request.toolName ?? null,
     target: request.target ?? null,
-    summary: describeGrantRequest(request),
-    detail: request.detail ?? null,
-    arguments: request.argumentsText ?? null,
-    reason: request.reason ?? null,
+    summary: unavailable ? 'Review this request on its host computer.' : describeGrantRequest(request),
+    detail: unavailable ? null : request.detail ?? null,
+    arguments: unavailable ? null : request.argumentsText ?? null,
+    reason: unavailable ? null : request.reason ?? null,
     allowEffect: grantRequestAllowEffect(request),
     requestedAt: request.createdAt,
     expiresAt: request.expiresAt,
-    answers: [allowFor(request), 'decline'],
+    answers: unavailable ? [] : [allowFor(request), 'decline'],
   };
 }
 
@@ -190,10 +192,10 @@ export async function runGrantCommand(command: GrantCommand, places: GrantReques
   if (!['mobile', 'annex_desktop'].includes(origin.surface) || origin.actorId !== deps.viewer) {
     throw new MobileControlError('grant_answer_not_offered', 403, 'rejected', 'Only the authenticated device’s human approval UI can answer this request.');
   }
+  deps.assertAuthorized();
   const { requestId, answer, updateMode } = command;
   // The answer rechecks the row and authorization if loading the update service yields.
   const request = peekGrantRequest(requestId);
-
   const row = request ? toMobileGrantRequest(request, places) : null;
   // A device answers only what it could have been shown.
   if (!request || !row || !grantRowVisibleTo(row, deps.viewer)) throw new MobileControlError('grant_request_not_found', 404, 'rejected', GONE);

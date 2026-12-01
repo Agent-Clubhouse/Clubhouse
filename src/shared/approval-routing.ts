@@ -1,3 +1,4 @@
+import { canonical } from './canonical';
 import { GRANT_REQUEST_DETAILS_MAX } from './grant-requests';
 import { parseAgentAddress } from './agent-address';
 import type { MobileGrantRequest } from './mobile-control';
@@ -83,8 +84,9 @@ export function connectionApprovalInvolves(
 }
 
 /** The same reviewedDigest path used by connection calls, bound to the complete review. */
-export function reviewApprovalView(row: Pick<MobileGrantRequest, 'requestId' | 'deleteReview' | 'remoteCreateReview'>): { canonical?: string } | null {
+export function reviewApprovalView(row: Pick<MobileGrantRequest, 'requestId' | 'deleteReview' | 'remoteCreateReview' | 'reviewUnavailable'>): { canonical?: string } | null {
+  if (row.reviewUnavailable) return {};
   if (!row.deleteReview && !row.remoteCreateReview) return null;
-  const canonical = JSON.stringify({ requestId: row.requestId, deleteReview: row.deleteReview, remoteCreateReview: row.remoteCreateReview });
-  return canonical.length <= GRANT_REQUEST_DETAILS_MAX ? { canonical } : {};
+  const text = canonical(JSON.parse(JSON.stringify({ requestId: row.requestId, ...(row.deleteReview && { deleteReview: row.deleteReview }), ...(row.remoteCreateReview && { remoteCreateReview: row.remoteCreateReview }) })));
+  return text.length <= GRANT_REQUEST_DETAILS_MAX ? { canonical: text } : {};
 }

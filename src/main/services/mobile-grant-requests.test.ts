@@ -23,9 +23,9 @@ vi.mock('./grant-telemetry', async () => {
 });
 
 import { buildMobileGrantRequests, grantOpenedPayload, grantRowVisibleTo, runGrantCommand, type GrantRequestPlaces } from './mobile-grant-requests';
-import { setPairedPhoneCheck, answerGrantRequest } from './grant-request-answers';
+import { answerGrantRequest } from './grant-request-answers';
 import {
-  _resetGrantRequestsForTesting, callKey, consumeCallApproval, dropGrantRequestsFor, listGrantRequests, onGrantRequestsChanged, peekGrantRequest, recordGrantRequest,
+  _resetGrantRequestsForTesting, takeGrantRequest, restoreGrantRequest, callKey, consumeCallApproval, dropGrantRequestsFor, listGrantRequests, onGrantRequestsChanged, peekGrantRequest, recordGrantRequest,
   type GrantRequestChange,
 } from './grant-requests';
 import { MobileCommandService, MobileControlError } from './mobile-control';
@@ -91,7 +91,6 @@ beforeEach(() => {
   vi.useFakeTimers({ toFake: ['Date', 'setTimeout', 'clearTimeout'] });
   vi.setSystemTime(NOW);
   vi.clearAllMocks();
-  setPairedPhoneCheck(null);
   mocks.setAgentGrant.mockImplementation(async () => ({ rows: [] }));
   mocks.audit.length = 0;
   _resetGrantRequestsForTesting();
@@ -541,7 +540,6 @@ describe('grant.answer: the desktop\'s answer, from a phone', () => {
 });
 
 it.each([['mobile', false], ['annex_desktop', false], ['mobile', true], ['annex_desktop', true]] as const)('accepts digest-bound human review from %s (create=%s) and refuses stale answers', async (surface, create) => {
-  setPairedPhoneCheck(() => true);
   const recorded = recordGrantRequest(callKey('a1', 'delete_agents', {}), {
     kind: 'call', agentId: 'a1', agentName: 'Ada', projectPath: '/p', actions: ['agent.dispose'], where: 'batch', ...(create ? { remoteCreateReview: { machine: 'other', machineName: 'Other', name: 'Team', scopeLabel: 'app', membershipLabel: 'none', excluded: [] } } : { deleteReview: { items: [] } }),
   }, NOW, { context: 'exact', asks: [] });
@@ -565,4 +563,22 @@ it('refuses an expired reviewed request without consuming its call approval', as
   vi.setSystemTime(NOW + GRANT_REQUEST_TTL_MS + 1);
   await expect(withSettingsSurface('annex_desktop', 'peer', () => runGrantCommand({ ...command(row.requestId, 'allow_once'), reviewedDigest }, places, { viewer: 'peer', assertAuthorized: () => {} }))).rejects.toMatchObject({ code: 'grant_request_not_found' });
   expect(consumeCallApproval(key)).toBe(false);
+});
+
+it.each(['changed', 'cancelled', 'oversized'] as const)('refuses a %s review after projection', async (change) => {
+  const recorded = recordGrantRequest('review', { kind: 'call', agentId: 'a1', agentName: 'Ada', projectPath: '/p', actions: ['connection.manage'], where: 'team', remoteCreateReview: { machine: 'other', machineName: 'Other', name: 'Team', scopeLabel: 'app', membershipLabel: 'none', excluded: [] } }, NOW);
+  if (!recorded.ok) throw new Error('not recorded');
+  const row = buildMobileGrantRequests(places)[0];
+  const reviewedDigest = createHash('sha256').update(reviewApprovalView(row)!.canonical!).digest('hex');
+  if (change === 'cancelled') dropGrantRequestsFor('a1');
+  else {
+    const taken = takeGrantRequest(row.requestId, true)!;
+    restoreGrantRequest({ ...taken, remoteCreateReview: { ...taken.remoteCreateReview!, name: change === 'oversized' ? 'x'.repeat(21_000) : 'Changed' } }, 'review', NOW);
+  }
+  if (change === 'oversized') {
+    expect(buildMobileGrantRequests(places)[0]).toMatchObject({ reviewUnavailable: true, answers: [] });
+    expect(buildMobileGrantRequests(places)[0].remoteCreateReview).toBeUndefined();
+    expect(JSON.stringify(buildMobileGrantRequests(places)[0]).length).toBeLessThan(20_000);
+  }
+  await expect(withSettingsSurface('annex_desktop', 'peer', () => runGrantCommand({ ...command(row.requestId, 'allow_once'), reviewedDigest }, places, { viewer: 'peer', assertAuthorized: () => {} }))).rejects.toMatchObject({ code: change === 'cancelled' ? 'grant_request_not_found' : 'grant_request_changed' });
 });

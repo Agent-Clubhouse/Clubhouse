@@ -4304,17 +4304,17 @@ describe('Annex mobile contract fixtures', { timeout: TEST_TIMEOUT_MS }, () => {
       "name": "Dispatcher"
     },
     "actions": [
-      "group_project.admin"
+      "connection.manage"
     ],
     "actionLabels": [
-      "Manage group projects"
+      "Make and remove connections"
     ],
     "where": "Demo",
     "toolName": "remote_create_group_project",
     "target": null,
     "summary": "Review this request",
     "detail": null,
-    "arguments": null,
+    "arguments": "{\"machine\":\"desktop-a\",\"requestId\":\"rc_example\"}",
     "reason": null,
     "allowEffect": "Allow this request once.",
     "requestedAt": "2026-11-30T12:00:00.000Z",

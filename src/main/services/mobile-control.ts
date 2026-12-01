@@ -1,3 +1,4 @@
+import { canonical } from '../../shared/canonical';
 import { isAutoBudgetPolicy } from '../../shared/helper-auto-budget';
 import { AgentResumeError, AgentTransitionError } from './agent-transition';
 import { withSettingsSurface, type SettingsAuditSurface } from './settings-audit';
@@ -149,12 +150,6 @@ export function parseMobileCommand(value: unknown): MobileCommand {
   return value as unknown as MobileCommand;
 }
 
-/** Stable JSON fingerprint; object key order must not change retry semantics. */
-function canonical(value: unknown): string {
-  if (Array.isArray(value)) return `[${value.map(canonical).join(',')}]`;
-  if (record(value)) return `{${Object.keys(value).sort().map((k) => `${JSON.stringify(k)}:${canonical(value[k])}`).join(',')}}`;
-  return JSON.stringify(value);
-}
 interface Entry { fingerprint: string; expires: number; response: Promise<MobileResponse>; settled: boolean }
 export const MOBILE_COMMAND_TTL_MS = 60 * 60 * 1000;
 export const MOBILE_COMMAND_MAX_ENTRIES = 2048;

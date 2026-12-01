@@ -4,10 +4,10 @@
       "answer": {
         "answer": "allow_once",
         "requestId": "gr_deleteReview",
-        "reviewedDigest": "5339be7e262ab5b6af0aa25b9399cf996612658756cbd39f0b08a200bbbe50b7",
+        "reviewedDigest": "95047c9f46ace442311da77385e56c33f65f08141d805e25cb449c415bccbe61",
         "type": "grant.answer"
       },
-      "canonical": "{\"requestId\":\"gr_deleteReview\",\"deleteReview\":{\"items\":[{\"index\":0,\"requestedProject\":\"Demo\",\"requestedAgent\":\"Helper\",\"status\":\"ready\",\"target\":{\"project\":\"/projects/demo\",\"agentId\":\"helper\",\"name\":\"Helper\",\"worktreePath\":\"/projects/demo/.clubhouse/agents/helper\",\"branch\":\"helper/standby\",\"work\":{\"uncommittedFiles\":[],\"unpushedCommits\":[],\"isValid\":true,\"branch\":\"helper/standby\",\"hasRemote\":false}},\"worktree\":\"delete\",\"helpers\":\"keep\",\"force\":false,\"helperTargets\":[]}]}}",
+      "canonical": "{\"deleteReview\":{\"items\":[{\"force\":false,\"helperTargets\":[],\"helpers\":\"keep\",\"index\":0,\"requestedAgent\":\"Helper\",\"requestedProject\":\"Demo\",\"status\":\"ready\",\"target\":{\"agentId\":\"helper\",\"branch\":\"helper/standby\",\"name\":\"Helper\",\"project\":\"/projects/demo\",\"work\":{\"branch\":\"helper/standby\",\"hasRemote\":false,\"isValid\":true,\"uncommittedFiles\":[],\"unpushedCommits\":[]},\"worktreePath\":\"/projects/demo/.clubhouse/agents/helper\"},\"worktree\":\"delete\"}]},\"requestId\":\"gr_deleteReview\"}",
       "request": {
         "actionLabels": [
           "Delete agents"
@@ -70,16 +70,16 @@
       "answer": {
         "answer": "allow_once",
         "requestId": "gr_remoteCreateReview",
-        "reviewedDigest": "fa17898d93d23f75899e3123a71bc511b4de614fbee3ac1a5b467e4997b881e2",
+        "reviewedDigest": "c3369d63a4d5b3a87db187183433a972f290109a7176f326fc920d7fbfc5d1f4",
         "type": "grant.answer"
       },
-      "canonical": "{\"requestId\":\"gr_remoteCreateReview\",\"remoteCreateReview\":{\"machine\":\"desktop-a\",\"machineName\":\"Desk\",\"name\":\"Demo team\",\"scopeLabel\":\"the whole app\",\"membershipLabel\":\"all agents\",\"excluded\":[]}}",
+      "canonical": "{\"remoteCreateReview\":{\"excluded\":[],\"machine\":\"desktop-a\",\"machineName\":\"Desk\",\"membershipLabel\":\"all agents\",\"name\":\"Demo team\",\"scopeLabel\":\"the whole app\"},\"requestId\":\"gr_remoteCreateReview\"}",
       "request": {
         "actionLabels": [
-          "Manage group projects"
+          "Make and remove connections"
         ],
         "actions": [
-          "group_project.admin"
+          "connection.manage"
         ],
         "agent": {
           "agentId": "dispatcher",
@@ -90,7 +90,7 @@
           "allow_once",
           "decline"
         ],
-        "arguments": null,
+        "arguments": "{\"machine\":\"desktop-a\",\"requestId\":\"rc_example\"}",
         "detail": null,
         "expiresAt": "2026-12-01T12:00:00.000Z",
         "kind": "call",

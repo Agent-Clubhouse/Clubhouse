@@ -19,7 +19,7 @@ export function NeedsYou({ items, projectNames, activeAgentId, onSelect, onRevie
 }) {
   const approvals = useFollowerApprovals();
   const hostOnly = approvals.filter((item) => !item.request);
-  const reviews = approvals.filter((item) => item.request?.deleteReview || item.request?.remoteCreateReview);
+  const reviews = approvals.filter((item) => item.request?.deleteReview || item.request?.remoteCreateReview || item.request?.reviewUnavailable);
   if (items.length === 0 && hostOnly.length === 0 && reviews.length === 0) return null;
   return (
     <section aria-label="Needs you" data-testid="needs-you" className="flex-shrink-0 pb-1">
@@ -43,7 +43,7 @@ export function NeedsYou({ items, projectNames, activeAgentId, onSelect, onRevie
               data-testid={`needs-you-row-${agent.id}`}
               data-agent-id={agent.id}
               onClick={() => {
-                const card = isDispatcherAgent(agent) ? document.querySelector<HTMLElement>('[data-testid="needs-you"] [data-testid="dispatcher-remote-approval"], [data-testid="host-only-approval"]') : null;
+                const card = isDispatcherAgent(agent) && reason === 'grant_request' && message.startsWith('Waiting on ') ? document.querySelector<HTMLElement>('[data-testid="needs-you"] [data-testid="dispatcher-remote-approval"], [data-testid="needs-you"] [data-testid="host-only-approval"]') : null;
                 if (card) { card.scrollIntoView({ block: 'nearest' }); card.focus(); }
                 else onSelect(agent);
               }}

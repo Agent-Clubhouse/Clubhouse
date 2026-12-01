@@ -1375,8 +1375,8 @@ describe('deleteUnregister', () => {
 });
 
 describe('deleteForce', () => {
-  it('delegates to deleteDurable', async () => {
-    const agents = [{ id: 'durable_force', name: 'force', color: 'indigo', branch: 'force/standby', worktreePath: '/test/wt', createdAt: '2024-01-01' }];
+  it.each([true, false])('describes deletion with worktree=%s', async (hasWorktree) => {
+    const agents = [{ id: 'durable_force', name: 'force', color: 'indigo', branch: 'force/standby', ...(hasWorktree && { worktreePath: '/test/wt' }), createdAt: '2024-01-01' }];
     vi.mocked(pathExists).mockImplementation(async (p: any) => {
       const s = String(p);
       if (s.endsWith('agents.json')) return true;
@@ -1389,7 +1389,7 @@ describe('deleteForce', () => {
     vi.mocked(execFile).mockImplementation((_file: any, _args: any, _opts: any, cb: any) => { cb(null, '', ''); return {} as any; });
 
     const result = await deleteForce(PROJECT_PATH, 'durable_force');
-    expect(result.message).toBe('Deleted the agent and its worktree');
+    expect(result.message).toBe(hasWorktree ? 'Deleted the agent and its worktree' : 'Deleted the agent');
     expect(result.ok).toBe(true);
   });
 });

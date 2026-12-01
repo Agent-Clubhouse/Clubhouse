@@ -246,4 +246,40 @@ describe('remote human approvals without an elected lead (#3696)', () => {
     }, places, { viewer: desk.fingerprint, assertAuthorized: () => {} })))).rejects.toMatchObject({ code: 'grant_answer_not_offered' });
     expect(world.deliveries).toEqual([]);
   });
+  it.each(['delete', 'create'] as const)('uses ordinary grant principal eligibility for %s reviews, including the asker and a phone', async (kind) => {
+    for (const principal of ['member', 'controller', 'phone', 'satellite', 'unpaired'] as const) {
+      const peer = host.peers.get(desk.fingerprint)!;
+      peer.role = principal === 'satellite' ? 'satellite' : principal === 'member' ? 'member' : 'controller';
+      peer.kind = principal === 'phone' ? 'phone' : 'desktop';
+      const ordinary = request(host, 'ordinary');
+      const ordinaryResult = await send(host, desk, { type: 'grant.answer', requestId: ordinary.id, answer: 'decline' }, principal === 'unpaired' ? 'unknown' : desk.fingerprint);
+      as(host, () => host.grants.dropGrantRequestsFor('ordinary'));
+      const recorded = as(host, () => host.grants.recordGrantRequest(`review-${principal}`, {
+        kind: 'call', agentId: 'requester', agentName: 'Requester', projectPath: '/app', actions: ['connection.manage'], where: 'review',
+        ...(kind === 'delete' ? { deleteReview: { items: [] } } : { remoteCreateReview: { machine: desk.fingerprint, machineName: desk.name, name: 'Team', scopeLabel: 'app', membershipLabel: 'none', excluded: [] } }),
+      }));
+      if (!recorded.ok) throw new Error('not recorded');
+      const row = as(host, () => host.mobile.buildMobileGrantRequests(places)).find((r) => r.requestId === recorded.request.requestId)!;
+      const reviewedDigest = createHash('sha256').update(reviewApprovalView(row)!.canonical!).digest('hex');
+      const command = { type: 'grant.answer', requestId: row.requestId, answer: 'decline', reviewedDigest };
+      const result = await send(host, desk, command, principal === 'unpaired' ? 'unknown' : desk.fingerprint);
+      expect(result.body.status).toBe(ordinaryResult.body.status);
+      expect(result.body.status).toBe(principal === 'satellite' || principal === 'unpaired' ? 'rejected' : 'completed');
+      as(host, () => host.grants.dropGrantRequestsFor('requester'));
+    }
+  });
+
+  it.each(['mcp', 'dispatcher', 'mobile'] as const)('refuses a review answer from %s without eligible human credentials', async (surface) => {
+    const r = as(host, () => host.grants.recordGrantRequest('review', { kind: 'call', agentId: 'requester', agentName: 'Requester', projectPath: '/app', actions: ['agent.dispose'], where: 'batch', deleteReview: { items: [] } }));
+    if (!r.ok) throw new Error('not recorded');
+    const row = as(host, () => host.mobile.buildMobileGrantRequests(places))[0];
+    const reviewedDigest = createHash('sha256').update(reviewApprovalView(row)!.canonical!).digest('hex');
+    await expect(as(host, () => host.origin.withSettingsSurface(surface, 'unknown', () => host.mobile.runGrantCommand({ version: 1, commandId: 'fake', epoch: host.commands.epoch, type: 'grant.answer', requestId: row.requestId, answer: 'allow_once', reviewedDigest }, places, {
+      viewer: 'unknown', assertAuthorized: () => {
+        const auth = host.authorizer.authorize({ fingerprint: 'unknown', pin: 'fake', via: 'direct' }, authDeps(host));
+        if (!auth.ok) throw new host.control.MobileControlError('authorization_revoked', 403);
+      },
+    })))).rejects.toMatchObject({ code: surface === 'mobile' ? 'authorization_revoked' : 'grant_answer_not_offered' });
+  });
+
 });

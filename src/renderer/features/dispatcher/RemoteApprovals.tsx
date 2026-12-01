@@ -89,7 +89,7 @@ function ConnectionDetails({ view }: { view: ConnectionApprovalView }) {
  */
 export function RemoteApprovals({ reviewsOnly = false }: { reviewsOnly?: boolean } = {}) {
   const allItems = useFollowerApprovals();
-  const items = reviewsOnly ? allItems.filter((item) => item.request?.deleteReview || item.request?.remoteCreateReview) : allItems;
+  const items = reviewsOnly ? allItems.filter((item) => item.request?.deleteReview || item.request?.remoteCreateReview || item.request?.reviewUnavailable) : allItems;
   // Answered here, until their computer's next snapshot drops them: no second answer, and they don't hold the head.
   const [answered, setAnswered] = useState<ReadonlySet<string>>(new Set());
   const [notice, setNotice] = useState(false);
@@ -151,7 +151,8 @@ export function RemoteApprovals({ reviewsOnly = false }: { reviewsOnly?: boolean
 function RemoteApproval({ item, onAnswered }: { item: FollowerApproval & { request: NonNullable<FollowerApproval['request']> }; onAnswered: () => void }) {
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
-  const answers = offeredAnswers(item);
+  const review = reviewApprovalView(item.request);
+  const answers = review && !review.canonical ? [] : offeredAnswers(item);
   const connection = reviewApprovalView(item.request) ?? connectionApprovalView(item.request);
   const unsafeConnection = !!connection && !connection.canonical;
   // Set before the first await, so a second activation in the same tick finds it.

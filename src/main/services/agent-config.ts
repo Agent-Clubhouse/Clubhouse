@@ -3673,9 +3673,10 @@ async function deleteSaveAsPatchGuardedInner(projectPath: string, agentId: strin
 
 async function deleteForceGuardedInner(projectPath: string, agentId: string): Promise<DeleteResult> {
   try {
+    const agent = await getDurableConfig(projectPath, agentId);
     let branch: DeleteResult['branch'];
     await deleteDurable(projectPath, agentId, (value) => { branch = value; });
-    return { ok: true, message: 'Deleted the agent and its worktree', ...(branch && { branch }) };
+    return { ok: true, message: agent?.worktreePath ? 'Deleted the agent and its worktree' : 'Deleted the agent', ...(branch && { branch }) };
   } catch (err: any) {
     return { ok: false, message: err.message || 'Failed to force delete' };
   }

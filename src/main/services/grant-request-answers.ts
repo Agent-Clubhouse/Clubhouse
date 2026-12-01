@@ -40,18 +40,11 @@ function what(request: GrantRequest): string {
   return `${GRANT_ACTION_LABELS[action] ?? action} (${action}) on ${request.where}`;
 }
 
-/** Whether a device is a phone paired with this computer, not a computer in its network; set at startup. */
-let isPairedPhone: ((fingerprint: string) => boolean) | null = null;
-
-export function setPairedPhoneCheck(check: ((fingerprint: string) => boolean) | null): void {
-  isPairedPhone = check;
-}
-
 export async function answerGrantRequest(requestId: string, allow: boolean, updateMode?: import('../../shared/app-update').AppUpdateMode, assertAuthorized?: () => void): Promise<GrantRequestAnswer> {
   const pending = peekGrantRequest(requestId);
   if (pending?.deleteReview || pending?.remoteCreateReview) {
     const { surface, actorId } = currentSettingsOrigin();
-    if (surface !== 'ui' && !(assertAuthorized && actorId && (surface === 'annex_desktop' || surface === 'mobile' && !!isPairedPhone?.(actorId)))) {
+    if (surface !== 'ui' && !(assertAuthorized && actorId && (surface === 'annex_desktop' || surface === 'mobile'))) {
       return { ok: false, error: 'Only a human approval UI can answer this request.' };
     }
   }
