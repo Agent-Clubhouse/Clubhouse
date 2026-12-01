@@ -68,6 +68,7 @@ vi.mock('../services/annex-client', () => ({
   sendLifecycleCommand: vi.fn(async () => ({ agentId: 'a1' })),
   forgetSatellite: vi.fn(),
   forgetAllSatellites: vi.fn(),
+  requestUpdateRecovery: vi.fn(async () => ({})),
   requestFileTree: vi.fn(async () => []),
   requestFileRead: vi.fn(async () => ''),
   requestPtyBuffer: vi.fn(async () => ''),
@@ -103,6 +104,17 @@ describe('annex-client-handlers', () => {
       handlers.set(channel, handler);
     });
     registerAnnexClientHandlers();
+  });
+
+  it('allows only fixed recovery actions from an app main frame', async () => {
+    const handler = handlers.get(IPC.ANNEX_CLIENT.UPDATE_RECOVERY)!;
+    await expect(handler({ sender: {}, senderFrame: {} }, 'host', { kind: 'request' })).rejects.toThrow('local Clubhouse window');
+    vi.mocked(BrowserWindow.fromWebContents).mockReturnValue({} as never);
+    const frame = {};
+    const sender = Object.assign(new EventEmitter(), { mainFrame: frame });
+    await expect(handler({ sender, senderFrame: frame }, 'host', { kind: 'agent.start' })).rejects.toThrow('Invalid update');
+    await handler({ sender, senderFrame: frame }, 'host', { kind: 'answer', requestId: 'update', choice: 'decline' });
+    expect(annexClient.requestUpdateRecovery).toHaveBeenCalledWith('host', { kind: 'answer', requestId: 'update', choice: 'decline' }, expect.any(AbortSignal));
   });
 
   it("points the client's own-port check at the server's live listener ports (#3608)", async () => {

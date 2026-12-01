@@ -102,8 +102,40 @@ export function isRemoteAppSettings(value: unknown): value is RemoteAppSettings 
         || row.stored !== null && !validRemoteSettingValue(row.key, row.stored) || row.reason !== undefined && (typeof row.reason !== 'string' || row.reason.length > 1000)) return false;
     }
   }
-  if (v.result && (!['completed', 'needs_confirmation', 'refused'].includes(v.result.status)
-    || v.result.needs !== undefined && (!Array.isArray(v.result.needs) || v.result.needs.some((n) => !['consent', 'destination', 'weak_storage'].includes(n)))
-    || v.result.hosts !== undefined && (!Array.isArray(v.result.hosts) || v.result.hosts.length > 10 || v.result.hosts.some((host) => typeof host !== 'string' || host.length > 300)))) return false;
+  const text = (value: unknown, max: number) => typeof value === 'string' && value.length <= max;
+  if (v.result !== undefined) {
+    const result = v.result;
+    if (!result || typeof result !== 'object' || Array.isArray(result) || !['completed', 'needs_confirmation', 'refused'].includes(result.status)
+      || result.message !== undefined && !text(result.message, 1000) || result.host !== undefined && !text(result.host, 300)
+      || result.followHost !== undefined && !text(result.followHost, 300)
+      || result.needs !== undefined && (!Array.isArray(result.needs) || result.needs.length > 3 || new Set(result.needs).size !== result.needs.length || result.needs.some((n) => !['consent', 'destination', 'weak_storage'].includes(n)))
+      || result.hosts !== undefined && (!Array.isArray(result.hosts) || result.hosts.length > 10 || result.hosts.some((host) => !text(host, 300)))) return false;
+  }
+  if (v.annexRuntime !== undefined) {
+    const runtime = v.annexRuntime;
+    if (!runtime || typeof runtime !== 'object' || Array.isArray(runtime) || !['loopback', 'selected_interface', 'network'].includes(runtime.effectiveScope)
+      || typeof runtime.processRestricted !== 'boolean' || runtime.serverListening !== undefined && typeof runtime.serverListening !== 'boolean') return false;
+  }
   return true;
+}
+
+/** A newer host may add controls; retain validated known rows and never offer unknown writes. */
+export function parseRemoteAppSettings(value: unknown): RemoteAppSettings | null {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) return null;
+  const raw = value as Record<string, unknown>;
+  let normalized = raw;
+  if (raw.catalog !== undefined) {
+    if (!Array.isArray(raw.catalog) || raw.catalog.length > 256 || raw.catalog.some((row) => !row || typeof row !== 'object' || typeof row.key !== 'string' || row.key.length > 200)) return null;
+    const catalog = raw.catalog.filter((row) => REMOTE_APP_SETTING_DEFINITIONS.some((definition) => definition.key === row.key));
+    normalized = { ...raw, catalog };
+  }
+  return isRemoteAppSettings(normalized) ? normalized : null;
+}
+
+/** Describe remote flag application per row; this is information, never an extra gate. */
+export function remoteAppSettingEffect(key: RemoteAppSettingKey): string | undefined {
+  if (key === 'experimental.chat') return 'The Chat choice is saved on the selected computer. Its already-open views may need reopening or a restart to reflect the change.';
+  if (key === 'experimental.dispatcherDebug') return 'The debug-view choice is saved on the selected computer. Its open Dispatcher view may need reopening or a restart to reflect the change.';
+  if (key === 'experimental.newChrome' || key === 'experimental.goobers' || key === 'experimental.antigravityProvider') return 'Restart Clubhouse on the selected computer to fully apply this saved setting.';
+  return undefined;
 }

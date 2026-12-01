@@ -16,6 +16,21 @@ beforeEach(() => {
 });
 const choose = (value: string) => fireEvent.change(screen.getByRole('combobox', { name: 'Computer for app settings' }), { target: { value } });
 describe('selected computer app settings', () => {
+  it('reports an acknowledged commit separately, reads back, and never repeats the write', async () => {
+    vi.mocked(window.clubhouse.annexClient.patchAppSettings).mockRejectedValue(new Error('app_settings_committed_connection_changed'));
+    render(<RemoteAppSettingsPanel />); choose('host-a');
+    fireEvent.click(await screen.findByRole('switch'));
+    await waitFor(() => expect(screen.getByRole('alert')).toHaveTextContent('Current settings were read back'));
+    expect(screen.getByRole('alert')).toHaveTextContent('The change was saved on Computer A, then its connection changed.');
+    expect(window.clubhouse.annexClient.getAppSettings).toHaveBeenCalledTimes(2);
+    expect(window.clubhouse.annexClient.patchAppSettings).toHaveBeenCalledOnce();
+  });
+  it('explains the effect of a saved remote flag on the host’s open views per row', async () => {
+    vi.mocked(window.clubhouse.annexClient.getAppSettings).mockResolvedValue({ ...settings(), catalog: [{ key: 'experimental.dispatcherDebug', revision: 'a'.repeat(64), stored: true, effective: true, source: 'saved', writable: true }] });
+    render(<RemoteAppSettingsPanel />); choose('host-a');
+    await screen.findByRole('switch');
+    expect(screen.getByText(/open Dispatcher view may need reopening or a restart/)).toBeInTheDocument();
+  });
   it('writes one catalog key to the selected host with that row’s revision', async () => {
     const catalog: RemoteAppSetting[] = [{ key: 'annex.acceptHandoffs', stored: true, effective: true, source: 'saved', writable: true, revision: 'b'.repeat(64) }];
     vi.mocked(window.clubhouse.annexClient.getAppSettings).mockResolvedValue({ ...settings(), catalog });

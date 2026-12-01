@@ -1075,6 +1075,7 @@ export const ATTR = {
     'POST /api/v1/marketplace/operations',
     'GET /api/v1/identity',
     'GET /api/v1/annex/status',
+    'GET /api/v1/annex/update-recovery',
     'GET /api/v1/status',
     'GET /api/v1/projects',
     'GET /api/v1/projects/:id/agents',

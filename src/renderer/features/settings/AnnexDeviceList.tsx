@@ -1,3 +1,4 @@
+import { AnnexUpdateRecovery } from './AnnexUpdateRecovery';
 import { useState } from 'react';
 import type { AnnexDevice, AnnexDirection } from '../../../shared/types';
 import { useAnnexClientStore } from '../../stores/annexClientStore';
@@ -238,6 +239,7 @@ export function AnnexDeviceList({ devices, canConnect = true, onPairAgain, debug
                       {device.problem.message} {device.problem.action}
                     </div>
                   )}
+                  {canConnect && connectsTo(device) && device.problem?.code.startsWith('incompatible') && <AnnexUpdateRecovery fingerprint={device.fingerprint} name={device.alias || 'host'} />}
                   {device.confirmation && (
                     <div className="text-xs text-ctp-overlay1" data-testid="annex-device-confirmation">{confirmationText(device.confirmation)}</div>
                   )}

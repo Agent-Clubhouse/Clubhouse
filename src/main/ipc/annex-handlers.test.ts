@@ -1,3 +1,5 @@
+import type { AnnexSettings } from '../../shared/types';
+import { getRemoteAnnexSettingsHost } from '../services/remote-app-settings-host';
 import { settingsChanged } from '../telemetry/feature-events';
 import { describe, it, expect, beforeEach, vi } from 'vitest';
 
@@ -111,6 +113,31 @@ describe('annex-handlers', () => {
     expect(handlers.has(IPC.ANNEX.GET_STATUS)).toBe(true);
     expect(handlers.has(IPC.ANNEX.REGENERATE_PIN)).toBe(true);
     expect(handlers.has(IPC.ANNEX.PURGE_SERVER_CONFIG)).toBe(true);
+  });
+
+  it('queues a remote save behind the local save and applies it against the committed local previous value', async () => {
+    let current = { enableServer: false, enableClient: false, deviceName: 'Mac' } as AnnexSettings;
+    vi.mocked(annexSettings.getSettings).mockImplementation(() => current);
+    let release!: () => void;
+    const disk = new Promise<void>((resolve) => { release = resolve; });
+    vi.mocked(annexSettings.saveSettings).mockImplementation(async (next) => { current = next; });
+    vi.mocked(annexSettings.saveSettings).mockImplementationOnce(async (next) => { await disk; current = next; });
+    const local = handlers.get(IPC.ANNEX.SAVE_SETTINGS)!({}, { ...current, enableServer: true, enableClient: true });
+    await vi.waitFor(() => expect(annexSettings.saveSettings).toHaveBeenCalledOnce());
+    const check = vi.fn();
+    const remote = getRemoteAnnexSettingsHost().save((previous) => ({ ...previous, enableServer: false, enableClient: false }), { prepare: async () => {}, check });
+    await Promise.resolve();
+    expect(annexSettings.saveSettings).toHaveBeenCalledOnce();
+    release();
+    await Promise.all([local, remote]);
+    expect(annexServer.start).toHaveBeenCalledOnce();
+    expect(annexServer.stop).toHaveBeenCalledOnce();
+    expect(annexClient.startClient).toHaveBeenCalledOnce();
+    expect(annexClient.stopClient).toHaveBeenCalledOnce();
+    expect(current).toMatchObject({ enableServer: false, enableClient: false });
+    expect(check).toHaveBeenCalled();
+    vi.mocked(annexSettings.getSettings).mockReset().mockReturnValue({ enableServer: false, enableClient: false, deviceName: 'My Mac' } as AnnexSettings);
+    vi.mocked(annexSettings.saveSettings).mockReset();
   });
 
   it('GET_SETTINGS delegates to annexSettings.getSettings', async () => {
