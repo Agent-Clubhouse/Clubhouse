@@ -5,7 +5,7 @@ import { lstatSync, statSync } from 'node:fs';
 import { createHash } from 'node:crypto';
 import { canonical } from '../../shared/canonical';
 import { isDisposedAgent } from '../../shared/agent-helpers';
-import { localToolsFromAllow, normalizeConnectionDirection, type AgentAddress, type ConnectionDirection } from '../../shared/connection-grants';
+import { CONNECTION_SWITCHES, WAKE_TOOL, localToolsFromAllow, normalizeConnectionDirection, type AgentAddress, type ConnectionDirection } from '../../shared/connection-grants';
 import type { DurableAgentConfig } from '../../shared/types';
 import type { RelationshipAction, RelationshipDirection, RelationshipSelection, RelationshipView } from '../../shared/remote-relationships';
 import { RELATIONSHIP_LIMITS as LIMIT } from '../../shared/remote-relationships';
@@ -21,12 +21,13 @@ import { assertEditableConnection } from './dispatcher-federation-policy';
 import { RelationshipError, type RelationshipDependencies } from './remote-relationships';
 import type { SettingsCommitPrecondition } from './settings-store';
 
-interface Endpoint { projectId: string; projectPath: string; config: DurableAgentConfig }
+interface Endpoint { projectId: string; projectName: string; projectPath: string; config: DurableAgentConfig }
 interface Original {
   selection: RelationshipSelection;
   projectGeneration: number; configGeneration: number; bindingVersion: number;
   files: Map<string, string>;
   directions: Map<string, ConnectionDirection | undefined>;
+  switches: Map<string, { disabledTools: string[]; enabledTools: string[] }>;
   sources: Map<string, string>;
   view: Omit<RelationshipView, 'epoch' | 'readToken'>;
 }
@@ -61,7 +62,7 @@ export class HostRelationshipDependencies implements RelationshipDependencies {
       files.set(file, stamp(file));
       const configs = await agents.peekDurableConfigsChecked(project.path, { strict: true });
       if (!configs.readable) throw new RelationshipError('relationship_agents_unavailable');
-      for (const config of configs.agents) if (!isDisposedAgent(config) && config.creation?.state !== 'creating') catalog.push({ projectId: project.id, projectPath: project.path, config });
+      for (const config of configs.agents) if (!isDisposedAgent(config) && config.creation?.state !== 'creating') catalog.push({ projectId: project.id, projectName: project.name, projectPath: project.path, config });
       if (catalog.length > 5000) throw new RelationshipError('relationship_catalog_too_large');
     }
     const counts = new Map<string, number>();
@@ -72,6 +73,7 @@ export class HostRelationshipDependencies implements RelationshipDependencies {
     const endpoints = new Map(catalog.filter(a => !duplicates.has(a.config.id)).map(a => [a.config.id, a]));
     const sources = await listConnectionSources(selection.agentId);
     const directions = new Map<string, ConnectionDirection | undefined>();
+    const switches = new Map<string, { disabledTools: string[]; enabledTools: string[] }>();
     const sourceVersions = new Map<string, string>();
     const rows: RelationshipDirection[] = [];
     for (const pair of sources.pairs) {
@@ -80,6 +82,8 @@ export class HostRelationshipDependencies implements RelationshipDependencies {
       const stored = getConnectionDirection({ agentId: pair.agentId }, { agentId: pair.targetId });
       const id = key(pair.agentId, pair.targetId);
       directions.set(id, structuredClone(stored));
+      const live = bindingManager.getBindingsForAgent(pair.agentId).find(binding => binding.targetKind === 'agent' && binding.targetId === pair.targetId);
+      switches.set(id, { disabledTools: [...(stored?.disabledTools ?? live?.disabledTools ?? [])], enabledTools: [...(stored ? stored.enabledTools ?? [] : live?.enabledTools ?? [])] });
       sourceVersions.set(id, getConnectionGuidanceSourceVersion(pair.agentId, pair.targetId));
       const inheritedWake = pair.sources.some(s => s.kind === 'helper' || s.kind === 'dispatcher_auto' || s.kind === 'dispatcher_federation');
       const personal = !!from && !!to && !pair.sources.some(s => s.kind === 'dispatcher_federation');
@@ -91,8 +95,9 @@ export class HostRelationshipDependencies implements RelationshipDependencies {
           ...(stored?.link && pair.sources.some(s => s.kind === 'user_link') ? ['user_link' as const] : []) ] : [],
         ...(!editable && { note: 'This relationship is managed by its own source. Its inventory remains available above.' }) });
     }
-    const candidates = catalog.filter(a => a.config.id !== selection.agentId && !duplicates.has(a.config.id))
-      .map(a => ({ id: a.config.id, projectId: a.projectId, name: a.config.name }));
+    const connected = new Set(rows.flatMap(row => [row.fromId, row.toId]));
+    const candidates = catalog.filter(a => a.config.id !== selection.agentId && !duplicates.has(a.config.id) && !connected.has(a.config.id))
+      .map(a => ({ id: a.config.id, projectId: a.projectId, projectName: a.projectName, name: a.config.name }));
     // A saved tool-only entry may exist without a currently connected source.
     // Pin it too: connecting must compare that exact entry under the store lock.
     for (const candidate of candidates.slice(0, LIMIT.candidates)) for (const [from, to] of [[selection.agentId, candidate.id], [candidate.id, selection.agentId]]) {
@@ -103,9 +108,9 @@ export class HostRelationshipDependencies implements RelationshipDependencies {
       directions: rows.slice(0, LIMIT.rows), candidates: candidates.slice(0, LIMIT.candidates), complete: rows.length <= LIMIT.rows && candidates.length <= LIMIT.candidates,
       unreadable: [...sources.unreadable] };
     view.revision = digest({ view, registry: registry.generation, configGeneration, bindingVersion,
-      files: [...files], stored: [...directions], sourceVersions: [...sourceVersions] });
+      files: [...files], stored: [...directions], switches: [...switches], sourceVersions: [...sourceVersions] });
     const original: Original = { selection: { ...selection }, projectGeneration: registry.generation, configGeneration, bindingVersion,
-      files, directions, sources: sourceVersions, view };
+      files, directions, switches, sources: sourceVersions, view };
     this.check(original, false);
     if (this.originals.size >= 64) this.originals.delete(this.originals.keys().next().value!);
     this.originals.set(view.revision, original);
@@ -158,7 +163,11 @@ export class HostRelationshipDependencies implements RelationshipDependencies {
         allow: action.allow, allowBack: action.allowBack }, guarded);
     } else if (action.kind === 'set-tools') {
       const tools = localToolsFromAllow(action.allow);
-      await setConnectionTools({ agentId: action.fromId }, { agentId: action.toId }, tools.disabledTools, tools.enabledTools, guarded);
+      const prior = original.switches.get(key(action.fromId, action.toId));
+      // The person's known switches do not erase newer/unknown stored or source defaults.
+      const disabled = [...tools.disabledTools, ...(prior?.disabledTools.filter(tool => !CONNECTION_SWITCHES.some(known => known.tool === tool)) ?? [])];
+      const enabled = [...tools.enabledTools, ...(prior?.enabledTools.filter(tool => tool !== WAKE_TOOL) ?? [])];
+      await setConnectionTools({ agentId: action.fromId }, { agentId: action.toId }, disabled, enabled, guarded);
     } else if (action.source === 'card_link') await removeCardConnection(action.fromId, action.toId, guarded);
     else await removeUserLink(action.fromId, action.toId, guarded);
     return { changed: committed };

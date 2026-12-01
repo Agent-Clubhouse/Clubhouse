@@ -5,7 +5,7 @@ import * as os from 'node:os';
 import { localDirectionTools, localToolsFromAllow } from '../../shared/connection-grants';
 
 const state = vi.hoisted(() => ({ base: '', registry: 0, config: 0, binding: 0, sources: 'original',
-  kinds: ['card_link', 'helper'] as string[], parent: true, duplicate: false, group: false }));
+  kinds: ['card_link', 'helper'] as string[], parent: true, duplicate: false, group: false, liveDisabled: [] as string[], liveEnabled: [] as string[] }));
 vi.mock('electron', () => ({ app: { getPath: () => state.base } }));
 vi.mock('./project-store', () => ({
   projectRegistryMutationState: () => ({ generation: state.registry, pending: false }),
@@ -17,7 +17,9 @@ vi.mock('./agent-config', () => ({ agentConfigGeneration: () => state.config,
     { id: 'c', name: 'Three', kind: 'durable' }, ...(state.duplicate ? [{ id: 'a', name: 'Duplicate', kind: 'durable' }] : []),
   ] }),
 }));
-vi.mock('./clubhouse-mcp/binding-manager', () => ({ bindingManager: { getVersion: () => state.binding, getBindingsForAgent: () => [] } }));
+vi.mock('./clubhouse-mcp/binding-manager', () => ({ bindingManager: { getVersion: () => state.binding, getBindingsForAgent: () => [
+  { targetId: 'b', targetKind: 'agent', disabledTools: state.liveDisabled, enabledTools: state.liveEnabled },
+] } }));
 vi.mock('./persisted-bindings', () => ({ getConnectionGuidanceSourceVersion: () => state.sources }));
 vi.mock('./connection-sources', () => ({ listConnectionSources: async () => ({ unreadable: [], pairs: [{ agentId: 'a', targetId: 'b', bound: true,
   sources: state.kinds.map(kind => ({ kind, sourceId: kind })) }] }) }));
@@ -49,7 +51,7 @@ vi.mock('./connection-grants', async () => {
 
 import { HostRelationshipDependencies } from './remote-relationships-host';
 import { RemoteRelationships, RelationshipError } from './remote-relationships';
-import { getConnectionDirection, linkCardDirections, setConnectionLink, setConnectionTools } from './connection-grants-store';
+import { getConnectionDirection, linkCardDirections, removeConnectionDirection, setConnectionLink, setConnectionTools } from './connection-grants-store';
 import { resetAllSettingsStoresForTests } from './settings-store';
 import { removeCardConnection } from './connection-card';
 import { removeUserLink } from './connection-grants';
@@ -63,6 +65,7 @@ const current = () => { if (!authorized) throw new RelationshipError('original_p
 beforeEach(async () => {
   state.base = fs.mkdtempSync(path.join(os.tmpdir(), 'relationship-host-fixture-'));
   state.registry = state.config = state.binding = 0; state.sources = 'original'; state.kinds = ['card_link', 'helper']; state.parent = true; state.duplicate = false;
+  state.liveDisabled = []; state.liveEnabled = [];
   authorized = true; resetAllSettingsStoresForTests();
   await linkCardDirections([{ from, to, ...localToolsFromAllow(['get_status']) }]);
   service = new RemoteRelationships(new HostRelationshipDependencies());
@@ -118,6 +121,24 @@ describe('host adapter through actual temporary connection-grants writes', () =>
     expect(getConnectionDirection(from, to)?.cardLink).toEqual({ createdAt: expect.any(String) });
     expect(localDirectionTools(getConnectionDirection(from, to)).allowed).toEqual(['get_status', 'send_message']);
     expect(state.kinds).toEqual(['card_link', 'helper']);
+  });
+  it.each(['saved', 'source'] as const)('preserves unknown %s switches while changing the reviewed known tools', async location => {
+    if (location === 'saved') await setConnectionTools(from, to, ['future_denied', ...localToolsFromAllow(['get_status']).disabledTools], ['future_enabled']);
+    else {
+      await removeConnectionDirection(from, to); state.kinds = ['helper'];
+      state.liveDisabled = ['future_denied']; state.liveEnabled = ['future_enabled'];
+    }
+    const intent = await ticket({ kind: 'set-tools', fromId: 'a', toId: 'b', allow: ['get_status', 'send_message'] });
+    expect(await service.submit('original-pairing', intent, current)).toEqual({ state: 'completed', changed: true });
+    expect(getConnectionDirection(from, to)?.disabledTools).toContain('future_denied');
+    expect(getConnectionDirection(from, to)?.enabledTools).toContain('future_enabled');
+    expect(localDirectionTools(getConnectionDirection(from, to)).allowed).toEqual(['get_status', 'send_message']);
+  });
+  it('keeps a saved enabled-list absence from adopting unknown live source switches', async () => {
+    state.liveEnabled = ['future_enabled'];
+    const intent = await ticket({ kind: 'set-tools', fromId: 'a', toId: 'b', allow: ['get_status', 'send_message'] });
+    expect(await service.submit('original-pairing', intent, current)).toEqual({ state: 'completed', changed: true });
+    expect(getConnectionDirection(from, to)?.enabledTools).toBeUndefined();
   });
   it('adds both reviewed personal directions for another ordinary host agent', async () => {
     const intent = await ticket({ kind: 'connect', targetId: 'c', twoWay: true, allow: ['get_status'], allowBack: ['send_message'] });

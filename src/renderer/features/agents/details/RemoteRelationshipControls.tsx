@@ -163,7 +163,7 @@ export function RemoteRelationshipControls({ host, hostName, selection, generati
     {session.view && <div className="mt-3">
       <label>Connect to an agent on {hostName}
         <select aria-label="Connection target" disabled={!enabled} value={session.target} onChange={e => update(s => ({ ...s, target: e.target.value }))}>
-          <option value="">Choose an agent</option>{session.view.candidates.map(a => <option key={a.id} value={a.id}>{a.name}</option>)}
+          <option value="">Choose an agent</option>{session.view.candidates.map(a => <option key={a.id} value={a.id}>{a.name}{a.projectName ? ` · ${a.projectName}` : ''}</option>)}
         </select>
       </label>
       <label><input type="checkbox" disabled={!enabled} checked={session.twoWay} onChange={e => update(s => ({ ...s, twoWay: e.target.checked }))} />Two-way</label>

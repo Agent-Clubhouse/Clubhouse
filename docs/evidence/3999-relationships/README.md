@@ -4,11 +4,11 @@ Started from verified main `063b88ac72be13747bb8cf0fc4544afd5fa0931e` after #404
 landed. The independent DTO/model/child checkpoint was composed with fetched main
 `b29193354160996e492b836f5fdb64febad4acf4`. The successor adds the allocated host
 adapter, optional local-writer fences, pinned client methods, human IPC/preload
-bridge and the selected-host card entry. **No host route or capability is enabled.**
-Host registration awaits the actual landed original-effective-pairing helper from
-#4039; its currently open branch must not be treated as merged main. Until then,
-the card reports that the selected host needs an update. No relationship,
-handoff, grant, access or user file was mutated during development.
+bridge and the selected-host card entry. It then composes the actual #4039 merge
+from main `5e99dbf05376c3e9b04106415cd90dc660633e56` and wires dedicated host routes
+through its existing effective-pairing capture. No relationship, handoff, grant,
+access or user file was mutated during development. The independent review and
+device acceptance described below remain pending.
 
 ## First slice
 
@@ -23,7 +23,11 @@ creation and group management remain separate ACT-08/ACT-10 rows.
 
 The initial UI choices match the local ConnectionPicker's two-way default and
 NEW_CONNECTION_DISABLED_TOOLS. Forward and reverse tool selections are separate.
-Displayed host choices are distinct from retained unsaved checkbox drafts.
+Displayed host choices are distinct from retained unsaved checkbox drafts. Tool
+edits preserve unknown saved switches and, with no saved direction, source
+defaults. An existing saved enabled-list absence never adopts a live source's
+unknown enabled flags. Connected targets are excluded from new-link choices;
+candidate names include the host's project label.
 
 ## Independent implementation and proof boundary
 
@@ -51,22 +55,47 @@ ordinary local calls intact. The controller uses the existing pinned direct or
 reverse route, current host/transport checks around every request, and a signed
 read witness binding admission to the original host owner and graph revision.
 
-Fixtures exercise inert host services and actual temporary connection-grants
+The server calls its existing requireMtls first, captures humanPairings once
+before any body/catalog await, and binds the signed read/intent/receipt owner to
+that key, authenticated fingerprint/pin/role and server generation. The same
+current check includes original principal authorization, effective pairing,
+server, reverse request deadline/link/cancellation and direct connection liveness.
+It reaches the actual lower settings writer and is checked again before results
+are published. A retired original pairing receives no private view/outcome.
+
+Fixtures exercise inert host sources and actual temporary connection-grants
 writes, IPC main-frame rejection, pinned direct/reverse request mocks, the real
-RemoteConnectionsCard entry, and the independent child. They do not yet prove an
-actual Annex-authenticated original effective pairing through the host writer:
-that final route integration and its independent authority review remain pending.
-No native plugin/runtime or device effects were exercised.
+RemoteConnectionsCard entry, and the independent child. Real loopback routes use
+the ordinary authorizer, model, host adapter and settings writer. Additional
+throwaway identity/certificate fixtures use actual PIN pairing and the landed
+effective-pairing helper to test same-pin renewal across all four combinations of
+session/persistent pairing after stage sync and before publication. Equal trust
+scalars do not make the replacement owner eligible to use old reads or receipts.
+The reverse fixture traverses the actual control dispatcher and refuses both
+link closure and cancellation at that same writer boundary. Source records and
+the catalog are inert; no real agents, grants, devices or live relationships are
+used. Independent authority review and real device acceptance remain pending.
 
-## Remaining allocated integration
+## Dedicated selected-host interface
 
-Register dedicated `/api/v1/relationships/...` routes only after the real pairing
-helper is available. The coordinated order is app/settings → O availability →
-G relationships → O app/startup, followed by sound imports. Append telemetry
-templates together with real route registration, preserving the inventory check.
-Keep current source paging/Evidence and all local default call behavior.
-Existing SettingsCommitPrecondition provides the final prepare/check hook; no
-global settings-store change is allocated.
+The five dedicated `/api/v1/relationships/...` routes are GET capabilities,
+GET view, POST admission, POST operations and GET operations/:id. All use no-store
+and existing authenticated human authority. Admission captures an exact intent
+but has no effect. Submission reserves before discovery and performs at most one
+cooperating write. Status performs no target lookup and works after deletion.
+Unknown and expired outcomes remain status-only; fresh host read and a separate
+human change button create a distinct successor ID, never replay the old one.
+Request bodies are at most 16 KiB and responses at most 2 MiB. Malformed JSON,
+valid null/primitive/array bodies and duplicate/extra query fields receive a
+structured refusal. There is no mobile allowlist or MCP/Dispatcher entry.
+
+The coordinated composition order is app/settings → O availability →
+G relationships → O app/startup, followed by sound imports. O routes are absent
+from this base; this branch inserts only its dedicated relationship routes after
+app/settings. Telemetry templates accompany actual registration and preserve the
+inventory check. Existing source paging/Evidence and local default call behavior
+stay intact. Existing SettingsCommitPrecondition supplies the final prepare/check
+hook; no global settings-store change was needed.
 
 The bounded slice has at most 500 direction rows and 500 candidates; an incomplete
 inventory refuses new connections. Current catalog bounds are 200 registered

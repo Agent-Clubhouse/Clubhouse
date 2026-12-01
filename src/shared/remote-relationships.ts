@@ -5,7 +5,7 @@ import { CONNECTION_SWITCHES } from './connection-grants';
 export const REMOTE_RELATIONSHIP_CAPABILITY = 'relationship-controls';
 export const RELATIONSHIP_LIMITS = { rows: 500, candidates: 500, admissionMs: 5 * 60_000, receiptMs: 15 * 60_000, receipts: 512 } as const;
 export interface RelationshipSelection { projectId: string; agentId: string }
-export interface RelationshipAgent { id: string; name: string; projectId: string }
+export interface RelationshipAgent { id: string; name: string; projectId: string; projectName?: string }
 export interface RelationshipDirection {
   fromId: string; toId: string; fromName: string; toName: string;
   sources: ConnectionSourceKind[];
