@@ -34,7 +34,7 @@ import * as https from 'https';
 import type { PermissionResolveOutcome } from '../../shared/permission-types';
 import { applyFetchedIcons, fetchLeftOutIcons, newRemoteIconState, type IconFetchResult, type IconKind, type RemoteIconState } from './remote-icon-fetch';
 import { ICON_SERVED_MAX_BYTES } from '../../shared/icon-limits';
-import { randomUUID } from 'crypto';
+import { createHash, randomUUID } from 'crypto';
 import * as http from 'http';
 import * as net from 'net';
 import * as tls from 'tls';
@@ -97,6 +97,9 @@ import { ANNEX_FILE_LIMITS, type RemoteFileRequest, type RemoteFileResults } fro
 import { RemoteRelationshipClient } from './remote-relationships-client';
 import type { RelationshipAction, RelationshipAdmission, RelationshipSelection } from '../../shared/remote-relationships';
 import { AGENT_HELPER_TEMPLATE_LIMITS, isAgentHelperTemplateView, isAgentHelperTemplateAdmission, isAgentHelperTemplateReceipt, sameAgentHelperTemplateTarget, type AgentHelperTemplateTarget, type AgentHelperTemplateChange, type AgentHelperTemplateAdmission } from '../../shared/remote-agent-helper-template';
+import { HOST_OPERATION_LIMITS } from '../../shared/remote-host-operation';
+import { AGENT_ICON_ERROR_PREFIX, isAgentIconAdmission, isAgentIconReceipt, isAgentIconView, sameAgentIconTarget, type AgentIconChange, type AgentIconTarget } from '../../shared/remote-agent-icon';
+import { FOLDER_SETTING_ERROR_PREFIX, isFolderSettingAdmission, isFolderSettingReceipt, isFolderSettingsView, FOLDER_SETTING_LIMITS, sameFolderSettingTarget, type FolderSettingChange, type FolderSettingTarget } from '../../shared/remote-folder-setting';
 
 /**
  * When each machine's connection was last confirmed alive: its open and every
@@ -4404,4 +4407,102 @@ export async function requestPairingRecovery(fingerprint: string, request: impor
   }
   // Copy only the known bounded fields. Never return arbitrary host content.
   return { outcome: 'ready', code: { version: 1, pairingUrl: code.pairingUrl, pairingHosts: parts.hosts, port: parts.port, expiresAt: code.expiresAt } };
+}
+
+// ---------------------------------------------------------------------------
+// Reviewed host operations (HOST-15): agent icons and folder settings. Each review is bound to the
+// original authenticated transport lease; a submit uses it once; a lost reply is recovered by GET only.
+// ---------------------------------------------------------------------------
+async function hostOperationRequest(host: string, prefix: string, route: string, maxResponseBytes: number, body?: unknown): Promise<unknown> {
+  const response = await requestSatelliteRaw(host, { method: body === undefined ? 'GET' : 'POST', path: `/api/v1/${route}`,
+    ...(body !== undefined && { body: JSON.stringify(body), headers: { 'content-type': 'application/json' } }), timeoutMs: 60_000, maxResponseBytes });
+  if (response.status !== 200 && response.status !== 202) {
+    let code = response.status === 404 ? `${prefix}_not_supported_or_outcome_unknown` : `${prefix}_request_refused`;
+    try { const raw: unknown = JSON.parse(response.body.toString('utf8')); if (raw && typeof raw === 'object' && 'error' in raw
+      && typeof raw.error === 'string' && raw.error.startsWith(`${prefix}_`) && /^[a-z_]{1,100}$/.test(raw.error)) code = raw.error; }
+    catch { /* telemetry-exempt: arbitrary host errors and paths are never shown. */ }
+    throw new Error(code);
+  }
+  try { return JSON.parse(new TextDecoder('utf-8', { fatal: true }).decode(response.body)); }
+  catch { throw new Error(`${prefix}_invalid_response`); }
+}
+const hostOperationLeases = new Map<string, { host: string; prefix: string; subject: unknown; token: string; current: () => boolean; expires: number; used: boolean }>();
+let hostOperationsPending = 0;
+async function reviewHostOperation(host: string, prefix: string, route: string, subject: unknown, body: unknown, maxResponseBytes: number, valid: (v: unknown) => v is { operation: string; admission: string }) {
+  for (const [id, record] of hostOperationLeases) if (record.expires <= performance.now()) hostOperationLeases.delete(id);
+  if (hostOperationLeases.size + hostOperationsPending >= HOST_OPERATION_LIMITS.records) throw new Error(`${prefix}_busy`);
+  const fingerprint = host.toLowerCase(), satellite = satelliteFor(fingerprint);
+  const via = directSatelliteReady(fingerprint) ? 'direct' : reverseControllerReadReady(fingerprint) ? 'reverse' : undefined;
+  if (!via) throw new Error(`${prefix}_transport_retired`);
+  const lease: SatelliteRequestLease = { fingerprint, via, trust: controllerReadTrust(fingerprint), satellite,
+    connectionEpoch: satellite ? connectionEpochs.get(satellite.id) ?? 0 : 0, linkEpoch: annexControl.getAcceptedLinkEpoch(fingerprint), controller: new AbortController() };
+  const expires = performance.now() + HOST_OPERATION_LIMITS.admissionMs;
+  hostOperationsPending++;
+  try {
+    const result = await hostOperationRequest(host, prefix, route, maxResponseBytes, body);
+    if (!valid(result)) throw new Error(`${prefix}_invalid_response`);
+    if (!satelliteRequestCurrent(lease)) throw new Error(`${prefix}_transport_retired`);
+    hostOperationLeases.set(result.operation, { host: fingerprint, prefix, subject: structuredClone(subject), token: result.admission, current: () => satelliteRequestCurrent(lease), expires, used: false });
+    return result;
+  } finally { hostOperationsPending--; }
+}
+async function submitHostOperation(host: string, prefix: string, route: string, subject: unknown, same: (a: never, b: never) => boolean, commit: { operation: string; admission: string }) {
+  const lease = hostOperationLeases.get(commit.operation);
+  if (!lease || lease.used || lease.host !== host.toLowerCase() || lease.prefix !== prefix || lease.token !== commit.admission
+    || !(same as (a: unknown, b: unknown) => boolean)(lease.subject, subject) || lease.expires <= performance.now() || !lease.current()) throw new Error(`${prefix}_transport_retired`);
+  lease.used = true; // Even a lost result permits only a GET, never a second POST from this admission.
+  return hostOperationRequest(host, prefix, route, HOST_OPERATION_LIMITS.responseBytes, { operation: commit.operation, admission: commit.admission });
+}
+
+export async function requestAgentIcon(host: string, target: AgentIconTarget) {
+  const result = await hostOperationRequest(host, AGENT_ICON_ERROR_PREFIX, `projects/${encodeURIComponent(target.projectId)}/agents/${encodeURIComponent(target.agentId)}/icon`, HOST_OPERATION_LIMITS.responseBytes);
+  if (!isAgentIconView(result, target)) throw new Error(`${AGENT_ICON_ERROR_PREFIX}_invalid_response`);
+  return result;
+}
+export async function reviewAgentIcon(host: string, change: AgentIconChange) {
+  const { target, ...body } = change;
+  const result = await reviewHostOperation(host, AGENT_ICON_ERROR_PREFIX, `projects/${encodeURIComponent(target.projectId)}/agents/${encodeURIComponent(target.agentId)}/icon/reviews`,
+    target, body, HOST_OPERATION_LIMITS.responseBytes, (v): v is { operation: string; admission: string } => isAgentIconAdmission(v, change));
+  if (!isAgentIconAdmission(result, change)) throw new Error(`${AGENT_ICON_ERROR_PREFIX}_invalid_response`);
+  if (change.action === 'set') {
+    // The host must describe the bytes this controller sent, not another image.
+    const bytes = Buffer.from(change.image.slice(change.image.indexOf(',') + 1), 'base64');
+    if (result.summary.bytes !== bytes.length || result.summary.digest !== createHash('sha256').update(bytes).digest('hex')) {
+      hostOperationLeases.delete(result.operation);
+      throw new Error(`${AGENT_ICON_ERROR_PREFIX}_invalid_response`);
+    }
+  }
+  return result;
+}
+export async function submitAgentIcon(host: string, target: AgentIconTarget, commit: { operation: string; admission: string }) {
+  const result = await submitHostOperation(host, AGENT_ICON_ERROR_PREFIX, 'agent-icon/operations', target, sameAgentIconTarget, commit);
+  if (!isAgentIconReceipt(result, target, commit.operation)) throw new Error(`${AGENT_ICON_ERROR_PREFIX}_invalid_response`);
+  return result;
+}
+export async function requestAgentIconOutcome(host: string, target: AgentIconTarget, operation: string) {
+  const result = await hostOperationRequest(host, AGENT_ICON_ERROR_PREFIX, `agent-icon/operations/${encodeURIComponent(operation)}`, HOST_OPERATION_LIMITS.responseBytes);
+  if (!isAgentIconReceipt(result, target, operation)) throw new Error(`${AGENT_ICON_ERROR_PREFIX}_invalid_response`);
+  return result;
+}
+
+export async function requestFolderSettings(host: string) {
+  const result = await hostOperationRequest(host, FOLDER_SETTING_ERROR_PREFIX, 'folder-settings', FOLDER_SETTING_LIMITS.responseBytes);
+  if (!isFolderSettingsView(result)) throw new Error(`${FOLDER_SETTING_ERROR_PREFIX}_invalid_response`);
+  return result;
+}
+export async function reviewFolderSetting(host: string, change: FolderSettingChange) {
+  const result = await reviewHostOperation(host, FOLDER_SETTING_ERROR_PREFIX, 'folder-settings/reviews', change.target, change,
+    HOST_OPERATION_LIMITS.responseBytes, (v): v is { operation: string; admission: string } => isFolderSettingAdmission(v, change));
+  if (!isFolderSettingAdmission(result, change)) throw new Error(`${FOLDER_SETTING_ERROR_PREFIX}_invalid_response`);
+  return result;
+}
+export async function submitFolderSetting(host: string, target: FolderSettingTarget, commit: { operation: string; admission: string }) {
+  const result = await submitHostOperation(host, FOLDER_SETTING_ERROR_PREFIX, 'folder-settings/operations', target, sameFolderSettingTarget, commit);
+  if (!isFolderSettingReceipt(result, target, commit.operation)) throw new Error(`${FOLDER_SETTING_ERROR_PREFIX}_invalid_response`);
+  return result;
+}
+export async function requestFolderSettingOutcome(host: string, target: FolderSettingTarget, operation: string) {
+  const result = await hostOperationRequest(host, FOLDER_SETTING_ERROR_PREFIX, `folder-settings/operations/${encodeURIComponent(operation)}`, HOST_OPERATION_LIMITS.responseBytes);
+  if (!isFolderSettingReceipt(result, target, operation)) throw new Error(`${FOLDER_SETTING_ERROR_PREFIX}_invalid_response`);
+  return result;
 }

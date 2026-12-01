@@ -247,6 +247,12 @@ import { AgentHelperTemplateError } from './annex-agent-helper-template';
 import { AGENT_HELPER_TEMPLATE_LIMITS } from '../../shared/remote-agent-helper-template';
 import { recoverPairing, removeOwnPairing, SelfPairingReviews, type SelfPairingWitness } from './annex-pairing-recovery';
 import { parsePairingRecoveryRequest } from '../../shared/annex-pairing-recovery';
+import { HostOperationError } from './annex-host-operations';
+import { createAnnexAgentIcons } from './annex-agent-icon-host';
+import { createAnnexFolderSettings } from './annex-folder-setting-host';
+import { AGENT_ICON_ERROR_PREFIX, AGENT_ICON_LIMITS } from '../../shared/remote-agent-icon';
+import { FOLDER_SETTING_ERROR_PREFIX, FOLDER_SETTING_LIMITS } from '../../shared/remote-folder-setting';
+import { HOST_OPERATION_LIMITS } from '../../shared/remote-host-operation';
 
 // ---------------------------------------------------------------------------
 // Server state
@@ -3644,6 +3650,99 @@ async function handleAgentHelperTemplateRoute(ctx: AnnexRouteContext, match: Reg
   }
 }
 
+/**
+ * Reviewed, single-submit host operations for the native-picker alternatives (HOST-15): the same
+ * authority, pairing and lifetime fences as the helper-template route. A feature supplies how a
+ * request addresses its operations; the shared engine owns admission, single use and GET-only recovery.
+ */
+interface HostOperationFeature {
+  prefix: string;
+  reviewBytes: number;
+  responseBytes: number;
+  operations: {
+    admit(owner: string, raw: unknown, current: () => void): Promise<unknown>;
+    submit(owner: string, raw: unknown, current: () => void, track?: (work: Promise<void>) => void): Promise<unknown>;
+    status(owner: string, operation: string, current: () => void): unknown;
+  };
+  /** The read view, from the matched route. */
+  read(match: RegExpMatchArray, current: () => void): Promise<unknown>;
+  /** The review request: the body, with any target the URL carries. Refuse a body that names its own. */
+  review(match: RegExpMatchArray, raw: unknown): unknown;
+}
+const agentIcons = createAnnexAgentIcons(() => broadcastSnapshotRefresh());
+const folderSettings = createAnnexFolderSettings((target, value) => {
+  // A plugin setting lives in a window's memory. Windows catch up now; one opened later reads storage.
+  if (target.kind === 'plugin.directory') broadcastToAllWindows(IPC.PLUGIN.SETTING_SYNCED, { pluginId: target.pluginId, scope: target.scope, key: target.key, value });
+});
+const bodyRecord = (raw: unknown, keys: string[]): Record<string, unknown> => {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw) || Object.keys(raw).some(k => !keys.includes(k))) throw new HostOperationError('invalid');
+  return raw as Record<string, unknown>;
+};
+const HOST_OPERATION_FEATURES: Record<'agent-icon' | 'folder-settings', HostOperationFeature> = {
+  'agent-icon': {
+    prefix: AGENT_ICON_ERROR_PREFIX, reviewBytes: AGENT_ICON_LIMITS.bodyBytes, responseBytes: HOST_OPERATION_LIMITS.responseBytes,
+    operations: agentIcons.operations,
+    read: (match, current) => agentIcons.read({ projectId: decodeURIComponent(match[1]), agentId: decodeURIComponent(match[2]) }, current),
+    review: (match, raw) => ({ ...bodyRecord(raw, ['revision', 'action', 'image']), target: { projectId: decodeURIComponent(match[1]), agentId: decodeURIComponent(match[2]) } }),
+  },
+  'folder-settings': {
+    prefix: FOLDER_SETTING_ERROR_PREFIX, reviewBytes: FOLDER_SETTING_LIMITS.bodyBytes, responseBytes: FOLDER_SETTING_LIMITS.responseBytes,
+    operations: folderSettings.operations,
+    read: (_match, current) => folderSettings.read(current),
+    review: (_match, raw) => bodyRecord(raw, ['target', 'revision', 'expected', 'value']),
+  },
+};
+const hostOperationStatus = (code: string): number => /_authorization_revoked$/.test(code) ? 403
+  : /_(outcome_unknown|target_unavailable)$/.test(code) ? 404 : /_busy$/.test(code) ? 429 : /_too_large$/.test(code) ? 413
+    : /_(invalid|invalid_image|unsupported_image)$/.test(code) ? 400 : /_(unavailable|storage_unavailable)$/.test(code) ? 503 : 409;
+
+async function handleHostOperationRoute(ctx: AnnexRouteContext, match: RegExpMatchArray): Promise<void> {
+  ctx.res.setHeader('Cache-Control', 'no-store');
+  if (ctx.requireMtls()) { ctx.req.resume(); return; }
+  const feature = ctx.url.startsWith('/api/v1/agent-icon') || /\/agents\/[^/?]+\/icon(\/|$)/.test(ctx.url) ? HOST_OPERATION_FEATURES['agent-icon'] : HOST_OPERATION_FEATURES['folder-settings'];
+  const principal = ctx.principal, server = tlsServer, generation = serverGeneration;
+  const pairing = humanPairings.capture(principal.fingerprint);
+  const owner = JSON.stringify([principal.fingerprint, principal.pin, principal.role, pairing.key, generation]);
+  let handedOff = false;
+  const current = () => {
+    if (!server || server !== tlsServer || generation !== serverGeneration || !pairing.current() || !stillAuthorized(principal, authorizerDeps)
+      || !reverseRequestLive(ctx.req) || !handedOff && (ctx.req.aborted || ctx.res.destroyed || ctx.req.socket?.destroyed)) throw new HostOperationError(`${feature.prefix}_authorization_revoked`);
+  };
+  try {
+    current(); let result: unknown;
+    const operationRoute = /\/operations(\/|$)/.test(ctx.url);
+    if (ctx.method === 'GET') {
+      result = operationRoute ? feature.operations.status(owner, decodeURIComponent(match[1]), current) : await feature.read(match, current);
+    } else {
+      let raw: unknown;
+      try { raw = JSON.parse((await readCappedBody(ctx.req, operationRoute ? 4096 : feature.reviewBytes)).toString('utf8')); }
+      catch (error) {
+        if (isBodyTooLarge(error)) sendJsonAndDrain(ctx.req, ctx.res, 413, { error: `${feature.prefix}_too_large` });
+        else sendJson(ctx.res, 400, { error: `${feature.prefix}_invalid` });
+        return;
+      }
+      current();
+      if (operationRoute) {
+        const peer = findPairedPeer(principal.fingerprint);
+        if (!peer) throw new HostOperationError(`${feature.prefix}_authorization_revoked`);
+        result = await withSettingsSurface(controllerSurface(peer), principal.fingerprint,
+          () => feature.operations.submit(owner, raw, current, ctx.trackOperation));
+        ctx.res.once('finish', () => { handedOff = true; });
+      } else {
+        result = await feature.operations.admit(owner, feature.review(match, raw), current);
+      }
+    }
+    current();
+    if (Buffer.byteLength(JSON.stringify(result)) > feature.responseBytes) throw new HostOperationError(`${feature.prefix}_unavailable`);
+    sendJson(ctx.res, operationRoute && ctx.method === 'POST' ? 202 : 200, result);
+  } catch (error) {
+    const raw = error instanceof HostOperationError ? error.code : '';
+    const code = raw.startsWith(`${feature.prefix}_`) ? raw : raw ? `${feature.prefix}_${raw}` : `${feature.prefix}_unavailable`;
+    if (ctx.method === 'POST') sendJsonAndDrain(ctx.req, ctx.res, hostOperationStatus(code), { error: code });
+    else sendJson(ctx.res, hostOperationStatus(code), { error: code });
+  }
+}
+
 /** Only the selected host's three existing helper defaults; no generic app/orchestration writer. */
 async function handleHumanHelperSettingsRoute(ctx: AnnexRouteContext, match: RegExpMatchArray): Promise<void> {
   ctx.res.setHeader('Cache-Control', 'no-store');
@@ -6381,6 +6480,14 @@ const ANNEX_HTTP_ROUTE_TABLE: AnnexHttpRoute[] = [
   { method: 'POST', pattern: /^\/api\/v1\/projects\/([^/?]+)\/agents\/([^/?]+)\/helper-template\/reviews$/, handler: handleAgentHelperTemplateRoute },
   { method: 'POST', pattern: /^\/api\/v1\/agent-helper-template\/operations$/, handler: handleAgentHelperTemplateRoute },
   { method: 'GET', pattern: /^\/api\/v1\/agent-helper-template\/operations\/([^/?]+)$/, handler: handleAgentHelperTemplateRoute },
+  { method: 'GET', pattern: /^\/api\/v1\/projects\/([^/?]+)\/agents\/([^/?]+)\/icon$/, handler: handleHostOperationRoute },
+  { method: 'POST', pattern: /^\/api\/v1\/projects\/([^/?]+)\/agents\/([^/?]+)\/icon\/reviews$/, handler: handleHostOperationRoute },
+  { method: 'POST', pattern: /^\/api\/v1\/agent-icon\/operations$/, handler: handleHostOperationRoute },
+  { method: 'GET', pattern: /^\/api\/v1\/agent-icon\/operations\/([^/?]+)$/, handler: handleHostOperationRoute },
+  { method: 'GET', pattern: /^\/api\/v1\/folder-settings$/, handler: handleHostOperationRoute },
+  { method: 'POST', pattern: /^\/api\/v1\/folder-settings\/reviews$/, handler: handleHostOperationRoute },
+  { method: 'POST', pattern: /^\/api\/v1\/folder-settings\/operations$/, handler: handleHostOperationRoute },
+  { method: 'GET', pattern: /^\/api\/v1\/folder-settings\/operations\/([^/?]+)$/, handler: handleHostOperationRoute },
   { method: 'GET', pattern: /^\/api\/v1\/helper-settings$/, handler: handleHumanHelperSettingsRoute },
   { method: 'GET', pattern: /^\/api\/v1\/helper-settings\/admission$/, handler: handleHumanHelperSettingsRoute },
   { method: 'GET', pattern: /^\/api\/v1\/helper-settings\/operations\/([^/?]+)$/, handler: handleHumanHelperSettingsRoute },

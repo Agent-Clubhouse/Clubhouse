@@ -13,6 +13,7 @@ import { ExecutionPolicyFields } from './ExecutionPolicyFields';
 import { SANDBOX_MODES, APPROVAL_POLICIES, type AgentSandbox, type AgentApprovalPolicy } from '../../../shared/execution-policy';
 import type { MobileExecutionPolicyCapability } from '../../../shared/mobile-control';
 import { useRemoteHumanLifetime, remoteHumanLifetime } from '../actions/remoteHumanLifetime';
+import { RemoteAgentIcon } from './RemoteAgentIcon';
 
 type Editable = 'always' | 'sleeping' | 'never';
 type Setting = { value: string | number | null; editable: Editable; resolved?: string; choices?: Array<{ id: string; label: string }> };
@@ -193,6 +194,7 @@ export function RemoteAgentSettingsView({ agent }: { agent: Agent }) {
           disabled={busy || !editable('sandbox') || !editable('approvalPolicy')} className={selectClass}
           onChange={patch => setDraft(value => ({ ...value, ...Object.fromEntries(Object.entries(patch).map(([key, next]) => [key, next ?? ''])) }))} />
       </>}
+      <RemoteAgentIcon agent={agent} disabled={busy || dirty || providerDirty} />
       {baseline.orchestration && <>
         <SectionHeading title="Helpers" sub="Host policy. Editing a field sets an agent override." />
         {(['orchestrate', 'crossProjectHelpers', 'connectToDispatcher'] as const).map((key) => <Field key={key} label={{ orchestrate: 'Let this agent manage helpers', crossProjectHelpers: 'Cross-project helpers', connectToDispatcher: 'Connect to Dispatcher' }[key]} htmlFor={`remote-helper-${key}`}>
@@ -229,6 +231,6 @@ export function RemoteAgentSettingsView({ agent }: { agent: Agent }) {
       }}
     />
     <SectionHeading title="Additional setup" />
-    <p className="text-xs text-ctp-subtext0">Instructions, skills, MCP definitions, rules and image icons have no remote edit command yet. Sandbox and approval policy require a host that offers execution-policy editing. These remaining setup fields are unavailable here. <a href="https://github.com/Agent-Clubhouse/Clubhouse/issues/3993" target="_blank" rel="noreferrer">Track the remaining settings in #3993</a></p>
+    <p className="text-xs text-ctp-subtext0">Instructions, skills, MCP definitions, and rules have no remote edit command yet. Sandbox and approval policy require a host that offers execution-policy editing. These remaining setup fields are unavailable here. <a href="https://github.com/Agent-Clubhouse/Clubhouse/issues/3993" target="_blank" rel="noreferrer">Track the remaining settings in #3993</a></p>
   </div>;
 }

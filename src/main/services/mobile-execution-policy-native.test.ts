@@ -21,7 +21,7 @@ vi.mock('./managed-agents/changed-notice', () => ({ noteManagedSettingsChanged: 
 vi.mock('./managed-agents', () => ({ managedAgents: fixture.deny }));
 vi.mock('./agent-grants-service', () => ({ applyTemplateGrants: fixture.deny }));
 import type { AnnexPeer, DurableAgentConfig } from '../../shared/types';
-import { clearAgentConfigCache, flushAgentConfig, peekCachedDurableConfig, getDurableConfig, updateDurableConfig, setOrchestrationConfig, onAgentConfigChanged } from './agent-config';
+import { clearAgentConfigCache, flushAgentConfig, peekCachedDurableConfig, getDurableConfig, updateDurableConfig, updateDurable, setOrchestrationConfig, onAgentConfigChanged } from './agent-config';
 import { MobileExecutionPolicies, policyUpdates } from './mobile-execution-policy';
 import { HumanPairingLifetimes } from './annex-human-pairing';
 import { appLog } from './log-service';
@@ -198,4 +198,13 @@ it('preserves existing launch-wrapper and command-prefix settings without adding
   const view = await read(); await commit(view);
   expect(JSON.parse(await fsp.readFile(primary, 'utf8'))[0]).toMatchObject({ sandbox: 'workspace-write', approvalPolicy: 'never', access: 'ask' });
   expect(await fsp.readFile(path.join(root, '.clubhouse', 'settings.json'), 'utf8')).toBe(settings);
+});
+
+it('an intervening native icon edit retires the policy read before mixed emoji/identity/axis acceptance', async () => {
+  const view = await read();
+  await updateDurable(root, id, { icon: 'newer-native-image' }); await flushAgentConfig(root);
+  const afterIcon = await fsp.readFile(primary, 'utf8');
+  await expect(commit(view, { sandbox: 'workspace-write' }, { name: 'Never written', emoji: '🙂' })).rejects.toThrow('execution_policy_stale');
+  expect(peekCachedDurableConfig(root, id)).toMatchObject({ icon: 'newer-native-image', name: 'Native fixture', sandbox: 'read-only', approvalPolicy: 'never' });
+  expect(await fsp.readFile(primary, 'utf8')).toBe(afterIcon);
 });

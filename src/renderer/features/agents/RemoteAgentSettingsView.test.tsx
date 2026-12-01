@@ -5,6 +5,7 @@ import { useAgentStore } from '../../stores/agentStore';
 import { requestLeaveAgentSettings, useAgentSettingsPages } from './agentSettingsPages';
 import { useAnnexClientStore } from '../../stores/annexClientStore';
 import { RemoteAgentSettingsView } from './RemoteAgentSettingsView';
+import { clearAgentIconIntentsForTesting } from './RemoteAgentIcon';
 vi.mock('./RemoteAgentHelperTemplate', () => ({ RemoteAgentHelperTemplate: () => null }));
 
 const agent = { id: 'remote||sat||a1', projectId: 'remote||sat||p1', name: 'Cached name', kind: 'durable', status: 'sleeping', color: 'teal' } as Agent;
@@ -22,6 +23,8 @@ const command = vi.fn();
 const close = vi.fn(() => useAgentStore.setState({ agentSettingsOpenFor: null }));
 beforeEach(() => {
   vi.clearAllMocks();
+  clearAgentIconIntentsForTesting();
+  window.clubhouse.annexClient.agentIconRead = vi.fn(async (_host, target) => ({ version: 1, target, revision: 'b'.repeat(64), hasImage: false, emoji: null, editable: true }));
   useAgentSettingsPages.getState().reset();
   useAgentStore.setState({ agentSettingsOpenFor: agent.id, closeAgentSettings: close });
   useAnnexClientStore.setState({ satellites: [{ id: 'sat', fingerprint: 'sat', alias: 'Studio', state: 'connected' }] as never });
@@ -272,6 +275,15 @@ describe('PHONE16 execution-policy fields', () => {
     read.mockResolvedValue(value); show();
     if (mode === 'missing-handle') { await screen.findByRole('alert'); expect(screen.queryByLabelText('Sandbox')).toBeNull(); }
     else { expect(await screen.findByLabelText('Sandbox')).toBeDisabled(); expect(screen.getByLabelText('Approval policy')).toBeDisabled(); }
+    expect(command).not.toHaveBeenCalled();
+  });
+  it('composes the landed real icon field with policy controls and locks it while a policy draft is dirty', async () => {
+    read.mockResolvedValue(policySettings()); show();
+    const sandbox = await screen.findByLabelText('Sandbox');
+    await waitFor(() => expect(screen.getByRole('button', { name: 'Choose image…' })).toBeEnabled());
+    fireEvent.change(sandbox, { target: { value: 'workspace-write' } });
+    expect(screen.getByRole('button', { name: 'Choose image…' })).toBeDisabled();
+    expect(screen.getByRole('button', { name: 'Save settings' })).toBeEnabled();
     expect(command).not.toHaveBeenCalled();
   });
   it('refuses the same agent ID read from another registered project before offering policy edits', async () => {

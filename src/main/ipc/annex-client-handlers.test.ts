@@ -23,6 +23,8 @@ vi.mock('../services/annex-peers', () => ({
 vi.mock('../util/ipc-broadcast', () => ({ onWindowBroadcast: () => () => {}, broadcastToAllWindows: vi.fn() }));
 
 vi.mock('../services/annex-client', () => ({
+  requestAgentIcon: vi.fn(async () => ({})), reviewAgentIcon: vi.fn(async () => ({})), submitAgentIcon: vi.fn(async () => ({})), requestAgentIconOutcome: vi.fn(async () => ({})),
+  requestFolderSettings: vi.fn(async () => ({})), reviewFolderSetting: vi.fn(async () => ({})), submitFolderSetting: vi.fn(async () => ({})), requestFolderSettingOutcome: vi.fn(async () => ({})),
   requestAgentHelperTemplate: vi.fn(async () => ({})), admitAgentHelperTemplate: vi.fn(async () => ({})), submitAgentHelperTemplate: vi.fn(async () => ({})), requestAgentHelperTemplateOutcome: vi.fn(async () => ({})),
   requestHelperSettings: vi.fn(async () => ({})), requestHelperSettingsAdmission: vi.fn(async () => ({ operation: 'fixture', admission: 'inert' })),
   submitHelperSettingsIntent: vi.fn(async () => ({ state: 'completed' })), requestHelperSettingsOutcome: vi.fn(async () => ({ state: 'completed' })),
@@ -248,6 +250,38 @@ describe('annex-client-handlers', () => {
     await handler(event, 'host', 'submit', { target, ...admission });
     await handler(event, 'host', 'status', { target, operation: admission.operation });
     expect(annexClient.submitAgentHelperTemplate).toHaveBeenCalledTimes(1); expect(annexClient.requestAgentHelperTemplateOutcome).toHaveBeenCalledWith('host', target, admission.operation);
+  });
+
+  it('HOST-15 agent icon IPC needs a main-frame human window and accepts only a cropped PNG or a bare remove', async () => {
+    const frame = {}, event = { sender: { mainFrame: frame }, senderFrame: frame }, target = { projectId: 'project', agentId: 'agent' };
+    const handler = handlers.get(IPC.ANNEX_CLIENT.AGENT_ICON)!, revision = 'a'.repeat(64);
+    await handler(event, 'host', 'read', target); expect(annexClient.requestAgentIcon).toHaveBeenCalledWith('host', target);
+    const set = { target, revision, action: 'set', image: 'data:image/png;base64,AAAA' };
+    await handler(event, 'host', 'review', set); expect(annexClient.reviewAgentIcon).toHaveBeenCalledWith('host', set);
+    await handler(event, 'host', 'review', { target, revision, action: 'remove' });
+    await expect(handler({ ...event, senderFrame: {} }, 'host', 'review', set)).rejects.toThrow('agent_icon_human_window_required');
+    await expect(handler(event, 'host', 'review', { ...set, image: '/Users/me/icon.png' })).rejects.toThrow('agent_icon_invalid');
+    await expect(handler(event, 'host', 'review', { ...set, path: '/x' })).rejects.toThrow('invalid_request');
+    await expect(handler(event, 'host', 'review', { target, revision, action: 'remove', image: set.image })).rejects.toThrow('agent_icon_invalid');
+    const admission = { operation: 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa', admission: 'a'.repeat(64) };
+    await handler(event, 'host', 'submit', { target, ...admission });
+    await handler(event, 'host', 'status', { target, operation: admission.operation });
+    expect(annexClient.submitAgentIcon).toHaveBeenCalledTimes(1); expect(annexClient.requestAgentIconOutcome).toHaveBeenCalledWith('host', target, admission.operation);
+    await expect(handler(event, 'host', 'status', { target, ...admission })).rejects.toThrow('agent_icon_invalid');
+  });
+
+  it('HOST-15 folder setting IPC needs a main-frame human window and typed fields only', async () => {
+    const frame = {}, event = { sender: { mainFrame: frame }, senderFrame: frame }, target = { kind: 'goobers.instanceRoot' };
+    const handler = handlers.get(IPC.ANNEX_CLIENT.FOLDER_SETTINGS)!, change = { target, revision: 'a'.repeat(64), expected: '', value: '/host/path' };
+    await handler(event, 'host', 'read'); expect(annexClient.requestFolderSettings).toHaveBeenCalledWith('host');
+    await handler(event, 'host', 'review', change); expect(annexClient.reviewFolderSetting).toHaveBeenCalledWith('host', change);
+    await expect(handler({ ...event, senderFrame: {} }, 'host', 'review', change)).rejects.toThrow('folder_setting_human_window_required');
+    await expect(handler(event, 'host', 'review', { ...change, value: 'a\u0000b' })).rejects.toThrow('folder_setting_invalid');
+    await expect(handler(event, 'host', 'review', { ...change, cwd: '/x' })).rejects.toThrow('invalid_request');
+    const admission = { operation: 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa', admission: 'a'.repeat(64) };
+    await handler(event, 'host', 'submit', { target, ...admission });
+    await handler(event, 'host', 'status', { target, operation: admission.operation });
+    expect(annexClient.submitFolderSetting).toHaveBeenCalledTimes(1); expect(annexClient.requestFolderSettingOutcome).toHaveBeenCalledWith('host', target, admission.operation);
   });
 
   it('HOST15 limits sound import to main-frame humans and parsed recognized files without a local picker fallback', async () => {
