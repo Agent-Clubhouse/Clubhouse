@@ -20,6 +20,7 @@ import { app } from 'electron';
 import { annexEphemeralSession } from './annex-network-profile';
 import { appLog } from './log-service';
 import type { AnnexIdentity } from './annex-identity';
+import { readStartupFile } from './annex-startup-files';
 
 // ---------------------------------------------------------------------------
 // Types
@@ -190,21 +191,22 @@ export function createTlsServerOptions(identity: AnnexIdentity): tls.TlsOptions 
 }
 
 /** Recovery status must never create, repair or rotate a saved credential. */
-export function existingTlsServerOptions(identity: AnnexIdentity): tls.TlsOptions | null {
+export async function existingTlsServerOptions(identity: AnnexIdentity): Promise<tls.TlsOptions | null> {
   if (annexEphemeralSession()) return null;
-  const cert = loadCert();
-  if (!cert || !usableCert(cert)) return null;
+  const saved = await readStartupFile('annex-tls-cert.json', 32 * 1024);
+  const cert = saved?.value as TlsCertificateInfo | null;
+  if (!saved || !cert || typeof cert.certPem !== 'string' || typeof cert.keyPem !== 'string' || !usableCert(cert)) return null;
   try {
     const parsed = new X509Certificate(cert.certPem);
     if (Date.parse(parsed.validFrom) > Date.now() || Date.parse(parsed.validTo) <= Date.now()
       || forge.pki.certificateFromPem(cert.certPem).subject.getField('CN')?.value?.toLowerCase() !== identity.fingerprint.toLowerCase()) return null;
-    return { cert: cert.certPem, key: cert.keyPem, requestCert: true, rejectUnauthorized: false };
+    return saved.current() ? { cert: cert.certPem, key: cert.keyPem, requestCert: true, rejectUnauthorized: false } : null;
   } catch { return null; /* telemetry-exempt: unavailable saved TLS state never triggers recovery. */ }
 }
 
 /** Explicit startup probe, also without local credential generation. */
-export function existingPinnedTlsClientOptions(identity: AnnexIdentity, pinned: PinnedCertificate): tls.ConnectionOptions | null {
-  const own = existingTlsServerOptions(identity);
+export async function existingPinnedTlsClientOptions(identity: AnnexIdentity, pinned: PinnedCertificate): Promise<tls.ConnectionOptions | null> {
+  const own = await existingTlsServerOptions(identity);
   if (!own) return null;
   if (!sameCertificateFingerprint(certificateFingerprint(pinned.certPem), pinned.fingerprint)) throw new Error('startup_pin_mismatch');
   return { cert: own.cert, key: own.key, ca: [pinned.certPem], rejectUnauthorized: true,

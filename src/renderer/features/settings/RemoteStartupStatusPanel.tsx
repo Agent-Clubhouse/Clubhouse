@@ -33,8 +33,8 @@ function SelectedStartup({ fingerprint, name }: { fingerprint: string; name: str
     {busy && <p role="status">Checking {name} startup…</p>}
     {error && <p role="alert">Startup status from {name} was not confirmed. It may be offline, need pairing, have a different saved address, or need a newer Clubhouse.</p>}
     {value && <p role="status">{value.phase === 'awaiting-safe-mode-choice'
-      ? name + ' is waiting for a local safe-mode decision. Startup is paused before plugin and app-handler initialization.'
-      : value.phase === 'ready' ? name + ' has completed startup.' : value.phase === 'blocked' ? name + ' startup is blocked.' : name + ' is starting.'}
+      ? 'Last check: ' + name + ' was waiting for a local safe-mode decision. Plugins were paused until that choice.'
+      : value.phase === 'ready' ? 'Last check: ' + name + ' had completed startup.' : value.phase === 'blocked' ? 'Last check: ' + name + ' startup was blocked.' : 'Last check: ' + name + ' was starting.'}
       {value.safeMode !== null && (value.safeMode ? ' Safe mode is active.' : ' Safe mode is off.')}</p>}
     <p>This check does not answer the local dialog, change settings, reconnect controls or restart the computer. Recovery status requires its previously enabled server, saved address and existing pairing.</p>
     <Button disabled={busy} onClick={() => reload(value => value + 1)}>Check {name} startup again</Button>

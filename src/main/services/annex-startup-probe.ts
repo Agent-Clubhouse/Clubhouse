@@ -1,31 +1,51 @@
 /** Explicit human diagnostic GET. It never marks a host connected or enables a
  * normal command route when the host's WebSocket/bootstrap is unavailable. */
 import * as https from 'https';
-import { getIdentity } from './annex-identity';
-import { getPeer, trustOf } from './annex-peers';
+import { readStartupIdentity } from './annex-startup-files';
+import { peekStatusPeers, trustOf } from './annex-peers';
+import { onDevicePresenceChanged } from './annex-device-signal';
 import { existingPinnedTlsClientOptions } from './annex-tls';
 import { peerRoutes } from './annex-routes';
 import { isStartupStatus, type StartupStatus } from '../../shared/startup-status';
 
 export async function probeStartupStatus(fingerprint: string, assertCurrent: () => void, signal: AbortSignal): Promise<StartupStatus> {
-  assertCurrent();
-  const peer = getPeer(fingerprint), identity = getIdentity();
-  if (!peer || !identity || !peer.tlsCertificatePem || !peer.tlsCertificateFingerprint || signal.aborted) throw new Error('startup_status_unavailable');
-  const original = JSON.stringify(trustOf(peer));
-  const current = () => {
-    assertCurrent();
-    const now = getPeer(fingerprint);
-    if (signal.aborted || !now || JSON.stringify(trustOf(now)) !== original || getIdentity()?.fingerprint !== identity.fingerprint) throw new Error('startup_status_retired');
-  };
-  const route = peerRoutes(peer, { localFingerprint: identity.fingerprint })[0];
-  const tlsOptions = existingPinnedTlsClientOptions(identity, { certPem: peer.tlsCertificatePem, fingerprint: peer.tlsCertificateFingerprint });
-  if (!route || !tlsOptions) throw new Error('startup_status_unavailable');
-  current();
   const deadline = new AbortController();
-  const requestSignal = AbortSignal.any([signal, deadline.signal]);
+  const combined = AbortSignal.any([signal, deadline.signal]);
   const timer = setTimeout(() => deadline.abort(), 5000);
   timer.unref?.();
+  let rejectAbort!: () => void;
+  const cancelled = new Promise<never>((_resolve, reject) => { rejectAbort = () => reject(new Error('startup_status_unavailable')); });
+  combined.addEventListener('abort', rejectAbort, { once: true });
+  if (combined.aborted) rejectAbort();
+  try { return await Promise.race([probe(fingerprint, assertCurrent, combined), cancelled]); }
+  finally { clearTimeout(timer); combined.removeEventListener('abort', rejectAbort); }
+}
+async function probe(fingerprint: string, assertCurrent: () => void, signal: AbortSignal): Promise<StartupStatus> {
+  assertCurrent();
+  const getPeer = () => peekStatusPeers()?.find(value => value.fingerprint === fingerprint);
+  const peer = getPeer();
+  if (!peer || !peer.tlsCertificatePem || !peer.tlsCertificateFingerprint || signal.aborted) throw new Error('startup_status_unavailable');
+  const original = JSON.stringify(trustOf(peer));
+  const retired = new AbortController();
+  const stopObserving = onDevicePresenceChanged(() => {
+    const now = getPeer();
+    if (!now || JSON.stringify(trustOf(now)) !== original) retired.abort();
+  });
+  signal.addEventListener('abort', stopObserving, { once: true });
+  const requestSignal = AbortSignal.any([signal, retired.signal]);
   try {
+    const savedIdentity = await readStartupIdentity(), identity = savedIdentity?.identity;
+    if (!identity) throw new Error('startup_status_unavailable');
+    const current = () => {
+      assertCurrent();
+      const now = getPeer();
+      if (requestSignal.aborted || !savedIdentity?.current() || !now || JSON.stringify(trustOf(now)) !== original) throw new Error('startup_status_retired');
+    };
+    current();
+    const route = peerRoutes(peer, { localFingerprint: identity.fingerprint })[0];
+    const tlsOptions = await existingPinnedTlsClientOptions(identity, { certPem: peer.tlsCertificatePem, fingerprint: peer.tlsCertificateFingerprint });
+    if (!route || !tlsOptions) throw new Error('startup_status_unavailable');
+    current();
     const result = await new Promise<StartupStatus>((resolve, reject) => {
       const host = route.host.includes(':') ? `[${route.host}]` : route.host;
       const req = https.request(`https://${host}:${route.port}/api/v1/app/startup`, {
@@ -53,5 +73,5 @@ export async function probeStartupStatus(fingerprint: string, assertCurrent: () 
       req.end();
     });
     current(); return result;
-  } finally { clearTimeout(timer); }
+  } finally { signal.removeEventListener('abort', stopObserving); stopObserving(); }
 }

@@ -459,6 +459,7 @@ import { nativeImage } from 'electron';
 import { ANNEX_FRAME_MAX_BYTES, MOBILE_WS_FRAME_MAX_BYTES, SNAPSHOT_FRAME_MAX_BYTES, SNAPSHOT_ICONS_MAX_BYTES } from '../../shared/icon-limits';
 import Bonjour from 'bonjour-service';
 import { getAgentRuntime, registerChatRuntime, clearChatRuntimes, publishChatEvent } from './agent-runtime';
+import { recordStartupChoice, markStartupReady } from './startup-status';
 
 /** Throwaway TLS credentials for the suite's server and clients (loopback only). */
 let testCredentials: { cert: string; key: string } | null = null;
@@ -1818,6 +1819,21 @@ describe('annex-server', () => {
       annexServer.regeneratePin();
       const next = annexServer.getStatus();
       expect(new URL(next.pairingUrl!).searchParams.get('pin')).toBe(next.pin);
+    });
+  });
+
+  describe('startup status on the normal authenticated listener', () => {
+    it('returns only bounded read-only startup state and refuses an unpaired identity', async () => {
+      const { port } = await startAndPair();
+      recordStartupChoice(true); markStartupReady();
+      try {
+        const result = await request(port, 'GET', '/api/v1/app/startup');
+        expect(result.status).toBe(200);
+        expect(JSON.parse(result.body)).toEqual({ version: 1, generation: expect.any(String), phase: 'ready', safeMode: true, decisionRequired: false });
+        expect(result.body).not.toMatch(/certificate|pin|plugin|agent|project|path/);
+        vi.mocked(annexTls.extractPeerFingerprint).mockReturnValue(undefined);
+        expect((await request(port, 'GET', '/api/v1/app/startup')).status).toBe(401);
+      } finally { recordStartupChoice(false); }
     });
   });
 
@@ -11171,6 +11187,16 @@ describe('annex-server', () => {
       };
       return { ws, ask, send, cancel };
     }
+
+    it('startup status keeps the normal reverse read route authenticated and bounded', async () => {
+      await startAndPair(); const link = targetLink();
+      recordStartupChoice(true); markStartupReady();
+      try {
+        const answer = await link.ask('GET', '/api/v1/app/startup');
+        expect(answer.status).toBe(200); expect(answer.headers?.['cache-control']).toBe('no-store');
+        expect(answer.body).toEqual({ version: 1, generation: expect.any(String), phase: 'ready', decisionRequired: false, safeMode: true });
+      } finally { recordStartupChoice(false); }
+    });
 
     it('#4004 settles reverse route and body failures with the same safe structured 500', async () => {
       const { groupProjectRegistry } = await import('./group-project-registry');

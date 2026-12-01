@@ -12,14 +12,14 @@ beforeEach(() => {
 const select = (value = 'host-a') => fireEvent.change(screen.getByRole('combobox', { name: 'Computer for startup status' }), { target: { value } });
 it('reads only the explicit paired target, including a disconnected one, and offers no decision or restart action', async () => {
   render(<RemoteStartupStatusPanel />); expect(read).not.toHaveBeenCalled(); select();
-  await screen.findByText(/Studio is waiting for a local safe-mode decision/);
+  await screen.findByText(/Studio was waiting for a local safe-mode decision/);
   expect(read).toHaveBeenCalledExactlyOnceWith('host-a'); expect(screen.getAllByRole('button')).toHaveLength(1);
   expect(screen.getByRole('button')).toHaveAccessibleName('Check Studio startup again');
 });
 it('ignores late responses from another selected host', async () => {
   let finish!: (value: StartupStatus) => void;
   read.mockImplementationOnce(() => new Promise(resolve => { finish = resolve; }));
-  render(<RemoteStartupStatusPanel />); select(); select('host-b'); await screen.findByText(/Laptop is waiting/);
+  render(<RemoteStartupStatusPanel />); select(); select('host-b'); await screen.findByText(/Laptop was waiting/);
   await act(async () => { finish({ ...view(), phase: 'ready', decisionRequired: false, safeMode: false }); });
   expect(screen.queryByText(/completed startup/)).not.toBeInTheDocument();
 });
@@ -28,7 +28,7 @@ it('retires an earlier connection-generation result on the same host', async () 
   read.mockImplementationOnce(() => new Promise(resolve => { finish = resolve; }));
   render(<RemoteStartupStatusPanel />); select();
   act(() => useAnnexClientStore.setState(state => ({ satellites: state.satellites.map(peer => ({ ...peer, connectionGeneration: 2 })) })));
-  await screen.findByText(/Studio is waiting/);
+  await screen.findByText(/Studio was waiting/);
   await act(async () => { finish({ ...view(), phase: 'ready', decisionRequired: false, safeMode: false }); });
   expect(screen.queryByText(/completed startup/)).not.toBeInTheDocument(); expect(read).toHaveBeenCalledTimes(2);
 });

@@ -171,6 +171,7 @@ if (require('electron-squirrel-startup')) {
 }
 
 let mainWindow: BrowserWindow | null = null;
+let startupCanCreateWindow = false;
 
 // Register the clubhouse:// protocol and acquire the single-instance lock as
 // early as possible. If another instance already holds the lock, this one
@@ -194,6 +195,7 @@ function getThemeColors(): { bg: string; mantle: string; text: string } {
 }
 
 const createWindow = (): void => {
+  if (!startupCanCreateWindow) return;
   const themeColors = getThemeColors();
 
   mainWindow = new BrowserWindow({
@@ -464,6 +466,8 @@ app.on('ready', async () => {
     appLog('core:agent-config', 'warn', 'Could not initialize project agent settings', { meta: { error: err instanceof Error ? err.message : String(err) } });
   });
   await durableInitialization;
+  if (startupLifetime.signal.aborted) return;
+  startupCanCreateWindow = true;
   createWindow();
 
   // Framebriar screenshot feedback: restores enrollment and resumes queued reports.
@@ -539,6 +543,7 @@ app.on('window-all-closed', () => {
 });
 
 app.on('activate', async () => {
+  if (!startupCanCreateWindow) return;
   await durableInitialization;
   if (BrowserWindow.getAllWindows().length === 0) {
     createWindow();
@@ -548,6 +553,7 @@ app.on('activate', async () => {
 // Quit, the update restart and the app restart share one shutdown (#2053);
 // this is what it stops first, before the agents.
 setShutdownBegin(() => {
+  startupCanCreateWindow = false;
   startupLifetime.abort();
   blockStartup();
   stopDevicePresence();
