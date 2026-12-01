@@ -598,6 +598,7 @@ export const IPC = {
     HELPER_ANSWER: 'annex-client:helper-answer',
     RESPOND_PERMISSION: 'annex-client:respond-permission',
     SESSION_LIST: 'annex-client:session-list',
+    SESSION_RESUME: 'annex-client:session-resume',
     SESSION_TRANSCRIPT: 'annex-client:session-transcript',
     SESSION_SUMMARY: 'annex-client:session-summary',
     AGENT_CREATE_DURABLE: 'annex-client:agent-create-durable',
