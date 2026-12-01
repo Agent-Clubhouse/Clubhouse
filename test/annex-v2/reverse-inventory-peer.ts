@@ -499,6 +499,11 @@ export async function createInventoryPeer(alias: string) {
       if (!remote) throw new Error('Inventory peer is not configured');
       return client.sendChatCommand(remote.fingerprint, { agentId: remote.agentId, sessionId: remote.sessionId, ...input.command }, input.commandId);
     },
+    // Simulates the dedicated human chat controls, separate from generic remote commands.
+    async answerChat(input: { command: Record<string, unknown> }) {
+      if (!remote) throw new Error('Inventory peer is not configured');
+      return client.answerRemoteChatInteraction(remote.fingerprint, { agentId: remote.agentId, sessionId: remote.sessionId, ...input.command });
+    },
     async chatOutcome(input: { command: Record<string, unknown>; commandId: string }) {
       return this.chat(input).then(() => ({ code: 'unexpected_success', indeterminate: false }), failureOutcome);
     },

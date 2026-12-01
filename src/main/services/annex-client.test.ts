@@ -1,3 +1,5 @@
+import { DESKTOP_HUMAN_ANSWER_COMMANDS } from '../../shared/desktop-mobile-commands';
+import { MOBILE_COMMAND_TYPES } from '../../shared/mobile-control';
 import { localAnnexClientInfo } from './annex-client-info';
 import { serializeAnnexClientHeader } from '../../shared/annex-client-info';
 import { REMOTE_DETAILS_CARD_IDS, REMOTE_DETAILS_MAX_BYTES, type RemoteAgentDetails, type RemoteDetailsCard } from '../../shared/remote-agent-details';
@@ -5021,6 +5023,38 @@ describe('annex-client', () => {
       annexClient._addConnectedSatelliteForTesting(FP);
     });
 
+    describe('selected-host Actions transport (#4000)', () => {
+      const value = { actions: [], usage: [], context: { agents: [], projects: [], devices: [], groupProjects: [], orchestrators: [] } };
+      beforeEach(() => { vi.mocked(annexPeers.getPeer).mockReturnValue({ fingerprint: FP, role: 'satellite', kind: 'desktop', tlsCertificateFingerprint: 'pin' } as never); });
+      it('uses dedicated pinned catalog/history/intent/status routes without mobile-command or local fallbacks', async () => {
+        answers.push({ status: 200, body: value }, { status: 200, body: { operation: 'fixture', admission: 'inert-host-admission' } }, { status: 200, body: [] }, { status: 200, body: { operation: 'fixture', state: 'completed', runId: 'mock-run' } }, { status: 200, body: { operation: 'fixture', state: 'completed' } });
+        expect(await annexClient.requestActionsCatalog(FP)).toEqual(value);
+        expect(await annexClient.requestActionsAdmission(FP)).toEqual({ operation: 'fixture', admission: 'inert-host-admission' });
+        expect(await annexClient.requestActionsHistory(FP, 'action?/#')).toEqual([]);
+        const intent = { operation: 'fixture', admission: 'inert-host-admission', change: { type: 'run' as const, id: 'host-action', expected: 'a'.repeat(64) } };
+        expect(await annexClient.submitActionsIntent(FP, intent)).toMatchObject({ runId: 'mock-run' });
+        await annexClient.requestActionsOutcome(FP, 'fixture');
+        expect(requests.map(r => [r.method, new URL(r.url).pathname])).toEqual([
+          ['GET', '/api/v1/actions/catalog'], ['GET', '/api/v1/actions/admission'], ['GET', '/api/v1/actions/history/action%3F%2F%23'], ['POST', '/api/v1/actions/operations'], ['GET', '/api/v1/actions/operations/fixture'],
+        ]);
+        expect(requests[3].body).toEqual(intent);
+      });
+      it('reports an old-host refusal without retrying the mutation', async () => {
+        answers.push({ status: 404, body: { private: '/host/private/body' } });
+        await expect(annexClient.submitActionsIntent(FP, { operation: 'fixture', admission: 'inert-host-admission', change: { type: 'run', id: 'action', expected: 'a'.repeat(64) } })).rejects.toThrow('actions_not_supported_or_outcome_unknown');
+        expect(requests).toHaveLength(1);
+      });
+      it('rejects a late mutation reply after host pin replacement without resubmission', async () => {
+        let release!: () => void;
+        answers.push({ status: 200, body: { operation: 'fixture', state: 'completed', runId: 'late' }, hold: done => { release = done; } });
+        const response = annexClient.submitActionsIntent(FP, { operation: 'fixture', admission: 'inert-host-admission', change: { type: 'run', id: 'action', expected: 'a'.repeat(64) } });
+        const rejected = expect(response).rejects.toThrow(/aborted|revoked/);
+        await vi.waitFor(() => expect(release).toBeTypeOf('function'));
+        vi.mocked(annexPeers.getPeer).mockReturnValue({ fingerprint: FP, role: 'satellite', kind: 'desktop', tlsCertificateFingerprint: 'replaced-pin' } as never);
+        release(); await rejected; expect(requests).toHaveLength(1);
+      });
+    });
+
     describe('remote image transport (#2398)', () => {
       const ref = `${'a'.repeat(64)}.png`;
       const png = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
@@ -5211,6 +5245,18 @@ describe('annex-client', () => {
         annexClient.stopClient();
         vi.mocked(annexControl.getLinkReadiness).mockRestore();
         vi.mocked(annexControl.request).mockRestore();
+      });
+
+      it('routes Actions management through the owned reverse lease without a return dial or mutation replay', async () => {
+        const receipt = { operation: 'fixture', state: 'completed', runId: 'mock-run' };
+        vi.mocked(annexControl.request).mockResolvedValue({ status: 200, headers: {}, body: Buffer.from(JSON.stringify(receipt)) });
+        const intent = { operation: 'fixture', admission: 'inert-host-admission', change: { type: 'run' as const, id: 'host-action', expected: 'a'.repeat(64) } };
+        expect(await annexClient.submitActionsIntent(FP, intent)).toEqual(receipt);
+        expect(annexControl.request).toHaveBeenCalledWith(FP, expect.objectContaining({ method: 'POST', path: '/api/v1/actions/operations', body: JSON.stringify(intent) }), expect.objectContaining({ signal: expect.any(AbortSignal) }));
+        expect(https.request).not.toHaveBeenCalled();
+        vi.mocked(annexControl.request).mockRejectedValueOnce(new annexControl.ControlRequestError('transport_unavailable', true, 'lost-operation'));
+        await expect(annexClient.submitActionsIntent(FP, { ...intent, operation: 'separate-fixture' })).rejects.toThrow();
+        expect(annexControl.request).toHaveBeenCalledTimes(2); expect(https.request).not.toHaveBeenCalled();
       });
 
       it('routes remote image refs and raw upload bytes through the existing reverse lease and bulk request', async () => {
@@ -5951,14 +5997,67 @@ describe('annex-client', () => {
       expect(requests[1].url).toMatch(/^https:.*\/api\/v1\/mobile\/commands$/);
       expect(annexTls.createPinnedTlsClientOptions).toHaveBeenCalledWith(LOCAL_IDENTITY, { certPem: 'B-CERT', fingerprint: 'B-PIN' });
       expect(https.request).toHaveBeenLastCalledWith(expect.any(String), expect.objectContaining({ pinned: true, method: 'POST' }), expect.any(Function));
-      await expect(annexClient.sendChatCommand(FP, { type: 'grant.answer', requestId: 'gr_connection', answer: 'allow_once' })).rejects.toThrow('Not a chat command');
+      await expect(annexClient.sendChatCommand(FP, { type: 'grant.answer', requestId: 'gr_connection', answer: 'allow_once' })).rejects.toThrow('Unsupported remote command');
     });
 
-    it('answers a refusal as its receipt, and refuses anything but a chat command', async () => {
+    it.each(MOBILE_COMMAND_TYPES)('forwards the existing phone command %s and retains host rejection', async (type) => {
+      if (DESKTOP_HUMAN_ANSWER_COMMANDS.has(type)) {
+        await expect(annexClient.sendChatCommand(FP, { type })).rejects.toThrow('Unsupported remote command');
+        expect(requests).toHaveLength(0);
+        return;
+      }
+      answers.push({ status: 200, body: { epoch: 'host-epoch' } });
+      answers.push({ status: 200, body: { status: 'completed', result: { type } } });
+      expect(await annexClient.sendChatCommand(FP, { type })).toEqual({ status: 'completed', result: { type } });
+      expect(requests[1]).toMatchObject({ method: 'POST', body: { type, version: 1, epoch: 'host-epoch' } });
+      expect(requests[1].url).toMatch(/\/api\/v1\/mobile\/commands$/);
+      answers.push({ status: 403, body: { status: 'rejected', error: { code: 'authorization_revoked', message: 'No longer permitted' } } });
+      expect(await annexClient.sendChatCommand(FP, { type })).toMatchObject({ status: 'rejected', error: { message: 'No longer permitted' } });
+    });
+
+    it.each(['chat.permission', 'chat.question'])('routes a human %s answer through its dedicated path preserving fields', async (type) => {
+      const command = { type, agentId: 'a', sessionId: 's', requestId: 'r', ...(type === 'chat.permission' ? { reviewedDigest: 'exact-human-reviewed-digest', optionId: 'allow' } : { answers: {} }) };
+      answers.push({ status: 200, body: { epoch: 'e' } }, { status: 200, body: { status: 'completed' } });
+      expect(await annexClient.answerRemoteChatInteraction(FP, command)).toMatchObject({ status: 'completed' });
+      expect(requests[1]).toMatchObject({ method: 'POST', body: command });
+      answers.push({ status: 409, body: { status: 'rejected', error: { code: 'stale_request' } } });
+      expect(await annexClient.answerRemoteChatInteraction(FP, command)).toMatchObject({ status: 'rejected' });
+      await expect(annexClient.answerRemoteChatInteraction(FP, { type: 'grant.answer' })).rejects.toThrow('Unsupported chat answer');
+    });
+
+    it.each(['approve', 'decline'] as const)('routes helper %s only through its dedicated human answer path', async (answer) => {
+      answers.push({ status: 200, body: { epoch: 'e' } }, { status: 200, body: { status: 'completed' } });
+      expect(await annexClient.answerRemoteHelperRequest(FP, 'r', answer, true)).toMatchObject({ status: 'completed' });
+      expect(requests[1]).toMatchObject({ method: 'POST', body: { type: `helper.${answer}`, requestId: 'r', ...(answer === 'approve' && { force: true }) } });
+      expect(requests[1].body.force).toBe(answer === 'approve' ? true : undefined);
+      answers.push({ status: 409, body: { status: 'rejected', error: { code: 'already_answered' } } });
+      expect(await annexClient.answerRemoteHelperRequest(FP, 'r', answer)).toMatchObject({ status: 'rejected' });
+    });
+
+    it.each([
+      ['agent-settings', 'a/b', '/api/v1/mobile/agents/a%2Fb/settings'],
+      ['create-options', 'p/b', '/api/v1/mobile/projects/p%2Fb/create-options'],
+      ['dispatcher-settings', undefined, '/api/v1/mobile/dispatcher/settings'],
+      ['helper-routing', undefined, '/api/v1/mobile/helper-routing'],
+    ])('reads only the fixed %s phone route and reports refusal', async (resource, id, suffix) => {
+      answers.push({ status: 200, body: { epoch: 'host-epoch', settings: {} } });
+      expect(await annexClient.requestMobileRead(FP, resource!, id)).toMatchObject({ epoch: 'host-epoch' });
+      expect(requests[0]).toMatchObject({ method: 'GET' });
+      expect(requests[0].url.endsWith(suffix!)).toBe(true);
+      answers.push({ status: 403, body: { error: 'authorization_revoked' } });
+      await expect(annexClient.requestMobileRead(FP, resource!, id)).rejects.toThrow('authorization_revoked');
+    });
+
+    it('rejects arbitrary read paths before transport', async () => {
+      await expect(annexClient.requestMobileRead(FP, '/api/v1/secret')).rejects.toThrow('Unsupported remote read');
+      expect(requests).toHaveLength(0);
+    });
+
+    it('answers a refusal as its receipt, and refuses unknown command types', async () => {
       answers.push({ status: 200, body: { epoch: 'ep' } });
       answers.push({ status: 409, body: { status: 'rejected', error: { code: 'session_mismatch' } } });
       expect(await annexClient.sendChatCommand(FP, { type: 'chat.send', agentId: 'a', sessionId: 's', text: 'x' })).toMatchObject({ status: 'rejected' });
-      await expect(annexClient.sendChatCommand(FP, { type: 'agent.delete', agentId: 'a' })).rejects.toThrow(/Not a chat command/);
+      await expect(annexClient.sendChatCommand(FP, { type: 'agent.delete', agentId: 'a' })).rejects.toThrow(/Unsupported remote command/);
     });
   });
 

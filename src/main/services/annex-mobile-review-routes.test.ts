@@ -561,6 +561,7 @@ vi.mock('./annex-tls', async (importOriginal) => {
     };
 });
 vi.mock('./annex-peers', () => ({
+  trustOf: (p: { fingerprint?: string; publicKey?: string; role?: string; tlsCertificateFingerprint?: string; tlsCertificatePem?: string; pairingId?: string; pairedAt?: string; networkPending?: boolean }) => ({ fingerprint: p?.fingerprint, publicKey: p?.publicKey, role: p?.role, tlsCertificateFingerprint: p?.tlsCertificateFingerprint, tlsCertificatePem: p?.tlsCertificatePem, pairingId: p?.pairingId, pairedAt: p?.pairedAt, networkPending: p?.networkPending }),
     readClientInfo: () => null,
     withSavedRoutes: (_previous: unknown, next: unknown) => next,
     controlsThisMachine: (p?: {

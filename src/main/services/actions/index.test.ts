@@ -93,6 +93,8 @@ import {
   actionNames,
   actionUsage,
   actionsReady,
+  actionManagementRevision,
+  changeHumanAction,
   createAction,
   deleteAction,
   ensureAppAction,
@@ -175,6 +177,24 @@ beforeEach(async () => {
   vi.mocked(powerMonitor.getSystemIdleTime).mockClear();
   vi.mocked(publishAppEvent).mockClear();
   await startActions();
+});
+it('remote human management uses user ownership and rejects a stale saved definition', async () => {
+  const input = { name: 'Host fixture', trigger: { kind: 'schedule', preset: 'daily', cron: '0 9 * * *', missed: 'skip' }, steps: [{ kind: 'notify', text: 'Mock notification' }] } as const;
+  const created = await changeHumanAction({ type: 'create', input: input as never }, () => {});
+  const original = created.action!;
+  expect(original.owner).toEqual({ kind: 'user' });
+  expect(original.revision).toBe(actionManagementRevision(original));
+  await changeHumanAction({ type: 'enable', id: original.id, enabled: false, expected: original.revision }, () => {});
+  await expect(changeHumanAction({ type: 'update', id: original.id, input: input as never, expected: original.revision }, () => {})).rejects.toMatchObject({ code: 'action_changed' });
+  expect(getAction(original.id)?.enabled).toBe(false);
+});
+it('a retired remote human cannot mutate or enqueue a run', async () => {
+  const a = createAction({ trigger: { kind: 'schedule', preset: 'daily', cron: '0 9 * * *', missed: 'skip' }, steps: [{ kind: 'notify', text: 'Mock' }] }, { kind: 'user' });
+  const current = () => { throw new Error('retired'); };
+  await expect(changeHumanAction({ type: 'run', id: a.id, expected: actionManagementRevision(a) }, current)).rejects.toThrow('retired');
+  expect(actionHistory(a.id)).toEqual([]);
+  await expect(changeHumanAction({ type: 'delete', id: a.id, expected: actionManagementRevision(a) }, current)).rejects.toThrow('retired');
+  expect(getAction(a.id)).toBeDefined();
 });
 afterEach(() => {
   for (const stop of stops.splice(0)) stop();
