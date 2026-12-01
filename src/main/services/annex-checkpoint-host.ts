@@ -93,7 +93,8 @@ export function createCheckpointHost(overrides: Partial<CheckpointHostDeps> = {}
     const resolved = await deps.resolve(target, current); checked(current, resolved)();
     const operation = await deps.read(target.agentId); checked(current, resolved)();
     const root = deps.folder(operation.root); checked(current, resolved, root)();
-    if (operation.resultBytesBound > CHECKPOINT_LIMITS.resultBytes || (operation.filesCount ?? 0) > 1000 || (operation.undoFilesCount ?? 0) > 1000) return fail('too_large');
+    if (operation.resultBytesBound > CHECKPOINT_LIMITS.resultBytes || (operation.maxPathLength ?? 0) > CHECKPOINT_LIMITS.pathChars
+      || (operation.filesCount ?? 0) > 1000 || (operation.undoFilesCount ?? 0) > 1000) return fail('too_large');
     const revision = hash([resolved.signature, root.signature, operation.revision]);
     const turn = operation.turn ? { sessionId: operation.turn.sessionId, turnId: operation.turn.turnId, shared: operation.turn.shared === true, undoable: operation.canUndo } : null;
     const view: CheckpointView = { version: 1, target: structuredClone(target), revision, turn,

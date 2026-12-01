@@ -2,7 +2,7 @@ import type { RevertResult } from './chat-checkpoints';
 import { HOST_OPERATION_LIMITS, isHostOperationAdmission, isHostOperationReceipt, isRevision, type HostOperationAdmission, type HostOperationReceipt } from './remote-host-operation';
 
 export const CHECKPOINT_ERROR_PREFIX = 'checkpoint';
-export const CHECKPOINT_LIMITS = { bodyBytes: 4096, resultBytes: 48 * 1024, responseBytes: HOST_OPERATION_LIMITS.responseBytes } as const;
+export const CHECKPOINT_LIMITS = { bodyBytes: 4096, pathChars: 4096, resultBytes: 48 * 1024, responseBytes: HOST_OPERATION_LIMITS.responseBytes } as const;
 export interface CheckpointTarget { projectId: string; agentId: string }
 export interface CheckpointView {
   version: 1;
@@ -41,7 +41,7 @@ export function isCheckpointAdmission(v: unknown, change: CheckpointChange): v i
 export function isCheckpointResult(v: unknown): v is RevertResult {
   if (!object(v) || !Object.keys(v).every(k => ['reverted', 'conflicts', 'skipped', 'undoable'].includes(k))) return false;
   return ['reverted', 'conflicts', 'skipped'].every(k => Array.isArray(v[k]) && (v[k] as unknown[]).length <= 1000
-    && (v[k] as unknown[]).every(p => typeof p === 'string' && p.length > 0 && p.length <= 4096))
+    && (v[k] as unknown[]).every(p => typeof p === 'string' && p.length > 0 && p.length <= CHECKPOINT_LIMITS.pathChars))
     && (v.undoable === undefined || typeof v.undoable === 'boolean');
 }
 export function isCheckpointReceipt(v: unknown, target: CheckpointTarget, operation: string): v is CheckpointReceipt {

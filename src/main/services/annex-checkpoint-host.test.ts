@@ -44,7 +44,7 @@ function host() {
     targetLive: true, rootLive: true, targetSignature: 'host-target', rootSignature: 'host-root',
     operation: { revision: 'a'.repeat(64), root: '/private/host/worktree',
       turn: { sessionId: 'native-session', turnId: 'turn-1', start: 'private-start-ref', end: 'private-end-ref', startedAt: 1, shared: true },
-      filesCount: 3, undoFilesCount: 2, resultBytesBound: 512, canUndo: true } as CheckpointOperation,
+      filesCount: 3, undoFilesCount: 2, resultBytesBound: 512, maxPathLength: 14, canUndo: true } as CheckpointOperation,
     result: { reverted: ['changed.txt'], conflicts: ['human-edit.txt'], skipped: ['large.bin'], undoable: true } as RevertResult,
   };
   const resolve = vi.fn<CheckpointHostDeps['resolve']>(async (_target, authorized) => {
@@ -106,10 +106,20 @@ describe('Annex checkpoint host adapter', () => {
     expect(h.coreApply).not.toHaveBeenCalled();
   });
 
-  it.each(['resultBytesBound', 'filesCount', 'undoFilesCount'] as const)('refuses an unbounded %s before admission or effect', async (field) => {
-    const h = host(); h.state.operation[field] = field === 'resultBytesBound' ? CHECKPOINT_LIMITS.resultBytes + 1 : 1001;
+  it.each(['resultBytesBound', 'filesCount', 'undoFilesCount', 'maxPathLength'] as const)('refuses an unbounded %s before admission or effect', async (field) => {
+    const h = host(); h.state.operation[field] = field === 'resultBytesBound' ? CHECKPOINT_LIMITS.resultBytes + 1
+      : field === 'maxPathLength' ? CHECKPOINT_LIMITS.pathChars + 1 : 1001;
     await expect(h.read(target, current)).rejects.toThrow('checkpoint_too_large');
+    await expect(h.operations.admit('owner', { target, revision: 'a'.repeat(64), action: 'revert' }, current)).rejects.toThrow('checkpoint_too_large');
     expect(h.coreApply).not.toHaveBeenCalled();
+  });
+
+  it('reports a known applied result at the admitted per-path limit as successful', async () => {
+    const h = host(); h.state.operation.maxPathLength = CHECKPOINT_LIMITS.pathChars;
+    h.state.result = { reverted: ['x'.repeat(CHECKPOINT_LIMITS.pathChars)], conflicts: [], skipped: [], undoable: true };
+    const a = await admission(h);
+    await h.operations.submit('owner', commit(a), current);
+    expect(await settled(h, a.operation)).toMatchObject({ applied: true, result: h.state.result });
   });
 
   it.each(['core', 'target', 'root'] as const)('rejects a changed %s review before admission', async (changed) => {
@@ -244,7 +254,7 @@ function defaultResolverHost(kind: 'durable' | 'dispatcher' | 'quick') {
   vi.mocked(dispatcher.getDispatcherChatPath).mockReturnValue('/unused');
   const operation: CheckpointOperation = { revision: 'c'.repeat(64), root: folder,
     turn: { sessionId: 'session', turnId: 'turn', start: 'start', end: 'end', startedAt: 1 },
-    filesCount: 1, canUndo: false, resultBytesBound: 256 };
+    filesCount: 1, canUndo: false, resultBytesBound: 256, maxPathLength: 5 };
   const coreApply = vi.fn<CheckpointHostDeps['apply']>(async (_id, _revision, _action, _force, fence, onEffect) => {
     fence?.(); onEffect?.(); return { reverted: ['a.txt'], conflicts: [], skipped: [], undoable: true };
   });
