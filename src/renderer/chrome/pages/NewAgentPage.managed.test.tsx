@@ -5,7 +5,11 @@ import { render, screen, fireEvent, waitFor, within, act } from '@testing-librar
 vi.mock('../../hooks/useModelOptions', () => ({
   useModelOptions: () => ({ options: [{ id: 'default', label: 'Default' }, { id: 'opus', label: 'Opus' }], loading: false }),
 }));
-vi.mock('../../features/agents/chat/Composer', () => ({ Composer: () => null }));
+vi.mock('../../features/agents/chat/Composer', () => ({
+  Composer: () => null,
+  // Keep the formatter used by Settings while isolating the editor dependencies.
+  effortWord: (effort: string) => effort === 'xhigh' ? 'Extra high' : `${effort.charAt(0).toUpperCase()}${effort.slice(1)}`,
+}));
 const createDurableAgent = vi.fn();
 vi.mock('../../features/agents/create-agent', () => ({ createDurableAgent: (...args: unknown[]) => createDurableAgent(...args) }));
 
