@@ -127,6 +127,19 @@ describe('remote host controls', () => {
     await waitFor(() => expect(remoteCommand).toHaveBeenLastCalledWith('host', { type: 'helperRouting.update', scope: 'app', revision: 'revision-2', cells: [{ provider: 'codex-cli', difficulty: 'medium', model: 'other-model', effort: null }] }));
   });
 
+  it('keeps an unsaved preset when separate helper options are saved', async () => {
+    open();
+    await screen.findByRole('checkbox', { name: 'Allow automatic CLI selection' });
+    fireEvent.change(screen.getByRole('combobox', { name: 'Helper CLI' }), { target: { value: 'codex-cli' } });
+    fireEvent.change(screen.getByRole('combobox', { name: 'Helper model' }), { target: { value: 'other-model' } });
+    fireEvent.click(screen.getByRole('checkbox', { name: 'Allow automatic CLI selection' }));
+    vi.mocked(remoteCommand).mockResolvedValueOnce({ ...routing(), revision: 'revision-2' });
+    fireEvent.click(screen.getByRole('button', { name: 'Save helper options' }));
+    await screen.findByText('Host confirmed the helper presets.');
+    expect(screen.getByRole('combobox', { name: 'Helper model' })).toHaveValue('other-model');
+    expect(screen.getByRole('button', { name: 'Save helper preset' })).not.toBeDisabled();
+  });
+
   it('can clear the helper CLI selection without dereferencing an absent provider', async () => {
     open();
     const picker = await screen.findByRole('combobox', { name: 'Helper CLI' });

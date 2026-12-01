@@ -149,7 +149,12 @@ function RemoteHostForm({ satelliteId, host, onClose }: { satelliteId: string; h
     if (!routing) throw new Error('Read helper presets before changing them.');
     const value = await remoteCommand(satelliteId, { type: 'helperRouting.update', scope: 'app', revision: routing.revision, ...(reset ? { reset: {} } : cell ? { cells: [{ provider, difficulty: level, model, effort: effort || null }] } : { ...(routingChanges.auto && { auto }), ...(routingChanges.copilotAuto && { copilotAuto }) }) });
     if (!validRouting(value)) throw new Error('The host confirmed the change but its helper presets could not be refreshed. Reload to verify.');
-    takeRouting(value); setCellDirty(false);
+    takeRouting(value);
+    if (cell || reset) {
+      const selected = value.providers[provider];
+      const saved = selected?.autoEligible ? selected.cells[level as AutoLevel]?.effective : null;
+      setModel(saved?.model ?? ''); setEffort(saved?.effort ?? ''); setCellDirty(false);
+    }
   });
   const runConfirmed = () => {
     const selected = confirm; setConfirm(null);
