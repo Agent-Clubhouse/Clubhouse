@@ -14,6 +14,7 @@ import { tel } from '../telemetry/facade';
 import { ATTR } from '../../shared/telemetry/attributes';
 import { replaceFile } from './settings-store';
 import { bulletinPath, groupProjectDir } from './group-project-paths';
+import { beforeGroupWriteEffect } from './group-project-write-authority';
 
 type BulletinPostResult = Parameters<typeof ATTR.bulletinPostResult>[0];
 
@@ -288,6 +289,7 @@ class BulletinBoard {
       ...(seq !== undefined && { seq }),
     };
 
+    beforeGroupWriteEffect(this.projectId, 'post');
     let topicMessages = this.topics.get(canonicalTopic);
     if (!topicMessages) {
       topicMessages = [];
@@ -451,6 +453,7 @@ class BulletinBoard {
 
   /** Mark a topic as protected (skip pruning) or unprotected. */
   setTopicProtected(topic: string, isProtected: boolean): void {
+    beforeGroupWriteEffect(this.projectId, 'topic-protection');
     const canonicalTopic = normalizeChannelName(topic);
     if (!this.loaded) this.pendingProtectionChanges.set(canonicalTopic, isProtected);
     if (isProtected) {
@@ -540,6 +543,7 @@ class BulletinBoard {
     const owner = this.inboxOwners.get(canonical);
     if (owner && owner !== address) throw new Error('This inbox already belongs to another member.');
     if (owner === address) return;
+    beforeGroupWriteEffect(this.projectId, 'inbox-owner');
     this.inboxOwners.set(canonical, address);
     this.markDirty();
   }
@@ -556,6 +560,7 @@ class BulletinBoard {
     const idx = messages.findIndex(m => m.id === messageId);
     if (idx === -1) return false;
 
+    beforeGroupWriteEffect(this.projectId, 'delete-message');
     messages.splice(idx, 1);
     if (messages.length === 0) {
       this.topics.delete(canonicalTopic);
@@ -573,6 +578,7 @@ class BulletinBoard {
     const existed = this.topics.has(canonicalTopic);
     if (!existed) return false;
 
+    beforeGroupWriteEffect(this.projectId, 'delete-topic');
     this.topics.delete(canonicalTopic);
     this.protectedTopics.delete(canonicalTopic);
 

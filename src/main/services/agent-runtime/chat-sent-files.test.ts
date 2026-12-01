@@ -4,7 +4,7 @@ import * as os from 'os';
 import * as path from 'path';
 import { randomUUID } from 'crypto';
 import type { ChatEventDraft, ChatFileAttachment } from '../../../shared/chat';
-import { SENT_FILE_TTL_MS, SENT_FILE_PREVIEW_MAX_BYTES } from '../../../shared/chat';
+import { SENT_FILE_TTL_MS, SENT_FILE_PREVIEW_MAX_BYTES, SENT_FILE_REFERENCE_MAX, CHAT_FILE_PREVIEW_TEXT_MAX_BYTES } from '../../../shared/chat';
 import { readSentFile, SENT_FILE_CAPTURE_TIMEOUT_MS, withSentFileAttachments } from './chat-sent-files';
 import { resolveLocalPath } from './chat-media';
 import { remoteChatEvent } from '../annex-chat-echo';
@@ -23,6 +23,72 @@ const capture = async (file: string, name?: string) => {
   if (event.type !== 'user_message' || event.data.content[0].type !== 'file') throw new Error('No file');
   return { event, attachment: event.data.content[0].attachment! };
 };
+
+const indexDir = () => path.join(state.root, 'sent-file-references');
+const referenceFile = (number: number) => path.join(indexDir(), `att_00000000-0000-4000-8000-${number.toString(16).padStart(12, '0')}.json`);
+
+it('prunes expired private records even when the count is below the cap', async () => {
+  await fsp.mkdir(indexDir());
+  const expired = referenceFile(1), recent = referenceFile(2);
+  await fsp.writeFile(expired, 'private path metadata'); await fsp.writeFile(recent, 'recent metadata');
+  const old = new Date(Date.now() - SENT_FILE_TTL_MS - 60_000); await fsp.utimes(expired, old, old);
+  const file = path.join(state.root, 'file.txt'); await fsp.writeFile(file, 'sent');
+  expect((await capture(file)).attachment).toBeDefined();
+  await expect(fsp.stat(expired)).rejects.toMatchObject({ code: 'ENOENT' });
+  expect(await fsp.readFile(recent, 'utf8')).toBe('recent metadata');
+  expect(await fsp.readdir(indexDir())).toHaveLength(2);
+});
+
+it('evicts the oldest record before admitting the 1001st reference', async () => {
+  await fsp.mkdir(indexDir());
+  for (let number = 1; number <= SENT_FILE_REFERENCE_MAX; number++) await fsp.writeFile(referenceFile(number), 'private metadata');
+  const old = new Date(Date.now() - 60_000); await fsp.utimes(referenceFile(1), old, old);
+  const file = path.join(state.root, 'file.txt'); await fsp.writeFile(file, 'sent');
+  expect((await capture(file)).attachment).toBeDefined();
+  expect(await fsp.readdir(indexDir())).toHaveLength(SENT_FILE_REFERENCE_MAX);
+  await expect(fsp.stat(referenceFile(1))).rejects.toMatchObject({ code: 'ENOENT' });
+  expect(await fsp.readFile(referenceFile(2), 'utf8')).toBe('private metadata');
+}, 20_000);
+
+it('tolerates metadata-only changes and legacy ctime, but refuses a same-bytes replacement inode', async () => {
+  const file = path.join(state.root, 'file.txt'); await fsp.writeFile(file, 'same bytes');
+  const { attachment } = await capture(file);
+  const recordFile = path.join(indexDir(), attachment.ref + '.json');
+  const record = JSON.parse(await fsp.readFile(recordFile, 'utf8'));
+  record.identity = JSON.stringify([...JSON.parse(record.identity), 123]); // Legacy record, whose ctime no longer matches.
+  await fsp.writeFile(recordFile, JSON.stringify(record));
+  await fsp.chmod(file, 0o600);
+  expect((await readSentFile('agent', attachment.ref, 'session', true, () => true)).status).toBe('available');
+  const replacement = path.join(state.root, 'replacement.txt'); await fsp.writeFile(replacement, 'same bytes');
+  await fsp.unlink(file); await fsp.rename(replacement, file);
+  expect((await readSentFile('agent', attachment.ref, 'session', true, () => true)).status).toBe('changed');
+});
+
+it.each(['é', '界', '😀'])('cuts a long text preview before a partial UTF-8 %s character', async character => {
+  const file = path.join(state.root, 'file.txt');
+  const prefix = 'a'.repeat(CHAT_FILE_PREVIEW_TEXT_MAX_BYTES - 1);
+  await fsp.writeFile(file, prefix + character + 'tail');
+  const { attachment } = await capture(file);
+  expect(await readSentFile('agent', attachment.ref, 'session', true, () => true)).toMatchObject({ status: 'available', preview: { text: prefix, truncated: true } });
+});
+
+it('returns busy for a third concurrent read and releases both slots after completion', async () => {
+  const file = path.join(state.root, 'file.txt'); await fsp.writeFile(file, 'sent');
+  const { attachment } = await capture(file), real = await fsp.realpath(file);
+  let release!: (value: string) => void;
+  const paused = new Promise<string>(resolve => { release = resolve; });
+  vi.mocked(resolveLocalPath).mockClear().mockReturnValueOnce(paused).mockReturnValueOnce(paused);
+  const first = readSentFile('agent', attachment.ref, 'session', true, () => true);
+  const second = readSentFile('agent', attachment.ref, 'session', true, () => true);
+  try {
+    await vi.waitFor(() => expect(resolveLocalPath).toHaveBeenCalledTimes(2));
+    expect(await readSentFile('agent', attachment.ref, 'session', true, () => true)).toEqual({ version: 1, status: 'busy' });
+  } finally {
+    release(real);
+    expect((await Promise.all([first, second])).map(result => result.status)).toEqual(['available', 'available']);
+  }
+  expect((await readSentFile('agent', attachment.ref, 'session', true, () => true)).status).toBe('available');
+});
 
 it('releases a stalled capture after one deadline without late references or further file reads', async () => {
   vi.useFakeTimers();

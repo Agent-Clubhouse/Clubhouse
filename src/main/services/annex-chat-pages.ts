@@ -23,6 +23,7 @@
  */
 
 import type { ChatEvent } from '../../shared/chat';
+import { isChatFileAttachment } from '../../shared/chat';
 import {
   boundChatEvent, boundPendingPermissions, incompleteInputWarning, MOBILE_PERSISTENT_APPROVALS,
   PERMISSIONS_TOTAL_MAX_BYTES, previewText, rememberIncomplete, toolPreviewNote,
@@ -52,11 +53,12 @@ const bytesOf = (value: unknown): number => Buffer.byteLength(JSON.stringify(val
 function previewStrings(value: unknown, maxBytes = PAGE_STRING_MAX_BYTES): unknown {
   if (typeof value === 'string') return previewText(value, maxBytes);
   if (Array.isArray(value)) return value.map((item) => previewStrings(item, maxBytes));
-  if (value && typeof value === 'object') return Object.fromEntries(Object.entries(value).map(([k, v]) => [k, previewStrings(v, maxBytes)]));
+  if (value && typeof value === 'object') return Object.fromEntries(Object.entries(value).map(([k, v]) => [k, k === 'attachment' && isChatFileAttachment(v) ? v : previewStrings(v, maxBytes)]));
   return value;
 }
 
 function countLongStrings(value: unknown): number {
+  if (isChatFileAttachment(value)) return 0;
   if (typeof value === 'string') return Buffer.byteLength(value) > QUEUED_TEXT_MIN_BYTES ? 1 : 0;
   if (Array.isArray(value)) return value.reduce((sum: number, item) => sum + countLongStrings(item), 0);
   if (value && typeof value === 'object') return countLongStrings(Object.values(value));

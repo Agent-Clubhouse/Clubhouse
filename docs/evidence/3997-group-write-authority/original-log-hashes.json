@@ -1,0 +1,14 @@
+{
+  "initial-working-tree-77-of-79.txt": {
+    "rawSha256": "f85398e67dc65a1dc7b563cc45503a62db6abee56e2b3e810431871005dcee41",
+    "normalization": "trailing blank lines removed; all substantive output unchanged"
+  },
+  "corrected-working-tree-79.txt": {
+    "rawSha256": "1d07f5d661312fa15e05e8af21d505702e8d9c9ef9669e0951c9e5dd5ba82d2d",
+    "normalization": "trailing blank lines removed; all substantive output unchanged"
+  },
+  "working-tree-outcomes-15.txt": {
+    "rawSha256": "2b62e72b7a21040780485fea62bc7381b36dbd081f5d432bf80352c396efa5e3",
+    "normalization": "trailing blank lines removed; all substantive output unchanged"
+  }
+}

@@ -19,6 +19,7 @@ import { groupProjectRemoteCreate } from './group-project-remote-create';
 import { groupProjectRoster } from './group-project-roster';
 import type { RosterAnswer } from '../../shared/group-project-roster';
 import { appLog } from './log-service';
+import type { GroupWriteAuthority } from './group-project-write-authority';
 
 export interface GroupProjectNetworkTransport {
   connected(machine: string): boolean;
@@ -213,9 +214,14 @@ export async function receiveGroupProjectSync(machine: string, raw: unknown): Pr
   return groupProjectHost.networkSnapshot(readSyncRequest(raw));
 }
 
-export async function receiveGroupProjectWrites(machine: string, raw: unknown): Promise<WriteResponse> {
-  return groupProjectHost.applyRemoteWrites(machine, readWriteRequest(raw));
+export async function receiveGroupProjectWrites(machine: string, raw: unknown, authority?: GroupWriteAuthority): Promise<WriteResponse> {
+  authority?.assertRequest();
+  const request = readWriteRequest(raw);
+  return authority ? groupProjectHost.applyRemoteWrites(machine, request, authority) : groupProjectHost.applyRemoteWrites(machine, request);
 }
+
+/** Host-owned service lifetime, captured before body I/O, never a request field. */
+export function groupWriteIncarnation(): string { return `${lifecycle}:${groupProjectHost.writeAuthorityGeneration()}`; }
 
 export function receiveGroupProjectChanged(machine: string, raw: unknown): void {
   readChangedNotice(raw);
