@@ -983,7 +983,7 @@ describe('annex-server', () => {
       expect(runtimeSwitchService.readAgentRuntimeInfo).not.toHaveBeenCalled();
       expect(runtimeSwitchService.switchDurableAgentRuntime).not.toHaveBeenCalled();
     });
-    it.each([{ mode: 'unknown' }, { mode: 'chat', expectedRuntime: 'unknown' }, { mode: 'chat', cwd: '/caller/path' }, []])('refuses malformed runtime input %j before a transition', async (body) => {
+    it.each([{ body: { mode: 'unknown' } }, { body: { mode: 'chat', expectedRuntime: 'unknown' } }, { body: { mode: 'chat', cwd: '/caller/path' } }, { body: [] }])('refuses malformed runtime input %j before a transition', async ({ body }) => {
       const { port } = await startAndPair();
       const result = await request(port, 'POST', route, body);
       expect(result.status).toBe(400);
