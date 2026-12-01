@@ -1,3 +1,4 @@
+import { beginProviderAttempt, getProviderRecovery, noteProviderRecovery } from './provider-recovery';
 import { managedProviderPlatformCapability } from './managed-provider-platform';
 import { federationTurnInputs, startFederationTurnTracking, withFederationInput } from './dispatcher-federation-context';
 import type { FederatedRequest } from '../../shared/dispatcher-federation-requests';
@@ -198,7 +199,7 @@ vi.mock('../orchestrators/shared', () => ({
 // running.  Without this signal the MCP wake path leaves cards stuck in the
 // sleeping mascot view even though the PTY started in main.
 const mockBroadcastToAllWindows = vi.fn();
-vi.mock('../util/ipc-broadcast', () => ({
+vi.mock('../util/ipc-broadcast', () => ({ onWindowBroadcast: () => () => {},
   broadcastToAllWindows: (...args: unknown[]) => mockBroadcastToAllWindows(...args),
   setChannelPolicy: vi.fn(),
   clearChannelPolicy: vi.fn(),
@@ -466,6 +467,46 @@ describe('agent-system', () => {
   });
 
   describe('spawnAgent', () => {
+    it('#3998 a deferred start reports login-required until its actual terminal creation completes', async () => {
+      const id = 'queued-recovery-fixture';
+      let release!: () => void;
+      const gate = new Promise<void>((resolve) => { release = resolve; });
+      mockGetSpawnMode.mockReturnValue('interactive'); mockPtyIsRunning.mockReturnValue(false);
+      mockTryStartChatAgent.mockImplementationOnce(async () => {
+        const attempt = beginProviderAttempt(id, 'claude-code'); noteProviderRecovery(id, attempt, 'login_required'); return 'terminal';
+      });
+      mockPtySpawn.mockImplementationOnce(async () => { await gate; mockPtyIsRunning.mockReturnValue(true); });
+      try {
+        // Models a queue's deferred invocation; approval/admission policy is unchanged and outside this fixture.
+        const start = Promise.resolve().then(() => spawnAgent({ agentId: id, projectPath: '/project', cwd: '/project', kind: 'durable' }));
+        await vi.waitFor(() => expect(mockPtySpawn).toHaveBeenCalled());
+        expect(getProviderRecovery(id)?.state).toBe('login_required');
+        release(); await start;
+        expect(getProviderRecovery(id)?.state).toBe('terminal_ready');
+      } finally { release?.(); mockPtyIsRunning.mockReturnValue(false); untrackAgent(id); }
+    });
+
+    it.each(['ready', 'failed', 'restarted', 'registration-replaced'])('#3998 terminal fallback records only this attempt: %s', async (outcome) => {
+      const id = 'provider-recovery-fixture';
+      let attempt = '';
+      mockGetSpawnMode.mockReturnValue('interactive'); mockPtyIsRunning.mockReturnValue(false);
+      mockTryStartChatAgent.mockImplementationOnce(async () => {
+        attempt = beginProviderAttempt(id, 'claude-code'); noteProviderRecovery(id, attempt, 'login_required'); return 'terminal';
+      });
+      mockPtySpawn.mockImplementationOnce(async () => {
+        if (outcome === 'failed') throw new Error('synthetic terminal failure');
+        if (outcome === 'registration-replaced') agentRegistry.register(id, { ...agentRegistry.get(id)! });
+        if (outcome === 'restarted') { const newer = beginProviderAttempt(id, 'claude-code'); noteProviderRecovery(id, newer, 'login_required'); }
+        mockPtyIsRunning.mockReturnValue(true);
+      });
+      try {
+        const start = spawnAgent({ agentId: id, projectPath: '/project', cwd: '/project', kind: 'durable' });
+        if (outcome === 'failed') await expect(start).rejects.toThrow('synthetic terminal failure'); else await start;
+        expect(getProviderRecovery(id)?.state).toBe(outcome === 'ready' ? 'terminal_ready' : outcome === 'failed' ? 'terminal_failed' : 'login_required');
+        if (outcome === 'restarted') expect(getProviderRecovery(id)?.attemptId).not.toBe(attempt);
+      } finally { mockPtyIsRunning.mockReturnValue(false); untrackAgent(id); }
+    });
+
     it.each(['started', 'registration-replaced', 'untracked', 'run-replaced', 'runtime-replaced', 'failed'] as const)('binds quick display only to the specific created runtime during an awaited spawn: %s', async (condition) => {
       const id = 'display-quick';
       let run: QuickAgentRun | undefined;

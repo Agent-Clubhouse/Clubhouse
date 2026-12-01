@@ -1,3 +1,4 @@
+import { useOperationReceipt } from '../../../utils/use-operation-receipt';
 /**
  * The Changes review (#2032, "Git, rethought"): an agent's branch against its
  * merge base with main, as a view beside Chat and Terminal. It replaces the
@@ -18,6 +19,7 @@ import { Button } from '../../../components/Button';
 import { DiffCard } from '../chat/ToolBlocks';
 import { PlusMinus } from '../details/DetailsCard';
 import { totals } from '../details/ChangesCard';
+import { createReviewGit } from './review-git';
 import { holdChromeView } from '../../../chrome/telemetry';
 
 type Diff = Parameters<typeof DiffCard>[0]['diff'];
@@ -152,6 +154,8 @@ function useAsync<T>(fn: () => Promise<T>, deps: unknown[]): [T | null, () => vo
 
 export interface ChangesReviewProps {
   agentName: string;
+  projectId?: string;
+  agentId?: string;
   cwd: string;
   /** The branch against main, shared with Agent details. */
   branch: BranchChanges | null;
@@ -168,13 +172,20 @@ export interface ChangesReviewProps {
   root?: { aside: React.ReactNode };
 }
 
-export function ChangesReview({ agentName, cwd, branch, onChanged, onAskAgent, refreshKey, root }: ChangesReviewProps) {
-  const [info, reloadInfo] = useAsync<GitInfo>(() => window.clubhouse.git.info(cwd), [cwd, refreshKey]);
-  const [log, reloadLog] = useAsync<GitLogEntry[]>(() => (root ? Promise.resolve([]) : window.clubhouse.git.branchLog(cwd, undefined)), [cwd, refreshKey, !!root]);
-  const [pr, reloadPr] = useAsync<PullRequestInfo | null>(() => (root ? Promise.resolve(null) : window.clubhouse.git.pullRequestInfo(cwd)), [cwd, !!root]);
+export function ChangesReview(props: ChangesReviewProps) {
+  const key = JSON.stringify([props.projectId, props.agentId, props.cwd]);
+  return <ScopedChangesReview key={key} {...props} />;
+}
+
+function ScopedChangesReview({ agentName, cwd, branch, onChanged, onAskAgent, refreshKey, root, projectId, agentId }: ChangesReviewProps) {
+  const git = useMemo(() => createReviewGit(cwd, projectId, agentId), [cwd, projectId, agentId]);
+  const [info, reloadInfo] = useAsync<GitInfo>(() => git.info(), [git, refreshKey]);
+  const [log, reloadLog] = useAsync<GitLogEntry[]>(() => (root ? Promise.resolve([]) : git.branchLog(undefined)), [git, refreshKey, !!root]);
+  const [pr, reloadPr] = useAsync<PullRequestInfo | null>(() => (root ? Promise.resolve(null) : git.pullRequestInfo()), [git, !!root]);
   const [focus, setFocus] = useState<ReviewFocus>({ kind: 'branch' });
   const showAside = !!root && focus.kind === 'branch';
   const [message, setMessage] = useState('');
+  const receipt = useOperationReceipt(JSON.stringify([projectId, agentId, cwd]));
   const [busy, setBusy] = useState<string | null>(null);
   const [results, setResults] = useState<Record<string, GitOpResult | null>>({});
 
@@ -187,83 +198,67 @@ export function ChangesReview({ agentName, cwd, branch, onChanged, onAskAgent, r
   // The Git tab reported clubhouse.view = git; the review reports its own view while it shows.
   useEffect(() => holdChromeView('changes'), []);
 
-  const run = async (key: string, op: () => Promise<GitOpResult>, after?: (r: GitOpResult) => void) => {
+  const run = async (key: string, op: (current: () => boolean) => Promise<GitOpResult>, after?: (r: GitOpResult) => void) => {
     setBusy(key);
     try {
-      const r = await op();
-      setResults((s) => ({ ...s, [key]: r }));
-      after?.(r);
-    } catch (err) {
-      // telemetry-exempt: shown under the control that failed.
-      setResults((s) => ({ ...s, [key]: { ok: false, message: err instanceof Error ? err.message : String(err) } }));
-    } finally {
-      setBusy(null);
-      refresh();
-    }
+      return await receipt.run(op, (r: GitOpResult) => {
+        setResults((s) => ({ ...s, [key]: r }));
+        after?.(r);
+        refresh(); // Receipt reconciliation refreshes reads only.
+      }) as GitOpResult | undefined;
+    } finally { setBusy(null); }
   };
 
   const toggleStage = (f: GitStatusFile & { staged: boolean }) =>
-    run('stage', () => (f.staged ? window.clubhouse.git.unstage(cwd, f.path) : window.clubhouse.git.stage(cwd, f.path)));
+    run('stage', () => (f.staged ? git.unstage(f.path) : git.stage(f.path)));
 
-  const openPr = async () => {
-    setBusy('pr');
-    try {
-      let state = pr;
-      if (!state?.pushed || (state.unpushed ?? 0) > 0) {
-        const pushed = await window.clubhouse.git.pushBranch(cwd);
-        if (!pushed.ok) { setResults((s) => ({ ...s, pr: pushed })); return; }
-        state = await window.clubhouse.git.pullRequestInfo(cwd);
-      }
-      const url = state?.pr?.url ?? state?.compareUrl;
-      if (!url) {
-        setResults((s) => ({ ...s, pr: { ok: false, message: 'This remote isn’t on GitHub, so open the pull request on your git host.' } }));
-        return;
-      }
-      // Main checks the page is this repository's on GitHub before opening it.
-      setResults((s) => ({ ...s, pr: null }));
-      const opened = await window.clubhouse.git.openPullRequest(cwd, url);
-      setResults((s) => ({ ...s, pr: opened }));
-    } catch (err) {
-      // telemetry-exempt: shown under the button.
-      setResults((s) => ({ ...s, pr: { ok: false, message: err instanceof Error ? err.message : String(err) } }));
-    } finally {
-      setBusy(null);
-      refresh();
+  const openPr = () => run('pr', async (current) => {
+    let state = pr;
+    if (!state?.pushed || (state.unpushed ?? 0) > 0) {
+      const pushed = await git.pushBranch();
+      if (!pushed.ok) return pushed;
+      if (!current()) return { ok: false, message: 'Selection changed.' };
+      state = await git.pullRequestInfo();
     }
-  };
+    const url = state?.pr?.url ?? state?.compareUrl;
+    if (!url) return { ok: false, message: 'This remote isn’t on GitHub, so open the pull request on your git host.' };
+    if (!current()) return { ok: false, message: 'Selection changed.' };
+    // Lookup never resumes this workflow. Main checks this repository's GitHub URL.
+    return git.openPullRequest(url);
+  });
 
   // Right side: the files in focus and how to load each one's diff.
   const [commitFiles] = useAsync<ChangedFile[]>(async () => {
     if (focus.kind !== 'commit') return [];
-    const detail = await window.clubhouse.git.showCommit(cwd, focus.hash);
+    const detail = await git.showCommit(focus.hash);
     return (detail?.files ?? []).map((f: { path: string; status: string; origPath?: string }) => ({
       path: f.path,
       ...(f.origPath ? { oldPath: f.origPath } : {}),
       status: f.status.startsWith('A') ? 'added' : f.status.startsWith('D') ? 'deleted' : f.status.startsWith('R') ? 'renamed' : 'modified',
       additions: 0, deletions: 0, binary: false,
     } as ChangedFile));
-  }, [cwd, focus.kind === 'commit' ? focus.hash : null]);
+  }, [git, cwd, focus.kind === 'commit' ? focus.hash : null]);
 
   const loadBranchDiff = useCallback(async (p: string): Promise<Diff | null> => {
-    const r = await window.clubhouse.git.branchFilePatch(cwd, p, undefined);
+    const r = await git.branchFilePatch(p, undefined);
     if (r.binary || r.tooLarge) return null;
     if (r.patch) return { type: 'diff', path: p, unifiedDiff: r.patch };
     if (r.newText !== undefined) return { type: 'diff', path: p, newText: r.newText };
     return null;
-  }, [cwd]);
+  }, [git, cwd]);
   const stagedByPath = useMemo(() => new Map(uncommitted.map((f) => [f.path, f])), [uncommitted]);
   const loadUncommittedDiff = useCallback(async (p: string): Promise<Diff | null> => {
     const f = stagedByPath.get(p);
-    const d = await window.clubhouse.git.diff(cwd, p, !!f?.staged && !f?.untracked);
+    const d = await git.diff(p, !!f?.staged && !f?.untracked);
     if (!d) return null;
     return { type: 'diff', path: p, oldText: d.original || undefined, newText: f?.status === 'deleted' ? undefined : d.modified };
-  }, [cwd, stagedByPath]);
+  }, [git, cwd, stagedByPath]);
   const loadCommitDiff = useCallback(async (p: string): Promise<Diff | null> => {
     if (focus.kind !== 'commit') return null;
-    const d = await window.clubhouse.git.commitDiff(cwd, focus.hash, p);
+    const d = await git.commitDiff(focus.hash, p);
     if (!d) return null;
     return { type: 'diff', path: p, oldText: d.original || undefined, newText: d.modified || undefined };
-  }, [cwd, focus]);
+  }, [git, cwd, focus]);
 
   const shown: ChangedFile[] = focus.kind === 'commit' ? commitFiles ?? [] : focus.kind === 'uncommitted' ? uncommitted : branch?.files ?? [];
   const loader = focus.kind === 'commit' ? loadCommitDiff : focus.kind === 'uncommitted' ? loadUncommittedDiff : loadBranchDiff;
@@ -285,6 +280,11 @@ export function ChangesReview({ agentName, cwd, branch, onChanged, onAskAgent, r
 
   return (
     <div className="flex-1 min-h-0 flex bg-ctp-base" data-testid="changes-review">
+      {receipt.message && <div role="status" data-testid="review-operation-outcome" className="px-3 py-2 text-xs text-ctp-warning">
+        {receipt.message}
+        {receipt.pending && <button type="button" className="ml-2 underline" disabled={receipt.busy} onClick={() => { void receipt.check(); }}>Check outcome</button>}
+      </div>}
+      <fieldset disabled={receipt.blocked} className="contents border-0 p-0 m-0 min-w-0">
       <div className="w-[300px] flex-shrink-0 border-r border-surface-0 flex flex-col min-h-0">
         <div className="flex-shrink-0 px-3.5 pt-3 pb-2.5 flex flex-col gap-1.5 border-b border-surface-0">
           <div className="flex items-center gap-[7px] text-[13px] font-semibold text-ctp-text min-w-0">
@@ -303,7 +303,7 @@ export function ChangesReview({ agentName, cwd, branch, onChanged, onAskAgent, r
             title="Uncommitted"
             count={uncommitted.length}
             right={uncommitted.length > stagedCount ? (
-              <button type="button" className="text-ctp-accent hover:underline" onClick={() => { void run('stage', () => window.clubhouse.git.stageAll(cwd)); }} disabled={busy !== null}>Stage all</button>
+              <button type="button" className="text-ctp-accent hover:underline" onClick={() => { void run('stage', () => git.stageAll()); }} disabled={busy !== null || receipt.blocked}>Stage all</button>
             ) : undefined}
           >
             {uncommitted.length === 0 ? (
@@ -343,8 +343,8 @@ export function ChangesReview({ agentName, cwd, branch, onChanged, onAskAgent, r
                   <Button
                     kind="primary"
                     className="flex-1"
-                    disabled={stagedCount === 0 || !message.trim() || busy !== null}
-                    onClick={() => { void run('commit', () => window.clubhouse.git.commit(cwd, message.trim()), (r) => { if (r.ok) setMessage(''); }); }}
+                    disabled={stagedCount === 0 || !message.trim() || busy !== null || receipt.blocked}
+                    onClick={() => { void run('commit', () => git.commit(message.trim()), (r) => { if (r.ok) setMessage(''); }); }}
                     data-testid="review-commit"
                   >
                     {stagedCount === 0 ? 'Stage files to commit' : `Commit ${stagedCount} ${stagedCount === 1 ? 'file' : 'files'}`}
@@ -405,7 +405,7 @@ export function ChangesReview({ agentName, cwd, branch, onChanged, onAskAgent, r
           )}
           <div className="flex gap-1.5">
             {offerPr && (
-              <Button kind="primary" className="flex-1" disabled={busy !== null} onClick={() => { void openPr(); }} data-testid="review-open-pr">
+              <Button kind="primary" className="flex-1" disabled={busy !== null || receipt.blocked} onClick={() => { void openPr(); }} data-testid="review-open-pr">
                 {prButton}
               </Button>
             )}
@@ -413,7 +413,7 @@ export function ChangesReview({ agentName, cwd, branch, onChanged, onAskAgent, r
               kind={offerPr ? 'ghost' : 'primary'}
               className={offerPr ? '' : 'flex-1'}
               disabled={busy !== null || !canPush}
-              onClick={() => { void run('push', () => window.clubhouse.git.pushBranch(cwd)); }}
+              onClick={() => { void run('push', () => git.pushBranch()); }}
               data-testid="review-push"
             >
               Push
@@ -468,15 +468,15 @@ export function ChangesReview({ agentName, cwd, branch, onChanged, onAskAgent, r
                 loadDiff={loader}
                 staged={unc ? unc.staged : undefined}
                 onDiscard={unc ? async () => {
-                  const r = await window.clubhouse.git.discard(cwd, f.path, unc.untracked);
-                  refresh();
-                  return r;
+                  return await run('discard', () => git.discard(f.path, unc.untracked))
+                    ?? { ok: false, message: 'Check the original operation outcome before trying again.' };
                 } : undefined}
               />
             );
           })}
         </div>}
       </div>
+      </fieldset>
     </div>
   );
 }

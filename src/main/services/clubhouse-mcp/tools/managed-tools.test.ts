@@ -87,7 +87,7 @@ vi.mock('../../agent-config', () => ({
 }));
 const legacy = vi.hoisted(() => ({ notice: undefined as 'not_copied' | undefined }));
 vi.mock('../../legacy-defaults', () => ({ legacyDefaultsNotCopied: async () => legacy.notice }));
-vi.mock('../../agent-delete', async (original) => ({ ...await original<typeof import('../../agent-delete')>(), deleteAgent: vi.fn(async () => ({ ok: true, message: 'Force deleted', deleted: true })) }));
+vi.mock('../../agent-delete', async (original) => ({ ...await original<typeof import('../../agent-delete')>(), deleteAgent: vi.fn(async () => ({ ok: true, message: 'Deleted the agent and its worktree', deleted: true })) }));
 vi.mock('../../helper-index', () => ({ listHelpersEverywhere: async () => state.helpers }));
 vi.mock('../../delete-review-state', () => ({ deleteReviewFingerprint: async (config: DurableAgentConfig, work: WorktreeStatus) => JSON.stringify({ config, work, edits: state.edits.get(config.id) }) }));
 const grantMock = vi.hoisted(() => ({ granted: false }));
@@ -1537,7 +1537,7 @@ describe('delete_agent (#3182)', () => {
     beforeEach(() => { grantMock.granted = true; lead(); });
 
     it('says which quick agents it stopped', async () => {
-      vi.mocked(deleteAgent).mockResolvedValueOnce({ ok: true, message: 'Force deleted', deleted: true, stoppedQuickAgents: ['quick_1_a'] });
+      vi.mocked(deleteAgent).mockResolvedValueOnce({ ok: true, message: 'Deleted the agent and its worktree', deleted: true, stoppedQuickAgents: ['quick_1_a'] });
       const r = await call('delete_agent', { project: 'Clubhouse', agent: 'Lead', worktree: 'delete' });
       expect(r.json).toMatchObject({ status: 'deleted', stoppedQuickAgents: ['quick_1_a'] });
     });
@@ -2024,6 +2024,12 @@ describe('template pushes respect per-consumer configuration approval (#3480)', 
 });
 
 describe('delete_agents exact batch approval', () => {
+  it('rejects save-patch intent on the legacy operation before any deletion', async () => {
+    const result = await call('delete_agents', { items: [item('one', { mode: 'save-patch' })] });
+    expect(result.json.items[0]).toMatchObject({ status: 'refused', reason: expect.stringContaining('invalid_review') });
+    expect(deleteAgent).not.toHaveBeenCalled();
+  });
+
   const item = (agent: string, extra: Record<string, unknown> = {}) => ({ project: 'Clubhouse', agent, worktree: 'delete', helpers: 'dispose', ...extra });
   const approve = () => takeGrantRequest(listGrantRequests()[0].requestId, true);
   const add = (id: string) => {

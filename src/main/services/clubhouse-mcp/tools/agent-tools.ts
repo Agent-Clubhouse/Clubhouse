@@ -15,7 +15,7 @@ import { mcpAdapter } from '../mcp-adapter';
 import { bindingManager } from '../binding-manager';
 import { isTrackedDispatcher } from '../dispatcher-gate';
 import { agentRegistry } from '../../agent-registry';
-import { captureControllerPublication, currentRemoteCaller, type AgentToolRunResult } from '../../annex-agent-calls';
+import { captureControllerPublication, captureRemoteCallAdmission, currentRemoteCaller, type AgentToolRunResult } from '../../annex-agent-calls';
 import type { McpToolResult } from '../types';
 import { appLog } from '../../log-service';
 import { requireString, optionalString, numberWithDefault } from './validation';
@@ -698,7 +698,12 @@ export function registerAgentTools(): void {
       const targetName = senderOf(agentId, targetId).targetName;
       const taskId = `t_${Date.now().toString(36)}`;
       const tagged = message ? buildTaggedMessage(agentId, targetId, message, taskId) : undefined;
-      const wake = { taskId, callerId: agentId, targetId, targetName, mission: tagged?.text, missionRouted: tagged?.routed };
+      const admission = captureRemoteCallAdmission(targetId, 'wake_agent', args);
+      const authorize = admission ? async () => {
+        if (!admission()) throw new Error('The connection was revoked before the agent could be woken.');
+      } : undefined;
+      const wake = { taskId, callerId: agentId, targetId, targetName, mission: tagged?.text, missionRouted: tagged?.routed,
+        ...(admission && { admission, authorize }) };
       const result = isDispatcherTarget(targetId)
         ? await wakeDispatcher(wake)
         : await wakeWiredAgent(wake);

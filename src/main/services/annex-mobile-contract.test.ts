@@ -1,4 +1,7 @@
+import helperFollowUpContract from '../../../test/fixtures/annex-mobile/helper-follow-ups.json';
+import { reviewApprovalView } from '../../shared/approval-routing';
 import { serializeAnnexClientHeader } from '../../shared/annex-client-info';
+import commandReceiptContract from '../../../test/fixtures/annex-mobile/command-receipts-v1.json';
 import clientInfoContract from '../../../test/fixtures/annex-mobile/client-info-v1.json';
 /**
  * Canonical Annex mobile protocol fixtures (test/fixtures/annex-mobile/).
@@ -108,6 +111,10 @@ vi.mock('./auto-update-service', async (original) => ({
   getStatus: () => ({ ...W.updateStatus }),
   getSelfUpdateUnsupportedReason: () => W.updateUnsupported,
   getReadyUpdateProblem: () => null,
+  preflightUpdate: async () => {}, // OS prerequisites belong to the isolated updater fixtures, not this wire producer.
+  // Canonical wire fixtures are platform-neutral. Linux OS interaction notices
+  // are asserted against the real updater in the Linux-only mocked suites.
+  getUpdateInstallNotice: () => null,
   onStatusChanged: (l: () => void) => { W.updateListeners.add(l); return () => W.updateListeners.delete(l); },
 }));
 vi.mock('./restart-session-service', () => ({ getLiveAgentsForUpdate: () => W.updateWorking }));
@@ -162,7 +169,7 @@ vi.mock('./dispatcher/dispatcher-service', () => {
 // The services count clears and forgets, which a confirmation is bound to, with the memory as it is (#3206).
 vi.mock('./dispatcher/dispatcher-clear-chat', () => {
   let clears = 0;
-  return { clearDispatcherChat: async () => { clears++; return { cleared: 'next_start' }; }, getClearChatGeneration: () => clears };
+  return { startDispatcherFresh: async () => ({ work: 'next_start' }), clearDispatcherChat: async () => { clears++; return { cleared: 'next_start' }; }, getClearChatGeneration: () => clears };
 });
 vi.mock('./dispatcher/dispatcher-forget', () => {
   let forgets = 0;
@@ -377,6 +384,9 @@ vi.mock('./icon-images', async (importOriginal) => {
     },
   };
 });
+vi.mock('./remote-project-management', () => ({ manageRemoteProject: async (_principal: unknown, operation: string, _projectId: unknown, input: Record<string, unknown>) => operation === 'defaults' ? { status: 'completed', computer: 'Studio', defaults: { agentDefaults: { sourceControlProvider: 'github' }, wrapper: null, catalog: [], defaultMcps: [], catalogSnapshot: null } } : operation === 'imports' ? { status: 'completed', computer: 'Studio', imports: [] } : ['reset', 'save-defaults', 'cancel-import'].includes(operation) ? { status: 'needs_approval', computer: 'Studio', requestId: 'gr_project_maintenance', message: 'Review the host effect, then retry the same operation.' } : operation === 'reset-preview' ? { status: 'completed', computer: 'Studio', reset: { projectId: 'proj_app', projectName: 'App', path: '/projects/app', exists: true, files: ['agents.json'], totalFiles: 1, truncated: false, digest: 'example-reviewed-digest', effects: 'Permanently delete .clubhouse, then close the registration.' } } : input.path === '/projects/empty-host' ? { status: 'queued', computer: 'Studio', requestId: 'gr_empty_host', message: 'Review queued; app-owned placement is pending (#3990). Nothing has changed.' } : operation === 'add'
+  ? { status: 'needs_approval', computer: 'Studio', requestId: 'gr_project_add', preview: { path: '/projects/chosen' }, message: 'Review in Needs you, then retry the same operation.' }
+  : { status: 'completed', computer: 'Studio', message: 'Project closed. Files and agents are untouched; re-add the folder to restore it.' } }));
 vi.mock('./project-store', () => ({
   projectRegistryMutationState: () => ({ generation: 0, pending: false }),
   list: async () => { if (W.projectsThrow) throw new Error('disk gone'); return W.projects; },
@@ -500,6 +510,7 @@ vi.mock('./annex-tls', async (importOriginal) => {
   };
 });
 vi.mock('./annex-peers', () => ({
+  trustOf: (p: { fingerprint?: string; publicKey?: string; role?: string; tlsCertificateFingerprint?: string; tlsCertificatePem?: string; pairingId?: string; pairedAt?: string; networkPending?: boolean }) => ({ fingerprint: p?.fingerprint, publicKey: p?.publicKey, role: p?.role, tlsCertificateFingerprint: p?.tlsCertificateFingerprint, tlsCertificatePem: p?.tlsCertificatePem, pairingId: p?.pairingId, pairedAt: p?.pairedAt, networkPending: p?.networkPending }),
   readClientInfo: () => null,
   withSavedRoutes: (_previous: unknown, next: unknown) => next,
   controlsThisMachine: (p?: { role?: string } | null) => p?.role === 'controller' || p?.role === 'member',
@@ -597,7 +608,8 @@ vi.mock('../../shared/name-generator', async (importOriginal) => ({
   generateDurableName: () => 'brave-otter',
 }));
 vi.mock('../../shared/agent-id', () => ({ generateQuickAgentId: () => 'quick_new' }));
-vi.mock('../util/ipc-broadcast', () => ({ broadcastToAllWindows: () => {} }));
+vi.mock('../util/ipc-broadcast', () => ({
+  onWindowBroadcast: () => () => {}, broadcastToAllWindows: () => {} }));
 // Managed library leaves: the creation/merge services remain real, all records stay in W.
 vi.mock('./managed-agents', () => {
   const templates = [
@@ -605,7 +617,7 @@ vi.mock('./managed-agents', () => {
     { id: 'builtin-retired', name: 'Retired', description: '', builtin: true, retired: true, settings: {}, setup: { blocks: [], skills: [], mcps: [] } },
     { id: 'builtin-template-helper', name: 'Helper', description: 'A focused helper', builtin: true, settings: {}, setup: { blocks: ['builtin-block-identity'], skills: [], mcps: ['builtin-mcp-clubhouse'] } },
   ];
-  return { managedAgents: () => ({
+  return { restartManagedAgent: async (_path: string, _id: string, options: { authorize: () => Promise<() => void> }) => { (await options.authorize())(); return { resumed: true }; }, managedAgents: () => ({
     listTemplates: async () => templates,
     setupFromTemplate: async (id: string) => {
       const t = templates.find((t) => t.id === id);
@@ -755,6 +767,8 @@ import { listDisposeRequests, recordDisposeRequest, _resetDisposeRequestsForTest
 import { callKey, dropGrantRequestsFor, recordGrantRequest, _resetGrantRequestsForTesting } from './grant-requests';
 import * as projectStore from './project-store';
 import { _resetAppUpdateForTesting } from './app-update-request';
+import { answerGrantRequest } from './grant-request-answers';
+import { withSettingsSurface } from './settings-audit';
 import { AppUpdateError } from '../../shared/app-update';
 import { GRANT_REQUEST_TTL_MS } from '../../shared/grant-requests';
 import { getAgentRuntime, registerChatRuntime, unregisterChatRuntime, clearChatRuntimes, publishChatEvent } from './agent-runtime';
@@ -781,7 +795,7 @@ const ROUTING_PROFILE = process.env.ANNEX_MOBILE_ROUTING_FIXTURES;
 const ROUTING_FILES = new Set(['capabilities.json', 'commands/_fields.json', 'commands/helperRouting.update.json',
   'helper-routing.json', 'helper-routing-changed.json', 'helper-routing-quota.json', 'helper-routing-helper.json', 'helper-routing-auto.json']);
 const NOW = 1_800_000_000_000; // 2027-01-15T08:00:00.000Z
-const fixtures = new Map<string, unknown>([['client-info-v1.json', clientInfoContract]]);
+const fixtures = new Map<string, unknown>([['helper-follow-ups.json', helperFollowUpContract], ['client-info-v1.json', clientInfoContract], ['command-receipts-v1.json', commandReceiptContract]]);
 
 /** Recursively sorted keys, two-space indent, trailing newline. */
 function stable(value: unknown): unknown {
@@ -1275,6 +1289,30 @@ describe('Annex mobile contract fixtures', { timeout: TEST_TIMEOUT_MS }, () => {
     W.ptyExit.at(-1)!('durable_chat', 0);
     // pty:exit reaches the phone's terminal only; agent:status is what its agent list hears.
     fixtures.set('agent-sleep.json', { direction: 'desktop-to-phone', frames: frames(ws) });
+  });
+
+  it('advertises additive project management routes and human approval receipts', async () => {
+    const add = await exchange('POST', '/api/v1/mobile/projects/add', { path: '/projects/chosen', operationId: 'chosen-project' });
+    expect(add.response.status).toBe(202);
+    const close = await exchange('POST', '/api/v1/mobile/projects/proj_app/close', { operationId: 'close-project' });
+    expect(close.response.status).toBe(200);
+    const queued = await exchange('POST', '/api/v1/mobile/projects/add', { path: '/projects/empty-host', operationId: 'empty-host' });
+    expect(queued.response.status).toBe(202);
+    fixtures.set('project-management-v1.json', { add, close, queued });
+  });
+
+  it('exposes reset, environment defaults and import progress/cancel without a protocol bump', async () => {
+    const cases = {
+      defaults: await exchange('GET', '/api/v1/mobile/projects/proj_app/defaults'),
+      saveDefaults: await exchange('POST', '/api/v1/mobile/projects/proj_app/defaults', { operationId: 'save-defaults', patch: { agentDefaults: { sourceControlProvider: 'azure-devops' } } }),
+      resetPreview: await exchange('GET', '/api/v1/mobile/projects/proj_app/reset-preview'),
+      reset: await exchange('POST', '/api/v1/mobile/projects/proj_app/reset', { operationId: 'reset', confirmName: 'App', expectedDigest: 'example-reviewed-digest' }),
+      imports: await exchange('GET', '/api/v1/mobile/projects/imports'),
+      cancelImport: await exchange('POST', '/api/v1/mobile/projects/imports/cancel', { operationId: 'cancel', importId: 'owned-import', destination: '/projects/imported' }),
+    };
+    for (const name of ['saveDefaults', 'reset', 'cancelImport'] as const) expect(cases[name].response.status).toBe(202);
+    for (const name of ['defaults', 'resetPreview', 'imports'] as const) expect(cases[name].response.status).toBe(200);
+    fixtures.set('project-maintenance-v1.json', cases);
   });
 
   it('create options and agent settings', async () => {
@@ -3674,21 +3712,21 @@ describe('Annex mobile contract fixtures', { timeout: TEST_TIMEOUT_MS }, () => {
     W.grantSaveFails = false;
     _resetGrantRequestsForTesting({ keepListeners: true });
 
-    // A Manage devices call that names this device is the desktop's to answer: left out of its snapshot, and not answerable from it.
+    // A paired device can review management of itself through the same human answer path.
     const aboutMe = grantCall(NOW - 30_000, 'mobile-fixture-identity');
-    // The refresh this device is sent, and the one it gets on connecting, both leave it out.
+    // Both the refresh and reconnect include it.
     await eventually(() => {
       const all = frames(ws);
       const openedAt = all.findIndex((f) => f.type === 'grant_request:opened' && f.payload.requestId === aboutMe);
       expect(openedAt).toBeGreaterThanOrEqual(0);
       const refreshed = all.slice(openedAt).filter((f) => f.type === 'snapshot').at(-1);
-      expect(refreshed?.payload.grantRequests).toEqual([]);
+      expect(refreshed?.payload.grantRequests).toContainEqual(expect.objectContaining({ requestId: aboutMe }));
     });
     const phoneSnapshot = frames(await connect()).find((f) => f.type === 'snapshot').payload;
     expect(phoneSnapshot).not.toHaveProperty('pendingGrantRequests');
     const mine = phoneSnapshot.grantRequests;
-    expect(mine).toEqual([]);
-    await command('grant_request_not_found (names this device)', { type: 'grant.answer', requestId: aboutMe, answer: 'decline' });
+    expect(mine).toContainEqual(expect.objectContaining({ requestId: aboutMe }));
+    await command('accepted decline (names this device)', { type: 'grant.answer', requestId: aboutMe, answer: 'decline' });
     W.dispatcher.enabled = false;
     await command('grant_request_not_found (the Dispatcher is off, as Needs you hides it)', { type: 'grant.answer', requestId: aboutMe, answer: 'decline' });
     expect(frames(await connect()).find((f) => f.type === 'snapshot').payload.grantRequests).toEqual([]);
@@ -3822,7 +3860,7 @@ describe('Annex mobile contract fixtures', { timeout: TEST_TIMEOUT_MS }, () => {
     W.updateUnsupported = null;
     publish();
     await status();
-    await command('dispatcher_unavailable (use the desktop banner instead)', { type: 'app.update.request' });
+    await command('update_not_ready (Dispatcher off still requires a downloaded update)', { type: 'app.update.request' });
     W.dispatcher.enabled = true;
     W.updateStatus = { ...W.updateStatus, state: 'error', availableVersion: '1.1.0', error: privateDiagnostic, errorCategory: 'download' };
     publish();
@@ -3833,6 +3871,11 @@ describe('Annex mobile contract fixtures', { timeout: TEST_TIMEOUT_MS }, () => {
     W.updateStatus = { ...W.updateStatus, state: 'downloading', downloadProgress: 42.5 };
     publish(); await status();
     W.updateStatus = { ...W.updateStatus, state: 'ready', downloadProgress: 100 };
+    W.dispatcher.enabled = false;
+    const off = await command('accepted app-owned request with Dispatcher off', { type: 'app.update.request' });
+    expect(off.body.status).toBe('completed');
+    await command('accepted app-owned cancel with Dispatcher off', { type: 'app.update.cancel', requestId: off.body.result.requestId });
+    W.dispatcher.enabled = true;
     W.updateWorking = [{ agentId: 'durable_chat', projectPath: APP, orchestrator: 'claude-code', runtime: 'chat', isWorking: true, lastActivity: null, resumeStrategy: 'auto' }];
     publish(); await status();
     const working = W.updateWorking;
@@ -3842,17 +3885,23 @@ describe('Annex mobile contract fixtures', { timeout: TEST_TIMEOUT_MS }, () => {
     const asked = await command('accepted request (only asks the person)', { type: 'app.update.request' });
     const id = asked.body.result.requestId;
     const pending = await status();
-    fixtures.set('snapshot-app-update-approval.json', { direction: 'desktop-to-phone', appUpdate: pending.appUpdate, grantRequest: pending.grantRequests.find((r: { requestId: string }) => r.requestId === id) });
+    const updateRow = pending.grantRequests.find((r: { requestId: string }) => r.requestId === id);
+    expect(updateRow).toMatchObject({ projectId: '__app__', agent: { agentId: '__app__', name: 'Clubhouse' }, update: { version: '1.1.0' } });
+    fixtures.set('snapshot-app-update-approval.json', { direction: 'desktop-to-phone', appUpdate: pending.appUpdate, grantRequest: updateRow,
+      note: 'App-owned approvals appear without a project or Dispatcher. The human chooses Restart now or Restart when idle; a generic Allow does not authorize installation.' });
     await command('update_request_active (one request at a time)', { type: 'app.update.request' });
-    await command('grant_answer_failed (generic Allow from an older phone does not install)', { type: 'grant.answer', requestId: id, answer: 'allow_once' });
-    await command('accepted update approval (wait for idle)', { type: 'grant.answer', requestId: id, answer: 'allow_once', updateMode: 'when_idle' });
+    const missingMode = await command('grant_answer_failed (an app update needs a restart choice)', { type: 'grant.answer', requestId: id, answer: 'allow_once' });
+    expect(missingMode.body.error).toMatchObject({ code: 'grant_answer_failed', message: 'Choose Restart now or Restart when idle to approve this update.' });
+    // Local and remote generic Allow both require a human restart choice.
+    expect(await withSettingsSurface('ui', undefined, () => answerGrantRequest(id, true))).toMatchObject({ ok: false, error: expect.stringContaining('Choose Restart now') });
+    expect(await withSettingsSurface('ui', undefined, () => answerGrantRequest(id, true, 'when_idle'))).toEqual({ ok: true });
     await status();
     await command('accepted cancel (nothing interrupted)', { type: 'app.update.cancel', requestId: id });
     await status();
     await command('update_request_not_found', { type: 'app.update.cancel', requestId: 'missing' });
     W.updateWorking = [];
     const next = await command('accepted new request after cancellation', { type: 'app.update.request' });
-    await command('accepted update approval (restart now)', { type: 'grant.answer', requestId: next.body.result.requestId, answer: 'allow_once', updateMode: 'now' });
+    expect(await withSettingsSurface('ui', undefined, () => answerGrantRequest(next.body.result.requestId, true, 'now'))).toEqual({ ok: true });
     await command('update_restart_started', { type: 'app.update.cancel', requestId: next.body.result.requestId });
     await status();
     await eventually(() => expect(W.updateApply).toHaveBeenCalledTimes(1));
@@ -4224,6 +4273,14 @@ describe('Annex mobile contract fixtures', { timeout: TEST_TIMEOUT_MS }, () => {
     delete config.managed; delete config.providerTransition; W.guidedAvailable = false; W.providerV2Identity = null;
   });
 
+  it('records native restart commands with host-confirmed receipts', async () => {
+    resetWorld();
+    const managed = await command('accepted', { type: 'agent.restart', agentId: 'durable_term', whenTurnEnds: true }, { commandId: 'restart-managed-contract' });
+    expect(managed.body).toMatchObject({ status: 'completed', result: { resumed: true } });
+    const dispatcher = await command('accepted', { type: 'dispatcher.restart', scope: 'work' }, { commandId: 'restart-dispatcher-contract' });
+    expect(dispatcher.body).toMatchObject({ status: 'completed', result: { work: 'next_start' } });
+  });
+
   it('every command type has an accepted request and receipt', () => {
     for (const type of MOBILE_COMMAND_TYPES) {
       if (ROUTING_PROFILE && type !== 'helperRouting.update') continue;
@@ -4241,6 +4298,112 @@ describe('Annex mobile contract fixtures', { timeout: TEST_TIMEOUT_MS }, () => {
         ...(type === 'agent.update' && { nullable: [...NULLABLE_ON_UPDATE], atLeastOne: MOBILE_COMMAND_FIELDS[type].filter((k) => k !== 'agentId') }),
       }])),
     });
+  });
+
+  it('records complete deletion and remote-create reviews with the existing reviewedDigest field', () => {
+    const requests = [
+  {
+    "requestId": "gr_deleteReview",
+    "kind": "call",
+    "projectId": "demo",
+    "agent": {
+      "agentId": "dispatcher",
+      "name": "Dispatcher"
+    },
+    "actions": [
+      "agent.dispose"
+    ],
+    "actionLabels": [
+      "Delete agents"
+    ],
+    "where": "Demo",
+    "toolName": "delete_agents",
+    "target": null,
+    "summary": "Review this request",
+    "detail": null,
+    "arguments": null,
+    "reason": null,
+    "allowEffect": "Allow this request once.",
+    "requestedAt": "2026-11-30T12:00:00.000Z",
+    "expiresAt": "2026-12-01T12:00:00.000Z",
+    "answers": [
+      "allow_once",
+      "decline"
+    ],
+    "deleteReview": {
+      "items": [
+        {
+          "index": 0,
+          "requestedProject": "Demo",
+          "requestedAgent": "Helper",
+          "status": "ready",
+          "target": {
+            "project": "/projects/demo",
+            "agentId": "helper",
+            "name": "Helper",
+            "worktreePath": "/projects/demo/.clubhouse/agents/helper",
+            "branch": "helper/standby",
+            "work": {
+              "uncommittedFiles": [],
+              "unpushedCommits": [],
+              "isValid": true,
+              "branch": "helper/standby",
+              "hasRemote": false
+            }
+          },
+          "worktree": "delete",
+          "helpers": "keep",
+          "force": false,
+          "helperTargets": []
+        }
+      ]
+    }
+  },
+  {
+    "requestId": "gr_remoteCreateReview",
+    "kind": "call",
+    "projectId": "demo",
+    "agent": {
+      "agentId": "dispatcher",
+      "name": "Dispatcher"
+    },
+    "actions": [
+      "connection.manage"
+    ],
+    "actionLabels": [
+      "Make and remove connections"
+    ],
+    "where": "Demo",
+    "toolName": "remote_create_group_project",
+    "target": null,
+    "summary": "Review this request",
+    "detail": null,
+    "arguments": "{\"machine\":\"desktop-a\",\"requestId\":\"rc_example\"}",
+    "reason": null,
+    "allowEffect": "Allow this request once.",
+    "requestedAt": "2026-11-30T12:00:00.000Z",
+    "expiresAt": "2026-12-01T12:00:00.000Z",
+    "answers": [
+      "allow_once",
+      "decline"
+    ],
+    "remoteCreateReview": {
+      "machine": "desktop-a",
+      "machineName": "Desk",
+      "name": "Demo team",
+      "scopeLabel": "the whole app",
+      "membershipLabel": "all agents",
+      "excluded": []
+    }
+  }
+] as import('../../shared/mobile-control').MobileGrantRequest[];
+    requests.push({"requestId":"review_save_patch","kind":"call","actions":["agent.dispose"],"toolName":"agent.deleteWithPatch","answers":["allow_once","decline"],"deleteReview":{"items":[{"index":0,"requestedProject":"Demo","requestedAgent":"worker","status":"ready","mode":"save-patch","worktree":"delete","helpers":"keep","force":false,"helperTargets":[]}]}});
+    const examples = requests.map((request) => {
+      const canonical = reviewApprovalView(request)!.canonical!;
+      expect(canonical).toBeTruthy();
+      return { request, canonical, answer: { type: 'grant.answer', requestId: request.requestId, answer: 'allow_once', reviewedDigest: crypto.createHash('sha256').update(canonical).digest('hex') } };
+    });
+    fixtures.set('reviewed-grant-answers.json', { note: 'Render the complete review. Canonicalize requestId and the present deleteReview or remoteCreateReview with recursively sorted object keys, preserving array order and JS JSON.stringify escaping. The slash / is NOT escaped (unlike Swift JSONEncoder defaults). SHA-256 the UTF-8 canonical string into reviewedDigest. Unchanged review required; first answer wins. Save-patch requires viewer capability delete-review-mode and host operation agent.deleteWithPatch. Omit absent mode and normalize explicit delete to absent; include save-patch. No patch destination is included. Executor support is the separate delete-save-patch capability.', examples });
   });
 
   it('fixtures on disk match (npm run fixtures:annex-mobile to update)', () => {
@@ -4282,20 +4445,21 @@ describe('Annex mobile contract fixtures', { timeout: TEST_TIMEOUT_MS }, () => {
     try {
       const requestId = grantCall(NOW - 30_000, fingerprint);
       const desktop = frames(await connect('mtls', { fingerprint })).find((f) => f.type === 'snapshot').payload;
-      expect(desktop.grantRequests).toEqual([]);
-      expect(desktop.pendingGrantRequests).toEqual([{
-        hostLabel: 'Studio Mac', requestId, kind: 'call', createdAt: new Date(NOW - 30_000).toISOString(),
-      }]);
+      expect(desktop.grantRequests).toContainEqual(expect.objectContaining({ requestId }));
+      expect(desktop).not.toHaveProperty('pendingGrantRequests');
       const phone = frames(await connect()).find((f) => f.type === 'snapshot').payload;
       expect(phone).not.toHaveProperty('pendingGrantRequests');
       expect(phone.grantRequests).toContainEqual(expect.objectContaining({ requestId }));
       W.peers.set(fingerprint, { ...peer, role: 'controller' });
       const nonMember = frames(await connect('mtls', { fingerprint })).find((f) => f.type === 'snapshot').payload;
       expect(nonMember).not.toHaveProperty('pendingGrantRequests');
-      expect(nonMember.grantRequests).toEqual([]);
+      expect(nonMember.grantRequests).toContainEqual(expect.objectContaining({ requestId }));
     } finally {
       W.peers.delete(fingerprint);
       resetWorld();
     }
   });
+
+
+
 });

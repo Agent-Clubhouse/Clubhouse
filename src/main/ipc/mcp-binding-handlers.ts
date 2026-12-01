@@ -1,3 +1,4 @@
+import { createGrantAttentionNotifier } from '../services/grant-attention';
 import { networkEnabled } from '../services/annex-settings';
 import { startProjectLinksNetwork } from '../services/project-links-network';
 import { startLinkedProjectStateNetwork } from '../services/linked-project-state-network';
@@ -70,13 +71,12 @@ import { addCardConnection, listConnectionPickerTargets, startCardConnections } 
 import type { AddCardConnection } from '../../shared/connection-picker';
 import { startGroupProjectNetwork } from '../services/group-project-network';
 import { groupProjectRemoteCreate } from '../services/group-project-remote-create';
-import { setPairedPhoneCheck } from '../services/grant-request-answers';
 import * as annexEventBus from '../services/annex-event-bus';
 import { remoteGroupProjectGrantGate } from '../services/group-project-remote-grants';
 import { purgeGroupProjectViews } from '../services/group-project-delete-service';
 import { onMembershipChanged as onNetworkMembershipChanged } from '../services/annex-network-membership';
 import { injectPtyMessage } from '../services/group-project-lifecycle';
-import { authorizeQueuedAnnexCall, isConfigDispatcher, readConfigForRemoteCaller, reportAnnexDeliveryFailure } from '../services/annex-agent-call-host';
+import { authorizeQueuedAnnexCall, isConfigDispatcher, readConfigForRemoteCaller, readProjectsForRemoteCaller, reportAnnexDeliveryFailure } from '../services/annex-agent-call-host';
 import * as annexPeers from '../services/annex-peers';
 import * as annexClient from '../services/annex-client';
 import { runAgentToolForRemoteCaller } from '../services/clubhouse-mcp/tool-registry';
@@ -152,6 +152,9 @@ function broadcastBindingsChanged(): void {
 
 let handlersRegistered = false;
 
+const notifyGrantAttention = createGrantAttentionNotifier((agentId, payload) =>
+  broadcastToAllWindows(IPC.APP.AGENT_ATTENTION, agentId, payload));
+
 export function registerMcpBindingHandlers(): void {
   if (handlersRegistered) return; // Already registered — idempotent
   handlersRegistered = true;
@@ -167,6 +170,7 @@ export function registerMcpBindingHandlers(): void {
   });
   // Permission requests (#2970) go to the main window only, for Needs you.
   onGrantRequestsChanged((change) => {
+    notifyGrantAttention(change);
     const win = findMainWindow();
     if (change.kind === 'added') win?.webContents.send(IPC.AGENT.GRANT_REQUEST, change.request);
     else win?.webContents.send(IPC.AGENT.GRANT_REQUESTS_CLOSED, change.requestIds);
@@ -593,6 +597,7 @@ export function restorePersistedBindings(): Promise<void> {
       transport: {
         connected: (machine) => annexClient.canReachMachine(machine),
         post: (machine, urlPath, body) => annexClient.postToMachine(machine, urlPath, body),
+        readProjectCatalog: (machine, query, options) => annexClient.requestAgentProjectCatalog(machine, query, options),
         supportsDurableDelivery: async (machine) => {
           const response = await annexClient.postToMachine(machine, '/api/v1/network/agent-delivery-capabilities', {});
           if (response.status === 404) return false;
@@ -606,6 +611,7 @@ export function restorePersistedBindings(): Promise<void> {
       },
       runTool: runAgentToolForRemoteCaller,
       configReader: { isDispatcher: isConfigDispatcher, read: readConfigForRemoteCaller },
+      projectReader: readProjectsForRemoteCaller,
       describeLocalAgent: describeAgentHere,
       nameOfLocalSender: (id) => isDispatcherAgentId(id) ? dispatcherDisplayName()
         : isDispatcherChatAgentId(id) ? dispatcherDisplayName() : undefined,
@@ -644,8 +650,6 @@ export function restorePersistedBindings(): Promise<void> {
     });
     // The host checks other computers' agents' writes against #3360's grants.
     groupProjectHost.setRemoteWriteGate(remoteGroupProjectGrantGate);
-    // Only a real phone paired with this computer answers them besides this computer's own UI.
-    setPairedPhoneCheck((fingerprint) => annexPeers.getPeer(fingerprint)?.kind === 'phone' && !isNetworkComputer(fingerprint));
     // Creates other computers ask for wait for a person's approval here, on the Dispatcher's Needs you row (#3547).
     groupProjectRemoteCreate.setHostDeps({
       approvalPlace: () => {

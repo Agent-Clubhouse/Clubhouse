@@ -1,9 +1,10 @@
+import { isRecoveryTerminal } from '../../../shared/provider-recovery';
 import { useEffect, useMemo } from 'react';
 import { create } from 'zustand';
 import type { Agent } from '../../../shared/types';
 import type { MobileGrantRequest } from '../../../shared/mobile-control';
 import type { DesktopPendingGrantRequest } from '../../../shared/grant-requests';
-import { connectionApprovalInvolves, connectionApprovalView } from '../../../shared/approval-routing';
+import { connectionApprovalView } from '../../../shared/approval-routing';
 import type { DispatcherLeadState } from '../../../shared/dispatcher-lead';
 import { DISPATCHER_PROJECT_ID } from '../../../shared/dispatcher-types';
 import { useAnnexClientStore } from '../../stores/annexClientStore';
@@ -72,7 +73,7 @@ export function useFollowedLead(): FollowedLead | null {
     if (!remote || !satelliteId) return lastKnown.get(machine) ?? null;
     const copy = live ?? { ...remote, id: namespacedAgentId(satelliteId, remote.id), projectId: namespacedProjectId(satelliteId, remote.projectId || DISPATCHER_PROJECT_ID) };
     // A Dispatcher's chat always runs in chat; a snapshot taken while it slept says null (D220).
-    const shown: Agent = { ...copy, executionMode: 'chat' };
+    const shown: Agent = { ...copy, executionMode: isRecoveryTerminal(copy) ? 'pty' : 'chat' };
     lastKnown.set(machine, shown);
     return shown;
   }, [remote, satelliteId, machine, live]);
@@ -93,29 +94,27 @@ const NO_APPROVALS: FollowerApproval[] = [];
 let visibility = new Map<string, string>();
 
 /**
- * Ask-first requests on connected computer members, oldest first (#3354,
- * #3654, #3696). Without a lead peers see every host-offered row. With a lead,
- * the existing routing stands. Host-only notices never offer an answer.
+ * Host-offered requests from every connected paired desktop, oldest first.
+ * Lead choice and local Dispatcher state never hide a human approval.
+ * Legacy host-only notices remain read-only.
  */
 export function useFollowerApprovals(): FollowerApproval[] {
   const state = useLeadState();
   const satellites = useAnnexClientStore((s) => s.satellites);
-  const approvals = useMemo(() => followerApprovalsFrom(state, satellites), [state, satellites]);
+  const approvals = useMemo(() => followerApprovalsFrom(satellites), [satellites]);
   useEffect(() => {
     const shown = new Map(approvals.map((item) => {
       const request = item.request;
       const connection = request && connectionApprovalView(request);
-      const reason = !request ? 'host_only' : request.update || request.answers.length === 0 || connection && !connection.canonical ? 'read_only' : 'answerable';
+      const reason = !request ? 'host_only' : request.answers.length === 0 || connection && !connection.canonical ? 'read_only' : 'answerable';
       return [`${item.machine}:${followerApprovalId(item)}`, reason];
     }));
     const next = new Map<string, string>();
     for (const sat of satellites) {
       const machine = sat.fingerprint.toLowerCase();
-      const member = state?.choices.find((c) => !c.self && c.machine.toLowerCase() === machine);
       for (const row of [...(sat.snapshot?.grantRequests ?? []), ...(sat.snapshot?.pendingGrantRequests ?? [])]) {
         const key = `${machine}:${row.requestId}`;
-        const reason = shown.get(key) ?? (!state ? 'lead_unknown' : !member ? 'not_member' : sat.needsPairing ? 'unpaired'
-          : sat.state !== 'connected' || !member.online ? 'offline' : 'lead_routing');
+        const reason = shown.get(key) ?? (sat.needsPairing ? 'unpaired' : 'offline');
         next.set(key, reason);
         if (visibility.get(key) !== reason) rendererLog('core:dispatcher', 'info', shown.has(key) ? 'Remote approval shown' : 'Remote approval hidden', {
           meta: { machine, requestId: row.requestId, reason, role: state?.role ?? 'unknown' },
@@ -127,25 +126,21 @@ export function useFollowerApprovals(): FollowerApproval[] {
   return approvals;
 }
 
-function followerApprovalsFrom(state: DispatcherLeadState | null, satellites: ReturnType<typeof useAnnexClientStore.getState>['satellites']): FollowerApproval[] {
-  const members = state?.choices.filter((c) => !c.self && c.online) ?? [];
-  const self = state?.choices.find((c) => c.self)?.machine;
-  if (!members.length) return NO_APPROVALS;
+function followerApprovalsFrom(satellites: ReturnType<typeof useAnnexClientStore.getState>['satellites']): FollowerApproval[] {
   const out: FollowerApproval[] = [];
   const seen = new Set<string>();
-  const all = state?.role === 'lead' || state?.role === 'peer' && state.lead === null;
-  for (const member of members) {
-    const machine = member.machine.toLowerCase();
-    const sat = satellites.find((x) => x.fingerprint.toLowerCase() === machine && x.state === 'connected' && !x.needsPairing);
+  for (const sat of satellites) {
+    if (sat.state !== 'connected' || sat.needsPairing) continue;
+    const machine = sat.fingerprint.toLowerCase();
     for (const request of sat?.snapshot?.grantRequests ?? []) {
       // Snapshots already apply grantRowVisibleTo at the authenticated sender.
       const key = `${machine}:${request.requestId}`;
-      if (!seen.has(key) && (all || connectionApprovalInvolves(request, self))) {
+      if (!seen.has(key)) {
         seen.add(key);
-        out.push({ machine, machineName: member.name, request });
+        out.push({ machine, machineName: sat.alias, request });
       }
     }
-    if (all) for (const pending of sat?.snapshot?.pendingGrantRequests ?? []) {
+    for (const pending of sat?.snapshot?.pendingGrantRequests ?? []) {
       const key = `${machine}:${pending.requestId}`;
       if (!seen.has(key)) {
         seen.add(key);
@@ -158,7 +153,7 @@ function followerApprovalsFrom(state: DispatcherLeadState | null, satellites: Re
 
 /** Whether this request is waiting right now, read from the stores and not from what a row last rendered. */
 export function isFollowerApprovalPending(machine: string, requestId: string): boolean {
-  return followerApprovalsFrom(useLeadStore.getState().state, useAnnexClientStore.getState().satellites)
+  return followerApprovalsFrom(useAnnexClientStore.getState().satellites)
     .some((item) => item.machine === machine.toLowerCase() && !!item.request && item.request.requestId === requestId);
 }
 

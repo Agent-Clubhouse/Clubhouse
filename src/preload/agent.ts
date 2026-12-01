@@ -1,3 +1,4 @@
+import type { AgentRuntimeSwitchResult, RuntimeMode } from '../shared/agent-runtime-switch';
 import type { ContextWindowOptions } from '../shared/context-window';
 import { ipcRenderer } from 'electron';
 import { IPC } from '../shared/ipc-channels';
@@ -11,6 +12,8 @@ import type { PendingPermissionInfo, PermissionSettledInfo, PermissionResolveOut
 
 export const agent = {
   agent: {
+  switchRuntime: (projectId: string, agentId: string, mode: RuntimeMode): Promise<AgentRuntimeSwitchResult> =>
+    ipcRenderer.invoke(IPC.AGENT.SWITCH_RUNTIME, projectId, agentId, mode),
   /** Clubhouse permissions (#2971). */
   getGrantTools: (): Promise<GrantToolMap> =>
     ipcRenderer.invoke(IPC.AGENT.GET_GRANT_TOOLS),
@@ -36,8 +39,8 @@ export const agent = {
   listGrantRequests: (): Promise<GrantRequest[]> =>
     ipcRenderer.invoke(IPC.AGENT.LIST_GRANT_REQUESTS),
   /** Allow or decline a permission request. Main tells the agent. */
-  answerGrantRequest: (requestId: string, allow: boolean, updateMode?: import('../shared/app-update').AppUpdateMode): Promise<GrantRequestAnswer> =>
-    ipcRenderer.invoke(IPC.AGENT.ANSWER_GRANT_REQUEST, requestId, allow, updateMode),
+  answerGrantRequest: (requestId: string, allow: boolean, updateMode?: import('../shared/app-update').AppUpdateMode, reviewedDigest?: string): Promise<GrantRequestAnswer> =>
+    ipcRenderer.invoke(IPC.AGENT.ANSWER_GRANT_REQUEST, requestId, allow, updateMode, ...(reviewedDigest === undefined ? [] : [reviewedDigest])),
   listDurable: (projectPath: string) =>
     ipcRenderer.invoke(IPC.AGENT.LIST_DURABLE, projectPath),
   getRunningStatuses: (agentIds: string[]): Promise<string[]> =>

@@ -1,5 +1,6 @@
 import { RemoteSaveReconciliation } from '../../RemoteSaveReconciliation';
 import { remoteSaveNotice } from '../../remote-files';
+import { ANNEX_FILE_LIMITS } from '../../../../shared/annex-files';
 import React, { useState, useEffect, useCallback, useRef } from 'react';
 import type { ChatFilePreview } from '../../../../shared/chat';
 import { PreviewBody } from '../../../features/agents/chat/rich/FileChips';
@@ -265,7 +266,7 @@ export function FileViewer({ api: rawApi }: { api: PluginAPI }) {
         result.fileType = 'markdown';
       } else {
         const stat = await api.files.stat(relativePath);
-        if (stat.size > MAX_TEXT_SIZE) {
+        if (stat.size > (isRemoteProjectId(api.context.projectId || '') ? ANNEX_FILE_LIMITS.stagedWriteBytes : MAX_TEXT_SIZE)) {
           result.fileType = 'too-large';
         } else {
           result.content = await api.files.readFile(relativePath);

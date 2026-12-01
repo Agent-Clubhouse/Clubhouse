@@ -1,3 +1,4 @@
+import { isRemoteProjectId, parseNamespacedId } from '../../../stores/remoteProjectStore';
 import { create, StoreApi, UseBoundStore } from 'zustand';
 import type { ScopedStorage } from '../../../../shared/plugin-types';
 import { generateCanvasName } from '../../../../shared/name-generator';
@@ -39,6 +40,26 @@ import {
 import { bindWireDefinition } from './wire-binding';
 import { reconcilePersistedWires, REMOVED_CANVAS_VIEW_TYPES } from '../../../../shared/canvas-persistence';
 import { removeGroupProjectCanvasReferences } from '../../../../shared/group-project-canvas-cascade';
+
+// Only explicit permanent deletion owns session cleanup. Switching canvases,
+// reparenting, snapshot replacement and component unmount must retain shells.
+// Canvas deletion currently has no undo window.
+function closeRemovedTerminal(view: CanvasView, projectId?: string): void {
+  if (view.type !== 'plugin' || view.pluginWidgetType !== 'plugin:terminal:shell') return;
+  const ownerProjectId = (view.metadata.projectId as string | undefined) ?? projectId;
+  const sessionId = `canvas-widget-terminal:${view.id}`;
+  let close: Promise<void>;
+  if (ownerProjectId && isRemoteProjectId(ownerProjectId)) {
+    const remote = parseNamespacedId(ownerProjectId);
+    if (!remote) return;
+    close = window.clubhouse.annexClient.ptyCloseShell(remote.satelliteId, sessionId);
+  } else {
+    close = window.clubhouse.pty.kill(sessionId);
+  }
+  void close.catch(() => {
+    rendererLog('canvas', 'error', 'Failed to close removed terminal session');
+  });
+}
 
 // ── Store state ──────────────────────────────────────────────────────
 
@@ -357,7 +378,7 @@ function normalizeCanvasInstance(
 
 // ── Store factory ────────────────────────────────────────────────────
 
-export function createCanvasStore(): UseBoundStore<StoreApi<CanvasState>> {
+export function createCanvasStore(projectId?: string): UseBoundStore<StoreApi<CanvasState>> {
   const initialCanvas = createCanvasInstance();
   // This store owns one local storage scope across panel remounts. An issued
   // IPC write cannot be revoked. Keep one in flight and only the newest pending
@@ -1106,6 +1127,9 @@ export function createCanvasStore(): UseBoundStore<StoreApi<CanvasState>> {
 
     removeCanvas: (canvasId) => {
       const { canvases, activeCanvasId } = get();
+      const removedCanvas = canvases.find((canvas) => canvas.id === canvasId);
+      if (!removedCanvas) return;
+      for (const view of removedCanvas.views) closeRemovedTerminal(view, projectId);
       if (canvases.length <= 1) {
         const fresh = createCanvasInstance();
         set({ canvases: [fresh], activeCanvasId: fresh.id, ...syncDerivedState([fresh], fresh.id) });
@@ -1177,6 +1201,7 @@ export function createCanvasStore(): UseBoundStore<StoreApi<CanvasState>> {
       // Determine the ID used in wire definitions — agent views use agentId,
       // other views use the view id directly (mirrors moveView logic).
       const removedView = get().views.find((v) => v.id === viewId);
+      if (removedView) closeRemovedTerminal(removedView, projectId);
       const wireId = (removedView?.type === 'agent' && (removedView as AgentCanvasView).agentId)
         ? (removedView as AgentCanvasView).agentId!
         : viewId;

@@ -1,7 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { MAX_DELAY_MINUTES } from '../../shared/actions';
 import { CHAIN_WINDOW_MS, onAppEvent, publishAppEvent, resetAppEventBus, type AppEvent } from './app-event-bus';
-import { beginQuickAgentRun, clearQuickAgentRuns, finishQuickAgentExit, finishQuickAgentRun, knownQuickAgents, noteQuickAgentStop, noteQuickAgentTurn, noteQuickAgentRuntime, peekQuickAgentName, quickRuntimeDisplay, quickRuntimeIsCurrent } from './quick-agent-events';
+import { beginQuickAgentRun, clearQuickAgentRuns, finishQuickAgentExit, finishQuickAgentRun, knownQuickAgents, noteQuickAgentStop, noteQuickAgentTurn, noteQuickAgentRuntime, observeQuickAgentRuntimes, peekQuickAgentName, quickRuntimeDisplay, quickRuntimeIsCurrent } from './quick-agent-events';
 import type { AgentRegistration } from './agent-registry';
 
 let events: AppEvent[];
@@ -20,6 +20,26 @@ afterEach(() => {
 const start = { agentId: 'quick', name: 'Review', projectPath: '/project' };
 
 describe('quick run completion events', () => {
+  it('invalidates passive catalogs only for a created current runtime and completion; observer errors are isolated', () => {
+    const changed = vi.fn();
+    const off = observeQuickAgentRuntimes(changed);
+    const offThrowing = observeQuickAgentRuntimes(() => { throw new Error('observer failure'); });
+    try {
+      const run = beginQuickAgentRun(start);
+      const registration: AgentRegistration = { projectPath: start.projectPath, orchestrator: 'claude-code', runtime: 'pty' };
+      expect(changed).not.toHaveBeenCalled();
+      noteQuickAgentRuntime(run, registration, () => false);
+      expect(changed).not.toHaveBeenCalled();
+      noteQuickAgentRuntime(run, registration, () => true);
+      expect(changed).toHaveBeenCalledTimes(1);
+      expect(quickRuntimeIsCurrent(run, registration)).toBe(true);
+      finishQuickAgentRun(run, 'completed');
+      expect(changed).toHaveBeenCalledTimes(2);
+      off();
+      noteQuickAgentRuntime(run, registration, () => true);
+      expect(changed).toHaveBeenCalledTimes(2);
+    } finally { off(); offThrowing(); }
+  });
   it('peeks display names without expiring retained IDs or hook state', () => {
     const run = beginQuickAgentRun(start); finishQuickAgentRun(run, 'completed');
     expect(peekQuickAgentName('quick', run.finishedAt)).toBe('Review');

@@ -1,4 +1,6 @@
-import { useEffect, useState } from 'react';
+import { isRecoveryTerminal } from '../../../shared/provider-recovery';
+import { DispatcherRecoveryTerminal } from './DispatcherRecoveryTerminal';
+import { useEffect, useId, useState, type ReactNode } from 'react';
 import { rendererLog } from '../../plugins/renderer-logger';
 import { useAgentStore } from '../../stores/agentStore';
 import { AgentTerminal } from '../agents/AgentTerminal';
@@ -9,11 +11,13 @@ import { Button } from '../../components/Button';
 import { useDispatcherAgentId, useDispatcherStore } from './dispatcherStore';
 import { DispatcherSetup } from './DispatcherSetup';
 import { SetupOffer } from './SetupOffer';
-import { useDispatcherWorkOpen } from './dispatcherDebug';
+import { useDispatcherDebug, useDispatcherWorkOpen } from './dispatcherDebug';
+import { TabList, tabPanelProps } from '../../components/TabList';
+import { DispatcherInspector } from './inspector/DispatcherInspector';
 import { DispatcherWorkView } from './DispatcherWorkView';
 import { usePopouts } from '../../hooks/usePopouts';
 import { PoppedOutPlaceholder } from '../popout/PoppedOutPlaceholder';
-import { useFollowedLead } from './leadStore';
+import { useFollowedLead, useLeadStore } from './leadStore';
 import { FollowerDispatcherView } from './FollowerDispatcherView';
 import { useRemoteDispatcherSelection } from './remoteDispatcherSelection';
 import { useRemoteProjectStore } from '../../stores/remoteProjectStore';
@@ -41,6 +45,11 @@ import { RemoteApprovals } from './RemoteApprovals';
  *
  * On a computer following another's lead (#3352), the view is the lead's chat
  * (FollowerDispatcherView) until a person takes back.
+ *
+ * With the debug view on, an Inspect tab beside its chat (#3912) shows what it
+ * works from: instructions, skills and memory (DispatcherInspector). The chat
+ * stays mounted while Inspect shows. With debug off there is no tab and
+ * nothing is fetched.
  */
 export function DispatcherView() {
   const agentId = useDispatcherAgentId();
@@ -78,6 +87,14 @@ export function DispatcherView() {
     }
   }, [state?.enabled, state?.agentId, remoteMachine, followed, workOpen, approvalsOnly]);
 
+  const debug = useDispatcherDebug();
+  const [tab, setTab] = useState<InspectTab>('chat');
+  const tabsId = useId();
+  useEffect(() => { if (!debug) setTab('chat'); }, [debug]);
+  const withInspect = (content: ReactNode): ReactNode => (debug
+    ? <InspectTabs idPrefix={tabsId} tab={tab} onTab={setTab}>{content}</InspectTabs>
+    : content);
+
   // A false→true change is what moves focus into the terminal (AgentTerminal).
   const [focused, setFocused] = useState(false);
   useEffect(() => {
@@ -88,7 +105,16 @@ export function DispatcherView() {
   if (remoteMachine && remoteController) return <RemoteControllerChatView key={remoteMachine} machine={remoteMachine} />;
   if (remoteTarget?.kind === 'details') return <RemoteDispatcherDetails machineId={remoteMachine!} />;
   // The live copy follows run state; the snapshot's copy shows it until that arrives.
-  if (remoteChat) return <AgentRuntimePane key={remoteChat.id} agent={{ ...(remoteAgent ?? remoteChat), executionMode: 'chat' }} terminal={null} canSwitch={false} />;
+  if (remoteChat) {
+    const shown = remoteAgent ?? remoteChat;
+    if (isRecoveryTerminal(shown) && !localSelected && !approvalsOnly && satellites.some((sat) => sat.fingerprint.toLowerCase() === remoteMachine?.toLowerCase() && sat.state === 'connected')) return <DispatcherRecoveryTerminal key={`${shown.id}:${shown.providerRecovery!.attemptId}`} agent={shown} isSelectionCurrent={() => {
+      const pick = useRemoteDispatcherSelection.getState();
+      if (pick.machine !== remoteMachine || pick.controller || pick.local || pick.approvalsOnly) return false;
+      const target = resolveRemoteDispatcherTarget(pick.machine!, useAnnexClientStore.getState().satellites, useLeadStore.getState().state?.lead?.machine);
+      return target.kind === 'chat' && target.chat.id === shown.id;
+    }} />;
+    return <AgentRuntimePane key={remoteChat.id} agent={{ ...shown, executionMode: 'chat' }} terminal={null} canSwitch={false} />;
+  }
 
   if (workOpen && state?.agentId) return <DispatcherWorkView agentId={state.agentId} />;
 
@@ -110,7 +136,7 @@ export function DispatcherView() {
   if (agent && popout) {
     return (
       <div className="relative h-full bg-ctp-base" data-testid="dispatcher-view" data-agent-id={agent.id}>
-        <PoppedOutPlaceholder type="agent" name={agent.name} agentId={agent.id} windowId={popout.windowId} />
+        {withInspect(<PoppedOutPlaceholder type="agent" name={agent.name} agentId={agent.id} windowId={popout.windowId} />)}
       </div>
     );
   }
@@ -145,14 +171,52 @@ export function DispatcherView() {
     return (
       <div className="relative h-full flex flex-col bg-ctp-base" data-testid="dispatcher-view" data-agent-id={agent.id}>
         <SetupOffer name={agent.name} />
-        <div className="flex-1 min-h-0">{pane}</div>
+        <div className="flex-1 min-h-0">{withInspect(pane)}</div>
       </div>
     );
   }
 
   return (
     <div className="relative h-full bg-ctp-base" data-testid="dispatcher-view" data-agent-id={agent.id}>
-      {pane}
+      {withInspect(pane)}
+    </div>
+  );
+}
+
+type InspectTab = 'chat' | 'inspect';
+
+const INSPECT_TABS: ReadonlyArray<{ id: InspectTab; label: string }> = [
+  { id: 'chat', label: 'Chat' },
+  { id: 'inspect', label: 'Inspect' },
+];
+
+/**
+ * Chat and Inspect, in Dispatcher debug only (#3912). The chat is hidden, not
+ * unmounted, so its terminal and scroll position survive a look at Inspect.
+ * The inspector mounts, and so fetches, only while its tab is chosen.
+ */
+function InspectTabs({ idPrefix, tab, onTab, children }: { idPrefix: string; tab: InspectTab; onTab: (tab: InspectTab) => void; children: ReactNode }) {
+  const inspecting = tab === 'inspect';
+  return (
+    <div className="h-full flex flex-col" data-testid="dispatcher-inspect-tabs">
+      <TabList<InspectTab>
+        label="Dispatcher view"
+        idPrefix={idPrefix}
+        value={tab}
+        options={INSPECT_TABS}
+        onChange={onTab}
+        className="flex-shrink-0 flex gap-1 px-7 py-1.5 border-b border-surface-0"
+        tabClassName={(selected) => `h-7 px-2.5 rounded-md text-xs cursor-pointer ${selected ? 'bg-surface-1 text-ctp-text' : 'text-ctp-subtext0 hover:bg-surface-0'}`}
+        testIdPrefix="dispatcher-tab"
+      />
+      <div className={inspecting ? 'hidden' : 'flex-1 min-h-0'} {...(!inspecting && tabPanelProps(idPrefix, tab))} data-testid="dispatcher-chat-panel">
+        {children}
+      </div>
+      {inspecting && (
+        <div className="flex-1 min-h-0" {...tabPanelProps(idPrefix, tab)}>
+          <DispatcherInspector />
+        </div>
+      )}
     </div>
   );
 }

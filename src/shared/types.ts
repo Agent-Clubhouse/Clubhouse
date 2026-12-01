@@ -95,6 +95,8 @@ export interface AgentSleepInfo {
 }
 
 export interface Agent extends ExecutionPolicy {
+  /** Host-confirmed provider recovery status; contains no provider output or account data. */
+  providerRecovery?: import('./provider-recovery').ProviderRecovery;
   id: string;
   projectId: string;
   name: string;
@@ -1154,7 +1156,15 @@ export interface AnnexSettings {
   acceptHandoffs?: boolean;
 }
 
+export interface AnnexPeerStoreProblem {
+  code: 'unreadable' | 'read-failed' | 'write-failed' | 'backup-failed';
+  message: string;
+  action: string;
+}
+
 export interface AnnexStatus {
+  /** Local-only recovery notice; no paths, credentials or raw filesystem errors. */
+  peerStoreProblem?: AnnexPeerStoreProblem;
   /** SHA-256 of the active TLS leaf certificate DER, for mobile pin verification. */
   tlsCertificateFingerprint?: string;
   advertising: boolean;
@@ -1423,6 +1433,8 @@ export interface SnapshotPluginSummary {
 }
 
 export interface SatelliteSnapshot {
+  /** Existing phone helper requests are also actionable from controller desktops. */
+  helperRequests?: import('./mobile-control').MobileHelperRequest[];
   /** This frame samples agent run state synchronously at assembly/send. Not connection or grant authority. */
   agentRunStateVersion?: 1;
   /** Sections omitted to fit the transport frame; copied retained fields are not fresh evidence. */
@@ -1850,6 +1862,8 @@ export type QuickAgentOwner =
   | { kind: 'action'; actionId: string };
 
 export interface AgentHookEvent {
+  /** Host-observed terminal prompt; no answer path. Older peers ignore it. */
+  terminalPrompt?: TerminalPrompt;
   kind: HookEventKind;
   outcome?: TurnOutcome;
   toolName?: string;
@@ -1912,9 +1926,20 @@ export interface QuickRunChanges {
   removed: string[];
 }
 
-export type AgentDetailedState = 'idle' | 'working' | 'needs_permission' | 'tool_error';
+export type TerminalPromptKind = 'permission' | 'trust' | 'confirmation' | 'login';
+
+export interface TerminalPrompt {
+  state: 'waiting_input';
+  kind: TerminalPromptKind;
+  /** Fixed safe copy, never text captured from the terminal. */
+  label: string;
+}
+
+export type AgentDetailedState = 'idle' | 'working' | 'needs_permission' | 'waiting_input' | 'tool_error';
 
 export interface AgentDetailedStatus {
+  /** Optional additive field in Annex snapshot shape 2. */
+  terminalPrompt?: TerminalPrompt;
   state: AgentDetailedState;
   message: string;
   toolName?: string;
@@ -1954,6 +1979,7 @@ export interface RemoveDisposedManyResult {
 }
 
 export interface DeleteResult {
+  branch?: { status: 'removed' | 'kept'; reason?: string };
   ok: boolean;
   message: string;
 }

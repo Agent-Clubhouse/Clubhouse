@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { connectionApprovalInvolves, connectionApprovalView } from './approval-routing';
+import { connectionApprovalInvolves, connectionApprovalView, reviewApprovalView } from './approval-routing';
 import type { MobileGrantRequest } from './mobile-control';
 
 const A = Array(16).fill('ab').join(':');
@@ -44,7 +44,6 @@ describe('structured connection approval review', () => {
   });
 
   it.each([
-    { from: 'b', to: `a@${A}`, padding: '' },
     { from: 'b', to: `a@${A}`, twoWay: 'true' },
     { from: 'b', to: `a@${A}`, allow: ['unknown'] },
     { from: 'b', to: `a@${A}`, allow: 'send_file' },
@@ -53,11 +52,28 @@ describe('structured connection approval review', () => {
     expect(connectionApprovalView(row(args))!.canonical).toBeUndefined();
   });
 
-  it('never approves unknown disconnect tool switches, oversized or unreadable arguments', () => {
+  it('reviews known disconnect tool switches but refuses oversized or unreadable arguments', () => {
     const args = { from: 'b', to: `a@${A}` };
-    expect(connectionApprovalView(row({ ...args, allow: ['send_file'] }, { toolName: 'disconnect_agents' }))!.canonical).toBeUndefined();
+    expect(connectionApprovalView(row({ ...args, allow: ['send_file'] }, { toolName: 'disconnect_agents' }))!.canonical).toBeDefined();
     expect(connectionApprovalView(row(args, { arguments: JSON.stringify(args) + ' '.repeat(4001) }))!.canonical).toBeUndefined();
     expect(connectionApprovalView(row(args, { arguments: '{' }))!.canonical).toBeUndefined();
     expect(connectionApprovalView(row({ ...args, twoWay: true }, { toolName: 'disconnect_agents' }))!.canonical).toBeDefined();
   });
+});
+
+it('canonicalizes review keys recursively so a phone can reproduce the desktop digest', () => {
+  const original = { requestId: 'review', remoteCreateReview: { machine: 'asker', machineName: 'Desk', name: 'Team', scopeLabel: 'app', membershipLabel: 'none', excluded: ['one', 'two'] } };
+  const shuffle = (value: unknown): unknown => Array.isArray(value) ? value.map(shuffle) : value && typeof value === 'object' ? Object.fromEntries(Object.entries(value).reverse().map(([key, item]) => [key, shuffle(item)])) : value;
+  expect(reviewApprovalView(shuffle(original) as typeof original)?.canonical).toBe(reviewApprovalView(original)?.canonical);
+});
+
+it('keeps full connection variants answerable and binds every extra argument', () => {
+  const a = row({ from: 'a', to: 'b', two_way: true, future: { exact: true } }, { toolName: 'disconnect_agents' });
+  expect(connectionApprovalView(a)?.twoWay).toBe(true);
+  expect(connectionApprovalView(a)?.canonical).toContain('future');
+  expect(connectionApprovalView(a)?.canonical).not.toBe(connectionApprovalView(row({ from: 'a', to: 'b', two_way: true, future: { exact: false } }, { toolName: 'disconnect_agents' }))?.canonical);
+});
+
+it('canonicalizes extra nested connection arguments independently of decoded key order', () => {
+  expect(connectionApprovalView(row({ from: 'a', to: 'b', extra: { one: 1, two: 2 } }))?.canonical).toBe(connectionApprovalView(row({ extra: { two: 2, one: 1 }, to: 'b', from: 'a' }))?.canonical);
 });

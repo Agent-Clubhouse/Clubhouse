@@ -12,13 +12,13 @@ These are display labels, not saved identities. Existing agent IDs, connections,
 
 ## Approvals across computers (#3696)
 
-With no lead elected, a paired desktop network member shows the remote permission requests the host already authorizes it to answer. No lead is elected automatically. When a lead is elected, existing routing remains: the lead sees all remote requests, and other computers see connection requests involving themselves. Local approvals are unchanged.
+Every paired desktop shows the approval rows offered by each connected host, including one-to-one pairings, regardless of lead selection or its local Dispatcher. Only human UI clicks answer; host grants and current-request checks still decide. Updates offer the same restart choices as local approvals.
 
 The host remains authoritative: it checks the authenticated machine, current pairing, request visibility, expiry and offered answer again before consuming a request. The stored request binds the answer to its requesting agent and exact call; the answer cannot supply a different requester. The first answer wins. An exact transport retry returns its cached receipt without applying anything again; a new command answering a consumed request is rejected.
 
 An authenticated, paired machine is trusted for its own local human UI. Only that UI's approval IPC sends answers; no agent, MCP tool, message or Dispatcher action can answer. The host checks the device surface and actor against its authenticated principal. This is the app's trust boundary, not cryptographic proof of a physical click against arbitrary code holding that machine's credentials.
 
-Host-only requests show as **Waiting on &lt;computer&gt;** without answer controls. Previously hidden requests expose only the host label, request id, kind and creation time, exclusively to active paired desktop network members; their details remain on the host. Deletion batches and remote-create reviews retain their origin-computer restrictions. Updates and connection arguments that cannot be safely reviewed here also remain read-only. Phone projections and fixtures are unchanged.
+Host-only requests show a machine-labelled card in **Needs you** with their kind, creation time and **Approve on &lt;computer&gt;**, without answer controls. The sidebar **Waiting on &lt;computer&gt;** line scrolls to the card. Previously hidden requests expose only the host label, request id, kind and creation time, exclusively to active paired desktop network members; their details remain on the host. Deletion batches and remote-create reviews expose their complete review to desktops and phones authorized to answer ordinary grants on the origin. A human UI answer uses reviewedDigest over that exact review; the origin rechecks it and the first valid answer wins. Updates and connection arguments that cannot be safely reviewed here also remain read-only. Incomplete or oversized reviews remain read-only.
 
 Local diagnostics record remote approval receipt, visibility (including read-only or a bounded hidden reason), and resolution without arguments, reasons, agent names or other request contents.
 
@@ -226,7 +226,7 @@ Each Annex Network computer retains its own Dispatcher controller, grants, memor
 | A computer follows | Its pane and phone show the lead's live chat, and typed messages go to that conversation. Its earlier local chat remains read-only and separate. Its controller still works locally. |
 | The lead is offline | Followers retain history and bounded waiting messages. There is no automatic election or takeback. Take back changes only this computer; Settings can follow again. |
 | The lead is removed | Members clear the lead and return to peer chats. |
-| A follower raises an approval | The lead and origin show the machine-labelled item. Only a human UI answer can settle it, at the origin while still valid; first answer wins. |
+| A follower raises an approval | The lead and origin show the machine-labelled item. Only a human UI answer can settle it, from any desktop or phone UI authorized to answer ordinary grants on the origin while still valid; first answer wins. |
 
 `dispatcher-federation.ts` derives links and binds publications to pairing epochs. `annex-agent-calls.ts` carries durable admission, receipts and retry. `dispatcher-federation-requests.ts` retains triage, reports, causal tracing, resource admission and controller prompts. `dispatcher-presence.ts` exposes one read-only snapshot for desktop, phone and tools. The lead/follower modules keep shared selection separate from each computer's local following choice; memory is never shared.
 
@@ -243,3 +243,7 @@ Terminal remote input waits durably while a tracked turn or recently submitted i
 `dispatcher-telemetry.ts` records link state transitions, remote triage, delivery/outcome codes and limit trips. Only bounded state codes are recorded, with no raw or hashed identifiers, names, labels, task text, file content or approval text. Tests cover each state and telemetry-off behavior.
 
 The explicit Annex CI shard list includes `e2e/annex-v2/dispatcher-federation.spec.ts`: two real desktops with fake CLIs cover joining, controller requests and correlated reports, offline delivery, fixed-loop limits, removal, direct authorized-agent news/files and normal Handoff agreements. The lead/follower and Ask-first E2E specs cover lead selection, live chat, manual Take back and machine-labelled approvals, using the same token-free MCP kit. These specs run in CI, never against paid models.
+
+Paired phones also receive one-hop, machine-labelled approval rows from the connected desktop's other hosts. Relay ids are opaque and stable per host/request. The relay validates the exact displayed digest, translates only its transport request id, and forwards through the existing authenticated desktop answer path. The origin rechecks its current request, digest, expiry and first answer. Disconnects remove the relayed rows; received relays are never relayed again. Managing a paired device itself is reviewable, including rename, reconnect and remove.
+
+App-owned requests use agentId and projectPath `__app__`. `places.app` places them on an empty host without a registered project or visible Dispatcher; Needs you shows the same local review controls.

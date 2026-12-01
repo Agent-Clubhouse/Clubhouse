@@ -1,3 +1,4 @@
+import { canonical } from '../../shared/canonical';
 import { isAutoBudgetPolicy } from '../../shared/helper-auto-budget';
 import { AgentResumeError, AgentTransitionError } from './agent-transition';
 import { withSettingsSurface, type SettingsAuditSurface } from './settings-audit';
@@ -37,6 +38,8 @@ export const MOBILE_COMMAND_FIELDS: Readonly<Record<MobileCommand['type'], reado
   'chat.setLevel': ['agentId', 'sessionId', 'level'],
   'agent.start': ['agentId', 'message', 'resume', 'expectedProvider', 'expectedSessionId', 'contractVersion', 'expectedState', 'expectedNextWake'],
   'agent.stop': ['agentId', 'waitForStopped'],
+  'agent.restart': ['agentId', 'fresh', 'whenTurnEnds'],
+  'dispatcher.restart': ['scope'],
   'agent.providerPreview': ['agentId', 'provider', 'contractVersion', 'model', 'effort'],
   'agent.providerChange': ['agentId', 'provider', 'expectedState', 'contractVersion', 'model', 'effort'],
   'agent.spawn': ['projectId', 'prompt', 'model', 'orchestrator'],
@@ -44,7 +47,7 @@ export const MOBILE_COMMAND_FIELDS: Readonly<Record<MobileCommand['type'], reado
   'agent.update': ['agentId', 'name', 'color', 'emoji', 'orchestrator', 'model', 'runtime', 'persona', 'clubhouseMode', 'freeAgentMode', 'access', 'idleSleep', 'contextWindow', 'orchestration'],
   'project.setPinned': ['projectId', 'pinned'],
   'project.setInactive': ['projectId', 'inactive'],
-  'helper.approve': ['requestId', 'force'],
+  'helper.approve': ['requestId', 'force', 'followUp'],
   'helper.decline': ['requestId'],
   'grant.answer': ['requestId', 'answer', 'updateMode', 'reviewedDigest'],
   'app.update.check': [],
@@ -60,7 +63,7 @@ export const MOBILE_COMMAND_FIELDS: Readonly<Record<MobileCommand['type'], reado
   'helperRouting.update': ['revision', 'scope', 'projectId', 'cells', 'reset', 'auto', 'copilotAuto', 'autoBudgetPolicy'],
 };
 /** Fields a command may leave out. Every agent.update setting is optional, but it needs at least one. */
-const OPTIONAL = new Set(['reviewedDigest', 'delivery', 'message', 'resume', 'model', 'orchestrator', 'attachmentIds', 'force', 'effort', 'cells', 'reset', 'expectedProvider', 'expectedSessionId', 'waitForStopped', 'updateMode']);
+const OPTIONAL = new Set(['followUp', 'reviewedDigest', 'delivery', 'message', 'resume', 'model', 'orchestrator', 'attachmentIds', 'force', 'effort', 'cells', 'reset', 'expectedProvider', 'expectedSessionId', 'waitForStopped', 'fresh', 'whenTurnEnds', 'updateMode']);
 const ROUTING_OPTIONAL = new Set(['projectId', 'auto', 'copilotAuto', 'autoBudgetPolicy']);
 const CREATE_OPTIONAL = new Set(['managed', 'templateId', 'blank', 'orchestrator', 'model', 'persona', 'freeAgentMode', 'access', 'useWorktree', 'mcpIds', 'branchName', 'branchFrom', 'folderName', 'orchestration']);
 /** Commands whose fields are all optional, with at least one set: Settings > Dispatcher's (#3206). */
@@ -69,7 +72,7 @@ export const isOptionalCommandField = (type: MobileCommand['type'], key: string)
   key === 'contractVersion' || (type === 'agent.start' && (key === 'expectedState' || key === 'expectedNextWake')) ? true : ANY_OF.has(type) ? true : type === 'agent.update' ? key !== 'agentId' : type === 'agent.create' ? CREATE_OPTIONAL.has(key)
     : type === 'helperRouting.update' && ROUTING_OPTIONAL.has(key) ? true
       : OPTIONAL.has(key);
-const BOOLEAN_FIELDS = new Set(['managed', 'blank', 'waitForStopped', 'resume', 'useWorktree', 'clubhouseMode', 'pinned', 'inactive', 'force', 'freeAgentMode', 'enabled', 'byHand', 'copilotAuto']);
+const BOOLEAN_FIELDS = new Set(['managed', 'blank', 'fresh', 'whenTurnEnds', 'waitForStopped', 'resume', 'useWorktree', 'clubhouseMode', 'pinned', 'inactive', 'force', 'freeAgentMode', 'enabled', 'byHand', 'copilotAuto']);
 /** Fields agent.update clears with null. */
 export const NULLABLE_ON_UPDATE = new Set(['emoji', 'persona', 'orchestration', 'contextWindow']);
 const record = (v: unknown): v is Record<string, unknown> => !!v && typeof v === 'object' && !Array.isArray(v);
@@ -81,12 +84,14 @@ export function parseMobileCommand(value: unknown): MobileCommand {
   if (!text(value.commandId, 128) || !text(value.epoch, 128) || !MOBILE_COMMAND_TYPES.includes(value.type as MobileCommand['type'])) throw new MobileControlError('invalid_command', 400);
   const type = value.type as MobileCommand['type'];
   const fields = MOBILE_COMMAND_FIELDS[type];
+  if (type === 'dispatcher.restart' && value.scope !== 'work' && value.scope !== 'both') throw new MobileControlError('invalid_command', 400);
   if (Object.keys(value).some((k) => !['version', 'commandId', 'epoch', 'type', ...fields].includes(k))) throw new MobileControlError('invalid_command', 400);
   // `model` may be left out to change the effort alone, but not both.
   if (type === 'chat.setModel' && value.model === undefined && value.effort === undefined) throw new MobileControlError('invalid_command', 400);
   for (const key of fields) {
     const v = value[key];
     if (isOptionalCommandField(type, key) && v === undefined) continue;
+    if (key === 'followUp') { if (v !== 'recheck' && v !== 'sleep') throw new MobileControlError('invalid_command', 400); continue; }
     if (key === 'contractVersion') { if (v !== 2) throw new MobileControlError('unsupported_version', 400); continue; }
     if (type === 'agent.start' && key === 'expectedNextWake') {
       const setting = (s: unknown) => record(s) && Object.keys(s).length === 2 && (s.value === null || text(s.value, 256))
@@ -149,13 +154,14 @@ export function parseMobileCommand(value: unknown): MobileCommand {
   return value as unknown as MobileCommand;
 }
 
-/** Stable JSON fingerprint; object key order must not change retry semantics. */
-function canonical(value: unknown): string {
-  if (Array.isArray(value)) return `[${value.map(canonical).join(',')}]`;
-  if (record(value)) return `{${Object.keys(value).sort().map((k) => `${JSON.stringify(k)}:${canonical(value[k])}`).join(',')}}`;
-  return JSON.stringify(value);
+interface Entry {
+  fingerprint: string;
+  pairing: string | undefined;
+  expires: number;
+  firstResponse: Promise<MobileResponse>;
+  latest: MobileResponse;
 }
-interface Entry { fingerprint: string; expires: number; response: Promise<MobileResponse>; settled: boolean }
+export const MOBILE_COMMAND_WAIT_MS = 15_000;
 export const MOBILE_COMMAND_TTL_MS = 60 * 60 * 1000;
 export const MOBILE_COMMAND_MAX_ENTRIES = 2048;
 /** In-memory retry receipts. No credentials or trust settings are changed. */
@@ -167,8 +173,19 @@ export class MobileCommandService {
   reject(code: string, statusCode: number, commandId?: string): MobileResponse {
     return { statusCode, body: { version: 1, epoch: this.epoch, commandId, status: 'rejected', error: { code, message: code } } };
   }
+  /** Read-only lookup never starts or repeats a command, even after expiry. */
+  lookup(principal: string | undefined, epoch: string | null, commandId: string | null, pairing?: string): MobileResponse {
+    if (!principal) return this.reject('client_certificate_required', 403);
+    if (!text(commandId, 128) || !text(epoch, 128)) return this.reject('invalid_receipt', 400);
+    if (epoch !== this.epoch) return this.reject('epoch_mismatch', 409, commandId);
+    const entry = this.entries.get(JSON.stringify([principal, commandId]));
+    if (!entry || entry.pairing !== pairing || entry.expires <= this.now()) return this.reject('receipt_unknown', 404, commandId);
+    // Only disposition is returned here. Detailed results belong to the original request.
+    const { status } = entry.latest.body;
+    return { statusCode: status === 'pending' ? 202 : 200, body: { version: 1, commandId, epoch, status } };
+  }
   /** `surface` is the controlling device's kind for the audit: `mobile` for a phone, `annex_desktop` for another computer. */
-  async execute(principal: string | undefined, input: unknown, run: (command: MobileCommand) => Promise<unknown>, surface: SettingsAuditSurface = 'mobile'): Promise<MobileResponse> {
+  async execute(principal: string | undefined, input: unknown, run: (command: MobileCommand) => Promise<unknown>, surface: SettingsAuditSurface = 'mobile', pairing?: string): Promise<MobileResponse> {
     // Enforced again here even if a new transport forgets its gate.
     if (!principal) return this.reject('client_certificate_required', 403);
     let command: MobileCommand;
@@ -176,15 +193,20 @@ export class MobileCommandService {
     catch (e) { // telemetry-exempt: bounded validation errors are returned to the caller, with no content logged.
       const err = e as MobileControlError; return this.reject(err.code, err.statusCode); }
     if (command.epoch !== this.epoch) return this.reject('epoch_mismatch', 409, command.commandId);
-    for (const [key, entry] of this.entries) if (entry.settled && entry.expires <= this.now()) this.entries.delete(key);
+    for (const [key, entry] of this.entries) if (entry.expires <= this.now()) this.entries.delete(key);
     const key = JSON.stringify([principal, command.commandId]);
     const fingerprint = createHash('sha256').update(canonical(command)).digest('hex');
     const existing = this.entries.get(key);
-    if (existing) return existing.fingerprint === fingerprint ? existing.response : this.reject('command_conflict', 409, command.commandId);
+    if (existing) {
+      if (existing.pairing !== pairing) return this.reject('command_scope_changed', 409, command.commandId);
+      if (existing.fingerprint !== fingerprint) return this.reject('command_conflict', 409, command.commandId);
+      return existing.latest.body.status === 'pending' ? existing.firstResponse : existing.latest;
+    }
     if (this.entries.size >= this.capacity) return this.reject('command_capacity', 429, command.commandId);
     const epoch = this.epoch;
     // Reserve synchronously before executing, including while the first request is in flight.
-    const entry: Entry = { fingerprint, expires: Infinity, settled: false, response: Promise.resolve().then(async () => {
+    const pending: MobileResponse = { statusCode: 202, body: { version: 1, commandId: command.commandId, epoch, status: 'pending' } };
+    const work = Promise.resolve().then(async (): Promise<MobileResponse> => {
       try {
         const result = await withSettingsSurface(surface, principal, () => run(command));
         return { statusCode: 200, body: { version: 1 as const, commandId: command.commandId, epoch, status: 'completed' as const, result } };
@@ -195,10 +217,23 @@ export class MobileCommandService {
         const code = known ? failure.code : 'command_failed';
         const message = known && failure.detail ? failure.detail : code;
         return { statusCode: known ? failure.statusCode : 500, body: { version: 1 as const, commandId: command.commandId, epoch, status: known ? failure.outcome : 'failed' as const, error: { code, message }, ...(known && failure.extra) } };
-      } finally { entry.settled = true; entry.expires = this.now() + MOBILE_COMMAND_TTL_MS; }
-    }) };
+      }
+    });
+    // One deadline and one completion listener per command, including concurrent retries.
+    // Keep an unsettled reservation until completion or epoch reset; eviction could repeat an effect.
+    const firstResponse = new Promise<MobileResponse>((resolve) => {
+      const timer = setTimeout(() => resolve(pending), MOBILE_COMMAND_WAIT_MS);
+      timer.unref();
+      void work.then((final) => {
+        clearTimeout(timer);
+        entry.latest = final;
+        entry.expires = this.now() + MOBILE_COMMAND_TTL_MS;
+        resolve(final);
+      });
+    });
+    const entry: Entry = { fingerprint, pairing, expires: Infinity, firstResponse, latest: pending };
     this.entries.set(key, entry);
-    return entry.response;
+    return firstResponse;
   }
 }
 
@@ -281,6 +316,11 @@ export async function executeChatCommand(command: Extract<MobileCommand, { sessi
     assertCurrent();
     // A session can change while waiting for a revert check.
     if (runtime.getSessionId?.() !== command.sessionId) throw new MobileControlError('session_mismatch');
+    // Match local chat SEND: clear starts a fresh context; compact remains an ordinary guarded slash send.
+    if (!command.attachmentIds?.length && command.text.trim() === '/clear') {
+      await runtime.clearContext();
+      return { delivery: 'prompt' };
+    }
     const blocks: ContentBlock[] = command.text ? [{ type: 'text', text: command.text }] : [];
     if (command.attachmentIds?.length) {
       const caps = runtime.getCapabilities?.();

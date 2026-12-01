@@ -1,3 +1,5 @@
+import { RemoteProjectDialog } from '../features/projects/RemoteProjectDialog';
+import { RemoteHostControls } from '../features/annex/RemoteHostControls';
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useAgentStatuses } from '../features/agents/agent-status-store';
 import { useProjectStore } from '../stores/projectStore';
@@ -5,7 +7,7 @@ import { useUIStore } from '../stores/uiStore';
 import { useAgentStore } from '../stores/agentStore';
 import { useQuickAgentStore } from '../stores/quickAgentStore';
 import { useAnnexClientStore, type SatelliteConnection } from '../stores/annexClientStore';
-import { useRemoteProjectStore, satellitePrefix } from '../stores/remoteProjectStore';
+import { useRemoteProjectStore, satellitePrefix, parseNamespacedId } from '../stores/remoteProjectStore';
 import { useCommandPaletteStore } from '../stores/commandPaletteStore';
 import { usePluginStore } from '../plugins/plugin-store';
 import { useOrderedShallow } from '../hooks/useOrderedShallow';
@@ -697,12 +699,23 @@ export function ChromeSidebar() {
     reportChromeFeature('agent_select');
   }, [openAgent]);
 
+  const [remoteProjectAction, setRemoteProjectAction] = useState<{ mode: 'add' | 'close' | 'settings'; machine?: string; projectId?: string } | null>(null);
   const openProjectSettings = useCallback((projectId: string) => {
+    const remote = parseNamespacedId(projectId);
+    if (remote) { setRemoteProjectAction({ mode: 'settings', machine: remote.satelliteId, projectId: remote.agentId }); return; }
     returnToThisMachine(projectId);
     useUIStore.getState().openProjectSettings(projectId);
   }, []);
-  const closeProject = useCallback((projectId: string) => { void requestCloseProject(projectId); }, []);
+  const closeProject = useCallback((projectId: string) => { const remote = parseNamespacedId(projectId); if (remote) { setRemoteProjectAction({ mode: 'close', machine: remote.satelliteId, projectId: remote.agentId }); return; } void requestCloseProject(projectId); }, []);
   const reorderProjectAgents = useCallback((projectId: string, orderedIds: string[]) => {
+    const remote = parseNamespacedId(projectId);
+    if (remote) {
+      const originals = orderedIds.map((id) => parseNamespacedId(id));
+      if (originals.some((id) => !id || id.satelliteId !== remote.satelliteId)) return;
+      void useAnnexClientStore.getState().sendAgentReorder(remote.satelliteId, remote.agentId, originals.map((id) => id!.agentId));
+      reportChromeFeature('agent_reorder');
+      return;
+    }
     const project = useProjectStore.getState().projects.find((p) => p.id === projectId);
     if (!project) return;
     useAgentStore.getState().reorderAgents(project.path, orderedIds).catch((err) => reportChromeActionFailed('reorder_agents', err));
@@ -719,10 +732,16 @@ export function ChromeSidebar() {
   // guard): the sidebar re-renders only when the set of Terminal projects changes.
   const terminalProjectKey = usePluginStore((s) => Object.entries(s.projectEnabled)
     .filter(([, ids]) => ids.includes('terminal')).map(([id]) => id).sort().join('\n'));
-  const terminalProjectIds = useMemo(
-    () => new Set(terminalProjectKey ? terminalProjectKey.split('\n') : []),
-    [terminalProjectKey],
-  );
+  const remotePluginMatches = useRemoteProjectStore((s) => s.pluginMatchState);
+  const terminalProjectIds = useMemo(() => {
+    const enabled = new Set(terminalProjectKey ? terminalProjectKey.split('\n') : []);
+    for (const [satelliteId, matches] of Object.entries(remotePluginMatches)) {
+      if (matches.some((plugin) => plugin.id === 'terminal' && plugin.status === 'matched' && plugin.annexEnabled)) {
+        for (const project of satelliteProjects[satelliteId] ?? []) enabled.add(project.id);
+      }
+    }
+    return enabled;
+  }, [terminalProjectKey, remotePluginMatches, satelliteProjects]);
   // The hover card's Open terminal: the agent, on the Terminal tab (its scope).
   const openTerminal = useCallback((agent: Agent) => {
     openAgent(agent, false);
@@ -906,6 +925,7 @@ export function ChromeSidebar() {
         onRetry={onRetryHost}
         onAnnexSettings={openAnnexSettings}
       />
+      {activeHostId && <div className="px-3 py-1"><RemoteHostControls satelliteId={activeHostId} /></div>}
       {merging && (
         <PopupMenu
           label={`Merge ${projectLabel(merging.projectId)} with`}
@@ -1052,6 +1072,7 @@ export function ChromeSidebar() {
       </div>
 
       <AppNotices variant="card" />
+      {remoteProjectAction && <RemoteProjectDialog mode={remoteProjectAction.mode} initialMachine={remoteProjectAction.machine} projectId={remoteProjectAction.projectId} computers={satellites.map(s => ({ id: s.id, alias: s.alias }))} onDismiss={() => setRemoteProjectAction(null)} />}
 
       <div className="flex-shrink-0 h-10 border-t border-surface-0 flex items-center gap-1 px-2">
         <Tooltip content="Add project" side="top" shortcutAction="add-project">
@@ -1065,6 +1086,7 @@ export function ChromeSidebar() {
           Add project
         </button>
         </Tooltip>
+        {satellites.length > 0 && <button type="button" className="text-xs text-ctp-subtext0 hover:text-ctp-text" onClick={() => setRemoteProjectAction({ mode: 'add' })}>Add on another computer…</button>}
         <span className="flex-1" />
         {bottomItems.map((entry) => {
           const rail = entry.manifest.contributes!.railItem!;

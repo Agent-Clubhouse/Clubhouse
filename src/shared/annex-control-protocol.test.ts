@@ -12,7 +12,7 @@ describe('Annex control protocol (#3613 P3)', () => {
   });
 
   it('offers request (P3), subscribe (P4), ws-control (P5) and bulk (P6)', () => {
-    expect([...CONTROL_FEATURES]).toEqual(['request', 'subscribe', 'ws-control', 'bulk', 'capacity-providers']);
+    expect([...CONTROL_FEATURES]).toEqual(['request', 'subscribe', 'ws-control', 'bulk', 'capacity-providers', 'snapshot-versions', 'delete-review-mode']);
   });
 
   it('parses a client frame exactly', () => {
@@ -34,6 +34,8 @@ describe('Annex control protocol (#3613 P3)', () => {
     expect(parseControlMessage(JSON.stringify({ v: 1, type: 'ended', id: 's1', code: 'closed' }))).toMatchObject({ ok: true });
     for (const bad of [
       { v: 1, type: 'subscribe' },
+      { v: 1, type: 'subscribe', id: 's1', snapshotVersions: null },
+      { v: 1, type: 'subscribe', id: 's1', snapshotVersions: { min: 3, max: 2 } },
       { v: 1, type: 'event', id: 's1', frame: 'text' },
       { v: 1, type: 'event', id: 's1', frame: { payload: {} } },
       { v: 1, type: 'event', id: 's1', frame: [] },

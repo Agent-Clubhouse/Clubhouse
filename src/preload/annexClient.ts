@@ -1,4 +1,6 @@
-import type { RemoteFileRequest, RemoteFileResults } from '../shared/annex-files';
+import type { AgentRuntimeInfo, AgentRuntimeSwitchResult, RuntimeMode } from '../shared/agent-runtime-switch';
+import type { RemoteMarketplaceCatalog, RemoteMarketplaceIntent, RemoteMarketplaceOperation } from '../shared/annex-marketplace';
+import type { RemoteAppSettings, RemoteAppSettingsPatch } from '../shared/remote-app-settings';
 import type { SelectedDispatcherDetails, SelectedDispatcherPageQuery } from '../shared/selected-dispatcher-details';
 import type { RemoteDetailsQuery } from '../shared/remote-details-query';
 import { ipcRenderer } from 'electron';
@@ -9,9 +11,30 @@ import { IPC } from '../shared/ipc-channels';
 import type { GroupProjectRolesView } from '../shared/group-project-types';
 import type { ControllerChatQuery, ControllerChatPage, ControllerChatSessions, ControllerReadResult } from '../shared/controller-chat';
 import type { PermissionResolveOutcome } from '../shared/permission-types';
+import type { RemoteActionIntent, RemoteActionReceipt, RemoteActionsCatalog, RemoteActionHistory, RemoteActionAdmission } from '../shared/remote-actions';
+import type { RemoteHelperSettings, HelperSettingsAdmission, HelperSettingsIntent, HelperSettingsReceipt } from '../shared/remote-helper-settings';
+
+import type { HostAvailability, HostAvailabilityChange, HostAvailabilityResult, HostAvailabilityTarget } from '../shared/host-availability';
+import type { RemoteFileRequest, RemoteFileResults } from '../shared/annex-files';
 
 export const annexClient = {
   annexClient: {
+  projectManagement: (machine: string, operation: import('../shared/remote-project-management').ProjectManagementOperation, input: Record<string, unknown>): Promise<import('../shared/remote-project-management').ProjectManagementResult> =>
+    ipcRenderer.invoke(IPC.ANNEX_CLIENT.PROJECT_MANAGEMENT, machine, operation, input),
+  helperSettings: (host: string): Promise<RemoteHelperSettings> => ipcRenderer.invoke(IPC.ANNEX_CLIENT.HUMAN_HELPER_SETTINGS, host, 'read'),
+  helperSettingsAdmission: (host: string): Promise<HelperSettingsAdmission> => ipcRenderer.invoke(IPC.ANNEX_CLIENT.HUMAN_HELPER_SETTINGS, host, 'admission'),
+  helperSettingsSubmit: (host: string, intent: HelperSettingsIntent): Promise<HelperSettingsReceipt> => ipcRenderer.invoke(IPC.ANNEX_CLIENT.HUMAN_HELPER_SETTINGS, host, 'submit', intent),
+  helperSettingsOutcome: (host: string, operation: string): Promise<HelperSettingsReceipt> => ipcRenderer.invoke(IPC.ANNEX_CLIENT.HUMAN_HELPER_SETTINGS, host, 'status', operation),
+  actionsCatalog: (host: string): Promise<RemoteActionsCatalog> => ipcRenderer.invoke(IPC.ANNEX_CLIENT.HUMAN_ACTIONS, host, 'catalog'),
+  actionsAdmission: (host: string): Promise<RemoteActionAdmission> => ipcRenderer.invoke(IPC.ANNEX_CLIENT.HUMAN_ACTIONS, host, 'admission'),
+  actionsHistory: (host: string, id: string): Promise<RemoteActionHistory> => ipcRenderer.invoke(IPC.ANNEX_CLIENT.HUMAN_ACTIONS, host, 'history', id),
+  actionsSubmit: (host: string, intent: RemoteActionIntent): Promise<RemoteActionReceipt> => ipcRenderer.invoke(IPC.ANNEX_CLIENT.HUMAN_ACTIONS, host, 'submit', intent),
+  actionsOutcome: (host: string, operation: string): Promise<RemoteActionReceipt> => ipcRenderer.invoke(IPC.ANNEX_CLIENT.HUMAN_ACTIONS, host, 'status', operation),
+  marketplaceCatalog: (host: string): Promise<RemoteMarketplaceCatalog> => ipcRenderer.invoke(IPC.ANNEX_CLIENT.MARKETPLACE, host, 'catalog'),
+  marketplaceSubmit: (host: string, intent: RemoteMarketplaceIntent): Promise<RemoteMarketplaceOperation> => ipcRenderer.invoke(IPC.ANNEX_CLIENT.MARKETPLACE, host, 'submit', intent),
+  marketplaceStatus: (host: string, operation: string): Promise<RemoteMarketplaceOperation> => ipcRenderer.invoke(IPC.ANNEX_CLIENT.MARKETPLACE, host, 'status', operation),
+  getAppSettings: (fingerprint: string): Promise<RemoteAppSettings> => ipcRenderer.invoke(IPC.ANNEX_CLIENT.GET_APP_SETTINGS, fingerprint),
+  patchAppSettings: (fingerprint: string, patch: RemoteAppSettingsPatch): Promise<RemoteAppSettings> => ipcRenderer.invoke(IPC.ANNEX_CLIENT.PATCH_APP_SETTINGS, fingerprint, patch),
   getSatellites: () =>
     ipcRenderer.invoke(IPC.ANNEX_CLIENT.GET_SATELLITES),
   connect: (fingerprint: string, bearerToken?: string) =>
@@ -43,8 +66,12 @@ export const annexClient = {
     ipcRenderer.invoke(IPC.ANNEX_CLIENT.FILE_TREE, satelliteId, projectId, options),
   fileRead: (satelliteId: string, projectId: string, path: string): Promise<string> =>
     ipcRenderer.invoke(IPC.ANNEX_CLIENT.FILE_READ, satelliteId, projectId, path),
-  ptySpawnShell: (satelliteId: string, sessionId: string, projectId: string): Promise<void> =>
-    ipcRenderer.invoke(IPC.ANNEX_CLIENT.PTY_SPAWN_SHELL, satelliteId, sessionId, projectId),
+  ptySpawnShell: (satelliteId: string, sessionId: string, projectId: string, agentId?: string): Promise<void> =>
+    ipcRenderer.invoke(IPC.ANNEX_CLIENT.PTY_SPAWN_SHELL, satelliteId, sessionId, projectId, agentId),
+  ptyCloseShell: (satelliteId: string, sessionId: string): Promise<void> =>
+    ipcRenderer.invoke(IPC.ANNEX_CLIENT.PTY_CLOSE_SHELL, satelliteId, sessionId),
+  ptyReattachShell: (satelliteId: string, sessionId: string): Promise<unknown> =>
+    ipcRenderer.invoke(IPC.ANNEX_CLIENT.PTY_REATTACH_SHELL, satelliteId, sessionId),
   clipboardImage: (satelliteId: string, agentId: string, base64: string, mimeType: string): Promise<void> =>
     ipcRenderer.invoke(IPC.ANNEX_CLIENT.CLIPBOARD_IMAGE, satelliteId, agentId, base64, mimeType),
   /** A page of a satellite chat agent's transcript and state (#2390). */
@@ -64,10 +91,22 @@ export const annexClient = {
   chatPage: (satelliteId: string, agentId: string, opts?: { beforeSeq?: number; limit?: number }): Promise<unknown> =>
     ipcRenderer.invoke(IPC.ANNEX_CLIENT.CHAT_PAGE, satelliteId, agentId, opts ?? {}),
   /** Sends a chat command (chat.send, chat.permission, …) for a satellite's agent; answers its receipt (#2390). */
+  mobileRead: (satelliteId: string, resource: 'agent-settings' | 'create-options' | 'dispatcher-settings' | 'helper-routing', id?: string) =>
+    ipcRenderer.invoke(IPC.ANNEX_CLIENT.MOBILE_READ, satelliteId, resource, id),
+  chatAnswer: (satelliteId: string, command: Record<string, unknown>): Promise<unknown> =>
+    ipcRenderer.invoke(IPC.ANNEX_CLIENT.CHAT_ANSWER, satelliteId, command),
+  helperAnswer: (satelliteId: string, requestId: string, answer: 'approve' | 'decline', force?: boolean): Promise<unknown> =>
+    ipcRenderer.invoke(IPC.ANNEX_CLIENT.HELPER_ANSWER, satelliteId, requestId, answer, force),
+  runtimeInfo: (satelliteId: string, agentId: string): Promise<AgentRuntimeInfo> =>
+    ipcRenderer.invoke(IPC.ANNEX_CLIENT.RUNTIME_INFO, satelliteId, agentId),
+  runtimeSwitch: (satelliteId: string, agentId: string, mode: RuntimeMode, expectedRuntime?: RuntimeMode): Promise<AgentRuntimeSwitchResult> =>
+    ipcRenderer.invoke(IPC.ANNEX_CLIENT.RUNTIME_SWITCH, satelliteId, agentId, mode, expectedRuntime),
   chatCommand: (satelliteId: string, command: Record<string, unknown>): Promise<unknown> =>
     ipcRenderer.invoke(IPC.ANNEX_CLIENT.CHAT_COMMAND, satelliteId, command),
   respondPermission: (satelliteId: string, agentId: string, requestId: string, decision: 'allow' | 'deny'): Promise<PermissionResolveOutcome> =>
     ipcRenderer.invoke(IPC.ANNEX_CLIENT.RESPOND_PERMISSION, satelliteId, agentId, requestId, decision),
+  operationReceipt: (satelliteId: string, id: string): Promise<unknown> =>
+    ipcRenderer.invoke(IPC.ANNEX_CLIENT.OPERATION_RECEIPT, satelliteId, id),
   gitOperation: (satelliteId: string, projectId: string, params: { operation: string; [key: string]: unknown }): Promise<unknown> =>
     ipcRenderer.invoke(IPC.ANNEX_CLIENT.GIT_OPERATION, satelliteId, projectId, params),
   sessionList: (satelliteId: string, agentId: string, projectId: string, orchestrator?: string): Promise<unknown> =>
@@ -151,5 +190,10 @@ export const annexClient = {
     ipcRenderer.on(IPC.ANNEX_CLIENT.SATELLITE_EVENT, listener);
     return () => { ipcRenderer.removeListener(IPC.ANNEX_CLIENT.SATELLITE_EVENT, listener); };
   },
+  hostAvailability: (target: HostAvailabilityTarget): Promise<HostAvailability> => ipcRenderer.invoke(IPC.ANNEX_CLIENT.HOST_AVAILABILITY, target),
+  changeHostAvailability: (target: HostAvailabilityTarget, change: HostAvailabilityChange): Promise<HostAvailabilityResult> => ipcRenderer.invoke(IPC.ANNEX_CLIENT.HOST_AVAILABILITY, target, change),
+
+  startupStatus: (fingerprint: string): Promise<import('../shared/startup-status').StartupStatus> =>
+    ipcRenderer.invoke(IPC.ANNEX_CLIENT.STARTUP_STATUS, fingerprint),
   },
 };

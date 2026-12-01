@@ -1,8 +1,12 @@
-import type { RemoteFileRequest } from '../../shared/annex-files';
+import type { RuntimeMode } from '../../shared/agent-runtime-switch';
+import type { RemoteMarketplaceIntent } from '../../shared/annex-marketplace';
+import { parseRemoteAppSettingsPatch } from '../../shared/remote-app-settings';
+import { requestRemoteReorder } from '../services/remote-reorder-commands';
+import { requestRemoteShell } from '../services/remote-shell-commands';
 /**
  * IPC handlers for the Annex V2 client (controller side).
  */
-import { ipcMain } from 'electron';
+import { ipcMain, BrowserWindow } from 'electron';
 import { IPC } from '../../shared/ipc-channels';
 import * as annexClient from '../services/annex-client';
 import * as annexServer from '../services/annex-server';
@@ -10,6 +14,11 @@ import * as annexPeers from '../services/annex-peers';
 import { broadcastToAllWindows } from '../util/ipc-broadcast';
 import { withValidatedArgs, stringArg, numberArg, objectArg, arrayArg, booleanArg, digestSinceArg } from './validation';
 import type { DigestSince } from '../../shared/group-project-types';
+import { parseHostAvailabilityTarget, parseHostAvailabilityChange } from '../../shared/host-availability';
+import { withSettingsSurface } from '../services/settings-audit';
+import type { RemoteActionIntent } from '../../shared/remote-actions';
+import type { HelperSettingsIntent } from '../../shared/remote-helper-settings';
+import type { RemoteFileRequest } from '../../shared/annex-files';
 
 /**
  * After this machine pairs with a peer as its satellite, or forgets it, that peer
@@ -21,7 +30,28 @@ function noLongerController(fingerprint: string | undefined): void {
   broadcastToAllWindows(IPC.ANNEX.PEERS_CHANGED, annexPeers.listPeersForDisplay());
 }
 
+function sendChecked(satelliteId: string, message: Record<string, unknown>): void {
+  const result = annexClient.sendToSatellite(satelliteId, message);
+  if (!result.sent) throw new Error(`Could not send to the other computer: ${result.error || 'connection unavailable'}. Reconnect and try again.`);
+}
+
 export function registerAnnexClientHandlers(): void {
+  ipcMain.handle(IPC.ANNEX_CLIENT.PROJECT_MANAGEMENT, withValidatedArgs([stringArg(), stringArg(), objectArg()], (_event, machine, operation, input) => {
+    if (!['add', 'preview', 'close', 'settings', 'update', 'defaults', 'save-defaults', 'reset-preview', 'reset', 'imports', 'cancel-import'].includes(operation)) throw new Error('Unknown project operation');
+    return annexClient.requestProjectManagement(machine, operation as import('../../shared/remote-project-management').ProjectManagementOperation, input as Record<string, unknown>);
+  }));
+  ipcMain.handle(IPC.ANNEX_CLIENT.GET_APP_SETTINGS, withValidatedArgs([stringArg()], (_event, fingerprint) => annexClient.requestAppSettings(fingerprint)));
+  ipcMain.handle(IPC.ANNEX_CLIENT.PATCH_APP_SETTINGS, withValidatedArgs([stringArg(), objectArg()], async (event, fingerprint, input) => {
+    if (!BrowserWindow.fromWebContents(event.sender) || !event.senderFrame || event.senderFrame !== event.sender.mainFrame) throw new Error('App settings require a local Clubhouse window.');
+    const patch = parseRemoteAppSettingsPatch(input);
+    if (!patch) throw new Error('Invalid app settings patch.');
+    const controller = new AbortController();
+    const retired = () => controller.abort();
+    event.sender.once('destroyed', retired);
+    try { return await annexClient.requestAppSettings(fingerprint, patch, controller.signal); }
+    finally { event.sender.off('destroyed', retired); }
+  }));
+
   // A saved loopback address on a port Annex listens on now reaches this machine (#3608).
   annexClient.setOwnListenerPortsProvider(annexServer.liveListenerPorts);
   ipcMain.handle(IPC.ANNEX_CLIENT.GET_SATELLITES, () => {
@@ -121,11 +151,10 @@ export function registerAnnexClientHandlers(): void {
   // Proxy IPC: spawn agent on a satellite
   ipcMain.handle(IPC.ANNEX_CLIENT.AGENT_SPAWN, withValidatedArgs(
     [stringArg(), objectArg()],
-    (_event, satelliteId, params) => {
-      return annexClient.sendToSatellite(satelliteId, {
-        type: 'agent:spawn',
-        payload: params,
-      });
+    async (_event, satelliteId, params) => {
+      const result = await annexClient.sendLifecycleCommand(satelliteId, { ...params, type: 'agent.spawn' }) as { agentId?: string };
+      if (!result?.agentId) throw new Error('The host did not return the spawned agent. Check it before retrying.');
+      return result.agentId;
     },
   ));
 
@@ -133,10 +162,7 @@ export function registerAnnexClientHandlers(): void {
   ipcMain.handle(IPC.ANNEX_CLIENT.AGENT_KILL, withValidatedArgs(
     [stringArg(), stringArg()],
     (_event, satelliteId, agentId) => {
-      return annexClient.sendToSatellite(satelliteId, {
-        type: 'agent:kill',
-        payload: { agentId },
-      });
+      return annexClient.sendLifecycleCommand(satelliteId, { type: 'agent.stop', agentId, waitForStopped: true });
     },
   ));
 
@@ -144,10 +170,8 @@ export function registerAnnexClientHandlers(): void {
   ipcMain.handle(IPC.ANNEX_CLIENT.AGENT_WAKE, withValidatedArgs(
     [stringArg(), stringArg(), objectArg({ optional: true })],
     (_event, satelliteId, agentId, options) => {
-      return annexClient.sendToSatellite(satelliteId, {
-        type: 'agent:wake',
-        payload: { agentId, ...options },
-      });
+      const wake = options as { resume?: boolean; mission?: string } | undefined;
+      return annexClient.sendLifecycleCommand(satelliteId, { type: 'agent.start', agentId, resume: wake?.resume, message: wake?.mission });
     },
   ));
 
@@ -209,6 +233,32 @@ export function registerAnnexClientHandlers(): void {
       ...(typeof (opts as { limit?: unknown } | undefined)?.limit === 'number' && { limit: (opts as { limit: number }).limit }),
     }),
   ));
+  ipcMain.handle(IPC.ANNEX_CLIENT.MOBILE_READ, withValidatedArgs(
+    [stringArg(), stringArg(), stringArg({ optional: true })],
+    (_event, satelliteId, resource, id) => annexClient.requestMobileRead(satelliteId, resource, id),
+  ));
+  ipcMain.handle(IPC.ANNEX_CLIENT.CHAT_ANSWER, withValidatedArgs(
+    [stringArg(), objectArg()],
+    (_event, satelliteId, command) => annexClient.answerRemoteChatInteraction(satelliteId, command as Record<string, unknown>),
+  ));
+  ipcMain.handle(IPC.ANNEX_CLIENT.HELPER_ANSWER, withValidatedArgs(
+    [stringArg(), stringArg(), stringArg(), booleanArg({ optional: true })],
+    (_event, satelliteId, requestId, answer, force) => {
+      if (answer !== 'approve' && answer !== 'decline') throw new Error('Unsupported helper answer');
+      return annexClient.answerRemoteHelperRequest(satelliteId, requestId, answer, force);
+    },
+  ));
+  ipcMain.handle(IPC.ANNEX_CLIENT.RUNTIME_INFO, withValidatedArgs(
+    [stringArg(), stringArg()],
+    (_event, satelliteId, agentId) => annexClient.requestRuntimeInfo(satelliteId, agentId),
+  ));
+  ipcMain.handle(IPC.ANNEX_CLIENT.RUNTIME_SWITCH, withValidatedArgs(
+    [stringArg(), stringArg(), stringArg(), stringArg({ optional: true })],
+    (_event, satelliteId, agentId, mode, expectedRuntime) => {
+      if (mode !== 'chat' && mode !== 'terminal' || expectedRuntime !== undefined && expectedRuntime !== 'chat' && expectedRuntime !== 'terminal') throw new Error('Invalid runtime');
+      return annexClient.requestRuntimeSwitch(satelliteId, agentId, mode as RuntimeMode, expectedRuntime as RuntimeMode | undefined);
+    },
+  ));
   ipcMain.handle(IPC.ANNEX_CLIENT.CHAT_COMMAND, withValidatedArgs(
     [stringArg(), objectArg()],
     (_event, satelliteId, command) => annexClient.sendChatCommand(satelliteId, command as Record<string, unknown>),
@@ -240,6 +290,44 @@ export function registerAnnexClientHandlers(): void {
     (_event, satelliteId, projectId, request) => annexClient.requestFileOperation(satelliteId, projectId, request),
   ));
 
+  ipcMain.handle(IPC.ANNEX_CLIENT.HUMAN_ACTIONS, async (event, host: string, action: string, value?: unknown) => {
+    if (!BrowserWindow.fromWebContents(event.sender) || !event.senderFrame || event.senderFrame !== event.sender.mainFrame) throw new Error('actions_human_window_required');
+    stringArg({ minLength: 1, maxLength: 256 })(host, 'host');
+    if (action === 'catalog') return annexClient.requestActionsCatalog(host);
+    if (action === 'admission') return annexClient.requestActionsAdmission(host);
+    if (action === 'history' || action === 'status') {
+      stringArg({ minLength: 1, maxLength: 200 })(value, 'id');
+      return action === 'history' ? annexClient.requestActionsHistory(host, value as string) : annexClient.requestActionsOutcome(host, value as string);
+    }
+    if (action === 'submit') {
+      objectArg<RemoteActionIntent>()(value, 'intent');
+      return annexClient.submitActionsIntent(host, value as RemoteActionIntent);
+    }
+    throw new Error('invalid_actions_request');
+  });
+
+  ipcMain.handle(IPC.ANNEX_CLIENT.MARKETPLACE, async (event, host: string, action: string, value?: unknown) => {
+    if (!BrowserWindow.fromWebContents(event.sender) || !event.senderFrame || event.senderFrame !== event.sender.mainFrame) throw new Error('marketplace_local_human_surface_required');
+    stringArg({ maxLength: 256 })(host, 'host');
+    if (action === 'catalog') return annexClient.requestMarketplaceCatalog(host);
+    if (action === 'status') { stringArg({ maxLength: 80 })(value, 'operation'); return annexClient.requestMarketplaceStatus(host, value as string); }
+    if (action === 'submit') {
+      objectArg<RemoteMarketplaceIntent>()(value, 'intent');
+      return annexClient.requestMarketplaceSubmit(host, value as RemoteMarketplaceIntent);
+    }
+    throw new Error('invalid_marketplace_action');
+  });
+
+  ipcMain.handle(IPC.ANNEX_CLIENT.HUMAN_HELPER_SETTINGS, async (event, host: string, action: string, value?: unknown) => {
+    if (!BrowserWindow.fromWebContents(event.sender) || !event.senderFrame || event.senderFrame !== event.sender.mainFrame) throw new Error('helper_settings_human_window_required');
+    stringArg({ minLength: 1, maxLength: 256 })(host, 'host');
+    if (action === 'read') return annexClient.requestHelperSettings(host);
+    if (action === 'admission') return annexClient.requestHelperSettingsAdmission(host);
+    if (action === 'status') { stringArg({ minLength: 1, maxLength: 200 })(value, 'operation'); return annexClient.requestHelperSettingsOutcome(host, value as string); }
+    if (action === 'submit') { objectArg<HelperSettingsIntent>()(value, 'intent'); return annexClient.submitHelperSettingsIntent(host, value as HelperSettingsIntent); }
+    throw new Error('invalid_helper_settings_request');
+  });
+
   // File system proxy: read file tree from satellite
   ipcMain.handle(IPC.ANNEX_CLIENT.FILE_TREE, withValidatedArgs(
     [stringArg(), stringArg(), objectArg({ optional: true })],
@@ -269,16 +357,31 @@ export function registerAnnexClientHandlers(): void {
 
   // PTY proxy: spawn a shell on a satellite
   ipcMain.handle(IPC.ANNEX_CLIENT.PTY_SPAWN_SHELL, withValidatedArgs(
-    [stringArg(), stringArg(), stringArg()],
-    (_event, satelliteId, sessionId, projectId) => {
-      return annexClient.sendToSatellite(satelliteId, {
-        type: 'pty:spawn-shell',
-        payload: { sessionId, projectId },
-      });
+    [stringArg(), stringArg(), stringArg(), stringArg({ optional: true })],
+    async (_event, satelliteId, sessionId, projectId, agentId) => {
+      try {
+        await requestRemoteShell(satelliteId, 'pty:reattach-shell', { sessionId }, annexClient.sendToSatellite);
+      } catch (error) {
+        if ((error as { code?: string }).code !== 'session_not_found') throw error;
+        await requestRemoteShell(satelliteId, 'pty:spawn-shell', { sessionId, projectId, ...(agentId && { agentId }) }, annexClient.sendToSatellite);
+      }
     },
+  ));
+  ipcMain.handle(IPC.ANNEX_CLIENT.PTY_CLOSE_SHELL, withValidatedArgs(
+    [stringArg(), stringArg()],
+    async (_event, satelliteId, sessionId) => { await requestRemoteShell(satelliteId, 'pty:close', { sessionId }, annexClient.sendToSatellite); },
+  ));
+  ipcMain.handle(IPC.ANNEX_CLIENT.PTY_REATTACH_SHELL, withValidatedArgs(
+    [stringArg(), stringArg()],
+    (_event, satelliteId, sessionId) => requestRemoteShell(satelliteId, 'pty:reattach-shell', { sessionId }, annexClient.sendToSatellite),
   ));
 
   // Git proxy: execute git operation on satellite
+  ipcMain.handle(IPC.ANNEX_CLIENT.OPERATION_RECEIPT, withValidatedArgs(
+    [stringArg(), stringArg()],
+    (_event, satelliteId, id) => annexClient.requestOperationReceipt(satelliteId, id),
+  ));
+
   ipcMain.handle(IPC.ANNEX_CLIENT.GIT_OPERATION, withValidatedArgs(
     [stringArg(), stringArg(), objectArg()],
     async (_event, satelliteId, projectId, params) => {
@@ -342,10 +445,7 @@ export function registerAnnexClientHandlers(): void {
   ipcMain.handle(IPC.ANNEX_CLIENT.AGENT_REORDER, withValidatedArgs(
     [stringArg(), stringArg(), arrayArg(stringArg())],
     (_event, satelliteId, projectId, orderedIds) => {
-      return annexClient.sendToSatellite(satelliteId, {
-        type: 'agent:reorder',
-        payload: { projectId, orderedIds },
-      });
+      return requestRemoteReorder(satelliteId, projectId, orderedIds, annexClient.sendToSatellite);
     },
   ));
 
@@ -353,7 +453,7 @@ export function registerAnnexClientHandlers(): void {
   ipcMain.handle(IPC.ANNEX_CLIENT.CANVAS_MUTATION, withValidatedArgs(
     [stringArg(), stringArg(), stringArg(), stringArg(), objectArg()],
     (_event, satelliteId, projectId, canvasId, scope, mutation) => {
-      return annexClient.sendToSatellite(satelliteId, {
+      return sendChecked(satelliteId, {
         type: 'canvas:mutation',
         payload: { projectId, canvasId, scope, mutation },
       });
@@ -471,4 +571,42 @@ export function registerAnnexClientHandlers(): void {
       return annexClient.requestGroupProjectSetRole(satelliteId, groupProjectId, agentId, role, mode);
     },
   ));
+  ipcMain.handle(IPC.ANNEX_CLIENT.HOST_AVAILABILITY, async (event, rawTarget: unknown, rawChange?: unknown) => {
+    const frame = event.senderFrame;
+    const controller = new AbortController();
+    const retired = () => controller.abort();
+    const current = () => {
+      if (controller.signal.aborted || !BrowserWindow.fromWebContents(event.sender) || !frame || frame !== event.sender.mainFrame) throw new Error('availability_human_window_required');
+    };
+    current();
+    const target = parseHostAvailabilityTarget(rawTarget);
+    const change = rawChange === undefined ? undefined : parseHostAvailabilityChange(rawChange);
+    if (!target || change === null) throw new Error('invalid_availability_change');
+    event.sender.once('destroyed', retired);
+    try {
+      if (target.kind === 'remote') return change ? await annexClient.patchHostAvailability(target.fingerprint, change, controller.signal)
+        : await annexClient.requestHostAvailability(target.fingerprint, controller.signal);
+      const host = await import('../services/host-availability-host');
+      current();
+      if (change) return await withSettingsSurface('ui', undefined, () => host.changeHostAvailability(change, current));
+      const result = host.hostAvailability.read(); current(); return result;
+    } finally { event.sender.off('destroyed', retired); }
+  });
+
+  ipcMain.handle(IPC.ANNEX_CLIENT.STARTUP_STATUS, async (event, fingerprint: unknown) => {
+    if (typeof fingerprint !== 'string' || !fingerprint || fingerprint.length > 256) throw new Error('invalid_startup_target');
+    const frame = event.senderFrame, controller = new AbortController();
+    const current = () => {
+      if (controller.signal.aborted || !BrowserWindow.fromWebContents(event.sender) || !frame || frame !== event.sender.mainFrame) throw new Error('startup_human_window_required');
+    };
+    current();
+    const retired = () => controller.abort();
+    event.sender.once('destroyed', retired);
+    try {
+      const { probeStartupStatus } = await import('../services/annex-startup-probe');
+      current();
+      const result = await probeStartupStatus(fingerprint, current, controller.signal);
+      current(); return result;
+    } finally { event.sender.off('destroyed', retired); }
+  });
 }

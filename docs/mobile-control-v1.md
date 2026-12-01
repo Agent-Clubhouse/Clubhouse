@@ -1731,3 +1731,44 @@ Older phones ignore the optional capability, field and event.
 The canonical `test/fixtures/annex-mobile/project-links.json` includes an accepted
 link, its snapshot value, a Keep separate removal, a manual link and an unlink
 change. The fixture uses qualified references even when only one desktop answers.
+
+### Project management over authenticated REST (#4010)
+
+`capabilities.projectManagement` advertises additive version-1 routes. These use the same pinned controller/member HTTP authorization, direct or reverse, without changing Annex or MobileCommand versions or the desktop command allowlist.
+
+| Method | Route | Body |
+| --- | --- | --- |
+| POST | `/api/v1/mobile/projects/add` | `path`, optional `displayName`, `operationId` |
+| GET | `/api/v1/mobile/projects/{projectId}/close-preview` | none |
+| POST | `/api/v1/mobile/projects/{projectId}/close` | `operationId`, optional `force` |
+| GET | `/api/v1/mobile/projects/{projectId}/settings` | none |
+| POST | `/api/v1/mobile/projects/{projectId}/settings` | `operationId`, changed `displayName`, `color`, `icon`, `orchestrator` |
+
+The same capability also advertises package M maintenance routes:
+
+| Method | Route | Body |
+| --- | --- | --- |
+| GET | `/api/v1/mobile/projects/{projectId}/defaults` | none |
+| POST | `/api/v1/mobile/projects/{projectId}/defaults` | `operationId`, changed `patch` |
+| GET | `/api/v1/mobile/projects/{projectId}/reset-preview` | none |
+| POST | `/api/v1/mobile/projects/{projectId}/reset` | `operationId`, exact `confirmName`, `expectedDigest` from preview |
+| GET | `/api/v1/mobile/projects/imports` | none |
+| POST | `/api/v1/mobile/projects/imports/cancel` | `operationId`, exact `importId` and `destination` |
+
+The defaults patch accepts environment `agentDefaults` (`sourceControlProvider`, `commandPrefix`, `helperAuto`), `defaultMcps` from the host catalog, `acknowledgeCatalog`, or a separate `removeWrapper` operation. Legacy and plugin-owned defaults are preserved. Reset permanently deletes `.clubhouse` using the local reset routine, then removes the project registration; the host binds approval to a bounded display list and full filesystem metadata digest. A changed digest refuses the reset and requires a fresh preview. Import listing exposes the existing host receipts and progress. Cancellation requests preserve files and registrations; `cancellation_requested` means read progress for the final outcome, not that the import has already stopped. See `test/fixtures/annex-mobile/project-maintenance-v1.json`.
+
+An operation ID is a caller-chosen stable alphanumeric/underscore/hyphen identifier, at most 100 characters. Retry the identical request after approval; the host binds consent to the authenticated device, exact request, preview and current grants. A changed preview requires review again. Completed receipts are retained in memory for up to 24 hours (bounded to 1,000); reconnect/restart never authorizes an automatic write retry.
+
+Responses name `computer` and report `completed`, `needs_approval`, `queued`, `refused` or `indeterminate`. HTTP 202 means awaiting human approval, not completion. Only existing human `grant.answer` clicks answer these requests. The receiver's project grants remain authoritative; force always requires the displayed risk warning. Closing uses registration removal only, leaves files and agents untouched, and refuses running agents. Settings cover project name, color, icon and CLI only; `icon` is a PNG/JPEG/WebP data URL or null to clear, and `orchestrator: null` restores the default.
+
+On a host with no registered project and the Dispatcher off, the review is queued but has no Needs you placement until app-owned placement lands (#3990). The request remains stored and is never answered implicitly. A host missing these routes returns 404/405; desktop clients show “not available on <computer> (older version)”. See `test/fixtures/annex-mobile/project-management-v1.json` for Go response examples.
+
+### Complete review and helper follow-ups (#3990)
+
+Grant rows carry the host's complete `importReview`, `agentReview` and any additional `details`. Desktop UIs reuse the local review components. Rows that exceed the review limit carry `reviewUnavailable` and no offered answers. Reviewed answers use the existing `reviewedDigest`; a changed review, expiry or second answer is refused. Agents, MCP tools, Dispatchers and messages cannot answer.
+
+`grantRequests.reviewFeatures` advertises `delete-review-mode`, a **viewer** capability. A capable client offers it as `approvalFeatures=delete-review-mode` on `/ws` and sends `x-clubhouse-approval-features: delete-review-mode` on answer requests. Reverse desktop subscriptions negotiate the same feature in the control hello. Older control parsers receive no unknown header. A save-patch row without this offer is bounded, has `reviewUnavailableReason: "newer_client"`, and offers no answers; the host refuses answers with `review_unavailable`. Plain delete rows are unchanged. Explicit item `mode: "delete"` normalizes to absent for legacy canonical bytes. `mode: "save-patch"` is included and is valid only for `worktree: "delete"` under host operation `agent.deleteWithPatch`. Other values, a mode with worktree keep, and save-patch on legacy delete are `invalid_review`. No patch destination enters the review digest. The distinct `delete-save-patch` host executor capability and new operation belong to the patch implementation.
+
+`helperRequests.followUps` advertises `recheck` and `sleep`. Dispose rows offer `followUps: ["recheck"]` when checks failed or `["sleep"]` when the helper is running with readable checks. A human sends `helper.approve` with the current `requestId` and `followUp`. Check again rotates the request ID after fresh checks; Just sleep claims the current request before stopping the helper and keeps its files. Neither action deletes files. See `helper-follow-ups.json` and `reviewed-grant-answers.json` in the mobile fixtures. Phone rendering is in Clubhouse Go; runtime acceptance with two desktops and a phone is deferred.
+
+Recipient-side Ask first uses `authorizeRemoteGrant(input)` in `remote-grant-approval.ts`. Inputs are the authenticated `callerAddress` and `machine`, recipient `{agentId, projectPath}` (or both `__app__`), `action`, host-resolved concrete `target`, `toolName`, exact `args`, review `details`, and `assertAuthorized()`. An optional `requestId` identifies an exact retry. It returns `allow`, `needs_approval` with request ID/expiry, or `refused` with code/reason immediately, without awaiting a human. Callers keep the exact operation pending and retry after the ordinary human answer. Existing host grants stay authoritative and one-shot approvals retain their exact context. RemoteCreateRequest carries an author set by main: person only at the human IPC boundary, or agent with its caller address at the MCP boundary. A person's request uses the normal host create path without extra consent. An agent request uses the destination host's grants and ordinary Ask first through authorizeRemoteGrant. An older request with no author retains the host approval, including when the Dispatcher is off. Pending quotas are per authenticated caller, separately from app-owned UI placement.

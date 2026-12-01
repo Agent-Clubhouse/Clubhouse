@@ -28,7 +28,7 @@ import { resolveArgTargets, resolveGroupProjectArgs, type ArgTargets } from './a
 import { recordGrantDecision } from '../grant-telemetry';
 import { recordDispatcherControl } from '../../telemetry/dispatcher-telemetry';
 import { CONNECTION_TOOLS, WAKE_TOOL } from '../../../shared/connection-grants';
-import { localConnectionWakeOn } from '../connection-grants-store';
+import { getConnectionDirection, localConnectionWakeOn } from '../connection-grants-store';
 import { localizeAgentArgs } from './agent-addresses';
 import { forwardAgentCall, remoteMachineOf } from '../annex-agent-calls';
 import { federationDirection } from '../dispatcher-federation-policy';
@@ -42,6 +42,10 @@ export const DISPATCHER_ONLY_MESSAGE = 'Only the Dispatcher can use this tool.';
 import type { McpRefusalReason } from '../../telemetry/agent-signals';
 
 const approvedCall = new AsyncLocalStorage<{ key: string; approval?: ConsumedCallApproval }>();
+
+export function approvedClosePreview(preview: unknown): boolean {
+  return approvedCall.getStore()?.approval?.scope.context.endsWith(JSON.stringify(preview)) === true;
+}
 
 /** Main-only local context, not a durable or forwardable authorization token. */
 export function grantApprovalContext(agentId: string, toolName: string, args: Record<string, unknown>, grant: ToolGrant | undefined, targets: ArgTargets, wire?: GrantCheckWire): string {
@@ -382,6 +386,8 @@ const TOOL_ANNOTATIONS: Partial<Record<'global' | BindingTargetKind, Readonly<Re
     remove_device: INTERNAL_DESTRUCTIVE,
     start_adding_device: INTERNAL_WRITE,
     add_project: INTERNAL_WRITE,
+    close_project: INTERNAL_WRITE,
+    preview_close_project: INTERNAL_READ,
     list_project_links: INTERNAL_READ,
     link_projects: INTERNAL_WRITE,
     unlink_project: INTERNAL_DESTRUCTIVE,
@@ -485,16 +491,21 @@ function remoteDispatcherWireStatus(targetId: string): McpToolResult {
   }) }] };
 }
 
-/**
- * Whether an agent wire offers its sender wake_agent (#3215): the Dispatcher
- * as before, and any other agent only on a connection on this computer whose
- * Wake it switch is on (on for a new connection, #3214). Across machines it stays the
- * Dispatcher's (D232). The call's grant, agent.wake on that agent, is checked
- * after this, so Ask first and Off on the permissions page still apply.
- */
+/** The host-owned direction, with a remote target split into its actual agent and machine. */
+function connectionWakeOn(binding: McpBinding): boolean {
+  const machine = remoteMachineOf(binding.targetId);
+  if (!machine) return localConnectionWakeOn(binding.agentId, binding.targetId);
+  const address = parseAgentAddress(binding.targetId);
+  const direction = getConnectionDirection({ agentId: binding.agentId }, { agentId: address.agentId, machineId: machine });
+  // Existing cross-computer directions express Wake it through disabledTools (D232).
+  // A binding is only a fallback when no saved direction exists; arbitrary wakeOn fields are never authority.
+  return !(direction?.disabledTools ?? binding.disabledTools ?? []).includes(WAKE_TOOL);
+}
+
+/** The same Wake switch offer for local and remote ordinary agents; caller grants are checked separately. */
 function wakeOffered(agentId: string, binding: McpBinding): boolean {
   if (isDispatcherAgent(agentId)) return true;
-  return !remoteMachineOf(binding.targetId) && localConnectionWakeOn(agentId, binding.targetId);
+  return connectionWakeOn(binding);
 }
 
 /**
@@ -746,7 +757,7 @@ export function agentsWiredTo(targetId: string): string[] {
 
 /** Which agent targets are awake, one character per binding: part of the cache key (#2564). */
 function wakeKey(bindings: McpBinding[]): string {
-  return bindings.map((b) => (b.targetKind !== 'agent' ? '-' : agentRegistry.get(b.targetId) ? '1' : '0')).join('');
+  return bindings.map((b) => b.targetKind !== 'agent' ? '-' : `${agentRegistry.get(b.targetId) ? '1' : '0'}${connectionWakeOn(b) ? 'w' : '-'}`).join('');
 }
 
 function templateListable(
@@ -912,7 +923,9 @@ export async function callTool(
   args: Record<string, unknown>,
 ): Promise<McpToolResult> {
   // Before everything else: a caller the gate doesn't know reaches no tool, whatever list the client holds.
-  const access = mcpCallAccess(agentId, agentRegistry.get(agentId)?.projectPath);
+  const originalCaller = agentRegistry.get(agentId);
+  const originalNonce = originalCaller?.nonce;
+  const access = mcpCallAccess(agentId, originalCaller?.projectPath);
   if (access === 'closed') return refuse('caller_unknown', MCP_CALLER_UNKNOWN_MESSAGE);
 
   // Check global tools first (no binding required)
@@ -942,6 +955,12 @@ export async function callTool(
       }
     }
     // An agent named with this machine's address is the bare id from here on; another machine's is refused (#3063).
+    if (['add_project', 'preview_close_project', 'close_project'].includes(toolName) && args.machine !== undefined) {
+      const { resolveRemoteDispatcher } = await import('./tools/remote-dispatcher-tools');
+      const peer = resolveRemoteDispatcher(args.machine);
+      const { machine: _machine, ...remoteArgs } = args;
+      return forwardAgentCall(agentId, peer.address!, peer.label, toolName, remoteArgs);
+    }
     const localized = localizeAgentArgs(globalTool.grant, args);
     if ('message' in localized) return refuse('other_machine', localized.message);
     args = localized.args;
@@ -950,10 +969,20 @@ export async function callTool(
     if ('message' in groups) return refuse('invalid_args', groups.message);
     args = groups.args;
     const targets = await resolveArgTargets(agentId, globalTool.grant, args, groups.targets);
-    const granted = checkToolGrant(agentId, globalTool.grant, args, undefined, targets);
+    let granted = checkToolGrant(agentId, globalTool.grant, args, undefined, targets);
+    let closePreview: Awaited<ReturnType<typeof import('./tools/project-close-tools').previewCloseProject>> | undefined;
+    if (toolName === 'close_project' && (granted.ok === true || granted.reason === 'ask_first')) {
+      const closeTools = await import('./tools/project-close-tools');
+      try { closePreview = await closeTools.previewCloseProject(String(args.projectId)); }
+      catch { return refuse('invalid_args', 'Could not inspect the registered project. Nothing was closed.'); }
+      const closeRefusal = closeTools.closeRefusesAwake(closePreview.agents) ? 'agents_awake'
+        : closeTools.closeRefusesRisk(closePreview.worktrees.some(w => !!(w.uncommittedFiles || w.unpushedCommits || w.inspectionError)), args.force === true) ? 'work_at_risk' : undefined;
+      if (closeRefusal) return { content: [{ type: 'text', text: JSON.stringify(closeRefusal === 'agents_awake' ? closeTools.awakeCloseRefusal(closePreview) : { status: 'refused', reason: closeRefusal, preview: closePreview }) }], isError: true };
+      if (args.force === true && granted.ok) granted = { ok: false, reason: 'ask_first', message: 'Force requires human approval of the warning.', asks: [{ action: 'project.remove', where: 'projects' }] };
+    }
     let approval: ConsumedCallApproval | undefined;
     if (granted.ok === false) {
-      const outcome = await grantRefusal(agentId, toolName, granted, args, grantApprovalContext(agentId, toolName, args, globalTool.grant, targets));
+      const outcome = await grantRefusal(agentId, toolName, granted, args, grantApprovalContext(agentId, toolName, args, globalTool.grant, targets) + (closePreview ? JSON.stringify(closePreview) : ''), closePreview);
       if ('refusal' in outcome) return outcome.refusal;
       approval = outcome.approval;
     }
@@ -1010,8 +1039,7 @@ export async function callTool(
 
   if (isAgentWake(binding, parsed.suffix) && !wakeOffered(agentId, binding)) {
     recordGrantDecision({ agentId, toolName, decision: 'refused', reason: 'no_grant', actions: ['agent.wake'], targetKind: 'connection' });
-    // Across machines wake stays the Dispatcher's (D232): no switch here opens it.
-    return refuse('tool_denied', remoteMachineOf(binding.targetId) ? 'Only the Dispatcher can wake an agent on another computer.' : WAKE_OFF_MESSAGE);
+    return refuse('tool_denied', WAKE_OFF_MESSAGE);
   }
 
   // Checked at call time too: the listing drops these, but a client may have a stale list or know the name.
@@ -1058,9 +1086,11 @@ export async function callTool(
   args = groups.args;
   const targets = await resolveArgTargets(agentId, template.grant, args, groups.targets);
   const granted = checkToolGrant(agentId, template.grant, args, wireOf(binding), targets);
+  let wireApproval: ConsumedCallApproval | undefined;
   if (granted.ok === false) {
     const outcome = await grantRefusal(agentId, toolName, granted, args, grantApprovalContext(agentId, toolName, args, template.grant, targets, wireOf(binding)));
     if ('refusal' in outcome) return outcome.refusal;
+    wireApproval = outcome.approval;
   }
 
   // A wire to an agent on another machine runs there, which checks it again against its own store (#3064).
@@ -1070,6 +1100,21 @@ export async function callTool(
     const controller = address.machine ? (await import('../dispatcher-federation')).remoteFederationController(address.machine) : undefined;
     // Display metadata stays live independently of the binding’s callable key.
     const display = controller?.agentId === address.agentId ? binding.label : binding.targetName || binding.label || 'That agent';
+    if (parsed.suffix === WAKE_TOOL) {
+      const stableArgs = structuredClone(args);
+      const authorize = () => {
+        const current = bindingManager.getBindingsForAgent(agentId).find(b => b.targetKind === 'agent' && b.targetId === binding.targetId);
+        if (current !== binding || agentRegistry.get(agentId) !== originalCaller || originalCaller?.nonce !== originalNonce
+          || mcpCallAccess(agentId, originalCaller?.projectPath) === 'closed'
+          || (template.group && !groupAllows(template.group, agentId)) || current.disabledTools?.includes(WAKE_TOOL)
+          || !wakeOffered(agentId, current)) return false;
+        const check = checkToolGrant(agentId, template.grant, stableArgs, wireOf(current), targets);
+        const context = grantApprovalContext(agentId, toolName, stableArgs, template.grant!, targets, wireOf(current));
+        return approvedCall.run({ key: callKey(agentId, toolName, stableArgs), approval: wireApproval },
+          () => callGrantIsApproved(agentId, toolName, stableArgs, check, context));
+      };
+      return forwardAgentCall(agentId, binding.targetId, display, parsed.suffix, stableArgs, undefined, undefined, authorize);
+    }
     return forwardAgentCall(agentId, binding.targetId, display, parsed.suffix, args);
   }
 
@@ -1103,6 +1148,7 @@ export async function runAgentToolForRemoteCaller(tool: string, targetId: string
 function wireOf(binding: McpBinding): GrantCheckWire {
   return {
     binding,
+    ...(binding.targetKind === 'agent' && remoteMachineOf(binding.targetId) && { wakeOn: connectionWakeOn(binding) }),
     ...(binding.targetKind === 'group-project' && { groupMetadata: groupProjectRegistry.getSync(binding.targetId)?.metadata }),
   };
 }
@@ -1112,9 +1158,11 @@ function wireOf(binding: McpBinding): GrantCheckWire {
  * (#2970). An approval retains the user's original scope; a refusal never
  * says whether the target exists.
  */
-async function grantRefusal(agentId: string, toolName: string, check: Extract<GrantCheck, { ok: false }>, args: Record<string, unknown>, context: string): Promise<{ refusal: McpToolResult } | { approval: ConsumedCallApproval }> {
+async function grantRefusal(agentId: string, toolName: string, check: Extract<GrantCheck, { ok: false }>, args: Record<string, unknown>, context: string, closePreview?: unknown): Promise<{ refusal: McpToolResult } | { approval: ConsumedCallApproval }> {
   if (check.reason === 'ask_first') {
-    const outcome = await askFirst(agentId, toolName, args, check.asks, context);
+    const outcome = closePreview
+      ? await askFirst(agentId, toolName, args, check.asks, context, undefined, `Close this registration only. Agents and files stay untouched; re-adding restores the project. ${args.force === true ? 'WARNING: force allows the work at risk below.' : ''}\n${JSON.stringify(closePreview, null, 2)}`)
+      : await askFirst(agentId, toolName, args, check.asks, context);
     if (outcome.kind === 'approved') return { approval: outcome.approval };
     // Only a new request is recorded: a retry while it waits, or a request that couldn't be placed, isn't an ask.
     if (outcome.created) recordGrantDecision({ agentId, toolName, decision: 'asked', reason: 'ask_first', actions: [...new Set(check.asks.map((a) => a.action))] });

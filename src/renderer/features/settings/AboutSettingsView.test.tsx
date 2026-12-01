@@ -1,3 +1,5 @@
+vi.mock('./RemoteAppSettingsPanel', () => ({ RemoteAppSettingsPanel: () => null }));
+vi.mock('./RemoteStartupStatusPanel', () => ({ RemoteStartupStatusPanel: () => null }));
 import { fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { describe, it, expect, vi, beforeEach } from 'vitest';
 import { AboutSettingsView } from './AboutSettingsView';

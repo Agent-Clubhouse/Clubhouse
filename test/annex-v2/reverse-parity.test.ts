@@ -3,7 +3,7 @@ import * as fs from 'fs';
 import * as os from 'os';
 import * as path from 'path';
 import * as net from 'net';
-import { createHash } from 'crypto';
+import { createHash, randomUUID } from 'crypto';
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import {
   BULLETIN_MESSAGES, BULLETIN_MESSAGE_BYTES, NATIVE_TRANSCRIPT_EVENTS, NATIVE_TRANSCRIPT_EVENT_BYTES, NATIVE_SESSION_ID, SMALL_SESSION_ID,
@@ -15,6 +15,7 @@ import type { GitOperationParams } from '../../src/main/services/annex-client';
 import type { BulletinMessage } from '../../src/shared/group-project-types';
 import { CLIPBOARD_IMAGE_MAX_BASE64, MOBILE_CONTENT_MAX_BYTES } from '../../src/shared/annex-binary-limits';
 import { ControlBulkLane } from '../../src/main/services/annex-control-bulk';
+import type { RemoteFileRequest, RemoteFileChunk, RemoteSaveDisposition, RemoteFileResults } from '../../src/shared/annex-files';
 
 type Status = ReturnType<InventoryPeer['status']>;
 
@@ -34,6 +35,7 @@ describe('full-server audit inventory over one A to B forward', () => {
   const emitOnTarget = (who: 'A' | 'B', event: ChatEventDraft): Promise<number> => who === 'A' ? b.call('emit', event) : a.emit(event);
   const driverOnTarget = (who: 'A' | 'B'): Promise<ReturnType<InventoryPeer['driverState']>> => who === 'A' ? b.call('driverState') : Promise.resolve(a.driverState());
   const chat = (who: 'A' | 'B', command: Record<string, unknown>, commandId?: string) => who === 'A' ? a.chat({ command, commandId }) : b.call('chat', { command, commandId });
+  const answerChat = (who: 'A' | 'B', command: Record<string, unknown>) => who === 'A' ? a.answerChat({ command }) : b.call('answerChat', { command });
   const page = (who: 'A' | 'B', options?: Parameters<InventoryPeer['page']>[0]) => who === 'A' ? a.page(options) : b.call('page', options);
   const send = (who: 'A' | 'B', type: string, payload: Record<string, unknown>) => who === 'A' ? a.send({ type, payload }) : b.call('send', { type, payload });
   const wire = (who: 'A' | 'B', input: Parameters<InventoryPeer['wire']>[0]): Promise<WireAnswer> => who === 'A' ? a.wire(input) : b.call('wire', input);
@@ -46,6 +48,13 @@ describe('full-server audit inventory over one A to B forward', () => {
       body: JSON.stringify({ ...command, version: 1, epoch: state.epoch, commandId }),
     });
   };
+  const registrationRefusals = async (who: 'A' | 'B') => (await status(who)).logs.flatMap((entry) => {
+    if (!Array.isArray(entry) || entry[0] !== 'core:agent-config' || entry[2] !== 'Cannot verify durable registration for an effect') return [];
+    const details: unknown = entry[3];
+    if (!details || typeof details !== 'object' || !('meta' in details)) return [];
+    const meta: unknown = details.meta;
+    return meta && typeof meta === 'object' && 'reason' in meta && typeof meta.reason === 'string' ? [meta.reason] : [];
+  });
   const expectSatelliteEvent = (who: 'A' | 'B', type: string, payload: unknown) => vi.waitFor(async () => {
     const events = (await status(who)).events.filter(({ payload }) => payload !== null && typeof payload === 'object' && 'type' in payload && payload.type === type);
     expect(events).toEqual(expect.arrayContaining([expect.objectContaining({
@@ -158,20 +167,22 @@ describe('full-server audit inventory over one A to B forward', () => {
       type: 'permission_request', data: { requestId: 'permission', title: 'Run fixture task', options: [{ optionId: 'allow', kind: 'allow_once', label: 'Allow once' }] },
     });
     expect(await page(who)).toMatchObject({ pendingPermissions: [expect.objectContaining({ data: expect.objectContaining({ requestId: 'permission' }) })] });
-    expect(await chat(who, { type: 'chat.permission', requestId: 'permission', optionId: 'allow' })).toMatchObject({
+    await expect(chat(who, { type: 'chat.permission', requestId: 'permission', optionId: 'allow' })).rejects.toThrow('Unsupported remote command');
+    expect(await answerChat(who, { type: 'chat.permission', requestId: 'permission', optionId: 'allow' })).toMatchObject({
       status: 'completed', result: { answered: true, requestId: 'permission' },
     });
     await emitOnTarget(who, {
       type: 'question', data: { requestId: 'question', questions: [{ id: 'branch', prompt: 'Which branch?', allowFreeText: true }] },
     });
     expect(await page(who)).toMatchObject({ pendingQuestions: [expect.objectContaining({ data: expect.objectContaining({ requestId: 'question' }) })] });
-    expect(await chat(who, { type: 'chat.question', requestId: 'question', answers: { branch: 'fixture' } })).toMatchObject({
+    await expect(chat(who, { type: 'chat.question', requestId: 'question', answers: { branch: 'fixture' } })).rejects.toThrow('Unsupported remote command');
+    expect(await answerChat(who, { type: 'chat.question', requestId: 'question', answers: { branch: 'fixture' } })).toMatchObject({
       status: 'completed', result: { answered: true, requestId: 'question' },
     });
     const actual = await driverOnTarget(who);
     expect(actual.permissions).toEqual(expect.arrayContaining([expect.objectContaining({ requestId: 'permission', optionId: 'allow' })]));
     expect(actual.answers).toEqual(expect.arrayContaining([{ requestId: 'question', answers: { branch: 'fixture' } }]));
-    expect(await chat(who, { type: 'chat.permission', requestId: 'foreign-permission', optionId: 'allow' })).toMatchObject({
+    expect(await answerChat(who, { type: 'chat.permission', requestId: 'foreign-permission', optionId: 'allow' })).toMatchObject({
       status: 'rejected', error: { code: 'pending_request_not_found' },
     });
     await emitOnTarget(who, { type: 'turn_ended', data: { stopReason: 'end_turn' } });
@@ -195,7 +206,7 @@ describe('full-server audit inventory over one A to B forward', () => {
       type: 'permission_request',
       data: { requestId: 'large-permission', title: 'Review complete fixture', rawInput: { content }, options: [{ optionId: 'allow', kind: 'allow_once', label: 'Allow once' }] },
     });
-    expect(await chat(who, { type: 'chat.permission', requestId: 'large-permission', optionId: 'allow' })).toMatchObject({
+    expect(await answerChat(who, { type: 'chat.permission', requestId: 'large-permission', optionId: 'allow' })).toMatchObject({
       status: 'rejected', error: { code: 'incomplete_representation' },
     });
     const peer = target(who);
@@ -209,7 +220,7 @@ describe('full-server audit inventory over one A to B forward', () => {
     expect(full.digest).toMatch(/^sha256:[a-f0-9]{64}$/);
     expect(Buffer.byteLength(full.event.data.rawInput.content)).toBe(Buffer.byteLength(content));
     expect(createHash('sha256').update(full.event.data.rawInput.content).digest('hex')).toBe(createHash('sha256').update(content).digest('hex'));
-    expect(await chat(who, { type: 'chat.permission', requestId: 'large-permission', optionId: 'allow', reviewedDigest: full.digest })).toMatchObject({
+    expect(await answerChat(who, { type: 'chat.permission', requestId: 'large-permission', optionId: 'allow', reviewedDigest: full.digest })).toMatchObject({
       status: 'completed', result: { answered: true },
     });
   });
@@ -245,6 +256,42 @@ describe('full-server audit inventory over one A to B forward', () => {
     expect(tree).toEqual(expect.arrayContaining([expect.objectContaining({ name: 'fixture.txt' })]));
     const file = who === 'A' ? await a.probe('file') : await b.call('probe', 'file');
     expect(file).toBe(`file:${peer.alias}:é\n`);
+  });
+
+  it.each(['A', 'B'] as const)('R08 %s: typed file paging and staged save use the authenticated production transport', async who => {
+    const route = `/api/v1/projects/${target(who).projectId}/files/operation`;
+    const call = async <T,>(request: RemoteFileRequest): Promise<T> => {
+      const answer = await wire(who, { method: 'POST', path: route, headers: { 'content-type': 'application/json' }, body: JSON.stringify(request) });
+      expect(answer.status).toBe(200);
+      return json(answer) as T;
+    };
+    const file = `transport-save-${who}.txt`;
+    await call({ op: 'write', path: file, content: 'original é\n' });
+    const first = await call<RemoteFileChunk>({ op: 'read', path: file, length: 3 });
+    const rest = await call<RemoteFileChunk>({ op: 'read', path: file, offset: first.length, session: first.session, version: first.version });
+    expect(Buffer.concat([Buffer.from(first.data, 'base64'), Buffer.from(rest.data, 'base64')]).toString('utf8')).toBe('original é\n');
+    expect(rest.eof).toBe(true); expect(rest.version).toBe(first.version);
+    const eligibility = await call<RemoteFileResults['saveCheck']>({ op: 'saveCheck', path: file });
+    if (process.platform !== 'darwin') {
+      expect(eligibility).toMatchObject({ supported: false, reason: 'unsupported_metadata_inspection_on_this_platform' });
+      return;
+    }
+    expect(eligibility.supported).toBe(true);
+    const data = Buffer.from('approved é💛\n'.repeat(50000));
+    const session = randomUUID();
+    await call({ op: 'saveBegin', path: file, session, total: data.length, digest: createHash('sha256').update(data).digest('hex'), version: rest.version, readToken: rest.session });
+    for (let offset = 0; offset < data.length; offset += 262144) await call({ op: 'saveChunk', path: file, session, offset, data: data.subarray(offset, offset + 262144).toString('base64') });
+    const committed = await call<RemoteSaveDisposition>({ op: 'saveCommit', path: file, session });
+    expect(committed.state).toBe('committed');
+    expect(await call({ op: 'saveStatus', path: file, session })).toEqual(committed);
+    expect(await call({ op: 'saveCommit', path: file, session })).toEqual(committed);
+    const chunks: Buffer[] = [];
+    let page: RemoteFileChunk | undefined;
+    do {
+      page = await call<RemoteFileChunk>({ op: 'read', path: file, offset: page ? page.offset + page.length : 0, session: page?.session, version: page?.version });
+      chunks.push(Buffer.from(page.data, 'base64'));
+    } while (!page.eof);
+    expect(Buffer.concat(chunks)).toEqual(data);
   });
 
   describe('R08: uncapped UTF-8 reads preserve multibyte chunk boundaries', () => {
@@ -447,8 +494,13 @@ describe('full-server audit inventory over one A to B forward', () => {
       await expect(write('protect')).rejects.toThrow();
       expect((await host())?.group.description).not.toBe('must be refused');
       await role('lead', 'ask');
-      await expect(write('protect')).rejects.toThrow("can't ask");
+      await expect(write('protect')).resolves.toBeUndefined();
+      expect((await host())?.protectedTopics).not.toContain('agent-grants');
+      const asks = who === 'A' ? await b.call<Awaited<ReturnType<InventoryPeer['networkGrantAsks']>>>('networkGrantAsks') : await a.networkGrantAsks();
+      expect(asks).toContainEqual(expect.objectContaining({ actions: ['group_project.lead'] }));
       await role('lead', 'allow');
+      if (who === 'A') await a.networkFlushWrites(); else await b.call('networkFlushWrites');
+      expect((await host())?.protectedTopics).toContain('agent-grants');
       await expect(write('protect')).resolves.toBeUndefined();
       await role('admin', 'allow');
       expect(await write('update', `host-authorized agent ${who}`)).toMatchObject({ writeOutcome: { status: 'applied' } });
@@ -859,7 +911,9 @@ describe('full-server audit inventory over one A to B forward', () => {
     // Vitest also inverts beforeEach errors; keep the real probe outside that boundary.
     beforeAll(async () => {
       if (who === 'A') await b.call('initializeProject'); else await a.initializeProject();
-      expect((await upload()).status).toBe(200);
+      const initial = await upload();
+      expect(initial.status, initial.status === 200 ? undefined
+        : JSON.stringify({ refusalCodes: await registrationRefusals(who === 'A' ? 'B' : 'A') })).toBe(200);
       const config = who === 'A' ? await b.call('externalConfigEdit') : await a.externalConfigEdit();
       expect(config).toEqual({ cachedBefore: true, unchanged: true, registered: true, running: true });
       expect(await driverOnTarget(who)).toMatchObject({ registered: true, running: true, cached: false });
@@ -975,17 +1029,27 @@ describe('full-server audit inventory over one A to B forward', () => {
       const result = await run;
       return { result, ms: performance.now() - start };
     };
-    const [message, approval, call] = await Promise.all([
+    // Wait for every started operation even when one fails, so teardown cannot
+    // close a PTY while its flood still runs and rejects outside the test.
+    const [messageOutcome, approvalOutcome, callOutcome, floodOutcome] = await Promise.allSettled([
       timed(chat(who, { type: 'chat.send', text: `pressure input ${who}`, delivery: 'prompt' })),
-      timed(chat(who, { type: 'chat.permission', requestId: `pressure-${who}`, optionId: 'allow' })),
+      timed(answerChat(who, { type: 'chat.permission', requestId: `pressure-${who}`, optionId: 'allow' })),
       timed(who === 'A' ? a.agentCall({ tool: 'get_status', args: {} }) : b.call<Awaited<ReturnType<InventoryPeer['agentCall']>>>('agentCall', { tool: 'get_status', args: {} })),
+      flood,
     ]);
+    const value = <T,>(outcome: PromiseSettledResult<T>): T => {
+      if (outcome.status === 'rejected') throw outcome.reason;
+      return outcome.value;
+    };
+    const message = value(messageOutcome);
+    const approval = value(approvalOutcome);
+    const call = value(callOutcome);
+    value(floodOutcome);
     expect(message.result).toMatchObject({ status: 'completed' });
     expect(approval.result).toMatchObject({ status: 'completed', result: { answered: true } });
     expect(call.result.isError).not.toBe(true);
     expect(JSON.parse(call.result.content[0].text)).toMatchObject({ runtime: 'chat', running: true });
     for (const request of [message, approval, call]) expect(request.ms).toBeLessThan(2000);
-    await flood;
     const shell = who === 'A' ? await b.call<ReturnType<InventoryPeer['ptyState']>>('ptyState', sessionId) : a.ptyState(sessionId);
     expect(shell.buffer.seq - initial.buffer.seq).toBe(512 * 4096);
     await send(who, 'pty:close', { sessionId });
@@ -1024,23 +1088,43 @@ describe('full-server audit inventory over one A to B forward', () => {
     expect((await status('B')).connected).toBe(true);
   }, { timeout: 15_000 });
 
+  const throwTestFailure = (primary?: { error: unknown }, restoration?: { error: unknown }) => {
+    if (primary) {
+      if (restoration) {
+        const error = primary.error instanceof Error ? primary.error : new Error('Parity test failed', { cause: primary.error });
+        throw Object.assign(error, { suppressed: restoration.error });
+      }
+      throw primary.error;
+    }
+    if (restoration) throw restoration.error;
+  };
+
   // R16 B above is the matrix's grant refusal: the target's connection switches refuse the reverse caller's tool.
   it('refusal matrix: a member the target marks pending gets no reverse request through, nothing runs and nothing is dialed', async () => {
     const before = (await driverOnTarget('B')).sent.length;
     const dials = (await status('B')).attempts.length;
     const accepts = guard.accepts();
     a.setRemotePending(true);
+    let primaryFailure: { error: unknown } | undefined;
+    let restorationFailure: { error: unknown } | undefined;
     try {
       await vi.waitFor(async () => { expect((await status('B')).connected).toBe(false); }, { timeout: 10_000 });
       await expect(chat('B', { type: 'chat.send', text: 'a pending member must not run this', delivery: 'prompt' })).rejects.toThrow();
       expect((await driverOnTarget('B')).sent).toHaveLength(before);
       expect((await status('B')).attempts).toHaveLength(dials);
       expect(guard.accepts()).toBe(accepts);
+    } catch (error) {
+      primaryFailure = { error };
     } finally {
-      a.setRemotePending(false);
-      a.retryControl();
+      try {
+        a.setRemotePending(false);
+        a.retryControl();
+        await linkRestored();
+      } catch (error) {
+        restorationFailure = { error };
+      }
     }
-    await linkRestored();
+    throwTestFailure(primaryFailure, restorationFailure);
   }, 30_000);
 
   it.each(['A', 'B'] as const)('R/status %s: client metadata and the authorized redacted status use the existing direct/reverse lane', async (who) => {
@@ -1059,6 +1143,8 @@ describe('full-server audit inventory over one A to B forward', () => {
     const dials = (await status('B')).attempts.length;
     const accepts = guard.accepts();
     await b.call('acceptOnlyFeatures', []);
+    let primaryFailure: { error: unknown } | undefined;
+    let restorationFailure: { error: unknown } | undefined;
     try {
       a.retryControl();
       await vi.waitFor(async () => {
@@ -1074,16 +1160,23 @@ describe('full-server audit inventory over one A to B forward', () => {
       expect(JSON.parse(read.content[0].text ?? '{}')).toMatchObject({ status: 'offline' });
       expect((await status('B')).attempts).toHaveLength(dials);
       expect(guard.accepts()).toBe(accepts);
+    } catch (error) {
+      primaryFailure = { error };
     } finally {
-      await b.call('acceptOnlyFeatures', null);
-      a.retryControl();
+      try {
+        await b.call('acceptOnlyFeatures', null);
+        a.retryControl();
+        await linkRestored();
+      } catch (error) {
+        restorationFailure = { error };
+      }
     }
-    await linkRestored();
+    throwTestFailure(primaryFailure, restorationFailure);
   }, 30_000);
 
   it('B/revocation: losing accepted authority stops the reverse consumer and its private shell independently of #3711', async () => {
     const sessionId = 'revoke-B';
-    await send('B', 'pty:spawn-shell', { sessionId, projectId: a.info.projectId });
+    expect(await send('B', 'pty:spawn-shell', { sessionId, projectId: a.info.projectId })).toEqual({ sent: true });
     await expectSatelliteEvent('B', 'pty:spawn-shell:ack', { sessionId });
     expect(a.revokeRemote()).toBe(true);
     await vi.waitFor(async () => {
@@ -1098,6 +1191,7 @@ describe('full-server audit inventory over one A to B forward', () => {
   it('audits process-local dials and target listener accepts independently of the direct-dial sentinel', async () => {
     const aStatus = await status('A'), bStatus = await status('B');
     assertDialAudit(aStatus.attempts, { host: '127.0.0.1', port: forward.port }, forward.sourcePorts, guard.accepts());
+    expect(bStatus.attempts.length).toBeGreaterThan(0);
     assertDialAudit(bStatus.attempts, null, [], guard.accepts());
     assertAcceptAudit(aStatus.accepts, a.info.port, []);
     assertAcceptAudit(bStatus.accepts, bInfo.port, forward.targetSourcePorts);

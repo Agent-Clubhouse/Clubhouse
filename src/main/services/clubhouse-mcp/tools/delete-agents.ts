@@ -63,6 +63,7 @@ async function prepare(caller: string, values: unknown[]): Promise<PlanItem[]> {
     rows.push(row);
     try {
       if (!review.requestedProject || !review.requestedAgent) throw new Error('Each item needs a project and agent.');
+      if (item.mode !== undefined && (item.mode !== 'delete' || item.worktree !== 'delete')) throw new Error('invalid_review: save-patch requires agent.deleteWithPatch; mode is invalid for this legacy deletion.');
       if (item.worktree !== 'delete' && item.worktree !== 'keep') throw new Error('Choose worktree delete or keep.');
       if (item.helpers !== 'dispose' && item.helpers !== 'keep') throw new Error('Choose helpers dispose or keep.');
       if (item.force !== undefined && typeof item.force !== 'boolean') throw new Error('force must be a boolean.');
@@ -197,7 +198,7 @@ async function execute(caller: string, args: Record<string, unknown>, plan: Plan
 
 export function registerDeleteAgentsTool(): void {
   registerGlobalTool('delete_agents', {
-    description: 'Delete several named local agents with one exact Needs you review on this computer. Each item needs project, agent, worktree (delete or keep), helpers (dispose or keep), and optional force. Invalid or changed targets are refused before side effects; later problems are failed with consequences. Force covers Git-reported work in that item, including its helpers. Ignored files and work inside untracked nested repositories are not checked and can be deleted even without force. Never yourself or the Dispatcher. Repeat identical arguments after human approval; expires after 24 hours.',
+    description: 'Delete several named local agents with one exact Needs you review on this computer. Each item needs project, agent, worktree (delete or keep), helpers (dispose or keep), and optional force. Invalid or changed targets are refused before side effects; later problems are failed with consequences. Force covers Git-reported work in that item, including its helpers. Ignored files and work inside untracked nested repositories are not checked and can be deleted even without force. A branch is deleted only if Clubhouse created it, it has not moved, and it is not checked out anywhere; otherwise the result reports why it was kept. Never yourself or the Dispatcher. Repeat identical arguments after human approval; expires after 24 hours.',
     inputSchema: { type: 'object', required: ['items'], properties: { items: { type: 'array', minItems: 1, maxItems: 50, items: {
       type: 'object', required: ['project', 'agent', 'worktree', 'helpers'], properties: {
         project: { type: 'string' }, agent: { type: 'string' }, worktree: { type: 'string', enum: ['delete', 'keep'] },

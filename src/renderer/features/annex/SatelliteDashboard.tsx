@@ -1,3 +1,4 @@
+import { RemoteHostControls } from './RemoteHostControls';
 /**
  * SatelliteDashboard: the overview shown when a satellite is the active host
  * in the classic layout. It lists the satellite's remote projects and agents,
@@ -68,13 +69,13 @@ function RemoteAgentRow({ agent, satelliteId, detailedStatus, iconDataUrl, navig
 
   const handleStop = useCallback(async (e: React.MouseEvent) => {
     e.stopPropagation();
-    await sendAgentKill(satelliteId, originalAgentId);
+    await sendAgentKill(satelliteId, originalAgentId).catch(() => { /* The store shows the action failure. */ });
   }, [satelliteId, originalAgentId, sendAgentKill]);
 
   const handleWake = useCallback(async (e: React.MouseEvent) => {
     e.stopPropagation();
     if (agent.status === 'running') return;
-    await sendAgentWake(satelliteId, originalAgentId);
+    await sendAgentWake(satelliteId, originalAgentId).catch(() => { /* The store shows the action failure. */ });
   }, [satelliteId, originalAgentId, agent.status, sendAgentWake]);
 
   const primaryAction = agent.status === 'running'
@@ -341,6 +342,7 @@ export function SatelliteDashboard({ activeHostId }: SatelliteDashboardProps) {
   return (
     <div className="h-full overflow-y-auto p-8" data-testid="satellite-dashboard">
       <div className="max-w-3xl mx-auto">
+        <div className="mb-3"><RemoteHostControls satelliteId={activeHostId} /></div>
         {/* Header */}
         <div className="flex items-center gap-3 mb-6">
           <div

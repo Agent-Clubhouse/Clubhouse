@@ -1,5 +1,7 @@
 import { useEffect, useState } from 'react';
 import { useThemeStore } from '../../stores/themeStore';
+import { isRemoteAgentId, useRemoteProjectStore } from '../../stores/remoteProjectStore';
+import { initAnnexClientListener } from '../../stores/annexClientStore';
 import { useAgentStore } from '../../stores/agentStore';
 import { applyDurableCreationEvent } from '../agents/durable-creation-events';
 import { initChatEventListener } from '../../stores/chatStore';
@@ -107,6 +109,7 @@ function useAgentStateSync() {
 
     // 5. Chat events, for agents running in the chat runtime.
     const removeChatListener = initChatEventListener();
+    const removeAnnexListener = initAnnexClientListener();
 
     // 6. Detect sleeping → running transitions via PTY data.
     //    When an agent is woken from the main window, the pop-out's store still
@@ -140,6 +143,7 @@ function useAgentStateSync() {
     return () => {
       cancelled = true;
       removeChatListener();
+      removeAnnexListener();
       removeHookListener();
       removeExitListener();
       removeStateListener();
@@ -155,10 +159,16 @@ export function PopoutWindow() {
   const loadTheme = useThemeStore((s) => s.loadTheme);
   const ready = useAgentStateSync();
   useDispatcherStateMirror();
-  const agentName = useAgentStore((s) => {
+  const localAgentName = useAgentStore((s) => {
     const id = window.clubhouse.window?.getPopoutParams()?.agentId;
     return id ? s.agents[id]?.name : undefined;
   });
+
+  const remoteAgentName = useRemoteProjectStore((s) => {
+    const id = window.clubhouse.window?.getPopoutParams()?.agentId;
+    return id && isRemoteAgentId(id) ? s.remoteAgents[id]?.name : undefined;
+  });
+  const agentName = remoteAgentName ?? localAgentName;
 
   useEffect(() => {
     loadTheme();

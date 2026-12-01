@@ -65,11 +65,21 @@ describe('helpers', () => {
 });
 
 describe('REST route templates', () => {
+  it.each([
+    ['GET', /^\/api\/v1\/projects\/([^/]+)\/git\/(branch-changes|branch-log|branch-file-patch|pull-request-info)(\?.*)?$/],
+    ['POST', /^\/api\/v1\/projects\/([^/]+)\/git\/(discard|push-branch|open-pull-request|stage|unstage|stage-all|unstage-all|commit|push|pull|checkout|stash|stash-pop)$/],
+  ])('maps the grouped %s Git route to its registered operation template', (method, pattern) => {
+    const template = routeTemplate(method as string, pattern as RegExp);
+    expect(template).toBe(`${method} /api/v1/projects/:id/git/:op`);
+    expect(getAttributeSpec('clubhouse.annex.route')?.values).toContain(template);
+  });
+
   it('covers every satellite route with a registered template and never a concrete path', async () => {
     const { annexHttpRoutes } = await import('../services/annex-server');
     const allowed = getAttributeSpec('clubhouse.annex.route')?.values ?? [];
     const templates = annexHttpRoutes().map((r) => routeTemplate(r.method, r.pattern));
     expect(templates.length).toBeGreaterThan(30);
+    expect(routeTemplate('GET', /^\/api\/v1\/marketplace\/operations\/([^/?#]+)$/)).toBe('GET /api/v1/marketplace/operations/:id');
     expect(templates.filter((t) => !allowed.includes(t))).toEqual([]);
     expect(allowed.filter((v) => v !== 'other' && !templates.includes(v as never))).toEqual([]);
     expect(routeTemplate('GET', /^\/api\/v1\/agents\/([^/]+)\/sessions\/([^/]+)\/transcript(\?.*)?$/)).toBe('GET /api/v1/agents/:id/sessions/:id/transcript');

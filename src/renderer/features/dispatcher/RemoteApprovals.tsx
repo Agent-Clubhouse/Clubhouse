@@ -1,3 +1,6 @@
+import { ImportAgentReview, ImportReview } from '../projects/ImportReview';
+import { BrowserEvaluateReview } from '../agents/BrowserEvaluateReview';
+import { DeleteAgentsReview } from '../agents/DeleteAgentsReview';
 import { useEffect, useRef, useState } from 'react';
 import type { MobileGrantAnswer } from '../../../shared/mobile-control';
 import { Button } from '../../components/Button';
@@ -6,7 +9,7 @@ import { ipcErrorMessage } from '../../utils/ipc-error';
 import { followerApprovalId, followerApprovalTime, isFollowerApprovalPending, useFollowerApprovals, type FollowerApproval } from './leadStore';
 import type { GrantRequest } from '../../../shared/grant-requests';
 import { describeGrantRequests } from '../../stores/grantRequestStore';
-import { connectionApprovalView, type ConnectionApprovalView } from '../../../shared/approval-routing';
+import { connectionApprovalView, reviewApprovalView, type ConnectionApprovalView } from '../../../shared/approval-routing';
 import { CONNECTION_SWITCHES, NEW_CONNECTION_DISABLED_TOOLS } from '../../../shared/connection-grants';
 
 /** What each answer is called on its button. */
@@ -40,19 +43,19 @@ export function dispatcherNeedsYouLine(local: readonly GrantRequest[], remote: r
 }
 
 /** The call's arguments as shown, at most this long; the computer it's on has them in full. */
-const ARGUMENTS_SHOWN = 4_000;
+const ARGUMENTS_SHOWN = 20_000;
 
 const keyOf = (item: FollowerApproval) => `${item.machine}:${followerApprovalId(item)}`;
 
 /** What this computer can answer: an update's restart choice, and anything newer than it knows, is answered where it is. */
 function answersHere(item: FollowerApproval): MobileGrantAnswer[] {
   if (!item.request) return [];
-  const connection = connectionApprovalView(item.request);
+  const connection = reviewApprovalView(item.request) ?? connectionApprovalView(item.request);
   return connection && !connection.canonical ? [] : offeredAnswers(item);
 }
 
 function offeredAnswers(item: FollowerApproval): MobileGrantAnswer[] {
-  return !item.request || item.request.update ? [] : (item.request.answers ?? []).filter((a): a is MobileGrantAnswer => a in ANSWER_LABELS);
+  return !item.request || item.request.reviewUnavailable || (item.request.arguments?.length ?? 0) > ARGUMENTS_SHOWN || (item.request.details?.length ?? 0) > ARGUMENTS_SHOWN ? [] : (item.request.answers ?? []).filter((a): a is MobileGrantAnswer => a in ANSWER_LABELS);
 }
 
 /** All operation-bearing fields stay visible, even when an unsafe row cannot be answered here. */
@@ -86,8 +89,9 @@ function ConnectionDetails({ view }: { view: ConnectionApprovalView }) {
  * requests come and go (#3606). Requests that can only be answered on their own
  * computer don't hold up the ones behind them: they're a line each computer.
  */
-export function RemoteApprovals() {
-  const items = useFollowerApprovals();
+export function RemoteApprovals({ reviewsOnly = false }: { reviewsOnly?: boolean } = {}) {
+  const allItems = useFollowerApprovals();
+  const items = reviewsOnly ? allItems.filter((item) => item.request?.browserEvaluateReview || item.request?.deleteReview || item.request?.remoteCreateReview || item.request?.reviewUnavailable) : allItems;
   // Answered here, until their computer's next snapshot drops them: no second answer, and they don't hold the head.
   const [answered, setAnswered] = useState<ReadonlySet<string>>(new Set());
   const [notice, setNotice] = useState(false);
@@ -149,12 +153,13 @@ export function RemoteApprovals() {
 function RemoteApproval({ item, onAnswered }: { item: FollowerApproval & { request: NonNullable<FollowerApproval['request']> }; onAnswered: () => void }) {
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
-  const answers = offeredAnswers(item);
-  const connection = connectionApprovalView(item.request);
+  const review = reviewApprovalView(item.request);
+  const answers = review && !review.canonical ? [] : offeredAnswers(item);
+  const connection = reviewApprovalView(item.request) ?? connectionApprovalView(item.request);
   const unsafeConnection = !!connection && !connection.canonical;
   // Set before the first await, so a second activation in the same tick finds it.
   const inFlight = useRef(false);
-  const answer = async (choice: MobileGrantAnswer) => {
+  const answer = async (choice: MobileGrantAnswer, updateMode?: import('../../../shared/app-update').AppUpdateMode) => {
     // Answers exactly this request: not one that has left its computer's snapshot, and not twice.
     if (inFlight.current || unsafeConnection || !isFollowerApprovalPending(item.machine, item.request.requestId)) return;
     inFlight.current = true;
@@ -164,8 +169,10 @@ function RemoteApproval({ item, onAnswered }: { item: FollowerApproval & { reque
       if (connection?.canonical) {
         const bytes = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(connection.canonical));
         const digest = Array.from(new Uint8Array(bytes), (b) => b.toString(16).padStart(2, '0')).join('');
-        await window.clubhouse.dispatcher.answerRemoteApproval(item.machine, item.request.requestId, choice, digest);
-      } else await window.clubhouse.dispatcher.answerRemoteApproval(item.machine, item.request.requestId, choice);
+        if (updateMode) await window.clubhouse.dispatcher.answerRemoteApproval(item.machine, item.request.requestId, choice, digest, updateMode);
+        else await window.clubhouse.dispatcher.answerRemoteApproval(item.machine, item.request.requestId, choice, digest);
+      } else if (updateMode) await window.clubhouse.dispatcher.answerRemoteApproval(item.machine, item.request.requestId, choice, undefined, updateMode);
+      else await window.clubhouse.dispatcher.answerRemoteApproval(item.machine, item.request.requestId, choice);
       // Taken there: the next request takes its place while this one's next snapshot is on the way.
       onAnswered();
     } catch (err) {
@@ -177,10 +184,25 @@ function RemoteApproval({ item, onAnswered }: { item: FollowerApproval & { reque
     }
   };
   return (
-    <div className="flex flex-col gap-1.5 rounded-lg border border-surface-0 px-3 py-2 text-sm" data-testid="dispatcher-remote-approval" data-machine={item.machine}>
+    <div className="flex flex-col gap-1.5 rounded-lg border border-surface-0 px-3 py-2 text-sm" data-testid="dispatcher-remote-approval" data-machine={item.machine} tabIndex={-1}>
       <span className="min-w-0 break-words">{approvalLine(item)}</span>
       <div className="flex max-h-[min(24vh,180px)] min-h-0 flex-col gap-1 overflow-y-auto" data-testid="dispatcher-remote-approval-details">
-        {connection && <ConnectionDetails view={connection} />}
+        {connectionApprovalView(item.request) && <ConnectionDetails view={connectionApprovalView(item.request)!} />}
+        {item.request.update && <div className="text-ctp-subtext1">
+          <p>Update Clubhouse to {item.request.update.version} on {item.machineName}.</p>
+          {(item.request.update.workingAgents?.length ?? 0) > 0 && <p>Working agents: {item.request.update.workingAgents.map((agent) => agent.name).join(', ')}.</p>}
+        </div>}
+        {item.request.importReview && <ImportReview plan={item.request.importReview} />}
+        {item.request.agentReview && <ImportAgentReview review={item.request.agentReview} />}
+        {item.request.details && <pre className="max-h-40 overflow-auto text-xs whitespace-pre-wrap break-words">{item.request.details}</pre>}
+        {item.request.browserEvaluateReview && <BrowserEvaluateReview review={item.request.browserEvaluateReview} expiresAt={item.request.expiresAt} />}
+        {item.request.deleteReview && <DeleteAgentsReview review={item.request.deleteReview} />}
+        {item.request.remoteCreateReview && <div className="text-ctp-subtext1">
+          <p>{item.request.remoteCreateReview.machineName} asks to create {item.request.remoteCreateReview.name}.</p>
+          <p>Scope: {item.request.remoteCreateReview.scopeLabel}</p>
+          <p>Members: {item.request.remoteCreateReview.membershipLabel}</p>
+          <p>Excluded: {item.request.remoteCreateReview.excluded.join(', ') || 'None'}</p>
+        </div>}
         {item.request.reason && <p className="text-ctp-subtext1">Its reason: {item.request.reason}</p>}
         {item.request.detail && <p className="text-ctp-subtext1">{item.request.detail}</p>}
         {item.request.arguments && (
@@ -192,10 +214,14 @@ function RemoteApproval({ item, onAnswered }: { item: FollowerApproval & { reque
       </div>
       {error && <p className="text-xs text-ctp-error" role="alert" data-testid="dispatcher-remote-approval-error">{error}</p>}
       <div className="flex min-h-7 items-center justify-end gap-1.5">
-        {(answers.length === 0 || unsafeConnection) && <span className="text-xs text-ctp-overlay1">Answer on {item.machineName}.</span>}
-        {answers.map((choice) => (
+        {(answers.length === 0 || unsafeConnection) && <span className="text-xs text-ctp-overlay1">{item.request.reviewUnavailableReason === 'newer_client' ? 'Review on a newer Clubhouse.' : `Answer on ${item.machineName}.`}</span>}
+        {item.request.update && answers.includes('allow_once') && <>
+          <Button disabled={busy} onKeyDown={swallowHeldKey} onClick={(e) => { if (!isRepeatClick(e)) void answer('allow_once', 'now'); }}>Restart now</Button>
+          <Button disabled={busy} onKeyDown={swallowHeldKey} onClick={(e) => { if (!isRepeatClick(e)) void answer('allow_once', 'when_idle'); }}>Restart when idle</Button>
+        </>}
+        {answers.filter((choice) => !item.request.update || choice === 'decline').map((choice) => (
           <Button key={choice} kind={choice === 'decline' ? 'ghost' : 'primary'} disabled={busy || unsafeConnection} onKeyDown={swallowHeldKey} onClick={(e) => { if (!isRepeatClick(e)) void answer(choice); }} data-testid={`dispatcher-remote-approval-${choice}`}>
-            {ANSWER_LABELS[choice]}
+            {item.request.update && choice === 'decline' ? 'Cancel' : ANSWER_LABELS[choice]}
           </Button>
         ))}
       </div>

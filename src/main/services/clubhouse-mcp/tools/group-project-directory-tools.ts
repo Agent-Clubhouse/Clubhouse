@@ -1,3 +1,4 @@
+import { hostWindowLocation } from './host-window-location';
 /** Dispatcher access to the local group project directory. */
 import { IPC } from '../../../../shared/ipc-channels';
 import { findMainWindow } from '../../../ipc/window-handlers';
@@ -35,6 +36,6 @@ export function registerGroupProjectDirectoryTools(): void {
     main.webContents.send(IPC.APP.OPEN_SETTINGS, 'group-projects');
     main.show();
     main.focus();
-    return result('Requested the Group Projects directory in the main window. The Dispatcher pane closes.');
+    return result(`Requested the Group Projects directory in the main window on host computer “${hostWindowLocation()}”. The Dispatcher pane closes there. Use list_group_projects and get_group_project_management to inspect it remotely.`);
   }, { ...options, group: 'dispatcher' });
 }

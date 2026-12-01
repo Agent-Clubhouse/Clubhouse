@@ -1,0 +1,153 @@
+{
+  "examples": [
+    {
+      "answer": {
+        "answer": "allow_once",
+        "requestId": "gr_deleteReview",
+        "reviewedDigest": "95047c9f46ace442311da77385e56c33f65f08141d805e25cb449c415bccbe61",
+        "type": "grant.answer"
+      },
+      "canonical": "{\"deleteReview\":{\"items\":[{\"force\":false,\"helperTargets\":[],\"helpers\":\"keep\",\"index\":0,\"requestedAgent\":\"Helper\",\"requestedProject\":\"Demo\",\"status\":\"ready\",\"target\":{\"agentId\":\"helper\",\"branch\":\"helper/standby\",\"name\":\"Helper\",\"project\":\"/projects/demo\",\"work\":{\"branch\":\"helper/standby\",\"hasRemote\":false,\"isValid\":true,\"uncommittedFiles\":[],\"unpushedCommits\":[]},\"worktreePath\":\"/projects/demo/.clubhouse/agents/helper\"},\"worktree\":\"delete\"}]},\"requestId\":\"gr_deleteReview\"}",
+      "request": {
+        "actionLabels": [
+          "Delete agents"
+        ],
+        "actions": [
+          "agent.dispose"
+        ],
+        "agent": {
+          "agentId": "dispatcher",
+          "name": "Dispatcher"
+        },
+        "allowEffect": "Allow this request once.",
+        "answers": [
+          "allow_once",
+          "decline"
+        ],
+        "arguments": null,
+        "deleteReview": {
+          "items": [
+            {
+              "force": false,
+              "helperTargets": [],
+              "helpers": "keep",
+              "index": 0,
+              "requestedAgent": "Helper",
+              "requestedProject": "Demo",
+              "status": "ready",
+              "target": {
+                "agentId": "helper",
+                "branch": "helper/standby",
+                "name": "Helper",
+                "project": "/projects/demo",
+                "work": {
+                  "branch": "helper/standby",
+                  "hasRemote": false,
+                  "isValid": true,
+                  "uncommittedFiles": [],
+                  "unpushedCommits": []
+                },
+                "worktreePath": "/projects/demo/.clubhouse/agents/helper"
+              },
+              "worktree": "delete"
+            }
+          ]
+        },
+        "detail": null,
+        "expiresAt": "2026-12-01T12:00:00.000Z",
+        "kind": "call",
+        "projectId": "demo",
+        "reason": null,
+        "requestId": "gr_deleteReview",
+        "requestedAt": "2026-11-30T12:00:00.000Z",
+        "summary": "Review this request",
+        "target": null,
+        "toolName": "delete_agents",
+        "where": "Demo"
+      }
+    },
+    {
+      "answer": {
+        "answer": "allow_once",
+        "requestId": "gr_remoteCreateReview",
+        "reviewedDigest": "c3369d63a4d5b3a87db187183433a972f290109a7176f326fc920d7fbfc5d1f4",
+        "type": "grant.answer"
+      },
+      "canonical": "{\"remoteCreateReview\":{\"excluded\":[],\"machine\":\"desktop-a\",\"machineName\":\"Desk\",\"membershipLabel\":\"all agents\",\"name\":\"Demo team\",\"scopeLabel\":\"the whole app\"},\"requestId\":\"gr_remoteCreateReview\"}",
+      "request": {
+        "actionLabels": [
+          "Make and remove connections"
+        ],
+        "actions": [
+          "connection.manage"
+        ],
+        "agent": {
+          "agentId": "dispatcher",
+          "name": "Dispatcher"
+        },
+        "allowEffect": "Allow this request once.",
+        "answers": [
+          "allow_once",
+          "decline"
+        ],
+        "arguments": "{\"machine\":\"desktop-a\",\"requestId\":\"rc_example\"}",
+        "detail": null,
+        "expiresAt": "2026-12-01T12:00:00.000Z",
+        "kind": "call",
+        "projectId": "demo",
+        "reason": null,
+        "remoteCreateReview": {
+          "excluded": [],
+          "machine": "desktop-a",
+          "machineName": "Desk",
+          "membershipLabel": "all agents",
+          "name": "Demo team",
+          "scopeLabel": "the whole app"
+        },
+        "requestId": "gr_remoteCreateReview",
+        "requestedAt": "2026-11-30T12:00:00.000Z",
+        "summary": "Review this request",
+        "target": null,
+        "toolName": "remote_create_group_project",
+        "where": "Demo"
+      }
+    },
+    {
+      "answer": {
+        "answer": "allow_once",
+        "requestId": "review_save_patch",
+        "reviewedDigest": "12d179c8f689096bb6ba24327f051e7b0c86bf8f89f652487794145a96c1fa67",
+        "type": "grant.answer"
+      },
+      "canonical": "{\"deleteReview\":{\"items\":[{\"force\":false,\"helperTargets\":[],\"helpers\":\"keep\",\"index\":0,\"mode\":\"save-patch\",\"requestedAgent\":\"worker\",\"requestedProject\":\"Demo\",\"status\":\"ready\",\"worktree\":\"delete\"}]},\"requestId\":\"review_save_patch\"}",
+      "request": {
+        "actions": [
+          "agent.dispose"
+        ],
+        "answers": [
+          "allow_once",
+          "decline"
+        ],
+        "deleteReview": {
+          "items": [
+            {
+              "force": false,
+              "helperTargets": [],
+              "helpers": "keep",
+              "index": 0,
+              "mode": "save-patch",
+              "requestedAgent": "worker",
+              "requestedProject": "Demo",
+              "status": "ready",
+              "worktree": "delete"
+            }
+          ]
+        },
+        "kind": "call",
+        "requestId": "review_save_patch",
+        "toolName": "agent.deleteWithPatch"
+      }
+    }
+  ],
+  "note": "Render the complete review. Canonicalize requestId and the present deleteReview or remoteCreateReview with recursively sorted object keys, preserving array order and JS JSON.stringify escaping. The slash / is NOT escaped (unlike Swift JSONEncoder defaults). SHA-256 the UTF-8 canonical string into reviewedDigest. Unchanged review required; first answer wins. Save-patch requires viewer capability delete-review-mode and host operation agent.deleteWithPatch. Omit absent mode and normalize explicit delete to absent; include save-patch. No patch destination is included. Executor support is the separate delete-save-patch capability."
+}

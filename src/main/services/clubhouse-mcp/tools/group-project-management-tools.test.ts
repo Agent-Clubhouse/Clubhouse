@@ -21,7 +21,7 @@ vi.mock('../../project-store', () => ({ list: async () => [{ id: 'proj_a', name:
 vi.mock('../../agent-config', () => ({ getDurableConfig: async () => ({ name: 'Controller' }) }));
 vi.mock('../../group-project-registry', () => ({ groupProjectRegistry: { list: () => m.list(), getSync: () => m.project, onChange: () => () => {} } }));
 vi.mock('../../group-project-host', () => ({ groupProjectHost: {
-  selfMachine: () => null, list: m.list, get: m.get, update: m.update, previewScope: m.previewScope, setScope: m.setScope, operations: m.operations, scopeOptions: m.scopeOptions, exclusive: m.exclusive, estimateTrim: m.estimateTrim, setRetention: m.setRetention, clearAll: m.clearAll, setTopicProtected: m.setTopicProtected, dismissRefusals: m.dismissRefusals, isReplica: m.isReplica,
+  selfMachine: () => Array(32).fill('ab').join(':'), list: m.list, get: m.get, update: m.update, previewScope: m.previewScope, setScope: m.setScope, operations: m.operations, scopeOptions: m.scopeOptions, exclusive: m.exclusive, estimateTrim: m.estimateTrim, setRetention: m.setRetention, clearAll: m.clearAll, setTopicProtected: m.setTopicProtected, dismissRefusals: m.dismissRefusals, isReplica: m.isReplica,
 } }));
 vi.mock('../../group-project-membership', () => ({ previewAutoJoin: m.previewAutoJoin, describeMembership: m.describeMembership, addMember: m.addMember, excludeMember: m.excludeMember, setAutomaticMembership: m.setAutomaticMembership, answerAutoJoinOffer: m.answerAutoJoinOffer, confirmUnlinkedMembers: m.confirmUnlinkedMembers, recordMemberDisabledTools: m.recordMemberDisabledTools }));
 vi.mock('../../group-project-remote-create', () => ({ groupProjectRemoteCreate: { listHosts: m.listHosts, createOn: m.createOn } }));
@@ -283,14 +283,14 @@ describe('creation review and destination approval', () => {
     expect(m.create).toHaveBeenCalledWith('Team', { scope: plan.scope, membership: { ...plan.membership, excluded: ['member'] } });
   });
 
-  it('uses destination approval and exact saved retry without local creation', async () => {
+  it('sends the agent author for destination grants and exact saved retry without local creation', async () => {
     const args = await creationArgs({ host: 'remote', scope: { level: 'app', reach: 'network' } });
     expect(json(await call('create_group_project', args))).toMatchObject({ status: 'waiting', requestId: 'request-one' });
     expect(m.create).not.toHaveBeenCalled();
-    expect(m.createOn).toHaveBeenCalledWith('remote', 'Team', { scope: { level: 'app', reach: 'network' }, membership: plan.membership });
+    expect(m.createOn).toHaveBeenCalledWith('remote', 'Team', { scope: { level: 'app', reach: 'network' }, membership: plan.membership }, undefined, { kind: 'agent', address: `${caller}@${Array(32).fill('ab').join(':')}` });
     m.createOn.mockResolvedValue({ status: 'created', groupProjectId: 'remote-gp', requestId: 'request-one' });
     expect(json(await call('create_group_project', { name: 'ignored on retry', host: 'remote', retry_of: 'request-one' })).status).toBe('created');
-    expect(m.createOn).toHaveBeenLastCalledWith('remote', '', undefined, 'request-one');
+    expect(m.createOn).toHaveBeenLastCalledWith('remote', '', undefined, 'request-one', { kind: 'agent', address: `${caller}@${Array(32).fill('ab').join(':')}` });
     expect((await call('create_group_project', { name: 'x', host: 'other-host', retry_of: 'request-one' })).isError).toBe(true);
   });
 });

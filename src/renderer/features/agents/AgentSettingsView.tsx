@@ -1,3 +1,4 @@
+import { RemoteAgentSettingsView } from './RemoteAgentSettingsView';
 import { AgentConfigRecoveryNotice } from './AgentConfigRecoveryNotice';
 import { ExecutionPolicyFields } from './ExecutionPolicyFields';
 import { hasExecutionPolicy, type ExecutionPolicy } from '../../../shared/execution-policy';
@@ -40,7 +41,7 @@ import {
   hiddenAgentSettingsPages,
   type SaveHandle,
 } from './agentSettingsPages';
-import { isRemoteProjectId } from '../../stores/remoteProjectStore';
+import { isRemoteAgentId, isRemoteProjectId } from '../../stores/remoteProjectStore';
 import { Field, FieldLabel, inputClass, PageTitle, SectionHeading, selectClass, textareaClass } from './agentSettingsUi';
 import { AgentHelpersSettings } from './helpers/AgentHelpersSettings';
 import { AgentGrantsSettings } from './AgentGrantsSettings';
@@ -162,6 +163,13 @@ function McpConfigRow({
 }
 
 export function AgentSettingsView({ agent }: Props) {
+  if (isRemoteAgentId(agent.id) || isRemoteProjectId(agent.projectId)) {
+    return <RemoteAgentSettingsView key={agent.id} agent={agent} />;
+  }
+  return <LocalAgentSettingsView agent={agent} />;
+}
+
+function LocalAgentSettingsView({ agent }: Props) {
   const isRunning = agent.status === 'running';
   const { closeAgentSettings, updateAgent } = useAgentStore();
   const { projects, activeProjectId } = useProjectStore();

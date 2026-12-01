@@ -8615,6 +8615,13 @@
           "path": "/api/v1/mobile/agents/state",
           "version": 1
         },
+        "appSettings": {
+          "path": "/api/v1/app/settings",
+          "version": 1,
+          "writes": [
+            "richChatContent"
+          ]
+        },
         "appUpdate": {
           "approvalCommand": "grant.answer",
           "approvalModeField": "updateMode",
@@ -8658,6 +8665,12 @@
           "protocol": 1,
           "version": "0.43.0-beta.8"
         },
+        "commandReceipts": {
+          "path": "/api/v1/mobile/command-receipt?epoch={epoch}&commandId={commandId}",
+          "pendingStatus": 202,
+          "submitPath": "/api/v1/mobile/commands?receiptVersion=1",
+          "version": 1
+        },
         "commands": [
           "chat.send",
           "chat.interrupt",
@@ -8666,6 +8679,8 @@
           "chat.queue.remove",
           "agent.start",
           "agent.stop",
+          "agent.restart",
+          "dispatcher.restart",
           "agent.spawn",
           "agent.create",
           "agent.update",
@@ -8753,6 +8768,9 @@
             "opened": "grant_request:opened",
             "resolved": "grant_request:resolved"
           },
+          "reviewFeatures": [
+            "delete-review-mode"
+          ],
           "snapshotField": "grantRequests",
           "version": 1
         },
@@ -8760,6 +8778,10 @@
           "commands": [
             "helper.approve",
             "helper.decline"
+          ],
+          "followUps": [
+            "recheck",
+            "sleep"
           ],
           "snapshotField": "helperRequests",
           "version": 1
@@ -8918,6 +8940,19 @@
         "projectLinks": {
           "event": "project-links:changed",
           "snapshotField": "projectLinks",
+          "version": 1
+        },
+        "projectManagement": {
+          "add": "/api/v1/mobile/projects/add",
+          "approval": "grant.answer",
+          "cancelImport": "/api/v1/mobile/projects/imports/cancel",
+          "close": "/api/v1/mobile/projects/{projectId}/close",
+          "defaults": "/api/v1/mobile/projects/{projectId}/defaults",
+          "imports": "/api/v1/mobile/projects/imports",
+          "preview": "/api/v1/mobile/projects/{projectId}/close-preview",
+          "reset": "/api/v1/mobile/projects/{projectId}/reset",
+          "resetPreview": "/api/v1/mobile/projects/{projectId}/reset-preview",
+          "settings": "/api/v1/mobile/projects/{projectId}/settings",
           "version": 1
         },
         "projectState": {

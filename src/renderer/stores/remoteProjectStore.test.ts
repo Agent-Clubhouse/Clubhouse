@@ -43,6 +43,20 @@ function makeSnapshot(overrides: Partial<SatelliteSnapshot> = {}): SatelliteSnap
 }
 
 describe('remoteProjectStore', () => {
+  it('#3998 keeps safe durable/Dispatcher recovery fields and tolerates legacy snapshots', () => {
+    const snapshot = makeSnapshot();
+    const recovery = { version: 1, attemptId: '00000000-0000-4000-8000-000000000001', providerId: 'claude-code', state: 'login_required', observedAt: 1 } as const;
+    snapshot.agents['proj-1'][0].providerRecovery = recovery;
+    snapshot.dispatcher = { agent: { ...snapshot.agents['proj-1'][0], id: 'dispatcher', projectId: '__dispatcher__', providerRecovery: recovery } } as never;
+    useRemoteProjectStore.getState().applySatelliteSnapshot('recovery-host', 'Host', snapshot);
+    expect(useRemoteProjectStore.getState().remoteAgents[namespacedAgentId('recovery-host', 'agent-1')].providerRecovery).toEqual(recovery);
+    expect(useRemoteProjectStore.getState().remoteAgents[namespacedAgentId('recovery-host', 'dispatcher')].providerRecovery).toEqual(recovery);
+    expect(useRemoteProjectStore.getState().remoteAgents[namespacedAgentId('recovery-host', 'agent-2')].providerRecovery).toBeUndefined();
+    snapshot.agents['proj-1'][0].providerRecovery = { ...recovery, rawHint: 'private fixture text' } as never;
+    useRemoteProjectStore.getState().applySatelliteSnapshot('recovery-host', 'Host', snapshot);
+    expect(useRemoteProjectStore.getState().remoteAgents[namespacedAgentId('recovery-host', 'agent-1')].providerRecovery).toBeUndefined();
+  });
+
   beforeEach(() => {
     // Reset store state
     useRemoteProjectStore.setState({
@@ -225,6 +239,20 @@ describe('remoteProjectStore', () => {
       expect(agents['remote||sat-1||agent-3']).toBeDefined();
       // Old agents should be gone
       expect(agents['remote||sat-1||agent-1']).toBeUndefined();
+    });
+
+    it('decodes the optional terminal prompt identically from a snapshot and a status event', () => {
+      const wire = { state: 'needs_permission' as const, message: 'Sign in required in terminal', timestamp: 1000,
+        terminalPrompt: { state: 'waiting_input' as const, kind: 'login' as const, label: 'Sign in required in terminal' } };
+      useRemoteProjectStore.getState().applySatelliteSnapshot('sat-1', 'Studio', makeSnapshot({
+        agentsMeta: { a1: { detailedStatus: wire, executionMode: 'pty' } },
+        quickAgents: { 'proj-1': [{ id: 'q', name: 'q', status: 'running', detailedStatus: wire }] },
+      }));
+      expect(useRemoteProjectStore.getState().remoteAgentDetailedStatus['remote||sat-1||a1']).toEqual({ ...wire, state: 'waiting_input' });
+      expect(useRemoteProjectStore.getState().remoteAgents['remote||sat-1||q'].kind).toBe('quick');
+      expect(useRemoteProjectStore.getState().remoteAgentDetailedStatus['remote||sat-1||q'].state).toBe('waiting_input');
+      useRemoteProjectStore.getState().updateRemoteAgentStatus('sat-1', 'a1', wire);
+      expect(useRemoteProjectStore.getState().remoteAgentDetailedStatus['remote||sat-1||a1']).toEqual({ ...wire, state: 'waiting_input' });
     });
 
     it('applies agentsMeta detailed statuses from snapshot', () => {

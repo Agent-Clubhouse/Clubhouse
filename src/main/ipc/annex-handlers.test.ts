@@ -29,11 +29,13 @@ vi.mock('../services/annex-server', () => ({
 }));
 
 vi.mock('../services/annex-client', () => ({
+  getSatellites: vi.fn(() => []),
   startClient: vi.fn(),
   stopClient: vi.fn(),
   scan: vi.fn(),
   connect: vi.fn(),
   forgetSatellite: vi.fn(),
+  getSatellites: vi.fn(() => []),
 }));
 
 vi.mock('../services/annex-control', () => ({ refreshConnections: vi.fn() }));
@@ -43,6 +45,8 @@ vi.mock('../services/annex-peers', () => ({
   listPeersForDisplay: vi.fn(() => []),
   removePeer: vi.fn(() => true),
   removeAllPeers: vi.fn(),
+  resetPeerStore: vi.fn(),
+  retryPeerStoreAfterRepair: vi.fn(),
   unlockPairing: vi.fn(),
 }));
 
@@ -70,7 +74,7 @@ vi.mock('../services/log-service', () => ({
   appLog: vi.fn(),
 }));
 
-vi.mock('../util/ipc-broadcast', () => ({
+vi.mock('../util/ipc-broadcast', () => ({ onWindowBroadcast: () => () => {},
   broadcastToAllWindows: vi.fn(),
 }));
 
@@ -245,6 +249,7 @@ describe('annex-handlers', () => {
   it('GET_STATUS delegates to annexServer.getStatus', async () => {
     const handler = handlers.get(IPC.ANNEX.GET_STATUS)!;
     const result = await handler({});
+    expect(annexPeers.retryPeerStoreAfterRepair).toHaveBeenCalled();
     expect(annexServer.getStatus).toHaveBeenCalled();
     expect(result).toEqual({ advertising: false, port: 0, pin: '', connectedCount: 0 });
   });
@@ -336,6 +341,15 @@ describe('annex-handlers', () => {
     }
   });
 
+  it('REMOVE_ALL_PEERS still forgets outgoing owners when persistent revocation is blocked', () => {
+    vi.mocked(annexPeers.listPeers).mockReturnValue([{ fingerprint: 'retained' }] as never);
+    vi.mocked(annexClient.getSatellites).mockReturnValue([{ fingerprint: 'live-outgoing' }] as never);
+    vi.mocked(annexServer.revokeAllPeers).mockImplementationOnce(() => { throw new Error('Use Reset Annex'); });
+    expect(() => handlers.get(IPC.ANNEX.REMOVE_ALL_PEERS)!({})).toThrow(/Reset Annex/);
+    expect(annexClient.forgetSatellite).toHaveBeenCalledWith('retained');
+    expect(annexClient.forgetSatellite).toHaveBeenCalledWith('live-outgoing');
+  });
+
   it('REMOVE_ALL_PEERS captures the pairings before revocation and forgets each outgoing owner', () => {
     const peers = ['fp:one', 'fp:two', 'fp:phone'].map((fingerprint) => ({
       fingerprint, publicKey: fingerprint, alias: fingerprint, icon: 'computer', color: 'indigo',
@@ -373,7 +387,7 @@ describe('annex-handlers', () => {
     expect(annexClient.stopClient).toHaveBeenCalled();
     expect(annexIdentity.deleteIdentity).toHaveBeenCalled();
     expect(annexTls.deleteCert).toHaveBeenCalled();
-    expect(annexPeers.removeAllPeers).toHaveBeenCalled();
+    expect(annexPeers.resetPeerStore).toHaveBeenCalled();
     expect(annexSettings.saveSettings).toHaveBeenCalledWith(
       expect.objectContaining({ enableServer: false, enableClient: false }),
     );

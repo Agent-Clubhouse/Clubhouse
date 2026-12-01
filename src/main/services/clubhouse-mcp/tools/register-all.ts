@@ -32,6 +32,7 @@ import { registerHelperPresetTools } from './helper-preset-tools';
 import { registerGrantRequestTools } from './grant-request-tools';
 import { registerAgentCardTools } from './agent-card-tools';
 import { registerDeviceTools } from './device-tools';
+import { registerProjectCloseTools } from './project-close-tools';
 import { registerProjectAddTools } from './project-add-tools';
 import { registerProjectLinkTools } from './project-link-tools';
 import { registerProjectImportTools } from './project-import-tools';
@@ -71,6 +72,7 @@ export function registerClubhouseMcpTools(): void {
   registerAgentCardTools();
   registerDeviceTools();
   registerProjectAddTools();
+  registerProjectCloseTools();
   registerProjectLinkTools();
   registerProjectImportTools();
   registerAppUpdateTools();

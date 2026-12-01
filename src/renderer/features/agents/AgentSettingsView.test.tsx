@@ -11,6 +11,8 @@ import { useToastStore } from '../../stores/toastStore';
 import { useChromeFlagStore } from '../../chrome/chromeFlag';
 import type { Agent } from '../../../shared/types';
 
+vi.mock('./RemoteAgentSettingsView', () => ({ RemoteAgentSettingsView: () => <div data-testid="remote-agent-settings">Remote settings editor</div> }));
+
 // Mock heavy child components
 vi.mock('../../components/SettingsMonacoEditor', () => ({
   SettingsMonacoEditor: ({ value, onChange, readOnly }: any) => (
@@ -111,6 +113,13 @@ function renderSettings(agentOverrides: Partial<Agent> = {}) {
 }
 
 describe('AgentSettingsView', () => {
+  it('routes remote edits to the remote editor before mounting local settings', async () => {
+    renderSettings({ id: 'remote||sat-1||agent-1', projectId: 'remote||sat-1||proj-1' });
+    expect(screen.getByTestId('remote-agent-settings')).toHaveTextContent('Remote settings editor');
+    expect(screen.queryByRole('combobox')).not.toBeInTheDocument();
+    expect(window.clubhouse.agent.getDurableConfig).not.toHaveBeenCalled();
+  });
+
   it('keeps available agents visible and offers deliberate recovery for uncertain storage (#3686)', async () => {
     window.clubhouse.agent.getBackupInfo = vi.fn().mockResolvedValue({ recoveryRequired: true, backupAgents: [{ id: 'agent-1' }] });
     window.clubhouse.agent.restoreFromBackup = vi.fn();
@@ -888,17 +897,28 @@ describe('AgentSettingsView', () => {
       getGrants.mockRestore();
     });
 
-    it('takes sidebar counts from the sections for an agent on another machine, the one that has those pages', async () => {
-      const remoteProject = 'remote||sat-1||proj-1';
-      useProjectStore.setState({ projects: [{ id: remoteProject, name: 'far-app', path: '/remote/project' }], activeProjectId: remoteProject });
-      renderSettings({ projectId: remoteProject });
-      expect(screen.getByTestId('agent-settings-page-skills')).toContainElement(await screen.findByTestId('skills-section'));
-      expect(screen.getByTestId('agent-settings-page-mcp')).toContainElement(screen.getByTestId('mcp-json-section'));
+    it('retains section count reporting for the editable local file sections', async () => {
+      useChromeFlagStore.setState({ enabled: false });
+      renderSettings();
+      expect(screen.getByTestId('agent-settings')).toContainElement(await screen.findByTestId('skills-section'));
+      expect(screen.getByTestId('agent-settings')).toContainElement(screen.getByTestId('mcp-json-section'));
       act(() => {
         skillsProps.onCountChange(2);
         mcpProps.onCountChange(3);
       });
       expect(useAgentSettingsPages.getState().counts).toEqual({ skills: 2, mcp: 3 });
+    });
+
+    it('guards a remote project even when the supplied agent id is not namespaced', () => {
+      const remoteProject = 'remote||sat-1||proj-1';
+      useProjectStore.setState({ projects: [{ id: remoteProject, name: 'far-app', path: '/remote/project' }], activeProjectId: remoteProject });
+      const counts = { ...useAgentSettingsPages.getState().counts };
+      renderSettings({ projectId: remoteProject });
+      expect(screen.getByTestId('remote-agent-settings')).toHaveTextContent('Remote settings editor');
+      expect(screen.queryByTestId('agent-settings-page-skills')).not.toBeInTheDocument();
+      expect(screen.queryByTestId('skills-section')).not.toBeInTheDocument();
+      expect(screen.queryByTestId('mcp-json-section')).not.toBeInTheDocument();
+      expect(useAgentSettingsPages.getState().counts).toEqual(counts);
     });
 
     it('has no header and opens on General', () => {

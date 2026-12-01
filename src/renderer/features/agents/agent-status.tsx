@@ -20,7 +20,7 @@ type DetailedLike = Pick<AgentDetailedStatus, 'state'> & Partial<Pick<AgentDetai
 
 export function agentDot(agent: Pick<Agent, 'status'>, detailed: DetailedLike | undefined): AgentDot {
   if (agent.status === 'error' || detailed?.state === 'tool_error') return 'error';
-  if (detailed?.state === 'needs_permission') return 'needs';
+  if (detailed?.state === 'needs_permission' || detailed?.state === 'waiting_input') return 'needs';
   if (agent.status === 'sleeping') return 'sleeping';
   if (agent.status === 'creating' || agent.status === 'spawning' || agent.status === 'waking') return 'starting';
   if (detailed?.state === 'working' || isMidTurn(detailed as AgentDetailedStatus | undefined)) return 'working';

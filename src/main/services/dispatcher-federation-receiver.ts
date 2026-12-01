@@ -7,7 +7,7 @@ import { isNetworkComputer, type AgentToolRunResult, type DispatcherAgentCallRec
 import { remoteFederationController } from './dispatcher-federation';
 import { federationDirection, federationMessageDirection } from './dispatcher-federation-policy';
 import { getDispatcherAgentId, isDispatcherEnabled } from './dispatcher/dispatcher-service';
-import { runAgentToolForRemoteCaller } from './clubhouse-mcp/tool-registry';
+import { callTool, runAgentToolForRemoteCaller } from './clubhouse-mcp/tool-registry';
 import { isForwardedNewsCall, receiveFollowerNews } from './dispatcher-follower-news';
 
 export const federationReceiver: DispatcherAgentCallReceiver = {
@@ -44,7 +44,9 @@ export const federationReceiver: DispatcherAgentCallReceiver = {
       catch (err) { return { content: [{ type: 'text', text: err instanceof FederationRefusal ? JSON.stringify({ error: err.details() }) : err instanceof Error ? err.message : String(err) }], isError: true, annexDelivery: { state: 'refused', reason: err instanceof FederationRefusal ? err.code : 'controller_limit' } }; }
     }
     const run = (args: Record<string, unknown>) => {
-      const deliver = () => runAgentToolForRemoteCaller(request.tool, request.targetId, `${caller.agentId}@${caller.machineId}`, args);
+      const deliver = () => ['add_project', 'preview_close_project', 'close_project'].includes(request.tool)
+        ? callTool(request.targetId, request.tool, Object.fromEntries(Object.entries(args).filter(([key]) => key !== 'machine')))
+        : runAgentToolForRemoteCaller(request.tool, request.targetId, `${caller.agentId}@${caller.machineId}`, args);
       return input ? withFederationInput(input, deliver) : deliver();
     };
     // A follower's news (#3352): checked, named by the authenticated machine only, and told to this controller.

@@ -37,8 +37,8 @@ import { appLog } from './log-service';
 import { trackOperation } from './main-stall-monitor';
 import { createSettingsStore } from './settings-store';
 import {
-  boundedDeliveryResult, createAnnexDeliveryStore, deliveryFailure, deliveryHash, DELIVERY_MAX_AGE_MS,
-  type AnnexDeliveryStore, type DeliveryOutboxItem, type DurableAgentCall, type ReceiverDelivery,
+  boundedDeliveryResult, createAnnexDeliveryStore, deliveryFailure, deliveryHash, DELIVERY_MAX_AGE_MS, DELIVERY_RETENTION_MS,
+  type AnnexDeliveryStore, type DeliveryOutboxItem, type DurableAgentCall, type ReceiverDelivery, type SenderDelivery,
 } from './annex-delivery-store';
 import type { AnnexCallContext, AnnexDeliveryEpoch, AnnexDeliveryFailure, AnnexDeliveryReceipt, AnnexDeliveryStatus, AuthenticatedAnnexOrigin } from '../../shared/annex-delivery';
 import {
@@ -94,11 +94,42 @@ export interface RemoteCaller {
   context: AnnexCallContext;
 }
 
-const remoteCallers = new AsyncLocalStorage<RemoteCaller>();
+interface RemoteCallAdmission {
+  targetId: string;
+  tool: string;
+  argsHash: string;
+  current(): boolean;
+}
+const remoteCallers = new AsyncLocalStorage<RemoteCaller & { admission?: RemoteCallAdmission }>();
 
 /** The other machine's agent this call is for, if the call came from one. */
 export function currentRemoteCaller(): RemoteCaller | undefined {
   return remoteCallers.getStore();
+}
+
+/** Main-only recipient authority captured by receiveAgentCall before its first await. */
+export function captureRemoteCallAdmission(targetId: string, tool: string, args: Record<string, unknown> = {}): (() => boolean) | undefined {
+  const caller = remoteCallers.getStore();
+  if (!caller) return undefined;
+  const admission = caller.admission;
+  // A handler cannot mint replacement authority after description/claim I/O,
+  // nor reuse this witness for a different operation or target.
+  return () => !!admission && admission.targetId === targetId && admission.tool === tool
+    && admission.argsHash === deliveryHash(args) && admission.current();
+}
+
+function receiveWakeAdmission(machine: string, agentId: string, targetId: string, args: Record<string, unknown>): RemoteCallAdmission {
+  const publication = captureControllerPublication(machine);
+  const trust = () => { const peer = annexPeers.listPeers().find(p => p.fingerprint.toLowerCase() === machine); return peer && JSON.stringify([annexPeers.trustOf(peer), peer.kind]); };
+  const originalTrust = trust();
+  const needsMessage = args.message !== undefined && args.message !== null;
+  const from: ConnectionEnd = { agentId, machineId: machine };
+  const to: ConnectionEnd = { agentId: targetId };
+  const direction = deliveryHash(getConnectionDirection(from, to));
+  return { targetId, tool: WAKE_TOOL, argsHash: deliveryHash(args), current: () => !!originalTrust && trust() === originalTrust && publication.current()
+    && direction === deliveryHash(getConnectionDirection(from, to))
+    && directPermission(machine, agentId, targetId, WAKE_TOOL, true)
+    && (!needsMessage || directPermission(machine, agentId, targetId, 'send_message', true)) };
 }
 
 // ── Transport and the tool runner (set at startup; tests set fakes) ────────
@@ -107,6 +138,8 @@ export interface AgentCallTransport {
   /** Whether this machine has a connection to `machine` it can send on now. */
   connected(machine: string): boolean;
   post(machine: string, path: string, body: Record<string, unknown>): Promise<{ status: number; body: unknown }>;
+  /** Dedicated GET uses cancellable, non-retained read semantics, never mutation replay. */
+  readProjectCatalog?(machine: string, query: ProjectCatalogQuery, options: { signal: AbortSignal; maxResponseBytes: number }): Promise<{ status: number; body: unknown }>;
   /** Negotiated on the pinned peer before sending input; an old peer must not execute a retried durable call. */
   supportsDurableDelivery(machine: string): Promise<boolean>;
   /** The name this machine knows `machine` by. */
@@ -128,6 +161,7 @@ const describeNothing: DescribeAgent = async () => undefined;
 let transport: AgentCallTransport | null = null;
 let runTool: AgentToolRunner | null = null;
 let configReader: StartAgentCallsOptions['configReader'];
+let projectReader: StartAgentCallsOptions['projectReader'];
 let describeLocalAgent: DescribeAgent = describeNothing;
 let nameOfLocalSender: ((agentId: string) => string | undefined) | undefined;
 export interface DispatcherAgentCallReceiver {
@@ -210,7 +244,17 @@ let authorizeQueuedCall: ((item: OutboxItem) => Promise<DeliveryAuthorization>) 
 let onDeliveryFailure: ((notice: AnnexDeliveryFailure) => Promise<boolean | void>) | undefined;
 
 const payloadHash = (body: AgentCallBody): string => deliveryHash({ from: body.from.agentId, to: body.to, tool: body.tool, args: body.args, ...(body.context && { context: body.context }), ...(body.epoch && { epoch: body.epoch }) });
-const queuedResult = (callId: string, message: string): McpToolResult => text(`${message} delivery_id=${callId}. This confirms a durable queue, not model execution.`);
+const queuedResult = (callId: string, message: string): McpToolResult => {
+  const delivery = deliveries.get().deliveries.find((record) => record.callId === callId);
+  if (delivery && ['delivered', 'refused', 'expired', 'indeterminate'].includes(delivery.state)) {
+    return text(JSON.stringify({ status: delivery.state, delivery_id: callId, message: `${message} The retained tool result is unavailable. Check the recipient before sending new work.` }), delivery.state !== 'delivered');
+  }
+  const expiresAt = delivery ? new Date(Date.parse(delivery.queuedAt) + DELIVERY_MAX_AGE_MS).toISOString() : undefined;
+  return text(JSON.stringify({
+    status: 'queued', delivery_id: callId, expires_at: expiresAt,
+    message: `${message} Retained for up to 7 days from the original queue time. Delivery is retried when the computer is reachable and the recipient can accept input, with authorization checked again. A sleeping recipient must be running before delivery; this queue does not wake it. This confirms stored work, not delivery or model execution.`,
+  }));
+};
 const deliveryLane = (body: AgentCallBody) => JSON.stringify([body.from.agentId, body.to]);
 
 function outgoingEpoch(machine: string): AnnexDeliveryEpoch {
@@ -226,11 +270,149 @@ export function agentDeliveryCapabilities(): { deliveryVersion: 1; receiptBounda
   return { deliveryVersion: 1, receiptBoundary: 'runtime-accepted' };
 }
 
+/** Status-only reconciliation. Delivered describes the tool boundary, never model execution. */
+export interface DirectCallDisposition {
+  callId: string;
+  state: 'pending' | 'delivered' | 'refused' | 'indeterminate';
+  receiptAt: string;
+}
+
+/** Main-owned GET parameters, selected from retained provenance, never new tool input. */
+export interface DirectCallReceiptQuery {
+  callId: string;
+  callerId: string;
+  targetId: string;
+  epoch: AnnexDeliveryEpoch;
+  payloadHash: string;
+}
+
+interface DirectCallProvenance {
+  version: 1;
+  localMachine: string;
+  machine: string;
+  callerId: string;
+  targetId: string;
+  tool: string;
+  epoch: AnnexDeliveryEpoch;
+  createdAt: string;
+}
+type DirectSenderDelivery = SenderDelivery & { directCall?: DirectCallProvenance };
+type DirectReceiverDelivery = ReceiverDelivery & { directCall?: DirectCallProvenance };
+
+export class DirectCallReceiptStoreError extends Error {
+  readonly code = 'delivery_store_unavailable';
+  constructor(readonly cause: unknown) { super('The direct call receipt store is unavailable. No disposition can be confirmed.'); }
+}
+
+function directMember(machine: string): boolean {
+  const peer = annexPeers.listPeers().find((p) => p.fingerprint.toLowerCase() === machine);
+  return isNetworkComputer(machine) && peer?.kind === 'desktop' && !peer.networkPending;
+}
+
+function directEpoch(epoch: AnnexDeliveryEpoch | undefined): epoch is AnnexDeliveryEpoch {
+  return !!epoch && typeof epoch.sender === 'string' && typeof epoch.receiver === 'string'
+    && !!epoch.sender && !!epoch.receiver && epoch.sender.length <= 200 && epoch.receiver.length <= 200
+    && epoch.sender !== 'legacy' && epoch.receiver !== 'legacy';
+}
+
+function directClaimCurrent(claim: DirectCallProvenance | undefined, now: number): claim is DirectCallProvenance {
+  if (!claim || claim.version !== 1 || claim.localMachine !== selfFingerprint() || typeof claim.machine !== 'string'
+    || [claim.callerId, claim.targetId, claim.tool, claim.createdAt].some((value) => typeof value !== 'string' || !value || value.length > 200)
+    || claim.callerId.includes('@') || claim.targetId.includes('@') || QUEUED_TOOLS.has(claim.tool) || READ_TOOLS.has(claim.tool)
+    || !directEpoch(claim.epoch) || !directMember(claim.machine)) return false;
+  const age = now - Date.parse(claim.createdAt);
+  return Number.isFinite(age) && age >= -CLOCK_SKEW_MS && age < DELIVERY_RETENTION_MS;
+}
+
+function directPermission(machine: string, caller: string, target: string, tool: string, incoming: boolean): boolean {
+  const from: ConnectionEnd = incoming ? { agentId: caller, machineId: machine } : { agentId: caller };
+  const to: ConnectionEnd = incoming ? { agentId: target } : { agentId: target, machineId: machine };
+  const direction = getConnectionDirection(from, to);
+  // A retained claim does not confer a link or permission. Unrepresented
+  // Dispatcher policy cannot be inferred from its earlier successful call.
+  if (!direction?.link && !direction?.cardLink && !activeAgentLinks(direction).length) return false;
+  if (direction?.disabledTools.includes(tool)) return false;
+  if (federationDirection(from, to) && !FEDERATION_TOOLS.has(tool)) return false;
+  if (incoming && remoteDispatcher?.isTarget(target) && !remoteDispatcher.isAvailable(target)) return false;
+  return true;
+}
+
+/**
+ * Only an owned NEW direct mutation can be queried. The callback must be a
+ * main-owned authenticated GET/status read; this method never dispatches,
+ * retries, updates a receipt, or extends its fixed retention window.
+ */
+export async function reconcileDirectCall(callerId: string, callId: string,
+  readReceipt: (machine: string, query: DirectCallReceiptQuery) => Promise<unknown>, now = Date.now()): Promise<DirectCallDisposition | undefined> {
+  const generation = lifecycle;
+  const owner = transport;
+  const store = deliveries;
+  let record: DirectSenderDelivery | undefined;
+  try { record = store.get().deliveries.find((r) => r.callId === callId && r.callerId === callerId); }
+  catch (error) { throw new DirectCallReceiptStoreError(error); }
+  const claim = record?.directCall;
+  if (!record || typeof record.targetId !== 'string' || typeof record.payloadHash !== 'string' || !directClaimCurrent(claim, now)
+    || claim.callerId !== callerId || claim.targetId !== parseAgentAddress(record.targetId).agentId
+    || claim.machine !== remoteMachineOf(record.targetId) || claim.tool !== record.tool || !/^[a-f0-9]{64}$/.test(record.payloadHash)) return undefined;
+  const current = () => generation === lifecycle && owner === transport && store === deliveries && directClaimCurrent(claim, Date.now())
+    && deliveryHash(claim.epoch) === deliveryHash(outgoingEpoch(claim.machine))
+    && directPermission(claim.machine, callerId, claim.targetId, claim.tool, false);
+  if (!current()) return undefined;
+  const unconfirmed: DirectCallDisposition = { callId, state: 'indeterminate', receiptAt: record.updatedAt };
+  if (!owner?.connected(claim.machine)) return unconfirmed;
+  let reply: unknown;
+  try { reply = await readReceipt(claim.machine, { callId, callerId, targetId: claim.targetId, epoch: { ...claim.epoch }, payloadHash: record.payloadHash }); }
+  catch (error) {
+    if (!current()) return undefined;
+    if (error instanceof DirectCallReceiptStoreError) throw error;
+    return unconfirmed;
+  }
+  if (!current()) return undefined;
+  if (!owner.connected(claim.machine)) return unconfirmed;
+  const value = reply as Partial<DirectCallDisposition> | null;
+  const age = now - Date.parse(value?.receiptAt ?? '');
+  if (!value || value.callId !== callId || !['pending', 'delivered', 'refused', 'indeterminate'].includes(value.state ?? '')
+    || !Number.isFinite(age) || age < -CLOCK_SKEW_MS || age >= DELIVERY_RETENTION_MS) return unconfirmed;
+  return { callId, state: value.state!, receiptAt: value.receiptAt! };
+}
+
+/** Missing provenance (all legacy claims) is deliberately not a receipt authorization. */
+export function receiveDirectCallReceipt(senderMachine: string, raw: unknown, now = Date.now()): DirectCallDisposition | undefined {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return undefined;
+  const query = raw as DirectCallReceiptQuery;
+  if (Object.keys(query).some((key) => !['callId', 'callerId', 'targetId', 'epoch', 'payloadHash'].includes(key))
+    || [query.callId, query.callerId, query.targetId].some((id) => typeof id !== 'string' || !id || id.length > 200)
+    || query.callerId.includes('@') || query.targetId.includes('@') || !directEpoch(query.epoch)
+    || Object.keys(query.epoch).some((key) => !['sender', 'receiver'].includes(key)) || !/^[a-f0-9]{64}$/.test(query.payloadHash)) return undefined;
+  const machine = senderMachine.toLowerCase();
+  if (!directMember(machine)) return undefined;
+  const epoch = outgoingEpoch(machine);
+  if (query.epoch.sender !== epoch.receiver || query.epoch.receiver !== epoch.sender) return undefined;
+  const key = `${machine}/${deliveryHash(epoch)}/${query.callId}`;
+  let record: DirectReceiverDelivery | undefined;
+  try { record = deliveries.get().inbox.find((r) => r.key === key); }
+  catch (error) { throw new DirectCallReceiptStoreError(error); }
+  const claim = record?.directCall;
+  if (!record || !directClaimCurrent(claim, now) || claim.machine !== machine || claim.callerId !== query.callerId || claim.targetId !== query.targetId
+    || deliveryHash(claim.epoch) !== deliveryHash(query.epoch) || record.payloadHash !== query.payloadHash
+    || !directPermission(machine, query.callerId, query.targetId, claim.tool, true)) return undefined;
+  const queueLost = record.state === 'delivered' && record.reason === 'runtime_queued' && record.runtimeQueueSession !== runtimeQueueSession;
+  const state = record.state === 'claimed' ? seenCalls.has(key) ? 'pending' : 'indeterminate'
+    : queueLost || record.state === 'retry_later' ? 'indeterminate' : record.state;
+  return { callId: query.callId, state, receiptAt: record.updatedAt };
+}
+
 /** A sender may inspect only its own delivery, never another agent's payload. */
 export function getDelivery(callerId: string, callId: string): AnnexDeliveryStatus | undefined {
   const found = deliveries.get().deliveries.find((r) => r.callId === callId && r.callerId === callerId);
   if (!found) return undefined;
-  const { payloadHash: _hash, result: _result, failureNotified: _notified, context: _context, readinessRetry: _readiness, ...status } = found;
+  if ('directCall' in found) {
+    const claim = (found as DirectSenderDelivery).directCall;
+    if (!directClaimCurrent(claim, Date.now()) || claim.callerId !== callerId
+      || deliveryHash(claim.epoch) !== deliveryHash(outgoingEpoch(claim.machine))
+      || !directPermission(claim.machine, callerId, claim.targetId, claim.tool, false)) return undefined;
+  }
+  const { payloadHash: _hash, result: _result, failureNotified: _notified, context: _context, readinessRetry: _readiness, directCall: _direct, ...status } = found as DirectSenderDelivery;
   // Keep historical diagnostics on disk; project them separately from current failure.
   if (status.state === 'delivered' && status.reason) {
     const { reason, ...delivered } = status;
@@ -239,24 +421,64 @@ export function getDelivery(callerId: string, callId: string): AnnexDeliveryStat
   return status;
 }
 
+export interface ProjectCatalogQuery { callerId: string; epoch: AnnexDeliveryEpoch }
+/** Main-only result fence. The function is never serialized or sent across machines. */
+export interface AuthorizedProjectCatalog { result: McpToolResult; assertCurrent(): void }
+
+/** Explicit host catalog read. No Dispatcher runtime, input claim or automatic retry. */
+export async function forwardProjectRead(callerId: string, machineRef: string, authorize: () => boolean): Promise<McpToolResult> {
+  const ref = machineRef.trim().toLowerCase();
+  const matches = annexPeers.listPeers().filter(peer => peer.fingerprint.toLowerCase() === ref || peer.alias?.toLowerCase() === ref);
+  if (!ref || matches.length !== 1) return text(matches.length > 1 ? 'That computer name is ambiguous. Use its full fingerprint.' : 'Name a paired Annex Network computer.', true);
+  const machine = matches[0].fingerprint.toLowerCase();
+  const owner = transport;
+  const publication = captureControllerPublication(machine);
+  const trust = () => { const peer = annexPeers.listPeers().find(p => p.fingerprint.toLowerCase() === machine); return peer && JSON.stringify([annexPeers.trustOf(peer), peer.kind]); };
+  const originalTrust = trust();
+  const current = () => owner === transport && !!owner?.connected(machine) && directMember(machine) && publication.current()
+    && !!originalTrust && trust() === originalTrust && authorize();
+  const deadline = new AbortController();
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  try {
+    if (!current()) return text('The original caller or paired computer is unavailable.', true);
+    if (!owner?.readProjectCatalog) return text('This connection does not support the project catalog read.', true);
+    const response = await Promise.race([owner.readProjectCatalog(machine, { callerId, epoch: publication.epoch },
+      { signal: deadline.signal, maxResponseBytes: AGENT_CALL_MAX_BYTES }),
+      new Promise<never>((_resolve, reject) => { timer = setTimeout(() => { deadline.abort(); reject(new Error('read_timeout')); }, 10_000); timer.unref?.(); })]);
+    if (!current()) return text('The original caller or paired computer changed while reading. No catalog was returned.', true);
+    const result = (response.body as { result?: McpToolResult } | null)?.result;
+    if (response.status === 200 && result && Array.isArray(result.content) && Buffer.byteLength(JSON.stringify(result)) <= AGENT_CALL_MAX_BYTES) return result;
+    return text(response.status === 404 ? 'That computer does not support this project read.' : 'That computer did not return a usable project catalog.', true);
+  } catch {
+    // telemetry-exempt: a bounded read failure returns no catalog or transport details.
+    return text('The project read was not confirmed. Nothing was queued or resubmitted.', true);
+  } finally { if (timer) clearTimeout(timer); }
+}
+
 /**
  * A wire call to an agent on another machine. Called once this machine's checks
  * passed; the other machine checks it again against its own store.
  */
-export async function forwardAgentCall(callerId: string, targetId: string, targetName: string, tool: string, args: Record<string, unknown>, now = Date.now(), context?: AnnexCallContext): Promise<McpToolResult> {
+export async function forwardAgentCall(callerId: string, targetId: string, targetName: string, tool: string, args: Record<string, unknown>, now = Date.now(), context?: AnnexCallContext, authorize?: () => boolean): Promise<McpToolResult> {
   const router = federationRequestRouter();
   if (tool === 'hand_off_request' && router) return router.offer(callerId, targetId, args);
-  return forwardPreparedAgentCall(callerId, targetId, targetName, tool, args, now, context, undefined, undefined, () => router?.cause(callerId, args));
+  return forwardPreparedAgentCall(callerId, targetId, targetName, tool, args, now, context, undefined, undefined, () => router?.cause(callerId, args), authorize);
 }
 
 /** Main-only transport entry. A model never supplies the causal context or prepared envelope. */
 export async function forwardPreparedAgentCall(callerId: string, targetId: string, targetName: string, tool: string, args: Record<string, unknown>, now = Date.now(), context?: AnnexCallContext, prepared?: (id: string) => void,
-  direct?: { authorization: { policyHash: string }; current(): boolean }, resolveCause?: () => AnnexCallContext | undefined): Promise<McpToolResult> {
+  direct?: { authorization: { policyHash: string }; current(): boolean }, resolveCause?: () => AnnexCallContext | undefined, authorize?: () => boolean): Promise<McpToolResult> {
   const { agentId: to } = parseAgentAddress(targetId);
   const machine = remoteMachineOf(targetId);
   const self = selfFingerprint();
   if (!machine || !self || !transport) return text('That agent is on another machine, which this one is not connected to.', true);
   const machineName = transport.machineName(machine) ?? 'the other computer';
+  if (authorize) {
+    const check = authorize;
+    const trust = () => { const peer = annexPeers.listPeers().find(p => p.fingerprint.toLowerCase() === machine); return peer && JSON.stringify([annexPeers.trustOf(peer), peer.kind]); };
+    const originalTrust = trust();
+    authorize = () => !!originalTrust && trust() === originalTrust && check();
+  }
   if (!isNetworkComputer(machine)) return text(`${machineName} is not in this computer's Annex Network, so its agents can't be reached from here.`, true);
   if (context !== undefined && !validContext(context)) return text('The trusted Annex causal context is invalid.', true);
   args = structuredClone(args);
@@ -326,26 +548,70 @@ export async function forwardPreparedAgentCall(callerId: string, targetId: strin
     } else if (online) void flushOutbox(machine).catch(logFlushError);
     const taskId = typeof args.task_id === 'string' ? ` task_id=${args.task_id}.` : '';
     return online
-      ? queuedResult(body.callId, `Queued for ${targetName} on ${machineName}, behind messages already on their way.${taskId}`)
+      ? queuedResult(body.callId, `Queued for ${targetName} on ${machineName}, waiting for delivery.${taskId}`)
       : queuedResult(body.callId, `${targetName} is on ${machineName}, which is offline. The message waits here until ${machineName} is back.${taskId}`);
   } else if (!transport.connected(machine)) {
     if (READ_TOOLS.has(tool)) return text(JSON.stringify({ status: 'offline', running: false, message: `${targetName} is on ${machineName}, which is offline.` }, null, 2));
     return text(`${targetName} is on ${machineName}, which is offline, so this can't be done now.`, true);
   }
-  return send(machine, body, machineName);
+  return send(machine, body, machineName, authorize);
 }
 
-async function send(machine: string, body: AgentCallBody, machineName: string): Promise<McpToolResult> {
+async function send(machine: string, body: AgentCallBody, machineName: string, authorize?: () => boolean): Promise<McpToolResult> {
+  const allowed = () => {
+    try { return !authorize || authorize(); }
+    catch { return false; /* telemetry-exempt: an unreadable current grant cannot authorize dispatch. */ }
+  };
+  const revoked = () => text(JSON.stringify({ status: 'not_sent', callId: body.callId, error: 'authorization_changed' }), true);
+  if (!allowed()) return revoked();
+  if (!READ_TOOLS.has(body.tool)) {
+    const store = deliveries;
+    const generation = lifecycle;
+    const owner = transport;
+    const self = selfFingerprint();
+    if (!self || !directEpoch(body.epoch)) return text(JSON.stringify({ status: 'not_sent', callId: body.callId, error: 'pairing_unverified' }), true);
+    const from: ConnectionEnd = { agentId: body.from.agentId };
+    const to: ConnectionEnd = { agentId: body.to, machineId: machine };
+    const direction = deliveryHash(getConnectionDirection(from, to));
+    const createdAt = new Date().toISOString();
+    const directCall: DirectCallProvenance = { version: 1, localMachine: self, machine, callerId: body.from.agentId, targetId: body.to, tool: body.tool,
+      epoch: { ...body.epoch }, createdAt };
+    try {
+      await store.update((file) => {
+        const record: DirectSenderDelivery = {
+          callId: body.callId, callerId: body.from.agentId, targetId: formatAgentAddress({ agentId: body.to, machine }), tool: body.tool,
+          state: 'indeterminate', queuedAt: createdAt, updatedAt: createdAt, attempts: 1, payloadHash: payloadHash(body), directCall,
+        };
+        file.deliveries.push(record);
+      });
+    } catch (error) {
+      logFlushError(error);
+      return text(JSON.stringify({ status: 'not_sent', callId: body.callId, error: 'delivery_store_unavailable' }), true);
+    }
+    // Admission added an await. A stored observation never authorizes dispatch
+    // under a replacement pairing, service, or connection permission.
+    if (generation !== lifecycle || store !== deliveries || owner !== transport || self !== selfFingerprint() || !owner?.connected(machine)
+      || !directMember(machine) || deliveryHash(body.epoch) !== deliveryHash(outgoingEpoch(machine))
+      || direction !== deliveryHash(getConnectionDirection(from, to)) || !allowed()) {
+      return text(JSON.stringify({ status: 'not_sent', callId: body.callId, error: 'authorization_changed' }), true);
+    }
+  }
   try {
     const response = await transport!.post(machine, '/api/v1/network/agent-call', body as unknown as Record<string, unknown>);
     const result = (response.body as { result?: McpToolResult } | null)?.result;
     if (response.status === 200 && result && Array.isArray(result.content)) return result;
-    const message = (response.body as { message?: unknown } | null)?.message;
-    return text(typeof message === 'string' ? message : `${machineName} didn't take the call.`, true);
+    const refusal = response.body as { error?: unknown; message?: unknown } | null;
+    if ([400, 403, 404, 429].includes(response.status) && typeof refusal?.error === 'string' && typeof refusal.message === 'string') {
+      return text(refusal.message, true);
+    }
   } catch (err) {
     appLog('core:annex', 'warn', 'An agent call to another machine failed', { meta: { tool: body.tool, error: err instanceof Error ? err.message : String(err) } });
-    return text(`Couldn't reach ${machineName}. Try again in a moment.`, true);
   }
+  if (READ_TOOLS.has(body.tool)) return text(`No usable reply to the read from ${machineName}. Try again when the connection is available.`, true);
+  return text(JSON.stringify({
+    status: 'indeterminate', callId: body.callId,
+    message: `No definitive receipt arrived from ${machineName}. The operation may have taken effect. Check the target before issuing another call.`,
+  }), true);
 }
 
 async function queue(machine: string, body: AgentCallBody, targetId: string, direct?: { authorization: { policyHash: string }; current(): boolean }): Promise<void> {
@@ -710,6 +976,38 @@ function validContext(raw: unknown): raw is AnnexCallContext {
     && (c.parentId === undefined || id(c.parentId)) && Object.keys(c).every((k) => ['rootId', 'depth', 'parentId'].includes(k));
 }
 
+/** A new authenticated read every time, outside mutation runOnce and all input ledgers. */
+export async function receiveProjectCatalog(senderMachine: string, raw: unknown, assertRequestCurrent: () => void): Promise<AuthorizedProjectCatalog | AgentCallRefusal> {
+  const query = raw as Partial<ProjectCatalogQuery> | null;
+  if (!query || typeof query !== 'object' || Object.keys(query).length !== 2 || typeof query.callerId !== 'string'
+    || !query.callerId || query.callerId.length > 200 || query.callerId.includes('@') || !directEpoch(query.epoch)
+    || Object.keys(query.epoch).some(key => key !== 'sender' && key !== 'receiver')) {
+    return { status: 400, error: 'invalid_read', message: 'Project reads require a caller and original publication epoch.' };
+  }
+  const machine = senderMachine.toLowerCase();
+  const owner = projectReader, publication = captureControllerPublication(machine);
+  if (query.epoch.sender !== publication.epoch.receiver || query.epoch.receiver !== publication.epoch.sender) return { status: 403, error: 'pairing_changed', message: 'The project read belongs to a different publication.' };
+  if (!owner) return { status: 404, error: 'unavailable', message: 'Project reads are not available on this computer.' };
+  const trust = () => { const peer = annexPeers.listPeers().find(p => p.fingerprint.toLowerCase() === machine); return peer && JSON.stringify([annexPeers.trustOf(peer), peer.kind]); };
+  const originalTrust = trust();
+  const current = () => {
+    assertRequestCurrent();
+    if (!originalTrust || trust() !== originalTrust || owner !== projectReader || !directMember(machine) || !publication.current()) throw new Error('project_read_authorization_changed');
+  };
+  if (!hit(`project-read:${machine}/${query.callerId}`, RATE_LIMIT.windowMs, RATE_LIMIT.calls, Date.now())) return { status: 429, error: 'rate_limited', message: 'Too many project reads. Try again in a minute.' };
+  try {
+    current();
+    const authorized = await owner(machine, query.callerId, current);
+    const assertCurrent = () => { current(); authorized.assertCurrent(); };
+    assertCurrent();
+    if (Buffer.byteLength(JSON.stringify(authorized.result)) > AGENT_CALL_MAX_BYTES) return { status: 503, error: 'read_too_large', message: 'The project catalog exceeds this read limit.' };
+    return { result: authorized.result, assertCurrent };
+  } catch {
+    // telemetry-exempt: discard every catalog byte if the original read authority retires.
+    return { status: 403, error: 'authorization_revoked', message: 'The original authority changed while reading projects.' };
+  }
+}
+
 /**
  * A call from an agent on `senderMachine` (the pinned peer that sent it, a
  * computer in the network) to one of this machine's agents. Runs it when this
@@ -730,6 +1028,7 @@ export async function receiveAgentCall(senderMachine: string, raw: unknown, now 
   }
   const to = parseAgentAddress(body.to);
   if (!self || !routeOf(to, self).local) return { status: 404, error: 'wrong_machine', message: 'That agent is not on this computer.' };
+  if (body.tool === 'list_projects') return { status: 403, error: 'tool_not_allowed', message: 'Project catalogs require the dedicated read route.' };
   // Config reads use the same pinned member transport, but never the input/delivery ledger.
   // Only an authenticated federated controller may read without a stored connection.
   if (SETUP_READ_TOOLS.has(body.tool)) {
@@ -756,7 +1055,12 @@ export async function receiveAgentCall(senderMachine: string, raw: unknown, now 
   // The same answer whether or not the agent exists, as for local wires.
   if (!dispatcher && !direction?.link && !direction?.cardLink && !activeAgentLinks(direction).length) return { status: 403, error: 'not_connected', message: 'That agent is not connected to you on its computer.' };
   if (!dispatcher && direction?.disabledTools.includes(body.tool)) return { status: 403, error: 'tool_denied', message: `${body.tool} is turned off on this connection.` };
+  if (!dispatcher && body.tool === WAKE_TOOL && body.args.message !== undefined && body.args.message !== null && direction?.disabledTools.includes('send_message')) {
+    return { status: 403, error: 'tool_denied', message: 'Sending a first prompt is turned off on this connection.' };
+  }
   if (federationDirection(from, { agentId: to.agentId }) && !FEDERATION_TOOLS.has(body.tool)) return { status: 403, error: 'tool_denied', message: 'That tool is fixed off on controller connections.' };
+  // Keep the admitted authority, rather than recapturing it in the handler after I/O.
+  const admission = !dispatcher && body.tool === WAKE_TOOL ? receiveWakeAdmission(machine, body.from.agentId, to.agentId, body.args) : undefined;
   const key = `${machine}/${deliveryHash(currentEpoch)}/${body.callId}`;
   const hash = payloadHash(body);
   let saved: ReceiverDelivery | undefined;
@@ -784,7 +1088,8 @@ export async function receiveAgentCall(senderMachine: string, raw: unknown, now 
   appLog('core:annex', 'info', 'Agent call from another machine', { meta: { tool: body.tool, targetAgent: to.agentId } });
   const running = (async (): Promise<AgentCallOutcome> => {
     const target = await describe(to.agentId);
-    const caller: RemoteCaller = {
+    const caller: RemoteCaller & { admission?: RemoteCallAdmission } = {
+      ...(admission && { admission }),
       name: body.from.name,
       machineName: annexPeers.listPeers().find((p) => p.fingerprint.toLowerCase() === machine)?.alias || 'another computer',
       ...(body.from.projectName && { projectName: body.from.projectName }),
@@ -796,7 +1101,14 @@ export async function receiveAgentCall(senderMachine: string, raw: unknown, now 
         const existing = file.inbox.find((r) => r.key === key);
         const at = new Date().toISOString();
         if (existing) { existing.state = 'claimed'; existing.updatedAt = at; delete existing.result; delete existing.reason; }
-        else file.inbox.push({ key, payloadHash: hash, state: 'claimed', createdAt: at, updatedAt: at });
+        else {
+          const record: DirectReceiverDelivery = { key, payloadHash: hash, state: 'claimed', createdAt: at, updatedAt: at };
+          if (!QUEUED_TOOLS.has(body.tool) && !READ_TOOLS.has(body.tool) && directEpoch(body.epoch)) {
+            record.directCall = { version: 1, localMachine: self, machine, callerId: body.from.agentId, targetId: to.agentId, tool: body.tool,
+              epoch: { ...body.epoch }, createdAt: at };
+          }
+          file.inbox.push(record);
+        }
       });
     } catch (err) {
       tel.exception(Object.assign(new Error('annex_delivery_receipt_store_failed'), { stack: undefined }), { origin: 'main', handled: true });
@@ -807,6 +1119,7 @@ export async function receiveAgentCall(senderMachine: string, raw: unknown, now 
     const current = getConnectionDirection(from, { agentId: to.agentId });
     let result: AgentToolRunResult;
     if (generation !== lifecycle || !isNetworkComputer(machine) || deliveryHash(currentEpoch) !== deliveryHash(outgoingEpoch(machine))
+      || admission && !admission.current()
       || (dispatcher ? !dispatcher.isTarget(to.agentId) || !dispatcher.isAvailable(to.agentId) : (!current?.link && !current?.cardLink && !activeAgentLinks(current).length) || current.disabledTools.includes(body.tool))) {
       result = { ...text('The connection was revoked before this call ran.', true), annexDelivery: { state: 'refused', reason: 'authorization_revoked' } };
     } else {
@@ -1146,6 +1459,8 @@ export async function receiveDirections(senderMachine: string, raw: unknown, now
 // ── Startup ────────────────────────────────────────────────────────────────
 
 export interface StartAgentCallsOptions {
+  /** Unledgered host catalog read under the foreign principal's recipient grants. */
+  projectReader?: (machine: string, agentId: string, assertAuthorized: () => void) => Promise<AuthorizedProjectCatalog>;
   /** Read-only setup host, separate from runtime input and its persisted delivery receipts. */
   configReader?: {
     isDispatcher(machine: string, agentId: string): boolean;
@@ -1178,6 +1493,7 @@ export function startAgentCalls(options: StartAgentCallsOptions): () => void {
   transport = options.transport;
   runTool = options.runTool;
   configReader = options.configReader;
+  projectReader = options.projectReader;
   describeLocalAgent = options.describeLocalAgent;
   nameOfLocalSender = options.nameOfLocalSender;
   if (options.deliveryStore) deliveries = options.deliveryStore;
@@ -1206,6 +1522,7 @@ export function startAgentCalls(options: StartAgentCallsOptions): () => void {
     transport = null;
     runTool = null;
     configReader = undefined;
+    projectReader = undefined;
     describeLocalAgent = describeNothing;
     nameOfLocalSender = undefined;
     authorizeQueuedCall = undefined;

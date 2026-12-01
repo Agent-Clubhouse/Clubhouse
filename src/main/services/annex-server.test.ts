@@ -1,5 +1,16 @@
-import { projectFileOperation } from './annex-project-files';
-vi.mock('./annex-project-files', async original => ({ ...(await original<typeof import('./annex-project-files')>()), projectFileOperation: vi.fn() }));
+import { operationIntentHash } from './operation-receipts';
+import * as runtimeSwitchService from './agent-runtime-switch';
+import { beginProviderAttempt, noteProviderRecovery } from './provider-recovery';
+import * as managedAgentService from './managed-agents';
+import { annexMarketplace } from './annex-marketplace-host';
+vi.mock('./annex-marketplace-host', () => ({ annexMarketplace: { catalog: vi.fn(), submit: vi.fn(), status: vi.fn() } }));
+import { terminalPromptState } from './terminal-prompt-state';
+import commandReceiptFixture from '../../../test/fixtures/annex-mobile/command-receipts-v1.json';
+const actionsHostFixture = vi.hoisted(() => ({ catalog: vi.fn(), admission: vi.fn(), history: vi.fn(), submit: vi.fn(), status: vi.fn() }));
+vi.mock('./annex-actions-host', () => ({ annexActions: actionsHostFixture }));
+const helperSettingsHostFixture = vi.hoisted(() => ({ read: vi.fn(), admission: vi.fn(), submit: vi.fn(), status: vi.fn() }));
+vi.mock('./annex-helper-settings-host', () => ({ annexHelperSettings: helperSettingsHostFixture }));
+import { currentSettingsOrigin } from './settings-audit';
 import { localAnnexClientInfo } from './annex-client-info';
 import * as annexStatusModel from './annex-status';
 import { parseAnnexClientHeader } from '../../shared/annex-client-info';
@@ -70,7 +81,7 @@ vi.mock('./group-project-host', async () =>
 vi.mock('./clubhouse-mcp/tools/annex-network-tools', () => ({
   setAnnexNetworkToolHost: (host: import('./clubhouse-mcp/tools/annex-network-tools').AnnexNetworkToolHost) => { networkToolHost.host = host; },
 }));
-vi.mock('./annex-client', () => ({ scan: vi.fn(), startClient: vi.fn(), stopClient: vi.fn(), connect: vi.fn(), forgetSatellite: vi.fn(), retry: vi.fn() }));
+vi.mock('./annex-client', () => ({ getSatellites: vi.fn(() => []), scan: vi.fn(), startClient: vi.fn(), stopClient: vi.fn(), connect: vi.fn(), forgetSatellite: vi.fn(), retry: vi.fn() }));
 vi.mock('./annex-devices', () => ({ listDevices: () => [], removeDevice: () => false }));
 vi.mock('./annex-chat-content', () => ({ readMobileChatContent: vi.fn() }));
 import { agentFolders } from './agent-runtime/chat-files';
@@ -201,6 +212,7 @@ vi.mock('./agent-config', () => {
   const listDurable = vi.fn().mockReturnValue([]);
   return {
   listDurable,
+  agentConfigGeneration: vi.fn(() => 0),
   getDurableConfig: vi.fn(),
   peekDurableConfigs: async (projectPath: string) => listDurable(projectPath),
   peekCachedDurableConfig: (_projectPath: string, id: string) => listDurable(_projectPath).find((config: { id: string }) => config.id === id) ?? null,
@@ -212,7 +224,7 @@ vi.mock('./agent-config', () => {
   readAgentIconData: vi.fn().mockReturnValue(null),
   agentIconFilePath: vi.fn(),
   createDurable: vi.fn().mockResolvedValue({ id: 'durable_new', name: 'test-agent', color: 'indigo', createdAt: '2025-01-01' }),
-  deleteForce: vi.fn().mockResolvedValue({ ok: true, message: 'Force deleted' }),
+  deleteForce: vi.fn().mockResolvedValue({ ok: true, message: 'Deleted the agent and its worktree' }),
   deleteUnregister: vi.fn().mockResolvedValue({ ok: true, message: 'Removed from agents list' }),
   deleteCommitAndPush: vi.fn().mockResolvedValue({ ok: true, message: 'Committed and pushed' }),
   deleteWithCleanupBranch: vi.fn().mockResolvedValue({ ok: true, message: 'Cleanup branch created' }),
@@ -348,6 +360,7 @@ vi.mock('./group-project-roles', async (original) => ({
 vi.mock('./clubhouse-mcp/binding-manager', () => ({
   bindingManager: {
     getAllBindings: vi.fn().mockReturnValue([]),
+    getBindingsForAgent: vi.fn(() => []),
   },
 }));
 
@@ -359,6 +372,7 @@ vi.mock('./theme-service', () => ({
 
 // Mock annex-settings
 vi.mock('./annex-settings', () => ({
+  peekStatusSettings: () => null,
   networkEnabled: (s?: { networkEnabled?: boolean }) => s?.networkEnabled !== false,
   getSettings: vi.fn().mockReturnValue({ enableServer: false, enableClient: false, deviceName: 'Test Machine', alias: 'Test Machine', icon: 'computer', color: 'indigo', autoReconnect: false }),
   saveSettings: vi.fn(),
@@ -417,6 +431,7 @@ vi.mock('../../shared/agent-id', () => ({
 // Mock ipc-broadcast (used for notifying renderer of annex-spawned agents)
 const mockBroadcastToAllWindows = vi.fn();
 vi.mock('../util/ipc-broadcast', () => ({
+  onWindowBroadcast: vi.fn(() => vi.fn()),
   broadcastToAllWindows: (...args: unknown[]) => mockBroadcastToAllWindows(...args),
 }));
 
@@ -437,7 +452,7 @@ import * as annexPeers from './annex-peers';
 import * as annexEventBus from './annex-event-bus';
 import * as projectStore from './project-store';
 import * as baseDir from './base-dir';
-import { beginQuickAgentRun, clearQuickAgentRuns, noteQuickAgentRuntime } from './quick-agent-events';
+import { beginQuickAgentRun, clearQuickAgentRuns, finishQuickAgentRun, noteQuickAgentRuntime } from './quick-agent-events';
 import { _resetRepoKeysForTesting, repoKeysFor } from './project-repo-keys';
 import * as agentConfigModule from './agent-config';
 import { deleteAgent } from './agent-delete';
@@ -456,6 +471,10 @@ import { nativeImage } from 'electron';
 import { ANNEX_FRAME_MAX_BYTES, MOBILE_WS_FRAME_MAX_BYTES, SNAPSHOT_FRAME_MAX_BYTES, SNAPSHOT_ICONS_MAX_BYTES } from '../../shared/icon-limits';
 import Bonjour from 'bonjour-service';
 import { getAgentRuntime, registerChatRuntime, clearChatRuntimes, publishChatEvent } from './agent-runtime';
+import { HostAvailabilityService } from './host-availability';
+import { recordStartupChoice, markStartupReady } from './startup-status';
+import { projectFileOperation } from './annex-project-files';
+vi.mock('./annex-project-files', async original => ({ ...(await original<typeof import('./annex-project-files')>()), projectFileOperation: vi.fn() }));
 
 /** Throwaway TLS credentials for the suite's server and clients (loopback only). */
 let testCredentials: { cert: string; key: string } | null = null;
@@ -534,7 +553,61 @@ function authHeaders(token: string): Record<string, string> {
   return { Authorization: `Bearer ${token}` };
 }
 
+/** Actual catalog owner/primary reader; only metadata and saved policy leaves are inert. */
+async function projectCatalogFixture() {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'catalog-route-'));
+  const base = await import('./base-dir');
+  vi.spyOn(base, 'getBaseDirPath').mockReturnValue(dir);
+  const membership = await import('./annex-network-membership');
+  vi.mocked(membership.ownPairing).mockReturnValue({ id: 'catalog-recipient', joinedAt: '2026-01-01T00:00:00.000Z' });
+  vi.mocked(annexIdentity.getIdentity).mockReturnValue({ publicKey: 'fixture', privateKey: 'fixture', fingerprint: 'aa:bb:cc', createdAt: '2026-01-01' });
+  const lookup = vi.mocked(annexPeers.getPeer).getMockImplementation()!;
+  vi.mocked(annexPeers.getPeer).mockImplementation(fp => { const peer = lookup(fp); return peer ? { ...peer, pairingId: 'catalog-source' } : undefined; });
+  vi.mocked(annexPeers.listPeers).mockImplementation(() => { const peer = annexPeers.getPeer(TEST_CONTROLLER.fingerprint); return peer ? [peer] : []; });
+  const row = { id: 'PRIVATE-CATALOG-ID', name: 'PRIVATE-CATALOG-NAME', path: path.join(dir, 'project') };
+  fs.mkdirSync(row.path);
+  const primary = path.join(dir, 'projects.json');
+  fs.writeFileSync(primary, JSON.stringify([row]));
+  let allowed = true;
+  const grants = await import('./agent-grants-store');
+  vi.spyOn(grants, 'getAgentGrantChanges').mockImplementation(address => address === `reader@${TEST_CONTROLLER.fingerprint}`
+    ? { changes: [{ action: 'project.read', target: { kind: 'project', project: { path: row.path } }, mode: allowed ? 'allow' : 'off' }] } : undefined);
+  const owner = await import('./annex-agent-call-host');
+  let file: import('./annex-delivery-store').DeliveryFile = { version: 1, inbox: [], outbox: [], deliveries: [] };
+  const stop = agentCalls.startAgentCalls({
+    transport: { connected: () => false, post: async () => { throw new Error('no fixture mutation'); }, supportsDurableDelivery: async () => false, machineName: () => 'fixture', onConnected: () => () => {} },
+    runTool: async () => { throw new Error('no fixture agent execution'); }, describeLocalAgent: async () => undefined,
+    projectReader: owner.readProjectsForRemoteCaller,
+    deliveryStore: { get: () => structuredClone(file), update: async mutate => { const next = structuredClone(file); mutate(next); file = next; }, clearForTesting: async () => { file = { version: 1, inbox: [], outbox: [], deliveries: [] }; } },
+  });
+  const query = '/api/v1/network/agent-project-catalog?' + new URLSearchParams({ callerId: 'reader', sender: 'catalog-source', receiver: 'catalog-recipient' });
+  const metadata = vi.spyOn(gitService, 'getDefaultBranch').mockResolvedValue('main');
+  return { query, row, primary, metadata, deny: () => { allowed = false; }, remove: () => fs.writeFileSync(primary, '[]'),
+    close: () => { stop(); fs.rmSync(dir, { recursive: true, force: true }); } };
+}
+const availabilityRoute = vi.hoisted(() => ({ read: vi.fn(), change: vi.fn() }));
+vi.mock('./host-availability-host', () => ({ hostAvailability: { read: availabilityRoute.read }, changeHostAvailability: availabilityRoute.change }));
+
 describe('annex-server', () => {
+  describe('synthetic snapshot version encoding', () => {
+    it('keeps bootstrap and refresh on the selected shape without mutating the shared build', () => {
+      const built = {
+        payload: { protocolVersion: 2, snapshotVersions: { min: 2, max: 3 }, projects: [], agents: {}, lastSeq: 50 },
+        icons: { iconCount: 0, iconBytes: 0, iconsLeftOut: 0 },
+      };
+      const ws = { send: vi.fn<(frame: string) => void>(), readyState: 1 };
+      annexServer._testing.wsSnapshotVersions.set(ws as never, 2);
+      expect(annexServer._testing.deliverFirstSnapshot(ws as never,
+        { cursor: 42, frames: [], bytes: 0, retrying: false } as never, built as never, 'connect' as never)).toBe(true);
+      const first = JSON.parse(ws.send.mock.calls[0][0]);
+      expect(first).toMatchObject({ type: 'snapshot', payload: { protocolVersion: 2, snapshotVersions: { min: 2, max: 3 }, lastSeq: 42 } });
+      const refreshed = JSON.parse(annexServer._testing.snapshotFrame(built as never, 'refresh', 'inline', undefined, 2));
+      expect(refreshed).toMatchObject({ type: 'snapshot', payload: { protocolVersion: 2, snapshotVersions: { min: 2, max: 3 }, lastSeq: 50 } });
+      expect(built.payload.protocolVersion).toBe(2);
+      expect(() => annexServer._testing.snapshotFrame({ ...built, payload: { ...built.payload, protocolVersion: 3 } } as never, 'refresh', 'inline', undefined, 2)).toThrow('Unsupported snapshot encoder');
+    });
+  });
+
   beforeEach(() => {
     vi.mocked(annexNetworkProfile).mockImplementation((_env, loopbackOnly) => ({ host: '127.0.0.1', advertise: !loopbackOnly }));
     vi.mocked(agentSystem.waitForAgentStopped).mockResolvedValue(true);
@@ -559,8 +632,8 @@ describe('annex-server', () => {
     vi.mocked(projectStore.list).mockReturnValue([]);
     vi.mocked(agentConfigModule.listDurable).mockReturnValue([]);
     vi.mocked(agentConfigModule.createDurable).mockResolvedValue({ id: 'durable_new', name: 'test-agent', color: 'indigo', createdAt: '2025-01-01' } as any);
-    vi.mocked(agentConfigModule.deleteForce).mockResolvedValue({ ok: true, message: 'Force deleted' });
-    vi.mocked(deleteAgent).mockResolvedValue({ ok: true, message: 'Force deleted', deleted: true });
+    vi.mocked(agentConfigModule.deleteForce).mockResolvedValue({ ok: true, message: 'Deleted the agent and its worktree' });
+    vi.mocked(deleteAgent).mockResolvedValue({ ok: true, message: 'Deleted the agent and its worktree', deleted: true });
     vi.mocked(agentConfigModule.deleteUnregister).mockResolvedValue({ ok: true, message: 'Removed' });
     vi.mocked(agentConfigModule.deleteCommitAndPush).mockResolvedValue({ ok: true, message: 'Committed' });
     vi.mocked(agentConfigModule.deleteWithCleanupBranch).mockResolvedValue({ ok: true, message: 'Cleaned' });
@@ -604,6 +677,76 @@ describe('annex-server', () => {
   afterEach(() => {
     annexServer.stop();
     annexServer._testing.setPinReusable(false);
+  });
+
+  describe('authenticated project catalog GET direct route', () => {
+    beforeEach(() => {
+      vi.mocked(annexPeers.getPeer).mockImplementation(fp => fp === TEST_CONTROLLER.fingerprint ? { ...TEST_CONTROLLER, role: 'member', kind: 'desktop' } : undefined);
+    });
+    it('reads actual primary data with no-store and refuses a hand-crafted catalog mutation POST', async () => {
+      const fixture = await projectCatalogFixture();
+      try {
+        const { port } = await startAndPair();
+        const answer = await request(port, 'GET', fixture.query);
+        expect(answer.status).toBe(200); expect(JSON.parse(answer.body).result.content[0].text).toContain('PRIVATE-CATALOG-ID');
+        const old = await request(port, 'POST', '/api/v1/network/agent-call', { v: 1, callId: 'old-read', from: { agentId: 'reader', name: 'Dispatcher' }, to: '__app__', tool: 'list_projects', args: {}, epoch: { sender: 'catalog-source', receiver: 'catalog-recipient' } });
+        expect(old.status).toBe(403); expect(old.body).not.toContain('PRIVATE-CATALOG');
+        expect(fixture.metadata).toHaveBeenCalledOnce();
+      } finally { fixture.close(); }
+    });
+    it.each(['caller', 'epoch', 'extra'])('project catalog rejects invalid %s query before metadata', async invalid => {
+      const fixture = await projectCatalogFixture();
+      try {
+        const { port } = await startAndPair(); const url = new URL(fixture.query, 'https://fixture');
+        if (invalid === 'caller') url.searchParams.set('callerId', 'spoof@machine');
+        if (invalid === 'epoch') url.searchParams.set('sender', 'wrong-publication');
+        if (invalid === 'extra') url.searchParams.set('role', 'dispatcher');
+        const answer = await request(port, 'GET', url.pathname + url.search);
+        expect(answer.status).toBe(invalid === 'epoch' ? 403 : 400); expect(answer.body).not.toContain('PRIVATE-CATALOG');
+        expect(fixture.metadata).not.toHaveBeenCalled();
+      } finally { fixture.close(); }
+    });
+    it.each(['policy', 'registry', 'pin'])('project catalog rechecks original %s authority after serialization before any private write', async retirement => {
+      const fixture = await projectCatalogFixture();
+      try {
+        const { port } = await startAndPair(); const receive = agentCalls.receiveProjectCatalog;
+        vi.spyOn(agentCalls, 'receiveProjectCatalog').mockImplementationOnce(async (...args) => {
+          const read = await receive(...args);
+          expect('result' in read).toBe(true);
+          if ('result' in read) {
+            const content = read.result.content;
+            Object.defineProperty(content, 'toJSON', { value: () => {
+              if (retirement === 'policy') fixture.deny();
+              if (retirement === 'registry') vi.mocked(projectStore.projectRegistryMutationState).mockReturnValue({ generation: 1, pending: false });
+              if (retirement === 'pin') { const peer = annexPeers.getPeer(TEST_CONTROLLER.fingerprint)!; vi.mocked(annexPeers.getPeer).mockReturnValue({ ...peer, tlsCertificateFingerprint: 'replacement' }); }
+              return Array.from(content);
+            } });
+          }
+          return read;
+        });
+        const answer = await request(port, 'GET', fixture.query);
+        expect(answer.status).toBe(403); expect(answer.body).not.toContain('PRIVATE-CATALOG');
+      } finally { fixture.close(); }
+    });
+    it('cancels a deferred metadata read on the actual direct HTTP request without publishing private bytes', async () => {
+      const fixture = await projectCatalogFixture();
+      try {
+        const { port } = await startAndPair();
+        let release!: () => void, closed!: () => void;
+        const closure = new Promise<void>(resolve => { closed = resolve; });
+        fixture.metadata.mockImplementationOnce(() => new Promise(resolve => { release = () => resolve('main'); }));
+        const route = annexServer.resolveAnnexHttpRoute('GET', fixture.query)!, original = route.handler;
+        vi.spyOn(route, 'handler').mockImplementationOnce(async (ctx, match) => { ctx.res.once('close', closed); return original(ctx, match); });
+        const reads = vi.spyOn(agentCalls, 'receiveProjectCatalog');
+        let published = '';
+        const raw = https.get({ host: '127.0.0.1', port, path: fixture.query, ...suiteCredentials(), rejectUnauthorized: false, agent: false }, response => { response.on('data', bytes => { published += bytes.toString(); }); });
+        raw.on('error', () => { /* Synthetic client cancellation; no disposition inferred. */ });
+        await vi.waitFor(() => expect(release).toBeTypeOf('function'));
+        raw.destroy(); await closure; release();
+        expect(await reads.mock.results[0].value).toMatchObject({ status: 403, error: 'authorization_revoked' });
+        await nextTurn(); expect(published).toBe(''); expect(fixture.metadata).toHaveBeenCalledOnce();
+      } finally { fixture.close(); }
+    });
   });
 
   describe('desktop controller conversation (#3474)', () => {
@@ -730,6 +873,18 @@ describe('annex-server', () => {
       expect(agentConfigReader.resolveAgentConfigTarget).toHaveBeenCalledExactlyOnceWith(id, undefined, { strict: true });
       expect(readRemoteAgentDetails).toHaveBeenCalledExactlyOnceWith(id, expect.any(Function), undefined, { maxBytes: expect.any(Number) });
       expect(await fsp.readFile(primary, 'utf8')).toBe(before);
+    });
+
+    it('#3998 retains the same safe login status for the Dispatcher snapshot', async () => {
+      vi.spyOn(dispatcherMetadataService, 'getDispatcherChatConfig').mockReturnValue({ id, name: 'Host Dispatcher', color: 'indigo', createdAt: '2026-11-20', orchestrator: 'claude-code' } as never);
+      vi.mocked(pluginManifestRegistry.listAllManifests).mockReturnValue([]);
+      const { groupProjectRegistry } = await import('./group-project-registry');
+      vi.mocked(groupProjectRegistry.list).mockResolvedValue([]);
+      const themeService = await import('./theme-service');
+      vi.mocked(themeService.getSettings).mockReturnValue({ themeId: 'catppuccin-mocha' } as never);
+      const attempt = beginProviderAttempt(id, 'claude-code'); noteProviderRecovery(id, attempt, 'login_required');
+      const snapshot = await annexServer._testing.buildSnapshot() as { dispatcher?: { agent?: { providerRecovery?: unknown } } };
+      expect(snapshot.dispatcher?.agent?.providerRecovery).toMatchObject({ attemptId: attempt, providerId: 'claude-code', state: 'login_required' });
     });
 
     it.each([
@@ -918,6 +1073,100 @@ describe('annex-server', () => {
       const snapshot = await annexServer._testing.buildSnapshot();
       expect(JSON.stringify(snapshot)).not.toContain('HOST_METADATA_PROVIDER');
       expect(snapshot).not.toHaveProperty('selectedDispatcherDetails');
+    });
+  });
+
+  describe('paired runtime reads and switches (#2397)', () => {
+    const route = '/api/v1/agents/a1/runtime';
+    const project = { id: 'runtime-project', name: 'Host project', path: '/host/project' };
+    const info = { version: 1, agentId: 'a1', running: true, chat: true, chatAvailable: true, switchAvailable: true, runtime: 'chat', nextRuntime: 'terminal', sessionId: 'host-session' } as const;
+    const switched = { version: 1, agentId: 'a1', runtime: 'terminal', sessionId: null, resumed: true } as const;
+    beforeEach(() => {
+      vi.mocked(projectStore.list).mockReturnValue([project] as never);
+      vi.mocked(agentConfigModule.listDurable).mockReturnValue([{ id: 'a1', name: 'Host agent', color: 'blue', createdAt: '2026-01-01' }] as never);
+      vi.spyOn(runtimeSwitchService, 'readAgentRuntimeInfo').mockImplementation(async (_project, _id, authorized) => { authorized?.(); return info; });
+      vi.spyOn(runtimeSwitchService, 'switchDurableAgentRuntime').mockImplementation(async (_project, _id, _mode, authorized) => { authorized?.(); return switched; });
+    });
+    afterEach(() => {
+      vi.mocked(runtimeSwitchService.readAgentRuntimeInfo).mockRestore();
+      vi.mocked(runtimeSwitchService.switchDurableAgentRuntime).mockRestore();
+    });
+    it('returns host runtime information and switches only the selected host agent', async () => {
+      const { port } = await startAndPair();
+      const read = await request(port, 'GET', route);
+      expect(read.status).toBe(200);
+      expect(JSON.parse(read.body)).toEqual(info);
+      expect(runtimeSwitchService.readAgentRuntimeInfo).toHaveBeenCalledWith(project, 'a1', expect.any(Function));
+      const changed = await request(port, 'POST', route, { mode: 'terminal', expectedRuntime: 'chat' });
+      expect(changed.status).toBe(200);
+      expect(JSON.parse(changed.body)).toEqual(switched);
+      expect(runtimeSwitchService.switchDurableAgentRuntime).toHaveBeenCalledWith(project, 'a1', 'terminal', expect.any(Function), 'chat');
+    });
+    it.each(['GET', 'POST'])('returns a host refusal for %s without a success body', async (method) => {
+      const error = new runtimeSwitchService.RuntimeSwitchError('stale_state', 'Host runtime changed before this request.');
+      if (method === 'GET') vi.mocked(runtimeSwitchService.readAgentRuntimeInfo).mockRejectedValueOnce(error);
+      else vi.mocked(runtimeSwitchService.switchDurableAgentRuntime).mockRejectedValueOnce(error);
+      const { port } = await startAndPair();
+      const result = await request(port, method, route, method === 'POST' ? { mode: 'terminal' } : undefined);
+      expect(result.status).toBe(409);
+      expect(JSON.parse(result.body)).toEqual({ error: { code: 'stale_state', message: 'Host runtime changed before this request.' } });
+    });
+    it.each(['GET', 'POST'])('refuses an unpaired %s before runtime work', async (method) => {
+      const { port } = await startAndPair();
+      asUnpaired();
+      expect((await request(port, method, route, method === 'POST' ? { mode: 'terminal' } : undefined)).status).toBe(401);
+      expect(runtimeSwitchService.readAgentRuntimeInfo).not.toHaveBeenCalled();
+      expect(runtimeSwitchService.switchDurableAgentRuntime).not.toHaveBeenCalled();
+    });
+    it.each([{ body: { mode: 'unknown' } }, { body: { mode: 'chat', expectedRuntime: 'unknown' } }, { body: { mode: 'chat', cwd: '/caller/path' } }, { body: [] }])('refuses malformed runtime input %j before a transition', async ({ body }) => {
+      const { port } = await startAndPair();
+      const result = await request(port, 'POST', route, body);
+      expect(result.status).toBe(400);
+      expect(JSON.parse(result.body)).toMatchObject({ error: { code: 'invalid_runtime' } });
+      expect(runtimeSwitchService.switchDurableAgentRuntime).not.toHaveBeenCalled();
+    });
+
+  });
+
+  describe('one-to-one desktop display reads (#3993 REST-12)', () => {
+    it.each([
+      '/api/v1/agents/a1/settings-details',
+      '/api/v1/agents/a1/details',
+      '/api/v1/agents/a1/changes?scope=branch',
+      '/api/v1/dispatcher/details',
+    ])('allows a pinned direct controller without network membership and refuses unauthorized reads: %s', async (route) => {
+      vi.mocked(annexSettings.getSettings).mockReturnValue({ enableServer: true, alias: 'Test Machine', deviceName: 'Test Machine', icon: 'computer', color: 'indigo', networkEnabled: false } as never);
+      vi.mocked(annexPeers.getPeer).mockReturnValue({ ...TEST_CONTROLLER, role: 'controller', kind: 'desktop' });
+      vi.mocked(annexPeers.listPeers).mockReturnValue([]);
+      const body = { agentId: 'a1', readOnly: true, marker: 'AUTHORIZED_DISPLAY_RESULT' };
+      const read = async (_id: string, authorized: () => boolean) => {
+        expect(authorized()).toBe(true);
+        return { status: 200, body };
+      };
+      vi.mocked(readRemoteAgentSettings).mockImplementation(read);
+      vi.mocked(readRemoteAgentDetails).mockImplementation(read);
+      vi.mocked(readRemoteAgentChanges).mockImplementation(async (id, _query, authorized) => read(id, authorized));
+      const selected = vi.spyOn(selectedDispatcherDetails, 'readSelectedDispatcherDetails').mockImplementation(async (authorized) => {
+        expect(authorized()).toBe(true);
+        return { status: 200, body, receipt: { current: () => true } } as unknown as Awaited<ReturnType<typeof selectedDispatcherDetails.readSelectedDispatcherDetails>>;
+      });
+      const { port } = await startAndPair();
+      const accepted = await request(port, 'GET', route);
+      expect(accepted.status).toBe(200);
+      expect(JSON.parse(accepted.body)).toEqual(body);
+      for (const reader of [readRemoteAgentSettings, readRemoteAgentDetails, readRemoteAgentChanges, selected]) vi.mocked(reader).mockClear();
+      vi.mocked(annexPeers.getPeer).mockReturnValue({ ...TEST_CONTROLLER, role: 'controller', kind: 'phone' });
+      const phone = await request(port, 'GET', route);
+      expect(phone.status).toBe(403);
+      expect(phone.body).not.toContain('AUTHORIZED_DISPLAY_RESULT');
+      asUnpaired();
+      const unpaired = await request(port, 'GET', route);
+      expect(unpaired.status).toBe(401);
+      expect(unpaired.body).not.toContain('AUTHORIZED_DISPLAY_RESULT');
+      for (const reader of [readRemoteAgentSettings, readRemoteAgentDetails, readRemoteAgentChanges, selected]) expect(reader).not.toHaveBeenCalled();
+      expect(agentSystem.spawnAgent).not.toHaveBeenCalled();
+      expect(ptyManagerModule.write).not.toHaveBeenCalled();
+      selected.mockRestore();
     });
   });
 
@@ -1799,6 +2048,347 @@ describe('annex-server', () => {
     });
   });
 
+
+  describe('host availability, isolated OS leaves only', () => {
+    const route = '/api/v1/app/availability';
+    let service: HostAvailabilityService, effect: ReturnType<typeof vi.fn>;
+    beforeEach(() => {
+      effect = vi.fn(() => 7);
+      service = new HostAvailabilityService({ platform: 'linux', power: { start: effect, stop: vi.fn(() => true), isStarted: () => true },
+        login: { read: vi.fn(), set: vi.fn() } });
+      availabilityRoute.read.mockImplementation(() => service.read());
+      availabilityRoute.change.mockImplementation((body, current) => service.change(body, current));
+    });
+    it('reads safe OS state and changes only the reviewed selected host under mTLS', async () => {
+      const { port } = await startAndPair();
+      const got = await request(port, 'GET', route);
+      expect(got.status).toBe(200);
+      const before = JSON.parse(got.body);
+      expect(before.startAtLogin).toMatchObject({ supported: false, status: 'unsupported' });
+      const changed = await request(port, 'PATCH', route, { version: 1, expectedRevision: before.revision, key: 'keepAwake', value: true });
+      expect(changed.status).toBe(200); expect(JSON.parse(changed.body)).toMatchObject({ outcome: 'applied', availability: { keepAwake: { requested: true, active: true } } });
+      expect(effect).toHaveBeenCalledExactlyOnceWith('prevent-app-suspension');
+    });
+    it('refuses an unauthenticated read before any OS lookup', async () => {
+      const { port } = await startAndPair(); asUnpaired();
+      expect((await request(port, 'GET', route)).status).toBe(401);
+      expect(availabilityRoute.read).not.toHaveBeenCalled(); expect(effect).not.toHaveBeenCalled();
+    });
+    it('fences the original pairing while its actual OS writer is queued', async () => {
+      const { port } = await startAndPair();
+      let release!: () => void;
+      availabilityRoute.change.mockImplementationOnce(async (body, current) => { await new Promise<void>(resolve => { release = resolve; }); return service.change(body, current); });
+      const pending = request(port, 'PATCH', route, { version: 1, expectedRevision: service.read().revision, key: 'keepAwake', value: true });
+      await vi.waitFor(() => expect(release).toBeTypeOf('function'));
+      vi.mocked(annexPeers.getPeer).mockReturnValue({ ...TEST_CONTROLLER, pairedAt: 'replacement-lifetime' });
+      release(); const response = await pending;
+      expect(response.status).toBe(403); expect(effect).not.toHaveBeenCalled();
+    });
+
+    it('cancels the original direct request before a queued OS effect', async () => {
+      const { port } = await startAndPair();
+      let release!: () => void, finish!: () => void, close!: () => void;
+      const done = new Promise<void>(resolve => { finish = resolve; });
+      const closed = new Promise<void>(resolve => { close = resolve; });
+      availabilityRoute.change.mockImplementationOnce(async (body, current) => {
+        try { await new Promise<void>(resolve => { release = resolve; }); return await service.change(body, current); }
+        finally { finish(); }
+      });
+      const selected = annexServer.resolveAnnexHttpRoute('PATCH', route)!, original = selected.handler;
+      vi.spyOn(selected, 'handler').mockImplementationOnce(async (ctx, match) => { ctx.res.once('close', close); return original(ctx, match); });
+      const raw = https.request({ host: '127.0.0.1', port, path: route, method: 'PATCH', ...suiteCredentials(), rejectUnauthorized: false, agent: false, headers: { 'content-type': 'application/json' } });
+      raw.on('error', () => { /* Isolated test cancellation; no result is inferred. */ });
+      raw.end(JSON.stringify({ version: 1, expectedRevision: service.read().revision, key: 'keepAwake', value: true }));
+      await vi.waitFor(() => expect(release).toBeTypeOf('function')); raw.destroy(); await closed;
+      release(); await done; expect(effect).not.toHaveBeenCalled();
+    });
+    it('keeps arbitrary OS options and stale revisions away from the setter', async () => {
+      const { port } = await startAndPair();
+      const input = { version: 1, expectedRevision: service.read().revision, key: 'keepAwake', value: true };
+      expect((await request(port, 'PATCH', route, { ...input, path: '/other/app' })).status).toBe(400);
+      expect((await request(port, 'PATCH', route, { ...input, expectedRevision: '0'.repeat(64) })).status).toBe(409);
+      expect(effect).not.toHaveBeenCalled();
+    });
+  });
+
+  describe('startup status on the normal authenticated listener', () => {
+    it('returns only bounded read-only startup state and refuses an unpaired identity', async () => {
+      const { port } = await startAndPair();
+      recordStartupChoice(true); markStartupReady();
+      try {
+        const result = await request(port, 'GET', '/api/v1/app/startup');
+        expect(result.status).toBe(200);
+        expect(JSON.parse(result.body)).toEqual({ version: 1, generation: expect.any(String), phase: 'ready', safeMode: true, decisionRequired: false });
+        expect(result.body).not.toMatch(/certificate|pin|plugin|agent|project|path/);
+        vi.mocked(annexTls.extractPeerFingerprint).mockReturnValue(undefined);
+        expect((await request(port, 'GET', '/api/v1/app/startup')).status).toBe(401);
+      } finally { recordStartupChoice(false); }
+    });
+  });
+
+  describe('selected-host human Actions routes (#4000)', () => {
+    beforeEach(() => {
+      actionsHostFixture.catalog.mockResolvedValue({ actions: [], usage: [], context: { projects: [], agents: [], devices: [], groupProjects: [], orchestrators: [] } });
+      actionsHostFixture.history.mockReturnValue([]);
+      actionsHostFixture.admission.mockReturnValue({ operation: 'fixture-operation', admission: 'inert-host-admission' });
+      actionsHostFixture.submit.mockImplementation(async (_owner, raw, current) => { current(); return { operation: raw.operation, state: 'completed', runId: 'mock-run' }; });
+      actionsHostFixture.status.mockReturnValue({ operation: 'fixture-operation', state: 'completed', runId: 'mock-run' });
+    });
+    it('issues admission over no-store GET without submitting any Action', async () => {
+      const { port } = await startAndPair();
+      const cache = await new Promise<string | undefined>((resolve, reject) => {
+        const req = https.get({ hostname: '127.0.0.1', port, path: '/api/v1/actions/admission', ...suiteCredentials(), rejectUnauthorized: false, agent: false }, res => {
+          res.resume(); res.on('end', () => resolve(res.headers['cache-control']));
+        });
+        req.on('error', reject);
+      });
+      expect(cache).toBe('no-store'); expect(actionsHostFixture.admission).toHaveBeenCalledTimes(1); expect(actionsHostFixture.submit).not.toHaveBeenCalled();
+    });
+    it.each(['desktop', 'phone'] as const)('uses existing pinned human authority for %s catalog/history/change/status', async kind => {
+      const { port } = await startAndPair();
+      vi.mocked(annexPeers.getPeer).mockReturnValue({ ...TEST_CONTROLLER, kind });
+      expect((await request(port, 'GET', '/api/v1/actions/catalog')).status).toBe(200);
+      expect(JSON.parse((await request(port, 'GET', '/api/v1/actions/admission')).body)).toEqual({ operation: 'fixture-operation', admission: 'inert-host-admission' });
+      expect(actionsHostFixture.submit).not.toHaveBeenCalled();
+      expect((await request(port, 'GET', '/api/v1/actions/history/action%2Fid')).status).toBe(200);
+      expect(actionsHostFixture.history).toHaveBeenCalledWith('action/id', expect.any(Function));
+      const change = { operation: 'fixture-operation', admission: 'inert-host-admission', change: { type: 'run', id: 'host-action', expected: 'a'.repeat(64) } };
+      expect(JSON.parse((await request(port, 'POST', '/api/v1/actions/operations', change)).body)).toMatchObject({ state: 'completed', runId: 'mock-run' });
+      const owner = actionsHostFixture.submit.mock.calls[0][0];
+      expect(owner).toContain(TEST_CONTROLLER.fingerprint);
+      expect((await request(port, 'GET', '/api/v1/actions/operations/fixture-operation')).status).toBe(200);
+      expect(actionsHostFixture.status).toHaveBeenCalledWith(owner, 'fixture-operation', expect.any(Function));
+      vi.mocked(annexPeers.getPeer).mockReturnValue(undefined);
+      expect((await request(port, 'POST', '/api/v1/actions/operations', change)).status).toBe(401);
+      expect(actionsHostFixture.submit).toHaveBeenCalledTimes(1);
+    });
+    it('refuses original pairing replacement after an awaited host lock before its mocked effect', async () => {
+      const { port } = await startAndPair();
+      let release!: () => void; const effect = vi.fn();
+      actionsHostFixture.submit.mockImplementation(async (_owner, _raw, current) => {
+        await new Promise<void>(resolve => { release = resolve; }); current(); effect(); return { state: 'completed' };
+      });
+      const pending = request(port, 'POST', '/api/v1/actions/operations', { operation: 'fixture', change: {} });
+      await vi.waitFor(() => expect(release).toBeTypeOf('function'));
+      vi.mocked(annexPeers.getPeer).mockReturnValue({ ...TEST_CONTROLLER, pairingId: 'replacement-pairing' }); release();
+      const response = await pending;
+      expect(response.status).toBe(403); expect(JSON.parse(response.body)).toEqual({ error: 'action_authorization_revoked' }); expect(effect).not.toHaveBeenCalled();
+    });
+  });
+
+  describe('local quick catalog reconciliation (#3996)', () => {
+    const project = { id: 'local-project', name: 'Local project', path: '/test/local-project' };
+    const ids = new Set<string>();
+    let root: string, inventory: string, base: ReturnType<typeof vi.spyOn>;
+    beforeEach(async () => {
+      clearQuickAgentRuns();
+      root = await fsp.mkdtemp(path.join(os.tmpdir(), 'annex-local-catalog-'));
+      inventory = path.join(root, 'projects.json');
+      await fsp.writeFile(inventory, JSON.stringify({ version: 1, projects: [project] }));
+      base = vi.spyOn(baseDir, 'getBaseDirPath').mockReturnValue(root);
+      const themeService = await import('./theme-service');
+      vi.mocked(themeService.getSettings).mockReturnValue({ themeId: 'catppuccin-mocha' } as any);
+      vi.mocked(projectStore.list).mockReturnValue([project] as any);
+      vi.mocked(agentConfigModule.listDurable).mockReturnValue([]);
+      vi.mocked(pluginManifestRegistry.listAllManifests).mockReturnValue([]);
+      const { groupProjectRegistry } = await import('./group-project-registry');
+      vi.mocked(groupProjectRegistry.list).mockResolvedValue([]);
+    });
+    afterEach(async () => {
+      clearQuickAgentRuns();
+      clearChatRuntimes();
+      for (const id of ids) agentRegistry.untrack(id);
+      ids.clear();
+      annexServer.stop();
+      base.mockRestore();
+      await fsp.rm(root, { recursive: true, force: true });
+    });
+    function localRun(id = 'local-quick', owner: import('../../shared/types').QuickAgentOwner = { kind: 'user' }) {
+      ids.add(id);
+      const run = beginQuickAgentRun({ agentId: id, name: 'Custom local name', projectPath: project.path,
+        cwd: project.path, model: 'local-model', quickOwner: owner, parentAgentId: 'parent' });
+      agentRegistry.register(id, { projectPath: project.path, cwd: project.path, orchestrator: 'claude-code', runtime: 'pty', nonce: 'original' });
+      let current = true;
+      const observe = () => noteQuickAgentRuntime(run, agentRegistry.get(id), () => current);
+      return { run, observe, retire: () => { current = false; } };
+    }
+    async function catalog() {
+      return (await annexServer._testing.buildSnapshot() as { quickAgents: Record<string, any[]> }).quickAgents;
+    }
+
+    it('catches up an already-running desktop quick after Annex starts, without persisting launch text', async () => {
+      const { observe, run } = localRun();
+      observe();
+      await startAndPair();
+      expect((await catalog())[project.id]).toEqual([expect.objectContaining({ id: run.agentId, name: 'Custom local name',
+        prompt: '', model: 'local-model', parentAgentId: 'parent', status: 'running', spawnedAt: run.startedAt })]);
+      annexServer.stop();
+      expect(annexServer._testing.trackedQuickAgents.size).toBe(0);
+      expect((await catalog())[project.id]).toHaveLength(1);
+      expect(agentSystem.spawnAgent).not.toHaveBeenCalled();
+    });
+
+    it.each(['unobserved', 'retired', 'nonce', 'registration', 'finished', 'closed-project', 'new-project-id', 'agent-owner', 'action-owner'] as const)('excludes unavailable or non-user discovery: %s', async (mode) => {
+      const owner = mode === 'agent-owner' ? { kind: 'agent', agentId: 'parent' } as const
+        : mode === 'action-owner' ? { kind: 'action', actionId: 'action' } as const : { kind: 'user' } as const;
+      const fixture = localRun('local-quick', owner);
+      if (mode !== 'unobserved') fixture.observe();
+      if (!['unobserved', 'agent-owner', 'action-owner'].includes(mode)) expect((await catalog())[project.id]).toHaveLength(1);
+      if (mode === 'retired') fixture.retire();
+      if (mode === 'nonce') agentRegistry.get('local-quick')!.nonce = 'rotated';
+      if (mode === 'registration') agentRegistry.register('local-quick', { ...agentRegistry.get('local-quick')! });
+      if (mode === 'finished') finishQuickAgentRun(fixture.run, 'completed');
+      if (mode === 'closed-project') vi.mocked(projectStore.list).mockReturnValue([]);
+      if (mode === 'new-project-id') {
+        const replacement = { ...project, id: 'replacement-project' };
+        await fsp.writeFile(inventory, JSON.stringify({ version: 1, projects: [replacement] }));
+        vi.mocked(projectStore.list).mockReturnValue([replacement] as any);
+      }
+      expect(Object.values(await catalog()).flat()).toEqual([]);
+      expect(annexServer._testing.trackedQuickAgents.has('local-quick')).toBe(false);
+    });
+
+    it.each(['unreadable', 'backup-only'] as const)('refuses new command targets from a %s primary before a recovering catalog lookup', async (mode) => {
+      const { port } = await startAndPair();
+      const caps = JSON.parse((await request(port, 'GET', '/api/v1/mobile/capabilities')).body);
+      const fixture = localRun(); fixture.observe();
+      await fsp.writeFile(inventory + '.bak', JSON.stringify({ version: 1, projects: [project] }));
+      if (mode === 'unreadable') await fsp.writeFile(inventory, 'broken-primary');
+      else await fsp.unlink(inventory);
+      // Simulate list() recovering the primary. This request's earlier strict sample must still refuse admission.
+      vi.mocked(projectStore.list).mockImplementation(async () => {
+        await fsp.writeFile(inventory, JSON.stringify({ version: 1, projects: [project] }));
+        return [project];
+      });
+      const response = await request(port, 'POST', '/api/v1/mobile/commands', { version: 1, epoch: caps.epoch, commandId: 'uncertain-target', type: 'agent.stop', agentId: 'local-quick' });
+      expect(response.body).toContain('agent_not_found');
+      expect(agentSystem.killAgent).not.toHaveBeenCalled();
+    });
+
+    it('replaces a reused id only after the new runtime is observed', async () => {
+      const first = localRun(); first.observe();
+      expect((await catalog())[project.id]).toHaveLength(1);
+      const second = localRun();
+      expect((await catalog())[project.id]).toEqual([]);
+      second.observe();
+      expect((await catalog())[project.id]).toHaveLength(1);
+      first.observe();
+      expect((await catalog())[project.id]).toHaveLength(1);
+    });
+
+    it('preserves a service-started entry and does not duplicate runtime observations', async () => {
+      await startAndPair();
+      vi.mocked(agentIdModule.generateQuickAgentId).mockReturnValue('service-quick');
+      const { startQuickAgent } = await import('./quick-agent-service');
+      const entry = await startQuickAgent({ project, prompt: 'existing service prompt', orchestrator: 'claude-code', name: 'Service name' });
+      const fixture = localRun(entry.id); fixture.observe(); fixture.observe();
+      expect((await catalog())[project.id]).toEqual([expect.objectContaining({ id: entry.id, name: 'Service name', prompt: 'existing service prompt' })]);
+      expect(annexServer._testing.trackedQuickAgents.get(entry.id)).toBe(entry);
+    });
+
+    it('discovers before a phone command or state read and retains the existing command authorization gate', async () => {
+      const { port } = await startAndPair();
+      vi.mocked(annexPeers.getPeer).mockReturnValue({ ...TEST_CONTROLLER, kind: 'phone' });
+      const fixture = localRun(); fixture.observe();
+      const caps = JSON.parse((await request(port, 'GET', '/api/v1/mobile/capabilities')).body);
+      const input = { version: 1, epoch: caps.epoch, commandId: 'local-stop', type: 'agent.stop', agentId: 'local-quick' };
+      expect((await request(port, 'POST', '/api/v1/mobile/commands', input)).body).toContain('stopRequested');
+      expect(agentSystem.killAgent).toHaveBeenCalledWith('local-quick', project.path, undefined);
+      expect(JSON.parse((await request(port, 'GET', '/api/v1/mobile/agents/state')).body).agents).toContainEqual(expect.objectContaining({ agentId: 'local-quick', projectId: project.id }));
+      vi.mocked(annexPeers.getPeer).mockReturnValue(undefined);
+      expect((await request(port, 'POST', '/api/v1/mobile/commands', { ...input, commandId: 'revoked-stop' })).status).toBe(401);
+      expect(agentSystem.killAgent).toHaveBeenCalledTimes(1);
+    });
+
+    it.each([1, 2])('refuses a replaced local run during project lookup %i before stopping anything', async (replaceAt) => {
+      const { port } = await startAndPair();
+      const caps = JSON.parse((await request(port, 'GET', '/api/v1/mobile/capabilities')).body);
+      localRun().observe();
+      let lookups = 0;
+      vi.mocked(projectStore.list).mockImplementation(async () => {
+        if (++lookups === replaceAt) localRun().observe();
+        return [project];
+      });
+      const response = await request(port, 'POST', '/api/v1/mobile/commands', { version: 1, epoch: caps.epoch, commandId: `replaced-${replaceAt}`, type: 'agent.stop', agentId: 'local-quick' });
+      expect(response.body).toContain('agent_not_found');
+      expect(agentSystem.killAgent).not.toHaveBeenCalled();
+    });
+
+    it('uses existing phone chat/session and terminal read contracts for an admitted local quick', async () => {
+      const { port } = await startAndPair();
+      vi.mocked(annexPeers.getPeer).mockReturnValue({ ...TEST_CONTROLLER, kind: 'phone' });
+      const { run } = localRun();
+      const runtime = { kind: 'chat', agentId: run.agentId, isRunning: () => true, getState: () => 'idle', getSessionId: () => 'local-session',
+        readTranscript: vi.fn(async () => ({ events: [] })), sendMessage: vi.fn(async () => ({ messageId: 'sent' })) };
+      registerChatRuntime(runtime as never);
+      agentRegistry.register(run.agentId, { projectPath: project.path, cwd: project.path, orchestrator: 'claude-code', runtime: 'chat' });
+      noteQuickAgentRuntime(run, agentRegistry.get(run.agentId), () => getAgentRuntime(run.agentId) === runtime);
+      const page = await request(port, 'GET', `/api/v1/mobile/agents/${run.agentId}/chat`);
+      expect(page.status).toBe(200);
+      expect(JSON.parse(page.body)).toMatchObject({ agentId: run.agentId, sessionId: 'local-session', readOnly: false, canStart: false });
+      const caps = JSON.parse((await request(port, 'GET', '/api/v1/mobile/capabilities')).body);
+      const input = { version: 1, epoch: caps.epoch, commandId: 'local-chat', type: 'chat.send', agentId: run.agentId, sessionId: 'local-session', text: 'fixture message' };
+      expect((await request(port, 'POST', '/api/v1/mobile/commands', input)).body).toContain('sent');
+      expect(runtime.sendMessage).toHaveBeenCalledTimes(1);
+      expect((await request(port, 'POST', '/api/v1/mobile/commands', { ...input, commandId: 'stale-session', sessionId: 'old-session' })).body).toContain('session_mismatch');
+      expect(runtime.sendMessage).toHaveBeenCalledTimes(1);
+      vi.mocked(ptyManagerModule.getSerializedBufferSnapshot).mockResolvedValue({ data: 'fixture terminal', seq: 4 });
+      const terminal = await request(port, 'GET', `/api/v1/agents/${run.agentId}/buffer`);
+      expect(terminal.status).toBe(200);
+      expect(terminal.body).toContain('fixture terminal');
+      const onData = vi.mocked(annexEventBus.onPtyData).mock.calls.at(-1)![0];
+      const before = _eventReplay.getLastSeq();
+      onData(run.agentId, 'fixture output', 5);
+      expect(_eventReplay.getEventsSince(before)?.at(-1)?.payload).toEqual({ agentId: run.agentId, data: 'fixture output', outputSeq: 5 });
+    });
+
+    it('refreshes a connected catalog on runtime observation and excludes the retained finished run', async () => {
+      await startAndPair();
+      const ws = { readyState: 1, send: vi.fn() };
+      annexServer._testing.wss!.clients.add(ws as never);
+      try {
+        const fixture = localRun(); fixture.observe();
+        const snapshots = () => ws.send.mock.calls.map(([data]) => JSON.parse(data)).filter((frame) => frame.type === 'snapshot');
+        await vi.waitFor(() => expect(snapshots().at(-1)?.payload.quickAgents[project.id]).toContainEqual(expect.objectContaining({ id: fixture.run.agentId })));
+        const count = snapshots().length;
+        finishQuickAgentRun(fixture.run, 'completed');
+        await vi.waitFor(() => expect(snapshots().length).toBeGreaterThan(count));
+        expect(snapshots().at(-1).payload.quickAgents[project.id]).toEqual([]);
+      } finally { annexServer._testing.wss!.clients.delete(ws as never); }
+    });
+  });
+
+  describe('selected-host helper settings routes (#4000)', () => {
+    beforeEach(() => {
+      helperSettingsHostFixture.read.mockResolvedValue({ defaultTemplate: 'host-template', templateChoice: false, globalHelperCap: 6, templates: [{ id: 'host-template', name: 'Host template' }] });
+      helperSettingsHostFixture.admission.mockReturnValue({ operation: 'host-operation', admission: 'inert-host-admission' });
+      helperSettingsHostFixture.submit.mockImplementation(async (_owner, raw, current) => { current(); return { operation: raw.operation, state: 'completed' }; });
+      helperSettingsHostFixture.status.mockReturnValue({ operation: 'host-operation', state: 'completed' });
+    });
+    it.each(['desktop', 'phone'] as const)('uses current %s human pairing and fixed host audit surface without caller actor', async kind => {
+      const { port } = await startAndPair(); vi.mocked(annexPeers.getPeer).mockReturnValue({ ...TEST_CONTROLLER, kind });
+      expect((await request(port, 'GET', '/api/v1/helper-settings')).status).toBe(200);
+      expect(JSON.parse((await request(port, 'GET', '/api/v1/helper-settings/admission')).body)).toEqual({ operation: 'host-operation', admission: 'inert-host-admission' });
+      expect(helperSettingsHostFixture.submit).not.toHaveBeenCalled();
+      let origin: ReturnType<typeof currentSettingsOrigin> | undefined;
+      helperSettingsHostFixture.submit.mockImplementation(async (_owner, raw, current) => { current(); await Promise.resolve(); origin = currentSettingsOrigin(); return { operation: raw.operation, state: 'completed' }; });
+      const intent = { operation: 'host-operation', admission: 'inert-host-admission', change: { key: 'globalHelperCap', expected: 6, value: 7 } };
+      expect((await request(port, 'POST', '/api/v1/helper-settings/operations', intent)).status).toBe(200);
+      expect(origin).toEqual({ surface: kind === 'desktop' ? 'annex_desktop' : 'mobile' });
+      const owner = helperSettingsHostFixture.submit.mock.calls[0][0];
+      expect((await request(port, 'GET', '/api/v1/helper-settings/operations/host-operation')).status).toBe(200);
+      expect(helperSettingsHostFixture.status).toHaveBeenCalledWith(owner, 'host-operation', expect.any(Function));
+    });
+    it('rejects original pairing retirement before a queued mocked helper write', async () => {
+      const { port } = await startAndPair(); let release!: () => void; const effect = vi.fn();
+      helperSettingsHostFixture.submit.mockImplementation(async (_owner, _raw, current) => { await new Promise<void>(resolve => { release = resolve; }); current(); effect(); return { state: 'completed' }; });
+      const pending = request(port, 'POST', '/api/v1/helper-settings/operations', { operation: 'fixture', change: {} });
+      await vi.waitFor(() => expect(release).toBeTypeOf('function'));
+      vi.mocked(annexPeers.getPeer).mockReturnValue({ ...TEST_CONTROLLER, pairingId: 'replacement-pair' }); release();
+      const response = await pending; expect(response.status).toBe(403); expect(response.body).toContain('helper_settings_authorization_revoked'); expect(effect).not.toHaveBeenCalled();
+    });
+  });
+
   describe('lastActivityAt (#go-device-readiness)', () => {
     const NOW = 1_800_000_000_000;
 
@@ -1818,6 +2408,41 @@ describe('annex-server', () => {
       const snapshot = await annexServer._testing.buildSnapshot() as { agents: Record<string, any[]>; quickAgents: Record<string, any[]> };
       return snapshot;
     }
+
+    it('#3998 retains safe provider status on an already admitted durable agent', async () => {
+      // Recovery survives server restarts by design. Do not seed the shared
+      // durable_1 fixture used by later tests that expect no recovery history.
+      const id = 'durable_provider_recovery_fixture';
+      const [config] = await agentConfigModule.listDurable('/tmp/test');
+      vi.mocked(agentConfigModule.listDurable).mockReturnValue([{ ...config, id }]);
+      const attempt = beginProviderAttempt(id, 'claude-code'); noteProviderRecovery(id, attempt, 'login_required');
+      const agent = (await snapshotAgents()).agents.proj_1[0];
+      expect(agent.id).toBe(id);
+      expect(agent.providerRecovery).toMatchObject({ version: 1, attemptId: attempt, providerId: 'claude-code', state: 'login_required' });
+      expect(Object.keys(agent.providerRecovery).sort()).toEqual(['attemptId', 'observedAt', 'providerId', 'state', 'version']);
+    });
+
+    it('carries terminal input state and kind in snapshots and live status without changing the legacy enum', async () => {
+      vi.mocked(ptyManagerModule.isRunning).mockReturnValue(true);
+      const prompt = terminalPromptState.observe('durable_1', 'codex-cli', 'Sign in with ChatGPT');
+      try {
+        const snapshot = await annexServer._testing.buildSnapshot() as any;
+        expect(snapshot.protocolVersion).toBe(2);
+        expect(snapshot.agentsMeta.durable_1.detailedStatus).toMatchObject({
+          state: 'needs_permission', terminalPrompt: { state: 'waiting_input', kind: 'login', label: 'Sign in required in terminal' },
+        });
+        await startAndPair();
+        const since = _eventReplay.pushEvent('test:marker', null);
+        vi.mocked(annexEventBus.onHookEvent).mock.calls.at(-1)![0]('durable_1', {
+          kind: 'notification', timestamp: prompt!.timestamp, terminalPrompt: prompt!.terminalPrompt,
+        });
+        const events = _eventReplay.getEventsSince(since)!;
+        expect(events.find((e) => e.type === 'agent:status')?.payload).toMatchObject({
+          agentId: 'durable_1', status: 'running', detailedStatus: snapshot.agentsMeta.durable_1.detailedStatus,
+        });
+        expect(events.find((e) => e.type === 'hook:event')?.payload).toMatchObject({ detailedStatus: snapshot.agentsMeta.durable_1.detailedStatus });
+      } finally { terminalPromptState.clear('durable_1'); }
+    });
 
     it('falls back to the creation time, then reports the latest recorded activity', async () => {
       expect((await snapshotAgents()).agents.proj_1[0].lastActivityAt).toBe(Date.parse('2025-01-01T00:00:00.000Z'));
@@ -3541,7 +4166,7 @@ describe('annex-server', () => {
     const { port, token } = await startAndPair();
     const body = JSON.parse((await request(port, 'GET', '/api/v1/mobile/capabilities', undefined, authHeaders(token))).body);
     expect(body.commands).toEqual(expect.arrayContaining(['helper.approve', 'helper.decline']));
-    expect(body.helperRequests).toEqual({ version: 1, snapshotField: 'helperRequests', commands: ['helper.approve', 'helper.decline'] });
+    expect(body.helperRequests).toEqual({ version: 1, snapshotField: 'helperRequests', commands: ['helper.approve', 'helper.decline'], followUps: ['recheck', 'sleep'] });
   });
 
   it('lists helper requests in the snapshot from the projects and their agents (#159)', async () => {
@@ -3858,6 +4483,7 @@ describe('annex-server', () => {
         const route = '/api/v1/mobile/agents/direct-quick/chat' + (mode === 'historical-session' ? '?sessionId=unrelated-session' : '');
         const response = await request(port, 'GET', route);
         expect(response.status).toBe(mode === 'same' ? 200 : mode === 'phone' || mode === 'historical-session' ? 404 : mode === 'revoked-during-read' ? 403 : mode === 'replaced-during-read' || mode === 'removed-during-read' ? 409 : 500);
+        if (mode === 'phone') expect(JSON.parse(response.body)).toEqual({ error: 'agent_not_found' });
         if (mode === 'same') {
           expect(JSON.parse(response.body)).toMatchObject({ sessionId: 's', displayRunId: 'direct-display', readOnly: false });
           expect(JSON.parse(response.body).historyBinding).toBeUndefined();
@@ -3867,6 +4493,8 @@ describe('annex-server', () => {
           expect(annexServer._testing.trackedQuickAgents.has('direct-quick')).toBe(false);
           const caps = await request(port, 'GET', '/api/v1/mobile/capabilities');
           const command = await request(port, 'POST', '/api/v1/mobile/commands', { version: 1, epoch: JSON.parse(caps.body).epoch, commandId: 'direct-read-is-not-write', type: 'chat.send', agentId: 'direct-quick', sessionId: 's', text: 'must not send' });
+          expect(command.status).toBe(404);
+          expect(JSON.parse(command.body)).toMatchObject({ commandId: 'direct-read-is-not-write', status: 'rejected', error: { code: 'agent_not_found' } });
           expect(command.body).toContain('agent_not_found');
           for (const method of ['POST', 'PUT', 'PATCH', 'DELETE']) expect((await request(port, method, route)).status).toBe(404);
         } else expect(response.body).not.toContain('direct-display');
@@ -4216,7 +4844,24 @@ describe('annex-server', () => {
       expect(pair.status).toBe(200);
       expect(peers.get('mobile-test-identity')?.tlsCertificateFingerprint).toBe(new crypto.X509Certificate(credentials.cert).fingerprint256);
       const capability = await secureRequest('GET', '/api/v1/mobile/capabilities', undefined);
+      expect(capability.body.commandReceipts).toEqual(commandReceiptFixture.capability);
       expect(capability.body.controlAvailable).toBe(true);
+      const { MobileCommandService } = await import('./mobile-control');
+      const command = { ...commandReceiptFixture.request, epoch: capability.body.epoch };
+      const pending = { ...commandReceiptFixture.pending.body, epoch: command.epoch, status: 'pending' as const, version: 1 as const };
+      const execute = vi.spyOn(MobileCommandService.prototype, 'execute').mockResolvedValue({ statusCode: 202, body: pending });
+      try {
+        expect(await secureRequest('POST', commandReceiptFixture.capability.submitPath, command)).toEqual({ status: 202, body: pending });
+        expect(await secureRequest('POST', '/api/v1/mobile/commands', command)).toEqual({
+          status: 504, body: { ...commandReceiptFixture.legacyUnknown.body, epoch: command.epoch },
+        });
+        for (const query of ['receiptVersion=2', 'receiptVersion=1&receiptVersion=1']) {
+          expect((await secureRequest('POST', '/api/v1/mobile/commands?' + query, command)).status).toBe(404);
+        }
+        expect(execute).toHaveBeenCalledTimes(2);
+      } finally {
+        execute.mockRestore();
+      }
       // Disconnect leaves a lasting pairing paired: it reconnects (#3105 changes only session-only pairings).
       annexServer.disconnectPeer('mobile-test-identity');
       expect(peers.has('mobile-test-identity')).toBe(true);
@@ -4258,7 +4903,12 @@ describe('annex-server', () => {
       expect(declined.body).toMatchObject({ status: 'completed', result: { requestId: 'hstart_1', kind: 'start', declined: true } });
       expect(runHelperCommand).toHaveBeenCalledWith(expect.objectContaining({ type: 'helper.decline', requestId: 'hstart_1' }),
         expect.objectContaining({ assertAuthorized: expect.any(Function), reloadProject: expect.any(Function) }));
-      const accepted = await secureRequest('POST', '/api/v1/mobile/commands', input);
+      const accepted = await secureRequest('POST', commandReceiptFixture.capability.submitPath, input);
+      const lookup = '/api/v1/mobile/command-receipt?' + new URLSearchParams({ epoch: input.epoch, commandId: input.commandId });
+      expect(await secureRequest('GET', lookup, undefined)).toEqual({
+        status: 200, body: { version: 1, commandId: input.commandId, epoch: input.epoch, status: 'completed' },
+      });
+      expect((await secureRequest('GET', lookup, undefined, impostor)).status).toBe(401);
       expect(accepted.status).toBe(200); expect(accepted.body.status).toBe('completed');
       expect(agentSystem.spawnAgent).toHaveBeenCalledWith(expect.objectContaining({ projectPath: '/test/project', freeAgentMode: false, kind: 'quick', interactive: true }));
       expect(await secureRequest('POST', '/api/v1/mobile/commands', input)).toEqual(accepted);
@@ -4513,6 +5163,69 @@ describe('annex-server', () => {
     afterEach(() => {
       annexServer._testing.setPinReusable(false);
       vi.restoreAllMocks();
+    });
+
+    it('revoke-all closes session phones and shells even when persistent trust cannot be overwritten', async () => {
+      await startServer();
+      const phone = device();
+      expect((await pair(phone, { pairingMode: 'session' })).status).toBe(200);
+      const ws = Object.assign(new EventEmitter(), { readyState: 1, send: vi.fn(), ping: vi.fn(), close: vi.fn(), terminate: vi.fn() });
+      annexServer._testing.registerPeerSocket(ws as never, phone.fingerprint, phone.certFingerprint);
+      annexServer._testing.wss!.clients.add(ws as never);
+      annexServer._testing.shellOwners.set('blocked-session-shell', ws as never);
+      vi.mocked(ptyManagerModule.isRunning).mockImplementation((id) => id === 'blocked-session-shell');
+      vi.mocked(annexPeers.removeAllPeers).mockImplementationOnce(() => { throw new Error('Saved pairings unreadable. Use Reset Annex.'); });
+      expect(() => annexServer.revokeAllPeers()).toThrow(/Reset Annex/);
+      expect(annexServer.sessionOnlyPeers()).toEqual([]);
+      expect(ws.close).toHaveBeenCalledWith(annexServer.PEER_REVOKED_CLOSE_CODE, 'peer_not_paired');
+      expect(ptyManagerModule.killShell).toHaveBeenCalledWith('blocked-session-shell');
+      expect(annexServer._testing.shellOwners.has('blocked-session-shell')).toBe(false);
+      annexServer._testing.wss!.clients.delete(ws as never);
+    });
+
+    it.each([{ scope: 'root', receipt: false }, { scope: 'agent', receipt: false }, { scope: 'root', receipt: true }, { scope: 'agent', receipt: true }])('#4001 $scope refuses a same-pin session pairing replacement during final discovery (receipt=$receipt)', async ({ scope, receipt }) => {
+      const folder = await fsp.mkdtemp(path.join(os.tmpdir(), 'annex-session-git-'));
+      try {
+        await startServer();
+        const phone = device();
+        expect((await pair(phone, { pairingMode: 'session' })).status).toBe(200);
+        const original = annexServer.sessionOnlyPeers().find((p) => p.fingerprint === phone.fingerprint)!;
+        original.pairedAt = '2026-01-01T00:00:00.000Z';
+        expect(peers.has(phone.fingerprint)).toBe(false);
+        const project = { id: 'session-git', name: 'Session Git', path: folder, icon: '' };
+        let replaceOnDiscovery = false;
+        let replacements = 0;
+        vi.mocked(projectStore.list).mockImplementation(async () => {
+          if (replaceOnDiscovery) {
+            replaceOnDiscovery = false;
+            expect((await pair(phone, { pairingMode: 'session' })).status).toBe(200);
+            replacements++;
+            const replacement = annexServer.sessionOnlyPeers().find((p) => p.fingerprint === phone.fingerprint)!;
+            expect(replacement).not.toBe(original);
+            expect(replacement).toMatchObject({ fingerprint: original.fingerprint, publicKey: original.publicKey,
+              tlsCertificateFingerprint: original.tlsCertificateFingerprint, role: original.role });
+            expect(replacement.pairedAt).not.toBe(original.pairedAt);
+          }
+          return [project];
+        });
+        vi.mocked(agentConfigModule.listDurable).mockResolvedValue([{ id: 'selected', worktreePath: folder }] as any);
+        vi.spyOn(gitService, 'listWorktrees').mockResolvedValue([{ path: folder }] as any);
+        let effects = 0;
+        vi.spyOn(gitService, 'push').mockImplementationOnce(async (_cwd, beforeEffect) => {
+          replaceOnDiscovery = true;
+          await beforeEffect!();
+          effects++;
+          return { ok: true };
+        });
+        const capabilities = receipt ? await call('GET', '/api/v1/operations/capabilities', phone) : null;
+        const body = { ...(scope === 'agent' ? { agentId: 'selected', expectedWorktreePath: folder } : {}),
+          ...(receipt && { _operationReceipt: { version: 1, epoch: capabilities!.body.epoch, intentId: '00000000-0000-4000-8000-000000000001' } }) };
+        expect(await call('POST', `/api/v1/projects/${project.id}/git/push`, phone, body)).toMatchObject(receipt
+          ? { status: 403, body: { error: 'authorization_revoked' } }
+          : { status: 500, body: { error: 'git_authorization_changed' } });
+        expect(replacements).toBe(1);
+        expect(effects).toBe(0);
+      } finally { await fsp.rm(folder, { recursive: true, force: true }); }
     });
 
     it('refuses controller chat and sessions for a session-only phone fingerprint (#3474)', async () => {
@@ -5069,6 +5782,32 @@ describe('annex-server', () => {
       expect(peers.size).toBe(6);
       expect(annexPeers.removePeer).not.toHaveBeenCalled();
     }, 30_000);
+
+    it('reads a direct call disposition over pinned HTTPS without dispatching a mutation', async () => {
+      await startServer();
+      const member = device();
+      peers.set(member.fingerprint, pinned(member, { role: 'member', kind: 'desktop' }));
+      const service = await import('./annex-agent-calls');
+      const isMember = vi.spyOn(service, 'isNetworkComputer').mockReturnValue(true);
+      const dispatch = vi.spyOn(service, 'receiveAgentCall');
+      const receipt = { callId: 'original', state: 'delivered' as const, receiptAt: new Date().toISOString() };
+      const read = vi.spyOn(service, 'receiveDirectCallReceipt').mockReturnValue(receipt);
+      const route = '/api/v1/network/agent-call-receipt?callId=original&callerId=a&targetId=b&sender=s&receiver=r&payloadHash=' + 'a'.repeat(64);
+      try {
+        expect(await call('GET', route, member)).toEqual({ status: 200, body: receipt });
+        expect(read).toHaveBeenCalledWith(member.fingerprint, expect.objectContaining({ callerId: 'a', targetId: 'b', epoch: { sender: 's', receiver: 'r' } }));
+        read.mockReturnValue(undefined);
+        expect((await call('GET', route, member)).status).toBe(404);
+        read.mockImplementation(() => { throw new service.DirectCallReceiptStoreError('private details'); });
+        expect(await call('GET', route, member)).toEqual({ status: 503, body: { error: 'delivery_store_unavailable' } });
+        expect((await call('GET', route + '&sender=duplicate', member)).status).toBe(400);
+        expect((await call('GET', route, device())).status).toBe(401);
+        expect(read).toHaveBeenCalledTimes(3);
+        expect(dispatch).not.toHaveBeenCalled();
+      } finally {
+        read.mockRestore(); dispatch.mockRestore(); isMember.mockRestore();
+      }
+    });
 
     it.each(['send_message', 'send_file'])('refuses remote Dispatcher %s from unpaired, pending, one-to-one and revoked machines before delivery', async (tool) => {
       await startServer();
@@ -8074,6 +8813,38 @@ describe('annex-server', () => {
       expect(fresh.payload.lastSeq).toBe(spawned);
     });
 
+    it('lets a requested refresh replace a delayed raced follow-up without another build', async () => {
+      const live = Object.assign(new EventEmitter(), { readyState: 1, send: vi.fn(), ping: () => {}, close: vi.fn() });
+      annexServer._testing.wsAuthTypes.set(live as never, 'bearer');
+      annexServer._testing.wss!.clients.add(live as never);
+      annexServer._testing.wss!.emit('connection', live);
+      await vi.waitFor(() => expect(live.send).toHaveBeenCalled());
+      live.send.mockClear();
+      vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+      try {
+        let finishRead: (value: unknown) => void = () => {};
+        vi.mocked(pluginStorage.readKey).mockImplementationOnce(() => new Promise((resolve) => { finishRead = resolve; }) as never);
+        annexServer.broadcastSnapshotRefresh();
+        await vi.advanceTimersByTimeAsync(0);
+        _eventReplay.pushEvent('agent:spawned', { id: 'raced' });
+        finishRead(null);
+        await vi.advanceTimersByTimeAsync(0);
+        expect(sent(live).filter((f) => f.type === 'snapshot')).toHaveLength(1);
+
+        // A fresh requested read covers the race, even if it outlasts the old timer.
+        vi.mocked(pluginStorage.readKey).mockImplementationOnce(() => new Promise((resolve) => { finishRead = resolve; }) as never);
+        annexServer.broadcastSnapshotRefresh();
+        await vi.advanceTimersByTimeAsync(300);
+        finishRead(null);
+        await vi.advanceTimersByTimeAsync(0);
+        expect(sent(live).filter((f) => f.type === 'snapshot')).toHaveLength(2);
+        await vi.advanceTimersByTimeAsync(300);
+        expect(sent(live).filter((f) => f.type === 'snapshot')).toHaveLength(2);
+      } finally {
+        vi.useRealTimers();
+      }
+    });
+
     it('counts an event type it does not know as a state change', async () => {
       vi.mocked(projectStore.list).mockClear();
       const before = _eventReplay.getLastSeq();
@@ -9069,6 +9840,204 @@ describe('annex-server', () => {
       expect(res.status).toBe(400);
     }, 10_000);
 
+    describe('REST-20 Git/delete operation receipts', () => {
+      const id = '00000000-0000-4000-8000-000000000001';
+      const claimFor = async (port: number) => ({ version: 1, intentId: id,
+        epoch: JSON.parse((await request(port, 'GET', '/api/v1/operations/capabilities')).body).epoch });
+      const lookupPath = (epoch: string, hash: string) => `/api/v1/operations/receipt?${new URLSearchParams({ epoch, intentId: id, intentHash: hash })}`;
+      const receiptRequest = (port: number, route: string, body: object) => new Promise<{ status: number; body: string; proof?: string }>((resolve, reject) => {
+        const req = https.request({ host: '127.0.0.1', port, path: route, method: 'POST', ...suiteCredentials(), rejectUnauthorized: false, agent: false,
+          headers: { 'content-type': 'application/json' } }, res => {
+          let data = ''; res.on('data', chunk => { data += chunk; });
+          res.on('end', () => resolve({ status: res.statusCode!, body: data, proof: res.headers['x-clubhouse-operation-refusal'] as string | undefined }));
+        });
+        req.on('error', reject); req.end(JSON.stringify(body));
+      });
+
+
+      it('keeps opt-in quick and legacy delete responses raw and honors the existing helper refusal', async () => {
+        vi.mocked(projectStore.list).mockReturnValue([{ id: 'p', name: 'P', path: '/p' }] as never);
+        const { port } = await startAndPair(), claim = await claimFor(port);
+        const route = '/api/v1/projects/p/agents/a/delete';
+        const refusal = { ok: false, message: 'Choose helpers', needsHelperChoice: { helpers: [{ id: 'h', name: 'Helper' }] } };
+        vi.mocked(deleteAgent).mockResolvedValue(refusal);
+        const old = await request(port, 'POST', route, { mode: 'force' });
+        const opted = await request(port, 'POST', route, { mode: 'force', _operationReceipt: claim });
+        expect(JSON.parse(old.body)).toEqual(refusal); expect(JSON.parse(opted.body)).toEqual(refusal);
+        expect(old.status).toBe(200); expect(opted.status).toBe(200);
+        expect(deleteAgent).toHaveBeenCalledTimes(2);
+      });
+
+      it('retains a delayed deletion through agent/project removal and hides it from a replacement pairing', async () => {
+        vi.mocked(projectStore.list).mockReturnValue([{ id: 'p', name: 'P', path: '/p' }] as never);
+        let finish!: (result: import('../../shared/types').AgentDeleteResult) => void;
+        vi.mocked(deleteAgent).mockImplementation(() => new Promise(resolve => { finish = resolve; }));
+        const { port } = await startAndPair(), claim = await claimFor(port);
+        const route = '/api/v1/projects/p/agents/a/delete', body = { mode: 'force', helpers: 'keep', _operationReceipt: claim };
+        const pending = await request(port, 'POST', route, body);
+        expect(pending.status).toBe(202); expect(JSON.parse(pending.body)).toMatchObject({ state: 'pending', intentId: id });
+        const query = lookupPath(claim.epoch, operationIntentHash(route, body));
+        expect(JSON.parse((await request(port, 'GET', query)).body)).toMatchObject({ state: 'pending' });
+        const terminal = { ok: true, deleted: true, message: 'Deleted' };
+        vi.mocked(agentConfigModule.listDurable).mockResolvedValue([]);
+        vi.mocked(projectStore.list).mockReturnValue([]);
+        finish(terminal);
+        await vi.waitFor(async () => expect(JSON.parse((await request(port, 'GET', query)).body)).toMatchObject({ state: 'completed', response: { status: 200, body: terminal } }));
+        expect(deleteAgent).toHaveBeenCalledExactlyOnceWith('/p', 'a', { mode: 'force', helpers: 'keep' });
+        vi.mocked(annexPeers.getPeer).mockReturnValue({ ...TEST_CONTROLLER, pairedAt: '2026-11-30T01:00:00Z' });
+        const rePaired = await request(port, 'GET', query);
+        expect(rePaired.status).toBe(404); expect(JSON.parse(rePaired.body)).toEqual({ error: 'operation_receipt_unknown' });
+        expect(deleteAgent).toHaveBeenCalledOnce();
+      });
+
+      it('deduplicates selected-worktree Git intents and reconciles status using only GET', async () => {
+        const folder = await fsp.mkdtemp(path.join(os.tmpdir(), 'receipt-selected-git-'));
+        try {
+          vi.mocked(projectStore.list).mockReturnValue([{ id: 'p', name: 'P', path: '/root' }] as never);
+          vi.mocked(agentConfigModule.listDurable).mockResolvedValue([{ id: 'selected', worktreePath: folder }] as never);
+          vi.spyOn(gitService, 'listWorktrees').mockResolvedValue([{ path: folder }] as never);
+          let finish!: (result: { ok: boolean }) => void;
+          const stage = vi.spyOn(gitService, 'stage').mockImplementation(() => new Promise(resolve => { finish = resolve; }));
+          const { port } = await startAndPair(), claim = await claimFor(port);
+          const route = '/api/v1/projects/p/git/stage';
+          const body = { agentId: 'selected', expectedWorktreePath: folder, path: 'same.txt', _operationReceipt: claim };
+          expect((await request(port, 'POST', route, body)).status).toBe(202);
+          expect((await request(port, 'POST', route, body)).status).toBe(202);
+          expect((await request(port, 'POST', route, { ...body, path: 'different.txt' })).status).toBe(409);
+          expect(stage).toHaveBeenCalledExactlyOnceWith(folder, 'same.txt');
+          finish({ ok: true });
+          const query = lookupPath(claim.epoch, operationIntentHash(route, body));
+          await vi.waitFor(async () => expect(JSON.parse((await request(port, 'GET', query)).body)).toMatchObject({ state: 'completed', response: { body: { ok: true } } }));
+          expect(stage).toHaveBeenCalledOnce();
+          expect((await request(port, 'GET', lookupPath(claim.epoch, operationIntentHash(route, { ...body, agentId: 'other' })))).status).toBe(404);
+          expect((await request(port, 'GET', `${query}&epoch=${claim.epoch}`)).status).toBe(400);
+        } finally { await fsp.rm(folder, { recursive: true, force: true }); }
+      });
+
+      it.each([
+        ['root', 'unchanged'], ['agent', 'unchanged'], ['root', 're-pair'],
+        ['agent', 'remove'], ['agent', 'project-cycle'], ['root', 'expired'],
+      ])('REST-20 direct healthy 202 retains %s authority through deferred discovery (%s)', async (scope, change) => {
+        const folder = await fsp.mkdtemp(path.join(os.tmpdir(), 'receipt-handoff-direct-'));
+        let release!: () => void;
+        try {
+          vi.mocked(projectStore.list).mockReturnValue([{ id: 'p', name: 'P', path: '/root' }] as never);
+          vi.mocked(agentConfigModule.listDurable).mockResolvedValue([{ id: 'selected', worktreePath: folder }] as never);
+          vi.spyOn(gitService, 'listWorktrees').mockResolvedValue([{ path: folder }] as never);
+          const { port } = await startAndPair(), claim = await claimFor(port);
+          const listeners = new Set<() => void>();
+          vi.mocked(projectStore.onProjectsChanged).mockImplementation(cb => { listeners.add(cb); return () => listeners.delete(cb); });
+          const held = new Promise<void>(resolve => { release = resolve; });
+          let finish!: () => void, effects = 0;
+          const done = new Promise<void>(resolve => { finish = resolve; });
+          vi.spyOn(gitService, 'push').mockImplementation(async (_cwd, beforeEffect) => {
+            try { await held; await beforeEffect!(); effects++; return { ok: true }; }
+            finally { finish(); }
+          });
+          const route = '/api/v1/projects/p/git/push';
+          const body = { ...(scope === 'agent' && { agentId: 'selected', expectedWorktreePath: folder }), _operationReceipt: claim };
+          const response = await request(port, 'POST', route, body);
+          expect(response.status).toBe(202);
+          await nextTurn(); // agent:false closes the healthy direct HTTP socket after the 202.
+          expect(listeners.size).toBeGreaterThan(0);
+          if (change === 're-pair') vi.mocked(annexPeers.getPeer).mockReturnValue({ ...TEST_CONTROLLER, pairedAt: 'new-pairing' });
+          if (change === 'remove') vi.mocked(annexPeers.getPeer).mockReturnValue(undefined);
+          if (change === 'project-cycle') for (const listener of listeners) listener();
+          if (change === 'expired') vi.spyOn(Date, 'now').mockReturnValue(Date.now() + 5 * 60_000 + 1);
+          release(); await done;
+          expect(effects).toBe(change === 'unchanged' ? 1 : 0);
+          await vi.waitFor(() => expect(listeners.size).toBe(0));
+          if (change === 'unchanged') {
+            const receipt = await request(port, 'GET', lookupPath(claim.epoch, operationIntentHash(route, body)));
+            expect(JSON.parse(receipt.body)).toMatchObject({ state: 'completed', response: { body: { ok: true } } });
+          }
+        } finally { release?.(); await fsp.rm(folder, { recursive: true, force: true }); }
+      });
+
+      it.each(['unchanged', 're-pair', 'remove'])('REST-20 delete defers its pre-effect project lookup across healthy 202 (%s)', async (change) => {
+        const project = { id: 'p', name: 'P', path: '/p' };
+        vi.mocked(projectStore.list).mockReturnValue([project] as never);
+        const { port } = await startAndPair(), claim = await claimFor(port);
+        let release!: (value: typeof project[]) => void, reads = 0;
+        const held = new Promise<typeof project[]>(resolve => { release = resolve; });
+        vi.mocked(projectStore.list).mockImplementation(() => (++reads === 2 ? held : [project]) as never);
+        let effects = 0;
+        vi.mocked(deleteAgent).mockImplementation(async () => { effects++; return { ok: true, deleted: true, message: 'Deleted' }; });
+        const route = '/api/v1/projects/p/agents/a/delete', body = { mode: 'force', _operationReceipt: claim };
+        expect((await request(port, 'POST', route, body)).status).toBe(202);
+        await nextTurn();
+        if (change === 're-pair') vi.mocked(annexPeers.getPeer).mockReturnValue({ ...TEST_CONTROLLER, pairedAt: 'new-pairing' });
+        if (change === 'remove') vi.mocked(annexPeers.getPeer).mockReturnValue(undefined);
+        release([project]);
+        if (change === 'unchanged') {
+          await vi.waitFor(async () => expect(JSON.parse((await request(port, 'GET', lookupPath(claim.epoch, operationIntentHash(route, body)))).body)).toMatchObject({ state: 'completed', response: { body: { ok: true, deleted: true } } }));
+        } else {
+          await nextTurn(); await nextTurn();
+        }
+        expect(effects).toBe(change === 'unchanged' ? 1 : 0);
+      });
+
+      it('REST-20 direct cancellation before handoff still fences the deferred effect', async () => {
+        vi.mocked(projectStore.list).mockReturnValue([{ id: 'p', name: 'P', path: '/p' }] as never);
+        const { port } = await startAndPair(), claim = await claimFor(port);
+        let release!: () => void, enter!: () => void, finish!: () => void, effects = 0;
+        const held = new Promise<void>(resolve => { release = resolve; });
+        const entered = new Promise<void>(resolve => { enter = resolve; });
+        const done = new Promise<void>(resolve => { finish = resolve; });
+        vi.spyOn(gitService, 'push').mockImplementation(async (_cwd, beforeEffect) => {
+          enter();
+          try { await held; await beforeEffect!(); effects++; return { ok: true }; }
+          finally { finish(); }
+        });
+        let close!: () => void;
+        const closed = new Promise<void>(resolve => { close = resolve; });
+        const route = annexServer.resolveAnnexHttpRoute('POST', '/api/v1/projects/p/git/push')!, original = route.handler;
+        vi.spyOn(route, 'handler').mockImplementationOnce(async (ctx, match) => { ctx.res.once('close', close); return original(ctx, match); });
+        const raw = https.request({ host: '127.0.0.1', port, path: '/api/v1/projects/p/git/push', method: 'POST', ...suiteCredentials(), rejectUnauthorized: false, agent: false, headers: { 'content-type': 'application/json' } });
+        raw.on('error', () => { /* Expected local test cancellation; no result is inferred. */ });
+        raw.end(JSON.stringify({ _operationReceipt: claim }));
+        await entered;
+        raw.destroy(); await closed;
+        release(); await done;
+        expect(effects).toBe(0);
+      });
+
+      it('REST-20 withholds an effect result after re-pair as ambiguous 403 without a not-dispatched proof', async () => {
+        vi.mocked(projectStore.list).mockReturnValue([{ id: 'p', name: 'P', path: '/p' }] as never);
+        let effects = 0;
+        vi.mocked(deleteAgent).mockImplementation(async () => {
+          effects++;
+          vi.mocked(annexPeers.getPeer).mockReturnValue({ ...TEST_CONTROLLER, pairedAt: 'new-pairing' });
+          return { ok: true, deleted: true, message: 'Deleted' };
+        });
+        const { port } = await startAndPair(), claim = await claimFor(port);
+        const route = '/api/v1/projects/p/agents/a/delete', body = { mode: 'force', _operationReceipt: claim };
+        const reply = await receiptRequest(port, route, body);
+        expect(reply).toEqual({ status: 403, body: JSON.stringify({ error: 'authorization_revoked' }), proof: undefined });
+        expect((await request(port, 'GET', lookupPath(claim.epoch, operationIntentHash(route, body)))).status).toBe(404);
+        expect(effects).toBe(1);
+      });
+
+      it('refuses stale epochs before the delete effect and a re-pair during Git discovery before any effect', async () => {
+        vi.mocked(projectStore.list).mockReturnValue([{ id: 'p', name: 'P', path: '/p' }] as never);
+        const { port } = await startAndPair(), claim = await claimFor(port);
+        const route = '/api/v1/projects/p/agents/a/delete', body = { mode: 'force', _operationReceipt: { ...claim, epoch: '00000000-0000-4000-8000-000000000099' } };
+        const refusedBeforeDispatch = await receiptRequest(port, route, body);
+        expect(refusedBeforeDispatch.status).toBe(409);
+        expect(JSON.parse(refusedBeforeDispatch.proof!)).toEqual({ ...body._operationReceipt, intentHash: operationIntentHash(route, body), notDispatched: true });
+        expect(deleteAgent).not.toHaveBeenCalled();
+        let calls = 0;
+        vi.mocked(projectStore.list).mockImplementation(() => {
+          if (++calls === 2) vi.mocked(annexPeers.getPeer).mockReturnValue({ ...TEST_CONTROLLER, pairedAt: 'new-session' });
+          return [{ id: 'p', name: 'P', path: '/p' }] as never;
+        });
+        const stage = vi.spyOn(gitService, 'stage').mockResolvedValue({ ok: true });
+        const refused = await request(port, 'POST', '/api/v1/projects/p/git/stage', { path: 'x', _operationReceipt: claim });
+        expect([403, 500]).toContain(refused.status);
+        expect(stage).not.toHaveBeenCalled();
+      });
+    });
+
     it('POST /api/v1/projects/:id/agents/:agentId/delete deletes through the delete service, force by default', async () => {
       vi.mocked(projectStore.list).mockReturnValue([
         { id: 'proj_1', name: 'Test Project', path: '/test/path', icon: '' } as any,
@@ -9186,6 +10155,43 @@ describe('annex-server', () => {
   // File system endpoints (annex remote file access)
   // -------------------------------------------------------------------------
 
+  describe('remote marketplace routes', () => {
+    const catalog = { protocol: 1, entries: [], installedPlugins: [], warnings: [] };
+    beforeEach(() => {
+      vi.mocked(annexMarketplace.catalog).mockImplementation(async (_owner, check) => { check(); return catalog; });
+      vi.mocked(annexMarketplace.submit).mockImplementation(async (_owner, intent, check) => { check(); return { operation: intent.operation, pluginId: 'fixture-plugin', version: '2.0.0', state: 'running', phase: 'resolving', warnings: [] }; });
+    });
+    it('serves the host public catalog to a paired surface', async () => {
+      const { port, token } = await startAndPair();
+      const response = await request(port, 'GET', '/api/v1/marketplace/catalog', undefined, authHeaders(token));
+      expect(response.status).toBe(200); expect(JSON.parse(response.body)).toEqual(catalog);
+      expect(annexMarketplace.catalog).toHaveBeenCalledWith(expect.stringContaining(TEST_CONTROLLER.fingerprint), expect.any(Function));
+    }, 10000);
+    it('accepts only host review and operation identity, never a controller-supplied artifact', async () => {
+      const { port, token } = await startAndPair();
+      const intent = { operation: '00000000-0000-4000-8000-000000000000', review: 'host-review' };
+      const response = await request(port, 'POST', '/api/v1/marketplace/operations', intent, authHeaders(token));
+      expect(response.status).toBe(202); expect(annexMarketplace.submit).toHaveBeenCalledWith(expect.any(String), intent, expect.any(Function));
+      vi.mocked(annexMarketplace.submit).mockClear();
+      expect((await request(port, 'POST', '/api/v1/marketplace/operations', { ...intent, assetUrl: 'https://unreviewed.invalid' }, authHeaders(token))).status).toBe(400);
+      expect(annexMarketplace.submit).not.toHaveBeenCalled();
+    }, 10000);
+    it('rejects an unpaired caller before resolving catalog or installer identity', async () => {
+      const { port } = await startAndPair(); asUnpaired();
+      expect((await request(port, 'GET', '/api/v1/marketplace/catalog')).status).toBe(401);
+      expect(annexMarketplace.catalog).not.toHaveBeenCalled();
+    }, 10000);
+    it('binds a submitted operation to the original pairing across asynchronous resolution', async () => {
+      const { port, token } = await startAndPair();
+      vi.mocked(annexMarketplace.submit).mockImplementation(async (_owner, _intent, check) => {
+        vi.mocked(annexPeers.getPeer).mockReturnValue({ ...TEST_CONTROLLER, pairingId: 'replacement' } as never);
+        check(); throw new Error('must not reach install');
+      });
+      const response = await request(port, 'POST', '/api/v1/marketplace/operations', { operation: '00000000-0000-4000-8000-000000000000', review: 'review' }, authHeaders(token));
+      expect(response.status).toBe(403); expect(JSON.parse(response.body).error).toBe('marketplace_authorization_revoked');
+    }, 10000);
+  });
+
   describe('file system endpoints', () => {
     const PROJECT = { id: 'proj_1', name: 'test', path: '/tmp/test-project' };
 
@@ -9246,6 +10252,89 @@ describe('annex-server', () => {
         });
         const res = await request(port, 'POST', '/api/v1/projects/proj_1/files/operation', { op: 'saveCommit', path: 'a', agentId: 'a1' }, authHeaders(token));
         expect(res.status).toBe(403); expect(JSON.parse(res.body).error).toBe('authorization_revoked');
+      }, 10_000);
+
+      it.each(['persistent', 'session'] as const)('retires the original %s save authority on same-PIN renewal without changed trust scalars', async pairingMode => {
+        const { port, token } = await startAndPair();
+        const publicKey = nodeCrypto.generateKeyPairSync('ed25519').publicKey.export({ format: 'der', type: 'spki' }).toString('base64');
+        vi.mocked(annexIdentity.computeFingerprint).mockReturnValue(TEST_CONTROLLER.fingerprint);
+        vi.mocked(annexTls.extractPeerCertificateDer).mockReturnValue(Buffer.from('file-renew-certificate'));
+        const pair = () => request(port, 'POST', '/pair', { pin: annexServer.getStatus().pin, publicKey, pairingMode });
+        expect((await pair()).status).toBe(200);
+        vi.mocked(projectFileOperation).mockImplementation(async (_root, _req, current) => {
+          await current();
+          expect((await pair()).status).toBe(200);
+          current.check!();
+          throw new Error('must not reach publication');
+        });
+        const response = await request(port, 'POST', '/api/v1/projects/proj_1/files/operation', { op: 'saveCommit', path: 'a' }, authHeaders(token));
+        expect(response.status).toBe(403); expect(JSON.parse(response.body).error).toBe('authorization_revoked');
+      }, 10_000);
+
+      it('keeps the same save owner across display-only peer updates', async () => {
+        const { port, token } = await startAndPair();
+        const owners: string[] = [];
+        vi.mocked(projectFileOperation).mockImplementation(async (_root, _req, current, owner) => {
+          owners.push(owner!);
+          vi.mocked(annexPeers.getPeer).mockReturnValue({ ...TEST_CONTROLLER, alias: 'Renamed computer', lastSeen: 'later' } as never);
+          await current(); current.check!(); return { state: 'unknown' };
+        });
+        for (let i = 0; i < 2; i++) expect((await request(port, 'POST', '/api/v1/projects/proj_1/files/operation', { op: 'saveStatus', path: 'a' }, authHeaders(token))).status).toBe(200);
+        expect(owners).toHaveLength(2); expect(owners[0]).toBe(owners[1]);
+      }, 10_000);
+
+      it.each([
+        { pairingMode: 'persistent', change: 'renew' }, { pairingMode: 'session', change: 'renew' },
+        { pairingMode: 'persistent', change: 'cosmetic' }, { pairingMode: 'session', change: 'cosmetic' },
+      ] as const)('carries original $pairingMode authority to actual staged publication ($change)', async ({ pairingMode, change }) => {
+        const { StagedFileSaves } = await import('./annex-staged-file-saves');
+        const { fileVersion } = await import('./annex-file-identity');
+        const folder = await fsp.realpath(await fsp.mkdtemp(path.join(os.tmpdir(), 'file-route-publication-')));
+        const target = path.join(folder, 'draft.txt');
+        const original = Buffer.from('original text\n'.repeat(50000));
+        const draft = Buffer.from('approved update\n'.repeat(45000));
+        const saves = new StagedFileSaves({ journalRoot: () => path.join(folder, 'journal'), inspect: async () => {} });
+        try {
+          await fsp.writeFile(target, original);
+          const before = await fsp.stat(target);
+          vi.mocked(projectStore.list).mockReturnValue([{ ...PROJECT, path: folder }]);
+          const { port, token } = await startAndPair();
+          const publicKey = nodeCrypto.generateKeyPairSync('ed25519').publicKey.export({ format: 'der', type: 'spki' }).toString('base64');
+          vi.mocked(annexIdentity.computeFingerprint).mockReturnValue(TEST_CONTROLLER.fingerprint);
+          vi.mocked(annexTls.extractPeerCertificateDer).mockReturnValue(Buffer.from('file-route-publication-certificate'));
+          const pair = () => request(port, 'POST', '/pair', { pin: annexServer.getStatus().pin, publicKey, pairingMode });
+          expect((await pair()).status).toBe(200);
+          let finalLookups = 0;
+          vi.mocked(projectFileOperation).mockImplementation(async (_root, req, current, owner) => {
+            if (req.op === 'saveBegin') saves.rememberRead(owner!, target, req.version!, req.readToken!);
+            const fence = Object.assign(async () => {
+              await current();
+              if (req.op === 'saveCommit' && ++finalLookups === 3) {
+                // The real service's last async boundary has finished. Its synchronous publication fence must still reject retirement.
+                if (change === 'renew') expect((await pair()).status).toBe(200);
+                else if (pairingMode === 'session') Object.assign(annexServer.sessionOnlyPeers()[0], { alias: 'Cosmetic rename', lastSeen: 'later' });
+                else vi.mocked(annexPeers.getPeer).mockReturnValue({ ...TEST_CONTROLLER, alias: 'Cosmetic rename', lastSeen: 'later' } as never);
+              }
+            }, { check: current.check });
+            const outcome = await saves.operation(target, req, owner!, fence);
+            await current(); return outcome;
+          });
+          const session = nodeCrypto.randomUUID();
+          const send = (op: Record<string, unknown>) => request(port, 'POST', '/api/v1/projects/proj_1/files/operation', { path: 'draft.txt', session, ...op }, authHeaders(token));
+          expect((await send({ op: 'saveBegin', total: draft.length, digest: nodeCrypto.createHash('sha256').update(draft).digest('hex'), version: fileVersion(before), readToken: nodeCrypto.randomUUID() })).status).toBe(200);
+          for (let offset = 0; offset < draft.length; offset += 262144) expect((await send({ op: 'saveChunk', offset, data: draft.subarray(offset, offset + 262144).toString('base64') })).status).toBe(200);
+          const response = await send({ op: 'saveCommit' });
+          expect(finalLookups).toBe(3);
+          if (change === 'renew') {
+            expect(response.status).toBe(403);
+            expect(await fsp.readFile(target)).toEqual(original);
+            expect((await fsp.stat(target)).ino).toBe(before.ino);
+          } else {
+            expect(response.status).toBe(200); expect(JSON.parse(response.body).state).toBe('committed');
+            expect(await fsp.readFile(target)).toEqual(draft);
+            expect((await fsp.stat(target)).ino).not.toBe(before.ino);
+          }
+        } finally { await fsp.rm(folder, { recursive: true, force: true }); }
       }, 10_000);
 
       it('uses a registered selected worktree and fences changes during the operation', async () => {
@@ -10675,6 +11764,169 @@ describe('annex-server', () => {
     });
   });
 
+  describe('structured route and body failures (#4004 REST-13 REST-18)', () => {
+    const secret = 'fixture host failure /private/host-only/file';
+    const safeFailure = { error: 'internal_error' };
+    const group = { id: 'gp_1', name: 'Fixture', description: '', instructions: '', createdAt: '2026-11-30T00:00:00.000Z', metadata: {} };
+
+    function expectHandlerLog() {
+      expect(appLog).toHaveBeenCalledWith('core:annex', 'error', 'Annex route handler failed',
+        expect.objectContaining({ meta: expect.objectContaining({ error: secret }) }));
+      expect(vi.mocked(appLog).mock.calls.some((call) => call[2] === 'readBody failed')).toBe(false);
+    }
+
+    it.each([
+      ['GET', '/api/v1/group-projects'],
+      ['GET', '/api/v1/group-projects/gp_1'],
+      ['GET', '/api/v1/group-projects/gp_1/bulletin/digest'],
+      ['GET', '/api/v1/group-projects/gp_1/bulletin/topics/general'],
+      ['GET', '/api/v1/group-projects/gp_1/bulletin/messages'],
+      ['GET', '/api/v1/group-projects/gp_1/members'],
+      ['POST', '/api/v1/group-projects/gp_1/bulletin/messages'],
+      ['PATCH', '/api/v1/group-projects/gp_1'],
+      ['POST', '/api/v1/group-projects/gp_1/shoulder-tap'],
+    ])('settles an unexpected pre-body storage failure on %s %s', async (method, url) => {
+      const { groupProjectRegistry } = await import('./group-project-registry');
+      const { port } = await startAndPair();
+      if (url === '/api/v1/group-projects') vi.mocked(groupProjectRegistry.list).mockRejectedValue(new Error(secret));
+      else vi.mocked(groupProjectRegistry.get).mockRejectedValue(new Error(secret));
+      const answer = await request(port, method, url, method === 'GET' ? undefined : {});
+      expect(answer.status).toBe(500);
+      expect(JSON.parse(answer.body)).toEqual(safeFailure);
+      expectHandlerLog();
+    });
+
+    it.each(['readDigest', 'readTopic', 'readAll'] as const)('settles a rejected bulletin %s read after the project lookup', async (operation) => {
+      const { groupProjectRegistry } = await import('./group-project-registry');
+      const { groupProjectHost } = await import('./group-project-host');
+      const { port } = await startAndPair();
+      vi.mocked(groupProjectRegistry.get).mockResolvedValue(group);
+      vi.spyOn(groupProjectHost, operation).mockRejectedValue(new Error(secret));
+      const suffix = { readDigest: 'digest', readTopic: 'topics/general', readAll: 'messages' }[operation];
+      const answer = await request(port, 'GET', `/api/v1/group-projects/gp_1/bulletin/${suffix}`);
+      expect(answer.status).toBe(500);
+      expect(JSON.parse(answer.body)).toEqual(safeFailure);
+      expectHandlerLog();
+    });
+
+    it('keeps parse and route validation errors as 400 without invoking a body operation', async () => {
+      const { port } = await startAndPair();
+      const lookup = vi.spyOn(agentRegistry, 'get');
+      const raw = (text: string) => new Promise<{ status: number; body: string }>((resolve, reject) => {
+        const req = https.request({ hostname: '127.0.0.1', port, path: '/api/v1/inject-message', method: 'POST',
+          ...suiteCredentials(), rejectUnauthorized: false, agent: false, headers: { 'Content-Type': 'application/json' } }, (res) => {
+          let body = '';
+          res.on('data', (bytes) => { body += bytes; });
+          res.on('end', () => resolve({ status: res.statusCode!, body }));
+        });
+        req.on('error', reject);
+        req.end(text);
+      });
+      expect(await raw('{')).toEqual({ status: 400, body: JSON.stringify({ error: 'invalid_json' }) });
+      const invalid = await request(port, 'POST', '/api/v1/inject-message', {});
+      expect(invalid.status).toBe(400);
+      expect(JSON.parse(invalid.body)).toEqual({ error: 'agentId and message are required' });
+      expect(lookup).not.toHaveBeenCalled();
+    });
+
+    it('answers a body read rejection with structured 400 and preserves read diagnostics', async () => {
+      const { port } = await startAndPair();
+      const uploads = await import('./mobile-attachments');
+      vi.spyOn(uploads, 'readCappedBody').mockRejectedValueOnce(new Error('fixture read failure'));
+      const lookup = vi.spyOn(agentRegistry, 'get');
+      const answer = await request(port, 'POST', '/api/v1/inject-message', { agentId: 'a', message: 'fixture' });
+      expect(answer.status).toBe(400);
+      expect(JSON.parse(answer.body)).toEqual({ error: 'invalid_body' });
+      expect(lookup).not.toHaveBeenCalled();
+      expect(appLog).toHaveBeenCalledWith('core:annex', 'error', 'readBody failed',
+        expect.objectContaining({ meta: { error: 'fixture read failure' } }));
+    });
+
+    it('answers an unexpected body callback rejection as safe 500 instead of an empty 400', async () => {
+      const { port } = await startAndPair();
+      vi.spyOn(agentRegistry, 'get').mockImplementationOnce(() => { throw new Error(secret); });
+      const answer = await request(port, 'POST', '/api/v1/inject-message', { agentId: 'a', message: 'fixture' });
+      expect(answer.status).toBe(500);
+      expect(JSON.parse(answer.body)).toEqual(safeFailure);
+      expectHandlerLog();
+    });
+
+    it('preserves a route-formatted failure from the bulletin body handler', async () => {
+      const { groupProjectRegistry } = await import('./group-project-registry');
+      const { groupProjectHost } = await import('./group-project-host');
+      const { port } = await startAndPair();
+      vi.mocked(groupProjectRegistry.get).mockResolvedValue(group);
+      vi.spyOn(groupProjectHost, 'post').mockRejectedValue(new Error('fixture formatted rejection'));
+      const answer = await request(port, 'POST', '/api/v1/group-projects/gp_1/bulletin/messages', { sender: 'Fixture', topic: 'general', body: 'text' });
+      expect(answer.status).toBe(400);
+      expect(JSON.parse(answer.body)).toEqual({ error: 'fixture formatted rejection' });
+    });
+
+    it('keeps the existing refusal ahead of a failing group lookup', async () => {
+      const { groupProjectRegistry } = await import('./group-project-registry');
+      const { port } = await startAndPair();
+      vi.mocked(groupProjectRegistry.list).mockRejectedValue(new Error(secret));
+      asUnpaired();
+      expect((await request(port, 'GET', '/api/v1/group-projects')).status).toBe(401);
+      expect(groupProjectRegistry.list).not.toHaveBeenCalled();
+    });
+
+    it('does not rewrite a completed response when an awaited route rejects later', async () => {
+      const { port } = await startAndPair();
+      const route = annexServer.resolveAnnexHttpRoute('GET', '/api/v1/group-projects')!;
+      vi.spyOn(route, 'handler').mockImplementationOnce(async ({ res }) => {
+        res.writeHead(202, { 'Content-Type': 'application/json' });
+        res.end(JSON.stringify({ accepted: true }));
+        await nextTurn();
+        throw new Error(secret);
+      });
+      const answer = await request(port, 'GET', '/api/v1/group-projects');
+      expect(answer).toEqual({ status: 202, body: JSON.stringify({ accepted: true }) });
+      await vi.waitFor(expectHandlerLog);
+    });
+
+    it('does not rewrite a committed response when a body callback rejects later', async () => {
+      const { port } = await startAndPair();
+      const route = annexServer.resolveAnnexHttpRoute('POST', '/api/v1/inject-message')!;
+      const original = route.handler;
+      vi.spyOn(route, 'handler').mockImplementationOnce(async (ctx, match) => {
+        vi.spyOn(agentRegistry, 'get').mockImplementationOnce(() => {
+          ctx.res.writeHead(202, { 'Content-Type': 'application/json' });
+          ctx.res.end(JSON.stringify({ accepted: true }));
+          throw new Error(secret);
+        });
+        await original(ctx, match);
+      });
+      const answer = await request(port, 'POST', '/api/v1/inject-message', { agentId: 'a', message: 'fixture' });
+      expect(answer).toEqual({ status: 202, body: JSON.stringify({ accepted: true }) });
+      await vi.waitFor(expectHandlerLog);
+    });
+
+    it('closes a partially sent response as incomplete instead of appending an error answer', async () => {
+      const { port } = await startAndPair();
+      let release!: () => void;
+      const received = new Promise<void>((resolve) => { release = resolve; });
+      const route = annexServer.resolveAnnexHttpRoute('GET', '/api/v1/group-projects')!;
+      vi.spyOn(route, 'handler').mockImplementationOnce(async ({ res }) => {
+        res.writeHead(200, { 'Content-Type': 'text/plain' });
+        res.write('fixture partial');
+        await received;
+        throw new Error(secret);
+      });
+      const answer = await new Promise<{ status: number; body: string; incomplete: boolean }>((resolve, reject) => {
+        https.get({ hostname: '127.0.0.1', port, path: '/api/v1/group-projects', ...suiteCredentials(), rejectUnauthorized: false, agent: false }, (res) => {
+          let body = '';
+          res.on('data', (bytes) => { body += bytes; release(); });
+          res.on('aborted', () => resolve({ status: res.statusCode!, body, incomplete: true }));
+          res.on('error', () => { /* The aborted event above owns the incomplete answer. */ });
+          res.on('end', () => resolve({ status: res.statusCode!, body, incomplete: false }));
+        }).on('error', reject);
+      });
+      expect(answer).toEqual({ status: 200, body: 'fixture partial', incomplete: true });
+      expectHandlerLog();
+    });
+  });
+
   describe('reverse requests over the control connection (#3613 P3)', () => {
     /** B: the requester. Paired here as an active desktop member, presenting TEST_CONTROLLER's identity and certificate. */
     const MEMBER = { ...TEST_CONTROLLER, role: 'member' as const, kind: 'desktop' as const };
@@ -10723,6 +11975,165 @@ describe('annex-server', () => {
       return { ws, ask, send, cancel };
     }
 
+    it.each([
+      ['root', 'unchanged'], ['agent', 'unchanged'], ['root', 're-pair'], ['agent', 'remove'],
+      ['agent', 'project-cycle'], ['root', 'expired'], ['root', 'link-closed'],
+    ])('REST-20 reverse healthy 202 retains %s authority through deferred discovery (%s)', async (scope, change) => {
+      const folder = await fsp.mkdtemp(path.join(os.tmpdir(), 'receipt-handoff-reverse-'));
+      let release!: () => void;
+      try {
+        vi.mocked(projectStore.list).mockReturnValue([PROJECT] as never);
+        vi.mocked(agentConfigModule.listDurable).mockResolvedValue([{ id: 'selected', worktreePath: folder }] as never);
+        vi.spyOn(gitService, 'listWorktrees').mockResolvedValue([{ path: folder }] as never);
+        await startAndPair();
+        const link = targetLink();
+        const capability = await link.ask('GET', '/api/v1/operations/capabilities');
+        const claim = { version: 1, epoch: capability.body.epoch, intentId: nodeCrypto.randomUUID() };
+        const listeners = new Set<() => void>();
+        vi.mocked(projectStore.onProjectsChanged).mockImplementation(cb => { listeners.add(cb); return () => listeners.delete(cb); });
+        const held = new Promise<void>(resolve => { release = resolve; });
+        let finish!: () => void, effects = 0;
+        const done = new Promise<void>(resolve => { finish = resolve; });
+        vi.spyOn(gitService, 'push').mockImplementation(async (_cwd, beforeEffect) => {
+          try { await held; await beforeEffect!(); effects++; return { ok: true }; }
+          finally { finish(); }
+        });
+        const route = `/api/v1/projects/${PROJECT.id}/git/push`;
+        const body = { ...(scope === 'agent' && { agentId: 'selected', expectedWorktreePath: folder }), _operationReceipt: claim };
+        expect(await link.ask('POST', route, body)).toMatchObject({ status: 202, body: { state: 'pending' } });
+        await nextTurn();
+        expect(listeners.size).toBeGreaterThan(0);
+        if (change === 're-pair') current = { ...MEMBER, pairedAt: 'new-pairing' };
+        if (change === 'remove') current = undefined;
+        if (change === 'project-cycle') for (const listener of listeners) listener();
+        if (change === 'expired') vi.spyOn(Date, 'now').mockReturnValue(Date.now() + 5 * 60_000 + 1);
+        if (change === 'link-closed') link.ws.close();
+        release(); await done;
+        expect(effects).toBe(change === 'unchanged' ? 1 : 0);
+        await vi.waitFor(() => expect(listeners.size).toBe(0));
+        if (change === 'unchanged') {
+          expect(await link.ask('GET', `/api/v1/operations/receipt?${new URLSearchParams({ epoch: claim.epoch, intentId: claim.intentId, intentHash: operationIntentHash(route, body) })}`)).toMatchObject({ status: 200, body: { state: 'completed', response: { body: { ok: true } } } });
+        }
+      } finally { release?.(); await fsp.rm(folder, { recursive: true, force: true }); }
+    });
+
+    it('REST-20 reverse cancellation before handoff still fences the deferred effect', async () => {
+      vi.mocked(projectStore.list).mockReturnValue([PROJECT] as never);
+      await startAndPair();
+      const link = targetLink(), capability = await link.ask('GET', '/api/v1/operations/capabilities');
+      let release!: () => void, enter!: () => void, finish!: () => void, effects = 0;
+      const held = new Promise<void>(resolve => { release = resolve; });
+      const entered = new Promise<void>(resolve => { enter = resolve; });
+      const done = new Promise<void>(resolve => { finish = resolve; });
+      vi.spyOn(gitService, 'push').mockImplementation(async (_cwd, beforeEffect) => {
+        enter();
+        try { await held; await beforeEffect!(); effects++; return { ok: true }; }
+        finally { finish(); }
+      });
+      const id = `receipt-cancel-${++nextId}`;
+      link.send('POST', `/api/v1/projects/${PROJECT.id}/git/push`, { _operationReceipt: { version: 1, epoch: capability.body.epoch, intentId: nodeCrypto.randomUUID() } }, id);
+      await entered;
+      link.cancel(id); await nextTurn();
+      release(); await done;
+      expect(effects).toBe(0);
+    });
+
+    it.each(['policy', 'registration'])('project catalog GET cancellation discards its continuation and same-ID replay rechecks %s', async retirement => {
+      const fixture = await projectCatalogFixture();
+      try {
+        await startAndPair(); const link = targetLink(), id = 'catalog-cancel-' + ++nextId;
+        let release!: () => void;
+        fixture.metadata.mockImplementationOnce(() => new Promise(resolve => { release = () => resolve('main'); }));
+        const reads = vi.spyOn(agentCalls, 'receiveProjectCatalog');
+        link.send('GET', fixture.query, undefined, id);
+        await vi.waitFor(() => expect(release).toBeTypeOf('function'));
+        link.cancel(id); await nextTurn();
+        if (retirement === 'policy') fixture.deny(); else fixture.remove();
+        release();
+        expect(await reads.mock.results[0].value).toMatchObject({ status: 403, error: 'authorization_revoked' });
+        await nextTurn(); expect(JSON.stringify(link.ws.sent)).not.toContain('PRIVATE-CATALOG');
+        const replay = await link.ask('GET', fixture.query, undefined, id);
+        expect(replay.status).toBe(200); expect(JSON.stringify(replay)).not.toContain('PRIVATE-CATALOG');
+        expect(JSON.parse(replay.body.result.content[0].text)).toMatchObject({ projects: [] });
+        expect(replay.headers?.['cache-control']).toBe('no-store');
+        expect(reads).toHaveBeenCalledTimes(2); expect(fixture.metadata).toHaveBeenCalledOnce();
+      } finally { fixture.close(); }
+    });
+    it.each(['policy', 'registration'])('project catalog completed GET bodies are never replayed by ID after %s retirement', async retirement => {
+      const fixture = await projectCatalogFixture();
+      try {
+        await startAndPair(); const link = targetLink(), id = 'catalog-completed-' + ++nextId;
+        expect(JSON.stringify(await link.ask('GET', fixture.query, undefined, id))).toContain('PRIVATE-CATALOG-ID');
+        if (retirement === 'policy') fixture.deny(); else fixture.remove();
+        const replay = await link.ask('GET', fixture.query, undefined, id);
+        expect(replay.status).toBe(200); expect(JSON.stringify(replay)).not.toContain('PRIVATE-CATALOG');
+        expect(JSON.parse(replay.body.result.content[0].text)).toMatchObject({ projects: [], hiddenCount: retirement === 'policy' ? 1 : 0 });
+        expect(fixture.metadata).toHaveBeenCalledOnce();
+      } finally { fixture.close(); }
+    });
+
+    it.each(['unchanged', 're-pair', 'cancel'] as const)('host availability reverse request retains its original effect scope (%s)', async mode => {
+      await startAndPair(); const link = targetLink(), effect = vi.fn(() => 3);
+      const service = new HostAvailabilityService({ platform: 'linux', power: { start: effect, stop: vi.fn(() => true), isStarted: () => true }, login: { read: vi.fn(), set: vi.fn() } });
+      let release!: () => void, finish!: () => void;
+      const done = new Promise<void>(resolve => { finish = resolve; });
+      availabilityRoute.read.mockImplementation(() => service.read());
+      availabilityRoute.change.mockImplementationOnce(async (body, check) => {
+        try { await new Promise<void>(resolve => { release = resolve; }); return await service.change(body, check); }
+        finally { finish(); }
+      });
+      const route = '/api/v1/app/availability', before = await link.ask('GET', route);
+      expect(before.status).toBe(200);
+      const id = 'availability-' + ++nextId;
+      const body = { version: 1, expectedRevision: before.body.revision, key: 'keepAwake', value: true };
+      // Cancellation means the requester no longer waits for a response frame.
+      let pending: Promise<Answer> | undefined;
+      if (mode === 'cancel') link.send('PATCH', route, body, id);
+      else pending = link.ask('PATCH', route, body, id);
+      await vi.waitFor(() => expect(release).toBeTypeOf('function'));
+      if (mode === 're-pair') current = { ...MEMBER, pairedAt: 'replacement-authority' };
+      if (mode === 'cancel') { link.cancel(id); await nextTurn(); }
+      release(); await done; const result = pending ? await pending : undefined;
+      expect(effect).toHaveBeenCalledTimes(mode === 'unchanged' ? 1 : 0);
+      if (mode === 'unchanged') expect(result).toMatchObject({ status: 200, body: { outcome: 'applied' } });
+    });
+
+    it('startup status keeps the normal reverse read route authenticated and bounded', async () => {
+      await startAndPair(); const link = targetLink();
+      recordStartupChoice(true); markStartupReady();
+      try {
+        const answer = await link.ask('GET', '/api/v1/app/startup');
+        expect(answer.status).toBe(200); expect(answer.headers?.['cache-control']).toBe('no-store');
+        expect(answer.body).toEqual({ version: 1, generation: expect.any(String), phase: 'ready', decisionRequired: false, safeMode: true });
+      } finally { recordStartupChoice(false); }
+    });
+
+    it('#4004 settles reverse route and body failures with the same safe structured 500', async () => {
+      const { groupProjectRegistry } = await import('./group-project-registry');
+      await startAndPair();
+      const link = targetLink();
+      vi.mocked(groupProjectRegistry.list).mockRejectedValue(new Error('/private/fixture storage failure'));
+      expect(await link.ask('GET', '/api/v1/group-projects')).toMatchObject({ status: 500, body: { error: 'internal_error' } });
+      vi.spyOn(agentRegistry, 'get').mockImplementationOnce(() => { throw new Error('/private/fixture callback failure'); });
+      expect(await link.ask('POST', '/api/v1/inject-message', { agentId: 'a', message: 'fixture' })).toMatchObject({ status: 500, body: { error: 'internal_error' } });
+      expect(vi.mocked(appLog).mock.calls.some((call) => call[2] === 'readBody failed')).toBe(false);
+    });
+
+    it('#4004 preserves the reverse committed response when its route rejects afterward', async () => {
+      await startAndPair();
+      const link = targetLink();
+      const route = annexServer.resolveAnnexHttpRoute('GET', '/api/v1/group-projects')!;
+      vi.spyOn(route, 'handler').mockImplementationOnce(async ({ res }) => {
+        res.writeHead(202, { 'Content-Type': 'application/json' });
+        res.end(JSON.stringify({ accepted: true }));
+        await nextTurn();
+        throw new Error('fixture late rejection');
+      });
+      expect(await link.ask('GET', '/api/v1/group-projects')).toMatchObject({ status: 202, body: { accepted: true } });
+      expect(appLog).toHaveBeenCalledWith('core:annex', 'error', 'Annex route handler failed',
+        expect.objectContaining({ meta: expect.objectContaining({ error: 'fixture late rejection' }) }));
+    });
+
     /** Both ends of the real control transport, using the server's actual route dispatcher. */
     async function bulkLink() {
       const make = () => Object.assign(new EventEmitter(), {
@@ -10740,6 +12151,64 @@ describe('annex-server', () => {
       await vi.waitFor(() => expect(annexControl.hasReverseLink(MEMBER.fingerprint, 'bulk')).toBe(true));
       return { incoming, outgoing };
     }
+
+    it.each(['root', 'agent'])('#4001 %s route fences final effects after authority, registration and deadline changes', async (scope) => {
+      const folder = await fsp.mkdtemp(path.join(os.tmpdir(), 'annex-git-fence-'));
+      try {
+        vi.mocked(projectStore.list).mockReturnValue([PROJECT] as any);
+        vi.mocked(agentConfigModule.listDurable).mockResolvedValue([{ id: 'selected', worktreePath: folder }] as any);
+        vi.spyOn(gitService, 'listWorktrees').mockResolvedValue([{ path: folder }] as any);
+        await startAndPair();
+        let effects = 0;
+        let refusals = 0;
+        const push = vi.spyOn(gitService, 'push');
+        for (const change of ['pairing', 'move', 'close', 'deadline'] as const) {
+          current = MEMBER;
+          vi.mocked(projectStore.list).mockReturnValue([PROJECT] as any);
+          const link = targetLink();
+          const id = `git-fence-${scope}-${change}-${++nextId}`;
+          push.mockImplementationOnce(async (_cwd, fence) => {
+            if (change === 'pairing') current = { ...MEMBER, tlsCertificateFingerprint: 'replacement' };
+            if (change === 'move') vi.mocked(projectStore.list).mockReturnValue([{ ...PROJECT, path: '/moved' }] as any);
+            if (change === 'close') vi.mocked(projectStore.list).mockReturnValue([] as any);
+            if (change === 'deadline') { link.cancel(id); await new Promise((resolve) => setTimeout(resolve, 0)); }
+            try { await fence!(); } catch (error) { refusals++; throw error; }
+            effects++;
+            return { ok: true };
+          });
+          const body = scope === 'agent' ? { agentId: 'selected', expectedWorktreePath: folder } : {};
+          const expected = refusals + 1;
+          link.send('POST', `/api/v1/projects/${PROJECT.id}/git/push`, body, id);
+          await vi.waitFor(() => expect(refusals).toBe(expected));
+          expect(effects).toBe(0);
+        }
+      } finally { await fsp.rm(folder, { recursive: true, force: true }); }
+    });
+
+    it('#4001 selected Git routes use the registered target and refuse stale selection', async () => {
+      const folder = await fsp.mkdtemp(path.join(os.tmpdir(), 'annex-selected-git-'));
+      try {
+        vi.mocked(projectStore.list).mockReturnValue([PROJECT] as any);
+        vi.mocked(agentConfigModule.listDurable).mockResolvedValue([{ id: 'selected', worktreePath: folder }] as any);
+        const worktrees = vi.spyOn(gitService, 'listWorktrees').mockResolvedValue([{ path: folder }] as any);
+        const info = vi.spyOn(gitService, 'getGitInfo').mockResolvedValue({ branch: 'selected', status: [] } as any);
+        const stage = vi.spyOn(gitService, 'stage').mockResolvedValue({ ok: true });
+        const branch = vi.spyOn(gitService, 'getBranchChanges').mockResolvedValue({ available: true, files: [] });
+        await startAndPair();
+        const { ask } = targetLink();
+        const target = { agentId: 'selected', expectedWorktreePath: folder };
+        const qs = new URLSearchParams(target);
+        expect(await ask('GET', `/api/v1/projects/${PROJECT.id}/git/info?${qs}`)).toMatchObject({ status: 200, body: { branch: 'selected' } });
+        expect(info).toHaveBeenCalledWith(folder);
+        expect(await ask('GET', `/api/v1/projects/${PROJECT.id}/git/branch-changes?${qs}&counts=true`)).toMatchObject({ status: 200 });
+        expect(branch).toHaveBeenCalledWith(folder, undefined, true);
+        expect(await ask('POST', `/api/v1/projects/${PROJECT.id}/git/stage`, { ...target, path: 'agent.txt' })).toMatchObject({ status: 200, body: { ok: true } });
+        expect(stage).toHaveBeenCalledExactlyOnceWith(folder, 'agent.txt');
+        expect(await ask('POST', `/api/v1/projects/${PROJECT.id}/git/stage`, { ...target, expectedWorktreePath: '/stale', path: 'root.txt' })).toMatchObject({ status: 409, body: { error: 'git_target_changed' } });
+        expect(stage).toHaveBeenCalledTimes(1);
+        worktrees.mockRestore(); info.mockRestore(); stage.mockRestore(); branch.mockRestore();
+      } finally { await fsp.rm(folder, { recursive: true, force: true }); }
+    });
 
     it.each([9 * 1024 * 1024, 32 * 1024 * 1024, 32 * 1024 * 1024 + 1])('GET Git diff envelope real target dispatch preserves the finite boundary at %i bytes', async (size) => {
       await startAndPair();
@@ -11601,6 +13070,48 @@ describe('annex-server', () => {
         expect(annexControl._inboundSocketForTesting(MEMBER.fingerprint)).toBeUndefined();
         expect(annexControl.canServe()).toBe(false);
       }, 15_000);
+    });
+  });
+
+  describe('remote managed eligibility reads', () => {
+    it('stops after exactly one mTLS refusal without reading managed status', async () => {
+      const status = vi.spyOn(managedAgentService, 'statusFor');
+      const resume = vi.fn();
+      const end = vi.fn();
+      const setHeader = vi.fn();
+      const requireMtls = vi.fn(() => { end('unauthorized'); return true; });
+      await annexServer._testing.handleManagedRemoteRoute({
+        req: { resume }, res: { setHeader, end }, requireMtls,
+      } as never);
+      expect(end).toHaveBeenCalledTimes(1);
+      expect(resume).toHaveBeenCalledTimes(1);
+      expect(status).not.toHaveBeenCalled();
+      expect(setHeader).toHaveBeenCalledWith('Cache-Control', 'no-store');
+      const { port } = await startAndPair();
+      asUnpaired();
+      const refusal = await request(port, 'POST', '/api/v1/agents/a/managed', { operation: 'status' });
+      expect(refusal.status).toBe(401);
+      expect(status).not.toHaveBeenCalled();
+      status.mockRestore();
+    });
+
+    it('answers authenticated status and working POSTs from host-derived state', async () => {
+      vi.mocked(projectStore.list).mockReturnValue([{ id: 'p', name: 'Project', path: '/test/project' }] as never);
+      vi.mocked(agentConfigModule.listDurable).mockReturnValue([{ id: 'a', name: 'agent', color: 'indigo', createdAt: '2026-01-01' }] as never);
+      const status = vi.spyOn(managedAgentService, 'statusFor').mockResolvedValue({ managed: true, running: true } as never);
+      const working = vi.spyOn(managedAgentService, 'isAgentWorking').mockResolvedValue(true);
+      try {
+        const { port } = await startAndPair();
+        const route = '/api/v1/agents/a/managed';
+        const response = await request(port, 'POST', route, { operation: 'status' });
+        expect(response.status).toBe(200);
+        expect(JSON.parse(response.body)).toEqual({ ok: true, value: { managed: true, running: true } });
+        expect(status).toHaveBeenCalledWith('/test/project', 'a');
+        const work = await request(port, 'POST', route, { operation: 'working' });
+        expect(work.status).toBe(200);
+        expect(JSON.parse(work.body)).toEqual({ ok: true, value: true });
+        expect(working).toHaveBeenCalledWith('a');
+      } finally { status.mockRestore(); working.mockRestore(); }
     });
   });
 

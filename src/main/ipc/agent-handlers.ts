@@ -1,3 +1,7 @@
+import { switchDurableAgentRuntime } from '../services/agent-runtime-switch';
+import * as runtimeProjects from '../services/project-store';
+import type { RuntimeMode } from '../../shared/agent-runtime-switch';
+import { DISPATCHER_PROJECT_ID } from '../../shared/dispatcher-types';
 import { LogRedactor } from '../../shared/log-redaction';
 import { contextWindowOptionsFor } from '../services/context-window';
 import { readAgentGrants, resetAgentGrants, setAgentGrant } from '../services/agent-grants-service';
@@ -337,10 +341,10 @@ export function registerAgentHandlers(): void {
     async (_event, projectPath, agentId) => resetAgentGrants(projectPath, agentId)));
   // Permission requests in Needs you (#2970).
   ipcMain.handle(IPC.AGENT.LIST_GRANT_REQUESTS, () => listGrantRequests());
-  ipcMain.handle(IPC.AGENT.ANSWER_GRANT_REQUEST, withValidatedArgs([stringArg({ maxLength: 200 }), booleanArg(), stringArg({ optional: true })],
-    async (_event, requestId, allow, updateMode) => {
+  ipcMain.handle(IPC.AGENT.ANSWER_GRANT_REQUEST, withValidatedArgs([stringArg({ maxLength: 200 }), booleanArg(), stringArg({ optional: true }), stringArg({ optional: true, maxLength: 64 })],
+    async (_event, requestId, allow, updateMode, reviewedDigest) => {
       if (updateMode !== undefined && updateMode !== 'now' && updateMode !== 'when_idle') throw new Error('Invalid update restart choice');
-      return answerGrantRequest(requestId, allow, updateMode === 'now' ? 'now' : updateMode === 'when_idle' ? 'when_idle' : undefined);
+      return answerGrantRequest(requestId, allow, updateMode === 'now' ? 'now' : updateMode === 'when_idle' ? 'when_idle' : undefined, undefined, reviewedDigest);
     }));
 
   ipcMain.handle(IPC.AGENT.GET_DURABLE_CONFIG, withValidatedArgs(
@@ -606,6 +610,27 @@ export function registerAgentHandlers(): void {
         });
         throw err;
       }
+    },
+  ));
+
+  ipcMain.handle(IPC.AGENT.SWITCH_RUNTIME, withValidatedArgs(
+    [stringArg(), stringArg(), stringArg()],
+    async (_event, projectId, agentId, mode) => {
+      const version = runtimeProjects.projectRegistryMutationState();
+      const dispatcherProject = projectId === DISPATCHER_PROJECT_ID;
+      const project = dispatcherProject
+        ? dispatcher.isDispatcherEnabled() ? { id: DISPATCHER_PROJECT_ID, name: 'Dispatcher', path: dispatcher.getDispatcherChatPath() } : undefined
+        : (await runtimeProjects.list()).find((entry) => entry.id === projectId);
+      if (!project) throw new Error('Project not found');
+      const assertCurrent = () => {
+        const now = runtimeProjects.projectRegistryMutationState();
+        if (now.pending || now.generation !== version.generation) throw new Error('Project changed. Refresh before switching runtime.');
+        if (dispatcherProject && (!dispatcher.isDispatcherEnabled() || dispatcher.getDispatcherChatPath() !== project.path)) throw new Error('The Dispatcher changed. Refresh before switching runtime.');
+      };
+      assertCurrent();
+      const result = await switchDurableAgentRuntime(project, agentId, mode as RuntimeMode, assertCurrent);
+      broadcastSnapshotRefresh();
+      return result;
     },
   ));
 

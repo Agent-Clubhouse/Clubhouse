@@ -1,3 +1,9 @@
+import { useUIStore } from '../../stores/uiStore';
+import { GrantRequestList } from '../../features/agents/GrantRequestList';
+import { useGrantRequestStore } from '../../stores/grantRequestStore';
+import { isDispatcherAgent } from '../../features/dispatcher/dispatcherStore';
+import { RemoteApprovals } from '../../features/dispatcher/RemoteApprovals';
+import { useFollowerApprovals, followerApprovalId } from '../../features/dispatcher/leadStore';
 import type { Agent } from '../../../shared/types';
 import { AgentAvatar } from '../../features/agents/AgentAvatar';
 import { isWaitingReason, type NeedsAttentionItem } from './treeModel';
@@ -14,12 +20,17 @@ export function NeedsYou({ items, projectNames, activeAgentId, onSelect, onRevie
   onSelect: (agent: Agent) => void;
   onReview?: () => void;
 }) {
-  if (items.length === 0) return null;
+  const dispatcherOpen = useUIStore((s) => s.dispatcherOpen);
+  const appRequests = Object.values(useGrantRequestStore((s) => s.requests)).filter((request) => request.agentId === '__app__' && request.projectPath === '__app__');
+  const approvals = useFollowerApprovals();
+  const hostOnly = approvals.filter((item) => !item.request);
+  const reviews = approvals.filter((item) => item.request);
+  if (items.length === 0 && hostOnly.length === 0 && reviews.length === 0 && appRequests.length === 0) return null;
   return (
     <section aria-label="Needs you" data-testid="needs-you" className="flex-shrink-0 pb-1">
       <div className="flex items-center px-3 pt-2 pb-1 text-xs font-semibold text-ctp-warning">
         <span>Needs you</span>
-        <span className="ml-auto font-normal text-ctp-subtext0">{items.length}</span>
+        <span className="ml-auto font-normal text-ctp-subtext0">{Math.max(items.length, approvals.length) + appRequests.length}</span>
         {onReview && (
           <button type="button" onClick={onReview} className="ml-2 font-normal text-ctp-accent hover:underline cursor-pointer">
             Review
@@ -36,7 +47,11 @@ export function NeedsYou({ items, projectNames, activeAgentId, onSelect, onRevie
               type="button"
               data-testid={`needs-you-row-${agent.id}`}
               data-agent-id={agent.id}
-              onClick={() => onSelect(agent)}
+              onClick={() => {
+                const card = isDispatcherAgent(agent) && reason === 'grant_request' && message.startsWith('Waiting on ') ? document.querySelector<HTMLElement>('[data-testid="needs-you"] [data-testid="dispatcher-remote-approval"], [data-testid="needs-you"] [data-testid="host-only-approval"]') : null;
+                if (card) { card.scrollIntoView({ block: 'nearest' }); card.focus(); }
+                else onSelect(agent);
+              }}
               className={`w-full flex items-start gap-2 px-2 py-1.5 rounded-md text-left cursor-pointer ${active ? 'bg-surface-0' : 'hover:bg-surface-0/60'}`}
             >
               <span className="mt-1.5"><StatusDot dot={waiting ? 'needs' : 'error'} /></span>
@@ -53,6 +68,16 @@ export function NeedsYou({ items, projectNames, activeAgentId, onSelect, onRevie
             </button>
           );
         })}
+        {appRequests.length > 0 && <GrantRequestList agentId="__app__" agentName="Clubhouse" />}
+        {/* The open Dispatcher pane owns these controls while its chat is visible. */}
+        {reviews.length > 0 && !dispatcherOpen && <RemoteApprovals />}
+        {hostOnly.map((item) => item.pending && (
+          <div key={`${item.machine}:${followerApprovalId(item)}`} tabIndex={-1} data-testid="host-only-approval" className="rounded-md border border-surface-0 px-2 py-2 text-xs text-ctp-text">
+            <p>{item.pending.kind} on {item.pending.hostLabel}</p>
+            <time dateTime={item.pending.createdAt}>{new Date(item.pending.createdAt).toLocaleString()}</time>
+            <p>Approve on {item.pending.hostLabel}</p>
+          </div>
+        ))}
       </div>
     </section>
   );

@@ -67,6 +67,18 @@ it('saves a >512 KiB UTF-8 draft through the normal remote editor and real stage
   expect(outcome).toBe(true); expect(commits).toBe(1); expect(await fs.readFile(target, 'utf8')).toBe(draft);
   expect(fileState.getTabByPath('draft.txt')?.isDirty).toBe(false);
 });
+it('opens and saves existing remote text beyond the local 1 MB limit', async () => {
+  const largeOriginal = 'original text\n'.repeat(160000);
+  const largeDraft = 'updated text\n'.repeat(160000);
+  await fs.writeFile(target, largeOriginal);
+  mount(); await waitFor(() => expect(onSave).toBeTypeOf('function'));
+  expect(screen.getByLabelText('Current draft')).toHaveValue(largeOriginal);
+  let outcome: unknown;
+  await act(async () => { outcome = await onSave!(largeDraft); });
+  expect(outcome).toBe(true); expect(commits).toBe(1);
+  expect(await fs.readFile(target, 'utf8')).toBe(largeDraft);
+});
+
 it('queries a lost commit disposition on the next Save without replaying a mutation or losing the draft', async () => {
   const api = mount(); await waitFor(() => expect(onSave).toBeTypeOf('function'));
   const tab = fileState.getTabByPath('draft.txt')!; act(() => fileState.setTabDirty(tab.id, true));

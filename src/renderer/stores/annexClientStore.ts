@@ -1,3 +1,6 @@
+import { useNotificationStore } from './notificationStore';
+import { IPC } from '../../shared/ipc-channels';
+import { useToastStore } from './toastStore';
 /**
  * Zustand store for Annex V2 client state (controller side).
  *
@@ -11,6 +14,9 @@ import type { AgentStatus, HelperDeleteChoice, SatelliteSnapshot } from '../../s
 import type { ChatEvent } from '../../shared/chat';
 import type { PendingPermissionInfo } from '../../shared/permission-types';
 import { usePendingPermissionStore } from './pendingPermissionStore';
+
+// Retained across reconnects and listener reinstallations, never hydrated from snapshots.
+const seenGrantAttention = new Set<string>();
 
 const remoteChatListeners = new Set<(satelliteId: string, event: ChatEvent) => void>();
 
@@ -59,9 +65,13 @@ export interface SatelliteConnection {
 }
 
 function remotePermission(satelliteId: string, value: unknown): PendingPermissionInfo | null {
-  const p = value && typeof value === 'object' ? value as Partial<PendingPermissionInfo & { timeout: number; deadline: number }> : {};
+  const p = value && typeof value === 'object' ? value as Partial<PendingPermissionInfo & { timeout: number; deadline: number; remainingMs: number }> : {};
   const timeoutMs = p.timeoutMs ?? p.timeout;
-  const createdAt = p.createdAt ?? p.deadline - timeoutMs;
+  // New hosts send a duration so host/controller wall-clock skew cannot
+  // expire a live card. Legacy hosts retain their existing timestamp behavior.
+  const createdAt = Number.isFinite(p.remainingMs) && p.remainingMs >= 0 && p.remainingMs <= timeoutMs
+    ? Date.now() + p.remainingMs - timeoutMs
+    : p.createdAt ?? p.deadline - timeoutMs;
   if (typeof p.requestId !== 'string' || typeof p.agentId !== 'string' || typeof p.toolName !== 'string'
     || !Number.isFinite(createdAt) || !Number.isFinite(timeoutMs) || timeoutMs <= 0) {
     console.warn('[annex-client] Invalid remote permission projection');
@@ -315,15 +325,18 @@ function startupJournal() {
         if (validId(agentId)) {
           if (type === 'agent:status' && (p.status === 'running' || p.status === 'sleeping')) operations.push({ kind: 'run', agentId, status: p.status, clearPermissions: false });
           const status = p.detailedStatus as import('../../shared/types').AgentDetailedStatus;
-          if (status && ['idle', 'working', 'needs_permission', 'tool_error'].includes(status.state)
+          if (status && ['idle', 'working', 'needs_permission', 'waiting_input', 'tool_error'].includes(status.state)
             && typeof status.message === 'string' && Number.isFinite(status.timestamp)
             && (status.toolName === undefined || typeof status.toolName === 'string')) {
-            operations.push({ kind: 'status', agentId, status: { state: status.state, message: status.message, timestamp: status.timestamp, ...(status.toolName && { toolName: status.toolName }) } });
+            operations.push({ kind: 'status', agentId, status: { state: status.state, message: status.message, timestamp: status.timestamp, ...(status.terminalPrompt && { terminalPrompt: status.terminalPrompt }), ...(status.toolName && { toolName: status.toolName }) } });
           }
         }
       } else if (type === 'permission:response') {
         if (validId(p.requestId)) operations.push({ kind: 'settled', requestId: p.requestId });
-      } else if (type === 'permission:request') {
+      } else if (type === 'canvas:mutation:error' || type === 'error') {
+      const message = (payload as { message?: unknown })?.message;
+      if (typeof message === 'string') useToastStore.getState().addToast(`Remote action failed: ${message}`, 'error');
+    } else if (type === 'permission:request') {
         const permission = remotePermission(satelliteId, payload);
         if (permission && validId(p.requestId) && validId(p.agentId)) {
           // Copy only the validated permission projection, never sibling payload fields.
@@ -630,7 +643,9 @@ export const useAnnexClientStore = create<AnnexClientStoreState>((set) => ({
     try {
       await window.clubhouse.annexClient.agentSpawn(satelliteId, params);
     } catch (err) {
+      useToastStore.getState().addToast(`Remote action failed: ${err instanceof Error ? err.message : String(err)}`, 'error');
       console.warn('[annex-client] sendAgentSpawn failed:', satelliteId, err);
+      throw err;
     }
   },
 
@@ -638,7 +653,9 @@ export const useAnnexClientStore = create<AnnexClientStoreState>((set) => ({
     try {
       await window.clubhouse.annexClient.agentKill(satelliteId, agentId);
     } catch (err) {
+      useToastStore.getState().addToast(`Remote action failed: ${err instanceof Error ? err.message : String(err)}`, 'error');
       console.warn('[annex-client] sendAgentKill failed:', satelliteId, agentId, err);
+      throw err;
     }
   },
 
@@ -646,7 +663,9 @@ export const useAnnexClientStore = create<AnnexClientStoreState>((set) => ({
     try {
       await window.clubhouse.annexClient.agentWake(satelliteId, agentId, options);
     } catch (err) {
+      useToastStore.getState().addToast(`Remote action failed: ${err instanceof Error ? err.message : String(err)}`, 'error');
       console.warn('[annex-client] sendAgentWake failed:', satelliteId, agentId, err);
+      throw err;
     }
   },
 
@@ -678,6 +697,7 @@ export const useAnnexClientStore = create<AnnexClientStoreState>((set) => ({
     try {
       await window.clubhouse.annexClient.agentReorder(satelliteId, projectId, orderedIds);
     } catch (err) {
+      useToastStore.getState().addToast(`Remote action failed: ${err instanceof Error ? err.message : String(err)}`, 'error');
       console.warn('[annex-client] sendAgentReorder failed:', satelliteId, projectId, err);
     }
   },
@@ -836,10 +856,51 @@ export function initAnnexClientListener(): () => void {
       for (const listener of [...snapshotListeners]) {
         try { listener(satelliteId); } catch { /* telemetry-exempt: one listener failing must not stop the others */ }
       }
+    } else if (type === 'canvas:mutation:error' || type === 'error') {
+      const message = (payload as { message?: unknown })?.message;
+      if (typeof message === 'string') useToastStore.getState().addToast(`Remote action failed: ${message}`, 'error');
+    } else if (type === 'host:notice') {
+      const p = payload as { channel?: string; args?: unknown[] };
+      if (!Array.isArray(p?.args)) return;
+      const satellite = useAnnexClientStore.getState().satellites.find((sat) => sat.id === satelliteId && sat.state === 'connected');
+      if (!satellite) return;
+      const rawId = typeof p.args[0] === 'string' ? p.args[0] : undefined;
+      const agent = rawId ? Object.values(satellite.snapshot?.agents ?? {}).flat().find((a) => a.id === rawId)
+        ?? (satellite.snapshot?.dispatcher?.agent?.id === rawId ? satellite.snapshot.dispatcher.agent : undefined) : undefined;
+      const name = `${agent?.name ?? rawId ?? 'Action'} @ ${satellite.alias}`;
+      const id = rawId ? namespacedAgentId(satelliteId, rawId) : undefined;
+      const project = agent?.projectId ? namespacedProjectId(satelliteId, agent.projectId) : undefined;
+      if (p.channel === IPC.APP.AGENT_ATTENTION) {
+        const attention = p.args[1] as { message?: unknown; title?: unknown; requestId?: unknown };
+        if (typeof attention?.message !== 'string') return;
+        if (typeof attention.requestId === 'string') {
+          const key = JSON.stringify([satelliteId, attention.requestId]);
+          if (seenGrantAttention.has(key)) return;
+          seenGrantAttention.add(key);
+        }
+        useNotificationStore.getState().checkAndNotify(name, 'attention', undefined, id, project, {
+          message: attention.message,
+          ...(typeof attention.title === 'string' && { title: `${attention.title} — ${name}` }),
+        });
+      } else if ([IPC.AGENT.AGENT_WAKE_FAILED, IPC.AGENT.AGENT_SLEEP_REASON, IPC.CHAT.RUNTIME_NOTICE, IPC.ACTIONS.NOTICE].some((channel) => channel === p.channel)) {
+        const notice = (rawId ? p.args[1] : p.args[0]) as { message?: string; reason?: string } | string;
+        const reason = typeof notice === 'string' ? notice : notice?.message ?? notice?.reason;
+        if (typeof reason === 'string') useToastStore.getState().addToast(`${name}: ${reason}. Open the agent or Actions to review.`, p.channel === IPC.AGENT.AGENT_SLEEP_REASON ? 'info' : 'error');
+      }
     } else if (type === 'permission:request') {
       if (!useAnnexClientStore.getState().satellites.some((sat) => sat.id === satelliteId && sat.state === 'connected')) return;
       const permission = remotePermission(satelliteId, payload);
-      if (permission) usePendingPermissionStore.getState().addPending(permission);
+      if (permission) {
+        const fresh = !usePendingPermissionStore.getState().byRequestId[permission.requestId];
+        usePendingPermissionStore.getState().addPending(permission);
+        if (fresh) {
+          const satellite = useAnnexClientStore.getState().satellites.find((sat) => sat.id === satelliteId);
+          const agent = Object.values(satellite?.snapshot?.agents ?? {}).flat().find((a) => namespacedAgentId(satelliteId, a.id) === permission.agentId);
+          useNotificationStore.getState().checkAndNotify(`${agent?.name ?? 'Agent'} @ ${satellite?.alias ?? satelliteId}`,
+            'permission_request', permission.toolName, permission.agentId,
+            agent?.projectId ? namespacedProjectId(satelliteId, agent.projectId) : undefined);
+        }
+      }
     } else if (type === 'permission:response') {
       const p = payload as { requestId?: string };
       if (typeof p?.requestId === 'string') usePendingPermissionStore.getState().removePending(namespacedAgentId(satelliteId, p.requestId));
@@ -859,6 +920,14 @@ export function initAnnexClientListener(): () => void {
       const p = payload as { agentId: string; event: unknown; detailedStatus?: import('../../shared/types').AgentDetailedStatus };
       if (p.agentId && p.detailedStatus) {
         throttledHookUpdate(satelliteId, p.agentId, p.detailedStatus);
+        const event = p.event as { kind?: string; toolName?: string };
+        if (event && ['stop', 'tool_error', 'permission_request'].includes(event.kind ?? '')) {
+          const satellite = useAnnexClientStore.getState().satellites.find((sat) => sat.id === satelliteId);
+          const agent = Object.values(satellite?.snapshot?.agents ?? {}).flat().find((a) => a.id === p.agentId);
+          useNotificationStore.getState().checkAndNotify(`${agent?.name ?? p.agentId} @ ${satellite?.alias ?? satelliteId}`,
+            event.kind!, event.toolName, namespacedAgentId(satelliteId, p.agentId),
+            agent?.projectId ? namespacedProjectId(satelliteId, agent.projectId) : undefined);
+        }
       }
     } else if (type === 'agent:status') {
       // A chat agent's status on a session state change or turn start/end (#2211).
@@ -877,6 +946,14 @@ export function initAnnexClientListener(): () => void {
       const p = payload as { agentId: string; event: unknown; detailedStatus?: import('../../shared/types').AgentDetailedStatus };
       if (p.agentId && p.detailedStatus) {
         throttledHookUpdate(satelliteId, p.agentId, p.detailedStatus);
+        const event = p.event as { kind?: string; toolName?: string };
+        if (event && ['stop', 'tool_error', 'permission_request'].includes(event.kind ?? '')) {
+          const satellite = useAnnexClientStore.getState().satellites.find((sat) => sat.id === satelliteId);
+          const agent = Object.values(satellite?.snapshot?.agents ?? {}).flat().find((a) => a.id === p.agentId);
+          useNotificationStore.getState().checkAndNotify(`${agent?.name ?? p.agentId} @ ${satellite?.alias ?? satelliteId}`,
+            event.kind!, event.toolName, namespacedAgentId(satelliteId, p.agentId),
+            agent?.projectId ? namespacedProjectId(satelliteId, agent.projectId) : undefined);
+        }
       }
     } else if (type === 'agent:woken') {
       // Existing agent woken — update status to 'running'

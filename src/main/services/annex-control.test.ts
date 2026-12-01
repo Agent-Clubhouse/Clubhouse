@@ -1554,6 +1554,17 @@ describe('reverse subscription (P4)', () => {
     expect(heard.ends).toEqual([]);
   });
 
+  it.each([true, false])('offers the snapshot range only when negotiated (%s)', async (supported) => {
+    const { requesterWs } = await connected(supported ? ['subscribe', 'snapshot-versions'] : ['subscribe']);
+    const range = { min: 2, max: 3 };
+    const sub = control.subscribe(TARGET, listen().handlers, range);
+    await flush();
+    expect(sentOfType(requesterWs, 'subscribe')).toEqual([
+      { v: 1, type: 'subscribe', id: sub.id, ...(supported && { snapshotVersions: range }) },
+    ]);
+    expect(subscribeOnServer).toHaveBeenCalledWith(expect.anything(), expect.anything(), supported ? range : undefined);
+  });
+
   it('sends nothing for a subscription the other side did not agree to', async () => {
     const { requesterWs } = await connected(['request']);
     expect(control.hasReverseLink(TARGET, 'subscribe')).toBe(false);
@@ -2212,5 +2223,21 @@ describe('desktop client info exchange (#3961 M2)', () => {
     expect(sentOfType(requesterWs, 'hello')[0].client).toEqual({ app: 'clubhouse-desktop', protocol: 1 });
     expect(control.getLinkReadiness(TARGET).acceptedHere).toBe(true);
     expect(requesterWs.closed).toBeNull();
+  });
+});
+
+describe('review-mode viewer negotiation', () => {
+  it.each([true, false])('passes the viewer feature to reverse snapshots only when negotiated (%s)', async (supported) => {
+    await connected(supported ? ['subscribe', 'delete-review-mode'] : ['subscribe']);
+    control.subscribe(TARGET, { onFrame: () => {}, onEnd: () => {} });
+    await flush();
+    if (supported) expect(subscribeOnServer).toHaveBeenCalledWith(expect.anything(), expect.anything(), undefined, ['delete-review-mode']);
+    else expect(subscribeOnServer).toHaveBeenCalledWith(expect.anything(), expect.anything(), undefined);
+  });
+  it.each([true, false])('sends a viewer header only when the control parser supports it (%s)', async (supported) => {
+    await connected(supported ? ['request', 'delete-review-mode'] : ['request']);
+    await control.request(TARGET, { method: 'GET', path: '/api/v1/status', headers: { 'x-clubhouse-approval-features': 'delete-review-mode' } });
+    const headers = dispatch.mock.calls.at(-1)![1].headers;
+    expect(headers?.['x-clubhouse-approval-features']).toBe(supported ? 'delete-review-mode' : undefined);
   });
 });

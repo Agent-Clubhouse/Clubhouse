@@ -1,3 +1,4 @@
+import { deleteReviewError } from '../../shared/delete-agents';
 /**
  * The user's answer to a Clubhouse permission request (#2970). Only the
  * user's own surfaces call this: Needs you, and `grant.answer` (#3205) from
@@ -11,6 +12,7 @@
  * Either way the agent is told, if it is running.
  */
 
+import { answerBrowserEvaluateApproval } from './browser-evaluate-approval';
 import { GRANT_ACTION_LABELS } from '../../shared/agent-grant-changes';
 import type { GrantRequest, GrantRequestAnswer } from '../../shared/grant-requests';
 import { setAgentGrant } from './agent-grants-service';
@@ -40,28 +42,18 @@ function what(request: GrantRequest): string {
   return `${GRANT_ACTION_LABELS[action] ?? action} (${action}) on ${request.where}`;
 }
 
-/** Whether a device is a phone paired with this computer, not a computer in its network; set at startup. */
-let isPairedPhone: ((fingerprint: string) => boolean) | null = null;
-
-export function setPairedPhoneCheck(check: ((fingerprint: string) => boolean) | null): void {
-  isPairedPhone = check;
-}
-
-/** This computer's own UI, or a phone paired with it. Anything else, or an unknown device, can't. */
-function mayAnswerRemoteCreate(): boolean {
-  const { surface, actorId } = currentSettingsOrigin();
-  if (surface === 'ui') return true;
-  return surface === 'mobile' && !!actorId && !!isPairedPhone?.(actorId);
-}
-
-export async function answerGrantRequest(requestId: string, allow: boolean, updateMode?: import('../../shared/app-update').AppUpdateMode, assertAuthorized?: () => void): Promise<GrantRequestAnswer> {
-  if (peekGrantRequest(requestId)?.deleteReview && currentSettingsOrigin().surface !== 'ui') {
-    return { ok: false, error: 'Review this deletion batch in Needs you on the originating computer.' };
+export async function answerGrantRequest(requestId: string, allow: boolean, updateMode?: import('../../shared/app-update').AppUpdateMode, assertAuthorized?: () => void, reviewedDigest?: string): Promise<GrantRequestAnswer> {
+  const pending = peekGrantRequest(requestId);
+  if (pending && deleteReviewError(pending.deleteReview, pending.toolName)) return { ok: false, error: 'This deletion review is invalid.' };
+  if (pending?.browserEvaluateReview) {
+    if (updateMode !== undefined) return { ok: false, error: 'This request is not an update approval.' };
+    return answerBrowserEvaluateApproval(requestId, allow, reviewedDigest, assertAuthorized);
   }
-  // A create another computer asked for (#3547) is answered here or on a phone paired with this computer
-  // (that phone counts as this computer), never from a desktop in the network: pairing doesn't approve it.
-  if (peekGrantRequest(requestId)?.remoteCreateReview && !mayAnswerRemoteCreate()) {
-    return { ok: false, error: 'Answer this request on the computer it was sent to.' };
+  if (pending?.deleteReview || pending?.remoteCreateReview) {
+    const { surface, actorId } = currentSettingsOrigin();
+    if (surface !== 'ui' && !(assertAuthorized && actorId && (surface === 'annex_desktop' || surface === 'mobile'))) {
+      return { ok: false, error: 'Only a human approval UI can answer this request.' };
+    }
   }
   if (peekGrantRequest(requestId)?.update) {
     const { answerAppUpdateRequest } = await import('./app-update-request');
