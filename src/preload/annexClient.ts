@@ -26,6 +26,8 @@ import type { AgentHelperTemplateTarget, AgentHelperTemplateView, AgentHelperTem
 import type { AgentIconTarget, AgentIconView, AgentIconChange, AgentIconAdmission, AgentIconReceipt } from '../shared/remote-agent-icon';
 import type { FolderSettingTarget, FolderSettingsView, FolderSettingChange, FolderSettingAdmission, FolderSettingReceipt } from '../shared/remote-folder-setting';
 
+import type { LocalTerminalDropIntent, TerminalDropManifest, TerminalDropAdmission, TerminalDropReceipt } from '../shared/terminal-file-drop';
+
 export const annexClient = {
   annexClient: {
   updateRecovery: (fingerprint: string, action?: UpdateRecoveryAction): Promise<UpdateRecovery> => ipcRenderer.invoke(IPC.ANNEX_CLIENT.UPDATE_RECOVERY, fingerprint, action),
@@ -229,6 +231,11 @@ export const annexClient = {
   folderSettingSubmit: (host: string, target: FolderSettingTarget, admission: { operation: string; admission: string }): Promise<FolderSettingReceipt> => ipcRenderer.invoke(IPC.ANNEX_CLIENT.FOLDER_SETTINGS, host, 'submit', { target, operation: admission.operation, admission: admission.admission }),
   folderSettingOutcome: (host: string, target: FolderSettingTarget, operation: string): Promise<FolderSettingReceipt> => ipcRenderer.invoke(IPC.ANNEX_CLIENT.FOLDER_SETTINGS, host, 'status', { target, operation }),
   recoverPairing: (fingerprint: string, request: PairingRecoveryRequest): Promise<PairingRecoveryResult> => ipcRenderer.invoke(IPC.ANNEX_CLIENT.PAIRING_RECOVERY, fingerprint, request),
+  terminalDropCapture: (host: string, terminal: string): Promise<LocalTerminalDropIntent> => ipcRenderer.invoke(IPC.ANNEX_CLIENT.TERMINAL_DROP_CAPTURE, host, terminal),
+  terminalDropBegin: (host: string, terminal: string, intent: LocalTerminalDropIntent, manifest: TerminalDropManifest): Promise<TerminalDropAdmission> => ipcRenderer.invoke(IPC.ANNEX_CLIENT.TERMINAL_DROP_BEGIN, host, terminal, intent, manifest),
+  terminalDropChunk: (host: string, admission: TerminalDropAdmission, index: number, offset: number, data: string): Promise<void> => ipcRenderer.invoke(IPC.ANNEX_CLIENT.TERMINAL_DROP_CHUNK, host, admission, index, offset, data),
+  terminalDropCommit: (host: string, admission: TerminalDropAdmission): Promise<TerminalDropReceipt> => ipcRenderer.invoke(IPC.ANNEX_CLIENT.TERMINAL_DROP_COMMIT, host, admission),
+  terminalDropStatus: (host: string, operation: string): Promise<TerminalDropReceipt> => ipcRenderer.invoke(IPC.ANNEX_CLIENT.TERMINAL_DROP_STATUS, host, operation),
   handoffPolicyRead: (host: string, projectId: string): Promise<HandoffPolicyView> => ipcRenderer.invoke(IPC.ANNEX_CLIENT.HANDOFF_POLICY_READ, host, projectId),
   handoffPolicySubmit: (host: string, intent: HandoffPolicyIntent, change: HandoffPolicyChange): Promise<HandoffPolicyOutcome> => ipcRenderer.invoke(IPC.ANNEX_CLIENT.HANDOFF_POLICY_SUBMIT, host, intent, change),
   handoffPolicyStatus: (host: string, intent: HandoffPolicyIntent): Promise<HandoffPolicyOutcome> => ipcRenderer.invoke(IPC.ANNEX_CLIENT.HANDOFF_POLICY_STATUS, host, intent),

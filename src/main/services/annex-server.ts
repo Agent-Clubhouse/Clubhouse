@@ -155,7 +155,7 @@ import * as fileService from './file-service';
 import * as gitService from './git-service';
 import { gitEffectFence } from './annex-git-fence';
 import { resolveGitTarget, GitTargetError, type GitTargetSelection } from './annex-git-target';
-import { shell } from 'electron';
+import { shell, app } from 'electron';
 import { normalizeSessionEvents, buildSessionSummary, paginateEvents, SUMMARY_TRANSCRIPT_MAX_BYTES } from './session-reader';
 import { isSessionCapable, getProvider } from '../orchestrators';
 import { getAgentRuntime, isChatAgent, onChatEvent } from './agent-runtime';
@@ -260,6 +260,11 @@ import { createAnnexFolderSettings } from './annex-folder-setting-host';
 import { AGENT_ICON_ERROR_PREFIX, AGENT_ICON_LIMITS } from '../../shared/remote-agent-icon';
 import { FOLDER_SETTING_ERROR_PREFIX, FOLDER_SETTING_LIMITS } from '../../shared/remote-folder-setting';
 import { HOST_OPERATION_LIMITS } from '../../shared/remote-host-operation';
+import { AnnexStreamScopes, AnnexStreamScopeError } from './annex-stream-scope';
+import { ANNEX_STREAM_SCOPE_FRAME, ANNEX_STREAM_SCOPE_FEATURE } from '../../shared/annex-stream-scope';
+import { createTerminalDropHost } from './annex-terminal-file-drops';
+import { TerminalDropError, type TerminalDropTarget } from './terminal-file-drop';
+import { TERMINAL_FILE_DROP_LIMITS } from '../../shared/terminal-file-drop';
 
 // ---------------------------------------------------------------------------
 // Server state
@@ -287,11 +292,13 @@ const mobileSessionPeers = new Map<string, AnnexPeer>();
 function findPairedPeer(fingerprint: string): AnnexPeer | undefined {
   return mobileSessionPeers.get(fingerprint) ?? annexPeers.getPeer(fingerprint);
 }
+const privateStreamScopes = new AnnexStreamScopes<WebSocket>();
+const streamScopeRequested = new WeakSet<WebSocket>();
 const humanPairings = new HumanPairingLifetimes((fingerprint) => {
   const peer = findPairedPeer(fingerprint);
   return peer ? { peer, session: mobileSessionPeers.has(fingerprint) } : undefined;
 }, annexPeers.trustOf);
-onDevicePresenceChanged(() => humanPairings.observe());
+
 const mobileStartingAgents = new Map<string, { cancelled: boolean }>();
 function finishMobileStart(agentId: string, start: { cancelled: boolean }): void {
   if (mobileStartingAgents.get(agentId) === start) mobileStartingAgents.delete(agentId);
@@ -371,6 +378,28 @@ const reverseSockets = new WeakSet<WebSocket>();
  * Their output goes to that controller only, and they end when it disconnects.
  */
 const shellOwners = new Map<string, WebSocket>();
+onDevicePresenceChanged(() => {
+  humanPairings.observe(); privateStreamScopes.revalidate();
+  for (const ws of wss?.clients ?? []) if (!firstSnapshotWaiters.has(ws)) issuePrivateStreamScope(ws);
+});
+const streamScopeOwner = (fingerprint: string, pin: string | undefined, via: 'direct' | 'reverse') => JSON.stringify([fingerprint, pin, via]);
+let terminalDropHost: ReturnType<typeof createTerminalDropHost> | undefined;
+function getTerminalDropHost() {
+  return terminalDropHost ??= createTerminalDropHost(path.join(app.getPath('userData'), 'terminal-file-drops'), process.platform === 'win32' ? 'cmd' : 'posix', annexControl.SEEN_TTL_MS);
+}
+
+function issuePrivateStreamScope(ws: WebSocket): void {
+  if (wsAuthTypes.get(ws) !== 'mtls' || !streamScopeRequested.has(ws) || privateStreamScopes.tokenFor(ws)) return;
+  const fingerprint = wsPeerFingerprints.get(ws); if (!fingerprint) return;
+  const server = tlsServer, generation = serverGeneration, pairing = humanPairings.capture(fingerprint);
+  const current = () => { if (!server || tlsServer !== server || serverGeneration !== generation || !pairing.current() || ws.readyState !== WebSocket.OPEN || !controlStillAllowed(ws)) throw new Error('annex_stream_scope_retired'); };
+  try {
+    const token = privateStreamScopes.issue(ws, streamScopeOwner(fingerprint, wsPeerPins.get(ws), reverseSockets.has(ws) ? 'reverse' : 'direct'), current);
+    // Direct to this socket only: no replay, renderer broadcast or payload diagnostic.
+    current(); ws.send(JSON.stringify({ type: ANNEX_STREAM_SCOPE_FRAME, payload: { version: 1, token } }));
+  } catch { privateStreamScopes.revalidate(); }
+}
+
 /**
  * The claim each owned shell id was taken with, made anew by every spawn
  * (#3613): a spawn still starting acts only while its own claim stands, so a
@@ -1973,6 +2002,7 @@ function deliverFirstSnapshot(ws: WebSocket, held: HeldFrames, built: BuiltSnaps
   noteFrameSize(frame, 'snapshot');
   ws.send(frame);
   releaseFrames(ws);
+  issuePrivateStreamScope(ws);
   return true;
 }
 
@@ -6519,6 +6549,62 @@ async function handleMobileAttachmentRoute(ctx: AnnexRouteContext, match: RegExp
   }
 }
 
+async function handleTerminalFileDropRoute(ctx: AnnexRouteContext, match: RegExpMatchArray): Promise<void> {
+  if (ctx.requireMtls()) { ctx.req.resume(); return; }
+  ctx.res.setHeader('Cache-Control', 'no-store');
+  const principal = { ...ctx.principal }, pairing = humanPairings.capture(principal.fingerprint), server = tlsServer, generation = serverGeneration;
+  const paired = () => { if (!server || tlsServer !== server || serverGeneration !== generation || !pairing.current() || !stillAuthorized(principal, authorizerDeps)) throw new TerminalDropError('terminal_drop_authorization_revoked'); };
+  const requestCurrent = () => { paired(); if (ctx.req.socket?.destroyed || ctx.res.destroyed || principal.via === 'reverse' && !reverseRequestLive(ctx.req)) throw new TerminalDropError('terminal_drop_transport_retired'); };
+  const owner = JSON.stringify([principal.fingerprint, principal.pin, pairing.key]);
+  try {
+    requestCurrent();
+    const host = getTerminalDropHost(), begin = ctx.url.startsWith('/api/v1/terminals/'), id = decodeURIComponent(match[1]);
+    if (ctx.method === 'GET') { sendJson(ctx.res, 200, await host.operations.status(owner, id, requestCurrent)); return; }
+    const raw = JSON.parse((await readCappedBody(ctx.req, ctx.url.endsWith('/chunks') ? Math.ceil(TERMINAL_FILE_DROP_LIMITS.chunkBytes / 3) * 4 + 2048 : 16384)).toString('utf8')) as Record<string, unknown>;
+    requestCurrent();
+    if (!raw || typeof raw !== 'object' || Array.isArray(raw) || raw.version !== 1) throw new TerminalDropError('terminal_drop_invalid');
+    if (begin) {
+      if (Object.keys(raw).some(k => !['version', 'connection', 'files'].includes(k)) || !id || id.length > 256 || id.includes('\0')) throw new TerminalDropError('terminal_drop_invalid');
+      const scope = privateStreamScopes.capture(raw.connection, streamScopeOwner(principal.fingerprint, principal.pin, principal.via));
+      const ptyIdentity = ptyManager.processIdentity(id), shellOwner = shellOwners.get(id), shellClaim = shellReservations.get(id), registration = agentRegistry.get(id), nonce = registration?.nonce;
+      const targetCurrent = () => {
+        paired(); scope.current();
+        if (!ptyIdentity || ptyManager.processIdentity(id) !== ptyIdentity || ptyManager.isStopping(id) || detachedShells.has(id) || !terminalReadableBy(id, principal)
+          || shellOwners.get(id) !== shellOwner || shellReservations.get(id) !== shellClaim || shellOwner && shellOwner !== scope.socket
+          || agentRegistry.get(id) !== registration || registration?.nonce !== nonce) throw new TerminalDropError('terminal_drop_target_retired');
+      };
+      targetCurrent();
+      const target: TerminalDropTarget = { current: targetCurrent, onRetired: listener => scope.onRetired(listener), insert: (text, final) => { targetCurrent(); final(); ptyManager.write(id, text); } };
+      const answer = await host.operations.begin(owner, { version: 1, files: raw.files }, target);
+      const onClose = () => {
+        if (!ctx.res.writableFinished) void host.operations.abandon(owner, answer).catch(() => {
+          // telemetry-exempt: no body, filename, capability or native error text in an abandoned-admission diagnostic.
+          appLog('core:annex', 'warn', 'Terminal drop admission cleanup unavailable', { meta: { code: 'terminal_drop_cleanup_unavailable' } });
+        });
+      };
+      const onFinish = () => ctx.res.off('close', onClose);
+      ctx.res.once('close', onClose); ctx.res.once('finish', onFinish);
+      try { requestCurrent(); sendJson(ctx.res, 200, answer); }
+      catch (error) { ctx.res.off('close', onClose); ctx.res.off('finish', onFinish); await host.operations.abandon(owner, answer); throw error; }
+      return;
+    }
+    if (typeof raw.admission !== 'string' || !/^[a-f0-9]{64}$/.test(raw.admission) || !/^[a-f0-9-]{36}$/.test(id)) throw new TerminalDropError('terminal_drop_invalid');
+    const admission = { version: 1 as const, operation: id, admission: raw.admission };
+    if (ctx.url.endsWith('/chunks')) {
+      if (Object.keys(raw).some(k => !['version', 'admission', 'index', 'offset', 'data'].includes(k))) throw new TerminalDropError('terminal_drop_invalid');
+      await host.operations.chunk(owner, admission, raw.index as number, raw.offset as number, raw.data as string, requestCurrent);
+      requestCurrent(); sendJson(ctx.res, 200, { version: 1 }); return;
+    }
+    if (Object.keys(raw).some(k => !['version', 'admission'].includes(k))) throw new TerminalDropError('terminal_drop_invalid');
+    const work = host.operations.commit(owner, admission, requestCurrent); ctx.trackOperation?.(work);
+    sendJson(ctx.res, 200, await work);
+  } catch (error) {
+    if (isBodyTooLarge(error)) { refuseOversizedBody(ctx.req, ctx.res); return; }
+    const code = error instanceof AnnexStreamScopeError ? 'terminal_drop_transport_retired' : error instanceof TerminalDropError ? error.code : error instanceof SyntaxError ? 'terminal_drop_invalid' : 'terminal_drop_unavailable';
+    sendJson(ctx.res, code.includes('revoked') || code.includes('retired') ? 403 : code.includes('busy') ? 429 : 400, { error: code });
+  }
+}
+
 const ANNEX_HTTP_ROUTE_TABLE: AnnexHttpRoute[] = [
   { method: 'GET', pattern: /^\/api\/v1\/agents\/([^/]+)\/permissions\/([^/?]+)$/, handler: handleFullQueuedPermissionRoute },
   { method: 'GET', pattern: /^\/api\/v1\/annex\/update-recovery$/, handler: handleUpdateRecoveryRoute },
@@ -6672,6 +6758,10 @@ const ANNEX_HTTP_ROUTE_TABLE: AnnexHttpRoute[] = [
   { method: 'PATCH', pattern: /^\/api\/v1\/group-projects\/([^/]+?)$/, handler: handleGroupProjectPatchRoute },
   { method: 'GET', pattern: /^\/api\/v1\/icons\/agent\/([^/?]+)(\?.*)?$/, handler: handleAgentIconRoute },
   { method: 'GET', pattern: /^\/api\/v1\/icons\/project\/([^/?]+)(\?.*)?$/, handler: handleProjectIconRoute },
+  { method: 'POST', pattern: /^\/api\/v1\/terminals\/([^/?]+)\/file-drops$/, handler: handleTerminalFileDropRoute },
+  { method: 'POST', pattern: /^\/api\/v1\/terminal-file-drops\/([^/?]+)\/chunks$/, handler: handleTerminalFileDropRoute },
+  { method: 'POST', pattern: /^\/api\/v1\/terminal-file-drops\/([^/?]+)\/commit$/, handler: handleTerminalFileDropRoute },
+  { method: 'GET', pattern: /^\/api\/v1\/terminal-file-drops\/([^/?]+)\/status$/, handler: handleTerminalFileDropRoute },
 ];
 
 /** The REST route table's methods and patterns (telemetry route templates are checked against it). */
@@ -7031,6 +7121,7 @@ function subscribeReverse(principal: AnnexPrincipal, sink: annexControl.Subscrip
   wsPeerPins.set(ws, principal.pin);
   wsSnapshotVersions.set(ws, selected);
   wsApprovalFeatures.set(ws, features);
+  if (features.includes(ANNEX_STREAM_SCOPE_FEATURE)) streamScopeRequested.add(ws);
   reverseSockets.add(ws);
   annexPeers.updateLastSeen(principal.fingerprint);
   server.clients.add(ws);
@@ -7664,6 +7755,7 @@ export async function startVerifiedWithReceipt(expectedHost: string): Promise<()
 }
 
 function startServer(strict = false): Promise<void> {
+  void Promise.resolve().then(() => getTerminalDropHost().startExisting()).catch(() => { appLog('core:annex', 'warn', 'Terminal drop storage cleanup unavailable', { meta: { code: 'terminal_drop_cleanup_unavailable' } }); });
   if (tlsServer || httpServer) {
     appLog('core:annex', 'debug', 'Annex server start() called but already running');
     if (strict) throw new Error('Annex is already starting or running; secure readiness for this change cannot be confirmed.');
@@ -7783,6 +7875,7 @@ function startServer(strict = false): Promise<void> {
         ws.close(1002, 'incompatible_snapshot_version');
         return;
       }
+      if (urlObj.searchParams.get('streamScope') === '1') streamScopeRequested.add(ws);
       wsSnapshotVersions.set(ws, selected);
       wsApprovalFeatures.set(ws, approvalFeatures(urlObj.searchParams.get('approvalFeatures')));
       wsAuthTypes.set(ws, authType);
@@ -8354,6 +8447,7 @@ function rememberBoundPorts(): void {
 export function stop(): void {
   resetControllerChatReads();
   serverGeneration++;
+  privateStreamScopes.clear();
   for (const cancel of pendingListens) cancel();
   // Unsubscribe from event bus
   unsubscribeEventBus();
