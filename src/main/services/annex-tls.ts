@@ -20,6 +20,7 @@ import { app } from 'electron';
 import { annexEphemeralSession } from './annex-network-profile';
 import { appLog } from './log-service';
 import type { AnnexIdentity } from './annex-identity';
+import { readStartupFile } from './annex-startup-files';
 
 // ---------------------------------------------------------------------------
 // Types
@@ -187,6 +188,31 @@ export function createTlsServerOptions(identity: AnnexIdentity): tls.TlsOptions 
     requestCert: true,
     rejectUnauthorized: false, // mTLS is checked by fingerprint on the active socket
   };
+}
+
+/** Recovery status must never create, repair or rotate a saved credential. */
+export interface StartupTlsCredentials<T> { options: T; current(): boolean }
+export async function existingTlsServerOptions(identity: AnnexIdentity): Promise<StartupTlsCredentials<tls.TlsOptions> | null> {
+  if (annexEphemeralSession()) return null;
+  const saved = await readStartupFile('annex-tls-cert.json', 32 * 1024);
+  const cert = saved?.value as TlsCertificateInfo | null;
+  if (!saved || !cert || typeof cert.certPem !== 'string' || typeof cert.keyPem !== 'string' || !usableCert(cert)) return null;
+  try {
+    const parsed = new X509Certificate(cert.certPem);
+    if (Date.parse(parsed.validFrom) > Date.now() || Date.parse(parsed.validTo) <= Date.now()
+      || forge.pki.certificateFromPem(cert.certPem).subject.getField('CN')?.value?.toLowerCase() !== identity.fingerprint.toLowerCase()) return null;
+    return saved.current() ? { options: { cert: cert.certPem, key: cert.keyPem, requestCert: true, rejectUnauthorized: false }, current: saved.current } : null;
+  } catch { return null; /* telemetry-exempt: unavailable saved TLS state never triggers recovery. */ }
+}
+
+/** Explicit startup probe, also without local credential generation. */
+export async function existingPinnedTlsClientOptions(identity: AnnexIdentity, pinned: PinnedCertificate): Promise<StartupTlsCredentials<tls.ConnectionOptions> | null> {
+  const own = await existingTlsServerOptions(identity);
+  if (!own) return null;
+  if (!sameCertificateFingerprint(certificateFingerprint(pinned.certPem), pinned.fingerprint)) throw new Error('startup_pin_mismatch');
+  return { options: { cert: own.options.cert, key: own.options.key, ca: [pinned.certPem], rejectUnauthorized: true,
+    checkServerIdentity: (_host, peer) => peer?.raw?.length && sameCertificateFingerprint(certificateFingerprint(peer.raw), pinned.fingerprint)
+      ? undefined : new Error('startup_pin_mismatch') }, current: own.current };
 }
 
 /** A peer's TLS certificate as stored at pairing: the PEM and its SHA-256. */

@@ -111,7 +111,43 @@
         "toolName": "remote_create_group_project",
         "where": "Demo"
       }
+    },
+    {
+      "answer": {
+        "answer": "allow_once",
+        "requestId": "review_save_patch",
+        "reviewedDigest": "12d179c8f689096bb6ba24327f051e7b0c86bf8f89f652487794145a96c1fa67",
+        "type": "grant.answer"
+      },
+      "canonical": "{\"deleteReview\":{\"items\":[{\"force\":false,\"helperTargets\":[],\"helpers\":\"keep\",\"index\":0,\"mode\":\"save-patch\",\"requestedAgent\":\"worker\",\"requestedProject\":\"Demo\",\"status\":\"ready\",\"worktree\":\"delete\"}]},\"requestId\":\"review_save_patch\"}",
+      "request": {
+        "actions": [
+          "agent.dispose"
+        ],
+        "answers": [
+          "allow_once",
+          "decline"
+        ],
+        "deleteReview": {
+          "items": [
+            {
+              "force": false,
+              "helperTargets": [],
+              "helpers": "keep",
+              "index": 0,
+              "mode": "save-patch",
+              "requestedAgent": "worker",
+              "requestedProject": "Demo",
+              "status": "ready",
+              "worktree": "delete"
+            }
+          ]
+        },
+        "kind": "call",
+        "requestId": "review_save_patch",
+        "toolName": "agent.deleteWithPatch"
+      }
     }
   ],
-  "note": "Render the complete review. Canonicalize requestId and the present deleteReview or remoteCreateReview with recursively sorted object keys, preserving array order and JS JSON.stringify escaping. The slash / is NOT escaped (unlike Swift JSONEncoder defaults). SHA-256 the UTF-8 canonical string into reviewedDigest. Unchanged review required; first answer wins."
+  "note": "Render the complete review. Canonicalize requestId and the present deleteReview or remoteCreateReview with recursively sorted object keys, preserving array order and JS JSON.stringify escaping. The slash / is NOT escaped (unlike Swift JSONEncoder defaults). SHA-256 the UTF-8 canonical string into reviewedDigest. Unchanged review required; first answer wins. Save-patch requires viewer capability delete-review-mode and host operation agent.deleteWithPatch. Omit absent mode and normalize explicit delete to absent; include save-patch. No patch destination is included. Executor support is the separate delete-save-patch capability."
 }

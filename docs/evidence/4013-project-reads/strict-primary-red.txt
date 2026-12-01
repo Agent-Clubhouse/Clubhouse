@@ -1,0 +1,62 @@
+(!) Your Vite config uses features that are unsupported by `configLoader: 'native'`, which is planned to become the default in a future major version of Vite:
+  - ESM syntax in a file loaded as CommonJS (vitest.config.ts:1:1). Use a `.mjs` extension or set `"type": "module"` in the closest package.json
+Set `VITE_CONFIG_NATIVE_IGNORE_WARNING=true` to suppress this warning.
+
+ RUN  v4.1.12 /Users/masonallen/source/Clubhouse/.clubhouse/agents/WorktreeGit4001
+
+ ❯ |main| src/main/services/annex-agent-call-host.test.ts (46 tests | 5 failed | 40 skipped) 49ms
+     × rejects initial torn-primary without metadata probes or backup content 41ms
+     × rejects initial directory-primary without metadata probes or backup content 2ms
+     × rejects initial backup-only without metadata probes or backup content 1ms
+     × rejects initial both-torn without metadata probes or backup content 1ms
+     × rejects final removed-primary-with-stale-backup instead of disclosing the originally authorized row 2ms
+
+⎯⎯⎯⎯⎯⎯⎯ Failed Tests 5 ⎯⎯⎯⎯⎯⎯⎯
+
+ FAIL  |main| src/main/services/annex-agent-call-host.test.ts > recipient catalog with actual strict primary reader and temporary registry state > rejects initial torn-primary without metadata probes or backup content
+ FAIL  |main| src/main/services/annex-agent-call-host.test.ts > recipient catalog with actual strict primary reader and temporary registry state > rejects initial directory-primary without metadata probes or backup content
+ FAIL  |main| src/main/services/annex-agent-call-host.test.ts > recipient catalog with actual strict primary reader and temporary registry state > rejects initial backup-only without metadata probes or backup content
+ FAIL  |main| src/main/services/annex-agent-call-host.test.ts > recipient catalog with actual strict primary reader and temporary registry state > rejects initial both-torn without metadata probes or backup content
+AssertionError: expected undefined to be true // Object.is equality
+
+- Expected:
+true
+
++ Received:
+undefined
+
+ ❯ src/main/services/annex-agent-call-host.test.ts:348:30
+    346|       const before = await fs.readdir(dir);
+    347|       const result = await read();
+    348|       expect(result.isError).toBe(true);
+       |                              ^
+    349|       expect(JSON.stringify(result)).not.toMatch(/REMOVED-PRIVATE|visi…
+    350|       expect(mocks.branch).not.toHaveBeenCalled();
+
+⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯[1/5]⎯
+
+ FAIL  |main| src/main/services/annex-agent-call-host.test.ts > recipient catalog with actual strict primary reader and temporary registry state > rejects final removed-primary-with-stale-backup instead of disclosing the originally authorized row
+AssertionError: expected undefined to be true // Object.is equality
+
+- Expected:
+true
+
++ Received:
+undefined
+
+ ❯ src/main/services/annex-agent-call-host.test.ts:374:30
+    372|       });
+    373|       const result = await read();
+    374|       expect(result.isError).toBe(true);
+       |                              ^
+    375|       expect(JSON.stringify(result)).not.toMatch(/REMOVED-PRIVATE|visi…
+    376|       expect(mocks.branch).toHaveBeenCalledOnce();
+
+⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯[2/5]⎯
+
+
+ Test Files  1 failed (1)
+      Tests  5 failed | 1 passed | 40 skipped (46)
+   Start at  22:34:37
+   Duration  305ms (transform 147ms, setup 5ms, import 154ms, tests 49ms, environment 0ms)
+

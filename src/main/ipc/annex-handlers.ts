@@ -166,7 +166,10 @@ export function registerAnnexHandlers(): void {
       broadcastPeersChanged();
     },
   });
-  onDevicesChanged(() => broadcastToAllWindows(IPC.ANNEX.DEVICES_CHANGED, annexDevices.listDevices()));
+  onDevicesChanged(() => {
+    broadcastToAllWindows(IPC.ANNEX.DEVICES_CHANGED, annexDevices.listDevices());
+    broadcastStatusChanged();
+  });
 
   ipcMain.handle(IPC.ANNEX.LIST_DEVICES, () => annexDevices.listDevices());
 
@@ -209,6 +212,7 @@ export function registerAnnexHandlers(): void {
   }));
 
   ipcMain.handle(IPC.ANNEX.GET_STATUS, () => {
+    annexPeers.retryPeerStoreAfterRepair();
     return annexServer.getStatus();
   });
 
@@ -236,10 +240,12 @@ export function registerAnnexHandlers(): void {
   ));
 
   ipcMain.handle(IPC.ANNEX.REMOVE_ALL_PEERS, () => {
-    const fingerprints = annexPeers.listPeers().map((peer) => peer.fingerprint);
-    annexServer.revokeAllPeers();
-    for (const fingerprint of fingerprints) annexClient.forgetSatellite(fingerprint);
-    broadcastPeersChanged();
+    const fingerprints = new Set([...annexPeers.listPeers().map((peer) => peer.fingerprint), ...annexClient.getSatellites().map((peer) => peer.fingerprint)]);
+    try { annexServer.revokeAllPeers(); }
+    finally {
+      for (const fingerprint of fingerprints) annexClient.forgetSatellite(fingerprint);
+      broadcastPeersChanged();
+    }
   });
 
   // Reopens pairing after too many wrong PINs paused it, with a fresh PIN.
@@ -292,9 +298,9 @@ export function registerAnnexHandlers(): void {
     annexClient.stopClient();
 
     // Delete persisted files
+    annexPeers.resetPeerStore();
     annexIdentity.deleteIdentity();
     annexTls.deleteCert();
-    annexPeers.removeAllPeers();
 
     broadcastStatusChanged();
     broadcastPeersChanged();

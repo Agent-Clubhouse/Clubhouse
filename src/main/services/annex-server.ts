@@ -1,3 +1,6 @@
+import { readAgentRuntimeInfo, switchDurableAgentRuntime, RuntimeSwitchError } from './agent-runtime-switch';
+import type { RuntimeMode } from '../../shared/agent-runtime-switch';
+import { peekPeerStoreProblem, flushPeerObservations } from './annex-peer-store';
 import { onWindowBroadcast } from '../util/ipc-broadcast';
 import { annexMarketplace } from './annex-marketplace-host';
 import { MarketplaceRefusal } from './annex-marketplace';
@@ -6,6 +9,7 @@ import { withSettingsSurface } from './settings-audit';
 import { REMOTE_APP_SETTING_DEFINITIONS } from '../../shared/remote-app-settings';
 import { readRemoteAppSettings, patchRemoteAppSettings, remoteAppSettingsFence, RemoteAppSettingsError } from './remote-app-settings';
 import { terminalPromptState } from './terminal-prompt-state';
+import { APPROVAL_FEATURES, APPROVAL_FEATURES_HEADER, approvalFeatures } from '../../shared/approval-features';
 import { SNAPSHOT_VERSIONS, negotiateSnapshotVersion, snapshotVersionsFromQuery, type SnapshotVersions } from '../../shared/annex-snapshot-protocol';
 import { AnnexActionsError } from './annex-actions';
 import { HumanPairingLifetimes } from './annex-human-pairing';
@@ -54,6 +58,7 @@ import { applyProjectStateChange, getProjectState, isProjectStateReady, onProjec
 import { isProjectIdle } from '../../shared/project-state';
 import { applyFinishedQuickAgentChange, getFinishedQuickAgents, isFinishedQuickAgentsReady, onFinishedQuickAgentsChange } from './finished-quick-agents-store';
 import type { CompletedQuickAgent, HelperDeleteChoice, Project } from '../../shared/types';
+import { HelperSettingsError } from './annex-helper-settings';
 import { ANNEX_FRAME_MAX_BYTES, MOBILE_WS_FRAME_MAX_BYTES, SNAPSHOT_FRAME_MAX_BYTES, SNAPSHOT_ICONS_MAX_BYTES } from '../../shared/icon-limits';
 import { onAppEvent } from './app-event-bus';
 import { MobileCommandService, MobileControlError, chatControls, executeChatCommand, pendingInteractions, MOBILE_COMMAND_MAX_ENTRIES, MOBILE_COMMAND_TTL_MS } from './mobile-control';
@@ -171,6 +176,7 @@ import { getDispatcherPresence, onDispatcherPresenceChanged } from './dispatcher
 import { THEMES } from '../../renderer/themes';
 import { generateQuickName } from '../../shared/name-generator';
 import { generateQuickAgentId } from '../../shared/agent-id';
+import { HostAvailabilityError } from './host-availability';
 import { observeQuickAgents, startQuickAgent } from './quick-agent-service';
 import { knownQuickAgents, observeQuickAgentRuntimes, quickRuntimeIsCurrent, type QuickAgentRun } from './quick-agent-events';
 import { captureReadOnlyProjectWitness } from './read-only-agent-target-witness';
@@ -206,6 +212,7 @@ import {
 import { validateAgentGitName } from '../../shared/agent-name';
 import { ANNEX_BUFFER_HEADERS, annexPtyHost } from '../../shared/annex-pty';
 import { detectWindowsPty } from '../util/windows-pty';
+import { readStartupStatus } from './startup-status';
 import type {
   AnnexStatus,
   AnnexPeer,
@@ -1680,6 +1687,7 @@ async function readBoundedPtyBuffer(agentId: string, frameType: string) {
 type SnapshotForm = 'inline' | 'refs';
 const wsIconRefs = new WeakSet<WebSocket>();
 const wsSnapshotVersions = new WeakMap<WebSocket, number>();
+const wsApprovalFeatures = new WeakMap<WebSocket, readonly string[]>();
 const snapshotFormOf = (ws: WebSocket): SnapshotForm => (wsIconRefs.has(ws) ? 'refs' : 'inline');
 
 const SNAPSHOT_LOG_INTERVAL_MS = 60_000;
@@ -1730,14 +1738,16 @@ const SNAPSHOT_REFS_TRUNCATION_STEPS: typeof SNAPSHOT_TRUNCATION_STEPS = [
  * gets it there. `snapshotTruncated` says what was, and that the absence doesn't
  * mean it's gone. The fields left can't be given up, so past that it's reported.
  */
-function snapshotFrame({ payload: built, icons, iconRefs }: BuiltSnapshot, trigger: SnapshotTrigger, form: SnapshotForm = 'inline', viewer?: string, version = ANNEX_PROTOCOL_VERSION): string {
+function snapshotFrame({ payload: built, icons, iconRefs }: BuiltSnapshot, trigger: SnapshotTrigger, form: SnapshotForm = 'inline', viewer?: string, version = ANNEX_PROTOCOL_VERSION, features: readonly string[] = []): string {
   // Identity encoder for the only implemented shape. A future bump needs an explicit
   // down-converter before it can advertise a floor of 2; never just relabel it.
   if (version !== 2 || built.protocolVersion !== 2) throw new Error('Unsupported snapshot encoder');
-  const payload = viewer ? { ...built, ...grantSnapshotForPeer(snapshotGrantRows(built), {
-    fingerprint: viewer, peer: findPairedPeer(viewer), networkEnabled: annexSettings.networkEnabled(),
-    sessionOnly: mobileSessionPeers.has(viewer), hostLabel: thisMachine().machine?.name ?? 'Clubhouse',
-  }) } : built;
+  const peer = viewer ? findPairedPeer(viewer) : undefined;
+  const payload = { ...built, ...grantSnapshotForPeer(snapshotGrantRows(built), {
+    fingerprint: viewer ?? '', peer, networkEnabled: annexSettings.networkEnabled(),
+    surface: peer ? controllerSurface(peer) : undefined, features,
+    sessionOnly: !!viewer && mobileSessionPeers.has(viewer), hostLabel: thisMachine().machine?.name ?? 'Clubhouse',
+  }) };
   const items = payload.projects.length + Object.values(payload.agents).reduce((sum, list) => sum + list.length, 0);
   // A phone that fetches images has both legacy maps empty, because it clears its inline icons on seeing either.
   const formPayload: Record<string, unknown> = form === 'refs' ? { ...payload, projectIcons: {}, agentIcons: {}, ...(iconRefs && { iconRefs }) } : { ...payload };
@@ -1918,7 +1928,7 @@ function firstSnapshotFailed(ws: WebSocket): void {
 
 /** Send a built snapshot as this socket's first, and what was held after it. False if it's too large to send. */
 function deliverFirstSnapshot(ws: WebSocket, held: HeldFrames, built: BuiltSnapshot, trigger: SnapshotTrigger): boolean {
-  const frame = snapshotFrame({ ...built, payload: { ...built.payload, lastSeq: held.cursor } }, trigger, snapshotFormOf(ws), grantViewerOf(built, ws), wsSnapshotVersions.get(ws));
+  const frame = snapshotFrame({ ...built, payload: { ...built.payload, lastSeq: held.cursor } }, trigger, snapshotFormOf(ws), grantViewerOf(built, ws), wsSnapshotVersions.get(ws), wsApprovalFeatures.get(ws));
   if (Buffer.byteLength(frame) > MOBILE_WS_FRAME_MAX_BYTES) return false;
   noteFrameSize(frame, 'snapshot');
   ws.send(frame);
@@ -3505,6 +3515,86 @@ async function handleAppSettingsRoute(ctx: AnnexRouteContext): Promise<void> {
   });
 }
 
+/** Only the selected host's three existing helper defaults; no generic app/orchestration writer. */
+async function handleHumanHelperSettingsRoute(ctx: AnnexRouteContext, match: RegExpMatchArray): Promise<void> {
+  ctx.res.setHeader('Cache-Control', 'no-store');
+  if (ctx.requireMtls()) { ctx.req.resume(); return; }
+  const principal = ctx.principal, server = tlsServer, generation = serverGeneration;
+  const pairing = humanPairings.capture(principal.fingerprint);
+  const owner = JSON.stringify([principal.fingerprint, principal.pin, principal.role, pairing.key, generation]);
+  const current = () => {
+    if (!server || server !== tlsServer || generation !== serverGeneration || !pairing.current() || !stillAuthorized(principal, authorizerDeps)) throw new HelperSettingsError('helper_settings_authorization_revoked');
+  };
+  try {
+    current(); const { annexHelperSettings } = await import('./annex-helper-settings-host');
+    let result: unknown;
+    if (ctx.method === 'POST') {
+      let raw: unknown;
+      try { raw = JSON.parse((await readCappedBody(ctx.req, 4096)).toString('utf8')); }
+      catch (err) { sendJson(ctx.res, isBodyTooLarge(err) ? 413 : 400, { error: 'invalid_helper_settings_intent' }); return; }
+      current();
+      const peer = findPairedPeer(principal.fingerprint)!;
+      result = await withSettingsSurface(controllerSurface(peer), undefined, () => annexHelperSettings.submit(owner, raw, current));
+    } else if (ctx.url === '/api/v1/helper-settings/admission') result = annexHelperSettings.admission(owner, current);
+    else if (match[1]) result = annexHelperSettings.status(owner, decodeURIComponent(match[1]), current);
+    else result = await annexHelperSettings.read(current);
+    current();
+    if (Buffer.byteLength(JSON.stringify(result)) > 256 * 1024) throw new HelperSettingsError('helper_settings_response_too_large');
+    sendJson(ctx.res, 200, result);
+  } catch (err) {
+    const code = err instanceof HelperSettingsError ? err.code : 'helper_settings_unavailable';
+    sendJson(ctx.res, code === 'helper_settings_authorization_revoked' ? 403 : code === 'helper_settings_outcome_unknown' ? 404 : code === 'helper_settings_intent_conflict' ? 409 : 400, { error: code });
+  }
+}
+
+async function handleHostAvailabilityRoute(ctx: AnnexRouteContext): Promise<void> {
+  ctx.res.setHeader('Cache-Control', 'no-store');
+  if (ctx.requireMtls()) { ctx.req.resume(); return; }
+  const principal = { ...ctx.principal }, server = tlsServer, generation = serverGeneration;
+  const pairing = humanPairings.capture(principal.fingerprint);
+  const current = () => {
+    if (!server || tlsServer !== server || serverGeneration !== generation || !pairing.current()
+      || ctx.res.destroyed || ctx.req.socket?.destroyed || !reverseRequestLive(ctx.req) || !ctx.reauthorize().ok) {
+      throw new HostAvailabilityError('availability_authorization_changed');
+    }
+  };
+  const refuse = (error: unknown) => {
+    if (ctx.res.destroyed || ctx.res.writableEnded) return;
+    const code = error instanceof HostAvailabilityError ? error.code : 'availability_unconfirmed';
+    sendJson(ctx.res, code === 'availability_authorization_changed' ? 403
+      : code === 'availability_changed' || code === 'availability_unreadable' || code === 'availability_outcome_unknown' ? 409
+        : code === 'availability_unsupported' ? 422 : code === 'invalid_availability_change' ? 400 : 500, { error: code });
+  };
+  try {
+    current();
+    const host = await import('./host-availability-host');
+    current();
+    if (ctx.method === 'GET') { const view = host.hostAvailability.read(); current(); sendJson(ctx.res, 200, view); return; }
+    readJsonBody(ctx, async body => {
+      try {
+        current();
+        const peer = findPairedPeer(principal.fingerprint)!;
+        const result = await withSettingsSurface(controllerSurface(peer), principal.fingerprint, () => host.changeHostAvailability(body, current));
+        current();
+        sendJson(ctx.res, 200, result);
+      } catch (error) { refuse(error); }
+    });
+  } catch (error) { refuse(error); }
+}
+
+async function handleStartupStatusRoute(ctx: AnnexRouteContext): Promise<void> {
+  ctx.res.setHeader('Cache-Control', 'no-store');
+  ctx.req.resume();
+  if (ctx.requireMtls()) return;
+  const server = tlsServer, generation = serverGeneration;
+  const current = () => !!server && server === tlsServer && generation === serverGeneration
+    && !ctx.req.aborted && !ctx.req.socket?.destroyed && !ctx.res.destroyed && reverseRequestLive(ctx.req) && ctx.reauthorize().ok;
+  const encoded = JSON.stringify(readStartupStatus());
+  if (!current()) { sendJson(ctx.res, 403, { error: 'startup_status_unauthorized' }); return; }
+  ctx.res.writeHead(200, { 'Content-Type': 'application/json', 'Content-Length': Buffer.byteLength(encoded) });
+  ctx.res.end(encoded);
+}
+
 async function handleIdentityRoute(ctx: AnnexRouteContext): Promise<void> {
   const identity = annexIdentity.getPublicIdentity();
   if (!identity) {
@@ -4374,6 +4464,44 @@ async function readAgentCallBody(ctx: AnnexRouteContext): Promise<unknown | unde
   try { return JSON.parse(raw); } catch { sendJson(ctx.res, 400, { error: 'invalid_json' }); return undefined; }
 }
 
+/** Foreign MCP catalog reads use GET so cancellation cannot create a mutation replay receipt. */
+async function handleAgentProjectCatalogRoute(ctx: AnnexRouteContext): Promise<void> {
+  ctx.res.setHeader('Cache-Control', 'no-store');
+  ctx.req.resume();
+  if (ctx.requireMtls()) return;
+  const machine = agentCallPeer(ctx);
+  if (!machine) { sendJson(ctx.res, 403, { error: 'not_a_computer' }); return; }
+  const principal = { ...ctx.principal }, server = tlsServer, generation = serverGeneration;
+  const publication = agentCalls.captureControllerPublication(machine);
+  const trust = () => { const peer = findPairedPeer(principal.fingerprint); return peer && JSON.stringify([annexPeers.trustOf(peer), peer.kind]); };
+  const originalTrust = trust();
+  const current = () => {
+    if (!server || tlsServer !== server || serverGeneration !== generation || !originalTrust || trust() !== originalTrust
+      || ctx.req.aborted || ctx.res.destroyed || ctx.req.socket?.destroyed || !reverseRequestLive(ctx.req)
+      || !ctx.reauthorize().ok || agentCallPeer(ctx) !== machine || !publication.current()) throw new Error('project_read_authorization_changed');
+  };
+  const params = new URL(ctx.url, 'https://localhost').searchParams;
+  const fields = ['callerId', 'sender', 'receiver'];
+  if (params.size !== fields.length || fields.some(key => params.getAll(key).length !== 1)) { sendJson(ctx.res, 400, { error: 'invalid_read' }); return; }
+  const query = { callerId: params.get('callerId'), epoch: { sender: params.get('sender'), receiver: params.get('receiver') } };
+  try {
+    current();
+    const read = await agentCalls.receiveProjectCatalog(machine, query, current);
+    current();
+    if ('result' in read) read.assertCurrent();
+    const encoded = JSON.stringify('result' in read ? { result: read.result } : { error: read.error, message: read.message });
+    // There is no async gap between final policy/catalog/request authority and publication.
+    current();
+    if ('result' in read) read.assertCurrent();
+    if (Buffer.byteLength(encoded) > agentCalls.AGENT_CALL_MAX_BYTES) { sendJson(ctx.res, 503, { error: 'read_too_large' }); return; }
+    ctx.res.writeHead('result' in read ? 200 : read.status, { 'Content-Type': 'application/json', 'Content-Length': Buffer.byteLength(encoded) });
+    ctx.res.end(encoded);
+  } catch {
+    // telemetry-exempt: cancellation or retired authority exposes no partial catalog/native data.
+    if (!ctx.res.destroyed && !ctx.res.writableEnded) sendJson(ctx.res, 403, { error: 'authorization_revoked' });
+  }
+}
+
 async function handleNetworkAgentReceiptRoute(ctx: AnnexRouteContext): Promise<void> {
   ctx.res.setHeader('Cache-Control', 'no-store');
   if (ctx.requireMtls()) return;
@@ -4630,11 +4758,11 @@ async function handleMobileCapabilitiesRoute(ctx: AnnexRouteContext): Promise<vo
     agentAddress: { version: 1, format: '{agentId}@{machine}', snapshotField: 'machine', wrongMachineCode: 'wrong_machine' },
     // Annex Network (#3062): the machines in this phone's network, and joining through the phone.
     ...(annexSettings.networkEnabled() && { network: NETWORK_CAPABILITY }),
-    helperRequests: { version: 1, snapshotField: 'helperRequests', commands: ['helper.approve', 'helper.decline'] },
+    helperRequests: { version: 1, snapshotField: 'helperRequests', commands: ['helper.approve', 'helper.decline'], followUps: ['recheck', 'sleep'] },
     // Ask-first calls and request_grant asks waiting on the user (#3205): any device that controls this computer (a paired
     // phone, or a desktop or phone in its Annex Network) sees and answers them as Needs you does.
     grantRequests: { version: 1, snapshotField: 'grantRequests', events: { opened: GRANT_REQUEST_OPENED_EVENT, resolved: GRANT_REQUEST_RESOLVED_EVENT },
-      commands: ['grant.answer'], answers: MOBILE_GRANT_ANSWERS },
+      commands: ['grant.answer'], answers: MOBILE_GRANT_ANSWERS, reviewFeatures: APPROVAL_FEATURES },
     appUpdate: { version: 1, snapshotField: 'appUpdate', event: APP_UPDATE_CHANGED_EVENT,
       commands: ['app.update.check', 'app.update.request', 'app.update.cancel'], approvalCommand: 'grant.answer', approvalModeField: 'updateMode',
       modes: ['now', 'when_idle'], idleWaitMs: APP_UPDATE_IDLE_WAIT_MS },
@@ -5141,9 +5269,25 @@ function localizeCommandAgent(command: MobileCommand): MobileCommand {
   return address.agentId === command.agentId ? command : { ...command, agentId: address.agentId } as MobileCommand;
 }
 
-async function runMobileCommand(input: MobileCommand, assertAuthorized: () => void, principal: string): Promise<unknown> {
+async function runMobileCommand(input: MobileCommand, assertAuthorized: () => void, principal: string, features: readonly string[] = []): Promise<unknown> {
   assertAuthorized();
   const command = localizeCommandAgent(input);
+  if (command.type === 'dispatcher.restart') {
+    const { startDispatcherFresh } = await import('./dispatcher/dispatcher-clear-chat');
+    assertAuthorized();
+    try { return await startDispatcherFresh(command.scope, { assertAuthorized }); }
+    catch (error) { throw new MobileControlError('restart_failed', 409, 'failed', error instanceof Error ? error.message : 'Dispatcher restart failed.'); }
+  }
+  if (command.type === 'agent.restart') {
+    const info = await findMobileAgent(command.agentId);
+    if (!info || isDisposedAgent(info.config)) throw new MobileControlError('agent_not_found', 404);
+    assertAuthorized();
+    const { restartManagedAgent } = await import('./managed-agents');
+    try { return await restartManagedAgent(info.project.path, command.agentId, {
+      fresh: command.fresh, whenTurnEnds: command.whenTurnEnds,
+      authorize: async () => { assertAuthorized(); return assertAuthorized; },
+    }); } catch (error) { throw new MobileControlError('restart_failed', 409, 'failed', error instanceof Error ? error.message : 'Managed restart failed.'); }
+  }
   if (command.type === 'app.update.check') return checkAppUpdate();
   if (command.type === 'app.update.request') return requestAppUpdate(assertAuthorized);
   if (command.type === 'app.update.cancel') return cancelAppUpdate(command.requestId);
@@ -5282,7 +5426,7 @@ async function runMobileCommand(input: MobileCommand, assertAuthorized: () => vo
   }
   if (command.type === 'grant.answer') {
     // The request's events and a fresh snapshot follow from the store.
-    return runGrantCommand(command, grantRequestPlaces(await projectStore.list()), { assertAuthorized, viewer: principal });
+    return runGrantCommand(command, grantRequestPlaces(await projectStore.list()), { assertAuthorized, viewer: principal, features });
   }
   if (command.type === 'helper.approve' || command.type === 'helper.decline') {
     const result = await runHelperCommand(command, { assertAuthorized, reloadProject: (projectPath) => {
@@ -5418,6 +5562,31 @@ async function handleMobileCommandReceiptRoute(ctx: AnnexRouteContext): Promise<
   sendJson(ctx.res, response.statusCode, response.body);
 }
 
+/** Host-derived menu eligibility and turn state, with no mutation. */
+async function handleManagedRemoteRoute(ctx: AnnexRouteContext): Promise<void> {
+  ctx.res.setHeader('Cache-Control', 'no-store');
+  if (ctx.requireMtls()) { ctx.req.resume(); return; }
+  const pairing = commandPairing(ctx);
+  const assertAuthorized = () => {
+    if (!pairing || commandPairing(ctx) !== pairing || !ctx.reauthorize().ok) throw new Error('Authorization changed.');
+  };
+  try {
+    const input = JSON.parse((await readCappedBody(ctx.req, 4096)).toString());
+    if (!input || typeof input !== 'object' || Array.isArray(input) || Object.keys(input).some((k) => !['operation'].includes(k))
+      || !['status', 'working'].includes(input.operation)) throw new Error('Invalid managed request.');
+    assertAuthorized();
+    const id = decodeURIComponent(new URL(ctx.url, 'https://localhost').pathname.split('/')[4]);
+    const info = await findMobileAgent(id);
+    if (!info || isDisposedAgent(info.config)) throw new Error('Agent no longer exists.');
+    const managed = await import('./managed-agents');
+    const value = input.operation === 'status' ? await managed.statusFor(info.project.path, id) : await managed.isAgentWorking(id);
+    assertAuthorized();
+    sendJson(ctx.res, 200, { ok: true, value });
+  } catch (error) {
+    sendJson(ctx.res, 200, { ok: false, code: 'failed', message: error instanceof Error ? error.message : 'Managed operation failed.' });
+  }
+}
+
 async function handleMobileCommandRoute(ctx: AnnexRouteContext): Promise<void> {
   const versions = new URL(ctx.url, 'https://localhost').searchParams.getAll('receiptVersion');
   const pairing = commandPairing(ctx);
@@ -5439,7 +5608,7 @@ async function handleMobileCommandRoute(ctx: AnnexRouteContext): Promise<void> {
         throw new MobileControlError('authorization_revoked', 403);
       }
     };
-    const response = await mobileCommands.execute(principal, input, (command) => runMobileCommand(command, assertAuthorized, principal!),
+    const response = await mobileCommands.execute(principal, input, (command) => runMobileCommand(command, assertAuthorized, principal!, approvalFeatures(ctx.req.headers[APPROVAL_FEATURES_HEADER])),
       peer ? controllerSurface(peer) : 'mobile', pairing);
     if (principal && (commandPairing(ctx) !== pairing || mobileCommands.epoch !== epoch)) {
       if (response.body.status === 'rejected' && response.body.error?.code === 'authorization_revoked') {
@@ -5472,6 +5641,42 @@ function logRefusedMobileCommand(response: MobileResponse, input?: unknown): voi
   appLog('core:annex', 'warn', 'Mobile command refused', {
     meta: { code: response.body.error?.code, status: response.statusCode, type: (MOBILE_COMMAND_TYPES as readonly unknown[]).includes(type) ? type : 'unknown' },
   });
+}
+
+/** A paired controller uses the same runtime-only transition as this host's local UI. */
+async function handleAgentRuntimeRoute(ctx: AnnexRouteContext, match: RegExpMatchArray): Promise<void> {
+  if (ctx.requireMtls()) return;
+  try {
+    const agentId = decodeURIComponent(match[1]);
+    if (!agentId || agentId.length > 240) throw new RuntimeSwitchError('invalid_agent', 'Invalid agent identity.', 400);
+    let input: { mode: RuntimeMode; expectedRuntime?: RuntimeMode } | undefined;
+    if (ctx.method === 'POST') {
+      const raw: unknown = JSON.parse((await readCappedBody(ctx.req, 1024)).toString('utf8'));
+      if (!raw || typeof raw !== 'object' || Array.isArray(raw) || Object.keys(raw).some((key) => key !== 'mode' && key !== 'expectedRuntime')) throw new RuntimeSwitchError('invalid_runtime', 'Choose Chat or Terminal.', 400);
+      input = raw as typeof input;
+      if (!input || input.mode !== 'chat' && input.mode !== 'terminal' || input.expectedRuntime !== undefined && input.expectedRuntime !== 'chat' && input.expectedRuntime !== 'terminal') throw new RuntimeSwitchError('invalid_runtime', 'Choose Chat or Terminal.', 400);
+    }
+    const version = projectStore.projectRegistryMutationState();
+    const assertCurrent = () => {
+      if (!stillAuthorized(ctx.principal, authorizerDeps) || ctx.principal?.via === 'reverse' && !reverseRequestLive(ctx.req)) throw new RuntimeSwitchError('authorization_revoked', 'Control access changed. Reconnect before trying again.', 403);
+      const now = projectStore.projectRegistryMutationState();
+      if (now.pending || now.generation !== version.generation) throw new RuntimeSwitchError('stale_state', 'The project changed. Refresh before trying again.');
+    };
+    assertCurrent();
+    const target = await findAgentAcrossProjects(agentId);
+    assertCurrent();
+    if (!target) throw new RuntimeSwitchError('agent_not_found', 'This durable agent is no longer available.', 404);
+    if (!input) { sendJson(ctx.res, 200, await readAgentRuntimeInfo(target.project, agentId, assertCurrent)); return; }
+    const result = await switchDurableAgentRuntime(target.project, agentId, input.mode, assertCurrent, input.expectedRuntime);
+    broadcastSnapshotRefresh();
+    sendJson(ctx.res, 200, result);
+  } catch (error) {
+    if (isBodyTooLarge(error)) { sendJsonAndDrain(ctx.req, ctx.res, 413, { error: { code: 'too_large', message: 'Runtime request is too large.' } }); return; }
+    if (error instanceof RuntimeSwitchError) { sendJson(ctx.res, error.status, { error: { code: error.code, message: error.message } }); return; }
+    if (error instanceof SyntaxError || error instanceof URIError) { sendJson(ctx.res, 400, { error: { code: 'invalid_runtime', message: 'Invalid runtime request.' } }); return; }
+    appLog('core:annex', 'warn', 'Runtime switch request failed', { meta: { code: 'runtime_switch_failed' } });
+    sendJson(ctx.res, 409, { error: { code: 'runtime_switch_failed', message: 'The runtime request failed. The agent may be stopped. Check the host before retrying.' } });
+  }
 }
 
 /**
@@ -5548,6 +5753,9 @@ async function handleMobileAttachmentRoute(ctx: AnnexRouteContext, match: RegExp
 const ANNEX_HTTP_ROUTE_TABLE: AnnexHttpRoute[] = [
   { method: 'GET', pattern: /^\/api\/v1\/app\/settings$/, handler: handleAppSettingsRoute },
   { method: 'PATCH', pattern: /^\/api\/v1\/app\/settings$/, handler: handleAppSettingsRoute },
+  { method: 'GET', pattern: /^\/api\/v1\/app\/availability$/, handler: handleHostAvailabilityRoute },
+  { method: 'PATCH', pattern: /^\/api\/v1\/app\/availability$/, handler: handleHostAvailabilityRoute },
+  { method: 'GET', pattern: /^\/api\/v1\/app\/startup$/, handler: handleStartupStatusRoute },
   { method: 'POST', pattern: /^\/api\/v1\/mobile\/agents\/([^/]+)\/attachments$/, handler: handleMobileAttachmentRoute },
   { method: 'GET', pattern: /^\/api\/v1\/mobile\/agents\/([^/]+)\/content(\?.*)?$/, handler: handleMobileContentRoute },
   { method: 'GET', pattern: /^\/api\/v1\/mobile\/agents\/([^/]+)\/link(\?.*)?$/, handler: handleMobileLinkRoute },
@@ -5555,6 +5763,7 @@ const ANNEX_HTTP_ROUTE_TABLE: AnnexHttpRoute[] = [
   { method: 'GET', pattern: /^\/api\/v1\/mobile\/network$/, handler: handleMobileNetworkRoute },
   { method: 'POST', pattern: /^\/api\/v1\/mobile\/network\/members$/, handler: handleMobileNetworkMembersRoute },
   { method: 'GET', pattern: /^\/api\/v1\/network\/agent-call-receipt(?:\?.*)?$/, handler: handleNetworkAgentReceiptRoute },
+  { method: 'GET', pattern: /^\/api\/v1\/network\/agent-project-catalog(?:\?.*)?$/, handler: handleAgentProjectCatalogRoute },
   { method: 'POST', pattern: /^\/api\/v1\/network\/agent-call$/, handler: handleNetworkAgentCallRoute },
   { method: 'POST', pattern: /^\/api\/v1\/network\/agent-delivery-capabilities$/, handler: handleNetworkAgentDeliveryCapabilitiesRoute },
   { method: 'POST', pattern: /^\/api\/v1\/network\/project-links-capabilities$/, handler: (ctx) => handleReplicaNetworkRoute(ctx, PROJECT_LINKS_ROUTE, true) },
@@ -5581,12 +5790,17 @@ const ANNEX_HTTP_ROUTE_TABLE: AnnexHttpRoute[] = [
   { method: 'GET', pattern: /^\/api\/v1\/mobile\/agents\/([^/]+)\/chat\/sessions$/, handler: handleMobileChatSessionsRoute },
   { method: 'GET', pattern: /^\/api\/v1\/mobile\/agents\/([^/]+)\/chat\/events\/([^/?]+)(\?.*)?$/, handler: handleMobileFullEventRoute },
   { method: 'GET', pattern: /^\/api\/v1\/mobile\/command-receipt(\?.*)?$/, handler: handleMobileCommandReceiptRoute },
+  { method: 'POST', pattern: /^\/api\/v1\/agents\/([^/]+)\/managed$/, handler: handleManagedRemoteRoute },
   { method: 'POST', pattern: /^\/api\/v1\/mobile\/commands(?:\?receiptVersion=1)?$/, handler: handleMobileCommandRoute },
   { method: 'GET', pattern: /^\/api\/v1\/mobile\/projects\/([^/]+)\/create-options$/, handler: handleMobileCreateOptionsRoute },
   { method: 'GET', pattern: /^\/api\/v1\/mobile\/agents\/([^/]+)\/settings$/, handler: handleMobileAgentSettingsRoute },
   { method: 'GET', pattern: /^\/api\/v1\/mobile\/helper-routing(\?.*)?$/, handler: handleMobileHelperRoutingRoute },
   { method: 'GET', pattern: /^\/api\/v1\/mobile\/dispatcher\/settings$/, handler: handleMobileDispatcherSettingsRoute },
   { method: 'GET', pattern: /^\/api\/v1\/actions\/catalog$/, handler: handleHumanActionsRoute },
+  { method: 'GET', pattern: /^\/api\/v1\/helper-settings$/, handler: handleHumanHelperSettingsRoute },
+  { method: 'GET', pattern: /^\/api\/v1\/helper-settings\/admission$/, handler: handleHumanHelperSettingsRoute },
+  { method: 'GET', pattern: /^\/api\/v1\/helper-settings\/operations\/([^/?]+)$/, handler: handleHumanHelperSettingsRoute },
+  { method: 'POST', pattern: /^\/api\/v1\/helper-settings\/operations$/, handler: handleHumanHelperSettingsRoute },
   { method: 'GET', pattern: /^\/api\/v1\/actions\/admission$/, handler: handleHumanActionsRoute },
   { method: 'GET', pattern: /^\/api\/v1\/actions\/history\/([^/?]+)$/, handler: handleHumanActionsRoute },
   { method: 'GET', pattern: /^\/api\/v1\/actions\/operations\/([^/?]+)$/, handler: handleHumanActionsRoute },
@@ -5599,6 +5813,8 @@ const ANNEX_HTTP_ROUTE_TABLE: AnnexHttpRoute[] = [
   { method: 'GET', pattern: /^\/api\/v1\/status$/, handler: handleStatusRoute },
   { method: 'GET', pattern: /^\/api\/v1\/projects$/, handler: handleProjectsRoute },
   { method: 'GET', pattern: /^\/api\/v1\/projects\/([^/]+)\/agents$/, handler: handleProjectAgentsRoute },
+  { method: 'GET', pattern: /^\/api\/v1\/agents\/([^/]+)\/runtime$/, handler: handleAgentRuntimeRoute },
+  { method: 'POST', pattern: /^\/api\/v1\/agents\/([^/]+)\/runtime$/, handler: handleAgentRuntimeRoute },
   { method: 'GET', pattern: /^\/api\/v1\/agents\/([^/]+)\/buffer$/, handler: handleAgentBufferRoute },
   { method: 'GET', pattern: /^\/api\/v1\/dispatcher\/details(\?.*)?$/, handler: handleSelectedDispatcherDetailsRoute },
   { method: 'GET', pattern: /^\/api\/v1\/agents\/([^/]+)\/settings-details$/, handler: handleAgentSettingsDetailsRoute },
@@ -5971,7 +6187,7 @@ class ReverseSubscriber extends EventEmitter {
 }
 
 /** Starts serving `principal` this machine's /ws stream as a virtual client. Null if there's no stream to serve. */
-function subscribeReverse(principal: AnnexPrincipal, sink: annexControl.SubscriptionSink, snapshotVersions?: SnapshotVersions): annexControl.SubscriptionHandle | null {
+function subscribeReverse(principal: AnnexPrincipal, sink: annexControl.SubscriptionSink, snapshotVersions?: SnapshotVersions, features: readonly string[] = []): annexControl.SubscriptionHandle | null {
   const server = wss;
   if (!server || !tlsServer || principal.via !== 'reverse') return null;
   const selected = negotiateSnapshotVersion(snapshotVersions);
@@ -5987,6 +6203,7 @@ function subscribeReverse(principal: AnnexPrincipal, sink: annexControl.Subscrip
   wsPeerFingerprints.set(ws, principal.fingerprint);
   wsPeerPins.set(ws, principal.pin);
   wsSnapshotVersions.set(ws, selected);
+  wsApprovalFeatures.set(ws, features);
   reverseSockets.add(ws);
   annexPeers.updateLastSeen(principal.fingerprint);
   server.clients.add(ws);
@@ -6739,6 +6956,7 @@ function startServer(strict = false): Promise<void> {
         return;
       }
       wsSnapshotVersions.set(ws, selected);
+      wsApprovalFeatures.set(ws, approvalFeatures(urlObj.searchParams.get('approvalFeatures')));
       wsAuthTypes.set(ws, authType);
       if (urlObj.searchParams.get('iconRefs') === '1') wsIconRefs.add(ws);
       const clientKind = urlObj.searchParams.get('client');
@@ -7423,6 +7641,7 @@ export function stop(): void {
   // Starts already accepted may still be awaiting a driver; stop them on completion.
   for (const starting of mobileStartingAgents.values()) starting.cancelled = true;
 
+  flushPeerObservations();
   appLog('core:annex', 'info', 'Annex server stopped');
 }
 
@@ -7436,6 +7655,7 @@ export function getStatus(): AnnexStatus & { pairingPort: number; tlsEnabled: bo
   const identity = annexIdentity.getPublicIdentity();
   const certFingerprint = tlsServer ? annexTls.getCertificateFingerprint() : undefined;
   return {
+    ...(peekPeerStoreProblem() && { peerStoreProblem: peekPeerStoreProblem() }),
     advertising: !!bonjourService,
     port: serverPort,
     pin: currentPin,
@@ -7566,18 +7786,19 @@ function startSnapshotBuild(): void {
     let oversize = false;
     if (broadcast) {
       // One copy per form, and per device a Manage devices call names (#3205).
-      const copies = new Map<string, { form: SnapshotForm; viewer?: string; version: number }>();
+      const copies = new Map<string, { form: SnapshotForm; viewer?: string; version: number; features: readonly string[] }>();
       for (const client of wss?.clients ?? []) {
         const form = snapshotFormOf(client);
         const viewer = grantViewerOf(built, client);
         const version = wsSnapshotVersions.get(client) ?? ANNEX_PROTOCOL_VERSION;
-        copies.set(`${form}\0${viewer ?? ''}\0${version}`, { form, viewer, version });
+        const features = wsApprovalFeatures.get(client) ?? [];
+        copies.set(`${form}\0${viewer ?? ''}\0${version}\0${features.join(',')}`, { form, viewer, version, features });
       }
-      for (const { form, viewer, version } of copies.values()) {
-        const frame = snapshotFrame(built, 'refresh', form, viewer, version);
+      for (const { form, viewer, version, features } of copies.values()) {
+        const frame = snapshotFrame(built, 'refresh', form, viewer, version, features);
         // Never send a phone a frame it would close on. It keeps what it has, and the next change tries again.
         if (Buffer.byteLength(frame) > MOBILE_WS_FRAME_MAX_BYTES) oversize = true;
-        else if (broadcastFrame('snapshot', frame, form, (client) => grantViewerOf(built, client) === viewer && (wsSnapshotVersions.get(client) ?? ANNEX_PROTOCOL_VERSION) === version) > 0) recordSnapshotFailure('send_failed');
+        else if (broadcastFrame('snapshot', frame, form, (client) => grantViewerOf(built, client) === viewer && (wsSnapshotVersions.get(client) ?? ANNEX_PROTOCOL_VERSION) === version && (wsApprovalFeatures.get(client) ?? []).join(',') === features.join(',')) > 0) recordSnapshotFailure('send_failed');
       }
     }
     for (const ws of [...firstSnapshotWaiters]) {
@@ -8012,15 +8233,18 @@ export function closeSocketsUnlessController(fingerprint: string): void {
 
 /** Remove every pairing and close every peer connection. */
 export function revokeAllPeers(): void {
-  const fingerprints = new Set([...annexPeers.listPeers().map((p) => p.fingerprint), ...mobileSessionPeers.keys()]);
+  const fingerprints = new Set([...annexPeers.listPeers().map((p) => p.fingerprint), ...mobileSessionPeers.keys(),
+    ...[...(wss?.clients ?? [])].map((ws) => wsPeerFingerprints.get(ws)).filter((fp): fp is string => !!fp)]);
   mobileSessionPeers.clear();
-  annexPeers.removeAllPeers();
-  awaitingFirstConnection.clear();
-  loggedRefusals.clear();
-  for (const fingerprint of fingerprints) {
-    endShellsOfPeer(fingerprint);
-    closePeerSockets(fingerprint, PEER_REVOKED_CLOSE_CODE, 'peer_not_paired', true);
-    networkChannel.closeFor(fingerprint);
+  try { annexPeers.removeAllPeers(); }
+  finally {
+    awaitingFirstConnection.clear();
+    loggedRefusals.clear();
+    for (const fingerprint of fingerprints) {
+      endShellsOfPeer(fingerprint);
+      closePeerSockets(fingerprint, PEER_REVOKED_CLOSE_CODE, 'peer_not_paired', true);
+      networkChannel.closeFor(fingerprint);
+    }
   }
 }
 
@@ -8058,6 +8282,7 @@ export function getWsAuthType(ws: WebSocket): WsAuthType {
 
 /** @internal Exposed for testing only. */
 export const _testing = {
+  handleManagedRemoteRoute,
   controllerSurface,
   mobileEpoch: () => mobileCommands.epoch,
   PROJECTS_CHANGED_DEBOUNCE_MS,
@@ -8066,6 +8291,7 @@ export const _testing = {
   snapshotFrame,
   deliverFirstSnapshot,
   wsSnapshotVersions,
+  wsApprovalFeatures,
   SNAPSHOT_RETRY_DELAYS_MS,
   SNAPSHOT_BUILD_TIMEOUT_MS,
   SNAPSHOT_OVERSIZE_RETRY_MS,
@@ -8094,7 +8320,8 @@ export const _testing = {
   wsPeerFingerprints,
   wsPeerPins,
   /** Tags a test socket as accepted for `fingerprint` with certificate `pin`, as an upgrade would. */
-  registerPeerSocket(ws: WebSocket, fingerprint: string, pin: string) {
+  registerPeerSocket(ws: WebSocket, fingerprint: string, pin: string, features: readonly string[] = []) {
+    wsApprovalFeatures.set(ws, features);
     wsAuthTypes.set(ws, 'mtls');
     wsPeerFingerprints.set(ws, fingerprint);
     wsPeerPins.set(ws, pin);

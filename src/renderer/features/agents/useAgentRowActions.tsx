@@ -129,14 +129,17 @@ export function useAgentRowActions(agent: Agent, { onSpawnQuickChild }: { onSpaw
   // The agent's own project: the new chrome's tree shows rows from every project.
   // The Dispatcher (#2538) runs in its own folder, in no project.
   const activeProject = useLocalProject(agent.projectId);
+  const remoteDispatcherId = useAnnexClientStore((s) => remoteParts
+    ? s.satellites.find((sat) => sat.id === remoteParts.satelliteId)?.snapshot?.dispatcher?.agent?.id : undefined);
   const isDispatcher = isDispatcherAgent(agent);
+  const isRestartDispatcher = isDispatcher || (!!remoteParts && remoteDispatcherId === remoteParts.agentId);
 
   const isCreating = agent.status === 'creating';
   const isDurable = agent.kind === 'durable';
 
   // Clubhouse-managed agents (#2896): a running one can restart onto its current setup.
-  const managedEligible = isDurable && !isRemote && agent.status === 'running' && !!activeProject;
-  const { value: managedStatus } = useManagedStatus(managedEligible ? activeProject?.path : undefined, managedEligible ? agent.id : undefined);
+  const managedEligible = isDurable && !isRestartDispatcher && agent.status === 'running' && (isRemote || !!activeProject);
+  const { value: managedStatus } = useManagedStatus(managedEligible ? (isRemote ? '__remote__' : activeProject?.path) : undefined, managedEligible ? agent.id : undefined);
   const canRestartManaged = managedEligible && !!managedStatus?.managed && managedStatus.running;
 
   // ── Action handlers ────────────────────────────────────────────
@@ -211,13 +214,13 @@ export function useAgentRowActions(agent: Agent, { onSpawnQuickChild }: { onSpaw
   const handleChangeCli = useCallback(() => openAgentSettingsOn(agent.id, 'runtime'), [agent.id]);
 
   const handleClearChat = useCallback(() => requestClearChat(agent.name), [agent.name]);
-  const handleStartFresh = useCallback(() => requestStartFresh(agent.name), [agent.name]);
+  const handleStartFresh = useCallback(() => requestStartFresh(agent.name, remoteParts?.satelliteId), [agent.name, remoteParts]);
   const handleSetUp = useCallback(() => openDispatcherSetup(), []);
 
   const restartManaged = useCallback((fresh: boolean) => {
-    if (!activeProject) return;
-    void requestManagedRestart({ projectPath: activeProject.path, agentId: agent.id, agentName: agent.name }, { fresh });
-  }, [activeProject, agent.id, agent.name]);
+    if (!activeProject && !isRemote) return;
+    void requestManagedRestart({ projectPath: isRemote ? '__remote__' : activeProject!.path, agentId: agent.id, agentName: agent.name }, { fresh });
+  }, [activeProject, agent.id, agent.name, isRemote]);
   const handleRestart = useCallback(() => restartManaged(false), [restartManaged]);
   const handleRestartFresh = useCallback(() => restartManaged(true), [restartManaged]);
 
@@ -356,6 +359,8 @@ export function useAgentRowActions(agent: Agent, { onSpawnQuickChild }: { onSpaw
         visible: true,
         handler: handleClearChat,
       });
+    }
+    if (isRestartDispatcher) {
       // Restart Dispatcher (#3240): recovery when its work keeps failing, keeping the chat or starting it over too.
       list.push({
         id: 'start-fresh',
@@ -421,7 +426,7 @@ export function useAgentRowActions(agent: Agent, { onSpawnQuickChild }: { onSpaw
     }
 
     return list;
-  }, [agent.status, agent.kind, agent.creationFailed, isDurable, isRemote, isDispatcher, isCreating, onSpawnQuickChild, handleStopOrRemove, handleWake, handleWakeNewSession, handlePopOut, handleSpawnChild, handleSettings, handleChangeCli, handleClearChat, handleStartFresh, handleSetUp, canRestartManaged, handleRestart, handleRestartFresh, handleDelete]);
+  }, [agent.status, agent.kind, agent.creationFailed, isDurable, isRemote, isDispatcher, isRestartDispatcher, isCreating, onSpawnQuickChild, handleStopOrRemove, handleWake, handleWakeNewSession, handlePopOut, handleSpawnChild, handleSettings, handleChangeCli, handleClearChat, handleStartFresh, handleSetUp, canRestartManaged, handleRestart, handleRestartFresh, handleDelete]);
 
   return actions;
 }

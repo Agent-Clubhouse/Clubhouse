@@ -30,8 +30,9 @@ vi.mock('./agent-runtime', () => ({
 }));
 
 import * as agentConfig from './agent-config';
-import { disposeHelperForUser, reportDisposeDecision } from './helper-dispose-decisions';
-import { recordDisposeRequest, _resetDisposeRequestsForTesting } from './helper-dispose-requests';
+import * as agentSystem from './agent-system';
+import { disposeHelperForUser, reportDisposeDecision, sleepDisposeRequest } from './helper-dispose-decisions';
+import { listDisposeRequests, recordDisposeRequest, _resetDisposeRequestsForTesting } from './helper-dispose-requests';
 
 const orchestratorProject = path.join(os.tmpdir(), 'clubhouse-dispose-decisions', 'orchestrator');
 const helperProject = path.join(os.tmpdir(), 'clubhouse-dispose-decisions', 'helper');
@@ -41,6 +42,7 @@ const agent = (id: string, extra: Partial<DurableAgentConfig> = {}): DurableAgen
   ({ id, name: id.replace('durable_', ''), color: 'blue', createdAt: '2026-10-31', ...extra }) as DurableAgentConfig;
 
 beforeEach(() => {
+  vi.mocked(agentSystem.isAgentRunning).mockReturnValue(false);
   configs.clear();
   sent.length = 0;
   configs.set(orchestratorProject, [agent('durable_orch')]);
@@ -68,4 +70,23 @@ describe('a helper in another project', () => {
     expect(agentConfig.getDisposeChecks).toHaveBeenCalledWith(helperProject, 'durable_far');
     expect(agentConfig.disposeHelper).toHaveBeenCalledWith(helperProject, 'durable_far', { force: false, expectedParentId: 'durable_orch' });
   });
+});
+
+
+it('claims Just sleep once before stopping, and never deletes files', async () => {
+  recordDisposeRequest(helperProject, 'durable_far', 'durable_orch', {
+    projectPath: helperProject, orchestratorId: 'durable_orch', helperId: 'durable_far', helperName: 'far', checks: clean, forceRequested: false,
+  });
+  const id = listDisposeRequests()[0].requestId;
+  vi.mocked(agentSystem.isAgentRunning).mockReturnValue(true);
+  let finishStop!: () => void;
+  vi.mocked(agentSystem.killAgent).mockImplementationOnce(() => new Promise<void>((resolve) => { finishStop = resolve; }));
+  const first = sleepDisposeRequest(helperProject, 'durable_far', id, () => {});
+  await vi.waitFor(() => expect(agentSystem.killAgent).toHaveBeenCalled());
+  expect(listDisposeRequests()).toEqual([]);
+  await expect(sleepDisposeRequest(helperProject, 'durable_far', id, () => {})).resolves.toMatchObject({ ok: false });
+  finishStop();
+  await expect(first).resolves.toMatchObject({ ok: true, stopped: true });
+  expect(agentConfig.disposeHelper).not.toHaveBeenCalled();
+  expect(sent).toHaveLength(1);
 });

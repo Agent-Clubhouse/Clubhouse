@@ -24,6 +24,7 @@ export function DeleteAgentsReview({ review }: { review: Review }) {
     <ol className="flex flex-col gap-3 list-decimal pl-5">
       {review.items.map((item) => <li key={item.index} className="border-b border-surface-0 pb-2">
         <p className="text-ctp-text">{item.status === 'ready' ? 'Ready to delete' : 'Refused'} {item.target?.name ?? item.requestedAgent} in {item.requestedProject}</p>
+        {item.mode === 'save-patch' && <p className="text-ctp-text">Save as patch, then delete the agent and its worktree.</p>}
         {item.reason && <p className="text-xs text-ctp-subtext1">{item.reason}</p>}
         {item.status === 'ready' && <>
           {item.target && <Target target={item.target} remove={item.worktree === 'delete'} />}

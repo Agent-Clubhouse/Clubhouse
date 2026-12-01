@@ -4,11 +4,11 @@
  * CRUD operations for paired peers, stored in ${userData}/annex-peers.json.
  * Includes brute-force protection for the pairing endpoint.
  */
-import * as fs from 'fs';
 import { AnnexPeerClientsStore } from './annex-peer-clients';
 import { createHash } from 'crypto';
 import * as path from 'path';
 import { app } from 'electron';
+import { annexPeerStore, isStrictPeerSnapshotRow, peerStoreIsReadOnly, resetPeerPersistenceForTests } from './annex-peer-store';
 import { annexEphemeralSession } from './annex-network-profile';
 import { appLog } from './log-service';
 import { devicesChanged, type DeviceChange } from './annex-device-signal';
@@ -21,7 +21,6 @@ import type { AnnexHeldRoutes, AnnexPeer, AnnexPeerListing } from '../../shared/
 // Constants
 // ---------------------------------------------------------------------------
 
-const PEERS_FILENAME = 'annex-peers.json';
 
 // Brute-force protection
 const MAX_FREE_ATTEMPTS = 3;
@@ -56,40 +55,56 @@ const bruteForceState = new Map<string, BruteForceEntry>();
 // File I/O
 // ---------------------------------------------------------------------------
 
-function getPeersPath(): string {
-  return path.join(app.getPath('userData'), PEERS_FILENAME);
-}
-
 function loadPeers(): AnnexPeer[] {
   clientStore();
-  if (annexEphemeralSession()) return cachedPeers ?? (cachedPeers = []);
   if (cachedPeers) return cachedPeers;
-
-  try {
-    const raw = fs.readFileSync(getPeersPath(), 'utf-8');
-    const parsed: unknown = JSON.parse(raw);
-    cachedPeers = Array.isArray(parsed) ? (parsed as AnnexPeer[]).map(withHostPorts) : [];
-    return cachedPeers;
-  } catch {
-    cachedPeers = [];
-    return cachedPeers;
+  const rows = annexPeerStore().load();
+  const identities = new Map<string, number>();
+  for (const row of rows) {
+    if (typeof row.fingerprint !== 'string') continue;
+    const key = row.fingerprint.toLowerCase();
+    identities.set(key, (identities.get(key) ?? 0) + 1);
   }
+  cachedPeers = rows.map((row) => typeof row.fingerprint === 'string' && (identities.get(row.fingerprint.toLowerCase()) ?? 0) > 1 ? row : withHostPorts(row));
+  return cachedPeers;
 }
 
-function savePeers(peers: AnnexPeer[], change: DeviceChange = 'topology'): void {
-  const ephemeral = annexEphemeralSession();
+function savePeers(peers: AnnexPeer[], change: DeviceChange = 'topology', observation = false): void {
+  const store = annexPeerStore();
+  if (observation) store.observe(peers);
+  else {
+    try { store.save(peers); }
+    catch (error) {
+      // A directory flush can fail after rename. Keep authority consistent with
+      // the committed file even when that final durability barrier reports failure.
+      if (store.hasCommitted(peers)) { cachedPeers = peers; devicesChanged(change); }
+      throw error;
+    }
+  }
   cachedPeers = peers;
   devicesChanged(change);
-  if (ephemeral) return;
-  // Readable by this user only: the file holds the certificates paired devices are trusted by.
-  const target = getPeersPath();
-  fs.writeFileSync(target, JSON.stringify(peers, null, 2), { encoding: 'utf-8', mode: 0o600 });
-  try { fs.chmodSync(target, 0o600); } catch { /* telemetry-exempt: no POSIX modes on Windows */ }
+}
+
+/** Only the existing, locally confirmed Reset Annex action may replace unreadable trust. */
+export function resetPeerStore(): void {
+  annexPeerStore().save([], true);
+  cachedPeers = [];
+  devicesChanged();
+}
+
+/** Local Settings refresh can recognize a user-repaired file; status peeks never do IO. */
+export function retryPeerStoreAfterRepair(): void {
+  if (!annexPeerStore().readOnly) return;
+  cachedPeers = null;
+  loadPeers();
 }
 
 function withHostPorts(peer: AnnexPeer): AnnexPeer {
+  if (!isStrictPeerSnapshotRow(peer)) return peer;
   // A typed address saved by an older build is this machine's own too (#3608).
-  const typed = peer.typedHost ? parseTypedHost(peer.typedHost) : null;
+  if (peer.knownHosts !== undefined && (!Array.isArray(peer.knownHosts) || !peer.knownHosts.every((host) => typeof host === 'string'))) return peer;
+  if (peer.privateHosts !== undefined && (!Array.isArray(peer.privateHosts) || !peer.privateHosts.every((host) => typeof host === 'string'))) return peer;
+  const typed = typeof peer.typedHost === 'string' && peer.typedHost ? parseTypedHost(peer.typedHost) : null;
   if (typed && !isPrivateHost(peer, typed.host)) peer = { ...peer, privateHosts: withPrivateHost(peer.privateHosts, typed.host) };
   if (!peer.knownHosts?.length) return peer;
   return { ...peer, hostPorts: hostPortsWithFallback(peer.knownHosts, peer.mainPort, peer.hostPorts) };
@@ -100,7 +115,7 @@ function withHostPorts(peer: AnnexPeer): AnnexPeer {
 // ---------------------------------------------------------------------------
 
 /** Status never loads credentials or warms an uninitialized peer store. */
-export function peekStatusPeers(): AnnexPeer[] | null { return cachedPeers ? [...cachedPeers] : null; }
+export function peekStatusPeers(): AnnexPeer[] | null { return peerStoreIsReadOnly() ? null : cachedPeers ? [...cachedPeers] : null; }
 
 export function listPeers(): AnnexPeer[] {
   return [...loadPeers()];
@@ -249,8 +264,9 @@ export function controlledFromHere(peer: Pick<AnnexPeer, 'role' | 'kind'> | unde
 
 export function addPeer(peer: AnnexPeer): void {
   peer = withHostPorts(peer);
-  const peers = loadPeers();
-  const existing = peers.findIndex((p) => p.fingerprint === peer.fingerprint);
+  const peers = loadPeers().map((peer) => ({ ...peer }));
+  const key = typeof peer.fingerprint === 'string' ? peer.fingerprint.toLowerCase() : undefined;
+  const existing = key === undefined ? -1 : peers.findIndex((p) => typeof p.fingerprint === 'string' && p.fingerprint.toLowerCase() === key);
   if (existing !== -1) {
     // Update existing peer
     peers[existing] = peer;
@@ -264,7 +280,7 @@ export function addPeer(peer: AnnexPeer): void {
 }
 
 export function removePeer(fingerprint: string): boolean {
-  const peers = loadPeers();
+  const peers = loadPeers().map((peer) => ({ ...peer }));
   const idx = peers.findIndex((p) => p.fingerprint === fingerprint);
   if (idx === -1) return false;
   peers.splice(idx, 1);
@@ -274,6 +290,7 @@ export function removePeer(fingerprint: string): boolean {
 }
 
 export function removeAllPeers(): void {
+  loadPeers();
   savePeers([]);
   appLog('core:annex', 'info', 'All peers removed');
 }
@@ -283,7 +300,7 @@ export function removeAllPeers(): void {
  * its known hosts, and the port is kept, so it can be found after a restart.
  */
 export function noteReached(fingerprint: string, host: string, port: number, from?: 'discovered'): void {
-  const peers = loadPeers();
+  const peers = loadPeers().map((peer) => ({ ...peer }));
   const peer = peers.find((p) => p.fingerprint === fingerprint);
   if (!peer || !host || !(port > 0)) return;
   // Announced on the network by the device itself: shared at that port, even if the host was also typed (#3608).
@@ -293,12 +310,12 @@ export function noteReached(fingerprint: string, host: string, port: number, fro
   // A route this machine saved for itself never becomes the shared default port (#3608).
   if (!peer.mainPort || !isPrivateHost(peer, host, port)) peer.mainPort = port;
   peer.lastSeen = new Date().toISOString();
-  savePeers(peers);
+  savePeers(peers, 'topology', true);
 }
 
 /** Sets or clears (`undefined`) the host a person typed for a satellite. Returns whether the peer exists. */
 export function setTypedHost(fingerprint: string, typedHost: string | undefined): boolean {
-  const peers = loadPeers();
+  const peers = loadPeers().map((peer) => ({ ...peer }));
   const peer = peers.find((p) => p.fingerprint === fingerprint);
   if (!peer) return false;
   if (typedHost) {
@@ -346,7 +363,7 @@ function sameTrust(a: PeerTrust, b: PeerTrust): boolean {
  * between. Returns false, changing nothing, when anything moved meanwhile.
  */
 export function commitVerifiedRoute(fingerprint: string, expected: PeerTrust, typedHost: string, host: string): boolean {
-  const peers = loadPeers();
+  const peers = loadPeers().map((peer) => ({ ...peer }));
   const peer = peers.find((p) => p.fingerprint === fingerprint);
   if (!peer || !sameTrust(trustOf(peer), expected) || !peer.tlsCertificateFingerprint) return false;
   peer.typedHost = typedHost;
@@ -422,28 +439,28 @@ export function withSavedRoutes(previous: AnnexPeer | undefined, next: AnnexPeer
 /** The caller has authenticated this pin. Metadata never changes trust or routes. */
 export function recordClientInfo(fingerprint: string, pin: string, raw: unknown): boolean {
   if (raw === undefined) return false; // Older peers don't erase last-reported information.
-  const peers = loadPeers();
+  const peers = loadPeers().map((peer) => ({ ...peer }));
   const peer = peers.find((item) => item.fingerprint === fingerprint && item.tlsCertificateFingerprint === pin);
   if (!peer) return false;
   return clientStore()?.observe(peer.fingerprint, clientAssociation(peer), raw) ?? false;
 }
 
 export function recordLastSeen(fingerprint: string, at: Date): void {
-  const peers = loadPeers();
+  const peers = loadPeers().map((peer) => ({ ...peer }));
   const peer = peers.find((p) => p.fingerprint.toLowerCase() === fingerprint.toLowerCase());
   if (!peer) return;
   const known = Date.parse(peer.lastSeen);
   if (Number.isFinite(known) && known >= at.getTime()) return;
   peer.lastSeen = at.toISOString();
-  savePeers(peers, 'last-seen');
+  savePeers(peers, 'last-seen', true);
 }
 
 export function updateLastSeen(fingerprint: string): void {
-  const peers = loadPeers();
+  const peers = loadPeers().map((peer) => ({ ...peer }));
   const peer = peers.find((p) => p.fingerprint === fingerprint);
   if (peer) {
     peer.lastSeen = new Date().toISOString();
-    savePeers(peers, 'last-seen');
+    savePeers(peers, 'last-seen', true);
   }
 }
 
@@ -566,6 +583,7 @@ export function isPairingLocked(): boolean {
 
 export function resetForTests(): void {
   cachedPeers = null;
+  resetPeerPersistenceForTests();
   peerClients?.dispose();
   peerClients = undefined;
   bruteForceState.clear();
