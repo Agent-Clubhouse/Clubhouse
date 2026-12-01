@@ -1,11 +1,15 @@
+import * as fs from 'node:fs';
+import * as os from 'node:os';
+import * as path from 'node:path';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { CheckpointOperation } from './agent-runtime/checkpoint-tracker';
 import type { RevertResult } from '../../shared/chat-checkpoints';
+import { DISPATCHER_PROJECT_ID } from '../../shared/dispatcher-types';
 import { CHECKPOINT_LIMITS } from '../../shared/remote-checkpoint-operation';
 import { HostOperationError } from './annex-host-operations';
 
-// These tests exercise the adapter and real admission/receipt engine, without
-// accessing a repository or resolving any default host target.
+// Exercise the adapter and real admission/receipt engine with injected core effects.
+// Resolver cases below use temporary folder identity witnesses, without invoking Git.
 vi.mock('./agent-config-reader', () => ({ resolveAgentConfigTarget: vi.fn() }));
 vi.mock('./read-only-agent-target-witness', () => ({ captureReadOnlyAgentTargetWitness: vi.fn(), captureReadOnlyProjectWitness: vi.fn(), captureReadOnlyRoleTargetWitness: vi.fn() }));
 vi.mock('./project-store', () => ({ peekProjectsChecked: vi.fn(), projectRegistryMutationState: vi.fn() }));
@@ -21,11 +25,20 @@ vi.mock('./agent-runtime/checkpoint-tracker', () => ({
 import { CheckpointOperationError } from './agent-runtime/checkpoint-tracker';
 import { createAnnexCheckpoints, type CheckpointHostDeps } from './annex-checkpoint-host';
 
+import * as configReader from './agent-config-reader';
+import * as targetWitness from './read-only-agent-target-witness';
+import * as projectStore from './project-store';
+import * as agentConfig from './agent-config';
+import { agentRegistry } from './agent-registry';
+import { getAgentRuntime } from './agent-runtime';
+import * as quickAgents from './quick-agent-events';
+import * as dispatcher from './dispatcher/dispatcher-service';
+
 const target = { projectId: 'project', agentId: 'agent' };
 const current = () => undefined;
 const commit = (a: { operation: string; admission: string }) => ({ operation: a.operation, admission: a.admission });
 const closeHosts: Array<() => void> = [];
-afterEach(() => { for (const close of closeHosts.splice(0)) close(); });
+afterEach(() => { for (const close of closeHosts.splice(0).reverse()) close(); });
 function host() {
   const state = {
     targetLive: true, rootLive: true, targetSignature: 'host-target', rootSignature: 'host-root',
@@ -195,6 +208,90 @@ describe('Annex checkpoint host adapter', () => {
     const h = host(), a = await admission(h);
     await expect(h.operations.submit('other', commit(a), current)).rejects.toThrow('checkpoint_admission_invalid');
     await expect(h.operations.submit('owner', { ...commit(a), admission: 'b'.repeat(64) }, current)).rejects.toThrow('checkpoint_admission_invalid');
+    expect(h.coreApply).not.toHaveBeenCalled();
+  });
+});
+
+
+function defaultResolverHost(kind: 'durable' | 'dispatcher' | 'quick') {
+  vi.clearAllMocks();
+  const folder = fs.mkdtempSync(path.join(os.tmpdir(), 'checkpoint-host-'));
+  fs.mkdirSync(path.join(folder, '.git'));
+  // Cleanup is deferred until after the test's operation engine is closed.
+  closeHosts.push(() => fs.rmSync(folder, { recursive: true, force: true }));
+  const selectedTarget = { projectId: kind === 'dispatcher' ? DISPATCHER_PROJECT_ID : 'project', agentId: 'agent' };
+  const project = { id: selectedTarget.projectId, name: 'Host project', path: folder };
+  const agent = { id: 'agent', name: 'Named agent', color: 'blue', createdAt: 'created', orchestrator: 'claude-code' };
+  const registration = { projectPath: folder, cwd: folder, orchestrator: 'claude-code', runtime: 'chat', nonce: 'original' };
+  const runtime = {};
+  const quick = { agentId: 'agent', projectId: project.id, projectPath: folder };
+  const quickMap = new Map(kind === 'quick' ? [['agent', quick]] : []);
+  vi.mocked(agentRegistry.get).mockReturnValue(registration as never);
+  vi.mocked(getAgentRuntime).mockReturnValue(runtime as never);
+  vi.mocked(projectStore.projectRegistryMutationState).mockReturnValue({ generation: 1, pending: false });
+  vi.mocked(projectStore.peekProjectsChecked).mockResolvedValue({ projects: [project], readable: true } as never);
+  vi.mocked(agentConfig.peekDurableConfigsChecked).mockResolvedValue({ agents: [], readable: true } as never);
+  vi.mocked(configReader.resolveAgentConfigTarget).mockResolvedValue({ project, agent } as never);
+  vi.mocked(quickAgents.knownQuickAgents).mockReturnValue(quickMap as never);
+  vi.mocked(quickAgents.quickRuntimeIsCurrent).mockReturnValue(true);
+  const witness = { current: () => true };
+  vi.mocked(targetWitness.captureReadOnlyAgentTargetWitness).mockReturnValue(witness as never);
+  vi.mocked(targetWitness.captureReadOnlyRoleTargetWitness).mockReturnValue(witness as never);
+  vi.mocked(targetWitness.captureReadOnlyProjectWitness).mockReturnValue(witness as never);
+  vi.mocked(dispatcher.getDispatcherAgentId).mockReturnValue('agent');
+  vi.mocked(dispatcher.getDispatcherPath).mockReturnValue(folder);
+  vi.mocked(dispatcher.getDispatcherChatAgentId).mockReturnValue('other');
+  vi.mocked(dispatcher.getDispatcherChatPath).mockReturnValue('/unused');
+  const operation: CheckpointOperation = { revision: 'c'.repeat(64), root: folder,
+    turn: { sessionId: 'session', turnId: 'turn', start: 'start', end: 'end', startedAt: 1 },
+    filesCount: 1, canUndo: false, resultBytesBound: 256 };
+  const coreApply = vi.fn<CheckpointHostDeps['apply']>(async (_id, _revision, _action, _force, fence, onEffect) => {
+    fence?.(); onEffect?.(); return { reverted: ['a.txt'], conflicts: [], skipped: [], undoable: true };
+  });
+  const h = createAnnexCheckpoints(vi.fn(), { read: async () => structuredClone(operation), apply: coreApply });
+  closeHosts.push(() => h.operations.close());
+  return { ...h, target: selectedTarget, registration, quickMap, coreApply, project, agent };
+}
+
+describe('default checkpoint target identity resolver', () => {
+  it('resolves the Dispatcher only through its own role project and checks its role witness', async () => {
+    const h = defaultResolverHost('dispatcher');
+    const view = await h.read(h.target, current);
+    expect(view).toMatchObject({ target: h.target, canRevert: true });
+    expect(configReader.resolveAgentConfigTarget).toHaveBeenCalledWith('agent', undefined, { strict: true });
+    expect(targetWitness.captureReadOnlyRoleTargetWitness).toHaveBeenCalledWith({ project: h.project, agent: h.agent }, expect.any(Function));
+    const roleCurrent = vi.mocked(targetWitness.captureReadOnlyRoleTargetWitness).mock.calls[0][1];
+    expect(roleCurrent()).toBe(true);
+    vi.mocked(dispatcher.getDispatcherPath).mockReturnValue('/different-role-project');
+    expect(roleCurrent()).toBe(false);
+    vi.mocked(configReader.resolveAgentConfigTarget).mockResolvedValueOnce({ project: { ...h.project, id: 'another-project' }, agent: h.agent } as never);
+    await expect(h.read(h.target, current)).rejects.toThrow('checkpoint_target_unavailable');
+    expect(h.coreApply).not.toHaveBeenCalled();
+  });
+
+  it('refuses a same-valued replacement registration between admission and effect', async () => {
+    const h = defaultResolverHost('durable');
+    const view = await h.read(h.target, current);
+    const a = await h.operations.admit('owner', { target: h.target, revision: view.revision, action: 'revert' }, current);
+    vi.mocked(agentRegistry.get).mockReturnValue({ ...h.registration } as never);
+    await h.operations.submit('owner', commit(a), current);
+    await vi.waitFor(() => expect(h.operations.status('owner', a.operation, current).state).toBe('settled'));
+    expect(h.operations.status('owner', a.operation, current)).toMatchObject({ applied: false, error: 'checkpoint_stale' });
+    expect(h.coreApply).not.toHaveBeenCalled();
+  });
+
+  it('pins a quick-agent record and project witness rather than accepting a replaced record', async () => {
+    const h = defaultResolverHost('quick');
+    const view = await h.read(h.target, current);
+    expect(projectStore.peekProjectsChecked).toHaveBeenCalledWith({ strict: true });
+    expect(agentConfig.peekDurableConfigsChecked).toHaveBeenCalledWith(h.project.path, { strict: true });
+    expect(targetWitness.captureReadOnlyProjectWitness).toHaveBeenCalledWith(h.project);
+    expect(configReader.resolveAgentConfigTarget).not.toHaveBeenCalled();
+    const a = await h.operations.admit('owner', { target: h.target, revision: view.revision, action: 'revert' }, current);
+    h.quickMap.set('agent', { ...h.quickMap.get('agent')! });
+    await h.operations.submit('owner', commit(a), current);
+    await vi.waitFor(() => expect(h.operations.status('owner', a.operation, current).state).toBe('settled'));
+    expect(h.operations.status('owner', a.operation, current)).toMatchObject({ applied: false, error: 'checkpoint_stale' });
     expect(h.coreApply).not.toHaveBeenCalled();
   });
 });
