@@ -304,26 +304,29 @@ describe('authoritative attachment registration (#3715), direct pinned HTTPS onl
       });
       const actualSync = await vi.importActual<typeof import('fs')>('fs');
       const checks: unknown[] = [];
-      const record = (source: string, input: unknown, snapshot: fs.Stats | fs.BigIntStats) => {
-        checks.push({ source, input, dev: String(snapshot.dev), ino: String(snapshot.ino),
+      const record = (source: string, snapshot: fs.Stats | fs.BigIntStats) => {
+        checks.push({ source, dev: String(snapshot.dev), ino: String(snapshot.ino),
           size: String(snapshot.size), mode: String(snapshot.mode),
           mtime: String(snapshot.mtimeMs), ctime: String(snapshot.ctimeMs),
           ...('mtimeNs' in snapshot && { mtimeNs: String(snapshot.mtimeNs), ctimeNs: String(snapshot.ctimeNs) }) });
       };
       vi.mocked(fs.statSync).mockImplementation(((...args: Parameters<typeof fs.statSync>) => {
         const snapshot = actualSync.statSync(...args);
-        record('stat', args[0], snapshot);
+        record('stat', snapshot);
         return snapshot;
       }) as typeof fs.statSync);
       vi.mocked(fs.fstatSync).mockImplementation(((...args: Parameters<typeof fs.fstatSync>) => {
         const snapshot = actualSync.fstatSync(...args);
-        record('fstat', args[0], snapshot);
+        record('fstat', snapshot);
         return snapshot;
       }) as typeof fs.fstatSync);
       const before = await savedFiles();
       const answer = await upload();
       expect(replaced).toBe(true);
-      expect(answer.status, JSON.stringify({ answer, checks, logs: vi.mocked(appLog).mock.calls }))
+      const refusals = vi.mocked(appLog).mock.calls
+        .filter(([scope, , message]) => scope === 'core:agent-config' && message === 'Cannot verify durable registration for an effect')
+        .map(([, , , details]) => details?.meta?.reason).filter((reason) => typeof reason === 'string');
+      expect(answer.status, JSON.stringify({ checks, refusals }))
         .toBe(change === 'unchanged' ? 200 : 404);
       if (change === 'unchanged') await expectUploaded(answer);
       else {
