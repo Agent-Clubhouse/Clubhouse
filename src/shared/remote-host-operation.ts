@@ -18,7 +18,8 @@ export interface HostOperationReceipt<Subject, Result = never> {
   /** Optional feature result, retained on the original receipt for GET-only recovery. */
   result?: Result;
 }
-export const HOST_OPERATION_LIMITS = { records: 64, admissionMs: 300_000, receiptMs: 900_000, responseBytes: 64 * 1024 } as const;
+/** `records` is the host-wide cap on admissions and retained receipts; `perOwner` is what one owner may hold of it, so one paired person cannot fill it. */
+export const HOST_OPERATION_LIMITS = { records: 64, perOwner: 8, admissionMs: 300_000, receiptMs: 900_000, responseBytes: 64 * 1024 } as const;
 
 const object = (v: unknown): v is Record<string, unknown> => !!v && typeof v === 'object' && !Array.isArray(v);
 export const isRevision = (v: unknown): v is string => typeof v === 'string' && /^[a-f0-9]{64}$/.test(v);
