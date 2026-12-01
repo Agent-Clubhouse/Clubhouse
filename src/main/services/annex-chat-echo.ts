@@ -1,4 +1,5 @@
 import type { AvailableCommand, ChatEvent, ContentBlock } from '../../shared/chat';
+import { isChatFileAttachment, sentFileName } from '../../shared/chat';
 
 /** The last segment of a POSIX or Windows path. */
 function baseName(p: string): string {
@@ -8,12 +9,13 @@ function baseName(p: string): string {
 /**
  * A user message's block as Annex clients see it (#2453): an image keeps
  * its type, size and `mediaRef` (readable through `/mobile/agents/:id/content`)
- * and a file its name. Absolute desktop paths and inline base64 never leave
- * the desktop; `path` becomes the bare file name, which is all a remote
- * client can show.
+ * and a file its opaque sent-version reference and safe descriptor. Absolute
+ * desktop paths and inline base64 never leave the desktop. A filename remains
+ * in `path` for older clients; it is never used to look up an attachment.
  */
 function remoteBlock(block: ContentBlock): ContentBlock {
-  if (block.type === 'file') return { type: 'file', path: baseName(block.path) };
+  if (block.type === 'file') return { type: 'file', path: sentFileName(block.name || block.path),
+    ...(block.name && { name: sentFileName(block.name) }), ...(isChatFileAttachment(block.attachment) && { attachment: block.attachment }) };
   if (block.type !== 'image') return block;
   return {
     type: 'image', mimeType: block.mimeType,

@@ -1,11 +1,18 @@
 import { describe, it, expect } from 'vitest';
 import type { ChatEvent } from '../../shared/chat';
 import { MOBILE_SLASH_COMMANDS_MAX, latestSlashCommands, remoteChatEvent, remoteSlashCommands } from './annex-chat-echo';
+import contract from '../../../test/fixtures/annex-mobile/file-attachments-v1.json';
 
 const base = { v: 1, agentId: 'a', sessionId: 's', seq: 3, ts: 1 } as const;
 const userMessage = (content: unknown[]): ChatEvent => ({ ...base, type: 'user_message', data: { messageId: 'm', clientCommandId: 'c', source: 'annex', delivery: 'prompt', content } } as unknown as ChatEvent);
 
 describe('remoteChatEvent (#2453)', () => {
+  it('keeps opaque references and original display names with a filename fallback for older clients', () => {
+    const event = userMessage([{ type: 'file', path: '/private/staging.txt', name: 'Original.txt', attachment: contract.descriptors[0] }]);
+    const out = remoteChatEvent(event) as Extract<ChatEvent, { type: 'user_message' }>;
+    expect(out.data.content[0]).toEqual({ ...contract.legacy.block, attachment: contract.descriptors[0] });
+    expect(JSON.stringify(out)).not.toContain('/private');
+  });
   it('sends a question and its answers with long ids in full (#2676)', () => {
     const id = ` ${'q'.repeat(65534)} `;
     const question = { ...base, type: 'question', data: { requestId: 'r', questions: [{ id, prompt: id }] } } as unknown as ChatEvent;

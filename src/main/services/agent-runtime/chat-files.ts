@@ -133,7 +133,7 @@ export function isPdfHeader(head: Uint8Array): boolean {
  * extension (video, audio). PDF comes before text: one whose first 4 KB has
  * no NUL byte would otherwise show as `%PDF-…` text.
  */
-function kindOf(real: string, head: Uint8Array): { kind: ChatFileKind; mimeType?: string } {
+export function chatFileKind(real: string, head: Uint8Array): { kind: ChatFileKind; mimeType?: string } {
   const image = sniffMediaType(head);
   if (image) return { kind: 'image', mimeType: image };
   if (isPdfHeader(head)) return { kind: 'pdf', mimeType: 'application/pdf' };
@@ -200,7 +200,7 @@ export async function statChatPaths(agentId: string, candidates: readonly string
     const opened = await openChatPath(agentId, candidate);
     if ('reason' in opened) { out.push({ path: candidate, exists: false, reason: opened.reason }); continue; }
     try {
-      const { kind } = kindOf(opened.real, await readHead(opened.handle, opened.size));
+      const { kind } = chatFileKind(opened.real, await readHead(opened.handle, opened.size));
       out.push({ path: candidate, exists: true, kind, size: opened.size, name: path.basename(opened.real), ...(overPreviewCap(kind, opened.size) && { tooLarge: true }) });
     } finally {
       await opened.handle.close();
@@ -217,7 +217,7 @@ export async function readChatFilePreview(agentId: string, candidate: string): P
   const { handle, size, real } = opened;
   try {
     const name = path.basename(real);
-    const { kind, mimeType } = kindOf(real, await readHead(handle, size));
+    const { kind, mimeType } = chatFileKind(real, await readHead(handle, size));
     const readUpTo = async (cap: number) => {
       const buf = Buffer.alloc(Math.min(size, cap));
       const { bytesRead } = await handle.read(buf, 0, buf.length, 0);
@@ -319,7 +319,7 @@ export async function inspectChatLink(agentId: string, href: string): Promise<Ch
       continue;
     }
     try {
-      const { kind } = kindOf(real, await readHead(opened.handle, opened.size));
+      const { kind } = chatFileKind(real, await readHead(opened.handle, opened.size));
       return { type: 'file', path: real, kind, size: opened.size };
     } finally {
       await opened.handle.close();
