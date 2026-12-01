@@ -7640,23 +7640,6 @@ export function getWsAuthType(ws: WebSocket): WsAuthType {
 
 /** @internal Exposed for testing only. */
 export const _testing = {
-  /** Drain builds and raced follow-ups so a test cannot leave refresh work for the next test. */
-  async flushSnapshotRefresh(): Promise<void> {
-    do {
-      if (refreshFollowUp) {
-        clearTimeout(refreshFollowUp);
-        refreshFollowUp = null;
-        broadcastSnapshotRefresh();
-      }
-      // Snapshot reads may queue an icon retry even after the build itself settled.
-      if (iconRetryRefresh) {
-        clearTimeout(iconRetryRefresh);
-        iconRetryRefresh = null;
-        broadcastSnapshotRefresh();
-      }
-      await new Promise<void>((resolve) => setImmediate(resolve));
-    } while (refreshInFlight || refreshAgain || refreshWanted || refreshFollowUp || iconRetryRefresh);
-  },
   controllerSurface,
   mobileEpoch: () => mobileCommands.epoch,
   PROJECTS_CHANGED_DEBOUNCE_MS,
