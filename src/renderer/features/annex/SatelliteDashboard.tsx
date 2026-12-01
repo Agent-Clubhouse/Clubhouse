@@ -1,3 +1,4 @@
+import { RemoteHostControls } from './RemoteHostControls';
 /**
  * SatelliteDashboard: the overview shown when a satellite is the active host
  * in the classic layout. It lists the satellite's remote projects and agents,
@@ -341,6 +342,7 @@ export function SatelliteDashboard({ activeHostId }: SatelliteDashboardProps) {
   return (
     <div className="h-full overflow-y-auto p-8" data-testid="satellite-dashboard">
       <div className="max-w-3xl mx-auto">
+        <div className="mb-3"><RemoteHostControls satelliteId={activeHostId} /></div>
         {/* Header */}
         <div className="flex items-center gap-3 mb-6">
           <div
