@@ -13,6 +13,8 @@ import * as annexPeers from '../services/annex-peers';
 import { broadcastToAllWindows } from '../util/ipc-broadcast';
 import { withValidatedArgs, stringArg, numberArg, objectArg, arrayArg, booleanArg, digestSinceArg } from './validation';
 import type { DigestSince } from '../../shared/group-project-types';
+import { parseHostAvailabilityTarget, parseHostAvailabilityChange } from '../../shared/host-availability';
+import { withSettingsSurface } from '../services/settings-audit';
 import type { RemoteActionIntent } from '../../shared/remote-actions';
 
 /**
@@ -531,4 +533,26 @@ export function registerAnnexClientHandlers(): void {
       return annexClient.requestGroupProjectSetRole(satelliteId, groupProjectId, agentId, role, mode);
     },
   ));
+  ipcMain.handle(IPC.ANNEX_CLIENT.HOST_AVAILABILITY, async (event, rawTarget: unknown, rawChange?: unknown) => {
+    const frame = event.senderFrame;
+    const controller = new AbortController();
+    const retired = () => controller.abort();
+    const current = () => {
+      if (controller.signal.aborted || !BrowserWindow.fromWebContents(event.sender) || !frame || frame !== event.sender.mainFrame) throw new Error('availability_human_window_required');
+    };
+    current();
+    const target = parseHostAvailabilityTarget(rawTarget);
+    const change = rawChange === undefined ? undefined : parseHostAvailabilityChange(rawChange);
+    if (!target || change === null) throw new Error('invalid_availability_change');
+    event.sender.once('destroyed', retired);
+    try {
+      if (target.kind === 'remote') return change ? await annexClient.patchHostAvailability(target.fingerprint, change, controller.signal)
+        : await annexClient.requestHostAvailability(target.fingerprint, controller.signal);
+      const host = await import('../services/host-availability-host');
+      current();
+      if (change) return await withSettingsSurface('ui', undefined, () => host.changeHostAvailability(change, current));
+      const result = host.hostAvailability.read(); current(); return result;
+    } finally { event.sender.off('destroyed', retired); }
+  });
+
 }

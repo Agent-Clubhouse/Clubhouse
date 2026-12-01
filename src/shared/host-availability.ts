@@ -37,7 +37,7 @@ export function parseHostAvailabilityTarget(raw: unknown): HostAvailabilityTarge
 export function parseHostAvailabilityChange(raw: unknown): HostAvailabilityChange | null {
   if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null;
   const v = raw as Record<string, unknown>;
-  if (Object.keys(v).length !== 4 || v.version !== 1 || typeof v.expectedRevision !== 'string'
+  if (Object.keys(v).length !== 4 || Object.keys(v).some(key => !['version', 'expectedRevision', 'key', 'value'].includes(key)) || v.version !== 1 || typeof v.expectedRevision !== 'string'
     || !/^[a-f0-9]{64}$/.test(v.expectedRevision) || !['keepAwake', 'startAtLogin'].includes(v.key as string)
     || typeof v.value !== 'boolean') return null;
   return { version: 1, expectedRevision: v.expectedRevision, key: v.key as HostAvailabilityChange['key'], value: v.value };
