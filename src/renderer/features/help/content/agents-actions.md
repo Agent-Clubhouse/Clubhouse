@@ -28,7 +28,7 @@ Terminal turn events depend on the CLI's hooks. Claude reports prompt starts, co
 
 A turn reports one ending, the first the provider sends; a failure reported after a completed ending isn't shown.
 
-Claude failure events include only a recognized error category, not free-form provider details that could contain conversation content or credentials.
+Claude failure events include only a recognized error category, not free-form provider details that could contain session content or credentials.
 
 Clubhouse preserves existing hook settings. Invalid or commented JSON and customized Clubhouse callback groups require manual review before the agent can start; they are not overwritten.
 Headless quick agents report one turn end per run, including empty output, process failures, stops and replacements. A provider failure is a failed turn even if the process exits successfully. Error events contain only a category, not prompts, output or error content.
