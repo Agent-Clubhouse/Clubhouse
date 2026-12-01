@@ -4257,6 +4257,11 @@ describe('annex-server', () => {
       expect(runHelperCommand).toHaveBeenCalledWith(expect.objectContaining({ type: 'helper.decline', requestId: 'hstart_1' }),
         expect.objectContaining({ assertAuthorized: expect.any(Function), reloadProject: expect.any(Function) }));
       const accepted = await secureRequest('POST', '/api/v1/mobile/commands', input);
+      const lookup = '/api/v1/mobile/command-receipt?' + new URLSearchParams({ epoch: input.epoch, commandId: input.commandId });
+      expect(await secureRequest('GET', lookup, undefined)).toEqual({
+        status: 200, body: { version: 1, commandId: input.commandId, epoch: input.epoch, status: 'completed' },
+      });
+      expect((await secureRequest('GET', lookup, undefined, impostor)).status).toBe(401);
       expect(accepted.status).toBe(200); expect(accepted.body.status).toBe('completed');
       expect(agentSystem.spawnAgent).toHaveBeenCalledWith(expect.objectContaining({ projectPath: '/test/project', freeAgentMode: false, kind: 'quick', interactive: true }));
       expect(await secureRequest('POST', '/api/v1/mobile/commands', input)).toEqual(accepted);

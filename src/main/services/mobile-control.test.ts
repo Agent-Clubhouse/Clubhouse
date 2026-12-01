@@ -1,6 +1,6 @@
 import { describe, expect, it, vi } from 'vitest';
 import type { AgentRuntime, ChatEvent } from '../../shared/chat';
-import { MobileCommandService, MobileControlError, parseMobileCommand, executeChatCommand, pendingInteractions, MOBILE_COMMAND_TTL_MS, chatControls } from './mobile-control';
+import { MobileCommandService, MobileControlError, parseMobileCommand, executeChatCommand, pendingInteractions, MOBILE_COMMAND_TTL_MS, MOBILE_COMMAND_WAIT_MS, chatControls } from './mobile-control';
 
 const command = (service: MobileCommandService, extra = {}) => ({ version: 1, epoch: service.epoch, commandId: 'cmd-1', type: 'chat.send', agentId: 'agent-1', sessionId: 'session-1', text: 'hello', ...extra });
 const event = (type: string, data: object, seq = 1) => ({ v: 1, type, data, seq, agentId: 'agent-1', sessionId: 'session-1', ts: 1 }) as ChatEvent;
@@ -101,6 +101,37 @@ describe('mobile command receipts', () => {
     await Promise.resolve(); expect(run).toHaveBeenCalledTimes(1);
     finish({ delivery: 'queued' });
     expect(await first).toEqual(await second);
+  });
+  it.each([true, false])('keeps an overdue command queryable until it settles (success %s)', async (success) => {
+    vi.useFakeTimers();
+    try {
+      const service = new MobileCommandService(Date.now, 1);
+      const cmd = command(service);
+      let finish!: () => void;
+      const run = vi.fn(() => new Promise<string>((resolve, reject) => {
+        finish = () => success ? resolve('private result') : reject(new Error('handler failure'));
+      }));
+      const first = service.execute('peer', cmd, run);
+      expect(service.lookup('other', cmd.epoch, cmd.commandId).statusCode).toBe(404);
+      await vi.advanceTimersByTimeAsync(MOBILE_COMMAND_WAIT_MS);
+      expect(await first).toMatchObject({ statusCode: 202, body: { status: 'pending' } });
+      expect(await service.execute('peer', cmd, run)).toEqual(await first);
+      expect(service.lookup('peer', cmd.epoch, cmd.commandId)).toEqual(await first);
+      expect((await service.execute('peer', { ...cmd, text: 'different' }, run)).statusCode).toBe(409);
+      expect((await service.execute('peer', { ...cmd, commandId: 'other' }, run)).statusCode).toBe(429);
+      finish();
+      await vi.advanceTimersByTimeAsync(0);
+      const final = await service.execute('peer', cmd, run);
+      expect(final.body.status).toBe(success ? 'completed' : 'failed');
+      expect(service.lookup('peer', cmd.epoch, cmd.commandId).body).toEqual({
+        version: 1, commandId: cmd.commandId, epoch: cmd.epoch, status: final.body.status,
+      });
+      await vi.advanceTimersByTimeAsync(MOBILE_COMMAND_TTL_MS + 1);
+      expect(service.lookup('peer', cmd.epoch, cmd.commandId).statusCode).toBe(404);
+      service.reset();
+      expect(service.lookup('peer', cmd.epoch, cmd.commandId).statusCode).toBe(409);
+      expect(run).toHaveBeenCalledOnce();
+    } finally { vi.useRealTimers(); }
   });
   it('rejects ID reuse with different content but scopes IDs to a peer', async () => {
     const service = new MobileCommandService(); const run = vi.fn().mockResolvedValue({});

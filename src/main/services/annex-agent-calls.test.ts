@@ -232,6 +232,14 @@ describe('only computers in the network (D238)', () => {
 });
 
 describe('sending a call to another machine', () => {
+  it('reports a lost direct mutation reply as unconfirmed without sending the call twice', async () => {
+    const post = vi.spyOn(transport, 'post').mockRejectedValueOnce(new Error('reply timed out'));
+    const result = await forwardAgentCall('here', `there@${OTHER}`, 'Far agent', 'clear_agent', {});
+    expect(post).toHaveBeenCalledTimes(1);
+    expect(result.isError).toBe(true);
+    expect(JSON.parse(textOf(result))).toMatchObject({ status: 'indeterminate', callId: post.mock.calls[0][2].callId });
+  });
+
   it.each(['Dispatcher', 'Rosie'])('serializes physical Dispatcher sender roles for chat named %s without expanding local endpoint eligibility', async (chatName) => {
     stop();
     const nameOfLocalSender = vi.fn((id: string) => id === 'dispatcher-work' ? 'Dispatcher controller' : id === 'dispatcher-chat' ? chatName : undefined);

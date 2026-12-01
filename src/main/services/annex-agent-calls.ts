@@ -344,7 +344,11 @@ async function send(machine: string, body: AgentCallBody, machineName: string): 
     return text(typeof message === 'string' ? message : `${machineName} didn't take the call.`, true);
   } catch (err) {
     appLog('core:annex', 'warn', 'An agent call to another machine failed', { meta: { tool: body.tool, error: err instanceof Error ? err.message : String(err) } });
-    return text(`Couldn't reach ${machineName}. Try again in a moment.`, true);
+    if (READ_TOOLS.has(body.tool)) return text(`No reply to the read from ${machineName}. Try again when the connection is available.`, true);
+    return text(JSON.stringify({
+      status: 'indeterminate', callId: body.callId,
+      message: `No receipt arrived from ${machineName}. The operation may have taken effect. Check the target before issuing another call.`,
+    }), true);
   }
 }
 
