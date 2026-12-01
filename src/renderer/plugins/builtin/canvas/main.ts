@@ -123,7 +123,7 @@ export function getProjectCanvasStore(projectId: string | null): ReturnType<type
   }
   let store = projectCanvasStores.get(projectId);
   if (!store) {
-    store = createCanvasStore();
+    store = createCanvasStore(projectId);
     projectCanvasStores.set(projectId, store);
   }
   return store;
