@@ -3371,10 +3371,10 @@ async function handleHumanHelperSettingsRoute(ctx: AnnexRouteContext, match: Reg
   ctx.res.setHeader('Cache-Control', 'no-store');
   if (ctx.requireMtls()) { ctx.req.resume(); return; }
   const principal = ctx.principal, server = tlsServer, generation = serverGeneration;
-  const pairing = () => { const peer = findPairedPeer(principal.fingerprint); return JSON.stringify([peer?.pairingId, peer?.tlsCertificateFingerprint, peer?.role]); };
-  const originalPairing = pairing(), owner = JSON.stringify([principal.fingerprint, principal.pin, principal.role, originalPairing, generation]);
+  const pairing = humanPairings.capture(principal.fingerprint);
+  const owner = JSON.stringify([principal.fingerprint, principal.pin, principal.role, pairing.key, generation]);
   const current = () => {
-    if (!server || server !== tlsServer || generation !== serverGeneration || pairing() !== originalPairing || !stillAuthorized(principal, authorizerDeps)) throw new HelperSettingsError('helper_settings_authorization_revoked');
+    if (!server || server !== tlsServer || generation !== serverGeneration || !pairing.current() || !stillAuthorized(principal, authorizerDeps)) throw new HelperSettingsError('helper_settings_authorization_revoked');
   };
   try {
     current(); const { annexHelperSettings } = await import('./annex-helper-settings-host');
