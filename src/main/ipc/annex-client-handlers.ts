@@ -778,4 +778,28 @@ export function registerAnnexClientHandlers(): void {
   ipcMain.handle(IPC.ANNEX_CLIENT.TERMINAL_DROP_STATUS, (event, host: string, operation: string) =>
     annexClient.terminalDropStatus(terminalDropWindow(event, host), host, operation));
 
+  const fileWatchWindows = new WeakSet<Electron.WebContents>();
+  const fileWatchWindow = (event: Electron.IpcMainInvokeEvent) => {
+    const frame = event.senderFrame, window = BrowserWindow.fromWebContents(event.sender);
+    if (!window || window.isDestroyed() || !frame || frame !== event.sender.mainFrame) throw new Error('watch_human_window_required');
+    const sender = event.sender, id = sender.id;
+    if (!fileWatchWindows.has(sender)) {
+      fileWatchWindows.add(sender);
+      const retire = () => annexClient.retireRemoteFileWatchWindow(id);
+      sender.once('destroyed', retire); sender.on('did-start-navigation', retire);
+    }
+    return { id, current: () => !sender.isDestroyed() && !window.isDestroyed() && BrowserWindow.fromWebContents(sender) === window && sender.mainFrame === frame };
+  };
+  ipcMain.handle(IPC.ANNEX_CLIENT.FILE_WATCH_START, (event, host: string, watch: string, intent: unknown) => {
+    const window = fileWatchWindow(event);
+    stringArg({ minLength: 1, maxLength: 256 })(host, 'host'); stringArg({ minLength: 1, maxLength: 128 })(watch, 'watch');
+    return annexClient.startRemoteFileWatch(window.id, host, watch, intent, update => {
+      if (window.current()) event.sender.send(IPC.ANNEX_CLIENT.FILE_WATCH_EVENT, update);
+    }, window.current);
+  });
+  ipcMain.handle(IPC.ANNEX_CLIENT.FILE_WATCH_STOP, (event, watch: string) => {
+    const window = fileWatchWindow(event); stringArg({ minLength: 1, maxLength: 128 })(watch, 'watch');
+    annexClient.stopRemoteFileWatch(window.id, watch);
+  });
+
 }

@@ -64,6 +64,8 @@ export class RemoteFileWatches {
   private lookup(owner: string, window: string, ticket: RemoteFileWatchTicket, closed = false) {
     const r = this.entries.get(ticket.watch);
     if (!r || r.owner !== owner || r.window !== window || r.token !== ticket.token || r.generation !== ticket.generation) return fail('watch_unavailable');
+    // Even a minimal terminal disposition is private to the original live stream/owner.
+    try { r.target.current(); } catch { this.close(r, 'watch_authorization_revoked'); return fail('watch_authorization_revoked'); }
     if (!r.retired || !closed) this.current(r); return r;
   }
   async start(owner: string, window: string, intent: RemoteFileWatchIntent, target: RemoteWatchTarget): Promise<RemoteFileWatchTicket> {

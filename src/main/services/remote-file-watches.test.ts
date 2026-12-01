@@ -71,3 +71,36 @@ it('finishes a poll at its bounded deadline and renews observation without repla
   await vi.advanceTimersByTimeAsync(LIMIT.pollMs);
   expect(await waiting).toMatchObject({ state: 'active', sequence: 0, events: [] }); expect(close).not.toHaveBeenCalled();
 });
+
+it('repeated and concurrent disposal never closes another watch, and terminal lookup still requires original current authority', async () => {
+  const first = await start(), second = await start();
+  await Promise.all([Promise.resolve().then(() => service.stop('original-pair', 'original-window', first)), Promise.resolve().then(() => service.stop('original-pair', 'original-window', first))]);
+  expect(close).toHaveBeenCalledTimes(1);
+  expect(await poll(first)).toMatchObject({ state: 'closed', events: [] });
+  expect(() => service.stop('other-pair', 'original-window', second)).toThrow('watch_unavailable');
+  expect(close).toHaveBeenCalledTimes(1); live = false; devicesChanged(); expect(close).toHaveBeenCalledTimes(2);
+  await expect(poll(first)).rejects.toThrow('watch_authorization_revoked');
+  expect(() => service.stop('original-pair', 'original-window', first)).toThrow('watch_authorization_revoked');
+});
+it('enforces sixteen watches per pairing across windows without evicting another live lease', async () => {
+  for (let i = 0; i < LIMIT.perPair; i++) await service.start('original-pair', `window-${i}`, intent, target);
+  await expect(service.start('original-pair', 'new-window', intent, target)).rejects.toThrow('watch_busy'); expect(close).not.toHaveBeenCalled();
+});
+it('enforces sixty-four native watches across pairings without evicting a live lease', async () => {
+  for (let i = 0; i < LIMIT.host; i++) await service.start(`pair-${i}`, 'window', intent, target);
+  await expect(service.start('new-pair', 'window', intent, target)).rejects.toThrow('watch_busy'); expect(close).not.toHaveBeenCalled();
+});
+it('keeps replies within both event and encoded byte limits, preserving the remaining original-owner sequence', async () => {
+  const ticket = await start(); sink.events(Array.from({ length: 200 }, (_, i) => ({ type: 'modified', path: 'x'.repeat(4000) + i })));
+  const first = await poll(ticket); expect(first.state).toBe('active'); expect(first.events.length).toBeGreaterThan(0); expect(first.events.length).toBeLessThan(LIMIT.events);
+  expect(Buffer.byteLength(JSON.stringify(first))).toBeLessThanOrEqual(LIMIT.responseBytes);
+  const second = await poll(ticket, first.sequence); expect(second.sequence).toBeGreaterThan(first.sequence); expect(Buffer.byteLength(JSON.stringify(second))).toBeLessThanOrEqual(LIMIT.responseBytes);
+  expect(new Set([...first.events, ...second.events].map(event => event.path)).size).toBe(first.events.length + second.events.length);
+});
+it('forgets closed credentials after bounded tombstone expiry and accepts a distinct fresh lease without native replay', async () => {
+  vi.useFakeTimers(); const ticket = await start(); service.stop('original-pair', 'original-window', ticket);
+  expect(await poll(ticket)).toMatchObject({ state: 'closed', events: [] }); expect(close).toHaveBeenCalledTimes(1);
+  await vi.advanceTimersByTimeAsync(LIMIT.leaseMs); await expect(poll(ticket)).rejects.toThrow('watch_unavailable');
+  expect(() => service.stop('original-pair', 'original-window', ticket)).toThrow('watch_unavailable');
+  const next = await start(); expect(next.watch).not.toBe(ticket.watch); expect(target.open).toHaveBeenCalledTimes(2); expect(close).toHaveBeenCalledTimes(1);
+});

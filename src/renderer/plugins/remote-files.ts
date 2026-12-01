@@ -1,3 +1,4 @@
+import { attachRemoteWatch, remoteWatchCapability } from './remote-file-watch';
 import { useSyncExternalStore } from 'react';
 export { isRemoteProjectId, parseNamespacedId } from '../stores/remoteProjectStore';
 import { useAgentStore } from '../stores/agentStore';
@@ -32,7 +33,7 @@ const encoded = (bytes: Uint8Array) => {
 };
 
 /** All paths stay on the selected host, including selected worktree roots. */
-export function remoteFiles(satelliteId: string, projectId: string, root?: string, agentId?: string): Omit<FilesAPI, 'dataDir'> {
+export function remoteFiles(satelliteId: string, projectId: string, root?: string, agentId?: string, watchPermission?: () => void): Omit<FilesAPI, 'dataDir'> {
   const displayRoot = root ?? '__remote__';
   const hostRoot = root === '__remote__' ? undefined : root;
   const hostPath = (value?: string) => value?.startsWith(`${displayRoot}/`) ? value.slice(displayRoot.length + 1) : value;
@@ -158,8 +159,9 @@ export function remoteFiles(satelliteId: string, projectId: string, root?: strin
     search: (query, options) => request({ op: 'search', query, options }),
     showInFolder: async () => { throw new Error('not_supported'); },
     forRoot: () => { throw new Error('not_supported'); },
-    watch: () => ({ dispose() {} }),
+    watch: (glob, callback) => watch.watch(glob, callback),
   };
+  const watch = attachRemoteWatch(api, satelliteId, { projectId, ...(hostRoot !== undefined && { root: hostRoot }), ...(agentId && { agentId }) }, displayRoot, watchPermission);
   Object.defineProperty(api, SAVE_REVIEW, { value: capability, enumerable: true });
   return api;
 }
@@ -171,4 +173,9 @@ export function useSelectedRemoteFileScope(projectId: string | undefined) {
   return projectId && agent?.projectId === projectId && projectScopeId !== projectId
     ? { cwd: agent.worktreePath ?? '__remote__', agentId: agent.id, isWorktree: !!agent.worktreePath }
     : null;
+}
+
+/** Scope rebinding retains the captured plugin permission closure. */
+export function rebindRemoteFiles(original: object, satelliteId: string, projectId: string, root?: string, agentId?: string) {
+  return remoteFiles(satelliteId, projectId, root, agentId, remoteWatchCapability(original)?.permission);
 }

@@ -176,7 +176,9 @@ export function createFilesAPI(ctx: PluginContext, manifest?: PluginManifest): F
     const parsed = parseNamespacedId(ctx.projectId);
     if (!parsed) throw new Error('Invalid remote project ID');
     const { satelliteId, agentId: origProjectId } = parsed;
-    return { dataDir: computeDataDir(ctx.pluginId, ctx.projectId), ...remoteFiles(satelliteId, origProjectId, projectPath) };
+    return { dataDir: computeDataDir(ctx.pluginId, ctx.projectId), ...remoteFiles(satelliteId, origProjectId, projectPath, undefined, () => {
+      if (!hasPermission(manifest, 'files.watch')) throw new Error(`Plugin '${ctx.pluginId}' requires 'files.watch' permission to use api.files.watch()`);
+    }) };
   }
 
   return {
