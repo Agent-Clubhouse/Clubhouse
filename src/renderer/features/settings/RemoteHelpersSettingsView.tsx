@@ -42,6 +42,7 @@ export function RemoteHelpersSettingsView({ host, label, onDirty }: { host: stri
       intent = { ...admission, change }; pendingByHost.set(host, intent); pendingRef.current = intent;
       const result = await window.clubhouse.annexClient.helperSettingsSubmit(host, intent);
       if (result.operation !== intent.operation || !['completed', 'rejected'].includes(result.state)) throw new Error('Host outcome is unconfirmed.');
+      if (pendingByHost.get(host)?.operation !== intent.operation) return;
       pendingByHost.delete(host); pendingRef.current = undefined;
       if (live.current) { setPending(undefined); await load(); if (result.state === 'rejected') setError(`The host refused the change: ${result.error}. Your draft was kept.`); }
     } catch (err) {
@@ -52,17 +53,17 @@ export function RemoteHelpersSettingsView({ host, label, onDirty }: { host: stri
     if (!pending) return;
     try {
       const result = await window.clubhouse.annexClient.helperSettingsOutcome(host, pending.operation);
-      if (!live.current || pendingRef.current?.operation !== pending.operation) return;
+      if (!live.current || pendingRef.current?.operation !== pending.operation || pendingByHost.get(host)?.operation !== pending.operation) return;
       if (result.operation !== pending.operation || !['completed', 'rejected'].includes(result.state)) { setError('The original change is still pending.'); return; }
       pendingByHost.delete(host); pendingRef.current = undefined; setPending(undefined); await load();
       setError(result.state === 'completed' ? 'The host completed the original change.' : `The host refused the original change: ${result.error}.`);
-    } catch { if (live.current && pendingRef.current?.operation === pending.operation) setError('The original outcome remains unknown. No change was resubmitted.'); }
+    } catch { if (live.current && pendingRef.current?.operation === pending.operation && pendingByHost.get(host)?.operation === pending.operation) setError('The original outcome remains unknown. No change was resubmitted.'); }
   };
   const readReview = async () => {
     if (!pending) return;
     try {
       const value = checked(await window.clubhouse.annexClient.helperSettings(host));
-      if (live.current && pendingRef.current?.operation === pending.operation) setReview({ operation: pending.operation, settings: value });
+      if (live.current && pendingRef.current?.operation === pending.operation && pendingByHost.get(host)?.operation === pending.operation) setReview({ operation: pending.operation, settings: value });
     } catch { if (live.current) setError('Current host state is unavailable. The original outcome remains unknown.'); }
   };
   const locked = !settings || busy || !!pending;
@@ -80,7 +81,7 @@ export function RemoteHelpersSettingsView({ host, label, onDirty }: { host: stri
       <p>Fresh settings on {label}. The original outcome remains unknown.</p>
       <p>Default template: {review.settings.templates.find(t => t.id === review.settings.defaultTemplate)?.name ?? review.settings.defaultTemplate}; template choice: {review.settings.templateChoice ? 'On' : 'Off'}; helper cap: {review.settings.globalHelperCap}.</p>
       <Button onClick={() => {
-        if (pendingRef.current?.operation !== review.operation) { setReview(undefined); return; }
+        if (pendingRef.current?.operation !== review.operation || pendingByHost.get(host)?.operation !== review.operation) { setReview(undefined); return; }
         pendingByHost.delete(host); pendingRef.current = undefined; setPending(undefined); setSettings(review.settings); setReview(undefined);
         setError('Current host state loaded. The old outcome stays unknown; a new click starts a separate change.');
       }}>Use this host review for a new helper change</Button><Button onClick={() => setReview(undefined)}>Keep original outcome unresolved</Button>
