@@ -9,7 +9,7 @@ vi.mock('./agent-config', () => ({
   deleteCommitAndPush: vi.fn(async () => { calls.push('delete:commit-push'); return { ok: true, message: 'Committed and pushed' }; }),
   deleteWithCleanupBranch: vi.fn(async () => { calls.push('delete:cleanup-branch'); return { ok: true, message: 'Cleanup branch pushed' }; }),
   deleteSaveAsPatch: vi.fn(async () => { calls.push('delete:save-patch'); return { ok: true, message: 'Patch saved' }; }),
-  deleteForce: vi.fn(async () => { calls.push('delete:force'); return { ok: true, message: 'Force deleted' }; }),
+  deleteForce: vi.fn(async () => { calls.push('delete:force'); return { ok: true, message: 'Deleted the agent and its worktree' }; }),
   deleteUnregister: vi.fn(async () => { calls.push('delete:unregister'); return { ok: true, message: 'Removed from agents list (files left on disk)' }; }),
 }));
 vi.mock('./agent-system', () => ({
@@ -80,7 +80,7 @@ beforeEach(() => {
 describe('deleteAgent (#3182)', () => {
   it('deletes an agent with no helpers in the chosen mode, under its lock', async () => {
     const result = await deleteAgent(PROJECT, 'orch', { mode: 'force' });
-    expect(result).toEqual({ ok: true, message: 'Force deleted', deleted: true });
+    expect(result).toEqual({ ok: true, message: 'Deleted the agent and its worktree', deleted: true });
     expect(calls).toEqual(['lock:orch', 'delete:force']);
     expect(settleHelpers).not.toHaveBeenCalled();
   });
@@ -99,7 +99,7 @@ describe('deleteAgent (#3182)', () => {
     vi.mocked(isAgentRunning).mockReturnValue(true);
     const result = await deleteAgent(PROJECT, 'orch', { mode: 'force', helpers: 'dispose' });
     expect(result).toEqual({
-      ok: true, message: 'Force deleted', deleted: true,
+      ok: true, message: 'Deleted the agent and its worktree', deleted: true,
       helpers: { ok: true, message: 'Deleted 2 helper(s)', helperIds: ['h1', 'h2'] },
     });
     expect(listHelpersEverywhere).toHaveBeenCalledWith(PROJECT, 'orch', { recursive: true });

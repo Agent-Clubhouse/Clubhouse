@@ -1,9 +1,10 @@
+import { parseRemoteAppSettingsPatch } from '../../shared/remote-app-settings';
 import { requestRemoteReorder } from '../services/remote-reorder-commands';
 import { requestRemoteShell } from '../services/remote-shell-commands';
 /**
  * IPC handlers for the Annex V2 client (controller side).
  */
-import { ipcMain } from 'electron';
+import { ipcMain, BrowserWindow } from 'electron';
 import { IPC } from '../../shared/ipc-channels';
 import * as annexClient from '../services/annex-client';
 import * as annexServer from '../services/annex-server';
@@ -32,6 +33,18 @@ export function registerAnnexClientHandlers(): void {
     if (!['add', 'preview', 'close', 'settings', 'update', 'defaults', 'save-defaults', 'reset-preview', 'reset', 'imports', 'cancel-import'].includes(operation)) throw new Error('Unknown project operation');
     return annexClient.requestProjectManagement(machine, operation as import('../../shared/remote-project-management').ProjectManagementOperation, input as Record<string, unknown>);
   }));
+  ipcMain.handle(IPC.ANNEX_CLIENT.GET_APP_SETTINGS, withValidatedArgs([stringArg()], (_event, fingerprint) => annexClient.requestAppSettings(fingerprint)));
+  ipcMain.handle(IPC.ANNEX_CLIENT.PATCH_APP_SETTINGS, withValidatedArgs([stringArg(), objectArg()], async (event, fingerprint, input) => {
+    if (!BrowserWindow.fromWebContents(event.sender) || !event.senderFrame || event.senderFrame !== event.sender.mainFrame) throw new Error('App settings require a local Clubhouse window.');
+    const patch = parseRemoteAppSettingsPatch(input);
+    if (!patch) throw new Error('Invalid app settings patch.');
+    const controller = new AbortController();
+    const retired = () => controller.abort();
+    event.sender.once('destroyed', retired);
+    try { return await annexClient.requestAppSettings(fingerprint, patch, controller.signal); }
+    finally { event.sender.off('destroyed', retired); }
+  }));
+
   // A saved loopback address on a port Annex listens on now reaches this machine (#3608).
   annexClient.setOwnListenerPortsProvider(annexServer.liveListenerPorts);
   ipcMain.handle(IPC.ANNEX_CLIENT.GET_SATELLITES, () => {

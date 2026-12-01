@@ -5,11 +5,12 @@ import { requestRemoteShell } from '../services/remote-shell-commands';
  * Tests for annex-client IPC handlers — verifies all channels are registered
  * and delegate to the correct annex-client service methods.
  */
+import { EventEmitter } from 'events';
 import { describe, it, expect, beforeEach, vi } from 'vitest';
 
 vi.mock('electron', () => ({
   ipcMain: { handle: vi.fn() },
-  BrowserWindow: { getAllWindows: vi.fn(() => []) },
+  BrowserWindow: { getAllWindows: vi.fn(() => []), fromWebContents: vi.fn() },
 }));
 
 vi.mock('../services/remote-shell-commands', () => ({ requestRemoteShell: vi.fn(async () => ({})) }));
@@ -22,6 +23,7 @@ vi.mock('../services/annex-peers', () => ({
 vi.mock('../util/ipc-broadcast', () => ({ broadcastToAllWindows: vi.fn() }));
 
 vi.mock('../services/annex-client', () => ({
+  requestAppSettings: vi.fn(async () => ({})),
   requestAgentSettings: vi.fn(async () => ({ status: 'offline' })),
   requestDispatcherDetails: vi.fn(async () => ({ status: 'offline' })),
   requestControllerChatPage: vi.fn(async () => ({ status: 'offline' })),
@@ -61,6 +63,7 @@ vi.mock('../services/annex-client', () => ({
 
 import { ipcMain } from 'electron';
 import { IPC } from '../../shared/ipc-channels';
+import { BrowserWindow } from 'electron';
 import { registerAnnexClientHandlers } from './annex-client-handlers';
 import * as annexClient from '../services/annex-client';
 import * as annexServer from '../services/annex-server';
@@ -81,6 +84,31 @@ describe('annex-client-handlers', () => {
     const annexClient = await import('../services/annex-client');
     const annexServer = await import('../services/annex-server');
     expect(annexClient.setOwnListenerPortsProvider).toHaveBeenCalledWith(annexServer.liveListenerPorts);
+  });
+
+  it('rejects a settings write outside an existing main-frame app window', async () => {
+    await expect(handlers.get(IPC.ANNEX_CLIENT.PATCH_APP_SETTINGS)!({ sender: {}, senderFrame: {} }, 'host', {
+      version: 1, expectedRevision: 'a'.repeat(64), richChatContent: false,
+    })).rejects.toThrow('local Clubhouse window');
+    expect(annexClient.requestAppSettings).not.toHaveBeenCalled();
+  });
+
+  it('captures the chosen host and retires its request when the human window closes', async () => {
+    vi.mocked(BrowserWindow.fromWebContents).mockReturnValue({} as never);
+    const frame = {};
+    const sender = Object.assign(new EventEmitter(), { mainFrame: frame });
+    let finish!: () => void;
+    vi.mocked(annexClient.requestAppSettings).mockImplementationOnce(async (_host, _patch, signal) => {
+      expect(signal?.aborted).toBe(false);
+      await new Promise<void>((resolve) => { finish = resolve; });
+      expect(signal?.aborted).toBe(true);
+      return {} as never;
+    });
+    const patch = { version: 1, expectedRevision: 'a'.repeat(64), richChatContent: false };
+    const pending = handlers.get(IPC.ANNEX_CLIENT.PATCH_APP_SETTINGS)!({ sender, senderFrame: frame }, 'chosen-host', patch);
+    expect(annexClient.requestAppSettings).toHaveBeenCalledWith('chosen-host', patch, expect.any(AbortSignal));
+    sender.emit('destroyed'); finish(); await pending;
+    expect(sender.listenerCount('destroyed')).toBe(0);
   });
 
   it('registers all expected IPC handlers', () => {

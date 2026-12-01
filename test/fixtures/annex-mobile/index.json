@@ -98,6 +98,7 @@
     "queued-bursts.json",
     "replay.json",
     "rest-catalog.json",
+    "reviewed-grant-answers.json",
     "sender-identity.json",
     "snapshot-app-update-approval.json",
     "snapshot-dispatcher.json",
