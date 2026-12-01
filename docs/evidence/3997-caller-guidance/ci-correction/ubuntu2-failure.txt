@@ -1,0 +1,20 @@
+Unit + Component Tests (ubuntu-latest, 2/2)	UNKNOWN STEP	2026-12-01T15:43:53.2627520Z  FAIL   main  src/main/services/clubhouse-mcp/dispatcher-text.test.ts > all of the Dispatcher's built-in text > names only tools the agent it is for is offered
+Unit + Component Tests (ubuntu-latest, 2/2)	UNKNOWN STEP	2026-12-01T15:43:53.2632091Z AssertionError: instructions names call_wire_tool: expected false to be true // Object.is equality
+Unit + Component Tests (ubuntu-latest, 2/2)	UNKNOWN STEP	2026-12-01T15:43:53.2632464Z
+Unit + Component Tests (ubuntu-latest, 2/2)	UNKNOWN STEP	2026-12-01T15:43:53.2632574Z - Expected
+Unit + Component Tests (ubuntu-latest, 2/2)	UNKNOWN STEP	2026-12-01T15:43:53.2632785Z + Received
+Unit + Component Tests (ubuntu-latest, 2/2)	UNKNOWN STEP	2026-12-01T15:43:53.2632893Z
+Unit + Component Tests (ubuntu-latest, 2/2)	UNKNOWN STEP	2026-12-01T15:43:53.2632991Z - true
+Unit + Component Tests (ubuntu-latest, 2/2)	UNKNOWN STEP	2026-12-01T15:43:53.2633255Z + false
+Unit + Component Tests (ubuntu-latest, 2/2)	UNKNOWN STEP	2026-12-01T15:43:53.2633375Z
+Unit + Component Tests (ubuntu-latest, 2/2)	UNKNOWN STEP	2026-12-01T15:43:53.2633800Z  ❯ check src/main/services/clubhouse-mcp/dispatcher-text.test.ts:158:61
+Unit + Component Tests (ubuntu-latest, 2/2)	UNKNOWN STEP	2026-12-01T15:43:53.2680298Z     156|         // Arguments and values that look like tool names.
+Unit + Component Tests (ubuntu-latest, 2/2)	UNKNOWN STEP	2026-12-01T15:43:53.2681029Z     157|         if (['contact_when', 'needs_user', 'check_in', 'update_my_card…
+Unit + Component Tests (ubuntu-latest, 2/2)	UNKNOWN STEP	2026-12-01T15:43:53.2682269Z     158|         expect(known(role, name), `${label} names ${name}`).toBe(true);
+Unit + Component Tests (ubuntu-latest, 2/2)	UNKNOWN STEP	2026-12-01T15:43:53.2683289Z        |                                                             ^
+Unit + Component Tests (ubuntu-latest, 2/2)	UNKNOWN STEP	2026-12-01T15:43:53.2683699Z     159|       }
+Unit + Component Tests (ubuntu-latest, 2/2)	UNKNOWN STEP	2026-12-01T15:43:53.2684036Z     160|     };
+Unit + Component Tests (ubuntu-latest, 2/2)	UNKNOWN STEP	2026-12-01T15:43:53.2684706Z  ❯ src/main/services/clubhouse-mcp/dispatcher-text.test.ts:162:5
+Unit + Component Tests (ubuntu-latest, 2/2)	UNKNOWN STEP	2026-12-01T15:43:53.2685111Z
+Unit + Component Tests (ubuntu-latest, 2/2)	UNKNOWN STEP	2026-12-01T15:43:53.2685374Z ⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯[1/1]⎯
+Unit + Component Tests (ubuntu-latest, 2/2)	UNKNOWN STEP	2026-12-01T15:43:53.2685603Z
