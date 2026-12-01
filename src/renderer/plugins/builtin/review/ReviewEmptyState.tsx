@@ -1,6 +1,6 @@
 import React from 'react';
 import type { AgentInfo, PluginAgentDetailedStatus } from '../../../../shared/plugin-types';
-import { Button, Toggle, useAnnexClientStore, parseNamespacedId, isRemoteAgentId, StatusDot } from './host';
+import { Button, Toggle, useAnnexClientStore, parseNamespacedId, isRemoteAgentId, StatusDot, satelliteName } from './host';
 import { ReviewAvatar, Svg, Icon } from './reviewUi';
 import { agentCount, describeAgents, reviewDot, statusWord, type EmptyCause } from './reviewModel';
 
@@ -33,8 +33,8 @@ function useRemoteWhere(agents: AgentInfo[]): string {
   const hosts = new Set(agents.filter((a) => isRemoteAgentId(a.id)).map((a) => parseNamespacedId(a.id)?.satelliteId));
   if (hosts.size === 1) {
     const [id] = hosts;
-    const alias = satellites.find((s) => s.id === id)?.alias;
-    return alias ? `on ${alias}` : 'on another computer';
+    const name = satelliteName(satellites.find((s) => s.id === id));
+    return name ? `on ${name}` : 'on another computer';
   }
   return `on ${hosts.size} other computers`;
 }

@@ -5,6 +5,7 @@
  */
 import { useMemo, useCallback } from 'react';
 import { useAnnexClientStore } from '../../stores/annexClientStore';
+import { satelliteName as computerNameOf } from '../../hooks/useSatelliteName';
 import {
   useRemoteProjectStore,
   type RemoteProject,
@@ -306,7 +307,9 @@ export function SatelliteDashboard({ activeHostId }: SatelliteDashboardProps) {
   const navigateToAgent = useNavigateToRemoteAgent();
 
   const satellite = satellites.find((s) => s.id === activeHostId);
-  const satelliteName = satellite?.alias || 'Other computer';
+  // The computer's own name when it's known (#2766), else a generic title.
+  const computerName = computerNameOf(satellite);
+  const satelliteName = computerName ?? 'Other computer';
   const colorHex = getAgentColorHex(satellite?.color);
 
   // Find projects for this satellite — applySatelliteSnapshot keys by satelliteId (= satellite.id)
@@ -353,12 +356,15 @@ export function SatelliteDashboard({ activeHostId }: SatelliteDashboardProps) {
               </svg>
             )}
           </div>
-          <div>
-            <div className="flex items-center gap-2">
-              <h1 className="text-2xl font-bold text-ctp-text">{satelliteName}</h1>
-              <span className="text-xs font-medium text-ctp-peach bg-ctp-peach/10 px-2 py-0.5 rounded-full">
-                Other computer
-              </span>
+          <div className="min-w-0">
+            <div className="flex items-center gap-2 min-w-0">
+              <h1 className="text-2xl font-bold text-ctp-text truncate" title={computerName ?? undefined}>{satelliteName}</h1>
+              {/* The title says Other computer when there's no name, so the badge only joins a named title. */}
+              {computerName && (
+                <span className="text-xs font-medium text-ctp-peach bg-ctp-peach/10 px-2 py-0.5 rounded-full flex-shrink-0" data-testid="satellite-dashboard-badge">
+                  Other computer
+                </span>
+              )}
             </div>
             <div className="flex items-center gap-2 mt-0.5">
               <span className={`w-1.5 h-1.5 rounded-full ${satellite?.state === 'connected' ? 'bg-ctp-success' : 'bg-ctp-subtext0'}`} />
@@ -406,12 +412,12 @@ export function SatelliteDashboard({ activeHostId }: SatelliteDashboardProps) {
           />
         ) : satellite?.snapshotUnavailable ? (
           <EmptyState
-            title="Can't load that computer yet"
+            title={`Can't load ${computerName ?? 'that computer'} yet`}
             description="Retrying. Its projects will show here when it answers."
           />
         ) : (
           <EmptyState
-            title="No projects on that computer"
+            title={`No projects on ${computerName ?? 'that computer'}`}
             description="Open a project in Clubhouse on that computer to see it here."
           />
         ))}

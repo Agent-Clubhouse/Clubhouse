@@ -15,6 +15,7 @@ export { AgentAvatar } from '../../../features/agents/AgentAvatar';
 export { useAgentStore } from '../../../stores/agentStore';
 export { useProjectStore } from '../../../stores/projectStore';
 export { useAnnexClientStore } from '../../../stores/annexClientStore';
+export { satelliteName } from '../../../hooks/useSatelliteName';
 export { useRemoteProjectStore, isRemoteAgentId, parseNamespacedId } from '../../../stores/remoteProjectStore';
 export { useChromeStore } from '../../../chrome/chromeStore';
 export { useChromeFlagStore } from '../../../chrome/chromeFlag';

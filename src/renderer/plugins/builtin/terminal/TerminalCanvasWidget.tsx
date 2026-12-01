@@ -9,6 +9,7 @@ import type { GitWorktreeEntry } from '../../../../shared/types';
 import type { TerminalIO } from '../../../features/terminal/ShellTerminal';
 import { ShellTerminal } from '../../../features/terminal/ShellTerminal';
 import { useRemoteProject } from '../../../hooks/useRemoteProject';
+import { RemoteComputerBadge } from '../../../features/annex/RemoteComputerBadge';
 import { satellitePtyDataBus, satellitePtyExitBus, useAnnexClientStore } from '../../../stores/annexClientStore';
 import { windowsPtyForHost } from '../../../../shared/annex-pty';
 import { WidgetPicker, PickerBack, projectRows } from '../canvas/WidgetPicker';
@@ -301,7 +302,7 @@ export function TerminalCanvasWidget({ widgetId, api, metadata, onUpdateMetadata
             {activeProject?.name || 'Terminal'}
           </button>
         </Tooltip>
-        {remote.isRemote && <span className="text-xs text-ctp-overlay1 flex-shrink-0">Other computer</span>}
+        {remote.isRemote && <RemoteComputerBadge satelliteId={remote.satelliteId} testId="canvas-terminal-computer" />}
         <span className="flex-1" />
         <span className="flex items-center gap-1.5 px-1.5 text-xs text-ctp-overlay1 flex-shrink-0" data-testid="canvas-terminal-status">
           <span

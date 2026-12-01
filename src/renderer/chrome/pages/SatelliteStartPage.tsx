@@ -1,6 +1,7 @@
 import { useMemo } from 'react';
 import type { Agent } from '../../../shared/types';
 import { useAnnexClientStore } from '../../stores/annexClientStore';
+import { satelliteName } from '../../hooks/useSatelliteName';
 import { useRemoteProjectStore } from '../../stores/remoteProjectStore';
 import { useUIStore } from '../../stores/uiStore';
 import { Button } from '../../components/Button';
@@ -49,7 +50,9 @@ export function SatelliteStartPage({ activeHostId }: { activeHostId: string }) {
   const detailed = useRemoteProjectStore((s) => s.remoteAgentDetailedStatus);
   const icons = useRemoteProjectStore((s) => s.remoteProjectIcons);
   const list = useMemo(() => projects ?? [], [projects]);
-  const name = satellite?.alias || 'Other computer';
+  // The computer's own name when it's known (#2766). Without one, the title is generic and sentences say that computer.
+  const known = satelliteName(satellite);
+  const name = known ?? 'Other computer';
   const connected = satellite?.state === 'connected';
 
   const agentsByProject = useMemo(() => {
@@ -92,8 +95,8 @@ export function SatelliteStartPage({ activeHostId }: { activeHostId: string }) {
           <>
             {!satellite?.catalogIncomplete && <p className="mt-[18px] text-[13px] leading-normal text-ctp-subtext1">
               {connected
-                ? `Nothing is open on ${name} yet. Open a project in Clubhouse on that computer and it shows up here.`
-                : `${name} isn't reachable right now. Its projects show up here when it reconnects.`}
+                ? `Nothing is open on ${known ?? 'that computer'} yet. Open a project in Clubhouse on that computer and it shows up here.`
+                : `${known ?? 'That computer'} isn't reachable right now. Its projects show up here when it reconnects.`}
             </p>}
             <div className="mt-3 flex gap-1.5">
               <Button kind="ghost" onClick={() => { switchHost(null); reportChromeFeature('host_switch'); }} className="focus-ring">
@@ -105,7 +108,7 @@ export function SatelliteStartPage({ activeHostId }: { activeHostId: string }) {
         ) : (
           <>
             <p className="mt-[18px] text-[13px] text-ctp-subtext1">Pick a project to see its agents.</p>
-            <ul aria-label={`Projects on ${name}`} className="mt-1.5 pt-1.5 border-t border-surface-0 flex flex-col">
+            <ul aria-label={`Projects on ${known ?? 'that computer'}`} className="mt-1.5 pt-1.5 border-t border-surface-0 flex flex-col">
               {list.map((p) => (
                 <li key={p.id}>
                   <button

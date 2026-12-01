@@ -73,6 +73,15 @@ describe('SatelliteDashboard', () => {
 
     render(<SatelliteDashboard activeHostId="sat-1" />);
 
+    expect(screen.getByText('No projects on Office Mac')).toBeTruthy();
+  });
+
+  it('says that computer in the empty state when the computer has no name (#2766)', () => {
+    useAnnexClientStore.setState({ satellites: [makeSatellite({ alias: '' })] });
+    useRemoteProjectStore.setState({ satelliteProjects: { 'sat-1': [] } });
+
+    render(<SatelliteDashboard activeHostId="sat-1" />);
+
     expect(screen.getByText('No projects on that computer')).toBeTruthy();
   });
 
@@ -82,7 +91,7 @@ describe('SatelliteDashboard', () => {
     expect(screen.getByText(/Connected/)).toBeTruthy();
     expect(screen.getByText('Project catalog is incomplete')).toBeTruthy();
     expect(screen.getByText('Waiting for a fresh project snapshot.')).toBeTruthy();
-    expect(screen.queryByText('No projects on that computer')).toBeNull();
+    expect(screen.queryByText(/No projects on/)).toBeNull();
     expect(screen.queryByText(/Retrying/)).toBeNull();
   });
 
@@ -100,8 +109,8 @@ describe('SatelliteDashboard', () => {
 
     render(<SatelliteDashboard activeHostId="sat-1" />);
 
-    expect(screen.getByText("Can't load that computer yet")).toBeTruthy();
-    expect(screen.queryByText('No projects on that computer')).toBeNull();
+    expect(screen.getByText("Can't load Office Mac yet")).toBeTruthy();
+    expect(screen.queryByText(/No projects on/)).toBeNull();
   });
 
   it('marks what it shows as possibly out of date while a satellite cannot build a snapshot', () => {
@@ -120,7 +129,7 @@ describe('SatelliteDashboard', () => {
     render(<SatelliteDashboard activeHostId="sat-1" />);
 
     expect(screen.queryByText('This may be out of date. Retrying to load the latest.')).toBeNull();
-    expect(screen.queryByText("Can't load that computer yet")).toBeNull();
+    expect(screen.queryByText(/Can't load/)).toBeNull();
   });
 
   it('renders project cards for satellite projects', () => {
@@ -226,12 +235,21 @@ describe('SatelliteDashboard', () => {
     expect(screen.getByTestId('satellite-agent-row-remote||sat-1||agent-1')).toBeTruthy();
   });
 
-  it('shows Other computer badge in header', () => {
+  it("shows the computer's name with an Other computer badge in the header (#2766)", () => {
     useAnnexClientStore.setState({ satellites: [makeSatellite()] });
 
     render(<SatelliteDashboard activeHostId="sat-1" />);
 
-    expect(screen.getByText('Other computer')).toBeTruthy();
+    expect(screen.getByRole('heading', { level: 1 }).textContent).toBe('Office Mac');
+    expect(screen.getByTestId('satellite-dashboard-badge').textContent).toBe('Other computer');
+  });
+
+  it("uses the snapshot's name when the computer has no alias", () => {
+    useAnnexClientStore.setState({ satellites: [makeSatellite({ alias: '', snapshot: { machine: { fingerprint: 'sat-1', name: 'Mac mini' } } as never })] });
+
+    render(<SatelliteDashboard activeHostId="sat-1" />);
+
+    expect(screen.getByRole('heading', { level: 1 }).textContent).toBe('Mac mini');
   });
 
   it('shows host address in header', () => {
@@ -320,8 +338,10 @@ describe('SatelliteDashboard', () => {
 
     render(<SatelliteDashboard activeHostId="sat-unknown" />);
 
-    // "Other computer" appears as both the header title (fallback) and the badge
-    expect(screen.getAllByText('Other computer').length).toBeGreaterThanOrEqual(1);
+    // The title says Other computer, so it doesn't repeat as a badge.
+    expect(screen.getByRole('heading', { level: 1 }).textContent).toBe('Other computer');
+    expect(screen.getAllByText('Other computer')).toHaveLength(1);
+    expect(screen.queryByTestId('satellite-dashboard-badge')).toBeNull();
   });
 
   it('has the satellite-dashboard test id', () => {

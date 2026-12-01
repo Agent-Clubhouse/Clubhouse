@@ -24,6 +24,7 @@ import { expandZoneWires, diffZoneBindings, classifyZoneAdds, type ExpandedBindi
 import { MCP_BIND_RESTORE, MCP_UNBIND_CANVAS_CLEANUP } from '../../../../shared/mcp-unbind';
 import { useMcpBindingStore, type McpBindingEntry } from '../../../stores/mcpBindingStore';
 import { useAnnexClientStore } from '../../../stores/annexClientStore';
+import { useSatelliteName } from '../../../hooks/useSatelliteName';
 import { useRemoteProjectStore, isRemoteProjectId, parseNamespacedId } from '../../../stores/remoteProjectStore';
 import { useProjectStore } from '../../../stores/projectStore';
 import type { PluginAPI } from '../../../../shared/plugin-types';
@@ -411,6 +412,9 @@ export function CanvasWorkspace({
     if (!parsed) return false;
     return !!satellitePaused[parsed.satelliteId];
   }, [satellitePaused, activeProjectId]);
+  // The paused computer's name when it's known (#2766).
+  const activeSatelliteId = activeProjectId && isRemoteProjectId(activeProjectId) ? parseNamespacedId(activeProjectId)?.satelliteId ?? null : null;
+  const pausedComputerName = useSatelliteName(activeSatelliteId);
 
   const handleWireClick = useCallback((binding: McpBindingEntry, event: React.MouseEvent) => {
     setWirePopover({ binding, x: event.clientX, y: event.clientY });
@@ -817,7 +821,7 @@ export function CanvasWorkspace({
               </svg>
             </div>
             <p className="text-sm text-ctp-subtext0 font-medium">Remote control paused</p>
-            <p className="text-xs text-ctp-overlay0 mt-1">That computer has paused remote control.</p>
+            <p className="text-xs text-ctp-overlay0 mt-1">{pausedComputerName ?? 'That computer'} has paused remote control.</p>
           </div>
         </div>
       )}

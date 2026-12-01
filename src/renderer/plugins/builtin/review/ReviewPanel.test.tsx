@@ -16,6 +16,7 @@ import { browseAction, describeAgents, emptyCause, timeAgo } from './reviewModel
 import { FOCUS_ACTIVE_TERMINAL_EVENT } from './host';
 import { useAgentStore } from '../../../stores/agentStore';
 import { useProjectStore } from '../../../stores/projectStore';
+import { useAnnexClientStore } from '../../../stores/annexClientStore';
 
 function makeAgent(overrides: Partial<AgentInfo> = {}): AgentInfo {
   return { id: 'agent-1', name: 'alpha', kind: 'durable', status: 'running', color: '#ff0000', projectId: 'proj-1', ...overrides };
@@ -320,7 +321,19 @@ describe('MainPanel', () => {
     render(<MainPanel api={api} />);
     expect(screen.getByTestId('review-empty').getAttribute('data-cause')).toBe('filtered');
     expect(screen.getByTestId('review-empty').textContent).toContain('Other computers');
+    expect(screen.getByTestId('review-empty').textContent).toContain('1 on another computer');
     expect(screen.getByTestId('review-empty').textContent).not.toContain('Sleeping');
+  });
+
+  it('names the computer the hidden agents are on when it knows the name (#2766)', () => {
+    useAnnexClientStore.setState({ satellites: [{ id: 'sat1', alias: '', snapshot: { machine: { fingerprint: 'sat1', name: 'Mac mini' } } }] as never });
+    try {
+      const { api } = makeApi([makeAgent({ id: REMOTE('r1'), name: 'far' })], { settings: { 'include-remote': false } });
+      render(<MainPanel api={api} />);
+      expect(screen.getByTestId('review-empty').textContent).toContain('1 on Mac mini');
+    } finally {
+      useAnnexClientStore.setState({ satellites: [] });
+    }
   });
 
   it('shows the last session\'s markdown as text and formatting on the sleeping card (#2092)', async () => {
