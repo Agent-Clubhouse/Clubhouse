@@ -1,3 +1,4 @@
+import type { CheckpointTarget, CheckpointView, CheckpointChange, CheckpointAdmission, CheckpointReceipt } from '../shared/remote-checkpoint-operation';
 import type { AgentSessionResumeResult } from '../shared/agent-session-resume';
 import type { HandoffPolicyChange, HandoffPolicyIntent, HandoffPolicyOutcome, HandoffPolicyView } from '../shared/remote-handoff-policy';
 import type { UpdateRecovery, UpdateRecoveryAction } from '../shared/annex-update-recovery';
@@ -222,6 +223,10 @@ export const annexClient = {
   agentHelperTemplateAdmit: (host: string, change: AgentHelperTemplateChange): Promise<AgentHelperTemplateAdmission> => ipcRenderer.invoke(IPC.ANNEX_CLIENT.AGENT_HELPER_TEMPLATE, host, 'admit', change),
   agentHelperTemplateSubmit: (host: string, target: AgentHelperTemplateTarget, admission: AgentHelperTemplateAdmission): Promise<AgentHelperTemplateReceipt> => ipcRenderer.invoke(IPC.ANNEX_CLIENT.AGENT_HELPER_TEMPLATE, host, 'submit', { target, ...admission }),
   agentHelperTemplateOutcome: (host: string, target: AgentHelperTemplateTarget, operation: string): Promise<AgentHelperTemplateReceipt> => ipcRenderer.invoke(IPC.ANNEX_CLIENT.AGENT_HELPER_TEMPLATE, host, 'status', { target, operation }),
+  checkpointRead: (host: string, target: CheckpointTarget): Promise<CheckpointView> => ipcRenderer.invoke(IPC.ANNEX_CLIENT.CHECKPOINT_OPERATION, host, 'read', target),
+  checkpointReview: (host: string, change: CheckpointChange): Promise<CheckpointAdmission> => ipcRenderer.invoke(IPC.ANNEX_CLIENT.CHECKPOINT_OPERATION, host, 'review', change),
+  checkpointSubmit: (host: string, target: CheckpointTarget, admission: { operation: string; admission: string }): Promise<CheckpointReceipt> => ipcRenderer.invoke(IPC.ANNEX_CLIENT.CHECKPOINT_OPERATION, host, 'submit', { target, operation: admission.operation, admission: admission.admission }),
+  checkpointOutcome: (host: string, target: CheckpointTarget, operation: string): Promise<CheckpointReceipt> => ipcRenderer.invoke(IPC.ANNEX_CLIENT.CHECKPOINT_OPERATION, host, 'status', { target, operation }),
   agentIconRead: (host: string, target: AgentIconTarget): Promise<AgentIconView> => ipcRenderer.invoke(IPC.ANNEX_CLIENT.AGENT_ICON, host, 'read', target),
   agentIconReview: (host: string, change: AgentIconChange): Promise<AgentIconAdmission> => ipcRenderer.invoke(IPC.ANNEX_CLIENT.AGENT_ICON, host, 'review', change),
   agentIconSubmit: (host: string, target: AgentIconTarget, admission: { operation: string; admission: string }): Promise<AgentIconReceipt> => ipcRenderer.invoke(IPC.ANNEX_CLIENT.AGENT_ICON, host, 'submit', { target, operation: admission.operation, admission: admission.admission }),

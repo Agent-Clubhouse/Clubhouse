@@ -1,12 +1,20 @@
 import { describe, it as rawIt, expect, vi, beforeEach, afterEach } from 'vitest';
 import { execFileSync } from 'child_process';
 import * as fs from 'fs';
+import * as fsp from 'fs/promises';
 import * as os from 'os';
 import * as path from 'path';
 import type { ChatEvent } from '../../../shared/chat';
 import { CHAT_CONTRACT_VERSION } from '../../../shared/chat';
 import { CheckpointFixtureLifetime } from '../../../../test/checkpoint-fixture-lifetime';
 import { ownedRegistration } from '../../../../test/dispatcher-work-owner';
+
+const realFs = vi.hoisted(() => ({ rm: undefined as typeof import('fs/promises').rm | undefined }));
+vi.mock('fs/promises', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('fs/promises')>();
+  realFs.rm = actual.rm;
+  return { ...actual, rm: vi.fn(actual.rm) };
+});
 
 const lifetime = vi.hoisted(() => ({ current: undefined as CheckpointFixtureLifetime | undefined }));
 vi.mock('child_process', async (importOriginal) => {
@@ -43,7 +51,7 @@ vi.mock('./index', () => ({
 }));
 vi.mock('../log-service', () => ({ appLog: vi.fn() }));
 
-import { captureBeforePrompt as actualCaptureBeforePrompt, clearCheckpointCaches, getChanges as actualGetChanges, handleChatEventForCheckpoints as actualHandleChatEvent, isRevertRunning as actualIsRevertRunning, listTurns as actualListTurns, revertTurn as actualRevertTurn, undoRevert as actualUndoRevert, whenCheckpointsIdle as actualWhenIdle } from './checkpoint-tracker';
+import { readCheckpointOperation as actualReadCheckpointOperation, applyCheckpointOperation as actualApplyCheckpointOperation, captureBeforePrompt as actualCaptureBeforePrompt, clearCheckpointCaches, getChanges as actualGetChanges, handleChatEventForCheckpoints as actualHandleChatEvent, isRevertRunning as actualIsRevertRunning, listTurns as actualListTurns, revertTurn as actualRevertTurn, undoRevert as actualUndoRevert, whenCheckpointsIdle as actualWhenIdle } from './checkpoint-tracker';
 
 // Every plain async body is captured before Vitest's timeout wrapper abandons it.
 const it = ownedRegistration(rawIt, 1, (promise) => { fixture().observeRaw(promise); });
@@ -57,6 +65,8 @@ function ownOperation<A extends unknown[], R>(operation: (...args: A) => Promise
     return owner.observeDirect(operation.apply(this, args));
   };
 }
+const readCheckpointOperation = ownOperation(actualReadCheckpointOperation);
+const applyCheckpointOperation = ownOperation(actualApplyCheckpointOperation);
 const captureBeforePrompt = ownOperation(actualCaptureBeforePrompt);
 const getChanges = ownOperation(actualGetChanges);
 const isRevertRunning = ownOperation(actualIsRevertRunning);
@@ -313,5 +323,89 @@ describe('checkpoint tracker', () => {
       clearCheckpointCaches();
     });
     expect(await getChanges('agent-1', { turnId: 'turn-3' })).toEqual({ available: false, files: [] });
+  });
+});
+
+
+describe('reviewed checkpoint operations', { timeout: 30_000 }, () => {
+  it('applies the reviewed latest turn and undoes it with actual results', async () => {
+    await runTurn('reviewed', () => fs.writeFileSync(path.join(repo, 'a.txt'), 'two\n'));
+    const review = await readCheckpointOperation('agent-1');
+    expect(review.turn?.turnId).toBe('reviewed'); expect(review.filesCount).toBe(1); expect(review.canUndo).toBe(false); expect(review.resultBytesBound).toBeGreaterThan(128); expect(review.maxPathLength).toBe(5);
+    const effect = vi.fn();
+    expect(await applyCheckpointOperation('agent-1', review.revision, 'revert', false, () => {}, effect)).toMatchObject({ reverted: ['a.txt'], undoable: true });
+    expect(effect).toHaveBeenCalled(); expect(fs.readFileSync(path.join(repo, 'a.txt'), 'utf8')).toBe('one\n');
+    const undo = await readCheckpointOperation('agent-1'); expect(undo.canUndo).toBe(true); expect(undo.undoFilesCount).toBe(1);
+    expect(undo.resultBytesBound).toBeGreaterThanOrEqual(Buffer.byteLength(JSON.stringify({ reverted: ['a.txt'], conflicts: [], skipped: [], undoable: false })));
+    expect(await applyCheckpointOperation('agent-1', undo.revision, 'undo')).toMatchObject({ reverted: ['a.txt'], undoable: false });
+    expect(fs.readFileSync(path.join(repo, 'a.txt'), 'utf8')).toBe('two\n');
+  });
+  it.each(['files', 'new-turn', 'root'] as const)('refuses a changed %s revision without an effect', async (change) => {
+    await runTurn('reviewed', () => fs.writeFileSync(path.join(repo, 'a.txt'), 'two\n'));
+    const review = await readCheckpointOperation('agent-1');
+    if (change === 'files') fs.writeFileSync(path.join(repo, 'a.txt'), 'human edit\n');
+    if (change === 'new-turn') await runTurn('newer', () => fs.writeFileSync(path.join(repo, 'a.txt'), 'newer\n'));
+    if (change === 'root') { fs.mkdirSync(path.join(repo, 'sub')); reg.cwd = path.join(repo, 'sub'); }
+    const current = fs.readFileSync(path.join(repo, 'a.txt'), 'utf8'); const effect = vi.fn();
+    await expect(applyCheckpointOperation('agent-1', review.revision, 'revert', true, () => {}, effect)).rejects.toMatchObject({ code: 'stale' });
+    expect(effect).not.toHaveBeenCalled(); expect(fs.readFileSync(path.join(repo, 'a.txt'), 'utf8')).toBe(current);
+  });
+  it('offers the latest unfinished turn instead of silently selecting older history', async () => {
+    await runTurn('old', () => fs.writeFileSync(path.join(repo, 'a.txt'), 'two\n'));
+    handleChatEventForCheckpoints(turnEvent('turn_started', 'unfinished')); await whenCheckpointsIdle();
+    const review = await readCheckpointOperation('agent-1'); expect(review.turn?.turnId).toBe('unfinished'); expect(review.turn?.end).toBeUndefined();
+    await expect(applyCheckpointOperation('agent-1', review.revision, 'revert')).rejects.toMatchObject({ code: 'unavailable' });
+  });
+  it.each(['own-turn', 'neighbour'] as const)('shares local running refusal for %s', async (mode) => {
+    await runTurn('reviewed', () => fs.writeFileSync(path.join(repo, 'a.txt'), 'two\n'));
+    const review = await readCheckpointOperation('agent-1');
+    if (mode === 'own-turn') reg.state = 'running'; else reg.others.set('other', { cwd: repo, runtime: 'pty' });
+    const effect = vi.fn();
+    await expect(applyCheckpointOperation('agent-1', review.revision, 'revert', false, () => {}, effect)).rejects.toMatchObject({ code: 'busy' });
+    expect(effect).not.toHaveBeenCalled(); expect(fs.readFileSync(path.join(repo, 'a.txt'), 'utf8')).toBe('two\n');
+  });
+  it('rechecks authority after awaited review validation and before effects', async () => {
+    await runTurn('reviewed', () => fs.writeFileSync(path.join(repo, 'a.txt'), 'two\n'));
+    const review = await readCheckpointOperation('agent-1'); const effect = vi.fn(); let admissions = 0;
+    await expect(applyCheckpointOperation('agent-1', review.revision, 'revert', false, () => { if (++admissions > 1) throw new Error('Access revoked'); }, effect)).rejects.toThrow('Access revoked');
+    expect(effect).not.toHaveBeenCalled(); expect(fs.readFileSync(path.join(repo, 'a.txt'), 'utf8')).toBe('two\n');
+  });
+  it.each([1, 2])('completes restore/ref bookkeeping when authority ends after effect %s', async (stopAfter) => {
+    await runTurn('reviewed', () => {
+      fs.writeFileSync(path.join(repo, 'a.txt'), 'two\n'); fs.writeFileSync(path.join(repo, 'new.txt'), 'new\n');
+    });
+    const review = await readCheckpointOperation('agent-1'); let allowed = true, effects = 0;
+    const result = await applyCheckpointOperation('agent-1', review.revision, 'revert', false,
+      () => { if (!allowed) throw new Error('Admission ended'); }, () => { if (++effects >= stopAfter) allowed = false; });
+    expect(result).toMatchObject({ reverted: ['a.txt', 'new.txt'], undoable: true }); expect(effects).toBeGreaterThan(stopAfter);
+    expect(fs.readFileSync(path.join(repo, 'a.txt'), 'utf8')).toBe('one\n'); expect(fs.existsSync(path.join(repo, 'new.txt'))).toBe(false);
+    const undo = await readCheckpointOperation('agent-1'); expect(undo.canUndo).toBe(true);
+    expect(await applyCheckpointOperation('agent-1', undo.revision, 'undo')).toMatchObject({ undoable: false, conflicts: [], skipped: [] });
+    expect(fs.readFileSync(path.join(repo, 'a.txt'), 'utf8')).toBe('two\n'); expect(fs.readFileSync(path.join(repo, 'new.txt'), 'utf8')).toBe('new\n');
+  });
+
+  it('finishes a local revert when another agent starts after the first worktree write', async () => {
+    await runTurn('local', () => {
+      fs.writeFileSync(path.join(repo, 'a.txt'), 'two\n'); fs.writeFileSync(path.join(repo, 'new.txt'), 'new\n');
+    });
+    // Production restores under Git's reported root. On Windows that can expand
+    // the temporary directory's short-name alias or change its drive/path case.
+    const worktreeRoot = git('rev-parse', '--show-toplevel');
+    const original = realFs.rm!; let started = false;
+    const remove = vi.mocked(fsp.rm).mockImplementation(async (file, opts) => {
+      await original(file, opts);
+      if (path.relative(worktreeRoot, String(file)) === 'new.txt') {
+        expect(fs.existsSync(path.join(repo, 'new.txt'))).toBe(false);
+        started = true; reg.others.set('new-agent', { cwd: worktreeRoot, runtime: 'pty' });
+      }
+    });
+    try {
+      expect(await revertTurn('agent-1', 'local')).toMatchObject({ reverted: ['a.txt', 'new.txt'], undoable: true });
+      expect(started).toBe(true); expect(fs.readFileSync(path.join(repo, 'a.txt'), 'utf8')).toBe('one\n');
+      expect((await listTurns('agent-1')).find(turn => turn.turnId === 'local')).toMatchObject({ undoable: true });
+      reg.others.clear();
+      expect(await undoRevert('agent-1', 'local')).toMatchObject({ conflicts: [], skipped: [], undoable: false });
+      expect(fs.readFileSync(path.join(repo, 'a.txt'), 'utf8')).toBe('two\n'); expect(fs.readFileSync(path.join(repo, 'new.txt'), 'utf8')).toBe('new\n');
+    } finally { remove.mockImplementation(original); }
   });
 });

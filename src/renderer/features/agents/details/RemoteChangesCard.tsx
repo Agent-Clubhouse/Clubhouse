@@ -1,3 +1,4 @@
+import { RemoteCheckpointControls } from './RemoteCheckpointControls';
 import { useCallback, useEffect, useState } from 'react';
 import type { Agent } from '../../../../shared/types';
 import type { RemoteAgentDetails } from '../../../../shared/remote-agent-details';
@@ -67,7 +68,7 @@ export function RemoteChangesCard({ agent, details, status, freshnessKey, open, 
     {!value ? <>
       <CardNote>{statusMessage}</CardNote>
       {legacy && <>
-        <CardNote>Last authorized host summary at {new Date(details!.readAt).toLocaleTimeString()}. Scoped file diffs and checkpoints are not available through this host.</CardNote>
+        <CardNote>Last authorized host summary at {new Date(details!.readAt).toLocaleTimeString()}. Scoped file diffs are not available through this host. Checkpoint actions require a separate host capability.</CardNote>
         {legacy.rows.map((r, i) => <CardRow key={i} label={r.label} labelWidth="wide">{r.value}</CardRow>)}
         {legacy.notes.map((note, i) => <CardNote key={i}>{note}</CardNote>)}
         {legacy.omitted > 0 && <CardNote>{legacy.omitted} more rows omitted by the host’s display limit.</CardNote>}
@@ -92,8 +93,9 @@ export function RemoteChangesCard({ agent, details, status, freshnessKey, open, 
         {!!value.skippedRepos.length && <CardNote>Repositories with no commits: {value.skippedRepos.join(', ')}</CardNote>}
         {value.skippedOmitted > 0 && <CardNote>{value.skippedOmitted} more checkpoint exclusions omitted by the host’s display limit.</CardNote>}
       </>}
-      <CardNote>Read from the host at {new Date(value.observedAt).toLocaleTimeString()}. Read-only.</CardNote>
+      <CardNote>Comparison read from the host at {new Date(value.observedAt).toLocaleTimeString()}.</CardNote>
     </>}
+    {scope === 'turn' && <RemoteCheckpointControls agent={agent} onChanged={() => setRetry((n) => n + 1)} />}
     <button type="button" onClick={() => setRetry((n) => n + 1)} className="pl-[33px] text-xs text-ctp-overlay1 hover:text-ctp-text">Refresh changes</button>
   </DetailsCard>;
 }
