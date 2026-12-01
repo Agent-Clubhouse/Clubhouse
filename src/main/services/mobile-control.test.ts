@@ -556,3 +556,15 @@ describe('managed create command parsing and retries (#3538)', () => {
     expect(run).toHaveBeenCalledTimes(1);
   });
 });
+
+describe('PHONE11 strict quick-start intent', () => {
+  const base = { version: 1, epoch: 'reviewed-host', commandId: 'original-intent', type: 'agent.spawn', projectId: 'project', prompt: 'Synthetic task' };
+  it('preserves legacy shape and accepts explicit host-parity choices only under v2', () => {
+    expect(parseMobileCommand(base)).toEqual(base);
+    expect(parseMobileCommand({ ...base, contractVersion: 2, access: 'plan', parentAgentId: 'parent-id' })).toMatchObject({ contractVersion: 2, access: 'plan', parentAgentId: 'parent-id' });
+    for (const choice of [{ access: 'auto' }, { parentAgentId: 'parent-id' }]) expect(() => parseMobileCommand({ ...base, ...choice })).toThrow('unsupported_version');
+  });
+  it.each([{ access: 'root' }, { access: null }, { parentAgentId: '' }, { parentAgentId: 'x@host' }, { parentAgentId: 'remote||host||parent' }, { parentAgentId: '/arbitrary/host/path' }, { cwd: '/arbitrary/host/path' }, { freeAgentMode: true }, { contractVersion: 3 }])('rejects invalid or arbitrary-path choice %j', choice => {
+    expect(() => parseMobileCommand({ ...base, contractVersion: 2, ...choice })).toThrow(MobileControlError);
+  });
+});

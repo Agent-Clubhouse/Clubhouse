@@ -401,6 +401,7 @@ vi.mock('./annex-identity', () => ({
 // Mock agent-system
 vi.mock('./agent-system', () => ({
   getAvailableOrchestrators: vi.fn().mockReturnValue([]),
+  resolveOrchestrator: vi.fn(),
   spawnAgent: vi.fn().mockResolvedValue(undefined),
   killAgent: vi.fn().mockResolvedValue(undefined),
   waitForAgentStopped: vi.fn().mockResolvedValue(true),
@@ -6036,6 +6037,93 @@ describe('annex-server', () => {
   // Issue 6: Spawn quick agents
   // -------------------------------------------------------------------------
 
+  describe('PHONE11 host quick-start parity', () => {
+    let dir: string;
+    const projectId = 'quick-parity-project';
+    let project: { id: string; name: string; path: string }, parent: Record<string, unknown>;
+    let defaults: typeof import('./free-agent-settings');
+    beforeEach(async () => {
+      dir = fs.mkdtempSync(path.join(os.tmpdir(), 'quick-parity-'));
+      const base = await import('./base-dir'); vi.spyOn(base, 'getBaseDirPath').mockReturnValue(dir);
+      project = { id: projectId, name: 'Fixture project', path: path.join(dir, 'project') };
+      fs.mkdirSync(path.join(project.path, '.clubhouse'), { recursive: true });
+      fs.writeFileSync(path.join(dir, 'projects.json'), JSON.stringify([project]));
+      parent = { id: 'parent', name: 'Parent', color: 'blue', createdAt: '2026-01-01', orchestrator: 'claude-code', worktreePath: path.join(project.path, 'registered-worktree'), quickAgentDefaults: { access: 'auto', defaultModel: 'parent-model', systemPrompt: 'Fixture instructions' } };
+      fs.writeFileSync(path.join(project.path, '.clubhouse', 'agents.json'), JSON.stringify([parent]));
+      vi.spyOn(agentConfigReader, 'resolveAgentConfigTarget').mockImplementation(async (id, selectedProject, opts) => {
+        expect(selectedProject).toBe(project.path); expect(opts).toEqual({ strict: true });
+        const config = (JSON.parse(fs.readFileSync(path.join(project.path, '.clubhouse', 'agents.json'), 'utf8')) as typeof parent[]).find(agent => agent.id === id);
+        if (!config) throw new Error('missing');
+        return { project, agent: config } as never;
+      });
+      vi.mocked(projectStore.list).mockResolvedValue([project]);
+      vi.mocked(agentSystem.resolveOrchestrator).mockResolvedValue({ id: 'claude-code', getCapabilities: () => ({ permissions: true }) } as never);
+      defaults = await import('./free-agent-settings'); vi.spyOn(defaults, 'getDefaultAccess').mockReturnValue('full_access');
+    });
+    afterEach(() => { fs.rmSync(dir, { recursive: true, force: true }); });
+    const command = (extra: Record<string, unknown> = {}) => ({ version: 1, epoch: 'reviewed-host', commandId: 'intent', type: 'agent.spawn', projectId, prompt: 'Synthetic task', contractVersion: 2, ...extra });
+    it('uses host Default access at root and preserves human provenance for legacy callers too', async () => {
+      const input = command(); delete input.contractVersion;
+      await annexServer._testing.runMobileCommand(input as never, () => {});
+      expect(agentSystem.spawnAgent).toHaveBeenCalledWith(expect.objectContaining({ cwd: project.path, access: 'full_access', freeAgentMode: true, interactive: true, quickOwner: { kind: 'user' }, chain: [], beforeCreate: expect.any(Function) }));
+    });
+    it('derives selected parent cwd/provider/quick defaults exclusively from the same registered project', async () => {
+      await annexServer._testing.runMobileCommand(command({ parentAgentId: 'parent' }) as never, () => {});
+      expect(agentSystem.spawnAgent).toHaveBeenCalledWith(expect.objectContaining({ cwd: parent.worktreePath, parentAgentId: 'parent', orchestrator: 'claude-code', model: 'parent-model', access: 'auto', systemPrompt: 'Fixture instructions', quickOwner: { kind: 'user' }, chain: [] }));
+    });
+    it('honors explicit Access over quick defaults and falls back to app Default when none is saved', async () => {
+      delete parent.quickAgentDefaults;
+      fs.writeFileSync(path.join(project.path, '.clubhouse', 'agents.json'), JSON.stringify([parent]));
+      await annexServer._testing.runMobileCommand(command({ parentAgentId: 'parent', access: 'ask' }) as never, () => {});
+      expect(agentSystem.spawnAgent).toHaveBeenLastCalledWith(expect.objectContaining({ access: 'ask', freeAgentMode: false }));
+      await annexServer._testing.runMobileCommand(command({ parentAgentId: 'parent' }) as never, () => {});
+      expect(agentSystem.spawnAgent).toHaveBeenLastCalledWith(expect.objectContaining({ access: 'full_access', freeAgentMode: true }));
+    });
+    it.each(['unchanged', 'revoked', 'project-removed', 'parent-moved', 'parent-disposed', 'default-changed'])('final beforeCreate fences deferred provider preparation (%s)', async change => {
+      let allowed = true, creates = 0;
+      vi.mocked(agentSystem.spawnAgent).mockImplementationOnce(async params => {
+        await Promise.resolve();
+        if (change === 'revoked') allowed = false;
+        if (change === 'project-removed') fs.writeFileSync(path.join(dir, 'projects.json'), '[]');
+        if (change === 'parent-moved' || change === 'parent-disposed') fs.writeFileSync(path.join(project.path, '.clubhouse', 'agents.json'), JSON.stringify([{ ...parent, ...(change === 'parent-moved' ? { worktreePath: '/different-worktree' } : { disposedAt: '2026-01-02' }) }]));
+        if (change === 'default-changed') vi.mocked(defaults.getDefaultAccess).mockReturnValue('ask');
+        params.beforeCreate?.(); creates++;
+      });
+      const invoke = annexServer._testing.runMobileCommand(command(change === 'default-changed' ? {} : { parentAgentId: 'parent' }) as never, () => { if (!allowed) throw new Error('revoked'); });
+      if (change === 'unchanged') await expect(invoke).resolves.toHaveProperty('agentId'); else await expect(invoke).rejects.toThrow();
+      expect(creates).toBe(change === 'unchanged' ? 1 : 0);
+    });
+    it.each(['pin', 'pairing'])('keeps the original effective human %s through deferred beforeCreate', async change => {
+      let peer = { ...TEST_CONTROLLER, kind: 'phone' as const, pairingId: 'same-pairing' };
+      vi.mocked(annexPeers.getPeer).mockImplementation(() => peer);
+      let creates = 0;
+      vi.mocked(agentSystem.spawnAgent).mockImplementationOnce(async params => {
+        await Promise.resolve();
+        peer = { ...peer, ...(change === 'pin' ? { tlsCertificateFingerprint: 'replacement' } : { pairedAt: 'replacement-lifetime' }) };
+        params.beforeCreate?.(); creates++;
+      });
+      await expect(annexServer._testing.runMobileCommand(command() as never, () => {}, TEST_CONTROLLER.fingerprint)).rejects.toMatchObject({ code: 'authorization_revoked' });
+      expect(creates).toBe(0);
+    });
+    it('preserves a provider that sets its own permissions and refuses an explicit unsupported Access', async () => {
+      vi.mocked(agentSystem.resolveOrchestrator).mockResolvedValue({ id: 'claude-code', getCapabilities: () => ({ permissions: false }) } as never);
+      await expect(annexServer._testing.runMobileCommand(command({ access: 'auto' }) as never, () => {})).rejects.toMatchObject({ code: 'access_unavailable' });
+      expect(agentSystem.spawnAgent).not.toHaveBeenCalled();
+      await annexServer._testing.runMobileCommand(command() as never, () => {});
+      expect(agentSystem.spawnAgent).toHaveBeenCalledWith(expect.objectContaining({ access: 'ask', freeAgentMode: false }));
+    });
+    it('refuses another project parent without a root fallback or modeled creation', async () => {
+      vi.mocked(agentConfigReader.resolveAgentConfigTarget).mockResolvedValueOnce({ project: { ...project, id: 'other-project' }, agent: parent } as never);
+      await expect(annexServer._testing.runMobileCommand(command({ parentAgentId: 'parent' }) as never, () => {})).rejects.toMatchObject({ code: 'parent_not_found' });
+      expect(agentSystem.spawnAgent).not.toHaveBeenCalled();
+    });
+    it('advertises both quick choices on the existing per-project version1/epoch options envelope', async () => {
+      const { port } = await startAndPair();
+      const answer = await request(port, 'GET', `/api/v1/mobile/projects/${projectId}/create-options`);
+      expect(answer.status).toBe(200); expect(JSON.parse(answer.body)).toMatchObject({ version: 1, epoch: expect.any(String), quickSpawn: { contractVersion: 2 } });
+    });
+  });
+
   describe('quick agent spawning', () => {
     it('POST /api/v1/projects/:id/agents/quick spawns a quick agent', async () => {
       vi.mocked(projectStore.list).mockReturnValue([
@@ -6246,8 +6334,15 @@ describe('annex-server', () => {
       vi.mocked(annexEventBus.onPtyExit).mockClear();
       await startAndPair();
       const ptyExit = vi.mocked(annexEventBus.onPtyExit).mock.calls[0][0] as (agentId: string, exitCode: number) => void;
-      await annexServer._testing.runMobileCommand({ version: 1, epoch: 'e', commandId: 'spawn', type: 'agent.spawn', projectId: 'proj_1', prompt: 'Do it' } as never, vi.fn());
-      return ptyExit;
+      const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'phone-cleanup-registry-'));
+      const base = await import('./base-dir'); const originalBase = vi.spyOn(base, 'getBaseDirPath').mockReturnValue(dir);
+      fs.writeFileSync(path.join(dir, 'projects.json'), JSON.stringify([{ id: 'proj_1', name: 'test', path: '/tmp/test' }]));
+      vi.mocked(agentSystem.resolveOrchestrator).mockResolvedValue({ id: 'claude-code', getCapabilities: () => ({ permissions: true }) } as never);
+      const access = await import('./free-agent-settings'); vi.spyOn(access, 'getDefaultAccess').mockReturnValue('ask');
+      try {
+        await annexServer._testing.runMobileCommand({ version: 1, epoch: 'e', commandId: 'spawn', type: 'agent.spawn', projectId: 'proj_1', prompt: 'Do it' } as never, vi.fn());
+        return ptyExit;
+      } finally { originalBase.mockRestore(); fs.rmSync(dir, { recursive: true, force: true }); }
     }
 
     it('builds a snapshot that serializes, with only the contract fields', async () => {

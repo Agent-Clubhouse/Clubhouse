@@ -426,6 +426,22 @@ describe('annex-client', () => {
       expect(https.request).not.toHaveBeenCalled();
     });
 
+    it('PHONE11 v2 uses the reviewed epoch and original id for exactly one POST even on epoch mismatch', async () => {
+      const refusal = { version: 1, epoch: 'replacement', commandId: 'original-id', status: 'rejected', error: { code: 'epoch_mismatch' } };
+      vi.mocked(annexControl.request).mockResolvedValueOnce({ status: 409, headers: {}, body: Buffer.from(JSON.stringify(refusal)) });
+      const command = { type: 'agent.spawn', contractVersion: 2, epoch: 'reviewed-host', projectId: 'project', prompt: 'Synthetic task', access: 'auto', parentAgentId: 'parent' };
+      expect(await annexClient.sendChatCommand(fingerprint, command, 'original-id')).toEqual(refusal);
+      expect(annexControl.request).toHaveBeenCalledOnce();
+      const [host, request] = vi.mocked(annexControl.request).mock.calls[0];
+      expect(host).toBe(fingerprint); expect(request.method).toBe('POST'); expect(request.path).toBe('/api/v1/mobile/commands');
+      expect(JSON.parse(String(request.body))).toEqual({ ...command, version: 1, commandId: 'original-id' });
+      expect(https.request).not.toHaveBeenCalled();
+    });
+    it.each([undefined, '', ' ', 'epoch\nchanged', 12, 'x'.repeat(129)])('PHONE11 v2 refuses invalid reviewed epoch %j without capability read or POST', async epoch => {
+      await expect(annexClient.sendChatCommand(fingerprint, { type: 'agent.spawn', contractVersion: 2, epoch, projectId: 'project', prompt: 'Synthetic task' })).rejects.toThrow('reviewed host epoch');
+      expect(annexControl.request).not.toHaveBeenCalled(); expect(https.request).not.toHaveBeenCalled();
+    });
+
     it('#4005 reads app settings only from the selected paired computer', async () => {
       const view = { version: 1, revision: 'a'.repeat(64), richChatContent: { stored: false, effective: false, source: 'saved' }, startup: { safeMode: true } };
       vi.mocked(annexControl.request).mockResolvedValueOnce({ status: 200, headers: {}, body: Buffer.from(JSON.stringify(view)) });

@@ -40,7 +40,7 @@ export const MOBILE_COMMAND_FIELDS: Readonly<Record<MobileCommand['type'], reado
   'agent.stop': ['agentId', 'waitForStopped'],
   'agent.providerPreview': ['agentId', 'provider', 'contractVersion', 'model', 'effort'],
   'agent.providerChange': ['agentId', 'provider', 'expectedState', 'contractVersion', 'model', 'effort'],
-  'agent.spawn': ['projectId', 'prompt', 'model', 'orchestrator'],
+  'agent.spawn': ['projectId', 'prompt', 'model', 'orchestrator', 'contractVersion', 'access', 'parentAgentId'],
   'agent.create': ['managed', 'templateId', 'blank', 'projectId', 'name', 'color', 'orchestrator', 'model', 'persona', 'freeAgentMode', 'access', 'useWorktree', 'mcpIds', 'branchName', 'branchFrom', 'folderName', 'orchestration'],
   'agent.update': ['agentId', 'name', 'color', 'emoji', 'orchestrator', 'model', 'runtime', 'persona', 'clubhouseMode', 'freeAgentMode', 'access', 'idleSleep', 'contextWindow', 'orchestration'],
   'project.setPinned': ['projectId', 'pinned'],
@@ -68,6 +68,7 @@ const CREATE_OPTIONAL = new Set(['managed', 'templateId', 'blank', 'orchestrator
 const ANY_OF = new Set<string>(['dispatcher.update', 'dispatcher.setModels']);
 export const isOptionalCommandField = (type: MobileCommand['type'], key: string): boolean =>
   key === 'contractVersion' || (type === 'agent.start' && (key === 'expectedState' || key === 'expectedNextWake')) ? true : ANY_OF.has(type) ? true : type === 'agent.update' ? key !== 'agentId' : type === 'agent.create' ? CREATE_OPTIONAL.has(key)
+    : type === 'agent.spawn' && ['access', 'parentAgentId'].includes(key) ? true
     : type === 'helperRouting.update' && ROUTING_OPTIONAL.has(key) ? true
       : OPTIONAL.has(key);
 const BOOLEAN_FIELDS = new Set(['managed', 'blank', 'waitForStopped', 'resume', 'useWorktree', 'clubhouseMode', 'pinned', 'inactive', 'force', 'freeAgentMode', 'enabled', 'byHand', 'copilotAuto']);
@@ -89,6 +90,10 @@ export function parseMobileCommand(value: unknown): MobileCommand {
     const v = value[key];
     if (isOptionalCommandField(type, key) && v === undefined) continue;
     if (key === 'contractVersion') { if (v !== 2) throw new MobileControlError('unsupported_version', 400); continue; }
+    if (type === 'agent.spawn' && key === 'parentAgentId') {
+      if (!text(v, 200) || v.includes('@') || v.startsWith('remote||') || /[\\/]/.test(v)) throw new MobileControlError('invalid_command', 400);
+      continue;
+    }
     if (type === 'agent.start' && key === 'expectedNextWake') {
       const setting = (s: unknown) => record(s) && Object.keys(s).length === 2 && (s.value === null || text(s.value, 256))
         && (s.source === 'agent' ? text(s.value, 256) : s.source === 'provider_default' && s.value === null);
@@ -141,6 +146,7 @@ export function parseMobileCommand(value: unknown): MobileCommand {
   if (type === 'agent.start' && value.expectedSessionId !== undefined && (value.resume !== true || !text(value.expectedProvider))) throw new MobileControlError('invalid_command', 400);
   if ((type === 'agent.providerPreview' || type === 'agent.providerChange') && value.contractVersion !== 2
     && (value.model !== undefined || value.effort !== undefined)) throw new MobileControlError('unsupported_version', 400);
+  if (type === 'agent.spawn' && value.contractVersion !== 2 && (value.access !== undefined || value.parentAgentId !== undefined)) throw new MobileControlError('unsupported_version', 400);
   if (type === 'agent.start') {
     if (value.contractVersion === 2) {
       if (!text(value.expectedProvider) || !text(value.expectedState) || !record(value.expectedNextWake)
