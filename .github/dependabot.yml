@@ -29,10 +29,6 @@ updates:
     # broke CI when dependabot proposed it. Remove an entry once its blocker
     # is cleared.
     ignore:
-      # 1.43.0 intercepts disabled editor drag selection; validate a patched
-      # release with selection/copy and IME coverage before unblocking (#3967).
-      - dependency-name: "prosemirror-view"
-        versions: [">=1.43.0"]
       # typescript-eslint peer-requires typescript <6.1.0, and TS 6 makes our
       # baseUrl + moduleResolution=node10 tsconfig options hard errors.
       - dependency-name: "typescript"
