@@ -20,14 +20,16 @@ import * as fs from 'fs';
 import * as path from 'path';
 import { IPC } from './ipc-channels';
 
-const { invoke, exposeInMainWorld } = vi.hoisted(() => ({
+const { invoke, exposeInMainWorld, on, removeListener } = vi.hoisted(() => ({
   invoke: vi.fn(),
   exposeInMainWorld: vi.fn(),
+  on: vi.fn(),
+  removeListener: vi.fn(),
 }));
 
 vi.mock('electron', () => ({
   contextBridge: { exposeInMainWorld },
-  ipcRenderer: { invoke, send: vi.fn(), on: vi.fn(), removeListener: vi.fn() },
+  ipcRenderer: { invoke, send: vi.fn(), on, removeListener },
   webUtils: { getPathForFile: vi.fn() },
 }));
 
@@ -122,6 +124,8 @@ const MAIN_TO_RENDERER_ONLY_CHANNELS = new Set([
   'IPC.ANNEX_CLIENT.SATELLITE_EVENT',
   'IPC.ANNEX_CLIENT.DISCOVERED_CHANGED',
   'IPC.MARKETPLACE.PLUGIN_UPDATES_CHANGED',
+  // Host work is pushed to the selected renderer; claims/replies use separate invoke channels.
+  'IPC.MARKETPLACE.HOST_TASK',
   'IPC.MCP_BINDING.TOOL_ACTIVITY',
   // Canvas command bridge: REQUEST is main→renderer push, RESULT is handled in canvas-command.ts
   'IPC.CANVAS_CMD.REQUEST',
@@ -186,6 +190,19 @@ describe('IPC Channel Sync', () => {
       expect(invoke).toHaveBeenNthCalledWith(1, IPC.PROJECT.PICK_DIR);
       expect(invoke).toHaveBeenNthCalledWith(2, IPC.PROJECT.PICK_DIR);
     });
+  });
+
+  it('listens for host marketplace tasks as pushes and removes the same listener', () => {
+    const callback = vi.fn();
+    const unsubscribe = api.marketplace.onHostTask(callback);
+    expect(on).toHaveBeenCalledWith(IPC.MARKETPLACE.HOST_TASK, expect.any(Function));
+    const listener = on.mock.calls[0][1];
+    const task = { id: 'inert-task', operation: 'reviewed-operation', action: 'inspect' as const };
+    listener({}, task);
+    expect(callback).toHaveBeenCalledWith(task);
+    expect(invoke).not.toHaveBeenCalled();
+    unsubscribe();
+    expect(removeListener).toHaveBeenCalledWith(IPC.MARKETPLACE.HOST_TASK, listener);
   });
 
   const channelMap = buildChannelMap();
