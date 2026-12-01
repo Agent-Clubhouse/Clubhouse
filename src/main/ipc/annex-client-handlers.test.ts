@@ -23,6 +23,7 @@ vi.mock('../services/annex-peers', () => ({
 vi.mock('../util/ipc-broadcast', () => ({ onWindowBroadcast: () => () => {}, broadcastToAllWindows: vi.fn() }));
 
 vi.mock('../services/annex-client', () => ({
+  requestAgentHelperTemplate: vi.fn(async () => ({})), admitAgentHelperTemplate: vi.fn(async () => ({})), submitAgentHelperTemplate: vi.fn(async () => ({})), requestAgentHelperTemplateOutcome: vi.fn(async () => ({})),
   requestHelperSettings: vi.fn(async () => ({})), requestHelperSettingsAdmission: vi.fn(async () => ({ operation: 'fixture', admission: 'inert' })),
   submitHelperSettingsIntent: vi.fn(async () => ({ state: 'completed' })), requestHelperSettingsOutcome: vi.fn(async () => ({ state: 'completed' })),
   requestSoundPackImportCapabilities: vi.fn(async () => ({ supported: true })), requestSoundPackImportCatalog: vi.fn(async () => ({ packs: [] })),
@@ -181,6 +182,20 @@ describe('annex-client-handlers', () => {
     await expect(handler({ ...event, senderFrame: {} }, 'selected-host', 'submit', intent)).rejects.toThrow('helper_settings_human_window_required');
     expect(annexClient.submitHelperSettingsIntent).toHaveBeenCalledTimes(1);
     await handler(event, 'selected-host', 'status', 'fixture'); expect(annexClient.requestHelperSettingsOutcome).toHaveBeenCalledWith('selected-host', 'fixture');
+  });
+
+  it('per-agent helper template option1 H requires main-frame human authority and single-field typed input', async () => {
+    const frame = {}, event = { sender: { mainFrame: frame }, senderFrame: frame }, target = { projectId: 'project', agentId: 'agent' };
+    const handler = handlers.get(IPC.ANNEX_CLIENT.AGENT_HELPER_TEMPLATE)!;
+    await handler(event, 'host', 'read', target); expect(annexClient.requestAgentHelperTemplate).toHaveBeenCalledWith('host', target);
+    const change = { target, revision: 'a'.repeat(64), expected: null, value: 'chosen' };
+    await handler(event, 'host', 'admit', change); expect(annexClient.admitAgentHelperTemplate).toHaveBeenCalledWith('host', change);
+    await expect(handler({ ...event, senderFrame: {} }, 'host', 'admit', change)).rejects.toThrow('agent_helper_template_human_window_required');
+    await expect(handler(event, 'host', 'admit', { ...change, settings: { access: 'full_access' } })).rejects.toThrow('agent_helper_template_invalid');
+    const admission = { operation: 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa', admission: 'a'.repeat(64) };
+    await handler(event, 'host', 'submit', { target, ...admission });
+    await handler(event, 'host', 'status', { target, operation: admission.operation });
+    expect(annexClient.submitAgentHelperTemplate).toHaveBeenCalledTimes(1); expect(annexClient.requestAgentHelperTemplateOutcome).toHaveBeenCalledWith('host', target, admission.operation);
   });
 
   it('HOST15 limits sound import to main-frame humans and parsed recognized files without a local picker fallback', async () => {

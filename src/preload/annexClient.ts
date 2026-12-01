@@ -18,6 +18,7 @@ import type { PairingRecoveryRequest, PairingRecoveryResult } from '../shared/an
 
 import type { HostAvailability, HostAvailabilityChange, HostAvailabilityResult, HostAvailabilityTarget } from '../shared/host-availability';
 import type { RemoteFileRequest, RemoteFileResults } from '../shared/annex-files';
+import type { AgentHelperTemplateTarget, AgentHelperTemplateView, AgentHelperTemplateChange, AgentHelperTemplateAdmission, AgentHelperTemplateReceipt } from '../shared/remote-agent-helper-template';
 
 export const annexClient = {
   annexClient: {
@@ -202,6 +203,10 @@ export const annexClient = {
   soundPackImportReview: (host: string, input: SoundPackImportInput): Promise<SoundPackImportAdmission> => ipcRenderer.invoke(IPC.ANNEX_CLIENT.SOUND_PACK_IMPORTS, host, 'review', input),
   soundPackImportSubmit: (host: string, input: SoundPackImportCommit): Promise<SoundPackImportReceipt> => ipcRenderer.invoke(IPC.ANNEX_CLIENT.SOUND_PACK_IMPORTS, host, 'submit', input),
   soundPackImportOutcome: (host: string, operation: string): Promise<SoundPackImportReceipt> => ipcRenderer.invoke(IPC.ANNEX_CLIENT.SOUND_PACK_IMPORTS, host, 'status', operation),
+  agentHelperTemplateRead: (host: string, target: AgentHelperTemplateTarget): Promise<AgentHelperTemplateView> => ipcRenderer.invoke(IPC.ANNEX_CLIENT.AGENT_HELPER_TEMPLATE, host, 'read', target),
+  agentHelperTemplateAdmit: (host: string, change: AgentHelperTemplateChange): Promise<AgentHelperTemplateAdmission> => ipcRenderer.invoke(IPC.ANNEX_CLIENT.AGENT_HELPER_TEMPLATE, host, 'admit', change),
+  agentHelperTemplateSubmit: (host: string, target: AgentHelperTemplateTarget, admission: AgentHelperTemplateAdmission): Promise<AgentHelperTemplateReceipt> => ipcRenderer.invoke(IPC.ANNEX_CLIENT.AGENT_HELPER_TEMPLATE, host, 'submit', { target, ...admission }),
+  agentHelperTemplateOutcome: (host: string, target: AgentHelperTemplateTarget, operation: string): Promise<AgentHelperTemplateReceipt> => ipcRenderer.invoke(IPC.ANNEX_CLIENT.AGENT_HELPER_TEMPLATE, host, 'status', { target, operation }),
   recoverPairing: (fingerprint: string, request: PairingRecoveryRequest): Promise<PairingRecoveryResult> => ipcRenderer.invoke(IPC.ANNEX_CLIENT.PAIRING_RECOVERY, fingerprint, request),
   },
 };

@@ -5274,6 +5274,43 @@ describe('annex-client', () => {
       });
     });
 
+    describe('per-agent helper template option1 H transport', () => {
+      const target = { projectId: 'project', agentId: 'agent' };
+      const view = { version: 1, target, revision: 'a'.repeat(64), value: null, primaryValue: null, appDefault: { id: 'default', name: 'Default' }, templates: [{ id: 'default', name: 'Default' }, { id: 'chosen', name: 'Chosen' }] };
+      const change = { target, revision: view.revision, expected: null, value: 'chosen' };
+      const admission = () => ({ operation: crypto.randomUUID(), admission: 'a'.repeat(64) });
+      beforeEach(() => { vi.mocked(annexPeers.getPeer).mockReturnValue({ fingerprint: FP, role: 'satellite', kind: 'desktop', tlsCertificateFingerprint: 'pin' } as never); });
+      it('uses pinned dedicated routes and retains cache-applied/persistence-unknown across GET-only recovery', async () => {
+        const ticket = admission(), outcome = { ...ticket, target, state: 'settled', applied: true, persistence: 'unknown' };
+        answers.push({ status: 200, body: view }, { status: 200, body: ticket }, { status: 202, body: outcome }, { status: 200, body: outcome });
+        expect(await annexClient.requestAgentHelperTemplate(FP, target)).toEqual(view);
+        await annexClient.admitAgentHelperTemplate(FP, change);
+        expect(await annexClient.submitAgentHelperTemplate(FP, target, ticket)).toMatchObject({ applied: true, persistence: 'unknown' });
+        await expect(annexClient.submitAgentHelperTemplate(FP, target, ticket)).rejects.toThrow('agent_helper_template_transport_retired');
+        expect(await annexClient.requestAgentHelperTemplateOutcome(FP, target, ticket.operation)).toMatchObject({ applied: true, persistence: 'unknown' });
+        expect(requests.map(r => [r.method, new URL(r.url).pathname])).toEqual([
+          ['GET', '/api/v1/projects/project/agents/agent/helper-template'], ['POST', '/api/v1/projects/project/agents/agent/helper-template/reviews'],
+          ['POST', '/api/v1/agent-helper-template/operations'], ['GET', `/api/v1/agent-helper-template/operations/${ticket.operation}`],
+        ]);
+        expect(requests[1].body).toEqual({ revision: view.revision, expected: null, value: 'chosen' });
+      });
+      it('retains original transport generation even without a renderer refresh before submit', async () => {
+        const ticket = admission(); answers.push({ status: 200, body: ticket }); await annexClient.admitAgentHelperTemplate(FP, change);
+        annexClient._addConnectedSatelliteForTesting(FP);
+        await expect(annexClient.submitAgentHelperTemplate(FP, target, ticket)).rejects.toThrow('agent_helper_template_transport_retired'); expect(requests).toHaveLength(1);
+      });
+      it('rejects cross-target submit and malformed/mismatched readback without another POST', async () => {
+        const ticket = admission(); answers.push({ status: 200, body: ticket }, { status: 200, body: { ...view, target: { ...target, agentId: 'other' } } });
+        await annexClient.admitAgentHelperTemplate(FP, change);
+        await expect(annexClient.submitAgentHelperTemplate(FP, { ...target, agentId: 'other' }, ticket)).rejects.toThrow('agent_helper_template_transport_retired');
+        await expect(annexClient.requestAgentHelperTemplate(FP, target)).rejects.toThrow('agent_helper_template_invalid_response'); expect(requests).toHaveLength(2);
+      });
+      it('reports older-host refusal without private host error text or a local fallback', async () => {
+        answers.push({ status: 404, body: { error: '/private/native/path' } });
+        await expect(annexClient.requestAgentHelperTemplate(FP, target)).rejects.toThrow('agent_helper_template_not_supported_or_outcome_unknown'); expect(requests).toHaveLength(1);
+      });
+    });
+
     describe('P human pairing recovery transport', () => {
       const host = Array(16).fill('ab').join(':'), pin = 'a'.repeat(64);
       const code = () => ({ version: 1, pairingUrl: `clubhousego://pair?v=1&host=fixture.invalid&port=7443&id=${encodeURIComponent(host)}&cert=${pin}&pin=000000&name=Fixture`,

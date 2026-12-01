@@ -8,6 +8,7 @@ import { ConfirmDestructiveAction } from '../../components/ConfirmDestructiveAct
 import { requestCloseAgentSettings, useAgentSettingsPages } from './agentSettingsPages';
 import { Button } from '../../components/Button';
 import { Field, inputClass, PageTitle, SectionHeading, selectClass } from './agentSettingsUi';
+import { RemoteAgentHelperTemplate } from './RemoteAgentHelperTemplate';
 
 type Editable = 'always' | 'sleeping' | 'never';
 type Setting = { value: string | number | null; editable: Editable; resolved?: string; choices?: Array<{ id: string; label: string }> };
@@ -168,6 +169,7 @@ export function RemoteAgentSettingsView({ agent }: { agent: Agent }) {
         <Field label="Helpers at once" htmlFor="remote-helper-max"><input type="number" min={1} max={baseline.orchestration.maxHelpersCap} id="remote-helper-max" className={inputClass} value={Number(helperDraft.maxHelpers)} disabled={busy} onChange={(event) => setHelperDraft((value) => ({ ...value, maxHelpers: Number(event.target.value) }))} /></Field>
         <Field label="Choose helper CLIs automatically" htmlFor="remote-helper-auto"><select id="remote-helper-auto" className={selectClass} value={helperDraft.autoHelpers == null ? '' : String(helperDraft.autoHelpers)} disabled={busy} onChange={(event) => setHelperDraft((value) => ({ ...value, autoHelpers: event.target.value === '' ? null : event.target.value === 'true' }))}><option value="">Host default</option><option value="true">On</option><option value="false">Off</option></select></Field>
         <Button disabled={busy || dirty} onClick={() => { void resetHelpers(); }}>Use host helper defaults</Button>
+        <RemoteAgentHelperTemplate agent={agent} disabled={busy || dirty || providerDirty} />
       </>}
       <div className="mt-3"><Button disabled={busy} onClick={() => { void save(); }}>Save settings</Button></div>
       <SectionHeading title="CLI" />
