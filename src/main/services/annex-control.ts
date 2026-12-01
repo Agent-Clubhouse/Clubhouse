@@ -921,7 +921,9 @@ async function onRequest(link: Link, message: Extract<ControlMessage, { type: 'r
   if (frameFits(frame) === null) frame = { v: 1, type: 'error', id, code: 'response_too_large' };
   rawSend(link, frame, release, recovery && outcome.kind === 'response' && outcome.assertRecoveryCurrent ? () => {
     try { if (!outcome.assertRecoveryCurrent) throw new Error('recovery_authority_unavailable'); outcome.assertRecoveryCurrent(); return true; }
-    catch { sendError(link, id, 'authorization_revoked'); return false; }
+    catch { // telemetry-exempt: retired recovery scope; never log secret-bearing answers or errors.
+      sendError(link, id, 'authorization_revoked'); return false;
+    }
   } : undefined);
 }
 
