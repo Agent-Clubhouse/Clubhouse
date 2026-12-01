@@ -22,6 +22,8 @@ import type { HostAvailability, HostAvailabilityChange, HostAvailabilityResult, 
 import type { RemoteFileRequest, RemoteFileResults } from '../shared/annex-files';
 import type { RelationshipAction, RelationshipAdmission, RelationshipOutcome, RelationshipSelection, RelationshipView } from '../shared/remote-relationships';
 import type { AgentHelperTemplateTarget, AgentHelperTemplateView, AgentHelperTemplateChange, AgentHelperTemplateAdmission, AgentHelperTemplateReceipt } from '../shared/remote-agent-helper-template';
+import type { AgentIconTarget, AgentIconView, AgentIconChange, AgentIconAdmission, AgentIconReceipt } from '../shared/remote-agent-icon';
+import type { FolderSettingTarget, FolderSettingsView, FolderSettingChange, FolderSettingAdmission, FolderSettingReceipt } from '../shared/remote-folder-setting';
 
 export const annexClient = {
   annexClient: {
@@ -95,7 +97,7 @@ export const annexClient = {
   controllerChatSessions: (machine: string): Promise<ControllerReadResult<ControllerChatSessions>> =>
     ipcRenderer.invoke(IPC.ANNEX_CLIENT.CONTROLLER_CHAT_SESSIONS, machine),
   /** A page of a satellite chat agent's transcript and state (#2390). */
-  chatPage: (satelliteId: string, agentId: string, opts?: { beforeSeq?: number; limit?: number }): Promise<unknown> =>
+  chatPage: (satelliteId: string, agentId: string, opts?: { beforeSeq?: number; limit?: number; fullEventSeq?: number; sessionId?: string; permissionRequestId?: string }): Promise<unknown> =>
     ipcRenderer.invoke(IPC.ANNEX_CLIENT.CHAT_PAGE, satelliteId, agentId, opts ?? {}),
   /** Sends a chat command (chat.send, chat.permission, …) for a satellite's agent; answers its receipt (#2390). */
   mobileRead: (satelliteId: string, resource: 'agent-settings' | 'create-options' | 'dispatcher-settings' | 'helper-routing', id?: string) =>
@@ -110,8 +112,8 @@ export const annexClient = {
     ipcRenderer.invoke(IPC.ANNEX_CLIENT.RUNTIME_SWITCH, satelliteId, agentId, mode, expectedRuntime),
   chatCommand: (satelliteId: string, command: Record<string, unknown>): Promise<unknown> =>
     ipcRenderer.invoke(IPC.ANNEX_CLIENT.CHAT_COMMAND, satelliteId, command),
-  respondPermission: (satelliteId: string, agentId: string, requestId: string, decision: 'allow' | 'deny'): Promise<PermissionResolveOutcome> =>
-    ipcRenderer.invoke(IPC.ANNEX_CLIENT.RESPOND_PERMISSION, satelliteId, agentId, requestId, decision),
+  respondPermission: (satelliteId: string, agentId: string, requestId: string, decision: 'allow' | 'deny', reviewedDigest?: string): Promise<PermissionResolveOutcome> =>
+    ipcRenderer.invoke(IPC.ANNEX_CLIENT.RESPOND_PERMISSION, satelliteId, agentId, requestId, decision, ...(reviewedDigest ? [reviewedDigest] : [])),
   operationReceipt: (satelliteId: string, id: string): Promise<unknown> =>
     ipcRenderer.invoke(IPC.ANNEX_CLIENT.OPERATION_RECEIPT, satelliteId, id),
   gitOperation: (satelliteId: string, projectId: string, params: { operation: string; [key: string]: unknown }): Promise<unknown> =>
@@ -217,6 +219,14 @@ export const annexClient = {
   agentHelperTemplateAdmit: (host: string, change: AgentHelperTemplateChange): Promise<AgentHelperTemplateAdmission> => ipcRenderer.invoke(IPC.ANNEX_CLIENT.AGENT_HELPER_TEMPLATE, host, 'admit', change),
   agentHelperTemplateSubmit: (host: string, target: AgentHelperTemplateTarget, admission: AgentHelperTemplateAdmission): Promise<AgentHelperTemplateReceipt> => ipcRenderer.invoke(IPC.ANNEX_CLIENT.AGENT_HELPER_TEMPLATE, host, 'submit', { target, ...admission }),
   agentHelperTemplateOutcome: (host: string, target: AgentHelperTemplateTarget, operation: string): Promise<AgentHelperTemplateReceipt> => ipcRenderer.invoke(IPC.ANNEX_CLIENT.AGENT_HELPER_TEMPLATE, host, 'status', { target, operation }),
+  agentIconRead: (host: string, target: AgentIconTarget): Promise<AgentIconView> => ipcRenderer.invoke(IPC.ANNEX_CLIENT.AGENT_ICON, host, 'read', target),
+  agentIconReview: (host: string, change: AgentIconChange): Promise<AgentIconAdmission> => ipcRenderer.invoke(IPC.ANNEX_CLIENT.AGENT_ICON, host, 'review', change),
+  agentIconSubmit: (host: string, target: AgentIconTarget, admission: { operation: string; admission: string }): Promise<AgentIconReceipt> => ipcRenderer.invoke(IPC.ANNEX_CLIENT.AGENT_ICON, host, 'submit', { target, operation: admission.operation, admission: admission.admission }),
+  agentIconOutcome: (host: string, target: AgentIconTarget, operation: string): Promise<AgentIconReceipt> => ipcRenderer.invoke(IPC.ANNEX_CLIENT.AGENT_ICON, host, 'status', { target, operation }),
+  folderSettingsRead: (host: string): Promise<FolderSettingsView> => ipcRenderer.invoke(IPC.ANNEX_CLIENT.FOLDER_SETTINGS, host, 'read'),
+  folderSettingReview: (host: string, change: FolderSettingChange): Promise<FolderSettingAdmission> => ipcRenderer.invoke(IPC.ANNEX_CLIENT.FOLDER_SETTINGS, host, 'review', change),
+  folderSettingSubmit: (host: string, target: FolderSettingTarget, admission: { operation: string; admission: string }): Promise<FolderSettingReceipt> => ipcRenderer.invoke(IPC.ANNEX_CLIENT.FOLDER_SETTINGS, host, 'submit', { target, operation: admission.operation, admission: admission.admission }),
+  folderSettingOutcome: (host: string, target: FolderSettingTarget, operation: string): Promise<FolderSettingReceipt> => ipcRenderer.invoke(IPC.ANNEX_CLIENT.FOLDER_SETTINGS, host, 'status', { target, operation }),
   recoverPairing: (fingerprint: string, request: PairingRecoveryRequest): Promise<PairingRecoveryResult> => ipcRenderer.invoke(IPC.ANNEX_CLIENT.PAIRING_RECOVERY, fingerprint, request),
   },
 };

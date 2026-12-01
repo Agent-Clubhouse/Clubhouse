@@ -20,6 +20,12 @@ describe('incompatible host update recovery', () => {
     await act(async () => fireEvent.click(screen.getByText('Restart when idle')));
     expect(recover).toHaveBeenLastCalledWith('host', { kind: 'answer', requestId: 'update', choice: 'allow_once', updateMode: 'when_idle' });
   });
+  it('shows when the host has more working agents than the bounded list', async () => {
+    window.clubhouse.annexClient.updateRecovery = vi.fn().mockResolvedValue({ ...state, approval: { ...state.approval!, workingAgentCount: 1000 } });
+    render(<AnnexUpdateRecovery fingerprint="host" name="Studio" />);
+    await act(async () => fireEvent.click(screen.getByText('View update recovery on Studio')));
+    expect(screen.getByText(/Working agents: Builder \(and 999 more\)/)).toBeTruthy();
+  });
   it('shows the confirmed restarting state without an error or another approval button', async () => {
     const recover = vi.fn().mockResolvedValueOnce(state).mockResolvedValueOnce({ ...state, approval: null, update: {
       ...state.update, reason: 'Update approved; host is restarting.', request: { requestId: 'update', version: '2', state: 'restarting', expiresAt: null, error: null },

@@ -30,6 +30,7 @@ interface PendingPermissionState {
     agentId: string,
     requestId: string,
     decision: 'allow' | 'deny',
+    reviewedDigest?: string,
   ) => Promise<PermissionResolveOutcome>;
 }
 
@@ -98,12 +99,14 @@ export const usePendingPermissionStore = create<PendingPermissionState>((set, ge
     });
   },
 
-  resolve: async (agentId, requestId, decision) => {
+  resolve: async (agentId, requestId, decision, reviewedDigest) => {
     const remote = parseNamespacedId(agentId);
     const request = parseNamespacedId(requestId);
     if (remote && request?.satelliteId !== remote.satelliteId) throw new Error('That request belongs to a different computer.');
     const outcome = remote
-      ? await window.clubhouse.annexClient.respondPermission(remote.satelliteId, remote.agentId, request.agentId, decision)
+      ? reviewedDigest
+        ? await window.clubhouse.annexClient.respondPermission(remote.satelliteId, remote.agentId, request.agentId, decision, reviewedDigest)
+        : await window.clubhouse.annexClient.respondPermission(remote.satelliteId, remote.agentId, request.agentId, decision)
       : await window.clubhouse.agent.resolvePendingPermission(agentId, requestId, decision);
     // Clear the prompt whether or not the decision applied: a rejected resolve
     // means the request is gone (expired/already answered) or was never ours,

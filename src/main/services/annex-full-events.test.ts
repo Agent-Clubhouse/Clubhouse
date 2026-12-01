@@ -1,6 +1,6 @@
 import { beforeEach, describe, expect, it } from 'vitest';
 import type { ChatEvent } from '../../shared/chat';
-import { _forgetReviewedForTest, findFullEvent, forgetReviewedBy, fullEventDigest, rememberReviewed, wasReviewed } from './annex-full-events';
+import { _forgetReviewedForTest, findFullEvent, forgetReviewedBy, fullEventDigest, queuedPermissionReview, rememberReviewed, wasReviewed } from './annex-full-events';
 
 const request = (rawInput: Record<string, unknown> = { file_path: '/x', content: 'big' }) => ({
   v: 1, type: 'permission_request', agentId: 'a', sessionId: 's', seq: 3, ts: 1,
@@ -39,6 +39,17 @@ describe('full chat events (#2731)', () => {
     const changed = request({ file_path: '/x', content: 'changed' });
     expect(wasReviewed('phone', 'e1', changed, digest)).toBe(false);
     expect(wasReviewed('phone', 'e1', changed, fullEventDigest(changed))).toBe(false);
+  });
+
+  it('binds a complete native prompt to its caller, epoch and unchanged request', () => {
+    const request = { requestId: 'native', agentId: 'pty', toolName: 'Write', toolInput: { content: 'full content' }, createdAt: 1, timeoutMs: 60000 };
+    const review = queuedPermissionReview(request);
+    const digest = fullEventDigest(review);
+    rememberReviewed('desktop', 'e1', review);
+    expect(wasReviewed('desktop', 'e1', review, digest)).toBe(true);
+    expect(wasReviewed('phone', 'e1', review, digest)).toBe(false);
+    expect(wasReviewed('desktop', 'e2', review, digest)).toBe(false);
+    expect(wasReviewed('desktop', 'e1', queuedPermissionReview({ ...request, toolInput: { content: 'changed' } }), digest)).toBe(false);
   });
 
   it('forgets what a device fetched when its pairing is removed, and only that device', () => {

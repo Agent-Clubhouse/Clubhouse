@@ -159,6 +159,9 @@ const MAIN_TO_RENDERER_ONLY_CHANNELS = new Set([
   // Telemetry enabled/level changes are broadcast main→renderer (telemetry spec §6.2).
   'IPC.TELEMETRY.STATE_CHANGED',
   'IPC.GOOBERS.DATA_INVALIDATED',
+  // A paired computer saved a Goobers setting or a plugin directory setting; windows reload what they hold in memory.
+  'IPC.GOOBERS.SETTINGS_CHANGED',
+  'IPC.PLUGIN.SETTING_SYNCED',
   // Chat → Terminal / driver fallback notices are broadcast main→renderer from chat-spawn.ts.
   'IPC.CHAT.RUNTIME_NOTICE',
   // Framebriar feedback status is broadcast main→renderer from feedback-handlers.ts.
