@@ -18,7 +18,7 @@ async function allowedPath(target: string, linkItself = false): Promise<void> {
   const resolved = await (linkItself ? resolveLocation(target) : resolveRealPath(target));
   if (!isPathAllowed(resolved, roots)) fail('watch_path_denied');
 }
-/** The same canonical containment and OS/path policy as projectFileOperation's file reads. */
+/** Same canonical containment and OS/path policy as file reads. root is the admitted original project/worktree root, never a caller-selected subroot. */
 export async function openRemoteFileWatch(root: string, glob: string, current: WatchAuthority, sink: RemoteWatchSink, createWatcher: NativeWatchFactory = nativeWatch): Promise<RemoteWatchSource> {
   if (!glob || Buffer.byteLength(glob) > LIMIT.pathBytes || glob.includes('\0') || path.isAbsolute(glob) || path.win32.isAbsolute(glob)
     || glob.split(/[\\/]/).includes('..')) return fail('watch_invalid');
@@ -41,9 +41,11 @@ export async function openRemoteFileWatch(root: string, glob: string, current: W
     check(); await current(); check();
     const [rootNow, baseNow] = await Promise.all([fsp.stat(canonicalRoot), fsp.stat(base)]);
     check();
-    if (!rootNow.isDirectory() || !baseNow.isDirectory() || identity(rootNow) !== rootIdentity || identity(baseNow) !== baseIdentity
-      || await resolveRealPath(root) !== canonicalRoot || await resolveRealPath(baseInput) !== base) return fail('watch_scope_changed');
-    check(); await current(); check();
+    if (!rootNow.isDirectory() || !baseNow.isDirectory() || identity(rootNow) !== rootIdentity || identity(baseNow) !== baseIdentity) return fail('watch_scope_changed');
+    const rootPath = await resolveRealPath(root); check();
+    const basePath = await resolveRealPath(baseInput); check();
+    if (rootPath !== canonicalRoot || basePath !== base) return fail('watch_scope_changed');
+    await current(); check();
   };
   await scope();
   let queued = 0, tail: Promise<void> = Promise.resolve();
@@ -54,7 +56,16 @@ export async function openRemoteFileWatch(root: string, glob: string, current: W
     clearTimeout(timer); timer = undefined;
     if (!live || !pending.size) return;
     const events = [...pending].map(([filePath, type]) => ({ path: filePath, type })); pending.clear();
-    try { await scope(); if (live) { current.check(); sink.events(events); } } catch { stop(); }
+    try {
+      await scope();
+      for (const event of events) {
+        check();
+        const full = path.join(canonicalRoot, event.path);
+        const location = await (event.type === 'deleted' ? resolveLocation(full) : resolveRealPath(full)); check();
+        if (!isPathAllowed(location, [canonicalRoot])) fail('watch_path_denied');
+      }
+      await scope(); check(); sink.events(events);
+    } catch { stop(); }
   };
   const event = async (nativeType: string, filename: string | Buffer | null) => {
     if (!live) return; check();
