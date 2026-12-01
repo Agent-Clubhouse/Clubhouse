@@ -6,7 +6,7 @@ vi.mock('./project-store', () => ({ list: vi.fn() }));
 vi.mock('./log-service', () => ({ appLog: vi.fn() }));
 vi.mock('../telemetry/facade', () => ({ tel: { count: vi.fn() } }));
 import * as projects from './project-store';
-import { projectFileOperation as run } from './annex-project-files';
+import { projectFileOperation as run, utf8Boundary } from './annex-project-files';
 import type { RemoteFileChunk, RemoteDirectoryPage } from '../../shared/annex-files';
 let base: string;
 let root: string;
@@ -38,6 +38,48 @@ describe('remote project files on temporary fixtures', () => {
     await expect(run(root, { op: 'read', path: 'data', version: a.version }, current)).rejects.toThrow('changed');
     const binary = await run(root, { op: 'read', path: 'data' }, current) as RemoteFileChunk;
     expect(Buffer.from(binary.data, 'base64')).toEqual(Buffer.from([0, 255, 128, 1]));
+  });
+  it('says where a read continues and whether it is cut', async () => {
+    await fs.writeFile(path.join(root, 'six'), 'abcdef');
+    const part = await run(root, { op: 'read', path: 'six', length: 4 }, current) as RemoteFileChunk;
+    expect(part).toMatchObject({ offset: 0, length: 4, total: 6, eof: false, truncated: true, next: 4 });
+    const rest = await run(root, { op: 'read', path: 'six', offset: part.next, length: 4, session: part.session, version: part.version }, current) as RemoteFileChunk;
+    expect(rest).toMatchObject({ offset: 4, length: 2, eof: true, truncated: false });
+    expect(rest).not.toHaveProperty('next');
+  });
+  it('ends an aligned text chunk between characters, so every chunk decodes alone and the parts add up', async () => {
+    const text = 'a💛é\n'.repeat(50) + 'long line '.repeat(30) + '日本語'.repeat(20);
+    const data = Buffer.from(text);
+    await fs.writeFile(path.join(root, 'text'), data);
+    const decoder = new TextDecoder('utf-8', { fatal: true });
+    let offset = 0, session: string | undefined, version: string | undefined;
+    const parts: Buffer[] = [];
+    for (;;) {
+      const chunk = await run(root, { op: 'read', path: 'text', offset, length: 7, align: 'utf8', session, version }, current) as RemoteFileChunk;
+      expect(chunk.length).toBeGreaterThan(0);
+      expect(() => decoder.decode(Buffer.from(chunk.data, 'base64'))).not.toThrow();
+      parts.push(Buffer.from(chunk.data, 'base64'));
+      ({ session, version } = chunk);
+      if (chunk.eof) break;
+      offset = chunk.next!;
+    }
+    expect(Buffer.concat(parts).toString('utf8')).toBe(text);
+  });
+  it('does not align without being asked, and sends a bare partial character rather than nothing', async () => {
+    await fs.writeFile(path.join(root, 'heart'), Buffer.from('💛💛'));
+    expect(await run(root, { op: 'read', path: 'heart', length: 2 }, current)).toMatchObject({ length: 2 });
+    expect(await run(root, { op: 'read', path: 'heart', length: 2, align: 'utf8' }, current)).toMatchObject({ length: 2 });
+    expect(await run(root, { op: 'read', path: 'heart', length: 6, align: 'utf8' }, current)).toMatchObject({ length: 4, next: 4 });
+  });
+  it('lists each entry with its kind, and its size when it is a file', async () => {
+    await fs.writeFile(path.join(root, 'file.txt'), 'four');
+    await fs.mkdir(path.join(root, 'dir'));
+    const page = await run(root, { op: 'list' }, current) as RemoteDirectoryPage;
+    expect(page.entries).toEqual([
+      expect.objectContaining({ name: 'dir', kind: 'directory', isDirectory: true }),
+      expect.objectContaining({ name: 'file.txt', kind: 'file', isDirectory: false, size: 4 }),
+    ]);
+    expect(page.entries[0]).not.toHaveProperty('size');
   });
   it('pages 501 entries deterministically and refuses a changed cursor', async () => {
     await Promise.all(Array.from({ length: 501 }, (_, i) => fs.writeFile(path.join(root, `f${i}`), '')));
@@ -84,5 +126,29 @@ describe('remote project files on temporary fixtures', () => {
     await expect(run(root, { op: 'read', path: 'f', length: 300000 }, current)).rejects.toThrow('invalid_range');
     await expect(run(root, { op: 'unsupported' } as never, current)).rejects.toThrow('not_supported');
     expect(await run(root, { op: 'capabilities' }, current)).toMatchObject({ protocol: 1, chunkBytes: 262144 });
+  });
+});
+
+describe('utf8Boundary', () => {
+  const bytes = (text: string) => new Uint8Array(Buffer.from(text));
+  it('keeps a chunk that ends on a character', () => {
+    expect(utf8Boundary(bytes('abc'))).toBe(3);
+    expect(utf8Boundary(bytes('a💛'))).toBe(5);
+    expect(utf8Boundary(bytes('é'))).toBe(2);
+    expect(utf8Boundary(new Uint8Array())).toBe(0);
+  });
+  it('cuts back a chunk that ends inside a character, by one to three bytes', () => {
+    const heart = bytes('a💛');
+    expect(utf8Boundary(heart.subarray(0, 4))).toBe(1);
+    expect(utf8Boundary(heart.subarray(0, 3))).toBe(1);
+    expect(utf8Boundary(heart.subarray(0, 2))).toBe(1);
+    expect(utf8Boundary(bytes('aé').subarray(0, 2))).toBe(1);
+  });
+  it('keeps a chunk that is only part of one character, so reading advances', () => {
+    expect(utf8Boundary(bytes('💛').subarray(0, 2))).toBe(2);
+  });
+  it('leaves bytes that are not text as they are', () => {
+    expect(utf8Boundary(new Uint8Array([0, 255, 128, 1]))).toBe(4);
+    expect(utf8Boundary(new Uint8Array([0x80, 0x80, 0x80]))).toBe(3);
   });
 });

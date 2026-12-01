@@ -421,6 +421,10 @@ describe('mobile validation and chat dispatch', () => {
     expect(parseMobileCommand(base)).toMatchObject({ extras: { message: 'Please revise' } });
     await executeChatCommand(base as any, rt, async () => true);
     expect(rt.respondPermission).toHaveBeenLastCalledWith('p', 'no', { message: 'Please revise' });
+    for (const extras of [{}, { message: '' }, { message: '   ' }]) {
+      await executeChatCommand({ ...base, extras } as any, rt, async () => true);
+      expect(rt.respondPermission).toHaveBeenLastCalledWith('p', 'no');
+    }
     const edited = { ...base, optionId: 'once', extras: { updatedInput: { plan: 'Reviewed edits' } } };
     await executeChatCommand(edited as any, rt, async () => true);
     expect(rt.respondPermission).toHaveBeenLastCalledWith('p', 'once', { updatedInput: { plan: 'Reviewed edits', permissionMode: 'acceptEdits' } });

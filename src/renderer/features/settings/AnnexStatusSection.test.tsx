@@ -72,3 +72,23 @@ describe('Annex status presentation', () => {
     expect(view.container).not.toHaveTextContent(/private.example|must-never-render|654321|BEGIN PRIVATE|bearer private/);
   });
 });
+
+describe('Annex discovery status (HOST-07)', () => {
+  const observe = (discovery: unknown) => ({ snapshot: presentAnnexStatus({ ...statusFixture(), discovery }), checkedAt: 1, stale: false });
+  const section = (observation: ReturnType<typeof observe>) => render(<AnnexStatusSection observation={observation} debug={false} pending={false} error={false} onDebug={vi.fn()} onRefresh={vi.fn()} />);
+
+  it('shows unknown for a peer that sends nothing, and never says the OS allowed it', () => {
+    section({ snapshot: presentAnnexStatus(statusFixture()), checkedAt: 1, stale: false });
+    expect(screen.getByTestId('annex-status-discovery')).toHaveTextContent('Advertising: unknown · Browsing: unknown');
+    expect(screen.getByText(/permissions are not visible to Clubhouse/)).toBeInTheDocument();
+  });
+  it('shows a socket error with its code and the OS hint', () => {
+    section(observe({ advertise: { state: 'error', errorCode: 'EHOSTUNREACH', errorAt: '2026-12-01T12:00:00Z' }, discover: { state: 'confirmed' }, possibleOsBlock: true }));
+    expect(screen.getByTestId('annex-status-discovery')).toHaveTextContent('Advertising: error (EHOSTUNREACH)');
+    expect(screen.getByText(/Local Network/, { selector: 'p' })).toHaveTextContent(/System Settings/);
+  });
+  it('drops an error code that is not code-shaped and an unrecognised state', () => {
+    section(observe({ advertise: { state: 'error', errorCode: 'connect to 10.0.0.1 failed' }, discover: { state: 'granted' } }));
+    expect(screen.getByTestId('annex-status-discovery')).toHaveTextContent('Advertising: error · Browsing: unknown');
+  });
+});

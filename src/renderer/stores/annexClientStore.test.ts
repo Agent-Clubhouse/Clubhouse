@@ -118,7 +118,7 @@ describe('annexClientStore', () => {
   describe('remote terminal approval catch-up', () => {
     const permission = {
       requestId: 'remote-permission', agentId: 'durable_remote', toolName: 'Bash',
-      toolInput: { command: 'git status' }, createdAt: 1000, timeoutMs: 110_000,
+      toolInput: { command: 'git status' }, toolInputTruncated: { originalBytes: 2000000 }, createdAt: 1000, timeoutMs: 110_000,
     };
     const remoteAgentId = `remote||${SATELLITE.id}||${permission.agentId}`;
     const remoteRequestId = `remote||${SATELLITE.id}||${permission.requestId}`;

@@ -107,7 +107,7 @@ import { sniffImage } from './agent-runtime/chat-attachments';
 
 import type Bonjour from 'bonjour-service';
 import type { Service } from 'bonjour-service';
-import { createBonjour } from './annex-mdns';
+import { createBonjour, markMdnsStopped, markMdnsUp } from './annex-mdns';
 import { withReachableAs } from './annex-reach';
 import * as networkChannel from './annex-network-channel';
 import * as annexControl from './annex-control';
@@ -238,7 +238,7 @@ import type {
 } from '../../shared/types';
 import { assertAllowedPath } from './path-sandbox';
 import { projectFileOperation, RemoteFileError } from './annex-project-files';
-import type { RemoteFileRequest } from '../../shared/annex-files';
+import { MOBILE_PROJECT_FILES_CAPABILITY, type RemoteFileRequest } from '../../shared/annex-files';
 import { HostRelationshipDependencies } from './remote-relationships-host';
 import { RemoteRelationships, RelationshipError } from './remote-relationships';
 import { dispatchRelationshipRoute, type RelationshipRouteRequest } from './remote-relationships-routes';
@@ -4369,7 +4369,10 @@ async function handleFullQueuedPermissionRoute(ctx: AnnexRouteContext, match: Re
   if (ctx.requireMtls()) return;
   const principal = ctx.mobilePrincipal;
   if (!principal) { sendJson(ctx.res, 403, { error: 'client_certificate_required' }); return; }
-  const request = permissionQueue.listPending().find(item => item.requestId === decodeURIComponent(match[2]) && item.agentId === decodeURIComponent(match[1]));
+  let agentId: string, requestId: string;
+  try { agentId = decodeURIComponent(match[1]); requestId = decodeURIComponent(match[2]); }
+  catch { sendJson(ctx.res, 400, { error: 'invalid_path' }); return; } // telemetry-exempt: malformed path has no request content to log.
+  const request = permissionQueue.listPending().find(item => item.requestId === requestId && item.agentId === agentId);
   if (!request) { sendJson(ctx.res, 404, { error: 'request_not_found' }); return; }
   const event = queuedPermissionReview(request);
   const body = JSON.stringify({ version: 1, request, digest: fullEventDigest(event) });
@@ -5216,7 +5219,9 @@ async function handleMobileCapabilitiesRoute(ctx: AnnexRouteContext): Promise<vo
     },
     richContent: { version: 1, enabled: isGraduatedFeatureOn(RICH_CHAT_CONTENT_FLAG), maximumBytes: 8 * 1024 * 1024 },
     // Where a chat link points, and a folder's listing (#3208). Behind richContent.enabled like /content.
-    chatLinks: { version: 1, path: '/api/v1/mobile/agents/{agentId}/link?href={href}', maxEntries: MOBILE_LINK_MAX_ENTRIES },
+    chatLinks: { version: 1, path: '/api/v1/mobile/agents/{agentId}/link?href={href}', maxEntries: MOBILE_LINK_MAX_ENTRIES, cursorParam: 'cursor' },
+    // Browsing and reading a project or an agent's worktree a page or a chunk at a time (#3718): the read half of the Files route.
+    projectFiles: MOBILE_PROJECT_FILES_CAPABILITY,
     attachments: MOBILE_ATTACHMENTS_CAPABILITY,
     events: { transport: 'annex-websocket', replayRequest: 'mobile:replay', queueState: 'queue_state' },
     projectManagement: PROJECT_MANAGEMENT_CAPABILITY,
@@ -8047,6 +8052,7 @@ function startServer(strict = false): Promise<void> {
           });
         });
         bonjourService.on('up', () => {
+          markMdnsUp('advertise');
           appLog('core:annex', 'info', 'Bonjour service confirmed UP by mDNS stack');
         });
       }
@@ -8134,6 +8140,7 @@ function startServer(strict = false): Promise<void> {
 }
 
 function unpublishBonjour(): void {
+  markMdnsStopped('advertise');
   if (bonjourService) {
     try { bonjourService.stop?.(); } catch (err) {
       appLog('core:annex', 'debug', 'Failed to stop Bonjour service', {
