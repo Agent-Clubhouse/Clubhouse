@@ -7,6 +7,7 @@ import { createHash } from 'crypto';
 import { execFileSync } from 'child_process';
 import { installAcceptAudit, installDialPolicy, sizedPng } from './reverse-parity-fixture';
 import type { ConfigurePeer, PeerInfo } from './reverse-client-peer';
+import { originalOperationResult } from './operation-receipt-fixture';
 import type { IPty } from 'node-pty';
 
 interface FixturePty extends IPty {
@@ -750,12 +751,14 @@ export async function createInventoryPeer(alias: string) {
     handoffCancel(id: string) { return handoffHost().coordinator.cancel(id, localHandoffAgent(agent.id)); },
     async durable(input?: { projectId: string; useWorktree: boolean }) {
       if (!remote) throw new Error('Inventory peer is not configured');
+      const host = remote.fingerprint;
       const projectId = input?.projectId ?? remote.projectId;
-      const created = await client.requestCreateDurable(remote.fingerprint, projectId, {
+      const created = await client.requestCreateDurable(host, projectId, {
         name: 'temporary-member', color: 'blue', useWorktree: input?.useWorktree ?? false, orchestrator: 'claude-code',
       }) as DurableAgentConfig;
-      const worktree = await client.requestWorktreeStatus(remote.fingerprint, projectId, created.id);
-      const deleted = await client.requestDeleteDurable(remote.fingerprint, projectId, created.id, 'force');
+      const worktree = await client.requestWorktreeStatus(host, projectId, created.id);
+      const original = await client.requestDeleteDurable(host, projectId, created.id, 'force');
+      const deleted = await originalOperationResult(original, host, client.requestOperationReceipt);
       return { created, worktree, deleted };
     },
     async durableState(input: { projectId: string; agentId: string; worktreePath?: string }) {
@@ -815,7 +818,11 @@ export async function createInventoryPeer(alias: string) {
     },
     async gitOperation(input: { projectId: string; params: client.GitOperationParams }) {
       if (!remote) throw new Error('Inventory peer is not configured');
-      return client.requestGitOperation(remote.fingerprint, input.projectId, input.params);
+      const host = remote.fingerprint;
+      const original = await client.requestGitOperation(host, input.projectId, input.params);
+      // Reads retain their own schemas; only mutation responses have operation receipts.
+      return ['info', 'log', 'diff', 'show-commit', 'commit-diff', 'branch-changes', 'branch-log', 'branch-file-patch', 'pull-request-info'].includes(input.params.operation)
+        ? original : originalOperationResult(original, host, client.requestOperationReceipt);
     },
     editGit(content: string) { fs.writeFileSync(path.join(gitRoot, 'tracked.txt'), content); },
     gitState() {
