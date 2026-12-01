@@ -164,7 +164,7 @@ function fromPhase2(p: Phase2Fields): TelemetryDestinationEntry[] {
  * Convert any earlier file to the current shape: Phase 1 (destination object
  * with a plaintext secret) → Phase 2 (flat fields) → destinations list.
  */
-export function migrateTelemetrySettings(raw: Record<string, unknown>): TelemetrySettings {
+export function migrateTelemetrySettings(raw: Record<string, unknown>, recordLoad = true): TelemetrySettings {
   const settings = { ...raw } as Record<string, unknown>;
   const legacy = settings.destination;
   if (legacy && typeof legacy === 'object') {
@@ -204,8 +204,11 @@ export function migrateTelemetrySettings(raw: Record<string, unknown>): Telemetr
 
   if (typeof settings.consentVersion !== 'number') settings.consentVersion = 0;
   if (typeof settings.sampleRate !== 'number') settings.sampleRate = 1;
-  lastLoadSwitchedDeveloperOff = migrateDeveloperRule(settings as unknown as TelemetrySettings);
-  if (lastLoadSwitchedDeveloperOff) developerRuleSwitchedOff = true;
+  const switchedDeveloperOff = migrateDeveloperRule(settings as unknown as TelemetrySettings);
+  if (recordLoad) {
+    lastLoadSwitchedDeveloperOff = switchedDeveloperOff;
+    if (switchedDeveloperOff) developerRuleSwitchedOff = true;
+  }
   return settings as unknown as TelemetrySettings;
 }
 
@@ -445,7 +448,7 @@ export function updateTelemetrySettings(fn: (current: TelemetrySettings) => Tele
   return managed.store.update((current) => {
     const primary = precondition ? peekStoredSettingsSync(TELEMETRY_SETTINGS.filename) : undefined;
     const base = primary && primary !== 'unreadable'
-      ? applySavedFlag(graduateExport(migrateTelemetrySettings(primary === 'missing' ? {} : { ...primary }), readLegacyExportGate()), readSavedFlagState())
+      ? applySavedFlag(graduateExport(migrateTelemetrySettings({ ...TELEMETRY_SETTINGS.defaults, ...(primary === 'missing' ? {} : primary) }, false), readLegacyExportGate()), readSavedFlagState())
       : current;
     return { ...fn(base), developerRule: DEVELOPER_RULE, exportGraduation: EXPORT_GRADUATION };
   }, precondition);

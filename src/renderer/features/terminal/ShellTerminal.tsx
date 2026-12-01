@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useFileDrop } from './useFileDrop';
 import { Terminal, type IWindowsPty } from '@xterm/xterm';
 import { FitAddon } from '@xterm/addon-fit';
@@ -88,6 +88,7 @@ export function ShellTerminal({ sessionId, focused, io, remoteWindowsPty }: Prop
   // doesn't own the session's size (#2322).
   const ptySizeRef = useRef<PtySize | null>(null);
   const fitControlsRef = useRef<TerminalFitControls | null>(null);
+  const [dropRefusedFor, setDropRefusedFor] = useState<string | null>(null);
 
   const terminalColors = useThemeStore((s) => s.theme.terminal);
   const hasGradientBg = useThemeStore((s) => s.experimentalGradients && !!s.theme.gradients?.background);
@@ -363,9 +364,14 @@ export function ShellTerminal({ sessionId, focused, io, remoteWindowsPty }: Prop
 
   const { isDragOver, handleDragOver, handleDragLeave, handleDrop } = useFileDrop(
     useCallback((data: string) => {
+      if (io) {
+        setDropRefusedFor(sessionId);
+        return;
+      }
+      setDropRefusedFor(null);
       ptyRef.current.write(sessionId, data);
       terminalRef.current?.focus();
-    }, [sessionId])
+    }, [sessionId, io])
   );
 
   return (
@@ -384,9 +390,14 @@ export function ShellTerminal({ sessionId, focused, io, remoteWindowsPty }: Prop
       >
         <div ref={xtermHostRef} className="w-full h-full" />
       </div>
+      {io && dropRefusedFor === sessionId && (
+        <div role="status" className="absolute bottom-2 left-1/2 -translate-x-1/2 px-4 py-2 rounded-lg bg-surface-0/90 text-ctp-subtext0 text-xs font-medium shadow-lg z-10 pointer-events-none">
+          File drop is not supported on remote agents
+        </div>
+      )}
       {isDragOver && (
         <div className="absolute inset-0 bg-black/40 flex items-center justify-center pointer-events-none z-10">
-          <span className="text-white/90 text-sm font-medium">Drop to insert path</span>
+          <span className="text-white/90 text-sm font-medium">{io ? 'File drop not supported on remote' : 'Drop to insert path'}</span>
         </div>
       )}
     </div>

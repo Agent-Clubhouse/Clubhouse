@@ -3,7 +3,7 @@ import type { Project } from '../../shared/types';
 const s = vi.hoisted(() => ({ mode: 'terminal' as 'chat' | 'terminal', running: true, identity: 'original', enabled: true, driver: true,
   config: { id: 'a', name: 'Agent', color: 'blue', createdAt: 'created', orchestrator: 'claude-code', lastSessionId: 'old-session' } as Record<string, unknown>,
   phases: [] as string[], authorized: true, replacement: false, noSession: false, beforeFlush: undefined as (() => void) | undefined }));
-const chat = vi.hoisted(() => ({ kind: 'chat', isRunning: () => s.running, getSessionId: vi.fn(() => 'app-session' as string | null) }));
+const chat = vi.hoisted(() => ({ kind: 'chat', isRunning: () => s.running, getSessionId: vi.fn(() => 'app-session' as string | null), getNativeSessionId: vi.fn(() => 'exit-captured-session' as string | undefined) }));
 vi.mock('./agent-config', () => ({
   getDurableConfig: vi.fn(async () => { s.phases.push('read'); return structuredClone(s.config); }),
   peekCachedDurableConfig: vi.fn(() => structuredClone(s.config)),
@@ -19,6 +19,7 @@ vi.mock('./agent-system', () => ({
   killAgent: vi.fn(async (_a, _p, _o, _t, options) => {
     options.beforeStop(); s.phases.push('kill'); s.running = false;
     if (s.noSession) delete s.config.lastSessionId; else s.config.lastSessionId = 'exit-captured-session';
+    noteSessionCaptureOutcome('a', s.noSession ? null : 'exit-captured-session');
     if (s.replacement) { s.running = true; s.identity = 'replacement'; }
   }),
   spawnAgent: vi.fn(async (params) => {
@@ -27,15 +28,16 @@ vi.mock('./agent-system', () => ({
     if (s.mode === 'terminal') params.onRuntimeCreated('resumed');
   }),
 }));
+import { withAgentTransition, AgentResumeError } from './agent-transition';
 import * as config from './agent-config';
 import * as system from './agent-system';
-import { clearSessionCaptures, noteSessionCaptureFailure } from './session-capture-barrier';
+import { clearSessionCaptures, noteSessionCaptureFailure, noteSessionCaptureOutcome } from './session-capture-barrier';
 import { readAgentRuntimeInfo, switchDurableAgentRuntime } from './agent-runtime-switch';
 const project: Project = { id: 'p', name: 'Project', path: '/project' };
 const authorized = () => { if (!s.authorized) throw new Error('Access revoked'); };
 
 beforeEach(() => {
-  vi.clearAllMocks(); chat.getSessionId.mockReturnValue('app-session'); clearSessionCaptures(); s.mode = 'terminal'; s.running = true; s.identity = 'original'; s.enabled = true; s.driver = true;
+  vi.clearAllMocks(); chat.getSessionId.mockReturnValue('app-session'); chat.getNativeSessionId.mockReturnValue('exit-captured-session'); clearSessionCaptures(); s.mode = 'terminal'; s.running = true; s.identity = 'original'; s.enabled = true; s.driver = true;
   s.config = { id: 'a', name: 'Agent', color: 'blue', createdAt: 'created', orchestrator: 'claude-code', lastSessionId: 'old-session' };
   s.phases = []; s.authorized = true; s.replacement = false; s.noSession = false; s.beforeFlush = undefined;
 });
@@ -96,7 +98,7 @@ describe('shared host runtime transition', () => {
     expect(s.running).toBe(true);
   });
   it('refuses a new Chat without a session before saving or stopping it', async () => {
-    s.mode = 'chat'; delete s.config.lastSessionId; chat.getSessionId.mockReturnValue(null);
+    s.mode = 'chat'; delete s.config.lastSessionId; chat.getSessionId.mockReturnValue(null); chat.getNativeSessionId.mockReturnValue(undefined);
     expect(await readAgentRuntimeInfo(project, 'a', authorized)).toMatchObject({ running: true, chat: true, switchAvailable: false });
     await expect(switchDurableAgentRuntime(project, 'a', 'terminal', authorized)).rejects.toMatchObject({ code: 'session_capture_missing' });
     expect(config.updateDurableConfig).not.toHaveBeenCalled();
@@ -111,6 +113,36 @@ describe('shared host runtime transition', () => {
     expect(s.config.runtimeMode).toBe(runtimeMode);
     expect(s.running).toBe(true);
     expect(system.spawnAgent).not.toHaveBeenCalled();
+  });
+  it('never resumes a retained older pointer after a fresh terminal exit without capture', async () => {
+    noteSessionCaptureOutcome('a', 'old-session');
+    vi.mocked(system.killAgent).mockImplementationOnce(async () => { s.running = false; noteSessionCaptureOutcome('a', null); });
+    await expect(switchDurableAgentRuntime(project, 'a', 'chat', authorized)).rejects.toMatchObject({ code: 'session_capture_missing' });
+    expect(s.config.lastSessionId).toBe('old-session');
+    expect(system.spawnAgent).not.toHaveBeenCalled();
+  });
+  it('refuses a Chat with only an older saved pointer before stopping it', async () => {
+    s.mode = 'chat'; chat.getNativeSessionId.mockReturnValue(undefined);
+    expect(await readAgentRuntimeInfo(project, 'a', authorized)).toMatchObject({ switchAvailable: false });
+    await expect(switchDurableAgentRuntime(project, 'a', 'terminal', authorized)).rejects.toMatchObject({ code: 'session_capture_missing' });
+    expect(system.killAgent).not.toHaveBeenCalled(); expect(s.running).toBe(true);
+  });
+  it('does not confuse the app session with the captured native Chat conversation', async () => {
+    s.mode = 'chat'; chat.getNativeSessionId.mockReturnValue('new-native');
+    vi.mocked(system.killAgent).mockImplementationOnce(async () => { s.running = false; });
+    await expect(switchDurableAgentRuntime(project, 'a', 'terminal', authorized)).rejects.toMatchObject({ code: 'session_capture_missing' });
+    expect(system.spawnAgent).not.toHaveBeenCalled();
+  });
+  it('translates a competing transition without changing the running agent', async () => {
+    await withAgentTransition('a', async () => {
+      await expect(switchDurableAgentRuntime(project, 'a', 'chat', authorized)).rejects.toMatchObject({ code: 'agent_transition_busy', status: 409, message: expect.stringContaining('Nothing was changed') });
+    });
+    expect(system.killAgent).not.toHaveBeenCalled(); expect(s.running).toBe(true);
+  });
+  it.each(['resume_unverified', 'resume_failed'] as const)('translates %s after stop without claiming a restart', async (code) => {
+    vi.mocked(system.spawnAgent).mockRejectedValueOnce(new AgentResumeError(code));
+    await expect(switchDurableAgentRuntime(project, 'a', 'chat', authorized)).rejects.toMatchObject({ code, status: 409, message: expect.stringContaining('Nothing was restarted') });
+    expect(s.running).toBe(false);
   });
   it('refuses a failed exit capture even when an older saved session remains', async () => {
     vi.mocked(system.killAgent).mockImplementationOnce(async () => { s.running = false; noteSessionCaptureFailure('a'); });

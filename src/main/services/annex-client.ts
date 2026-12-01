@@ -1,3 +1,4 @@
+import { UPDATE_RECOVERY_PATH, isUpdateRecoveryAction, type UpdateRecovery, type UpdateRecoveryAction } from '../../shared/annex-update-recovery';
 import { OPERATION_REFUSAL_HEADER } from '../../shared/operation-receipt';
 import { AnnexOperationClient } from './annex-operation-client';
 import { APPROVAL_FEATURES, APPROVAL_FEATURES_HEADER } from '../../shared/approval-features';
@@ -5,7 +6,7 @@ import { isAgentRuntimeInfo, isRuntimeSwitchResult, type AgentRuntimeInfo, type 
 import { flushPeerObservations } from './annex-peer-store';
 import { DESKTOP_REMOTE_COMMANDS } from '../../shared/desktop-mobile-commands';
 import type { RemoteMarketplaceCatalog, RemoteMarketplaceIntent, RemoteMarketplaceOperation } from '../../shared/annex-marketplace';
-import { isRemoteAppSettings, type RemoteAppSettings, type RemoteAppSettingsPatch } from '../../shared/remote-app-settings';
+import { parseRemoteAppSettings, type RemoteAppSettings, type RemoteAppSettingsPatch } from '../../shared/remote-app-settings';
 import { isHostAvailability, type HostAvailability, type HostAvailabilityChange, type HostAvailabilityResult } from '../../shared/host-availability';
 import { receiveRemoteReorder, retireRemoteReorders } from './remote-reorder-commands';
 import { receiveRemoteShellReply, retireRemoteShellRequests } from './remote-shell-commands';
@@ -93,6 +94,8 @@ import {
   recordReconnectScheduled,
 } from '../telemetry/annex-telemetry';
 import { ANNEX_FILE_LIMITS, type RemoteFileRequest, type RemoteFileResults } from '../../shared/annex-files';
+import { RemoteRelationshipClient } from './remote-relationships-client';
+import type { RelationshipAction, RelationshipAdmission, RelationshipSelection } from '../../shared/remote-relationships';
 import { AGENT_HELPER_TEMPLATE_LIMITS, isAgentHelperTemplateView, isAgentHelperTemplateAdmission, isAgentHelperTemplateReceipt, sameAgentHelperTemplateTarget, type AgentHelperTemplateTarget, type AgentHelperTemplateChange, type AgentHelperTemplateAdmission } from '../../shared/remote-agent-helper-template';
 
 /**
@@ -252,6 +255,7 @@ export function abortControllerReads(fingerprint?: string): void {
 }
 
 interface SatelliteRequestLease {
+  updateRecovery?: { host: string; port: number };
   fingerprint: string;
   via: 'direct' | 'reverse';
   trust: string | undefined;
@@ -288,7 +292,9 @@ function satelliteRequestCurrent(lease: SatelliteRequestLease): boolean {
   if (lease.controller.signal.aborted || lease.trust !== controllerReadTrust(lease.fingerprint)) return false;
   if (lease.via === 'reverse') return reverseControllerReadReady(lease.fingerprint)
     && lease.linkEpoch === annexControl.getAcceptedLinkEpoch(lease.fingerprint);
-  return satelliteFor(lease.fingerprint) === lease.satellite && lease.satellite?.state === 'connected'
+  if (!lease.satellite) return false;
+  return satelliteFor(lease.fingerprint) === lease.satellite
+    && (lease.updateRecovery ? updateRecoveryDirectReady(lease.satellite) && lease.satellite.host === lease.updateRecovery.host && lease.satellite.mainPort === lease.updateRecovery.port : lease.satellite?.state === 'connected')
     && (connectionEpochs.get(lease.satellite.id) ?? 0) === lease.connectionEpoch;
 }
 
@@ -2868,20 +2874,40 @@ interface SatelliteResponse {
 }
 type SatelliteRequest = annexControl.ControlRequestInput & {
   timeoutMs: number;
+  /** Private escape hatch for the fixed update recovery requests only. */
+  updateRecovery?: boolean;
   signal?: AbortSignal;
   maxResponseBytes?: number;
 };
+
+function updateRecoveryDirectReady(sat: SatelliteConnectionInternal | undefined): sat is SatelliteConnectionInternal {
+  const peer = sat && annexPeers.getPeer(sat.fingerprint);
+  return !!sat && !!peer && !annexPeers.peerNeedsPairing(peer) && !sat.needsPairing && controllerReadsRunning && (sat.state === 'connected'
+    || (sat.state === 'disconnected' && ['incompatible', 'incompatible-local', 'incompatible-remote'].includes(sat.problem?.code ?? '')));
+}
+
+function fixedUpdateRecoveryRequest(input: SatelliteRequest): boolean {
+  if (input.method === 'GET') return input.path === UPDATE_RECOVERY_PATH && input.body === undefined;
+  if (input.method !== 'POST' || input.path !== '/api/v1/mobile/commands' || typeof input.body !== 'string') return false;
+  try {
+    const command = JSON.parse(input.body ?? 'null');
+    return !!command && ['app.update.check', 'app.update.request', 'grant.answer'].includes(command.type);
+  } catch { return false; }
+}
 
 async function requestSatelliteRaw(fingerprint: string, input: SatelliteRequest): Promise<SatelliteResponse> {
   if (input.signal?.aborted) throw new Error('Annex request aborted.');
   const sat = satelliteFor(fingerprint);
   const key = sat?.fingerprint ?? fingerprint.toLowerCase();
+  if (input.updateRecovery && !fixedUpdateRecoveryRequest(input)) throw new Error('Unsupported update recovery request');
+  const recoveryDirect = input.updateRecovery && updateRecoveryDirectReady(sat);
   const route = selectRequestRoute(key, annexIdentity.getIdentity()?.fingerprint ?? '', {
-    direct: sat?.state === 'connected' ? { fingerprint: key, host: sat.host, port: sat.mainPort, source: 'known' } : null,
+    direct: sat?.state === 'connected' || recoveryDirect ? { fingerprint: key, host: sat.host, port: sat.mainPort, source: 'known' } : null,
     reverse: reverseControllerReadReady(key),
   });
   if (!route) throw new Error('Satellite not connected');
   const lease: SatelliteRequestLease = {
+    ...(recoveryDirect && route.via === 'direct' && { updateRecovery: { host: sat.host, port: sat.mainPort } }),
     fingerprint: key, via: route.via, trust: controllerReadTrust(key),
     linkEpoch: annexControl.getAcceptedLinkEpoch(key), satellite: sat,
     connectionEpoch: sat ? connectionEpochs.get(sat.id) ?? 0 : 0, controller: new AbortController(),
@@ -3032,6 +3058,7 @@ export async function requestDirectCallReceipt(machine: string, query: import('.
 export async function requestAgentProjectCatalog(machine: string, query: import('./annex-agent-calls').ProjectCatalogQuery,
   options: { signal: AbortSignal; maxResponseBytes: number }): Promise<{ status: number; body: unknown }> {
   const params = new URLSearchParams({ callerId: query.callerId, sender: query.epoch.sender, receiver: query.epoch.receiver });
+  if (query.followUp) { params.set('operationId', query.followUp.operationId); params.set('requestId', query.followUp.requestId); }
   const response = await requestSatelliteRaw(machine, { method: 'GET', path: `/api/v1/network/agent-project-catalog?${params}`,
     timeoutMs: 10_000, signal: options.signal, maxResponseBytes: Math.min(options.maxResponseBytes, 512 * 1024) });
   return { status: response.status, body: JSON.parse(response.body.toString('utf8')) };
@@ -3354,6 +3381,42 @@ export async function sendChatCommand(fingerprint: string, command: Record<strin
   return postMobileCommand(fingerprint, command, commandId);
 }
 
+/** Fixed recovery surface. A pending approval is answered only by the dedicated human IPC. */
+export async function requestUpdateRecovery(fingerprint: string, action?: UpdateRecoveryAction, signal?: AbortSignal): Promise<UpdateRecovery> {
+  if (action !== undefined && !isUpdateRecoveryAction(action)) throw new Error('Invalid update recovery action');
+  const read = async (): Promise<UpdateRecovery> => {
+    const response = await requestSatelliteRaw(fingerprint, { method: 'GET', path: UPDATE_RECOVERY_PATH, timeoutMs: 15_000, maxResponseBytes: 128 * 1024, updateRecovery: true, signal });
+    if (response.status !== 200) throw new Error('This host does not offer update recovery, or refused access. Update it locally if needed.');
+    const state = JSON.parse(response.body.toString('utf8')) as UpdateRecovery;
+    if (state?.version !== 1 || typeof state.epoch !== 'string' || state.machine?.fingerprint.toLowerCase() !== fingerprint.toLowerCase() || !state.update) throw new Error('Invalid host update recovery response');
+    return state;
+  };
+  const state = await read();
+  if (!action) return state;
+  let command: Record<string, unknown>;
+  if (action.kind === 'answer') {
+    const approval = state.approval;
+    if (!approval || approval.requestId !== action.requestId || !approval.answers.includes(action.choice)) throw new Error('This update approval expired or changed. Refresh and review it again.');
+    command = { type: 'grant.answer', requestId: action.requestId, answer: action.choice, ...(action.updateMode && { updateMode: action.updateMode }) };
+  } else command = { type: action.kind === 'check' ? 'app.update.check' : 'app.update.request' };
+  const response = await requestSatelliteRaw(fingerprint, { method: 'POST', path: '/api/v1/mobile/commands', timeoutMs: 30_000, maxResponseBytes: 128 * 1024, updateRecovery: true, signal,
+    headers: { 'content-type': 'application/json' }, body: JSON.stringify({ ...command, version: 1, epoch: state.epoch, commandId: randomUUID() }) });
+  if (response.status === 401 || response.status === 403) throw new Error('The host refused update access. Reconnect or pair again before retrying.');
+  let receipt: import('../../shared/mobile-control').MobileReceipt;
+  try { receipt = JSON.parse(response.body.toString('utf8')); }
+  catch { throw new Error('The host returned an unreadable update response. The outcome is unconfirmed; refresh before retrying.'); }
+  if (response.status < 200 || response.status >= 300) throw new Error(receipt?.error?.message || `The host refused the update action (HTTP ${response.status}). Refresh before retrying.`);
+  if (receipt?.status !== 'completed') throw new Error(receipt?.error?.message || 'The host did not confirm the update action. Refresh before retrying.');
+  try { return await read(); }
+  catch (error) {
+    // The human answer was confirmed before the host went away for its restart.
+    if (action.kind !== 'answer' || action.choice !== 'allow_once' || action.updateMode !== 'now') throw error;
+    return { ...state, approval: null, update: { ...state.update, reason: 'Update approved; host is restarting.', request: {
+      requestId: action.requestId, version: state.approval!.version, state: 'restarting', expiresAt: null, error: null,
+    } } };
+  }
+}
+
 /**
  * Wakes a satellite's sleeping chat agent with a first message (`agent.start`
  * with `resume`), for the lead Dispatcher's outbox (#3353). Main only: the
@@ -3548,9 +3611,17 @@ export async function requestAppSettings(fingerprint: string, patch?: RemoteAppS
     method: patch ? 'PATCH' : 'GET', path: '/api/v1/app/settings', timeoutMs: 15_000, maxResponseBytes: 16 * 1024, signal,
     ...(patch && { body: JSON.stringify(patch), headers: { 'content-type': 'application/json' } }),
   });
-  if (response.status !== 200) throw new Error(response.status === 404 ? 'app_settings_not_supported' : response.status === 409 ? 'app_settings_changed' : 'app_settings_unconfirmed');
-  const body = JSON.parse(response.body.toString('utf8')) as RemoteAppSettings;
-  if (!isRemoteAppSettings(body)) throw new Error('app_settings_unconfirmed');
+  if (response.status !== 200) {
+    if (response.status === 409) {
+      let code: unknown;
+      try { code = JSON.parse(response.body.toString('utf8'))?.error; }
+      catch { /* telemetry-exempt: a malformed error body is an unconfirmed settings result. */ }
+      throw new Error(code === 'settings_committed_connection_changed' ? 'app_settings_committed_connection_changed' : 'app_settings_changed');
+    }
+    throw new Error(response.status === 404 ? 'app_settings_not_supported' : 'app_settings_unconfirmed');
+  }
+  const body = parseRemoteAppSettings(JSON.parse(response.body.toString('utf8')));
+  if (!body) throw new Error('app_settings_unconfirmed');
   return body;
 }
 
@@ -4155,6 +4226,21 @@ async function requestAvailability(fingerprint: string, change?: HostAvailabilit
   }
   return value;
 }
+/** Dedicated human relationship requests share the existing pinned direct/reverse transport. */
+function relationshipClientFor(fingerprint: string) {
+  const sat = satelliteFor(fingerprint);
+  const current = sat && captureDetailsRead(sat);
+  if (!sat || !current || !current()) throw new Error('relationship_host_unavailable');
+  const original = sat.fingerprint;
+  return new RemoteRelationshipClient({ current, request: (method, urlPath, body) => requestSatelliteRaw(original, {
+    method, path: urlPath, timeoutMs: 10_000, maxResponseBytes: 2 * 1024 * 1024,
+    ...(body && { body: JSON.stringify(body), headers: { 'content-type': 'application/json' } }),
+  }) });
+}
+export const requestRelationshipView = (host: string, selection: RelationshipSelection) => relationshipClientFor(host).read(selection);
+export const requestRelationshipAdmit = (host: string, selection: RelationshipSelection, readToken: string, action: RelationshipAction) => relationshipClientFor(host).admit(selection, readToken, action);
+export const requestRelationshipSubmit = (host: string, admission: RelationshipAdmission) => relationshipClientFor(host).submit(admission);
+export const requestRelationshipStatus = (host: string, admission: RelationshipAdmission) => relationshipClientFor(host).status(admission);
 
 async function agentHelperTemplateRequest(host: string, route: string, body?: unknown): Promise<unknown> {
   const response = await requestSatelliteRaw(host, { method: body === undefined ? 'GET' : 'POST', path: `/api/v1/${route}`,
