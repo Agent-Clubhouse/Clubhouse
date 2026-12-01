@@ -2747,4 +2747,3 @@ describe('guarded group call response non-retention', () => {
     expect(dispatch).toHaveBeenCalledTimes(2);
   });
 });
-
