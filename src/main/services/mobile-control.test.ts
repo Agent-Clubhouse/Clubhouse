@@ -568,3 +568,23 @@ describe('PHONE11 strict quick-start intent', () => {
     expect(() => parseMobileCommand({ ...base, contractVersion: 2, ...choice })).toThrow(MobileControlError);
   });
 });
+
+describe('restart command intent', () => {
+  const base = { version: 1, epoch: 'epoch', commandId: 'restart' };
+  it('accepts managed restart options and Dispatcher scopes only', () => {
+    expect(parseMobileCommand({ ...base, type: 'agent.restart', agentId: 'agent', fresh: true, whenTurnEnds: true })).toMatchObject({ fresh: true, whenTurnEnds: true });
+    expect(parseMobileCommand({ ...base, type: 'dispatcher.restart', scope: 'work' })).toMatchObject({ scope: 'work' });
+    expect(() => parseMobileCommand({ ...base, type: 'dispatcher.restart', scope: 'everything' })).toThrow('invalid_command');
+    expect(() => parseMobileCommand({ ...base, type: 'agent.restart', agentId: 'agent', fresh: 'true' })).toThrow('invalid_command');
+  });
+  it('replays a restart receipt without repeating its effect', async () => {
+    const service = new MobileCommandService();
+    const input = { ...base, epoch: service.epoch, type: 'dispatcher.restart', scope: 'both' };
+    const run = vi.fn(async () => ({ work: 'now', chat: 'now' }));
+    const first = await service.execute('desktop', input, run);
+    expect(first.body.status).toBe('completed');
+    expect(await service.execute('desktop', input, run)).toEqual(first);
+    expect(run).toHaveBeenCalledTimes(1);
+    expect((await service.execute('desktop', { ...input, scope: 'work' }, run)).body).toMatchObject({ error: { code: 'command_conflict' } });
+  });
+});

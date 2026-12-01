@@ -442,6 +442,20 @@ describe('annex-client', () => {
       expect(annexControl.request).not.toHaveBeenCalled(); expect(https.request).not.toHaveBeenCalled();
     });
 
+
+    it('reads and changes host availability only on the selected paired transport, without PATCH retry', async () => {
+      const view = { version: 1, revision: 'a'.repeat(64), platform: 'linux', keepAwake: { supported: true, requested: false, active: false },
+        startAtLogin: { supported: false, openAtLogin: null, effective: null, status: 'unsupported' } };
+      vi.mocked(annexControl.request).mockResolvedValueOnce({ status: 200, headers: {}, body: Buffer.from(JSON.stringify(view)) });
+      expect(await annexClient.requestHostAvailability(fingerprint)).toEqual(view);
+      expect(annexControl.request).toHaveBeenCalledWith(fingerprint, expect.objectContaining({ method: 'GET', path: '/api/v1/app/availability' }), expect.any(Object));
+      const error = new annexControl.ControlRequestError('timeout', true, 'availability-write');
+      vi.mocked(annexControl.request).mockRejectedValueOnce(error);
+      const input = { version: 1 as const, expectedRevision: view.revision, key: 'keepAwake' as const, value: true };
+      await expect(annexClient.patchHostAvailability(fingerprint, input)).rejects.toBe(error);
+      expect(vi.mocked(annexControl.request).mock.calls.filter(c => c[1].method === 'PATCH')).toHaveLength(1);
+      expect(https.request).not.toHaveBeenCalled();
+    });
     it('#4005 reads app settings only from the selected paired computer', async () => {
       const view = { version: 1, revision: 'a'.repeat(64), richChatContent: { stored: false, effective: false, source: 'saved' }, startup: { safeMode: true } };
       vi.mocked(annexControl.request).mockResolvedValueOnce({ status: 200, headers: {}, body: Buffer.from(JSON.stringify(view)) });
@@ -6026,7 +6040,8 @@ describe('annex-client', () => {
       answers.push({ status: 200, body: { status: 'completed', result: { type } } });
       expect(await annexClient.sendChatCommand(FP, { type })).toEqual({ status: 'completed', result: { type } });
       expect(requests[1]).toMatchObject({ method: 'POST', body: { type, version: 1, epoch: 'host-epoch' } });
-      expect(requests[1].url).toMatch(/\/api\/v1\/mobile\/commands$/);
+      expect(new URL(requests[1].url).pathname).toBe('/api/v1/mobile/commands');
+      expect(new URL(requests[1].url).search).toBe(type === 'agent.restart' || type === 'dispatcher.restart' ? '?receiptVersion=1' : '');
       answers.push({ status: 403, body: { status: 'rejected', error: { code: 'authorization_revoked', message: 'No longer permitted' } } });
       expect(await annexClient.sendChatCommand(FP, { type })).toMatchObject({ status: 'rejected', error: { message: 'No longer permitted' } });
     });

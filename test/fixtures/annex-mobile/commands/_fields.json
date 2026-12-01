@@ -60,6 +60,16 @@
         "provider"
       ]
     },
+    "agent.restart": {
+      "fields": [
+        "agentId",
+        "fresh",
+        "whenTurnEnds"
+      ],
+      "required": [
+        "agentId"
+      ]
+    },
     "agent.spawn": {
       "fields": [
         "projectId",
@@ -260,6 +270,14 @@
       ],
       "required": [
         "expectedState"
+      ]
+    },
+    "dispatcher.restart": {
+      "fields": [
+        "scope"
+      ],
+      "required": [
+        "scope"
       ]
     },
     "dispatcher.setEnabled": {
