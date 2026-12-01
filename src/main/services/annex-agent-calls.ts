@@ -427,7 +427,7 @@ export function getDelivery(callerId: string, callId: string): AnnexDeliveryStat
       || deliveryHash(claim.epoch) !== deliveryHash(outgoingEpoch(claim.machine))
       || !directPermission(claim.machine, callerId, claim.targetId, claim.tool, false)) return undefined;
   }
-  const { payloadHash: _hash, result: _result, failureNotified: _notified, context: _context, readinessRetry: _readiness, directCall: _direct, ...status } = found as DirectSenderDelivery;
+  const { payloadHash: _hash, result: _result, failureNotified: _notified, context: _context, readinessRetry: _readiness, directCall: _direct, groupCall: _group, ...status } = found as DirectSenderDelivery;
   // Keep historical diagnostics on disk; project them separately from current failure.
   if (status.state === 'delivered' && status.reason) {
     const { reason, ...delivered } = status;

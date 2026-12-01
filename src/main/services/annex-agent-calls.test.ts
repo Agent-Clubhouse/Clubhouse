@@ -136,6 +136,18 @@ describe('distinct group-intent delivery', () => {
     expect(seen).toEqual([]); expect(posts).toEqual([]);
   });
 
+  it.each(['sleep_agent', 'preview_provider', 'change_provider'])('keeps recipient agent-direction %s unreachable even with a live direction', async tool => {
+    await setConnectionLink(inbound.from, inbound.to, true);
+    expect(await receiveAgentCall(OTHER, call({ tool, args: {} }), now)).toMatchObject({ status: 403, error: 'tool_not_allowed' });
+    expect(seen).toEqual([]);
+  });
+  it('omits private groupCall provenance from the existing sender status surface', async () => {
+    const store = createAnnexDeliveryStore('private-group-status.json'); stop(); stop = startFixture(store);
+    vi.spyOn(transport, 'supportsGroupCalls').mockResolvedValue(true); vi.spyOn(transport, 'post').mockRejectedValueOnce(new Error('lost reply'));
+    const result = JSON.parse(textOf(await forwardGroupAgentCall('here', `there@${OTHER}`, group, 'sleep_agent', {}, { authorize: () => true })));
+    expect(store.get().deliveries[0]).toHaveProperty('groupCall');
+    const status = getDelivery('here', result.callId); expect(status).toBeDefined(); expect(status).not.toHaveProperty('groupCall');
+  });
   it('refuses an old host without sending or adopting an agent-direction fallback', async () => {
     await setConnectionLink({ agentId: 'here' }, { agentId: 'there', machineId: OTHER }, true, []);
     const result = await forwardGroupAgentCall('here', `there@${OTHER}`, group, 'sleep_agent', {}, { authorize: () => true });

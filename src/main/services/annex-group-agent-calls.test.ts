@@ -191,6 +191,52 @@ it.each(['mid_turn', 'turn_state_unknown'])('preserves a proven native zero-effe
   await grants('agent.sleep', 'allow');
   const result = { content: [{ type: 'text' as const, text: JSON.stringify({ agentId: 'target', status: 'refused', reason }) }], isError: true };
   vi.mocked(sleepAgent).mockResolvedValueOnce(result);
-  expect(await nativeGroupCallReceiver.capture(machine, body(), () => {}).run(() => {})).toEqual({ kind: 'completed', result, refusedBeforeEffect: true });
+  expect(await nativeGroupCallReceiver.capture(machine, body(), () => {}).run(() => {})).toEqual({ kind: 'completed', result: { content: [{ type: 'text', text: JSON.stringify({ status: 'refused', code: `group_sleep_${reason}` }) }], isError: true }, refusedBeforeEffect: true });
   expect(fx.effects).toBe(0);
+});
+
+it.each(['sleep_agent', 'wake_agent'] as const)('returns bounded code-only native %s errors', async tool => {
+  await grants(tool === 'sleep_agent' ? 'agent.sleep' : 'agent.wake', 'allow');
+  const lifecycle = await import('./clubhouse-mcp/tools/agent-lifecycle');
+  vi.mocked(tool === 'sleep_agent' ? lifecycle.sleepAgent : lifecycle.wakeWiredAgent).mockResolvedValueOnce({ content: [{ type: 'text', text: 'PRIVATE_NATIVE_PATH_AND_ERROR' }], isError: true });
+  const result = await nativeGroupCallReceiver.capture(machine, { ...body(), tool, args: {} }, () => {}).run(() => {});
+  expect(result).toMatchObject({ kind: 'completed', result: { isError: true } }); expect(JSON.stringify(result)).not.toContain('PRIVATE_NATIVE');
+  expect(JSON.stringify(result)).toContain('group_native_failed');
+});
+
+it.each(['sleeping', 'already_sleeping', 'replacement'] as const)('publishes through receiveAgentCall and sendPrivateJson after this native sleep transition: %s', async mode => {
+  const actual = await vi.importActual<typeof import('./agent-registry')>('./agent-registry');
+  const mocked = (await import('./agent-registry')).agentRegistry;
+  const get = mocked.get; mocked.get = actual.agentRegistry.get.bind(actual.agentRegistry);
+  const calls = await import('./annex-agent-calls'), peers = await import('./annex-peers'), identity = await import('./annex-identity');
+  const settings = await import('./annex-settings'), membership = await import('./annex-network-membership');
+  const { createAnnexDeliveryStore } = await import('./annex-delivery-store');
+  const { sendPrivateJson } = await import('./annex-private-read');
+  const spy = [vi.spyOn(peers, 'listPeers').mockReturnValue([{ fingerprint: machine, role: 'member', kind: 'desktop', pairingId: 'other-pair', publicKey: 'inert', tlsCertificateFingerprint: 'inert' } as never]),
+    vi.spyOn(identity, 'getIdentity').mockReturnValue({ fingerprint: LOCAL } as never), vi.spyOn(settings, 'networkEnabled').mockReturnValue(true),
+    vi.spyOn(membership, 'ownPairing').mockReturnValue({ id: 'self-pair', joinedAt: '' })];
+  let stop = () => {};
+  try {
+    await grants('agent.sleep', 'allow'); actual.agentRegistry.register('target', { projectPath: '/project', cwd: '/project', orchestrator: 'claude-code', runtime: 'pty' });
+    vi.mocked(sleepAgent).mockImplementationOnce(async input => {
+      input.assertAuthorized?.();
+      if (mode !== 'already_sleeping') actual.agentRegistry.untrack('target');
+      if (mode === 'replacement') actual.agentRegistry.register('target', { projectPath: '/other', cwd: '/other', orchestrator: 'claude-code', runtime: 'pty' });
+      return { content: [{ type: 'text', text: JSON.stringify({ status: mode === 'already_sleeping' ? mode : 'sleeping' }) }] };
+    });
+    stop = calls.startAgentCalls({ transport: { connected: () => true, post: vi.fn(), onConnected: () => () => {}, machineName: () => 'fixture' },
+      runTool: vi.fn(), describeLocalAgent: async () => undefined, groupReceiver: nativeGroupCallReceiver, deliveryStore: createAnnexDeliveryStore('sleep-publication.json') });
+    let publication = () => {};
+    const outcome = await calls.receiveAgentCall(machine, { ...body(), callId: 'sleep-' + mode, epoch: { sender: 'other-pair', receiver: 'self-pair' }, groupIssuedAt: new Date().toISOString() }, Date.now(),
+      { key: 'original', assertOperation: () => {}, assertRequest: () => {}, bindPublication: current => { publication = current; } });
+    const bytes: string[] = [], response = { destroyed: false, statusCode: 200, setHeader: () => {}, end: (body: string) => bytes.push(body) };
+    sendPrivateJson(response, 200, outcome, publication);
+    if (mode === 'replacement') { expect(response.statusCode).toBe(403); expect(bytes).toEqual(['{"error":"authorization_revoked"}']); expect(actual.agentRegistry.get('target')?.projectPath).toBe('/other'); }
+    else { expect(response.statusCode).toBe(200); expect(outcome).toMatchObject({ delivery: { state: 'delivered' } }); expect(bytes[0]).toContain(mode); }
+  } finally { stop(); actual.agentRegistry.untrack('target'); mocked.get = get; for (const s of spy) s.mockRestore(); }
+});
+it.each(['preview_provider', 'change_provider'])('does not enable recipient %s through a group envelope', async tool => {
+  const result = await nativeGroupCallReceiver.capture(machine, { ...body(), tool, args: {} }, () => {}).run(() => {});
+  expect(result).toEqual({ kind: 'refused', code: 'group_tool_unsupported' });
+  expect(fx.effects).toBe(0); expect(listGrantRequests()).toEqual([]);
 });

@@ -541,7 +541,7 @@ async function spawnAgentInner(inParams: SpawnAgentParams, facts: SpawnFacts, ma
   const spawnRegistration = registerGroupWake(params.groupWakeRegistration, nextRegistration, () => {
     agentRegistry.register(params.agentId, nextRegistration);
     return agentRegistry.get(params.agentId)!;
-  });
+  }, record => { if (agentRegistry.get(params.agentId) === record) agentRegistry.untrack(params.agentId); });
   const observeQuickRuntime = (isCurrent: () => boolean) => {
     if (quickRun) noteQuickAgentRuntime(quickRun, spawnRegistration, () => agentRegistry.get(params.agentId) === spawnRegistration && isCurrent());
   };

@@ -14,10 +14,15 @@ export function createGroupWakeRegistrationFence(beforeRegister: (next: Readonly
 export function assertGroupWakeRegistrationFence(fence: GroupWakeRegistrationFence | undefined): void {
   if (fence !== undefined && (!fence || !trusted.has(fence))) throw new Error('untrusted_group_wake_registration');
 }
-export function registerGroupWake(fence: GroupWakeRegistrationFence | undefined, next: AgentRegistration, register: () => AgentRegistration): AgentRegistration {
+export function registerGroupWake(fence: GroupWakeRegistrationFence | undefined, next: AgentRegistration, register: () => AgentRegistration, retire?: (record: AgentRegistration) => void): AgentRegistration {
   assertGroupWakeRegistrationFence(fence);
   fence?.beforeRegister(next);
   const record = register();
-  fence?.registered(record);
+  try { fence?.registered(record); }
+  catch (error) {
+    // Registration rejection must not leave this call installed or remove a concurrent replacement.
+    retire?.(record);
+    throw error;
+  }
   return record;
 }

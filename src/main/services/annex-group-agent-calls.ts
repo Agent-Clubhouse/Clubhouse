@@ -39,7 +39,7 @@ export const nativeGroupCallReceiver: GroupCallReceiver = {
     const address = formatAgentAddress({ agentId: body.from.agentId, machine });
     const policy = canonical(callerGrants(address)), revision = getAgentGrantRevision(address);
     const target = agentRegistry.get(body.to), nonce = target?.nonce;
-    let expectedTarget = target, ownsRegistration = false;
+    let expectedTarget = target, ownsRegistration = false, ownsRemoval = false;
     let expectedLocation = canonical([target?.projectPath, target?.cwd]);
     const registration = { ...projectRegistryMutationState() };
     const self = groupProjectHost.selfMachine();
@@ -58,7 +58,7 @@ export const nativeGroupCallReceiver: GroupCallReceiver = {
     };
     const current = () => {
       independent();
-      if (agentRegistry.get(body.to) !== expectedTarget || canonical([expectedTarget?.projectPath, expectedTarget?.cwd]) !== expectedLocation
+      if (agentRegistry.get(body.to) !== expectedTarget && !(ownsRemoval && agentRegistry.get(body.to) === undefined) || canonical([expectedTarget?.projectPath, expectedTarget?.cwd]) !== expectedLocation
         || !ownsRegistration && target?.nonce !== nonce) throw new Error('group_call_target_retired');
     };
     current();
@@ -134,12 +134,21 @@ export const nativeGroupCallReceiver: GroupCallReceiver = {
             : wakeWiredAgent({ callerId: address, targetId: body.to, targetName: body.to, resume: body.args.resume === true,
               groupWakeRegistration,
               admission: () => { try { check(); return true; } catch { return false; } } }));
-          if (body.tool === 'sleep_agent' && result.isError) {
-            try {
-              const known = JSON.parse((result.content[0] as { text: string }).text);
-              // Native sleep returns these dispositions before it invokes killAgent.
-              if (known.status === 'refused' && ['mid_turn', 'turn_state_unknown'].includes(known.reason)) return { kind: 'completed', result, refusedBeforeEffect: true };
-            } catch { /* telemetry-exempt: an unclassified native error remains uncertain. */ }
+          let nativeStatus: unknown, nativeReason: unknown;
+          try {
+            const known = JSON.parse((result.content[0] as { text: string }).text);
+            nativeStatus = known.status; nativeReason = known.reason;
+          } catch { /* telemetry-exempt: native text never enters error diagnostics or a refusal response. */ }
+          if (body.tool === 'sleep_agent' && !result.isError && (nativeStatus === 'sleeping' || nativeStatus === 'already_sleeping')) {
+            // Only this completed sleep may own the absence of its original registration.
+            // A different record is still rejected by current(), including a replacement after sleep.
+            ownsRemoval = agentRegistry.get(body.to) === undefined;
+          }
+          current(); assertRequest();
+          if (result.isError) {
+            const beforeEffect = body.tool === 'sleep_agent' && nativeStatus === 'refused' && (nativeReason === 'mid_turn' || nativeReason === 'turn_state_unknown');
+            const code = beforeEffect ? `group_sleep_${nativeReason}` : 'group_native_failed';
+            return { kind: 'completed', result: { content: [{ type: 'text', text: JSON.stringify({ status: beforeEffect ? 'refused' : 'unknown', code }) }], isError: true }, ...(beforeEffect && { refusedBeforeEffect: true as const }) };
           }
           return { kind: 'completed', result };
         });

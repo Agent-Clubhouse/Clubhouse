@@ -607,6 +607,20 @@ describe('agent-system', () => {
       expect(own).toBeDefined();
     });
 
+    it.each(['own', 'replacement'] as const)('cleans only its own installed registration when group registered() rejects: %s', async kind => {
+      let installed: ReturnType<typeof agentRegistry.get>;
+      const groupWakeRegistration = createGroupWakeRegistrationFence(() => {}, record => {
+        installed = record;
+        if (kind === 'replacement') agentRegistry.register('agent-1', { ...record, cwd: '/unrelated' });
+        throw new Error('registered rejected');
+      });
+      await expect(spawnAgent({ agentId: 'agent-1', projectPath: '/project', cwd: '/project', kind: 'durable', groupWakeRegistration })).rejects.toThrow('registered rejected');
+      expect(installed).toBeDefined();
+      if (kind === 'own') expect(agentRegistry.get('agent-1')).toBeUndefined();
+      else expect(agentRegistry.get('agent-1')?.cwd).toBe('/unrelated');
+      expect(mockPtySpawn).not.toHaveBeenCalled();
+    });
+
     it('rejects a wire-shaped or forged group registration hook before provider preparation or runtime creation', async () => {
       const before = vi.fn(), registered = vi.fn();
       for (const groupWakeRegistration of [{ beforeRegister: 'claimed', registered: 'claimed' }, { beforeRegister: before, registered }]) {
