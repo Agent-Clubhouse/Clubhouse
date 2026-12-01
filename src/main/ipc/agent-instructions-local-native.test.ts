@@ -27,6 +27,10 @@ import { registerBuiltinProviders } from '../orchestrators';
 import { clearAgentConfigCache, getDurableConfig } from '../services/agent-config';
 import { resolveOrchestrator } from '../services/agent-system';
 import { captureAgentInstructionsTarget } from '../services/agent-instructions-target';
+import { captureAgentInstructionsFile } from '../services/annex-agent-instructions-host';
+import { getProvider } from '../orchestrators';
+import { HumanPairingLifetimes } from '../services/annex-human-pairing';
+import type { AnnexPeer } from '../../shared/types';
 let root: string, worktree: string, primary: string, row: Record<string, unknown>;
 beforeEach(async () => {
   fixture.home = await fsp.realpath(await fsp.mkdtemp(path.join(os.tmpdir(), 'instructions-local-')));
@@ -66,8 +70,8 @@ it('refuses a supplied folder outside the actual registered selection', async ()
   await expect(read(root)).rejects.toThrow('agent_instructions_target_changed');
   await expect(save('Never', root)).rejects.toThrow('agent_instructions_target_changed');
 });
-it('uses and declares the shared project root only when that is the saved scope', async () => {
-  delete row.worktreePath; await fsp.writeFile(primary, JSON.stringify([row])); await fsp.writeFile(path.join(root, 'AGENTS.md'), 'Shared text');
+it.each([false, true])('uses and declares a shared project root with an explicit saved root=%s', async explicit => {
+  if (explicit) row.worktreePath = root; else delete row.worktreePath; await fsp.writeFile(primary, JSON.stringify([row])); await fsp.writeFile(path.join(root, 'AGENTS.md'), 'Shared text');
   const target = await captureAgentInstructionsTarget(root, 'selected', root);
   try { expect(target.scope).toBe('shared-project-root'); } finally { await target.close(); }
   expect(await read(root)).toBe('Shared text'); await save('Shared human edit', root);
@@ -83,4 +87,56 @@ it('refuses an ambiguous saved managed marker instead of treating it as ordinary
   row.managed = false; await fsp.writeFile(primary, JSON.stringify([row]));
   await expect(read()).rejects.toThrow('agent_instructions_target_changed'); await expect(save()).rejects.toThrow('agent_instructions_target_changed');
   expect(await fsp.readFile(path.join(worktree, 'AGENTS.md'), 'utf8')).toBe('Codex custom text');
+});
+
+it('remote native capture requires an existing complete32KiB source and returns its actual ownership/provider', async () => {
+  const source = await captureAgentInstructionsFile(root, 'selected', () => {});
+  try { expect(source).toMatchObject({ content: 'Codex custom text', provider: 'codex-cli', relative: 'AGENTS.md', scope: 'agent-worktree' }); }
+  finally { await source.close(); }
+  await fsp.writeFile(path.join(worktree, 'AGENTS.md'), '🙂'.repeat(8193));
+  await expect(captureAgentInstructionsFile(root, 'selected', () => {})).rejects.toThrow('agent_instructions_unavailable');
+  await fsp.unlink(path.join(worktree, 'AGENTS.md'));
+  await expect(captureAgentInstructionsFile(root, 'selected', () => {})).rejects.toThrow();
+  expect(await fsp.readdir(worktree)).toEqual(['CLAUDE.md']);
+});
+it('withholds a deferred native capture after original authority retires', async () => {
+  let finish!: (text: string) => void, began!: () => void, alive = true;
+  const started = new Promise<void>(resolve => { began = resolve; });
+  vi.spyOn(getProvider('codex-cli')!, 'inspectInstructions').mockImplementationOnce(() => new Promise(resolve => { finish = resolve; began(); }));
+  const read = captureAgentInstructionsFile(root, 'selected', () => { if (!alive) throw new Error('original authority retired'); });
+  await Promise.race([started, read.then(() => { throw new Error('Expected the deferred native reader'); })]);
+  alive = false; finish('Codex custom text');
+  await expect(read).rejects.toThrow('original authority retired');
+});
+it('native remote replacement retains original file and target but has no own admission ledger or retry', async () => {
+  const source = await captureAgentInstructionsFile(root, 'selected', () => {}), effect = vi.fn();
+  try {
+    fixture.running = true;
+    await expect(source.replace('Never', effect)).rejects.toThrow('agent_instructions_agent_running'); expect(effect).not.toHaveBeenCalled();
+    fixture.running = false;
+    expect(await source.replace('Bounded human edit', effect)).toBe(true); expect(effect).toHaveBeenCalledOnce();
+    await expect(source.replace('Cannot replay stale source', effect)).rejects.toThrow('agent_instructions_unavailable');
+    expect(effect).toHaveBeenCalledOnce(); expect(await fsp.readFile(path.join(worktree, 'AGENTS.md'), 'utf8')).toBe('Bounded human edit');
+  } finally { await source.close(); }
+});
+
+it('an original native source refuses same-scalar pairing renewal before replacement without a new effect', async () => {
+  const peer: AnnexPeer = { fingerprint: 'human', publicKey: 'synthetic-public', tlsCertificateFingerprint: 'same-pin', role: 'controller', kind: 'mobile', pairedAt: 'same-time', lastSeen: '', alias: 'Human', color: 'indigo', icon: 'phone' };
+  const lifetimes = new HumanPairingLifetimes(() => ({ peer, session: true }), value => JSON.stringify([value.tlsCertificateFingerprint, value.role, value.pairedAt]));
+  const original = lifetimes.capture('human');
+  const source = await captureAgentInstructionsFile(root, 'selected', () => { if (!original.current()) throw new Error('authorization_revoked'); });
+  const effect = vi.fn();
+  try {
+    lifetimes.renew('human');
+    await expect(source.replace('Never', effect)).rejects.toThrow('authorization_revoked'); expect(effect).not.toHaveBeenCalled();
+    expect(await fsp.readFile(path.join(worktree, 'AGENTS.md'), 'utf8')).toBe('Codex custom text');
+  } finally { await source.close(); }
+});
+it('an original native source refuses a same-ID registered replacement before replacement', async () => {
+  const source = await captureAgentInstructionsFile(root, 'selected', () => {}), effect = vi.fn();
+  try {
+    row.createdAt = 'replacement-incarnation'; await fsp.writeFile(primary, JSON.stringify([row]));
+    await expect(source.replace('Never', effect)).rejects.toThrow('agent_instructions_target_changed'); expect(effect).not.toHaveBeenCalled();
+    expect(await fsp.readFile(path.join(worktree, 'AGENTS.md'), 'utf8')).toBe('Codex custom text');
+  } finally { await source.close(); }
 });

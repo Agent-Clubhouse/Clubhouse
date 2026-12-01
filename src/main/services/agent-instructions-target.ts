@@ -38,6 +38,6 @@ export async function captureAgentInstructionsTarget(projectPath: string, agentI
   };
   const close = async () => { if (active) { active = false; await registration.close(); } };
   try { current(); return { project, agent, root, provider, current, close,
-    scope: agent.worktreePath ? 'agent-worktree' as const : 'shared-project-root' as const }; }
+    scope: anchor === fs.realpathSync(project.path) ? 'shared-project-root' as const : 'agent-worktree' as const }; }
   catch (error) { await close(); throw error; }
 }

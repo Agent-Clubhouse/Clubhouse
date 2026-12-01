@@ -1224,12 +1224,13 @@ function LocalAgentSettingsView({ agent }: Props) {
         disabled={isRunning}
       />
       <div className="flex items-center gap-2 mt-2 text-xs text-ctp-overlay1 min-w-0">
-        <span className="flex-shrink-0">{worktreePath ? 'Written to the agent worktree at' : 'Written to the shared project root at'}</span>
+        <span className="flex-shrink-0">{worktreePath && worktreePath !== projectPath ? 'Written to the selected agent folder at' : 'Written to the shared project root at'}</span>
         <span className="font-mono text-ctp-subtext1 truncate">{relativeWorktree}</span>
         <Button kind="quiet" onClick={handleOpenAgentRoot} className="ml-auto">
           Open in Finder
         </Button>
       </div>
+      <p className="mt-1 text-xs text-ctp-overlay1">Agents using this folder share this instructions file.</p>
     </>
   );
 
