@@ -1,5 +1,5 @@
 import React from 'react';
-import { render, screen, fireEvent, waitFor } from '@testing-library/react';
+import { render, screen, fireEvent, waitFor, act } from '@testing-library/react';
 import { FileTree } from './FileTree';
 import { fileState } from './state';
 import { createMockAPI } from '../../testing';
@@ -587,6 +587,21 @@ describe('FileTree — folder expansion stability', () => {
       expect(screen.getByText('src')).toBeInTheDocument();
     });
     expect(screen.queryByText('index.ts')).not.toBeInTheDocument();
+  });
+
+  it('retires a watch debounce and its in-flight tree read across API replacement', async () => {
+    let callback!: () => void;
+    const readTree = realisticReadTree(), watch = vi.fn((_glob: string, listener: () => void) => { callback = listener; return { dispose: vi.fn() }; });
+    const api = createRealisticAPI({ files: { ...createMockAPI().files, readTree, watch } });
+    const { rerender } = render(<FileTree api={api} />); await screen.findByText('src');
+    let release!: (value: FileNode[]) => void;
+    readTree.mockImplementationOnce(() => new Promise(resolve => { release = resolve; }));
+    const stale = callback; act(() => callback()); await act(async () => vi.advanceTimersByTimeAsync(500));
+    expect(release).toBeTypeOf('function');
+    const next = createRealisticAPI({ context: { mode: 'project', projectId: 'other', projectPath: '/other' }, files: { ...createMockAPI().files, readTree: vi.fn(async () => [{ name: 'current.txt', path: '/other/current.txt', isDirectory: false }]) } });
+    rerender(<FileTree api={next} />); await screen.findByText('current.txt');
+    await act(async () => { release([{ name: 'RETIRED-OLD-HOST', path: '/project/RETIRED-OLD-HOST', isDirectory: false }]); stale(); await vi.advanceTimersByTimeAsync(600); });
+    expect(screen.queryByText('RETIRED-OLD-HOST')).not.toBeInTheDocument(); expect(screen.getByText('current.txt')).toBeInTheDocument();
   });
 
   it('file watcher debounces multiple rapid changes into one refresh', async () => {

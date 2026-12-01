@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from 'vitest';
-import { AnnexHostOperations, HostOperationError, type HostOperationAdapter } from './annex-host-operations';
+import { AnnexHostOperations, HostOperationError, sameAdmissionToken, type HostOperationAdapter } from './annex-host-operations';
 import { HOST_OPERATION_LIMITS } from '../../shared/remote-host-operation';
 
 type Subject = { id: string };
@@ -112,12 +112,39 @@ describe('AnnexHostOperations', () => {
 
   it('bounds concurrent admissions and releases the reservation when preparation fails', async () => {
     const { operations, prepare } = setup();
-    for (let i = 0; i < HOST_OPERATION_LIMITS.records; i++) await operations.admit('owner', { id: String(i) }, current);
-    await expect(operations.admit('owner', { id: 'x' }, current)).rejects.toThrow('thing_busy');
+    // Spread over owners, so the global cap is what stops it and not the per-owner one.
+    const owners = HOST_OPERATION_LIMITS.records / HOST_OPERATION_LIMITS.perOwner;
+    for (let i = 0; i < HOST_OPERATION_LIMITS.records; i++) await operations.admit(`owner-${i % owners}`, { id: String(i) }, current);
+    await expect(operations.admit('owner-0', { id: 'x' }, current)).rejects.toThrow('thing_busy');
+    await expect(operations.admit('another-owner', { id: 'x' }, current)).rejects.toThrow('thing_busy');
     const failing = setup(); failing.prepare.mockRejectedValueOnce(new HostOperationError('thing_stale'));
     await expect(failing.operations.admit('owner', { id: 'a' }, current)).rejects.toThrow('thing_stale');
     await expect(failing.operations.admit('owner', { id: 'a' }, current)).resolves.toBeTruthy();
     expect(prepare).toHaveBeenCalledTimes(HOST_OPERATION_LIMITS.records);
+  });
+
+  it('caps what one owner holds, leaving the rest for others', async () => {
+    const { operations, prepare } = setup();
+    for (let i = 0; i < HOST_OPERATION_LIMITS.perOwner; i++) await operations.admit('greedy', { id: String(i) }, current);
+    await expect(operations.admit('greedy', { id: 'more' }, current)).rejects.toThrow('thing_busy');
+    // Refused before any host work, and another owner is not affected.
+    expect(prepare).toHaveBeenCalledTimes(HOST_OPERATION_LIMITS.perOwner);
+    await expect(operations.admit('other', { id: 'a' }, current)).resolves.toBeTruthy();
+    // Up to the global cap, the greedy owner's slots are all that it ever holds.
+    for (let o = 0; o < (HOST_OPERATION_LIMITS.records - HOST_OPERATION_LIMITS.perOwner) / HOST_OPERATION_LIMITS.perOwner - 1; o++) {
+      for (let i = 0; i < HOST_OPERATION_LIMITS.perOwner; i++) await operations.admit(`o${o}`, { id: `${o}-${i}` }, current);
+    }
+    await expect(operations.admit('latecomer', { id: 'z' }, current)).resolves.toBeTruthy();
+  });
+
+  it('frees a slot of the owner cap when an admission is refused during preparation, and when it expires', async () => {
+    const { operations, prepare, advance } = setup();
+    for (let i = 0; i < HOST_OPERATION_LIMITS.perOwner; i++) await operations.admit('o', { id: String(i) }, current);
+    advance(HOST_OPERATION_LIMITS.admissionMs + 1);
+    await expect(operations.admit('o', { id: 'after' }, current)).resolves.toBeTruthy();
+    prepare.mockRejectedValueOnce(new HostOperationError('thing_stale'));
+    await expect(operations.admit('p', { id: 'a' }, current)).rejects.toThrow('thing_stale');
+    for (let i = 0; i < HOST_OPERATION_LIMITS.perOwner; i++) await operations.admit('p', { id: `p${i}` }, current);
   });
 
   it('keeps a notification failure from changing the outcome', async () => {
@@ -125,5 +152,25 @@ describe('AnnexHostOperations', () => {
     const admission = await operations.admit('owner', { id: 'a' }, current);
     await operations.submit('owner', commit(admission), current);
     expect(await settle(operations as never, 'owner', admission.operation)).toMatchObject({ applied: true });
+  });
+});
+
+describe('sameAdmissionToken', () => {
+  const token = 'a'.repeat(64);
+  it('is equal only for the same token', () => {
+    expect(sameAdmissionToken(token, token)).toBe(true);
+    expect(sameAdmissionToken(token, `${'a'.repeat(63)}b`)).toBe(false);
+    expect(sameAdmissionToken(token, token.slice(1))).toBe(false);
+    expect(sameAdmissionToken(token, '')).toBe(false);
+    expect(sameAdmissionToken('', '')).toBe(true);
+  });
+  it('is what submit uses: the wrong token is refused as an invalid admission, the right one runs', async () => {
+    const { operations, apply } = setup();
+    const admission = await operations.admit('o', { id: 'a' }, current);
+    const wrong = `${admission.admission.slice(0, -1)}${admission.admission.endsWith('0') ? '1' : '0'}`;
+    await expect(operations.submit('o', { operation: admission.operation, admission: wrong }, current)).rejects.toThrow('thing_admission_invalid');
+    expect(apply).not.toHaveBeenCalled();
+    await operations.submit('o', commit(admission), current);
+    await vi.waitFor(() => expect(apply).toHaveBeenCalledTimes(1));
   });
 });

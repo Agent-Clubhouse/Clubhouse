@@ -268,6 +268,9 @@ import { ANNEX_STREAM_SCOPE_FRAME, ANNEX_STREAM_SCOPE_FEATURE } from '../../shar
 import { createTerminalDropHost } from './annex-terminal-file-drops';
 import { TerminalDropError, type TerminalDropTarget } from './terminal-file-drop';
 import { TERMINAL_FILE_DROP_LIMITS } from '../../shared/terminal-file-drop';
+import { RemoteFileWatches, RemoteFileWatchError } from './remote-file-watches';
+import { fileWatchTarget } from './annex-file-watch-target';
+import { REMOTE_FILE_WATCH_LIMITS, REMOTE_FILE_WATCH_HEADER, parseRemoteWatchCredential, parseRemoteWatchIntent } from '../../shared/remote-file-watch';
 
 // ---------------------------------------------------------------------------
 // Server state
@@ -6640,6 +6643,89 @@ async function handleMobileAttachmentRoute(ctx: AnnexRouteContext, match: RegExp
   }
 }
 
+let fileWatchHost: RemoteFileWatches | undefined;
+function getFileWatchHost(): RemoteFileWatches {
+  return fileWatchHost ??= new RemoteFileWatches(listener => {
+    const off = [onDevicePresenceChanged(listener), projectStore.onProjectsChanged(listener), agentConfig.onAgentConfigChanged(listener), agentRegistry.onAuthChange(listener)];
+    return () => off.forEach(dispose => dispose());
+  });
+}
+/** Private long polls share the original K stream witness. HTTP completion never renews that authority. */
+async function handleFileWatchRoute(ctx: AnnexRouteContext, match: RegExpMatchArray): Promise<void> {
+  if (ctx.requireMtls()) { ctx.req.resume(); return; }
+  ctx.res.setHeader('Cache-Control', 'no-store');
+  const principal = { ...ctx.principal }, pairing = humanPairings.capture(principal.fingerprint), server = tlsServer, generation = serverGeneration;
+  const paired = () => {
+    if (!server || tlsServer !== server || serverGeneration !== generation || !pairing.current() || !stillAuthorized(principal, authorizerDeps)) throw new RemoteFileWatchError('watch_authorization_revoked');
+  };
+  const requestCurrent = () => {
+    paired();
+    if (ctx.req.socket?.destroyed || ctx.res.destroyed || principal.via === 'reverse' && !reverseRequestLive(ctx.req)) throw new RemoteFileWatchError('watch_transport_retired');
+  };
+  const owner = JSON.stringify([principal.fingerprint, principal.pin, pairing.key, principal.via]);
+  try {
+    requestCurrent();
+    if (ctx.method === 'POST') {
+      const raw = JSON.parse((await readCappedBody(ctx.req, 16384)).toString('utf8'));
+      requestCurrent();
+      if (!raw || typeof raw !== 'object' || Array.isArray(raw) || Object.keys(raw).some(k => !['version', 'target', 'glob', 'connection', 'window'].includes(k))
+        || typeof raw.window !== 'string' || !/^[a-f0-9-]{36}$/.test(raw.window)) throw new RemoteFileWatchError('watch_invalid');
+      const intent = parseRemoteWatchIntent({ version: raw.version, target: raw.target, glob: raw.glob });
+      if (decodeURIComponent(match[1]) !== intent.target.projectId) throw new RemoteFileWatchError('watch_invalid');
+      const scope = privateStreamScopes.capture(raw.connection, streamScopeOwner(principal.fingerprint, principal.pin, principal.via));
+      const originalRegistration = intent.target.agentId ? agentRegistry.get(intent.target.agentId) : undefined;
+      const originalNonce = originalRegistration?.nonce;
+      const originalCwd = originalRegistration?.cwd;
+      const projects = await projectStore.peekProjectsChecked({ strict: true }); requestCurrent(); scope.current();
+      const project = projects.readable && projects.projects.find(p => p.id === intent.target.projectId);
+      if (!project) throw new RemoteFileWatchError('watch_target_retired');
+      const projectWitness = captureReadOnlyProjectWitness(project);
+      let root = project.path, selectedCurrent = () => true;
+      if (intent.target.agentId) {
+        const id = intent.target.agentId;
+        const agents = await agentConfig.peekDurableConfigsChecked(project.path, { strict: true }); requestCurrent(); scope.current();
+        if (!projectWitness.current() || !agents.readable) throw new RemoteFileWatchError('watch_target_retired');
+        const agent = agents.agents.find(a => a.id === id && !a.disposedAt);
+        if (agent) {
+          const witness = captureReadOnlyAgentTargetWitness({ project, agent });
+          root = agent.worktreePath || project.path; selectedCurrent = () => witness.current();
+        } else {
+          const registration = originalRegistration, nonce = originalNonce;
+          if (!registration || agentRegistry.get(id) !== registration || registration.nonce !== nonce || registration.cwd !== originalCwd || registration.projectPath !== project.path) throw new RemoteFileWatchError('watch_target_retired');
+          root = registration.cwd || project.path;
+          selectedCurrent = () => agentRegistry.get(id) === registration && registration.nonce === nonce && registration.projectPath === project.path && (registration.cwd || project.path) === root;
+        }
+      }
+      if (intent.target.root !== undefined && path.resolve(intent.target.root) !== path.resolve(root)) throw new RemoteFileWatchError('watch_target_retired');
+      const check = () => { paired(); scope.current(); if (!projectWitness.current() || !selectedCurrent()) throw new RemoteFileWatchError('watch_target_retired'); };
+      const current = Object.assign(async () => { check(); }, { check });
+      const host = getFileWatchHost(), answer = await host.start(owner, raw.window, intent, fileWatchTarget(root, intent.glob, current, listener => scope.onRetired(listener)), JSON.stringify([principal.fingerprint, principal.pin, pairing.key]));
+      const abandon = () => { if (!ctx.res.writableFinished) { try { host.stop(owner, raw.window, answer); } catch { /* The original lease is already closed. */ } } };
+      ctx.res.once('close', abandon); ctx.res.once('finish', () => ctx.res.off('close', abandon));
+      try { requestCurrent(); check(); sendJson(ctx.res, 200, answer); }
+      catch (error) { ctx.res.off('close', abandon); host.stop(owner, raw.window, answer); throw error; }
+      return;
+    }
+    let credential;
+    try { credential = parseRemoteWatchCredential(ctx.req.headers[REMOTE_FILE_WATCH_HEADER]); }
+    catch { throw new RemoteFileWatchError('watch_invalid'); }
+    const window = credential.window;
+    if (credential.watch !== decodeURIComponent(match[1])) throw new RemoteFileWatchError('watch_invalid');
+    const host = getFileWatchHost();
+    if (ctx.method === 'DELETE') { host.stop(owner, window, credential); sendJson(ctx.res, 200, { version: 1 }); return; }
+    const after = new URL(ctx.url, 'https://annex.invalid').searchParams.get('after');
+    if (!after || !/^(0|[1-9][0-9]*)$/.test(after)) throw new RemoteFileWatchError('watch_invalid');
+    const controller = new AbortController(), abort = () => { if (!ctx.res.writableFinished) controller.abort(); };
+    ctx.req.once('aborted', abort); ctx.res.once('close', abort);
+    try { await host.poll(owner, window, credential, Number(after), controller.signal, principal.via === 'reverse' ? REMOTE_FILE_WATCH_LIMITS.reversePollMs : REMOTE_FILE_WATCH_LIMITS.pollMs); requestCurrent(); sendJson(ctx.res, 200, host.currentBatch(owner, window, credential)); }
+    finally { ctx.req.off('aborted', abort); ctx.res.off('close', abort); }
+  } catch (error) {
+    if (isBodyTooLarge(error)) { refuseOversizedBody(ctx.req, ctx.res); return; }
+    const code = error instanceof AnnexStreamScopeError ? 'watch_transport_retired' : error instanceof RemoteFileWatchError ? error.code : error instanceof SyntaxError ? 'watch_invalid' : 'watch_unavailable';
+    sendJson(ctx.res, code.includes('revoked') || code.includes('retired') ? 403 : code === 'watch_busy' ? 429 : code === 'watch_unavailable' ? 404 : 400, { error: code });
+  }
+}
+
 async function handleTerminalFileDropRoute(ctx: AnnexRouteContext, match: RegExpMatchArray): Promise<void> {
   if (ctx.requireMtls()) { ctx.req.resume(); return; }
   ctx.res.setHeader('Cache-Control', 'no-store');
@@ -6846,6 +6932,9 @@ const ANNEX_HTTP_ROUTE_TABLE: AnnexHttpRoute[] = [
   { method: 'POST', pattern: /^\/api\/v1\/terminal-file-drops\/([^/?]+)\/chunks$/, handler: handleTerminalFileDropRoute },
   { method: 'POST', pattern: /^\/api\/v1\/terminal-file-drops\/([^/?]+)\/commit$/, handler: handleTerminalFileDropRoute },
   { method: 'GET', pattern: /^\/api\/v1\/terminal-file-drops\/([^/?]+)\/status$/, handler: handleTerminalFileDropRoute },
+  { method: 'POST', pattern: /^\/api\/v1\/projects\/([^/?]+)\/files\/watches$/, handler: handleFileWatchRoute },
+  { method: 'GET', pattern: /^\/api\/v1\/file-watches\/([^/?]+)\/events(?:\?.*)?$/, handler: handleFileWatchRoute },
+  { method: 'DELETE', pattern: /^\/api\/v1\/file-watches\/([^/?]+)$/, handler: handleFileWatchRoute },
 ];
 
 /** The REST route table's methods and patterns (telemetry route templates are checked against it). */
@@ -7222,6 +7311,7 @@ function subscribeReverse(principal: AnnexPrincipal, sink: annexControl.Subscrip
 const controlTarget: annexControl.ControlTarget = {
   isPairingRecoveryRequest: request => request.method === 'POST' && resolveAnnexHttpRoute(request.method, request.path)?.responseClass === 'pairing-recovery',
   isGuardedGroupWriteRequest: request => request.method === 'POST' && resolveAnnexHttpRoute(request.method, request.path)?.responseClass === 'guarded-group-write',
+  isWatchDisposal: request => request.method === 'DELETE' && resolveAnnexHttpRoute(request.method, request.path)?.handler === handleFileWatchRoute,
   clientInfo: localAnnexClientInfo,
   observeClientInfo: rememberAuthenticatedClient,
   // Always as a reverse principal: the direction of the connection never grants anything.
@@ -8532,6 +8622,7 @@ function rememberBoundPorts(): void {
 export function stop(): void {
   resetControllerChatReads();
   serverGeneration++;
+  fileWatchHost?.dispose(); fileWatchHost = undefined;
   privateStreamScopes.clear();
   for (const cancel of pendingListens) cancel();
   // Unsubscribe from event bus

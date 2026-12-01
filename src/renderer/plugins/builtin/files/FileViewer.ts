@@ -1,3 +1,4 @@
+import { useRemoteWatchStatus } from '../../remote-file-watch';
 import { RemoteSaveReconciliation } from '../../RemoteSaveReconciliation';
 import { remoteSaveNotice } from '../../remote-files';
 import { ANNEX_FILE_LIMITS } from '../../../../shared/annex-files';
@@ -186,6 +187,7 @@ function FileMenuButton({ items }: { items: MenuEntry[] }) {
 export function FileViewer({ api: rawApi }: { api: PluginAPI }) {
   // New chrome: files and saved tabs follow the sidebar selection (spec §4.5).
   const { api, key: scopeKey, root: scopeRoot } = useFilesScope(rawApi);
+  const watchStatus = useRemoteWatchStatus(api.files);
   const checkoutRoot = `${isRemoteProjectId(api.context.projectId || '') ? `${api.context.projectId}\u0000` : ''}${api.context.projectPath || ''}`;
   const keyOf = useCallback((relativePath: string) => fileKey(checkoutRoot, relativePath), [checkoutRoot]);
   const [activeTab, setActiveTab] = useState<Tab | undefined>(fileState.getActiveTab());
@@ -483,14 +485,20 @@ export function FileViewer({ api: rawApi }: { api: PluginAPI }) {
   // dirty indicator reflects whether the editor content matches the new disk state.
 
   useEffect(() => {
+    let active = true;
     const disposable = api.files.watch('**/*', async (events) => {
-      for (const evt of events) {
+      if (!active) return;
+      const changes = !isRemoteProjectId(api.context.projectId || '') ? events : events.some(event => event.path === api.context.projectPath)
+        ? fileState.getOrderedTabs().map(tab => ({ type: 'modified' as const, path: tab.filePath }))
+        : events.map(event => ({ ...event, path: api.context.projectPath && event.path.startsWith(`${api.context.projectPath}/`) ? event.path.slice(api.context.projectPath.length + 1) : event.path }));
+      for (const evt of changes) {
         if (evt.type !== 'modified') continue;
         const tab = fileState.getTabByPath(evt.path);
         if (!tab) continue;
 
         try {
           const stat = await api.files.stat(evt.path);
+          if (!active) return;
           const knownMtime = _savedMtimes.get(keyOf(evt.path));
           // If mtime matches our last save, this is our own write — skip
           if (knownMtime !== undefined && stat.modifiedAt === knownMtime) continue;
@@ -503,6 +511,7 @@ export function FileViewer({ api: rawApi }: { api: PluginAPI }) {
           if (tab.isDirty) tel.event('clubhouse.editor.save_conflict');
 
           const newContent = await api.files.readFile(evt.path);
+          if (!active) return;
           cached.content = newContent;
           _savedMtimes.set(keyOf(evt.path), stat.modifiedAt);
           updateSavedContent(keyOf(evt.path), newContent);
@@ -512,8 +521,8 @@ export function FileViewer({ api: rawApi }: { api: PluginAPI }) {
         }
       }
     });
-    return () => disposable.dispose();
-  }, [api, keyOf]);
+    return () => { active = false; disposable.dispose(); };
+  }, [api, keyOf, watchStatus.revision]);
 
   // ── Reveal in tree ────────────────────────────────────────────────
 
@@ -550,6 +559,8 @@ export function FileViewer({ api: rawApi }: { api: PluginAPI }) {
     setUnsavedDialog(null);
   }, []);
 
+  const watchNotice = watchStatus.paused ? React.createElement('div', { role: 'status', className: 'px-3 py-1 text-xs text-ctp-subtext0' }, 'Live updates paused. ', React.createElement('button', { type: 'button', onClick: watchStatus.retry }, 'Retry')) : null;
+
   // ── Render ──────────────────────────────────────────────────────────
 
   // No tabs open — empty state
@@ -557,6 +568,7 @@ export function FileViewer({ api: rawApi }: { api: PluginAPI }) {
     return React.createElement('div', {
       className: 'flex flex-col h-full bg-ctp-base',
     },
+      watchNotice,
       // Still show tab bar if there are tabs (loading state)
       fileState.openTabs.length > 0
         ? React.createElement(TabBar, { api, onCloseTab: handleCloseTab, onRevealInTree: handleRevealInTree })
@@ -582,6 +594,7 @@ export function FileViewer({ api: rawApi }: { api: PluginAPI }) {
     return React.createElement('div', {
       className: 'flex flex-col h-full bg-ctp-base',
     },
+      watchNotice,
       React.createElement(TabBar, { api, onCloseTab: handleCloseTab, onRevealInTree: handleRevealInTree }),
       React.createElement('div', {
         className: 'flex items-center justify-center flex-1 text-ctp-overlay1 text-xs',
@@ -766,6 +779,7 @@ export function FileViewer({ api: rawApi }: { api: PluginAPI }) {
   return React.createElement('div', {
     className: 'flex flex-col h-full bg-ctp-base relative',
   },
+    watchNotice,
     React.createElement(TabBar, { api, onCloseTab: handleCloseTab, onRevealInTree: handleRevealInTree, trailing }),
     isRemoteProjectId(api.context.projectId || '')
       ? React.createElement('div', { className: 'px-3 py-1 text-xs text-ctp-subtext0', role: 'note' }, remoteSaveNotice(api.context.projectId!, api.context.projectPath || '', activeTab?.filePath || ''))
