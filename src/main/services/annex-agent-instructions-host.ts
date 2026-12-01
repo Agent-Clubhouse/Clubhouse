@@ -1,6 +1,8 @@
 /** Native capture only. The reviewed-operation kind/typed result integration waits for its landed contract. */
 import * as path from 'path';
 import * as fs from 'fs';
+import { createHash } from 'crypto';
+import { captureInstructionParents } from '../orchestrators/instruction-file-create';
 import { captureAgentInstructionsTarget } from './agent-instructions-target';
 import { captureInstructionDisplayWitness } from './instruction-display-witness';
 import { withAgentTransition } from './agent-transition';
@@ -22,13 +24,18 @@ export async function captureAgentInstructionsFile(projectPath: string, agentId:
     authorized(); native.current();
     const file = native.provider.instructionsPathOf!(native.root), relative = path.relative(native.root, file);
     const source = captureInstructionDisplayWitness(native.root, relative);
+    const parents = captureInstructionParents(native.root, file);
     const stat = fs.lstatSync(file, { bigint: true });
     // Unlike the local editor, remote instructions never create a missing primary file.
     if (!stat.isFile() || stat.isSymbolicLink() || stat.size > BigInt(AGENT_INSTRUCTIONS_LIMITS.textBytes)) return fail();
     const content = await native.provider.inspectInstructions!(native.root);
     const current = fileCurrent(authorized, native.current, source.current);
-    current(); if (!isAgentInstructionsText(content)) return fail();
-    return { content, provider: native.provider.id, relative, scope: native.scope, current, close: native.close,
+    const publicationCurrent = fileCurrent(authorized, native.publicationCurrent, source.current);
+    current(); if (!parents() || !isAgentInstructionsText(content)) return fail();
+    // Internal source version, not an authority token. The remote adapter must bind it to its original owner/epoch.
+    const revision = createHash('sha256').update(JSON.stringify([native.project, native.agent, native.provider.id, relative, native.scope,
+      parents.signature, String(stat.dev), String(stat.ino), String(stat.size), String(stat.mode), String(stat.mtimeNs), String(stat.ctimeNs), content])).digest('hex');
+    return { revision, content, provider: native.provider.id, relative, scope: native.scope, current, publicationCurrent, close: native.close,
       async replace(next: string, beforeReplace: () => void) {
         if (!isAgentInstructionsText(next) || !native.provider.replaceInstructionsIfUnchanged) return fail();
         return withAgentTransition(agentId, async () => {

@@ -1,6 +1,7 @@
 /** Real native policy/identity writer, registered primary and target fences; inert runtime/audit/watch leaves. */
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import * as fsp from 'fs/promises';
+import * as syncFs from 'fs';
 import * as os from 'os';
 import * as path from 'path';
 const fixture = vi.hoisted(() => ({ home: '', running: false, beforeAudit: undefined as undefined | (() => Promise<void>), handlers: new Map<string, (...args: unknown[]) => unknown>(), deny: vi.fn(() => { throw new Error('External operation outside native-setting fixture'); }) }));
@@ -29,6 +30,7 @@ import { resolveOrchestrator } from '../services/agent-system';
 import { captureAgentInstructionsTarget } from '../services/agent-instructions-target';
 import { captureAgentInstructionsFile } from '../services/annex-agent-instructions-host';
 import { getProvider } from '../orchestrators';
+import { sendPrivateJson } from '../services/annex-private-read';
 import { HumanPairingLifetimes } from '../services/annex-human-pairing';
 import type { AnnexPeer } from '../../shared/types';
 let root: string, worktree: string, primary: string, row: Record<string, unknown>;
@@ -139,4 +141,56 @@ it('an original native source refuses a same-ID registered replacement before re
     await expect(source.replace('Never', effect)).rejects.toThrow('agent_instructions_target_changed'); expect(effect).not.toHaveBeenCalled();
     expect(await fsp.readFile(path.join(worktree, 'AGENTS.md'), 'utf8')).toBe('Codex custom text');
   } finally { await source.close(); }
+});
+
+it('keeps a metadata-only publication witness after closing capture descriptors without reviving native writes', async () => {
+  const source = await captureAgentInstructionsFile(root, 'selected', () => {});
+  await source.close();
+  expect(() => source.publicationCurrent()).not.toThrow();
+  const response = { destroyed: false, statusCode: 0, setHeader: vi.fn(), end: vi.fn() };
+  expect(sendPrivateJson(response, 200, { text: source.content }, source.publicationCurrent)).toBe(true);
+  expect(response.end).toHaveBeenCalledExactlyOnceWith(JSON.stringify({ text: source.content }));
+  expect(() => source.current()).toThrow('agent_instructions_target_changed');
+  const effect = vi.fn(); await expect(source.replace('Never', effect)).rejects.toThrow('agent_instructions_target_changed');
+  expect(effect).not.toHaveBeenCalled();
+});
+it.each(['pairing', 'file', 'ancestor'] as const)('withholds direct private bytes after %s retires between serialization and first body write', async kind => {
+  row.orchestrator = 'copilot-cli'; await fsp.writeFile(primary, JSON.stringify([row]));
+  const folder = path.join(worktree, '.github'), file = path.join(folder, 'copilot-instructions.md');
+  await fsp.mkdir(folder); await fsp.writeFile(file, 'Private original instruction text');
+  const peer: AnnexPeer = { fingerprint: 'human', publicKey: 'synthetic-public', tlsCertificateFingerprint: 'same-pin', role: 'controller', kind: 'mobile', pairedAt: 'same-time', lastSeen: '', alias: 'Human', color: 'indigo', icon: 'phone' };
+  const lifetimes = new HumanPairingLifetimes(() => ({ peer, session: true }), value => JSON.stringify([value.tlsCertificateFingerprint, value.role, value.pairedAt]));
+  const original = lifetimes.capture('human');
+  const source = await captureAgentInstructionsFile(root, 'selected', () => { if (!original.current()) throw new Error('authorization_revoked'); });
+  await source.close(); // No open registration handle needs to survive publication or cancellation.
+  expect(() => source.publicationCurrent()).not.toThrow();
+  const response = { destroyed: false, statusCode: 0, end: vi.fn(), setHeader: vi.fn(() => {
+    if (kind === 'pairing') lifetimes.renew('human');
+    if (kind === 'file') syncFs.writeFileSync(file, 'Changed file text on host');
+    if (kind === 'ancestor') {
+      syncFs.renameSync(folder, folder + '-retained'); syncFs.mkdirSync(folder); syncFs.writeFileSync(file, 'Private original instruction text');
+    }
+  }) };
+  expect(sendPrivateJson(response, 200, { text: source.content }, source.publicationCurrent)).toBe(false);
+  expect(response.statusCode).toBe(403); expect(response.end).toHaveBeenCalledExactlyOnceWith('{"error":"authorization_revoked"}');
+  expect(JSON.stringify(response.end.mock.calls)).not.toContain(source.content);
+});
+
+it.each(['file', 'agent'] as const)('versions the original %s incarnation even with equal rendered instruction bytes', async kind => {
+  const first = await captureAgentInstructionsFile(root, 'selected', () => {}); await first.close();
+  if (kind === 'file') { await fsp.rename(path.join(worktree, 'AGENTS.md'), path.join(worktree, 'retained')); await fsp.writeFile(path.join(worktree, 'AGENTS.md'), first.content); }
+  else { row.createdAt = '2026-12-01T00:00:00.000Z'; await fsp.writeFile(primary, JSON.stringify([row])); }
+  const next = await captureAgentInstructionsFile(root, 'selected', () => {});
+  try {
+    expect(first.revision).toMatch(/^[a-f0-9]{64}$/); expect(next.content).toBe(first.content); expect(next.revision).not.toBe(first.revision);
+    expect(() => first.publicationCurrent()).toThrow();
+  } finally { await next.close(); }
+});
+
+it.each(['', null, 'relative-folder', 42])('refuses malformed saved worktree %s instead of falling back to the project root', async value => {
+  row.worktreePath = value; await fsp.writeFile(primary, JSON.stringify([row]));
+  await fsp.writeFile(path.join(root, 'AGENTS.md'), 'Shared root must remain untouched');
+  await expect(read(root)).rejects.toThrow('agent_instructions_target_changed');
+  await expect(save('Never', root)).rejects.toThrow('agent_instructions_target_changed');
+  expect(await fsp.readFile(path.join(root, 'AGENTS.md'), 'utf8')).toBe('Shared root must remain untouched');
 });

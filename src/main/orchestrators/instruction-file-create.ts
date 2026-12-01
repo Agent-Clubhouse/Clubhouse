@@ -9,7 +9,7 @@ export class InstructionCreationError extends Error {
 }
 
 /** Cleanup must never follow a replacement ancestor into somebody else's directory. */
-export function captureInstructionParents(root: string, selectedFile: string): () => boolean {
+export function captureInstructionParents(root: string, selectedFile: string): (() => boolean) & { readonly signature: string } {
   const anchor = fs.realpathSync(root), relative = path.relative(root, selectedFile), parts = relative.split(path.sep);
   if (path.isAbsolute(relative) || parts.some(part => !part || part === '.' || part === '..')) throw new Error('instructions_path_changed');
   const chain = new Map<string, fs.BigIntStats>();
@@ -20,7 +20,7 @@ export function captureInstructionParents(root: string, selectedFile: string): (
     if (!stat.isDirectory() || stat.isSymbolicLink()) throw new Error('instructions_parent_changed');
     chain.set(member, stat);
   }
-  return () => {
+  const current = () => {
     try {
       if (fs.realpathSync(root) !== anchor) return false;
       return [...chain].every(([file, before]) => {
@@ -29,6 +29,8 @@ export function captureInstructionParents(root: string, selectedFile: string): (
       });
     } catch { return false; }
   };
+  const signature = JSON.stringify([anchor, ...[...chain].map(([file, stat]) => [file, String(stat.dev), String(stat.ino)])]);
+  return Object.defineProperty(current, 'signature', { value: signature }) as typeof current & { readonly signature: string };
 }
 
 export async function createInstructionsExclusively(root: string, selectedFile: string, content: string, guard: InstructionCreationPrecondition): Promise<void> {
