@@ -3,6 +3,7 @@ import { AnnexNetworkSettingsView } from './AnnexNetworkSettingsView';
 import { useAnnexStore } from '../../stores/annexStore';
 import { useAnnexClientStore } from '../../stores/annexClientStore';
 import type { AnnexDevice } from '../../../shared/types';
+import { statusFixture } from './annexStatusFixtures.test-helper';
 
 const saveSettings = vi.fn();
 const regeneratePin = vi.fn();
@@ -31,13 +32,43 @@ describe('AnnexNetworkSettingsView (#3067)', () => {
   });
   afterEach(() => vi.restoreAllMocks());
 
-  it('is one page with a switch at the top, and only devices and reset while off', () => {
+  it('keeps status, devices and reset visible while off, with missing status explicitly unknown', () => {
     setup(OFF);
     render(<AnnexNetworkSettingsView />);
     expect(screen.getByText('Annex Network')).toBeInTheDocument();
     expect(screen.getByText('Devices')).toBeInTheDocument();
+    expect(screen.getByText('Status')).toBeInTheDocument();
+    expect(screen.getByTestId('annex-status-section')).toHaveTextContent('Server Unknown');
+    expect(screen.getByTestId('annex-status-section')).not.toHaveTextContent('123456');
     expect(screen.queryByText('Add a device')).not.toBeInTheDocument();
     expect(screen.queryByText('This computer')).not.toBeInTheDocument();
+  });
+
+  it('reads local and peer status through the separate read port; debug changes no settings or device action', async () => {
+    const desktop: AnnexDevice = { fingerprint: 'peer-a', alias: 'Laptop', kind: 'desktop', icon: 'computer', color: 'indigo',
+      role: 'member', state: 'connected', pairedAt: '', lastSeen: '', problem: null, address: '192.0.2.15:7443' };
+    setup(OFF, { devices: [desktop, { ...desktop, fingerprint: 'phone', alias: 'My phone', kind: 'phone', address: undefined }] });
+    const port = { local: vi.fn().mockImplementation(async (debug: boolean) => statusFixture('Local mini', debug)),
+      peer: vi.fn().mockImplementation(async (_id: string, debug: boolean) => statusFixture('Remote laptop', debug)) };
+    const view = render(<AnnexNetworkSettingsView statusPort={port} />);
+    await screen.findByText('This computer: Local mini (aa:bb:cc:dd)');
+    expect(port.local).toHaveBeenCalledExactlyOnceWith(false);
+    expect(screen.getAllByRole('button', { name: 'Read peer status' })).toHaveLength(1);
+    expect(screen.getByText(/Phones do not serve peer status reports/)).toBeInTheDocument();
+    expect(port.peer).not.toHaveBeenCalled();
+    expect(view.container).not.toHaveTextContent('192.0.2.15');
+    fireEvent.click(screen.getByRole('button', { name: 'Read peer status' }));
+    await screen.findByText(/Reporting computer: Remote laptop/);
+    expect(port.peer).toHaveBeenCalledExactlyOnceWith('peer-a', false);
+    fireEvent.click(screen.getByRole('switch', { name: 'Show Annex link debug details' }));
+    await waitFor(() => expect(port.local).toHaveBeenLastCalledWith(true));
+    await waitFor(() => expect(port.peer).toHaveBeenLastCalledWith('peer-a', true));
+    expect(screen.getByTestId('annex-device-address')).toHaveTextContent('192.0.2.15:7443');
+    expect(saveSettings).not.toHaveBeenCalled();
+    expect(window.clubhouse.annex.getSettings).not.toHaveBeenCalled();
+    expect(regeneratePin).not.toHaveBeenCalled();
+    expect(allowPairingAgain).not.toHaveBeenCalled();
+    expect(purgeServerConfig).not.toHaveBeenCalled();
   });
 
   it('shows an unreadable pairing-store alert through the existing Annex settings notice', () => {
