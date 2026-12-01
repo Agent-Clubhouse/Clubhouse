@@ -10609,6 +10609,169 @@ describe('annex-server', () => {
     });
   });
 
+  describe('structured route and body failures (#4004 REST-13 REST-18)', () => {
+    const secret = 'fixture host failure /private/host-only/file';
+    const safeFailure = { error: 'internal_error' };
+    const group = { id: 'gp_1', name: 'Fixture', description: '', instructions: '', createdAt: '2026-11-30T00:00:00.000Z', metadata: {} };
+
+    function expectHandlerLog() {
+      expect(appLog).toHaveBeenCalledWith('core:annex', 'error', 'Annex route handler failed',
+        expect.objectContaining({ meta: expect.objectContaining({ error: secret }) }));
+      expect(vi.mocked(appLog).mock.calls.some((call) => call[2] === 'readBody failed')).toBe(false);
+    }
+
+    it.each([
+      ['GET', '/api/v1/group-projects'],
+      ['GET', '/api/v1/group-projects/gp_1'],
+      ['GET', '/api/v1/group-projects/gp_1/bulletin/digest'],
+      ['GET', '/api/v1/group-projects/gp_1/bulletin/topics/general'],
+      ['GET', '/api/v1/group-projects/gp_1/bulletin/messages'],
+      ['GET', '/api/v1/group-projects/gp_1/members'],
+      ['POST', '/api/v1/group-projects/gp_1/bulletin/messages'],
+      ['PATCH', '/api/v1/group-projects/gp_1'],
+      ['POST', '/api/v1/group-projects/gp_1/shoulder-tap'],
+    ])('settles an unexpected pre-body storage failure on %s %s', async (method, url) => {
+      const { groupProjectRegistry } = await import('./group-project-registry');
+      const { port } = await startAndPair();
+      if (url === '/api/v1/group-projects') vi.mocked(groupProjectRegistry.list).mockRejectedValue(new Error(secret));
+      else vi.mocked(groupProjectRegistry.get).mockRejectedValue(new Error(secret));
+      const answer = await request(port, method, url, method === 'GET' ? undefined : {});
+      expect(answer.status).toBe(500);
+      expect(JSON.parse(answer.body)).toEqual(safeFailure);
+      expectHandlerLog();
+    });
+
+    it.each(['readDigest', 'readTopic', 'readAll'] as const)('settles a rejected bulletin %s read after the project lookup', async (operation) => {
+      const { groupProjectRegistry } = await import('./group-project-registry');
+      const { groupProjectHost } = await import('./group-project-host');
+      const { port } = await startAndPair();
+      vi.mocked(groupProjectRegistry.get).mockResolvedValue(group);
+      vi.spyOn(groupProjectHost, operation).mockRejectedValue(new Error(secret));
+      const suffix = { readDigest: 'digest', readTopic: 'topics/general', readAll: 'messages' }[operation];
+      const answer = await request(port, 'GET', `/api/v1/group-projects/gp_1/bulletin/${suffix}`);
+      expect(answer.status).toBe(500);
+      expect(JSON.parse(answer.body)).toEqual(safeFailure);
+      expectHandlerLog();
+    });
+
+    it('keeps parse and route validation errors as 400 without invoking a body operation', async () => {
+      const { port } = await startAndPair();
+      const lookup = vi.spyOn(agentRegistry, 'get');
+      const raw = (text: string) => new Promise<{ status: number; body: string }>((resolve, reject) => {
+        const req = https.request({ hostname: '127.0.0.1', port, path: '/api/v1/inject-message', method: 'POST',
+          ...suiteCredentials(), rejectUnauthorized: false, agent: false, headers: { 'Content-Type': 'application/json' } }, (res) => {
+          let body = '';
+          res.on('data', (bytes) => { body += bytes; });
+          res.on('end', () => resolve({ status: res.statusCode!, body }));
+        });
+        req.on('error', reject);
+        req.end(text);
+      });
+      expect(await raw('{')).toEqual({ status: 400, body: JSON.stringify({ error: 'invalid_json' }) });
+      const invalid = await request(port, 'POST', '/api/v1/inject-message', {});
+      expect(invalid.status).toBe(400);
+      expect(JSON.parse(invalid.body)).toEqual({ error: 'agentId and message are required' });
+      expect(lookup).not.toHaveBeenCalled();
+    });
+
+    it('answers a body read rejection with structured 400 and preserves read diagnostics', async () => {
+      const { port } = await startAndPair();
+      const uploads = await import('./mobile-attachments');
+      vi.spyOn(uploads, 'readCappedBody').mockRejectedValueOnce(new Error('fixture read failure'));
+      const lookup = vi.spyOn(agentRegistry, 'get');
+      const answer = await request(port, 'POST', '/api/v1/inject-message', { agentId: 'a', message: 'fixture' });
+      expect(answer.status).toBe(400);
+      expect(JSON.parse(answer.body)).toEqual({ error: 'invalid_body' });
+      expect(lookup).not.toHaveBeenCalled();
+      expect(appLog).toHaveBeenCalledWith('core:annex', 'error', 'readBody failed',
+        expect.objectContaining({ meta: { error: 'fixture read failure' } }));
+    });
+
+    it('answers an unexpected body callback rejection as safe 500 instead of an empty 400', async () => {
+      const { port } = await startAndPair();
+      vi.spyOn(agentRegistry, 'get').mockImplementationOnce(() => { throw new Error(secret); });
+      const answer = await request(port, 'POST', '/api/v1/inject-message', { agentId: 'a', message: 'fixture' });
+      expect(answer.status).toBe(500);
+      expect(JSON.parse(answer.body)).toEqual(safeFailure);
+      expectHandlerLog();
+    });
+
+    it('preserves a route-formatted failure from the bulletin body handler', async () => {
+      const { groupProjectRegistry } = await import('./group-project-registry');
+      const { groupProjectHost } = await import('./group-project-host');
+      const { port } = await startAndPair();
+      vi.mocked(groupProjectRegistry.get).mockResolvedValue(group);
+      vi.spyOn(groupProjectHost, 'post').mockRejectedValue(new Error('fixture formatted rejection'));
+      const answer = await request(port, 'POST', '/api/v1/group-projects/gp_1/bulletin/messages', { sender: 'Fixture', topic: 'general', body: 'text' });
+      expect(answer.status).toBe(400);
+      expect(JSON.parse(answer.body)).toEqual({ error: 'fixture formatted rejection' });
+    });
+
+    it('keeps the existing refusal ahead of a failing group lookup', async () => {
+      const { groupProjectRegistry } = await import('./group-project-registry');
+      const { port } = await startAndPair();
+      vi.mocked(groupProjectRegistry.list).mockRejectedValue(new Error(secret));
+      asUnpaired();
+      expect((await request(port, 'GET', '/api/v1/group-projects')).status).toBe(401);
+      expect(groupProjectRegistry.list).not.toHaveBeenCalled();
+    });
+
+    it('does not rewrite a completed response when an awaited route rejects later', async () => {
+      const { port } = await startAndPair();
+      const route = annexServer.resolveAnnexHttpRoute('GET', '/api/v1/group-projects')!;
+      vi.spyOn(route, 'handler').mockImplementationOnce(async ({ res }) => {
+        res.writeHead(202, { 'Content-Type': 'application/json' });
+        res.end(JSON.stringify({ accepted: true }));
+        await nextTurn();
+        throw new Error(secret);
+      });
+      const answer = await request(port, 'GET', '/api/v1/group-projects');
+      expect(answer).toEqual({ status: 202, body: JSON.stringify({ accepted: true }) });
+      await vi.waitFor(expectHandlerLog);
+    });
+
+    it('does not rewrite a committed response when a body callback rejects later', async () => {
+      const { port } = await startAndPair();
+      const route = annexServer.resolveAnnexHttpRoute('POST', '/api/v1/inject-message')!;
+      const original = route.handler;
+      vi.spyOn(route, 'handler').mockImplementationOnce(async (ctx, match) => {
+        vi.spyOn(agentRegistry, 'get').mockImplementationOnce(() => {
+          ctx.res.writeHead(202, { 'Content-Type': 'application/json' });
+          ctx.res.end(JSON.stringify({ accepted: true }));
+          throw new Error(secret);
+        });
+        await original(ctx, match);
+      });
+      const answer = await request(port, 'POST', '/api/v1/inject-message', { agentId: 'a', message: 'fixture' });
+      expect(answer).toEqual({ status: 202, body: JSON.stringify({ accepted: true }) });
+      await vi.waitFor(expectHandlerLog);
+    });
+
+    it('closes a partially sent response as incomplete instead of appending an error answer', async () => {
+      const { port } = await startAndPair();
+      let release!: () => void;
+      const received = new Promise<void>((resolve) => { release = resolve; });
+      const route = annexServer.resolveAnnexHttpRoute('GET', '/api/v1/group-projects')!;
+      vi.spyOn(route, 'handler').mockImplementationOnce(async ({ res }) => {
+        res.writeHead(200, { 'Content-Type': 'text/plain' });
+        res.write('fixture partial');
+        await received;
+        throw new Error(secret);
+      });
+      const answer = await new Promise<{ status: number; body: string; incomplete: boolean }>((resolve, reject) => {
+        https.get({ hostname: '127.0.0.1', port, path: '/api/v1/group-projects', ...suiteCredentials(), rejectUnauthorized: false, agent: false }, (res) => {
+          let body = '';
+          res.on('data', (bytes) => { body += bytes; release(); });
+          res.on('aborted', () => resolve({ status: res.statusCode!, body, incomplete: true }));
+          res.on('error', () => { /* The aborted event above owns the incomplete answer. */ });
+          res.on('end', () => resolve({ status: res.statusCode!, body, incomplete: false }));
+        }).on('error', reject);
+      });
+      expect(answer).toEqual({ status: 200, body: 'fixture partial', incomplete: true });
+      expectHandlerLog();
+    });
+  });
+
   describe('reverse requests over the control connection (#3613 P3)', () => {
     /** B: the requester. Paired here as an active desktop member, presenting TEST_CONTROLLER's identity and certificate. */
     const MEMBER = { ...TEST_CONTROLLER, role: 'member' as const, kind: 'desktop' as const };
@@ -10656,6 +10819,32 @@ describe('annex-server', () => {
       };
       return { ws, ask, send, cancel };
     }
+
+    it('#4004 settles reverse route and body failures with the same safe structured 500', async () => {
+      const { groupProjectRegistry } = await import('./group-project-registry');
+      await startAndPair();
+      const link = targetLink();
+      vi.mocked(groupProjectRegistry.list).mockRejectedValue(new Error('/private/fixture storage failure'));
+      expect(await link.ask('GET', '/api/v1/group-projects')).toMatchObject({ status: 500, body: { error: 'internal_error' } });
+      vi.spyOn(agentRegistry, 'get').mockImplementationOnce(() => { throw new Error('/private/fixture callback failure'); });
+      expect(await link.ask('POST', '/api/v1/inject-message', { agentId: 'a', message: 'fixture' })).toMatchObject({ status: 500, body: { error: 'internal_error' } });
+      expect(vi.mocked(appLog).mock.calls.some((call) => call[2] === 'readBody failed')).toBe(false);
+    });
+
+    it('#4004 preserves the reverse committed response when its route rejects afterward', async () => {
+      await startAndPair();
+      const link = targetLink();
+      const route = annexServer.resolveAnnexHttpRoute('GET', '/api/v1/group-projects')!;
+      vi.spyOn(route, 'handler').mockImplementationOnce(async ({ res }) => {
+        res.writeHead(202, { 'Content-Type': 'application/json' });
+        res.end(JSON.stringify({ accepted: true }));
+        await nextTurn();
+        throw new Error('fixture late rejection');
+      });
+      expect(await link.ask('GET', '/api/v1/group-projects')).toMatchObject({ status: 202, body: { accepted: true } });
+      expect(appLog).toHaveBeenCalledWith('core:annex', 'error', 'Annex route handler failed',
+        expect.objectContaining({ meta: expect.objectContaining({ error: 'fixture late rejection' }) }));
+    });
 
     /** Both ends of the real control transport, using the server's actual route dispatcher. */
     async function bulkLink() {
