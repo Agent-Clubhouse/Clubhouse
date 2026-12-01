@@ -348,6 +348,36 @@ describe('authoritative attachment registration (#3715), direct pinned HTTPS onl
     },
   );
 
+  it.runIf(process.platform !== 'win32').each(['unchanged', 'removed', 'new epoch', 'corrupt', 'duplicate ids'] as const)(
+    'checks a stable current registration when an atomic %s replacement overlaps the synchronous snapshot',
+    async (change) => {
+      const actual = await vi.importActual<typeof import('fs')>('fs');
+      const before = await savedFiles();
+      let replaced = false;
+      vi.mocked(fs.fstatSync).mockImplementation(((...args: Parameters<typeof actual.fstatSync>) => {
+        const snapshot = actual.fstatSync(...args);
+        if (!replaced) {
+          const records = change === 'removed' ? [] : [{ ...agent, name: 'renamed',
+            createdAt: change === 'new epoch' ? '2026-11-21T00:00:00.000Z' : agent.createdAt }];
+          actual.writeFileSync(`${primary}.rewrite`, change === 'corrupt' ? '{corrupt primary'
+            : JSON.stringify(change === 'duplicate ids' ? [agent, agent] : records));
+          // Reproduce a libuv rename completing while the JS guard holds the old
+          // descriptor. Windows's held-file refusal is exercised separately.
+          actual.renameSync(`${primary}.rewrite`, primary);
+          replaced = true;
+        }
+        return snapshot;
+      }) as typeof actual.fstatSync);
+      const answer = await upload();
+      expect(replaced).toBe(true);
+      if (change === 'unchanged') await expectUploaded(answer);
+      else {
+        expect(answer).toMatchObject({ status: 404, body: { error: 'agent_not_found' } });
+        expect(await savedFiles()).toEqual(before);
+      }
+    },
+  );
+
   it.runIf(process.platform === 'win32').each(['primary', 'backup'] as const)(
     'persists a real save after a reader releases the held %s file on Windows',
     async (which) => {
