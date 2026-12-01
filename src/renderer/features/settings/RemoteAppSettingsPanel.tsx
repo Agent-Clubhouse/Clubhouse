@@ -1,7 +1,7 @@
 import { AGENT_COLORS } from '../../../shared/name-generator';
 import { useEffect, useRef, useState } from 'react';
 import { REMOTE_APP_SETTING_DEFINITIONS, type RemoteAppSetting, type RemoteAppSettings, type RemoteAppSettingsPatch, type RemoteSettingValue } from '../../../shared/remote-app-settings';
-import { NEVER_SENT, SENT } from '../../../shared/telemetry/consent-copy';
+import { TelemetryConfirmDialog } from './TelemetryConfirmDialog';
 import { useAnnexClientStore } from '../../stores/annexClientStore';
 import { Toggle } from '../../components/Toggle';
 import { Button } from '../../components/Button';
@@ -81,7 +81,10 @@ function SelectedAppSettings({ fingerprint, name, onBusy }: { fingerprint: strin
           const row = settings.catalog!.find((candidate) => candidate.key === definition.key);
           if (!row) return null;
           const disabled = busy || !row.writable || confirmation !== null;
-          const help = row.reason ?? (definition.key === 'annex.reset' ? 'Stop Annex and delete this computer’s identity, certificate and every pairing. Every device must pair again.'
+          const help = row.reason ?? (definition.key === 'annex.on' ? row.effective === true
+            ? 'Pair a new device with any device in the network and it joins all of them.'
+            : 'When it is off, this computer neither answers nor connects to other devices.'
+            : definition.key === 'annex.reset' ? 'Stop Annex and delete this computer’s identity, certificate and every pairing. Every device must pair again.'
             : definition.key === 'app.restart' ? 'Stops working agents, saves their sessions, and restarts this computer’s Clubhouse using its normal shutdown.'
               : definition.group === 'Annex' ? 'Changing network switches or scope may disconnect this device. Read back the settings when reachable; no change is automatically retried.' : undefined);
           return <SettingsField key={row.key} label={`${definition.label} on ${name}`} help={help}>
@@ -105,17 +108,11 @@ function SelectedAppSettings({ fingerprint, name, onBusy }: { fingerprint: strin
       {settings.annexRuntime && <p className="text-xs text-ctp-subtext0">Annex scope on {name}: {settings.annexRuntime.effectiveScope}. {settings.annexRuntime.processRestricted && 'The host process restricts its listening scope.'}{settings.annexRuntime.serverListening === false && ' The secure server is not listening.'}</p>}
       <p className="text-xs text-ctp-subtext0">Safe mode is {settings.startup.safeMode ? 'active' : 'off'} on {name}.</p>
     </>}
-    {confirmation && <div role="dialog" aria-label={`Telemetry consent on ${name}`} className="text-xs text-ctp-subtext0">
-      <p>Allow telemetry export from {name} to {(confirmation.result.hosts ?? [confirmation.result.host]).filter(Boolean).join(', ')}?</p>
-      <p>Sent: {SENT.join('; ')}.</p>
-      <p>Never sent: {NEVER_SENT.join('; ')}.</p>
-      {confirmation.result.needs?.includes('weak_storage') && <p>The host cannot encrypt secrets securely. This choice accepts its weak storage, as the local consent does.</p>}
-      <Button disabled={busy} onClick={() => setConfirmation(null)}>Cancel</Button>
-      <Button disabled={busy} onClick={() => {
-        if (!('key' in confirmation.patch)) return;
-        void change({ ...confirmation.patch, acknowledgements: { consent: true, ...(confirmation.result.host && { host: confirmation.result.host }), ...(confirmation.result.followHost && { followHost: confirmation.result.followHost }), ...(confirmation.result.needs?.includes('weak_storage') && { weakStorage: true }) } });
-      }}>Allow telemetry on {name}</Button>
-    </div>}
+    <TelemetryConfirmDialog confirm={confirmation ? { ...confirmation.result, needs: confirmation.result.needs ?? [] } : null} computerName={name} busy={busy}
+      onCancel={() => setConfirmation(null)} onConfirm={(acknowledgements) => {
+        if (!confirmation || !('key' in confirmation.patch)) return;
+        void change({ ...confirmation.patch, acknowledgements });
+      }} />
     <Button disabled={busy} onClick={() => reload((value) => value + 1)}>Reload {name} settings</Button>
   </>;
 }

@@ -52,6 +52,14 @@ function projection(key: RemoteAppSettingKey): RemoteAppSetting {
   const field = key.split('.')[1];
   const revision = hash(sources(key));
   if (key === 'app.restart' || key === 'annex.reset') return { key, revision, stored: null, effective: false, source: 'default', writable: true };
+  if (key === 'annex.on') {
+    const raw = persisted('annex-settings.json');
+    const unreadable = raw === 'unreadable' || typeof raw === 'object' && ['enableServer', 'enableClient', 'enabled'].some((k) => k in raw && typeof raw[k] !== 'boolean');
+    const primary = raw === 'unreadable' ? null : annex.settingsFromPrimary(raw);
+    const effective = annex.getSettings();
+    return { key, revision, stored: unreadable || raw === 'missing' ? null : !!(primary.enableServer || primary.enableClient),
+      effective: !!(effective.enableServer || effective.enableClient), source: unreadable ? 'unreadable' : raw === 'missing' ? 'default' : 'saved', writable: !unreadable };
+  }
   if (key.startsWith('telemetry.')) {
     const settings = getTelemetrySettings();
     const entry = settings.destinations.find((d) => d.kind === field);
@@ -117,6 +125,7 @@ export async function patchRemoteAppSettings(input: unknown, assertCurrent: () =
       const raw = persisted('annex-settings.json');
       if (raw === 'unreadable') throw new RemoteAppSettingsError('settings_unreadable');
       const primary = annex.settingsFromPrimary(raw);
+      if (key === 'annex.on') return { ...primary, enableServer: value as boolean, enableClient: value as boolean, ...(value && { networkEnabled: true }) };
       return { ...primary, [key.split('.')[1]]: value, ...(key === 'annex.alias' && typeof value === 'string' && value.trim() && { deviceName: value }) };
     }, precondition);
     settingsChanged('annex');
@@ -135,7 +144,7 @@ export async function patchRemoteAppSettings(input: unknown, assertCurrent: () =
     };
     const guarded: SettingsCommitPrecondition = { prepare: async () => {}, check: guardedCheck };
     const answer = await setEnabled(key.split('.')[1], value as boolean, patch.acknowledgements, {
-      settings: guarded, optIn: guarded, assertAuthorized: assertCurrent,
+      settings: guarded, optIn: guarded,
       afterOptIn: () => {
         const flags = expected[1];
         expected = [expected[0], { ...experimental.migrateExperimentalSettings(typeof flags === 'object' ? { ...flags } : {}), telemetry: true }, expected[2]];

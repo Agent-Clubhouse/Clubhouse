@@ -14,7 +14,7 @@ describe('remote app settings contract', () => {
       expect(parseRemoteAppSettingsPatch(patch)).toEqual(patch);
       expect(parseRemoteAppSettingsPatch({ ...patch, value: definition.kind === 'text' ? false : 'true' })).toBeNull();
     }
-    for (const key of ['experimental.telemetry', 'experimental.futureFlag', 'annex.pairingPin', 'app.keepAwake', '__proto__']) {
+    for (const key of ['experimental.telemetry', 'experimental.futureFlag', 'annex.pairingPin', 'annex.enableServer', 'annex.enableClient', 'annex.networkEnabled', 'annex.autoReconnect', 'app.keepAwake', '__proto__']) {
       expect(parseRemoteAppSettingsPatch({ version: 1, expectedRevision: valid.expectedRevision, key, value: true })).toBeNull();
     }
     expect(parseRemoteAppSettingsPatch({ version: 1, expectedRevision: valid.expectedRevision, key: 'annex.alias', value: 'x'.repeat(201) })).toBeNull();

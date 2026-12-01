@@ -1752,8 +1752,11 @@ to read back, and never resubmit the mutation automatically.
 
 The catalog includes the local Chat/rich-content/layout/gradient controls,
 locally offered experimental flags (only when this host build is eligible),
-Annex server/client/network/scope/handoff/reconnect switches and editable name,
-color and reachable-as fields. The host's process-level scope restrictions still
+the local composite Annex Network switch, scope/handoff switches and editable name,
+color and reachable-as fields. `annex.on` writes server and client together, and
+sets networkEnabled true when turning on, exactly as the local switch does. Turning
+off preserves the saved networkEnabled value. There are no standalone server, client,
+networkEnabled or autoReconnect controls. The host's process-level scope restrictions still
 apply. Disabling Annex or changing its scope can sever the requesting connection.
 `annex.reset: true` uses the same local reset confirmation and host action: save
 disabled settings, stop Annex, remove identity/certificate/pairings. Pairing recovery

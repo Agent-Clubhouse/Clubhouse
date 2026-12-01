@@ -120,6 +120,20 @@ describe('human remote app settings, temporary settings only', () => {
 describe('selected computer settings catalog (#4005 N1)', () => {
   const row = (key: RemoteAppSettingKey) => readRemoteAppSettings().catalog!.find((setting) => setting.key === key)!;
   const edit = (key: RemoteAppSettingKey, value: string | boolean) => ({ version: 1, key, value, expectedRevision: row(key).revision });
+  it('offers the local composite Annex switch and applies the exact local on/off changes', async () => {
+    setRemoteAnnexSettingsHost({ apply: vi.fn(), reset: vi.fn() });
+    const annexFile = path.join(state.directory, 'annex-settings.json');
+    fs.writeFileSync(annexFile, JSON.stringify({ enableServer: false, enableClient: true, networkEnabled: false, autoReconnect: false }));
+    expect(row('annex.on').effective).toBe(true);
+    const keys = readRemoteAppSettings().catalog!.map((setting) => setting.key);
+    for (const old of ['annex.enableServer', 'annex.enableClient', 'annex.networkEnabled', 'annex.autoReconnect']) expect(keys).not.toContain(old);
+    await patchRemoteAppSettings(edit('annex.on', false), () => {});
+    expect(JSON.parse(fs.readFileSync(annexFile, 'utf8'))).toMatchObject({ enableServer: false, enableClient: false, networkEnabled: false, autoReconnect: false });
+    await patchRemoteAppSettings(edit('annex.on', true), () => {});
+    expect(JSON.parse(fs.readFileSync(annexFile, 'utf8'))).toMatchObject({ enableServer: true, enableClient: true, networkEnabled: true, autoReconnect: false });
+    await patchRemoteAppSettings(edit('annex.on', false), () => {});
+    expect(JSON.parse(fs.readFileSync(annexFile, 'utf8'))).toMatchObject({ enableServer: false, enableClient: false, networkEnabled: true, autoReconnect: false });
+  });
   it('exposes only locally offered flags, preserves host build eligibility and refuses arbitrary controls', async () => {
     const preview = row('experimental.goobers');
     expect(preview.writable).toBe(false);
@@ -137,14 +151,14 @@ describe('selected computer settings catalog (#4005 N1)', () => {
     fs.writeFileSync(annexFile, JSON.stringify({ enableServer: false, enableClient: false, alias: 'old', acceptHandoffs: false }));
     readRemoteAppSettings();
     fs.writeFileSync(annexFile, JSON.stringify({ enableServer: false, enableClient: false, alias: 'new', acceptHandoffs: false }));
-    await patchRemoteAppSettings(edit('annex.enableClient', true), () => {});
-    expect(JSON.parse(fs.readFileSync(annexFile, 'utf8'))).toMatchObject({ alias: 'new', enableClient: true, acceptHandoffs: false });
+    await patchRemoteAppSettings(edit('annex.on', true), () => {});
+    expect(JSON.parse(fs.readFileSync(annexFile, 'utf8'))).toMatchObject({ alias: 'new', enableServer: true, enableClient: true, networkEnabled: true, acceptHandoffs: false });
     expect(apply).toHaveBeenCalledWith(expect.objectContaining({ alias: 'new', enableClient: true }), expect.objectContaining({ enableClient: false }));
   });
   it('rejects a concurrent Annex write at the final commit and never applies runtime effects', async () => {
     const apply = vi.fn();
     setRemoteAnnexSettingsHost({ apply, reset: vi.fn() });
-    const one = edit('annex.autoReconnect', false);
+    const one = edit('annex.on', true);
     const two = edit('annex.acceptHandoffs', false);
     const results = await Promise.allSettled([patchRemoteAppSettings(one, () => {}), patchRemoteAppSettings(two, () => {})]);
     expect(results.filter((r) => r.status === 'fulfilled')).toHaveLength(1);
@@ -169,7 +183,7 @@ describe('selected computer settings catalog (#4005 N1)', () => {
     vi.mocked(setEnabled).mockResolvedValue({ ok: false, reason: 'needs_confirmation', needs: ['consent', 'destination'], host: 'collector.example', hosts: ['collector.example'], status: {} as never });
     const request = edit('telemetry.otlp.enabled', true);
     const result = await patchRemoteAppSettings(request, () => {});
-    expect(setEnabled).toHaveBeenCalledWith('otlp', true, undefined, expect.objectContaining({ settings: expect.objectContaining({ check: expect.any(Function) }), optIn: expect.any(Object), assertAuthorized: expect.any(Function) }));
+    expect(setEnabled).toHaveBeenCalledWith('otlp', true, undefined, expect.objectContaining({ settings: expect.objectContaining({ check: expect.any(Function) }), optIn: expect.any(Object) }));
     expect(result.result).toMatchObject({ status: 'needs_confirmation', host: 'collector.example', needs: ['consent', 'destination'] });
     const ack = { consent: true, host: 'collector.example' };
     await patchRemoteAppSettings({ ...request, acknowledgements: ack }, () => {});

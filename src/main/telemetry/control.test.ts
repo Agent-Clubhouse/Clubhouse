@@ -7,6 +7,7 @@ const state = vi.hoisted(() => ({
   secrets: {} as { connectionString?: string; otlpHeaders?: Record<string, string> },
   storage: 'available' as 'available' | 'weak' | 'unavailable',
   running: false,
+  afterSettingsCommit: null as (() => void) | null,
   calls: [] as string[],
   /** Destination ids the fake runtime is exporting to. */
   active: [] as string[],
@@ -34,8 +35,10 @@ vi.mock('./settings', async (importActual) => {
   return {
     ...actual,
     getTelemetrySettings: () => state.settings,
-    updateTelemetrySettings: async (fn: (s: Record<string, unknown>) => Record<string, unknown>) => {
+    updateTelemetrySettings: async (fn: (s: Record<string, unknown>) => Record<string, unknown>, precondition?: { check: () => void }) => {
+      precondition?.check();
       state.settings = fn(state.settings);
+      state.afterSettingsCommit?.();
       return state.settings;
     },
     migrateLegacySecrets: async () => true,
@@ -107,29 +110,49 @@ beforeEach(() => {
   state.secrets = {};
   state.storage = 'available';
   state.running = false;
+  state.afterSettingsCommit = null;
   state.calls = [];
   state.active = [];
   state.startErrors = {};
 });
 
 describe('telemetry settings control', () => {
+  it.each([false, true])('applies telemetry enabled=%s after commit even when the request socket closes', async (enabled) => {
+    await control.saveAzureConnectionString(CS);
+    if (!enabled) await control.setEnabled('azure', true, { consent: true, host: HOST });
+    const before = state.calls.length;
+    let socketLive = true;
+    const check = vi.fn(() => { if (!socketLive) throw new Error('authorization_changed: request socket closed'); });
+    const preconditions = { settings: { prepare: async () => {}, check }, optIn: { prepare: async () => {}, check }, afterOptIn: vi.fn() };
+    state.afterSettingsCommit = () => { socketLive = false; };
+
+    expect(await control.setEnabled('azure', enabled, enabled ? { consent: true, host: HOST } : {}, preconditions)).toMatchObject({ ok: true });
+    expect(socketLive).toBe(false);
+    expect(entry('azure').enabled).toBe(enabled);
+    expect(state.running).toBe(enabled);
+    if (enabled) expect(state.calls.slice(before)).toContain('enable');
+    else {
+      expect(state.calls.slice(before)).toContain('disable');
+      expect(backfillCalls).toContain('disabled:azure');
+    }
+  });
+
   it('keeps the same consent gates when a revision-fenced remote choice is supplied', async () => {
     await control.saveAzureConnectionString(CS);
     const check = vi.fn();
     const afterOptIn = vi.fn();
-    const preconditions = { settings: { prepare: async () => {}, check }, optIn: { prepare: async () => {}, check }, afterOptIn, assertAuthorized: vi.fn() };
+    const preconditions = { settings: { prepare: async () => {}, check }, optIn: { prepare: async () => {}, check }, afterOptIn };
     expect(await control.setEnabled('azure', true, {}, preconditions)).toMatchObject({ ok: false, reason: 'needs_confirmation', needs: ['consent', 'destination'], hosts: [HOST] });
     expect(afterOptIn).not.toHaveBeenCalled();
     expect(state.calls).not.toContain('enable');
     expect(await control.setEnabled('azure', true, { consent: true, host: HOST }, preconditions)).toMatchObject({ ok: true });
     expect(afterOptIn).toHaveBeenCalledOnce();
-    expect(preconditions.assertAuthorized).toHaveBeenCalled();
   });
 
   it('refuses a remote choice that loses its revision or pairing while prepare awaits', async () => {
     await control.saveAzureConnectionString(CS);
     const check = vi.fn().mockImplementationOnce(() => {}).mockImplementation(() => { throw new Error('authorization_changed'); });
-    const preconditions = { settings: { prepare: async () => {}, check }, optIn: { prepare: async () => {}, check }, afterOptIn: vi.fn(), assertAuthorized: vi.fn() };
+    const preconditions = { settings: { prepare: async () => {}, check }, optIn: { prepare: async () => {}, check }, afterOptIn: vi.fn() };
     await expect(control.setEnabled('azure', true, { consent: true, host: HOST }, preconditions)).rejects.toThrow('authorization_changed');
     expect(entry('azure').enabled).toBe(false);
     expect(preconditions.afterOptIn).not.toHaveBeenCalled();

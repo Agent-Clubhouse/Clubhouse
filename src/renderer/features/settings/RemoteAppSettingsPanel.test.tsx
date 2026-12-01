@@ -40,11 +40,12 @@ describe('selected computer app settings', () => {
     vi.mocked(window.clubhouse.annexClient.patchAppSettings).mockResolvedValueOnce({ ...current, result: { status: 'needs_confirmation', needs: ['consent', 'destination'], host: 'collector.example', hosts: ['collector.example'] } });
     render(<RemoteAppSettingsPanel />); choose('host-a');
     fireEvent.click(await screen.findByRole('switch', { name: 'OTLP export on Computer A' }));
-    const consent = await screen.findByRole('dialog', { name: 'Telemetry consent on Computer A' });
+    const consent = await screen.findByRole('dialog', { name: 'Before telemetry starts on Computer A' });
     expect(consent).toHaveTextContent('collector.example');
-    expect(consent).toHaveTextContent('Never sent: Prompts, tasks, instructions and agent messages');
+    expect(consent).toHaveTextContent("Clubhouse can't see or control what these services do with it.");
+    expect(consent).toHaveTextContent('Prompts, tasks, instructions and agent messages');
     expect(window.clubhouse.annexClient.patchAppSettings).toHaveBeenCalledTimes(1);
-    fireEvent.click(screen.getByRole('button', { name: 'Allow telemetry on Computer A' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Continue' }));
     await waitFor(() => expect(window.clubhouse.annexClient.patchAppSettings).toHaveBeenCalledWith('host-a', { version: 1, key: 'telemetry.otlp.enabled', value: true, expectedRevision: 'b'.repeat(64), acknowledgements: { consent: true, host: 'collector.example' } }));
   });
   it('reads only after explicit computer selection and captures destination and reviewed revision on human click', async () => {

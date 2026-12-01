@@ -167,6 +167,10 @@ const terminal = (o: FederationOutcome) => ['answered', 'declined', 'failed'].in
 const nextCause = (r: FederatedRequest): AnnexCallContext => ({ rootId: r.cause.rootId, depth: nextFederationDepth(r.cause.depth), parentId: r.id });
 const textValid = (v: unknown): v is string => typeof v === 'string' && !!v.trim() && v.length <= 8000;
 const idValid = (v: unknown): v is string => typeof v === 'string' && !!v && v.length <= 200;
+const sameRequestOrigin = (a: FederatedRequest, b: FederatedRequest) => a.direction === 'outgoing' && b.direction === 'outgoing'
+  && a.callerId === b.callerId && a.machineId === b.machineId && a.targetId === b.targetId && a.originRequestId === b.originRequestId;
+const canStartSuccessor = (r: FederatedRequest) => r.outcome !== 'answered'
+  && (r.delivery === 'refused' || r.delivery === 'expired' || r.outcome === 'declined' || r.outcome === 'failed');
 export function parseFederationEnvelope(raw: unknown): FederationRequestEnvelope | undefined {
   if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return;
   const r = raw as Record<string, unknown>;
@@ -257,13 +261,22 @@ export function createFederatedRequests(d: FederationRequestDependencies) {
     let pressure: FederationBackpressure | undefined;
     await d.store.update((file) => {
       if (file.paused[r.machineId] && (!file.pauseEpochs?.[r.machineId] || deliveryHash(file.pauseEpochs[r.machineId]) === deliveryHash(r.epoch))) throw new Error(`Controller connection is paused: ${file.paused[r.machineId]}`);
-      if (file.requests.some((q) => q.id === r.id || (r.direction === 'outgoing' && q.direction === 'outgoing' && q.callerId === r.callerId && q.machineId === r.machineId && q.targetId === r.targetId && q.originRequestId === r.originRequestId))) throw new Error('This request was already admitted. Retry with the same request id.');
+      if (file.requests.some((q) => q.id === r.id || r.direction === 'outgoing' && (
+        r.intentId && q.callerId === r.callerId && q.intentId === r.intentId
+        || sameRequestOrigin(q, r) && !q.intentId && !r.intentId))) throw new Error('This request was already admitted. Retry with the same request and intent ids.');
+      if (r.retryOf) {
+        const attempts = file.requests.filter(q => sameRequestOrigin(q, r));
+        const previous = attempts[attempts.length - 1];
+        if (!previous || previous.id !== r.retryOf || previous.successorId || !canStartSuccessor(previous) || !current(previous)
+          || deliveryHash(previous.epoch) !== deliveryHash(r.epoch)) throw new Error('Review the latest retained refusal or final failure before starting a new intent on its original pairing.');
+      }
       const now = d.now();
       const recent = (file.crossings[r.machineId] ?? []).filter((at) => now - at < 60_000);
       if (recent.length >= FEDERATED_REQUEST_LIMITS.perMinute) pressure = new FederationBackpressure('rate_limited', LEGACY_RATE_PAUSE, Math.max(1, Math.min(...recent) + 60_000 - d.now()));
       else if (file.requests.filter((q) => q.machineId === r.machineId && (q.delivery === 'accepted' || (q.direction === 'incoming' && !terminal(q.outcome)))).length >= FEDERATED_REQUEST_LIMITS.queued) pressure = new FederationBackpressure('queue_full', LEGACY_QUEUE_PAUSE, 1000);
       if (pressure) return;
       file.crossings[r.machineId] = [...recent, now];
+      if (r.retryOf) file.requests.find(q => q.id === r.retryOf)!.successorId = r.id;
       // Retain ids longer than the transport's retry window; never evict live work.
       file.requests = file.requests.filter((q) => now < q.expiresAt + 24 * 60 * 60_000
         || q.noticePending || q.promptState === 'pending' || q.promptState === 'claimed'
@@ -303,7 +316,8 @@ export function createFederatedRequests(d: FederationRequestDependencies) {
     if (!current(r) || (d.store.get().paused[r.machineId] && (!d.store.get().pauseEpochs?.[r.machineId] || deliveryHash(d.store.get().pauseEpochs![r.machineId]) === deliveryHash(r.epoch)))) return;
     if (r.direction === 'outgoing' && !r.deliveryId && r.delivery === 'accepted' && d.now() < r.expiresAt) {
       const sent = await d.send(r.callerId, r.machineId, r.targetId, { v: 1, kind: 'request', id: r.id, originRequestId: r.originRequestId, text: r.text }, r.cause, r.id);
-      await replace(r.id, (q) => { q.deliveryId = sent.deliveryId; if (sent.error) { q.delivery = 'refused'; q.reason = sent.error; } });
+      const uncertain = !!sent.deliveryId && d.delivery(r.callerId, sent.deliveryId)?.state === 'indeterminate';
+      await replace(r.id, (q) => { q.deliveryId = sent.deliveryId; if (sent.error) { q.delivery = 'refused'; q.reason = sent.error; if (uncertain) q.deliveryUncertain = true; } });
     }
     for (const reply of r.replies ?? []) {
       if (reply.delivery === 'delivered' || reply.delivery === 'refused' || reply.delivery === 'expired') continue;
@@ -457,21 +471,28 @@ export function createFederatedRequests(d: FederationRequestDependencies) {
       const matching = requestId ? active.filter((r) => r.localRequestId === requestId) : [];
       return select([...(matching.length ? matching : linked.length ? linked : active)].sort((a, b) => b.cause.depth - a.cause.depth)[0]);
     },
-    async offer(callerId: string, machineId: string, targetId: string, originRequestId: string, text: string, causedBy?: unknown) {
+    async offer(callerId: string, machineId: string, targetId: string, originRequestId: string, text: string, causedBy?: unknown, retry?: { of: string; intentId: string }) {
       if (!idValid(originRequestId) || !textValid(text)) throw new Error('Give an origin request id and request text (at most 8000 characters).');
-      const old = d.store.get().requests.find((r) => r.direction === 'outgoing' && r.callerId === callerId && r.machineId === machineId && r.targetId === targetId && r.originRequestId === originRequestId);
+      if (retry && (!idValid(retry.of) || !idValid(retry.intentId))) throw new Error('Give retry_of and a stable new_intent_id for a separate submission.');
+      const retained = d.store.get().requests;
+      const old = retained.find((r) => r.direction === 'outgoing' && r.callerId === callerId && (retry ? r.intentId === retry.intentId
+        : r.machineId === machineId && r.targetId === targetId && r.originRequestId === originRequestId && !r.intentId));
       if (old) {
-        if (old.text !== text || !current(old)) throw new Error('This request id already names different content or a former pairing.');
-        const duplicate = await replace(old.id, (r) => { r.duplicates++; });
+        if (old.text !== text || old.machineId !== machineId || old.targetId !== targetId || old.originRequestId !== originRequestId
+          || old.retryOf !== retry?.of || !current(old)) throw new Error('This request or intent id already names different content, a different target or a former pairing.');
+        const duplicate = await replace(old.id, (r) => { r.duplicates++; }, () => current(old));
         d.record(duplicate, 'duplicate');
         return duplicate;
       }
       const self = d.self();
-      const parent = this.cause(callerId, originRequestId, causedBy);
+      let parent = this.cause(callerId, originRequestId, causedBy);
+      const previous = retry && retained.find(r => r.id === retry.of);
+      // A separate submission is still a descendant of its original task.
+      if (previous) parent = { ...previous, cause: { ...previous.cause, depth: Math.max(previous.cause.depth, parent?.cause.depth ?? 0) } };
       const id = randomUUID();
       const request: FederatedRequest = {
         id, direction: 'outgoing', callerId, machineId, targetId, origin: { ...self, agentId: callerId }, originRequestId,
-        localRequestId: originRequestId, text, cause: parent ? nextCause(parent) : { rootId: id, depth: 0 }, epoch: d.epoch(machineId),
+        localRequestId: originRequestId, ...(retry && { retryOf: retry.of, intentId: retry.intentId }), text, cause: parent ? nextCause(parent) : { rootId: id, depth: 0 }, epoch: d.epoch(machineId),
         createdAt: d.now(), expiresAt: d.now() + FEDERATED_REQUEST_LIMITS.ttl, delivery: 'accepted', outcome: 'under_way', revision: 0, receivedRevision: 0, duplicates: 0,
       };
       await admit(request);
@@ -597,7 +618,7 @@ export function createFederatedRequests(d: FederationRequestDependencies) {
           : status && ['refused', 'expired', 'indeterminate'].includes(status.state) ? status.state === 'expired' ? 'expired' : 'refused'
           : request.delivery;
         if (state === request.delivery) continue;
-        const updated = await replace(request.id, (r) => { r.delivery = state; if (state === 'refused' || state === 'expired') r.noticePending = 'failure'; r.reason = !authorizedNow && !waiting ? 'The network member or controller connection was removed.' : status && (!waiting || finalStatus) ? status.reason : 'The request expired while waiting for the other machine.'; });
+        const updated = await replace(request.id, (r) => { r.delivery = state; if (status && status.state === 'indeterminate') r.deliveryUncertain = true; if (state === 'refused' || state === 'expired') r.noticePending = 'failure'; r.reason = !authorizedNow && !waiting ? 'The network member or controller connection was removed.' : status && (!waiting || finalStatus) ? status.reason : 'The request expired while waiting for the other machine.'; });
         d.record(updated, 'crossing');
         if (state === 'refused' || state === 'expired') await showNotice(updated);
       }

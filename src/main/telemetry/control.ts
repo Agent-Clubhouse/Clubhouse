@@ -377,7 +377,6 @@ export interface TelemetryChoicePreconditions {
   settings: SettingsCommitPrecondition;
   optIn: SettingsCommitPrecondition;
   afterOptIn(): void;
-  assertAuthorized(): void;
 }
 export async function setEnabled(
   destinationId: string,
@@ -399,7 +398,7 @@ export async function setEnabled(
       // An explicit Off sticks: the Feedback link never turns it back on.
       ...(d.kind === 'framebriar' ? { framebriar: { userOff: true } } : {}),
     }))), preconditions?.settings);
-    preconditions?.assertAuthorized();
+    // The committed choice owns its runtime effects, even if the requesting socket closes.
     // Nothing changed (e.g. "Not now" while it was already off): no restart.
     if (clearOffline || enabledIds(next) !== before) await applyRuntime({ clearOffline });
     // What it was sent live counts as sent: turning it on again offers only what came after (#2920).
@@ -486,7 +485,7 @@ export async function setEnabled(
     consentVersion: Math.max(s.consentVersion, TELEMETRY_CONSENT_VERSION),
     weakStorageAccepted: s.weakStorageAccepted || ack.weakStorage === true,
   }), preconditions?.settings);
-  preconditions?.assertAuthorized();
+  // Authorization is fenced at commit; a later disconnection must not skip applying the choice.
   // Before the runtime starts: anything buffered while it starts goes out live, so it isn't history (#2920).
   const turnedOnAt = Date.now();
   const ok = await applyRuntime();
