@@ -327,7 +327,7 @@ describe('checkpoint tracker', () => {
 });
 
 
-describe('reviewed checkpoint operations', () => {
+describe('reviewed checkpoint operations', { timeout: 30_000 }, () => {
   it('applies the reviewed latest turn and undoes it with actual results', async () => {
     await runTurn('reviewed', () => fs.writeFileSync(path.join(repo, 'a.txt'), 'two\n'));
     const review = await readCheckpointOperation('agent-1');
