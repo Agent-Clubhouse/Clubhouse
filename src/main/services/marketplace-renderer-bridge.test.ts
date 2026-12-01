@@ -3,6 +3,7 @@ vi.mock('./plugin-manifest-registry', () => ({ refreshManifest: vi.fn(async (_id
 import { EventEmitter } from 'events';
 import { expect, it, vi } from 'vitest';
 import type { WebContents } from 'electron';
+import { IPC } from '../../shared/ipc-channels';
 import { MarketplaceRendererBridge, publicMarketplaceRuntime } from './marketplace-renderer-bridge';
 const runtime = { safeMode: false, externalEnabled: true, plugins: [{ id: 'fixture', version: '1.0', status: 'pending-approval' as const }] };
 const sender = (id: number) => Object.assign(new EventEmitter(), { id, isDestroyed: () => false, send: vi.fn() }) as unknown as WebContents;
@@ -10,6 +11,7 @@ it('binds host replies and execution claims to the selected renderer, operation 
   const bridge = new MarketplaceRendererBridge(); const intended = sender(1), other = sender(2);
   bridge.register(intended); bridge.register(other);
   const check = vi.fn(); const pending = bridge.request('operation-a', 'update-refresh', 'fixture', check, '2.0');
+  expect(intended.send).toHaveBeenCalledWith(IPC.MARKETPLACE.HOST_TASK, expect.objectContaining({ operation: 'operation-a', action: 'update-refresh', pluginId: 'fixture', version: '2.0' }));
   const task = vi.mocked(intended.send).mock.calls[0][1];
   expect(() => bridge.claim(other, task.id, task.operation)).toThrow('not_owned');
   expect(() => bridge.claim(intended, task.id, 'wrong-operation')).toThrow('not_owned');

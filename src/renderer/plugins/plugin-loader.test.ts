@@ -1,6 +1,7 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import path from 'node:path';
 import { ESLint } from 'eslint';
+import { createPluginAPI } from './plugin-api-factory';
 import { usePluginStore } from './plugin-store';
 import type { PluginManifest, PluginModule } from '../../shared/plugin-types';
 
@@ -44,7 +45,7 @@ Object.defineProperty(globalThis, 'window', {
 });
 
 // No plugin API or widget code is executed by these inert loader fixtures.
-vi.mock('./plugin-api-factory', () => ({ createPluginAPI: vi.fn(() => ({})), computeWorkspaceRoot: vi.fn(() => '/inert/workspace') }));
+vi.mock('./plugin-api-factory', () => ({ createPluginAPI: vi.fn(() => ({ agents: {} })), computeWorkspaceRoot: vi.fn(() => '/inert/workspace') }));
 
 // Mock the builtin module
 vi.mock('./renderer-logger', () => ({ rendererLog: vi.fn() }));
@@ -877,10 +878,12 @@ describe('plugin-loader', () => {
 
       await activatePlugin('bp');
 
+      expect(createPluginAPI).toHaveBeenCalledWith(expect.objectContaining({ pluginId: 'bp', scope: 'app' }), undefined, usePluginStore.getState().plugins.bp.manifest);
       expect(mod.activate).toHaveBeenCalledWith(
         expect.objectContaining({ pluginId: 'bp', scope: 'app' }),
         expect.objectContaining({ agents: expect.any(Object) }),
       );
+      expect(vi.mocked(mod.activate!).mock.calls[0][1]).toBe(vi.mocked(createPluginAPI).mock.results[0].value);
     });
 
     it('sets status to activated on success', async () => {
