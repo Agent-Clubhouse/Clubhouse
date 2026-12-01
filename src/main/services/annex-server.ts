@@ -2,6 +2,7 @@ import { PROJECT_MANAGEMENT_CAPABILITY } from '../../shared/remote-project-manag
 import { manageRemoteProject } from './remote-project-management';
 import { readAgentRuntimeInfo, switchDurableAgentRuntime, RuntimeSwitchError } from './agent-runtime-switch';
 import type { RuntimeMode } from '../../shared/agent-runtime-switch';
+import { getProviderRecovery, onProviderRecoveryChanged } from './provider-recovery';
 import { peekPeerStoreProblem, flushPeerObservations } from './annex-peer-store';
 import { onWindowBroadcast } from '../util/ipc-broadcast';
 import { annexMarketplace } from './annex-marketplace-host';
@@ -225,6 +226,9 @@ import type {
   ThemeColors,
   ThemeGradients,
 } from '../../shared/types';
+import { assertAllowedPath } from './path-sandbox';
+import { projectFileOperation, RemoteFileError } from './annex-project-files';
+import type { RemoteFileRequest } from '../../shared/annex-files';
 
 // ---------------------------------------------------------------------------
 // Server state
@@ -270,6 +274,7 @@ let httpServer: http.Server | null = null;
 const incomingSockets = new Set<import('net').Socket>();
 let wss: WebSocketServer | null = null;
 // Existing lifecycle observations, forwarded on the existing status transport. No starts or writes.
+onProviderRecoveryChanged(() => { if (wss) broadcastSnapshotRefresh(); });
 onAgentDisplayState((agentId, status) => {
   if (wss) broadcastAndBuffer('agent:status', { agentId, status });
 });
@@ -1203,6 +1208,7 @@ function mapDurableAgent(d: DurableConfigs[number], projectId: string, policies?
     status,
     detailedStatus: isRunning ? getDetailedStatus(agentId) : null,
     executionMode: isRunning ? getAgentExecutionMode(agentId) : null,
+    ...(getProviderRecovery(agentId) && { providerRecovery: getProviderRecovery(agentId) }),
     /** There's a CLI session to resume, so a controller's default Wake can ask for one. */
     hasSession: !!d.lastSessionId,
     lastActivityAt: lastActivityAt(agentId, d.createdAt),
@@ -3612,6 +3618,43 @@ async function handleIdentityRoute(ctx: AnnexRouteContext): Promise<void> {
   });
 }
 
+async function handleProjectFileOperationRoute(ctx: AnnexRouteContext, match: RegExpMatchArray): Promise<void> {
+  if (ctx.requireMtls()) { ctx.req.resume(); return; }
+  const pairing = () => {
+    const peer = ctx.principal && (mobileSessionPeers.get(ctx.principal.fingerprint) ?? annexPeers.getPeer(ctx.principal.fingerprint));
+    return JSON.stringify([peer?.pairingId, peer?.tlsCertificateFingerprint, peer?.role]);
+  };
+  const originalPairing = pairing();
+  const authorized = () => {
+    if (ctx.req.socket?.destroyed || ctx.principal?.via === 'reverse' && !reverseRequestLive(ctx.req) || pairing() !== originalPairing || !ctx.reauthorize().ok) throw new RemoteFileError('authorization_revoked');
+  };
+  const projectId = decodeURIComponent(match[1]);
+  const project = await findProjectById(projectId);
+  if (!project) { ctx.req.resume(); sendJson(ctx.res, 404, { error: 'project_not_found' }); return; }
+  let body: unknown;
+  try { body = JSON.parse((await readCappedBody(ctx.req, MAX_BODY_SIZE)).toString('utf8')); }
+  catch (error) { if (isBodyTooLarge(error)) refuseOversizedBody(ctx.req, ctx.res); else sendJson(ctx.res, 400, { error: 'invalid_json' }); return; }
+  if (ctx.requireMtls()) return;
+  if (!body || typeof body !== 'object' || Array.isArray(body)) { sendJson(ctx.res, 400, { error: 'invalid_request' }); return; }
+  const request = body as RemoteFileRequest;
+  if (request.agentId !== undefined && typeof request.agentId !== 'string') { sendJson(ctx.res, 400, { error: 'invalid_target' }); return; }
+  const root = await resolveShellCwd(project, request.agentId);
+  if (!root || request.root !== undefined && request.root !== root) { sendJson(ctx.res, 409, { error: 'stale_target' }); return; }
+  const current = async () => {
+    authorized();
+    const now = await findProjectById(projectId);
+    if (!now || now.path !== project.path || await resolveShellCwd(now, request.agentId) !== root) throw new RemoteFileError('stale_target');
+    // The lookups above can yield to disconnect/re-pair. This is the last synchronous fence before the service acts.
+    authorized();
+  };
+  try { sendJson(ctx.res, 200, await projectFileOperation(root, request, current, ctx.principal?.fingerprint ?? '')); }
+  catch (error) {
+    const code = error instanceof RemoteFileError ? error.code : (error as NodeJS.ErrnoException).code;
+    const safe = ['ENOENT', 'EACCES', 'EPERM', 'EISDIR', 'ENOTDIR'].includes(code ?? '') ? code : error instanceof RemoteFileError ? code : 'file_operation_failed';
+    sendJson(ctx.res, code === 'authorization_revoked' || code === 'path_denied' ? 403 : code === 'changed' || code === 'stale_target' ? 409 : code === 'ENOENT' ? 404 : 400, { error: safe });
+  }
+}
+
 async function handleProjectFilesTreeRoute(ctx: AnnexRouteContext, match: RegExpMatchArray): Promise<void> {
   const projectId = decodeURIComponent(match[1]);
   const project = await findProjectById(projectId);
@@ -3630,7 +3673,10 @@ async function handleProjectFilesTreeRoute(ctx: AnnexRouteContext, match: RegExp
     return;
   }
   try {
-    const tree = await fileService.readTree(fullPath, { depth, includeHidden });
+    if (ctx.requireMtls()) return;
+    await assertAllowedPath(fullPath);
+    const tree = await fileService.readTree(fullPath, { depth: Math.min(20, Math.max(0, depth || 2)), includeHidden });
+    if (ctx.requireMtls()) return;
     sendJson(ctx.res, 200, tree);
   } catch (err) {
     sendJson(ctx.res, 500, { error: err instanceof Error ? err.message : 'read_tree_failed' });
@@ -3658,7 +3704,10 @@ async function handleProjectFilesReadRoute(ctx: AnnexRouteContext, match: RegExp
   }
   try {
     if (ctx.principal?.via === 'reverse' && (!reverseRequestLive(ctx.req) || ctx.requireMtls())) return;
+    if (ctx.requireMtls()) return;
+    await assertAllowedPath(fullPath);
     const content = await fileService.readFile(fullPath);
+    if (ctx.requireMtls()) return;
     if (ctx.principal?.via === 'reverse' && (!reverseRequestLive(ctx.req) || ctx.requireMtls())) return;
     ctx.res.writeHead(200, {
       'Content-Type': 'text/plain; charset=utf-8',
@@ -5852,6 +5901,7 @@ const ANNEX_HTTP_ROUTE_TABLE: AnnexHttpRoute[] = [
   { method: 'GET', pattern: /^\/api\/v1\/agents\/([^/]+)\/settings-details$/, handler: handleAgentSettingsDetailsRoute },
   { method: 'GET', pattern: /^\/api\/v1\/agents\/([^/?]+)\/(details)(\?.*)?$/, handler: handleAgentSettingsDetailsRoute },
   { method: 'GET', pattern: /^\/api\/v1\/agents\/([^/?]+)\/(changes)(\?.*)?$/, handler: handleAgentSettingsDetailsRoute },
+  { method: 'POST', pattern: /^\/api\/v1\/projects\/([^/]+)\/files\/operation$/, handler: handleProjectFileOperationRoute },
   { method: 'GET', pattern: /^\/api\/v1\/projects\/([^/]+)\/files\/tree(\?.*)?$/, handler: handleProjectFilesTreeRoute },
   { method: 'GET', pattern: /^\/api\/v1\/projects\/([^/]+)\/files\/read(\?.*)?$/, handler: handleProjectFilesReadRoute },
   { method: 'GET', pattern: /^\/api\/v1\/projects\/([^/]+)\/git\/info(\?.*)?$/, handler: handleGitInfoRoute },

@@ -1,4 +1,5 @@
 import * as runtimeSwitchService from './agent-runtime-switch';
+import { beginProviderAttempt, noteProviderRecovery } from './provider-recovery';
 import * as managedAgentService from './managed-agents';
 import { annexMarketplace } from './annex-marketplace-host';
 vi.mock('./annex-marketplace-host', () => ({ annexMarketplace: { catalog: vi.fn(), submit: vi.fn(), status: vi.fn() } }));
@@ -471,6 +472,8 @@ import Bonjour from 'bonjour-service';
 import { getAgentRuntime, registerChatRuntime, clearChatRuntimes, publishChatEvent } from './agent-runtime';
 import { HostAvailabilityService } from './host-availability';
 import { recordStartupChoice, markStartupReady } from './startup-status';
+import { projectFileOperation } from './annex-project-files';
+vi.mock('./annex-project-files', async original => ({ ...(await original<typeof import('./annex-project-files')>()), projectFileOperation: vi.fn() }));
 
 /** Throwaway TLS credentials for the suite's server and clients (loopback only). */
 let testCredentials: { cert: string; key: string } | null = null;
@@ -502,7 +505,7 @@ const TEST_CONTROLLER = {
   tlsCertificateFingerprint: 'AB:CD:EF:01',
 };
 
-function request(port: number, method: string, path: string, body?: object, headers?: Record<string, string>): Promise<{ status: number; body: string }> {
+function request(port: number, method: string, path: string, body?: unknown, headers?: Record<string, string>): Promise<{ status: number; body: string }> {
   return new Promise((resolve, reject) => {
     // The pairing port is plain HTTP; the main port is TLS only.
     const plain = port === (annexServer.getStatus() as { pairingPort?: number }).pairingPort;
@@ -523,7 +526,7 @@ function request(port: number, method: string, path: string, body?: object, head
       res.on('end', () => resolve({ status: res.statusCode || 0, body: data }));
     });
     req.on('error', reject);
-    if (body) req.write(JSON.stringify(body));
+    if (body !== undefined) req.write(JSON.stringify(body));
     req.end();
   });
 }
@@ -869,6 +872,18 @@ describe('annex-server', () => {
       expect(agentConfigReader.resolveAgentConfigTarget).toHaveBeenCalledExactlyOnceWith(id, undefined, { strict: true });
       expect(readRemoteAgentDetails).toHaveBeenCalledExactlyOnceWith(id, expect.any(Function), undefined, { maxBytes: expect.any(Number) });
       expect(await fsp.readFile(primary, 'utf8')).toBe(before);
+    });
+
+    it('#3998 retains the same safe login status for the Dispatcher snapshot', async () => {
+      vi.spyOn(dispatcherMetadataService, 'getDispatcherChatConfig').mockReturnValue({ id, name: 'Host Dispatcher', color: 'indigo', createdAt: '2026-11-20', orchestrator: 'claude-code' } as never);
+      vi.mocked(pluginManifestRegistry.listAllManifests).mockReturnValue([]);
+      const { groupProjectRegistry } = await import('./group-project-registry');
+      vi.mocked(groupProjectRegistry.list).mockResolvedValue([]);
+      const themeService = await import('./theme-service');
+      vi.mocked(themeService.getSettings).mockReturnValue({ themeId: 'catppuccin-mocha' } as never);
+      const attempt = beginProviderAttempt(id, 'claude-code'); noteProviderRecovery(id, attempt, 'login_required');
+      const snapshot = await annexServer._testing.buildSnapshot() as { dispatcher?: { agent?: { providerRecovery?: unknown } } };
+      expect(snapshot.dispatcher?.agent?.providerRecovery).toMatchObject({ attemptId: attempt, providerId: 'claude-code', state: 'login_required' });
     });
 
     it.each([
@@ -2392,6 +2407,19 @@ describe('annex-server', () => {
       const snapshot = await annexServer._testing.buildSnapshot() as { agents: Record<string, any[]>; quickAgents: Record<string, any[]> };
       return snapshot;
     }
+
+    it('#3998 retains safe provider status on an already admitted durable agent', async () => {
+      // Recovery survives server restarts by design. Do not seed the shared
+      // durable_1 fixture used by later tests that expect no recovery history.
+      const id = 'durable_provider_recovery_fixture';
+      const [config] = await agentConfigModule.listDurable('/tmp/test');
+      vi.mocked(agentConfigModule.listDurable).mockReturnValue([{ ...config, id }]);
+      const attempt = beginProviderAttempt(id, 'claude-code'); noteProviderRecovery(id, attempt, 'login_required');
+      const agent = (await snapshotAgents()).agents.proj_1[0];
+      expect(agent.id).toBe(id);
+      expect(agent.providerRecovery).toMatchObject({ version: 1, attemptId: attempt, providerId: 'claude-code', state: 'login_required' });
+      expect(Object.keys(agent.providerRecovery).sort()).toEqual(['attemptId', 'observedAt', 'providerId', 'state', 'version']);
+    });
 
     it('carries terminal input state and kind in snapshots and live status without changing the legacy enum', async () => {
       vi.mocked(ptyManagerModule.isRunning).mockReturnValue(true);
@@ -9966,6 +9994,52 @@ describe('annex-server', () => {
 
     beforeEach(() => {
       vi.mocked(projectStore.list).mockReturnValue([PROJECT]);
+    });
+
+    describe('POST /api/v1/projects/:id/files/operation', () => {
+      it('uses the project root for authenticated file operations', async () => {
+        vi.mocked(projectFileOperation).mockImplementation(async (root, req, current) => { await current(); return { root, op: req.op }; });
+        const { port, token } = await startAndPair();
+        const res = await request(port, 'POST', '/api/v1/projects/proj_1/files/operation', { op: 'stat', path: 'a' }, authHeaders(token));
+        expect(res.status).toBe(200);
+        expect(JSON.parse(res.body)).toEqual({ root: PROJECT.path, op: 'stat' });
+      }, 10_000);
+      it('rejects stale roots and unregistered agent worktrees before the file adapter', async () => {
+        const { port, token } = await startAndPair();
+        for (const target of [{ root: '/old-root' }, { agentId: 'missing-agent' }]) {
+          const res = await request(port, 'POST', '/api/v1/projects/proj_1/files/operation', { op: 'write', path: 'a', content: 'x', ...target }, authHeaders(token));
+          expect(res.status).toBe(409);
+        }
+        expect(projectFileOperation).not.toHaveBeenCalled();
+      }, 10_000);
+      it.each([null, 1, 'text', [], true])('answers valid nonobject JSON with structured 400: %j', async value => {
+        const { port, token } = await startAndPair();
+        const res = await request(port, 'POST', '/api/v1/projects/proj_1/files/operation', value, authHeaders(token));
+        expect(res.status).toBe(400); expect(JSON.parse(res.body).error).toBe('invalid_request');
+      }, 10_000);
+      it('refuses a pairing replaced during the final target lookup', async () => {
+        let lookups = 0;
+        vi.mocked(agentConfigModule.listDurable).mockImplementation(() => {
+          if (++lookups === 2) vi.mocked(annexPeers.getPeer).mockReturnValue({ ...TEST_CONTROLLER, pairingId: 'new-pairing' } as never);
+          return [{ id: 'a1', worktreePath: '/tmp/worktree' }] as never;
+        });
+        vi.mocked(projectFileOperation).mockImplementation(async (_root, _req, current) => { await current(); throw new Error('must not reach effect'); });
+        const { port, token } = await startAndPair();
+        const res = await request(port, 'POST', '/api/v1/projects/proj_1/files/operation', { op: 'delete', path: 'a', agentId: 'a1' }, authHeaders(token));
+        expect(res.status).toBe(403); expect(JSON.parse(res.body).error).toBe('authorization_revoked');
+      }, 10_000);
+      it('uses a registered selected worktree and fences changes during the operation', async () => {
+        vi.mocked(agentConfigModule.listDurable).mockReturnValue([{ id: 'a1', worktreePath: '/tmp/worktree' }] as never);
+        vi.mocked(projectFileOperation).mockImplementation(async (root, _req, current) => {
+          expect(root).toBe('/tmp/worktree');
+          vi.mocked(agentConfigModule.listDurable).mockReturnValue([]);
+          await current();
+          throw new Error('must not reach mutation');
+        });
+        const { port, token } = await startAndPair();
+        const res = await request(port, 'POST', '/api/v1/projects/proj_1/files/operation', { op: 'write', path: 'a', content: 'x', agentId: 'a1' }, authHeaders(token));
+        expect(res.status).toBe(409); expect(JSON.parse(res.body).error).toBe('stale_target');
+      }, 10_000);
     });
 
     describe('GET /api/v1/projects/:id/files/tree', () => {
