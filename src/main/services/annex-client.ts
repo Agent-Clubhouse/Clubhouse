@@ -3413,13 +3413,6 @@ export async function requestUpdateRecovery(fingerprint: string, action?: Update
   }
 }
 
-/** Request only: the target host creates its app-wide human approval. */
-export async function requestRemoteAppUpdate(fingerprint: string): Promise<unknown> {
-  const receipt = await postMobileCommand(fingerprint.toLowerCase(), { type: 'app.update.request' }) as import('../../shared/mobile-control').MobileReceipt;
-  if (receipt?.status !== 'completed') throw new Error('The target computer did not confirm an update approval request. Check its update status before retrying.');
-  return receipt.result;
-}
-
 /**
  * Wakes a satellite's sleeping chat agent with a first message (`agent.start`
  * with `resume`), for the lead Dispatcher's outbox (#3353). Main only: the
