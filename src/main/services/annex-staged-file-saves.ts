@@ -39,7 +39,7 @@ interface RecordState extends RemoteSaveDisposition {
   owner: string; target: string; total: number; digest: string; original: string;
   stageDirectory?: string; directoryIdentity?: string;
   stage: string; stageIdentity?: string; parentIdentity: string; mode: number; uid: number; gid: number;
-  expires: number; metadata?: string; publicationParentVersion?: string; reserved?: boolean;
+  expires: number; metadata?: string; publicationParentVersion?: string; approvedStageVersion?: string; reserved?: boolean;
 }
 interface Options { journalRoot(): string; inspect?(target: string): Promise<string | void>; now?(): number; idleMs?: number; syncDirectory?(directory: string): Promise<void>; }
 export class StagedFileSaves {
@@ -168,6 +168,7 @@ export class StagedFileSaves {
     const descriptor = syncFs.openSync(name, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
     try {
       const before = syncFs.fstatSync(descriptor);
+      if (name === r.stage && (!r.approvedStageVersion || fileVersion(before) !== r.approvedStageVersion)) throw new RemoteFileError('publication_stage_changed_after_approval');
       if (!before.isFile() || before.nlink !== 1 || identity(before) !== r.stageIdentity || before.size !== r.total || before.uid !== r.uid || before.gid !== r.gid || (before.mode & 0o777) !== r.mode) throw new RemoteFileError('publication_identity_changed');
       const hash = createHash('sha256'); const buffer = Buffer.alloc(LIMIT.chunkBytes); let offset = 0;
       while (offset < r.total) { const size = syncFs.readSync(descriptor, buffer, 0, Math.min(buffer.length, r.total - offset), offset); if (!size) throw new RemoteFileError('publication_bytes_changed'); hash.update(buffer.subarray(0, size)); offset += size; }
@@ -206,6 +207,7 @@ export class StagedFileSaves {
     await (this.options.inspect ?? inspectSaveMetadata)(path.dirname(target));
     const metadata = await (this.options.inspect ?? inspectSaveMetadata)(target);
     if (fileVersion(await fs.lstat(path.dirname(target))) !== fileVersion(parent)) throw new RemoteFileError('file_parent_changed_during_metadata_check');
+    if (fileVersion(await fs.lstat(target)) !== fileVersion(s)) throw new RemoteFileError('file_changed_during_metadata_check');
     return Object.assign(s, { saveMetadata: metadata || undefined, saveParentVersion: fileVersion(parent) });
   }
   async operation(target: string, req: RemoteFileRequest, owner: string, current: FileAuthority): Promise<unknown> {
@@ -282,7 +284,10 @@ export class StagedFileSaves {
           utf8.decode();
           if (hash.digest('hex') !== r.digest) throw new RemoteFileError('save_digest_mismatch');
           await h.chmod(r.mode); await h.sync();
-          if ((await this.supported(r.stage)).saveMetadata !== r.metadata) throw new RemoteFileError('unsupported_inherited_stage_metadata');
+          const approved = await this.supported(r.stage);
+          if (approved.saveMetadata !== r.metadata) throw new RemoteFileError('unsupported_inherited_stage_metadata');
+          if (fileVersion(await h.stat()) !== fileVersion(approved)) throw new RemoteFileError('publication_stage_changed_after_approval');
+          r.approvedStageVersion = fileVersion(approved);
         } finally { await h.close(); }
         const original = await this.supported(target);
         if (fileVersion(original) !== r.original || original.uid !== r.uid || original.gid !== r.gid || (original.mode & 0o777) !== r.mode || original.saveMetadata !== r.metadata) throw new RemoteFileError('changed_since_read');

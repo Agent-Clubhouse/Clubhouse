@@ -123,6 +123,7 @@ describe('bounded staged editor saves on temporary files', () => {
       const data = Buffer.alloc(8 * 1024 * 1024, 97 + i); const id = await begin(data); await upload(id, data);
       const record = JSON.parse(await fs.readFile(path.join(root, 'journal', `${id}.json`), 'utf8'));
       await fs.chmod(record.stage, record.mode);
+      record.approvedStageVersion = fileVersion(await fs.stat(record.stage));
       const start = performance.now();
       (saves as unknown as { publish(record: unknown, current: typeof current): void }).publish(record, current);
       milliseconds.push(performance.now() - start);
