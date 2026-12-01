@@ -1033,13 +1033,25 @@ describe('full-server audit inventory over one A to B forward', () => {
     expect((await status('B')).connected).toBe(true);
   }, { timeout: 15_000 });
 
+  const throwTestFailure = (primary?: { error: unknown }, restoration?: { error: unknown }) => {
+    if (primary) {
+      if (restoration) {
+        const error = primary.error instanceof Error ? primary.error : new Error('Parity test failed', { cause: primary.error });
+        throw Object.assign(error, { suppressed: restoration.error });
+      }
+      throw primary.error;
+    }
+    if (restoration) throw restoration.error;
+  };
+
   // R16 B above is the matrix's grant refusal: the target's connection switches refuse the reverse caller's tool.
   it('refusal matrix: a member the target marks pending gets no reverse request through, nothing runs and nothing is dialed', async () => {
     const before = (await driverOnTarget('B')).sent.length;
     const dials = (await status('B')).attempts.length;
     const accepts = guard.accepts();
     a.setRemotePending(true);
-    let primaryFailed = false;
+    let primaryFailure: { error: unknown } | undefined;
+    let restorationFailure: { error: unknown } | undefined;
     try {
       await vi.waitFor(async () => { expect((await status('B')).connected).toBe(false); }, { timeout: 10_000 });
       await expect(chat('B', { type: 'chat.send', text: 'a pending member must not run this', delivery: 'prompt' })).rejects.toThrow();
@@ -1047,18 +1059,17 @@ describe('full-server audit inventory over one A to B forward', () => {
       expect((await status('B')).attempts).toHaveLength(dials);
       expect(guard.accepts()).toBe(accepts);
     } catch (error) {
-      primaryFailed = true;
-      throw error;
+      primaryFailure = { error };
     } finally {
       try {
         a.setRemotePending(false);
         a.retryControl();
         await linkRestored();
       } catch (error) {
-        // A reconnect timeout must not replace the original assertion failure.
-        if (!primaryFailed) throw error;
+        restorationFailure = { error };
       }
     }
+    throwTestFailure(primaryFailure, restorationFailure);
   }, 30_000);
 
   it.each(['A', 'B'] as const)('R/status %s: client metadata and the authorized redacted status use the existing direct/reverse lane', async (who) => {
@@ -1077,7 +1088,8 @@ describe('full-server audit inventory over one A to B forward', () => {
     const dials = (await status('B')).attempts.length;
     const accepts = guard.accepts();
     await b.call('acceptOnlyFeatures', []);
-    let primaryFailed = false;
+    let primaryFailure: { error: unknown } | undefined;
+    let restorationFailure: { error: unknown } | undefined;
     try {
       a.retryControl();
       await vi.waitFor(async () => {
@@ -1094,18 +1106,17 @@ describe('full-server audit inventory over one A to B forward', () => {
       expect((await status('B')).attempts).toHaveLength(dials);
       expect(guard.accepts()).toBe(accepts);
     } catch (error) {
-      primaryFailed = true;
-      throw error;
+      primaryFailure = { error };
     } finally {
       try {
         await b.call('acceptOnlyFeatures', null);
         a.retryControl();
         await linkRestored();
       } catch (error) {
-        // A reconnect timeout must not replace the original assertion failure.
-        if (!primaryFailed) throw error;
+        restorationFailure = { error };
       }
     }
+    throwTestFailure(primaryFailure, restorationFailure);
   }, 30_000);
 
   it('B/revocation: losing accepted authority stops the reverse consumer and its private shell independently of #3711', async () => {

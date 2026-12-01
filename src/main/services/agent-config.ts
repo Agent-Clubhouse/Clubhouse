@@ -814,7 +814,7 @@ async function renameAgentsFile(from: string, to: string, beforeRename: () => vo
 
 class ImportedBackupGuardError extends Error {
   constructor() {
-    super('Imported main agent records were committed, but backup refresh was refused because storage changed or the creation scope ended. The committed main record and existing backup were preserved; inspect storage before any further imported writes.');
+    super('Imported main agent records were committed, but backup storage changed or the creation scope ended, so backup refresh was refused. The committed main record and existing backup were preserved; inspect storage before any further imported writes.');
     this.name = 'ImportedBackupGuardError';
   }
 }
