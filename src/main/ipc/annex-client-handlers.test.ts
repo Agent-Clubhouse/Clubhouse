@@ -565,4 +565,3 @@ vi.mock('../services/host-availability-host', () => ({ hostAvailability: { read:
 
 const startupProbe = vi.hoisted(() => vi.fn(async (_host: string, current: () => void, _signal: AbortSignal) => { current(); return {}; }));
 vi.mock('../services/annex-startup-probe', () => ({ probeStartupStatus: startupProbe }));
-
