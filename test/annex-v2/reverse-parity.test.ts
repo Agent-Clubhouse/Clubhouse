@@ -46,6 +46,13 @@ describe('full-server audit inventory over one A to B forward', () => {
       body: JSON.stringify({ ...command, version: 1, epoch: state.epoch, commandId }),
     });
   };
+  const registrationRefusals = async (who: 'A' | 'B') => (await status(who)).logs.flatMap((entry) => {
+    if (!Array.isArray(entry) || entry[0] !== 'core:agent-config' || entry[2] !== 'Cannot verify durable registration for an effect') return [];
+    const details: unknown = entry[3];
+    if (!details || typeof details !== 'object' || !('meta' in details)) return [];
+    const meta: unknown = details.meta;
+    return meta && typeof meta === 'object' && 'reason' in meta && typeof meta.reason === 'string' ? [meta.reason] : [];
+  });
   const expectSatelliteEvent = (who: 'A' | 'B', type: string, payload: unknown) => vi.waitFor(async () => {
     const events = (await status(who)).events.filter(({ payload }) => payload !== null && typeof payload === 'object' && 'type' in payload && payload.type === type);
     expect(events).toEqual(expect.arrayContaining([expect.objectContaining({
@@ -859,7 +866,9 @@ describe('full-server audit inventory over one A to B forward', () => {
     // Vitest also inverts beforeEach errors; keep the real probe outside that boundary.
     beforeAll(async () => {
       if (who === 'A') await b.call('initializeProject'); else await a.initializeProject();
-      expect((await upload()).status).toBe(200);
+      const initial = await upload();
+      expect(initial.status, initial.status === 200 ? undefined
+        : JSON.stringify({ refusalCodes: await registrationRefusals(who === 'A' ? 'B' : 'A') })).toBe(200);
       const config = who === 'A' ? await b.call('externalConfigEdit') : await a.externalConfigEdit();
       expect(config).toEqual({ cachedBefore: true, unchanged: true, registered: true, running: true });
       expect(await driverOnTarget(who)).toMatchObject({ registered: true, running: true, cached: false });
@@ -1039,8 +1048,8 @@ describe('full-server audit inventory over one A to B forward', () => {
     } finally {
       a.setRemotePending(false);
       a.retryControl();
+      await linkRestored();
     }
-    await linkRestored();
   }, 30_000);
 
   it.each(['A', 'B'] as const)('R/status %s: client metadata and the authorized redacted status use the existing direct/reverse lane', async (who) => {
@@ -1077,13 +1086,13 @@ describe('full-server audit inventory over one A to B forward', () => {
     } finally {
       await b.call('acceptOnlyFeatures', null);
       a.retryControl();
+      await linkRestored();
     }
-    await linkRestored();
   }, 30_000);
 
   it('B/revocation: losing accepted authority stops the reverse consumer and its private shell independently of #3711', async () => {
     const sessionId = 'revoke-B';
-    await send('B', 'pty:spawn-shell', { sessionId, projectId: a.info.projectId });
+    expect(await send('B', 'pty:spawn-shell', { sessionId, projectId: a.info.projectId })).toEqual({ sent: true });
     await expectSatelliteEvent('B', 'pty:spawn-shell:ack', { sessionId });
     expect(a.revokeRemote()).toBe(true);
     await vi.waitFor(async () => {
