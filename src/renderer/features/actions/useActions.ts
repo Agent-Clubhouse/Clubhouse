@@ -17,23 +17,25 @@ import { closeDispatcher } from '../dispatcher/dispatcherNav';
 import { useDispatcherStore } from '../dispatcher/dispatcherStore';
 import { useAnnexStore } from '../../stores/annexStore';
 import { useGroupProjectStore } from '../../stores/groupProjectStore';
+import { useActionsApi, useActionsHost } from './ActionsSurface';
 
 export function useActionsList(): { actions: ActionView[] | null; error: string | null; reload: () => void } {
+  const api = useActionsApi();
   const [actions, setActions] = useState<ActionView[] | null>(null);
   const [error, setError] = useState<string | null>(null);
   const reload = useCallback(() => {
-    window.clubhouse.actions.list().then((list) => {
+    api.list().then((list) => {
       setActions(list);
       setError(null);
     }).catch((err: unknown) => {
       // telemetry-exempt: shown on the page, which offers a retry
       setError(ipcErrorMessage(err));
     });
-  }, []);
+  }, [api]);
   useEffect(() => {
     reload();
-    return window.clubhouse.actions.onChanged(reload);
-  }, [reload]);
+    return api.onChanged(reload);
+  }, [reload, api]);
   return { actions, error, reload };
 }
 
@@ -54,6 +56,7 @@ export interface ProjectOption {
 
 /** Agents and projects for trigger pickers and plain-words lines. */
 export function useActionNames(): { names: ActionNames; agents: AgentOption[]; projects: ProjectOption[] } {
+  const host = useActionsHost();
   const remoteAgents = useRemoteProjectStore((s) => s.remoteAgents);
   const agentMap = useAgentStore((s) => s.agents);
   const projectList = useProjectStore((s) => s.projects);
@@ -62,6 +65,16 @@ export function useActionNames(): { names: ActionNames; agents: AgentOption[]; p
   // The Dispatcher by the name the user gave it (#3184).
   const dispatcherName = useDispatcherStore((s) => s.state?.config?.name?.trim() || undefined);
   return useMemo(() => {
+    if (host) {
+      const options = host.options;
+      return { agents: options?.agents ?? [], projects: options?.projects ?? [], names: {
+        agent: (id: string) => options?.agents.find(a => a.id === id)?.name,
+        project: (id: string) => options?.projects.find(p => p.id === id)?.name,
+        groupProject: (id: string) => options?.groupProjects.find(p => p.id === id)?.name,
+        device: (id: string) => options?.devices.find(d => d.fingerprint === id)?.alias,
+        dispatcher: () => options?.dispatcherName,
+      } };
+    }
     const projects: ProjectOption[] = projectList.map((p) => ({ id: p.id, name: p.displayName || p.name }));
     const agents: AgentOption[] = Object.values(agentMap)
       .filter((a) => a.kind === 'durable' || a.kind === 'quick')
@@ -89,7 +102,7 @@ export function useActionNames(): { names: ActionNames; agents: AgentOption[]; p
       agents,
       projects,
     };
-  }, [agentMap, remoteAgents, projectList, dispatcherName, devices, groupProjects]);
+  }, [host, agentMap, remoteAgents, projectList, dispatcherName, devices, groupProjects]);
 }
 
 /** "You", the Dispatcher's name, or the agent's name. */

@@ -9,7 +9,7 @@ vi.mock('electron', () => ({
 const menu = vi.hoisted(() => ({ current: null as null | { getMenuItemById: (id: string) => { enabled: boolean } | null } }));
 vi.mock('../log-service', () => ({ appLog: vi.fn() }));
 const broadcast = vi.hoisted(() => vi.fn());
-vi.mock('../../util/ipc-broadcast', () => ({ broadcastToAllWindows: broadcast }));
+vi.mock('../../util/ipc-broadcast', () => ({ onWindowBroadcast: () => () => {}, broadcastToAllWindows: broadcast }));
 
 const created = vi.hoisted(() => [] as Array<{ shutdown: ReturnType<typeof vi.fn>; listeners: Array<(s: unknown) => void> }>);
 const fake = vi.hoisted(() => ({

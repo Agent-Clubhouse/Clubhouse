@@ -25,7 +25,7 @@ const h = vi.hoisted(() => ({
 // A forwarding module copy exposes a deterministic selected-write fault; all other IO stays native.
 vi.mock('fs/promises', async (original) => ({ ...await original<typeof fsp>() }));
 
-vi.mock('../../util/ipc-broadcast', () => ({ broadcastToAllWindows: vi.fn() }));
+vi.mock('../../util/ipc-broadcast', () => ({ onWindowBroadcast: () => () => {}, broadcastToAllWindows: vi.fn() }));
 
 vi.mock('../base-dir', () => ({ getBaseDirPath: () => h.baseDir }));
 vi.mock('../log-service', () => ({ appLog: vi.fn() }));
