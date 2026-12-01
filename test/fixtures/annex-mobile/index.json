@@ -95,6 +95,7 @@
     "network-pairing.json",
     "pairing-revoke.json",
     "pairing.json",
+    "project-files-v1.json",
     "project-links.json",
     "project-maintenance-v1.json",
     "project-management-v1.json",
