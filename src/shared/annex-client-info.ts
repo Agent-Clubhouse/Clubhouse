@@ -10,7 +10,7 @@ export const ANNEX_CLIENT_HEADER = 'x-clubhouse-client';
 export const ANNEX_SERVER_HEADER = 'x-clubhouse-server';
 export const ANNEX_CLIENT_HEADER_MAX_BYTES = 512;
 export const ANNEX_CLIENT_FIELDS = ['app', 'version', 'build', 'platform'] as const;
-// Absolute end of input: `$` would also accept a forbidden final line terminator.
+// Require the entire value, including rejecting every trailing line terminator.
 const valuePattern = /^[A-Za-z0-9._+-]{1,64}(?![\s\S])/;
 
 /** Each invalid field becomes unknown independently; an absent record is null. */

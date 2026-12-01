@@ -4887,6 +4887,26 @@ describe('annex-server', () => {
         expect(Object.keys(desktop).sort()).toEqual(['certFingerprint', 'certPem', 'color', 'fingerprint', 'hosts', 'icon', 'joinedAt', 'kind', 'name', 'online', 'publicKey']);
       });
 
+      it.each(['current', 'older'] as const)('accepts a %s phone echoing the GET member list, ignoring reported client metadata', async (phoneVersion) => {
+        await startServer();
+        const membershipMod = await import('./annex-network-membership');
+        vi.mocked(membershipMod.currentView).mockReturnValue({ members: [memberRecord(AA_FP) as never], removals: [] });
+        const member = device();
+        await pair(member, { network: 1, pairingMode: 'persistent' });
+        vi.mocked(annexPeers.getPeer).mockImplementation((fp) => fp === AA_FP ? ({ fingerprint: AA_FP } as any) : peers.get(fp));
+        vi.mocked(annexPeers.readClientInfo).mockReturnValueOnce({ app: 'clubhouse-desktop', version: '1.0.0', protocol: 1 });
+        const listed = await call('GET', '/api/v1/mobile/network', member);
+        expect(listed.body.members[0].client).toEqual({ app: 'clubhouse-desktop', version: '1.0.0', protocol: 1 });
+        const members = listed.body.members.map((item: Record<string, unknown>) => {
+          if (phoneVersion === 'current') return item;
+          const { client: _client, ...older } = item;
+          return older;
+        });
+        const answer = await call('POST', '/api/v1/mobile/network/members', member, { members });
+        expect(answer.status).toBe(200);
+        expect(membershipMod.vouchFromPhone).toHaveBeenCalledWith(member.fingerprint, [memberRecord(AA_FP)]);
+      });
+
       it('tells a removed phone on its open connections, before they are cut', async () => {
         await startServer();
         const phone = device();

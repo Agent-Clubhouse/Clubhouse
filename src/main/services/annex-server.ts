@@ -4043,11 +4043,11 @@ async function handleMobileNetworkMembersRoute(ctx: AnnexRouteContext): Promise<
   let members: unknown;
   try { members = (JSON.parse(raw) as { members?: unknown }).members; } catch { sendJson(ctx.res, 400, { error: 'invalid_json' }); return; }
   // Members as GET /api/v1/mobile/network lists them are taken as they are: what this desktop says
-  // about its own connections (`online`, `self`) isn't part of the record.
+  // about its own connections (`online`, `self`, `client`) isn't part of the record.
   if (Array.isArray(members)) {
     members = members.map((m: unknown) => {
       if (typeof m !== 'object' || m === null) return m;
-      const { online: _online, self: _self, ...record } = m as Record<string, unknown>;
+      const { online: _online, self: _self, client: _client, ...record } = m as Record<string, unknown>;
       return record;
     });
   }

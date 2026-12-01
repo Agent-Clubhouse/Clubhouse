@@ -1,3 +1,4 @@
+import { serializeAnnexClientHeader } from '../../shared/annex-client-info';
 import clientInfoContract from '../../../test/fixtures/annex-mobile/client-info-v1.json';
 /**
  * Canonical Annex mobile protocol fixtures (test/fixtures/annex-mobile/).
@@ -1364,7 +1365,7 @@ describe('Annex mobile contract fixtures', { timeout: TEST_TIMEOUT_MS }, () => {
     };
     const onTheWire = () => {
       const bytes = JSON.stringify(refusal());
-      return { statusLine: 'HTTP/1.1 413 Payload Too Large', headers: { 'Access-Control-Allow-Headers': 'Authorization, Content-Type', 'Access-Control-Allow-Methods': 'GET, POST, OPTIONS', 'Content-Type': 'application/json', 'Content-Length': String(Buffer.byteLength(bytes)), Connection: 'close' }, bytes };
+      return { statusLine: 'HTTP/1.1 413 Payload Too Large', headers: { 'Access-Control-Allow-Headers': 'Authorization, Content-Type', 'Access-Control-Allow-Methods': 'GET, POST, OPTIONS', 'x-clubhouse-server': serializeAnnexClientHeader(clientInfoContract.json.capabilities.client), 'Content-Type': 'application/json', 'Content-Length': String(Buffer.byteLength(bytes)), Connection: 'close' }, bytes };
     };
 
     it('takes exactly 1 MiB and refuses one byte more', async () => {
@@ -3453,7 +3454,7 @@ describe('Annex mobile contract fixtures', { timeout: TEST_TIMEOUT_MS }, () => {
     // Listing machines.
     const listed = await exchange('GET', '/api/v1/mobile/network');
     expect(listed.response.body).toMatchObject({ version: 1, joined: true });
-    expect(listed.response.body.members.find((m: { self?: boolean }) => m.self)).toMatchObject({ fingerprint: NET.self.fingerprint, online: true });
+    expect(listed.response.body.members.find((m: { self?: boolean }) => m.self)).toMatchObject({ fingerprint: NET.self.fingerprint, online: true, client: clientInfoContract.json.capabilities.client });
     fixtures.set('network-list.json', { member: listed, oneToOne });
 
     // Joining a new computer through the phone: members are sent exactly as they were listed.
