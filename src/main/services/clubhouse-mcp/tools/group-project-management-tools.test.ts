@@ -349,6 +349,7 @@ it('keeps every Group Project UI IPC capability mapped or explicitly excluded, a
   };
   const excluded: Record<string, string> = {
     DISMISS_UNKNOWN: 'Only a human in the host main window may dismiss an unknown operation.',
+    REMOTE_BOARD_RETENTION: 'Only a human in a main window may trim or clear a board on another computer, after confirming its exact preview (#3999).',
   };
   const preload = fs.readFileSync(path.join(process.cwd(), 'src/preload/groupProject.ts'), 'utf8');
   const uiCalls = [...preload.matchAll(/ipcRenderer\.invoke\(IPC\.GROUP_PROJECT\.([A-Z_]+)/g)].map((match) => match[1]);

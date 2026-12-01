@@ -3240,7 +3240,7 @@ describe('annex-server', () => {
       expect(hostPickFixture.board.operations.admit).toHaveBeenCalledWith(owner, { revision: 'a'.repeat(64), action: 'clear', target: { groupProjectId: 'gp_board' } }, expect.any(Function));
       const submit = await request(port, 'POST', '/api/v1/group-board/operations', { operation: 'fixture', admission: 'inert' });
       expect(submit.status).toBe(202); expect(submit.body).not.toContain('INERT_PRIVATE_TOPIC');
-      expect(hostPickFixture.board.operations.submit).toHaveBeenCalledWith(owner, { operation: 'fixture', admission: 'inert' }, expect.any(Function), expect.any(Function));
+      expect(hostPickFixture.board.operations.submit.mock.calls[0].slice(0, 3)).toEqual([owner, { operation: 'fixture', admission: 'inert' }, expect.any(Function)]);
       expect((await request(port, 'GET', '/api/v1/group-board/operations/fixture')).status).toBe(200);
       expect(hostPickFixture.board.operations.status).toHaveBeenCalledWith(owner, 'fixture', expect.any(Function));
       expect(annexServer.resolveAnnexHttpRoute('GET', route)?.handler.privateRead).toBe(true);

@@ -7,8 +7,6 @@
 import { createHmac, randomBytes, timingSafeEqual } from 'crypto';
 import { AnnexHostOperations, HostOperationError, type HostOperationAdapter, type PreparedHostOperation } from './annex-host-operations';
 import { groupProjectHost, GroupProjectHostError } from './group-project-host';
-import { groupProjectRegistry } from './group-project-registry';
-import { getBulletinBoard } from './group-project-bulletin';
 import { withGroupWriteScope, type GroupWriteScope } from './group-project-write-authority';
 import {
   GROUP_BOARD_ERROR_PREFIX as PREFIX, GROUP_BOARD_LIMITS, isGroupBoardChange, isGroupBoardSummary, isGroupBoardTarget, isGroupBoardView,
@@ -23,12 +21,12 @@ type State = Awaited<ReturnType<typeof groupProjectHost.boardRetentionState>>;
 const defaults = {
   state: (id: string, limits: Limits | null) => groupProjectHost.boardRetentionState(id, limits),
   record: (id: string) => groupProjectHost.boardRecordWitness(id),
-  revision: (id: string) => getBulletinBoard(id).revisionWitness(),
+  revision: (id: string) => groupProjectHost.boardRevisionWitness(id),
   exclusive: <T>(id: string, fn: () => Promise<T>) => groupProjectHost.exclusive(id, fn),
   clear: (id: string) => groupProjectHost.clearAll(id, { withinExclusive: true }),
   retain: (id: string, limits: Limits) => groupProjectHost.setRetention(id, limits.maxPerTopic, limits.maxTotal, { withinExclusive: true }),
   /** One durable write of what the change left in memory. */
-  persist: async (id: string) => { await groupProjectRegistry.flush(); await getBulletinBoard(id).flush(); },
+  persist: (id: string) => groupProjectHost.persistBoard(id),
 };
 export type GroupBoardHostDeps = typeof defaults;
 /** Main-only carrier. Neither the assertion nor the host witnesses belong in a DTO. */

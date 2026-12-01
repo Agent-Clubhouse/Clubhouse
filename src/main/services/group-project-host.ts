@@ -1390,6 +1390,17 @@ class GroupProjectHostService {
       saved: { maxPerTopic: (project.metadata?.maxPerTopic as number) ?? 500, maxTotal: (project.metadata?.maxTotal as number) ?? 2500 } };
   }
 
+  /** The board's in-memory revision, synchronously, for a check just before a reviewed effect. */
+  boardRevisionWitness(id: string): string {
+    return getBulletinBoard(id).revisionWitness();
+  }
+
+  /** One durable write of a reviewed board change: the record, then the board. */
+  async persistBoard(id: string): Promise<void> {
+    await groupProjectRegistry.flush();
+    await getBulletinBoard(id).flush();
+  }
+
   /** The held record a reviewed board change was bound to, synchronously; null when hidden, gone or a copy. */
   boardRecordWitness(id: string): string | null {
     const project = groupProjectRegistry.getSync(id);
