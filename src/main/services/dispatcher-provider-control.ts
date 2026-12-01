@@ -40,7 +40,7 @@ export async function dispatcherProviderControl(callerId: string, targetId: stri
       if (signatureOf(wire) !== signature) refuse('permission_revoked');
     };
     syncCheck();
-    const census = await readAgentCensus(recipient ? { strict: true } : undefined);
+    const census = recipient ? await readAgentCensus({ strict: true }) : await readAgentCensus();
     const entry = census.agents.get(targetId);
     syncCheck();
     if (recipient && (!entry || !census.registered.has(entry.projectPath) || census.unreadable.has(entry.projectPath))) refuse('stale_state');

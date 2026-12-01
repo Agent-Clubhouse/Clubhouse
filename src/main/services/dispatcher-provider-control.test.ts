@@ -37,6 +37,11 @@ it('does not expose arbitrary settings, self or unwired targets', async () => {
 
 it('rejects a change to this wire at commit', async () => { w.revokeBinding = true; await expect(run()).rejects.toMatchObject({ code: 'permission_revoked' }); expect(w.commits).toBe(0); });
 
+it('keeps the native census invocation unchanged without a recipient hook', async () => {
+  await run();
+  expect(w.census.mock.calls.every(args => args.length === 0)).toBe(true);
+});
+
 it('isn\'t refused when some other wire in the app changes (#3109)', async () => {
   const keys: string[] = [];
   const control = await import('./agent-provider-control');

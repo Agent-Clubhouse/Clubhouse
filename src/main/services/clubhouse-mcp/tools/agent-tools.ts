@@ -162,7 +162,9 @@ export function registerAgentTools(): void {
       handler: async (targetId, callerId, args) => {
         try {
           const recipient = captureRecipientDispatcherControl(callerId, targetId, change ? 'change_provider' : 'preview_provider', args);
-          return { content: [{ type: 'text', text: JSON.stringify(await dispatcherProviderControl(callerId, targetId, change, args, recipient)) }] };
+          const result = recipient ? await dispatcherProviderControl(callerId, targetId, change, args, recipient)
+            : await dispatcherProviderControl(callerId, targetId, change, args);
+          return { content: [{ type: 'text', text: JSON.stringify(result) }] };
         }
         catch (err) { return { content: [{ type: 'text', text: JSON.stringify({ status: 'blocked', code: (err as { code?: string }).code ?? 'provider_control_failed' }) }], isError: true }; }
       },
@@ -743,6 +745,7 @@ export function registerAgentTools(): void {
         return sleepAgent({ callerId: agentId, targetId, targetName, force: args.force === true,
           ...(recipient && { assertAuthorized: recipient.assertAuthorized }) });
       } catch {
+        // telemetry-exempt: return the admission refusal to the caller without private policy details.
         return { content: [{ type: 'text', text: 'The receiving host does not allow this sleep control.' }], isError: true };
       }
     },
