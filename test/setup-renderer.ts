@@ -1,6 +1,23 @@
-import '@testing-library/jest-dom';
+import '@testing-library/jest-dom/vitest';
 import { DISPATCHER_OFF } from '../src/shared/dispatcher-types';
 import { emptyUsageTotals } from '../src/shared/dispatcher-usage';
+
+// jsdom has no layout engine. ProseMirror's selection scrolling can measure
+// text ranges during a keydown flush; supply empty geometry only when absent.
+for (const prototype of [Range.prototype, Text.prototype]) {
+  if (!('getClientRects' in prototype)) {
+    Object.defineProperty(prototype, 'getClientRects', {
+      configurable: true,
+      value: () => Object.assign([], { item: () => null }),
+    });
+  }
+  if (!('getBoundingClientRect' in prototype)) {
+    Object.defineProperty(prototype, 'getBoundingClientRect', {
+      configurable: true,
+      value: () => new DOMRect(),
+    });
+  }
+}
 
 // jsdom doesn't have ResizeObserver — provide a no-op polyfill for tests
 if (typeof globalThis.ResizeObserver === 'undefined') {

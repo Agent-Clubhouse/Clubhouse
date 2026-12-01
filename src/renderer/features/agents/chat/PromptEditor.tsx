@@ -122,6 +122,9 @@ export const PromptEditor = forwardRef<PromptEditorHandle, Props>(function Promp
         }
       },
       handleDOMEvents: {
+        // Read-only drafts use browser selection. Returning true skips
+        // ProseMirror's mouse selection without cancelling the native event.
+        mousedown: (editor) => !editor.editable,
         // Returning true here leaves the native IME event alone and stops all
         // editor keymaps, including the last 229 event after composition ends.
         keydown: (editor, event) => editor.composing || event.isComposing || event.keyCode === 229,

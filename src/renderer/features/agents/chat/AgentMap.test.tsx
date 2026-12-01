@@ -123,7 +123,7 @@ describe('Subagents card', () => {
     openSubagents();
     const node = screen.getAllByTestId('agent-map-node')[1];
     fireEvent.click(within(node).getByRole('button', { expanded: false }));
-    fireEvent.click(within(node).getByText('Show in conversation'));
+    fireEvent.click(within(node).getByText('Show in session'));
     const card = screen.getAllByTestId('chat-subagent')[0];
     expect(card).toHaveAttribute('data-jump-highlight', 'true');
     // Only the stream scrolls; scrollIntoView would also scroll the app shell (window shifts up).
@@ -202,11 +202,11 @@ describe('agent map review fixes', () => {
     openSubagents();
     const [second, first] = screen.getAllByTestId('agent-map-node');
     fireEvent.click(within(first).getByRole('button', { expanded: false }));
-    fireEvent.click(within(first).getByText('Show in conversation'));
+    fireEvent.click(within(first).getByText('Show in session'));
     const cards = screen.getAllByTestId('chat-subagent');
     expect(cards[0]).toHaveAttribute('data-jump-highlight', 'true');
     fireEvent.click(within(second).getByRole('button', { expanded: false }));
-    fireEvent.click(within(second).getByText('Show in conversation'));
+    fireEvent.click(within(second).getByText('Show in session'));
     expect(cards[0]).not.toHaveAttribute('data-jump-highlight');
     expect(cards[0].className).not.toContain('outline');
     expect(cards[1]).toHaveAttribute('data-jump-highlight', 'true');
@@ -239,8 +239,8 @@ describe('agent map review fixes', () => {
     openSubagents();
     const node = screen.getAllByTestId('agent-map-node').find((n) => n.getAttribute('data-subagent-id') === 'ghost')!;
     fireEvent.click(within(node).getByRole('button', { expanded: false }));
-    fireEvent.click(within(node).getByText('Show in conversation'));
-    expect(within(node).getByTestId('agent-map-jump-missed')).toHaveTextContent('Not in the loaded conversation.');
+    fireEvent.click(within(node).getByText('Show in session'));
+    expect(within(node).getByTestId('agent-map-jump-missed')).toHaveTextContent('Not in the loaded session.');
   });
 
   it('hides details on Escape and returns focus to the toolbar button', async () => {

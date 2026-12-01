@@ -295,6 +295,10 @@ export async function createInventoryPeer(alias: string) {
     async configure(config: Omit<ConfigurePeer, 'peer'> & { peer: InventoryPeerInfo }) {
       remote = config.peer;
       routePort = config.routePort;
+      // B has no direct route in this topology. Keep its initial direct/control
+      // probes in the dial audit, but don't let unrelated retry timers race the
+      // later assertions that an offline action itself causes no new dial.
+      await settings.updateSettings((current) => ({ ...current, autoReconnect: config.forwardPort !== null }));
       peers.addPeer({
         fingerprint: remote.fingerprint, publicKey: remote.publicKey, alias: remote.alias, icon: 'computer', color: 'indigo',
         pairedAt: '2026-01-01T00:00:00.000Z', lastSeen: '2026-01-01T00:00:00.000Z', role: 'member', kind: 'desktop',
