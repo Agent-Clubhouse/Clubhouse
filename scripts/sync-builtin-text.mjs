@@ -112,6 +112,8 @@ export const REMOVED_IDS = new Set([
   'builtin-block-project-manager',
   'builtin-block-developer-full-merge',
   'builtin-block-developer-no-merge',
+  'builtin-block-code-reviewer',
+  'builtin-skill-post-result',
   'builtin-template-project-manager',
 ]);
 
@@ -300,6 +302,7 @@ export function plan(exp, { current = null, textDir = DEFAULT_TEXT_DIR } = {}) {
     if (!doc.id || !doc.name) { problems.push(`${where}: needs an id and a name`); continue; }
     if (!doc.id.startsWith(SKILL_PREFIX) || !SKILL_NAME_RE.test(doc.id.slice(SKILL_PREFIX.length))) { problems.push(`${where}: "${doc.id}" isn't a built-in skill id (builtin-skill- and lowercase letters, digits and dashes)`); continue; }
     if (!STATUSES.has(doc.status)) problems.push(`${where}: unknown status "${doc.status}"`);
+    if (REMOVED_IDS.has(doc.id)) { if (doc.status !== 'cut') problems.push(`${where}: ${doc.id} was removed; its id can't be used again`); continue; }
     if (knownSkills.has(doc.id)) { problems.push(`${where}: duplicate id`); continue; }
     const file = `skills/${doc.id.slice(SKILL_PREFIX.length)}/SKILL.md`;
     const cut = doc.status === 'cut';

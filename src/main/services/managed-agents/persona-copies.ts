@@ -24,6 +24,7 @@ import docUpdaterText from './legacy-persona-text/doc-updater.md';
 import projectManagerText from './legacy-persona-text/project-manager.md';
 import developerFullMergeText from './legacy-persona-text/developer-full-merge.md';
 import developerNoMergeText from './legacy-persona-text/developer-no-merge.md';
+import codeReviewerText from './legacy-persona-text/code-reviewer.md';
 import { stripFrontMatter } from '../../../shared/front-matter';
 
 export interface PersonaFingerprint { first: string; length: number; sha256: string }
@@ -48,7 +49,7 @@ const CURRENT_PERSONA_TEXT: Record<string, string | undefined> = {
   'executor-merge': developerFullMergeText,
   'executor-pr-only': developerNoMergeText,
   'researcher': BUILTIN_TEXT['researcher.md'],
-  'judge': BUILTIN_TEXT['code-reviewer.md'],
+  'judge': codeReviewerText,
   'workhorse': BUILTIN_TEXT['helper.md'],
   'ui-lead': uiLeadText,
   'quality-auditor': qualityAuditorText,

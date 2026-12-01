@@ -10,7 +10,6 @@ import developerText from './developer.md';
 import pullRequestsText from './pull-requests.md';
 import mergingText from './merging.md';
 import researcherText from './researcher.md';
-import codeReviewerText from './code-reviewer.md';
 import helperText from './helper.md';
 import groupProjectsText from './group-projects.md';
 import groupProjectAdminText from './group-project-admin.md';
@@ -21,7 +20,6 @@ import validateSkillText from './skills/validate/SKILL.md';
 import postResultParentSkillText from './skills/post-result-parent/SKILL.md';
 import postResultBoardSkillText from './skills/post-result-board/SKILL.md';
 import postResultPrSkillText from './skills/post-result-pr/SKILL.md';
-import postResultSkillText from './skills/post-result/SKILL.md';
 
 /** Every built-in block's text, by its file in manifest.json. */
 export const BUILTIN_TEXT: Record<string, string> = {
@@ -36,7 +34,6 @@ export const BUILTIN_TEXT: Record<string, string> = {
   'pull-requests.md': pullRequestsText,
   'merging.md': mergingText,
   'researcher.md': researcherText,
-  'code-reviewer.md': codeReviewerText,
   'helper.md': helperText,
   'group-projects.md': groupProjectsText,
   'group-project-admin.md': groupProjectAdminText,
@@ -51,5 +48,4 @@ export const BUILTIN_SKILL_TEXT: Record<string, string> = {
   'skills/post-result-parent/SKILL.md': postResultParentSkillText,
   'skills/post-result-board/SKILL.md': postResultBoardSkillText,
   'skills/post-result-pr/SKILL.md': postResultPrSkillText,
-  'skills/post-result/SKILL.md': postResultSkillText,
 };

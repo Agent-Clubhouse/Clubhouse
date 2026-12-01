@@ -33,14 +33,14 @@ function baseExport(): void {
   writeDoc('blocks', block('builtin-block-identity', { name: 'Identity', text: 'You are @@AgentName, an agent working in Clubhouse.\n', order: 0 }));
   writeDoc('blocks', block('builtin-block-orchestrator', { name: 'Orchestrator', order: 2, status: 'unreviewed' }), true);
   writeDoc('blocks', block('custom-block-a3kvsk', { name: 'Group projects', order: 11, origin: 'new' }));
-  writeDoc('blocks', block('builtin-block-code-reviewer', { name: 'Code reviewer', status: 'cut', order: 3 }));
+  writeDoc('blocks', block('builtin-block-old-planner', { name: 'Old planner', status: 'cut', order: 3 }));
   writeDoc('blocks', block('builtin-block-scrapped', { status: 'cut', order: 4, origin: 'new' }));
   writeDoc('templates', template('builtin-template-orchestrator', ['builtin-block-identity', 'builtin-block-orchestrator'], {
     name: 'Orchestrator', order: 0,
     settings: { orchestrate: true, maxHelpers: 5, autoHelpers: true, connectToDispatcher: true, freeAgentMode: true, model: 'opus' },
   }));
   writeDoc('templates', template('builtin-template-group', ['builtin-block-identity', 'custom-block-a3kvsk'], { name: 'Group', order: 1 }), true);
-  writeDoc('templates', template('builtin-template-old-reviews', ['builtin-block-identity', 'builtin-block-code-reviewer'], { name: 'Old reviews', status: 'cut', order: 2 }));
+  writeDoc('templates', template('builtin-template-old-reviews', ['builtin-block-identity', 'builtin-block-old-planner'], { name: 'Old reviews', status: 'cut', order: 2 }));
 }
 
 beforeEach(() => {
@@ -49,7 +49,7 @@ beforeEach(() => {
   textDir = path.join(root, 'builtin-text');
   mkdirSync(textDir, { recursive: true });
   // The cut block shipped before, so its text is already there.
-  writeFileSync(path.join(textDir, 'code-reviewer.md'), 'Old reviewer text.\n');
+  writeFileSync(path.join(textDir, 'old-planner.md'), 'Old planner text.\n');
   baseExport();
 });
 
@@ -69,9 +69,9 @@ describe('sync-builtin-text', () => {
 
     const manifest = JSON.parse(readFileSync(path.join(textDir, 'manifest.json'), 'utf8'));
     expect(manifest.blocks.map((b: { id: string }) => b.id)).toEqual([
-      'builtin-block-identity', 'builtin-block-orchestrator', 'builtin-block-code-reviewer', 'builtin-block-group-projects',
+      'builtin-block-identity', 'builtin-block-orchestrator', 'builtin-block-old-planner', 'builtin-block-group-projects',
     ]);
-    expect(manifest.blocks[2]).toMatchObject({ file: 'code-reviewer.md', retired: true });
+    expect(manifest.blocks[2]).toMatchObject({ file: 'old-planner.md', retired: true });
     expect(manifest.blocks[0].retired).toBeUndefined();
     expect(manifest.templates).toEqual([
       expect.objectContaining({
@@ -84,11 +84,11 @@ describe('sync-builtin-text', () => {
     expect(readFileSync(path.join(textDir, 'identity.md'), 'utf8')).toBe('You are @@AgentName, an agent working in Clubhouse.\n');
     expect(readFileSync(path.join(textDir, 'group-projects.md'), 'utf8')).toBe('custom-block-a3kvsk text\n');
     // A cut block keeps the text it shipped with; one that never shipped is dropped.
-    expect(readFileSync(path.join(textDir, 'code-reviewer.md'), 'utf8')).toBe('Old reviewer text.\n');
+    expect(readFileSync(path.join(textDir, 'old-planner.md'), 'utf8')).toBe('Old planner text.\n');
     expect(existsSync(path.join(textDir, 'scrapped.md'))).toBe(false);
     const index = readFileSync(path.join(textDir, 'index.ts'), 'utf8');
     expect(index).toContain("import groupProjectsText from './group-projects.md';");
-    expect(index).toContain("'code-reviewer.md': codeReviewerText,");
+    expect(index).toContain("'old-planner.md': oldPlannerText,");
   });
 
   it('check mode reports name, description, text, composition and settings changes without writing', async () => {
@@ -119,12 +119,12 @@ describe('sync-builtin-text', () => {
     const before = readFileSync(path.join(textDir, 'manifest.json'), 'utf8');
 
     rmSync(path.join(exportDir, 'templates', 'builtin-template-old-reviews.json'));
-    writeDoc('templates', template('builtin-template-group', ['builtin-block-identity', 'builtin-block-code-reviewer', 'builtin-block-nope'], { settings: { colour: 'red', maxHelpers: 'lots' } }));
+    writeDoc('templates', template('builtin-template-group', ['builtin-block-identity', 'builtin-block-old-planner', 'builtin-block-nope'], { settings: { colour: 'red', maxHelpers: 'lots' } }));
     writeDoc('blocks', block('custom-block-zzz'));
     const r = syncBuiltinText(exportDir, { textDir, write: true });
     expect(r.written).toBe(false);
     expect(r.problems).toEqual(expect.arrayContaining([
-      'template builtin-template-group: lists cut block builtin-block-code-reviewer',
+      'template builtin-template-group: lists cut block builtin-block-old-planner',
       'template builtin-template-group: lists unknown block builtin-block-nope',
       'template builtin-template-group: unknown setting "colour"',
       'template builtin-template-group: setting "maxHelpers" has a bad value "lots"',
@@ -145,11 +145,18 @@ describe('sync-builtin-text', () => {
     expect(manifest.templates.map((t: { id: string }) => t.id)).not.toContain('builtin-template-project-manager');
     expect(existsSync(path.join(textDir, 'project-manager.md'))).toBe(false);
 
+    writeDoc('skills', skill('post-result', { name: 'Post result', status: 'cut', order: 4 }));
+    expect(syncBuiltinText(exportDir, { textDir }).problems).toEqual([]);
+
     writeDoc('blocks', block('builtin-block-developer-no-merge', { name: 'Developer, no merge', order: 6 }));
+    writeDoc('blocks', block('builtin-block-code-reviewer', { name: 'Code reviewer', order: 7 }));
+    writeDoc('skills', skill('post-result', { name: 'Post result', order: 4 }));
     writeDoc('templates', template('builtin-template-project-manager', ['builtin-block-identity'], { name: 'Project Manager', order: 3 }));
     expect(syncBuiltinText(exportDir, { textDir }).problems).toEqual(expect.arrayContaining([
       'block builtin-block-developer-no-merge: builtin-block-developer-no-merge was removed; its id can\'t be used again',
       'template builtin-template-project-manager: builtin-template-project-manager was removed; its id can\'t be used again',
+      'block builtin-block-code-reviewer: builtin-block-code-reviewer was removed; its id can\'t be used again',
+      'skill builtin-skill-post-result: builtin-skill-post-result was removed; its id can\'t be used again',
     ]));
   });
 
@@ -225,24 +232,24 @@ describe('sync-builtin-text', () => {
 
   it('lets variants share a folder, stored by id, but never two of them in one template (#2902)', async () => {
     const { syncBuiltinText } = await import('./sync-builtin-text.mjs');
-    writeDoc('skills', skill('post-result', { name: 'Post result', order: 0 }));
+    writeDoc('skills', skill('post-result-parent', { name: 'Post result to parent', text: skillMd('post-result', 'Use for the parent.'), order: 0 }));
     writeDoc('skills', skill('post-result-pr', { name: 'Post result to pull request', text: skillMd('post-result', 'Use on a pull request.'), order: 1 }));
     writeDoc('templates', template('builtin-template-orchestrator', ['builtin-block-identity'], { name: 'Orchestrator', order: 0, skills: ['builtin-skill-post-result-pr'] }));
     expect(syncBuiltinText(exportDir, { textDir, write: true })).toMatchObject({ problems: [], written: true });
     expect(readFileSync(path.join(textDir, 'skills', 'post-result-pr', 'SKILL.md'), 'utf8')).toBe(skillMd('post-result', 'Use on a pull request.'));
     const manifest = JSON.parse(readFileSync(path.join(textDir, 'manifest.json'), 'utf8'));
     expect(manifest.skills.map((sk: { skillName: string; file: string }) => [sk.skillName, sk.file])).toEqual([
-      ['post-result', 'skills/post-result/SKILL.md'], ['post-result', 'skills/post-result-pr/SKILL.md'],
+      ['post-result', 'skills/post-result-parent/SKILL.md'], ['post-result', 'skills/post-result-pr/SKILL.md'],
     ]);
     expect(readFileSync(path.join(textDir, 'index.ts'), 'utf8')).toContain("import postResultPrSkillText from './skills/post-result-pr/SKILL.md';");
 
-    writeDoc('templates', template('builtin-template-orchestrator', ['builtin-block-identity'], { name: 'Orchestrator', order: 0, skills: ['builtin-skill-post-result', 'builtin-skill-post-result-pr'] }));
-    writeDoc('skills', skill('other', { name: 'Post result' }));
+    writeDoc('templates', template('builtin-template-orchestrator', ['builtin-block-identity'], { name: 'Orchestrator', order: 0, skills: ['builtin-skill-post-result-parent', 'builtin-skill-post-result-pr'] }));
+    writeDoc('skills', skill('other', { name: 'Post result to parent' }));
     expect(syncBuiltinText(exportDir, { textDir, write: true })).toMatchObject({
       written: false,
       problems: [
-        'skill builtin-skill-post-result: another skill is named "Post result"',
-        'template builtin-template-orchestrator: lists builtin-skill-post-result and builtin-skill-post-result-pr, which both install as post-result/',
+        'skill builtin-skill-post-result-parent: another skill is named "Post result to parent"',
+        'template builtin-template-orchestrator: lists builtin-skill-post-result-parent and builtin-skill-post-result-pr, which both install as post-result/',
       ],
     });
   });
@@ -333,8 +340,9 @@ describe('sync-builtin-text', () => {
     delete cliEnv.VITEST;
     const checked = execFileSync(process.execPath, [path.resolve('scripts/sync-builtin-text.mjs'), output], { encoding: 'utf8', env: cliEnv });
     expect(checked).toMatch(/in sync|no differences/i);
-    expect(JSON.parse(readFileSync(path.join(output, 'blocks', 'builtin-block-code-reviewer.json'), 'utf8')).status).toBe('cut');
-    expect(JSON.parse(readFileSync(path.join(output, 'skills', 'builtin-skill-post-result.json'), 'utf8')).status).toBe('cut');
+    // The retired built-ins were removed (D257, D258), so the export has none.
+    expect(existsSync(path.join(output, 'blocks', 'builtin-block-code-reviewer.json'))).toBe(false);
+    expect(existsSync(path.join(output, 'skills', 'builtin-skill-post-result.json'))).toBe(false);
   });
 
   it('the committed built-in text matches its own manifest exactly', async () => {
