@@ -5499,6 +5499,80 @@ describe('annex-client', () => {
       });
     });
 
+    describe('reviewed checkpoint transport (#4094)', () => {
+      const target = { projectId: 'project', agentId: 'agent' };
+      const view = { version: 1, target, revision: 'a'.repeat(64), turn: { sessionId: 'session', turnId: 'turn', shared: false, undoable: true }, canRevert: true, canUndo: true };
+      const change = { target, revision: view.revision, action: 'revert' as const };
+      const ticket = () => ({ operation: crypto.randomUUID(), admission: 'a'.repeat(64), summary: { action: 'revert', turnId: 'turn', force: false, shared: false, files: 1 } });
+      const receipt = (operation: string) => ({ operation, subject: target, state: 'settled', applied: true, result: { reverted: ['src/file.ts'], conflicts: [], skipped: [], undoable: true } });
+      beforeEach(() => { vi.mocked(annexPeers.getPeer).mockReturnValue({ fingerprint: FP, role: 'satellite', kind: 'desktop', tlsCertificateFingerprint: 'pin' } as never); });
+
+      it('reads, reviews, submits once and recovers the selected result through GET only', async () => {
+        const admission = ticket(), outcome = receipt(admission.operation);
+        answers.push({ status: 200, body: view }, { status: 200, body: admission }, { status: 202, body: outcome }, { status: 200, body: outcome });
+        expect(await annexClient.requestCheckpoint(FP, target)).toEqual(view);
+        expect(await annexClient.reviewCheckpoint(FP, change)).toEqual(admission);
+        expect(await annexClient.submitCheckpoint(FP, target, admission)).toEqual(outcome);
+        await expect(annexClient.submitCheckpoint(FP, target, admission)).rejects.toThrow('checkpoint_transport_retired');
+        expect(await annexClient.requestCheckpointOutcome(FP, target, admission.operation)).toEqual(outcome);
+        expect(requests.map(r => [r.method, new URL(r.url).pathname])).toEqual([
+          ['GET', '/api/v1/projects/project/agents/agent/checkpoints'], ['POST', '/api/v1/projects/project/agents/agent/checkpoints/reviews'],
+          ['POST', '/api/v1/checkpoint/operations'], ['GET', `/api/v1/checkpoint/operations/${admission.operation}`],
+        ]);
+        expect(requests[1].body).toEqual({ revision: view.revision, action: 'revert' });
+        expect(requests[2].body).toEqual({ operation: admission.operation, admission: admission.admission });
+        expect(annexTls.createPinnedTlsClientOptions).toHaveBeenCalled();
+      });
+
+      it('rejects mismatched targets, operation identities and malformed host responses', async () => {
+        const admission = ticket();
+        answers.push({ status: 200, body: { ...view, target: { ...target, agentId: 'other' } } },
+          { status: 200, body: { ...admission, summary: { ...admission.summary, action: 'undo' } } },
+          { status: 200, body: admission });
+        await expect(annexClient.requestCheckpoint(FP, target)).rejects.toThrow('checkpoint_invalid_response');
+        await expect(annexClient.reviewCheckpoint(FP, change)).rejects.toThrow('checkpoint_invalid_response');
+        await annexClient.reviewCheckpoint(FP, change);
+        await expect(annexClient.submitCheckpoint(FP, { ...target, agentId: 'other' }, admission)).rejects.toThrow('checkpoint_transport_retired');
+        for (const body of [{ ...receipt(admission.operation), operation: crypto.randomUUID() }, { ...receipt(admission.operation), subject: { ...target, agentId: 'other' } }, { ...receipt(admission.operation), result: undefined }]) {
+          answers.push({ status: 200, body });
+          await expect(annexClient.requestCheckpointOutcome(FP, target, admission.operation)).rejects.toThrow('checkpoint_invalid_response');
+        }
+        expect(requests.filter(r => r.method === 'POST')).toHaveLength(2);
+      });
+
+      it('reports coded refusal and does not expose arbitrary host text or fall back locally', async () => {
+        answers.push({ status: 409, body: { error: 'checkpoint_stale' } }, { status: 404, body: { error: '/private/host/path' } });
+        await expect(annexClient.reviewCheckpoint(FP, change)).rejects.toThrow('checkpoint_stale');
+        await expect(annexClient.requestCheckpoint(FP, target)).rejects.toThrow('checkpoint_not_supported_or_outcome_unknown');
+        expect(requests).toHaveLength(2);
+      });
+
+      it('retires a disconnected review and never posts its admission', async () => {
+        const admission = ticket(); let release!: () => void;
+        answers.push({ status: 200, body: admission, hold: done => { release = done; } });
+        const pending = annexClient.reviewCheckpoint(FP, change), rejected = expect(pending).rejects.toThrow();
+        await vi.waitFor(() => expect(release).toBeTypeOf('function'));
+        annexClient._receiveSatelliteDisconnectForTesting(FP); release(); await rejected;
+        await expect(annexClient.submitCheckpoint(FP, target, admission)).rejects.toThrow('checkpoint_transport_retired');
+        expect(requests).toHaveLength(1);
+      });
+
+      it('recovers a lost submit reply without a second POST', async () => {
+        const admission = ticket(); answers.push({ status: 200, body: admission });
+        await annexClient.reviewCheckpoint(FP, change);
+        let release!: () => void;
+        answers.push({ status: 202, body: receipt(admission.operation), hold: done => { release = done; } });
+        const pending = annexClient.submitCheckpoint(FP, target, admission), rejected = expect(pending).rejects.toThrow();
+        await vi.waitFor(() => expect(release).toBeTypeOf('function'));
+        annexClient._receiveSatelliteDisconnectForTesting(FP); release(); await rejected;
+        annexClient._addConnectedSatelliteForTesting(FP);
+        await expect(annexClient.submitCheckpoint(FP, target, admission)).rejects.toThrow('checkpoint_transport_retired');
+        answers.push({ status: 200, body: receipt(admission.operation) });
+        expect(await annexClient.requestCheckpointOutcome(FP, target, admission.operation)).toMatchObject({ applied: true });
+        expect(requests.map(r => r.method)).toEqual(['POST', 'POST', 'GET']);
+      });
+    });
+
     describe('HOST-15 reviewed icon and folder transport', () => {
       const target = { projectId: 'project', agentId: 'agent' };
       const png = Buffer.concat([Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]), Buffer.alloc(32, 1)]);

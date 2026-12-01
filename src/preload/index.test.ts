@@ -57,6 +57,26 @@ describe('preload IPC bridge', () => {
     invoke.mockResolvedValue('bridge-result');
   });
 
+  it('forwards checkpoint read, review, submit and status without hiding host refusal', async () => {
+    const target = { projectId: 'project', agentId: 'agent' };
+    const change = { target, revision: 'a'.repeat(64), action: 'revert' as const };
+    const admission = { operation: 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa', admission: 'a'.repeat(64) };
+    const calls = [
+      { call: () => api.annexClient.checkpointRead('host', target), args: ['host', 'read', target] },
+      { call: () => api.annexClient.checkpointReview('host', change), args: ['host', 'review', change] },
+      { call: () => api.annexClient.checkpointSubmit('host', target, admission), args: ['host', 'submit', { target, ...admission }] },
+      { call: () => api.annexClient.checkpointOutcome('host', target, admission.operation), args: ['host', 'status', { target, operation: admission.operation }] },
+    ];
+    for (const entry of calls) {
+      const result = { state: 'pending', applied: null };
+      invoke.mockResolvedValueOnce(result);
+      await expect(entry.call()).resolves.toEqual(result);
+      expect(invoke).toHaveBeenLastCalledWith('annex-client:checkpoint-operation', ...entry.args);
+      invoke.mockRejectedValueOnce(new Error('checkpoint_transport_retired'));
+      await expect(entry.call()).rejects.toThrow('checkpoint_transport_retired');
+    }
+  });
+
   it('exposes the complete composed API surface', () => {
     const domainSlices = [
       pty,
