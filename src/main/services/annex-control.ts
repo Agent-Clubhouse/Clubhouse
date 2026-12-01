@@ -517,6 +517,7 @@ export function responseBodyLimit(path: string, method?: ControlMethod): number 
   if (method === 'GET' && /^\/api\/v1\/projects\/[^/?#]+\/git\/diff(?:\?[^#]*)?$/.test(path)) return GIT_DIFF_RESPONSE_MAX_BYTES;
   if (method === 'GET' && LARGE_READ_PATHS.some((pattern) => pattern.test(path))) return LARGE_READ_RESPONSE_MAX_BYTES;
   if (/^\/api\/v1\/projects\/[^/]+\/files\/read(?:\?|$)/.test(path)) return Infinity;
+  if (method === 'GET' && /^\/api\/v1\/agents\/[^/?]+\/permissions\/[^/?]+$/.test(path)) return FULL_EVENT_MAX_BYTES;
   if (/\/chat\/events\/\d+(?:\?|$)/.test(path)) return FULL_EVENT_MAX_BYTES;
   if (/\/icons\//.test(path)) return ICON_SERVED_MAX_BYTES;
   if (/\/handoffs\/transfer$/.test(path)) return HANDOFF_TRANSFER_BODY_BYTES;

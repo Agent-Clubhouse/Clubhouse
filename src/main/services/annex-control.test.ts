@@ -1939,7 +1939,7 @@ describe('binary bulk lane (P6)', () => {
 
   it('full event at 32 MiB and an uncapped text file above it round trip without a JSON body envelope', async () => {
     await connected();
-    for (const [path, size] of [['/api/v1/mobile/agents/a/chat/events/1?sessionId=s', 32 * 1024 * 1024], ['/api/v1/projects/p/files/read?path=big', 33 * 1024 * 1024]] as const) {
+    for (const [path, size] of [['/api/v1/mobile/agents/a/chat/events/1?sessionId=s', 32 * 1024 * 1024], ['/api/v1/agents/a/permissions/r', 32 * 1024 * 1024], ['/api/v1/projects/p/files/read?path=big', 33 * 1024 * 1024]] as const) {
       const bytes = Buffer.alloc(size, 0x80);
       handler = async () => ({ status: 200, headers: {}, body: bytes });
       expect((await control.request(TARGET, { method: 'GET', path })).body.equals(bytes)).toBe(true);

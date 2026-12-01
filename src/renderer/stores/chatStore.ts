@@ -1344,7 +1344,7 @@ export const useChatStore = create<ChatStoreState>((set, get) => {
         : window.clubhouse.chat.removeQueued(agentId)),
     respondPermission: (agentId, requestId, optionId, extras) =>
       answerOnce(agentId, requestId, () => (remoteChatTarget(agentId)
-        ? remoteChat.respondPermission(agentId, get().agents[agentId]?.sessionId, requestId, optionId)
+        ? remoteChat.respondPermission(agentId, get().agents[agentId]?.sessionId, requestId, optionId, undefined, extras)
         : window.clubhouse.chat.respondPermission(agentId, requestId, optionId, extras))),
     answerQuestion: (agentId, requestId, answers) =>
       answerOnce(agentId, requestId, () => (remoteChatTarget(agentId)
@@ -1402,7 +1402,12 @@ export function initChatEventListener(): () => void {
   });
   // A connected desktop's chat agents, keyed by their namespaced ids (#2390).
   const offRemote = onRemoteChatEvent((satelliteId, event) => {
-    useChatStore.getState().applyEvent(localizeRemoteEvent(satelliteId, event));
+    const localized = localizeRemoteEvent(satelliteId, event);
+    useChatStore.getState().applyEvent(localized);
+    if (event.type === 'permission_request' && 'truncated' in event.data) {
+      // A preview arriving during an older read needs a follow-up full review.
+      refreshRemoteTranscript(localized.agentId);
+    }
   });
   // A satellite's snapshot comes on every (re)connect: events sent while it was away aren't replayed,
   // so each requested chat is read again, including failed initial reads.
