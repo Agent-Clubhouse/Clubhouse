@@ -1,7 +1,8 @@
+import { parseRemoteAppSettingsPatch } from '../../shared/remote-app-settings';
 /**
  * IPC handlers for the Annex V2 client (controller side).
  */
-import { ipcMain } from 'electron';
+import { ipcMain, BrowserWindow } from 'electron';
 import { IPC } from '../../shared/ipc-channels';
 import * as annexClient from '../services/annex-client';
 import * as annexServer from '../services/annex-server';
@@ -21,6 +22,18 @@ function noLongerController(fingerprint: string | undefined): void {
 }
 
 export function registerAnnexClientHandlers(): void {
+  ipcMain.handle(IPC.ANNEX_CLIENT.GET_APP_SETTINGS, withValidatedArgs([stringArg()], (_event, fingerprint) => annexClient.requestAppSettings(fingerprint)));
+  ipcMain.handle(IPC.ANNEX_CLIENT.PATCH_APP_SETTINGS, withValidatedArgs([stringArg(), objectArg()], async (event, fingerprint, input) => {
+    if (!BrowserWindow.fromWebContents(event.sender) || !event.senderFrame || event.senderFrame !== event.sender.mainFrame) throw new Error('App settings require a local Clubhouse window.');
+    const patch = parseRemoteAppSettingsPatch(input);
+    if (!patch) throw new Error('Invalid app settings patch.');
+    const controller = new AbortController();
+    const retired = () => controller.abort();
+    event.sender.once('destroyed', retired);
+    try { return await annexClient.requestAppSettings(fingerprint, patch, controller.signal); }
+    finally { event.sender.off('destroyed', retired); }
+  }));
+
   // A saved loopback address on a port Annex listens on now reaches this machine (#3608).
   annexClient.setOwnListenerPortsProvider(annexServer.liveListenerPorts);
   ipcMain.handle(IPC.ANNEX_CLIENT.GET_SATELLITES, () => {
