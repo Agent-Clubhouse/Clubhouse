@@ -527,7 +527,7 @@ describe('ChatView approvals', () => {
     expect(screen.getByTestId('chat-stream')).not.toContainElement(pinned);
     expect(pinned.compareDocumentPosition(screen.getByTestId('chat-composer')) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
     expect(screen.getByTestId('chat-inline-approval')).toHaveTextContent('Waiting for approval');
-    fireEvent.click(within(pinned).getByText('Show in conversation'));
+    fireEvent.click(within(pinned).getByText('Show in session'));
     rerender(<ChatViewBody agent={agent} state={fold(extend(events, { type: 'permission_resolved', data: { requestId: 'perm-1', decision: 'deny', by: 'user' } }))} actions={actions} />);
     expect(screen.queryByTestId('chat-pinned-approval')).not.toBeInTheDocument();
     expect(screen.getByTestId('chat-inline-approval')).toHaveTextContent('deny');
