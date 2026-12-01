@@ -531,6 +531,15 @@ function setupSoundImports() {
   soundImportFixture.commit.mockImplementation(async (_owner, _raw, current) => { current(); return { operation: 'fixture-operation', packId: 'Fixture pack', state: 'pending' }; });
   soundImportFixture.status.mockImplementation((_owner, _raw, current) => { current(); return { operation: 'fixture-operation', packId: 'Fixture pack', state: 'completed' }; });
 }
+const agentHelperTemplateFixture = vi.hoisted(() => ({ read: vi.fn(), admit: vi.fn(), submit: vi.fn(), status: vi.fn() }));
+vi.mock('./annex-agent-helper-template-host', () => ({ annexAgentHelperTemplates: agentHelperTemplateFixture }));
+function setupAgentHelperTemplateFixture() {
+  agentHelperTemplateFixture.read.mockResolvedValue({ version: 1, target: { projectId: 'project', agentId: 'agent' }, value: null, templates: [] });
+  agentHelperTemplateFixture.admit.mockImplementation(async (_owner, _raw, current) => { current(); return { operation: 'fixture', admission: 'inert' }; });
+  agentHelperTemplateFixture.submit.mockImplementation(async (_owner, _raw, current) => { current(); return { operation: 'fixture', state: 'pending', applied: null, persistence: 'not_observed' }; });
+  agentHelperTemplateFixture.status.mockImplementation((_owner, _raw, current) => { current(); return { operation: 'fixture', state: 'settled', applied: true, persistence: 'unknown' }; });
+}
+
 
 /** Throwaway TLS credentials for the suite's server and clients (loopback only). */
 let testCredentials: { cert: string; key: string } | null = null;
@@ -2560,6 +2569,37 @@ describe('annex-server', () => {
         await vi.waitFor(() => expect(snapshots().length).toBeGreaterThan(count));
         expect(snapshots().at(-1).payload.quickAgents[project.id]).toEqual([]);
       } finally { annexServer._testing.wss!.clients.delete(ws as never); }
+    });
+  });
+
+  describe('per-agent helper template option1 H', () => {
+    const route = '/api/v1/projects/project/agents/agent/helper-template';
+    beforeEach(setupAgentHelperTemplateFixture);
+    it('uses human authority and original pairing for read/review/submit/status without substituting a persisted success', async () => {
+      const { port } = await startAndPair();
+      expect((await request(port, 'GET', route)).status).toBe(200);
+      expect((await request(port, 'POST', route + '/reviews', { revision: 'a'.repeat(64), expected: null, value: 'chosen' })).status).toBe(200);
+      expect(agentHelperTemplateFixture.admit).toHaveBeenCalledWith(expect.any(String), { target: { projectId: 'project', agentId: 'agent' }, revision: 'a'.repeat(64), expected: null, value: 'chosen' }, expect.any(Function));
+      expect((await request(port, 'POST', '/api/v1/agent-helper-template/operations', { operation: 'fixture', admission: 'inert' })).status).toBe(202);
+      const owner = agentHelperTemplateFixture.submit.mock.calls[0][0], fence = agentHelperTemplateFixture.submit.mock.calls[0][2];
+      expect(() => fence()).not.toThrow();
+      const status = await request(port, 'GET', '/api/v1/agent-helper-template/operations/fixture');
+      expect(JSON.parse(status.body)).toMatchObject({ applied: true, persistence: 'unknown' }); expect(agentHelperTemplateFixture.status).toHaveBeenCalledWith(owner, 'fixture', expect.any(Function));
+      vi.mocked(annexPeers.getPeer).mockReturnValue(undefined); expect(() => fence()).toThrow('agent_helper_template_authorization_revoked');
+      expect((await request(port, 'POST', '/api/v1/agent-helper-template/operations', {})).status).toBe(401); expect(agentHelperTemplateFixture.submit).toHaveBeenCalledTimes(1);
+    });
+    it('captures original pairing before deferred review resolution and refuses replacement before any submit', async () => {
+      const { port } = await startAndPair(); let release!: () => void;
+      agentHelperTemplateFixture.admit.mockImplementation(async (_owner, _raw, current) => { await new Promise<void>(resolve => { release = resolve; }); current(); return {}; });
+      const response = request(port, 'POST', route + '/reviews', { value: 'chosen' });
+      await vi.waitFor(() => expect(release).toBeTypeOf('function'));
+      vi.mocked(annexPeers.getPeer).mockReturnValue({ ...TEST_CONTROLLER, pairedAt: 'replacement-same-pin' }); release();
+      expect((await response).status).toBe(403); expect(agentHelperTemplateFixture.submit).not.toHaveBeenCalled();
+    });
+    it('rejects caller paths/settings/actor and an oversized review before host admission', async () => {
+      const { port } = await startAndPair();
+      for (const raw of [{ target: { projectId: 'other' } }, { path: '/private' }, { settings: {} }, { actor: 'Dispatcher' }]) expect((await request(port, 'POST', route + '/reviews', raw)).status).toBe(409);
+      expect((await request(port, 'POST', route + '/reviews', { value: 'x'.repeat(5000) })).status).toBe(413); expect(agentHelperTemplateFixture.admit).not.toHaveBeenCalled();
     });
   });
 
@@ -10029,28 +10069,31 @@ describe('annex-server', () => {
 
   describe('buildSnapshot error handling', () => {
     it('logs error when buildSnapshot throws during WS connect', async () => {
+      // Keep startup refreshes pending too: they share the connection's build.
+      // Failing before the socket joins would exercise startup backoff instead.
+      let failBuild!: (error: Error) => void;
+      const build = new Promise<never>((_resolve, reject) => { failBuild = reject; });
+      vi.mocked(projectStore.list).mockImplementation(() => build as never);
       const { port, token } = await startAndPair();
-      vi.mocked(projectStore.list).mockImplementation(() => { throw new Error('store crashed'); });
-
-      // Trigger a WS connection using raw TCP to exercise the snapshot path
-      await new Promise<void>((resolve) => {
-        const socket = tlsLib.connect({ host: '127.0.0.1', port, rejectUnauthorized: false, ...suiteCredentials() }, () => {
-          const wsKey = Buffer.from(`test-${Date.now()}`).toString('base64');
-          socket.write([
-            `GET /ws?token=${encodeURIComponent(token)} HTTP/1.1`,
-            'Host: 127.0.0.1', 'Connection: Upgrade', 'Upgrade: websocket',
-            'Sec-WebSocket-Version: 13', `Sec-WebSocket-Key: ${wsKey}`, '', '',
-          ].join('\r\n'));
-        });
-        // Wait for server to process the connection
-        setTimeout(() => { socket.destroy(); resolve(); }, 1_000);
+      const socket = tlsLib.connect({ host: '127.0.0.1', port, rejectUnauthorized: false, ...suiteCredentials() }, () => {
+        const wsKey = nodeCrypto.randomBytes(16).toString('base64');
+        socket.write([
+          `GET /ws?token=${encodeURIComponent(token)} HTTP/1.1`,
+          'Host: 127.0.0.1', 'Connection: Upgrade', 'Upgrade: websocket',
+          'Sec-WebSocket-Version: 13', `Sec-WebSocket-Key: ${wsKey}`, '', '',
+        ].join('\r\n'));
       });
-
-      // The key assertion: the error was caught and logged instead of crashing
-      expect(appLog).toHaveBeenCalledWith(
-        'core:annex', 'error', 'Failed to send snapshot on connect',
-        expect.objectContaining({ meta: expect.objectContaining({ error: expect.any(String) }) }),
-      );
+      try {
+        await vi.waitFor(() => expect(annexServer.getStatus().connectedCount).toBe(1), { timeout: 5_000 });
+        await vi.waitFor(() => expect(projectStore.list).toHaveBeenCalled(), { timeout: 5_000 });
+        failBuild(new Error('store crashed'));
+        await vi.waitFor(() => expect(appLog).toHaveBeenCalledWith(
+          'core:annex', 'error', 'Failed to send snapshot on connect',
+          expect.objectContaining({ meta: expect.objectContaining({ error: 'store crashed' }) }),
+        ));
+      } finally {
+        socket.destroy();
+      }
     }, 10_000);
   });
 
@@ -12447,6 +12490,18 @@ describe('annex-server', () => {
         expect(answer.status).toBe(200); expect(answer.headers?.['cache-control']).toBe('no-store');
         expect(answer.body).toEqual({ version: 1, generation: expect.any(String), phase: 'ready', decisionRequired: false, safeMode: true });
       } finally { recordStartupChoice(false); }
+    });
+
+    it('per-agent helper template option1 H follows the owned reverse link with GET-only original outcomes', async () => {
+      setupAgentHelperTemplateFixture(); await startAndPair(); const { ask, ws } = targetLink();
+      const route = '/api/v1/projects/project/agents/agent/helper-template';
+      expect(await ask('GET', route)).toMatchObject({ status: 200, headers: { 'cache-control': 'no-store' } });
+      expect(await ask('POST', route + '/reviews', { revision: 'a'.repeat(64), expected: null, value: 'chosen' })).toMatchObject({ status: 200 });
+      expect(await ask('POST', '/api/v1/agent-helper-template/operations', { operation: 'fixture', admission: 'inert' })).toMatchObject({ status: 202 });
+      const owner = agentHelperTemplateFixture.submit.mock.calls[0][0], fence = agentHelperTemplateFixture.submit.mock.calls[0][2];
+      expect(await ask('GET', '/api/v1/agent-helper-template/operations/fixture')).toMatchObject({ status: 200, body: { applied: true, persistence: 'unknown' } });
+      expect(agentHelperTemplateFixture.status).toHaveBeenCalledWith(owner, 'fixture', expect.any(Function)); expect(agentHelperTemplateFixture.submit).toHaveBeenCalledTimes(1);
+      ws.emit('close'); expect(() => fence()).toThrow('agent_helper_template_authorization_revoked');
     });
 
     it('HOST15 sound import uses the same original pairing over its owned reverse link and GET-only recovery', async () => {

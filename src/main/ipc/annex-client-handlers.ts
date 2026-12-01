@@ -22,6 +22,8 @@ import type { RemoteFileRequest } from '../../shared/annex-files';
 import { parseRelationshipAction, parseRelationshipAdmission, parseRelationshipSelection } from '../../shared/remote-relationships';
 import { parseSoundPackImport } from '../services/sound-pack-import-model';
 import type { SoundPackImportCommit } from '../../shared/remote-sound-pack-import';
+import { parseAgentHelperTemplateChange } from '../services/annex-agent-helper-template';
+import { isAgentHelperTemplateTarget, isAgentHelperTemplateAdmission } from '../../shared/remote-agent-helper-template';
 
 /**
  * After this machine pairs with a peer as its satellite, or forgets it, that peer
@@ -630,6 +632,20 @@ export function registerAnnexClientHandlers(): void {
   ipcMain.handle(IPC.ANNEX_CLIENT.RELATIONSHIP_STATUS, withValidatedArgs([stringArg(), objectArg()], (event, host, admission) => {
     relationshipHuman(event); return annexClient.requestRelationshipStatus(host, parseRelationshipAdmission(admission));
   }));
+  ipcMain.handle(IPC.ANNEX_CLIENT.AGENT_HELPER_TEMPLATE, async (event, host: string, action: string, raw: unknown) => {
+    if (!BrowserWindow.fromWebContents(event.sender) || !event.senderFrame || event.senderFrame !== event.sender.mainFrame) throw new Error('agent_helper_template_human_window_required');
+    stringArg({ minLength: 1, maxLength: 256 })(host, 'host');
+    if (action === 'read' && isAgentHelperTemplateTarget(raw)) return annexClient.requestAgentHelperTemplate(host, raw);
+    if (action === 'admit') return annexClient.admitAgentHelperTemplate(host, parseAgentHelperTemplateChange(raw));
+    if (raw && typeof raw === 'object' && !Array.isArray(raw)) {
+      const input = raw as Record<string, unknown>;
+      if (isAgentHelperTemplateTarget(input.target) && Object.keys(input).every(k => ['target', 'operation', 'admission'].includes(k))) {
+        if (action === 'submit' && isAgentHelperTemplateAdmission(input)) return annexClient.submitAgentHelperTemplate(host, input.target, input);
+        if (action === 'status' && typeof input.operation === 'string' && /^[a-f0-9-]{36}$/.test(input.operation) && input.admission === undefined) return annexClient.requestAgentHelperTemplateOutcome(host, input.target, input.operation);
+      }
+    }
+    throw new Error('agent_helper_template_invalid');
+  });
   ipcMain.handle(IPC.ANNEX_CLIENT.SOUND_PACK_IMPORTS, async (event, host: string, action: string, value?: unknown) => {
     if (!BrowserWindow.fromWebContents(event.sender) || !event.senderFrame || event.senderFrame !== event.sender.mainFrame) throw new Error('sound_pack_human_window_required');
     stringArg({ minLength: 1, maxLength: 256 })(host, 'host');
