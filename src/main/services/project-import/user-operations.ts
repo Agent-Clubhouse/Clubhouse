@@ -1,4 +1,3 @@
-import { projectImportService } from './service';
 import { ImportError } from './types';
 import type { ImportUserResult } from '../../../shared/project-import';
 import { appLog } from '../log-service';
@@ -11,5 +10,6 @@ export async function importUserResult<T>(operation: () => Promise<T>): Promise<
     return { ok: false, reason, message: error instanceof ImportError ? error.message : 'Import status is unavailable. Existing files and projects were preserved; inspect the recorded destination before retrying.' };
   }
 }
-export const listProjectImportsForUser = () => importUserResult(() => projectImportService.listForUser());
-export const cancelProjectImportForUser = (importId: string, destination: string) => importUserResult(() => projectImportService.cancelForUser(importId, destination));
+// Load the import singleton only for import operations, not unrelated Annex routes.
+export const listProjectImportsForUser = () => importUserResult(async () => (await import('./service')).projectImportService.listForUser());
+export const cancelProjectImportForUser = (importId: string, destination: string) => importUserResult(async () => (await import('./service')).projectImportService.cancelForUser(importId, destination));
