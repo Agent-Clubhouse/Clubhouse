@@ -1,3 +1,4 @@
+import { AgentSessionResumeError, listAgentResumeSessions, resumeSelectedAgentSession, validSelectedSessionId } from './agent-session-resume';
 import { summarizeUpdateRecoveryAgents, type UpdateRecovery } from '../../shared/annex-update-recovery';
 import { OperationReceipts, operationIntentHash } from './operation-receipts';
 import { OPERATION_RECEIPT_FIELD, OPERATION_REFUSAL_HEADER } from '../../shared/operation-receipt';
@@ -4335,22 +4336,60 @@ async function handleGitOperationRoute(ctx: AnnexRouteContext, match: RegExpMatc
   });
 }
 
+function sessionRequestAuthority(ctx: AnnexRouteContext, startAgentId?: string): () => void {
+  const version = projectStore.projectRegistryMutationState();
+  return () => {
+    if (!stillAuthorized(ctx.principal, authorizerDeps) || ctx.principal?.via === 'reverse' && !reverseRequestLive(ctx.req)) throw new AgentSessionResumeError('authorization_revoked', 'Control access changed. Reconnect before trying again.', 403);
+    if (startAgentId) assertDispatcherCommand('agent.start', startAgentId);
+    const now = projectStore.projectRegistryMutationState();
+    if (now.pending || now.generation !== version.generation) throw new AgentSessionResumeError('stale_state', 'The project changed. Refresh before trying again.');
+  };
+}
+function sessionRequestFailure(ctx: AnnexRouteContext, error: unknown): void {
+  if (isBodyTooLarge(error)) { sendJsonAndDrain(ctx.req, ctx.res, 413, { error: { code: 'too_large', message: 'The session request is too large.' } }); return; }
+  if (error instanceof MobileControlError) { sendJson(ctx.res, error.statusCode, { error: { code: error.code, message: error.detail || error.message } }); return; }
+  if (error instanceof AgentSessionResumeError) { sendJson(ctx.res, error.status, { error: { code: error.code, message: error.message } }); return; }
+  if (error instanceof SyntaxError || error instanceof URIError) { sendJson(ctx.res, 400, { error: { code: 'invalid_session', message: 'Invalid session request.' } }); return; }
+  sendJson(ctx.res, 409, { error: { code: 'session_request_failed', message: 'The session request failed. Check the agent before trying again.' } });
+}
 async function handleSessionListRoute(ctx: AnnexRouteContext, match: RegExpMatchArray): Promise<void> {
-  const agentId = decodeURIComponent(match[1]);
-  const url = new URL(ctx.req.url || '/', 'http://localhost');
-  const projectId = url.searchParams.get('projectId');
-  const orchestrator = url.searchParams.get('orchestrator') || undefined;
-  if (!projectId) { sendJson(ctx.res, 400, { error: 'projectId_required' }); return; }
-  const project = dispatcherFolderProject(projectId) ?? await findProjectById(projectId);
-  if (!project) { sendJson(ctx.res, 404, { error: 'project_not_found' }); return; }
+  if (ctx.requireMtls()) return;
+  ctx.res.setHeader('Cache-Control', 'no-store');
   try {
-    const config = await agentConfig.getDurableConfig(project.path, agentId);
-    const provider = await resolveOrchestrator(project.path, orchestrator || config?.orchestrator);
-    const sessions = isSessionCapable(provider) ? await provider.listSessions(config?.worktreePath || project.path) : [];
-    sendJson(ctx.res, 200, sessions);
-  } catch (err) {
-    sendJson(ctx.res, 500, { error: err instanceof Error ? err.message : 'list_sessions_failed' });
-  }
+    const agentId = decodeURIComponent(match[1]);
+    const query = new URL(ctx.req.url || '/', 'http://localhost').searchParams;
+    const projectId = query.get('projectId');
+    if (!projectId) throw new AgentSessionResumeError('projectId_required', 'A project is required.', 400);
+    const current = sessionRequestAuthority(ctx);
+    current();
+    const target = await findMobileAgent(agentId);
+    current();
+    if (!target || target.project.id !== projectId) throw new AgentSessionResumeError('agent_not_found', 'This agent is not available in the selected project.', 404);
+    const rows = await listAgentResumeSessions(target.project, agentId, current, query.get('orchestrator') || undefined);
+    current();
+    sendJson(ctx.res, 200, rows);
+  } catch (error) { sessionRequestFailure(ctx, error); }
+}
+async function handleSessionResumeRoute(ctx: AnnexRouteContext, match: RegExpMatchArray): Promise<void> {
+  if (ctx.requireMtls()) { ctx.req.resume(); return; }
+  ctx.res.setHeader('Cache-Control', 'no-store');
+  try {
+    const agentId = decodeURIComponent(match[1]);
+    const sessionId = decodeURIComponent(match[2]);
+    if (!agentId || agentId.length > 240 || !validSelectedSessionId(sessionId)) throw new AgentSessionResumeError('invalid_session', 'Choose a session from this agent’s history.', 400);
+    const raw: unknown = JSON.parse((await readCappedBody(ctx.req, 128 * 1024)).toString('utf8'));
+    if (!raw || typeof raw !== 'object' || Array.isArray(raw) || Object.keys(raw).some((key) => key !== 'message')
+      || 'message' in raw && raw.message !== undefined && typeof raw.message !== 'string') throw new AgentSessionResumeError('invalid_message', 'The session request accepts only an optional task message.', 400);
+    const current = sessionRequestAuthority(ctx, agentId);
+    current();
+    const target = await findMobileAgent(agentId);
+    current();
+    if (!target) throw new AgentSessionResumeError('agent_not_found', 'This durable agent is no longer available.', 404);
+    const result = await resumeSelectedAgentSession(target.project, agentId, sessionId, (raw as { message?: string }).message, current);
+    current();
+    broadcastSnapshotRefresh();
+    sendJson(ctx.res, 200, result);
+  } catch (error) { sessionRequestFailure(ctx, error); }
 }
 
 async function handleSessionTranscriptRoute(ctx: AnnexRouteContext, match: RegExpMatchArray): Promise<void> {
@@ -6633,6 +6672,7 @@ const ANNEX_HTTP_ROUTE_TABLE: AnnexHttpRoute[] = [
   { method: 'GET', pattern: /^\/api\/v1\/projects\/([^/]+)\/git\/(branch-changes|branch-log|branch-file-patch|pull-request-info)(\?.*)?$/, handler: handleGitReviewRoute },
   { method: 'POST', pattern: /^\/api\/v1\/projects\/([^/]+)\/git\/(discard|push-branch|open-pull-request|stage|unstage|stage-all|unstage-all|commit|push|pull|checkout|stash|stash-pop)$/, handler: handleGitOperationRoute },
   { method: 'GET', pattern: /^\/api\/v1\/agents\/([^/]+)\/sessions(\?.*)?$/, handler: handleSessionListRoute },
+  { method: 'POST', pattern: /^\/api\/v1\/agents\/([^/]+)\/sessions\/([^/]+)\/resume$/, handler: handleSessionResumeRoute },
   { method: 'GET', pattern: /^\/api\/v1\/agents\/([^/]+)\/sessions\/([^/]+)\/transcript(\?.*)?$/, handler: handleSessionTranscriptRoute },
   { method: 'GET', pattern: /^\/api\/v1\/agents\/([^/]+)\/sessions\/([^/]+)\/summary(\?.*)?$/, handler: handleSessionSummaryRoute },
   { method: 'POST', pattern: /^\/api\/v1\/projects\/([^/]+)\/agents\/quick$/, handler: handleQuickProjectAgentRoute },
@@ -9104,6 +9144,7 @@ export function getWsAuthType(ws: WebSocket): WsAuthType {
 /** @internal Exposed for testing only. */
 export const _testing = {
   handleAgentRuntimeRoute,
+  handleSessionResumeRoute,
   handleManagedRemoteRoute,
   controllerSurface,
   mobileEpoch: () => mobileCommands.epoch,

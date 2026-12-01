@@ -79,6 +79,7 @@ vi.mock('../services/annex-client', () => ({
   requestOperationReceipt: vi.fn(async () => ({ ok: true })),
   requestGitOperation: vi.fn(async () => ({})),
   requestSessionList: vi.fn(async () => []),
+  requestSessionResume: vi.fn(async () => ({ version: 1, agentId: 'agent', sessionId: 'native', resumed: true, started: true })),
   requestSessionTranscript: vi.fn(async () => ({})),
   requestSessionSummary: vi.fn(async () => ({})),
   requestCreateDurable: vi.fn(async () => ({})),
@@ -430,6 +431,33 @@ describe('annex-client-handlers', () => {
     await handlers.get(IPC.ANNEX_CLIENT.CONTROLLER_CHAT_SESSIONS)!({}, 'peer');
     expect(annexClient.requestControllerChatSessions).toHaveBeenCalledWith('peer');
     expect(annexClient.sendChatCommand).not.toHaveBeenCalled();
+  });
+
+  it('resumes only the selected host agent/session and preserves its optional task and host receipt', async () => {
+    const handler = handlers.get(IPC.ANNEX_CLIENT.SESSION_RESUME)!;
+    await expect(handler({}, 'host', 'agent', 'native', 'Continue')).resolves.toEqual({ version: 1, agentId: 'agent', sessionId: 'native', resumed: true, started: true });
+    expect(annexClient.requestSessionResume).toHaveBeenLastCalledWith('host', 'agent', 'native', 'Continue');
+    await handler({}, 'host', 'agent', 'native');
+    expect(annexClient.requestSessionResume).toHaveBeenLastCalledWith('host', 'agent', 'native', undefined);
+    vi.mocked(annexClient.requestSessionResume).mockRejectedValueOnce(new Error('Host refused this session'));
+    await expect(handler({}, 'host', 'agent', 'native', 'Keep draft')).rejects.toThrow('Host refused this session');
+    expect(annexClient.sendLifecycleCommand).not.toHaveBeenCalled();
+    expect(annexClient.sendChatCommand).not.toHaveBeenCalled();
+  });
+
+  it.each([['', 'agent', 'native'], ['host', '', 'native'], ['host', 'agent', ''], ['host', 'agent', 'native', 7]])('rejects invalid session resume IPC arguments %j', (...args) => {
+    const handler = handlers.get(IPC.ANNEX_CLIENT.SESSION_RESUME)!;
+    expect(() => handler({}, ...args)).toThrow();
+    expect(annexClient.requestSessionResume).not.toHaveBeenCalled();
+  });
+
+  it('passes through selected-host session lists and propagates a refused list', async () => {
+    const handler = handlers.get(IPC.ANNEX_CLIENT.SESSION_LIST)!;
+    vi.mocked(annexClient.requestSessionList).mockResolvedValueOnce([{ sessionId: 'native' }] as never);
+    await expect(handler({}, 'host', 'agent', 'project', 'codex-cli')).resolves.toEqual([{ sessionId: 'native' }]);
+    expect(annexClient.requestSessionList).toHaveBeenLastCalledWith('host', 'agent', 'project', 'codex-cli');
+    vi.mocked(annexClient.requestSessionList).mockRejectedValueOnce(new Error('Host list unavailable'));
+    await expect(handler({}, 'host', 'agent', 'project')).rejects.toThrow('Host list unavailable');
   });
 
   it('reads the selected host runtime and propagates refusal without a local runtime call', async () => {

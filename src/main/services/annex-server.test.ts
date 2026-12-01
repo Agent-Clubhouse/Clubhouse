@@ -1,6 +1,7 @@
 import { AgentResumeError, AgentTransitionError } from './agent-transition';
 import { runtimeSwitchErrorDetails } from './agent-runtime-switch-errors';
 import { operationIntentHash } from './operation-receipts';
+import * as sessionResumeService from './agent-session-resume';
 import * as runtimeSwitchService from './agent-runtime-switch';
 import { beginProviderAttempt, noteProviderRecovery } from './provider-recovery';
 import * as managedAgentService from './managed-agents';
@@ -1185,6 +1186,86 @@ describe('annex-server', () => {
       const snapshot = await annexServer._testing.buildSnapshot();
       expect(JSON.stringify(snapshot)).not.toContain('HOST_METADATA_PROVIDER');
       expect(snapshot).not.toHaveProperty('selectedDispatcherDetails');
+    });
+  });
+
+  describe('paired selected-session history and resume', () => {
+    const project = { id: 'sessions-project', name: 'Host project', path: '/host/project' };
+    const route = '/api/v1/agents/a1/sessions/selected/resume';
+    const rows = [{ sessionId: 'selected', startedAt: 'start', lastActiveAt: 'last', friendlyName: 'Named work', blocked: true }];
+    const result = { version: 1, agentId: 'a1', sessionId: 'selected', resumed: true, started: true } as const;
+    beforeEach(() => {
+      vi.mocked(projectStore.list).mockReturnValue([project] as never);
+      vi.mocked(agentConfigModule.listDurable).mockReturnValue([{ id: 'a1', name: 'Host agent', color: 'blue', createdAt: '2026-01-01' }] as never);
+      vi.spyOn(sessionResumeService, 'listAgentResumeSessions').mockImplementation(async (_p, _id, authorized) => { authorized?.(); return rows; });
+      vi.spyOn(sessionResumeService, 'resumeSelectedAgentSession').mockImplementation(async (_p, _id, _session, _message, authorized) => { authorized?.(); return result; });
+    });
+    afterEach(() => {
+      vi.mocked(sessionResumeService.listAgentResumeSessions).mockRestore();
+      vi.mocked(sessionResumeService.resumeSelectedAgentSession).mockRestore();
+    });
+    it('returns canonical names/blocked flags and the actual selected host result', async () => {
+      const { port } = await startAndPair();
+      const read = await request(port, 'GET', '/api/v1/agents/a1/sessions?projectId=sessions-project&orchestrator=claude-code');
+      expect(read.status).toBe(200); expect(JSON.parse(read.body)).toEqual(rows);
+      expect(sessionResumeService.listAgentResumeSessions).toHaveBeenCalledWith(project, 'a1', expect.any(Function), 'claude-code');
+      const changed = await request(port, 'POST', route, { message: 'Continue work' });
+      expect(changed.status).toBe(200); expect(JSON.parse(changed.body)).toEqual(result);
+      expect(sessionResumeService.resumeSelectedAgentSession).toHaveBeenCalledWith(project, 'a1', 'selected', 'Continue work', expect.any(Function));
+    });
+    it.each(['GET', 'POST'])('returns precise host refusal for %s', async (method) => {
+      const failure = new sessionResumeService.AgentSessionResumeError('session_not_found', 'Refresh the host session list.', 404);
+      if (method === 'GET') vi.mocked(sessionResumeService.listAgentResumeSessions).mockRejectedValueOnce(failure);
+      else vi.mocked(sessionResumeService.resumeSelectedAgentSession).mockRejectedValueOnce(failure);
+      const { port } = await startAndPair();
+      const response = await request(port, method, method === 'GET' ? '/api/v1/agents/a1/sessions?projectId=sessions-project' : route, method === 'POST' ? {} : undefined);
+      expect(response.status).toBe(404); expect(JSON.parse(response.body)).toEqual({ error: { code: 'session_not_found', message: 'Refresh the host session list.' } });
+    });
+    it('rejects another project and refuses unpaired writes before host work', async () => {
+      const { port } = await startAndPair();
+      expect((await request(port, 'GET', '/api/v1/agents/a1/sessions?projectId=other')).status).toBe(404);
+      // The shared pairing gate rejects this caller before the session route runs.
+      asUnpaired(); expect((await request(port, 'POST', route, {})).status).toBe(401);
+      expect(sessionResumeService.listAgentResumeSessions).not.toHaveBeenCalled();
+      expect(sessionResumeService.resumeSelectedAgentSession).not.toHaveBeenCalled();
+    });
+    it.each([{ sessionId: 'arbitrary' }, { message: 3 }, []])('refuses malformed or extra launch fields %j', async (body) => {
+      const { port } = await startAndPair();
+      expect((await request(port, 'POST', route, body)).status).toBe(400);
+      expect(sessionResumeService.resumeSelectedAgentSession).not.toHaveBeenCalled();
+    });
+    it('refuses a project registry change inside the final authority callback', async () => {
+      vi.mocked(sessionResumeService.resumeSelectedAgentSession).mockImplementationOnce(async (_p, _a, _s, _m, authorized) => {
+        vi.mocked(projectStore.projectRegistryMutationState).mockReturnValueOnce({ generation: 1, pending: false });
+        authorized?.(); return result;
+      });
+      const { port } = await startAndPair();
+      expect((await request(port, 'POST', route, {})).status).toBe(409);
+    });
+    it('refuses a disabled Dispatcher start, including a change during admission', async () => {
+      const id = 'session-dispatcher';
+      const chatId = vi.spyOn(dispatcherMetadataService, 'isDispatcherChatAgentId').mockImplementation((candidate) => candidate === id);
+      const state = vi.spyOn(dispatcherMetadataService, 'getDispatcherState').mockReturnValue({ ...DISPATCHER_OFF, enabled: true } as never);
+      const saved = vi.spyOn(dispatcherMetadataService, 'getDispatcherChatConfig').mockReturnValue({ id, name: 'Dispatcher', color: 'blue', createdAt: 'created' } as never);
+      const folder = vi.spyOn(dispatcherMetadataService, 'getDispatcherChatPath').mockReturnValue('/host/dispatcher');
+      try {
+        vi.mocked(sessionResumeService.resumeSelectedAgentSession).mockImplementationOnce(async (_p, _a, _s, _m, authorized) => {
+          state.mockReturnValue(DISPATCHER_OFF); authorized?.(); return result;
+        });
+        const { port } = await startAndPair();
+        const response = await request(port, 'POST', `/api/v1/agents/${id}/sessions/selected/resume`, {});
+        expect(response.status).toBe(409);
+        expect(JSON.parse(response.body)).toMatchObject({ error: { code: 'dispatcher_off' } });
+        vi.mocked(sessionResumeService.resumeSelectedAgentSession).mockClear();
+        expect((await request(port, 'POST', `/api/v1/agents/${id}/sessions/selected/resume`, {})).status).toBe(409);
+        expect(sessionResumeService.resumeSelectedAgentSession).not.toHaveBeenCalled();
+      } finally { chatId.mockRestore(); state.mockRestore(); saved.mockRestore(); folder.mockRestore(); }
+    });
+    it('drains a refused POST without reading body or selecting a target', async () => {
+      const req = { resume: vi.fn() };
+      await annexServer._testing.handleSessionResumeRoute({ req, requireMtls: () => true } as never, [] as unknown as RegExpMatchArray);
+      expect(req.resume).toHaveBeenCalledOnce();
+      expect(sessionResumeService.resumeSelectedAgentSession).not.toHaveBeenCalled();
     });
   });
 
