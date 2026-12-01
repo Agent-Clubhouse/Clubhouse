@@ -4831,7 +4831,7 @@ async function handleMobilePairingReviewRoute(ctx: AnnexRouteContext): Promise<v
   ctx.res.setHeader('Cache-Control', 'no-store');
   if (ctx.requireMtls()) return;
   const peer = findPairedPeer(ctx.principal.fingerprint);
-  if (!peer || controllerSurface(peer) !== 'mobile') { sendJson(ctx.res, 403, { error: 'phone_pairing_required' }); return; }
+  if (!peer) { sendJson(ctx.res, 409, { error: 'pairing_changed_reopen_required' }); return; }
   const current = pairingRequestFence(ctx), pairing = humanPairings.capture(ctx.principal.fingerprint);
   const mode = mobileSessionPeers.has(peer.fingerprint) ? 'session' : 'persistent';
   try {
@@ -4848,7 +4848,7 @@ async function handleMobilePairingDeleteRoute(ctx: AnnexRouteContext): Promise<v
   ctx.res.setHeader('Cache-Control', 'no-store');
   if (ctx.requireMtls()) return;
   const fingerprint = ctx.principal.fingerprint, peer = findPairedPeer(fingerprint);
-  if (!peer || controllerSurface(peer) !== 'mobile') { sendJson(ctx.res, 403, { error: 'phone_pairing_required' }); return; }
+  if (!peer) { sendJson(ctx.res, 409, { error: 'pairing_changed_reopen_required' }); return; }
   const current = pairingRequestFence(ctx), session = mobileSessionPeers.get(fingerprint);
   const pairing = humanPairings.capture(fingerprint), reviewOwner = pairing.key + ':' + serverGeneration;
   // Copy original trust BEFORE reading even an empty/delayed body. Legacy has
