@@ -2545,7 +2545,7 @@ describe('annex-server', () => {
       const result = await request(port, 'GET', route);
       expect(result.status).toBe(200); expect(JSON.parse(result.body)).toMatchObject({ state: 'available', data: Buffer.from('patch').toString('base64') });
       expect(deletePatchHostFixture.read).toHaveBeenCalledWith({ host: expect.any(String), requester: TEST_CONTROLLER.fingerprint, pairing: expect.any(String) }, id, 0, 262144, expect.any(Function));
-      expect(deletePatchHostFixture.assertAvailable).toHaveBeenCalledOnce();
+      expect(deletePatchHostFixture.assertAvailable).toHaveBeenCalledTimes(2); // After the read, then after direct JSON encoding before the first body byte.
     });
     it('sends no-store and refuses unpaired or invalid-range requests before touching retained storage', async () => {
       const { port } = await startAndPair();
@@ -2555,7 +2555,7 @@ describe('annex-server', () => {
         }); req.on('error', reject);
       });
       expect(cache).toBe('no-store'); deletePatchHostFixture.read.mockClear();
-      expect((await request(port, 'GET', route + '?length=262145')).status).toBe(400);
+      expect((await request(port, 'GET', route + '?length=4194305')).status).toBe(400);
       asUnpaired(); expect((await request(port, 'GET', route)).status).toBe(401);
       expect(deletePatchHostFixture.read).not.toHaveBeenCalled();
     });
@@ -2569,7 +2569,24 @@ describe('annex-server', () => {
       const result = await pending; expect(result.status).toBe(403); expect(JSON.parse(result.body)).toEqual({ version: 1, state: 'refused' });
       expect(deletePatchHostFixture.assertAvailable).not.toHaveBeenCalled(); expect(deletePatchHostFixture.read).toHaveBeenCalledOnce();
     });
-    it.each(['connected', 'cancelled'] as const)('keeps the original reverse %s request through the final byte publication', async mode => {
+    it.each(['pairing', 'expiry'] as const)('withholds direct bytes on %s change after encoding immediately before publication', async kind => {
+      const { freshSavedPairing } = await import('./annex-pairing-incarnation');
+      const { PatchArtifactError } = await import('./delete-patch-artifacts');
+      const original = freshSavedPairing({ ...TEST_CONTROLLER, kind: 'desktop' }); vi.mocked(annexPeers.getPeer).mockReturnValue(original);
+      const { port } = await startAndPair(); let checks = 0;
+      deletePatchHostFixture.assertAvailable.mockImplementation((_owner, _reference, current) => {
+        if (++checks === 2) {
+          if (kind === 'pairing') vi.mocked(annexPeers.getPeer).mockReturnValue(freshSavedPairing({ ...original }));
+          else throw new PatchArtifactError('artifact_expired');
+        }
+        current();
+      });
+      const result = await request(port, 'GET', route);
+      expect(result.status).toBe(kind === 'pairing' ? 403 : 410);
+      expect(JSON.parse(result.body)).toEqual({ version: 1, state: kind === 'pairing' ? 'refused' : 'expired' });
+      expect(deletePatchHostFixture.read).toHaveBeenCalledOnce();
+    });
+    it('fails closed on reverse reads until the actual guarded-read transport extension lands', async () => {
       vi.mocked(annexPeers.getPeer).mockReturnValue({ ...TEST_CONTROLLER, role: 'member', kind: 'desktop' }); await startAndPair();
       const frames: Array<{ id?: string; type?: string; status?: number }> = [];
       const ws = Object.assign(new EventEmitter(), { readyState: 1, bufferedAmount: 0,
@@ -2577,17 +2594,11 @@ describe('annex-server', () => {
       annexControl._attachForTesting(ws as never, TEST_CONTROLLER.fingerprint, TEST_CONTROLLER.tlsCertificateFingerprint, 'out');
       annexControl._sendHelloForTesting(TEST_CONTROLLER.fingerprint);
       ws.emit('message', Buffer.from(JSON.stringify({ v: 1, type: 'hello', features: ['request'] })), false);
-      let entered = false;
-      deletePatchHostFixture.read.mockImplementationOnce(async () => {
-        entered = true; if (mode === 'cancelled') ws.emit('message', Buffer.from(JSON.stringify({ v: 1, type: 'cancel', id: 'patch-artifact' })), false);
-        await nextTurn(); return { artifact: reference, offset: 0, eof: true, data: Buffer.from('patch') };
-      });
       try {
         ws.emit('message', Buffer.from(JSON.stringify({ v: 1, type: 'request', id: 'patch-artifact', method: 'GET', path: route })), false);
-        await vi.waitFor(() => expect(entered).toBe(true));
-        if (mode === 'connected') await vi.waitFor(() => expect(frames.find(frame => frame.id === 'patch-artifact' && frame.type === 'response')?.status).toBe(200));
-        else { await nextTurn(); expect(frames.some(frame => frame.id === 'patch-artifact' && frame.status === 200)).toBe(false); expect(deletePatchHostFixture.assertAvailable).not.toHaveBeenCalled(); }
-        expect(deletePatchHostFixture.read).toHaveBeenCalledOnce();
+        await vi.waitFor(() => expect(frames.find(frame => frame.id === 'patch-artifact' && frame.type === 'response')?.status).toBe(503));
+        expect(frames.some(frame => frame.id === 'patch-artifact' && frame.status === 200)).toBe(false);
+        expect(deletePatchHostFixture.read).not.toHaveBeenCalled(); expect(deletePatchHostFixture.assertAvailable).not.toHaveBeenCalled();
       } finally { ws.readyState = 3; ws.emit('close', 1000, Buffer.from('fixture cleanup')); }
     });
   });

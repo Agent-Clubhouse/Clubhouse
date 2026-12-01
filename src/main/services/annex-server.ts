@@ -3907,6 +3907,8 @@ async function handleDeletePatchArtifactRoute(ctx: AnnexRouteContext, match: Reg
   ctx.res.setHeader('Cache-Control', 'no-store');
   ctx.req.resume();
   if (ctx.requireMtls()) return;
+  // Guarded reverse-read publication is owned by the shared control extension. Never substitute pin/role-only send authorization.
+  if (ctx.principal.via === 'reverse') { sendJson(ctx.res, 503, { version: 1, state: 'unavailable', error: 'guarded_artifact_read_required' }); return; }
   const principal = { ...ctx.principal }, pairing = humanPairings.capture(principal.fingerprint);
   const server = tlsServer, generation = serverGeneration, host = annexIdentity.getPublicIdentity()?.fingerprint ?? '';
   try {
@@ -3915,7 +3917,12 @@ async function handleDeletePatchArtifactRoute(ctx: AnnexRouteContext, match: Reg
         && annexIdentity.getPublicIdentity()?.fingerprint === host && !ctx.req.aborted && !ctx.req.socket?.destroyed
         && !ctx.res.destroyed && !ctx.res.writableEnded && reverseRequestLive(ctx.req) && ctx.reauthorize().ok });
     await respondDeletePatchArtifactRead(match[1], new URL(ctx.url, 'http://localhost').searchParams, requester, hostDeletePatchArtifacts(),
-      (status, body) => sendJson(ctx.res, status, body));
+      (status, body, beforeBytes) => {
+        const encoded = JSON.stringify(body);
+        // Encoding precedes the final original-owner/ref/TTL fence and the first actual direct response bytes.
+        beforeBytes?.();
+        ctx.res.writeHead(status, { 'Content-Type': 'application/json', 'Content-Length': Buffer.byteLength(encoded) }); ctx.res.end(encoded);
+      });
   } catch {
     // telemetry-exempt: never disclose paths, retained owner keys, bytes or native errors after retirement.
     sendJson(ctx.res, 403, { version: 1, state: 'refused' });

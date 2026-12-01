@@ -1,5 +1,7 @@
 /** Read-only host recovery presentation. No requester identity or authority is transferred. */
 import type { DeletePatchArtifactRef } from './delete-patch-command';
+/** Raw bytes per remote GET response; base64 plus the inline control envelope stays below 8 MiB. Storage reads remain 256 KiB. */
+export const DELETE_PATCH_ARTIFACT_RESPONSE_MAX_BYTES = 4 * 1024 * 1024;
 export interface DeletePatchArtifactLabel {
   format: 'exact-restore' | 'plain-patch';
   target: { projectId: string; agentId: string };

@@ -126,7 +126,7 @@ nativeIt('withholds encoded bytes if fixed retention expires after the awaited r
   await respondDeletePatchArtifactRead(reference.id, new URLSearchParams(), requester(), source, (status, body) => sent.push({ status, body }));
   expect(sent).toEqual([{ status: 410, body: { version: 1, state: 'expired' } }]);
 });
-nativeIt.each(['length=262145', 'offset=-1', 'length=0', 'offset=00', 'length=1&length=2', 'owner=other'])('refuses the bounded query %s before reading', async query => {
+nativeIt.each(['length=4194305', 'offset=-1', 'length=0', 'offset=00', 'length=1&length=2', 'owner=other'])('refuses the bounded query %s before reading', async query => {
   await publish(); const read = vi.spyOn(store, 'read');
   expect(await get('direct', new URLSearchParams(query))).toMatchObject({ status: 400, body: { error: 'invalid_artifact_range' } });
   expect(read).not.toHaveBeenCalled();
