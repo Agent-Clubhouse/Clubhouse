@@ -1155,13 +1155,17 @@ describe('ChromeSidebar', () => {
       expect(useUIStore.getState().explorerTab).toBe('agents');
     });
 
-    it('leaves out what changes a project here for another machine\'s projects, and keeps New for this one\'s', () => {
+    it('routes remote project settings to its host and keeps New local', async () => {
+      const manage = vi.spyOn(window.clubhouse.annexClient, 'projectManagement').mockResolvedValue({ status: 'completed', computer: 'Studio', project: { id: 'site', name: 'Site', path: '/srv/site' } });
       render(<ChromeSidebar />);
       expect(within(screen.getByTestId(`project-group-${rp}`)).queryByLabelText('New agent in Site')).toBeNull();
       expect(within(screen.getByTestId('project-group-p3')).getByLabelText('New agent in Site')).toBeTruthy();
       expect((screen.getByTestId('chrome-new') as HTMLButtonElement).disabled).toBe(false);
       fireEvent.contextMenu(screen.getByTestId(`project-${rp}`));
-      expect(screen.queryByTestId('project-menu-settings')).toBeNull();
+      fireEvent.click(screen.getByTestId('project-menu-settings'));
+      await waitFor(() => expect(manage).toHaveBeenCalledWith('s1', 'settings', { projectId: 'site' }));
+      expect(screen.getByRole('dialog', { name: 'Project settings on Studio' })).toBeTruthy();
+      expect(useUIStore.getState().explorerTab).toBe('agents');
     });
 
     it('narrows to one computer with Show, and back to all', () => {
