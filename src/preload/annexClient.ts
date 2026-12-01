@@ -15,10 +15,13 @@ import type { RemoteActionIntent, RemoteActionReceipt, RemoteActionsCatalog, Rem
 import type { RemoteHelperSettings, HelperSettingsAdmission, HelperSettingsIntent, HelperSettingsReceipt } from '../shared/remote-helper-settings';
 
 import type { HostAvailability, HostAvailabilityChange, HostAvailabilityResult, HostAvailabilityTarget } from '../shared/host-availability';
+import type { RemoteFileRequest, RemoteFileResults } from '../shared/annex-files';
 import type { RelationshipAction, RelationshipAdmission, RelationshipOutcome, RelationshipSelection, RelationshipView } from '../shared/remote-relationships';
 
 export const annexClient = {
   annexClient: {
+  projectManagement: (machine: string, operation: import('../shared/remote-project-management').ProjectManagementOperation, input: Record<string, unknown>): Promise<import('../shared/remote-project-management').ProjectManagementResult> =>
+    ipcRenderer.invoke(IPC.ANNEX_CLIENT.PROJECT_MANAGEMENT, machine, operation, input),
   helperSettings: (host: string): Promise<RemoteHelperSettings> => ipcRenderer.invoke(IPC.ANNEX_CLIENT.HUMAN_HELPER_SETTINGS, host, 'read'),
   helperSettingsAdmission: (host: string): Promise<HelperSettingsAdmission> => ipcRenderer.invoke(IPC.ANNEX_CLIENT.HUMAN_HELPER_SETTINGS, host, 'admission'),
   helperSettingsSubmit: (host: string, intent: HelperSettingsIntent): Promise<HelperSettingsReceipt> => ipcRenderer.invoke(IPC.ANNEX_CLIENT.HUMAN_HELPER_SETTINGS, host, 'submit', intent),
@@ -58,6 +61,8 @@ export const annexClient = {
   /** The buffer plus the seq it includes; live `pty:data` events carry the same seq. */
   ptyGetBufferSnapshot: (satelliteId: string, agentId: string): Promise<{ data: string; seq: number }> =>
     ipcRenderer.invoke(IPC.ANNEX_CLIENT.PTY_GET_BUFFER_SNAPSHOT, satelliteId, agentId),
+  fileOperation: <K extends RemoteFileRequest['op']>(satelliteId: string, projectId: string, request: RemoteFileRequest & { op: K }): Promise<RemoteFileResults[K]> =>
+    ipcRenderer.invoke(IPC.ANNEX_CLIENT.FILE_OPERATION, satelliteId, projectId, request),
   fileTree: (satelliteId: string, projectId: string, options?: { path?: string; depth?: number; includeHidden?: boolean }): Promise<unknown[]> =>
     ipcRenderer.invoke(IPC.ANNEX_CLIENT.FILE_TREE, satelliteId, projectId, options),
   fileRead: (satelliteId: string, projectId: string, path: string): Promise<string> =>
@@ -101,6 +106,8 @@ export const annexClient = {
     ipcRenderer.invoke(IPC.ANNEX_CLIENT.CHAT_COMMAND, satelliteId, command),
   respondPermission: (satelliteId: string, agentId: string, requestId: string, decision: 'allow' | 'deny'): Promise<PermissionResolveOutcome> =>
     ipcRenderer.invoke(IPC.ANNEX_CLIENT.RESPOND_PERMISSION, satelliteId, agentId, requestId, decision),
+  operationReceipt: (satelliteId: string, id: string): Promise<unknown> =>
+    ipcRenderer.invoke(IPC.ANNEX_CLIENT.OPERATION_RECEIPT, satelliteId, id),
   gitOperation: (satelliteId: string, projectId: string, params: { operation: string; [key: string]: unknown }): Promise<unknown> =>
     ipcRenderer.invoke(IPC.ANNEX_CLIENT.GIT_OPERATION, satelliteId, projectId, params),
   sessionList: (satelliteId: string, agentId: string, projectId: string, orchestrator?: string): Promise<unknown> =>

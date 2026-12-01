@@ -1,3 +1,5 @@
+import * as providerRecoveryState from '../provider-recovery';
+import { getProviderRecovery } from '../provider-recovery';
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import * as fs from 'fs';
 import * as os from 'os';
@@ -806,10 +808,38 @@ require('readline').createInterface({ input: process.stdin }).on('line', line =>
       expect(await tryStartChatAgent(params, provider, undefined, null)).toBe('terminal');
       expect(sdk.sessions).toHaveLength(0);
       expect(stream.sessions).toHaveLength(0);
+      expect(getProviderRecovery(params.agentId)).toMatchObject({ providerId: 'claude-code', state: 'login_required' });
+      expect(JSON.stringify(getProviderRecovery(params.agentId))).not.toContain('run claude');
       expect(toasts()).toEqual([{
         level: 'info', code: 'login_required',
-        message: 'Claude Code needs you to log in. Opening the Terminal view so you can log in (run claude, then /login). Chat starts next time.',
+        message: "Claude Code requires sign-in. Chat did not start. A terminal has been requested for the provider's own login flow; its availability is not yet confirmed.",
       }]);
+    });
+
+    it('#3998 does not retain incidental interactive quick attempts or publish absent recovery status', async () => {
+      drivers();
+      const begin = vi.spyOn(providerRecoveryState, 'beginProviderAttempt');
+      const changed = vi.fn(); const off = providerRecoveryState.onProviderRecoveryChanged(changed);
+      try {
+        const quick = { ...params, agentId: 'incidental-quick-fixture', kind: 'quick' as const, interactive: true };
+        expect(await tryStartChatAgent(quick, provider, undefined, null)).toBe('chat');
+        expect(begin).not.toHaveBeenCalled();
+        expect(changed).not.toHaveBeenCalled();
+        expect(getProviderRecovery(quick.agentId)).toBeUndefined();
+      } finally { off(); begin.mockRestore(); }
+    });
+
+    it('#3998 a later successful chat start is the recovery confirmation', async () => {
+      const { sdk } = drivers();
+      sdk.probe = async () => ({ handshakeOk: true, needsLogin: true, loginHint: 'synthetic-private-hint', capabilities: sdk.capabilities });
+      expect(await tryStartChatAgent(params, provider, undefined, null)).toBe('terminal');
+      const first = getProviderRecovery(params.agentId)!;
+      expect(first.state).toBe('login_required');
+      sdk.probe = async () => ({ handshakeOk: true, capabilities: sdk.capabilities });
+      expect(await tryStartChatAgent(params, provider, undefined, null)).toBe('chat');
+      expect(getProviderRecovery(params.agentId)).toMatchObject({ state: 'chat_ready' });
+      expect(getProviderRecovery(params.agentId)?.attemptId).not.toBe(first.attemptId);
+      expect(JSON.stringify(getProviderRecovery(params.agentId))).not.toContain('synthetic-private-hint');
     });
 
     it('probes through the project\'s command prefix', async () => {

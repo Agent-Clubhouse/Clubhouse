@@ -1155,7 +1155,8 @@ describe('ChromeSidebar', () => {
       expect(useUIStore.getState().explorerTab).toBe('agents');
     });
 
-    it('opens New on the selected project computer while keeping project Settings local', () => {
+    it('opens New and project Settings on the selected project computer', async () => {
+      const manage = vi.spyOn(window.clubhouse.annexClient, 'projectManagement').mockResolvedValue({ status: 'completed', computer: 'Studio', project: { id: 'site', name: 'Site', path: '/srv/site' } });
       useChromeFlagStore.setState({ enabled: true });
       try {
         render(<ChromeSidebar />);
@@ -1167,7 +1168,9 @@ describe('ChromeSidebar', () => {
         expect(useUIStore.getState().activeHostId).toBeNull();
         expect((screen.getByTestId('chrome-new') as HTMLButtonElement).disabled).toBe(false);
         fireEvent.contextMenu(screen.getByTestId(`project-${rp}`));
-        expect(screen.queryByTestId('project-menu-settings')).toBeNull();
+        fireEvent.click(screen.getByTestId('project-menu-settings'));
+        await waitFor(() => expect(manage).toHaveBeenCalledWith('s1', 'settings', { projectId: 'site' }));
+        expect(screen.getByRole('dialog', { name: 'Project settings on Studio' })).toBeTruthy();
       } finally { useChromeFlagStore.setState({ enabled: false }); }
     });
 
