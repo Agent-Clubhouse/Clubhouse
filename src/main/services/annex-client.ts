@@ -1,5 +1,5 @@
 import { CHECKPOINT_ERROR_PREFIX, CHECKPOINT_LIMITS, isCheckpointView, isCheckpointAdmission, isCheckpointReceipt, sameCheckpointTarget, type CheckpointTarget, type CheckpointChange } from '../../shared/remote-checkpoint-operation';
-import { UPDATE_RECOVERY_PATH, isUpdateRecoveryAction, type UpdateRecovery, type UpdateRecoveryAction } from '../../shared/annex-update-recovery';
+import { UPDATE_RECOVERY_PATH, isUpdateRecovery, isUpdateRecoveryAction, type UpdateRecovery, type UpdateRecoveryAction } from '../../shared/annex-update-recovery';
 import { OPERATION_REFUSAL_HEADER } from '../../shared/operation-receipt';
 import { AnnexOperationClient } from './annex-operation-client';
 import { APPROVAL_FEATURES, APPROVAL_FEATURES_HEADER } from '../../shared/approval-features';
@@ -2887,7 +2887,7 @@ type SatelliteRequest = annexControl.ControlRequestInput & {
 function updateRecoveryDirectReady(sat: SatelliteConnectionInternal | undefined): sat is SatelliteConnectionInternal {
   const peer = sat && annexPeers.getPeer(sat.fingerprint);
   return !!sat && !!peer && !annexPeers.peerNeedsPairing(peer) && !sat.needsPairing && controllerReadsRunning && (sat.state === 'connected'
-    || (sat.state === 'disconnected' && ['incompatible', 'incompatible-local', 'incompatible-remote'].includes(sat.problem?.code ?? '')));
+    || ((sat.state === 'disconnected' || sat.state === 'connecting') && ['incompatible', 'incompatible-local', 'incompatible-remote'].includes(sat.problem?.code ?? '')));
 }
 
 function fixedUpdateRecoveryRequest(input: SatelliteRequest): boolean {
@@ -3073,8 +3073,8 @@ export function postToMachine(machine: string, urlPath: string, body: Record<str
 }
 
 /** A person's terminal approval, over the host's existing pinned permission endpoint. */
-export async function respondPermission(satelliteId: string, agentId: string, requestId: string, decision: 'allow' | 'deny'): Promise<PermissionResolveOutcome> {
-  const res = await postToMachine(satelliteId, `/api/v1/agents/${encodeURIComponent(agentId)}/permission-response`, { requestId, decision });
+export async function respondPermission(satelliteId: string, agentId: string, requestId: string, decision: 'allow' | 'deny', reviewedDigest?: string): Promise<PermissionResolveOutcome> {
+  const res = await postToMachine(satelliteId, `/api/v1/agents/${encodeURIComponent(agentId)}/permission-response`, { requestId, decision, ...(reviewedDigest && { reviewedDigest }) });
   const body = res.body && typeof res.body === 'object' ? res.body : {};
   if (res.status === 200 && 'ok' in body && body.ok === true) return { status: 'resolved' };
   const error = 'error' in body ? body.error : undefined;
@@ -3110,7 +3110,19 @@ function rememberEpoch(fingerprint: string, body: unknown): void {
 }
 
 /** A page of a satellite chat agent's transcript, with its state, pending prompts and epoch. */
-export async function requestChatPage(fingerprint: string, agentId: string, opts: { beforeSeq?: number; limit?: number } = {}): Promise<unknown> {
+export async function requestChatPage(fingerprint: string, agentId: string, opts: { beforeSeq?: number; limit?: number; fullEventSeq?: number; sessionId?: string; permissionRequestId?: string } = {}): Promise<unknown> {
+  if (opts.fullEventSeq !== undefined || opts.permissionRequestId !== undefined) {
+    let route: string;
+    if (opts.permissionRequestId !== undefined && typeof opts.permissionRequestId === 'string' && opts.permissionRequestId.length > 0 && opts.permissionRequestId.length <= 256) {
+      route = `/api/v1/agents/${encodeURIComponent(agentId)}/permissions/${encodeURIComponent(opts.permissionRequestId)}`;
+    } else {
+      if (!Number.isSafeInteger(opts.fullEventSeq) || opts.fullEventSeq < 1 || typeof opts.sessionId !== 'string' || !opts.sessionId || opts.sessionId.length > 256) throw new Error('Invalid full-event query');
+      route = `/api/v1/mobile/agents/${encodeURIComponent(agentId)}/chat/events/${opts.fullEventSeq}?sessionId=${encodeURIComponent(opts.sessionId)}`;
+    }
+    const full = await satelliteJson(fingerprint, 'GET', route, undefined, { maxResponseBytes: 32 * 1024 * 1024 });
+    if (full.status !== 200) throw new Error(`The complete request is unavailable (HTTP ${full.status}).`);
+    return full.body;
+  }
   const query = new URLSearchParams();
   if (opts.beforeSeq !== undefined) query.set('beforeSeq', String(opts.beforeSeq));
   if (opts.limit !== undefined) query.set('limit', String(opts.limit));
@@ -3391,8 +3403,8 @@ export async function requestUpdateRecovery(fingerprint: string, action?: Update
   const read = async (): Promise<UpdateRecovery> => {
     const response = await requestSatelliteRaw(fingerprint, { method: 'GET', path: UPDATE_RECOVERY_PATH, timeoutMs: 15_000, maxResponseBytes: 128 * 1024, updateRecovery: true, signal });
     if (response.status !== 200) throw new Error('This host does not offer update recovery, or refused access. Update it locally if needed.');
-    const state = JSON.parse(response.body.toString('utf8')) as UpdateRecovery;
-    if (state?.version !== 1 || typeof state.epoch !== 'string' || state.machine?.fingerprint.toLowerCase() !== fingerprint.toLowerCase() || !state.update) throw new Error('Invalid host update recovery response');
+    const state: unknown = JSON.parse(response.body.toString('utf8'));
+    if (!isUpdateRecovery(state) || state.machine.fingerprint.toLowerCase() !== fingerprint.toLowerCase()) throw new Error('Invalid host update recovery response');
     return state;
   };
   const state = await read();

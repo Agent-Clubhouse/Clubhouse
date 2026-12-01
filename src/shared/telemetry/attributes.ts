@@ -1114,6 +1114,7 @@ export const ATTR = {
     'POST /api/v1/projects/:id/agents/quick',
     'POST /api/v1/agents/:id/agents/quick',
     'POST /api/v1/agents/:id/wake',
+    'GET /api/v1/agents/:id/permissions/:id',
     'POST /api/v1/agents/:id/permission-response',
     'POST /api/v1/agents/:id/managed',
     'POST /api/v1/agents/:id/message',
