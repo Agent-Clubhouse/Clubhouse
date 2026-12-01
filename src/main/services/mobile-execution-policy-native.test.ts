@@ -133,7 +133,7 @@ it('bounds 128 outstanding original reads, refuses wrong owner, and expires inst
   expect(view.token).toMatch(/^[a-f0-9]{48}$/);
   expect(view.token).not.toContain(id); expect(view.token).not.toContain(view.owner);
   expect(() => ledger.take(view.token, project(), view.original, 'another-human')).toThrow('execution_policy_stale');
-  for (let i = 1; i < 128; i++) await read();
+  for (let i = 1; i < 128; i++) await ledger.issue(project(), view.original, facts, `owner-${i}`, () => {});
   await expect(read()).rejects.toThrow('execution_policy_busy');
   time = 10 * 60_000;
   expect(() => ledger.take(view.token, project(), view.original, view.owner)).toThrow('execution_policy_stale');
@@ -181,7 +181,7 @@ it('counts deferred preparations inside the same bound and retires an expired re
   let finish!: () => void;
   const wait = new Promise<void>(resolve => { finish = resolve; });
   ledger.clear(); ledger = new MobileExecutionPolicies({ facts: () => () => {}, projects: async () => { await wait; return registry; } });
-  const reads = Array.from({ length: 128 }, () => ledger.issue(project(), selected, facts, 'original', () => {}));
+  const reads = Array.from({ length: 128 }, (_, i) => ledger.issue(project(), selected, facts, `owner-${i}`, () => {}));
   await expect(ledger.issue(project(), selected, facts, 'original', () => {})).rejects.toThrow('execution_policy_busy');
   finish(); const handles = await Promise.all(reads); expect(new Set(handles).size).toBe(128);
   ledger.clear(); let now = 0; ledger = new MobileExecutionPolicies({ facts: () => () => {} }, () => now);
@@ -207,4 +207,20 @@ it('an intervening native icon edit retires the policy read before mixed emoji/i
   await expect(commit(view, { sandbox: 'workspace-write' }, { name: 'Never written', emoji: '🙂' })).rejects.toThrow('execution_policy_stale');
   expect(peekCachedDurableConfig(root, id)).toMatchObject({ icon: 'newer-native-image', name: 'Native fixture', sandbox: 'read-only', approvalPolicy: 'never' });
   expect(await fsp.readFile(primary, 'utf8')).toBe(afterIcon);
+});
+
+it('isolates outstanding and deferred quota by authenticated owner, including renewed pairing nonces', async () => {
+  const selected = (await getDurableConfig(root, id))!;
+  for (let i = 0; i < 16; i++) await ledger.issue(project(), selected, facts, `pairing-${i}`, () => {}, 'human-A');
+  await expect(ledger.issue(project(), selected, facts, 'renewed-pairing', () => {}, 'human-A')).rejects.toThrow('execution_policy_busy');
+  const other = await ledger.issue(project(), selected, facts, 'human-B-pairing', () => {}, 'human-B');
+  const lease = ledger.take(other, project(), selected, 'human-B-pairing'); await lease.release();
+  ledger.clear();
+  const { peekProjectsChecked } = await import('./project-store'); const registry = await peekProjectsChecked({ strict: true });
+  let finish!: () => void; const wait = new Promise<void>(resolve => { finish = resolve; });
+  ledger = new MobileExecutionPolicies({ facts: () => () => {}, projects: async () => { await wait; return registry; } });
+  const pending = Array.from({ length: 16 }, () => ledger.issue(project(), selected, facts, 'same-pairing', () => {}, 'human-A'));
+  await expect(ledger.issue(project(), selected, facts, 'renewed', () => {}, 'human-A')).rejects.toThrow('execution_policy_busy');
+  const pendingOther = ledger.issue(project(), selected, facts, 'other', () => {}, 'human-B');
+  finish(); expect(await Promise.all(pending)).toHaveLength(16); expect(await pendingOther).toMatch(/^[a-f0-9]{48}$/);
 });

@@ -5775,10 +5775,21 @@ async function handleMobileAgentSettingsRoute(ctx: AnnexRouteContext, match: Reg
       buildAgentDetails(project, selected, { dispatcher }),
     ]);
     readCurrent();
-    const capability = settings.executionPolicy && { ...settings.executionPolicy,
-      expectedState: await mobileExecutionPolicies.issue(project, selected, settings.executionPolicy, executionPolicyOwner(principal!, epoch), current) };
+    const { executionPolicy: policyFacts, ...baseSettings } = settings;
+    let expectedState: string | undefined;
+    if (policyFacts) {
+      try {
+        expectedState = await mobileExecutionPolicies.issue(project, selected, policyFacts,
+          executionPolicyOwner(principal!, epoch), current, principal!.toLowerCase());
+      } catch (error) {
+        // Optional edit-handle admission must not disable the existing settings read.
+        // telemetry-exempt: expose neither a private handle nor admission internals.
+        if (error instanceof MobileControlError && error.code === 'authorization_revoked') throw error;
+      }
+    }
     readCurrent();
-    sendJson(ctx.res, 200, { version: 1, epoch, ...settings, ...(capability && { executionPolicy: capability }), options, details });
+    const capability = policyFacts && expectedState && { ...policyFacts, expectedState };
+    sendJson(ctx.res, 200, { version: 1, epoch, ...baseSettings, ...(capability && { executionPolicy: capability }), options, details });
   } catch (error) {
     // telemetry-exempt: config/authority failures expose neither private handles nor raw settings.
     sendJson(ctx.res, error instanceof MobileControlError ? error.statusCode : 500, { error: error instanceof MobileControlError ? error.code : 'agent_settings_failed' });

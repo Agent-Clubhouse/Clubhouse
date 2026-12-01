@@ -7,7 +7,7 @@
         "approvalPolicy": null,
         "commandId": "phone16-clear",
         "epoch": "00000000-0000-4000-8000-000000000001",
-        "expectedState": "000000000000000000000000000000000000000000000004",
+        "expectedState": "000000000000000000000000000000000000000000000001",
         "name": "phone-policy-name",
         "type": "agent.update",
         "version": 1
@@ -68,10 +68,6 @@
               "editable": "never",
               "startsAt": "ask",
               "value": "ask"
-            },
-            "approvalPolicy": {
-              "editable": "sleeping",
-              "value": null
             },
             "clubhouseMode": {
               "editable": "never",
@@ -171,10 +167,6 @@
               "editable": "never",
               "resolved": "terminal",
               "value": "default"
-            },
-            "sandbox": {
-              "editable": "sleeping",
-              "value": "read-only"
             }
           },
           "sleeping": true,
@@ -252,10 +244,6 @@
               "editable": "never",
               "startsAt": "ask",
               "value": "ask"
-            },
-            "approvalPolicy": {
-              "editable": "sleeping",
-              "value": null
             },
             "clubhouseMode": {
               "editable": "never",
@@ -355,10 +343,6 @@
               "editable": "never",
               "resolved": "terminal",
               "value": "default"
-            },
-            "sandbox": {
-              "editable": "sleeping",
-              "value": "read-only"
             }
           },
           "sleeping": true,
@@ -380,7 +364,7 @@
         "color": "rose",
         "commandId": "phone16-replaced",
         "epoch": "00000000-0000-4000-8000-000000000001",
-        "expectedState": "000000000000000000000000000000000000000000000005",
+        "expectedState": "000000000000000000000000000000000000000000000002",
         "name": "phone-policy-name",
         "sandbox": "workspace-write",
         "type": "agent.update",
@@ -411,7 +395,7 @@
         "approvalPolicy": null,
         "commandId": "phone16-spent",
         "epoch": "00000000-0000-4000-8000-000000000001",
-        "expectedState": "000000000000000000000000000000000000000000000004",
+        "expectedState": "000000000000000000000000000000000000000000000001",
         "name": "phone-policy-name",
         "type": "agent.update",
         "version": 1
@@ -459,7 +443,7 @@
         },
         "epoch": "00000000-0000-4000-8000-000000000001",
         "executionPolicy": {
-          "expectedState": "000000000000000000000000000000000000000000000004",
+          "expectedState": "000000000000000000000000000000000000000000000001",
           "provider": "codex-cli",
           "runtime": "terminal",
           "version": 1

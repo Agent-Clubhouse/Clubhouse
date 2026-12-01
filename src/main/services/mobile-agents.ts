@@ -332,7 +332,7 @@ export async function buildAgentSettings(
   live: 'running' | 'starting' | undefined,
   { dispatcher = false, policyRead = false }: { dispatcher?: boolean; policyRead?: boolean } = {},
 ) {
-  validateStoredExecutionPolicy(config);
+  if (policyRead) validateStoredExecutionPolicy(config);
   const state = stateOf(config, live);
   let providerVerified = !!config.orchestrator;
   const orchestrator = config.orchestrator
@@ -353,7 +353,7 @@ export async function buildAgentSettings(
   const routing = mobileHelperRoutingDetail(config.routing);
   return {
     ...(routing && { routing }),
-    ...(!dispatcher && policyRead && providerVerified && { executionPolicy: mobileExecutionPolicyFacts(config, orchestrator) }),
+    ...(!dispatcher && policyRead && providerVerified && orchestrator === 'codex-cli' && { executionPolicy: mobileExecutionPolicyFacts(config, orchestrator) }),
     agentId: config.id,
     projectId: project.id,
     ...(dispatcher && { isDispatcher: true as const }),
@@ -369,7 +369,7 @@ export async function buildAgentSettings(
       color: field(config.color, identity),
       emoji: field(config.emoji ?? null, identity),
       hasImageIcon: !!config.icon,
-      ...(!dispatcher && providerVerified && {
+      ...(!dispatcher && policyRead && providerVerified && orchestrator === 'codex-cli' && {
         sandbox: field(config.sandbox ?? null, config.managed ? 'always' : 'sleeping'),
         approvalPolicy: field(config.approvalPolicy ?? null, config.managed ? 'always' : 'sleeping'),
       }),
@@ -727,6 +727,7 @@ export async function updateMobileAgent(
     } catch (error) {
       // Cache acceptance may precede a failed disk flush or reply. Never call it an unapplied refusal.
       if (policy.accepted()) throw new MobileControlError('execution_policy_outcome_unknown', 500, 'failed', 'The host could not confirm the saved settings. Read settings before another explicit edit.');
+      if (error instanceof orchestrationPolicy.OrchestrationPolicyChangedError) throw new MobileControlError('orchestration_stale', 409, 'rejected', error.message);
       throw error;
     }
   }

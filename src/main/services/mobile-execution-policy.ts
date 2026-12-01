@@ -53,13 +53,18 @@ const defaults = {
 };
 export type MobileExecutionPolicyDeps = typeof defaults;
 interface Entry {
-  owner: string; project: Project; original: DurableAgentConfig; facts: Facts; expires: number; busy: boolean; used: boolean;
+  owner: string; capacityOwner: string; project: Project; original: DurableAgentConfig; facts: Facts; expires: number; busy: boolean; used: boolean;
   current(): void; guard(): void; close(): Promise<void>;
 }
 /** No path, authority closure or native settings are carried in the public handle. */
 export class MobileExecutionPolicies {
   private readonly entries = new Map<string, Entry>();
   private preparing = 0;
+  // Admission uses the authenticated principal, independent of its renewable pairing key.
+  private readonly preparingByOwner = new Map<string, number>();
+  private ownerCount(owner: string) {
+    return [...this.entries.values()].filter(entry => entry.capacityOwner === owner).length;
+  }
   private timer?: ReturnType<typeof setTimeout>;
   private readonly deps: MobileExecutionPolicyDeps;
   constructor(overrides: Partial<MobileExecutionPolicyDeps> = {}, private readonly now = () => performance.now()) { this.deps = { ...defaults, ...overrides }; }
@@ -69,9 +74,10 @@ export class MobileExecutionPolicies {
     if (this.entries.size) { this.timer = setTimeout(() => this.prune(), 60_000); this.timer.unref?.(); }
   }
   clear() { clearTimeout(this.timer); for (const entry of this.entries.values()) void entry.close(); this.entries.clear(); }
-  async issue(project: Project, selected: DurableAgentConfig, facts: Facts, owner: string, current: () => void): Promise<string> {
-    this.prune(); current(); if (this.entries.size + this.preparing >= 128) return fail('execution_policy_busy');
+  async issue(project: Project, selected: DurableAgentConfig, facts: Facts, owner: string, current: () => void, capacityOwner = owner): Promise<string> {
+    this.prune(); current(); if (this.entries.size + this.preparing >= 128 || this.ownerCount(capacityOwner) + (this.preparingByOwner.get(capacityOwner) ?? 0) >= 16) return fail('execution_policy_busy');
     this.preparing++;
+    this.preparingByOwner.set(capacityOwner, (this.preparingByOwner.get(capacityOwner) ?? 0) + 1);
     try {
       const generation = this.deps.generation(); if (generation.pending) return fail();
       const registry = await this.deps.projects(); current();
@@ -98,12 +104,16 @@ export class MobileExecutionPolicies {
       try {
         guard();
         // Capacity is rechecked after the await so concurrent reads cannot exceed it.
-        this.prune(); if (this.entries.size >= 128) return fail('execution_policy_busy');
+        this.prune(); if (this.entries.size >= 128 || this.ownerCount(capacityOwner) >= 16) return fail('execution_policy_busy');
         const id = randomBytes(24).toString('hex');
-        this.entries.set(id, { owner, project: { ...project }, original, facts: { ...facts }, current, guard, close, busy: false, used: false, expires: this.now() + 10 * 60_000 });
+        this.entries.set(id, { owner, capacityOwner, project: { ...project }, original, facts: { ...facts }, current, guard, close, busy: false, used: false, expires: this.now() + 10 * 60_000 });
         this.prune(); return id;
       } catch (error) { await close(); throw error; }
-    } finally { this.preparing--; }
+    } finally {
+      this.preparing--;
+      const remaining = (this.preparingByOwner.get(capacityOwner) ?? 1) - 1;
+      if (remaining) this.preparingByOwner.set(capacityOwner, remaining); else this.preparingByOwner.delete(capacityOwner);
+    }
   }
   take(expected: string | undefined, project: Project, selected: DurableAgentConfig, owner: string) {
     this.prune(); const entry = expected && this.entries.get(expected);

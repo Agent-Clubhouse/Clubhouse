@@ -1056,7 +1056,9 @@ Send only what changed:
 **Independent execution policy (PHONE16).** Only a fresh agent-settings GET with
 `executionPolicy: {version:1, expectedState, provider, runtime, cliVersion?}` offers
 `sandbox` and `approvalPolicy`. An older host omits this capability: hide these
-controls and send neither axis. The Dispatcher does not offer this slice.
+controls and send neither axis. Only verified `codex-cli` settings offer this slice;
+the Dispatcher does not. Optional handle issuance failure leaves the full ordinary
+settings GET available with `executionPolicy` absent. Hide the controls in that case.
 `sandbox` accepts `read-only`, `workspace-write`, `danger-full-access` or null;
 `approvalPolicy` accepts `untrusted`, `on-request`, `never` or null. Omission keeps
 that axis; null removes only its saved override. Access is independent. Provider,
@@ -1064,7 +1066,8 @@ runtime and any verified CLI version retain the desktop's existing constraints;
 an unknown CLI version is not an installed-version or launch guarantee.
 
 A named axis requires the original GET's `epoch` and opaque 48-hex `expectedState`.
-The main-only read handle is bounded to 128 outstanding/preparing reads, expires
+The main-only read handle is bounded to 128 outstanding/preparing reads globally
+and 16 per authenticated principal (including renewed pairing lifetimes). It expires
 after ten minutes, binds the original effective pairing, registered project/root,
 agent incarnation and config, and is consumed at native cache acceptance. It grants
 no authority. Mixed identity/config/orchestration settings validate before this

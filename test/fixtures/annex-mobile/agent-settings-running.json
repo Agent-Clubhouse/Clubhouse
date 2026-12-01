@@ -25,12 +25,6 @@
         "worktreePath": "/work/app/.clubhouse/agents/planner"
       },
       "epoch": "00000000-0000-4000-8000-000000000001",
-      "executionPolicy": {
-        "expectedState": "000000000000000000000000000000000000000000000002",
-        "provider": "claude-code",
-        "runtime": "chat",
-        "version": 1
-      },
       "options": {
         "accessLevels": [
           {
@@ -234,10 +228,6 @@
           "startsAt": "ask",
           "value": "ask"
         },
-        "approvalPolicy": {
-          "editable": "sleeping",
-          "value": null
-        },
         "clubhouseMode": {
           "editable": "never",
           "projectEnabled": false,
@@ -336,10 +326,6 @@
           "editable": "sleeping",
           "resolved": "chat",
           "value": "default"
-        },
-        "sandbox": {
-          "editable": "sleeping",
-          "value": null
         }
       },
       "sleeping": false,

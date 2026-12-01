@@ -60,6 +60,8 @@ const W = vi.hoisted(() => ({
   providerV2SavedReadFailed: false,
   providerV2RetainPreparation: false,
   providerV2PrimaryReadable: true,
+  policyRegistrationMissing: false,
+  policyBeforeRegistration: undefined as undefined | (() => void),
   providerV2Identity: null as string | null,
   providerV2Efforts: ['low', 'high'] as string[],
   providerV2Catalog: 'current' as 'current' | 'fallback' | 'unavailable' | 'expired',
@@ -423,13 +425,17 @@ vi.mock('./agent-config', async () => {
     peekDurableConfigs: async (projectPath: string) => W.durables[projectPath] ?? [],
     peekDurableConfigsChecked: async (projectPath: string) => ({ readable: W.providerV2PrimaryReadable, agents: W.durables[projectPath] ?? [] }),
     peekCachedDurableConfig: (projectPath: string, id: string) => find(projectPath, id),
-    readDurableRegistrationLease: async (projectPath: string, id: string, createdAt: string) => ({
-      isCurrent: () => {
-        const current = find(projectPath, id);
-        return !!current && current.createdAt === createdAt && !current.disposedAt;
-      },
-      close: async () => {},
-    }),
+    readDurableRegistrationLease: async (projectPath: string, id: string, createdAt: string) => {
+      W.policyBeforeRegistration?.();
+      if (W.policyRegistrationMissing) return null;
+      return {
+        isCurrent: () => {
+          const current = find(projectPath, id);
+          return !!current && current.createdAt === createdAt && !current.disposedAt;
+        },
+        close: async () => {},
+      };
+    },
     readAgentIconData: async (icon: string) => (icon ? 'data:image/png;base64,R0lGODlhAQABAAAAACw=' : null),
     agentIconFilePath: async (icon: string) => (icon ? `R0lGODlhAQABAAAAACw=|${icon}` : null),
     createDurable: async (projectPath: string, name: string, color: string, model: string | undefined, _worktree: boolean, orchestrator: string, level: string | undefined) => {
@@ -792,6 +798,8 @@ vi.mock('./helper-dispose-decisions', async (importOriginal) => {
 
 import forge from 'node-forge';
 import * as annexServer from './annex-server';
+import { mobileExecutionPolicies } from './mobile-execution-policy';
+import type { DurableAgentConfig } from '../../shared/types';
 import * as projectStateStore from './project-state-store';
 import { startLinkedProjectStateService } from './linked-project-state-service';
 import * as finishedQuickStore from './finished-quick-agents-store';
@@ -814,7 +822,7 @@ import { findSenderAgent, messageDisplay, MINIMAL_CHAT_CAPABILITIES, sentPartNam
 import { agentAvatarSpec, agentInitials, initialsTextColor } from '../../shared/agent-avatar';
 import { AGENT_COLORS } from '../../shared/name-generator';
 import { MobileCommandService as V1HostCommandService } from './provider-control-v1-host.fixture';
-import { MOBILE_COMMAND_FIELDS, MobileCommandService, NULLABLE_ON_UPDATE, isOptionalCommandField } from './mobile-control';
+import { MOBILE_COMMAND_FIELDS, MobileCommandService, MobileControlError, NULLABLE_ON_UPDATE, isOptionalCommandField } from './mobile-control';
 import { _setConfirmationSaltForTesting } from './mobile-dispatcher-settings';
 import { MOBILE_COMMAND_TYPES } from '../../shared/mobile-control';
 import { CHAT_EVENT_TYPES, type ChatEvent } from '../../shared/chat';
@@ -1403,6 +1411,50 @@ describe('Annex mobile contract fixtures', { timeout: TEST_TIMEOUT_MS }, () => {
       expect(legacy.response.body.status).toBe('completed');
       fixtures.set('execution-policy-v1.json', { note: 'Synthetic mTLS/routes with real parser, bounded original read handles and mobile service; native cache/atomic-file proof is separate. Omitted axes retain, null clears only one. No runtime or device action.', view, clear, spent: replay, replacement, legacy });
     } finally { W.durables[APP] = W.durables[APP].filter(agent => agent !== row); }
+  });
+
+  it('PHONE16 optional full-ledger and missing-registration failures keep the complete ordinary settings GET', async () => {
+    const row = structuredClone(W.durables[APP].find(agent => agent.id === 'durable_sleepy')!);
+    Object.assign(row, { id: 'durable_policy_fallback', orchestrator: 'codex-cli', name: 'Fallback identity', model: 'host-model', access: 'ask', orchestration: { maxHelpers: 2 } });
+    W.durables[APP].push(row); mobileExecutionPolicies.clear();
+    try {
+      const initial = await send('GET', `/api/v1/mobile/agents/${row.id}/settings`);
+      expect(initial.status).toBe(200); expect(initial.body.executionPolicy.expectedState).toMatch(/^[a-f0-9]{48}$/);
+      const { executionPolicy: _handle, ...base } = initial.body;
+      expect(base).toMatchObject({ settings: { name: { value: 'Fallback identity' }, model: { value: 'host-model' }, access: { value: 'ask' } }, orchestration: { maxHelpers: 2 } });
+      mobileExecutionPolicies.clear();
+      for (let i = 0; i < 128; i++) await mobileExecutionPolicies.issue({ id: 'proj_app', path: APP }, row as DurableAgentConfig,
+        { provider: 'codex-cli', runtime: 'terminal' }, `full-ledger-owner-${i}`, () => {});
+      const full = await send('GET', `/api/v1/mobile/agents/${row.id}/settings`);
+      expect(full.status).toBe(200); expect(full.body).toEqual(base); expect(full.body).not.toHaveProperty('executionPolicy');
+      mobileExecutionPolicies.clear(); W.policyRegistrationMissing = true;
+      const missing = await send('GET', `/api/v1/mobile/agents/${row.id}/settings`);
+      expect(missing.status).toBe(200); expect(missing.body).toEqual(base); expect(missing.body).not.toHaveProperty('executionPolicy');
+      // Old readers need only the ordinary settings fields, without a new capability.
+      expect(missing.body.settings.orchestrator.resolved).toBe('codex-cli'); expect(missing.body.options).toEqual(initial.body.options);
+    } finally {
+      W.policyRegistrationMissing = false; mobileExecutionPolicies.clear(); W.durables[APP] = W.durables[APP].filter(agent => agent !== row);
+    }
+  });
+
+  it.each(['withdrawal', 'explicit_revocation'] as const)('PHONE16 optional issuance fallback never publishes settings after authority retires (%s)', async kind => {
+    const row = structuredClone(W.durables[APP].find(agent => agent.id === 'durable_sleepy')!);
+    Object.assign(row, { id: 'durable_policy_retired', orchestrator: 'codex-cli' }); W.durables[APP].push(row);
+    const originalPeers = [...W.peers.entries()]; mobileExecutionPolicies.clear();
+    try {
+      W.policyRegistrationMissing = true;
+      W.policyBeforeRegistration = () => {
+        if (kind === 'explicit_revocation') throw new MobileControlError('authorization_revoked', 403);
+        W.peers.clear();
+      };
+      const retired = await send('GET', `/api/v1/mobile/agents/${row.id}/settings`);
+      expect(retired.status).toBe(403); expect(retired.body).toEqual({ error: 'authorization_revoked' });
+      expect(retired.body).not.toHaveProperty('settings'); expect(retired.body).not.toHaveProperty('executionPolicy');
+    } finally {
+      W.policyRegistrationMissing = false; W.policyBeforeRegistration = undefined;
+      for (const [fingerprint, peer] of originalPeers) W.peers.set(fingerprint, peer);
+      mobileExecutionPolicies.clear(); W.durables[APP] = W.durables[APP].filter(agent => agent !== row);
+    }
   });
 
   describe('chat.question ids and the 1 MiB request body limit (#2676)', () => {

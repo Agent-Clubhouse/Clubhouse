@@ -102,6 +102,9 @@ function isLiveIn(projectPath: string, agentId: string): boolean {
   return !!registration && samePath(registration.projectPath, projectPath);
 }
 
+/** A changed policy refuses before the native acceptance precondition can consume an edit. */
+export class OrchestrationPolicyChangedError extends Error {}
+
 // ── Per-agent lock ───────────────────────────────────────────────────────
 
 const locks = new Map<string, Promise<unknown>>();
@@ -369,11 +372,11 @@ export async function setOrchestrationPolicy(
       const guarded: agentConfig.ManagedSetupCommitPrecondition = {
         prepare: () => authorization.prepare(),
         check: (currentAgent) => {
-          authorization.check(currentAgent);
           // A fresh permission read cannot authorize overwriting an external policy edit.
           if (JSON.stringify(currentAgent.orchestration) !== JSON.stringify(storedBefore)) {
-            throw new Error('The agent policy changed while the edit was prepared. Read it again and retry.');
+            throw new OrchestrationPolicyChangedError('The agent policy changed while the edit was prepared. Read it again and retry.');
           }
+          authorization.check(currentAgent);
         },
       };
       if (options.identityUpdates) await agentConfig.setOrchestrationConfig(projectPath, agentId, stored, guarded, options.settingsUpdates, options.identityUpdates);

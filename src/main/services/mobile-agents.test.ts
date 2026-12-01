@@ -72,6 +72,7 @@ vi.mock('./orchestration-settings', () => ({
 vi.mock('./orchestration-policy', async () => {
   const shared = await import('../../shared/orchestration-policy');
   return {
+    OrchestrationPolicyChangedError: class extends Error {},
     resolveOrchestrationPolicies: vi.fn(async (_path: string, agents: DurableAgentConfig[]) =>
       new Map(agents.map((a) => [a.id, shared.resolveOrchestrationPolicy(a.orchestration)]))),
     setOrchestrationPolicy: vi.fn(async () => ({ ok: true, message: 'Saved' })),
@@ -87,7 +88,7 @@ import { isChatEnabled } from './chat-runtime-settings';
 import { isChatAgent } from './agent-runtime';
 import { getBranchChanges, isInsideGitRepo } from './git-service';
 import { MobileControlError } from './mobile-control';
-import { setOrchestrationPolicy } from './orchestration-policy';
+import { setOrchestrationPolicy, OrchestrationPolicyChangedError } from './orchestration-policy';
 import * as orchestrationSettings from './orchestration-settings';
 import { buildAgentDetails, buildAgentSettings, buildAgentSettingsOptions, buildCreateOptions, createMobileAgent, maxHelpersCap, updateMobileAgent, updateMobileDispatcher } from './mobile-agents';
 
@@ -378,7 +379,6 @@ describe('agent settings', () => {
     expect(result).toEqual({
       agentId: 'durable_1', projectId: 'p1', state: 'sleeping', sleeping: true,
       settings: {
-        sandbox: { value: null, editable: 'sleeping' }, approvalPolicy: { value: null, editable: 'sleeping' },
         name: { value: 'brave-otter', editable: 'sleeping' },
         color: { value: 'indigo', editable: 'sleeping' },
         emoji: { value: null, editable: 'sleeping' },
@@ -973,6 +973,36 @@ describe('PHONE16 mobile service guarded acceptance', () => {
     const config = agent({ orchestrator: 'codex-cli' });
     expect(await buildAgentSettings(project, config, undefined)).not.toHaveProperty('executionPolicy');
     expect(await buildAgentSettings(project, config, undefined, { policyRead: true })).toMatchObject({ executionPolicy: { version: 1, provider: 'codex-cli', runtime: 'terminal' } });
+  });
+  it('keeps ordinary reads and update responses independent of stored policy validation', async () => {
+    const config = agent({ orchestrator: 'codex-cli', sandbox: 'invalid-saved-axis' as never });
+    const ordinary = await buildAgentSettings(project, config, undefined);
+    expect(ordinary.settings).not.toHaveProperty('sandbox'); expect(ordinary.settings).not.toHaveProperty('approvalPolicy');
+    await expect(buildAgentSettings(project, config, undefined, { policyRead: true })).rejects.toThrow();
+    const { original, policy } = setup();
+    const result = await updateMobileAgent(project, original, { agentId: original.id, sandbox: null }, { ...live, policy });
+    expect(result.settings).not.toHaveProperty('sandbox'); expect(result.settings).not.toHaveProperty('approvalPolicy');
+  });
+  it('keeps legacy non-policy updates working without validating or rewriting stored axes', async () => {
+    const { original, saved, policy } = setup({ sandbox: 'invalid-saved-axis' as never });
+    const result = await updateMobileAgent(project, original, { agentId: original.id, idleSleep: 30 }, live);
+    expect(saved.sandbox).toBe('invalid-saved-axis'); expect(saved.idleSleep).toBe(30);
+    expect(result.settings).not.toHaveProperty('sandbox'); expect(result).not.toHaveProperty('executionPolicy');
+    expect(policy.precondition.check).not.toHaveBeenCalled();
+  });
+  it('does not offer independent Codex policy reads for other providers', async () => {
+    for (const orchestrator of ['claude-code', 'copilot-cli'] as const) {
+      const result = await buildAgentSettings(project, agent({ orchestrator }), undefined, { policyRead: true });
+      expect(result).not.toHaveProperty('executionPolicy'); expect(result.settings).not.toHaveProperty('sandbox');
+    }
+  });
+  it('rejects a policy replacement before mixed native acceptance with no partial mutation', async () => {
+    const { original, saved, policy } = setup();
+    vi.mocked(setOrchestrationPolicy).mockRejectedValueOnce(new OrchestrationPolicyChangedError('Changed before acceptance'));
+    await expect(updateMobileAgent(project, original, { agentId: original.id, sandbox: null, name: 'Never', orchestration: { maxHelpers: 2 } }, { ...live, policy }))
+      .rejects.toMatchObject({ code: 'orchestration_stale', outcome: 'rejected', statusCode: 409 });
+    expect(saved).toEqual(original); expect(policy.precondition.check).not.toHaveBeenCalled();
+    expect(agentConfig.updateDurableConfig).not.toHaveBeenCalled(); expect(agentConfig.updateDurable).not.toHaveBeenCalled();
   });
   it('Dispatcher advertises no policy capability and refuses forced policy fields without mutation', async () => {
     const config = agent(); expect(await buildAgentSettings(project, config, 'running', { dispatcher: true })).not.toHaveProperty('executionPolicy');
