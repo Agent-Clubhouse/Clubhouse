@@ -202,6 +202,31 @@ describe('reviewed remote board clear and trim (#3999)', () => {
     expect(() => board.operations.status('someone-else', admitted.data.operation, live)).toThrow('group_board_outcome_unknown');
   });
 
+  it('refuses a preview too large to return whole with a typed too_large before admitting', async () => {
+    const project = await seeded();
+    const real = await groupProjectHost.boardRetentionState(project.id, null);
+    // 256 topics fit the count limit, but their names alone exceed the byte limit.
+    const topics = Array.from({ length: 256 }, (_, i) => ({ topic: `${String(i).padStart(3, '0')}${'t'.repeat(237)}`, remove: 1, remain: 0 }));
+    const state = vi.fn(async () => ({ ...real, preview: { ...real.preview, topics, remove: topics.length } }));
+    const board = createAnnexGroupBoard({ state });
+    const view = await board.read({ groupProjectId: project.id }, OWNER, live);
+    await expect(board.operations.admit(OWNER, { target: { groupProjectId: project.id }, revision: view.data.revision, action: 'clear' }, live)).rejects.toMatchObject({ code: 'group_board_too_large' });
+  });
+
+  it('setRetention saves the limits before applying them: a refused save leaves no unsaved limits in effect', async () => {
+    const project = await seeded();
+    const board = getBulletinBoard(project.id);
+    vi.spyOn(groupProjectRegistry, 'update').mockRejectedValueOnce(new Error('record write refused'));
+    await expect(groupProjectHost.setRetention(project.id, 1, 1)).rejects.toThrow('record write refused');
+    // Old limits are still the board's: enforcing them now removes nothing.
+    expect(await board.trimToLimits()).toBe(0);
+    expect((await groupProjectHost.digest(project.id)).reduce((n, t) => n + t.messageCount, 0)).toBe(12);
+    expect((await groupProjectRegistry.get(project.id))?.metadata.maxPerTopic).toBeUndefined();
+    // And the next save applies them as one change.
+    expect(await groupProjectHost.setRetention(project.id, 1, 1)).toBeGreaterThan(0);
+    expect((await groupProjectRegistry.get(project.id))?.metadata).toMatchObject({ maxPerTopic: 1, maxTotal: 1 });
+  });
+
   it('a copy refuses with a typed code', async () => {
     const state = vi.fn(async (): Promise<never> => { throw new GroupProjectHostError('not_host', 'Only the host can.'); });
     const board = createAnnexGroupBoard({ state } as Partial<GroupBoardHostDeps>);

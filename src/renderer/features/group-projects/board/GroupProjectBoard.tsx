@@ -13,7 +13,7 @@ import { Tooltip } from '../../../components/Tooltip';
 import { hostLine } from '../../settings/GroupProjectScopeFields';
 import {
   ALL_TOPICS_KEY, POLL_INTERVAL_MS, FIELD, GearIcon, IconButton,
-  ProjectScopeLine, RetentionSettings, ShieldIcon, TrashIcon, clearUnread, formatTime, openChannel, runRemoteBoardChange, senderShort,
+  ProjectScopeLine, RetentionSettings, ShieldIcon, TrashIcon, clearUnread, formatTime, openChannel, RemoteBoardNote, runRemoteBoardChange, senderShort, type RemoteBoardOutcome,
 } from './GroupProjectBoardParts';
 
 /**
@@ -176,7 +176,7 @@ export function GroupProjectBoard({ groupProjectId, ctx, variant, onUpdateMetada
     setTopics((prev) => prev.map((t) => t.topic === topic ? { ...t, isProtected: !currentlyProtected } : t));
   }, [groupProjectId, setTopicProtection, copy]);
 
-  const [remoteBoardNote, setRemoteBoardNote] = useState<string | null>(null);
+  const [remoteBoardNote, setRemoteBoardNote] = useState<RemoteBoardOutcome | null>(null);
   const handleClearAll = useCallback(async () => {
     if (ctx.remoteBoard) {
       // The computer that holds the board previews exactly what goes; the board refreshes on its next poll.
@@ -241,8 +241,10 @@ export function GroupProjectBoard({ groupProjectId, ctx, variant, onUpdateMetada
         </div>
       )}
 
-      {remoteBoardNote && (
-        <div className="px-3 py-1.5 border-b border-surface-0 text-xs text-ctp-overlay1" data-testid="group-project-remote-board-note">{remoteBoardNote}</div>
+      {ctx.remoteBoard && remoteBoardNote && (
+        <div className="px-3 py-1.5 border-b border-surface-0">
+          <RemoteBoardNote remote={ctx.remoteBoard} outcome={remoteBoardNote} onChange={setRemoteBoardNote} testId="group-project-remote-board-note" />
+        </div>
       )}
 
       {showRetentionSettings && <RetentionSettings groupProjectId={groupProjectId} disabledReason={hostOnlyReason} remote={ctx.remoteBoard} />}

@@ -126,6 +126,8 @@ export function createAnnexGroupBoard(overrides: Partial<GroupBoardHostDeps> = {
       if (!matches(slot.owner, witness(change.target, state), change.revision)) return reject('stale');
       if (state.preview.topics.length > GROUP_BOARD_LIMITS.previewTopics) return reject('too_large');
       const summary: GroupBoardSummary = { action: change.action, ...(limits ?? {}), remove: state.preview.remove, topics: structuredClone(state.preview.topics) };
+      // Refuse a preview that could not be returned whole, before reserving anything.
+      if (Buffer.byteLength(JSON.stringify(summary)) > GROUP_BOARD_LIMITS.previewBytes) return reject('too_large');
       if (!isGroupBoardSummary(summary)) return reject('unavailable');
       const assertion = sameBoard(change.target, state);
       current(); assertion(); slot.assertion = assertion;

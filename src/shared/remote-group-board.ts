@@ -7,7 +7,8 @@ import { isHostOperationAdmission, isHostOperationReceipt, isRevision, type Host
  */
 export const GROUP_BOARD_ERROR_PREFIX = 'group_board';
 /** Same limits the local Save accepts, with an upper bound so a preview stays bounded. */
-export const GROUP_BOARD_LIMITS = { bodyBytes: 4096, responseBytes: 64 * 1024, maxLimit: 1_000_000, previewTopics: 256 } as const;
+/** `previewBytes` keeps a whole admission (preview plus its ids) under `responseBytes`. */
+export const GROUP_BOARD_LIMITS = { bodyBytes: 4096, responseBytes: 64 * 1024, maxLimit: 1_000_000, previewTopics: 256, previewBytes: 60 * 1024 } as const;
 
 export interface GroupBoardTarget { groupProjectId: string }
 export interface GroupBoardView {

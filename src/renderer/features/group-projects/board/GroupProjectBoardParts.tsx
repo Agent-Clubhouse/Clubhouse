@@ -4,7 +4,8 @@ import { useAnnexStore } from '../../../stores/annexStore';
 import { Button } from '../../../components/Button';
 import { Tooltip } from '../../../components/Tooltip';
 import type { GroupProjectContextValue, RemoteBoardRetention } from '../../../plugins/builtin/group-project/useGroupProjectContext';
-import type { GroupBoardReceipt, GroupBoardSummary } from '../../../../shared/remote-group-board';
+import type { GroupBoardAdmission, GroupBoardReceipt, GroupBoardSummary } from '../../../../shared/remote-group-board';
+import { ReviewedOperationError, runReviewedOperation } from '../../remote/reviewed-operation';
 import { showConfirmDialog } from '../../../plugins/PluginDialog';
 
 /**
@@ -109,38 +110,76 @@ function boardErrorText(error: unknown): string {
   return 'The other computer did not make this change. Nothing was changed.';
 }
 
-/** Follow a submitted change by GET only, never by sending it again. */
-export async function settleRemoteBoard(remote: RemoteBoardRetention, first: GroupBoardReceipt, wait = (ms: number) => new Promise(r => setTimeout(r, ms))): Promise<string> {
-  let receipt = first;
-  for (let i = 0; receipt.state === 'pending' && i < 20; i++) {
-    await wait(500);
-    try { receipt = await remote.outcome(receipt.operation); }
-    catch { /* telemetry-exempt: shown below as unknown; the host keeps its own outcome */ break; }
-  }
-  if (receipt.state === 'pending' || receipt.applied === null) return 'The other computer could not confirm whether messages were removed. Check the board before trying again.';
-  if (!receipt.applied) return boardErrorText(receipt.error);
-  return `Removed ${plural(receipt.result?.removed ?? 0, 'message', 'messages')} on the other computer.`;
+/** What the person sees after a remote change. `operation` is kept when only a GET can say what happened. */
+export interface RemoteBoardOutcome { text: string; operation?: string }
+
+const UNCONFIRMED = 'The other computer did not confirm the change. It may already be applied. Check its outcome; it will not be sent again.';
+
+/** A host receipt, in words. Pending or unknown keeps the operation for a GET-only check. */
+export function describeBoardReceipt(receipt: GroupBoardReceipt, operation: string): RemoteBoardOutcome {
+  if (receipt.state === 'pending') return { text: 'The change is still running on the other computer. Check its outcome.', operation };
+  if (receipt.applied === null) return { text: 'The other computer could not confirm whether messages were removed. Check the board before trying again.', operation };
+  if (!receipt.applied) return { text: boardErrorText(receipt.error) };
+  return { text: `Removed ${plural(receipt.result?.removed ?? 0, 'message', 'messages')} on the other computer.` };
 }
 
 /**
  * Read the host's board, have it preview exactly this change, and submit it only after the person
- * confirms that preview. Null when they cancel.
+ * confirms that preview. Null when they cancel. Once submit is called, a failure never reads as
+ * "nothing changed": the host may already have acted, so the operation is kept for a GET-only check.
  */
 export async function runRemoteBoardChange(
   remote: RemoteBoardRetention,
   change: { action: 'clear' } | { action: 'retention'; maxPerTopic: number; maxTotal: number },
   confirm: (text: string) => Promise<boolean> = (text) => showConfirmDialog(text).promise,
-): Promise<string | null> {
-  let receipt: GroupBoardReceipt;
-  try {
-    const admission = await remote.review(await remote.read(), change);
-    if (!(await confirm(describeBoardPreview(admission.summary)))) return null;
-    receipt = await remote.submit(admission);
-  } catch (error) {
-    // telemetry-exempt: a closed code only, shown to the person; the host logs its own refusals.
-    return boardErrorText(error);
+  waitMs?: number,
+): Promise<RemoteBoardOutcome | null> {
+  let admission: GroupBoardAdmission;
+  try { admission = await remote.review(await remote.read(), change); }
+  catch (error) {
+    // telemetry-exempt: nothing was submitted; a closed code only, shown to the person.
+    return { text: boardErrorText(error) };
   }
-  return settleRemoteBoard(remote, receipt);
+  if (!(await confirm(describeBoardPreview(admission.summary)))) return null;
+  try {
+    const { receipt } = await runReviewedOperation({
+      review: async () => admission, submit: value => remote.submit(value), status: operation => remote.outcome(operation),
+      current: () => true, admitted: () => undefined, waitMs,
+    });
+    return describeBoardReceipt(receipt, admission.operation);
+  } catch (error) {
+    // telemetry-exempt: the submit may have reached the host; keep its id for a GET-only check, never resend.
+    if (error instanceof ReviewedOperationError && !error.posted) return { text: boardErrorText(error) };
+    return { text: UNCONFIRMED, operation: admission.operation };
+  }
+}
+
+/** Ask the host for the original operation's outcome. GET only; nothing is sent again. */
+export async function checkRemoteBoardOutcome(remote: RemoteBoardRetention, operation: string): Promise<RemoteBoardOutcome> {
+  try { return describeBoardReceipt(await remote.outcome(operation), operation); }
+  catch {
+    // telemetry-exempt: unavailable is not evidence either way; keep the id, never resend.
+    return { text: 'The outcome is unavailable right now. Nothing was sent again.', operation };
+  }
+}
+
+/** The result of a remote change, with a GET-only outcome check while it is uncertain. */
+export function RemoteBoardNote({ remote, outcome, onChange, testId }: {
+  remote: RemoteBoardRetention; outcome: RemoteBoardOutcome; onChange: (next: RemoteBoardOutcome) => void; testId: string;
+}) {
+  const [checking, setChecking] = useState(false);
+  const check = async () => {
+    if (!outcome.operation || checking) return;
+    setChecking(true);
+    try { onChange(await checkRemoteBoardOutcome(remote, outcome.operation)); }
+    finally { setChecking(false); }
+  };
+  return (
+    <span className="flex items-center gap-2 text-xs text-ctp-overlay1" data-testid={testId}>
+      <span>{outcome.text}</span>
+      {outcome.operation && <Button kind="quiet" onClick={() => void check()} disabled={checking} data-testid={`${testId}-check`}>{checking ? 'Checking…' : 'Check outcome'}</Button>}
+    </span>
+  );
 }
 
 /* ---------- Retention Settings ---------- */
@@ -156,7 +195,7 @@ export function RetentionSettings({ groupProjectId, disabledReason = null, remot
   const [saving, setSaving] = useState(false);
   const [trimEstimate, setTrimEstimate] = useState<number | null>(null);
   const [confirmTrim, setConfirmTrim] = useState(false);
-  const [remoteNote, setRemoteNote] = useState<string | null>(null);
+  const [remoteNote, setRemoteNote] = useState<RemoteBoardOutcome | null>(null);
 
   useEffect(() => {
     const read: Promise<{ maxPerTopic: number; maxTotal: number }> = remote ? remote.read() : window.clubhouse.groupProject.getRetentionConfig(groupProjectId);
@@ -230,7 +269,7 @@ export function RetentionSettings({ groupProjectId, disabledReason = null, remot
         </span>
       )}
       {disabledReason && <span className="text-xs text-ctp-overlay1">{disabledReason}</span>}
-      {remoteNote && <span className="text-xs text-ctp-overlay1" data-testid="group-project-retention-remote-note">{remoteNote}</span>}
+      {remote && remoteNote && <RemoteBoardNote remote={remote} outcome={remoteNote} onChange={setRemoteNote} testId="group-project-retention-remote-note" />}
       <span className="flex-1" />
       <Button kind={confirmTrim ? 'danger-solid' : 'primary'} onClick={() => void handleSave()} disabled={saving || !!disabledReason}>
         {saving ? (confirmTrim ? 'Trimming…' : 'Saving…') : confirmTrim ? 'Remove and save' : 'Save'}
