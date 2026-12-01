@@ -29,7 +29,7 @@ const address = `builder@${OTHER}`;
 const project = { id: 'gp_net', name: 'Launch', description: '', instructions: '', createdAt: 't', metadata: {}, scope: { level: 'app', reach: 'network' } } as GroupProject;
 const write = { id: 'w1', groupProjectId: project.id, queuedAt: 't', author: { agentId: 'builder', label: 'builder' }, write: { op: 'post', sender: 'b', topic: 'work', body: 'x' } } as QueuedWrite;
 const check = (action: 'group_project.post' | 'group_project.lead' | 'group_project.admin', isMember = true) =>
-  remoteGroupProjectGrantGate({ project, machine: OTHER, write, address, isMember, action });
+  remoteGroupProjectGrantGate({ project, machine: OTHER, write, address, isMember, action, assertAuthorized: () => {} });
 
 beforeEach(() => { fx.grants.clear(); _resetGrantRequestsForTesting(); });
 
@@ -52,7 +52,7 @@ describe('remote group project writes against grants (#3363, #3360)', () => {
     await setGroupProjectRole(project.id, address, 'admin', 'allow');
     expect(await check('group_project.admin')).toBeUndefined();
     // On another group project the grant doesn't count.
-    expect(await remoteGroupProjectGrantGate({ project: { ...project, id: 'gp_other' }, machine: OTHER, write, address, isMember: true, action: 'group_project.admin' }))
+    expect(await remoteGroupProjectGrantGate({ project: { ...project, id: 'gp_other' }, machine: OTHER, write, address, isMember: true, assertAuthorized: () => {}, action: 'group_project.admin' }))
       .toEqual(expect.any(String));
   });
 
@@ -63,7 +63,13 @@ describe('remote group project writes against grants (#3363, #3360)', () => {
     if (!pending || typeof pending === 'string') throw new Error('not pending');
     expect(takeGrantRequest(pending.requestId, true)).not.toBeNull();
     finishGrantAnswer(pending.requestId);
-    expect(await remoteGroupProjectGrantGate({ project, machine: OTHER, write, address, isMember: true, action: 'group_project.admin', approvalRequestId: pending.requestId })).toBeUndefined();
-    expect(await remoteGroupProjectGrantGate({ project, machine: OTHER, write, address, isMember: true, action: 'group_project.admin', approvalRequestId: pending.requestId })).toContain('already used');
+    expect(await remoteGroupProjectGrantGate({ project, machine: OTHER, write, address, isMember: true, assertAuthorized: () => {}, action: 'group_project.admin', approvalRequestId: pending.requestId })).toBeUndefined();
+    expect(await remoteGroupProjectGrantGate({ project, machine: OTHER, write, address, isMember: true, assertAuthorized: () => {}, action: 'group_project.admin', approvalRequestId: pending.requestId })).toContain('already used');
   });
+});
+
+
+it('refuses a gate call without a current-authorization callback', async () => {
+  await setGroupProjectRole(project.id, address, 'admin', 'allow');
+  expect(await remoteGroupProjectGrantGate({ project, machine: OTHER, write, address, isMember: true, action: 'group_project.admin' })).toContain('current authorization');
 });

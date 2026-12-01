@@ -1,0 +1,50 @@
+(!) Your Vite config uses features that are unsupported by `configLoader: 'native'`, which is planned to become the default in a future major version of Vite:
+  - ESM syntax in a file loaded as CommonJS (vitest.config.ts:1:1). Use a `.mjs` extension or set `"type": "module"` in the closest package.json
+Set `VITE_CONFIG_NATIVE_IGNORE_WARNING=true` to suppress this warning.
+
+ RUN  v4.1.12 /Users/masonallen/source/Clubhouse/.clubhouse/agents/WorktreeGit4001
+
+ ❯ |main| src/main/services/annex-mobile-contract.test.ts (70 tests | 1 failed) 17884ms
+     × fixtures on disk match (npm run fixtures:annex-mobile to update) 45ms
+
+⎯⎯⎯⎯⎯⎯⎯ Failed Tests 1 ⎯⎯⎯⎯⎯⎯⎯
+
+ FAIL  |main| src/main/services/annex-mobile-contract.test.ts > Annex mobile contract fixtures > fixtures on disk match (npm run fixtures:annex-mobile to update)
+AssertionError: Annex mobile fixtures are out of date: run `npm run fixtures:annex-mobile` and commit the result: expected { stale: [ …(2) ], extra: [], …(1) } to deeply equal { stale: [], extra: [], …(1) }
+
+- Expected
++ Received
+
+  {
+    "extra": [],
+-   "firstDifference": {},
+-   "stale": [],
++   "firstDifference": {
++     "commands/_fields.json": {
++       "generated": "        \"orchestrator\",",
++       "line": 68,
++       "onDisk": "        \"orchestrator\"",
++     },
++     "create-options.json": {
++       "generated": "      \"quickSpawn\": {",
++       "line": 182,
++       "onDisk": "      \"suggestedName\": \"brave-otter\",",
++     },
++   },
++   "stale": [
++     "commands/_fields.json",
++     "create-options.json",
++   ],
+  }
+
+ ❯ src/main/services/annex-mobile-contract.test.ts:4406:147
+
+
+⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯[1/1]⎯
+
+
+ Test Files  1 failed (1)
+      Tests  1 failed | 69 passed (70)
+   Start at  23:28:17
+   Duration  19.66s (transform 1.33s, setup 5ms, import 1.66s, tests 17.88s, environment 0ms)
+

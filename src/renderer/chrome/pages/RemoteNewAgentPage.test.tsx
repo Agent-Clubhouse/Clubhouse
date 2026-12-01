@@ -1,5 +1,6 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { act, fireEvent, render, screen, waitFor } from '@testing-library/react';
+vi.mock('../../features/agents/chat/Composer', () => ({ Composer: () => null }));
 import { RemoteNewAgentPage } from './RemoteNewAgentPage';
 import { NewAgentPage } from './NewAgentPage';
 import { useChromeStore } from '../chromeStore';
@@ -104,6 +105,49 @@ describe('remote creation', () => {
     render(<NewAgentPage request={useChromeStore.getState().newAgent!} />);
     expect(screen.getByTestId('remote-new-agent-page')).toBeInTheDocument();
     expect(screen.getByRole('alert')).toHaveTextContent('No projects are available');
+    expect(window.clubhouse.annexClient.chatCommand).not.toHaveBeenCalled();
+  });
+});
+
+describe('PHONE11 selected-host quick choices', () => {
+  const supported = { ...options, version: 1, epoch: 'original-epoch', quickSpawn: { contractVersion: 2 }, defaults: { orchestrator: 'codex-cli', access: 'auto' },
+    orchestrators: [{ id: 'codex-cli', displayName: 'Codex', available: true, accessLevels: ['ask', 'auto', 'full_access'] }] };
+  const parentId = 'remote||sat||parent';
+  function parent() {
+    useRemoteProjectStore.setState({ remoteAgents: { [parentId]: { id: parentId, projectId, name: 'Parent', kind: 'durable', status: 'sleeping', color: 'blue', worktreePath: '/host/registered-worktree', orchestrator: 'codex-cli' } } });
+  }
+  it('omits explicit controls for an initially older host and sends the exact legacy quick shape', async () => {
+    setup('quick'); await ready();
+    expect(screen.queryByLabelText('Access')).not.toBeInTheDocument(); expect(screen.queryByLabelText('Runs in')).not.toBeInTheDocument();
+    fireEvent.change(screen.getByLabelText('Task'), { target: { value: 'Legacy task' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Start quick agent' }));
+    await waitFor(() => expect(window.clubhouse.annexClient.chatCommand).toHaveBeenCalledWith('sat', { type: 'agent.spawn', projectId: 'p', prompt: 'Legacy task' }));
+  });
+  it('sends explicit Access and a same-host registered parent with the reviewed epoch and no raw cwd', async () => {
+    parent(); window.clubhouse.annexClient.mobileRead = vi.fn().mockResolvedValue(supported);
+    setup('quick'); await ready();
+    fireEvent.change(screen.getByLabelText('Task'), { target: { value: 'Explicit task' } });
+    fireEvent.change(screen.getByLabelText('Runs in'), { target: { value: parentId } });
+    fireEvent.change(screen.getByLabelText('Access'), { target: { value: 'auto' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Start quick agent' }));
+    await waitFor(() => expect(window.clubhouse.annexClient.chatCommand).toHaveBeenCalledWith('sat', { type: 'agent.spawn', contractVersion: 2, epoch: 'original-epoch', projectId: 'p', prompt: 'Explicit task', access: 'auto', parentAgentId: 'parent' }));
+  });
+  it.each(['host', 'connection', 'parent', 'support'])('preserves reviewed intent and sends nothing when %s retires', async retirement => {
+    parent(); window.clubhouse.annexClient.mobileRead = vi.fn().mockResolvedValue(supported);
+    setup('quick'); await ready();
+    fireEvent.change(screen.getByLabelText('Task'), { target: { value: 'Keep explicit draft' } });
+    fireEvent.change(screen.getByLabelText('Runs in'), { target: { value: parentId } });
+    fireEvent.change(screen.getByLabelText('Access'), { target: { value: 'auto' } });
+    if (retirement === 'host') act(() => useUIStore.setState({ activeHostId: 'other-host' }));
+    if (retirement === 'connection') act(() => useAnnexClientStore.setState({ satellites: [{ id: 'sat', alias: 'Studio', state: 'disconnected', connectionGeneration: 2 }] } as never));
+    if (retirement === 'parent') act(() => useRemoteProjectStore.setState({ remoteAgents: {} }));
+    if (retirement === 'support') {
+      window.clubhouse.annexClient.mobileRead = vi.fn().mockResolvedValue(options);
+      fireEvent.click(screen.getByRole('button', { name: 'Reload host options' }));
+      await waitFor(() => expect(window.clubhouse.annexClient.mobileRead).toHaveBeenCalled());
+    }
+    expect(screen.getByRole('button', { name: 'Start quick agent' })).toBeDisabled();
+    expect(screen.getByLabelText('Task')).toHaveValue('Keep explicit draft');
     expect(window.clubhouse.annexClient.chatCommand).not.toHaveBeenCalled();
   });
 });

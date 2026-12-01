@@ -4,6 +4,8 @@ import * as fs from 'fs';
 import * as fsp from 'fs/promises';
 import { createSettingsStore } from './settings-store';
 import { pathExists } from './fs-utils';
+import { localSoundPackVersion, SoundPackImportStorage, withSoundPackWriter } from './sound-pack-import-storage';
+import { SoundPackNotPublishedError } from './sound-pack-import-model';
 import {
   SoundSettings,
   SoundPackInfo,
@@ -90,7 +92,7 @@ export const saveSettings = store.save;
 
 // ── Sound packs directory ─────────────────────────────────────────────
 
-function getSoundPacksDir(): string {
+export function getSoundPacksDir(): string {
   return path.join(app.getPath('home'), '.clubhouse', 'sounds');
 }
 
@@ -221,10 +223,13 @@ export async function importSoundPack(): Promise<SoundPackInfo | null> {
 
   const sourcePath = result.filePaths[0];
   const dirName = path.basename(sourcePath);
-  const targetDir = path.join(await ensureSoundPacksDir(), dirName);
+  const root = getSoundPacksDir(), targetDir = path.join(root, dirName);
+  const imports = new SoundPackImportStorage({ root });
+  await imports.assertIdle();
+  const reviewed = await localSoundPackVersion(targetDir);
 
   // Check if pack already exists
-  if (await pathExists(targetDir)) {
+  if (reviewed !== 'absent') {
     const overwrite = dialog.showMessageBoxSync({
       type: 'question',
       buttons: ['Replace', 'Cancel'],
@@ -233,77 +238,87 @@ export async function importSoundPack(): Promise<SoundPackInfo | null> {
       message: `A sound pack named "${dirName}" already exists. Replace it?`,
     });
     if (overwrite !== 0) return null;
-    await fsp.rm(targetDir, { recursive: true, force: true });
   }
 
-  // Copy directory
-  fs.cpSync(sourcePath, targetDir, { recursive: true });
+  // Native selection and Replace confirmation are outside the writer lock.
+  const imported = await withSoundPackWriter<SoundPackInfo | null>(root, async () => {
+    await imports.assertIdle();
+    if (await localSoundPackVersion(targetDir) !== reviewed) throw new SoundPackNotPublishedError('sound_pack_target_changed');
+    await ensureSoundPacksDir();
+    if (reviewed !== 'absent') await fsp.rm(targetDir, { recursive: true, force: true });
+    // Copy directory
+    fs.cpSync(sourcePath, targetDir, { recursive: true });
 
-  // Validate it has sounds
-  const sounds = await discoverSoundsInPack(targetDir);
-  if (Object.keys(sounds).length === 0) {
-    await fsp.rm(targetDir, { recursive: true, force: true });
-    dialog.showMessageBoxSync({
-      type: 'warning',
-      title: 'No Sound Files Found',
-      message: 'The selected folder does not contain any recognized sound files.\nExpected files like: agent-done.mp3, error.wav, permission.ogg, notification.mp3',
-    });
-    return null;
-  }
+    // Validate it has sounds
+    const sounds = await discoverSoundsInPack(targetDir);
+    if (Object.keys(sounds).length === 0) {
+      await fsp.rm(targetDir, { recursive: true, force: true });
+      return null;
+    }
 
-  const manifest = await readPackManifest(targetDir);
-  return {
-    id: dirName,
-    name: manifest.name || dirName,
-    description: manifest.description,
-    author: manifest.author,
-    sounds,
-    source: 'user',
-  };
+    const manifest = await readPackManifest(targetDir);
+    return {
+      id: dirName,
+      name: manifest.name || dirName,
+      description: manifest.description,
+      author: manifest.author,
+      sounds,
+      source: 'user',
+    };
+  });
+  if (!imported) dialog.showMessageBoxSync({
+    type: 'warning',
+    title: 'No Sound Files Found',
+    message: 'The selected folder does not contain any recognized sound files.\nExpected files like: agent-done.mp3, error.wav, permission.ogg, notification.mp3',
+  });
+  return imported;
 }
 
 export async function deleteSoundPack(packId: string): Promise<boolean> {
   // Don't allow deleting plugin packs through this method
   if (packId.startsWith('plugin:')) return false;
 
-  const packDir = path.join(getSoundPacksDir(), packId);
-  if (!await pathExists(packDir)) return false;
+  return withSoundPackWriter(getSoundPacksDir(), async () => {
+    await new SoundPackImportStorage({ root: getSoundPacksDir() }).assertIdle();
+    const packDir = path.join(getSoundPacksDir(), packId);
+    if (!await pathExists(packDir)) return false;
 
-  await fsp.rm(packDir, { recursive: true, force: true });
+    await fsp.rm(packDir, { recursive: true, force: true });
 
-  // Remove this pack from any slot assignments
-  const settings = getSettings();
-  let changed = false;
-  const slots = { ...settings.slotAssignments };
-  for (const [event, assignment] of Object.entries(slots)) {
-    if (assignment?.packId === packId) {
-      delete slots[event as SoundEvent];
-      changed = true;
-    }
-  }
-
-  // Also clean up project overrides
-  const overrides = settings.projectOverrides ? { ...settings.projectOverrides } : undefined;
-  if (overrides) {
-    for (const [pid, override] of Object.entries(overrides)) {
-      if (override.slotAssignments) {
-        const pSlots = { ...override.slotAssignments };
-        for (const [event, assignment] of Object.entries(pSlots)) {
-          if (assignment?.packId === packId) {
-            delete pSlots[event as SoundEvent];
-            changed = true;
-          }
-        }
-        overrides[pid] = { ...override, slotAssignments: pSlots };
+    // Remove this pack from any slot assignments
+    const settings = getSettings();
+    let changed = false;
+    const slots = { ...settings.slotAssignments };
+    for (const [event, assignment] of Object.entries(slots)) {
+      if (assignment?.packId === packId) {
+        delete slots[event as SoundEvent];
+        changed = true;
       }
     }
-  }
 
-  if (changed) {
-    await saveSettings({ ...settings, slotAssignments: slots, projectOverrides: overrides });
-  }
+    // Also clean up project overrides
+    const overrides = settings.projectOverrides ? { ...settings.projectOverrides } : undefined;
+    if (overrides) {
+      for (const [pid, override] of Object.entries(overrides)) {
+        if (override.slotAssignments) {
+          const pSlots = { ...override.slotAssignments };
+          for (const [event, assignment] of Object.entries(pSlots)) {
+            if (assignment?.packId === packId) {
+              delete pSlots[event as SoundEvent];
+              changed = true;
+            }
+          }
+          overrides[pid] = { ...override, slotAssignments: pSlots };
+        }
+      }
+    }
 
-  return true;
+    if (changed) {
+      await saveSettings({ ...settings, slotAssignments: slots, projectOverrides: overrides });
+    }
+
+    return true;
+  });
 }
 
 /**
