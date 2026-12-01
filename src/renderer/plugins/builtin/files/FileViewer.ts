@@ -183,7 +183,7 @@ function FileMenuButton({ items }: { items: MenuEntry[] }) {
 export function FileViewer({ api: rawApi }: { api: PluginAPI }) {
   // New chrome: files and saved tabs follow the sidebar selection (spec §4.5).
   const { api, key: scopeKey, root: scopeRoot } = useFilesScope(rawApi);
-  const checkoutRoot = api.context.projectPath || '';
+  const checkoutRoot = `${isRemoteProjectId(api.context.projectId || '') ? `${api.context.projectId}\u0000` : ''}${api.context.projectPath || ''}`;
   const keyOf = useCallback((relativePath: string) => fileKey(checkoutRoot, relativePath), [checkoutRoot]);
   const [activeTab, setActiveTab] = useState<Tab | undefined>(fileState.getActiveTab());
   const [loadedFile, setLoadedFile] = useState<LoadedFile | null>(null);
@@ -764,6 +764,9 @@ export function FileViewer({ api: rawApi }: { api: PluginAPI }) {
     className: 'flex flex-col h-full bg-ctp-base relative',
   },
     React.createElement(TabBar, { api, onCloseTab: handleCloseTab, onRevealInTree: handleRevealInTree, trailing }),
+    isRemoteProjectId(api.context.projectId || '')
+      ? React.createElement('div', { className: 'px-3 py-1 text-xs text-ctp-subtext0', role: 'note' }, 'Remote saves support up to 512 KiB. Larger drafts stay in the editor for copying or reducing.')
+      : null,
     body,
     // Unsaved changes dialog
     unsavedDialog

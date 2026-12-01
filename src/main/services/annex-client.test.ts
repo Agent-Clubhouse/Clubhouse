@@ -413,6 +413,64 @@ describe('annex-client', () => {
       vi.mocked(annexControl.subscribe).mockRestore();
     });
 
+    it.each([false, true])('REST-20 enforces an absolute deadline with dispatch boundary truth (POST started=%s)', async (started) => {
+      vi.useFakeTimers();
+      try {
+        vi.mocked(annexControl.request).mockImplementation((_host, input, options) => {
+          if (started && input.method === 'GET') return Promise.resolve({ status: 200, headers: {}, body: Buffer.from(JSON.stringify({ version: 1, epoch: '00000000-0000-4000-8000-000000000099' })) });
+          return new Promise((_resolve, reject) => {
+            const fail = () => reject(new annexControl.ControlRequestError('cancelled', input.method === 'POST', 'held-original'));
+            options?.signal?.addEventListener('abort', fail, { once: true });
+          });
+        });
+        const result = annexClient.requestDeleteDurable(fingerprint, `deadline-${started}`, 'agent', 'force');
+        await vi.advanceTimersByTimeAsync(10_001);
+        expect(await result).toMatchObject({ operationReceipt: { state: started ? 'unknown' : 'not-sent' } });
+        expect(vi.mocked(annexControl.request).mock.calls.filter(c => c[1].method === 'POST')).toHaveLength(started ? 1 : 0);
+        expect(https.request).not.toHaveBeenCalled();
+      } finally { vi.useRealTimers(); }
+    });
+
+    it('REST-20 preserves a scoped, proven predispatch refusal without lookup or resubmission', async () => {
+      const epochId = '00000000-0000-4000-8000-000000000099';
+      vi.mocked(annexControl.request).mockImplementation(async (_host, input) => {
+        if (input.method === 'GET') return { status: 200, headers: {}, body: Buffer.from(JSON.stringify({ version: 1, epoch: epochId })) };
+        const body = JSON.parse(input.body as string);
+        const intentHash = (await import('./operation-receipts')).operationIntentHash(input.path, body);
+        return { status: 409, headers: { 'x-clubhouse-operation-refusal': JSON.stringify({ ...body._operationReceipt, intentHash, notDispatched: true }) }, body: Buffer.from(JSON.stringify({ error: 'operation_epoch_mismatch' })) };
+      });
+      await expect(annexClient.requestDeleteDurable(fingerprint, 'refusal-project', 'agent', 'force')).rejects.toThrow('HTTP 409');
+      expect(vi.mocked(annexControl.request).mock.calls.map(c => c[1].method)).toEqual(['GET', 'POST']);
+    });
+
+    it('REST-20 final Git POST preserves the selected target and queries only its original receipt after timeout', async () => {
+      const epochId = '00000000-0000-4000-8000-000000000099';
+      let claim!: { version: 1; epoch: string; intentId: string };
+      let hash!: string;
+      vi.mocked(annexControl.request).mockImplementation(async (_host, input) => {
+        if (input.path === '/api/v1/operations/capabilities') return { status: 200, headers: {}, body: Buffer.from(JSON.stringify({ version: 1, epoch: epochId })) };
+        if (input.method === 'POST') {
+          const body = JSON.parse(input.body as string);
+          claim = body._operationReceipt;
+          hash = (await import('./operation-receipts')).operationIntentHash(input.path, body);
+          throw new annexControl.ControlRequestError('timeout', true, 'original-write');
+        }
+        expect(input.path).toBe(`/api/v1/operations/receipt?${new URLSearchParams({ epoch: epochId, intentId: claim.intentId, intentHash: hash })}`);
+        return { status: 200, headers: {}, body: Buffer.from(JSON.stringify({ ...claim, intentHash: hash, state: 'completed', response: { status: 200, body: { ok: true, message: 'Staged' } } })) };
+      });
+      const params = { operation: 'stage', path: 'same.txt', agentId: 'selected', expectedWorktreePath: '/selected', message: 'message', branch: 'branch', isUntracked: true, url: 'https://github.com/example/project/pull/1' };
+      const pending = await annexClient.requestGitOperation(fingerprint, 'project /', params) as import('../../shared/operation-receipt').OperationOutcome;
+      expect(pending.operationReceipt).toMatchObject({ host: fingerprint, state: 'unknown' });
+      const post = vi.mocked(annexControl.request).mock.calls.find(c => c[1].method === 'POST')!;
+      expect(post[1].path).toBe('/api/v1/projects/project%20%2F/git/stage');
+      const { operation: _operation, ...body } = params;
+      expect(JSON.parse(post[1].body as string)).toEqual({ ...body, _operationReceipt: claim });
+      expect(post[2]).toMatchObject({ timeoutMs: 10_000, maxResponseBytes: 128 * 1024 });
+      expect(await annexClient.requestOperationReceipt(fingerprint, pending.operationReceipt.id)).toEqual({ ok: true, message: 'Staged' });
+      expect(vi.mocked(annexControl.request).mock.calls.map(c => c[1].method)).toEqual(['GET', 'POST', 'GET']);
+      expect(https.request).not.toHaveBeenCalled();
+    });
+
     it.each([
       ['tree', () => annexClient.requestFileTree(fingerprint, 'p /'), '/api/v1/projects/p%20%2F/files/tree'],
       ['digest', () => annexClient.requestBulletinDigest(fingerprint, 'g'), '/api/v1/group-projects/g/bulletin/digest'],
@@ -465,6 +523,13 @@ describe('annex-client', () => {
       expect(vi.mocked(annexControl.request).mock.calls.filter(c => c[1].method === 'PATCH')).toHaveLength(1);
       expect(https.request).not.toHaveBeenCalled();
     });
+
+    it('rejects malformed file tree JSON without reporting an empty tree', async () => {
+      vi.mocked(annexControl.request).mockResolvedValueOnce({ status: 200, headers: {}, body: Buffer.from('invalid json') });
+      await expect(annexClient.requestFileTree(fingerprint, 'p')).rejects.toThrow(SyntaxError);
+      expect(annexControl.request).toHaveBeenCalledTimes(1);
+    });
+
     it('#4005 reads app settings only from the selected paired computer', async () => {
       const view = { version: 1, revision: 'a'.repeat(64), richChatContent: { stored: false, effective: false, source: 'saved' }, startup: { safeMode: true } };
       vi.mocked(annexControl.request).mockResolvedValueOnce({ status: 200, headers: {}, body: Buffer.from(JSON.stringify(view)) });
@@ -493,12 +558,65 @@ describe('annex-client', () => {
     });
 
     it('preserves UTF-8 file bytes and the completed reverse 404 disposition', async () => {
-      vi.mocked(annexControl.request).mockResolvedValueOnce({ status: 200, headers: {}, body: Buffer.from('file é\n') });
-      await expect(annexClient.requestFileRead(fingerprint, 'p', 'f /')).resolves.toBe('file é\n');
-      vi.mocked(annexControl.request).mockResolvedValueOnce({ status: 404, headers: {}, body: Buffer.from('not found') });
-      await expect(annexClient.requestFileRead(fingerprint, 'p', 'f')).rejects.toThrow('File not found');
+      vi.mocked(annexControl.request).mockResolvedValueOnce({ status: 200, headers: { 'content-type': 'text/plain; charset=utf-8' }, body: Buffer.from('file é\n') });
+      await expect(annexClient.requestFileRead(fingerprint, 'p /', 'f /')).resolves.toBe('file é\n');
+      expect(annexControl.request).toHaveBeenLastCalledWith(fingerprint,
+        expect.objectContaining({ method: 'GET', path: '/api/v1/projects/p%20%2F/files/read?path=f%20%2F' }),
+        expect.objectContaining({ maxResponseBytes: 64 * 1024 * 1024, timeoutMs: 10_000, signal: expect.any(AbortSignal) }));
+      vi.mocked(annexControl.request).mockResolvedValueOnce({ status: 404, headers: {}, body: Buffer.from('{"error":"ENOENT"}') });
+      await expect(annexClient.requestFileRead(fingerprint, 'p', 'f')).rejects.toThrow('ENOENT');
       expect(annexControl.request).toHaveBeenCalledTimes(2);
       expect(https.get).not.toHaveBeenCalled();
+    });
+
+    it.each([
+      [404, '{"error":"file_not_found"}', 'file_not_found'],
+      [403, '{"error":"path_traversal"}', 'path_traversal'],
+      [500, '{"error":"read_failed"}', 'read_failed'],
+      [403, 'legacy non-JSON refusal', 'HTTP 403'],
+    ] as const)('rejects legacy file-read %i without falling back to a new operation route', async (status, body, message) => {
+      vi.mocked(annexControl.request).mockResolvedValueOnce({ status, headers: {}, body: Buffer.from(body) });
+      await expect(annexClient.requestFileRead(fingerprint, 'p', 'f')).rejects.toThrow(message);
+      expect(annexControl.request).toHaveBeenCalledExactlyOnceWith(fingerprint,
+        expect.objectContaining({ method: 'GET', path: '/api/v1/projects/p/files/read?path=f' }), expect.any(Object));
+      expect(https.request).not.toHaveBeenCalled();
+    });
+
+    it('keeps versioned chunk reads on the explicit operation contract', async () => {
+      const chunk = { data: Buffer.from('file é\n').toString('base64'), offset: 0, length: 8, total: 8, eof: true, version: 'v1', session: 's1' };
+      vi.mocked(annexControl.request).mockResolvedValueOnce({ status: 200, headers: {}, body: Buffer.from(JSON.stringify(chunk)) });
+      await expect(annexClient.requestFileOperation(fingerprint, 'p', { op: 'read', path: 'f', offset: 0, root: '/host/worktree', agentId: 'a' })).resolves.toEqual(chunk);
+      expect(annexControl.request).toHaveBeenCalledExactlyOnceWith(fingerprint,
+        expect.objectContaining({ method: 'POST', path: '/api/v1/projects/p/files/operation',
+          body: JSON.stringify({ op: 'read', path: 'f', offset: 0, root: '/host/worktree', agentId: 'a' }) }), expect.any(Object));
+    });
+
+    it.each(['pin', 'pending', 'link'] as const)('discards a late legacy file body after %s changes without another route attempt', async (change) => {
+      vi.mocked(annexPeers.trustOf).mockImplementation((p) => ({
+        fingerprint: p.fingerprint, publicKey: p.publicKey, role: p.role,
+        tlsCertificateFingerprint: p.tlsCertificateFingerprint, tlsCertificatePem: p.tlsCertificatePem,
+        pairingId: p.pairingId, pairedAt: p.pairedAt, networkPending: p.networkPending,
+      }));
+      vi.mocked(annexControl.request).mockImplementationOnce(async () => {
+        if (change === 'pin') peer.tlsCertificateFingerprint = 'replaced-pin';
+        if (change === 'pending') peer.networkPending = true;
+        if (change === 'link') epoch++;
+        return { status: 200, headers: {}, body: Buffer.from('PRIVATE_LATE_FILE') };
+      });
+      await expect(annexClient.requestFileRead(fingerprint, 'p', 'f')).rejects.toMatchObject({
+        code: change === 'link' ? 'transport_unavailable' : 'authorization_revoked',
+      });
+      expect(annexControl.request).toHaveBeenCalledOnce();
+      expect(https.request).not.toHaveBeenCalled();
+      expect(https.get).not.toHaveBeenCalled();
+    });
+
+    it('routes a file mutation to the selected host exactly once and preserves old-host refusal', async () => {
+      vi.mocked(annexControl.request).mockResolvedValueOnce({ status: 200, headers: {}, body: Buffer.from('null') });
+      await expect(annexClient.requestFileOperation(fingerprint, 'p', { op: 'write', path: 'f', content: 'x', agentId: 'a' })).resolves.toBeNull();
+      expect(annexControl.request).toHaveBeenCalledExactlyOnceWith(fingerprint, expect.objectContaining({ method: 'POST', path: '/api/v1/projects/p/files/operation' }), expect.objectContaining({ maxResponseBytes: 4194304 }));
+      vi.mocked(annexControl.request).mockResolvedValueOnce({ status: 404, headers: {}, body: Buffer.from('{"error":"not_found"}') });
+      await expect(annexClient.requestFileOperation(fingerprint, 'p', { op: 'stat', path: 'f' })).rejects.toThrow('not_supported');
     });
 
     it('sends the reviewed marketplace intent once over the pinned reverse route and queries its status separately', async () => {
@@ -3196,49 +3314,10 @@ describe('annex-client', () => {
       });
     }
 
-    function mockHttpsGetMalformedJson() {
-      vi.mocked(https.get).mockImplementation((_url: any, _opts: any, cb: any) => {
-        const res = {
-          statusCode: 200,
-          resume: vi.fn(),
-          on: vi.fn().mockImplementation((event: string, handler: any) => {
-            if (event === 'data') handler(Buffer.from('not json!!!'));
-            if (event === 'end') handler();
-            return res;
-          }),
-        };
-        cb(res);
-        const req = { on: vi.fn().mockReturnThis(), setTimeout: vi.fn(), destroy: vi.fn() };
-        return req as any;
-      });
-    }
-
-    it('requestFileTree logs warn on network error', async () => {
+    it('requestFileTree exposes failures instead of empty success', async () => {
       await connectSatellite();
-      const { appLog } = await import('./log-service');
-      vi.mocked(appLog).mockClear();
-      mockHttpsGetNetworkError();
-
-      await annexClient.requestFileTree(FINGERPRINT, 'proj-1');
-
-      expect(appLog).toHaveBeenCalledWith(
-        'core:annex-client', 'warn', 'File tree request failed',
-        expect.objectContaining({ meta: expect.objectContaining({ fingerprint: FINGERPRINT }) }),
-      );
-    });
-
-    it('requestFileTree logs warn on JSON parse failure', async () => {
-      await connectSatellite();
-      const { appLog } = await import('./log-service');
-      vi.mocked(appLog).mockClear();
-      mockHttpsGetMalformedJson();
-
-      await annexClient.requestFileTree(FINGERPRINT, 'proj-1');
-
-      expect(appLog).toHaveBeenCalledWith(
-        'core:annex-client', 'warn', 'File tree response JSON parse failed',
-        expect.objectContaining({ meta: expect.objectContaining({ fingerprint: FINGERPRINT }) }),
-      );
+      vi.mocked(https.request).mockImplementationOnce(() => { throw new Error('fixture network failure'); });
+      await expect(annexClient.requestFileTree(FINGERPRINT, 'proj-1')).rejects.toThrow('fixture network failure');
     });
 
     it('requestBulletinDigest logs warn on network error', async () => {
@@ -4437,7 +4516,7 @@ describe('annex-client', () => {
       expect(source).not.toMatch(/createTlsClientOptions/);
       const isComment = (index: number) => /^\s*(\*|\/\/)/.test(source.slice(source.lastIndexOf('\n', index) + 1, index));
       const calls = [...source.matchAll(/(https\.(get|request)|new WebSocket)\(/g)].filter((m) => !isComment(m.index!));
-      expect(calls.length).toBeGreaterThanOrEqual(9);
+      expect(calls.length).toBeGreaterThanOrEqual(8);
       for (const call of calls) {
         expect(source.slice(Math.max(0, call.index! - 700), call.index! + 200)).toContain('...tlsOptions');
       }
@@ -6009,6 +6088,19 @@ describe('annex-client', () => {
       const count = requests.length;
       expect(await annexClient.requestAgentChanges(FP, 'a1', { scope: 'branch', path: '/private' })).toEqual({ status: 'error' });
       expect(requests).toHaveLength(count);
+    });
+
+    it.each([404, 405])('represents older project-management routes (%s) without retrying', async status => {
+      answers.push({ status, body: {} });
+      expect(await annexClient.requestProjectManagement(FP, 'settings', { projectId: 'p' })).toMatchObject({ status: 'unavailable', message: expect.stringMatching(/older version/) });
+      expect(requests).toHaveLength(1);
+      expect(requests[0].url).toMatch(/\/mobile\/projects\/p\/settings$/);
+    });
+    it('preserves the receiving host project approval status without turning it into completion', async () => {
+      const result = { status: 'needs_approval', computer: 'Studio', requestId: 'review' };
+      answers.push({ status: 202, body: result });
+      expect(await annexClient.requestProjectManagement(FP, 'add', { path: '/typed/on/host', operationId: 'chosen' })).toEqual(result);
+      expect(requests[0]).toMatchObject({ method: 'POST', body: { path: '/typed/on/host', operationId: 'chosen' } });
     });
 
     it.each([404, 405])('represents an older Settings host (%s) without retries or local fallback', async (status) => {
