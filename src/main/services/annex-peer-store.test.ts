@@ -34,6 +34,24 @@ afterEach(() => {
 const writesTo = (spy: { mock: { calls: readonly (readonly unknown[])[] } }, target: string) => spy.mock.calls.filter((call) => call[1] === target).length;
 
 describe('atomic Annex pairing trust', () => {
+  it.each([false, true])('flushes observations on a legacy peer without changing retained fields (case duplicate: %s)', (duplicate) => {
+    const legacy = { fingerprint: 'legacy', alias: '  Retained name  ', role: 'member', pairingId: 'legacy-pair', retained: { value: ' original ' } };
+    const original = [legacy, ...(duplicate ? [{ ...legacy, fingerprint: 'LEGACY' }] : [])];
+    fs.writeFileSync(file, JSON.stringify(original), { mode: 0o600 });
+    peers.noteReached('legacy', '192.168.1.28', 7432, 'discovered');
+    const observed = { ...legacy, knownHosts: ['192.168.1.28'], hostPorts: { '192.168.1.28': 7432 }, mainPort: 7432,
+      sharedEndpoints: { '192.168.1.28': 7432 }, lastSeen: '2026-12-01T00:00:00.000Z' };
+    expect(peers.getPeer('legacy')).toEqual(observed);
+    expect(JSON.parse(fs.readFileSync(file, 'utf8'))).toEqual(original);
+    expect(annexPeerStore().flush()).toBe(true);
+    const saved = fs.readFileSync(file);
+    expect(JSON.parse(saved.toString())).toEqual([observed, ...original.slice(1)]);
+    expect(peekPeerStoreProblem()).toBeUndefined();
+    expect(() => peers.addPeer({ ...observed, role: 'controller' } as unknown as AnnexPeer)).toThrow(/invalid/);
+    expect(fs.readFileSync(file)).toEqual(saved);
+    expect(peekPeerStoreProblem()?.code).toBe('write-failed');
+  });
+
   it('pairs a new device and flushes observations without migrating an unchanged legacy row', () => {
     const legacy = { fingerprint: 'legacy', alias: '  Original name  ', role: 'member',
       knownHosts: ['legacy.local'], mainPort: 7432, typedHost: 'legacy.local:7432', retained: { value: ' original ' } };

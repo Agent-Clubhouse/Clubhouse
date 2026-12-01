@@ -61,11 +61,18 @@ export function isStrictPeerSnapshotRow(row: AnnexPeer): boolean {
   try { parseTrustedPeers(JSON.stringify([row])); return true; } catch { return false; }
 }
 
+const OBSERVATION_FIELDS = new Set(['lastSeen', 'knownHosts', 'hostPorts', 'mainPort', 'sharedEndpoints']);
+// Compare every other field, including unknown retained fields. Observations
+// cannot bless a new row or hide any identity, authority or user-setting change.
+const retainedRowKey = (row: AnnexPeer) => JSON.stringify(Object.fromEntries(
+  Object.entries(row).filter(([key]) => !OBSERVATION_FIELDS.has(key)),
+));
+
 function validateProposedPeers(raw: string, committed: string | undefined): void {
   const rows = parseMainPeers(raw);
   const retained = new Map<string, number>();
   for (const row of committed ? parseMainPeers(committed) : []) {
-    const key = JSON.stringify(row);
+    const key = retainedRowKey(row);
     retained.set(key, (retained.get(key) ?? 0) + 1);
   }
   const identities = new Map<string, number>();
@@ -75,10 +82,10 @@ function validateProposedPeers(raw: string, committed: string | undefined): void
     identities.set(key, (identities.get(key) ?? 0) + 1);
   }
   for (const row of rows) {
-    const bytes = JSON.stringify(row);
-    const remaining = retained.get(bytes) ?? 0;
-    if (remaining > 0) { retained.set(bytes, remaining - 1); continue; }
-    // An unchanged legacy row is retained, never blessed as a newly valid row.
+    const key = retainedRowKey(row);
+    const remaining = retained.get(key) ?? 0;
+    if (remaining > 0) { retained.set(key, remaining - 1); continue; }
+    // A legacy row with only observation updates is retained, never blessed as a newly valid row.
     // New/changed rows must validate, and cannot collide with any retained row.
     parseTrustedPeers(JSON.stringify([row]));
     if ((identities.get(row.fingerprint.toLowerCase()) ?? 0) > 1) throw new Error('annex_peer_snapshot_invalid');
