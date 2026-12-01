@@ -4,16 +4,57 @@ import type { Agent } from '../../../../shared/types';
 import type { RemoteAgentDetails, RemoteDetailsCard } from '../../../../shared/remote-agent-details';
 import { useAnnexClientStore } from '../../../stores/annexClientStore';
 import { RemoteConnectionsCard } from './RemoteConnectionsCard';
+import { clearRelationshipControlSessionsForTesting } from './RemoteRelationshipControls';
 const agent = { id: 'remote||sat||a1', projectId: 'remote||sat||p1', name: 'Remote', kind: 'durable', status: 'running' } as Agent;
 const card: RemoteDetailsCard = { id: 'connections', title: 'Connections', state: 'ok', summary: 'Overview records', rows: [{ label: 'Overview', value: 'Selected host records' }], notes: [], omitted: 0, observedAt: 1 };
 const details = { agentId: 'a1', connectionPages: 1, readAt: 1, cards: [card] } as RemoteAgentDetails;
 const request = vi.fn();
+const relationships = { relationshipView: vi.fn(), relationshipAdmit: vi.fn(), relationshipSubmit: vi.fn(), relationshipStatus: vi.fn() };
+const relationshipView = (selection = { projectId: 'p1', agentId: 'a1' }) => ({ version: 1, epoch: 'epoch', revision: 'revision', readToken: 'signed-original-read',
+  selection, agentName: 'Selected agent', directions: [], candidates: [{ id: 'b1', name: 'Other host agent', projectId: selection.projectId }], complete: true, unreadable: [] });
 const show = (extra = {}) => render(<RemoteConnectionsCard agent={agent} details={details} status="ok" freshnessKey="run1" dispatcher={false} open onToggle={() => {}} {...extra} />);
 beforeEach(() => {
   request.mockReset();
+  clearRelationshipControlSessionsForTesting();
+  Object.values(relationships).forEach(mock => mock.mockReset());
+  relationships.relationshipView.mockImplementation(async (_host, selection) => relationshipView(selection));
   useAnnexClientStore.setState({ satellites: [{ id: 'sat', state: 'connected', snapshot: {} }] as never });
-  Object.assign(window.clubhouse.annexClient, { agentDetails: request });
+  Object.assign(window.clubhouse.annexClient, { agentDetails: request, ...relationships });
   request.mockImplementation(async (_host, _id, query) => ({ status: 'ok', value: { ...details, cards: [{ ...card, summary: 'Selected source page', rows: [{ label: query.offset ? 'Final helper' : 'First helper', value: 'Scoped source' }], connectionPage: { source: query.source, offset: query.offset ?? 0, projectOffset: query.projectOffset ?? 0, known: 9, complete: false, next: query.offset ? null : { offset: 8, projectOffset: 0 } } }] } }));
+});
+it('opens the real selected-host connection controls only after a human click and sends a reviewed new intent', async () => {
+  relationships.relationshipAdmit.mockResolvedValue({ version: 1, epoch: 'epoch', id: 'new-human-intent', expiresAt: 1234, token: 'admitted' });
+  relationships.relationshipSubmit.mockResolvedValue({ state: 'completed', changed: true });
+  show(); expect(relationships.relationshipView).not.toHaveBeenCalled();
+  fireEvent.click(screen.getByRole('button', { name: 'Manage host connections' }));
+  await screen.findByRole('option', { name: 'Other host agent' });
+  expect(relationships.relationshipView).toHaveBeenCalledExactlyOnceWith('sat', { projectId: 'p1', agentId: 'a1' });
+  expect(relationships.relationshipSubmit).not.toHaveBeenCalled();
+  fireEvent.change(screen.getByLabelText('Connection target'), { target: { value: 'b1' } });
+  fireEvent.click(screen.getByRole('button', { name: 'Connect agents' }));
+  await waitFor(() => expect(relationships.relationshipSubmit).toHaveBeenCalledTimes(1));
+  expect(relationships.relationshipAdmit).toHaveBeenCalledWith('sat', { projectId: 'p1', agentId: 'a1' }, 'signed-original-read', expect.objectContaining({ kind: 'connect', targetId: 'b1', twoWay: true }));
+  expect(relationships.relationshipSubmit).toHaveBeenCalledWith('sat', expect.objectContaining({ id: 'new-human-intent' }));
+});
+it('shows the selected old host update requirement without submitting or querying local relationships', async () => {
+  relationships.relationshipView.mockRejectedValue(new Error('relationships_not_supported'));
+  useAnnexClientStore.setState({ satellites: [{ id: 'sat', alias: 'Laptop', state: 'connected', snapshot: {} }] as never });
+  show(); fireEvent.click(screen.getByRole('button', { name: 'Manage host connections' }));
+  await screen.findByText('Update Laptop to manage its connections.');
+  expect(relationships.relationshipAdmit).not.toHaveBeenCalled(); expect(relationships.relationshipSubmit).not.toHaveBeenCalled();
+});
+it('keeps same-name remote selections separate and withholds the first host late relationship view', async () => {
+  let finish!: (value: unknown) => void;
+  relationships.relationshipView.mockImplementationOnce(() => new Promise(resolve => { finish = resolve; }));
+  const view = show(); fireEvent.click(screen.getByRole('button', { name: 'Manage host connections' }));
+  await waitFor(() => expect(relationships.relationshipView).toHaveBeenCalledTimes(1));
+  act(() => useAnnexClientStore.setState({ satellites: [{ id: 'other', state: 'connected', snapshot: {} }] as never }));
+  const other = { ...agent, id: 'remote||other||a1', projectId: 'remote||other||p1' };
+  view.rerender(<RemoteConnectionsCard agent={other} details={details} status="ok" freshnessKey="other-run" dispatcher={false} open onToggle={() => {}} />);
+  await waitFor(() => expect(relationships.relationshipView).toHaveBeenLastCalledWith('other', { projectId: 'p1', agentId: 'a1' }));
+  await act(async () => finish({ ...relationshipView(), candidates: [{ id: 'private', name: 'PRIVATE_OLD_HOST', projectId: 'p1' }] }));
+  expect(screen.queryByText('PRIVATE_OLD_HOST')).not.toBeInTheDocument();
+  expect(relationships.relationshipAdmit).not.toHaveBeenCalled(); expect(relationships.relationshipSubmit).not.toHaveBeenCalled();
 });
 it('shows the existing overview without probing, then reads and replaces bounded selected-source pages', async () => {
   show(); expect(screen.getByText('Selected host records')).toBeInTheDocument(); expect(request).not.toHaveBeenCalled();
