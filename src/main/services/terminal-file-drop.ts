@@ -57,10 +57,20 @@ export class TerminalFileDrops {
       if (r.preparing || r.cleanupAt > this.now()) continue;
       await this.serial(r, async () => {
         if (this.records.get(r.operation) !== r || r.cleanupAt > this.now()) return;
-        await r.stage?.remove(); r.unsubscribe?.(); this.records.delete(r.operation); this.reserved -= r.bytes;
+        await this.removeStage(r);
+        if (r.state === 'refused' && r.receiptExpires > this.now()) r.cleanupAt = r.receiptExpires;
+        else this.records.delete(r.operation);
       });
     }
     this.schedule();
+  }
+  /** Called under the record's serial queue; a refused receipt retains no file bytes or live target subscription. */
+  private async removeStage(r: RecordState) {
+    await r.stage?.remove(); r.stage = undefined;
+    r.unsubscribe?.(); r.unsubscribe = undefined; this.reserved -= r.bytes; r.bytes = 0;
+  }
+  private async cleanRefused(r: RecordState) {
+    await this.removeStage(r); r.cleanupAt = r.receiptExpires;
   }
   private async serial<T>(r: RecordState, action: () => Promise<T>): Promise<T> {
     const previous = r.tail; let release!: () => void;
@@ -94,10 +104,11 @@ export class TerminalFileDrops {
     try {
       r.unsubscribe = target.onRetired(() => this.retire(r));
       r.stage = await this.store.create(r.operation, manifest); target.current();
-      if (r.expires <= this.now()) return refuse('terminal_drop_upload_expired');
+      if (r.state !== 'receiving' || r.expires <= this.now()) return refuse('terminal_drop_upload_expired');
       return { version: 1, operation: r.operation, admission: r.token };
     } catch (error) {
-      r.state = 'refused'; r.error = 'terminal_drop_not_inserted'; r.cleanupAt = this.now();
+      this.retire(r);
+      await this.cleanRefused(r);
       throw error;
     } finally { r.preparing = false; this.schedule(); }
   }
@@ -116,26 +127,46 @@ export class TerminalFileDrops {
   async commit(owner: string, admission: TerminalDropAdmission, requestCurrent: () => void): Promise<TerminalDropReceipt> {
     const r = this.lookup(owner, admission.operation, admission.admission);
     return this.serial(r, async () => {
-      requestCurrent();
-      if (r.state !== 'receiving') return this.receipt(r);
-      this.current(r, requestCurrent); // No second terminal insertion, including uncertain outcomes.
+      if (r.state === 'refused') { await this.cleanRefused(r); this.schedule(); return this.receipt(r); }
+      if (r.state !== 'receiving') { requestCurrent(); return this.receipt(r); }
       try {
+        this.current(r, requestCurrent); // Retirement before any possible write returns a retained refusal, never an ambiguous throw.
         if (r.expires <= this.now() || r.offsets.some((n, i) => n !== r.manifest.files[i].bytes)) return refuse('terminal_drop_incomplete_or_expired');
         const prepared = await r.stage!.finish();
         const current = () => { this.current(r, requestCurrent); prepared.check(); if (r.expires <= this.now()) return refuse('terminal_drop_upload_expired'); };
         current();
-        // Once a synchronous write may have started, exceptions cannot prove non-insertion.
-        r.attempted = true; r.state = 'unknown'; r.receiptExpires = this.now() + this.seenTtlMs; r.cleanupAt = this.now() + LIMIT.retainedMs;
-        r.target.insert(prepared.text, current); r.state = 'inserted';
+        // The host calls this final fence immediately before its synchronous native write.
+        // Retirement in the fence is still proven non-insertion; only after it passes can a write be uncertain.
+        r.target.insert(prepared.text, () => {
+          current();
+          r.attempted = true; r.state = 'unknown'; r.receiptExpires = this.now() + this.seenTtlMs; r.cleanupAt = this.now() + LIMIT.retainedMs;
+        });
+        if (!r.attempted) return refuse('terminal_drop_not_inserted');
+        r.state = 'inserted';
       } catch {
         r.state = r.attempted ? 'unknown' : 'refused'; r.error = r.attempted ? 'terminal_drop_insertion_unknown' : 'terminal_drop_not_inserted';
-        if (!r.attempted) r.cleanupAt = this.now();
+        if (!r.attempted) { r.cleanupAt = this.now(); await this.cleanRefused(r); }
       }
       this.schedule(); return this.receipt(r);
     });
   }
-  status(owner: string, operation: string, requestCurrent: () => void): TerminalDropReceipt {
-    requestCurrent(); const r = this.lookup(owner, operation); if (r.state === 'receiving') this.current(r, requestCurrent); return this.receipt(r);
+  async status(owner: string, operation: string, requestCurrent: () => void): Promise<TerminalDropReceipt> {
+    const r = this.lookup(owner, operation);
+    return this.serial(r, async () => {
+      if (r.state === 'refused') { await this.cleanRefused(r); this.schedule(); return this.receipt(r); }
+      if (r.state === 'receiving') {
+        try { this.current(r, requestCurrent); }
+        catch { await this.cleanRefused(r); this.schedule(); return this.receipt(r); }
+      } else requestCurrent();
+      return this.receipt(r);
+    });
+  }
+  /** Host-only: a begin admission that cannot be delivered must not leave an actionable receiving batch. */
+  async abandon(owner: string, admission: TerminalDropAdmission): Promise<void> {
+    const r = this.records.get(admission.operation);
+    if (!r || r.owner !== owner || r.token !== admission.admission || r.attempted) return;
+    this.retire(r);
+    await this.serial(r, async () => { if (!r.attempted) await this.cleanRefused(r); }); this.schedule();
   }
   /** Test/app shutdown only stops timers; inserted paths retain their promised lifetime. */
   dispose() { clearTimeout(this.timer); }

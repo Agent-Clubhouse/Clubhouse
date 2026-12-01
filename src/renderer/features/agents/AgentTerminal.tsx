@@ -707,7 +707,7 @@ export function AgentTerminal({ agentId, focused, zoneThemeId }: Props) {
       {isDragOver && (
         <div className="absolute inset-0 bg-black/40 flex items-center justify-center pointer-events-none z-10">
           <span className="text-white/90 text-sm font-medium">
-            {isRemote ? 'Drop to upload and insert paths' : 'Drop to insert path'}
+            {isRemote ? 'Drop to upload on supported hosts' : 'Drop to insert path'}
           </span>
         </div>
       )}

@@ -19,7 +19,7 @@ beforeEach(async () => {
 afterEach(async () => { scopes.clear(); service.dispose(); store.dispose(); await fs.rm(root, { recursive: true, force: true }); });
 function target(socket: EventEmitter, insert = vi.fn()) {
   const capture = scopes.capture(scopes.issue(socket, owner, () => {}), owner);
-  return { current: () => capture.current(), onRetired: capture.onRetired, insert };
+  return { current: () => capture.current(), onRetired: capture.onRetired, insert: vi.fn((text: string, current: () => void) => { current(); insert(text); }) };
 }
 it('immediately removes real temporary staging on original WS close without any new poll/request', async () => {
   const socket = new EventEmitter(), runtime = target(socket), admission = await service.begin(owner, manifest, runtime);
@@ -27,7 +27,7 @@ it('immediately removes real temporary staging on original WS close without any 
   expect((await fs.stat(dir)).isDirectory()).toBe(true); socket.emit('close');
   await vi.waitFor(async () => { await expect(fs.stat(dir)).rejects.toMatchObject({ code: 'ENOENT' }); });
   expect(runtime.insert).not.toHaveBeenCalled();
-  expect(() => service.status(owner, admission.operation, () => {})).toThrow('outcome_unavailable');
+  expect(await service.status(owner, admission.operation, () => {})).toMatchObject({ state: 'refused', error: 'terminal_drop_not_inserted' });
 });
 it.each(['inserted', 'unknown'] as const)('keeps privately published %s bytes usable after socket retirement; status never inserts again', async disposition => {
   const socket = new EventEmitter(), insert = vi.fn(() => { if (disposition === 'unknown') throw new Error('uncertain native write'); });
@@ -37,7 +37,7 @@ it.each(['inserted', 'unknown'] as const)('keeps privately published %s bytes us
   socket.emit('close');
   const published = path.join(root, 'private', 'retained', admission.operation, 'file-1.txt');
   expect(await fs.readFile(published)).toEqual(bytes);
-  for (let i = 0; i < 3; i++) expect(service.status(owner, admission.operation, () => {})).toEqual(answer);
+  for (let i = 0; i < 3; i++) expect(await service.status(owner, admission.operation, () => {})).toEqual(answer);
   expect(await service.commit(owner, admission, () => {})).toEqual(answer); expect(insert).toHaveBeenCalledTimes(1);
   expect(JSON.stringify(answer)).not.toContain(root); expect(JSON.stringify(answer)).not.toContain('filename');
 });

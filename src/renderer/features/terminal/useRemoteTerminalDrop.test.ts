@@ -58,3 +58,42 @@ it('observes an adapter host switch even when a stable IO object has not rerende
   await act(async () => { finish(receipt('never-submitted', 'inserted')); await pending; });
   expect(view.result.current.feedback).not.toContain('Files inserted'); view.unmount();
 });
+
+it.each(['receipt expiry', 'main prune', 'window retirement'] as const)('B1 clears only the unavailable pending outcome after %s and preserves honest uncertainty', async reason => {
+  fixture.generation = 'same'; fixture.upload.mockReset(); let count = 0;
+  fixture.upload.mockImplementation(async (_api, _host, _terminal, _files, _current, committing) => { committing(`expired-${++count}`); throw new Error('lost reply'); });
+  const status = vi.fn(async () => { throw new Error('terminal_drop_outcome_unavailable'); }); window.clubhouse.annexClient.terminalDropStatus = status;
+  const view = renderHook(() => useRemoteTerminalDrop(`unavailable-${reason}`, 'shell', 'owner'));
+  await act(() => view.result.current.drop([])); expect(view.result.current.canCheck).toBe(true);
+  await act(() => view.result.current.checkStatus()); expect(view.result.current.canCheck).toBe(false);
+  expect(view.result.current.feedback).toContain('may have been inserted'); expect(fixture.upload).toHaveBeenCalledTimes(1);
+  await act(() => view.result.current.drop([])); expect(fixture.upload).toHaveBeenCalledTimes(2); view.unmount();
+});
+it('B1 a stale unavailable reply cannot clear a newer uncertain operation', async () => {
+  fixture.generation = 'same'; fixture.upload.mockReset(); let count = 0;
+  fixture.upload.mockImplementation(async (_api, _host, _terminal, _files, _current, committing) => { committing(`newer-${++count}`); throw new Error('lost'); });
+  let rejectOld!: (error: Error) => void;
+  const status = vi.fn().mockImplementationOnce(() => new Promise((_resolve, reject) => { rejectOld = reject; })).mockRejectedValueOnce(new Error('terminal_drop_outcome_unavailable')).mockResolvedValueOnce(receipt('newer-2', 'unknown'));
+  window.clubhouse.annexClient.terminalDropStatus = status;
+  const view = renderHook(() => useRemoteTerminalDrop('unavailable-ABA', 'shell', 'owner'));
+  await act(() => view.result.current.drop([])); let old!: Promise<void>; act(() => { old = view.result.current.checkStatus(); });
+  fixture.generation = 'replacement'; view.rerender(); await act(() => view.result.current.checkStatus());
+  await act(() => view.result.current.drop([]));
+  await act(async () => { rejectOld(new Error('terminal_drop_outcome_unavailable')); await old; });
+  expect(view.result.current.canCheck).toBe(true); await act(() => view.result.current.checkStatus());
+  expect(status.mock.calls.at(-1)).toEqual(['unavailable-ABA', 'newer-2']); expect(fixture.upload).toHaveBeenCalledTimes(2); view.unmount();
+});
+it('B1 a missing legacy stream capability reports unsupported/unavailable without an upload retry', async () => {
+  fixture.generation = 'legacy'; fixture.upload.mockReset().mockRejectedValueOnce(new Error('annex_stream_scope_unavailable'));
+  const view = renderHook(() => useRemoteTerminalDrop('legacy-host', 'shell', 'owner'));
+  await act(() => view.result.current.drop([])); expect(view.result.current.feedback).toContain('not supported or not currently available');
+  expect(view.result.current.canCheck).toBe(false); expect(fixture.upload).toHaveBeenCalledTimes(1); view.unmount();
+});
+
+it('B1 clears an unavailable commit reply without classifying a possible insertion as refused', async () => {
+  fixture.generation = 'same'; fixture.upload.mockReset();
+  fixture.upload.mockImplementation(async (_api, _host, _terminal, _files, _current, committing) => { committing('expired-commit'); throw new Error('terminal_drop_outcome_unavailable'); });
+  const view = renderHook(() => useRemoteTerminalDrop('unavailable-commit', 'shell', 'owner'));
+  await act(() => view.result.current.drop([])); expect(view.result.current.canCheck).toBe(false);
+  expect(view.result.current.feedback).toContain('may have been inserted'); expect(fixture.upload).toHaveBeenCalledTimes(1); view.unmount();
+});

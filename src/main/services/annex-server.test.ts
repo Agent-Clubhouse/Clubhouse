@@ -15,7 +15,7 @@ vi.mock('./annex-helper-settings-host', () => ({ annexHelperSettings: helperSett
 import { currentSettingsOrigin } from './settings-audit';
 import { localAnnexClientInfo } from './annex-client-info';
 const terminalDropHostFixture = vi.hoisted(() => ({
-  operations: { begin: vi.fn(), chunk: vi.fn(), commit: vi.fn(), status: vi.fn() }, startExisting: vi.fn(async () => {}), dispose: vi.fn(),
+  operations: { begin: vi.fn(), chunk: vi.fn(), commit: vi.fn(), status: vi.fn(), abandon: vi.fn(async () => {}) }, startExisting: vi.fn(async () => {}), dispose: vi.fn(),
 }));
 vi.mock('./annex-terminal-file-drops', () => ({ createTerminalDropHost: () => terminalDropHostFixture }));
 
@@ -13529,6 +13529,29 @@ describe('annex-server', () => {
           }
           ws.emit('close');
         } finally { socket.destroy(); }
+      });
+
+      it('B1 invalid or retired stream capability maps to a static transport retirement 403', async () => {
+        await startAndPair(); const sub = subscribed(['request', 'subscribe', 'ws-control', 'stream-scope']);
+        await vi.waitFor(() => expect(sub.frames().some(frame => frame.type === 'annex:stream-scope')).toBe(true));
+        const answer = await sub.ask('POST', '/api/v1/terminals/shell/file-drops', { version: 1, connection: 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa', files: [] });
+        expect(answer).toMatchObject({ status: 403, body: { error: 'terminal_drop_transport_retired' } });
+        expect(terminalDropHostFixture.operations.begin).not.toHaveBeenCalled(); expect(ptyManagerModule.write).not.toHaveBeenCalled();
+      });
+      it('B1 abandons a begin admission if its original reverse request retires before the reply', async () => {
+        await startAndPair(); const sub = subscribed(['request', 'subscribe', 'ws-control', 'stream-scope']);
+        await vi.waitFor(() => expect(sub.frames().some(frame => frame.type === 'annex:stream-scope')).toBe(true));
+        const scope = sub.frames().find(frame => frame.type === 'annex:stream-scope').payload.token;
+        vi.mocked(ptyManagerModule.processIdentity).mockReturnValue('original-pty');
+        const admission = { version: 1, operation: 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa', admission: 'a'.repeat(64) };
+        let finish!: () => void;
+        terminalDropHostFixture.operations.begin.mockImplementation(async (_owner, _manifest, target) => { target.current(); await new Promise<void>(resolve => { finish = resolve; }); return admission; });
+        const id = `K-undeliverable-${++nextId}`;
+        sub.send('POST', '/api/v1/terminals/shell/file-drops', { version: 1, connection: scope, files: [] }, id);
+        await vi.waitFor(() => expect(finish).toBeTypeOf('function')); sub.cancel(id); finish();
+        await vi.waitFor(() => expect(terminalDropHostFixture.operations.abandon).toHaveBeenCalledWith(expect.any(String), admission));
+        expect(sub.ws.sent.some(frame => frame.id === id && frame.type === 'response' && frame.status === 200)).toBe(false);
+        expect(ptyManagerModule.write).not.toHaveBeenCalled();
       });
 
       it.each(['current', 'other-shell-owner', 'replaced-pty', 'retired-stream'] as const)('K file-drop route binds the exact scope, shell owner and PTY before insertion: %s', async mode => {

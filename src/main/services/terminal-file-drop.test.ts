@@ -28,14 +28,14 @@ it('inserts once with no submit character; lost replies recover by status only',
   const a = await uploaded(); const result = await service.commit('original-pair/pty', a, () => {});
   expect(result.state).toBe('inserted'); expect(target.insert).toHaveBeenCalledTimes(1);
   expect(vi.mocked(target.insert).mock.calls[0][0]).not.toMatch(/[\r\n]/);
-  expect(service.status('original-pair/pty', a.operation, () => {})).toEqual(result);
+  expect(await service.status('original-pair/pty', a.operation, () => {})).toEqual(result);
   expect(await service.commit('original-pair/pty', a, () => {})).toEqual(result);
   expect(target.insert).toHaveBeenCalledTimes(1);
 });
 it('retains uncertain write outcomes and never repeats input', async () => {
-  const a = await uploaded(); vi.mocked(target.insert).mockImplementation(() => { throw new Error('write result lost'); });
+  const a = await uploaded(); vi.mocked(target.insert).mockImplementation((_text, current) => { current(); throw new Error('write result lost'); });
   expect(await service.commit('original-pair/pty', a, () => {})).toMatchObject({ state: 'unknown', error: 'terminal_drop_insertion_unknown' });
-  await service.commit('original-pair/pty', a, () => {}); service.status('original-pair/pty', a.operation, () => {});
+  await service.commit('original-pair/pty', a, () => {}); await service.status('original-pair/pty', a.operation, () => {});
   expect(target.insert).toHaveBeenCalledTimes(1); expect(stage.remove).not.toHaveBeenCalled();
 });
 it('refuses a changed principal, token, PTY or shell owner before insertion', async () => {
@@ -43,8 +43,9 @@ it('refuses a changed principal, token, PTY or shell owner before insertion', as
   await expect(service.commit('other-owner', a, () => {})).rejects.toThrow('outcome_unavailable');
   await expect(service.commit('original-pair/pty', { ...a, admission: 'wrong' }, () => {})).rejects.toThrow('outcome_unavailable');
   live = false;
-  await expect(service.commit('original-pair/pty', a, () => {})).rejects.toThrow('retired');
-  expect(() => service.status('other-owner', a.operation, () => {})).toThrow('outcome_unavailable');
+  expect(await service.commit('original-pair/pty', a, () => {})).toMatchObject({ state: 'refused', error: 'terminal_drop_not_inserted' });
+  expect(stage.remove).toHaveBeenCalledTimes(1);
+  await expect(service.status('other-owner', a.operation, () => {})).rejects.toThrow('outcome_unavailable');
   expect(target.insert).not.toHaveBeenCalled();
 });
 it('rechecks original authority after deferred file verification and at the final write', async () => {
@@ -68,7 +69,7 @@ it('reserves shared bytes before concurrent stage creation and rejects capacity 
 });
 it('keeps inserted paths usable after upload/receipt expiry and cleans only at retention', async () => {
   const a = await uploaded(); await service.commit('original-pair/pty', a, () => {});
-  now = SEEN_TTL_MS; expect(() => service.status('original-pair/pty', a.operation, () => {})).toThrow('outcome_unavailable');
+  now = SEEN_TTL_MS; await expect(service.status('original-pair/pty', a.operation, () => {})).rejects.toThrow('outcome_unavailable');
   await service.begin('fresh', manifest(), target); expect(stage.remove).not.toHaveBeenCalled();
   now = LIMIT.retainedMs + 1; await service.begin('fresh', manifest(), target);
   expect(stage.remove).toHaveBeenCalled(); expect(target.insert).toHaveBeenCalledTimes(1);
@@ -91,7 +92,67 @@ it('reclaims receiving staging on an original-link retirement without input', as
 it('retains possibly inserted paths and permits same-owner status after the terminal exits', async () => {
   const a = await uploaded(); await service.commit('original-pair/pty', a, () => {});
   live = false; retired();
-  expect(service.status('original-pair/pty', a.operation, () => {})).toMatchObject({ state: 'inserted' });
+  expect(await service.status('original-pair/pty', a.operation, () => {})).toMatchObject({ state: 'inserted' });
   await service.begin('fresh', manifest(), { ...target, current: () => {} });
   expect(stage.remove).not.toHaveBeenCalled(); expect(target.insert).toHaveBeenCalledTimes(1);
+});
+
+it.each(['commit', 'status'] as const)('B1 retirement detected by %s removes staging before returning a retained refusal', async path => {
+  const a = await uploaded(); let release!: () => void, removed = false;
+  vi.mocked(stage.remove).mockImplementationOnce(async () => { await new Promise<void>(resolve => { release = resolve; }); removed = true; });
+  live = false;
+  const result = path === 'commit' ? service.commit('original-pair/pty', a, () => {}) : service.status('original-pair/pty', a.operation, () => {});
+  let settled = false; void result.then(() => { settled = true; });
+  await vi.waitFor(() => expect(release).toBeTypeOf('function')); expect(settled).toBe(false); release();
+  expect(await result).toMatchObject({ state: 'refused', error: 'terminal_drop_not_inserted' }); expect(removed).toBe(true);
+  expect(await service.status('original-pair/pty', a.operation, () => {})).toMatchObject({ state: 'refused' });
+  now = SEEN_TTL_MS - 1;
+  expect(await service.status('original-pair/pty', a.operation, () => {})).toMatchObject({ state: 'refused' });
+  expect(stage.remove).toHaveBeenCalledTimes(1); expect(target.insert).not.toHaveBeenCalled();
+  now = SEEN_TTL_MS;
+  await expect(service.status('original-pair/pty', a.operation, () => {})).rejects.toThrow('outcome_unavailable');
+});
+it.each(['commit', 'status'] as const)('B1 a retired %s request yields a proven refusal and releases its staging, never input', async path => {
+  const a = await uploaded(), current = () => { throw new Error('request retired'); };
+  expect(await (path === 'commit' ? service.commit('original-pair/pty', a, current) : service.status('original-pair/pty', a.operation, current))).toMatchObject({ state: 'refused' });
+  expect(stage.remove).toHaveBeenCalledTimes(1); expect(target.insert).not.toHaveBeenCalled();
+});
+it('B1 abandoned undeliverable begin admissions are stage-less refusals and cannot insert later', async () => {
+  const a = await uploaded(); await service.abandon('original-pair/pty', a);
+  expect(stage.remove).toHaveBeenCalledTimes(1);
+  expect(await service.commit('original-pair/pty', a, () => {})).toMatchObject({ state: 'refused' });
+  expect(await service.status('original-pair/pty', a.operation, () => {})).toMatchObject({ state: 'refused' });
+  expect(target.insert).not.toHaveBeenCalled();
+});
+it('B1 unknown receipt expiry never claims non-insertion or permits a second write', async () => {
+  const a = await uploaded(); vi.mocked(target.insert).mockImplementation((_text, current) => { current(); throw new Error('write disposition unknown'); });
+  expect(await service.commit('original-pair/pty', a, () => {})).toMatchObject({ state: 'unknown' });
+  await service.abandon('original-pair/pty', a); expect(stage.remove).not.toHaveBeenCalled();
+  now = SEEN_TTL_MS - 1; expect(await service.status('original-pair/pty', a.operation, () => {})).toMatchObject({ state: 'unknown' });
+  now = SEEN_TTL_MS; await expect(service.status('original-pair/pty', a.operation, () => {})).rejects.toThrow('outcome_unavailable');
+  await expect(service.commit('original-pair/pty', a, () => {})).rejects.toThrow('outcome_unavailable');
+  expect(target.insert).toHaveBeenCalledTimes(1); expect(stage.remove).not.toHaveBeenCalled();
+});
+
+it('B1 retained refused receipts release their byte reservation without becoming actionable', async () => {
+  const huge = { version: 1, files: Array.from({ length: 4 }, (_, i) => ({ name: `${i}.bin`, bytes: LIMIT.reservedBytes / 4, digest: 'a'.repeat(64) })) };
+  const a = await service.begin('owner', huge, target); live = false;
+  expect(await service.status('owner', a.operation, () => {})).toMatchObject({ state: 'refused' });
+  await service.begin('fresh', manifest(), { ...target, current: () => {} });
+  expect(await service.status('owner', a.operation, () => {})).toMatchObject({ state: 'refused' });
+  expect(target.insert).not.toHaveBeenCalled(); expect(stage.remove).toHaveBeenCalledTimes(1);
+});
+
+it('B1 an already-retired stage returns its retained refusal even when the old request is retired too', async () => {
+  const a = await uploaded(); live = false; retired(); const current = () => { throw new Error('old request retired'); };
+  expect(await service.commit('original-pair/pty', a, current)).toMatchObject({ state: 'refused' });
+  expect(await service.status('original-pair/pty', a.operation, current)).toMatchObject({ state: 'refused' });
+  expect(stage.remove).toHaveBeenCalledTimes(1); expect(target.insert).not.toHaveBeenCalled();
+});
+
+it('B1 retirement in the final pre-write fence is refused before the native insertion attempt', async () => {
+  const a = await uploaded(), nativeWrite = vi.fn();
+  vi.mocked(target.insert).mockImplementation((text, current) => { live = false; current(); nativeWrite(text); });
+  expect(await service.commit('original-pair/pty', a, () => {})).toMatchObject({ state: 'refused' });
+  expect(nativeWrite).not.toHaveBeenCalled(); expect(stage.remove).toHaveBeenCalledTimes(1);
 });

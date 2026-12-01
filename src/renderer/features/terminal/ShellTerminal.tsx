@@ -409,7 +409,7 @@ export function ShellTerminal({ sessionId, focused, io, remoteWindowsPty }: Prop
       )}
       {isDragOver && (
         <div className="absolute inset-0 bg-black/40 flex items-center justify-center pointer-events-none z-10">
-          <span className="text-white/90 text-sm font-medium">{io ? dropHost ? 'Drop to upload and insert paths' : 'File drop not supported on remote' : 'Drop to insert path'}</span>
+          <span className="text-white/90 text-sm font-medium">{io ? dropHost ? 'Drop to upload on supported hosts' : 'File drop not supported on remote' : 'Drop to insert path'}</span>
         </div>
       )}
     </div>

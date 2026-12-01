@@ -80,3 +80,12 @@ it('retains only status recovery through a full receipt lifetime after a late up
   await expect(f.client.status(1, 'host', admission.operation)).rejects.toThrow('outcome_unavailable');
   expect(f.request.mock.calls.map(call => call[1])).toEqual(['POST', 'POST', 'GET']);
 });
+
+it.each(['main prune', 'window retirement'] as const)('B1 forgets only status access after %s, with no new POST or status request', async reason => {
+  const f = fixture(), intent = f.client.capture(1, 'host', 'terminal');
+  const admission = await f.client.begin(1, 'host', 'terminal', intent, manifest);
+  f.request.mockRejectedValueOnce(new Error('lost commit reply')); await expect(f.client.commit(1, 'host', admission)).rejects.toThrow('lost');
+  if (reason === 'main prune') f.advance(SEEN_TTL_MS); else f.client.retireWindow(1);
+  await expect(f.client.status(1, 'host', admission.operation)).rejects.toThrow('outcome_unavailable');
+  expect(f.request.mock.calls.map(call => call[1])).toEqual(['POST', 'POST']);
+});

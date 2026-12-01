@@ -4,6 +4,7 @@ import { remoteHumanLifetime, useRemoteHumanLifetime } from '../actions/remoteHu
 import { uploadTerminalDrop } from './remoteTerminalDrop';
 interface Pending { operation: string }
 const pending = new Map<string, Pending>();
+const outcomeUnavailable = (error: unknown) => error instanceof Error && error.message.includes('terminal_drop_outcome_unavailable');
 export function useRemoteTerminalDrop(host: string | undefined, terminal: string, owner: unknown, ownerCurrent?: () => boolean) {
   const lifetime = useRemoteHumanLifetime(host ?? '');
   const ownerCheck = useRef(ownerCurrent); ownerCheck.current = ownerCurrent;
@@ -20,7 +21,8 @@ export function useRemoteTerminalDrop(host: string | undefined, terminal: string
     setFeedback(receipt.state === 'inserted' ? 'Files inserted. Paths remain available for 30 minutes.' : receipt.state === 'refused' ? 'File drop refused.' : 'File drop outcome is uncertain. Check status before another drop.');
   };
   const drop = async (files: File[]) => {
-    if (!host || busy || pending.has(key)) { setFeedback('Check the existing file drop status before another drop.'); return; }
+    if (!host) { setFeedback('File drop is not supported or not currently available on this host.'); return; }
+    if (busy || pending.has(key)) { setFeedback('Check the existing file drop status before another drop.'); return; }
     const request = {}, captured = context.current; latest.current = request;
     const current = () => active.current && latest.current === request && context.current === captured && remoteHumanLifetime(host) === lifetime && (ownerCheck.current?.() ?? true);
     setBusy(true); setFeedback('Uploading files…'); let original: Pending | undefined;
@@ -30,17 +32,28 @@ export function useRemoteTerminalDrop(host: string | undefined, terminal: string
         original = { operation }; pending.set(key, original); if (current()) setOutcome(original);
       });
       if (current() && original) report(receipt, original);
-    } catch {
-      if (current()) setFeedback(original ? 'File drop outcome is uncertain. Check status; the insertion will not be retried.' : 'Files were not inserted. Drop again after checking the selected terminal connection.');
+    } catch (error) {
+      const unsupported = error instanceof Error && /annex_stream_scope_unavailable|terminal_drop_not_supported_or_outcome_unknown/.test(error.message);
+      if (current() && original && outcomeUnavailable(error) && pending.get(key) === original) {
+        pending.delete(key); setOutcome(undefined);
+        setFeedback('The outcome is no longer available. Files may have been inserted. Nothing was retried.');
+      } else if (current()) setFeedback(!original && unsupported ? 'File drop is not supported or not currently available on this host.' : original ? 'File drop outcome is uncertain. Check status; the insertion will not be retried.' : 'Files were not inserted. Drop again after checking the selected terminal connection.');
     } finally { if (current()) setBusy(false); }
   };
   const checkStatus = async () => {
     const original = pending.get(key); if (!host || !original || busy) return;
     const request = {}, captured = context.current; latest.current = request; setBusy(true);
-    const live = () => active.current && latest.current === request && context.current === captured && (ownerCheck.current?.() ?? true);
+    const live = () => active.current && latest.current === request && context.current === captured && remoteHumanLifetime(host) === lifetime && (ownerCheck.current?.() ?? true);
     const current = () => live() && pending.get(key) === original;
     try { const receipt = await window.clubhouse.annexClient.terminalDropStatus(host, original.operation); if (current()) report(receipt, original); }
-    catch { if (current()) setFeedback('Status is unavailable. No insertion was retried.'); }
+    catch (error) {
+      if (current()) {
+        if (outcomeUnavailable(error)) {
+          pending.delete(key); setOutcome(undefined);
+          setFeedback('The outcome is no longer available. Files may have been inserted. Nothing was retried.');
+        } else setFeedback('Status is unavailable. No insertion was retried.');
+      }
+    }
     finally { if (live()) setBusy(false); }
   };
   return { drop, feedback, busy, canCheck: !!outcome, checkStatus };
