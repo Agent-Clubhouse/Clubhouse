@@ -37,7 +37,7 @@ import * as https from 'https';
 import type { PermissionResolveOutcome } from '../../shared/permission-types';
 import { applyFetchedIcons, fetchLeftOutIcons, newRemoteIconState, type IconFetchResult, type IconKind, type RemoteIconState } from './remote-icon-fetch';
 import { ICON_SERVED_MAX_BYTES } from '../../shared/icon-limits';
-import { createHash, randomUUID } from 'crypto';
+import { createHash, createHmac, randomBytes, randomUUID, timingSafeEqual } from 'crypto';
 import * as http from 'http';
 import * as net from 'net';
 import * as tls from 'tls';
@@ -109,6 +109,9 @@ import { ANNEX_STREAM_SCOPE_FRAME, isAnnexStreamScope } from '../../shared/annex
 import { TerminalDropClient, type LocalTerminalDropIntent } from './terminal-file-drop-client';
 import type { TerminalDropAdmission, TerminalDropManifest } from '../../shared/terminal-file-drop';
 import { RemoteFileWatchClient } from './remote-file-watch-client';
+import { AGENT_INSTRUCTIONS_ERROR_PREFIX, AGENT_INSTRUCTIONS_LIMITS, isAgentInstructionsView, isAgentInstructionsChange, isAgentInstructionsTarget,
+  isAgentInstructionsAdmission, isAgentInstructionsReceipt, sameAgentInstructionsTarget,
+  type AgentInstructionsTarget, type LocalAgentInstructionsChange, type LocalAgentInstructionsView } from '../../shared/remote-agent-instructions';
 import type { RemoteFileWatchUpdate } from '../../shared/remote-file-watch';
 
 /**
@@ -4242,6 +4245,8 @@ export function startClient(): void {
 
 export function stopClient(): void {
   controllerReadsRunning = false;
+  // Instructions admissions belong to an original live document/transport, never a restarted client.
+  for (const [id, record] of hostOperationLeases) if (record.instructions) hostOperationLeases.delete(id);
   abortSatelliteRequests();
   for (const sat of satellites.values()) retireSatelliteStream(sat);
   abortControllerReads();
@@ -4488,9 +4493,12 @@ export const requestHandoffPolicyOutcome = (host: string, intent: HandoffPolicyI
 // Reviewed host operations (HOST-15): agent icons and folder settings. Each review is bound to the
 // original authenticated transport lease; a submit uses it once; a lost reply is recovered by GET only.
 // ---------------------------------------------------------------------------
-async function hostOperationRequest(host: string, prefix: string, route: string, maxResponseBytes: number, body?: unknown): Promise<unknown> {
+async function hostOperationRequest(host: string, prefix: string, route: string, maxResponseBytes: number, body?: unknown, document?: InstructionDocumentScope): Promise<unknown> {
+  document?.current();
   const response = await requestSatelliteRaw(host, { method: body === undefined ? 'GET' : 'POST', path: `/api/v1/${route}`,
-    ...(body !== undefined && { body: JSON.stringify(body), headers: { 'content-type': 'application/json' } }), timeoutMs: 60_000, maxResponseBytes });
+    ...(body !== undefined && { body: JSON.stringify(body), headers: { 'content-type': 'application/json' } }), timeoutMs: 60_000, maxResponseBytes,
+    ...(document && { signal: document.signal }) });
+  document?.current();
   if (response.status !== 200 && response.status !== 202) {
     let code = response.status === 404 ? `${prefix}_not_supported_or_outcome_unknown` : `${prefix}_request_refused`;
     try { const raw: unknown = JSON.parse(response.body.toString('utf8')); if (raw && typeof raw === 'object' && 'error' in raw
@@ -4501,32 +4509,107 @@ async function hostOperationRequest(host: string, prefix: string, route: string,
   try { return JSON.parse(new TextDecoder('utf-8', { fatal: true }).decode(response.body)); }
   catch { throw new Error(`${prefix}_invalid_response`); }
 }
-const hostOperationLeases = new Map<string, { host: string; prefix: string; subject: unknown; token: string; current: () => boolean; expires: number; used: boolean }>();
+/** Main-only physical document witness. The nonce is never accepted from a renderer or sent to a host. */
+export interface InstructionDocumentScope { nonce: string; signal: AbortSignal; current(): void }
+interface InstructionLeaseOwner { document: string; statusExpires: number }
+const hostOperationLeases = new Map<string, { host: string; prefix: string; subject: unknown; token: string; current: () => boolean; expires: number; used: boolean; instructions?: InstructionLeaseOwner }>();
+const instructionProofKey = randomBytes(32);
+// Object identity is private too: replacing a same-id satellite must not revive an old view.
+const instructionTransportIdentities = new WeakMap<SatelliteConnectionInternal, string>();
+function instructionTransport(host: string): SatelliteRequestLease {
+  const fingerprint = host.toLowerCase(), satellite = satelliteFor(fingerprint);
+  const via = directSatelliteReady(fingerprint) ? 'direct' : reverseControllerReadReady(fingerprint) ? 'reverse' : undefined;
+  if (!via) throw new Error('agent_instructions_transport_retired');
+  const lease: SatelliteRequestLease = { fingerprint, via, trust: controllerReadTrust(fingerprint), satellite,
+    connectionEpoch: satellite ? connectionEpochs.get(satellite.id) ?? 0 : 0, linkEpoch: annexControl.getAcceptedLinkEpoch(fingerprint), controller: new AbortController() };
+  if (!satelliteRequestCurrent(lease)) throw new Error('agent_instructions_transport_retired');
+  return lease;
+}
+function instructionReadProof(lease: SatelliteRequestLease, document: InstructionDocumentScope, target: AgentInstructionsTarget, revision: string): string {
+  document.current();
+  if (document.signal.aborted || !satelliteRequestCurrent(lease)) throw new Error('agent_instructions_transport_retired');
+  let identity: string | undefined;
+  if (lease.satellite) {
+    identity = instructionTransportIdentities.get(lease.satellite);
+    if (!identity) { identity = randomBytes(16).toString('hex'); instructionTransportIdentities.set(lease.satellite, identity); }
+  }
+  return createHmac('sha256', instructionProofKey).update(JSON.stringify([lease.fingerprint, lease.via, lease.trust, identity,
+    lease.connectionEpoch, lease.via === 'reverse' ? lease.linkEpoch : 0, document.nonce, target.projectId, target.agentId, revision])).digest('hex');
+}
+function instructionDocumentCurrent(document: InstructionDocumentScope): boolean {
+  try { document.current(); return !document.signal.aborted; }
+  catch {
+    // telemetry-exempt: retired document; never log its private nonce or response.
+    return false;
+  }
+}
 let hostOperationsPending = 0;
-async function reviewHostOperation(host: string, prefix: string, route: string, subject: unknown, body: unknown, maxResponseBytes: number, valid: (v: unknown) => v is { operation: string; admission: string }) {
-  for (const [id, record] of hostOperationLeases) if (record.expires <= performance.now()) hostOperationLeases.delete(id);
+async function reviewHostOperation(host: string, prefix: string, route: string, subject: unknown, body: unknown, maxResponseBytes: number, valid: (v: unknown) => v is { operation: string; admission: string },
+  instruction?: { document: InstructionDocumentScope; readProof: string; target: AgentInstructionsTarget; revision: string }) {
+  for (const [id, record] of hostOperationLeases) if ((record.instructions && record.used ? record.instructions.statusExpires : record.expires) <= performance.now()) hostOperationLeases.delete(id);
   if (hostOperationLeases.size + hostOperationsPending >= HOST_OPERATION_LIMITS.records) throw new Error(`${prefix}_busy`);
   const fingerprint = host.toLowerCase(), satellite = satelliteFor(fingerprint);
   const via = directSatelliteReady(fingerprint) ? 'direct' : reverseControllerReadReady(fingerprint) ? 'reverse' : undefined;
   if (!via) throw new Error(`${prefix}_transport_retired`);
   const lease: SatelliteRequestLease = { fingerprint, via, trust: controllerReadTrust(fingerprint), satellite,
     connectionEpoch: satellite ? connectionEpochs.get(satellite.id) ?? 0 : 0, linkEpoch: annexControl.getAcceptedLinkEpoch(fingerprint), controller: new AbortController() };
+  if (instruction) {
+    const proof = instruction.readProof;
+    if (prefix !== AGENT_INSTRUCTIONS_ERROR_PREFIX || !/^[a-f0-9]{64}$/.test(proof)
+      || !timingSafeEqual(Buffer.from(proof, 'hex'), Buffer.from(instructionReadProof(lease, instruction.document, instruction.target, instruction.revision), 'hex'))) throw new Error('agent_instructions_read_retired');
+  }
   const expires = performance.now() + HOST_OPERATION_LIMITS.admissionMs;
   hostOperationsPending++;
   try {
-    const result = await hostOperationRequest(host, prefix, route, maxResponseBytes, body);
+    const result = await hostOperationRequest(host, prefix, route, maxResponseBytes, body, instruction?.document);
     if (!valid(result)) throw new Error(`${prefix}_invalid_response`);
     if (!satelliteRequestCurrent(lease)) throw new Error(`${prefix}_transport_retired`);
-    hostOperationLeases.set(result.operation, { host: fingerprint, prefix, subject: structuredClone(subject), token: result.admission, current: () => satelliteRequestCurrent(lease), expires, used: false });
+    hostOperationLeases.set(result.operation, { host: fingerprint, prefix, subject: structuredClone(subject), token: result.admission,
+      current: () => satelliteRequestCurrent(lease) && (!instruction || instructionDocumentCurrent(instruction.document)), expires, used: false,
+      ...(instruction && { instructions: { document: instruction.document.nonce, statusExpires: expires } }) });
     return result;
   } finally { hostOperationsPending--; }
 }
-async function submitHostOperation(host: string, prefix: string, route: string, subject: unknown, same: (a: never, b: never) => boolean, commit: { operation: string; admission: string }) {
+async function submitHostOperation(host: string, prefix: string, route: string, subject: unknown, same: (a: never, b: never) => boolean, commit: { operation: string; admission: string }, document?: InstructionDocumentScope) {
   const lease = hostOperationLeases.get(commit.operation);
   if (!lease || lease.used || lease.host !== host.toLowerCase() || lease.prefix !== prefix || lease.token !== commit.admission
-    || !(same as (a: unknown, b: unknown) => boolean)(lease.subject, subject) || lease.expires <= performance.now() || !lease.current()) throw new Error(`${prefix}_transport_retired`);
+    || !(same as (a: unknown, b: unknown) => boolean)(lease.subject, subject) || lease.expires <= performance.now() || !lease.current()
+    || lease.instructions && (!document || document.nonce !== lease.instructions.document || !instructionDocumentCurrent(document))) throw new Error(`${prefix}_transport_retired`);
   lease.used = true; // Even a lost result permits only a GET, never a second POST from this admission.
-  return hostOperationRequest(host, prefix, route, HOST_OPERATION_LIMITS.responseBytes, { operation: commit.operation, admission: commit.admission });
+  if (lease.instructions) lease.instructions.statusExpires = performance.now() + HOST_OPERATION_LIMITS.receiptMs;
+  return hostOperationRequest(host, prefix, route, HOST_OPERATION_LIMITS.responseBytes, { operation: commit.operation, admission: commit.admission }, document);
+}
+
+export async function requestAgentInstructions(host: string, target: AgentInstructionsTarget, document: InstructionDocumentScope): Promise<LocalAgentInstructionsView> {
+  if (!isAgentInstructionsTarget(target)) throw new Error('agent_instructions_invalid');
+  const lease = instructionTransport(host); document.current();
+  const result = await hostOperationRequest(host, AGENT_INSTRUCTIONS_ERROR_PREFIX, `projects/${encodeURIComponent(target.projectId)}/agents/${encodeURIComponent(target.agentId)}/instructions`, AGENT_INSTRUCTIONS_LIMITS.encodedBytes, undefined, document);
+  if (!isAgentInstructionsView(result, target)) throw new Error('agent_instructions_invalid_response');
+  return { ...result, readProof: instructionReadProof(lease, document, target, result.revision) };
+}
+export async function reviewAgentInstructions(host: string, change: LocalAgentInstructionsChange, document: InstructionDocumentScope) {
+  const { readProof, ...raw } = change;
+  if (!isAgentInstructionsChange(raw) || typeof readProof !== 'string') throw new Error('agent_instructions_invalid');
+  const { target, ...body } = raw;
+  const result = await reviewHostOperation(host, AGENT_INSTRUCTIONS_ERROR_PREFIX, `projects/${encodeURIComponent(target.projectId)}/agents/${encodeURIComponent(target.agentId)}/instructions/reviews`, target, body,
+    AGENT_INSTRUCTIONS_LIMITS.encodedBytes, (v): v is { operation: string; admission: string } => isAgentInstructionsAdmission(v, raw),
+    { document, readProof, target, revision: raw.revision });
+  if (!isAgentInstructionsAdmission(result, raw)) throw new Error('agent_instructions_invalid_response');
+  return result;
+}
+export async function submitAgentInstructions(host: string, target: AgentInstructionsTarget, commit: { operation: string; admission: string }, document: InstructionDocumentScope) {
+  const result = await submitHostOperation(host, AGENT_INSTRUCTIONS_ERROR_PREFIX, 'agent-instructions/operations', target, sameAgentInstructionsTarget, commit, document);
+  if (!isAgentInstructionsReceipt(result, target, commit.operation)) throw new Error('agent_instructions_invalid_response');
+  return result;
+}
+export async function requestAgentInstructionsOutcome(host: string, target: AgentInstructionsTarget, operation: string, document: InstructionDocumentScope) {
+  const lease = hostOperationLeases.get(operation);
+  if (!lease || lease.prefix !== AGENT_INSTRUCTIONS_ERROR_PREFIX || lease.host !== host.toLowerCase() || !lease.instructions || !lease.used
+    || lease.instructions.document !== document.nonce || !instructionDocumentCurrent(document) || !lease.current() || lease.instructions.statusExpires <= performance.now()
+    || !sameAgentInstructionsTarget(lease.subject as AgentInstructionsTarget, target)) throw new Error('agent_instructions_transport_retired');
+  const result = await hostOperationRequest(host, AGENT_INSTRUCTIONS_ERROR_PREFIX, `agent-instructions/operations/${encodeURIComponent(operation)}`, HOST_OPERATION_LIMITS.responseBytes, undefined, document);
+  if (!lease.current() || !isAgentInstructionsReceipt(result, target, operation)) throw new Error('agent_instructions_invalid_response');
+  return result;
 }
 
 export async function requestCheckpoint(host: string, target: CheckpointTarget) {

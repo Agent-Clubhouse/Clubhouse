@@ -31,6 +31,8 @@ import { isAgentIconTarget, AGENT_ICON_LIMITS } from '../../shared/remote-agent-
 import { isFolderSettingTarget, isFolderSettingValue } from '../../shared/remote-folder-setting';
 import { isHostOperationCommit, isRevision } from '../../shared/remote-host-operation';
 import { parsePairingRecoveryRequest } from '../../shared/annex-pairing-recovery';
+import { randomBytes } from 'crypto';
+import { isAgentInstructionsTarget, isAgentInstructionsChange } from '../../shared/remote-agent-instructions';
 
 /**
  * After this machine pairs with a peer as its satellite, or forgets it, that peer
@@ -818,6 +820,46 @@ export function registerAnnexClientHandlers(): void {
   ipcMain.handle(IPC.ANNEX_CLIENT.FILE_WATCH_STOP, (event, watch: string) => {
     const window = fileWatchWindow(event); stringArg({ minLength: 1, maxLength: 128 })(watch, 'watch');
     annexClient.stopRemoteFileWatch(window.id, watch);
+  });
+
+  const instructionDocuments = new WeakMap<Electron.WebContents, annexClient.InstructionDocumentScope>();
+  const instructionDocument = (event: Electron.IpcMainInvokeEvent): annexClient.InstructionDocumentScope => {
+    const sender = event.sender, frame = event.senderFrame, window = BrowserWindow.fromWebContents(sender);
+    const refuse = () => { throw new Error('agent_instructions_human_window_required'); };
+    if (!window || window.isDestroyed() || sender.isDestroyed() || !frame || frame !== sender.mainFrame) return refuse();
+    const existing = instructionDocuments.get(sender);
+    if (existing) { existing.current(); return existing; }
+    const controller = new AbortController();
+    const scope: annexClient.InstructionDocumentScope = { nonce: randomBytes(16).toString('hex'), signal: controller.signal,
+      current() {
+        if (controller.signal.aborted || sender.isDestroyed() || window.isDestroyed() || frame !== sender.mainFrame
+          || BrowserWindow.fromWebContents(sender) !== window) refuse();
+      } };
+    const retire = () => {
+      controller.abort();
+      if (instructionDocuments.get(sender) === scope) instructionDocuments.delete(sender);
+      sender.off('destroyed', retire); sender.off('did-start-navigation', retire);
+    };
+    sender.once('destroyed', retire); sender.on('did-start-navigation', retire);
+    instructionDocuments.set(sender, scope); return scope;
+  };
+  ipcMain.handle(IPC.ANNEX_CLIENT.AGENT_INSTRUCTIONS, async (event, host: string, action: string, raw: unknown) => {
+    const document = instructionDocument(event);
+    stringArg({ minLength: 1, maxLength: 256 })(host, 'host');
+    let result: unknown;
+    if (action === 'read' && isAgentInstructionsTarget(raw)) result = await annexClient.requestAgentInstructions(host, raw, document);
+    else if (action === 'review') {
+      const input = record(raw, ['target', 'revision', 'content', 'readProof']), { readProof, ...change } = input;
+      if (!isAgentInstructionsChange(change) || typeof readProof !== 'string' || !/^[a-f0-9]{64}$/.test(readProof)) throw new Error('agent_instructions_invalid');
+      result = await annexClient.reviewAgentInstructions(host, { ...change, readProof }, document);
+    } else {
+      const input = record(raw, ['target', 'operation', 'admission']);
+      if (!isAgentInstructionsTarget(input.target)) throw new Error('agent_instructions_invalid');
+      if (action === 'submit' && isHostOperationCommit({ operation: input.operation, admission: input.admission })) result = await annexClient.submitAgentInstructions(host, input.target, { operation: input.operation as string, admission: input.admission as string }, document);
+      else if (action === 'status' && input.admission === undefined && typeof input.operation === 'string' && /^[a-f0-9-]{36}$/.test(input.operation)) result = await annexClient.requestAgentInstructionsOutcome(host, input.target, input.operation, document);
+      else throw new Error('agent_instructions_invalid');
+    }
+    document.current(); return result;
   });
 
 }

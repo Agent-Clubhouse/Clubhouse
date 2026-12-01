@@ -1157,6 +1157,10 @@ export const ATTR = {
     'POST /api/v1/projects/:id/files/watches',
     'GET /api/v1/file-watches/:id/events',
     'DELETE /api/v1/file-watches/:id',
+    'GET /api/v1/projects/:id/agents/:id/instructions',
+    'POST /api/v1/projects/:id/agents/:id/instructions/reviews',
+    'POST /api/v1/agent-instructions/operations',
+    'GET /api/v1/agent-instructions/operations/:id',
   ]),
 
   // appLog bridge (§6.6, Phase 7)

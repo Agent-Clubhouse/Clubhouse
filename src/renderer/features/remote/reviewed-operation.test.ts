@@ -33,3 +33,16 @@ describe('reviewed checkpoint operations', () => {
     expect(describeReceipt(result.receipt, 'checkpoint')).toBe('The host applied the checkpoint change.');
   });
 });
+
+it('keeps instruction refusals coded and never repeats a submit after an uncertain result', async () => {
+  const { refusalCode } = await import('./reviewed-operation');
+  const code = refusalCode(new Error('Error invoking remote method: agent_instructions_read_retired: PRIVATE_ORIGINAL_TEXT'));
+  expect(code).toBe('agent_instructions_read_retired');
+  expect(describeRefusal(code, 'instructions')).toContain('original host or document connection changed');
+  expect(describeRefusal(code, 'instructions')).not.toContain('PRIVATE_ORIGINAL_TEXT');
+  expect(describeRefusal('agent_instructions_too_large', 'instructions')).toContain('32 KiB');
+  const submit = vi.fn(async () => { throw new Error('INERT_UNCERTAIN_PRIVATE_FAILURE'); }), status = vi.fn();
+  await expect(runReviewedOperation({ review: async () => ({ operation: 'original', admission: 'private-token' }), submit, status, current: () => true, admitted: vi.fn() }))
+    .rejects.toMatchObject({ posted: true, admission: { operation: 'original', admission: 'private-token' } });
+  expect(submit).toHaveBeenCalledTimes(1); expect(status).not.toHaveBeenCalled();
+});
