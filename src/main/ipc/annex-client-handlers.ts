@@ -1,3 +1,4 @@
+import type { RemoteFileRequest } from '../../shared/annex-files';
 /**
  * IPC handlers for the Annex V2 client (controller side).
  */
@@ -233,6 +234,11 @@ export function registerAnnexClientHandlers(): void {
     // Members also had connections to this machine: cut those too.
     for (const fingerprint of forgotten) noLongerController(fingerprint);
   });
+
+  ipcMain.handle(IPC.ANNEX_CLIENT.FILE_OPERATION, withValidatedArgs(
+    [stringArg(), stringArg(), objectArg<RemoteFileRequest>()],
+    (_event, satelliteId, projectId, request) => annexClient.requestFileOperation(satelliteId, projectId, request),
+  ));
 
   // File system proxy: read file tree from satellite
   ipcMain.handle(IPC.ANNEX_CLIENT.FILE_TREE, withValidatedArgs(

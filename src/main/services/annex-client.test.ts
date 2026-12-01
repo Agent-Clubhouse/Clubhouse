@@ -424,13 +424,27 @@ describe('annex-client', () => {
       expect(https.request).not.toHaveBeenCalled();
     });
 
+    it('rejects malformed file tree JSON without reporting an empty tree', async () => {
+      vi.mocked(annexControl.request).mockResolvedValueOnce({ status: 200, headers: {}, body: Buffer.from('invalid json') });
+      await expect(annexClient.requestFileTree(fingerprint, 'p')).rejects.toThrow(SyntaxError);
+      expect(annexControl.request).toHaveBeenCalledTimes(1);
+    });
+
     it('preserves UTF-8 file bytes and the completed reverse 404 disposition', async () => {
-      vi.mocked(annexControl.request).mockResolvedValueOnce({ status: 200, headers: {}, body: Buffer.from('file é\n') });
+      vi.mocked(annexControl.request).mockResolvedValueOnce({ status: 200, headers: {}, body: Buffer.from(JSON.stringify({ data: Buffer.from('file é\n').toString('base64'), offset: 0, length: 8, total: 8, eof: true, version: 'v1' })) });
       await expect(annexClient.requestFileRead(fingerprint, 'p', 'f /')).resolves.toBe('file é\n');
-      vi.mocked(annexControl.request).mockResolvedValueOnce({ status: 404, headers: {}, body: Buffer.from('not found') });
-      await expect(annexClient.requestFileRead(fingerprint, 'p', 'f')).rejects.toThrow('File not found');
+      vi.mocked(annexControl.request).mockResolvedValueOnce({ status: 404, headers: {}, body: Buffer.from('{"error":"ENOENT"}') });
+      await expect(annexClient.requestFileRead(fingerprint, 'p', 'f')).rejects.toThrow('ENOENT');
       expect(annexControl.request).toHaveBeenCalledTimes(2);
       expect(https.get).not.toHaveBeenCalled();
+    });
+
+    it('routes a file mutation to the selected host exactly once and preserves old-host refusal', async () => {
+      vi.mocked(annexControl.request).mockResolvedValueOnce({ status: 200, headers: {}, body: Buffer.from('null') });
+      await expect(annexClient.requestFileOperation(fingerprint, 'p', { op: 'write', path: 'f', content: 'x', agentId: 'a' })).resolves.toBeNull();
+      expect(annexControl.request).toHaveBeenCalledExactlyOnceWith(fingerprint, expect.objectContaining({ method: 'POST', path: '/api/v1/projects/p/files/operation' }), expect.objectContaining({ maxResponseBytes: 4194304 }));
+      vi.mocked(annexControl.request).mockResolvedValueOnce({ status: 404, headers: {}, body: Buffer.from('{"error":"not_found"}') });
+      await expect(annexClient.requestFileOperation(fingerprint, 'p', { op: 'stat', path: 'f' })).rejects.toThrow('not_supported');
     });
 
     it('preserves status, headers, UTF-8 bodies and caller receive limits on one POST', async () => {
@@ -3099,49 +3113,10 @@ describe('annex-client', () => {
       });
     }
 
-    function mockHttpsGetMalformedJson() {
-      vi.mocked(https.get).mockImplementation((_url: any, _opts: any, cb: any) => {
-        const res = {
-          statusCode: 200,
-          resume: vi.fn(),
-          on: vi.fn().mockImplementation((event: string, handler: any) => {
-            if (event === 'data') handler(Buffer.from('not json!!!'));
-            if (event === 'end') handler();
-            return res;
-          }),
-        };
-        cb(res);
-        const req = { on: vi.fn().mockReturnThis(), setTimeout: vi.fn(), destroy: vi.fn() };
-        return req as any;
-      });
-    }
-
-    it('requestFileTree logs warn on network error', async () => {
+    it('requestFileTree exposes failures instead of empty success', async () => {
       await connectSatellite();
-      const { appLog } = await import('./log-service');
-      vi.mocked(appLog).mockClear();
-      mockHttpsGetNetworkError();
-
-      await annexClient.requestFileTree(FINGERPRINT, 'proj-1');
-
-      expect(appLog).toHaveBeenCalledWith(
-        'core:annex-client', 'warn', 'File tree request failed',
-        expect.objectContaining({ meta: expect.objectContaining({ fingerprint: FINGERPRINT }) }),
-      );
-    });
-
-    it('requestFileTree logs warn on JSON parse failure', async () => {
-      await connectSatellite();
-      const { appLog } = await import('./log-service');
-      vi.mocked(appLog).mockClear();
-      mockHttpsGetMalformedJson();
-
-      await annexClient.requestFileTree(FINGERPRINT, 'proj-1');
-
-      expect(appLog).toHaveBeenCalledWith(
-        'core:annex-client', 'warn', 'File tree response JSON parse failed',
-        expect.objectContaining({ meta: expect.objectContaining({ fingerprint: FINGERPRINT }) }),
-      );
+      vi.mocked(https.request).mockImplementationOnce(() => { throw new Error('fixture network failure'); });
+      await expect(annexClient.requestFileTree(FINGERPRINT, 'proj-1')).rejects.toThrow('fixture network failure');
     });
 
     it('requestBulletinDigest logs warn on network error', async () => {
@@ -4340,7 +4315,7 @@ describe('annex-client', () => {
       expect(source).not.toMatch(/createTlsClientOptions/);
       const isComment = (index: number) => /^\s*(\*|\/\/)/.test(source.slice(source.lastIndexOf('\n', index) + 1, index));
       const calls = [...source.matchAll(/(https\.(get|request)|new WebSocket)\(/g)].filter((m) => !isComment(m.index!));
-      expect(calls.length).toBeGreaterThanOrEqual(9);
+      expect(calls.length).toBeGreaterThanOrEqual(8);
       for (const call of calls) {
         expect(source.slice(Math.max(0, call.index! - 700), call.index! + 200)).toContain('...tlsOptions');
       }
