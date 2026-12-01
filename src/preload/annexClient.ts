@@ -1,3 +1,4 @@
+import type { RemoteFileWatchIntent, RemoteFileWatchUpdate } from '../shared/remote-file-watch';
 import type { CheckpointTarget, CheckpointView, CheckpointChange, CheckpointAdmission, CheckpointReceipt } from '../shared/remote-checkpoint-operation';
 import type { AgentSessionResumeResult } from '../shared/agent-session-resume';
 import type { HandoffPolicyChange, HandoffPolicyIntent, HandoffPolicyOutcome, HandoffPolicyView } from '../shared/remote-handoff-policy';
@@ -244,5 +245,12 @@ export const annexClient = {
   handoffPolicyRead: (host: string, projectId: string): Promise<HandoffPolicyView> => ipcRenderer.invoke(IPC.ANNEX_CLIENT.HANDOFF_POLICY_READ, host, projectId),
   handoffPolicySubmit: (host: string, intent: HandoffPolicyIntent, change: HandoffPolicyChange): Promise<HandoffPolicyOutcome> => ipcRenderer.invoke(IPC.ANNEX_CLIENT.HANDOFF_POLICY_SUBMIT, host, intent, change),
   handoffPolicyStatus: (host: string, intent: HandoffPolicyIntent): Promise<HandoffPolicyOutcome> => ipcRenderer.invoke(IPC.ANNEX_CLIENT.HANDOFF_POLICY_STATUS, host, intent),
+  fileWatchStart: (host: string, watch: string, intent: RemoteFileWatchIntent): Promise<void> => ipcRenderer.invoke(IPC.ANNEX_CLIENT.FILE_WATCH_START, host, watch, intent),
+  fileWatchStop: (watch: string): Promise<void> => ipcRenderer.invoke(IPC.ANNEX_CLIENT.FILE_WATCH_STOP, watch),
+  onFileWatchEvent: (callback: (update: RemoteFileWatchUpdate) => void): (() => void) => {
+    const handler = (_event: Electron.IpcRendererEvent, update: RemoteFileWatchUpdate) => callback(update);
+    ipcRenderer.on(IPC.ANNEX_CLIENT.FILE_WATCH_EVENT, handler);
+    return () => { ipcRenderer.removeListener(IPC.ANNEX_CLIENT.FILE_WATCH_EVENT, handler); };
+  },
   },
 };
