@@ -63,6 +63,18 @@ function keptClubhousePart<T extends object>(asked: string[], saved: T): T | (T 
   return asked.includes(CLUBHOUSE_MCP_PART_ID) ? saved : { ...saved, note: CLUBHOUSE_PART_ALWAYS_ON };
 }
 
+/**
+ * A template as agent tools show it: without the legacy `freeAgentMode` that is
+ * still saved beside its access level for older readers (#3958). Access replaced it.
+ */
+function shownTemplate<T extends { settings: ManagedTemplateSettings }>(template: T): T {
+  const { freeAgentMode: _legacy, ...settings } = template.settings;
+  return { ...template, settings };
+}
+
+/** Refused rather than ignored, so a caller still sending it never gets a level it didn't pick (#3958). */
+const FREE_AGENT_MODE_REPLACED = 'settings.freeAgentMode was replaced by access. Pass settings.access instead (plan, ask, auto_edit, auto or full_access). Nothing was changed.';
+
 function json(value: unknown): McpToolResult {
   return { content: [{ type: 'text', text: JSON.stringify(value, null, 2) }] };
 }
@@ -114,6 +126,7 @@ function objectArg<T>(args: Record<string, unknown>, key: string): T | undefined
 function settingsArg(args: Record<string, unknown>, keep?: ManagedTemplateSettings): ManagedTemplateSettings | undefined {
   const settings = objectArg<ManagedTemplateSettings>(args, 'settings');
   if (settings && 'grants' in settings) throw new ArgError('settings.grants: only the user sets a template\'s Clubhouse permissions, in Settings. Leave it out.');
+  if (settings && 'freeAgentMode' in settings) throw new ArgError(FREE_AGENT_MODE_REPLACED);
   if (settings?.orchestration !== undefined && (!settings.orchestration || typeof settings.orchestration !== 'object' || Array.isArray(settings.orchestration))) {
     throw new ArgError('settings.orchestration must be an object.');
   }
@@ -752,12 +765,12 @@ export function registerManagedTools(): void {
     });
 
   /**
-   * Template settings as a caller sent them: a level it names wins over the legacy
-   * flag it read back beside it, so lowering a level never comes out higher (#2997, D103).
-   * A new template has no level yet for a bare legacy flag to keep.
+   * Template settings as a caller sent them, with the legacy flag derived from the
+   * level for older readers (D103). settingsArg already refused a sent
+   * freeAgentMode (#3958), so the level the caller names is the level saved.
    */
   const sentSettings = (settings: ManagedTemplateSettings, from: ManagedTemplateSettings | undefined): ManagedTemplateSettings => {
-    // Refused as sent (an unknown level, a flag that isn't on/off), before anything reads them as a level.
+    // Refused as sent (an unknown level), before anything reads it as a level.
     checkTemplateSettings(settings);
     return callerAccess(settings, from ? levelOf(from) : undefined, getPermissionMode());
   };
@@ -768,11 +781,11 @@ export function registerManagedTools(): void {
     {}, [],
     async (callerId) => {
       await orchestratorScope(callerId);
-      return json((await svc().listTemplates()).filter(isListed));
+      return json((await svc().listTemplates()).filter(isListed).map(shownTemplate));
     });
 
   tool('save_agent_template', { actions: ['template.write'], target: 'library' },
-    'Create a custom template (name required), or edit one by id. Editing an id keeps every field you leave out as saved; settings, when given, replaces the template\'s settings as a whole. Editing changes future agents only; use push_agent_template to apply it to agents made from it. settings: orchestrator, model, effort, access (plan, ask, auto_edit, auto or full_access), orchestration {...}, idleSleep (minutes or "never"), helperTemplateId, sandbox (read-only, workspace-write, danger-full-access) and approvalPolicy (untrusted, on-request, never) for Codex. These are independent, apply next start and must be supported on the target host; they never grant Clubhouse permissions. Editing while omitting these two axes preserves their saved overrides; explicit null resets an axis. A legacy freeAgentMode beside access is ignored.',
+    'Create a custom template (name required), or edit one by id. Editing an id keeps every field you leave out as saved; settings, when given, replaces the template\'s settings as a whole. Editing changes future agents only; use push_agent_template to apply it to agents made from it. settings: orchestrator, model, effort, access (plan, ask, auto_edit, auto or full_access), orchestration {...}, idleSleep (minutes or "never"), helperTemplateId, sandbox (read-only, workspace-write, danger-full-access) and approvalPolicy (untrusted, on-request, never) for Codex. These are independent, apply next start and must be supported on the target host; they never grant Clubhouse permissions. Editing while omitting these two axes preserves their saved overrides; explicit null resets an axis.',
     { id: S, name: S, description: S, blocks: IDS, skills: IDS, mcps: IDS, settings: OBJ }, [],
     async (callerId, args) => {
       const id = optionalString(args, 'id');
@@ -783,7 +796,7 @@ export function registerManagedTools(): void {
           setup: { blocks: idList(args, 'blocks'), skills: idList(args, 'skills'), mcps: idList(args, 'mcps') },
           settings: settings ? sentSettings(settings, undefined) : {},
         };
-        return json(keptClubhousePart(input.setup.mcps, await asDispatcher(callerId, () => svc().saveTemplate(input))));
+        return json(keptClubhousePart(input.setup.mcps, shownTemplate(await asDispatcher(callerId, () => svc().saveTemplate(input)))));
       }
       // An edit merges what the call gave into the saved template.
       const current = await svc().getTemplate(id);
@@ -799,7 +812,7 @@ export function registerManagedTools(): void {
         },
         settings: settings ? sentSettings(settings, current.settings) : current.settings,
       };
-      return json(keptClubhousePart(input.setup.mcps, await asDispatcher(callerId, () => svc().saveTemplate(input))));
+      return json(keptClubhousePart(input.setup.mcps, shownTemplate(await asDispatcher(callerId, () => svc().saveTemplate(input)))));
     });
 
   tool('push_agent_template', PUSH_GRANTS.map((declaration) => ({ ...declaration, askHandledByTool: true })),
@@ -924,7 +937,6 @@ export function registerManagedTools(): void {
         effort: { type: ['string', 'null'] }, access: { type: 'string', enum: ['plan', 'ask', 'auto_edit', 'auto', 'full_access'] },
         sandbox: { type: 'string', enum: ['read-only', 'workspace-write', 'danger-full-access'], description: 'Explicit Codex sandbox, independent of approval policy. Omit to keep the existing level default. Never changes Clubhouse grants.' },
         approvalPolicy: { type: 'string', enum: ['untrusted', 'on-request', 'never'], description: 'Codex approvals, independent of sandbox. Never ask cannot escalate failures. Target runtime/version must support the choice.' },
-        freeAgentMode: { type: 'boolean', description: 'Legacy access toggle; prefer access.' },
         orchestration: OBJ, idleSleep: { anyOf: [{ type: 'integer', minimum: 1 }, { type: 'string', enum: ['never'] }, { type: 'null' }] },
         helperTemplateId: { type: ['string', 'null'] },
       },
@@ -937,7 +949,7 @@ export function registerManagedTools(): void {
       if (settings && 'provider' in settings) {
         throw new ArgError('settings.provider is not accepted. Use settings.orchestrator for the CLI and settings.model for its model. Nothing was created.');
       }
-      // Validate without normalizing: callerAccess must still resolve legacy access against the template.
+      // Validate without normalizing: creation merges these over the template itself.
       checkTemplateSettings(settings);
       const project = await resolveProject(requireString(args, 'project'));
       const importId = optionalString(args, 'importId');

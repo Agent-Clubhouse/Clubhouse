@@ -179,16 +179,15 @@ describe('the allowlist', () => {
     expect(Object.fromEntries(sections.map((s) => [s.section, s.keys.map((k) => k.slice(s.section.length + 1))]))).toEqual({
       'agent.identity': ['name', 'color', 'emoji', 'has_image'],
       'agent.cli': ['provider', 'model', 'runtime'],
-      'agent.persona': ['persona', 'mission'],
-      'agent.access': ['access', 'free_agent_mode', 'permission_mode'],
-      'agent.mcp': ['clubhouse_mcp', 'clubhouse_bridge', 'clubhouse_mode', 'mcp_ids'],
+      'agent.access': ['access', 'permission_mode'],
+      'agent.mcp': ['mcp_ids'],
       'agent.idle': ['idle_sleep'],
       'agent.orchestration': ['orchestrate', 'helper_access', 'helper_approvals', 'max_helpers', 'cross_project_helpers', 'connect_to_dispatcher', 'auto_helpers'],
       'project.identity': ['name', 'display_name', 'color', 'emoji', 'has_image'],
-      'project.defaults': ['provider', 'persona', 'mission', 'free_agent_mode', 'profile_id', 'source_control_provider', 'default_mcps'],
-      'project.modes': ['clubhouse_mode', 'mcp', 'permission_mode'],
-      'app.defaults': ['idle_timeout_minutes', 'chat_enabled', 'provider_runtime', 'mcp_enabled', 'clubhouse_mode_enabled', 'permission_mode', 'default_access', 'global_helper_cap', 'enabled_providers'],
-      'app.system': ['dispatcher_enabled', 'experimental_chat', 'experimental_copilot_sdk', 'experimental_copilot_legacy_acp', 'annex_server_enabled', 'annex_client_enabled', 'annex_network_enabled', 'annex_loopback_only', 'annex_discovery_enabled'],
+      'project.defaults': ['provider', 'source_control_provider', 'default_mcps'],
+      'project.modes': ['permission_mode'],
+      'app.defaults': ['idle_timeout_minutes', 'chat_enabled', 'provider_runtime', 'permission_mode', 'default_access', 'global_helper_cap', 'enabled_providers'],
+      'app.system': ['dispatcher_enabled', 'experimental_chat', 'experimental_copilot_sdk', 'annex_server_enabled', 'annex_client_enabled', 'annex_network_enabled', 'annex_loopback_only', 'annex_discovery_enabled'],
     });
   });
 
@@ -358,8 +357,7 @@ describe('settings derived off, with a reason', () => {
     writeAgents(one, [agent('a1'), agent('h1', { parentAgentId: 'a1', orchestration: { orchestrate: true, connectToDispatcher: true } })]);
     writeApp('mcp-settings.json', { enabled: false });
     layout(true);
-    const { settings } = (await read(ordinary('h1'), { select: ['agent.mcp.clubhouse_mcp', 'agent.orchestration.orchestrate', 'agent.orchestration.connect_to_dispatcher'], detail: true })).targets[0];
-    expect(settings['agent.mcp.clubhouse_mcp']).toEqual({ stored: null, effective: true, source: 'default' });
+    const { settings } = (await read(ordinary('h1'), { select: ['agent.orchestration.orchestrate', 'agent.orchestration.connect_to_dispatcher'], detail: true })).targets[0];
     expect(settings['agent.orchestration.orchestrate']).toEqual({ stored: true, effective: true, source: 'agent' });
     expect(settings['agent.orchestration.connect_to_dispatcher']).toMatchObject({ effective: false });
   });
@@ -383,15 +381,13 @@ describe('a preview-only flag in a stable build', () => {
     });
   });
 
-  it('reads the removed legacy ACP choice as retired, and the retired SDK flag as saved (#2868)', async () => {
+  it('reads the retired SDK flag as saved, and no longer lists the removed legacy ACP choice (#2868, #3958)', async () => {
     writeApp('experimental-settings.json', { copilotSdk: false, copilotLegacyAcp: true });
     resetAllSettingsStoresForTests();
     packaged(false);
-    const selection = ['app.system.experimental_copilot_sdk', 'app.system.experimental_copilot_legacy_acp'];
-    const result = await read(dispatcher, { select: selection, detail: true });
-    expect(result.targets[0].settings).toMatchObject({
+    const result = await read(dispatcher, { select: ['app.system.experimental_copilot_sdk'], detail: true });
+    expect(result.targets[0].settings).toEqual({
       'app.system.experimental_copilot_sdk': { stored: false, effective: false, source: 'app' },
-      'app.system.experimental_copilot_legacy_acp': { stored: null, effective: null, source: 'default' },
     });
   });
 
@@ -600,70 +596,65 @@ describe('values and sources', () => {
     });
   });
 
-  it('reads every Clubhouse MCP key as always on, whatever old settings say (D69)', async () => {
-    writeApp('mcp-settings.json', { enabled: false, projectOverrides: { [one]: false } });
-    writeAgents(one, [agent('a1', { mcpOverride: false } as never)]);
-    resetAllSettingsStoresForTests();
-    const on = { stored: null, effective: true, source: 'default' };
-    const { targets } = await read(ordinary(), { select: ['agent.mcp.clubhouse_mcp', 'agent.mcp.clubhouse_bridge', 'project.modes.mcp', 'app.defaults.mcp_enabled'], detail: true });
-    const all = Object.assign({}, ...targets.map((t) => t.settings));
-    for (const key of ['agent.mcp.clubhouse_mcp', 'agent.mcp.clubhouse_bridge', 'project.modes.mcp', 'app.defaults.mcp_enabled']) {
-      expect(all[key], key).toEqual(on);
+  // Retired keys that always read null or on were removed (#3958). Each is an unknown key now,
+  // the same refusal as any other name, and old saved values stay where they are.
+  const RETIRED_KEYS = [
+    'agent.persona', 'agent.persona.persona', 'agent.persona.mission',
+    'agent.access.free_agent_mode',
+    'agent.mcp.clubhouse_mcp', 'agent.mcp.clubhouse_bridge', 'agent.mcp.clubhouse_mode',
+    'project.defaults.persona', 'project.defaults.mission', 'project.defaults.free_agent_mode', 'project.defaults.profile_id',
+    'project.modes.clubhouse_mode', 'project.modes.mcp',
+    'app.defaults.mcp_enabled', 'app.defaults.clubhouse_mode_enabled',
+    'app.system.experimental_copilot_legacy_acp',
+  ];
+
+  it.each(RETIRED_KEYS)('reads the retired key %s as unknown, for an agent and the Dispatcher (#3958)', async (key) => {
+    for (const actor of [ordinary(), dispatcher]) {
+      const refused = await refusal(readSettings(actor, { select: [key] }));
+      expect(refused.code).toBe('invalid');
+      expect(refused.message).toBe(`Unknown setting: ${key}. list_settings shows what you can read.`);
     }
-    fs.rmSync(path.join(dirs.userData, 'mcp-settings.json'), { force: true });
+  });
+
+  it('lists no retired key, and leaves the old saved values on disk (#3958)', async () => {
+    writeApp('mcp-settings.json', { enabled: false });
+    writeApp('clubhouse-mode-settings.json', { enabled: true });
+    writeProjectSettings(one, { agentDefaults: { persona: 'qa', mission: 'ship', freeAgentMode: true, profileId: 'work' } });
+    writeAgents(one, [agent('a1', { persona: 'dev', mission: 'mine', freeAgentMode: true, clubhouseModeOverride: true })]);
+    resetAllSettingsStoresForTests();
+    const before = snapshot(root);
+    const listed = (await listSettings(dispatcher)).sections.flatMap((s) => [s.section, ...s.keys]);
+    for (const key of RETIRED_KEYS) expect(listed, key).not.toContain(key);
+    const { targets } = await read(ordinary(), { select: ['agent.access', 'agent.mcp', 'project.defaults', 'project.modes', 'app.defaults'] });
+    const keys = targets.flatMap((t) => Object.keys(t.settings));
+    for (const key of RETIRED_KEYS) expect(keys, key).not.toContain(key);
+    expect(snapshot(root)).toEqual(before);
     resetAllSettingsStoresForTests();
   });
 
-  it('reads the retired Clubhouse Mode and mission keys as null, whatever an old config holds (#2901)', async () => {
-    writeApp('clubhouse-mode-settings.json', { enabled: true, projectOverrides: { [one]: true } });
-    writeProjectSettings(one, { agentDefaults: { mission: 'ship' } });
-    writeAgents(one, [agent('a1', { mission: 'mine', clubhouseModeOverride: true })]);
-    const retired = { stored: null, effective: null, source: 'default' };
-    const { targets } = await read(ordinary(), { select: ['agent.mcp.clubhouse_mode', 'agent.persona.mission', 'project.modes.clubhouse_mode', 'project.defaults.mission', 'app.defaults.clubhouse_mode_enabled'], detail: true });
-    const all = Object.assign({}, ...targets.map((t) => t.settings));
-    for (const key of ['agent.mcp.clubhouse_mode', 'agent.persona.mission', 'project.modes.clubhouse_mode', 'project.defaults.mission', 'app.defaults.clubhouse_mode_enabled']) {
-      expect(all[key], key).toEqual(retired);
-    }
-    fs.rmSync(path.join(dirs.userData, 'clubhouse-mode-settings.json'), { force: true });
-  });
-
-  it('inherits MCP ids and orchestrator from the project, and reads a retired persona and mission as null (#2901)', async () => {
+  it('inherits MCP ids and orchestrator from the project, whatever a retired persona says (#2901)', async () => {
     writeProjectSettings(one, { orchestrator: 'codex-cli', defaultMcps: ['ado'], agentDefaults: { persona: 'qa', mission: 'ship' } });
-    const { targets } = await read(ordinary(), { select: ['agent.persona', 'agent.mcp.mcp_ids', 'agent.cli.provider'], detail: true });
-    expect(targets[0].settings).toMatchObject({
-      'agent.persona.persona': { stored: null, effective: null, source: 'default' },
-      'agent.persona.mission': { stored: null, effective: null, source: 'default' },
+    const { targets } = await read(ordinary(), { select: ['agent.mcp.mcp_ids', 'agent.cli.provider'], detail: true });
+    expect(targets[0].settings).toEqual({
       'agent.mcp.mcp_ids': { stored: null, effective: ['ado'], source: 'project' },
       'agent.cli.provider': { stored: null, effective: 'codex-cli', source: 'project' },
     });
     writeAgents(one, [agent('a1', { persona: 'dev', mission: 'mine', mcpIds: [], orchestrator: 'claude-code' })]);
-    const own = await read(ordinary(), { select: ['agent.persona', 'agent.mcp.mcp_ids', 'agent.cli.provider'] });
-    expect(own.targets[0].settings).toMatchObject({
-      'agent.persona.persona': { effective: null, source: 'default' },
-      'agent.persona.mission': { effective: null, source: 'default' },
+    const own = await read(ordinary(), { select: ['agent.mcp.mcp_ids', 'agent.cli.provider'] });
+    expect(own.targets[0].settings).toEqual({
       'agent.mcp.mcp_ids': { effective: [], source: 'agent' },
       'agent.cli.provider': { effective: 'claude-code', source: 'agent' },
     });
-    const project = (await read(ordinary(), { select: ['project.defaults.persona'], detail: true })).targets.find((t) => t.target === 'project');
-    expect(project?.settings['project.defaults.persona']).toEqual({ stored: null, effective: null, source: 'default' });
   });
 
-  it('reads the retired project free agent default as null, keeping the key and leaving live fields alone (#3245)', async () => {
-    writeProjectSettings(one, { orchestrator: 'codex-cli', agentDefaults: { freeAgentMode: true, sourceControlProvider: 'azure-devops' } });
-    const listed = (await listSettings(ordinary())).sections.find((s) => s.section === 'project.defaults');
-    expect(listed?.keys).toContain('project.defaults.free_agent_mode');
+  it('reads the live project defaults whatever a retired free agent default or profile says (#3245, #2749)', async () => {
+    writeProjectSettings(one, { orchestrator: 'codex-cli', agentDefaults: { freeAgentMode: true, profileId: 'work', sourceControlProvider: 'azure-devops' } });
     const project = (await read(ordinary(), { select: ['project.defaults'], detail: true })).targets.find((t) => t.target === 'project');
-    expect(project?.settings).toMatchObject({
-      'project.defaults.free_agent_mode': { stored: null, effective: null, source: 'default' },
+    expect(project?.settings).toEqual({
       'project.defaults.provider': { stored: 'codex-cli', effective: 'codex-cli', source: 'project' },
       'project.defaults.source_control_provider': { stored: 'azure-devops', effective: 'azure-devops', source: 'project' },
+      'project.defaults.default_mcps': { stored: [], effective: [], source: 'default' },
     });
-  });
-
-  it('reads a removed provider profile id as null, keeping the key (#2749)', async () => {
-    writeProjectSettings(one, { agentDefaults: { profileId: 'work' } });
-    const project = (await read(ordinary(), { select: ['project.defaults.profile_id'], detail: true })).targets.find((t) => t.target === 'project');
-    expect(project?.settings['project.defaults.profile_id']).toEqual({ stored: null, effective: null, source: 'default' });
   });
 
   it('reports orchestration with the policy\'s own sources, and a retired persona file decides nothing (#2901)', async () => {
@@ -681,11 +672,12 @@ describe('values and sources', () => {
 
   it('reports what an awake agent runs with, not only what is saved', async () => {
     writeAgents(one, [agent('a1', { freeAgentMode: true })]);
-    expect((await read(ordinary(), { select: ['agent.access.free_agent_mode'] })).targets[0].settings['agent.access.free_agent_mode'].effective).toBe(true);
+    expect((await read(ordinary(), { select: ['agent.access.access'] })).targets[0].settings['agent.access.access'].effective).not.toBe('ask');
     agentRegistry.register('a1', { projectPath: one, orchestrator: 'claude-code', runtime: 'pty', launchAccess: { freeAgentMode: false, permissionMode: 'auto' } });
     const { settings } = (await read(ordinary(), { select: ['agent.access'] })).targets[0];
-    expect(settings['agent.access.free_agent_mode'].effective).toBe(false);
+    expect(settings['agent.access.access'].effective).toBe('ask');
     expect(settings['agent.access.permission_mode'].effective).toBe('auto');
+    expect(Object.keys(settings)).toEqual(['agent.access.access', 'agent.access.permission_mode']);
   });
 });
 

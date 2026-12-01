@@ -75,7 +75,7 @@ Cancellation preserves files and completed registration; check its terminal
 result rather than claiming cancellation completed immediately.
 
 After the real project is registered, choose the user's template and effective
-CLI/model/effort, access/Free Agent Mode, orchestration and connection settings.
+CLI/model/effort, access, orchestration and connection settings.
 Use `list_agent_templates` and `create_managed_agent` with that project's owned
 `importId`; its separate Needs you review shows the effective choices. No
 template can increase the caller's authority or implicitly connect the agent.
