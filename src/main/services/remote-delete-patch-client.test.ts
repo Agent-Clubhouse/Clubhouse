@@ -62,3 +62,34 @@ it('shows a matching healthy pending receipt without confirmation, polling or an
   request.mockResolvedValueOnce(reply(capabilities())).mockResolvedValueOnce(reply({ version: 1, epoch: original.epoch, commandId: original.commandId, status: 'pending' }, 202));
   expect(await client.submit(original)).toEqual({ state: 'unknown', artifacts: [], reason: 'delete_patch_disposition_pending' }); expect(request).toHaveBeenCalledTimes(2);
 });
+
+function artifactRead() {
+  const data = Buffer.from('approved retained artifact bytes'), reference = { id: '22222222-2222-4222-8222-222222222222', bytes: data.length,
+    sha256: createHash('sha256').update(data).digest('hex'), expiresAt: Date.now() + 60_000 };
+  let live = true, now = Date.now();
+  const request = vi.fn(async (_method: string, path: string) => {
+    const query = new URL(path, 'https://inert-fixture').searchParams, offset = Number(query.get('offset')), length = Number(query.get('length'));
+    const bytes = data.subarray(offset, offset + length); return reply({ version: 1, state: 'available', artifact: reference, data: bytes.toString('base64'), offset, eof: offset + bytes.length === data.length });
+  });
+  const client = new RemoteDeletePatchClient({ current: () => live, request, now: () => now });
+  return { client, data, reference, request, retire: () => { live = false; }, expire: () => { now = reference.expiresAt; } };
+}
+it('reads only original opaque artifact/ref ranges without capability, command or target lookup', async () => {
+  const f = artifactRead(), result = await f.client.readArtifact(f.reference, 0, f.data.length);
+  expect(Buffer.from(result.data, 'base64')).toEqual(f.data); expect(result.artifact).toEqual(f.reference);
+  expect(f.request).toHaveBeenCalledOnce(); expect(f.request.mock.calls[0].slice(0, 2)).toEqual(['GET', `/api/v1/delete-patch-artifacts/${f.reference.id}?offset=0&length=${f.data.length}`]);
+});
+it.each(['pairing', 'expiry'] as const)('withholds a late artifact chunk after original %s retirement', async kind => {
+  const f = artifactRead(), request = f.request.getMockImplementation()!;
+  f.request.mockImplementationOnce(async (...args) => { const body = await request(...args); if (kind === 'pairing') f.retire(); else f.expire(); return body; });
+  await expect(f.client.readArtifact(f.reference, 0, f.data.length)).rejects.toThrow(); expect(f.request).toHaveBeenCalledOnce();
+});
+it.each(['reference', 'encoding', 'eof', 'offset'] as const)('refuses changed %s in a read chunk without another request', async kind => {
+  const f = artifactRead(); const body = { version: 1, state: 'available', artifact: { ...f.reference }, data: f.data.toString('base64'), offset: 0, eof: true };
+  if (kind === 'reference') body.artifact.id = '33333333-3333-4333-8333-333333333333';
+  if (kind === 'encoding') body.data = '@'.repeat(body.data.length); if (kind === 'eof') body.eof = false; if (kind === 'offset') body.offset = 1;
+  f.request.mockResolvedValueOnce(reply(body)); await expect(f.client.readArtifact(f.reference, 0, f.data.length)).rejects.toThrow(); expect(f.request).toHaveBeenCalledOnce();
+});
+it.each([-1, 0, 0.5, 256 * 1024 + 1])('refuses invalid Save chunk length %s before any host request', async length => {
+  const f = artifactRead(); await expect(f.client.readArtifact(f.reference, 0, length)).rejects.toThrow('invalid_delete_patch_read_range'); expect(f.request).not.toHaveBeenCalled();
+});

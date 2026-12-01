@@ -7,8 +7,7 @@ import type { DeletePatchArtifactRef } from '../../shared/delete-patch-command';
 import type { LocalDeletePatchSaveResult } from '../../shared/delete-patch-recovery';
 import { DELETE_PATCH_LIMITS, PatchArtifactError } from '../services/delete-patch-artifacts';
 import { deletePatchArtifactRoot, hostDeletePatchArtifacts } from '../services/delete-patch-artifact-host';
-const saveWindows = new Set<Electron.WebContents>();
-let reservedSaveBytes = 0;
+import { reserveDeletePatchSave } from '../services/delete-patch-save-budget';
 const idPattern = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/;
 const same = (a: DeletePatchArtifactRef, b: DeletePatchArtifactRef) => a.id === b.id && a.bytes === b.bytes && a.sha256 === b.sha256 && a.expiresAt === b.expiresAt;
 function reference(raw: unknown): DeletePatchArtifactRef {
@@ -58,12 +57,12 @@ export function registerDeletePatchHandlers(): void {
     finally { human.release(); }
   });
   ipcMain.handle(IPC.AGENT.SAVE_RECOVERED_PATCH, async (event, raw: unknown): Promise<LocalDeletePatchSaveResult> => {
-    const human = capture(event); let reserved = 0, dispatched = false;
+    const human = capture(event); let releaseSave: (() => void) | undefined, dispatched = false;
     try {
       const expected = reference(raw), store = hostDeletePatchArtifacts();
       if (BrowserWindow.getFocusedWindow() !== human.window) return { state: 'failed', reason: 'recovered_patch_original_window_not_focused' };
-      if (saveWindows.has(event.sender) || saveWindows.size >= 8 || reservedSaveBytes + expected.bytes > DELETE_PATCH_LIMITS.artifactBytes) return { state: 'failed', reason: 'recovered_patch_save_busy' };
-      saveWindows.add(event.sender); reserved = expected.bytes; reservedSaveBytes += reserved;
+      releaseSave = reserveDeletePatchSave(event.sender, expected.bytes);
+      if (!releaseSave) return { state: 'failed', reason: 'recovered_patch_save_busy' };
       const entry = (await store.listForLocalHuman(human.current)).find(row => same(row.artifact, expected)); human.current();
       if (!entry) return { state: 'failed', reason: 'artifact_not_found_or_expired' };
       const extension = entry.output?.format === 'plain-patch' ? 'patch' : entry.output?.format === 'exact-restore' ? 'clubhouse-patch' : 'recovery';
@@ -84,6 +83,6 @@ export function registerDeletePatchHandlers(): void {
       await fs.writeFile(picked.filePath, bytes);
       human.current(); return { state: 'saved' };
     } catch (error) { return { state: dispatched ? 'unknown' : 'failed', reason: safeReason(error) }; }
-    finally { if (reserved) { reservedSaveBytes -= reserved; saveWindows.delete(event.sender); } human.release(); }
+    finally { releaseSave?.(); human.release(); }
   });
 }

@@ -1,7 +1,8 @@
 /** One pinned selected-host lifetime. No controller-local deletion or retry path exists. */
 import { createHash } from 'node:crypto';
-import { DELETE_PATCH_COMMAND, DELETE_PATCH_VIEWER_FEATURE, deletePatchReviewCanonical, type DeletePatchPreview, type DeletePatchSelection, type DeletePatchOutcome } from '../../shared/delete-patch-command';
-import { DELETE_PATCH_CAPABILITY, DELETE_PATCH_OUTCOME_PATH, DELETE_PATCH_RESPONSE_BYTES, DELETE_PATCH_REVIEW_PATH, parseDeletePatchPreview, parseDeletePatchSelection, parseDeletePatchOutcome } from '../../shared/delete-patch-wire';
+import { DELETE_PATCH_COMMAND, DELETE_PATCH_VIEWER_FEATURE, deletePatchReviewCanonical, type DeletePatchPreview, type DeletePatchSelection, type DeletePatchOutcome, type DeletePatchArtifactRef } from '../../shared/delete-patch-command';
+import { DELETE_PATCH_CAPABILITY, DELETE_PATCH_OUTCOME_PATH, DELETE_PATCH_RESPONSE_BYTES, DELETE_PATCH_REVIEW_PATH, parseDeletePatchPreview, parseDeletePatchSelection, parseDeletePatchOutcome, parseDeletePatchReference } from '../../shared/delete-patch-wire';
+import type { DeletePatchArtifactChunk } from '../../shared/delete-patch-recovery';
 import { APPROVAL_FEATURES_HEADER } from '../../shared/approval-features';
 interface Transport {
   current(): boolean;
@@ -14,8 +15,16 @@ export class RemoteDeletePatchClient {
   private readonly submitted = new Set<string>();
   private readonly transport: Transport;
   constructor(transport: Transport) { this.transport = { current: transport.current.bind(transport), request: transport.request.bind(transport), now: transport.now?.bind(transport) }; }
-  private current() { if (!this.transport.current()) throw new Error('delete_patch_original_host_retired'); }
+  private current() {
+    const value: unknown = this.transport.current();
+    if (value !== true) {
+      if (value && typeof (value as { then?: unknown }).then === 'function') void Promise.resolve(value).catch(() => {}); // telemetry-exempt: an async port is never a synchronous transport authority.
+      throw new Error('delete_patch_original_host_retired');
+    }
+  }
   private now() { return this.transport.now?.() ?? Date.now(); }
+  /** Main-only final local Save fence for the same pinned transport lifetime. */
+  assertCurrent() { this.current(); }
   private id(raw: string) { if (typeof raw !== 'string' || !raw || raw.length > 128) throw new Error('invalid_delete_patch_intent'); return raw; }
   private async request(method: 'GET' | 'POST', path: string, body?: unknown) {
     this.current(); const result = await this.transport.request(method, path, body, { [APPROVAL_FEATURES_HEADER]: DELETE_PATCH_VIEWER_FEATURE }); this.current();
@@ -72,5 +81,22 @@ export class RemoteDeletePatchClient {
     if ([404, 409, 410].includes(result.status)) return { state: 'unknown', artifacts: [], reason: 'delete_patch_review_unknown_or_expired' };
     if (result.status !== 200) throw new Error('delete_patch_status_unavailable');
     return parseDeletePatchOutcome(result.value, preview);
+  }
+  /** Independent original-owner GET. No capability, agent lookup, review refresh or mutation replay. */
+  async readArtifact(raw: DeletePatchArtifactRef, offset: number, length: number): Promise<DeletePatchArtifactChunk> {
+    const reference = parseDeletePatchReference(raw);
+    const current = () => { this.current(); if (reference.expiresAt <= this.now()) throw new Error('delete_patch_artifact_expired'); };
+    current();
+    if (!Number.isSafeInteger(offset) || offset < 0 || offset >= reference.bytes || !Number.isSafeInteger(length) || length < 1 || length > 256 * 1024) throw new Error('invalid_delete_patch_read_range');
+    const result = await this.request('GET', `/api/v1/delete-patch-artifacts/${encodeURIComponent(reference.id)}?offset=${offset}&length=${length}`); current();
+    if (result.status !== 200 || !result.value || typeof result.value !== 'object' || Array.isArray(result.value)) throw new Error('delete_patch_artifact_unavailable');
+    const page = result.value as Partial<DeletePatchArtifactChunk> & { version?: unknown; state?: unknown }, observed = parseDeletePatchReference(page.artifact);
+    const bytes = Math.min(length, reference.bytes - offset);
+    if (page.version !== 1 || page.state !== 'available' || observed.id !== reference.id || observed.bytes !== reference.bytes || observed.sha256 !== reference.sha256 || observed.expiresAt !== reference.expiresAt
+      || page.offset !== offset || page.eof !== (offset + bytes === reference.bytes) || typeof page.data !== 'string' || page.data.length !== 4 * Math.ceil(bytes / 3)) throw new Error('delete_patch_artifact_changed');
+    const decoded = Buffer.from(page.data, 'base64');
+    try { if (decoded.length !== bytes || decoded.toString('base64') !== page.data) throw new Error('delete_patch_artifact_changed'); }
+    finally { decoded.fill(0); }
+    current(); return { artifact: observed, data: page.data, offset, eof: page.eof };
   }
 }

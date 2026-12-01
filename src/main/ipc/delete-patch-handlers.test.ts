@@ -8,6 +8,9 @@ import { IPC } from '../../shared/ipc-channels';
 import { hostDeletePatchArtifacts } from '../services/delete-patch-artifact-host';
 import { PatchArtifactError } from '../services/delete-patch-artifacts';
 import { registerDeletePatchHandlers } from './delete-patch-handlers';
+import { saveRemoteDeletePatch } from '../services/delete-patch-remote-save';
+import { deletePatchPreviewFixture } from '../../shared/__test-utils__/delete-patch-fixture';
+import { reserveDeletePatchSave } from '../services/delete-patch-save-budget';
 const mocks = vi.hoisted(() => ({ list: vi.fn(), read: vi.fn(), check: vi.fn(), window: { isDestroyed: vi.fn(() => false) } }));
 vi.mock('electron', () => ({ BrowserWindow: { fromWebContents: vi.fn(() => mocks.window), getFocusedWindow: vi.fn(() => mocks.window) }, ipcMain: { handle: vi.fn() }, dialog: { showSaveDialog: vi.fn() } }));
 vi.mock('node:fs/promises', () => ({ realpath: vi.fn(async path => path), writeFile: vi.fn(async () => {}) }));
@@ -87,4 +90,54 @@ it('keeps a dispatched failed write unknown without replay or artifact removal',
   expect(await handle(IPC.AGENT.SAVE_RECOVERED_PATCH)(event(), artifact)).toEqual({ state: 'unknown', reason: 'recovered_patch_unavailable' });
   expect(fs.writeFile).toHaveBeenCalledOnce(); expect(await handle(IPC.AGENT.LIST_RECOVERED_PATCHES)(event())).toEqual([entry]);
   expect(fs.writeFile).toHaveBeenCalledOnce();
+});
+
+/** Remote Save's required native port, before its IPC registration; shares the exact real local event.sender budget key. */
+function remoteSaveFor(e: IpcMainInvokeEvent) {
+  const preview = deletePatchPreviewFixture(); preview.selection.projectId = entry.output.target.projectId; preview.selection.agentId = entry.output.target.agentId;
+  preview.deleteReview.items[0].target!.agentId = preview.selection.agentId; preview.outputs[0].target = { ...entry.output.target };
+  preview.outputs[0].plain = { bytes: bytes.length, sha256: artifact.sha256, scope: 'base-to-working' };
+  const remote = { assertCurrent: () => {}, readArtifact: vi.fn(async (_reference, offset: number, length: number) => ({ artifact, offset,
+    data: bytes.subarray(offset, offset + length).toString('base64'), eof: offset + length === bytes.length })) };
+  const human = { key: e.sender, current: () => { if (e.sender.isDestroyed() || e.senderFrame !== e.sender.mainFrame || !BrowserWindow.fromWebContents(e.sender)) throw new Error('retired window'); },
+    focused: () => BrowserWindow.getFocusedWindow() === mocks.window,
+    pick: async (name: string) => { const result = await dialog.showSaveDialog(mocks.window as never, { defaultPath: name }); return result.canceled ? undefined : result.filePath; } };
+  return { remote, run: () => saveRemoteDeletePatch(preview, { ...entry.output, artifact }, human, remote, {
+    protectDestination: async () => {}, write: (destination, data) => fs.writeFile(destination, data),
+  }) };
+}
+it('local pending picker excludes remote Save on the same original WebContents and cancellation admits a fresh explicit remote Save', async () => {
+  const e = event(), picked = deferred<{ canceled: boolean; filePath: string }>(); vi.mocked(dialog.showSaveDialog).mockReturnValueOnce(picked.promise);
+  const local = handle(IPC.AGENT.SAVE_RECOVERED_PATCH)(e, artifact); await vi.waitFor(() => expect(dialog.showSaveDialog).toHaveBeenCalledOnce());
+  const remote = remoteSaveFor(e); expect(await remote.run()).toEqual({ state: 'failed', reason: 'delete_patch_save_busy' }); expect(remote.remote.readArtifact).not.toHaveBeenCalled();
+  picked.resolve({ canceled: true, filePath: '' }); expect(await local).toEqual({ state: 'cancelled' });
+  expect(await remote.run()).toEqual({ state: 'saved' }); expect(dialog.showSaveDialog).toHaveBeenCalledTimes(2); expect(fs.writeFile).toHaveBeenCalledOnce();
+});
+it('remote pending picker excludes the real local handler and cancellation leaves local retention usable', async () => {
+  const e = event(), picked = deferred<{ canceled: boolean; filePath: string }>(); vi.mocked(dialog.showSaveDialog).mockReturnValueOnce(picked.promise);
+  const remote = remoteSaveFor(e), pending = remote.run(); await vi.waitFor(() => expect(dialog.showSaveDialog).toHaveBeenCalledOnce());
+  expect(await handle(IPC.AGENT.SAVE_RECOVERED_PATCH)(e, artifact)).toEqual({ state: 'failed', reason: 'recovered_patch_save_busy' });
+  picked.resolve({ canceled: true, filePath: '' }); expect(await pending).toEqual({ state: 'cancelled' });
+  expect(await handle(IPC.AGENT.SAVE_RECOVERED_PATCH)(e, artifact)).toEqual({ state: 'saved' }); expect(dialog.showSaveDialog).toHaveBeenCalledTimes(2);
+  expect(await handle(IPC.AGENT.LIST_RECOVERED_PATCHES)(e)).toEqual([entry]);
+});
+it.each(['local-picker', 'remote-write'] as const)('releases shared admission after %s failure so the other path can proceed', async kind => {
+  const e = event(), remote = remoteSaveFor(e);
+  if (kind === 'local-picker') {
+    vi.mocked(dialog.showSaveDialog).mockRejectedValueOnce(new Error('/private/native/picker'));
+    expect((await handle(IPC.AGENT.SAVE_RECOVERED_PATCH)(e, artifact)).state).toBe('failed'); expect(await remote.run()).toEqual({ state: 'saved' });
+  } else {
+    vi.mocked(fs.writeFile).mockRejectedValueOnce(new Error('/private/native/write')); expect((await remote.run()).state).toBe('unknown');
+    expect(await handle(IPC.AGENT.SAVE_RECOVERED_PATCH)(e, artifact)).toEqual({ state: 'saved' });
+  }
+  expect(dialog.showSaveDialog).toHaveBeenCalledTimes(2);
+});
+it.each(['windows', 'bytes'] as const)('enforces the shared %s boundary before either local picker or remote read', async kind => {
+  const held: Array<() => void> = [];
+  try {
+    for (let index = 0; index < (kind === 'windows' ? 8 : 1); index++) held.push(reserveDeletePatchSave({}, kind === 'bytes' ? 64 * 1024 ** 2 : 1)!);
+    const e = event(), remote = remoteSaveFor(e);
+    expect((await handle(IPC.AGENT.SAVE_RECOVERED_PATCH)(e, artifact)).reason).toBe('recovered_patch_save_busy');
+    expect((await remote.run()).reason).toBe('delete_patch_save_busy'); expect(remote.remote.readArtifact).not.toHaveBeenCalled(); expect(dialog.showSaveDialog).not.toHaveBeenCalled();
+  } finally { for (const release of held) release(); }
 });
