@@ -5357,7 +5357,8 @@ async function handleMobileCommandReceiptRoute(ctx: AnnexRouteContext): Promise<
 
 /** Host-derived menu eligibility and turn state, with no mutation. */
 async function handleManagedRemoteRoute(ctx: AnnexRouteContext): Promise<void> {
-  if (!ctx.requireMtls()) return;
+  ctx.res.setHeader('Cache-Control', 'no-store');
+  if (ctx.requireMtls()) { ctx.req.resume(); return; }
   const pairing = commandPairing(ctx);
   const assertAuthorized = () => {
     if (!pairing || commandPairing(ctx) !== pairing || !ctx.reauthorize().ok) throw new Error('Authorization changed.');
@@ -7997,6 +7998,7 @@ export function getWsAuthType(ws: WebSocket): WsAuthType {
 
 /** @internal Exposed for testing only. */
 export const _testing = {
+  handleManagedRemoteRoute,
   controllerSurface,
   mobileEpoch: () => mobileCommands.epoch,
   PROJECTS_CHANGED_DEBOUNCE_MS,
