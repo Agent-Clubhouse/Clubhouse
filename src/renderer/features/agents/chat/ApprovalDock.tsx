@@ -1,3 +1,4 @@
+import { editedPlanInput } from '../../../../shared/chat/permission-input';
 /**
  * Shared request actions for the pinned card and transcript. Every button is
  * one of the provider's options; requests wait for the user without a timeout.
@@ -34,15 +35,7 @@ function digitIndex(key: string, count: number): number {
   return Number.isInteger(n) && n >= 1 && n <= count ? n - 1 : -1;
 }
 
-const isRecord = (v: unknown): v is Record<string, unknown> => typeof v === 'object' && v !== null && !Array.isArray(v);
-
-/**
- * The approval's edited tool input: the request's input with `plan` replaced,
- * the shape plan-approval tools take (Claude's ExitPlanMode `{ plan }`).
- */
-export function editedPlanInput(rawInput: unknown, plan: string): Record<string, unknown> {
-  return { ...(isRecord(rawInput) ? rawInput : {}), plan };
-}
+export { editedPlanInput } from '../../../../shared/chat/permission-input';
 
 function Key({ children }: { children: string }) {
   return <span className="ml-auto text-[11px] leading-none opacity-70 border border-current rounded px-1 py-0.5">{children}</span>;

@@ -415,20 +415,40 @@ describe('mobile validation and chat dispatch', () => {
   });
   it('forwards deny feedback and edited input only when the live provider supports them', async () => {
     const options = [{ optionId: 'once', kind: 'allow_once' }, { optionId: 'no', kind: 'reject_once' }];
-    const rt = runtime([event('permission_request', { requestId: 'p', options })]);
+    const rt = runtime([event('permission_request', { requestId: 'p', toolName: 'ExitPlanMode', rawInput: { plan: 'Original plan', permissionMode: 'acceptEdits' }, options })]);
     rt.getCapabilities = () => ({ permissionExtras: { denyMessage: true, updatedInput: true } }) as never;
-    const base = command(new MobileCommandService(), { type: 'chat.permission', requestId: 'p', optionId: 'no', extras: { message: 'Please revise' } });
+    const base = { version: 1, epoch: 'e', commandId: 'feedback', agentId: 'agent-1', sessionId: 'session-1', type: 'chat.permission', requestId: 'p', optionId: 'no', extras: { message: 'Please revise' } };
     expect(parseMobileCommand(base)).toMatchObject({ extras: { message: 'Please revise' } });
     await executeChatCommand(base as any, rt, async () => true);
     expect(rt.respondPermission).toHaveBeenLastCalledWith('p', 'no', { message: 'Please revise' });
     const edited = { ...base, optionId: 'once', extras: { updatedInput: { plan: 'Reviewed edits' } } };
     await executeChatCommand(edited as any, rt, async () => true);
-    expect(rt.respondPermission).toHaveBeenLastCalledWith('p', 'once', edited.extras);
+    expect(rt.respondPermission).toHaveBeenLastCalledWith('p', 'once', { updatedInput: { plan: 'Reviewed edits', permissionMode: 'acceptEdits' } });
+    await executeChatCommand({ ...base, extras: { message: '  Please revise  ' } } as any, rt, async () => true);
+    expect(rt.respondPermission).toHaveBeenLastCalledWith('p', 'no', { message: 'Please revise' });
+    await expect(executeChatCommand({ ...base, extras: { message: 'x'.repeat(16 * 1024 + 1) } } as any, rt, async () => true)).rejects.toMatchObject({ code: 'permission_extra_not_supported' });
     await expect(executeChatCommand({ ...base, optionId: 'once' } as any, rt, async () => true)).rejects.toMatchObject({ code: 'permission_extra_not_supported' });
     rt.getCapabilities = () => ({}) as never;
     await expect(executeChatCommand(base as any, rt, async () => true)).rejects.toMatchObject({ code: 'permission_extra_not_supported' });
     expect(() => parseMobileCommand({ ...base, extras: { message: 7 } })).toThrow('invalid_command');
     expect(() => parseMobileCommand({ ...base, extras: { unknown: true } })).toThrow('invalid_command');
+  });
+
+  it('refuses arbitrary tool replacement inputs, malformed edits and oversized plan text', async () => {
+    const options = [{ optionId: 'once', kind: 'allow_once' }];
+    const permission = (toolName: string) => runtime([event('permission_request', { requestId: 'p', toolName, rawInput: { command: 'ls', plan: 'Original' }, options })]);
+    const base = command(new MobileCommandService(), { type: 'chat.permission', requestId: 'p', optionId: 'once' });
+    for (const [toolName, updatedInput] of [
+      ['Bash', { command: 'different command' }], ['Bash', { plan: 'Not a plan tool' }], ['Write', { plan: 'Not a plan tool' }],
+      ['ExitPlanMode', 'not an object'], ['ExitPlanMode', null], ['ExitPlanMode', []], ['ExitPlanMode', { plan: 7 }],
+      ['ExitPlanMode', { plan: 'text', command: 'injected' }], ['ExitPlanMode', { plan: ' ' }],
+      ['ExitPlanMode', { plan: 'x'.repeat(256 * 1024 + 1) }],
+    ] as const) {
+      const rt = permission(toolName);
+      rt.getCapabilities = () => ({ permissionExtras: { denyMessage: true, updatedInput: true } }) as never;
+      await expect(executeChatCommand({ ...base, extras: { updatedInput } } as any, rt, async () => true)).rejects.toMatchObject({ code: 'permission_extra_not_supported' });
+      expect(rt.respondPermission).not.toHaveBeenCalled();
+    }
   });
 
   it('reports a lost runtime claim as refused rather than answered', async () => {

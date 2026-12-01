@@ -73,6 +73,11 @@ describe('chat for an agent on another desktop (#2390)', () => {
     expect(chatAnswer).toHaveBeenLastCalledWith(SAT, expect.objectContaining({ reviewedDigest: 'sha256:full', extras: { message: 'Change the plan' } }));
   });
 
+  it('sends only edited plan text, leaving reconstruction of reviewed tool fields to the host', async () => {
+    await remoteChat.respondPermission(NS, 'sess_live', 'edited-plan', 'ok', undefined, { updatedInput: { plan: 'Revised', permissionMode: 'acceptEdits' } });
+    expect(chatAnswer).toHaveBeenLastCalledWith(SAT, expect.objectContaining({ extras: { updatedInput: { plan: 'Revised' } } }));
+  });
+
   it.each(['fetch failure', 'changed identity'])('keeps a preview incomplete after %s', async (failure) => {
     const preview = ev(10, 'permission_request', { requestId: `incomplete-${failure}`, truncated: { originalBytes: 400000 } });
     chatPage.mockResolvedValueOnce({ events: [preview] });

@@ -172,7 +172,18 @@ export const remoteChat = {
   },
   async respondPermission(nsId: string, sessionId: string | null | undefined, requestId: string, optionId: string, reviewedDigest?: string, extras?: PermissionResponseExtras): Promise<void> {
     const digest = reviewedDigest ?? reviewed.get(reviewKey(nsId, needSession(sessionId), requestId));
-    await command(nsId, 'chat.permission', { sessionId: needSession(sessionId), requestId, optionId, ...(digest !== undefined && { reviewedDigest: digest }), ...(extras && { extras }) });
+    // The local UI builds a complete plan input; only the edited text crosses
+    // Annex. The host reconstructs the rest from its current reviewed request.
+    let wireExtras: { message?: string; updatedInput?: { plan: string } } | undefined;
+    if (extras) {
+      wireExtras = extras.message === undefined ? {} : { message: extras.message };
+      if (extras.updatedInput !== undefined) {
+        const input = extras.updatedInput as { plan?: unknown } | null;
+        if (!input || typeof input !== 'object' || typeof input.plan !== 'string') throw new Error('Only plan text can be edited in a remote approval.');
+        wireExtras.updatedInput = { plan: input.plan };
+      }
+    }
+    await command(nsId, 'chat.permission', { sessionId: needSession(sessionId), requestId, optionId, ...(digest !== undefined && { reviewedDigest: digest }), ...(wireExtras && { extras: wireExtras }) });
   },
   async answerQuestion(nsId: string, sessionId: string | null | undefined, requestId: string, answers: unknown): Promise<void> {
     await command(nsId, 'chat.question', { sessionId: needSession(sessionId), requestId, answers });

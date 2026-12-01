@@ -1,3 +1,5 @@
+import { editedPlanInput, PERMISSION_PLAN_MAX_CHARS, PERMISSION_MESSAGE_MAX_CHARS } from '../../shared/chat/permission-input';
+import type { PermissionResponseExtras } from '../../shared/chat';
 import { PendingChatRequestError } from '../../shared/chat';
 import { canonical } from '../../shared/canonical';
 import { isAutoBudgetPolicy } from '../../shared/helper-auto-budget';
@@ -377,10 +379,23 @@ export async function executeChatCommand(command: Extract<MobileCommand, { sessi
       throw new MobileControlError('incomplete_representation', 409, 'rejected', hasSupportedDeny(request.data.options) ? INCOMPLETE_APPROVE_REFUSED : INCOMPLETE_APPROVE_REFUSED_DESKTOP_ONLY);
     }
     if (!option || !activeOption || activeOption.kind !== option.kind) throw new MobileControlError('pending_request_not_found');
-    const extras = command.extras;
+    const offered = command.extras;
     const supports = runtime.getCapabilities?.()?.permissionExtras;
-    if (extras?.message !== undefined && (!supports?.denyMessage || !DENY_OPTION_KINDS.has(option.kind))
-      || extras?.updatedInput !== undefined && (!supports?.updatedInput || DENY_OPTION_KINDS.has(option.kind))) throw new MobileControlError('permission_extra_not_supported', 409);
+    let extras: PermissionResponseExtras | undefined;
+    if (offered?.message !== undefined) {
+      if (!supports?.denyMessage || !DENY_OPTION_KINDS.has(option.kind) || typeof offered.message !== 'string' || offered.message.length > PERMISSION_MESSAGE_MAX_CHARS) throw new MobileControlError('permission_extra_not_supported', 409);
+      const message = offered.message.trim();
+      if (message) extras = { message };
+    }
+    if (offered?.updatedInput !== undefined) {
+      const edit: unknown = offered.updatedInput;
+      // A remote edit may change only the text of the pending plan tool. The host
+      // builds its input from the reviewed original, never from caller-supplied fields.
+      if (!supports?.updatedInput || DENY_OPTION_KINDS.has(option.kind) || request?.data.toolName !== 'ExitPlanMode'
+        || !record(request.data.rawInput) || !record(edit) || Object.keys(edit).length !== 1
+        || typeof edit.plan !== 'string' || !edit.plan.trim() || edit.plan.length > PERMISSION_PLAN_MAX_CHARS) throw new MobileControlError('permission_extra_not_supported', 409);
+      extras = { ...extras, updatedInput: editedPlanInput(request.data.rawInput, edit.plan) };
+    }
     try {
       if (extras === undefined) await runtime.respondPermission(command.requestId, command.optionId);
       else await runtime.respondPermission(command.requestId, command.optionId, extras);

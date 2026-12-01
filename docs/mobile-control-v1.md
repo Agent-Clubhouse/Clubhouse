@@ -1841,10 +1841,14 @@ fetching principal, current epoch, current request and exact digest. A preview
 alone cannot approve a truncated request. Deny remains available. These reads
 and human UI answers use the existing pairing and answer authorization.
 
-`chat.permission.extras` optionally carries `{message?: string, updatedInput?: unknown}`.
+`chat.permission.extras` optionally carries `{message?: string, updatedInput?: {plan: string}}`.
 Send `message` only with a deny option when live `capabilities.permissionExtras.denyMessage`
 is true, and `updatedInput` only with an allow option when
-`capabilities.permissionExtras.updatedInput` is true. The host refuses unsupported
+`capabilities.permissionExtras.updatedInput` is true and the pending tool is `ExitPlanMode`.
+Only a nonempty plan string of at most 262144 JavaScript characters is accepted;
+no other updated input keys or tool kinds are allowed. The host rebuilds the
+input from the reviewed original using `editedPlanInput`, replacing only `plan`.
+Feedback is trimmed and limited to 16384 JavaScript characters. The host refuses unsupported
 extras with `permission_extra_not_supported` instead of silently dropping them.
 The existing command body limit applies. A lost claim or already answered
 request returns `pending_request_not_found`, never `answered: true`.
