@@ -1,3 +1,4 @@
+import * as runtimeSwitchService from './agent-runtime-switch';
 import * as managedAgentService from './managed-agents';
 import { annexMarketplace } from './annex-marketplace-host';
 vi.mock('./annex-marketplace-host', () => ({ annexMarketplace: { catalog: vi.fn(), submit: vi.fn(), status: vi.fn() } }));
@@ -949,6 +950,58 @@ describe('annex-server', () => {
       expect(JSON.stringify(snapshot)).not.toContain('HOST_METADATA_PROVIDER');
       expect(snapshot).not.toHaveProperty('selectedDispatcherDetails');
     });
+  });
+
+  describe('paired runtime reads and switches (#2397)', () => {
+    const route = '/api/v1/agents/a1/runtime';
+    const project = { id: 'runtime-project', name: 'Host project', path: '/host/project' };
+    const info = { version: 1, agentId: 'a1', running: true, chat: true, chatAvailable: true, switchAvailable: true, runtime: 'chat', nextRuntime: 'terminal', sessionId: 'host-session' } as const;
+    const switched = { version: 1, agentId: 'a1', runtime: 'terminal', sessionId: null, resumed: true } as const;
+    beforeEach(() => {
+      vi.mocked(projectStore.list).mockReturnValue([project] as never);
+      vi.mocked(agentConfigModule.listDurable).mockReturnValue([{ id: 'a1', name: 'Host agent', color: 'blue', createdAt: '2026-01-01' }] as never);
+      vi.spyOn(runtimeSwitchService, 'readAgentRuntimeInfo').mockImplementation(async (_project, _id, authorized) => { authorized?.(); return info; });
+      vi.spyOn(runtimeSwitchService, 'switchDurableAgentRuntime').mockImplementation(async (_project, _id, _mode, authorized) => { authorized?.(); return switched; });
+    });
+    afterEach(() => {
+      vi.mocked(runtimeSwitchService.readAgentRuntimeInfo).mockRestore();
+      vi.mocked(runtimeSwitchService.switchDurableAgentRuntime).mockRestore();
+    });
+    it('returns host runtime information and switches only the selected host agent', async () => {
+      const { port } = await startAndPair();
+      const read = await request(port, 'GET', route);
+      expect(read.status).toBe(200);
+      expect(JSON.parse(read.body)).toEqual(info);
+      expect(runtimeSwitchService.readAgentRuntimeInfo).toHaveBeenCalledWith(project, 'a1', expect.any(Function));
+      const changed = await request(port, 'POST', route, { mode: 'terminal', expectedRuntime: 'chat' });
+      expect(changed.status).toBe(200);
+      expect(JSON.parse(changed.body)).toEqual(switched);
+      expect(runtimeSwitchService.switchDurableAgentRuntime).toHaveBeenCalledWith(project, 'a1', 'terminal', expect.any(Function), 'chat');
+    });
+    it.each(['GET', 'POST'])('returns a host refusal for %s without a success body', async (method) => {
+      const error = new runtimeSwitchService.RuntimeSwitchError('stale_state', 'Host runtime changed before this request.');
+      if (method === 'GET') vi.mocked(runtimeSwitchService.readAgentRuntimeInfo).mockRejectedValueOnce(error);
+      else vi.mocked(runtimeSwitchService.switchDurableAgentRuntime).mockRejectedValueOnce(error);
+      const { port } = await startAndPair();
+      const result = await request(port, method, route, method === 'POST' ? { mode: 'terminal' } : undefined);
+      expect(result.status).toBe(409);
+      expect(JSON.parse(result.body)).toEqual({ error: { code: 'stale_state', message: 'Host runtime changed before this request.' } });
+    });
+    it.each(['GET', 'POST'])('refuses an unpaired %s before runtime work', async (method) => {
+      const { port } = await startAndPair();
+      asUnpaired();
+      expect((await request(port, method, route, method === 'POST' ? { mode: 'terminal' } : undefined)).status).toBe(401);
+      expect(runtimeSwitchService.readAgentRuntimeInfo).not.toHaveBeenCalled();
+      expect(runtimeSwitchService.switchDurableAgentRuntime).not.toHaveBeenCalled();
+    });
+    it.each([{ body: { mode: 'unknown' } }, { body: { mode: 'chat', expectedRuntime: 'unknown' } }, { body: { mode: 'chat', cwd: '/caller/path' } }, { body: [] }])('refuses malformed runtime input %j before a transition', async ({ body }) => {
+      const { port } = await startAndPair();
+      const result = await request(port, 'POST', route, body);
+      expect(result.status).toBe(400);
+      expect(JSON.parse(result.body)).toMatchObject({ error: { code: 'invalid_runtime' } });
+      expect(runtimeSwitchService.switchDurableAgentRuntime).not.toHaveBeenCalled();
+    });
+
   });
 
   describe('one-to-one desktop display reads (#3993 REST-12)', () => {
