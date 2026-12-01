@@ -1,3 +1,4 @@
+import { createGrantAttentionNotifier } from '../services/grant-attention';
 import { networkEnabled } from '../services/annex-settings';
 import { startProjectLinksNetwork } from '../services/project-links-network';
 import { startLinkedProjectStateNetwork } from '../services/linked-project-state-network';
@@ -151,6 +152,9 @@ function broadcastBindingsChanged(): void {
 
 let handlersRegistered = false;
 
+const notifyGrantAttention = createGrantAttentionNotifier((agentId, payload) =>
+  broadcastToAllWindows(IPC.APP.AGENT_ATTENTION, agentId, payload));
+
 export function registerMcpBindingHandlers(): void {
   if (handlersRegistered) return; // Already registered — idempotent
   handlersRegistered = true;
@@ -166,6 +170,7 @@ export function registerMcpBindingHandlers(): void {
   });
   // Permission requests (#2970) go to the main window only, for Needs you.
   onGrantRequestsChanged((change) => {
+    notifyGrantAttention(change);
     const win = findMainWindow();
     if (change.kind === 'added') win?.webContents.send(IPC.AGENT.GRANT_REQUEST, change.request);
     else win?.webContents.send(IPC.AGENT.GRANT_REQUESTS_CLOSED, change.requestIds);

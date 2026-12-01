@@ -15,6 +15,9 @@ import type { ChatEvent } from '../../shared/chat';
 import type { PendingPermissionInfo } from '../../shared/permission-types';
 import { usePendingPermissionStore } from './pendingPermissionStore';
 
+// Retained across reconnects and listener reinstallations, never hydrated from snapshots.
+const seenGrantAttention = new Set<string>();
+
 const remoteChatListeners = new Set<(satelliteId: string, event: ChatEvent) => void>();
 
 const snapshotListeners = new Set<(satelliteId: string) => void>();
@@ -868,8 +871,13 @@ export function initAnnexClientListener(): () => void {
       const id = rawId ? namespacedAgentId(satelliteId, rawId) : undefined;
       const project = agent?.projectId ? namespacedProjectId(satelliteId, agent.projectId) : undefined;
       if (p.channel === IPC.APP.AGENT_ATTENTION) {
-        const attention = p.args[1] as { message?: unknown; title?: unknown };
+        const attention = p.args[1] as { message?: unknown; title?: unknown; requestId?: unknown };
         if (typeof attention?.message !== 'string') return;
+        if (typeof attention.requestId === 'string') {
+          const key = JSON.stringify([satelliteId, attention.requestId]);
+          if (seenGrantAttention.has(key)) return;
+          seenGrantAttention.add(key);
+        }
         useNotificationStore.getState().checkAndNotify(name, 'attention', undefined, id, project, {
           message: attention.message,
           ...(typeof attention.title === 'string' && { title: `${attention.title} — ${name}` }),
