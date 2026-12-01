@@ -129,3 +129,17 @@ describe('pasted text after a restore', () => {
     expect(last(onChange)).toBe(`${text}!`);
   });
 });
+
+// Disabled composers still need native mouse selection so users can copy drafts.
+describe('disabled composer selection', () => {
+  it('leaves a primary mouse press available to native drag selection', () => {
+    const { editor } = mount('copy this draft');
+    const view = promptView(editor);
+    act(() => view.setProps({ editable: () => false }));
+    vi.spyOn(view, 'posAtCoords').mockReturnValue({ pos: 2, inside: -1 });
+    const press = new MouseEvent('mousedown', { bubbles: true, cancelable: true, button: 0 });
+    act(() => editor.dispatchEvent(press));
+    expect(view.editable).toBe(false);
+    expect(press.defaultPrevented).toBe(false);
+  });
+});
