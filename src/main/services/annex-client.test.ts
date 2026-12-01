@@ -462,6 +462,16 @@ describe('annex-client', () => {
       expect(https.get).not.toHaveBeenCalled();
     });
 
+    it('sends the reviewed marketplace intent once over the pinned reverse route and queries its status separately', async () => {
+      vi.mocked(annexControl.request).mockResolvedValueOnce({ status: 202, headers: {}, body: Buffer.from('{"operation":"op","state":"running"}') });
+      await expect(annexClient.requestMarketplaceSubmit(fingerprint, { operation: 'op', review: 'host-review' })).resolves.toMatchObject({ operation: 'op', state: 'running' });
+      expect(annexControl.request).toHaveBeenCalledExactlyOnceWith(fingerprint, expect.objectContaining({ method: 'POST', path: '/api/v1/marketplace/operations', body: '{"operation":"op","review":"host-review"}' }), expect.anything());
+      vi.mocked(annexControl.request).mockResolvedValueOnce({ status: 200, headers: {}, body: Buffer.from('{"operation":"op","state":"installed"}') });
+      await expect(annexClient.requestMarketplaceStatus(fingerprint, 'op')).resolves.toMatchObject({ state: 'installed' });
+      expect(annexControl.request).toHaveBeenLastCalledWith(fingerprint, expect.objectContaining({ method: 'GET', path: '/api/v1/marketplace/operations/op' }), expect.anything());
+      expect(annexControl.request).toHaveBeenCalledTimes(2);
+    });
+
     it('preserves status, headers, UTF-8 bodies and caller receive limits on one POST', async () => {
       vi.mocked(annexControl.request).mockResolvedValueOnce({
         status: 429, headers: { 'retry-after': '3' }, body: Buffer.from('{"error":"rate_limited"}'),

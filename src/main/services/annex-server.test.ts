@@ -1,4 +1,6 @@
 import * as runtimeSwitchService from './agent-runtime-switch';
+import { annexMarketplace } from './annex-marketplace-host';
+vi.mock('./annex-marketplace-host', () => ({ annexMarketplace: { catalog: vi.fn(), submit: vi.fn(), status: vi.fn() } }));
 import { terminalPromptState } from './terminal-prompt-state';
 import commandReceiptFixture from '../../../test/fixtures/annex-mobile/command-receipts-v1.json';
 import { localAnnexClientInfo } from './annex-client-info';
@@ -9596,6 +9598,43 @@ describe('annex-server', () => {
   // -------------------------------------------------------------------------
   // File system endpoints (annex remote file access)
   // -------------------------------------------------------------------------
+
+  describe('remote marketplace routes', () => {
+    const catalog = { protocol: 1, entries: [], installedPlugins: [], warnings: [] };
+    beforeEach(() => {
+      vi.mocked(annexMarketplace.catalog).mockImplementation(async (_owner, check) => { check(); return catalog; });
+      vi.mocked(annexMarketplace.submit).mockImplementation(async (_owner, intent, check) => { check(); return { operation: intent.operation, pluginId: 'fixture-plugin', version: '2.0.0', state: 'running', phase: 'resolving', warnings: [] }; });
+    });
+    it('serves the host public catalog to a paired surface', async () => {
+      const { port, token } = await startAndPair();
+      const response = await request(port, 'GET', '/api/v1/marketplace/catalog', undefined, authHeaders(token));
+      expect(response.status).toBe(200); expect(JSON.parse(response.body)).toEqual(catalog);
+      expect(annexMarketplace.catalog).toHaveBeenCalledWith(expect.stringContaining(TEST_CONTROLLER.fingerprint), expect.any(Function));
+    }, 10000);
+    it('accepts only host review and operation identity, never a controller-supplied artifact', async () => {
+      const { port, token } = await startAndPair();
+      const intent = { operation: '00000000-0000-4000-8000-000000000000', review: 'host-review' };
+      const response = await request(port, 'POST', '/api/v1/marketplace/operations', intent, authHeaders(token));
+      expect(response.status).toBe(202); expect(annexMarketplace.submit).toHaveBeenCalledWith(expect.any(String), intent, expect.any(Function));
+      vi.mocked(annexMarketplace.submit).mockClear();
+      expect((await request(port, 'POST', '/api/v1/marketplace/operations', { ...intent, assetUrl: 'https://unreviewed.invalid' }, authHeaders(token))).status).toBe(400);
+      expect(annexMarketplace.submit).not.toHaveBeenCalled();
+    }, 10000);
+    it('rejects an unpaired caller before resolving catalog or installer identity', async () => {
+      const { port } = await startAndPair(); asUnpaired();
+      expect((await request(port, 'GET', '/api/v1/marketplace/catalog')).status).toBe(401);
+      expect(annexMarketplace.catalog).not.toHaveBeenCalled();
+    }, 10000);
+    it('binds a submitted operation to the original pairing across asynchronous resolution', async () => {
+      const { port, token } = await startAndPair();
+      vi.mocked(annexMarketplace.submit).mockImplementation(async (_owner, _intent, check) => {
+        vi.mocked(annexPeers.getPeer).mockReturnValue({ ...TEST_CONTROLLER, pairingId: 'replacement' } as never);
+        check(); throw new Error('must not reach install');
+      });
+      const response = await request(port, 'POST', '/api/v1/marketplace/operations', { operation: '00000000-0000-4000-8000-000000000000', review: 'review' }, authHeaders(token));
+      expect(response.status).toBe(403); expect(JSON.parse(response.body).error).toBe('marketplace_authorization_revoked');
+    }, 10000);
+  });
 
   describe('file system endpoints', () => {
     const PROJECT = { id: 'proj_1', name: 'test', path: '/tmp/test-project' };
