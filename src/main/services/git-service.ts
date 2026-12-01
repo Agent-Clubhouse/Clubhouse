@@ -76,10 +76,10 @@ interface Attempt<T> {
   failure?: GitFailure;
 }
 
-async function runResultDetailed(args: string[], cwd: string, timeout = 30000, op: GitOp = 'other'): Promise<Attempt<GitOpResult>> {
+async function runResultDetailed(args: string[], cwd: string, timeout = 30000, op: GitOp = 'other', preserveWhitespace = false): Promise<Attempt<GitOpResult>> {
   try {
     const output = await gitExec(args, cwd, timeout, op);
-    return { value: { ok: true, message: output.trim() } };
+    return { value: { ok: true, message: preserveWhitespace ? output : output.trim() } };
   } catch (err: unknown) {
     const msg = extractGitError(err);
     appLog('core:git', 'warn', 'Git operation failed', {
@@ -247,7 +247,7 @@ async function readGitInfo(dirPath: string): Promise<GitInfo> {
   const [branchRaw, branchesRaw, statusRaw, logRaw, remoteRaw, stashRaw] = await Promise.all([
     run(['rev-parse', '--abbrev-ref', 'HEAD'], dirPath, 'status'),
     run(['branch', '--no-color'], dirPath, 'status'),
-    run(['status', '--porcelain', '-uall'], dirPath, 'status'),
+    runResultDetailed(['status', '--porcelain', '-uall'], dirPath, undefined, 'status', true).then(({ value }) => value.ok ? value.message : ''),
     run(['log', '--oneline', '--format=%H|||%h|||%s|||%an|||%ar', '-20'], dirPath, 'status'),
     run(['remote'], dirPath, 'status'),
     run(['stash', 'list'], dirPath, 'status'),
