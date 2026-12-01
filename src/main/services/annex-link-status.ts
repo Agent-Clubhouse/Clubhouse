@@ -14,6 +14,8 @@ export interface AnnexLiveLink {
   channel: AnnexLinkChannel;
   direction: AnnexLinkDirection;
   transport: AnnexTransport;
+  /** Included only for an explicitly authorized debug projection. */
+  endpoint?: { host: string; port?: number };
   connectedAt: string;
   controlReady: boolean;
   negotiatedFeatures: string[];

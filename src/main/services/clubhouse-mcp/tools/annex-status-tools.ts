@@ -10,7 +10,7 @@ type Status = ReturnType<typeof getAnnexStatus>;
 export function registerAnnexStatusTools(): void {
   const register = (name: string, description: string, select: (status: Status, peerId?: string) => unknown, peer: 'required' | 'optional' | 'none' = 'none') => {
     registerGlobalTool(name, {
-      description: `${description} This computer's observations only. Read-only; no addresses, ports or secrets. Peer versions are unknown until a future version exchange.`,
+      description: `${description} This computer's observations only. Read-only; no addresses, ports or secrets. Peer versions are informational last-reported values; missing fields are unknown.`,
       inputSchema: { type: 'object', properties: peer === 'none' ? {} : { peer_id: { type: 'string', description: 'The paired peer id from list_annex_peers.' } },
         additionalProperties: false, ...(peer === 'required' && { required: ['peer_id'] }) },
     }, async (_agentId, args) => {
@@ -34,6 +34,6 @@ export function registerAnnexStatusTools(): void {
     links: status.links.filter((item) => item.peerId === id), health: status.health.filter((item) => item.peerId === id) }), 'required');
   register('list_annex_links', 'List physical live event and control links, directions, inferred transport kind (unknown when unavailable), negotiated features, reverse subscriptions and duplex.', (status) => status.links);
   register('get_annex_link_health', 'Read recent reconnect attempts, handshake timeouts and redacted error codes per peer/channel/direction over a bounded 15-minute window. sampleLimited marks a capped sample.', (status, id) => status.health.filter((item) => !id || item.peerId === id), 'optional');
-  register('get_annex_versions', 'Read local app/control versions and explicit unknown peer versions; no peer versions are inferred.', ({ machine, peers }) => ({ machine, peers: peers.map(({ id, name, version }) => ({ id, name, version })) }));
+  register('get_annex_versions', 'Read local app/control versions and authenticated peer versions; no peer versions are inferred.', ({ machine, peers }) => ({ machine, peers: peers.map(({ id, name, version, mismatch }) => ({ id, name, version, mismatch })) }));
   register('list_annex_discovered', 'List unpaired discovered services separately from paired peers.', (status) => status.discovered);
 }

@@ -1,3 +1,5 @@
+import { ANNEX_CLIENT_HEADER, ANNEX_SERVER_HEADER, parseAnnexClientHeader, parseAnnexClientInfo, serializeAnnexClientHeader, type AnnexClientInfo } from '../../shared/annex-client-info';
+import { localAnnexClientInfo } from './annex-client-info';
 import { annexLinkId, annexTransport, observeInboundEventSocket, type AnnexLiveLink } from './annex-link-status';
 import { readSelectedDispatcherDetails } from './selected-dispatcher-details';
 import { isSelectedDispatcherActionsQuery, isSelectedDispatcherConnectionsQuery } from '../../shared/selected-dispatcher-details';
@@ -93,7 +95,7 @@ import * as agentCalls from './annex-agent-calls';
 import { receiveCapacityProbe } from './handoff-capacity-host';
 import { receiveNetworkHandoff, receiveHandoffTransfer } from './handoff-host';
 import { cachedRepoKeys } from './project-repo-keys';
-import { NETWORK_MESSAGE_MAX_BYTES, NETWORK_PROTOCOL_VERSION, parseNetworkMessage } from '../../shared/annex-network-protocol';
+import { NETWORK_MESSAGE_MAX_BYTES, NETWORK_PROTOCOL_VERSION, parseNetworkMessage, phoneMemberRecord } from '../../shared/annex-network-protocol';
 import { parseAgentAddress, routeOf } from '../../shared/agent-address';
 import * as annexEventBus from './annex-event-bus';
 import * as annexSettings from './annex-settings';
@@ -287,7 +289,7 @@ type WsAuthType = 'bearer' | 'mtls';
 const wsAuthTypes = new WeakMap<WebSocket, WsAuthType>();
 // Track peer fingerprint per WebSocket connection (for mTLS connections)
 let nextStatusConnection = 0;
-const statusConnections = new WeakMap<WebSocket, { epoch: number; connectedAt: string; transport: AnnexLiveLink['transport'] }>();
+const statusConnections = new WeakMap<WebSocket, { epoch: number; connectedAt: string; transport: AnnexLiveLink['transport']; host?: string; port?: number }>();
 const wsPeerFingerprints = new WeakMap<WebSocket, string>();
 /** The certificate each WebSocket authenticated with; its messages count only while the peer still pins it. */
 const wsPeerPins = new WeakMap<WebSocket, string>();
@@ -729,6 +731,25 @@ const authorizerDeps: AnnexAuthorizerDeps = {
  * Entries from before pinning are refused (and kept, so Settings can show them).
  * The TLS socket supplies only what it verified; the authorizer decides (#3613).
  */
+/** Metadata is accepted only after the caller's identity AND current pin were authorized. */
+function rememberAuthenticatedClient(fingerprint: string, pin: string, info: AnnexClientInfo | null | undefined): void {
+  if (info === undefined) return;
+  const session = mobileSessionPeers.get(fingerprint);
+  if (session?.tlsCertificateFingerprint === pin) {
+    const client = parseAnnexClientInfo(info);
+    if (client) session.client = client;
+    else delete session.client;
+    return;
+  }
+  annexPeers.recordClientInfo(fingerprint, pin, info);
+}
+function rememberClientHeader(req: http.IncomingMessage, fingerprint: string, pin: string): void {
+  if (req.headers[ANNEX_CLIENT_HEADER] !== undefined) rememberAuthenticatedClient(fingerprint, pin, parseAnnexClientHeader(req.headers[ANNEX_CLIENT_HEADER]));
+}
+function serverClientHeader(res: Pick<http.ServerResponse, 'setHeader'>): void {
+  res.setHeader(ANNEX_SERVER_HEADER, serializeAnnexClientHeader(localAnnexClientInfo())!);
+}
+
 function authenticatePeer(socket: unknown): PeerAuthResult {
   const caller = directCaller(socket);
   if (!caller) return refuse(401, 'unauthorized');
@@ -2807,6 +2828,8 @@ async function handlePairingRequest(req: http.IncomingMessage, res: http.ServerR
   res.setHeader('Access-Control-Allow-Methods', 'GET, POST, OPTIONS');
 
   if (method === 'OPTIONS') {
+    const auth = authenticatePeer(req.socket);
+    if (!isRefusal(auth)) { rememberClientHeader(req, auth.fingerprint, auth.principal.pin); serverClientHeader(res); }
     res.writeHead(204);
     res.end();
     return;
@@ -3006,6 +3029,8 @@ async function handleTlsPair(req: http.IncomingMessage, res: http.ServerResponse
     const { spent } = pinCheck;
     if (spent.fingerprint === fingerprint && spent.certFingerprint === certFingerprint && findPairedPeer(fingerprint)?.tlsCertificateFingerprint === certFingerprint) {
       annexPeers.recordSuccessfulAttempt(source);
+      rememberClientHeader(req, fingerprint, certFingerprint);
+      serverClientHeader(res);
       pairReply(200, spent.response); return;
     }
     notAGuess();
@@ -3064,6 +3089,8 @@ async function handleTlsPair(req: http.IncomingMessage, res: http.ServerResponse
       && (stored.tlsCertificateFingerprint === certFingerprint || (stored === previous && replacesPin));
     annexPeers.addPeer(annexPeers.withSavedRoutes(stored, pairedPeer, continuity));
   }
+  rememberClientHeader(req, fingerprint, certFingerprint);
+  serverClientHeader(res);
   if (joins && !sessionOnly) membership.noteLocalJoin(fingerprint);
   loggedRefusals.delete(fingerprint);
   broadcastToAllWindows(IPC.ANNEX.PEERS_CHANGED, annexPeers.listPeersForDisplay());
@@ -3118,6 +3145,19 @@ type AnnexHttpRoute = {
   pattern: RegExp;
   handler: (ctx: AnnexRouteContext, match: RegExpMatchArray) => Promise<void>;
 };
+
+async function handleAnnexStatusRoute(ctx: AnnexRouteContext): Promise<void> {
+  if (ctx.requireMtls()) return;
+  if (!agentCallPeer(ctx)) { sendJson(ctx.res, 403, { error: 'not_a_computer' }); return; }
+  const query = new URL(ctx.url, 'http://annex').searchParams;
+  if ([...query.keys()].some((key) => key !== 'debug') || (query.has('debug') && query.get('debug') !== '1')) {
+    sendJson(ctx.res, 400, { error: 'invalid_arguments' }); return;
+  }
+  const { getAnnexStatus } = await import('./annex-status');
+  if (ctx.requireMtls()) return;
+  if (!agentCallPeer(ctx)) { sendJson(ctx.res, 403, { error: 'not_a_computer' }); return; }
+  sendJson(ctx.res, 200, getAnnexStatus({ debug: query.get('debug') === '1' }));
+}
 
 async function handleStatusRoute(ctx: AnnexRouteContext): Promise<void> {
   const { res } = ctx;
@@ -3945,6 +3985,7 @@ interface PhoneNetworkMember {
   /** This is the desktop answering. */
   self?: true;
   joinedAt: string;
+  client?: AnnexClientInfo;
 }
 
 function isPhoneMember(fingerprint: string | undefined): boolean {
@@ -3964,12 +4005,15 @@ function networkForPhone(principal: string | undefined): { version: 1; joined: b
   const connected = new Set([...connectedPeerFingerprints(), ...networkChannel.connectedMembers()].map((f) => f.toLowerCase()));
   const members = view.members.map((m): PhoneNetworkMember => {
     const self = m.fingerprint.toLowerCase() === selfFp;
+    const memberPeer = findPairedPeer(m.fingerprint);
+    const client = self ? localAnnexClientInfo() : memberPeer ? annexPeers.readClientInfo(memberPeer) ?? parseAnnexClientInfo(mobileSessionPeers.get(m.fingerprint)?.client) : null;
     return {
       fingerprint: m.fingerprint, publicKey: m.publicKey, name: m.name, icon: m.icon, color: m.color, kind: m.kind,
       hosts: m.kind === 'desktop' ? m.hosts : [], ...(m.kind === 'desktop' && m.port && { port: m.port }),
       certFingerprint: m.certFingerprint,
       ...(m.kind === 'desktop' && m.certPem && { certPem: m.certPem }),
       online: self || connected.has(m.fingerprint.toLowerCase()),
+      ...(client && { client }),
       ...(self && { self: true as const }),
       joinedAt: m.joinedAt,
       ...(m.pairingId && { pairingId: m.pairingId }),
@@ -3999,13 +4043,9 @@ async function handleMobileNetworkMembersRoute(ctx: AnnexRouteContext): Promise<
   let members: unknown;
   try { members = (JSON.parse(raw) as { members?: unknown }).members; } catch { sendJson(ctx.res, 400, { error: 'invalid_json' }); return; }
   // Members as GET /api/v1/mobile/network lists them are taken as they are: what this desktop says
-  // about its own connections (`online`, `self`) isn't part of the record.
+  // about its own connections (`online`, `self`, `client`) isn't part of the record.
   if (Array.isArray(members)) {
-    members = members.map((m: unknown) => {
-      if (typeof m !== 'object' || m === null) return m;
-      const { online: _online, self: _self, ...record } = m as Record<string, unknown>;
-      return record;
-    });
+    members = members.map(phoneMemberRecord);
   }
   const parsed = parseNetworkMessage(JSON.stringify({ v: NETWORK_PROTOCOL_VERSION, type: 'members', members, removals: [] }));
   if ('reason' in parsed || parsed.message.type !== 'members') { sendJson(ctx.res, 400, { error: 'invalid_members' }); return; }
@@ -4242,6 +4282,7 @@ function pushNetworkToPhones(): void {
 
 async function handleMobileCapabilitiesRoute(ctx: AnnexRouteContext): Promise<void> {
   sendJson(ctx.res, 200, {
+    client: localAnnexClientInfo(),
     version: 1, epoch: mobileCommands.epoch, controlAuth: 'mtls-pinned-client',
     controlAvailable: !!ctx.mobilePrincipal, commands: MOBILE_COMMAND_TYPES,
     pairing: { sessionRevokePath: '/api/v1/mobile/pairing' },
@@ -5173,6 +5214,7 @@ const ANNEX_HTTP_ROUTE_TABLE: AnnexHttpRoute[] = [
   { method: 'GET', pattern: /^\/api\/v1\/mobile\/helper-routing(\?.*)?$/, handler: handleMobileHelperRoutingRoute },
   { method: 'GET', pattern: /^\/api\/v1\/mobile\/dispatcher\/settings$/, handler: handleMobileDispatcherSettingsRoute },
   { method: 'GET', pattern: /^\/api\/v1\/identity$/, handler: handleIdentityRoute },
+  { method: 'GET', pattern: /^\/api\/v1\/annex\/status(\?.*)?$/, handler: handleAnnexStatusRoute },
   { method: 'GET', pattern: /^\/api\/v1\/status$/, handler: handleStatusRoute },
   { method: 'GET', pattern: /^\/api\/v1\/projects$/, handler: handleProjectsRoute },
   { method: 'GET', pattern: /^\/api\/v1\/projects\/([^/]+)\/agents$/, handler: handleProjectAgentsRoute },
@@ -5247,6 +5289,8 @@ async function handleRequest(req: http.IncomingMessage, res: http.ServerResponse
   res.setHeader('Access-Control-Allow-Methods', 'GET, POST, OPTIONS');
 
   if (method === 'OPTIONS') {
+    const auth = authenticatePeer(req.socket);
+    if (!isRefusal(auth)) { rememberClientHeader(req, auth.fingerprint, auth.principal.pin); serverClientHeader(res); }
     res.writeHead(204);
     res.end();
     return;
@@ -5277,6 +5321,8 @@ async function handleRequest(req: http.IncomingMessage, res: http.ServerResponse
     return;
   }
   const { principal } = auth;
+  rememberClientHeader(req, principal.fingerprint, principal.pin);
+  serverClientHeader(res);
   const mobilePrincipal = principal.fingerprint;
   annexPeers.updateLastSeen(auth.fingerprint);
   const reauthorize = () => reauthorizeDirect(req.socket, principal);
@@ -5472,6 +5518,7 @@ async function dispatchReverseRequest(principal: AnnexPrincipal, request: Contro
     return true;
   };
   const serverRes = res as unknown as http.ServerResponse;
+  serverClientHeader(serverRes);
   const operations: Array<Promise<unknown>> = [];
   const trackOperation = (operation: Promise<unknown>) => { operations.push(operation); };
   await withRemoteParent(restTraceparent(req.headers.traceparent, true), () =>
@@ -5566,6 +5613,8 @@ function subscribeReverse(principal: AnnexPrincipal, sink: annexControl.Subscrip
 }
 
 const controlTarget: annexControl.ControlTarget = {
+  clientInfo: localAnnexClientInfo,
+  observeClientInfo: rememberAuthenticatedClient,
   // Always as a reverse principal: the direction of the connection never grants anything.
   authorize: (caller) => authorize({ ...caller, via: 'reverse' }, authorizerDeps),
   stillAuthorized: (principal) => principal.via === 'reverse' && stillAuthorized(principal, authorizerDeps),
@@ -6286,6 +6335,7 @@ function startServer(strict = false): Promise<void> {
     }
     const authType: WsAuthType = 'mtls';
     const peerFingerprintForWs = auth.fingerprint;
+    rememberClientHeader(req, peerFingerprintForWs, auth.principal.pin);
     annexPeers.updateLastSeen(auth.fingerprint);
 
     appLog('core:annex', 'info', 'WebSocket upgrade accepted', {
@@ -6299,11 +6349,13 @@ function startServer(strict = false): Promise<void> {
       if (clientKind === 'mobile' || clientKind === 'desktop') wsClientKinds.set(ws, clientKind);
       wsPeerFingerprints.set(ws, peerFingerprintForWs);
       wsPeerPins.set(ws, auth.principal.pin);
-      statusConnections.set(ws, { epoch: ++nextStatusConnection, connectedAt: new Date().toISOString(), transport: annexTransport(req.socket.remoteAddress) });
+      statusConnections.set(ws, { epoch: ++nextStatusConnection, connectedAt: new Date().toISOString(), transport: annexTransport(req.socket.remoteAddress), host: req.socket.remoteAddress, port: req.socket.remotePort });
       observeInboundEventSocket(ws, peerFingerprintForWs);
       websocketServer.emit('connection', ws, req);
     });
   });
+
+  wss.on('headers', (headers) => { headers.push(`X-Clubhouse-Server: ${serializeAnnexClientHeader(localAnnexClientInfo())}`); });
 
   wss.on('connection', async (ws) => {
     // Mark connection alive for heartbeat
@@ -7555,12 +7607,13 @@ export function revokeAllPeers(): void {
 }
 
 /** Identities with an open, still-paired WebSocket to this server: the devices connected to this machine. */
-export function getLiveStatusLinks(): AnnexLiveLink[] {
+export function getLiveStatusLinks(includeAddresses = false): AnnexLiveLink[] {
   return [...(wss?.clients ?? [])].flatMap((ws): AnnexLiveLink[] => {
     const status = statusConnections.get(ws);
     const peerId = wsPeerFingerprints.get(ws);
     if (!status || !peerId || reverseSockets.has(ws) || ws.readyState !== WebSocket.OPEN || wsAuthTypes.get(ws) !== 'mtls') return [];
     return [{ id: `${annexLinkId(peerId, 'events', 'in')}:${status.epoch}`, healthId: annexLinkId(peerId, 'events', 'in'), peerId, channel: 'events' as const,
+      ...(includeAddresses && status.host && { endpoint: { host: status.host, port: status.port } }),
       direction: 'in' as const, connectedAt: status.connectedAt, transport: status.transport, controlReady: false, negotiatedFeatures: [], reverseSubscriptionActive: false, duplex: false }];
   });
 }

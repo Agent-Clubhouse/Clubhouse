@@ -11,6 +11,7 @@ const store = createSettingsStore<AnnexSettings>('annex-settings.json', {
   icon: 'computer',
   color: 'indigo',
   autoReconnect: true,
+  statusDebug: false,
 }, undefined, { rollBackFailedSaves: true, audit: { key: 'annex' } });
 
 /** Migrate legacy `enabled` field to `enableServer` + `enableClient`. */

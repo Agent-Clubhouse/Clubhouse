@@ -29,6 +29,7 @@
     "chat-snapshot-sleeping.json",
     "chat-snapshot.json",
     "chat-start-model.json",
+    "client-info-v1.json",
     "command-too-large.json",
     "commands/_common.json",
     "commands/_fields.json",

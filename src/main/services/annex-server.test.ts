@@ -1,3 +1,6 @@
+import { localAnnexClientInfo } from './annex-client-info';
+import * as annexStatusModel from './annex-status';
+import { parseAnnexClientHeader } from '../../shared/annex-client-info';
 import * as selectedDispatcherDetails from './selected-dispatcher-details';
 import * as gitService from './git-service';
 import { app } from 'electron';
@@ -287,6 +290,8 @@ vi.mock('./annex-peers', async (importOriginal) => ({
   addPeer: vi.fn(),
   getPeer: vi.fn().mockReturnValue(null),
   updateLastSeen: vi.fn(),
+  recordClientInfo: vi.fn(),
+  readClientInfo: vi.fn(() => null),
   recordLastSeen: vi.fn(),
   listPeers: vi.fn().mockReturnValue([]),
   listPeersForDisplay: vi.fn().mockReturnValue([]),
@@ -4860,6 +4865,7 @@ describe('annex-server', () => {
         const listed = await call('GET', '/api/v1/mobile/network', member);
         expect(listed).toMatchObject({ status: 200, body: { version: 1, joined: true, removals: [{ fingerprint: CC_FP }] } });
         expect(listed.body.members[0]).toMatchObject({ fingerprint: AA_FP, publicKey: `key-${AA_FP}`, kind: 'desktop', hosts: ['192.168.1.9'], port: 7432, certPem: expect.stringContaining('BEGIN'), online: false });
+        expect(listed.body.members[0]).not.toHaveProperty('client');
         const oneToOne = device();
         await pair(oneToOne, { pairingMode: 'persistent' });
         expect((await call('GET', '/api/v1/mobile/network', oneToOne)).body).toMatchObject({ joined: false, removals: [] });
@@ -4880,6 +4886,26 @@ describe('annex-server', () => {
         expect(desktop).not.toHaveProperty('port');
         // Every required field is still there; only the optional port is absent.
         expect(Object.keys(desktop).sort()).toEqual(['certFingerprint', 'certPem', 'color', 'fingerprint', 'hosts', 'icon', 'joinedAt', 'kind', 'name', 'online', 'publicKey']);
+      });
+
+      it.each(['current', 'older'] as const)('accepts a %s phone echoing the GET member list, ignoring reported client metadata', async (phoneVersion) => {
+        await startServer();
+        const membershipMod = await import('./annex-network-membership');
+        vi.mocked(membershipMod.currentView).mockReturnValue({ members: [memberRecord(AA_FP) as never], removals: [] });
+        const member = device();
+        await pair(member, { network: 1, pairingMode: 'persistent' });
+        vi.mocked(annexPeers.getPeer).mockImplementation((fp) => fp === AA_FP ? ({ fingerprint: AA_FP } as any) : peers.get(fp));
+        vi.mocked(annexPeers.readClientInfo).mockReturnValueOnce({ app: 'clubhouse-desktop', version: '1.0.0', protocol: 1 });
+        const listed = await call('GET', '/api/v1/mobile/network', member);
+        expect(listed.body.members[0].client).toEqual({ app: 'clubhouse-desktop', version: '1.0.0', protocol: 1 });
+        const members = listed.body.members.map((item: Record<string, unknown>) => {
+          if (phoneVersion === 'current') return item;
+          const { client: _client, ...older } = item;
+          return older;
+        });
+        const answer = await call('POST', '/api/v1/mobile/network/members', member, { members });
+        expect(answer.status).toBe(200);
+        expect(membershipMod.vouchFromPhone).toHaveBeenCalledWith(member.fingerprint, [memberRecord(AA_FP)]);
       });
 
       it('tells a removed phone on its open connections, before they are cut', async () => {
@@ -5322,6 +5348,42 @@ describe('annex-server', () => {
 
     const res = await request(port, 'GET', '/api/v1/unknown', undefined, authHeaders(token));
     expect(res.status).toBe(404);
+  });
+
+  describe('authenticated client metadata and reported status (#3961 M2)', () => {
+    it('records header fields only after current-pin authentication and sends the server client header', async () => {
+      const { port } = await startAndPair();
+      const header = 'app=clubhouse-go; version=2.0.0; build=2026112701; platform=ios; protocol=1; ignored=value';
+      const get = () => new Promise<http.IncomingHttpHeaders>((resolve, reject) => {
+        https.get({ hostname: '127.0.0.1', port, path: '/api/v1/status', ...suiteCredentials(), rejectUnauthorized: false, agent: false,
+          headers: { 'X-Clubhouse-Client': header } }, (res) => { res.resume(); res.on('end', () => resolve(res.headers)); }).on('error', reject);
+      });
+      asUnpaired();
+      await get();
+      expect(annexPeers.recordClientInfo).not.toHaveBeenCalled();
+      const headers = await get();
+      expect(annexPeers.recordClientInfo).toHaveBeenCalledWith(TEST_CONTROLLER.fingerprint, TEST_CONTROLLER.tlsCertificateFingerprint,
+        { app: 'clubhouse-go', version: '2.0.0', build: '2026112701', platform: 'ios', protocol: 1 });
+      expect(parseAnnexClientHeader(headers['x-clubhouse-server'])).toMatchObject({ app: 'clubhouse-desktop', protocol: 1 });
+      vi.mocked(annexPeers.recordClientInfo).mockClear();
+      await request(port, 'GET', '/api/v1/status');
+      expect(annexPeers.recordClientInfo).not.toHaveBeenCalled();
+    });
+    it('refuses an unauthorized peer and a one-to-one controller, and permits an authenticated network desktop', async () => {
+      const { port } = await startAndPair();
+      const read = vi.spyOn(annexStatusModel, 'getAnnexStatus').mockReturnValue({ machine: { name: 'redacted' } } as any);
+      asUnpaired();
+      expect((await request(port, 'GET', '/api/v1/annex/status')).status).toBe(401);
+      expect((await request(port, 'GET', '/api/v1/annex/status')).status).toBe(403);
+      expect(read).not.toHaveBeenCalled();
+      const peer = { ...TEST_CONTROLLER, role: 'member' as const, kind: 'desktop' as const };
+      vi.mocked(annexPeers.getPeer).mockImplementation((fp) => fp === peer.fingerprint ? peer : undefined);
+      vi.mocked(annexPeers.listPeers).mockReturnValue([peer]);
+      const result = await request(port, 'GET', '/api/v1/annex/status?debug=1');
+      expect(result.status).toBe(200);
+      expect(read).toHaveBeenCalledWith({ debug: true });
+      expect(JSON.parse(result.body)).toEqual({ machine: { name: 'redacted' } });
+    });
   });
 
   it('routes project agent lookups through the table-based project route', () => {
@@ -11441,7 +11503,7 @@ describe('annex-server', () => {
         expect(send).not.toHaveBeenCalled();
         expect(annexControl.hasReverseLink(MEMBER.fingerprint)).toBe(false);
         ws.emit('message', Buffer.from(JSON.stringify({ v: 1, type: 'hello', features: ['request'] })), false);
-        expect(send).toHaveBeenCalledWith(JSON.stringify({ v: 1, type: 'hello', features: ['request'] }), expect.any(Function));
+        expect(send).toHaveBeenCalledWith(JSON.stringify({ v: 1, type: 'hello', features: ['request'], client: localAnnexClientInfo() }), expect.any(Function));
         expect(annexControl.hasReverseLink(MEMBER.fingerprint)).toBe(true);
       }, 15_000);
 
