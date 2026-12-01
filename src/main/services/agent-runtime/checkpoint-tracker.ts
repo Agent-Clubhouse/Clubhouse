@@ -418,7 +418,13 @@ export async function applyCheckpointOperation(agentId: string, expectedRevision
       force: action === 'revert' && force,
       beforeApply,
       beforeWrite: async () => { await operationQuiet(agentId, root, target); },
-      fence,
+      fence: () => {
+        // No await separates these final live checks and the host authority fence from the write.
+        if (registeredTarget(agentId) !== target) throw new CheckpointOperationError('stale', 'The checkpoint target changed. Review it again.');
+        const runtime = getAgentRuntime(agentId);
+        if (openTurns.has(agentId) || runtime?.kind === 'chat' && BUSY_STATES.has(runtime.getState())) throw new CheckpointOperationError('busy', 'Wait for the agent to finish its turn before changing files.');
+        fence();
+      },
       onEffect,
       ...(action === 'revert' ? { backupRefs: refs } : { deleteRefsOnSuccess: [refs.before, refs.after] }),
     }));
