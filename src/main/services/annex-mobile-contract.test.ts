@@ -599,7 +599,8 @@ vi.mock('../../shared/name-generator', async (importOriginal) => ({
   generateDurableName: () => 'brave-otter',
 }));
 vi.mock('../../shared/agent-id', () => ({ generateQuickAgentId: () => 'quick_new' }));
-vi.mock('../util/ipc-broadcast', () => ({ broadcastToAllWindows: () => {} }));
+vi.mock('../util/ipc-broadcast', () => ({
+  onWindowBroadcast: () => () => {}, broadcastToAllWindows: () => {} }));
 // Managed library leaves: the creation/merge services remain real, all records stay in W.
 vi.mock('./managed-agents', () => {
   const templates = [

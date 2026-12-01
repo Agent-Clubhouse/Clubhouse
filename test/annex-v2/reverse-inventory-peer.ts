@@ -83,6 +83,7 @@ vi.mock('../../src/main/services/log-service', () => ({
   appLog: (...args: unknown[]) => { fixture.logs.push(args); },
 }));
 vi.mock('../../src/main/util/ipc-broadcast', () => ({
+  onWindowBroadcast: () => () => {},
   broadcastToAllWindows: (channel: string, payload: unknown) => { fixture.events.push({ channel, payload }); },
   flushPendingFor() {},
 }));
