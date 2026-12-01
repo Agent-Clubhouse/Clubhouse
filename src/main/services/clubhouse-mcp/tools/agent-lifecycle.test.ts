@@ -40,7 +40,7 @@ vi.mock('../../agent-config', () => ({
   getDurableConfig: async (project: string, id: string) => (await mocks.listDurable(project)).find((agent: { id: string }) => agent.id === id) ?? null,
 }));
 vi.mock('../../project-store', () => ({ list: mocks.listProjects }));
-vi.mock('../../../util/ipc-broadcast', () => ({ broadcastToAllWindows: mocks.broadcast }));
+vi.mock('../../../util/ipc-broadcast', () => ({ onWindowBroadcast: () => () => {}, broadcastToAllWindows: mocks.broadcast }));
 vi.mock('../binding-manager', () => ({ bindingManager: { getBindingsForAgent: mocks.getBindingsForAgent } }));
 vi.mock('../../log-service', () => ({ appLog: vi.fn() }));
 

@@ -3,7 +3,7 @@ import { EventEmitter } from 'node:events';
 
 const appEvents = vi.hoisted(() => new (require('node:events').EventEmitter)());
 vi.mock('electron', () => ({ app: appEvents, ipcMain: { on: vi.fn(), handle: vi.fn() } }));
-vi.mock('../util/ipc-broadcast', () => ({ broadcastToAllWindows: vi.fn() }));
+vi.mock('../util/ipc-broadcast', () => ({ onWindowBroadcast: () => () => {}, broadcastToAllWindows: vi.fn() }));
 vi.mock('../services/log-service', () => ({ appLog: vi.fn() }));
 
 import { ATTR } from '../../shared/telemetry/attributes';

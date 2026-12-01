@@ -100,7 +100,7 @@ vi.mock('../../../orchestrators', () => ({
   getProvider: (id: string) => ({ id, getCapabilities: () => ({}) }),
   getAllProviders: () => [{ id: 'claude-code' }],
 }));
-vi.mock('../../../util/ipc-broadcast', () => ({ broadcastToAllWindows: vi.fn() }));
+vi.mock('../../../util/ipc-broadcast', () => ({ onWindowBroadcast: () => () => {}, broadcastToAllWindows: vi.fn() }));
 vi.mock('../../log-service', () => ({ appLog: vi.fn() }));
 vi.mock('../bridge-server', () => ({ getAgentConnection: (id: string) => connections.get(id) ?? null }));
 vi.mock('../../dispatcher/dispatcher-settings', () => ({ isDispatcherEnabled: () => dispatcherState.enabled }));

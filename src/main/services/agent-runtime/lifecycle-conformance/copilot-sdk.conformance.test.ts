@@ -27,7 +27,7 @@ const fake = vi.hoisted(() => ({ sdks: [] as FakeSdk[] }));
 
 vi.mock('../chat-transcript', () => ({ appendChatEvent: vi.fn(async () => undefined), readChatTranscript: vi.fn(async () => []) }));
 vi.mock('../../log-service', () => ({ appLog: vi.fn() }));
-vi.mock('../../../util/ipc-broadcast', () => ({ broadcastToAllWindows: vi.fn() }));
+vi.mock('../../../util/ipc-broadcast', () => ({ onWindowBroadcast: () => () => {}, broadcastToAllWindows: vi.fn() }));
 vi.mock('../../../chat/copilot/launch', () => ({
   CopilotLaunchError: class extends Error {},
   launchCopilotServer: vi.fn(() => {

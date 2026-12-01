@@ -108,7 +108,7 @@ vi.mock('../util/ipc-broadcast-policies', () => ({
   registerDefaultBroadcastPolicies: vi.fn(),
 }));
 
-vi.mock('../util/ipc-broadcast', () => ({
+vi.mock('../util/ipc-broadcast', () => ({ onWindowBroadcast: () => () => {},
   broadcastToAllWindows: vi.fn(),
 }));
 
