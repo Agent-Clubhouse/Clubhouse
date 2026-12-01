@@ -53,6 +53,7 @@ import { createHash } from 'node:crypto';
 import { deletePatchReviewCanonical, type DeletePatchPreview } from '../../shared/delete-patch-command';
 import { selectedPatchRemoval } from './delete-patch-removal';
 import { retainedPatchNativePort } from './agent-delete';
+import { parseDeletePatchPreview, parseDeletePatchOutcome } from '../../shared/delete-patch-wire';
 const nativeIt = process.platform === 'win32' ? it.skip : it;
 const exec = promisify(execFile);
 let project: string, worktree: string, primary: string, base: string, index: string, originalIndex: Buffer;
@@ -222,8 +223,10 @@ nativeIt('uses the actual retained lifecycle and private helper disposal after f
   const service = new HostDeletePatchCommands({ store, artifactRoot: path.join(m.root, 'retained'), epoch: () => 'epoch', native: retainedPatchNativePort }); handles.push(service);
   const selection = { projectId: 'project', agentId: 'agent', helpers: 'dispose' as const, force: true };
   const preview = await service.prepare(caller, selection, 'actual-retained-entry');
+  expect(parseDeletePatchPreview(preview)).toEqual(preview);
   const submission = { ...selection, reviewId: preview.reviewId, reviewedDigest: createHash('sha256').update(deletePatchReviewCanonical(preview)).digest('hex') };
   const result = await service.submit(caller, preview.commandId, submission); expect(result.state).toBe('completed'); expect(order).toEqual(['helper', 'agent']);
+  expect(parseDeletePatchOutcome(result, preview)).toEqual(result);
   expect(result.artifacts).toHaveLength(4); expect(result.lifecycle?.stops).toEqual([
     { agentId: 'helper', kind: 'helper', requested: false, state: 'already_stopped' }, { agentId: 'agent', kind: 'root', requested: false, state: 'already_stopped' }]);
   expect(JSON.parse(await fs.readFile(primary, 'utf8'))).toEqual([expect.objectContaining({ id: 'helper', disposedAt: expect.any(String) })]);

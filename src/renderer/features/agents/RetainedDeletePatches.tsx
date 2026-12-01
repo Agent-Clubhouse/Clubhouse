@@ -8,10 +8,10 @@ export interface RetainedDeletePatchPort extends RetainedPatchReadPort {
   save(bytes: Uint8Array, suggestedName: string, reference: DeletePatchArtifactRef): Promise<{ state: 'saved' | 'cancelled' | 'failed' | 'unknown' }>;
 }
 /** Independent child/read port. No IPC registration, remote rebinding or OS Save is implemented here. */
-export function RetainedDeletePatches({ hostLifetime, port }: { hostLifetime: string; port: RetainedDeletePatchPort }) {
-  return <HostRetainedDeletePatches key={hostLifetime} port={port} />;
+export function RetainedDeletePatches({ hostLifetime, port, referencesOnly = false }: { hostLifetime: string; port: RetainedDeletePatchPort; referencesOnly?: boolean }) {
+  return <HostRetainedDeletePatches key={hostLifetime} port={port} referencesOnly={referencesOnly} />;
 }
-function HostRetainedDeletePatches({ port }: { port: RetainedDeletePatchPort }) {
+function HostRetainedDeletePatches({ port, referencesOnly }: { port: RetainedDeletePatchPort; referencesOnly: boolean }) {
   const [entries, setEntries] = useState<LocalDeletePatchEntry[]>([]), [busy, setBusy] = useState(false);
   const [notice, setNotice] = useState('Reading retained files…');
   const [outcomes, setOutcomes] = useState<Record<string, string>>({});
@@ -29,7 +29,7 @@ function HostRetainedDeletePatches({ port }: { port: RetainedDeletePatchPort }) 
     setBusy(true);
     try {
       const result = validateLocalDeletePatches(await port.list());
-      if (current()) { setEntries(result); setNotice(result.length ? 'Available on this host until expiry. Fetching does not mean saved.' : 'No retained recovery files are currently available.'); }
+      if (current()) { setEntries(result); setNotice(result.length ? referencesOnly ? 'Previously retained references. Host availability must be confirmed by reading; fetching does not mean saved.' : 'Available on this host until expiry. Fetching does not mean saved.' : referencesOnly ? 'This command has no confirmed retained references.' : 'No retained recovery files are currently available.'); }
     } catch { if (current()) setNotice('Retained files could not be read. Availability is unconfirmed.'); }
     finally { if (current()) { life.busy = false; setBusy(false); } }
   };
@@ -60,7 +60,7 @@ function HostRetainedDeletePatches({ port }: { port: RetainedDeletePatchPort }) 
     <ul>{entries.map(entry => <li key={entry.artifact.id}>
       <span>{entry.output?.format === 'plain-patch' ? 'Plain patch' : entry.output?.format === 'exact-restore' ? 'Exact restore package' : 'Recovery file (format unavailable)'}</span>
       {entry.output && <span> — {entry.output.target.agentId} in {entry.output.target.projectId}</span>}
-      <p>{entry.artifact.bytes} bytes · available until {new Date(entry.artifact.expiresAt).toLocaleString()}</p>
+      <p>{entry.artifact.bytes} bytes · {referencesOnly ? 'original host expiry' : 'available until'} {new Date(entry.artifact.expiresAt).toLocaleString()}</p>
       <button type="button" disabled={busy} onClick={() => void save(entry)}>Save {entry.output?.format === 'plain-patch' ? 'plain patch' : entry.output?.format === 'exact-restore' ? 'exact restore package' : 'recovery file'}</button>
       {outcomes[entry.artifact.id] && <p role="status">{outcomes[entry.artifact.id]}</p>}
     </li>)}</ul>

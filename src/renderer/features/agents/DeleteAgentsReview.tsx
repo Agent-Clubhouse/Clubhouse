@@ -17,10 +17,16 @@ function Target({ target, remove }: { target: DeleteAgentReviewTarget; remove: b
   </div>;
 }
 
-export function DeleteAgentsReview({ review }: { review: Review }) {
+export function DeleteAgentsReview({ review, preparedPatch }: { review: Review; preparedPatch?: { expiresAt: number } }) {
+  const deadline = preparedPatch && Number.isFinite(new Date(preparedPatch.expiresAt).getTime()) ? new Date(preparedPatch.expiresAt) : undefined;
   return <div className="flex flex-col gap-2" aria-label="Deletion batch review">
-    <p className="text-ctp-subtext1">Allow approves all ready targets together. Refused targets stay. Running agents and quick agents in their worktrees are stopped. This approval expires after 24 hours.</p>
-    <p className="text-ctp-subtext1">Ignored files and work inside untracked nested repositories are not checked and can be deleted even without force. Git can also omit edits hidden by skip-worktree or assume-unchanged flags from the work list. Their flags and contents are fingerprinted to detect later changes, but existing hidden edits are not listed.</p>
+    {preparedPatch ? <>
+      <p className="text-ctp-subtext1">The separate submission approves this complete host-built plan. Running agents and quick agents in the reviewed worktrees are stopped. {deadline ? <>This prepared review expires at <time dateTime={deadline.toISOString()}>{deadline.toLocaleString()}</time>.</> : 'The host deadline is unavailable; review again before submission.'} Refreshing this view does not extend the host deadline.</p>
+      <p className="text-ctp-subtext1">Before deletion, the host must retain an independently verified exact restore package and ordinary Git patch for every deleted target. The exact package preserves represented commits, the original index and the staged/working split; the plain patch represents net working changes. Empty or incomplete exports, unsupported files or metadata, failed replay, changed source and unavailable original membership refuse deletion. Known dirty or unpushed work still requires the exact reviewed force choice; failed checks refuse even with force. Retained artifacts expire separately, within 24 hours of their original host admission. Fetching does not mean saved on this computer.</p>
+    </> : <>
+      <p className="text-ctp-subtext1">Allow approves all ready targets together. Refused targets stay. Running agents and quick agents in their worktrees are stopped. This approval expires after 24 hours.</p>
+      <p className="text-ctp-subtext1">Ignored files and work inside untracked nested repositories are not checked and can be deleted even without force. Git can also omit edits hidden by skip-worktree or assume-unchanged flags from the work list. Their flags and contents are fingerprinted to detect later changes, but existing hidden edits are not listed.</p>
+    </>}
     <ol className="flex flex-col gap-3 list-decimal pl-5">
       {review.items.map((item) => <li key={item.index} className="border-b border-surface-0 pb-2">
         <p className="text-ctp-text">{item.status === 'ready' ? 'Ready to delete' : 'Refused'} {item.target?.name ?? item.requestedAgent} in {item.requestedProject}</p>

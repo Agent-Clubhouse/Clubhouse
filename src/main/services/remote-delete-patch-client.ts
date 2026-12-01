@@ -1,0 +1,76 @@
+/** One pinned selected-host lifetime. No controller-local deletion or retry path exists. */
+import { createHash } from 'node:crypto';
+import { DELETE_PATCH_COMMAND, DELETE_PATCH_VIEWER_FEATURE, deletePatchReviewCanonical, type DeletePatchPreview, type DeletePatchSelection, type DeletePatchOutcome } from '../../shared/delete-patch-command';
+import { DELETE_PATCH_CAPABILITY, DELETE_PATCH_OUTCOME_PATH, DELETE_PATCH_RESPONSE_BYTES, DELETE_PATCH_REVIEW_PATH, parseDeletePatchPreview, parseDeletePatchSelection, parseDeletePatchOutcome } from '../../shared/delete-patch-wire';
+import { APPROVAL_FEATURES_HEADER } from '../../shared/approval-features';
+interface Transport {
+  current(): boolean;
+  request(method: 'GET' | 'POST', path: string, body?: unknown, headers?: Record<string, string>): Promise<{ status: number; body: Uint8Array }>;
+  now?(): number;
+}
+const unknown = (): DeletePatchOutcome => ({ state: 'unknown', artifacts: [], reason: 'delete_patch_disposition_unknown' });
+export class RemoteDeletePatchClient {
+  private readonly prepared = new Set<string>();
+  private readonly submitted = new Set<string>();
+  private readonly transport: Transport;
+  constructor(transport: Transport) { this.transport = { current: transport.current.bind(transport), request: transport.request.bind(transport), now: transport.now?.bind(transport) }; }
+  private current() { if (!this.transport.current()) throw new Error('delete_patch_original_host_retired'); }
+  private now() { return this.transport.now?.() ?? Date.now(); }
+  private id(raw: string) { if (typeof raw !== 'string' || !raw || raw.length > 128) throw new Error('invalid_delete_patch_intent'); return raw; }
+  private async request(method: 'GET' | 'POST', path: string, body?: unknown) {
+    this.current(); const result = await this.transport.request(method, path, body, { [APPROVAL_FEATURES_HEADER]: DELETE_PATCH_VIEWER_FEATURE }); this.current();
+    if (result.body.byteLength > DELETE_PATCH_RESPONSE_BYTES) throw new Error('delete_patch_response_unconfirmed');
+    let value: unknown; try { value = JSON.parse(Buffer.from(result.body).toString('utf8')); }
+    catch { throw new Error('delete_patch_response_unconfirmed'); } // telemetry-exempt: do not expose arbitrary host body or parse diagnostics.
+    return { status: result.status, value };
+  }
+  /** Executor support is independent of viewer support; call before offering and again before submission. */
+  async support(): Promise<{ epoch: string }> {
+    const result = await this.request('GET', '/api/v1/mobile/capabilities');
+    const value = result.value as { epoch?: unknown; commands?: unknown; deleteSavePatch?: unknown; controlAvailable?: unknown } | null;
+    const capability = value?.deleteSavePatch as Record<string, unknown> | null;
+    if (result.status !== 200 || !value || typeof value.epoch !== 'string' || !value.epoch || value.epoch.length > 128 || value.controlAvailable !== true
+      || !Array.isArray(value.commands) || !value.commands.includes(DELETE_PATCH_COMMAND) || !capability || Object.entries(DELETE_PATCH_CAPABILITY).some(([key, expected]) => capability[key] !== expected)) {
+      throw new Error('delete_patch_update_selected_host');
+    }
+    return { epoch: value.epoch };
+  }
+  async prepare(raw: DeletePatchSelection, commandId: string): Promise<DeletePatchPreview> {
+    const selection = parseDeletePatchSelection(raw), id = this.id(commandId);
+    this.current(); if (this.prepared.has(id) || this.prepared.size >= 128) throw new Error('delete_patch_new_intent_required'); this.prepared.add(id);
+    const { epoch } = await this.support();
+    const result = await this.request('POST', DELETE_PATCH_REVIEW_PATH, { selection, commandId: id, epoch });
+    if (result.status !== 200) throw new Error('delete_patch_review_unavailable');
+    const preview = parseDeletePatchPreview(result.value);
+    if (preview.commandId !== id || preview.epoch !== epoch || JSON.stringify(preview.selection) !== JSON.stringify(selection) || preview.expiresAt <= this.now()) throw new Error('delete_patch_review_changed_or_expired');
+    return preview;
+  }
+  /** Only this separate human call can POST a mutation. Any reply lost after dispatch remains status-only. */
+  async submit(raw: DeletePatchPreview): Promise<DeletePatchOutcome> {
+    const preview = parseDeletePatchPreview(raw); this.current();
+    const id = this.id(preview.commandId);
+    if (this.submitted.has(id) || this.submitted.size >= 128) throw new Error('delete_patch_intent_status_only'); this.submitted.add(id);
+    const { epoch } = await this.support();
+    if (epoch !== preview.epoch || preview.expiresAt <= this.now()) throw new Error('delete_patch_review_changed_or_expired');
+    const reviewedDigest = createHash('sha256').update(deletePatchReviewCanonical(preview)).digest('hex');
+    this.current();
+    try {
+      const result = await this.request('POST', '/api/v1/mobile/commands?receiptVersion=1', { version: 1, type: DELETE_PATCH_COMMAND, epoch: preview.epoch,
+        commandId: id, ...preview.selection, reviewId: preview.reviewId, reviewedDigest });
+      const receipt = result.value as { version?: unknown; epoch?: unknown; commandId?: unknown; status?: unknown; result?: unknown } | null;
+      if (result.status === 202 && receipt?.version === 1 && receipt.epoch === preview.epoch && receipt.commandId === id && receipt.status === 'pending') {
+        return { state: 'unknown', artifacts: [], reason: 'delete_patch_disposition_pending' };
+      }
+      if (result.status !== 200 || !receipt || receipt.version !== 1 || receipt.epoch !== preview.epoch || receipt.commandId !== id || receipt.status !== 'completed') return unknown();
+      return parseDeletePatchOutcome(receipt.result, preview);
+    } catch { this.current(); return unknown(); } // telemetry-exempt: post-dispatch errors never prove refusal or permit a replay.
+  }
+  async status(raw: DeletePatchPreview): Promise<DeletePatchOutcome> {
+    const preview = parseDeletePatchPreview(raw);
+    // No capability/agent lookup and no POST: an expired review or removed target still has its original receipt identity.
+    const result = await this.request('GET', `${DELETE_PATCH_OUTCOME_PATH}/${encodeURIComponent(preview.epoch)}/${encodeURIComponent(preview.commandId)}`);
+    if ([404, 409, 410].includes(result.status)) return { state: 'unknown', artifacts: [], reason: 'delete_patch_review_unknown_or_expired' };
+    if (result.status !== 200) throw new Error('delete_patch_status_unavailable');
+    return parseDeletePatchOutcome(result.value, preview);
+  }
+}
