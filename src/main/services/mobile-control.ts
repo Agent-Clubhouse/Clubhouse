@@ -42,7 +42,7 @@ export const MOBILE_COMMAND_FIELDS: Readonly<Record<MobileCommand['type'], reado
   'dispatcher.restart': ['scope'],
   'agent.providerPreview': ['agentId', 'provider', 'contractVersion', 'model', 'effort'],
   'agent.providerChange': ['agentId', 'provider', 'expectedState', 'contractVersion', 'model', 'effort'],
-  'agent.spawn': ['projectId', 'prompt', 'model', 'orchestrator'],
+  'agent.spawn': ['projectId', 'prompt', 'model', 'orchestrator', 'contractVersion', 'access', 'parentAgentId'],
   'agent.create': ['managed', 'templateId', 'blank', 'projectId', 'name', 'color', 'orchestrator', 'model', 'persona', 'freeAgentMode', 'access', 'useWorktree', 'mcpIds', 'branchName', 'branchFrom', 'folderName', 'orchestration'],
   'agent.update': ['agentId', 'name', 'color', 'emoji', 'orchestrator', 'model', 'runtime', 'persona', 'clubhouseMode', 'freeAgentMode', 'access', 'idleSleep', 'contextWindow', 'orchestration'],
   'project.setPinned': ['projectId', 'pinned'],
@@ -70,6 +70,7 @@ const CREATE_OPTIONAL = new Set(['managed', 'templateId', 'blank', 'orchestrator
 const ANY_OF = new Set<string>(['dispatcher.update', 'dispatcher.setModels']);
 export const isOptionalCommandField = (type: MobileCommand['type'], key: string): boolean =>
   key === 'contractVersion' || (type === 'agent.start' && (key === 'expectedState' || key === 'expectedNextWake')) ? true : ANY_OF.has(type) ? true : type === 'agent.update' ? key !== 'agentId' : type === 'agent.create' ? CREATE_OPTIONAL.has(key)
+    : type === 'agent.spawn' && ['access', 'parentAgentId'].includes(key) ? true
     : type === 'helperRouting.update' && ROUTING_OPTIONAL.has(key) ? true
       : OPTIONAL.has(key);
 const BOOLEAN_FIELDS = new Set(['managed', 'blank', 'fresh', 'whenTurnEnds', 'waitForStopped', 'resume', 'useWorktree', 'clubhouseMode', 'pinned', 'inactive', 'force', 'freeAgentMode', 'enabled', 'byHand', 'copilotAuto']);
@@ -93,6 +94,10 @@ export function parseMobileCommand(value: unknown): MobileCommand {
     if (isOptionalCommandField(type, key) && v === undefined) continue;
     if (key === 'followUp') { if (v !== 'recheck' && v !== 'sleep') throw new MobileControlError('invalid_command', 400); continue; }
     if (key === 'contractVersion') { if (v !== 2) throw new MobileControlError('unsupported_version', 400); continue; }
+    if (type === 'agent.spawn' && key === 'parentAgentId') {
+      if (!text(v, 200) || v.includes('@') || v.startsWith('remote||') || /[\\/]/.test(v)) throw new MobileControlError('invalid_command', 400);
+      continue;
+    }
     if (type === 'agent.start' && key === 'expectedNextWake') {
       const setting = (s: unknown) => record(s) && Object.keys(s).length === 2 && (s.value === null || text(s.value, 256))
         && (s.source === 'agent' ? text(s.value, 256) : s.source === 'provider_default' && s.value === null);
@@ -145,6 +150,7 @@ export function parseMobileCommand(value: unknown): MobileCommand {
   if (type === 'agent.start' && value.expectedSessionId !== undefined && (value.resume !== true || !text(value.expectedProvider))) throw new MobileControlError('invalid_command', 400);
   if ((type === 'agent.providerPreview' || type === 'agent.providerChange') && value.contractVersion !== 2
     && (value.model !== undefined || value.effort !== undefined)) throw new MobileControlError('unsupported_version', 400);
+  if (type === 'agent.spawn' && value.contractVersion !== 2 && (value.access !== undefined || value.parentAgentId !== undefined)) throw new MobileControlError('unsupported_version', 400);
   if (type === 'agent.start') {
     if (value.contractVersion === 2) {
       if (!text(value.expectedProvider) || !text(value.expectedState) || !record(value.expectedNextWake)
@@ -160,6 +166,8 @@ interface Entry {
   expires: number;
   firstResponse: Promise<MobileResponse>;
   latest: MobileResponse;
+  /** Host-only effective human pairing lifetime; only v2 quick-start receipts use it. */
+  humanPairing?: string;
 }
 export const MOBILE_COMMAND_WAIT_MS = 15_000;
 export const MOBILE_COMMAND_TTL_MS = 60 * 60 * 1000;
@@ -174,18 +182,18 @@ export class MobileCommandService {
     return { statusCode, body: { version: 1, epoch: this.epoch, commandId, status: 'rejected', error: { code, message: code } } };
   }
   /** Read-only lookup never starts or repeats a command, even after expiry. */
-  lookup(principal: string | undefined, epoch: string | null, commandId: string | null, pairing?: string): MobileResponse {
+  lookup(principal: string | undefined, epoch: string | null, commandId: string | null, pairing?: string, humanPairing?: string): MobileResponse {
     if (!principal) return this.reject('client_certificate_required', 403);
     if (!text(commandId, 128) || !text(epoch, 128)) return this.reject('invalid_receipt', 400);
     if (epoch !== this.epoch) return this.reject('epoch_mismatch', 409, commandId);
     const entry = this.entries.get(JSON.stringify([principal, commandId]));
-    if (!entry || entry.pairing !== pairing || entry.expires <= this.now()) return this.reject('receipt_unknown', 404, commandId);
+    if (!entry || entry.pairing !== pairing || entry.humanPairing !== undefined && entry.humanPairing !== humanPairing || entry.expires <= this.now()) return this.reject('receipt_unknown', 404, commandId);
     // Only disposition is returned here. Detailed results belong to the original request.
     const { status } = entry.latest.body;
     return { statusCode: status === 'pending' ? 202 : 200, body: { version: 1, commandId, epoch, status } };
   }
   /** `surface` is the controlling device's kind for the audit: `mobile` for a phone, `annex_desktop` for another computer. */
-  async execute(principal: string | undefined, input: unknown, run: (command: MobileCommand) => Promise<unknown>, surface: SettingsAuditSurface = 'mobile', pairing?: string): Promise<MobileResponse> {
+  async execute(principal: string | undefined, input: unknown, run: (command: MobileCommand) => Promise<unknown>, surface: SettingsAuditSurface = 'mobile', pairing?: string, humanPairing?: string): Promise<MobileResponse> {
     // Enforced again here even if a new transport forgets its gate.
     if (!principal) return this.reject('client_certificate_required', 403);
     let command: MobileCommand;
@@ -193,12 +201,15 @@ export class MobileCommandService {
     catch (e) { // telemetry-exempt: bounded validation errors are returned to the caller, with no content logged.
       const err = e as MobileControlError; return this.reject(err.code, err.statusCode); }
     if (command.epoch !== this.epoch) return this.reject('epoch_mismatch', 409, command.commandId);
+    const quickV2 = command.type === 'agent.spawn' && command.contractVersion === 2;
+    if (quickV2 && !humanPairing) return this.reject('authorization_revoked', 403, command.commandId);
+    const lifetime = quickV2 ? humanPairing : undefined;
     for (const [key, entry] of this.entries) if (entry.expires <= this.now()) this.entries.delete(key);
     const key = JSON.stringify([principal, command.commandId]);
     const fingerprint = createHash('sha256').update(canonical(command)).digest('hex');
     const existing = this.entries.get(key);
     if (existing) {
-      if (existing.pairing !== pairing) return this.reject('command_scope_changed', 409, command.commandId);
+      if (existing.pairing !== pairing || existing.humanPairing !== lifetime) return this.reject('command_scope_changed', 409, command.commandId);
       if (existing.fingerprint !== fingerprint) return this.reject('command_conflict', 409, command.commandId);
       return existing.latest.body.status === 'pending' ? existing.firstResponse : existing.latest;
     }
@@ -231,7 +242,7 @@ export class MobileCommandService {
         resolve(final);
       });
     });
-    const entry: Entry = { fingerprint, pairing, expires: Infinity, firstResponse, latest: pending };
+    const entry: Entry = { fingerprint, pairing, ...(lifetime && { humanPairing: lifetime }), expires: Infinity, firstResponse, latest: pending };
     this.entries.set(key, entry);
     return firstResponse;
   }

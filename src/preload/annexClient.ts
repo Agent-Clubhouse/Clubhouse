@@ -11,6 +11,7 @@ import { IPC } from '../shared/ipc-channels';
 import type { GroupProjectRolesView } from '../shared/group-project-types';
 import type { ControllerChatQuery, ControllerChatPage, ControllerChatSessions, ControllerReadResult } from '../shared/controller-chat';
 import type { PermissionResolveOutcome } from '../shared/permission-types';
+import type { SoundPackImportAdmission, SoundPackImportCapabilities, SoundPackImportCatalog, SoundPackImportInput, SoundPackImportCommit, SoundPackImportReceipt } from '../shared/remote-sound-pack-import';
 import type { RemoteActionIntent, RemoteActionReceipt, RemoteActionsCatalog, RemoteActionHistory, RemoteActionAdmission } from '../shared/remote-actions';
 import type { RemoteHelperSettings, HelperSettingsAdmission, HelperSettingsIntent, HelperSettingsReceipt } from '../shared/remote-helper-settings';
 
@@ -196,6 +197,11 @@ export const annexClient = {
 
   startupStatus: (fingerprint: string): Promise<import('../shared/startup-status').StartupStatus> =>
     ipcRenderer.invoke(IPC.ANNEX_CLIENT.STARTUP_STATUS, fingerprint),
+  soundPackImportCapabilities: (host: string): Promise<SoundPackImportCapabilities> => ipcRenderer.invoke(IPC.ANNEX_CLIENT.SOUND_PACK_IMPORTS, host, 'capabilities'),
+  soundPackImportCatalog: (host: string): Promise<SoundPackImportCatalog> => ipcRenderer.invoke(IPC.ANNEX_CLIENT.SOUND_PACK_IMPORTS, host, 'catalog'),
+  soundPackImportReview: (host: string, input: SoundPackImportInput): Promise<SoundPackImportAdmission> => ipcRenderer.invoke(IPC.ANNEX_CLIENT.SOUND_PACK_IMPORTS, host, 'review', input),
+  soundPackImportSubmit: (host: string, input: SoundPackImportCommit): Promise<SoundPackImportReceipt> => ipcRenderer.invoke(IPC.ANNEX_CLIENT.SOUND_PACK_IMPORTS, host, 'submit', input),
+  soundPackImportOutcome: (host: string, operation: string): Promise<SoundPackImportReceipt> => ipcRenderer.invoke(IPC.ANNEX_CLIENT.SOUND_PACK_IMPORTS, host, 'status', operation),
   agentHelperTemplateRead: (host: string, target: AgentHelperTemplateTarget): Promise<AgentHelperTemplateView> => ipcRenderer.invoke(IPC.ANNEX_CLIENT.AGENT_HELPER_TEMPLATE, host, 'read', target),
   agentHelperTemplateAdmit: (host: string, change: AgentHelperTemplateChange): Promise<AgentHelperTemplateAdmission> => ipcRenderer.invoke(IPC.ANNEX_CLIENT.AGENT_HELPER_TEMPLATE, host, 'admit', change),
   agentHelperTemplateSubmit: (host: string, target: AgentHelperTemplateTarget, admission: AgentHelperTemplateAdmission): Promise<AgentHelperTemplateReceipt> => ipcRenderer.invoke(IPC.ANNEX_CLIENT.AGENT_HELPER_TEMPLATE, host, 'submit', { target, ...admission }),

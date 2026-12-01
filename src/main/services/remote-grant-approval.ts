@@ -31,7 +31,16 @@ function callTarget(input: RemoteGrantInput): GrantCallTarget | null {
   if (target.kind === 'project' && 'project' in target) return typeof target.project === 'object' ? { kind: 'project', projectPath: target.project.path } : null;
   if (target.kind === 'group_project' && 'role' in target) return null;
   if (target.kind === 'action' && 'id' in target) return { kind: 'action', actionId: target.id };
-  if (['agent', 'browser', 'project', 'group_project', 'app', 'library', 'action'].includes(target.kind)) return target as GrantCallTarget;
+  switch (target.kind) {
+    case 'app': case 'library': return target;
+    case 'agent': case 'browser': return typeof target.agentId === 'string' && !!target.agentId ? target : null;
+    case 'project': return 'projectPath' in target && typeof target.projectPath === 'string' && !!target.projectPath
+      ? { kind: 'project', projectPath: target.projectPath } : null;
+    case 'group_project': return 'groupProjectId' in target && typeof target.groupProjectId === 'string' && !!target.groupProjectId
+      ? { kind: 'group_project', groupProjectId: target.groupProjectId, groupRole: target.groupRole } : null;
+    case 'action': return 'actionId' in target && typeof target.actionId === 'string' && !!target.actionId
+      ? { kind: 'action', actionId: target.actionId, relations: target.relations } : null;
+  }
   return null;
 }
 

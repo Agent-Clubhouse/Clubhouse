@@ -62,3 +62,11 @@ it('caps pending asks per remote caller while keeping the shared app placement',
   expect(listGrantRequests()).toHaveLength(4);
   expect(listGrantRequests().every(request => request.agentId === '__app__')).toBe(true);
 });
+
+it.each([
+  { kind: 'any' }, { kind: 'self' }, { kind: 'project', project: 'any' },
+  { kind: 'agent' }, { kind: 'browser' }, { kind: 'group_project', role: 'member' }, { kind: 'group_project' }, { kind: 'action' }, { kind: 'project' },
+] as const)('refuses an unresolved target %j before recording an ask', async target => {
+  expect(await authorizeRemoteGrant({ ...input, target })).toMatchObject({ status: 'refused', code: 'review_unavailable' });
+  expect(listGrantRequests()).toEqual([]);
+});

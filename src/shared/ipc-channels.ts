@@ -623,6 +623,7 @@ export const IPC = {
     HOST_AVAILABILITY: 'annex-client:host-availability',
     AGENT_HELPER_TEMPLATE: 'annex-client:agent-helper-template',
     STARTUP_STATUS: 'annex-client:startup-status',
+    SOUND_PACK_IMPORTS: 'annex-client:sound-pack-imports',
   },
   GROUP_PROJECT: {
     CREATE: 'group-project:create',
