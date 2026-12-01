@@ -1,3 +1,4 @@
+import { isGraduatedFlagOn } from '../../shared/graduated-flags';
 import { createHash, randomUUID } from 'crypto';
 import * as fs from 'fs';
 import * as path from 'path';
@@ -41,41 +42,56 @@ function secretRevision(): string {
     return (error as NodeJS.ErrnoException).code === 'ENOENT' ? 'missing' : 'unreadable';
   }
 }
-function sources(key: RemoteAppSettingKey): unknown {
-  if (key.startsWith('experimental.')) return [persisted(), isPreviewEligible()];
-  if (key.startsWith('annex.')) return persisted('annex-settings.json');
-  if (key.startsWith('telemetry.')) return [persisted('telemetry-settings.json'), persisted(), secretRevision()];
-  return [instanceId, persisted(), persisted('annex-settings.json'), persisted('telemetry-settings.json')];
+/** One synchronous source snapshot per GET; commit checks always create a fresh one. */
+function readContext() {
+  const files = new Map<string, Primary>();
+  const primary = (filename = 'experimental-settings.json') => {
+    if (!files.has(filename)) files.set(filename, persisted(filename));
+    return files.get(filename)!;
+  };
+  const once = <T>(read: () => T) => {
+    let loaded = false;
+    let value: T;
+    return (): T => { if (!loaded) { value = read(); loaded = true; } return value; };
+  };
+  return { primary, secret: once(secretRevision), preview: once(isPreviewEligible), annex: once(annex.getSettings),
+    flags: once(experimental.getSettings), telemetry: once(getTelemetrySettings) };
 }
-function projection(key: RemoteAppSettingKey): RemoteAppSetting {
+function sources(key: RemoteAppSettingKey, context = readContext()): unknown {
+  if (key.startsWith('experimental.')) return [context.primary(), context.preview()];
+  if (key.startsWith('annex.')) return context.primary('annex-settings.json');
+  if (key.startsWith('telemetry.')) return [context.primary('telemetry-settings.json'), context.primary(), context.secret()];
+  return [instanceId, context.primary(), context.primary('annex-settings.json'), context.primary('telemetry-settings.json')];
+}
+function projection(key: RemoteAppSettingKey, context = readContext()): RemoteAppSetting {
   const field = key.split('.')[1];
-  const revision = hash(sources(key));
+  const revision = hash(sources(key, context));
   if (key === 'app.restart' || key === 'annex.reset') return { key, revision, stored: null, effective: false, source: 'default', writable: true };
   if (key === 'annex.on') {
-    const raw = persisted('annex-settings.json');
+    const raw = context.primary('annex-settings.json');
     const unreadable = raw === 'unreadable' || typeof raw === 'object' && ['enableServer', 'enableClient', 'enabled'].some((k) => k in raw && typeof raw[k] !== 'boolean');
     const primary = raw === 'unreadable' ? null : annex.settingsFromPrimary(raw);
-    const effective = annex.getSettings();
+    const effective = context.annex();
     return { key, revision, stored: unreadable || raw === 'missing' ? null : !!(primary.enableServer || primary.enableClient),
       effective: !!(effective.enableServer || effective.enableClient), source: unreadable ? 'unreadable' : raw === 'missing' ? 'default' : 'saved', writable: !unreadable };
   }
   if (key.startsWith('telemetry.')) {
-    const settings = getTelemetrySettings();
+    const settings = context.telemetry();
     const entry = settings.destinations.find((d) => d.kind === field);
-    const raw = persisted('telemetry-settings.json');
-    const unreadable = raw === 'unreadable' || persisted() === 'unreadable' || secretRevision() === 'unreadable';
+    const raw = context.primary('telemetry-settings.json');
+    const unreadable = raw === 'unreadable' || context.primary() === 'unreadable' || context.secret() === 'unreadable';
     return { key, revision, stored: entry?.enabled === true, effective: entry?.enabled === true && settings.consentVersion >= TELEMETRY_CONSENT_VERSION && !settings.exportSuspended,
       source: unreadable ? 'unreadable' : raw === 'missing' ? 'default' : 'saved', writable: !unreadable,
       ...(settings.exportSuspended && { reason: 'Telemetry export is paused by the host. Its settings must be recovered before export can resume.' }) };
   }
-  const raw = persisted(key.startsWith('annex.') ? 'annex-settings.json' : 'experimental-settings.json');
+  const raw = context.primary(key.startsWith('annex.') ? 'annex-settings.json' : 'experimental-settings.json');
   const hasStored = typeof raw === 'object' && Object.prototype.hasOwnProperty.call(raw, field);
   const stored = hasStored ? raw[field] : null;
   const unreadable = raw === 'unreadable' || hasStored && !validRemoteSettingValue(key, stored);
-  const previewOff = key.startsWith('experimental.') && PREVIEW_ONLY_EXPERIMENTAL_FLAGS.includes(field) && !isPreviewEligible();
+  const previewOff = key.startsWith('experimental.') && PREVIEW_ONLY_EXPERIMENTAL_FLAGS.includes(field) && !context.preview();
   const resolved = key.startsWith('annex.')
-    ? (annex.getSettings() as unknown as Record<string, boolean | string>)[field] ?? (field === 'networkEnabled' || field === 'acceptHandoffs' ? true : field === 'loopbackOnly' ? false : '')
-    : PREVIEW_ONLY_EXPERIMENTAL_FLAGS.includes(field) ? experimental.getSettings()[field] === true : experimental.isGraduatedFeatureOn(field);
+    ? (context.annex() as unknown as Record<string, boolean | string>)[field] ?? (field === 'networkEnabled' || field === 'acceptHandoffs' ? true : field === 'loopbackOnly' ? false : '')
+    : PREVIEW_ONLY_EXPERIMENTAL_FLAGS.includes(field) ? context.flags()[field] === true : !experimental.savedSettingsUnreadable(context.primary()) && isGraduatedFlagOn(context.flags(), field);
   const definition = REMOTE_APP_SETTING_DEFINITIONS.find((d) => d.key === key)!;
   const effective = definition.kind === 'boolean' ? resolved === true : typeof resolved === 'string' ? resolved : '';
   return { key, revision, stored: unreadable ? null : stored as boolean | string | null, effective,
@@ -85,12 +101,13 @@ function projection(key: RemoteAppSettingKey): RemoteAppSetting {
 
 /** A bounded allowlist; credentials, hash salts, arbitrary flags and pairing codes never leave the host. */
 export function readRemoteAppSettings(): RemoteAppSettings {
-  const raw = persisted();
-  const rich = projection('experimental.richChatContent');
-  const runtime = summarizeAnnexNetworkSettings(annex.getSettings());
+  const context = readContext();
+  const raw = context.primary();
+  const rich = projection('experimental.richChatContent', context);
+  const runtime = summarizeAnnexNetworkSettings(context.annex());
   return { version: 1, revision: legacyRevision(raw),
     richChatContent: { stored: rich.stored as boolean | null, effective: rich.effective as boolean, source: rich.source },
-    startup: { safeMode: isSafeModeActive(), instanceId }, catalog: REMOTE_APP_SETTING_DEFINITIONS.map((definition) => projection(definition.key)),
+    startup: { safeMode: isSafeModeActive(), instanceId }, catalog: REMOTE_APP_SETTING_DEFINITIONS.map((definition) => projection(definition.key, context)),
     annexRuntime: { effectiveScope: runtime.effective_scope, processRestricted: runtime.process_restricted, serverListening: remoteAnnexServerListening() },
   };
 }
@@ -118,8 +135,7 @@ export async function patchRemoteAppSettings(input: unknown, assertCurrent: () =
     await getRemoteAnnexSettingsHost().reset(precondition);
   } else if (key.startsWith('annex.')) {
     const host = getRemoteAnnexSettingsHost();
-    const previous = annex.getSettings();
-    const updated = await annex.updateSettings(() => {
+    await host.save(() => {
       check();
       const raw = persisted('annex-settings.json');
       if (raw === 'unreadable') throw new RemoteAppSettingsError('settings_unreadable');
@@ -127,8 +143,6 @@ export async function patchRemoteAppSettings(input: unknown, assertCurrent: () =
       if (key === 'annex.on') return { ...primary, enableServer: value as boolean, enableClient: value as boolean, ...(value && { networkEnabled: true }) };
       return { ...primary, [key.split('.')[1]]: value, ...(key === 'annex.alias' && typeof value === 'string' && value.trim() && { deviceName: value }) };
     }, precondition);
-    settingsChanged('annex');
-    host.apply(updated, previous);
   } else if (key === 'app.restart') {
     // Admission is synchronous; the existing bounded local shutdown owns the restart thereafter.
     check();
@@ -156,4 +170,17 @@ export async function patchRemoteAppSettings(input: unknown, assertCurrent: () =
     return { ...readRemoteAppSettings(), result };
   }
   return { ...readRemoteAppSettings(), result: { status: 'completed' } };
+}
+
+/** A committed operation stays committed if its request retires after persistence/runtime effects. */
+export function remoteAppSettingsReply(result: RemoteAppSettings, assertCurrent: () => void):
+  | { status: 200; body: RemoteAppSettings }
+  | { status: 409; body: { error: 'settings_committed_connection_changed'; committed: true } } {
+  try { assertCurrent(); }
+  catch (error) {
+    if (!(error instanceof RemoteAppSettingsError) || error.code !== 'authorization_changed' || result.result?.status !== 'completed') throw error;
+    // No catalog is disclosed to a device whose authorization ended after commit.
+    return { status: 409, body: { error: 'settings_committed_connection_changed', committed: true } };
+  }
+  return { status: 200, body: result };
 }

@@ -565,6 +565,20 @@ describe('annex-client', () => {
       expect(https.request).not.toHaveBeenCalled();
     });
 
+    it('#4059 keeps a committed connection change distinct and never retries it', async () => {
+      vi.mocked(annexControl.request).mockResolvedValueOnce({ status: 409, headers: {}, body: Buffer.from(JSON.stringify({ error: 'settings_committed_connection_changed', committed: true })) });
+      const patch = { version: 1 as const, expectedRevision: 'a'.repeat(64), richChatContent: false };
+      await expect(annexClient.requestAppSettings(fingerprint, patch)).rejects.toThrow('app_settings_committed_connection_changed');
+      expect(annexControl.request).toHaveBeenCalledOnce();
+      expect(https.request).not.toHaveBeenCalled();
+    });
+
+    it('#4059 reads compatible known controls from a newer host without exposing its unknown controls', async () => {
+      const view = { version: 1, revision: 'a'.repeat(64), richChatContent: { stored: false, effective: false, source: 'saved' }, startup: { safeMode: false }, catalog: [{ key: 'newer.control', revision: 'a'.repeat(64) }] };
+      vi.mocked(annexControl.request).mockResolvedValueOnce({ status: 200, headers: {}, body: Buffer.from(JSON.stringify(view)) });
+      expect(await annexClient.requestAppSettings(fingerprint)).toEqual({ ...view, catalog: [] });
+    });
+
     it('#4005 refuses unsupported or malformed app settings without falling back locally', async () => {
       vi.mocked(annexControl.request).mockResolvedValueOnce({ status: 404, headers: {}, body: Buffer.from('{}') });
       await expect(annexClient.requestAppSettings(fingerprint)).rejects.toThrow('app_settings_not_supported');
