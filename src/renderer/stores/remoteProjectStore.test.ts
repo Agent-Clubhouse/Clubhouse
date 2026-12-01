@@ -241,6 +241,20 @@ describe('remoteProjectStore', () => {
       expect(agents['remote||sat-1||agent-1']).toBeUndefined();
     });
 
+    it('decodes the optional terminal prompt identically from a snapshot and a status event', () => {
+      const wire = { state: 'needs_permission' as const, message: 'Sign in required in terminal', timestamp: 1000,
+        terminalPrompt: { state: 'waiting_input' as const, kind: 'login' as const, label: 'Sign in required in terminal' } };
+      useRemoteProjectStore.getState().applySatelliteSnapshot('sat-1', 'Studio', makeSnapshot({
+        agentsMeta: { a1: { detailedStatus: wire, executionMode: 'pty' } },
+        quickAgents: { 'proj-1': [{ id: 'q', name: 'q', status: 'running', detailedStatus: wire }] },
+      }));
+      expect(useRemoteProjectStore.getState().remoteAgentDetailedStatus['remote||sat-1||a1']).toEqual({ ...wire, state: 'waiting_input' });
+      expect(useRemoteProjectStore.getState().remoteAgents['remote||sat-1||q'].kind).toBe('quick');
+      expect(useRemoteProjectStore.getState().remoteAgentDetailedStatus['remote||sat-1||q'].state).toBe('waiting_input');
+      useRemoteProjectStore.getState().updateRemoteAgentStatus('sat-1', 'a1', wire);
+      expect(useRemoteProjectStore.getState().remoteAgentDetailedStatus['remote||sat-1||a1']).toEqual({ ...wire, state: 'waiting_input' });
+    });
+
     it('applies agentsMeta detailed statuses from snapshot', () => {
       const store = useRemoteProjectStore.getState();
       store.applySatelliteSnapshot('sat-1', 'My Satellite', makeSnapshot({

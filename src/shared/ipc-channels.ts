@@ -534,6 +534,8 @@ export const IPC = {
     PURGE_SERVER_CONFIG: 'annex:purge-server-config',
   },
   ANNEX_CLIENT: {
+    GET_APP_SETTINGS: 'annex-client:get-app-settings',
+    PATCH_APP_SETTINGS: 'annex-client:patch-app-settings',
     GET_SATELLITES: 'annex-client:get-satellites',
     CONNECT: 'annex-client:connect',
     DISCONNECT: 'annex-client:disconnect',
@@ -560,6 +562,8 @@ export const IPC = {
     FILE_TREE: 'annex-client:file-tree',
     FILE_READ: 'annex-client:file-read',
     PTY_SPAWN_SHELL: 'annex-client:pty-spawn-shell',
+    PTY_CLOSE_SHELL: 'annex-client:pty-close-shell',
+    PTY_REATTACH_SHELL: 'annex-client:pty-reattach-shell',
     CLIPBOARD_IMAGE: 'annex-client:clipboard-image',
     GIT_OPERATION: 'annex-client:git-operation',
     CHAT_PAGE: 'annex-client:chat-page',

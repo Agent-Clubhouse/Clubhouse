@@ -1,6 +1,8 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest';
 import { render, screen } from '@testing-library/react';
 import type { Agent } from '../../../../shared/types';
+import { useRemoteProjectStore } from '../../../stores/remoteProjectStore';
+import { useAnnexClientStore } from '../../../stores/annexClientStore';
 import { useAgentStore } from '../../../stores/agentStore';
 import { useChatStore } from '../../../stores/chatStore';
 import { resetChatFlagCache } from './AgentRuntimePane';
@@ -27,6 +29,7 @@ const api = window.clubhouse;
 describe('AgentView', () => {
   beforeEach(() => {
     resetChatFlagCache();
+    useRemoteProjectStore.setState({ remoteAgents: {} });
     useChatStore.setState({ agents: {}, loading: {}, loaded: {} });
     useAgentStore.setState({ agents: { [agent.id]: agent } } as never);
     api.app.getExperimentalSettings = vi.fn(async () => ({ chat: true })) as typeof api.app.getExperimentalSettings;
@@ -49,10 +52,23 @@ describe('AgentView', () => {
     expect(screen.queryByTestId('terminal-runtime-bar')).not.toBeInTheDocument();
   });
 
-  it('shows the terminal for agents this window does not know, such as remote ones', () => {
+  it('shows an unavailable message for a remote agent missing from the catalog', () => {
     api.chat.getAgentRuntime = vi.fn(async () => ({ chat: true, chatAvailable: true }));
-    render(<AgentView agentId="remote||agent-9" />);
-    expect(screen.getByTestId('agent-terminal')).toHaveAttribute('data-agent-id', 'remote||agent-9');
+    render(<AgentView agentId="remote||sat||agent-9" />);
+    expect(screen.getByRole('status')).toHaveTextContent('Remote agent unavailable');
+    expect(screen.queryByTestId('agent-terminal')).not.toBeInTheDocument();
     expect(api.chat.getAgentRuntime).not.toHaveBeenCalled();
   });
+  it('renders the remote chat runtime on canvas cards', async () => {
+    const remote = { ...agent, id: 'remote||sat||durable_chat', projectId: 'remote||sat||proj-1', executionMode: 'chat' as const };
+    useRemoteProjectStore.setState({ remoteAgents: { [remote.id]: remote } });
+    useAnnexClientStore.setState({ satellites: [{ id: 'sat', alias: 'Studio' }] } as never);
+    api.annexClient.chatPage = vi.fn(async () => ({ events: chatFixture('codex', 'conversation').map(e => ({ ...e, agentId: 'durable_chat' })), state: 'idle' })) as never;
+    render(<AgentView agentId={remote.id} context="canvas" />);
+    expect(await screen.findByTestId('chat-view')).toHaveAttribute('data-view-context', 'canvas');
+    expect(screen.getByTestId('chat-remote-machine')).toHaveTextContent('On Studio');
+    expect(screen.queryByTestId('agent-terminal')).not.toBeInTheDocument();
+    expect(api.chat.readTranscript).not.toHaveBeenCalled();
+  });
+
 });

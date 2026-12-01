@@ -1,7 +1,10 @@
+import { parseRemoteAppSettingsPatch } from '../../shared/remote-app-settings';
+import { requestRemoteReorder } from '../services/remote-reorder-commands';
+import { requestRemoteShell } from '../services/remote-shell-commands';
 /**
  * IPC handlers for the Annex V2 client (controller side).
  */
-import { ipcMain } from 'electron';
+import { ipcMain, BrowserWindow } from 'electron';
 import { IPC } from '../../shared/ipc-channels';
 import * as annexClient from '../services/annex-client';
 import * as annexServer from '../services/annex-server';
@@ -20,7 +23,24 @@ function noLongerController(fingerprint: string | undefined): void {
   broadcastToAllWindows(IPC.ANNEX.PEERS_CHANGED, annexPeers.listPeersForDisplay());
 }
 
+function sendChecked(satelliteId: string, message: Record<string, unknown>): void {
+  const result = annexClient.sendToSatellite(satelliteId, message);
+  if (!result.sent) throw new Error(`Could not send to the other computer: ${result.error || 'connection unavailable'}. Reconnect and try again.`);
+}
+
 export function registerAnnexClientHandlers(): void {
+  ipcMain.handle(IPC.ANNEX_CLIENT.GET_APP_SETTINGS, withValidatedArgs([stringArg()], (_event, fingerprint) => annexClient.requestAppSettings(fingerprint)));
+  ipcMain.handle(IPC.ANNEX_CLIENT.PATCH_APP_SETTINGS, withValidatedArgs([stringArg(), objectArg()], async (event, fingerprint, input) => {
+    if (!BrowserWindow.fromWebContents(event.sender) || !event.senderFrame || event.senderFrame !== event.sender.mainFrame) throw new Error('App settings require a local Clubhouse window.');
+    const patch = parseRemoteAppSettingsPatch(input);
+    if (!patch) throw new Error('Invalid app settings patch.');
+    const controller = new AbortController();
+    const retired = () => controller.abort();
+    event.sender.once('destroyed', retired);
+    try { return await annexClient.requestAppSettings(fingerprint, patch, controller.signal); }
+    finally { event.sender.off('destroyed', retired); }
+  }));
+
   // A saved loopback address on a port Annex listens on now reaches this machine (#3608).
   annexClient.setOwnListenerPortsProvider(annexServer.liveListenerPorts);
   ipcMain.handle(IPC.ANNEX_CLIENT.GET_SATELLITES, () => {
@@ -120,11 +140,10 @@ export function registerAnnexClientHandlers(): void {
   // Proxy IPC: spawn agent on a satellite
   ipcMain.handle(IPC.ANNEX_CLIENT.AGENT_SPAWN, withValidatedArgs(
     [stringArg(), objectArg()],
-    (_event, satelliteId, params) => {
-      return annexClient.sendToSatellite(satelliteId, {
-        type: 'agent:spawn',
-        payload: params,
-      });
+    async (_event, satelliteId, params) => {
+      const result = await annexClient.sendLifecycleCommand(satelliteId, { ...params, type: 'agent.spawn' }) as { agentId?: string };
+      if (!result?.agentId) throw new Error('The host did not return the spawned agent. Check it before retrying.');
+      return result.agentId;
     },
   ));
 
@@ -132,10 +151,7 @@ export function registerAnnexClientHandlers(): void {
   ipcMain.handle(IPC.ANNEX_CLIENT.AGENT_KILL, withValidatedArgs(
     [stringArg(), stringArg()],
     (_event, satelliteId, agentId) => {
-      return annexClient.sendToSatellite(satelliteId, {
-        type: 'agent:kill',
-        payload: { agentId },
-      });
+      return annexClient.sendLifecycleCommand(satelliteId, { type: 'agent.stop', agentId, waitForStopped: true });
     },
   ));
 
@@ -143,10 +159,8 @@ export function registerAnnexClientHandlers(): void {
   ipcMain.handle(IPC.ANNEX_CLIENT.AGENT_WAKE, withValidatedArgs(
     [stringArg(), stringArg(), objectArg({ optional: true })],
     (_event, satelliteId, agentId, options) => {
-      return annexClient.sendToSatellite(satelliteId, {
-        type: 'agent:wake',
-        payload: { agentId, ...options },
-      });
+      const wake = options as { resume?: boolean; mission?: string } | undefined;
+      return annexClient.sendLifecycleCommand(satelliteId, { type: 'agent.start', agentId, resume: wake?.resume, message: wake?.mission });
     },
   ));
 
@@ -263,13 +277,23 @@ export function registerAnnexClientHandlers(): void {
 
   // PTY proxy: spawn a shell on a satellite
   ipcMain.handle(IPC.ANNEX_CLIENT.PTY_SPAWN_SHELL, withValidatedArgs(
-    [stringArg(), stringArg(), stringArg()],
-    (_event, satelliteId, sessionId, projectId) => {
-      return annexClient.sendToSatellite(satelliteId, {
-        type: 'pty:spawn-shell',
-        payload: { sessionId, projectId },
-      });
+    [stringArg(), stringArg(), stringArg(), stringArg({ optional: true })],
+    async (_event, satelliteId, sessionId, projectId, agentId) => {
+      try {
+        await requestRemoteShell(satelliteId, 'pty:reattach-shell', { sessionId }, annexClient.sendToSatellite);
+      } catch (error) {
+        if ((error as { code?: string }).code !== 'session_not_found') throw error;
+        await requestRemoteShell(satelliteId, 'pty:spawn-shell', { sessionId, projectId, ...(agentId && { agentId }) }, annexClient.sendToSatellite);
+      }
     },
+  ));
+  ipcMain.handle(IPC.ANNEX_CLIENT.PTY_CLOSE_SHELL, withValidatedArgs(
+    [stringArg(), stringArg()],
+    async (_event, satelliteId, sessionId) => { await requestRemoteShell(satelliteId, 'pty:close', { sessionId }, annexClient.sendToSatellite); },
+  ));
+  ipcMain.handle(IPC.ANNEX_CLIENT.PTY_REATTACH_SHELL, withValidatedArgs(
+    [stringArg(), stringArg()],
+    (_event, satelliteId, sessionId) => requestRemoteShell(satelliteId, 'pty:reattach-shell', { sessionId }, annexClient.sendToSatellite),
   ));
 
   // Git proxy: execute git operation on satellite
@@ -336,10 +360,7 @@ export function registerAnnexClientHandlers(): void {
   ipcMain.handle(IPC.ANNEX_CLIENT.AGENT_REORDER, withValidatedArgs(
     [stringArg(), stringArg(), arrayArg(stringArg())],
     (_event, satelliteId, projectId, orderedIds) => {
-      return annexClient.sendToSatellite(satelliteId, {
-        type: 'agent:reorder',
-        payload: { projectId, orderedIds },
-      });
+      return requestRemoteReorder(satelliteId, projectId, orderedIds, annexClient.sendToSatellite);
     },
   ));
 
@@ -347,7 +368,7 @@ export function registerAnnexClientHandlers(): void {
   ipcMain.handle(IPC.ANNEX_CLIENT.CANVAS_MUTATION, withValidatedArgs(
     [stringArg(), stringArg(), stringArg(), stringArg(), objectArg()],
     (_event, satelliteId, projectId, canvasId, scope, mutation) => {
-      return annexClient.sendToSatellite(satelliteId, {
+      return sendChecked(satelliteId, {
         type: 'canvas:mutation',
         payload: { projectId, canvasId, scope, mutation },
       });

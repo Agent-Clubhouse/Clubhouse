@@ -424,6 +424,33 @@ describe('annex-client', () => {
       expect(https.request).not.toHaveBeenCalled();
     });
 
+    it('#4005 reads app settings only from the selected paired computer', async () => {
+      const view = { version: 1, revision: 'a'.repeat(64), richChatContent: { stored: false, effective: false, source: 'saved' }, startup: { safeMode: true } };
+      vi.mocked(annexControl.request).mockResolvedValueOnce({ status: 200, headers: {}, body: Buffer.from(JSON.stringify(view)) });
+      await expect(annexClient.requestAppSettings(fingerprint)).resolves.toEqual(view);
+      expect(annexControl.request).toHaveBeenCalledExactlyOnceWith(fingerprint,
+        expect.objectContaining({ method: 'GET', path: '/api/v1/app/settings', maxResponseBytes: 16 * 1024 }), expect.any(Object));
+      expect(https.request).not.toHaveBeenCalled();
+    });
+
+    it('#4005 preserves an indeterminate settings write without retry or another transport', async () => {
+      const failure = new annexControl.ControlRequestError('timeout', true, 'settings-write');
+      vi.mocked(annexControl.request).mockRejectedValueOnce(failure);
+      const patch = { version: 1 as const, expectedRevision: 'a'.repeat(64), richChatContent: false };
+      await expect(annexClient.requestAppSettings(fingerprint, patch)).rejects.toBe(failure);
+      expect(annexControl.request).toHaveBeenCalledExactlyOnceWith(fingerprint,
+        expect.objectContaining({ method: 'PATCH', path: '/api/v1/app/settings', body: JSON.stringify(patch) }), expect.any(Object));
+      expect(https.request).not.toHaveBeenCalled();
+    });
+
+    it('#4005 refuses unsupported or malformed app settings without falling back locally', async () => {
+      vi.mocked(annexControl.request).mockResolvedValueOnce({ status: 404, headers: {}, body: Buffer.from('{}') });
+      await expect(annexClient.requestAppSettings(fingerprint)).rejects.toThrow('app_settings_not_supported');
+      vi.mocked(annexControl.request).mockResolvedValueOnce({ status: 200, headers: {}, body: Buffer.from('{}') });
+      await expect(annexClient.requestAppSettings(fingerprint)).rejects.toThrow('app_settings_unconfirmed');
+      expect(https.request).not.toHaveBeenCalled();
+    });
+
     it('preserves UTF-8 file bytes and the completed reverse 404 disposition', async () => {
       vi.mocked(annexControl.request).mockResolvedValueOnce({ status: 200, headers: {}, body: Buffer.from('file é\n') });
       await expect(annexClient.requestFileRead(fingerprint, 'p', 'f /')).resolves.toBe('file é\n');
@@ -1863,8 +1890,15 @@ describe('annex-client', () => {
         protocolVersion: 2,
         agentRunStateVersion: 1,
       };
+      // Optional fields keep shape 2 admissible. A shape-2 consumer that only
+      // knows the old enum still sees Needs you when it ignores terminalPrompt.
+      accepted.agentsMeta = { a: { detailedStatus: {
+        state: 'needs_permission', message: 'Sign in required in terminal', timestamp: 1,
+        terminalPrompt: { state: 'waiting_input', kind: 'login', label: 'Sign in required in terminal' },
+      } } };
       messageHandler!(JSON.stringify({ type: 'snapshot', payload: accepted }));
       expect(annexClient.getSatellite(FINGERPRINT)?.snapshot).toMatchObject({ agentRunStateVersion: 1 });
+      expect((annexClient.getSatellite(FINGERPRINT)?.snapshot?.agentsMeta as any).a.detailedStatus.state).toBe('needs_permission');
       expect(broadcastToAllWindows).toHaveBeenCalledWith(IPC.ANNEX_CLIENT.SATELLITE_EVENT,
         expect.objectContaining({ type: 'snapshot', payload: expect.objectContaining({ agentRunStateVersion: 1 }) }));
 
@@ -5811,6 +5845,41 @@ describe('annex-client', () => {
       await annexClient.sendChatCommand(FP, { type: 'chat.interrupt', agentId: 'durable_chat', sessionId: 's1' });
       expect(requests[1]).toMatchObject({ method: 'POST', body: { type: 'chat.interrupt', agentId: 'durable_chat', sessionId: 's1', version: 1, epoch: 'ep_1' } });
       expect(requests[1].body.commandId).toEqual(expect.any(String));
+    });
+
+    it('forwards existing canvas host failures to the controller UI', () => {
+      const payload = { projectId: 'p', canvasId: 'c', message: 'Read-only canvas' };
+      annexClient._receiveSatelliteMessageForTesting(FP, { type: 'canvas:mutation:error', payload });
+      expect(broadcastToAllWindows).toHaveBeenCalledWith(IPC.ANNEX_CLIENT.SATELLITE_EVENT, expect.objectContaining({ satelliteId: FP, type: 'canvas:mutation:error', payload }));
+    });
+
+    it('replaces a reattached shell screen and suppresses output already covered by its snapshot', async () => {
+      annexClient.cacheRemotePtyData(FP, 'shell-replay', 'old screen\r\n', 12);
+      annexClient._receiveSatelliteMessageForTesting(FP, { type: 'pty:reattach-shell:ack', payload: { sessionId: 'shell-replay', buffer: 'output while disconnected\r\n', outputSeq: 100, cols: 80, rows: 24 } });
+      const snapshot = await annexClient.requestPtyBufferSnapshot(FP, 'shell-replay');
+      expect(snapshot.data).toContain('output while disconnected');
+      expect(snapshot.data).not.toContain('old screen');
+      expect(annexClient.cacheRemotePtyData(FP, 'shell-replay', 'disconnected\r\n', 100).data).toBe('');
+    });
+
+    it('keeps live shell output newer than a reattach snapshot exactly once', async () => {
+      annexClient.sendToSatellite(FP, { type: 'pty:reattach-shell', payload: { sessionId: 'shell-tail' } });
+      annexClient._receiveSatelliteMessageForTesting(FP, { type: 'pty:data', payload: { agentId: 'shell-tail', data: 'after snapshot\r\n', outputSeq: 116 } });
+      annexClient._receiveSatelliteMessageForTesting(FP, { type: 'pty:reattach-shell:ack', payload: { sessionId: 'shell-tail', buffer: 'snapshot screen\r\n', outputSeq: 100, cols: 80, rows: 24 } });
+      const snapshot = await annexClient.requestPtyBufferSnapshot(FP, 'shell-tail');
+      expect(snapshot.data).toContain('snapshot screen');
+      expect(snapshot.data.match(/after snapshot/g)).toHaveLength(1);
+      expect(annexClient.cacheRemotePtyData(FP, 'shell-tail', 'after snapshot\r\n', 116).data).toBe('');
+      expect(annexClient.cacheRemotePtyData(FP, 'shell-tail', 'new output\r\n', 128).data).toBe('new output\r\n');
+    });
+
+    it.each(['agent.start', 'agent.stop', 'agent.spawn'])('requires a host completion receipt for %s', async (type) => {
+      answers.push({ status: 200, body: { epoch: 'ep' } });
+      answers.push({ status: 200, body: { status: 'completed', result: { agentId: 'a' } } });
+      await expect(annexClient.sendLifecycleCommand(FP, { type, agentId: 'a' })).resolves.toEqual({ agentId: 'a' });
+      expect(requests[1]).toMatchObject({ method: 'POST', body: { type, version: 1, epoch: 'ep' } });
+      answers.push({ status: 409, body: { status: 'failed', error: { code: 'start_failed', message: 'Provider refused' } } });
+      await expect(annexClient.sendLifecycleCommand(FP, { type, agentId: 'a' })).rejects.toThrow('Provider refused');
     });
 
     it('withdraws the cached command epoch on a main drop without closing independent control', async () => {

@@ -568,7 +568,7 @@ export const ATTR = {
     // appearance (#2597)
     'update_project', 'update_agent',
     // adding a project folder (#3239)
-    'add_project',
+    'add_project', 'preview_close_project', 'close_project',
     'list_project_links', 'link_projects', 'unlink_project', 'keep_projects_separate',
     'preview_repository_import', 'import_repository', 'get_repository_import', 'cancel_repository_import',
     // settings reads (#2653)
@@ -993,6 +993,8 @@ export const ATTR = {
    */
   ipcChannel: enumAttr('clubhouse.ipc.channel', [...ipcChannelNames(), 'other']),
   annexRoute: enumAttr('clubhouse.annex.route', [
+    'GET /api/v1/app/settings',
+    'PATCH /api/v1/app/settings',
     'POST /api/v1/mobile/agents/:id/attachments',
     'GET /api/v1/mobile/agents/:id/content',
     'GET /api/v1/mobile/agents/:id/link',
@@ -1048,6 +1050,7 @@ export const ATTR = {
     'GET /api/v1/projects/:id/git/diff',
     'GET /api/v1/projects/:id/git/show-commit',
     'GET /api/v1/projects/:id/git/commit-diff',
+    'GET /api/v1/projects/:id/git/:op',
     'POST /api/v1/projects/:id/git/:op',
     'GET /api/v1/agents/:id/sessions',
     'GET /api/v1/agents/:id/sessions/:id/transcript',

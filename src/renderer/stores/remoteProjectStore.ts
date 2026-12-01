@@ -19,6 +19,11 @@ import type {
   SnapshotPluginSummary,
 } from '../../shared/types';
 
+/** Shape 2 keeps the legacy needs_permission enum for older paired desktops/phones. */
+function readTerminalPromptStatus(status: AgentDetailedStatus): AgentDetailedStatus {
+  return status.terminalPrompt?.state === 'waiting_input' ? { ...status, state: 'waiting_input' } : status;
+}
+
 // ---------------------------------------------------------------------------
 // Types
 // ---------------------------------------------------------------------------
@@ -300,6 +305,17 @@ function projectSnapshot(satelliteId: string, satelliteName: string, snapshot: S
     newAgents[nsId] = { ...dispatcher, providerRecovery: isProviderRecovery(dispatcher.providerRecovery) ? dispatcher.providerRecovery : undefined, id: nsId, projectId: namespacedProjectId(satelliteId, dispatcher.projectId || DISPATCHER_PROJECT_ID) };
   }
 
+  for (const [projectId, quicks] of Object.entries(snapshot.quickAgents ?? {})) {
+    for (const quick of quicks as Array<Partial<Agent> & { detailedStatus?: AgentDetailedStatus }>) {
+      if (!quick.id || !quick.detailedStatus?.terminalPrompt || quick.status !== 'running') continue;
+      const id = namespacedAgentId(satelliteId, quick.id);
+      newAgents[id] = { ...quick, id, kind: 'quick', status: 'running', name: quick.name || quick.id,
+        color: quick.color || '', projectId: namespacedProjectId(satelliteId, projectId),
+        ...(quick.parentAgentId && { parentAgentId: namespacedParentId(satelliteId, quick.parentAgentId) }),
+      };
+    }
+  }
+
   // Compute plugin match state
   const pluginMatches = snapshot.plugins
     ? computePluginMatchState(snapshot.plugins)
@@ -343,11 +359,16 @@ function projectSnapshot(satelliteId: string, satelliteName: string, snapshot: S
 
   // Extract detailed statuses from agentsMeta (snapshot includes current status for running agents)
   const newDetailedStatuses: Record<string, AgentDetailedStatus> = {};
+  for (const quicks of Object.values(snapshot.quickAgents ?? {})) {
+    for (const quick of quicks as Array<{ id: string; detailedStatus?: AgentDetailedStatus }>) {
+      if (quick.detailedStatus?.terminalPrompt) newDetailedStatuses[namespacedAgentId(satelliteId, quick.id)] = readTerminalPromptStatus(quick.detailedStatus);
+    }
+  }
   if (snapshot.agentsMeta) {
     const meta = snapshot.agentsMeta as Record<string, { detailedStatus?: AgentDetailedStatus | null }>;
     for (const [agentId, agentMeta] of Object.entries(meta)) {
       if (agentMeta.detailedStatus) {
-        newDetailedStatuses[namespacedAgentId(satelliteId, agentId)] = agentMeta.detailedStatus;
+        newDetailedStatuses[namespacedAgentId(satelliteId, agentId)] = readTerminalPromptStatus(agentMeta.detailedStatus);
       }
     }
   }
@@ -578,7 +599,7 @@ export const useRemoteProjectStore = create<RemoteProjectStoreState>((set, get) 
     set((state) => ({
       remoteAgentDetailedStatus: {
         ...state.remoteAgentDetailedStatus,
-        [nsId]: status,
+        [nsId]: readTerminalPromptStatus(status),
       },
     }));
   },

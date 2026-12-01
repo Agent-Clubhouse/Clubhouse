@@ -4,7 +4,7 @@ import { create } from 'zustand';
 import type { Agent } from '../../../shared/types';
 import type { MobileGrantRequest } from '../../../shared/mobile-control';
 import type { DesktopPendingGrantRequest } from '../../../shared/grant-requests';
-import { connectionApprovalInvolves, connectionApprovalView } from '../../../shared/approval-routing';
+import { connectionApprovalInvolves, connectionApprovalView, reviewApprovalView } from '../../../shared/approval-routing';
 import type { DispatcherLeadState } from '../../../shared/dispatcher-lead';
 import { DISPATCHER_PROJECT_ID } from '../../../shared/dispatcher-types';
 import { useAnnexClientStore } from '../../stores/annexClientStore';
@@ -141,12 +141,12 @@ function followerApprovalsFrom(state: DispatcherLeadState | null, satellites: Re
     for (const request of sat?.snapshot?.grantRequests ?? []) {
       // Snapshots already apply grantRowVisibleTo at the authenticated sender.
       const key = `${machine}:${request.requestId}`;
-      if (!seen.has(key) && (all || connectionApprovalInvolves(request, self))) {
+      if (!seen.has(key) && (all || reviewApprovalView(request) || connectionApprovalInvolves(request, self))) {
         seen.add(key);
         out.push({ machine, machineName: member.name, request });
       }
     }
-    if (all) for (const pending of sat?.snapshot?.pendingGrantRequests ?? []) {
+    for (const pending of sat?.snapshot?.pendingGrantRequests ?? []) {
       const key = `${machine}:${pending.requestId}`;
       if (!seen.has(key)) {
         seen.add(key);

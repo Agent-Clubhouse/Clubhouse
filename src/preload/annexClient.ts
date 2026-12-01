@@ -1,3 +1,4 @@
+import type { RemoteAppSettings, RemoteAppSettingsPatch } from '../shared/remote-app-settings';
 import type { SelectedDispatcherDetails, SelectedDispatcherPageQuery } from '../shared/selected-dispatcher-details';
 import type { RemoteDetailsQuery } from '../shared/remote-details-query';
 import { ipcRenderer } from 'electron';
@@ -11,6 +12,8 @@ import type { PermissionResolveOutcome } from '../shared/permission-types';
 
 export const annexClient = {
   annexClient: {
+  getAppSettings: (fingerprint: string): Promise<RemoteAppSettings> => ipcRenderer.invoke(IPC.ANNEX_CLIENT.GET_APP_SETTINGS, fingerprint),
+  patchAppSettings: (fingerprint: string, patch: RemoteAppSettingsPatch): Promise<RemoteAppSettings> => ipcRenderer.invoke(IPC.ANNEX_CLIENT.PATCH_APP_SETTINGS, fingerprint, patch),
   getSatellites: () =>
     ipcRenderer.invoke(IPC.ANNEX_CLIENT.GET_SATELLITES),
   connect: (fingerprint: string, bearerToken?: string) =>
@@ -40,8 +43,12 @@ export const annexClient = {
     ipcRenderer.invoke(IPC.ANNEX_CLIENT.FILE_TREE, satelliteId, projectId, options),
   fileRead: (satelliteId: string, projectId: string, path: string): Promise<string> =>
     ipcRenderer.invoke(IPC.ANNEX_CLIENT.FILE_READ, satelliteId, projectId, path),
-  ptySpawnShell: (satelliteId: string, sessionId: string, projectId: string): Promise<void> =>
-    ipcRenderer.invoke(IPC.ANNEX_CLIENT.PTY_SPAWN_SHELL, satelliteId, sessionId, projectId),
+  ptySpawnShell: (satelliteId: string, sessionId: string, projectId: string, agentId?: string): Promise<void> =>
+    ipcRenderer.invoke(IPC.ANNEX_CLIENT.PTY_SPAWN_SHELL, satelliteId, sessionId, projectId, agentId),
+  ptyCloseShell: (satelliteId: string, sessionId: string): Promise<void> =>
+    ipcRenderer.invoke(IPC.ANNEX_CLIENT.PTY_CLOSE_SHELL, satelliteId, sessionId),
+  ptyReattachShell: (satelliteId: string, sessionId: string): Promise<unknown> =>
+    ipcRenderer.invoke(IPC.ANNEX_CLIENT.PTY_REATTACH_SHELL, satelliteId, sessionId),
   clipboardImage: (satelliteId: string, agentId: string, base64: string, mimeType: string): Promise<void> =>
     ipcRenderer.invoke(IPC.ANNEX_CLIENT.CLIPBOARD_IMAGE, satelliteId, agentId, base64, mimeType),
   /** A page of a satellite chat agent's transcript and state (#2390). */

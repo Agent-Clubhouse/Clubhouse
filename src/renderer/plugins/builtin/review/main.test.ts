@@ -121,6 +121,12 @@ describe('filterNeedsAttention', () => {
     expect(result.map((a) => a.id)).toEqual(['a2', 'a3', 'a4']);
   });
 
+  it('keeps terminal input waits in Needs you review', () => {
+    expect(reviewModule.filterNeedsAttention([running], makeStatuses([
+      ['a1', { state: 'waiting_input', message: 'Sign in required in terminal' }],
+    ]))).toEqual([running]);
+  });
+
   it('includes agents with status "error" even without detailed status', () => {
     const statuses = makeStatuses([
       ['a2', null],

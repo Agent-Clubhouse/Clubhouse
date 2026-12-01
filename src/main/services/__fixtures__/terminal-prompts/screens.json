@@ -1,0 +1,17 @@
+{
+  "provenance": "Sanitized representative screen-text samples for recognition regression tests. These are not recordings from paid CLI sessions; live provider/device acceptance remains required.",
+  "samples": [
+    { "provider": "claude-code", "kind": "permission", "screen": "Bash command\n  npm test\nDo you want to proceed?\n❯ 1. Yes\n  2. No" },
+    { "provider": "claude-code", "kind": "trust", "screen": "Do you trust the files in this folder?\n/work/example\n❯ 1. Yes, I trust this folder\n  2. No, exit" },
+    { "provider": "claude-code", "kind": "login", "screen": "Select login method:\n❯ 1. Claude account with subscription\n  2. Anthropic Console account" },
+    { "provider": "claude-code", "kind": "confirmation", "screen": "Continue? [y/n]" },
+    { "provider": "codex-cli", "kind": "permission", "screen": "Would you like to run the following command?\n  npm test\n› 1. Yes, proceed (y)\n  2. No, and tell Codex what to do differently (esc)" },
+    { "provider": "codex-cli", "kind": "trust", "screen": "Do you trust the contents of this directory?\n/work/example\n› 1. Yes, continue\n  2. No, quit" },
+    { "provider": "codex-cli", "kind": "login", "screen": "Welcome to Codex\n› 1. Sign in with ChatGPT\n  2. Sign in with a device code\n  3. Provide your own API key" },
+    { "provider": "codex-cli", "kind": "confirmation", "screen": "Continue? (y/n)" },
+    { "provider": "copilot-cli", "kind": "permission", "screen": "Do you want to run this command?\n  npm test\n❯ 1. Yes\n  2. No" },
+    { "provider": "copilot-cli", "kind": "trust", "screen": "Do you trust the files in this folder?\n/work/example\n❯ 1. Yes, proceed\n  2. No, exit" },
+    { "provider": "copilot-cli", "kind": "login", "screen": "Sign in to GitHub\nPress Enter to open your browser and continue authentication." },
+    { "provider": "copilot-cli", "kind": "confirmation", "screen": "Continue? (yes/no)" }
+  ]
+}

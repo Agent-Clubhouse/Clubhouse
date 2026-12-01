@@ -23,10 +23,10 @@
 
 import * as path from 'path';
 import { createHash } from 'node:crypto';
-import { connectionApprovalView } from '../../shared/approval-routing';
+import { connectionApprovalView, reviewApprovalView } from '../../shared/approval-routing';
 import { currentSettingsOrigin } from './settings-audit';
 import {
-  REMOTE_CREATE_TOOL, describeGrantRequest, grantRequestActionLabels, grantRequestAllowEffect, type GrantRequest,
+  describeGrantRequest, grantRequestActionLabels, grantRequestAllowEffect, type GrantRequest,
 } from '../../shared/grant-requests';
 import type { MobileCommand, MobileGrantAnswer, MobileGrantRequest } from '../../shared/mobile-control';
 import type { DesktopPendingGrantRequest } from '../../shared/grant-requests';
@@ -91,22 +91,9 @@ export function deviceNamedBy(kind: GrantRequest['kind'], actions: readonly stri
   }
 }
 
-/** The computer that asked for a remote create (#3547), from the request's arguments. */
-function remoteCreateAsker(argumentsText: string | null | undefined): string | null {
-  try {
-    const args: unknown = argumentsText ? JSON.parse(argumentsText) : null;
-    const machine = args && typeof args === 'object' ? (args as Record<string, unknown>).machine : undefined;
-    return typeof machine === 'string' ? machine.toLowerCase() : null;
-  } catch {
-    // telemetry-exempt: the remote create module wrote this JSON; unreadable names no computer
-    return null;
-  }
-}
-
 /** Whether a device may see and answer a row: not a Manage devices call about that device itself. */
 export function grantRowVisibleTo(row: Pick<MobileGrantRequest, 'kind' | 'actions' | 'arguments'> & { toolName?: string | null }, viewer: string | null | undefined): boolean {
-  // A computer never sees, so never answers, the approval of a create it asked for (#3547).
-  if (row.toolName === REMOTE_CREATE_TOOL && viewer && remoteCreateAsker(row.arguments) === viewer.toLowerCase()) return false;
+  // Human review answers use the same authenticated controller path as ordinary grants.
   const device = deviceNamedBy(row.kind, row.actions, row.arguments);
   return !device || !viewer || device !== viewer.toLowerCase();
 }
@@ -115,8 +102,13 @@ export function grantRowVisibleTo(row: Pick<MobileGrantRequest, 'kind' | 'action
 export function toMobileGrantRequest(request: GrantRequest, places: GrantRequestPlaces): MobileGrantRequest | null {
   const place = placeOf(places, request);
   if (!place) return null;
+  const review = reviewApprovalView(request);
+  const unavailable = review !== null && !review.canonical;
   return {
     requestId: request.requestId,
+    ...(unavailable && { reviewUnavailable: true }),
+    ...(!unavailable && request.deleteReview && { deleteReview: request.deleteReview }),
+    ...(!unavailable && request.remoteCreateReview && { remoteCreateReview: request.remoteCreateReview }),
     ...(request.update && { update: request.update }),
     kind: request.kind,
     projectId: place.projectId,
@@ -126,14 +118,14 @@ export function toMobileGrantRequest(request: GrantRequest, places: GrantRequest
     where: request.where,
     toolName: request.toolName ?? null,
     target: request.target ?? null,
-    summary: describeGrantRequest(request),
-    detail: request.detail ?? null,
-    arguments: request.argumentsText ?? null,
-    reason: request.reason ?? null,
+    summary: unavailable ? 'Review this request on its host computer.' : describeGrantRequest(request),
+    detail: unavailable ? null : request.detail ?? null,
+    arguments: unavailable ? null : request.argumentsText ?? null,
+    reason: unavailable ? null : request.reason ?? null,
     allowEffect: grantRequestAllowEffect(request),
     requestedAt: request.createdAt,
     expiresAt: request.expiresAt,
-    answers: [allowFor(request), 'decline'],
+    answers: unavailable ? [] : [allowFor(request), 'decline'],
   };
 }
 
@@ -163,7 +155,7 @@ export function grantSnapshotForPeer(rows: MobileGrantRequest[], viewer: {
   for (const row of rows) {
     const request = peekGrantRequest(row.requestId);
     if (!request) continue;
-    if (!grantRowVisibleTo(row, fingerprint) || request.deleteReview || request.remoteCreateReview) {
+    if (!grantRowVisibleTo(row, fingerprint)) {
       pendingGrantRequests.push({ hostLabel: viewer.hostLabel, requestId: row.requestId, kind: row.kind, createdAt: row.requestedAt });
     } else grantRequests.push(row);
   }
@@ -200,10 +192,10 @@ export async function runGrantCommand(command: GrantCommand, places: GrantReques
   if (!['mobile', 'annex_desktop'].includes(origin.surface) || origin.actorId !== deps.viewer) {
     throw new MobileControlError('grant_answer_not_offered', 403, 'rejected', 'Only the authenticated device’s human approval UI can answer this request.');
   }
+  deps.assertAuthorized();
   const { requestId, answer, updateMode } = command;
   // The answer rechecks the row and authorization if loading the update service yields.
   const request = peekGrantRequest(requestId);
-  if (request?.deleteReview) throw new MobileControlError('grant_answer_not_offered', 409, 'rejected', 'Review this deletion batch on the originating computer.');
   const row = request ? toMobileGrantRequest(request, places) : null;
   // A device answers only what it could have been shown.
   if (!request || !row || !grantRowVisibleTo(row, deps.viewer)) throw new MobileControlError('grant_request_not_found', 404, 'rejected', GONE);
@@ -215,10 +207,10 @@ export async function runGrantCommand(command: GrantCommand, places: GrantReques
   if (updateMode !== undefined && (!request.update || answer !== 'allow_once')) {
     throw new MobileControlError('grant_answer_not_offered', 409, 'rejected', 'A restart choice is only for allowing an update request once.');
   }
-  const connection = connectionApprovalView(row);
-  if (command.reviewedDigest !== undefined || connection && currentSettingsOrigin().surface === 'annex_desktop') {
+  const connection = reviewApprovalView(row) ?? connectionApprovalView(row);
+  if (command.reviewedDigest !== undefined || reviewApprovalView(row) || connection && currentSettingsOrigin().surface === 'annex_desktop') {
     if (!connection?.canonical || createHash('sha256').update(connection.canonical).digest('hex') !== command.reviewedDigest) {
-      throw new MobileControlError('grant_request_changed', 409, 'rejected', 'The connection arguments changed or were not fully reviewed. Answer on this computer.');
+      throw new MobileControlError('grant_request_changed', 409, 'rejected', 'The request changed or was not fully reviewed. Answer on this computer.');
     }
   }
   deps.assertAuthorized();

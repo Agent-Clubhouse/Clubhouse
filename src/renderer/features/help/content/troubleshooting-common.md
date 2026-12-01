@@ -44,12 +44,12 @@ Yellow banner = no `.git` directory found. Options:
 
 1. **Red ring?** The agent crashed. Sleep it and wake it again. For a quick agent, use **Stop** and start a new one.
 2. **No output?** The process may be hung. Use **Sleep**, then wake the agent again. For a quick agent, use **Stop** and start a new one.
-3. **Rendering slow?** A large output buffer can do that. Sleep the agent and wake it again to clear it.
+3. **Rendering slow?** A large output buffer can slow rendering. Sleep the agent and wake it again to clear it.
 
 ## Missing Models
 
 Models come from the CLI, not Clubhouse. If models are missing:
-- Update the provider's CLI to the latest version
+- Update the CLI to the latest version
 - Verify API keys are valid with the required permissions
 - Check **Settings > Agents & CLIs** for status indicators
 
