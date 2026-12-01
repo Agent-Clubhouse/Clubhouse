@@ -1,4 +1,8 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
+import * as fs from 'node:fs/promises';
+import * as os from 'node:os';
+import * as path from 'node:path';
+import * as baseDir from './base-dir';
 import type { AgentGrantChanges } from '../../shared/agent-grant-changes';
 import type { Project } from '../../shared/types';
 import type { Grant } from '../../shared/agent-grants';
@@ -24,7 +28,7 @@ vi.mock('./agent-config', () => ({
 }));
 vi.mock('./connection-grants-store', () => ({ getConnectionDirection: () => mocks.noDirection ? undefined : ({ link: mocks.link ? {} : undefined, disabledTools: mocks.disabled }) }));
 vi.mock('./dispatcher/dispatcher-service', () => ({ getDispatcherPath: () => '/dispatcher', getDispatcherState: () => ({ enabled: mocks.dispatcherEnabled, path: mocks.dispatcherCaller ? '/dispatcher' : null }), isDispatcherAgentId: () => mocks.dispatcherCaller, isDispatcherChatAgentId: () => false }));
-vi.mock('./project-store', () => ({ peekProjects: vi.fn(async () => mocks.projects) }));
+vi.mock('./project-store', () => ({ peekProjects: vi.fn(async () => mocks.projects), peekProjectsChecked: vi.fn(async (_options?: { strict?: boolean }) => ({ projects: mocks.projects, readable: true })) }));
 vi.mock('./agent-runtime', () => ({ getAgentRuntime: () => mocks.runtime }));
 vi.mock('./actions', () => ({ actionsReady: () => mocks.ready, recordExternalRun: mocks.record }));
 vi.mock('./dispatcher-federation-policy', () => ({ federationMessageDirection: () => mocks.link ? {} : undefined, federationRequestRouter: () => undefined }));
@@ -41,7 +45,7 @@ vi.mock('./git-service', () => ({ getDefaultBranch: mocks.branch }));
 vi.mock('./annex-identity', () => ({ getIdentity: () => ({ fingerprint: 'host' }) }));
 vi.mock('./annex-settings', () => ({ peekStatusSettings: () => ({ alias: 'Recipient computer' }) }));
 import { callerGrants } from './clubhouse-mcp/grant-check';
-import { peekProjects } from './project-store';
+import { peekProjects, peekProjectsChecked } from './project-store';
 import { isConfigDispatcher, readConfigForRemoteCaller, readProjectsForRemoteCaller, authorizeQueuedAnnexCall, reportAnnexDeliveryFailure } from './annex-agent-call-host';
 
 const item: DeliveryOutboxItem = {
@@ -318,9 +322,58 @@ describe('recipient project-read catalog under the actual foreign principal defa
     expect(result.isError).toBe(true); expect(JSON.stringify(result)).not.toMatch(/Visible|visible|PRIVATE|moved/);
   });
   it('rechecks authority after registration discovery and never probes metadata for a denied row', async () => {
-    const peek = vi.mocked(peekProjects);
-    peek.mockImplementationOnce(async () => { mocks.member = false; return mocks.projects; });
+    const peek = vi.mocked(peekProjectsChecked);
+    peek.mockImplementationOnce(async () => { mocks.member = false; return { projects: mocks.projects, readable: true }; });
     expect((await read(() => { if (!mocks.member) throw new Error('retired'); })).isError).toBe(true);
     expect(mocks.branch).not.toHaveBeenCalled();
+  });
+});
+
+describe('recipient catalog with actual strict primary reader and temporary registry state', () => {
+  const privateRow = { id: 'REMOVED-PRIVATE-ID', name: 'REMOVED-PRIVATE-NAME', path: '/visible' };
+  const read = () => readProjectsForRemoteCaller('peer', 'reader', () => {});
+  it.each(['torn-primary', 'directory-primary', 'backup-only', 'both-torn'])('rejects initial %s without metadata probes or backup content', async mode => {
+    const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'recipient-catalog-primary-'));
+    vi.spyOn(baseDir, 'getBaseDirPath').mockReturnValue(dir);
+    const actual = await vi.importActual<typeof import('./project-store')>('./project-store');
+    vi.mocked(peekProjects).mockImplementation(() => actual.peekProjects());
+    vi.mocked(peekProjectsChecked).mockImplementation(options => actual.peekProjectsChecked(options));
+    mocks.projectChanges = { changes: [{ action: 'project.read', target: { kind: 'project', project: { path: '/visible' } }, mode: 'allow' }] };
+    try {
+      await fs.writeFile(path.join(dir, 'projects.json.bak'), mode === 'both-torn' ? '{broken-backup' : JSON.stringify([privateRow]));
+      if (mode === 'directory-primary') await fs.mkdir(path.join(dir, 'projects.json'));
+      else if (mode !== 'backup-only') await fs.writeFile(path.join(dir, 'projects.json'), '{broken-primary');
+      const before = await fs.readdir(dir);
+      const result = await read();
+      expect(result.isError).toBe(true);
+      expect(JSON.stringify(result)).not.toMatch(/REMOVED-PRIVATE|visible|"projects"/);
+      expect(mocks.branch).not.toHaveBeenCalled();
+      expect(await fs.readdir(dir)).toEqual(before);
+      expect(await fs.readFile(path.join(dir, 'projects.json.bak'), 'utf8')).toBe(mode === 'both-torn' ? '{broken-backup' : JSON.stringify([privateRow]));
+    } finally { await fs.rm(dir, { recursive: true, force: true }); }
+  });
+  it.each(['removed-primary-with-stale-backup', 'unreadable-primary-and-backup'])('rejects final %s instead of disclosing the originally authorized row', async mode => {
+    const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'recipient-catalog-final-'));
+    vi.spyOn(baseDir, 'getBaseDirPath').mockReturnValue(dir);
+    const actual = await vi.importActual<typeof import('./project-store')>('./project-store');
+    vi.mocked(peekProjects).mockImplementation(() => actual.peekProjects());
+    vi.mocked(peekProjectsChecked).mockImplementation(options => actual.peekProjectsChecked(options));
+    mocks.projectChanges = { changes: [{ action: 'project.read', target: { kind: 'project', project: { path: '/visible' } }, mode: 'allow' }] };
+    try {
+      await fs.writeFile(path.join(dir, 'projects.json'), JSON.stringify([privateRow]));
+      await fs.writeFile(path.join(dir, 'projects.json.bak'), JSON.stringify([privateRow]));
+      mocks.branch.mockImplementationOnce(async () => {
+        await fs.rm(path.join(dir, 'projects.json')); // Only this disposable fixture registry.
+        if (mode === 'unreadable-primary-and-backup') {
+          await fs.mkdir(path.join(dir, 'projects.json'));
+          await fs.writeFile(path.join(dir, 'projects.json.bak'), '{broken-backup');
+        }
+        return 'main';
+      });
+      const result = await read();
+      expect(result.isError).toBe(true);
+      expect(JSON.stringify(result)).not.toMatch(/REMOVED-PRIVATE|visible|"projects"/);
+      expect(mocks.branch).toHaveBeenCalledOnce();
+    } finally { await fs.rm(dir, { recursive: true, force: true }); }
   });
 });

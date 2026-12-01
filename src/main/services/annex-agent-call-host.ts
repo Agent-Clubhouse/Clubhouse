@@ -13,7 +13,7 @@ import { agentRegistry } from './agent-registry';
 import { getDurableConfig, peekDurableConfigs } from './agent-config';
 import { getConnectionDirection } from './connection-grants-store';
 import { getDispatcherPath, getDispatcherState, isDispatcherAgentId, isDispatcherChatAgentId } from './dispatcher/dispatcher-service';
-import { peekProjects } from './project-store';
+import { peekProjects, peekProjectsChecked } from './project-store';
 import type { AnnexDeliveryFailure } from '../../shared/annex-delivery';
 import { getAgentRuntime } from './agent-runtime';
 import { actionsReady, recordExternalRun } from './actions';
@@ -190,8 +190,10 @@ export async function readProjectsForRemoteCaller(machine: string, agentId: stri
       assertAuthorized();
       if (JSON.stringify(callerGrants(address)) !== originalPolicy) throw new Error('project_read_policy_changed');
     };
-    const registered = await peekProjects();
+    const initial = await peekProjectsChecked({ strict: true });
     current();
+    if (!initial.readable) return { content: [{ type: 'text', text: 'The current registered project catalog is unavailable. No project data was returned.' }], isError: true };
+    const registered = initial.projects;
     const decisions = () => registered.map(project => decideGrant(address, 'project.read', { kind: 'project', projectPath: project.path }));
     const originalDecisions = decisions();
     const originalCatalog = JSON.stringify(registered.map(({ id, path, name, displayName }) => ({ id, path, name, displayName })));
@@ -207,8 +209,10 @@ export async function readProjectsForRemoteCaller(machine: string, agentId: stri
       current();
       projects.push({ id: project.id, name: project.displayName || project.name, path: project.path, defaultBranch });
     }
-    const currentCatalog = await peekProjects();
+    const final = await peekProjectsChecked({ strict: true });
     current();
+    if (!final.readable) return { content: [{ type: 'text', text: 'The current registered project catalog is unavailable. No project data was returned.' }], isError: true };
+    const currentCatalog = final.projects;
     if (getIdentity()?.fingerprint.toLowerCase() !== identity || !isNetworkComputer(machine)
       || JSON.stringify(currentCatalog.map(({ id, path, name, displayName }) => ({ id, path, name, displayName }))) !== originalCatalog
       || decisions().some((decision, i) => decision.outcome !== originalDecisions[i].outcome)) return refused();
