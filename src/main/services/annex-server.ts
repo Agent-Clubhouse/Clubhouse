@@ -935,10 +935,21 @@ function parseJsonBody(raw: string): Record<string, unknown> | null {
 
 function readJsonBody(
   ctx: AnnexRouteContext,
-  handler: (body: Record<string, unknown>) => void,
+  handler: (body: Record<string, unknown>) => void | Promise<void>,
 ): void {
   const { req, res } = ctx;
-  const operation = readBody(req).then((raw) => {
+  const operation = (async () => {
+    let raw: string;
+    try {
+      raw = await readBody(req);
+    } catch (err) {
+      if (isBodyTooLarge(err) && !res.headersSent && !res.destroyed && !res.writableEnded) { refuseOversizedBody(req, res); return; }
+      appLog('core:annex', 'error', 'readBody failed', { meta: { error: err instanceof Error ? err.message : String(err) } });
+      if (res.writableEnded || res.destroyed) return;
+      if (res.headersSent) { res.destroy(); return; }
+      sendJson(res, 400, { error: 'invalid_body' });
+      return;
+    }
     // The body can arrive long after the headers were checked: act only if the peer is still paired now.
     const recheck = ctx.reauthorize();
     if (isRefusal(recheck)) {
@@ -951,13 +962,8 @@ function readJsonBody(
       sendJson(res, 400, { error: 'invalid_json' });
       return;
     }
-    return handler(body);
-  }).catch((err) => {
-    if (isBodyTooLarge(err) && !res.headersSent) { refuseOversizedBody(req, res); return; }
-    appLog('core:annex', 'error', 'readBody failed', { meta: { error: err instanceof Error ? err.message : String(err) } });
-    res.writeHead(400);
-    res.end();
-  });
+    await handler(body);
+  })().catch((err) => failRouteRequest(ctx, err));
   // The handler's work can outlast its response (a response cut off at a deadline): a reverse request's slot waits for it.
   ctx.trackOperation?.(operation);
 }
@@ -3145,6 +3151,26 @@ type AnnexHttpRoute = {
   pattern: RegExp;
   handler: (ctx: AnnexRouteContext, match: RegExpMatchArray) => Promise<void>;
 };
+
+/** Unexpected host failures must settle both transports without rewriting a committed answer. */
+function failRouteRequest(ctx: AnnexRouteContext, error: unknown): void {
+  appLog('core:annex', 'error', 'Annex route handler failed', {
+    meta: { method: ctx.method, error: error instanceof Error ? error.message : String(error) },
+  });
+  const { res } = ctx;
+  if (res.writableEnded || res.destroyed) return;
+  // A partial response cannot become JSON or change status. Close it as incomplete.
+  if (res.headersSent) { res.destroy(); return; }
+  sendJson(res, 500, { error: 'internal_error' });
+}
+
+async function dispatchRoute(ctx: AnnexRouteContext, route: AnnexHttpRoute, match: RegExpMatchArray): Promise<void> {
+  try {
+    await route.handler(ctx, match);
+  } catch (error) {
+    failRouteRequest(ctx, error);
+  }
+}
 
 async function handleAnnexStatusRoute(ctx: AnnexRouteContext): Promise<void> {
   if (ctx.requireMtls()) return;
@@ -5346,7 +5372,7 @@ async function handleRequest(req: http.IncomingMessage, res: http.ServerResponse
     if (match) {
       await withRemoteParent(restTraceparent(req.headers.traceparent, true), () =>
         annexRestFlow(method, route.pattern, () => res.statusCode, () =>
-          traceHttpResponse(res, () => route.handler({ req, res, url, method, requireMtls, principal, reauthorize, mobilePrincipal }, match))),
+          traceHttpResponse(res, () => dispatchRoute({ req, res, url, method, requireMtls, principal, reauthorize, mobilePrincipal }, route, match))),
         true,
       );
       return;
@@ -5523,9 +5549,9 @@ async function dispatchReverseRequest(principal: AnnexPrincipal, request: Contro
   const trackOperation = (operation: Promise<unknown>) => { operations.push(operation); };
   await withRemoteParent(restTraceparent(req.headers.traceparent, true), () =>
     annexRestFlow(method, route.pattern, () => res.statusCode, () =>
-      traceHttpResponse(serverRes, () => route.handler({
+      traceHttpResponse(serverRes, () => dispatchRoute({
         req, res: serverRes, url, method, requireMtls, principal, reauthorize: reauthorizeNow, mobilePrincipal: principal.fingerprint, trackOperation,
-      }, match))),
+      }, route, match))),
     true,
   );
   // The answer goes now; the slot is held until the route's own work has settled too, even past a cut-off response.
