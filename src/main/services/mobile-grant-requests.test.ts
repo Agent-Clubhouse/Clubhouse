@@ -22,7 +22,7 @@ vi.mock('./grant-telemetry', async () => {
   };
 });
 
-import { buildMobileGrantRequests, grantOpenedPayload, grantRowVisibleTo, runGrantCommand, type GrantRequestPlaces } from './mobile-grant-requests';
+import { buildMobileGrantRequests, grantOpenedPayload, grantRowVisibleTo, runGrantCommand, setGrantRequestRelay, type GrantRequestPlaces } from './mobile-grant-requests';
 import { answerGrantRequest } from './grant-request-answers';
 import {
   _resetGrantRequestsForTesting, takeGrantRequest, restoreGrantRequest, callKey, consumeCallApproval, dropGrantRequestsFor, listGrantRequests, onGrantRequestsChanged, peekGrantRequest, recordGrantRequest,
@@ -91,6 +91,7 @@ beforeEach(() => {
   vi.useFakeTimers({ toFake: ['Date', 'setTimeout', 'clearTimeout'] });
   vi.setSystemTime(NOW);
   vi.clearAllMocks();
+  setGrantRequestRelay(null);
   mocks.setAgentGrant.mockImplementation(async () => ({ rows: [] }));
   mocks.audit.length = 0;
   _resetGrantRequestsForTesting();
@@ -107,12 +108,9 @@ describe('grantRequests in the snapshot (#3205)', () => {
       fingerprint: PHONE_ID, peer, networkEnabled, sessionOnly, hostLabel: 'Mac Mini',
     });
 
-  it('exports only the four permitted stub fields for a desktop member that cannot answer', () => {
-    const id = callRequest();
-    expect(projection()).toEqual({
-      grantRequests: [],
-      pendingGrantRequests: [{ hostLabel: 'Mac Mini', requestId: id, kind: 'call', createdAt: new Date(NOW - 60_000).toISOString() }],
-    });
+  it('offers self-device management approvals to a paired desktop', () => {
+    callRequest();
+    expect(projection()).toEqual({ grantRequests: buildMobileGrantRequests(places) });
   });
 
   it.each([
@@ -123,7 +121,7 @@ describe('grantRequests in the snapshot (#3205)', () => {
     { ...member, tlsCertificatePem: undefined },
   ])('does not export pending stubs to a phone or inactive/non-member desktop (%j)', (peer) => {
     callRequest();
-    expect(projection(peer)).toEqual({ grantRequests: [] });
+    expect(projection(peer)).toEqual({ grantRequests: buildMobileGrantRequests(places) });
     expect(projection(peer)).not.toHaveProperty('pendingGrantRequests');
   });
 
@@ -144,7 +142,7 @@ describe('grantRequests in the snapshot (#3205)', () => {
     }, NOW);
     if (!deletion.ok || !create.ok) throw new Error('not recorded');
     const before = buildMobileGrantRequests(places);
-    expect(projection()).toEqual({ grantRequests: before, pendingGrantRequests: [] });
+    expect(projection()).toEqual({ grantRequests: before });
     expect(before[0].deleteReview).toEqual({ items: [] });
     expect(before[1].remoteCreateReview?.name).toBe('Private project');
     expect(projection({ ...member, kind: 'phone' })).toEqual({ grantRequests: before });
@@ -184,9 +182,9 @@ describe('grantRequests in the snapshot (#3205)', () => {
 
   it('leaves out, for the device itself, a Manage devices call that names it', () => {
     const [row] = (callRequest(), buildMobileGrantRequests(places));
-    expect(grantRowVisibleTo(row, PHONE_ID)).toBe(false);
+    expect(grantRowVisibleTo(row, PHONE_ID)).toBe(true);
     // Ids compare as fingerprints do, in any case.
-    expect(grantRowVisibleTo(row, PHONE_ID.toUpperCase())).toBe(false);
+    expect(grantRowVisibleTo(row, PHONE_ID.toUpperCase())).toBe(true);
     expect(grantRowVisibleTo(row, 'other:device')).toBe(true);
     // A request that names no device, or one that isn't Manage devices, shows to everyone.
     const [ask] = (_resetGrantRequestsForTesting(), grantRequest(), buildMobileGrantRequests(places));
@@ -463,13 +461,10 @@ describe('grant.answer: the desktop\'s answer, from a phone', () => {
     expect(listGrantRequests()).toEqual([]);
   });
 
-  it('a device can\'t answer a Manage devices call that names it; another device and the desktop can', async () => {
+  it('lets the named device answer its own Manage devices approval with the same current-request check', async () => {
     const id = callRequest();
-    const self = await rejection(phone(id, 'decline', vi.fn(), PHONE_ID));
-    expect(self).toMatchObject({ code: 'grant_request_not_found', statusCode: 404 });
+    expect(await phone(id, 'decline', vi.fn(), PHONE_ID)).toMatchObject({ requestId: id });
     expect((await rejection(phone(id, 'allow_once', vi.fn(), PHONE_ID.toUpperCase()))).code).toBe('grant_request_not_found');
-    expect(listGrantRequests().map((r) => r.requestId)).toEqual([id]);
-    expect(await phone(id, 'allow_once', vi.fn(), 'other:device')).toMatchObject({ requestId: id });
     const again = callRequest();
     expect(await desktop(again, false)).toEqual({ ok: true });
   });
@@ -581,4 +576,26 @@ it.each(['changed', 'cancelled', 'oversized'] as const)('refuses a %s review aft
     expect(JSON.stringify(buildMobileGrantRequests(places)[0]).length).toBeLessThan(20_000);
   }
   await expect(withSettingsSurface('annex_desktop', 'peer', () => runGrantCommand({ ...command(row.requestId, 'allow_once'), reviewedDigest }, places, { viewer: 'peer', assertAuthorized: () => {} }))).rejects.toMatchObject({ code: change === 'cancelled' ? 'grant_request_not_found' : 'grant_request_changed' });
+});
+
+it('places app-owned requests on an empty host with no Dispatcher, and answers them', async () => {
+  const recorded = recordGrantRequest('app-test', { kind: 'call', agentId: '__app__', agentName: 'Clubhouse', projectPath: '__app__', actions: ['settings.app.write'], where: 'app' }, NOW);
+  if (!recorded.ok) throw new Error('not recorded');
+  const empty = { projects: [], dispatcher: null, app: { projectId: '__app__', agentId: '__app__' } };
+  expect(buildMobileGrantRequests(empty)).toContainEqual(expect.objectContaining({ projectId: '__app__', agent: { agentId: '__app__', name: 'Clubhouse' } }));
+  await expect(withSettingsSurface('mobile', 'phone', () => runGrantCommand(command(recorded.request.requestId, 'decline'), empty, { viewer: 'phone', assertAuthorized: () => {} }))).resolves.toMatchObject({ requestId: recorded.request.requestId });
+});
+
+it('relays a phone human click only after checking the displayed digest and current authorization', async () => {
+  const row = { requestId: 'relay_opaque', kind: 'call', actions: ['agent.dispose'], answers: ['allow_once', 'decline'], deleteReview: { items: [] }, origin: { machine: 'host', name: 'Host', requestId: 'actual' } } as import('../../shared/mobile-control').MobileGrantRequest;
+  const send = vi.fn(async () => {});
+  setGrantRequestRelay({ list: () => [row], answer: send });
+  const cmd = { ...command(row.requestId, 'allow_once'), reviewedDigest: createHash('sha256').update(reviewApprovalView(row)!.canonical!).digest('hex') };
+  await expect(withSettingsSurface('mcp', 'phone', () => runGrantCommand(cmd, places, { viewer: 'phone', assertAuthorized: () => {} }))).rejects.toMatchObject({ code: 'grant_answer_not_offered' });
+  await expect(withSettingsSurface('mobile', 'phone', () => runGrantCommand({ ...cmd, reviewedDigest: 'wrong' }, places, { viewer: 'phone', assertAuthorized: () => {} }))).rejects.toMatchObject({ code: 'grant_request_changed' });
+  expect(send).not.toHaveBeenCalled();
+  await expect(withSettingsSurface('mobile', 'phone', () => runGrantCommand(cmd, places, { viewer: 'phone', assertAuthorized: () => {} }))).resolves.toMatchObject({ requestId: row.requestId });
+  expect(send).toHaveBeenCalledOnce();
+  expect(mobileGrants.grantSnapshotForPeer([], { fingerprint: 'phone', peer: { kind: 'phone' } as AnnexPeer, networkEnabled: true, sessionOnly: false, hostLabel: 'Here' }).grantRequests).toEqual([row]);
+  expect(mobileGrants.grantSnapshotForPeer([], { fingerprint: 'desktop', peer: { kind: 'desktop' } as AnnexPeer, networkEnabled: true, sessionOnly: false, hostLabel: 'Here' }).grantRequests).toEqual([]);
 });

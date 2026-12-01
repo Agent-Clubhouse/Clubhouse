@@ -13,6 +13,8 @@ import type { PermissionResolveOutcome } from '../shared/permission-types';
 import type { RemoteActionIntent, RemoteActionReceipt, RemoteActionsCatalog, RemoteActionHistory, RemoteActionAdmission } from '../shared/remote-actions';
 import type { RemoteHelperSettings, HelperSettingsAdmission, HelperSettingsIntent, HelperSettingsReceipt } from '../shared/remote-helper-settings';
 
+import type { HostAvailability, HostAvailabilityChange, HostAvailabilityResult, HostAvailabilityTarget } from '../shared/host-availability';
+
 export const annexClient = {
   annexClient: {
   helperSettings: (host: string): Promise<RemoteHelperSettings> => ipcRenderer.invoke(IPC.ANNEX_CLIENT.HUMAN_HELPER_SETTINGS, host, 'read'),
@@ -176,5 +178,8 @@ export const annexClient = {
     ipcRenderer.on(IPC.ANNEX_CLIENT.SATELLITE_EVENT, listener);
     return () => { ipcRenderer.removeListener(IPC.ANNEX_CLIENT.SATELLITE_EVENT, listener); };
   },
+  hostAvailability: (target: HostAvailabilityTarget): Promise<HostAvailability> => ipcRenderer.invoke(IPC.ANNEX_CLIENT.HOST_AVAILABILITY, target),
+  changeHostAvailability: (target: HostAvailabilityTarget, change: HostAvailabilityChange): Promise<HostAvailabilityResult> => ipcRenderer.invoke(IPC.ANNEX_CLIENT.HOST_AVAILABILITY, target, change),
+
   },
 };

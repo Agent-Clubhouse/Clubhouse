@@ -59,13 +59,13 @@ it.each(['pairing', 'time', 'pin', 'role', 'kind', 'pending', 'duplicate', 'rese
   if (change === 'role') selected.role = 'satellite';
   if (change === 'kind') selected.kind = 'phone';
   if (change === 'pending') selected.networkPending = true;
-  if (change === 'duplicate') { /* The ordinary array copy is detached; replace via deliberate lifecycle write below. */ const { addPeer } = await import('./annex-peers'); addPeer(modern({ fingerprint: 'SELECTED-MACHINE' }) as never); clearCalls(); }
+  if (change === 'duplicate') { /* The ordinary array copy is detached; replace via deliberate lifecycle write below. */ const { addPeer } = await import('./annex-peers'); expect(() => addPeer(modern({ fingerprint: 'SELECTED-MACHINE' }) as never)).toThrow(/invalid/); clearCalls(); }
   if (change === 'reset') resetForTests();
   if (change === 'unrelated') other.pairingId = 'PRIVATE_OTHER_NEW_PAIRING';
   if (change === 'alias') selected.alias = 'New alias';
   if (change === 'credential') selected.tlsCertificatePem = 'PRIVATE_NEW_PEM';
   if (change === 'primary-only') await put([modern({ pairingId: 'pairing-new-on-disk' })]);
-  const current = ['unrelated', 'alias', 'credential', 'primary-only'].includes(change);
+  const current = ['unrelated', 'alias', 'credential', 'primary-only', 'duplicate'].includes(change);
   expect.soft(receipts[0].current()).toBe(current); expect.soft(value.matches('pairing-selected')).toBe(current ? true : undefined); untouched();
   expect(rows.length).toBe(2); // Only modeled lifecycle/cache edits; not proof of revocation or a live transport.
 });

@@ -40,6 +40,15 @@ describe('AnnexNetworkSettingsView (#3067)', () => {
     expect(screen.queryByText('This computer')).not.toBeInTheDocument();
   });
 
+  it('shows an unreadable pairing-store alert through the existing Annex settings notice', () => {
+    setup(OFF, { status: { ...STATUS, peerStoreProblem: { code: 'unreadable', message: 'Saved pairings cannot be read. Changes are blocked.', action: 'Restore the pairing files or use Reset Annex below.' } } });
+    render(<AnnexNetworkSettingsView />);
+    expect(screen.getByTestId('annex-peer-store-notice')).toHaveAttribute('role', 'alert');
+    expect(screen.getByTestId('annex-peer-store-notice')).toHaveTextContent('Changes are blocked.');
+    expect(screen.getByTestId('annex-peer-store-notice')).toHaveTextContent('Reset Annex');
+    expect(purgeServerConfig).not.toHaveBeenCalled();
+  });
+
   it('turns everything on together, joining new pairings to the network, and off together', async () => {
     setup(OFF);
     const { unmount } = render(<AnnexNetworkSettingsView />);
