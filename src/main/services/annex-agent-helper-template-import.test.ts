@@ -39,7 +39,7 @@ it('refuses a used missing acceptance subscription before the native apply or fl
   };
   const prepared = await createAgentHelperTemplateHost(deps).prepare({ projectId: 'project', agentId: 'agent' }, () => {});
   try {
-    await expect(prepared.apply(null, () => {})).rejects.toThrow('onAgentConfigChanged');
+    await expect(prepared.apply('default', () => {})).rejects.toThrow('onAgentConfigChanged');
     expect(effects.apply).not.toHaveBeenCalled();
     expect(effects.flush).not.toHaveBeenCalled();
   } finally { await prepared.close(); }
