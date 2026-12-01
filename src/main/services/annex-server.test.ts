@@ -441,6 +441,7 @@ import * as annexIdentity from './annex-identity';
 import * as annexTls from './annex-tls';
 import * as networkChannel from './annex-network-channel';
 import * as annexControl from './annex-control';
+import { canonical } from '../../shared/canonical';
 import { annexNetworkProfile } from './annex-network-profile';
 
 /** A positive, minimally encoded certificate serial (first byte 0x01 to 0x7f). See #2992. */
@@ -11887,7 +11888,7 @@ describe('annex-server', () => {
         const handle = catalog.access.approvals[0];
         const [review] = grants.listGrantRequests();
         expect(grants.listGrantRequests()).toHaveLength(1);
-        expect(review.details.split(fixture.row.path)).toHaveLength(2); // exactly one host human target path
+        expect(review.details.split(canonical({ kind: 'project', projectPath: fixture.row.path }))).toHaveLength(2); // exactly one canonical host human target, including Windows escaping
         expect(JSON.stringify(review)).not.toMatch(/OTHER-PRIVATE|other-private-project|PRIVATE-CATALOG-NAME|PRIVATE-CATALOG-ID/);
         const followUp = fixture.query + '&' + new URLSearchParams({ operationId: handle.operationId, requestId: handle.requestId });
         const before = await link.ask('GET', followUp);
@@ -12116,7 +12117,7 @@ describe('annex-server', () => {
       const incoming = make(); const outgoing = make(); incoming.peer = outgoing; outgoing.peer = incoming;
       annexControl._attachForTesting(incoming as never, MEMBER.fingerprint, MEMBER.tlsCertificateFingerprint, 'in');
       annexControl._attachForTesting(outgoing as never, MEMBER.fingerprint, MEMBER.tlsCertificateFingerprint, 'out');
-      annexControl._sendHelloForTesting(machine);
+      annexControl._sendHelloForTesting(MEMBER.fingerprint);
       await vi.waitFor(() => expect(annexControl.hasReverseLink(MEMBER.fingerprint, 'bulk')).toBe(true));
       return { incoming, outgoing };
     }

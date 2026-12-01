@@ -1167,9 +1167,12 @@ function wireOf(binding: McpBinding): GrantCheckWire {
  */
 async function grantRefusal(agentId: string, toolName: string, check: Extract<GrantCheck, { ok: false }>, args: Record<string, unknown>, context: string, closePreview?: unknown, finalCheck?: () => AskFirstRefusal | undefined): Promise<{ refusal: McpToolResult } | { approval: ConsumedCallApproval }> {
   if (check.reason === 'ask_first') {
-    const outcome = closePreview
-      ? await askFirst(agentId, toolName, args, check.asks, context, undefined, `Close this registration only. Agents and files stay untouched; re-adding restores the project. ${args.force === true ? 'WARNING: force allows the work at risk below.' : ''}\n${JSON.stringify(closePreview, null, 2)}`, finalCheck)
-      : await askFirst(agentId, toolName, args, check.asks, context, undefined, undefined, finalCheck);
+    const description = closePreview
+      ? `Close this registration only. Agents and files stay untouched; re-adding restores the project. ${args.force === true ? 'WARNING: force allows the work at risk below.' : ''}\n${JSON.stringify(closePreview, null, 2)}` : undefined;
+    const outcome = finalCheck
+      ? await askFirst(agentId, toolName, args, check.asks, context, undefined, description, finalCheck)
+      : closePreview ? await askFirst(agentId, toolName, args, check.asks, context, undefined, description)
+        : await askFirst(agentId, toolName, args, check.asks, context);
     if (outcome.kind === 'refused') return { refusal: { content: [{ type: 'text', text: JSON.stringify({ code: outcome.refusal.code, message: outcome.refusal.message }) }], isError: true } };
     if (outcome.kind === 'approved') return { approval: outcome.approval };
     // Only a new request is recorded: a retry while it waits, or a request that couldn't be placed, isn't an ask.
