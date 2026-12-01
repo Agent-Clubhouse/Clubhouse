@@ -31,6 +31,7 @@ type TerminalStatus = 'starting' | 'running' | 'exited';
  */
 function createRemoteTerminalIO(satelliteIdRef: React.RefObject<string | null>, annex: AnnexAPI): TerminalIO {
   return {
+    fileDropHost: () => useAnnexClientStore.getState().satellites.find(sat => sat.id === satelliteIdRef.current)?.fingerprint,
     write(sessionId: string, data: string) {
       if (satelliteIdRef.current) {
         annex.ptyInput(satelliteIdRef.current, sessionId, data);
