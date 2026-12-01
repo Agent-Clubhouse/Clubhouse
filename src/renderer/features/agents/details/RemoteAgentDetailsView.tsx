@@ -1,3 +1,4 @@
+import { RemoteHelperRequests } from '../../annex/RemoteHelperRequests';
 import { createPortal } from 'react-dom';
 import { RemoteHelpersCard } from './RemoteHelpersCard';
 import { useNow } from './useNow';
@@ -187,10 +188,12 @@ export function RemoteAgentDetailsView({ agent, chat, onShowInStream, missedSuba
     if (!inlineTarget || dispatcher || agent.kind !== 'durable') return null;
     const helpers = details?.helperPage, policy = card('orchestrate');
     const unknown = !details || !helpers || helpers.state === 'unavailable' || helpers.liveCount === null || helpers.disposedCount === null || helpers.pendingCount === null || policy?.state === 'error' || policy?.state === 'unsupported';
-    const relevant = unknown || !!helpers?.liveCount || !!helpers?.disposedCount || !!helpers?.pendingCount || policy?.rows.some((r) => r.label === 'Orchestration' && r.value === 'On');
-    if (!relevant || policy?.state === 'not-applicable') return null;
+    const waitingForAnswer = snapshot?.helperRequests?.some((request) => request.requester.agentId === agentId) === true;
+    const relevant = waitingForAnswer || unknown || !!helpers?.liveCount || !!helpers?.disposedCount || !!helpers?.pendingCount || policy?.rows.some((r) => r.label === 'Orchestration' && r.value === 'On');
+    if (!relevant || policy?.state === 'not-applicable' && !waitingForAnswer) return null;
     return createPortal(<section className="w-full mt-[30px] text-left flex flex-col gap-2" aria-label={`${agent.name} orchestration`} data-testid="sleeping-remote-orchestration">
-      <CardNote>Helpers and policy read from the selected host. Read-only.</CardNote>
+      <CardNote>Helpers and policy read from the selected host.</CardNote>
+      {address && <RemoteHelperRequests satelliteId={address.satelliteId} requesterId={address.agentId} />}
       {snapshotUnavailable && <CardNote>The host snapshot is unavailable. Helper details are withheld until it is current.</CardNote>}
       <RemoteHelpersCard agent={agent} details={details} status={result.status} freshnessKey={refreshKey} open={open('orchestrate')} onToggle={() => toggleCard('orchestrate')} onRefused={() => setRetry((n) => n + 1)} />
     </section>, inlineTarget);
@@ -213,6 +216,7 @@ export function RemoteAgentDetailsView({ agent, chat, onShowInStream, missedSuba
 
     {!dispatcher && <RemoteChangesCard agent={agent} details={details} status={result.status} freshnessKey={refreshKey} open={open('changes')} onToggle={() => toggleCard('changes')} />}
     {!dispatcher && agent.kind === 'durable' && !agent.parentAgentId && basic('dispatcher', 'Dispatcher')}
+    {address && !dispatcher && agent.kind === 'durable' && <RemoteHelperRequests satelliteId={address.satelliteId} requesterId={address.agentId} />}
     {!dispatcher && agent.kind === 'durable' && <RemoteHelpersCard agent={agent} details={details} status={result.status} freshnessKey={refreshKey} open={open('orchestrate')} onToggle={() => toggleCard('orchestrate')} onRefused={() => setRetry((n) => n + 1)} />}
     {showSubagents && session && map && <DetailsCard id="subagents" title="Subagents" summary={subagentSummary(map)} open={open('subagents')} onToggle={() => toggleCard('subagents')}>
       {(!connected || asleep || snapshotUnavailable) && <CardNote>Last loaded session snapshot. Current subagent status is not confirmed.</CardNote>}

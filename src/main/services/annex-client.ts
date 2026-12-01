@@ -1,8 +1,10 @@
+import { DESKTOP_REMOTE_COMMANDS } from '../../shared/desktop-mobile-commands';
 import type { RemoteMarketplaceCatalog, RemoteMarketplaceIntent, RemoteMarketplaceOperation } from '../../shared/annex-marketplace';
 import type { RemoteAppSettings, RemoteAppSettingsPatch } from '../../shared/remote-app-settings';
 import { receiveRemoteReorder, retireRemoteReorders } from './remote-reorder-commands';
 import { receiveRemoteShellReply, retireRemoteShellRequests } from './remote-shell-commands';
 import { SNAPSHOT_VERSIONS, acceptsSnapshotVersion, snapshotVersionProblem } from '../../shared/annex-snapshot-protocol';
+import type { RemoteActionsCatalog, RemoteActionHistory, RemoteActionIntent, RemoteActionReceipt, RemoteActionAdmission } from '../../shared/remote-actions';
 import { ANNEX_CLIENT_HEADER, ANNEX_SERVER_HEADER, parseAnnexClientHeader, serializeAnnexClientHeader } from '../../shared/annex-client-info';
 import { localAnnexClientInfo } from './annex-client-info';
 import { readRemoteChatMedia, uploadRemoteChatImage } from './annex-chat-images';
@@ -2461,6 +2463,18 @@ export function requestPtyBufferSnapshot(fingerprint: string, agentId: string): 
 /**
  * Fetch a file tree from a satellite project via HTTPS REST.
  */
+async function requestHumanActions<T>(fingerprint: string, route: string, intent?: RemoteActionIntent): Promise<T> {
+  const response = await requestSatelliteRaw(fingerprint, { method: intent ? 'POST' : 'GET', path: `/api/v1/actions/${route}`,
+    ...(intent && { body: JSON.stringify(intent), headers: { 'content-type': 'application/json' } }), timeoutMs: 30000, maxResponseBytes: 3 * 1024 * 1024 });
+  if (response.status !== 200) {
+    let code = response.status === 404 ? 'actions_not_supported_or_outcome_unknown' : 'actions_request_refused';
+    try { const raw = JSON.parse(response.body.toString('utf8')); if (typeof raw.error === 'string' && /^[a-z_]{1,100}$/.test(raw.error)) code = raw.error; }
+    catch { /* telemetry-exempt: no arbitrary host error body is exposed. */ }
+    throw new Error(code);
+  }
+  return JSON.parse(response.body.toString('utf8')) as T;
+}
+
 async function marketplaceRequest<T>(fingerprint: string, route: string, body?: RemoteMarketplaceIntent): Promise<T> {
   const response = await requestSatelliteRaw(fingerprint, { method: body ? 'POST' : 'GET', path: `/api/v1/marketplace/${route}`, ...(body && { body: JSON.stringify(body), headers: { 'content-type': 'application/json' } }), timeoutMs: 30000, maxResponseBytes: 4 * 1024 * 1024 });
   if (response.status !== 200 && response.status !== 202) {
@@ -2470,6 +2484,11 @@ async function marketplaceRequest<T>(fingerprint: string, route: string, body?: 
   }
   return JSON.parse(response.body.toString('utf8')) as T;
 }
+export const requestActionsCatalog = (host: string) => requestHumanActions<RemoteActionsCatalog>(host, 'catalog');
+export const requestActionsAdmission = (host: string) => requestHumanActions<RemoteActionAdmission>(host, 'admission');
+export const requestActionsHistory = (host: string, id: string) => requestHumanActions<RemoteActionHistory>(host, `history/${encodeURIComponent(id)}`);
+export const submitActionsIntent = (host: string, intent: RemoteActionIntent) => requestHumanActions<RemoteActionReceipt>(host, 'operations', intent);
+export const requestActionsOutcome = (host: string, operation: string) => requestHumanActions<RemoteActionReceipt>(host, `operations/${encodeURIComponent(operation)}`);
 export const requestMarketplaceCatalog = (fingerprint: string) => marketplaceRequest<RemoteMarketplaceCatalog>(fingerprint, 'catalog');
 export const requestMarketplaceSubmit = (fingerprint: string, intent: RemoteMarketplaceIntent) => marketplaceRequest<RemoteMarketplaceOperation>(fingerprint, 'operations', intent);
 export const requestMarketplaceStatus = (fingerprint: string, operation: string) => marketplaceRequest<RemoteMarketplaceOperation>(fingerprint, `operations/${encodeURIComponent(operation)}`);
@@ -2961,8 +2980,8 @@ async function satelliteHttpsRequest(
 /** Each connected satellite's command epoch, read from its chat pages or capabilities. */
 const satelliteEpochs = new Map<string, string>();
 
-/** The chat commands a controller may send for a satellite's agent. */
-export const REMOTE_CHAT_COMMANDS = ['chat.send', 'chat.interrupt', 'chat.queue.remove', 'chat.permission', 'chat.question', 'chat.setModel', 'chat.setLevel', 'quick.dismiss'] as const;
+/** Existing phone commands, except answers which keep dedicated human UI paths. */
+export const REMOTE_CHAT_COMMANDS = DESKTOP_REMOTE_COMMANDS;
 
 /** A JSON POST to another machine over the pinned connection (#3064, agent calls and connections). */
 /** Explicit peer report fetch only; local/cache status readers never call this. */
@@ -3295,7 +3314,7 @@ async function currentEpoch(fingerprint: string, fresh = false): Promise<string>
  * restarted) is read again once and the command sent again with a new id.
  */
 export async function sendChatCommand(fingerprint: string, command: Record<string, unknown>, commandId?: string): Promise<unknown> {
-  if (!(REMOTE_CHAT_COMMANDS as readonly unknown[]).includes(command.type)) throw new Error('Not a chat command');
+  if (!(REMOTE_CHAT_COMMANDS as readonly unknown[]).includes(command.type)) throw new Error('Unsupported remote command');
   return postMobileCommand(fingerprint, command, commandId);
 }
 
@@ -3317,12 +3336,49 @@ export function answerRemoteGrantRequest(fingerprint: string, requestId: string,
   return postMobileCommand(fingerprint, { type: 'grant.answer', requestId, answer, ...(reviewedDigest && { reviewedDigest }) });
 }
 
+/** Called by human chat permission/question controls; never by the generic command channel. */
+export async function answerRemoteChatInteraction(fingerprint: string, command: Record<string, unknown>): Promise<unknown> {
+  if (command.type !== 'chat.permission' && command.type !== 'chat.question') throw new Error('Unsupported chat answer');
+  return postMobileCommand(fingerprint, command);
+}
+
+/** Called only by the helper request UI's explicit human Approve/Decline actions. */
+export function answerRemoteHelperRequest(fingerprint: string, requestId: string, answer: 'approve' | 'decline', force = false): Promise<unknown> {
+  if (answer !== 'approve' && answer !== 'decline') throw new Error('Unsupported helper answer');
+  return postMobileCommand(fingerprint, { type: answer === 'approve' ? 'helper.approve' : 'helper.decline', requestId, ...(answer === 'approve' && force && { force: true }) });
+}
+
 /** Existing phone lifecycle commands, with host-confirmed completion. */
 export async function sendLifecycleCommand(fingerprint: string, command: Record<string, unknown>): Promise<unknown> {
   if (!['agent.start', 'agent.stop', 'agent.spawn'].includes(String(command.type))) throw new Error('Unsupported lifecycle command');
   const receipt = await postMobileCommand(fingerprint, command) as import('../../shared/mobile-control').MobileReceipt;
   if (receipt?.status !== 'completed') throw new Error(receipt?.error?.message || receipt?.error?.code || 'The host did not confirm this action. Check the agent before retrying.');
   return receipt.result;
+}
+
+/** Fixed existing phone reads needed for controller editing, never an arbitrary URL proxy. */
+export async function requestMobileRead(fingerprint: string, resource: string, id?: string): Promise<unknown> {
+  let url: string;
+  switch (resource) {
+    case 'agent-settings': if (!id) throw new Error('Agent required'); url = `/api/v1/mobile/agents/${encodeURIComponent(id)}/settings`; break;
+    case 'create-options': if (!id) throw new Error('Project required'); url = `/api/v1/mobile/projects/${encodeURIComponent(id)}/create-options`; break;
+    case 'dispatcher-settings': url = '/api/v1/mobile/dispatcher/settings'; break;
+    case 'helper-routing': url = '/api/v1/mobile/helper-routing'; break;
+    default: throw new Error('Unsupported remote read');
+  }
+  const sat = satelliteFor(fingerprint);
+  if (!sat) throw new Error('The computer is offline. Reconnect and try again.');
+  const current = captureDetailsRead(sat);
+  if (!current || !current()) throw new Error('The computer is offline. Reconnect and try again.');
+  const response = await satelliteJson(sat.fingerprint, 'GET', url, undefined, { maxResponseBytes: 1024 * 1024 });
+  if (!current()) throw new Error('The connection changed. Reload before editing.');
+  if (response.status !== 200) {
+    const error = response.body as { message?: unknown; error?: unknown } | null;
+    throw new Error(typeof error?.message === 'string' ? error.message : typeof error?.error === 'string' ? error.error : `The host refused this read (${response.status}).`);
+  }
+  const epoch = (response.body as { epoch?: unknown } | null)?.epoch;
+  if (typeof epoch === 'string' && epoch) satelliteEpochs.set(fingerprint, epoch);
+  return response.body;
 }
 
 async function postMobileCommand(fingerprint: string, command: Record<string, unknown>, commandId?: string): Promise<unknown> {

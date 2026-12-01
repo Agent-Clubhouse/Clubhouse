@@ -34,6 +34,7 @@ describe('full-server audit inventory over one A to B forward', () => {
   const emitOnTarget = (who: 'A' | 'B', event: ChatEventDraft): Promise<number> => who === 'A' ? b.call('emit', event) : a.emit(event);
   const driverOnTarget = (who: 'A' | 'B'): Promise<ReturnType<InventoryPeer['driverState']>> => who === 'A' ? b.call('driverState') : Promise.resolve(a.driverState());
   const chat = (who: 'A' | 'B', command: Record<string, unknown>, commandId?: string) => who === 'A' ? a.chat({ command, commandId }) : b.call('chat', { command, commandId });
+  const answerChat = (who: 'A' | 'B', command: Record<string, unknown>) => who === 'A' ? a.answerChat({ command }) : b.call('answerChat', { command });
   const page = (who: 'A' | 'B', options?: Parameters<InventoryPeer['page']>[0]) => who === 'A' ? a.page(options) : b.call('page', options);
   const send = (who: 'A' | 'B', type: string, payload: Record<string, unknown>) => who === 'A' ? a.send({ type, payload }) : b.call('send', { type, payload });
   const wire = (who: 'A' | 'B', input: Parameters<InventoryPeer['wire']>[0]): Promise<WireAnswer> => who === 'A' ? a.wire(input) : b.call('wire', input);
@@ -165,20 +166,22 @@ describe('full-server audit inventory over one A to B forward', () => {
       type: 'permission_request', data: { requestId: 'permission', title: 'Run fixture task', options: [{ optionId: 'allow', kind: 'allow_once', label: 'Allow once' }] },
     });
     expect(await page(who)).toMatchObject({ pendingPermissions: [expect.objectContaining({ data: expect.objectContaining({ requestId: 'permission' }) })] });
-    expect(await chat(who, { type: 'chat.permission', requestId: 'permission', optionId: 'allow' })).toMatchObject({
+    await expect(chat(who, { type: 'chat.permission', requestId: 'permission', optionId: 'allow' })).rejects.toThrow('Unsupported remote command');
+    expect(await answerChat(who, { type: 'chat.permission', requestId: 'permission', optionId: 'allow' })).toMatchObject({
       status: 'completed', result: { answered: true, requestId: 'permission' },
     });
     await emitOnTarget(who, {
       type: 'question', data: { requestId: 'question', questions: [{ id: 'branch', prompt: 'Which branch?', allowFreeText: true }] },
     });
     expect(await page(who)).toMatchObject({ pendingQuestions: [expect.objectContaining({ data: expect.objectContaining({ requestId: 'question' }) })] });
-    expect(await chat(who, { type: 'chat.question', requestId: 'question', answers: { branch: 'fixture' } })).toMatchObject({
+    await expect(chat(who, { type: 'chat.question', requestId: 'question', answers: { branch: 'fixture' } })).rejects.toThrow('Unsupported remote command');
+    expect(await answerChat(who, { type: 'chat.question', requestId: 'question', answers: { branch: 'fixture' } })).toMatchObject({
       status: 'completed', result: { answered: true, requestId: 'question' },
     });
     const actual = await driverOnTarget(who);
     expect(actual.permissions).toEqual(expect.arrayContaining([expect.objectContaining({ requestId: 'permission', optionId: 'allow' })]));
     expect(actual.answers).toEqual(expect.arrayContaining([{ requestId: 'question', answers: { branch: 'fixture' } }]));
-    expect(await chat(who, { type: 'chat.permission', requestId: 'foreign-permission', optionId: 'allow' })).toMatchObject({
+    expect(await answerChat(who, { type: 'chat.permission', requestId: 'foreign-permission', optionId: 'allow' })).toMatchObject({
       status: 'rejected', error: { code: 'pending_request_not_found' },
     });
     await emitOnTarget(who, { type: 'turn_ended', data: { stopReason: 'end_turn' } });
@@ -202,7 +205,7 @@ describe('full-server audit inventory over one A to B forward', () => {
       type: 'permission_request',
       data: { requestId: 'large-permission', title: 'Review complete fixture', rawInput: { content }, options: [{ optionId: 'allow', kind: 'allow_once', label: 'Allow once' }] },
     });
-    expect(await chat(who, { type: 'chat.permission', requestId: 'large-permission', optionId: 'allow' })).toMatchObject({
+    expect(await answerChat(who, { type: 'chat.permission', requestId: 'large-permission', optionId: 'allow' })).toMatchObject({
       status: 'rejected', error: { code: 'incomplete_representation' },
     });
     const peer = target(who);
@@ -216,7 +219,7 @@ describe('full-server audit inventory over one A to B forward', () => {
     expect(full.digest).toMatch(/^sha256:[a-f0-9]{64}$/);
     expect(Buffer.byteLength(full.event.data.rawInput.content)).toBe(Buffer.byteLength(content));
     expect(createHash('sha256').update(full.event.data.rawInput.content).digest('hex')).toBe(createHash('sha256').update(content).digest('hex'));
-    expect(await chat(who, { type: 'chat.permission', requestId: 'large-permission', optionId: 'allow', reviewedDigest: full.digest })).toMatchObject({
+    expect(await answerChat(who, { type: 'chat.permission', requestId: 'large-permission', optionId: 'allow', reviewedDigest: full.digest })).toMatchObject({
       status: 'completed', result: { answered: true },
     });
   });
@@ -984,17 +987,27 @@ describe('full-server audit inventory over one A to B forward', () => {
       const result = await run;
       return { result, ms: performance.now() - start };
     };
-    const [message, approval, call] = await Promise.all([
+    // Wait for every started operation even when one fails, so teardown cannot
+    // close a PTY while its flood still runs and rejects outside the test.
+    const [messageOutcome, approvalOutcome, callOutcome, floodOutcome] = await Promise.allSettled([
       timed(chat(who, { type: 'chat.send', text: `pressure input ${who}`, delivery: 'prompt' })),
-      timed(chat(who, { type: 'chat.permission', requestId: `pressure-${who}`, optionId: 'allow' })),
+      timed(answerChat(who, { type: 'chat.permission', requestId: `pressure-${who}`, optionId: 'allow' })),
       timed(who === 'A' ? a.agentCall({ tool: 'get_status', args: {} }) : b.call<Awaited<ReturnType<InventoryPeer['agentCall']>>>('agentCall', { tool: 'get_status', args: {} })),
+      flood,
     ]);
+    const value = <T,>(outcome: PromiseSettledResult<T>): T => {
+      if (outcome.status === 'rejected') throw outcome.reason;
+      return outcome.value;
+    };
+    const message = value(messageOutcome);
+    const approval = value(approvalOutcome);
+    const call = value(callOutcome);
+    value(floodOutcome);
     expect(message.result).toMatchObject({ status: 'completed' });
     expect(approval.result).toMatchObject({ status: 'completed', result: { answered: true } });
     expect(call.result.isError).not.toBe(true);
     expect(JSON.parse(call.result.content[0].text)).toMatchObject({ runtime: 'chat', running: true });
     for (const request of [message, approval, call]) expect(request.ms).toBeLessThan(2000);
-    await flood;
     const shell = who === 'A' ? await b.call<ReturnType<InventoryPeer['ptyState']>>('ptyState', sessionId) : a.ptyState(sessionId);
     expect(shell.buffer.seq - initial.buffer.seq).toBe(512 * 4096);
     await send(who, 'pty:close', { sessionId });
