@@ -84,9 +84,9 @@ export function connectionApprovalInvolves(
 }
 
 /** The same reviewedDigest path used by connection calls, bound to the complete review. */
-export function reviewApprovalView(row: Pick<MobileGrantRequest, 'requestId' | 'deleteReview' | 'remoteCreateReview' | 'reviewUnavailable'>): { canonical?: string } | null {
+export function reviewApprovalView(row: Pick<MobileGrantRequest, 'requestId' | 'deleteReview' | 'remoteCreateReview' | 'browserEvaluateReview' | 'reviewUnavailable'>): { canonical?: string } | null {
   if (row.reviewUnavailable) return {};
-  if (!row.deleteReview && !row.remoteCreateReview) return null;
-  const text = canonical(JSON.parse(JSON.stringify({ requestId: row.requestId, ...(row.deleteReview && { deleteReview: row.deleteReview }), ...(row.remoteCreateReview && { remoteCreateReview: row.remoteCreateReview }) })));
+  if (!row.deleteReview && !row.remoteCreateReview && !row.browserEvaluateReview) return null;
+  const text = canonical(JSON.parse(JSON.stringify({ requestId: row.requestId, ...(row.deleteReview && { deleteReview: row.deleteReview }), ...(row.remoteCreateReview && { remoteCreateReview: row.remoteCreateReview }), ...(row.browserEvaluateReview && { browserEvaluateReview: row.browserEvaluateReview }) })));
   return text.length <= GRANT_REQUEST_DETAILS_MAX ? { canonical: text } : {};
 }
