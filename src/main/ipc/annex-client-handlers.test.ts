@@ -20,14 +20,20 @@ vi.mock('../services/annex-peers', () => ({
   listPeersForDisplay: vi.fn(() => []),
   listPeers: vi.fn(() => [{ fingerprint: 'fp:member', role: 'member' }, { fingerprint: 'fp:phone', role: 'controller' }]),
 }));
-vi.mock('../util/ipc-broadcast', () => ({ broadcastToAllWindows: vi.fn() }));
+vi.mock('../util/ipc-broadcast', () => ({ onWindowBroadcast: () => () => {}, broadcastToAllWindows: vi.fn() }));
 
 vi.mock('../services/annex-client', () => ({
+  requestActionsCatalog: vi.fn(async () => ({ actions: [] })), requestActionsHistory: vi.fn(async () => []),
+  requestActionsAdmission: vi.fn(async () => ({ operation: 'fixture', admission: 'inert-host-admission' })),
+  submitActionsIntent: vi.fn(async () => ({ state: 'completed' })), requestActionsOutcome: vi.fn(async () => ({ state: 'completed' })),
   requestMarketplaceCatalog: vi.fn(async () => ({ protocol: 1, entries: [] })),
   requestMarketplaceSubmit: vi.fn(async () => ({ state: 'running' })),
   requestMarketplaceStatus: vi.fn(async () => ({ state: 'installed' })),
   requestAppSettings: vi.fn(async () => ({})),
   requestAgentSettings: vi.fn(async () => ({ status: 'offline' })),
+  requestMobileRead: vi.fn(async () => ({ settings: {} })),
+  answerRemoteChatInteraction: vi.fn(async () => ({ status: 'completed' })),
+  answerRemoteHelperRequest: vi.fn(async () => ({ status: 'completed' })),
   requestDispatcherDetails: vi.fn(async () => ({ status: 'offline' })),
   requestControllerChatPage: vi.fn(async () => ({ status: 'offline' })),
   requestControllerChatSessions: vi.fn(async () => ({ status: 'offline' })),
@@ -62,6 +68,8 @@ vi.mock('../services/annex-client', () => ({
   requestDeleteDurable: vi.fn(async () => ({})),
   requestWorktreeStatus: vi.fn(async () => ({})),
   requestBulletinDigest: vi.fn(async () => []),
+  requestHostAvailability: vi.fn(async () => ({})),
+  patchHostAvailability: vi.fn(async () => ({})),
 }));
 
 import { ipcMain } from 'electron';
@@ -138,6 +146,21 @@ describe('annex-client-handlers', () => {
     expect(handlers.has(IPC.ANNEX_CLIENT.FORGET_SATELLITE)).toBe(true);
     expect(handlers.has(IPC.ANNEX_CLIENT.FORGET_ALL_SATELLITES)).toBe(true);
     expect(handlers.has(IPC.ANNEX_CLIENT.AGENT_REORDER)).toBe(true);
+  });
+
+  it('binds Actions management to a local main-frame human window and selected host', async () => {
+    const frame = {}, event = { sender: { mainFrame: frame }, senderFrame: frame };
+    const handler = handlers.get(IPC.ANNEX_CLIENT.HUMAN_ACTIONS)!;
+    await handler(event, 'selected-host', 'catalog');
+    expect(annexClient.requestActionsCatalog).toHaveBeenCalledWith('selected-host');
+    await handler(event, 'selected-host', 'admission'); expect(annexClient.requestActionsAdmission).toHaveBeenCalledWith('selected-host');
+    const intent = { operation: 'fixture', admission: 'inert-host-admission', change: { type: 'run', id: 'action', expected: 'a'.repeat(64) } };
+    await handler(event, 'selected-host', 'submit', intent);
+    expect(annexClient.submitActionsIntent).toHaveBeenCalledWith('selected-host', intent);
+    await expect(handler({ ...event, senderFrame: {} }, 'selected-host', 'submit', intent)).rejects.toThrow('actions_human_window_required');
+    expect(annexClient.submitActionsIntent).toHaveBeenCalledTimes(1);
+    await handler(event, 'selected-host', 'status', 'fixture');
+    expect(annexClient.requestActionsOutcome).toHaveBeenCalledWith('selected-host', 'fixture');
   });
 
   it('GET_SATELLITES delegates to annexClient.getSatellites', () => {
@@ -225,6 +248,29 @@ describe('annex-client-handlers', () => {
     expect(() => handlers.get(IPC.ANNEX_CLIENT.DISPATCHER_DETAILS)!({}, 'FP:HOST', query, 7)).toThrow();
     expect(() => handlers.get(IPC.ANNEX_CLIENT.DISPATCHER_DETAILS)!({}, '')).toThrow();
     expect(() => handlers.get(IPC.ANNEX_CLIENT.DISPATCHER_DETAILS)!({}, 'x'.repeat(241))).toThrow();
+  });
+
+  it('uses dedicated human answer handlers with host receipts and failures', async () => {
+    const chat = handlers.get(IPC.ANNEX_CLIENT.CHAT_ANSWER)!;
+    const command = { type: 'chat.permission', agentId: 'a', requestId: 'r', reviewedDigest: 'reviewed' };
+    await expect(chat({}, 'host', command)).resolves.toEqual({ status: 'completed' });
+    expect(annexClient.answerRemoteChatInteraction).toHaveBeenCalledWith('host', command);
+    vi.mocked(annexClient.answerRemoteChatInteraction).mockRejectedValueOnce(new Error('Host refused'));
+    await expect(chat({}, 'host', command)).rejects.toThrow('Host refused');
+    const helper = handlers.get(IPC.ANNEX_CLIENT.HELPER_ANSWER)!;
+    await expect(helper({}, 'host', 'r', 'approve', true)).resolves.toEqual({ status: 'completed' });
+    expect(annexClient.answerRemoteHelperRequest).toHaveBeenCalledWith('host', 'r', 'approve', true);
+    vi.mocked(annexClient.answerRemoteHelperRequest).mockRejectedValueOnce(new Error('Host refused'));
+    await expect(helper({}, 'host', 'r', 'decline')).rejects.toThrow('Host refused');
+    expect(() => helper({}, 'host', 'r', 'allow_lasting')).toThrow('Unsupported helper answer');
+  });
+
+  it('bridges fixed mobile settings reads and propagates host failure', async () => {
+    const handler = handlers.get(IPC.ANNEX_CLIENT.MOBILE_READ)!;
+    await expect(handler({}, 'host', 'agent-settings', 'a')).resolves.toEqual({ settings: {} });
+    expect(annexClient.requestMobileRead).toHaveBeenCalledWith('host', 'agent-settings', 'a');
+    vi.mocked(annexClient.requestMobileRead).mockRejectedValueOnce(new Error('Host refused'));
+    await expect(handler({}, 'host', 'agent-settings', 'a')).rejects.toThrow('Host refused');
   });
 
   it('delegates only a fixed remote Settings read, with bounded ids', async () => {
@@ -455,5 +501,45 @@ describe('annex-client-handlers', () => {
       expect(annexClient.requestBulletinDigest).not.toHaveBeenCalled();
     });
   });
+  it('keeps explicit remote availability requests on their host and aborts when the original human window closes', async () => {
+    const annexClient = await import('../services/annex-client');
+    const sender = Object.assign(new EventEmitter(), { mainFrame: {} });
+    vi.mocked(BrowserWindow.fromWebContents).mockReturnValue({} as never);
+    let finish!: () => void;
+    vi.mocked(annexClient.patchHostAvailability).mockImplementationOnce(async (_host, _change, signal) => {
+      await new Promise<void>(resolve => { finish = resolve; }); expect(signal?.aborted).toBe(true); return {} as never;
+    });
+    const input = { version: 1, expectedRevision: 'a'.repeat(64), key: 'keepAwake', value: true };
+    const pending = handlers.get(IPC.ANNEX_CLIENT.HOST_AVAILABILITY)!({ sender, senderFrame: sender.mainFrame }, { kind: 'remote', fingerprint: 'chosen-host' }, input);
+    await vi.waitFor(() => expect(finish).toBeTypeOf('function'));
+    sender.emit('destroyed'); finish(); await pending;
+    expect(annexClient.patchHostAvailability).toHaveBeenCalledWith('chosen-host', input, expect.any(AbortSignal));
+    expect(availabilityIpc.change).not.toHaveBeenCalled();
+  });
+  it('requires an existing main-frame human window and never falls back from an invalid target to this OS', async () => {
+    const sender = Object.assign(new EventEmitter(), { mainFrame: {} });
+    const handler = handlers.get(IPC.ANNEX_CLIENT.HOST_AVAILABILITY)!;
+    vi.mocked(BrowserWindow.fromWebContents).mockReturnValue(null);
+    await expect(handler({ sender, senderFrame: sender.mainFrame }, { kind: 'local' })).rejects.toThrow('availability_human_window_required');
+    vi.mocked(BrowserWindow.fromWebContents).mockReturnValue({} as never);
+    await expect(handler({ sender, senderFrame: {} }, { kind: 'local' })).rejects.toThrow('availability_human_window_required');
+    await expect(handler({ sender, senderFrame: sender.mainFrame }, { kind: 'remote', fingerprint: '' })).rejects.toThrow('invalid_availability_change');
+    expect(availabilityIpc.read).not.toHaveBeenCalled(); expect(availabilityIpc.change).not.toHaveBeenCalled();
+  });
+  it('retires a local availability change when its original window closes during a queued writer', async () => {
+    const sender = Object.assign(new EventEmitter(), { mainFrame: {} });
+    vi.mocked(BrowserWindow.fromWebContents).mockReturnValue({} as never);
+    let release!: () => void; const effect = vi.fn();
+    availabilityIpc.change.mockImplementationOnce(async (_input, current) => { await new Promise<void>(resolve => { release = resolve; }); current(); effect(); return {}; });
+    const input = { version: 1, expectedRevision: 'a'.repeat(64), key: 'startAtLogin', value: true };
+    const pending = handlers.get(IPC.ANNEX_CLIENT.HOST_AVAILABILITY)!({ sender, senderFrame: sender.mainFrame }, { kind: 'local' }, input);
+    const rejected = expect(pending).rejects.toThrow('availability_human_window_required');
+    await vi.waitFor(() => expect(release).toBeTypeOf('function')); sender.emit('destroyed'); release(); await rejected;
+    expect(effect).not.toHaveBeenCalled();
+  });
+
 });
 
+
+const availabilityIpc = vi.hoisted(() => ({ read: vi.fn(() => ({})), change: vi.fn(async (_raw: unknown, current: () => void) => { current(); return {}; }) }));
+vi.mock('../services/host-availability-host', () => ({ hostAvailability: { read: availabilityIpc.read }, changeHostAvailability: availabilityIpc.change }));

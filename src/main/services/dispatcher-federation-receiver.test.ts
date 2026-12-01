@@ -39,7 +39,7 @@ vi.mock('./dispatcher/dispatcher-channel', () => ({ deliverToChat: vi.fn(async (
 vi.mock('./project-store', () => ({ list: async () => [] }));
 vi.mock('./helper-index', () => ({ listHelpersEverywhere: async () => [] }));
 vi.mock('./clubhouse-mcp/grant-check', async (original) => ({ ...await original<typeof import('./clubhouse-mcp/grant-check')>(), decideGrant: state.grant }));
-vi.mock('../util/ipc-broadcast', () => ({ broadcastToAllWindows: vi.fn() }));
+vi.mock('../util/ipc-broadcast', () => ({ onWindowBroadcast: () => () => {}, broadcastToAllWindows: vi.fn() }));
 state.base = fs.mkdtempSync(path.join(os.tmpdir(), 'federation-receiver-'));
 import { receiveAgentCall, startAgentCalls, waitingFor, _clearOutboxForTesting, _resetAgentCallsForTesting } from './annex-agent-calls';
 import { prepareFederationInput } from './dispatcher-federation-context';

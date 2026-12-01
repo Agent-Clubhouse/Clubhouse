@@ -10,9 +10,17 @@ import { IPC } from '../shared/ipc-channels';
 import type { GroupProjectRolesView } from '../shared/group-project-types';
 import type { ControllerChatQuery, ControllerChatPage, ControllerChatSessions, ControllerReadResult } from '../shared/controller-chat';
 import type { PermissionResolveOutcome } from '../shared/permission-types';
+import type { RemoteActionIntent, RemoteActionReceipt, RemoteActionsCatalog, RemoteActionHistory, RemoteActionAdmission } from '../shared/remote-actions';
+
+import type { HostAvailability, HostAvailabilityChange, HostAvailabilityResult, HostAvailabilityTarget } from '../shared/host-availability';
 
 export const annexClient = {
   annexClient: {
+  actionsCatalog: (host: string): Promise<RemoteActionsCatalog> => ipcRenderer.invoke(IPC.ANNEX_CLIENT.HUMAN_ACTIONS, host, 'catalog'),
+  actionsAdmission: (host: string): Promise<RemoteActionAdmission> => ipcRenderer.invoke(IPC.ANNEX_CLIENT.HUMAN_ACTIONS, host, 'admission'),
+  actionsHistory: (host: string, id: string): Promise<RemoteActionHistory> => ipcRenderer.invoke(IPC.ANNEX_CLIENT.HUMAN_ACTIONS, host, 'history', id),
+  actionsSubmit: (host: string, intent: RemoteActionIntent): Promise<RemoteActionReceipt> => ipcRenderer.invoke(IPC.ANNEX_CLIENT.HUMAN_ACTIONS, host, 'submit', intent),
+  actionsOutcome: (host: string, operation: string): Promise<RemoteActionReceipt> => ipcRenderer.invoke(IPC.ANNEX_CLIENT.HUMAN_ACTIONS, host, 'status', operation),
   marketplaceCatalog: (host: string): Promise<RemoteMarketplaceCatalog> => ipcRenderer.invoke(IPC.ANNEX_CLIENT.MARKETPLACE, host, 'catalog'),
   marketplaceSubmit: (host: string, intent: RemoteMarketplaceIntent): Promise<RemoteMarketplaceOperation> => ipcRenderer.invoke(IPC.ANNEX_CLIENT.MARKETPLACE, host, 'submit', intent),
   marketplaceStatus: (host: string, operation: string): Promise<RemoteMarketplaceOperation> => ipcRenderer.invoke(IPC.ANNEX_CLIENT.MARKETPLACE, host, 'status', operation),
@@ -72,6 +80,12 @@ export const annexClient = {
   chatPage: (satelliteId: string, agentId: string, opts?: { beforeSeq?: number; limit?: number }): Promise<unknown> =>
     ipcRenderer.invoke(IPC.ANNEX_CLIENT.CHAT_PAGE, satelliteId, agentId, opts ?? {}),
   /** Sends a chat command (chat.send, chat.permission, …) for a satellite's agent; answers its receipt (#2390). */
+  mobileRead: (satelliteId: string, resource: 'agent-settings' | 'create-options' | 'dispatcher-settings' | 'helper-routing', id?: string) =>
+    ipcRenderer.invoke(IPC.ANNEX_CLIENT.MOBILE_READ, satelliteId, resource, id),
+  chatAnswer: (satelliteId: string, command: Record<string, unknown>): Promise<unknown> =>
+    ipcRenderer.invoke(IPC.ANNEX_CLIENT.CHAT_ANSWER, satelliteId, command),
+  helperAnswer: (satelliteId: string, requestId: string, answer: 'approve' | 'decline', force?: boolean): Promise<unknown> =>
+    ipcRenderer.invoke(IPC.ANNEX_CLIENT.HELPER_ANSWER, satelliteId, requestId, answer, force),
   chatCommand: (satelliteId: string, command: Record<string, unknown>): Promise<unknown> =>
     ipcRenderer.invoke(IPC.ANNEX_CLIENT.CHAT_COMMAND, satelliteId, command),
   respondPermission: (satelliteId: string, agentId: string, requestId: string, decision: 'allow' | 'deny'): Promise<PermissionResolveOutcome> =>
@@ -159,5 +173,8 @@ export const annexClient = {
     ipcRenderer.on(IPC.ANNEX_CLIENT.SATELLITE_EVENT, listener);
     return () => { ipcRenderer.removeListener(IPC.ANNEX_CLIENT.SATELLITE_EVENT, listener); };
   },
+  hostAvailability: (target: HostAvailabilityTarget): Promise<HostAvailability> => ipcRenderer.invoke(IPC.ANNEX_CLIENT.HOST_AVAILABILITY, target),
+  changeHostAvailability: (target: HostAvailabilityTarget, change: HostAvailabilityChange): Promise<HostAvailabilityResult> => ipcRenderer.invoke(IPC.ANNEX_CLIENT.HOST_AVAILABILITY, target, change),
+
   },
 };

@@ -60,6 +60,8 @@ import {
 } from './orchestration-gate';
 import { setDispatcherAgent, setDispatcherIdLookup, _resetDispatcherGateForTesting } from './dispatcher-gate';
 import { agentRegistry } from '../agent-registry';
+import * as connectionGrants from '../connection-grants-store';
+import * as askFirstModule from './ask-first';
 import { groupProjectRegistry } from '../group-project-registry';
 import type { McpBinding } from './types';
 
@@ -86,6 +88,74 @@ describe('ToolRegistry', () => {
     agentRegistry.untrack('agent-2');
     agentRegistry.untrack('agent-3');
     agentRegistry.untrack('agent.2');
+  });
+
+  describe('MCP05 remote ordinary-agent wake authority', () => {
+    const machine = Array(16).fill('ab').join(':');
+    const targetId = `remote-agent@${machine}`;
+    let disabled: string[];
+    let binding: McpBinding;
+    beforeEach(() => {
+      disabled = [];
+      vi.spyOn(connectionGrants, 'getConnectionDirection').mockImplementation((from, to) => from.agentId === 'agent-1'
+        && !from.machineId && to.agentId === 'remote-agent' && to.machineId === machine
+        ? { from, to, disabledTools: disabled, link: { createdAt: '2026-01-01' }, updatedAt: '2026-01-01' } : undefined);
+      registerToolTemplate('agent', 'wake_agent', { description: 'Wake', inputSchema: { type: 'object', properties: { message: { type: 'string' } } } }, vi.fn(),
+        { grant: [{ actions: ['agent.wake'], target: 'bound' }, { actions: ['agent.message'], target: 'bound', ifArgs: ['message'] }] });
+      bindingManager.bind('agent-1', { targetId, targetKind: 'agent', label: 'Remote' });
+      binding = bindingManager.getBindingsForAgent('agent-1')[0];
+    });
+    afterEach(() => { grantFx.changes.delete('agent-1'); agentRegistry.untrack('agent-1'); });
+    const offered = () => getScopedToolList('agent-1').some(t => t.name.endsWith('__wake_agent'));
+    it('offers and forwards wake for a non-Dispatcher under the real normalized Wake switch and caller grant', async () => {
+      expect(offered()).toBe(true);
+      expect((await callTool('agent-1', buildToolName(binding, 'wake_agent'), { message: 'Task' })).isError).not.toBe(true);
+      expect(forwarded.calls).toHaveLength(1);
+      expect(forwarded.calls[0].slice(0, 5)).toEqual(['agent-1', targetId, 'Remote', 'wake_agent', { message: 'Task' }]);
+      expect((forwarded.calls[0][7] as () => boolean)()).toBe(true);
+      expect(connectionGrants.getConnectionDirection).toHaveBeenCalledWith({ agentId: 'agent-1' }, { agentId: 'remote-agent', machineId: machine });
+    });
+    it('refreshes the list and refuses a stale call when the remote Wake switch is turned off', async () => {
+      expect(offered()).toBe(true);
+      disabled = ['wake_agent'];
+      expect(offered()).toBe(false);
+      expect(refusalReasonOf(await callTool('agent-1', buildToolName(binding, 'wake_agent'), { wakeOn: true }))).toBe('tool_denied');
+      expect(forwarded.calls).toEqual([]);
+    });
+    it('keeps caller Off stronger than the remote switch', async () => {
+      await updateAgentGrantChanges('agent-1', () => ({ changes: [{ action: 'agent.wake', target: { kind: 'connected', wakeOn: true }, mode: 'off' }] }));
+      expect(offered()).toBe(false);
+      expect(refusalReasonOf(await callTool('agent-1', buildToolName(binding, 'wake_agent'), {}))).toBe('no_grant');
+      expect(forwarded.calls).toEqual([]);
+    });
+    it('rechecks original caller/binding and both declared grants at final sender admission', async () => {
+      await callTool('agent-1', buildToolName(binding, 'wake_agent'), { message: 'Task' });
+      const authorize = forwarded.calls[0][7] as () => boolean;
+      expect(authorize()).toBe(true);
+      await updateAgentGrantChanges('agent-1', () => ({ changes: [{ action: 'agent.message', target: { kind: 'connected' }, mode: 'off' }] }));
+      expect(authorize()).toBe(false);
+      await updateAgentGrantChanges('agent-1', () => undefined);
+      expect(authorize()).toBe(true);
+      disabled = ['wake_agent'];
+      expect(authorize()).toBe(false);
+    });
+    it('retires sender admission when the original runtime nonce changes in place', async () => {
+      const original = { projectPath: '/synthetic', orchestrator: 'claude-code' as const, runtime: 'chat' as const, nonce: 'original' };
+      agentRegistry.register('agent-1', original);
+      await callTool('agent-1', buildToolName(binding, 'wake_agent'), {});
+      const authorize = forwarded.calls[0][7] as () => boolean;
+      expect(authorize()).toBe(true);
+      original.nonce = 'replaced';
+      expect(authorize()).toBe(false);
+    });
+    it('places a caller Ask first request without invoking the remote transport', async () => {
+      const asked = vi.spyOn(askFirstModule, 'askFirst').mockResolvedValue({ kind: 'asked', text: 'Waiting for the person.', created: true });
+      await updateAgentGrantChanges('agent-1', () => ({ changes: [{ action: 'agent.wake', target: { kind: 'connected', wakeOn: true }, mode: 'ask' }] }));
+      expect(offered()).toBe(true);
+      expect(refusalReasonOf(await callTool('agent-1', buildToolName(binding, 'wake_agent'), {}))).toBe('ask_first');
+      expect(asked).toHaveBeenCalledOnce();
+      expect(forwarded.calls).toEqual([]);
+    });
   });
 
   describe('shortHash', () => {

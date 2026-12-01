@@ -62,7 +62,7 @@ vi.mock('../../telemetry/agent-signals', async (importOriginal) => ({
 }));
 
 const mockBroadcast = vi.fn();
-vi.mock('../../util/ipc-broadcast', () => ({
+vi.mock('../../util/ipc-broadcast', () => ({ onWindowBroadcast: () => () => {},
   broadcastToAllWindows: (...args: unknown[]) => mockBroadcast(...args),
 }));
 
