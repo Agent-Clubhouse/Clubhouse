@@ -68,8 +68,9 @@ const dispatcherDelivery = vi.hoisted(() => ({
   sleepingDispatcherHint: vi.fn((_senderId: string) => 'Agent is sleeping. send_message wakes it and delivers the message.'),
 }));
 vi.mock('./dispatcher-delivery', () => dispatcherDelivery);
+const remoteWakeAdmission = vi.hoisted(() => ({ capture: vi.fn<() => (() => boolean) | undefined>(() => undefined) }));
 const remoteCaller = vi.hoisted(() => ({ value: undefined as undefined | { name: string; machineName: string; projectName?: string; targetName?: string } }));
-vi.mock('../../annex-agent-calls', async (original) => ({ ...await original<typeof import('../../annex-agent-calls')>(), currentRemoteCaller: () => remoteCaller.value }));
+vi.mock('../../annex-agent-calls', async (original) => ({ ...await original<typeof import('../../annex-agent-calls')>(), currentRemoteCaller: () => remoteCaller.value, captureRemoteCallAdmission: remoteWakeAdmission.capture }));
 
 import { registerAgentTools, writeChunkedBracketedPaste, waitForBufferQuiescence } from './agent-tools';
 import { getScopedToolList, callTool, refusalReasonOf, buildToolName, invalidateToolListCache, runAgentToolForRemoteCaller, _resetForTesting as resetTools } from '../tool-registry';
@@ -957,6 +958,19 @@ describe('AgentTools', () => {
       expect(suffixes('agent-1')).not.toContain('change_provider');
       expect(suffixes('agent-1')).not.toContain('sleep_agent');
       expect(suffixes('agent-1')).not.toContain('wake_agent');
+    });
+
+    it('MCP05 threads only the main-owned recipient admission and throwing authorization callbacks', async () => {
+      let allowed = true;
+      remoteWakeAdmission.capture.mockReturnValueOnce(() => allowed);
+      await callTool('dispatcher-1', agentToolName(toTarget, 'wake_agent'), { message: 'Task', admission: true, authorize: true });
+      const request = lifecycle.wakeWiredAgent.mock.calls[0][0];
+      expect(remoteWakeAdmission.capture).toHaveBeenCalledWith('orch-1', 'wake_agent', expect.objectContaining({ message: 'Task' }));
+      expect(request.admission()).toBe(true);
+      await expect(request.authorize()).resolves.toBeUndefined();
+      allowed = false;
+      expect(request.admission()).toBe(false);
+      await expect(request.authorize()).rejects.toThrow('revoked');
     });
 
     it('wake_agent tags the message like send_message, with reply instructions', async () => {

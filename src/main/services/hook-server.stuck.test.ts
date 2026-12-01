@@ -17,7 +17,7 @@ vi.mock('./agent-registry', () => ({
   resolveOrchestrator: vi.fn(),
 }));
 vi.mock('../orchestrators', () => ({ isHookCapable: vi.fn() }));
-vi.mock('../util/ipc-broadcast', () => ({ broadcastToAllWindows: vi.fn() }));
+vi.mock('../util/ipc-broadcast', () => ({ onWindowBroadcast: () => () => {}, broadcastToAllWindows: vi.fn() }));
 vi.mock('./annex-event-bus', () => ({ emitHookEvent: vi.fn() }));
 
 import { scanForStuckPermissions, stop } from './hook-server';

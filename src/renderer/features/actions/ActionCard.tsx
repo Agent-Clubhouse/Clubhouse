@@ -22,6 +22,7 @@ import { describeRouting } from '../../../shared/helper-routing';
 import { openAgent } from '../agents/helpers/orchestration-hooks';
 import { settingsError, settingsHelp } from '../settings/SettingsLayout';
 import { ownerLabel, useActionNames } from './useActions';
+import { useActionsApi, useActionsHost } from './ActionsSurface';
 
 import { OutcomeDot, outcomeWords, formatWhen } from './ActionOutcome';
 export { OutcomeDot, outcomeWords, formatWhen } from './ActionOutcome';
@@ -34,6 +35,7 @@ export function statusLine(a: ActionView): string {
 }
 
 function RunRow({ run }: { run: ActionRun }) {
+  const host = useActionsHost();
   const { names, agents } = useActionNames();
   const projectOf = (id: string) => agents.find((a) => a.id === id)?.projectId;
   return (
@@ -62,7 +64,7 @@ function RunRow({ run }: { run: ActionRun }) {
                 {s.delivery === 'queued' && (
                   <div>The action fired. The message was queued, not confirmed delivered.</div>
                 )}
-                {s.agentId && project && (
+                {!host && s.agentId && project && (
                   <>
                     {' '}
                     <button type="button" className="text-ctp-accent hover:underline cursor-pointer" onClick={() => openAgent(project, s.agentId!)}>
@@ -80,6 +82,7 @@ function RunRow({ run }: { run: ActionRun }) {
 }
 
 export function ActionCard({ action, onClose, onEdit }: { action: ActionView; onClose: () => void; onEdit: () => void }) {
+  const api = useActionsApi();
   const { names } = useActionNames();
   const [runs, setRuns] = useState<ActionRun[] | null>(null);
   const [error, setError] = useState<string | null>(null);
@@ -90,15 +93,15 @@ export function ActionCard({ action, onClose, onEdit }: { action: ActionView; on
     setRuns(null);
     setError(null);
     const load = () => {
-      window.clubhouse.actions.history(action.id).then((r) => { if (live) { setRuns(r); setError(null); } }).catch((err: unknown) => {
+      api.history(action.id).then((r) => { if (live) { setRuns(r); setError(null); } }).catch((err: unknown) => {
         // telemetry-exempt: shown on the card
         if (live) setError(ipcErrorMessage(err));
       });
     };
     load();
-    const off = window.clubhouse.actions.onChanged(load);
+    const off = api.onChanged(load);
     return () => { live = false; off(); };
-  }, [action.id]);
+  }, [action.id, api]);
 
   /** Resolves true when it worked; the error shows on the card otherwise. */
   const act = async (fn: () => Promise<unknown>): Promise<boolean> => {
@@ -124,7 +127,7 @@ export function ActionCard({ action, onClose, onEdit }: { action: ActionView; on
       footer={(
         <>
           <Button kind="danger" className="mr-auto" onClick={() => setConfirmDelete(true)}>Delete</Button>
-          <Button kind="ghost" onClick={() => { void act(() => window.clubhouse.actions.runNow(action.id)); }}>Run now</Button>
+          <Button kind="ghost" onClick={() => { void act(() => api.runNow(action.id, action)); }}>Run now</Button>
           <Button kind="primary" onClick={onEdit}>Edit</Button>
         </>
       )}
@@ -132,7 +135,7 @@ export function ActionCard({ action, onClose, onEdit }: { action: ActionView; on
       <div className="max-h-[65vh] overflow-y-auto pr-1 text-[13px]">
         <div className="flex items-center gap-3">
           <Toggle checked={action.enabled} aria-label="Action on"
-            onChange={(on) => { void act(() => window.clubhouse.actions.setEnabled(action.id, on)); }} />
+            onChange={(on) => { void act(() => api.setEnabled(action.id, on, action)); }} />
           <span className="text-ctp-text" data-testid="action-card-status">{statusLine(action)}</span>
         </div>
         {action.problem && (
@@ -187,7 +190,7 @@ export function ActionCard({ action, onClose, onEdit }: { action: ActionView; on
         description={`“${action.name}” will stop running. Its history goes too.`}
         confirmLabel="Delete"
         onCancel={() => setConfirmDelete(false)}
-        onConfirm={() => { setConfirmDelete(false); void act(() => window.clubhouse.actions.delete(action.id)).then((ok) => { if (ok) onClose(); }); }}
+        onConfirm={() => { setConfirmDelete(false); void act(() => api.delete(action.id, action)).then((ok) => { if (ok) onClose(); }); }}
       />
     </Modal>
   );

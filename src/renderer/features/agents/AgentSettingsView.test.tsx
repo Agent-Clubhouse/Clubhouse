@@ -11,6 +11,8 @@ import { useToastStore } from '../../stores/toastStore';
 import { useChromeFlagStore } from '../../chrome/chromeFlag';
 import type { Agent } from '../../../shared/types';
 
+vi.mock('./RemoteAgentSettingsView', () => ({ RemoteAgentSettingsView: () => <div data-testid="remote-agent-settings">Remote settings editor</div> }));
+
 // Mock heavy child components
 vi.mock('../../components/SettingsMonacoEditor', () => ({
   SettingsMonacoEditor: ({ value, onChange, readOnly }: any) => (
@@ -111,13 +113,11 @@ function renderSettings(agentOverrides: Partial<Agent> = {}) {
 }
 
 describe('AgentSettingsView', () => {
-  it('blocks remote edits before mounting local settings and links the tracked gap', async () => {
+  it('routes remote edits to the remote editor before mounting local settings', async () => {
     renderSettings({ id: 'remote||sat-1||agent-1', projectId: 'remote||sat-1||proj-1' });
-    expect(screen.getByTestId('remote-settings-unavailable')).toHaveTextContent('No changes have been saved');
-    expect(screen.getByRole('link', { name: 'Track remote settings in #3993' })).toHaveAttribute('href', 'https://github.com/Agent-Clubhouse/Clubhouse/issues/3993');
+    expect(screen.getByTestId('remote-agent-settings')).toHaveTextContent('Remote settings editor');
     expect(screen.queryByRole('combobox')).not.toBeInTheDocument();
     expect(window.clubhouse.agent.getDurableConfig).not.toHaveBeenCalled();
-    fireEvent.click(screen.getByRole('button', { name: 'Close' }));
   });
 
   it('keeps available agents visible and offers deliberate recovery for uncertain storage (#3686)', async () => {
@@ -914,7 +914,7 @@ describe('AgentSettingsView', () => {
       useProjectStore.setState({ projects: [{ id: remoteProject, name: 'far-app', path: '/remote/project' }], activeProjectId: remoteProject });
       const counts = { ...useAgentSettingsPages.getState().counts };
       renderSettings({ projectId: remoteProject });
-      expect(screen.getByTestId('remote-settings-unavailable')).toHaveTextContent('No changes have been saved');
+      expect(screen.getByTestId('remote-agent-settings')).toHaveTextContent('Remote settings editor');
       expect(screen.queryByTestId('agent-settings-page-skills')).not.toBeInTheDocument();
       expect(screen.queryByTestId('skills-section')).not.toBeInTheDocument();
       expect(screen.queryByTestId('mcp-json-section')).not.toBeInTheDocument();

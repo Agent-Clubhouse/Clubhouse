@@ -1155,13 +1155,20 @@ describe('ChromeSidebar', () => {
       expect(useUIStore.getState().explorerTab).toBe('agents');
     });
 
-    it('leaves out what changes a project here for another machine\'s projects, and keeps New for this one\'s', () => {
-      render(<ChromeSidebar />);
-      expect(within(screen.getByTestId(`project-group-${rp}`)).queryByLabelText('New agent in Site')).toBeNull();
-      expect(within(screen.getByTestId('project-group-p3')).getByLabelText('New agent in Site')).toBeTruthy();
-      expect((screen.getByTestId('chrome-new') as HTMLButtonElement).disabled).toBe(false);
-      fireEvent.contextMenu(screen.getByTestId(`project-${rp}`));
-      expect(screen.queryByTestId('project-menu-settings')).toBeNull();
+    it('opens New on the selected project computer while keeping project Settings local', () => {
+      useChromeFlagStore.setState({ enabled: true });
+      try {
+        render(<ChromeSidebar />);
+        fireEvent.click(within(screen.getByTestId(`project-group-${rp}`)).getByLabelText('New agent in Site'));
+        expect(useChromeStore.getState().newAgent).toMatchObject({ kind: 'durable', projectId: rp });
+        expect(useUIStore.getState().activeHostId).toBe('s1');
+        fireEvent.click(within(screen.getByTestId('project-group-p3')).getByLabelText('New agent in Site'));
+        expect(useChromeStore.getState().newAgent).toMatchObject({ kind: 'durable', projectId: 'p3' });
+        expect(useUIStore.getState().activeHostId).toBeNull();
+        expect((screen.getByTestId('chrome-new') as HTMLButtonElement).disabled).toBe(false);
+        fireEvent.contextMenu(screen.getByTestId(`project-${rp}`));
+        expect(screen.queryByTestId('project-menu-settings')).toBeNull();
+      } finally { useChromeFlagStore.setState({ enabled: false }); }
     });
 
     it('narrows to one computer with Show, and back to all', () => {
@@ -1688,8 +1695,10 @@ describe('ChromeSidebar Dispatcher (#2538)', () => {
       return <><ChromeSidebar />{open && <DispatcherView />}</>;
     }
     render(<ApprovalShell />);
+    expect(await screen.findAllByTestId('dispatcher-remote-approval-allow_once')).toHaveLength(1);
     fireEvent.click(await screen.findByTestId('needs-you-row-disp'));
     expect(useUIStore.getState().dispatcherOpen).toBe(true);
+    expect(screen.getAllByTestId('dispatcher-remote-approval-allow_once')).toHaveLength(1);
     expect(useAgentStore.getState().agents.disp.status).toBe('sleeping');
     expect(screen.queryByTestId('dispatcher-remote-approval-allow_once')).toBeInTheDocument();
     expect(screen.queryByTestId('dispatcher-remote-approval-decline')).toBeInTheDocument();

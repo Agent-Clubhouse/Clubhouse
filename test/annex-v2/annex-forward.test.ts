@@ -20,7 +20,8 @@ vi.mock('bonjour-service', () => ({
   },
 }));
 vi.mock('../../src/main/services/log-service', () => ({ appLog: vi.fn() }));
-vi.mock('../../src/main/util/ipc-broadcast', () => ({ broadcastToAllWindows: vi.fn() }));
+vi.mock('../../src/main/util/ipc-broadcast', () => ({
+  onWindowBroadcast: () => () => {}, broadcastToAllWindows: vi.fn() }));
 vi.mock('../../src/main/services/annex-network-channel', () => ({
   connectTo: vi.fn(), closeFor: vi.fn(), closeAll: vi.fn(),
 }));

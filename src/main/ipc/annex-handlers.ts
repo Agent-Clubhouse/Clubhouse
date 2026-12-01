@@ -1,5 +1,8 @@
 import { setRemoteAnnexSettingsHost } from '../services/remote-app-settings-host';
 import type { SettingsCommitPrecondition } from '../services/settings-store';
+import { createGrantRelay } from '../services/remote-grant-relay';
+import { setGrantRequestRelay } from '../services/mobile-grant-requests';
+import { answerFollowerApproval } from '../services/dispatcher-lead-approvals';
 import { BrowserWindow, ipcMain } from 'electron';
 import { settingsChanged } from '../telemetry/feature-events';
 import { IPC } from '../../shared/ipc-channels';
@@ -75,6 +78,15 @@ function assertNetworkSettingsReady(settings: AnnexSettings): void {
 }
 
 export function registerAnnexHandlers(): void {
+  const approvalRelay = createGrantRelay(() => annexClient.getSatellites() ?? [], answerFollowerApproval);
+  setGrantRequestRelay(approvalRelay);
+  let previousRemoteApprovals = JSON.stringify(approvalRelay.list());
+  onDevicesChanged(() => {
+    const next = JSON.stringify(approvalRelay.list());
+    if (next === previousRemoteApprovals) return;
+    previousRemoteApprovals = next;
+    annexServer.broadcastSnapshotRefresh();
+  });
   setAnnexNetworkToolHost({
     applyLoopbackOnly: async (value, assertAuthorized) => {
       const previous = annexSettings.getSettings();

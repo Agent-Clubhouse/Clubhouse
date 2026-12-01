@@ -1,3 +1,4 @@
+import { RemoteAgentSettingsView } from './RemoteAgentSettingsView';
 import { AgentConfigRecoveryNotice } from './AgentConfigRecoveryNotice';
 import { ExecutionPolicyFields } from './ExecutionPolicyFields';
 import { hasExecutionPolicy, type ExecutionPolicy } from '../../../shared/execution-policy';
@@ -163,14 +164,7 @@ function McpConfigRow({
 
 export function AgentSettingsView({ agent }: Props) {
   if (isRemoteAgentId(agent.id) || isRemoteProjectId(agent.projectId)) {
-    return (
-      <div className="p-6 space-y-4" data-testid="remote-settings-unavailable">
-        <h2>Remote agent settings</h2>
-        <p role="status">Settings cannot be edited from this computer yet. No changes have been saved.</p>
-        <a href="https://github.com/Agent-Clubhouse/Clubhouse/issues/3993" target="_blank" rel="noreferrer">Track remote settings in #3993</a>
-        <Button onClick={() => useAgentStore.getState().closeAgentSettings()}>Close</Button>
-      </div>
-    );
+    return <RemoteAgentSettingsView key={agent.id} agent={agent} />;
   }
   return <LocalAgentSettingsView agent={agent} />;
 }

@@ -16,6 +16,7 @@ import { ActionCard, OutcomeDot, formatWhen, outcomeWords } from './ActionCard';
 import { ActionForm } from './ActionForm';
 import { ActionOwnerUsage } from './ActionOwnerUsage';
 import { actionProjectId, ownerLabel, useActionNames, useActionsList, useActionsNav } from './useActions';
+import { RemoteActionsSurface, useActionsApi, useActionsHost } from './ActionsSurface';
 
 type Filter = 'all' | 'you' | 'agents' | 'off' | 'owners';
 
@@ -53,6 +54,7 @@ export const STARTERS: ReadonlyArray<{ label: string; input: Partial<ActionInput
 ];
 
 function ActionRow({ action, onOpen }: { action: ActionView; onOpen: () => void }) {
+  const api = useActionsApi();
   const { names, agents } = useActionNames();
   const [error, setError] = useState<string | null>(null);
   const projectId = actionProjectId(action, (id) => agents.find((a) => a.id === id)?.projectId);
@@ -63,7 +65,7 @@ function ActionRow({ action, onOpen }: { action: ActionView; onOpen: () => void 
       <Toggle className="mt-0.5" checked={action.enabled} aria-label={action.name}
         onChange={(on) => {
           setError(null);
-          window.clubhouse.actions.setEnabled(action.id, on).catch((err: unknown) => {
+          api.setEnabled(action.id, on, action).catch((err: unknown) => {
             // telemetry-exempt: shown on the row; the switch keeps the saved state
             setError(ipcErrorMessage(err));
           });
@@ -93,6 +95,20 @@ function ActionRow({ action, onOpen }: { action: ActionView; onOpen: () => void 
 }
 
 export function ActionsSettingsView() {
+  const [host, setHost] = useState('');
+  const [editing, setEditing] = useState(false);
+  const satellites = useAnnexClientStore(s => s.satellites);
+  const selector = <label>Computer <select aria-label="Actions computer" value={host} disabled={editing} onChange={event => setHost(event.target.value)}>
+    <option value="">This computer</option>
+    {satellites.filter(s => s.fingerprint).map(s => <option key={s.fingerprint} value={s.fingerprint}>{s.alias || s.fingerprint}{s.state !== 'connected' ? ' (offline)' : ''}</option>)}
+  </select></label>;
+  return <>{selector}{host ? <RemoteActionsSurface key={host} host={host} label={satellites.find(s => s.fingerprint === host)?.alias || 'Selected computer'}>
+    <ActionsScreen key={host} onEditorChange={setEditing} />
+  </RemoteActionsSurface> : <ActionsScreen key="local" onEditorChange={setEditing} />}</>;
+}
+
+function ActionsScreen({ onEditorChange }: { onEditorChange(open: boolean): void }) {
+  const host = useActionsHost();
   const tabsId = useId();
   const { actions, error, reload } = useActionsList();
   const satellites = useAnnexClientStore((s) => s.satellites);
@@ -105,20 +121,21 @@ export function ActionsSettingsView() {
   const [filter, setFilter] = useState<Filter>('all');
   const [cardId, setCardId] = useState<string | null>(null);
   const [form, setForm] = useState<{ action?: ActionView; initial?: Partial<ActionInput>; groupProjectId?: string } | null>(null);
+  useEffect(() => { onEditorChange(!!form); return () => onEditorChange(false); }, [form, onEditorChange]);
   const pending = useActionsNav((s) => s.pending);
   const setPending = useActionsNav((s) => s.setPending);
 
   // Another surface asked for a pre-filled form or a card (an agent page, a toast).
   useEffect(() => {
     // Never over a form in progress: what was typed would be lost.
-    if (!pending || !actions || form) return;
+    if (host || !pending || !actions || form) return;
     if (pending.cardId) setCardId(pending.cardId);
     else if (pending.editId) {
       const a = actions.find((x) => x.id === pending.editId);
       if (a) setForm({ action: a });
     } else setForm({ initial: pending.draft ?? {}, groupProjectId: pending.groupProjectId });
     setPending(null);
-  }, [pending, actions, form, setPending]);
+  }, [host, pending, actions, form, setPending]);
 
   const shown = useMemo(() => filterActions(actions ?? [], filter), [actions, filter]);
   const card = cardId ? actions?.find((a) => a.id === cardId) : undefined;
@@ -171,7 +188,7 @@ export function ActionsSettingsView() {
           </div>
         </>
       )}
-      {remoteActions.length > 0 && <section className="mt-5" aria-label="Actions on other computers"><h2 className="text-sm font-medium text-ctp-text">Actions on other computers</h2>
+      {!host && remoteActions.length > 0 && <section className="mt-5" aria-label="Actions on other computers"><h2 className="text-sm font-medium text-ctp-text">Actions on other computers</h2>
         <ul>{remoteActions.map((action) => <li key={`${action.satelliteId}:${action.id}`} className="py-2 border-t border-surface-0 text-xs text-ctp-subtext1">
           <span className="text-ctp-text">{action.name}</span> · {action.groupProjectName} · Runs on {action.machine}{!action.enabled && ' · Off'}
           {typeof action.description === 'string' && <p>{action.description}</p>}

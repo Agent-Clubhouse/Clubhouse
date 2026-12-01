@@ -17,7 +17,7 @@ vi.mock('../../annex-agent-calls', () => ({
   captureControllerPublication: () => ({ epoch: { sender: 'a', receiver: 'b' }, current: () => fixture.current }),
   forwardPreparedAgentCall: fixture.forward, remoteMachineOf: () => undefined,
 }));
-vi.mock('../../../util/ipc-broadcast', () => ({ broadcastToAllWindows: vi.fn() }));
+vi.mock('../../../util/ipc-broadcast', () => ({ onWindowBroadcast: () => () => {}, broadcastToAllWindows: vi.fn() }));
 import { _resetForTesting, callTool, registerGlobalTool } from '../tool-registry';
 import { setHandoffGrantTargetResolver } from '../arg-targets';
 import { setMcpCaller } from '../mcp-call-gate';

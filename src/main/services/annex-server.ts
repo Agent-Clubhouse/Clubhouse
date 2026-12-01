@@ -1,3 +1,4 @@
+import { onWindowBroadcast } from '../util/ipc-broadcast';
 import { annexMarketplace } from './annex-marketplace-host';
 import { MarketplaceRefusal } from './annex-marketplace';
 import type { RemoteMarketplaceIntent } from '../../shared/annex-marketplace';
@@ -6,6 +7,8 @@ import { REMOTE_APP_SETTING_DEFINITIONS } from '../../shared/remote-app-settings
 import { readRemoteAppSettings, patchRemoteAppSettings, remoteAppSettingsFence, RemoteAppSettingsError } from './remote-app-settings';
 import { terminalPromptState } from './terminal-prompt-state';
 import { SNAPSHOT_VERSIONS, negotiateSnapshotVersion, snapshotVersionsFromQuery, type SnapshotVersions } from '../../shared/annex-snapshot-protocol';
+import { AnnexActionsError } from './annex-actions';
+import { HumanPairingLifetimes } from './annex-human-pairing';
 import { ANNEX_CLIENT_HEADER, ANNEX_SERVER_HEADER, parseAnnexClientHeader, parseAnnexClientInfo, serializeAnnexClientHeader, type AnnexClientInfo } from '../../shared/annex-client-info';
 import { localAnnexClientInfo } from './annex-client-info';
 import { annexLinkId, annexTransport, observeInboundEventSocket, type AnnexLiveLink } from './annex-link-status';
@@ -80,7 +83,7 @@ import { MOBILE_SLASH_COMMANDS_MAX, latestSlashCommands, remoteChatEvent } from 
 import { buildMobileHelperRequests, runHelperCommand } from './mobile-helper-requests';
 import { onStartRequestsChanged } from './helper-start-requests';
 import {
-  GRANT_REQUEST_OPENED_EVENT, GRANT_REQUEST_RESOLVED_EVENT, buildMobileGrantRequests, grantOpenedPayload, grantRowVisibleTo, grantSnapshotForPeer, runGrantCommand, toMobileGrantRequest,
+  GRANT_REQUEST_OPENED_EVENT, GRANT_REQUEST_RESOLVED_EVENT, buildMobileGrantRequests, grantOpenedPayload, grantSnapshotForPeer, runGrantCommand, toMobileGrantRequest,
   type GrantRequestPlaces,
 } from './mobile-grant-requests';
 import { onGrantRequestsChanged } from './grant-requests';
@@ -113,7 +116,7 @@ import { buildPairingUrl, pairingHosts } from './annex-pairing-url';
 import * as annexIdentity from './annex-identity';
 import * as annexPeers from './annex-peers';
 import { authorize, authorizeControlLink, isRefusal, reauthorize, refuse, stillAuthorized, type AnnexAuthRefusal, type AnnexAuthResult, type AnnexAuthorizerDeps, type AnnexCaller, type AnnexPrincipal } from './annex-authorizer';
-import { devicesChanged } from './annex-device-signal';
+import { devicesChanged, onDevicePresenceChanged } from './annex-device-signal';
 import * as projectStore from './project-store';
 import * as agentConfig from './agent-config';
 import { deleteAgent, isAgentDeleteMode } from './agent-delete';
@@ -239,6 +242,11 @@ const mobileSessionPeers = new Map<string, AnnexPeer>();
 function findPairedPeer(fingerprint: string): AnnexPeer | undefined {
   return mobileSessionPeers.get(fingerprint) ?? annexPeers.getPeer(fingerprint);
 }
+const humanPairings = new HumanPairingLifetimes((fingerprint) => {
+  const peer = findPairedPeer(fingerprint);
+  return peer ? { peer, session: mobileSessionPeers.has(fingerprint) } : undefined;
+}, annexPeers.trustOf);
+onDevicePresenceChanged(() => humanPairings.observe());
 const mobileStartingAgents = new Map<string, { cancelled: boolean }>();
 function finishMobileStart(agentId: string, start: { cancelled: boolean }): void {
   if (mobileStartingAgents.get(agentId) === start) mobileStartingAgents.delete(agentId);
@@ -372,7 +380,11 @@ function releaseMtlsLockIfLastClient(hasMtlsClient: boolean): boolean {
 }
 
 /** Unsubscribe all event bus listeners to prevent accumulation on restart cycles. */
+let unsubNotices: (() => void) | undefined;
+
 function unsubscribeEventBus(): void {
+  unsubNotices?.();
+  unsubNotices = undefined;
   unsubAppUpdate?.();
   unsubAppUpdate = null;
   unsubPtyData?.();
@@ -1762,11 +1774,9 @@ function snapshotGrantRows(payload: BuiltSnapshot['payload']): MobileGrantReques
   return (payload.grantRequests as MobileGrantRequest[] | undefined) ?? [];
 }
 
-/** Desktop members get their own projection; phones retain their existing self-device filtering. */
-function grantViewerOf(built: BuiltSnapshot, ws: WebSocket): string | undefined {
-  const fingerprint = wsPeerFingerprints.get(ws)?.toLowerCase();
-  return fingerprint && (isDesktopNetworkMember(fingerprint)
-    || snapshotGrantRows(built.payload).some((row) => !grantRowVisibleTo(row, fingerprint))) ? fingerprint : undefined;
+/** Every authenticated paired socket gets its own approval projection, including phone relays. */
+function grantViewerOf(_built: BuiltSnapshot, ws: WebSocket): string | undefined {
+  return wsPeerFingerprints.get(ws)?.toLowerCase();
 }
 
 /** Most frames held for one socket: as many as the replay buffer keeps. */
@@ -3177,6 +3187,7 @@ async function handleTlsPair(req: http.IncomingMessage, res: http.ServerResponse
     closePeerSockets(fingerprint, PEER_REVOKED_CLOSE_CODE, 'peer_not_paired', true);
     networkChannel.closeFor(fingerprint);
   }
+  humanPairings.renew(fingerprint);
   if (sessionOnly) { mobileSessionPeers.set(fingerprint, pairedPeer); devicesChanged(); }
   else {
     mobileSessionPeers.delete(fingerprint);
@@ -3406,6 +3417,38 @@ async function handleGroupProjectBulletinProtectionRoute(ctx: AnnexRouteContext,
     }
     sendJson(ctx.res, 200, { ok: true });
   });
+}
+
+/** Dedicated human Actions surface, independent of cross-host Action targets and the mobile command allowlist. */
+async function handleHumanActionsRoute(ctx: AnnexRouteContext, match: RegExpMatchArray): Promise<void> {
+  ctx.res.setHeader('Cache-Control', 'no-store');
+  if (ctx.requireMtls()) { ctx.req.resume(); return; }
+  const principal = ctx.principal, server = tlsServer, generation = serverGeneration;
+  const pairing = humanPairings.capture(principal.fingerprint);
+  const owner = JSON.stringify([principal.fingerprint, principal.pin, principal.role, pairing.key, generation]);
+  const current = () => {
+    if (!server || server !== tlsServer || generation !== serverGeneration || !pairing.current() || !stillAuthorized(principal, authorizerDeps)) throw new AnnexActionsError('action_authorization_revoked');
+  };
+  try {
+    current();
+    const { annexActions } = await import('./annex-actions-host');
+    let result: unknown;
+    if (ctx.method === 'POST') {
+      let raw: unknown;
+      try { raw = JSON.parse((await readCappedBody(ctx.req, 512 * 1024)).toString('utf8')); }
+      catch (err) { sendJson(ctx.res, isBodyTooLarge(err) ? 413 : 400, { error: 'invalid_action_intent' }); return; }
+      current(); result = await annexActions.submit(owner, raw, current);
+    } else if (ctx.url === '/api/v1/actions/admission') result = annexActions.admission(owner, current);
+    else if (ctx.url.startsWith('/api/v1/actions/history/')) result = annexActions.history(decodeURIComponent(match[1]), current);
+    else if (match[1]) result = annexActions.status(owner, decodeURIComponent(match[1]), current);
+    else result = await annexActions.catalog(current);
+    current();
+    if (Buffer.byteLength(JSON.stringify(result)) > 3 * 1024 * 1024) throw new AnnexActionsError('actions_response_too_large');
+    sendJson(ctx.res, 200, result);
+  } catch (err) {
+    const code = err instanceof AnnexActionsError ? err.code : 'actions_unavailable';
+    sendJson(ctx.res, code === 'action_authorization_revoked' ? 403 : code === 'action_outcome_unknown' ? 404 : code === 'action_intent_conflict' ? 409 : 400, { error: code });
+  }
 }
 
 /** Marketplace operations are accepted once under the original paired human-surface authority.
@@ -5069,7 +5112,7 @@ async function handleMobileHelperRoutingRoute(ctx: AnnexRouteContext): Promise<v
 function grantRequestPlaces(projects: ReadonlyArray<{ id: string; path: string }>): GrantRequestPlaces {
   const state = getDispatcherState();
   const shown = (state.enabled || state.running) && !!state.chatAgentId;
-  return { projects, dispatcher: shown ? {
+  return { projects, app: { projectId: '__app__', agentId: '__app__' }, dispatcher: shown ? {
     projectId: DISPATCHER_PROJECT_ID, paths: [getDispatcherPath(), getDispatcherChatPath()], agentId: state.chatAgentId!,
     askingIds: [state.agentId, state.chatAgentId].filter((id): id is string => !!id),
   } : null };
@@ -5543,6 +5586,11 @@ const ANNEX_HTTP_ROUTE_TABLE: AnnexHttpRoute[] = [
   { method: 'GET', pattern: /^\/api\/v1\/mobile\/agents\/([^/]+)\/settings$/, handler: handleMobileAgentSettingsRoute },
   { method: 'GET', pattern: /^\/api\/v1\/mobile\/helper-routing(\?.*)?$/, handler: handleMobileHelperRoutingRoute },
   { method: 'GET', pattern: /^\/api\/v1\/mobile\/dispatcher\/settings$/, handler: handleMobileDispatcherSettingsRoute },
+  { method: 'GET', pattern: /^\/api\/v1\/actions\/catalog$/, handler: handleHumanActionsRoute },
+  { method: 'GET', pattern: /^\/api\/v1\/actions\/admission$/, handler: handleHumanActionsRoute },
+  { method: 'GET', pattern: /^\/api\/v1\/actions\/history\/([^/?]+)$/, handler: handleHumanActionsRoute },
+  { method: 'GET', pattern: /^\/api\/v1\/actions\/operations\/([^/?]+)$/, handler: handleHumanActionsRoute },
+  { method: 'POST', pattern: /^\/api\/v1\/actions\/operations$/, handler: handleHumanActionsRoute },
   { method: 'GET', pattern: /^\/api\/v1\/marketplace\/catalog$/, handler: handleMarketplaceRoute },
   { method: 'GET', pattern: /^\/api\/v1\/marketplace\/operations\/([^/?#]+)$/, handler: handleMarketplaceRoute },
   { method: 'POST', pattern: /^\/api\/v1\/marketplace\/operations$/, handler: handleMarketplaceRoute },
@@ -6789,6 +6837,14 @@ function startServer(strict = false): Promise<void> {
   // Subscribe to event bus (clean up any stale listeners first)
   unsubscribeEventBus();
   annexEventBus.setActive(true);
+  // The same notices reach every connected peer, including phones. No approval
+  // is answered here; this is presentation only.
+  unsubNotices = onWindowBroadcast((channel, args) => {
+    if (![IPC.APP.AGENT_ATTENTION, IPC.AGENT.AGENT_WAKE_FAILED,
+      IPC.AGENT.AGENT_SLEEP_REASON, IPC.CHAT.RUNTIME_NOTICE,
+      IPC.ACTIONS.NOTICE].some((allowed) => allowed === channel)) return;
+    broadcastAndBuffer('host:notice', { channel, args, ...thisMachine(), nextAction: channel === IPC.ACTIONS.NOTICE ? 'Open Actions to review the run.' : 'Open the agent to review and respond.' });
+  });
 
   unsubPtyData = annexEventBus.onPtyData((agentId, data, outputSeq) => {
     // A controller's shell is private: only it reads the output, and replay keeps none (#2476).
@@ -7459,6 +7515,10 @@ function snapshotStateChangedSince(seq: number, updateStateBefore: string): bool
  * on its own: a follow-up needs a real change during the build.
  */
 export function broadcastSnapshotRefresh(): void {
+  // An explicit refresh covers the state a raced build scheduled for later.
+  // Leaving that timer armed can request a redundant build during these reads.
+  if (refreshFollowUp) clearTimeout(refreshFollowUp);
+  refreshFollowUp = null;
   if (snapshotBlock && Date.now() < snapshotBlock.until) {
     // A failure's retry covers any change. A snapshot too large might fit now, so look, but not often.
     if (snapshotBlock.kind === 'failed') return;
@@ -7553,7 +7613,10 @@ function startSnapshotBuild(): void {
       refreshAgain = false;
       broadcastSnapshotRefresh();
     } else if (raced) {
-      refreshFollowUp = setTimeout(broadcastSnapshotRefresh, RACED_REFRESH_DELAY_MS);
+      refreshFollowUp = setTimeout(() => {
+        refreshFollowUp = null;
+        broadcastSnapshotRefresh();
+      }, RACED_REFRESH_DELAY_MS);
       refreshFollowUp.unref?.();
     }
   });
