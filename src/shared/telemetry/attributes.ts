@@ -997,6 +997,7 @@ export const ATTR = {
     'PATCH /api/v1/app/settings',
     'GET /api/v1/app/availability',
     'PATCH /api/v1/app/availability',
+    'GET /api/v1/app/startup',
     'POST /api/v1/mobile/agents/:id/attachments',
     'GET /api/v1/actions/catalog',
     'GET /api/v1/helper-settings',

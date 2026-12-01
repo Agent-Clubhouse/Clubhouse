@@ -470,6 +470,7 @@ import { ANNEX_FRAME_MAX_BYTES, MOBILE_WS_FRAME_MAX_BYTES, SNAPSHOT_FRAME_MAX_BY
 import Bonjour from 'bonjour-service';
 import { getAgentRuntime, registerChatRuntime, clearChatRuntimes, publishChatEvent } from './agent-runtime';
 import { HostAvailabilityService } from './host-availability';
+import { recordStartupChoice, markStartupReady } from './startup-status';
 
 /** Throwaway TLS credentials for the suite's server and clients (loopback only). */
 let testCredentials: { cert: string; key: string } | null = null;
@@ -2091,6 +2092,21 @@ describe('annex-server', () => {
       expect((await request(port, 'PATCH', route, { ...input, path: '/other/app' })).status).toBe(400);
       expect((await request(port, 'PATCH', route, { ...input, expectedRevision: '0'.repeat(64) })).status).toBe(409);
       expect(effect).not.toHaveBeenCalled();
+    });
+  });
+
+  describe('startup status on the normal authenticated listener', () => {
+    it('returns only bounded read-only startup state and refuses an unpaired identity', async () => {
+      const { port } = await startAndPair();
+      recordStartupChoice(true); markStartupReady();
+      try {
+        const result = await request(port, 'GET', '/api/v1/app/startup');
+        expect(result.status).toBe(200);
+        expect(JSON.parse(result.body)).toEqual({ version: 1, generation: expect.any(String), phase: 'ready', safeMode: true, decisionRequired: false });
+        expect(result.body).not.toMatch(/certificate|pin|plugin|agent|project|path/);
+        vi.mocked(annexTls.extractPeerFingerprint).mockReturnValue(undefined);
+        expect((await request(port, 'GET', '/api/v1/app/startup')).status).toBe(401);
+      } finally { recordStartupChoice(false); }
     });
   });
 
@@ -11634,6 +11650,16 @@ describe('annex-server', () => {
       release(); await done; const result = pending ? await pending : undefined;
       expect(effect).toHaveBeenCalledTimes(mode === 'unchanged' ? 1 : 0);
       if (mode === 'unchanged') expect(result).toMatchObject({ status: 200, body: { outcome: 'applied' } });
+    });
+
+    it('startup status keeps the normal reverse read route authenticated and bounded', async () => {
+      await startAndPair(); const link = targetLink();
+      recordStartupChoice(true); markStartupReady();
+      try {
+        const answer = await link.ask('GET', '/api/v1/app/startup');
+        expect(answer.status).toBe(200); expect(answer.headers?.['cache-control']).toBe('no-store');
+        expect(answer.body).toEqual({ version: 1, generation: expect.any(String), phase: 'ready', decisionRequired: false, safeMode: true });
+      } finally { recordStartupChoice(false); }
     });
 
     it('#4004 settles reverse route and body failures with the same safe structured 500', async () => {

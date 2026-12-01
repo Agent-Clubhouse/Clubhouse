@@ -578,4 +578,20 @@ export function registerAnnexClientHandlers(): void {
     } finally { event.sender.off('destroyed', retired); }
   });
 
+  ipcMain.handle(IPC.ANNEX_CLIENT.STARTUP_STATUS, async (event, fingerprint: unknown) => {
+    if (typeof fingerprint !== 'string' || !fingerprint || fingerprint.length > 256) throw new Error('invalid_startup_target');
+    const frame = event.senderFrame, controller = new AbortController();
+    const current = () => {
+      if (controller.signal.aborted || !BrowserWindow.fromWebContents(event.sender) || !frame || frame !== event.sender.mainFrame) throw new Error('startup_human_window_required');
+    };
+    current();
+    const retired = () => controller.abort();
+    event.sender.once('destroyed', retired);
+    try {
+      const { probeStartupStatus } = await import('../services/annex-startup-probe');
+      current();
+      const result = await probeStartupStatus(fingerprint, current, controller.signal);
+      current(); return result;
+    } finally { event.sender.off('destroyed', retired); }
+  });
 }
