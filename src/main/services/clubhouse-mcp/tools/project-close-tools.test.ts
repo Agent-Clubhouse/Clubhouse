@@ -4,7 +4,7 @@ import * as path from 'node:path';
 import { execFileSync } from 'node:child_process';
 const tmp = vi.hoisted(() => {
   const fs = require('node:fs');
-  const root = fs.mkdtempSync(require('node:path').join(require('node:os').tmpdir(), 'close-project-'));
+  const root = fs.realpathSync.native(fs.mkdtempSync(require('node:path').join(require('node:os').tmpdir(), 'close-project-')));
   return { root, base: require('node:path').join(root, 'home') };
 });
 const state = vi.hoisted(() => ({ approved: false, agents: [] as { id: string; name: string; worktreePath?: string }[], running: new Map(), tools: new Map<string, { handler: (id: string, args: Record<string, unknown>) => Promise<any>; options: any }>(), describe: undefined as undefined | ((args: Record<string, unknown>) => Promise<string>) }));
@@ -25,7 +25,7 @@ async function fixture(gitRepo = false) {
   const dir = path.join(tmp.root, `project-${++count}`); fs.mkdirSync(path.join(dir, '.clubhouse'), { recursive: true });
   state.agents = [{ id: 'sleeping', name: 'Sleeping' }];
   fs.writeFileSync(path.join(dir, '.clubhouse', 'agents.json'), JSON.stringify(state.agents));
-  if (gitRepo) { const git = (...args: string[]) => execFileSync('git', ['-C', dir, ...args], { stdio: 'ignore' }); git('init'); git('add', '.'); git('-c', 'user.name=Test', '-c', 'user.email=test@example.invalid', 'commit', '-m', 'fixture'); }
+  if (gitRepo) { const git = (...args: string[]) => execFileSync('git', ['-C', dir, ...args], { stdio: 'ignore' }); git('init'); git('config', 'core.autocrlf', 'false'); git('add', '.'); git('-c', 'user.name=Test', '-c', 'user.email=test@example.invalid', 'commit', '-m', 'fixture'); }
   state.agents = [{ id: 'sleeping', name: 'Sleeping' }];
   return store.add(dir);
 }
@@ -69,7 +69,7 @@ it('reports unpushed commits and dirty files; force needs reviewed human approva
   const treeBefore = snapshot(tree);
   fs.writeFileSync(path.join(project.path, 'dirty'), 'work');
   const before = snapshot(project.path); const preview = await previewCloseProject(project.id);
-  expect(preview.worktrees.some(w => w.path === tree)).toBe(true);
+  expect(preview.worktrees.some(w => path.resolve(w.path) === path.resolve(tree))).toBe(true);
   expect(preview.worktrees[0].hasRemote).toBe(false); expect(preview.worktrees[0].unpushedCommits).toContain('fixture');
   expect(preview.worktrees[0].uncommittedFiles).toContain('dirty');
   expect(await state.describe!({ projectId: project.id, force: true })).toContain('WARNING');
