@@ -1,3 +1,4 @@
+import { remoteCommand } from '../../services/remote-commands';
 /**
  * Start new chat (#3043, once Clear chat): the Dispatcher's ⋯ menu starts its
  * conversation over, after a confirm. The menu has nowhere to draw the confirm,
@@ -69,11 +70,11 @@ export function ClearChatHost() {
   return <ClearChatDialog name={name} busy={busy} onConfirm={() => void confirm()} onCancel={close} />;
 }
 
-const useStartFreshRequest = create<{ name: string | null }>(() => ({ name: null }));
+const useStartFreshRequest = create<{ name: string | null; satelliteId?: string }>(() => ({ name: null }));
 
 /** Ask to start the Dispatcher fresh: the host shows the choice. */
-export function requestStartFresh(name: string): void {
-  useStartFreshRequest.setState({ name });
+export function requestStartFresh(name: string, satelliteId?: string): void {
+  useStartFreshRequest.setState({ name, satelliteId });
 }
 
 export function StartFreshDialog({ name, busy, onConfirm, onCancel }: {
@@ -111,13 +112,15 @@ export function StartFreshDialog({ name, busy, onConfirm, onCancel }: {
 
 export function StartFreshHost() {
   const name = useStartFreshRequest((s) => s.name);
+  const satelliteId = useStartFreshRequest((s) => s.satelliteId);
   const [busy, setBusy] = useState(false);
   if (!name) return null;
   const close = () => useStartFreshRequest.setState({ name: null });
   const confirm = async (scope: StartFreshScope) => {
     setBusy(true);
     try {
-      await window.clubhouse.dispatcher.startFresh(scope);
+      if (satelliteId) await remoteCommand(satelliteId, { type: 'dispatcher.restart', scope });
+      else await window.clubhouse.dispatcher.startFresh(scope);
       close();
     } catch (err) {
       // telemetry-exempt: shown to the person, who can try again
