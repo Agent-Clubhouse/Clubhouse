@@ -34,10 +34,10 @@ export function CheckpointControls({ host, target, generation, connected, onChan
 }) {
   const key = JSON.stringify([host, target.projectId, target.agentId]);
   const lifetime = JSON.stringify([key, generation, connected]);
-  const owner = useRef({ lifetime, token: Symbol() });
-  if (owner.current.lifetime !== lifetime) owner.current = { lifetime, token: Symbol() };
+  const owner = useRef({ lifetime, token: Symbol(), active: true });
+  if (owner.current.lifetime !== lifetime) { owner.current.active = false; owner.current = { lifetime, token: Symbol(), active: true }; }
   const token = owner.current.token;
-  const live = (candidate: symbol) => owner.current.token === candidate;
+  const live = (candidate: symbol) => owner.current.active && owner.current.token === candidate;
   const [read, setRead] = useState<{ token: symbol; value: CheckpointView }>();
   const [busy, setBusy] = useState(false);
   const lock = useRef(false);
@@ -54,6 +54,7 @@ export function CheckpointControls({ host, target, generation, connected, onChan
   const activeConfirmation = confirmation?.token === token ? confirmation : undefined;
 
   const readState = async (candidate = token) => {
+    if (!live(candidate)) return;
     const epoch = ++readEpoch.current;
     try {
       const value = await api.read(host, target);
@@ -65,11 +66,13 @@ export function CheckpointControls({ host, target, generation, connected, onChan
     }
   };
   useEffect(() => {
+    const context = owner.current.active ? owner.current : { lifetime, token: Symbol(), active: true };
+    owner.current = context;
     setRead(undefined); setBusy(false); lock.current = false; setError(undefined); setMessage(undefined); setConfirmation(undefined);
-    if (connected) void readState(token);
+    if (connected) void readState(context.token);
     return () => {
-      if (waiting.current?.token === token) { waiting.current.cancel(); waiting.current = undefined; }
-      if (live(token)) owner.current = { lifetime, token: Symbol() };
+      if (waiting.current?.token === context.token) { waiting.current.cancel(); waiting.current = undefined; }
+      context.active = false;
     };
   }, [lifetime]);
 

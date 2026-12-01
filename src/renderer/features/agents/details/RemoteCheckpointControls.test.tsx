@@ -1,3 +1,4 @@
+import { StrictMode } from 'react';
 import { act, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { beforeEach, expect, it, vi } from 'vitest';
 import { CheckpointControls, clearCheckpointIntentsForTesting, type CheckpointPort } from './RemoteCheckpointControls';
@@ -37,6 +38,20 @@ it('reviews once, confirms the host shared-turn summary, and submits once before
   expect(api.submit).toHaveBeenCalledTimes(1);
   await waitFor(() => expect(api.read).toHaveBeenCalledTimes(2));
   await waitFor(() => expect(changed).toHaveBeenCalledOnce());
+});
+
+it('loads usable controls after StrictMode replay and ignores the retired initial read', async () => {
+  let finish!: (value: CheckpointView) => void;
+  vi.mocked(api.read).mockImplementationOnce(() => new Promise((resolve) => { finish = resolve; }));
+  render(<StrictMode><CheckpointControls {...props()} /></StrictMode>);
+  await waitFor(() => expect(screen.getByRole('button', { name: 'Revert last turn…' })).toBeEnabled());
+  expect(api.read).toHaveBeenCalledTimes(2);
+  await act(async () => finish({ ...view, canRevert: false, canUndo: false }));
+  expect(screen.getByRole('button', { name: 'Revert last turn…' })).toBeEnabled();
+  await begin(); await confirm();
+  expect(await screen.findByText('Reverted 2 files on the host.')).toBeInTheDocument();
+  expect(api.review).toHaveBeenCalledOnce();
+  expect(api.submit).toHaveBeenCalledOnce();
 });
 
 it('keeps Undo as one human click with a review and confirmed host result', async () => {
