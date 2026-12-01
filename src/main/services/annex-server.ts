@@ -74,7 +74,7 @@ import { MOBILE_SLASH_COMMANDS_MAX, latestSlashCommands, remoteChatEvent } from 
 import { buildMobileHelperRequests, runHelperCommand } from './mobile-helper-requests';
 import { onStartRequestsChanged } from './helper-start-requests';
 import {
-  GRANT_REQUEST_OPENED_EVENT, GRANT_REQUEST_RESOLVED_EVENT, buildMobileGrantRequests, grantOpenedPayload, grantRowVisibleTo, grantSnapshotForPeer, runGrantCommand, toMobileGrantRequest,
+  GRANT_REQUEST_OPENED_EVENT, GRANT_REQUEST_RESOLVED_EVENT, buildMobileGrantRequests, grantOpenedPayload, grantSnapshotForPeer, runGrantCommand, toMobileGrantRequest,
   type GrantRequestPlaces,
 } from './mobile-grant-requests';
 import { onGrantRequestsChanged } from './grant-requests';
@@ -1756,11 +1756,9 @@ function snapshotGrantRows(payload: BuiltSnapshot['payload']): MobileGrantReques
   return (payload.grantRequests as MobileGrantRequest[] | undefined) ?? [];
 }
 
-/** Desktop members get their own projection; phones retain their existing self-device filtering. */
-function grantViewerOf(built: BuiltSnapshot, ws: WebSocket): string | undefined {
-  const fingerprint = wsPeerFingerprints.get(ws)?.toLowerCase();
-  return fingerprint && (isDesktopNetworkMember(fingerprint)
-    || snapshotGrantRows(built.payload).some((row) => !grantRowVisibleTo(row, fingerprint))) ? fingerprint : undefined;
+/** Every authenticated paired socket gets its own approval projection, including phone relays. */
+function grantViewerOf(_built: BuiltSnapshot, ws: WebSocket): string | undefined {
+  return wsPeerFingerprints.get(ws)?.toLowerCase();
 }
 
 /** Most frames held for one socket: as many as the replay buffer keeps. */
