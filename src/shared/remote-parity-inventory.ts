@@ -222,6 +222,9 @@ export const REMOTE_PARITY_INVENTORY: Readonly<Record<string, ParityEntry>> = {
   "agent:resolve-pending-permission": legacy,
   "agent:permission-pending": legacy,
   "agent:permission-settled": legacy,
+  "agent:list-recovered-patches": { kind: 'host-only', reason: 'Local host-human recovery after the original requester or agent is gone; listing never rebinds remote artifact ownership.' },
+  "agent:read-recovered-patch": { kind: 'host-only', reason: 'Original local main-frame human reads retained app-data bytes within TTL; opaque ID alone grants no remote recovery access.' },
+  "agent:save-recovered-patch": { kind: 'host-only', reason: 'Explicit native Save on the original focused local main window using host-resolved retained bytes and a locally chosen destination.' },
   // CHAT
   "chat:event": legacy,
   "chat:read-transcript": legacy,
