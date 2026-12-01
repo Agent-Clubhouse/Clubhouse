@@ -4649,7 +4649,10 @@ async function handleMobileCapabilitiesRoute(ctx: AnnexRouteContext): Promise<vo
     controlAvailable: !!ctx.mobilePrincipal, commands: MOBILE_COMMAND_TYPES,
     appSettings: { version: 1, path: '/api/v1/app/settings', writes: ['richChatContent'] },
     commandReceipts: { version: 1, submitPath: '/api/v1/mobile/commands?receiptVersion=1', path: '/api/v1/mobile/command-receipt?epoch={epoch}&commandId={commandId}', pendingStatus: 202 },
-    pairing: { sessionRevokePath: '/api/v1/mobile/pairing' },
+    pairing: { sessionRevokePath: '/api/v1/mobile/pairing',
+      selfRevoke: { version: 1, reviewPath: '/api/v1/mobile/pairing', method: 'DELETE', reviewTtlMs: 60_000 },
+      recovery: { version: 1, path: '/api/v1/annex/pairing/recovery', method: 'POST', actions: ['show-code', 'allow-pairing'] },
+    },
     richContent: { version: 1, enabled: isGraduatedFeatureOn(RICH_CHAT_CONTENT_FLAG), maximumBytes: 8 * 1024 * 1024 },
     // Where a chat link points, and a folder's listing (#3208). Behind richContent.enabled like /content.
     chatLinks: { version: 1, path: '/api/v1/mobile/agents/{agentId}/link?href={href}', maxEntries: MOBILE_LINK_MAX_ENTRIES },
@@ -4733,32 +4736,51 @@ function phoneRoutes(): { routes?: { hosts: string[]; port: number } } {
 
 const selfPairingReviews = new SelfPairingReviews();
 
+async function handleMobilePairingReviewRoute(ctx: AnnexRouteContext): Promise<void> {
+  ctx.res.setHeader('Cache-Control', 'no-store');
+  if (ctx.requireMtls()) return;
+  const peer = findPairedPeer(ctx.principal.fingerprint);
+  if (!peer || controllerSurface(peer) !== 'mobile') { sendJson(ctx.res, 403, { error: 'phone_pairing_required' }); return; }
+  const current = pairingRequestFence(ctx), pairing = humanPairings.capture(ctx.principal.fingerprint);
+  const mode = mobileSessionPeers.has(peer.fingerprint) ? 'session' : 'persistent';
+  try {
+    current();
+    if (mode === 'persistent') annexPeers.assertSavedPairingCurrent({ ...annexPeers.trustOf(peer), kind: peer.kind });
+    if (!pairing.key) throw new Error('pairing_changed');
+    const review = selfPairingReviews.issue(pairing.key + ':' + serverGeneration, current);
+    current();
+    sendJson(ctx.res, 200, { version: 1, pairingMode: mode, review, expiresInMs: 60_000 });
+  } catch { sendJson(ctx.res, 409, { error: 'pairing_review_unavailable' }); }
+}
+
 async function handleMobilePairingDeleteRoute(ctx: AnnexRouteContext): Promise<void> {
   ctx.res.setHeader('Cache-Control', 'no-store');
   if (ctx.requireMtls()) return;
   const fingerprint = ctx.principal.fingerprint, peer = findPairedPeer(fingerprint);
   if (!peer || controllerSurface(peer) !== 'mobile') { sendJson(ctx.res, 403, { error: 'phone_pairing_required' }); return; }
   const current = pairingRequestFence(ctx), session = mobileSessionPeers.get(fingerprint);
-  // New persistent removal requires a fresh, one-use original-pairing review.
-  // Its GET issuer is pending shared-route allocation; until then fail closed.
-  if (!session) {
-    const pairing = humanPairings.capture(fingerprint);
-    let raw: unknown;
-    try { raw = JSON.parse((await readCappedBody(ctx.req, 1024)).toString('utf8')); current(); }
-    catch { sendJson(ctx.res, 409, { error: 'pairing_review_required' }); return; }
-    const value = raw as Record<string, unknown> | null;
-    if (!value || Array.isArray(value) || Object.keys(value).some(key => key !== 'version' && key !== 'review')
-      || value.version !== 1 || !pairing.key || !pairing.current()
-      || !selfPairingReviews.consume(value.review, pairing.key + ':' + serverGeneration, current)) {
-      sendJson(ctx.res, 409, { error: 'pairing_review_required' }); return;
-    }
-  }
+  const pairing = humanPairings.capture(fingerprint), reviewOwner = pairing.key + ':' + serverGeneration;
+  // Copy original trust BEFORE reading even an empty/delayed body. Legacy has
+  // no durable intent ID: every new request captures a new original witness.
   const expected = { ...annexPeers.trustOf(peer), kind: peer.kind };
   const original: SelfPairingWitness = session ? { mode: 'session', current: () => {
     current(); if (mobileSessionPeers.get(fingerprint) !== session) throw new Error('pairing_changed');
   } } : { mode: 'persistent', member: peer.role === 'member', current: () => {
     current(); annexPeers.assertSavedPairingCurrent(expected);
   } };
+  let bytes: Buffer;
+  try { original.current(); bytes = await readCappedBody(ctx.req, 1024); original.current(); }
+  catch { sendJsonAndDrain(ctx.req, ctx.res, 409, { error: 'pairing_changed_reopen_required' }); return; }
+  if (bytes.length) {
+    let value: unknown;
+    try { value = JSON.parse(bytes.toString('utf8')); } catch { sendJson(ctx.res, 400, { error: 'invalid_pairing_review' }); return; }
+    if (!value || typeof value !== 'object' || Array.isArray(value) || Object.keys(value).length !== 2
+      || Object.keys(value).some(key => key !== 'version' && key !== 'review')
+      || (value as { version?: unknown }).version !== 1 || !pairing.key
+      || !selfPairingReviews.consume((value as { review?: unknown }).review, reviewOwner, original.current)) {
+      sendJson(ctx.res, 409, { error: 'pairing_review_required' }); return;
+    }
+  }
   const outcome = removeOwnPairing({ current, capture: () => original,
     assertWritable: annexPeers.assertPairingStoreWritable,
     noteMemberRemoval: () => { original.current(); annexPeers.assertPairingStoreWritable(); membership.noteLocalRemoval(fingerprint); },
@@ -5736,6 +5758,7 @@ const ANNEX_HTTP_ROUTE_TABLE: AnnexHttpRoute[] = [
   { method: 'GET', pattern: /^\/api\/v1\/mobile\/canvas$/, handler: handleMobileCanvasRoute },
   { method: 'GET', pattern: /^\/api\/v1\/mobile\/canvas\/([^/]+)$/, handler: handleMobileCanvasRoute },
   { method: 'DELETE', pattern: /^\/api\/v1\/mobile\/pairing$/, handler: handleMobilePairingDeleteRoute },
+  { method: 'GET', pattern: /^\/api\/v1\/mobile\/pairing$/, handler: handleMobilePairingReviewRoute },
   { method: 'POST', pattern: /^\/api\/v1\/annex\/pairing\/recovery$/, handler: handlePairingRecoveryRoute },
   { method: 'GET', pattern: /^\/api\/v1\/mobile\/agents\/state$/, handler: handleMobileAgentStateRoute },
   { method: 'GET', pattern: /^\/api\/v1\/network\/dispatcher\/controller\/chat(\?.*)?$/, handler: (ctx) => handleControllerChatRoute(ctx) },
@@ -5907,11 +5930,12 @@ async function handleRequest(req: http.IncomingMessage, res: http.ServerResponse
 // ---------------------------------------------------------------------------
 
 /**
- * Never served to a reverse request: removing a pairing stays with the device
- * that holds it. `/pair` and the plain pairing port aren't in the route table,
- * so nothing about pairing, PINs or certificates is reachable this way.
+ * Self-removal review and removal stay with the device that holds the pairing.
+ * `/pair` and the plain pairing port remain outside this route table. The
+ * separate explicit recovery POST uses normal original-principal authority.
  */
 const REVERSE_EXCLUDED_ROUTES: ReadonlyArray<{ method: string; pattern: RegExp }> = [
+  { method: 'GET', pattern: /^\/api\/v1\/mobile\/pairing(\?.*)?$/ },
   { method: 'DELETE', pattern: /^\/api\/v1\/mobile\/pairing(\?.*)?$/ },
 ];
 

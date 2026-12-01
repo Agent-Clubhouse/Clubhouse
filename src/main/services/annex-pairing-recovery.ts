@@ -3,7 +3,7 @@ import type { PairingRecoveryAction, PairingRecoveryCode, PairingRecoveryResult,
 import { randomUUID } from 'node:crypto';
 import { performance } from 'node:perf_hooks';
 
-/** A proposed read-before-remove seam, not yet exposed by a route. A new read
+/** A read-before-remove seam for v1 intents. A new read
  * authorizes one attempt against one effective pairing, never a later pairing
  * with equal certificate scalars. No peer objects, credentials or PINs retained. */
 export class SelfPairingReviews {
