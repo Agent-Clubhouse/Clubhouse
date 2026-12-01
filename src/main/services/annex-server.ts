@@ -1,5 +1,6 @@
 import { withSettingsSurface } from './settings-audit';
 import { readRemoteAppSettings, patchRemoteAppSettings, remoteAppSettingsFence, RemoteAppSettingsError } from './remote-app-settings';
+import { terminalPromptState } from './terminal-prompt-state';
 import { SNAPSHOT_VERSIONS, negotiateSnapshotVersion, snapshotVersionsFromQuery, type SnapshotVersions } from '../../shared/annex-snapshot-protocol';
 import { ANNEX_CLIENT_HEADER, ANNEX_SERVER_HEADER, parseAnnexClientHeader, parseAnnexClientInfo, serializeAnnexClientHeader, type AnnexClientInfo } from '../../shared/annex-client-info';
 import { localAnnexClientInfo } from './annex-client-info';
@@ -453,10 +454,12 @@ function hookEventToDetailedStatus(event: AgentHookEvent): AgentDetailedStatus {
  * reports it: turn_started is published before the runtime sets 'running'.
  */
 function getDetailedStatus(agentId: string, chatState?: ChatSessionState): AgentDetailedStatus | null {
+  const terminalPrompt = terminalPromptState.get(agentId);
+  if (terminalPrompt) return { ...terminalPrompt, state: 'needs_permission' };
   let status = detailedStatusCache.get(agentId);
 
   // Clear stale statuses (except needs_permission, which persists)
-  if (status && status.state !== 'needs_permission' && Date.now() - status.timestamp > STALE_THRESHOLD_MS) {
+  if (status && status.state !== 'needs_permission' && status.state !== 'waiting_input' && Date.now() - status.timestamp > STALE_THRESHOLD_MS) {
     detailedStatusCache.delete(agentId);
     status = undefined;
   }
@@ -1497,7 +1500,7 @@ function assembleSnapshot(sources: SnapshotSources): BuiltSnapshot {
     theme: getThemeColors(),
     terminalColors: getTerminalColors(),
     orchestrators: getOrchestratorsMap(),
-    pendingPermissions: permissionQueue.listPending().map((pending) => ({ ...pending, ...boundToolInput(pending.toolInput) })),
+    pendingPermissions: permissionQueue.listPending().map((pending) => ({ ...pending, remainingMs: Math.max(0, pending.createdAt + pending.timeoutMs - Date.now()), ...boundToolInput(pending.toolInput) })),
     // Helper starts and disposes waiting on the user (#159); gated by capabilities.helperRequests.
     helperRequests: buildMobileHelperRequests(projects, durablesByProject),
     ...snapshotProjectLinks(),
@@ -6772,10 +6775,14 @@ function startServer(strict = false): Promise<void> {
   });
 
   unsubHookEvent = annexEventBus.onHookEvent((agentId, event) => {
-    const detailedStatus = hookEventToDetailedStatus(event);
+    const prompt = terminalPromptState.get(agentId);
+    const detailedStatus = prompt ? { ...prompt, state: 'needs_permission' as const } : hookEventToDetailedStatus(event);
     detailedStatusCache.set(agentId, detailedStatus);
     noteAgentActivity(agentId);
     broadcastAndBuffer('hook:event', { agentId, event, detailedStatus });
+    if (detailedStatus.terminalPrompt) {
+      broadcastAndBuffer('agent:status', { agentId, id: agentId, status: 'running', detailedStatus });
+    }
   });
 
   unsubPtyExit = annexEventBus.onPtyExit((agentId, exitCode) => {
@@ -6844,6 +6851,7 @@ function startServer(strict = false): Promise<void> {
       message: permission.message,
       timeout: permission.timeoutMs,
       deadline: permission.createdAt + permission.timeoutMs,
+      remainingMs: Math.max(0, permission.createdAt + permission.timeoutMs - Date.now()),
     });
   });
   const offPermissionChange = permissionQueue.onChange(() => broadcastSnapshotRefresh());

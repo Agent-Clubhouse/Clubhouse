@@ -1850,6 +1850,8 @@ export type QuickAgentOwner =
   | { kind: 'action'; actionId: string };
 
 export interface AgentHookEvent {
+  /** Host-observed terminal prompt; no answer path. Older peers ignore it. */
+  terminalPrompt?: TerminalPrompt;
   kind: HookEventKind;
   outcome?: TurnOutcome;
   toolName?: string;
@@ -1912,9 +1914,20 @@ export interface QuickRunChanges {
   removed: string[];
 }
 
-export type AgentDetailedState = 'idle' | 'working' | 'needs_permission' | 'tool_error';
+export type TerminalPromptKind = 'permission' | 'trust' | 'confirmation' | 'login';
+
+export interface TerminalPrompt {
+  state: 'waiting_input';
+  kind: TerminalPromptKind;
+  /** Fixed safe copy, never text captured from the terminal. */
+  label: string;
+}
+
+export type AgentDetailedState = 'idle' | 'working' | 'needs_permission' | 'waiting_input' | 'tool_error';
 
 export interface AgentDetailedStatus {
+  /** Optional additive field in Annex snapshot shape 2. */
+  terminalPrompt?: TerminalPrompt;
   state: AgentDetailedState;
   message: string;
   toolName?: string;
