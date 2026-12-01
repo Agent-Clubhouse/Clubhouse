@@ -29,13 +29,15 @@ vi.mock('../../stores/remoteProjectStore', async (orig) => {
   return { ...actual, isRemoteAgentId: vi.fn(() => false), parseNamespacedId: vi.fn(actual.parseNamespacedId) };
 });
 
+const picker = vi.hoisted(() => ({ props: undefined as undefined | { onResume: (id: string) => void | Promise<void>; onClose: () => void; remoteTarget?: { satelliteId: string; agentId: string; projectId: string } } }));
 vi.mock('./SessionPickerDialog', () => ({
-  SessionPickerDialog: ({ onResume, onClose }: { onResume: (id: string) => void; onClose: () => void }) => (
-    <div data-testid="session-picker-dialog">
-      <button data-testid="mock-resume" onClick={() => onResume('test-session-123')}>Resume Mock</button>
-      <button data-testid="mock-close" onClick={onClose}>Close Mock</button>
-    </div>
-  ),
+  SessionPickerDialog: (props: NonNullable<typeof picker.props>) => {
+    picker.props = props;
+    return <div data-testid="session-picker-dialog">
+      <button data-testid="mock-resume" onClick={() => props.onResume('test-session-123')}>Resume Mock</button>
+      <button data-testid="mock-close" onClick={props.onClose}>Close Mock</button>
+    </div>;
+  },
 }));
 
 vi.mock('./SessionNamePromptDialog', () => ({
@@ -543,7 +545,7 @@ describe('SleepingAgent', () => {
         useAnnexClientStore.setState({ satellites: [] });
         window.clubhouse.annexClient.runtimeInfo = vi.fn().mockResolvedValue({ version: 1, agentId: 'agent-9', running: false, chat: false, chatAvailable: true, switchAvailable: true, runtime: 'terminal', nextRuntime: 'chat', sessionId: null });
         vi.mocked(isRemoteAgentId).mockImplementation((id: string) => id === remoteId);
-        vi.mocked(parseNamespacedId).mockImplementation(() => ({ satelliteId: 'sat-1', agentId: 'agent-9' }) as never);
+        vi.mocked(parseNamespacedId).mockImplementation((id) => id.startsWith('remote||') ? { satelliteId: id.split('||')[1], agentId: id.split('||')[2] } : null);
       });
       afterEach(() => {
         vi.mocked(isRemoteAgentId).mockImplementation(() => false);
@@ -607,6 +609,30 @@ describe('SleepingAgent', () => {
         renderComponent({ id: remoteId, projectId: 'remote||sat-1||proj-1', executionMode: 'chat' });
         expect(await screen.findByText('Next wake view is unknown. The host could not confirm its runtime setting.')).toBeInTheDocument();
         expect(screen.getByTestId('remote-wake-runtime')).not.toHaveTextContent(': Chat.');
+        expect(window.clubhouse.agent.getDurableConfig).not.toHaveBeenCalled();
+      });
+
+      it('offers the host session picker and sends the selected session plus draft only to that host', async () => {
+        window.clubhouse.annexClient.sessionResume = vi.fn().mockResolvedValue({ version: 1, agentId: 'agent-9', sessionId: 'chosen', resumed: true, started: true });
+        renderComponent({ id: remoteId, projectId: 'remote||sat-1||proj-1' });
+        fireEvent.change(screen.getByTestId('wake-task-input'), { target: { value: 'Continue this task' } });
+        fireEvent.click(screen.getByTestId('sessions-button'));
+        expect(picker.props?.remoteTarget).toEqual({ satelliteId: 'sat-1', agentId: 'agent-9', projectId: 'proj-1' });
+        await act(async () => { await picker.props!.onResume('chosen'); });
+        expect(window.clubhouse.annexClient.sessionResume).toHaveBeenCalledWith('sat-1', 'agent-9', 'chosen', 'Continue this task');
+        expect(screen.getByTestId('wake-task-input')).toHaveValue('');
+        expect(mockSpawnDurableAgent).not.toHaveBeenCalled();
+        expect(window.clubhouse.agent.getDurableConfig).not.toHaveBeenCalled();
+      });
+
+      it('retains the picker and draft when the host refuses a selected session', async () => {
+        window.clubhouse.annexClient.sessionResume = vi.fn().mockRejectedValue(new Error('Host refused selected session'));
+        renderComponent({ id: remoteId, projectId: 'remote||sat-1||proj-1' });
+        fireEvent.change(screen.getByTestId('wake-task-input'), { target: { value: 'Keep this task' } });
+        fireEvent.click(screen.getByTestId('sessions-button'));
+        await act(async () => { await expect(picker.props!.onResume('chosen')).rejects.toThrow('Host refused selected session'); });
+        expect(screen.getByTestId('session-picker-dialog')).toBeInTheDocument();
+        expect(screen.getByTestId('wake-task-input')).toHaveValue('Keep this task');
         expect(window.clubhouse.agent.getDurableConfig).not.toHaveBeenCalled();
       });
 

@@ -1,3 +1,4 @@
+import { isAgentSessionResumeResult, type AgentSessionResumeResult } from '../../shared/agent-session-resume';
 import { UPDATE_RECOVERY_PATH, isUpdateRecoveryAction, type UpdateRecovery, type UpdateRecoveryAction } from '../../shared/annex-update-recovery';
 import { OPERATION_REFUSAL_HEADER } from '../../shared/operation-receipt';
 import { AnnexOperationClient } from './annex-operation-client';
@@ -3655,6 +3656,20 @@ export async function requestGitOperation(
 // Session remote proxy (REST)
 // ---------------------------------------------------------------------------
 
+/** Resume one host-owned session; a connection change is an unconfirmed action, never a retry. */
+export async function requestSessionResume(fingerprint: string, agentId: string, sessionId: string, message?: string): Promise<AgentSessionResumeResult> {
+  const sat = satelliteFor(fingerprint);
+  const current = sat && captureDetailsRead(sat);
+  if (!sat || !current || !current()) throw new Error('The host is offline.');
+  const response = await satelliteJson(fingerprint, 'POST', `/api/v1/agents/${encodeURIComponent(agentId)}/sessions/${encodeURIComponent(sessionId)}/resume`, { ...(message !== undefined && { message }) });
+  if (!current()) throw new Error('The connection changed before the session resume was confirmed. Check the host before retrying.');
+  if (response.status !== 200 || !isAgentSessionResumeResult(response.body, agentId, sessionId)) {
+    const error = (response.body as { error?: { message?: unknown } } | null)?.error;
+    throw new Error(typeof error?.message === 'string' ? error.message : 'The host did not confirm the selected session. Check its state before retrying.');
+  }
+  return response.body;
+}
+
 export async function requestSessionList(
   fingerprint: string,
   agentId: string,
@@ -3664,8 +3679,13 @@ export async function requestSessionList(
   const qs = new URLSearchParams();
   qs.set('projectId', projectId);
   if (orchestrator) qs.set('orchestrator', orchestrator);
-  return satelliteHttpsRequest(fingerprint, 'GET',
-    `/api/v1/agents/${encodeURIComponent(agentId)}/sessions?${qs.toString()}`);
+  const sat = satelliteFor(fingerprint);
+  const current = sat && captureDetailsRead(sat);
+  if (!sat || !current || !current()) throw new Error('The host is offline.');
+  const response = await satelliteJson(fingerprint, 'GET', `/api/v1/agents/${encodeURIComponent(agentId)}/sessions?${qs.toString()}`);
+  if (!current()) throw new Error('The host connection changed.');
+  if (response.status !== 200 || !Array.isArray(response.body)) throw new Error('The host could not list this agent’s sessions.');
+  return response.body;
 }
 
 export async function requestSessionTranscript(

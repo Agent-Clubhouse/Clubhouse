@@ -406,6 +406,10 @@ export function registerAnnexClientHandlers(): void {
   ));
 
   // Session proxy: list sessions on satellite
+  ipcMain.handle(IPC.ANNEX_CLIENT.SESSION_RESUME, withValidatedArgs(
+    [stringArg(), stringArg(), stringArg(), stringArg({ optional: true })],
+    (_event, host, agentId, sessionId, message) => annexClient.requestSessionResume(host, agentId, sessionId, message),
+  ));
   ipcMain.handle(IPC.ANNEX_CLIENT.SESSION_LIST, withValidatedArgs(
     [stringArg(), stringArg(), stringArg(), stringArg({ optional: true })],
     async (_event, satelliteId, agentId, projectId, orchestrator) => {

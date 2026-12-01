@@ -1097,6 +1097,7 @@ export const ATTR = {
     'GET /api/v1/projects/:id/git/:op',
     'POST /api/v1/projects/:id/git/:op',
     'GET /api/v1/agents/:id/sessions',
+    'POST /api/v1/agents/:id/sessions/:id/resume',
     'GET /api/v1/agents/:id/sessions/:id/transcript',
     'GET /api/v1/agents/:id/sessions/:id/summary',
     'POST /api/v1/projects/:id/agents/quick',

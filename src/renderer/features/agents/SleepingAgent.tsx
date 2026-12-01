@@ -130,6 +130,9 @@ export function SleepingAgent({ agent, details = false }: {
   const detailsOpen = useAgentDetailsStore((s) => s.open) && details && !paneNarrow;
   const [remoteInlineTarget, setRemoteInlineTarget] = useState<HTMLDivElement | null>(null);
   const remoteProject = isRemote && isDurable && agent.projectId ? parseNamespacedId(agent.projectId) : null;
+  const remoteSessionTarget = remoteParts && remoteProject && remoteParts.satelliteId === remoteProject.satelliteId
+    ? { satelliteId: remoteParts.satelliteId, agentId: remoteParts.agentId, projectId: remoteProject.agentId } : undefined;
+  const sessionsAvailable = isDurable && (isRemote ? !!remoteSessionTarget : !!agentProject);
   const remoteHelperCandidate = isRemote && isDurable && !isDispatcher && remoteProject?.agentId !== DISPATCHER_PROJECT_ID;
   const remoteHelperAdmitted = remoteHelperCandidate && !!remoteParts?.satelliteId && !!remoteParts.agentId && remoteParts.agentId.length <= 240 && !!remoteProject?.agentId && remoteProject.agentId.length <= 240 && remoteParts.satelliteId === remoteProject.satelliteId;
   const remoteInlineVisible = !compact && !detailsOpen;
@@ -181,7 +184,7 @@ export function SleepingAgent({ agent, details = false }: {
   }, [agent.id]);
 
   /** The wake itself; callers hold the reservation. */
-  const startWake = useCallback(async (mode: WakeMode, sessionId?: string, opts: { withoutTask?: boolean } = {}) => {
+  const startWake = useCallback(async (mode: WakeMode, sessionId?: string, opts: { withoutTask?: boolean; throwOnFailure?: boolean } = {}) => {
     // An explicit failure's retry starts chat with nothing sent: the draft waits in the composer.
     const withoutTask = opts.withoutTask || explicitFailure;
     const mission = withoutTask ? undefined : task.trim() || undefined;
@@ -189,7 +192,8 @@ export function SleepingAgent({ agent, details = false }: {
     if (!isRemote && !agentProject) return;
     try {
       if (isRemote && remoteParts) {
-        await window.clubhouse.annexClient.agentWake(remoteParts.satelliteId, remoteParts.agentId, { resume: mode === 'resume', mission });
+        if (sessionId) await window.clubhouse.annexClient.sessionResume(remoteParts.satelliteId, remoteParts.agentId, sessionId, mission);
+        else await window.clubhouse.annexClient.agentWake(remoteParts.satelliteId, remoteParts.agentId, { resume: mode === 'resume', mission });
       } else if (agentProject) {
         const config = await window.clubhouse.agent.getDurableConfig(agentProject.path, agent.id, true);
         if (!config) {
@@ -205,6 +209,7 @@ export function SleepingAgent({ agent, details = false }: {
     } catch (err) {
       tel.event('clubhouse.ui.action_failed', [ATTR.uiAction('agent_wake'), ATTR.errorType('unknown')]);
       tel.exception(err, { handled: true, attrs: [ATTR.uiAction('agent_wake')] });
+      if (opts.throwOnFailure) throw err;
       setWakeError(`Couldn't wake ${agent.name}: ${err instanceof Error ? err.message : String(err)}`);
     }
   }, [task, setTask, explicitFailure, isRemote, remoteParts, agentProject, agent.id, agent.name, spawnDurableAgent]);
@@ -248,16 +253,21 @@ export function SleepingAgent({ agent, details = false }: {
   const wakeItems: MenuEntry[] = [
     { id: 'resume', label: 'Wake and resume last session', disabled: !canResume, selected: defaultMode === 'resume', onSelect: () => { void wake('resume'); } },
     { id: 'fresh', label: 'Wake with a fresh session', selected: defaultMode === 'fresh', onSelect: () => { void wake('fresh'); } },
-    ...(!isRemote && agentProject ? [
+    ...(sessionsAvailable ? [
       { id: 'sep', separator: true as const },
       { id: 'browse', label: 'Browse sessions…', onSelect: () => setSessionPickerOpen(true) },
     ] : []),
   ];
 
-  const handleResumeSession = useCallback((sessionId: string) => {
-    setSessionPickerOpen(false);
-    void wake('resume', sessionId);
-  }, [wake]);
+  const handleResumeSession = useCallback(async (sessionId: string) => {
+    if (isRemote) {
+      if (wakingRef.current || agentsWaking.has(agent.id)) throw new Error('A wake is already in progress for this agent.');
+      await reserve(() => startWake('resume', sessionId, { throwOnFailure: true }));
+    } else {
+      setSessionPickerOpen(false);
+      void wake('resume', sessionId);
+    }
+  }, [isRemote, agent.id, reserve, startWake, wake]);
 
   const onComposerKey = (e: React.KeyboardEvent<HTMLTextAreaElement>) => {
     if (e.key === 'Enter' && (e.metaKey || e.ctrlKey)) {
@@ -304,7 +314,7 @@ export function SleepingAgent({ agent, details = false }: {
         right={(
           <>
             <ModelLabel orchestrator={cli} model={agent.model} />
-            {isDurable && !isRemote && agentProject && (
+            {sessionsAvailable && (
               <>
                 <ToolbarSeparator />
                 <Button kind="quiet" onClick={() => setSessionPickerOpen(true)} data-testid="sessions-button">
@@ -448,7 +458,7 @@ export function SleepingAgent({ agent, details = false }: {
                 info={isDispatcher ? { ...last, filesModified: [] } : last}
                 branch={isDispatcher ? undefined : agent.branch}
                 baseDir={agent.worktreePath || agentProject?.path}
-                onBrowse={agentProject ? () => setSessionPickerOpen(true) : undefined}
+                onBrowse={sessionsAvailable ? () => setSessionPickerOpen(true) : undefined}
               />
             )}
           </div>
@@ -463,11 +473,12 @@ export function SleepingAgent({ agent, details = false }: {
       )}
       {moreMenu && <AgentContextMenu actions={rowActions} position={moreMenu} onClose={() => setMoreMenu(null)} />}
 
-      {sessionPickerOpen && agentProject && (
+      {sessionPickerOpen && sessionsAvailable && (
         <SessionPickerDialog
           agentId={agent.id}
-          projectPath={agentProject.path}
-          orchestrator={cli}
+          projectPath={agentProject?.path}
+          remoteTarget={remoteSessionTarget}
+          orchestrator={isRemote ? undefined : cli}
           onResume={handleResumeSession}
           onClose={() => setSessionPickerOpen(false)}
         />

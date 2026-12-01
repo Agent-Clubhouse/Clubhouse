@@ -530,6 +530,7 @@ export const REMOTE_PARITY_INVENTORY: Readonly<Record<string, ParityEntry>> = {
   "annex-client:helper-answer": legacy,
   "annex-client:respond-permission": legacy,
   "annex-client:session-list": legacy,
+  "annex-client:session-resume": { kind: "remote", equivalent: { route: { method: "POST", path: "/api/v1/agents/agent/sessions/session/resume" } }, reason: "Resume an agent-owned session through a confirmed authenticated host transition." },
   "annex-client:session-transcript": legacy,
   "annex-client:session-summary": legacy,
   "annex-client:agent-create-durable": legacy,
