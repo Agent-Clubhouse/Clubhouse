@@ -2029,6 +2029,7 @@ describe('P6 existing binary response families', () => {
   it.each([
     ['/api/v1/network/handoffs/transfer', 3 * 1024 * 1024],
     ['/api/v1/mobile/agents/a/content?ref=r', 8 * 1024 * 1024],
+    ['/api/v1/mobile/agents/a/attachments/att_reference?sessionId=s&preview=1', 11 * 1024 * 1024],
     ['/api/v1/icons/agents/a', 72 * 1024],
   ] as const)('%s carries its existing cap without a tighter frame cap', async (path, size) => {
     await connected(); const bytes = Buffer.alloc(size, 0xff);

@@ -75,6 +75,8 @@ import { readChatTranscript, listChatSessions } from './agent-runtime/chat-trans
 import { isGraduatedFeatureOn } from './experimental-settings';
 import { RICH_CHAT_CONTENT_FLAG } from '../../shared/chat';
 import { readMobileChatContent } from './annex-chat-content';
+import { readSentFile } from './agent-runtime/chat-sent-files';
+import { FILE_ATTACHMENTS_CAPABILITY } from '../../shared/chat';
 import { MOBILE_LINK_MAX_ENTRIES, MobileLinkQueryError, readMobileChatLink } from './annex-chat-links';
 import { agentFolders } from './agent-runtime/chat-files';
 import { buildAgentDetails, buildAgentSettings, buildAgentSettingsOptions, buildCreateOptions, createMobileAgent, mobileOrchestration, updateMobileAgent, updateMobileDispatcher } from './mobile-agents';
@@ -5069,6 +5071,7 @@ async function handleMobileCapabilitiesRoute(ctx: AnnexRouteContext): Promise<vo
     // Where a chat link points, and a folder's listing (#3208). Behind richContent.enabled like /content.
     chatLinks: { version: 1, path: '/api/v1/mobile/agents/{agentId}/link?href={href}', maxEntries: MOBILE_LINK_MAX_ENTRIES },
     attachments: MOBILE_ATTACHMENTS_CAPABILITY,
+    fileAttachments: FILE_ATTACHMENTS_CAPABILITY,
     events: { transport: 'annex-websocket', replayRequest: 'mobile:replay', queueState: 'queue_state' },
     projectManagement: PROJECT_MANAGEMENT_CAPABILITY,
     managedCreate: { version: 1 },
@@ -5530,6 +5533,35 @@ function mobileRichContentRoute(read: (query: URLSearchParams, agentId: string, 
 }
 const handleMobileContentRoute = mobileRichContentRoute(readMobileChatContent);
 const handleMobileLinkRoute = mobileRichContentRoute(readMobileChatLink);
+
+/** A sent-file reference is host/agent/session scoped, never an agent-relative basename. */
+async function handleSentFileRoute(ctx: AnnexRouteContext, match: RegExpMatchArray): Promise<void> {
+  ctx.res.setHeader('Cache-Control', 'no-store');
+  if (ctx.requireMtls()) return;
+  const server = tlsServer, generation = serverGeneration;
+  const pairing = humanPairings.capture(ctx.principal.fingerprint);
+  const authorized = () => tlsServer === server && serverGeneration === generation && pairing.current()
+    && ctx.reauthorize().ok && isGraduatedFeatureOn(RICH_CHAT_CONTENT_FLAG);
+  if (!authorized()) { sendJson(ctx.res, 403, { version: 1, status: 'refused' }); return; }
+  try {
+    const agentId = decodeURIComponent(match[1]), ref = decodeURIComponent(match[2]);
+    const query = new URL(ctx.url, 'http://localhost').searchParams;
+    if ([...query.keys()].some(key => key !== 'sessionId' && key !== 'preview') || query.getAll('sessionId').length !== 1
+      || query.getAll('preview').length > 1 || query.has('preview') && query.get('preview') !== '1') {
+      sendJson(ctx.res, 400, { version: 1, error: 'invalid_query' }); return;
+    }
+    const agent = await findMobileAgent(agentId);
+    if (!authorized()) { sendJson(ctx.res, 403, { version: 1, status: 'refused' }); return; }
+    if ((!agent || isDisposedAgent(agent.config)) && !trackedQuickAgents.has(agentId)) { sendJson(ctx.res, 404, { version: 1, status: 'missing' }); return; }
+    const result = await readSentFile(agentId, ref, query.get('sessionId')!, query.has('preview'), authorized);
+    if (!authorized()) { sendJson(ctx.res, 403, { version: 1, status: 'refused' }); return; }
+    const statuses = { available: 200, missing: 404, expired: 410, changed: 409, unsupported: 415, too_large: 413, unreadable: 503, refused: 403, busy: 429 };
+    sendJson(ctx.res, statuses[result.status], result);
+  } catch {
+    // telemetry-exempt: source paths, bytes and credentials never enter logs or telemetry.
+    sendJson(ctx.res, authorized() ? 503 : 403, { version: 1, status: authorized() ? 'unreadable' : 'refused' });
+  }
+}
 
 /**
  * The whole of one chat event, from the transcript (#2731), for an event a phone
@@ -6279,6 +6311,7 @@ const ANNEX_HTTP_ROUTE_TABLE: AnnexHttpRoute[] = [
   { method: 'GET', pattern: /^\/api\/v1\/relationships\/operations\/([^/?#]+)(\?.*)?$/, handler: (ctx, match) => handleRelationshipsRoute(ctx, 'status', match) },
   { method: 'GET', pattern: /^\/api\/v1\/app\/startup$/, handler: handleStartupStatusRoute },
   { method: 'POST', pattern: /^\/api\/v1\/mobile\/agents\/([^/]+)\/attachments$/, handler: handleMobileAttachmentRoute },
+  { method: 'GET', pattern: /^\/api\/v1\/mobile\/agents\/([^/?]+)\/attachments\/([^/?]+)(\?.*)?$/, handler: handleSentFileRoute },
   { method: 'GET', pattern: /^\/api\/v1\/mobile\/agents\/([^/]+)\/content(\?.*)?$/, handler: handleMobileContentRoute },
   { method: 'GET', pattern: /^\/api\/v1\/mobile\/agents\/([^/]+)\/link(\?.*)?$/, handler: handleMobileLinkRoute },
   { method: 'GET', pattern: /^\/api\/v1\/operations\/capabilities$/, handler: handleOperationCapabilitiesRoute },

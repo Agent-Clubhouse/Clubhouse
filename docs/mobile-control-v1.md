@@ -1853,3 +1853,48 @@ Grant rows carry the host's complete `importReview`, `agentReview` and any addit
 `helperRequests.followUps` advertises `recheck` and `sleep`. Dispose rows offer `followUps: ["recheck"]` when checks failed or `["sleep"]` when the helper is running with readable checks. A human sends `helper.approve` with the current `requestId` and `followUp`. Check again rotates the request ID after fresh checks; Just sleep claims the current request before stopping the helper and keeps its files. Neither action deletes files. See `helper-follow-ups.json` and `reviewed-grant-answers.json` in the mobile fixtures. Phone rendering is in Clubhouse Go; runtime acceptance with two desktops and a phone is deferred.
 
 Recipient-side Ask first uses `authorizeRemoteGrant(input)` in `remote-grant-approval.ts`. Inputs are the authenticated `callerAddress` and `machine`, recipient `{agentId, projectPath}` (or both `__app__`), `action`, host-resolved concrete `target`, `toolName`, exact `args`, review `details`, and `assertAuthorized()`. An optional `requestId` identifies an exact retry. It returns `allow`, `needs_approval` with request ID/expiry, or `refused` with code/reason immediately, without awaiting a human. Callers keep the exact operation pending and retry after the ordinary human answer. Existing host grants stay authoritative and one-shot approvals retain their exact context. RemoteCreateRequest carries an author set by main: person only at the human IPC boundary, or agent with its caller address at the MCP boundary. A person's request uses the normal host create path without extra consent. An agent request uses the destination host's grants and ordinary Ask first through authorizeRemoteGrant. An older request with no author retains the host approval, including when the Dispatcher is off. Pending quotas are per authenticated caller, separately from app-owned UI placement.
+
+### Sent file attachment references (#3716)
+
+`capabilities.fileAttachments.version: 1` advertises a read-only sent-file contract.
+A file block adds `attachment: {version, ref, sessionId, name, kind, mimeType, size,
+availability, expiresAt}` (image dimensions when known). `ref` is an opaque random
+`att_` identifier allocated on the originating host, bound to the original agent,
+chat session and captured file version. It is never a basename or path. The
+original safe display name is retained. Existing clients ignore this optional
+field and keep showing the filename in `path`; they must not treat that label as
+a fetch identity. Image mediaRef and image uploads are unchanged.
+
+The host privately persists the original resolved file path, file identity and
+SHA-256 of the bytes read at the sent echo. This is a reference to that version
+of a mutable source, not a retained copy of the document. The descriptor is
+persisted in the transcript, so echo, replay, history and relaunch use the same
+reference. Changed/replaced sources return `changed`; missing sources return
+`missing`. Neither case guesses a cwd-relative filename. Older transcripts that
+have no descriptor keep the filename fallback and acquire no guessed reference.
+References expire 30 days after capture. The host retains at most 1,000 private
+reference records, evicting oldest records before admitting another; an evicted
+reference is `missing`. Metadata is stored with owner-only permissions and no
+source path, file bytes or digest is sent in descriptors or telemetry.
+
+`GET /api/v1/mobile/agents/{agentId}/attachments/{ref}?sessionId={sessionId}`
+returns `{version:1,status:"available",attachment}`. Add `preview=1` to request
+`preview: {text?,base64?,truncated}`. Text stops at 512 KiB; binary previews stop
+at 8 MiB. Source inspection is at most 20 MiB, with two concurrent reads on the
+host; nothing falls back to an unbounded read. Preview bytes and the verified
+digest come from the same bounded open-file read. The source's identity is
+checked after reading. Ordinary file links retain the existing `/link` and
+`/content` routes.
+
+The route requires pinned mTLS for desktops and phones, checks the exact agent
+and session binding, honors the host rich-content setting, and rechecks the
+original pairing/server generation and authorization after I/O. Every answer is
+`Cache-Control: no-store`. Other typed statuses are `missing` (404), `expired`
+(410), `changed` (409), `unsupported` (415), `too_large` (413), `unreadable` (503),
+`refused` (403, including a cross-agent/session reference or revoked pairing),
+and `busy` (429). Invalid query fields return 400 `invalid_query`. A changed file
+must be attached again for a new reference. Offline clients keep the descriptor
+but cannot infer availability. See `file-attachments-v1.json` for same-basename,
+non-cwd/original-name, replay/history, expiry, changed and cross-agent examples.
+Phone card rendering is implemented separately in Clubhouse Go. Runtime
+acceptance with two desktops and a phone is deferred.

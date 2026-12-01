@@ -66,6 +66,8 @@ import * as nodeCrypto from 'crypto';
 import { createHash } from 'crypto';
 import * as tlsLib from 'tls';
 import { readMobileChatContent } from './annex-chat-content';
+import { readSentFile } from './agent-runtime/chat-sent-files';
+vi.mock('./agent-runtime/chat-sent-files', async original => ({ ...await original<typeof import('./agent-runtime/chat-sent-files')>(), readSentFile: vi.fn() }));
 import * as agentCalls from './annex-agent-calls';
 import { receiveCapacityProbe } from './handoff-capacity-host';
 vi.mock('./group-project-network', () => ({
@@ -4756,6 +4758,7 @@ describe('annex-server', () => {
     expect(agentSystem.killAgent).not.toHaveBeenCalled();
     asUnpaired();
     expect((await request(port, 'GET', '/api/v1/mobile/agents/a/content?path=src/a.ts', undefined, authHeaders(token))).status).toBe(403);
+    expect((await request(port, 'GET', '/api/v1/mobile/agents/a/attachments/att_reference?sessionId=s', undefined, authHeaders(token))).status).toBe(403);
     expect(readMobileChatContent).not.toHaveBeenCalled();
     asUnpaired();
     expect((await request(port, 'GET', '/api/v1/projects', undefined, authHeaders(token))).status).toBe(401);
@@ -12466,6 +12469,25 @@ describe('annex-server', () => {
       expect(roleless.split('\r\n')[0]).toBe('HTTP/1.1 401 Unauthorized');
       expect(JSON.parse(roleless.split('\r\n\r\n')[1])).toMatchObject({ error: 'needs_pairing' });
       vi.mocked(projectStore.list).mockReturnValue([]);
+    });
+
+    it('serves sent-file references only while the original pairing and rich-content choice remain current', async () => {
+      const { port } = await startAndPair();
+      vi.mocked(projectStore.list).mockReturnValue([{ id: 'test-project', name: 'Test', path: '/test/project' }] as any);
+      vi.mocked(agentConfigModule.listDurable).mockReturnValue([{ id: 'a', name: 'agent', color: 'blue', createdAt: '2026-01-01' }] as any);
+      const route = '/api/v1/mobile/agents/a/attachments/att_reference?sessionId=s';
+      vi.mocked(readSentFile).mockResolvedValueOnce({ version: 1, status: 'missing' });
+      expect((await request(port, 'GET', route)).status).toBe(404);
+      expect(readSentFile).toHaveBeenLastCalledWith('a', 'att_reference', 's', false, expect.any(Function));
+      vi.mocked(readSentFile).mockImplementationOnce(async () => {
+        vi.mocked(annexPeers.getPeer).mockReturnValue(undefined);
+        return { version: 1, status: 'available', attachment: { private: 'must not be returned' } } as any;
+      });
+      const revoked = await request(port, 'GET', route);
+      expect(revoked.status).toBe(403);
+      expect(JSON.parse(revoked.body)).toEqual({ version: 1, status: 'refused' });
+      vi.mocked(projectStore.list).mockReturnValue([]);
+      vi.mocked(agentConfigModule.listDurable).mockReturnValue([]);
     });
 
     it('withholds rich content when the entry loses its role while the content is read', async () => {

@@ -65,6 +65,7 @@ import { broadcastToAllWindows } from '../../util/ipc-broadcast';
 import { IPC } from '../../../shared/ipc-channels';
 import { appLog } from '../log-service';
 import { ChatMediaPolicy } from './chat-media';
+import { withSentFileAttachments } from './chat-sent-files';
 import { isConcealedTool } from './concealed-tools';
 import { agentRegistry } from '../agent-registry';
 import { fiveLevelOf, launchAccessForChatLevel } from '../../../shared/orchestration-policy';
@@ -1456,17 +1457,19 @@ export class ChatAgentRuntime implements AgentRuntime {
     const traceContext = draft.type === 'user_message'
       ? captureChatTrace(currentRequestTraceparent()) : this.turnTrace;
     const next = this.emitChain.then(async () => {
+      const sessionId = this.sessionId;
       const prepared = await this.media.apply(draft).catch((err: unknown) => {
         // Never lose the event: write it without its images instead.
         appLog('core:chat', 'warn', 'Chat media step failed', { meta: { agentId: this.agentId, error: err instanceof Error ? err.message : String(err) } });
         return this.media.withoutMedia(draft);
       });
       if (!prepared) return;
-      draft = prepared;
+      draft = prepared.type === 'user_message' && prepared.data.content.some(block => block.type === 'file')
+        ? await withSentFileAttachments(this.agentId, sessionId, prepared) : prepared;
       const event = {
         v: CHAT_CONTRACT_VERSION,
         agentId: this.agentId,
-        sessionId: this.sessionId,
+        sessionId,
         ...(draft.turnId ? { turnId: draft.turnId } : {}),
         seq: ++this.seq,
         ts: this.now(),

@@ -1,3 +1,4 @@
+import fileAttachmentsContract from '../../../test/fixtures/annex-mobile/file-attachments-v1.json';
 import helperFollowUpContract from '../../../test/fixtures/annex-mobile/helper-follow-ups.json';
 import { reviewApprovalView } from '../../shared/approval-routing';
 import { serializeAnnexClientHeader } from '../../shared/annex-client-info';
@@ -815,7 +816,7 @@ const ROUTING_PROFILE = process.env.ANNEX_MOBILE_ROUTING_FIXTURES;
 const ROUTING_FILES = new Set(['capabilities.json', 'commands/_fields.json', 'commands/helperRouting.update.json',
   'helper-routing.json', 'helper-routing-changed.json', 'helper-routing-quota.json', 'helper-routing-helper.json', 'helper-routing-auto.json']);
 const NOW = 1_800_000_000_000; // 2027-01-15T08:00:00.000Z
-const fixtures = new Map<string, unknown>([['helper-follow-ups.json', helperFollowUpContract], ['client-info-v1.json', clientInfoContract], ['command-receipts-v1.json', commandReceiptContract]]);
+const fixtures = new Map<string, unknown>([['file-attachments-v1.json', fileAttachmentsContract], ['helper-follow-ups.json', helperFollowUpContract], ['client-info-v1.json', clientInfoContract], ['command-receipts-v1.json', commandReceiptContract]]);
 
 /** Recursively sorted keys, two-space indent, trailing newline. */
 function stable(value: unknown): unknown {
@@ -899,6 +900,7 @@ function render(): Map<string, string> {
     const raw = name === 'provider-control-v2.json' ? normalizeProviderTokens(fixtures.get(name)) : fixtures.get(name);
     const value = ROUTING_FILES.has(name) ? routingExample(raw) : raw;
     const text = `${JSON.stringify(stable(DISPATCHER_OFF_FIXTURES.has(name) ? value : withoutDispatcherOffFields(value)), null, 2)}\n`.replace(UUID, (id) => {
+      if (name === 'file-attachments-v1.json') return id; // Its independently tested opaque examples must not renumber older fixtures.
       const key = id.toLowerCase();
       if (!ids.has(key)) ids.set(key, `00000000-0000-4000-8000-${String(ids.size + 1).padStart(12, '0')}`);
       if (ROUTING_FILES.has(name)) {
