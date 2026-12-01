@@ -3704,42 +3704,6 @@ describe('Annex mobile contract fixtures', { timeout: TEST_TIMEOUT_MS }, () => {
     W.dispatcher.enabled = false;
   });
 
-  it.each(['delete_agent', 'delete_agents', 'remote_create_group_project'] as const)('a one-to-one phone answers %s through the real mobile route', async (tool) => {
-    resetWorld();
-    const saved = W.peers.get('mobile-fixture-identity');
-    // One-to-one pairing predates network kind metadata. The icon identifies its UI surface.
-    const peer = { ...saved, role: 'controller', icon: 'iphone' };
-    delete peer.kind;
-    W.peers.set('mobile-fixture-identity', peer);
-    try {
-      for (const answer of ['allow_once', 'decline'] as const) {
-        const item = { project: 'App', agent: 'planner', worktree: 'keep', helpers: 'keep' };
-        const args = tool === 'remote_create_group_project' ? { machine: 'asking-desktop', requestId: 'rc_parity' } : tool === 'delete_agents' ? { items: [item] } : item;
-        const recorded = recordGrantRequest(callKey('durable_chat', tool, args), {
-          kind: 'call', agentId: 'durable_chat', agentName: 'planner', projectPath: APP,
-          actions: [tool === 'remote_create_group_project' ? 'connection.manage' : 'agent.dispose'],
-          where: 'App', toolName: tool, argumentsText: JSON.stringify(args),
-          ...(tool === 'delete_agents' && { deleteReview: { items: [{ index: 0, requestedProject: 'App', requestedAgent: 'planner', status: 'ready' as const, target: { project: APP, agentId: 'durable_chat', name: 'planner', worktreePath: `${APP}/.clubhouse/agents/planner` }, worktree: 'keep' as const, helpers: 'keep' as const, force: false, helperTargets: [] }] } }),
-          ...(tool === 'remote_create_group_project' && { remoteCreateReview: { machine: 'asking-desktop', machineName: 'Desk', name: 'Team', scopeLabel: 'app', membershipLabel: 'none', excluded: [] } }),
-        }, NOW);
-        if (!recorded.ok) throw new Error('not recorded');
-        const snapshot = frames(await connect()).find((frame) => frame.type === 'snapshot').payload;
-        const row = snapshot.grantRequests.find((request: { requestId: string }) => request.requestId === recorded.request.requestId);
-        expect(row.answers).toEqual(['allow_once', 'decline']);
-        const view = reviewApprovalView(row);
-        const response = await send('POST', '/api/v1/mobile/commands', {
-          version: 1, epoch, commandId: `parity_${tool}_${answer}`, type: 'grant.answer', requestId: row.requestId, answer,
-          ...(view?.canonical && { reviewedDigest: crypto.createHash('sha256').update(view.canonical).digest('hex') }),
-        });
-        expect(response).toMatchObject({ status: 200, body: { status: 'completed', result: { requestId: row.requestId, answer } } });
-        expect(frames(await connect()).find((frame) => frame.type === 'snapshot').payload.grantRequests).not.toContainEqual(expect.objectContaining({ requestId: row.requestId }));
-      }
-    } finally {
-      W.peers.set('mobile-fixture-identity', saved);
-      resetWorld();
-    }
-  });
-
   it('does not schedule a raced follow-up when progress arrives during slow snapshot reads', async () => {
     resetWorld();
     _resetAppUpdateForTesting({ keepListeners: true });
@@ -4432,4 +4396,41 @@ describe('Annex mobile contract fixtures', { timeout: TEST_TIMEOUT_MS }, () => {
       resetWorld();
     }
   });
+  it.each(['delete_agent', 'delete_agents', 'remote_create_group_project'] as const)('a one-to-one phone answers %s through the real mobile route', async (tool) => {
+    resetWorld();
+    const saved = W.peers.get('mobile-fixture-identity');
+    // One-to-one pairing predates network kind metadata. The icon identifies its UI surface.
+    const peer = { ...saved, role: 'controller', icon: 'iphone' };
+    delete peer.kind;
+    W.peers.set('mobile-fixture-identity', peer);
+    try {
+      for (const answer of ['allow_once', 'decline'] as const) {
+        const item = { project: 'App', agent: 'planner', worktree: 'keep', helpers: 'keep' };
+        const args = tool === 'remote_create_group_project' ? { machine: 'asking-desktop', requestId: 'rc_parity' } : tool === 'delete_agents' ? { items: [item] } : item;
+        const recorded = recordGrantRequest(callKey('durable_chat', tool, args), {
+          kind: 'call', agentId: 'durable_chat', agentName: 'planner', projectPath: APP,
+          actions: [tool === 'remote_create_group_project' ? 'connection.manage' : 'agent.dispose'],
+          where: 'App', toolName: tool, argumentsText: JSON.stringify(args),
+          ...(tool === 'delete_agents' && { deleteReview: { items: [{ index: 0, requestedProject: 'App', requestedAgent: 'planner', status: 'ready' as const, target: { project: APP, agentId: 'durable_chat', name: 'planner', worktreePath: `${APP}/.clubhouse/agents/planner` }, worktree: 'keep' as const, helpers: 'keep' as const, force: false, helperTargets: [] }] } }),
+          ...(tool === 'remote_create_group_project' && { remoteCreateReview: { machine: 'asking-desktop', machineName: 'Desk', name: 'Team', scopeLabel: 'app', membershipLabel: 'none', excluded: [] } }),
+        }, NOW);
+        if (!recorded.ok) throw new Error('not recorded');
+        const snapshot = frames(await connect()).find((frame) => frame.type === 'snapshot').payload;
+        const row = snapshot.grantRequests.find((request: { requestId: string }) => request.requestId === recorded.request.requestId);
+        expect(row.answers).toEqual(['allow_once', 'decline']);
+        const view = reviewApprovalView(row);
+        const response = await send('POST', '/api/v1/mobile/commands', {
+          version: 1, epoch, commandId: `parity_${tool}_${answer}`, type: 'grant.answer', requestId: row.requestId, answer,
+          ...(view?.canonical && { reviewedDigest: crypto.createHash('sha256').update(view.canonical).digest('hex') }),
+        });
+        expect(response).toMatchObject({ status: 200, body: { status: 'completed', result: { requestId: row.requestId, answer } } });
+        expect(frames(await connect()).find((frame) => frame.type === 'snapshot').payload.grantRequests).not.toContainEqual(expect.objectContaining({ requestId: row.requestId }));
+      }
+    } finally {
+      W.peers.set('mobile-fixture-identity', saved);
+      resetWorld();
+    }
+  });
+
+
 });
