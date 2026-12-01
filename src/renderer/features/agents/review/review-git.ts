@@ -8,8 +8,9 @@ type ReviewGit = { [K in 'info' | 'branchChanges' | 'branchLog' | 'pullRequestIn
 export function createReviewGit(cwd: string, projectId?: string, agentId?: string): ReviewGit {
   const operations = { info: 'info', branchChanges: 'branch-changes', branchLog: 'branch-log', pullRequestInfo: 'pull-request-info', stage: 'stage', unstage: 'unstage', stageAll: 'stage-all', commit: 'commit', pushBranch: 'push-branch', openPullRequest: 'open-pull-request', showCommit: 'show-commit', branchFilePatch: 'branch-file-patch', diff: 'diff', commitDiff: 'commit-diff', discard: 'discard' } as const;
   const project = projectId && isRemoteProjectId(projectId) ? parseNamespacedId(projectId) : null;
+  if (projectId && isRemoteProjectId(projectId) && (!project || !project.satelliteId || !project.agentId || project.agentId.includes('||'))) throw new Error('Invalid remote Git project');
   const agent = agentId ? parseNamespacedId(agentId) : null;
-  if (project && agentId && (!agent || agent.satelliteId !== project.satelliteId)) throw new Error('Git target belongs to another host');
+  if (project && agentId && (!agent || !agent.agentId || agent.agentId.includes('||') || agent.satelliteId !== project.satelliteId)) throw new Error('Git target belongs to another host');
   const params = (key: keyof ReviewGit, a: unknown[]): Record<string, unknown> => {
     switch (key) {
       case 'branchChanges': return { base: a[0], counts: a[1] };

@@ -126,6 +126,7 @@ import { agentRegistry } from './agent-registry';
 import { bindingManager } from './clubhouse-mcp/binding-manager';
 import * as fileService from './file-service';
 import * as gitService from './git-service';
+import { gitEffectFence } from './annex-git-fence';
 import { resolveGitTarget, GitTargetError, type GitTargetSelection } from './annex-git-target';
 import { shell } from 'electron';
 import { normalizeSessionEvents, buildSessionSummary, paginateEvents, SUMMARY_TRANSCRIPT_MAX_BYTES } from './session-reader';
@@ -3508,27 +3509,53 @@ async function handleGitReviewRoute(ctx: AnnexRouteContext, match: RegExpMatchAr
 
 async function handleGitOperationRoute(ctx: AnnexRouteContext, match: RegExpMatchArray): Promise<void> {
   if (ctx.requireMtls()) return;
+  const principal = { ...ctx.principal }, server = tlsServer, generation = serverGeneration;
+  const trust = () => { const peer = annexPeers.getPeer(principal.fingerprint); return peer && JSON.stringify([annexPeers.trustOf(peer), peer.kind]); };
+  const originalTrust = trust();
+  const originalConfigGeneration = agentConfig.agentConfigGeneration();
+  let registrationsCurrent = true;
+  const authority = () => registrationsCurrent && tlsServer === server && serverGeneration === generation && reverseRequestLive(ctx.req)
+    && !ctx.res.destroyed && !isRefusal(ctx.reauthorize()) && trust() === originalTrust;
   const projectId = decodeURIComponent(match[1]);
   if (refuseDispatcherGit(ctx, projectId)) return;
   const operation = match[2];
   const project = await findProjectById(projectId);
   if (!project) { sendJson(ctx.res, 404, { error: 'project_not_found' }); return; }
+  const offProjects = projectStore.onProjectsChanged(() => { registrationsCurrent = false; });
+  ctx.res.once('close', offProjects);
+  ctx.res.once('finish', offProjects);
   readJsonBody(ctx, async (body) => {
     try {
       const cwd = await selectedGitCwd(ctx, project, body);
       if (!cwd) return;
+      const registration = typeof body.agentId === 'string' ? agentRegistry.get(body.agentId) : undefined;
+      const selectionCurrent = () => authority() && agentConfig.agentConfigGeneration() === originalConfigGeneration
+        && (typeof body.agentId !== 'string' || agentRegistry.get(body.agentId) === registration);
+      const beforeEffect = gitEffectFence({ projectPath: project.path, cwd }, selectionCurrent, async () => {
+        const currentProject = await findProjectById(projectId);
+        if (!currentProject || currentProject.path !== project.path) return null;
+        const currentCwd = await resolveGitTarget(currentProject.path, body,
+          async () => {
+            const durable = await agentConfig.listDurable(currentProject.path);
+            const running = [...agentRegistry.getAllRegistrations()].filter(([, r]) => r.projectPath === currentProject.path).map(([id, r]) => ({ id, worktreePath: r.cwd }));
+            return [...durable, ...running.filter((r) => !durable.some((d) => d.id === r.id))];
+          }, () => gitService.listWorktrees(currentProject.path));
+        const finalProject = await findProjectById(projectId);
+        return finalProject?.path === project.path ? { projectPath: finalProject.path, cwd: currentCwd } : null;
+      });
+      await beforeEffect();
       let result;
       switch (operation) {
         case 'discard': result = await gitService.discardFile(cwd, body.path as string, body.isUntracked === true); break;
-        case 'push-branch': result = await gitService.pushUpstream(cwd); break;
-        case 'open-pull-request': result = await gitService.openPullRequest(cwd, body.url as string, (url) => shell.openExternal(url)); break;
+        case 'push-branch': result = await gitService.pushUpstream(cwd, beforeEffect); break;
+        case 'open-pull-request': result = await gitService.openPullRequest(cwd, body.url as string, (url) => shell.openExternal(url), beforeEffect); break;
         case 'stage': result = await gitService.stage(cwd, body.path as string); break;
         case 'unstage': result = await gitService.unstage(cwd, body.path as string); break;
         case 'stage-all': result = await gitService.stageAll(cwd); break;
         case 'unstage-all': result = await gitService.unstageAll(cwd); break;
         case 'commit': result = await gitService.commit(cwd, body.message as string); break;
-        case 'push': result = await gitService.push(cwd); break;
-        case 'pull': result = await gitService.pull(cwd); break;
+        case 'push': result = await gitService.push(cwd, beforeEffect); break;
+        case 'pull': result = await gitService.pull(cwd, beforeEffect); break;
         case 'checkout': result = await gitService.checkout(cwd, body.branch as string); break;
         case 'stash': result = await gitService.stash(cwd); break;
         case 'stash-pop': result = await gitService.stashPop(cwd); break;

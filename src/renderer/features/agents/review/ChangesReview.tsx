@@ -171,7 +171,12 @@ export interface ChangesReviewProps {
   root?: { aside: React.ReactNode };
 }
 
-export function ChangesReview({ agentName, cwd, branch, onChanged, onAskAgent, refreshKey, root, projectId, agentId }: ChangesReviewProps) {
+export function ChangesReview(props: ChangesReviewProps) {
+  const key = JSON.stringify([props.projectId, props.agentId, props.cwd]);
+  return <ScopedChangesReview key={key} {...props} />;
+}
+
+function ScopedChangesReview({ agentName, cwd, branch, onChanged, onAskAgent, refreshKey, root, projectId, agentId }: ChangesReviewProps) {
   const git = useMemo(() => createReviewGit(cwd, projectId, agentId), [cwd, projectId, agentId]);
   const [info, reloadInfo] = useAsync<GitInfo>(() => git.info(), [git, refreshKey]);
   const [log, reloadLog] = useAsync<GitLogEntry[]>(() => (root ? Promise.resolve([]) : git.branchLog(undefined)), [git, refreshKey, !!root]);

@@ -29,13 +29,14 @@ export interface RemoteGitOps {
  * Create a git operations object that routes to the appropriate backend
  * based on whether the project is local or remote.
  */
-export function createGitOps(projectPath: string, projectId?: string, agentId?: string): RemoteGitOps {
+export function createGitOps(projectPath: string, projectId?: string, agentId?: string, blocked = false): RemoteGitOps {
+  if (blocked) return new Proxy({} as RemoteGitOps, { get: () => () => Promise.reject(new Error('Git selection unavailable. Select the project root or a current agent.')) });
   if (projectId && isRemoteProjectId(projectId)) {
     const parsed = parseNamespacedId(projectId);
-    if (!parsed) throw new Error('Invalid remote project ID');
+    if (!parsed || !parsed.satelliteId || !parsed.agentId || parsed.agentId.includes('||')) throw new Error('Invalid remote project ID');
     const { satelliteId, agentId: origProjectId } = parsed;
     const selected = agentId ? parseNamespacedId(agentId) : null;
-    if (agentId && (!selected || selected.satelliteId !== satelliteId)) throw new Error('Git agent belongs to another host');
+    if (agentId && (!selected || !selected.agentId || selected.agentId.includes('||') || selected.satelliteId !== satelliteId)) throw new Error('Git agent belongs to another host');
     const target = selected ? { agentId: selected.agentId, expectedWorktreePath: projectPath } : {};
     const git = (operation: string, extra?: Record<string, unknown>) =>
       window.clubhouse.annexClient.gitOperation(satelliteId, origProjectId, { operation, ...target, ...extra });

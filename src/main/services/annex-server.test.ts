@@ -199,6 +199,7 @@ vi.mock('./agent-config', () => {
   const listDurable = vi.fn().mockReturnValue([]);
   return {
   listDurable,
+  agentConfigGeneration: vi.fn(() => 0),
   getDurableConfig: vi.fn(),
   peekDurableConfigs: async (projectPath: string) => listDurable(projectPath),
   peekCachedDurableConfig: (_projectPath: string, id: string) => listDurable(_projectPath).find((config: { id: string }) => config.id === id) ?? null,
@@ -10669,6 +10670,39 @@ describe('annex-server', () => {
       await vi.waitFor(() => expect(annexControl.hasReverseLink(MEMBER.fingerprint, 'bulk')).toBe(true));
       return { incoming, outgoing };
     }
+
+    it.each(['root', 'agent'])('#4001 %s route fences final effects after authority, registration and deadline changes', async (scope) => {
+      const folder = await fsp.mkdtemp(path.join(os.tmpdir(), 'annex-git-fence-'));
+      try {
+        vi.mocked(projectStore.list).mockReturnValue([PROJECT] as any);
+        vi.mocked(agentConfigModule.listDurable).mockResolvedValue([{ id: 'selected', worktreePath: folder }] as any);
+        vi.spyOn(gitService, 'listWorktrees').mockResolvedValue([{ path: folder }] as any);
+        await startAndPair();
+        let effects = 0;
+        let refusals = 0;
+        const push = vi.spyOn(gitService, 'push');
+        for (const change of ['pairing', 'move', 'close', 'deadline'] as const) {
+          current = MEMBER;
+          vi.mocked(projectStore.list).mockReturnValue([PROJECT] as any);
+          const link = targetLink();
+          const id = `git-fence-${scope}-${change}-${++nextId}`;
+          push.mockImplementationOnce(async (_cwd, fence) => {
+            if (change === 'pairing') current = { ...MEMBER, tlsCertificateFingerprint: 'replacement' };
+            if (change === 'move') vi.mocked(projectStore.list).mockReturnValue([{ ...PROJECT, path: '/moved' }] as any);
+            if (change === 'close') vi.mocked(projectStore.list).mockReturnValue([] as any);
+            if (change === 'deadline') { link.cancel(id); await new Promise((resolve) => setTimeout(resolve, 0)); }
+            try { await fence!(); } catch (error) { refusals++; throw error; }
+            effects++;
+            return { ok: true };
+          });
+          const body = scope === 'agent' ? { agentId: 'selected', expectedWorktreePath: folder } : {};
+          const expected = refusals + 1;
+          link.send('POST', `/api/v1/projects/${PROJECT.id}/git/push`, body, id);
+          await vi.waitFor(() => expect(refusals).toBe(expected));
+          expect(effects).toBe(0);
+        }
+      } finally { await fsp.rm(folder, { recursive: true, force: true }); }
+    });
 
     it('#4001 selected Git routes use the registered target and refuse stale selection', async () => {
       const folder = await fsp.mkdtemp(path.join(os.tmpdir(), 'annex-selected-git-'));

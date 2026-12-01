@@ -60,12 +60,11 @@ function useTurnKey(agents: Agent[]): string {
  * are gone drop out, so their files no longer count as overlaps.
  */
 function useAgentBranches(agents: Agent[], refreshKey: unknown): Record<string, BranchChanges | null> {
-  const [byId, setById] = useState<Record<string, BranchChanges | null>>({});
-  const key = agents.map((a) => `${a.id}:${a.worktreePath}`).join('|');
+  const [retained, setRetained] = useState<{ key: string; value: Record<string, BranchChanges | null> }>({ key: '', value: {} });
+  const key = JSON.stringify(agents.map((a) => [a.projectId, a.id, a.worktreePath]));
   const turnKey = useTurnKey(agents);
   useEffect(() => {
-    const ids = new Set(agents.map((a) => a.id));
-    setById((s) => (Object.keys(s).every((id) => ids.has(id)) ? s : Object.fromEntries(Object.entries(s).filter(([id]) => ids.has(id)))));
+    const setById = (update: (s: Record<string, BranchChanges | null>) => Record<string, BranchChanges | null>) => setRetained((s) => ({ key, value: update(s.key === key ? s.value : {}) }));
     let cancelled = false;
     void runLimited(agents.filter((a) => a.worktreePath).map((a) => async () => {
       if (cancelled) return;
@@ -80,7 +79,7 @@ function useAgentBranches(agents: Agent[], refreshKey: unknown): Record<string, 
     return () => { cancelled = true; };
     // `agents` is keyed by `key`; re-reading on each new array would undo the throttle.
   }, [key, refreshKey, turnKey]);
-  return byId;
+  return retained.key === key ? retained.value : {};
 }
 
 /** For each agent, the other agents whose branches change a file it changes too. */
@@ -196,6 +195,9 @@ export function ProjectHome({ project, overview }: { project: Project; overview:
 }
 
 export function ProjectChanges({ project }: { project: Project }) {
+  return <ScopedProjectChanges key={JSON.stringify([project.id, project.path])} project={project} />;
+}
+function ScopedProjectChanges({ project }: { project: Project }) {
   const [tick, setTick] = useState(0);
   // Re-read after a commit, stage or discard here, so the header stays right.
   const branch = useBranchChanges(isRemoteProjectId(project.id) ? undefined : project.path, tick);
