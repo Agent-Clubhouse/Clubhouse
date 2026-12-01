@@ -210,7 +210,14 @@ let authorizeQueuedCall: ((item: OutboxItem) => Promise<DeliveryAuthorization>) 
 let onDeliveryFailure: ((notice: AnnexDeliveryFailure) => Promise<boolean | void>) | undefined;
 
 const payloadHash = (body: AgentCallBody): string => deliveryHash({ from: body.from.agentId, to: body.to, tool: body.tool, args: body.args, ...(body.context && { context: body.context }), ...(body.epoch && { epoch: body.epoch }) });
-const queuedResult = (callId: string, message: string): McpToolResult => text(`${message} delivery_id=${callId}. This confirms a durable queue, not model execution.`);
+const queuedResult = (callId: string, message: string): McpToolResult => {
+  const delivery = deliveries.get().deliveries.find((record) => record.callId === callId);
+  const expiresAt = delivery ? new Date(Date.parse(delivery.queuedAt) + DELIVERY_MAX_AGE_MS).toISOString() : undefined;
+  return text(JSON.stringify({
+    status: 'queued', delivery_id: callId, expires_at: expiresAt,
+    message: `${message} Retained for up to 7 days from the original queue time. Delivery is retried when the computer is reachable and the recipient can accept input, with authorization checked again. A sleeping recipient must be running before delivery; this queue does not wake it. This confirms stored work, not delivery or model execution.`,
+  }));
+};
 const deliveryLane = (body: AgentCallBody) => JSON.stringify([body.from.agentId, body.to]);
 
 function outgoingEpoch(machine: string): AnnexDeliveryEpoch {
@@ -326,7 +333,7 @@ export async function forwardPreparedAgentCall(callerId: string, targetId: strin
     } else if (online) void flushOutbox(machine).catch(logFlushError);
     const taskId = typeof args.task_id === 'string' ? ` task_id=${args.task_id}.` : '';
     return online
-      ? queuedResult(body.callId, `Queued for ${targetName} on ${machineName}, behind messages already on their way.${taskId}`)
+      ? queuedResult(body.callId, `Queued for ${targetName} on ${machineName}, waiting for delivery.${taskId}`)
       : queuedResult(body.callId, `${targetName} is on ${machineName}, which is offline. The message waits here until ${machineName} is back.${taskId}`);
   } else if (!transport.connected(machine)) {
     if (READ_TOOLS.has(tool)) return text(JSON.stringify({ status: 'offline', running: false, message: `${targetName} is on ${machineName}, which is offline.` }, null, 2));

@@ -111,6 +111,15 @@ function renderSettings(agentOverrides: Partial<Agent> = {}) {
 }
 
 describe('AgentSettingsView', () => {
+  it('blocks remote edits before mounting local settings and links the tracked gap', async () => {
+    renderSettings({ id: 'remote||sat-1||agent-1', projectId: 'remote||sat-1||proj-1' });
+    expect(screen.getByTestId('remote-settings-unavailable')).toHaveTextContent('No changes have been saved');
+    expect(screen.getByRole('link', { name: 'Track remote settings in #3993' })).toHaveAttribute('href', 'https://github.com/Agent-Clubhouse/Clubhouse/issues/3993');
+    expect(screen.queryByRole('combobox')).not.toBeInTheDocument();
+    expect(window.clubhouse.agent.getDurableConfig).not.toHaveBeenCalled();
+    fireEvent.click(screen.getByRole('button', { name: 'Close' }));
+  });
+
   it('keeps available agents visible and offers deliberate recovery for uncertain storage (#3686)', async () => {
     window.clubhouse.agent.getBackupInfo = vi.fn().mockResolvedValue({ recoveryRequired: true, backupAgents: [{ id: 'agent-1' }] });
     window.clubhouse.agent.restoreFromBackup = vi.fn();

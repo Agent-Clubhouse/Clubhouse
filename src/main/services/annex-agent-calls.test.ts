@@ -288,6 +288,7 @@ describe('sending a call to another machine', () => {
     expect(first.isError).toBeFalsy();
     expect(textOf(first)).toContain('Studio, which is offline');
     expect(textOf(first)).toContain('task_id=t1');
+    expect(JSON.parse(textOf(first))).toMatchObject({ status: 'queued', delivery_id: expect.any(String), expires_at: expect.any(String) });
     await forwardAgentCall('here', `there@${OTHER}`, 'Far agent', 'send_file', { content: 'two' });
     expect(JSON.parse(textOf(await forwardAgentCall('here', `there@${OTHER}`, 'Far agent', 'get_status', {})))).toMatchObject({ status: 'offline' });
     expect((await forwardAgentCall('here', `there@${OTHER}`, 'Far agent', 'clear_agent', {})).isError).toBe(true);
@@ -304,6 +305,21 @@ describe('sending a call to another machine', () => {
     await vi.waitFor(() => expect(waitingFor(OTHER)).toHaveLength(0), { timeout: 10_000 });
     const calls = posts.filter((p) => p.path === '/api/v1/network/agent-call');
     expect(calls.map((p) => p.body.tool)).toEqual(['send_message', 'send_file']);
+  });
+
+  it('reports a sleeping recipient as stored work awaiting readiness, then returns confirmed delivery', async () => {
+    respond = (_path, body) => ({ status: 200, body: { result: { ...ok('Recipient is asleep'), isError: true }, delivery: { callId: body.callId, state: 'retry_later', reason: 'target_not_ready' } } });
+    const result = await forwardAgentCall('here', `there@${OTHER}`, 'Far agent', 'send_message', { message: 'hello', idempotency_key: 'sleeping-copy' });
+    const queued = JSON.parse(textOf(result));
+    expect(queued).toMatchObject({ status: 'queued', delivery_id: expect.any(String), expires_at: expect.any(String) });
+    expect(queued.message).toContain('A sleeping recipient must be running before delivery');
+    expect(queued.message).toContain('up to 7 days');
+    expect(queued.message).not.toContain('behind messages');
+    expect(Date.parse(queued.expires_at) - Date.parse(getDelivery('here', queued.delivery_id)!.queuedAt)).toBe(7 * 24 * 60 * 60 * 1000);
+    respond = (_path, body) => delivered(body, 'Runtime accepted input');
+    nextRetry();
+    await flushOutbox(OTHER);
+    expect(getDelivery('here', queued.delivery_id)).toMatchObject({ state: 'delivered', result: ok('Runtime accepted input') });
   });
 
   it('keeps what waited when the other machine is busy or at its limit, and drops one it refuses', async () => {
@@ -336,7 +352,9 @@ describe('sending a call to another machine', () => {
     connected = true;
     respond = () => ({ status: 503, body: {} });
     const second = await forwardAgentCall('here', `there@${OTHER}`, 'Far agent', 'send_message', { message: 'second' });
-    expect(textOf(second)).toContain('behind messages already on their way');
+    expect(textOf(second)).toContain('waiting for delivery');
+    expect(JSON.parse(textOf(second))).toMatchObject({ status: 'queued', delivery_id: expect.any(String), expires_at: expect.any(String) });
+    expect(textOf(second)).toContain('up to 7 days');
     const firstId = waitingFor(OTHER)[0].id;
     // A POST precedes the durable retry state; wait before moving the clock.
     await vi.waitFor(() => expect(getDelivery('here', firstId)?.state).toBe('retry_later'));
