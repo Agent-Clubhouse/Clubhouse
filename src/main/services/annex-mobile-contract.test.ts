@@ -110,6 +110,10 @@ vi.mock('./auto-update-service', async (original) => ({
   getStatus: () => ({ ...W.updateStatus }),
   getSelfUpdateUnsupportedReason: () => W.updateUnsupported,
   getReadyUpdateProblem: () => null,
+  preflightUpdate: async () => {}, // OS prerequisites belong to the isolated updater fixtures, not this wire producer.
+  // Canonical wire fixtures are platform-neutral. Linux OS interaction notices
+  // are asserted against the real updater in the Linux-only mocked suites.
+  getUpdateInstallNotice: () => null,
   onStatusChanged: (l: () => void) => { W.updateListeners.add(l); return () => W.updateListeners.delete(l); },
 }));
 vi.mock('./restart-session-service', () => ({ getLiveAgentsForUpdate: () => W.updateWorking }));
@@ -757,6 +761,8 @@ import { listDisposeRequests, recordDisposeRequest, _resetDisposeRequestsForTest
 import { callKey, dropGrantRequestsFor, recordGrantRequest, _resetGrantRequestsForTesting } from './grant-requests';
 import * as projectStore from './project-store';
 import { _resetAppUpdateForTesting } from './app-update-request';
+import { answerGrantRequest } from './grant-request-answers';
+import { withSettingsSurface } from './settings-audit';
 import { AppUpdateError } from '../../shared/app-update';
 import { GRANT_REQUEST_TTL_MS } from '../../shared/grant-requests';
 import { getAgentRuntime, registerChatRuntime, unregisterChatRuntime, clearChatRuntimes, publishChatEvent } from './agent-runtime';
@@ -3824,7 +3830,7 @@ describe('Annex mobile contract fixtures', { timeout: TEST_TIMEOUT_MS }, () => {
     W.updateUnsupported = null;
     publish();
     await status();
-    await command('dispatcher_unavailable (use the desktop banner instead)', { type: 'app.update.request' });
+    await command('update_not_ready (Dispatcher off still requires a downloaded update)', { type: 'app.update.request' });
     W.dispatcher.enabled = true;
     W.updateStatus = { ...W.updateStatus, state: 'error', availableVersion: '1.1.0', error: privateDiagnostic, errorCategory: 'download' };
     publish();
@@ -3835,6 +3841,11 @@ describe('Annex mobile contract fixtures', { timeout: TEST_TIMEOUT_MS }, () => {
     W.updateStatus = { ...W.updateStatus, state: 'downloading', downloadProgress: 42.5 };
     publish(); await status();
     W.updateStatus = { ...W.updateStatus, state: 'ready', downloadProgress: 100 };
+    W.dispatcher.enabled = false;
+    const off = await command('accepted app-owned request with Dispatcher off', { type: 'app.update.request' });
+    expect(off.body.status).toBe('completed');
+    await command('accepted app-owned cancel with Dispatcher off', { type: 'app.update.cancel', requestId: off.body.result.requestId });
+    W.dispatcher.enabled = true;
     W.updateWorking = [{ agentId: 'durable_chat', projectPath: APP, orchestrator: 'claude-code', runtime: 'chat', isWorking: true, lastActivity: null, resumeStrategy: 'auto' }];
     publish(); await status();
     const working = W.updateWorking;
@@ -3844,17 +3855,23 @@ describe('Annex mobile contract fixtures', { timeout: TEST_TIMEOUT_MS }, () => {
     const asked = await command('accepted request (only asks the person)', { type: 'app.update.request' });
     const id = asked.body.result.requestId;
     const pending = await status();
-    fixtures.set('snapshot-app-update-approval.json', { direction: 'desktop-to-phone', appUpdate: pending.appUpdate, grantRequest: pending.grantRequests.find((r: { requestId: string }) => r.requestId === id) });
+    expect(pending.grantRequests.some((r: { requestId: string }) => r.requestId === id)).toBe(false);
+    fixtures.set('snapshot-app-update-approval.json', { direction: 'desktop-to-phone', appUpdate: pending.appUpdate, grantRequest: null,
+      note: 'The app-owned producer is pending. App-row projection and remote answer routing depend on #3990; no Dispatcher row is borrowed.' });
     await command('update_request_active (one request at a time)', { type: 'app.update.request' });
-    await command('grant_answer_failed (generic Allow from an older phone does not install)', { type: 'grant.answer', requestId: id, answer: 'allow_once' });
-    await command('accepted update approval (wait for idle)', { type: 'grant.answer', requestId: id, answer: 'allow_once', updateMode: 'when_idle' });
+    const absent = await command('grant_request_not_found (app-row routing awaits #3990)', { type: 'grant.answer', requestId: id, answer: 'allow_once' });
+    expect(absent.body.error.code).toBe('grant_request_not_found');
+    // Exercise the existing local human answer entry, without inventing remote
+    // row placement. A generic human Allow still cannot authorize installation.
+    expect(await withSettingsSurface('ui', undefined, () => answerGrantRequest(id, true))).toMatchObject({ ok: false, error: expect.stringContaining('Choose Restart now') });
+    expect(await withSettingsSurface('ui', undefined, () => answerGrantRequest(id, true, 'when_idle'))).toEqual({ ok: true });
     await status();
     await command('accepted cancel (nothing interrupted)', { type: 'app.update.cancel', requestId: id });
     await status();
     await command('update_request_not_found', { type: 'app.update.cancel', requestId: 'missing' });
     W.updateWorking = [];
     const next = await command('accepted new request after cancellation', { type: 'app.update.request' });
-    await command('accepted update approval (restart now)', { type: 'grant.answer', requestId: next.body.result.requestId, answer: 'allow_once', updateMode: 'now' });
+    expect(await withSettingsSurface('ui', undefined, () => answerGrantRequest(next.body.result.requestId, true, 'now'))).toEqual({ ok: true });
     await command('update_restart_started', { type: 'app.update.cancel', requestId: next.body.result.requestId });
     await status();
     await eventually(() => expect(W.updateApply).toHaveBeenCalledTimes(1));

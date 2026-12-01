@@ -289,3 +289,20 @@ describe('plugin-manifest-registry', () => {
     expect(getManifest('community-plugin')).toBeUndefined();
   });
 });
+
+describe('reviewed marketplace trusted-policy boundary', () => {
+  it.each(['replacement', 'missing'] as const)('preserves previous trusted policy when authority retires during deferred %s discovery', async kind => {
+    delete process.env.CLUBHOUSE_SAFE_MODE;
+    clear(); vi.mocked(fs.readFileSync).mockReturnValue('true'); await initializeTrustedManifests();
+    const previous = makeManifest({ id: 'reviewed-policy', allowedCommands: ['git'] }); registerTrustedManifest(previous.id, previous);
+    let release!: (value: Awaited<ReturnType<typeof pluginDiscovery.discoverCommunityPlugins>>) => void;
+    vi.mocked(pluginDiscovery.discoverCommunityPlugins).mockImplementationOnce(() => new Promise(resolve => { release = resolve; }));
+    let allowed = true;
+    const refresh = refreshManifest(previous.id, () => { if (!allowed) throw new Error('original marketplace task retired'); });
+    await vi.waitFor(() => expect(release).toBeTypeOf('function'));
+    allowed = false;
+    release(kind === 'missing' ? [] : [{ manifest: makeManifest({ id: previous.id, version: '2.0.0', allowedCommands: ['node'] }), pluginPath: '/inert/reviewed-policy', fromMarketplace: true }]);
+    await expect(refresh).rejects.toThrow('original marketplace task retired');
+    expect(getManifest(previous.id)).toEqual(previous); expect(getAllowedCommands(previous.id)).toEqual(['git']);
+  });
+});

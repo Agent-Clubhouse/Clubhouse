@@ -1,5 +1,5 @@
 import { app } from 'electron';
-import { APP_UPDATE_FAILURE_MESSAGES, APP_UPDATE_IDLE_WAIT_MS, AppUpdateError, type AppUpdateMode, type AppUpdateRequest, type AppUpdateStatus } from '../../shared/app-update';
+import { APP_UPDATE_FAILURE_MESSAGES, APP_UPDATE_IDLE_WAIT_MS, APP_UPDATE_OWNER_ID, APP_UPDATE_OWNER_PATH, AppUpdateError, type AppUpdateMode, type AppUpdateRequest, type AppUpdateStatus } from '../../shared/app-update';
 import type { UpdateStatus } from '../../shared/types';
 import { GRANT_REQUEST_DETAILS_MAX, type GrantRequestAnswer } from '../../shared/grant-requests';
 import * as updater from './auto-update-service';
@@ -15,6 +15,7 @@ import { recordGrantRequest as recordAnswer } from './grant-telemetry';
 import { currentSettingsOrigin } from './settings-audit';
 
 let request: AppUpdateRequest | null = null;
+let reviewedInstallerIdentity: string | null = null;
 let reviewed = new Map<string, AgentRegistration | undefined>();
 let timer: ReturnType<typeof setTimeout> | null = null;
 let offRequests: (() => void) | null = null;
@@ -42,7 +43,7 @@ export function getAppUpdateStatus(): AppUpdateStatus {
     currentVersion: app.getVersion(),
     availableVersion,
     downloadProgress: Math.max(0, Math.min(100, status.downloadProgress)),
-    reason: reason ?? readyProblem ?? publicUpdaterError(status),
+    reason: reason ?? readyProblem ?? publicUpdaterError(status) ?? (status.state === 'ready' ? updater.getUpdateInstallNotice() : null),
     request: request ? { ...request } : null,
   };
 }
@@ -93,15 +94,15 @@ function failUnexpected(error: unknown): void {
     : error instanceof UpdateRequestRefused ? error.message : APP_UPDATE_FAILURE_MESSAGES.restart, error);
 }
 
-function readyReason(version?: string): string | null {
+function readyReason(version?: string, expectedIdentity?: string | null): string | null {
   const unsupported = updater.getSelfUpdateUnsupportedReason();
   if (unsupported) return unsupported;
   const status = updater.getStatus();
   if (status.state !== 'ready' || !status.availableVersion) return 'The update is not ready to install.';
   if (version && status.availableVersion !== version) return 'The available update changed. Request it again to review the new version.';
+  if (expectedIdentity !== undefined && expectedIdentity !== updater.getReadyUpdateIdentity()) return 'The available installer changed. Request the update again to review it.';
   const problem = updater.getReadyUpdateProblem();
   if (problem) return APP_UPDATE_FAILURE_MESSAGES.missing;
-  if (!getDispatcherState().enabled) return 'Turn on the Dispatcher to request an update from your phone. You can still update from the desktop banner.';
   return null;
 }
 
@@ -125,13 +126,16 @@ export async function checkAppUpdate(): Promise<AppUpdateStatus> {
 export async function requestAppUpdate(assertAuthorized: () => void = () => {}): Promise<AppUpdateRequest> {
   const unsupported = updater.getSelfUpdateUnsupportedReason();
   if (unsupported) throw new MobileControlError('update_unsupported', 409, 'rejected', unsupported);
-  const dispatcher = getDispatcherState();
-  if (!dispatcher.enabled || !dispatcher.agentId || !dispatcher.chatAgentId) {
-    throw new MobileControlError('dispatcher_unavailable', 409, 'rejected', 'Turn on the Dispatcher to request an update from your phone. You can still update from the desktop banner.');
-  }
+  // Human/app requests belong to the app, independently of Dispatcher state.
+  // Keep the existing placement for agent-originated update requests.
+  const origin = currentSettingsOrigin();
+  const dispatcher = origin.surface === 'mcp' || origin.surface === 'dispatcher' ? getDispatcherState() : null;
+  const owner = dispatcher?.enabled && dispatcher.agentId ? { agentId: dispatcher.agentId, agentName: dispatcher.config?.name ?? 'Dispatcher', projectPath: getDispatcherPath() }
+    : { agentId: APP_UPDATE_OWNER_ID, agentName: 'Clubhouse', projectPath: APP_UPDATE_OWNER_PATH };
   if (creating || active()) throw new MobileControlError('update_request_active', 409, 'rejected', 'An update request is already in progress.');
   const status = updater.getStatus();
   if (status.state !== 'ready' || !status.availableVersion) throw new MobileControlError('update_not_ready', 409, 'rejected', 'Wait until the update is ready to install.');
+  const installerIdentity = updater.getReadyUpdateIdentity();
   creating = true;
   try {
     const live = getLiveAgentsForUpdate({ includePendingWork: true }).filter((agent) => agent.isWorking);
@@ -140,7 +144,7 @@ export async function requestAppUpdate(assertAuthorized: () => void = () => {}):
       agentId: agent.agentId, name: (await getDurableConfig(agent.projectPath, agent.agentId))?.name ?? agent.agentId,
     })));
     assertAuthorized();
-    const changed = readyReason(status.availableVersion);
+    const changed = readyReason(status.availableVersion, installerIdentity);
     if (changed) throw new MobileControlError('update_not_ready', 409, 'rejected', changed);
     if (!offRequests) offRequests = onGrantRequestsChanged((change) => {
       if (!closing && change.kind === 'closed' && request?.state === 'pending_approval' && change.requestIds.includes(request.requestId)) {
@@ -152,13 +156,14 @@ export async function requestAppUpdate(assertAuthorized: () => void = () => {}):
       ? `Working agents that Restart now would interrupt: ${workingAgents.map((agent) => `${agent.name} (${agent.agentId})`).join(', ')}.`
       : 'No agents are currently working.';
     if (detail.length > GRANT_REQUEST_DETAILS_MAX) throw new MobileControlError('update_approval_capacity', 409, 'rejected', 'There are too many working agents to review in one approval. Update Clubhouse from the desktop.');
-    const recorded = recordGrantRequest(callKey(dispatcher.agentId, 'request_app_update', args), {
-      kind: 'call', agentId: dispatcher.agentId, agentName: dispatcher.config?.name ?? 'Dispatcher', projectPath: getDispatcherPath(),
+    const recorded = recordGrantRequest(callKey(owner.agentId, 'request_app_update', args), {
+      kind: 'call', ...owner,
       actions: ['app.update'], where: 'the app', toolName: 'request_app_update', detail,
       argumentsText: JSON.stringify(args), details: detail, update: { version: status.availableVersion, workingAgents },
     });
-    if (!recorded.ok) throw new MobileControlError('update_approval_capacity', 409, 'rejected', 'The Dispatcher already has too many approvals waiting. Answer one first.');
+    if (!recorded.ok) throw new MobileControlError('update_approval_capacity', 409, 'rejected', 'Too many update approvals are waiting. Answer one first.');
     reviewed = registrations;
+    reviewedInstallerIdentity = installerIdentity;
     request = {
       requestId: recorded.request.requestId, state: 'pending_approval', version: status.availableVersion,
       expiresAt: recorded.request.expiresAt, error: null,
@@ -180,7 +185,7 @@ export function cancelAppUpdate(requestId: string): AppUpdateRequest {
 
 async function restart(mode: AppUpdateMode, id: string): Promise<void> {
   if (!request || request.requestId !== id || !active()) return;
-  const reason = readyReason(request.version);
+  const reason = readyReason(request.version, reviewedInstallerIdentity);
   if (reason) { fail(reason); return; }
   if (mode === 'when_idle') {
     if (Date.now() >= Date.parse(request.expiresAt!)) { fail('Agents did not become idle within 30 minutes. Nothing was interrupted.'); return; }
@@ -193,27 +198,36 @@ async function restart(mode: AppUpdateMode, id: string): Promise<void> {
   request = { ...request, state: 'restarting', expiresAt: null };
   emit();
   try {
-    if (mode === 'now') {
-      for (const agent of getLiveAgentsForUpdate({ includePendingWork: true }).filter((agent) => agent.isWorking)) {
-        if (!reviewed.has(agent.agentId) || reviewed.get(agent.agentId) !== agentRegistry.get(agent.agentId)) {
-          throw new UpdateRequestRefused('Another agent started working after this request. Request the update again to review it.');
-        }
-        const interrupted = await resolveAgentForUpdate(agent.agentId, 'interrupt');
-        if (interrupted.status !== 'resolved') {
-          if (reviewed.get(agent.agentId) !== agentRegistry.get(agent.agentId)) throw new UpdateRequestRefused('An agent restarted after approval. Request the update again.');
-          const stopped = await resolveAgentForUpdate(agent.agentId, 'kill');
-          if (stopped.status !== 'resolved') throw new AppUpdateError('restart', { cause: stopped.message });
+    await updater.preflightUpdate();
+    let interrupted = false;
+    const version = request.version;
+    const validate = () => {
+      const reason = readyReason(version, reviewedInstallerIdentity);
+      if (reason) throw new UpdateRequestRefused(reason);
+      const working = getLiveAgentsForUpdate({ includePendingWork: true }).filter((agent) => agent.isWorking);
+      if ((mode === 'when_idle' || interrupted) && working.length) throw new UpdateRequestRefused('An agent started working before shutdown. Request the update again.');
+      if (working.some((agent) => !reviewed.has(agent.agentId) || reviewed.get(agent.agentId) !== agentRegistry.get(agent.agentId))) {
+        throw new UpdateRequestRefused('Another agent started working after this request. Request the update again to review it.');
+      }
+    };
+    validate();
+    await applyUpdateRestart({ agentNames: {} }, validate, async () => {
+      validate();
+      if (mode === 'now') {
+        for (const agent of getLiveAgentsForUpdate({ includePendingWork: true }).filter((agent) => agent.isWorking)) {
+          if (!reviewed.has(agent.agentId) || reviewed.get(agent.agentId) !== agentRegistry.get(agent.agentId)) {
+            throw new UpdateRequestRefused('Another agent started working after this request. Request the update again to review it.');
+          }
+          const interrupted = await resolveAgentForUpdate(agent.agentId, 'interrupt');
+          if (interrupted.status !== 'resolved') {
+            if (reviewed.get(agent.agentId) !== agentRegistry.get(agent.agentId)) throw new UpdateRequestRefused('An agent restarted after approval. Request the update again.');
+            const stopped = await resolveAgentForUpdate(agent.agentId, 'kill');
+            if (stopped.status !== 'resolved') throw new AppUpdateError('restart', { cause: stopped.message });
+          }
         }
       }
-    }
-    if (getLiveAgentsForUpdate({ includePendingWork: true }).some((agent) => agent.isWorking)) throw new UpdateRequestRefused('An agent is still working. Request the update again.');
-    const changed = readyReason(request.version);
-    if (changed) throw new UpdateRequestRefused(changed);
-    const version = request.version;
-    await applyUpdateRestart({ agentNames: {} }, () => {
-      const reason = readyReason(version);
-      if (reason) throw new UpdateRequestRefused(reason);
-      if (getLiveAgentsForUpdate({ includePendingWork: true }).some((agent) => agent.isWorking)) throw new UpdateRequestRefused('An agent started working before shutdown. Request the update again.');
+      interrupted = true;
+      validate();
     });
     // A real successful apply exits. Returning means it failed or was cancelled locally.
     const status = updater.getStatus();
@@ -232,7 +246,7 @@ export function answerAppUpdateRequest(requestId: string, allow: boolean, mode?:
   }
   if (!allow) { cancelAppUpdate(requestId); return { ok: true }; }
   if (mode !== 'now' && mode !== 'when_idle') return { ok: false, error: 'Choose Restart now or Restart when idle to approve this update.' };
-  const reason = readyReason(request.version);
+  const reason = readyReason(request.version, reviewedInstallerIdentity);
   if (reason) { fail(reason); return { ok: false, error: reason }; }
   if (mode === 'now' && getLiveAgentsForUpdate({ includePendingWork: true }).some((agent) => agent.isWorking
     && (!reviewed.has(agent.agentId) || reviewed.get(agent.agentId) !== agentRegistry.get(agent.agentId)))) {
@@ -255,6 +269,7 @@ export function _resetAppUpdateForTesting(opts: { keepListeners?: boolean } = {}
   offRequests = null;
   request = null;
   reviewed.clear();
+  reviewedInstallerIdentity = null;
   creating = false;
   checking = false;
   if (!opts.keepListeners) listeners.clear();

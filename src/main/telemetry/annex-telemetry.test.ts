@@ -79,6 +79,7 @@ describe('REST route templates', () => {
     const allowed = getAttributeSpec('clubhouse.annex.route')?.values ?? [];
     const templates = annexHttpRoutes().map((r) => routeTemplate(r.method, r.pattern));
     expect(templates.length).toBeGreaterThan(30);
+    expect(routeTemplate('GET', /^\/api\/v1\/marketplace\/operations\/([^/?#]+)$/)).toBe('GET /api/v1/marketplace/operations/:id');
     expect(templates.filter((t) => !allowed.includes(t))).toEqual([]);
     expect(allowed.filter((v) => v !== 'other' && !templates.includes(v as never))).toEqual([]);
     expect(routeTemplate('GET', /^\/api\/v1\/agents\/([^/]+)\/sessions\/([^/]+)\/transcript(\?.*)?$/)).toBe('GET /api/v1/agents/:id/sessions/:id/transcript');
