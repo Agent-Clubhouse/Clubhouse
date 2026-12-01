@@ -2,17 +2,20 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 vi.mock('./clubhouse-mcp/tools/helper-tools', () => ({ approveHelperStart: vi.fn(), declineHelperStart: vi.fn() }));
 vi.mock('./helper-dispose-decisions', async (importOriginal) => ({
-  ...await importOriginal<typeof import('./helper-delete-decisions')>(),
+  ...await importOriginal<typeof import('./helper-dispose-decisions')>(),
   disposeHelperForUser: vi.fn(),
   reportDisposeDecision: vi.fn(),
+  sleepDisposeRequest: vi.fn(),
 }));
-vi.mock('./agent-config', () => ({ getDurableConfig: vi.fn() }));
+vi.mock('./agent-config', () => ({ getDurableConfig: vi.fn(), getDisposeChecks: vi.fn() }));
+vi.mock('./agent-system', () => ({ isAgentRunning: vi.fn(() => false) }));
 
 import { buildMobileHelperRequests, runHelperCommand } from './mobile-helper-requests';
 import { _resetStartRequestsForTesting, recordStartRequest, takeStartRequest } from './helper-start-requests';
 import { _resetDisposeRequestsForTesting, listDisposeRequests, recordDisposeRequest } from './helper-dispose-requests';
 import { approveHelperStart, declineHelperStart } from './clubhouse-mcp/tools/helper-tools';
-import { disposeHelperForUser, reportDisposeDecision } from './helper-dispose-decisions';
+import { isAgentRunning } from './agent-system';
+import { disposeHelperForUser, reportDisposeDecision, sleepDisposeRequest } from './helper-dispose-decisions';
 import * as agentConfig from './agent-config';
 import { MobileCommandService, MobileControlError } from './mobile-control';
 import type { DurableAgentConfig, HelperDisposeChecks } from '../../shared/types';
@@ -47,6 +50,8 @@ beforeEach(() => {
   vi.useFakeTimers({ toFake: ['Date'] });
   vi.setSystemTime(Date.parse('2026-10-26T12:00:00Z'));
   vi.mocked(agentConfig.getDurableConfig).mockResolvedValue(agents.proj[1]);
+  vi.mocked(isAgentRunning).mockReturnValue(false);
+  vi.mocked(agentConfig.getDisposeChecks).mockResolvedValue(clean);
   vi.mocked(reportDisposeDecision).mockResolvedValue({ ok: true, delivered: true, message: 'Reported' });
 });
 afterEach(() => {
@@ -248,7 +253,38 @@ describe('runHelperCommand: deletes', () => {
     const id = disposeRequest();
     expect(await runHelperCommand(command('helper.decline', id), deps())).toEqual({ requestId: id, kind: 'dispose', declined: true });
     expect(reportDisposeDecision).toHaveBeenCalledWith('/p', 'helper', 'declined');
-    vi.mocked(reportDisposeDecision).mockResolvedValue({ ok: false, delivered: false, message: 'No delete request' });
+    vi.mocked(isAgentRunning).mockReturnValue(false);
+  vi.mocked(agentConfig.getDisposeChecks).mockResolvedValue(clean);
+  vi.mocked(reportDisposeDecision).mockResolvedValue({ ok: false, delivered: false, message: 'No delete request' });
     expect(await rejection(runHelperCommand(command('helper.decline', id), deps()))).toMatchObject({ code: 'helper_request_not_found' });
+  });
+});
+
+
+describe('phone dispose follow-ups', () => {
+  it('offers Check again on failed checks and rotates the reviewed request id', async () => {
+    const id = disposeRequest({ ...clean, error: 'Cannot read Git' });
+    expect(buildMobileHelperRequests(projects, agents)[0].followUps).toEqual(['recheck']);
+    const result = await runHelperCommand({ ...command('helper.approve', id), type: 'helper.approve', followUp: 'recheck' }, deps());
+    expect(result).toMatchObject({ rechecked: true });
+    expect(listDisposeRequests()[0].requestId).not.toBe(id);
+    expect(listDisposeRequests()[0].request.checks).toEqual(clean);
+    expect(await rejection(runHelperCommand(command('helper.approve', id), deps()))).toMatchObject({ code: 'helper_request_not_found' });
+  });
+  it('does not restore a request answered elsewhere while rechecking', async () => {
+    const id = disposeRequest({ ...clean, error: 'Cannot read Git' });
+    vi.mocked(agentConfig.getDisposeChecks).mockImplementationOnce(async () => { _resetDisposeRequestsForTesting(); return clean; });
+    expect(await rejection(runHelperCommand({ ...command('helper.approve', id), type: 'helper.approve', followUp: 'recheck' }, deps()))).toMatchObject({ code: 'helper_request_not_found' });
+    expect(listDisposeRequests()).toEqual([]);
+  });
+  it('offers Just sleep to running helpers and delegates without deleting files', async () => {
+    vi.mocked(isAgentRunning).mockReturnValue(true);
+    const id = disposeRequest();
+    expect(buildMobileHelperRequests(projects, agents)[0].followUps).toEqual(['sleep']);
+    vi.mocked(sleepDisposeRequest).mockResolvedValue({ ok: true, stopped: true, message: 'Kept files' });
+    const d = deps();
+    await expect(runHelperCommand({ ...command('helper.approve', id), type: 'helper.approve', followUp: 'sleep' }, d)).resolves.toMatchObject({ slept: true, stopped: true });
+    expect(sleepDisposeRequest).toHaveBeenCalledWith('/p', 'helper', id, d.assertAuthorized);
+    expect(disposeHelperForUser).not.toHaveBeenCalled();
   });
 });
