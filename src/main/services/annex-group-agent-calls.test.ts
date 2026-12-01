@@ -15,7 +15,7 @@ vi.mock('./group-project-registry', () => ({ groupProjectRegistry: { getSync: ()
   onChange: (listener: () => void) => { fx.registrationListeners.add(listener); return () => { fx.registrationListeners.delete(listener); }; },
 } }));
 vi.mock('./group-project-host', () => ({ groupProjectHost: {
-  selfMachine: () => 'local', addressOf: (_group: unknown, id: string) => id,
+  selfMachine: () => LOCAL, addressOf: (_group: unknown, id: string) => id,
   exclusive: async (_id: string, run: () => Promise<unknown>) => fx.queueScope!.run(true, run),
   getMembership: async () => ({ value: fx.membership }),
   resolveMembers: async () => { await fx.discover?.(); return fx.members; },
@@ -42,8 +42,9 @@ import type { DurableAgentCall } from './annex-delivery-store';
 import { sleepAgent } from './clubhouse-mcp/tools/agent-lifecycle';
 import { resetGroupCallRegistrationsForTesting } from './group-call-registration';
 
+const LOCAL = Array(16).fill('cd').join(':');
 const machine = Array(16).fill('ab').join(':'), address = `sender@${machine}`;
-const body = (): DurableAgentCall => ({ v: 1, callId: 'original', from: { agentId: 'sender', name: 'Sender' }, to: 'target', tool: 'sleep_agent', args: { force: false }, group: { version: 1, id: 'gp', createdAt: 'original' } });
+const body = (): DurableAgentCall => ({ v: 1, callId: 'original', from: { agentId: 'sender', name: 'Sender' }, to: 'target', tool: 'sleep_agent', args: { force: false }, group: { version: 1, id: 'gp', createdAt: 'original', host: LOCAL } });
 async function grants(action: 'agent.sleep' | 'agent.wake', mode: 'allow' | 'ask' | 'off') {
   await updateAgentGrantChanges(address, () => ({ changes: [
     { action: 'group_project.lead', target: { kind: 'group_project', id: 'gp' }, mode: 'allow' },
@@ -169,6 +170,11 @@ it('ignores a supplied lead/admin assertion and requires the recipient lead gran
   await updateAgentGrantChanges(address, () => ({ changes: [{ action: 'agent.sleep', target: { kind: 'group_members' }, mode: 'allow' }] }));
   const input = { ...body(), role: 'lead', groupRole: 'admin' };
   expect(await nativeGroupCallReceiver.capture(machine, input, () => {}).run(() => {})).toMatchObject({ kind: 'refused' });
+  expect(fx.effects).toBe(0); expect(listGrantRequests()).toEqual([]);
+});
+it('refuses a same-ID group registered for a different host before any approval or effect', async () => {
+  fx.group = { ...fx.group, host: { machine } };
+  expect(() => nativeGroupCallReceiver.capture(machine, body(), () => {})).toThrow('authorization_retired');
   expect(fx.effects).toBe(0); expect(listGrantRequests()).toEqual([]);
 });
 it('accepts an unchanged replica refresh but never revives a removed registration with equal metadata', async () => {

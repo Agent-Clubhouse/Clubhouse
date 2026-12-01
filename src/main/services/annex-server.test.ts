@@ -12780,7 +12780,7 @@ describe('annex-server', () => {
       try {
         const { port } = await startAndPair();
         const input = { v: 1, callId: 'group-route', from: { agentId: 'sender', name: 'Sender' }, to: 'target', tool: 'sleep_agent', args: {},
-          ...(mode !== 'legacy' && { group: { version: 1, id: 'gp', createdAt: 'original' }, groupIssuedAt: new Date().toISOString() }) };
+          ...(mode !== 'legacy' && { group: { version: 1, id: 'gp', createdAt: 'original', host: TEST_CONTROLLER.fingerprint.toLowerCase() }, groupIssuedAt: new Date().toISOString() }) };
         const answer = await postWithHeldBody(port, '/api/v1/network/agent-call', JSON.stringify(input), socket => {
           if (mode === 'pairing' || mode === 'legacy') member = { ...member, pairedAt: 'replacement lifetime' };
           if (mode === 'transport') socket.destroy();

@@ -1051,11 +1051,11 @@ export async function forwardGroupAgentCall(callerId: string, targetId: string, 
   args: Record<string, unknown>, options: { authorize(): boolean | Promise<boolean>; current?(): boolean; dispose?(): void; callId?: string; requestIds?: string[] }): Promise<McpToolResult> {
   let retainedSourceLifetime = false;
   try {
-    const callId = options.callId ?? randomUUID(), machine = remoteMachineOf(targetId), owner = transport, store = deliveries;
+    const callId = options.callId ?? randomUUID(), machine = remoteMachineOf(targetId), owner = transport, store = deliveries, self = selfFingerprint();
     const failure = (status: string, error: string) => text(JSON.stringify({ status, error, callId,
       ...(status === 'unknown' && { message: 'The original host outcome is unknown. Do not resubmit this call automatically; inspect the selected target before starting a new operation.' }),
     }), true);
-    if (!machine || !owner || !validGroupAgentCallIntent(group) || !/^[A-Za-z0-9_.:-]{1,200}$/.test(callId)
+    if (!self || !machine || !owner || !validGroupAgentCallIntent(group) || !/^[A-Za-z0-9_.:-]{1,200}$/.test(callId)
       || !/^[A-Za-z0-9_.:-]{1,200}$/.test(callerId)) return failure('not_sent', 'invalid_group_call');
     if (options.requestIds && (!Array.isArray(options.requestIds) || !options.requestIds.length || options.requestIds.length > 2
       || options.requestIds.some(id => typeof id !== 'string' || !id || id.length > 200))) return failure('not_sent', 'invalid_group_approval');
@@ -1065,7 +1065,7 @@ export async function forwardGroupAgentCall(callerId: string, targetId: string, 
     const trust = () => { const peer = annexPeers.listPeers().find(peer => peer.fingerprint.toLowerCase() === machine); return peer && deliveryHash(annexPeers.trustOf(peer)); };
     const originalTrust = trust();
     const previous = store.get().deliveries.find(record => record.callId === callId);
-    const freshCurrent = () => owner === transport && store === deliveries && generation === lifecycle && publication.current()
+    const freshCurrent = () => self === selfFingerprint() && owner === transport && store === deliveries && generation === lifecycle && publication.current()
       && pairing.current() && !!originalTrust && trust() === originalTrust && directMember(machine) && owner.connected(machine) && (options.current?.() ?? true);
     const body: AgentCallBody = { v: AGENT_CALL_VERSION, callId, from: { agentId: callerId, name: nameOfLocalSender?.(callerId) ?? callerId },
       to: parseAgentAddress(targetId).agentId, tool, args: structuredClone(args), group: structuredClone(group), epoch: { ...publication.epoch }, groupIssuedAt: previous?.queuedAt ?? new Date().toISOString() };

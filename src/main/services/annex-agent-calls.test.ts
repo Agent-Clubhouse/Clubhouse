@@ -117,7 +117,7 @@ function nextRetry(ms = 3_600_000): void {
 }
 
 describe('distinct group-intent delivery', () => {
-  const group = { version: 1 as const, id: 'gp_original', createdAt: 'original' };
+  const group = { version: 1 as const, id: 'gp_original', createdAt: 'original', host: SELF };
   const groupBody = (overrides: Record<string, unknown> = {}) => call({ tool: 'sleep_agent', args: { force: false }, group,
     epoch: { sender: 'peer-epoch', receiver: 'self-epoch' }, groupIssuedAt: new Date().toISOString(), ...overrides });
   const authority = () => ({ key: 'original-pairing', assertOperation: () => {}, assertRequest: () => {} });
@@ -149,6 +149,14 @@ describe('distinct group-intent delivery', () => {
     const result = await forwardGroupAgentCall('here', `there@${OTHER}`, group, 'sleep_agent', {}, { authorize: () => true });
     expect(JSON.parse(textOf(result))).toMatchObject({ status: 'not_sent', error: 'authorization_changed' }); expect(posts).toEqual([]);
   });
+  it('retains the original source machine identity through deferred negotiation', async () => {
+    const original = state.localMachine;
+    vi.spyOn(transport, 'supportsGroupCalls').mockImplementationOnce(async () => { state.localMachine = THIRD; return true; });
+    try {
+      const result = await forwardGroupAgentCall('here', `there@${OTHER}`, group, 'sleep_agent', {}, { authorize: () => true });
+      expect(JSON.parse(textOf(result))).toMatchObject({ status: 'not_sent', error: 'authorization_changed' }); expect(posts).toEqual([]);
+    } finally { state.localMachine = original; }
+  });
   it('persists uncertainty and never resends a lost group reply across reconnect/reopen', async () => {
     const store = createAnnexDeliveryStore('group-sender.json'); stop(); stop = startFixture(store);
     vi.spyOn(transport, 'supportsGroupCalls').mockResolvedValue(true);
@@ -171,7 +179,7 @@ describe('distinct group-intent delivery', () => {
     });
     const result = JSON.parse(textOf(await forwardGroupAgentCall('here', `there@${OTHER}`, group, 'sleep_agent', {}, { authorize: () => current, current: () => current, dispose })));
     expect(result).toMatchObject({ status: 'not_sent', error: 'authorization_changed' });
-    expect(getDelivery(result.callId, 'here')).toMatchObject({ state: 'refused', reason: 'authorization_changed' });
+    expect(getDelivery('here', result.callId)).toMatchObject({ state: 'refused', reason: 'authorization_changed' });
     expect(posts).toEqual([]); expect(dispose).toHaveBeenCalledOnce();
   });
   it('requires the main-only route witness and rejects forged roles without invoking any runner', async () => {

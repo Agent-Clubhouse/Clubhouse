@@ -288,7 +288,7 @@ describe('GroupProjectTools', () => {
       it('passes the exact selected host/member/group and fresh independent grant checks to the distinct forwarder', async () => {
         const { tool, handler } = register();
         groupForwardFx.forward.mockImplementation(async (caller, target, intent, action, args, options) => {
-          expect([caller, target, intent, action, args]).toEqual(['agent-1', `member@${OTHER}`, { version: 1, id: group.id, createdAt: group.createdAt }, 'sleep_agent', { force: true }]);
+          expect([caller, target, intent, action, args]).toEqual(['agent-1', `member@${OTHER}`, { version: 1, id: group.id, createdAt: group.createdAt, host: SELF }, 'sleep_agent', { force: true }]);
           expect(options.current()).toBe(true); expect(await options.authorize()).toBe(true);
           grantFx.changes.set('agent-1', { changes: [] });
           expect(options.current()).toBe(false); expect(await options.authorize()).toBe(false);

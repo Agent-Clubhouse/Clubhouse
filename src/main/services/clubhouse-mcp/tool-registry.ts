@@ -39,6 +39,7 @@ import { getDispatcherPresence } from '../dispatcher-presence';
 import { canonical } from '../../../shared/canonical';
 import { getAgentGrantRevision } from '../agent-grants-store';
 import { captureGroupCallRegistration, resetGroupCallRegistrationsForTesting } from '../group-call-registration';
+import { getIdentity as getAnnexIdentity } from '../annex-identity';
 
 /** The refusal a Dispatcher tool returns for any other agent. */
 export const DISPATCHER_ONLY_MESSAGE = 'Only the Dispatcher can use this tool.';
@@ -1158,8 +1159,10 @@ export async function callTool(
           () => callGrantIsApproved(agentId, toolName, stableArgs, check, context));
       };
       const wireArgs = parsed.suffix === 'sleep_agent' ? { force: stableArgs.force === true } : { resume: stableArgs.resume === true };
+      const host = originalGroup.host?.machine ?? getAnnexIdentity()?.fingerprint.toLowerCase();
+      if (!host) return refuse('tool_denied', 'The original group host is unavailable.');
       transferredGroupLifetime = true;
-      return forwardGroupAgentCall(agentId, stableArgs.target_agent_id as string, { version: 1, id: originalGroup.id, createdAt: originalGroup.createdAt }, parsed.suffix, wireArgs,
+      return forwardGroupAgentCall(agentId, stableArgs.target_agent_id as string, { version: 1, id: originalGroup.id, createdAt: originalGroup.createdAt, host }, parsed.suffix, wireArgs,
         { authorize, current: currentGroupSource, dispose: releaseGroupLifetime, ...(typeof stableArgs.group_call_id === 'string' && { callId: stableArgs.group_call_id }),
           ...(Array.isArray(stableArgs.approval_request_ids) && { requestIds: stableArgs.approval_request_ids as string[] }) });
     }

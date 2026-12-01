@@ -1,4 +1,5 @@
 import { createHash } from 'crypto';
+import { isMachineFingerprint } from '../../shared/agent-address';
 import type { AnnexCallContext, AnnexDeliveryEpoch, AnnexDeliveryFailure, AnnexDeliveryReceipt, AnnexDeliveryStatus } from '../../shared/annex-delivery';
 import type { McpToolResult } from './clubhouse-mcp/types';
 import { createSettingsStore, type SettingsCommitPrecondition } from './settings-store';
@@ -10,7 +11,7 @@ export const DELIVERY_MAX_BYTES = 64 * 1024 * 1024;
 export const DELIVERY_MAX_RESULT_BYTES = 64 * 1024;
 
 /** Exact group identity only. Roles and permissions are resolved by the recipient. */
-export interface GroupAgentCallIntent { version: 1; id: string; createdAt: string }
+export interface GroupAgentCallIntent { version: 1; id: string; createdAt: string; host: string }
 
 export interface DurableAgentCall {
   v: number;
@@ -36,7 +37,8 @@ export function validGroupAgentCallIntent(value: unknown): value is GroupAgentCa
   const group = value as Record<string, unknown>;
   return group.version === 1 && typeof group.id === 'string' && /^[A-Za-z0-9_-]{1,128}$/.test(group.id)
     && typeof group.createdAt === 'string' && group.createdAt.length > 0 && group.createdAt.length <= 100
-    && Object.keys(group).every(key => ['version', 'id', 'createdAt'].includes(key));
+    && typeof group.host === 'string' && isMachineFingerprint(group.host) && group.host === group.host.toLowerCase()
+    && Object.keys(group).every(key => ['version', 'id', 'createdAt', 'host'].includes(key));
 }
 
 export interface DeliveryOutboxItem {

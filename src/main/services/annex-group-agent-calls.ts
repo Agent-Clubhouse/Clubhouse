@@ -49,6 +49,7 @@ export const nativeGroupCallReceiver: GroupCallReceiver = {
     const independent = () => {
       assertOperation();
       if (!registrationCurrent() || !original || original.createdAt !== group.createdAt
+        || (original.host?.machine ?? self) !== group.host
         || canonical([original.id, original.host, original.scope, original.createdAt]) !== basis
         || original.scope?.reach !== 'network' || groupProjectHost.selfMachine() !== self
         || canonical(callerGrants(address)) !== policy || getAgentGrantRevision(address) !== revision

@@ -24,7 +24,7 @@ describe('durable Annex delivery store', () => {
     const body: DurableAgentCall = { v: 1, callId: 'call', from: { agentId: 'sender', name: 'Sender' }, to: 'receiver', tool: 'sleep_agent', args: { force: false }, context: { rootId: 'root', depth: 0 }, epoch: { sender: 'a', receiver: 'b' } };
     expect(JSON.stringify(body)).toBe('{"v":1,"callId":"call","from":{"agentId":"sender","name":"Sender"},"to":"receiver","tool":"sleep_agent","args":{"force":false},"context":{"rootId":"root","depth":0},"epoch":{"sender":"a","receiver":"b"}}');
     expect(agentCallPayloadHash(body)).toBe('8da7f2c3ee5f480474ea466f4cec0c50edd032f48de41a0b7c48c118cea4abaa');
-    const group = { version: 1 as const, id: 'gp_original', createdAt: 'original' };
+    const group = { version: 1 as const, id: 'gp_original', createdAt: 'original', host: Array(16).fill('aa').join(':') };
     expect(agentCallPayloadHash({ ...body, group })).not.toBe(agentCallPayloadHash(body));
     expect(agentCallPayloadHash({ ...body, group })).not.toBe(agentCallPayloadHash({ ...body, group: { ...group, id: 'gp_other' } }));
     expect(agentCallPayloadHash({ ...body, group, groupApproval: ['opaque'] })).toBe(agentCallPayloadHash({ ...body, group }));
