@@ -454,6 +454,8 @@ export const IPC = {
     CLEANUP_PROJECT_INJECTIONS: 'plugin:cleanup-project-injections',
     LIST_PROJECT_INJECTIONS: 'plugin:list-project-injections',
     LIST_ORPHANED_PLUGIN_IDS: 'plugin:list-orphaned-plugin-ids',
+    /** Main to windows: a paired computer saved a plugin directory setting, which windows hold in memory. */
+    SETTING_SYNCED: 'plugin:setting-synced',
   },
   LOG: {
     GET_LOG_SETTINGS: 'log:get-settings',
@@ -622,6 +624,8 @@ export const IPC = {
     GP_SET_ROLE: 'annex-client:gp-set-role',
     HOST_AVAILABILITY: 'annex-client:host-availability',
     AGENT_HELPER_TEMPLATE: 'annex-client:agent-helper-template',
+    AGENT_ICON: 'annex-client:agent-icon',
+    FOLDER_SETTINGS: 'annex-client:folder-settings',
     STARTUP_STATUS: 'annex-client:startup-status',
     RELATIONSHIP_VIEW: 'annex-client:relationship-view',
     RELATIONSHIP_ADMIT: 'annex-client:relationship-admit',

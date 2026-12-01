@@ -20,6 +20,8 @@ import type { HostAvailability, HostAvailabilityChange, HostAvailabilityResult, 
 import type { RemoteFileRequest, RemoteFileResults } from '../shared/annex-files';
 import type { RelationshipAction, RelationshipAdmission, RelationshipOutcome, RelationshipSelection, RelationshipView } from '../shared/remote-relationships';
 import type { AgentHelperTemplateTarget, AgentHelperTemplateView, AgentHelperTemplateChange, AgentHelperTemplateAdmission, AgentHelperTemplateReceipt } from '../shared/remote-agent-helper-template';
+import type { AgentIconTarget, AgentIconView, AgentIconChange, AgentIconAdmission, AgentIconReceipt } from '../shared/remote-agent-icon';
+import type { FolderSettingTarget, FolderSettingsView, FolderSettingChange, FolderSettingAdmission, FolderSettingReceipt } from '../shared/remote-folder-setting';
 
 export const annexClient = {
   annexClient: {
@@ -212,6 +214,14 @@ export const annexClient = {
   agentHelperTemplateAdmit: (host: string, change: AgentHelperTemplateChange): Promise<AgentHelperTemplateAdmission> => ipcRenderer.invoke(IPC.ANNEX_CLIENT.AGENT_HELPER_TEMPLATE, host, 'admit', change),
   agentHelperTemplateSubmit: (host: string, target: AgentHelperTemplateTarget, admission: AgentHelperTemplateAdmission): Promise<AgentHelperTemplateReceipt> => ipcRenderer.invoke(IPC.ANNEX_CLIENT.AGENT_HELPER_TEMPLATE, host, 'submit', { target, ...admission }),
   agentHelperTemplateOutcome: (host: string, target: AgentHelperTemplateTarget, operation: string): Promise<AgentHelperTemplateReceipt> => ipcRenderer.invoke(IPC.ANNEX_CLIENT.AGENT_HELPER_TEMPLATE, host, 'status', { target, operation }),
+  agentIconRead: (host: string, target: AgentIconTarget): Promise<AgentIconView> => ipcRenderer.invoke(IPC.ANNEX_CLIENT.AGENT_ICON, host, 'read', target),
+  agentIconReview: (host: string, change: AgentIconChange): Promise<AgentIconAdmission> => ipcRenderer.invoke(IPC.ANNEX_CLIENT.AGENT_ICON, host, 'review', change),
+  agentIconSubmit: (host: string, target: AgentIconTarget, admission: { operation: string; admission: string }): Promise<AgentIconReceipt> => ipcRenderer.invoke(IPC.ANNEX_CLIENT.AGENT_ICON, host, 'submit', { target, operation: admission.operation, admission: admission.admission }),
+  agentIconOutcome: (host: string, target: AgentIconTarget, operation: string): Promise<AgentIconReceipt> => ipcRenderer.invoke(IPC.ANNEX_CLIENT.AGENT_ICON, host, 'status', { target, operation }),
+  folderSettingsRead: (host: string): Promise<FolderSettingsView> => ipcRenderer.invoke(IPC.ANNEX_CLIENT.FOLDER_SETTINGS, host, 'read'),
+  folderSettingReview: (host: string, change: FolderSettingChange): Promise<FolderSettingAdmission> => ipcRenderer.invoke(IPC.ANNEX_CLIENT.FOLDER_SETTINGS, host, 'review', change),
+  folderSettingSubmit: (host: string, target: FolderSettingTarget, admission: { operation: string; admission: string }): Promise<FolderSettingReceipt> => ipcRenderer.invoke(IPC.ANNEX_CLIENT.FOLDER_SETTINGS, host, 'submit', { target, operation: admission.operation, admission: admission.admission }),
+  folderSettingOutcome: (host: string, target: FolderSettingTarget, operation: string): Promise<FolderSettingReceipt> => ipcRenderer.invoke(IPC.ANNEX_CLIENT.FOLDER_SETTINGS, host, 'status', { target, operation }),
   recoverPairing: (fingerprint: string, request: PairingRecoveryRequest): Promise<PairingRecoveryResult> => ipcRenderer.invoke(IPC.ANNEX_CLIENT.PAIRING_RECOVERY, fingerprint, request),
   },
 };

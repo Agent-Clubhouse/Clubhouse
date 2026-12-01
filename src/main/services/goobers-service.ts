@@ -19,6 +19,7 @@ import { watch, type FSWatcher } from 'fs';
 import { app, BrowserWindow } from 'electron';
 import { GOOBERS_SETTINGS } from '../../shared/settings-definitions';
 import { createManagedSettings, ManagedSettings } from './managed-settings';
+import { isSettingsKey, settingsChanged } from '../telemetry/feature-events';
 import { getShellEnvironment } from '../util/shell';
 import { probeLiveness } from './goobers-liveness';
 import { parseAddressString } from './goobers-address';
@@ -318,6 +319,22 @@ export class GoobersService {
     this.settings = settings ?? createManagedSettings(GOOBERS_SETTINGS, {
       onSave: (next) => this.onSettingsChanged(next as GoobersSettings),
     });
+  }
+
+  /** The saved instance root, for a remote person reading the host's setting. */
+  getInstanceRoot(): string {
+    return this.settings.getSettings().instanceRoot;
+  }
+
+  /**
+   * Save the instance root as the settings channel does (store, telemetry, then the change
+   * reaction), so a root typed through a paired computer behaves like one saved here.
+   */
+  async saveInstanceRoot(instanceRoot: string): Promise<void> {
+    const next = { ...this.settings.getSettings(), instanceRoot };
+    await this.settings.saveSettings(next);
+    if (isSettingsKey('goobers')) settingsChanged('goobers');
+    this.onSettingsChanged(next);
   }
 
   /** `win32` is never activated (spec §7.8). Handlers must check this and
