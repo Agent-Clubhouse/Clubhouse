@@ -1,0 +1,28 @@
+{
+  "cases": [
+    {
+      "name": "accepted",
+      "request": {
+        "agentId": "durable_term",
+        "commandId": "restart-managed-contract",
+        "epoch": "00000000-0000-4000-8000-000000000001",
+        "type": "agent.restart",
+        "version": 1,
+        "whenTurnEnds": true
+      },
+      "response": {
+        "body": {
+          "commandId": "restart-managed-contract",
+          "epoch": "00000000-0000-4000-8000-000000000001",
+          "result": {
+            "resumed": true
+          },
+          "status": "completed",
+          "version": 1
+        },
+        "status": 200
+      }
+    }
+  ],
+  "type": "agent.restart"
+}

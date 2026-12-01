@@ -156,6 +156,21 @@ describe('annexClientStore', () => {
       } finally { notify.mockRestore(); }
     });
 
+    it('does not repeat grant attention when a host notice is replayed after reconnect', () => {
+      const notify = vi.spyOn(useNotificationStore.getState(), 'checkAndNotify').mockImplementation(() => {});
+      const event = { satelliteId: SATELLITE.id, type: 'host:notice', payload: {
+        channel: 'app:agent-attention', args: ['durable_remote', { requestId: 'grant-attention-replay-test', message: 'Open Needs you' }],
+      } };
+      try {
+        receive(event);
+        changed([{ ...SATELLITE, state: 'disconnected' }]);
+        changed([SATELLITE]);
+        receive(event);
+        snapshot([]);
+        expect(notify).toHaveBeenCalledTimes(1);
+      } finally { notify.mockRestore(); }
+    });
+
     it('presents remote attention with identity and failure reasons', () => {
       const notify = vi.spyOn(useNotificationStore.getState(), 'checkAndNotify').mockImplementation(() => {});
       try {
