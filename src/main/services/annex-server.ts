@@ -13,7 +13,7 @@ import { MarketplaceRefusal } from './annex-marketplace';
 import type { RemoteMarketplaceIntent } from '../../shared/annex-marketplace';
 import { withSettingsSurface } from './settings-audit';
 import { REMOTE_APP_SETTING_DEFINITIONS } from '../../shared/remote-app-settings';
-import { readRemoteAppSettings, patchRemoteAppSettings, remoteAppSettingsFence, RemoteAppSettingsError } from './remote-app-settings';
+import { readRemoteAppSettings, patchRemoteAppSettings, remoteAppSettingsReply, remoteAppSettingsFence, RemoteAppSettingsError } from './remote-app-settings';
 import { terminalPromptState } from './terminal-prompt-state';
 import { APPROVAL_FEATURES, APPROVAL_FEATURES_HEADER, approvalFeatures } from '../../shared/approval-features';
 import { SNAPSHOT_VERSIONS, negotiateSnapshotVersion, snapshotVersionsFromQuery, type SnapshotVersions } from '../../shared/annex-snapshot-protocol';
@@ -3578,8 +3578,8 @@ async function handleAppSettingsRoute(ctx: AnnexRouteContext): Promise<void> {
       const peer = findPairedPeer(ctx.principal.fingerprint);
       const result = await withSettingsSurface(peer ? controllerSurface(peer) : 'annex_desktop', ctx.principal.fingerprint,
         () => patchRemoteAppSettings(body, check));
-      check();
-      sendJson(ctx.res, 200, result);
+      const reply = remoteAppSettingsReply(result, check);
+      sendJson(ctx.res, reply.status, reply.body);
     } catch (error) {
       const code = error instanceof RemoteAppSettingsError ? error.code : 'settings_write_failed';
       sendJson(ctx.res, code === 'authorization_changed' ? 403 : code === 'settings_changed' || code === 'settings_unreadable' || code === 'setting_unavailable' ? 409 : code === 'invalid_settings' ? 400 : 500, { error: code });

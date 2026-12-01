@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { parseRemoteAppSettingsPatch, isRemoteAppSettings, REMOTE_APP_SETTING_DEFINITIONS } from './remote-app-settings';
+import { parseRemoteAppSettingsPatch, parseRemoteAppSettings, isRemoteAppSettings, REMOTE_APP_SETTING_DEFINITIONS } from './remote-app-settings';
 const valid = { version: 1, expectedRevision: 'a'.repeat(64), richChatContent: false };
 describe('remote app settings contract', () => {
   it('accepts only a versioned boolean update bound to a reviewed revision', () => {
@@ -31,5 +31,28 @@ describe('remote app settings contract', () => {
     const response = { version: 1, revision: valid.expectedRevision, richChatContent: { stored: null, effective: true, source: 'default' }, startup: { safeMode: false } };
     expect(isRemoteAppSettings(response)).toBe(true);
     expect(isRemoteAppSettings({ ...response, catalog: [{ key: 'app.keepAwake', revision: valid.expectedRevision, stored: true, effective: true, source: 'saved', writable: true }] })).toBe(false);
+  });
+  it('retains known controls and the legacy view when a newer host adds a bounded unknown row', () => {
+    const response = { version: 1, revision: valid.expectedRevision, richChatContent: { stored: null, effective: true, source: 'default' }, startup: { safeMode: false }, catalog: [
+      { key: 'experimental.chat', revision: valid.expectedRevision, stored: true, effective: true, source: 'saved', writable: true },
+      { key: 'future.newSwitch', revision: valid.expectedRevision, stored: true, effective: true, source: 'saved', writable: true },
+    ] };
+    const parsed = parseRemoteAppSettings(response)!;
+    expect(parsed.catalog?.map((row) => row.key)).toEqual(['experimental.chat']);
+    expect(parsed.richChatContent).toEqual(response.richChatContent);
+    expect(response.catalog).toHaveLength(2);
+    expect(parseRemoteAppSettings({ ...response, catalog: [{ ...response.catalog[0], effective: 'bad' }] })).toBeNull();
+  });
+  it.each([
+    { result: { status: 'refused', message: 'x'.repeat(1001) } },
+    { result: { status: 'needs_confirmation', host: 123 } },
+    { result: { status: 'needs_confirmation', followHost: 'x'.repeat(301) } },
+    { result: { status: 'needs_confirmation', needs: ['consent', 'consent'] } },
+    { annexRuntime: { effectiveScope: 'unknown', processRestricted: true } },
+    { annexRuntime: { effectiveScope: 'network', processRestricted: 'true' } },
+    { annexRuntime: { effectiveScope: 'network', processRestricted: true, serverListening: null } },
+  ])('refuses malformed or oversized optional response fields %j', (extra) => {
+    const response = { version: 1, revision: valid.expectedRevision, richChatContent: { stored: null, effective: true, source: 'default' }, startup: { safeMode: false } };
+    expect(parseRemoteAppSettings({ ...response, ...extra })).toBeNull();
   });
 });
