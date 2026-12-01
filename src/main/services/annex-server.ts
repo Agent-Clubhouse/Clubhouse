@@ -202,6 +202,7 @@ import {
 import { validateAgentGitName } from '../../shared/agent-name';
 import { ANNEX_BUFFER_HEADERS, annexPtyHost } from '../../shared/annex-pty';
 import { detectWindowsPty } from '../util/windows-pty';
+import { readStartupStatus } from './startup-status';
 import type {
   AnnexStatus,
   AnnexPeer,
@@ -3461,6 +3462,19 @@ async function handleAppSettingsRoute(ctx: AnnexRouteContext): Promise<void> {
   });
 }
 
+async function handleStartupStatusRoute(ctx: AnnexRouteContext): Promise<void> {
+  ctx.res.setHeader('Cache-Control', 'no-store');
+  ctx.req.resume();
+  if (ctx.requireMtls()) return;
+  const server = tlsServer, generation = serverGeneration;
+  const current = () => !!server && server === tlsServer && generation === serverGeneration
+    && !ctx.req.aborted && !ctx.req.socket?.destroyed && !ctx.res.destroyed && reverseRequestLive(ctx.req) && ctx.reauthorize().ok;
+  const encoded = JSON.stringify(readStartupStatus());
+  if (!current()) { sendJson(ctx.res, 403, { error: 'startup_status_unauthorized' }); return; }
+  ctx.res.writeHead(200, { 'Content-Type': 'application/json', 'Content-Length': Buffer.byteLength(encoded) });
+  ctx.res.end(encoded);
+}
+
 async function handleIdentityRoute(ctx: AnnexRouteContext): Promise<void> {
   const identity = annexIdentity.getPublicIdentity();
   if (!identity) {
@@ -5504,6 +5518,7 @@ async function handleMobileAttachmentRoute(ctx: AnnexRouteContext, match: RegExp
 const ANNEX_HTTP_ROUTE_TABLE: AnnexHttpRoute[] = [
   { method: 'GET', pattern: /^\/api\/v1\/app\/settings$/, handler: handleAppSettingsRoute },
   { method: 'PATCH', pattern: /^\/api\/v1\/app\/settings$/, handler: handleAppSettingsRoute },
+  { method: 'GET', pattern: /^\/api\/v1\/app\/startup$/, handler: handleStartupStatusRoute },
   { method: 'POST', pattern: /^\/api\/v1\/mobile\/agents\/([^/]+)\/attachments$/, handler: handleMobileAttachmentRoute },
   { method: 'GET', pattern: /^\/api\/v1\/mobile\/agents\/([^/]+)\/content(\?.*)?$/, handler: handleMobileContentRoute },
   { method: 'GET', pattern: /^\/api\/v1\/mobile\/agents\/([^/]+)\/link(\?.*)?$/, handler: handleMobileLinkRoute },

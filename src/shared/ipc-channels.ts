@@ -607,6 +607,7 @@ export const IPC = {
     GP_GET_ROLES: 'annex-client:gp-get-roles',
     /** Give an agent lead or admin on a satellite group project (#3360). */
     GP_SET_ROLE: 'annex-client:gp-set-role',
+    STARTUP_STATUS: 'annex-client:startup-status',
   },
   GROUP_PROJECT: {
     CREATE: 'group-project:create',

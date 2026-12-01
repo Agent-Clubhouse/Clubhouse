@@ -189,6 +189,29 @@ export function createTlsServerOptions(identity: AnnexIdentity): tls.TlsOptions 
   };
 }
 
+/** Recovery status must never create, repair or rotate a saved credential. */
+export function existingTlsServerOptions(identity: AnnexIdentity): tls.TlsOptions | null {
+  if (annexEphemeralSession()) return null;
+  const cert = loadCert();
+  if (!cert || !usableCert(cert)) return null;
+  try {
+    const parsed = new X509Certificate(cert.certPem);
+    if (Date.parse(parsed.validFrom) > Date.now() || Date.parse(parsed.validTo) <= Date.now()
+      || forge.pki.certificateFromPem(cert.certPem).subject.getField('CN')?.value?.toLowerCase() !== identity.fingerprint.toLowerCase()) return null;
+    return { cert: cert.certPem, key: cert.keyPem, requestCert: true, rejectUnauthorized: false };
+  } catch { return null; /* telemetry-exempt: unavailable saved TLS state never triggers recovery. */ }
+}
+
+/** Explicit startup probe, also without local credential generation. */
+export function existingPinnedTlsClientOptions(identity: AnnexIdentity, pinned: PinnedCertificate): tls.ConnectionOptions | null {
+  const own = existingTlsServerOptions(identity);
+  if (!own) return null;
+  if (!sameCertificateFingerprint(certificateFingerprint(pinned.certPem), pinned.fingerprint)) throw new Error('startup_pin_mismatch');
+  return { cert: own.cert, key: own.key, ca: [pinned.certPem], rejectUnauthorized: true,
+    checkServerIdentity: (_host, peer) => peer?.raw?.length && sameCertificateFingerprint(certificateFingerprint(peer.raw), pinned.fingerprint)
+      ? undefined : new Error('startup_pin_mismatch') };
+}
+
 /** A peer's TLS certificate as stored at pairing: the PEM and its SHA-256. */
 export interface PinnedCertificate {
   certPem: string;

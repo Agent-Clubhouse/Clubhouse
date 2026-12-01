@@ -81,6 +81,29 @@ export function handleSafeModeDialog(): boolean {
 
 let safeModeActive = false;
 
+/** Same local human choices, without blocking the main event loop. The caller
+ * owns cancellation; an aborted/stale dialog never commits a normal decision. */
+export async function handleSafeModeStartupAsync(assertCurrent: () => void, signal: AbortSignal): Promise<boolean> {
+  assertCurrent();
+  const marker = readMarker();
+  if (!marker || marker.attempt < 2 || process.argv.includes('--safe-mode')) {
+    return handleSafeModeStartup();
+  }
+  const response = await dialog.showMessageBox({
+    type: 'warning', title: 'Clubhouse — Safe Mode',
+    message: 'Clubhouse failed to start properly on the last attempt.',
+    detail: `This may be caused by a plugin. Last enabled plugins: ${marker.lastEnabledPlugins?.join(', ') || 'unknown'}\n\nWould you like to start in safe mode (all plugins disabled)?`,
+    buttons: ['Start in Safe Mode', 'Try Again Normally'], defaultId: 0, cancelId: 1, signal,
+  });
+  assertCurrent();
+  if (signal.aborted || ![0, 1].includes(response.response)) throw new Error('startup_decision_retired');
+  clearMarker();
+  safeModeActive = response.response === 0;
+  if (safeModeActive) process.env.CLUBHOUSE_SAFE_MODE = '1';
+  tel.event('clubhouse.app.safe_mode', [ATTR.safeModeTrigger(safeModeActive ? 'user_chosen' : 'user_declined')]);
+  return safeModeActive;
+}
+
 /**
  * Whether this process is running in safe mode. Main is the single source of
  * truth; the renderer reads this over IPC instead of re-deriving it from the

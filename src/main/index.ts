@@ -73,6 +73,9 @@ import { shutdownFeedback, startFeedback } from './services/framebriar';
 import { installHelperDeliverySeam } from './services/clubhouse-mcp/tools/helper-delivery-seam';
 import { codeOf } from './services/managed-agents/log-code';
 import { noteEarlierRun } from './services/welcome-tour-state';
+import { coordinateStartupDecision } from './services/startup-decision';
+import { openStartupStatus } from './services/annex-startup-status';
+import { awaitStartupChoice, recordStartupChoice, markStartupReady, blockStartup } from './services/startup-status';
 
 // On macOS, Electron's readable PTY handles can occupy the default four libuv
 // workers indefinitely, starving every fs.promises operation after an agent
@@ -123,7 +126,7 @@ startUsageAttributionLog();
 // Detailed level. Telemetry's own handlers (registered above) stay untimed.
 installIpcTelemetry(ipcMain);
 // The startup span (§4.1) ends when the main window's initApp() resolves.
-onRendererReady((atMs, marks) => completeStartup(marks, undefined, atMs));
+onRendererReady((atMs, marks) => { markStartupReady(); completeStartup(marks, undefined, atMs); });
 
 // Set the app name early so the dock, menu bar, and notifications all say "Clubhouse"
 // instead of "Electron" during development.
@@ -248,6 +251,7 @@ const createWindow = (): void => {
 installClientCertificatePolicy(app);
 
 let durableInitialization = Promise.resolve();
+const startupLifetime = new AbortController();
 
 app.on('ready', async () => {
   void cleanupTranscriptStaging();
@@ -267,7 +271,21 @@ app.on('ready', async () => {
   // when initializing trusted manifests.
   markStartup('ready');
   const crashLoop = safeMode.shouldShowSafeModeDialog();
-  safeMode.handleSafeModeStartup();
+  try {
+    let chosen: boolean;
+    if (crashLoop && !process.argv.includes('--safe-mode')) {
+      awaitStartupChoice();
+      chosen = await coordinateStartupDecision({
+        prompt: safeMode.handleSafeModeStartupAsync, openStatus: openStartupStatus, signal: startupLifetime.signal,
+      });
+    } else chosen = safeMode.handleSafeModeStartup();
+    if (startupLifetime.signal.aborted) return;
+    recordStartupChoice(chosen);
+  } catch {
+    blockStartup();
+    appLog('core:safe-mode', 'error', 'Startup is blocked; a local safe-mode decision or status teardown did not complete.');
+    return;
+  }
   recordAppSession();
   checkPreviousSession(crashLoop);
   installHealthTelemetry();
@@ -530,6 +548,8 @@ app.on('activate', async () => {
 // Quit, the update restart and the app restart share one shutdown (#2053);
 // this is what it stops first, before the agents.
 setShutdownBegin(() => {
+  startupLifetime.abort();
+  blockStartup();
   stopDevicePresence();
   stopUpdateChecks();
   stopPeriodicPluginUpdateChecks();
