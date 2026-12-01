@@ -19,7 +19,7 @@ vi.mock('./agent-config', () => ({ getDurableConfig: async () => null }));
 vi.mock('./dispatcher/dispatcher-paths', () => ({ getDispatcherFolders: () => [] }));
 
 import { clearAgentFoldersCache, inspectChatLink } from './agent-runtime/chat-files';
-import { listFolder, MOBILE_LINK_MAX_ENTRIES, MobileLinkQueryError, readMobileChatLink } from './annex-chat-links';
+import { encodeLinkCursor, listFolder, MOBILE_LINK_MAX_ENTRIES, MobileLinkQueryError, readMobileChatLink } from './annex-chat-links';
 
 const real = (...parts: string[]) => fs.realpathSync.native(path.join(...parts));
 const on = () => true;
@@ -119,8 +119,47 @@ describe('readMobileChatLink (#3208)', () => {
     const result = await link('big');
     expect(result).toMatchObject({ type: 'directory', truncated: true });
     expect((result as { entries: unknown[] }).entries).toHaveLength(MOBILE_LINK_MAX_ENTRIES);
-    expect(await listFolder(big, 3)).toEqual({ truncated: true, entries: expect.arrayContaining([expect.objectContaining({ kind: 'file', size: 0 })]) });
+    expect(await listFolder(big, 3)).toEqual({ truncated: true, cursor: encodeLinkCursor('f0002'), entries: expect.arrayContaining([expect.objectContaining({ kind: 'file', size: 0 })]) });
     expect((await listFolder(big, 3))!.entries).toHaveLength(3);
+  });
+
+  it('pages a big folder by name: every entry once, in order, the first page being the first names', async () => {
+    const big = path.join(worktree, 'paged');
+    fs.mkdirSync(big);
+    const names = Array.from({ length: MOBILE_LINK_MAX_ENTRIES * 2 + 7 }, (_, i) => `n${String(i * 7919 % 1007).padStart(4, '0')}-${i}`);
+    for (const name of names) fs.writeFileSync(path.join(big, name), '');
+    const seen: string[] = [];
+    let cursor: string | undefined;
+    let pages = 0;
+    do {
+      const query = new URLSearchParams({ href: 'paged', ...(cursor ? { cursor } : {}) });
+      const page = await readMobileChatLink(query, 'a1', on) as { entries: Array<{ name: string }>; truncated: boolean; cursor?: string };
+      expect(page.entries.length).toBeLessThanOrEqual(MOBILE_LINK_MAX_ENTRIES);
+      expect(page.truncated).toBe(page.cursor !== undefined);
+      seen.push(...page.entries.map((e) => e.name));
+      cursor = page.cursor;
+      pages++;
+    } while (cursor);
+    expect(pages).toBe(3);
+    expect(seen).toEqual([...names].sort());
+  });
+
+  it('continues after the last name listed even if that entry was deleted meanwhile, and when the folder gains entries', async () => {
+    const dir = path.join(worktree, 'moving');
+    fs.mkdirSync(dir);
+    for (const name of ['a', 'b', 'c', 'd']) fs.writeFileSync(path.join(dir, name), '');
+    const first = await listFolder(dir, 2);
+    expect(first).toMatchObject({ truncated: true, entries: [{ name: 'a' }, { name: 'b' }] });
+    fs.rmSync(path.join(dir, 'b'));
+    fs.writeFileSync(path.join(dir, 'bb'), '');
+    expect(await listFolder(dir, 2, 'b')).toEqual({ truncated: true, cursor: encodeLinkCursor('c'), entries: [{ name: 'bb', kind: 'file', size: 0 }, { name: 'c', kind: 'file', size: 0 }] });
+  });
+
+  it.each([['!'], ['a'.repeat(1500)], ['AAAA=']])('rejects the cursor %j as an invalid query', async (cursor) => {
+    await expect(readMobileChatLink(new URLSearchParams({ href: 'src', cursor }), 'a1', on)).rejects.toBeInstanceOf(MobileLinkQueryError);
+  });
+  it('rejects two cursors', async () => {
+    await expect(readMobileChatLink(new URLSearchParams('href=src&cursor=YQ&cursor=Yg'), 'a1', on)).rejects.toBeInstanceOf(MobileLinkQueryError);
   });
 
   it.skipIf(process.platform === 'win32')('lists a symlink as itself, without following it', async () => {
