@@ -76,6 +76,13 @@ describe('host availability, inert OS adapters only', () => {
     await service.change(patch('startAtLogin', true), current);
     expect(adapter.login.set).toHaveBeenCalledTimes(1);
   });
+  it('keeps contradictory macOS registration and status unknown', async () => {
+    login.status = 'enabled'; // The registration scalar still says false.
+    expect(service.read().startAtLogin).toMatchObject({ openAtLogin: false, effective: null, status: 'unknown' });
+    const result = await service.change(patch('startAtLogin', false), current);
+    expect(result).toMatchObject({ outcome: 'unconfirmed', reason: 'os-state-unconfirmed' });
+    expect(adapter.login.set).not.toHaveBeenCalled();
+  });
   it('does not claim a Windows registration launches when OS startup approval is disabled', async () => {
     adapter.platform = 'win32';
     vi.mocked(adapter.login.set).mockImplementation(() => { login.openAtLogin = true; });
