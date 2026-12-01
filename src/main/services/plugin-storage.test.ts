@@ -511,20 +511,11 @@ describe('plugin-storage', () => {
 
   // ── ensurePluginDataLocalGitignored (isolated) ──────────────────────
 
+  // Reuse the module-level filesystem mock while resetting plugin-storage's
+  // module-local cache for each case. Keep mock registration stable across imports.
   describe('ensurePluginDataLocalGitignored (fresh module)', () => {
     it('appends pattern when .gitignore exists without it', async () => {
       vi.resetModules();
-      vi.mock('fs/promises', () => ({
-        readFile: vi.fn(),
-        writeFile: vi.fn(),
-        mkdir: vi.fn(),
-        unlink: vi.fn(),
-        access: vi.fn(),
-        readdir: vi.fn(),
-        rm: vi.fn(),
-        rename: vi.fn(),
-        realpath: vi.fn(async (p: any) => String(p)),
-      }));
       const freshFsp = await import('fs/promises');
       const freshStorage = await import('./plugin-storage');
 
@@ -544,17 +535,6 @@ describe('plugin-storage', () => {
 
     it('skips write if pattern already present', async () => {
       vi.resetModules();
-      vi.mock('fs/promises', () => ({
-        readFile: vi.fn(),
-        writeFile: vi.fn(),
-        mkdir: vi.fn(),
-        unlink: vi.fn(),
-        access: vi.fn(),
-        readdir: vi.fn(),
-        rm: vi.fn(),
-        rename: vi.fn(),
-        realpath: vi.fn(async (p: any) => String(p)),
-      }));
       const freshFsp = await import('fs/promises');
       const freshStorage = await import('./plugin-storage');
 
@@ -573,17 +553,6 @@ describe('plugin-storage', () => {
 
     it('creates .gitignore file if missing', async () => {
       vi.resetModules();
-      vi.mock('fs/promises', () => ({
-        readFile: vi.fn(),
-        writeFile: vi.fn(),
-        mkdir: vi.fn(),
-        unlink: vi.fn(),
-        access: vi.fn(),
-        readdir: vi.fn(),
-        rm: vi.fn(),
-        rename: vi.fn(),
-        realpath: vi.fn(async (p: any) => String(p)),
-      }));
       const freshFsp = await import('fs/promises');
       const freshStorage = await import('./plugin-storage');
 
@@ -600,17 +569,6 @@ describe('plugin-storage', () => {
 
     it('adds newline separator when existing content lacks trailing newline', async () => {
       vi.resetModules();
-      vi.mock('fs/promises', () => ({
-        readFile: vi.fn(),
-        writeFile: vi.fn(),
-        mkdir: vi.fn(),
-        unlink: vi.fn(),
-        access: vi.fn(),
-        readdir: vi.fn(),
-        rm: vi.fn(),
-        rename: vi.fn(),
-        realpath: vi.fn(async (p: any) => String(p)),
-      }));
       const freshFsp = await import('fs/promises');
       const freshStorage = await import('./plugin-storage');
 
@@ -629,17 +587,6 @@ describe('plugin-storage', () => {
 
     it('swallows gitignore errors gracefully', async () => {
       vi.resetModules();
-      vi.mock('fs/promises', () => ({
-        readFile: vi.fn(),
-        writeFile: vi.fn(),
-        mkdir: vi.fn(),
-        unlink: vi.fn(),
-        access: vi.fn(),
-        readdir: vi.fn(),
-        rm: vi.fn(),
-        rename: vi.fn(),
-        realpath: vi.fn(async (p: any) => String(p)),
-      }));
       const freshFsp = await import('fs/promises');
       const freshStorage = await import('./plugin-storage');
 
