@@ -7,7 +7,7 @@ vi.mock('electron', () => ({ app: { getPath: () => fixture.dir, isPackaged: fals
 vi.mock('./log-service', () => ({ appLog: vi.fn() }));
 import type { FederatedRequest } from '../../shared/dispatcher-federation-requests';
 import { appLog } from './log-service';
-import { createFederationRequestStore } from './dispatcher-federation-requests';
+import { createFederatedRequests, createFederationRequestStore } from './dispatcher-federation-requests';
 beforeEach(() => { vi.clearAllMocks(); fixture.dir = fs.mkdtempSync(path.join(os.tmpdir(), 'federation-request-store-')); });
 afterEach(() => { vi.restoreAllMocks(); fs.rmSync(fixture.dir, { recursive: true, force: true }); });
 describe('durable federation request records', () => {
@@ -20,6 +20,28 @@ describe('durable federation request records', () => {
     expect(store.get().paused.laptop).toBe('rate limit');
     write.mockRestore();
     expect(createFederationRequestStore().get().paused.laptop).toBe('rate limit');
+  });
+  it('durably preserves refusal/successor identity across reload and rolls back a failed successor admission (#3999)', async () => {
+    const original = JSON.parse(fs.readFileSync(path.resolve('test/fixtures/dispatcher-federation/legacy-depth-trip.json'), 'utf8')).requests[0] as FederatedRequest;
+    Object.assign(original, { id: 'old-refusal', direction: 'outgoing', callerId: 'controller', machineId: 'remote', targetId: 'receiver', originRequestId: 'local-request', localRequestId: 'local-request', delivery: 'refused', outcome: 'under_way', reason: 'Retained refusal', deliveryUncertain: true });
+    const store = createFederationRequestStore(); await store.update(file => { file.requests = [original]; });
+    const send = vi.fn(async () => ({ deliveryId: 'inert-new-delivery' }));
+    const service = (records: ReturnType<typeof createFederationRequestStore>) => createFederatedRequests({ store: records, now: () => original.createdAt,
+      self: () => ({ ...original.origin, agentId: original.callerId }), authorized: () => true, epoch: () => original.epoch,
+      send, delivery: () => undefined, createLocal: vi.fn(), present: vi.fn(), record: vi.fn(), recordLimit: vi.fn(),
+    });
+    const submit = (api: ReturnType<typeof service>, of: string, intentId: string) => api.offer('controller', 'remote', 'receiver', original.originRequestId, original.text, undefined, { of, intentId });
+    const next = await submit(service(store), original.id, 'explicit-intent');
+    const reloaded = createFederationRequestStore();
+    expect(reloaded.get().requests[0]).toMatchObject({ id: original.id, delivery: 'refused', reason: 'Retained refusal', deliveryUncertain: true, successorId: next.id });
+    expect((await submit(service(reloaded), original.id, 'explicit-intent')).id).toBe(next.id);
+    expect(send).toHaveBeenCalledTimes(1);
+    await reloaded.update(file => { file.requests.find(r => r.id === next.id)!.delivery = 'refused'; });
+    const fail = vi.spyOn(fs.promises, 'rename').mockRejectedValue(new Error('injected disk failure'));
+    await expect(submit(service(reloaded), next.id, 'another-intent')).rejects.toThrow(); fail.mockRestore();
+    expect(send).toHaveBeenCalledTimes(1);
+    expect(reloaded.get().requests.find(r => r.id === next.id)?.successorId).toBeUndefined();
+    expect(createFederationRequestStore().get().requests).toEqual(reloaded.get().requests);
   });
   it.each(['legacy-depth-trip.json', 'legacy-resource-trips.json'])('lifts only exact legacy automatic trips from %s and persists them once', async (fixtureName) => {
     const filename = path.join(fixture.dir, 'dispatcher-federation-requests.json');

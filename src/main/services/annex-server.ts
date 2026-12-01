@@ -1,5 +1,8 @@
 import { PROJECT_MANAGEMENT_CAPABILITY } from '../../shared/remote-project-management';
 import { manageRemoteProject } from './remote-project-management';
+import { annexMarketplace } from './annex-marketplace-host';
+import { MarketplaceRefusal } from './annex-marketplace';
+import type { RemoteMarketplaceIntent } from '../../shared/annex-marketplace';
 import { withSettingsSurface } from './settings-audit';
 import { readRemoteAppSettings, patchRemoteAppSettings, remoteAppSettingsFence, RemoteAppSettingsError } from './remote-app-settings';
 import { terminalPromptState } from './terminal-prompt-state';
@@ -3406,6 +3409,38 @@ async function handleGroupProjectBulletinProtectionRoute(ctx: AnnexRouteContext,
   });
 }
 
+/** Marketplace operations are accepted once under the original paired human-surface authority.
+ * Ending the submission HTTP response is not cancellation; callers query the accepted outcome. */
+async function handleMarketplaceRoute(ctx: AnnexRouteContext, match: RegExpMatchArray): Promise<void> {
+  if (ctx.requireMtls()) { ctx.req.resume(); return; }
+  const principal = ctx.principal;
+  const server = tlsServer; const generation = serverGeneration;
+  const pairing = () => { const peer = findPairedPeer(principal.fingerprint); return JSON.stringify([peer?.pairingId, peer?.tlsCertificateFingerprint, peer?.role]); };
+  const originalPairing = pairing();
+  const owner = JSON.stringify([principal.fingerprint, principal.pin, principal.role, originalPairing, generation]);
+  const current = () => {
+    if (!server || server !== tlsServer || generation !== serverGeneration || pairing() !== originalPairing || !stillAuthorized(principal, authorizerDeps)) throw new MarketplaceRefusal('marketplace_authorization_revoked');
+  };
+  try {
+    current();
+    if (ctx.method === 'GET') {
+      const result = match[1] ? annexMarketplace.status(owner, decodeURIComponent(match[1])) : await annexMarketplace.catalog(owner, current);
+      current(); sendJson(ctx.res, 200, result); return;
+    }
+    let body: unknown;
+    try { body = JSON.parse((await readCappedBody(ctx.req, 4096)).toString('utf8')); }
+    catch { sendJson(ctx.res, 400, { error: 'invalid_marketplace_intent' }); return; }
+    if (ctx.requireMtls()) return;
+    current();
+    if (!body || typeof body !== 'object' || Array.isArray(body) || Object.keys(body).some(k => k !== 'operation' && k !== 'review')) throw new MarketplaceRefusal('invalid_marketplace_intent');
+    const result = await annexMarketplace.submit(owner, body as RemoteMarketplaceIntent, current);
+    current(); sendJson(ctx.res, 202, result);
+  } catch (error) {
+    const code = error instanceof MarketplaceRefusal ? error.code : 'marketplace_host_unavailable';
+    sendJson(ctx.res, code === 'marketplace_authorization_revoked' ? 403 : code === 'marketplace_outcome_unknown' ? 404 : code.includes('stale') || code.includes('expired') || code.includes('conflict') ? 409 : 400, { error: code });
+  }
+}
+
 async function handleAppSettingsRoute(ctx: AnnexRouteContext): Promise<void> {
   ctx.res.setHeader('Cache-Control', 'no-store');
   if (ctx.requireMtls()) { ctx.req.resume(); return; }
@@ -5534,6 +5569,9 @@ const ANNEX_HTTP_ROUTE_TABLE: AnnexHttpRoute[] = [
   { method: 'GET', pattern: /^\/api\/v1\/mobile\/agents\/([^/]+)\/settings$/, handler: handleMobileAgentSettingsRoute },
   { method: 'GET', pattern: /^\/api\/v1\/mobile\/helper-routing(\?.*)?$/, handler: handleMobileHelperRoutingRoute },
   { method: 'GET', pattern: /^\/api\/v1\/mobile\/dispatcher\/settings$/, handler: handleMobileDispatcherSettingsRoute },
+  { method: 'GET', pattern: /^\/api\/v1\/marketplace\/catalog$/, handler: handleMarketplaceRoute },
+  { method: 'GET', pattern: /^\/api\/v1\/marketplace\/operations\/([^/?#]+)$/, handler: handleMarketplaceRoute },
+  { method: 'POST', pattern: /^\/api\/v1\/marketplace\/operations$/, handler: handleMarketplaceRoute },
   { method: 'GET', pattern: /^\/api\/v1\/identity$/, handler: handleIdentityRoute },
   { method: 'GET', pattern: /^\/api\/v1\/annex\/status(\?.*)?$/, handler: handleAnnexStatusRoute },
   { method: 'GET', pattern: /^\/api\/v1\/status$/, handler: handleStatusRoute },
