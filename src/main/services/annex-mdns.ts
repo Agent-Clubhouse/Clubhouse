@@ -45,6 +45,12 @@ export function markMdnsUp(role: MdnsRole, now = Date.now()): void {
   if (entry && entry.stoppedAt === undefined) entry.upAt = now;
 }
 
+/** The role's instance was shut down on purpose. Callers say so: wrapping `destroy` here would replace what they and their tests hold. */
+export function markMdnsStopped(role: MdnsRole, now = Date.now()): void {
+  const entry = observed.get(role);
+  if (entry && entry.stoppedAt === undefined) entry.stoppedAt = now;
+}
+
 /** What has been observed for `role`; `unknown` when nothing started in this run. */
 export function observeMdns(role: MdnsRole, windowMs: number, now = Date.now()): MdnsObservation {
   const entry = observed.get(role);
@@ -97,11 +103,6 @@ export function createBonjour(role: MdnsRole, onError?: (info: MdnsErrorInfo) =>
   const mdns = (bonjour as unknown as { server?: { mdns?: EventEmitter } }).server?.mdns;
   mdns?.on('error', (err: unknown) => report(err, true));
   mdns?.on('warning', (err: unknown) => report(err, false));
-  const destroy = typeof bonjour.destroy === 'function' ? bonjour.destroy.bind(bonjour) : undefined;
-  if (destroy) bonjour.destroy = (...args: Parameters<typeof destroy>) => {
-    entry.stoppedAt = Date.now();
-    return destroy(...args);
-  };
   return bonjour;
 }
 

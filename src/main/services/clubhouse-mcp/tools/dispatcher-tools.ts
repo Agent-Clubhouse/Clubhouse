@@ -309,8 +309,7 @@ export function registerDispatcherTools(): void {
       description:
         'All non-disposed agents in every project and on Annex Network computers, including agents not connected to you: id, name, project, status, whether it orchestrates, ' +
         'whether it has a Dispatcher connection (`connected_to_dispatcher`), whether its bridge is running (`connected`, local agents only), branch, helpers, and its card (what it\'s for, when to ' +
-        'reach it, what it owns) with its page in memory. Rows for other computers come from the last snapshot that computer sent: each carries `snapshot` ' +
-        '(`source` connected or cached, `as_of`, `age_seconds`; null when unknown) and `machine.connection`, and `remote_sources` repeats that once per computer. Cached status may be out of date.',
+        'reach it, what it owns) with its page in memory. Rows for other computers come from a saved copy: `snapshot` gives its `source` (connected or cached), `as_of` and `age_seconds`, null if unknown.',
       inputSchema: { type: 'object', properties: {} },
     },
     async (agentId) => {

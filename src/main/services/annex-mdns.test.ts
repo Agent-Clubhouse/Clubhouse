@@ -9,7 +9,6 @@ vi.mock('bonjour-service', async () => {
   class FakeBonjour {
     errorCallback?: (err: unknown) => void;
     server = { mdns: new Emitter() };
-    destroy(): void { /* nothing to close in the fake */ }
     constructor(_opts: unknown, errorCallback?: (err: unknown) => void) {
       this.errorCallback = errorCallback;
       made.push(this);
@@ -19,7 +18,7 @@ vi.mock('bonjour-service', async () => {
 });
 vi.mock('./log-service', () => ({ appLog: vi.fn() }));
 
-import { createBonjour, markMdnsUp, observeMdns, resetMdnsLogForTests } from './annex-mdns';
+import { createBonjour, markMdnsStopped, markMdnsUp, observeMdns, resetMdnsLogForTests } from './annex-mdns';
 import { appLog } from './log-service';
 
 function sendError(code: string): Error {
@@ -109,10 +108,10 @@ describe('annex mDNS observation (HOST-07)', () => {
     made[0].errorCallback!(sendError('EPERM'));
     expect(observeMdns('advertise', WINDOW).state).toBe('error');
   });
-  it('is stopped after the instance is destroyed', () => {
-    const bonjour = createBonjour('advertise');
+  it('is stopped once the caller says it shut the instance down', () => {
+    createBonjour('advertise');
     markMdnsUp('advertise');
-    bonjour.destroy();
+    markMdnsStopped('advertise');
     expect(observeMdns('advertise', WINDOW).state).toBe('stopped');
   });
 });
