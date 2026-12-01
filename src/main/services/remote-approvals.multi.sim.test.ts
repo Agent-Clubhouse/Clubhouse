@@ -1,3 +1,4 @@
+import { createGrantRelay } from './remote-grant-relay';
 import { createHash } from 'node:crypto';
 import { reviewApprovalView } from '../../shared/approval-routing';
 /**
@@ -280,6 +281,25 @@ describe('remote human approvals without an elected lead (#3696)', () => {
         if (!auth.ok) throw new host.control.MobileControlError('authorization_revoked', 403);
       },
     })))).rejects.toMatchObject({ code: surface === 'mobile' ? 'authorization_revoked' : 'grant_answer_not_offered' });
+  });
+
+  it('relays another desktop approval to a paired phone and settles only at its origin', async () => {
+    const { id, key } = request(desk);
+    refresh();
+    host.peers.get(studio.fingerprint)!.kind = 'phone';
+    host.peers.get(studio.fingerprint)!.role = 'controller';
+    as(host, () => host.mobile.setGrantRequestRelay(createGrantRelay(
+      () => host.snapshots.map((snapshot) => ({ ...snapshot, state: 'connected', alias: world.machines.find((machine) => machine.fingerprint === snapshot.fingerprint)!.name })),
+      (machine, requestId, answer, digest, mode) => host.sender.answerFollowerApproval(machine, requestId, answer, digest, mode),
+    )));
+    const rows = as(host, () => host.mobile.grantSnapshotForPeer([], { fingerprint: studio.fingerprint, peer: host.peers.get(studio.fingerprint), networkEnabled: true, sessionOnly: false, hostLabel: host.name })).grantRequests;
+    expect(rows).toHaveLength(1);
+    expect(rows[0].origin?.machine).toBe(desk.fingerprint);
+    expect(rows[0].requestId).not.toBe(id);
+    expect((await send(host, studio, { type: 'grant.answer', requestId: rows[0].requestId, answer: 'allow_once' })).body.status).toBe('completed');
+    expect(as(desk, () => desk.grants.consumeCallApproval(key))).toBe(true);
+    expect(as(host, () => host.grants.consumeCallApproval(key))).toBe(false);
+    expect((await send(host, studio, { type: 'grant.answer', requestId: rows[0].requestId, answer: 'decline' })).body.status).toBe('failed');
   });
 
 });

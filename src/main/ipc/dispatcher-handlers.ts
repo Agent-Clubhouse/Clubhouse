@@ -161,8 +161,11 @@ export function registerDispatcherHandlers(): void {
   });
   // On the lead (#3354): only a person's click in its chat reaches this. No tool, controller or message does.
   ipcMain.handle(IPC.DISPATCHER.ANSWER_REMOTE_APPROVAL, withValidatedArgs(
-    [stringArg({ maxLength: 200 }), stringArg({ maxLength: 200 }), stringArg({ maxLength: 40 }), stringArg({ optional: true, maxLength: 64 })],
-    async (_event, machine, requestId, answer, reviewedDigest): Promise<void> => answerFollowerApproval(machine, requestId, answer, reviewedDigest),
+    [stringArg({ maxLength: 200 }), stringArg({ maxLength: 200 }), stringArg({ maxLength: 40 }), stringArg({ optional: true, maxLength: 64 }), stringArg({ optional: true, maxLength: 20 })],
+    async (_event, machine, requestId, answer, reviewedDigest, updateMode): Promise<void> => {
+      if (updateMode !== undefined && updateMode !== 'now' && updateMode !== 'when_idle') throw new Error('Invalid update restart choice');
+      return answerFollowerApproval(machine, requestId, answer, reviewedDigest, updateMode);
+    },
   ));
   const broadcastLead = () => broadcastToAllWindows(IPC.DISPATCHER.LEAD_CHANGED, leadView());
   onLeadChanged(broadcastLead);

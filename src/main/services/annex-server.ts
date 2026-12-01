@@ -5008,7 +5008,7 @@ async function handleMobileHelperRoutingRoute(ctx: AnnexRouteContext): Promise<v
 function grantRequestPlaces(projects: ReadonlyArray<{ id: string; path: string }>): GrantRequestPlaces {
   const state = getDispatcherState();
   const shown = (state.enabled || state.running) && !!state.chatAgentId;
-  return { projects, dispatcher: shown ? {
+  return { projects, app: { projectId: '__app__', agentId: '__app__' }, dispatcher: shown ? {
     projectId: DISPATCHER_PROJECT_ID, paths: [getDispatcherPath(), getDispatcherChatPath()], agentId: state.chatAgentId!,
     askingIds: [state.agentId, state.chatAgentId].filter((id): id is string => !!id),
   } : null };

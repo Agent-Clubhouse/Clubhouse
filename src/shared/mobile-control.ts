@@ -283,6 +283,8 @@ export type MobileGrantAnswer = typeof MOBILE_GRANT_ANSWERS[number];
  * out a Manage devices call that names that device.
  */
 export interface MobileGrantRequest {
+  /** One-hop phone relay. requestId is the relay's opaque id; this is the actual host and request. */
+  origin?: { machine: string; name: string; requestId: string };
   /** Full review exceeds the transport preview limit; answer on the host. */
   reviewUnavailable?: true;
   deleteReview?: import('./delete-agents').DeleteAgentsReview;

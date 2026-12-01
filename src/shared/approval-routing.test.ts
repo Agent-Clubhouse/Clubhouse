@@ -44,7 +44,6 @@ describe('structured connection approval review', () => {
   });
 
   it.each([
-    { from: 'b', to: `a@${A}`, padding: '' },
     { from: 'b', to: `a@${A}`, twoWay: 'true' },
     { from: 'b', to: `a@${A}`, allow: ['unknown'] },
     { from: 'b', to: `a@${A}`, allow: 'send_file' },
@@ -66,4 +65,15 @@ it('canonicalizes review keys recursively so a phone can reproduce the desktop d
   const original = { requestId: 'review', remoteCreateReview: { machine: 'asker', machineName: 'Desk', name: 'Team', scopeLabel: 'app', membershipLabel: 'none', excluded: ['one', 'two'] } };
   const shuffle = (value: unknown): unknown => Array.isArray(value) ? value.map(shuffle) : value && typeof value === 'object' ? Object.fromEntries(Object.entries(value).reverse().map(([key, item]) => [key, shuffle(item)])) : value;
   expect(reviewApprovalView(shuffle(original) as typeof original)?.canonical).toBe(reviewApprovalView(original)?.canonical);
+});
+
+it('keeps full connection variants answerable and binds every extra argument', () => {
+  const a = row({ from: 'a', to: 'b', two_way: true, future: { exact: true } }, { toolName: 'disconnect_agents' });
+  expect(connectionApprovalView(a)?.twoWay).toBe(true);
+  expect(connectionApprovalView(a)?.canonical).toContain('future');
+  expect(connectionApprovalView(a)?.canonical).not.toBe(connectionApprovalView(row({ from: 'a', to: 'b', two_way: true, future: { exact: false } }, { toolName: 'disconnect_agents' }))?.canonical);
+});
+
+it('canonicalizes extra nested connection arguments independently of decoded key order', () => {
+  expect(connectionApprovalView(row({ from: 'a', to: 'b', extra: { one: 1, two: 2 } }))?.canonical).toBe(connectionApprovalView(row({ extra: { two: 2, one: 1 }, to: 'b', from: 'a' }))?.canonical);
 });
