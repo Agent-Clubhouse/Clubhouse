@@ -17,7 +17,18 @@ interface RecordFile {
 const dir = () => path.join(app.getPath('userData'), 'sent-file-references');
 const recordPath = (ref: string) => path.join(dir(), ref + '.json');
 const hash = (data: Uint8Array) => createHash('sha256').update(data).digest('hex');
-const identity = (st: fs.Stats) => JSON.stringify([st.dev, st.ino, st.size, st.mtimeMs, st.ctimeMs]);
+const identity = (st: fs.Stats) => JSON.stringify([st.dev, st.ino, st.size, st.mtimeMs]);
+/** Earlier records included ctime: metadata-only changes do not replace their captured bytes. */
+function storedIdentity(value: string): string | null {
+  try {
+    const fields: unknown = JSON.parse(value);
+    return Array.isArray(fields) && [4, 5].includes(fields.length) && fields.every(field => typeof field === 'number' && Number.isFinite(field))
+      ? JSON.stringify(fields.slice(0, 4)) : null;
+  } catch {
+    // telemetry-exempt: malformed private metadata is refused without its contents.
+    return null;
+  }
+}
 let writes: Promise<unknown> = Promise.resolve();
 let reading = 0;
 /** One deadline for the whole echo, so up to ten files cannot hold local chat for ten timeouts. */
@@ -44,7 +55,10 @@ async function readVersion(real: string) {
 async function pruneReferences(): Promise<void> {
   const files = (await fsp.readdir(dir())).filter(name => name.endsWith('.json') && isSentFileRef(name.slice(0, -5)));
   const rows = await Promise.all(files.map(async name => ({ name, st: await fsp.lstat(path.join(dir(), name)) })));
-  const keep = rows.filter(row => row.st.isFile()).sort((a, b) => a.st.mtimeMs - b.st.mtimeMs);
+  const cutoff = Date.now() - SENT_FILE_TTL_MS;
+  const regular = rows.filter(row => row.st.isFile());
+  for (const row of regular.filter(row => row.st.mtimeMs <= cutoff)) await fsp.rm(path.join(dir(), row.name));
+  const keep = regular.filter(row => row.st.mtimeMs > cutoff).sort((a, b) => a.st.mtimeMs - b.st.mtimeMs);
   for (const row of keep.slice(0, Math.max(0, keep.length - SENT_FILE_REFERENCE_MAX + 1))) await fsp.rm(path.join(dir(), row.name));
 }
 
@@ -157,7 +171,7 @@ export async function readSentFile(agentId: string, ref: string, sessionId: stri
       return !authorized() ? refused() : { version: 1, status: (error as Error).message === 'changed' || (error as Error).message === 'unsupported' ? 'changed' : (error as NodeJS.ErrnoException).code === 'ENOENT' ? 'missing' : 'unreadable' };
     }
     if (!authorized()) return refused();
-    if (read.identity !== record.identity || read.digest !== record.digest) return { version: 1, status: 'changed' };
+    if (read.identity !== storedIdentity(record.identity) || read.digest !== record.digest) return { version: 1, status: 'changed' };
     const attachment = record.attachment;
     const { kind, mimeType } = chatFileKind(record.real, read.bytes.subarray(0, 4096));
     if (kind !== attachment.kind || (mimeType ?? (kind === 'text' ? 'text/plain' : 'application/octet-stream')) !== attachment.mimeType || attachment.size !== read.bytes.length) return { version: 1, status: 'unreadable' };
@@ -166,7 +180,7 @@ export async function readSentFile(agentId: string, ref: string, sessionId: stri
     if (kind !== 'text' && read.bytes.length > SENT_FILE_PREVIEW_MAX_BYTES) return { version: 1, status: 'too_large', attachment };
     if (!preview) return { version: 1, status: 'available', attachment };
     const value = attachment.kind === 'text'
-      ? { text: read.bytes.subarray(0, CHAT_FILE_PREVIEW_TEXT_MAX_BYTES).toString('utf8'), truncated: read.bytes.length > CHAT_FILE_PREVIEW_TEXT_MAX_BYTES }
+      ? { text: new TextDecoder('utf-8', { ignoreBOM: true }).decode(read.bytes.subarray(0, CHAT_FILE_PREVIEW_TEXT_MAX_BYTES), { stream: read.bytes.length > CHAT_FILE_PREVIEW_TEXT_MAX_BYTES }), truncated: read.bytes.length > CHAT_FILE_PREVIEW_TEXT_MAX_BYTES }
       : { base64: read.bytes.toString('base64'), truncated: false };
     return { version: 1, status: 'available', attachment, preview: value };
   } finally { reading--; }

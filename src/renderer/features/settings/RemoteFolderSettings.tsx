@@ -42,7 +42,14 @@ function FolderSettingEditor({ host, row, label, generation, connected, api, onS
   if (owner.current.lifetime !== lifetime) owner.current = { lifetime, token: Symbol() };
   const token = owner.current.token, live = (t: symbol) => owner.current.token === t;
   const intent = intents.get(key);
-  useEffect(() => { setDraft(row.value); }, [row.value, row.revision]);
+  // The draft follows the host's value when that changes (after a save or a re-read), not on mount: the first render
+  // already starts from it, and a mount-time reset can run after the first keystroke and wipe it.
+  const shown = useRef({ value: row.value, revision: row.revision });
+  useEffect(() => {
+    if (shown.current.value === row.value && shown.current.revision === row.revision) return;
+    shown.current = { value: row.value, revision: row.revision };
+    setDraft(row.value);
+  }, [row.value, row.revision]);
 
   const save = async () => {
     if (busy || !connected || draft === row.value) return;
