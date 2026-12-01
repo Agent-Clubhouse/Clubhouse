@@ -1,0 +1,43 @@
+(!) Your Vite config uses features that are unsupported by `configLoader: 'native'`, which is planned to become the default in a future major version of Vite:
+  - ESM syntax in a file loaded as CommonJS (vitest.config.ts:1:1). Use a `.mjs` extension or set `"type": "module"` in the closest package.json
+Set `VITE_CONFIG_NATIVE_IGNORE_WARNING=true` to suppress this warning.
+
+ RUN  v4.1.12 /Users/masonallen/source/Clubhouse/.clubhouse/agents/WorktreeGit4001
+
+ ❯ |renderer| src/renderer/features/agents/review/status-columns.git.test.tsx (1 test | 1 failed) 119ms
+     × normal stage/unstage row actions affect conflict.txt, never its same-suffix sibling or root worktree 118ms
+
+⎯⎯⎯⎯⎯⎯⎯ Failed Tests 1 ⎯⎯⎯⎯⎯⎯⎯
+
+ FAIL  |renderer| src/renderer/features/agents/review/status-columns.git.test.tsx > first porcelain row retains columns and full path > normal stage/unstage row actions affect conflict.txt, never its same-suffix sibling or root worktree
+AssertionError: expected [ { path: 'onflict.txt', …(2) } ] to deeply equal [ { path: 'conflict.txt', …(2) } ]
+
+- Expected
++ Received
+
+  [
+    {
+-     "path": "conflict.txt",
+-     "staged": false,
++     "path": "onflict.txt",
++     "staged": true,
+      "status": "M",
+    },
+  ]
+
+ ❯ src/renderer/features/agents/review/status-columns.git.test.tsx:45:30
+     43|       });
+     44|       const initial = await gitService.getGitInfo(selected);
+     45|       expect(initial.status).toEqual([{ path: 'conflict.txt', status: …
+       |                              ^
+     46|       // Scalar results retain their established trimming behavior.
+     47|       expect(initial.branch).toBe('selected'); expect(initial.branches…
+
+⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯[1/1]⎯
+
+
+ Test Files  1 failed (1)
+      Tests  1 failed (1)
+   Start at  19:36:57
+   Duration  601ms (transform 153ms, setup 54ms, import 169ms, tests 119ms, environment 167ms)
+

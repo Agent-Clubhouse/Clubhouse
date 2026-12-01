@@ -88,9 +88,18 @@ export function reset(agentId: string, options: HeadlessOptions = {}): void {
  * the PTY emits data (alongside the normal buffer/broadcast path).
  * `seq` is the output seq at the end of `data`; `snapshot` reports it.
  */
-export function feedData(agentId: string, data: string, seq?: number): void {
+export function feedData(agentId: string, data: string, seq?: number, onScreen?: (screen: string) => void): void {
   const session = sessions.get(agentId) ?? create(agentId, {});
-  session.terminal.write(data);
+  if (!onScreen) session.terminal.write(data);
+  else session.terminal.write(data, () => {
+    if (sessions.get(agentId) !== session) return;
+    const buffer = session.terminal.buffer.active;
+    const lines: string[] = [];
+    for (let y = Math.max(0, session.terminal.rows - 80); y < session.terminal.rows; y++) {
+      lines.push(buffer.getLine(buffer.baseY + y)?.translateToString(true).slice(0, 512) ?? '');
+    }
+    onScreen(lines.join('\n').slice(-16_384));
+  });
   if (seq !== undefined) session.seq = seq;
 }
 

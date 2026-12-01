@@ -1,5 +1,6 @@
 import { describe, it, expect, vi, afterEach } from 'vitest';
 import { render, screen, fireEvent, act, within } from '@testing-library/react';
+import { useAnnexClientStore } from '../../../stores/annexClientStore';
 import { AgentPaneToolbar } from './AgentPaneToolbar';
 import { ChatHeader, chatActivity, chatUsage } from '../chat/ChatHeader';
 import { useDispatcherStore } from '../../dispatcher/dispatcherStore';
@@ -26,6 +27,18 @@ function installResizeObserver() {
 }
 
 describe('AgentPaneToolbar', () => {
+  it('names the remote computer and keeps a visible fallback when its name is unavailable', () => {
+    useAnnexClientStore.setState({ satellites: [{ id: 'sat-1', alias: 'Studio' }] as never });
+    const remote = { ...agent, id: 'remote||sat-1||a1' };
+    const view = render(<AgentPaneToolbar agent={remote} dot="error" />);
+    expect(screen.getByTestId('pane-computer')).toHaveTextContent('On Studio');
+    expect(screen.getByTestId('pane-status')).toHaveTextContent('Error');
+    act(() => useAnnexClientStore.setState({ satellites: [] }));
+    expect(screen.getByTestId('pane-computer')).toHaveTextContent('On another computer');
+    view.rerender(<AgentPaneToolbar agent={agent} dot="idle" />);
+    expect(screen.queryByTestId('pane-computer')).not.toBeInTheDocument();
+  });
+
   let ro: ReturnType<typeof installResizeObserver> | null = null;
   afterEach(() => { ro?.restore(); ro = null; });
 

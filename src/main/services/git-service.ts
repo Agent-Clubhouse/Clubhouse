@@ -76,10 +76,10 @@ interface Attempt<T> {
   failure?: GitFailure;
 }
 
-async function runResultDetailed(args: string[], cwd: string, timeout = 30000, op: GitOp = 'other'): Promise<Attempt<GitOpResult>> {
+async function runResultDetailed(args: string[], cwd: string, timeout = 30000, op: GitOp = 'other', preserveWhitespace = false): Promise<Attempt<GitOpResult>> {
   try {
     const output = await gitExec(args, cwd, timeout, op);
-    return { value: { ok: true, message: output.trim() } };
+    return { value: { ok: true, message: preserveWhitespace ? output : output.trim() } };
   } catch (err: unknown) {
     const msg = extractGitError(err);
     appLog('core:git', 'warn', 'Git operation failed', {
@@ -247,7 +247,7 @@ async function readGitInfo(dirPath: string): Promise<GitInfo> {
   const [branchRaw, branchesRaw, statusRaw, logRaw, remoteRaw, stashRaw] = await Promise.all([
     run(['rev-parse', '--abbrev-ref', 'HEAD'], dirPath, 'status'),
     run(['branch', '--no-color'], dirPath, 'status'),
-    run(['status', '--porcelain', '-uall'], dirPath, 'status'),
+    runResultDetailed(['status', '--porcelain', '-uall'], dirPath, undefined, 'status', true).then(({ value }) => value.ok ? value.message : ''),
     run(['log', '--oneline', '--format=%H|||%h|||%s|||%an|||%ar', '-20'], dirPath, 'status'),
     run(['remote'], dirPath, 'status'),
     run(['stash', 'list'], dirPath, 'status'),
@@ -338,12 +338,13 @@ export async function commit(dirPath: string, message: string): Promise<GitOpRes
   return opRun('commit', ['commit', '-m', message], dirPath);
 }
 
-export async function push(dirPath: string): Promise<GitOpResult> {
+export async function push(dirPath: string, beforeEffect?: () => Promise<void>): Promise<GitOpResult> {
   return gitOp('push', async () => {
     const info = await readGitInfo(dirPath);
     if (!info.remote) return noRemote();
     validateRemoteName(info.remote);
     validateBranchName(info.branch);
+    await beforeEffect?.();
     return runResultDetailed(['push', '--', info.remote, info.branch], dirPath, undefined, 'push');
   });
 }
@@ -353,7 +354,7 @@ export async function push(dirPath: string): Promise<GitOpResult> {
  * pull request opened (#2032). It pushes to the same remote the review's
  * pull request status reads (resolvePushRemote).
  */
-export async function pushUpstream(dirPath: string): Promise<GitOpResult> {
+export async function pushUpstream(dirPath: string, beforeEffect?: () => Promise<void>): Promise<GitOpResult> {
   return gitOp('push', async () => {
     const branch = (await tryGitExec(['rev-parse', '--abbrev-ref', 'HEAD'], dirPath, 'push')) ?? '';
     if (!branch || branch === 'HEAD') {
@@ -362,6 +363,7 @@ export async function pushUpstream(dirPath: string): Promise<GitOpResult> {
     validateBranchName(branch);
     const remote = await resolvePushRemote(dirPath, branch);
     if (!remote) return noRemote();
+    await beforeEffect?.();
     return runResultDetailed(['push', '--set-upstream', '--', remote, 'HEAD'], dirPath, 60_000, 'push');
   });
 }
@@ -437,12 +439,13 @@ async function readFileDiff(
   return { original, modified };
 }
 
-export async function pull(dirPath: string): Promise<GitOpResult> {
+export async function pull(dirPath: string, beforeEffect?: () => Promise<void>): Promise<GitOpResult> {
   return gitOp('pull', async () => {
     const info = await readGitInfo(dirPath);
     if (!info.remote) return noRemote();
     validateRemoteName(info.remote);
     validateBranchName(info.branch);
+    await beforeEffect?.();
     return runResultDetailed(['pull', '--', info.remote, info.branch], dirPath, undefined, 'pull');
   });
 }
@@ -942,7 +945,7 @@ function pullRequestHref(url: string, repo: string): string | null {
  * this repo's GitHub remote, so a URL from gh or the renderer can't send the
  * browser elsewhere. `open` is shell.openExternal, passed in by the handler.
  */
-export async function openPullRequest(dirPath: string, url: string, open: (url: string) => Promise<void>): Promise<GitOpResult> {
+export async function openPullRequest(dirPath: string, url: string, open: (url: string) => Promise<void>, beforeEffect?: () => Promise<void>): Promise<GitOpResult> {
   return gitOp<GitOpResult>('open_pr', async () => {
     // The same remote getPullRequestInfo built the URL from: the branch's upstream first.
     const branch = await tryGitExec(['rev-parse', '--abbrev-ref', 'HEAD'], dirPath, 'open_pr');
@@ -954,6 +957,7 @@ export async function openPullRequest(dirPath: string, url: string, open: (url: 
       return { value: { ok: false, message: 'That page isn\u2019t this repository\u2019s pull request on GitHub.' }, failure: { errorType: 'validation', timedOut: false } };
     }
     // The parsed, normalized URL, never the raw string that was checked.
+    await beforeEffect?.();
     await open(href);
     return { value: { ok: true, message: '' } };
   });

@@ -40,7 +40,7 @@ export function ptyResize(agentId: string, cols: number, rows: number): void {
 export function agentKill(agentId: string): void {
   const parsed = parseNamespacedId(agentId);
   if (parsed) {
-    useAnnexClientStore.getState().sendAgentKill(parsed.satelliteId, parsed.agentId);
+    void useAnnexClientStore.getState().sendAgentKill(parsed.satelliteId, parsed.agentId).catch(() => { /* The store shows the action failure. */ });
   } else {
     window.clubhouse.pty.kill(agentId);
   }

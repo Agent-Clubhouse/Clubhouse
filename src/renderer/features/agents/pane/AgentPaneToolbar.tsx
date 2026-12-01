@@ -19,6 +19,7 @@ import { AgentContextMenu, useAgentRowActions } from '../useAgentRowActions';
 import { agentDot, DOT_LABEL, StatusDot, type AgentDot } from '../agent-status';
 import { useAgentStatus } from '../agent-status-store';
 import { useNarrow } from './useNarrow';
+import { useRemoteComputerName } from '../useRemoteComputerName';
 import { useEffectiveOrchestrator } from '../effective-orchestrator';
 
 export type RuntimeView = 'chat' | 'terminal';
@@ -218,6 +219,7 @@ export interface AgentPaneToolbarProps {
 }
 
 export function AgentPaneToolbar({ agent, orchestrator, dot, activity, model, details, usage, runtime, review, detailsToggle, showMenu, showName }: AgentPaneToolbarProps) {
+  const computerName = useRemoteComputerName(agent.id);
   const switchShown = !!runtime && (!!runtime.onChange || !!review);
   const ref = useRef<HTMLDivElement>(null);
   const narrow = useNarrow(ref);
@@ -234,6 +236,7 @@ export function AgentPaneToolbar({ agent, orchestrator, dot, activity, model, de
     >
       {/* The name keeps its width (up to 40%) and the activity text gives way first. */}
       {showName && <span className="text-[13px] font-medium text-ctp-text truncate min-w-0 max-w-[40%] flex-shrink-0" title={agent.name} data-testid="pane-agent-name">{agent.name}</span>}
+      {computerName && <span className="truncate" title={computerName} data-testid="pane-computer">On {computerName}</span>}
       <StatusDot dot={dot} />
       <span className="text-ctp-text flex-shrink-0" data-testid="pane-status">{DOT_LABEL[dot]}</span>
       {activity && <span className="min-w-0 truncate" title={activity} data-testid="pane-activity">{activity}</span>}
