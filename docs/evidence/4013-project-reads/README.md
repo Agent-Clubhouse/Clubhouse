@@ -49,3 +49,20 @@ Prior checkpoint logs remain immutable historical evidence: 444 at e996e9545, 44
 ## Held scope
 
 The composed main does not contain A's #4061 remote-grant-approval contract. A recipient Ask row remains withheld with `askFirst:true, approvalRequested:false`; no requestId, pending approval, token, parallel queue or answer is fabricated. Integration waits for actual merge and final contract inspection. Management/group operations, multi-host automatic aggregation, helpers/Actions/handoffs/Needs-you inventories and remaining Package D rows are separate follow-ups. Paired desktop/phone/Go/provider runtime proof remains deferred. This checkpoint requests only the two findings' scoped closure; normal exact hosted CI is still required before MBP landing. No PR or merge-to-main is performed here.
+
+
+## #4063 composition after sole-writer handback (2026-12-01)
+
+Composed source `becc0bbbe368e598f80fb7a57bd6be68b2acb1e6` has parents `311ef9dd54c31877ead80512532446bf255ce01f` and actual fetched main `9fbf41c290b625ed4428a022da3bb73749960af4`. Main already contains D1/#4060, remote Restart/#4048 and host availability/#4064. PHONE11 remains separate at `9268b21008a34086b361f043ab0eae1055f09f0a`, on hold with no edits here.
+
+Four calls-test conflicts were unioned: main's peerKey and reset, full fingerprint/role trust projection, captureRemoteCallAdmission plus both catalog read exports, and all existing Wake/read cases. Moving-main collisions in annex-client.test.ts and annex-server.test.ts were also unioned, retaining both catalog/cancellation tests and host-availability route/effect tests/helpers. Self-review confirmed no additional production conflict resolution. The Wake agent-lifecycle.ts and agent-tools.ts product files are byte-identical to main; D1 receive admission and existing sender/recipient checks compose with the independent catalog code.
+
+All bounded checks below ran on committed composed source `becc0bbbe368e598f80fb7a57bd6be68b2acb1e6`, actual shared Vitest **4.1.12**, maxWorkers=1:
+
+- `main-compose-units.txt`: **469 passed** in host/calls/helper/startup suites; same four files as the earlier unit command above. Both new read behavior and landed Wake admission cases run.
+- `main-compose-routes.txt`: **23 passed**, 1264 filtered, server/client filter `project catalog|host availability`; includes all conflicting route/helper cases and canceled/completed same-ID catalog replay, plus main's availability authority behavior.
+- `main-compose-control.txt`: **5 passed**, 275 filtered; the four prior control GET/mutation replay cases plus the complete satellite route telemetry-template mapping.
+- `main-compose-lint.txt`: ESLint on the three conflicted test files with `--quiet`, exit 0/no errors (warnings are not asserted absent).
+- `main-compose-typecheck.txt`: full `tsc --noEmit` still blocked by **107 diagnostics** outside the affected project-read server/client/calls/host/helper/startup paths. No clean full-typecheck claim. `git diff --check` passed.
+
+These receipts supersede no earlier revision attribution. They prove the normal merge composition, with local synthetic/temp metadata, route/control fixtures and mocked leaf effects. Physical paired devices, Go, runtime/provider launches and Ask-dependent management remain deferred. No live OS operation, real spawn/call or approval answer was performed. MBP retains CI watch/landing after handback; this update does not merge the PR.
