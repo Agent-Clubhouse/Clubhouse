@@ -8,14 +8,14 @@ const PEER_ID = Array(16).fill('bb').join(':');
 const PHONE_ID = Array(16).fill('cc').join(':');
 const DISCOVERED_ID = Array(16).fill('ee').join(':');
 
-const sources = vi.hoisted(() => ({ peers: [] as AnnexPeer[], links: [] as AnnexLiveLink[], discovered: [] as unknown[], name: 'Studio', settingsLoaded: true, peersLoaded: true, fingerprint: 'aa:bb:cc:dd:' + Array(12).fill('ee').join(':') }));
+const sources = vi.hoisted(() => ({ peers: [] as AnnexPeer[], links: [] as AnnexLiveLink[], discovered: [] as unknown[], name: 'Studio', debugAllowed: false, settingsLoaded: true, peersLoaded: true, fingerprint: 'aa:bb:cc:dd:' + Array(12).fill('ee').join(':') }));
 vi.mock('electron', () => ({ app: { getVersion: () => '0.43.0-beta.8' } }));
 vi.mock('./annex-peers', () => ({ peekStatusPeers: () => sources.peersLoaded ? sources.peers : null }));
 vi.mock('./annex-client', () => ({ getLiveStatusLinks: () => sources.links, getDiscoveredServices: () => sources.discovered }));
 vi.mock('./annex-control', () => ({ getLiveStatusLinks: () => [] }));
 vi.mock('./annex-server', () => ({ getLiveStatusLinks: () => [], sessionOnlyPeers: () => [] }));
 vi.mock('./annex-identity', () => ({ peekStatusFingerprint: () => sources.fingerprint }));
-vi.mock('./annex-settings', () => ({ peekStatusSettings: () => sources.settingsLoaded ? ({ alias: sources.name }) : null }));
+vi.mock('./annex-settings', () => ({ peekStatusSettings: () => sources.settingsLoaded ? ({ alias: sources.name, statusDebug: sources.debugAllowed }) : null }));
 vi.mock('./annex-settings-status', () => ({ summarizeAnnexNetworkSettings: () => ({ server_enabled: true, client_enabled: true, network_enabled: true,
   loopback_only: false, effective_scope: 'network', discovery_enabled: true, process_restricted: false, expected_state: 'not-for-status' }) }));
 import { getAnnexStatus } from './annex-status';
@@ -26,7 +26,7 @@ const peer = (fingerprint = PEER_ID, kind: AnnexPeer['kind'] = 'desktop'): Annex
 const link = (overrides: Partial<AnnexLiveLink> = {}): AnnexLiveLink => ({ id: annexLinkId(PEER_ID, 'control', 'out'), healthId: annexLinkId(PEER_ID, 'control', 'out'), peerId: PEER_ID,
   channel: 'control', direction: 'out', transport: 'tunnel', connectedAt: '2026-11-30T23:00:00.000Z', controlReady: true,
   negotiatedFeatures: ['request', 'subscribe'], reverseSubscriptionActive: true, duplex: true, ...overrides });
-beforeEach(() => { sources.peers = [peer()]; sources.links = []; sources.discovered = []; sources.name = 'Studio'; sources.settingsLoaded = true; sources.peersLoaded = true; annexLinkHealth.clear(); });
+beforeEach(() => { sources.peers = [peer()]; sources.links = []; sources.discovered = []; sources.name = 'Studio'; sources.debugAllowed = false; sources.settingsLoaded = true; sources.peersLoaded = true; annexLinkHealth.clear(); });
 
 describe('local Annex status', () => {
   it('reports unloaded stores as unknown, without cold-loading or creating defaults', () => {
@@ -54,10 +54,26 @@ describe('local Annex status', () => {
     expect(status.discovered[0].name).toBe('[redacted]');
     expect(JSON.stringify(status)).not.toContain(fixture);
   });
+  it('shows versions/mismatches only as informational observations', () => {
+    sources.peers[0].client = { app: 'clubhouse-desktop', version: '0.1.0', platform: 'linux', protocol: 2 };
+    sources.links = [link()];
+    const status = getAnnexStatus();
+    expect(status.peers[0]).toMatchObject({ version: { version: '0.1.0', protocolVersion: 2 }, mismatch: { protocol: true, version: true } });
+    expect(status.links[0].duplex).toBe(true);
+  });
+  it('requires both requested debug and the answering setting before including a validated endpoint', () => {
+    sources.links = [link({ endpoint: { host: '192.168.1.28', port: 52124 } })];
+    expect(getAnnexStatus({ debug: true }).links[0]).not.toHaveProperty('endpoint');
+    sources.debugAllowed = true;
+    expect(getAnnexStatus().links[0]).not.toHaveProperty('endpoint');
+    expect(getAnnexStatus({ debug: true }).links[0].endpoint).toEqual({ host: '192.168.1.28', port: 52124 });
+    sources.links = [link({ endpoint: { host: 'https://user:password@private.invalid/?token=abcd' } })];
+    expect(getAnnexStatus({ debug: true }).links[0]).not.toHaveProperty('endpoint');
+  });
   it('reports a connected duplex peer from negotiated features, not offered features', () => {
     sources.links = [link()];
     const status = getAnnexStatus();
-    expect(status.machine).toEqual({ name: 'Studio', fingerprint: 'aa:bb:cc:dd', appVersion: '0.43.0-beta.8', controlProtocolVersion: 1, offeredFeatures: [...CONTROL_FEATURES] });
+    expect(status.machine).toMatchObject({ name: 'Studio', fingerprint: 'aa:bb:cc:dd', appVersion: '0.43.0-beta.8', controlProtocolVersion: 1, offeredFeatures: [...CONTROL_FEATURES] });
     expect(status.peers[0]).toMatchObject({ online: true, version: null, lastSeen: '2026-11-30T23:00:00.000Z' });
     expect(status.links[0]).toMatchObject({ duplex: true, reverseSubscriptionActive: true, negotiatedFeatures: ['request', 'subscribe'] });
     expect(status.summary.duplexLinks).toBe(1);
@@ -75,7 +91,7 @@ describe('local Annex status', () => {
   });
   it('retains an offline paired phone with unknown version and no invented live link', () => {
     sources.peers = [peer(PHONE_ID, 'phone')];
-    expect(getAnnexStatus().peers).toEqual([{ id: PHONE_ID, name: 'Phone', kind: 'phone', online: false, lastSeen: '2026-11-30T23:00:00.000Z', version: null }]);
+    expect(getAnnexStatus().peers).toEqual([{ id: PHONE_ID, name: 'Phone', kind: 'phone', online: false, lastSeen: '2026-11-30T23:00:00.000Z', version: null, mismatch: null }]);
     expect(getAnnexStatus().links).toEqual([]);
   });
   it('omits malicious fingerprints and regenerates ids from validated public identity', () => {

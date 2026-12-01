@@ -112,13 +112,14 @@ const subscribeOnServer = vi.fn((principal: AnnexPrincipal, sink: control.Subscr
   return { close, receive };
 });
 
-function installServer(): void {
+function installServer(extra: Partial<control.ControlTarget> = {}): void {
   control.setControlTarget({
     // Passed through as sent: the module itself must ask as a reverse caller.
     authorize: (caller) => authorize(caller, deps),
     stillAuthorized: (principal) => stillAuthorized(principal, deps),
     dispatch,
     subscribe: subscribeOnServer,
+    ...extra,
   });
   control.setInboundAuthority({ accept: () => ({ ok: false, status: 401, error: 'unauthorized', message: '' }), stillAllowed: () => inboundAllowed });
 }
@@ -2181,5 +2182,35 @@ describe('read-only live control status (#3961)', () => {
     const ws = new FakeSocket();
     control._attachForTesting(ws as never, TARGET, TARGET_PIN, 'in');
     expect(control.getLiveStatusLinks()[0]).toMatchObject({ controlReady: false, negotiatedFeatures: [], duplex: false });
+  });
+});
+
+
+describe('desktop client info exchange (#3961 M2)', () => {
+  it('exchanges authenticated client blocks in both v1 hellos without using informational protocol as a gate', async () => {
+    const client = { app: 'clubhouse-desktop', version: '0.43.0-beta.8', build: 'abc1234', platform: 'macos', protocol: 999 };
+    const observed = vi.fn();
+    installServer({ clientInfo: () => client, observeClientInfo: observed });
+    const { requesterWs, targetWs } = await connected(['request', 'subscribe']);
+    for (const ws of [requesterWs, targetWs]) expect(sentOfType(ws, 'hello')).toMatchObject([{ v: 1, client, features: ['request', 'subscribe'] }]);
+    expect(observed).toHaveBeenCalledWith(TARGET, TARGET_PIN, client);
+    expect(observed).toHaveBeenCalledWith(REQUESTER, REQUESTER_PIN, client);
+    expect(control.getLinkReadiness(TARGET).acceptedHere).toBe(true);
+    expect(await control.request(TARGET, { method: 'GET', path: '/api/v1/status' })).toMatchObject({ status: 200 });
+  });
+  it('keeps older peers without a client block ready and does not invent client info', async () => {
+    const observed = vi.fn();
+    installServer({ observeClientInfo: observed });
+    await connected(['request']);
+    expect(observed).not.toHaveBeenCalled();
+    expect(control.getLinkReadiness(TARGET).acceptedHere).toBe(true);
+  });
+  it('does not fail a connection when informational persistence fails or optional fields are invalid', async () => {
+    installServer({ clientInfo: () => ({ app: 'clubhouse-desktop', version: 'bad version', protocol: 1 }),
+      observeClientInfo: () => { throw new Error('metadata persistence failed'); } });
+    const { requesterWs } = await connected(['request']);
+    expect(sentOfType(requesterWs, 'hello')[0].client).toEqual({ app: 'clubhouse-desktop', protocol: 1 });
+    expect(control.getLinkReadiness(TARGET).acceptedHere).toBe(true);
+    expect(requesterWs.closed).toBeNull();
   });
 });

@@ -27,7 +27,7 @@ import {
   updateLastSeen, checkBruteForce, recordFailedAttempt, recordSuccessfulAttempt, forgiveFailedAttempt,
   unlockPairing, isPairingLocked, resetForTests, peerNeedsPairing, listPeersForDisplay,
   noteReached, setTypedHost, recordLastSeen, controlsThisMachine,
-  trustOf, commitVerifiedRoute, withSavedRoutes,
+  trustOf, commitVerifiedRoute, withSavedRoutes, recordClientInfo,
 } from './annex-peers';
 import { app } from 'electron';
 import { isPrivateHost, reachCandidates } from './annex-reach';
@@ -75,6 +75,21 @@ describe('annex-peers', () => {
 
   afterEach(() => {
     fs.rmSync(tmpDir, { recursive: true, force: true });
+  });
+
+  it('retains client metadata only for the authenticated current pin and never changes pairing trust', () => {
+    const peer = { ...makePeer('aa:bb:cc'), role: 'member' as const, kind: 'desktop' as const, tlsCertificateFingerprint: 'pinned' };
+    addPeer(peer);
+    const before = trustOf(getPeer(peer.fingerprint)!);
+    expect(recordClientInfo(peer.fingerprint, 'wrong-pin', { version: '2.0.0' })).toBe(false);
+    expect(getPeer(peer.fingerprint)!.client).toBeUndefined();
+    expect(recordClientInfo(peer.fingerprint, 'pinned', { app: 'clubhouse-go', version: '2.0.0', protocol: 1, token: 'discarded' })).toBe(true);
+    expect(getPeer(peer.fingerprint)!.client).toEqual({ app: 'clubhouse-go', version: '2.0.0', protocol: 1 });
+    expect(trustOf(getPeer(peer.fingerprint)!)).toEqual(before);
+    expect(recordClientInfo(peer.fingerprint, 'pinned', undefined)).toBe(false);
+    expect(getPeer(peer.fingerprint)!.client?.version).toBe('2.0.0');
+    expect(recordClientInfo(peer.fingerprint, 'pinned', { version: 'bad version', protocol: 1001 })).toBe(true);
+    expect(getPeer(peer.fingerprint)!.client).toBeUndefined();
   });
 
   describe('CRUD', () => {

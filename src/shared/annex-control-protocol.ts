@@ -1,3 +1,4 @@
+import { parseAnnexClientInfo, type AnnexClientInfo } from './annex-client-info';
 /**
  * The Annex control connection (#3613 P3): a desktop-only WebSocket that lets
  * the computer that accepted it send requests back to the computer that opened
@@ -143,7 +144,7 @@ export interface ControlHttpResponse {
 
 export type ControlMessage =
   /** First frame each way: the opener's offer, then the accepter's answer (a subset of it). */
-  | { v: 1; type: 'hello'; features: string[] }
+  | { v: 1; type: 'hello'; features: string[]; client?: AnnexClientInfo | null }
   | { v: 1; type: 'bulk'; op: 'start' | 'credit' | 'finish' | 'cancel'; transfer: string; id: string; kind?: 'request' | 'response' | 'client'; size?: number; meta?: Record<string, unknown>; digest?: string }
   /** Accepter → opener. */
   | ({ v: 1; type: 'request'; id: string } & ControlHttpRequest)
@@ -224,7 +225,7 @@ export function parseControlMessage(text: string): ControlParse {
       if (!Array.isArray(raw.features) || raw.features.length > 64 || !raw.features.every((f) => typeof f === 'string' && f.length <= 64)) {
         return { ok: false, reason: 'shape', detail: 'hello' };
       }
-      return { ok: true, message: { v: 1, type: 'hello', features: raw.features as string[] } };
+      return { ok: true, message: { v: 1, type: 'hello', features: raw.features as string[], ...(raw.client !== undefined && { client: parseAnnexClientInfo(raw.client) }) } };
     case 'request':
       if (!validId(raw.id)) return { ok: false, reason: 'shape', detail: 'id' };
       return parseRequest(raw);

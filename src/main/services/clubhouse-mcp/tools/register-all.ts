@@ -1,3 +1,4 @@
+import { registerAnnexPeerReportTools } from './annex-peer-report-tools';
 /**
  * Registers every Clubhouse MCP tool, as the app does at startup. One list,
  * so tool-grants.test registers exactly what the app registers and can check
@@ -76,5 +77,6 @@ export function registerClubhouseMcpTools(): void {
   registerAnnexDeliveryTools();
   registerAnnexNetworkTools();
   registerAnnexStatusTools();
+  registerAnnexPeerReportTools();
   registerThemeTools();
 }

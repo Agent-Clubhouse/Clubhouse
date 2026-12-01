@@ -1,3 +1,4 @@
+import { parseAnnexClientInfo } from '../../shared/annex-client-info';
 /**
  * Annex V2 Peer Management (#860)
  *
@@ -64,10 +65,10 @@ function loadPeers(): AnnexPeer[] {
   }
 }
 
-function savePeers(peers: AnnexPeer[], change: DeviceChange = 'topology'): void {
+function savePeers(peers: AnnexPeer[], change: DeviceChange = 'topology', notify = true): void {
   const ephemeral = annexEphemeralSession();
   cachedPeers = peers;
-  devicesChanged(change);
+  if (notify) devicesChanged(change);
   if (ephemeral) return;
   // Readable by this user only: the file holds the certificates paired devices are trusted by.
   const target = getPeersPath();
@@ -407,6 +408,21 @@ export function withSavedRoutes(previous: AnnexPeer | undefined, next: AnnexPeer
  * Records when the connection to a peer was last confirmed alive (#3349), so a
  * long-lived connection's last seen isn't the time it opened. Never moves backwards.
  */
+/** The caller has authenticated this pin. Metadata never changes trust or routes. */
+export function recordClientInfo(fingerprint: string, pin: string, raw: unknown): boolean {
+  if (raw === undefined) return false; // Older peers don't erase last-reported information.
+  const peers = loadPeers();
+  const peer = peers.find((item) => item.fingerprint === fingerprint && item.tlsCertificateFingerprint === pin);
+  if (!peer) return false;
+  const client = parseAnnexClientInfo(raw);
+  if (JSON.stringify(peer.client ?? null) === JSON.stringify(client)) return false;
+  if (client) peer.client = client;
+  else delete peer.client;
+  try { savePeers(peers, 'last-seen', false); }
+  catch { appLog('core:annex', 'warn', 'Could not persist Annex client metadata', { meta: { code: 'client_info_store_failed' } }); }
+  return true;
+}
+
 export function recordLastSeen(fingerprint: string, at: Date): void {
   const peers = loadPeers();
   const peer = peers.find((p) => p.fingerprint.toLowerCase() === fingerprint.toLowerCase());

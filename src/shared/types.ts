@@ -1,3 +1,4 @@
+import type { AnnexClientInfo } from './annex-client-info';
 import type { ExecutionPolicy } from './execution-policy';
 import type { AnnexProblem } from './annex-problems';
 
@@ -1119,6 +1120,8 @@ export interface SecuritySettings {
 // --- Annex (LAN monitoring) types ---
 
 export interface AnnexSettings {
+  /** Allow endpoint details in explicitly requested peer status reports. Off by default. */
+  statusDebug?: boolean;
   /** @deprecated Use enableServer/enableClient instead. Kept for backward compat migration. */
   enabled?: boolean;
   /** Allow remote control of this machine (run annex server + mDNS advertisement) */
@@ -1188,6 +1191,8 @@ export interface AnnexStatus {
 export type AnnexPeerRole = 'controller' | 'satellite' | 'member';
 
 export interface AnnexPeer {
+  /** Last informational client record received from this pinned peer, never authority. */
+  client?: AnnexClientInfo;
   /**
    * SHA-256 of the peer's TLS certificate, pinned during HTTPS PIN pairing.
    * Every connection, either way, must present exactly this certificate. An
