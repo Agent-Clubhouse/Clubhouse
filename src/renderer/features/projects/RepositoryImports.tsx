@@ -50,7 +50,7 @@ export function RepositoryImports() {
 
   const cancel = async (receipt: ImportStatus) => {
     setBusy(receipt.id);
-    setActionError(null);
+    setActionError(null); setActionNotice(null);
     try {
       if (machine) {
         const input = pendingCancels[receipt.id] ?? { importId: receipt.id, destination: receipt.plan.destination, operationId: crypto.randomUUID() };

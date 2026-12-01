@@ -105,7 +105,8 @@ export async function manageRemoteProject(principal: AnnexPrincipal, operation: 
     if (approval?.scope.context !== context) {
       const previous = requests.get(receiptKey);
       if (!approval && previous?.context === context && !peekGrantRequest(previous.requestId)) return refused('approval_not_allowed_or_expired', 'The request was declined or expired. Start a new request if you want to ask again.');
-      const details = `Requested from paired device ${principal.fingerprint} on ${computer}. ${input.force === true ? 'WARNING: force permits the work at risk below. ' : ''}Closing keeps agents and files; re-adding restores settings and icon.\n${JSON.stringify(preview, null, 2)}`;
+      const effect = operation === 'reset' ? 'WARNING: permanently delete .clubhouse and close the project registration.' : operation === 'close' ? 'Closing keeps agents and files; re-adding restores settings and icon.' : operation === 'save-defaults' ? 'Save only the reviewed project defaults on this computer.' : operation === 'cancel-import' ? 'Request import cancellation; preserve created files and registrations.' : 'Apply only the reviewed project changes on this computer.';
+      const details = `Requested from paired device ${principal.fingerprint} on ${computer}. ${input.force === true ? 'WARNING: force permits the work at risk below. ' : ''}${effect}\n${JSON.stringify(preview, null, 2)}`;
       if (details.length > GRANT_REQUEST_DETAILS_MAX) return refused('review_too_large', 'The preview is too large for an approval card. Resolve the reported work first.', preview);
       const registered = (await projects.peekProjectsChecked({ strict: true })).projects;
       const state = getDispatcherState();

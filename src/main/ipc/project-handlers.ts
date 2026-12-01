@@ -1,4 +1,4 @@
-import { resetProjectDirectory } from '../services/project-maintenance';
+import { resetProjectDirectory } from '../services/project-reset';
 import { hydrateProjectLinks, changeProjectLinks, projectLinksStore } from '../services/project-links-store';
 import { getHandoffTransferBounds, setHandoffTransferBounds } from '../services/handoff-transfer-settings';
 import { getHandoffSecretSettings, setHandoffSecretSettings } from '../services/handoff-secret-settings';
@@ -195,6 +195,9 @@ export function registerProjectHandlers(): void {
 
   ipcMain.handle(IPC.PROJECT.RESET_PROJECT, withValidatedArgs([stringArg()], async (_event, projectPath: string): Promise<boolean> => {
     await assertAllowedPath(projectPath);
+    const clubhouseDir = path.join(projectPath, '.clubhouse');
+    try { await fsp.access(clubhouseDir); } catch { return true; }
+    appLog('core:project', 'warn', 'Resetting project .clubhouse directory', { meta: { projectPath } });
     try { await resetProjectDirectory(projectPath); return true; }
     catch (err) {
       appLog('core:project', 'error', 'Failed to reset project directory', { meta: { projectPath, error: err instanceof Error ? err.message : String(err) } });
