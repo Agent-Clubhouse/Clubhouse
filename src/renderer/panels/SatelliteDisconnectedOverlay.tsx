@@ -2,11 +2,14 @@
  * Overlay shown when a remote project's satellite is not connected.
  *
  * Renders a semi-transparent dimmed layer over the content so the last
- * snapshot is faintly visible underneath, with a connection status message
- * and a retry button.
+ * snapshot is faintly visible underneath, with what is known about why the
+ * host is not live (DESK-15) and the one action that can help: retry, pair
+ * again, or nothing (an update has to happen on a computer, not here).
  */
 import React, { useCallback } from 'react';
 import { useAnnexClientStore, type SatelliteState } from '../stores/annexClientStore';
+import { useUIStore } from '../stores/uiStore';
+import { describeHostAvailability } from '../../shared/annex-host-availability';
 
 interface Props {
   satelliteId: string;
@@ -16,12 +19,24 @@ interface Props {
 
 export const SatelliteDisconnectedOverlay = React.memo(function SatelliteDisconnectedOverlay({ satelliteId, satelliteAlias, satelliteState }: Props) {
   const retry = useAnnexClientStore((s) => s.retry);
+  const satellite = useAnnexClientStore((s) => s.satellites.find((sat) => sat.id === satelliteId || sat.fingerprint === satelliteId));
+  const availability = describeHostAvailability(
+    { state: satelliteState, needsPairing: satellite?.needsPairing, problem: satellite?.problem },
+    satelliteAlias,
+  );
 
   const handleRetry = useCallback(() => {
     retry(satelliteId);
   }, [retry, satelliteId]);
+  const openAnnexSettings = useCallback(() => {
+    const ui = useUIStore.getState();
+    ui.setSettingsContext('app');
+    ui.setSettingsSubPage('annex');
+    if (ui.explorerTab !== 'settings') ui.toggleSettings();
+  }, []);
 
-  const isRetrying = satelliteState === 'connecting' || satelliteState === 'discovering';
+  const isRetrying = availability.kind === 'connecting';
+  const snapshotAt = satellite?.snapshot && satellite.snapshotAt ? new Date(satellite.snapshotAt) : null;
 
   return (
     <div className="absolute inset-0 flex items-center justify-center bg-ctp-base/80 z-10" data-testid="satellite-disconnected-overlay">
@@ -38,13 +53,18 @@ export const SatelliteDisconnectedOverlay = React.memo(function SatelliteDisconn
             <line x1="12" y1="20" x2="12.01" y2="20" />
           </svg>
         </div>
-        <p className="text-sm text-ctp-subtext0 font-medium">
+        <p className="text-sm text-ctp-subtext0 font-medium" data-testid="satellite-availability-kind" data-kind={availability.kind}>
           Connection to {satelliteAlias} is not live
         </p>
-        <p className="text-xs text-ctp-overlay0 mt-1">
-          {isRetrying ? 'Attempting to reconnect\u2026' : 'That computer may be offline or out of reach'}
+        <p className="text-xs text-ctp-overlay0 mt-1 max-w-sm mx-auto">
+          {isRetrying ? 'Attempting to reconnect\u2026' : availability.kind === 'unknown' ? availability.advice : `${availability.message} ${availability.advice}`}
         </p>
-        {!isRetrying ? (
+        {snapshotAt && !isRetrying && (
+          <p className="text-xs text-ctp-overlay0 mt-1" data-testid="satellite-snapshot-age">
+            What shows behind this was last received {snapshotAt.toLocaleString()}.
+          </p>
+        )}
+        {!isRetrying && availability.action === 'retry' ? (
           <button
             onClick={handleRetry}
             className="mt-3 px-3 py-1.5 text-xs font-medium rounded-md bg-surface-0 text-ctp-text hover:bg-surface-1 transition-colors"
@@ -52,12 +72,20 @@ export const SatelliteDisconnectedOverlay = React.memo(function SatelliteDisconn
           >
             Retry Connection
           </button>
-        ) : (
+        ) : !isRetrying && availability.action === 'settings' ? (
+          <button
+            onClick={openAnnexSettings}
+            className="mt-3 px-3 py-1.5 text-xs font-medium rounded-md bg-surface-0 text-ctp-text hover:bg-surface-1 transition-colors"
+            data-testid="satellite-settings-button"
+          >
+            {availability.actionLabel}
+          </button>
+        ) : isRetrying ? (
           <div className="mt-3 flex items-center justify-center gap-1.5">
             <div className="w-1.5 h-1.5 rounded-full bg-ctp-warning animate-pulse" />
             <span className="text-xs text-ctp-overlay0">Reconnecting</span>
           </div>
-        )}
+        ) : null}
       </div>
     </div>
   );

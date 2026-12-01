@@ -106,7 +106,7 @@ import { sniffImage } from './agent-runtime/chat-attachments';
 
 import type Bonjour from 'bonjour-service';
 import type { Service } from 'bonjour-service';
-import { createBonjour } from './annex-mdns';
+import { createBonjour, markMdnsUp } from './annex-mdns';
 import { withReachableAs } from './annex-reach';
 import * as networkChannel from './annex-network-channel';
 import * as annexControl from './annex-control';
@@ -7818,6 +7818,7 @@ function startServer(strict = false): Promise<void> {
           });
         });
         bonjourService.on('up', () => {
+          markMdnsUp('advertise');
           appLog('core:annex', 'info', 'Bonjour service confirmed UP by mDNS stack');
         });
       }

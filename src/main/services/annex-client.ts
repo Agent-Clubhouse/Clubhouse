@@ -136,6 +136,8 @@ export interface SatelliteConnection {
   snapshotReceipt?: string;
   /** Existing main-process connection epoch; no role data is retained here. */
   connectionGeneration?: number;
+  /** Epoch ms when `snapshot` was last received from the host (#3961); absent when that is not known. */
+  snapshotAt?: number;
   lastError: string | null;
   /** This connection's satellite said it can't build a snapshot yet, and is retrying. `snapshot` is from before, if there is one. */
   snapshotUnavailable?: boolean;
@@ -488,6 +490,8 @@ interface SatelliteConnectionInternal {
   snapshot: SatelliteSnapshot | null;
   /** Minted only by an accepted snapshot on the current pinned socket; never restored from cache. */
   snapshotReceipt?: string;
+  /** Epoch ms when `snapshot` was last accepted from the host; unset when no snapshot has been received this run. */
+  snapshotAt?: number;
   lastError: string | null;
   /** The classified reason behind `lastError`. */
   problem?: { code: AnnexProblemCode; status?: number; port?: number } | null;
@@ -937,6 +941,7 @@ function toPublicConnection(s: SatelliteConnectionInternal): SatelliteConnection
     snapshot: s.snapshot,
     connectionGeneration: connectionEpochs.get(s.id) ?? 0,
     ...(s.snapshotReceipt && snapshotAdmissionCurrent(s) && { snapshotReceipt: s.snapshotReceipt }),
+    ...(s.snapshot && s.snapshotAt !== undefined && { snapshotAt: s.snapshotAt }),
     lastError: s.lastError,
     ...(s.snapshotUnavailable && { snapshotUnavailable: true }),
     ...(s.needsPairing && { needsPairing: true }),
@@ -1502,6 +1507,7 @@ function handleSatelliteMessage(sat: SatelliteConnectionInternal, msg: Record<st
           meta: { machine: sat.fingerprint, requestId, source: 'snapshot' },
         });
         sat.snapshot = incoming;
+        sat.snapshotAt = Date.now();
         stream.snapshotAccepted = true;
         sat.snapshotReceipt = snapshotAdmissionCurrent(sat) ? randomUUID() : undefined;
         void import('./connection-card').then((m) => {

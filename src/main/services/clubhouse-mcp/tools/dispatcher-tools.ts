@@ -141,6 +141,25 @@ async function connectedAgentsOrNone(project: Project, toolName: string, include
   }
 }
 
+/**
+ * How fresh another computer's rows are (MCP-10). Rows come from the last snapshot
+ * that computer sent, which can be old once the link drops; say so, and say unknown
+ * rather than guess when no receipt time was kept.
+ */
+export function remoteSnapshotFreshness(satellite: { state?: string; snapshotAt?: number; needsPairing?: boolean }, now = Date.now()) {
+  const at = typeof satellite.snapshotAt === 'number' && Number.isFinite(satellite.snapshotAt) && satellite.snapshotAt <= now ? satellite.snapshotAt : null;
+  const connection = ['connected', 'connecting', 'discovering', 'disconnected'].includes(satellite.state ?? '') ? satellite.state as string : 'unknown';
+  return {
+    connection,
+    ...(satellite.needsPairing && { needs_pairing: true }),
+    snapshot: {
+      source: connection === 'connected' ? 'connected' : 'cached',
+      as_of: at === null ? null : new Date(at).toISOString(),
+      age_seconds: at === null ? null : Math.round((now - at) / 1000),
+    },
+  };
+}
+
 async function listAgents(callerId: string): Promise<McpToolResult> {
   const projects = await projectStore.list();
   const rows: Record<string, unknown>[] = [];
@@ -155,8 +174,12 @@ async function listAgents(callerId: string): Promise<McpToolResult> {
       connected_to_dispatcher: bindingManager.getBindingsForAgent(callerId).some((binding) => binding.targetKind === 'agent' && binding.targetId === id),
     });
   }
+  const remoteSources: Record<string, unknown>[] = [];
+  const now = Date.now();
   for (const satellite of getSatellites()) {
     if (!isNetworkComputer(satellite.fingerprint) || !satellite.snapshot) continue;
+    const freshness = remoteSnapshotFreshness(satellite, now);
+    remoteSources.push({ machine: { fingerprint: satellite.fingerprint, name: satellite.alias }, ...freshness });
     for (const agents of Object.values({ ...satellite.snapshot.agents, ...Object.fromEntries(Object.entries(satellite.snapshot.quickAgents ?? {}).map(([id, agents]) => [`quick:${id}`, agents])) })) {
       for (const value of agents) {
         if (!value || typeof value !== 'object') continue;
@@ -168,13 +191,14 @@ async function listAgents(callerId: string): Promise<McpToolResult> {
           name: typeof agent.name === 'string' ? agent.name : agent.id,
           ...(typeof agent.projectId === 'string' && { project_id: agent.projectId }),
           ...(typeof agent.parentAgentId === 'string' && { parent_agent_id: agent.parentAgentId }),
-          machine: { fingerprint: satellite.fingerprint, name: satellite.alias },
+          machine: { fingerprint: satellite.fingerprint, name: satellite.alias, connection: freshness.connection },
+          snapshot: freshness.snapshot,
           status: typeof agent.status === 'string' ? agent.status : 'unknown',
         });
       }
     }
   }
-  return jsonResult({ agents: rows });
+  return jsonResult({ agents: rows, ...(remoteSources.length > 0 && { remote_sources: remoteSources }) });
 }
 
 // ── inspect_helper ─────────────────────────────────────────────────────────
@@ -285,7 +309,8 @@ export function registerDispatcherTools(): void {
       description:
         'All non-disposed agents in every project and on Annex Network computers, including agents not connected to you: id, name, project, status, whether it orchestrates, ' +
         'whether it has a Dispatcher connection (`connected_to_dispatcher`), whether its bridge is running (`connected`, local agents only), branch, helpers, and its card (what it\'s for, when to ' +
-        'reach it, what it owns) with its page in memory.',
+        'reach it, what it owns) with its page in memory. Rows for other computers come from the last snapshot that computer sent: each carries `snapshot` ' +
+        '(`source` connected or cached, `as_of`, `age_seconds`; null when unknown) and `machine.connection`, and `remote_sources` repeats that once per computer. Cached status may be out of date.',
       inputSchema: { type: 'object', properties: {} },
     },
     async (agentId) => {
