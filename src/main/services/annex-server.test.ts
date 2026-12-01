@@ -13383,6 +13383,51 @@ describe('annex-server', () => {
       });
     });
 
+    describe('guarded group-call route publication', () => {
+      const route = '/api/v1/network/agent-call';
+      const legacy = { v: 1, callId: 'native-original', from: { agentId: 'sender', name: 'Sender' }, to: 'target', tool: 'sleep_agent', args: {} };
+      const group = { ...legacy, group: { version: 1, id: 'group', createdAt: 'original', host: MEMBER.fingerprint.toLowerCase() }, groupIssuedAt: '2026-01-01' };
+      it.each(['group', 'malformed', 'legacy'] as const)('classifies the resolved %s envelope without changing legacy replay bytes', async kind => {
+        const receive = vi.spyOn(agentCalls, 'receiveAgentCall').mockResolvedValue({ result: { content: [{ type: 'text', text: 'PRIVATE_GROUP_CALL_RESULT' }] } });
+        await startAndPair(); const link = targetLink();
+        const input = kind === 'group' ? group : kind === 'legacy' ? legacy : { invalid: true };
+        const id = 'group-classifier-' + ++nextId;
+        const first = await link.ask('POST', route, input, id); expect(first.status).toBe(200);
+        const second = await link.ask('POST', route, input, id);
+        if (kind === 'legacy') expect(second).toEqual(first); else expect(second).toEqual({ error: 'replay_unavailable' });
+        expect(receive).toHaveBeenCalledOnce();
+        expect(JSON.stringify(vi.mocked(appLog).mock.calls)).not.toContain('PRIVATE_GROUP_CALL_RESULT');
+      });
+      it.each(['pairing', 'same-scalar-pin', 'grant'] as const)('withholds the original buffered group answer after %s retirement', async kind => {
+        let live = true;
+        vi.spyOn(agentCalls, 'receiveAgentCall').mockImplementation(async (_machine, _body, _time, authority) => {
+          authority?.bindPublication?.(() => { if (!live) throw new Error('PRIVATE_GROUP_CALL_GRANT'); });
+          return { result: { content: [{ type: 'text', text: 'PRIVATE_GROUP_CALL_RESULT' }] } };
+        });
+        const { port } = await startAndPair(); const link = targetLink();
+        const selected = annexServer.resolveAnnexHttpRoute('POST', route)!, original = selected.handler;
+        let release!: () => void, completed = false;
+        vi.spyOn(selected, 'handler').mockImplementation(async (...args) => { await original(...args); completed = true; await new Promise<void>(resolve => { release = resolve; }); });
+        try {
+          const id = 'group-final-' + ++nextId;
+          link.send('POST', route, group, id); await vi.waitFor(() => expect(completed).toBe(true));
+          if (kind === 'pairing') current = { ...MEMBER, pairedAt: 'replacement-same-pin' };
+          if (kind === 'grant') live = false;
+          if (kind === 'same-scalar-pin') {
+            vi.mocked(annexIdentity.computeFingerprint).mockReturnValue(MEMBER.fingerprint);
+            vi.mocked(annexTls.extractPeerCertificateDer).mockReturnValue(Buffer.from('inert presented certificate'));
+            const publicKey = nodeCrypto.generateKeyPairSync('ed25519').publicKey.export({ format: 'der', type: 'spki' }).toString('base64');
+            expect((await request(port, 'POST', '/pair', { publicKey, pin: annexServer.getStatus().pin })).status).toBe(200);
+            expect(annexPeers.getPeer(MEMBER.fingerprint)).toBe(MEMBER);
+          }
+          release(); await vi.waitFor(() => expect(link.ws.sent.filter(frame => frame.id === id)).toHaveLength(1));
+          expect(link.ws.sent.find(frame => frame.id === id)?.code).toBe('authorization_revoked');
+          expect(JSON.stringify(link.ws.sent)).not.toContain('PRIVATE_GROUP_CALL_RESULT');
+          expect(JSON.stringify(vi.mocked(appLog).mock.calls)).not.toMatch(/PRIVATE_GROUP_CALL_RESULT|PRIVATE_GROUP_CALL_GRANT/);
+        } finally { release?.(); selected.handler = original; }
+      });
+    });
+
     describe('guarded group write control route', () => {
       const route = '/api/v1/network/group-projects/write';
       const body = { v: 1, writes: [] };

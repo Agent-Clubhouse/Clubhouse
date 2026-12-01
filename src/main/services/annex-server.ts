@@ -5129,6 +5129,8 @@ async function handleNetworkAgentReceiptRoute(ctx: AnnexRouteContext): Promise<v
   }
 }
 
+const agentCallRoutePattern = /^\/api\/v1\/network\/agent-call$/;
+
 async function handleNetworkAgentCallRoute(ctx: AnnexRouteContext): Promise<void> {
   const machine = agentCallPeer(ctx);
   if (!machine) { ctx.req.resume(); sendJson(ctx.res, 403, { error: 'not_a_computer', message: 'Only a computer in this Annex Network can call agents here.' }); return; }
@@ -5141,20 +5143,27 @@ async function handleNetworkAgentCallRoute(ctx: AnnexRouteContext): Promise<void
     assertOperation();
     if (ctx.req.aborted || ctx.req.socket?.destroyed || ctx.res.destroyed || principal.via === 'reverse' && !reverseRequestLive(ctx.req)) throw new Error('group_call_request_retired');
   };
+  const priorPublication = ctx.assertRecoveryCurrent;
+  ctx.assertRecoveryCurrent = combinePrivateReadAssertions(priorPublication, assertRequest);
   const body = await readAgentCallBody(ctx);
   if (body === undefined) return;
   // Checked again once the body is here: the peer may have been removed meanwhile.
   if (ctx.requireMtls()) return;
+  const protectedEnvelope = agentCalls.guardedGroupAgentCallEnvelope(JSON.stringify(body));
+  if (!protectedEnvelope) ctx.assertRecoveryCurrent = priorPublication;
   const group = !!body && typeof body === 'object' && 'group' in body;
   if (group) {
     try { assertRequest(); } catch { sendJson(ctx.res, 403, { error: 'authorization_revoked', message: 'The original group call authorization changed.' }); return; }
   }
-  const outcome = group ? await agentCalls.receiveAgentCall(machine, body, undefined, { key: pairing.key ?? '', assertOperation, assertRequest })
+  const outcome = group ? await agentCalls.receiveAgentCall(machine, body, undefined, { key: pairing.key ?? '', assertOperation, assertRequest, bindPublication: current => { ctx.assertRecoveryCurrent = combinePrivateReadAssertions(priorPublication, assertRequest, current); } })
     : await agentCalls.receiveAgentCall(machine, body);
   if (group) {
     try { assertRequest(); } catch { sendJson(ctx.res, 403, { error: 'authorization_revoked', message: 'The group outcome is not confirmed under this request.' }); return; }
   }
-  if ('result' in outcome) sendJson(ctx.res, 200, outcome);
+  if (protectedEnvelope) {
+    const payload = 'result' in outcome ? outcome : { error: outcome.error, message: outcome.message, ...(outcome.delivery && { delivery: outcome.delivery }) };
+    sendPrivateJson(ctx.res, 'result' in outcome ? 200 : outcome.status, payload, ctx.assertRecoveryCurrent!);
+  } else if ('result' in outcome) sendJson(ctx.res, 200, outcome);
   else sendJson(ctx.res, outcome.status, { error: outcome.error, message: outcome.message, ...(outcome.delivery && { delivery: outcome.delivery }) });
 }
 
@@ -6833,7 +6842,7 @@ const ANNEX_HTTP_ROUTE_TABLE: AnnexHttpRoute[] = [
   { method: 'POST', pattern: /^\/api\/v1\/mobile\/network\/members$/, handler: handleMobileNetworkMembersRoute },
   { method: 'GET', pattern: /^\/api\/v1\/network\/agent-call-receipt(?:\?.*)?$/, handler: handleNetworkAgentReceiptRoute },
   { method: 'GET', pattern: /^\/api\/v1\/network\/agent-project-catalog(?:\?.*)?$/, handler: handleAgentProjectCatalogRoute },
-  { method: 'POST', pattern: /^\/api\/v1\/network\/agent-call$/, handler: handleNetworkAgentCallRoute },
+  { method: 'POST', pattern: agentCallRoutePattern, handler: handleNetworkAgentCallRoute },
   { method: 'POST', pattern: /^\/api\/v1\/network\/agent-delivery-capabilities$/, handler: handleNetworkAgentDeliveryCapabilitiesRoute },
   { method: 'POST', pattern: /^\/api\/v1\/network\/project-links-capabilities$/, handler: (ctx) => handleReplicaNetworkRoute(ctx, PROJECT_LINKS_ROUTE, true) },
   { method: 'POST', pattern: /^\/api\/v1\/network\/project-links$/, handler: (ctx) => handleReplicaNetworkRoute(ctx, PROJECT_LINKS_ROUTE, false) },
@@ -7342,6 +7351,14 @@ const controlTarget: annexControl.ControlTarget = {
   isGuardedGroupWriteRequest: request => request.method === 'POST' && resolveAnnexHttpRoute(request.method, request.path)?.responseClass === 'guarded-group-write',
   isWatchDisposal: request => request.method === 'DELETE' && resolveAnnexHttpRoute(request.method, request.path)?.handler === handleFileWatchRoute,
   isGuardedPrivateReadRequest: request => resolveAnnexHttpRoute(request.method, request.path)?.handler.privateRead === true,
+  isGuardedGroupCallRequest: request => {
+    if (request.method !== 'POST' || resolveAnnexHttpRoute(request.method, request.path)?.pattern !== agentCallRoutePattern) return false;
+    if (request.encoding === 'base64') {
+      if (typeof request.body !== 'string' || request.body.length > Math.ceil(agentCalls.AGENT_CALL_MAX_BYTES / 3) * 4) return true;
+      return agentCalls.guardedGroupAgentCallEnvelope(Buffer.from(request.body, 'base64').toString('utf8'));
+    }
+    return agentCalls.guardedGroupAgentCallEnvelope(request.body);
+  },
   clientInfo: localAnnexClientInfo,
   observeClientInfo: rememberAuthenticatedClient,
   // Always as a reverse principal: the direction of the connection never grants anything.

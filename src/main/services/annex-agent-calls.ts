@@ -1032,6 +1032,8 @@ export interface GroupCallRequestAuthority {
   key: string;
   assertOperation(): void;
   assertRequest(): void;
+  /** Main-only original recipient admission for final response publication. */
+  bindPublication?(assertCurrent: () => void): void;
 }
 
 /** Refusal-only local liveness check; never grants, probes a peer or creates an Ask. */
@@ -1181,6 +1183,7 @@ async function receiveGroupAgentCall(machine: string, body: AgentCallBody, autho
     pendingGroupCalls.set(key, held);
   }
   const original = held;
+  authority.bindPublication?.(() => { check(); original.admission.current(); });
   const running = (async (): Promise<AgentCallOutcome> => {
     const current = () => { check(); original.admission.current(); };
     const at = () => new Date().toISOString();
