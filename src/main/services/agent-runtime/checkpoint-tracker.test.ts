@@ -388,10 +388,16 @@ describe('reviewed checkpoint operations', () => {
     await runTurn('local', () => {
       fs.writeFileSync(path.join(repo, 'a.txt'), 'two\n'); fs.writeFileSync(path.join(repo, 'new.txt'), 'new\n');
     });
+    // Production restores under Git's reported root. On Windows that can expand
+    // the temporary directory's short-name alias or change its drive/path case.
+    const worktreeRoot = git('rev-parse', '--show-toplevel');
     const original = realFs.rm!; let started = false;
     const remove = vi.mocked(fsp.rm).mockImplementation(async (file, opts) => {
       await original(file, opts);
-      if (String(file) === path.join(repo, 'new.txt')) { started = true; reg.others.set('new-agent', { cwd: repo, runtime: 'pty' }); }
+      if (path.relative(worktreeRoot, String(file)) === 'new.txt') {
+        expect(fs.existsSync(path.join(repo, 'new.txt'))).toBe(false);
+        started = true; reg.others.set('new-agent', { cwd: worktreeRoot, runtime: 'pty' });
+      }
     });
     try {
       expect(await revertTurn('agent-1', 'local')).toMatchObject({ reverted: ['a.txt', 'new.txt'], undoable: true });
