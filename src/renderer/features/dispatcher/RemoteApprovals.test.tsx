@@ -1,7 +1,7 @@
 import { useGrantRequestStore } from '../../stores/grantRequestStore';
 import { NeedsYou } from '../../chrome/sidebar/NeedsYou';
 import { createHash, webcrypto } from 'node:crypto';
-import { connectionApprovalView, reviewApprovalView } from '../../../shared/approval-routing';
+import { reviewApprovalView } from '../../../shared/approval-routing';
 import { describe, it, expect, vi, beforeEach } from 'vitest';
 import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
@@ -9,7 +9,7 @@ import type { DispatcherLeadState } from '../../../shared/dispatcher-lead';
 import type { MobileGrantRequest } from '../../../shared/mobile-control';
 import { useAnnexClientStore } from '../../stores/annexClientStore';
 import { _resetLeadStoreForTesting, useLeadStore } from './leadStore';
-import { RemoteApprovals, approvalLine, dispatcherNeedsYouLine } from './RemoteApprovals';
+import { RemoteApprovals, dispatcherNeedsYouLine } from './RemoteApprovals';
 import { describeGrantRequest, type GrantRequest } from '../../../shared/grant-requests';
 import { rendererLog } from '../../plugins/renderer-logger';
 
