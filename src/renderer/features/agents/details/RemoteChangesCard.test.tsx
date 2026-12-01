@@ -167,7 +167,7 @@ describe('remote Changes read-only shared file view', () => {
   });
   it('mounts checkpoint actions only for Last turn and uses the original host target with confirmed results', async () => {
     show();
-    await screen.findByText('src/file.ts');
+    expect(await screen.findByTitle('src/file.ts')).toHaveAttribute('data-path', 'src/file.ts');
     expect(window.clubhouse.annexClient.checkpointRead).not.toHaveBeenCalled();
     fireEvent.click(screen.getByRole('button', { name: 'Session', exact: true }));
     await waitFor(() => expect(request).toHaveBeenCalledWith('sat', 'a1', { scope: 'session', offset: 0 }));
