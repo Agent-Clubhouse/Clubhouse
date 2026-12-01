@@ -3329,9 +3329,20 @@ export async function requestUpdateRecovery(fingerprint: string, action?: Update
   } else command = { type: action.kind === 'check' ? 'app.update.check' : 'app.update.request' };
   const response = await requestSatelliteRaw(fingerprint, { method: 'POST', path: '/api/v1/mobile/commands', timeoutMs: 30_000, maxResponseBytes: 128 * 1024, updateRecovery: true, signal,
     headers: { 'content-type': 'application/json' }, body: JSON.stringify({ ...command, version: 1, epoch: state.epoch, commandId: randomUUID() }) });
-  const receipt = JSON.parse(response.body.toString('utf8')) as import('../../shared/mobile-control').MobileReceipt;
+  if (response.status === 401 || response.status === 403) throw new Error('The host refused update access. Reconnect or pair again before retrying.');
+  let receipt: import('../../shared/mobile-control').MobileReceipt;
+  try { receipt = JSON.parse(response.body.toString('utf8')); }
+  catch { throw new Error('The host returned an unreadable update response. The outcome is unconfirmed; refresh before retrying.'); }
+  if (response.status < 200 || response.status >= 300) throw new Error(receipt?.error?.message || `The host refused the update action (HTTP ${response.status}). Refresh before retrying.`);
   if (receipt?.status !== 'completed') throw new Error(receipt?.error?.message || 'The host did not confirm the update action. Refresh before retrying.');
-  return read();
+  try { return await read(); }
+  catch (error) {
+    // The human answer was confirmed before the host went away for its restart.
+    if (action.kind !== 'answer' || action.choice !== 'allow_once' || action.updateMode !== 'now') throw error;
+    return { ...state, approval: null, update: { ...state.update, reason: 'Update approved; host is restarting.', request: {
+      requestId: action.requestId, version: state.approval!.version, state: 'restarting', expiresAt: null, error: null,
+    } } };
+  }
 }
 
 /** Request only: the target host creates its app-wide human approval. */

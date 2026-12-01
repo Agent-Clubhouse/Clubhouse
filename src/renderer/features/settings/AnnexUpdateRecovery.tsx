@@ -24,7 +24,7 @@ export function AnnexUpdateRecovery({ fingerprint, name }: { fingerprint: string
       <p>{state.machine.name}: Clubhouse {state.update.currentVersion}. Supported Annex snapshots {state.snapshotVersions.min}–{state.snapshotVersions.max}.</p>
       <p>{state.update.reason || `Update: ${state.update.state}`}{state.update.availableVersion ? ` (${state.update.availableVersion})` : ''}</p>
       <Button disabled={busy} onClick={() => void act({ kind: 'check' })}>Check for update</Button>
-      {state.update.state === 'ready' && !approval && <Button disabled={busy} onClick={() => void act({ kind: 'request' })}>Request update on {state.machine.name}</Button>}
+      {state.update.state === 'ready' && !approval && !['pending_approval', 'waiting_for_idle', 'restarting'].includes(state.update.request?.state ?? '') && <Button disabled={busy} onClick={() => void act({ kind: 'request' })}>Request update on {state.machine.name}</Button>}
       {approval && <div className="space-y-2">
         <p>Install Clubhouse {approval.version} on {state.machine.name}. Restart now interrupts working agents and stops any that do not become idle; stopped agents will not resume. Restart when idle waits up to 30 minutes without interrupting agents.</p>
         <p>Working agents: {approval.workingAgents.map((a) => a.name).join(', ') || 'None'}. Agent sessions resume, not interrupted turns.</p>

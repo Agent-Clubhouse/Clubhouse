@@ -20,6 +20,20 @@ describe('incompatible host update recovery', () => {
     await act(async () => fireEvent.click(screen.getByText('Restart when idle')));
     expect(recover).toHaveBeenLastCalledWith('host', { kind: 'answer', requestId: 'update', choice: 'allow_once', updateMode: 'when_idle' });
   });
+  it('shows the confirmed restarting state without an error or another approval button', async () => {
+    const recover = vi.fn().mockResolvedValueOnce(state).mockResolvedValueOnce({ ...state, approval: null, update: {
+      ...state.update, reason: 'Update approved; host is restarting.', request: { requestId: 'update', version: '2', state: 'restarting', expiresAt: null, error: null },
+    } });
+    window.clubhouse.annexClient.updateRecovery = recover;
+    render(<AnnexUpdateRecovery fingerprint="host" name="Studio" />);
+    await act(async () => fireEvent.click(screen.getByText('View update recovery on Studio')));
+    await act(async () => fireEvent.click(screen.getByText('Restart now')));
+    expect(screen.getByText('Update approved; host is restarting.')).toBeTruthy();
+    expect(screen.queryByRole('alert')).toBeNull();
+    expect(screen.queryByText('Restart now')).toBeNull();
+    expect(screen.queryByText('Request update on Studio')).toBeNull();
+    expect(recover).toHaveBeenCalledTimes(2);
+  });
   it('reports refusal and clears stale approval buttons without trying another host', async () => {
     const recover = vi.fn().mockRejectedValue(new Error('Host refused access'));
     window.clubhouse.annexClient.updateRecovery = recover;
