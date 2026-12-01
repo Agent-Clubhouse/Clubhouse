@@ -4989,6 +4989,87 @@ describe('annex-server', () => {
       } finally { await fsp.rm(folder, { recursive: true, force: true }); }
     });
 
+    describe('PHONE11 original human pairing lifetime', () => {
+      // Real TLS/pairing/body/command routes and strict primary registry; no runtime is created.
+      it.each(['body', 'provider'] as const)('keeps unchanged and cosmetic alias authority across %s preparation', async phase => {
+        for (const mode of ['unchanged', 'alias'] as const) await pairingLifetimeCase(phase, mode);
+      });
+      it.each([
+        ['body', 'session'], ['body', 'saved'], ['body', 'shadow'],
+        ['provider', 'session'], ['provider', 'saved'], ['provider', 'shadow'],
+      ] as const)('retires equal-scalar %s admission after %s renewal or shadow loss', pairingLifetimeCase);
+
+      async function pairingLifetimeCase(phase: 'body' | 'provider', mode: 'unchanged' | 'alias' | 'session' | 'saved' | 'shadow') {
+        const folder = fs.mkdtempSync(path.join(os.tmpdir(), 'phone11-pairing-'));
+        let finishBody: (() => void) | undefined, finishProvider: (() => void) | undefined;
+        try {
+          // The two cosmetic controls share a test but each gets its own server/pairing/registry.
+          annexServer.stop();
+          await startServer();
+          const phone = device(), saved = mode === 'saved';
+          expect((await pair(phone, { pairingMode: saved ? 'persistent' : 'session' })).status).toBe(200);
+          const effective = () => annexServer.sessionOnlyPeers().find(peer => peer.fingerprint === phone.fingerprint) ?? peers.get(phone.fingerprint)!;
+          const original = effective(), originalTrust = annexPeers.trustOf(original);
+          if (mode === 'shadow') peers.set(phone.fingerprint, { ...original });
+          const project = { id: 'phone11-lifetime', name: 'Fixture', path: folder };
+          vi.spyOn(baseDir, 'getBaseDirPath').mockReturnValue(folder);
+          fs.writeFileSync(path.join(folder, 'projects.json'), JSON.stringify([project]));
+          vi.mocked(projectStore.list).mockResolvedValue([project]);
+          vi.mocked(agentSystem.resolveOrchestrator).mockResolvedValue({ id: 'claude-code', getCapabilities: () => ({ permissions: true }) } as never);
+          const access = await import('./free-agent-settings'); vi.spyOn(access, 'getDefaultAccess').mockReturnValue('ask');
+          let creates = 0;
+          vi.mocked(agentSystem.spawnAgent).mockImplementationOnce(async params => {
+            // A provider's async preparation happens before the existing final runtime fence.
+            if (phase === 'provider') await new Promise<void>(resolve => { finishProvider = resolve; });
+            params.beforeCreate?.(); creates++;
+          });
+          const capabilities = await call('GET', '/api/v1/mobile/capabilities', phone);
+          const epoch = capabilities.body.epoch, commandId = `phone11-${phase}-${mode}`;
+          const input = { version: 1, epoch, commandId, type: 'agent.spawn', contractVersion: 2, projectId: project.id, prompt: 'Synthetic pairing fixture', access: 'ask' };
+          let answer: Promise<Answer>;
+          if (phase === 'body') {
+            const server = vi.mocked(createHttpsServer).mock.results.at(-1)!.value as https.Server;
+            let admitted!: () => void;
+            const bodyAdmitted = new Promise<void>(resolve => { admitted = resolve; });
+            // Registered after the real handler: it has reached its capped-body await.
+            server.once('request', admitted);
+            answer = new Promise<Answer>((resolve, reject) => {
+              const raw = JSON.stringify(input);
+              const req = https.request({ host: '127.0.0.1', port: annexServer.getStatus().port, path: '/api/v1/mobile/commands', method: 'POST',
+                cert: phone.cert, key: phone.key, rejectUnauthorized: false, agent: false,
+                headers: { 'Content-Type': 'application/json', 'Content-Length': String(Buffer.byteLength(raw)) } }, res => {
+                let body = ''; res.on('data', chunk => { body += chunk; });
+                res.on('end', () => resolve({ status: res.statusCode!, body: JSON.parse(body) }));
+              });
+              req.on('error', reject); req.write(raw.slice(0, 1));
+              finishBody = () => { finishBody = undefined; req.end(raw.slice(1)); };
+            });
+            await bodyAdmitted;
+          } else {
+            answer = call('POST', '/api/v1/mobile/commands', phone, input);
+            await vi.waitFor(() => expect(finishProvider).toBeTypeOf('function'));
+          }
+          if (mode === 'alias') original.alias = 'Cosmetic label only';
+          else if (mode === 'session' || mode === 'saved') {
+            annexServer.regeneratePin();
+            expect((await pair(phone, { pairingMode: saved ? 'persistent' : 'session' })).status).toBe(200);
+            expect(effective()).not.toBe(original);
+            // Deliberately reproduce a renewal that is invisible to scalar comparisons.
+            effective().pairedAt = original.pairedAt;
+          } else if (mode === 'shadow') annexServer.disconnectPeer(phone.fingerprint);
+          expect(annexPeers.trustOf(effective())).toEqual(originalTrust);
+          finishBody?.(); finishProvider?.();
+          const result = await answer;
+          expect(creates).toBe(mode === 'unchanged' || mode === 'alias' ? 1 : 0);
+          if (creates) expect(result.body.status).toBe('completed');
+          else expect(result.body.status).not.toBe('completed');
+        } finally {
+          finishBody?.(); finishProvider?.();
+          fs.rmSync(folder, { recursive: true, force: true });
+        }
+      }
+    });
+
     it('refuses controller chat and sessions for a session-only phone fingerprint (#3474)', async () => {
       await startServer();
       const phone = device();
