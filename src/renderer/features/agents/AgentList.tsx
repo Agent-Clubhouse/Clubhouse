@@ -142,7 +142,7 @@ function AgentListInner() {
   const [quickOrchestrator, setQuickOrchestrator] = useState('');
   // Access (#2761) for the quick form: the parent's quick agent defaults, else the app's
   // Default access, until the person picks one.
-  const { start: quickStartAccess, defaultAccess } = useQuickAgentAccess(activeProject?.path, quickTargetParentId ?? undefined);
+  const { start: quickStartAccess, defaultAccess } = useQuickAgentAccess(isRemote ? undefined : activeProject?.path, isRemote ? undefined : quickTargetParentId ?? undefined);
   const [quickPickedAccess, setQuickPickedAccess] = useState<AccessLevel | null>(null);
   const missionInputRef = useRef<HTMLInputElement>(null);
   const dropdownBtnRef = useRef<HTMLDivElement>(null);
@@ -188,10 +188,10 @@ function AgentListInner() {
 
   // Load durable agents on project switch
   useEffect(() => {
-    if (activeProject) {
+    if (activeProject && !isRemote) {
       loadDurableAgents(activeProject.id, activeProject.path);
     }
-  }, [activeProject, loadDurableAgents]);
+  }, [activeProject, isRemote, loadDurableAgents]);
 
   // Track activity from pty data — writes to module-level map (no store
   // updates) and flips isTickActive on the first event to start the tick.
@@ -323,14 +323,16 @@ function AgentListInner() {
   const openQuickAgentDialog = useUIStore((s) => s.openQuickAgentDialog);
 
   const handleQuickAgent = () => {
+    if (isRemote) return;
     setShowDropdown(false);
     openQuickAgentDialog();
   };
 
   const handleSpawnQuickChild = useCallback((durableId: string) => {
+    if (isRemote) return;
     setQuickTargetParentId(durableId);
     setShowMissionInput(true);
-  }, []);
+  }, [isRemote]);
 
   const handleSelectAgent = useCallback((agentId: string) => requestLeaveAgentSettings(() => {
     selectCompleted(null);
@@ -356,7 +358,7 @@ function AgentListInner() {
   };
 
   const handleMissionSubmit = async () => {
-    if (!activeProject || !mission.trim()) return;
+    if (!activeProject || isRemote || !mission.trim()) return;
     const selectedModel = quickModel;
     const parentId = quickTargetParentId;
     const selectedOrchestrator = quickOrchestrator || undefined;
@@ -391,7 +393,7 @@ function AgentListInner() {
   const sendAgentReorder = useAnnexClientStore((s) => s.sendAgentReorder);
 
   const handleCreateDurable = async (name: string, color: string, model: string, useWorktree: boolean, orchestrator?: string, access?: AccessLevel, mcpIds?: string[], copyLegacyDefaults?: boolean) => {
-    if (!activeProject) return;
+    if (!activeProject || isRemote) return;
     setShowDialog(false);
     await createDurableAgent(
       { id: activeProject.id, path: activeProject.path },
@@ -648,7 +650,7 @@ function AgentListInner() {
                 isActive={durable.id === activeAgentId}
                 isThinking={isThinking(durable.id)}
                 onSelect={handleSelectAgent}
-                onSpawnQuickChild={handleSpawnQuickChild}
+                onSpawnQuickChild={isRemote ? undefined : handleSpawnQuickChild}
                 {...(depth > 0 && { indent })}
               />
             ) : (
@@ -657,7 +659,7 @@ function AgentListInner() {
                 isActive={durable.id === activeAgentId}
                 isThinking={isThinking(durable.id)}
                 onSelect={handleSelectAgent}
-                onSpawnQuickChild={handleSpawnQuickChild}
+                onSpawnQuickChild={isRemote ? undefined : handleSpawnQuickChild}
                 {...(depth > 0 && { indent })}
               />
             )}
@@ -667,7 +669,7 @@ function AgentListInner() {
             <OtherProjectParentLine agent={durable} paddingLeft={indent + 48} className="-mt-2 pb-2" />
           )}
           {/* Inline mission input targeting this durable */}
-          {isMissionTarget && renderMissionInput(true, depth > 0 ? indent + QUICK_INDENT : undefined)}
+          {!isRemote && isMissionTarget && renderMissionInput(true, depth > 0 ? indent + QUICK_INDENT : undefined)}
           {/* Child quick agents (indented). Completed children are not
               nested here — they move to the Completed footer below. */}
           {childQuick.map((child) => (
@@ -703,7 +705,7 @@ function AgentListInner() {
         <span className="text-xs font-semibold text-ctp-subtext0 uppercase tracking-wider">
           Agents
         </span>
-        <div ref={dropdownBtnRef} className="relative flex">
+        {!isRemote && <div ref={dropdownBtnRef} className="relative flex">
           <button
             onClick={() => setShowDialog(true)}
             className="px-2 py-1 text-xs rounded-l bg-ctp-accent/20 text-ctp-accent
@@ -748,11 +750,11 @@ function AgentListInner() {
               </div>
             );
           })()}
-        </div>
+        </div>}
       </div>
 
       {/* Close dropdown on outside click */}
-      {showDropdown && (
+      {!isRemote && showDropdown && (
         <div className="fixed inset-0 z-dropdown-backdrop" onClick={() => setShowDropdown(false)} />
       )}
 
@@ -768,7 +770,7 @@ function AgentListInner() {
         )}
 
         {/* Orphan mission input (targeting project root) */}
-        {showMissionInput && quickTargetParentId === null && renderMissionInput(false)}
+        {!isRemote && showMissionInput && quickTargetParentId === null && renderMissionInput(false)}
 
         {/* Orphan quick agents */}
         {orphanQuickAgents.length > 0 && (
@@ -847,7 +849,7 @@ function AgentListInner() {
       </div>
 
       {/* Dialogs */}
-      {showDialog && (
+      {!isRemote && showDialog && (
         <AddAgentDialog
           onClose={() => setShowDialog(false)}
           onCreate={handleCreateDurable}

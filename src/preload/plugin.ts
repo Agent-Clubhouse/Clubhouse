@@ -58,5 +58,11 @@ export const plugin = {
     ipcRenderer.invoke(IPC.PLUGIN.LIST_ORPHANED_PLUGIN_IDS, projectPath, knownPluginIds),
   refreshManifestFromDisk: (pluginId: string) =>
     ipcRenderer.invoke(IPC.PLUGIN.REFRESH_MANIFEST_FROM_DISK, pluginId),
+  /** A paired computer saved a plugin directory setting; the value is already in storage. */
+  onSettingSynced: (callback: (change: { pluginId: string; scope: string; key: string; value: unknown }) => void) => {
+    const listener = (_event: Electron.IpcRendererEvent, change: { pluginId: string; scope: string; key: string; value: unknown }) => callback(change);
+    ipcRenderer.on(IPC.PLUGIN.SETTING_SYNCED, listener);
+    return () => { ipcRenderer.removeListener(IPC.PLUGIN.SETTING_SYNCED, listener); };
+  },
   },
 };

@@ -616,6 +616,17 @@ describe('GoobersService — binaryPath re-resolution clears stale errors and br
     expect(send).toHaveBeenCalledWith(IPC.GOOBERS.STATE_CHANGED, expect.objectContaining({ lastError: null }));
   });
 
+  it('tells every window when an instance root is saved for a paired computer, so none writes the old root back', async () => {
+    const send = vi.fn();
+    mockGetAllWindows.mockReturnValue([{ ...visibleWindow(), webContents: { send } }]);
+    const settings = makeFakeSettings(defaultSettings({ instanceRoot: '', manageDaemon: true }));
+    const service = new GoobersService(settings);
+    await service.saveInstanceRoot(tmpRoot);
+    expect(settings.getSettings()).toMatchObject({ instanceRoot: tmpRoot, manageDaemon: true });
+    expect(service.getInstanceRoot()).toBe(tmpRoot);
+    expect(send).toHaveBeenCalledWith(IPC.GOOBERS.SETTINGS_CHANGED);
+  });
+
   it('leaves an unrelated lastError (e.g. an invalid root) untouched when only binaryPath changes', async () => {
     // instanceRoot never contains instance.yaml — stays invalid the whole test.
     const settings = makeFakeSettings(defaultSettings({ instanceRoot: tmpRoot, binaryPath: 'goobers' }));
