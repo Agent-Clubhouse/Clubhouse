@@ -1,0 +1,15 @@
+(!) Your Vite config uses features that are unsupported by `configLoader: 'native'`, which is planned to become the default in a future major version of Vite:
+  - ESM syntax in a file loaded as CommonJS (vitest.config.ts:1:1). Use a `.mjs` extension or set `"type": "module"` in the closest package.json
+Set `VITE_CONFIG_NATIVE_IGNORE_WARNING=true` to suppress this warning.
+
+ RUN  v4.1.12 /Users/masonallen/source/Clubhouse/.clubhouse/agents/WorktreeGit4001
+
+(node:47963) Warning: `--localstorage-file` was provided without a valid path
+(Use `node --trace-warnings ...` to show where the warning was created)
+{"source":"fa7c5d3e449f08692a28960cfe81268619cd5fda","flow":"combined","conflict":"UU","operations":["info","diff","info","branch-log","pull-request-info","commit","pull-request-info","branch-log","info","stage","commit","branch-log","info"],"rootUnchanged":true,"selectedIndexResolved":true,"mergeParents":2,"remoteSave":true,"fileRequests":[{"host":"fixture-host","project":"fixture-project","op":"stat","root":"/private/var/folders/gc/njdn7vz54s7bcppxdlnpf51m0000gn/T/annex-conflict-KljKaU/root/.clubhouse/agents/selected","agentId":"selected","path":"conflict.txt"},{"host":"fixture-host","project":"fixture-project","op":"read","root":"/private/var/folders/gc/njdn7vz54s7bcppxdlnpf51m0000gn/T/annex-conflict-KljKaU/root/.clubhouse/agents/selected","agentId":"selected","path":"conflict.txt"},{"host":"fixture-host","project":"fixture-project","op":"write","root":"/private/var/folders/gc/njdn7vz54s7bcppxdlnpf51m0000gn/T/annex-conflict-KljKaU/root/.clubhouse/agents/selected","agentId":"selected","path":"conflict.txt"},{"host":"fixture-host","project":"fixture-project","op":"stat","root":"/private/var/folders/gc/njdn7vz54s7bcppxdlnpf51m0000gn/T/annex-conflict-KljKaU/root/.clubhouse/agents/selected","agentId":"selected","path":"conflict.txt"}],"selectedMergeParents":["e3a5f2458c80d0fe6157a8848821e02602decc88","c90ec1d806c99d5722766de229fbf034c0800cd3"],"rootHead":"c90ec1d806c99d5722766de229fbf034c0800cd3","resolvedIndexContent":"resolved: selected and root"}
+
+ Test Files  1 passed (1)
+      Tests  1 passed (1)
+   Start at  19:34:41
+   Duration  1.77s (transform 286ms, setup 118ms, import 330ms, tests 759ms, environment 404ms)
+

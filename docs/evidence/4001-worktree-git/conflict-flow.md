@@ -11,3 +11,15 @@ Standalone edit/save is deferred: `plugin-api-files.ts` on this source throws fo
 Command: `vitest run --project renderer src/renderer/features/agents/review/conflict-flow.evidence.test.tsx --maxWorkers=1` — 1 passed. Raw result: `conflict-standalone.txt`.
 
 A separate exploration of the ordinary unstage checkbox exposed an inherited local Git-status issue: leading spaces are trimmed before porcelain parsing, so a first unstaged path `conflict.txt` appears as `onflict.txt`. The proof uses explicit-file staging via the standard adapter and does not claim the checkbox unstage/edit/restage route works around this defect. No production fix is included on the evidence branch.
+
+## Combined remote editor save
+
+Combined production source: `fa7c5d3e449f08692a28960cfe81268619cd5fda` (local merge of standalone evidence parent `f52bdc9ff17ae075d9da6dd8a91d48b3110b9756` containing #4026 source `006785739`, with #4023 `f83eb7fcd3abb9eb3aa89db33ec09c062c7b645f`). Follow-up fixture/helper changes contain no production source changes.
+
+The combined fixture places the selected registered worktree in the normal `.clubhouse/agents/selected` folder below the registered project, then mounts actual `FileViewer` with the selected remote agent in the stores. Its editor input control is a lightweight Monaco substitute that invokes the actual FileViewer save callback. That callback uses actual `useFilesScope` / `remoteFiles`, emitting read/stat/write requests with the selected fixture host/project/root/agent. The modeled preload receiver validates that target and invokes actual `projectFileOperation`, actual path sandbox, actual file-service and native filesystem. The resolved text is saved successfully; there is no direct fixture write for resolution in this combined case.
+
+Actual `createGitOps.stage` then stages only that selected file. The mounted ChangesReview commit button makes a real merge commit through the actual Git service. Assertions verify resolved stage-0 index contents, no unmerged index entries, a clean selected worktree, exactly the original selected and main commits as parents, and unchanged root same-named content, root index, root HEAD and dirty sentinel. A commit attempted before resolution returns the actual unmerged-index error in ChangesReview.
+
+Command: `vitest run --project renderer src/renderer/features/agents/review/conflict-flow.combined.evidence.test.tsx --maxWorkers=1` — 1 passed. `conflict-combined.txt` contains the actual operation sequence, selected host/agent/root requests, merge-parent hashes and root HEAD from that run.
+
+Modeled boundaries are preload transport, pairing/route authorization, and the Monaco input control. Actual mounted FileViewer save handling, remote-files adapter, host file operation/sandbox, selected Git target resolver, native temporary filesystem/Git and ChangesReview commit control are exercised. This is not paired desktop/phone acceptance, a Monaco keyboard-shortcut test or a real network session. Rich diff rendering and PR/history reads are stubbed. There is no configured Git remote, push, external browser, provider or PR creation. Hosted PR heads remain unchanged.

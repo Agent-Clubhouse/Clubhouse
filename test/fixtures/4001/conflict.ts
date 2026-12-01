@@ -1,14 +1,15 @@
 import { execFileSync } from 'node:child_process';
-import { mkdtemp, realpath, writeFile, readFile, rm } from 'node:fs/promises';
+import { mkdtemp, realpath, writeFile, readFile, rm, appendFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
 /** Local only: no remote, provider, external browser, push or user repository. */
-export async function conflictFixture() {
+export async function conflictFixture(inside = false) {
   const temp = await realpath(await mkdtemp(join(tmpdir(), 'annex-conflict-')));
-  const root = join(temp, 'root'), selected = join(temp, 'selected');
+  const root = join(temp, 'root'), selected = inside ? join(root, '.clubhouse', 'agents', 'selected') : join(temp, 'selected');
   const git = (cwd: string, ...args: string[]) => execFileSync('git', args, { cwd, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] }).trim();
   git(temp, 'init', '-b', 'main', root);
+  if (inside) await appendFile(join(root, '.git', 'info', 'exclude'), '\n.clubhouse/\n');
   git(root, 'config', 'user.name', 'Conflict Fixture');
   git(root, 'config', 'user.email', 'fixture@example.invalid');
   git(root, 'config', 'commit.gpgsign', 'false');
