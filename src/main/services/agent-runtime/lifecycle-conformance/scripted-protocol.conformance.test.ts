@@ -3,7 +3,7 @@ import type { ChatEvent } from '../../../../shared/chat';
 
 vi.mock('../chat-transcript', () => ({ appendChatEvent: vi.fn(async () => undefined), readChatTranscript: vi.fn(async () => []) }));
 vi.mock('../../log-service', () => ({ appLog: vi.fn() }));
-vi.mock('../../../util/ipc-broadcast', () => ({ broadcastToAllWindows: vi.fn() }));
+vi.mock('../../../util/ipc-broadcast', () => ({ onWindowBroadcast: () => () => {}, broadcastToAllWindows: vi.fn() }));
 
 import { ChatAgentRuntime } from '../chat-runtime';
 import { describeChatLifecycleConformance, settle } from './conformance-suite';

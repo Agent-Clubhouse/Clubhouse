@@ -433,7 +433,7 @@ export function ProjectTree(props: ProjectTreeProps) {
       onToggleFold={onToggleFold}
       onCloseFold={onCloseFold}
       onToggleSleepingPinned={onToggleSleepingPinned}
-      onNewAgent={remoteOf(project.id) ? undefined : props.onNewAgent}
+      onNewAgent={props.onNewAgent}
       draggable={!!props.onReorder && !remoteOf(project.id)}
       onSelectAgent={props.onSelectAgent}
       onOpenTerminal={props.terminalProjectIds?.has(project.id) ? props.onOpenTerminal : undefined}

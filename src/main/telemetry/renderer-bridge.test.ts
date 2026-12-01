@@ -9,7 +9,7 @@ vi.mock('electron', () => ({
   },
 }));
 const broadcast = vi.hoisted(() => vi.fn());
-vi.mock('../util/ipc-broadcast', () => ({ broadcastToAllWindows: broadcast }));
+vi.mock('../util/ipc-broadcast', () => ({ onWindowBroadcast: () => () => {}, broadcastToAllWindows: broadcast }));
 const logSettings = vi.hoisted(() => ({ getSettings: vi.fn() }));
 vi.mock('../services/log-settings', () => logSettings);
 

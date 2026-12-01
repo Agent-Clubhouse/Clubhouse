@@ -8,7 +8,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 const getAppMetrics = vi.hoisted(() => vi.fn(() => [] as unknown[]));
 vi.mock('electron', () => ({ app: { getAppMetrics }, powerMonitor: { on: vi.fn() } }));
 const broadcast = vi.hoisted(() => vi.fn());
-vi.mock('../util/ipc-broadcast', () => ({ broadcastToAllWindows: broadcast }));
+vi.mock('../util/ipc-broadcast', () => ({ onWindowBroadcast: () => () => {}, broadcastToAllWindows: broadcast }));
 
 import {
   _setExportWithoutLocalForTests,
