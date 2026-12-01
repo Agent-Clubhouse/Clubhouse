@@ -240,8 +240,9 @@ interface CacheEntry {
   /** Bumped on every mutation so a flush can tell whether it covered the latest state. */
   revision: number;
   flushTimer: ReturnType<typeof setTimeout> | null;
-  pendingFlush: Promise<void> | null;
+  pendingFlush: { promise: Promise<void>; creation: boolean } | null;
   flushFailures: number;
+  flushBarriers: number;
   /** Filesystem identity of the project directory (see projectIdentity). */
   identity?: string;
 }
@@ -1046,26 +1047,53 @@ function closeConfigWatch(projectPath: string, watched: ConfigWatch): void {
  * state. A mutation that lands while a write is in flight keeps the entry dirty,
  * so the loop writes again instead of returning after the older write.
  */
-async function flushEntry(projectPath: string, entry: CacheEntry): Promise<void> {
+export type AgentConfigFlushFailureKind = 'io' | 'policy' | 'creation';
+
+export interface AgentConfigFlushFailure {
+  projectPath: string;
+  kind: AgentConfigFlushFailureKind;
+  error: unknown;
+  /** Failed entry-drain attempts; successful writes do not reset the barrier's retry budget. */
+  attempts: number;
+}
+
+export class AgentConfigFlushError extends AggregateError {
+  constructor(readonly failures: AgentConfigFlushFailure[]) {
+    super(failures.map(({ error }) => error), `Agent config flush failed for ${failures.length} project(s): ${failures.map(({ kind }) => kind).join(', ')}`);
+    this.name = 'AgentConfigFlushError';
+  }
+}
+
+function flushFailureKind(error: unknown, creation: boolean): AgentConfigFlushFailureKind {
+  if (creation) return 'creation';
+  return FLUSH_RETRY_CODES.has((error as NodeJS.ErrnoException | undefined)?.code ?? '') ? 'io' : 'policy';
+}
+
+async function flushEntry(
+  projectPath: string, entry: CacheEntry,
+  onFailure?: (kind: AgentConfigFlushFailureKind) => void,
+): Promise<void> {
   if (entry.flushTimer) {
     clearTimeout(entry.flushTimer);
     entry.flushTimer = null;
   }
   while (entry.pendingFlush || entry.dirty) {
-    if (entry.pendingFlush) {
-      const waitStart = Date.now();
-      try {
-        await entry.pendingFlush;
-      } finally {
-        persist.barrierWait('agents', Date.now() - waitStart);
-      }
-      continue;
+    const pending = entry.pendingFlush;
+    const attempt = pending ?? startFlush(projectPath, entry);
+    const waitStart = pending ? Date.now() : undefined;
+    try {
+      await attempt.promise;
+    } catch (error) {
+      // Classify the attempt being joined, not the barrier caller's authority.
+      onFailure?.(flushFailureKind(error, attempt.creation));
+      throw error;
+    } finally {
+      if (waitStart !== undefined) persist.barrierWait('agents', Date.now() - waitStart);
     }
-    await startFlush(projectPath, entry);
   }
 }
 
-function startFlush(projectPath: string, entry: CacheEntry): Promise<void> {
+function startFlush(projectPath: string, entry: CacheEntry): NonNullable<CacheEntry['pendingFlush']> {
   const creationScope = currentCreationGit();
   const flushPromise = (async () => {
     // Share a queued flush with other mutations/barriers in this event-loop turn.
@@ -1137,16 +1165,18 @@ function startFlush(projectPath: string, entry: CacheEntry): Promise<void> {
       throw err;
     })
     .finally(() => {
-      if (entry.pendingFlush === flushPromise) {
+      if (entry.pendingFlush?.promise === flushPromise) {
         entry.pendingFlush = null;
       }
     });
 
-  entry.pendingFlush = flushPromise;
-  return flushPromise;
+  const attempt = { promise: flushPromise, creation: !!creationScope };
+  entry.pendingFlush = attempt;
+  return attempt;
 }
 
 function scheduleFlush(projectPath: string, entry: CacheEntry, delay = FLUSH_DELAY_MS): void {
+  if (entry.flushBarriers > 0) return;
   if (entry.flushTimer) {
     clearTimeout(entry.flushTimer);
   }
@@ -1184,6 +1214,7 @@ async function readAgents(projectPath: string): Promise<DurableAgentConfig[]> {
       flushTimer: null,
       pendingFlush: null,
       flushFailures: 0,
+      flushBarriers: 0,
       identity,
     };
     configCache.set(projectPath, entry);
@@ -1224,6 +1255,7 @@ async function writeAgents(projectPath: string, agents: DurableAgentConfig[], de
       flushTimer: null,
       pendingFlush: null,
       flushFailures: 0,
+      flushBarriers: 0,
     };
     configCache.set(projectPath, entry);
   } else {
@@ -1310,9 +1342,64 @@ export async function flushAllAgentConfigs(): Promise<void> {
       meta: { projects: dirtyEntries.map(([p, e]) => ({ path: p, agentCount: e.agents.length })) },
     });
   }
-  do {
-    await Promise.all([...configCache.entries()].map(([projectPath, entry]) => flushEntry(projectPath, entry)));
-  } while ([...configCache.values()].some((entry) => entry.dirty || entry.pendingFlush));
+  const failures = new Map<CacheEntry, AgentConfigFlushFailure>();
+  const retries = new Map<CacheEntry, number>();
+  const held = new Map<CacheEntry, string>();
+  const drain = async (projectPath: string, entry: CacheEntry): Promise<AgentConfigFlushFailure | undefined> => {
+    for (;;) {
+      const observed: { kind: AgentConfigFlushFailureKind } = { kind: 'policy' };
+      try {
+        await flushEntry(projectPath, entry, (failedKind) => { observed.kind = failedKind; });
+        return;
+      } catch (error) {
+        let kind = observed.kind;
+        const used = retries.get(entry) ?? 0;
+        if (kind !== 'creation' && configCache.get(projectPath) !== entry) kind = 'policy';
+        // Use the same retry bound as the capped backoff, but never wait for a
+        // background timer while shutdown owns the drain. Refusals do not retry.
+        if (kind === 'io' && used < FLUSH_RETRY_DELAYS_MS.length) {
+          retries.set(entry, used + 1);
+          continue;
+        }
+        return { projectPath, kind, error, attempts: used + 1 };
+      }
+    }
+  };
+  try {
+    for (;;) {
+      const batch = [...configCache.entries()].filter(([, entry]) =>
+        !failures.has(entry) && (entry.dirty || entry.pendingFlush));
+      if (batch.length === 0) break;
+      for (const [projectPath, entry] of batch) {
+        if (!held.has(entry)) { held.set(entry, projectPath); entry.flushBarriers++; }
+      }
+      // A refusal in one project must not cut short another project's flush.
+      const results = await Promise.allSettled(batch.map(([projectPath, entry]) => drain(projectPath, entry)));
+      results.forEach((result, index) => {
+        const [projectPath, entry] = batch[index];
+        const failure = result.status === 'fulfilled' ? result.value
+          : { projectPath, kind: 'policy' as const, error: result.reason, attempts: (retries.get(entry) ?? 0) + 1 };
+        if (failure) failures.set(entry, failure);
+      });
+    }
+    if (failures.size > 0) {
+      const failed = [...failures.values()];
+      appLog('core:agent-config', 'error', 'Agent config shutdown flush incomplete', {
+        meta: { failures: failed.map(({ kind, attempts }) => ({ kind, attempts })) },
+      });
+      throw new AgentConfigFlushError(failed);
+    }
+  } finally {
+    for (const [entry, projectPath] of held) {
+      entry.flushBarriers--;
+      // A caller may recover from the barrier error without exiting. Resume
+      // ordinary I/O backoff only after EVERY project has finished its drain.
+      if (entry.flushBarriers === 0 && entry.dirty && !entry.pendingFlush
+        && configCache.get(projectPath) === entry && failures.get(entry)?.kind === 'io') {
+        scheduleFlush(projectPath, entry, FLUSH_RETRY_DELAYS_MS[entry.flushFailures]);
+      }
+    }
+  }
 }
 
 /** Drop one project's cache entry and its pending flush timer. Its watcher stays open. */

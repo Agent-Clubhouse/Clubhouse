@@ -556,6 +556,166 @@ describe('authoritative attachment registration (#3715), direct pinned HTTPS onl
     } finally { vi.useRealTimers(); }
   });
 
+  it.each(['io', 'policy', 'creation', 'exhausted'] as const)(
+    'shutdown drains a joined pending %s flush with its own bounded retry policy',
+    async (kind) => {
+      const actual = await vi.importActual<typeof import('fs/promises')>('fs/promises');
+      const original = await actual.readFile(primary);
+      const failure = Object.assign(new Error('Fixture held flush refusal'), { code: kind === 'policy' ? 'POLICY_REFUSED' : 'EIO' });
+      let entered!: () => void;
+      let release!: () => void;
+      const held = new Promise<void>((resolve) => { release = resolve; });
+      const started = new Promise<void>((resolve) => { entered = resolve; });
+      let attempts = 0;
+      vi.spyOn(fsp, 'rename').mockImplementation(async (from, to) => {
+        if (to === primary) {
+          attempts++;
+          if (attempts === 1) { entered(); await held; throw failure; }
+          if (kind === 'exhausted') throw failure;
+        }
+        await actual.rename(from, to);
+      });
+      vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+      let pending: Promise<void> | undefined;
+      let shutdown: Promise<void> | undefined;
+      try {
+        await agentConfig.updateDurable(project.path, agent.id, { name: 'joined by shutdown' });
+        pending = kind === 'creation' ? agentConfig.withDurableCreationGit({
+          assertCurrent: async () => {}, assertConsent: () => {}, assertFilesystem: () => {},
+          operation: { importId: 'fixture-import', requestId: 'fixture-request', key: 'fixture-creation', state: 'completed' },
+          run: async () => '', preserveOnFailure: true,
+        }, () => agentConfig.flushAgentConfig(project.path)) : agentConfig.flushAgentConfig(project.path);
+        void pending.catch(() => {});
+        await started;
+        shutdown = agentConfig.flushAllAgentConfigs();
+        void shutdown.catch(() => {});
+        release();
+        await expect(pending).rejects.toBe(failure);
+        if (kind === 'io') {
+          // No fake time advances: the shutdown drain must not wait for backoff.
+          await shutdown;
+          expect(attempts).toBe(2);
+          expect(JSON.parse(await actual.readFile(primary, 'utf8'))).toEqual(
+            JSON.parse(original.toString('utf8')).map((record: DurableAgentConfig) => ({ ...record, name: 'joined by shutdown' })),
+          );
+        } else {
+          const expectedKind = kind === 'exhausted' ? 'io' : kind;
+          await expect(shutdown).rejects.toMatchObject({
+            name: 'AgentConfigFlushError', errors: [failure],
+            failures: [{ projectPath: project.path, kind: expectedKind, error: failure, attempts: kind === 'exhausted' ? 5 : 1 }],
+          });
+          expect(attempts).toBe(kind === 'exhausted' ? 5 : 1);
+          expect(await actual.readFile(primary)).toEqual(original);
+        }
+      } finally {
+        release();
+        await Promise.allSettled([pending, shutdown]);
+        vi.useRealTimers();
+      }
+    },
+  );
+
+  it('shutdown waits for a second dirty project before surfacing the first project refusal', async () => {
+    const actual = await vi.importActual<typeof import('fs/promises')>('fs/promises');
+    const otherRoot = path.join(fixture.root, 'other-shutdown-project');
+    const otherPrimary = path.join(otherRoot, '.clubhouse', 'agents.json');
+    const otherAgent = { ...agent, id: 'durable_other_shutdown' };
+    await actual.mkdir(path.dirname(otherPrimary), { recursive: true });
+    await actual.writeFile(otherPrimary, JSON.stringify([otherAgent]));
+    await agentConfig.initializeDurableProject(otherRoot);
+    await agentConfig.flushAgentConfig(otherRoot);
+    const failure = Object.assign(new Error('Fixture policy refusal'), { code: 'POLICY_REFUSED' });
+    let releaseFirst!: () => void, releaseSecond!: () => void;
+    let enterFirst!: () => void, enterSecond!: () => void;
+    const firstHeld = new Promise<void>((resolve) => { releaseFirst = resolve; });
+    const secondHeld = new Promise<void>((resolve) => { releaseSecond = resolve; });
+    const firstEntered = new Promise<void>((resolve) => { enterFirst = resolve; });
+    const secondEntered = new Promise<void>((resolve) => { enterSecond = resolve; });
+    vi.spyOn(fsp, 'rename').mockImplementation(async (from, to) => {
+      if (to === primary) { enterFirst(); await firstHeld; throw failure; }
+      if (to === otherPrimary) { enterSecond(); await secondHeld; }
+      await actual.rename(from, to);
+    });
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    let pending: Promise<void> | undefined, shutdown: Promise<void> | undefined;
+    try {
+      await agentConfig.updateDurable(project.path, agent.id, { name: 'refused first' });
+      await agentConfig.updateDurable(otherRoot, otherAgent.id, { name: 'persisted second' });
+      pending = agentConfig.flushAgentConfig(project.path);
+      void pending.catch(() => {});
+      await firstEntered;
+      shutdown = agentConfig.flushAllAgentConfigs();
+      let settled = false;
+      void shutdown.then(() => { settled = true; }, () => { settled = true; });
+      await secondEntered;
+      releaseFirst();
+      await expect(pending).rejects.toBe(failure);
+      await new Promise<void>((resolve) => setImmediate(resolve));
+      expect(settled).toBe(false);
+      releaseSecond();
+      await expect(shutdown).rejects.toMatchObject({
+        name: 'AgentConfigFlushError', errors: [failure],
+        failures: [expect.objectContaining({ projectPath: project.path, kind: 'policy', attempts: 1 })],
+      });
+      expect(JSON.parse(await actual.readFile(otherPrimary, 'utf8'))).toEqual([{ ...otherAgent, name: 'persisted second' }]);
+    } finally {
+      releaseFirst(); releaseSecond();
+      await Promise.allSettled([pending, shutdown]);
+      vi.useRealTimers();
+    }
+  });
+
+  it('shutdown aggregates distinct creation and policy refusals after draining both projects', async () => {
+    const actual = await vi.importActual<typeof import('fs/promises')>('fs/promises');
+    const otherRoot = path.join(fixture.root, 'other-shutdown-project');
+    const otherPrimary = path.join(otherRoot, '.clubhouse', 'agents.json');
+    const otherAgent = { ...agent, id: 'durable_other_shutdown' };
+    await actual.mkdir(path.dirname(otherPrimary), { recursive: true });
+    await actual.writeFile(otherPrimary, JSON.stringify([otherAgent]));
+    await agentConfig.initializeDurableProject(otherRoot);
+    await agentConfig.flushAgentConfig(otherRoot);
+    const creationFailure = Object.assign(new Error('Fixture creation refusal'), { code: 'EIO' });
+    const policyFailure = Object.assign(new Error('Fixture policy refusal'), { code: 'POLICY_REFUSED' });
+    let entered!: () => void, release!: () => void;
+    const held = new Promise<void>((resolve) => { release = resolve; });
+    const started = new Promise<void>((resolve) => { entered = resolve; });
+    const attempts = { first: 0, second: 0 };
+    vi.spyOn(fsp, 'rename').mockImplementation(async (from, to) => {
+      if (to === primary) { attempts.first++; entered(); await held; throw creationFailure; }
+      if (to === otherPrimary) { attempts.second++; throw policyFailure; }
+      await actual.rename(from, to);
+    });
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    let pending: Promise<void> | undefined, shutdown: Promise<void> | undefined;
+    try {
+      await agentConfig.updateDurable(project.path, agent.id, { name: 'creation must not replay' });
+      await agentConfig.updateDurable(otherRoot, otherAgent.id, { name: 'policy must not replay' });
+      pending = agentConfig.withDurableCreationGit({
+        assertCurrent: async () => {}, assertConsent: () => {}, assertFilesystem: () => {},
+        operation: { importId: 'fixture-import', requestId: 'fixture-request', key: 'fixture-creation', state: 'completed' },
+        run: async () => '', preserveOnFailure: true,
+      }, () => agentConfig.flushAgentConfig(project.path));
+      void pending.catch(() => {});
+      await started;
+      shutdown = agentConfig.flushAllAgentConfigs();
+      void shutdown.catch(() => {});
+      release();
+      await expect(pending).rejects.toBe(creationFailure);
+      await expect(shutdown).rejects.toMatchObject({
+        name: 'AgentConfigFlushError', errors: [creationFailure, policyFailure],
+        failures: [
+          expect.objectContaining({ projectPath: project.path, kind: 'creation', error: creationFailure, attempts: 1 }),
+          expect.objectContaining({ projectPath: otherRoot, kind: 'policy', error: policyFailure, attempts: 1 }),
+        ],
+      });
+      expect(attempts).toEqual({ first: 1, second: 1 });
+    } finally {
+      release();
+      await Promise.allSettled([pending, shutdown]);
+      vi.useRealTimers();
+    }
+  });
+
   it.each(['body', 'staging'] as const)('keeps its registration through a benign atomic rewrite during %s', async (phase) => {
     let entered = false;
     let release = () => {};
