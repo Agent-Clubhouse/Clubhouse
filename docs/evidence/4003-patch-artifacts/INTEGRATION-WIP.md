@@ -141,3 +141,33 @@ POSIX cases are conditional on platform and establish no Windows ACL guarantee.
 The platform policy is not relaxed to obtain fixture passes. OS metadata limits,
 actual lifecycle hooks, genuine A human review, transport/receipt/GET/Save wiring,
 device proof and capability advertisement remain outstanding.
+
+## Native protocol/adapters in isolation
+
+After composing main 0d9acc88f, `delete-patch-removal.ts` models the opt-in
+original-target removal protocol without native effects. `delete-patch-native-effects.ts`
+supplies the adapter: the synchronous original fence is inside the telemetry
+callback immediately before child-process dispatch, and after the awaited
+review immediately before fallback rm. The opt-in Git environment drops inherited
+repository/index/config/credential/executable overrides and disables hooks,
+credentials, lazy fetch and network protocols. Neither adapter has been wired
+into `agent-config.ts` yet. Adapter fixtures mock every child/filesystem effect;
+protocol fixtures use only an inert presence flag and call log.
+
+Protocol results distinguish observed removal, already absent, refusal before
+dispatch and partial/unknown state after dispatch. An OK native reply with a
+still-present path is partial. Authority loss after dispatch never grants an
+observed transition; absence after a Git error can be observed without another
+removal. An unchanged Git failure may use the independently fenced fallback;
+drift/refusal stops that next effect. Missing or repeated adapter fences also
+stop fallback. No-context local calls have no hook, while an unreviewed/replaced
+target in the opt-in scope refuses rather than falling back to legacy behavior.
+
+Actual native integration still awaits decisions on the three post-removal
+membership sites: the read after root removal, the read before helper disposal's
+live-row mutations (including the wrong-parent branch), and the cross-project
+helper release read. Each needs the original observed receipt and original
+authority at its final cache/membership boundary. Cross-project cleanup must be
+bound to the intended membership target. Branch disposition also remains pending:
+keeping/reporting the branch in the opt-in flow avoids touching the unfenced
+legacy branch-deletion awaits; no-options branch behavior must stay unchanged.
