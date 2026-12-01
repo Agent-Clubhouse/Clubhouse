@@ -3,6 +3,10 @@ import * as fs from 'fs';
 import * as os from 'os';
 import * as path from 'path';
 const state = vi.hoisted(() => ({ directory: '', safeMode: false, preview: false }));
+vi.mock('fs', async (original) => {
+  const actual = await original<typeof import('fs')>();
+  return { ...actual, readFileSync: vi.fn(actual.readFileSync) };
+});
 vi.mock('electron', () => ({ app: { getPath: () => state.directory, isPackaged: false } }));
 vi.mock('./preview-eligible', () => ({ isPreviewEligible: () => state.preview }));
 vi.mock('../telemetry/settings', () => ({ getTelemetrySettings: () => ({ destinations: [], consentVersion: 0 }) }));
@@ -227,7 +231,7 @@ describe('remote settings follow-ups (#4059)', () => {
     fs.writeFileSync(secret, 'opaque encrypted recipient');
     readRemoteAppSettings(); // Warm the ordinary effective-value caches, as on a running host.
     const primary = vi.spyOn(settingsStore, 'peekStoredSettingsSync');
-    const read = vi.spyOn(fs, 'readFileSync');
+    const read = vi.mocked(fs.readFileSync).mockClear();
     readRemoteAppSettings();
     expect(primary.mock.calls.map(([name]) => name).sort()).toEqual(['annex-settings.json', 'experimental-settings.json', 'telemetry-settings.json']);
     expect(read.mock.calls.filter(([name]) => String(name) === secret)).toHaveLength(1);
