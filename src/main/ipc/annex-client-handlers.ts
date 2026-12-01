@@ -377,6 +377,11 @@ export function registerAnnexClientHandlers(): void {
   ));
 
   // Git proxy: execute git operation on satellite
+  ipcMain.handle(IPC.ANNEX_CLIENT.OPERATION_RECEIPT, withValidatedArgs(
+    [stringArg(), stringArg()],
+    (_event, satelliteId, id) => annexClient.requestOperationReceipt(satelliteId, id),
+  ));
+
   ipcMain.handle(IPC.ANNEX_CLIENT.GIT_OPERATION, withValidatedArgs(
     [stringArg(), stringArg(), objectArg()],
     async (_event, satelliteId, projectId, params) => {

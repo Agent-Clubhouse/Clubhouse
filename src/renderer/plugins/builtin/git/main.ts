@@ -1,3 +1,4 @@
+import { useOperationReceipt } from '../../../utils/use-operation-receipt';
 import React, { useEffect, useState, useCallback, useRef, useMemo, useSyncExternalStore } from 'react';
 import type { PluginContext, PluginAPI, PluginModule } from '../../../../shared/plugin-types';
 import type { GitInfo, GitLogEntry, GitStatusFile } from '../../../../shared/types';
@@ -92,19 +93,6 @@ export function SidebarPanel({ api }: { api: PluginAPI }) {
 function ScopedSidebarPanel({ api, targetKey }: { api: PluginAPI; targetKey: string }) {
   const gitState = gitStateFor(targetKey);
   const { gitInfo, commitLog, commitMessage, expandedSections } = useGitState(gitState);
-  const [operationError, setOperationError] = useState<string | null>(null);
-  const perform = useCallback(async (operation: Promise<any>) => {
-    setOperationError(null);
-    try {
-      const result = await operation;
-      if (result?.ok === false) setOperationError(result.message || 'Git operation failed.');
-      return result;
-    } catch (err) {
-      const message = err instanceof Error ? err.message : 'Git outcome unavailable.';
-      setOperationError(message);
-      return { ok: false, message };
-    }
-  }, []);
   const projectId = api.context.projectId;
   // New chrome: the repository follows the sidebar selection (agent worktree or project root).
   const scope = useGitScope(projectId);
@@ -160,47 +148,21 @@ function ScopedSidebarPanel({ api, targetKey }: { api: PluginAPI; targetKey: str
     return () => { if (refreshAction === refresh) refreshAction = null; };
   }, [fetchGitInfo, fetchLog]);
 
-  // File actions
-  const handleStage = useCallback(async (filePath: string) => {
-    await perform(git.stage(filePath));
-    fetchGitInfo();
-  }, [git, perform, fetchGitInfo]);
+  const receipt = useOperationReceipt(targetKey);
 
-  const handleUnstage = useCallback(async (filePath: string) => {
-    await perform(git.unstage(filePath));
-    fetchGitInfo();
-  }, [git, perform, fetchGitInfo]);
-
-  const handleStageAll = useCallback(async () => {
-    await perform(git.stageAll());
-    fetchGitInfo();
-  }, [git, perform, fetchGitInfo]);
-
-  const handleUnstageAll = useCallback(async () => {
-    await perform(git.unstageAll());
-    fetchGitInfo();
-  }, [git, perform, fetchGitInfo]);
-
-  const handleCommit = useCallback(async () => {
+  // Every mutation uses the same uncertain-outcome gate. Checks only read the original receipt.
+  const handleStage = (filePath: string) => receipt.run(() => git.stage(filePath), fetchGitInfo);
+  const handleUnstage = (filePath: string) => receipt.run(() => git.unstage(filePath), fetchGitInfo);
+  const handleStageAll = () => receipt.run(() => git.stageAll(), fetchGitInfo);
+  const handleUnstageAll = () => receipt.run(() => git.unstageAll(), fetchGitInfo);
+  const handleCommit = () => {
     if (!commitMessage.trim()) return;
-    const result = await perform(git.commit(commitMessage));
-    if (result.ok) {
-      gitState.setCommitMessage('');
-      fetchGitInfo();
-      fetchLog();
-    }
-  }, [git, perform, commitMessage, fetchGitInfo, fetchLog]);
-
-  const handlePush = useCallback(async () => {
-    await perform(git.push());
-    fetchGitInfo();
-  }, [git, perform, fetchGitInfo]);
-
-  const handlePull = useCallback(async () => {
-    await perform(git.pull());
-    fetchGitInfo();
-    fetchLog();
-  }, [git, perform, fetchGitInfo, fetchLog]);
+    return receipt.run(() => git.commit(commitMessage), (result) => {
+      if (result.ok) { gitState.setCommitMessage(''); fetchGitInfo(); fetchLog(); }
+    });
+  };
+  const handlePush = () => receipt.run(() => git.push(), fetchGitInfo);
+  const handlePull = () => receipt.run(() => git.pull(), () => { fetchGitInfo(); fetchLog(); });
 
   const handleSelectFile = useCallback((filePath: string) => {
     gitState.setSelectedCommit(null);
@@ -218,24 +180,12 @@ function ScopedSidebarPanel({ api, targetKey }: { api: PluginAPI; targetKey: str
     }
   }, [git]);
 
-  const handleCheckout = useCallback(async (branch: string) => {
-    await perform(git.checkout(branch));
-    fetchGitInfo();
-    fetchLog();
-  }, [git, perform, fetchGitInfo, fetchLog]);
-
-  const handleStash = useCallback(async () => {
-    await perform(git.stash());
-    fetchGitInfo();
-  }, [git, perform, fetchGitInfo]);
-
-  const handleStashPop = useCallback(async () => {
-    await perform(git.stashPop());
-    fetchGitInfo();
-  }, [git, perform, fetchGitInfo]);
+  const handleCheckout = (branch: string) => receipt.run(() => git.checkout(branch), () => { fetchGitInfo(); fetchLog(); });
+  const handleStash = () => receipt.run(() => git.stash(), fetchGitInfo);
+  const handleStashPop = () => receipt.run(() => git.stashPop(), fetchGitInfo);
 
   if (!gitInfo) {
-    return h('div', { className: 'flex items-center justify-center h-full text-ctp-subtext0 text-xs' }, operationError || 'Loading git status...');
+    return h('div', { className: 'flex items-center justify-center h-full text-ctp-subtext0 text-xs' }, receipt.message || 'Loading git status...');
   }
 
   if (!gitInfo.hasGit) {
@@ -247,7 +197,11 @@ function ScopedSidebarPanel({ api, targetKey }: { api: PluginAPI; targetKey: str
   const untracked = gitInfo.status.filter((f) => f.status === '??' || f.status === '?');
 
   return h('div', { className: 'flex flex-col h-full bg-ctp-mantle overflow-y-auto', 'data-testid': 'git-sidebar-panel' },
-    operationError && h('p', { role: 'alert', className: 'px-3 py-2 text-xs text-ctp-error' }, operationError),
+    receipt.message && h('div', { role: 'status', className: 'px-3 py-2 text-xs text-ctp-warning', 'data-testid': 'git-operation-outcome' },
+      receipt.message,
+      receipt.pending && h('button', { className: 'ml-2 underline', disabled: receipt.busy, onClick: receipt.check }, 'Check outcome'),
+    ),
+    h('fieldset', { disabled: receipt.blocked, className: 'contents border-0 p-0 m-0 min-w-0' },
     // Branch header
     h('div', { className: 'px-3 py-2 border-b border-surface-0 flex items-center gap-2' },
       h('span', { className: 'text-xs font-medium text-ctp-text truncate' }, gitInfo.branch),
@@ -339,6 +293,7 @@ function ScopedSidebarPanel({ api, targetKey }: { api: PluginAPI; targetKey: str
           ),
         ),
       ),
+    ),
     ),
   );
 }

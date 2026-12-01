@@ -1,3 +1,5 @@
+import { OPERATION_REFUSAL_HEADER } from '../../shared/operation-receipt';
+import { AnnexOperationClient } from './annex-operation-client';
 import { APPROVAL_FEATURES, APPROVAL_FEATURES_HEADER } from '../../shared/approval-features';
 import { isAgentRuntimeInfo, isRuntimeSwitchResult, type AgentRuntimeInfo, type AgentRuntimeSwitchResult, type RuntimeMode } from '../../shared/agent-runtime-switch';
 import { flushPeerObservations } from './annex-peer-store';
@@ -3482,6 +3484,34 @@ async function postMobileCommand(fingerprint: string, command: Record<string, un
 // Git remote proxy (REST)
 // ---------------------------------------------------------------------------
 
+// This wrapper owns only the final Git/delete POST. Target serialization stays with its caller.
+const operationClient = new AnnexOperationClient({
+  trust: controllerReadTrust,
+  request: async (host, method, path, body) => {
+    const deadline = new AbortController();
+    const timer = setTimeout(() => deadline.abort(), 10_000);
+    try {
+      const response = await requestSatelliteRaw(host, { method, path, timeoutMs: 10_000, signal: deadline.signal, maxResponseBytes: 128 * 1024,
+        ...(body && { body: JSON.stringify(body), headers: { 'content-type': 'application/json' } }) });
+      let parsed: unknown;
+      try { parsed = JSON.parse(response.body.toString('utf8')); }
+      catch { throw new Error('Incomplete operation response'); /* telemetry-exempt: receipt client reports not-sent/unknown at the dispatch boundary. */ }
+      let refusalProof: unknown;
+      const proof = response.headers?.[OPERATION_REFUSAL_HEADER];
+      if (typeof proof === 'string' && proof.length < 1024) {
+        try { refusalProof = JSON.parse(proof); }
+        catch { /* telemetry-exempt: unproven post-dispatch refusals remain unknown. */ }
+      }
+      return { status: response.status, body: parsed, refusalProof };
+    } finally { clearTimeout(timer); }
+  },
+});
+
+/** Read-only, original-host lookup; the main-owned handle supplies epoch and intent. */
+export function requestOperationReceipt(fingerprint: string, id: string): Promise<unknown> {
+  return operationClient.lookup(fingerprint, id);
+}
+
 export interface GitOperationParams {
   operation: string;
   agentId?: string;
@@ -3530,7 +3560,7 @@ export async function requestGitOperation(
     const q = qs.toString();
     return satelliteHttpsRequest(fingerprint, 'GET', `/api/v1/projects/${encodedProjectId}/git/${operation}${q ? `?${q}` : ''}`);
   }
-  return satelliteHttpsRequest(fingerprint, 'POST', `/api/v1/projects/${encodedProjectId}/git/${operation}`, {
+  return operationClient.send(fingerprint, `/api/v1/projects/${encodedProjectId}/git/${operation}`, {
     path: params.path,
     message: params.message,
     branch: params.branch,
@@ -3619,7 +3649,7 @@ export async function requestDeleteDurable(
   helpers?: 'dispose' | 'keep',
 ): Promise<unknown> {
   // The helper choice (#3199): the satellite asks for one when the agent has helpers.
-  return satelliteHttpsRequest(fingerprint, 'POST',
+  return operationClient.send(fingerprint,
     `/api/v1/projects/${encodeURIComponent(projectId)}/agents/${encodeURIComponent(agentId)}/delete`, { mode, ...(helpers && { helpers }) });
 }
 
