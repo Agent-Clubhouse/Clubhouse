@@ -17,7 +17,7 @@ export async function captureAgentInstructionsTarget(projectPath: string, agentI
   if (!registry.readable || matches.length !== 1) return fail();
   const project = matches[0], primary = await peekDurableConfigsChecked(project.path, { strict: true });
   const rows = primary.agents.filter(agent => agent.id === agentId);
-  if (!primary.readable || rows.length !== 1 || !rows[0].createdAt || rows[0].disposedAt || rows[0].creation || rows[0].managed) return fail();
+  if (!primary.readable || rows.length !== 1 || !rows[0].createdAt || rows[0].disposedAt || rows[0].creation !== undefined || rows[0].managed !== undefined) return fail();
   const agent = structuredClone(rows[0]), root = agent.worktreePath || project.path;
   if (requestedRoot !== undefined && path.resolve(requestedRoot) !== path.resolve(root)) return fail();
   const anchor = fs.realpathSync(root), rootStat = fs.lstatSync(anchor, { bigint: true });

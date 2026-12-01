@@ -78,3 +78,9 @@ it('preserves local explicit creation on the selected provider without touching 
   expect(await fsp.readFile(path.join(worktree, 'AGENTS.md'), 'utf8')).toBe('New Codex file');
   expect(await fsp.readFile(path.join(worktree, 'CLAUDE.md'), 'utf8')).toBe('Claude custom text');
 });
+
+it('refuses an ambiguous saved managed marker instead of treating it as ordinary ownership', async () => {
+  row.managed = false; await fsp.writeFile(primary, JSON.stringify([row]));
+  await expect(read()).rejects.toThrow('agent_instructions_target_changed'); await expect(save()).rejects.toThrow('agent_instructions_target_changed');
+  expect(await fsp.readFile(path.join(worktree, 'AGENTS.md'), 'utf8')).toBe('Codex custom text');
+});

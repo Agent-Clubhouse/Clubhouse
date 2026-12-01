@@ -64,6 +64,9 @@ it('refuses a replaced ancestor and performs no cleanup in its replacement direc
   expect(await actual.readFile(path.join(parent, 'copilot-instructions.md'), 'utf8')).toBe('replacement');
   // The owned temp may remain in the moved original directory; never follow a retired ancestor to remove it.
   expect(await actual.readFile(path.join(root, 'retained', 'copilot-instructions.md'), 'utf8')).toBe('old');
+  if (process.platform !== 'win32') {
+    for (const name of await actual.readdir(path.join(root, 'retained'))) if (name.endsWith('.tmp')) expect((await actual.stat(path.join(root, 'retained', name))).mode & 0o777).toBe(0o600);
+  }
 });
 it('strict inspection refuses malformed UTF8 rather than authorizing a lossy replacement', async () => {
   await actual.writeFile(path.join(root, 'CLAUDE.md'), Buffer.from([0xff, 0x61]));
@@ -120,4 +123,11 @@ it('invokes exclusive create in the same turn as the post-mkdir synchronous auth
   vi.mocked(fs.writeFile).mockImplementation(async (file, data, options) => { aliveAtWrite = alive; return actual.writeFile(file, data, options); });
   await provider.writeInstructions(root, 'new', fence);
   expect(aliveAtWrite).toBe(true); expect(alive).toBe(false);
+});
+
+it('keeps guarded successful replacements at the original mode', async () => {
+  if (process.platform === 'win32') return;
+  await actual.writeFile(path.join(root, 'CLAUDE.md'), 'old', { mode: 0o640 });
+  expect(await provider.replaceInstructionsIfUnchanged(root, 'old', 'new', guard())).toBe(true);
+  expect((await actual.stat(path.join(root, 'CLAUDE.md'))).mode & 0o777).toBe(0o640);
 });

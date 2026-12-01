@@ -1,4 +1,4 @@
-import { constants } from 'fs';
+import { constants, openSync, closeSync, fstatSync, fchmodSync, lstatSync } from 'fs';
 import { createInstructionsExclusively, captureInstructionParents } from './instruction-file-create';
 import { randomUUID } from 'crypto';
 import * as fsp from 'fs/promises';
@@ -250,7 +250,8 @@ export abstract class BaseProvider implements OrchestratorProvider {
     try {
       if (precondition) await precondition.prepare();
       authorize('temporary-write');
-      await fsp.writeFile(temp, content, { encoding: 'utf-8', flag: 'wx', mode: before.mode & 0o777 });
+      await fsp.writeFile(temp, content, { encoding: 'utf-8', flag: 'wx', mode: precondition ? 0o600 : before.mode & 0o777 });
+      const ownedTemp = precondition && lstatSync(temp, { bigint: true });
       // Changed or swapped while the new text was being written: leave it.
       const after = await fsp.lstat(filePath);
       if (!after.isFile() || after.isSymbolicLink() || after.dev !== before.dev || after.ino !== before.ino
@@ -260,6 +261,17 @@ export abstract class BaseProvider implements OrchestratorProvider {
       }
       if (precondition) await precondition.prepare();
       authorize('replace');
+      if (ownedTemp) {
+        // Keep an uncommitted draft private, including an orphan in a moved directory.
+        // Restore the original mode in the same turn as the final rename invocation.
+        const fd = openSync(temp, constants.O_WRONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
+        try {
+          const current = fstatSync(fd, { bigint: true });
+          if (!current.isFile() || current.dev !== ownedTemp.dev || current.ino !== ownedTemp.ino || current.size !== ownedTemp.size
+            || current.mtimeNs !== ownedTemp.mtimeNs || current.ctimeNs !== ownedTemp.ctimeNs) throw new Error('instructions_temp_changed');
+          fchmodSync(fd, before.mode & 0o777);
+        } finally { closeSync(fd); }
+      }
       await fsp.rename(temp, filePath);
       return true;
     } catch (err) {
