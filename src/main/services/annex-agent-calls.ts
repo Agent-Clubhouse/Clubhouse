@@ -34,6 +34,8 @@ import * as annexIdentity from './annex-identity';
 import * as annexPeers from './annex-peers';
 import { ownPairing } from './annex-network-membership';
 import { validProjectReadFollowUp, type ProjectReadFollowUp, type ProjectReadApprovalHandle } from './annex-project-read-approval';
+import { HumanPairingLifetimes } from './annex-human-pairing';
+import { onDevicePresenceChanged } from './annex-device-signal';
 import { appLog } from './log-service';
 import { trackOperation } from './main-stall-monitor';
 import { createSettingsStore } from './settings-store';
@@ -48,8 +50,6 @@ import {
 } from './connection-grants-store';
 import type { GroupCallAdmission, GroupCallReceiver } from './annex-group-agent-calls';
 import { withSettingsSurface } from './settings-audit';
-import { HumanPairingLifetimes } from './annex-human-pairing';
-import { onDevicePresenceChanged } from './annex-device-signal';
 
 export const AGENT_CALL_VERSION = 1;
 
@@ -145,6 +145,7 @@ export interface AgentCallTransport {
   connected(machine: string): boolean;
   post(machine: string, path: string, body: Record<string, unknown>): Promise<{ status: number; body: unknown }>;
   /** Dedicated GET uses cancellable, non-retained read semantics, never mutation replay. */
+  readActionsCatalog?(machine: string, query: ProjectCatalogQuery, options: { signal: AbortSignal; maxResponseBytes: number }): Promise<{ status: number; body: unknown }>;
   readProjectCatalog?(machine: string, query: ProjectCatalogQuery, options: { signal: AbortSignal; maxResponseBytes: number }): Promise<{ status: number; body: unknown }>;
   /** Negotiated on the pinned peer before sending input; an old peer must not execute a retried durable call. */
   supportsDurableDelivery(machine: string): Promise<boolean>;
@@ -177,6 +178,7 @@ const groupPairings = new HumanPairingLifetimes(fingerprint => {
 }, annexPeers.trustOf);
 let configReader: StartAgentCallsOptions['configReader'];
 let projectReader: StartAgentCallsOptions['projectReader'];
+let actionsReader: StartAgentCallsOptions['actionsReader'];
 let describeLocalAgent: DescribeAgent = describeNothing;
 let nameOfLocalSender: ((agentId: string) => string | undefined) | undefined;
 export interface DispatcherAgentCallReceiver {
@@ -535,6 +537,109 @@ export async function forwardProjectRead(callerId: string, machineRef: string, a
   } catch {
     // telemetry-exempt: keep a possibly consumed handle, never cache/replay private rows or retry a read.
     return text('The project read was not confirmed. Nothing was queued or resubmitted.', true);
+  } finally { if (timer) clearTimeout(timer); if (held) { held.busy = false; if (held.used) held.current = () => false; } }
+}
+
+const actionsReadPairings = new HumanPairingLifetimes(fingerprint => {
+  const peer = annexPeers.listPeers().find(peer => peer.fingerprint.toLowerCase() === fingerprint);
+  return peer ? { peer, session: false } : undefined;
+}, annexPeers.trustOf);
+
+interface ActionsReadSenderHandle {
+  callerId: string; machine: string; epoch: AnnexDeliveryEpoch; expires: number;
+  current(): boolean; busy: boolean; used: boolean;
+}
+const actionsReadHandles = new Map<string, ActionsReadSenderHandle>();
+const actionsReadHandleKey = (callerId: string, v: ProjectReadFollowUp) => JSON.stringify([callerId, v.operationId, v.requestId]);
+let actionsReadHandleTimer: ReturnType<typeof setTimeout> | undefined;
+function sweepActionsReadHandles() {
+  clearTimeout(actionsReadHandleTimer); actionsReadHandleTimer = undefined;
+  for (const [id, handle] of actionsReadHandles) if (handle.expires <= Date.now()) actionsReadHandles.delete(id);
+  const next = Math.min(...[...actionsReadHandles.values()].map(handle => handle.expires));
+  if (Number.isFinite(next)) { actionsReadHandleTimer = setTimeout(sweepActionsReadHandles, Math.max(0, next - Date.now()) + 1); actionsReadHandleTimer.unref?.(); }
+}
+
+/** No response/catalog variables are in the retained authority closure's scope. */
+function actionsReadSourceAuthority(machine: string, owner: AgentCallTransport, authorize: () => boolean) {
+  const publication = captureControllerPublication(machine);
+  const pairing = actionsReadPairings.capture(machine);
+  const self = selfFingerprint();
+  const trust = () => { const peer = annexPeers.listPeers().find(p => p.fingerprint.toLowerCase() === machine); return peer && JSON.stringify([annexPeers.trustOf(peer), peer.kind]); };
+  const originalTrust = trust();
+  const runOriginal = AsyncLocalStorage.snapshot();
+  return { epoch: publication.epoch, current: () => {
+    try { return !!self && selfFingerprint() === self && owner === transport && owner.connected(machine) && directMember(machine) && publication.current()
+      && pairing.current() && !!originalTrust && trust() === originalTrust && runOriginal(authorize); }
+    catch { return false; /* telemetry-exempt: an unreadable original grant cannot continue a read. */ }
+  } };
+}
+function actionsReadApprovalMetadata(result: McpToolResult, machine: string): { approvals: ProjectReadApprovalHandle[]; pending: boolean } {
+  const first = result.content[0];
+  if (first?.type !== 'text') return { approvals: [], pending: false };
+  let data: { machine?: { fingerprint?: unknown }; access?: { approvals?: unknown; followUp?: { status?: unknown } } };
+  try { data = JSON.parse(first.text); } catch { return { approvals: [], pending: false }; /* telemetry-exempt: ordinary legacy results need no follow-up scope. */ }
+  const raw = data?.access?.approvals;
+  if (raw === undefined) return { approvals: [], pending: false };
+  if (!Array.isArray(raw) || raw.length > 3 || raw.length > 0 && (typeof data.machine?.fingerprint !== 'string' || data.machine.fingerprint.toLowerCase() !== machine)) throw new Error('invalid_actions_read_handles');
+  const approvals = raw.map(value => {
+    if (!value || typeof value !== 'object' || Object.keys(value).length !== 3
+      || !validProjectReadFollowUp({ operationId: value.operationId, requestId: value.requestId })
+      || typeof value.expiresAt !== 'string' || !Number.isFinite(Date.parse(value.expiresAt))
+      || Date.parse(value.expiresAt) <= Date.now() || Date.parse(value.expiresAt) > Date.now() + 24 * 60 * 60_000 + 60_000) throw new Error('invalid_actions_read_handle');
+    return { operationId: value.operationId, requestId: value.requestId, expiresAt: value.expiresAt };
+  });
+  return { approvals, pending: data.access?.followUp?.status === 'needs_approval' };
+}
+
+/** Refusal-only preflight: never starts a read, renews an approval, or checks target metadata. */
+export function canContinueActionsRead(callerId: string, machineRef: string, followUp: ProjectReadFollowUp): boolean {
+  if (!validProjectReadFollowUp(followUp)) return false;
+  const ref = machineRef.trim().toLowerCase();
+  const held = actionsReadHandles.get(actionsReadHandleKey(callerId, followUp));
+  return !!held && ref === held.machine && !held.busy && !held.used && held.expires > Date.now() && held.current();
+}
+
+/** Explicit host catalog read. A pending handle continues only by a fresh, admitted caller request. */
+export async function forwardActionsRead(callerId: string, machineRef: string, authorize: () => boolean, followUp?: ProjectReadFollowUp): Promise<McpToolResult> {
+  const ref = machineRef.trim().toLowerCase();
+  const matches = annexPeers.listPeers().filter(peer => peer.fingerprint.toLowerCase() === ref || peer.alias?.toLowerCase() === ref);
+  if (!ref || matches.length !== 1) return text(matches.length > 1 ? 'That computer name is ambiguous. Use its full fingerprint.' : 'Name a paired Annex Network computer.', true);
+  const machine = matches[0].fingerprint.toLowerCase(), owner = transport;
+  if (!owner) return text('The original caller or paired computer is unavailable.', true);
+  sweepActionsReadHandles();
+  const held = followUp && actionsReadHandles.get(actionsReadHandleKey(callerId, followUp));
+  if (followUp && (!held || held.machine !== machine || ref !== held.machine || held.busy || held.used)) return text('The original read handle is unavailable or already used. No read was resubmitted.', true);
+  const original = held ?? actionsReadSourceAuthority(machine, owner, authorize);
+  const current = () => (!held || held.expires > Date.now()) && original.current() && authorize();
+  const deadline = new AbortController();
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  try {
+    if (!current()) return text('The original caller or paired computer is unavailable.', true);
+    if (!owner.readActionsCatalog) return text('This connection does not support the Actions catalog read.', true);
+    if (held) { held.busy = true; held.used = true; }
+    const response = await Promise.race([owner.readActionsCatalog(machine, { callerId, epoch: original.epoch, ...(followUp && { followUp }) },
+      { signal: deadline.signal, maxResponseBytes: AGENT_CALL_MAX_BYTES }),
+      new Promise<never>((_resolve, reject) => { timer = setTimeout(() => { deadline.abort(); reject(new Error('read_timeout')); }, 10_000); timer.unref?.(); })]);
+    if (!current()) return text('The original caller or paired computer changed while reading. No catalog was returned.', true);
+    const result = (response.body as { result?: McpToolResult } | null)?.result;
+    if (response.status === 200 && result && Array.isArray(result.content) && Buffer.byteLength(JSON.stringify(result)) <= AGENT_CALL_MAX_BYTES) {
+      const metadata = actionsReadApprovalMetadata(result, machine);
+      if (held && metadata.pending && metadata.approvals.some(handle => handle.operationId === followUp!.operationId && handle.requestId === followUp!.requestId)) held.used = false;
+      if (!followUp) for (const handle of metadata.approvals) {
+        const key = actionsReadHandleKey(callerId, handle);
+        if (!actionsReadHandles.has(key)) {
+          if (actionsReadHandles.size >= 128) throw new Error('actions_read_handle_capacity');
+          actionsReadHandles.set(key, { callerId, machine, epoch: original.epoch, current: original.current,
+            expires: Date.parse(handle.expiresAt), busy: false, used: false });
+        }
+      }
+      sweepActionsReadHandles();
+      return result;
+    }
+    return text(response.status === 404 ? 'That computer does not support this Actions read.' : 'That computer did not return a usable Actions catalog.', true);
+  } catch {
+    // telemetry-exempt: keep a possibly consumed handle, never cache/replay private rows or retry a read.
+    return text('The Actions read was not confirmed. Nothing was queued or resubmitted.', true);
   } finally { if (timer) clearTimeout(timer); if (held) { held.busy = false; if (held.used) held.current = () => false; } }
 }
 
@@ -1323,6 +1428,41 @@ export async function receiveProjectCatalog(senderMachine: string, raw: unknown,
   }
 }
 
+/** Authenticated read-only inventory; no mutation/input ledger and no response retention. */
+export async function receiveActionsCatalog(senderMachine: string, raw: unknown, assertRequestCurrent: () => void, assertOperationCurrent: () => void = assertRequestCurrent): Promise<AuthorizedProjectCatalog | AgentCallRefusal> {
+  const query = raw as Partial<ProjectCatalogQuery> | null;
+  if (!query || typeof query !== 'object' || Object.keys(query).some(key => !['callerId', 'epoch', 'followUp'].includes(key)) || query.followUp !== undefined && !validProjectReadFollowUp(query.followUp) || typeof query.callerId !== 'string'
+    || !query.callerId || query.callerId.length > 200 || query.callerId.includes('@') || !directEpoch(query.epoch)
+    || Object.keys(query.epoch).some(key => key !== 'sender' && key !== 'receiver')) return { status: 400, error: 'invalid_read', message: 'An Actions read requires its original caller and publication.' };
+  const machine = senderMachine.toLowerCase(), owner = actionsReader, publication = captureControllerPublication(machine);
+  if (query.epoch.sender !== publication.epoch.receiver || query.epoch.receiver !== publication.epoch.sender) return { status: 403, error: 'pairing_changed', message: 'The Actions read belongs to another publication.' };
+  if (!owner) return { status: 404, error: 'unavailable', message: 'Actions reads are unavailable.' };
+  const trust = () => { const peer = annexPeers.listPeers().find(peer => peer.fingerprint.toLowerCase() === machine); return peer && JSON.stringify([annexPeers.trustOf(peer), peer.kind]); };
+  const originalTrust = trust(), pairing = actionsReadPairings.capture(machine);
+  const operationCurrent = () => {
+    assertOperationCurrent();
+    if (!pairing.current() || !originalTrust || trust() !== originalTrust || owner !== actionsReader || !directMember(machine) || !publication.current()) throw new Error('actions_read_retired');
+  };
+  const current = () => { assertRequestCurrent(); operationCurrent(); };
+  if (!hit(`actions-read:${machine}/${query.callerId}`, RATE_LIMIT.windowMs, RATE_LIMIT.calls, Date.now())) return { status: 429, error: 'rate_limited', message: 'Too many Actions reads.' };
+  const caller: RemoteCaller = { machineId: machine, agentId: query.callerId, name: query.callerId, machineName: machine,
+    deliveryId: randomUUID(), context: { rootId: randomUUID(), depth: 0 } };
+  try {
+    current();
+    // Keep reader identity alive through the route's final serialization check as well as its async callback.
+    return await remoteCallers.run(caller, async () => {
+      const authorized = await owner(current, { epoch: query.epoch!, ...(query.followUp && { followUp: query.followUp }), assertOperationCurrent: operationCurrent });
+      const assertCurrent = () => remoteCallers.run(caller, () => { current(); authorized.assertCurrent(); });
+      assertCurrent();
+      if (Buffer.byteLength(JSON.stringify(authorized.result)) > AGENT_CALL_MAX_BYTES) return { status: 503, error: 'read_too_large', message: 'The Actions catalog exceeds this read limit.' } as AgentCallRefusal;
+      return { result: authorized.result, assertCurrent };
+    });
+  } catch {
+    // telemetry-exempt: discard all private bytes if the original request or authority retires.
+    return { status: 403, error: 'authorization_revoked', message: 'The original Actions read authority changed.' };
+  }
+}
+
 /**
  * A call from an agent on `senderMachine` (the pinned peer that sent it, a
  * computer in the network) to one of this machine's agents. Runs it when this
@@ -1343,6 +1483,7 @@ export async function receiveAgentCall(senderMachine: string, raw: unknown, now 
   }
   const to = parseAgentAddress(body.to);
   if (!self || !routeOf(to, self).local) return { status: 404, error: 'wrong_machine', message: 'That agent is not on this computer.' };
+  if (body.tool === 'list_actions') return { status: 403, error: 'tool_not_allowed', message: 'Actions inventories require the dedicated read route.' };
   if (body.group) return receiveGroupAgentCall(machine, body, groupAuthority);
   if (body.tool === 'list_projects') return { status: 403, error: 'tool_not_allowed', message: 'Project catalogs require the dedicated read route.' };
   // Config reads use the same pinned member transport, but never the input/delivery ledger.
@@ -1776,6 +1917,8 @@ export async function receiveDirections(senderMachine: string, raw: unknown, now
 
 export interface StartAgentCallsOptions {
   groupReceiver?: GroupCallReceiver;
+  /** Separate read callback; receives only the authenticated RemoteCaller context. */
+  actionsReader?: (assertAuthorized: () => void, context?: ProjectCatalogReadContext) => Promise<AuthorizedProjectCatalog>;
   /** Unledgered host catalog read under the foreign principal's recipient grants. */
   projectReader?: (machine: string, agentId: string, assertAuthorized: () => void, context?: ProjectCatalogReadContext) => Promise<AuthorizedProjectCatalog>;
   /** Read-only setup host, separate from runtime input and its persisted delivery receipts. */
@@ -1808,6 +1951,7 @@ export interface StartAgentCallsOptions {
 export function startAgentCalls(options: StartAgentCallsOptions): () => void {
   const offGroupPairings = onDevicePresenceChanged(() => groupPairings.observe());
   projectReadHandles.clear(); sweepProjectReadHandles();
+  actionsReadHandles.clear(); sweepActionsReadHandles();
   const generation = ++lifecycle;
   transport = options.transport;
   runTool = options.runTool;
@@ -1816,6 +1960,7 @@ export function startAgentCalls(options: StartAgentCallsOptions): () => void {
   for (const held of sourceGroupCalls.values()) held.dispose?.(); sourceGroupCalls.clear();
   configReader = options.configReader;
   projectReader = options.projectReader;
+  actionsReader = options.actionsReader;
   describeLocalAgent = options.describeLocalAgent;
   nameOfLocalSender = options.nameOfLocalSender;
   if (options.deliveryStore) deliveries = options.deliveryStore;
@@ -1824,6 +1969,7 @@ export function startAgentCalls(options: StartAgentCallsOptions): () => void {
   remoteDispatcher = options.remoteDispatcher;
   federation = options.federation;
   if (options.listDirections) listDirections = options.listDirections;
+  const offActionsPairings = onDevicePresenceChanged(() => actionsReadPairings.observe());
   const offConnected = options.transport.onConnected((machine) => { void syncThenFlush(machine); });
   // A change here to a direction with another machine is sent to it at once, when connected.
   const offChanged = onConnectionGrantsChanged((from, to) => {
@@ -1841,7 +1987,9 @@ export function startAgentCalls(options: StartAgentCallsOptions): () => void {
     if (generation !== lifecycle) return;
     lifecycle++;
     projectReadHandles.clear(); sweepProjectReadHandles();
+    actionsReadHandles.clear(); sweepActionsReadHandles();
     offConnected();
+    offActionsPairings();
     offChanged();
     transport = null;
     runTool = null;
@@ -1850,6 +1998,7 @@ export function startAgentCalls(options: StartAgentCallsOptions): () => void {
     for (const held of sourceGroupCalls.values()) held.dispose?.(); sourceGroupCalls.clear();
     configReader = undefined;
     projectReader = undefined;
+    actionsReader = undefined;
     describeLocalAgent = describeNothing;
     nameOfLocalSender = undefined;
     authorizeQueuedCall = undefined;

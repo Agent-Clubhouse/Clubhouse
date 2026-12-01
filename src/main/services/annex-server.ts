@@ -273,7 +273,7 @@ import { TerminalDropError, type TerminalDropTarget } from './terminal-file-drop
 import { TERMINAL_FILE_DROP_LIMITS } from '../../shared/terminal-file-drop';
 import { RemoteFileWatches, RemoteFileWatchError } from './remote-file-watches';
 import { fileWatchTarget } from './annex-file-watch-target';
-import { REMOTE_FILE_WATCH_LIMITS, REMOTE_FILE_WATCH_HEADER, parseRemoteWatchCredential, parseRemoteWatchIntent } from '../../shared/remote-file-watch';
+import { REMOTE_FILE_WATCH_LIMITS, REMOTE_FILE_WATCH_HEADER, isRemoteWatchUuid, parseRemoteWatchCredential, parseRemoteWatchIntent } from '../../shared/remote-file-watch';
 
 // ---------------------------------------------------------------------------
 // Server state
@@ -4794,6 +4794,44 @@ function isDesktopNetworkMember(fingerprint: string | undefined): boolean {
   return peer?.role === 'member' && peer.kind === 'desktop';
 }
 
+/** MCP Actions inventory under an authenticated foreign reader, outside mutation replay. */
+async function handleAgentActionsCatalogRoute(ctx: AnnexRouteContext): Promise<void> {
+  ctx.res.setHeader('Cache-Control', 'no-store');
+  if (ctx.requireMtls()) return;
+  const machine = agentCallPeer(ctx);
+  if (!machine) { sendJson(ctx.res, 403, { error: 'not_a_computer' }); return; }
+  const originalPublication = ctx.assertRecoveryCurrent;
+  const server = tlsServer, generation = serverGeneration, principal = { ...ctx.principal };
+  const pairing = humanPairings.capture(principal.fingerprint), publication = agentCalls.captureControllerPublication(machine);
+  const operationCurrent = () => {
+    if (!server || tlsServer !== server || serverGeneration !== generation || !pairing.current() || !publication.current()
+      || !stillAuthorized(principal, authorizerDeps) || !ctx.reauthorize().ok || agentCallPeer(ctx) !== machine) throw new Error('actions_read_retired');
+  };
+  const current = () => {
+    originalPublication?.(); operationCurrent();
+    if (ctx.req.aborted || ctx.res.destroyed || ctx.req.socket?.destroyed || !reverseRequestLive(ctx.req)) throw new Error('actions_request_retired');
+  };
+  ctx.assertRecoveryCurrent = current;
+  const params = new URL(ctx.url, 'https://localhost').searchParams, fields = ['callerId', 'sender', 'receiver'];
+  const hasFollowUp = params.has('operationId') || params.has('requestId');
+  if (hasFollowUp) fields.push('operationId', 'requestId');
+  if (params.size !== fields.length || fields.some(key => params.getAll(key).length !== 1)) { sendJson(ctx.res, 400, { error: 'invalid_read' }); return; }
+  try {
+    current();
+    const read = await agentCalls.receiveActionsCatalog(machine, { callerId: params.get('callerId'), epoch: { sender: params.get('sender'), receiver: params.get('receiver') },
+      ...(hasFollowUp && { followUp: { operationId: params.get('operationId'), requestId: params.get('requestId') } }) }, current, operationCurrent);
+    ctx.assertRecoveryCurrent = () => { current(); if ('result' in read) read.assertCurrent(); };
+    current(); if ('result' in read) read.assertCurrent();
+    const body = JSON.stringify('result' in read ? { result: read.result } : { error: read.error, message: read.message });
+    if (Buffer.byteLength(body) > agentCalls.AGENT_CALL_MAX_BYTES) { sendJson(ctx.res, 503, { error: 'read_too_large' }); return; }
+    current(); if ('result' in read) read.assertCurrent();
+    sendPrivateJson(ctx.res, 'result' in read ? 200 : read.status, 'result' in read ? { result: read.result } : { error: read.error, message: read.message }, ctx.assertRecoveryCurrent);
+  } catch {
+    // telemetry-exempt: retirement emits no private catalog or native error.
+    sendJson(ctx.res, 403, { error: 'authorization_revoked' });
+  }
+}
+
 /** A group project's roles and own grants, and giving one, for a network desktop's card (#3360). */
 async function handleGroupProjectRolesRoute(ctx: AnnexRouteContext, match: RegExpMatchArray): Promise<void> {
   if (ctx.requireMtls()) return;
@@ -6691,7 +6729,7 @@ async function handleFileWatchRoute(ctx: AnnexRouteContext, match: RegExpMatchAr
       const raw = JSON.parse((await readCappedBody(ctx.req, 16384)).toString('utf8'));
       requestCurrent();
       if (!raw || typeof raw !== 'object' || Array.isArray(raw) || Object.keys(raw).some(k => !['version', 'target', 'glob', 'connection', 'window'].includes(k))
-        || typeof raw.window !== 'string' || !/^[a-f0-9-]{36}$/.test(raw.window)) throw new RemoteFileWatchError('watch_invalid');
+        || !isRemoteWatchUuid(raw.window)) throw new RemoteFileWatchError('watch_invalid');
       const intent = parseRemoteWatchIntent({ version: raw.version, target: raw.target, glob: raw.glob });
       if (decodeURIComponent(match[1]) !== intent.target.projectId) throw new RemoteFileWatchError('watch_invalid');
       const scope = privateStreamScopes.capture(raw.connection, streamScopeOwner(principal.fingerprint, principal.pin, principal.via));
@@ -6844,6 +6882,7 @@ const ANNEX_HTTP_ROUTE_TABLE: AnnexHttpRoute[] = [
   { method: 'GET', pattern: /^\/api\/v1\/network\/agent-project-catalog(?:\?.*)?$/, handler: handleAgentProjectCatalogRoute },
   { method: 'POST', pattern: agentCallRoutePattern, handler: handleNetworkAgentCallRoute },
   { method: 'POST', pattern: /^\/api\/v1\/network\/agent-delivery-capabilities$/, handler: handleNetworkAgentDeliveryCapabilitiesRoute },
+  { method: 'GET', pattern: /^\/api\/v1\/network\/agent-actions-catalog(?:\?.*)?$/, handler: Object.assign(handleAgentActionsCatalogRoute, { privateRead: true as const }) },
   { method: 'POST', pattern: /^\/api\/v1\/network\/project-links-capabilities$/, handler: (ctx) => handleReplicaNetworkRoute(ctx, PROJECT_LINKS_ROUTE, true) },
   { method: 'POST', pattern: /^\/api\/v1\/network\/project-links$/, handler: (ctx) => handleReplicaNetworkRoute(ctx, PROJECT_LINKS_ROUTE, false) },
   { method: 'POST', pattern: /^\/api\/v1\/network\/linked-project-state-capabilities$/, handler: (ctx) => handleReplicaNetworkRoute(ctx, LINKED_PROJECT_STATE_ROUTE, true) },

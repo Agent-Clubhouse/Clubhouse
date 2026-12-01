@@ -12,6 +12,8 @@ export interface RemoteFileWatchUpdate { watch: string; state: RemoteFileWatchBa
 export interface RemoteFileWatchCredential extends RemoteFileWatchTicket { version: 1; window: string }
 export const REMOTE_FILE_WATCH_HEADER = 'x-clubhouse-file-watch';
 const WATCH_UUID = /^[a-f0-9]{8}-[a-f0-9]{4}-4[a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}$/;
+/** The one strict lowercase v4 check for watch, generation and window ids. */
+export function isRemoteWatchUuid(value: unknown): value is string { return typeof value === 'string' && WATCH_UUID.test(value); }
 export function isRemoteWatchTicket(raw: unknown): raw is RemoteFileWatchTicket {
   const v = raw as RemoteFileWatchTicket | null;
   return !!v && v.version === 1 && WATCH_UUID.test(v.watch) && WATCH_UUID.test(v.generation) && typeof v.token === 'string' && /^[a-f0-9]{64}$/.test(v.token);

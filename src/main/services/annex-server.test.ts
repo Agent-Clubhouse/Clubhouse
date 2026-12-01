@@ -881,6 +881,161 @@ describe('annex-server', () => {
     });
   });
 
+  describe('MCP Actions catalog GET', () => {
+    const machine = Array(16).fill('c0').join(':');
+    async function fixture() {
+      const membership = await import('./annex-network-membership');
+      const grants = await import('./agent-grants-store');
+      const projection = await import('./clubhouse-mcp/tools/action-reader');
+      const owner = await import('./annex-actions-read');
+      vi.mocked(annexIdentity.getIdentity).mockReturnValue({ publicKey: 'fixture', privateKey: 'fixture', fingerprint: Array(16).fill('cd').join(':'), createdAt: '2026-01-01' });
+      let peer = { ...TEST_CONTROLLER, fingerprint: machine, role: 'member' as const, kind: 'desktop' as const, pairingId: 'actions-source' };
+      let mode: 'allow' | 'off' | 'ask' = 'allow', release: (() => void) | undefined;
+      vi.mocked(annexPeers.getPeer).mockImplementation(fp => fp === machine ? peer : undefined);
+      vi.mocked(annexPeers.listPeers).mockImplementation(() => [peer]);
+      vi.mocked(annexTls.extractPeerFingerprint).mockReturnValue(machine);
+      vi.mocked(membership.ownPairing).mockReturnValue({ id: 'actions-recipient', joinedAt: 'fixture' });
+      vi.spyOn(grants, 'getAgentGrantChanges').mockImplementation(address => address === `reader@${machine}` ? { changes: [{ action: 'action.read', target: { kind: 'app' }, mode }] } : undefined);
+      vi.spyOn(grants, 'getAgentGrantRevision').mockReturnValue('original');
+      const read = vi.spyOn(projection, 'readActionCatalogForReader').mockReturnValue({ count: 1, actions: [{ id: 'PRIVATE-ACTION' }], hiddenCount: 0 } as unknown as ReturnType<typeof projection.readActionCatalogForReader>);
+      let wait = false; let file: import('./annex-delivery-store').DeliveryFile = { version: 1, inbox: [], outbox: [], deliveries: [] };
+      const stop = agentCalls.startAgentCalls({ transport: { connected: () => false, post: async () => { throw new Error('no mutation'); }, supportsDurableDelivery: async () => false, machineName: () => 'fixture', onConnected: () => () => {} },
+        runTool: async () => { throw new Error('no input'); }, describeLocalAgent: async () => undefined,
+        actionsReader: async (current, context) => { const result = await owner.readActionsForRemoteCaller(current, context); if (wait) { wait = false; await new Promise<void>(resolve => { release = resolve; }); } return result; },
+        deliveryStore: { get: () => structuredClone(file), update: async mutate => { const next = structuredClone(file); mutate(next); file = next; }, clearForTesting: async () => {} } });
+      const { port } = await startAndPair();
+      const query = '/api/v1/network/agent-actions-catalog?' + new URLSearchParams({ callerId: 'reader', sender: 'actions-source', receiver: 'actions-recipient' });
+      return { port, query, read, stop, hold: () => { wait = true; }, released: () => release, deny: () => { mode = 'off'; }, ask: () => { mode = 'ask'; }, retire: () => { peer = { ...peer, pairingId: 'replacement' }; } };
+    }
+    it('reads under the foreign app grant, never the human catalog, and refuses retired policy', async () => {
+      const f = await fixture();
+      try {
+        const reply = await request(f.port, 'GET', f.query);
+        expect(reply.status).toBe(200); expect(reply.body).toContain('PRIVATE-ACTION');
+        expect(f.read).toHaveBeenCalledWith({ kind: 'agent', agentId: `reader@${machine}` });
+        expect(actionsHostFixture.catalog).not.toHaveBeenCalled();
+        f.deny(); const next = await request(f.port, 'GET', f.query);
+        expect(next.body).not.toContain('PRIVATE-ACTION'); expect(JSON.parse(next.body).result.isError).toBe(true);
+      } finally { f.stop(); }
+    });
+    it('continues exactly one original Ask through a fresh HTTP read, exposing no rows or new queue on consumed replay', async () => {
+      const f = await fixture(); const grants = await import('./grant-requests'); grants._resetGrantRequestsForTesting();
+      try {
+        f.ask(); const first = await request(f.port, 'GET', f.query);
+        expect(first.status).toBe(200); expect(first.body).not.toContain('PRIVATE-ACTION');
+        const pending = JSON.parse(JSON.parse(first.body).result.content[0].text).access.approvals[0];
+        expect(grants.listGrantRequests()).toHaveLength(1); expect(f.read).not.toHaveBeenCalled();
+        expect(grants.takeGrantRequest(pending.requestId, true)).not.toBeNull(); // inert queue answer, no IPC or policy mutation
+        const query = f.query + '&' + new URLSearchParams({ operationId: pending.operationId, requestId: pending.requestId });
+        const next = await request(f.port, 'GET', query);
+        expect(next.status).toBe(200); expect(next.body).toContain('PRIVATE-ACTION');
+        const spent = await request(f.port, 'GET', query);
+        expect(spent.body).not.toContain('PRIVATE-ACTION'); expect(JSON.parse(spent.body).result.isError).toBe(true);
+        expect(grants.listGrantRequests()).toEqual([]);
+      } finally { f.stop(); grants._resetGrantRequestsForTesting(); }
+    });
+    it('cancels the actual TLS read after private projection with no private response', async () => {
+      const f = await fixture();
+      try {
+        f.hold(); let body = '';
+        const req = https.get({ hostname: '127.0.0.1', port: f.port, path: f.query, ...suiteCredentials(), rejectUnauthorized: false, agent: false }, res => { res.on('data', value => { body += value; }); });
+        req.on('error', () => {}); // Synthetic caller cancellation, no outcome inference.
+        await vi.waitFor(() => expect(f.released()).toBeTypeOf('function'));
+        req.destroy(); await nextTurn(); f.released()!(); await nextTurn();
+        expect(body).not.toContain('PRIVATE-ACTION');
+      } finally { f.stop(); }
+    });
+    it('same-ID reverse GET rereads current policy instead of retaining the prior private catalog', async () => {
+      const f = await fixture();
+      try {
+        const ws = Object.assign(new EventEmitter(), { readyState: 1, bufferedAmount: 0, sent: [] as Array<Record<string, unknown>>,
+          send(text: string, cb?: () => void) { this.sent.push(JSON.parse(text)); cb?.(); }, ping() {}, terminate() {}, close() {} });
+        annexControl._attachForTesting(ws as never, machine, TEST_CONTROLLER.tlsCertificateFingerprint, 'out');
+        annexControl._sendHelloForTesting(machine);
+        ws.emit('message', Buffer.from(JSON.stringify({ v: 1, type: 'hello', features: ['request', 'subscribe', 'ws-control'] })), false);
+        const ask = async () => {
+          const before = ws.sent.filter(row => row.id === 'actions-read').length;
+          ws.emit('message', Buffer.from(JSON.stringify({ v: 1, type: 'request', id: 'actions-read', method: 'GET', path: f.query })), false);
+          await vi.waitFor(() => expect(ws.sent.filter(row => row.id === 'actions-read')).toHaveLength(before + 1));
+          return ws.sent.filter(row => row.id === 'actions-read')[before];
+        };
+        const first = await ask(); expect(first.status).toBe(200); expect(JSON.stringify(first)).toContain('PRIVATE-ACTION');
+        f.deny(); const replay = await ask(); expect(replay.status).toBe(200); expect(JSON.stringify(replay)).not.toContain('PRIVATE-ACTION');
+        expect((replay.headers as Record<string, string>)['cache-control']).toBe('no-store');
+      } finally { f.stop(); }
+    });
+    function actionsLink() {
+      const ws = Object.assign(new EventEmitter(), { readyState: 1, bufferedAmount: 0, sent: [] as Array<Record<string, unknown>>,
+        send(text: string, cb?: () => void) { this.sent.push(JSON.parse(text)); cb?.(); }, ping() {}, terminate() {}, close() {} });
+      annexControl._attachForTesting(ws as never, machine, TEST_CONTROLLER.tlsCertificateFingerprint, 'out');
+      annexControl._sendHelloForTesting(machine);
+      ws.emit('message', Buffer.from(JSON.stringify({ v: 1, type: 'hello', features: ['request', 'subscribe', 'ws-control'] })), false);
+      return { ws, send: (path: string, id: string) => ws.emit('message', Buffer.from(JSON.stringify({ v: 1, type: 'request', id, method: 'GET', path })), false) };
+    }
+    it.each(['pairing', 'same-scalar-pin', 'grant'] as const)('withholds Actions bytes after handler completion and %s retirement before final reverse publication', async kind => {
+      const f = await fixture(), link = actionsLink();
+      const selected = annexServer.resolveAnnexHttpRoute('GET', f.query)!, original = selected.handler;
+      let release!: () => void, completed = false;
+      const wrapped = vi.spyOn(selected, 'handler').mockImplementation(async (...args) => { await original(...args); completed = true; await new Promise<void>(resolve => { release = resolve; }); });
+      Object.assign(wrapped, { privateRead: true });
+      try {
+        link.send(f.query, 'actions-late'); await vi.waitFor(() => expect(completed).toBe(true));
+        if (kind === 'pairing') f.retire();
+        if (kind === 'grant') f.deny();
+        if (kind === 'same-scalar-pin') {
+          const before = annexPeers.getPeer(machine);
+          vi.mocked(annexIdentity.computeFingerprint).mockReturnValue(machine);
+          vi.mocked(annexTls.extractPeerCertificateDer).mockReturnValue(Buffer.from('inert presented certificate'));
+          const publicKey = nodeCrypto.generateKeyPairSync('ed25519').publicKey.export({ format: 'der', type: 'spki' }).toString('base64');
+          expect((await request(f.port, 'POST', '/pair', { publicKey, pin: annexServer.getStatus().pin })).status).toBe(200);
+          expect(annexPeers.getPeer(machine)).toBe(before);
+        }
+        release(); await vi.waitFor(() => expect(link.ws.sent.filter(row => row.id === 'actions-late')).toHaveLength(1));
+        expect(link.ws.sent.find(row => row.id === 'actions-late')?.code).toBe('authorization_revoked');
+        expect(JSON.stringify(link.ws.sent)).not.toContain('PRIVATE-ACTION');
+        expect(JSON.stringify(vi.mocked(appLog).mock.calls)).not.toContain('PRIVATE-ACTION');
+      } finally { release?.(); selected.handler = original; f.stop(); }
+    });
+    it('gives an in-flight duplicate no catalog bytes while the authorized original alone completes', async () => {
+      const f = await fixture(), link = actionsLink();
+      try {
+        f.hold(); link.send(f.query, 'actions-pending'); await vi.waitFor(() => expect(f.released()).toBeTypeOf('function'));
+        link.send(f.query, 'actions-pending'); await vi.waitFor(() => expect(link.ws.sent.some(row => row.id === 'actions-pending')).toBe(true));
+        expect(link.ws.sent.find(row => row.id === 'actions-pending')?.code).toBe('replay_unavailable');
+        expect(JSON.stringify(link.ws.sent)).not.toContain('PRIVATE-ACTION');
+        f.released()!(); await vi.waitFor(() => expect(link.ws.sent.filter(row => row.id === 'actions-pending' && row.type === 'response')).toHaveLength(1));
+        expect(JSON.stringify(link.ws.sent.filter(row => row.type === 'response'))).toContain('PRIVATE-ACTION');
+        expect(JSON.stringify(vi.mocked(appLog).mock.calls)).not.toContain('PRIVATE-ACTION');
+      } finally { f.stop(); }
+    });
+    it('checks direct authority after serialization/headers and before the first body byte', async () => {
+      const f = await fixture(), selected = annexServer.resolveAnnexHttpRoute('GET', f.query)!, original = selected.handler;
+      const bodies: string[] = [];
+      const wrapped = vi.spyOn(selected, 'handler').mockImplementation(async (ctx, match) => {
+        const setHeader = ctx.res.setHeader.bind(ctx.res), end = ctx.res.end.bind(ctx.res);
+        ctx.res.setHeader = ((name: string, value: string) => { const result = setHeader(name, value); if (name === 'Content-Type') f.deny(); return result; }) as typeof ctx.res.setHeader;
+        ctx.res.end = ((body: string) => { bodies.push(body); return end(body); }) as typeof ctx.res.end;
+        await original(ctx, match);
+      });
+      Object.assign(wrapped, { privateRead: true });
+      try {
+        const reply = await request(f.port, 'GET', f.query);
+        expect(reply.status).toBe(403); expect(JSON.parse(reply.body)).toEqual({ error: 'authorization_revoked' });
+        expect(bodies).toEqual(['{"error":"authorization_revoked"}']);
+        expect(JSON.stringify(vi.mocked(appLog).mock.calls)).not.toContain('PRIVATE-ACTION');
+      } finally { selected.handler = original; f.stop(); }
+    });
+    it('discards a late projection when the original pairing retires', async () => {
+      const f = await fixture();
+      try {
+        f.hold(); const pending = request(f.port, 'GET', f.query);
+        await vi.waitFor(() => expect(f.released()).toBeTypeOf('function'));
+        f.retire(); f.released()!(); const reply = await pending;
+        expect(reply.status).toBe(403); expect(reply.body).not.toContain('PRIVATE-ACTION');
+      } finally { f.stop(); }
+    });
+  });
+
   describe('desktop controller conversation (#3474)', () => {
     const route = '/api/v1/network/dispatcher/controller/chat';
     const member = { ...TEST_CONTROLLER, role: 'member' as const, kind: 'desktop' as const };
@@ -14234,6 +14389,34 @@ describe('annex-server', () => {
           expect(f.closes[0]).toHaveBeenCalledTimes(1);
           expect(await f.sub.ask('DELETE', url, undefined, undefined, f.credential(ticket))).toMatchObject({ status: 200, body: { version: 1 } });
           expect(f.closes[0]).toHaveBeenCalledTimes(1);
+        } finally { await f.close(); }
+      });
+      it('watch route begin accepts only a strict v4 window id and refuses malformed ones before host.start', async () => {
+        const f = await privateWatchFixture();
+        try {
+          const start = vi.spyOn(RemoteFileWatches.prototype, 'start');
+          const valid = nodeCrypto.randomUUID();
+          // All of these passed the old /^[a-f0-9-]{36}$/ check.
+          const malformed = [
+            'a'.repeat(36),
+            `${valid.slice(0, 14)}1${valid.slice(15)}`,
+            `${valid.slice(0, 19)}c${valid.slice(20)}`,
+            '-'.repeat(36),
+          ];
+          for (const window of malformed) {
+            expect(window).toHaveLength(36);
+            const reply = await f.sub.ask('POST', `/api/v1/projects/${f.project.id}/files/watches`, { ...f.body, window });
+            expect(reply).toMatchObject({ status: 400, body: { error: 'watch_invalid' } });
+          }
+          expect(start).not.toHaveBeenCalled();
+          const answer = await f.sub.ask('POST', `/api/v1/projects/${f.project.id}/files/watches`, { ...f.body, window: valid });
+          expect(answer).toMatchObject({ status: 200, body: { version: 1, token: expect.stringMatching(/^[a-f0-9]{64}$/) } });
+          expect(start).toHaveBeenCalledTimes(1);
+          const ticket = answer.body, header = f.credential(ticket, valid), url = `/api/v1/file-watches/${ticket.watch}`;
+          const pending = f.sub.ask('GET', `${url}/events?after=0`, undefined, undefined, header);
+          await fsp.writeFile(path.join(f.project.path, 'inert.txt'), 'strict-window-poll');
+          expect(await pending).toMatchObject({ status: 200, body: { state: 'active' } });
+          expect(await f.sub.ask('DELETE', url, undefined, undefined, header)).toMatchObject({ status: 200, body: { version: 1 } });
         } finally { await f.close(); }
       });
       it('watch route delivers an actual temporary native event only through its private bounded poll', async () => {

@@ -3111,6 +3111,16 @@ export async function supportsGroupAgentCalls(machine: string): Promise<boolean>
   return !!body && body.deliveryVersion === 1 && body.receiptBoundary === 'runtime-accepted' && body.groupCallVersion === 1;
 }
 
+/** Pinned, cancellable, non-retained MCP Actions read. Never uses the human catalog. */
+export async function requestAgentActionsCatalog(machine: string, query: import('./annex-agent-calls').ProjectCatalogQuery,
+  options: { signal: AbortSignal; maxResponseBytes: number }): Promise<{ status: number; body: unknown }> {
+  const params = new URLSearchParams({ callerId: query.callerId, sender: query.epoch.sender, receiver: query.epoch.receiver });
+  if (query.followUp) { params.set('operationId', query.followUp.operationId); params.set('requestId', query.followUp.requestId); }
+  const response = await requestSatelliteRaw(machine, { method: 'GET', path: `/api/v1/network/agent-actions-catalog?${params}`,
+    timeoutMs: 10_000, signal: options.signal, maxResponseBytes: Math.min(options.maxResponseBytes, 512 * 1024) });
+  return { status: response.status, body: JSON.parse(response.body.toString('utf8')) };
+}
+
 export function postToMachine(machine: string, urlPath: string, body: Record<string, unknown>, options?: { signal?: AbortSignal; maxResponseBytes?: number }): Promise<{ status: number; body: unknown }> {
   return satelliteJson(machine, 'POST', urlPath, body, options);
 }

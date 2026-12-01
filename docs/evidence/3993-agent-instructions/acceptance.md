@@ -6,6 +6,8 @@ Local selection chooses only the effective provider's conventional file. It reta
 
 Strict capture and guarded existing-file replacement are remote-only. They check original authority, provider, registration, ancestors, leaf identity and full bytes before temporary creation and final rename. A changed/retired original cannot write. A failure after the final replacement boundary is uncertain and never automatically replayed. Cleanup never follows a replacement ancestor; a private temporary file may remain in the moved original folder.
 
+Accepted residual risk: the checks are not atomic with the replacement. The last synchronous authority, temporary-file and mode check runs, then the rename is handed to the threadpool, so a gap remains between that check and the rename actually executing. The rename replaces whatever is at the leaf path when it runs, and it does not compare that file with the original. A same-root leaf swap in that gap (another process or a co-located agent sharing the root replacing the file at the path) is therefore overwritten, not detected. Only the selected agent's running state is checked. Path escape is still blocked: the temporary file sits in the original directory, so a swapped parent or root makes the rename fail instead of writing elsewhere. A temporary file with mode `0600` may still be left behind in a moved directory, and nothing counts or removes it.
+
 ## Authority and privacy
 
 - The host view's opaque revision binds original host owner/epoch and native project/agent/provider/folder/file incarnation. It contains neither an owner key nor a host absolute path.

@@ -65,6 +65,11 @@ describe('helpers', () => {
 });
 
 describe('REST route templates', () => {
+  it('classifies the dedicated MCP Actions GET without retaining caller query or human-catalog identity', () => {
+    const template = routeTemplate('GET', /^\/api\/v1\/network\/agent-actions-catalog(?:\?.*)?$/);
+    expect(template).toBe('GET /api/v1/network/agent-actions-catalog');
+    expect(getAttributeSpec('clubhouse.annex.route')?.values).toContain(template);
+  });
   it.each([
     ['GET', /^\/api\/v1\/projects\/([^/]+)\/git\/(branch-changes|branch-log|branch-file-patch|pull-request-info)(\?.*)?$/],
     ['POST', /^\/api\/v1\/projects\/([^/]+)\/git\/(discard|push-branch|open-pull-request|stage|unstage|stage-all|unstage-all|commit|push|pull|checkout|stash|stash-pop)$/],

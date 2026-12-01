@@ -75,6 +75,7 @@ vi.mock('../services/connection-grants', async () => {
 });
 vi.mock('../services/connection-grants-store', () => ({ listConnectionDirections: vi.fn(() => []) }));
 vi.mock('../services/handoff-host', () => ({ startHandoffs: vi.fn() }));
+vi.mock('../services/annex-actions-read', () => ({ readActionsForRemoteCaller: vi.fn() }));
 vi.mock('../services/annex-agent-calls', () => ({ startAgentCalls: vi.fn(() => () => {}) }));
 vi.mock('../services/dispatcher/dispatcher-service', async (importOriginal) => ({
   ...await importOriginal<typeof import('../services/dispatcher/dispatcher-service')>(),
@@ -176,6 +177,7 @@ import { ipcMain, BrowserWindow } from 'electron';
 import { IPC } from '../../shared/ipc-channels';
 import { dispatcherRoleDisplayName } from '../../shared/dispatcher-name';
 import { startAgentCalls } from '../services/annex-agent-calls';
+import { readActionsForRemoteCaller } from '../services/annex-actions-read';
 import * as annexClient from '../services/annex-client';
 import { runAgentToolForRemoteCaller } from '../services/clubhouse-mcp/tool-registry';
 import { authorizeQueuedAnnexCall, readProjectsForRemoteCaller, reportAnnexDeliveryFailure } from '../services/annex-agent-call-host';
@@ -262,7 +264,7 @@ describe('mcp-binding-handlers registration', () => {
     vi.spyOn(agentConfig, 'peekDurableConfigs').mockResolvedValue([{ id: 'ordinary', name: 'Builder', color: 'blue', createdAt: 'then' }]);
     await restorePersistedBindings();
     expect(startAgentCalls).toHaveBeenCalledTimes(1);
-    const { describeLocalAgent, nameOfLocalSender, runTool, authorizeQueuedCall, onDeliveryFailure, projectReader, groupReceiver, transport } = vi.mocked(startAgentCalls).mock.calls[0][0];
+    const { describeLocalAgent, nameOfLocalSender, runTool, authorizeQueuedCall, onDeliveryFailure, projectReader, groupReceiver, actionsReader, transport } = vi.mocked(startAgentCalls).mock.calls[0][0];
     expect(nameOfLocalSender?.('dispatcher-work')).toBe(name);
     expect(nameOfLocalSender?.('dispatcher-chat')).toBe(name);
     expect(projectStore.peekProjects).not.toHaveBeenCalled();
@@ -278,6 +280,7 @@ describe('mcp-binding-handlers registration', () => {
     expect(await describeLocalAgent('dispatcher-work@another-machine')).toBeUndefined();
     expect(runTool).toBe(runAgentToolForRemoteCaller);
     expect(projectReader).toBe(readProjectsForRemoteCaller);
+    expect(actionsReader).toBe(readActionsForRemoteCaller);
     const post = vi.spyOn(annexClient, 'postToMachine').mockResolvedValue({ status: 200, body: {} });
     const get = vi.spyOn(annexClient, 'requestAgentProjectCatalog').mockResolvedValue({ status: 200, body: {} });
     const readOptions = { signal: new AbortController().signal, maxResponseBytes: 512 * 1024 };
