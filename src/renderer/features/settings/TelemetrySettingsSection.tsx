@@ -1,3 +1,4 @@
+import { NEVER_SENT, SENT } from '../../../shared/telemetry/consent-copy';
 /**
  * Settings → Logging → Telemetry export (docs/telemetry-otel-spec.md §6.8).
  *
@@ -57,23 +58,7 @@ function healthText(d: TelemetryDestinationStatus): { text: string; bad: boolean
 }
 
 /** Spec §5.5. Shown in the consent step and in "Learn what's sent". */
-export const NEVER_SENT = [
-  'Prompts, tasks, instructions and agent messages',
-  'Terminal output, tool input and output',
-  'File contents, diffs, commit messages and search queries',
-  'File paths, repository URLs and branch names',
-  'Project, agent and canvas names',
-  'Error messages and raw stack traces (only sanitized frames)',
-  'Hostnames, IP addresses, tokens and environment variables',
-];
-
-const SENT = [
-  'Exceptions and crash events, with the error type only',
-  'Durations and outcomes of flows such as startup, agent spawn and updates',
-  'Counts and timings, bucketed where needed',
-  'App version, OS type and version, CPU architecture',
-  'A random install ID you can reset, and a new ID each time Clubhouse runs',
-];
+export { NEVER_SENT } from '../../../shared/telemetry/consent-copy';
 
 const isLoopbackHost = (host?: string) => !!host && /^(localhost|127\.0\.0\.1|\[::1\])(:\d+)?$/.test(host);
 

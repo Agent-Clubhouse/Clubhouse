@@ -8619,7 +8619,28 @@
           "path": "/api/v1/app/settings",
           "version": 1,
           "writes": [
-            "richChatContent"
+            "richChatContent",
+            "experimental.chat",
+            "experimental.richChatContent",
+            "experimental.themeGradients",
+            "experimental.newChrome",
+            "experimental.goobers",
+            "experimental.dispatcherDebug",
+            "experimental.antigravityProvider",
+            "annex.enableServer",
+            "annex.enableClient",
+            "annex.networkEnabled",
+            "annex.loopbackOnly",
+            "annex.acceptHandoffs",
+            "annex.autoReconnect",
+            "annex.alias",
+            "annex.color",
+            "annex.reachableAs",
+            "telemetry.azure.enabled",
+            "telemetry.otlp.enabled",
+            "telemetry.framebriar.enabled",
+            "app.restart",
+            "annex.reset"
           ]
         },
         "appUpdate": {

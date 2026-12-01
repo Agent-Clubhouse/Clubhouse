@@ -1731,3 +1731,50 @@ Older phones ignore the optional capability, field and event.
 The canonical `test/fixtures/annex-mobile/project-links.json` includes an accepted
 link, its snapshot value, a Keep separate removal, a manual link and an unlink
 change. The fixture uses qualified references even when only one desktop answers.
+
+### Selected-computer app settings catalog (#4005 N1)
+
+The existing authenticated `GET /api/v1/app/settings` adds an optional `catalog`.
+Each allowlisted row names its `key`, opaque `revision`, `stored` and `effective`
+values, `source`, and whether it is `writable`. Host build eligibility and
+unreadable settings remain visible. `annexRuntime` reports the effective listening
+scope and any host-process restriction, without exposing process configuration.
+`startup.instanceId` identifies this app run; a lost restart reply does not prove
+that a new run started. Older `richChatContent` reads and patches remain supported.
+
+Write one displayed row with `PATCH` on the same route:
+`{version:1, expectedRevision:row.revision, key:row.key, value}`. Unknown keys,
+batches, wrong types and oversized text are rejected. The revision covers the
+persisted sources for that key; authorization and the revision are rechecked at
+atomic replacement. Another computer's selected settings are never written to
+this computer's local stores. A missing reply has an uncertain outcome: GET once
+to read back, and never resubmit the mutation automatically.
+
+The catalog includes the local Chat/rich-content/layout/gradient controls,
+locally offered experimental flags (only when this host build is eligible),
+Annex server/client/network/scope/handoff/reconnect switches and editable name,
+color and reachable-as fields. The host's process-level scope restrictions still
+apply. Disabling Annex or changing its scope can sever the requesting connection.
+`annex.reset: true` uses the same local reset confirmation and host action: save
+disabled settings, stop Annex, remove identity/certificate/pairings. Pairing recovery
+is a separate capability. `app.restart: true` uses the existing local bounded
+shutdown and relaunch; it does not introduce an agent restart policy.
+
+The three `telemetry.{azure,otlp,framebriar}.enabled` choices use the same local
+telemetry control, consent version, actual destination and secure-storage checks.
+An enable needing local consent returns `result.status: "needs_confirmation"`
+with `needs`, `host`, `hosts` and optionally `followHost`. Render the same consent
+copy and recipients; only the person's confirmation click resubmits that explicit
+choice with `acknowledgements: {consent, host?, followHost?, weakStorage?}` and the
+original reviewed revision. No acknowledgement is inferred from pairing, an agent
+message or a transport retry. `refused` contains the host's explanation. Secrets,
+configuration credentials and hash salts are never projected; the revision also
+binds telemetry's configured encrypted secret file. No destination configuration,
+secret editing, install-ID resets or data deletion is added by this package.
+
+Runtime acceptance on two desktops and a phone is deferred. Exercise selection
+of each computer, stored/effective values, host build and process restrictions,
+simultaneous/stale writes, pairing revocation during persistence, local and remote
+telemetry consent equivalence, request/reply loss, restart, and a reset which
+revokes its own transport. Availability/login controls, picker alternatives,
+pairing recovery and agent restart policy belong to separate packages.

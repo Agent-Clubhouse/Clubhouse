@@ -1,4 +1,4 @@
-import type { RemoteAppSettings, RemoteAppSettingsPatch } from '../../shared/remote-app-settings';
+import { isRemoteAppSettings, type RemoteAppSettings, type RemoteAppSettingsPatch } from '../../shared/remote-app-settings';
 import { receiveRemoteReorder, retireRemoteReorders } from './remote-reorder-commands';
 import { receiveRemoteShellReply, retireRemoteShellRequests } from './remote-shell-commands';
 import { SNAPSHOT_VERSIONS, acceptsSnapshotVersion, snapshotVersionProblem } from '../../shared/annex-snapshot-protocol';
@@ -3353,9 +3353,7 @@ export async function requestAppSettings(fingerprint: string, patch?: RemoteAppS
   });
   if (response.status !== 200) throw new Error(response.status === 404 ? 'app_settings_not_supported' : response.status === 409 ? 'app_settings_changed' : 'app_settings_unconfirmed');
   const body = JSON.parse(response.body.toString('utf8')) as RemoteAppSettings;
-  if (body?.version !== 1 || !/^[a-f0-9]{64}$/.test(body.revision) || typeof body.richChatContent?.effective !== 'boolean'
-    || ![true, false, null].includes(body.richChatContent.stored) || !['saved', 'default', 'unreadable'].includes(body.richChatContent.source)
-    || typeof body.startup?.safeMode !== 'boolean') throw new Error('app_settings_unconfirmed');
+  if (!isRemoteAppSettings(body)) throw new Error('app_settings_unconfirmed');
   return body;
 }
 

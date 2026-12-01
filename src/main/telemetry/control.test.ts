@@ -113,6 +113,29 @@ beforeEach(() => {
 });
 
 describe('telemetry settings control', () => {
+  it('keeps the same consent gates when a revision-fenced remote choice is supplied', async () => {
+    await control.saveAzureConnectionString(CS);
+    const check = vi.fn();
+    const afterOptIn = vi.fn();
+    const preconditions = { settings: { prepare: async () => {}, check }, optIn: { prepare: async () => {}, check }, afterOptIn, assertAuthorized: vi.fn() };
+    expect(await control.setEnabled('azure', true, {}, preconditions)).toMatchObject({ ok: false, reason: 'needs_confirmation', needs: ['consent', 'destination'], hosts: [HOST] });
+    expect(afterOptIn).not.toHaveBeenCalled();
+    expect(state.calls).not.toContain('enable');
+    expect(await control.setEnabled('azure', true, { consent: true, host: HOST }, preconditions)).toMatchObject({ ok: true });
+    expect(afterOptIn).toHaveBeenCalledOnce();
+    expect(preconditions.assertAuthorized).toHaveBeenCalled();
+  });
+
+  it('refuses a remote choice that loses its revision or pairing while prepare awaits', async () => {
+    await control.saveAzureConnectionString(CS);
+    const check = vi.fn().mockImplementationOnce(() => {}).mockImplementation(() => { throw new Error('authorization_changed'); });
+    const preconditions = { settings: { prepare: async () => {}, check }, optIn: { prepare: async () => {}, check }, afterOptIn: vi.fn(), assertAuthorized: vi.fn() };
+    await expect(control.setEnabled('azure', true, { consent: true, host: HOST }, preconditions)).rejects.toThrow('authorization_changed');
+    expect(entry('azure').enabled).toBe(false);
+    expect(preconditions.afterOptIn).not.toHaveBeenCalled();
+    expect(state.calls).not.toContain('enable');
+  });
+
   it('masks the connection string in status: last four of the key plus the host', async () => {
     await control.saveAzureConnectionString(CS);
     const status = await control.getStatus();
