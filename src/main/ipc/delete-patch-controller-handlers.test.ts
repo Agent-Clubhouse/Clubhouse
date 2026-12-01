@@ -1,0 +1,99 @@
+/** Actual IPC→registry→held-client→native Save composition. Host transport/picker/write effects are inert. */
+import { EventEmitter } from 'node:events';
+import { createHash } from 'node:crypto';
+import { beforeEach, afterEach, expect, it, vi } from 'vitest';
+import { BrowserWindow, dialog, ipcMain, type IpcMainInvokeEvent } from 'electron';
+import * as fs from 'node:fs/promises';
+import { IPC } from '../../shared/ipc-channels';
+import { DELETE_PATCH_CAPABILITY, DELETE_PATCH_OUTCOME_PATH, DELETE_PATCH_REVIEW_PATH } from '../../shared/delete-patch-wire';
+import { RemoteDeletePatchClient } from '../services/remote-delete-patch-client';
+import { registerDeletePatchControllerHandlers } from './delete-patch-controller-handlers';
+import { DeletePatchControllerRegistry } from './delete-patch-controller-registry';
+import { deletePatchPreviewFixture, deletePatchOutcomeFixture } from '../../shared/__test-utils__/delete-patch-fixture';
+const f = vi.hoisted(() => ({ capture: vi.fn(), window: { isDestroyed: vi.fn(() => false) } }));
+vi.mock('electron', () => ({ BrowserWindow: { fromWebContents: vi.fn(), getFocusedWindow: vi.fn() }, dialog: { showSaveDialog: vi.fn() }, ipcMain: { handle: vi.fn() } }));
+vi.mock('../services/annex-client', () => ({ captureDeletePatchControllerClient: f.capture }));
+vi.mock('../services/delete-patch-artifact-host', () => ({ deletePatchArtifactRoot: () => '/private/retention' }));
+vi.mock('node:fs/promises', () => ({ realpath: vi.fn(async p => p), writeFile: vi.fn(async () => {}) }));
+const events: IpcMainInvokeEvent[] = [];
+function event() { const sender = Object.assign(new EventEmitter(), { mainFrame: {}, isDestroyed: vi.fn(() => false) }), event = { sender, senderFrame: sender.mainFrame } as unknown as IpcMainInvokeEvent; events.push(event); return event; }
+function handle(channel: string) { return vi.mocked(ipcMain.handle).mock.calls.find(([name]) => name === channel)![1]; }
+const reply = (body: unknown, status = 200) => ({ status, body: Buffer.from(JSON.stringify(body)) });
+function host() {
+  let pairing: object = {}, generation = 1; const reviews = new Map<string, ReturnType<typeof deletePatchPreviewFixture>>(), bytes = { plain: Buffer.from('ab'), exact: Buffer.from('abc') };
+  const request = vi.fn(async (method: string, path: string, raw?: unknown) => {
+    if (path === '/api/v1/mobile/capabilities') return reply({ epoch: 'host-epoch', controlAvailable: true, commands: ['agent.deleteWithPatch'], deleteSavePatch: DELETE_PATCH_CAPABILITY });
+    if (path === DELETE_PATCH_REVIEW_PATH) {
+      const input = raw as { commandId: string; selection: ReturnType<typeof deletePatchPreviewFixture>['selection'] }, preview = deletePatchPreviewFixture(input.commandId);
+      preview.selection = input.selection; Object.assign(preview.deleteReview.items[0], { helpers: input.selection.helpers, force: input.selection.force });
+      for (const field of ['plain', 'exact'] as const) preview.outputs[0][field].sha256 = createHash('sha256').update(bytes[field]).digest('hex');
+      reviews.set(preview.commandId, preview); return reply(preview);
+    }
+    if (path.startsWith(DELETE_PATCH_OUTCOME_PATH)) return reply(deletePatchOutcomeFixture(reviews.get(decodeURIComponent(path.split('/').at(-1)!))!));
+    if (path.startsWith('/api/v1/delete-patch-artifacts/')) {
+      const url = new URL(path, 'https://inert'), id = url.pathname.split('/').at(-1), outcome = deletePatchOutcomeFixture([...reviews.values()].at(-1)!);
+      const output = outcome.artifacts.find(item => item.artifact.id === id)!, offset = Number(url.searchParams.get('offset')), length = Number(url.searchParams.get('length'));
+      const data = bytes[output.format === 'plain-patch' ? 'plain' : 'exact'].subarray(offset, offset + length);
+      return reply({ version: 1, state: 'available', artifact: output.artifact, data: data.toString('base64'), offset, eof: offset + data.length === output.artifact.bytes });
+    }
+    const input = raw as { commandId: string }; expect(method).toBe('POST'); return reply({ version: 1, epoch: 'host-epoch', commandId: input.commandId, status: 'completed', result: deletePatchOutcomeFixture(reviews.get(input.commandId)!) });
+  });
+  f.capture.mockImplementation((host, human) => {
+    expect(host).toBe('selected-host'); human(); const original = pairing, epoch = generation;
+    return { host, pairing: original, client: new RemoteDeletePatchClient({ request, current: () => { try { human(); return original === pairing && epoch === generation; } catch { return false; } } }) };
+  });
+  return { reviews, bytes, request, replace: () => { pairing = {}; }, reconnect: () => { generation++; } };
+}
+beforeEach(() => {
+  vi.clearAllMocks(); f.window.isDestroyed.mockReturnValue(false); vi.mocked(BrowserWindow.fromWebContents).mockReturnValue(f.window as never); vi.mocked(BrowserWindow.getFocusedWindow).mockReturnValue(f.window as never);
+  vi.mocked(fs.realpath).mockImplementation(async p => p as string); vi.mocked(fs.writeFile).mockResolvedValue(); vi.mocked(dialog.showSaveDialog).mockResolvedValue({ canceled: false, filePath: '/person/selected.patch' }); registerDeletePatchControllerHandlers();
+});
+afterEach(() => { for (const e of events.splice(0)) e.sender.emit('destroyed'); });
+const channels = IPC.ANNEX_CLIENT;
+async function prepared(h: ReturnType<typeof host>, e: IpcMainInvokeEvent) { const preview = await handle(channels.DELETE_PATCH_PREPARE)(e, 'selected-host', deletePatchPreviewFixture().selection, 'intent-1'); return { preview, submit: () => handle(channels.DELETE_PATCH_SUBMIT)(e, 'selected-host', preview.commandId), h }; }
+it('registers the six narrow main-frame entries and keeps negotiation read-only', async () => {
+  const h = host(), e = event(); expect(vi.mocked(ipcMain.handle).mock.calls.map(([name]) => name)).toEqual([channels.DELETE_PATCH_SUPPORT, channels.DELETE_PATCH_PREPARE, channels.DELETE_PATCH_SUBMIT, channels.DELETE_PATCH_STATUS, channels.DELETE_PATCH_READ, channels.DELETE_PATCH_SAVE]);
+  expect(await handle(channels.DELETE_PATCH_SUPPORT)(e, 'selected-host')).toEqual({ supported: true }); expect(h.request.mock.calls.map(([method, path]) => [method, path])).toEqual([['GET', '/api/v1/mobile/capabilities']]); expect(e.sender.eventNames()).toEqual([]);
+});
+it.each(['subframe', 'unowned', 'destroyed'] as const)('refuses %s before any host request or native UI', async kind => {
+  const h = host(), e = event(); if (kind === 'subframe') Object.assign(e, { senderFrame: {} }); if (kind === 'unowned') vi.mocked(BrowserWindow.fromWebContents).mockReturnValue(null); if (kind === 'destroyed') vi.mocked(e.sender.isDestroyed).mockReturnValue(true);
+  await expect(handle(channels.DELETE_PATCH_SUPPORT)(e, 'selected-host')).rejects.toThrow('controller_unavailable'); await expect(handle(channels.DELETE_PATCH_PREPARE)(e, 'selected-host', deletePatchPreviewFixture().selection, 'intent-1')).rejects.toThrow('controller_unavailable'); expect(h.request).not.toHaveBeenCalled(); expect(dialog.showSaveDialog).not.toHaveBeenCalled();
+});
+it('uses the held digest exactly once; a different window cannot redeem the intent or its artifacts', async () => {
+  const h = host(), e = event(), p = await prepared(h, e), outcome = await p.submit(); await expect(p.submit()).rejects.toThrow('controller_unavailable');
+  expect(h.request.mock.calls.filter(([method, path]) => method === 'POST' && path.includes('/commands'))).toHaveLength(1); const artifact = outcome.artifacts[1].artifact;
+  expect((await handle(channels.DELETE_PATCH_SAVE)(event(), 'selected-host', p.preview.commandId, artifact)).state).toBe('failed'); expect(dialog.showSaveDialog).not.toHaveBeenCalled();
+  let written: Buffer | undefined; vi.mocked(fs.writeFile).mockImplementationOnce(async (_path, bytes) => { written = Buffer.from(bytes as Uint8Array); });
+  expect(await handle(channels.DELETE_PATCH_SAVE)(e, 'selected-host', p.preview.commandId, artifact)).toEqual({ state: 'saved' }); expect(written).toEqual(h.bytes.plain);
+  expect(dialog.showSaveDialog).toHaveBeenCalledExactlyOnceWith(f.window, expect.objectContaining({ defaultPath: `${artifact.id}.patch` })); expect(fs.writeFile).toHaveBeenCalledExactlyOnceWith('/person/selected.patch', expect.any(Buffer));
+});
+it('reconciles the original ID with GET only after a lost submission and reconnect, then saves its exact original ref', async () => {
+  const h = host(), e = event(), p = await prepared(h, e), transport = h.request.getMockImplementation()!;
+  h.request.mockImplementationOnce((...args) => transport(...args)).mockRejectedValueOnce(new Error('lost after send'));
+  expect((await p.submit()).state).toBe('unknown'); h.reconnect(); const outcome = await handle(channels.DELETE_PATCH_STATUS)(e, 'selected-host', p.preview.commandId); expect(outcome.state).toBe('completed');
+  expect(h.request.mock.calls.at(-1)!.slice(0, 2)).toEqual(['GET', `${DELETE_PATCH_OUTCOME_PATH}/host-epoch/intent-1`]); await expect(p.submit()).rejects.toThrow();
+  vi.mocked(dialog.showSaveDialog).mockResolvedValueOnce({ canceled: true, filePath: '' }); expect(await handle(channels.DELETE_PATCH_SAVE)(e, 'selected-host', p.preview.commandId, outcome.artifacts[1].artifact)).toEqual({ state: 'cancelled' }); expect(fs.writeFile).not.toHaveBeenCalled();
+  expect(h.request.mock.calls.filter(([method, path]) => method === 'POST' && path.includes('/commands'))).toHaveLength(1);
+});
+it('withholds all old references after equal-scalar pairing retirement, without auto-submission or native Save', async () => {
+  const h = host(), e = event(), p = await prepared(h, e), outcome = await p.submit(); h.replace();
+  expect(await handle(channels.DELETE_PATCH_STATUS)(e, 'selected-host', p.preview.commandId)).toEqual({ state: 'unknown', artifacts: [], reason: 'delete_patch_original_pairing_retired' });
+  expect((await handle(channels.DELETE_PATCH_SAVE)(e, 'selected-host', p.preview.commandId, outcome.artifacts[1].artifact)).state).toBe('failed'); expect(dialog.showSaveDialog).not.toHaveBeenCalled(); expect(fs.writeFile).not.toHaveBeenCalled();
+});
+it('status of an absent lease is explicitly unknown without re-prepare or any network mutation', async () => {
+  const h = host(), e = event(); expect((await handle(channels.DELETE_PATCH_STATUS)(e, 'selected-host', 'missing')).state).toBe('unknown'); expect(h.request).not.toHaveBeenCalled(); expect(e.sender.eventNames()).toEqual([]);
+});
+it.each(['prepare', 'submit', 'status', 'read'] as const)('rechecks exact original authority at final %s IPC publication after every registry/client await', async kind => {
+  const h = host(), e = event(); let p: Awaited<ReturnType<typeof prepared>> | undefined, outcome: ReturnType<typeof deletePatchOutcomeFixture> | undefined;
+  if (kind !== 'prepare') p = await prepared(h, e); if (kind === 'status' || kind === 'read') outcome = await p!.submit();
+  const check = DeletePatchControllerRegistry.prototype.assertPublication;
+  const injected = vi.spyOn(DeletePatchControllerRegistry.prototype, 'assertPublication').mockImplementation(function (event, value) { h.replace(); return check.call(this, event, value); });
+  try {
+    const pending = kind === 'prepare' ? handle(channels.DELETE_PATCH_PREPARE)(e, 'selected-host', deletePatchPreviewFixture().selection, 'intent-1')
+      : kind === 'submit' ? p!.submit() : kind === 'status' ? handle(channels.DELETE_PATCH_STATUS)(e, 'selected-host', 'intent-1')
+      : handle(channels.DELETE_PATCH_READ)(e, 'selected-host', 'intent-1', outcome!.artifacts[1].artifact, 0, 2);
+    await expect(pending).rejects.toThrow('controller_unavailable');
+    expect(dialog.showSaveDialog).not.toHaveBeenCalled(); expect(fs.writeFile).not.toHaveBeenCalled();
+    expect(h.request.mock.calls.filter(([method, path]) => method === 'POST' && path.includes('/commands'))).toHaveLength(kind === 'prepare' ? 0 : 1);
+  } finally { injected.mockRestore(); }
+});

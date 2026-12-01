@@ -265,6 +265,9 @@ import { combinePrivateReadAssertions, sendPrivateJson } from './annex-private-r
 import { createAnnexFolderSettings } from './annex-folder-setting-host';
 import { captureDeletePatchArtifactRequester, respondDeletePatchArtifactRead } from './annex-delete-patch-artifacts';
 import { hostDeletePatchArtifacts } from './delete-patch-artifact-host';
+import { hostDeletePatchCommands } from './delete-patch-command-host';
+import { dispatchDeletePatchReadRoute } from './delete-patch-read-routes';
+import { DeletePatchReviewError } from './delete-patch-reviews';
 import { AGENT_ICON_ERROR_PREFIX, AGENT_ICON_LIMITS } from '../../shared/remote-agent-icon';
 import { FOLDER_SETTING_ERROR_PREFIX, FOLDER_SETTING_LIMITS } from '../../shared/remote-folder-setting';
 import { HOST_OPERATION_LIMITS } from '../../shared/remote-host-operation';
@@ -4031,6 +4034,44 @@ async function handleDeletePatchArtifactRoute(ctx: AnnexRouteContext, match: Reg
   }
 }
 
+/** Independent of a completed preview response; prepared plans never retain the original request or its response body. */
+function deletePatchOwnerAuthority(principal: AnnexPrincipal, pairing: ReturnType<HumanPairingLifetimes['capture']>, host: string): () => void {
+  const server = tlsServer, generation = serverGeneration, epoch = mobileCommands.epoch;
+  return () => {
+    if (!server || server !== tlsServer || generation !== serverGeneration || !pairing.key || !pairing.current()
+      || epoch !== mobileCommands.epoch || host !== annexIdentity.getPublicIdentity()?.fingerprint || !stillAuthorized(principal, authorizerDeps)) throw new DeletePatchReviewError('delete_patch_authorization_revoked');
+  };
+}
+function deletePatchReadPublication(current: () => void, requestCurrent: () => boolean): () => void {
+  return () => { current(); if (!requestCurrent()) throw new DeletePatchReviewError('delete_patch_authorization_revoked'); };
+}
+/** Host-built review/status only. Exact reviewed mutation dispatch remains separately gated. */
+async function handleDeletePatchReadRoute(ctx: AnnexRouteContext, kind: 'review' | 'status', match: RegExpMatchArray): Promise<void> {
+  ctx.res.setHeader('Cache-Control', 'no-store');
+  if (ctx.requireMtls()) { ctx.req.resume(); return; }
+  const principal = { ...ctx.principal }, epoch = mobileCommands.epoch;
+  const pairing = humanPairings.capture(principal.fingerprint), host = annexIdentity.getPublicIdentity()?.fingerprint ?? '';
+  const current = deletePatchOwnerAuthority(principal, pairing, host);
+  const requestCurrent = artifactRequestAuthority(ctx.req, ctx.reauthorize, host);
+  const beforeReply = deletePatchReadPublication(current, requestCurrent);
+  try {
+    beforeReply();
+    if (kind === 'status' && decodeURIComponent(match[1]) !== epoch) { sendPrivateJson(ctx.res, 409, { error: 'delete_patch_review_unknown_or_expired' }, beforeReply); return; }
+    const result = await dispatchDeletePatchReadRoute(hostDeletePatchCommands(() => mobileCommands.epoch),
+      { owner: { host, requester: principal.fingerprint, pairing: pairing.key! }, current },
+      { kind, epoch, ...(kind === 'status' && { commandId: decodeURIComponent(match[2]) }), viewerFeatures: approvalFeatures(ctx.req.headers[APPROVAL_FEATURES_HEADER]), readBody: limit => readCappedBody(ctx.req, limit) });
+    beforeReply(); ctx.assertRecoveryCurrent = combinePrivateReadAssertions(ctx.assertRecoveryCurrent, beforeReply, result.assertCurrent);
+    sendPrivateJson(ctx.res, result.status, result.body, ctx.assertRecoveryCurrent);
+  } catch (error) {
+    // telemetry-exempt: host paths, native diagnostics and original owner metadata never become an error response.
+    if (ctx.res.destroyed || ctx.res.writableEnded) return;
+    let code = error instanceof DeletePatchReviewError ? error.code : 'delete_patch_read_unavailable';
+    try { beforeReply(); } catch { code = 'delete_patch_authorization_revoked'; }
+    const status = code === 'delete_patch_authorization_revoked' ? 403 : code === 'invalid_delete_patch_request' ? 400 : code === 'delete_patch_review_unknown' ? 404 : isBodyTooLarge(error) ? 413 : 409;
+    sendJson(ctx.res, status, { error: code });
+  }
+}
+
 async function handleProjectFileOperationRoute(ctx: AnnexRouteContext, match: RegExpMatchArray): Promise<void> {
   if (ctx.requireMtls()) { ctx.req.resume(); return; }
   const pairing = () => {
@@ -6939,6 +6980,8 @@ const ANNEX_HTTP_ROUTE_TABLE: AnnexHttpRoute[] = [
   { method: 'GET', pattern: /^\/api\/v1\/agents\/([^/?]+)\/(details)(\?.*)?$/, handler: handleAgentSettingsDetailsRoute },
   { method: 'GET', pattern: /^\/api\/v1\/agents\/([^/?]+)\/(changes)(\?.*)?$/, handler: handleAgentSettingsDetailsRoute },
   { method: 'GET', pattern: /^\/api\/v1\/delete-patch-artifacts\/([^/?#]+)(\?.*)?$/, handler: Object.assign(handleDeletePatchArtifactRoute, { privateRead: true as const }) },
+  { method: 'POST', pattern: /^\/api\/v1\/delete-with-patch\/reviews$/, handler: Object.assign((ctx: AnnexRouteContext, match: RegExpMatchArray) => handleDeletePatchReadRoute(ctx, 'review', match), { privateRead: true as const }) },
+  { method: 'GET', pattern: /^\/api\/v1\/delete-with-patch\/operations\/([^/?#]+)\/([^/?#]+)$/, handler: Object.assign((ctx: AnnexRouteContext, match: RegExpMatchArray) => handleDeletePatchReadRoute(ctx, 'status', match), { privateRead: true as const }) },
   { method: 'POST', pattern: /^\/api\/v1\/projects\/([^/]+)\/files\/operation$/, handler: handleProjectFileOperationRoute },
   { method: 'GET', pattern: /^\/api\/v1\/projects\/([^/]+)\/files\/tree(\?.*)?$/, handler: handleProjectFilesTreeRoute },
   { method: 'GET', pattern: /^\/api\/v1\/projects\/([^/]+)\/files\/read(\?.*)?$/, handler: handleProjectFilesReadRoute },

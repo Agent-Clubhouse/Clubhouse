@@ -396,6 +396,12 @@ vi.stubGlobal('clubhouse', {
     purgeServerConfig: asyncNoop,
   },
   annexClient: {
+    deletePatchSupport: vi.fn(async () => ({ supported: false, reason: 'unavailable' as const })),
+    deletePatchPrepare: vi.fn(async () => { throw new Error('inert_patch_review_unavailable'); }),
+    deletePatchSubmit: vi.fn(async () => ({ state: 'unknown' as const, artifacts: [] })),
+    deletePatchStatus: vi.fn(async () => ({ state: 'unknown' as const, artifacts: [] })),
+    deletePatchRead: vi.fn(async () => { throw new Error('inert_patch_read_unavailable'); }),
+    deletePatchSave: vi.fn(async () => ({ state: 'cancelled' as const })),
     agentSettings: vi.fn(async () => ({ status: 'offline' })),
     dispatcherDetails: vi.fn(async () => ({ status: 'unavailable' })),
     controllerChatPage: vi.fn(async () => ({ status: 'offline' })),

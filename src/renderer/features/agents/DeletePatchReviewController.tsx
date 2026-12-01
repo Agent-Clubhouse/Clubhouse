@@ -14,7 +14,7 @@ interface Props {
   files: DeletePatchControllerFiles; choices: Pick<DeletePatchSelection, 'helpers' | 'force'>;
   current(): boolean;
 }
-/** Independent normal-dialog child. Production mount/IPC registration remains a separate explicit integration. */
+/** Normal-dialog child. The integration supplies original-window IPC and a pinned selected-host lifetime. */
 export function DeletePatchReviewController(props: Props) { return <MountedDeletePatchReview key={props.hostLifetime} {...props} />; }
 function MountedDeletePatchReview({ hostName, hostLifetime, session, commands, files, choices, current }: Props) {
   const state = useSyncExternalStore(session.subscribe, session.getSnapshot), selected = state.records.find(record => record.preview.commandId === state.selected);

@@ -45,7 +45,8 @@ function HostRetainedDeletePatches({ port, referencesOnly }: { port: RetainedDel
     const show = (message: string) => { current(); setOutcomes(previous => ({ ...previous, [entry.artifact.id]: message })); };
     setBusy(true);
     try {
-      const bytes = await downloadRetainedDeletePatch(port, entry.artifact, controller.signal, current);
+      // Reference-only remote Save is materialized/verified in main after its native picker, under the shared budget.
+      const bytes = referencesOnly ? new Uint8Array() : await downloadRetainedDeletePatch(port, entry.artifact, controller.signal, current);
       current(); const result = await port.save(bytes, retainedDeletePatchFilename(entry), entry.artifact); current();
       show(result.state === 'saved' ? 'Saved on this computer.' : result.state === 'cancelled' ? 'Save cancelled. The host copy remains until expiry.'
         : result.state === 'failed' ? 'Save failed. The host copy remains until expiry.' : 'Save outcome is unknown. No save was retried.');

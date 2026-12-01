@@ -36,6 +36,7 @@ it('requires separate review, deletion and Save clicks; cancelling Save preserve
   fireEvent.click(screen.getByRole('button', { name: 'Submit reviewed deletion' })); await screen.findByText(/Deletion outcome: completed/);
   await screen.findByText(/Previously retained references/); expect(value.files.read).not.toHaveBeenCalled(); expect(value.files.save).not.toHaveBeenCalled();
   fireEvent.click(screen.getByRole('button', { name: 'Save plain patch' })); await screen.findByText(/Save cancelled/);
+  expect(value.files.read).not.toHaveBeenCalled(); // Main verifies/downloads only after the native picker; renderer supplies the original ref alone.
   expect(value.files.save).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ id: '22222222-2222-4222-8222-222222222222' }));
   expect(value.commands.submit).toHaveBeenCalledOnce(); expect(value.session.getSnapshot().records[0].outcome?.artifacts).toHaveLength(2);
   fireEvent.click(screen.getByRole('button', { name: 'Check original outcome' })); await waitFor(() => expect(value.commands.status).toHaveBeenCalledOnce()); expect(value.files.save).toHaveBeenCalledOnce();
