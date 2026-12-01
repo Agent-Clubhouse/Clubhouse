@@ -873,6 +873,50 @@ describe('annex-client', () => {
     });
 
     describe('reverse Details admission', () => {
+      describe('pinned handoff policy controller transport', () => {
+        const intent = { epoch: '00000000-0000-4000-8000-000000000001', id: '00000000-0000-4000-8000-000000000002' };
+        const view = { feature: 'project-handoff-policy', projectId: 'host-project', projectName: 'Host', intent,
+          bounds: { totalBytes: 1024, perFileBytes: 512, maxFiles: 1 }, notSecretPaths: [], historyActionIds: [] };
+        const change = { kind: 'not-secret' as const, paths: ['fixture.txt'] };
+        it('uses selected pinned direct HTTPS and only one original-intent POST', async () => {
+          annexClient._addConnectedSatelliteForTesting(fingerprint);
+          const calls: Array<{ url: string; options: https.RequestOptions; body: string }> = [];
+          vi.mocked(https.request).mockImplementation(((url: string, options: https.RequestOptions, callback: (res: unknown) => void) => {
+            const call = { url, options, body: '' }; calls.push(call);
+            return Object.assign(new EventEmitter(), { setTimeout: vi.fn(), destroy: vi.fn(), write: (bytes: string) => { call.body += bytes; },
+              end: () => {
+                const response = Object.assign(new EventEmitter(), { statusCode: 200, headers: {} }); callback(response);
+                response.emit('data', Buffer.from(JSON.stringify(options.method === 'POST' ? { state: 'completed' } : view))); response.emit('end');
+              } });
+          }) as never);
+          expect(await annexClient.requestHandoffPolicy(fingerprint, 'host-project', () => {})).toEqual(view);
+          expect(await annexClient.submitHandoffPolicy(fingerprint, intent, change, () => {})).toEqual({ state: 'completed' });
+          expect(calls.map(call => call.options.method)).toEqual(['GET', 'POST']);
+          expect(calls[0].url).toContain('/api/v1/projects/host-project/handoff-policy');
+          expect(calls[1].body).toBe(JSON.stringify({ intent, change }));
+          expect(calls[1].options).toMatchObject({ pinned: true });
+          expect(annexControl.request).not.toHaveBeenCalled();
+        });
+        it('keeps a lost accepted reverse submission status-only with no direct or legacy replay', async () => {
+          vi.mocked(annexControl.request)
+            .mockResolvedValueOnce({ status: 200, headers: {}, body: Buffer.from(JSON.stringify(view)) })
+            .mockRejectedValueOnce(new Error('offline_after_post'))
+            .mockResolvedValueOnce({ status: 200, headers: {}, body: Buffer.from('{"state":"unknown"}') });
+          expect(await annexClient.requestHandoffPolicy(fingerprint, 'host-project', () => {})).toEqual(view);
+          await expect(annexClient.submitHandoffPolicy(fingerprint, intent, change, () => {})).rejects.toThrow('offline_after_post');
+          expect(await annexClient.requestHandoffPolicyOutcome(fingerprint, intent, () => {})).toEqual({ state: 'unknown' });
+          expect(vi.mocked(annexControl.request).mock.calls.map(([, request]) => request.method)).toEqual(['GET', 'POST', 'GET']);
+          expect(vi.mocked(annexControl.request).mock.calls[1][1]).toMatchObject({ path: '/api/v1/project-handoff-policy/operations', body: JSON.stringify({ intent, change }) });
+          expect(https.request).not.toHaveBeenCalled();
+        });
+        it('withholds a late old-epoch reverse read before a save is possible', async () => {
+          vi.mocked(annexControl.request).mockImplementationOnce(async () => {
+            epoch++; devicesChanged(); return { status: 200, headers: {}, body: Buffer.from(JSON.stringify(view)) };
+          });
+          await expect(annexClient.requestHandoffPolicy(fingerprint, 'host-project', () => {})).rejects.toThrow();
+          expect(annexControl.request).toHaveBeenCalledOnce(); expect(https.request).not.toHaveBeenCalled();
+        });
+      });
       describe('pinned relationship controller transport', () => {
         const admission = { version: 1 as const, epoch: 'relationship-epoch', id: 'intent', expiresAt: 1000, token: 'original-ticket' };
         const capability = { version: 1, feature: 'relationship-controls', epoch: admission.epoch };
