@@ -250,6 +250,21 @@ describe('original group write authority', () => {
       expect(await as(A, async () => A.requests!.listGrantRequests())).toEqual([]);
     });
 
+    it.each(authors)('%s author: an allowed-but-replaced foreign membership cannot resume the original native Ask', async form => {
+      const id = await sharedProject(), who = `builder@${B.fp}`; await setup(id, who);
+      await as(A, async () => A.roles!.setGroupProjectRole(id, who, 'admin', 'ask'));
+      const write = item(id, { op: 'update', fields: { name: 'membership replacement withheld' } }, authorFor(form));
+      const pending = (await send(write, admission().authority)).results[0];
+      if (pending.status !== 'needs_approval') throw new Error('missing original native Ask');
+      await as(A, async h => {
+        await h.groupProjectHost.updateMembership(id, draft => { draft.explicit.find(entry => entry.address === who)!.addedAt = 'replacement'; });
+        A.requests!.takeGrantRequest(pending.requestId, true); A.requests!.finishGrantAnswer(pending.requestId);
+      });
+      expect((await send(write, admission().authority)).results[0].status).toBe('refused');
+      expect((await as(A, h => h.groupProjectHost.get(id)))!.name).toBe('Launch');
+      expect(await as(A, async () => A.requests!.listGrantRequests())).toEqual([]);
+    });
+
     it('cannot substitute the receiver-qualified id for the authenticated foreign author', async () => {
       const id = await sharedProject(), gate = await setup(id, 'builder');
       const write = item(id, { op: 'post', sender: 'builder', topic: 'work', body: 'forged host identity' }, { agentId: `builder@${A.fp}`, label: 'Builder' });
