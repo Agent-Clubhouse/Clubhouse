@@ -978,6 +978,17 @@ describe('annex-client', () => {
       describe('pinned delete-patch original lifetime', () => {
         const capability = { epoch: 'patch-epoch', controlAvailable: true, commands: ['agent.deleteWithPatch'],
           deleteSavePatch: { version: 1, feature: 'delete-save-patch', reviewPath: '/api/v1/delete-with-patch/reviews', outcomePath: '/api/v1/delete-with-patch/operations', submitPath: '/api/v1/delete-with-patch/commands?receiptVersion=1', command: 'agent.deleteWithPatch' } };
+        it('allows bounded encoded artifact GETs while ordinary JSON retains its 512 KiB cap', async () => {
+          const raw = Buffer.alloc(4 * 1024 * 1024, 37);
+          const reference = { id: '22222222-2222-4222-8222-222222222222', bytes: raw.length, sha256: 'a'.repeat(64), expiresAt: Date.now() + 60000 };
+          vi.mocked(annexControl.request).mockResolvedValueOnce({ status: 200, headers: {}, body: Buffer.from(JSON.stringify({ version: 1, state: 'available', artifact: reference, data: raw.toString('base64'), offset: 0, eof: true })) });
+          const original = annexClient.captureDeletePatchControllerClient(fingerprint, () => {});
+          expect((await original.client.readArtifact(reference, 0, raw.length)).data).toBe(raw.toString('base64'));
+          expect(annexControl.request).toHaveBeenLastCalledWith(fingerprint, expect.objectContaining({ method: 'GET', path: `/api/v1/delete-patch-artifacts/${reference.id}?offset=0&length=${raw.length}` }), expect.objectContaining({ maxResponseBytes: 4 * Math.ceil(raw.length / 3) + 4096 }));
+          vi.mocked(annexControl.request).mockResolvedValueOnce({ status: 200, headers: {}, body: Buffer.from(JSON.stringify(capability)) });
+          await original.client.support();
+          expect(annexControl.request).toHaveBeenLastCalledWith(fingerprint, expect.anything(), expect.objectContaining({ maxResponseBytes: 512 * 1024 }));
+        });
         it('uses only the selected pinned direct endpoint and withholds late output after the original human retires', async () => {
           annexClient._addConnectedSatelliteForTesting(fingerprint); let humanLive = true;
           const original = annexClient.captureDeletePatchControllerClient(fingerprint, () => { if (!humanLive) throw new Error('retired'); });

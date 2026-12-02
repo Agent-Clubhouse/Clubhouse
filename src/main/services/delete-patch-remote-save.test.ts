@@ -1,3 +1,4 @@
+import { DELETE_PATCH_ARTIFACT_RESPONSE_MAX_BYTES as CHUNK } from '../../shared/delete-patch-recovery';
 /** Required native/window/remote ports are inert. No real picker, file write, pairing or deletion occurs. */
 import { beforeEach, expect, it, vi } from 'vitest';
 import { createHash } from 'node:crypto';
@@ -5,7 +6,7 @@ import { saveRemoteDeletePatch } from './delete-patch-remote-save';
 import { deletePatchPreviewFixture } from '../../shared/__test-utils__/delete-patch-fixture';
 import type { DeletePatchRetainedOutput } from '../../shared/delete-patch-command';
 let now: number, active: boolean, paired: boolean, focused: boolean;
-function fixture(size = 300 * 1024) {
+function fixture(size = CHUNK + 17) {
   const data = Buffer.alloc(size, 1), preview = deletePatchPreviewFixture(); preview.expiresAt = now - 1; // Review expiry never extends or destroys retained-byte availability.
   preview.outputs[0].plain = { bytes: size, sha256: createHash('sha256').update(data).digest('hex'), scope: 'base-to-working' };
   const output: DeletePatchRetainedOutput = { format: 'plain-patch', target: { projectId: preview.selection.projectId, agentId: preview.selection.agentId }, artifact: {
@@ -27,7 +28,7 @@ it('verifies original host refs/chunks/digest, uses the original picker name and
   f.remote.assertCurrent.mockImplementation(() => { if (!paired) throw new Error('retired'); order.push('host'); });
   const write = f.native.write.getMockImplementation()!; f.native.write.mockImplementationOnce(async (...args) => { order.push('write'); return write(...args); });
   expect(await f.run()).toEqual({ state: 'saved' }); expect(f.written()).toEqual(f.data);
-  expect(f.remote.readArtifact.mock.calls.map(call => [call[1], call[2]])).toEqual([[0, 1], [0, 256 * 1024], [256 * 1024, 44 * 1024]]);
+  expect(f.remote.readArtifact.mock.calls.map(call => [call[1], call[2]])).toEqual([[0, 1], [0, CHUNK], [CHUNK, 17]]);
   expect(f.human.pick).toHaveBeenCalledExactlyOnceWith(`${f.output.artifact.id}.patch`); expect(f.native.write).toHaveBeenCalledOnce();
   const final = order.slice(order.indexOf('lookup')); expect(final).toEqual(['lookup', 'human', 'host', 'human', 'host', 'write', 'human', 'host']);
   const passed = f.native.write.mock.calls[0][1]; expect(Buffer.from(passed)).toEqual(Buffer.alloc(f.data.length)); // Service releases materialized bytes, without changing the host source.

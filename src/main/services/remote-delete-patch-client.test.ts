@@ -1,3 +1,4 @@
+import { DELETE_PATCH_ARTIFACT_RESPONSE_MAX_BYTES as CHUNK } from '../../shared/delete-patch-recovery';
 /** Mocked pinned transport only. No host service, receipt persistence or native effect is claimed. */
 import { expect, it, vi } from 'vitest';
 import { createHash } from 'node:crypto';
@@ -72,8 +73,8 @@ it.each(['delete_patch_executor_unavailable', 'delete_patch_viewer_update_requir
   expect(await client.submit(original)).toEqual({ state: 'refused', artifacts: [], reason: code }); await expect(client.submit(original)).rejects.toThrow('status_only'); expect(request).toHaveBeenCalledTimes(2);
 });
 
-function artifactRead() {
-  const data = Buffer.from('approved retained artifact bytes'), reference = { id: '22222222-2222-4222-8222-222222222222', bytes: data.length,
+function artifactRead(size = 31) {
+  const data = Buffer.alloc(size, 37), reference = { id: '22222222-2222-4222-8222-222222222222', bytes: data.length,
     sha256: createHash('sha256').update(data).digest('hex'), expiresAt: Date.now() + 60_000 };
   let live = true, now = Date.now();
   const request = vi.fn(async (_method: string, path: string) => {
@@ -99,6 +100,22 @@ it.each(['reference', 'encoding', 'eof', 'offset'] as const)('refuses changed %s
   if (kind === 'encoding') body.data = '@'.repeat(body.data.length); if (kind === 'eof') body.eof = false; if (kind === 'offset') body.offset = 1;
   f.request.mockResolvedValueOnce(reply(body)); await expect(f.client.readArtifact(f.reference, 0, f.data.length)).rejects.toThrow(); expect(f.request).toHaveBeenCalledOnce();
 });
-it.each([-1, 0, 0.5, 256 * 1024 + 1])('refuses invalid Save chunk length %s before any host request', async length => {
+it.each([-1, 0, 0.5, CHUNK + 1])('refuses invalid Save chunk length %s before any host request', async length => {
   const f = artifactRead(); await expect(f.client.readArtifact(f.reference, 0, length)).rejects.toThrow('invalid_delete_patch_read_range'); expect(f.request).not.toHaveBeenCalled();
+});
+
+it('accepts a full 4 MiB chunk and exact tail with a bounded encoded allowance', async () => {
+  const f = artifactRead(CHUNK + 17);
+  const first = await f.client.readArtifact(f.reference, 0, CHUNK), tail = await f.client.readArtifact(f.reference, CHUNK, 17);
+  expect(first).toMatchObject({ artifact: f.reference, offset: 0, eof: false });
+  expect(tail).toMatchObject({ artifact: f.reference, offset: CHUNK, eof: true });
+  expect(Buffer.concat([Buffer.from(first.data, 'base64'), Buffer.from(tail.data, 'base64')])).toEqual(f.data);
+  expect((f.request.mock.calls[0] as unknown[])[4]).toBe(4 * Math.ceil(CHUNK / 3) + 4096);
+});
+it('refuses an encoded artifact over its allowance and ordinary JSON over 512 KiB', async () => {
+  const f = artifactRead(CHUNK);
+  f.request.mockResolvedValueOnce({ status: 200, body: Buffer.alloc(4 * Math.ceil(CHUNK / 3) + 4097) });
+  await expect(f.client.readArtifact(f.reference, 0, CHUNK)).rejects.toThrow('response_unconfirmed');
+  f.request.mockResolvedValueOnce({ status: 200, body: Buffer.alloc(512 * 1024 + 1) });
+  await expect(f.client.support()).rejects.toThrow('response_unconfirmed');
 });
