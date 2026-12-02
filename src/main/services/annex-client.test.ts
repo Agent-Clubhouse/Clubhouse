@@ -6407,6 +6407,43 @@ describe('annex-client', () => {
       });
     });
 
+    describe('window-bound group DELETE transport (#3999)', () => {
+      const target = { groupProjectId: 'gp_delete' };
+      const summary = { version: 1, target, members: [{ address: 'leaver', name: 'Host supplied name' }], impact: { members: ['Host supplied name (leaver)'], exclusions: [], canvases: [], actions: [], grants: [], messages: 1, topics: 1, machines: [], incompleteWindows: false } };
+      const view = { ...summary, revision: 'a'.repeat(64) };
+      const win = (nonce = '1'.repeat(32)) => {
+        const controller = new AbortController();
+        return { controller, scope: { nonce, signal: controller.signal, current() { if (controller.signal.aborted) throw new Error('window_retired'); } } };
+      };
+      beforeEach(() => { vi.mocked(annexPeers.getPeer).mockReturnValue({ fingerprint: FP, role: 'satellite', kind: 'desktop', tlsCertificateFingerprint: 'pin', pairingId: 'original' } as never); });
+      const read = async (window: annexClient.GroupBoardWindowScope) => { answers.push({ status: 200, body: view }); return annexClient.requestGroupDelete(FP, target, window); };
+      it('consumes once before an uncertain POST and keeps only original-owner GET recovery after a reach change', async () => {
+        const window = win(), source = await read(window.scope), admission = { operation: crypto.randomUUID(), admission: 'b'.repeat(64), summary };
+        answers.push({ status: 200, body: admission });
+        await annexClient.reviewGroupDelete(FP, { target, revision: source.revision, readProof: source.readProof }, window.scope);
+        answers.push({ status: 202, body: { uncertain: true } });
+        await expect(annexClient.submitGroupDelete(FP, target, admission, window.scope)).rejects.toThrow('invalid_response');
+        await expect(annexClient.submitGroupDelete(FP, target, admission, window.scope)).rejects.toThrow('transport_retired');
+        // Scope availability is not a condition of the owner's retained status.
+        const result = { operation: admission.operation, subject: target, state: 'settled', applied: null, error: 'group_delete_outcome_unknown', result: { stages: ['tombstone', 'canvases', 'guidance', 'roles', 'bindings', 'actions', 'stores'].map(stage => ({ stage, state: 'unresolved' })), members: [{ address: 'leaver', binding: 'unresolved' }] } };
+        answers.push({ status: 200, body: result });
+        expect(await annexClient.requestGroupDeleteOutcome(FP, target, admission.operation, window.scope)).toEqual(result);
+        expect(requests.map(r => [r.method, new URL(r.url).pathname])).toEqual([
+          ['GET', '/api/v1/group-projects/gp_delete/delete-impact'], ['POST', '/api/v1/group-projects/gp_delete/delete-impact/reviews'],
+          ['POST', '/api/v1/group-delete/operations'], ['GET', `/api/v1/group-delete/operations/${admission.operation}`],
+        ]);
+        expect(requests[1].body).toEqual({ revision: source.revision });
+        expect(JSON.stringify(requests)).not.toContain(source.readProof); expect(JSON.stringify(requests)).not.toContain(window.scope.nonce);
+      });
+      it.each(['window', 'navigation', 'target', 'pair'] as const)('a changed %s invalidates the original read before review POST', async kind => {
+        const window = win(), source = await read(window.scope);
+        if (kind === 'navigation') window.controller.abort();
+        if (kind === 'pair') vi.mocked(annexPeers.getPeer).mockReturnValue({ fingerprint: FP, role: 'satellite', kind: 'desktop', tlsCertificateFingerprint: 'pin', pairingId: 'renewed' } as never);
+        await expect(annexClient.reviewGroupDelete(FP, { target: kind === 'target' ? { groupProjectId: 'gp_other' } : target, revision: source.revision, readProof: source.readProof }, kind === 'window' ? win('2'.repeat(32)).scope : window.scope)).rejects.toThrow();
+        expect(requests.filter(r => r.method === 'POST')).toHaveLength(0);
+      });
+    });
+
     describe('read-only group scope preview transport (#3999)', () => {
       const target = { groupProjectId: 'gp_scope' };
       const scope = { level: 'project' as const, projectId: 'host-proj', reach: 'network' as const };

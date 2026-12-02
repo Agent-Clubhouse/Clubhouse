@@ -1,3 +1,4 @@
+import { isGroupDeleteChange } from '../../shared/remote-group-delete';
 /**
  * IPC handlers for group project management.
  */
@@ -411,6 +412,31 @@ export function registerGroupProjectHandlers(): void {
       } else if (action === 'status' && input.admission === undefined && isOperationId(input.operation)) {
         result = await annexClient.requestGroupScopeApplyOutcome(fingerprint, input.target, input.operation, window);
       } else throw new Error('group_scope_apply_invalid');
+    }
+    window.current(); return result;
+  });
+
+  ipcMain.handle(IPC.GROUP_PROJECT.REMOTE_DELETE, async (event, host: unknown, action: unknown, raw: unknown) => {
+    const window = boardWindow(event);
+    stringArg({ minLength: 1, maxLength: 256 })(host, 'host');
+    const fingerprint = host as string;
+    let result: unknown;
+    if (action === 'read') {
+      const input = boardRecord(raw, ['target']);
+      if (!isGroupScopeTarget(input.target)) throw new Error('group_delete_invalid');
+      result = await annexClient.requestGroupDelete(fingerprint, input.target, window);
+    } else if (action === 'review') {
+      const { readProof, ...change } = boardRecord(raw, ['target', 'revision', 'readProof']);
+      if (!isGroupDeleteChange(change) || typeof readProof !== 'string' || !/^[a-f0-9]{64}$/.test(readProof)) throw new Error('group_delete_invalid');
+      result = await annexClient.reviewGroupDelete(fingerprint, { ...change, readProof }, window);
+    } else {
+      const input = boardRecord(raw, ['target', 'operation', 'admission']);
+      if (!isGroupScopeTarget(input.target)) throw new Error('group_delete_invalid');
+      if (action === 'submit' && isHostOperationCommit({ operation: input.operation, admission: input.admission })) {
+        result = await annexClient.submitGroupDelete(fingerprint, input.target, { operation: input.operation as string, admission: input.admission as string }, window);
+      } else if (action === 'status' && input.admission === undefined && isOperationId(input.operation)) {
+        result = await annexClient.requestGroupDeleteOutcome(fingerprint, input.target, input.operation, window);
+      } else throw new Error('group_delete_invalid');
     }
     window.current(); return result;
   });

@@ -1,3 +1,4 @@
+import type { LocalGroupDeleteView, LocalGroupDeleteChange, GroupDeleteAdmission, GroupDeleteReceipt } from '../shared/remote-group-delete';
 import type { GroupScopeApplyAdmission, GroupScopeApplyReceipt, LocalGroupScopeApplyView, LocalGroupScopeApplyChange } from '../shared/remote-group-scope-apply';
 import type { GroupScopeTarget } from '../shared/remote-group-scope';
 import { ipcRenderer } from 'electron';
@@ -91,6 +92,14 @@ export const groupProject = {
     ipcRenderer.invoke(IPC.GROUP_PROJECT.REMOTE_SCOPE_APPLY, host, 'submit', { target, operation: admission.operation, admission: admission.admission }),
   remoteScopeApplyOutcome: (host: string, target: GroupScopeTarget, operation: string): Promise<GroupScopeApplyReceipt> =>
     ipcRenderer.invoke(IPC.GROUP_PROJECT.REMOTE_SCOPE_APPLY, host, 'status', { target, operation }),
+  remoteDeleteRead: (host: string, target: GroupScopeTarget): Promise<LocalGroupDeleteView> =>
+    ipcRenderer.invoke(IPC.GROUP_PROJECT.REMOTE_DELETE, host, 'read', { target }),
+  remoteDeleteReview: (host: string, change: LocalGroupDeleteChange): Promise<GroupDeleteAdmission> =>
+    ipcRenderer.invoke(IPC.GROUP_PROJECT.REMOTE_DELETE, host, 'review', change),
+  remoteDeleteSubmit: (host: string, target: GroupScopeTarget, admission: GroupDeleteAdmission): Promise<GroupDeleteReceipt> =>
+    ipcRenderer.invoke(IPC.GROUP_PROJECT.REMOTE_DELETE, host, 'submit', { target, operation: admission.operation, admission: admission.admission }),
+  remoteDeleteOutcome: (host: string, target: GroupScopeTarget, operation: string): Promise<GroupDeleteReceipt> =>
+    ipcRenderer.invoke(IPC.GROUP_PROJECT.REMOTE_DELETE, host, 'status', { target, operation }),
   getMessage: (projectId: string, messageId: string): Promise<unknown> =>
     ipcRenderer.invoke(IPC.GROUP_PROJECT.GET_MESSAGE, projectId, messageId),
   injectMessage: (agentId: string, message: string): Promise<boolean> =>

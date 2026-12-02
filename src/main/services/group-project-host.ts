@@ -501,7 +501,9 @@ class GroupProjectHostService {
       .filter((t, i, all) => t.state === 'deleting' || fs.existsSync(groupProjectDir(t.groupProjectId))
         || (now - Date.parse(t.deletedAt) < TOMBSTONE_TTL_MS && i >= all.length - (TOMBSTONE_MAX - 1)));
     const tombstones = [...kept, next];
-    await writeJsonFile(tombstonesPath(), tombstones);
+    const precondition = groupWritePrecondition(next.groupProjectId, 'delete-tombstone');
+    if (precondition) await writeJsonFile(tombstonesPath(), tombstones, { precondition });
+    else await writeJsonFile(tombstonesPath(), tombstones);
     this.tombstones = tombstones;
   }
 
@@ -666,6 +668,7 @@ class GroupProjectHostService {
       };
       const last = await this.view(project);
       await this.saveTombstone(tombstone);
+      assertGroupWriteCurrent(id);
       await groupProjectRegistry.hide(id);
       this.emit({ groupProjectId: id, seq: tombstone.seq, part: 'deleted', project: last });
       return { ...tombstone, host: { ...tombstone.host } };
