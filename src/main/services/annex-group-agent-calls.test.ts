@@ -382,5 +382,7 @@ it.each(['pair', 'membership', 'grant', 'disabled'] as const)('compact preparati
   const admission = nativeGroupCallReceiver.capture(machine, { ...body(), tool: 'compact_agent', args: {} }, () => { if (!live) throw new Error('retired'); });
   // Membership is synchronously observed through the existing read snapshot check; pair/grant through native guard.
   if (change === 'membership' || change === 'disabled') fx.onMembershipRead = read => { if (read === 1) { if (change === 'membership') fx.membership = 'replacement'; else fx.disabled = true; } };
-  await expect(admission.run(() => {})).rejects.toThrow(); expect(fx.effects).toBe(0);
+  if (change === 'disabled') expect(await admission.run(() => {})).toMatchObject({ kind: 'refused', code: 'group_tool_disabled' });
+  else await expect(admission.run(() => {})).rejects.toThrow();
+  expect(fx.effects).toBe(0);
 });
