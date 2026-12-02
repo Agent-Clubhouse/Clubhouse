@@ -2142,8 +2142,9 @@ describe('agent-system', () => {
     it('awaits the chat runtime stop instead of falling through to PTY shutdown', async () => {
       const { registerChatRuntime, clearChatRuntimes } = await import('./agent-runtime');
       let finish!: () => void;
+      let exit!: () => void;
       const stop = vi.fn(() => new Promise<void>(resolve => { finish = resolve; }));
-      registerChatRuntime({ agentId: 'chat-stop', kind: 'chat', isRunning: () => true, stop } as never);
+      registerChatRuntime({ agentId: 'chat-stop', kind: 'chat', isRunning: () => true, stop, onExit: (listener: () => void) => { exit = listener; return () => {}; } } as never);
       try {
         let settled = false;
         const killed = killAgent('chat-stop', '/project', undefined, 'user', { waitForExit: true, throwOnFailure: true })
@@ -2152,7 +2153,7 @@ describe('agent-system', () => {
         expect(stop).toHaveBeenCalledWith({ throwOnFailure: true });
         expect(settled).toBe(false);
         expect(mockPtyGracefulKill).not.toHaveBeenCalled();
-        finish(); broadcastAgentExit('chat-stop', 0);
+        finish(); exit(); broadcastAgentExit('chat-stop', 0);
         await killed;
       } finally { clearChatRuntimes(); }
     });
@@ -2160,17 +2161,29 @@ describe('agent-system', () => {
     it('does not miss chat exit bookkeeping registered after stop resolves', async () => {
       const { registerChatRuntime, clearChatRuntimes } = await import('./agent-runtime');
       const stop = vi.fn(async () => {}); let release!: () => void;
-      registerChatRuntime({ agentId: 'chat-late-exit', kind: 'chat', isRunning: () => true, stop } as never);
+      let exit!: () => void;
+      registerChatRuntime({ agentId: 'chat-late-exit', kind: 'chat', isRunning: () => true, stop, onExit: (listener: () => void) => { exit = listener; return () => {}; } } as never);
       try {
         let settled = false;
         const killed = killAgent('chat-late-exit', '/project', undefined, 'user', { waitForExit: true, throwOnFailure: true }).then(() => { settled = true; });
         await vi.waitFor(() => expect(stop).toHaveBeenCalledOnce());
         await Promise.resolve(); expect(settled).toBe(false); expect(sessionCaptureFor('chat-late-exit')).toBeUndefined();
+        broadcastAgentExit('chat-late-exit', 0); await Promise.resolve(); expect(settled).toBe(false);
         trackSessionCapture('chat-late-exit', new Promise<void>(done => { release = done; }));
-        broadcastAgentExit('chat-late-exit', 0);
+        exit();
         await Promise.resolve(); expect(settled).toBe(false);
         release(); await killed; expect(settled).toBe(true);
       } finally { release?.(); clearChatRuntimes(); }
+    });
+
+    it('releases the original chat exit subscription immediately when a strict stop fails', async () => {
+      const { registerChatRuntime, clearChatRuntimes } = await import('./agent-runtime');
+      const off = vi.fn(), stop = vi.fn(async () => { throw new Error('original stop failed'); });
+      registerChatRuntime({ agentId: 'chat-stop-failure', kind: 'chat', isRunning: () => true, stop, onExit: () => off } as never);
+      try {
+        await expect(killAgent('chat-stop-failure', '/project', undefined, 'user', { waitForExit: true, throwOnFailure: true })).rejects.toThrow('original stop failed');
+        expect(off).toHaveBeenCalledOnce(); expect(mockPtyGracefulKill).not.toHaveBeenCalled();
+      } finally { clearChatRuntimes(); }
     });
 
     it('waits for a headless exit before confirming a strict stop', async () => {

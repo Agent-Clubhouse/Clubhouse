@@ -1634,15 +1634,17 @@ export async function killAgent(
     if (tracked?.runtime === 'chat' || isChatAgent(agentId)) {
       const runtime = getAgentRuntime(agentId);
       opts.beforeStop?.();
-      // Subscribe before stop: an already-ending chat can resolve stop before
-      // its onEnded cleanup registers sleep/history writes and broadcasts exit.
-      const exited = opts.waitForExit && runtime ? waitForAgentExit(agentId) : undefined;
-      if (opts.throwOnFailure) await runtime?.stop({ throwOnFailure: true });
-      else await runtime?.stop();
-      if (exited) {
-        const didExit = await settleKill(agentId, exited);
-        if (!didExit && opts.throwOnFailure) throw new Error('Timed out waiting for agent exit');
-      }
+      // Subscribe to this runtime before stop: an already-ending chat can
+      // resolve stop before its onEnded cleanup registers sleep/history writes.
+      const exit = opts.waitForExit && runtime ? originalChatExit(runtime) : undefined;
+      try {
+        if (opts.throwOnFailure) await runtime?.stop({ throwOnFailure: true });
+        else await runtime?.stop();
+        if (exit) {
+          const didExit = await settleKill(agentId, exit.exited);
+          if (!didExit && opts.throwOnFailure) throw new Error('Timed out waiting for agent exit');
+        }
+      } finally { exit?.cancel(); }
       return;
     }
     if (tracked?.runtime === 'headless' || (!tracked && headlessManager.isHeadless(agentId))) {
@@ -1671,6 +1673,21 @@ export async function killAgent(
     });
     if (opts.throwOnFailure || opts.beforeStop) throw err;
   }
+}
+
+/** Original-instance chat notification; global broadcasts do not identify a runtime. */
+function originalChatExit(runtime: AgentRuntime): { exited: Promise<boolean>; cancel(): void } {
+  let resolve!: (exited: boolean) => void;
+  const exited = new Promise<boolean>(done => { resolve = done; });
+  let settled = false, off = () => {};
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const finish = (didExit: boolean) => {
+    if (settled) return; settled = true;
+    if (timer) clearTimeout(timer); off(); resolve(didExit);
+  };
+  off = runtime.onExit(() => finish(true));
+  if (settled) off(); else timer = setTimeout(() => finish(false), KILL_WAIT_TIMEOUT_MS);
+  return { exited, cancel: () => finish(false) };
 }
 
 function waitForAgentExit(agentId: string): Promise<boolean> {

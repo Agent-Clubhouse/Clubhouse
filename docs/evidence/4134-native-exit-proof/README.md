@@ -35,7 +35,7 @@ The only shared terminal-exit edit passes the existing recordSleep promise to
 the existing per-agent session-capture barrier before retaining the existing
 session-capture promise. It adds no await to the callback or status delay. The
 bounded review correction also tracks the existing chat onEnded sleep write.
-Explicit chat waitForExit subscribes before stop and joins exit publication plus
+Explicit chat waitForExit subscribes to the original runtime before stop and joins its exit notification plus
 the original bookkeeping barrier: an already-ending chat may resolve stop before
 its cleanup has registered those writes. Ordinary chat stops without waitForExit
 and visible exit/status publication retain their timing. The caught/logged sleep-persistence failure
