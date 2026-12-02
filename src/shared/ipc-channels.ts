@@ -684,6 +684,8 @@ export const IPC = {
     SAVE_RETENTION_CONFIG: 'group-project:save-retention-config',
     CLEAR_ALL_MESSAGES: 'group-project:clear-all-messages',
     ESTIMATE_TRIM: 'group-project:estimate-trim',
+    /** #3999: human-reviewed trim or clear of a board on the paired computer that holds it. Actions read, review, submit, status. */
+    REMOTE_BOARD_RETENTION: 'group-project:remote-board-retention',
     GET_MESSAGE: 'group-project:get-message',
     INJECT_MESSAGE: 'group-project:inject-message',
     /** Members, exclusions and the auto-join offer, from the membership record (#3357). */

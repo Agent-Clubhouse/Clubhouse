@@ -7,6 +7,10 @@ const mockIsStopping = vi.hoisted(() => vi.fn((_id?: unknown) => false));
 const mockDeletion = vi.hoisted(() => ({ preview: vi.fn(), confirm: vi.fn(), recoverPending: vi.fn(async () => {}) }));
 vi.mock('../services/group-project-delete-service', () => ({ createLocalGroupProjectDeleteService: () => mockDeletion }));
 vi.mock('../services/canvas-flush', () => ({ flushOpenCanvases: vi.fn(async () => ({ complete: true })) }));
+vi.mock('../services/annex-client', () => ({
+  requestGroupBoard: vi.fn(async () => ({ revision: 'a'.repeat(64) })), reviewGroupBoard: vi.fn(async () => ({ operation: 'op' })),
+  submitGroupBoard: vi.fn(async () => ({ state: 'settled', applied: true })), requestGroupBoardOutcome: vi.fn(async () => ({ state: 'settled', applied: true })),
+}));
 vi.mock('electron', () => ({
   ipcMain: { handle: vi.fn() },
   app: { getPath: () => path.join(os.tmpdir(), 'clubhouse-test') },
@@ -111,6 +115,7 @@ import { registerGroupProjectHandlers, _resetHandlersForTesting } from './group-
 import * as membershipService from '../services/group-project-membership';
 import * as coverageService from '../services/group-project-coverage';
 import { digestSinceArg } from './validation';
+import * as annexClient from '../services/annex-client';
 
 type HandlerFn = (...args: unknown[]) => unknown;
 const handlers = new Map<string, HandlerFn>();
@@ -160,6 +165,47 @@ describe('group-project-handlers', () => {
     release(); await expect(pending).rejects.toThrow('human_window_required'); expect(effects).toBe(0);
   });
 
+  describe('remote board retention (#3999)', () => {
+    const humanWindow = () => {
+      const sender = Object.assign(new EventEmitter(), { mainFrame: {}, isDestroyed: () => false });
+      const window = { isDestroyed: () => false };
+      vi.mocked(BrowserWindow.fromWebContents).mockImplementation(contents => contents === sender as unknown ? window as never : null);
+      return sender;
+    };
+    const target = { groupProjectId: 'gp_board' };
+    const operation = '00000000-0000-4000-8000-000000000000';
+    it('serves only the original human main frame, with one window scope for every step', async () => {
+      const sender = humanWindow(), handler = getHandler(IPC.GROUP_PROJECT.REMOTE_BOARD_RETENTION);
+      await expect(handler({ sender, senderFrame: {} }, 'aa:bb', 'read', target)).rejects.toThrow('group_board_human_window_required');
+      expect(annexClient.requestGroupBoard).not.toHaveBeenCalled();
+      const event = { sender, senderFrame: sender.mainFrame };
+      await handler(event, 'aa:bb', 'read', target);
+      await handler(event, 'aa:bb', 'review', { target, revision: 'a'.repeat(64), action: 'clear', readProof: 'c'.repeat(64) });
+      await handler(event, 'aa:bb', 'submit', { target, operation, admission: 'b'.repeat(64) });
+      await handler(event, 'aa:bb', 'status', { target, operation });
+      const scopes = [
+        vi.mocked(annexClient.requestGroupBoard).mock.calls[0][2], vi.mocked(annexClient.reviewGroupBoard).mock.calls[0][2],
+        vi.mocked(annexClient.submitGroupBoard).mock.calls[0][3], vi.mocked(annexClient.requestGroupBoardOutcome).mock.calls[0][3],
+      ];
+      expect(new Set(scopes).size).toBe(1);
+      expect(vi.mocked(annexClient.reviewGroupBoard).mock.calls[0][1]).toEqual({ target, revision: 'a'.repeat(64), action: 'clear', readProof: 'c'.repeat(64) });
+      sender.emit('did-start-navigation');
+      expect(() => scopes[0].current()).toThrow('group_board_human_window_required');
+    });
+    it('refuses malformed or extra input before reaching another computer', async () => {
+      const sender = humanWindow(), event = { sender, senderFrame: sender.mainFrame }, handler = getHandler(IPC.GROUP_PROJECT.REMOTE_BOARD_RETENTION);
+      for (const [action, raw] of [
+        ['read', { groupProjectId: '../x' }],
+        ['review', { target, revision: 'a'.repeat(64), action: 'clear', readProof: 'c'.repeat(64), agentId: 'agent' }],
+        ['review', { target, revision: 'a'.repeat(64), action: 'retention', maxPerTopic: 0, maxTotal: 1, readProof: 'c'.repeat(64) }],
+        ['submit', { target, operation, admission: 'short' }],
+        ['status', { target, operation, admission: 'b'.repeat(64) }],
+        ['delete', { target, operation }],
+      ] as const) await expect(handler(event, 'aa:bb', action, raw)).rejects.toThrow('group_board_invalid');
+      for (const fn of [annexClient.requestGroupBoard, annexClient.reviewGroupBoard, annexClient.submitGroupBoard, annexClient.requestGroupBoardOutcome]) expect(fn).not.toHaveBeenCalled();
+    });
+  });
+
   it('attributes a person own-grant IPC toggle explicitly at the write boundary', async () => {
     await getHandler(IPC.GROUP_PROJECT.SET_OWN_GRANT)(fakeEvent, 'gp-1', 'deliver', 'off');
     expect(groupProjectHost.update).toHaveBeenCalledWith('gp-1', { metadata: { grants: { deliver: 'off', wake: 'allow', actions: 'allow' } } }, { author: { label: 'user' } });
@@ -183,6 +229,7 @@ describe('group-project-handlers', () => {
       IPC.GROUP_PROJECT.SET_TOPIC_PROTECTION,
       IPC.GROUP_PROJECT.GET_RETENTION_CONFIG,
       IPC.GROUP_PROJECT.SAVE_RETENTION_CONFIG,
+      IPC.GROUP_PROJECT.REMOTE_BOARD_RETENTION,
       IPC.GROUP_PROJECT.INJECT_MESSAGE,
     ];
     for (const channel of expectedChannels) {

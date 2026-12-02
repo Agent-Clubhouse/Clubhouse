@@ -23,6 +23,40 @@ import { injectPtyText } from '../services/agent-runtime/pty-input';
 import { getProvider } from '../orchestrators';
 import type { PasteSubmitTiming } from '../orchestrators';
 import { createManagedGroupProject, groupProjectDeletion as deletion, previewGroupProjectDeletion } from '../services/group-project-management';
+import { randomBytes } from 'crypto';
+import * as annexClient from '../services/annex-client';
+import { isHostOperationCommit, isOperationId } from '../../shared/remote-host-operation';
+import { isGroupBoardChange, isGroupBoardTarget } from '../../shared/remote-group-board';
+
+/**
+ * #3999: the human main-frame window that read a remote board. Retired when it navigates or closes,
+ * so a review or submit can only come from the window that saw the host's view and preview.
+ */
+const boardWindows = new WeakMap<Electron.WebContents, annexClient.GroupBoardWindowScope>();
+function boardWindow(event: Electron.IpcMainInvokeEvent): annexClient.GroupBoardWindowScope {
+  const sender = event.sender, frame = event.senderFrame, window = BrowserWindow.fromWebContents(sender);
+  const refuse = (): never => { throw new Error('group_board_human_window_required'); };
+  if (!window || window.isDestroyed() || sender.isDestroyed() || !frame || frame !== sender.mainFrame) return refuse();
+  const existing = boardWindows.get(sender);
+  if (existing) { existing.current(); return existing; }
+  const controller = new AbortController();
+  const scope: annexClient.GroupBoardWindowScope = { nonce: randomBytes(16).toString('hex'), signal: controller.signal,
+    current() {
+      if (controller.signal.aborted || sender.isDestroyed() || window.isDestroyed() || frame !== sender.mainFrame
+        || BrowserWindow.fromWebContents(sender) !== window) refuse();
+    } };
+  const retire = () => {
+    controller.abort();
+    if (boardWindows.get(sender) === scope) boardWindows.delete(sender);
+    sender.off('destroyed', retire); sender.off('did-start-navigation', retire);
+  };
+  sender.once('destroyed', retire); sender.on('did-start-navigation', retire);
+  boardWindows.set(sender, scope); return scope;
+}
+function boardRecord(raw: unknown, keys: string[]): Record<string, unknown> {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw) || Object.keys(raw).some(k => !keys.includes(k))) throw new Error('group_board_invalid');
+  return raw as Record<string, unknown>;
+}
 
 function broadcastChanged(): void {
   groupProjectHost.list().then((projects) => {
@@ -311,6 +345,30 @@ export function registerGroupProjectHandlers(): void {
       return { wouldRemove };
     },
   ));
+
+  ipcMain.handle(IPC.GROUP_PROJECT.REMOTE_BOARD_RETENTION, async (event, host: unknown, action: unknown, raw: unknown) => {
+    const window = boardWindow(event);
+    stringArg({ minLength: 1, maxLength: 256 })(host, 'host');
+    const fingerprint = host as string;
+    let result: unknown;
+    if (action === 'read' && isGroupBoardTarget(raw)) result = await annexClient.requestGroupBoard(fingerprint, raw, window);
+    else if (action === 'review') {
+      const { readProof, ...change } = boardRecord(raw, ['target', 'revision', 'action', 'maxPerTopic', 'maxTotal', 'readProof']);
+      if (!isGroupBoardChange(change) || typeof readProof !== 'string' || !/^[a-f0-9]{64}$/.test(readProof)) throw new Error('group_board_invalid');
+      result = await annexClient.reviewGroupBoard(fingerprint, { ...change, readProof }, window);
+    } else {
+      const input = boardRecord(raw, ['target', 'operation', 'admission']);
+      if (!isGroupBoardTarget(input.target)) throw new Error('group_board_invalid');
+      if (action === 'submit' && isHostOperationCommit({ operation: input.operation, admission: input.admission })) {
+        const receipt = await annexClient.submitGroupBoard(fingerprint, input.target, { operation: input.operation as string, admission: input.admission as string }, window);
+        appLog('core:group-project', 'info', 'Board change submitted to another computer', { meta: { state: receipt.state, applied: receipt.applied, error: receipt.error } });
+        result = receipt;
+      } else if (action === 'status' && input.admission === undefined && isOperationId(input.operation)) {
+        result = await annexClient.requestGroupBoardOutcome(fingerprint, input.target, input.operation, window);
+      } else throw new Error('group_board_invalid');
+    }
+    window.current(); return result;
+  });
 
   ipcMain.handle(IPC.GROUP_PROJECT.GET_MESSAGE, withValidatedArgs(
     [stringArg(), stringArg()],

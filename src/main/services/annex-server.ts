@@ -261,6 +261,8 @@ import { HostOperationError } from './annex-host-operations';
 import { createAnnexAgentIcons } from './annex-agent-icon-host';
 import { createAnnexAgentInstructions } from './annex-agent-instructions-host';
 import { AGENT_INSTRUCTIONS_ERROR_PREFIX, AGENT_INSTRUCTIONS_LIMITS } from '../../shared/remote-agent-instructions';
+import { createAnnexGroupBoard } from './annex-group-board-host';
+import { GROUP_BOARD_ERROR_PREFIX, GROUP_BOARD_LIMITS } from '../../shared/remote-group-board';
 import { combinePrivateReadAssertions, sendPrivateJson } from './annex-private-read';
 import { createAnnexFolderSettings } from './annex-folder-setting-host';
 import { AGENT_ICON_ERROR_PREFIX, AGENT_ICON_LIMITS } from '../../shared/remote-agent-icon';
@@ -3730,11 +3732,13 @@ const folderSettings = createAnnexFolderSettings((target, value) => {
   if (target.kind === 'plugin.directory') broadcastToAllWindows(IPC.PLUGIN.SETTING_SYNCED, { pluginId: target.pluginId, scope: target.scope, key: target.key, value });
 });
 const agentInstructions = createAnnexAgentInstructions();
+// The board's own windows poll; phones catch up from a refreshed snapshot.
+const groupBoard = createAnnexGroupBoard({}, { onSettled: receipt => { if (receipt.applied !== false) broadcastSnapshotRefresh(); } });
 const bodyRecord = (raw: unknown, keys: string[]): Record<string, unknown> => {
   if (!raw || typeof raw !== 'object' || Array.isArray(raw) || Object.keys(raw).some(k => !keys.includes(k))) throw new HostOperationError('invalid');
   return raw as Record<string, unknown>;
 };
-const HOST_OPERATION_FEATURES: Record<'agent-icon' | 'folder-settings' | 'checkpoint' | 'agent-instructions', HostOperationFeature> = {
+const HOST_OPERATION_FEATURES: Record<'agent-icon' | 'folder-settings' | 'checkpoint' | 'agent-instructions' | 'group-board', HostOperationFeature> = {
   checkpoint: {
     prefix: CHECKPOINT_ERROR_PREFIX, reviewBytes: CHECKPOINT_LIMITS.bodyBytes, responseBytes: CHECKPOINT_LIMITS.responseBytes,
     operations: checkpoints.operations,
@@ -3758,6 +3762,12 @@ const HOST_OPERATION_FEATURES: Record<'agent-icon' | 'folder-settings' | 'checkp
     operations: agentInstructions.operations,
     read: (match, current, owner) => agentInstructions.read({ projectId: decodeURIComponent(match[1]), agentId: decodeURIComponent(match[2]) }, owner ?? '', current),
     review: (match, raw) => ({ ...bodyRecord(raw, ['revision', 'content']), target: { projectId: decodeURIComponent(match[1]), agentId: decodeURIComponent(match[2]) } }),
+  },
+  'group-board': {
+    prefix: GROUP_BOARD_ERROR_PREFIX, reviewBytes: GROUP_BOARD_LIMITS.bodyBytes, responseBytes: GROUP_BOARD_LIMITS.responseBytes,
+    operations: groupBoard.operations,
+    read: (match, current, owner) => groupBoard.read({ groupProjectId: decodeURIComponent(match[1]) }, owner ?? '', current),
+    review: (match, raw) => ({ ...bodyRecord(raw, ['revision', 'action', 'maxPerTopic', 'maxTotal']), target: { groupProjectId: decodeURIComponent(match[1]) } }),
   },
 };
 const hostOperationStatus = (code: string): number => /_authorization_revoked$/.test(code) ? 403
@@ -6941,6 +6951,10 @@ const ANNEX_HTTP_ROUTE_TABLE: AnnexHttpRoute[] = [
   { method: 'POST', pattern: /^\/api\/v1\/projects\/([^/?]+)\/agents\/([^/?]+)\/instructions\/reviews$/, handler: hostOperationRoute('agent-instructions', 'review', { privateRead: true }) },
   { method: 'POST', pattern: /^\/api\/v1\/agent-instructions\/operations$/, handler: hostOperationRoute('agent-instructions', 'submit') },
   { method: 'GET', pattern: /^\/api\/v1\/agent-instructions\/operations\/([^/?]+)$/, handler: hostOperationRoute('agent-instructions', 'status') },
+  { method: 'GET', pattern: /^\/api\/v1\/group-projects\/([^/?]+)\/board-retention$/, handler: hostOperationRoute('group-board', 'view', { privateRead: true }) },
+  { method: 'POST', pattern: /^\/api\/v1\/group-projects\/([^/?]+)\/board-retention\/reviews$/, handler: hostOperationRoute('group-board', 'review', { privateRead: true }) },
+  { method: 'POST', pattern: /^\/api\/v1\/group-board\/operations$/, handler: hostOperationRoute('group-board', 'submit') },
+  { method: 'GET', pattern: /^\/api\/v1\/group-board\/operations\/([^/?]+)$/, handler: hostOperationRoute('group-board', 'status') },
   { method: 'GET', pattern: /^\/api\/v1\/helper-settings$/, handler: handleHumanHelperSettingsRoute },
   { method: 'GET', pattern: /^\/api\/v1\/helper-settings\/admission$/, handler: handleHumanHelperSettingsRoute },
   { method: 'GET', pattern: /^\/api\/v1\/helper-settings\/operations\/([^/?]+)$/, handler: handleHumanHelperSettingsRoute },

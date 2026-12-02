@@ -11,6 +11,18 @@ import type { AnnexAPI } from '../../../../shared/plugin-types';
 import { useGroupProjectStore } from '../../../stores/groupProjectStore';
 import { useMcpBindingStore } from '../../../stores/mcpBindingStore';
 import { useRemoteProjectStore } from '../../../stores/remoteProjectStore';
+import type { GroupBoardAdmission, GroupBoardReceipt, LocalGroupBoardView } from '../../../../shared/remote-group-board';
+
+/**
+ * #3999: a board held by a paired computer. The host previews exactly what a trim or clear would
+ * remove; only a person's confirmation submits it, once; a lost reply is checked again by GET only.
+ */
+export interface RemoteBoardRetention {
+  read: () => Promise<LocalGroupBoardView>;
+  review: (view: LocalGroupBoardView, change: { action: 'clear' } | { action: 'retention'; maxPerTopic: number; maxTotal: number }) => Promise<GroupBoardAdmission>;
+  submit: (admission: GroupBoardAdmission) => Promise<GroupBoardReceipt>;
+  outcome: (operation: string) => Promise<GroupBoardReceipt>;
+}
 
 export interface GroupProjectMember {
   agentId: string;
@@ -72,6 +84,9 @@ export interface GroupProjectContextValue {
 
   /** Estimate how many messages would be removed by new retention limits. */
   estimateTrim: (groupProjectId: string, maxPerTopic: number, maxTotal: number) => Promise<{ wouldRemove: number }>;
+
+  /** On a paired computer's board: its reviewed trim and clear. Null for a board on this computer. */
+  remoteBoard: RemoteBoardRetention | null;
 }
 
 /** Deduplicate members by agentId. */
@@ -267,6 +282,18 @@ export function useGroupProjectContext(
     return window.clubhouse.groupProject.estimateTrim(gpId, maxPerTopic, maxTotal);
   }, []);
 
+  const remoteBoard = useMemo<RemoteBoardRetention | null>(() => {
+    if (!isRemote || !satelliteId || !groupProjectId) return null;
+    const host = satelliteId, target = { groupProjectId: stripRemotePrefix(groupProjectId) };
+    const api = window.clubhouse.groupProject;
+    return {
+      read: () => api.remoteBoardRetentionRead(host, target),
+      review: (view, change) => api.remoteBoardRetentionReview(host, { ...change, target, revision: view.revision, readProof: view.readProof }),
+      submit: (admission) => api.remoteBoardRetentionSubmit(host, target, { operation: admission.operation, admission: admission.admission }),
+      outcome: (operation) => api.remoteBoardRetentionOutcome(host, target, operation),
+    };
+  }, [isRemote, satelliteId, groupProjectId]);
+
   return {
     isRemote,
     satelliteId,
@@ -287,5 +314,6 @@ export function useGroupProjectContext(
     setTopicProtection,
     clearAllMessages,
     estimateTrim,
+    remoteBoard,
   };
 }

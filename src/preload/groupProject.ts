@@ -5,6 +5,7 @@ import type {
   GroupProjectRolesView, GroupProjectMembershipOptions, GroupProjectScope, GroupProjectScopeOptions,
 } from '../shared/group-project-types';
 import type { GroupProjectRosterView } from '../shared/group-project-roster';
+import type { GroupBoardAdmission, GroupBoardReceipt, GroupBoardTarget, LocalGroupBoardChange, LocalGroupBoardView } from '../shared/remote-group-board';
 
 export const groupProject = {
   groupProject: {
@@ -67,6 +68,15 @@ export const groupProject = {
     ipcRenderer.invoke(IPC.GROUP_PROJECT.CLEAR_ALL_MESSAGES, projectId),
   estimateTrim: (projectId: string, maxPerTopic: number, maxTotal: number): Promise<{ wouldRemove: number }> =>
     ipcRenderer.invoke(IPC.GROUP_PROJECT.ESTIMATE_TRIM, projectId, maxPerTopic, maxTotal),
+  /** #3999: a board on the paired computer `host`. Review returns the host's exact preview; submit applies it once; outcome is GET-only. */
+  remoteBoardRetentionRead: (host: string, target: GroupBoardTarget): Promise<LocalGroupBoardView> =>
+    ipcRenderer.invoke(IPC.GROUP_PROJECT.REMOTE_BOARD_RETENTION, host, 'read', target),
+  remoteBoardRetentionReview: (host: string, change: LocalGroupBoardChange): Promise<GroupBoardAdmission> =>
+    ipcRenderer.invoke(IPC.GROUP_PROJECT.REMOTE_BOARD_RETENTION, host, 'review', change),
+  remoteBoardRetentionSubmit: (host: string, target: GroupBoardTarget, admission: { operation: string; admission: string }): Promise<GroupBoardReceipt> =>
+    ipcRenderer.invoke(IPC.GROUP_PROJECT.REMOTE_BOARD_RETENTION, host, 'submit', { target, operation: admission.operation, admission: admission.admission }),
+  remoteBoardRetentionOutcome: (host: string, target: GroupBoardTarget, operation: string): Promise<GroupBoardReceipt> =>
+    ipcRenderer.invoke(IPC.GROUP_PROJECT.REMOTE_BOARD_RETENTION, host, 'status', { target, operation }),
   getMessage: (projectId: string, messageId: string): Promise<unknown> =>
     ipcRenderer.invoke(IPC.GROUP_PROJECT.GET_MESSAGE, projectId, messageId),
   injectMessage: (agentId: string, message: string): Promise<boolean> =>

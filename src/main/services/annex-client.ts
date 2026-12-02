@@ -109,6 +109,8 @@ import { ANNEX_STREAM_SCOPE_FRAME, isAnnexStreamScope } from '../../shared/annex
 import { TerminalDropClient, type LocalTerminalDropIntent } from './terminal-file-drop-client';
 import type { TerminalDropAdmission, TerminalDropManifest } from '../../shared/terminal-file-drop';
 import { RemoteFileWatchClient } from './remote-file-watch-client';
+import { GROUP_BOARD_ERROR_PREFIX, GROUP_BOARD_LIMITS, isGroupBoardAdmission, isGroupBoardChange, isGroupBoardReceipt, isGroupBoardTarget, isGroupBoardView, sameGroupBoardTarget,
+  type GroupBoardAdmission, type GroupBoardReceipt, type GroupBoardTarget, type LocalGroupBoardChange, type LocalGroupBoardView } from '../../shared/remote-group-board';
 import { AGENT_INSTRUCTIONS_ERROR_PREFIX, AGENT_INSTRUCTIONS_LIMITS, isAgentInstructionsView, isAgentInstructionsChange, isAgentInstructionsTarget,
   isAgentInstructionsAdmission, isAgentInstructionsReceipt, sameAgentInstructionsTarget,
   type AgentInstructionsTarget, type LocalAgentInstructionsChange, type LocalAgentInstructionsView } from '../../shared/remote-agent-instructions';
@@ -2863,6 +2865,103 @@ export function requestGroupProjectRoles(fingerprint: string, groupProjectId: st
 /** Give an agent lead or admin on a satellite group project (#3360). */
 export function requestGroupProjectSetRole(fingerprint: string, groupProjectId: string, agentId: string, role: 'lead' | 'admin', mode: 'allow' | 'ask' | 'off'): Promise<unknown> {
   return satelliteHttpsRequest(fingerprint, 'POST', `/api/v1/group-projects/${encodeURIComponent(groupProjectId)}/roles`, { agentId, role, mode });
+}
+
+// ---------------------------------------------------------------------------
+// Reviewed group board trim and clear (#3999). A human window reads the host's board view, the host
+// previews exactly what would go, one submit applies it, and a lost reply is recovered by GET only.
+// Each step is bound to the original window and the original authenticated transport.
+// ---------------------------------------------------------------------------
+/** Main-only physical window witness. The nonce is never accepted from a renderer or sent to a host. */
+export type GroupBoardWindowScope = InstructionDocumentScope;
+interface GroupBoardLease { host: string; target: GroupBoardTarget; token: string; window: string; transport: SatelliteRequestLease; expires: number; used: boolean; statusExpires: number }
+const groupBoardLeases = new Map<string, GroupBoardLease>();
+const groupBoardProofKey = randomBytes(32);
+const groupBoardTransportIdentities = new WeakMap<SatelliteConnectionInternal, string>();
+let groupBoardPending = 0;
+function groupBoardTransport(host: string): SatelliteRequestLease {
+  const fingerprint = host.toLowerCase(), satellite = satelliteFor(fingerprint);
+  const via = directSatelliteReady(fingerprint) ? 'direct' : reverseControllerReadReady(fingerprint) ? 'reverse' : undefined;
+  if (!via) throw new Error('group_board_transport_retired');
+  const lease: SatelliteRequestLease = { fingerprint, via, trust: controllerReadTrust(fingerprint), satellite,
+    connectionEpoch: satellite ? connectionEpochs.get(satellite.id) ?? 0 : 0, linkEpoch: annexControl.getAcceptedLinkEpoch(fingerprint), controller: new AbortController() };
+  if (!satelliteRequestCurrent(lease)) throw new Error('group_board_transport_retired');
+  return lease;
+}
+function groupBoardReadProof(lease: SatelliteRequestLease, window: GroupBoardWindowScope, target: GroupBoardTarget, revision: string): string {
+  window.current();
+  if (window.signal.aborted || !satelliteRequestCurrent(lease)) throw new Error('group_board_transport_retired');
+  let identity: string | undefined;
+  if (lease.satellite) {
+    identity = groupBoardTransportIdentities.get(lease.satellite);
+    if (!identity) { identity = randomBytes(16).toString('hex'); groupBoardTransportIdentities.set(lease.satellite, identity); }
+  }
+  return createHmac('sha256', groupBoardProofKey).update(JSON.stringify([lease.fingerprint, lease.via, lease.trust, identity,
+    lease.connectionEpoch, lease.via === 'reverse' ? lease.linkEpoch : 0, window.nonce, target.groupProjectId, revision])).digest('hex');
+}
+function groupBoardWindowCurrent(window: GroupBoardWindowScope): boolean {
+  try { window.current(); return !window.signal.aborted; }
+  catch {
+    // telemetry-exempt: a retired window; never log its private nonce.
+    return false;
+  }
+}
+/** A host that predates this route answers an unknown path with 404; say so instead of guessing an outcome. */
+async function groupBoardHostRequest(host: string, route: string, window: GroupBoardWindowScope, body?: unknown, legacyRefusal = true): Promise<unknown> {
+  try { return await hostOperationRequest(host, GROUP_BOARD_ERROR_PREFIX, route, GROUP_BOARD_LIMITS.responseBytes, body, window); }
+  catch (error) {
+    if (legacyRefusal && error instanceof Error && error.message === `${GROUP_BOARD_ERROR_PREFIX}_not_supported_or_outcome_unknown`) throw new Error('group_board_host_unsupported');
+    throw error;
+  }
+}
+export async function requestGroupBoard(host: string, target: GroupBoardTarget, window: GroupBoardWindowScope): Promise<LocalGroupBoardView> {
+  if (!isGroupBoardTarget(target)) throw new Error('group_board_invalid');
+  const lease = groupBoardTransport(host); window.current();
+  const result = await groupBoardHostRequest(host, `group-projects/${encodeURIComponent(target.groupProjectId)}/board-retention`, window);
+  if (!isGroupBoardView(result, target)) throw new Error('group_board_invalid_response');
+  return { ...result, readProof: groupBoardReadProof(lease, window, target, result.revision) };
+}
+export async function reviewGroupBoard(host: string, change: LocalGroupBoardChange, window: GroupBoardWindowScope): Promise<GroupBoardAdmission> {
+  const { readProof, ...raw } = change;
+  if (!isGroupBoardChange(raw) || typeof readProof !== 'string' || !/^[a-f0-9]{64}$/.test(readProof)) throw new Error('group_board_invalid');
+  for (const [id, record] of groupBoardLeases) if ((record.used ? record.statusExpires : record.expires) <= performance.now()) groupBoardLeases.delete(id);
+  if (groupBoardLeases.size + groupBoardPending >= HOST_OPERATION_LIMITS.records) throw new Error('group_board_busy');
+  const lease = groupBoardTransport(host);
+  // The review must come from the same window over the same transport that read this revision.
+  if (!timingSafeEqual(Buffer.from(readProof, 'hex'), Buffer.from(groupBoardReadProof(lease, window, raw.target, raw.revision), 'hex'))) throw new Error('group_board_read_retired');
+  const { target, ...body } = raw;
+  const expires = performance.now() + HOST_OPERATION_LIMITS.admissionMs;
+  groupBoardPending++;
+  try {
+    const result = await groupBoardHostRequest(host, `group-projects/${encodeURIComponent(target.groupProjectId)}/board-retention/reviews`, window, body);
+    if (!isGroupBoardAdmission(result, raw)) throw new Error('group_board_invalid_response');
+    if (!satelliteRequestCurrent(lease) || !groupBoardWindowCurrent(window)) throw new Error('group_board_transport_retired');
+    groupBoardLeases.set(result.operation, { host: lease.fingerprint, target: structuredClone(target), token: result.admission, window: window.nonce,
+      transport: lease, expires, used: false, statusExpires: expires });
+    return result;
+  } finally { groupBoardPending--; }
+}
+function groupBoardLeaseFor(host: string, target: GroupBoardTarget, operation: string, window: GroupBoardWindowScope): GroupBoardLease {
+  const lease = groupBoardLeases.get(operation);
+  if (!lease || lease.host !== host.toLowerCase() || !sameGroupBoardTarget(lease.target, target) || lease.window !== window.nonce
+    || !groupBoardWindowCurrent(window) || !satelliteRequestCurrent(lease.transport)) throw new Error('group_board_transport_retired');
+  return lease;
+}
+export async function submitGroupBoard(host: string, target: GroupBoardTarget, commit: { operation: string; admission: string }, window: GroupBoardWindowScope): Promise<GroupBoardReceipt> {
+  const lease = groupBoardLeaseFor(host, target, commit.operation, window);
+  if (lease.used || lease.token !== commit.admission || lease.expires <= performance.now()) throw new Error('group_board_transport_retired');
+  lease.used = true; // Even a lost result permits only a GET, never a second POST from this admission.
+  lease.statusExpires = performance.now() + HOST_OPERATION_LIMITS.receiptMs;
+  const result = await groupBoardHostRequest(host, 'group-board/operations', window, { operation: commit.operation, admission: commit.admission }, false);
+  if (!isGroupBoardReceipt(result, target, commit.operation)) throw new Error('group_board_invalid_response');
+  return result;
+}
+export async function requestGroupBoardOutcome(host: string, target: GroupBoardTarget, operation: string, window: GroupBoardWindowScope): Promise<GroupBoardReceipt> {
+  const lease = groupBoardLeaseFor(host, target, operation, window);
+  if (!lease.used || lease.statusExpires <= performance.now()) throw new Error('group_board_transport_retired');
+  const result = await groupBoardHostRequest(host, `group-board/operations/${encodeURIComponent(operation)}`, window, undefined, false);
+  if (!satelliteRequestCurrent(lease.transport) || !isGroupBoardReceipt(result, target, operation)) throw new Error('group_board_invalid_response');
+  return result;
 }
 
 export function requestGroupProjectSetPolling(
