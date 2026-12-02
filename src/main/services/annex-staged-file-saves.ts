@@ -9,6 +9,7 @@ import { execFile } from 'child_process';
 import { promisify } from 'util';
 import { ANNEX_FILE_LIMITS as LIMIT, type RemoteFileRequest, type RemoteSaveDisposition } from '../../shared/annex-files';
 import { RemoteFileError, fileVersion, type FileAuthority } from './annex-file-identity';
+import type { StagedSaveMetadataBackend } from './linux-staged-save-metadata';
 const exec = promisify(execFile);
 const identity = (s: Stats) => `${s.dev}:${s.ino}:${s.birthtimeMs}`;
 const token = (value: unknown): value is string => typeof value === 'string' && /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/.test(value);
@@ -50,7 +51,7 @@ interface RecordState extends RemoteSaveDisposition {
   stage: string; stageIdentity?: string; parentIdentity: string; mode: number; uid: number; gid: number;
   expires: number; metadata?: string; publicationParentVersion?: string; approvedStageVersion?: string; reserved?: boolean;
 }
-interface Options { journalRoot(): string; inspect?(target: string): Promise<string | void>; now?(): number; idleMs?: number; syncDirectory?(directory: string): Promise<void>; }
+interface Options { journalRoot(): string; inspect?(target: string): Promise<string | void>; metadataBackend?: StagedSaveMetadataBackend; now?(): number; idleMs?: number; syncDirectory?(directory: string): Promise<void>; }
 export class StagedFileSaves {
   private readonly reads = new Map<string, { owner: string; target: string; version: string }>();
   rememberRead(owner: string, target: string, version: string, id: string) {
@@ -62,6 +63,17 @@ export class StagedFileSaves {
   private readonly timers = new Map<string, ReturnType<typeof setTimeout>>();
   private ready?: Promise<void>;
   constructor(private readonly options: Options) {}
+  private inspectMetadata(target: string) {
+    if (this.options.metadataBackend) return this.options.metadataBackend.inspect(target);
+    return (this.options.inspect ?? inspectSaveMetadata)(target);
+  }
+  private async prepareMetadata(r: RecordState) {
+    if (!this.options.metadataBackend) return;
+    const stage = await fs.lstat(r.stage);
+    if (identity(stage) !== r.stageIdentity) throw new RemoteFileError('staging_recovery_needed');
+    const exact = await fs.lstat(r.stage, { bigint: true });
+    await this.options.metadataBackend.prepare(r.target, r.stage, { metadata: r.metadata, originalVersion: r.original, stage: { dev: exact.dev.toString(), ino: exact.ino.toString() } });
+  }
   private now() { return this.options.now?.() ?? Date.now(); }
   async serialize<T>(key: string, work: () => Promise<T>): Promise<T> {
     const before = this.locks.get(key) ?? Promise.resolve();
@@ -214,8 +226,8 @@ export class StagedFileSaves {
     if (s.uid !== process.getuid?.() || (s.mode & 0o7000)) throw new RemoteFileError('unsupported_file_ownership_or_special_mode');
     const parent = await fs.lstat(path.dirname(target));
     if (!parent.isDirectory() || parent.isSymbolicLink() || parent.uid !== process.getuid?.() || (parent.mode & 0o022)) throw new RemoteFileError('unsupported_writable_or_unowned_parent');
-    await (this.options.inspect ?? inspectSaveMetadata)(path.dirname(target));
-    const metadata = await (this.options.inspect ?? inspectSaveMetadata)(target);
+    await this.inspectMetadata(path.dirname(target));
+    const metadata = await this.inspectMetadata(target);
     if (fileVersion(await fs.lstat(path.dirname(target))) !== fileVersion(parent)) throw new RemoteFileError('file_parent_changed_during_metadata_check');
     if (fileVersion(await fs.lstat(target)) !== fileVersion(s)) throw new RemoteFileError('file_changed_during_metadata_check');
     return Object.assign(s, { saveMetadata: metadata || undefined, saveParentVersion: fileVersion(parent) });
@@ -251,10 +263,11 @@ export class StagedFileSaves {
           await fs.mkdir(r.stageDirectory!, { mode: 0o700 });
           const directory = await fs.lstat(r.stageDirectory!); r.directoryIdentity = identity(directory);
           if (!directory.isDirectory() || directory.uid !== r.uid || (directory.mode & 0o077)) throw new RemoteFileError('unsupported_staging_directory_permissions');
-          await (this.options.inspect ?? inspectSaveMetadata)(r.stageDirectory!);
+          await this.inspectMetadata(r.stageDirectory!);
           await this.persist(r);
           const h = await fs.open(r.stage, constants.O_RDWR | constants.O_CREAT | constants.O_EXCL | constants.O_NOFOLLOW, 0o600);
-          try { const stage = await h.stat(); r.stageIdentity = identity(stage); if (stage.gid !== r.gid) throw new RemoteFileError('unsupported_file_group'); } finally { await h.close(); }
+          try { const stage = await h.stat(); r.stageIdentity = identity(stage); if (!this.options.metadataBackend && stage.gid !== r.gid) throw new RemoteFileError('unsupported_file_group'); } finally { await h.close(); }
+          if (this.options.metadataBackend) await this.prepareMetadata(r);
           if ((await this.supported(r.stage)).saveMetadata !== r.metadata) throw new RemoteFileError('unsupported_inherited_stage_metadata');
           await this.persist(r); this.schedule(r);
         } catch (error) { await this.cleanup(r); r.state = 'failed'; r.reason = error instanceof RemoteFileError ? error.code : 'staging_failed'; r.expires = this.now() + LIMIT.sessionTtlMs; await this.persist(r); this.schedule(r); throw error; }
@@ -296,7 +309,9 @@ export class StagedFileSaves {
           while (offset < r.total) { const { bytesRead } = await h.read(buffer, 0, Math.min(buffer.length, r.total - offset), offset); if (!bytesRead) throw new RemoteFileError('incomplete_save'); const part = buffer.subarray(0, bytesRead); hash.update(part); utf8.decode(part, { stream: true }); offset += bytesRead; }
           utf8.decode();
           if (hash.digest('hex') !== r.digest) throw new RemoteFileError('save_digest_mismatch');
-          await h.chmod(r.mode); await h.sync();
+          await h.chmod(r.mode);
+          if (this.options.metadataBackend) await this.prepareMetadata(r);
+          await h.sync();
           const approved = await this.supported(r.stage);
           if (approved.saveMetadata !== r.metadata) throw new RemoteFileError('unsupported_inherited_stage_metadata');
           if (fileVersion(await h.stat()) !== fileVersion(approved)) throw new RemoteFileError('publication_stage_changed_after_approval');
