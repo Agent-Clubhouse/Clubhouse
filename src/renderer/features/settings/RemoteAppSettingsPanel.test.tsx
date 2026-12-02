@@ -33,6 +33,13 @@ describe('selected computer app settings', () => {
     expect(window.clubhouse.annexClient.patchAppSettings).not.toHaveBeenCalled();
   });
 
+  it('reads app-default evidence only after selecting its host and never writes', async () => {
+    window.clubhouse.annexClient.getAgentAppDefaults = vi.fn(async () => ({ version: 1, state: 'unavailable', reason: 'unreadable' }));
+    render(<RemoteAppSettingsPanel />); expect(window.clubhouse.annexClient.getAgentAppDefaults).not.toHaveBeenCalled();
+    choose('host-b'); await waitFor(() => expect(window.clubhouse.annexClient.getAgentAppDefaults).toHaveBeenCalledExactlyOnceWith('host-b'));
+    expect(window.clubhouse.annexClient.patchAppSettings).not.toHaveBeenCalled();
+  });
+
   it('reports an acknowledged commit separately, reads back, and never repeats the write', async () => {
     vi.mocked(window.clubhouse.annexClient.patchAppSettings).mockRejectedValue(new Error('app_settings_committed_connection_changed'));
     render(<RemoteAppSettingsPanel />); choose('host-a');

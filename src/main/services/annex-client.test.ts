@@ -6028,6 +6028,33 @@ describe('annex-client', () => {
       });
     });
 
+    describe('private agent app defaults read', () => {
+      const document = () => { const controller = new AbortController(); return { controller, scope: { nonce: '1'.repeat(32), signal: controller.signal, current() { if (controller.signal.aborted) throw new Error('retired_window'); } } }; };
+      it('uses GET only and validates a bounded unavailable reply without substituting defaults', async () => {
+        const body = { version: 1, state: 'unavailable', reason: 'invalid' };
+        answers.push({ status: 200, body });
+        expect(await annexClient.requestAgentAppDefaults(FP, document().scope)).toEqual(body);
+        expect(requests.map(r => [r.method, new URL(r.url).pathname])).toEqual([['GET', '/api/v1/app/agent-defaults']]);
+      });
+      it.each([{ status: 404, body: {} }, { status: 200, body: { enabled: false, private: 'PRIVATE' } }])('refuses an older or malformed host without leaking response text', async answer => {
+        answers.push(answer);
+        const failure = await annexClient.requestAgentAppDefaults(FP, document().scope).catch(e => e);
+        expect(failure).toBeInstanceOf(Error); expect(String(failure)).not.toContain('PRIVATE');
+      });
+      it('rejects a late reply after the original host transport disconnects', async () => {
+        let finish!: () => void;
+        answers.push({ status: 200, body: { version: 1, state: 'unavailable', reason: 'invalid' }, hold: callback => { finish = callback; } });
+        const pending = annexClient.requestAgentAppDefaults(FP, document().scope), rejected = expect(pending).rejects.toThrow();
+        await vi.waitFor(() => expect(finish).toBeTypeOf('function')); annexClient.disconnect(FP); finish(); await rejected;
+      });
+      it('rejects a late reply to the original window', async () => {
+        const doc = document(); let finish!: () => void;
+        answers.push({ status: 200, body: { version: 1, state: 'unavailable', reason: 'invalid' }, hold: callback => { finish = callback; } });
+        const pending = annexClient.requestAgentAppDefaults(FP, doc.scope), rejected = expect(pending).rejects.toThrow();
+        await vi.waitFor(() => expect(finish).toBeTypeOf('function')); doc.controller.abort(); finish(); await rejected;
+      });
+    });
+
     describe('document-bound instruction transport', () => {
       const target = { projectId: 'project', agentId: 'agent' };
       const view = { version: 1, target, revision: 'a'.repeat(64), content: 'Full existing host instructions', provider: 'codex-cli', relative: 'AGENTS.md', scope: 'agent-worktree', editable: true };

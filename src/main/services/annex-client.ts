@@ -14,6 +14,7 @@ import { DESKTOP_REMOTE_COMMANDS } from '../../shared/desktop-mobile-commands';
 import type { RemoteMarketplaceCatalog, RemoteMarketplaceIntent, RemoteMarketplaceOperation } from '../../shared/annex-marketplace';
 import { isRemoteNotificationSnapshot, type RemoteNotificationSnapshot } from '../../shared/remote-notification-settings';
 import { isManagedLibraryQuery, isManagedLibraryPage, MANAGED_LIBRARY_LIMITS, type ManagedLibraryQuery, type ManagedLibraryPage } from '../../shared/remote-managed-library';
+import { isAgentAppDefaultsSnapshot, AGENT_APP_DEFAULTS_LIMITS, type AgentAppDefaultsSnapshot } from '../../shared/remote-agent-app-defaults';
 import { parseRemoteAppSettings, type RemoteAppSettings, type RemoteAppSettingsPatch } from '../../shared/remote-app-settings';
 import { isHostAvailability, type HostAvailability, type HostAvailabilityChange, type HostAvailabilityResult } from '../../shared/host-availability';
 import { receiveRemoteReorder, retireRemoteReorders } from './remote-reorder-commands';
@@ -4909,6 +4910,14 @@ export async function requestManagedLibrary(host: string, query: ManagedLibraryQ
   document.current();
   if (!satelliteRequestCurrent(lease)) throw new Error('managed_library_transport_retired');
   if (!isManagedLibraryPage(result) || result.state === 'recorded' && (result.kind !== query.kind || result.offset !== (query.offset ?? 0) || query.selection !== undefined && result.selection !== query.selection)) throw new Error('managed_library_invalid_response');
+  return result;
+}
+export async function requestAgentAppDefaults(host: string, document: InstructionDocumentScope): Promise<AgentAppDefaultsSnapshot> {
+  const lease = instructionTransport(host); document.current();
+  const result = await hostOperationRequest(host, 'agent_app_defaults', 'app/agent-defaults', AGENT_APP_DEFAULTS_LIMITS.responseBytes, undefined, document);
+  document.current();
+  if (!satelliteRequestCurrent(lease)) throw new Error('agent_app_defaults_transport_retired');
+  if (!isAgentAppDefaultsSnapshot(result)) throw new Error('agent_app_defaults_invalid_response');
   return result;
 }
 export async function requestAgentInstructions(host: string, target: AgentInstructionsTarget, document: InstructionDocumentScope): Promise<LocalAgentInstructionsView> {

@@ -996,6 +996,7 @@ export const ATTR = {
     'GET /api/v1/app/settings',
     'GET /api/v1/app/notification-settings',
     'GET /api/v1/app/managed-library',
+    'GET /api/v1/app/agent-defaults',
     'PATCH /api/v1/app/settings',
     'GET /api/v1/app/availability',
     'PATCH /api/v1/app/availability',

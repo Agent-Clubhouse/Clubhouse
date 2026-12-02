@@ -310,6 +310,7 @@ export const REMOTE_PARITY_INVENTORY: Readonly<Record<string, ParityEntry>> = {
   "app:open-about": {"kind":"host-only","reason":"Menu-to-renderer event opening this desktop\u2019s About dialog."},
   "app:get-notification-settings": {"kind":"remote","equivalent":{"route":{"method":"GET","path":"/api/v1/app/notification-settings"}},"reason":"Private read-only snapshot of fixed notification preferences with saved/default provenance; original window and paired transport bound. No OS permission or running-cache claim; no remote write."},
   "annex-client:get-notification-settings": {"kind":"remote","equivalent":{"route":{"method":"GET","path":"/api/v1/app/notification-settings"}},"reason":"Human main-window private read; no mutation or replay."},
+  "annex-client:get-agent-app-defaults": {"kind":"remote","equivalent":{"route":{"method":"GET","path":"/api/v1/app/agent-defaults"}},"reason":"Private read-only app preference snapshot with stored/default/next-start/effective provenance. No project/agent overrides, polling, writes or SettingsActor widening; existing full getter/save contracts remain separate."},
   "app:save-notification-settings": {"kind":"host-only","reason":"Saves this host\u2019s desktop notification preferences; the remote notification snapshot is read-only and provides no save route."},
   "app:send-notification": {"kind":"host-only","reason":"Creates an OS notification on this desktop."},
   "app:close-notification": {"kind":"host-only","reason":"Closes this desktop\u2019s OS notification for the selected agent and project."},
