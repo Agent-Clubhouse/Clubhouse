@@ -9,6 +9,10 @@ const processes = vi.hoisted(() => ({ deny: vi.fn(() => { throw new Error('No ex
 vi.mock('child_process', () => ({ exec: processes.deny, execFile: processes.deny, execSync: processes.deny, execFileSync: processes.deny, spawn: processes.deny }));
 vi.mock('electron', () => ({ app: { getPath: () => os.tmpdir(), isPackaged: false, on: vi.fn() } }));
 vi.mock('./log-service', () => ({ appLog: vi.fn() }));
+vi.mock('fs', async original => {
+  const actual = await original<typeof import('fs')>();
+  return { ...actual, linkSync: vi.fn(actual.linkSync), renameSync: vi.fn(actual.renameSync) };
+});
 import { freezeHandoffArtifact, HandoffArtifactError, type FrozenHandoffArtifact } from './handoff-artifact-files';
 import { reviewArtifactDestination, saveHandoffArtifact, type ArtifactDestinationReview } from './handoff-artifact-save';
 import { handoffArtifactZip } from '../../../test/fixtures/handoff-artifact-zip';
@@ -72,14 +76,14 @@ it('does not publish after original human authority retires during intent persis
   expect(await fsp.readdir(folder)).toEqual([]);
 });
 it('atomically refuses a new file appearing at no-overwrite publication', async () => {
-  const destination = await reviewArtifactDestination(artifact, authority, prompts()), link = fs.linkSync;
-  vi.spyOn(fs, 'linkSync').mockImplementation((from, to) => { fs.writeFileSync(to, 'intervening human file'); link(from, to); });
+  const destination = await reviewArtifactDestination(artifact, authority, prompts()), link = (await vi.importActual<typeof import('fs')>('fs')).linkSync;
+  vi.mocked(fs.linkSync).mockImplementation((from, to) => { fs.writeFileSync(to, 'intervening human file'); link(from, to); });
   await expect(save(destination)).rejects.toMatchObject({ code: 'changed' });
   expect(await fsp.readFile(target(), 'utf8')).toBe('intervening human file'); expect(await fsp.readdir(folder)).toEqual(['sample.zip']);
 });
 it('retains unknown after an actual replacement followed by an ambiguous syscall error', async () => {
-  await fsp.writeFile(target(), 'old'); const destination = await reviewArtifactDestination(artifact, authority, prompts(true)), rename = fs.renameSync;
-  const effect = vi.spyOn(fs, 'renameSync').mockImplementation((from, to) => { rename(from, to); throw Object.assign(new Error('ambiguous fixture'), { code: 'EIO' }); });
+  await fsp.writeFile(target(), 'old'); const destination = await reviewArtifactDestination(artifact, authority, prompts(true)), rename = (await vi.importActual<typeof import('fs')>('fs')).renameSync;
+  const effect = vi.mocked(fs.renameSync).mockImplementation((from, to) => { rename(from, to); throw Object.assign(new Error('ambiguous fixture'), { code: 'EIO' }); });
   await expect(save(destination)).rejects.toMatchObject({ code: 'outcome_unknown' });
   expect(createHash('sha256').update(await fsp.readFile(target())).digest('hex')).toBe(artifact.manifest.file.sha256);
   await expect(save(destination)).rejects.toMatchObject({ code: 'invalid' }); expect(effect).toHaveBeenCalledOnce();
