@@ -25,7 +25,7 @@ vi.mock('./agent-grants-service', () => ({ viewOf: () => ({ rows: [] }) }));
 vi.mock('./remote-details-cards', () => ({ readConnectionCard: async () => m.later(), readActionCard: async () => {}, readCanvasCard: async () => {} }));
 vi.mock('./remote-session-history', () => ({ readHistoricalSessionCard: async () => {} }));
 vi.mock('./clubhouse-mcp/bridge-server', () => ({ getAgentConnection: () => null, getCurrentAgentConnection: () => null }));
-vi.mock('./agent-settings-service', () => ({ readMcpConfig: async () => [], readLaunchWrapper: async () => undefined, readDefaultMcps: async () => [] }));
+vi.mock('./agent-settings-service', () => ({ readMcpConfig: async () => [], readLaunchWrapper: async () => undefined, readDefaultMcps: async () => [], getMcpShadowWarning: async () => undefined }));
 vi.mock('./managed-agents', () => ({ managedAgents: () => {
   if (!m.managed) throw new Error('unmanaged must not initialize managed delivery');
   if (m.service) return m.service;

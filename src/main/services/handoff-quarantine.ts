@@ -136,6 +136,8 @@ export interface QuarantineRootOptions {
   /** True only if the root is owned by the current user, is no reparse point, and is empty. */
   inspect?: (directory: string) => Promise<boolean>;
   retryDelay?: number;
+  /** Budget for each native Windows ACL verification or recovery inspection. */
+  verifyTimeoutMs?: number;
 }
 const VERIFY_ATTEMPTS = 3;
 const sleep = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms));
@@ -181,8 +183,8 @@ async function createRoot(candidate: string): Promise<fs.BigIntStats | undefined
 /** Open (creating if needed) one verified private root, then an exclusive child. */
 async function openRoot(candidate: string, options: QuarantineRootOptions): Promise<{ owner: fs.BigIntStats; directory: string }> {
   const started = performance.now();
-  const verify = options.verify ?? (WINDOWS ? verifyWindowsQuarantineRoot : undefined);
-  const inspect = options.inspect ?? (WINDOWS ? inspectWindowsQuarantineRoot : undefined);
+  const verify = options.verify ?? (WINDOWS ? (directory: string, created: boolean) => verifyWindowsQuarantineRoot(directory, created, options.verifyTimeoutMs) : undefined);
+  const inspect = options.inspect ?? (WINDOWS ? (directory: string) => inspectWindowsQuarantineRoot(directory, options.verifyTimeoutMs) : undefined);
   const delay = options.retryDelay ?? 250;
   let prepared: { owner: fs.BigIntStats; created: boolean } | undefined;
   let last: RootFailure | undefined; let lastCreated = false;
@@ -194,7 +196,7 @@ async function openRoot(candidate: string, options: QuarantineRootOptions): Prom
       appLog('core:handoff', 'warn', 'Handoff quarantine root rejected', { meta: { failure: rootFailureClass(last), attempt, created: lastCreated, elapsedMs: Math.floor(performance.now() - started) } });
       if (fresh) await removeEmptyRoot(candidate, fresh);
       // A timed-out verify is a slow machine, not a broken root: stop here so
-      // worst-case latency stays bounded (each further PowerShell may take 20 s).
+      // worst-case latency stays bounded (each further PowerShell may take 60 s).
       if (rootFailureClass(last) === 'verify:timeout') throw last;
       // An existing root may still be mid-initialization by a concurrent creator.
       if (fresh) continue;

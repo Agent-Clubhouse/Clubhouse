@@ -246,6 +246,27 @@ describe('chat spawn', () => {
     } finally { registerChatRuntime(runtime); await runtime.stop(); }
   });
 
+  it.each(['codex_app_server', 'claude_stream_json'] as const)('passes replacement authority only to the Codex seam (%s)', async id => {
+    const driver = new FakeChatDriver(id, id === 'codex_app_server' ? 'codex-cli' : 'claude-code');
+    registerChatDriver(driver);
+    const selectedProvider = { ...provider, id: driver.provider } as OrchestratorProvider;
+    await tryStartChatAgent({ ...params, mission: undefined }, selectedProvider, undefined, null);
+    const runtime = getAgentRuntime(params.agentId)!;
+    try {
+      expect(driver.last.startOptions).not.toHaveProperty('assertAuthorized');
+      const options = (runtime as unknown as { opts: ChatAgentRuntimeOptions }).opts;
+      const startSession = options.startSession;
+      let replacementGuard: (() => void) | undefined;
+      options.startSession = (resume, signal, check) => { replacementGuard = check; return startSession(resume, signal, check); };
+      await runtime.clearContext(() => {});
+      expect(replacementGuard).toBeTypeOf('function');
+      if (id === 'codex_app_server') expect(driver.last.startOptions).toHaveProperty('assertAuthorized', replacementGuard);
+      else expect(driver.last.startOptions).not.toHaveProperty('assertAuthorized');
+      await runtime.clearContext();
+      expect(driver.last.startOptions).not.toHaveProperty('assertAuthorized');
+    } finally { await runtime.stop(); }
+  });
+
   it.each([undefined, { PATH: '/launch/bin', CODEX_HOME: '/launch/codex' }])(
     'uses the launch environment, CLI config dirs included, for both probe and start (%j)', async (launch) => {
       vi.mocked(getShellEnvironment).mockReturnValue({
