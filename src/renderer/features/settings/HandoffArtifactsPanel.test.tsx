@@ -119,3 +119,13 @@ it('shows a declined sender status without withdrawal or another status action',
   await screen.findByText(/Declined by the receiver/);
   expect(screen.queryByText('Check receiver status')).not.toBeInTheDocument(); expect(screen.queryByText('Withdraw file offer')).not.toBeInTheDocument();
 });
+
+it.each(['agent', 'dispatcher'] as const)('labels %s origin and waits for the person to choose saving', async actor => {
+  const incoming = offer(); incoming.from = { ...incoming.from, actor, name: 'File sender' };
+  rows = [{ direction: 'received', offer: incoming }]; mount();
+  const card = await screen.findByRole('article', { name: 'Received file offer: sample.zip' });
+  expect(card).toHaveTextContent(`From ${actor === 'agent' ? 'Agent' : 'Dispatcher'} File sender`);
+  expect(save).not.toHaveBeenCalled(); expect(pick).not.toHaveBeenCalled();
+  fireEvent.click(within(card).getByRole('button', { name: 'Choose folder and save' }));
+  await waitFor(() => expect(save).toHaveBeenCalledWith({ action: 'save', id: incoming.id }));
+});

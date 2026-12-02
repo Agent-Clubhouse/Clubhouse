@@ -245,3 +245,23 @@ describe('a write can\'t escape through a symlink (#3177)', () => {
     }
   });
 });
+
+describe('native separator confinement', () => {
+  it.skipIf(process.platform === 'win32')('does not reinterpret a POSIX sibling with literal backslashes as an allowed root', async () => {
+    const root = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), 'sandbox-backslash-')));
+    try {
+      const allowed = path.join(root, 'allowed'); fs.mkdirSync(allowed); fs.mkdirSync(path.join(root, 'existing'));
+      const sibling = path.join(root, 'existing\\..\\allowed'); fs.mkdirSync(sibling);
+      const source = path.join(sibling, 'notes.txt'); fs.writeFileSync(source, 'Outside allowed');
+      vi.mocked(projectStore.list).mockResolvedValue([{ id: 'safe', name: 'Safe', path: allowed }] as any);
+      await expect(assertAllowedPath(source)).rejects.toThrow('Access denied');
+    } finally { fs.rmSync(root, { recursive: true, force: true }); }
+  });
+  it('redacts caller paths from denial diagnostics when requested', async () => {
+    const token = 'glpat-' + 'SyntheticDiagnosticToken123456'; vi.mocked(appLog).mockClear();
+    vi.mocked(projectStore.list).mockResolvedValue([]);
+    await expect(assertAllowedPath(path.join(os.tmpdir(), token, 'outside.txt'), { redactPath: true })).rejects.toThrow('Access denied');
+    expect(JSON.stringify(vi.mocked(appLog).mock.calls)).not.toContain(token);
+    expect(appLog).toHaveBeenCalledWith('core:file', 'error', 'Path access denied: outside allowed directories', { meta: { reason: 'outside_allowed_directories' } });
+  });
+});

@@ -250,3 +250,13 @@ describe('waking the Dispatcher by messaging it (#3037)', () => {
     expect(evaluateGrant({ caller, action: 'agent.sleep', target: peer }, grants).outcome).toBe('allow');
   });
 });
+
+describe('single-file artifact send', () => {
+  it.each([false, true])('defaults to ordinary Ask first, Dispatcher=%s', dispatcher => {
+    const grants = defaultGrants({ dispatcher, helper: false, orchestrates: false, crossProject: false });
+    expect(grants.filter(g => g.action === 'handoff.send_file')).toEqual([{ action: 'handoff.send_file', target: { kind: 'app' }, mode: 'ask', source: 'every_agent' }]);
+  });
+  it('does not give Dispatcher chat a send grant', () => {
+    expect(defaultGrants({ dispatcherChat: true, dispatcher: false, helper: false, orchestrates: false, crossProject: false }).some(g => g.action === 'handoff.send_file')).toBe(false);
+  });
+});

@@ -248,6 +248,7 @@ describe('grant check parity (#2968)', () => {
     const deviceTools = ['probe_capacity', 'list_devices', 'reconnect_device', 'remove_device', 'rename_device', 'start_adding_device'];
     const manage = deviceTools.filter((t) => t !== 'list_devices' && t !== 'probe_capacity');
     expect(diffs.sort()).toEqual([
+      ...CALLERS.map((caller) => `${caller}: send_file_to_computer`), // New send permission defaults to Ask first.
       ...['helper', 'orchestrator', 'plain'].flatMap((caller) => localAnnexTools.map((tool) => `${caller}: ${tool}`)),
       'dispatcher: message_parent', ...manage.map((t) => `dispatcher: ${t}`), 'dispatcher: set_helper_presets',
       ...deviceTools.map((t) => `helper: ${t}`), 'helper: set_helper_presets',

@@ -89,6 +89,7 @@ export function defaultGrants(facts: GrantCallerFacts): Grant[] {
   const every = g('every_agent');
   const structural = g('structural');
   const out: Grant[] = [
+    every('handoff.send_file', APP, 'ask'),
     every('agent.read', SELF), every('agent.display', SELF),
     // On itself: what an agent's own Actions need to remind it, wake it or put it to sleep (#2960).
     // No tool reaches an agent's own runtime this way, so this opens nothing else.

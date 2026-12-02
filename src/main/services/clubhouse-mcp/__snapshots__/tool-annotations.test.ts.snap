@@ -43,6 +43,7 @@ global:respond_to_handoff readOnly=false destructive=false openWorld=true
 global:get_handoff readOnly=true destructive=false openWorld=false
 global:list_handoffs readOnly=true destructive=false openWorld=false
 global:cancel_handoff readOnly=false destructive=true openWorld=true
+global:send_file_to_computer readOnly=false destructive=false openWorld=true
 global:call_wire_tool readOnly=false destructive=true openWorld=true
 global:read_agent_config readOnly=true destructive=false openWorld=false
 global:list_remote_requests readOnly=true destructive=false openWorld=false

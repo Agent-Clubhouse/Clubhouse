@@ -385,6 +385,7 @@ const TOOL_ANNOTATIONS: Partial<Record<'global' | BindingTargetKind, Readonly<Re
     check_handoff: INTERNAL_READ,
     prepare_handoff: INTERNAL_WRITE,
     offer_handoff: OPEN_WRITE,
+    send_file_to_computer: OPEN_WRITE,
     respond_to_handoff: OPEN_WRITE,
     get_handoff: INTERNAL_READ,
     list_handoffs: INTERNAL_READ,

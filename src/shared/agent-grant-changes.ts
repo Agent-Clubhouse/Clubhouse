@@ -256,6 +256,7 @@ export function grantRows(defaults: readonly Grant[], saved: AgentGrantChanges |
     { action: 'annex.read', target: { kind: 'app' } },
     // Handoffs are Off unless explicitly granted, but the person still needs rows to turn them on.
     { action: 'handoff.offer', target: { kind: 'any' } },
+    { action: 'handoff.send_file', target: { kind: 'app' } },
     { action: 'handoff.accept', target: { kind: 'any' } },
     // Off still has a row so the person can grant it to an unconnected agent.
     { action: 'agent.message', target: { kind: 'remote_dispatcher' } },
@@ -301,6 +302,7 @@ export interface AgentGrantsView {
 
 /** What each action lets an agent do, in plain words, for the permissions page. */
 export const GRANT_ACTION_LABELS: Readonly<Record<GrantAction, string>> = {
+  'handoff.send_file': 'Send a file to another computer',
   'memory.write': 'Write memory',
   'agent.read': 'See status, output and settings',
   'agent.watch': 'Watch activity across readable agents',

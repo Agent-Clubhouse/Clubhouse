@@ -283,3 +283,35 @@ it('keeps the sender source when a decline reply changes the original offer', as
   expect(store.get(offered.id)?.offer.state).toBe('offered');
   expect(await fs.promises.readdir(roots.sent)).toEqual([offered.id]);
 });
+
+it('offers an agent-owned frozen file through the same route/journal and refuses reads after restart', async () => {
+  const authority = { actor: 'agent' as const, name: 'File agent', current() {}, authorizeSource: vi.fn(async (_source: string) => {}) };
+  const offer = await service.offerAgentFile(authority, source, B);
+  expect(offer.from.actor).toBe('agent'); expect(calls.map(c => c.body.op)).toEqual(['capabilities', 'offer']);
+  expect(authority.authorizeSource).toHaveBeenCalledWith(source);
+  const remote = { machine: B, owner: owners.get(B)!, current() {} };
+  const read = await service.transfer(remote, { op: 'read', id: offer.id, file: 0, offset: 0 });
+  expect(Buffer.from((read.body as { data: string }).data, 'base64')).toEqual(handoffArtifactZip().subarray(0, HANDOFF_CHUNK_BYTES));
+  service = new HumanArtifactService({ ...options, store: new HandoffArtifactStore() });
+  await expect(service.transfer(remote, { op: 'manifest', id: offer.id })).rejects.toMatchObject({ code: 'refused' });
+  expect((await service.list(document))[0].offer.from.actor).toBe('agent');
+});
+it.each(['agent', 'dispatcher'] as const)('keeps %s receipt human-only until folder choice and explicit overwrite', async actor => {
+  const { offer, authority } = receiver(); offer.from.actor = actor;
+  await service.network(authority, { op: 'offer', offer });
+  expect(calls).toEqual([]); expect(await fs.promises.readdir(target)).toEqual([]);
+  await fs.promises.writeFile(path.join(target, 'sample.zip'), 'Original');
+  const choices = prompts(); choices.confirmOverwrite.mockResolvedValue(false);
+  await expect(service.save(document, offer.id, choices)).rejects.toMatchObject({ code: 'cancelled' });
+  expect(choices.chooseFolder).toHaveBeenCalledOnce(); expect(choices.confirmOverwrite).toHaveBeenCalledOnce();
+  expect(await fs.promises.readFile(path.join(target, 'sample.zip'), 'utf8')).toBe('Original');
+  const saved = await service.save(document, offer.id, prompts()); expect(saved.offer.from.actor).toBe(actor);
+  expect(saved.offer.result).toMatchObject({ disposition: 'overwritten', sha256: offer.manifest.file.sha256 });
+  expect(await fs.promises.readFile(path.join(target, 'sample.zip'))).toEqual(handoffArtifactZip());
+});
+it('independently refuses agent-origin raw-byte secrets at the receiver before folder review', async () => {
+  const { offer, authority } = receiver(Buffer.from('-----BEGIN PRIVATE KEY-----\nSYNTHETIC'), 'harmless.zip'); offer.from.actor = 'agent';
+  await service.network(authority, { op: 'offer', offer }); const choices = prompts();
+  await expect(service.save(document, offer.id, choices)).rejects.toMatchObject({ code: 'secret_blocked' });
+  expect(choices.chooseFolder).not.toHaveBeenCalled(); expect(await fs.promises.readdir(target)).toEqual([]);
+});

@@ -40,7 +40,7 @@ export function isPathAllowed(targetPath: string, allowedRoots: string[]): boole
 /** Most symlinks followed in one path before it is refused, as the OS refuses a loop (ELOOP). */
 const MAX_LINK_HOPS = 32;
 
-const segmentsOf = (p: string) => p.split(/[\\/]+/).filter((s) => s !== '' && s !== '.');
+const segmentsOf = (p: string) => p.split(process.platform === 'win32' ? /[\\/]+/ : /\/+/).filter((s) => s !== '' && s !== '.');
 
 /**
  * Where a path really leads, as the OS would follow it for a write (#3177).
@@ -116,13 +116,17 @@ export async function resolveLocation(p: string): Promise<string> {
  * delete or rename where it sits (`linkItself`), against the roots as
  * registered and where they really are. One that can't be resolved is refused.
  */
-export async function assertAllowedPath(targetPath: string, options: { linkItself?: boolean } = {}): Promise<void> {
+export async function assertAllowedPath(targetPath: string, options: { linkItself?: boolean; redactPath?: boolean } = {}): Promise<void> {
   const given = await getAllowedRoots();
   const roots = [...given, ...(await Promise.all(given.map((r) => resolveRealPath(r).catch(() => r))))];
   // A delete or a rename acts on a link itself, not on what it points at.
   const realTarget = await (options.linkItself ? resolveLocation(targetPath) : resolveRealPath(targetPath)).catch((): null => null);
   if (realTarget === null || !isPathAllowed(realTarget, roots)) {
     tel.count('clubhouse.file.path_denied');
+    if (options.redactPath) {
+      appLog('core:file', 'error', 'Path access denied: outside allowed directories', { meta: { reason: 'outside_allowed_directories' } });
+      throw new Error('Access denied: outside allowed project directories');
+    }
     const resolved = path.resolve(targetPath);
     appLog('core:file', 'error', 'Path access denied: outside allowed directories', {
       meta: { targetPath, resolved },

@@ -172,6 +172,7 @@ describe('tool grant declarations (#2967)', () => {
       get_handoff: agent.read on self
       list_handoffs: agent.read on self
       cancel_handoff: agent.read on self
+      send_file_to_computer: handoff.send_file on app
       call_wire_tool: (called_tool)
       read_agent_config: agent.read on agent_arg
       list_remote_requests: agent.read on self

@@ -58,6 +58,7 @@ const anyProject = (t: GrantTarget) => t.kind === 'any' || (t.kind === 'project'
  * verbs in a line.
  */
 const ABILITIES: Readonly<Record<GrantAction, Ability | null>> = {
+  'handoff.send_file': { group: 'agents', verb: 'offer files to', noun: 'app', line: () => 'offer a local file to the person on a paired computer' },
   'memory.write': null,
   'handoff.offer': { group: 'agents', verb: 'offer work to', noun: 'agent', line: (target) => { const scope = scopeOf('agent', target); return scope === null ? null : `offer work to ${scope} through handoffs`; } },
   'handoff.accept': { group: 'agents', verb: 'accept work from', noun: 'agent', line: (target) => { const scope = scopeOf('agent', target); return scope === null ? null : `accept work from ${scope} through handoffs`; } },
