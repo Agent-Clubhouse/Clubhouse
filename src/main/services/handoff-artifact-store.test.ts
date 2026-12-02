@@ -4,7 +4,8 @@ import * as fs from 'fs';
 import * as path from 'path';
 import * as os from 'os';
 import { createHash, randomUUID } from 'crypto';
-const fixture = vi.hoisted(() => ({ root: '' }));
+const fixture = vi.hoisted(() => ({ root: '', deny: vi.fn(() => { throw new Error('No external process in artifact journal fixture'); }) }));
+vi.mock('child_process', () => ({ exec: fixture.deny, execFile: fixture.deny, execSync: fixture.deny, execFileSync: fixture.deny, spawn: fixture.deny }));
 vi.mock('electron', () => ({ app: { getPath: () => fixture.root } }));
 vi.mock('../telemetry/persist', () => ({ persist: { recovery: vi.fn(), timed: (_area: string, work: () => Promise<void>) => work() } }));
 import { HandoffArtifactStore, type StoredHandoffArtifact } from './handoff-artifact-store';
@@ -13,7 +14,7 @@ import { HandoffArtifactError } from './handoff-artifact-errors';
 
 let store: HandoffArtifactStore;
 beforeEach(() => { fixture.root = fs.mkdtempSync(path.join(os.tmpdir(), 'artifact-journal-')); store = new HandoffArtifactStore(); });
-afterEach(() => { vi.restoreAllMocks(); fs.rmSync(fixture.root, { recursive: true, force: true }); });
+afterEach(() => { vi.restoreAllMocks(); fs.rmSync(fixture.root, { recursive: true, force: true }); expect(fixture.deny).not.toHaveBeenCalled(); });
 const primary = () => path.join(fixture.root, 'artifact-handoffs.json');
 const current = () => {};
 function offer(): StoredHandoffArtifact {
