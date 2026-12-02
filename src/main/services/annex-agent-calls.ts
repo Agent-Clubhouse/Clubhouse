@@ -23,8 +23,9 @@ import { federationRequestRouter } from './dispatcher-federation-policy';
  *   back; reads say it's offline; other calls are refused (D235).
  */
 
-import { FEDERATION_TOOLS, federationDirection, federationMessageDirection, federationStatus, type FederationPublicationGuard } from './dispatcher-federation-policy';
+import { FEDERATION_READ_TOOLS, FEDERATION_TOOLS, federationDirection, federationMessageDirection, federationStatus, type FederationPublicationGuard } from './dispatcher-federation-policy';
 import { AsyncLocalStorage } from 'async_hooks';
+import { HANDOFF_STATES } from '../../shared/handoffs';
 import { randomUUID } from 'crypto';
 import { tel } from '../telemetry/facade';
 import { formatAgentAddress, parseAgentAddress, routeOf } from '../../shared/agent-address';
@@ -147,6 +148,8 @@ export interface AgentCallTransport {
   /** Dedicated GET uses cancellable, non-retained read semantics, never mutation replay. */
   readActionsCatalog?(machine: string, query: ProjectCatalogQuery, options: { signal: AbortSignal; maxResponseBytes: number }): Promise<{ status: number; body: unknown }>;
   readProjectCatalog?(machine: string, query: ProjectCatalogQuery, options: { signal: AbortSignal; maxResponseBytes: number }): Promise<{ status: number; body: unknown }>;
+  /** Dedicated GET for a controller's read-only Dispatcher tool on its paired computer, outside mutation replay. */
+  readDispatcher?(machine: string, query: DispatcherReadQuery, options: { signal: AbortSignal; maxResponseBytes: number }): Promise<{ status: number; body: unknown }>;
   /** Negotiated on the pinned peer before sending input; an old peer must not execute a retried durable call. */
   supportsDurableDelivery(machine: string): Promise<boolean>;
   /** A distinct pinned receiver contract; absence never falls back to an agent connection. */
@@ -179,6 +182,7 @@ const groupPairings = new HumanPairingLifetimes(fingerprint => {
 let configReader: StartAgentCallsOptions['configReader'];
 let projectReader: StartAgentCallsOptions['projectReader'];
 let actionsReader: StartAgentCallsOptions['actionsReader'];
+let dispatcherReader: StartAgentCallsOptions['dispatcherReader'];
 let describeLocalAgent: DescribeAgent = describeNothing;
 let nameOfLocalSender: ((agentId: string) => string | undefined) | undefined;
 export interface DispatcherAgentCallReceiver {
@@ -641,6 +645,83 @@ export async function forwardActionsRead(callerId: string, machineRef: string, a
     // telemetry-exempt: keep a possibly consumed handle, never cache/replay private rows or retry a read.
     return text('The Actions read was not confirmed. Nothing was queued or resubmitted.', true);
   } finally { if (timer) clearTimeout(timer); if (held) { held.busy = false; if (held.used) held.current = () => false; } }
+}
+
+// ── Controller reads (#4011 MCP-13) ─────────────────────────────────────────
+// A controller's read-only Dispatcher tool, run on the paired computer by its
+// own Dispatcher under that Dispatcher's own grants and Ask queue. A dedicated
+// GET, never the agent-call ledger, so no private rows are retained or replayed.
+
+export const DISPATCHER_READ_ARGS_MAX_BYTES = 4 * 1024;
+export interface DispatcherReadQuery { callerId: string; targetId: string; tool: string; args: Record<string, unknown>; epoch: AnnexDeliveryEpoch }
+export interface DispatcherReadRequest { machine: string; callerId: string; targetId: string; tool: string; args: Record<string, unknown> }
+
+const dispatcherReadPairings = new HumanPairingLifetimes(fingerprint => {
+  const peer = annexPeers.listPeers().find(peer => peer.fingerprint.toLowerCase() === fingerprint);
+  return peer ? { peer, session: false } : undefined;
+}, annexPeers.trustOf);
+
+/** Each read's exact arguments. Nothing else reaches the receiving Dispatcher's registry or its Ask request. */
+const DISPATCHER_READ_ARGS: Readonly<Record<string, Readonly<Record<string, readonly string[]>>>> = {
+  list_agents: {},
+  list_pending_approvals: {},
+  list_handoffs: { direction: ['sent', 'received'], state: HANDOFF_STATES },
+};
+
+/** Plain, bounded arguments from each tool's exact allowlist. No machine, reason or other key. */
+export function validDispatcherReadArgs(tool: unknown, args: unknown): args is Record<string, unknown> {
+  if (typeof tool !== 'string' || !FEDERATION_READ_TOOLS.has(tool) || !Object.prototype.hasOwnProperty.call(DISPATCHER_READ_ARGS, tool)) return false;
+  if (!args || typeof args !== 'object' || Array.isArray(args) || Object.getPrototypeOf(args) !== Object.prototype) return false;
+  const allowed = DISPATCHER_READ_ARGS[tool];
+  for (const key of Object.keys(args)) {
+    if (!Object.prototype.hasOwnProperty.call(allowed, key)) return false;
+    const value = (args as Record<string, unknown>)[key];
+    if (typeof value !== 'string' || !allowed[key].includes(value)) return false;
+  }
+  try { return Buffer.byteLength(JSON.stringify(args), 'utf8') <= DISPATCHER_READ_ARGS_MAX_BYTES; }
+  catch { /* telemetry-exempt: unserializable arguments are refused before any read. */ return false; }
+}
+
+/** Explicit read on another computer's Dispatcher. Nothing is queued, cached or retried. */
+export async function forwardDispatcherRead(callerId: string, targetAddress: string, tool: string, rawArgs: Record<string, unknown>, authorize: () => boolean): Promise<McpToolResult> {
+  if (!FEDERATION_READ_TOOLS.has(tool)) return text('That tool has no read on another computer.', true);
+  const { machine: _machine, ...args } = rawArgs;
+  if (!validDispatcherReadArgs(tool, args)) return text(`The read's arguments must be plain values of at most ${DISPATCHER_READ_ARGS_MAX_BYTES} bytes.`, true);
+  const { agentId: targetId } = parseAgentAddress(targetAddress);
+  const machine = remoteMachineOf(targetAddress), owner = transport, self = selfFingerprint();
+  if (!machine || !owner || !self || !targetId) return text('That computer is not connected to this one.', true);
+  if (!isNetworkComputer(machine)) return text('That computer is not in this computer\'s Annex Network.', true);
+  const link = () => federationDirection({ agentId: callerId }, { agentId: targetId, machineId: machine });
+  if (!link()) return text('Remote reads use this Dispatcher\'s controller connection to that computer, which is not set up.', true);
+  const status = federationStatus({ agentId: callerId }, { agentId: targetId, machineId: machine });
+  if (status && status.state === 'unavailable') return text(status.reason, true);
+  if (!owner.readDispatcher) return text('This connection does not support reads on another computer.', true);
+  const publication = captureControllerPublication(machine), pairing = dispatcherReadPairings.capture(machine);
+  const trust = () => { const peer = annexPeers.listPeers().find(p => p.fingerprint.toLowerCase() === machine); return peer && JSON.stringify([annexPeers.trustOf(peer), peer.kind]); };
+  const originalTrust = trust(), runOriginal = AsyncLocalStorage.snapshot(), stableArgs = structuredClone(args);
+  const current = () => {
+    try {
+      return selfFingerprint() === self && owner === transport && owner.connected(machine) && directMember(machine) && publication.current()
+        && pairing.current() && !!originalTrust && trust() === originalTrust && !!link() && runOriginal(authorize);
+    } catch { /* telemetry-exempt: an unreadable original authority cannot continue a read. */ return false; }
+  };
+  const deadline = new AbortController();
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  try {
+    if (!current()) return text('The original caller or paired computer is unavailable.', true);
+    const response = await Promise.race([owner.readDispatcher(machine, { callerId, targetId, tool, args: stableArgs, epoch: publication.epoch },
+      { signal: deadline.signal, maxResponseBytes: AGENT_CALL_MAX_BYTES }),
+    new Promise<never>((_resolve, reject) => { timer = setTimeout(() => { deadline.abort(); reject(new Error('read_timeout')); }, 10_000); timer.unref?.(); })]);
+    if (!current()) return text('The original caller or paired computer changed while reading. Nothing was returned.', true);
+    const result = (response.body as { result?: McpToolResult } | null)?.result;
+    if (response.status === 200 && result && Array.isArray(result.content) && Buffer.byteLength(JSON.stringify(result)) <= AGENT_CALL_MAX_BYTES) return result;
+    const error = (response.body as { error?: unknown } | null)?.error;
+    if (response.status === 404) return text('That computer does not support this read.', true);
+    return text(typeof error === 'string' && /^[a-z_]{1,64}$/.test(error) ? `That computer refused the read (${error}).` : 'That computer did not return a usable result.', true);
+  } catch {
+    // telemetry-exempt: read failure; nothing was queued, cached or resubmitted.
+    return text('The read was not confirmed. Nothing was queued or resubmitted.', true);
+  } finally { if (timer) clearTimeout(timer); }
 }
 
 /**
@@ -1463,6 +1544,45 @@ export async function receiveActionsCatalog(senderMachine: string, raw: unknown,
   }
 }
 
+/** Authenticated controller read: runs the receiving Dispatcher's own read-only tool, never the ledger. */
+export async function receiveDispatcherRead(senderMachine: string, raw: unknown, assertRequestCurrent: () => void, assertOperationCurrent: () => void = assertRequestCurrent): Promise<AuthorizedProjectCatalog | AgentCallRefusal> {
+  const query = raw as Partial<DispatcherReadQuery> | null;
+  const invalid: AgentCallRefusal = { status: 400, error: 'invalid_read', message: 'A Dispatcher read requires its original caller, target, tool and publication.' };
+  if (!query || typeof query !== 'object' || Object.keys(query).some(key => !['callerId', 'targetId', 'tool', 'args', 'epoch'].includes(key))
+    || typeof query.callerId !== 'string' || !query.callerId || query.callerId.length > 200 || query.callerId.includes('@')
+    || typeof query.targetId !== 'string' || !query.targetId || query.targetId.length > 200 || query.targetId.includes('@')
+    || !validDispatcherReadArgs(query.tool, query.args) || !directEpoch(query.epoch)
+    || Object.keys(query.epoch).some(key => key !== 'sender' && key !== 'receiver')) return invalid;
+  const machine = senderMachine.toLowerCase(), owner = dispatcherReader, publication = captureControllerPublication(machine);
+  if (query.epoch.sender !== publication.epoch.receiver || query.epoch.receiver !== publication.epoch.sender) return { status: 403, error: 'pairing_changed', message: 'The read belongs to another publication.' };
+  if (!owner) return { status: 404, error: 'unavailable', message: 'Dispatcher reads are unavailable.' };
+  const trust = () => { const peer = annexPeers.listPeers().find(peer => peer.fingerprint.toLowerCase() === machine); return peer && JSON.stringify([annexPeers.trustOf(peer), peer.kind]); };
+  const originalTrust = trust(), pairing = dispatcherReadPairings.capture(machine);
+  const operationCurrent = () => {
+    assertOperationCurrent();
+    if (!pairing.current() || !originalTrust || trust() !== originalTrust || owner !== dispatcherReader || !directMember(machine) || !publication.current()) throw new Error('dispatcher_read_retired');
+  };
+  const current = () => { assertRequestCurrent(); operationCurrent(); };
+  if (!hit(`dispatcher-read:${machine}/${query.callerId}`, RATE_LIMIT.windowMs, RATE_LIMIT.calls, Date.now())) return { status: 429, error: 'rate_limited', message: 'Too many Dispatcher reads.' };
+  const caller: RemoteCaller = { machineId: machine, agentId: query.callerId, name: query.callerId, machineName: machine,
+    deliveryId: randomUUID(), context: { rootId: randomUUID(), depth: 0 } };
+  const request: DispatcherReadRequest = { machine, callerId: query.callerId, targetId: query.targetId, tool: query.tool!, args: structuredClone(query.args!) };
+  try {
+    current();
+    return await remoteCallers.run(caller, async () => {
+      const authorized = await owner(request, current);
+      if ('status' in authorized) return authorized;
+      const assertCurrent = () => remoteCallers.run(caller, () => { current(); authorized.assertCurrent(); });
+      assertCurrent();
+      if (Buffer.byteLength(JSON.stringify(authorized.result)) > AGENT_CALL_MAX_BYTES) return { status: 503, error: 'read_too_large', message: 'The result exceeds this read limit.' } as AgentCallRefusal;
+      return { result: authorized.result, assertCurrent };
+    });
+  } catch {
+    // telemetry-exempt: discard all private bytes if the original request or authority retires.
+    return { status: 403, error: 'authorization_revoked', message: 'The original read authority changed.' };
+  }
+}
+
 /**
  * A call from an agent on `senderMachine` (the pinned peer that sent it, a
  * computer in the network) to one of this machine's agents. Runs it when this
@@ -1484,6 +1604,7 @@ export async function receiveAgentCall(senderMachine: string, raw: unknown, now 
   const to = parseAgentAddress(body.to);
   if (!self || !routeOf(to, self).local) return { status: 404, error: 'wrong_machine', message: 'That agent is not on this computer.' };
   if (body.tool === 'list_actions') return { status: 403, error: 'tool_not_allowed', message: 'Actions inventories require the dedicated read route.' };
+  if (FEDERATION_READ_TOOLS.has(body.tool)) return { status: 403, error: 'tool_not_allowed', message: 'Dispatcher reads require the dedicated read route.' };
   if (body.group) return receiveGroupAgentCall(machine, body, groupAuthority);
   if (body.tool === 'list_projects') return { status: 403, error: 'tool_not_allowed', message: 'Project catalogs require the dedicated read route.' };
   // Config reads use the same pinned member transport, but never the input/delivery ledger.
@@ -1919,6 +2040,8 @@ export interface StartAgentCallsOptions {
   groupReceiver?: GroupCallReceiver;
   /** Separate read callback; receives only the authenticated RemoteCaller context. */
   actionsReader?: (assertAuthorized: () => void, context?: ProjectCatalogReadContext) => Promise<AuthorizedProjectCatalog>;
+  /** The receiving Dispatcher's own read-only tool for an authenticated controller. Refusals carry no private data. */
+  dispatcherReader?: (request: DispatcherReadRequest, assertAuthorized: () => void) => Promise<AuthorizedProjectCatalog | AgentCallRefusal>;
   /** Unledgered host catalog read under the foreign principal's recipient grants. */
   projectReader?: (machine: string, agentId: string, assertAuthorized: () => void, context?: ProjectCatalogReadContext) => Promise<AuthorizedProjectCatalog>;
   /** Read-only setup host, separate from runtime input and its persisted delivery receipts. */
@@ -1961,6 +2084,7 @@ export function startAgentCalls(options: StartAgentCallsOptions): () => void {
   configReader = options.configReader;
   projectReader = options.projectReader;
   actionsReader = options.actionsReader;
+  dispatcherReader = options.dispatcherReader;
   describeLocalAgent = options.describeLocalAgent;
   nameOfLocalSender = options.nameOfLocalSender;
   if (options.deliveryStore) deliveries = options.deliveryStore;
@@ -1970,6 +2094,7 @@ export function startAgentCalls(options: StartAgentCallsOptions): () => void {
   federation = options.federation;
   if (options.listDirections) listDirections = options.listDirections;
   const offActionsPairings = onDevicePresenceChanged(() => actionsReadPairings.observe());
+  const offDispatcherReadPairings = onDevicePresenceChanged(() => dispatcherReadPairings.observe());
   const offConnected = options.transport.onConnected((machine) => { void syncThenFlush(machine); });
   // A change here to a direction with another machine is sent to it at once, when connected.
   const offChanged = onConnectionGrantsChanged((from, to) => {
@@ -1990,6 +2115,7 @@ export function startAgentCalls(options: StartAgentCallsOptions): () => void {
     actionsReadHandles.clear(); sweepActionsReadHandles();
     offConnected();
     offActionsPairings();
+    offDispatcherReadPairings();
     offChanged();
     transport = null;
     runTool = null;
@@ -1999,6 +2125,7 @@ export function startAgentCalls(options: StartAgentCallsOptions): () => void {
     configReader = undefined;
     projectReader = undefined;
     actionsReader = undefined;
+    dispatcherReader = undefined;
     describeLocalAgent = describeNothing;
     nameOfLocalSender = undefined;
     authorizeQueuedCall = undefined;

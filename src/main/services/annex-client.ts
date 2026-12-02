@@ -3250,6 +3250,16 @@ export async function requestAgentActionsCatalog(machine: string, query: import(
   return { status: response.status, body: JSON.parse(response.body.toString('utf8')) };
 }
 
+/** Pinned, cancellable, non-retained controller read on the other computer's Dispatcher (#4011). */
+export async function requestDispatcherRead(machine: string, query: import('./annex-agent-calls').DispatcherReadQuery,
+  options: { signal: AbortSignal; maxResponseBytes: number }): Promise<{ status: number; body: unknown }> {
+  const params = new URLSearchParams({ callerId: query.callerId, targetId: query.targetId, tool: query.tool, args: JSON.stringify(query.args),
+    sender: query.epoch.sender, receiver: query.epoch.receiver });
+  const response = await requestSatelliteRaw(machine, { method: 'GET', path: `/api/v1/network/dispatcher-read?${params}`,
+    timeoutMs: 10_000, signal: options.signal, maxResponseBytes: Math.min(options.maxResponseBytes, 512 * 1024) });
+  return { status: response.status, body: JSON.parse(response.body.toString('utf8')) };
+}
+
 export function postToMachine(machine: string, urlPath: string, body: Record<string, unknown>, options?: { signal?: AbortSignal; maxResponseBytes?: number }): Promise<{ status: number; body: unknown }> {
   return satelliteJson(machine, 'POST', urlPath, body, options);
 }

@@ -5,6 +5,9 @@ import type { AgentAddress, ConnectionDirection } from '../../shared/connection-
 
 export const FEDERATION_SOURCE_ID = 'dispatcher-federation';
 export const FEDERATION_TOOLS = new Set(['add_project', 'preview_close_project', 'close_project', 'get_status', 'check_connectivity', 'send_message', 'send_file', 'hand_off_request']);
+/** Read-only tools a controller may run on another computer's Dispatcher (#4011). That Dispatcher runs them
+ * itself, under its own grants and Ask, over a dedicated read route. Never on the agent-call ledger. */
+export const FEDERATION_READ_TOOLS: ReadonlySet<string> = new Set(['list_agents', 'list_handoffs', 'list_pending_approvals']);
 export const FEDERATION_DISABLED_TOOLS = ['read_output', 'clear_agent', 'compact_agent', 'wake_agent'];
 export const FEDERATION_READ_ONLY = 'This controller connection follows Annex Network membership. Its tools cannot be changed.';
 

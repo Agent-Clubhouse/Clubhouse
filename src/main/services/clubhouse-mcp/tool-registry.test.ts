@@ -33,10 +33,11 @@ const remoteController = vi.hoisted(() => ({ id: '' }));
 vi.mock('../dispatcher-federation', () => ({ remoteFederationController: () => remoteController.id ? { agentId: remoteController.id } : undefined }));
 const presence = vi.hoisted(() => ({ remotes: [] as Array<Record<string, unknown>> }));
 vi.mock('../dispatcher-presence', () => ({ getDispatcherPresence: () => ({ remotes: presence.remotes }) }));
-const forwarded = vi.hoisted(() => ({ calls: [] as unknown[][] }));
+const forwarded = vi.hoisted(() => ({ calls: [] as unknown[][], reads: [] as unknown[][] }));
 vi.mock('../annex-agent-calls', () => ({
   remoteMachineOf: (id: string) => (id.includes('@') ? id.slice(id.indexOf('@') + 1) : null),
   forwardAgentCall: async (...args: unknown[]) => { forwarded.calls.push(args); return { content: [{ type: 'text', text: 'sent there' }] }; },
+  forwardDispatcherRead: async (...args: unknown[]) => { forwarded.reads.push(args); return { content: [{ type: 'text', text: 'read there' }] }; },
 }));
 
 const dispatcherState = vi.hoisted(() => ({ enabled: true }));
@@ -83,7 +84,7 @@ describe('ToolRegistry', () => {
     _resetOrchestrationGateForTesting();
     _resetDispatcherGateForTesting();
     dispatcherState.enabled = true;
-    remoteController.id = ''; presence.remotes = []; forwarded.calls.length = 0;
+    remoteController.id = ''; presence.remotes = []; forwarded.calls.length = 0; forwarded.reads.length = 0;
     // Clean up any registrations from previous tests
     agentRegistry.untrack('agent-2');
     agentRegistry.untrack('agent-3');
@@ -1440,6 +1441,34 @@ describe('ToolRegistry', () => {
       const tools = getScopedToolList('agent-1');
       const suffixes = tools.map(t => t.name.split('__').pop());
       expect(suffixes).not.toContain('clear_topic');
+    });
+  });
+
+  describe('controller reads on another computer (#4011)', () => {
+    const machine = Array(16).fill('cd').join(':');
+    afterEach(() => { agentRegistry.untrack('agent-1'); });
+    it.each(['list_agents', 'list_handoffs', 'list_pending_approvals'])('forwards %s with machine before any local handler or grant check', async (tool) => {
+      const local = vi.fn().mockResolvedValue({ content: [{ type: 'text', text: 'LOCAL' }] });
+      registerGlobalTool(tool, { description: tool, inputSchema: { type: 'object', properties: { machine: { type: 'string' } } } }, local,
+        { grant: { actions: ['agent.read'], target: 'agent_arg' } });
+      agentRegistry.register('agent-1', { runtime: 'pty', projectPath: '/test', orchestrator: 'claude-code' });
+      presence.remotes = [{ machineId: machine, machineName: 'Studio', address: `their-dispatcher@${machine}`, label: 'Dispatcher on Studio', state: 'on' }];
+      const result = await callTool('agent-1', tool, { machine: 'Studio', state: 'offered', agent: 'helper-with-a-local-twin' });
+      expect((result.content[0] as { text: string }).text).toBe('read there');
+      expect(local).not.toHaveBeenCalled();
+      expect(forwarded.reads).toHaveLength(1);
+      expect(forwarded.reads[0].slice(0, 4)).toEqual(['agent-1', `their-dispatcher@${machine}`, tool, { machine: 'Studio', state: 'offered', agent: 'helper-with-a-local-twin' }]);
+      const authorize = forwarded.reads[0][4] as () => boolean;
+      expect(authorize()).toBe(true);
+      agentRegistry.untrack('agent-1');
+      expect(authorize()).toBe(false);
+    });
+    it('refuses an unknown computer without a local fallback', async () => {
+      const local = vi.fn();
+      registerGlobalTool('list_agents', { description: 'h', inputSchema: { type: 'object', properties: { machine: { type: 'string' } } } }, local);
+      agentRegistry.register('agent-1', { runtime: 'pty', projectPath: '/test', orchestrator: 'claude-code' });
+      const result = await callTool('agent-1', 'list_agents', { machine: 'Nowhere' });
+      expect(result.isError).toBe(true); expect(local).not.toHaveBeenCalled(); expect(forwarded.reads).toEqual([]);
     });
   });
 

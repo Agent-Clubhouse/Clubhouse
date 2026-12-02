@@ -309,8 +309,9 @@ export function registerDispatcherTools(): void {
       description:
         'All non-disposed agents in every project and on Annex Network computers, including agents not connected to you: id, name, project, status, whether it orchestrates, ' +
         'whether it has a Dispatcher connection (`connected_to_dispatcher`), whether its bridge is running (`connected`, local agents only), branch, helpers, and its card (what it\'s for, when to ' +
-        'reach it, what it owns) with its page in memory. Rows for other computers come from a saved copy: `snapshot` gives its `source` (connected or cached), `as_of` and `age_seconds`, null if unknown.',
-      inputSchema: { type: 'object', properties: {} },
+        'reach it, what it owns) with its page in memory. Rows for other computers come from a saved copy: `snapshot` gives its `source` (connected or cached), `as_of` and `age_seconds`, null if unknown. ' +
+        'With machine, that computer returns its own list.',
+      inputSchema: { type: 'object', properties: { machine: { type: 'string', description: 'Optional paired computer name or fingerprint from list_other_dispatchers. That computer\'s Dispatcher runs this read under its own permissions and approval; its own list is returned.' } } },
     },
     async (agentId) => {
       try {

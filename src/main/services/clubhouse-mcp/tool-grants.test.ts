@@ -269,6 +269,7 @@ describe('tool grant declarations (#2967)', () => {
       read_helper_presets: settings.app.read on app
       set_helper_presets: settings.app.write on app
       request_grant: grant.request on self
+      list_pending_approvals: agent.read on app
       update_my_card: agent.display on self
       list_devices: device.read on app
       rename_device: device.manage on app

@@ -30,8 +30,8 @@ import { recordDispatcherControl } from '../../telemetry/dispatcher-telemetry';
 import { CONNECTION_TOOLS, WAKE_TOOL } from '../../../shared/connection-grants';
 import { getConnectionDirection, localConnectionWakeOn } from '../connection-grants-store';
 import { localizeAgentArgs } from './agent-addresses';
-import { forwardAgentCall, forwardGroupAgentCall, groupCallFollowUpRefusal, remoteMachineOf } from '../annex-agent-calls';
-import { federationDirection } from '../dispatcher-federation-policy';
+import { forwardAgentCall, forwardDispatcherRead, forwardGroupAgentCall, groupCallFollowUpRefusal, remoteMachineOf } from '../annex-agent-calls';
+import { FEDERATION_READ_TOOLS, federationDirection } from '../dispatcher-federation-policy';
 import { getProvider } from '../../orchestrators';
 import { formatAgentAddress, parseAgentAddress } from '../../../shared/agent-address';
 import { remoteFederationController } from '../dispatcher-federation';
@@ -376,6 +376,7 @@ const TOOL_ANNOTATIONS: Partial<Record<'global' | BindingTargetKind, Readonly<Re
     subscribe: INTERNAL_WRITE,
     read_helper_presets: OPEN_READ,
     set_helper_presets: OPEN_WRITE,
+    list_pending_approvals: INTERNAL_READ,
     request_grant: INTERNAL_WRITE,
     update_my_card: INTERNAL_WRITE,
     check_handoff: INTERNAL_READ,
@@ -968,6 +969,18 @@ export async function callTool(
       const peer = resolveRemoteDispatcher(args.machine);
       const { machine: _machine, ...remoteArgs } = args;
       return forwardAgentCall(agentId, peer.address!, peer.label, toolName, remoteArgs);
+    }
+    // Before any local resolution: another computer's Dispatcher runs its own read, under its own grants and Ask (#4011).
+    if (FEDERATION_READ_TOOLS.has(toolName) && args.machine !== undefined) {
+      const { resolveRemoteDispatcher } = await import('./tools/remote-dispatcher-tools');
+      let peer: ReturnType<typeof resolveRemoteDispatcher>;
+      try { peer = resolveRemoteDispatcher(args.machine); }
+      catch (err) { /* telemetry-exempt: the refusal is returned to the caller. */ return refuse('other_machine', err instanceof Error ? err.message : String(err)); }
+      const tool = globalTool;
+      const authorize = () => agentRegistry.get(agentId) === originalCaller && originalCaller?.nonce === originalNonce
+        && mcpCallAccess(agentId, originalCaller?.projectPath) === 'open' && globalTools.get(toolName) === tool
+        && (!tool.group || groupAllows(tool.group, agentId)) && getScopedToolList(agentId).some((t) => t.name === toolName);
+      return forwardDispatcherRead(agentId, peer.address!, toolName, args, authorize);
     }
     const localized = localizeAgentArgs(globalTool.grant, args);
     if ('message' in localized) return refuse('other_machine', localized.message);

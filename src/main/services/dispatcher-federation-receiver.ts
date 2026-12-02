@@ -3,9 +3,11 @@ import { FederationRefusal } from '../../shared/dispatcher-federation-requests';
 import { getAgentRuntime } from './agent-runtime';
 import { federationTurnOpen, withFederationInput } from './dispatcher-federation-context';
 import { countFederatedDuplicate, federatedRequests, receiveFederatedNewsCause, receiveFederatedRequest } from './dispatcher-federation-runtime';
-import { isNetworkComputer, type AgentToolRunResult, type DispatcherAgentCallReceiver } from './annex-agent-calls';
+import { isNetworkComputer, validDispatcherReadArgs, type AgentCallRefusal, type AgentToolRunResult, type AuthorizedProjectCatalog, type DispatcherAgentCallReceiver, type DispatcherReadRequest } from './annex-agent-calls';
 import { remoteFederationController } from './dispatcher-federation';
-import { federationDirection, federationMessageDirection } from './dispatcher-federation-policy';
+import { FEDERATION_READ_TOOLS, federationDirection, federationMessageDirection } from './dispatcher-federation-policy';
+import { callerGrants } from './clubhouse-mcp/grant-check';
+import { getAgentGrantRevision } from './agent-grants-store';
 import { getDispatcherAgentId, isDispatcherEnabled } from './dispatcher/dispatcher-service';
 import { callTool, runAgentToolForRemoteCaller } from './clubhouse-mcp/tool-registry';
 import { isForwardedNewsCall, receiveFollowerNews } from './dispatcher-follower-news';
@@ -56,3 +58,33 @@ export const federationReceiver: DispatcherAgentCallReceiver = {
     return result;
   },
 };
+
+/**
+ * A controller's read on this computer (#4011): this Dispatcher runs its own read-only tool, through
+ * the ordinary registry, under its own grants and Ask queue. Only the sending computer's federated
+ * Dispatcher, over its authorized controller direction, while this Dispatcher is on.
+ */
+export async function readForController(request: DispatcherReadRequest, assertAuthorized: () => void): Promise<AuthorizedProjectCatalog | AgentCallRefusal> {
+  const dispatcherId = getDispatcherAgentId();
+  const caller = { agentId: request.callerId, machineId: request.machine };
+  const admitted = () => FEDERATION_READ_TOOLS.has(request.tool) && validDispatcherReadArgs(request.tool, request.args)
+    && !!dispatcherId && request.targetId === dispatcherId && getDispatcherAgentId() === dispatcherId && isDispatcherEnabled()
+    && remoteFederationController(request.machine)?.agentId === request.callerId
+    && !!federationDirection(caller, { agentId: dispatcherId });
+  if (!FEDERATION_READ_TOOLS.has(request.tool)) return { status: 403, error: 'tool_not_allowed', message: 'That tool has no read on this computer.' };
+  if (!dispatcherId || request.targetId !== dispatcherId) return { status: 404, error: 'wrong_target', message: 'That is not this computer\'s Dispatcher.' };
+  if (!isDispatcherEnabled()) return { status: 403, error: 'dispatcher_off', message: 'This computer\'s Dispatcher is off.' };
+  if (remoteFederationController(request.machine)?.agentId !== request.callerId) return { status: 403, error: 'not_dispatcher', message: 'Only the other computer\'s Dispatcher can read here.' };
+  if (!federationDirection(caller, { agentId: dispatcherId })) return { status: 403, error: 'not_connected', message: 'That controller is not connected through this computer\'s Annex Network membership.' };
+  if (!admitted()) return { status: 400, error: 'invalid_read', message: 'The read was not in a form this computer reads.' };
+  // A grant change after the read withholds its result: the final publication runs under the same policy.
+  const policy = JSON.stringify(callerGrants(dispatcherId)), revision = getAgentGrantRevision(dispatcherId);
+  const current = () => {
+    assertAuthorized();
+    if (!admitted() || getAgentGrantRevision(dispatcherId) !== revision || JSON.stringify(callerGrants(dispatcherId)) !== policy) throw new Error('dispatcher_read_retired');
+  };
+  current();
+  const result = await callTool(dispatcherId, request.tool, structuredClone(request.args));
+  current();
+  return { result, assertCurrent: current };
+}

@@ -5,7 +5,7 @@ import { startProjectLinksNetwork } from '../services/project-links-network';
 import { startLinkedProjectStateNetwork } from '../services/linked-project-state-network';
 import type { ReplicaNetworkOptions } from '../services/replica-network';
 import { startFederatedRequests } from '../services/dispatcher-federation-runtime';
-import { federationReceiver } from '../services/dispatcher-federation-receiver';
+import { federationReceiver, readForController } from '../services/dispatcher-federation-receiver';
 import { GROUP_AGENT_CALL_ACTIVATED, nativeGroupCallReceiver } from '../services/annex-group-agent-calls';
 /**
  * IPC handlers for MCP binding management.
@@ -602,6 +602,7 @@ export function restorePersistedBindings(): Promise<void> {
         post: (machine, urlPath, body) => annexClient.postToMachine(machine, urlPath, body),
         readProjectCatalog: (machine, query, options) => annexClient.requestAgentProjectCatalog(machine, query, options),
         readActionsCatalog: (machine, query, options) => annexClient.requestAgentActionsCatalog(machine, query, options),
+        readDispatcher: (machine, query, options) => annexClient.requestDispatcherRead(machine, query, options),
         supportsDurableDelivery: async (machine) => {
           const response = await annexClient.postToMachine(machine, '/api/v1/network/agent-delivery-capabilities', {});
           if (response.status === 404) return false;
@@ -618,6 +619,7 @@ export function restorePersistedBindings(): Promise<void> {
       configReader: { isDispatcher: isConfigDispatcher, read: readConfigForRemoteCaller },
       projectReader: readProjectsForRemoteCaller,
       actionsReader: readActionsForRemoteCaller,
+      dispatcherReader: readForController,
       describeLocalAgent: describeAgentHere,
       nameOfLocalSender: (id) => isDispatcherAgentId(id) ? dispatcherDisplayName()
         : isDispatcherChatAgentId(id) ? dispatcherDisplayName() : undefined,
