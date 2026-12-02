@@ -1,5 +1,6 @@
 import { isManagedPartTarget, isManagedPartChange } from '../../shared/remote-managed-parts';
 import { isManagedSetupTarget, isManagedSetupChange } from '../../shared/remote-managed-setup';
+import { humanRoleWindow } from '../services/human-role-window';
 import { isCheckpointTarget } from '../../shared/remote-checkpoint-operation';
 import { isUpdateRecoveryAction, type UpdateRecoveryAction } from '../../shared/annex-update-recovery';
 import type { RuntimeMode } from '../../shared/agent-runtime-switch';
@@ -599,14 +600,14 @@ export function registerAnnexClientHandlers(): void {
   // Group Project proxy: lead and admin on a satellite's group project (#3360)
   ipcMain.handle(IPC.ANNEX_CLIENT.GP_GET_ROLES, withValidatedArgs(
     [stringArg(), stringArg()],
-    async (_event, satelliteId, groupProjectId) => annexClient.requestGroupProjectRoles(satelliteId, groupProjectId),
+    async (event, satelliteId, groupProjectId) => annexClient.requestGroupProjectRoles(satelliteId, groupProjectId, humanRoleWindow(event)),
   ));
   ipcMain.handle(IPC.ANNEX_CLIENT.GP_SET_ROLE, withValidatedArgs(
-    [stringArg(), stringArg(), stringArg(), stringArg(), stringArg()],
-    async (_event, satelliteId, groupProjectId, agentId, role, mode) => {
+    [stringArg(), stringArg(), stringArg(), stringArg(), stringArg(), stringArg()],
+    async (event, satelliteId, groupProjectId, agentId, role, mode, revision) => {
       if (role !== 'lead' && role !== 'admin') throw new Error('Role must be lead or admin.');
       if (mode !== 'allow' && mode !== 'ask' && mode !== 'off') throw new Error('Mode must be allow, ask or off.');
-      return annexClient.requestGroupProjectSetRole(satelliteId, groupProjectId, agentId, role, mode);
+      return annexClient.requestGroupProjectSetRole(satelliteId, groupProjectId, agentId, role, mode, revision, humanRoleWindow(event));
     },
   ));
   ipcMain.handle(IPC.ANNEX_CLIENT.HOST_AVAILABILITY, async (event, rawTarget: unknown, rawChange?: unknown) => {

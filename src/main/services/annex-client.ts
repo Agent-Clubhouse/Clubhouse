@@ -1,3 +1,4 @@
+import { finishHumanGroupRoleChange, isHumanGroupRolesView, isHumanGroupRoleChange, HUMAN_GROUP_ROLES_LIMITS, type HumanGroupRolesView, type HumanGroupRoleChange } from '../../shared/human-group-roles';
 import { GROUP_DELETE_PREFIX as DELETE_PREFIX, GROUP_DELETE_LIMITS as DELETE_LIMITS, isGroupDeleteView, isGroupDeleteChange, isGroupDeleteAdmission, isGroupDeleteReceipt, type LocalGroupDeleteView, type LocalGroupDeleteChange, type GroupDeleteAdmission, type GroupDeleteReceipt, type GroupDeleteSummary } from '../../shared/remote-group-delete';
 import { MANAGED_PARTS_PREFIX, MANAGED_PARTS_LIMITS, isManagedPartTarget, sameManagedPartTarget, isManagedPartView, isManagedPartChange, isManagedPartAdmission, isManagedPartReceipt, type ManagedPartTarget, type LocalManagedPartView, type LocalManagedPartChange } from '../../shared/remote-managed-parts';
 import { MANAGED_SETUP_PREFIX, MANAGED_SETUP_LIMITS, isManagedSetupTarget, sameManagedSetupTarget, isManagedSetupView, isManagedSetupChange, isManagedSetupAdmission, isManagedSetupReceipt, type ManagedSetupTarget, type LocalManagedSetupView, type LocalManagedSetupChange } from '../../shared/remote-managed-setup';
@@ -2877,17 +2878,39 @@ export function requestSetTopicProtection(
   );
 }
 
-/**
- * @deprecated Polling is retired. The satellite returns notices mode without a change.
- */
-/** A satellite group project's roles and own grants (#3360). */
-export function requestGroupProjectRoles(fingerprint: string, groupProjectId: string): Promise<unknown> {
-  return satelliteHttpsRequest(fingerprint, 'GET', `/api/v1/group-projects/${encodeURIComponent(groupProjectId)}/roles`);
+/** Only a human main window's original selected-host role view can authorize its click. */
+const groupRoleViews = new Map<string, { transport: SatelliteRequestLease; expires: number }>();
+const roleViewKey = (window: GroupBoardWindowScope, host: string, id: string, revision: string) => JSON.stringify([window.nonce, host.toLowerCase(), id, revision]);
+function groupRoleCurrent(window: GroupBoardWindowScope, transport: SatelliteRequestLease) {
+  window.current();
+  if (window.signal.aborted || !satelliteRequestCurrent(transport)) throw new Error('group_roles_authorization_revoked');
 }
-
-/** Give an agent lead or admin on a satellite group project (#3360). */
-export function requestGroupProjectSetRole(fingerprint: string, groupProjectId: string, agentId: string, role: 'lead' | 'admin', mode: 'allow' | 'ask' | 'off'): Promise<unknown> {
-  return satelliteHttpsRequest(fingerprint, 'POST', `/api/v1/group-projects/${encodeURIComponent(groupProjectId)}/roles`, { agentId, role, mode });
+export async function requestGroupProjectRoles(fingerprint: string, groupProjectId: string, window: GroupBoardWindowScope): Promise<HumanGroupRolesView> {
+  const transport = groupBoardTransport(fingerprint); groupRoleCurrent(window, transport);
+  const result = await hostOperationRequest(fingerprint, 'group_roles', `group-projects/${encodeURIComponent(groupProjectId)}/roles`, HUMAN_GROUP_ROLES_LIMITS.responseBytes, undefined, window);
+  groupRoleCurrent(window, transport);
+  if (!isHumanGroupRolesView(result, groupProjectId)) throw new Error('group_roles_host_unsupported');
+  for (const [key, value] of groupRoleViews) if (value.expires <= Date.now() || !satelliteRequestCurrent(value.transport)) groupRoleViews.delete(key);
+  if (groupRoleViews.size >= 64 && !groupRoleViews.has(roleViewKey(window, fingerprint, groupProjectId, result.revision))) throw new Error('group_roles_busy');
+  groupRoleViews.set(roleViewKey(window, fingerprint, groupProjectId, result.revision), { transport, expires: Date.now() + 300_000 });
+  return result;
+}
+export async function requestGroupProjectSetRole(fingerprint: string, groupProjectId: string, agentId: string, role: 'lead' | 'admin', mode: 'allow' | 'ask' | 'off', revision: string, window: GroupBoardWindowScope): Promise<HumanGroupRolesView> {
+  const change: HumanGroupRoleChange = { version: 1, operation: randomUUID(), groupProjectId, agentId, role, mode, revision };
+  if (!isHumanGroupRoleChange(change)) throw new Error('group_roles_invalid');
+  const key = roleViewKey(window, fingerprint, groupProjectId, revision), original = groupRoleViews.get(key);
+  if (!original || original.expires <= Date.now()) throw new Error('group_roles_stale');
+  groupRoleCurrent(window, original.transport); groupRoleViews.delete(key);
+  const path = `group-projects/${encodeURIComponent(groupProjectId)}/roles`;
+  const request = async (route: string, body?: unknown) => {
+    groupRoleCurrent(window, original.transport);
+    const result = await hostOperationRequest(fingerprint, 'group_roles', route, HUMAN_GROUP_ROLES_LIMITS.responseBytes, body, window);
+    groupRoleCurrent(window, original.transport); return result;
+  };
+  const result = await finishHumanGroupRoleChange(change, () => request(path, change), () => request(`${path}/operations/${change.operation}`), () => request(path));
+  groupRoleCurrent(window, original.transport);
+  groupRoleViews.set(roleViewKey(window, fingerprint, groupProjectId, result.revision), original);
+  return result;
 }
 
 // ---------------------------------------------------------------------------

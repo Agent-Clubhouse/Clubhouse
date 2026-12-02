@@ -1,5 +1,7 @@
 const otherPreferencesReadFixture = vi.hoisted(() => ({ read: vi.fn() }));
 vi.mock('./annex-other-app-preferences-host', () => ({ createAnnexOtherAppPreferencesRead: () => otherPreferencesReadFixture.read }));
+const humanRolesFixture = vi.hoisted(() => ({ read: vi.fn(), submit: vi.fn(), outcome: vi.fn() }));
+vi.mock('./human-group-roles', async original => ({ ...await original<typeof import('./human-group-roles')>(), humanGroupRoles: humanRolesFixture }));
 const notificationReadFixture = vi.hoisted(() => ({ read: vi.fn() }));
 vi.mock('./annex-notification-settings-host', () => ({ createAnnexNotificationSettingsRead: () => notificationReadFixture.read }));
 const libraryReadFixture = vi.hoisted(() => ({ read: vi.fn() }));
@@ -13336,59 +13338,75 @@ describe('annex-server', () => {
     });
   });
 
-  describe('group project roles endpoint (#3360)', () => {
-    const asMember = (kind: 'desktop' | 'phone') => {
-      const member = { ...TEST_CONTROLLER, role: 'member' as const, kind };
-      vi.mocked(annexPeers.getPeer).mockReturnValue(member);
-      vi.mocked(annexPeers.listPeers).mockReturnValue([member]);
+  describe('guarded human group roles endpoint (#3999b)', () => {
+    const operation = '17551191-93a4-4c8b-82d2-22629701d891';
+    const intent = { version: 1, operation, groupProjectId: 'gp_1', agentId: 'a1', role: 'lead', mode: 'allow', revision: 'a'.repeat(64) };
+    const asHuman = (kind: 'desktop' | 'phone', role = kind === 'phone' ? 'controller' : 'member') => {
+      const peer = { ...TEST_CONTROLLER, role, kind };
+      vi.mocked(annexPeers.getPeer).mockReturnValue(peer as never); vi.mocked(annexPeers.listPeers).mockReturnValue([peer] as never);
+      return peer;
     };
-
-    it('GET answers a network desktop\'s card with lead and admin holders', async () => {
-      asMember('desktop');
-      const { port, token } = await startAndPair();
-      const res = await request(port, 'GET', '/api/v1/group-projects/gp_1/roles', undefined, authHeaders(token));
-      expect(res.status).toBe(200);
-      expect(JSON.parse(res.body).holders).toEqual([{ agentId: 'a1', lead: 'allow', admin: 'off' }]);
+    beforeEach(() => {
+      humanRolesFixture.read.mockImplementation(async (_owner, id, current) => { current(); return { ...rolesView, groupProjectId: id, version: 1, capability: 'human-group-roles-v1', revision: 'a'.repeat(64) }; });
+      humanRolesFixture.submit.mockImplementation(async (_owner, change, current) => { current(); return { version: 1, operation: change.operation, state: 'submitted' }; });
+      humanRolesFixture.outcome.mockImplementation((_owner, _id, op, current) => { current(); return { version: 1, operation: op, change: intent, state: 'settled', applied: true, observed: { lead: 'allow', admin: 'off', revision: 'native-revision' } }; });
     });
-
-    it('POST gives a member a role, and refuses a bad role', async () => {
-      asMember('desktop');
-      const { port, token } = await startAndPair();
-      const { grantGroupProjectRole } = await import('./group-project-roles');
-      vi.mocked(grantGroupProjectRole).mockClear();
-      const res = await request(port, 'POST', '/api/v1/group-projects/gp_1/roles', { agentId: 'a1', role: 'lead', mode: 'allow' }, authHeaders(token));
-      expect(res.status).toBe(200);
-      expect(grantGroupProjectRole).toHaveBeenCalledWith('gp_1', 'a1', 'lead', 'allow');
-      const bad = await request(port, 'POST', '/api/v1/group-projects/gp_1/roles', { agentId: 'a1', role: 'owner', mode: 'allow' }, authHeaders(token));
-      expect(bad.status).toBe(400);
+    it.each(['desktop', 'phone'] as const)('serves the same versioned local-host roles view to the paired %s', async kind => {
+      asHuman(kind); const { port, token } = await startAndPair();
+      const response = await request(port, 'GET', '/api/v1/group-projects/gp_1/roles', undefined, authHeaders(token));
+      expect(response.status).toBe(200);
+      expect(JSON.parse(response.body)).toMatchObject({ capability: 'human-group-roles-v1', version: 1, revision: 'a'.repeat(64), holders: rolesView.holders });
     });
-
-    it('refuses a non-member, an excluded agent and an unknown group project without writing', async () => {
-      asMember('desktop');
-      const { port, token } = await startAndPair();
-      const { grantGroupProjectRole, GroupProjectRoleError } = await import('./group-project-roles');
-      vi.mocked(grantGroupProjectRole).mockRejectedValueOnce(new GroupProjectRoleError('not_member', 'Only a member…'));
-      expect((await request(port, 'POST', '/api/v1/group-projects/gp_1/roles', { agentId: 'outsider', role: 'lead', mode: 'allow' }, authHeaders(token))).status).toBe(409);
-      vi.mocked(grantGroupProjectRole).mockRejectedValueOnce(new GroupProjectRoleError('not_member', 'Only a member…'));
-      expect((await request(port, 'POST', '/api/v1/group-projects/gp_1/roles', { agentId: 'excluded', role: 'admin', mode: 'ask' }, authHeaders(token))).status).toBe(409);
-      vi.mocked(grantGroupProjectRole).mockRejectedValueOnce(new GroupProjectRoleError('not_found', 'That group project does not exist.'));
-      const missing = await request(port, 'POST', '/api/v1/group-projects/gp_missing/roles', { agentId: 'a1', role: 'lead', mode: 'allow' }, authHeaders(token));
-      expect(missing.status).toBe(404);
-      expect(JSON.parse(missing.body).error).toBe('group_project_not_found');
+    it.each(['desktop', 'phone'] as const)('acknowledges the %s change without returning or inferring the outcome', async kind => {
+      asHuman(kind); const { port, token } = await startAndPair();
+      const submitted = await request(port, 'POST', '/api/v1/group-projects/gp_1/roles', intent, authHeaders(token));
+      expect(submitted.status).toBe(202); expect(JSON.parse(submitted.body)).toEqual({ version: 1, operation, state: 'submitted' });
+      expect(humanRolesFixture.outcome).not.toHaveBeenCalled();
+      const outcome = await request(port, 'GET', `/api/v1/group-projects/gp_1/roles/operations/${operation}`, undefined, authHeaders(token));
+      expect(outcome.status).toBe(200); expect(JSON.parse(outcome.body)).toMatchObject({ applied: true, observed: { lead: 'allow' } });
+      expect(humanRolesFixture.submit).toHaveBeenCalledWith(expect.any(String), intent, expect.any(Function), undefined);
     });
-
-    it('refuses a paired phone, before any change', async () => {
-      asMember('phone');
-      const { port, token } = await startAndPair();
-      const { grantGroupProjectRole, describeGroupProjectRoles } = await import('./group-project-roles');
-      vi.mocked(grantGroupProjectRole).mockClear();
-      vi.mocked(describeGroupProjectRoles).mockClear();
-      const post = await request(port, 'POST', '/api/v1/group-projects/gp_1/roles', { agentId: 'a1', role: 'lead', mode: 'allow' }, authHeaders(token));
-      expect(post.status).toBe(403);
-      expect(JSON.parse(post.body).error).toBe('desktop_member_required');
+    it('rejects old/unversioned, extra-host and mismatched target calls before service admission', async () => {
+      asHuman('phone'); const { port, token } = await startAndPair();
+      for (const raw of [{ agentId: 'a1', role: 'lead', mode: 'allow' }, { ...intent, host: 'another-desktop' }, { ...intent, groupProjectId: 'other' }, { ...intent, version: 2 }]) {
+        expect((await request(port, 'POST', '/api/v1/group-projects/gp_1/roles', raw, authHeaders(token))).status).toBe(400);
+      }
+      expect(humanRolesFixture.submit).not.toHaveBeenCalled();
+    });
+    it('keeps an ordinary non-network desktop outside this path and refuses non-mTLS callers', async () => {
+      asHuman('desktop', 'controller'); const { port, token } = await startAndPair();
       expect((await request(port, 'GET', '/api/v1/group-projects/gp_1/roles', undefined, authHeaders(token))).status).toBe(403);
-      expect(grantGroupProjectRole).not.toHaveBeenCalled();
-      expect(describeGroupProjectRoles).not.toHaveBeenCalled();
+      expect(humanRolesFixture.read).not.toHaveBeenCalled();
+      asUnpaired();
+      expect([401, 403]).toContain((await request(port, 'POST', '/api/v1/group-projects/gp_1/roles', intent)).status);
+      expect(humanRolesFixture.submit).not.toHaveBeenCalled();
+    });
+    it('keeps authorization refusal opaque when a native read also fails after pairing retirement', async () => {
+      const original = asHuman('phone'); const { port, token } = await startAndPair();
+      humanRolesFixture.read.mockImplementationOnce(async () => {
+        const replacement = { ...original, pairedAt: 'renewed-human-pairing' };
+        vi.mocked(annexPeers.getPeer).mockReturnValue(replacement as never); vi.mocked(annexPeers.listPeers).mockReturnValue([replacement] as never);
+        throw new Error('/private/native/failure');
+      });
+      const response = await request(port, 'GET', '/api/v1/group-projects/gp_1/roles', undefined, authHeaders(token));
+      expect(response.status).toBe(403); expect(JSON.parse(response.body)).toEqual({ error: 'group_roles_authorization_revoked' });
+    });
+    it('retains original phone pairing across a deferred native writer and emits an opaque refusal', async () => {
+      const original = asHuman('phone'); const { port, token } = await startAndPair();
+      let release!: () => void, entered!: () => void, effects = 0;
+      const held = new Promise<void>(resolve => { release = resolve; }), admitted = new Promise<void>(resolve => { entered = resolve; });
+      humanRolesFixture.submit.mockImplementationOnce(async (_owner, change, current) => {
+        entered(); await held; current(); effects++;
+        return { version: 1, operation: change.operation, state: 'submitted' };
+      });
+      const pending = request(port, 'POST', '/api/v1/group-projects/gp_1/roles', intent, authHeaders(token));
+      try {
+        await admitted;
+        const replacement = { ...original, pairedAt: 'renewed-human-pairing' };
+        vi.mocked(annexPeers.getPeer).mockReturnValue(replacement as never); vi.mocked(annexPeers.listPeers).mockReturnValue([replacement] as never);
+        release(); const response = await pending;
+        expect(response.status).toBe(403); expect(JSON.parse(response.body)).toEqual({ error: 'group_roles_authorization_revoked' }); expect(effects).toBe(0);
+      } finally { release(); await pending; }
     });
   });
 

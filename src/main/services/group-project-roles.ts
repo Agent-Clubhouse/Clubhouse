@@ -23,8 +23,10 @@ import { getAgentGrantChanges, listAgentsWithGrantChanges, updateAgentGrantChang
 import { groupProjectHost } from './group-project-host';
 import { appLog } from './log-service';
 import { departedRoleRevocationPrecondition, groupWritePrecondition } from './group-project-write-authority';
+import type { SettingsCommitPrecondition } from './settings-store';
 
 export type GroupProjectRole = 'lead' | 'admin';
+interface HumanRoleCommitOptions { preparedRevision?: (revision: string) => void; precondition?: SettingsCommitPrecondition }
 
 export const ROLE_ACTION: Readonly<Record<GroupProjectRole, GrantAction>> = {
   lead: 'group_project.lead',
@@ -73,7 +75,7 @@ export class GroupProjectRoleError extends Error {
  * to a current member, by the membership record. Taking a role away always
  * may. Nothing is written when refused.
  */
-export async function grantGroupProjectRole(groupProjectId: string, agentId: string, role: GroupProjectRole, mode: GrantChangeMode): Promise<void> {
+export async function grantGroupProjectRole(groupProjectId: string, agentId: string, role: GroupProjectRole, mode: GrantChangeMode, options?: HumanRoleCommitOptions): Promise<void> {
   const gp = await groupProjectHost.get(groupProjectId);
   if (!gp) throw new GroupProjectRoleError('not_found', 'That group project does not exist.');
   if (mode !== 'off') {
@@ -82,17 +84,19 @@ export async function grantGroupProjectRole(groupProjectId: string, agentId: str
       throw new GroupProjectRoleError('not_member', 'Only a member of the group project can lead or administer it. Add the agent first.');
     }
   }
-  await setGroupProjectRole(groupProjectId, agentId, role, mode);
+  await setGroupProjectRole(groupProjectId, agentId, role, mode, options);
 }
 
 /** Give or take a role: Allow, Ask first, or Off. No checks: migration and cleanup use it. */
-export async function setGroupProjectRole(groupProjectId: string, agentId: string, role: GroupProjectRole, mode: GrantChangeMode): Promise<void> {
+export async function setGroupProjectRole(groupProjectId: string, agentId: string, role: GroupProjectRole, mode: GrantChangeMode, options?: HumanRoleCommitOptions): Promise<void> {
   const patch: Parameters<typeof updateAgentGrantChanges>[1] = (saved) => withGrantChange(saved, {
     action: ROLE_ACTION[role], target: target(groupProjectId), mode, by: 'user', at: new Date().toISOString(),
   }, []);
-  const precondition = (mode === 'off' ? departedRoleRevocationPrecondition(groupProjectId, agentId) : undefined)
+  const native = (mode === 'off' ? departedRoleRevocationPrecondition(groupProjectId, agentId) : undefined)
     ?? groupWritePrecondition(groupProjectId, 'role-cleanup');
-  if (precondition) await updateAgentGrantChanges(agentId, patch, precondition);
+  const human = options?.precondition;
+  const precondition = human ? { prepare: async () => { await human.prepare(); await native?.prepare(); }, check: () => { human.check(); native?.check(); } } : native;
+  if (precondition) await updateAgentGrantChanges(agentId, patch, precondition, options?.preparedRevision);
   else await updateAgentGrantChanges(agentId, patch);
 }
 

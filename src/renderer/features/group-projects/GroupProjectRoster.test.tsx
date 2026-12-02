@@ -1,7 +1,8 @@
+import type { HumanGroupRolesView } from '../../../shared/human-group-roles';
 /** #3548: the Members and Permissions sections with the host's roster, an incomplete one, and none. */
 import { act, fireEvent, render, screen, within } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import type { GroupProject, GroupProjectMembershipView, GroupProjectRolesView } from '../../../shared/group-project-types';
+import type { GroupProject, GroupProjectMembershipView } from '../../../shared/group-project-types';
 import { useGroupProjectStore } from '../../stores/groupProjectStore';
 import type { GroupProjectRosterMember, GroupProjectRosterView } from '../../../shared/group-project-roster';
 import { GroupProjectMembersSection } from './GroupProjectMembersSection';
@@ -36,8 +37,8 @@ const fullRoster = (extra: Partial<Extract<GroupProjectRosterView, { status: 'av
   hostInventory: 'complete', truncated: false, copiesCut: false, complete: true, ...extra,
 });
 
-const roles = (): GroupProjectRolesView => ({
-  groupProjectId: 'gp1', own: { deliver: 'allow', wake: 'off', actions: 'allow' }, holders: [{ agentId: 'builder_b', lead: 'allow', admin: 'off' }],
+const roles = (): HumanGroupRolesView => ({
+  version: 1, capability: 'human-group-roles-v1', revision: 'a'.repeat(64), groupProjectId: 'gp1', own: { deliver: 'allow', wake: 'off', actions: 'allow' }, holders: [{ agentId: 'builder_b', lead: 'allow', admin: 'off' }],
 });
 
 const replica = { id: 'gp1', name: 'Release', description: '', instructions: '', createdAt: '', metadata: {}, hostName: 'Desk',
@@ -195,6 +196,6 @@ describe('Permissions with the host\'s roles (#3548)', () => {
     expect(screen.getByRole('combobox', { name: 'Lead for Builder' })).toBeInTheDocument();
     expect(screen.queryByTestId('roles-host')).toBeNull();
     fireEvent.change(remote, { target: { value: 'allow' } });
-    expect(setRole).toHaveBeenCalledWith('gp1', `builder_b@${STUDIO}`, 'lead', 'allow');
+    expect(setRole).toHaveBeenCalledWith('gp1', `builder_b@${STUDIO}`, 'lead', 'allow', 'a'.repeat(64));
   });
 });

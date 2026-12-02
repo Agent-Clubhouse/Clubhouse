@@ -629,8 +629,9 @@ export const REMOTE_PARITY_INVENTORY: Readonly<Record<string, ParityEntry>> = {
   "group-project:preview-auto-join": legacy,
   "group-project:get-coverage": legacy,
   "group-project:get-roster": legacy,
-  "group-project:get-roles": {"kind":"remote","equivalent":{"route":{"method":"GET","path":"/api/v1/group-projects/gp/roles"}},"reason":"Authenticated network desktops can read the same describeGroupProjectRoles; the route retains its desktop-member restriction."},
-  "group-project:set-role": {"kind":"remote","equivalent":{"route":{"method":"POST","path":"/api/v1/group-projects/gp/roles"}},"reason":"Authenticated network desktops use the same grantGroupProjectRole and role readback; the route retains its desktop-member restriction."},
+  "group-project:get-roles": {"kind":"remote","equivalent":{"route":{"method":"GET","path":"/api/v1/group-projects/gp/roles"}},"reason":"The same guarded human roles service serves local IPC, a network desktop and a phone on its paired desktop. Versioned views bind the original pairing and current revisions."},
+  "group-project:set-role": {"kind":"remote","equivalent":{"route":{"method":"POST","path":"/api/v1/group-projects/gp/roles"}},"reason":"One guarded human role-change service; exact view revisions, membership and original human authority are rechecked at native commit. POST acknowledges only; outcomes are GET-only on this paired desktop."},
+  "group-project:get-role-outcome": {"kind":"remote","equivalent":{"route":{"method":"GET","path":"/api/v1/group-projects/gp/roles/operations/operation"}},"reason":"Human-only original-owner role-change readback. Never applies, retries or forwards a network-wide mutation."},
   "group-project:set-own-grant": legacy,
   "group-project:membership-changed": {"kind":"host-only","reason":"Main-to-renderer notice to refresh membership presentation; this IPC is not a membership mutation."},
   // MCP_BINDING

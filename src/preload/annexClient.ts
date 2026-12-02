@@ -1,3 +1,4 @@
+import type { HumanGroupRolesView } from '../shared/human-group-roles';
 import type { RemoteFileWatchIntent, RemoteFileWatchUpdate } from '../shared/remote-file-watch';
 import type { CheckpointTarget, CheckpointView, CheckpointChange, CheckpointAdmission, CheckpointReceipt } from '../shared/remote-checkpoint-operation';
 import type { AgentSessionResumeResult } from '../shared/agent-session-resume';
@@ -17,7 +18,6 @@ import type { RemoteAgentSettings } from '../shared/remote-agent-settings';
 import type { RemoteAgentDetails } from '../shared/remote-agent-details';
 import type { RemoteAgentChanges, RemoteChangesQuery } from '../shared/remote-agent-changes';
 import { IPC } from '../shared/ipc-channels';
-import type { GroupProjectRolesView } from '../shared/group-project-types';
 import type { ControllerChatQuery, ControllerChatPage, ControllerChatSessions, ControllerReadResult } from '../shared/controller-chat';
 import type { PermissionResolveOutcome } from '../shared/permission-types';
 import type { SoundPackImportAdmission, SoundPackImportCapabilities, SoundPackImportCatalog, SoundPackImportInput, SoundPackImportCommit, SoundPackImportReceipt } from '../shared/remote-sound-pack-import';
@@ -176,10 +176,10 @@ export const annexClient = {
     ipcRenderer.invoke(IPC.ANNEX_CLIENT.GP_INJECT_MESSAGE, satelliteId, agentId, message),
   gpSetPolling: (satelliteId: string, groupProjectId: string, enabled: boolean): Promise<unknown> =>
     ipcRenderer.invoke(IPC.ANNEX_CLIENT.GP_SET_POLLING, satelliteId, groupProjectId, enabled),
-  gpGetRoles: (satelliteId: string, groupProjectId: string): Promise<GroupProjectRolesView> =>
+  gpGetRoles: (satelliteId: string, groupProjectId: string): Promise<HumanGroupRolesView> =>
     ipcRenderer.invoke(IPC.ANNEX_CLIENT.GP_GET_ROLES, satelliteId, groupProjectId),
-  gpSetRole: (satelliteId: string, groupProjectId: string, agentId: string, role: 'lead' | 'admin', mode: 'allow' | 'ask' | 'off'): Promise<GroupProjectRolesView> =>
-    ipcRenderer.invoke(IPC.ANNEX_CLIENT.GP_SET_ROLE, satelliteId, groupProjectId, agentId, role, mode),
+  gpSetRole: (satelliteId: string, groupProjectId: string, agentId: string, role: 'lead' | 'admin', mode: 'allow' | 'ask' | 'off', revision: string): Promise<HumanGroupRolesView> =>
+    ipcRenderer.invoke(IPC.ANNEX_CLIENT.GP_SET_ROLE, satelliteId, groupProjectId, agentId, role, mode, revision),
   forgetSatellite: (fingerprint: string) =>
     ipcRenderer.invoke(IPC.ANNEX_CLIENT.FORGET_SATELLITE, fingerprint),
   /** A host name or address to reach a satellite at, such as its tailnet name; empty clears it (#3058). */

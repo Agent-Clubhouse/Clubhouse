@@ -5,6 +5,8 @@ import * as path from 'path';
 
 const mockIsStopping = vi.hoisted(() => vi.fn((_id?: unknown) => false));
 const mockDeletion = vi.hoisted(() => ({ preview: vi.fn(), confirm: vi.fn(), recoverPending: vi.fn(async () => {}) }));
+const roleService = vi.hoisted(() => ({ read: vi.fn(), submit: vi.fn(), outcome: vi.fn() }));
+vi.mock('../services/human-group-roles', () => ({ humanGroupRoles: roleService }));
 vi.mock('../services/group-project-delete-service', () => ({ createLocalGroupProjectDeleteService: () => mockDeletion }));
 vi.mock('../services/canvas-flush', () => ({ flushOpenCanvases: vi.fn(async () => ({ complete: true })) }));
 vi.mock('../services/annex-client', () => ({
@@ -145,6 +147,28 @@ function getHandler(channel: string): HandlerFn {
 }
 
 describe('group-project-handlers', () => {
+  it('uses the original human window for roles, one ACK-only submit and separate read-only outcome', async () => {
+    const sender = Object.assign(new EventEmitter(), { mainFrame: {}, isDestroyed: () => false });
+    const window = { isDestroyed: () => false };
+    vi.mocked(BrowserWindow.fromWebContents).mockImplementation(contents => contents === sender as unknown ? window as never : null);
+    const event = { sender, senderFrame: sender.mainFrame };
+    const intent = { version: 1, operation: '17551191-93a4-4c8b-82d2-22629701d891', groupProjectId: 'gp', agentId: 'member', role: 'admin', mode: 'ask', revision: 'a'.repeat(64) };
+    roleService.read.mockResolvedValue({ revision: intent.revision });
+    roleService.submit.mockImplementation(async (_owner, _change, current) => { current(); return { version: 1, operation: intent.operation, state: 'submitted' }; });
+    roleService.outcome.mockImplementation((_owner, _id, _op, current) => { current(); return { state: 'settled', applied: true }; });
+    await expect(getHandler(IPC.GROUP_PROJECT.GET_ROLES)(event, 'gp')).resolves.toEqual({ revision: intent.revision });
+    await expect(getHandler(IPC.GROUP_PROJECT.SET_ROLE)(event, intent)).resolves.toEqual({ version: 1, operation: intent.operation, state: 'submitted' });
+    expect(roleService.outcome).not.toHaveBeenCalled();
+    expect(await getHandler(IPC.GROUP_PROJECT.GET_ROLE_OUTCOME)(event, 'gp', intent.operation)).toEqual({ state: 'settled', applied: true });
+    const owner = roleService.read.mock.calls[0][0];
+    expect(roleService.submit).toHaveBeenCalledWith(owner, intent, expect.any(Function));
+    expect(roleService.outcome).toHaveBeenCalledWith(owner, 'gp', intent.operation, expect.any(Function));
+    sender.emit('did-start-navigation');
+    expect(() => roleService.submit.mock.calls[0][2]()).toThrow('human_window_required');
+    await expect(getHandler(IPC.GROUP_PROJECT.SET_ROLE)({ sender, senderFrame: {} }, intent)).rejects.toThrow('human_window_required');
+    expect(roleService.submit).toHaveBeenCalledTimes(1);
+  });
+
   it('allows unknown dismissal only from the original human main window and refuses a non-main frame', async () => {
     const sender = Object.assign(new EventEmitter(), { mainFrame: {} });
     const window = { isDestroyed: () => false };

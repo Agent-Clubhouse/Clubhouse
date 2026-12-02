@@ -13,6 +13,7 @@ import { assertAcceptAudit, assertDialAudit, closeServer, rpcPeer, sentinel, siz
 import { CHAT_IMAGE_MAX_BYTES, type ChatEventDraft } from '../../src/shared/chat';
 import type { GitOperationParams } from '../../src/main/services/annex-client';
 import type { BulletinMessage } from '../../src/shared/group-project-types';
+import type { HumanGroupRolesView } from '../../src/shared/human-group-roles';
 import { CLIPBOARD_IMAGE_MAX_BASE64, MOBILE_CONTENT_MAX_BYTES } from '../../src/shared/annex-binary-limits';
 import { ControlBulkLane } from '../../src/main/services/annex-control-bulk';
 import type { RemoteFileRequest, RemoteFileChunk, RemoteSaveDisposition, RemoteFileResults } from '../../src/shared/annex-files';
@@ -734,9 +735,17 @@ describe('full-server audit inventory over one A to B forward', () => {
       expect(await call('digest')).toEqual(expect.arrayContaining([expect.objectContaining({ topic: 'controller-fixture' })]));
       expect(await call('protection', { enabled: true })).toEqual({ ok: true });
       expect(await call('protection', { enabled: false })).toEqual({ ok: true });
-      expect(await call('set-role', { mode: 'allow' })).toMatchObject({ groupProjectId: groupId });
-      expect(await call('roles')).toMatchObject({ groupProjectId: groupId });
-      expect(await call('set-role', { mode: 'off' })).toMatchObject({ groupProjectId: groupId });
+      // Match the real desktop flow: display a versioned view before the human click, then
+      // the adapter submits once and reads the exact outcome and fresh view through GET.
+      expect(await call('roles')).toMatchObject({ groupProjectId: groupId, version: 1, capability: 'human-group-roles-v1' });
+      const holder = { agentId: target(who).agentId, lead: 'allow' };
+      expect(await call('set-role', { mode: 'allow' })).toMatchObject({ groupProjectId: groupId, holders: expect.arrayContaining([expect.objectContaining(holder)]) });
+      expect(await call('roles')).toMatchObject({ groupProjectId: groupId, holders: expect.arrayContaining([expect.objectContaining(holder)]) });
+      const cleared = await call('set-role', { mode: 'off' }) as HumanGroupRolesView;
+      expect(cleared.groupProjectId).toBe(groupId);
+      expect(cleared.holders.find(row => row.agentId === holder.agentId)?.lead ?? 'off').toBe('off');
+      const persisted = await call('roles') as HumanGroupRolesView;
+      expect(persisted.holders.find(row => row.agentId === holder.agentId)?.lead ?? 'off').toBe('off');
       expect(await call('polling', { enabled: false })).toBeTruthy();
       expect(await call('tap')).toBeTruthy();
       expect(await call('inject')).toBeTruthy();

@@ -68,6 +68,8 @@ export async function updateAgentGrantChanges(
   agentId: string,
   fn: (current: AgentGrantChanges | undefined) => AgentGrantChanges | undefined,
   precondition?: SettingsCommitPrecondition,
+  /** Main-only witness of this transaction's exact optimistic revision, before commit fences run. */
+  preparedRevision?: (revision: string) => void,
 ): Promise<AgentGrantChanges | undefined> {
   let next: AgentGrantChanges | undefined;
   let recorded: { from: string; revision: string; person: boolean } | undefined;
@@ -78,6 +80,7 @@ export async function updateAgentGrantChanges(
     if (next) agents[agentId] = next;
     else delete agents[agentId];
     const revision = randomUUID();
+    preparedRevision?.(revision);
     recorded = { from: file.revisions?.[agentId] ?? 'legacy', revision, person: PERSON_SURFACES.has(currentSettingsOrigin().surface) };
     return { agents, revisions: { ...file.revisions, [agentId]: revision } };
   }, precondition);

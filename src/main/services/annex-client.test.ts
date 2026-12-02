@@ -5942,6 +5942,61 @@ describe('annex-client', () => {
       });
     });
 
+    describe('guarded human group roles transport (#3999b)', () => {
+      const view = { version: 1, capability: 'human-group-roles-v1', groupProjectId: 'gp', revision: 'a'.repeat(64), own: { deliver: 'off', wake: 'off', actions: 'off' }, holders: [{ agentId: 'agent', lead: 'off', admin: 'off' }] };
+      const document = (nonce = crypto.randomUUID()) => {
+        const controller = new AbortController();
+        return { scope: { nonce, signal: controller.signal, current() { if (controller.signal.aborted) throw new Error('group_roles_authorization_revoked'); } }, retire: () => controller.abort() };
+      };
+      beforeEach(() => { vi.mocked(annexPeers.getPeer).mockReturnValue({ fingerprint: FP, role: 'satellite', kind: 'desktop', tlsCertificateFingerprint: 'pin', pairingId: 'original' } as never); });
+      const read = async (scope: annexClient.GroupBoardWindowScope) => {
+        answers.push({ status: 200, body: view }); return annexClient.requestGroupProjectRoles(FP, 'gp', scope);
+      };
+      it('submits once and reads the exact outcome and fresh roles only by GET, even after a lost submit reply', async () => {
+        const doc = document(); await read(doc.scope);
+        // Build the GET response from the exact operation actually sent in the single POST.
+        answers.push({ status: 503, body: {}, hold: done => {
+          const change = requests.at(-1)!.body;
+          answers.push({ status: 200, body: { version: 1, operation: change.operation, change, state: 'settled', applied: true, observed: { lead: 'ask', admin: 'off', revision: 'native' } } }, { status: 200, body: { ...view, revision: 'b'.repeat(64), holders: [{ agentId: 'agent', lead: 'ask', admin: 'off' }] } });
+          done();
+        } });
+        expect(await annexClient.requestGroupProjectSetRole(FP, 'gp', 'agent', 'lead', 'ask', view.revision, doc.scope)).toMatchObject({ revision: 'b'.repeat(64), holders: [{ lead: 'ask' }] });
+        const change = requests[1].body;
+        expect(requests.map(r => [r.method, new URL(r.url).pathname])).toEqual([
+          ['GET', '/api/v1/group-projects/gp/roles'], ['POST', '/api/v1/group-projects/gp/roles'],
+          ['GET', `/api/v1/group-projects/gp/roles/operations/${change.operation}`], ['GET', '/api/v1/group-projects/gp/roles'],
+        ]);
+        expect(change).toEqual({ version: 1, operation: expect.any(String), groupProjectId: 'gp', agentId: 'agent', role: 'lead', mode: 'ask', revision: view.revision });
+        expect(JSON.stringify(requests)).not.toContain(doc.scope.nonce);
+      });
+      it.each(['other-window', 'navigation', 'transport', 'pairing', 'group', 'revision', 'host'] as const)('refuses copied or retired %s views before any POST', async kind => {
+        const doc = document(); await read(doc.scope);
+        let scope = doc.scope, group = 'gp', revision = view.revision, host = FP;
+        if (kind === 'other-window') scope = document().scope;
+        if (kind === 'navigation') doc.retire();
+        if (kind === 'transport') annexClient._addConnectedSatelliteForTesting(FP);
+        if (kind === 'pairing') vi.mocked(annexPeers.getPeer).mockReturnValue({ fingerprint: FP, role: 'satellite', kind: 'desktop', tlsCertificateFingerprint: 'pin', pairingId: 'renewed' } as never);
+        if (kind === 'group') group = 'other';
+        if (kind === 'revision') revision = 'b'.repeat(64);
+        if (kind === 'host') host = 'other';
+        await expect(annexClient.requestGroupProjectSetRole(host, group, 'agent', 'lead', 'allow', revision, scope)).rejects.toThrow(/group_roles_/);
+        expect(requests).toHaveLength(1);
+      });
+      it('refuses an older host view before any role mutation', async () => {
+        const doc = document(); answers.push({ status: 200, body: { ...view, capability: undefined, version: undefined } });
+        await expect(annexClient.requestGroupProjectRoles(FP, 'gp', doc.scope)).rejects.toThrow('group_roles_host_unsupported');
+        await expect(annexClient.requestGroupProjectSetRole(FP, 'gp', 'agent', 'admin', 'allow', view.revision, doc.scope)).rejects.toThrow('group_roles_stale');
+        expect(requests).toHaveLength(1);
+      });
+      it('withholds a late view after the original window retires', async () => {
+        const doc = document(); let release!: () => void;
+        answers.push({ status: 200, body: view, hold: done => { release = done; } });
+        const pending = annexClient.requestGroupProjectRoles(FP, 'gp', doc.scope), rejected = expect(pending).rejects.toThrow(/revoked|aborted/);
+        await vi.waitFor(() => expect(release).toBeDefined()); doc.retire(); release(); await rejected;
+        expect(requests).toHaveLength(1);
+      });
+    });
+
     describe('P human pairing recovery transport', () => {
       const host = Array(16).fill('ab').join(':'), pin = 'a'.repeat(64);
       const code = () => ({ version: 1, pairingUrl: `clubhousego://pair?v=1&host=fixture.invalid&port=7443&id=${encodeURIComponent(host)}&cert=${pin}&pin=000000&name=Fixture`,

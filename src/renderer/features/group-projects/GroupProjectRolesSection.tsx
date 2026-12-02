@@ -1,3 +1,4 @@
+import { isHumanGroupRolesView, type HumanGroupRolesView } from '../../../shared/human-group-roles';
 import { useCallback, useEffect, useState } from 'react';
 import type { GroupProjectMembershipView, GroupProjectRolesView } from '../../../shared/group-project-types';
 import { Button } from '../../components/Button';
@@ -33,7 +34,7 @@ function ModeSelect({ label, value, disabled, onChange }: { label: string; value
 }
 
 export function GroupProjectRolesSection({ groupProjectId }: { groupProjectId: string }) {
-  const [roles, setRoles] = useState<GroupProjectRolesView | null>(null);
+  const [roles, setRoles] = useState<HumanGroupRolesView | null>(null);
   const [members, setMembers] = useState<GroupProjectMembershipView['members']>([]);
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
@@ -67,10 +68,11 @@ export function GroupProjectRolesSection({ groupProjectId }: { groupProjectId: s
     setBusy(true);
     setError(null);
     try {
-      setRoles(await run());
+      const view = await run();
+      setRoles(isHumanGroupRolesView(view, groupProjectId) ? view : await api.getRoles(groupProjectId));
     } catch (err) {
-      // telemetry-exempt: shown inline; nothing changed.
-      setError(`Not changed. ${ipcErrorMessage(err)}`);
+      // telemetry-exempt: uncertainty is shown inline; the GET-backed view stays unchanged.
+      setError(`Role change not confirmed. ${ipcErrorMessage(err)}`);
     } finally {
       setBusy(false);
     }
@@ -96,7 +98,7 @@ export function GroupProjectRolesSection({ groupProjectId }: { groupProjectId: s
           {error && (
             <div className="flex flex-col items-start gap-2">
               <p role="alert" className={settingsError}>{error}</p>
-              {!roles && <Button onClick={() => void load()}>Retry</Button>}
+              <Button onClick={() => void load()}>{roles ? 'Refresh permissions' : 'Retry'}</Button>
             </div>
           )}
           {roles && (
@@ -146,13 +148,13 @@ export function GroupProjectRolesSection({ groupProjectId }: { groupProjectId: s
                             label={`Lead for ${nameOf(m)}`}
                             value={holder(m.agentId)?.lead ?? 'off'}
                             disabled={busy}
-                            onChange={(mode) => void change(() => api.setRole(groupProjectId, m.agentId, 'lead', mode))}
+                            onChange={(mode) => void change(() => api.setRole(groupProjectId, m.agentId, 'lead', mode, roles!.revision))}
                           />
                           <ModeSelect
                             label={`Admin for ${nameOf(m)}`}
                             value={holder(m.agentId)?.admin ?? 'off'}
                             disabled={busy}
-                            onChange={(mode) => void change(() => api.setRole(groupProjectId, m.agentId, 'admin', mode))}
+                            onChange={(mode) => void change(() => api.setRole(groupProjectId, m.agentId, 'admin', mode, roles!.revision))}
                           />
                         </span>
                       </li>

@@ -274,18 +274,28 @@ function ProjectCard({
 
   // Leads hold the lead grant on this group project (#3360), set here or on the permissions page.
   const [leads, setLeads] = useState<string[]>([]);
+  const [roleRevision, setRoleRevision] = useState<string | null>(null);
+  const [roleError, setRoleError] = useState(false);
   useEffect(() => {
     let cancelled = false;
     getRoles(groupProjectId)
-      .then((view) => { if (!cancelled) setLeads(view.holders.filter((h) => h.lead !== 'off').map((h) => h.agentId)); })
+      .then((view) => { if (!cancelled) { setLeads(view.holders.filter((h) => h.lead !== 'off').map((h) => h.agentId)); setRoleRevision(view.revision); } })
       .catch(() => { /* telemetry-exempt: no leads shown; the permissions page has them */ });
     return () => { cancelled = true; };
   }, [groupProjectId, getRoles]);
   // On a satellite's card the lead grant is set on the machine that holds the group project.
   const handleToggleLead = useCallback(async (agentId: string) => {
-    const view = await setRole(groupProjectId, agentId, 'lead', leads.includes(agentId) ? 'off' : 'allow');
-    setLeads(view.holders.filter((h) => h.lead !== 'off').map((h) => h.agentId));
-  }, [groupProjectId, leads, setRole]);
+    if (!roleRevision) { setRoleError(true); return; }
+    try {
+      const view = await setRole(groupProjectId, agentId, 'lead', leads.includes(agentId) ? 'off' : 'allow', roleRevision);
+      setRoleRevision(view.revision);
+      setLeads(view.holders.filter((h) => h.lead !== 'off').map((h) => h.agentId));
+      setRoleError(false);
+    } catch {
+      // telemetry-exempt: uncertainty is shown inline; refreshing only reads the host.
+      setRoleError(true);
+    }
+  }, [groupProjectId, leads, setRole, roleRevision]);
 
   const activity = [
     `${topics.length} ${topics.length === 1 ? 'topic' : 'topics'}`,
@@ -316,6 +326,13 @@ function ProjectCard({
         </Tooltip>
       )}
 
+
+      {roleError && <div className="px-3 text-xs text-ctp-error">
+        <p role="alert">Role change not confirmed.</p>
+        <Button onClick={() => { void getRoles(groupProjectId).then(view => {
+          setRoleRevision(view.revision); setLeads(view.holders.filter(h => h.lead !== 'off').map(h => h.agentId)); setRoleError(false);
+        }).catch(() => { /* telemetry-exempt: the existing inline uncertainty remains */ }); }}>Refresh permissions</Button>
+      </div>}
 
       {/* Members: the star gives an agent the lead grant on this group project (#3360). */}
       {members.length > 0 && (

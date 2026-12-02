@@ -348,6 +348,7 @@ it('keeps every Group Project UI IPC capability mapped or explicitly excluded, a
     LIST_MEMBERS: management, ADD_MEMBER: 'add_group_project_member', EXCLUDE_MEMBER: 'exclude_group_project_member', ANSWER_AUTO_JOIN_OFFER: 'answer_group_project_auto_join_offer', GET_ROLES: management, SET_ROLE: 'set_group_project_role', SET_OWN_GRANT: 'set_group_project_own_grant', PREVIEW_AUTO_JOIN: 'preview_group_project_create', SET_AUTOMATIC_MEMBERSHIP: 'set_group_project_automatic_membership', CONFIRM_UNLINKED_MEMBERS: 'confirm_group_project_unlinked_members', GET_ROSTER: management, GET_COVERAGE: management,
   };
   const excluded: Record<string, string> = {
+    GET_ROLE_OUTCOME: 'Human role-change receipts are read-only recovery for the original main window; no MCP operation or role grant.',
     DISMISS_UNKNOWN: 'Only a human in the host main window may dismiss an unknown operation.',
     REMOTE_BOARD_RETENTION: 'Only a human in a main window may trim or clear a board on another computer, after confirming its exact preview (#3999).',
     REMOTE_SCOPE_APPLY: 'Only a human in a main window may apply a reviewed scope change on another computer (#3999). No MCP grant.',
