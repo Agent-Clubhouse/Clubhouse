@@ -76,16 +76,18 @@ it('refuses an outside symlink watch base before constructing any native watcher
   await fsp.symlink(outside, path.join(root, 'escape'), 'junction');
   await expect(open('escape/**/*')).rejects.toThrow('watch_path_denied'); expect(factory).not.toHaveBeenCalled(); expect(appLog).not.toHaveBeenCalled();
 });
-it('refuses a callback through an outside symlink without exposing filename, native detail or absolute path', async () => {
+it('skips an individually escaping symlink event while the same native watch continues safely', async () => {
   await fsp.symlink(outside, path.join(root, 'escape'), 'junction'); await open(); callback('change', 'escape/private.txt');
-  await until(() => vi.mocked(sink.error).mock.calls.length > 0);
-  expect(sink.error).toHaveBeenCalledExactlyOnceWith('watch_failed'); expect(sink.events).not.toHaveBeenCalled(); expect(watcher.close).toHaveBeenCalledTimes(1); expect(appLog).not.toHaveBeenCalled();
+  // The serialized valid callback is a deterministic completion barrier for the skipped event.
+  await settledEvent('change', 'src/a.txt');
+  expect(sink.error).not.toHaveBeenCalled(); expect(watcher.close).not.toHaveBeenCalled(); expect(appLog).not.toHaveBeenCalled(); await vi.advanceTimersByTimeAsync(LIMIT.debounceMs); await until(() => vi.mocked(sink.events).mock.calls.length === 1);
+  expect(sink.events).toHaveBeenCalledExactlyOnceWith([{ type: 'modified', path: 'src/a.txt' }]);
 });
 it('rechecks queued event containment at flush after a symlink changes target', async () => {
   const alias = path.join(root, 'alias'); await fsp.symlink(path.join(root, 'src'), alias, 'junction'); await open();
-  await settledEvent('change', 'alias/a.txt'); await fsp.unlink(alias); await fsp.symlink(outside, alias, 'junction');
-  await vi.advanceTimersByTimeAsync(LIMIT.debounceMs); await until(() => vi.mocked(sink.error).mock.calls.length > 0);
-  expect(sink.events).not.toHaveBeenCalled(); expect(sink.error).toHaveBeenCalledWith('watch_failed'); expect(appLog).not.toHaveBeenCalled();
+  await settledEvent('change', 'alias/a.txt'); await settledEvent('change', 'src/a.txt'); await fsp.unlink(alias); await fsp.symlink(outside, alias, 'junction');
+  await vi.advanceTimersByTimeAsync(LIMIT.debounceMs); await until(() => vi.mocked(sink.events).mock.calls.length === 1);
+  expect(sink.events).toHaveBeenCalledExactlyOnceWith([{ type: 'modified', path: 'src/a.txt' }]); expect(sink.error).not.toHaveBeenCalled(); expect(watcher.close).not.toHaveBeenCalled(); expect(appLog).not.toHaveBeenCalled();
 });
 it('retires an original root alias retargeted while the native handle still observes the old directory', async () => {
   const alias = path.join(parent, 'project-link'); await fsp.symlink(root, alias, 'junction');

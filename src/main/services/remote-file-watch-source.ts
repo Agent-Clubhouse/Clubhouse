@@ -58,13 +58,15 @@ export async function openRemoteFileWatch(root: string, glob: string, current: W
     const events = [...pending].map(([filePath, type]) => ({ path: filePath, type })); pending.clear();
     try {
       await scope();
+      const contained: RemoteFileWatchEvent[] = [];
       for (const event of events) {
         check();
         const full = path.join(canonicalRoot, event.path);
         const location = await (event.type === 'deleted' ? resolveLocation(full) : resolveRealPath(full)); check();
-        if (!isPathAllowed(location, [canonicalRoot])) fail('watch_path_denied');
+        if (!isPathAllowed(location, [canonicalRoot])) continue;
+        contained.push(event);
       }
-      await scope(); check(); sink.events(events);
+      await scope(); check(); if (contained.length) sink.events(contained);
     } catch { stop(); }
   };
   const event = async (nativeType: string, filename: string | Buffer | null) => {
@@ -76,7 +78,7 @@ export async function openRemoteFileWatch(root: string, glob: string, current: W
     const full = path.join(canonicalRoot, logicalBase, name);
     if (!matches(full)) return;
     const real = await resolveRealPath(full); if (!live) return; check();
-    if (!isPathAllowed(real, [canonicalRoot])) return fail('watch_path_denied');
+    if (!isPathAllowed(real, [canonicalRoot])) return;
     let type: RemoteFileWatchEvent['type'] = 'modified';
     if (nativeType === 'rename') {
       try { await fsp.lstat(full); type = 'created'; }
@@ -85,7 +87,7 @@ export async function openRemoteFileWatch(root: string, glob: string, current: W
     if (!live) return; check();
     const checked = type === 'deleted' ? await resolveLocation(full) : real;
     if (!live) return; check();
-    if (!isPathAllowed(checked, [canonicalRoot])) return fail('watch_path_denied');
+    if (!isPathAllowed(checked, [canonicalRoot])) return;
     await allowedPath(full, type === 'deleted'); if (!live) return; check(); await scope();
     if (!live) return; current.check();
     const relative = path.relative(canonicalRoot, full).split(path.sep).join('/');
