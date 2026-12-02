@@ -38,7 +38,7 @@ beforeEach(async () => {
   fixture.home = await fsp.realpath(await fsp.mkdtemp(path.join(os.tmpdir(), 'managed-setup-native-'))); root = path.join(fixture.home, 'project');
   await fsp.mkdir(path.join(root, '.clubhouse'), { recursive: true }); await fsp.mkdir(path.join(fixture.home, '.clubhouse-dev'));
   id = 'durable_' + randomUUID(); primary = path.join(root, '.clubhouse', 'agents.json'); active = true;
-  await fsp.writeFile(primary, JSON.stringify([{ id, name: 'Native fixture', color: 'indigo', createdAt: '2026-01-01T00:00:00.000Z', worktreePath: path.join(root, 'worktree'), managed: { version: 1, blocks: [], skills: [], mcps: [CLUBHOUSE_MCP_PART_ID] }, model: 'unchanged-model', freeAgentMode: 'ask', sandbox: 'workspace-write', approvalPolicy: 'on-request' }]));
+  await fsp.writeFile(primary, JSON.stringify([{ id, name: 'Native fixture', color: 'indigo', createdAt: '2026-01-01T00:00:00.000Z', worktreePath: path.join(root, 'worktree'), managed: { version: 1, blocks: [], skills: [], mcps: [CLUBHOUSE_MCP_PART_ID] }, model: 'unchanged-model', freeAgentMode: false, access: 'ask', sandbox: 'workspace-write', approvalPolicy: 'on-request' }]));
   await fsp.writeFile(path.join(fixture.home, '.clubhouse-dev', 'projects.json'), JSON.stringify({ version: 1, projects: [{ id: 'project', name: 'Project', path: root, addedAt: '2026-01-01T00:00:00.000Z' }] }));
   vi.mocked(fs.watch).mockImplementation((() => Object.assign(new EventEmitter(), { close: vi.fn() })) as typeof fs.watch);
   const catalog = createAssetCatalogStore({ dir: path.join(fixture.home, 'catalog') });
@@ -54,7 +54,7 @@ it('commits with real native preconditions/cache acceptance/flush while retainin
   expect(await target.apply(next, current)).toEqual({ applied: true, result: { saved: true, persistence: 'observed' } });
   const persisted = JSON.parse(await fsp.readFile(primary, 'utf8'))[0];
   expect(setupSelection(persisted.managed)).toEqual(next);
-  expect(persisted).toMatchObject({ model: 'unchanged-model', freeAgentMode: 'ask', sandbox: 'workspace-write', approvalPolicy: 'on-request' });
+  expect(persisted).toMatchObject({ model: 'unchanged-model', freeAgentMode: false, access: 'ask', sandbox: 'workspace-write', approvalPolicy: 'on-request' });
   expect(fixture.deny).not.toHaveBeenCalled();
 });
 it('refuses a competing local setup before native acceptance', async () => {
