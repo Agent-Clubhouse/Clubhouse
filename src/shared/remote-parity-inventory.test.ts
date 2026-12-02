@@ -3,6 +3,8 @@ import { readFileSync } from 'node:fs';
 import path from 'node:path';
 import ts from 'typescript';
 import { describe, expect, it } from 'vitest';
+import { readUnclassified, shrinkBaseline } from '../../scripts/update-remote-parity-baseline.cjs';
+import baseline from './remote-parity-unclassified-baseline.json';
 import { IPC } from './ipc-channels';
 import { MOBILE_COMMAND_TYPES } from './mobile-control';
 import { REMOTE_APPROVAL_CLASSES, REMOTE_PARITY_INVENTORY, type ParityEntry } from './remote-parity-inventory';
@@ -42,7 +44,37 @@ function problems(inventory: Readonly<Record<string, ParityEntry>>) {
   }
   return issues;
 }
+function unclassifiedProblems(inventory: Readonly<Record<string, ParityEntry>>, ceiling: readonly string[]) {
+  const current = Object.entries(inventory).filter(([, row]) => row.kind === 'legacy-unclassified').map(([id]) => id);
+  return current.filter(id => !ceiling.includes(id));
+}
+
 describe('remote parity inventory ratchet', () => {
+  it('updates the baseline mechanically downward and refuses additions or malformed evidence', () => {
+    const source = readFileSync(path.resolve(__dirname, 'remote-parity-inventory.ts'), 'utf8');
+    const current = readUnclassified(source);
+    expect(readUnclassified(source.replace(/\r\n/g, '\n').replace(/\n/g, '\r\n'))).toEqual(current);
+    expect(current).toEqual(Object.entries(REMOTE_PARITY_INVENTORY).filter(([, row]) => row.kind === 'legacy-unclassified').map(([id]) => id).sort());
+    expect(shrinkBaseline({ version: 1, unclassified: ['a', 'b'] }, ['a'])).toEqual({ version: 1, unclassified: ['a'] });
+    expect(() => shrinkBaseline({ version: 1, unclassified: ['a'] }, ['a', 'new'])).toThrow('Cannot increase');
+    expect(() => shrinkBaseline({ version: 1, unclassified: ['a', 'a'] }, ['a'])).toThrow('malformed');
+    expect(() => readUnclassified('const REMOTE_PARITY_INVENTORY = { ...other };')).toThrow('explicit review');
+    expect(() => readUnclassified('const REMOTE_PARITY_INVENTORY = { "x": unknown };')).toThrow('Unknown inventory initializer');
+  });
+  it('permits reductions but no new or regressed unclassified channels', () => {
+    expect(baseline.version).toBe(1);
+    expect(new Set(baseline.unclassified).size).toBe(baseline.unclassified.length);
+    expect(unclassifiedProblems(REMOTE_PARITY_INVENTORY, baseline.unclassified)).toEqual([]);
+    const remaining = Object.values(REMOTE_PARITY_INVENTORY).filter(row => row.kind === 'legacy-unclassified').length;
+    expect(remaining).toBeLessThanOrEqual(baseline.unclassified.length);
+  });
+  it('rejects replacement debt even when the total count stays flat, and accepts a backfill', () => {
+    const legacy: ParityEntry = { kind: 'legacy-unclassified', reason: 'test' };
+    const classified: ParityEntry = { kind: 'n/a', reason: 'test' };
+    expect(unclassifiedProblems({ old: classified }, ['old'])).toEqual([]);
+    expect(unclassifiedProblems({ old: classified, new: legacy }, ['old'])).toEqual(['new']);
+    expect(unclassifiedProblems({ reviewed: legacy }, [])).toEqual(['reviewed']);
+  });
   it('classifies every current IPC channel, has no stale entries, and names registered remote equivalents', () => {
     expect(routes.length).toBeGreaterThan(100);
     expect(problems(REMOTE_PARITY_INVENTORY)).toEqual([]);
