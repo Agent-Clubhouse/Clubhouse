@@ -444,6 +444,20 @@ describe('createDurable', () => {
     });
   });
 
+  it('refuses branch creation at the shared Git launch boundary after controller revocation during base lookup', async () => {
+    let live = true; let branchesAfterRevocation = 0;
+    mockGitCmd((cmd, cb) => {
+      if (cmd.startsWith('git rev-parse --verify')) live = false;
+      if (cmd.startsWith('git branch --no-track') && !live) branchesAfterRevocation++;
+      cb(null, '', ''); return {};
+    });
+    const guard = () => { if (!live) throw new Error('controller retired'); };
+    await expect(withHandoffControlAuthority(guard, () => createDurable(PROJECT_PATH,
+      'revoked-base-helper', 'indigo', undefined, true, undefined, 'ask', undefined, undefined, {}, { connectToDispatcher: false }))).rejects.toThrow('controller retired');
+    expect(live).toBe(false);
+    expect(branchesAfterRevocation).toBe(0);
+  });
+
   it('generates durable_ prefixed ID', async () => {
     const config = await createDurable(PROJECT_PATH, 'my-agent', 'indigo');
     expect(config.id).toMatch(/^durable_/);
