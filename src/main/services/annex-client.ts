@@ -1,4 +1,5 @@
 import { GROUP_DELETE_PREFIX as DELETE_PREFIX, GROUP_DELETE_LIMITS as DELETE_LIMITS, isGroupDeleteView, isGroupDeleteChange, isGroupDeleteAdmission, isGroupDeleteReceipt, type LocalGroupDeleteView, type LocalGroupDeleteChange, type GroupDeleteAdmission, type GroupDeleteReceipt, type GroupDeleteSummary } from '../../shared/remote-group-delete';
+import { MANAGED_SETUP_PREFIX, MANAGED_SETUP_LIMITS, isManagedSetupTarget, sameManagedSetupTarget, isManagedSetupView, isManagedSetupChange, isManagedSetupAdmission, isManagedSetupReceipt, type ManagedSetupTarget, type LocalManagedSetupView, type LocalManagedSetupChange } from '../../shared/remote-managed-setup';
 import { DELETE_PATCH_ARTIFACT_RESPONSE_MAX_BYTES } from '../../shared/delete-patch-recovery';
 import { CHECKPOINT_ERROR_PREFIX, CHECKPOINT_LIMITS, isCheckpointView, isCheckpointAdmission, isCheckpointReceipt, sameCheckpointTarget, type CheckpointTarget, type CheckpointChange } from '../../shared/remote-checkpoint-operation';
 import { notePairingRenewed } from './annex-pairing-renewal';
@@ -4865,7 +4866,7 @@ async function reviewHostOperation(host: string, prefix: string, route: string, 
     connectionEpoch: satellite ? connectionEpochs.get(satellite.id) ?? 0 : 0, linkEpoch: annexControl.getAcceptedLinkEpoch(fingerprint), controller: new AbortController() };
   if (instruction) {
     const proof = instruction.readProof;
-    if (!([AGENT_INSTRUCTIONS_ERROR_PREFIX, AGENT_PROVIDER_SKILLS_ERROR_PREFIX, AGENT_PROVIDER_MCP_ERROR_PREFIX, AGENT_PERMISSIONS_ERROR_PREFIX] as string[]).includes(prefix) || !/^[a-f0-9]{64}$/.test(proof)
+    if (!([AGENT_INSTRUCTIONS_ERROR_PREFIX, AGENT_PROVIDER_SKILLS_ERROR_PREFIX, AGENT_PROVIDER_MCP_ERROR_PREFIX, AGENT_PERMISSIONS_ERROR_PREFIX, MANAGED_SETUP_PREFIX] as string[]).includes(prefix) || !/^[a-f0-9]{64}$/.test(proof)
       || !timingSafeEqual(Buffer.from(proof, 'hex'), Buffer.from(instructionReadProof(lease, instruction.document, instruction.target, instruction.revision), 'hex'))) throw new Error(`${prefix}_read_retired`);
   }
   const expires = performance.now() + HOST_OPERATION_LIMITS.admissionMs;
@@ -4942,6 +4943,38 @@ export async function requestAgentInstructionsOutcome(host: string, target: Agen
   if (!lease.current() || !isAgentInstructionsReceipt(result, target, operation)) throw new Error('agent_instructions_invalid_response');
   return result;
 }
+export async function requestManagedSetup(host: string, target: ManagedSetupTarget, document: InstructionDocumentScope): Promise<LocalManagedSetupView> {
+  if (!isManagedSetupTarget(target)) throw new Error('managed_setup_invalid');
+  const lease = instructionTransport(host); document.current();
+  const result = await hostOperationRequest(host, MANAGED_SETUP_PREFIX, `projects/${encodeURIComponent(target.projectId)}/agents/${encodeURIComponent(target.agentId)}/managed-setup`, MANAGED_SETUP_LIMITS.encodedBytes, undefined, document);
+  if (!isManagedSetupView(result, target)) throw new Error('managed_setup_invalid_response');
+  return { ...result, readProof: instructionReadProof(lease, document, target, result.revision) };
+}
+export async function reviewManagedSetup(host: string, change: LocalManagedSetupChange, document: InstructionDocumentScope) {
+  const { readProof, ...raw } = change;
+  if (!isManagedSetupChange(raw) || typeof readProof !== 'string') throw new Error('managed_setup_invalid');
+  const { target, ...body } = raw;
+  const result = await reviewHostOperation(host, MANAGED_SETUP_PREFIX, `projects/${encodeURIComponent(target.projectId)}/agents/${encodeURIComponent(target.agentId)}/managed-setup/reviews`, target, body,
+    MANAGED_SETUP_LIMITS.encodedBytes, (v): v is { operation: string; admission: string } => isManagedSetupAdmission(v, raw),
+    { document, readProof, target, revision: raw.revision });
+  if (!isManagedSetupAdmission(result, raw)) throw new Error('managed_setup_invalid_response');
+  return result;
+}
+export async function submitManagedSetup(host: string, target: ManagedSetupTarget, commit: { operation: string; admission: string }, document: InstructionDocumentScope) {
+  const result = await submitHostOperation(host, MANAGED_SETUP_PREFIX, 'managed-setup/operations', target, sameManagedSetupTarget, commit, document);
+  if (!isManagedSetupReceipt(result, target, commit.operation)) throw new Error('managed_setup_invalid_response');
+  return result;
+}
+export async function requestManagedSetupOutcome(host: string, target: ManagedSetupTarget, operation: string, document: InstructionDocumentScope) {
+  const lease = hostOperationLeases.get(operation);
+  if (!lease || lease.prefix !== MANAGED_SETUP_PREFIX || lease.host !== host.toLowerCase() || !lease.instructions || !lease.used
+    || lease.instructions.document !== document.nonce || !instructionDocumentCurrent(document) || !lease.current() || lease.instructions.statusExpires <= performance.now()
+    || !sameManagedSetupTarget(lease.subject as ManagedSetupTarget, target)) throw new Error('managed_setup_transport_retired');
+  const result = await hostOperationRequest(host, MANAGED_SETUP_PREFIX, `managed-setup/operations/${encodeURIComponent(operation)}`, HOST_OPERATION_LIMITS.responseBytes, undefined, document);
+  if (!lease.current() || !isManagedSetupReceipt(result, target, operation)) throw new Error('managed_setup_invalid_response');
+  return result;
+}
+
 export async function requestAgentProviderSkillsInventory(host: string, target: AgentProviderSkillsAgent, document: InstructionDocumentScope) {
   if (!isAgentProviderSkillsAgent(target)) throw new Error('agent_provider_skills_invalid');
   const lease = instructionTransport(host); document.current();

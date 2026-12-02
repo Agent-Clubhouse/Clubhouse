@@ -24,6 +24,8 @@ const close = vi.fn(() => useAgentStore.setState({ agentSettingsOpenFor: null })
 beforeEach(() => {
   vi.clearAllMocks();
   clearAgentIconIntentsForTesting();
+  window.clubhouse.annexClient.managedSetupRead = vi.fn().mockRejectedValue(new Error('managed_setup_not_supported_or_outcome_unknown'));
+  window.clubhouse.annexClient.managedSetupReview = vi.fn(); window.clubhouse.annexClient.managedSetupSubmit = vi.fn(); window.clubhouse.annexClient.managedSetupOutcome = vi.fn();
   window.clubhouse.annexClient.agentIconRead = vi.fn(async (_host, target) => ({ version: 1, target, revision: 'b'.repeat(64), hasImage: false, emoji: null, editable: true }));
   window.clubhouse.annexClient.agentInstructionsRead = vi.fn().mockRejectedValue(new Error('agent_instructions_not_supported_or_outcome_unknown'));
   window.clubhouse.annexClient.agentInstructionsReview = vi.fn(); window.clubhouse.annexClient.agentInstructionsSubmit = vi.fn(); window.clubhouse.annexClient.agentInstructionsOutcome = vi.fn();
@@ -69,6 +71,18 @@ describe('remote agent settings edits', () => {
     expect(useAgentSettingsPages.getState().dirtyPages).toContain('permissions'); expect(screen.getByLabelText('CLI ID')).toBeDisabled();
     await clickReadyButton('Close'); expect(await screen.findByText('Leave with unsaved changes?')).toBeInTheDocument();
     expect(localRead).not.toHaveBeenCalled(); expect(localWrite).not.toHaveBeenCalled();
+  });
+  it('mounts the host managed Builder with the existing leave guard and fences sibling settings while dirty', async () => {
+    const target = { projectId: 'p1', agentId: 'a1' };
+    window.clubhouse.annexClient.managedSetupRead = vi.fn(async () => ({ version: 1, target, revision: 'a'.repeat(64), readProof: 'b'.repeat(64),
+      setup: { blocks: [], skills: [], mcps: [] }, parts: [{ id: 'block', kind: 'block', name: 'Host-only block', revision: 1, builtin: false }] }));
+    const localRead = vi.spyOn(window.clubhouse.managed, 'getSetup'), localSave = vi.spyOn(window.clubhouse.managed, 'saveSetup');
+    show(); await clickReadyButton('Add Host-only block');
+    expect(window.clubhouse.annexClient.managedSetupRead).toHaveBeenCalledExactlyOnceWith('sat', target);
+    expect(window.clubhouse.annexClient.managedSetupReview).not.toHaveBeenCalled(); expect(localRead).not.toHaveBeenCalled(); expect(localSave).not.toHaveBeenCalled();
+    expect(screen.getByLabelText('CLI ID')).toBeDisabled(); expect(screen.getByRole('button', { name: 'Save settings' })).toBeDisabled();
+    expect(useAgentSettingsPages.getState().dirtyPages).toContain('settings');
+    act(() => requestLeaveAgentSettings(vi.fn())); expect(await screen.findByText('Leave with unsaved changes?')).toBeInTheDocument();
   });
   it('mounts only the selected-host MCP definition and protects its draft in the existing CLI/leave guard', async () => {
     const target = { projectId: 'p1', agentId: 'a1' }, content = '{"mcpServers":{}}';

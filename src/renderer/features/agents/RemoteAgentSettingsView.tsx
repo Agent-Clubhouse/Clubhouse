@@ -1,3 +1,4 @@
+import { RemoteManagedSetup } from './RemoteManagedSetup';
 import { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import type { Agent } from '../../../shared/types';
 import { remoteCommand, remoteRead } from '../../services/remote-commands';
@@ -90,7 +91,8 @@ export function RemoteAgentSettingsView({ agent }: { agent: Agent }) {
   const [skillsDirty, setSkillsDirty] = useState(false), [skillsBusy, setSkillsBusy] = useState(false);
   const [mcpDirty, setMcpDirty] = useState(false), [mcpBusy, setMcpBusy] = useState(false);
   const [permissionsDirty, setPermissionsDirty] = useState(false), [permissionsBusy, setPermissionsBusy] = useState(false);
-  const sharedBusy = busy || instructionsBusy || skillsBusy || mcpBusy || permissionsBusy;
+  const [managedDirty, setManagedDirty] = useState(false), [managedBusy, setManagedBusy] = useState(false);
+  const sharedBusy = busy || instructionsBusy || skillsBusy || mcpBusy || permissionsBusy || managedBusy || managedDirty;
   const [retry, setRetry] = useState(0);
   const generation = useRef(0);
   const satelliteId = address?.satelliteId;
@@ -101,7 +103,7 @@ export function RemoteAgentSettingsView({ agent }: { agent: Agent }) {
   const humanCurrent = () => remoteHumanLifetime(satelliteId ?? '') === humanLifetime;
   useLayoutEffect(() => {
     const current = ++generation.current;
-    setBaseline(null); setDraft({}); setHelperDraft({}); setProvider(''); setBusy(false); setInstructionsDirty(false); setInstructionsBusy(false); setSkillsDirty(false); setSkillsBusy(false); setMcpDirty(false); setMcpBusy(false); setPermissionsDirty(false); setPermissionsBusy(false); setPreview(null); setNotice(null); setError(null);
+    setBaseline(null); setDraft({}); setHelperDraft({}); setProvider(''); setBusy(false); setInstructionsDirty(false); setInstructionsBusy(false); setSkillsDirty(false); setSkillsBusy(false); setMcpDirty(false); setMcpBusy(false); setPermissionsDirty(false); setPermissionsBusy(false); setManagedDirty(false); setManagedBusy(false); setPreview(null); setNotice(null); setError(null);
     if (!satelliteId || !agentId) { setError('This remote agent does not have a valid host address. No changes have been saved.'); return; }
     remoteRead<unknown>(satelliteId, 'agent-settings', agentId).then((raw) => {
       const value = settingsFrom(raw, agentId, projectId);
@@ -116,7 +118,7 @@ export function RemoteAgentSettingsView({ agent }: { agent: Agent }) {
   const setDirtyPages = useAgentSettingsPages((state) => state.setDirtyPages);
   const pendingLeave = useAgentSettingsPages((state) => state.pendingLeave);
   const setPendingLeave = useAgentSettingsPages((state) => state.setPendingLeave);
-  useLayoutEffect(() => { setDirtyPages([...(dirty || providerDirty ? ['settings' as const] : []), ...(instructionsDirty ? ['instructions' as const] : []), ...(skillsDirty ? ['skills' as const] : []), ...(mcpDirty ? ['mcp' as const] : []), ...(permissionsDirty ? ['permissions' as const] : [])]); }, [dirty, providerDirty, instructionsDirty, skillsDirty, mcpDirty, permissionsDirty, setDirtyPages]);
+  useLayoutEffect(() => { setDirtyPages([...(dirty || providerDirty || managedDirty ? ['settings' as const] : []), ...(instructionsDirty ? ['instructions' as const] : []), ...(skillsDirty ? ['skills' as const] : []), ...(mcpDirty ? ['mcp' as const] : []), ...(permissionsDirty ? ['permissions' as const] : [])]); }, [dirty, providerDirty, instructionsDirty, skillsDirty, mcpDirty, permissionsDirty, managedDirty, setDirtyPages]);
   useEffect(() => () => { setDirtyPages([]); setPendingLeave(null); }, [setDirtyPages, setPendingLeave]);
   const readBack = async () => settingsFrom(await remoteRead<unknown>(satelliteId!, 'agent-settings', agentId!), agentId!, projectId);
   const save = async () => {
@@ -226,9 +228,10 @@ export function RemoteAgentSettingsView({ agent }: { agent: Agent }) {
       {dirty && <p className="text-xs text-ctp-subtext0 mt-2">Save your other settings before changing the CLI.</p>}
       {preview && <div className="text-xs text-ctp-subtext0 my-3"><p>{preview.canSave ? 'The host allows this selection.' : `The host blocked this selection: ${preview.blocked || 'unavailable'}`}</p><p>Next start: {preview.nextStart}. Reset by this change: {preview.settingsReset.join(', ') || 'None'}.</p><Button disabled={sharedBusy || instructionsDirty || skillsDirty || mcpDirty || permissionsDirty || dirty || !preview.canSave} onClick={() => { void providerAction(true); }}>Apply CLI change</Button></div>}
     </>}
+    {baseline && <RemoteManagedSetup agent={agent} disabled={busy || instructionsBusy || skillsBusy || mcpBusy || permissionsBusy || permissionsDirty || dirty || providerDirty || instructionsDirty || skillsDirty || mcpDirty} onDirty={setManagedDirty} onBusy={setManagedBusy} />}
     {baseline && <RemoteAgentInstructions agent={agent} disabled={sharedBusy || dirty || providerDirty || skillsDirty || mcpDirty || permissionsDirty} onDirty={setInstructionsDirty} onBusy={setInstructionsBusy} />}
-    {baseline && <RemoteAgentProviderSkills agent={agent} disabled={busy || instructionsBusy || instructionsDirty || dirty || providerDirty || mcpDirty || mcpBusy || permissionsDirty || permissionsBusy} onDirty={setSkillsDirty} onBusy={setSkillsBusy} />}
-    {baseline && <RemoteAgentProviderMcp agent={agent} disabled={busy || instructionsBusy || instructionsDirty || skillsBusy || skillsDirty || dirty || providerDirty || permissionsDirty || permissionsBusy} onDirty={setMcpDirty} onBusy={setMcpBusy} />}
+    {baseline && <RemoteAgentProviderSkills agent={agent} disabled={managedBusy || managedDirty || busy || instructionsBusy || instructionsDirty || dirty || providerDirty || mcpDirty || mcpBusy || permissionsDirty || permissionsBusy} onDirty={setSkillsDirty} onBusy={setSkillsBusy} />}
+    {baseline && <RemoteAgentProviderMcp agent={agent} disabled={managedBusy || managedDirty || busy || instructionsBusy || instructionsDirty || skillsBusy || skillsDirty || dirty || providerDirty || permissionsDirty || permissionsBusy} onDirty={setMcpDirty} onBusy={setMcpBusy} />}
     {baseline && <RemoteAgentPermissions agent={agent} disabled={sharedBusy || instructionsDirty || skillsDirty || mcpDirty || dirty || providerDirty} onDirty={setPermissionsDirty} onBusy={setPermissionsBusy} />}
     <ConfirmDestructiveAction
       open={pendingLeave !== null}
