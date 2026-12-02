@@ -159,7 +159,7 @@ export const REMOTE_PARITY_INVENTORY: Readonly<Record<string, ParityEntry>> = {
   "agent:set-orchestration-policy": legacy,
   "agent:turn-off-orchestration": legacy,
   "agent:resolve-helper-access": legacy,
-  "agent:rename-durable": {"kind":"remote","equivalent":{"command":"agent.update"},"reason":"The name field updates the selected registered durable agent through the host agent settings command."},
+  "agent:rename-durable": {"kind":"remote","equivalent":{"command":"agent.update"},"reason":"Stopped-only partial coverage: agent.update can rename a stopped agent but refuses name changes while running or starting; local rename supports live agents, so live rename remains a parity gap."},
   "agent:update-durable": legacy,
   "agent:read-quick-summary": legacy,
   "agent:finished-quick-hydrate": legacy,
