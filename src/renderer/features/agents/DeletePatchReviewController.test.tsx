@@ -31,7 +31,9 @@ beforeEach(() => { Object.defineProperty(crypto, 'subtle', { configurable: true,
 function ui(value: ReturnType<typeof fixture>, hostLifetime = 'A', hostName = 'Desktop A') { return <DeletePatchReviewController {...value} hostLifetime={hostLifetime} hostName={hostName} choices={choices} current={current} />; }
 it('requires separate review, deletion and Save clicks; cancelling Save preserves refs without repeating deletion', async () => {
   const value = fixture(); render(ui(value)); expect(value.commands.prepare).not.toHaveBeenCalled(); expect(value.commands.submit).not.toHaveBeenCalled(); expect(value.files.save).not.toHaveBeenCalled();
+  expect(screen.getByRole('button', { name: 'Prepare host review' })).toHaveAttribute('data-kind', 'ghost');
   fireEvent.click(screen.getByRole('button', { name: 'Prepare host review' })); await screen.findByLabelText('Deletion batch review');
+  expect(screen.getByRole('button', { name: 'Submit reviewed deletion' })).toHaveAttribute('data-kind', 'danger-solid');
   expect(document.querySelector('time')).toHaveAttribute('dateTime', new Date(value.original().expiresAt).toISOString()); expect(value.commands.submit).not.toHaveBeenCalled();
   fireEvent.click(screen.getByRole('button', { name: 'Submit reviewed deletion' })); await screen.findByText(/Deletion outcome: completed/);
   await screen.findByText(/Previously retained references/); expect(value.files.read).not.toHaveBeenCalled(); expect(value.files.save).not.toHaveBeenCalled();

@@ -2,6 +2,7 @@
 import { useEffect, useMemo, useState, useSyncExternalStore } from 'react';
 import type { DeletePatchArtifactRef } from '../../../shared/delete-patch-command';
 import type { DeletePatchControllerBridge, DeletePatchSupport } from '../../../shared/delete-patch-controller';
+import { Button } from '../../components/Button';
 import { useAnnexClientStore } from '../../stores/annexClientStore';
 import { useAgentStore } from '../../stores/agentStore';
 import { DeletePatchControllerSession, type DeletePatchControllerPort } from './delete-patch-controller';
@@ -75,10 +76,10 @@ function OriginalRemoteDeletePatchDialog({ host, hostName, projectId, agentId, o
     catch { setFull(true); } // telemetry-exempt: bounded local history refusal; never evict an unknown intent to admit a mutation.
   };
   if (!support?.supported) return null;
-  return <section aria-label={`Retained-patch deletion on ${hostName}`}>
+  return <section aria-label={`Retained-patch deletion on ${hostName}`} className="flex flex-col gap-3 border-t border-surface-0 pt-3 text-xs text-ctp-subtext1">
     {full && <p role="status">This window has reached its retained-patch history limit. Use the original command histories or host recovery view.</p>}
     {blocked && <p role="status">Check the existing deletion outcome before preparing another intent.</p>}
-    {!open ? <button type="button" disabled={!support?.supported || full || blocked} onClick={openReview}>Save as patch</button> : null}
+    {!open ? <Button disabled={!support?.supported || full || blocked} onClick={openReview}>Save as patch</Button> : null}
     {!support ? <p role="status">Checking save-patch support on {hostName}…</p> : !support.supported ? <p role="status">{support.reason === 'update_selected_host' ? `Update ${hostName} to save as patch.` : `Save-patch support on ${hostName} is unconfirmed. No deletion was submitted.`}</p> : null}
     {open && session && <PatchIntent session={session} hostName={hostName} binding={binding} helpers={helpers} force={force} setHelpers={setHelpers} setForce={setForce} />}
   </section>;
@@ -91,8 +92,8 @@ function PatchIntent({ session, hostName, binding, helpers, force, setHelpers, s
   const locked = state.busy || !!selected && !selected.submitted && selected.preview.expiresAt > Date.now();
   return <>
     <p>The host must replay-check and retain both formats for every reviewed target before any removal. Limits: eight targets and 64 MiB of prepared outputs. Unsupported metadata, empty exports or changed sources are refused.</p>
-    <label>Helpers <select aria-label="Patch helper choice" value={helpers} disabled={locked} onChange={event => setHelpers(event.target.value as 'keep' | 'dispose')}><option value="keep">Keep helpers</option><option value="dispose">Delete helpers and retain their work</option></select></label>
-    <label><input type="checkbox" checked={force} disabled={locked} onChange={event => setForce(event.target.checked)} />Allow reviewed dirty or unpushed work after retention. Failed checks still refuse.</label>
+    <label className="flex items-center justify-between gap-3 text-xs text-ctp-subtext0">Helpers <select className="min-w-0 rounded-md border border-surface-1 bg-surface-0 px-2 py-1 text-xs text-ctp-text disabled:opacity-50" aria-label="Patch helper choice" value={helpers} disabled={locked} onChange={event => setHelpers(event.target.value as 'keep' | 'dispose')}><option value="keep">Keep helpers</option><option value="dispose">Delete helpers and retain their work</option></select></label>
+    <label className="flex items-start gap-2 text-xs text-ctp-subtext0"><input className="mt-0.5 shrink-0 accent-ctp-accent" type="checkbox" checked={force} disabled={locked} onChange={event => setForce(event.target.checked)} />Allow reviewed dirty or unpushed work after retention. Failed checks still refuse.</label>
     <DeletePatchReviewController hostLifetime={binding.life.id} hostName={hostName} session={session} commands={binding.commands} files={binding.files} choices={{ helpers, force }} current={binding.current} />
   </>;
 }
