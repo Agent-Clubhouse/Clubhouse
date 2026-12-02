@@ -27,6 +27,8 @@ beforeEach(() => {
   window.clubhouse.annexClient.agentIconRead = vi.fn(async (_host, target) => ({ version: 1, target, revision: 'b'.repeat(64), hasImage: false, emoji: null, editable: true }));
   window.clubhouse.annexClient.agentInstructionsRead = vi.fn().mockRejectedValue(new Error('agent_instructions_not_supported_or_outcome_unknown'));
   window.clubhouse.annexClient.agentInstructionsReview = vi.fn(); window.clubhouse.annexClient.agentInstructionsSubmit = vi.fn(); window.clubhouse.annexClient.agentInstructionsOutcome = vi.fn();
+  window.clubhouse.annexClient.agentProviderMcpRead = vi.fn().mockRejectedValue(new Error('agent_provider_mcp_not_supported_or_outcome_unknown'));
+  window.clubhouse.annexClient.agentProviderMcpReview = vi.fn(); window.clubhouse.annexClient.agentProviderMcpSubmit = vi.fn(); window.clubhouse.annexClient.agentProviderMcpOutcome = vi.fn();
   window.clubhouse.annexClient.agentProviderSkillsInventory = vi.fn().mockRejectedValue(new Error('agent_provider_skills_not_supported_or_outcome_unknown'));
   window.clubhouse.annexClient.agentProviderSkillsRead = vi.fn(); window.clubhouse.annexClient.agentProviderSkillsReview = vi.fn();
   window.clubhouse.annexClient.agentProviderSkillsSubmit = vi.fn(); window.clubhouse.annexClient.agentProviderSkillsOutcome = vi.fn();
@@ -42,6 +44,18 @@ beforeEach(() => {
 const show = () => render(<RemoteAgentSettingsView agent={agent} />);
 
 describe('remote agent settings edits', () => {
+  it('mounts only the selected-host MCP definition and protects its draft in the existing CLI/leave guard', async () => {
+    const target = { projectId: 'p1', agentId: 'a1' }, content = '{"mcpServers":{}}';
+    window.clubhouse.annexClient.agentProviderMcpRead = vi.fn(async () => ({ version: 1, target, revision: 'a'.repeat(64), readProof: 'b'.repeat(64), provider: 'copilot-cli', relative: '.github/mcp.json', scope: 'shared-project-root', missing: false, editable: true, content }));
+    window.clubhouse.annexClient.agentProviderMcpReview = vi.fn();
+    const localRead = vi.spyOn(window.clubhouse.agentSettings, 'readMcpRawJson'), localWrite = vi.spyOn(window.clubhouse.agentSettings, 'writeMcpRawJson');
+    show(); expect(await screen.findByLabelText('MCP JSON')).toHaveValue(content);
+    fireEvent.change(screen.getByLabelText('MCP JSON'), { target: { value: '{"mcpServers":{"fixture":{"command":"inert"}}}' } });
+    expect(window.clubhouse.annexClient.agentProviderMcpRead).toHaveBeenCalledExactlyOnceWith('sat', target); expect(window.clubhouse.annexClient.agentProviderMcpReview).not.toHaveBeenCalled();
+    expect(localRead).not.toHaveBeenCalled(); expect(localWrite).not.toHaveBeenCalled(); expect(screen.getByLabelText('CLI ID')).toBeDisabled();
+    expect(useAgentSettingsPages.getState().dirtyPages).toContain('mcp'); fireEvent.click(screen.getByRole('button', { name: 'Close' }));
+    expect(await screen.findByText('Leave with unsaved changes?')).toBeInTheDocument();
+  });
   it('mounts only the selected host disk-skill editor and keeps its draft in the existing leave/provider guard', async () => {
     const target = { projectId: 'p1', agentId: 'a1' }, named = { ...target, name: 'review' };
     window.clubhouse.annexClient.agentProviderSkillsInventory = vi.fn(async () => ({ version: 1, target, provider: 'codex-cli', relative: '.agents/skills', scope: 'agent-worktree', rows: [{ name: 'review', managed: false }], total: 1, omitted: 0 }));

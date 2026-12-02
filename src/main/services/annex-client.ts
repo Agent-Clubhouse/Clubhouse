@@ -121,6 +121,7 @@ import type { GroupProjectScope } from '../../shared/group-project-types';
 import { AGENT_INSTRUCTIONS_ERROR_PREFIX, AGENT_INSTRUCTIONS_LIMITS, isAgentInstructionsView, isAgentInstructionsChange, isAgentInstructionsTarget,
   isAgentInstructionsAdmission, isAgentInstructionsReceipt, sameAgentInstructionsTarget,
   type AgentInstructionsTarget, type LocalAgentInstructionsChange, type LocalAgentInstructionsView } from '../../shared/remote-agent-instructions';
+import { AGENT_PROVIDER_MCP_ERROR_PREFIX, AGENT_PROVIDER_MCP_LIMITS, isAgentProviderMcpView, isAgentProviderMcpChange, isAgentProviderMcpTarget, isAgentProviderMcpAdmission, isAgentProviderMcpReceipt, sameAgentProviderMcpTarget, type AgentProviderMcpTarget, type LocalAgentProviderMcpChange, type LocalAgentProviderMcpView } from '../../shared/remote-agent-provider-mcp';
 import { AGENT_PROVIDER_SKILLS_ERROR_PREFIX, AGENT_PROVIDER_SKILLS_LIMITS, isAgentProviderSkillsAgent, isAgentProviderSkillsInventory,
   isAgentProviderSkillsView, isAgentProviderSkillsChange, isAgentProviderSkillsTarget, isAgentProviderSkillsAdmission, isAgentProviderSkillsReceipt, sameAgentProviderSkillsTarget,
   type AgentProviderSkillsAgent, type AgentProviderSkillsTarget, type LocalAgentProviderSkillsChange, type LocalAgentProviderSkillsView } from '../../shared/remote-agent-provider-skills';
@@ -4736,7 +4737,7 @@ async function reviewHostOperation(host: string, prefix: string, route: string, 
     connectionEpoch: satellite ? connectionEpochs.get(satellite.id) ?? 0 : 0, linkEpoch: annexControl.getAcceptedLinkEpoch(fingerprint), controller: new AbortController() };
   if (instruction) {
     const proof = instruction.readProof;
-    if (!([AGENT_INSTRUCTIONS_ERROR_PREFIX, AGENT_PROVIDER_SKILLS_ERROR_PREFIX] as string[]).includes(prefix) || !/^[a-f0-9]{64}$/.test(proof)
+    if (!([AGENT_INSTRUCTIONS_ERROR_PREFIX, AGENT_PROVIDER_SKILLS_ERROR_PREFIX, AGENT_PROVIDER_MCP_ERROR_PREFIX] as string[]).includes(prefix) || !/^[a-f0-9]{64}$/.test(proof)
       || !timingSafeEqual(Buffer.from(proof, 'hex'), Buffer.from(instructionReadProof(lease, instruction.document, instruction.target, instruction.revision), 'hex'))) throw new Error(`${prefix}_read_retired`);
   }
   const expires = performance.now() + HOST_OPERATION_LIMITS.admissionMs;
@@ -4829,6 +4830,38 @@ export async function requestAgentProviderSkillsOutcome(host: string, target: Ag
     || !sameAgentProviderSkillsTarget(lease.subject as AgentProviderSkillsTarget, target)) throw new Error('agent_provider_skills_transport_retired');
   const result = await hostOperationRequest(host, AGENT_PROVIDER_SKILLS_ERROR_PREFIX, `agent-provider-skills/operations/${encodeURIComponent(operation)}`, HOST_OPERATION_LIMITS.responseBytes, undefined, document);
   if (!lease.current() || !isAgentProviderSkillsReceipt(result, target, operation)) throw new Error('agent_provider_skills_invalid_response');
+  return result;
+}
+
+export async function requestAgentProviderMcp(host: string, target: AgentProviderMcpTarget, document: InstructionDocumentScope): Promise<LocalAgentProviderMcpView> {
+  if (!isAgentProviderMcpTarget(target)) throw new Error('agent_provider_mcp_invalid');
+  const lease = instructionTransport(host); document.current();
+  const result = await hostOperationRequest(host, AGENT_PROVIDER_MCP_ERROR_PREFIX, `projects/${encodeURIComponent(target.projectId)}/agents/${encodeURIComponent(target.agentId)}/mcp-config`, AGENT_PROVIDER_MCP_LIMITS.encodedBytes, undefined, document);
+  if (!isAgentProviderMcpView(result, target)) throw new Error('agent_provider_mcp_invalid_response');
+  return { ...result, readProof: instructionReadProof(lease, document, target, result.revision) };
+}
+export async function reviewAgentProviderMcp(host: string, change: LocalAgentProviderMcpChange, document: InstructionDocumentScope) {
+  const { readProof, ...raw } = change;
+  if (!isAgentProviderMcpChange(raw) || typeof readProof !== 'string') throw new Error('agent_provider_mcp_invalid');
+  const { target, ...body } = raw;
+  const result = await reviewHostOperation(host, AGENT_PROVIDER_MCP_ERROR_PREFIX, `projects/${encodeURIComponent(target.projectId)}/agents/${encodeURIComponent(target.agentId)}/mcp-config/reviews`, target, body,
+    AGENT_PROVIDER_MCP_LIMITS.encodedBytes, (v): v is { operation: string; admission: string } => isAgentProviderMcpAdmission(v, raw),
+    { document, readProof, target, revision: raw.revision });
+  if (!isAgentProviderMcpAdmission(result, raw)) throw new Error('agent_provider_mcp_invalid_response');
+  return result;
+}
+export async function submitAgentProviderMcp(host: string, target: AgentProviderMcpTarget, commit: { operation: string; admission: string }, document: InstructionDocumentScope) {
+  const result = await submitHostOperation(host, AGENT_PROVIDER_MCP_ERROR_PREFIX, 'agent-provider-mcp/operations', target, sameAgentProviderMcpTarget, commit, document);
+  if (!isAgentProviderMcpReceipt(result, target, commit.operation)) throw new Error('agent_provider_mcp_invalid_response');
+  return result;
+}
+export async function requestAgentProviderMcpOutcome(host: string, target: AgentProviderMcpTarget, operation: string, document: InstructionDocumentScope) {
+  const lease = hostOperationLeases.get(operation);
+  if (!lease || lease.prefix !== AGENT_PROVIDER_MCP_ERROR_PREFIX || lease.host !== host.toLowerCase() || !lease.instructions || !lease.used
+    || lease.instructions.document !== document.nonce || !instructionDocumentCurrent(document) || !lease.current() || lease.instructions.statusExpires <= performance.now()
+    || !sameAgentProviderMcpTarget(lease.subject as AgentProviderMcpTarget, target)) throw new Error('agent_provider_mcp_transport_retired');
+  const result = await hostOperationRequest(host, AGENT_PROVIDER_MCP_ERROR_PREFIX, `agent-provider-mcp/operations/${encodeURIComponent(operation)}`, HOST_OPERATION_LIMITS.responseBytes, undefined, document);
+  if (!lease.current() || !isAgentProviderMcpReceipt(result, target, operation)) throw new Error('agent_provider_mcp_invalid_response');
   return result;
 }
 

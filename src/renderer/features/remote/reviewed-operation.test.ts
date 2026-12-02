@@ -53,3 +53,12 @@ it.each(['agent_provider_skills_read_retired', 'agent_provider_skills_transport_
   expect(message).toContain('original host or document connection changed');
   expect(message).not.toContain('PRIVATE_SKILL_ERROR');
 });
+
+it.each(['read_retired', 'transport_retired', 'too_large', 'linked_file', 'invalid_json'])('maps MCP %s to bounded non-private guidance', async reason => {
+  const { refusalCode } = await import('./reviewed-operation');
+  const code = 'agent_provider_mcp_' + reason; expect(refusalCode(new Error(code + ': PRIVATE_CONFIG_VALUE'))).toBe(code);
+  const message = describeRefusal(code, 'MCP definition'); expect(message).not.toContain('PRIVATE_CONFIG_VALUE');
+  if (reason === 'too_large') expect(message).toContain('too large to edit remotely; edit it on that computer');
+  if (reason === 'linked_file') expect(message).toContain('symbolic and hard links');
+  if (reason.endsWith('retired')) expect(message).toContain('original host or document connection changed');
+});

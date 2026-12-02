@@ -401,6 +401,10 @@ vi.stubGlobal('clubhouse', {
     purgeServerConfig: asyncNoop,
   },
   annexClient: {
+    agentProviderMcpRead: async () => { throw new Error('agent_provider_mcp_not_supported_or_outcome_unknown'); },
+    agentProviderMcpReview: async () => { throw new Error('agent_provider_mcp_not_supported_or_outcome_unknown'); },
+    agentProviderMcpSubmit: async () => { throw new Error('agent_provider_mcp_not_supported_or_outcome_unknown'); },
+    agentProviderMcpOutcome: async () => { throw new Error('agent_provider_mcp_not_supported_or_outcome_unknown'); },
     deletePatchSupport: vi.fn(async () => ({ supported: false, reason: 'unavailable' as const })),
     deletePatchPrepare: vi.fn(async () => { throw new Error('inert_patch_review_unavailable'); }),
     deletePatchSubmit: vi.fn(async () => ({ state: 'unknown' as const, artifacts: [] })),
