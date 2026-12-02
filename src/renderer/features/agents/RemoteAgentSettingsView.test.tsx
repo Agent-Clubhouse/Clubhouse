@@ -1,3 +1,4 @@
+vi.mock('./RemoteAgentLaunchCatalog', () => ({ RemoteAgentLaunchCatalog: () => <div data-testid="launch-catalog" /> }));
 import { fireEvent, render, screen, act, waitFor } from '@testing-library/react';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import type { Agent } from '../../../shared/types';

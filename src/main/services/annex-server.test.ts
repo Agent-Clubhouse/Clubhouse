@@ -10,6 +10,8 @@ const appDefaultsReadFixture = vi.hoisted(() => ({ read: vi.fn() }));
 vi.mock('./annex-agent-app-defaults-host', () => ({ createAnnexAgentAppDefaultsRead: () => appDefaultsReadFixture.read }));
 import { runMobileHandoff } from './mobile-handoffs';
 vi.mock('./mobile-handoffs', () => ({ runMobileHandoff: vi.fn() }));
+const launchCatalogFixture = vi.hoisted(() => ({ read: vi.fn() }));
+vi.mock('./annex-agent-launch-catalog-host', () => ({ createAnnexAgentLaunchCatalog: () => launchCatalogFixture }));
 import { AgentResumeError, AgentTransitionError } from './agent-transition';
 import { runtimeSwitchErrorDetails } from './agent-runtime-switch-errors';
 import { operationIntentHash } from './operation-receipts';
@@ -4122,6 +4124,25 @@ describe('annex-server', () => {
       await vi.waitFor(() => expect(release).toBeTypeOf('function'));
       vi.mocked(annexPeers.getPeer).mockReturnValue({ ...TEST_CONTROLLER, pairedAt: 'same-pin-replacement' }); release();
       const retired = await pending; expect(retired.status).toBe(403); expect(retired.body).not.toContain('PRIVATE_OLD_PAIRING');
+    });
+  });
+  describe('launch catalog passive private GET', () => {
+    const route = '/api/v1/projects/project/agents/agent/launch-catalog';
+    it('uses the selected target and exposes no review or mutation route', async () => {
+      const { port } = await startAndPair();
+      launchCatalogFixture.read.mockImplementationOnce(async (target, current) => { current(); return { data: { target, editable: false }, assertRecoveryCurrent: current }; });
+      expect((await request(port, 'GET', route)).status).toBe(200);
+      expect(launchCatalogFixture.read).toHaveBeenLastCalledWith({ projectId: 'project', agentId: 'agent' }, expect.any(Function));
+      expect(annexServer.resolveAnnexHttpRoute('GET', route)?.handler.privateRead).toBe(true);
+      expect(annexServer.resolveAnnexHttpRoute('POST', route + '/reviews')).toBeUndefined();
+      expect(annexServer.resolveAnnexHttpRoute('POST', '/api/v1/agent-launch-catalog/operations')).toBeUndefined();
+    });
+    it('withholds private catalog bytes if its original source retires during serialization', async () => {
+      const { port } = await startAndPair(); let live = true;
+      launchCatalogFixture.read.mockImplementationOnce(async () => ({ data: { toJSON() { live = false; return { catalog: 'PRIVATE_RETIRED_CATALOG' }; } },
+        assertRecoveryCurrent: () => { if (!live) throw new Error('private source error'); } }));
+      const result = await request(port, 'GET', route);
+      expect(result.status).toBe(403); expect(result.body).not.toContain('PRIVATE_RETIRED_CATALOG');
     });
   });
   describe('provider MCP host operation routes and direct publication', () => {

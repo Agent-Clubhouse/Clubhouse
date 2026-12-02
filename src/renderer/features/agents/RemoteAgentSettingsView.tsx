@@ -1,4 +1,5 @@
 import { RemoteManagedSetup } from './RemoteManagedSetup';
+import { RemoteAgentLaunchCatalog } from './RemoteAgentLaunchCatalog';
 import { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import type { Agent } from '../../../shared/types';
 import { remoteCommand, remoteRead } from '../../services/remote-commands';
@@ -233,6 +234,7 @@ export function RemoteAgentSettingsView({ agent }: { agent: Agent }) {
     {baseline && <RemoteAgentProviderSkills agent={agent} disabled={managedBusy || managedDirty || busy || instructionsBusy || instructionsDirty || dirty || providerDirty || mcpDirty || mcpBusy || permissionsDirty || permissionsBusy} onDirty={setSkillsDirty} onBusy={setSkillsBusy} />}
     {baseline && <RemoteAgentProviderMcp agent={agent} disabled={managedBusy || managedDirty || busy || instructionsBusy || instructionsDirty || skillsBusy || skillsDirty || dirty || providerDirty || permissionsDirty || permissionsBusy} onDirty={setMcpDirty} onBusy={setMcpBusy} />}
     {baseline && <RemoteAgentPermissions agent={agent} disabled={sharedBusy || instructionsDirty || skillsDirty || mcpDirty || dirty || providerDirty} onDirty={setPermissionsDirty} onBusy={setPermissionsBusy} />}
+    {baseline && <RemoteAgentLaunchCatalog agent={agent} />}
     <ConfirmDestructiveAction
       open={pendingLeave !== null}
       title="Leave with unsaved changes?"

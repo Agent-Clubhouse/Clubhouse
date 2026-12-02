@@ -1,5 +1,6 @@
 import { parseCodexMcpConfig, CodexMcpConfigError, type ParsedCodexMcpConfig } from '../../shared/codex-mcp-config';
 import { isPermissionRules } from '../../shared/permission-rules';
+import { isLaunchCatalog } from '../../shared/remote-agent-launch-catalog';
 import { parseMcpJson } from '../../shared/mcp-config';
 import { replaceWildcards, type WildcardContext } from '../../shared/wildcard-replacer';
 import { auditChanges, projectAuditTarget, type AuditKeyFormat } from './settings-audit';
@@ -911,8 +912,9 @@ export async function readLaunchWrapper(projectPath: string, options: { strict?:
  * Read the MCP catalog from .clubhouse/settings.json.
  * Returns an empty array when no catalog is configured.
  */
-export async function readMcpCatalog(projectPath: string): Promise<McpCatalogEntry[]> {
-  const settings = await readSettings(projectPath);
+export async function readMcpCatalog(projectPath: string, options: { strict?: boolean } = {}): Promise<McpCatalogEntry[]> {
+  const settings = await readSettings(projectPath, options.strict);
+  if (options.strict && settings.mcpCatalog !== undefined && !isLaunchCatalog(settings.mcpCatalog)) throw new Error('MCP launch catalog is unreadable.');
   return settings.mcpCatalog || [];
 }
 

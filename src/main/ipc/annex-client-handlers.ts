@@ -1,6 +1,7 @@
 import { isManagedPartTarget, isManagedPartChange } from '../../shared/remote-managed-parts';
 import { isManagedSetupTarget, isManagedSetupChange } from '../../shared/remote-managed-setup';
 import { humanRoleWindow } from '../services/human-role-window';
+import { isAgentLaunchCatalogTarget } from '../../shared/remote-agent-launch-catalog';
 import { isCheckpointTarget } from '../../shared/remote-checkpoint-operation';
 import { isUpdateRecoveryAction, type UpdateRecoveryAction } from '../../shared/annex-update-recovery';
 import type { RuntimeMode } from '../../shared/agent-runtime-switch';
@@ -946,6 +947,13 @@ export function registerAnnexClientHandlers(): void {
       else if (action === 'status' && input.admission === undefined && typeof input.operation === 'string' && /^[a-f0-9-]{36}$/.test(input.operation)) result = await annexClient.requestManagedPartsOutcome(host, input.target, input.operation, document);
       else throw new Error('managed_parts_invalid');
     }
+    document.current(); return result;
+  });
+  ipcMain.handle(IPC.ANNEX_CLIENT.AGENT_LAUNCH_CATALOG, async (event, host: string, target: unknown) => {
+    const document = instructionDocument(event);
+    stringArg({ minLength: 1, maxLength: 256 })(host, 'host');
+    if (!isAgentLaunchCatalogTarget(target)) throw new Error('agent_launch_catalog_invalid');
+    const result = await annexClient.requestAgentLaunchCatalog(host, target, document);
     document.current(); return result;
   });
   ipcMain.handle(IPC.ANNEX_CLIENT.AGENT_PROVIDER_MCP, async (event, host: string, action: string, raw: unknown) => {

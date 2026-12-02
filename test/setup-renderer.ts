@@ -409,6 +409,7 @@ vi.stubGlobal('clubhouse', {
     getNotificationSettings: vi.fn(async () => projectNotificationSnapshot(null, true)),
     getManagedLibrary: vi.fn(async () => ({ version: 1, state: 'unavailable', reason: 'missing' })),
     getAgentAppDefaults: vi.fn(async () => ({ version: 1, state: 'unavailable', reason: 'unreadable' })),
+    agentLaunchCatalogRead: async () => { throw new Error('agent_launch_catalog_not_supported'); },
     agentProviderMcpRead: async () => { throw new Error('agent_provider_mcp_not_supported_or_outcome_unknown'); },
     agentProviderMcpReview: async () => { throw new Error('agent_provider_mcp_not_supported_or_outcome_unknown'); },
     agentProviderMcpSubmit: async () => { throw new Error('agent_provider_mcp_not_supported_or_outcome_unknown'); },

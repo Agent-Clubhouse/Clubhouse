@@ -1191,6 +1191,7 @@ export const ATTR = {
     'POST /api/v1/projects/:id/agents/:id/skills/:id/reviews',
     'POST /api/v1/agent-provider-skills/operations',
     'GET /api/v1/agent-provider-skills/operations/:id',
+    'GET /api/v1/projects/:id/agents/:id/launch-catalog',
     'GET /api/v1/projects/:id/agents/:id/mcp-config',
     'GET /api/v1/projects/:id/agents/:id/permission-rules',
     'POST /api/v1/projects/:id/agents/:id/mcp-config/reviews',

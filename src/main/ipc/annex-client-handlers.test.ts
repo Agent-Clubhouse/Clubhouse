@@ -23,6 +23,7 @@ vi.mock('../services/annex-peers', () => ({
 vi.mock('../util/ipc-broadcast', () => ({ onWindowBroadcast: () => () => {}, broadcastToAllWindows: vi.fn() }));
 
 vi.mock('../services/annex-client', () => ({
+  requestAgentLaunchCatalog: vi.fn(async () => ({})),
   requestAgentProviderMcp: vi.fn(async () => ({})), reviewAgentProviderMcp: vi.fn(async () => ({})), submitAgentProviderMcp: vi.fn(async () => ({})), requestAgentProviderMcpOutcome: vi.fn(async () => ({})),
   requestAgentPermissions: vi.fn(async () => ({})), reviewAgentPermissions: vi.fn(async () => ({})), submitAgentPermissions: vi.fn(async () => ({})), requestAgentPermissionsOutcome: vi.fn(async () => ({})),
   requestManagedParts: vi.fn(async () => ({})), reviewManagedParts: vi.fn(async () => ({})), submitManagedParts: vi.fn(async () => ({})), requestManagedPartsOutcome: vi.fn(async () => ({})),
@@ -1112,6 +1113,20 @@ describe('annex-client-handlers', () => {
       expect(annexClient.reviewAgentProviderMcp).not.toHaveBeenCalled();
       await handler(event, 'host', 'review', { ...base, content: exact }); expect(annexClient.reviewAgentProviderMcp).toHaveBeenCalledOnce();
       expect(vi.mocked(annexClient.reviewAgentProviderMcp).mock.calls[0][1].content).toBe(exact);
+    } finally { sender.emit('destroyed'); vi.mocked(BrowserWindow.fromWebContents).mockImplementation(previous!); }
+  });
+  it('launch catalog IPC is read-only and bound to the originating physical document', async () => {
+    const previous = vi.mocked(BrowserWindow.fromWebContents).getMockImplementation();
+    const sender = Object.assign(new EventEmitter(), { mainFrame: {}, isDestroyed: () => false });
+    vi.mocked(BrowserWindow.fromWebContents).mockReturnValue({ isDestroyed: () => false } as never);
+    const event = { sender, senderFrame: sender.mainFrame }, target = { projectId: 'p', agentId: 'a' };
+    const handler = handlers.get(IPC.ANNEX_CLIENT.AGENT_LAUNCH_CATALOG)!;
+    try {
+      await handler(event, 'host', target);
+      expect(annexClient.requestAgentLaunchCatalog).toHaveBeenCalledWith('host', target, expect.objectContaining({ current: expect.any(Function), signal: expect.any(AbortSignal) }));
+      await expect(handler(event, 'host', { ...target, path: '/private' })).rejects.toThrow('agent_launch_catalog_invalid');
+      const scope = vi.mocked(annexClient.requestAgentLaunchCatalog).mock.calls[0][2];
+      sender.emit('destroyed'); expect(scope.signal.aborted).toBe(true); expect(() => scope.current()).toThrow();
     } finally { sender.emit('destroyed'); vi.mocked(BrowserWindow.fromWebContents).mockImplementation(previous!); }
   });
   it('provider MCP IPC captures a main-owned document witness across all four operations without accepting a caller nonce', async () => {
