@@ -94,3 +94,10 @@ Existing Settings, descriptor-reader, IPC sync, source-pin, parity and telemetry
 are included in the focused gate. Exact counts/head/typecheck/lint are recorded in the
 PR. Packaged/live UI, Windows native ACL/policy acceptance and paired-host acceptance
 remain deferred; no real user config or credentials were inspected during development.
+
+Rebase follow-up: rebased onto main b112c840 after #4244 and the settings/parity reductions.
+The reviewed service, IPC projector and scope component (including the mapped border
+fix) remain byte-identical to 27a26814. Main's permission-rule import, Codex MCP editor and Settings
+wiring are retained beside the scope component. LF-normalized source pins were
+regenerated. The parity baseline retains all main reductions and contains exactly
+one additional ID, agent:read-cli-config-scopes (390 total); ratchet checks are unchanged.
