@@ -204,3 +204,29 @@ it('refuses missing ownership support before staging or publication and preserve
     else Reflect.deleteProperty(process, 'getuid');
   }
 });
+
+it.each([
+  ['linux', 'unsupported_linux_metadata_visibility'],
+  ['win32', 'unsupported_windows_native_save_guarantees'],
+] as const)('refuses %s large saves before any journal, stage or publication effect', async (platform, reason) => {
+  const descriptor = Object.getOwnPropertyDescriptor(process, 'platform')!;
+  saves = new StagedFileSaves({ journalRoot: () => path.join(root, 'journal') });
+  const publication = vi.mocked(syncFs.renameSync), journalPublication = vi.mocked(fs.rename);
+  publication.mockClear(); journalPublication.mockClear();
+  const id = randomUUID(), version = fileVersion(await fs.stat(target)), readToken = randomUUID();
+  saves.rememberRead(owner, target, version, readToken);
+  const before = await fs.stat(target);
+  try {
+    Object.defineProperty(process, 'platform', { ...descriptor, value: platform });
+    await expect(inspectSaveMetadata(target)).rejects.toThrow(reason);
+    expect(await call({ op: 'saveCheck' })).toEqual({ supported: false, reason, maximumBytes: 8 * 1024 * 1024 });
+    for (const op of ['saveBegin', 'saveChunk', 'saveCommit', 'saveStatus', 'saveAbort'] as const) {
+      await expect(call({ op, session: id, total: original.length, digest: digest(original), version, readToken })).rejects.toThrow(reason);
+    }
+  } finally { Object.defineProperty(process, 'platform', descriptor); }
+  expect(await fs.readFile(target)).toEqual(original);
+  expect(fileVersion(await fs.stat(target))).toBe(fileVersion(before));
+  expect((await fs.stat(target)).ino).toBe(before.ino);
+  expect(publication).not.toHaveBeenCalled(); expect(journalPublication).not.toHaveBeenCalled();
+  expect(await fs.readdir(root)).toEqual(['file.txt']);
+});
