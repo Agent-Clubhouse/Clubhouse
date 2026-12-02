@@ -695,6 +695,8 @@ export const IPC = {
     ESTIMATE_TRIM: 'group-project:estimate-trim',
     /** #3999: human-reviewed trim or clear of a board on the paired computer that holds it. Actions read, review, submit, status. */
     REMOTE_BOARD_RETENTION: 'group-project:remote-board-retention',
+    /** #3999: read-only preview of a scope change of a group project on the paired computer that holds it. */
+    REMOTE_SCOPE_PREVIEW: 'group-project:remote-scope-preview',
     GET_MESSAGE: 'group-project:get-message',
     INJECT_MESSAGE: 'group-project:inject-message',
     /** Members, exclusions and the auto-join offer, from the membership record (#3357). */

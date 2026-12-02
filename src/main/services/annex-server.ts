@@ -263,6 +263,8 @@ import { createAnnexAgentInstructions } from './annex-agent-instructions-host';
 import { AGENT_INSTRUCTIONS_ERROR_PREFIX, AGENT_INSTRUCTIONS_LIMITS } from '../../shared/remote-agent-instructions';
 import { createAnnexGroupBoard } from './annex-group-board-host';
 import { GROUP_BOARD_ERROR_PREFIX, GROUP_BOARD_LIMITS } from '../../shared/remote-group-board';
+import { createAnnexGroupScope } from './annex-group-scope-host';
+import { GROUP_SCOPE_ERROR_PREFIX, GROUP_SCOPE_LIMITS, decodeGroupScopeQuery } from '../../shared/remote-group-scope';
 import { combinePrivateReadAssertions, sendPrivateJson } from './annex-private-read';
 import { createAnnexFolderSettings } from './annex-folder-setting-host';
 import { captureDeletePatchArtifactRequester, respondDeletePatchArtifactRead } from './annex-delete-patch-artifacts';
@@ -3726,7 +3728,7 @@ interface HostOperationFeature {
    * The read view, from the matched route. `owner` is the host-derived owner of the request (the same value admit and
    * submit take), for a kind whose view depends on who asks. A kind that does not need it ignores it.
    */
-  read(match: RegExpMatchArray, current: () => void, owner?: string): Promise<unknown>;
+  read(match: RegExpMatchArray, current: () => void, owner?: string, asker?: string): Promise<unknown>;
   /** The review request: the body, with any target the URL carries. Refuse a body that names its own. */
   review(match: RegExpMatchArray, raw: unknown): unknown;
 }
@@ -3743,11 +3745,14 @@ const folderSettings = createAnnexFolderSettings((target, value) => {
 const agentInstructions = createAnnexAgentInstructions();
 // The board's own windows poll; phones catch up from a refreshed snapshot.
 const groupBoard = createAnnexGroupBoard({}, { onSettled: receipt => { if (receipt.applied !== false) broadcastSnapshotRefresh(); } });
+// Read-only: a scope preview has no admission, submit or status; those refuse if anything reaches them.
+const groupScope = createAnnexGroupScope();
+const groupScopeReadOnly = async (): Promise<never> => { throw new HostOperationError('not_supported'); };
 const bodyRecord = (raw: unknown, keys: string[]): Record<string, unknown> => {
   if (!raw || typeof raw !== 'object' || Array.isArray(raw) || Object.keys(raw).some(k => !keys.includes(k))) throw new HostOperationError('invalid');
   return raw as Record<string, unknown>;
 };
-const HOST_OPERATION_FEATURES: Record<'agent-icon' | 'folder-settings' | 'checkpoint' | 'agent-instructions' | 'group-board', HostOperationFeature> = {
+const HOST_OPERATION_FEATURES: Record<'agent-icon' | 'folder-settings' | 'checkpoint' | 'agent-instructions' | 'group-board' | 'group-scope', HostOperationFeature> = {
   checkpoint: {
     prefix: CHECKPOINT_ERROR_PREFIX, reviewBytes: CHECKPOINT_LIMITS.bodyBytes, responseBytes: CHECKPOINT_LIMITS.responseBytes,
     operations: checkpoints.operations,
@@ -3777,6 +3782,18 @@ const HOST_OPERATION_FEATURES: Record<'agent-icon' | 'folder-settings' | 'checkp
     operations: groupBoard.operations,
     read: (match, current, owner) => groupBoard.read({ groupProjectId: decodeURIComponent(match[1]) }, owner ?? '', current),
     review: (match, raw) => ({ ...bodyRecord(raw, ['revision', 'action', 'maxPerTopic', 'maxTotal']), target: { groupProjectId: decodeURIComponent(match[1]) } }),
+  },
+  'group-scope': {
+    prefix: GROUP_SCOPE_ERROR_PREFIX, reviewBytes: 0 /* no review row */, responseBytes: GROUP_SCOPE_LIMITS.responseBytes,
+    operations: { admit: groupScopeReadOnly, submit: groupScopeReadOnly, status: () => { throw new HostOperationError('not_supported'); } },
+    read: (match, current, owner, asker) => {
+      const scope = match[2]?.startsWith('?') ? decodeGroupScopeQuery(match[2].slice(1)) : null;
+      if (!scope) throw new HostOperationError('invalid');
+      let groupProjectId: string;
+      try { groupProjectId = decodeURIComponent(match[1]); } catch { throw new HostOperationError('invalid'); }
+      return groupScope.read({ groupProjectId }, scope, owner ?? '', asker ?? '', current);
+    },
+    review: () => { throw new HostOperationError('not_supported'); },
   },
 };
 const hostOperationStatus = (code: string): number => /_authorization_revoked$/.test(code) ? 403
@@ -3811,7 +3828,7 @@ async function handleHostOperationRoute(ctx: AnnexRouteContext, match: RegExpMat
     current(); let result: unknown;
     const operationRoute = route.action === 'submit' || route.action === 'status';
     if (route.action === 'status') result = feature.operations.status(owner, decodeURIComponent(match[1]), current);
-    else if (route.action === 'view') result = await feature.read(match, current, owner);
+    else if (route.action === 'view') result = await feature.read(match, current, owner, principal.fingerprint);
     else {
       let raw: unknown;
       try { raw = JSON.parse((await readCappedBody(ctx.req, operationRoute ? 4096 : feature.reviewBytes)).toString('utf8')); }
@@ -7081,6 +7098,8 @@ const ANNEX_HTTP_ROUTE_TABLE: AnnexHttpRoute[] = [
   { method: 'GET', pattern: /^\/api\/v1\/agent-instructions\/operations\/([^/?]+)$/, handler: hostOperationRoute('agent-instructions', 'status') },
   { method: 'GET', pattern: /^\/api\/v1\/group-projects\/([^/?]+)\/board-retention$/, handler: hostOperationRoute('group-board', 'view', { privateRead: true }) },
   { method: 'POST', pattern: /^\/api\/v1\/group-projects\/([^/?]+)\/board-retention\/reviews$/, handler: hostOperationRoute('group-board', 'review', { privateRead: true }) },
+  // Read-only scope preview: no review, submit or status rows exist for it.
+  { method: 'GET', pattern: /^\/api\/v1\/group-projects\/([^/?]+)\/scope-preview(\?[^#]*)?$/, handler: hostOperationRoute('group-scope', 'view', { privateRead: true }) },
   { method: 'POST', pattern: /^\/api\/v1\/group-board\/operations$/, handler: hostOperationRoute('group-board', 'submit') },
   { method: 'GET', pattern: /^\/api\/v1\/group-board\/operations\/([^/?]+)$/, handler: hostOperationRoute('group-board', 'status') },
   { method: 'GET', pattern: /^\/api\/v1\/helper-settings$/, handler: handleHumanHelperSettingsRoute },

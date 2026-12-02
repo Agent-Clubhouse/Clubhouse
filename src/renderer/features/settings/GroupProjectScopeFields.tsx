@@ -60,11 +60,14 @@ interface ScopeFieldsProps {
   options: GroupProjectScopeOptions | null;
   disabled?: boolean;
   projectLabels?: ReadonlyMap<string, string>;
+  /** Offer only these project ids (a project on another computer) instead of this computer's projects. */
+  projectIds?: readonly string[];
 }
 
 /** Project or app, and this computer or network (#3355). Network is disabled with its reason when unavailable. */
-export function GroupProjectScopeFields({ idPrefix, value, onChange, options, disabled, projectLabels }: ScopeFieldsProps) {
-  const projects = useProjectStore((s) => s.projects);
+export function GroupProjectScopeFields({ idPrefix, value, onChange, options, disabled, projectLabels, projectIds }: ScopeFieldsProps) {
+  const localProjects = useProjectStore((s) => s.projects);
+  const projects = projectIds ? projectIds.map((id) => ({ id, name: projectLabels?.get(id) ?? 'Its project' }) as Project) : localProjects;
   const networkAvailable = options?.network.available ?? false;
   const reasonId = `${idPrefix}-network-reason`;
   const covers = value.level === 'app' ? 'app' : `project:${value.projectId}`;
@@ -241,6 +244,67 @@ export function GroupProjectScopeEditor({ project }: { project: GroupProject }) 
         </div>
       </SettingsBlock>
     </SettingsSection>
+  );
+}
+
+function remoteScopeErrorText(err: unknown): string {
+  const code = /group_scope_[a-z_]+/.exec(ipcErrorMessage(err))?.[0] ?? '';
+  if (code === 'group_scope_host_unsupported') return 'The other computer needs a newer Clubhouse to preview this. Nothing was changed.';
+  if (code === 'group_scope_not_host') return 'That computer holds only a copy. Nothing was changed.';
+  if (code === 'group_scope_network_unavailable') return 'Network reach is not available on the other computer. Nothing was changed.';
+  if (code === 'group_scope_invalid') return 'The other computer could not read this scope. Nothing was changed.';
+  return 'The other computer did not answer the preview. Nothing was changed.';
+}
+
+/**
+ * A copy of a network group project (#3999): preview, on the computer that holds it, who a scope change
+ * would remove or let back. Read-only. Only that computer can apply it, so there is no Apply here.
+ */
+export function RemoteGroupProjectScopePreview({ project, host }: { project: GroupProject; host: string }) {
+  const remotePreviewScope = useGroupProjectStore((s) => s.remotePreviewScope);
+  const saved: GroupProjectScope = project.scope ?? { level: 'app', reach: 'local' };
+  const [draft, setDraft] = useState<GroupProjectScope>(saved);
+  const [preview, setPreview] = useState<{ leaving: GroupProjectMemberView[]; returning: GroupProjectMemberView[] } | null>(null);
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const pending = useRef(false);
+  const projectIds = saved.level === 'project' ? [saved.projectId] : [];
+  const labels = new Map(projectIds.map((id) => [id, 'Its current project']));
+  const change = (next: GroupProjectScope) => { setDraft(next); setPreview(null); setError(null); };
+  const review = async () => {
+    if (pending.current) return;
+    pending.current = true; setBusy(true); setError(null);
+    try { setPreview(await remotePreviewScope(host, project.id, draft)); }
+    catch (err) {
+      // telemetry-exempt: shown inline; a preview changes nothing on either computer
+      setError(remoteScopeErrorText(err));
+    } finally { pending.current = false; setBusy(false); }
+  };
+  const names = (members: GroupProjectMemberView[]) => members.map((member) => <li key={member.address}>{member.name}</li>);
+  return (
+    <div role="region" aria-label="Scope preview on the other computer" className="mt-2 flex flex-col items-start gap-2">
+      <GroupProjectScopeFields idPrefix={`remote-scope-${project.id}`} value={draft} onChange={change}
+        options={{ network: { available: true } }} disabled={busy} projectLabels={labels} projectIds={projectIds} />
+      <Button onClick={review} disabled={busy || sameGroupProjectScope(project.scope, draft)}>Preview on the other computer</Button>
+      {preview && (
+        <div role="status" className="flex flex-col items-start gap-1">
+          {preview.leaving.length === 0 ? <p className={settingsHelp}>No members would leave.</p> : (
+            <>
+              <p className={settingsHelp}>{preview.leaving.length === 1 ? 'This member would leave:' : `These ${preview.leaving.length} members would leave:`}</p>
+              <ul aria-label="Members who would leave" className="list-disc pl-5 text-xs text-ctp-text">{names(preview.leaving)}</ul>
+            </>
+          )}
+          {preview.returning.length > 0 && (
+            <>
+              <p className={settingsHelp}>{preview.returning.length === 1 ? 'This agent could join again:' : `These ${preview.returning.length} agents could join again:`}</p>
+              <ul aria-label="Agents who can join again" className="list-disc pl-5 text-xs text-ctp-text">{names(preview.returning)}</ul>
+            </>
+          )}
+          <p className={settingsHelp}>Nothing was changed.</p>
+        </div>
+      )}
+      {error && <p role="alert" className={settingsError}>{error}</p>}
+    </div>
   );
 }
 

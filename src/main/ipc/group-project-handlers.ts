@@ -27,6 +27,7 @@ import { randomBytes } from 'crypto';
 import * as annexClient from '../services/annex-client';
 import { isHostOperationCommit, isOperationId } from '../../shared/remote-host-operation';
 import { isGroupBoardChange, isGroupBoardTarget } from '../../shared/remote-group-board';
+import { isGroupScopeTarget, isGroupScopeValue } from '../../shared/remote-group-scope';
 
 /**
  * #3999: the human main-frame window that read a remote board. Retired when it navigates or closes,
@@ -368,6 +369,24 @@ export function registerGroupProjectHandlers(): void {
       } else throw new Error('group_board_invalid');
     }
     window.current(); return result;
+  });
+
+  // #3999: read-only. Only a human main window, over the original transport; the host changes nothing.
+  ipcMain.handle(IPC.GROUP_PROJECT.REMOTE_SCOPE_PREVIEW, async (event, host: unknown, groupProjectId: unknown, scope: unknown) => {
+    // The shared window witness refuses with the board's code; a scope preview says its own.
+    const human = <T>(step: () => T): T => {
+      try { return step(); }
+      catch (error) {
+        if (error instanceof Error && error.message === 'group_board_human_window_required') throw new Error('group_scope_human_window_required');
+        throw error;
+      }
+    };
+    const window = human(() => boardWindow(event));
+    stringArg({ minLength: 1, maxLength: 256 })(host, 'host');
+    const target = { groupProjectId };
+    if (!isGroupScopeTarget(target) || !isGroupScopeValue(scope)) throw new Error('group_scope_invalid');
+    const result = await annexClient.requestGroupScopePreview(host as string, target, scope, window).catch((error: unknown) => human(() => { throw error; }));
+    human(() => window.current()); return result;
   });
 
   ipcMain.handle(IPC.GROUP_PROJECT.GET_MESSAGE, withValidatedArgs(

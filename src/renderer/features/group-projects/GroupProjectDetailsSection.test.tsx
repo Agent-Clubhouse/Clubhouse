@@ -104,3 +104,30 @@ describe('GroupProjectDetailsSection outcomes', () => {
     expect(screen.getByLabelText('Name')).toHaveValue('Nope');
   });
 });
+
+describe('GroupProjectDetailsSection scope on a copy (#3999)', () => {
+  const remote: GroupProject = { ...copy, host: { machine: 'aa:bb' }, network: { ...copy.network!, state: 'online' } };
+  it('previews on the other computer, read-only, with no apply and no local preview or scope change', async () => {
+    const preview = vi.spyOn(api(), 'remoteScopePreview').mockResolvedValue({ version: 1, target: { groupProjectId: GP }, scope: { level: 'app', reach: 'local' },
+      leaving: [{ address: 'a@aa:bb', name: 'Ada' }], returning: [] });
+    const local = vi.spyOn(api(), 'previewScope'), set = vi.spyOn(api(), 'setScope');
+    setup(remote, []);
+    expect(screen.getByRole('button', { name: 'Change scope' })).toBeDisabled();
+    const button = screen.getByRole('button', { name: 'Preview on the other computer' });
+    expect(button).toBeDisabled();
+    fireEvent.click(screen.getByLabelText('This computer'));
+    fireEvent.click(button);
+    expect(await screen.findByText('This member would leave:')).toBeInTheDocument();
+    expect(screen.getByText('Ada')).toBeInTheDocument();
+    expect(preview).toHaveBeenCalledWith('aa:bb', GP, { level: 'app', reach: 'local' });
+    expect(local).not.toHaveBeenCalled(); expect(set).not.toHaveBeenCalled();
+    expect(screen.queryByRole('button', { name: /Apply/ })).toBeNull();
+  });
+  it('an older host says it needs an update and that nothing changed', async () => {
+    vi.spyOn(api(), 'remoteScopePreview').mockRejectedValue(new Error('group_scope_host_unsupported'));
+    setup(remote, []);
+    fireEvent.click(screen.getByLabelText('This computer'));
+    fireEvent.click(screen.getByRole('button', { name: 'Preview on the other computer' }));
+    expect(await screen.findByRole('alert')).toHaveTextContent('The other computer needs a newer Clubhouse to preview this. Nothing was changed.');
+  });
+});

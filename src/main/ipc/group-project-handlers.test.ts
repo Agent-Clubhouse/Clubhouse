@@ -10,6 +10,7 @@ vi.mock('../services/canvas-flush', () => ({ flushOpenCanvases: vi.fn(async () =
 vi.mock('../services/annex-client', () => ({
   requestGroupBoard: vi.fn(async () => ({ revision: 'a'.repeat(64) })), reviewGroupBoard: vi.fn(async () => ({ operation: 'op' })),
   submitGroupBoard: vi.fn(async () => ({ state: 'settled', applied: true })), requestGroupBoardOutcome: vi.fn(async () => ({ state: 'settled', applied: true })),
+  requestGroupScopePreview: vi.fn(async () => ({ version: 1, leaving: [], returning: [] })),
 }));
 vi.mock('electron', () => ({
   ipcMain: { handle: vi.fn() },
@@ -206,6 +207,38 @@ describe('group-project-handlers', () => {
     });
   });
 
+  describe('remote scope preview (#3999)', () => {
+    const humanWindow = () => {
+      const sender = Object.assign(new EventEmitter(), { mainFrame: {}, isDestroyed: () => false });
+      const window = { isDestroyed: () => false };
+      vi.mocked(BrowserWindow.fromWebContents).mockImplementation(contents => contents === sender as unknown ? window as never : null);
+      return sender;
+    };
+    const scope = { level: 'app', reach: 'network' };
+    it('serves only a human main frame and forwards exactly the target and scope, changing nothing locally', async () => {
+      const sender = humanWindow(), handler = getHandler(IPC.GROUP_PROJECT.REMOTE_SCOPE_PREVIEW);
+      await expect(handler({ sender, senderFrame: {} }, 'aa:bb', 'gp_scope', scope)).rejects.toThrow('group_scope_human_window_required');
+      expect(annexClient.requestGroupScopePreview).not.toHaveBeenCalled();
+      await handler({ sender, senderFrame: sender.mainFrame }, 'aa:bb', 'gp_scope', scope);
+      expect(vi.mocked(annexClient.requestGroupScopePreview).mock.calls[0].slice(0, 3)).toEqual(['aa:bb', { groupProjectId: 'gp_scope' }, scope]);
+      for (const fn of [groupProjectHost.previewScope, groupProjectHost.setScope, groupProjectHost.update]) expect(fn).not.toHaveBeenCalled();
+    });
+    it('refuses malformed or extra input before reaching another computer', async () => {
+      const sender = humanWindow(), event = { sender, senderFrame: sender.mainFrame }, handler = getHandler(IPC.GROUP_PROJECT.REMOTE_SCOPE_PREVIEW);
+      for (const [id, raw] of [['../x', scope], ['gp_scope', { ...scope, confirmLeaving: [] }], ['gp_scope', { level: 'project', reach: 'local' }], ['gp_scope', null]] as const) {
+        await expect(handler(event, 'aa:bb', id, raw)).rejects.toThrow('group_scope_invalid');
+      }
+      expect(annexClient.requestGroupScopePreview).not.toHaveBeenCalled();
+    });
+    it('leaves the local preview as it was: the host answer, unchanged', async () => {
+      const answer = { scope: { level: 'app', reach: 'local' }, leaving: [{ address: 'a', name: 'A' }], returning: [] };
+      vi.mocked(groupProjectHost.previewScope).mockResolvedValueOnce(answer as never);
+      const result = await getHandler(IPC.GROUP_PROJECT.PREVIEW_SCOPE)(fakeEvent, 'gp-1', { level: 'app', reach: 'local' });
+      expect(result).toBe(answer); expect(JSON.stringify(result)).toBe(JSON.stringify(answer));
+      expect(annexClient.requestGroupScopePreview).not.toHaveBeenCalled();
+    });
+  });
+
   it('attributes a person own-grant IPC toggle explicitly at the write boundary', async () => {
     await getHandler(IPC.GROUP_PROJECT.SET_OWN_GRANT)(fakeEvent, 'gp-1', 'deliver', 'off');
     expect(groupProjectHost.update).toHaveBeenCalledWith('gp-1', { metadata: { grants: { deliver: 'off', wake: 'allow', actions: 'allow' } } }, { author: { label: 'user' } });
@@ -230,6 +263,7 @@ describe('group-project-handlers', () => {
       IPC.GROUP_PROJECT.GET_RETENTION_CONFIG,
       IPC.GROUP_PROJECT.SAVE_RETENTION_CONFIG,
       IPC.GROUP_PROJECT.REMOTE_BOARD_RETENTION,
+      IPC.GROUP_PROJECT.REMOTE_SCOPE_PREVIEW,
       IPC.GROUP_PROJECT.INJECT_MESSAGE,
     ];
     for (const channel of expectedChannels) {

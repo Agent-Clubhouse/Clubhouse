@@ -1168,6 +1168,7 @@ export const ATTR = {
     'GET /api/v1/agent-instructions/operations/:id',
     'GET /api/v1/group-projects/:id/board-retention',
     'POST /api/v1/group-projects/:id/board-retention/reviews',
+    'GET /api/v1/group-projects/:id/scope-preview',
     'POST /api/v1/group-board/operations',
     'GET /api/v1/group-board/operations/:id',
   ]),

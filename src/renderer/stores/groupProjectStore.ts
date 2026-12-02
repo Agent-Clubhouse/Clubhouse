@@ -40,6 +40,8 @@ interface GroupProjectStoreState {
   dismissRefusals: (id: string) => Promise<void>;
   dismissUnknown: (id: string, operationId: string) => Promise<void>;
   previewScope: (id: string, scope: GroupProjectScope) => Promise<{ leaving: GroupProjectMemberView[]; returning: GroupProjectMemberView[] }>;
+  /** #3999: read-only preview on the paired computer `host` that holds the group project. Nothing changes there. */
+  remotePreviewScope: (host: string, id: string, scope: GroupProjectScope) => Promise<{ leaving: GroupProjectMemberView[]; returning: GroupProjectMemberView[] }>;
   setScope: (id: string, scope: GroupProjectScope, confirmLeaving: string[]) => Promise<GroupProject>;
   remove: (id: string, token: string) => Promise<void>;
   postBulletinMessage: (projectId: string, topic: string, body: string) => Promise<void>;
@@ -132,6 +134,11 @@ export const useGroupProjectStore = create<GroupProjectStoreState>((set) => ({
   previewScope: async (id, scope) => {
     const { leaving, returning } = await window.clubhouse.groupProject.previewScope(id, scope);
     return { leaving, returning: returning ?? [] };
+  },
+
+  remotePreviewScope: async (host, id, scope) => {
+    const { leaving, returning } = await window.clubhouse.groupProject.remoteScopePreview(host, id, scope);
+    return { leaving, returning };
   },
 
   setScope: async (id, scope, confirmLeaving) => {

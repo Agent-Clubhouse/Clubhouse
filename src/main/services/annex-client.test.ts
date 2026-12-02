@@ -5985,6 +5985,46 @@ describe('annex-client', () => {
       });
     });
 
+    describe('read-only group scope preview transport (#3999)', () => {
+      const target = { groupProjectId: 'gp_scope' };
+      const scope = { level: 'project' as const, projectId: 'host-proj', reach: 'network' as const };
+      const preview = { version: 1, target, scope, leaving: [{ address: 'a@host', name: 'Ada', projectId: 'host-proj' }], returning: [] };
+      const win = (nonce = '1'.repeat(32)) => {
+        const controller = new AbortController();
+        const value: annexClient.GroupBoardWindowScope = { nonce, signal: controller.signal, current() { if (controller.signal.aborted) throw new Error('group_board_human_window_required'); } };
+        return { scope: value, retire: () => controller.abort() };
+      };
+      beforeEach(() => { vi.mocked(annexPeers.getPeer).mockReturnValue({ fingerprint: FP, role: 'satellite', kind: 'desktop', tlsCertificateFingerprint: 'pin', pairingId: 'original' } as never); });
+      it('sends one GET with the scope in a strict query and no body, nonce or proof', async () => {
+        const w = win();
+        answers.push({ status: 200, body: preview });
+        expect(await annexClient.requestGroupScopePreview(FP, target, scope, w.scope)).toEqual(preview);
+        expect(requests).toHaveLength(1);
+        const url = new URL(requests[0].url);
+        expect([requests[0].method, url.pathname, url.search]).toEqual(['GET', '/api/v1/group-projects/gp_scope/scope-preview', '?level=project&reach=network&projectId=host-proj']);
+        expect(requests[0].body).toBeUndefined(); expect(JSON.stringify(requests)).not.toContain(w.scope.nonce);
+      });
+      it('an older host that lacks the route is group_scope_host_unsupported, with one GET and nothing else', async () => {
+        answers.push({ status: 404, body: { error: 'not_found' } });
+        await expect(annexClient.requestGroupScopePreview(FP, target, scope, win().scope)).rejects.toThrow('group_scope_host_unsupported');
+        expect(requests.map(request => request.method)).toEqual(['GET']);
+        answers.push({ status: 404, body: { error: 'group_scope_target_unavailable' } });
+        await expect(annexClient.requestGroupScopePreview(FP, target, scope, win().scope)).rejects.toThrow('group_scope_target_unavailable');
+      });
+      it('refuses an answer for another scope or target, and a retired window before any request', async () => {
+        answers.push({ status: 200, body: { ...preview, scope: { level: 'app', reach: 'network' } } });
+        await expect(annexClient.requestGroupScopePreview(FP, target, scope, win().scope)).rejects.toThrow('group_scope_invalid_response');
+        answers.push({ status: 200, body: { ...preview, target: { groupProjectId: 'gp_other' } } });
+        await expect(annexClient.requestGroupScopePreview(FP, target, scope, win().scope)).rejects.toThrow('group_scope_invalid_response');
+        const before = requests.length, w = win(); w.retire();
+        await expect(annexClient.requestGroupScopePreview(FP, target, scope, w.scope)).rejects.toThrow();
+        await expect(annexClient.requestGroupScopePreview(FP, target, { level: 'app', reach: 'local', projectId: 'x' } as never, win().scope)).rejects.toThrow('group_scope_invalid');
+        // 400 multi-byte characters pass the field check but encode past the host's 512-character query cap.
+        await expect(annexClient.requestGroupScopePreview(FP, target, { level: 'project', reach: 'local', projectId: 'é'.repeat(400) }, win().scope)).rejects.toThrow('group_scope_invalid');
+        expect(requests).toHaveLength(before);
+      });
+    });
+
     describe('reviewed checkpoint transport (#4094)', () => {
       const target = { projectId: 'project', agentId: 'agent' };
       const view = { version: 1, target, revision: 'a'.repeat(64), turn: { sessionId: 'session', turnId: 'turn', shared: false, undoable: true }, canRevert: true, canUndo: true };

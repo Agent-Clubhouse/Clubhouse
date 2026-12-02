@@ -111,6 +111,9 @@ import type { TerminalDropAdmission, TerminalDropManifest } from '../../shared/t
 import { RemoteFileWatchClient } from './remote-file-watch-client';
 import { GROUP_BOARD_ERROR_PREFIX, GROUP_BOARD_LIMITS, isGroupBoardAdmission, isGroupBoardChange, isGroupBoardReceipt, isGroupBoardTarget, isGroupBoardView, sameGroupBoardTarget,
   type GroupBoardAdmission, type GroupBoardReceipt, type GroupBoardTarget, type LocalGroupBoardChange, type LocalGroupBoardView } from '../../shared/remote-group-board';
+import { GROUP_SCOPE_ERROR_PREFIX, GROUP_SCOPE_LIMITS, encodeGroupScopeQuery, isGroupScopePreview, isGroupScopeTarget, isGroupScopeValue,
+  type GroupScopePreview, type GroupScopeTarget } from '../../shared/remote-group-scope';
+import type { GroupProjectScope } from '../../shared/group-project-types';
 import { AGENT_INSTRUCTIONS_ERROR_PREFIX, AGENT_INSTRUCTIONS_LIMITS, isAgentInstructionsView, isAgentInstructionsChange, isAgentInstructionsTarget,
   isAgentInstructionsAdmission, isAgentInstructionsReceipt, sameAgentInstructionsTarget,
   type AgentInstructionsTarget, type LocalAgentInstructionsChange, type LocalAgentInstructionsView } from '../../shared/remote-agent-instructions';
@@ -2964,6 +2967,30 @@ export async function requestGroupBoardOutcome(host: string, target: GroupBoardT
   if (!lease.used || lease.statusExpires <= performance.now()) throw new Error('group_board_transport_retired');
   const result = await groupBoardHostRequest(host, `group-board/operations/${encodeURIComponent(operation)}`, window, undefined, false);
   if (!satelliteRequestCurrent(lease.transport) || !isGroupBoardReceipt(result, target, operation)) throw new Error('group_board_invalid_response');
+  return result;
+}
+
+/**
+ * Read-only scope preview of a group project on the paired computer that holds it (#3999). A GET from the
+ * original human window over the original transport; the host runs its own preview and changes nothing.
+ */
+export async function requestGroupScopePreview(host: string, target: GroupScopeTarget, scope: GroupProjectScope, window: GroupBoardWindowScope): Promise<GroupScopePreview> {
+  if (!isGroupScopeTarget(target) || !isGroupScopeValue(scope)) throw new Error('group_scope_invalid');
+  // The host refuses a longer query; say so here without sending it.
+  const query = encodeGroupScopeQuery(scope);
+  if (query.length > GROUP_SCOPE_LIMITS.queryChars) throw new Error('group_scope_invalid');
+  const lease = groupBoardTransport(host); window.current();
+  let result: unknown;
+  try {
+    result = await hostOperationRequest(host, GROUP_SCOPE_ERROR_PREFIX,
+      `group-projects/${encodeURIComponent(target.groupProjectId)}/scope-preview?${query}`, GROUP_SCOPE_LIMITS.responseBytes, undefined, window);
+  } catch (error) {
+    // A host that predates this route answers 404: a read changed nothing there, so say it needs an update.
+    if (error instanceof Error && error.message === `${GROUP_SCOPE_ERROR_PREFIX}_not_supported_or_outcome_unknown`) throw new Error('group_scope_host_unsupported');
+    throw error;
+  }
+  if (!satelliteRequestCurrent(lease) || !groupBoardWindowCurrent(window)) throw new Error('group_scope_transport_retired');
+  if (!isGroupScopePreview(result, target, scope)) throw new Error('group_scope_invalid_response');
   return result;
 }
 
