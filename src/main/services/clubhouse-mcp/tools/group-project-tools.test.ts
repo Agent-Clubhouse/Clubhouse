@@ -270,21 +270,49 @@ describe('GroupProjectTools', () => {
     });
 
     describe('opt-in remote lifecycle caller dispatch', () => {
-      const register = () => {
+      const register = (suffix: 'sleep_agent' | 'wake_agent' | 'compact_agent' = 'sleep_agent') => {
+        const action = suffix === 'sleep_agent' ? 'agent.sleep' : suffix === 'wake_agent' ? 'agent.wake' : 'agent.reset';
         resetToolRegistry();
         const handler = vi.fn();
-        registerToolTemplate('group-project', 'sleep_agent', { description: 'Sleep', inputSchema: { type: 'object', properties: { target_agent_id: { type: 'string' }, force: { type: 'boolean' } }, required: ['target_agent_id'] } }, handler,
-          { grant: [{ actions: ['group_project.lead'], target: 'bound' }, declaration] });
+        registerToolTemplate('group-project', suffix, { description: 'Sleep', inputSchema: { type: 'object', properties: { target_agent_id: { type: 'string' }, force: { type: 'boolean' }, resume: { type: 'boolean' }, group_call_id: { type: 'string' }, approval_request_ids: { type: 'array', items: { type: 'string' } } }, required: ['target_agent_id'] } }, handler,
+          { grant: [{ actions: ['group_project.lead'], target: 'bound' }, { ...declaration, actions: [action] }] });
         groupProjectRegistry._setForTesting({ ...group, scope: { level: 'app', reach: 'network' }, host: { machine: SELF } });
         const binding = { agentId: 'agent-1', targetId: group.id, targetKind: 'group-project' as const, label: 'Members' };
         bindingManager.bind('agent-1', binding);
         groupForwardFx.forward.mockReset(); groupForwardFx.followUp.mockReset(); groupForwardFx.followUp.mockReturnValue(undefined);
         grantFx.changes.set('agent-1', { changes: [
           { action: 'group_project.lead', target: { kind: 'group_project', id: group.id }, mode: 'allow' },
-          { action: 'agent.sleep', target: { kind: 'group_members' }, mode: 'allow' },
+          { action, target: { kind: 'group_members' }, mode: 'allow' },
         ] });
-        return { binding, handler, tool: groupToolName(binding, 'sleep_agent') };
+        return { binding, handler, tool: groupToolName(binding, suffix) };
       };
+      it.each([
+        ['sleep_agent', { force: true }, { force: true }],
+        ['wake_agent', { resume: true }, { resume: true }],
+        ['compact_agent', {}, {}],
+      ] as const)('pins %s wire args and original explicit follow-up identity without a local handler', async (suffix, input, expected) => {
+        const { tool, handler } = register(suffix);
+        groupForwardFx.forward.mockImplementation(async (_caller, target, _intent, action, args, options) => {
+          expect(target).toBe(`member@${OTHER}`); expect(action).toBe(suffix); expect(args).toEqual(expected);
+          expect(options).toMatchObject({ callId: 'original-call', requestIds: ['opaque'], dispose: expect.any(Function) });
+          expect(options.current()).toBe(true); expect(await options.authorize()).toBe(true);
+          return { content: [{ type: 'text', text: 'submitted' }] };
+        });
+        expect((await callTool('agent-1', tool, { target_agent_id: `member@${OTHER}`, ...input, group_call_id: 'original-call', approval_request_ids: ['opaque'] })).isError).not.toBe(true);
+        expect(groupForwardFx.forward).toHaveBeenCalledOnce(); expect(handler).not.toHaveBeenCalled();
+      });
+
+      it.each(['lead', 'reset', 'disabled'] as const)('compact refuses missing %s admission before transport', async missing => {
+        const { tool, handler } = register('compact_agent');
+        if (missing === 'disabled') bindingManager.setDisabledTools('agent-1', group.id, ['compact_agent']);
+        else grantFx.changes.set('agent-1', { changes: [
+          { action: 'group_project.lead', target: { kind: 'group_project', id: group.id }, mode: missing === 'lead' ? 'off' : 'allow' },
+          { action: 'agent.reset', target: { kind: 'group_members' }, mode: missing === 'reset' ? 'off' : 'allow' },
+        ] });
+        expect((await callTool('agent-1', tool, { target_agent_id: `member@${OTHER}` })).isError).toBe(true);
+        expect(groupForwardFx.forward).not.toHaveBeenCalled(); expect(handler).not.toHaveBeenCalled();
+      });
+
       it('passes the exact selected host/member/group and fresh independent grant checks to the distinct forwarder', async () => {
         const { tool, handler } = register();
         groupForwardFx.forward.mockImplementation(async (caller, target, intent, action, args, options) => {
@@ -308,8 +336,8 @@ describe('GroupProjectTools', () => {
         expect((await callTool('agent-1', tool, { target_agent_id: `member@${OTHER}` })).isError).toBe(true);
         expect(groupForwardFx.forward).not.toHaveBeenCalled(); expect(handler).not.toHaveBeenCalled();
       });
-      it('refuses a stale or wrong-owner follow-up before member discovery, Ask or dispatch', async () => {
-        const { tool, handler } = register();
+      it.each(['sleep_agent', 'compact_agent'] as const)('%s refuses a stale or wrong-owner follow-up before member discovery, Ask or dispatch', async suffix => {
+        const { tool, handler } = register(suffix);
         const queue = await import('../../grant-requests'); queue._resetGrantRequestsForTesting();
         groupForwardFx.followUp.mockReturnValue({ refuse: true, code: 'group_follow_up_unavailable', message: 'Unavailable.' });
         vi.mocked(groupProjectHost.resolveMembers).mockClear();
@@ -356,14 +384,14 @@ describe('GroupProjectTools', () => {
     expect(lead).toEqual(['clear_agent', 'clear_topic', 'compact_agent', 'delete_messages', 'sleep_agent', 'wake_agent']);
   });
 
-  it('activates only the proven sleep/wake remote member declarations, retaining concrete action and lead requirements', () => {
+  it('activates only proven sleep/wake/compact remote member declarations, retaining concrete action and lead requirements', () => {
     const tools = listToolGrants().filter(tool => tool.kind === 'group-project');
-    for (const name of ['sleep_agent', 'wake_agent']) {
+    for (const name of ['sleep_agent', 'wake_agent', 'compact_agent']) {
       const grant = JSON.stringify(tools.find(tool => tool.name === name)?.grant);
       expect(grant).toContain('group_project.lead'); expect(grant).toContain('allowRemote'); expect(grant).toContain('group_members');
-      expect(grant).toContain(name === 'sleep_agent' ? 'agent.sleep' : 'agent.wake');
+      expect(grant).toContain(name === 'sleep_agent' ? 'agent.sleep' : name === 'wake_agent' ? 'agent.wake' : 'agent.reset');
     }
-    expect(tools.filter(tool => JSON.stringify(tool.grant).includes('"allowRemote":true')).map(tool => tool.name).sort()).toEqual(['sleep_agent', 'wake_agent']);
+    expect(tools.filter(tool => JSON.stringify(tool.grant).includes('"allowRemote":true')).map(tool => tool.name).sort()).toEqual(['compact_agent', 'sleep_agent', 'wake_agent']);
   });
 
   it('exposes all 14 tools to an admin member', () => {
@@ -927,7 +955,7 @@ describe('GroupProjectTools', () => {
     expect(suffixes).not.toContain('stop_polling');
   });
 
-  it.each(['wake_agent', 'sleep_agent'] as const)('%s refuses the remote follow-up fields for a member on this computer', async suffix => {
+  it.each(['wake_agent', 'sleep_agent', 'compact_agent'] as const)('%s refuses the remote follow-up fields for a member on this computer', async suffix => {
     const project = await groupProjectRegistry.create('LocalFollowUp');
     grantLead('agent-1', project.id);
     agentRegistry.register('agent-2', { projectPath: '/test/proj', orchestrator: 'claude-code', runtime: 'pty' });

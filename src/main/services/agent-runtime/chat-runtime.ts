@@ -1295,8 +1295,14 @@ export class ChatAgentRuntime implements AgentRuntime {
     }
   }
 
-  async compact(): Promise<void> {
-    return runAgentWork(this.agentId, () => this.requireSession().compact());
+  async compact(assertAuthorized?: () => void): Promise<void> {
+    if (!assertAuthorized) return runAgentWork(this.agentId, () => this.requireSession().compact());
+    const session = this.requireSession();
+    return runAgentWork(this.agentId, () => {
+      assertAuthorized?.();
+      if (assertAuthorized && this.session !== session) throw new Error('The original chat session changed.');
+      return session.compact();
+    });
   }
 
   getPendingPermissionOptions(requestId: string): readonly PermissionOption[] | undefined {

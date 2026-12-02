@@ -5,6 +5,7 @@ import { federationTurnOpen, withFederationInput } from './dispatcher-federation
 import { countFederatedDuplicate, federatedRequests, receiveFederatedNewsCause, receiveFederatedRequest } from './dispatcher-federation-runtime';
 import { captureControllerPublication, isNetworkComputer, remoteMachineOf, validDispatcherReadArgs, type AgentCallRefusal, type AgentToolRunResult, type AuthorizedProjectCatalog, type DispatcherAgentCallReceiver, type DispatcherReadRequest } from './annex-agent-calls';
 import { remoteFederationController } from './dispatcher-federation';
+import * as annexPeers from './annex-peers';
 import { FEDERATION_DISPATCHER_RUN_TOOLS, FEDERATION_MANAGEMENT_TOOLS, FEDERATION_READ_TOOLS, federationDirection, federationMessageDirection } from './dispatcher-federation-policy';
 import { callerGrants } from './clubhouse-mcp/grant-check';
 import { getAgentGrantRevision } from './agent-grants-store';
@@ -14,6 +15,13 @@ import { bindingManager } from './clubhouse-mcp/binding-manager';
 import { observeAskOutcomes } from './clubhouse-mcp/ask-outcome-observer';
 import { runOwnDispatcherControl, type OwnControlTool } from './federation-own-control';
 import { agentRegistry } from './agent-registry';
+import { runForRemoteOrigin } from './clubhouse-mcp/ask-origin';
+
+/** The calling controller as Needs you names it: its Dispatcher on its computer (#4138). */
+function originOf(callerId: string, machine: string): { name: string; machineName: string } {
+  const name = remoteFederationController(machine)?.displayName || 'Dispatcher';
+  return { name: `${name} (${callerId})`, machineName: annexPeers.listPeers().find((p) => p.fingerprint.toLowerCase() === machine.toLowerCase())?.alias || machine };
+}
 import { isForwardedNewsCall, receiveFollowerNews } from './dispatcher-follower-news';
 
 export const federationReceiver: DispatcherAgentCallReceiver = {
@@ -89,8 +97,10 @@ export async function readForController(request: DispatcherReadRequest, assertAu
     if (!admitted() || getAgentGrantRevision(dispatcherId) !== revision || JSON.stringify(callerGrants(dispatcherId)) !== policy) throw new Error('dispatcher_read_retired');
   };
   current();
-  const result = await callTool(dispatcherId, request.tool, structuredClone(request.args));
+  const result = await runForRemoteOrigin(originOf(request.callerId, request.machine), () => callTool(dispatcherId, request.tool, structuredClone(request.args)));
   current();
+  // A sleeping or stopped Dispatcher is not a permission answer (#4138): say so.
+  if (refusalReasonOf(result) === 'caller_unknown') return { status: 503, error: 'dispatcher_unavailable', message: 'That computer\'s Dispatcher is not running. Nothing was read.' };
   return { result, assertCurrent: current };
 }
 
@@ -105,11 +115,13 @@ async function runManagement(targetId: string, tool: string, args: Record<string
     content: [{ type: 'text', text: 'That is not available on this computer\'s Dispatcher.' }], isError: true, annexDelivery: { state: 'refused', reason: 'not_dispatcher' },
   };
   const { machine: _machine, idempotency_key: _key, ...local } = args;
+  const origin = originOf(caller.agentId, caller.machineId);
   const own = OWN_CONTROLS[tool];
-  if (own) return runOwnControl(targetId, own, local, caller);
-  const { value: result, outcomes } = await observeAskOutcomes(() => callTool(targetId, tool, local));
+  if (own) return runForRemoteOrigin(origin, () => runOwnControl(targetId, own, local, caller));
+  const { value: result, outcomes } = await observeAskOutcomes(() => runForRemoteOrigin(origin, () => callTool(targetId, tool, local)));
   // Refused by the registry before any handler ran: nothing changed, so say refused, not unknown.
   const refused = refusalReasonOf(result);
+  if (refused === 'caller_unknown') return { content: [{ type: 'text', text: 'That computer\'s Dispatcher is not running. Nothing ran.' }], isError: true, annexDelivery: { state: 'refused', reason: 'dispatcher_unavailable' } };
   if (refused) return { ...result, annexDelivery: { state: 'refused', reason: refused } };
   return stoppedAtAsk(tool, result, outcomes) ? { ...result, annexDelivery: { state: 'refused', reason: 'ask_first' } } : result;
 }

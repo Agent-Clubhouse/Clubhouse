@@ -122,6 +122,7 @@ import { CLIPBOARD_IMAGE_MAX_BASE64 } from '../../shared/annex-binary-limits';
 import { CONTROL_FRAME_MAX_BYTES, CONTROL_REQUEST_HEADERS, decodeControlBody, type ControlHttpRequest } from '../../shared/annex-control-protocol';
 import * as membership from './annex-network-membership';
 import * as agentCalls from './annex-agent-calls';
+import { notePairingRenewed } from './annex-pairing-renewal';
 import { receiveCapacityProbe } from './handoff-capacity-host';
 import { receiveNetworkHandoff, receiveHandoffTransfer } from './handoff-host';
 import { cachedRepoKeys } from './project-repo-keys';
@@ -3304,6 +3305,7 @@ async function handleTlsPair(req: http.IncomingMessage, res: http.ServerResponse
     networkChannel.closeFor(fingerprint);
   }
   humanPairings.renew(fingerprint);
+  notePairingRenewed(fingerprint);
   if (sessionOnly) { mobileSessionPeers.set(fingerprint, pairedPeer); devicesChanged(); }
   else {
     mobileSessionPeers.delete(fingerprint);

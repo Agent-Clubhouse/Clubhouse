@@ -63,6 +63,8 @@ import { setDispatcherAgent, setDispatcherIdLookup, _resetDispatcherGateForTesti
 import { agentRegistry } from '../agent-registry';
 import * as connectionGrants from '../connection-grants-store';
 import * as askFirstModule from './ask-first';
+import { runForRemoteOrigin } from './ask-origin';
+import { listGrantRequests, _resetGrantRequestsForTesting } from '../grant-requests';
 import { groupProjectRegistry } from '../group-project-registry';
 import type { McpBinding } from './types';
 
@@ -1469,6 +1471,52 @@ describe('ToolRegistry', () => {
       agentRegistry.register('agent-1', { runtime: 'pty', projectPath: '/test', orchestrator: 'claude-code' });
       const result = await callTool('agent-1', 'list_agents', { machine: 'Nowhere' });
       expect(result.isError).toBe(true); expect(local).not.toHaveBeenCalled(); expect(forwarded.reads).toEqual([]);
+    });
+  });
+
+  describe('Needs you origin (#4138)', () => {
+    afterEach(() => { agentRegistry.untrack('agent-1'); _resetGrantRequestsForTesting(); });
+    it('labels a request asked while running for another computer, and only that one', async () => {
+      _resetGrantRequestsForTesting();
+      agentRegistry.register('agent-1', { runtime: 'pty', projectPath: '/test', orchestrator: 'claude-code' });
+      const asks = [{ action: 'agent.read' as const, where: 'the app' }];
+      await runForRemoteOrigin({ name: 'Dispatcher (theirs)', machineName: 'Studio' }, () => askFirstModule.askFirst('agent-1', 'remote_tool', { a: 1 }, asks));
+      await askFirstModule.askFirst('agent-1', 'local_tool', { a: 1 }, asks);
+      const byTool = Object.fromEntries(listGrantRequests().map((r) => [r.toolName, r.detail ?? '']));
+      expect(byTool.remote_tool).toMatch(/^Asked from another computer: Dispatcher \(theirs\) on Studio\./);
+      expect(byTool.local_tool).not.toMatch(/another computer/);
+    });
+  });
+
+  describe('list_projects and listing across computers (#4011, #4138)', () => {
+    const machine = Array(16).fill('cd').join(':');
+    afterEach(() => { agentRegistry.untrack('agent-1'); });
+    const register = (local = vi.fn().mockResolvedValue({ content: [{ type: 'text', text: 'LOCAL' }] })) => {
+      registerGlobalTool('list_projects', { description: 'p', inputSchema: { type: 'object', properties: { machine: { type: 'string' }, operationId: { type: 'string' }, requestId: { type: 'string' } } } }, local);
+      agentRegistry.register('agent-1', { runtime: 'pty', projectPath: '/test', orchestrator: 'claude-code' });
+      presence.remotes = [{ machineId: machine, machineName: 'Studio', address: `their-dispatcher@${machine}`, label: 'Dispatcher on Studio', state: 'on' }];
+      return local;
+    };
+    it('routes the Dispatcher\'s list_projects with machine to that computer\'s Dispatcher', async () => {
+      register(); setDispatcherAgent('agent-1', true);
+      await callTool('agent-1', 'list_projects', { machine: 'Studio' });
+      expect(forwarded.reads[0].slice(0, 3)).toEqual(['agent-1', `their-dispatcher@${machine}`, 'list_projects']);
+    });
+    it('keeps the catalog read for other callers and for an existing follow-up', async () => {
+      const local = register();
+      await callTool('agent-1', 'list_projects', { machine: 'Studio' });
+      setDispatcherAgent('agent-1', true);
+      await callTool('agent-1', 'list_projects', { machine: 'Studio', operationId: 'o', requestId: 'r' });
+      expect(local).toHaveBeenCalledTimes(2); expect(forwarded.reads).toEqual([]);
+    });
+    it('offers machine on the read tools only to the Dispatcher, but keeps it on list_projects', () => {
+      registerGlobalTool('list_handoffs', { description: 'h', inputSchema: { type: 'object', properties: { state: { type: 'string' }, machine: { type: 'string' } } } }, vi.fn());
+      register();
+      const props = (id: string, name: string) => Object.keys(getScopedToolList(id).find((t) => t.name === name)!.inputSchema.properties as object);
+      expect(props('agent-2', 'list_handoffs')).toEqual(['state']);
+      expect(props('agent-2', 'list_projects')).toContain('machine');
+      setDispatcherAgent('agent-3', true);
+      expect(props('agent-3', 'list_handoffs')).toEqual(['state', 'machine']);
     });
   });
 

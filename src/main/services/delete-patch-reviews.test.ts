@@ -164,3 +164,29 @@ it.each(['pairing', 'epoch', 'expiry', 'replacement-ref'] as const)('rechecks %s
   }
   expect(effects).toBe(1); expect(complete).toHaveBeenCalledOnce(); expect(retain).toHaveBeenCalledOnce();
 });
+
+it('checks review expiry at the actual first-effect admission after a delayed completion entry', async () => {
+  const preview = await model.prepare(caller(), selection, 'before-stop');
+  complete.mockImplementationOnce(async (_selection, _retained, original) => {
+    elapsed = 5 * 60_000; original.admitFirstEffect(); effects++; return { state: 'completed' };
+  });
+  await expect(model.submit(caller(), 'before-stop', submit(preview))).rejects.toThrow('delete_patch_review_expired'); expect(effects).toBe(0);
+});
+it('review expiry after admitted first stop does not retire cleanup, but the independent transaction bound stays fixed', async () => {
+  const preview = await model.prepare(caller(), selection, 'after-stop'); elapsed = 299_000;
+  complete.mockImplementationOnce(async (_selection, _retained, original) => {
+    original.admitFirstEffect(); effects++; elapsed = 301_000; original.current(); original.admitFirstEffect();
+    elapsed = 598_999; original.checkReviewAdmission(); elapsed = 599_000; original.current();
+    expect(() => original.checkReviewAdmission()).toThrow('delete_patch_transaction_expired');
+    expect(() => original.admitFirstEffect()).toThrow('delete_patch_transaction_expired');
+    return { state: 'partial' };
+  });
+  expect((await model.submit(caller(), 'after-stop', submit(preview))).state).toBe('partial'); expect(effects).toBe(1);
+});
+it('first-stop admission never detaches original authority after review expiry', async () => {
+  const preview = await model.prepare(caller(), selection, 'retired-owner'); elapsed = 299_000;
+  complete.mockImplementationOnce(async (_selection, _retained, original) => {
+    original.admitFirstEffect(); effects++; elapsed = 301_000; allowed = false; original.current(); return { state: 'completed' };
+  });
+  await expect(model.submit(caller(), 'retired-owner', submit(preview))).rejects.toThrow('original_authority_retired'); expect(effects).toBe(1);
+});

@@ -116,7 +116,9 @@ import { helperTemplateModel, managedHelperSetup } from '../../managed-agents/he
 import { capToHolder, checkToolGrant } from '../grant-check';
 import { mcpCallAccess } from '../mcp-call-gate';
 import { getAgentGrantRevision } from '../../agent-grants-store';
-import { forwardProjectRead, canContinueProjectRead } from '../../annex-agent-calls';
+import { forwardProjectRead, canContinueProjectRead, currentRemoteCaller } from '../../annex-agent-calls';
+import { cachedComputers } from './remote-snapshots';
+import { isDispatcherAgent, isDispatcherChatAgent } from '../dispatcher-gate';
 import { applyTemplateGrants } from '../../agent-grants-service';
 
 // ── Results ──────────────────────────────────────────────────────────────
@@ -1430,7 +1432,21 @@ async function listProjects(agentId: string, args: Record<string, unknown>): Pro
   if (args.operationId !== undefined || args.requestId !== undefined) throw new HelperToolError('A remote read follow-up requires its original computer.');
   const caller = await resolveCaller(agentId);
   const [projects, homeGit] = await Promise.all([projectStore.list(), findGitCommonDir(caller.projectPath)]);
-  return jsonResult({ projects: await Promise.all(projects.map((p) => describeProject(p, caller.projectPath, homeGit))) });
+  const local = await Promise.all(projects.map((p) => describeProject(p, caller.projectPath, homeGit)));
+  // The Dispatcher also sees each other computer's projects, from its last snapshot and labelled with its age
+  // (#4011, #3961). Not for a read run for another computer: that returns only this computer's own.
+  const computers = isDispatcherAgent(agentId) || isDispatcherChatAgent(agentId) ? cachedComputers() : [];
+  if (!computers.length || currentRemoteCaller()) return jsonResult({ projects: local });
+  return jsonResult({
+    projects: local,
+    other_computers: computers.map(({ machine, freshness, data }) => ({
+      machine, ...freshness,
+      projects: data ? (data.projects as unknown[]).flatMap((value) => {
+        const p = value as { id?: unknown; name?: unknown; displayName?: unknown; path?: unknown } | null;
+        return p && typeof p.id === 'string' ? [{ id: p.id, name: typeof p.displayName === 'string' && p.displayName ? p.displayName : typeof p.name === 'string' ? p.name : p.id, ...(typeof p.path === 'string' && { path: p.path }) }] : [];
+      }) : null,
+    })),
+  });
 }
 
 // ── Registration ─────────────────────────────────────────────────────────

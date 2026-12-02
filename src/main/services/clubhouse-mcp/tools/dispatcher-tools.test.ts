@@ -8,7 +8,8 @@ import type { ChatEvent } from '../../../../shared/chat';
 
 const satellites = vi.hoisted(() => [] as Array<Record<string, unknown>>);
 vi.mock('../../annex-client', () => ({ getSatellites: () => satellites }));
-vi.mock('../../annex-agent-calls', () => ({ isNetworkComputer: (id: string) => id === 'member' }));
+const remoteRead = vi.hoisted(() => ({ caller: undefined as undefined | { agentId: string; machineId: string } }));
+vi.mock('../../annex-agent-calls', () => ({ isNetworkComputer: (id: string) => id === 'member', currentRemoteCaller: () => remoteRead.caller }));
 
 // ── Mocks: no CLI, git or disk is touched ──────────────────────────────────
 
@@ -283,6 +284,16 @@ describe('list_agents', () => {
       expect(body.agents.find((row) => row.id === 'old@member')!.snapshot).toEqual({ source: 'connected', as_of: null, age_seconds: null });
       expect(body.remote_sources).toHaveLength(2);
     } finally { satellites.length = 0; }
+  });
+  it('returns only this computer\'s own agents when read for another computer\'s Dispatcher (#4138)', async () => {
+    await runDispatcher();
+    satellites.push({ fingerprint: 'member', alias: 'Mini', snapshot: { agents: { project: [{ id: 'remote', name: 'Remote' }] } } });
+    remoteRead.caller = { agentId: 'their-dispatcher', machineId: 'member' };
+    try {
+      const body = parse(await callTool('dispatcher', 'list_agents', {}));
+      expect((body.agents as Array<{ id: string }>).map((row) => row.id)).not.toContain('remote@member');
+      expect(body).not.toHaveProperty('remote_sources');
+    } finally { satellites.length = 0; remoteRead.caller = undefined; }
   });
   it('omits remote_sources when no other computer contributes rows', async () => {
     await runDispatcher();

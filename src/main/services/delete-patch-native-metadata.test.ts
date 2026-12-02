@@ -80,6 +80,25 @@ nativeIt('uses original host-built transitions across owned helpers, then remove
   expect(loaded(projects[2])).toEqual(originals[2]); expect(m.native).not.toHaveBeenCalled();
   metadata.dispose(); expect(metadata.publications(root)).toEqual([{ scope: 0, publication: 'renamed', disk: 'observed', cache: 'accepted', stage: 'removed' }]);
 });
+nativeIt.each(['settled', 'error'] as const)('holds every affected writer through one admitted target and releases fixed expiry on %s', async mode => {
+  const { targets, metadata } = await prepare(), target = targets.find(target => target.target.agentId === 'local')!;
+  const release = metadata.holdTarget(target);
+  let failed = false;
+  try {
+    await vi.advanceTimersByTimeAsync(5 * 60_000); metadata.current();
+    if (mode === 'settled') {
+      await commitDispose(metadata, target); metadata.current(); // Includes the other affected project's original writer.
+      expect(metadata.publications(target)).toEqual([{ scope: 0, publication: 'renamed', disk: 'observed', cache: 'accepted', stage: 'removed' }]);
+    } else throw new Error('inert_target_failed');
+  } catch (error) { expect(mode).toBe('error'); expect((error as Error).message).toBe('inert_target_failed'); failed = true; }
+  finally { release(); release(); }
+  expect(failed).toBe(mode === 'error');
+  expect(() => metadata.current()).toThrow();
+  expect(JSON.parse(await fs.readFile(primary(projects[1]), 'utf8'))).toEqual(originals[1]);
+  await updateDurableConfig(projects[1], 'foreign', { helperTemplateId: 'ordinary-after-release' }); await flushAgentConfig(projects[1]);
+  expect(loaded(projects[1]).find(row => row.id === 'foreign')?.helperTemplateId).toBe('ordinary-after-release');
+  expect(JSON.parse(await fs.readFile(primary(projects[1]), 'utf8')).find((row: DurableAgentConfig) => row.id === 'foreign')?.helperTemplateId).toBe('ordinary-after-release');
+});
 nativeIt('retains original unknown/config fields while releasing the reviewed local and foreign direct helpers', async () => {
   const { targets, metadata } = await prepare('keep'), root = targets[0], receipt = report(root);
   for (const scope of root.membership) {

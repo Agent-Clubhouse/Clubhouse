@@ -659,6 +659,34 @@ describe('SleepingAgent', () => {
         expect(window.clubhouse.annexClient.agentWake).toHaveBeenCalledWith('sat-1', 'agent-9', { resume: true, mission: 'Go' });
       });
 
+      it.each(['new text', 'edit away and back'])('retains a newer unsent draft after remote wake succeeds: %s', async (edit) => {
+        let resolve!: () => void;
+        window.clubhouse.annexClient.agentWake = vi.fn(() => new Promise<void>((done) => { resolve = done; }));
+        renderComponent({ id: remoteId, projectId: 'remote||sat-1||proj-1' });
+        const input = screen.getByTestId('wake-task-input');
+        fireEvent.change(input, { target: { value: 'Original task' } });
+        fireEvent.click(screen.getByTestId('wake-button'));
+        fireEvent.change(input, { target: { value: 'New unsent task' } });
+        if (edit === 'edit away and back') fireEvent.change(input, { target: { value: 'Original task' } });
+        await act(async () => resolve());
+        expect(input).toHaveValue(edit === 'new text' ? 'New unsent task' : 'Original task');
+        expect(window.clubhouse.annexClient.agentWake).toHaveBeenCalledExactlyOnceWith('sat-1', 'agent-9', { resume: false, mission: 'Original task' });
+      });
+
+      it('retains a newer unsent draft after remote wake refuses', async () => {
+        let reject!: (error: Error) => void;
+        window.clubhouse.annexClient.agentWake = vi.fn(() => new Promise<void>((_done, fail) => { reject = fail; }));
+        renderComponent({ id: remoteId, projectId: 'remote||sat-1||proj-1' });
+        const input = screen.getByTestId('wake-task-input');
+        fireEvent.change(input, { target: { value: 'Original task' } });
+        fireEvent.click(screen.getByTestId('wake-button'));
+        fireEvent.change(input, { target: { value: 'New unsent task' } });
+        await act(async () => reject(new Error('Host refused')));
+        expect(input).toHaveValue('New unsent task');
+        expect(screen.getByTestId('wake-error')).toHaveTextContent('Host refused');
+        expect(window.clubhouse.annexClient.agentWake).toHaveBeenCalledTimes(1);
+      });
+
       it('starts fresh on a satellite that has no session, or does not say (#2028)', async () => {
         window.clubhouse.annexClient.agentWake = vi.fn().mockResolvedValue(undefined);
         renderComponent({ id: remoteId, projectId: 'remote||sat-1||proj-1', hasSession: false });

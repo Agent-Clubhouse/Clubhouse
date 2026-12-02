@@ -1,0 +1,35 @@
+
+/private/tmp/mini3997-group-compact/src/main/services/agent-runtime/chat-runtime.test.ts
+  2439:9  warning  'runtimeRef' is never reassigned. Use 'const' instead  prefer-const
+
+/private/tmp/mini3997-group-compact/src/main/services/agent-runtime/chat-runtime.ts
+   417:7   warning  This catch swallows the error. Report it (tel.exception / tel.event, or a ui.action_failed event), rethrow it, or add `// telemetry-exempt: <reason>`  clubhouse-telemetry/catch-must-report
+  1489:9   warning  This catch swallows the error. Report it (tel.exception / tel.event, or a ui.action_failed event), rethrow it, or add `// telemetry-exempt: <reason>`  clubhouse-telemetry/catch-must-report
+  1500:9   warning  This catch swallows the error. Report it (tel.exception / tel.event, or a ui.action_failed event), rethrow it, or add `// telemetry-exempt: <reason>`  clubhouse-telemetry/catch-must-report
+  1503:34  warning  This catch swallows the error. Report it (tel.exception / tel.event, or a ui.action_failed event), rethrow it, or add `// telemetry-exempt: <reason>`  clubhouse-telemetry/catch-must-report
+  1612:9   warning  This catch swallows the error. Report it (tel.exception / tel.event, or a ui.action_failed event), rethrow it, or add `// telemetry-exempt: <reason>`  clubhouse-telemetry/catch-must-report
+
+/private/tmp/mini3997-group-compact/src/main/services/annex-group-agent-calls.test.ts
+   7:61  warning  Unexpected any. Specify a different type  @typescript-eslint/no-explicit-any
+  11:62  warning  Unexpected any. Specify a different type  @typescript-eslint/no-explicit-any
+
+/private/tmp/mini3997-group-compact/src/main/services/annex-group-agent-calls.ts
+  175:62  warning  This catch swallows the error. Report it (tel.exception / tel.event, or a ui.action_failed event), rethrow it, or add `// telemetry-exempt: <reason>`  clubhouse-telemetry/catch-must-report
+
+/private/tmp/mini3997-group-compact/src/main/services/clubhouse-mcp/tool-registry.ts
+  1025:7  warning  This catch swallows the error. Report it (tel.exception / tel.event, or a ui.action_failed event), rethrow it, or add `// telemetry-exempt: <reason>`  clubhouse-telemetry/catch-must-report
+
+/private/tmp/mini3997-group-compact/src/main/services/clubhouse-mcp/tools/group-project-tools.test.ts
+   515:28  warning  Unexpected any. Specify a different type  @typescript-eslint/no-explicit-any
+   780:36  warning  Unexpected any. Specify a different type  @typescript-eslint/no-explicit-any
+   781:37  warning  Unexpected any. Specify a different type  @typescript-eslint/no-explicit-any
+  1371:39  warning  Unexpected any. Specify a different type  @typescript-eslint/no-explicit-any
+  1377:40  warning  Unexpected any. Specify a different type  @typescript-eslint/no-explicit-any
+
+/private/tmp/mini3997-group-compact/src/main/services/clubhouse-mcp/tools/group-project-tools.ts
+  116:7  warning  This catch swallows the error. Report it (tel.exception / tel.event, or a ui.action_failed event), rethrow it, or add `// telemetry-exempt: <reason>`  clubhouse-telemetry/catch-must-report
+  265:9  warning  This catch swallows the error. Report it (tel.exception / tel.event, or a ui.action_failed event), rethrow it, or add `// telemetry-exempt: <reason>`  clubhouse-telemetry/catch-must-report
+  543:9  warning  This catch swallows the error. Report it (tel.exception / tel.event, or a ui.action_failed event), rethrow it, or add `// telemetry-exempt: <reason>`  clubhouse-telemetry/catch-must-report
+
+✖ 18 problems (0 errors, 18 warnings)
+
