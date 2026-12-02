@@ -78,7 +78,8 @@ export async function openRemoteFileWatch(root: string, glob: string, current: W
     const full = path.join(canonicalRoot, logicalBase, name);
     if (!matches(full)) return;
     const real = await resolveRealPath(full); if (!live) return; check();
-    if (!isPathAllowed(real, [canonicalRoot])) return;
+    // Skipping one leaf must not mask retirement of the admitted root or native base.
+    if (!isPathAllowed(real, [canonicalRoot])) { await scope(); return; }
     let type: RemoteFileWatchEvent['type'] = 'modified';
     if (nativeType === 'rename') {
       try { await fsp.lstat(full); type = 'created'; }
@@ -87,7 +88,7 @@ export async function openRemoteFileWatch(root: string, glob: string, current: W
     if (!live) return; check();
     const checked = type === 'deleted' ? await resolveLocation(full) : real;
     if (!live) return; check();
-    if (!isPathAllowed(checked, [canonicalRoot])) return;
+    if (!isPathAllowed(checked, [canonicalRoot])) { await scope(); return; }
     await allowedPath(full, type === 'deleted'); if (!live) return; check(); await scope();
     if (!live) return; current.check();
     const relative = path.relative(canonicalRoot, full).split(path.sep).join('/');
