@@ -44,9 +44,9 @@ describe('phone handoff commands', () => {
     const service = new MobileCommandService();
     const input = { ...offer, epoch: service.epoch };
     const run = () => runMobileHandoff(input, () => {});
-    const [first, retry] = await Promise.all([service.execute('phone', input, run), service.execute('phone', input, run)]);
+    const [first, retry] = await Promise.all([service.execute('phone', input, run, 'mobile', 'pin', 'original'), service.execute('phone', input, run, 'mobile', 'pin', 'original')]);
     expect(first).toEqual(retry); expect(callTool).toHaveBeenCalledOnce();
-    expect((await service.execute('phone', { ...input, brief: 'changed' }, run)).body.error?.code).toBe('command_conflict');
+    expect((await service.execute('phone', { ...input, brief: 'changed' }, run, 'mobile', 'pin', 'original')).body.error?.code).toBe('command_conflict');
   });
   it('does no work for a revoked controller and retains the guard across tool awaits', async () => {
     let valid = false;
@@ -61,4 +61,16 @@ describe('phone handoff commands', () => {
     await expect(runMobileHandoff(offer, current)).rejects.toThrow('revoked');
     expect(() => assertHandoffControlAuthority()).not.toThrow();
   });
+});
+
+
+it('binds handoff receipt replay to the original human pairing lifetime', async () => {
+  const service = new MobileCommandService();
+  const input = { ...cancel, epoch: service.epoch };
+  const run = vi.fn(async () => ({}));
+  expect((await service.execute('phone', input, run, 'mobile', 'same-pin')).body.error?.code).toBe('authorization_revoked');
+  await service.execute('phone', input, run, 'mobile', 'same-pin', 'original');
+  expect((await service.execute('phone', input, run, 'mobile', 'same-pin', 'renewed')).body.error?.code).toBe('command_scope_changed');
+  expect(service.lookup('phone', service.epoch, input.commandId, 'same-pin', 'renewed').body.error?.code).toBe('receipt_unknown');
+  expect(run).toHaveBeenCalledOnce();
 });

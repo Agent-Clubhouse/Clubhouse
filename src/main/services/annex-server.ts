@@ -6822,7 +6822,8 @@ async function handleMobileCommandRoute(ctx: AnnexRouteContext, dedicatedPatch =
     if (dedicatedPatch && !deletePatch) { const denied = mobileCommands.reject('invalid_command', 400); reply(denied.statusCode, denied.body); return; }
     const quickV2 = !!input && typeof input === 'object' && (input as MobileCommand).type === 'agent.spawn' && (input as { contractVersion?: unknown }).contractVersion === 2;
     const policyUpdate = !!input && typeof input === 'object' && (input as MobileCommand).type === 'agent.update' && namesExecutionPolicy(input as import('../../shared/mobile-control').MobileAgentUpdate);
-    const originalLifetime = quickV2 || policyUpdate || deletePatch;
+    const handoff = !!input && typeof input === 'object' && typeof (input as MobileCommand).type === 'string' && (input as MobileCommand).type.startsWith('handoff.');
+    const originalLifetime = quickV2 || policyUpdate || deletePatch || handoff;
     // A peer can be revoked while its body is streaming; recheck before execution.
     const peer = findPairedPeer(ctx.mobilePrincipal);
     const principal = ctx.reauthorize().ok && pairing && commandPairing(ctx) === pairing ? ctx.mobilePrincipal : undefined;

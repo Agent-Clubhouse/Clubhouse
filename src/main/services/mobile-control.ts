@@ -235,8 +235,9 @@ export class MobileCommandService {
     const quickV2 = command.type === 'agent.spawn' && command.contractVersion === 2;
     const policyUpdate = command.type === 'agent.update' && (command.sandbox !== undefined || command.approvalPolicy !== undefined);
     const deletePatch = command.type === 'agent.deleteWithPatch';
-    if ((quickV2 || policyUpdate || deletePatch) && !humanPairing) return this.reject('authorization_revoked', 403, command.commandId);
-    const lifetime = quickV2 || policyUpdate || deletePatch ? humanPairing : undefined;
+    const handoff = command.type.startsWith('handoff.');
+    if ((quickV2 || policyUpdate || deletePatch || handoff) && !humanPairing) return this.reject('authorization_revoked', 403, command.commandId);
+    const lifetime = quickV2 || policyUpdate || deletePatch || handoff ? humanPairing : undefined;
     for (const [key, entry] of this.entries) if (entry.expires <= this.now()) this.entries.delete(key);
     // A generic command with the same public ID must see its own absent reservation,
     // never conflict with or join a dedicated reviewed mutation.
