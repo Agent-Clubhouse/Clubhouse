@@ -577,12 +577,14 @@ const hostPickFixture = vi.hoisted(() => ({
   folder: { read: vi.fn(), operations: { admit: vi.fn(), submit: vi.fn(), status: vi.fn() } },
   instructions: { read: vi.fn(), operations: { admit: vi.fn(), submit: vi.fn(), status: vi.fn() } },
   board: { read: vi.fn(), operations: { admit: vi.fn(), submit: vi.fn(), status: vi.fn() } },
+  scope: { read: vi.fn() },
 }));
 vi.mock('./annex-agent-icon-host', () => ({ createAnnexAgentIcons: () => hostPickFixture.icon }));
 vi.mock('./annex-folder-setting-host', () => ({ createAnnexFolderSettings: () => hostPickFixture.folder }));
 vi.mock('./annex-checkpoint-host', () => ({ createAnnexCheckpoints: () => hostPickFixture.checkpoint }));
 vi.mock('./annex-agent-instructions-host', () => ({ createAnnexAgentInstructions: () => hostPickFixture.instructions }));
 vi.mock('./annex-group-board-host', () => ({ createAnnexGroupBoard: () => hostPickFixture.board }));
+vi.mock('./annex-group-scope-host', () => ({ createAnnexGroupScope: () => hostPickFixture.scope }));
 function setupHostPickFixture() {
   for (const f of [hostPickFixture.icon, hostPickFixture.folder, hostPickFixture.checkpoint, hostPickFixture.instructions, hostPickFixture.board]) {
     f.read.mockReset(); f.operations.admit.mockReset(); f.operations.submit.mockReset(); f.operations.status.mockReset();
@@ -601,6 +603,10 @@ function setupHostPickFixture() {
   });
   hostPickFixture.board.operations.admit.mockImplementation(async (_owner, _raw, current) => {
     current(); return { data: { operation: 'fixture', admission: 'inert', summary: { action: 'clear', remove: 3, topics: [{ topic: 'INERT_PRIVATE_TOPIC', remove: 3, remain: 0 }] } }, assertRecoveryCurrent: current };
+  });
+  hostPickFixture.scope.read.mockReset();
+  hostPickFixture.scope.read.mockImplementation(async (target, scope, _owner, current) => {
+    current(); return { data: { version: 1, target, scope, leaving: [{ address: 'a@host', name: 'INERT_PRIVATE_MEMBER' }], returning: [] }, assertRecoveryCurrent: current };
   });
 }
 
@@ -3651,6 +3657,56 @@ describe('annex-server', () => {
       }
       expect((await request(port, 'POST', route + '/reviews', { revision: 'x'.repeat(5000) })).status).toBe(413);
       expect(hostPickFixture.board.operations.admit).not.toHaveBeenCalled();
+    });
+  });
+
+  describe('group scope preview route (#3999)', () => {
+    const route = '/api/v1/group-projects/gp_scope/scope-preview';
+    beforeEach(setupHostPickFixture);
+    it('is one private GET row: the host owner, the URL target and the strictly parsed scope reach the native preview', async () => {
+      const { port } = await startAndPair();
+      const view = await request(port, 'GET', `${route}?level=project&reach=network&projectId=host%20proj`);
+      expect(view.status).toBe(200); expect(view.body).toContain('INERT_PRIVATE_MEMBER');
+      expect(hostPickFixture.scope.read).toHaveBeenCalledWith({ groupProjectId: 'gp_scope' }, { level: 'project', reach: 'network', projectId: 'host proj' }, expect.any(String), expect.any(Function));
+      expect(annexServer.resolveAnnexHttpRoute('GET', `${route}?level=app&reach=local`)?.handler.privateRead).toBe(true);
+      // No review, submit or status rows exist for it.
+      for (const [method, path] of [['POST', route], ['POST', `${route}/reviews`], ['POST', '/api/v1/group-scope/operations'], ['GET', '/api/v1/group-scope/operations/fixture']]) {
+        expect(annexServer.resolveAnnexHttpRoute(method, path)?.handler.privateRead).toBeUndefined();
+      }
+    });
+    it('rejects an unknown, repeated, missing or contradictory query key before the host reads anything', async () => {
+      const { port } = await startAndPair();
+      for (const query of ['', '?', '?level=app', '?level=app&reach=local&level=app', '?level=app&reach=local&extra=1', '?level=app&reach=local&projectId=p',
+        '?level=project&reach=local', '?level=app&reach=everywhere', '?level=app&reach=%E0%A4%A', `?level=app&reach=local&x=${'y'.repeat(600)}`]) {
+        const result = await request(port, 'GET', route + query);
+        expect([query, result.status, JSON.parse(result.body)]).toEqual([query, 400, { error: 'group_scope_invalid' }]);
+      }
+      expect(hostPickFixture.scope.read).not.toHaveBeenCalled();
+    });
+    it('an unpaired requester or a replaced pairing gets zero private bytes', async () => {
+      const { port } = await startAndPair(); let release!: () => void;
+      hostPickFixture.scope.read.mockImplementationOnce(async (target, scope, _owner, current) => {
+        await new Promise<void>(resolve => { release = resolve; });
+        current(); return { data: { version: 1, target, scope, leaving: [{ address: 'a', name: 'PRIVATE_AFTER_REPAIR' }], returning: [] }, assertRecoveryCurrent: current };
+      });
+      const pending = request(port, 'GET', `${route}?level=app&reach=local`);
+      await vi.waitFor(() => expect(release).toBeTypeOf('function'));
+      vi.mocked(annexPeers.getPeer).mockReturnValue({ ...TEST_CONTROLLER, pairedAt: 'replacement-same-pin' }); release();
+      const result = await pending;
+      expect(result.status).toBe(403); expect(result.body).not.toContain('PRIVATE_AFTER_REPAIR');
+      vi.mocked(annexPeers.getPeer).mockReturnValue(undefined);
+      const unpaired = await request(port, 'GET', `${route}?level=app&reach=local`);
+      expect(unpaired.status).toBe(401); expect(unpaired.body).not.toContain('INERT_PRIVATE_MEMBER');
+    });
+    it('a group record that changed after the preview (stale host witness) gets zero private bytes at the final direct write', async () => {
+      const { port } = await startAndPair(); let live = true, assertions = 0;
+      hostPickFixture.scope.read.mockImplementationOnce(async (target, scope, _owner, current) => {
+        current();
+        return { data: { version: 1, target, scope, returning: [], leaving: { toJSON() { live = false; return [{ address: 'a', name: 'PRIVATE_STALE_SCOPE' }]; } } },
+          assertRecoveryCurrent: () => { assertions++; if (!live) throw new Error('group_scope_stale'); } };
+      });
+      const result = await request(port, 'GET', `${route}?level=app&reach=network`);
+      expect(result.status).toBe(403); expect(result.body).not.toContain('PRIVATE_STALE_SCOPE'); expect(assertions).toBe(1);
     });
   });
 

@@ -4,7 +4,7 @@ import { Button } from '../../components/Button';
 import { useGroupProjectStore } from '../../stores/groupProjectStore';
 import { ipcErrorMessage } from '../../utils/ipc-error';
 import { DeleteGroupProjectDialog } from '../settings/DeleteGroupProjectDialog';
-import { GroupProjectScopeEditor, hostLine, scopeDescription } from '../settings/GroupProjectScopeFields';
+import { GroupProjectScopeEditor, RemoteGroupProjectScopePreview, hostLine, scopeDescription } from '../settings/GroupProjectScopeFields';
 import { GroupOperationStatus, useSectionOperations } from './GroupOperationStatus';
 import { SettingsBlock, SettingsSection, settingsError, settingsHelp, settingsInput, settingsLabel, settingsTextArea } from '../settings/SettingsLayout';
 
@@ -142,6 +142,8 @@ export function GroupProjectDetailsSection({ project }: { project: GroupProject 
             <SettingsBlock>
               <Button disabled aria-describedby="group-project-scope-host-only">Change scope</Button>
               <p id="group-project-scope-host-only" className={`${settingsHelp} mt-2`}>{hostOnlyScope}</p>
+              {project.host?.machine && project.network?.state !== 'host-removed'
+                && <RemoteGroupProjectScopePreview project={project} host={project.host.machine} />}
             </SettingsBlock>
           </SettingsSection>
         )

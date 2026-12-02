@@ -6,6 +6,7 @@ import type {
 } from '../shared/group-project-types';
 import type { GroupProjectRosterView } from '../shared/group-project-roster';
 import type { GroupBoardAdmission, GroupBoardReceipt, GroupBoardTarget, LocalGroupBoardChange, LocalGroupBoardView } from '../shared/remote-group-board';
+import type { GroupScopePreview } from '../shared/remote-group-scope';
 
 export const groupProject = {
   groupProject: {
@@ -77,6 +78,9 @@ export const groupProject = {
     ipcRenderer.invoke(IPC.GROUP_PROJECT.REMOTE_BOARD_RETENTION, host, 'submit', { target, operation: admission.operation, admission: admission.admission }),
   remoteBoardRetentionOutcome: (host: string, target: GroupBoardTarget, operation: string): Promise<GroupBoardReceipt> =>
     ipcRenderer.invoke(IPC.GROUP_PROJECT.REMOTE_BOARD_RETENTION, host, 'status', { target, operation }),
+  /** #3999: read-only preview of a scope change of a group project on the paired computer `host`. Nothing changes there. */
+  remoteScopePreview: (host: string, groupProjectId: string, scope: GroupProjectScope): Promise<GroupScopePreview> =>
+    ipcRenderer.invoke(IPC.GROUP_PROJECT.REMOTE_SCOPE_PREVIEW, host, groupProjectId, scope),
   getMessage: (projectId: string, messageId: string): Promise<unknown> =>
     ipcRenderer.invoke(IPC.GROUP_PROJECT.GET_MESSAGE, projectId, messageId),
   injectMessage: (agentId: string, message: string): Promise<boolean> =>

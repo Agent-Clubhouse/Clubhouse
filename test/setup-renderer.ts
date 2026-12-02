@@ -489,6 +489,7 @@ vi.stubGlobal('clubhouse', {
     onOperationsChanged: () => noop,
     scopeOptions: async () => ({ network: { available: false, reason: 'Network reach needs Annex Network. Turn it on in Settings > Annex Network.' } }),
     previewScope: async (_id: string, scope: unknown) => ({ scope, leaving: [], returning: [] }),
+    remoteScopePreview: async (_host: string, groupProjectId: string, scope: unknown) => ({ version: 1, target: { groupProjectId }, scope, leaving: [], returning: [] }),
     setScope: async (id: string) => ({ project: { id }, left: [] }),
     getMessage: async () => null,
     injectMessage: async () => true,
