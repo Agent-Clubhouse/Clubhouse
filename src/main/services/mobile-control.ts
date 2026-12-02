@@ -44,6 +44,7 @@ export const MOBILE_COMMAND_FIELDS: Readonly<Record<MobileCommand['type'], reado
   'agent.stop': ['agentId', 'waitForStopped'],
   'agent.restart': ['agentId', 'fresh', 'whenTurnEnds'],
   'dispatcher.restart': ['scope'],
+  'agent.deleteWithPatch': ['projectId', 'agentId', 'helpers', 'force', 'reviewId', 'reviewedDigest'],
   'agent.providerPreview': ['agentId', 'provider', 'contractVersion', 'model', 'effort'],
   'agent.providerChange': ['agentId', 'provider', 'expectedState', 'contractVersion', 'model', 'effort'],
   'agent.spawn': ['projectId', 'prompt', 'model', 'orchestrator', 'contractVersion', 'access', 'parentAgentId'],
@@ -73,7 +74,7 @@ const CREATE_OPTIONAL = new Set(['managed', 'templateId', 'blank', 'orchestrator
 /** Commands whose fields are all optional, with at least one set: Settings > Dispatcher's (#3206). */
 const ANY_OF = new Set<string>(['dispatcher.update', 'dispatcher.setModels']);
 export const isOptionalCommandField = (type: MobileCommand['type'], key: string): boolean =>
-  key === 'contractVersion' || (type === 'agent.start' && (key === 'expectedState' || key === 'expectedNextWake')) ? true : ANY_OF.has(type) ? true : type === 'agent.update' ? key !== 'agentId' : type === 'agent.create' ? CREATE_OPTIONAL.has(key)
+  type === 'agent.deleteWithPatch' ? false : key === 'contractVersion' || (type === 'agent.start' && (key === 'expectedState' || key === 'expectedNextWake')) ? true : ANY_OF.has(type) ? true : type === 'agent.update' ? key !== 'agentId' : type === 'agent.create' ? CREATE_OPTIONAL.has(key)
     : type === 'agent.spawn' && ['access', 'parentAgentId'].includes(key) ? true
     : type === 'helperRouting.update' && ROUTING_OPTIONAL.has(key) ? true
       : OPTIONAL.has(key);
@@ -90,6 +91,7 @@ export function parseMobileCommand(value: unknown): MobileCommand {
   const type = value.type as MobileCommand['type'];
   const fields = MOBILE_COMMAND_FIELDS[type];
   if (type === 'dispatcher.restart' && value.scope !== 'work' && value.scope !== 'both') throw new MobileControlError('invalid_command', 400);
+  if (type === 'agent.deleteWithPatch' && (!['keep', 'dispose'].includes(value.helpers as string) || !text(value.reviewId, 128) || typeof value.reviewedDigest !== 'string' || !/^[a-f0-9]{64}$/.test(value.reviewedDigest))) throw new MobileControlError('invalid_command', 400);
   if (Object.keys(value).some((k) => !['version', 'commandId', 'epoch', 'type', ...fields].includes(k))) throw new MobileControlError('invalid_command', 400);
   // `model` may be left out to change the effort alone, but not both.
   if (type === 'chat.setModel' && value.model === undefined && value.effort === undefined) throw new MobileControlError('invalid_command', 400);
@@ -178,8 +180,10 @@ interface Entry {
   expires: number;
   firstResponse: Promise<MobileResponse>;
   latest: MobileResponse;
-  /** Host-only effective human pairing lifetime; only v2 quick-start receipts use it. */
+  /** Host-only original effective pairing for opted-in human commands; absent keeps legacy receipt behavior. */
   humanPairing?: string;
+  /** Its guarded dedicated route owns all publication; generic lookup must not reveal even pending/settled presence. */
+  dedicatedPatch?: true;
 }
 export const MOBILE_COMMAND_WAIT_MS = 15_000;
 export const MOBILE_COMMAND_TTL_MS = 60 * 60 * 1000;
@@ -199,7 +203,8 @@ export class MobileCommandService {
     if (!text(commandId, 128) || !text(epoch, 128)) return this.reject('invalid_receipt', 400);
     if (epoch !== this.epoch) return this.reject('epoch_mismatch', 409, commandId);
     const entry = this.entries.get(JSON.stringify([principal, commandId]));
-    if (!entry || entry.pairing !== pairing || entry.humanPairing !== undefined && entry.humanPairing !== humanPairing || entry.expires <= this.now()) return this.reject('receipt_unknown', 404, commandId);
+    if (!entry || entry.dedicatedPatch) return this.reject('receipt_unknown', 404, commandId);
+    if (entry.pairing !== pairing || entry.humanPairing !== undefined && entry.humanPairing !== humanPairing || entry.expires <= this.now()) return this.reject('receipt_unknown', 404, commandId);
     // Only disposition is returned here. Detailed results belong to the original request.
     const { status } = entry.latest.body;
     return { statusCode: status === 'pending' ? 202 : 200, body: { version: 1, commandId, epoch, status } };
@@ -215,10 +220,13 @@ export class MobileCommandService {
     if (command.epoch !== this.epoch) return this.reject('epoch_mismatch', 409, command.commandId);
     const quickV2 = command.type === 'agent.spawn' && command.contractVersion === 2;
     const policyUpdate = command.type === 'agent.update' && (command.sandbox !== undefined || command.approvalPolicy !== undefined);
-    if ((quickV2 || policyUpdate) && !humanPairing) return this.reject('authorization_revoked', 403, command.commandId);
-    const lifetime = quickV2 || policyUpdate ? humanPairing : undefined;
+    const deletePatch = command.type === 'agent.deleteWithPatch';
+    if ((quickV2 || policyUpdate || deletePatch) && !humanPairing) return this.reject('authorization_revoked', 403, command.commandId);
+    const lifetime = quickV2 || policyUpdate || deletePatch ? humanPairing : undefined;
     for (const [key, entry] of this.entries) if (entry.expires <= this.now()) this.entries.delete(key);
-    const key = JSON.stringify([principal, command.commandId]);
+    // A generic command with the same public ID must see its own absent reservation,
+    // never conflict with or join a dedicated reviewed mutation.
+    const key = JSON.stringify(deletePatch ? ['delete-patch', principal, command.commandId] : [principal, command.commandId]);
     const fingerprint = createHash('sha256').update(canonical(command)).digest('hex');
     const existing = this.entries.get(key);
     if (existing) {
@@ -255,7 +263,7 @@ export class MobileCommandService {
         resolve(final);
       });
     });
-    const entry: Entry = { fingerprint, pairing, ...(lifetime && { humanPairing: lifetime }), expires: Infinity, firstResponse, latest: pending };
+    const entry: Entry = { fingerprint, pairing, ...(lifetime && { humanPairing: lifetime }), ...(deletePatch && { dedicatedPatch: true }), expires: Infinity, firstResponse, latest: pending };
     this.entries.set(key, entry);
     return firstResponse;
   }

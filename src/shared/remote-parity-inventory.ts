@@ -223,6 +223,9 @@ export const REMOTE_PARITY_INVENTORY: Readonly<Record<string, ParityEntry>> = {
   "agent:resolve-pending-permission": legacy,
   "agent:permission-pending": legacy,
   "agent:permission-settled": legacy,
+  "agent:list-recovered-patches": { kind: 'host-only', reason: 'Local host-human recovery after the original requester or agent is gone; listing never rebinds remote artifact ownership.' },
+  "agent:read-recovered-patch": { kind: 'host-only', reason: 'Original local main-frame human reads retained app-data bytes within TTL; opaque ID alone grants no remote recovery access.' },
+  "agent:save-recovered-patch": { kind: 'host-only', reason: 'Explicit native Save on the original focused local main window using host-resolved retained bytes and a locally chosen destination.' },
   // CHAT
   "chat:event": legacy,
   "chat:read-transcript": legacy,
@@ -769,6 +772,12 @@ export const REMOTE_PARITY_INVENTORY: Readonly<Record<string, ParityEntry>> = {
   "annex-client:file-watch-stop": { kind: 'remote', equivalent: { route: { method: 'DELETE', path: '/api/v1/file-watches/watch' } }, reason: 'Dispose only the original private watch lease.' },
   "annex-client:file-watch-event": { kind: 'remote', equivalent: { route: { method: 'GET', path: '/api/v1/file-watches/watch/events' } }, reason: 'Private bounded long-poll events delivered only to the original window; host capabilities stay in main.' },
   "annex-client:agent-instructions": { kind: 'remote', equivalent: { route: { method: 'POST', path: '/api/v1/agent-instructions/operations' } }, reason: 'Original-document human instructions read through the GET view route and review, one submit through the POST route, and same-witness GET-only reconciliation through the existing host-operation engine.' },
+  "annex-client:delete-patch-support": { kind: 'remote', equivalent: { route: { method: 'GET', path: '/api/v1/mobile/capabilities' } }, reason: 'Checks exact selected-host executor support independently of viewer features before offering a retained-patch deletion.' },
+  "annex-client:delete-patch-prepare": { kind: 'remote', equivalent: { route: { method: 'POST', path: '/api/v1/delete-with-patch/reviews' } }, reason: 'Host-built read/prepare review, held by the original local human window; never deletes.' },
+  "annex-client:delete-patch-submit": { kind: 'remote', equivalent: { route: { method: 'POST', path: '/api/v1/delete-with-patch/commands?receiptVersion=1' } }, reason: 'One exact held agent.deleteWithPatch intent through the guarded dedicated route and actual mobile receipt ledger; generic submit/receipt paths cannot replay or disclose it. Executor advertisement remains gated.' },
+  "annex-client:delete-patch-status": { kind: 'remote', equivalent: { route: { method: 'GET', path: '/api/v1/delete-with-patch/operations/epoch/intent' } }, reason: 'Original owner/ID read-only outcome reconciliation with no resubmission.' },
+  "annex-client:delete-patch-read": { kind: 'remote', equivalent: { route: { method: 'GET', path: '/api/v1/delete-patch-artifacts/artifact' } }, reason: 'Original held artifact reference and owner-bound bounded GET; no destination or supplied owner authority.' },
+  "annex-client:delete-patch-save": { kind: 'host-only', reason: 'Explicit native Save on the requesting original focused desktop window using only host-resolved retained bytes; cancellation/write outcome is independent of artifact and deletion disposition. Phone export is separate.' },
 };
 
 type ApprovalClass = GrantRequest['kind'] | Extract<keyof GrantRequest, `${string}Review`> | 'update' | `helper-${MobileHelperRequest['kind']}` | 'chat-permission' | 'chat-question';

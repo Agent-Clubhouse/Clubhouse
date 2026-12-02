@@ -251,6 +251,9 @@ export const IPC = {
     RESOLVE_PENDING_PERMISSION: 'agent:resolve-pending-permission', // Renderer → Main
     PERMISSION_PENDING: 'agent:permission-pending',            // Main → Renderer
     PERMISSION_SETTLED: 'agent:permission-settled',            // Main → Renderer
+    LIST_RECOVERED_PATCHES: 'agent:list-recovered-patches',
+    READ_RECOVERED_PATCH: 'agent:read-recovered-patch',
+    SAVE_RECOVERED_PATCH: 'agent:save-recovered-patch',
   },
   CHAT: {
     EVENT: 'chat:event',                                       // Main → Renderer
@@ -650,6 +653,12 @@ export const IPC = {
     FILE_WATCH_STOP: 'annex-client:file-watch-stop',
     FILE_WATCH_EVENT: 'annex-client:file-watch-event',
     AGENT_INSTRUCTIONS: 'annex-client:agent-instructions',
+    DELETE_PATCH_SUPPORT: 'annex-client:delete-patch-support',
+    DELETE_PATCH_PREPARE: 'annex-client:delete-patch-prepare',
+    DELETE_PATCH_SUBMIT: 'annex-client:delete-patch-submit',
+    DELETE_PATCH_STATUS: 'annex-client:delete-patch-status',
+    DELETE_PATCH_READ: 'annex-client:delete-patch-read',
+    DELETE_PATCH_SAVE: 'annex-client:delete-patch-save',
   },
   GROUP_PROJECT: {
     CREATE: 'group-project:create',

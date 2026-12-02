@@ -242,7 +242,9 @@ test('remote requests triage locally, send correlated outcomes and wait once acr
   const approval = (await here.window.evaluate(() => window.clubhouse.agent.listGrantRequests())).find((r) => r.agentId === sender && r.toolName === 'offer_handoff');
   expect(approval).toBeTruthy();
   expect(await here.window.evaluate((id) => window.clubhouse.agent.answerGrantRequest(id, true), approval!.requestId)).toMatchObject({ ok: true });
-  const offeredAgreement = await direct.call('offer_handoff_to_remote_dispatcher', handoff); expect(offeredAgreement.isError).toBe(false);
+  const offeredAgreement = await direct.call('offer_handoff_to_remote_dispatcher', handoff);
+  // This client exposes only isError/text, with no structured code. Never print the raw private reply.
+  expect(offeredAgreement.isError, 'handoff_error_code_unavailable').toBe(false);
   const agreement = JSON.parse(offeredAgreement.text);
   expect(agreement).toMatchObject({ state: 'offered', from: { agentId: sender, machine: a.ids.machine }, to: { machine: b.ids.machine, via: 'dispatcher' } });
   await expect.poll(async () => {

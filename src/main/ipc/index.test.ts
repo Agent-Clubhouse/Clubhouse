@@ -6,6 +6,7 @@ vi.mock('./project-handlers', () => ({ registerProjectHandlers: vi.fn() }));
 vi.mock('./file-handlers', () => ({ registerFileHandlers: vi.fn() }));
 vi.mock('./git-handlers', () => ({ registerGitHandlers: vi.fn() }));
 vi.mock('./agent-handlers', () => ({ registerAgentHandlers: vi.fn() }));
+vi.mock('./delete-patch-controller-handlers', () => ({ registerDeletePatchControllerHandlers: vi.fn() }));
 vi.mock('./agent-settings-handlers', () => ({ registerAgentSettingsHandlers: vi.fn() }));
 vi.mock('./skill-bundle-handlers', () => ({ registerSkillBundleHandlers: vi.fn() }));
 vi.mock('./managed-agents-handlers', () => ({ registerManagedAgentsHandlers: vi.fn() }));
@@ -43,6 +44,7 @@ import { registerProjectHandlers } from './project-handlers';
 import { registerFileHandlers } from './file-handlers';
 import { registerGitHandlers } from './git-handlers';
 import { registerAgentHandlers } from './agent-handlers';
+import { registerDeletePatchControllerHandlers } from './delete-patch-controller-handlers';
 import { registerAgentSettingsHandlers } from './agent-settings-handlers';
 import { registerSkillBundleHandlers } from './skill-bundle-handlers';
 import { registerManagedAgentsHandlers } from './managed-agents-handlers';
@@ -64,6 +66,7 @@ import { runStartupRetention } from '../telemetry/local-control';
 describe('registerAllHandlers', () => {
   it('calls all handler registration functions', () => {
     registerAllHandlers();
+    expect(registerDeletePatchControllerHandlers).toHaveBeenCalled();
 
     expect(registerBuiltinProviders).toHaveBeenCalled();
     expect(logService.init).toHaveBeenCalled();

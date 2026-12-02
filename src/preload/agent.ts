@@ -8,6 +8,8 @@ import type { AccessLevel } from '../shared/agent-access';
 import type { AgentGrantsView, GrantChange, GrantToolMap } from '../shared/agent-grant-changes';
 import type { GrantRequest, GrantRequestAnswer } from '../shared/grant-requests';
 import type { FinishedQuickAgentOp, FinishedQuickAgents, FinishedQuickAgentsChange } from '../shared/finished-quick-agents';
+import type { DeletePatchArtifactRef } from '../shared/delete-patch-command';
+import type { DeletePatchArtifactChunk, LocalDeletePatchEntry, LocalDeletePatchSaveResult } from '../shared/delete-patch-recovery';
 import type { PendingPermissionInfo, PermissionSettledInfo, PermissionResolveOutcome } from '../shared/permission-types';
 
 export const agent = {
@@ -392,6 +394,10 @@ export const agent = {
     ipcRenderer.invoke(IPC.AGENT.GET_BACKUP_INFO, projectPath),
   restoreFromBackup: (projectPath: string) =>
     ipcRenderer.invoke(IPC.AGENT.RESTORE_FROM_BACKUP, projectPath),
+
+  listRecoveredPatches: (): Promise<LocalDeletePatchEntry[]> => ipcRenderer.invoke(IPC.AGENT.LIST_RECOVERED_PATCHES),
+  readRecoveredPatch: (id: string, offset: number, length: number): Promise<DeletePatchArtifactChunk> => ipcRenderer.invoke(IPC.AGENT.READ_RECOVERED_PATCH, id, offset, length),
+  saveRecoveredPatch: (reference: DeletePatchArtifactRef): Promise<LocalDeletePatchSaveResult> => ipcRenderer.invoke(IPC.AGENT.SAVE_RECOVERED_PATCH, reference),
 
   },
 };

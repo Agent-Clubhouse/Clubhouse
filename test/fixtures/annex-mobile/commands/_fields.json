@@ -32,6 +32,24 @@
         "color"
       ]
     },
+    "agent.deleteWithPatch": {
+      "fields": [
+        "projectId",
+        "agentId",
+        "helpers",
+        "force",
+        "reviewId",
+        "reviewedDigest"
+      ],
+      "required": [
+        "projectId",
+        "agentId",
+        "helpers",
+        "force",
+        "reviewId",
+        "reviewedDigest"
+      ]
+    },
     "agent.providerChange": {
       "fields": [
         "agentId",

@@ -38,10 +38,15 @@ import { legacyClubhouseModeEnabled } from './managed-agents/legacy-migration';
 import { trackOperation } from './main-stall-monitor';
 import { dropGrantRequestsFor } from './grant-requests';
 import { AsyncLocalStorage } from 'node:async_hooks';
-import { assertDeleteReview, noteDeleteReviewEffect } from './delete-review-guard';
+import { assertDeleteReview, hasDeleteReview, noteDeleteReviewEffect } from './delete-review-guard';
 import { projectLoadedConnectionEndpointFieldsForDisplay } from './connection-endpoint-fields-display';
 import type { DisplayReceipt } from './display-settings';
 import { hasAsciiControl } from '../../shared/ascii-control';
+import { patchRemovalAdmission, selectedPatchRemoval, PatchRemovalError, PatchRemovalProgress, removeOriginalPatchWorktree } from './delete-patch-removal';
+import { patchRemovalEffects, runPatchBranchDeletion } from './delete-patch-native-effects';
+import { capturePatchMembershipStorage } from './delete-patch-membership-storage';
+import { readOnlyGit } from './read-only-repository-changes';
+import type { OriginalPatchRemovalTarget } from './delete-patch-removal';
 
 interface DurableCreationGit {
   active?: boolean;
@@ -1650,6 +1655,92 @@ export function peekCachedDurableConfig(projectPath: string, agentId: string): R
   return agent ? structuredClone(agent) : null;
 }
 
+/** L-only read ceiling, matching delete-patch-plan's cumulative 5,000-row inventory bound. Not a creation limit. */
+export const CACHED_DURABLE_CONFIGS_MAX_AGENTS = 5_000;
+export const CACHED_DURABLE_CONFIGS_MAX_BYTES = 4 * 1024 * 1024;
+export type CachedDurableConfigsSnapshot = { state: 'unloaded'; current(): boolean }
+  | { state: 'too_large' }
+  | { state: 'loaded'; agents: readonly DurableAgentConfig[]; current(): boolean };
+function cachedInventoryFingerprint(entry: CacheEntry): string | null {
+  if (entry.agents.length > CACHED_DURABLE_CONFIGS_MAX_AGENTS) return null;
+  const bytes = JSON.stringify(entry.agents);
+  if (Buffer.byteLength(bytes) > CACHED_DURABLE_CONFIGS_MAX_BYTES) return null;
+  return createHash('sha256').update(bytes).digest('hex');
+}
+function cachedInventoryCurrent(projectPath: string, entry: CacheEntry | undefined, revision: number | undefined, generation: number, fingerprint?: string): () => boolean {
+  let retired = false;
+  return () => {
+    if (retired) return false;
+    const actual = configCache.get(projectPath);
+    if (actual !== entry || configGeneration !== generation || actual && (actual.revision !== revision || cachedInventoryFingerprint(actual) !== fingerprint)) retired = true;
+    return !retired;
+  };
+}
+/** Main-private peek of one already-admitted registered projectPath. Never loads, recovers, watches, flushes or writes. */
+export function peekCachedDurableConfigs(projectPath: string): CachedDurableConfigsSnapshot {
+  if (typeof projectPath !== 'string' || !path.isAbsolute(projectPath) || projectPath.length > 4096 || projectPath.includes('\0')) throw new Error('Invalid registered cache scope');
+  const entry = configCache.get(projectPath), generation = configGeneration;
+  if (!entry) return { state: 'unloaded', current: cachedInventoryCurrent(projectPath, undefined, undefined, generation) };
+  // Count and byte admission precede the detached deep copy. Refusal never returns partial rows.
+  const fingerprint = cachedInventoryFingerprint(entry);
+  if (fingerprint === null) return { state: 'too_large' };
+  return { state: 'loaded', agents: structuredClone(entry.agents), current: cachedInventoryCurrent(projectPath, entry, entry.revision, generation, fingerprint) };
+}
+
+/**
+ * Main-private L reservation/commit adapter. Never loads, adopts an existing flush or changes ordinary writer behavior.
+ * Called only after retained-artifact admission; the returned writer still requires an observed, reviewed transition.
+ */
+export function commitPatchMembership(projectPath: string, originalRows: readonly DurableAgentConfig[], originalCurrent: () => void) {
+  const entry = configCache.get(projectPath);
+  if (!entry || !entry.identity || entry.dirty || entry.pendingFlush || entry.flushTimer || entry.flushBarriers
+    || originalRows.length > CACHED_DURABLE_CONFIGS_MAX_AGENTS) throw new Error('patch_membership_pristine_cache_required');
+  let expected = JSON.stringify(originalRows), revision = entry.revision, closed = false, retired = false;
+  if (Buffer.byteLength(expected) > CACHED_DURABLE_CONFIGS_MAX_BYTES || JSON.stringify(entry.agents) !== expected) throw new Error('patch_membership_pristine_cache_required');
+  let expectedAgents = entry.agents, originalRowsByPosition = [...entry.agents];
+  const sameRows = () => entry.agents === expectedAgents && entry.agents.length === originalRowsByPosition.length
+    && entry.agentsById.size === originalRowsByPosition.length && entry.agents.every((row, index) => row === originalRowsByPosition[index] && entry.agentsById.get(row.id) === row);
+  if (!sameRows()) throw new Error('patch_membership_pristine_cache_required');
+  const identity = entry.identity;
+  let releaseWaiters!: () => void;
+  // Existing watcher/flush behavior recognizes this as an in-flight owned write. Ordinary mutations remain visible
+  // in entry.revision/dirty and are never overwritten; ordinary barriers join until this bounded reservation ends.
+  const pending = { promise: new Promise<void>(resolve => { releaseWaiters = resolve; }), creation: false };
+  entry.pendingFlush = pending; entry.flushBarriers++;
+  const current = () => {
+    if (closed || retired || configCache.get(projectPath) !== entry || entry.identity !== identity || entry.revision !== revision
+      || entry.dirty || entry.pendingFlush !== pending || !sameRows() || JSON.stringify(entry.agents) !== expected) {
+      retired = true; throw new Error('patch_membership_original_cache_changed');
+    }
+  };
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const release = () => {
+    if (closed) return; closed = true; clearTimeout(timer);
+    if (entry.pendingFlush === pending) entry.pendingFlush = null;
+    entry.flushBarriers--; releaseWaiters();
+    if (configCache.get(projectPath) === entry && entry.dirty && !entry.pendingFlush) scheduleFlush(projectPath, entry);
+  };
+  try {
+    const writer = capturePatchMembershipStorage(projectPath, originalRows, originalCurrent, { current, release,
+      accept(next) {
+        current();
+        const accepted = cloneAgents([...next]);
+        expected = JSON.stringify(accepted);
+        entry.agents = accepted; entry.agentsById = buildAgentsById(accepted);
+        expectedAgents = accepted; originalRowsByPosition = [...accepted];
+        entry.baselineAgents = cloneAgents(accepted); entry.diskSnapshot = expected;
+        entry.revision++; revision = entry.revision; entry.dirty = false; entry.flushFailures = 0;
+        syncAgentIdClaims(identity, accepted);
+        notifyAgentConfigChanged(projectPath);
+        current(); // A synchronous ordinary listener may itself change the cache; never adopt that newer revision.
+      },
+    });
+    // One fixed lifetime; successful scope commits do not extend a held reservation or strand normal flush barriers.
+    timer = setTimeout(() => writer.dispose(), 5 * 60_000); timer.unref?.();
+    return writer;
+  } catch (error) { release(); throw error; }
+}
+
 export interface AgentConnectionCacheDisplay {
   scope: 'host-session-cache';
   availability: 'loaded' | 'not-loaded' | 'not-in-loaded-index' | 'namespace-unconfirmed' | 'invalid' | 'changed';
@@ -2738,13 +2829,17 @@ const SHA_PATTERN = /^[0-9a-f]{40}$|^[0-9a-f]{64}$/i;
  * then the branch is kept. Records from before #2226 have no start commit and
  * use `git branch -d`, which also refuses unmerged work. A recorded start
  * commit that is not a full SHA is not trusted. Returns true when the branch
- * was deleted. Never throws.
+ * was deleted. Without an opt-in current fence this never throws; a retired
+ * opt-in fence propagates so later membership writes cannot proceed.
  */
 export async function deleteAgentBranch(
   projectPath: string,
   agent: Pick<DurableAgentConfig, 'id' | 'branch' | 'branchOwned' | 'branchStartSha' | 'worktreePath'>,
   report?: (outcome: NonNullable<DeleteResult['branch']>) => void,
+  stillCurrent?: () => void,
+  retainedReadOnlyTip = false,
 ): Promise<boolean> {
+  if (retainedReadOnlyTip && !stillCurrent) throw new Error('patch_branch_original_authority_required');
   const branch = agent.branch;
   const keep = (why: string, error?: unknown) => {
     appLog('core:agent-config', error ? 'warn' : 'info', `Kept the agent branch: ${why}`, {
@@ -2756,24 +2851,37 @@ export async function deleteAgentBranch(
   if (!branch) return false;
   if (!ownsAgentBranch(agent)) return keep('Clubhouse did not create it');
   if (agent.branchStartSha !== undefined && !SHA_PATTERN.test(agent.branchStartSha)) return keep('its recorded start commit is not a commit id');
+  let guardFailure: unknown, guardFailed = false;
+  const check = () => { try { stillCurrent?.(); } catch (error) { guardFailure = error; guardFailed = true; report?.({ status: 'kept', reason: 'original authority changed before branch deletion' }); throw error; } };
   try {
     if (agent.branchStartSha) {
       let tip = '';
       try {
-        tip = (await execGitFileAsync(['rev-parse', '--verify', '--quiet', `refs/heads/${branch}`], projectPath)).trim();
+        const args = ['rev-parse', '--verify', '--quiet', `refs/heads/${branch}`];
+        tip = retainedReadOnlyTip
+          ? new TextDecoder('utf-8', { fatal: true }).decode(await readOnlyGit(projectPath, ['--no-replace-objects', ...args], 1024)).trim()
+          : (await execGitFileAsync(args, projectPath)).trim();
       } catch {
+        if (retainedReadOnlyTip) check();
+        if (stillCurrent) return keep('its recorded start commit could not be verified');
         // telemetry-exempt: a branch that no longer exists has nothing to delete.
         report?.({ status: 'removed' });
         return false;
       }
+      if (retainedReadOnlyTip) check();
       if (tip.toLowerCase() !== agent.branchStartSha.toLowerCase()) return keep('it has moved since the agent was created');
-      await execGitFileAsync(['branch', '-D', '--', branch], projectPath);
+      check();
+      if (stillCurrent) await runPatchBranchDeletion(projectPath, ['branch', '-D', '--', branch], check);
+      else await execGitFileAsync(['branch', '-D', '--', branch], projectPath);
     } else {
-      await execGitFileAsync(['branch', '-d', '--', branch], projectPath);
+      check();
+      if (stillCurrent) await runPatchBranchDeletion(projectPath, ['branch', '-d', '--', branch], check);
+      else await execGitFileAsync(['branch', '-d', '--', branch], projectPath);
     }
     report?.({ status: 'removed' });
     return true;
   } catch (err) {
+    if (guardFailed) throw guardFailure;
     // telemetry-exempt: a kept branch is the safe outcome; logged for diagnosis.
     return keep('git refused (checked out, or unmerged)', err);
   }
@@ -3491,35 +3599,60 @@ async function deleteDurableGuardedInner(projectPath: string, agentId: string, r
   // Deleting an agent that is still being created stops the creation, which
   // cleans up after itself. If it finished just before the stop took effect,
   // the record is still there and is deleted below like any other (#2226).
+  const admission = patchRemovalAdmission(); admission?.();
+  if (admission && activeCreations.has(agentId)) throw new Error('patch_active_creation_not_supported');
   await stopDurableCreation(projectPath, agentId);
-  const { agentsById } = await readAgentsEntry(projectPath);
+  const { agents: originalAgents, agentsById } = await readAgentsEntry(projectPath);
   const agent = agentsById.get(agentId);
-  if (!agent) return;
+  if (!agent) { if (admission) throw new PatchRemovalError({ state: 'already_absent', gone: true, effects: [] }); return; }
 
   await assertDeleteReview(projectPath, agentId);
-  const branch = agent.worktreePath ? await removeAgentWorktree(projectPath, agent) : undefined;
+  admission?.();
+  const selected = selectedPatchRemoval(projectPath, agent);
+  const progress = selected && new PatchRemovalProgress(selected);
+  const membership = { projectPath, agentIds: [agentId, ...originalAgents.filter(row => isLocalHelperOf(row, agentId) && !isDisposedAgent(row)).map(row => row.id)].sort() };
+  const branch = agent.worktreePath ? await removeAgentWorktree(projectPath, agent, progress) : undefined;
+  const stillCurrent = progress?.stillCurrent(membership);
 
   // Re-read: the cache may have been replaced while git ran.
-  const agents = await readAgents(projectPath);
+  const liveAgents = await readAgents(projectPath);
+  stillCurrent?.(); progress?.checkRow(liveAgents.find(row => row.id === agentId));
+  const agents = progress?.options.commitMembership ? cloneAgents(liveAgents) : liveAgents;
+  if (progress && JSON.stringify([agentId, ...agents.filter(row => isLocalHelperOf(row, agentId) && !isDisposedAgent(row)).map(row => row.id)].sort()) !== JSON.stringify(membership.agentIds)) throw new Error('patch_local_membership_changed');
   const released: string[] = [];
   noteDeleteReviewEffect();
-  await writeAgents(projectPath, releaseHelpersOf(agents.filter((a) => a.id !== agentId), agentId, released));
+  const changed = releaseHelpersOf(agents.filter((a) => a.id !== agentId), agentId, released);
+  if (progress?.options.commitMembership) await progress.options.commitMembership(progress.options.original, membership, liveAgents, changed);
+  else await writeAgents(projectPath, changed);
+  progress?.acknowledged(membership); stillCurrent?.();
   dropGrantRequestsFor(agentId);
   helpersEnded([agentId, ...released]);
   forgetDelivery(agentId);
-  await releaseForeignHelpersOf(projectPath, agentId);
+  await releaseForeignHelpersOf(projectPath, agentId, progress);
   // Its chat can't be opened any more, so nothing can show its images (#2828).
   await removeAgentChatMedia(agentId);
+  stillCurrent?.(); progress?.finished();
   if (branch) report?.(branch);
 }
 
 /** Remove an agent's worktree, its branch and any leftover directory. */
-async function removeAgentWorktree(projectPath: string, agent: DurableAgentConfig): Promise<DeleteResult['branch']> {
+async function removeAgentWorktree(projectPath: string, agent: DurableAgentConfig, progress?: PatchRemovalProgress): Promise<DeleteResult['branch']> {
   const worktreePath = agent.worktreePath;
   if (!worktreePath) return;
   const agentId = agent.id;
+  // Branch disposition must use the original fields, not a live row changed while removal awaited.
+  const branchAgent = progress ? Object.freeze({ ...agent }) : agent;
   const hasGit = await isInsideGitRepo(projectPath);
-  await assertDeleteReview(projectPath, agent.id);
+  await assertDeleteReview(projectPath, progress ? progress.options.original.agentId : agent.id);
+  if (progress) {
+    const outcome = await removeOriginalPatchWorktree(progress.options, patchRemovalEffects(hasGit));
+    progress.removed(outcome);
+    if (outcome.state !== 'observed') throw new PatchRemovalError(outcome);
+    if (hasGit && branchAgent.branch) await deleteAgentBranch(projectPath, branchAgent, value => { progress.branch(value); }, () => {
+      progress.options.current(); progress.options.beforeBranch?.(progress.options.original); progress.options.current();
+    }, true);
+    return progress.snapshot().branch;
+  }
   if (hasGit) {
     noteDeleteReviewEffect();
     try {
@@ -3942,7 +4075,7 @@ function releaseHelpers(
  * helpers of a deleted agent that live in other projects. Best-effort: a
  * project that can't be written is logged and left as it is.
  */
-async function releaseForeignHelpersOf(projectPath: string, deletedId: string): Promise<void> {
+async function releaseForeignHelpersOf(projectPath: string, deletedId: string, progress?: PatchRemovalProgress): Promise<void> {
   const { listHelpersEverywhere } = await import('./helper-index');
   const homeKey = await projectKey(projectPath);
   const byProject = new Map<string, Set<string>>();
@@ -3955,9 +4088,18 @@ async function releaseForeignHelpersOf(projectPath: string, deletedId: string): 
   for (const [helperPath, ids] of byProject) {
     try {
       const released: string[] = [];
-      await writeAgents(helperPath, releaseHelpers(await readAgents(helperPath), deletedId, (agent) => ids.has(agent.id), released));
+      const membership = { projectPath: helperPath, agentIds: [...ids].sort() };
+      const stillCurrent = progress?.stillCurrent(membership);
+      const agents = await readAgents(helperPath);
+      stillCurrent?.();
+      if (progress && agents.some(agent => ids.has(agent.id) && (agent.parentAgentId !== deletedId || !agent.parentProjectPath || path.resolve(agent.parentProjectPath) !== path.resolve(projectPath)))) throw new Error('patch_foreign_membership_changed');
+      const changed = releaseHelpers(progress?.options.commitMembership ? cloneAgents(agents) : agents, deletedId, (agent) => ids.has(agent.id), released);
+      if (progress?.options.commitMembership) await progress.options.commitMembership(progress.options.original, membership, agents, changed);
+      else await writeAgents(helperPath, changed);
+      progress?.acknowledged(membership); stillCurrent?.();
       helpersEnded(released);
     } catch (err) {
+      if (progress) throw err;
       // telemetry-exempt: logged; the helper stays linked to a parent that is gone and can be released by hand.
       appLog('core:agent-config', 'warn', 'Failed to release helpers in another project', {
         meta: { deletedId, helperProject: helperPath, error: errorText(err) },
@@ -4485,6 +4627,8 @@ async function disposeAgent(projectPath: string, agentId: string, options: { exp
   // cancelled creation removes its partial worktree, owned branch and row, so
   // nothing is left to dispose. One that finished just before the cancel took
   // effect is disposed below like any other.
+  const admission = patchRemovalAdmission(); admission?.();
+  if (admission && activeCreations.has(agentId)) throw new Error('patch_active_creation_not_supported');
   await stopDurableCreation(projectPath, agentId);
   const { agentsById } = await readAgentsEntry(projectPath);
   const agent = agentsById.get(agentId);
@@ -4493,16 +4637,25 @@ async function disposeAgent(projectPath: string, agentId: string, options: { exp
   const creating = helperCreationBlock(agent);
   if (creating) throw new Error(`${agent.name} can't be deleted because ${creating}`);
   await assertDeleteReview(projectPath, agentId);
-  if (agent.worktreePath) await removeAgentWorktree(projectPath, agent);
+  admission?.();
+  const selected = selectedPatchRemoval(projectPath, agent);
+  const progress = selected && new PatchRemovalProgress(selected);
+  if (agent.worktreePath) await removeAgentWorktree(projectPath, agent, progress);
+  const membership = { projectPath, agentIds: [agentId] };
+  const stillCurrent = progress?.stillCurrent(membership);
 
   // Re-read: the cache may have been replaced while git ran.
-  const { agents, agentsById: current } = await readAgentsEntry(projectPath);
-  const row = current.get(agentId);
+  const { agents: liveAgents, agentsById: current } = await readAgentsEntry(projectPath);
+  stillCurrent?.(); progress?.checkRow(current.get(agentId));
+  const agents = progress?.options.commitMembership ? cloneAgents(liveAgents) : liveAgents;
+  const row = progress?.options.commitMembership ? agents.find(value => value.id === agentId) : current.get(agentId);
   if (!row) return;
   if (options.expectedParentId !== undefined && row.parentAgentId !== options.expectedParentId) {
     // The folder is already gone; don't leave the row pointing at it.
     delete row.worktreePath;
-    await writeAgents(projectPath, agents);
+    if (progress?.options.commitMembership) await progress.options.commitMembership(progress.options.original, membership, liveAgents, agents);
+    else await writeAgents(projectPath, agents);
+    progress?.acknowledged(membership); stillCurrent?.();
     throw Object.assign(
       new Error(`${row.name} stopped being a helper of this agent while it was disposed; its worktree folder was already removed`),
       { worktreeRemoved: true },
@@ -4511,11 +4664,14 @@ async function disposeAgent(projectPath: string, agentId: string, options: { exp
   row.disposedAt = new Date().toISOString();
   delete row.worktreePath;
   noteDeleteReviewEffect();
-  await writeAgents(projectPath, agents);
+  if (progress?.options.commitMembership) await progress.options.commitMembership(progress.options.original, membership, liveAgents, agents);
+  else await writeAgents(projectPath, agents);
+  progress?.acknowledged(membership); stillCurrent?.();
   dropGrantRequestsFor(agentId);
   helpersEnded([agentId]);
   // A disposed helper never starts again, and the next one gets a new id: free what its sessions kept.
   forgetDelivery(agentId);
+  progress?.finished();
 }
 
 /**
@@ -4552,6 +4708,26 @@ export async function disposeHelper(
     return { ok: false, message: errorText(err), checks, ...(worktreeRemoved ? { worktreeRemoved } : {}) };
   }
   return { ok: true, message: 'Deleted', checks };
+}
+
+/** Main-private retained path. Its protected work checks and exact force choice precede runtime stops in the L coordinator.
+ * Never substitutes the ordinary status reader (which may refresh the index) for the admitted original source witness. */
+export async function disposeRetainedPatchHelper(
+  originalInput: Readonly<OriginalPatchRemovalTarget>,
+  parentInput: Readonly<{ agentId: string; projectPath?: string }>,
+): Promise<void> {
+  const original = Object.freeze({ ...originalInput }), parent = Object.freeze({ ...parentInput });
+  const admission = patchRemovalAdmission();
+  if (!admission || !hasDeleteReview() || !parent.agentId) throw new Error('patch_retained_disposal_requires_reviewed_admission');
+  admission();
+  await assertDeleteReview(original.projectPath, original.agentId); admission();
+  const { agentsById } = await readAgentsEntry(original.projectPath); admission();
+  const row = agentsById.get(original.agentId);
+  if (!row || isDisposedAgent(row) || row.parentAgentId !== parent.agentId || row.parentProjectPath !== parent.projectPath) throw new Error('patch_retained_helper_parent_or_target_changed');
+  const selected = selectedPatchRemoval(original.projectPath, row);
+  if (!selected || (['projectPath', 'agentId', 'createdAt', 'path', 'branch', 'head', 'registration'] as const).some(key => selected.original[key] !== original[key])) throw new Error('patch_retained_helper_target_changed');
+  selected.current(); admission();
+  await disposeAgent(original.projectPath, original.agentId, { expectedParentId: parent.agentId });
 }
 
 /** Every live helper below an agent, nearest first. */
