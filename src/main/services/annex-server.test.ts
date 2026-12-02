@@ -1090,6 +1090,7 @@ describe('annex-server', () => {
       ['arguments over 4 KiB', { args: JSON.stringify({ state: 'x'.repeat(4100) }) }],
       ['a nested machine', { args: '{"machine":"elsewhere"}' }],
       ['a tool outside the read set', { tool: 'start_helper' }],
+      ['a reason argument', { args: '{"reason":"approved on A"}' }],
     ])('refuses %s before the reader runs', async (_name, over) => {
       const f = await fixture();
       try {

@@ -73,6 +73,11 @@ function placeOf(places: GrantRequestPlaces, request: GrantRequest): { projectId
   return project ? { projectId: project.id, agentId: request.agentId } : null;
 }
 
+/** Whether Needs you shows this request at all. */
+export function grantRequestShown(places: GrantRequestPlaces, request: GrantRequest): boolean {
+  return placeOf(places, request) !== null;
+}
+
 /** The one Allow a request takes: once for a call, lasting for a grant. */
 function allowFor(request: Pick<GrantRequest, 'kind'>): MobileGrantAnswer {
   return request.kind === 'call' ? 'allow_once' : 'allow_lasting';

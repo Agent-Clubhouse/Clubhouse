@@ -92,7 +92,8 @@ import {
 import {
   buildDispatcherSettings, clearDispatcherChatFromPhone, forgetDispatcherFromPhone, setDispatcherModelsFromPhone, updateDispatcherFromPhone,
 } from './mobile-dispatcher-settings';
-import { getDispatcherChatPath, getDispatcherPath, getDispatcherState, onDispatcherChanged } from './dispatcher/dispatcher-service';
+import { getDispatcherState, onDispatcherChanged } from './dispatcher/dispatcher-service';
+import { grantRequestPlaces } from './grant-request-places';
 import { helperRoutingRevision, onHelperRoutingChanged } from './helper-routing';
 import { HELPER_ROUTING_CHANGED_EVENT, helperRoutingCapability, mobileHelperRouting, runHelperRoutingUpdate } from './mobile-helper-routing';
 import { minimalRouting } from '../../shared/helper-routing';
@@ -6265,14 +6266,6 @@ async function handleMobileHelperRoutingRoute(ctx: AnnexRouteContext): Promise<v
  * Where a device's grant requests can come from (#3205): the registered projects, and the Dispatcher's folders when
  * desktop Needs you shows it (on, or still running), on the agent you talk to, as the sidebar shows them.
  */
-function grantRequestPlaces(projects: ReadonlyArray<{ id: string; path: string }>): GrantRequestPlaces {
-  const state = getDispatcherState();
-  const shown = (state.enabled || state.running) && !!state.chatAgentId;
-  return { projects, app: { projectId: '__app__', agentId: '__app__' }, dispatcher: shown ? {
-    projectId: DISPATCHER_PROJECT_ID, paths: [getDispatcherPath(), getDispatcherChatPath()], agentId: state.chatAgentId!,
-    askingIds: [state.agentId, state.chatAgentId].filter((id): id is string => !!id),
-  } : null };
-}
 
 /** This machine, as snapshots and addresses name it (#3063). */
 function thisMachine(): { machine?: { fingerprint: string; name: string } } {

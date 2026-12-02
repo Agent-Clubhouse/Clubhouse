@@ -25,6 +25,7 @@ import { federationRequestRouter } from './dispatcher-federation-policy';
 
 import { FEDERATION_READ_TOOLS, FEDERATION_TOOLS, federationDirection, federationMessageDirection, federationStatus, type FederationPublicationGuard } from './dispatcher-federation-policy';
 import { AsyncLocalStorage } from 'async_hooks';
+import { HANDOFF_STATES } from '../../shared/handoffs';
 import { randomUUID } from 'crypto';
 import { tel } from '../telemetry/facade';
 import { formatAgentAddress, parseAgentAddress, routeOf } from '../../shared/agent-address';
@@ -660,11 +661,23 @@ const dispatcherReadPairings = new HumanPairingLifetimes(fingerprint => {
   return peer ? { peer, session: false } : undefined;
 }, annexPeers.trustOf);
 
-/** Plain, bounded, machine-free arguments. A nested machine would forward the read again. */
+/** Each read's exact arguments. Nothing else reaches the receiving Dispatcher's registry or its Ask request. */
+const DISPATCHER_READ_ARGS: Readonly<Record<string, Readonly<Record<string, readonly string[]>>>> = {
+  list_agents: {},
+  list_pending_approvals: {},
+  list_handoffs: { direction: ['sent', 'received'], state: HANDOFF_STATES },
+};
+
+/** Plain, bounded arguments from each tool's exact allowlist. No machine, reason or other key. */
 export function validDispatcherReadArgs(tool: unknown, args: unknown): args is Record<string, unknown> {
-  if (typeof tool !== 'string' || !FEDERATION_READ_TOOLS.has(tool)) return false;
+  if (typeof tool !== 'string' || !FEDERATION_READ_TOOLS.has(tool) || !Object.prototype.hasOwnProperty.call(DISPATCHER_READ_ARGS, tool)) return false;
   if (!args || typeof args !== 'object' || Array.isArray(args) || Object.getPrototypeOf(args) !== Object.prototype) return false;
-  if (Object.prototype.hasOwnProperty.call(args, 'machine')) return false;
+  const allowed = DISPATCHER_READ_ARGS[tool];
+  for (const key of Object.keys(args)) {
+    if (!Object.prototype.hasOwnProperty.call(allowed, key)) return false;
+    const value = (args as Record<string, unknown>)[key];
+    if (typeof value !== 'string' || !allowed[key].includes(value)) return false;
+  }
   try { return Buffer.byteLength(JSON.stringify(args), 'utf8') <= DISPATCHER_READ_ARGS_MAX_BYTES; }
   catch { /* telemetry-exempt: unserializable arguments are refused before any read. */ return false; }
 }

@@ -12,6 +12,9 @@ import { GRANT_REQUEST_REASON_MAX, type GrantRequest } from '../../../../shared/
 import { getDurableConfig } from '../../agent-config';
 import { agentRegistry } from '../../agent-registry';
 import { listGrantRequests, recordGrantRequest } from '../../grant-requests';
+import { grantRequestPlaces } from '../../grant-request-places';
+import { grantRequestShown } from '../../mobile-grant-requests';
+import * as projectStore from '../../project-store';
 import { appLog } from '../../log-service';
 import { agentNameOf } from '../ask-first';
 import { callerGrants } from '../grant-check';
@@ -34,12 +37,14 @@ function targetOf(name: RequestTarget, actionId: unknown): GrantTarget | string 
   }
 }
 
+export const PENDING_DETAIL_MAX = 500;
+
 /** What Needs you shows, without arguments, reasons, caller context or reviews. Answering stays with a person. */
 export function pendingApprovalRow(request: GrantRequest): Record<string, unknown> {
   return {
     requestId: request.requestId, kind: request.kind, agentName: request.agentName, where: request.where, actions: [...request.actions],
     ...(request.toolName !== undefined && { toolName: request.toolName }),
-    ...(request.detail !== undefined && { detail: request.detail }),
+    ...(request.detail !== undefined && { detail: request.detail.length > PENDING_DETAIL_MAX ? `${request.detail.slice(0, PENDING_DETAIL_MAX)}…` : request.detail }),
     createdAt: request.createdAt, expiresAt: request.expiresAt,
   };
 }
@@ -119,7 +124,11 @@ export function registerGrantRequestTools(): void {
         + 'With machine, that computer\'s Dispatcher lists its own, under its own permissions and approval.',
       inputSchema: { type: 'object', properties: { machine: { type: 'string', description: 'Optional paired computer name or fingerprint from list_other_dispatchers. That computer\'s Dispatcher runs this read under its own permissions and approval; its own list is returned.' } } },
     },
-    async () => text(JSON.stringify({ approvals: listGrantRequests().map(pendingApprovalRow) })),
+    async () => {
+      // Only the requests Needs you shows, by the same rule as devices.
+      const places = grantRequestPlaces(await projectStore.list());
+      return text(JSON.stringify({ approvals: listGrantRequests().filter((request) => grantRequestShown(places, request)).map(pendingApprovalRow) }));
+    },
     { group: 'dispatcher', grant: { actions: ['agent.read'], target: 'app' } },
   );
 }

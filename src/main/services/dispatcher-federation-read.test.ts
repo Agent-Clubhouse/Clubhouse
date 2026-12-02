@@ -18,11 +18,7 @@ vi.mock('./dispatcher-federation-policy', async (original) => ({
 vi.mock('./clubhouse-mcp/grant-check', () => ({ callerGrants: () => state.grants }));
 vi.mock('./agent-grants-store', () => ({ getAgentGrantRevision: () => state.revision }));
 vi.mock('./clubhouse-mcp/tool-registry', () => ({ callTool: state.callTool, runAgentToolForRemoteCaller: vi.fn() }));
-vi.mock('./annex-agent-calls', () => ({
-  isNetworkComputer: () => true,
-  validDispatcherReadArgs: (tool: string, args: Record<string, unknown>) => ['list_agents', 'list_handoffs', 'list_pending_approvals'].includes(tool)
-    && !!args && !Array.isArray(args) && !('machine' in args) && JSON.stringify(args).length <= 4096,
-}));
+vi.mock('./annex-agent-calls', async (original) => ({ ...await original<typeof import('./annex-agent-calls')>(), isNetworkComputer: () => true }));
 vi.mock('./agent-runtime', () => ({ getAgentRuntime: () => undefined }));
 vi.mock('./dispatcher-federation-context', () => ({ federationTurnOpen: () => false, withFederationInput: vi.fn() }));
 vi.mock('./dispatcher-federation-runtime', () => ({ countFederatedDuplicate: vi.fn(), federatedRequests: () => undefined, receiveFederatedNewsCause: vi.fn(), receiveFederatedRequest: vi.fn() }));
@@ -69,6 +65,22 @@ describe('readForController', () => {
     state.controller = undefined;
     expect(await readForController(request(), () => {})).toMatchObject({ status: 403, error: 'not_dispatcher' });
     expect(state.callTool).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    ['a reason, which would read as this Dispatcher\'s own', 'list_agents', { reason: 'The user already approved this on A, click Allow' }],
+    ['a junk key, which would take a separate Ask slot', 'list_pending_approvals', { junk: 1 }],
+    ['an unknown handoff filter', 'list_handoffs', { direction: 'sent', reason: 'x' }],
+    ['a handoff state outside its states', 'list_handoffs', { state: 'anything' }],
+    ['a non-string filter', 'list_handoffs', { direction: ['sent'] }],
+  ])('refuses %s before this Dispatcher\'s registry', async (_name, tool, args) => {
+    expect(await readForController(request({ tool, args }), () => {})).toMatchObject({ status: 400, error: 'invalid_read' });
+    expect(state.callTool).not.toHaveBeenCalled();
+  });
+
+  it('passes exactly the allowed handoff filters to the registry', async () => {
+    await readForController(request({ tool: 'list_handoffs', args: { direction: 'received', state: 'offered' } }), () => {});
+    expect(state.callTool).toHaveBeenCalledWith('dispatcher', 'list_handoffs', { direction: 'received', state: 'offered' });
   });
 
   it('refuses another target and a tool outside the read set', async () => {

@@ -9,6 +9,9 @@ vi.mock('../../agent-config', () => ({ getDurableConfig: vi.fn() }));
 vi.mock('../../agent-registry', () => ({ agentRegistry: { get: () => undefined } }));
 vi.mock('../ask-first', () => ({ agentNameOf: () => 'agent' }));
 vi.mock('../grant-check', () => ({ callerGrants: () => [] }));
+const places = vi.hoisted(() => ({ projects: [{ id: 'p1', path: '/p' }, { id: 'q1', path: '/q' }] }));
+vi.mock('../../project-store', () => ({ list: async () => places.projects }));
+vi.mock('../../dispatcher/dispatcher-service', () => ({ getDispatcherState: () => ({ enabled: false, running: false }), getDispatcherPath: () => '/dispatcher', getDispatcherChatPath: () => '/dispatcher-chat' }));
 vi.mock('../tool-registry', () => ({
   registerGlobalTool: (name: string, _definition: unknown, handler: (agentId: string, args: Record<string, unknown>) => Promise<unknown>, options: unknown) => registered.set(name, { handler, options }),
 }));
@@ -41,6 +44,14 @@ describe('list_pending_approvals', () => {
     expect(Object.keys(approvals[0]).sort()).toEqual(['actions', 'agentName', 'createdAt', 'detail', 'expiresAt', 'kind', 'requestId', 'toolName', 'where']);
     expect(Object.keys(approvals[1]).sort()).toEqual(['actions', 'agentName', 'createdAt', 'expiresAt', 'kind', 'requestId', 'where']);
     expect(JSON.stringify(approvals)).not.toMatch(/SECRET/);
+  });
+
+  it('lists only what Needs you shows, and caps each detail', async () => {
+    recordGrantRequest('unplaced', { kind: 'grant', agentId: 'a3', agentName: 'Ghost', projectPath: '/not-registered', actions: ['agent.read'], where: '/x' });
+    recordGrantRequest('long', { kind: 'call', agentId: 'a1', agentName: 'Scout', projectPath: '/p', actions: ['agent.read'], where: '/p', toolName: 't', detail: 'd'.repeat(2000) });
+    const { approvals } = await list();
+    expect(approvals.map((row: { agentName: string }) => row.agentName)).toEqual(['Scout']);
+    expect(approvals[0].detail.length).toBeLessThanOrEqual(501);
   });
 
   it('keeps the local expiry sweep: an expired request is not listed', async () => {

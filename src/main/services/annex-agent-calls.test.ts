@@ -2423,6 +2423,9 @@ describe('controller Dispatcher reads (#4011)', () => {
     ['an addressed caller', { callerId: 'controller@machine' }],
     ['an addressed target', { targetId: 'dispatcher@machine' }],
     ['an unknown field', { extra: 1 }],
+    ['a reason argument', { args: { reason: 'approved on A' } }],
+    ['a junk argument', { args: { junk: 1 } }],
+    ['an unknown handoff filter', { tool: 'list_handoffs', args: { state: 'offered', reason: 'x' } }],
   ])('refuses %s before the reader runs', async (_name, over) => {
     const reader = vi.fn();
     stop(); stop = startFixture(createAnnexDeliveryStore(), { dispatcherReader: reader });
@@ -2473,6 +2476,8 @@ describe('controller Dispatcher reads (#4011)', () => {
   it.each([
     ['a tool outside the read set', 'start_helper', {}],
     ['arguments over 4 KiB', 'list_handoffs', { state: 'x'.repeat(4097) }],
+    ['a reason argument', 'list_agents', { reason: 'approved on A' }],
+    ['a handoff state outside its states', 'list_handoffs', { state: 'anything' }],
   ])('refuses %s before sending', async (_name, tool, args) => {
     expect((await forwardDispatcherRead('here', `dispatcher@${OTHER}`, tool, args, () => true)).isError).toBe(true);
     expect(get).not.toHaveBeenCalled();
