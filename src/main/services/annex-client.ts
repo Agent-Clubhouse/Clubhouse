@@ -12,6 +12,7 @@ import { isAgentRuntimeInfo, isRuntimeSwitchResult, type AgentRuntimeInfo, type 
 import { flushPeerObservations } from './annex-peer-store';
 import { DESKTOP_REMOTE_COMMANDS } from '../../shared/desktop-mobile-commands';
 import type { RemoteMarketplaceCatalog, RemoteMarketplaceIntent, RemoteMarketplaceOperation } from '../../shared/annex-marketplace';
+import { isRemoteNotificationSnapshot, type RemoteNotificationSnapshot } from '../../shared/remote-notification-settings';
 import { parseRemoteAppSettings, type RemoteAppSettings, type RemoteAppSettingsPatch } from '../../shared/remote-app-settings';
 import { isHostAvailability, type HostAvailability, type HostAvailabilityChange, type HostAvailabilityResult } from '../../shared/host-availability';
 import { receiveRemoteReorder, retireRemoteReorders } from './remote-reorder-commands';
@@ -4887,6 +4888,15 @@ async function submitHostOperation(host: string, prefix: string, route: string, 
   return hostOperationRequest(host, prefix, route, HOST_OPERATION_LIMITS.responseBytes, { operation: commit.operation, admission: commit.admission }, document);
 }
 
+/** Read-only, original window/pair/transport-bound; never grants review or submit authority. */
+export async function requestNotificationSettings(host: string, document: InstructionDocumentScope): Promise<RemoteNotificationSnapshot> {
+  const lease = instructionTransport(host); document.current();
+  const result = await hostOperationRequest(host, 'notification_settings', 'app/notification-settings', 8192, undefined, document);
+  document.current();
+  if (!satelliteRequestCurrent(lease)) throw new Error('notification_settings_transport_retired');
+  if (!isRemoteNotificationSnapshot(result)) throw new Error('notification_settings_invalid_response');
+  return result;
+}
 export async function requestAgentInstructions(host: string, target: AgentInstructionsTarget, document: InstructionDocumentScope): Promise<LocalAgentInstructionsView> {
   if (!isAgentInstructionsTarget(target)) throw new Error('agent_instructions_invalid');
   const lease = instructionTransport(host); document.current();

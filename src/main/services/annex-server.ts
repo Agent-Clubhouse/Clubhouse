@@ -273,6 +273,7 @@ import { createAnnexGroupScope } from './annex-group-scope-host';
 import { createAnnexGroupScopeApply } from './annex-group-scope-apply-host';
 import { GROUP_SCOPE_APPLY_PREFIX, GROUP_SCOPE_APPLY_LIMITS } from '../../shared/remote-group-scope-apply';
 import { GROUP_SCOPE_ERROR_PREFIX, GROUP_SCOPE_LIMITS, decodeGroupScopeQuery } from '../../shared/remote-group-scope';
+import { createAnnexNotificationSettingsRead } from './annex-notification-settings-host';
 import { combinePrivateReadAssertions, sendPrivateJson } from './annex-private-read';
 import { createAnnexAgentProviderMcp } from './annex-agent-provider-mcp-host';
 import { AGENT_PROVIDER_MCP_ERROR_PREFIX, AGENT_PROVIDER_MCP_LIMITS } from '../../shared/remote-agent-provider-mcp';
@@ -4968,6 +4969,27 @@ function isDesktopNetworkMember(fingerprint: string | undefined): boolean {
 }
 
 /** MCP Actions inventory under an authenticated foreign reader, outside mutation replay. */
+const notificationSettingsRead = createAnnexNotificationSettingsRead();
+async function handleNotificationSettingsRoute(ctx: AnnexRouteContext): Promise<void> {
+  ctx.res.setHeader('Cache-Control', 'no-store');
+  if (ctx.requireMtls()) return;
+  const principal = { ...ctx.principal }, server = tlsServer, generation = serverGeneration;
+  const pairing = humanPairings.capture(principal.fingerprint);
+  const current = combinePrivateReadAssertions(ctx.assertRecoveryCurrent, () => {
+    if (!server || server !== tlsServer || generation !== serverGeneration || !pairing.current()
+      || !stillAuthorized(principal, authorizerDeps) || !ctx.reauthorize().ok || !reverseRequestLive(ctx.req)
+      || ctx.req.aborted || ctx.res.destroyed || ctx.req.socket?.destroyed) throw new Error('notification_settings_authorization_revoked');
+  });
+  ctx.assertRecoveryCurrent = current;
+  try {
+    current(); const answer = notificationSettingsRead(current);
+    ctx.assertRecoveryCurrent = combinePrivateReadAssertions(current, answer.assertRecoveryCurrent);
+    sendPrivateJson(ctx.res, 200, answer.data, ctx.assertRecoveryCurrent);
+  } catch {
+    // telemetry-exempt: no saved preference, file path or native error enters refusal/replay diagnostics.
+    sendPrivateJson(ctx.res, 403, { error: 'notification_settings_unavailable' }, current);
+  }
+}
 async function handleAgentActionsCatalogRoute(ctx: AnnexRouteContext): Promise<void> {
   ctx.res.setHeader('Cache-Control', 'no-store');
   if (ctx.requireMtls()) return;
@@ -7174,6 +7196,7 @@ const ANNEX_HTTP_ROUTE_TABLE: AnnexHttpRoute[] = [
   { method: 'GET', pattern: /^\/api\/v1\/network\/agent-project-catalog(?:\?.*)?$/, handler: handleAgentProjectCatalogRoute },
   { method: 'POST', pattern: agentCallRoutePattern, handler: handleNetworkAgentCallRoute },
   { method: 'POST', pattern: /^\/api\/v1\/network\/agent-delivery-capabilities$/, handler: handleNetworkAgentDeliveryCapabilitiesRoute },
+  { method: 'GET', pattern: /^\/api\/v1\/app\/notification-settings$/, handler: Object.assign(handleNotificationSettingsRoute, { privateRead: true as const }) },
   { method: 'GET', pattern: /^\/api\/v1\/network\/agent-actions-catalog(?:\?.*)?$/, handler: Object.assign(handleAgentActionsCatalogRoute, { privateRead: true as const }) },
   { method: 'GET', pattern: /^\/api\/v1\/network\/dispatcher-read(?:\?.*)?$/, handler: Object.assign(handleDispatcherReadRoute, { privateRead: true as const }) },
   { method: 'POST', pattern: /^\/api\/v1\/network\/project-links-capabilities$/, handler: (ctx) => handleReplicaNetworkRoute(ctx, PROJECT_LINKS_ROUTE, true) },

@@ -94,6 +94,7 @@ vi.mock('../services/annex-client', () => ({
   requestBulletinDigest: vi.fn(async () => []),
   requestHostAvailability: vi.fn(async () => ({})),
   patchHostAvailability: vi.fn(async () => ({})),
+  requestNotificationSettings: vi.fn(),
   requestAgentInstructions: vi.fn(async () => ({})), reviewAgentInstructions: vi.fn(async () => ({})),
   submitAgentInstructions: vi.fn(async () => ({})), requestAgentInstructionsOutcome: vi.fn(async () => ({})),
 }));
@@ -852,6 +853,22 @@ describe('annex-client-handlers', () => {
     await vi.waitFor(() => expect(release).toBeTypeOf('function'));
     sender.emit('destroyed'); expect(signal.aborted).toBe(true); release(); await rejected;
     expect(sender.listenerCount('destroyed')).toBe(0); expect(sender.listenerCount('did-start-navigation')).toBe(0);
+  });
+
+  it.each(['did-start-navigation', 'destroyed'])('notification private read rejects a late reply after %s', async eventName => {
+    const previous = vi.mocked(BrowserWindow.fromWebContents).getMockImplementation();
+    const sender = Object.assign(new EventEmitter(), { mainFrame: {}, isDestroyed: () => false });
+    vi.mocked(BrowserWindow.fromWebContents).mockReturnValue({ isDestroyed: () => false } as never);
+    const handler = handlers.get(IPC.ANNEX_CLIENT.GET_NOTIFICATION_SETTINGS)!;
+    let release!: () => void;
+    vi.mocked(annexClient.requestNotificationSettings).mockImplementationOnce(async () => { await new Promise<void>(resolve => { release = resolve; }); return { version: 1, state: 'unavailable', reason: 'invalid' }; });
+    try {
+      await expect(handler({ sender, senderFrame: {} }, 'host')).rejects.toThrow('human_window_required');
+      const pending = handler({ sender, senderFrame: sender.mainFrame }, 'host');
+      const rejected = expect(pending).rejects.toThrow('human_window_required');
+      await vi.waitFor(() => expect(release).toBeTypeOf('function'));
+      sender.emit(eventName, {}, 'https://host/', false, true); release(); await rejected;
+    } finally { sender.emit('destroyed'); vi.mocked(BrowserWindow.fromWebContents).mockImplementation(previous!); }
   });
 
   it('instruction IPC captures a main-owned document witness across all four operations without accepting a caller nonce', async () => {
