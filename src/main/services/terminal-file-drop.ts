@@ -39,30 +39,67 @@ interface RecordState {
   stage?: TerminalDropStage; state: TerminalDropReceipt['state']; attempted: boolean; error?: string;
   tail: Promise<unknown>; preparing: boolean; unsubscribe?: () => void;
 }
+/** How often a receiving admission's original target is asked whether it is still current, with no request arriving (#4107). */
+export const TERMINAL_DROP_REVALIDATE_MS = 5_000;
 /** Process-local admissions: restart/forgotten IDs cannot authorize a fresh upload or insertion. */
 export class TerminalFileDrops {
   private readonly records = new Map<string, RecordState>();
   private reserved = 0;
   private timer?: ReturnType<typeof setTimeout>;
-  constructor(private readonly store: TerminalDropStore, private readonly seenTtlMs: number, private readonly now: () => number = () => performance.now()) {}
+  /** The absolute time of the next look. Fixed while receiving records exist, so request traffic that reschedules cannot push it back. */
+  private nextLook?: number;
+  constructor(private readonly store: TerminalDropStore, private readonly seenTtlMs: number, private readonly now: () => number = () => performance.now(),
+    private readonly revalidateMs: number = TERMINAL_DROP_REVALIDATE_MS) {}
+  /** Not yet inserted or refused: only these can still be retired by their target going stale. */
+  private receiving(r: RecordState) { return !r.preparing && r.state === 'receiving' && !r.attempted; }
   private schedule() {
     clearTimeout(this.timer);
     const pending = [...this.records.values()].filter(r => !r.preparing);
     if (!pending.length) return;
-    this.timer = setTimeout(() => { void this.sweep().catch(() => { /* A failed cleanup retains its reservation. */ }); }, Math.max(1, Math.min(...pending.map(r => r.cleanupAt)) - this.now()));
+    // The next deadline, or the next bounded look at a receiving target, whichever is first. The look is an absolute time, set once and
+    // cleared only by a look (or by the last receiving record ending), so a refused begin, commit, status or retire never defers it.
+    const look = pending.some(r => this.receiving(r)) ? (this.nextLook ??= this.now() + this.revalidateMs) : (this.nextLook = undefined);
+    const due = Math.min(...pending.map(r => r.cleanupAt), ...(look === undefined ? [] : [look]));
+    this.timer = setTimeout(() => { void this.sweep(true).catch(() => { /* A failed cleanup retains its reservation. */ }); }, Math.max(1, due - this.now()));
     this.timer.unref?.();
   }
-  private async sweep() {
-    for (const r of this.records.values()) {
-      if (r.preparing || r.cleanupAt > this.now()) continue;
-      await this.serial(r, async () => {
-        if (this.records.get(r.operation) !== r || r.cleanupAt > this.now()) return;
-        await this.removeStage(r);
-        if (r.state === 'refused' && r.receiptExpires > this.now()) r.cleanupAt = r.receiptExpires;
-        else this.records.delete(r.operation);
-      });
-    }
-    this.schedule();
+  /** `look` is the timer's bounded check of receiving targets; a request's own sweep never waits on another record's queue for it. */
+  private async sweep(look = false) {
+    if (look) this.nextLook = undefined;
+    // One record's failed cleanup must not stop the others or the next look: it keeps its reservation, is retried a look later, and the first error still reaches the caller.
+    let failure: unknown, failed = false;
+    try {
+      for (const r of this.records.values()) {
+        if (r.preparing) continue;
+        try {
+          if (r.cleanupAt > this.now()) {
+            // No deadline yet: a receiving admission whose original PTY, registration or permission has gone is retired here, without waiting for a request.
+            if (look && this.receiving(r)) await this.revalidate(r);
+            continue;
+          }
+          await this.serial(r, async () => {
+            if (this.records.get(r.operation) !== r || r.cleanupAt > this.now()) return;
+            await this.removeStage(r);
+            if (r.state === 'refused' && r.receiptExpires > this.now()) r.cleanupAt = r.receiptExpires;
+            else this.records.delete(r.operation);
+          });
+        } catch (error) {
+          // telemetry-exempt: rethrown to the caller after the other records are served; the reservation stays until a later removal succeeds
+          if (r.cleanupAt <= this.now()) r.cleanupAt = this.now() + this.revalidateMs;
+          if (!failed) { failed = true; failure = error; }
+        }
+      }
+    } finally { this.schedule(); }
+    if (failed) throw failure;
+  }
+  /** Through the record's serial queue, so it never overlaps a request's own check, write or cleanup. Releases the stage and reservation once; nothing was inserted. */
+  private async revalidate(r: RecordState) {
+    await this.serial(r, async () => {
+      if (this.records.get(r.operation) !== r || !this.receiving(r)) return;
+      try { r.target.current(); return; } catch { /* telemetry-exempt: a stale target is the expected outcome; the refusal receipt carries the closed code */ }
+      r.state = 'refused'; r.error = 'terminal_drop_not_inserted'; r.cleanupAt = this.now();
+      await this.cleanRefused(r);
+    });
   }
   /** Called under the record's serial queue; a refused receipt retains no file bytes or live target subscription. */
   private async removeStage(r: RecordState) {
