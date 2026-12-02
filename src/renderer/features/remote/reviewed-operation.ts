@@ -11,7 +11,7 @@ export class ReviewedOperationError extends Error {
 }
 /** The host's coded refusal inside an IPC error message, or undefined. Nothing else from the message is kept. */
 export const refusalCode = (error: unknown): string | undefined =>
-  (error instanceof Error ? error.message : '').match(/\b(?:agent_icon|folder_setting|checkpoint|agent_instructions)_[a-z_]{1,80}\b/)?.[0];
+  (error instanceof Error ? error.message : '').match(/\b(?:agent_icon|folder_setting|checkpoint|agent_instructions|agent_provider_skills)_[a-z_]{1,80}\b/)?.[0];
 
 export async function runReviewedOperation<A extends ReviewedAdmission, R extends ReviewedReceipt>(steps: {
   review(): Promise<A>;
@@ -73,6 +73,6 @@ function reasonText(code?: string): string {
   if (code === 'checkpoint_too_large') return ' because the checkpoint result exceeds the host response limit';
   if (code === 'agent_instructions_too_large') return ' because complete instructions must fit the host limit of 32 KiB';
   if (code === 'agent_instructions_read_retired' || code === 'agent_instructions_transport_retired') return ' because the original host or document connection changed';
-  const reason = code.replace(/^(agent_icon|folder_setting|checkpoint|agent_instructions)_/, '');
+  const reason = code.replace(/^(agent_icon|folder_setting|checkpoint|agent_instructions|agent_provider_skills)_/, '');
   return REASONS[reason] ?? '';
 }
