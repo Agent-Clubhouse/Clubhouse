@@ -28,7 +28,7 @@ vi.mock('./log-service', () => ({ appLog: vi.fn() }));
 vi.mock('./settings-audit', () => ({ auditChanged: vi.fn(), auditChanges: vi.fn() }));
 vi.mock('./context-window', () => ({ contextWindowCheck: m.native }));
 vi.mock('./managed-agents/changed-notice', () => ({ noteManagedSettingsChanged: vi.fn() }));
-import { clearAgentConfigCache, flushAllAgentConfigs, peekCachedDurableConfigs, updateDurableConfig } from './agent-config';
+import { clearAgentConfigCache, flushAllAgentConfigs, flushAgentConfig, peekCachedDurableConfigs, updateDurableConfig } from './agent-config';
 import { prepareHostDeletePatchPlan } from './delete-patch-plan';
 const nativeIt = process.platform === 'win32' ? it.skip : it;
 let projects: string[], originals: DurableAgentConfig[][], allowed: boolean, admitted: boolean, reports: PatchRemovalProgressReceipt[];
@@ -44,7 +44,7 @@ beforeEach(async () => {
   m.generation = 0; m.fileSync = m.parentSync = undefined; m.native.mockClear(); allowed = admitted = true; reports = []; handles = [];
   const row = (id: string): DurableAgentConfig => ({ id, name: `Original ${id}`, color: 'blue', createdAt: `original-${id}`, worktreePath: path.join(m.root, `inert-${id}`), branchStartSha: 'a'.repeat(40), branch: id });
   originals = [[row('root'), { ...row('local'), parentAgentId: 'root', requestedAccess: 'standard', helperTemplateId: 'custom-template', orchestration: { control: 'ask-everything', maxHelpers: 3 } }],
-    [{ ...row('foreign'), parentAgentId: 'root', parentProjectPath: projects[0], helperTemplateId: 'foreign-template' }], []];
+    [{ ...row('foreign'), parentAgentId: 'root', parentProjectPath: projects[0], helperTemplateId: 'foreign-template' }], [row('unrelated')]];
   for (const [index, project] of projects.entries()) { await fs.mkdir(path.dirname(primary(project)), { recursive: true }); await fs.writeFile(primary(project), JSON.stringify(originals[index]), { mode: 0o600 });
     await updateDurableConfig(project, 'missing', {}); }
   await fs.writeFile(path.join(m.root, 'projects.json'), JSON.stringify({ version: 1, projects: projects.map((project, index) => ({ id: `p${index}`, path: project, name: `Project ${index}` })) }));
@@ -77,7 +77,7 @@ nativeIt('uses original host-built transitions across owned helpers, then remove
   await metadata.commit(root, scope, before, before.filter(row => row.id !== 'root'), reports); receipt.acknowledged.push(scope); receipt.membership = 'writes_acknowledged';
   await metadata.settle(root, reports); metadata.current();
   expect(loaded(projects[0])).toEqual([expect.objectContaining({ id: 'local', helperTemplateId: 'custom-template', disposedAt: '2026-12-01T00:00:00.000Z' })]);
-  expect(loaded(projects[2])).toEqual([]); expect(m.native).not.toHaveBeenCalled();
+  expect(loaded(projects[2])).toEqual(originals[2]); expect(m.native).not.toHaveBeenCalled();
   metadata.dispose(); expect(metadata.publications(root)).toEqual([{ scope: 0, publication: 'renamed', disk: 'observed', cache: 'accepted', stage: 'removed' }]);
 });
 nativeIt('retains original unknown/config fields while releasing the reviewed local and foreign direct helpers', async () => {
@@ -108,15 +108,15 @@ nativeIt.each(['cache', 'primary', 'registration', 'owner', 'task'] as const)('r
   const { targets, metadata } = await prepare(), target = targets.find(target => target.target.agentId === 'local')!, scope = target.membership[0]; report(target);
   const before = loaded(scope.projectPath);
   m.fileSync = async () => {
-    if (reason === 'cache') await updateDurableConfig(projects[2], 'not-present', { helperTemplateId: 'noop' }).then(() => clearAgentConfigCache(projects[2]));
-    if (reason === 'primary') await fs.writeFile(primary(projects[2]), '[{"id":"new","createdAt":"new","name":"New"}]');
+    if (reason === 'cache') await updateDurableConfig(projects[0], 'local', { helperTemplateId: 'ordinary-change' });
+    if (reason === 'primary') await fs.writeFile(primary(projects[0]), '[{"id":"new","createdAt":"new","name":"New"}]');
     if (reason === 'registration') m.generation++;
     if (reason === 'owner') allowed = false;
     if (reason === 'task') admitted = false;
   };
   await expect(metadata.commit(target, scope, before, disposed(before, 'local'), reports)).rejects.toThrow();
   expect(metadata.publications(target)).toEqual([{ scope: 0, publication: 'not_attempted', disk: 'original', cache: 'not_accepted', stage: 'removed' }]);
-  expect(JSON.parse(await fs.readFile(primary(projects[0]), 'utf8'))).toEqual(originals[0]);
+  expect(JSON.parse(await fs.readFile(primary(projects[0]), 'utf8'))).toEqual(reason === 'primary' ? [{ id: 'new', createdAt: 'new', name: 'New' }] : originals[0]);
 });
 nativeIt('preserves post-rename disk publication on an ordinary cache race, then refuses every later target', async () => {
   const { targets, metadata } = await prepare(), target = targets.find(target => target.target.agentId === 'local')!, scope = target.membership[0]; report(target);
@@ -156,13 +156,23 @@ nativeIt('binds the branch predicate to original observed removal and pristine r
   await updateDurableConfig(projects[0], 'local', { helperTemplateId: 'ordinary-new-setting' });
   expect(() => metadata.beforeBranch(target, reports)).toThrow(); expect(metadata.publications(target)).toEqual([]);
 });
-nativeIt.each(['unloaded', 'dirty', 'missing-primary'] as const)('refuses a %s registered project before any native effect without warming or adopting it', async kind => {
-  if (kind === 'unloaded') clearAgentConfigCache(projects[2]);
+nativeIt.each(['unloaded', 'dirty', 'missing-primary'] as const)('refuses a %s affected project before any native effect without warming or adopting it', async kind => {
+  if (kind === 'unloaded') clearAgentConfigCache(projects[0]);
   if (kind === 'dirty') await updateDurableConfig(projects[0], 'local', { helperTemplateId: 'ordinary-pending-setting' });
-  if (kind === 'missing-primary') await fs.unlink(primary(projects[2]));
+  if (kind === 'missing-primary') await fs.unlink(primary(projects[0]));
   await expect(prepare()).rejects.toThrow();
   expect(m.native).not.toHaveBeenCalled();
-  expect(JSON.parse(await fs.readFile(primary(projects[0]), 'utf8'))).toEqual(originals[0]);
+  if (kind === 'missing-primary') await expect(fs.readFile(primary(projects[0]))).rejects.toMatchObject({ code: 'ENOENT' });
+  else expect(JSON.parse(await fs.readFile(primary(projects[0]), 'utf8'))).toEqual(originals[0]);
   // Partial constructor reservations were released; ordinary flush barriers do not wait for a failed plan.
   await flushAllAgentConfigs();
+});
+
+nativeIt('reserves only transition projects: an unrelated ordinary update flushes and retires old admission', async () => {
+  const { metadata } = await prepare();
+  await updateDurableConfig(projects[2], 'unrelated', { helperTemplateId: 'unrelated-human-template' });
+  // This would wait behind L if the unrelated cache had been reserved.
+  await flushAgentConfig(projects[2]);
+  expect(JSON.parse(await fs.readFile(primary(projects[2]), 'utf8'))[0].helperTemplateId).toBe('unrelated-human-template');
+  expect(() => metadata.current()).toThrow(); expect(loaded(projects[2])[0].helperTemplateId).toBe('unrelated-human-template');
 });

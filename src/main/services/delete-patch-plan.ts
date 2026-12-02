@@ -11,7 +11,7 @@ import { reviewApprovalView } from '../../shared/approval-routing';
 import { isDisposedAgent } from '../../shared/agent-helpers';
 import { getBaseDirPath } from './base-dir';
 import { projectRegistryMutationState } from './project-store';
-import { agentConfigGeneration } from './agent-config';
+import { agentConfigGeneration, flushAgentConfig, peekCachedDurableConfigs } from './agent-config';
 import { isDispatcherIdentityAgentId, isDispatcherPath } from './dispatcher/dispatcher-service';
 import { readReadOnlyPrimaryMetadata, createReadOnlyMetadataBudget } from './read-only-agent-target-witness';
 import type { RegisteredPatchTarget, PatchTargetRef } from './delete-patch-preparation';
@@ -20,6 +20,7 @@ import { inspectDeletePatchWorktree, type PatchInspection, type PatchInspectionT
 import { createDeletePatchMembershipReader, type PatchMembershipChange } from './delete-patch-membership';
 import { captureOriginalPatchSourceSequence } from './delete-patch-sequence-source';
 import type { PatchRemovalProgressReceipt } from './delete-patch-removal';
+import { compareStoppedPatchRows, type StoppedPatchTarget } from './delete-patch-exit-rows';
 import { captureDeletePatchNativeMetadata } from './delete-patch-native-metadata';
 
 export class DeletePatchPlanError extends Error { constructor(readonly code: string) { super(code); } }
@@ -58,6 +59,7 @@ export async function prepareHostDeletePatchPlan(rawSelection: DeletePatchSelect
     || !['dispose', 'keep'].includes(rawSelection.helpers) || typeof rawSelection.force !== 'boolean') fail('patch_plan_invalid_selection');
   const selection = { projectId: rawSelection.projectId, agentId: rawSelection.agentId, helpers: rawSelection.helpers, force: rawSelection.force };
   const registry = projectRegistryMutationState(), configGeneration = agentConfigGeneration();
+  let membershipGeneration = configGeneration;
   if (registry.pending) fail();
   const budget = createReadOnlyMetadataBudget(), receipts: Array<{ current(): boolean }> = [], files = new Map<string, { value: string; namespace: boolean }>(), roots = new Map<string, string>();
   const agentMetadataFiles = new Set<string>();
@@ -77,7 +79,7 @@ export async function prepareHostDeletePatchPlan(rawSelection: DeletePatchSelect
   };
   const current = () => {
     authority(); registrationCurrent();
-    if (agentConfigGeneration() !== configGeneration) fail();
+    if (agentConfigGeneration() !== membershipGeneration) fail();
     for (const [file, version] of files) if (stamp(file, version.namespace) !== version.value) fail();
   };
   const registryRaw = metadata(getBaseDirPath(), 'projects.json');
@@ -127,8 +129,21 @@ export async function prepareHostDeletePatchPlan(rawSelection: DeletePatchSelect
   const roleCurrent = () => {
     current(); for (const row of [root, ...visible]) if (isDispatcherIdentityAgentId(row.config.id)) fail('patch_plan_target_unsupported');
   };
+  const transitionPathsWithoutInspection = new Set(destructive.map(row => row.project.path));
+  if (selection.helpers === 'keep') for (const child of visible.filter(child => child.config.parentAgentId === root.config.id
+    && (child.config.parentProjectPath ?? child.project.path) === root.project.path)) transitionPathsWithoutInspection.add(child.project.path);
   const membershipRegistrationCurrent = () => {
     registrationCurrent(); for (const row of [root, ...visible]) if (isDispatcherIdentityAgentId(row.config.id)) fail('patch_plan_target_unsupported');
+    // Unchanged projects need observations, not reservations. Their ordinary
+    // writers remain free to flush; any new membership retires this old plan.
+    for (const project of projects.filter(project => !transitionPathsWithoutInspection.has(project.path))) {
+      for (const file of [path.join(project.path, '.clubhouse/agents.json'), path.join(project.path, '.clubhouse/agents.json.bak')]) {
+        const original = files.get(file); if (!original || stamp(file) !== original.value) fail();
+      }
+      const view = peekCachedDurableConfigs(project.path);
+      if (view.state === 'too_large') fail();
+      if (view.state === 'loaded' && canonical(view.agents) !== canonical(rows.filter(row => row.project.id === project.id).map(row => row.config))) fail();
+    }
   };
   const branches = (row: Row) => destructive.filter(other => other.project.id === row.project.id).flatMap(other => other.config.branch ? [other.config.branch] : []).sort();
   const inspections = new Map<string, PatchInspection>();
@@ -199,7 +214,51 @@ export async function prepareHostDeletePatchPlan(rawSelection: DeletePatchSelect
     projectPath: scope.projectPath, agentId, kind: agentId === target.original.agentId && scope.projectPath === target.original.projectPath
       ? (target.target.agentId === root.config.id ? 'delete' : 'dispose') : 'release',
   } satisfies PatchMembershipChange))) }));
+  const originalInventories = projects.map(project => ({ projectPath: project.path, agents: rows.filter(row => row.project.id === project.id).map(row => row.config) }));
+  let membershipInventories = structuredClone(originalInventories);
+  const stopped: StoppedPatchTarget[] = [];
+  const originalCacheEntries = new Map<string, () => boolean>();
+  const sameEntries = () => { for (const check of originalCacheEntries.values()) if (!check()) fail('patch_stopped_cache_replaced'); };
+  const assertBeforeStops = () => {
+    roleCurrent();
+    for (const inventory of membershipInventories) {
+      const view = peekCachedDurableConfigs(inventory.projectPath);
+      if (transitionPathsWithoutInspection.has(inventory.projectPath) && view.state !== 'loaded') fail('patch_membership_pristine_cache_required');
+      if (view.state === 'loaded') {
+        if (canonical(view.agents) !== canonical(inventory.agents) || !view.current()) fail('patch_membership_pristine_cache_required');
+        if (!originalCacheEntries.has(inventory.projectPath)) originalCacheEntries.set(inventory.projectPath, view.sameEntry);
+      }
+    }
+    sameEntries();
+    roleCurrent();
+  };
   return {
+    assertBeforeStops,
+    /** Main-private stop receipt only. It may not be reconstructed from a controller DTO. */
+    async acceptStoppedTarget(target: StoppedPatchTarget) {
+      registrationCurrent(); sameEntries();
+      if (!destructive.some(row => row.project.path === target.projectPath && row.config.id === target.agentId)
+        || stopped.some(row => row.projectPath === target.projectPath && row.agentId === target.agentId)) fail('patch_stopped_rows_changed');
+      await flushAgentConfig(target.projectPath); registrationCurrent(); sameEntries();
+      const ownedFiles = new Set([path.join(target.projectPath, '.clubhouse/agents.json'), path.join(target.projectPath, '.clubhouse/agents.json.bak')]);
+      for (const file of agentMetadataFiles) if (!ownedFiles.has(file) && stamp(file) !== files.get(file)!.value) fail();
+      const exitBudget = createReadOnlyMetadataBudget();
+      const samples = projects.map(project => ({ projectPath: project.path, read: readReadOnlyPrimaryMetadata(project.path, '.clubhouse/agents.json', { budget: exitBudget }) }));
+      const actual = samples.map(sample => ({ projectPath: sample.projectPath, agents: sample.read.raw as DurableAgentConfig[] }));
+      const accepted = compareStoppedPatchRows(originalInventories, actual, [...stopped, target]);
+      const caches = accepted.filter(row => transitionPathsWithoutInspection.has(row.projectPath)).map(inventory => {
+        const view = peekCachedDurableConfigs(inventory.projectPath);
+        if (view.state !== 'loaded' || canonical(view.agents) !== canonical(inventory.agents) || !view.current()) fail('patch_membership_pristine_cache_required');
+        return () => view.state === 'loaded' && view.current();
+      });
+      registrationCurrent(); sameEntries();
+      for (const sample of samples) if (!sample.read.receipt.current()) fail();
+      for (const check of caches) if (!check()) fail();
+      membershipGeneration = agentConfigGeneration();
+      for (const file of ownedFiles) files.set(file, { value: stamp(file), namespace: false });
+      membershipInventories = accepted.map(row => ({ projectPath: row.projectPath, agents: structuredClone([...row.agents]) })); stopped.push({ ...target });
+      assertBeforeStops();
+    },
     review: structuredClone(review), targets: destructive.map(row => ({ projectId: row.project.id, agentId: row.config.id })), resolve,
     /** Suggested descendant-before-parent order, not an effect permission or a substitute for local cascade guards. */
     removalOrder: [...(selection.helpers === 'dispose' ? [...visible].reverse() : []), root].map(row => ({ projectId: row.project.id, agentId: row.config.id })),
@@ -217,8 +276,7 @@ export async function prepareHostDeletePatchPlan(rawSelection: DeletePatchSelect
     createMembershipReader(summaries: readonly DeletePatchOutputSummary[]) {
       roleCurrent(); const targets = bindPreparedOutputs(summaries);
       const paths = new Set(targets.flatMap(target => target.membership.map(scope => scope.projectPath)));
-      const inventories = projects.filter(project => paths.has(project.path)).map(project => ({ projectPath: project.path,
-        agents: rows.filter(row => row.project.id === project.id).map(row => row.config) }));
+      const inventories = membershipInventories.filter(project => paths.has(project.projectPath));
       const transitions = membershipTransitions(targets);
       const reader = createDeletePatchMembershipReader(inventories, transitions, membershipRegistrationCurrent);
       roleCurrent(); return reader;
@@ -226,7 +284,7 @@ export async function prepareHostDeletePatchPlan(rawSelection: DeletePatchSelect
     /** Called by the coordinator after all-target retention/source capture, never from an unsubmitted preview. */
     createNativeMetadata(summaries: readonly DeletePatchOutputSummary[], originalMutationCurrent: () => void) {
       roleCurrent(); const targets = bindPreparedOutputs(summaries);
-      const inventories = projects.map(project => ({ projectPath: project.path, agents: rows.filter(row => row.project.id === project.id).map(row => row.config) }));
+      const inventories = membershipInventories.filter(project => transitionPathsWithoutInspection.has(project.projectPath));
       const metadata = captureDeletePatchNativeMetadata(inventories, membershipTransitions(targets), membershipRegistrationCurrent, originalMutationCurrent);
       try { roleCurrent(); return metadata; } catch (error) { metadata.dispose(); throw error; }
     },
