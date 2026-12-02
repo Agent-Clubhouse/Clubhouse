@@ -1,5 +1,6 @@
 import { describe, it, expect, beforeEach, vi } from 'vitest';
 import * as path from 'path';
+import { withHandoffControlAuthority } from './handoff-control-authority';
 
 // Mock child_process (include execFile used by async git operations)
 vi.mock('child_process', () => ({
@@ -454,6 +455,16 @@ describe('createDurable', () => {
     expect(handle.config.creation?.state).toBe('creating');
     expect(handle.config.orchestration?.connectToDispatcher).toBe(false);
     expect((await handle.done).orchestration?.connectToDispatcher).toBe(false);
+  });
+
+  it('fences a receiving helper after directory awaits and before its creating record or Git effects', async () => {
+    let live = true;
+    vi.mocked(fsp.mkdir).mockImplementationOnce(async () => { live = false; return undefined; });
+    const guard = () => { if (!live) throw new Error('controller retired'); };
+    await expect(withHandoffControlAuthority(guard, () => beginDurableCreation(PROJECT_PATH,
+      { name: 'revoked-handoff-helper', color: 'indigo', useWorktree: false }, { connectToDispatcher: false }))).rejects.toThrow('controller retired');
+    expect((await listDurable(PROJECT_PATH)).some(a => a.name === 'revoked-handoff-helper')).toBe(false);
+    expect(execFile).not.toHaveBeenCalled();
   });
 
   it('stamps a new agent as carried: it never had the retired persona layer (D62)', async () => {

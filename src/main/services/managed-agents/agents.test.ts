@@ -5,6 +5,7 @@ import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vites
 import type { DurableAgentConfig } from '../../../shared/types';
 import type { ManagedAgentSetup } from '../../../shared/managed-agents-types';
 import { CLUBHOUSE_MCP_PART_ID } from '../../../shared/managed-agents-types';
+import { withHandoffControlAuthority } from '../handoff-control-authority';
 
 vi.mock('electron', () => ({ app: { isPackaged: false, getPath: () => os.tmpdir() } }));
 vi.mock('../log-service', () => ({ appLog: vi.fn() }));
@@ -84,6 +85,19 @@ import { applyManagedSettings, convertToManaged, createManagedAgent, leftoverWil
 import { keepInstructionsAtFirstStart } from './before-managed';
 
 const user = <T>(fn: () => T) => withSettingsSurface('ui', undefined, fn);
+
+it('rechecks receiving-helper controller authority after template preparation before durable creation', async () => {
+  let live = true;
+  const original = service.setupFromTemplate.bind(service);
+  vi.spyOn(service, 'setupFromTemplate').mockImplementationOnce(async id => {
+    const setup = await original(id); live = false; return setup;
+  });
+  const templateId = await service.defaultHelperTemplateId();
+  const calls = vi.mocked(agentConfig.createDurable).mock.calls.length;
+  await expect(withHandoffControlAuthority(() => { if (!live) throw new Error('controller retired'); },
+    () => user(() => createManagedAgent('/p', { name: 'receiving', color: 'indigo', templateId })))).rejects.toThrow('controller retired');
+  expect(vi.mocked(agentConfig.createDurable).mock.calls).toHaveLength(calls);
+});
 
 let root: string;
 let wt: string;

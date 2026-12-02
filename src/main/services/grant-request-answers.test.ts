@@ -178,3 +178,24 @@ describe('a create another computer asked for (#3547)', () => {
     expect(mocks.deliver).not.toHaveBeenCalled();
   });
 });
+
+it.each(['mcp', 'dispatcher', 'system', 'mobile', 'annex_desktop'] as const)('a %s origin cannot answer a by-hand handoff Ask without human UI authority', async surface => {
+  const { withSettingsSurface } = await import('./settings-audit');
+  const r = recordGrantRequest('handoff-key', { kind: 'call', agentId: 'a1', agentName: 'Ada', projectPath: '/p', actions: ['handoff.offer'], where: 'receiver', toolName: 'handoff.by_hand.offer_handoff' });
+  if (!r.ok) throw new Error('not recorded');
+  expect(await withSettingsSurface(surface, 'agent', () => answerGrantRequest(r.request.requestId, true))).toMatchObject({ ok: false });
+  expect(listGrantRequests()).toHaveLength(1);
+});
+
+it.each(['ui', 'mobile', 'annex_desktop'] as const)('a human %s click answers the exact handoff Ask without telling an agent to run a tool', async surface => {
+  const { withSettingsSurface } = await import('./settings-audit');
+  const { callKey, consumeCallApprovalScope } = await import('./grant-requests');
+  const key = callKey('a1', 'handoff.by_hand.offer_handoff', { to: 'receiver' });
+  const r = recordGrantRequest(key, { kind: 'call', agentId: 'a1', agentName: 'Ada', projectPath: '/p', actions: ['handoff.offer'], where: 'receiver', toolName: 'handoff.by_hand.offer_handoff' }, Date.now(), { context: 'original exact call', asks: [{ action: 'handoff.offer', where: 'receiver' }] });
+  if (!r.ok) throw new Error('not recorded');
+  const current = vi.fn();
+  expect(await withSettingsSurface(surface, surface === 'ui' ? undefined : 'phone', () => answerGrantRequest(r.request.requestId, true, undefined, current))).toEqual({ ok: true });
+  expect(current).toHaveBeenCalled();
+  expect(consumeCallApprovalScope(key)?.scope.context).toBe('original exact call');
+  expect(mocks.deliver).not.toHaveBeenCalled();
+});

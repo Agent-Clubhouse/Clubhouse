@@ -2,6 +2,7 @@ import { createAnnexGroupDelete } from './annex-group-delete-host';
 import { GROUP_DELETE_PREFIX, GROUP_DELETE_LIMITS } from '../../shared/remote-group-delete';
 import { createAnnexManagedParts } from './annex-managed-parts-host';
 import { MANAGED_PARTS_PREFIX, MANAGED_PARTS_LIMITS } from '../../shared/remote-managed-parts';
+import { runMobileHandoff } from './mobile-handoffs';
 import { createAnnexCheckpoints } from './annex-checkpoint-host';
 import { CHECKPOINT_ERROR_PREFIX, CHECKPOINT_LIMITS } from '../../shared/remote-checkpoint-operation';
 import { AgentSessionResumeError, listAgentResumeSessions, resumeSelectedAgentSession, validSelectedSessionId } from './agent-session-resume';
@@ -6562,6 +6563,7 @@ async function runMobileCommand(input: MobileCommand, assertAuthorized: () => vo
   if (command.type === 'app.update.check') return checkAppUpdate();
   if (command.type === 'app.update.request') return requestAppUpdate(assertAuthorized);
   if (command.type === 'app.update.cancel') return cancelAppUpdate(command.requestId);
+  if (command.type === 'handoff.offer' || command.type === 'handoff.respond' || command.type === 'handoff.cancel') return runMobileHandoff(command, assertAuthorized, JSON.stringify([mobileCommands.epoch, principal, humanPairings.capture(principal).key]));
   if (command.type === 'helperRouting.update') return runHelperRoutingUpdate(command, assertAuthorized, findProjectById);
   if (command.type === 'dispatcher.setEnabled') {
     // onDispatcherChanged broadcasts dispatcher:changed and refreshes the snapshot.
@@ -6920,7 +6922,7 @@ async function handleManagedRemoteRoute(ctx: AnnexRouteContext): Promise<void> {
 }
 
 async function handleMobileCommandRoute(ctx: AnnexRouteContext, dedicatedPatch = false): Promise<void> {
-  if (dedicatedPatch) ctx.res.setHeader('Cache-Control', 'no-store');
+  ctx.res.setHeader('Cache-Control', 'no-store');
   const versions = new URL(ctx.url, 'https://localhost').searchParams.getAll('receiptVersion');
   const pairing = commandPairing(ctx);
   // Mobile requires pinned mTLS even on the legacy HTTP fallback listener.
@@ -6930,6 +6932,7 @@ async function handleMobileCommandRoute(ctx: AnnexRouteContext, dedicatedPatch =
   }
   // Capture before reading the body; a renewed equal-scalar pairing is a new authority.
   const originalHumanPairing = humanPairings.capture(ctx.mobilePrincipal);
+  const commandServer = tlsServer, commandGeneration = serverGeneration;
   const patchHost = dedicatedPatch ? annexIdentity.getPublicIdentity()?.fingerprint ?? '' : '';
   const patchOwner = dedicatedPatch ? deletePatchOwnerAuthority({ ...ctx.principal }, originalHumanPairing, patchHost) : undefined;
   const patchPublication = dedicatedPatch ? deletePatchReadPublication(patchOwner!, artifactRequestAuthority(ctx.req, ctx.reauthorize, patchHost)) : undefined;
@@ -6950,7 +6953,8 @@ async function handleMobileCommandRoute(ctx: AnnexRouteContext, dedicatedPatch =
     if (dedicatedPatch && !deletePatch) { const denied = mobileCommands.reject('invalid_command', 400); reply(denied.statusCode, denied.body); return; }
     const quickV2 = !!input && typeof input === 'object' && (input as MobileCommand).type === 'agent.spawn' && (input as { contractVersion?: unknown }).contractVersion === 2;
     const policyUpdate = !!input && typeof input === 'object' && (input as MobileCommand).type === 'agent.update' && namesExecutionPolicy(input as import('../../shared/mobile-control').MobileAgentUpdate);
-    const originalLifetime = quickV2 || policyUpdate || deletePatch;
+    const handoff = !!input && typeof input === 'object' && typeof (input as MobileCommand).type === 'string' && (input as MobileCommand).type.startsWith('handoff.');
+    const originalLifetime = quickV2 || policyUpdate || deletePatch || handoff;
     // A peer can be revoked while its body is streaming; recheck before execution.
     const peer = findPairedPeer(ctx.mobilePrincipal);
     const principal = ctx.reauthorize().ok && pairing && commandPairing(ctx) === pairing ? ctx.mobilePrincipal : undefined;
@@ -6958,7 +6962,8 @@ async function handleMobileCommandRoute(ctx: AnnexRouteContext, dedicatedPatch =
     // Checked against the pairing only, not the socket: a phone dropping mid-command (no peer certificate once
     // closed) must not leave a cached refusal for its commandId.
     const assertAuthorized = () => {
-      if (mobileCommands.epoch !== epoch || !principal || commandPairing(ctx) !== pairing || originalLifetime && !originalHumanPairing.current()) {
+      if (mobileCommands.epoch !== epoch || !principal || commandPairing(ctx) !== pairing || originalLifetime && !originalHumanPairing.current()
+        || handoff && (tlsServer !== commandServer || serverGeneration !== commandGeneration || !stillAuthorized(ctx.principal, authorizerDeps) || !ctx.reauthorize().ok)) {
         throw new MobileControlError('authorization_revoked', 403);
       }
     };

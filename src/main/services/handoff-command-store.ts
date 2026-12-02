@@ -1,3 +1,4 @@
+import { assertHandoffControlAuthority } from './handoff-control-authority';
 import { HANDOFF_LIMITS } from '../../shared/handoffs';
 import { parseHandoffCancellation, type HandoffCancellation, type HandoffCommandStorage } from './handoff-coordinator';
 import { createSettingsStore, type SettingsStore } from './settings-store';
@@ -60,6 +61,7 @@ export class HandoffCommandStore implements HandoffCommandStorage {
   }
   private change(update: (file: CommandFile) => void, beforeChange?: () => void): Promise<void> {
     const work = async () => {
+      assertHandoffControlAuthority();
       beforeChange?.();
       const next = structuredClone(this.snapshot());
       update(next);

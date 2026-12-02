@@ -1,3 +1,4 @@
+import { assertHandoffControlAuthority } from '../handoff-control-authority';
 import { accessWithResolvedExecutionPolicy, validateExecutionPolicy, hasExecutionPolicy } from '../../../shared/execution-policy';
 /**
  * Agent-level managed operations (#2893): create a managed agent, preview
@@ -97,6 +98,7 @@ async function availableOrchestrator(projectPath: string, orchestrator: ManagedT
 }
 
 function createAgentRecord(projectPath: string, input: CreateManagedAgentInput, settings: ManagedTemplateSettings): Promise<DurableAgentConfig> {
+  assertHandoffControlAuthority();
   const args: Parameters<typeof agentConfig.createDurable> = [
     projectPath, input.name, input.color, settings.model, true, settings.orchestrator, settings.access ?? settings.freeAgentMode,
   ];

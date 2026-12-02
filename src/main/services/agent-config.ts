@@ -1,3 +1,4 @@
+import { assertHandoffControlAuthority } from './handoff-control-authority';
 import { validateExecutionPolicy, validateStoredExecutionPolicy } from '../../shared/execution-policy';
 import { noteProviderSelection, withAgentActivity } from './agent-transition';
 import { execFile } from 'child_process';
@@ -1840,6 +1841,8 @@ export interface DurableRegistrationLease {
 /** A registration lease with fresh, synchronous primary reads at effect boundaries; never loads the mutable cache. */
 export async function readDurableRegistrationLease(
   projectPath: string, agentId: string, createdAt: string,
+  /** Optional main-owned policy identity, checked in both primary bytes and pending local records. */
+  matches?: (agent: Readonly<DurableAgentConfig>) => boolean,
 ): Promise<DurableRegistrationLease | null> {
   const file = agentsConfigPath(projectPath);
   let handle: fsp.FileHandle | undefined;
@@ -1878,7 +1881,7 @@ export async function readDurableRegistrationLease(
       refused('invalid_primary_records'); return false;
     }
     const agent = parsed.find((record) => record.id === agentId);
-    return !!agent && !isDisposedAgent(agent) && agent.createdAt === createdAt;
+    return !!agent && !isDisposedAgent(agent) && agent.createdAt === createdAt && matches?.(agent) !== false;
   };
   try {
     anchors = await Promise.all(anchorPaths.map((member) => fsp.stat(member, { bigint: true })));
@@ -1909,7 +1912,7 @@ export async function readDurableRegistrationLease(
   const cacheMatches = () => {
     const entry = configCache.get(projectPath);
     const current = entry?.agentsById.get(agentId);
-    return !entry || !!current && !isDisposedAgent(current) && current.createdAt === createdAt;
+    return !entry || !!current && !isDisposedAgent(current) && current.createdAt === createdAt && matches?.(current) !== false;
   };
   const isCurrent = () => {
     if (!active || !valid) return false;
@@ -3049,7 +3052,9 @@ export async function beginDurableCreation(
   const parentAgents = parentProject ? await readAgents(parentProject) : undefined;
 
   await currentCreationGit()?.assertCurrent();
+  assertHandoffControlAuthority();
   await ensureCreationDirectory(clubhouseDir(projectPath));
+  assertHandoffControlAuthority();
   // The Dispatcher's folder is no repo, so it needs no exclude (#2535). An imported checkout
   // got the managed .gitignore block when it was registered, and its Git runs under the importer's
   // pin, so it is left alone. Anywhere else the repository's own exclude file protects Clubhouse's
@@ -3064,6 +3069,7 @@ export async function beginDurableCreation(
 
   // From here until the record is in the cache there is no await, so two
   // creations in this process cannot both claim the same folder or branch.
+  assertHandoffControlAuthority();
   const parentAgentId = params.parentAgentId;
   const problem = creationProblem(projectPath, plan, agents, folderOnDisk, parentAgentId, parentAgents ?? agents);
   if (problem) throw problem;
@@ -3161,6 +3167,7 @@ async function claimAgentFolder(wtPath: string, folder: string): Promise<true> {
   const scope = currentCreationGit();
   const parent = path.dirname(wtPath);
   await ensureCreationDirectory(parent);
+  assertHandoffControlAuthority();
   const identity = scope ? fs.lstatSync(parent) : undefined;
   if (scope) await scope.assertCurrent();
   try {
@@ -3196,6 +3203,7 @@ async function runDurableCreation(
     if (options.emitEvents) emitCreationEvent(projectPath, id, stage, startMs, config, reason);
   };
   const checkCancelled = () => {
+    assertHandoffControlAuthority();
     if (signal.aborted) throw new DurableCreationCancelledError();
   };
   /** Update the record; a missing record means it was removed mid-create. */

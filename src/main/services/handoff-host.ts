@@ -1,3 +1,4 @@
+import { assertHandoffControlAuthority } from './handoff-control-authority';
 import { tagHandoffTransferError, type HandoffTransferDiagnostic } from '../../shared/handoff-transfer-diagnostics';
 import { getAgentGrantChanges, getAgentGrantRevision } from './agent-grants-store';
 import { localDirectionTools } from '../../shared/connection-grants';
@@ -71,6 +72,15 @@ async function localAgent(ref: string) {
   const running = agentRegistry.get(ref);
   if (!found.length && running) return { address: localHandoffAgent(ref), projectPath: running.projectPath, name: ref };
   throw new Error('Handoff agent is unavailable or ambiguous; use its id.');
+}
+
+/** Resolve an exact saved actor, independently of any running MCP caller. */
+export async function handoffSavedActor(agentId: string) {
+  const actor = await localAgent(agentId);
+  if (actor.address.agentId !== agentId) throw new Error('Use an exact saved agent id.');
+  const project = isDispatcherAgentId(agentId) ? undefined : (await peekProjects()).find(p => p.path === actor.projectPath);
+  if (!project && !isDispatcherAgentId(agentId)) throw new Error('Saved actor project is unavailable.');
+  return { ...actor, project };
 }
 
 export async function handoffSenderName(agentId: string): Promise<string> { return (await localAgent(agentId)).name; }
@@ -370,6 +380,7 @@ class HandoffProducerOwner implements HandoffProducerAdmission {
   select(selected: HandoffPreparationSelection): void { this.selected = selected; }
   retire(): void { this.retired = true; }
   check(): void {
+    assertHandoffControlAuthority();
     if (this.sourceFailed) throw this.sourceFailure;
     if (this.retired || this.source && !this.sourceAgent && this.registrationLost
       || host !== this.active || this.active.stopping || ownMachine() !== this.active.machine
@@ -824,7 +835,7 @@ async function resolveHandoffReceivingProject(record: Handoff) {
 }
 
 /** The addressed Dispatcher chooses an existing matching-project agent before accepting. */
-export async function defaultHandoffReceivingAgent(agentId: string, id: string) {
+export async function defaultHandoffReceivingAgent(agentId: string, id: string, create?: HandoffHelperCreation) {
   if (!isDispatcherAgentId(agentId)) return undefined;
   const record = handoffHost().coordinator.service.get(id, localHandoffAgent(agentId));
   if (record.to.machine !== ownMachine() || 'agentId' in record.to && record.to.agentId !== agentId) throw new Error('Only the addressed Dispatcher chooses a receiving agent.');
@@ -836,7 +847,7 @@ export async function defaultHandoffReceivingAgent(agentId: string, id: string) 
       && !(record.from.machine === ownMachine() && record.from.agentId === config.id)).sort((a, b) => a.id.localeCompare(b.id))[0];
     if (agent) return localHandoffAgent(agent.id);
   }
-  return prepareNewHandoffHelper(agentId, id);
+  return prepareNewHandoffHelper(agentId, id, undefined, create);
 }
 
 /** Internal same-machine reads use this boundary too; the HTTP route supplies its pinned peer. */
@@ -897,7 +908,8 @@ export async function receiveNetworkHandoff(machine: string, body: unknown, curr
 }
 
 /** New receiving agents use the normal managed creation grant and helper template. No model runs before apply. */
-export async function prepareNewHandoffHelper(agentId: string, id: string, projectReference?: string): Promise<import('./clubhouse-mcp/types').McpToolResult | HandoffAgent> {
+export type HandoffHelperCreation = (project: { id: string; path: string; name: string }, name: string) => Promise<import('./clubhouse-mcp/types').McpToolResult | HandoffAgent>;
+export async function prepareNewHandoffHelper(agentId: string, id: string, projectReference?: string, create?: HandoffHelperCreation): Promise<import('./clubhouse-mcp/types').McpToolResult | HandoffAgent> {
   const record = handoffHost().coordinator.service.get(id, localHandoffAgent(agentId));
   if (!isDispatcherAgentId(agentId) || record.to.machine !== ownMachine()
     || 'agentId' in record.to && record.to.agentId !== agentId) throw new Error('Only the addressed Dispatcher can choose a new helper.');
@@ -916,6 +928,8 @@ export async function prepareNewHandoffHelper(agentId: string, id: string, proje
   const name = `handoff-${id}`;
   const prior = (await peekDurableConfigs(project.path)).find((config) => config.name === name && !isDisposedAgent(config));
   if (prior) return localHandoffAgent(prior.id);
+  assertHandoffControlAuthority();
+  if (create) return create(project, name);
   const templateId = await (await import('./managed-agents')).managedAgents().defaultHelperTemplateId();
   const result = await callTool(agentId, 'create_managed_agent', { name, project: project.path, templateId, connectToDispatcher: true });
   if (!result.isError) {
