@@ -379,9 +379,11 @@ export function createLifecycleSlice(set: SetAgentState, get: GetAgentState): Ag
           if (!preview.ok) return { ok: false, message: describeHelperBlock(preview) };
         }
 
-        // Kill and remove any child quick agents before deleting a durable parent
+        // Save must first finish its picker and main preservation preflight.
+        // A refusal/cancel cannot stop or hide children.
+        // Other modes keep their existing early quick-agent cleanup.
         const children = Object.values(get().agents).filter(
-          (a) => a.kind === 'quick' && a.parentAgentId === agentId,
+          (a) => mode !== 'save-patch' && a.kind === 'quick' && a.parentAgentId === agentId,
         );
         for (const child of children) {
           if (child.status === 'running') {
