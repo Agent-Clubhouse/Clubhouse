@@ -1973,3 +1973,35 @@ The existing command body limit applies. A lost claim or already answered
 request returns `pending_request_not_found`, never `answered: true`.
 Stopping the Annex transport preserves pending permissions; the owner runtime,
 human answer or original timeout ends them.
+
+## By-hand code and task handoffs (#3999 PHONE-14)
+
+The command inventory advertises `handoff.offer`, `handoff.respond`, and
+`handoff.cancel`. These are authenticated human-control commands on the existing
+`POST /api/v1/mobile/commands` route; the envelope and retry receipts are unchanged.
+Phone UI is separate from the host command implementation.
+
+All three name `agentId`: the original agent on the controlled host. The phone
+never supplies an actor machine or substitutes its own identity. Commands use the
+same handoff tools, grants, Ask requests, connection checks, secret checks, prepared
+code snapshot and host limits as the original agent's local flow.
+
+- `handoff.offer`: `agentId`, `to`, `task` (1–256 characters), `brief` (1–16000),
+  `mode` (`branch` or `worktree`), optional prepared `manifest` summary
+  (`fileCount`, `totalBytes`, `sha256`). The brief carries the task; code uses the
+  existing verified handoff preparation/transfer path.
+- `handoff.respond`: `agentId`, handoff `id`, boolean `accept`, optional `reason`
+  (1–512), `target_agent`, and `target_project` (only with `target_agent: new_helper`).
+  A decline cannot select a target. Receiver/Dispatcher identity checks remain on
+  the host. Acceptance authorizes the existing verified transfer and apply.
+- `handoff.cancel`: original sender `agentId`, handoff `id`, optional `reason`
+  (1–512). The existing result includes `cancellation_pending` when delivery is
+  still queued; a receipt does not imply the receiver has cancelled yet.
+
+`result` is the original tool result (`content` and optional `isError`), including
+retained handoff state or a refusal. A completed command receipt means the tool
+returned, **not** that a refused operation or an Ask has succeeded. Render the tool
+outcome. An Ask is answered only through the existing human `grant.answer` flow;
+then retry the same intent with a **new commandId**. Never auto-answer an Ask.
+Retries with the original commandId return the original receipt without repeating
+work. Competing/stale responses are resolved by the host agreement state machine.

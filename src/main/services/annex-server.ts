@@ -1,3 +1,4 @@
+import { runMobileHandoff } from './mobile-handoffs';
 import { createAnnexCheckpoints } from './annex-checkpoint-host';
 import { CHECKPOINT_ERROR_PREFIX, CHECKPOINT_LIMITS } from '../../shared/remote-checkpoint-operation';
 import { AgentSessionResumeError, listAgentResumeSessions, resumeSelectedAgentSession, validSelectedSessionId } from './agent-session-resume';
@@ -6432,6 +6433,7 @@ async function runMobileCommand(input: MobileCommand, assertAuthorized: () => vo
   if (command.type === 'app.update.check') return checkAppUpdate();
   if (command.type === 'app.update.request') return requestAppUpdate(assertAuthorized);
   if (command.type === 'app.update.cancel') return cancelAppUpdate(command.requestId);
+  if (command.type === 'handoff.offer' || command.type === 'handoff.respond' || command.type === 'handoff.cancel') return runMobileHandoff(command, assertAuthorized);
   if (command.type === 'helperRouting.update') return runHelperRoutingUpdate(command, assertAuthorized, findProjectById);
   if (command.type === 'dispatcher.setEnabled') {
     // onDispatcherChanged broadcasts dispatcher:changed and refreshes the snapshot.

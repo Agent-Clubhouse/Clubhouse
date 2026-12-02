@@ -1,3 +1,5 @@
+import { runMobileHandoff } from './mobile-handoffs';
+vi.mock('./mobile-handoffs', () => ({ runMobileHandoff: vi.fn() }));
 import { AgentResumeError, AgentTransitionError } from './agent-transition';
 import { runtimeSwitchErrorDetails } from './agent-runtime-switch-errors';
 import { operationIntentHash } from './operation-receipts';
@@ -16597,5 +16599,26 @@ describe('annex-server chat status push', () => {
     } finally {
       annexServer._testing.trackedQuickAgents.delete('chat_a');
     }
+  });
+});
+
+
+describe('PHONE-14 host handoff command dispatch', () => {
+  it.each(['handoff.offer', 'handoff.respond', 'handoff.cancel'] as const)('dispatches %s with the authenticated controller guard', async type => {
+    const input = { version: 1 as const, commandId: 'handoff', epoch: 'host', type, agentId: 'sender',
+      to: 'receiver', task: 'Task', brief: 'Brief', mode: 'worktree' as const,
+      id: '17551191-93a4-4c8b-82d2-22629701d891', accept: true };
+    const current = vi.fn();
+    const result = { content: [{ type: 'text' as const, text: 'host outcome' }] };
+    vi.mocked(runMobileHandoff).mockResolvedValueOnce(result);
+    expect(await annexServer._testing.runMobileCommand(input, current, 'paired-phone')).toEqual(result);
+    expect(runMobileHandoff).toHaveBeenLastCalledWith(input, current);
+  });
+  it('refuses a revoked controller before handoff dispatch', async () => {
+    const calls = vi.mocked(runMobileHandoff).mock.calls.length;
+    await expect(annexServer._testing.runMobileCommand({ version: 1, epoch: 'host', commandId: 'cancel',
+      type: 'handoff.cancel', agentId: 'sender', id: '17551191-93a4-4c8b-82d2-22629701d891' },
+    () => { throw new Error('revoked'); }, 'paired-phone')).rejects.toThrow('revoked');
+    expect(vi.mocked(runMobileHandoff).mock.calls.length).toBe(calls);
   });
 });

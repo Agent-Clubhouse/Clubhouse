@@ -33,6 +33,9 @@ export class MobileControlError extends Error {
 
 /** Every field each command accepts besides version, commandId, epoch and type; anything else is invalid_command. */
 export const MOBILE_COMMAND_FIELDS: Readonly<Record<MobileCommand['type'], readonly string[]>> = {
+  'handoff.offer': ['agentId', 'to', 'task', 'brief', 'mode', 'manifest'],
+  'handoff.respond': ['agentId', 'id', 'accept', 'target_agent', 'target_project', 'reason'],
+  'handoff.cancel': ['agentId', 'id', 'reason'],
   'chat.send': ['agentId', 'sessionId', 'text', 'delivery', 'attachmentIds'],
   'chat.interrupt': ['agentId', 'sessionId'],
   'chat.queue.remove': ['agentId', 'sessionId', 'messageIds'],
@@ -74,7 +77,7 @@ const CREATE_OPTIONAL = new Set(['managed', 'templateId', 'blank', 'orchestrator
 /** Commands whose fields are all optional, with at least one set: Settings > Dispatcher's (#3206). */
 const ANY_OF = new Set<string>(['dispatcher.update', 'dispatcher.setModels']);
 export const isOptionalCommandField = (type: MobileCommand['type'], key: string): boolean =>
-  type === 'agent.deleteWithPatch' ? false : key === 'contractVersion' || (type === 'agent.start' && (key === 'expectedState' || key === 'expectedNextWake')) ? true : ANY_OF.has(type) ? true : type === 'agent.update' ? key !== 'agentId' : type === 'agent.create' ? CREATE_OPTIONAL.has(key)
+  type.startsWith('handoff.') ? ['manifest', 'target_agent', 'target_project', 'reason'].includes(key) : type === 'agent.deleteWithPatch' ? false : key === 'contractVersion' || (type === 'agent.start' && (key === 'expectedState' || key === 'expectedNextWake')) ? true : ANY_OF.has(type) ? true : type === 'agent.update' ? key !== 'agentId' : type === 'agent.create' ? CREATE_OPTIONAL.has(key)
     : type === 'agent.spawn' && ['access', 'parentAgentId'].includes(key) ? true
     : type === 'helperRouting.update' && ROUTING_OPTIONAL.has(key) ? true
       : OPTIONAL.has(key);
@@ -106,6 +109,16 @@ export function parseMobileCommand(value: unknown): MobileCommand {
     if (key === 'contractVersion') { if (v !== 2) throw new MobileControlError('unsupported_version', 400); continue; }
     if (type === 'agent.spawn' && key === 'parentAgentId') {
       if (!text(v, 200) || v.includes('@') || v.startsWith('remote||') || /[\\/]/.test(v)) throw new MobileControlError('invalid_command', 400);
+      continue;
+    }
+    if (type.startsWith('handoff.')) {
+      const bounded = (max: number) => text(v, max) && !!(v as string).trim() && !(v as string).includes('\0');
+      const valid = key === 'accept' ? typeof v === 'boolean'
+        : key === 'mode' ? v === 'branch' || v === 'worktree'
+        : key === 'id' ? typeof v === 'string' && /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/.test(v)
+        : key === 'manifest' ? record(v) && Object.keys(v).length === 3 && ['fileCount', 'totalBytes'].every(k => Number.isSafeInteger(v[k]) && (v[k] as number) >= 0) && typeof v.sha256 === 'string' && /^[a-f0-9]{64}$/.test(v.sha256)
+        : bounded(key === 'brief' ? 16000 : key === 'reason' ? 512 : key === 'target_project' ? 4096 : key === 'agentId' ? 128 : 256);
+      if (!valid) throw new MobileControlError('invalid_command', 400);
       continue;
     }
     if (type === 'agent.start' && key === 'expectedNextWake') {
@@ -156,6 +169,7 @@ export function parseMobileCommand(value: unknown): MobileCommand {
     else if (key === 'runtime') { if (!['default', 'chat', 'terminal'].includes(v as string)) throw new MobileControlError('invalid_command', 400); }
     else if (!text(v, ['text', 'message', 'prompt'].includes(key) ? 65536 : key === 'emoji' ? 16 : 256)) throw new MobileControlError('invalid_command', 400);
   }
+  if (type === 'handoff.respond' && (value.accept === false && value.target_agent !== undefined || value.target_project !== undefined && value.target_agent !== 'new_helper')) throw new MobileControlError('invalid_command', 400);
   if (value.delivery !== undefined && !['auto', 'prompt', 'steer', 'queued'].includes(value.delivery as string)) throw new MobileControlError('invalid_command', 400);
   if (type === 'agent.update' && (value.sandbox !== undefined || value.approvalPolicy !== undefined) && (!text(value.expectedState, 48) || !/^[a-f0-9]{48}$/.test(value.expectedState))) throw new MobileControlError('invalid_command', 400);
   if (type === 'agent.update' && value.expectedState !== undefined && value.sandbox === undefined && value.approvalPolicy === undefined) throw new MobileControlError('invalid_command', 400);

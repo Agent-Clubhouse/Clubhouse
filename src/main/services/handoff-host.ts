@@ -1,3 +1,4 @@
+import { assertHandoffControlAuthority } from './handoff-control-authority';
 import { tagHandoffTransferError, type HandoffTransferDiagnostic } from '../../shared/handoff-transfer-diagnostics';
 import { getAgentGrantChanges, getAgentGrantRevision } from './agent-grants-store';
 import { localDirectionTools } from '../../shared/connection-grants';
@@ -370,6 +371,7 @@ class HandoffProducerOwner implements HandoffProducerAdmission {
   select(selected: HandoffPreparationSelection): void { this.selected = selected; }
   retire(): void { this.retired = true; }
   check(): void {
+    assertHandoffControlAuthority();
     if (this.sourceFailed) throw this.sourceFailure;
     if (this.retired || this.source && !this.sourceAgent && this.registrationLost
       || host !== this.active || this.active.stopping || ownMachine() !== this.active.machine

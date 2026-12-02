@@ -1,3 +1,4 @@
+import { assertHandoffControlAuthority } from './handoff-control-authority';
 import { isDeepStrictEqual } from 'util';
 import { HANDOFF_LIMITS, parseHandoff, type Handoff } from '../../shared/handoffs';
 import { scanHandoffSecrets } from '../../shared/handoff-secrets';
@@ -108,6 +109,7 @@ export class HandoffStore implements HandoffStorage {
     const work = async () => {
       const file = this.snapshot();
       const current = file.records.find((item) => item.id === id);
+      assertHandoffControlAuthority();
       const next = safeRecord(await change(current && structuredClone(current)));
       if (next.id !== id) throw new Error('Conflicting handoff id.');
       if (current) assertHandoffExtension(current, next);
@@ -116,6 +118,7 @@ export class HandoffStore implements HandoffStorage {
       const updated: HandoffFile = {
         schemaVersion: 1, records: [...file.records.filter((item) => item.id !== id), next],
       };
+      assertHandoffControlAuthority();
       await this.disk.save(updated);
       this.committed = updated;
       return structuredClone(next);
