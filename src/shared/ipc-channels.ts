@@ -704,6 +704,7 @@ export const IPC = {
     /** #3999: read-only preview of a scope change of a group project on the paired computer that holds it. */
     REMOTE_SCOPE_PREVIEW: 'group-project:remote-scope-preview',
     REMOTE_SCOPE_APPLY: 'group-project:remote-scope-apply',
+    REMOTE_DELETE: 'group-project:remote-delete',
     GET_MESSAGE: 'group-project:get-message',
     INJECT_MESSAGE: 'group-project:inject-message',
     /** Members, exclusions and the auto-join offer, from the membership record (#3357). */

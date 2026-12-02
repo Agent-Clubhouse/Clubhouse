@@ -193,6 +193,7 @@ export const SETTINGS_CAPABILITY_INVENTORY = {
     {"file":"src/renderer/features/settings/RecoveredPatchesSection.tsx","sha256":"f464c2b38c32a6794b972d0ec8ac1b532acf532aeac8f3fb85d75ae56913cd10"},
     {"file":"src/renderer/features/settings/RemoteAppSettingsPanel.tsx","sha256":"41e2441e1f2b0d4d0c9bf4354ed1d1d9fa5563b13c94d4a0b8b69ac0d2fac757"},
     {"file":"src/renderer/features/settings/RemoteFolderSettings.tsx","sha256":"6e4e86098bcbd16acca9f56675558f2f65db4df0595c3ccedfffd919b1e8d329"},
+    {"file":"src/renderer/features/settings/RemoteGroupProjectDeleteDialog.tsx","sha256":"3e5d6123c2d928d1c987f56e5b745fe173ca87ebcc045293750687234f380350","disposition":"human-only-non-setting-control","reason":"Permanent group deletion uses the existing local cascade on the paired host. Private impact read/review, explicit Delete permanently click and one consumed submit; outcome recovery is GET-only. No MCP tool or grant. Membership, authority, original window and pair are bound; partial/UNKNOWN member and stage evidence is retained. Live paired-desktop acceptance remains deferred."},
     {"file":"src/renderer/features/settings/RemoteGroupProjectScopeApply.tsx","sha256":"e811c1cc5ef1182ec896e9c491d84ef0bbc52309cf17c6120d637ebfb880c00c"},
     {"file":"src/renderer/features/settings/RemoteHandoffProjectSettings.tsx","sha256":"7ed778e2ff03d94746f115ff6dd5199a45ce90a8f8a1fd3cf026c5d7ef7fffbc"},
     {"file":"src/renderer/features/settings/RemoteHelpersSettingsView.tsx","sha256":"1a0e6370c2366eb102288326ee8aa36d037c1aea44ed8f8f1c2ae25cad4f25c9"},

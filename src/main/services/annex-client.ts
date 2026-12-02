@@ -1,3 +1,4 @@
+import { GROUP_DELETE_PREFIX as DELETE_PREFIX, GROUP_DELETE_LIMITS as DELETE_LIMITS, isGroupDeleteView, isGroupDeleteChange, isGroupDeleteAdmission, isGroupDeleteReceipt, type LocalGroupDeleteView, type LocalGroupDeleteChange, type GroupDeleteAdmission, type GroupDeleteReceipt, type GroupDeleteSummary } from '../../shared/remote-group-delete';
 import { DELETE_PATCH_ARTIFACT_RESPONSE_MAX_BYTES } from '../../shared/delete-patch-recovery';
 import { CHECKPOINT_ERROR_PREFIX, CHECKPOINT_LIMITS, isCheckpointView, isCheckpointAdmission, isCheckpointReceipt, sameCheckpointTarget, type CheckpointTarget, type CheckpointChange } from '../../shared/remote-checkpoint-operation';
 import { notePairingRenewed } from './annex-pairing-renewal';
@@ -3063,6 +3064,66 @@ export async function requestGroupScopeApplyOutcome(host: string, target: GroupS
   if (!entry.used || entry.statusExpires <= performance.now()) throw new Error(`${SCOPE_APPLY_PREFIX}_transport_retired`);
   const result = await scopeApplyRequest(host, `group-scope/operations/${encodeURIComponent(operation)}`, window);
   if (!satelliteRequestCurrent(entry.transport) || !isGroupScopeApplyReceipt(result, target, operation, entry.summary)) throw new Error(`${SCOPE_APPLY_PREFIX}_invalid_response`);
+  return result;
+}
+
+// Private deletion admissions are separate from every other operation family.
+interface GroupDeleteLease extends GroupBoardLease { summary: GroupDeleteSummary }
+const groupDeleteLeases = new Map<string, GroupDeleteLease>();
+let groupDeletePending = 0;
+async function groupDeleteRequest(host: string, route: string, window: GroupBoardWindowScope, body?: unknown, reading = false): Promise<unknown> {
+  try { return await hostOperationRequest(host, DELETE_PREFIX, route, DELETE_LIMITS.responseBytes, body, window); }
+  catch (error) {
+    if (reading && error instanceof Error && error.message === `${DELETE_PREFIX}_not_supported_or_outcome_unknown`) throw new Error(`${DELETE_PREFIX}_host_unsupported`);
+    throw error;
+  }
+}
+export async function requestGroupDelete(host: string, target: GroupScopeTarget, window: GroupBoardWindowScope): Promise<LocalGroupDeleteView> {
+  if (!isGroupScopeTarget(target)) throw new Error(`${DELETE_PREFIX}_invalid`);
+  const transport = groupBoardTransport(host); window.current();
+  const result = await groupDeleteRequest(host, `group-projects/${encodeURIComponent(target.groupProjectId)}/delete-impact`, window, undefined, true);
+  if (!isGroupDeleteView(result, target)) throw new Error(`${DELETE_PREFIX}_invalid_response`);
+  return { ...result, readProof: groupBoardReadProof(transport, window, target, result.revision) };
+}
+export async function reviewGroupDelete(host: string, change: LocalGroupDeleteChange, window: GroupBoardWindowScope): Promise<GroupDeleteAdmission> {
+  const { readProof, ...raw } = change;
+  if (!isGroupDeleteChange(raw) || typeof readProof !== 'string' || !/^[a-f0-9]{64}$/.test(readProof)) throw new Error(`${DELETE_PREFIX}_invalid`);
+  for (const [id, entry] of groupDeleteLeases) if ((entry.used ? entry.statusExpires : entry.expires) <= performance.now()) groupDeleteLeases.delete(id);
+  if (groupDeleteLeases.size + groupDeletePending >= HOST_OPERATION_LIMITS.records) throw new Error(`${DELETE_PREFIX}_busy`);
+  const transport = groupBoardTransport(host);
+  if (!timingSafeEqual(Buffer.from(readProof, 'hex'), Buffer.from(groupBoardReadProof(transport, window, raw.target, raw.revision), 'hex'))) throw new Error(`${DELETE_PREFIX}_read_retired`);
+  const { target, ...body } = raw, expires = performance.now() + HOST_OPERATION_LIMITS.admissionMs;
+  groupDeletePending++;
+  try {
+    const result = await groupDeleteRequest(host, `group-projects/${encodeURIComponent(target.groupProjectId)}/delete-impact/reviews`, window, body);
+    if (!isGroupDeleteAdmission(result, raw)) throw new Error(`${DELETE_PREFIX}_invalid_response`);
+    if (!satelliteRequestCurrent(transport) || !groupBoardWindowCurrent(window)) throw new Error(`${DELETE_PREFIX}_transport_retired`);
+    groupDeleteLeases.set(result.operation, { host: transport.fingerprint, target: structuredClone(target), token: result.admission, window: window.nonce,
+      transport, expires, used: false, statusExpires: expires, summary: structuredClone(result.summary) });
+    return result;
+  } finally { groupDeletePending--; }
+}
+function groupDeleteLease(host: string, target: GroupScopeTarget, operation: string, window: GroupBoardWindowScope): GroupDeleteLease {
+  const entry = groupDeleteLeases.get(operation);
+  if (!entry || entry.host !== host.toLowerCase() || !sameGroupBoardTarget(entry.target, target) || entry.window !== window.nonce
+    || !groupBoardWindowCurrent(window) || !satelliteRequestCurrent(entry.transport)) throw new Error(`${DELETE_PREFIX}_transport_retired`);
+  return entry;
+}
+export async function submitGroupDelete(host: string, target: GroupScopeTarget, commit: { operation: string; admission: string }, window: GroupBoardWindowScope): Promise<GroupDeleteReceipt> {
+  const entry = groupDeleteLease(host, target, commit.operation, window);
+  if (entry.used || entry.token !== commit.admission || entry.expires <= performance.now()) throw new Error(`${DELETE_PREFIX}_transport_retired`);
+  entry.used = true; entry.statusExpires = performance.now() + HOST_OPERATION_LIMITS.receiptMs;
+  // Lookup is already retained, and the original admission is consumed BEFORE
+  // the only POST. A lost/uncertain response permits only owner status GETs.
+  const result = await groupDeleteRequest(host, 'group-delete/operations', window, { operation: commit.operation, admission: commit.admission });
+  if (!satelliteRequestCurrent(entry.transport) || !isGroupDeleteReceipt(result, target, commit.operation, entry.summary)) throw new Error(`${DELETE_PREFIX}_invalid_response`);
+  return result;
+}
+export async function requestGroupDeleteOutcome(host: string, target: GroupScopeTarget, operation: string, window: GroupBoardWindowScope): Promise<GroupDeleteReceipt> {
+  const entry = groupDeleteLease(host, target, operation, window);
+  if (!entry.used || entry.statusExpires <= performance.now()) throw new Error(`${DELETE_PREFIX}_transport_retired`);
+  const result = await groupDeleteRequest(host, `group-delete/operations/${encodeURIComponent(operation)}`, window);
+  if (!satelliteRequestCurrent(entry.transport) || !isGroupDeleteReceipt(result, target, operation, entry.summary)) throw new Error(`${DELETE_PREFIX}_invalid_response`);
   return result;
 }
 

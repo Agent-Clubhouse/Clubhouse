@@ -1,3 +1,4 @@
+import { RemoteGroupProjectDeleteDialog, useRemoteGroupDelete } from '../settings/RemoteGroupProjectDeleteDialog';
 import { RemoteGroupProjectScopeApply } from '../settings/RemoteGroupProjectScopeApply';
 import { useCallback, useEffect, useRef, useState, type FormEvent } from 'react';
 import type { GroupProject, GroupProjectOperation } from '../../../shared/group-project-types';
@@ -39,7 +40,8 @@ export function GroupProjectDetailsSection({ project }: { project: GroupProject 
   const dirty = draft.name !== baseline.name || draft.description !== baseline.description
     || draft.instructions !== baseline.instructions;
   const hostOnlyScope = hostOnlyReason(project, 'change the scope');
-  const hostOnlyDelete = hostOnlyReason(project, 'delete this group project');
+  const openRemoteDelete = useRemoteGroupDelete();
+  const remoteDelete = project.network?.role === 'replica';
 
   // A copy's change waits for its host: until the host's own values change, the form keeps what was
   // submitted. It goes back to the host's values once nothing waits and the newest change is not applied (refused, or unknown).
@@ -152,11 +154,11 @@ export function GroupProjectDetailsSection({ project }: { project: GroupProject 
         : <GroupProjectScopeEditor project={project} />}
       <SettingsSection title="Delete">
         <SettingsBlock>
-          <Button kind="danger" disabled={!!hostOnlyDelete} aria-describedby={hostOnlyDelete ? 'group-project-delete-host-only' : undefined} onClick={() => setDeleting(true)}>
+          <Button kind="danger" disabled={remoteDelete && !project.host?.machine} onClick={() => remoteDelete && openRemoteDelete ? openRemoteDelete(project) : setDeleting(true)}>
             Delete group project
           </Button>
-          {hostOnlyDelete && <p id="group-project-delete-host-only" className={`${settingsHelp} mt-2`}>{hostOnlyDelete}</p>}
-          {deleting && <DeleteGroupProjectDialog name={project.name} loadImpact={loadImpact} confirmDelete={confirmDelete} onClose={() => setDeleting(false)} />}
+          {deleting && remoteDelete && <RemoteGroupProjectDeleteDialog project={project} onClose={() => setDeleting(false)} />}
+          {deleting && !remoteDelete && <DeleteGroupProjectDialog name={project.name} loadImpact={loadImpact} confirmDelete={confirmDelete} onClose={() => setDeleting(false)} />}
         </SettingsBlock>
       </SettingsSection>
     </>

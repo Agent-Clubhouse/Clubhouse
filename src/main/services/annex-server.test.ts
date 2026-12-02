@@ -582,6 +582,7 @@ const hostPickFixture = vi.hoisted(() => ({
   providerSkills: { inventory: vi.fn(), read: vi.fn(), operations: { admit: vi.fn(), submit: vi.fn(), status: vi.fn() } },
   board: { read: vi.fn(), operations: { admit: vi.fn(), submit: vi.fn(), status: vi.fn() } },
   scope: { read: vi.fn() },
+  groupDelete: { read: vi.fn(), operations: { admit: vi.fn(), submit: vi.fn(), status: vi.fn() } },
   scopeApply: { read: vi.fn(), operations: { admit: vi.fn(), submit: vi.fn(), status: vi.fn() } },
 }));
 vi.mock('./annex-agent-icon-host', () => ({ createAnnexAgentIcons: () => hostPickFixture.icon }));
@@ -592,9 +593,10 @@ vi.mock('./annex-agent-provider-skills-host', () => ({ createAnnexAgentProviderS
 vi.mock('./annex-agent-provider-mcp-host', () => ({ createAnnexAgentProviderMcp: () => hostPickFixture.providerMcp }));
 vi.mock('./annex-group-board-host', () => ({ createAnnexGroupBoard: () => hostPickFixture.board }));
 vi.mock('./annex-group-scope-host', () => ({ createAnnexGroupScope: () => hostPickFixture.scope }));
+vi.mock('./annex-group-delete-host', () => ({ createAnnexGroupDelete: () => hostPickFixture.groupDelete }));
 vi.mock('./annex-group-scope-apply-host', () => ({ createAnnexGroupScopeApply: () => hostPickFixture.scopeApply }));
 function setupHostPickFixture() {
-  for (const f of [hostPickFixture.icon, hostPickFixture.folder, hostPickFixture.checkpoint, hostPickFixture.instructions, hostPickFixture.providerSkills, hostPickFixture.providerMcp, hostPickFixture.board, hostPickFixture.scopeApply]) {
+  for (const f of [hostPickFixture.icon, hostPickFixture.folder, hostPickFixture.checkpoint, hostPickFixture.instructions, hostPickFixture.providerSkills, hostPickFixture.providerMcp, hostPickFixture.board, hostPickFixture.scopeApply, hostPickFixture.groupDelete]) {
     f.read.mockReset(); f.operations.admit.mockReset(); f.operations.submit.mockReset(); f.operations.status.mockReset();
     f.read.mockResolvedValue({ version: 1 });
     f.operations.admit.mockImplementation(async (_owner, _raw, current) => { current(); return { operation: 'fixture', admission: 'inert', summary: {} }; });
@@ -625,6 +627,12 @@ function setupHostPickFixture() {
   });
   hostPickFixture.board.operations.admit.mockImplementation(async (_owner, _raw, current) => {
     current(); return { data: { operation: 'fixture', admission: 'inert', summary: { action: 'clear', remove: 3, topics: [{ topic: 'INERT_PRIVATE_TOPIC', remove: 3, remain: 0 }] } }, assertRecoveryCurrent: current };
+  });
+  hostPickFixture.groupDelete.read.mockImplementation(async (target, _owner, _asker, current) => {
+    current(); return { data: { target, private: 'PRIVATE_GROUP_DELETE' }, assertRecoveryCurrent: current };
+  });
+  hostPickFixture.groupDelete.operations.admit.mockImplementation(async (_owner, _raw, current) => {
+    current(); return { data: { operation: 'fixture', admission: 'inert', summary: { private: 'PRIVATE_DELETE_REVIEW' } }, assertRecoveryCurrent: current };
   });
   hostPickFixture.scopeApply.read.mockImplementation(async (target, scope, _owner, _asker, current) => {
     current(); return { data: { version: 1, target, scope, revision: 'a'.repeat(64), leaving: [{ address: 'a', name: 'PRIVATE_SCOPE_APPLY' }], returning: [] }, assertRecoveryCurrent: current };
@@ -3840,6 +3848,31 @@ describe('annex-server', () => {
       }
       expect((await request(port, 'POST', route + '/reviews', { revision: 'x'.repeat(5000) })).status).toBe(413);
       expect(hostPickFixture.board.operations.admit).not.toHaveBeenCalled();
+    });
+  });
+
+  describe('reviewed group delete routes (#3999)', () => {
+    const route = '/api/v1/group-projects/gp_delete/delete-impact';
+    beforeEach(setupHostPickFixture);
+    it('uses private impact and review with single guarded submit and GET-only status', async () => {
+      const { port } = await startAndPair();
+      const view = await request(port, 'GET', route); expect(view.status).toBe(200); expect(view.body).toContain('PRIVATE_GROUP_DELETE');
+      expect(hostPickFixture.groupDelete.read).toHaveBeenCalledWith({ groupProjectId: 'gp_delete' }, expect.any(String), TEST_CONTROLLER.fingerprint, expect.any(Function));
+      const review = await request(port, 'POST', `${route}/reviews`, { revision: 'a'.repeat(64) }); expect(review.status).toBe(200); expect(review.body).toContain('PRIVATE_DELETE_REVIEW');
+      expect((await request(port, 'POST', '/api/v1/group-delete/operations', { operation: 'fixture', admission: 'inert' })).status).toBe(202);
+      expect((await request(port, 'GET', '/api/v1/group-delete/operations/fixture')).status).toBe(200);
+      for (const [method, url] of [['GET', route], ['POST', `${route}/reviews`]]) expect(annexServer.resolveAnnexHttpRoute(method, url)?.handler.privateRead).toBe(true);
+      for (const url of [`${route}/reviews`, '/api/v1/group-delete/operations']) expect(annexServer.resolveAnnexHttpRoute('POST', url)?.responseClass).toBe('guarded-group-write');
+      expect((await request(port, 'POST', `${route}/reviews`, { revision: 'a', force: true })).status).toBe(400);
+    });
+    it('does not publish private impact after original pairing retirement', async () => {
+      const { port } = await startAndPair(); let release!: () => void;
+      hostPickFixture.groupDelete.read.mockImplementationOnce(async (_target, _owner, _asker, current) => {
+        await new Promise<void>(resolve => { release = resolve; }); current(); return { data: { private: 'MUST_NOT_PUBLISH' }, assertRecoveryCurrent: current };
+      });
+      const pending = request(port, 'GET', route); await vi.waitFor(() => expect(release).toBeTypeOf('function'));
+      vi.mocked(annexPeers.getPeer).mockReturnValue({ ...TEST_CONTROLLER, pairedAt: 'renewed' }); release();
+      const result = await pending; expect(result.status).toBe(403); expect(result.body).not.toContain('MUST_NOT_PUBLISH');
     });
   });
 

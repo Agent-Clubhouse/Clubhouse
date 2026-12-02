@@ -239,14 +239,14 @@ describe('GroupProjectWorkspace Details', () => {
     expect(remove).not.toHaveBeenCalled();
   });
 
-  it('disables scope change and delete on a copy, and says only the host can do them', async () => {
+  it('keeps delete disabled when a copy has no host address, and keeps scope guidance', async () => {
     useGroupProjectStore.setState({ projects: [copy] });
     mount({ section: 'details' });
     expect(await screen.findByRole('button', { name: 'Change scope' })).toBeDisabled();
     expect(screen.getByRole('button', { name: 'Delete group project' })).toBeDisabled();
     expect(screen.queryByRole('region', { name: 'Scope' })).toBeNull();
-    expect(screen.getAllByText(/Only Studio Mac can/)).toHaveLength(2);
-    expect(screen.getAllByText(/can't move to another computer/i)).toHaveLength(2);
+    expect(screen.getAllByText(/Only Studio Mac can/)).toHaveLength(1);
+    expect(screen.getAllByText(/can't move to another computer/i)).toHaveLength(1);
   });
 });
 

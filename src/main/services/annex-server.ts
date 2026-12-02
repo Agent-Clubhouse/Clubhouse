@@ -1,3 +1,5 @@
+import { createAnnexGroupDelete } from './annex-group-delete-host';
+import { GROUP_DELETE_PREFIX, GROUP_DELETE_LIMITS } from '../../shared/remote-group-delete';
 import { createAnnexCheckpoints } from './annex-checkpoint-host';
 import { CHECKPOINT_ERROR_PREFIX, CHECKPOINT_LIMITS } from '../../shared/remote-checkpoint-operation';
 import { AgentSessionResumeError, listAgentResumeSessions, resumeSelectedAgentSession, validSelectedSessionId } from './agent-session-resume';
@@ -3770,13 +3772,14 @@ const agentProviderMcp = createAnnexAgentProviderMcp();
 const groupBoard = createAnnexGroupBoard({}, { onSettled: receipt => { if (receipt.applied !== false) broadcastSnapshotRefresh(); } });
 // Read-only: a scope preview has no admission, submit or status; those refuse if anything reaches them.
 const groupScope = createAnnexGroupScope();
+const groupDelete = createAnnexGroupDelete({}, { onSettled: receipt => { if (receipt.applied !== false) broadcastSnapshotRefresh(); } });
 const groupScopeApply = createAnnexGroupScopeApply({}, { onSettled: receipt => { if (receipt.applied !== false) broadcastSnapshotRefresh(); } });
 const groupScopeReadOnly = async (): Promise<never> => { throw new HostOperationError('not_supported'); };
 const bodyRecord = (raw: unknown, keys: string[]): Record<string, unknown> => {
   if (!raw || typeof raw !== 'object' || Array.isArray(raw) || Object.keys(raw).some(k => !keys.includes(k))) throw new HostOperationError('invalid');
   return raw as Record<string, unknown>;
 };
-const HOST_OPERATION_FEATURES: Record<'agent-icon' | 'folder-settings' | 'checkpoint' | 'agent-instructions' | 'agent-provider-skills' | 'agent-provider-mcp' | 'group-board' | 'group-scope' | 'group-scope-apply', HostOperationFeature> = {
+const HOST_OPERATION_FEATURES: Record<'agent-icon' | 'folder-settings' | 'checkpoint' | 'agent-instructions' | 'agent-provider-skills' | 'agent-provider-mcp' | 'group-board' | 'group-scope' | 'group-scope-apply' | 'group-delete', HostOperationFeature> = {
   checkpoint: {
     prefix: CHECKPOINT_ERROR_PREFIX, reviewBytes: CHECKPOINT_LIMITS.bodyBytes, responseBytes: CHECKPOINT_LIMITS.responseBytes,
     operations: checkpoints.operations,
@@ -3822,6 +3825,12 @@ const HOST_OPERATION_FEATURES: Record<'agent-icon' | 'folder-settings' | 'checkp
     operations: groupBoard.operations,
     read: (match, current, owner) => groupBoard.read({ groupProjectId: decodeURIComponent(match[1]) }, owner ?? '', current),
     review: (match, raw) => ({ ...bodyRecord(raw, ['revision', 'action', 'maxPerTopic', 'maxTotal']), target: { groupProjectId: decodeURIComponent(match[1]) } }),
+  },
+  'group-delete': {
+    prefix: GROUP_DELETE_PREFIX, reviewBytes: GROUP_DELETE_LIMITS.bodyBytes, responseBytes: GROUP_DELETE_LIMITS.responseBytes,
+    operations: groupDelete.operations,
+    read: (match, current, owner, asker) => groupDelete.read({ groupProjectId: decodeURIComponent(match[1]) }, owner ?? '', asker ?? '', current),
+    review: (match, raw) => ({ ...bodyRecord(raw, ['revision']), target: { groupProjectId: decodeURIComponent(match[1]) } }),
   },
   'group-scope-apply': {
     prefix: GROUP_SCOPE_APPLY_PREFIX, reviewBytes: GROUP_SCOPE_APPLY_LIMITS.bodyBytes, responseBytes: GROUP_SCOPE_APPLY_LIMITS.responseBytes,
@@ -7238,6 +7247,10 @@ const ANNEX_HTTP_ROUTE_TABLE: AnnexHttpRoute[] = [
   { method: 'GET', pattern: /^\/api\/v1\/agent-provider-mcp\/operations\/([^/?]+)$/, handler: hostOperationRoute('agent-provider-mcp', 'status') },
   { method: 'GET', pattern: /^\/api\/v1\/group-projects\/([^/?]+)\/board-retention$/, handler: hostOperationRoute('group-board', 'view', { privateRead: true }) },
   { method: 'POST', pattern: /^\/api\/v1\/group-projects\/([^/?]+)\/board-retention\/reviews$/, handler: hostOperationRoute('group-board', 'review', { privateRead: true }) },
+  { method: 'GET', pattern: /^\/api\/v1\/group-projects\/([^/?]+)\/delete-impact$/, handler: hostOperationRoute('group-delete', 'view', { privateRead: true }) },
+  { method: 'POST', pattern: /^\/api\/v1\/group-projects\/([^/?]+)\/delete-impact\/reviews$/, handler: hostOperationRoute('group-delete', 'review', { privateRead: true }), responseClass: 'guarded-group-write' },
+  { method: 'POST', pattern: /^\/api\/v1\/group-delete\/operations$/, handler: hostOperationRoute('group-delete', 'submit'), responseClass: 'guarded-group-write' },
+  { method: 'GET', pattern: /^\/api\/v1\/group-delete\/operations\/([^/?]+)$/, handler: hostOperationRoute('group-delete', 'status') },
   { method: 'GET', pattern: /^\/api\/v1\/group-projects\/([^/?]+)\/scope-change(\?[^#]*)?$/, handler: hostOperationRoute('group-scope-apply', 'view', { privateRead: true }) },
   { method: 'POST', pattern: /^\/api\/v1\/group-projects\/([^/?]+)\/scope-change\/reviews$/, handler: hostOperationRoute('group-scope-apply', 'review', { privateRead: true }), responseClass: 'guarded-group-write' },
   { method: 'POST', pattern: /^\/api\/v1\/group-scope\/operations$/, handler: hostOperationRoute('group-scope-apply', 'submit'), responseClass: 'guarded-group-write' },

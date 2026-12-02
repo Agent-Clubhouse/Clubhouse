@@ -1,3 +1,4 @@
+import { RemoteGroupDeleteProvider } from '../settings/RemoteGroupProjectDeleteDialog';
 import { useEffect, useMemo, useRef, useState, type ReactElement } from 'react';
 import type { GroupProject } from '../../../shared/group-project-types';
 import { Button } from '../../components/Button';
@@ -59,7 +60,7 @@ function scopeLabel(project: GroupProject, projectName: (id: string) => string |
  */
 export function GroupProjectWorkspace(props: GroupProjectWorkspaceProps) {
   // Keyed on the group: moving to another group starts clean, so a draft for one can never be saved to the next.
-  return <WorkspaceFor key={props.groupId} {...props} />;
+  return <RemoteGroupDeleteProvider key={props.groupId}><WorkspaceFor {...props} /></RemoteGroupDeleteProvider>;
 }
 
 function WorkspaceFor({ groupId, section, source, onBack, onSectionChange }: GroupProjectWorkspaceProps) {
