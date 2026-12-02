@@ -120,7 +120,7 @@ export const SETTINGS_CAPABILITY_INVENTORY = {
     {"file":"src/renderer/features/agents/AgentGrantsSettings.tsx","sha256":"8485d77f5b234694014bbc851ccf52dae3958872ed1239aa94ea09fa3fe0aa5f"},
     {"file":"src/renderer/features/agents/AgentSettingsView.tsx","sha256":"49dc03757aca71904cdbeca87ca499220b043802cc4b44344c44018b3b6baf03"},
     {"file":"src/main/services/cli-config-scopes.ts","sha256":"e2214e8670e6e5ca9dc14a5e4d0138a3c21747bb05019930336118bc04c86979"},
-    {"file":"src/renderer/features/agents/CliConfigScopesSection.tsx","sha256":"ba2df8dde18d364805b06dff9736d92036466ffd4d4fdc6d08c2e17568ccd0e2"},
+    {"file":"src/renderer/features/agents/CliConfigScopesSection.tsx","sha256":"46c91c0415c86c9d5cabf05ac1546e05874a4bc8c12603e2277d6c8e34eb1ba7"},
     {"file":"src/renderer/features/agents/agentSettingsPages.ts","sha256":"0a31cbfce9452dcdc0c46de7e5631c77845b4f15f039da6e0ae13fdbfc20f99d"},
     {"file":"src/renderer/features/agents/helpers/AgentHelpersSettings.tsx","sha256":"8dc4d657c179b2c4b5ced64d0d2230d238bd0110b5fcf4454a4c435c926f4501"},
     {"file":"src/renderer/features/managed/BlockInstructionsPreview.tsx","sha256":"e5b16a6e31cc727b7462badd8c73ded08e380ad1729ea53b12358acee3ed1214"},

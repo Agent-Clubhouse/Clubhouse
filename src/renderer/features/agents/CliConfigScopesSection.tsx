@@ -29,7 +29,7 @@ export function CliConfigScopesSection({ projectPath, agentId, refreshKey }: { p
     <p>Only selected preferences are shown. Environment, authentication, MCP, hooks and unknown blocks are omitted; secret-looking values are redacted.</p>
     {!projectPath || current?.status === 'unavailable' ? <p role="alert">Configuration scopes are unavailable.</p>
       : current?.status === 'unsupported' ? <p>This CLI has no supported configuration file snapshot.</p>
-        : !current ? <p role="status">Reading configuration scopes…</p> : current.scopes.map(scope => <article key={scope.file} className="mt-3 rounded border border-ctp-surface1 p-3">
+        : !current ? <p role="status">Reading configuration scopes…</p> : current.scopes.map(scope => <article key={scope.file} className="mt-3 rounded border border-surface-1 p-3">
           <h4 className="font-semibold">{scope.scope === 'managed' ? 'Managed / admin' : 'Global / user'} — {scope.label}</h4>
           <p>{scope.owner === 'admin' ? 'Admin-owned scope' : 'User-owned scope'} · Read-only</p>
           <p className="font-mono break-all">Source: {scope.file}</p>
