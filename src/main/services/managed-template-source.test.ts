@@ -124,7 +124,7 @@ it('applies the native template grant layer under unchanged personal permissions
   await source.plan(change, authority); const outcome = await source.apply(change, current, authority);
   expect(outcome).toMatchObject({ applied: true, result: { complete: true } }); expect(f.grants).toHaveBeenCalledTimes(2);
   expect(getAgentGrantChanges('one')).toMatchObject({ changes: [personal], template: [{ action: 'agent.read', target: { kind: 'connected' }, mode: 'allow' }] });
-  expect(JSON.parse(await fsp.readFile(path.join(base, 'agent-grants.json'), 'utf8')).agents.one.changes).toEqual([personal]);
+  expect(JSON.parse(await fsp.readFile(path.join(f.home, 'agent-grants.json'), 'utf8')).agents.one.changes).toEqual([personal]);
 });
 it('keeps acknowledged setup/template stages when authority retires before settings instead of rolling back or retrying', async () => {
   opened = await capture({ settings: async (...args) => { active = false; await applyManagedSettings(...args); } })({ templateId: id }, current);
@@ -138,4 +138,9 @@ it('native acceptance receipts are detached and delivered before listeners; obse
     await setManagedSetup(root, 'one', { version: 1, templateId: id, blocks: [], skills: [], mcps: [CLUBHOUSE_MCP_PART_ID] }, { prepare: async () => {}, check: () => {}, accepted: snapshot => { accepted = true; (snapshot as { name: string }).name = 'Observer mutation'; throw new Error('Observer failure'); } });
     expect(seen).toBe(true); expect(peekCachedDurableConfig(root, 'one')?.name).toBe('one');
   } finally { off(); }
+});
+
+it('pins the real Electron settings directory independently of library/project metadata and refuses changed saved Access defaults', async () => {
+  const source = await open(); await fsp.writeFile(path.join(f.home, 'free-agent-settings.json'), JSON.stringify({ defaultMode: 'auto' }));
+  expect(() => source.publicationCurrent()).toThrow(); await expect(source.apply(request('push'), current, authority)).rejects.toThrow();
 });

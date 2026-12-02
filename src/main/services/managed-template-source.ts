@@ -1,5 +1,6 @@
 /** Fixed host template sources + original registered consumers. No controller paths or agent API. */
 import * as path from 'node:path';
+import { app } from 'electron';
 import { createHash } from 'node:crypto';
 import type { Project, DurableAgentConfig } from '../../shared/types';
 import type { AccessLevel } from '../../shared/agent-access';
@@ -27,7 +28,7 @@ const fail = (reason: string): never => { throw new HostOperationError(`${PREFIX
 const hash = (v: unknown) => createHash('sha256').update(JSON.stringify(v)).digest('hex');
 const key = (projectId: string, agentId: string) => JSON.stringify([projectId, agentId]);
 export const templateContentRevision = (template: HostTemplate) => hash(template);
-const defaults = { root: getBaseDirPath, stateDir: managedStateDir, catalogDir: assetCatalogDir, registry: () => projects.peekProjectsChecked({ strict: true }), generation: projects.projectRegistryMutationState,
+const defaults = { root: getBaseDirPath, settingsRoot: () => app.getPath('userData'), stateDir: managedStateDir, catalogDir: assetCatalogDir, registry: () => projects.peekProjectsChecked({ strict: true }), generation: projects.projectRegistryMutationState,
   cached: config.peekCachedDurableConfigs, lease: config.readDurableRegistrationLease, flush: config.flushAgentConfig, service: managedAgents, settings: applyManagedSettings, mode: getPermissionMode,
   access: readAgentAccessForDisplay };
 export type ManagedTemplateSourceDeps = typeof defaults;
@@ -36,9 +37,9 @@ interface ProjectSource { project: Project; file: Primary; expected: DurableAgen
 export function createManagedTemplateSource(overrides: Partial<ManagedTemplateSourceDeps> = {}) {
   const deps = { ...defaults, ...overrides };
   return async (target: TemplateTarget, current: () => void) => {
-    current(); const root = deps.root(), stateFile = path.join(deps.stateDir(), 'state.json');
-    let state = readTemplatePrimary(stateFile, true), grants = readTemplatePrimary(path.join(root, 'agent-grants.json'), true);
-    const accessFile = readTemplatePrimary(path.join(root, 'free-agent-settings.json'), true);
+    current(); const root = deps.root(), settingsRoot = deps.settingsRoot(), stateFile = path.join(deps.stateDir(), 'state.json');
+    let state = readTemplatePrimary(stateFile, true), grants = readTemplatePrimary(path.join(settingsRoot, 'agent-grants.json'), true);
+    const accessFile = readTemplatePrimary(path.join(settingsRoot, 'free-agent-settings.json'), true);
     if (accessFile.value !== null && !record(accessFile.value)) return fail('unavailable');
     const rawMode = record(accessFile.value) ? accessFile.value.defaultMode : undefined;
     if (rawMode !== undefined && rawMode !== 'auto' && rawMode !== 'skip-all') return fail('unavailable');
@@ -140,7 +141,7 @@ export function createManagedTemplateSource(overrides: Partial<ManagedTemplateSo
           committed = true;
           try {
             const candidate: unknown = JSON.parse(body), prior = which === 'state' ? state : grants; prior.namespaceCurrent();
-            const observed = readTemplatePrimary(which === 'state' ? stateFile : path.join(root, 'agent-grants.json'));
+            const observed = readTemplatePrimary(which === 'state' ? stateFile : path.join(settingsRoot, 'agent-grants.json'));
             if (hash(observed.value) !== hash(candidate)) throw new Error('unconfirmed');
             if (which === 'state') {
               if (!record(candidate) || !record(candidate.templates)) throw new Error('unconfirmed');
