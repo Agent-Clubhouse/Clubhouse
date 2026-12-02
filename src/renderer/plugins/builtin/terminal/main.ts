@@ -4,6 +4,9 @@ import { terminalState, makeSessionId, MAX_TERMINAL_SESSIONS } from './state';
 import type { TerminalTarget } from './state';
 import { TerminalCanvasWidget } from './TerminalCanvasWidget';
 import { useChromeScope } from '../../../chrome/scope';
+import { useChromeFlagStore } from '../../../chrome/chromeFlag';
+import { useChromeStore } from '../../../chrome/chromeStore';
+import { remoteTerminalAgentId, useRemoteTerminalState, isRemoteProjectId } from '../../remote-terminal-target';
 
 type TerminalStatus = 'starting' | 'running' | 'exited';
 
@@ -64,21 +67,23 @@ export function SidebarPanel({ api }: { api: PluginAPI }) {
     };
 
     const allDurable = api.agents.list().filter((a) => a.kind === 'durable');
+    const remote = isRemoteProjectId(projectId);
 
     const agentTargets: TerminalTarget[] = allDurable
-      .filter((a) => a.worktreePath)
+      .filter((a) => remote ? !!remoteTerminalAgentId(projectId, a) : !!a.worktreePath)
       .map((a) => ({
         sessionId: makeSessionId(projectId, 'agent', a.id),
         label: a.name,
-        cwd: a.worktreePath!,
+        cwd: remote ? '__remote__' : a.worktreePath!,
         kind: 'agent' as const,
+        ...(remote && { agentId: a.id }),
       }));
 
     const allTargets = [projectTarget, ...agentTargets];
     terminalState.setTargets(allTargets);
 
     // Track non-worktree agents for greyed-out display
-    setNoWorktreeAgents(allDurable.filter((a) => !a.worktreePath).map((a) => ({ id: a.id, name: a.name })));
+    setNoWorktreeAgents(remote ? [] : allDurable.filter((a) => !a.worktreePath).map((a) => ({ id: a.id, name: a.name })));
 
     // Auto-select project target if nothing is active
     if (!terminalState.activeTarget) {
@@ -172,7 +177,15 @@ export function MainPanel({ api }: { api: PluginAPI }) {
   // New chrome: the sidebar selection is the target (spec §4.5), so there is no
   // targets list. Agents without a worktree fall back to the project root.
   const scope = useChromeScope(api.context.projectId);
-  const scopedTarget: TerminalTarget | null = scope
+  const remote = isRemoteProjectId(projectId);
+  const chromeEnabled = useChromeFlagStore(s => s.enabled);
+  const projectScopeId = useChromeStore(s => s.projectScopeId);
+  const { selectedAgent, activeAgent: activeRemoteAgent, connectionState, connectionGeneration } = useRemoteTerminalState(projectId, activeTarget?.agentId);
+  const selectedRemoteTarget = remote && chromeEnabled && projectScopeId !== projectId && selectedAgent?.kind === 'durable'
+    && remoteTerminalAgentId(projectId, selectedAgent)
+    ? { sessionId: makeSessionId(projectId, 'agent', selectedAgent.id), label: selectedAgent.name,
+        cwd: '__remote__', kind: 'agent' as const, agentId: selectedAgent.id } : null;
+  const scopedTarget: TerminalTarget | null = !remote && scope
     ? {
         sessionId: scope.isWorktree ? makeSessionId(projectId, 'agent', scope.agentId) : makeSessionId(projectId, 'project'),
         label: scope.isWorktree ? scope.label : 'Project',
@@ -181,12 +194,18 @@ export function MainPanel({ api }: { api: PluginAPI }) {
       }
     : null;
 
-  const target = scopedTarget || activeTarget || defaultTarget;
+  const remoteTarget = chromeEnabled ? selectedRemoteTarget ?? defaultTarget
+    : activeTarget?.kind === 'agent' && remoteTerminalAgentId(projectId, activeRemoteAgent) ? activeTarget : defaultTarget;
+  const target = remote ? remoteTarget : scopedTarget || activeTarget || defaultTarget;
   const sessionId = target.sessionId;
   const cwd = target.cwd;
+  const remoteLife = JSON.stringify([projectId, sessionId, target.agentId, connectionState, connectionGeneration]);
+  const currentRemoteLife = useRef(remoteLife);
+  currentRemoteLife.current = remoteLife;
 
   // What the cwd is, when the path alone does not say: the root, and why.
-  const rootNote = scope && scope.kind === 'agent' && !scope.isWorktree
+  const rootNote = remote && target.kind === 'agent' ? 'agent directory on host'
+    : scope && scope.kind === 'agent' && !scope.isWorktree
     ? `${scope.agentName} has no worktree, so this is the project root`
     : target.kind === 'project' ? 'project root' : null;
 
@@ -194,16 +213,20 @@ export function MainPanel({ api }: { api: PluginAPI }) {
   const [exitCode, setExitCode] = useState<number | null>(null);
   const spawnedSessionsRef = useRef(new Set<string>());
 
-  const spawnTerminal = useCallback(async (sid: string, dir: string) => {
+  const spawnTerminal = useCallback(async (sid: string, dir: string, current: () => boolean = () => true) => {
     setStatus('starting');
     setExitCode(null);
     try {
-      await api.terminal.spawn(sid, dir);
-      setStatus('running');
-    } catch {
-      setStatus('exited');
+      if (remote && target.agentId) await api.terminal.spawn(sid, dir, target.agentId);
+      else await api.terminal.spawn(sid, dir);
+      if (current()) setStatus('running');
+    } catch (error) {
+      if (current()) {
+        setStatus('exited');
+        if (remote) api.ui.showError(`Could not open terminal: ${error instanceof Error ? error.message : String(error)}`);
+      }
     }
-  }, [api]);
+  }, [api, remote, target.agentId]);
 
   // Keep at most MAX_TERMINAL_SESSIONS shells per project: close the least
   // recently shown idle ones. A shell running a command is never closed for
@@ -248,6 +271,15 @@ export function MainPanel({ api }: { api: PluginAPI }) {
 
   // Spawn or reconnect when target changes
   useEffect(() => {
+    if (remote) {
+      setStatus('starting');
+      if (connectionState !== 'connected') return;
+      let active = true;
+      // This operation reattaches first on main; cached output is no proof of
+      // current host ownership. A generation change needs a fresh host ack.
+      void spawnTerminal(sessionId, cwd, () => active);
+      return () => { active = false; };
+    }
     if (spawnedSessionsRef.current.has(sessionId)) {
       // Already spawned in this lifecycle — just reconnect
       setStatus('running');
@@ -263,7 +295,7 @@ export function MainPanel({ api }: { api: PluginAPI }) {
       }
       spawnedSessionsRef.current.add(sessionId);
     });
-  }, [api, sessionId, cwd, spawnTerminal]);
+  }, [api, sessionId, cwd, spawnTerminal, remote, connectionState, connectionGeneration]);
 
   // Listen for exit
   useEffect(() => {
@@ -275,10 +307,20 @@ export function MainPanel({ api }: { api: PluginAPI }) {
   }, [api, sessionId]);
 
   const handleRestart = useCallback(async () => {
+    if (remote) {
+      const current = () => currentRemoteLife.current === remoteLife;
+      try {
+        await api.terminal.kill(sessionId);
+        if (current()) await spawnTerminal(sessionId, cwd, current);
+      } catch (error) {
+        if (current()) api.ui.showError(`Could not restart terminal: ${error instanceof Error ? error.message : String(error)}`);
+      }
+      return;
+    }
     spawnedSessionsRef.current.delete(sessionId);
     await api.terminal.kill(sessionId);
     spawnTerminal(sessionId, cwd);
-  }, [api, sessionId, cwd, spawnTerminal]);
+  }, [api, sessionId, cwd, spawnTerminal, remote, remoteLife]);
 
   useEffect(() => {
     const restart = () => { void handleRestart(); };
