@@ -3710,19 +3710,6 @@ async function removeAgentWorktree(projectPath: string, agent: DurableAgentConfi
   }
 }
 
-async function detectBaseBranch(projectPath: string): Promise<string> {
-  // Try main, then master, then fallback to HEAD
-  for (const candidate of ['main', 'master']) {
-    try {
-      await execGitFileAsync(['rev-parse', '--verify', candidate], projectPath);
-      return candidate;
-    } catch {
-      // not found
-    }
-  }
-  return 'HEAD';
-}
-
 function parseStatusLine(line: string): GitStatusFile {
   const xy = line.substring(0, 2);
   const filePath = line.substring(3);
