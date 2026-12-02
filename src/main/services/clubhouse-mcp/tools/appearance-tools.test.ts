@@ -44,7 +44,7 @@ describe('appearance tools', () => {
     const tools = getScopedToolList('a1');
     expect(tools.map((t) => t.name)).toEqual(expect.arrayContaining(['update_project', 'update_agent']));
     const updateAgent = tools.find((t) => t.name === 'update_agent')!;
-    expect(Object.keys(updateAgent.inputSchema.properties as object)).toEqual(['agent_id', 'name', 'color', 'emoji', 'image_path', 'machine', 'idempotency_key']);
+    expect(Object.keys(updateAgent.inputSchema.properties as object)).toEqual(['agent_id', 'name', 'color', 'emoji', 'image_path']);
   });
 
   it('asks as an agent in its own scope, with its working directory', async () => {

@@ -1,3 +1,4 @@
+import { REMOTE_MANAGEMENT_PROPERTIES } from '../../dispatcher-federation-policy';
 import { getDispatcherPresence } from '../../dispatcher-presence';
 import { callTool, registerGlobalTool } from '../tool-registry';
 import type { McpToolResult } from '../types';
@@ -36,6 +37,18 @@ export function registerRemoteDispatcherTools(): void {
       } catch (err) { return text(err instanceof Error ? err.message : 'Remote Dispatcher delivery failed.'); }
     }, { grant: REMOTE_DISPATCHER_GRANT });
   }
+  // #4011: forward only. The registry sends it before any local lookup; that computer's Dispatcher runs its own
+  // bound sleep_agent for the agent, under its own permission and Ask. There is no local sleep path here.
+  registerGlobalTool('sleep_remote_agent', {
+    description: 'Put an agent on another computer to sleep. That computer\'s Dispatcher uses its own connection to the agent, under its own permission and approval, as if it had called sleep_agent itself. Without force it refuses an agent that is mid-turn.',
+    inputSchema: { type: 'object', properties: {
+      machine: { type: 'string', description: 'The computer, from list_other_dispatchers.' },
+      agent: { type: 'string', description: 'The agent\'s id or name on that computer.' },
+      force: { type: 'boolean', description: 'Stop it even mid-turn; the turn in progress is lost. Default false.' },
+      idempotency_key: REMOTE_MANAGEMENT_PROPERTIES.idempotency_key,
+    }, required: ['machine', 'agent'] },
+  }, async () => text('This sleeps an agent on another computer. Locally, use that agent\'s own sleep_agent connection tool.'),
+  { group: 'dispatcher', grant: 'called_tool' });
   registerGlobalTool('offer_handoff_to_remote_dispatcher', {
     description: 'Offer a Handoff agreement to the Dispatcher on a named computer. Uses offer_handoff with its normal permissions and Ask first approval. Never auto-accepts or creates a federated work request. Read get_handoff for its own agreement lifecycle.',
     inputSchema: { type: 'object', properties: { machine: { type: 'string' }, task: { type: 'string' }, brief: { type: 'string' }, mode: { type: 'string', enum: ['branch', 'worktree'] }, manifest: { type: 'object' } }, required: ['machine', 'task', 'brief', 'mode'] },
