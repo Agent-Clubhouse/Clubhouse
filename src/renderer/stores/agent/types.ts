@@ -124,7 +124,7 @@ export interface AgentLifecycleSlice {
    * Delete the agent in the delete dialog. An agent with helpers (#2224) needs
    * `helperChoice`: dispose them, or keep them as ordinary durable agents.
    */
-  executeDelete: (mode: DeleteMode, projectPath: string, helperChoice?: HelperDeleteChoice) => Promise<DeleteResult>;
+  executeDelete: (mode: DeleteMode, projectPath: string, helperChoice?: HelperDeleteChoice, previewReference?: string) => Promise<DeleteResult>;
   resumingAgents: Record<string, import('../../features/app/ResumeBanner').ResumeStatus>;
   resumeAgentNames: Record<string, string>;
   /** Why a resume failed, by agent id; shown in the resume banner. */

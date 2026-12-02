@@ -42,6 +42,7 @@ import { registerAnnexStatusHandlers } from './annex-status-handlers';
 import { registerDeletePatchHandlers } from './delete-patch-handlers';
 import { registerHandoffPolicyHandlers } from './handoff-policy-handlers';
 import { registerDeletePatchControllerHandlers } from './delete-patch-controller-handlers';
+import { registerLegacyPatchPreviewHandlers } from './legacy-patch-preview-handlers';
 
 export function registerAllHandlers(): void {
   enableSettingsAudit();
@@ -79,6 +80,7 @@ export function registerAllHandlers(): void {
   registerAgentHandlers();
   registerDeletePatchHandlers();
   registerDeletePatchControllerHandlers();
+  registerLegacyPatchPreviewHandlers();
   registerChatHandlers();
   registerAgentSettingsHandlers();
   registerLegacyDefaultsHandlers();

@@ -11,6 +11,7 @@ import { ipcErrorMessage } from '../../utils/ipc-error';
 import { Spinner } from '../../components/Spinner';
 import { listLiveHelpers } from '../../stores/agent/agentLifecycleSlice';
 import { RemoteDeletePatchDialog } from './RemoteDeletePatchDialog';
+import { useLegacyPatchPreview, LegacyIgnoredNotice } from './LegacyPatchPreview';
 
 const STATUS_BADGE: Record<string, { label: string; cls: string }> = {
   M: { label: 'M', cls: 'bg-ctp-warning/20 text-ctp-warning' },
@@ -122,6 +123,11 @@ function SelectedDeleteAgentDialog({ retainedAgent }: { retainedAgent: import('.
   const [executing, setExecuting] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [patchActive, setPatchActive] = useState(false);
+  const localSelection = useMemo(() => ({ path: activeProject?.path, agent: deleteDialogAgent }), [activeProject?.path, deleteDialogAgent]);
+  const [checkedSelection, setCheckedSelection] = useState<typeof localSelection>();
+  // Ordinary status may refresh Git's index. Capture the preservation witness
+  // after that read finishes, never concurrently against an older selection.
+  const localPreview = useLegacyPatchPreview(!isRemote ? activeProject?.path : undefined, !isRemote ? deleteDialogAgent ?? undefined : undefined, !!agent?.worktreePath && !loading && checkedSelection === localSelection && !!status?.isValid && !status.checkError);
 
   const fetchStatus = useCallback(async () => {
     if (!deleteDialogAgent) return;
@@ -145,6 +151,7 @@ function SelectedDeleteAgentDialog({ retainedAgent }: { retainedAgent: import('.
         setStatus(s);
         setHelperCount(helpers.length);
         setAllHelperCount(allHelpers.length);
+        setCheckedSelection(localSelection);
       }
     } catch (err) {
       // telemetry-exempt: the failure blocks deleting and reaches the user in the dialog.
@@ -155,7 +162,7 @@ function SelectedDeleteAgentDialog({ retainedAgent }: { retainedAgent: import('.
       });
     }
     setLoading(false);
-  }, [deleteDialogAgent, activeProject, isRemote, remoteParts, remoteProjectParts, remoteTargetValid, requestWorktreeStatus]);
+  }, [deleteDialogAgent, activeProject, isRemote, remoteParts, remoteProjectParts, remoteTargetValid, requestWorktreeStatus, localSelection]);
 
   useEffect(() => {
     fetchStatus();
@@ -172,6 +179,7 @@ function SelectedDeleteAgentDialog({ retainedAgent }: { retainedAgent: import('.
   if (!agent || (!activeProject && !isRemote)) return null;
 
   const handleExecute = async (mode: DeleteMode, choice: HelperDeleteChoice | null = helperChoice) => {
+    if (mode === 'save-patch' && !isRemote && !localPreview.preview) return;
     if (patchActive || isRemote && mode === 'save-patch') return; // Dedicated reviewed command only; never the legacy remote exporter/delete route.
     if (isRemote && !remoteTargetValid) { setError('The original remote deletion target is no longer selected.'); return; }
     if (!isRemote) setExecuting(true);
@@ -202,9 +210,12 @@ function SelectedDeleteAgentDialog({ retainedAgent }: { retainedAgent: import('.
           }
         });
       } else if (activeProject) {
-        const result = helperChoice
+        const result = mode === 'save-patch'
+          ? await executeDelete(mode, activeProject.path, choice ?? undefined, localPreview.preview!.reference)
+          : helperChoice
           ? await executeDelete(mode, activeProject.path, helperChoice)
           : await executeDelete(mode, activeProject.path);
+        if (mode === 'save-patch') localPreview.refresh();
         if (!result.ok && result.message !== 'cancelled') {
           setError(result.message);
           // Read again what is there now: helpers that blocked the delete, or
@@ -483,7 +494,7 @@ function SelectedDeleteAgentDialog({ retainedAgent }: { retainedAgent: import('.
                   <button
                     key={opt.mode}
                     onClick={() => handleExecute(opt.mode)}
-                    disabled={executing || receipt.blocked || patchActive}
+                    disabled={executing || receipt.blocked || patchActive || opt.mode === 'save-patch' && !isRemote && !localPreview.preview}
                     className={`w-full text-left px-3 py-2.5 rounded-lg border transition-colors cursor-pointer disabled:opacity-50 flex items-start gap-3 ${
                       opt.destructive
                         ? 'border-ctp-error/20 hover:border-ctp-error/40 hover:bg-ctp-error/5'
@@ -496,6 +507,7 @@ function SelectedDeleteAgentDialog({ retainedAgent }: { retainedAgent: import('.
                         {opt.label}
                       </div>
                       <div className="text-xs text-ctp-subtext0 mt-0.5">{opt.description}</div>
+                      {opt.mode === 'save-patch' && !isRemote && <LegacyIgnoredNotice preview={localPreview.preview} error={localPreview.error} />}
                     </div>
                     {executing && (
                       <Spinner size="xs" className="mt-1" />

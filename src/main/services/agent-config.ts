@@ -48,6 +48,9 @@ import { capturePatchMembershipStorage } from './delete-patch-membership-storage
 import { readOnlyGit } from './read-only-repository-changes';
 import type { OriginalPatchRemovalTarget } from './delete-patch-removal';
 import { prepareLegacyPlainPatch, LegacyPlainPatchError, legacyPlainPatchRefusal } from './legacy-plain-patch';
+import { captureLegacyPatchBase } from './legacy-patch-base';
+import { captureLegacyIgnoredSource } from './legacy-ignored-source';
+import { readDeletePatchReviewSource } from './delete-patch-generator';
 import { createReadOnlyMetadataBudget, readReadOnlyPrimaryMetadata } from './read-only-agent-target-witness';
 import { projectRegistryMutationState } from './project-store';
 import { getBaseDirPath } from './base-dir';
@@ -3967,9 +3970,9 @@ const legacyGitMarker = (file: string) => {
 };
 
 /** Main-private preflight for the local save-patch path. It grants no new producer authority. */
-export async function prepareLegacySaveAsPatch(projectPath: string, agentId: string, savePath: string, expected?: Readonly<DurableAgentConfig>) {
-  legacySaveContext();
-  await assertDeleteReview(projectPath, agentId);
+async function captureLegacySaveContext(projectPath: string, agentId: string, expected?: Readonly<DurableAgentConfig>, readOnly = false, originalWindowCurrent: () => void = () => {}) {
+  legacySaveContext(); originalWindowCurrent();
+  await assertDeleteReview(projectPath, agentId); originalWindowCurrent();
   if (process.platform === 'win32') legacyRefuse('legacy_patch_platform_unsupported');
   if (isDurableCreationActive(agentId)) legacyRefuse('legacy_patch_creation_in_progress');
   // A producer must not trigger mutable loading/recovery of unrelated rows.
@@ -4005,7 +4008,9 @@ export async function prepareLegacySaveAsPatch(projectPath: string, agentId: str
     }
   };
   runtimeCurrent();
-  await flushAgentConfig(projectPath); runtimeCurrent();
+  if (readOnly) { if (originalEntry.dirty || originalEntry.pendingFlush || originalEntry.flushTimer) legacyRefuse('legacy_patch_loaded_cache_required'); }
+  else await flushAgentConfig(projectPath);
+  runtimeCurrent();
   if (!cached.current() || configCache.get(projectPath) !== originalEntry || JSON.stringify(originalEntry.agentsById.get(agentId)) !== JSON.stringify(original)) legacyRefuse('legacy_patch_original_row_changed');
   const currentRegistry = projectRegistryMutationState();
   if (currentRegistry.pending || currentRegistry.generation !== registry.generation) legacyRefuse('legacy_patch_registration_changed');
@@ -4029,9 +4034,9 @@ export async function prepareLegacySaveAsPatch(projectPath: string, agentId: str
     if (project.path === projectPath && JSON.stringify(rows) !== JSON.stringify(originalEntry.agents)) legacyRefuse('legacy_patch_original_row_changed');
     if (rows.some(row => row.parentAgentId === agentId && (row.parentProjectPath ?? project.path) === projectPath)) legacyRefuse('legacy_patch_helpers_not_represented');
   }
-  let live = true, used = false, originalRemovalObserved = false;
+  let live = true, originalRemovalObserved = false;
   const current = () => {
-    runtimeCurrent(); const state = projectRegistryMutationState();
+    originalWindowCurrent(); runtimeCurrent(); const state = projectRegistryMutationState();
     parentsCurrent();
     if (legacyGitMarker(markerPath) !== markerIdentity) legacyRefuse('legacy_patch_git_identity_changed');
     if (!originalRemovalObserved && (legacyIdentity(root) !== targetIdentity || legacyGitMarker(targetMarkerPath) !== targetMarker)) legacyRefuse('legacy_patch_original_directory_changed');
@@ -4040,13 +4045,46 @@ export async function prepareLegacySaveAsPatch(projectPath: string, agentId: str
   };
   current();
   if (await fsp.realpath(root) !== path.resolve(root)) legacyRefuse('legacy_patch_original_directory_changed'); current();
-  const refs = (await readOnlyGit(projectPath, ['for-each-ref', '--format=%(objectname) %(refname)', 'refs/heads/main', 'refs/heads/master'])).toString().trim().split('\n').filter(Boolean); current();
-  const base = original.branchStartSha ?? refs.find(row => row.endsWith(' refs/heads/main'))?.split(' ')[0] ?? refs.find(row => row.endsWith(' refs/heads/master'))?.split(' ')[0]
-    ?? (await readOnlyGit(root, ['rev-parse', '--verify', 'HEAD'])).toString().trim(); current();
+  const pinnedBase = await captureLegacyPatchBase(root, original.branch, original.branchStartSha, current); current();
+  const base = pinnedBase.base;
   const projectCommon = (await readOnlyGit(projectPath, ['rev-parse', '--path-format=absolute', '--git-common-dir'])).toString().trim(); current();
   const targetCommon = (await readOnlyGit(root, ['rev-parse', '--path-format=absolute', '--git-common-dir'])).toString().trim(); current();
   if (await fsp.realpath(projectCommon) !== await fsp.realpath(targetCommon)) legacyRefuse('legacy_patch_git_identity_changed'); current();
-  const prepared = await prepareLegacyPlainPatch(root, base, current, projects.map(project => project.path)); current();
+  current();
+  return { projectPath, agentId, original, root, base, projectCommon, targetIdentity, projects: projects.map(project => project.path), parentsCurrent,
+    current, beforeSource: () => { current(); if (!originalRemovalObserved) pinnedBase.current(); },
+    observedRemoval: () => { originalRemovalObserved = true; }, retire: () => { live = false; } };
+}
+
+export async function captureLegacySavePreviewSource(projectPath: string, agentId: string, originalWindowCurrent: () => void = () => {}) {
+  const context = await captureLegacySaveContext(projectPath, agentId, undefined, true, originalWindowCurrent);
+  const ignored = await captureLegacyIgnoredSource(context.root, context.beforeSource);
+  const source = await readDeletePatchReviewSource(context.root, context.beforeSource, ignored);
+  context.beforeSource(); source.current();
+  return { context, ignored, source };
+}
+type LegacySavePreviewSource = Awaited<ReturnType<typeof captureLegacySavePreviewSource>>;
+const legacySavePreview = new AsyncLocalStorage<{ source: LegacySavePreviewSource; current(): void; admit(): void }>();
+/** Only the local original-window preview handler creates this private scope. */
+export function withLegacySavePreview<T>(source: LegacySavePreviewSource, current: () => void, operation: () => Promise<T>, admit: () => void = current) {
+  current(); source.context.beforeSource(); source.source.current();
+  return legacySavePreview.run({ source, current, admit }, operation);
+}
+
+/** Main-private preflight for local Save; preview data is main-owned, never renderer authority. */
+export async function prepareLegacySaveAsPatch(projectPath: string, agentId: string, savePath: string, expected?: Readonly<DurableAgentConfig>) {
+  legacySaveContext();
+  const preview = legacySavePreview.getStore();
+  const context = preview?.source.context ?? await captureLegacySaveContext(projectPath, agentId, expected);
+  const { original, root, base, projectCommon, targetIdentity, projects, parentsCurrent } = context;
+  if (context.projectPath !== projectPath || context.agentId !== agentId || expected && JSON.stringify(expected) !== JSON.stringify(original)) legacyRefuse('legacy_patch_original_row_changed');
+  const current = () => { preview?.current(); context.beforeSource(); };
+  current();
+  const ignored = preview?.source.ignored ?? await captureLegacyIgnoredSource(root, current);
+  if (!preview && ignored.summary.files + ignored.summary.folders > 0) legacyRefuse('legacy_patch_ignored_preview_required');
+  if (preview) preview.source.source.current();
+  let used = false;
+  const prepared = await prepareLegacyPlainPatch(root, base, current, projects, ignored); current();
   if (await fsp.realpath(projectCommon) !== prepared.commonDir || original.branch !== prepared.branch) legacyRefuse('legacy_patch_git_identity_changed'); current();
   const saved = await prepared.save(savePath); current();
   const scope: LegacyPatchScope = {
@@ -4057,12 +4095,12 @@ export async function prepareLegacySaveAsPatch(projectPath: string, agentId: str
       current(); parentsCurrent(); saved.assertSavedSync();
       if (targetProject !== projectPath || targetAgent !== agentId || row !== undefined && JSON.stringify(row) !== JSON.stringify(original)) legacyRefuse('legacy_patch_original_row_changed');
     },
-    beforeEffect(targetProject, targetAgent) { scope.check(targetProject, targetAgent); if (scope.removalObserved) legacyRefuse('legacy_patch_effect_replay_refused'); saved.assertBeforeEffectSync(); if (legacyIdentity(root) !== targetIdentity) legacyRefuse('legacy_patch_original_directory_changed'); scope.attempts++; },
+    beforeEffect(targetProject, targetAgent) { scope.check(targetProject, targetAgent); if (scope.removalObserved) legacyRefuse('legacy_patch_effect_replay_refused'); saved.assertBeforeEffectSync(); if (!scope.attempts) preview?.admit(); if (legacyIdentity(root) !== targetIdentity) legacyRefuse('legacy_patch_original_directory_changed'); scope.attempts++; },
     beforeFallback() { scope.check(projectPath, agentId); saved.assertBeforeEffectSync(); if (legacyIdentity(root) !== targetIdentity) legacyRefuse('legacy_patch_original_directory_changed'); },
     observe() {
       parentsCurrent();
       try { if (legacyIdentity(root) !== targetIdentity) legacyRefuse('legacy_patch_original_directory_changed'); }
-      catch (error) { if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error; scope.removalObserved = true; if (scope.attempts) originalRemovalObserved = true; }
+      catch (error) { if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error; scope.removalObserved = true; if (scope.attempts) context.observedRemoval(); }
       scope.check(projectPath, agentId);
     },
     checkMembership(targetProject, targetAgent, row) { scope.check(targetProject, targetAgent, row ?? null); if (!scope.removalObserved || !scope.attempts) legacyRefuse('legacy_patch_removal_not_observed'); },
@@ -4074,7 +4112,7 @@ export async function prepareLegacySaveAsPatch(projectPath: string, agentId: str
       legacySaveContext();
       scope.check(projectPath, agentId); if (used) legacyRefuse('legacy_patch_preparation_already_used'); used = true;
       try { return await legacyPatchScope.run(scope, operation); }
-      finally { live = false; }
+      finally { context.retire(); }
     },
   };
 }

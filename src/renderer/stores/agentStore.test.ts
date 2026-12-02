@@ -1762,15 +1762,26 @@ describe('agentStore', () => {
       expect(window.clubhouse.agent.deleteAgent).toHaveBeenCalledWith(projectPath, 'target', 'force', undefined);
     });
 
-    it('kills and removes child quick agents before deleting durable parent', async () => {
+    it.each(['commit-push', 'cleanup-branch', 'force', 'unregister'] as const)('%s still kills and removes child quick agents before deleting durable parent', async mode => {
       seedAgent({ id: 'child_1', projectId: 'proj_1', status: 'running', kind: 'quick', parentAgentId: 'target' });
       seedAgent({ id: 'child_2', projectId: 'proj_1', status: 'sleeping', kind: 'quick', parentAgentId: 'target' });
-      await getState().executeDelete('force', projectPath);
+      await getState().executeDelete(mode, projectPath);
       // Running child should be killed
       expect(window.clubhouse.agent.killAgent).toHaveBeenCalledWith('child_1', projectPath);
       // Both children removed from store
       expect(getState().agents['child_1']).toBeUndefined();
       expect(getState().agents['child_2']).toBeUndefined();
+    });
+
+    it.each(['preflight refused', 'export failed', 'cancelled'])('save-patch %s preserves running and sleeping child quick agents', async message => {
+      seedAgent({ id: 'child_1', projectId: 'proj_1', status: 'running', kind: 'quick', parentAgentId: 'target' });
+      seedAgent({ id: 'child_2', projectId: 'proj_1', status: 'sleeping', kind: 'quick', parentAgentId: 'target' });
+      const running = getState().agents.child_1, sleeping = getState().agents.child_2;
+      vi.mocked(window.clubhouse.agent.deleteAgent).mockResolvedValueOnce({ ok: false, message });
+      expect(await getState().executeDelete('save-patch', projectPath)).toEqual({ ok: false, message });
+      expect(window.clubhouse.agent.killAgent).not.toHaveBeenCalled();
+      expect(getState().agents.child_1).toBe(running); expect(getState().agents.child_1.status).toBe('running');
+      expect(getState().agents.child_2).toBe(sleeping); expect(getState().agents.target).toBeDefined(); expect(getState().deleteDialogAgent).toBe('target');
     });
 
     it('save-patch returns cancelled without removing agent', async () => {
