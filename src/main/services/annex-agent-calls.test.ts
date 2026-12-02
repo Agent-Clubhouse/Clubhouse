@@ -159,9 +159,9 @@ describe('distinct group-intent delivery', () => {
     expect(store.get().deliveries[0]).toHaveProperty('groupCall');
     const status = getDelivery('here', result.callId); expect(status).toBeDefined(); expect(status).not.toHaveProperty('groupCall');
   });
-  it('refuses an old host without sending or adopting an agent-direction fallback', async () => {
+  it.each(['sleep_agent', 'compact_agent'])('refuses an old host for %s without sending or adopting an agent-direction fallback', async tool => {
     await setConnectionLink({ agentId: 'here' }, { agentId: 'there', machineId: OTHER }, true, []);
-    const result = await forwardGroupAgentCall('here', `there@${OTHER}`, group, 'sleep_agent', {}, { authorize: () => true });
+    const result = await forwardGroupAgentCall('here', `there@${OTHER}`, group, tool, {}, { authorize: () => true });
     expect(JSON.parse(textOf(result))).toMatchObject({ status: 'not_sent', error: 'group_calls_unsupported' });
     expect(posts).toEqual([]); expect(waitingFor(OTHER)).toEqual([]);
   });

@@ -2,7 +2,7 @@ import { terminalPromptState } from '../terminal-prompt-state';
 import { describe, it, expect, vi, beforeEach } from 'vitest';
 
 const pty = vi.hoisted(() => ({
-  write: vi.fn(), kill: vi.fn(), gracefulKill: vi.fn(), isRunning: vi.fn(() => true), isStopping: vi.fn(() => false), getBuffer: vi.fn(() => 'one\ntwo\nthree'),
+  processIdentity: vi.fn((): string | undefined => 'original-process'), write: vi.fn(), kill: vi.fn(), gracefulKill: vi.fn(), isRunning: vi.fn(() => true), isStopping: vi.fn(() => false), getBuffer: vi.fn(() => 'one\ntwo\nthree'),
 }));
 vi.mock('../pty-manager', () => pty);
 const input = vi.hoisted(() => ({ writeChunkedBracketedPaste: vi.fn(async () => {}), submitAfterPaste: vi.fn(async () => {}), sleep: vi.fn(async () => {}) }));
@@ -54,6 +54,25 @@ describe('PtyAgentRuntime', () => {
   it('leaves text unsubmitted when submit is false', async () => {
     await rt.sendMessage('draft', { source: 'mcp', submit: false });
     expect(input.submitAfterPaste).not.toHaveBeenCalled();
+  });
+
+  it.each(['revoked', 'missing', 'between-writes'] as const)('guarded compact fences %s before terminal submission', async mode => {
+    let live = mode !== 'revoked';
+    if (mode === 'missing') pty.processIdentity.mockReturnValueOnce(undefined);
+    if (mode === 'between-writes') pty.write.mockImplementationOnce(() => { live = false; });
+    await expect(rt.compact(() => { if (!live) throw new Error('retired'); })).rejects.toThrow();
+    expect(pty.write.mock.calls.map(call => call[1])).toEqual(mode === 'between-writes' ? ['/compact'] : []);
+  });
+
+  it('guarded compact checks the exact PTY identity at both command and CR', async () => {
+    pty.processIdentity.mockReturnValueOnce('original-process').mockReturnValueOnce('original-process').mockReturnValueOnce('replacement-process');
+    await expect(rt.compact(() => {})).rejects.toThrow('process changed');
+    expect(pty.write.mock.calls.map(call => call[1])).toEqual(['/compact']);
+  });
+
+  it('guarded compact submits once under unchanged authority without changing zero-argument callers', async () => {
+    const check = vi.fn(); await rt.compact(check);
+    expect(check).toHaveBeenCalledTimes(2); expect(pty.write.mock.calls.map(call => call[1])).toEqual(['/compact', '\r']);
   });
 
   it('sends slash commands, interrupts and stops through the terminal', async () => {
