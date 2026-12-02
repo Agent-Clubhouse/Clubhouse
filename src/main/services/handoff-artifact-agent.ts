@@ -19,6 +19,7 @@ const refuse = (): never => { throw new HandoffArtifactError('refused'); };
 /** Native absolute source, including Windows drives/UNC, without device namespaces or alternate streams. */
 export function isArtifactSourcePath(value: unknown, native: Pick<typeof path, 'isAbsolute' | 'parse' | 'sep'> = path): value is string {
   if (typeof value !== 'string' || !value || value.length > 32_768 || value.includes('\0') || !native.isAbsolute(value)) return false;
+  if (native.sep === '/' && value.includes('\\')) return false;
   if (native.sep === '\\') {
     if (/^[\\/]{2}[?.][\\/]/.test(value) || /^[\\/](?![\\/])/.test(value)) return false;
     if (value.slice(native.parse(value).root.length).includes(':')) return false;
@@ -58,7 +59,7 @@ export async function captureArtifactAgentAuthority(agentId: string, args: Recor
   return { actor: dispatcher ? 'dispatcher' : 'agent', name: config?.name ?? (dispatcher ? 'Dispatcher' : agentId), current,
     async authorizeSource(resolvedSource) {
       current();
-      try { await assertAllowedPath(resolvedSource); } catch { return refuse(); }
+      try { await assertAllowedPath(resolvedSource, { redactPath: true }); } catch { return refuse(); }
       current();
     } };
 }

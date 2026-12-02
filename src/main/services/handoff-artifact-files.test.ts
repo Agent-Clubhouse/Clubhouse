@@ -84,3 +84,16 @@ it('sniffs a disguised archive and labels raw binary or oversized content as pat
   expect(artifactInspection('notes.txt', Buffer.from('plain'), 5)).toMatchObject({ coverage: 'raw-text', detected: 'text' });
   expect(artifactInspection('notes.txt', Buffer.from('plain'), 2 * 1024 ** 2).coverage).toBe('path-only');
 });
+
+it('reauthorizes the resolved final source before opening and reading', async () => {
+  await fsp.writeFile(source, 'File bytes'); const seen: string[] = [];
+  const snapshot = await freezeHandoffArtifact({ source, stagingRoot: staging, id: randomUUID(), current,
+    authorize: async resolved => { expect(resolved).toBe(source); seen.push(resolved); } });
+  try { expect(seen.length).toBeGreaterThan(2); } finally { await snapshot.cleanup(); }
+});
+it('does not open a source or stage it when resolved-source authorization refuses', async () => {
+  await fsp.writeFile(source, 'File bytes'); const open = vi.spyOn(fs.promises, 'open');
+  await expect(freezeHandoffArtifact({ source, stagingRoot: staging, id: randomUUID(), current,
+    authorize: async () => { throw new Error('Outside Files sandbox'); } })).rejects.toThrow('Outside Files sandbox');
+  expect(open).not.toHaveBeenCalled(); expect(await fsp.readdir(staging)).toEqual([]);
+});
