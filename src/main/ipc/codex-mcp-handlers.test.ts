@@ -12,6 +12,7 @@ vi.mock('../services/log-service', () => ({ appLog: vi.fn() }));
 vi.mock('../services/agent-system', () => ({ isAgentRunning: () => state.running, resolveOrchestrator: (...args: unknown[]) => state.resolve(...args) }));
 import { ipcMain } from 'electron';
 import { IPC } from '../../shared/ipc-channels';
+import type { CodexMcpValuesView } from '../../shared/codex-mcp-values';
 import { clearAgentConfigCache } from '../services/agent-config';
 import { registerAgentSettingsHandlers } from './agent-settings-handlers';
 let root: string, worktree: string, file: string, primary: string, handlers: Map<string, (...args: unknown[]) => Promise<unknown>>;
@@ -30,7 +31,7 @@ beforeEach(async () => {
   registerAgentSettingsHandlers(); sender = Object.assign(new EventEmitter(), { mainFrame: { processId: 1, routingId: 2 }, isDestroyed: () => false }); event = { sender, senderFrame: sender.mainFrame };
 });
 afterEach(async () => { sender.emit('destroyed'); clearAgentConfigCache(); vi.restoreAllMocks(); await fs.rm(state.home, { recursive: true, force: true }); });
-const read = (work = worktree, agent = 'agent') => handlers.get(IPC.AGENT.READ_CODEX_MCP_VALUES)!(event, work, root, agent) as Promise<{ token: string }>;
+const read = (work = worktree, agent = 'agent') => handlers.get(IPC.AGENT.READ_CODEX_MCP_VALUES)!(event, work, root, agent) as Promise<CodexMcpValuesView>;
 const save = (token: string, patch: unknown = changes, other = event) => handlers.get(IPC.AGENT.SAVE_CODEX_MCP_VALUES)!(other, token, patch) as Promise<{ status: string }>;
 it('writes only the original registered Codex MCP target and accepts no caller destination', async () => {
   const view = await read(); expect(await save(view.token)).toEqual({ status: 'saved' });
@@ -76,4 +77,24 @@ it.each(['did-start-navigation', 'destroyed'])('retires the original native save
 it('does not refresh away an original expected-content conflict before saving', async () => {
   const view = await read(), edited = raw + '# external change\n'; await fs.writeFile(file, edited);
   expect((await save(view.token)).status).toBe('stale'); expect(await fs.readFile(file, 'utf8')).toBe(edited);
+});
+it.each(['env', 'http_headers', 'env_http_headers'])('never publishes stored %s values and preserves them byte-for-byte during unrelated edits', async container => {
+  const original = raw + `${container} = { API_TOKEN = 'REVIEW_EXISTING_SECRET' } # preserve exact spelling\n`; await fs.writeFile(file, original);
+  const view = await read(), secret = view.values.find(value => value.path[2] === container)!;
+  expect(JSON.stringify(view)).not.toContain('REVIEW_EXISTING_SECRET');
+  expect(secret).toMatchObject({ value: '', replaceOnly: true, editable: true });
+  expect(await save(view.token)).toEqual({ status: 'saved' });
+  expect(await fs.readFile(file, 'utf8')).toBe(original.replace('"node"', '"new"'));
+});
+it.each(['env', 'http_headers', 'env_http_headers'])('replaces an explicitly changed %s value while keeping the original private', async container => {
+  const original = raw + `${container} = { API_TOKEN = 'REVIEW_EXISTING_SECRET' }\n`; await fs.writeFile(file, original);
+  const view = await read(), value = view.values.find(value => value.path[2] === container)!;
+  expect(JSON.stringify(view)).not.toContain('REVIEW_EXISTING_SECRET');
+  expect(await save(view.token, [{ id: value.id, value: '"replacement-value"' }])).toEqual({ status: 'saved' });
+  expect(await fs.readFile(file, 'utf8')).toBe(original.replace("'REVIEW_EXISTING_SECRET'", '"replacement-value"'));
+  const fresh = await read(); expect(JSON.stringify(fresh)).not.toContain('replacement-value'); expect(JSON.stringify(fresh)).not.toContain('REVIEW_EXISTING_SECRET');
+});
+it('keeps a completely untouched private value and never saves a mask placeholder', async () => {
+  const original = raw + 'env={API_TOKEN="REVIEW_EXISTING_SECRET"}\n'; await fs.writeFile(file, original);
+  const view = await read(); expect(await save(view.token, [])).toEqual({ status: 'unchanged' }); expect(await fs.readFile(file, 'utf8')).toBe(original);
 });

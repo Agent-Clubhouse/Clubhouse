@@ -1,5 +1,6 @@
 import { createLocalCodexMcpEditor, type LocalCodexMcpSelection } from '../services/local-codex-mcp';
 import { isCodexMcpChanges, CODEX_MCP_EDIT_LIMITS } from '../../shared/codex-mcp-edit';
+import { isPrivateCodexMcpValue, type CodexMcpValuesView } from '../../shared/codex-mcp-values';
 import { peekProjectsChecked, projectRegistryMutationState } from '../services/project-store';
 import { peekDurableConfigsChecked } from '../services/agent-config';
 import { captureReadOnlyAgentTargetWitness } from '../services/read-only-agent-target-witness';
@@ -189,7 +190,10 @@ export function registerAgentSettingsHandlers(): void {
       const selected = await selectedCodexMcp(worktree, project, agent, current, false);
       const view = await codexMcp.read(owner, selected); current();
       codexReads.set(view.token, { owner, worktree, project, agent, expires: Date.now() + 5 * 60_000 });
-      return view;
+      // Retained native tokens stay inside the main-owned editor. Never publish stored env/header values.
+      const visible: CodexMcpValuesView = { token: view.token, values: view.values.map(value => isPrivateCodexMcpValue(value.path)
+        ? { ...value, value: '', replaceOnly: true } : value) };
+      return visible;
     },
   ));
   ipcMain.handle(IPC.AGENT.SAVE_CODEX_MCP_VALUES, withValidatedArgs(

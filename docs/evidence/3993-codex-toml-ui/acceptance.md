@@ -11,7 +11,13 @@ explicitly; no JSON fallback, repair or file/server/field creation is attempted.
 
 Read IPC requires a registered project and durable agent, the effective Codex
 provider and fixed `.codex/config.toml` conventions, and the selected worktree.
-It returns only a main-issued owner token and the planner's wire-safe value rows.
+It returns only a main-issued owner token and projected value rows. Stored env,
+http_headers and env_http_headers values are replaced in main with an empty value
+and a replaceOnly marker before IPC; their native source tokens remain only in the
+main-owned editor. The renderer rejects unmasked private rows and shows an empty
+replacement control. Untouched private fields never enter the patch. Explicitly
+typed replacements are encoded as a TOML basic string; an intentionally cleared
+replacement writes an empty string. Placeholder labels are never patch values.
 Save IPC accepts that token plus value changes only: no caller destination, format,
 raw config, range, provider or replacement filesystem path is accepted. Main retains
 the original selection and revalidates project/agent/provider/worktree/source and
@@ -45,3 +51,11 @@ inert rendering. Exact-head counts/typecheck/lint are recorded in the PR. No rea
 user config, provider execution or paired device was used. Windows/packaged/live UI
 acceptance and remote editing remain deferred. Native race/ACL/durability limits
 remain those documented in the #4238 evidence file.
+
+Review regression evidence: each of env/http_headers/env_http_headers has a native
+IPC fixture with REVIEW_EXISTING_SECRET. The serialized DTO excludes it; unrelated
+command edits preserve the exact secret token and surrounding bytes; explicit
+replacements update only that value; fresh reads hide replacements again. Renderer
+cases prove absence from DOM, untouched-secret patch omission, replace-only and empty
+replacement behavior, and refusal of an unmasked DTO. The mapped border-surface-1
+class is covered by the repository Tailwind theme scan and the source pin is updated.
