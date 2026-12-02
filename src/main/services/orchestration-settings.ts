@@ -1,3 +1,4 @@
+import { isHelperAutoRule, type HelperAutoRule } from '../../shared/helper-auto-rules';
 import { randomUUID } from 'crypto';
 import { createSettingsStore, type SettingsCommitPrecondition } from './settings-store';
 import { readDisplaySettings, displayInput, type DisplayReceipt, type DisplayValue } from './display-settings';
@@ -23,6 +24,7 @@ export interface OrchestrationSettings {
   copilotAuto?: boolean;
   /** Absent stays legacy. Explicit opt-in persists its selected reserves; no default migration. */
   helperAutoBudget?: unknown;
+  helperAutoRules?: HelperAutoRule[];
 }
 
 function validRevision(value: unknown): number {
@@ -72,6 +74,7 @@ const store = createSettingsStore<OrchestrationSettings>(
   'orchestration-settings.json',
   { globalHelperCap: DEFAULT_GLOBAL_HELPER_CAP },
   (raw) => ({
+    helperAutoRules: Array.isArray(raw.helperAutoRules) ? raw.helperAutoRules.filter(isHelperAutoRule) : [],
     globalHelperCap: validCap(raw.globalHelperCap) ? raw.globalHelperCap : DEFAULT_GLOBAL_HELPER_CAP,
     helperPresets: normalizeSavedPresets(raw.helperPresets),
     helperPresetsRevision: validRevision(raw.helperPresetsRevision),
@@ -81,7 +84,7 @@ const store = createSettingsStore<OrchestrationSettings>(
     ...(raw.helperAutoBudget !== undefined && { helperAutoBudget: raw.helperAutoBudget }),
   }),
   // Presets and Auto have rows of their own, with reasons.
-  { atomic: true, rollBackFailedSaves: true, displaySnapshot: true, audit: { key: 'orchestration', keys: ['globalHelperCap'], ignore: ['helperPresets', 'helperPresetsRevision', 'helperPresetCellGenerations', 'autoHelpers', 'copilotAuto', 'helperAutoBudget'] } },
+  { atomic: true, rollBackFailedSaves: true, displaySnapshot: true, audit: { key: 'orchestration', keys: ['globalHelperCap'], ignore: ['helperPresets', 'helperPresetsRevision', 'helperPresetCellGenerations', 'autoHelpers', 'copilotAuto', 'helperAutoBudget', 'helperAutoRules'] } },
 );
 
 let pendingWrites = 0;
@@ -268,4 +271,19 @@ export function readAutoHelpersForDisplay(options: { receipts?: DisplayReceipt[]
 }
 export function readCopilotAutoForDisplay(options: { receipts?: DisplayReceipt[] } = {}): DisplayValue<boolean> {
   return displayField('copilotAuto', true, (value): value is boolean => typeof value === 'boolean', options);
+}
+
+export function getHelperAutoRules(): HelperAutoRule[] {
+  return (getSettings().helperAutoRules ?? []).map((r) => ({ ...r }));
+}
+
+/** Caller owns the existing Auto/settings grant and optimistic revision check. */
+export async function saveHelperAutoRules(rules: readonly HelperAutoRule[]): Promise<void> {
+  if (!rules.every(isHelperAutoRule) || new Set(rules.map((r) => r.id)).size !== rules.length) {
+    throw new Error('Invalid or duplicate Auto provider rules');
+  }
+  const saved = rules.map((r) => ({ id: r.id, provider: r.provider, startMs: r.startMs,
+    endMs: r.endMs, createdAtMs: r.createdAtMs, zone: r.zone }));
+  await updateSettings((current) => ({ ...current, helperAutoRules: saved,
+    helperPresetsRevision: (current.helperPresetsRevision ?? 0) + 1 }));
 }

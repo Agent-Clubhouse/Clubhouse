@@ -22,6 +22,7 @@ const W = vi.hoisted(() => ({
   telemetry: [] as unknown[][],
   appAuto: false,
   copilotAuto: true,
+  rules: [] as import('../../shared/helper-auto-rules').HelperAutoRule[],
   budget: undefined as import('../../shared/helper-auto-budget').AutoBudgetSetting | undefined,
   enabled: [] as string[],
   projects: new Map<string, Record<string, unknown>>(),
@@ -69,6 +70,7 @@ vi.mock('./orchestration-settings', () => ({
   ensurePresetCellGenerations: async () => { if (W.generationError) throw new Error('test failure'); },
   savePresets: async (presets: typeof W.saved) => { W.saved = presets; W.revision++; },
   getAutoBudgetSetting: () => W.budget,
+  getHelperAutoRules: () => W.rules,
   getAutoBudgetRules: () => W.budget === 'invalid' ? { mode: 'invalid' } : W.budget?.enabled ? { mode: 'reset_aware', reserves: W.budget.reserves } : undefined,
   stageAutoBudgetRestriction: () => () => undefined,
   saveAutoBudgetPolicy: async (policy: NonNullable<typeof W.budget>) => { W.budget = policy; W.revision++; },
@@ -168,6 +170,7 @@ beforeEach(() => {
   W.forcedQuota = [];
   W.forcedOutcome = 'ok';
   vi.mocked(appLog).mockClear();
+  W.rules = [];
   W.saved = {};
   W.revision = 0;
   W.generations = new Map();
@@ -1530,4 +1533,14 @@ describe('Auto (#2671)', () => {
       expect(W.appAuto).toBe(true);
     });
   });
+});
+
+it('scheduled preferences never override an explicit provider or model', async () => {
+  W.rules = [{ id: 'active', provider: 'codex-cli', startMs: 0, endMs: 8e15, createdAtMs: 0, zone: 'UTC' }];
+  const provider = await plan({ cli: 'claude-code', difficulty: 'easy' });
+  expect(provider).toMatchObject({ provider: 'claude-code' });
+  expect(provider!.routing.appliedRule).toBeUndefined();
+  const model = await plan({ cli: 'claude-code', model: 'sonnet', difficulty: 'hard' });
+  expect(model).toMatchObject({ provider: 'claude-code', model: 'sonnet' });
+  expect(model!.routing.appliedRule).toBeUndefined();
 });

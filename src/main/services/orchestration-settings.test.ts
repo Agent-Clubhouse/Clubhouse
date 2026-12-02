@@ -9,7 +9,7 @@ vi.mock('electron', () => ({
   app: { getPath: () => userData },
 }));
 
-import { ensurePresetCellGenerations, getCopilotAuto, getGlobalHelperCap, getPresetCellGeneration, getPresets, getPresetsRevision, getSettings, saveAutoHelpers, saveCopilotAuto, savePresets, saveSettings, getAutoBudgetSetting, getAutoBudgetRules, saveAutoBudgetPolicy, stageAutoBudgetRestriction } from './orchestration-settings';
+import { getHelperAutoRules, saveHelperAutoRules, ensurePresetCellGenerations, getCopilotAuto, getGlobalHelperCap, getPresetCellGeneration, getPresets, getPresetsRevision, getSettings, saveAutoHelpers, saveCopilotAuto, savePresets, saveSettings, getAutoBudgetSetting, getAutoBudgetRules, saveAutoBudgetPolicy, stageAutoBudgetRestriction } from './orchestration-settings';
 import { defaultAutoBudgetPolicy } from '../../shared/helper-auto-budget';
 import { resetAllSettingsStoresForTests } from './settings-store';
 
@@ -289,4 +289,16 @@ describe('helper presets (#2671)', () => {
     expect(getPresets()['claude-code']).toEqual({ easy: { model: 'sonnet', effort: 'low' }, minimum: { model: 'haiku', effort: null }, maximum: { model: 'opus', effort: 'max' } });
     expect(getPresets()['codex-cli']).toEqual(before['codex-cli']);
   });
+});
+
+it('persists provider rules and returns detached snapshots', async () => {
+  const rule = { id: 'r1', provider: 'codex-cli' as const, startMs: 1000, endMs: 2000, createdAtMs: 0, zone: 'UTC' };
+  await saveHelperAutoRules([rule]);
+  rule.endMs = 3000;
+  getHelperAutoRules()[0].endMs = 4000;
+  resetAllSettingsStoresForTests();
+  expect(getHelperAutoRules()).toEqual([{ ...rule, endMs: 2000 }]);
+  await expect(saveHelperAutoRules([rule, rule])).rejects.toThrow('duplicate');
+  await saveHelperAutoRules([]);
+  expect(getHelperAutoRules()).toEqual([]);
 });
