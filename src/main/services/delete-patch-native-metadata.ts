@@ -20,8 +20,8 @@ function synchronous(check: () => unknown): void {
 const releaseKeys = ['parentAgentId', 'parentProjectPath', 'disposable', 'handoff', 'pendingTask', 'requestedAccess', 'effort', 'routing'] as const;
 
 /**
- * All registered project rows are copied before capture, including unrelated/empty inventories.
- * Initial support conservatively requires each registered cache/primary pristine and available.
+ * Only projects with represented membership transitions are reserved.
+ * Each affected cache/primary must be pristine and available after exit writes settle.
  * It never loads a missing cache, flushes another writer, repairs metadata or re-derives a plan after effects.
  */
 export function captureDeletePatchNativeMetadata(rawInventories: readonly PatchMembershipInventory[], rawTransitions: readonly PatchMembershipTransition[],
@@ -57,7 +57,7 @@ export function captureDeletePatchNativeMetadata(rawInventories: readonly PatchM
     // Keep only the small original target/scope binding and publication history for read-only owner status.
   };
   try {
-    for (const inventory of inventories) { current(); writers.set(inventory.projectPath, commitPatchMembership(inventory.projectPath, inventory.agents, current)); }
+    for (const inventory of inventories.filter(inventory => affected.has(inventory.projectPath))) { current(); writers.set(inventory.projectPath, commitPatchMembership(inventory.projectPath, inventory.agents, current)); }
     current();
   } catch (error) { dispose(); throw error; }
   const selected = (target: Readonly<PatchOutcomeTarget>) => {

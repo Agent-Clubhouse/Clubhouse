@@ -1,4 +1,4 @@
-import { sessionCaptureOutcome, noteSessionCaptureOutcome } from './session-capture-barrier';
+import { sessionCaptureOutcome, noteSessionCaptureOutcome, sessionCaptureFor } from './session-capture-barrier';
 import { beginProviderAttempt, getProviderRecovery, noteProviderRecovery } from './provider-recovery';
 import { managedProviderPlatformCapability } from './managed-provider-platform';
 import { federationTurnInputs, startFederationTurnTracking, withFederationInput } from './dispatcher-federation-context';
@@ -1936,6 +1936,24 @@ describe('agent-system', () => {
         await spawnAgent({ agentId: 'agent-1', projectPath: '/project', cwd: '/project', kind: 'durable', resume: true, sessionId: 'sess-1' });
         return mockPtySpawn.mock.calls[0][5] as (id: string, code: number, buffer?: string, killed?: boolean) => void;
       }
+
+      it.each(['success', 'failure'] as const)('returns from a durable PTY exit before pending sleep persistence %s while the stop barrier waits', async disposition => {
+        const onExit = await spawnDurable();
+        let finish!: () => void, reject!: (error: Error) => void;
+        mockUpdateDurableConfig.mockReturnValueOnce(new Promise<void>((done, fail) => { finish = done; reject = fail; }));
+        // The PTY has exited already. Neither observable status nor callback return waits for bookkeeping.
+        mockPtyIsRunning.mockReturnValue(false);
+        expect(onExit('agent-1', 0)).toBeUndefined();
+        expect(getAgentProjectPath('agent-1')).toBeUndefined();
+        expect(isAgentRunning('agent-1')).toBe(false);
+        const pending = sessionCaptureFor('agent-1'); expect(pending).toBeDefined();
+        let settled = false; void pending!.then(() => { settled = true; }); await Promise.resolve(); expect(settled).toBe(false);
+        expect(mockUpdateDurableConfig).toHaveBeenCalledWith('/project', 'agent-1', { lastSleep: { reason: 'exited', at: expect.any(String) } });
+        if (disposition === 'success') finish(); else reject(new Error('fixture sleep persistence failure'));
+        await pending;
+        expect(mockAddSessionEntry).toHaveBeenCalledWith('/project', 'agent-1', expect.objectContaining({ sessionId: 'sess-1' }));
+        if (disposition === 'failure') expect(mockAppLog).toHaveBeenCalledWith('core:agent', 'warn', 'Failed to save sleep reason', expect.any(Object));
+      });
 
       it('resolves only after the PTY exited and its session id was persisted', async () => {
         const onExit = await spawnDurable();

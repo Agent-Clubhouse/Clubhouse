@@ -1335,7 +1335,7 @@ async function spawnPtyAgent(
     const kill = takeKillRequest(exitAgentId);
     if (params.kind === 'durable') {
       // A kill nobody asked for through killAgent is Clubhouse's own (quitting): no reason to show.
-      if (kill || !killed) void recordSleep(params.projectPath, exitAgentId, sleepInfoForExit(kill, exitCode));
+      if (kill || !killed) trackSessionCapture(exitAgentId, recordSleep(params.projectPath, exitAgentId, sleepInfoForExit(kill, exitCode)));
       const capture = captureSessionOnExit(params, provider, exitAgentId, {
         exitCode, buffer, killed: killed === true, runMs: Date.now() - spawnedAt, assignedId: spawnCmd.sessionId,
       });
