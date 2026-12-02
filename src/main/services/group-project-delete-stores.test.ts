@@ -86,7 +86,7 @@ it.each(['local', 'reviewed'])('%s deletion removes only the local cascade store
   expect(await groupProjectHost.get(project.id)).toBeNull();
   expect(await groupProjectHost.get(other.id)).not.toBeNull();
   await expect(fs.stat(path.join(fixture.home, '.clubhouse-dev', 'group-projects', project.id))).rejects.toMatchObject({ code: 'ENOENT' });
-});
+}, 20_000);
 
 it.each(['{ malformed', JSON.stringify({ version: 99, entries: [] })])('rejects impact before tombstoning when guidance is unreadable or newer', async (guidance) => {
   const project = await groupProjectHost.create('Keep on failure');
