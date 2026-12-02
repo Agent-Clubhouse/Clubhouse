@@ -726,7 +726,7 @@ export function registerGroupProjectTools(): void {
     id: 'group-project.clear_agent',
     category: 'group-project',
     label: 'Clear Agent Context',
-    mcp: { targetKind: 'group-project', nameSuffix: 'clear_agent', grant: [{ actions: ['group_project.lead'], target: 'bound' }, { actions: ['agent.reset'], target: 'group_members' }] },
+    mcp: { targetKind: 'group-project', nameSuffix: 'clear_agent', grant: [{ actions: ['group_project.lead'], target: 'bound' }, { actions: ['agent.reset'], target: 'group_members', ...(GROUP_AGENT_CALL_ACTIVATED && { allowRemote: true }) }] },
     description:
       'Send a /clear command to a connected agent, clearing its conversation context.\n\n' +
       'Injects /clear directly into the target agent\'s CLI. Use this when the agent\'s ' +
@@ -740,10 +740,13 @@ export function registerGroupProjectTools(): void {
           type: 'string',
           description: 'The agentId of the connected agent (from list_members).',
         },
+        ...(GROUP_AGENT_CALL_ACTIVATED && groupFollowUpSchema),
       },
       required: ['target_agent_id'],
     },
     handler: async (targetId: string, _agentId: string, args: Record<string, unknown>): Promise<McpToolResult> => {
+      const followUp = localFollowUpRefusal(args);
+      if (followUp) return followUp;
       const targetAgentId = requireString(args, 'target_agent_id');
       if (!targetAgentId) {
         return { content: [{ type: 'text', text: 'target_agent_id is required.' }], isError: true };

@@ -121,8 +121,14 @@ export class PtyAgentRuntime implements AgentRuntime {
     ptyManager.gracefulKill(this.agentId, provider?.getExitCommand());
   }
 
-  async clearContext(): Promise<void> {
-    await this.slashCommand('/clear');
+  async clearContext(assertAuthorized?: () => void): Promise<void> {
+    const original = assertAuthorized ? ptyManager.processIdentity(this.agentId) : undefined;
+    const check = assertAuthorized && (() => {
+      assertAuthorized();
+      if (!original || ptyManager.processIdentity(this.agentId) !== original || !ptyManager.isRunning(this.agentId)) throw new Error('The original terminal process changed.');
+    });
+    await this.slashCommand('/clear', check);
+    check?.();
     agentRegistry.markConversationStart(this.agentId);
   }
 

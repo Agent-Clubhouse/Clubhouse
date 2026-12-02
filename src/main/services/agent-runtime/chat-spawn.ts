@@ -737,7 +737,7 @@ async function runChatStart(
       lastSeq: continued?.lastSeq,
       startNotices,
       idleTimeoutMs: () => chatIdleTimeoutMs(params.agentId),
-      startSession: async (resumeId, startSignal) => {
+      startSession: async (resumeId, startSignal, assertAuthorized) => {
         if (guardPending && params.beforeCreate) {
           try {
             params.beforeCreate(runtime);
@@ -749,6 +749,12 @@ async function runChatStart(
         }
         guardPending = false;
         assertExecutionPolicy(provider.id, 'chat', params, params.resume);
+        // Replacement authority belongs to this clear, never to the initial Ask.
+        if (assertAuthorized) {
+          assertAuthorized();
+          if (startSignal?.aborted) throw new ChatStartCancelledError();
+          if (getAgentRuntime(params.agentId) !== runtime) throw new Error('The chat runtime changed before replacement submission.');
+        }
         const launchedAt = Date.now();
         const session = await driver.start({
         agentId: params.agentId,

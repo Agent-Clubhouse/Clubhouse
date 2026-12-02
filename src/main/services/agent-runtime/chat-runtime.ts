@@ -105,7 +105,7 @@ export interface ChatAgentRuntimeOptions {
    * Starts (or resumes) a driver session. Called once at start and again after
    * clearContext(). `signal` aborts when stop() or abandon() cancels the start.
    */
-  startSession: (resumeNativeSessionId?: string, signal?: AbortSignal) => Promise<ChatDriverSession>;
+  startSession: (resumeNativeSessionId?: string, signal?: AbortSignal, assertAuthorized?: () => void) => Promise<ChatDriverSession>;
   /** Continue this native session on start. */
   resumeNativeSessionId?: string;
   /** Clubhouse chat session to continue (keeps the transcript's sequence going). */
@@ -259,6 +259,8 @@ export class ChatAgentRuntime implements AgentRuntime {
   private stopInFlight: Promise<void> | undefined;
   /** clearContext() is replacing the driver session: no session is open, but chat still runs the agent. */
   private swapping = false;
+  /** Identifies the one clear that owns a context replacement across awaits. */
+  private contextReplacement: symbol | undefined;
   /** Aborts the driver start in progress, if any. */
   private opening: AbortController | undefined;
   private systemPromptApplied = false;
@@ -309,11 +311,18 @@ export class ChatAgentRuntime implements AgentRuntime {
     return this.stopRequested;
   }
 
-  private async openSession(resumeNativeSessionId: string | undefined): Promise<void> {
+  private async openSession(resumeNativeSessionId: string | undefined, assertAuthorized?: () => void): Promise<void> {
+    let expected = this.session;
+    const check = assertAuthorized && (() => {
+      assertAuthorized();
+      if (this.ended || this.session !== expected) throw new Error('The original chat session changed.');
+    });
+    check?.();
     // A new driver session never echoes answers given in the old one.
     this.answeredHere.clear();
     this.closedInFlight.clear();
     await this.setState('starting');
+    check?.();
     // A new session (start, /clear) runs at the spawn level, whatever the
     // old one was set to: record it for the helper ceiling (#2228), and drop
     // the user's level from the old session.
@@ -323,8 +332,14 @@ export class ChatAgentRuntime implements AgentRuntime {
     this.mcpHandshakes = undefined;
     this.displayRunId = randomUUID();
     this.detailsRecorder = new ChatDetailsRecorder(this.displayRunId);
-    const session = await this.startDriverSession(resumeNativeSessionId);
+    const session = await this.startDriverSession(resumeNativeSessionId, check);
+    try { check?.(); }
+    catch (error) {
+      void session.close().catch((): void => undefined);
+      throw error;
+    }
     this.session = session;
+    expected = session;
     agentRegistry.setUserLaunchAccess(this.agentId, undefined);
     this.recordLevel(this.opts.level, 'report');
     this.capabilities = session.capabilities;
@@ -354,11 +369,16 @@ export class ChatAgentRuntime implements AgentRuntime {
         capabilities: session.capabilities,
       },
     });
+    check?.();
     if (!this.startNoticesEmitted) {
       this.startNoticesEmitted = true;
-      for (const notice of this.opts.startNotices ?? []) await this.emit({ type: 'notice', data: notice });
+      for (const notice of this.opts.startNotices ?? []) {
+        await this.emit({ type: 'notice', data: notice });
+        check?.();
+      }
     }
     await this.setState('idle');
+    check?.();
     this.armIdleTimer();
     void this.pump(session);
   }
@@ -368,11 +388,12 @@ export class ChatAgentRuntime implements AgentRuntime {
    * instead of waiting for the driver to give up, and a session that still
    * arrives afterwards is closed, not adopted.
    */
-  private async startDriverSession(resumeNativeSessionId: string | undefined): Promise<ChatDriverSession> {
+  private async startDriverSession(resumeNativeSessionId: string | undefined, assertAuthorized?: () => void): Promise<ChatDriverSession> {
+    assertAuthorized?.();
     if (this.ended) throw new ChatStartCancelledError();
     const opening = new AbortController();
     this.opening = opening;
-    const pending = this.opts.startSession(resumeNativeSessionId, opening.signal);
+    const pending = this.opts.startSession(resumeNativeSessionId, opening.signal, assertAuthorized);
     try {
       return await new Promise<ChatDriverSession>((resolve, reject) => {
         const onAbort = () => reject(new ChatStartCancelledError());
@@ -382,6 +403,12 @@ export class ChatAgentRuntime implements AgentRuntime {
             opening.signal.removeEventListener('abort', onAbort);
             if (opening.signal.aborted) {
               void session.close().catch((): void => undefined);
+              return;
+            }
+            try { assertAuthorized?.(); }
+            catch (error) {
+              void session.close().catch((): void => undefined);
+              reject(error);
               return;
             }
             resolve(session);
@@ -1256,11 +1283,25 @@ export class ChatAgentRuntime implements AgentRuntime {
   }
 
   /** Starts a new conversation: new Clubhouse session id, fresh native session. */
-  async clearContext(): Promise<void> {
-    return runAgentWork(this.agentId, () => this.replaceContext());
+  async clearContext(assertAuthorized?: () => void): Promise<void> {
+    if (!assertAuthorized) return runAgentWork(this.agentId, () => this.replaceContext());
+    const session = this.session, sessionId = this.sessionId;
+    return runAgentWork(this.agentId, () => {
+      assertAuthorized();
+      if (this.ended || this.swapping || this.session !== session || this.sessionId !== sessionId) throw new Error('The original chat session changed.');
+      return this.replaceContext(assertAuthorized);
+    });
   }
 
-  private async replaceContext(): Promise<void> {
+  private async replaceContext(assertAuthorized?: () => void): Promise<void> {
+    let expectedId = this.sessionId;
+    let replacement = this.contextReplacement;
+    const check = assertAuthorized && (() => {
+      assertAuthorized();
+      if (this.ended || this.sessionId !== expectedId || this.contextReplacement !== replacement) throw new Error('The original chat session changed.');
+    });
+    check?.();
+    this.contextReplacement = replacement = Symbol();
     const old = this.session;
     this.session = undefined;
     // Between closing the old session and opening the new one, isRunning() is
@@ -1279,17 +1320,24 @@ export class ChatAgentRuntime implements AgentRuntime {
       this.turnStartedAt = null;
       this.inFlightTools.clear();
       if (old) await old.close();
+      check?.();
+      if (assertAuthorized && this.session !== undefined) throw new Error('The original chat session changed.');
       // Finish queued writes under the old id before starting its replacement.
       await this.emitChain;
+      check?.();
+      if (assertAuthorized && this.session !== undefined) throw new Error('The original chat session changed.');
       // What is read from here on belongs to the new conversation (the Dispatcher inspector's session start).
       agentRegistry.markConversationStart(this.agentId);
       this.sessionId = this.newId();
+      expectedId = this.sessionId;
       this.seq = 0;
       this.publishedQueueState = { queuedMessageIds: [], queueStateSeq: 0 };
       this.systemPromptApplied = false;
       this.nativeSessionId = undefined;
       await this.emit({ type: 'notice', data: { level: 'info', code: 'context_cleared', message: 'Started a new session.' } });
-      await this.openSession(undefined);
+      check?.();
+      if (assertAuthorized && this.session !== undefined) throw new Error('The original chat session changed.');
+      await this.openSession(undefined, check);
     } finally {
       this.swapping = false;
     }

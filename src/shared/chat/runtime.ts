@@ -215,7 +215,7 @@ export interface AgentRuntime {
   /** End the process. Chat sessions remain resumable by native session id. */
   stop(opts?: { graceful?: boolean; throwOnFailure?: boolean }): Promise<void>;
   /** Start a fresh context (Claude /clear, a new Codex thread, a new ACP session). */
-  clearContext(): Promise<void>;
+  clearContext(assertAuthorized?: () => void): Promise<void>;
   /** Write a Clubhouse notice into the conversation (#3240). Chat runtimes only. */
   addNotice?(notice: ChatEventDataMap['notice']): Promise<void>;
   /** Submit compaction; optional main-process authority check is never supplied by wire input. ACP chat remains unsupported. */
