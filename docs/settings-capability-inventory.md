@@ -1,0 +1,38 @@
+# Settings capability inventory (version 1 foundation)
+
+Part of #4140. This is static repository evidence, not a discovery API or an authority grant. It does not read saved settings, import services, start Electron/providers, inspect private plugins, or probe the network.
+
+`src/shared/settings-capability-inventory.ts` is the versioned inventory. Its evidence is verified by `src/main/services/settings-capability-inventory.test.ts`.
+
+## Coverage and limits
+
+The foundation records all 42 generic settings keys, their reader expressions, the five retained aliases, both registered generic tool schemas, the seven SettingsDefinition domains, and bounded plugin/managed-asset generator contracts. The full pinned catalog source covers resolver helpers and retirement decisions as well as individual expressions. Definition types, defaults and ranges remain owned by their source definitions; this inventory does not duplicate default values or infer support from a default.
+
+The 41 app/project/agent page families reuse the current locations in `AccessoryPanel.tsx` and `agentSettingsPages.ts`. This is the current UI map underlying #2750/#3925, not an implementation of proposed regrouping. The 113 Settings UI, managed UI, navigation and built-in manifest source files are pinned for review. New files within the declared review roots and new built-in manifests fail the test; changes to pinned files also require review. These deliberately conservative pins catch changes to controls and generators, but are not a semantic proof of per-control completeness.
+
+**This does not complete #4140.** Page families are explicitly `pending-field-review`. Definition families and dynamic generators have pending capability joins. The inventory's `deferred` list records remaining work: per-control persisted ownership; types/defaults/inheritance; specialized read/preview/write/create/template/local/remote support; grant/action, scope and human confirmation; canonical service, audit, readback, broadcasts and concurrency. Stores outside SettingsDefinition and renderer-local preference storage still need field-level classification. A pending entry is neither an exclusion nor a statement that a capability is unsupported. Audit participation alone is not capability completeness.
+
+Only the existing generic read contract is classified as supported. The source pins detect unexpected schema/authority/service drift, including alias removal. They require human review; passing hashes are not proof of live routing or approval behavior. Live desktop, phone, paired-host, provider and platform acceptance remains separate and deferred.
+
+## Adding or changing Settings
+
+1. Reuse the current page/location map; assign a stable control ID and canonical persisted owner/backing field. For generated controls, name the authoritative declaration/generator instead of freezing live options.
+2. Record type/range/default/inheritance and stored/effective provenance, applicability and lifecycle timing. Cite exact repository source symbols and evidence tests.
+3. Classify each support dimension separately. A generic read key does not establish specialized write support. Name the existing schema, grant/action/target, human confirmation class, canonical service, audit/readback/broadcast path and revision semantics for supported mutations. Explain intentional exclusions, human-only ownership and non-setting controls explicitly. Do not create a capability to make the inventory look complete.
+4. For renames/removals, record the alias, migration, retirement or version disposition. Preserve #2775 aliases and #3958 retirement decisions. Change the inventory version when its format/meaning changes; do not remove old evidence silently.
+5. Update only reviewed source pins after inspecting the actual diff. SHA-256 pins use UTF-8 source text with CRLF normalized to LF (`text.replace(/\r\n/g, '\n')`) before hashing. Generic reader pins use the TypeScript AST field expression text (`getText`) with the same normalization. This keeps source and per-key pins identical across Windows and Unix checkouts while retaining all other content changes. There is intentionally no blanket Settings snapshot updater: accepting changed evidence is a review decision. Pending field reviews must remain visible until their joins are supplied.
+6. Run the focused inventory tests, typecheck and lint under the wave's resource rules. Include device/runtime acceptance separately where required.
+
+## Remote parity debt ratchet
+
+The independent remote parity ratchet remains in `src/shared/remote-parity-inventory.test.ts`. `remote-parity-unclassified-baseline.json` contains the remaining permitted legacy-unclassified IDs. Its length is the count ceiling. Tests accept reductions immediately and reject new unclassified IDs, including swaps that keep the total flat and regressions of IDs removed from the baseline.
+
+After a reviewed backfill, run:
+
+```sh
+node scripts/update-remote-parity-baseline.cjs
+```
+
+The updater statically parses the current inventory and rewrites the baseline downward. It refuses any new unclassified ID or malformed/unknown source shape. Commit the reduced baseline with the backfill so removed debt cannot return. A count decrease without a baseline update passes (to keep parallel batches mergeable), but only a committed baseline reduction locks in the lower ceiling. The updater never edits `remote-parity-inventory.ts` or reclassifies a channel.
+
+When rebasing, regenerate the baseline from the rebased inventory. Do not restore older unclassified IDs to resolve a conflict. The baseline is reviewable debt, not runtime remote parity acceptance.
