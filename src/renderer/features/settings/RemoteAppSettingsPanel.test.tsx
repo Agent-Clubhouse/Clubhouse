@@ -16,6 +16,16 @@ beforeEach(() => {
 });
 const choose = (value: string) => fireEvent.change(screen.getByRole('combobox', { name: 'Computer for app settings' }), { target: { value } });
 describe('selected computer app settings', () => {
+  it('reads notification preferences only for the selected computer, with no write', async () => {
+    window.clubhouse.annexClient.getNotificationSettings = vi.fn(async () => ({ version: 1, state: 'unavailable', reason: 'invalid' }));
+    render(<RemoteAppSettingsPanel />);
+    expect(window.clubhouse.annexClient.getNotificationSettings).not.toHaveBeenCalled();
+    choose('host-b');
+    await waitFor(() => expect(window.clubhouse.annexClient.getNotificationSettings).toHaveBeenCalledExactlyOnceWith('host-b'));
+    expect(await screen.findByText(/No On or Off values could be verified/)).toBeInTheDocument();
+    expect(window.clubhouse.annexClient.patchAppSettings).not.toHaveBeenCalled();
+  });
+
   it('reports an acknowledged commit separately, reads back, and never repeats the write', async () => {
     vi.mocked(window.clubhouse.annexClient.patchAppSettings).mockRejectedValue(new Error('app_settings_committed_connection_changed'));
     render(<RemoteAppSettingsPanel />); choose('host-a');

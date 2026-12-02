@@ -849,6 +849,11 @@ export function registerAnnexClientHandlers(): void {
     sender.once('destroyed', retire); sender.on('did-start-navigation', navigate);
     instructionDocuments.set(sender, scope); return scope;
   };
+  ipcMain.handle(IPC.ANNEX_CLIENT.GET_NOTIFICATION_SETTINGS, async (event, host: string) => {
+    const document = instructionDocument(event);
+    stringArg({ minLength: 1, maxLength: 256 })(host, 'host');
+    const result = await annexClient.requestNotificationSettings(host, document); document.current(); return result;
+  });
   ipcMain.handle(IPC.ANNEX_CLIENT.AGENT_INSTRUCTIONS, async (event, host: string, action: string, raw: unknown) => {
     const document = instructionDocument(event);
     stringArg({ minLength: 1, maxLength: 256 })(host, 'host');

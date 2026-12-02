@@ -1,3 +1,4 @@
+import { RemoteNotificationSettings } from './RemoteNotificationSettings';
 import { AGENT_COLORS } from '../../../shared/name-generator';
 import { useEffect, useRef, useState } from 'react';
 import { REMOTE_APP_SETTING_DEFINITIONS, remoteAppSettingEffect, type RemoteAppSetting, type RemoteAppSettings, type RemoteAppSettingsPatch, type RemoteSettingValue } from '../../../shared/remote-app-settings';
@@ -110,6 +111,7 @@ function SelectedAppSettings({ fingerprint, name, onBusy }: { fingerprint: strin
       {settings.annexRuntime && <p className="text-xs text-ctp-subtext0">Annex scope on {name}: {settings.annexRuntime.effectiveScope}. {settings.annexRuntime.processRestricted && 'The host process restricts its listening scope.'}{settings.annexRuntime.serverListening === false && ' The secure server is not listening.'}</p>}
       <p className="text-xs text-ctp-subtext0">Safe mode is {settings.startup.safeMode ? 'active' : 'off'} on {name}.</p>
     </>}
+    <RemoteNotificationSettings host={fingerprint} name={name} />
     <TelemetryConfirmDialog confirm={confirmation ? { ...confirmation.result, needs: confirmation.result.needs ?? [] } : null} computerName={name} busy={busy}
       onCancel={() => setConfirmation(null)} onConfirm={(acknowledgements) => {
         if (!confirmation || !('key' in confirmation.patch)) return;

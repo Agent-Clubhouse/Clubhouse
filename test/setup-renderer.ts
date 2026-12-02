@@ -1,3 +1,4 @@
+import { projectNotificationSnapshot } from '../src/shared/remote-notification-settings';
 import '@testing-library/jest-dom/vitest';
 import { DISPATCHER_OFF } from '../src/shared/dispatcher-types';
 import { emptyUsageTotals } from '../src/shared/dispatcher-usage';
@@ -401,6 +402,7 @@ vi.stubGlobal('clubhouse', {
     purgeServerConfig: asyncNoop,
   },
   annexClient: {
+    getNotificationSettings: vi.fn(async () => projectNotificationSnapshot(null, true)),
     agentProviderMcpRead: async () => { throw new Error('agent_provider_mcp_not_supported_or_outcome_unknown'); },
     agentProviderMcpReview: async () => { throw new Error('agent_provider_mcp_not_supported_or_outcome_unknown'); },
     agentProviderMcpSubmit: async () => { throw new Error('agent_provider_mcp_not_supported_or_outcome_unknown'); },
