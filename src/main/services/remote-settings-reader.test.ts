@@ -56,3 +56,12 @@ it('forwards selected project source-control reads with no app fallback or broad
   await readRemoteSettings('target', 'read_settings', { select: ['project.defaults.source_control_provider'], schema_version: 1 });
   expect(h.read).toHaveBeenCalledWith({ scope: 'own', agentId: 'target', projectPath: '/host/project' }, expect.objectContaining({ select: ['project.defaults.source_control_provider'], schemaVersion: 1 }));
 });
+
+it('forwards only configured MCP ID selections and preserves unknown evidence without a catalog fallback', async () => {
+  const response = { schema_version: 1, total: 1, targets: [{ target: 'agent', id: 'target', settings: {
+    'agent.mcp.mcp_ids': { effective: null, source: 'uncertain', semantics: { kind: 'uncertain', provider_facts: 'not-reported' } },
+  } }] };
+  h.read.mockResolvedValueOnce(response as never);
+  expect(await readRemoteSettings('target', 'read_settings', { select: ['agent.mcp'], schema_version: 1 })).toEqual(response);
+  expect(h.read).toHaveBeenCalledWith({ scope: 'own', agentId: 'target', projectPath: '/host/project' }, expect.objectContaining({ select: ['agent.mcp'], schemaVersion: 1 }));
+});

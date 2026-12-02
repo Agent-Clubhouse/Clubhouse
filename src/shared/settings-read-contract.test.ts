@@ -44,3 +44,9 @@ it('describes an unset project source-control choice as configured null without 
     'project.defaults.source_control_provider': { effective: null, source: 'default', semantics: { kind: 'configured-choice', provider_facts: 'not-reported' } },
   } }] })).toBe(true);
 });
+
+it('represents configured MCP lists and unknown MCP evidence with existing wire fields and kinds', () => {
+  for (const effective of [[], ['configured'], null]) expect(isSettingsReadV1({ schema_version: 1, total: 1, targets: [{ target: 'agent', id: 'a', settings: {
+    'agent.mcp.mcp_ids': { effective, source: effective === null ? 'uncertain' : 'agent', semantics: { kind: effective === null ? 'uncertain' : 'configured-choice', provider_facts: 'not-reported' } },
+  } }] })).toBe(true);
+});
