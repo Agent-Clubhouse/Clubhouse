@@ -208,6 +208,68 @@ describe('queued, applied and refused outcomes for changes made on a copy (#3550
     expect((await as(A, (h) => h.groupProjectHost.get(id)))!.description).toBe('while away');
   });
 
+  it('claim persistence: a connected enqueue stays truthfully queued when its pre-send claim cannot be saved', async () => {
+    const id = await sharedProject(), sendWrites = vi.fn(linkFor(B).sendWrites);
+    B.host!.groupProjectHost.setNetworkLink({ ...linkFor(B), sendWrites });
+    const fault = failRenameOf(B, 'network-outbox.json', 1, 1); // Enqueue commits, claim replacement fails.
+    let result: unknown;
+    try { result = await as(B, h => h.groupProjectHost.post(id, 'user', 'work', 'queued after claim failure', { author: { label: 'user' } })); }
+    finally { fault.mockRestore(); }
+    expect(result!).toHaveProperty('pending'); expect(sendWrites).not.toHaveBeenCalled();
+    const [originalId] = await outboxIds(B); expect(originalId).toBeTruthy();
+    expect((await operations(B, id)).operations).toEqual([expect.objectContaining({ id: originalId, outcome: expect.objectContaining({ status: 'queued' }) })]);
+    expect(await as(A, h => h.groupProjectHost.readTopic(id, 'work'))).toEqual([]);
+    await as(B, h => h.groupProjectHost.flushOutbox(A.fp));
+    await as(B, h => h.groupProjectHost.flushOutbox(A.fp));
+    expect(sendWrites).toHaveBeenCalledOnce();
+    expect((await operations(B, id)).operations).toEqual([expect.objectContaining({ id: originalId, outcome: { status: 'applied' } })]);
+    expect((await as(A, h => h.groupProjectHost.readTopic(id, 'work'))).map(post => post.body)).toEqual(['queued after claim failure']);
+  });
+
+  it('claim persistence: queued flush failure preserves the durable original id across restart and sends it once later', async () => {
+    const id = await sharedProject(); down.add('Desk');
+    await as(B, h => h.groupProjectHost.post(id, 'user', 'work', 'queued flush later', { author: { label: 'user' } }));
+    const [originalId] = await outboxIds(B); down.delete('Desk');
+    const sendWrites = vi.fn(linkFor(B).sendWrites); B.host!.groupProjectHost.setNetworkLink({ ...linkFor(B), sendWrites });
+    const fault = failRenameOf(B, 'network-outbox.json');
+    try { await as(B, h => h.groupProjectHost.flushOutbox(A.fp)); } finally { fault.mockRestore(); }
+    expect(sendWrites).not.toHaveBeenCalled(); expect(await outboxIds(B)).toEqual([originalId]);
+    expect((await operations(B, id)).operations[0].outcome.status).toBe('queued');
+    B.host!.groupProjectHost._resetForTesting(); B.host!.groupProjectHost.setNetworkLink({ ...linkFor(B), sendWrites });
+    await as(B, h => h.groupProjectHost.flushOutbox(A.fp)); await as(B, h => h.groupProjectHost.flushOutbox(A.fp));
+    expect(sendWrites).toHaveBeenCalledOnce(); expect(await outboxIds(B)).toEqual([]);
+    expect((await operations(B, id)).operations).toEqual([expect.objectContaining({ id: originalId, outcome: { status: 'applied' } })]);
+    expect((await as(A, h => h.groupProjectHost.readTopic(id, 'work'))).map(post => post.body)).toEqual(['queued flush later']);
+  });
+
+  it('claim persistence: failure before the enqueue commits still fails and leaves no later send', async () => {
+    const id = await sharedProject(), sendWrites = vi.fn(linkFor(B).sendWrites);
+    B.host!.groupProjectHost.setNetworkLink({ ...linkFor(B), sendWrites }); const fault = failRenameOf(B, 'network-outbox.json');
+    try { await expect(as(B, h => h.groupProjectHost.post(id, 'user', 'work', 'never queued', { author: { label: 'user' } }))).rejects.toThrow('power cut'); }
+    finally { fault.mockRestore(); }
+    expect(await outboxIds(B)).toEqual([]); expect((await operations(B, id)).operations).toEqual([]);
+    await as(B, h => h.groupProjectHost.flushOutbox(A.fp)); expect(sendWrites).not.toHaveBeenCalled();
+    expect(await as(A, h => h.groupProjectHost.readTopic(id, 'work'))).toEqual([]);
+  });
+
+  it('claim persistence: an unacknowledged committed marker stays unknown after restart and never automatically sends', async () => {
+    const id = await sharedProject(), sendWrites = vi.fn(linkFor(B).sendWrites);
+    B.host!.groupProjectHost.setNetworkLink({ ...linkFor(B), sendWrites });
+    const rename = fs.promises.rename; let writes = 0;
+    const fault = vi.spyOn(fs.promises, 'rename').mockImplementation(async (from, to) => {
+      await rename(from, to);
+      if (String(to).startsWith(B.home) && path.basename(String(to)) === 'network-outbox.json' && ++writes === 2) throw new Error('claim acknowledgement lost');
+    });
+    try { expect(await as(B, h => h.groupProjectHost.post(id, 'user', 'work', 'claimed but not dispatched', { author: { label: 'user' } }))).toHaveProperty('pending'); }
+    finally { fault.mockRestore(); }
+    expect(sendWrites).not.toHaveBeenCalled(); const [originalId] = await outboxIds(B);
+    B.host!.groupProjectHost._resetForTesting(); B.host!.groupProjectHost.setNetworkLink({ ...linkFor(B), sendWrites });
+    expect((await operations(B, id)).operations).toEqual([expect.objectContaining({ id: originalId, outcome: expect.objectContaining({ status: 'unknown' }) })]);
+    await as(B, h => h.groupProjectHost.flushOutbox(A.fp)); await as(B, h => h.groupProjectHost.flushOutbox(A.fp));
+    expect(sendWrites).not.toHaveBeenCalled(); expect(await outboxIds(B)).toEqual([originalId]);
+    expect(await as(A, h => h.groupProjectHost.readTopic(id, 'work'))).toEqual([]);
+  });
+
   it('a queued write whose answer was lost settles through an exact host record without another POST', async () => {
     const id = await sharedProject();
     down.add('Desk');

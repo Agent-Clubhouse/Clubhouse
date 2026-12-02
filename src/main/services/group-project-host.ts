@@ -1765,14 +1765,20 @@ class GroupProjectHostService {
     }), result: undefined }));
   }
 
-  /** The durable claim precedes BOTH connected sends and queued flushes. No exception implies non-dispatch. */
+  /** The durable claim precedes BOTH send paths. Transport exceptions never prove non-dispatch. */
   private async sendClaimed(host: string, batch: OutboxItem[], writes: QueuedWrite[]): Promise<{ response?: WriteResponse; notSent: boolean }> {
     const ids = new Set(batch.map(item => item.id));
     const link = this.link, sourceMachine = this.selfMachine();
     if (!link || !sourceMachine) return { notSent: true };
     const attempt: OutboxAttempt = { version: 1, batchId: randomUUID(), since: new Date().toISOString(),
       sourceMachine, host, payloadHash: createHash('sha256').update(canonical(writes)).digest('hex') };
-    await this.editOutbox(items => ({ items: items.map(item => ids.has(item.id) ? { ...item, attempt } : item), result: undefined }));
+    try {
+      await this.editOutbox(items => ({ items: items.map(item => ids.has(item.id) ? { ...item, attempt } : item), result: undefined }));
+    } catch {
+      // telemetry-exempt: the durable enqueue remains pending and transport has not
+      // been called. Do not report Failed for work the existing queue may later send.
+      return { notSent: true };
+    }
     for (const item of batch) this.emitOperations(item.groupProjectId);
     try {
       if (this.link !== link || !link.connected(host) || !link.isMember(host)) { await this.clearAttempts(batch); return { notSent: true }; }
