@@ -14,8 +14,10 @@ import { sleepAgent, wakeWiredAgent, findDurableAgentConfig } from './clubhouse-
 import { createGroupWakeRegistrationFence } from './group-wake-registration';
 import { AsyncLocalStorage } from 'async_hooks';
 import { captureGroupCallRegistration } from './group-call-registration';
+import { getAgentRuntime } from './agent-runtime';
+import { processIdentity } from './pty-manager';
 
-export const GROUP_AGENT_CALL_TOOLS = ['sleep_agent', 'wake_agent'] as const;
+export const GROUP_AGENT_CALL_TOOLS = ['sleep_agent', 'wake_agent', 'compact_agent'] as const;
 /** Switched on only after the caller/receiver and mixed-version proof is complete. */
 export const GROUP_AGENT_CALL_ACTIVATED: boolean = true;
 export type GroupCallResult = { kind: 'pending'; requestIds: string[]; expiresAt: string }
@@ -39,6 +41,9 @@ export const nativeGroupCallReceiver: GroupCallReceiver = {
     const address = formatAgentAddress({ agentId: body.from.agentId, machine });
     let policy = canonical(callerGrants(address)), revision = getAgentGrantRevision(address);
     const target = agentRegistry.get(body.to), nonce = target?.nonce;
+    const compactRuntime = body.tool === 'compact_agent' ? getAgentRuntime(body.to) : undefined;
+    const compactSession = compactRuntime?.getSessionId?.();
+    const compactProcess = compactRuntime?.kind === 'pty' ? processIdentity(body.to) : undefined;
     let expectedTarget = target, ownsRegistration = false, ownsRemoval = false;
     let expectedLocation = canonical([target?.projectPath, target?.cwd]);
     const registration = { ...projectRegistryMutationState() };
@@ -67,6 +72,8 @@ export const nativeGroupCallReceiver: GroupCallReceiver = {
     };
     const current = () => {
       independent();
+      if (compactRuntime && (getAgentRuntime(body.to) !== compactRuntime || compactRuntime.getSessionId?.() !== compactSession
+        || compactRuntime.kind === 'pty' && (!compactProcess || processIdentity(body.to) !== compactProcess))) throw new Error('group_compact_runtime_retired');
       if (agentRegistry.get(body.to) !== expectedTarget && !(ownsRemoval && agentRegistry.get(body.to) === undefined) || canonical([expectedTarget?.projectPath, expectedTarget?.cwd]) !== expectedLocation
         || !ownsRegistration && target?.nonce !== nonce) throw new Error('group_call_target_retired');
     };
@@ -82,7 +89,7 @@ export const nativeGroupCallReceiver: GroupCallReceiver = {
         check();
         if (!GROUP_AGENT_CALL_TOOLS.includes(body.tool as typeof GROUP_AGENT_CALL_TOOLS[number])) return { kind: 'refused', code: 'group_tool_unsupported' };
         // Prompt delivery has another native input boundary. It is not enabled by this slice.
-        const fields = body.tool === 'sleep_agent' ? ['force'] : ['resume'];
+        const fields = body.tool === 'sleep_agent' ? ['force'] : body.tool === 'wake_agent' ? ['resume'] : [];
         if (Object.keys(body.args).some(key => !fields.includes(key)) || body.args.force !== undefined && typeof body.args.force !== 'boolean'
           || body.args.resume !== undefined && typeof body.args.resume !== 'boolean') return { kind: 'refused', code: 'invalid_group_args' };
         if (requestIds && canonical([...requestIds].sort()) !== canonical([...pending.values()].map(p => p.id).sort())) return { kind: 'refused', code: 'approval_changed' };
@@ -108,7 +115,7 @@ export const nativeGroupCallReceiver: GroupCallReceiver = {
           // Role is a host-resolved relation. Lead is its own grant, never a role supplied by a peer.
           const requirements = [
             { action: 'group_project.lead' as const, target: { kind: 'group_project' as const, groupProjectId: group.id, groupRole: 'member' as const } },
-            { action: body.tool === 'sleep_agent' ? 'agent.sleep' as const : 'agent.wake' as const,
+            { action: body.tool === 'sleep_agent' ? 'agent.sleep' as const : body.tool === 'wake_agent' ? 'agent.wake' as const : 'agent.reset' as const,
               target: { kind: 'agent' as const, agentId: body.to, relations: ['group_member' as const] } },
           ];
           for (const requirement of requirements) {
@@ -155,6 +162,12 @@ export const nativeGroupCallReceiver: GroupCallReceiver = {
           // The capability is called synchronously by spawnAgent for this call's own registration.
           expectedTarget = record; expectedLocation = canonical([record.projectPath, record.cwd]); ownsRegistration = true;
         }) : undefined;
+        if (body.tool === 'compact_agent') {
+          if (!compactRuntime || compactRuntime.kind === 'chat' && !compactSession || !compactRuntime.isRunning()) return { kind: 'refused', code: 'group_compact_unavailable' };
+          await outsideGroupQueue(() => compactRuntime.compact(check));
+          check();
+          return { kind: 'completed', result: { content: [{ type: 'text', text: JSON.stringify({ agentId: body.to, action: 'compact', status: 'submitted', providerCompletion: 'unconfirmed' }) }] } };
+        }
         const result = await outsideGroupQueue(() => body.tool === 'sleep_agent'
           ? sleepAgent({ callerId: address, targetId: body.to, targetName: body.to, force: body.args.force === true, assertAuthorized: check })
           : wakeWiredAgent({ callerId: address, targetId: body.to, targetName: body.to, resume: body.args.resume === true,

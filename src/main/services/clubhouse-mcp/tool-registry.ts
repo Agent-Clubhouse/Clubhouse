@@ -1126,7 +1126,7 @@ export async function callTool(
   // A group project's lead and admin tools are refused by the grant check below
   // (#3360); a tool switched off on this wire was refused above (#3176).
 
-  const groupLifecycle = binding.targetKind === 'group-project' && ['sleep_agent', 'wake_agent'].includes(parsed.suffix);
+  const groupLifecycle = binding.targetKind === 'group-project' && ['sleep_agent', 'wake_agent', 'compact_agent'].includes(parsed.suffix);
   if (groupLifecycle && args.group_call_id !== undefined) {
     const refused = groupCallFollowUpRefusal(agentId, args.group_call_id);
     if (refused) return refuse('tool_denied', refused.message);
@@ -1195,7 +1195,7 @@ export async function callTool(
         return approvedCall.run({ key: callKey(agentId, toolName, stableArgs), approval: wireApproval },
           () => callGrantIsApproved(agentId, toolName, stableArgs, check, context));
       };
-      const wireArgs = parsed.suffix === 'sleep_agent' ? { force: stableArgs.force === true } : { resume: stableArgs.resume === true };
+      const wireArgs = parsed.suffix === 'sleep_agent' ? { force: stableArgs.force === true } : parsed.suffix === 'wake_agent' ? { resume: stableArgs.resume === true } : {};
       const host = originalGroup.host?.machine ?? getAnnexIdentity()?.fingerprint.toLowerCase();
       if (!host) return refuse('tool_denied', 'The original group host is unavailable.');
       transferredGroupLifetime = true;

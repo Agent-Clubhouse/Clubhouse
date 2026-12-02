@@ -4,12 +4,16 @@ import * as path from 'path';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { AsyncLocalStorage } from 'async_hooks';
 
+const compactFx = vi.hoisted(() => ({ runtime: undefined as any, session: 'original-session', process: 'original-process' }));
+vi.mock('./agent-runtime', () => ({ getAgentRuntime: () => compactFx.runtime }));
+vi.mock('./pty-manager', () => ({ processIdentity: () => compactFx.process }));
+
 const fx = vi.hoisted(() => ({ base: '', group: undefined as any, target: undefined as undefined | { nonce?: string; projectPath: string },
   registration: { pending: false, generation: 1 }, members: [] as { address: string }[], membership: 'original', effects: 0,
   discover: undefined as (() => Promise<void>) | undefined, prepare: undefined as (() => Promise<void>) | undefined,
   late: undefined as undefined | (() => boolean), queueScope: undefined as undefined | import('async_hooks').AsyncLocalStorage<boolean>, inheritedQueue: undefined as boolean | undefined,
   nextProject: '/project', nextCwd: '/project', registrationListeners: new Set<() => void>(),
-  queueHeld: 0, queueTail: Promise.resolve() as Promise<unknown>, heldAtEffect: undefined as number | undefined, membershipReads: 0, onMembershipRead: undefined as undefined | ((read: number) => void) }));
+  queueHeld: 0, queueTail: Promise.resolve() as Promise<unknown>, heldAtEffect: undefined as number | undefined, membershipReads: 0, disabled: false, onMembershipRead: undefined as undefined | ((read: number) => void) }));
 vi.mock('electron', () => ({ app: { isPackaged: false, getPath: () => fx.base } }));
 vi.mock('./log-service', () => ({ appLog: vi.fn() }));
 vi.mock('./group-project-registry', () => ({ groupProjectRegistry: { getSync: () => fx.group,
@@ -23,7 +27,7 @@ vi.mock('./group-project-host', () => ({ groupProjectHost: {
     fx.queueTail = turn.catch(() => undefined);
     return turn;
   },
-  getMembership: async () => { const value = fx.membership; fx.onMembershipRead?.(++fx.membershipReads); return { value }; },
+  getMembership: async () => { const value = fx.membership; fx.onMembershipRead?.(++fx.membershipReads); return { value, ...(fx.disabled && { disabledTools: { [address]: ['compact_agent'] } }) }; },
   resolveMembers: async () => { await fx.discover?.(); return fx.members; },
 } }));
 vi.mock('./agent-registry', () => ({ agentRegistry: { get: () => fx.target } }));
@@ -53,20 +57,21 @@ import { resetGroupCallRegistrationsForTesting } from './group-call-registration
 const LOCAL = Array(16).fill('cd').join(':');
 const machine = Array(16).fill('ab').join(':'), address = `sender@${machine}`;
 const body = (): DurableAgentCall => ({ v: 1, callId: 'original', from: { agentId: 'sender', name: 'Sender' }, to: 'target', tool: 'sleep_agent', args: { force: false }, group: { version: 1, id: 'gp', createdAt: 'original', host: LOCAL } });
-async function grants(action: 'agent.sleep' | 'agent.wake', mode: 'allow' | 'ask' | 'off') {
+async function grants(action: 'agent.sleep' | 'agent.wake' | 'agent.reset', mode: 'allow' | 'ask' | 'off') {
   await updateAgentGrantChanges(address, () => ({ changes: [
     { action: 'group_project.lead', target: { kind: 'group_project', id: 'gp' }, mode: 'allow' },
     { action, target: { kind: 'group_members' }, mode },
   ] }));
 }
 beforeEach(() => {
+  compactFx.runtime = undefined; compactFx.session = 'original-session'; compactFx.process = 'original-process';
   resetGroupCallRegistrationsForTesting(); fx.registrationListeners.clear();
   fx.base = fs.mkdtempSync(path.join(os.tmpdir(), 'group-call-admission-')); fx.effects = 0;
   fx.group = { id: 'gp', name: 'Team', createdAt: 'original', scope: { level: 'app', reach: 'network' } };
   fx.target = { nonce: 'original', projectPath: '/project' }; fx.registration = { pending: false, generation: 1 };
   fx.members = [{ address }, { address: 'target' }]; fx.membership = 'original'; fx.discover = undefined; fx.prepare = undefined; fx.late = undefined;
   fx.queueScope = new AsyncLocalStorage(); fx.inheritedQueue = undefined;
-  fx.queueHeld = 0; fx.queueTail = Promise.resolve(); fx.heldAtEffect = undefined; fx.membershipReads = 0; fx.onMembershipRead = undefined;
+  fx.queueHeld = 0; fx.queueTail = Promise.resolve(); fx.heldAtEffect = undefined; fx.membershipReads = 0; fx.onMembershipRead = undefined; fx.disabled = false;
   fx.nextProject = '/project'; fx.nextCwd = '/project';
   _resetGrantRequestsForTesting();
 });
@@ -325,4 +330,57 @@ it('refuses the effect when the member is removed between the read and the effec
   fx.onMembershipRead = read => { if (read === 2) fx.members = fx.members.filter(row => row.address !== 'target'); };
   await expect(admission.run(() => {})).rejects.toThrow('group_call_membership_retired');
   expect(fx.effects).toBe(0);
+});
+
+it.each(['off', 'ask', 'allow'] as const)('compact independently requires the concrete agent.reset grant: %s', async mode => {
+  await grants('agent.reset', mode);
+  const compact = vi.fn(async (check?: () => void) => { check?.(); fx.effects++; });
+  compactFx.runtime = { kind: 'chat', isRunning: () => true, getSessionId: () => compactFx.session, compact };
+  const call = { ...body(), tool: 'compact_agent', args: {} };
+  const admission = nativeGroupCallReceiver.capture(machine, call, () => {}), first = await admission.run(() => {});
+  expect(first.kind).toBe(mode === 'ask' ? 'pending' : mode === 'allow' ? 'completed' : 'refused');
+  if (mode === 'ask') {
+    if (first.kind !== 'pending') throw new Error('pending expected');
+    first.requestIds.forEach(id => { takeGrantRequest(id, true); finishGrantAnswer(id); });
+    expect(await admission.run(() => {}, first.requestIds)).toMatchObject({ kind: 'completed' });
+  }
+  expect(compact).toHaveBeenCalledTimes(mode === 'off' ? 0 : 1);
+  expect(fx.effects).toBe(mode === 'off' ? 0 : 1);
+  if (first.kind === 'completed') expect(JSON.parse((first.result.content[0] as { text: string }).text)).toMatchObject({ status: 'submitted', providerCompletion: 'unconfirmed' });
+});
+
+it.each(['request', 'registration', 'runtime', 'session', 'pty'] as const)('compact withholds effect after %s retirement in deferred discovery', async change => {
+  await grants('agent.reset', 'allow'); let live = true;
+  const compact = vi.fn(async (check?: () => void) => { check?.(); fx.effects++; });
+  compactFx.runtime = { kind: change === 'pty' ? 'pty' : 'chat', isRunning: () => true, getSessionId: () => compactFx.session, compact };
+  const admission = nativeGroupCallReceiver.capture(machine, { ...body(), tool: 'compact_agent', args: {} }, () => { if (!live) throw new Error('retired'); });
+  fx.discover = async () => {
+    if (change === 'request') live = false;
+    if (change === 'registration') fx.target = { ...fx.target! };
+    if (change === 'runtime') compactFx.runtime = { ...compactFx.runtime };
+    if (change === 'session') compactFx.session = 'replacement';
+    if (change === 'pty') compactFx.process = 'replacement';
+  };
+  await expect(admission.run(() => {})).rejects.toThrow(); expect(compact).not.toHaveBeenCalled(); expect(fx.effects).toBe(0); expect(listGrantRequests()).toEqual([]);
+});
+
+it('compact rejects wire-supplied guard/args instead of consuming them as authority', async () => {
+  await grants('agent.reset', 'allow'); compactFx.runtime = { kind: 'chat', isRunning: () => true, getSessionId: () => compactFx.session };
+  const admission = nativeGroupCallReceiver.capture(machine, { ...body(), tool: 'compact_agent', args: { assertAuthorized: 'forged' } }, () => {});
+  expect(await admission.run(() => {})).toEqual({ kind: 'refused', code: 'invalid_group_args' }); expect(fx.effects).toBe(0); expect(listGrantRequests()).toEqual([]);
+});
+
+it.each(['pair', 'membership', 'grant', 'disabled'] as const)('compact preparation and native guard retain original %s authorization', async change => {
+  await grants('agent.reset', 'allow'); let live = true;
+  compactFx.runtime = { kind: 'chat', isRunning: () => true, getSessionId: () => compactFx.session, compact: async (check: () => void) => {
+    if (change === 'pair') live = false;
+    if (change === 'membership') fx.membership = 'replacement';
+    if (change === 'disabled') fx.disabled = true;
+    if (change === 'grant') await updateAgentGrantChanges(address, old => old);
+    check(); fx.effects++;
+  } };
+  const admission = nativeGroupCallReceiver.capture(machine, { ...body(), tool: 'compact_agent', args: {} }, () => { if (!live) throw new Error('retired'); });
+  // Membership is synchronously observed through the existing read snapshot check; pair/grant through native guard.
+  if (change === 'membership' || change === 'disabled') fx.onMembershipRead = read => { if (read === 1) { if (change === 'membership') fx.membership = 'replacement'; else fx.disabled = true; } };
+  await expect(admission.run(() => {})).rejects.toThrow(); expect(fx.effects).toBe(0);
 });
