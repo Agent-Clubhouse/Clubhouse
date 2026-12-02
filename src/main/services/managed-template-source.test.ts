@@ -26,7 +26,7 @@ import { createAnnexManagedTemplates } from './annex-managed-templates-host';
 import { createManagedAgentsService, type ManagedAgentsService } from './managed-agents/service';
 import { createAssetCatalogStore, installBuiltinAsset } from './asset-catalog/store';
 import { createManagedStateStore } from './managed-agents/state-store';
-import { clearAgentConfigCache, peekCachedDurableConfig, getDurableConfig, setManagedSetup, peekDurableConfigsChecked, updateDurableConfig, onAgentConfigChanged } from './agent-config';
+import { clearAgentConfigCache, peekCachedDurableConfig, getDurableConfig, setManagedSetup, peekDurableConfigsChecked, updateDurableConfig, onAgentConfigChanged, flushAgentConfig, flushAllAgentConfigs, retireUnpersistedAgentConfig } from './agent-config';
 import { getAgentGrantChanges, updateAgentGrantChanges } from './agent-grants-store';
 import { withTemplateGrants } from '../../shared/agent-grant-changes';
 import { resetAllSettingsStoresForTests } from './settings-store';
@@ -143,4 +143,166 @@ it('native acceptance receipts are detached and delivered before listeners; obse
 it('pins the real Electron settings directory independently of library/project metadata and refuses changed saved Access defaults', async () => {
   const source = await open(); await fsp.writeFile(path.join(f.home, 'free-agent-settings.json'), JSON.stringify({ defaultMode: 'auto' }));
   expect(() => source.publicationCurrent()).toThrow(); await expect(source.apply(request('push'), current, authority)).rejects.toThrow();
+});
+
+it('refuses the native primary rename after the original authority retires during the consumer temp write, including later unscoped drains', async () => {
+  const source = await open(), before = await fsp.readFile(primary, 'utf8');
+  const actual = await vi.importActual<typeof import('fs/promises')>('fs/promises'); let retired = false;
+  vi.spyOn(fsp, 'writeFile').mockImplementation(async (...args) => {
+    await actual.writeFile(...args);
+    if (String(args[0]).startsWith(primary + '.tmp.') && String(args[1]).includes('new-model')) { retired = true; active = false; }
+  });
+  const result = await source.apply(request('push'), current, authority);
+  expect(retired).toBe(true); expect(result).toMatchObject({ applied: true, result: { complete: false } });
+  expect(result.result?.consumers.every(c => c.persistence === 'unknown')).toBe(true);
+  expect(peekCachedDurableConfig(root, 'one')?.model).toBe('old-model'); expect(peekCachedDurableConfig(root, 'two')?.model).toBe('old-model');
+  expect(await fsp.readFile(primary, 'utf8')).toBe(before);
+  expect(f.rename.mock.calls.filter(([, to]) => String(to) === primary)).toHaveLength(0);
+  expect((await fsp.readdir(path.dirname(primary))).filter(name => name.startsWith('agents.json.tmp.'))).toEqual([]);
+  const writes = vi.mocked(fsp.writeFile).mock.calls.length;
+  await expect(flushAgentConfig(root)).resolves.toBeUndefined();
+  await expect(flushAllAgentConfigs()).resolves.toBeUndefined();
+  expect(vi.mocked(fsp.writeFile)).toHaveBeenCalledTimes(writes); expect(await fsp.readFile(primary, 'utf8')).toBe(before);
+  await updateDurableConfig(root, 'one', { mission: 'Local edit after refusal' }); await flushAgentConfig(root);
+  const saved = JSON.parse(await fsp.readFile(primary, 'utf8'));
+  expect(saved[0].mission).toBe('Local edit after refusal'); expect(saved.map((row: { model: string }) => row.model)).toEqual(['old-model', 'old-model']);
+  expect(saved[0].sandbox).toBe('read-only'); expect(saved[0].approvalPolicy).toBe('never'); expect(saved[1].sandbox).toBe('danger-full-access');
+});
+it('checks the original authority when the accepted consumer write is queued, before creating a temp file', async () => {
+  opened = await capture({ flush: async project => { active = false; await flushAgentConfig(project); } })({ templateId: id }, current);
+  const before = await fsp.readFile(primary, 'utf8'), write = vi.spyOn(fsp, 'writeFile');
+  expect(await opened.apply(request('push'), current, authority)).toMatchObject({ applied: true, result: { complete: false } });
+  expect(write.mock.calls.filter(([file]) => String(file).startsWith(primary + '.tmp.'))).toHaveLength(0);
+  expect(await fsp.readFile(primary, 'utf8')).toBe(before);
+});
+it('retains the original commit fence for a debounced setup write after an authority-retiring synchronous listener', async () => {
+  const source = await open(), before = await fsp.readFile(primary, 'utf8'); let retired = false;
+  const off = onAgentConfigChanged(() => { retired = true; active = false; });
+  try { expect(await source.apply(request('push'), current, authority)).toMatchObject({ applied: true, result: { complete: false } }); } finally { off(); }
+  expect(retired).toBe(true);
+  await new Promise(resolve => setTimeout(resolve, 150));
+  expect(f.rename.mock.calls.filter(([, to]) => String(to) === primary)).toHaveLength(0); expect(await fsp.readFile(primary, 'utf8')).toBe(before);
+});
+
+it.each(['sandbox', 'approvalPolicy'] as const)('refuses a corrupt saved %s even when a warm cache still holds a valid consumer', async axis => {
+  await setManagedSetup(root, 'one', { version: 1, templateId: id, blocks: [], skills: [], mcps: [CLUBHOUSE_MCP_PART_ID] }); await flushAgentConfig(root);
+  const rows = JSON.parse(await fsp.readFile(primary, 'utf8')); rows[1][axis] = null; await fsp.writeFile(primary, JSON.stringify(rows));
+  expect(peekCachedDurableConfig(root, 'two')?.[axis]).toBe(axis === 'sandbox' ? 'danger-full-access' : 'never');
+  const source = await open(), before = await fsp.readFile(primary, 'utf8'), state = await fsp.readFile(path.join(stateDir, 'state.json'), 'utf8');
+  await expect(source.plan(request('push'), authority)).rejects.toThrow('managed_templates_unavailable');
+  await expect(source.apply(request('push'), current, authority)).rejects.toThrow('managed_templates_unavailable');
+  expect(peekCachedDurableConfig(root, 'one')?.model).toBe('old-model'); expect(peekCachedDurableConfig(root, 'two')?.model).toBe('old-model');
+  expect(await fsp.readFile(primary, 'utf8')).toBe(before); expect(await fsp.readFile(path.join(stateDir, 'state.json'), 'utf8')).toBe(state);
+});
+it.each(['sandbox', 'approvalPolicy'] as const)('retires the primary %s witness between preview and effect instead of preferring the cached value', async axis => {
+  await setManagedSetup(root, 'one', { version: 1, templateId: id, blocks: [], skills: [], mcps: [CLUBHOUSE_MCP_PART_ID] }); await flushAgentConfig(root);
+  const source = await open(); await source.plan(request('push'), authority);
+  const rows = JSON.parse(await fsp.readFile(primary, 'utf8')); rows[1][axis] = null; await fsp.writeFile(primary, JSON.stringify(rows));
+  const before = await fsp.readFile(primary, 'utf8'); await expect(source.apply(request('push'), current, authority)).rejects.toThrow();
+  expect(peekCachedDurableConfig(root, 'one')?.model).toBe('old-model'); expect(await fsp.readFile(primary, 'utf8')).toBe(before);
+});
+
+it('preserves a later local field accepted during the refused remote temp write while retiring only the remote delta', async () => {
+  const source = await open(), actual = await vi.importActual<typeof import('fs/promises')>('fs/promises'); let retired = false;
+  vi.spyOn(fsp, 'writeFile').mockImplementation(async (...args) => {
+    await actual.writeFile(...args);
+    if (!retired && String(args[0]).startsWith(primary + '.tmp.') && String(args[1]).includes('new-model')) {
+      retired = true; await updateDurableConfig(root, 'one', { mission: 'Local while remote write waits' }); active = false;
+    }
+  });
+  expect(await source.apply(request('push'), current, authority)).toMatchObject({ applied: true, result: { complete: false } });
+  expect(retired).toBe(true); expect(peekCachedDurableConfig(root, 'one')?.mission).toBe('Local while remote write waits');
+  await flushAgentConfig(root); const saved = JSON.parse(await fsp.readFile(primary, 'utf8'));
+  expect(saved[0].mission).toBe('Local while remote write waits'); expect(saved.map((row: { model: string }) => row.model)).toEqual(['old-model', 'old-model']);
+});
+it('keeps a successful primary commit when authority retires before backup refresh, and later local writes stay independent', async () => {
+  const source = await open(), actual = await vi.importActual<typeof import('fs/promises')>('fs/promises');
+  f.rename.mockImplementation(async (from, to) => { await actual.rename(from, to); if (String(to) === primary) active = false; });
+  const result = await source.apply(request('push'), current, authority); expect(result).toMatchObject({ applied: true, result: { complete: false } });
+  expect(JSON.parse(await fsp.readFile(primary, 'utf8')).map((row: { model: string }) => row.model)).toEqual(['new-model', 'new-model']);
+  expect(peekCachedDurableConfig(root, 'one')?.model).toBe('new-model'); expect(peekCachedDurableConfig(root, 'two')?.model).toBe('new-model');
+  await updateDurableConfig(root, 'two', { mission: 'Local after committed primary' }); await flushAgentConfig(root);
+  const saved = JSON.parse(await fsp.readFile(primary, 'utf8')); expect(saved[1].mission).toBe('Local after committed primary'); expect(saved.map((row: { model: string }) => row.model)).toEqual(['new-model', 'new-model']);
+});
+
+it('keeps an earlier consumer project committed while retiring only the later refused project and allowing its next local write', async () => {
+  const secondRoot = path.join(f.home, 'second-project'), secondPrimary = path.join(secondRoot, '.clubhouse', 'agents.json');
+  await fsp.mkdir(path.dirname(secondPrimary), { recursive: true });
+  const rows = JSON.parse(await fsp.readFile(primary, 'utf8')); await fsp.writeFile(primary, JSON.stringify([rows[0]])); await fsp.writeFile(secondPrimary, JSON.stringify([rows[1]]));
+  await fsp.writeFile(path.join(base, 'projects.json'), JSON.stringify({ version: 1, projects: [{ id: 'project', name: 'Project', path: root, addedAt: '2026-01-01T00:00:00.000Z' }, { id: 'second-project', name: 'Second project', path: secondRoot, addedAt: '2026-01-01T00:00:00.000Z' }] }));
+  const source = await open(), change = { ...request('push'), consumers: [{ projectId: 'project', agentId: 'one' }, { projectId: 'second-project', agentId: 'two' }] };
+  const actual = await vi.importActual<typeof import('fs/promises')>('fs/promises'); let retired = false;
+  vi.spyOn(fsp, 'writeFile').mockImplementation(async (...args) => {
+    await actual.writeFile(...args);
+    if (String(args[0]).startsWith(secondPrimary + '.tmp.') && String(args[1]).includes('new-model')) { retired = true; active = false; }
+  });
+  expect(await source.apply(change, current, authority)).toMatchObject({ applied: true, result: { complete: false } }); expect(retired).toBe(true);
+  expect(JSON.parse(await fsp.readFile(primary, 'utf8'))[0].model).toBe('new-model'); expect(JSON.parse(await fsp.readFile(secondPrimary, 'utf8'))[0].model).toBe('old-model');
+  expect(peekCachedDurableConfig(root, 'one')?.model).toBe('new-model'); expect(peekCachedDurableConfig(secondRoot, 'two')?.model).toBe('old-model');
+  await updateDurableConfig(secondRoot, 'two', { mission: 'Local after partial cross-project push' }); await flushAgentConfig(secondRoot);
+  expect(JSON.parse(await fsp.readFile(secondPrimary, 'utf8'))[0]).toMatchObject({ model: 'old-model', mission: 'Local after partial cross-project push' });
+  expect(JSON.parse(await fsp.readFile(primary, 'utf8'))[0].model).toBe('new-model');
+});
+
+it('retires a newer unpersisted revision when an older atomic write commits concurrently with cancellation, without wedging a later local write', async () => {
+  const persistence = { prepare: async () => {}, check: () => {} }, guarded = { prepare: async () => {}, check: () => {}, persistence };
+  await updateDurableConfig(root, 'one', { model: 'Committed remote stage' }, undefined, guarded);
+  const actual = await vi.importActual<typeof import('fs/promises')>('fs/promises'); let interrupted = false;
+  f.rename.mockImplementation(async (from, to) => {
+    await actual.rename(from, to);
+    if (!interrupted && String(to) === primary) {
+      interrupted = true;
+      await updateDurableConfig(root, 'one', { model: 'Unpersisted remote stage' }, undefined, guarded);
+      await updateDurableConfig(root, 'one', { mission: 'Independent local stage' });
+      retireUnpersistedAgentConfig(persistence);
+    }
+  });
+  await expect(flushAgentConfig(root)).rejects.toThrow('backup refresh was refused');
+  expect(peekCachedDurableConfig(root, 'one')).toMatchObject({ model: 'Committed remote stage', mission: 'Independent local stage' });
+  await flushAgentConfig(root);
+  expect(JSON.parse(await fsp.readFile(primary, 'utf8'))[0]).toMatchObject({ model: 'Committed remote stage', mission: 'Independent local stage' });
+});
+
+it.each(['away-and-back', 'same-value'] as const)('preserves the newer explicit local model writer after %s instead of treating equality as remote ownership', async variant => {
+  const persistence = { prepare: async () => {}, check: () => {} }, guarded = { prepare: async () => {}, check: () => {}, persistence };
+  await updateDurableConfig(root, 'one', { model: 'Committed remote stage' }, undefined, guarded);
+  const actual = await vi.importActual<typeof import('fs/promises')>('fs/promises'); let interrupted = false;
+  f.rename.mockImplementation(async (from, to) => {
+    await actual.rename(from, to);
+    if (!interrupted && String(to) === primary) {
+      interrupted = true;
+      await updateDurableConfig(root, 'one', { model: 'Unpersisted remote stage' }, undefined, guarded);
+      if (variant === 'away-and-back') await updateDurableConfig(root, 'one', { model: 'Local intermediate choice' });
+      await updateDurableConfig(root, 'one', { model: 'Unpersisted remote stage', mission: 'Independent local edit' });
+      retireUnpersistedAgentConfig(persistence);
+    }
+  });
+  await expect(flushAgentConfig(root)).rejects.toThrow('backup refresh was refused');
+  expect(peekCachedDurableConfig(root, 'one')).toMatchObject({ model: 'Unpersisted remote stage', mission: 'Independent local edit' });
+  await flushAgentConfig(root);
+  expect(JSON.parse(await fsp.readFile(primary, 'utf8'))[0]).toMatchObject({ model: 'Unpersisted remote stage', mission: 'Independent local edit' });
+});
+it('does not resurrect an overwritten refused ancestor when its later guarded field writer also retires', async () => {
+  const first = { prepare: async () => {}, check: () => {} }, second = { prepare: async () => {}, check: () => {} };
+  await updateDurableConfig(root, 'one', { model: 'First refused model' }, undefined, { ...first, persistence: first });
+  await updateDurableConfig(root, 'one', { model: 'Second refused model' }, undefined, { ...second, persistence: second });
+  retireUnpersistedAgentConfig(first); expect(peekCachedDurableConfig(root, 'one')?.model).toBe('Second refused model');
+  retireUnpersistedAgentConfig(second); expect(peekCachedDurableConfig(root, 'one')?.model).toBe('old-model');
+  await updateDurableConfig(root, 'one', { mission: 'Local after both refusals' }); await flushAgentConfig(root);
+  expect(JSON.parse(await fsp.readFile(primary, 'utf8'))[0]).toMatchObject({ model: 'old-model', mission: 'Local after both refusals' });
+});
+
+it('preserves an explicit same-value local Access save and its native legacy mirror when the older remote writer retires', async () => {
+  const persistence = { prepare: async () => {}, check: () => {} }, guarded = { prepare: async () => {}, check: () => {}, persistence };
+  await updateDurableConfig(root, 'one', { access: 'full_access' }, undefined, guarded);
+  await updateDurableConfig(root, 'one', { access: 'full_access', mission: 'Local Access save' });
+  retireUnpersistedAgentConfig(persistence); await flushAgentConfig(root);
+  expect(JSON.parse(await fsp.readFile(primary, 'utf8'))[0]).toMatchObject({ access: 'full_access', freeAgentMode: true, mission: 'Local Access save' });
+});
+it('preserves the newer explicit local null reset even when the older guarded writer had already cleared that policy field', async () => {
+  const persistence = { prepare: async () => {}, check: () => {} }, guarded = { prepare: async () => {}, check: () => {}, persistence };
+  await updateDurableConfig(root, 'one', { approvalPolicy: null }, undefined, guarded);
+  await updateDurableConfig(root, 'one', { approvalPolicy: null, mission: 'Local reset save' });
+  retireUnpersistedAgentConfig(persistence); await flushAgentConfig(root);
+  const saved = JSON.parse(await fsp.readFile(primary, 'utf8'))[0]; expect(saved.approvalPolicy).toBeUndefined(); expect(saved.mission).toBe('Local reset save');
 });

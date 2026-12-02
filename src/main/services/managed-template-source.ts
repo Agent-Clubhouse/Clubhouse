@@ -33,7 +33,7 @@ const defaults = { root: getBaseDirPath, settingsRoot: () => app.getPath('userDa
   access: readAgentAccessForDisplay };
 export type ManagedTemplateSourceDeps = typeof defaults;
 type Primary = ReturnType<typeof readTemplatePrimary>;
-interface ProjectSource { project: Project; file: Primary; expected: DurableAgentConfig[]; sameEntry?: () => boolean; accepted: boolean; current(): void }
+interface ProjectSource { project: Project; file: Primary; expected: DurableAgentConfig[]; sameEntry?: () => boolean; accepted: boolean; savedPolicies: Map<string, boolean>; current(): void }
 export function createManagedTemplateSource(overrides: Partial<ManagedTemplateSourceDeps> = {}) {
   const deps = { ...defaults, ...overrides };
   return async (target: TemplateTarget, current: () => void) => {
@@ -68,8 +68,13 @@ export function createManagedTemplateSource(overrides: Partial<ManagedTemplateSo
           const file = readTemplatePrimary(path.join(project.path, '.clubhouse', 'agents.json'), true);
           const raw = file.value ?? [];
           if (!Array.isArray(raw) || raw.some(a => !record(a) || typeof a.id !== 'string' || typeof a.name !== 'string') || new Set(raw.map(a => a.id)).size !== raw.length) throw new Error('unavailable');
+          // The primary policy is independent evidence: a warm cache must never conceal corruption on disk.
+          const savedPolicies = new Map(raw.map(agent => {
+            try { validateStoredExecutionPolicy(agent); return [agent.id, true] as const; }
+            catch { /* telemetry-exempt: retain an unavailable selected policy; never substitute cached defaults. */ return [agent.id, false] as const; }
+          }));
           const cache = deps.cached(project.path); if (cache.state === 'too_large') throw new Error('unavailable');
-          const source: ProjectSource = { project, file, expected: structuredClone(cache.state === 'loaded' ? cache.agents : raw) as DurableAgentConfig[], sameEntry: cache.state === 'loaded' ? cache.sameEntry : undefined, accepted: false,
+          const source: ProjectSource = { project, file, expected: structuredClone(cache.state === 'loaded' ? cache.agents : raw) as DurableAgentConfig[], sameEntry: cache.state === 'loaded' ? cache.sameEntry : undefined, accepted: false, savedPolicies,
             current() {
               source.file.namespaceCurrent();
               try { source.file.current(); } catch (error) {
@@ -110,6 +115,7 @@ export function createManagedTemplateSource(overrides: Partial<ManagedTemplateSo
       return { selected, project, agent };
     });
     const authorizePolicy = (agent: DurableAgentConfig, settings: ManagedTemplateSettings, projectPath: string, authority: (level: AccessLevel) => void) => {
+      if (!projectSources.find(p => p.project.path === projectPath)?.savedPolicies.get(agent.id)) return fail('unavailable');
       validateStoredExecutionPolicy(agent);
       const inherited = deps.access(agent, projectPath); if (inherited.state !== 'ok') return fail('unavailable');
       const required = requiredTemplateConsumerPolicy(agent, settings, settings.access ?? inherited.value);
@@ -152,11 +158,12 @@ export function createManagedTemplateSource(overrides: Partial<ManagedTemplateSo
         };
         const metadataGuard: SettingsCommitPrecondition = { prepare: async () => { check(); attempted = true; }, check, atomicCommitted: body => receive('state', body) };
         const grantGuard: SettingsCommitPrecondition = { prepare: async () => { check(); attempted = true; }, check, atomicCommitted: body => receive('grants', body) };
+        const consumerPersistence: SettingsCommitPrecondition = { prepare: async () => check(), check };
         const guard = (projectPath: string, agentId: string, patch: ManagedTemplateSettings): config.ManagedSetupCommitPrecondition => {
           const project = projectSources.find(p => p.project.path === projectPath), row = records.find(r => r.projectId === project?.project.id && r.agentId === agentId);
           if (!project || !row) return fail('invalid');
           let checked = false; const stage = phase;
-          return { prepare: async () => check(), check: agent => { check(); const expected = project.expected.find(a => a.id === agentId); if (!expected || hash(agent) !== hash(expected)) return fail('stale'); authorizePolicy(agent, patch, projectPath, authority); checked = true; attempted = true; },
+          return { persistence: consumerPersistence, prepare: async () => check(), check: agent => { check(); const expected = project.expected.find(a => a.id === agentId); if (!expected || hash(agent) !== hash(expected)) return fail('stale'); authorizePolicy(agent, patch, projectPath, authority); checked = true; attempted = true; },
             accepted: snapshot => {
               if (!checked || snapshot.id !== agentId) { healthy = false; return; }
               committed = true; project.accepted = true; if (stage === 'setup') row.setup = 'saved'; row.persistence = 'unknown'; project.expected = project.expected.map(a => a.id === agentId ? structuredClone(snapshot) : a);
@@ -195,8 +202,9 @@ export function createManagedTemplateSource(overrides: Partial<ManagedTemplateSo
           const result: TemplateResult = { templateId, templateRevision: templateContentRevision(observed), template: 'saved', complete: records.every(r => r.persistence === 'observed'), consumers: records };
           return { applied: true as const, result };
         } catch (error) {
+          config.retireUnpersistedAgentConfig(consumerPersistence);
           if (!attempted && !committed) { if (error instanceof HostOperationError) throw error; return fail('not_applied'); }
-          return { applied: committed ? true : null, result: { ...(templateId && { templateId }), template: templateSaved ? 'saved' as const : 'unknown' as const, complete: false, consumers: records.map(r => ({ ...r, persistence: 'unknown' as const })) }, error: `${PREFIX}_partial_or_unknown` };
+          return { applied: committed ? true : null, result: { ...(templateId && { templateId }), template: templateSaved ? 'saved' as const : 'unknown' as const, complete: false, consumers: records.map(r => ({ ...r, setup: r.setup === 'not_changed' ? 'not_changed' as const : 'unknown' as const, settings: r.settings === 'not_changed' ? 'not_changed' as const : 'unknown' as const, persistence: 'unknown' as const })) }, error: `${PREFIX}_partial_or_unknown` };
         }
       },
     };
