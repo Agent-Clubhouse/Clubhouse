@@ -18,6 +18,7 @@
  * close the tool gate), and never asks a CLI for its models or availability.
  */
 
+import { isSettingsReadV1, type SettingsReadSemantics } from '../../shared/settings-read-contract';
 import { isSettingsDiscoveryV1, type SettingsDiscoveryV1, type SettingsList } from '../../shared/settings-discovery';
 import { fiveLevelOf } from '../../shared/orchestration-policy';
 import { isDisposedAgent } from '../../shared/agent-helpers';
@@ -478,24 +479,27 @@ function shown({ stored, ...compact }: SettingValue, detail: boolean | undefined
   return detail ? { stored, ...compact } : compact;
 }
 
-function readFields<C>(fields: Array<{ key: string; read: Field<C>[1] }>, ctx: C, detail: boolean | undefined) {
-  const settings: Record<string, ReturnType<typeof shown>> = {};
+function readFields<C>(fields: Array<{ key: string; read: Field<C>[1] }>, ctx: C, detail: boolean | undefined, schemaVersion?: number, semanticsFor?: (key: string, value: SettingValue) => SettingsReadSemantics) {
+  const settings: Record<string, ReturnType<typeof shown> & { semantics?: SettingsReadSemantics }> = {};
   const notApplicable: string[] = [];
   for (const { key, read } of fields) {
     const value = read(ctx);
-    if (value) settings[key] = shown(value, detail);
+    if (value) settings[key] = { ...shown(value, detail), ...(schemaVersion === 1 && { semantics: value.applies === false
+      ? { kind: 'inapplicable', provider_facts: 'not-reported' } as const
+      : value.source === 'uncertain' ? { kind: 'uncertain', provider_facts: 'not-reported' } as const
+        : semanticsFor?.(key, value) ?? { kind: 'unclassified', provider_facts: 'not-reported' } as const }) };
     else notApplicable.push(key);
   }
   return { settings, ...(notApplicable.length > 0 && { not_applicable: notApplicable }) };
 }
 
 /** One target too big for a page on its own: as many of its settings as fit, naming the rest. */
-function truncateRow(row: Record<string, unknown>): Record<string, unknown> {
+function truncateRow(row: Record<string, unknown>, cap = MAX_PAGE_CHARS): Record<string, unknown> {
   const settings = { ...row.settings as Record<string, unknown> };
   const omitted: string[] = [];
   const size = () => JSON.stringify({ ...row, settings, truncated: true, omitted }).length;
   const keys = Object.keys(settings);
-  while (keys.length > 0 && size() > MAX_PAGE_CHARS) {
+  while (keys.length > 0 && size() > cap) {
     const key = keys.pop()!;
     delete settings[key];
     omitted.unshift(key);
@@ -506,6 +510,8 @@ function truncateRow(row: Record<string, unknown>): Record<string, unknown> {
 // ── Reading ──────────────────────────────────────────────────────────────
 
 export interface ReadSettingsRequest {
+  /** Opt-in read provenance contract; ordinary reads retain their existing JSON. */
+  schemaVersion?: number;
   select: string[];
   agentIds?: string[];
   project?: string;
@@ -519,28 +525,47 @@ export interface ReadSettingsRequest {
 
 interface Located { project: { id: string; path: string }; config: DurableAgentConfig }
 
-async function readAgentTarget({ project, config }: Located, fields: ReturnType<typeof pick<AgentContext>>, files: AppFiles, detail: boolean | undefined) {
+async function readAgentTarget({ project, config }: Located, fields: ReturnType<typeof pick<AgentContext>>, files: AppFiles, detail: boolean | undefined, schemaVersion?: number) {
   const dispatcher = isDispatcherIdentityAgentId(config.id);
+  const registration = schemaVersion === 1 ? agentRegistry.get(config.id) : undefined;
+  const recordedRuntime = registration?.runtime;
   const [view, defaults, defaultMcps, projectOrchestrator] = await Promise.all([
     buildAgentSettings(project, config, agentRegistry.get(config.id) ? 'running' : undefined, { dispatcher }),
     readProjectAgentDefaults(project.path),
     readDefaultMcps(project.path),
     readProjectOrchestrator(project.path),
   ]);
+  const semanticsFor = (requestedKey: string, value: SettingValue): SettingsReadSemantics => {
+    const key = KEY_ALIASES[requestedKey] ?? requestedKey;
+    const provider_facts = 'not-reported' as const;
+    if (key === 'agent.cli.provider' || key === 'agent.cli.model') return {
+      kind: 'configured-choice', provider_facts,
+      ...(key === 'agent.cli.model' && value.effective === 'default' && { resolution: 'provider-default-unresolved' as const }),
+    };
+    if (key === 'agent.cli.runtime') {
+      // Registration is a local record, not evidence that a provider is running.
+      // Capture before the setup awaits and refuse a stronger label if it changes.
+      if (agentRegistry.get(config.id) !== registration || registration?.runtime !== recordedRuntime) return { kind: 'uncertain', provider_facts };
+      if (!registration) return { kind: 'next-start-resolution', provider_facts };
+      const expected = recordedRuntime === 'chat' ? 'chat' : recordedRuntime === 'pty' ? 'terminal' : undefined;
+      return { kind: expected === undefined ? 'unavailable' : expected === value.effective ? 'recorded-registration' : 'uncertain', provider_facts };
+    }
+    return { kind: 'unclassified', provider_facts };
+  };
   return {
     target: 'agent' as const, id: config.id,
     ...(detail && { name: config.name, project_id: project.id }),
-    ...readFields(fields, { files, path: project.path, config, view, defaults, defaultMcps, projectOrchestrator }, detail),
+    ...readFields(fields, { files, path: project.path, config, view, defaults, defaultMcps, projectOrchestrator }, detail, schemaVersion, semanticsFor),
   };
 }
 
-async function readProjectTarget(project: Project, fields: ReturnType<typeof pick<ProjectContext>>, files: AppFiles, detail: boolean | undefined) {
+async function readProjectTarget(project: Project, fields: ReturnType<typeof pick<ProjectContext>>, files: AppFiles, detail: boolean | undefined, schemaVersion?: number) {
   const [defaults, defaultMcps, projectOrchestrator] = await Promise.all([
     readProjectAgentDefaults(project.path),
     readDefaultMcps(project.path),
     readProjectOrchestrator(project.path),
   ]);
-  return { target: 'project' as const, id: project.id, ...readFields(fields, { files, project, defaults, defaultMcps, projectOrchestrator }, detail) };
+  return { target: 'project' as const, id: project.id, ...readFields(fields, { files, project, defaults, defaultMcps, projectOrchestrator }, detail, schemaVersion) };
 }
 
 /** Whether `ref` names this project, by id, name or path. Never looks at any other project. */
@@ -587,6 +612,7 @@ export async function readSettings(actor: SettingsActor, request: ReadSettingsRe
     if (allProjects) throw new SettingsReadError('out_of_scope', OWN_PROJECT_ONLY);
   }
 
+  if (request.schemaVersion !== undefined && request.schemaVersion !== 1) throw new SettingsReadError('invalid', 'Unsupported Settings read schema_version. Supported: 1.');
   if (select.length === 0 || select.length > MAX_SELECT) throw new SettingsReadError('invalid', `select takes 1 to ${MAX_SELECT} sections or keys. list_settings shows them.`);
   if (agentIds && agentIds.length > MAX_AGENT_IDS) throw new SettingsReadError('invalid', `agent_ids takes at most ${MAX_AGENT_IDS} ids.`);
   const { offset, size } = pageOf(request.limit, request.cursor);
@@ -625,25 +651,25 @@ export async function readSettings(actor: SettingsActor, request: ReadSettingsRe
 
   // Every target as a promise-free thunk, so only the page asked for is read.
   const targets: Array<() => Promise<unknown>> = [];
-  if (appFields.length > 0) targets.push(async () => ({ target: 'app', ...readFields(appFields, { files }, detail) }));
+  if (appFields.length > 0) targets.push(async () => ({ target: 'app', ...readFields(appFields, { files }, detail, request.schemaVersion) }));
   if (projectFields.length > 0) {
-    for (const project of allProjects ? projects : [named!]) targets.push(() => readProjectTarget(project, projectFields, files, detail));
+    for (const project of allProjects ? projects : [named!]) targets.push(() => readProjectTarget(project, projectFields, files, detail, request.schemaVersion));
   }
   if (agentFields.length > 0) {
     if (actor.scope === 'own') {
       const config = (await agentConfig.peekDurableConfigs(actor.projectPath)).find((a) => a.id === actor.agentId);
       if (!config || isDisposedAgent(config)) throw new SettingsReadError('not_found', 'Only durable agents have saved settings.');
       const project = (await findOwnProject(projects, actor.projectPath)) ?? { id: '', path: actor.projectPath };
-      targets.push(() => readAgentTarget({ project, config }, agentFields, files, detail));
+      targets.push(() => readAgentTarget({ project, config }, agentFields, files, detail, request.schemaVersion));
     } else if (allAgents) {
       for (const config of await agentConfig.peekDurableConfigs(named!.path)) {
-        if (!isDisposedAgent(config)) targets.push(() => readAgentTarget({ project: named!, config }, agentFields, files, detail));
+        if (!isDisposedAgent(config)) targets.push(() => readAgentTarget({ project: named!, config }, agentFields, files, detail, request.schemaVersion));
       }
     } else {
       for (const id of new Set(agentIds ?? [actor.agentId])) {
         targets.push(async () => {
           const located = await locateAgent(id, projects, named);
-          return located ? readAgentTarget(located, agentFields, files, detail) : { target: 'agent', id, error: 'not_found' };
+          return located ? readAgentTarget(located, agentFields, files, detail, request.schemaVersion) : { target: 'agent', id, error: 'not_found' };
         });
       }
     }
@@ -651,7 +677,9 @@ export async function readSettings(actor: SettingsActor, request: ReadSettingsRe
 
   // One at a time, stopping at the cap: what doesn't fit isn't read, and the cursor comes back to it.
   const rows: unknown[] = [];
-  let chars = 0;
+  // Versioned envelopes count their wrapper too; ordinary page accounting is unchanged.
+  const reserve = request.schemaVersion === 1 ? 128 : 0;
+  let chars = reserve;
   let next = offset;
   for (const read of targets.slice(offset, offset + size)) {
     let row: Record<string, unknown>;
@@ -665,12 +693,14 @@ export async function readSettings(actor: SettingsActor, request: ReadSettingsRe
     let length = JSON.stringify(row).length;
     if (chars + length > MAX_PAGE_CHARS) {
       if (rows.length > 0) break;
-      row = truncateRow(row);
+      row = truncateRow(row, MAX_PAGE_CHARS - reserve);
       length = JSON.stringify(row).length;
     }
     rows.push(row);
     chars += length;
     next++;
   }
-  return { targets: rows, total: targets.length, ...(next < targets.length && { next_cursor: String(next) }) };
+  const result = { ...(request.schemaVersion === 1 && { schema_version: 1 as const }), targets: rows, total: targets.length, ...(next < targets.length && { next_cursor: String(next) }) };
+  if (request.schemaVersion === 1 && !isSettingsReadV1(result, detail === true)) throw new SettingsReadError('invalid', 'Settings read exceeds its version-1 contract.');
+  return result;
 }

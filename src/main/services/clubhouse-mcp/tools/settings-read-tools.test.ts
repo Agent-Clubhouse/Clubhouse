@@ -182,3 +182,32 @@ describe('versioned discovery through list_settings (#4142)', () => {
     expect(mocks.listSettings).not.toHaveBeenCalled();
   });
 });
+
+describe('versioned read semantics and single-block host responses (#4142 slice 2)', () => {
+  it('opts into local reads without changing ordinary request options', async () => {
+    await callTool('a1', 'read_settings', { select: ['agent.cli'], schema_version: 1 });
+    expect(mocks.readSettings).toHaveBeenCalledWith(expect.objectContaining({ scope: 'own' }), expect.objectContaining({ schemaVersion: 1 }));
+    mocks.readSettings.mockClear();
+    expect((await callTool('a1', 'read_settings', { select: ['agent.cli'], schema_version: 2 })).isError).toBe(true);
+    expect(mocks.readSettings).not.toHaveBeenCalled();
+  });
+  it.each(['list_settings', 'read_settings'] as const)('requires exactly one validated text block for %s, preserving host refusal without fallback', async tool => {
+    const target = `target@${Array(16).fill('ab').join(':')}`;
+    bindingManager.bind('a1', { targetId: target, targetKind: 'agent', label: 'Remote' });
+    const discovery = { schema_version: 1, coverage: 'generic-read-catalog', sections: [], aliases: {}, operations: { read: { tool: 'read_settings', select: 'listed-sections-or-keys' }, preview: 'not-provided-by-generic-settings', write: 'not-provided-by-generic-settings', specialized: 'not-classified' } };
+    const read = { schema_version: 1, targets: [], total: 0 };
+    const args = tool === 'list_settings' ? { agent: target, schema_version: 1 } : { agent_ids: [target], select: ['agent.cli'], schema_version: 1 };
+    const content = [{ type: 'text' as const, text: JSON.stringify(tool === 'list_settings' ? discovery : read) }];
+    const valid = { content };
+    mocks.forward.mockResolvedValueOnce(valid);
+    expect(await callTool('a1', tool, args)).toEqual(valid);
+    for (const malformed of [[], [...content, { type: 'text', text: 'UNVALIDATED' }], [{ type: 'text', text: 'not json' }], [{ type: 'text', text: '{"targets":[],"total":0}' }]]) {
+      mocks.forward.mockResolvedValueOnce({ content: malformed });
+      expect((await callTool('a1', tool, args)).isError).toBe(true);
+    }
+    const refusal = { isError: true, content: [{ type: 'text' as const, text: 'Host read revoked' }] };
+    mocks.forward.mockResolvedValueOnce(refusal as never);
+    expect(await callTool('a1', tool, args)).toEqual(refusal);
+    expect(mocks.readSettings).not.toHaveBeenCalled(); expect(mocks.listSettings).not.toHaveBeenCalled();
+  });
+});

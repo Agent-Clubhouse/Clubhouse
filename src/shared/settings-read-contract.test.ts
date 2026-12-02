@@ -1,0 +1,32 @@
+import { describe, expect, it } from 'vitest';
+import { isSettingsReadSemantics, isSettingsReadV1, type SettingsReadV1 } from './settings-read-contract';
+
+const response = (): SettingsReadV1 => ({ schema_version: 1, total: 1, targets: [{ target: 'agent', id: 'a', settings: {
+  'agent.cli.model': { effective: 'default', source: 'default', semantics: { kind: 'configured-choice', provider_facts: 'not-reported', resolution: 'provider-default-unresolved' } },
+} }] });
+
+describe('versioned Settings read contract', () => {
+  it('accepts truthful annotations, including unavailable/unclassified facts, and target errors', () => {
+    expect(isSettingsReadV1(response())).toBe(true);
+    for (const kind of ['configured-choice', 'recorded-registration', 'next-start-resolution', 'uncertain', 'unavailable', 'inapplicable', 'unclassified']) expect(isSettingsReadSemantics({ kind, provider_facts: 'not-reported' })).toBe(true);
+    expect(isSettingsReadV1({ schema_version: 1, total: 1, targets: [{ error: 'unreadable' }] })).toBe(true);
+  });
+  it('refuses unknown/legacy/malformed payloads and claims of provider enforcement', () => {
+    expect(isSettingsReadV1({ targets: [], total: 0 })).toBe(false);
+    expect(isSettingsReadV1({ ...response(), schema_version: 2 })).toBe(false);
+    expect(isSettingsReadV1({ ...response(), extra: 'unreviewed' })).toBe(false);
+    expect(isSettingsReadV1({ ...response(), targets: Array(26).fill(response().targets[0]) })).toBe(false);
+    expect(isSettingsReadSemantics({ kind: 'recorded-registration', provider_facts: 'enforced' })).toBe(false);
+    expect(isSettingsReadSemantics({ kind: 'uncertain', provider_facts: 'not-reported', resolution: 'provider-default-unresolved' })).toBe(false);
+    expect(isSettingsReadV1({ schema_version: 1, total: 1, targets: [{ target: 'agent', settings: { 'agent.cli.model': { effective: 'x', source: 'agent' } } }] })).toBe(false);
+  });
+  it('enforces detail-only stored values and identity detail', () => {
+    const value = response();
+    value.targets[0].settings!['agent.cli.model'].stored = 'saved';
+    expect(isSettingsReadV1(value, false)).toBe(false);
+    expect(isSettingsReadV1(value, true)).toBe(true);
+    delete value.targets[0].settings!['agent.cli.model'].stored;
+    value.targets[0].name = 'detail';
+    expect(isSettingsReadV1(value, false)).toBe(false);
+  });
+});
