@@ -156,3 +156,15 @@ nativeIt('refuses more targets than the two-output capacity permits before readi
   const many = Array.from({ length: DELETE_PATCH_PREPARATION_LIMITS.targets + 1 }, (_, i) => ({ projectId: 'registered-project', agentId: `agent-${i}` }));
   await expect(preparation.prepare(many, intent())).rejects.toThrow('patch_plan_invalid'); expect(publish).not.toHaveBeenCalled();
 });
+
+nativeIt('first-effect preparation promotion has a fixed independent bound and never renews it', async () => {
+  vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+  try {
+    const batch = await prepare('phase-bound'); const retained = await batch.retain(review);
+    elapsed = 299_000; await vi.advanceTimersByTimeAsync(299_000); batch.beginExecution();
+    elapsed = 301_000; await vi.advanceTimersByTimeAsync(2_000); retained.assertBeforeFirstEffectSync(); batch.beginExecution();
+    elapsed = 599_000; await vi.advanceTimersByTimeAsync(298_000);
+    expect(() => retained.assertBeforeFirstEffectSync()).toThrow('patch_preparation_expired');
+    for (const output of retained.artifacts) expect((await store.status(owner, output.artifact.id, current)).state).toBe('available');
+  } finally { vi.useRealTimers(); }
+});

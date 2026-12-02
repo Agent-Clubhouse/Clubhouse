@@ -7,7 +7,7 @@ import { resolveRealPath } from './path-sandbox';
 import { generateDeletePatch } from './delete-patch-generator';
 import { DELETE_PATCH_LIMITS, type DeletePatchArtifacts, type PatchArtifactOwner, type PatchArtifactReference } from './delete-patch-artifacts';
 
-export const DELETE_PATCH_PREPARATION_LIMITS = { targets: 8, bytes: 64 * 1024 ** 2, lifetimeMs: 5 * 60 * 1000, usedIntents: 64 } as const;
+export const DELETE_PATCH_PREPARATION_LIMITS = { targets: 8, bytes: 64 * 1024 ** 2, lifetimeMs: 5 * 60 * 1000, transactionMs: 5 * 60 * 1000, usedIntents: 64 } as const;
 export interface PatchTargetRef { projectId: string; agentId: string }
 /** Resolver must derive this from actual host registration, never a renderer's asserted root/current function. */
 export interface RegisteredPatchTarget {
@@ -58,7 +58,9 @@ export class DeletePatchPreparation {
     if (this.used.size >= DELETE_PATCH_PREPARATION_LIMITS.usedIntents) throw new PatchPreparationError('patch_preparation_intent_capacity');
     this.used.add(intentKey);
     const token = Symbol('patch-preparation'); this.active = token;
-    const started = this.ports.monotonicNow?.() ?? performance.now();
+    const now = () => this.ports.monotonicNow?.() ?? performance.now();
+    const started = now();
+    let deadline = started + DELETE_PATCH_PREPARATION_LIMITS.lifetimeMs, executionAdmitted = false;
     const rows: PreparedRow[] = [], retained: RetainedTargetPatch[] = [];
     let bytes = 0, released = false, retentionStarted = false;
     const dispose = () => {
@@ -69,11 +71,11 @@ export class DeletePatchPreparation {
     };
     const check = () => {
       const elapsed = (this.ports.monotonicNow?.() ?? performance.now()) - started;
-      if (released || this.active !== token || elapsed < 0 || elapsed >= DELETE_PATCH_PREPARATION_LIMITS.lifetimeMs) throw new PatchPreparationError('patch_preparation_expired');
+      if (released || this.active !== token || elapsed < 0 || started + elapsed >= deadline) throw new PatchPreparationError('patch_preparation_expired');
       intent.current();
       for (const row of rows) row.registered.current();
     };
-    const timer = setTimeout(dispose, DELETE_PATCH_PREPARATION_LIMITS.lifetimeMs); timer.unref();
+    let timer = setTimeout(dispose, DELETE_PATCH_PREPARATION_LIMITS.lifetimeMs); timer.unref();
     const sourceCheckSync = () => {
       check();
       for (const row of rows) {
@@ -139,6 +141,12 @@ export class DeletePatchPreparation {
         plain: { bytes: row.generated.plainPatch.bytes.length, sha256: row.generated.plainPatch.sha256, scope: row.generated.plainPatch.scope } }));
       return {
         summary, dispose,
+        /** One fixed execution budget replaces the preparation budget only at the first effect. */
+        beginExecution() {
+          check(); if (executionAdmitted) return; executionAdmitted = true;
+          deadline = now() + DELETE_PATCH_PREPARATION_LIMITS.transactionMs;
+          clearTimeout(timer); timer = setTimeout(dispose, DELETE_PATCH_PREPARATION_LIMITS.transactionMs); timer.unref();
+        },
         /** Storage preparation only. The caller still needs the real host human review/answer and effect gates. */
         retain: async (reviewedDigest: string) => {
           if (retentionStarted) throw new PatchPreparationError('patch_retention_status_only', [...retained]);
