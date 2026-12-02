@@ -732,6 +732,7 @@ vi.mock('./agent-creation', async (importOriginal) => ({
     },
 }));
 vi.mock('./agent-settings-service', () => ({
+  getMcpShadowWarning: async () => undefined,
     readProjectAgentDefaults: async (_path: string, options?: {
         strict?: boolean;
     }) => { if (options?.strict && W.providerV2SettingsUnreadable)
