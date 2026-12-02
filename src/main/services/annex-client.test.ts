@@ -6000,6 +6000,34 @@ describe('annex-client', () => {
       });
     });
 
+    describe('private managed library read', () => {
+      const document = () => { const controller = new AbortController(); return { controller, scope: { nonce: '1'.repeat(32), signal: controller.signal, current() { if (controller.signal.aborted) throw new Error('retired_window'); } } }; };
+      it('sends only a bounded metadata GET query, retaining explicit missing state', async () => {
+        const body = { version: 1, state: 'unavailable', reason: 'missing' };
+        answers.push({ status: 200, body });
+        expect(await annexClient.requestManagedLibrary(FP, { kind: 'template', offset: 25, selection: 'a'.repeat(64) }, document().scope)).toEqual(body);
+        expect(requests).toHaveLength(1); expect(requests[0].method).toBe('GET');
+        expect(new URL(requests[0].url).searchParams.get('selection')).toBe('a'.repeat(64));
+      });
+      it.each([{ status: 404, body: {} }, { status: 200, body: { rows: [], private: 'PRIVATE' } }])('refuses older and malformed hosts without echoing raw text', async answer => {
+        answers.push(answer); const error = await annexClient.requestManagedLibrary(FP, { kind: 'skill' }, document().scope).catch(e => e);
+        expect(error).toBeInstanceOf(Error); expect(String(error)).not.toContain('PRIVATE');
+      });
+      it.each(['category', 'selection'])('rejects a valid page copied from another %s', async kind => {
+        answers.push({ status: 200, body: { version: 1, state: 'recorded', kind: kind === 'category' ? 'skill' : 'block', offset: 0, selection: 'b'.repeat(64), total: 0, next: null, rows: [], payloadsVerified: false } });
+        await expect(annexClient.requestManagedLibrary(FP, { kind: 'block', selection: 'a'.repeat(64) }, document().scope)).rejects.toThrow('managed_library_invalid_response');
+      });
+      it('rejects payload/path queries before transport', async () => {
+        await expect(annexClient.requestManagedLibrary(FP, { kind: 'block', path: '/PRIVATE' } as never, document().scope)).rejects.toThrow('managed_library_invalid'); expect(requests).toHaveLength(0);
+      });
+      it.each(['window', 'disconnect'])('rejects a late answer after original %s retirement', async kind => {
+        const doc = document(); let finish!: () => void;
+        answers.push({ status: 200, body: { version: 1, state: 'unavailable', reason: 'changed' }, hold: callback => { finish = callback; } });
+        const pending = annexClient.requestManagedLibrary(FP, { kind: 'block' }, doc.scope), rejected = expect(pending).rejects.toThrow();
+        await vi.waitFor(() => expect(finish).toBeTypeOf('function')); if (kind === 'window') doc.controller.abort(); else annexClient.disconnect(FP); finish(); await rejected;
+      });
+    });
+
     describe('document-bound instruction transport', () => {
       const target = { projectId: 'project', agentId: 'agent' };
       const view = { version: 1, target, revision: 'a'.repeat(64), content: 'Full existing host instructions', provider: 'codex-cli', relative: 'AGENTS.md', scope: 'agent-worktree', editable: true };

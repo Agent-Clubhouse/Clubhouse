@@ -95,6 +95,7 @@ vi.mock('../services/annex-client', () => ({
   requestHostAvailability: vi.fn(async () => ({})),
   patchHostAvailability: vi.fn(async () => ({})),
   requestNotificationSettings: vi.fn(),
+  requestManagedLibrary: vi.fn(),
   requestAgentInstructions: vi.fn(async () => ({})), reviewAgentInstructions: vi.fn(async () => ({})),
   submitAgentInstructions: vi.fn(async () => ({})), requestAgentInstructionsOutcome: vi.fn(async () => ({})),
 }));
@@ -868,6 +869,20 @@ describe('annex-client-handlers', () => {
       const rejected = expect(pending).rejects.toThrow('human_window_required');
       await vi.waitFor(() => expect(release).toBeTypeOf('function'));
       sender.emit(eventName, {}, 'https://host/', false, true); release(); await rejected;
+    } finally { sender.emit('destroyed'); vi.mocked(BrowserWindow.fromWebContents).mockImplementation(previous!); }
+  });
+
+  it.each(['did-start-navigation', 'destroyed'])('managed library read rejects late publication after %s', async eventName => {
+    const previous = vi.mocked(BrowserWindow.fromWebContents).getMockImplementation();
+    const sender = Object.assign(new EventEmitter(), { mainFrame: {}, isDestroyed: () => false });
+    vi.mocked(BrowserWindow.fromWebContents).mockReturnValue({ isDestroyed: () => false } as never);
+    const handler = handlers.get(IPC.ANNEX_CLIENT.GET_MANAGED_LIBRARY)!; let release!: () => void;
+    vi.mocked(annexClient.requestManagedLibrary).mockImplementationOnce(async () => { await new Promise<void>(resolve => { release = resolve; }); return { version: 1, state: 'unavailable', reason: 'missing' }; });
+    try {
+      await expect(handler({ sender, senderFrame: {} }, 'host', { kind: 'block' })).rejects.toThrow('human_window_required');
+      await expect(handler({ sender, senderFrame: sender.mainFrame }, 'host', { kind: 'block', payload: true })).rejects.toThrow('managed_library_invalid');
+      const pending = handler({ sender, senderFrame: sender.mainFrame }, 'host', { kind: 'block' }), rejected = expect(pending).rejects.toThrow('human_window_required');
+      await vi.waitFor(() => expect(release).toBeTypeOf('function')); sender.emit(eventName, {}, 'https://host/', false, true); release(); await rejected;
     } finally { sender.emit('destroyed'); vi.mocked(BrowserWindow.fromWebContents).mockImplementation(previous!); }
   });
 

@@ -26,6 +26,13 @@ describe('selected computer app settings', () => {
     expect(window.clubhouse.annexClient.patchAppSettings).not.toHaveBeenCalled();
   });
 
+  it('reads managed metadata only after selecting its host and never writes', async () => {
+    window.clubhouse.annexClient.getManagedLibrary = vi.fn(async () => ({ version: 1, state: 'unavailable', reason: 'missing' }));
+    render(<RemoteAppSettingsPanel />); expect(window.clubhouse.annexClient.getManagedLibrary).not.toHaveBeenCalled();
+    choose('host-b'); await waitFor(() => expect(window.clubhouse.annexClient.getManagedLibrary).toHaveBeenCalledExactlyOnceWith('host-b', { kind: 'block' }));
+    expect(window.clubhouse.annexClient.patchAppSettings).not.toHaveBeenCalled();
+  });
+
   it('reports an acknowledged commit separately, reads back, and never repeats the write', async () => {
     vi.mocked(window.clubhouse.annexClient.patchAppSettings).mockRejectedValue(new Error('app_settings_committed_connection_changed'));
     render(<RemoteAppSettingsPanel />); choose('host-a');
@@ -109,7 +116,7 @@ describe('selected computer app settings', () => {
     vi.mocked(window.clubhouse.annexClient.patchAppSettings).mockImplementationOnce(() => new Promise((resolve) => { finish = resolve; }));
     const view = render(<RemoteAppSettingsPanel />); choose('host-a');
     fireEvent.click(await screen.findByRole('switch'));
-    expect(screen.getByRole('combobox')).toBeDisabled();
+    expect(screen.getByRole('combobox', { name: 'Computer for app settings' })).toBeDisabled();
     fake.satellites[0].connectionGeneration = 2;
     vi.mocked(window.clubhouse.annexClient.getAppSettings).mockResolvedValue(settings('b', true));
     view.rerender(<RemoteAppSettingsPanel />);

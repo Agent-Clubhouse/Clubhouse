@@ -490,6 +490,7 @@ export const REMOTE_PARITY_INVENTORY: Readonly<Record<string, ParityEntry>> = {
   // ANNEX_CLIENT
   "annex-client:update-recovery": {"kind":"remote","equivalent":{"route":{"method":"GET","path":"/api/v1/annex/update-recovery"}},"reason":"Host update recovery route (#4056)."},
   "annex-client:marketplace": {"kind":"remote","equivalent":{"route":{"method":"POST","path":"/api/v1/marketplace/operations"}},"reason":"Controller IPC forwards to the selected paired host route; host validation and human review still apply."},
+  "annex-client:get-managed-library": {"kind":"remote","equivalent":{"route":{"method":"GET","path":"/api/v1/app/managed-library?kind=block"}},"reason":"Private paged metadata-only readout. No definition payloads, consumers, usage counts or mutations; full managed:list/get contracts remain separate debt."},
   "annex-client:get-app-settings": {"kind":"remote","equivalent":{"route":{"method":"GET","path":"/api/v1/app/settings"}},"reason":"Controller IPC forwards to the selected paired host route; host validation and human review still apply."},
   "annex-client:patch-app-settings": {"kind":"remote","equivalent":{"route":{"method":"PATCH","path":"/api/v1/app/settings"}},"reason":"Controller IPC forwards to the selected paired host route; host validation and human review still apply."},
   "annex-client:get-satellites": {"kind":"host-only","reason":"Reads this controller\u2019s local satellite connection state."},
