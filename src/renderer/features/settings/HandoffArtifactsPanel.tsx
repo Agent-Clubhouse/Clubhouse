@@ -4,15 +4,17 @@ import { ARTIFACT_ARCHIVE_DISCLOSURE, ARTIFACT_PATH_ONLY_DISCLOSURE, type Artifa
 import { SettingsSection, settingsError, settingsInput } from './SettingsLayout';
 import { Button } from '../../components/Button';
 
-function failure(result: Extract<ArtifactHumanResult<unknown>, { ok: false }>): string {
+function failure(result: Extract<ArtifactHumanResult<unknown>, { ok: false }>, direction: 'send' | 'receive' = 'send'): string {
   const { code, findingClasses, indeterminate, cleanupFailed } = result.error;
-  if (code === 'secret_blocked') return `Finding: ${findingClasses.join(', ') || 'secret policy'}. This file cannot be sent as an artifact.`;
-  const message = indeterminate || code === 'outcome_unknown' ? 'The outcome is unknown. Check status; do not send or save again.'
+  const unknown = 'The outcome is unknown. Check status; do not send or save again.';
+  const message = code === 'secret_blocked' ? `Finding: ${findingClasses.join(', ') || 'secret policy'}. ${direction === 'receive' ? 'This file cannot be saved from this artifact offer.' : 'This file cannot be sent as an artifact.'}`
+    : indeterminate || code === 'outcome_unknown' ? unknown
     : code === 'bounds_exceeded' ? 'Choose one regular file no larger than 256 MiB.'
       : code === 'cancelled' ? 'The action was cancelled.'
         : code === 'transport_retired' ? 'The original connection changed. Reopen this page before another action.'
           : 'The file action could not finish. Refresh to check its status before another action.';
-  return message + (cleanupFailed ? ' Private temporary-file cleanup could not be confirmed.' : '');
+  return message + (code === 'secret_blocked' && indeterminate ? ` ${unknown}` : '')
+    + (cleanupFailed ? ' Private temporary-file cleanup could not be confirmed.' : '');
 }
 function Inspection({ manifest, incoming = false }: { manifest: HandoffArtifactManifest; incoming?: boolean }) {
   return <div className="text-xs text-ctp-subtext0 space-y-1">
@@ -86,7 +88,7 @@ export function HandoffArtifactsPanel({ devices, enabled }: { devices: AnnexDevi
     const generation = lifetime.current; setSaving(id); setMessage('');
     try {
       const result = await window.clubhouse.project.saveHandoffArtifact({ action: 'save', id });
-      if (current(generation)) { if (result.ok === false) setMessage(failure(result)); else if (result.value.kind === 'saved') setMessage(result.value.cleanupFailed ? 'The file was saved; private temporary-file cleanup could not be confirmed.' : 'The verified file was saved.'); await refresh(); }
+      if (current(generation)) { if (result.ok === false) setMessage(failure(result, 'receive')); else if (result.value.kind === 'saved') setMessage(result.value.cleanupFailed ? 'The file was saved; private temporary-file cleanup could not be confirmed.' : 'The verified file was saved.'); await refresh(); }
     } catch { if (current(generation)) setMessage('The save outcome is unknown. Check status; do not save again.'); }
     finally { if (current(generation)) setSaving(undefined); }
   };
@@ -94,7 +96,7 @@ export function HandoffArtifactsPanel({ devices, enabled }: { devices: AnnexDevi
     const generation = lifetime.current;
     try {
       const result = activeSave ? await window.clubhouse.project.saveHandoffArtifact({ action: 'cancel', id }) : await window.clubhouse.project.pickHandoffArtifact({ action: 'cancel', id });
-      if (current(generation)) { if (result.ok === false) setMessage(failure(result)); else setMessage('Cancellation requested. A completed save cannot be undone.'); await refresh(); }
+      if (current(generation)) { if (result.ok === false) setMessage(failure(result, activeSave ? 'receive' : 'send')); else setMessage('Cancellation requested. A completed save cannot be undone.'); await refresh(); }
     } catch { if (current(generation)) setMessage('Cancellation could not be confirmed. Check status.'); }
   };
   return <SettingsSection title="File offers" actions={<Button kind="quiet" onClick={() => { void refresh(); }} disabled={!available}>Refresh file offers</Button>}>

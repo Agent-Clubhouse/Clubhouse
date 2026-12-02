@@ -72,3 +72,35 @@ it('shows bounded refusal classes without a matched value and keeps phone/sessio
   fireEvent.click(screen.getByText('Choose a file to offer')); await screen.findByText('Finding: content.private_key. This file cannot be sent as an artifact.');
   expect(pick).toHaveBeenCalledTimes(1); expect(save).not.toHaveBeenCalled();
 });
+it.each([false, true])('preserves the cleanup-failure flag in a source secret refusal (cleanupFailed=%s)', async cleanupFailed => {
+  pick.mockResolvedValueOnce({ ok: false, error: { code: 'secret_blocked', findingClasses: ['content.private_key'], indeterminate: false, cleanupFailed,
+    matchedValue: 'INERT_MATCHED_VALUE_MUST_NOT_APPEAR', path: '/inert/private/source' } });
+  mount(); fireEvent.click(screen.getByText('Choose a file to offer'));
+  const message = await screen.findByRole('status'); await waitFor(() => expect(message).toHaveTextContent('This file cannot be sent as an artifact.'));
+  expect(message).toHaveTextContent('Finding: content.private_key.');
+  expect(message.textContent.includes('Private temporary-file cleanup could not be confirmed.')).toBe(cleanupFailed);
+  expect(message).not.toHaveTextContent('cannot be saved'); expect(message).not.toHaveTextContent('INERT_MATCHED_VALUE'); expect(message).not.toHaveTextContent('/inert/private');
+  expect(pick).toHaveBeenCalledExactlyOnceWith({ action: 'pick' }); expect(save).not.toHaveBeenCalled();
+});
+it.each([false, true])('uses receive-appropriate secret refusal wording without losing cleanup state (cleanupFailed=%s)', async cleanupFailed => {
+  rows = [{ direction: 'received', offer: offer() }];
+  save.mockResolvedValueOnce({ ok: false, error: { code: 'secret_blocked', findingClasses: ['path.env'], indeterminate: false, cleanupFailed,
+    matchedValue: 'INERT_MATCHED_VALUE_MUST_NOT_APPEAR', path: '/inert/private/received' } });
+  mount(); fireEvent.click(await screen.findByText('Choose folder and save'));
+  const message = await screen.findByRole('status'); await waitFor(() => expect(message).toHaveTextContent('This file cannot be saved from this artifact offer.'));
+  expect(message).toHaveTextContent('Finding: path.env.');
+  expect(message.textContent.includes('Private temporary-file cleanup could not be confirmed.')).toBe(cleanupFailed);
+  expect(message).not.toHaveTextContent('cannot be sent'); expect(message).not.toHaveTextContent('INERT_MATCHED_VALUE'); expect(message).not.toHaveTextContent('/inert/private');
+  expect(save).toHaveBeenCalledExactlyOnceWith({ action: 'save', id: offer().id }); expect(pick).not.toHaveBeenCalled();
+});
+it('preserves simultaneous secret, uncertainty and cleanup flags on receive without retrying', async () => {
+  rows = [{ direction: 'received', offer: offer('unknown') }];
+  // The action starts from an offered row; the next read supplies the indeterminate receipt.
+  list.mockResolvedValueOnce({ ok: true, value: [{ direction: 'received', offer: offer() }] });
+  save.mockResolvedValueOnce({ ok: false, error: { code: 'secret_blocked', findingClasses: ['content.private_key'], indeterminate: true, cleanupFailed: true } });
+  mount(); fireEvent.click(await screen.findByText('Choose folder and save'));
+  const message = await screen.findByRole('status'); await waitFor(() => expect(message).toHaveTextContent('This file cannot be saved from this artifact offer.'));
+  expect(message).toHaveTextContent('The outcome is unknown. Check status; do not send or save again.');
+  expect(message).toHaveTextContent('Private temporary-file cleanup could not be confirmed.');
+  await waitFor(() => expect(screen.queryByText('Choose folder and save')).not.toBeInTheDocument()); expect(save).toHaveBeenCalledOnce();
+});
