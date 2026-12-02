@@ -743,7 +743,7 @@ export const REMOTE_PARITY_INVENTORY: Readonly<Record<string, ParityEntry>> = {
   "feedback:get-status": legacy,
   "feedback:connect": legacy,
   "feedback:disconnect": legacy,
-  "feedback:capture": {"kind":"host-only","reason":"Captures the requesting native Clubhouse window and constructs its local screenshot review draft."},
+  "feedback:capture": {"kind":"host-only","reason":"Captures the requesting native Clubhouse window plus visible main and popout windows through captureSources, then constructs the local screenshot review draft."},
   "feedback:send": legacy,
   "feedback:cancel": {"kind":"host-only","reason":"Cancels the local screenshot review draft by ID; no report is sent."},
   "feedback:release-held": legacy,
