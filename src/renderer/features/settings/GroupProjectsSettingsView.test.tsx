@@ -408,12 +408,12 @@ describe('GroupProjectsSettingsView', () => {
       await screen.findByRole('button', { name: 'Launch' });
       select('Launch');
       expect(screen.getByRole('list', { name: 'Refused changes' })).toHaveTextContent('A post by builder@Studio: This group project was deleted.');
-      // Only the host can change the scope or delete: this computer holds a copy, and says so.
+      // Scope changes stay host-only here; deletion now opens a private reviewed host operation.
       select('Launch');
       expect(screen.queryByRole('region', { name: 'Scope' })).not.toBeInTheDocument();
       expect(screen.getByRole('button', { name: 'Change scope' })).toBeDisabled();
-      expect(screen.getByRole('button', { name: 'Delete group project' })).toBeDisabled();
-      expect(screen.getAllByText(/Only Desk can/).length).toBe(2);
+      expect(screen.getByRole('button', { name: 'Delete group project' })).toBeEnabled();
+      expect(screen.getAllByText(/Only Desk can/).length).toBe(1);
       fireEvent.click(screen.getByRole('button', { name: 'Clear this list' }));
       await waitFor(() => expect(dismiss).toHaveBeenCalledWith('gp-copy'));
       await waitFor(() => expect(screen.queryByRole('list', { name: 'Refused changes' })).not.toBeInTheDocument());

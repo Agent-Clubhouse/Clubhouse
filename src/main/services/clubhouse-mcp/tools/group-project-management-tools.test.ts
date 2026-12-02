@@ -352,6 +352,7 @@ it('keeps every Group Project UI IPC capability mapped or explicitly excluded, a
     REMOTE_BOARD_RETENTION: 'Only a human in a main window may trim or clear a board on another computer, after confirming its exact preview (#3999).',
     REMOTE_SCOPE_APPLY: 'Only a human in a main window may apply a reviewed scope change on another computer (#3999). No MCP grant.',
     REMOTE_SCOPE_PREVIEW: 'Only a human in a main window may preview a scope change on the computer that holds the group project; read-only (#3999).',
+    REMOTE_DELETE: 'Only a human in a main window may review and confirm permanent deletion on the paired host (#3999). No MCP tool or grant; outcomes are GET-only.',
   };
   const preload = fs.readFileSync(path.join(process.cwd(), 'src/preload/groupProject.ts'), 'utf8');
   const uiCalls = [...preload.matchAll(/ipcRenderer\.invoke\(IPC\.GROUP_PROJECT\.([A-Z_]+)/g)].map((match) => match[1]);
