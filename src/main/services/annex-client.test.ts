@@ -6019,6 +6019,8 @@ describe('annex-client', () => {
         const before = requests.length, w = win(); w.retire();
         await expect(annexClient.requestGroupScopePreview(FP, target, scope, w.scope)).rejects.toThrow();
         await expect(annexClient.requestGroupScopePreview(FP, target, { level: 'app', reach: 'local', projectId: 'x' } as never, win().scope)).rejects.toThrow('group_scope_invalid');
+        // 400 multi-byte characters pass the field check but encode past the host's 512-character query cap.
+        await expect(annexClient.requestGroupScopePreview(FP, target, { level: 'project', reach: 'local', projectId: 'é'.repeat(400) }, win().scope)).rejects.toThrow('group_scope_invalid');
         expect(requests).toHaveLength(before);
       });
     });

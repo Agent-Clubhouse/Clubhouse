@@ -217,7 +217,7 @@ describe('group-project-handlers', () => {
     const scope = { level: 'app', reach: 'network' };
     it('serves only a human main frame and forwards exactly the target and scope, changing nothing locally', async () => {
       const sender = humanWindow(), handler = getHandler(IPC.GROUP_PROJECT.REMOTE_SCOPE_PREVIEW);
-      await expect(handler({ sender, senderFrame: {} }, 'aa:bb', 'gp_scope', scope)).rejects.toThrow('group_board_human_window_required');
+      await expect(handler({ sender, senderFrame: {} }, 'aa:bb', 'gp_scope', scope)).rejects.toThrow('group_scope_human_window_required');
       expect(annexClient.requestGroupScopePreview).not.toHaveBeenCalled();
       await handler({ sender, senderFrame: sender.mainFrame }, 'aa:bb', 'gp_scope', scope);
       expect(vi.mocked(annexClient.requestGroupScopePreview).mock.calls[0].slice(0, 3)).toEqual(['aa:bb', { groupProjectId: 'gp_scope' }, scope]);

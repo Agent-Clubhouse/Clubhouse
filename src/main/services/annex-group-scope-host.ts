@@ -17,6 +17,15 @@ const defaults = {
   preview: (id: string, scope: GroupProjectScope) => groupProjectHost.previewScope(id, scope),
   /** Null when the record is hidden, gone or only a copy. */
   record: (id: string) => groupProjectHost.boardRecordWitness(id),
+  /**
+   * The roster gate (group-project-roster.ts): only a Network member asking about a Network-reach group
+   * project this computer holds (not a copy). One answer for every refusal.
+   */
+  allowed: async (asker: string, id: string): Promise<boolean> => {
+    if (!asker || !groupProjectHost.isNetworkMember(asker.toLowerCase()) || !groupProjectHost.selfMachine()) return false;
+    const project = await groupProjectHost.get(id).catch((): null => null);
+    return !!project && !groupProjectHost.isReplica(project) && project.scope?.reach === 'network';
+  },
 };
 export type GroupScopeHostDeps = typeof defaults;
 /** Main-only carrier. Neither the assertion nor the host witness belongs in a DTO. */
@@ -33,11 +42,20 @@ function hostRefusal(error: unknown): never {
 
 export function createAnnexGroupScope(overrides: Partial<GroupScopeHostDeps> = {}) {
   const deps = { ...defaults, ...overrides };
-  async function read(target: GroupScopeTarget, scope: GroupProjectScope, owner: string, current: () => void): Promise<GuardedGroupScopeAnswer> {
+  async function read(target: GroupScopeTarget, scope: GroupProjectScope, owner: string, asker: string, current: () => void): Promise<GuardedGroupScopeAnswer> {
     if (!owner) return reject('authorization_revoked');
     current();
     if (!isGroupScopeTarget(target) || !isGroupScopeValue(scope)) return reject('invalid');
     const id = target.groupProjectId;
+    let allowed = false;
+    try { allowed = await deps.allowed(asker, id); }
+    catch {
+      // telemetry-exempt: one indistinguishable refusal; nothing about the group or asker is returned.
+      allowed = false;
+    }
+    current();
+    // Before any preview runs: not a member, not shared, not held here and not found all read the same.
+    if (!allowed) return reject('target_unavailable');
     const record = deps.record(id);
     if (!record) return reject('target_unavailable');
     let preview: Awaited<ReturnType<GroupScopeHostDeps['preview']>>;

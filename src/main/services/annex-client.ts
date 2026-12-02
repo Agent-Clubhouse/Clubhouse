@@ -2976,11 +2976,14 @@ export async function requestGroupBoardOutcome(host: string, target: GroupBoardT
  */
 export async function requestGroupScopePreview(host: string, target: GroupScopeTarget, scope: GroupProjectScope, window: GroupBoardWindowScope): Promise<GroupScopePreview> {
   if (!isGroupScopeTarget(target) || !isGroupScopeValue(scope)) throw new Error('group_scope_invalid');
+  // The host refuses a longer query; say so here without sending it.
+  const query = encodeGroupScopeQuery(scope);
+  if (query.length > GROUP_SCOPE_LIMITS.queryChars) throw new Error('group_scope_invalid');
   const lease = groupBoardTransport(host); window.current();
   let result: unknown;
   try {
     result = await hostOperationRequest(host, GROUP_SCOPE_ERROR_PREFIX,
-      `group-projects/${encodeURIComponent(target.groupProjectId)}/scope-preview?${encodeGroupScopeQuery(scope)}`, GROUP_SCOPE_LIMITS.responseBytes, undefined, window);
+      `group-projects/${encodeURIComponent(target.groupProjectId)}/scope-preview?${query}`, GROUP_SCOPE_LIMITS.responseBytes, undefined, window);
   } catch (error) {
     // A host that predates this route answers 404: a read changed nothing there, so say it needs an update.
     if (error instanceof Error && error.message === `${GROUP_SCOPE_ERROR_PREFIX}_not_supported_or_outcome_unknown`) throw new Error('group_scope_host_unsupported');

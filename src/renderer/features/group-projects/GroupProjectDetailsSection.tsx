@@ -143,7 +143,7 @@ export function GroupProjectDetailsSection({ project }: { project: GroupProject 
               <Button disabled aria-describedby="group-project-scope-host-only">Change scope</Button>
               <p id="group-project-scope-host-only" className={`${settingsHelp} mt-2`}>{hostOnlyScope}</p>
               {project.host?.machine && project.network?.state !== 'host-removed'
-                && <RemoteGroupProjectScopePreview project={project} host={project.host.machine} />}
+                && <RemoteGroupProjectScopePreview key={project.id} project={project} host={project.host.machine} />}
             </SettingsBlock>
           </SettingsSection>
         )

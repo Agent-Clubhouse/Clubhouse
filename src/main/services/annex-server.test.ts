@@ -605,7 +605,7 @@ function setupHostPickFixture() {
     current(); return { data: { operation: 'fixture', admission: 'inert', summary: { action: 'clear', remove: 3, topics: [{ topic: 'INERT_PRIVATE_TOPIC', remove: 3, remain: 0 }] } }, assertRecoveryCurrent: current };
   });
   hostPickFixture.scope.read.mockReset();
-  hostPickFixture.scope.read.mockImplementation(async (target, scope, _owner, current) => {
+  hostPickFixture.scope.read.mockImplementation(async (target, scope, _owner, _asker, current) => {
     current(); return { data: { version: 1, target, scope, leaving: [{ address: 'a@host', name: 'INERT_PRIVATE_MEMBER' }], returning: [] }, assertRecoveryCurrent: current };
   });
 }
@@ -3667,7 +3667,7 @@ describe('annex-server', () => {
       const { port } = await startAndPair();
       const view = await request(port, 'GET', `${route}?level=project&reach=network&projectId=host%20proj`);
       expect(view.status).toBe(200); expect(view.body).toContain('INERT_PRIVATE_MEMBER');
-      expect(hostPickFixture.scope.read).toHaveBeenCalledWith({ groupProjectId: 'gp_scope' }, { level: 'project', reach: 'network', projectId: 'host proj' }, expect.any(String), expect.any(Function));
+      expect(hostPickFixture.scope.read).toHaveBeenCalledWith({ groupProjectId: 'gp_scope' }, { level: 'project', reach: 'network', projectId: 'host proj' }, expect.any(String), TEST_CONTROLLER.fingerprint, expect.any(Function));
       expect(annexServer.resolveAnnexHttpRoute('GET', `${route}?level=app&reach=local`)?.handler.privateRead).toBe(true);
       // No review, submit or status rows exist for it.
       for (const [method, path] of [['POST', route], ['POST', `${route}/reviews`], ['POST', '/api/v1/group-scope/operations'], ['GET', '/api/v1/group-scope/operations/fixture']]) {
@@ -3685,7 +3685,7 @@ describe('annex-server', () => {
     });
     it('an unpaired requester or a replaced pairing gets zero private bytes', async () => {
       const { port } = await startAndPair(); let release!: () => void;
-      hostPickFixture.scope.read.mockImplementationOnce(async (target, scope, _owner, current) => {
+      hostPickFixture.scope.read.mockImplementationOnce(async (target, scope, _owner, _asker, current) => {
         await new Promise<void>(resolve => { release = resolve; });
         current(); return { data: { version: 1, target, scope, leaving: [{ address: 'a', name: 'PRIVATE_AFTER_REPAIR' }], returning: [] }, assertRecoveryCurrent: current };
       });
@@ -3700,7 +3700,7 @@ describe('annex-server', () => {
     });
     it('a group record that changed after the preview (stale host witness) gets zero private bytes at the final direct write', async () => {
       const { port } = await startAndPair(); let live = true, assertions = 0;
-      hostPickFixture.scope.read.mockImplementationOnce(async (target, scope, _owner, current) => {
+      hostPickFixture.scope.read.mockImplementationOnce(async (target, scope, _owner, _asker, current) => {
         current();
         return { data: { version: 1, target, scope, returning: [], leaving: { toJSON() { live = false; return [{ address: 'a', name: 'PRIVATE_STALE_SCOPE' }]; } } },
           assertRecoveryCurrent: () => { assertions++; if (!live) throw new Error('group_scope_stale'); } };

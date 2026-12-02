@@ -3728,7 +3728,7 @@ interface HostOperationFeature {
    * The read view, from the matched route. `owner` is the host-derived owner of the request (the same value admit and
    * submit take), for a kind whose view depends on who asks. A kind that does not need it ignores it.
    */
-  read(match: RegExpMatchArray, current: () => void, owner?: string): Promise<unknown>;
+  read(match: RegExpMatchArray, current: () => void, owner?: string, asker?: string): Promise<unknown>;
   /** The review request: the body, with any target the URL carries. Refuse a body that names its own. */
   review(match: RegExpMatchArray, raw: unknown): unknown;
 }
@@ -3784,14 +3784,14 @@ const HOST_OPERATION_FEATURES: Record<'agent-icon' | 'folder-settings' | 'checkp
     review: (match, raw) => ({ ...bodyRecord(raw, ['revision', 'action', 'maxPerTopic', 'maxTotal']), target: { groupProjectId: decodeURIComponent(match[1]) } }),
   },
   'group-scope': {
-    prefix: GROUP_SCOPE_ERROR_PREFIX, reviewBytes: 0, responseBytes: GROUP_SCOPE_LIMITS.responseBytes,
+    prefix: GROUP_SCOPE_ERROR_PREFIX, reviewBytes: 0 /* no review row */, responseBytes: GROUP_SCOPE_LIMITS.responseBytes,
     operations: { admit: groupScopeReadOnly, submit: groupScopeReadOnly, status: () => { throw new HostOperationError('not_supported'); } },
-    read: (match, current, owner) => {
+    read: (match, current, owner, asker) => {
       const scope = match[2]?.startsWith('?') ? decodeGroupScopeQuery(match[2].slice(1)) : null;
       if (!scope) throw new HostOperationError('invalid');
       let groupProjectId: string;
       try { groupProjectId = decodeURIComponent(match[1]); } catch { throw new HostOperationError('invalid'); }
-      return groupScope.read({ groupProjectId }, scope, owner ?? '', current);
+      return groupScope.read({ groupProjectId }, scope, owner ?? '', asker ?? '', current);
     },
     review: () => { throw new HostOperationError('not_supported'); },
   },
@@ -3828,7 +3828,7 @@ async function handleHostOperationRoute(ctx: AnnexRouteContext, match: RegExpMat
     current(); let result: unknown;
     const operationRoute = route.action === 'submit' || route.action === 'status';
     if (route.action === 'status') result = feature.operations.status(owner, decodeURIComponent(match[1]), current);
-    else if (route.action === 'view') result = await feature.read(match, current, owner);
+    else if (route.action === 'view') result = await feature.read(match, current, owner, principal.fingerprint);
     else {
       let raw: unknown;
       try { raw = JSON.parse((await readCappedBody(ctx.req, operationRoute ? 4096 : feature.reviewBytes)).toString('utf8')); }
