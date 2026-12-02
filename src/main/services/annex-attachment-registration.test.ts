@@ -37,6 +37,7 @@ vi.mock('./agent-system', () => ({
   resolveOrchestrator: vi.fn(),
   getAvailableOrchestrators: vi.fn(() => []),
   isHeadlessAgent: vi.fn(() => false),
+  isAgentRunning: vi.fn(() => false),
   spawnAgent: vi.fn(),
   killAgent: vi.fn(),
   waitForAgentStopped: vi.fn(async () => true),
