@@ -190,6 +190,7 @@ describe('grant check parity (#2968)', () => {
       }
     }
     expect(diffs.sort()).toEqual([
+      ...CALLERS.map((caller) => `${caller}: send_file_to_computer`), // New send permission defaults to Ask first.
       'helper -> parent: check_connectivity',
       'helper -> parent: clear_agent',
       'helper -> parent: compact_agent',

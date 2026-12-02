@@ -13,7 +13,7 @@ vi.mock('./log-service', () => ({ appLog: vi.fn() }));
 vi.mock('./project-store', () => ({ list: async () => [{ id: 'project', name: 'Project', path: state.project }], peekProjects: async () => [] }));
 vi.mock('./agent-config', () => ({ getDurableConfig: async (_p: string, id: string) => ({ name: id === 'dispatcher' ? 'My Dispatcher' : 'File agent' }) }));
 vi.mock('./agent-grants-store', () => ({ getAgentGrantChanges: () => state.changes, getAgentGrantRevision: () => String(state.revision) }));
-vi.mock('./annex-peers', () => ({ listPeers: () => state.peers, getPeer: (id: string) => state.peers.find(p => p.fingerprint === id) }));
+vi.mock('./annex-peers', async original => ({ ...await original<typeof import('./annex-peers')>(), listPeers: () => state.peers, getPeer: (id: string) => state.peers.find(p => p.fingerprint === id) }));
 vi.mock('./handoff-artifact-host', () => ({ artifactHost: () => state.host,
   artifactPeerOwner: (p: AnnexPeer | undefined) => p?.kind === 'desktop' && p.role === 'member' && p.tlsCertificateFingerprint ? `saved-owner-${p.fingerprint}` : undefined }));
 vi.mock('./dispatcher/dispatcher-settings', async original => ({ ...await original<typeof import('./dispatcher/dispatcher-settings')>(), isDispatcherEnabled: () => true }));
