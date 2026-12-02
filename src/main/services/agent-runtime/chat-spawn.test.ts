@@ -68,7 +68,7 @@ import { appLog } from '../log-service';
 import { registerChatDriver, clearChatDrivers } from './chat-drivers';
 import { getAgentRuntime, clearChatRuntimes, isChatAgent, registerChatRuntime } from './index';
 import { FakeChatDriver } from './fake-chat-driver';
-import { ChatAgentRuntime } from './chat-runtime';
+import { ChatAgentRuntime, type ChatAgentRuntimeOptions } from './chat-runtime';
 import type { DurableAgentConfig } from '../../../shared/types';
 import { chatIdleTimeoutMs, clearAgentIdleSleep, setAgentIdleSleep } from '../chat-idle-settings';
 import { clearDriverHealth, DRIVER_FAILURE_THRESHOLD } from './chat-driver-health';
@@ -210,6 +210,40 @@ describe('chat spawn', () => {
     await getAgentRuntime(params.agentId)!.clearContext();
     expect(beforeCreate).toHaveBeenCalledOnce();
     expect(driver.sessions).toHaveLength(2);
+  });
+
+  it('uses fresh clear authority and the original replacement AbortSignal without replaying initial Ask', async () => {
+    const driver = new FakeChatDriver(); registerChatDriver(driver);
+    const beforeCreate = vi.fn();
+    await tryStartChatAgent({ ...params, mission: undefined, beforeCreate }, provider, undefined, null);
+    const runtime = getAgentRuntime(params.agentId)!;
+    const actualStart = vi.spyOn(driver, 'start');
+    const options = (runtime as unknown as { opts: ChatAgentRuntimeOptions }).opts;
+    const startSession = options.startSession;
+    let originalSignal: AbortSignal | undefined;
+    options.startSession = (resume, signal, check) => { originalSignal = signal; return startSession(resume, signal, check); };
+    const check = vi.fn(); await runtime.clearContext(check);
+    expect(beforeCreate).toHaveBeenCalledOnce(); expect(check).toHaveBeenCalled(); expect(actualStart).toHaveBeenCalledOnce();
+    const signal = actualStart.mock.calls[0][0].signal;
+    expect(signal).toBe(originalSignal); expect(signal).toBeInstanceOf(AbortSignal); expect(signal?.aborted).toBe(false);
+    await runtime.stop();
+  });
+
+  it('replacement submission independently refuses a changed registered runtime', async () => {
+    const driver = new FakeChatDriver(); registerChatDriver(driver);
+    await tryStartChatAgent({ ...params, mission: undefined }, provider, undefined, null);
+    const runtime = getAgentRuntime(params.agentId)!;
+    const actualStart = vi.spyOn(driver, 'start');
+    let replaced = false;
+    try {
+      await expect(runtime.clearContext(() => {
+        if (!replaced && runtime.getState() === 'starting') {
+          replaced = true;
+          registerChatRuntime({ ...runtime } as ChatAgentRuntime);
+        }
+      })).rejects.toThrow('runtime changed before replacement submission');
+      expect(replaced).toBe(true); expect(actualStart).not.toHaveBeenCalled();
+    } finally { registerChatRuntime(runtime); await runtime.stop(); }
   });
 
   it.each([undefined, { PATH: '/launch/bin', CODEX_HOME: '/launch/codex' }])(

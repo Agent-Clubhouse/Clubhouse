@@ -27,7 +27,7 @@ vi.mock('./group-project-host', () => ({ groupProjectHost: {
     fx.queueTail = turn.catch(() => undefined);
     return turn;
   },
-  getMembership: async () => { const value = fx.membership; fx.onMembershipRead?.(++fx.membershipReads); return { value, ...(fx.disabled && { disabledTools: { [address]: ['compact_agent'] } }) }; },
+  getMembership: async () => { const value = fx.membership; fx.onMembershipRead?.(++fx.membershipReads); return { value, ...(fx.disabled && { disabledTools: { [address]: ['compact_agent', 'clear_agent'] } }) }; },
   resolveMembers: async () => { await fx.discover?.(); return fx.members; },
 } }));
 vi.mock('./agent-registry', () => ({ agentRegistry: { get: () => fx.target } }));
@@ -385,4 +385,82 @@ it.each(['pair', 'membership', 'grant', 'disabled'] as const)('compact preparati
   if (change === 'disabled') expect(await admission.run(() => {})).toMatchObject({ kind: 'refused', code: 'group_tool_disabled' });
   else await expect(admission.run(() => {})).rejects.toThrow();
   expect(fx.effects).toBe(0);
+});
+
+it.each(['off', 'ask', 'allow'] as const)('clear independently requires the concrete agent.reset grant: %s', async mode => {
+  await grants('agent.reset', mode);
+  const compact = vi.fn(async (check?: () => void) => { check?.(); fx.effects++; });
+  compactFx.runtime = { kind: 'chat', isRunning: () => true, getSessionId: () => compactFx.session, clearContext: compact };
+  const call = { ...body(), tool: 'clear_agent', args: {} };
+  const admission = nativeGroupCallReceiver.capture(machine, call, () => {}), first = await admission.run(() => {});
+  expect(first.kind).toBe(mode === 'ask' ? 'pending' : mode === 'allow' ? 'completed' : 'refused');
+  if (mode === 'ask') {
+    if (first.kind !== 'pending') throw new Error('pending expected');
+    first.requestIds.forEach(id => { takeGrantRequest(id, true); finishGrantAnswer(id); });
+    expect(await admission.run(() => {})).toMatchObject({ kind: 'pending' });
+    expect(await admission.run(() => {}, ['wrong-call'])).toMatchObject({ kind: 'refused', code: 'approval_changed' });
+    expect(fx.effects).toBe(0);
+    expect(await admission.run(() => {}, first.requestIds)).toMatchObject({ kind: 'completed' });
+  }
+  expect(compact).toHaveBeenCalledTimes(mode === 'off' ? 0 : 1);
+  expect(fx.effects).toBe(mode === 'off' ? 0 : 1);
+  if (first.kind === 'completed') expect(JSON.parse((first.result.content[0] as { text: string }).text)).toMatchObject({ status: 'submitted', providerCompletion: 'unconfirmed' });
+});
+
+it.each(['request', 'registration', 'runtime', 'session', 'pty'] as const)('clear withholds effect after %s retirement in deferred discovery', async change => {
+  await grants('agent.reset', 'allow'); let live = true;
+  const compact = vi.fn(async (check?: () => void) => { check?.(); fx.effects++; });
+  compactFx.runtime = { kind: change === 'pty' ? 'pty' : 'chat', isRunning: () => true, getSessionId: () => compactFx.session, clearContext: compact };
+  const admission = nativeGroupCallReceiver.capture(machine, { ...body(), tool: 'clear_agent', args: {} }, () => { if (!live) throw new Error('retired'); });
+  fx.discover = async () => {
+    if (change === 'request') live = false;
+    if (change === 'registration') fx.target = { ...fx.target! };
+    if (change === 'runtime') compactFx.runtime = { ...compactFx.runtime };
+    if (change === 'session') compactFx.session = 'replacement';
+    if (change === 'pty') compactFx.process = 'replacement';
+  };
+  await expect(admission.run(() => {})).rejects.toThrow(); expect(compact).not.toHaveBeenCalled(); expect(fx.effects).toBe(0); expect(listGrantRequests()).toEqual([]);
+});
+
+it('clear rejects wire-supplied guard/args instead of consuming them as authority', async () => {
+  await grants('agent.reset', 'allow'); compactFx.runtime = { kind: 'chat', isRunning: () => true, getSessionId: () => compactFx.session };
+  const admission = nativeGroupCallReceiver.capture(machine, { ...body(), tool: 'clear_agent', args: { assertAuthorized: 'forged' } }, () => {});
+  expect(await admission.run(() => {})).toEqual({ kind: 'refused', code: 'invalid_group_args' }); expect(fx.effects).toBe(0); expect(listGrantRequests()).toEqual([]);
+});
+
+it.each(['pair', 'membership', 'grant', 'disabled'] as const)('clear preparation and native guard retain original %s authorization', async change => {
+  await grants('agent.reset', 'allow'); let live = true;
+  compactFx.runtime = { kind: 'chat', isRunning: () => true, getSessionId: () => compactFx.session, clearContext: async (check: () => void) => {
+    if (change === 'pair') live = false;
+    if (change === 'membership') fx.membership = 'replacement';
+    if (change === 'disabled') fx.disabled = true;
+    if (change === 'grant') await updateAgentGrantChanges(address, old => old);
+    check(); fx.effects++;
+  } };
+  const admission = nativeGroupCallReceiver.capture(machine, { ...body(), tool: 'clear_agent', args: {} }, () => { if (!live) throw new Error('retired'); });
+  // Membership is synchronously observed through the existing read snapshot check; pair/grant through native guard.
+  if (change === 'membership' || change === 'disabled') fx.onMembershipRead = read => { if (read === 1) { if (change === 'membership') fx.membership = 'replacement'; else fx.disabled = true; } };
+  if (change === 'disabled') expect(await admission.run(() => {})).toMatchObject({ kind: 'refused', code: 'group_tool_disabled' });
+  else await expect(admission.run(() => {})).rejects.toThrow();
+  expect(fx.effects).toBe(0);
+});
+
+it('clear owns only its session transition, never replays an attempted clear', async () => {
+  await grants('agent.reset', 'allow');
+  const clearContext = vi.fn(async (check: () => void) => { check(); compactFx.session = 'new-owned-session'; check(); fx.effects++; });
+  compactFx.runtime = { kind: 'chat', isRunning: () => true, getSessionId: () => compactFx.session, clearContext };
+  const admission = nativeGroupCallReceiver.capture(machine, { ...body(), tool: 'clear_agent', args: {} }, () => {});
+  const result = await admission.run(() => {}); expect(result.kind).toBe('completed');
+  if (result.kind !== 'completed') throw new Error('completed expected');
+  expect(JSON.parse((result.result.content[0] as { text: string }).text)).toEqual({ agentId: 'target', action: 'clear', status: 'submitted', providerCompletion: 'unconfirmed' });
+  await expect(admission.run(() => {})).rejects.toThrow('already_attempted'); expect(clearContext).toHaveBeenCalledOnce();
+});
+
+it('clear partial failure propagates without a completion claim or silent retry', async () => {
+  await grants('agent.reset', 'allow');
+  const clearContext = vi.fn(async (check: () => void) => { check(); fx.effects++; throw new Error('retired after old close'); });
+  compactFx.runtime = { kind: 'chat', isRunning: () => true, getSessionId: () => compactFx.session, clearContext };
+  const admission = nativeGroupCallReceiver.capture(machine, { ...body(), tool: 'clear_agent', args: {} }, () => {});
+  await expect(admission.run(() => {})).rejects.toThrow('retired after old close');
+  await expect(admission.run(() => {})).rejects.toThrow('already_attempted'); expect(fx.effects).toBe(1);
 });

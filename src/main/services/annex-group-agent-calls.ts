@@ -17,7 +17,7 @@ import { captureGroupCallRegistration } from './group-call-registration';
 import { getAgentRuntime } from './agent-runtime';
 import { processIdentity } from './pty-manager';
 
-export const GROUP_AGENT_CALL_TOOLS = ['sleep_agent', 'wake_agent', 'compact_agent'] as const;
+export const GROUP_AGENT_CALL_TOOLS = ['sleep_agent', 'wake_agent', 'compact_agent', 'clear_agent'] as const;
 /** Switched on only after the caller/receiver and mixed-version proof is complete. */
 export const GROUP_AGENT_CALL_ACTIVATED: boolean = true;
 export type GroupCallResult = { kind: 'pending'; requestIds: string[]; expiresAt: string }
@@ -41,7 +41,8 @@ export const nativeGroupCallReceiver: GroupCallReceiver = {
     const address = formatAgentAddress({ agentId: body.from.agentId, machine });
     let policy = canonical(callerGrants(address)), revision = getAgentGrantRevision(address);
     const target = agentRegistry.get(body.to), nonce = target?.nonce;
-    const compactRuntime = body.tool === 'compact_agent' ? getAgentRuntime(body.to) : undefined;
+    const compactRuntime = body.tool === 'compact_agent' || body.tool === 'clear_agent' ? getAgentRuntime(body.to) : undefined;
+    let ownsClear = false;
     const compactSession = compactRuntime?.getSessionId?.();
     const compactProcess = compactRuntime?.kind === 'pty' ? processIdentity(body.to) : undefined;
     let expectedTarget = target, ownsRegistration = false, ownsRemoval = false;
@@ -72,7 +73,7 @@ export const nativeGroupCallReceiver: GroupCallReceiver = {
     };
     const current = () => {
       independent();
-      if (compactRuntime && (getAgentRuntime(body.to) !== compactRuntime || compactRuntime.getSessionId?.() !== compactSession
+      if (compactRuntime && (getAgentRuntime(body.to) !== compactRuntime || !ownsClear && compactRuntime.getSessionId?.() !== compactSession
         || compactRuntime.kind === 'pty' && (!compactProcess || processIdentity(body.to) !== compactProcess))) throw new Error('group_compact_runtime_retired');
       if (agentRegistry.get(body.to) !== expectedTarget && !(ownsRemoval && agentRegistry.get(body.to) === undefined) || canonical([expectedTarget?.projectPath, expectedTarget?.cwd]) !== expectedLocation
         || !ownsRegistration && target?.nonce !== nonce) throw new Error('group_call_target_retired');
@@ -162,6 +163,17 @@ export const nativeGroupCallReceiver: GroupCallReceiver = {
           // The capability is called synchronously by spawnAgent for this call's own registration.
           expectedTarget = record; expectedLocation = canonical([record.projectPath, record.cwd]); ownsRegistration = true;
         }) : undefined;
+        if (body.tool === 'clear_agent') {
+          if (ownsClear) throw new Error('group_clear_already_attempted');
+          if (!compactRuntime || compactRuntime.kind === 'chat' && !compactSession || !compactRuntime.isRunning()) return { kind: 'refused', code: 'group_clear_unavailable' };
+          check();
+          // The runtime owns this one session transition and fences its own mutations.
+          // Runtime/process, caller, target, grant and request identity remain pinned.
+          ownsClear = true;
+          await outsideGroupQueue(() => compactRuntime.clearContext(check));
+          check();
+          return { kind: 'completed', result: { content: [{ type: 'text', text: JSON.stringify({ agentId: body.to, action: 'clear', status: 'submitted', providerCompletion: 'unconfirmed' }) }] } };
+        }
         if (body.tool === 'compact_agent') {
           if (!compactRuntime || compactRuntime.kind === 'chat' && !compactSession || !compactRuntime.isRunning()) return { kind: 'refused', code: 'group_compact_unavailable' };
           await outsideGroupQueue(() => compactRuntime.compact(check));
