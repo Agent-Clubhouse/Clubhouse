@@ -39,6 +39,7 @@ import { getDispatcherChatPath, getDispatcherPath } from './dispatcher/dispatche
 import { getDispatcherState, isDispatcherAgentId, isDispatcherChatAgentId, isDispatcherIdentityAgentId } from './dispatcher/dispatcher-service';
 import * as dispatcherSettings from './dispatcher/dispatcher-settings';
 import * as freeAgentSettings from './free-agent-settings';
+import * as experimentalSettings from './experimental-settings';
 import { appLog } from './log-service';
 import { peekStoredSettings } from './settings-store';
 import type { DisplayReceipt } from './display-settings';
@@ -487,13 +488,15 @@ function readFields<C>(fields: Array<{ key: string; read: Field<C>[1] }>, ctx: C
   const settings: Record<string, ReturnType<typeof shown> & { semantics?: SettingsReadSemantics }> = {};
   const notApplicable: string[] = [];
   const capReceipts: DisplayReceipt[] = [];
+  const chatReceipts: DisplayReceipt[] = [];
   for (const { key, read } of fields) {
     const idle = schemaVersion === 1 ? (ctx as AppContext).idleRead : undefined;
     const isIdle = key === 'app.defaults.idle_timeout_minutes' || key === 'agent.idle.idle_sleep';
     const projectSc = schemaVersion === 1 && key === 'project.defaults.source_control_provider' ? (ctx as ProjectContext).sourceControlRead : undefined;
     const mcp = schemaVersion === 1 && (key === 'project.defaults.default_mcps' || key === 'agent.mcp.mcp_ids') ? (ctx as AppContext).mcpRead : undefined;
     const cap = schemaVersion === 1 && key === 'app.defaults.global_helper_cap' ? orchestrationSettings.readGlobalHelperCapForSettings({ receipts: capReceipts }) : undefined;
-    const selected = idle && isIdle ? idle : projectSc ?? mcp ?? cap;
+    const chat = schemaVersion === 1 && (key === 'app.defaults.chat_enabled' || key === 'app.system.experimental_chat') ? experimentalSettings.readChatFlagForSettings({ receipts: chatReceipts }) : undefined;
+    const selected = idle && isIdle ? idle : projectSc ?? mcp ?? cap ?? chat;
     const projected: SettingValue | undefined = idle && isIdle ? {
       stored: idle.stored, effective: idle.effective, source: idle.source,
       ...(key === 'agent.idle.idle_sleep' && !(ctx as unknown as AgentContext).view.settings.idleSleep.applies ? { applies: false as const } : {}),
@@ -509,6 +512,11 @@ function readFields<C>(fields: Array<{ key: string; read: Field<C>[1] }>, ctx: C
   if (capReceipts.some(receipt => !receipt.current())) {
     const key = 'app.defaults.global_helper_cap';
     if (settings[key]) settings[key] = { ...settings[key], ...(detail && { stored: null }), effective: null, source: 'uncertain', semantics: { kind: 'uncertain', provider_facts: 'not-reported' } };
+  }
+  if (chatReceipts.some(receipt => !receipt.current())) {
+    for (const key of ['app.defaults.chat_enabled', 'app.system.experimental_chat']) {
+      if (settings[key]) settings[key] = { ...settings[key], ...(detail && { stored: null }), effective: null, source: 'uncertain', semantics: { kind: 'uncertain', provider_facts: 'not-reported' } };
+    }
   }
   return { settings, ...(notApplicable.length > 0 && { not_applicable: notApplicable }) };
 }

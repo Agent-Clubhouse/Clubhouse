@@ -1,6 +1,6 @@
 import type { SettingsCommitPrecondition } from './settings-store';
 import { backupUnreadableSettings, createSettingsStore, latestRecoveryCopy, peekStoredSettingsSync } from './settings-store';
-import { readDisplaySettings, ownDisplayValue, displayInput, DISPLAY_SETTINGS_MAX_BYTES, type DisplayValue } from './display-settings';
+import { readDisplaySettings, ownDisplayValue, displayInput, DISPLAY_SETTINGS_MAX_BYTES, type DisplayValue, type DisplayReceipt } from './display-settings';
 import { isPreviewEligible } from './preview-eligible';
 import { COPILOT_ACP_REMOVED_NOTICE_KEY, PREVIEW_ONLY_EXPERIMENTAL_FLAGS, STRUCTURED_MODE_REMOVED_NOTICE_KEY, type ExperimentalSettings } from '../../shared/types';
 import { RICH_CHAT_CONTENT_FLAG } from '../../shared/chat';
@@ -212,4 +212,24 @@ export function readGraduatedFlagForDisplay(key: 'chat' | 'dispatcher' | typeof 
   const value = ownDisplayValue(evidence.raw, key);
   return value === undefined || typeof value === 'boolean'
     ? { state: 'ok', value: value !== false, inputs } : { state: 'unavailable', inputs };
+}
+
+/** Configured Chat gate only; no running-agent or provider claim. */
+export function readChatFlagForSettings(options: { receipts?: DisplayReceipt[] } = {}) {
+  const read = (): { stored: boolean | null; effective: boolean | null; source: 'app' | 'default' | 'uncertain'; state: 'ok' | 'unavailable' | 'uncertain' } => {
+    if (savesInFlight > 0) return { stored: null, effective: null, source: 'uncertain', state: 'uncertain' };
+    const flag = readGraduatedFlagForDisplay('chat');
+    const evidence = readDisplaySettings(store, FILENAME);
+    if (evidence.state !== 'ok') return { stored: null, effective: null, source: 'uncertain', state: 'uncertain' };
+    const saved = ownDisplayValue(evidence.raw, 'chat');
+    if (saved !== undefined && typeof saved !== 'boolean') return { stored: null, effective: null, source: 'app', state: 'unavailable' };
+    if (flag.state !== 'ok') return { stored: null, effective: null, source: 'uncertain', state: 'uncertain' };
+    return { stored: typeof saved === 'boolean' ? saved : null, effective: flag.value, source: saved === undefined ? 'default' : 'app', state: 'ok' };
+  };
+  const result = read();
+  if (options.receipts) {
+    const admitted = JSON.stringify(result);
+    options.receipts.push({ current: () => JSON.stringify(read()) === admitted });
+  }
+  return result;
 }

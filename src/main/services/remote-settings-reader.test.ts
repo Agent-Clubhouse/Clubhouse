@@ -74,3 +74,12 @@ it('preserves null uncertain helper-cap evidence through the same scoped host se
   expect(await readRemoteSettings('target', 'read_settings', { select: ['app.defaults.global_helper_cap'], schema_version: 1 })).toEqual(response);
   expect(h.read).toHaveBeenCalledTimes(1);
 });
+
+it('delegates the existing Chat default gate with unchanged receiving-host scope', async () => {
+  const response = { schema_version: 1, total: 1, targets: [{ target: 'app', settings: {
+    'app.defaults.chat_enabled': { effective: null, source: 'uncertain', semantics: { kind: 'uncertain', provider_facts: 'not-reported' } },
+  } }] };
+  h.read.mockResolvedValueOnce(response as never);
+  expect(await readRemoteSettings('target', 'read_settings', { select: ['app.defaults.chat_enabled'], schema_version: 1 })).toEqual(response);
+  expect(h.read).toHaveBeenCalledWith({ scope: 'own', agentId: 'target', projectPath: '/host/project' }, expect.objectContaining({ select: ['app.defaults.chat_enabled'], schemaVersion: 1 }));
+});

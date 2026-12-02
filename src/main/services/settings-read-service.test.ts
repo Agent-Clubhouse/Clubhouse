@@ -1221,3 +1221,47 @@ describe('versioned passive global helper cap (#4142 slice 6)', () => {
     expect(getModelOptions).not.toHaveBeenCalled(); expect(checkAvailability).not.toHaveBeenCalled(); expect(spawnAgent).not.toHaveBeenCalled(); expect(JSON.stringify(local).length).toBeLessThanOrEqual(MAX_PAGE_CHARS);
   });
 });
+
+describe('versioned passive Chat gate (#4142 slice 7)', () => {
+  const keys = ['app.defaults.chat_enabled', 'app.system.experimental_chat'];
+  it.each([undefined, {}, { chat: false }, { chat: true }])('projects both existing keys as configured gates: %j', async raw => {
+    if (raw !== undefined) writeApp('experimental-settings.json', raw);
+    const versioned = await read(dispatcher, { select: keys, detail: true, schemaVersion: 1 });
+    const saved = raw && 'chat' in raw ? raw.chat : undefined;
+    const legacy = await read(dispatcher, { select: keys, detail: true });
+    for (const key of keys) {
+      const value = versioned.targets[0].settings[key];
+      expect(value).toEqual({ stored: saved ?? null, effective: saved ?? true, source: saved === undefined ? 'default' : 'app', semantics: { kind: 'configured-choice', provider_facts: 'not-reported' } });
+      const { semantics: _semantics, ...plain } = value; expect(legacy.targets[0].settings[key]).toEqual(plain);
+    }
+  });
+  it.each(['{broken', '[]', JSON.stringify({ chat: { secret: CANARY } }), JSON.stringify({ chat: 'false' })])('does not fall back, coerce or recover invalid evidence: %s', async raw => {
+    writeApp('experimental-settings.json', raw);
+    const module = await import('./chat-runtime-settings'), getter = vi.spyOn(module, 'isChatEnabled'), before = snapshot(root);
+    try {
+      const result = await read(dispatcher, { select: keys, detail: true, schemaVersion: 1 });
+      for (const key of keys) { const value = result.targets[0].settings[key]; expect(value.effective).toBeNull(); expect(['uncertain', 'unavailable']).toContain(value.semantics.kind); }
+      expect(getter).not.toHaveBeenCalled(); expect(snapshot(root)).toEqual(before); expect(JSON.stringify(result)).not.toContain(CANARY);
+    } finally { getter.mockRestore(); }
+  });
+  it('invalidates both aliases when evidence changes before assembly', async () => {
+    writeApp('experimental-settings.json', { chat: false });
+    const module = await import('./experimental-settings'), original = module.readChatFlagForSettings;
+    const changed = vi.spyOn(module, 'readChatFlagForSettings').mockImplementationOnce(options => {
+      const value = original(options); writeApp('experimental-settings.json', { chat: true }); return value;
+    });
+    try {
+      const result = await read(dispatcher, { select: keys, detail: true, schemaVersion: 1 });
+      for (const key of keys) expect(result.targets[0].settings[key]).toEqual({ stored: null, effective: null, source: 'uncertain', semantics: { kind: 'uncertain', provider_facts: 'not-reported' } });
+    } finally { changed.mockRestore(); }
+  });
+  it('preserves own/default versus Dispatcher-system scope, receiving-host parity and detail privacy', async () => {
+    writeApp('experimental-settings.json', { chat: false });
+    const select = [keys[0]], result = await readSettings(ordinary(), { select, schemaVersion: 1 });
+    expect(await readRemoteSettings('a1', 'read_settings', { select, schema_version: 1 })).toEqual(result);
+    expect((result.targets[0] as { settings: Record<string, unknown> }).settings[keys[0]]).not.toHaveProperty('stored');
+    for (const schemaVersion of [undefined, 1]) await expect(readSettings(ordinary(), { select: [keys[1]], schemaVersion })).rejects.toMatchObject({ code: 'invalid', message: `Unknown setting: ${keys[1]}. list_settings shows what you can read.` });
+    expect(getModelOptions).not.toHaveBeenCalled(); expect(checkAvailability).not.toHaveBeenCalled(); expect(spawnAgent).not.toHaveBeenCalled();
+    expect(JSON.stringify(result).length).toBeLessThanOrEqual(MAX_PAGE_CHARS);
+  });
+});
