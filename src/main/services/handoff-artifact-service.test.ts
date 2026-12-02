@@ -174,6 +174,13 @@ it('refuses source findings and oversized selection with zero transport requests
   const file = await fs.promises.open(source, 'w'); await file.truncate(HANDOFF_ARTIFACT_LIMITS.perFileBytes + 1); await file.close();
   await expect(pick()).rejects.toMatchObject({ code: 'bounds_exceeded' }); expect(calls).toEqual([]); expect(await fs.promises.readdir(roots.sent)).toEqual([]);
 });
+it.each(['disabled', 'old-host'] as const)('retires the consumed human draft and releases private quota after a %s capability refusal with no offer', async kind => {
+  const selected = await pick(); remote = async () => kind === 'disabled' ? { status: 200, body: { ...cap, accepts: false } } : { status: 404, body: { error: 'not_found' } };
+  await expect(service.offer(document, selected.reference, B)).rejects.toMatchObject({ code: 'refused', indeterminate: false, cleanupFailed: false });
+  expect(calls.map(value => value.body.op)).toEqual(['capabilities']); expect(await fs.promises.readdir(roots.sent)).toEqual([]);
+  await expect(service.offer(document, selected.reference, B)).rejects.toMatchObject({ code: 'refused' }); expect(calls).toHaveLength(1);
+  expect((await pick()).reference).not.toBe(selected.reference);
+});
 it('restores a committed source for the same saved recipient without reoffering and refuses its replacement owner', async () => {
   const selected = await pick(), offered = await service.offer(document, selected.reference, B), count = calls.length;
   service = new HumanArtifactService({ ...options, store: new HandoffArtifactStore() });

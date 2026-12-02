@@ -131,6 +131,12 @@ export class HumanArtifactService {
       await this.store.transact(offer.id, check, old => ({ ...old!, offer: reply })); return reply;
     } catch (error) {
       const failure = artifactFailure(error); failure.indeterminate = active.posted;
+      // The human Send consumed the draft even when a capability probe refused before take().
+      // Do not strand its source/quota until TTL or permit an implicit second offer from it.
+      if (!active.release && !active.controller.signal.aborted) {
+        try { await this.selections.cancel(document, reference); }
+        catch { failure.cleanupFailed = true; /* telemetry-exempt: private cleanup remains reserved, never log source paths */ }
+      }
       throw failure;
     } finally {
       if (!active.posted && active.release) {
