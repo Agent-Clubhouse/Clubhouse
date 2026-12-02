@@ -150,13 +150,17 @@ nativeIt('prepares a nonempty root plain output before any inert destructive dis
 });
 nativeIt.each(['empty', 'failed', 'no-worktree'] as const)('refuses %s export before any inert removal or membership change', async mode => {
   if (mode === 'failed') m.failExports = true;
-  if (mode === 'no-worktree') { const rows = JSON.parse(await fs.readFile(primary, 'utf8')); delete rows[0].worktreePath; await fs.writeFile(primary, JSON.stringify(rows)); clearAgentConfigCache(project); }
+  if (mode === 'no-worktree') {
+    const rows = JSON.parse(await fs.readFile(primary, 'utf8')); delete rows[0].worktreePath; await fs.writeFile(primary, JSON.stringify(rows));
+    clearAgentConfigCache(project); await updateDurableConfig(project, 'not-present', {});
+  }
   const before = await fs.readFile(primary);
   const result = await deleteSaveAsPatch(project, 'agent', output);
   expect.soft(result.ok).toBe(false); expect.soft(m.effects).toEqual([]);
   if (mode === 'failed') expect(m.failedReads).toBeGreaterThan(0);
   if (mode === 'failed') expect(result.message).toContain('Repository evidence could not be read');
   if (mode === 'empty') expect(result.message).toContain('no working-file changes');
+  if (mode === 'no-worktree') expect(result.message).toContain('finished worktree');
   expect(await fs.readFile(primary)).toEqual(before);
 });
 nativeIt('refuses an unrepresented helper before helper settlement or root export', async () => {
