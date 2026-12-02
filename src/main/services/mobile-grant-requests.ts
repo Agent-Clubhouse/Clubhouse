@@ -25,7 +25,7 @@ import { DELETE_REVIEW_MODE } from '../../shared/approval-features';
 
 import * as path from 'path';
 import { createHash } from 'node:crypto';
-import { connectionApprovalView, reviewApprovalView } from '../../shared/approval-routing';
+import { CONNECTION_APPROVAL_ARGUMENTS_MAX, connectionApprovalView, reviewApprovalView } from '../../shared/approval-routing';
 import { currentSettingsOrigin } from './settings-audit';
 import {
   describeGrantRequest, grantRequestActionLabels, grantRequestAllowEffect, type GrantRequest,
@@ -150,7 +150,7 @@ export function grantSnapshotForPeer(rows: MobileGrantRequest[], viewer: {
 }): { grantRequests: MobileGrantRequest[]; pendingGrantRequests?: DesktopPendingGrantRequest[] } {
   const phone = viewer.surface === 'mobile' || viewer.peer?.kind === 'phone' || viewer.sessionOnly;
   return { grantRequests: [...rows, ...(phone ? relay?.list() ?? [] : [])].map((row): MobileGrantRequest => {
-    if (!hasSavePatchReview(row.deleteReview) || viewer.features?.includes(DELETE_REVIEW_MODE)) return row;
+    if (!requiresFullReview(row) || viewer.features?.includes(DELETE_REVIEW_MODE)) return row;
     const { deleteReview: _deleteReview, importReview: _importReview, agentReview: _agentReview, details: _details, ...fallback } = row;
     return { ...fallback, reviewUnavailable: true, reviewUnavailableReason: 'newer_client', summary: 'Review on a newer Clubhouse.', arguments: null, detail: null, reason: null, answers: [] };
   }) };
@@ -214,10 +214,16 @@ export async function runGrantCommand(command: GrantCommand, places: GrantReques
   return { requestId, kind: request.kind, answer };
 }
 
+// delete-review-mode viewers render complete call arguments through the review limit; legacy viewers cut at 4k.
+function requiresFullReview(row: MobileGrantRequest): boolean {
+  return hasSavePatchReview(row.deleteReview)
+    || row.kind === 'call' && (row.arguments?.length ?? 0) > CONNECTION_APPROVAL_ARGUMENTS_MAX;
+}
+
 /** The relay and local route validate exactly the row shown, before any answer is forwarded or taken. */
 function validateGrantCommand(command: GrantCommand, row: MobileGrantRequest, features?: readonly string[]): void {
   if (deleteReviewError(row.deleteReview, row.toolName)) throw new MobileControlError('invalid_review', 409);
-  if (hasSavePatchReview(row.deleteReview) && !features?.includes(DELETE_REVIEW_MODE)) throw new MobileControlError('review_unavailable', 409, 'rejected', 'Review on a newer Clubhouse.');
+  if (requiresFullReview(row) && !features?.includes(DELETE_REVIEW_MODE)) throw new MobileControlError('review_unavailable', 409, 'rejected', 'Review on a newer Clubhouse.');
   const { answer, updateMode } = command;
   if (answer !== 'decline' && answer !== (row.kind === 'call' ? 'allow_once' : 'allow_lasting')) {
     throw new MobileControlError('grant_answer_not_offered', 409, 'rejected', row.kind === 'call'
