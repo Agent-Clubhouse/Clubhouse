@@ -558,6 +558,7 @@ export const IPC = {
     GET_APP_SETTINGS: 'annex-client:get-app-settings',
     GET_NOTIFICATION_SETTINGS: 'annex-client:get-notification-settings',
     GET_MANAGED_LIBRARY: 'annex-client:get-managed-library',
+    GET_AGENT_APP_DEFAULTS: 'annex-client:get-agent-app-defaults',
     PATCH_APP_SETTINGS: 'annex-client:patch-app-settings',
     GET_SATELLITES: 'annex-client:get-satellites',
     CONNECT: 'annex-client:connect',

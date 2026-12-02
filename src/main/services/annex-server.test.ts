@@ -2,6 +2,8 @@ const notificationReadFixture = vi.hoisted(() => ({ read: vi.fn() }));
 vi.mock('./annex-notification-settings-host', () => ({ createAnnexNotificationSettingsRead: () => notificationReadFixture.read }));
 const libraryReadFixture = vi.hoisted(() => ({ read: vi.fn() }));
 vi.mock('./annex-managed-library-host', () => ({ createAnnexManagedLibraryRead: () => libraryReadFixture.read }));
+const appDefaultsReadFixture = vi.hoisted(() => ({ read: vi.fn() }));
+vi.mock('./annex-agent-app-defaults-host', () => ({ createAnnexAgentAppDefaultsRead: () => appDefaultsReadFixture.read }));
 import { AgentResumeError, AgentTransitionError } from './agent-transition';
 import { runtimeSwitchErrorDetails } from './agent-runtime-switch-errors';
 import { operationIntentHash } from './operation-receipts';
@@ -3995,6 +3997,24 @@ describe('annex-server', () => {
       });
       const { port } = await startAndPair(); const result = await request(port, 'GET', route);
       expect(result.status).toBe(403); expect(result.body).not.toContain('PRIVATE_LIBRARY');
+    });
+  });
+
+  describe('agent app defaults private read', () => {
+    const route = '/api/v1/app/agent-defaults';
+    it('registers GET-only private metadata and returns bounded unavailable without false defaults', async () => {
+      appDefaultsReadFixture.read.mockImplementation(current => { current(); return { data: { version: 1, state: 'unavailable', reason: 'invalid' }, assertRecoveryCurrent: current }; });
+      const { port } = await startAndPair(); const result = await request(port, 'GET', route);
+      expect(result.status).toBe(200); expect(JSON.parse(result.body)).toEqual({ version: 1, state: 'unavailable', reason: 'invalid' });
+      expect(annexServer.resolveAnnexHttpRoute('GET', route)?.handler.privateRead).toBe(true);
+      expect(annexServer.resolveAnnexHttpRoute('POST', route)).toBeUndefined();
+    });
+    it('publishes no private bytes if the final source witness retires during serialization', async () => {
+      appDefaultsReadFixture.read.mockImplementation(current => {
+        let live = true; return { data: { toJSON() { live = false; return { private: 'PRIVATE_APP_DEFAULTS' }; } }, assertRecoveryCurrent: () => { current(); if (!live) throw new Error('stale'); } };
+      });
+      const { port } = await startAndPair(); const result = await request(port, 'GET', route);
+      expect(result.status).toBe(403); expect(result.body).not.toContain('PRIVATE_APP_DEFAULTS');
     });
   });
 
@@ -14425,6 +14445,28 @@ describe('annex-server', () => {
         } });
         expect(await link.ask('GET', route)).toEqual({ error: 'authorization_revoked' });
         expect(JSON.stringify(link.ws.sent)).not.toContain('PRIVATE_LIBRARY_BEFORE_SEND');
+        expect(annexControl._activeRunsForTesting(MEMBER.fingerprint, MEMBER.tlsCertificateFingerprint)).toBe(0);
+      });
+    });
+
+    describe('agent app defaults private publication through the actual reverse dispatcher', () => {
+      const route = '/api/v1/app/agent-defaults';
+      it('uses fresh private GETs with no bulk or completed-response replay', async () => {
+        appDefaultsReadFixture.read.mockImplementation(current => ({ data: { version: 1, state: 'unavailable', reason: 'invalid' }, assertRecoveryCurrent: current }));
+        await startAndPair(); const link = targetLink();
+        for (let n = 0; n < 2; n++) {
+          const reply = await link.ask('GET', route); expect(reply.status).toBe(200); expect(reply.headers?.['cache-control']).toBe('no-store');
+        }
+        expect(link.ws.sent.filter(frame => frame.type === 'bulk')).toEqual([]);
+      });
+      it.each(['pairing', 'file'])('keeps original %s authority through final rawSend', async kind => {
+        await startAndPair(); const link = targetLink(); let live = true, retire = true;
+        appDefaultsReadFixture.read.mockImplementation(authorized => ({ data: { private: 'PRIVATE_APP_DEFAULTS_BEFORE_SEND' }, assertRecoveryCurrent: () => { authorized(); if (!live) throw new Error('private source changed'); } }));
+        Object.defineProperty(link.ws, 'bufferedAmount', { get: () => {
+          if (retire) { retire = false; if (kind === 'pairing') current = { ...MEMBER, pairedAt: 'replacement-same-pin' }; else live = false; } return 0;
+        } });
+        expect(await link.ask('GET', route)).toEqual({ error: 'authorization_revoked' });
+        expect(JSON.stringify(link.ws.sent)).not.toContain('PRIVATE_APP_DEFAULTS_BEFORE_SEND');
         expect(annexControl._activeRunsForTesting(MEMBER.fingerprint, MEMBER.tlsCertificateFingerprint)).toBe(0);
       });
     });

@@ -275,6 +275,7 @@ import { GROUP_SCOPE_APPLY_PREFIX, GROUP_SCOPE_APPLY_LIMITS } from '../../shared
 import { GROUP_SCOPE_ERROR_PREFIX, GROUP_SCOPE_LIMITS, decodeGroupScopeQuery } from '../../shared/remote-group-scope';
 import { createAnnexNotificationSettingsRead } from './annex-notification-settings-host';
 import { createAnnexManagedLibraryRead } from './annex-managed-library-host';
+import { createAnnexAgentAppDefaultsRead } from './annex-agent-app-defaults-host';
 import { combinePrivateReadAssertions, sendPrivateJson } from './annex-private-read';
 import { createAnnexAgentProviderMcp } from './annex-agent-provider-mcp-host';
 import { AGENT_PROVIDER_MCP_ERROR_PREFIX, AGENT_PROVIDER_MCP_LIMITS } from '../../shared/remote-agent-provider-mcp';
@@ -5018,6 +5019,27 @@ async function handleManagedLibraryRoute(ctx: AnnexRouteContext): Promise<void> 
     sendPrivateJson(ctx.res, 403, { error: 'managed_library_unavailable' }, current);
   }
 }
+const agentAppDefaultsRead = createAnnexAgentAppDefaultsRead();
+async function handleAgentAppDefaultsRoute(ctx: AnnexRouteContext): Promise<void> {
+  ctx.res.setHeader('Cache-Control', 'no-store');
+  if (ctx.requireMtls()) return;
+  const principal = { ...ctx.principal }, server = tlsServer, generation = serverGeneration;
+  const pairing = humanPairings.capture(principal.fingerprint);
+  const current = combinePrivateReadAssertions(ctx.assertRecoveryCurrent, () => {
+    if (!server || server !== tlsServer || generation !== serverGeneration || !pairing.current()
+      || !stillAuthorized(principal, authorizerDeps) || !ctx.reauthorize().ok || !reverseRequestLive(ctx.req)
+      || ctx.req.aborted || ctx.res.destroyed || ctx.req.socket?.destroyed) throw new Error('agent_app_defaults_authorization_revoked');
+  });
+  ctx.assertRecoveryCurrent = current;
+  try {
+    current(); const answer = agentAppDefaultsRead(current);
+    ctx.assertRecoveryCurrent = combinePrivateReadAssertions(current, answer.assertRecoveryCurrent);
+    sendPrivateJson(ctx.res, 200, answer.data, ctx.assertRecoveryCurrent);
+  } catch {
+    // telemetry-exempt: no native path, settings or raw error is exposed on refusal.
+    sendPrivateJson(ctx.res, 403, { error: 'agent_app_defaults_unavailable' }, current);
+  }
+}
 async function handleAgentActionsCatalogRoute(ctx: AnnexRouteContext): Promise<void> {
   ctx.res.setHeader('Cache-Control', 'no-store');
   if (ctx.requireMtls()) return;
@@ -7226,6 +7248,7 @@ const ANNEX_HTTP_ROUTE_TABLE: AnnexHttpRoute[] = [
   { method: 'POST', pattern: /^\/api\/v1\/network\/agent-delivery-capabilities$/, handler: handleNetworkAgentDeliveryCapabilitiesRoute },
   { method: 'GET', pattern: /^\/api\/v1\/app\/notification-settings$/, handler: Object.assign(handleNotificationSettingsRoute, { privateRead: true as const }) },
   { method: 'GET', pattern: /^\/api\/v1\/app\/managed-library(?:\?[^#]*)?$/, handler: Object.assign(handleManagedLibraryRoute, { privateRead: true as const }) },
+  { method: 'GET', pattern: /^\/api\/v1\/app\/agent-defaults$/, handler: Object.assign(handleAgentAppDefaultsRoute, { privateRead: true as const }) },
   { method: 'GET', pattern: /^\/api\/v1\/network\/agent-actions-catalog(?:\?.*)?$/, handler: Object.assign(handleAgentActionsCatalogRoute, { privateRead: true as const }) },
   { method: 'GET', pattern: /^\/api\/v1\/network\/dispatcher-read(?:\?.*)?$/, handler: Object.assign(handleDispatcherReadRoute, { privateRead: true as const }) },
   { method: 'POST', pattern: /^\/api\/v1\/network\/project-links-capabilities$/, handler: (ctx) => handleReplicaNetworkRoute(ctx, PROJECT_LINKS_ROUTE, true) },

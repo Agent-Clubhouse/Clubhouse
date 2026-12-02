@@ -861,6 +861,11 @@ export function registerAnnexClientHandlers(): void {
     if (!isManagedLibraryQuery(query)) throw new Error('managed_library_invalid');
     const result = await annexClient.requestManagedLibrary(host, query, document); document.current(); return result;
   });
+  ipcMain.handle(IPC.ANNEX_CLIENT.GET_AGENT_APP_DEFAULTS, async (event, host: string) => {
+    const document = instructionDocument(event);
+    stringArg({ minLength: 1, maxLength: 256 })(host, 'host');
+    const result = await annexClient.requestAgentAppDefaults(host, document); document.current(); return result;
+  });
   ipcMain.handle(IPC.ANNEX_CLIENT.AGENT_INSTRUCTIONS, async (event, host: string, action: string, raw: unknown) => {
     const document = instructionDocument(event);
     stringArg({ minLength: 1, maxLength: 256 })(host, 'host');
