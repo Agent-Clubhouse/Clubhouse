@@ -24,6 +24,7 @@ import type { ChatDriverStartOptions } from '../../../shared/chat/runtime';
 import { CODEX_APP_SERVER_SCHEMA_VERSION } from './codex-protocol';
 import * as fx from './codex-protocol/__fixtures__/app-server-session';
 import { CodexAppServerClient } from './codex-app-server-client';
+import { startCancelledError } from './start-abort';
 
 const mockSpawn = vi.mocked(spawn);
 
@@ -135,6 +136,38 @@ describe('CodexChatDriver', () => {
   }
 
   // ── Start and resume ─────────────────────────────────────────────────────
+
+  describe('replacement creation authority', () => {
+    it.each([new Error('group_call_authority_retired'), startCancelledError()])('withholds thread creation after the handshake and preserves %s', async error => {
+      useServer({ initialize: () => null });
+      let authorized = true;
+      const assertAuthorized = vi.fn(() => { if (!authorized) throw error; });
+      const pending = new CodexChatDriver().start({ ...baseOpts, assertAuthorized });
+      await vi.waitFor(() => expect(server.requests('initialize')).toHaveLength(1));
+      expect(assertAuthorized).not.toHaveBeenCalled();
+      authorized = false;
+      server.send({ id: server.requests('initialize')[0].id, result: fx.initializeResult });
+      await expect(pending).rejects.toBe(error);
+      expect(assertAuthorized).toHaveBeenCalledOnce();
+      expect(server.requests('thread/start')).toHaveLength(0);
+      expect(server.requests('thread/resume')).toHaveLength(0);
+      expect(server.proc.kill).toHaveBeenCalledOnce();
+    });
+
+    it('checks passing authority synchronously immediately before creating one thread', async () => {
+      const assertAuthorized = vi.fn(() => {
+        expect(server.received.map(m => m.method)).toEqual(['initialize', 'initialized']);
+      });
+      useServer({ 'thread/start': () => {
+        expect(assertAuthorized).toHaveBeenCalledOnce();
+        return { result: fx.threadStartResult };
+      } });
+      const session = await new CodexChatDriver().start({ ...baseOpts, assertAuthorized });
+      expect(assertAuthorized).toHaveBeenCalledOnce();
+      expect(server.requests('thread/start')).toHaveLength(1);
+      await session.close();
+    });
+  });
 
   describe('startup cancellation (#2273)', () => {
     it('spawns nothing when the signal is already aborted', async () => {

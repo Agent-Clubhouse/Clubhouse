@@ -777,6 +777,7 @@ async function runChatStart(
         ...(params.preapprovedClubhouseTools?.length ? { preapprovedClubhouseTools: params.preapprovedClubhouseTools } : {}),
         ...(params.loadAllTools ? { loadAllTools: true } : {}),
         ...(startSignal ? { signal: startSignal } : {}),
+        ...(driver.id === 'codex_app_server' && assertAuthorized ? { assertAuthorized } : {}),
         });
         if (params.strictResume && resumeId && (session.nativeSessionId !== resumeId || session.resumeFallback)) {
           await session.close();
