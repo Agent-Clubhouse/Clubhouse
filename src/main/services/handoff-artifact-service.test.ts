@@ -214,3 +214,72 @@ it('reconciles a lost source answer only by explicit status and never silently r
   expect((await service.list(document, unknown.offer.id))[0].offer.state).toBe('offered');
   expect(calls.map(value => value.body.op)).toEqual(['capabilities', 'offer', 'status']);
 });
+
+it('declines a pending received offer idempotently and exposes it only to the original sender', async () => {
+  const { offer, authority } = receiver(); await service.network(authority, { op: 'offer', offer });
+  expect(await service.decline(document, offer.id)).toMatchObject({ offer: { state: 'declined' }, cleanupFailed: false });
+  expect(await service.decline(document, offer.id)).toMatchObject({ offer: { state: 'declined' }, cleanupFailed: false });
+  expect(await service.network(authority, { op: 'status', id: offer.id })).toMatchObject({ state: 'declined' });
+  await expect(service.network({ ...authority, owner: 'replacement-owner' }, { op: 'status', id: offer.id })).rejects.toMatchObject({ code: 'refused' });
+  await expect(service.save(document, offer.id, prompts())).rejects.toMatchObject({ code: 'refused' }); expect(calls).toEqual([]);
+});
+it('refuses decline during an active save and preserves the completed save', async () => {
+  const { offer, authority } = receiver(); await service.network(authority, { op: 'offer', offer });
+  const entered = barrier(), held = barrier();
+  const work = service.save(document, offer.id, { ...prompts(), chooseFolder: async () => { entered.release(); await held.promise; return target; } });
+  try {
+    await entered.promise; await expect(service.decline(document, offer.id)).rejects.toMatchObject({ code: 'busy' });
+    held.release(); await work;
+    await expect(service.decline(document, offer.id)).rejects.toMatchObject({ code: 'refused' });
+    expect(store.get(offer.id)?.offer.state).toBe('saved');
+  } finally { held.release(); await Promise.allSettled([work]); }
+});
+it('keeps unsafe staging and reports cleanup failure, then safely retries cleanup on repeat decline', async () => {
+  const { offer, authority } = receiver(); await service.network(authority, { op: 'offer', offer });
+  const stage = path.join(roots.received, offer.id); await fs.promises.symlink(target, stage, 'dir');
+  expect(await service.decline(document, offer.id)).toMatchObject({ offer: { state: 'declined' }, cleanupFailed: true });
+  expect((await fs.promises.lstat(stage)).isSymbolicLink()).toBe(true);
+  await fs.promises.unlink(stage);
+  expect(await service.decline(document, offer.id)).toMatchObject({ offer: { state: 'declined' }, cleanupFailed: false });
+});
+it('rechecks the original owner at the durable decline transition', async () => {
+  const { offer, authority } = receiver(); await service.network(authority, { op: 'offer', offer });
+  const transact = store.transact.bind(store);
+  vi.spyOn(store, 'transact').mockImplementationOnce((id, current, change) => { owners.set(A, 'replacement-source-owner'); return transact(id, current, change); });
+  await expect(service.decline(document, offer.id)).rejects.toMatchObject({ code: 'refused' });
+  expect(store.get(offer.id)?.offer.state).toBe('offered');
+});
+it('preserves an unknown received save when decline is requested', async () => {
+  const { offer, authority } = receiver(); await service.network(authority, { op: 'offer', offer });
+  await store.transact(offer.id, () => {}, old => ({ ...old!, offer: { ...old!.offer, state: 'unknown' } }));
+  await expect(service.decline(document, offer.id)).rejects.toMatchObject({ code: 'refused' });
+  expect(store.get(offer.id)?.offer.state).toBe('unknown');
+});
+it('discovers receiver decline only through explicit sender status and releases the frozen source', async () => {
+  const selected = await pick(), offered = await service.offer(document, selected.reference, B);
+  remote = async (_route, raw) => { expect(raw).toEqual({ op: 'status', id: offered.id }); return { status: 200, body: { ...offered, state: 'declined' } }; };
+  expect((await service.list(document, offered.id))[0].offer.state).toBe('declined');
+  expect(await fs.promises.readdir(roots.sent)).toEqual([]);
+  expect(await fs.promises.readFile(source)).toEqual(handoffArtifactZip());
+  expect(calls.map(value => value.body.op)).toEqual(['capabilities', 'offer', 'status']);
+  await expect(service.decline(document, offered.id)).rejects.toMatchObject({ code: 'refused' });
+});
+it('excludes a save while decline is waiting on durable publication', async () => {
+  const { offer, authority } = receiver(); await service.network(authority, { op: 'offer', offer });
+  const entered = barrier(), held = barrier(), transact = store.transact.bind(store);
+  vi.spyOn(store, 'transact').mockImplementationOnce(async (id, current, change) => { entered.release(); await held.promise; return transact(id, current, change); });
+  const work = service.decline(document, offer.id);
+  try {
+    await entered.promise;
+    await expect(service.save(document, offer.id, prompts())).rejects.toMatchObject({ code: 'busy' });
+    held.release(); expect(await work).toMatchObject({ offer: { state: 'declined' } });
+    expect(calls).toEqual([]);
+  } finally { held.release(); await Promise.allSettled([work]); }
+});
+it('keeps the sender source when a decline reply changes the original offer', async () => {
+  const selected = await pick(), offered = await service.offer(document, selected.reference, B);
+  remote = async () => ({ status: 200, body: { ...offered, state: 'declined', to: { machine: A } } });
+  await expect(service.list(document, offered.id)).rejects.toMatchObject({ code: 'outcome_unknown' });
+  expect(store.get(offered.id)?.offer.state).toBe('offered');
+  expect(await fs.promises.readdir(roots.sent)).toEqual([offered.id]);
+});
