@@ -1,3 +1,4 @@
+import { HelperAutoRules } from './HelperAutoRules';
 /**
  * Settings > Smart routing (#3186): the model and effort a difficulty picks on each CLI
  * (#2671). A choice is checked against the CLI's list when it's saved and each
@@ -201,16 +202,18 @@ export function HelperPresetsSection({ title = 'Presets by difficulty', autoLabe
   }, [refetchAfter, settings]);
 
   const update = useCallback(async (change: Omit<HelperRoutingUpdate, 'revision'>) => {
-    if (!settings) return;
+    if (!settings) return false;
     setBusy(true);
     setError(null);
     try {
       const result = await window.clubhouse.app.updateHelperRouting({ ...change, revision: settings.revision });
       if (result.ok === false) setError(result.message);
       if (result.settings) setSettings(result.settings);
+      return result.ok !== false;
     } catch (err) {
       // telemetry-exempt: shown on the page; main records refusals.
       setError(`Couldn’t save. ${err instanceof Error ? err.message : String(err)}`);
+      return false;
     } finally {
       setBusy(false);
     }
@@ -255,6 +258,8 @@ export function HelperPresetsSection({ title = 'Presets by difficulty', autoLabe
             {autoIntro(providers, settings.copilotAuto !== false, settings.autoBudget?.policy?.enabled === true)}
           </p>
         )}
+        {settings?.autoRules && <HelperAutoRules rules={settings.autoRules.rules} editable={settings.autoRules.editable}
+          busy={busy} serverTime={settings.serverTime} onSave={(autoRule) => update({ autoRule })} />}
         {settings?.autoBudget && (
           <div className="mt-2" data-testid="helper-budget-policy">
             <label className="flex items-center gap-2.5 text-[13px] text-ctp-text">

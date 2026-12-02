@@ -1,4 +1,4 @@
-import type { HelperAutoRule } from './helper-auto-rules';
+import type { HelperAutoRule, HelperAutoRuleChange } from './helper-auto-rules';
 import type { AutoBudgetPolicy, AutoBudgetReceipt } from './helper-auto-budget';
 import type { QuotaCalibrationPlan } from './helper-burn-pressure';
 /**
@@ -396,6 +396,7 @@ export interface HelperRoutingSettings {
   /** Allow Copilot as Auto's last resort. Absent on older desktops; defaults to true. */
   copilotAuto?: boolean;
   /** Capability absent on older desktops. Policy edits are app-wide only. */
+  autoRules?: { rules: HelperAutoRule[]; editable: boolean };
   autoBudget?: { policy: AutoBudgetPolicy | null; invalid: boolean; editable: boolean };
   /** With an agent in the request: whether it can use presets, and why not. */
   agent?: { usable: boolean; reason?: 'dispatcher_locked' | 'orchestration_off' };
@@ -435,6 +436,8 @@ export interface HelperRoutingUpdate {
   copilotAuto?: boolean;
   /** Explicit, versioned opt-in/off with selected provider reserves. Omission preserves the saved policy. */
   autoBudgetPolicy?: AutoBudgetPolicy;
+  /** One app-wide provider preference mutation, with server-owned identity and creation time. */
+  autoRule?: HelperAutoRuleChange;
 }
 
 export type HelperRoutingUpdateResult =

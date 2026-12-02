@@ -1,3 +1,4 @@
+import { helperAutoRuleStatus, isHelperAutoRuleChange } from '../../../../shared/helper-auto-rules';
 /**
  * Helper presets over the Clubhouse MCP (#2785): read them, and change or
  * reset them, through the same service as Settings > Smart selection and the phone
@@ -36,6 +37,7 @@ function parseUpdate(args: Record<string, unknown>): HelperRoutingUpdate | strin
 }
 
 export function registerHelperPresetTools(): void {
+  registerHelperAutoRuleTools();
   registerGlobalTool(
     'read_helper_presets',
     {
@@ -87,4 +89,43 @@ export function registerHelperPresetTools(): void {
     },
     { grant: { actions: ['settings.app.write'], target: 'app' } },
   );
+}
+
+/** Shares settings.app.read/write and the UI's revision-checked writer. */
+function registerHelperAutoRuleTools(): void {
+  registerGlobalTool('read_helper_auto_rules', {
+    description: 'Read helper Auto provider preference rules, revision, UTC windows, IANA display zones and Scheduled/Active/Expired status. Newest active creation wins, then greatest stable ID. An ineligible preferred provider is ignored. Does not change settings.',
+    inputSchema: { type: 'object', properties: {} },
+  }, async () => {
+    const settings = await readHelperRouting();
+    return json({ revision: settings.revision, serverTime: settings.serverTime,
+      rules: (settings.autoRules?.rules ?? []).map((rule) => ({ ...rule, status: helperAutoRuleStatus(rule, Date.parse(settings.serverTime)) })) });
+  }, { grant: { actions: ['settings.app.read'], target: 'app' } });
+
+  const fields = { provider: { type: 'string', enum: ['claude-code', 'codex-cli', 'copilot-cli'] },
+    startMs: { type: 'number', description: 'Inclusive UTC epoch milliseconds.' },
+    endMs: { type: 'number', description: 'Exclusive UTC epoch milliseconds, later than startMs.' },
+    zone: { type: 'string', description: 'IANA zone for display only.' } };
+  for (const operation of ['create', 'update', 'delete'] as const) {
+    registerGlobalTool(`${operation}_helper_auto_rule`, {
+      description: `${operation === 'create' ? 'Create' : operation === 'update' ? 'Edit' : 'Delete'} a helper Auto provider preference rule. Requires existing app settings permission and the revision from read_helper_auto_rules. `
+        + (operation === 'create' ? 'The server assigns stable ID and creation time. ' : 'Send its stable id. Editing preserves its creation time. ')
+        + 'UTC [startMs, endMs) window; zone is display only. No model override. Never bypasses eligibility, quota, reserve or pressure guards, or explicit request choices. Stale revisions change nothing.',
+      inputSchema: { type: 'object', additionalProperties: false,
+        properties: { revision: { type: 'string' }, ...(operation !== 'create' && { id: { type: 'string' } }), ...(operation !== 'delete' && fields) },
+        required: ['revision', ...(operation !== 'create' ? ['id'] : []), ...(operation !== 'delete' ? Object.keys(fields) : [])] },
+    }, async (_agentId, args) => {
+      const { revision, ...input } = args;
+      const change = { ...input, operation };
+      if (typeof revision !== 'string' || !isHelperAutoRuleChange(change)) return json({ ok: false, code: 'invalid_helper_routing', message: 'Send a revision and valid rule fields, with no model override.' }, true);
+      try {
+        const settings = await updateHelperPresets({ revision, autoRule: change }, { surface: 'mcp' });
+        return json({ ok: true, revision: settings.revision, rules: settings.autoRules?.rules ?? [] });
+      } catch (err) {
+        if (err instanceof HelperRoutingError) return json({ ok: false, code: err.code, message: err.message,
+          ...(err.settings && { revision: err.settings.revision, rules: err.settings.autoRules?.rules ?? [] }) }, true);
+        throw err;
+      }
+    }, { grant: { actions: ['settings.app.write'], target: 'app' } });
+  }
 }

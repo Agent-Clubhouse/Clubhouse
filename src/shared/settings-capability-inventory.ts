@@ -105,6 +105,9 @@ export const SETTINGS_CAPABILITY_INVENTORY = {
     {"id":"agent.actions","scope":"agent","page":"actions","label":"Actions","group":"existing navigation","disposition":"pending-field-review","reason":"Location family only; not a claim that each control has a complete persisted-owner or capability join. Reuses #2750/#3925 current navigation; no regrouping."},
     {"id":"agent.preview","scope":"agent","page":"preview","label":"Preview","group":"existing navigation","disposition":"pending-field-review","reason":"Location family only; not a claim that each control has a complete persisted-owner or capability join. Reuses #2750/#3925 current navigation; no regrouping."}
   ],
+  "specializedControls": [
+    {"id":"app.smart-selection.provider-rules","page":"smart-selection","owner":"app orchestration-settings.json helperAutoRules","controls":["add rule","edit rule provider/startMs/endMs/zone","delete rule"],"valueContract":"HelperAutoRule: three candidate providers; safe UTC epoch millisecond [startMs,endMs) bounds; IANA display zone only. Empty by default; no inheritance. Server owns id/createdAtMs; edits preserve creation order. Status and winning preference are derived, not persisted.","support":{"read":"read_helper_auto_rules and getHelperRouting","write":"create/update/delete_helper_auto_rule and updateHelperRouting.autoRule","preview":"derived status and eligible-only preference explanation","create":"same revisioned writer","template":"not supported","local":"HelperAutoRules in HelperPresetsSection","remote":"MCP supported; mobile reads settings but has no rule mutation field"},"authority":"Existing settings.app.read/write target app; Dispatcher Ask first by default, concrete arguments reviewed by existing grant gate; no new grant. Desktop human settings uses existing IPC authority. Project writes refused.","canonicalService":"helper-routing.ts updateHelperPresets/writePresets -> orchestration-settings.ts saveHelperAutoRules","audit":"helper_auto.rules before/after via appendSettingsAudit; refusal helper_presets; clubhouse.helper_routing.changed set event","readback":"readHelperRouting.autoRules; stale edits return current settings","broadcast":"emitChanged existing helperRouting changed event","revision":"Existing helper presets revision and writer queue; stale revision changes nothing","evidenceTests":["src/main/services/helper-routing.test.ts","src/main/services/clubhouse-mcp/tools/helper-preset-tools.test.ts","src/renderer/features/settings/HelperAutoRules.test.tsx"],"acceptance":"Local unit/component/typecheck evidence; live desktop/phone/paired-host acceptance deferred"}
+  ],
   "generatorContracts": [
     {"id":"managed-assets-templates","source":"src/shared/managed-agents-types.ts","owner":"managed-agents service","reason":"Parameterized parts/templates/configuration; classify generator contract, never runtime contents.","disposition":"pending-field-review"},
     {"id":"asset-catalog","source":"src/shared/asset-catalog-types.ts","owner":"asset-catalog service","reason":"Revisioned managed assets and composition; specialized tool/approval joins pending.","disposition":"pending-field-review"},
@@ -117,6 +120,7 @@ export const SETTINGS_CAPABILITY_INVENTORY = {
   ],
   "surfaceSources": [
     {"file":"src/renderer/features/agents/CodexMcpSection.tsx","sha256":"03f899b2c14a782f0fa8a57fd7ca9c25f783ad0dfc73ea7700a3d242806fdff2"},
+    {"file":"src/renderer/features/settings/HelperAutoRules.tsx","sha256":"fc86a21f0adc50bf929e58af86d69f890ed2cbdbb37aa502430b93dcf7f44bff"},
     {"file":"src/renderer/features/agents/AgentGrantsSettings.tsx","sha256":"8485d77f5b234694014bbc851ccf52dae3958872ed1239aa94ea09fa3fe0aa5f"},
     {"file":"src/renderer/features/agents/AgentSettingsView.tsx","sha256":"49dc03757aca71904cdbeca87ca499220b043802cc4b44344c44018b3b6baf03"},
     {"file":"src/main/services/cli-config-scopes.ts","sha256":"e2214e8670e6e5ca9dc14a5e4d0138a3c21747bb05019930336118bc04c86979"},
@@ -178,7 +182,7 @@ export const SETTINGS_CAPABILITY_INVENTORY = {
     {"file":"src/renderer/features/settings/HandoffArtifactsPanel.tsx","sha256":"398a50a065b0809d9f8c136429cfef9a3ab672d45c79b4030be19fb509aa4bb1"},
     {"file":"src/renderer/features/settings/HandoffSecretSettingsSection.tsx","sha256":"a1d190c70a4c50ce2c1413058027131781a84240c8c41d19cda2b0ffea615b0d"},
     {"file":"src/renderer/features/settings/HandoffTransferSettingsSection.tsx","sha256":"51710b63f2eec4bc90bf2c359d10c26ce1cbb679f80b93c2d751c68bc5b3b21a"},
-    {"file":"src/renderer/features/settings/HelperPresetsSection.tsx","sha256":"6e493b99f34d47789d7394f80618887bcffe993b153d8582687bd336dc15c90c"},
+    {"file":"src/renderer/features/settings/HelperPresetsSection.tsx","sha256":"4048d7ac508fb42fcce1a750f5f2241147ca568d36f2840187e86f378535f67b"},
     {"file":"src/renderer/features/settings/HelpersSettingsView.tsx","sha256":"44f5e848e5dfbac00db01a3b7969dd30655a466775a67f8e828130038361ffdc"},
     {"file":"src/renderer/features/settings/KeyboardShortcutsSettingsView.tsx","sha256":"470db432cfbd811e033e2324d95ea64f7a8380c228426b9a5d200c55040a0893"},
     {"file":"src/renderer/features/settings/LegacyDefaultsSection.tsx","sha256":"9fb03c6eab5bf7f49f952d8bffb72de446c345e4a793b89e2f4f08e1c62bd090"},

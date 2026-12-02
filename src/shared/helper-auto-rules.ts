@@ -29,3 +29,21 @@ export function activeHelperAutoRule(rules: readonly HelperAutoRule[], now: numb
   return rules.filter((r) => isHelperAutoRule(r) && helperAutoRuleStatus(r, now) === 'Active')
     .sort((a, b) => b.createdAtMs - a.createdAtMs || (a.id < b.id ? 1 : a.id > b.id ? -1 : 0))[0];
 }
+
+export type HelperAutoRuleFields = Pick<HelperAutoRule, 'provider' | 'startMs' | 'endMs' | 'zone'>;
+export type HelperAutoRuleChange =
+  | ({ operation: 'create' } & HelperAutoRuleFields)
+  | ({ operation: 'update'; id: string } & HelperAutoRuleFields)
+  | { operation: 'delete'; id: string };
+
+/** Reject hidden model overrides and caller-supplied creation identities. */
+export function isHelperAutoRuleChange(value: unknown): value is HelperAutoRuleChange {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) return false;
+  const r = value as Record<string, unknown>;
+  const allowed = r.operation === 'create' ? ['operation', 'provider', 'startMs', 'endMs', 'zone']
+    : r.operation === 'update' ? ['operation', 'id', 'provider', 'startMs', 'endMs', 'zone']
+      : r.operation === 'delete' ? ['operation', 'id'] : [];
+  if (!allowed.length || Object.keys(r).some((key) => !allowed.includes(key))) return false;
+  if (r.operation !== 'create' && (typeof r.id !== 'string' || !/^[a-zA-Z0-9_-]{1,128}$/.test(r.id))) return false;
+  return r.operation === 'delete' || isHelperAutoRule({ ...r, id: 'validation', createdAtMs: 0 });
+}

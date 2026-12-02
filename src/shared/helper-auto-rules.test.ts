@@ -16,3 +16,13 @@ describe('Auto rule contract', () => {
     expect(activeHelperAutoRule([rule], 2000)).toBeUndefined();
   });
 });
+
+it('rejects model overrides, caller-supplied creation metadata and unknown mutation fields', async () => {
+  const { isHelperAutoRuleChange } = await import('./helper-auto-rules');
+  const change = { operation: 'create', provider: rule.provider, startMs: rule.startMs, endMs: rule.endMs, zone: rule.zone };
+  expect(isHelperAutoRuleChange(change)).toBe(true);
+  for (const extra of [{ model: 'model' }, { createdAtMs: 0 }, { id: 'chosen' }, { unknown: true }]) expect(isHelperAutoRuleChange({ ...change, ...extra })).toBe(false);
+  expect(isHelperAutoRuleChange({ ...change, startMs: 1000.5 })).toBe(false);
+  expect(isHelperAutoRuleChange({ operation: 'delete', id: 'r1' })).toBe(true);
+  expect(isHelperAutoRuleChange({ operation: 'delete', id: 'r1', provider: rule.provider })).toBe(false);
+});

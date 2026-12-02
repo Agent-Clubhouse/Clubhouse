@@ -560,6 +560,23 @@ their existing path and never apply these rules.
 
 A routing snapshot includes `appliedRule` and the `scheduled_provider` reason,
 including when Auto would already have selected that provider. Expiry needs no
-cleanup write. This engine slice adds settings persistence but does not expose
-rule editing yet. Helper presets rows and MCP CRUD under the existing Auto
-settings grant are follow-up work.
+cleanup write. Rule editing is exposed in Helper presets and MCP under the existing Auto
+settings grant.
+
+### Editing scheduled rules
+
+Smart routing's Helper presets section provides rule rows with live Scheduled,
+Active and Expired status. Add or edit a provider and explicit UTC start/end
+instants; the saved IANA zone controls the displayed window only. Edits preserve
+creation time and stable ID, so changing a window does not silently promote an
+older rule. The page explains the winning active preference and that it applies
+only when its provider is eligible.
+
+MCP uses `read_helper_auto_rules` and `create_helper_auto_rule`,
+`update_helper_auto_rule`, `delete_helper_auto_rule`. Reads return revision and
+status. Mutations send that revision and use the same writer, audit and change
+notification as the desktop. The existing `settings.app.read` and
+`settings.app.write` app grants apply, including the existing Ask first review.
+No new grant is introduced. IDs and creation times are server-owned. Unknown
+fields, model overrides, invalid windows/zones, project writes and stale edits
+are refused. These tools do not enable Smart routing itself.
