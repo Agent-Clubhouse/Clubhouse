@@ -1,3 +1,4 @@
+import { parseCodexMcpConfig, CodexMcpConfigError, type ParsedCodexMcpConfig } from '../../shared/codex-mcp-config';
 import { parseMcpJson } from '../../shared/mcp-config';
 import { replaceWildcards, type WildcardContext } from '../../shared/wildcard-replacer';
 import { auditChanges, projectAuditTarget, type AuditKeyFormat } from './settings-audit';
@@ -538,6 +539,27 @@ export async function deleteSkill(worktreePath: string, skillName: string, conv?
   const c = conv || CLAUDE_CODE_CONVENTIONS;
   const dir = path.join(worktreePath, skillsFolderOf(c), skillName);
   await fsp.rm(dir, { recursive: true, force: true });
+}
+
+/** Passive local native-format snapshot. Not used by launch/chat or the JSON editor.
+ * A missing file returns null; empty and invalid files retain their exact UTF-8 text.
+ * Future MCP-only writes must splice text ranges, preserving every other byte.
+ */
+export async function readCodexMcpConfig(worktreePath: string): Promise<{
+  format: 'toml'; raw: string;
+  validation: { ok: true; servers: ParsedCodexMcpConfig['servers'] } | { ok: false; code: CodexMcpConfigError['code'] };
+} | null> {
+  let raw: string;
+  try { raw = new TextDecoder('utf-8', { fatal: true, ignoreBOM: true }).decode(await fsp.readFile(path.join(worktreePath, '.codex', 'config.toml'))); }
+  catch (error) {
+    if (isEnoent(error)) return null;
+    throw new Error('Could not read Codex TOML configuration. The file was preserved.');
+  }
+  try { return { format: 'toml', raw, validation: { ok: true, servers: parseCodexMcpConfig(raw).servers } }; }
+  catch (error) {
+    if (!(error instanceof CodexMcpConfigError)) throw error;
+    return { format: 'toml', raw, validation: { ok: false, code: error.code } };
+  }
 }
 
 /** Missing and intentionally empty are different. Never hide read errors or non-JSON files. */

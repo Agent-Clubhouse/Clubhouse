@@ -72,3 +72,48 @@ describe('local group project cascade', () => {
   });
 
 });
+
+describe('reviewed group delete execution seam', () => {
+  const execution = () => ({ check: vi.fn(), started: vi.fn(), completed: vi.fn() });
+  it('runs exactly the local cascade stages with main-owned evidence', async () => {
+    const release = vi.fn(), service = createLocalGroupProjectDeleteService(release), evidence = execution();
+    await service.executeReviewed('gp', structuredClone(impact), evidence);
+    const stages = ['tombstone', 'canvases', 'guidance', 'roles', 'bindings', 'actions', 'stores'];
+    expect(evidence.started.mock.calls.flat()).toEqual(stages);
+    expect(evidence.completed.mock.calls.flat()).toEqual(stages);
+    expect(release).toHaveBeenCalledExactlyOnceWith('gp');
+    expect(mocks.begin).toHaveBeenCalledExactlyOnceWith('gp', { expectedSeq: 3, withinExclusive: true });
+    expect(mocks.pending).not.toHaveBeenCalled();
+  });
+  it.each(['membership', 'canvas', 'sequence', 'target', 'authority'])('refuses changed %s with zero deletion effects', async kind => {
+    const release = vi.fn(), service = createLocalGroupProjectDeleteService(release), evidence = execution();
+    const expected = structuredClone(impact);
+    if (kind === 'membership') mocks.inventory.mockResolvedValue({ ...impact, revisions: ['3', 'canvas', 'changed membership'] });
+    if (kind === 'canvas') mocks.canvas.mockResolvedValue({ revision: 'changed', entries: [] });
+    if (kind === 'sequence') mocks.exclusive.mockImplementation(async (_id, callback) => callback({ seq: 4 }));
+    if (kind === 'target') expected.groupProjectId = 'other';
+    if (kind === 'authority') mocks.canvas.mockImplementation(async () => {
+      evidence.check.mockImplementation(() => { throw new Error('retired'); });
+      return { revision: 'canvas', entries: [] };
+    });
+    await expect(service.executeReviewed('gp', expected, evidence)).rejects.toThrow();
+    for (const effect of [mocks.begin, mocks.remove, mocks.purge, release, mocks.purgeActions, mocks.finish]) expect(effect).not.toHaveBeenCalled();
+    expect(evidence.started).not.toHaveBeenCalled();
+    expect(mocks.pending).not.toHaveBeenCalled();
+  });
+  it.each(['canvases', 'bindings', 'actions', 'stores'])('keeps partial %s failure evidence without replaying the cascade', async failed => {
+    const release = vi.fn(), service = createLocalGroupProjectDeleteService(release), evidence = execution();
+    const failure = () => { throw new Error('partial failure'); };
+    if (failed === 'canvases') mocks.remove.mockImplementation(failure);
+    if (failed === 'bindings') release.mockImplementation(failure);
+    if (failed === 'actions') mocks.purgeActions.mockImplementation(failure);
+    if (failed === 'stores') mocks.finish.mockImplementation(failure);
+    await expect(service.executeReviewed('gp', structuredClone(impact), evidence)).rejects.toThrow('partial failure');
+    const started = evidence.started.mock.calls.flat(), completed = evidence.completed.mock.calls.flat();
+    expect(started.at(-1)).toBe(failed);
+    expect(completed).toEqual(started.slice(0, -1));
+    expect(mocks.begin).toHaveBeenCalledTimes(1);
+    expect(mocks.pending).not.toHaveBeenCalled();
+    expect(mocks.exclusivePending).not.toHaveBeenCalled();
+  });
+});

@@ -400,7 +400,7 @@ describe('grant.answer: the desktop\'s answer, from a phone', () => {
       expect(connectionApprovalView(row)).toMatchObject({ from: 'b', to: args.to, twoWay: true, allow: args.allow });
       expect(connectionApprovalView(row)!.canonical).toBeUndefined();
       await expect(withSettingsSurface('annex_desktop', machine, () => runGrantCommand(
-        { ...command(row.requestId, 'allow_once'), reviewedDigest: 'a'.repeat(64) }, places, { viewer: machine, assertAuthorized: () => {} },
+        { ...command(row.requestId, 'allow_once'), reviewedDigest: 'a'.repeat(64) }, places, { viewer: machine, features: ['delete-review-mode'], assertAuthorized: () => {} },
       ))).rejects.toMatchObject({ code: 'grant_request_changed' });
       expect(consumeCallApproval(callKey('b', 'connect_agents', args))).toBe(false);
       expect(listGrantRequests()).toHaveLength(1);
@@ -642,4 +642,19 @@ it('projects the entire import review and binds its metadata and full review tex
   expect(row.details).toHaveLength(5000);
   expect(reviewApprovalView(row)?.canonical).toBe(reviewApprovalView(recorded.request)?.canonical);
   expect(reviewApprovalView({ ...row, importReview: { ...importReview, commit: 'b'.repeat(40) } })?.canonical).not.toBe(reviewApprovalView(row)?.canonical);
+});
+
+it.each([4000, 4001])('negotiates complete plain call arguments at %i characters', async (length) => {
+  const recorded = recordGrantRequest('long-call', { kind: 'call', agentId: 'a1', agentName: 'Ada', projectPath: '/p', actions: ['group_project.manage'], where: 'batch', toolName: 'group_project.membership', argumentsText: 'x'.repeat(length) }, NOW);
+  if (!recorded.ok) throw new Error('not recorded');
+  const row = buildMobileGrantRequests(places)[0];
+  const viewer = { fingerprint: 'peer', sessionOnly: false, networkEnabled: true, hostLabel: 'Host' };
+  const old = mobileGrants.grantSnapshotForPeer([row], viewer).grantRequests[0];
+  if (length > 4000) expect(old).toMatchObject({ reviewUnavailable: true, answers: [], arguments: null });
+  else expect(old).toEqual(row);
+  expect(mobileGrants.grantSnapshotForPeer([row], { ...viewer, features: ['delete-review-mode'] }).grantRequests).toEqual([row]);
+  if (length > 4000) {
+    await expect(withSettingsSurface('annex_desktop', 'peer', () => runGrantCommand(command(row.requestId, 'allow_once'), places, { viewer: 'peer', features: [], assertAuthorized: () => {} }))).rejects.toMatchObject({ code: 'review_unavailable' });
+    expect(peekGrantRequest(row.requestId)).not.toBeNull();
+  }
 });

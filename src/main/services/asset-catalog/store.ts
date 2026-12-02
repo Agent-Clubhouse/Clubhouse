@@ -106,6 +106,23 @@ import {
   validatePayload,
 } from './validation';
 
+/** Main-only, optional authority at the native writer. Default/local callers retain their existing behavior. */
+export interface AssetCatalogWritePrecondition {
+  check(): void;
+  /** A native write may begin after this notification, even if primary publication later fails. */
+  effect?(phase: 'revision' | 'catalog'): void;
+  /** Observation after the index rename succeeds; never an authorization decision. */
+  committed?(entry: Readonly<CatalogEntry>): void;
+}
+interface NativeWritePrecondition { check(): void; effect(): void }
+const writePrecondition = (guard: AssetCatalogWritePrecondition | undefined, phase: 'revision' | 'catalog'): NativeWritePrecondition | undefined => guard && {
+  check: () => guard.check(), effect: () => guard.effect?.(phase),
+};
+function noteCatalogCommit(guard: AssetCatalogWritePrecondition | undefined, entry: CatalogEntry): void {
+  try { guard?.committed?.(structuredClone(entry)); }
+  catch { /* telemetry-exempt: an observer failure cannot reinterpret a completed native index rename or expose private metadata. */ }
+}
+
 export class AssetCatalogError extends Error {
   constructor(
     readonly code: AssetCatalogErrorCode,
@@ -143,9 +160,10 @@ const RENAME_ATTEMPTS = 5;
 const RENAME_BACKOFF_MS = 50;
 
 /** Windows refuses a rename while something, often a virus scanner, holds the target open for a moment. */
-async function renameWithRetry(rename: (from: string, to: string) => Promise<void>, from: string, to: string, beforeCommit?: () => Promise<void>): Promise<void> {
+async function renameWithRetry(rename: (from: string, to: string) => Promise<void>, from: string, to: string, beforeCommit?: () => Promise<void>, check?: () => void): Promise<void> {
   for (let attempt = 1; ; attempt++) {
     if (beforeCommit) await beforeCommit();
+    check?.();
     try {
       await rename(from, to);
       return;
@@ -333,18 +351,21 @@ export function createAssetCatalogStore(options: AssetCatalogStoreOptions) {
     return run;
   };
 
-  async function writeAtomically(file: string, body: string, beforeCommit?: () => Promise<void>): Promise<void> {
+  async function writeAtomically(file: string, body: string, beforeCommit?: () => Promise<void>, precondition?: NativeWritePrecondition): Promise<void> {
+    precondition?.check(); precondition?.effect();
     await fsp.mkdir(path.dirname(file), { recursive: true });
     const tmp = `${file}.tmp.${randomUUID().slice(0, 8)}`;
     try {
+      precondition?.check();
       const handle = await fsp.open(tmp, 'w');
       try {
+        precondition?.check();
         await handle.writeFile(body, 'utf-8');
         await handle.sync();
       } finally {
         await handle.close();
       }
-      await renameWithRetry(rename, tmp, file, beforeCommit);
+      await renameWithRetry(rename, tmp, file, beforeCommit, precondition && (() => precondition.check()));
     } catch (err) {
       await fsp.rm(tmp, { force: true }).catch((): void => undefined);
       throw err;
@@ -380,18 +401,18 @@ export function createAssetCatalogStore(options: AssetCatalogStoreOptions) {
     return parsed as unknown as CatalogIndex;
   }
 
-  async function commitIndex(index: CatalogIndex, beforeCommit?: () => Promise<void>): Promise<void> {
-    await persist.timed('asset_catalog', () => writeAtomically(indexPath, JSON.stringify(index, null, 2), beforeCommit));
+  async function commitIndex(index: CatalogIndex, beforeCommit?: () => Promise<void>, precondition?: AssetCatalogWritePrecondition): Promise<void> {
+    await persist.timed('asset_catalog', () => writeAtomically(indexPath, JSON.stringify(index, null, 2), beforeCommit, writePrecondition(precondition, 'catalog')));
   }
 
-  async function writeRevisionFile(entry: Pick<CatalogEntry, 'id' | 'kind'>, record: AssetRevisionRecord, payload: AssetPayload): Promise<void> {
+  async function writeRevisionFile(entry: Pick<CatalogEntry, 'id' | 'kind'>, record: AssetRevisionRecord, payload: AssetPayload, precondition?: AssetCatalogWritePrecondition): Promise<void> {
     await writeAtomically(revisionPath(entry.id, record.revision), JSON.stringify({
       assetId: entry.id,
       kind: entry.kind,
       revision: record.revision,
       contentHash: record.contentHash,
       payload,
-    }));
+    }), undefined, writePrecondition(precondition, 'revision'));
   }
 
   async function readRevisionFile(entry: CatalogEntry, revision: number): Promise<AssetPayload> {
@@ -949,7 +970,7 @@ export function createAssetCatalogStore(options: AssetCatalogStoreOptions) {
     },
 
     /** Save a new asset, unassigned. A main-only guard runs after queued/payload work, before every index rename attempt. */
-    createAsset(input: { kind: AssetKind; name: string; payload: unknown; source?: AssetSource; owner?: AssetOwner }, beforeCommit?: () => Promise<void>): Promise<CatalogEntry> {
+    createAsset(input: { kind: AssetKind; name: string; payload: unknown; source?: AssetSource; owner?: AssetOwner }, beforeCommit?: () => Promise<void>, precondition?: AssetCatalogWritePrecondition): Promise<CatalogEntry> {
       return guarded({ scope: 'app', key: `assetCatalog.${input.kind}` }, () => serial(async () => {
         const source = input.source ?? { kind: 'user' as const };
         const owner = input.owner ?? { kind: 'library' as const };
@@ -971,8 +992,9 @@ export function createAssetCatalogStore(options: AssetCatalogStoreOptions) {
           headRevision: 1,
           revisions: [record],
         };
-        await writeRevisionFile(entry, record, payload);
-        await commitIndex({ ...index, assets: { ...index.assets, [entry.id]: entry } }, beforeCommit);
+        await writeRevisionFile(entry, record, payload, precondition);
+        await commitIndex({ ...index, assets: { ...index.assets, [entry.id]: entry } }, beforeCommit, precondition);
+        noteCatalogCommit(precondition, entry);
         await auditCommitted('app', `assetCatalog.${entry.kind}.created`, entry.id);
         return entry;
       }));
@@ -999,7 +1021,7 @@ export function createAssetCatalogStore(options: AssetCatalogStoreOptions) {
       payload: unknown;
       impactFingerprint?: string;
       context?: ImpactContext;
-    }): Promise<CatalogEntry> {
+    }, precondition?: AssetCatalogWritePrecondition): Promise<CatalogEntry> {
       return guarded({ scope: 'app', key: 'assetCatalog.revision', targetId: isAssetId(input.assetId) ? input.assetId : undefined }, () => serial(async () => {
         const index = await loadIndex();
         const entry = getLiveEntry(index, input.assetId);
@@ -1018,15 +1040,16 @@ export function createAssetCatalogStore(options: AssetCatalogStoreOptions) {
         }
 
         const updated: CatalogEntry = { ...entry, headRevision: record.revision, revisions: [...entry.revisions, record] };
-        await writeRevisionFile(entry, record, payload);
-        await commitIndex({ ...index, assets: { ...index.assets, [entry.id]: updated } });
+        await writeRevisionFile(entry, record, payload, precondition);
+        await commitIndex({ ...index, assets: { ...index.assets, [entry.id]: updated } }, undefined, precondition);
+        noteCatalogCommit(precondition, updated);
         await auditCommitted('app', `assetCatalog.${entry.kind}.revision`, entry.id);
         return updated;
       }));
     },
 
     /** Change the display name. References are by id and destinations come from the payload, so neither moves. */
-    renameAsset(input: { assetId: string; expectedName: string; name: string }): Promise<CatalogEntry> {
+    renameAsset(input: { assetId: string; expectedName: string; name: string }, precondition?: AssetCatalogWritePrecondition): Promise<CatalogEntry> {
       return guarded({ scope: 'app', key: 'assetCatalog.name', targetId: isAssetId(input.assetId) ? input.assetId : undefined }, () => serial(async () => {
         requireValidName(input.name);
         const index = await loadIndex();
@@ -1034,7 +1057,8 @@ export function createAssetCatalogStore(options: AssetCatalogStoreOptions) {
         if (entry.source.kind === 'builtin') throw new AssetCatalogError('builtin_read_only', { assetId: entry.id });
         if (entry.name !== input.expectedName) throw new AssetCatalogError('stale_name', { assetId: entry.id });
         const updated: CatalogEntry = { ...entry, name: input.name };
-        await commitIndex({ ...index, assets: { ...index.assets, [entry.id]: updated } });
+        await commitIndex({ ...index, assets: { ...index.assets, [entry.id]: updated } }, undefined, precondition);
+        noteCatalogCommit(precondition, updated);
         await auditCommitted('app', `assetCatalog.${entry.kind}.name`, entry.id);
         return updated;
       }));
