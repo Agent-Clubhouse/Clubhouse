@@ -18,7 +18,8 @@
  */
 
 import { getSatellites } from '../../annex-client';
-import { isNetworkComputer } from '../../annex-agent-calls';
+import { currentRemoteCaller, isNetworkComputer } from '../../annex-agent-calls';
+import { remoteSnapshotFreshness } from './remote-snapshots';
 import { mcpCallerKind } from '../mcp-call-gate';
 import { bindingManager } from '../binding-manager';
 import { registerGlobalTool } from '../tool-registry';
@@ -141,24 +142,7 @@ async function connectedAgentsOrNone(project: Project, toolName: string, include
   }
 }
 
-/**
- * How fresh another computer's rows are (MCP-10). Rows come from the last snapshot
- * that computer sent, which can be old once the link drops; say so, and say unknown
- * rather than guess when no receipt time was kept.
- */
-export function remoteSnapshotFreshness(satellite: { state?: string; snapshotAt?: number; needsPairing?: boolean }, now = Date.now()) {
-  const at = typeof satellite.snapshotAt === 'number' && Number.isFinite(satellite.snapshotAt) && satellite.snapshotAt <= now ? satellite.snapshotAt : null;
-  const connection = ['connected', 'connecting', 'discovering', 'disconnected'].includes(satellite.state ?? '') ? satellite.state as string : 'unknown';
-  return {
-    connection,
-    ...(satellite.needsPairing && { needs_pairing: true }),
-    snapshot: {
-      source: connection === 'connected' ? 'connected' : 'cached',
-      as_of: at === null ? null : new Date(at).toISOString(),
-      age_seconds: at === null ? null : Math.round((now - at) / 1000),
-    },
-  };
-}
+export { remoteSnapshotFreshness } from './remote-snapshots';
 
 async function listAgents(callerId: string): Promise<McpToolResult> {
   const projects = await projectStore.list();
@@ -176,7 +160,8 @@ async function listAgents(callerId: string): Promise<McpToolResult> {
   }
   const remoteSources: Record<string, unknown>[] = [];
   const now = Date.now();
-  for (const satellite of getSatellites()) {
+  // Read for another computer's Dispatcher (#4138): only this computer's own agents, never its copies of others'.
+  for (const satellite of currentRemoteCaller() ? [] : getSatellites()) {
     if (!isNetworkComputer(satellite.fingerprint) || !satellite.snapshot) continue;
     const freshness = remoteSnapshotFreshness(satellite, now);
     remoteSources.push({ machine: { fingerprint: satellite.fingerprint, name: satellite.alias }, ...freshness });

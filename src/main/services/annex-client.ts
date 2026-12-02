@@ -1,4 +1,5 @@
 import { CHECKPOINT_ERROR_PREFIX, CHECKPOINT_LIMITS, isCheckpointView, isCheckpointAdmission, isCheckpointReceipt, sameCheckpointTarget, type CheckpointTarget, type CheckpointChange } from '../../shared/remote-checkpoint-operation';
+import { notePairingRenewed } from './annex-pairing-renewal';
 import { isAgentSessionResumeResult, type AgentSessionResumeResult } from '../../shared/agent-session-resume';
 import { UPDATE_RECOVERY_PATH, isUpdateRecovery, isUpdateRecoveryAction, type UpdateRecovery, type UpdateRecoveryAction } from '../../shared/annex-update-recovery';
 import { OPERATION_REFUSAL_HEADER } from '../../shared/operation-receipt';
@@ -119,6 +120,9 @@ import type { GroupProjectScope } from '../../shared/group-project-types';
 import { AGENT_INSTRUCTIONS_ERROR_PREFIX, AGENT_INSTRUCTIONS_LIMITS, isAgentInstructionsView, isAgentInstructionsChange, isAgentInstructionsTarget,
   isAgentInstructionsAdmission, isAgentInstructionsReceipt, sameAgentInstructionsTarget,
   type AgentInstructionsTarget, type LocalAgentInstructionsChange, type LocalAgentInstructionsView } from '../../shared/remote-agent-instructions';
+import { AGENT_PROVIDER_SKILLS_ERROR_PREFIX, AGENT_PROVIDER_SKILLS_LIMITS, isAgentProviderSkillsAgent, isAgentProviderSkillsInventory,
+  isAgentProviderSkillsView, isAgentProviderSkillsChange, isAgentProviderSkillsTarget, isAgentProviderSkillsAdmission, isAgentProviderSkillsReceipt, sameAgentProviderSkillsTarget,
+  type AgentProviderSkillsAgent, type AgentProviderSkillsTarget, type LocalAgentProviderSkillsChange, type LocalAgentProviderSkillsView } from '../../shared/remote-agent-provider-skills';
 import type { RemoteFileWatchUpdate } from '../../shared/remote-file-watch';
 import { RemoteDeletePatchClient } from './remote-delete-patch-client';
 import { DELETE_PATCH_RESPONSE_BYTES } from '../../shared/delete-patch-wire';
@@ -3064,7 +3068,7 @@ function fixedUpdateRecoveryRequest(input: SatelliteRequest): boolean {
 }
 
 async function requestSatelliteRaw(fingerprint: string, input: SatelliteRequest): Promise<SatelliteResponse> {
-  if (input.signal?.aborted) throw new Error('Annex request aborted.');
+  if (input.signal?.aborted) throw Object.assign(new annexControl.ControlRequestError('cancelled', false, randomUUID()), { message: 'Annex request aborted.' });
   const sat = satelliteFor(fingerprint);
   const key = sat?.fingerprint ?? fingerprint.toLowerCase();
   if (input.updateRecovery && !fixedUpdateRecoveryRequest(input)) throw new Error('Unsupported update recovery request');
@@ -3074,7 +3078,7 @@ async function requestSatelliteRaw(fingerprint: string, input: SatelliteRequest)
     direct: input.privateWatchVia === 'reverse' ? null : sat?.state === 'connected' || recoveryDirect ? { fingerprint: key, host: sat.host, port: sat.mainPort, source: 'known' } : null,
     reverse: input.privateWatchVia !== 'direct' && reverseControllerReadReady(key),
   });
-  if (!route) throw new Error('Satellite not connected');
+  if (!route) throw Object.assign(new annexControl.ControlRequestError('transport_unavailable', false, randomUUID()), { message: 'Satellite not connected' });
   const lease: SatelliteRequestLease = {
     ...(recoveryDirect && route.via === 'direct' && { updateRecovery: { host: sat.host, port: sat.mainPort } }),
     fingerprint: key, via: route.via, trust: controllerReadTrust(key),
@@ -4248,6 +4252,8 @@ async function pairOverTls(target: {
   }, certContinuity)));
 
   probedCertificates.delete(fingerprint);
+  // A new pairing starts new read lifetimes on this side too (#4129); earlier pending reads end.
+  notePairingRenewed(fingerprint);
   if (myPairing) membership.adoptOwnPairing(myPairing);
   if (body.network === 1 && annexSettings.networkEnabled(localSettings)) membership.noteLocalJoin(fingerprint);
   if (discoveredServices.delete(fingerprint)) broadcastDiscoveredChanged();
@@ -4708,7 +4714,7 @@ function instructionReadProof(lease: SatelliteRequestLease, document: Instructio
     if (!identity) { identity = randomBytes(16).toString('hex'); instructionTransportIdentities.set(lease.satellite, identity); }
   }
   return createHmac('sha256', instructionProofKey).update(JSON.stringify([lease.fingerprint, lease.via, lease.trust, identity,
-    lease.connectionEpoch, lease.via === 'reverse' ? lease.linkEpoch : 0, document.nonce, target.projectId, target.agentId, revision])).digest('hex');
+    lease.connectionEpoch, lease.via === 'reverse' ? lease.linkEpoch : 0, document.nonce, target.projectId, target.agentId, 'name' in target ? target.name : null, revision])).digest('hex');
 }
 function instructionDocumentCurrent(document: InstructionDocumentScope): boolean {
   try { document.current(); return !document.signal.aborted; }
@@ -4729,8 +4735,8 @@ async function reviewHostOperation(host: string, prefix: string, route: string, 
     connectionEpoch: satellite ? connectionEpochs.get(satellite.id) ?? 0 : 0, linkEpoch: annexControl.getAcceptedLinkEpoch(fingerprint), controller: new AbortController() };
   if (instruction) {
     const proof = instruction.readProof;
-    if (prefix !== AGENT_INSTRUCTIONS_ERROR_PREFIX || !/^[a-f0-9]{64}$/.test(proof)
-      || !timingSafeEqual(Buffer.from(proof, 'hex'), Buffer.from(instructionReadProof(lease, instruction.document, instruction.target, instruction.revision), 'hex'))) throw new Error('agent_instructions_read_retired');
+    if (!([AGENT_INSTRUCTIONS_ERROR_PREFIX, AGENT_PROVIDER_SKILLS_ERROR_PREFIX] as string[]).includes(prefix) || !/^[a-f0-9]{64}$/.test(proof)
+      || !timingSafeEqual(Buffer.from(proof, 'hex'), Buffer.from(instructionReadProof(lease, instruction.document, instruction.target, instruction.revision), 'hex'))) throw new Error(`${prefix}_read_retired`);
   }
   const expires = performance.now() + HOST_OPERATION_LIMITS.admissionMs;
   hostOperationsPending++;
@@ -4783,6 +4789,45 @@ export async function requestAgentInstructionsOutcome(host: string, target: Agen
     || !sameAgentInstructionsTarget(lease.subject as AgentInstructionsTarget, target)) throw new Error('agent_instructions_transport_retired');
   const result = await hostOperationRequest(host, AGENT_INSTRUCTIONS_ERROR_PREFIX, `agent-instructions/operations/${encodeURIComponent(operation)}`, HOST_OPERATION_LIMITS.responseBytes, undefined, document);
   if (!lease.current() || !isAgentInstructionsReceipt(result, target, operation)) throw new Error('agent_instructions_invalid_response');
+  return result;
+}
+export async function requestAgentProviderSkillsInventory(host: string, target: AgentProviderSkillsAgent, document: InstructionDocumentScope) {
+  if (!isAgentProviderSkillsAgent(target)) throw new Error('agent_provider_skills_invalid');
+  const lease = instructionTransport(host); document.current();
+  const result = await hostOperationRequest(host, AGENT_PROVIDER_SKILLS_ERROR_PREFIX, `projects/${encodeURIComponent(target.projectId)}/agents/${encodeURIComponent(target.agentId)}/skills`, AGENT_PROVIDER_SKILLS_LIMITS.encodedBytes, undefined, document);
+  if (!satelliteRequestCurrent(lease) || !isAgentProviderSkillsInventory(result, target)) throw new Error('agent_provider_skills_invalid_response');
+  return result;
+}
+
+export async function requestAgentProviderSkills(host: string, target: AgentProviderSkillsTarget, document: InstructionDocumentScope): Promise<LocalAgentProviderSkillsView> {
+  if (!isAgentProviderSkillsTarget(target)) throw new Error('agent_provider_skills_invalid');
+  const lease = instructionTransport(host); document.current();
+  const result = await hostOperationRequest(host, AGENT_PROVIDER_SKILLS_ERROR_PREFIX, `projects/${encodeURIComponent(target.projectId)}/agents/${encodeURIComponent(target.agentId)}/skills/${encodeURIComponent(target.name)}`, AGENT_PROVIDER_SKILLS_LIMITS.encodedBytes, undefined, document);
+  if (!isAgentProviderSkillsView(result, target)) throw new Error('agent_provider_skills_invalid_response');
+  return { ...result, readProof: instructionReadProof(lease, document, target, result.revision) };
+}
+export async function reviewAgentProviderSkills(host: string, change: LocalAgentProviderSkillsChange, document: InstructionDocumentScope) {
+  const { readProof, ...raw } = change;
+  if (!isAgentProviderSkillsChange(raw) || typeof readProof !== 'string') throw new Error('agent_provider_skills_invalid');
+  const { target, ...body } = raw;
+  const result = await reviewHostOperation(host, AGENT_PROVIDER_SKILLS_ERROR_PREFIX, `projects/${encodeURIComponent(target.projectId)}/agents/${encodeURIComponent(target.agentId)}/skills/${encodeURIComponent(target.name)}/reviews`, target, body,
+    AGENT_PROVIDER_SKILLS_LIMITS.encodedBytes, (v): v is { operation: string; admission: string } => isAgentProviderSkillsAdmission(v, raw),
+    { document, readProof, target, revision: raw.revision });
+  if (!isAgentProviderSkillsAdmission(result, raw)) throw new Error('agent_provider_skills_invalid_response');
+  return result;
+}
+export async function submitAgentProviderSkills(host: string, target: AgentProviderSkillsTarget, commit: { operation: string; admission: string }, document: InstructionDocumentScope) {
+  const result = await submitHostOperation(host, AGENT_PROVIDER_SKILLS_ERROR_PREFIX, 'agent-provider-skills/operations', target, sameAgentProviderSkillsTarget, commit, document);
+  if (!isAgentProviderSkillsReceipt(result, target, commit.operation)) throw new Error('agent_provider_skills_invalid_response');
+  return result;
+}
+export async function requestAgentProviderSkillsOutcome(host: string, target: AgentProviderSkillsTarget, operation: string, document: InstructionDocumentScope) {
+  const lease = hostOperationLeases.get(operation);
+  if (!lease || lease.prefix !== AGENT_PROVIDER_SKILLS_ERROR_PREFIX || lease.host !== host.toLowerCase() || !lease.instructions || !lease.used
+    || lease.instructions.document !== document.nonce || !instructionDocumentCurrent(document) || !lease.current() || lease.instructions.statusExpires <= performance.now()
+    || !sameAgentProviderSkillsTarget(lease.subject as AgentProviderSkillsTarget, target)) throw new Error('agent_provider_skills_transport_retired');
+  const result = await hostOperationRequest(host, AGENT_PROVIDER_SKILLS_ERROR_PREFIX, `agent-provider-skills/operations/${encodeURIComponent(operation)}`, HOST_OPERATION_LIMITS.responseBytes, undefined, document);
+  if (!lease.current() || !isAgentProviderSkillsReceipt(result, target, operation)) throw new Error('agent_provider_skills_invalid_response');
   return result;
 }
 

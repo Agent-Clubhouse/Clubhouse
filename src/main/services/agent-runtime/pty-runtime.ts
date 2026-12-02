@@ -126,12 +126,18 @@ export class PtyAgentRuntime implements AgentRuntime {
     agentRegistry.markConversationStart(this.agentId);
   }
 
-  async compact(): Promise<void> {
-    await this.slashCommand('/compact');
+  async compact(assertAuthorized?: () => void): Promise<void> {
+    const original = assertAuthorized ? ptyManager.processIdentity(this.agentId) : undefined;
+    await this.slashCommand('/compact', assertAuthorized && (() => {
+      assertAuthorized();
+      if (!original || ptyManager.processIdentity(this.agentId) !== original || !ptyManager.isRunning(this.agentId)) throw new Error('The original terminal process changed.');
+    }));
   }
 
-  private async slashCommand(command: string): Promise<void> {
+  private async slashCommand(command: string, assertAuthorized?: () => void): Promise<void> {
+    assertAuthorized?.();
     ptyManager.write(this.agentId, command);
+    assertAuthorized?.();
     ptyManager.write(this.agentId, '\r');
   }
 

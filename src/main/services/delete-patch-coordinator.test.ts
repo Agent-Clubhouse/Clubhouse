@@ -94,6 +94,21 @@ it('retains every dual output before the first inert effect and settles helper m
   expect((await coordinator.reconcile()).state).toBe('completed'); expect(ports.run).toHaveBeenCalledTimes(2);
   await expect(coordinator.execute()).rejects.toThrow('admission_refused');
 });
+it('checks final first-removal admission after asynchronous target entry', async () => {
+  ports.beforeFirstEffect = vi.fn(() => { if (elapsed >= 300_000) throw new Error('original_review_expired'); });
+  duringRun = async () => { elapsed = 300_000; };
+  const coordinator = await prepare(), result = await coordinator.execute();
+  expect(result.state).toBe('unknown'); expect(ports.beforeFirstEffect).toHaveBeenCalledOnce();
+  expect(events.filter(value => value.startsWith('effect:'))).toEqual([]); expect(metadata.size).toBe(0); expect(present.size).toBe(2);
+});
+it('rechecks the later target deadline after asynchronous entry while preserving the settled helper', async () => {
+  ports.beforeTargetEffect = vi.fn(() => { if (elapsed >= 599_000) throw new Error('fixed_transaction_expired'); });
+  duringRun = async id => { if (id === 'root') elapsed = 599_000; };
+  const coordinator = await prepare(), result = await coordinator.execute();
+  expect(result.state).toBe('partial'); expect(events.filter(value => value.startsWith('effect:'))).toEqual(['effect:helper']);
+  expect(result.targets.find(value => value.target.agentId === 'helper')).toMatchObject({ removal: 'observed', membership: 'observed', branch: { status: 'kept' } });
+  expect(ports.beforeTargetEffect).toHaveBeenCalledTimes(2); expect(present.has('root')).toBe(true); expect(durable.has('helper')).toBe(true);
+});
 it.each(['pending', 'conflict', 'unknown'] as const)('does not advance after %s persisted membership, despite an ordinary lifecycle success', async state => {
   plan.createMembershipReader = () => async () => ({ state, check: () => {} });
   const coordinator = await prepare(), outcome = await coordinator.execute();

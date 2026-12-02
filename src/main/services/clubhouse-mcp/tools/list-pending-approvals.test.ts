@@ -12,6 +12,9 @@ vi.mock('../grant-check', () => ({ callerGrants: () => [] }));
 const places = vi.hoisted(() => ({ projects: [{ id: 'p1', path: '/p' }, { id: 'q1', path: '/q' }] }));
 vi.mock('../../project-store', () => ({ list: async () => places.projects }));
 vi.mock('../../dispatcher/dispatcher-service', () => ({ getDispatcherState: () => ({ enabled: false, running: false }), getDispatcherPath: () => '/dispatcher', getDispatcherChatPath: () => '/dispatcher-chat' }));
+const remote = vi.hoisted(() => ({ caller: undefined as unknown, computers: [] as unknown[] }));
+vi.mock('../../annex-agent-calls', () => ({ currentRemoteCaller: () => remote.caller }));
+vi.mock('./remote-snapshots', () => ({ cachedComputers: () => remote.computers }));
 vi.mock('../tool-registry', () => ({
   registerGlobalTool: (name: string, _definition: unknown, handler: (agentId: string, args: Record<string, unknown>) => Promise<unknown>, options: unknown) => registered.set(name, { handler, options }),
 }));
@@ -23,7 +26,7 @@ import { GRANT_REQUEST_TTL_MS } from '../../../../shared/grant-requests';
 const list = async () => JSON.parse(((await registered.get('list_pending_approvals')!.handler('dispatcher', {})) as { content: Array<{ text: string }> }).content[0].text);
 
 describe('list_pending_approvals', () => {
-  beforeEach(() => { registered.clear(); _resetGrantRequestsForTesting(); registerGrantRequestTools(); });
+  beforeEach(() => { remote.caller = undefined; remote.computers = []; registered.clear(); _resetGrantRequestsForTesting(); registerGrantRequestTools(); });
   afterEach(() => { vi.useRealTimers(); _resetGrantRequestsForTesting(); });
 
   it('needs agent.read on the app in the Dispatcher group', () => {
@@ -60,5 +63,22 @@ describe('list_pending_approvals', () => {
     expect((await list()).approvals).toHaveLength(1);
     vi.setSystemTime(Date.parse('2026-12-01T10:00:00Z') + GRANT_REQUEST_TTL_MS + 1);
     expect((await list()).approvals).toEqual([]);
+  });
+
+  it('adds each other computer\'s Needs you with its age, unreported as null, expired dropped; never for a remote read', async () => {
+    const now = Date.now(), freshness = { connection: 'connected', snapshot: { source: 'connected', as_of: null, age_seconds: null } };
+    const row = (requestId: string, expiresAt: string) => ({ requestId, kind: 'call', agent: { agentId: 'x', name: 'Scout' }, where: '/p', actions: ['agent.create'],
+      toolName: 'start_helper', detail: 'd'.repeat(900), arguments: '{"SECRET":1}', reason: 'SECRET', requestedAt: new Date(now).toISOString(), expiresAt });
+    remote.computers = [
+      { machine: { fingerprint: 'aa', name: 'Mini' }, freshness, data: null },
+      { machine: { fingerprint: 'bb', name: 'Studio' }, freshness, data: { grantRequests: [row('live', new Date(now + 60_000).toISOString()), row('gone', new Date(now - 1).toISOString())] } },
+    ];
+    const body = await list();
+    expect(body.other_computers[0]).toEqual({ machine: { fingerprint: 'aa', name: 'Mini' }, ...freshness, approvals: null });
+    expect(body.other_computers[1].approvals.map((r: { requestId: string }) => r.requestId)).toEqual(['live']);
+    expect(body.other_computers[1].approvals[0].detail.length).toBeLessThanOrEqual(501);
+    expect(JSON.stringify(body)).not.toMatch(/SECRET/);
+    remote.caller = { agentId: 'theirs', machineId: 'bb' };
+    expect(await list()).not.toHaveProperty('other_computers');
   });
 });

@@ -35,6 +35,12 @@ const groupFollowUpSchema = {
   approval_request_ids: { type: 'array', items: { type: 'string' }, description: 'Exact opaque requestIds from that needs_approval reply. This does not supply permission.' },
 };
 
+/** The follow-up fields belong to a member on another computer. A member here never takes them. */
+function localFollowUpRefusal(args: Record<string, unknown>): McpToolResult | undefined {
+  if (args.group_call_id === undefined && args.approval_request_ids === undefined) return undefined;
+  return { content: [{ type: 'text', text: 'group_call_id and approval_request_ids apply only to a member on another computer, after its approval request. Leave them out for a member on this computer.' }], isError: true };
+}
+
 /**
  * Pre-check for explicitly network-aware named-member tools. This identifies
  * the concrete member for the caller's existing grant check; it is not an
@@ -458,6 +464,8 @@ export function registerGroupProjectTools(): void {
         required: ['target_agent_id'],
       },
     handler: async (targetId: string, _agentId: string, args: Record<string, unknown>): Promise<McpToolResult> => {
+      const followUp = localFollowUpRefusal(args);
+      if (followUp) return followUp;
       const targetAgentId = requireString(args, 'target_agent_id');
       const message = optionalString(args, 'message');
       const resume = args.resume === true;
@@ -571,6 +579,8 @@ export function registerGroupProjectTools(): void {
         required: ['target_agent_id'],
       },
     handler: async (targetId: string, agentId: string, args: Record<string, unknown>): Promise<McpToolResult> => {
+      const followUp = localFollowUpRefusal(args);
+      if (followUp) return followUp;
       const targetAgentId = requireString(args, 'target_agent_id');
       if (!targetAgentId) {
         return { content: [{ type: 'text', text: 'target_agent_id is required.' }], isError: true };
@@ -782,7 +792,7 @@ export function registerGroupProjectTools(): void {
     id: 'group-project.compact_agent',
     category: 'group-project',
     label: 'Compact Agent Context',
-    mcp: { targetKind: 'group-project', nameSuffix: 'compact_agent', grant: [{ actions: ['group_project.lead'], target: 'bound' }, { actions: ['agent.reset'], target: 'group_members' }] },
+    mcp: { targetKind: 'group-project', nameSuffix: 'compact_agent', grant: [{ actions: ['group_project.lead'], target: 'bound' }, { actions: ['agent.reset'], target: 'group_members', ...(GROUP_AGENT_CALL_ACTIVATED && { allowRemote: true }) }] },
     description:
       'Send a /compact command to a connected agent, compacting its conversation context.\n\n' +
       'Injects /compact directly into the target agent\'s CLI. Use this when the agent\'s ' +
@@ -796,10 +806,13 @@ export function registerGroupProjectTools(): void {
           type: 'string',
           description: 'The agentId of the connected agent (from list_members).',
         },
+        ...(GROUP_AGENT_CALL_ACTIVATED && groupFollowUpSchema),
       },
       required: ['target_agent_id'],
     },
     handler: async (targetId: string, _agentId: string, args: Record<string, unknown>): Promise<McpToolResult> => {
+      const followUp = localFollowUpRefusal(args);
+      if (followUp) return followUp;
       const targetAgentId = requireString(args, 'target_agent_id');
       if (!targetAgentId) {
         return { content: [{ type: 'text', text: 'target_agent_id is required.' }], isError: true };

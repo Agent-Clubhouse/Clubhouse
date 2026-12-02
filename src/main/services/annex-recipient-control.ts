@@ -6,7 +6,7 @@ import { captureRemoteCallAdmission, currentRemoteCaller, isNetworkComputer } fr
 import { agentRegistry } from './agent-registry';
 import { getConnectionDirection } from './connection-grants-store';
 import { remoteFederationController } from './dispatcher-federation';
-import { takeOwnDispatcherSleep } from './federation-own-sleep';
+import { takeOwnDispatcherControl } from './federation-own-control';
 import { MobileControlError } from './mobile-control';
 import { projectRegistryMutationState } from './project-store';
 
@@ -15,6 +15,11 @@ export interface RecipientDispatcherControl {
   /** Stable across preview/apply, bound to this host's original connection. */
   key: string;
   assertAuthorized(): void;
+  /**
+   * #4011: this computer's own Dispatcher acting through its own bound wire. The tool still runs every check
+   * it runs for a local call by that Dispatcher, in addition to assertAuthorized.
+   */
+  ownDispatcher?: true;
 }
 
 /**
@@ -25,10 +30,12 @@ export interface RecipientDispatcherControl {
 export function captureRecipientDispatcherControl(callerId: string, targetId: string,
   tool: RecipientDispatcherTool, args: Record<string, unknown>): RecipientDispatcherControl | undefined {
   const caller = currentRemoteCaller();
+  // A purely local call gets undefined and the tool runs its own local checks. A remote caller never does.
   if (!caller) return undefined;
-  // #4011: this computer's own Dispatcher sleeping its own bound agent for the other computer's Dispatcher.
-  // Only inside the federation receiver's one-use token, for sleep_agent only. Everything else is denied below.
-  const own = tool === 'sleep_agent' ? takeOwnDispatcherSleep(callerId, targetId) : undefined;
+  // #4011: this computer's own Dispatcher running its own bound sleep_agent, preview_provider or change_provider
+  // for the other computer's Dispatcher. Only inside the federation receiver's one-use token for exactly this
+  // tool, Dispatcher and target. Everything else is denied below; a remote caller never gets undefined.
+  const own = takeOwnDispatcherControl(callerId, targetId, tool);
   if (own) {
     const assertOwn = () => {
       const current = currentRemoteCaller();
@@ -36,7 +43,9 @@ export function captureRecipientDispatcherControl(callerId: string, targetId: st
         || caller.machineId !== own.machine || caller.agentId !== own.callerAgentId) throw new MobileControlError('permission_revoked', 403);
     };
     assertOwn();
-    return { key: canonical(['federation-own-sleep', own.machine, own.callerAgentId, own.dispatcherId, own.targetId]), assertAuthorized: assertOwn };
+    // Preview and change share one key, so a preview's expectedState is good for the matching change only.
+    const action = tool === 'sleep_agent' ? 'federation-own-sleep' : 'federation-own-provider';
+    return { key: canonical([action, own.machine, own.callerAgentId, own.dispatcherId, own.targetId]), assertAuthorized: assertOwn, ownDispatcher: true };
   }
   const address = formatAgentAddress({ agentId: caller.agentId, machine: caller.machineId });
   const admission = captureRemoteCallAdmission(targetId, tool, args);

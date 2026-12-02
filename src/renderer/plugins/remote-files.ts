@@ -97,7 +97,7 @@ export function remoteFiles(satelliteId: string, projectId: string, root?: strin
       let binary = '';
       for (let i = 0; i < data.length; i += 8192) binary += String.fromCharCode(...data.subarray(i, i + 8192));
       const ext = path.split('.').pop()?.toLowerCase() ?? '';
-      const mime: Record<string, string> = { png: 'image/png', jpg: 'image/jpeg', jpeg: 'image/jpeg', gif: 'image/gif', webp: 'image/webp', svg: 'image/svg+xml', pdf: 'application/pdf', mp4: 'video/mp4', mp3: 'audio/mpeg', wav: 'audio/wav' };
+      const mime: Record<string, string> = { png: 'image/png', jpg: 'image/jpeg', jpeg: 'image/jpeg', gif: 'image/gif', webp: 'image/webp', svg: 'image/svg+xml', ico: 'image/x-icon', bmp: 'image/bmp', pdf: 'application/pdf', mp4: 'video/mp4', mp3: 'audio/mpeg', wav: 'audio/wav' };
       return `data:${mime[ext] ?? 'application/octet-stream'};base64,${btoa(binary)}`;
     },
     stat: path => request({ op: 'stat', path }),

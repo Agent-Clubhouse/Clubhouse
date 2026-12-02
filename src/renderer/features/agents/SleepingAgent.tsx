@@ -144,6 +144,9 @@ export function SleepingAgent({ agent, details = false }: {
   const [chatDraft, setChatDraft] = useChatDraft(agent.id);
   const task = explicitFailure ? chatDraft : localTask;
   const setTask = explicitFailure ? setChatDraft : setLocalTask;
+  // A late wake reply can clear only the draft that was actually submitted,
+  // even if the person edits away and back to the same text while it waits.
+  const taskRevision = useRef(0);
   const [waking, setWaking] = useState(false);
   const [wakeError, setWakeError] = useState<string | null>(null);
   // Synchronous guard: state updates land too late to stop a double click
@@ -188,6 +191,7 @@ export function SleepingAgent({ agent, details = false }: {
     // An explicit failure's retry starts chat with nothing sent: the draft waits in the composer.
     const withoutTask = opts.withoutTask || explicitFailure;
     const mission = withoutTask ? undefined : task.trim() || undefined;
+    const submittedRevision = taskRevision.current;
     setWakeMenu(null);
     if (!isRemote && !agentProject) return;
     try {
@@ -207,7 +211,7 @@ export function SleepingAgent({ agent, details = false }: {
         await spawnDurableAgent(agentProject.id, agentProject.path, effective, resume, mission);
       }
       // Only clear the task once the wake went through (and only when it was sent)
-      if (!withoutTask) setTask('');
+      if (!withoutTask && taskRevision.current === submittedRevision) setTask('');
     } catch (err) {
       tel.event('clubhouse.ui.action_failed', [ATTR.uiAction('agent_wake'), ATTR.errorType('unknown')]);
       tel.exception(err, { handled: true, attrs: [ATTR.uiAction('agent_wake')] });
@@ -387,7 +391,7 @@ export function SleepingAgent({ agent, details = false }: {
                 )}
                 <textarea
                   value={task}
-                  onChange={(e) => setTask(e.target.value)}
+                  onChange={(e) => { taskRevision.current++; setTask(e.target.value); }}
                   onKeyDown={onComposerKey}
                   rows={2}
                   aria-label={`Task for ${agent.name}`}

@@ -9,6 +9,7 @@ vi.mock('./agent-config', () => ({
   deleteCommitAndPush: vi.fn(async () => { calls.push('delete:commit-push'); return { ok: true, message: 'Committed and pushed' }; }),
   deleteWithCleanupBranch: vi.fn(async () => { calls.push('delete:cleanup-branch'); return { ok: true, message: 'Cleanup branch pushed' }; }),
   deleteSaveAsPatch: vi.fn(async () => { calls.push('delete:save-patch'); return { ok: true, message: 'Patch saved' }; }),
+  prepareLegacySaveAsPatch: vi.fn(async () => ({ current: () => {}, run: (operation: () => Promise<unknown>) => operation() })),
   deleteForce: vi.fn(async () => { calls.push('delete:force'); return { ok: true, message: 'Deleted the agent and its worktree' }; }),
   deleteUnregister: vi.fn(async () => { calls.push('delete:unregister'); return { ok: true, message: 'Removed from agents list (files left on disk)' }; }),
 }));

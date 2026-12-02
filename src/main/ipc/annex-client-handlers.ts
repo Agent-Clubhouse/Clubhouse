@@ -33,6 +33,7 @@ import { isHostOperationCommit, isRevision } from '../../shared/remote-host-oper
 import { parsePairingRecoveryRequest } from '../../shared/annex-pairing-recovery';
 import { randomBytes } from 'crypto';
 import { isAgentInstructionsTarget, isAgentInstructionsChange } from '../../shared/remote-agent-instructions';
+import { isAgentProviderSkillsAgent, isAgentProviderSkillsTarget, isAgentProviderSkillsChange } from '../../shared/remote-agent-provider-skills';
 
 /**
  * After this machine pairs with a peer as its satellite, or forgets it, that peer
@@ -858,6 +859,25 @@ export function registerAnnexClientHandlers(): void {
       if (action === 'submit' && isHostOperationCommit({ operation: input.operation, admission: input.admission })) result = await annexClient.submitAgentInstructions(host, input.target, { operation: input.operation as string, admission: input.admission as string }, document);
       else if (action === 'status' && input.admission === undefined && typeof input.operation === 'string' && /^[a-f0-9-]{36}$/.test(input.operation)) result = await annexClient.requestAgentInstructionsOutcome(host, input.target, input.operation, document);
       else throw new Error('agent_instructions_invalid');
+    }
+    document.current(); return result;
+  });
+  ipcMain.handle(IPC.ANNEX_CLIENT.AGENT_PROVIDER_SKILLS, async (event, host: string, action: string, raw: unknown) => {
+    const document = instructionDocument(event);
+    stringArg({ minLength: 1, maxLength: 256 })(host, 'host');
+    let result: unknown;
+    if (action === 'inventory' && isAgentProviderSkillsAgent(raw)) result = await annexClient.requestAgentProviderSkillsInventory(host, raw, document);
+    else if (action === 'read' && isAgentProviderSkillsTarget(raw)) result = await annexClient.requestAgentProviderSkills(host, raw, document);
+    else if (action === 'review') {
+      const input = record(raw, ['target', 'revision', 'content', 'readProof']), { readProof, ...change } = input;
+      if (!isAgentProviderSkillsChange(change) || typeof readProof !== 'string' || !/^[a-f0-9]{64}$/.test(readProof)) throw new Error('agent_provider_skills_invalid');
+      result = await annexClient.reviewAgentProviderSkills(host, { ...change, readProof }, document);
+    } else {
+      const input = record(raw, ['target', 'operation', 'admission']);
+      if (!isAgentProviderSkillsTarget(input.target)) throw new Error('agent_provider_skills_invalid');
+      if (action === 'submit' && isHostOperationCommit({ operation: input.operation, admission: input.admission })) result = await annexClient.submitAgentProviderSkills(host, input.target, { operation: input.operation as string, admission: input.admission as string }, document);
+      else if (action === 'status' && input.admission === undefined && typeof input.operation === 'string' && /^[a-f0-9-]{36}$/.test(input.operation)) result = await annexClient.requestAgentProviderSkillsOutcome(host, input.target, input.operation, document);
+      else throw new Error('agent_provider_skills_invalid');
     }
     document.current(); return result;
   });

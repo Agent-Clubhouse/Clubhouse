@@ -21,7 +21,7 @@ export interface RetainedPatchLifecycleInput {
 }
 export interface RetainedPatchNativePort {
   /** Actual root lock/gates/checks/stops; invokes admission before any helper effect and awaits its execute at most once. */
-  around(input: RetainedPatchLifecycleInput, admit: (runtimeCurrent: () => void) => Promise<Pick<Coordinator, 'checkBeforeRuntime' | 'execute' | 'dispose'> & { stopped?(target: { projectPath: string; agentId: string }): Promise<void> }>,
+  around(input: RetainedPatchLifecycleInput, admit: (runtimeCurrent: () => void) => Promise<Pick<Coordinator, 'checkBeforeRuntime' | 'execute' | 'dispose'> & { stopped?(target: { projectPath: string; agentId: string }): Promise<void>; beforeFirstEffect?(): void }>,
     observe: (progress: DeletePatchLifecycleOutcome) => void): Promise<void>;
   /** Bound local lifecycle primitive, reached only inside the original native scope/coordinator. */
   runTarget(target: Readonly<PatchOutcomeTarget>, selection: Readonly<DeletePatchSelection>, current: () => void): Promise<unknown>;
@@ -37,7 +37,7 @@ interface Ports {
 interface Context {
   selection: DeletePatchSelection; review: DeleteAgentsReview; participants: ReturnType<Plan['lifecycleParticipants']>;
   commandId: string; epoch: string; original: HumanPatchReviewCaller;
-  live: boolean; executing: boolean; admitted: boolean; started: boolean; finished: boolean; reason?: string;
+  promote(): void; live: boolean; executing: boolean; admitted: boolean; started: boolean; finished: boolean; reason?: string;
   coordinator?: Coordinator; outcome?: PatchBatchDisposition;
   progress: DeletePatchLifecycleOutcome; progressInvalid: boolean;
 }
@@ -75,7 +75,10 @@ export class HostDeletePatchCommands {
           if (context) { context.live = false; context.coordinator?.dispose(); }
           if (this.active === token) { this.active = undefined; this.activeDispose = undefined; }
         };
-        const timer = setTimeout(dispose, DELETE_PATCH_PREPARATION_LIMITS.lifetimeMs); timer.unref?.();
+        // Reviews.submit always disposes after complete settles. A timer must
+        // not retire its active coordinator between removal and membership.
+        const expire = () => { if (!context?.executing) dispose(); };
+        let timer = setTimeout(expire, DELETE_PATCH_PREPARATION_LIMITS.lifetimeMs); timer.unref?.();
         this.activeDispose = dispose;
         try {
           plan = await prepareHostDeletePatchPlan(selection, current, { inspect: inspectDeletePatchWorktree, originalOwnerCurrent: ownerCurrent }); current();
@@ -84,7 +87,10 @@ export class HostDeletePatchCommands {
             .prepare(originalPlan.targets, { owner: captured.owner, epoch: expectedEpoch, id: commandId, current }); current();
           const prepared = batch;
           context = { selection: structuredClone(selection), review: structuredClone(originalPlan.review), participants: originalPlan.lifecycleParticipants(), commandId,
-            epoch: expectedEpoch, original: { owner: captured.owner, current: ownerCurrent }, live: true, executing: false, admitted: false, started: false, finished: false,
+            epoch: expectedEpoch, promote: () => {
+              current(); prepared.beginExecution(); clearTimeout(timer);
+              timer = setTimeout(expire, DELETE_PATCH_PREPARATION_LIMITS.transactionMs); timer.unref?.();
+            }, original: { owner: captured.owner, current: ownerCurrent }, live: true, executing: false, admitted: false, started: false, finished: false,
             progress: { stops: [], gate: 'unchanged' }, progressInvalid: false };
           const originalContext = context;
           const summary = structuredClone(prepared.summary);
@@ -109,21 +115,28 @@ export class HostDeletePatchCommands {
         const prepared = this.preparedContexts.get(retained as Retained);
         if (!prepared) fail('delete_patch_original_scope_retired');
         let work: Promise<PatchBatchDisposition> | undefined;
+        let releasePreparation: (() => void) | undefined;
         try {
+          releasePreparation = prepared.batch.holdExecution();
           await native.around({ selection: structuredClone(context.selection), review: structuredClone(context.review), participants: structuredClone(context.participants), current: mutation },
             async (runtimeCurrent: () => void) => {
               mutation(); if (context.admitted) fail('delete_patch_intent_status_only'); context.admitted = true;
               const current = () => { mutation(); synchronous(runtimeCurrent); };
               const checkBeforeRuntime = () => {
-                current(); prepared.plan.assertBeforeStops(); retained.assertBeforeFirstEffectSync(); current();
+                current(); original.checkReviewAdmission(); prepared.plan.assertBeforeStops(); retained.assertBeforeFirstEffectSync(); current();
               };
               checkBeforeRuntime();
-              return { checkBeforeRuntime,
+              let firstEffect = false;
+              const beforeFirstEffect = () => {
+                checkBeforeRuntime(); if (firstEffect) return;
+                original.admitFirstEffect(); context.promote(); firstEffect = true; current();
+              };
+              return { checkBeforeRuntime, beforeFirstEffect,
                 async stopped(target: { projectPath: string; agentId: string }) {
                   current();
                   if (!context.progress.stops.some(stop => stop.agentId === target.agentId && stop.requested && stop.state === 'stopped' && stop.kind !== 'quick')
                     || !context.participants.some(participant => participant.projectPath === target.projectPath && participant.agentId === target.agentId)) fail('delete_patch_original_scope_retired');
-                  await prepared.plan.acceptStoppedTarget(target); current(); checkBeforeRuntime();
+                  await prepared.plan.acceptStoppedTarget(target); current();
                 },
                 dispose: () => context.coordinator?.dispose(),
                 execute: () => {
@@ -132,7 +145,8 @@ export class HostDeletePatchCommands {
                     checkBeforeRuntime();
                     const coordinator = await prepareDeletePatchCoordinator(prepared.plan, prepared.batch.summary, retained, {
                       owner: context.original.owner, epoch: context.epoch, id: context.commandId, current: context.original.current,
-                    }, { store, current, metadata: current => prepared.plan.createNativeMetadata(prepared.batch.summary, current),
+                    }, { store, current, beforeFirstEffect, beforeTargetEffect: () => { current(); original.checkReviewAdmission(); current(); },
+                      metadata: current => prepared.plan.createNativeMetadata(prepared.batch.summary, current),
                       run: target => native.runTarget(target, context.selection, current) });
                     context.coordinator = coordinator; current();
                     const value = await coordinator.execute(); context.outcome = value; return value;
@@ -160,7 +174,7 @@ export class HostDeletePatchCommands {
             return { ...this.outcome(context, observed), ...(!context.started && { state: this.beforeExecutionState(context) }), reason: 'delete_patch_native_preparation_incomplete' };
           }
           return { state: this.beforeExecutionState(context), lifecycle: structuredClone(context.progress), reason: 'delete_patch_native_preparation_incomplete' };
-        } finally { context.executing = false; context.finished = true; context.coordinator?.dispose(); }
+        } finally { context.executing = false; context.finished = true; context.coordinator?.dispose(); releasePreparation?.(); }
       },
     });
   }

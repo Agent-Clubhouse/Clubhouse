@@ -378,6 +378,8 @@ const TOOL_ANNOTATIONS: Partial<Record<'global' | BindingTargetKind, Readonly<Re
     set_helper_presets: OPEN_WRITE,
     list_pending_approvals: INTERNAL_READ,
     sleep_remote_agent: INTERNAL_WRITE,
+    preview_remote_agent_provider: INTERNAL_WRITE,
+    change_remote_agent_provider: INTERNAL_WRITE,
     request_grant: INTERNAL_WRITE,
     update_my_card: INTERNAL_WRITE,
     check_handoff: INTERNAL_READ,
@@ -915,7 +917,9 @@ export function getScopedToolList(agentId: string): McpToolDefinition[] {
       if (groupActions.some((action) => !grants.some((g) => g.action === action && (g.target.kind === 'any' || g.target.kind === 'group_project')))) continue;
     }
     if (!isListable(checkToolGrant(agentId, tool.grant, {}, undefined, undefined, true))) continue;
-    tools.push(FEDERATION_MANAGEMENT_TOOLS.has(tool.definition.name) && !isDispatcherAgent(agentId) ? withoutRemoteArguments(tool.definition) : tool.definition);
+    // Only a Dispatcher reaches another computer's Dispatcher (#4138); list_projects keeps its own catalog read for others.
+    const remoteOnlyForDispatcher = FEDERATION_MANAGEMENT_TOOLS.has(tool.definition.name) || (FEDERATION_READ_TOOLS.has(tool.definition.name) && tool.definition.name !== 'list_projects');
+    tools.push(remoteOnlyForDispatcher && !isDispatcherAgent(agentId) ? withoutRemoteArguments(tool.definition) : tool.definition);
   }
 
   // Cache the result
@@ -979,7 +983,9 @@ export async function callTool(
       return forwardAgentCall(agentId, peer.address!, peer.label, toolName, remoteArgs);
     }
     // Before any local resolution: another computer's Dispatcher runs its own read, under its own grants and Ask (#4011).
-    if (FEDERATION_READ_TOOLS.has(toolName) && args.machine !== undefined) {
+    // list_projects keeps its own catalog read for other callers and for an existing follow-up.
+    if (FEDERATION_READ_TOOLS.has(toolName) && args.machine !== undefined
+      && (toolName !== 'list_projects' || (isDispatcherAgent(agentId) && args.operationId === undefined && args.requestId === undefined))) {
       const { resolveRemoteDispatcher } = await import('./tools/remote-dispatcher-tools');
       let peer: ReturnType<typeof resolveRemoteDispatcher>;
       try { peer = resolveRemoteDispatcher(args.machine); }
@@ -1124,7 +1130,7 @@ export async function callTool(
   // A group project's lead and admin tools are refused by the grant check below
   // (#3360); a tool switched off on this wire was refused above (#3176).
 
-  const groupLifecycle = binding.targetKind === 'group-project' && ['sleep_agent', 'wake_agent'].includes(parsed.suffix);
+  const groupLifecycle = binding.targetKind === 'group-project' && ['sleep_agent', 'wake_agent', 'compact_agent'].includes(parsed.suffix);
   if (groupLifecycle && args.group_call_id !== undefined) {
     const refused = groupCallFollowUpRefusal(agentId, args.group_call_id);
     if (refused) return refuse('tool_denied', refused.message);
@@ -1193,7 +1199,7 @@ export async function callTool(
         return approvedCall.run({ key: callKey(agentId, toolName, stableArgs), approval: wireApproval },
           () => callGrantIsApproved(agentId, toolName, stableArgs, check, context));
       };
-      const wireArgs = parsed.suffix === 'sleep_agent' ? { force: stableArgs.force === true } : { resume: stableArgs.resume === true };
+      const wireArgs = parsed.suffix === 'sleep_agent' ? { force: stableArgs.force === true } : parsed.suffix === 'wake_agent' ? { resume: stableArgs.resume === true } : {};
       const host = originalGroup.host?.machine ?? getAnnexIdentity()?.fingerprint.toLowerCase();
       if (!host) return refuse('tool_denied', 'The original group host is unavailable.');
       transferredGroupLifetime = true;
