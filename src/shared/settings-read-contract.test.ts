@@ -30,3 +30,11 @@ describe('versioned Settings read contract', () => {
     expect(isSettingsReadV1(value, false)).toBe(false);
   });
 });
+
+it('accepts null idle values with existing unavailable/uncertain/inapplicable states and no wire extension', () => {
+  for (const kind of ['unavailable', 'uncertain', 'inapplicable'] as const) {
+    expect(isSettingsReadV1({ schema_version: 1, total: 1, targets: [{ target: 'agent', id: 'a', settings: {
+      'agent.idle.idle_sleep': { effective: null, source: 'uncertain', semantics: { kind, provider_facts: 'not-reported' } },
+    } }] })).toBe(true);
+  }
+});

@@ -33,7 +33,7 @@ import { getAvailableOrchestrators } from './agent-system';
 import * as annexSettings from './annex-settings';
 import { annexNetworkProfile } from './annex-network-profile';
 import { AppearanceError, findOwnProject, findProject } from './appearance-service';
-import { chatIdleSettings } from './chat-idle-settings';
+import { readAppIdleSettings, readAgentIdleSettings, type IdleSettingsRead, chatIdleSettings } from './chat-idle-settings';
 import * as chatRuntimeSettings from './chat-runtime-settings';
 import { getDispatcherChatPath, getDispatcherPath } from './dispatcher/dispatcher-paths';
 import { getDispatcherState, isDispatcherAgentId, isDispatcherChatAgentId, isDispatcherIdentityAgentId } from './dispatcher/dispatcher-service';
@@ -131,6 +131,7 @@ function savedLevel(file: AppFiles[keyof AppFiles], ...keys: string[]): { stored
 
 interface AppContext {
   files: AppFiles;
+  idleRead?: IdleSettingsRead;
 }
 
 interface AgentContext extends AppContext {
@@ -483,10 +484,17 @@ function readFields<C>(fields: Array<{ key: string; read: Field<C>[1] }>, ctx: C
   const settings: Record<string, ReturnType<typeof shown> & { semantics?: SettingsReadSemantics }> = {};
   const notApplicable: string[] = [];
   for (const { key, read } of fields) {
-    const value = read(ctx);
+    const idle = schemaVersion === 1 ? (ctx as AppContext).idleRead : undefined;
+    const isIdle = key === 'app.defaults.idle_timeout_minutes' || key === 'agent.idle.idle_sleep';
+    const projected = idle && isIdle ? {
+      stored: idle.stored, effective: idle.effective, source: idle.source,
+      ...(key === 'agent.idle.idle_sleep' && !(ctx as unknown as AgentContext).view.settings.idleSleep.applies ? { applies: false as const } : {}),
+    } : undefined;
+    const value = projected ?? read(ctx);
     if (value) settings[key] = { ...shown(value, detail), ...(schemaVersion === 1 && { semantics: value.applies === false
       ? { kind: 'inapplicable', provider_facts: 'not-reported' } as const
       : value.source === 'uncertain' ? { kind: 'uncertain', provider_facts: 'not-reported' } as const
+        : idle && isIdle ? { kind: idle.state === 'ok' ? 'configured-choice' : idle.state, provider_facts: 'not-reported' } as const
         : semanticsFor?.(key, value) ?? { kind: 'unclassified', provider_facts: 'not-reported' } as const }) };
     else notApplicable.push(key);
   }
@@ -526,15 +534,20 @@ export interface ReadSettingsRequest {
 interface Located { project: { id: string; path: string }; config: DurableAgentConfig }
 
 async function readAgentTarget({ project, config }: Located, fields: ReturnType<typeof pick<AgentContext>>, files: AppFiles, detail: boolean | undefined, schemaVersion?: number) {
+  const appIdle = schemaVersion === 1 ? readAppIdleSettings() : undefined;
+  let idleRead = appIdle ? readAgentIdleSettings(config.idleSleep, appIdle) : undefined;
   const dispatcher = isDispatcherIdentityAgentId(config.id);
   const registration = schemaVersion === 1 ? agentRegistry.get(config.id) : undefined;
   const recordedRuntime = registration?.runtime;
   const [view, defaults, defaultMcps, projectOrchestrator] = await Promise.all([
-    buildAgentSettings(project, config, agentRegistry.get(config.id) ? 'running' : undefined, { dispatcher }),
+    buildAgentSettings(project, config, agentRegistry.get(config.id) ? 'running' : undefined, { dispatcher, ...(appIdle && { passiveIdle: { minutes: appIdle.effective } }) }),
     readProjectAgentDefaults(project.path),
     readDefaultMcps(project.path),
     readProjectOrchestrator(project.path),
   ]);
+  if (idleRead && JSON.stringify(idleRead) !== JSON.stringify(readAgentIdleSettings(config.idleSleep, readAppIdleSettings()))) {
+    idleRead = { stored: null, effective: null, source: 'uncertain', state: 'uncertain' };
+  }
   const semanticsFor = (requestedKey: string, value: SettingValue): SettingsReadSemantics => {
     const key = KEY_ALIASES[requestedKey] ?? requestedKey;
     const provider_facts = 'not-reported' as const;
@@ -555,7 +568,7 @@ async function readAgentTarget({ project, config }: Located, fields: ReturnType<
   return {
     target: 'agent' as const, id: config.id,
     ...(detail && { name: config.name, project_id: project.id }),
-    ...readFields(fields, { files, path: project.path, config, view, defaults, defaultMcps, projectOrchestrator }, detail, schemaVersion, semanticsFor),
+    ...readFields(fields, { files, idleRead, path: project.path, config, view, defaults, defaultMcps, projectOrchestrator }, detail, schemaVersion, semanticsFor),
   };
 }
 
@@ -651,7 +664,7 @@ export async function readSettings(actor: SettingsActor, request: ReadSettingsRe
 
   // Every target as a promise-free thunk, so only the page asked for is read.
   const targets: Array<() => Promise<unknown>> = [];
-  if (appFields.length > 0) targets.push(async () => ({ target: 'app', ...readFields(appFields, { files }, detail, request.schemaVersion) }));
+  if (appFields.length > 0) targets.push(async () => ({ target: 'app', ...readFields(appFields, { files, ...(request.schemaVersion === 1 && { idleRead: readAppIdleSettings() }) }, detail, request.schemaVersion) }));
   if (projectFields.length > 0) {
     for (const project of allProjects ? projects : [named!]) targets.push(() => readProjectTarget(project, projectFields, files, detail, request.schemaVersion));
   }

@@ -330,7 +330,7 @@ export async function buildAgentSettings(
   project: MobileAgentProject,
   config: DurableAgentConfig,
   live: 'running' | 'starting' | undefined,
-  { dispatcher = false, policyRead = false }: { dispatcher?: boolean; policyRead?: boolean } = {},
+  { dispatcher = false, policyRead = false, passiveIdle }: { dispatcher?: boolean; policyRead?: boolean; passiveIdle?: { minutes: number | null } } = {},
 ) {
   if (policyRead) validateStoredExecutionPolicy(config);
   const state = stateOf(config, live);
@@ -343,7 +343,9 @@ export async function buildAgentSettings(
   const runtimeEditable: MobileSettingEditable = chatAvailable(orchestrator) ? spawn : 'never';
   // Awake, the runtime it runs in; asleep, the one the next wake starts in.
   const runtime: AccessRuntime = live ? (isChatAgent(config.id) ? 'chat' : 'terminal') : nextRuntime(orchestrator, config.runtimeMode);
-  const appMinutes = chatIdleSettings.getSettings().idleTimeoutMinutes;
+  // Generic versioned reads supply captured metadata and project unavailable
+  // idle values separately. NaN is private unresolved input, never evidence.
+  const appMinutes = passiveIdle ? passiveIdle.minutes ?? Number.NaN : chatIdleSettings.getSettings().idleTimeoutMinutes;
   const idle = normalizeIdleSleep(config.idleSleep);
   const resolved = resolveIdleSleep(idle, appMinutes);
   // Personas and Clubhouse Mode were retired (#2901): `persona` and `clubhouseMode` are always null
