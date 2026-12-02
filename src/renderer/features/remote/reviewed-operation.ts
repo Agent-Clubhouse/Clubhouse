@@ -11,7 +11,7 @@ export class ReviewedOperationError extends Error {
 }
 /** The host's coded refusal inside an IPC error message, or undefined. Nothing else from the message is kept. */
 export const refusalCode = (error: unknown): string | undefined =>
-  (error instanceof Error ? error.message : '').match(/\b(?:agent_icon|folder_setting|checkpoint|agent_instructions|agent_provider_skills)_[a-z_]{1,80}\b/)?.[0];
+  (error instanceof Error ? error.message : '').match(/\b(?:agent_icon|folder_setting|checkpoint|agent_instructions|agent_provider_skills|agent_provider_mcp)_[a-z_]{1,80}\b/)?.[0];
 
 export async function runReviewedOperation<A extends ReviewedAdmission, R extends ReviewedReceipt>(steps: {
   review(): Promise<A>;
@@ -74,6 +74,10 @@ function reasonText(code?: string): string {
   if (code === 'agent_instructions_too_large') return ' because complete instructions must fit the host limit of 32 KiB';
   if (code === 'agent_instructions_read_retired' || code === 'agent_instructions_transport_retired') return ' because the original host or document connection changed';
   if (code === 'agent_provider_skills_read_retired' || code === 'agent_provider_skills_transport_retired') return ' because the original host or document connection changed';
-  const reason = code.replace(/^(agent_icon|folder_setting|checkpoint|agent_instructions|agent_provider_skills)_/, '');
+  if (code === 'agent_provider_mcp_too_large') return ' because this definition is too large to edit remotely; edit it on that computer';
+  if (code === 'agent_provider_mcp_linked_file') return ' because this editor refuses symbolic and hard links; edit it on that computer';
+  if (code === 'agent_provider_mcp_invalid_json') return ' because the replacement is not a valid MCP JSON definition';
+  if (code === 'agent_provider_mcp_read_retired' || code === 'agent_provider_mcp_transport_retired') return ' because the original host or document connection changed';
+  const reason = code.replace(/^(agent_icon|folder_setting|checkpoint|agent_instructions|agent_provider_skills|agent_provider_mcp)_/, '');
   return REASONS[reason] ?? '';
 }
