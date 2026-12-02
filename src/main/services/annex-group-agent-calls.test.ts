@@ -323,6 +323,6 @@ it('refuses the effect when the member is removed between the read and the effec
   const admission = nativeGroupCallReceiver.capture(machine, body(), () => {});
   // The first membership read (inside the queue) still lists both; the read before the effect does not.
   fx.onMembershipRead = read => { if (read === 2) fx.members = fx.members.filter(row => row.address !== 'target'); };
-  expect(await admission.run(() => {})).toMatchObject({ kind: 'refused', code: 'not_group_member' });
+  await expect(admission.run(() => {})).rejects.toThrow('group_call_membership_retired');
   expect(fx.effects).toBe(0);
 });

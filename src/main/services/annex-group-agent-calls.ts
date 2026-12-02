@@ -143,8 +143,9 @@ export const nativeGroupCallReceiver: GroupCallReceiver = {
         if (canonical(recheckedRecord) !== membership) throw new Error('group_call_membership_retired');
         const rechecked = await groupProjectHost.resolveMembers(group.id);
         check();
-        if (rechecked.filter(row => row.address === caller).length !== 1 || rechecked.filter(row => row.address === member).length !== 1) return { kind: 'refused', code: 'not_group_member' };
-        if (recheckedRecord.disabledTools?.[caller]?.includes(body.tool)) return { kind: 'refused', code: 'group_tool_disabled' };
+        // The two reads above are not one snapshot. Disagreeing with the read under the queue may be a write in progress, so the call retires and can be retried.
+        if (rechecked.filter(row => row.address === caller).length !== 1 || rechecked.filter(row => row.address === member).length !== 1
+          || recheckedRecord.disabledTools?.[caller]?.includes(body.tool)) throw new Error('group_call_membership_retired');
         const groupWakeRegistration = body.tool === 'wake_agent' ? createGroupWakeRegistrationFence(next => {
           check();
           if (next.projectPath !== recipientPath || next.cwd !== recipientCwd) throw new Error('group_call_target_moved');
