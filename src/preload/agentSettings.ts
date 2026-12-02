@@ -33,6 +33,10 @@ export const agentSettings = {
     ipcRenderer.invoke(IPC.AGENT.WRITE_SKILL_CONTENT, worktreePath, skillName, content, projectPath, agentId),
   deleteSkill: (worktreePath: string, skillName: string, projectPath?: string, agentId?: string) =>
     ipcRenderer.invoke(IPC.AGENT.DELETE_SKILL, worktreePath, skillName, projectPath, agentId),
+  readCodexMcpValues: (worktreePath: string, projectPath: string, agentId: string): Promise<import('../shared/codex-mcp-edit').LocalCodexMcpView> =>
+    ipcRenderer.invoke(IPC.AGENT.READ_CODEX_MCP_VALUES, worktreePath, projectPath, agentId),
+  saveCodexMcpValues: (token: string, changes: import('../shared/codex-mcp-edit').CodexMcpValueChange[]): Promise<import('../shared/codex-mcp-edit').LocalCodexMcpSave> =>
+    ipcRenderer.invoke(IPC.AGENT.SAVE_CODEX_MCP_VALUES, token, changes),
   readMcpRawJson: (worktreePath: string, projectPath?: string, agentId?: string): Promise<string> =>
     ipcRenderer.invoke(IPC.AGENT.READ_MCP_RAW_JSON, worktreePath, projectPath, agentId),
   getMcpShadowWarning: (worktreePath: string, projectPath?: string, agentId?: string): Promise<string | undefined> =>

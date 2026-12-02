@@ -1,3 +1,9 @@
+import { createLocalCodexMcpEditor, type LocalCodexMcpSelection } from '../services/local-codex-mcp';
+import { isCodexMcpChanges, CODEX_MCP_EDIT_LIMITS } from '../../shared/codex-mcp-edit';
+import { peekProjectsChecked, projectRegistryMutationState } from '../services/project-store';
+import { peekDurableConfigsChecked } from '../services/agent-config';
+import { captureReadOnlyAgentTargetWitness } from '../services/read-only-agent-target-witness';
+import { isAgentRunning } from '../services/agent-system';
 import { auditChanged, projectAuditTarget } from '../services/settings-audit';
 import { ipcMain, type IpcMainInvokeEvent } from 'electron';
 import { createLocalInstructionsEditor } from '../services/local-agent-instructions';
@@ -120,15 +126,51 @@ async function selectedInstructions(worktreePath: string, projectPath?: string, 
     agent?.id, agent?.createdAt, agent?.orchestrator, agent?.worktreePath, agent?.creation, agent?.disposedAt]) };
 }
 
+/** Main resolves every Codex target; neither the token nor IPC supplies a destination path. */
+async function selectedCodexMcp(worktreePath: string, projectPath: string, agentId: string, documentCurrent: () => void, mutate: boolean): Promise<LocalCodexMcpSelection> {
+  documentCurrent(); const generation = projectRegistryMutationState();
+  if (generation.pending) throw new Error('codex_mcp_edit_stale');
+  const registry = await peekProjectsChecked({ strict: true }); documentCurrent();
+  const projects = registry.projects.filter(p => p.path === projectPath);
+  if (!registry.readable || projects.length !== 1) throw new Error('codex_mcp_edit_unavailable');
+  const project = projects[0], primary = await peekDurableConfigsChecked(projectPath, { strict: true }); documentCurrent();
+  const rows = primary.agents.filter(a => a.id === agentId);
+  if (!primary.readable || rows.length !== 1 || !rows[0].createdAt || rows[0].creation || rows[0].disposedAt
+    || path.resolve(rows[0].worktreePath || projectPath) !== path.resolve(worktreePath)) throw new Error('codex_mcp_edit_unavailable');
+  const agent = rows[0], witness = captureReadOnlyAgentTargetWitness({ project, agent });
+  const provider = await resolveOrchestrator(projectPath, agent.orchestrator); documentCurrent();
+  if (provider.id !== 'codex-cli' || provider.conventions.settingsFormat !== 'toml' || provider.conventions.mcpConfigFile !== '.codex/config.toml') throw new Error('codex_mcp_edit_unavailable');
+  const conventions = JSON.stringify(provider.conventions);
+  const key = JSON.stringify([project.id, project.path, agent.id, agent.createdAt, worktreePath, provider.id, conventions]);
+  const current = () => {
+    documentCurrent(); const latest = projectRegistryMutationState();
+    if (latest.pending || latest.generation !== generation.generation || !witness.current() || JSON.stringify(provider.conventions) !== conventions
+      || mutate && isAgentRunning(agentId)) throw new Error('codex_mcp_edit_stale');
+  };
+  current();
+  return { root: worktreePath, key, current, prepare: async () => {
+    const latest = await selectedCodexMcp(worktreePath, projectPath, agentId, documentCurrent, mutate);
+    if (latest.key !== key) throw new Error('codex_mcp_edit_stale'); current();
+  } };
+}
+
 export function registerAgentSettingsHandlers(): void {
   const instructions = createLocalInstructionsEditor();
+  const codexMcp = createLocalCodexMcpEditor();
+  const codexReads = new Map<string, { owner: object; worktree: string; project: string; agent: string; expires: number }>();
   const documents = new WeakMap<object, Map<string, object>>();
   const documentOwner = (event: IpcMainInvokeEvent) => {
     if (!event.senderFrame || event.sender.isDestroyed()) throw new Error('Instructions document retired.');
     let owners = documents.get(event.sender);
     if (!owners) {
       owners = new Map(); documents.set(event.sender, owners);
-      const retire = () => owners!.clear();
+      const retire = () => {
+        for (const owner of owners!.values()) {
+          codexMcp.retire(owner);
+          for (const [token, row] of codexReads) if (row.owner === owner) codexReads.delete(token);
+        }
+        owners!.clear();
+      };
       event.sender.on('did-start-navigation', retire);
       event.sender.once('destroyed', retire);
     }
@@ -136,6 +178,38 @@ export function registerAgentSettingsHandlers(): void {
     if (!owners.has(key)) owners.set(key, {});
     return owners.get(key)!;
   };
+  const codexOwner = (event: IpcMainInvokeEvent) => {
+    if (event.senderFrame !== event.sender.mainFrame) throw new Error('codex_mcp_edit_document_retired');
+    return documentOwner(event);
+  };
+  ipcMain.handle(IPC.AGENT.READ_CODEX_MCP_VALUES, withValidatedArgs(
+    [stringArg(), stringArg(), stringArg()], async (event, worktree, project, agent) => {
+      const owner = codexOwner(event), current = () => { if (codexOwner(event) !== owner) throw new Error('codex_mcp_edit_document_retired'); };
+      for (const [token, row] of codexReads) if (row.expires <= Date.now()) codexReads.delete(token);
+      const selected = await selectedCodexMcp(worktree, project, agent, current, false);
+      const view = await codexMcp.read(owner, selected); current();
+      codexReads.set(view.token, { owner, worktree, project, agent, expires: Date.now() + 5 * 60_000 });
+      return view;
+    },
+  ));
+  ipcMain.handle(IPC.AGENT.SAVE_CODEX_MCP_VALUES, withValidatedArgs(
+    [stringArg(), arrayArg(objectArg(), { maxLength: 128 })], async (event, token: string, changes: unknown) => {
+      const owner = codexOwner(event), original = codexReads.get(token);
+      if (!original || original.owner !== owner || original.expires <= Date.now()) return { status: 'read_retired' };
+      codexReads.delete(token);
+      if (!isCodexMcpChanges(changes) || changes.reduce((size, change) => size + change.value.length + change.id.length, 0) > CODEX_MCP_EDIT_LIMITS.bytes) return { status: 'not_applied' };
+      const current = () => { if (codexOwner(event) !== owner) throw new Error('codex_mcp_edit_document_retired'); };
+      try {
+        return await withAgentTransition(original.agent, async () => {
+          const selected = await selectedCodexMcp(original.worktree, original.project, original.agent, current, true);
+          return codexMcp.save(owner, token, changes, selected);
+        });
+      } catch {
+        // telemetry-exempt: target/document drift gets a bounded stale result, never native metadata.
+        return { status: 'stale' };
+      }
+    },
+  ));
   ipcMain.handle(IPC.AGENT.READ_INSTRUCTIONS, withValidatedArgs(
     [stringArg(), stringArg({ optional: true }), stringArg({ optional: true })],
     async (event, worktreePath, projectPath, agentId) => {

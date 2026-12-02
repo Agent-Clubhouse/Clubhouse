@@ -41,6 +41,8 @@ vi.mock('./SkillsSection', () => ({
   },
 }));
 
+vi.mock('./CodexMcpSection', () => ({ CodexMcpSection: (props: { disabled: boolean }) => <div data-testid="codex-mcp-section" data-disabled={String(props.disabled)} /> }));
+
 let mcpProps: any;
 vi.mock('./McpJsonSection', () => ({
   McpJsonSection: (props: any) => {
@@ -355,6 +357,14 @@ describe('AgentSettingsView', () => {
     it('renders skills section', async () => {
       renderSettings();
       expect(await screen.findByTestId('skills-section')).toBeInTheDocument();
+    });
+
+    it('mounts the native MCP value editor only for Codex', async () => {
+      const original = useOrchestratorStore.getState().allOrchestrators[0];
+      useOrchestratorStore.setState({ allOrchestrators: [original, { ...original, id: 'codex-cli', conventions: { ...original.conventions, mcpConfigFile: '.codex/config.toml' } }] });
+      renderSettings({ orchestrator: 'codex-cli' });
+      expect(await screen.findByTestId('codex-mcp-section')).toBeInTheDocument();
+      expect(screen.queryByTestId('mcp-json-section')).not.toBeInTheDocument();
     });
 
     it('renders MCP JSON section', async () => {

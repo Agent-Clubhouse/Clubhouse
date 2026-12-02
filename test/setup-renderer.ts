@@ -205,6 +205,8 @@ vi.stubGlobal('clubhouse', {
     readSkillContent: async () => '',
     writeSkillContent: asyncNoop,
     deleteSkill: asyncNoop,
+    readCodexMcpValues: async () => { throw new Error('codex_mcp_edit_unavailable'); },
+    saveCodexMcpValues: async () => ({ status: 'not_applied' as const }),
     readMcpRawJson: async () => '{"mcpServers": {}}',
     writeMcpRawJson: async () => ({ ok: true }),
     readProjectAgentDefaults: async () => ({}),
