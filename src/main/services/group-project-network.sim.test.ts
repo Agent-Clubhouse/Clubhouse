@@ -1407,6 +1407,40 @@ describe('network group projects across two desktops (#3363)', () => {
     expect((await as(A, (h) => h.groupProjectHost.getMembership(id))).excluded.map((e) => e.address)).toContain(`builder@${B.fp}`);
   });
 
+  it('reports dropped membership entries on an immediately applied first send', async () => {
+    const id = await sharedProject();
+    await as(B, h => h.groupProjectHost.updateMembership(id, draft => {
+      draft.subscriptions = { builder: { add: ['updates'], remove: [] }, ghost: { add: ['lost'], remove: [] } };
+    }));
+    expect((await as(A, h => h.groupProjectHost.getMembership(id))).subscriptions).toEqual({ [`builder@${B.fp}`]: { add: ['updates'], remove: [] } });
+    expect(refusals.some(entry => entry.on === B.name && JSON.stringify(entry.refusal).includes('ghost'))).toBe(true);
+  });
+
+  it.each([false, true])('freezes qualified membership across approval retries (offline=%s)', async (offline) => {
+    const id = await sharedProject();
+    let approved = false;
+    const gate = vi.fn((check: import('./group-project-host').RemoteWriteCheck) => approved ? undefined : ({ status: 'needs_approval' as const, requestId: `review_${check.write.id}`, expiresAt: new Date(Date.now() + 60_000).toISOString() }));
+    A.host!.groupProjectHost.setRemoteWriteGate(gate);
+    if (offline) down.add('Desk');
+    await as(B, h => h.groupProjectHost.updateMembership(id, draft => {
+      draft.subscriptions = { builder: { add: ['updates'], remove: [] }, ghost: { add: ['lost'], remove: [] } };
+    }, { author: { agentId: 'builder', label: 'Builder' } }));
+    down.delete('Desk');
+    if (offline) await as(B, h => h.groupProjectHost.flushOutbox(A.fp));
+    expect(gate).toHaveBeenCalledTimes(1);
+    const first = structuredClone(gate.mock.calls[0][0].write);
+    expect(first.write).toMatchObject({ op: 'membership', patch: { set: { subscriptions: { [`builder@${B.fp}`]: { add: ['updates'], remove: [] } } } } });
+    expect(JSON.stringify(first)).not.toContain('ghost');
+    // Agent facts can change while the human reviews. Reload the durable outbox too.
+    B.projects![0].agents = [];
+    await as(B, async h => { h.groupProjectHost._resetForTesting(); h.groupProjectHost.setNetworkLink(linkFor(B)); });
+    approved = true;
+    await as(B, h => h.groupProjectHost.flushOutbox(A.fp));
+    expect(gate.mock.calls[1][0].write).toEqual(first);
+    expect((await as(A, h => h.groupProjectHost.getMembership(id))).subscriptions).toEqual({ [`builder@${B.fp}`]: { add: ['updates'], remove: [] } });
+    expect(refusals.some(entry => entry.on === B.name && JSON.stringify(entry.refusal).includes('ghost'))).toBe(true);
+  });
+
   it('keeps a host batch pending in order and resumes each receipt only after approval', async () => {
     const id = await sharedProject();
     await as(A, (h) => h.groupProjectHost.updateMembership(id, (draft) => {
