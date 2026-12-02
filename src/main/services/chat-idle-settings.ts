@@ -65,3 +65,28 @@ export function readIdleSleepForDisplay(value: unknown): DisplayValue<ResolvedId
   if (typeof minutes !== 'number' || !Number.isFinite(minutes) || minutes < 0) return { state: 'unavailable', inputs };
   return { state: 'ok', value: resolveIdleSleep('inherit', minutes), inputs };
 }
+
+/** Selected metadata for passive generic reads; no store load, migration or timer inspection. */
+export interface IdleSettingsRead {
+  stored: unknown;
+  effective: number | null;
+  source: 'agent' | 'app' | 'default' | 'uncertain';
+  state: 'ok' | 'unavailable' | 'uncertain';
+}
+
+export function readAppIdleSettings(): IdleSettingsRead {
+  const evidence = readDisplaySettings(chatIdleSettings.store, CHAT_IDLE_SETTINGS.filename);
+  if (evidence.state !== 'ok') return { stored: null, effective: null, source: 'uncertain', state: 'uncertain' };
+  const stored = ownDisplayValue(evidence.raw, 'idleTimeoutMinutes');
+  if (stored === undefined) return { stored: null, effective: CHAT_IDLE_SETTINGS.defaults.idleTimeoutMinutes, source: 'default', state: 'ok' };
+  if (typeof stored !== 'number' || !Number.isFinite(stored) || stored < 0) return { stored: typeof stored === 'number' && Number.isFinite(stored) ? stored : null, effective: null, source: 'app', state: 'unavailable' };
+  return { stored, effective: stored, source: 'app', state: 'ok' };
+}
+
+export function readAgentIdleSettings(value: unknown, host: IdleSettingsRead): IdleSettingsRead {
+  if (value === 'never' || typeof value === 'number' && Number.isFinite(value) && value > 0) return {
+    stored: value, effective: resolveIdleSleep(value, 0).minutes, source: 'agent', state: 'ok',
+  };
+  if (value !== undefined && value !== 'inherit') return { stored: typeof value === 'number' && Number.isFinite(value) ? value : null, effective: null, source: 'agent', state: 'unavailable' };
+  return { ...host, stored: value ?? null };
+}

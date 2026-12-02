@@ -1000,3 +1000,90 @@ it('counts versioned annotations and envelope in the page bound, removing omitte
   expect(row.omitted).toContain('agent.cli.model');
   expect(Object.keys(row.settings)).not.toContain('agent.cli.model');
 });
+
+describe('versioned passive idle semantics (#4142 slice 3)', () => {
+  it.each([undefined, {}, { idleTimeoutMinutes: 30 }, { idleTimeoutMinutes: 0 }, { idleTimeoutMinutes: 45.5 }])('projects known host policy and inheritance without changing ordinary values: %j', raw => {
+    if (raw !== undefined) writeApp('chat-idle-settings.json', raw);
+    return (async () => {
+      const request = { select: ['app.defaults.idle_timeout_minutes', 'agent.idle.idle_sleep'], detail: true };
+      const versioned = await read(ordinary(), { ...request, schemaVersion: 1 });
+      const configured = raw && 'idleTimeoutMinutes' in raw ? raw.idleTimeoutMinutes : undefined;
+      const app = versioned.targets.find(row => row.target === 'app')!.settings['app.defaults.idle_timeout_minutes'];
+      const own = versioned.targets.find(row => row.target === 'agent')!.settings['agent.idle.idle_sleep'];
+      expect(app).toMatchObject({ stored: configured ?? null, effective: configured ?? 30, source: configured === undefined ? 'default' : 'app', semantics: { kind: 'configured-choice' } });
+      expect(own.effective).toBe(app.effective); expect(own.source).toBe(app.source); expect(own.stored).toBeNull();
+      const legacy = await read(ordinary(), request);
+      for (let i = 0; i < legacy.targets.length; i++) for (const [key, value] of Object.entries(legacy.targets[i].settings)) {
+        const { semantics: _semantics, ...plain } = versioned.targets[i].settings[key];
+        // Versioned annotation projection preserves values; ordinary key order is unchanged by its separate path.
+        expect(JSON.parse(JSON.stringify(plain))).toEqual(value);
+      }
+    })();
+  });
+  it.each(['{broken', JSON.stringify({ idleTimeoutMinutes: -1 }), JSON.stringify({ idleTimeoutMinutes: { secret: CANARY } })])('returns null, avoids idle loads/recovery, and remains passive for unavailable evidence: %s', async raw => {
+    writeApp('chat-idle-settings.json', raw);
+    const idle = await import('./chat-idle-settings');
+    const getter = vi.spyOn(idle.chatIdleSettings, 'getSettings');
+    const before = snapshot(root);
+    try {
+      const result = await read(ordinary(), { select: ['app.defaults.idle_timeout_minutes', 'agent.idle', 'agent.cli.model'], schemaVersion: 1, detail: true });
+      for (const row of result.targets) for (const [key, value] of Object.entries(row.settings)) if (key.includes('idle')) {
+        expect(value.effective).toBeNull();
+        expect(['unavailable', 'uncertain', 'inapplicable']).toContain(value.semantics.kind);
+      }
+      expect(JSON.stringify(result)).not.toContain(CANARY);
+      expect(getter).not.toHaveBeenCalled(); expect(idle.chatIdleSettings.store.peekLoaded?.()).toBeUndefined();
+      expect(snapshot(root)).toEqual(before);
+      expect(getModelOptions).not.toHaveBeenCalled(); expect(checkAvailability).not.toHaveBeenCalled(); expect(spawnAgent).not.toHaveBeenCalled();
+    } finally { getter.mockRestore(); }
+  });
+  it('honors valid own overrides despite unreadable host policy and marks terminal policy inapplicable', async () => {
+    writeApp('chat-idle-settings.json', '{broken');
+    writeAgents(one, [agent('a1', { idleSleep: 'never' })]);
+    const readIdle = () => read(ordinary(), { select: ['agent.idle'], schemaVersion: 1, detail: true });
+    const own = (await readIdle()).targets[0].settings['agent.idle.idle_sleep'];
+    expect(own).toMatchObject({ stored: 'never', effective: 0, source: 'agent', semantics: { kind: 'configured-choice' } });
+    agentRegistry.register('a1', { projectPath: one, orchestrator: 'claude-code', runtime: 'pty' });
+    expect((await readIdle()).targets[0].settings['agent.idle.idle_sleep']).toMatchObject({ effective: 0, applies: false, semantics: { kind: 'inapplicable' } });
+  });
+  it('does not silently inherit invalid own overrides, retains detail-only values, and uses the same host result', async () => {
+    writeAgents(one, [agent('a1', { idleSleep: 0 })]);
+    const request = { select: ['agent.idle'], schemaVersion: 1 };
+    const local = await readSettings(ordinary(), request);
+    expect(local).toEqual(await readRemoteSettings('a1', 'read_settings', { select: ['agent.idle'], schema_version: 1 }));
+    const value = (local.targets[0] as { settings: Record<string, { effective: unknown; stored?: unknown; semantics: { kind: string } }> }).settings['agent.idle.idle_sleep'];
+    expect(value.effective).toBeNull(); expect(value).not.toHaveProperty('stored'); expect(value.semantics.kind).toBe('unavailable');
+  });
+  it('marks changed primary evidence across setup awaits uncertain rather than mixing two policies', async () => {
+    writeApp('chat-idle-settings.json', { idleTimeoutMinutes: 30 });
+    const module = await import('./agent-settings-service'); const original = module.readProjectAgentDefaults;
+    const changed = vi.spyOn(module, 'readProjectAgentDefaults').mockImplementationOnce(async projectPath => {
+      writeApp('chat-idle-settings.json', { idleTimeoutMinutes: 60 });
+      return original(projectPath);
+    });
+    try {
+      const result = await read(ordinary(), { select: ['agent.idle'], schemaVersion: 1 });
+      expect(result.targets[0].settings['agent.idle.idle_sleep']).toMatchObject({ effective: null, source: 'uncertain', semantics: { kind: 'uncertain' } });
+    } finally { changed.mockRestore(); }
+  });
+});
+
+it('never consumes the NaN-derived idle resolution from the passive view as versioned evidence', async () => {
+  writeApp('chat-idle-settings.json', '{broken');
+  writeApp('experimental-settings.json', { chat: true });
+  const module = await import('./mobile-agents');
+  const original = module.buildAgentSettings;
+  const minutes = vi.fn(() => { throw new Error('unverified idle minutes consumed'); });
+  const source = vi.fn(() => { throw new Error('unverified idle source consumed'); });
+  const view = vi.spyOn(module, 'buildAgentSettings').mockImplementationOnce(async (...args) => {
+    expect(args[3]).toMatchObject({ passiveIdle: { minutes: null } });
+    const result = await original(...args);
+    Object.defineProperties(result.settings.idleSleep, { minutes: { get: minutes }, source: { get: source } });
+    return result;
+  });
+  try {
+    const result = await read(ordinary(), { select: ['agent.idle', 'agent.cli.model'], schemaVersion: 1 });
+    expect(result.targets[0].settings['agent.idle.idle_sleep']).toMatchObject({ effective: null, source: 'uncertain', semantics: { kind: 'uncertain' } });
+    expect(minutes).not.toHaveBeenCalled(); expect(source).not.toHaveBeenCalled();
+  } finally { view.mockRestore(); }
+});

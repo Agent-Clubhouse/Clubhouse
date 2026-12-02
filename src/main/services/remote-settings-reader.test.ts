@@ -42,3 +42,12 @@ it('forwards versioned reads through the same scoped service and rejects version
   for (const args of [{ schema_version: 2 }, { schema_version: 1, all_agents: true }]) await expect(readRemoteSettings('target', 'read_settings', { select: ['agent.cli'], ...args })).rejects.toThrow();
   expect(h.read).not.toHaveBeenCalled();
 });
+
+it('preserves unavailable idle results from the receiving service without fallback or broader reads', async () => {
+  const response = { schema_version: 1, total: 1, targets: [{ target: 'agent', id: 'target', settings: {
+    'agent.idle.idle_sleep': { effective: null, source: 'uncertain', semantics: { kind: 'uncertain', provider_facts: 'not-reported' } },
+  } }] };
+  h.read.mockResolvedValueOnce(response as never);
+  expect(await readRemoteSettings('target', 'read_settings', { select: ['agent.idle'], schema_version: 1 })).toEqual(response);
+  expect(h.read).toHaveBeenCalledTimes(1);
+});
