@@ -1830,24 +1830,34 @@ class GroupProjectHostService {
         for (const item of expired) await this.recordRefusal(item, `It waited more than a day for ${this.link?.machineName(host) || 'its host'}.`);
         if (expired.length) await this.removeFromOutbox(new Set(expired.map(i => i.id)));
         const pending = await this.loadOutbox();
-        // Unknown agent operations cannot silently become a new automatic attempt in their lane.
-        for (const item of pending) if (item.host === host && item.attempt !== undefined && item.author.agentId) blocked.add(writeLane(item));
-        const lanes = new Set<string>();
+        // Unknown operations cannot silently become a new automatic attempt in their lane.
+        for (const item of pending) if (item.host === host && item.attempt !== undefined) blocked.add(writeLane(item));
+        const closed = new Set<string>();
+        let previousLane: string | undefined;
         const batch = pending.filter(i => {
           const lane = writeLane(i);
-          if (i.host !== host || i.attempt !== undefined || blocked.has(lane) || lanes.has(lane)) return false;
-          lanes.add(lane); return true;
+          if (previousLane !== undefined && previousLane !== lane) closed.add(previousLane);
+          previousLane = lane;
+          // Admit only a contiguous run of unclaimed writes; never reopen a lane
+          // later in this batch. The receiver awaits each write and stops its lane on Ask.
+          return i.host === host && i.attempt === undefined && !blocked.has(lane) && !closed.has(lane);
         }).slice(0, FLUSH_BATCH);
         if (batch.length === 0 || !this.link?.connected(host)) break;
         const replay = await Promise.all(batch.map(item => this.qualifiedForReplay(stripHost(item))));
         const { response } = await this.sendClaimed(host, batch, replay.map(r => r.item));
         if (!response) break;
         const answered = new Set<string>();
+        const awaitingApproval = new Set<string>();
         for (const item of batch) {
           const result = response.results.find(r => r.id === item.id);
-          if (!result) { blocked.add(writeLane(item)); continue; }
+          if (!result) {
+            // The ordered receiver skips later entries after Ask in this lane.
+            // Only that explicit answer proves these entries were not attempted.
+            if (awaitingApproval.has(writeLane(item))) await this.clearAttempts([item]);
+            blocked.add(writeLane(item)); continue;
+          }
           if (result.status === 'needs_approval') {
-            await this.clearAttempts([item]); blocked.add(writeLane(item)); continue;
+            await this.clearAttempts([item]); blocked.add(writeLane(item)); awaitingApproval.add(writeLane(item)); continue;
           }
           if (result.status === 'refused') {
             await this.recordRefusal(item, result.reason);
