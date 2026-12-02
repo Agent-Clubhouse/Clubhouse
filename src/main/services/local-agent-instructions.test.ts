@@ -125,19 +125,22 @@ it('the wx race cannot overwrite an intervening creator', async () => {
   expect(fs.readFileSync(file, 'utf8')).toBe('winner');
 });
 it('uses a private temp in the target directory, checks staged fstat before authorization, then restores mode before rename', async () => {
-  fs.chmodSync(file, 0o640);
+  const posixModes = process.platform !== 'win32';
+  if (posixModes) fs.chmodSync(file, 0o640);
   const events: string[] = [];
   const real = await vi.importActual<typeof import('fs/promises')>('fs/promises');
   vi.mocked(fsp.rename).mockImplementationOnce(async (from, to) => {
     events.push('rename'); expect(path.dirname(String(from))).toBe(path.dirname(file));
-    expect(fs.statSync(from).mode & 0o777).toBe(0o640); return real.rename(from, to);
+    if (posixModes) expect(fs.statSync(from).mode & 0o777).toBe(0o640);
+    return real.rename(from, to);
   });
   await replaceInstructionFileIfUnchanged(file, 'old', 'new', {
     prepare: async () => {},
     check: stage => {
       if (stage !== 'replace') return;
       const temp = path.join(root, fs.readdirSync(root).find(name => name.endsWith('.tmp'))!);
-      expect(fs.statSync(temp).mode & 0o777).toBe(0o600);
+      // Windows inherits ACLs; chmod does not implement POSIX permission bits.
+      if (posixModes) expect(fs.statSync(temp).mode & 0o777).toBe(0o600);
       // The last fstat belongs to the staged descriptor, before this callback.
       const call = vi.mocked(fs.fstatSync).mock.results.slice(-1)[0];
       expect(call.value.ino).toBe(fs.statSync(temp, { bigint: true }).ino);
@@ -145,8 +148,10 @@ it('uses a private temp in the target directory, checks staged fstat before auth
     },
   });
   expect(events).toEqual(['authorize', 'rename']);
-  expect(fs.fchmodSync).toHaveBeenCalledWith(expect.any(Number), 0o640);
-  expect(fs.statSync(file).mode & 0o777).toBe(0o640);
+  if (posixModes) {
+    expect(fs.fchmodSync).toHaveBeenCalledWith(expect.any(Number), 0o640);
+    expect(fs.statSync(file).mode & 0o777).toBe(0o640);
+  }
 });
 it('a changed staged temp cannot authorize replacement (#4143)', async () => {
   let prepares = 0;
