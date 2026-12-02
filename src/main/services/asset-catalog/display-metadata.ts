@@ -66,3 +66,18 @@ export async function openCatalogMetadataForDisplay(dir: string) {
   return { head: headReader(index, observations), receipt: finalReceipt(file, observations), observedAt: Date.now(),
     source: 'primary' as const, payloadsVerified: false as const };
 }
+
+/** Builder choices, metadata only. The receipt binds the entire observed membership as well as heads. */
+export async function readSetupLibraryForDisplay(dir: string) {
+  const file = path.join(dir, 'catalog.json');
+  const snapshot = assets(await peekMetadataFileForDisplay(file, CATALOG_DISPLAY_MAX_BYTES));
+  const stamp = createHash('sha256').update(JSON.stringify(snapshot)).digest('hex');
+  const parts = Object.keys(snapshot).flatMap(id => {
+    const entry = snapshot[id];
+    if (record(entry) && !['block', 'skill', 'mcp'].includes(String(entry.kind))) return [];
+    const value = selected(snapshot, id).head; return value ? [value] : [];
+  });
+  return { parts, receipt: { current: () => { try {
+    return createHash('sha256').update(JSON.stringify(assets(peekMetadataFileForDisplaySync(file, CATALOG_DISPLAY_MAX_BYTES)))).digest('hex') === stamp;
+  } catch { /* telemetry-exempt: an unreadable metadata receipt revokes publication; no private path/error is logged. */ return false; } } } };
+}

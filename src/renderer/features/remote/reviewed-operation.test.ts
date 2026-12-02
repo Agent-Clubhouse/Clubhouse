@@ -62,3 +62,10 @@ it.each(['read_retired', 'transport_retired', 'too_large', 'linked_file', 'inval
   if (reason === 'linked_file') expect(message).toContain('symbolic and hard links');
   if (reason.endsWith('retired')) expect(message).toContain('original host or document connection changed');
 });
+
+it('keeps managed setup stale refusals bounded without exposing native metadata', async () => {
+  const { refusalCode } = await import('./reviewed-operation');
+  const code = refusalCode(new Error('managed_setup_stale: PRIVATE_CONFIG'));
+  expect(code).toBe('managed_setup_stale'); expect(describeRefusal(code, 'setup')).toContain('changed on the host');
+  expect(describeRefusal(code, 'setup')).not.toContain('PRIVATE_CONFIG');
+});

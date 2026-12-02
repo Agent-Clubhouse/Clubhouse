@@ -588,6 +588,7 @@ const hostPickFixture = vi.hoisted(() => ({
   instructions: { read: vi.fn(), operations: { admit: vi.fn(), submit: vi.fn(), status: vi.fn() } },
   providerMcp: { read: vi.fn(), operations: { admit: vi.fn(), submit: vi.fn(), status: vi.fn() } },
   permissions: { read: vi.fn(), operations: { admit: vi.fn(), submit: vi.fn(), status: vi.fn() } },
+  managedSetup: { read: vi.fn(), operations: { admit: vi.fn(), submit: vi.fn(), status: vi.fn() } },
   providerSkills: { inventory: vi.fn(), read: vi.fn(), operations: { admit: vi.fn(), submit: vi.fn(), status: vi.fn() } },
   board: { read: vi.fn(), operations: { admit: vi.fn(), submit: vi.fn(), status: vi.fn() } },
   scope: { read: vi.fn() },
@@ -598,6 +599,7 @@ vi.mock('./annex-agent-icon-host', () => ({ createAnnexAgentIcons: () => hostPic
 vi.mock('./annex-folder-setting-host', () => ({ createAnnexFolderSettings: () => hostPickFixture.folder }));
 vi.mock('./annex-checkpoint-host', () => ({ createAnnexCheckpoints: () => hostPickFixture.checkpoint }));
 vi.mock('./annex-agent-instructions-host', () => ({ createAnnexAgentInstructions: () => hostPickFixture.instructions }));
+vi.mock('./annex-managed-setup-host', () => ({ createAnnexManagedSetup: () => hostPickFixture.managedSetup }));
 vi.mock('./annex-agent-provider-skills-host', () => ({ createAnnexAgentProviderSkills: () => hostPickFixture.providerSkills }));
 vi.mock('./annex-agent-provider-mcp-host', () => ({ createAnnexAgentProviderMcp: () => hostPickFixture.providerMcp }));
 vi.mock('./annex-agent-permissions-host', () => ({ createAnnexAgentPermissions: () => hostPickFixture.permissions }));
@@ -606,13 +608,19 @@ vi.mock('./annex-group-scope-host', () => ({ createAnnexGroupScope: () => hostPi
 vi.mock('./annex-group-delete-host', () => ({ createAnnexGroupDelete: () => hostPickFixture.groupDelete }));
 vi.mock('./annex-group-scope-apply-host', () => ({ createAnnexGroupScopeApply: () => hostPickFixture.scopeApply }));
 function setupHostPickFixture() {
-  for (const f of [hostPickFixture.icon, hostPickFixture.folder, hostPickFixture.checkpoint, hostPickFixture.instructions, hostPickFixture.providerSkills, hostPickFixture.providerMcp, hostPickFixture.permissions, hostPickFixture.board, hostPickFixture.scopeApply, hostPickFixture.groupDelete]) {
+  for (const f of [hostPickFixture.managedSetup, hostPickFixture.icon, hostPickFixture.folder, hostPickFixture.checkpoint, hostPickFixture.instructions, hostPickFixture.providerSkills, hostPickFixture.providerMcp, hostPickFixture.permissions, hostPickFixture.board, hostPickFixture.scopeApply, hostPickFixture.groupDelete]) {
     f.read.mockReset(); f.operations.admit.mockReset(); f.operations.submit.mockReset(); f.operations.status.mockReset();
     f.read.mockResolvedValue({ version: 1 });
     f.operations.admit.mockImplementation(async (_owner, _raw, current) => { current(); return { operation: 'fixture', admission: 'inert', summary: {} }; });
     f.operations.submit.mockImplementation(async (_owner, _raw, current) => { current(); return { operation: 'fixture', state: 'pending', applied: null, subject: {} }; });
     f.operations.status.mockImplementation((_owner, _id, current) => { current(); return { operation: 'fixture', state: 'settled', applied: true, subject: {} }; });
   }
+  hostPickFixture.managedSetup.read.mockImplementation(async (target, _owner, current) => {
+    current(); return { data: { version: 1, target, revision: 'a'.repeat(64), setup: { blocks: ['INERT_PRIVATE_SETUP'], skills: [], mcps: [] }, parts: [] }, assertRecoveryCurrent: current };
+  });
+  hostPickFixture.managedSetup.operations.admit.mockImplementation(async (_owner, raw, current) => {
+    current(); return { data: { operation: 'fixture', admission: 'inert', summary: { setup: raw.setup, parts: [] } }, assertRecoveryCurrent: current };
+  });
   hostPickFixture.instructions.read.mockImplementation(async (target, _owner, current) => {
     current(); return { data: { version: 1, target, revision: 'a'.repeat(64), provider: 'codex-cli', relative: 'AGENTS.md', scope: 'agent-worktree', content: 'INERT_PRIVATE_INSTRUCTIONS', editable: true }, assertRecoveryCurrent: current };
   });
@@ -4275,6 +4283,65 @@ describe('annex-server', () => {
       const missing = await request(port, 'GET', route); expect(missing.status).toBe(403); expect(missing.body).not.toContain('PRIVATE_WITHOUT_ASSERTION');
       let release!: () => void;
       hostPickFixture.providerSkills.read.mockImplementationOnce(async () => {
+        await new Promise<void>(resolve => { release = resolve; }); return { data: { content: 'PRIVATE_OLD_PAIRING' }, assertRecoveryCurrent: () => {} };
+      });
+      const pending = request(port, 'GET', route);
+      await vi.waitFor(() => expect(release).toBeTypeOf('function'));
+      vi.mocked(annexPeers.getPeer).mockReturnValue({ ...TEST_CONTROLLER, pairedAt: 'same-pin-replacement' }); release();
+      const retired = await pending; expect(retired.status).toBe(403); expect(retired.body).not.toContain('PRIVATE_OLD_PAIRING');
+    });
+  });
+
+  describe('managed setup host operation routes and direct publication', () => {
+    const route = '/api/v1/projects/project/agents/agent/managed-setup';
+    beforeEach(setupHostPickFixture);
+    it('binds only view/review to private metadata and uses the host owner and exact URL target', async () => {
+      const { port } = await startAndPair();
+      const view = await request(port, 'GET', route); expect(view.status).toBe(200);
+      expect(JSON.parse(view.body).setup.blocks).toEqual(['INERT_PRIVATE_SETUP']);
+      expect(hostPickFixture.managedSetup.read).toHaveBeenCalledWith({ projectId: 'project', agentId: 'agent' }, expect.any(String), expect.any(Function));
+      const change = { revision: 'a'.repeat(64), setup: { blocks: [], skills: [], mcps: [] } };
+      expect((await request(port, 'POST', route + '/reviews', change)).status).toBe(200);
+      const owner = hostPickFixture.managedSetup.read.mock.calls[0][1];
+      expect(hostPickFixture.managedSetup.operations.admit).toHaveBeenCalledWith(owner, { ...change, target: { projectId: 'project', agentId: 'agent' } }, expect.any(Function));
+      expect((await request(port, 'POST', '/api/v1/managed-setup/operations', { operation: 'fixture', admission: 'inert' })).status).toBe(202);
+      expect((await request(port, 'GET', '/api/v1/managed-setup/operations/fixture')).status).toBe(200);
+      expect(annexServer.resolveAnnexHttpRoute('GET', route)?.handler.privateRead).toBe(true);
+      expect(annexServer.resolveAnnexHttpRoute('POST', route + '/reviews')?.handler.privateRead).toBe(true);
+      for (const [method, path] of [['POST', '/api/v1/managed-setup/operations'], ['GET', '/api/v1/managed-setup/operations/fixture'], ['GET', '/api/v1/projects/project/agents/agent/icon'], ['POST', '/api/v1/checkpoint/operations']]) expect(annexServer.resolveAnnexHttpRoute(method, path)?.handler.privateRead).toBeUndefined();
+      expect((await request(port, 'GET', '/api/v1/projects/operations/agents/operations/managed-setup')).status).toBe(200);
+      expect(hostPickFixture.managedSetup.read.mock.calls.at(-1)![0]).toEqual({ projectId: 'operations', agentId: 'operations' });
+      expect(hostPickFixture.managedSetup.operations.status).toHaveBeenCalledTimes(1);
+    });
+    it('rejects caller scope/path/proof and oversize bodies before admitting and preserves legacy methods', async () => {
+      const { port } = await startAndPair();
+      for (const raw of [{ path: '/private/host/path' }, { target: { projectId: 'other', agentId: 'other' } }, { readProof: 'private-local-proof' }, { nonce: 'private-document' }]) {
+        expect((await request(port, 'POST', route + '/reviews', raw)).status).toBe(400);
+      }
+      expect((await request(port, 'POST', route + '/reviews', { content: 'x'.repeat(256 * 1024) })).status).toBe(413);
+      expect(hostPickFixture.managedSetup.operations.admit).not.toHaveBeenCalled();
+      vi.mocked(annexPeers.getPeer).mockReturnValue(undefined);
+      expect((await request(port, 'GET', route)).status).toBe(401);
+      expect(hostPickFixture.managedSetup.read).not.toHaveBeenCalled();
+    });
+    it.each(['pairing', 'file', 'ancestor'] as const)('asserts the original %s receipt after serialization immediately before the first direct body write', async kind => {
+      const { port } = await startAndPair(); let live = true, assertions = 0;
+      hostPickFixture.managedSetup.read.mockImplementationOnce(async (_target, _owner, current) => {
+        current();
+        return { data: { toJSON() { live = false; return { content: 'PRIVATE_RETIRED_' + kind }; } },
+          assertRecoveryCurrent: () => { assertions++; if (!live) throw new Error('PRIVATE_RECEIPT_ERROR_' + kind); } };
+      });
+      const result = await request(port, 'GET', route);
+      expect(result.status).toBe(403); expect(JSON.parse(result.body)).toEqual({ error: 'authorization_revoked' });
+      expect(result.body).not.toContain('PRIVATE_RETIRED'); expect(assertions).toBe(1);
+      expect(JSON.stringify(vi.mocked(appLog).mock.calls)).not.toContain('PRIVATE_RECEIPT_ERROR');
+    });
+    it('withholds malformed private answers and refuses original pairing replacement while read is pending', async () => {
+      const { port } = await startAndPair();
+      hostPickFixture.managedSetup.read.mockResolvedValueOnce({ data: { content: 'PRIVATE_WITHOUT_ASSERTION' } });
+      const missing = await request(port, 'GET', route); expect(missing.status).toBe(403); expect(missing.body).not.toContain('PRIVATE_WITHOUT_ASSERTION');
+      let release!: () => void;
+      hostPickFixture.managedSetup.read.mockImplementationOnce(async () => {
         await new Promise<void>(resolve => { release = resolve; }); return { data: { content: 'PRIVATE_OLD_PAIRING' }, assertRecoveryCurrent: () => {} };
       });
       const pending = request(port, 'GET', route);
@@ -14652,6 +14719,28 @@ describe('annex-server', () => {
         const failed = await link.ask('POST', route + '/reviews', proposal); expect(failed.status).toBe(503);
         expect(JSON.stringify(failed)).not.toContain('PRIVATE_INSTRUCTION_NATIVE_FAILURE');
         expect(JSON.stringify(vi.mocked(appLog).mock.calls)).not.toContain('PRIVATE_INSTRUCTION_NATIVE_FAILURE');
+      });
+    });
+    describe('managed setup private publication through the actual reverse dispatcher', () => {
+      const route = '/api/v1/projects/project/agents/agent/managed-setup', proposal = { revision: 'a'.repeat(64), setup: { blocks: [], skills: [], mcps: [] } };
+      beforeEach(setupHostPickFixture);
+      it('uses private fresh reads/review with no replay bytes, bulk delivery or duplicate admission', async () => {
+        await startAndPair(); const link = targetLink(MEMBER.tlsCertificateFingerprint, MEMBER.fingerprint, ['request', 'bulk']);
+        expect((await link.ask('GET', route)).body.setup.blocks).toEqual(['INERT_PRIVATE_SETUP']);
+        const id = 'managed-review-' + ++nextId;
+        expect((await link.ask('POST', route + '/reviews', proposal, id)).body.summary.setup).toEqual(proposal.setup);
+        expect(await link.ask('POST', route + '/reviews', proposal, id)).toEqual({ error: 'replay_unavailable' });
+        expect(hostPickFixture.managedSetup.operations.admit).toHaveBeenCalledTimes(1);
+        expect(link.ws.sent.filter(frame => frame.type === 'bulk')).toEqual([]);
+      });
+      it('carries the original target assertion through final reverse publication', async () => {
+        await startAndPair(); const link = targetLink(); let live = true;
+        hostPickFixture.managedSetup.read.mockImplementationOnce(async (_target, _owner, current) => {
+          current(); return { data: { setup: 'PRIVATE_RETIRED_SETUP' }, assertRecoveryCurrent: () => { if (!live) throw new Error('retired'); } };
+        });
+        Object.defineProperty(link.ws, 'bufferedAmount', { get: () => { live = false; return 0; } });
+        expect(await link.ask('GET', route)).toEqual({ error: 'authorization_revoked' });
+        expect(JSON.stringify(link.ws.sent)).not.toContain('PRIVATE_RETIRED_SETUP');
       });
     });
     describe('provider skill private publication through the actual reverse dispatcher', () => {

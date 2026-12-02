@@ -50,3 +50,14 @@ it.each(['wrong-id', 'duplicate-head', 'wrong-kind', 'wrong-source', 'wrong-proj
   const value = entry('first'); const bad = kind === 'wrong-id' ? { ...value, id: 'unrelated' } : kind === 'duplicate-head' ? { ...value, revisions: [...value.revisions, ...value.revisions] } : kind === 'wrong-kind' ? { ...value, kind: 'unknown' } : kind === 'wrong-source' ? { ...value, source: null } : { ...value, revisions: [{ ...value.revisions[0], projection: { kind: 'skill' } }] };
   put({ first: bad }); const reader = await openCatalogMetadataForDisplay(root); await expect(reader.head('first')).rejects.toThrow('metadata');
 });
+
+it('enumerates Builder metadata without payloads and invalidates membership/head changes', async () => {
+  const { readSetupLibraryForDisplay } = await import('./display-metadata');
+  put({ first: entry('first'), second: entry('second'), unrelated: { ...entry('unrelated'), kind: 'template' } });
+  const library = await readSetupLibraryForDisplay(root);
+  expect(library.parts.map(p => p.id)).toEqual(['first', 'second']); expect(library.receipt.current()).toBe(true);
+  expect(JSON.stringify(library.parts)).not.toMatch(/projection|contentHash|payload|source/);
+  put({ first: entry('first'), second: entry('second'), third: entry('third') }); expect(library.receipt.current()).toBe(false);
+  const next = await readSetupLibraryForDisplay(root);
+  put({ first: entry('first', 'New local name'), second: entry('second'), third: entry('third') }); expect(next.receipt.current()).toBe(false);
+});

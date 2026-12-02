@@ -1,3 +1,4 @@
+import { isManagedSetupTarget, isManagedSetupChange } from '../../shared/remote-managed-setup';
 import { isCheckpointTarget } from '../../shared/remote-checkpoint-operation';
 import { isUpdateRecoveryAction, type UpdateRecoveryAction } from '../../shared/annex-update-recovery';
 import type { RuntimeMode } from '../../shared/agent-runtime-switch';
@@ -906,6 +907,24 @@ export function registerAnnexClientHandlers(): void {
       if (action === 'submit' && isHostOperationCommit({ operation: input.operation, admission: input.admission })) result = await annexClient.submitAgentProviderSkills(host, input.target, { operation: input.operation as string, admission: input.admission as string }, document);
       else if (action === 'status' && input.admission === undefined && typeof input.operation === 'string' && /^[a-f0-9-]{36}$/.test(input.operation)) result = await annexClient.requestAgentProviderSkillsOutcome(host, input.target, input.operation, document);
       else throw new Error('agent_provider_skills_invalid');
+    }
+    document.current(); return result;
+  });
+  ipcMain.handle(IPC.ANNEX_CLIENT.MANAGED_SETUP, async (event, host: string, action: string, raw: unknown) => {
+    const document = instructionDocument(event);
+    stringArg({ minLength: 1, maxLength: 256 })(host, 'host');
+    let result: unknown;
+    if (action === 'read' && isManagedSetupTarget(raw)) result = await annexClient.requestManagedSetup(host, raw, document);
+    else if (action === 'review') {
+      const input = record(raw, ['target', 'revision', 'setup', 'readProof']), { readProof, ...change } = input;
+      if (!isManagedSetupChange(change) || typeof readProof !== 'string' || !/^[a-f0-9]{64}$/.test(readProof)) throw new Error('managed_setup_invalid');
+      result = await annexClient.reviewManagedSetup(host, { ...change, readProof }, document);
+    } else {
+      const input = record(raw, ['target', 'operation', 'admission']);
+      if (!isManagedSetupTarget(input.target)) throw new Error('managed_setup_invalid');
+      if (action === 'submit' && isHostOperationCommit({ operation: input.operation, admission: input.admission })) result = await annexClient.submitManagedSetup(host, input.target, { operation: input.operation as string, admission: input.admission as string }, document);
+      else if (action === 'status' && input.admission === undefined && typeof input.operation === 'string' && /^[a-f0-9-]{36}$/.test(input.operation)) result = await annexClient.requestManagedSetupOutcome(host, input.target, input.operation, document);
+      else throw new Error('managed_setup_invalid');
     }
     document.current(); return result;
   });
