@@ -2143,6 +2143,12 @@ class GroupProjectHostService {
   /** Writes from another computer in the network, applied or refused here in order. */
   applyRemoteWrites(machine: string, request: WriteRequest, authority?: GroupWriteAuthority): Promise<WriteResponse> {
     const sender = machine.toLowerCase();
+    authority?.assertRequest();
+    // Own-host writes use the local path. A network self-loop must never turn
+    // a qualified policy subject into a bare host-relative membership subject.
+    if (sender === this.selfMachine()) return Promise.resolve({ v: 1, results: request.writes.map(item => ({
+      id: item.id, status: 'refused', reason: 'A network group write cannot originate from this host. Use the local write path.',
+    })) });
     const writes = authority ? structuredClone(request.writes) : request.writes;
     const admissions = authority ? writes.map(item => {
       authority.assertRequest();
