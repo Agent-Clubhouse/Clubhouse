@@ -859,3 +859,39 @@ describe('reads change nothing', () => {
     off();
   });
 });
+
+describe('opt-in versioned generic discovery (#4142)', () => {
+  it('retains ordinary bytes and lists the same scoped keys with safe aliases when opted in', async () => {
+    for (const actor of [ordinary(), dispatcher, { scope: 'own' as const, agentId: 'quick-1', projectPath: one }]) {
+      const legacy = await listSettings(actor);
+      expect(Object.keys(legacy)).toEqual(['sections']);
+      const described = await listSettings(actor, 1);
+      expect(described).toMatchObject({ schema_version: 1, coverage: 'generic-read-catalog', sections: legacy.sections,
+        operations: { read: { tool: 'read_settings' }, preview: 'not-provided-by-generic-settings', write: 'not-provided-by-generic-settings', specialized: 'not-classified' } });
+      const aliases = (described as { aliases: Record<string, string> }).aliases;
+      const keys = legacy.sections.flatMap(s => s.keys);
+      for (const canonical of Object.values(aliases)) expect(keys).toContain(canonical);
+      if (actor.scope === 'own' && actor.agentId === 'quick-1') expect(Object.keys(aliases)).not.toContain('agent.cli.orchestrator');
+      if (actor.scope === 'own') expect(JSON.stringify(described)).not.toContain('app.system');
+      expect(JSON.stringify(described).length).toBeLessThanOrEqual(MAX_PAGE_CHARS);
+    }
+  });
+  it('is passive, value-free and identical through the receiving-host reader', async () => {
+    writeAgents(one, [agent('a1', { model: CANARY })]);
+    const before = snapshot(root);
+    const local = await listSettings(ordinary(), 1);
+    expect(await readRemoteSettings('a1', 'list_settings', { schema_version: 1 })).toEqual(local);
+    expect(JSON.stringify(local)).not.toContain(CANARY);
+    expect(snapshot(root)).toEqual(before);
+    expect(spawnAgent).not.toHaveBeenCalled();
+    expect(getModelOptions).not.toHaveBeenCalled();
+    expect(checkAvailability).not.toHaveBeenCalled();
+  });
+  it.each([0, 2, -1, NaN, null, '1'])('refuses unknown schema versions before filesystem reads (%s)', async version => {
+    const peek = vi.spyOn(agentConfig, 'peekDurableConfigs');
+    try {
+      await expect(listSettings(ordinary(), version as number)).rejects.toMatchObject({ code: 'invalid' });
+      expect(peek).not.toHaveBeenCalled();
+    } finally { peek.mockRestore(); }
+  });
+});

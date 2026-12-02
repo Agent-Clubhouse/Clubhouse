@@ -235,3 +235,19 @@ returning bytes. Phones, pending members and non-members are refused. The host
 uses the existing settings allowlist/redaction and the selected agent's own
 read scope; a remote Dispatcher never receives the host's unrestricted local
 Dispatcher scope. No settings write is exposed.
+
+## Opt-in versioned generic discovery (#4142, slice 1)
+
+Ordinary `list_settings` calls retain the existing names-only JSON response. Add `schema_version: 1` to request a typed, bounded description of that same caller-visible generic read catalog:
+
+```json
+{"schema_version":1}
+```
+
+The response adds `schema_version: 1`, `coverage: "generic-read-catalog"`, visible compatibility `aliases`, and `operations`. The sections and keys are identical to ordinary listing for the same caller. `operations.read` identifies `read_settings` and selection by listed sections or keys. `preview` and `write` explicitly say `not-provided-by-generic-settings`; `specialized` says `not-classified`. This describes the generic catalog only. It does not assert that a setting lacks specialized tools, nor that every Settings UI control has capability coverage. The separate versioned inventory records that remaining classification work.
+
+Discovery returns no setting values, target identities, source paths, provider facts or approval tokens. Quick agents and agents outside registered projects get the same narrowed sections as ordinary listing. Aliases appear only when their canonical key appears. Dispatcher-only sections remain hidden from ordinary callers. Limits are 32 sections, 128 canonical keys, 128 aliases, 200 characters per identifier and 8,000 serialized characters. The service refuses a result outside the version-1 bounds rather than silently omitting capabilities.
+
+For a remote target, use `list_settings({agent: "agentId@machine", schema_version: 1})`. The existing transport sends the requested version to the receiving host. Its existing agent-read grant and single-target scope apply; local and remote use the same discovery service. An unsupported version, old host refusal, malformed response or legacy unversioned success remains an error. There is no local fallback and no automatic downgrade. Omit `schema_version` explicitly if names-only legacy discovery is desired.
+
+This first slice establishes version negotiation and truthful generic-operation coverage. Per-key types, defaults, lifecycle/provenance distinctions, specialized capability joins and approved scoped mutations remain separate work. No grants, approval scope or write capability changes are included. Static/unit evidence does not establish live desktop, phone, paired-host or provider acceptance.
