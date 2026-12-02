@@ -847,8 +847,8 @@ export interface CanvasAPI {
 }
 
 export interface TerminalAPI {
-  /** Spawn an interactive shell in the given directory (defaults to project root). */
-  spawn(sessionId: string, cwd?: string): Promise<void>;
+  /** Spawn an interactive shell in cwd (defaults to project root). For remote projects, optional namespaced agentId selects a host-resolved agent directory; cwd never grants a remote path. */
+  spawn(sessionId: string, cwd?: string, agentId?: string): Promise<void>;
   /** Write data to a terminal session. */
   write(sessionId: string, data: string): void;
   /** Resize a terminal session. */
