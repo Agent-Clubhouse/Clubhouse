@@ -411,6 +411,15 @@ function getTerminalDropHost() {
   return terminalDropHost ??= createTerminalDropHost(path.join(app.getPath('userData'), 'terminal-file-drops'), process.platform === 'win32' ? 'cmd' : 'posix', annexControl.SEEN_TTL_MS);
 }
 
+/**
+ * Reclaims what a crash left in the terminal file-drop storage: staging and retained files past their bounded
+ * expiry. Called at app ready (#4107), so it runs even if Annex is never opened, and again on every Annex start.
+ * A missing storage directory is a no-op; it never creates one. A failure is logged and never thrown.
+ */
+export function reclaimTerminalDropStorage(): void {
+  void Promise.resolve().then(() => getTerminalDropHost().startExisting()).catch(() => { appLog('core:annex', 'warn', 'Terminal drop storage cleanup unavailable', { meta: { code: 'terminal_drop_cleanup_unavailable' } }); });
+}
+
 function issuePrivateStreamScope(ws: WebSocket): void {
   if (wsAuthTypes.get(ws) !== 'mtls' || !streamScopeRequested.has(ws) || privateStreamScopes.tokenFor(ws)) return;
   const fingerprint = wsPeerFingerprints.get(ws); if (!fingerprint) return;
@@ -8220,7 +8229,7 @@ export async function startVerifiedWithReceipt(expectedHost: string): Promise<()
 }
 
 function startServer(strict = false): Promise<void> {
-  void Promise.resolve().then(() => getTerminalDropHost().startExisting()).catch(() => { appLog('core:annex', 'warn', 'Terminal drop storage cleanup unavailable', { meta: { code: 'terminal_drop_cleanup_unavailable' } }); });
+  reclaimTerminalDropStorage();
   if (tlsServer || httpServer) {
     appLog('core:annex', 'debug', 'Annex server start() called but already running');
     if (strict) throw new Error('Annex is already starting or running; secure readiness for this change cannot be confirmed.');
