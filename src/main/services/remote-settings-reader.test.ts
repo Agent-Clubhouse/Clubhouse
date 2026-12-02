@@ -65,3 +65,12 @@ it('forwards only configured MCP ID selections and preserves unknown evidence wi
   expect(await readRemoteSettings('target', 'read_settings', { select: ['agent.mcp'], schema_version: 1 })).toEqual(response);
   expect(h.read).toHaveBeenCalledWith({ scope: 'own', agentId: 'target', projectPath: '/host/project' }, expect.objectContaining({ select: ['agent.mcp'], schemaVersion: 1 }));
 });
+
+it('preserves null uncertain helper-cap evidence through the same scoped host service', async () => {
+  const response = { schema_version: 1, total: 1, targets: [{ target: 'app', settings: {
+    'app.defaults.global_helper_cap': { effective: null, source: 'uncertain', semantics: { kind: 'uncertain', provider_facts: 'not-reported' } },
+  } }] };
+  h.read.mockResolvedValueOnce(response as never);
+  expect(await readRemoteSettings('target', 'read_settings', { select: ['app.defaults.global_helper_cap'], schema_version: 1 })).toEqual(response);
+  expect(h.read).toHaveBeenCalledTimes(1);
+});

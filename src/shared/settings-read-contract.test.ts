@@ -50,3 +50,9 @@ it('represents configured MCP lists and unknown MCP evidence with existing wire 
     'agent.mcp.mcp_ids': { effective, source: effective === null ? 'uncertain' : 'agent', semantics: { kind: effective === null ? 'uncertain' : 'configured-choice', provider_facts: 'not-reported' } },
   } }] })).toBe(true);
 });
+
+it('uses existing wire fields for known and uncertain configured helper caps', () => {
+  for (const effective of [1, 20, 100, null]) expect(isSettingsReadV1({ schema_version: 1, total: 1, targets: [{ target: 'app', settings: {
+    'app.defaults.global_helper_cap': { effective, source: effective === null ? 'uncertain' : 'app', semantics: { kind: effective === null ? 'uncertain' : 'configured-choice', provider_facts: 'not-reported' } },
+  } }] })).toBe(true);
+});

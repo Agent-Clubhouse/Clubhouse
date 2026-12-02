@@ -1177,3 +1177,47 @@ describe('versioned configured MCP ID projections (#4142 slice 5)', () => {
     expect(result.targets[0]).toMatchObject({ truncated: true, omitted: ['project.defaults.default_mcps'], settings: {} });
   });
 });
+
+describe('versioned passive global helper cap (#4142 slice 6)', () => {
+  it.each([undefined, {}, { globalHelperCap: 20 }, { globalHelperCap: 1 }, { globalHelperCap: 100 }])('distinguishes known default and saved policy: %j', raw => {
+    if (raw !== undefined) writeApp('orchestration-settings.json', raw);
+    return (async () => {
+      const request = { select: ['app.defaults.global_helper_cap'], detail: true };
+      const versioned = await read(ordinary(), { ...request, schemaVersion: 1 });
+      const configured = raw && 'globalHelperCap' in raw ? raw.globalHelperCap : undefined;
+      const value = versioned.targets[0].settings['app.defaults.global_helper_cap'];
+      expect(value).toEqual({ stored: configured ?? null, effective: configured ?? 20, source: configured === undefined ? 'default' : 'app', semantics: { kind: 'configured-choice', provider_facts: 'not-reported' } });
+      const { semantics: _semantics, ...legacy } = value;
+      expect((await read(ordinary(), request)).targets[0].settings['app.defaults.global_helper_cap']).toEqual(legacy);
+    })();
+  });
+  it.each(['{broken', JSON.stringify({ globalHelperCap: 0 }), JSON.stringify({ globalHelperCap: { secret: CANARY }, helperPresets: { private: CANARY } })])('withholds unavailable evidence without the ordinary getter, recovery or payload echo: %s', async raw => {
+    writeApp('orchestration-settings.json', raw);
+    const module = await import('./orchestration-settings'), getter = vi.spyOn(module, 'getGlobalHelperCap'), before = snapshot(root);
+    try {
+      const result = await read(ordinary(), { select: ['app.defaults.global_helper_cap'], schemaVersion: 1, detail: true });
+      const value = result.targets[0].settings['app.defaults.global_helper_cap'];
+      expect(value.effective).toBeNull(); expect(['uncertain', 'unavailable']).toContain(value.semantics.kind);
+      expect(JSON.stringify(result)).not.toContain(CANARY); expect(getter).not.toHaveBeenCalled(); expect(snapshot(root)).toEqual(before);
+    } finally { getter.mockRestore(); }
+  });
+  it('withholds cap evidence changed before final assembly using a private receipt', async () => {
+    writeApp('orchestration-settings.json', { globalHelperCap: 20 });
+    const module = await import('./orchestration-settings'), original = module.readGlobalHelperCapForSettings;
+    const changed = vi.spyOn(module, 'readGlobalHelperCapForSettings').mockImplementationOnce(options => {
+      const value = original(options); writeApp('orchestration-settings.json', { globalHelperCap: 30 }); return value;
+    });
+    try {
+      const result = await read(ordinary(), { select: ['app.defaults.global_helper_cap'], schemaVersion: 1, detail: true });
+      expect(result.targets[0].settings['app.defaults.global_helper_cap']).toEqual({ stored: null, effective: null, source: 'uncertain', semantics: { kind: 'uncertain', provider_facts: 'not-reported' } });
+    } finally { changed.mockRestore(); }
+  });
+  it('keeps stored detail private to detail requests and preserves host parity/scope without probes', async () => {
+    writeApp('orchestration-settings.json', { globalHelperCap: 8 });
+    const select = ['app.defaults.global_helper_cap'], local = await readSettings(ordinary(), { select, schemaVersion: 1 });
+    expect(await readRemoteSettings('a1', 'read_settings', { select, schema_version: 1 })).toEqual(local);
+    expect((local.targets[0] as { settings: Record<string, unknown> }).settings['app.defaults.global_helper_cap']).not.toHaveProperty('stored');
+    await expect(readSettings(ordinary(), { select, project: 'p2', schemaVersion: 1 })).rejects.toMatchObject({ code: 'out_of_scope' });
+    expect(getModelOptions).not.toHaveBeenCalled(); expect(checkAvailability).not.toHaveBeenCalled(); expect(spawnAgent).not.toHaveBeenCalled(); expect(JSON.stringify(local).length).toBeLessThanOrEqual(MAX_PAGE_CHARS);
+  });
+});

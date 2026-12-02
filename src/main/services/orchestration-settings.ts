@@ -287,3 +287,35 @@ export async function saveHelperAutoRules(rules: readonly HelperAutoRule[]): Pro
   await updateSettings((current) => ({ ...current, helperAutoRules: saved,
     helperPresetsRevision: (current.helperPresetsRevision ?? 0) + 1 }));
 }
+
+/** Selected read projection only; pending saves are not presented as durable configured evidence. */
+export interface GlobalHelperCapSettingsRead {
+  stored: number | null;
+  effective: number | null;
+  source: 'app' | 'default' | 'uncertain';
+  state: 'ok' | 'unavailable' | 'uncertain';
+}
+
+export function readGlobalHelperCapForSettings(options: { receipts?: DisplayReceipt[] } = {}): GlobalHelperCapSettingsRead {
+  const read = (): GlobalHelperCapSettingsRead => {
+    if (pendingWrites > 0) return { stored: null, effective: null, source: 'uncertain', state: 'uncertain' };
+    const evidence = readDisplaySettings(store, 'orchestration-settings.json');
+    if (evidence.state !== 'ok') return { stored: null, effective: null, source: 'uncertain', state: 'uncertain' };
+    if (!Object.prototype.hasOwnProperty.call(evidence.raw, 'globalHelperCap')) return { stored: null, effective: DEFAULT_GLOBAL_HELPER_CAP, source: 'default', state: 'ok' };
+    const value = evidence.raw.globalHelperCap;
+    if (!validCap(value)) return { stored: typeof value === 'number' && Number.isFinite(value) ? value : null, effective: null, source: 'app', state: 'unavailable' };
+    return { stored: value, effective: value, source: 'app', state: 'ok' };
+  };
+  const result = read();
+  if (options.receipts) {
+    const admitted = JSON.stringify(result);
+    options.receipts.push({ current: () => {
+      try { return JSON.stringify(read()) === admitted; }
+      catch {
+        // telemetry-exempt: unavailable evidence invalidates a private receipt without exporting failure details.
+        return false;
+      }
+    } });
+  }
+  return result;
+}
