@@ -32,8 +32,8 @@ export function artifactMetadataFindings(manifest: HandoffArtifactManifest) {
 export type ArtifactState = 'sending' | 'offered' | 'transferring' | 'verified' | 'saving' | 'saved' | 'cancelled' | 'declined' | 'expired' | 'failed' | 'unknown';
 export interface HandoffArtifactOffer {
   v: 1; kind: 'artifact'; id: string; createdAt: number; expiresAt: number;
-  /** The sending app stamps the human action and its authenticated machine. No agent delegation. */
-  from: { machine: string; actor: 'human'; name: string };
+  /** Main stamps the actual initiating actor and its authenticated machine. */
+  from: { machine: string; actor: 'human' | 'agent' | 'dispatcher'; name: string };
   to: { machine: string };
   manifest: HandoffArtifactManifest; state: ArtifactState;
   result?: { size: number; sha256: string; disposition: 'created' | 'overwritten'; savedAt: number };
@@ -69,7 +69,7 @@ export function parseHandoffArtifactOffer(raw: unknown): HandoffArtifactOffer {
   if (!object(raw) || !keys(raw, ['v', 'kind', 'id', 'createdAt', 'expiresAt', 'from', 'to', 'manifest', 'state', 'result'])
     || raw.v !== 1 || raw.kind !== 'artifact' || !isArtifactId(raw.id) || !Number.isSafeInteger(raw.createdAt) || Number(raw.createdAt) < 0
     || !Number.isSafeInteger(raw.expiresAt) || Number(raw.expiresAt) <= Number(raw.createdAt) || Number(raw.expiresAt) > Number(raw.createdAt) + HANDOFF_ARTIFACT_LIMITS.retentionMs
-    || !object(raw.from) || !keys(raw.from, ['machine', 'actor', 'name']) || !machine(raw.from.machine) || raw.from.actor !== 'human' || !text(raw.from.name, 256)
+    || !object(raw.from) || !keys(raw.from, ['machine', 'actor', 'name']) || !machine(raw.from.machine) || !['human', 'agent', 'dispatcher'].includes(String(raw.from.actor)) || !text(raw.from.name, 256)
     || !object(raw.to) || !keys(raw.to, ['machine']) || !machine(raw.to.machine)
     || !['sending', 'offered', 'transferring', 'verified', 'saving', 'saved', 'cancelled', 'declined', 'expired', 'failed', 'unknown'].includes(String(raw.state))) return invalid();
   const manifest = parseHandoffArtifactManifest(raw.manifest);

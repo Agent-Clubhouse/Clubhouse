@@ -1,4 +1,4 @@
-/** Opaque human-picker references. No agent identity, grant, ALS or caller-supplied filesystem path. */
+/** Shared bounded preparation; human picker references never authorize agent sources. */
 import { randomBytes, randomUUID } from 'crypto';
 import { isMachineFingerprint } from '../../shared/agent-address';
 import { HANDOFF_ARTIFACT_LIMITS, type HandoffArtifactManifest } from '../../shared/handoff-artifacts';
@@ -6,10 +6,16 @@ import { artifactFailure, freezeHandoffArtifact, HandoffArtifactError, type Froz
 
 /** Created in main for one actual window/main-frame document; never accepted from renderer arguments. */
 export interface ArtifactHumanDocument { current(): void }
+/** Main-only positive call authority; never deserialized from tool/IPC arguments. */
+export interface ArtifactAgentSourceAuthority {
+  actor: 'agent' | 'dispatcher'; name: string;
+  current(): void;
+  authorizeSource(resolvedSource: string): Promise<void>;
+}
 export interface ArtifactPickedFile { reference: string; expiresAt: number; manifest: HandoffArtifactManifest }
 export interface ArtifactOfferDestination { machine: string; current(): void }
 interface Selection {
-  id: string; owner: ArtifactHumanDocument; bytes: number; expiresAt: number;
+  id: string; owner: ArtifactHumanDocument; bytes: number; expiresAt: number; machine?: string;
   artifact?: FrozenHandoffArtifact; reference?: string; adopted: boolean; cleanup?: Promise<void>;
 }
 const fail = (code: 'refused' | 'cancelled' | 'busy' | 'bounds_exceeded'): never => { throw new HandoffArtifactError(code); };
@@ -47,16 +53,16 @@ export class HandoffArtifactSelections {
     for (const entry of expired) this.invalidate(entry);
     await Promise.allSettled(expired.map(entry => this.cleanup(entry)));
   }
-  async pick(owner: ArtifactHumanDocument, chooseFile: () => Promise<string | undefined>): Promise<ArtifactPickedFile> {
+  private async prepare(owner: ArtifactHumanDocument, chooseFile: () => Promise<string | undefined>, authorize: (source: string) => Promise<void>, machine?: string): Promise<Selection & { artifact: FrozenHandoffArtifact }> {
     this.current(owner); await this.sweep(); this.current(owner);
-    if (this.entries.size + (this.options.externalResources?.().count ?? 0) >= HANDOFF_ARTIFACT_LIMITS.active || [...this.entries].filter(entry => entry.owner === owner).length >= HANDOFF_ARTIFACT_LIMITS.perPeer) return fail('busy');
-    const entry: Selection = { id: randomUUID(), owner, bytes: 0, expiresAt: this.now() + HANDOFF_ARTIFACT_LIMITS.prepareMs, adopted: false };
+    if (this.entries.size + (this.options.externalResources?.().count ?? 0) >= HANDOFF_ARTIFACT_LIMITS.active || [...this.entries].filter(entry => machine ? entry.machine === machine : entry.owner === owner).length >= HANDOFF_ARTIFACT_LIMITS.perPeer) return fail('busy');
+    const entry: Selection = { id: randomUUID(), owner, bytes: 0, expiresAt: this.now() + HANDOFF_ARTIFACT_LIMITS.prepareMs, adopted: false, machine };
     this.entries.add(entry);
     const current = () => { this.current(owner); if (entry.expiresAt <= this.now()) return fail('cancelled'); };
     try {
       const source = await chooseFile(); current();
       if (source === undefined) return fail('cancelled');
-      entry.artifact = await this.freeze({ source, stagingRoot: this.options.stagingRoot, id: entry.id, authorize: async () => current(), current,
+      entry.artifact = await this.freeze({ source, stagingRoot: this.options.stagingRoot, id: entry.id, authorize: async resolved => { current(); await authorize(resolved); current(); }, current,
         admit: size => {
           current();
           if (!Number.isSafeInteger(size) || size < 0 || size > HANDOFF_ARTIFACT_LIMITS.perFileBytes
@@ -64,8 +70,7 @@ export class HandoffArtifactSelections {
           entry.bytes = size;
         } });
       current(); entry.artifact.assertCurrent();
-      const reference = randomBytes(32).toString('hex'); entry.reference = reference; this.references.set(reference, entry);
-      return { reference, expiresAt: entry.expiresAt, manifest: structuredClone(entry.artifact.manifest) };
+      return entry as Selection & { artifact: FrozenHandoffArtifact };
     } catch (error) {
       const failure = artifactFailure(error);
       this.invalidate(entry);
@@ -75,6 +80,21 @@ export class HandoffArtifactSelections {
       } else if (!failure.cleanupFailed) this.entries.delete(entry);
       throw failure;
     }
+  }
+  async pick(owner: ArtifactHumanDocument, chooseFile: () => Promise<string | undefined>): Promise<ArtifactPickedFile> {
+    const entry = await this.prepare(owner, chooseFile, async () => this.current(owner));
+    const reference = randomBytes(32).toString('hex'); entry.reference = reference; this.references.set(reference, entry);
+    return { reference, expiresAt: entry.expiresAt, manifest: structuredClone(entry.artifact.manifest) };
+  }
+  /** A named main-read file, adopted directly. This path never mints or accepts a picker reference. */
+  async prepareAgentSource(authority: ArtifactAgentSourceAuthority, source: string, destination: ArtifactOfferDestination) {
+    destination.current();
+    if (!isMachineFingerprint(destination.machine) || destination.machine !== destination.machine.toLowerCase()) return fail('refused');
+    const entry = await this.prepare(authority, async () => source, resolved => authority.authorizeSource(resolved), destination.machine);
+    const current = () => { authority.current(); destination.current(); entry.artifact.assertCurrent(); };
+    try { current(); entry.adopted = true; }
+    catch (error) { await this.cleanup(entry); throw error; }
+    return { id: entry.id, machine: destination.machine, artifact: entry.artifact, current, release: () => this.cleanup(entry) };
   }
   /** Local preflight only, so copied/spent references cannot even probe a different host. */
   assertAvailable(owner: ArtifactHumanDocument, reference: string): void {
@@ -93,7 +113,7 @@ export class HandoffArtifactSelections {
     }
     const machine = destination.machine, artifact = entry.artifact;
     const current = () => { this.current(owner); destination.current(); artifact.assertCurrent(); };
-    current(); this.invalidate(entry); entry.adopted = true;
+    current(); this.invalidate(entry); entry.adopted = true; entry.machine = machine;
     return { id: entry.id, machine, artifact, current, release: () => this.cleanup(entry) };
   }
   async cancel(owner: ArtifactHumanDocument, reference: string): Promise<void> {

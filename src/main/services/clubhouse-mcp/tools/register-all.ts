@@ -6,6 +6,7 @@ import { registerAnnexPeerReportTools } from './annex-peer-report-tools';
  */
 import { registerHandoffCapacityTools } from './handoff-capacity-tools';
 import { registerHandoffTools } from './handoff-tools';
+import { registerHandoffArtifactTools } from './handoff-artifact-tools';
 import { registerFederatedRequestTools } from './federated-request-tools';
 import { registerRemoteDispatcherTools } from './remote-dispatcher-tools';
 import { registerAgentConfigTools } from './agent-config-tools';
@@ -45,6 +46,7 @@ import { registerAnnexStatusTools } from './annex-status-tools';
 export function registerClubhouseMcpTools(): void {
   registerHandoffCapacityTools();
   registerHandoffTools();
+  registerHandoffArtifactTools();
   registerAgentTools();
   registerAgentConfigTools();
   registerFederatedRequestTools();

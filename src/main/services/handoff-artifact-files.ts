@@ -60,7 +60,7 @@ export class FrozenHandoffArtifact {
   async read(offset: number, current: () => void): Promise<Buffer> {
     if (!Number.isSafeInteger(offset) || offset < 0 || offset > this.manifest.file.size) return fail('invalid');
     current(); this.assertCurrent();
-    const file = await fs.promises.open(path.join(this.root, 'payload'), fs.constants.O_RDONLY | fs.constants.O_NOFOLLOW | fs.constants.O_NONBLOCK);
+    const file = await fs.promises.open(path.join(this.root, 'payload'), fs.constants.O_RDONLY | (fs.constants.O_NOFOLLOW ?? 0) | (fs.constants.O_NONBLOCK ?? 0));
     try {
       current(); this.assertCurrent();
       if (stamp(await file.stat({ bigint: true })) !== this.expected) return fail('changed');
@@ -109,12 +109,13 @@ export async function openFrozenHandoffArtifact(root: string, raw: unknown, auth
 }
 
 /** Size/type admission happens before any staging, source content read or transfer request. */
-export async function freezeHandoffArtifact(options: { source: string; stagingRoot: string; id: string; authorize(): Promise<void>; current(): void; bounds?: HandoffTransferBounds; admit?(size: number): void }): Promise<FrozenHandoffArtifact> {
+export async function freezeHandoffArtifact(options: { source: string; stagingRoot: string; id: string; authorize(source: string): Promise<void>; current(): void; bounds?: HandoffTransferBounds; admit?(size: number): void }): Promise<FrozenHandoffArtifact> {
   if (!isArtifactId(options.id) || !path.isAbsolute(options.source)) return fail('invalid');
   const bounds = validateHandoffBounds(options.bounds ?? HANDOFF_TRANSFER_DEFAULTS), name = path.basename(options.source);
   if (!isArtifactName(name)) return fail('unsafe_entry');
   options.current();
   const parent = fs.realpathSync(path.dirname(options.source)), source = path.join(parent, name), parentBefore = fs.lstatSync(parent, { bigint: true });
+  await options.authorize(source); options.current();
   const before = fs.lstatSync(source, { bigint: true });
   if (!before.isFile() || before.isSymbolicLink() || before.nlink !== 1n) return fail('unsafe_entry');
   if (before.size > BigInt(Math.min(bounds.perFileBytes, bounds.totalBytes, HANDOFF_TRANSFER_DEFAULTS.perFileBytes))) return fail('bounds_exceeded');
@@ -127,13 +128,13 @@ export async function freezeHandoffArtifact(options: { source: string; stagingRo
     if (fs.realpathSync(path.dirname(options.source)) !== parent || nowParent.dev !== parentBefore.dev || nowParent.ino !== parentBefore.ino
       || stamp(fs.lstatSync(source, { bigint: true })) !== stamp(before)) return fail('changed');
   };
-  await options.authorize(); sourceCurrent();
+  await options.authorize(source); sourceCurrent();
   const stageParent = await fs.promises.realpath(options.stagingRoot), stage = new Staging(path.join(stageParent, options.id));
   await stage.directory(stageParent, false); sourceCurrent();
   await fs.promises.mkdir(stage.root, { mode: 0o700 });
   try {
     await stage.directory(stage.root, false); sourceCurrent();
-    const input = await fs.promises.open(source, fs.constants.O_RDONLY | fs.constants.O_NOFOLLOW | fs.constants.O_NONBLOCK);
+    const input = await fs.promises.open(source, fs.constants.O_RDONLY | (fs.constants.O_NOFOLLOW ?? 0) | (fs.constants.O_NONBLOCK ?? 0));
     try {
       if (stamp(await input.stat({ bigint: true })) !== stamp(before)) return fail('changed');
       const output = await stage.open(path.join(stage.root, 'payload'));
@@ -141,7 +142,7 @@ export async function freezeHandoffArtifact(options: { source: string; stagingRo
         const hash = createHash('sha256'), sample = Buffer.alloc(Math.min(Number(before.size), HANDOFF_SECRET_CONTENT_MAX_BYTES + 1));
         const chunk = Buffer.alloc(HANDOFF_CHUNK_BYTES); let offset = 0;
         while (offset < Number(before.size)) {
-          await options.authorize(); sourceCurrent(); await stage.check(); sourceCurrent();
+          await options.authorize(source); sourceCurrent(); await stage.check(); sourceCurrent();
           const read = await input.read(chunk, 0, Math.min(chunk.length, Number(before.size) - offset), offset);
           sourceCurrent(); if (!read.bytesRead) return fail('changed');
           const bytes = chunk.subarray(0, read.bytesRead); hash.update(bytes);
@@ -153,12 +154,12 @@ export async function freezeHandoffArtifact(options: { source: string; stagingRo
         sourceCurrent(); await output.sync(); sourceCurrent();
         inspectArtifactSecrets(policyPath, sample);
         const manifest = sealArtifactManifest({ v: 1, kind: 'artifact', file: { name, size: Number(before.size), sha256: hash.digest('hex') }, inspection: artifactInspection(name, sample, Number(before.size)) });
-        await options.authorize(); sourceCurrent(); await stage.check(); sourceCurrent();
+        await options.authorize(source); sourceCurrent(); await stage.check(); sourceCurrent();
         const stat = await output.stat({ bigint: true });
         sourceCurrent(); stage.checkSync();
         if (!stat.isFile() || stat.nlink !== 1n || stat.size !== before.size) return fail('changed');
         const frozen = new FrozenHandoffArtifact(stage.root, manifest, stage, stamp(stat));
-        await frozen.verify(options.authorize, options.current); sourceCurrent(); return frozen;
+        await frozen.verify(() => options.authorize(source), options.current); sourceCurrent(); return frozen;
       } finally { await output.close(); options.current(); }
     } finally { await input.close(); options.current(); }
   } catch (error) {

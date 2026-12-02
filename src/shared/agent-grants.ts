@@ -20,6 +20,7 @@ import { ACCESS_LEVELS, type AccessLevel } from './agent-access';
 
 /** One verb on one kind of thing. A tool that does two things needs both. */
 export const GRANT_ACTIONS = [
+  'handoff.send_file', // one local file offered to a paired computer's person
   // Agents
   'agent.read', // status, output, settings, helper state
   'agent.watch', // coalesced turn activity across readable agents; also needs agent.read on each

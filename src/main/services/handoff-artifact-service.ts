@@ -1,7 +1,7 @@
-/** Human-only artifact coordination. Receivers pull/save only after their own explicit human action. */
+/** Main-owned artifact coordination. Receivers pull/save only after their own explicit human action. */
 import * as fs from 'fs';
 import * as path from 'path';
-import { createHash } from 'crypto';
+import { createHash, randomUUID } from 'crypto';
 import { isDeepStrictEqual } from 'util';
 import { HANDOFF_ARTIFACT_LIMITS, HANDOFF_ARTIFACT_ROUTES, isArtifactId, parseHandoffArtifactOffer, type HandoffArtifactOffer } from '../../shared/handoff-artifacts';
 import { parseHandoffTransferRequest } from '../../shared/handoff-transfer';
@@ -9,7 +9,7 @@ import { HandoffArtifactError, artifactFailure } from './handoff-artifact-errors
 import { openFrozenHandoffArtifact, type FrozenHandoffArtifact } from './handoff-artifact-files';
 import { receiveHandoffArtifact } from './handoff-artifact-receiver';
 import { reviewArtifactDestination, saveHandoffArtifact, type ArtifactDestinationPrompts } from './handoff-artifact-save';
-import { HandoffArtifactSelections, type ArtifactHumanDocument } from './handoff-artifact-selections';
+import { HandoffArtifactSelections, type ArtifactHumanDocument, type ArtifactAgentSourceAuthority } from './handoff-artifact-selections';
 import { HandoffArtifactStore, type StoredHandoffArtifact } from './handoff-artifact-store';
 import { HandoffTransferInterrupted, Staging } from './handoff-transfer-receiver';
 
@@ -23,7 +23,7 @@ export interface HumanArtifactOptions {
   roots(): Promise<{ sent: string; received: string }>;
   store?: HandoffArtifactStore; now?: () => number;
 }
-interface SourceFile { artifact?: FrozenHandoffArtifact; record: StoredHandoffArtifact; restored: boolean; release?(): Promise<void>; cleanup?: Promise<void> }
+interface SourceFile { artifact?: FrozenHandoffArtifact; record: StoredHandoffArtifact; restored: boolean; agentCurrent?(): void; release?(): Promise<void>; cleanup?: Promise<void> }
 interface ActiveOffer { document: ArtifactHumanDocument; controller: AbortController; posted: boolean; offer?: HandoffArtifactOffer; release?(): Promise<void>; registered?: boolean }
 const fail = (code: 'refused' | 'busy' | 'invalid' | 'cancelled' | 'outcome_unknown'): never => { throw new HandoffArtifactError(code); };
 const terminal = (value: HandoffArtifactOffer) => ['saved', 'cancelled', 'declined', 'expired', 'failed'].includes(value.state);
@@ -105,19 +105,32 @@ export class HumanArtifactService {
     document.current(); await this.init(); document.current();
     if (this.offering.has(reference)) return fail('busy');
     this.selections.assertAvailable(document, reference);
+    return this.publishOffer(document, reference, machine, { actor: 'human', name: this.options.name() },
+      async transport => this.selections.take(document, reference, transport), () => this.selections.cancel(document, reference));
+  }
+  /** Agent callers supply a main-owned file authority, never a human selection reference. */
+  async offerAgentFile(authority: ArtifactAgentSourceAuthority, source: string, machine: string): Promise<HandoffArtifactOffer> {
+    authority.current(); await this.init(); authority.current(); await this.maintain(); authority.current();
+    if ([...this.sources.values()].filter(value => value.record.offer.to.machine === machine).length >= HANDOFF_ARTIFACT_LIMITS.perPeer) return fail('busy');
+    return this.publishOffer(authority, `agent:${randomUUID()}`, machine, { actor: authority.actor, name: authority.name },
+      transport => this.selections.prepareAgentSource(authority, source, transport));
+  }
+  private async publishOffer(document: ArtifactHumanDocument, reference: string, machine: string,
+    sender: Pick<HandoffArtifactOffer['from'], 'actor' | 'name'>,
+    take: (transport: ArtifactTransport) => Promise<ReturnType<HandoffArtifactSelections['take']>>, cancelDraft?: () => Promise<void>): Promise<HandoffArtifactOffer> {
     const active: ActiveOffer = { document, controller: new AbortController(), posted: false }; this.offering.set(reference, active);
     const current = () => { document.current(); if (active.controller.signal.aborted) return fail('cancelled'); };
     try {
       const transport = this.options.captureTransport(machine, current, active.controller.signal);
       const capability = await transport.post(HANDOFF_ARTIFACT_ROUTES.offers, { op: 'capabilities' }); current(); transport.current();
       if (capability.status !== 200 || !object(capability.body) || capability.body.v !== 1 || capability.body.accepts !== true || capability.body.perFileBytes !== HANDOFF_ARTIFACT_LIMITS.perFileBytes) return fail('refused');
-      const selected = this.selections.take(document, reference, transport), at = this.now();
+      const selected = await take(transport), at = this.now();
       active.release = selected.release;
       const offer = parseHandoffArtifactOffer({ v: 1, kind: 'artifact', id: selected.id, createdAt: at, expiresAt: at + HANDOFF_ARTIFACT_LIMITS.retentionMs,
-        from: { machine: this.options.machine, actor: 'human', name: this.options.name() }, to: { machine: selected.machine }, manifest: selected.artifact.manifest, state: 'offered' });
+        from: { machine: this.options.machine, ...sender }, to: { machine: selected.machine }, manifest: selected.artifact.manifest, state: 'offered' });
       active.offer = offer;
       const record: StoredHandoffArtifact = { offer: { ...offer, state: 'sending' }, direction: 'sent', owner: this.owner(selected.machine) };
-      this.sources.set(offer.id, { artifact: selected.artifact, record, restored: false, release: selected.release });
+      this.sources.set(offer.id, { artifact: selected.artifact, record, restored: false, release: selected.release, ...(sender.actor !== 'human' && { agentCurrent: () => document.current() }) });
       active.registered = true;
       const check = this.guard(record, () => { current(); selected.current(); transport.current(); });
       await this.store.transact(offer.id, check, old => { if (old) return fail('refused'); return record; }); check();
@@ -133,8 +146,8 @@ export class HumanArtifactService {
       const failure = artifactFailure(error); failure.indeterminate = active.posted;
       // The human Send consumed the draft even when a capability probe refused before take().
       // Do not strand its source/quota until TTL or permit an implicit second offer from it.
-      if (!active.release && !active.controller.signal.aborted) {
-        try { await this.selections.cancel(document, reference); }
+      if (!active.release && !active.controller.signal.aborted && cancelDraft) {
+        try { await cancelDraft(); }
         catch { failure.cleanupFailed = true; /* telemetry-exempt: private cleanup remains reserved, never log source paths */ }
       }
       throw failure;
@@ -256,7 +269,12 @@ export class HumanArtifactService {
     const record = this.store.get(request.id), source = this.sources.get(request.id);
     if (!record || !source || record.direction !== 'sent' || record.offer.to.machine !== authority.machine || record.owner !== authority.owner || terminal(record.offer)) return fail('refused');
     const check = this.guard(record, () => {
-      authority.current(); const now = this.store.get(request.id);
+      authority.current();
+      if (record.offer.from.actor !== 'human') {
+        if (!source.agentCurrent) return fail('refused'); // Restart cannot recreate an approved agent call.
+        source.agentCurrent();
+      }
+      const now = this.store.get(request.id);
       if (!now || now.owner !== record.owner || terminal(now.offer)) return fail('refused'); source.artifact?.assertCurrent();
     });
     check();
