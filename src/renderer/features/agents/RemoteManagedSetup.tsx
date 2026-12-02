@@ -26,7 +26,7 @@ export function ManagedSetupDraft({ source, scopeId, active, busy, onDirty, onSa
   };
   if (!active) return <p>Read managed setup again after reconnecting to the selected host.</p>;
   return <div className="space-y-3">
-    <p className="text-xs text-ctp-subtext0">Choose parts from this computer’s library. Changes apply at the agent’s next start.</p>
+    <p className="text-xs text-ctp-subtext0">Choose parts from the host’s library. Changes apply at the agent’s next start.</p>
     {(['blocks', 'skills', 'mcps'] as const).map((key, index) => {
       const kind = (['block', 'skill', 'mcp'] as const)[index], ids = value[key];
       const candidates = source.parts.filter(p => p.kind === kind);
