@@ -143,6 +143,7 @@ global:delete_action readOnly=false destructive=true openWorld=false
 global:run_action readOnly=false destructive=true openWorld=false
 global:action_history readOnly=true destructive=false openWorld=false
 global:subscribe readOnly=false destructive=false openWorld=false
+global:read_helper_auto_rules readOnly=true destructive=false openWorld=true
 global:read_helper_presets readOnly=true destructive=false openWorld=true
 global:set_helper_presets readOnly=false destructive=false openWorld=true
 global:request_grant readOnly=false destructive=false openWorld=false

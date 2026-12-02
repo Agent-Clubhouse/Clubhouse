@@ -572,9 +572,10 @@ creation time and stable ID, so changing a window does not silently promote an
 older rule. The page explains the winning active preference and that it applies
 only when its provider is eligible.
 
-MCP uses `read_helper_auto_rules` and `create_helper_auto_rule`,
-`update_helper_auto_rule`, `delete_helper_auto_rule`. Reads return revision and
-status. Mutations send that revision and use the same writer, audit and change
+MCP uses `read_helper_auto_rules` for a read-only listing with revision and
+status. Rule CRUD uses the existing `set_helper_presets` tool: send that
+revision and `autoRule` with `operation` set to `create`, `update` or `delete`.
+Mutations use the same writer, audit and change
 notification as the desktop. The existing `settings.app.read` and
 `settings.app.write` app grants apply, including the existing Ask first review.
 No new grant is introduced. IDs and creation times are server-owned. Unknown

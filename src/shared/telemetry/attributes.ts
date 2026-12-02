@@ -573,7 +573,7 @@ export const ATTR = {
     'list_project_links', 'link_projects', 'unlink_project', 'keep_projects_separate',
     'preview_repository_import', 'import_repository', 'get_repository_import', 'cancel_repository_import',
     // settings reads (#2653)
-    'list_settings', 'read_settings', 'read_helper_auto_rules', 'create_helper_auto_rule', 'update_helper_auto_rule', 'delete_helper_auto_rule',
+    'list_settings', 'read_settings', 'read_helper_auto_rules',
     'read_helper_presets', 'set_helper_presets', 'list_pending_approvals', 'request_grant',
     'probe_capacity', 'list_devices', 'rename_device', 'reconnect_device', 'remove_device', 'start_adding_device',
     'request_app_update',
