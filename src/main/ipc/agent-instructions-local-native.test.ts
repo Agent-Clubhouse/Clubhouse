@@ -285,10 +285,46 @@ it('uses the actual native audit await then refuses original submit authority re
   expect(await fsp.readFile(path.join(worktree, 'AGENTS.md'), 'utf8')).toBe('Codex custom text');
   expect((await fsp.readdir(worktree)).sort()).toEqual(['AGENTS.md', 'CLAUDE.md']);
 });
-it('retains an honest unknown receipt after a final rename failure and never replays the native effect', async () => {
+it.each(['changed', 'replaced', 'removed'] as const)('reports staged-file %s before rename as not applied, without replaying the effect', async drift => {
   const h = host(), view = await h.read(target, 'owner', current);
   const reviewed = await h.operations.admit('owner', { target, revision: view.data.revision, content: 'New intent' }, current);
-  vi.mocked(fsp.rename).mockRejectedValueOnce(new Error('Private installer-independent I/O detail'));
+  const real = await vi.importActual<typeof import('fs/promises')>('fs/promises');
+  let injected = false;
+  const stat = vi.spyOn(fsp, 'lstat').mockImplementation((async (...args: Parameters<typeof fsp.lstat>) => {
+    const result = await real.lstat(...args);
+    if (!injected && String(args[0]) === path.join(worktree, 'AGENTS.md')) {
+      const temp = (await real.readdir(worktree)).find(name => name.startsWith('AGENTS.md.') && name.endsWith('.tmp'));
+      if (temp) {
+        injected = true;
+        const staged = path.join(worktree, temp);
+        if (drift === 'replaced') { await real.rename(staged, staged + '.retained'); await real.writeFile(staged, 'New intent'); }
+        if (drift === 'changed') await real.writeFile(staged, 'Changed staged bytes');
+        if (drift === 'removed') await real.unlink(staged);
+      }
+    }
+    return result;
+  }) as typeof fsp.lstat);
+  try {
+    const receipt = await submit(h, 'owner', reviewed.data);
+    expect(injected).toBe(true);
+    expect(receipt).toMatchObject({ state: 'settled', applied: false, error: 'agent_instructions_not_applied' });
+    expect(fsp.rename).not.toHaveBeenCalled();
+    expect(await h.operations.submit('owner', commit(reviewed.data), current)).toEqual(receipt);
+    expect(h.operations.status('owner', reviewed.data.operation, current)).toEqual(receipt);
+    expect(fsp.rename).not.toHaveBeenCalled();
+    expect(await real.readFile(path.join(worktree, 'AGENTS.md'), 'utf8')).toBe('Codex custom text');
+    expect(await real.readFile(path.join(worktree, 'CLAUDE.md'), 'utf8')).toBe('Claude custom text');
+    expect((await real.readdir(worktree)).filter(name => name.endsWith('.tmp'))).toEqual([]);
+  } finally { stat.mockRestore(); }
+});
+it.each(['before-completion', 'after-completion'] as const)('retains an honest unknown receipt after a dispatched rename fails %s and never replays the native effect', async failure => {
+  const h = host(), view = await h.read(target, 'owner', current);
+  const reviewed = await h.operations.admit('owner', { target, revision: view.data.revision, content: 'New intent' }, current);
+  const real = await vi.importActual<typeof import('fs/promises')>('fs/promises');
+  vi.mocked(fsp.rename).mockImplementationOnce(async (...args) => {
+    if (failure === 'after-completion') await real.rename(...args);
+    throw new Error('Private installer-independent I/O detail');
+  });
   const receipt = await submit(h, 'owner', reviewed.data);
   expect(receipt).toMatchObject({ applied: null, error: 'agent_instructions_outcome_unknown' });
   const calls = vi.mocked(fsp.rename).mock.calls.length;
@@ -296,7 +332,7 @@ it('retains an honest unknown receipt after a final rename failure and never rep
   expect(h.operations.status('owner', reviewed.data.operation, current)).toEqual(receipt);
   expect(vi.mocked(fsp.rename).mock.calls.length).toBe(calls);
   expect(JSON.stringify(receipt)).not.toContain('Private');
-  expect(await fsp.readFile(path.join(worktree, 'AGENTS.md'), 'utf8')).toBe('Codex custom text');
+  expect(await fsp.readFile(path.join(worktree, 'AGENTS.md'), 'utf8')).toBe(failure === 'after-completion' ? 'New intent' : 'Codex custom text');
 });
 it('does not issue a usable read or admission for an absent primary, wrong project or unbounded/foreign fields', async () => {
   const h = host();

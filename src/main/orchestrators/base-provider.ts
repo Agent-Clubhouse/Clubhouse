@@ -260,7 +260,7 @@ export abstract class BaseProvider implements OrchestratorProvider {
         return false;
       }
       if (precondition) await precondition.prepare();
-      authorize('replace');
+      if (precondition && !witness!.current()) throw new Error('instructions_changed');
       if (ownedTemp) {
         // Keep an uncommitted draft private, including an orphan in a moved directory.
         // Restore the original mode in the same turn as the final rename invocation.
@@ -269,6 +269,9 @@ export abstract class BaseProvider implements OrchestratorProvider {
           const current = fstatSync(fd, { bigint: true });
           if (!current.isFile() || current.dev !== ownedTemp.dev || current.ino !== ownedTemp.ino || current.size !== ownedTemp.size
             || current.mtimeNs !== ownedTemp.mtimeNs || current.ctimeNs !== ownedTemp.ctimeNs) throw new Error('instructions_temp_changed');
+          // Observed staged-file drift has not touched the primary. Only mark
+          // replacement started after this check, before restoring mode/rename.
+          authorize('replace');
           fchmodSync(fd, before.mode & 0o777);
         } finally { closeSync(fd); }
       }
