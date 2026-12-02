@@ -625,8 +625,10 @@ describe('original group write authority', () => {
     const clock = vi.spyOn(Date, 'now').mockReturnValue(start);
     try {
       const first = await legacy(original); expect(first.results[0].status).toBe('applied'); expect(await legacy(original)).toEqual(first);
-      clock.mockReturnValue(start + ttl + 1);
-      const fresh = { ...item(id, { op: 'post', sender: 'user', topic: 'work', body: 'legacy housekeeping' }), id: 'legacy-fresh', queuedAt: new Date(start + ttl + 1).toISOString() };
+      const initial = await as(A, async () => JSON.parse(await fsp.readFile(A.paths!.networkAppliedPath(), 'utf8')));
+      const retiredAt = Date.parse(initial.items[0].at) + ttl + 1;
+      clock.mockReturnValue(retiredAt);
+      const fresh = { ...item(id, { op: 'post', sender: 'user', topic: 'work', body: 'legacy housekeeping' }), id: 'legacy-fresh', queuedAt: new Date(retiredAt).toISOString() };
       expect((await legacy(fresh)).results[0].status).toBe('applied');
       const receipts = await as(A, async () => JSON.parse(await fsp.readFile(A.paths!.networkAppliedPath(), 'utf8')));
       expect(receipts.items.some((row: { id: string }) => row.id === original.id)).toBe(false);
@@ -657,6 +659,28 @@ describe('original group write authority', () => {
       const receipts = await as(A, async () => JSON.parse(await fsp.readFile(A.paths!.networkAppliedPath(), 'utf8')));
       expect(receipts.items.map((row: { id: string }) => row.id)).toEqual([good.id]);
       expect((await as(A, h => h.groupProjectHost.readTopic(id, 'work'))).map(post => post.body)).toEqual(['fresh valid clock']);
+    } finally { clock.mockRestore(); }
+  });
+
+  it('write clock: the actual connected sender settles a host skew refusal without retaining an unknown claim', async () => {
+    const id = await sharedProject();
+    const sendWrites = vi.fn(async (_machine: string, writes: unknown[]) => {
+      const result = await as(A, h => h.groupProjectHost.applyRemoteWrites(B.fp, readWriteRequest(wire({ v: 1, writes })), admission().authority));
+      return readWriteResponse(wire(result));
+    });
+    B.host!.groupProjectHost.setNetworkLink({ ...linkFor(B), sendWrites });
+    // The sender uses a fresh Date; host admission reads Date.now. No process or live peer is involved.
+    const clock = vi.spyOn(Date, 'now').mockReturnValue(Date.now() - 60_000);
+    try {
+      await expect(as(B, h => h.groupProjectHost.post(id, 'user', 'work', 'not admitted for skew'))).rejects.toMatchObject({ code: 'refused', message: expect.stringContaining('clock') });
+      expect(sendWrites).toHaveBeenCalledOnce();
+      const operations = await as(B, h => h.groupProjectHost.operations(id));
+      expect(operations.operations).toHaveLength(1); expect(operations.operations[0].outcome.status).toBe('refused');
+      const outbox = await as(B, async () => JSON.parse(await fsp.readFile(B.paths!.networkOutboxPath(), 'utf8')));
+      expect(outbox.items).toEqual([]);
+      await as(B, h => h.groupProjectHost.flushOutbox(A.fp)); expect(sendWrites).toHaveBeenCalledOnce();
+      expect(await as(A, async () => fs.existsSync(A.paths!.networkAppliedPath()))).toBe(false);
+      expect(await as(A, h => h.groupProjectHost.readTopic(id, 'work'))).toEqual([]);
     } finally { clock.mockRestore(); }
   });
 
