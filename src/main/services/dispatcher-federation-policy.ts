@@ -8,6 +8,18 @@ export const FEDERATION_TOOLS = new Set(['add_project', 'preview_close_project',
 /** Read-only tools a controller may run on another computer's Dispatcher (#4011). That Dispatcher runs them
  * itself, under its own grants and Ask, over a dedicated read route. Never on the agent-call ledger. */
 export const FEDERATION_READ_TOOLS: ReadonlySet<string> = new Set(['list_agents', 'list_handoffs', 'list_pending_approvals']);
+/** Management tools a controller may run on another computer's Dispatcher (#4011). That Dispatcher runs each as
+ * itself, through its ordinary registry, under its own grants, Ask first and human review. Immediate, never queued. */
+export const FEDERATION_MANAGEMENT_TOOLS: ReadonlySet<string> = new Set(['create_managed_agent', 'set_agent_setup', 'restart_agent', 'delete_agent', 'update_agent', 'update_project']);
+/** Every tool the receiving Dispatcher runs as itself rather than for the remote caller. */
+export const FEDERATION_DISPATCHER_RUN_TOOLS: ReadonlySet<string> = new Set(['add_project', 'preview_close_project', 'close_project', ...FEDERATION_MANAGEMENT_TOOLS]);
+/** Callable over a controller connection: the original fixed set plus management. */
+export function federationCallable(tool: string): boolean { return FEDERATION_TOOLS.has(tool) || FEDERATION_MANAGEMENT_TOOLS.has(tool); }
+/** The two arguments a management tool takes for another computer. Never reach a local handler. */
+export const REMOTE_MANAGEMENT_PROPERTIES = {
+  machine: { type: 'string', description: 'Optional paired computer name or fingerprint from list_other_dispatchers. Its Dispatcher runs this call under its own permissions and approval.' },
+  idempotency_key: { type: 'string', description: 'With machine: a stable key (up to 200 characters). Repeating it returns the first outcome, never a second effect. After an approval, call again with a new key.' },
+} as const;
 export const FEDERATION_DISABLED_TOOLS = ['read_output', 'clear_agent', 'compact_agent', 'wake_agent'];
 export const FEDERATION_READ_ONLY = 'This controller connection follows Annex Network membership. Its tools cannot be changed.';
 

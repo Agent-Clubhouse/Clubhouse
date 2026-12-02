@@ -48,6 +48,7 @@ import { agentRegistry } from '../../agent-registry';
 import { capToHolder, checkToolGrant } from '../grant-check';
 import { callApprovalVersion } from '../../grant-requests';
 import { askFirst, describeCallsForAsk } from '../ask-first';
+import { REMOTE_MANAGEMENT_PROPERTIES } from '../../dispatcher-federation-policy';
 import { resolveArgTargets, resolvedAgentGrantTarget, type ArgTargets } from '../arg-targets';
 import { isDisposedAgent } from '../../../../shared/agent-helpers';
 import { deleteAgent } from '../../agent-delete';
@@ -658,7 +659,7 @@ export function registerManagedTools(): void {
 
   tool('set_agent_setup', { ...SETUP_GRANT, askHandledByTool: true },
     'Replace a managed agent\'s parts: blocks in the order it reads them, skills and MCP servers. The Clubhouse MCP part always stays in the setup. Setup edits on unconnected agents ask first by default. This tool does not change model, CLI or context. Applies at its next start; use restart_agent for a running one.',
-    { project: PROJECT, agent: AGENT, blocks: IDS, skills: IDS, mcps: IDS }, ['project', 'agent', 'blocks', 'skills', 'mcps'],
+    { project: PROJECT, agent: AGENT, blocks: IDS, skills: IDS, mcps: IDS, ...REMOTE_MANAGEMENT_PROPERTIES }, ['project', 'agent', 'blocks', 'skills', 'mcps'],
     async (callerId, args) => {
       if (Object.keys(args).some((key) => !['project', 'agent', 'blocks', 'skills', 'mcps'].includes(key))) {
         throw new ArgError('set_agent_setup changes parts only. Model, CLI and context controls require an existing connection and their separate tools.');
@@ -928,7 +929,7 @@ export function registerManagedTools(): void {
   describeCallsForAsk('create_managed_agent', (args) => `Create ${String(args.name)} in ${String(args.project)}.${args.connectToDispatcher === true ? ' Connect only that new agent to the Dispatcher controller in both directions. Each direction can read, message and wake, with clear and compact off. Existing user switches stay as they are.' : ''}`);
   tool('create_managed_agent', CREATE_GRANTS.map((g) => ({ ...g, askHandledByTool: true })),
     'Create a durable agent, asleep. connectToDispatcher: true asks for the separate connection.bootstrap permission on only this new agent, Ask first by default. Once connected, its generated wake_agent and send_message tools become available. Without it, ask the user to enable Connect to Dispatcher; an unconnected agent cannot be woken or messaged here. Both connection directions start with read, message and wake on, clear and compact off. Retrying the same connected creation in this app session returns its receipt, not another agent. By default it is Clubhouse managed, from a template or a full setup, in its own worktree (or folder). Explicit settings override the template field by field; omitted settings inherit it. The CLI is settings.orchestrator and its model is settings.model, not top-level arguments or settings.provider. With no CLI in either, the project CLI then the app default applies. managed: false makes a plain agent instead, in its own worktree, that reads its own files; it takes settings but no template or parts. settings.orchestration.connectToDispatcher is not accepted. An explicit sandbox or approval policy is checked with the resulting other axis; an unverified host default requires authority for its broadest possible policy.',
-    { project: PROJECT, importId: { type: 'string', description: 'For an imported project, its owned import receipt id. Mandatory exact effective-choice human review; persistent no-duplicate creation/recovery link. Omit for unrelated projects.' }, name: S, color: S, connectToDispatcher: { type: 'boolean', description: 'Connect only the agent created by this call, with separate approval. Default false.' }, managed: { type: 'boolean', description: 'false for a plain (unmanaged) agent. Default true.' }, templateId: S, blocks: IDS, skills: IDS, mcps: IDS, settings: {
+    { ...REMOTE_MANAGEMENT_PROPERTIES, project: PROJECT, importId: { type: 'string', description: 'For an imported project, its owned import receipt id. Mandatory exact effective-choice human review; persistent no-duplicate creation/recovery link. Omit for unrelated projects.' }, name: S, color: S, connectToDispatcher: { type: 'boolean', description: 'Connect only the agent created by this call, with separate approval. Default false.' }, managed: { type: 'boolean', description: 'false for a plain (unmanaged) agent. Default true.' }, templateId: S, blocks: IDS, skills: IDS, mcps: IDS, settings: {
       type: 'object',
       description: 'Explicit settings override the template field by field. Confirm the CLI, model, access and orchestration with the user before creation.',
       properties: {
@@ -1069,7 +1070,7 @@ export function registerManagedTools(): void {
 
   tool('restart_agent', RESTART_GRANTS,
     'Restart a running managed agent so it picks up its setup. By default it waits for the agent\'s current turn to end first; now: true restarts it at once, cutting the turn off, and separately requires agent.sleep permission. Authorization is checked again after waiting. It resumes the same conversation unless fresh is true, or the CLI changed. Only running managed agents, and never yourself: a sleeping agent gets its setup when it next starts (wake_agent). A persisted lifecycle receipt is available with get_agent_activation; restart completion is not provider-loaded proof.',
-    { project: PROJECT, agent: AGENT, fresh: { type: 'boolean' }, now: { type: 'boolean', description: 'Restart at once instead of after the current turn.' } }, ['project', 'agent'],
+    { project: PROJECT, agent: AGENT, fresh: { type: 'boolean' }, now: { type: 'boolean', description: 'Restart at once instead of after the current turn.' }, ...REMOTE_MANAGEMENT_PROPERTIES }, ['project', 'agent'],
     async (callerId, args) => {
       const originalCaller = agentRegistry.get(callerId);
       if (!originalCaller) throw new ManagedError('not_permitted', 'The original restart caller is no longer registered.');
@@ -1160,6 +1161,7 @@ export function registerManagedTools(): void {
       helpers: { type: 'string', enum: [...HELPER_CHOICES], description: 'What happens to its helpers: dispose or keep. Needed when it has any.' },
       worktree: { type: 'string', enum: [...WORKTREE_CHOICES], description: 'delete: remove its worktree and branch. keep: leave its files on disk.' },
       force: { type: 'boolean', description: 'Delete despite uncommitted or unpushed work. Default false.' },
+      ...REMOTE_MANAGEMENT_PROPERTIES,
     },
     ['project', 'agent', 'worktree'],
     async (callerId, args) => {
