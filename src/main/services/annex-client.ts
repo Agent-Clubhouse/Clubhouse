@@ -115,6 +115,7 @@ import type { LocalTerminalDropOperation, TerminalDropManifest } from '../../sha
 import { RemoteFileWatchClient, readWatchResponse } from './remote-file-watch-client';
 import { GROUP_BOARD_ERROR_PREFIX, GROUP_BOARD_LIMITS, isGroupBoardAdmission, isGroupBoardChange, isGroupBoardReceipt, isGroupBoardTarget, isGroupBoardView, sameGroupBoardTarget,
   type GroupBoardAdmission, type GroupBoardReceipt, type GroupBoardTarget, type LocalGroupBoardChange, type LocalGroupBoardView } from '../../shared/remote-group-board';
+import { GROUP_SCOPE_APPLY_PREFIX as SCOPE_APPLY_PREFIX, GROUP_SCOPE_APPLY_LIMITS as SCOPE_APPLY_LIMITS, isGroupScopeApplyView, isGroupScopeApplyChange, isGroupScopeApplyAdmission, isGroupScopeApplyReceipt, type LocalGroupScopeApplyView, type LocalGroupScopeApplyChange, type GroupScopeApplyAdmission, type GroupScopeApplyReceipt, type GroupScopeApplySummary } from '../../shared/remote-group-scope-apply';
 import { GROUP_SCOPE_ERROR_PREFIX, GROUP_SCOPE_LIMITS, encodeGroupScopeQuery, isGroupScopePreview, isGroupScopeTarget, isGroupScopeValue,
   type GroupScopePreview, type GroupScopeTarget } from '../../shared/remote-group-scope';
 import type { GroupProjectScope } from '../../shared/group-project-types';
@@ -2998,6 +2999,69 @@ export async function requestGroupScopePreview(host: string, target: GroupScopeT
   }
   if (!satelliteRequestCurrent(lease) || !groupBoardWindowCurrent(window)) throw new Error('group_scope_transport_retired');
   if (!isGroupScopePreview(result, target, scope)) throw new Error('group_scope_invalid_response');
+  return result;
+}
+
+// Private, bounded leases for scope APPLY. Kept separately from #4136 and
+// from board admissions; a feature can never consume another feature's token.
+interface GroupScopeApplyLease extends GroupBoardLease { summary: GroupScopeApplySummary }
+const groupScopeApplyLeases = new Map<string, GroupScopeApplyLease>();
+let groupScopeApplyPending = 0;
+async function scopeApplyRequest(host: string, route: string, window: GroupBoardWindowScope, body?: unknown, reading = false): Promise<unknown> {
+  try { return await hostOperationRequest(host, SCOPE_APPLY_PREFIX, route, SCOPE_APPLY_LIMITS.responseBytes, body, window); }
+  catch (error) {
+    if (reading && error instanceof Error && error.message === `${SCOPE_APPLY_PREFIX}_not_supported_or_outcome_unknown`) throw new Error(`${SCOPE_APPLY_PREFIX}_host_unsupported`);
+    throw error;
+  }
+}
+export async function requestGroupScopeApply(host: string, target: GroupScopeTarget, scope: GroupProjectScope, window: GroupBoardWindowScope): Promise<LocalGroupScopeApplyView> {
+  if (!isGroupScopeTarget(target) || !isGroupScopeValue(scope)) throw new Error(`${SCOPE_APPLY_PREFIX}_invalid`);
+  const query = encodeGroupScopeQuery(scope);
+  if (query.length > SCOPE_APPLY_LIMITS.queryChars) throw new Error(`${SCOPE_APPLY_PREFIX}_invalid`);
+  const transport = groupBoardTransport(host); window.current();
+  const result = await scopeApplyRequest(host, `group-projects/${encodeURIComponent(target.groupProjectId)}/scope-change?${query}`, window, undefined, true);
+  if (!isGroupScopeApplyView(result, target, scope)) throw new Error(`${SCOPE_APPLY_PREFIX}_invalid_response`);
+  return { ...result, readProof: groupBoardReadProof(transport, window, target, result.revision) };
+}
+export async function reviewGroupScopeApply(host: string, change: LocalGroupScopeApplyChange, window: GroupBoardWindowScope): Promise<GroupScopeApplyAdmission> {
+  const { readProof, ...raw } = change;
+  if (!isGroupScopeApplyChange(raw) || typeof readProof !== 'string' || !/^[a-f0-9]{64}$/.test(readProof)) throw new Error(`${SCOPE_APPLY_PREFIX}_invalid`);
+  for (const [id, entry] of groupScopeApplyLeases) if ((entry.used ? entry.statusExpires : entry.expires) <= performance.now()) groupScopeApplyLeases.delete(id);
+  if (groupScopeApplyLeases.size + groupScopeApplyPending >= HOST_OPERATION_LIMITS.records) throw new Error(`${SCOPE_APPLY_PREFIX}_busy`);
+  const transport = groupBoardTransport(host);
+  if (!timingSafeEqual(Buffer.from(readProof, 'hex'), Buffer.from(groupBoardReadProof(transport, window, raw.target, raw.revision), 'hex'))) throw new Error(`${SCOPE_APPLY_PREFIX}_read_retired`);
+  const { target, ...body } = raw, expires = performance.now() + HOST_OPERATION_LIMITS.admissionMs;
+  groupScopeApplyPending++;
+  try {
+    const result = await scopeApplyRequest(host, `group-projects/${encodeURIComponent(target.groupProjectId)}/scope-change/reviews`, window, body);
+    if (!isGroupScopeApplyAdmission(result, raw)) throw new Error(`${SCOPE_APPLY_PREFIX}_invalid_response`);
+    if (!satelliteRequestCurrent(transport) || !groupBoardWindowCurrent(window)) throw new Error(`${SCOPE_APPLY_PREFIX}_transport_retired`);
+    groupScopeApplyLeases.set(result.operation, { host: transport.fingerprint, target: structuredClone(target), token: result.admission, window: window.nonce,
+      transport, expires, used: false, statusExpires: expires, summary: structuredClone(result.summary) });
+    return result;
+  } finally { groupScopeApplyPending--; }
+}
+function scopeApplyLease(host: string, target: GroupScopeTarget, operation: string, window: GroupBoardWindowScope): GroupScopeApplyLease {
+  const entry = groupScopeApplyLeases.get(operation);
+  if (!entry || entry.host !== host.toLowerCase() || !sameGroupBoardTarget(entry.target, target) || entry.window !== window.nonce
+    || !groupBoardWindowCurrent(window) || !satelliteRequestCurrent(entry.transport)) throw new Error(`${SCOPE_APPLY_PREFIX}_transport_retired`);
+  return entry;
+}
+export async function submitGroupScopeApply(host: string, target: GroupScopeTarget, commit: { operation: string; admission: string }, window: GroupBoardWindowScope): Promise<GroupScopeApplyReceipt> {
+  const entry = scopeApplyLease(host, target, commit.operation, window);
+  if (entry.used || entry.token !== commit.admission || entry.expires <= performance.now()) throw new Error(`${SCOPE_APPLY_PREFIX}_transport_retired`);
+  entry.used = true; entry.statusExpires = performance.now() + HOST_OPERATION_LIMITS.receiptMs;
+  // Lookup is already retained, and the original admission is consumed BEFORE
+  // the only POST. A lost/uncertain response permits only owner status GETs.
+  const result = await scopeApplyRequest(host, 'group-scope/operations', window, { operation: commit.operation, admission: commit.admission });
+  if (!satelliteRequestCurrent(entry.transport) || !isGroupScopeApplyReceipt(result, target, commit.operation, entry.summary)) throw new Error(`${SCOPE_APPLY_PREFIX}_invalid_response`);
+  return result;
+}
+export async function requestGroupScopeApplyOutcome(host: string, target: GroupScopeTarget, operation: string, window: GroupBoardWindowScope): Promise<GroupScopeApplyReceipt> {
+  const entry = scopeApplyLease(host, target, operation, window);
+  if (!entry.used || entry.statusExpires <= performance.now()) throw new Error(`${SCOPE_APPLY_PREFIX}_transport_retired`);
+  const result = await scopeApplyRequest(host, `group-scope/operations/${encodeURIComponent(operation)}`, window);
+  if (!satelliteRequestCurrent(entry.transport) || !isGroupScopeApplyReceipt(result, target, operation, entry.summary)) throw new Error(`${SCOPE_APPLY_PREFIX}_invalid_response`);
   return result;
 }
 

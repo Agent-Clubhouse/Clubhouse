@@ -1,3 +1,5 @@
+import type { GroupScopeApplyAdmission, GroupScopeApplyReceipt, LocalGroupScopeApplyView, LocalGroupScopeApplyChange } from '../shared/remote-group-scope-apply';
+import type { GroupScopeTarget } from '../shared/remote-group-scope';
 import { ipcRenderer } from 'electron';
 import { IPC } from '../shared/ipc-channels';
 import type {
@@ -81,6 +83,14 @@ export const groupProject = {
   /** #3999: read-only preview of a scope change of a group project on the paired computer `host`. Nothing changes there. */
   remoteScopePreview: (host: string, groupProjectId: string, scope: GroupProjectScope): Promise<GroupScopePreview> =>
     ipcRenderer.invoke(IPC.GROUP_PROJECT.REMOTE_SCOPE_PREVIEW, host, groupProjectId, scope),
+  remoteScopeApplyRead: (host: string, target: GroupScopeTarget, scope: GroupProjectScope): Promise<LocalGroupScopeApplyView> =>
+    ipcRenderer.invoke(IPC.GROUP_PROJECT.REMOTE_SCOPE_APPLY, host, 'read', { target, scope }),
+  remoteScopeApplyReview: (host: string, change: LocalGroupScopeApplyChange): Promise<GroupScopeApplyAdmission> =>
+    ipcRenderer.invoke(IPC.GROUP_PROJECT.REMOTE_SCOPE_APPLY, host, 'review', change),
+  remoteScopeApplySubmit: (host: string, target: GroupScopeTarget, admission: GroupScopeApplyAdmission): Promise<GroupScopeApplyReceipt> =>
+    ipcRenderer.invoke(IPC.GROUP_PROJECT.REMOTE_SCOPE_APPLY, host, 'submit', { target, operation: admission.operation, admission: admission.admission }),
+  remoteScopeApplyOutcome: (host: string, target: GroupScopeTarget, operation: string): Promise<GroupScopeApplyReceipt> =>
+    ipcRenderer.invoke(IPC.GROUP_PROJECT.REMOTE_SCOPE_APPLY, host, 'status', { target, operation }),
   getMessage: (projectId: string, messageId: string): Promise<unknown> =>
     ipcRenderer.invoke(IPC.GROUP_PROJECT.GET_MESSAGE, projectId, messageId),
   injectMessage: (agentId: string, message: string): Promise<boolean> =>

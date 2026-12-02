@@ -1,4 +1,4 @@
-import { act, fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import type { GroupProject, GroupProjectOperation } from '../../../shared/group-project-types';
 import { useGroupProjectStore } from '../../stores/groupProjectStore';
@@ -115,7 +115,7 @@ describe('GroupProjectDetailsSection scope on a copy (#3999)', () => {
     expect(screen.getByRole('button', { name: 'Change scope' })).toBeDisabled();
     const button = screen.getByRole('button', { name: 'Preview on the other computer' });
     expect(button).toBeDisabled();
-    fireEvent.click(screen.getByLabelText('This computer'));
+    fireEvent.click(within(screen.getByRole('region', { name: 'Scope preview on the other computer' })).getByLabelText('This computer'));
     fireEvent.click(button);
     expect(await screen.findByText('This member would leave:')).toBeInTheDocument();
     expect(screen.getByText('Ada')).toBeInTheDocument();
@@ -126,7 +126,7 @@ describe('GroupProjectDetailsSection scope on a copy (#3999)', () => {
   it('an older host says it needs an update and that nothing changed', async () => {
     vi.spyOn(api(), 'remoteScopePreview').mockRejectedValue(new Error('group_scope_host_unsupported'));
     setup(remote, []);
-    fireEvent.click(screen.getByLabelText('This computer'));
+    fireEvent.click(within(screen.getByRole('region', { name: 'Scope preview on the other computer' })).getByLabelText('This computer'));
     fireEvent.click(screen.getByRole('button', { name: 'Preview on the other computer' }));
     expect(await screen.findByRole('alert')).toHaveTextContent('The other computer needs a newer Clubhouse to preview this. Nothing was changed.');
   });

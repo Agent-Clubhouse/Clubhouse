@@ -702,6 +702,7 @@ export const IPC = {
     REMOTE_BOARD_RETENTION: 'group-project:remote-board-retention',
     /** #3999: read-only preview of a scope change of a group project on the paired computer that holds it. */
     REMOTE_SCOPE_PREVIEW: 'group-project:remote-scope-preview',
+    REMOTE_SCOPE_APPLY: 'group-project:remote-scope-apply',
     GET_MESSAGE: 'group-project:get-message',
     INJECT_MESSAGE: 'group-project:inject-message',
     /** Members, exclusions and the auto-join offer, from the membership record (#3357). */
