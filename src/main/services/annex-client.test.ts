@@ -6560,7 +6560,7 @@ describe('annex-client', () => {
         const metadata = { version: 1, target, editable: false, wrapperConfigured: true, catalog: [], defaultMcpIds: [], agentMcpIds: null, nextStartMcpIds: [] };
         answers.push({ status: 200, body: metadata });
         expect(await annexClient.requestAgentLaunchCatalog(FP, target, doc.scope)).toEqual(metadata);
-        expect(requests).toHaveLength(1); expect(requests[0]).toMatchObject({ method: 'GET', path: '/api/v1/projects/project/agents/agent/launch-catalog' });
+        expect(requests).toHaveLength(1); expect(requests[0]).toMatchObject({ method: 'GET', url: expect.stringContaining('/api/v1/projects/project/agents/agent/launch-catalog') });
         answers.push({ status: 200, body: { ...metadata, target: { ...target, agentId: 'other' } } });
         await expect(annexClient.requestAgentLaunchCatalog(FP, target, doc.scope)).rejects.toThrow('agent_launch_catalog_invalid_response');
         doc.retire(); await expect(annexClient.requestAgentLaunchCatalog(FP, target, doc.scope)).rejects.toThrow();

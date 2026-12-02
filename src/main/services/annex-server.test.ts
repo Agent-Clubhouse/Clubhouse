@@ -14992,6 +14992,16 @@ describe('annex-server', () => {
     describe('provider MCP private publication through the actual reverse dispatcher', () => {
       const route = '/api/v1/projects/project/agents/agent/mcp-config', proposal = { revision: 'a'.repeat(64), content: 'Human proposal' };
       beforeEach(setupHostPickFixture);
+      it('reads the launch catalog privately through the reverse dispatcher and checks the final source fence', async () => {
+        await startAndPair(); const link = targetLink(); let live = true, retire = true;
+        launchCatalogFixture.read.mockImplementationOnce(async (_target, current) => {
+          current(); return { data: { catalog: 'PRIVATE_LAUNCH_CATALOG' }, assertRecoveryCurrent: () => { if (!live) throw new Error('source retired'); } };
+        });
+        Object.defineProperty(link.ws, 'bufferedAmount', { get: () => { if (retire) { retire = false; live = false; } return 0; } });
+        const reply = await link.ask('GET', '/api/v1/projects/project/agents/agent/launch-catalog');
+        expect(reply.status).toBe(403); expect(JSON.stringify(reply)).not.toContain('PRIVATE_LAUNCH_CATALOG');
+        expect(link.ws.sent.filter(frame => frame.type === 'bulk')).toEqual([]);
+      });
       it('uses registered private view/review metadata, fresh GETs and spent review history without changing unrelated reads', async () => {
         await startAndPair(); const link = targetLink(MEMBER.tlsCertificateFingerprint, MEMBER.fingerprint, ['request', 'bulk']);
         const first = await link.ask('GET', route, undefined, 'instructions-read-' + ++nextId);

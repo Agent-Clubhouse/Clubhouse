@@ -36,7 +36,7 @@ export function AgentLaunchCatalogField({ host, target, generation, connected, c
   return <section className="my-4" aria-label="Launch MCP catalog">
     <h3 className="text-sm font-medium">Launch MCP catalog on the host</h3>
     <p className="text-xs text-ctp-subtext0">Saved launch metadata, read only. This does not show whether servers are loaded or connected.</p>
-    {!connected ? <p>Reconnect to read the launch catalog.</p> : failure === token ? <p role="alert">The host launch catalog is unavailable. No defaults have been substituted. Repair unreadable project settings on that computer before reading again.</p> : !data ? <p>Reading launch catalog from the host…</p> : null}
+    {!connected ? <p>Reconnect to read the launch catalog.</p> : failure === token ? <p role="alert">The host launch catalog is unavailable. No defaults have been substituted. Check the connection and project settings on that computer, then read again.</p> : !data ? <p>Reading launch catalog from the host…</p> : null}
     {data && <>
       <p>{data.wrapperConfigured ? 'A launch wrapper is configured on the host.' : 'No launch wrapper is configured on the host.'}</p>
       <p>Project default MCPs: {data.defaultMcpIds.join(', ') || 'None'}</p>

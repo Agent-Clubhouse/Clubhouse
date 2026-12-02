@@ -61,3 +61,10 @@ it('retains original controller checks after the registration read lease closes'
   let allowed = true; const result = await createAnnexAgentLaunchCatalog().read(target, () => { if (!allowed) throw new Error('revoked'); });
   allowed = false; expect(result.assertRecoveryCurrent).toThrow('revoked');
 });
+
+it('refuses linked or oversized sources without returning private native errors', async () => {
+  const other = path.join(root, 'private.json'); await fs.rename(file, other); await fs.symlink(other, file);
+  await expect(read()).rejects.toThrow('agent_launch_catalog_unavailable');
+  await fs.unlink(file); await fs.writeFile(file, ' '.repeat(4 * 1024 * 1024 + 1));
+  await expect(read()).rejects.toThrow('agent_launch_catalog_too_large');
+});
