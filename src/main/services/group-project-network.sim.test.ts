@@ -866,6 +866,152 @@ describe('original group write authority', () => {
   });
 });
 
+describe('contiguous group outbox batches', () => {
+  const stored = () => as(B, async () => JSON.parse(await fsp.readFile(B.paths!.networkOutboxPath(), 'utf8')).items as Array<QueuedWrite & { attempt?: { batchId: string; payloadHash: string } }>);
+  const authority: GroupWriteAuthority = { key: 'outbox-batch-pairing', assertRequest: () => {}, assertOperation: () => {} };
+  const receive = async (_host: string, writes: QueuedWrite[]) => readWriteResponse(wire(await as(A, h =>
+    h.groupProjectHost.applyRemoteWrites(B.fp, readWriteRequest(wire({ v: 1, writes })), authority))));
+  const submit = (id: string, body: string, agent = false) => as(B, h => h.groupProjectHost.post(id, agent ? 'builder' : 'user', 'work', body,
+    agent ? { author: { agentId: 'builder', label: 'Builder' } } : undefined));
+  const memberProject = async () => {
+    const id = await sharedProject();
+    await as(A, h => h.groupProjectHost.updateMembership(id, draft => {
+      draft.explicit.push({ address: `builder@${B.fp}`, kind: 'durable', addedAt: 'x' });
+    }));
+    await as(B, h => h.groupProjectHost.syncFrom(A.fp));
+    return id;
+  };
+
+  it('flushes a contiguous author run in order, caps batches at 20 and durably claims every original ID before send', async () => {
+    const id = await sharedProject();
+    down.add('Desk');
+    for (let index = 0; index < 23; index++) await submit(id, `ordered-${index}`);
+    const original = await stored();
+    const batches: string[][] = [];
+    const sendWrites = vi.fn(async (host: string, writes: QueuedWrite[]) => {
+      batches.push(writes.map(write => write.id));
+      const saved = await stored();
+      const claims = writes.map(write => saved.find(row => row.id === write.id)!.attempt);
+      expect(claims.every(claim => claim?.batchId === claims[0]?.batchId)).toBe(true);
+      expect(claims[0]).toMatchObject({ version: 1, host: A.fp, sourceMachine: B.fp, batchId: expect.any(String) });
+      const { createHash } = await import('crypto');
+      const { canonical } = await import('../../shared/canonical');
+      expect(claims[0]?.payloadHash).toBe(createHash('sha256').update(canonical(writes)).digest('hex'));
+      for (const write of writes) expect(write).toEqual((({ host: _host, ...item }) => item)(original.find(row => row.id === write.id)! as QueuedWrite & { host: string }));
+      return receive(host, writes);
+    });
+    B.host!.groupProjectHost.setNetworkLink({ ...linkFor(B), sendWrites });
+    down.delete('Desk');
+    await as(B, h => h.groupProjectHost.flushOutbox(A.fp));
+    expect(batches.map(batch => batch.length)).toEqual([20, 3]);
+    expect(batches.flat()).toEqual(original.map(row => row.id));
+    expect((await as(A, h => h.groupProjectHost.readTopic(id, 'work'))).map(row => row.body)).toEqual(Array.from({ length: 23 }, (_, index) => `ordered-${index}`));
+    expect(await stored()).toEqual([]);
+  });
+
+  it('does not reopen an author run after another author, while both lanes retain their order', async () => {
+    const id = await memberProject();
+    down.add('Desk');
+    await submit(id, 'person first'); await submit(id, 'agent', true);
+    await submit(id, 'person second'); await submit(id, 'person third');
+    const original = await stored(), batches: string[][] = [];
+    B.host!.groupProjectHost.setNetworkLink({ ...linkFor(B), sendWrites: async (host, writes) => {
+      batches.push(writes.map(write => write.id)); return receive(host, writes);
+    } });
+    down.delete('Desk');
+    await as(B, h => h.groupProjectHost.flushOutbox(A.fp));
+    expect(batches).toEqual([original.slice(0, 2).map(row => row.id), original.slice(2).map(row => row.id)]);
+    expect((await as(A, h => h.groupProjectHost.readTopic(id, 'work'))).map(row => row.body)).toEqual(['person first', 'agent', 'person second', 'person third']);
+  });
+
+  it('stops an Ask lane inside the batch and across batches, leaves other authors available, and resumes only skipped entries', async () => {
+    const id = await memberProject();
+    down.add('Desk');
+    await submit(id, 'agent first', true); await submit(id, 'agent second', true);
+    await submit(id, 'person'); await submit(id, 'agent third', true);
+    let approved = false;
+    const gate = vi.fn((check: import('./group-project-host').RemoteWriteCheck) => approved ? undefined : ({ status: 'needs_approval' as const,
+      requestId: `ask_${check.write.id}`, expiresAt: new Date(Date.now() + 60_000).toISOString() }));
+    A.host!.groupProjectHost.setRemoteWriteGate(gate);
+    const sendWrites = vi.fn(receive);
+    B.host!.groupProjectHost.setNetworkLink({ ...linkFor(B), sendWrites });
+    down.delete('Desk');
+    await as(B, h => h.groupProjectHost.flushOutbox(A.fp));
+    expect(sendWrites).toHaveBeenCalledTimes(1);
+    expect(gate).toHaveBeenCalledTimes(1);
+    expect((await as(A, h => h.groupProjectHost.readTopic(id, 'work'))).map(row => row.body)).toEqual(['person']);
+    expect((await stored()).map(row => row.attempt)).toEqual([undefined, undefined, undefined]);
+    approved = true;
+    await as(B, h => h.groupProjectHost.flushOutbox(A.fp));
+    expect(sendWrites).toHaveBeenCalledTimes(2);
+    expect((await as(A, h => h.groupProjectHost.readTopic(id, 'work'))).map(row => row.body)).toEqual(['person', 'agent first', 'agent second', 'agent third']);
+    expect(await stored()).toEqual([]);
+  });
+
+  it('does not send a later batch from the lane after an ambiguous reply, including after reopening', async () => {
+    const id = await sharedProject();
+    down.add('Desk');
+    for (let index = 0; index < 22; index++) await submit(id, `uncertain-${index}`);
+    const original = await stored();
+    const sendWrites = vi.fn(async (host: string, writes: QueuedWrite[]) => { await receive(host, writes); throw new Error('reply lost'); });
+    const link = { ...linkFor(B), sendWrites, sync: async () => ({ v: 1 as const, projects: [], unchanged: [id], tombstones: [] }) };
+    B.host!.groupProjectHost.setNetworkLink(link);
+    down.delete('Desk');
+    await as(B, h => h.groupProjectHost.flushOutbox(A.fp));
+    await as(B, h => h.groupProjectHost.flushOutbox(A.fp));
+    B.host!.groupProjectHost._resetForTesting(); B.host!.groupProjectHost.setNetworkLink(link);
+    await as(B, h => h.groupProjectHost.flushOutbox(A.fp));
+    expect(sendWrites).toHaveBeenCalledTimes(1);
+    expect(sendWrites.mock.calls[0][1].map(row => row.id)).toEqual(original.slice(0, 20).map(row => row.id));
+    expect((await stored()).slice(20).map(row => row.attempt)).toEqual([undefined, undefined]);
+    expect((await as(A, h => h.groupProjectHost.readTopic(id, 'work')))).toHaveLength(20);
+  });
+
+  it('the ordered receiver admits no later effect after an uncertain settlement inside a multi-item batch', async () => {
+    const id = await sharedProject();
+    down.add('Desk');
+    await submit(id, 'first uncertain'); await submit(id, 'never reached'); await submit(id, 'also never reached');
+    const sendWrites = vi.fn(receive);
+    B.host!.groupProjectHost.setNetworkLink({ ...linkFor(B), sendWrites,
+      sync: async () => ({ v: 1 as const, projects: [], unchanged: [id], tombstones: [] }) });
+    const rename = fs.promises.rename;
+    let saves = 0;
+    const spy = vi.spyOn(fs.promises, 'rename').mockImplementation(async (from, to) => {
+      if (String(to).startsWith(A.home) && path.basename(String(to)) === 'network-applied.json' && ++saves === 2) throw new Error('settlement unavailable');
+      return rename(from, to);
+    });
+    down.delete('Desk');
+    try { await as(B, h => h.groupProjectHost.flushOutbox(A.fp)); }
+    finally { spy.mockRestore(); }
+    await as(B, h => h.groupProjectHost.flushOutbox(A.fp));
+    expect(sendWrites).toHaveBeenCalledTimes(1);
+    expect(sendWrites.mock.calls[0][1]).toHaveLength(3);
+    expect((await as(A, h => h.groupProjectHost.readTopic(id, 'work'))).map(row => row.body)).toEqual(['first uncertain']);
+    expect((await stored()).every(row => row.attempt !== undefined)).toBe(true);
+  });
+
+  it.each([false, true])('never resends an interrupted claim or any later write in its lane (agent=%s)', async agent => {
+    const id = await memberProject();
+    const lost = vi.fn(async () => { throw new Error('unknown dispatch'); });
+    const sync = async () => ({ v: 1 as const, projects: [], unchanged: [id], tombstones: [] });
+    B.host!.groupProjectHost.setNetworkLink({ ...linkFor(B), sendWrites: lost, sync });
+    await expect(submit(id, 'interrupted', agent)).rejects.toMatchObject({ code: 'outcome_unknown' });
+    const original = (await stored())[0];
+    down.add('Desk');
+    await submit(id, 'later one', agent); await submit(id, 'later two', agent); await submit(id, 'other author', !agent);
+    const sendWrites = vi.fn(receive);
+    B.host!.groupProjectHost._resetForTesting(); B.host!.groupProjectHost.setNetworkLink({ ...linkFor(B), sendWrites, sync });
+    down.delete('Desk');
+    await as(B, h => h.groupProjectHost.flushOutbox(A.fp));
+    expect(sendWrites).toHaveBeenCalledTimes(1);
+    expect(sendWrites.mock.calls[0][1]).toMatchObject([{ write: { body: 'other author' } }]);
+    expect(await stored()).toHaveLength(3);
+    expect((await stored())[0]).toEqual(original);
+    expect((await stored()).slice(1).every(row => row.attempt === undefined)).toBe(true);
+    expect((await as(A, h => h.groupProjectHost.readTopic(id, 'work'))).map(row => row.body)).toEqual(['other author']);
+  });
+});
+
 describe('durable uncertain group outbox', () => {
   const stored = () => as(B, async () => JSON.parse(await fsp.readFile(B.paths!.networkOutboxPath(), 'utf8')).items);
   const reopen = () => { B.host!.groupProjectHost._resetForTesting(); B.host!.groupProjectHost.setNetworkLink(linkFor(B)); };
