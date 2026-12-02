@@ -28,6 +28,7 @@ function apiWithBuffer(buffer = '') {
   const api = createMockAPI({ context: { mode: 'project', projectId, projectPath: '__remote__' } });
   api.agents.list = vi.fn(() => [agent]);
   api.terminal.spawn = vi.fn().mockResolvedValue(undefined);
+  api.terminal.kill = vi.fn().mockResolvedValue(undefined);
   api.terminal.getBuffer = vi.fn().mockResolvedValue(buffer);
   api.terminal.ShellTerminal = () => <div data-testid="remote-shell" />;
   return api;
@@ -56,6 +57,55 @@ it('reattaches on remote remount even when detached-shell output is cached', asy
   first.unmount();
   vi.mocked(api.terminal.spawn).mockClear();
   render(<MainPanel api={api} />);
+  await act(async () => {});
+  expect(api.terminal.spawn).toHaveBeenCalledTimes(1);
+  expect(api.terminal.kill).not.toHaveBeenCalled();
+});
+
+it.each([
+  { id: 'remote||other-host||agent', projectId: 'remote||other-host||project' },
+  { id: 'remote||host||other-agent', projectId: 'remote||host||other-project' },
+])('does not target a selected agent from another host/project: $id', async (other) => {
+  const unrelated = { ...agent, ...other };
+  useAgentStore.setState({ activeAgentId: unrelated.id });
+  useRemoteProjectStore.setState({ remoteAgents: { [unrelated.id]: unrelated } });
+  const api = apiWithBuffer();
+  api.agents.list = vi.fn(() => []);
+  render(<MainPanel api={api} />);
+  await waitFor(() => expect(api.terminal.spawn).toHaveBeenCalled());
+  expect(vi.mocked(api.terminal.spawn).mock.calls[0][0]).toBe(makeSessionId(projectId, 'project'));
+  expect(api.terminal.spawn).toHaveBeenCalledTimes(1);
+});
+
+it('honors explicit remote project-root selection while an agent is active', async () => {
+  useChromeStore.setState({ projectScopeId: projectId });
+  const api = apiWithBuffer();
+  render(<MainPanel api={api} />);
+  await waitFor(() => expect(api.terminal.spawn).toHaveBeenCalled());
+  expect(vi.mocked(api.terminal.spawn).mock.calls[0][0]).toBe(makeSessionId(projectId, 'project'));
+});
+
+it('keeps local directory spawning and cached local remount behavior', async () => {
+  const api = apiWithBuffer();
+  api.context = { ...api.context, projectId: 'local-project', projectPath: '/local/project' };
+  const first = render(<MainPanel api={api} />);
+  await waitFor(() => expect(api.terminal.spawn).toHaveBeenCalledWith(makeSessionId('local-project', 'project'), '/local/project'));
+  first.unmount();
+  vi.mocked(api.terminal.getBuffer).mockResolvedValue('local live screen');
+  vi.mocked(api.terminal.spawn).mockClear();
+  render(<MainPanel api={api} />);
+  await act(async () => {});
+  expect(api.terminal.spawn).not.toHaveBeenCalled();
+  expect(screen.getByTestId('terminal-status')).toHaveTextContent('Running');
+  expect(api.terminal.kill).not.toHaveBeenCalled();
+});
+
+it('does not dispatch a second start when a live mounted remote view rerenders', async () => {
+  useChromeStore.setState({ projectScopeId: projectId });
+  const api = apiWithBuffer();
+  const view = render(<MainPanel api={api} />);
+  await waitFor(() => expect(api.terminal.spawn).toHaveBeenCalledTimes(1));
+  view.rerender(<MainPanel api={api} />);
   await act(async () => {});
   expect(api.terminal.spawn).toHaveBeenCalledTimes(1);
   expect(api.terminal.kill).not.toHaveBeenCalled();
