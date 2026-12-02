@@ -46,18 +46,6 @@ export function pendingApprovalRow(request: GrantRequest): Record<string, unknow
 
 export function registerGrantRequestTools(): void {
   registerGlobalTool(
-    'list_pending_approvals',
-    {
-      description:
-        'List the permission requests waiting for a person on this computer, oldest first: request id, kind, agent, where, permissions, tool and its plain-words line, and when it expires. '
-        + 'Read-only: only a person answers them, in Needs you on any paired desktop or phone. '
-        + 'With machine, that computer\'s Dispatcher lists its own, under its own permissions and approval.',
-      inputSchema: { type: 'object', properties: { machine: { type: 'string', description: 'Optional paired computer name or fingerprint from list_other_dispatchers. That computer\'s Dispatcher runs this read under its own permissions and approval; its own list is returned.' } } },
-    },
-    async () => text(JSON.stringify({ approvals: listGrantRequests().map(pendingApprovalRow) })),
-    { group: 'dispatcher', grant: { actions: ['agent.read'], target: 'app' } },
-  );
-  registerGlobalTool(
     'request_grant',
     {
       description:
@@ -121,5 +109,17 @@ export function registerGrantRequestTools(): void {
       );
     },
     { grant: { actions: ['grant.request'], target: 'self' } },
+  );
+  registerGlobalTool(
+    'list_pending_approvals',
+    {
+      description:
+        'List the permission requests waiting for a person on this computer, oldest first: request id, kind, agent, where, permissions, tool and its plain-words line, and when it expires. '
+        + 'Read-only: only a person answers them, in Needs you on any paired desktop or phone. '
+        + 'With machine, that computer\'s Dispatcher lists its own, under its own permissions and approval.',
+      inputSchema: { type: 'object', properties: { machine: { type: 'string', description: 'Optional paired computer name or fingerprint from list_other_dispatchers. That computer\'s Dispatcher runs this read under its own permissions and approval; its own list is returned.' } } },
+    },
+    async () => text(JSON.stringify({ approvals: listGrantRequests().map(pendingApprovalRow) })),
+    { group: 'dispatcher', grant: { actions: ['agent.read'], target: 'app' } },
   );
 }

@@ -268,8 +268,8 @@ describe('tool grant declarations (#2967)', () => {
       subscribe: action.write on app; agent.watch on app if any-agent source
       read_helper_presets: settings.app.read on app
       set_helper_presets: settings.app.write on app
-      list_pending_approvals: agent.read on app
       request_grant: grant.request on self
+      list_pending_approvals: agent.read on app
       update_my_card: agent.display on self
       list_devices: device.read on app
       rename_device: device.manage on app

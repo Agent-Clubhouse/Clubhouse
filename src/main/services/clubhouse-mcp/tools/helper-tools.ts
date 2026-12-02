@@ -1520,7 +1520,7 @@ export function registerHelperTools(): void {
         'List your helpers in every project: project, status (creating, starting, running, idle, waiting, stopping, ' +
         'sleeping or failed), the model and effort set for it (none means its CLI picks), how a start decided them ("routing"), branch, worktree, commits ahead of and behind its remote branch, uncommitted files, ' +
         'last commit and last activity.',
-      inputSchema: { type: 'object', properties: { machine: { type: 'string', description: 'Optional paired computer name or fingerprint from list_other_dispatchers. That computer\'s Dispatcher runs this read under its own permissions and approval; its own list is returned.' } } },
+      inputSchema: { type: 'object', properties: {} },
     },
     (agentId) => guarded('list_helpers', agentId, () => listOwnHelpers(agentId)),
     { group: 'orchestration', grant: { actions: ['agent.read'], target: 'my_helpers' } },

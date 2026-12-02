@@ -1062,14 +1062,14 @@ describe('annex-server', () => {
       let release: (() => void) | undefined, hold = false;
       const reader = vi.fn(async (_request: import('./annex-agent-calls').DispatcherReadRequest, current: () => void) => {
         if (hold) { hold = false; await new Promise<void>(resolve => { release = resolve; }); }
-        return { result: { content: [{ type: 'text' as const, text: 'PRIVATE-HELPERS' }] }, assertCurrent: current };
+        return { result: { content: [{ type: 'text' as const, text: 'PRIVATE-AGENTS' }] }, assertCurrent: current };
       });
       let file: import('./annex-delivery-store').DeliveryFile = { version: 1, inbox: [], outbox: [], deliveries: [] };
       const stop = agentCalls.startAgentCalls({ transport: { connected: () => false, post: async () => { throw new Error('no mutation'); }, supportsDurableDelivery: async () => false, machineName: () => 'fixture', onConnected: () => () => {} },
         runTool: async () => { throw new Error('no input'); }, describeLocalAgent: async () => undefined, dispatcherReader: reader,
         deliveryStore: { get: () => structuredClone(file), update: async mutate => { const next = structuredClone(file); mutate(next); file = next; }, clearForTesting: async () => {} } });
       const { port } = await startAndPair();
-      const query = (over: Record<string, string> = {}) => '/api/v1/network/dispatcher-read?' + new URLSearchParams({ callerId: 'controller', targetId: 'dispatcher', tool: 'list_helpers', args: '{}', sender: 'read-source', receiver: 'read-recipient', ...over });
+      const query = (over: Record<string, string> = {}) => '/api/v1/network/dispatcher-read?' + new URLSearchParams({ callerId: 'controller', targetId: 'dispatcher', tool: 'list_agents', args: '{}', sender: 'read-source', receiver: 'read-recipient', ...over });
       return { port, query, reader, stop, ledger: () => file, hold: () => { hold = true; }, released: () => release, retire: () => { peer = { ...peer, pairingId: 'replacement' }; } };
     }
     it('is a private read route', () => {
@@ -1080,7 +1080,7 @@ describe('annex-server', () => {
       const f = await fixture();
       try {
         const reply = await request(f.port, 'GET', f.query({ tool: 'list_handoffs', args: '{"state":"offered"}' }));
-        expect(reply.status).toBe(200); expect(reply.body).toContain('PRIVATE-HELPERS');
+        expect(reply.status).toBe(200); expect(reply.body).toContain('PRIVATE-AGENTS');
         expect(f.reader).toHaveBeenCalledWith({ machine, callerId: 'controller', targetId: 'dispatcher', tool: 'list_handoffs', args: { state: 'offered' } }, expect.any(Function));
         expect(f.ledger()).toEqual({ version: 1, inbox: [], outbox: [], deliveries: [] });
       } finally { f.stop(); }
@@ -1109,7 +1109,7 @@ describe('annex-server', () => {
         f.hold(); const pending = request(f.port, 'GET', f.query());
         await vi.waitFor(() => expect(f.released()).toBeTypeOf('function'));
         f.retire(); f.released()!(); const reply = await pending;
-        expect(reply.status).toBe(403); expect(reply.body).not.toContain('PRIVATE-HELPERS');
+        expect(reply.status).toBe(403); expect(reply.body).not.toContain('PRIVATE-AGENTS');
       } finally { f.stop(); }
     });
   });

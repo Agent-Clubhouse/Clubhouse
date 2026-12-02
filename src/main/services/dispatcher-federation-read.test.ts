@@ -20,7 +20,7 @@ vi.mock('./agent-grants-store', () => ({ getAgentGrantRevision: () => state.revi
 vi.mock('./clubhouse-mcp/tool-registry', () => ({ callTool: state.callTool, runAgentToolForRemoteCaller: vi.fn() }));
 vi.mock('./annex-agent-calls', () => ({
   isNetworkComputer: () => true,
-  validDispatcherReadArgs: (tool: string, args: Record<string, unknown>) => ['list_helpers', 'list_handoffs', 'list_pending_approvals'].includes(tool)
+  validDispatcherReadArgs: (tool: string, args: Record<string, unknown>) => ['list_agents', 'list_handoffs', 'list_pending_approvals'].includes(tool)
     && !!args && !Array.isArray(args) && !('machine' in args) && JSON.stringify(args).length <= 4096,
 }));
 vi.mock('./agent-runtime', () => ({ getAgentRuntime: () => undefined }));
@@ -30,7 +30,7 @@ vi.mock('./dispatcher-follower-news', () => ({ isForwardedNewsCall: () => false,
 
 import { readForController } from './dispatcher-federation-receiver';
 
-const request = (over: Record<string, unknown> = {}) => ({ machine: PEER, callerId: 'controller', targetId: 'dispatcher', tool: 'list_helpers', args: {}, ...over });
+const request = (over: Record<string, unknown> = {}) => ({ machine: PEER, callerId: 'controller', targetId: 'dispatcher', tool: 'list_agents', args: {}, ...over });
 const ok = { content: [{ type: 'text' as const, text: '{"helpers":[]}' }] };
 
 describe('readForController', () => {

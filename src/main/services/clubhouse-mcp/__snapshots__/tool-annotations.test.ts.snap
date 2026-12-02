@@ -141,8 +141,8 @@ global:action_history readOnly=true destructive=false openWorld=false
 global:subscribe readOnly=false destructive=false openWorld=false
 global:read_helper_presets readOnly=true destructive=false openWorld=true
 global:set_helper_presets readOnly=false destructive=false openWorld=true
-global:list_pending_approvals readOnly=true destructive=false openWorld=false
 global:request_grant readOnly=false destructive=false openWorld=false
+global:list_pending_approvals readOnly=true destructive=false openWorld=false
 global:update_my_card readOnly=false destructive=false openWorld=false
 global:list_devices readOnly=true destructive=false openWorld=false
 global:rename_device readOnly=false destructive=false openWorld=false

@@ -1447,7 +1447,7 @@ describe('ToolRegistry', () => {
   describe('controller reads on another computer (#4011)', () => {
     const machine = Array(16).fill('cd').join(':');
     afterEach(() => { agentRegistry.untrack('agent-1'); });
-    it.each(['list_helpers', 'list_handoffs', 'list_pending_approvals'])('forwards %s with machine before any local handler or grant check', async (tool) => {
+    it.each(['list_agents', 'list_handoffs', 'list_pending_approvals'])('forwards %s with machine before any local handler or grant check', async (tool) => {
       const local = vi.fn().mockResolvedValue({ content: [{ type: 'text', text: 'LOCAL' }] });
       registerGlobalTool(tool, { description: tool, inputSchema: { type: 'object', properties: { machine: { type: 'string' } } } }, local,
         { grant: { actions: ['agent.read'], target: 'agent_arg' } });
@@ -1465,9 +1465,9 @@ describe('ToolRegistry', () => {
     });
     it('refuses an unknown computer without a local fallback', async () => {
       const local = vi.fn();
-      registerGlobalTool('list_helpers', { description: 'h', inputSchema: { type: 'object', properties: { machine: { type: 'string' } } } }, local);
+      registerGlobalTool('list_agents', { description: 'h', inputSchema: { type: 'object', properties: { machine: { type: 'string' } } } }, local);
       agentRegistry.register('agent-1', { runtime: 'pty', projectPath: '/test', orchestrator: 'claude-code' });
-      const result = await callTool('agent-1', 'list_helpers', { machine: 'Nowhere' });
+      const result = await callTool('agent-1', 'list_agents', { machine: 'Nowhere' });
       expect(result.isError).toBe(true); expect(local).not.toHaveBeenCalled(); expect(forwarded.reads).toEqual([]);
     });
   });

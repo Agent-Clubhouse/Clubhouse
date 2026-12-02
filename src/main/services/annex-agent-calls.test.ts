@@ -2393,7 +2393,7 @@ describe('explicit nonretained Actions sender follow-ups', () => {
 });
 
 describe('controller Dispatcher reads (#4011)', () => {
-  const query = (over: Record<string, unknown> = {}) => ({ callerId: 'controller', targetId: 'dispatcher', tool: 'list_helpers', args: {}, epoch: { sender: state.peerPairing, receiver: state.pairing }, ...over });
+  const query = (over: Record<string, unknown> = {}) => ({ callerId: 'controller', targetId: 'dispatcher', tool: 'list_agents', args: {}, epoch: { sender: state.peerPairing, receiver: state.pairing }, ...over });
   const get = vi.fn<NonNullable<AgentCallTransport['readDispatcher']>>();
   let clearLookup: () => void = () => {};
   beforeEach(() => {
@@ -2454,7 +2454,7 @@ describe('controller Dispatcher reads (#4011)', () => {
     expect(await receiveDispatcherRead(OTHER, query(), () => {})).toMatchObject({ status: 403, error: 'dispatcher_off' });
   });
 
-  it.each(['list_helpers', 'list_handoffs', 'list_pending_approvals'])('refuses %s on the agent-call ledger, also when group-flagged', async tool => {
+  it.each(['list_agents', 'list_handoffs', 'list_pending_approvals'])('refuses %s on the agent-call ledger, also when group-flagged', async tool => {
     expect(await receiveAgentCall(OTHER, call({ tool, to: 'dispatcher', args: {} }))).toMatchObject({ status: 403, error: 'tool_not_allowed' });
     const group = { version: 1 as const, id: 'gp_original', createdAt: 'original', host: SELF };
     const grouped = call({ tool, to: 'dispatcher', args: {}, group, epoch: { sender: 'peer-epoch', receiver: 'self-epoch' }, groupIssuedAt: new Date().toISOString() });
@@ -2480,14 +2480,14 @@ describe('controller Dispatcher reads (#4011)', () => {
 
   it('refuses without a controller direction to that Dispatcher', async () => {
     clearLookup();
-    expect((await forwardDispatcherRead('here', `dispatcher@${OTHER}`, 'list_helpers', {}, () => true)).isError).toBe(true);
+    expect((await forwardDispatcherRead('here', `dispatcher@${OTHER}`, 'list_agents', {}, () => true)).isError).toBe(true);
     expect(get).not.toHaveBeenCalled();
   });
 
   it('withholds the result if the caller retires during the read', async () => {
     let allowed = true;
     get.mockImplementationOnce(async () => { allowed = false; return { status: 200, body: { result: ok('PRIVATE-ROW') } }; });
-    const result = await forwardDispatcherRead('here', `dispatcher@${OTHER}`, 'list_helpers', {}, () => allowed);
+    const result = await forwardDispatcherRead('here', `dispatcher@${OTHER}`, 'list_agents', {}, () => allowed);
     expect(result.isError).toBe(true); expect(JSON.stringify(result)).not.toContain('PRIVATE-ROW');
   });
 });
