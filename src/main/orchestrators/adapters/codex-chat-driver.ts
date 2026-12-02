@@ -37,6 +37,11 @@ import { RpcError } from './rpc-error';
 
 type LogFn = (level: 'debug' | 'info' | 'warn' | 'error', message: string, meta?: Record<string, unknown>) => void;
 
+export interface CodexChatStartOptions extends ChatDriverStartOptions {
+  /** Main-process replacement authority, rechecked after the app-server handshake. */
+  assertAuthorized?: () => void;
+}
+
 /** What the Codex app-server driver supports live, on the pinned v2 stable surface. */
 const codexCapabilities: ChatCapabilities = {
   ...MINIMAL_CHAT_CAPABILITIES,
@@ -250,7 +255,7 @@ export class CodexChatDriver implements ChatDriver {
     }
   }
 
-  async start(opts: ChatDriverStartOptions): Promise<ChatDriverSession> {
+  async start(opts: CodexChatStartOptions): Promise<ChatDriverSession> {
     throwIfStartAborted(opts.signal);
     if (this.deps.ephemeralThread && opts.resumeNativeSessionId) {
       throw new Error('Ephemeral Codex sessions cannot resume an existing thread');
@@ -299,7 +304,7 @@ class CodexChatSession implements ChatDriverSession {
   private readonly logRedactor: LogRedactor;
   private readonly log?: LogFn;
 
-  constructor(private readonly opts: ChatDriverStartOptions, log?: LogFn, private readonly ephemeralThread = false) {
+  constructor(private readonly opts: CodexChatStartOptions, log?: LogFn, private readonly ephemeralThread = false) {
     this.logRedactor = new LogRedactor(opts.extraArgs);
     this.logRedactor.remember(opts);
     this.log = log && ((level, message, meta) => log(level, message, this.logRedactor.meta(meta)));
@@ -413,6 +418,7 @@ class CodexChatSession implements ChatDriverSession {
         // the per-session override takes the same shape.
         ...(config && { config }),
       };
+      opts.assertAuthorized?.();
       result = opts.resumeNativeSessionId
         ? await this.client.threadResume({ threadId: opts.resumeNativeSessionId, excludeTurns: true, ...shared })
         : await this.client.threadStart({ ...shared, ...(this.ephemeralThread && { ephemeral: true }) });
