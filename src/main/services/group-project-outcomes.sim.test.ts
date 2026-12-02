@@ -327,6 +327,22 @@ describe('queued, applied and refused outcomes for changes made on a copy (#3550
     }
   });
 
+  it.each([false, true])('#4111 typed transport indeterminate=%s keeps definite non-dispatch queued and possible dispatch unknown', async indeterminate => {
+    const id = await sharedProject(), { ControlRequestError } = await import('./annex-control');
+    const sendWrites = vi.fn(linkFor(B).sendWrites).mockRejectedValueOnce(new ControlRequestError('transport_unavailable', indeterminate, 'original-transport-id'));
+    B.host!.groupProjectHost.setNetworkLink({ ...linkFor(B), sendWrites });
+    const operation = as(B, h => h.groupProjectHost.post(id, 'user', 'work', 'typed transport boundary', { author: { label: 'user' } }));
+    if (indeterminate) await expect(operation).rejects.toMatchObject({ code: 'outcome_unknown' });
+    else expect(await operation).toHaveProperty('pending');
+    const [originalId] = await outboxIds(B);
+    expect((await operations(B, id)).operations[0]).toMatchObject({ id: originalId, outcome: { status: indeterminate ? 'unknown' : 'queued' } });
+    expect(await as(A, h => h.groupProjectHost.readTopic(id, 'work'))).toEqual([]);
+    await as(B, h => h.groupProjectHost.flushOutbox(A.fp)); await as(B, h => h.groupProjectHost.flushOutbox(A.fp));
+    expect(sendWrites).toHaveBeenCalledTimes(indeterminate ? 1 : 2);
+    expect((await operations(B, id)).operations[0]).toMatchObject({ id: originalId, outcome: { status: indeterminate ? 'unknown' : 'applied' } });
+    expect((await as(A, h => h.groupProjectHost.readTopic(id, 'work'))).length).toBe(indeterminate ? 0 : 1);
+  });
+
   it('a queued write whose answer was lost settles through an exact host record without another POST', async () => {
     const id = await sharedProject();
     down.add('Desk');
