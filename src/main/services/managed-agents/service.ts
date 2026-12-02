@@ -1226,7 +1226,7 @@ export function createManagedAgentsService(deps: ManagedAgentsDeps) {
      * result, with `changed` false when none of the changes applied to it.
      * Agents not made from the template are left out.
      */
-    async pushTemplate(id: string, edited: Pick<ManagedTemplate, 'setup' | 'settings'>, agents: Array<{ projectPath: string; agentId: string }>, opts?: { precondition: (target: { projectPath: string; agentId: string }, settings: ManagedTemplateSettings) => import('../agent-config').ManagedSetupCommitPrecondition; checkTemplateWrite?: () => void; checkSettingsAccess?: (target: { projectPath: string; agentId: string }, agent: DurableAgentConfig, settings: ManagedTemplateSettings) => void }): Promise<TemplatePushResult[]> {
+    async pushTemplate(id: string, edited: Pick<ManagedTemplate, 'setup' | 'settings'>, agents: Array<{ projectPath: string; agentId: string }>, opts?: { precondition: (target: { projectPath: string; agentId: string }, settings: ManagedTemplateSettings) => import('../agent-config').ManagedSetupCommitPrecondition; checkTemplateWrite?: () => void; templatePrecondition?: SettingsCommitPrecondition; checkSettingsAccess?: (target: { projectPath: string; agentId: string }, agent: DurableAgentConfig, settings: ManagedTemplateSettings) => void }): Promise<TemplatePushResult[]> {
       // Checked before any agent is written, so a bad setting never leaves agents half-updated.
       const next = { ...withClubhousePartIn(edited), settings: checkTemplateSettings(edited.settings) };
       const current = await api.getTemplate(id);
@@ -1286,7 +1286,7 @@ export function createManagedAgentsService(deps: ManagedAgentsDeps) {
           if (!t) return;
           const { updatedBy: _was, ...rest } = t;
           s.templates[id] = { ...rest, setup: { ...next.setup }, settings: templateSettingsToKeep(next.settings), updatedAt: new Date().toISOString(), ...(actor && { updatedBy: actor }) };
-        });
+        }, opts?.templatePrecondition);
       }
       // Each agent's own setup change is recorded where agent configs are written.
       await auditManaged('managed.template.pushed', id);
@@ -1562,7 +1562,7 @@ function mergeSetting(out: ManagedTemplateSettings, from: ManagedTemplateSetting
 }
 
 /** The exact settings patch used by bulk authorization and by each consumer write. */
-function pushSettings(agent: DurableAgentConfig, current: ManagedTemplateSettings, next: ManagedTemplateSettings, changes: ManagedTemplateChange[]): ManagedTemplateSettings {
+export function pushSettings(agent: DurableAgentConfig, current: ManagedTemplateSettings, next: ManagedTemplateSettings, changes: ManagedTemplateChange[]): ManagedTemplateSettings {
   const settings: ManagedTemplateSettings = {};
   for (const change of changes) {
     if (change.kind === 'setting' && change.key !== 'effort') mergeSetting(settings, next, change.key, current);

@@ -1282,7 +1282,7 @@ async function readAgents(projectPath: string): Promise<DurableAgentConfig[]> {
   return entry.agents;
 }
 
-async function writeAgents(projectPath: string, agents: DurableAgentConfig[], deferFlush = false): Promise<void> {
+async function writeAgents(projectPath: string, agents: DurableAgentConfig[], deferFlush = false, accepted?: () => void): Promise<void> {
   assertHandoffControlAuthority();
   let entry = configCache.get(projectPath);
   if (!entry) {
@@ -1320,6 +1320,7 @@ async function writeAgents(projectPath: string, agents: DurableAgentConfig[], de
   entry.revision++;
   entry.dirty = true;
   if (!deferFlush) scheduleFlush(projectPath, entry);
+  try { accepted?.(); } catch { /* telemetry-exempt: a private observer cannot reinterpret accepted native cache state. */ }
   notifyAgentConfigChanged(projectPath);
 }
 
@@ -2377,7 +2378,7 @@ async function updateDurableConfigInner(
     else delete agent.orchestration;
   }
   try {
-    await writeCreationMutation(projectPath, agents, agent, importedBefore);
+    await writeCreationMutation(projectPath, agents, agent, importedBefore, false, precondition?.accepted);
     // Guided Save acknowledges durable persistence, not just the debounced cache.
     if (rollbackProvider) await flushAgentConfig(projectPath);
   } catch (err) {
@@ -2752,13 +2753,13 @@ function cloneAgent(agent: DurableAgentConfig): DurableAgentConfig {
 
 async function writeCreationMutation(
   projectPath: string, agents: DurableAgentConfig[], agent: DurableAgentConfig,
-  before: DurableAgentConfig | undefined, deferFlush = false,
+  before: DurableAgentConfig | undefined, deferFlush = false, accepted?: (snapshot: Readonly<DurableAgentConfig>) => void,
 ): Promise<void> {
   const attempted = before && cloneAgent(agent);
   try {
     currentCreationGit()?.assertConsent();
     currentCreationGit()?.assertFilesystem();
-    await writeAgents(projectPath, agents, deferFlush);
+    await writeAgents(projectPath, agents, deferFlush, accepted ? () => accepted(cloneAgent(agent)) : undefined);
     if (before) await flushAgentConfig(projectPath);
   } catch (error) {
     if (before && attempted && !(error instanceof ImportedBackupGuardError)) {
@@ -4386,7 +4387,7 @@ async function setOrchestrationConfigInner(
   const before = scope ? cloneAgent(agent) : undefined;
   if (config && Object.keys(config).length > 0) agent.orchestration = { ...config };
   else delete agent.orchestration;
-  await writeCreationMutation(projectPath, agents, agent, before);
+  await writeCreationMutation(projectPath, agents, agent, before, false, precondition?.accepted);
 }
 
 /**
@@ -4397,6 +4398,8 @@ async function setOrchestrationConfigInner(
 export interface ManagedSetupCommitPrecondition {
   prepare(): Promise<void>;
   check(agent: DurableAgentConfig): void;
+  /** Private detached receipt, before synchronous listeners; never authority or a persistence claim. */
+  accepted?(snapshot: Readonly<DurableAgentConfig>): void;
 }
 
 async function setManagedSetupInner(projectPath: string, agentId: string, setup: ManagedAgentSetup | null, precondition?: ManagedSetupCommitPrecondition): Promise<void> {
@@ -4433,7 +4436,7 @@ async function setManagedSetupInner(projectPath: string, agentId: string, setup:
   } else {
     delete agent.managed;
   }
-  await writeCreationMutation(projectPath, agents, agent, before, activeCreations.get(agentId)?.deferWritesUntilReady);
+  await writeCreationMutation(projectPath, agents, agent, before, activeCreations.get(agentId)?.deferWritesUntilReady, precondition?.accepted);
   await auditChanges('agent', 'agent', agentId, managedBefore, managedAuditFields(agent), MANAGED_AUDIT_CATALOG);
 }
 

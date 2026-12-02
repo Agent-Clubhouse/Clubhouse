@@ -674,6 +674,7 @@ export const IPC = {
     MANAGED_SETUP: 'annex-client:managed-setup',
     MANAGED_PARTS: 'annex-client:managed-parts',
     AGENT_LAUNCH_CATALOG: 'annex-client:agent-launch-catalog',
+    MANAGED_TEMPLATES: 'annex-client:managed-templates',
     AGENT_PROVIDER_MCP: 'annex-client:agent-provider-mcp',
     AGENT_PERMISSIONS: 'annex-client:agent-permissions',
   },
