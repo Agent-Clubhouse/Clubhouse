@@ -27,6 +27,9 @@ beforeEach(() => {
   window.clubhouse.annexClient.agentIconRead = vi.fn(async (_host, target) => ({ version: 1, target, revision: 'b'.repeat(64), hasImage: false, emoji: null, editable: true }));
   window.clubhouse.annexClient.agentInstructionsRead = vi.fn().mockRejectedValue(new Error('agent_instructions_not_supported_or_outcome_unknown'));
   window.clubhouse.annexClient.agentInstructionsReview = vi.fn(); window.clubhouse.annexClient.agentInstructionsSubmit = vi.fn(); window.clubhouse.annexClient.agentInstructionsOutcome = vi.fn();
+  window.clubhouse.annexClient.agentProviderSkillsInventory = vi.fn().mockRejectedValue(new Error('agent_provider_skills_not_supported_or_outcome_unknown'));
+  window.clubhouse.annexClient.agentProviderSkillsRead = vi.fn(); window.clubhouse.annexClient.agentProviderSkillsReview = vi.fn();
+  window.clubhouse.annexClient.agentProviderSkillsSubmit = vi.fn(); window.clubhouse.annexClient.agentProviderSkillsOutcome = vi.fn();
   useAgentSettingsPages.getState().reset();
   useAgentStore.setState({ agentSettingsOpenFor: agent.id, closeAgentSettings: close });
   useAnnexClientStore.setState({ satellites: [{ id: 'sat', fingerprint: 'sat', alias: 'Studio', state: 'connected' }] as never });
@@ -39,6 +42,22 @@ beforeEach(() => {
 const show = () => render(<RemoteAgentSettingsView agent={agent} />);
 
 describe('remote agent settings edits', () => {
+  it('mounts only the selected host disk-skill editor and keeps its draft in the existing leave/provider guard', async () => {
+    const target = { projectId: 'p1', agentId: 'a1' }, named = { ...target, name: 'review' };
+    window.clubhouse.annexClient.agentProviderSkillsInventory = vi.fn(async () => ({ version: 1, target, provider: 'codex-cli', relative: '.agents/skills', scope: 'agent-worktree', rows: [{ name: 'review', managed: false }], total: 1, omitted: 0 }));
+    window.clubhouse.annexClient.agentProviderSkillsRead = vi.fn(async () => ({ version: 1, target: named, revision: 'a'.repeat(64), readProof: 'b'.repeat(64), provider: 'codex-cli', relative: '.agents/skills/review/SKILL.md', scope: 'agent-worktree', editable: true, content: 'Saved host skill' }));
+    window.clubhouse.annexClient.agentProviderSkillsReview = vi.fn();
+    show(); fireEvent.click(await screen.findByRole('button', { name: 'review' }));
+    expect(await screen.findByLabelText('Skill file')).toHaveValue('Saved host skill');
+    fireEvent.change(screen.getByLabelText('Skill file'), { target: { value: 'Unsaved host skill' } });
+    expect(window.clubhouse.annexClient.agentProviderSkillsInventory).toHaveBeenCalledExactlyOnceWith('sat', target);
+    expect(window.clubhouse.annexClient.agentProviderSkillsRead).toHaveBeenCalledExactlyOnceWith('sat', named);
+    expect(window.clubhouse.annexClient.agentProviderSkillsReview).not.toHaveBeenCalled();
+    expect(screen.getByLabelText('CLI ID')).toBeDisabled();
+    expect(useAgentSettingsPages.getState().dirtyPages).toContain('skills');
+    fireEvent.click(screen.getByRole('button', { name: 'Close' }));
+    expect(await screen.findByText('Leave with unsaved changes?')).toBeInTheDocument();
+  });
   it('mounts the selected-host instruction controller with the normal unsaved-changes guard and preserves other setting paths', async () => {
     const target = { projectId: 'p1', agentId: 'a1' }, content = 'Existing selected-host instructions';
     const source = { version: 1 as const, target, revision: 'a'.repeat(64), readProof: 'b'.repeat(64), content, provider: 'codex-cli', relative: 'AGENTS.md', scope: 'shared-project-root' as const, editable: true };

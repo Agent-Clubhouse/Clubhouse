@@ -90,13 +90,19 @@ it('withholds a list whose authority or directory membership changed', async () 
     live = false; expect(() => list.current()).toThrow('authorization_retired');
   } finally { await list.close(); }
 });
-it('refuses a managed folder and malformed or linked manifest instead of editing delivered parts', async () => {
+it('refuses a managed folder and malformed manifest instead of editing delivered parts', async () => {
   const manifest = path.join(folder, '.clubhouse-managed-skills.json');
   await real.writeFile(manifest, JSON.stringify({ skills: ['review'] }));
   const list = await captureAgentProviderSkills('/registered-project', 'selected', authorized, deps);
   expect(list.rows).toEqual([{ name: 'review', managed: true }]); await list.close();
   await expect(capture()).rejects.toThrow('agent_provider_skills_managed');
   await real.writeFile(manifest, '{invalid'); await expect(capture()).rejects.toThrow();
+});
+it.skipIf(process.platform === 'win32')('refuses a linked manifest without treating its folders as ordinary', async () => {
+  const other = path.join(root, 'manifest'); await real.writeFile(other, JSON.stringify({ skills: [] }));
+  await real.symlink(other, path.join(folder, '.clubhouse-managed-skills.json'));
+  await expect(capture()).rejects.toThrow(); expect(fsp.writeFile).not.toHaveBeenCalled();
+  expect(await real.readFile(file, 'utf8')).toContain('Original');
 });
 it.each(['missing', 'oversize', 'invalid-utf8'] as const)('never edits a %s primary as a complete supported file', async kind => {
   if (kind === 'missing') await real.unlink(file);
