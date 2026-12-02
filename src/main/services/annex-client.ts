@@ -1,3 +1,4 @@
+import { DELETE_PATCH_ARTIFACT_RESPONSE_MAX_BYTES } from '../../shared/delete-patch-recovery';
 import { CHECKPOINT_ERROR_PREFIX, CHECKPOINT_LIMITS, isCheckpointView, isCheckpointAdmission, isCheckpointReceipt, sameCheckpointTarget, type CheckpointTarget, type CheckpointChange } from '../../shared/remote-checkpoint-operation';
 import { notePairingRenewed } from './annex-pairing-renewal';
 import { isAgentSessionResumeResult, type AgentSessionResumeResult } from '../../shared/agent-session-resume';
@@ -4982,7 +4983,9 @@ export function captureDeletePatchControllerClient(host: string, humanCurrent: (
   };
   if (!current()) throw new Error('delete_patch_original_host_retired');
   return { host: fingerprint, pairing, client: new RemoteDeletePatchClient({ current,
-    request: (method, path, body, headers) => requestSatelliteRaw(fingerprint, { method, path, timeoutMs: 15_000, maxResponseBytes: DELETE_PATCH_RESPONSE_BYTES,
+    request: (method, path, body, headers, artifactMaxResponseBytes) => requestSatelliteRaw(fingerprint, { method, path, timeoutMs: 15_000, maxResponseBytes: method === 'GET' && /^\/api\/v1\/delete-patch-artifacts\/[0-9a-f-]{36}\?offset=\d+&length=\d+$/.test(path)
+      && Number.isSafeInteger(artifactMaxResponseBytes) && artifactMaxResponseBytes! > 0
+      ? Math.min(artifactMaxResponseBytes!, 4 * Math.ceil(DELETE_PATCH_ARTIFACT_RESPONSE_MAX_BYTES / 3) + 4096) : DELETE_PATCH_RESPONSE_BYTES,
       headers: { ...headers, ...(body !== undefined && { 'content-type': 'application/json' }) }, ...(body !== undefined && { body: JSON.stringify(body) }),
     }),
   }) };

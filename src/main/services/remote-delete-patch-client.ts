@@ -2,11 +2,11 @@
 import { createHash } from 'node:crypto';
 import { DELETE_PATCH_COMMAND, DELETE_PATCH_VIEWER_FEATURE, deletePatchReviewCanonical, type DeletePatchPreview, type DeletePatchSelection, type DeletePatchOutcome, type DeletePatchArtifactRef } from '../../shared/delete-patch-command';
 import { DELETE_PATCH_CAPABILITY, DELETE_PATCH_OUTCOME_PATH, DELETE_PATCH_RESPONSE_BYTES, DELETE_PATCH_REVIEW_PATH, DELETE_PATCH_SUBMIT_PATH, parseDeletePatchPreview, parseDeletePatchSelection, parseDeletePatchOutcome, parseDeletePatchReference } from '../../shared/delete-patch-wire';
-import type { DeletePatchArtifactChunk } from '../../shared/delete-patch-recovery';
+import { DELETE_PATCH_ARTIFACT_RESPONSE_MAX_BYTES, type DeletePatchArtifactChunk } from '../../shared/delete-patch-recovery';
 import { APPROVAL_FEATURES_HEADER } from '../../shared/approval-features';
 interface Transport {
   current(): boolean;
-  request(method: 'GET' | 'POST', path: string, body?: unknown, headers?: Record<string, string>): Promise<{ status: number; body: Uint8Array }>;
+  request(method: 'GET' | 'POST', path: string, body?: unknown, headers?: Record<string, string>, artifactMaxResponseBytes?: number): Promise<{ status: number; body: Uint8Array }>;
   now?(): number;
 }
 const unknown = (): DeletePatchOutcome => ({ state: 'unknown', artifacts: [], reason: 'delete_patch_disposition_unknown' });
@@ -26,9 +26,9 @@ export class RemoteDeletePatchClient {
   /** Main-only final local Save fence for the same pinned transport lifetime. */
   assertCurrent() { this.current(); }
   private id(raw: string) { if (typeof raw !== 'string' || !raw || raw.length > 128) throw new Error('invalid_delete_patch_intent'); return raw; }
-  private async request(method: 'GET' | 'POST', path: string, body?: unknown) {
-    this.current(); const result = await this.transport.request(method, path, body, { [APPROVAL_FEATURES_HEADER]: DELETE_PATCH_VIEWER_FEATURE }); this.current();
-    if (result.body.byteLength > DELETE_PATCH_RESPONSE_BYTES) throw new Error('delete_patch_response_unconfirmed');
+  private async request(method: 'GET' | 'POST', path: string, body?: unknown, artifactMaxResponseBytes?: number) {
+    this.current(); const result = await this.transport.request(method, path, body, { [APPROVAL_FEATURES_HEADER]: DELETE_PATCH_VIEWER_FEATURE }, ...artifactMaxResponseBytes === undefined ? [] : [artifactMaxResponseBytes]); this.current();
+    if (result.body.byteLength > (artifactMaxResponseBytes ?? DELETE_PATCH_RESPONSE_BYTES)) throw new Error('delete_patch_response_unconfirmed');
     let value: unknown; try { value = JSON.parse(Buffer.from(result.body).toString('utf8')); }
     catch { throw new Error('delete_patch_response_unconfirmed'); } // telemetry-exempt: do not expose arbitrary host body or parse diagnostics.
     return { status: result.status, value };
@@ -90,8 +90,8 @@ export class RemoteDeletePatchClient {
     const reference = parseDeletePatchReference(raw);
     const current = () => { this.current(); if (reference.expiresAt <= this.now()) throw new Error('delete_patch_artifact_expired'); };
     current();
-    if (!Number.isSafeInteger(offset) || offset < 0 || offset >= reference.bytes || !Number.isSafeInteger(length) || length < 1 || length > 256 * 1024) throw new Error('invalid_delete_patch_read_range');
-    const result = await this.request('GET', `/api/v1/delete-patch-artifacts/${encodeURIComponent(reference.id)}?offset=${offset}&length=${length}`); current();
+    if (!Number.isSafeInteger(offset) || offset < 0 || offset >= reference.bytes || !Number.isSafeInteger(length) || length < 1 || length > DELETE_PATCH_ARTIFACT_RESPONSE_MAX_BYTES) throw new Error('invalid_delete_patch_read_range');
+    const result = await this.request('GET', `/api/v1/delete-patch-artifacts/${encodeURIComponent(reference.id)}?offset=${offset}&length=${length}`, undefined, 4 * Math.ceil(length / 3) + 4096); current();
     if (result.status !== 200 || !result.value || typeof result.value !== 'object' || Array.isArray(result.value)) throw new Error('delete_patch_artifact_unavailable');
     const page = result.value as Partial<DeletePatchArtifactChunk> & { version?: unknown; state?: unknown }, observed = parseDeletePatchReference(page.artifact);
     const bytes = Math.min(length, reference.bytes - offset);

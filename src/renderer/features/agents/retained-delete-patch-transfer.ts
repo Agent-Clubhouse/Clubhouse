@@ -1,7 +1,7 @@
 /** Bounded, read-only transfer. Downloading is never a Save receipt or a delete receipt. */
 import type { DeletePatchArtifactRef } from '../../../shared/delete-patch-command';
-import { isDeletePatchArtifactLabel, type DeletePatchArtifactChunk, type LocalDeletePatchEntry } from '../../../shared/delete-patch-recovery';
-const MAX_BYTES = 64 * 1024 * 1024, CHUNK_BYTES = 256 * 1024;
+import { DELETE_PATCH_ARTIFACT_RESPONSE_MAX_BYTES, isDeletePatchArtifactLabel, type DeletePatchArtifactChunk, type LocalDeletePatchEntry } from '../../../shared/delete-patch-recovery';
+const MAX_BYTES = 64 * 1024 * 1024, CHUNK_BYTES = DELETE_PATCH_ARTIFACT_RESPONSE_MAX_BYTES;
 function validReference(ref: DeletePatchArtifactRef): boolean {
   return !!ref && /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/.test(ref.id)
     && Number.isSafeInteger(ref.bytes) && ref.bytes > 0 && ref.bytes <= MAX_BYTES && /^[a-f0-9]{64}$/.test(ref.sha256)
