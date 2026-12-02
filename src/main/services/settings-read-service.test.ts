@@ -3,6 +3,7 @@ import * as os from 'os';
 import * as path from 'path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { app } from 'electron';
+import { ACCESS_LEVELS, legacyLaunchFor } from '../../shared/agent-access';
 import type { DurableAgentConfig } from '../../shared/types';
 
 const dirs = vi.hoisted(() => ({ userData: '', base: '' }));
@@ -668,6 +669,35 @@ describe('values and sources', () => {
       'agent.orchestration.helper_approvals': { stored: 'ask-everything', effective: 'ask-everything', source: 'agent' },
       'agent.orchestration.helper_access': { stored: null, effective: 'same', source: 'default' },
     });
+  });
+
+  it.each(ACCESS_LEVELS)('reports saved %s Access for a sleeping agent', async (access) => {
+    writeAgents(one, [agent('a1', { access, ...legacyLaunchFor(access) })]);
+    const { settings } = (await read(ordinary(), { select: ['agent.access.access'], detail: true })).targets[0];
+    expect(settings['agent.access.access']).toEqual({ stored: access, effective: access, source: 'agent' });
+  });
+
+  it.each(ACCESS_LEVELS)('preserves running %s Access over conflicting legacy and saved values', async (access) => {
+    const saved = access === 'ask' ? 'full_access' : 'ask';
+    writeAgents(one, [agent('a1', { access: saved, ...legacyLaunchFor(saved) })]);
+    agentRegistry.register('a1', {
+      projectPath: one, orchestrator: 'claude-code', runtime: 'pty',
+      launchAccess: { access, ...legacyLaunchFor(saved) },
+    });
+    const { settings } = (await read(ordinary(), { select: ['agent.access.access'], detail: true })).targets[0];
+    expect(settings['agent.access.access']).toEqual({ stored: saved, effective: access, source: 'agent' });
+  });
+
+  it.each([
+    { freeAgentMode: false, permissionMode: 'skip-all' as const, expected: 'ask' },
+    { freeAgentMode: true, permissionMode: 'auto' as const, expected: 'auto' },
+    { freeAgentMode: true, permissionMode: 'skip-all' as const, expected: 'full_access' },
+    { freeAgentMode: true, expected: 'auto' },
+    { expected: 'ask' },
+  ])('retains legacy running Access fallback: %j', async ({ expected, ...launchAccess }) => {
+    agentRegistry.register('a1', { projectPath: one, orchestrator: 'claude-code', runtime: 'pty', launchAccess });
+    const { settings } = (await read(ordinary(), { select: ['agent.access.access'] })).targets[0];
+    expect(settings['agent.access.access'].effective).toBe(expected);
   });
 
   it('reports what an awake agent runs with, not only what is saved', async () => {
