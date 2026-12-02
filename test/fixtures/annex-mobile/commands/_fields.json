@@ -348,6 +348,49 @@
         "answer"
       ]
     },
+    "handoff.cancel": {
+      "fields": [
+        "agentId",
+        "id",
+        "reason"
+      ],
+      "required": [
+        "agentId",
+        "id"
+      ]
+    },
+    "handoff.offer": {
+      "fields": [
+        "agentId",
+        "to",
+        "task",
+        "brief",
+        "mode",
+        "manifest"
+      ],
+      "required": [
+        "agentId",
+        "to",
+        "task",
+        "brief",
+        "mode"
+      ]
+    },
+    "handoff.respond": {
+      "fields": [
+        "agentId",
+        "id",
+        "accept",
+        "target_agent",
+        "target_project",
+        "reason"
+      ],
+      "required": [
+        "agentId",
+        "id",
+        "accept"
+      ]
+    },
     "helper.approve": {
       "fields": [
         "requestId",

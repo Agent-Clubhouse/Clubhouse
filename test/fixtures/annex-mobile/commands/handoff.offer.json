@@ -1,0 +1,95 @@
+{
+  "cases": [
+    {
+      "name": "synthetic service leaf: offered",
+      "request": {
+        "agentId": "durable_sleepy",
+        "brief": "Goal, remaining work and verification.",
+        "commandId": "cmd_248",
+        "epoch": "00000000-0000-4000-8000-000000000001",
+        "mode": "worktree",
+        "task": "Continue the task",
+        "to": "receiver",
+        "type": "handoff.offer",
+        "version": 1
+      },
+      "response": {
+        "body": {
+          "commandId": "cmd_248",
+          "epoch": "00000000-0000-4000-8000-000000000001",
+          "result": {
+            "content": [
+              {
+                "text": "{\"id\":\"00000000-0000-4000-8000-000000000016\",\"state\":\"offered\"}",
+                "type": "text"
+              }
+            ]
+          },
+          "status": "completed",
+          "version": 1
+        },
+        "status": 200
+      }
+    },
+    {
+      "name": "synthetic service leaf: Ask remains pending",
+      "request": {
+        "agentId": "durable_sleepy",
+        "brief": "Goal, remaining work and verification.",
+        "commandId": "cmd_249",
+        "epoch": "00000000-0000-4000-8000-000000000001",
+        "mode": "worktree",
+        "task": "Continue the task",
+        "to": "needs_human",
+        "type": "handoff.offer",
+        "version": 1
+      },
+      "response": {
+        "body": {
+          "commandId": "cmd_249",
+          "epoch": "00000000-0000-4000-8000-000000000001",
+          "result": {
+            "content": [
+              {
+                "text": "{\"code\":\"ask_first\",\"status\":\"needs_approval\",\"message\":\"Waiting for the human to approve this exact handoff.\"}",
+                "type": "text"
+              }
+            ],
+            "isError": true
+          },
+          "status": "completed",
+          "version": 1
+        },
+        "status": 200
+      }
+    },
+    {
+      "name": "reject actor override",
+      "request": {
+        "agentId": "durable_sleepy",
+        "brief": "Goal, remaining work and verification.",
+        "commandId": "cmd_250",
+        "epoch": "00000000-0000-4000-8000-000000000001",
+        "from": "another-actor",
+        "mode": "worktree",
+        "task": "Continue the task",
+        "to": "receiver",
+        "type": "handoff.offer",
+        "version": 1
+      },
+      "response": {
+        "body": {
+          "epoch": "00000000-0000-4000-8000-000000000001",
+          "error": {
+            "code": "invalid_command",
+            "message": "invalid_command"
+          },
+          "status": "rejected",
+          "version": 1
+        },
+        "status": 400
+      }
+    }
+  ],
+  "type": "handoff.offer"
+}

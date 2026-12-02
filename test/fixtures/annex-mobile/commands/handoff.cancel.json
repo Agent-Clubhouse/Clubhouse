@@ -1,0 +1,33 @@
+{
+  "cases": [
+    {
+      "name": "synthetic service leaf: cancellation queued, not receiver-confirmed",
+      "request": {
+        "agentId": "durable_sleepy",
+        "commandId": "cmd_254",
+        "epoch": "00000000-0000-4000-8000-000000000001",
+        "id": "00000000-0000-4000-8000-000000000016",
+        "type": "handoff.cancel",
+        "version": 1
+      },
+      "response": {
+        "body": {
+          "commandId": "cmd_254",
+          "epoch": "00000000-0000-4000-8000-000000000001",
+          "result": {
+            "content": [
+              {
+                "text": "{\"id\":\"00000000-0000-4000-8000-000000000016\",\"state\":\"offered\",\"cancellation_pending\":true}",
+                "type": "text"
+              }
+            ]
+          },
+          "status": "completed",
+          "version": 1
+        },
+        "status": 200
+      }
+    }
+  ],
+  "type": "handoff.cancel"
+}

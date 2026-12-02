@@ -129,7 +129,10 @@
         "dispatcher.forgetEverything",
         "app.update.check",
         "app.update.request",
-        "app.update.cancel"
+        "app.update.cancel",
+        "handoff.offer",
+        "handoff.respond",
+        "handoff.cancel"
       ],
       "contextWindow": {
         "version": 1

@@ -800,6 +800,16 @@ vi.mock('./helper-dispose-decisions', async (importOriginal) => {
   };
 });
 
+// Synthetic handoff leaf: wire DTOs only. Saved grants and native commit/Git fences have dedicated real-boundary tests.
+vi.mock('./mobile-handoffs', () => ({ runMobileHandoff: vi.fn(async (command: import('../../shared/mobile-control').MobileHandoffCommand, current: () => void) => {
+  current();
+  const id = '17551191-93a4-4c8b-82d2-22629701d891';
+  const value = command.type === 'handoff.cancel' ? { id, state: 'offered', cancellation_pending: true }
+    : command.type === 'handoff.respond' ? { id, state: command.accept ? 'accepted' : 'declined' }
+      : command.to === 'needs_human' ? { code: 'ask_first', status: 'needs_approval', message: 'Waiting for the human to approve this exact handoff.' } : { id, state: 'offered' };
+  return { content: [{ type: 'text', text: JSON.stringify(value) }], ...('code' in value && { isError: true }) };
+}) }));
+
 import forge from 'node-forge';
 import * as annexServer from './annex-server';
 import { mobileExecutionPolicies } from './mobile-execution-policy';
@@ -1529,7 +1539,7 @@ describe('Annex mobile contract fixtures', { timeout: TEST_TIMEOUT_MS }, () => {
     };
     const onTheWire = () => {
       const bytes = JSON.stringify(refusal());
-      return { statusLine: 'HTTP/1.1 413 Payload Too Large', headers: { 'Access-Control-Allow-Headers': 'Authorization, Content-Type', 'Access-Control-Allow-Methods': 'GET, POST, OPTIONS', 'x-clubhouse-server': serializeAnnexClientHeader(clientInfoContract.json.capabilities.client), 'Content-Type': 'application/json', 'Content-Length': String(Buffer.byteLength(bytes)), Connection: 'close' }, bytes };
+      return { statusLine: 'HTTP/1.1 413 Payload Too Large', headers: { 'Access-Control-Allow-Headers': 'Authorization, Content-Type', 'Access-Control-Allow-Methods': 'GET, POST, OPTIONS', 'x-clubhouse-server': serializeAnnexClientHeader(clientInfoContract.json.capabilities.client), 'Cache-Control': 'no-store', 'Content-Type': 'application/json', 'Content-Length': String(Buffer.byteLength(bytes)), Connection: 'close' }, bytes };
     };
 
     it('takes exactly 1 MiB and refuses one byte more', async () => {
@@ -4441,6 +4451,21 @@ describe('Annex mobile contract fixtures', { timeout: TEST_TIMEOUT_MS }, () => {
     fixtures.set('delete-with-patch-dark.json', { note: 'Typed DTO only. Production executor is disabled and negotiation omits delete-save-patch. No accepted deletion receipt is fabricated. Activation is a separate reviewed change.',
       dedicated: { path: '/api/v1/delete-with-patch/commands?receiptVersion=1', request, response: dedicated },
       review: { path: '/api/v1/delete-with-patch/reviews', response: review }, generic });
+  });
+
+  it('records handoff offer/respond/cancel DTOs without claiming native transfer or phone runtime acceptance', async () => {
+    const actor = { agentId: 'durable_sleepy' }, id = '17551191-93a4-4c8b-82d2-22629701d891';
+    const offer = { type: 'handoff.offer', ...actor, to: 'receiver', task: 'Continue the task', brief: 'Goal, remaining work and verification.', mode: 'worktree' };
+    expect((await command('synthetic service leaf: offered', offer)).body.status).toBe('completed');
+    const asked = await command('synthetic service leaf: Ask remains pending', { ...offer, to: 'needs_human' });
+    expect(asked.body).toMatchObject({ status: 'completed', result: { isError: true } });
+    expect(JSON.parse(asked.body.result.content[0].text).code).toBe('ask_first');
+    await command('reject actor override', { ...offer, from: 'another-actor' });
+    await command('synthetic service leaf: accept', { type: 'handoff.respond', ...actor, id, accept: true });
+    await command('synthetic service leaf: decline', { type: 'handoff.respond', ...actor, id, accept: false, reason: 'Keep the task here.' });
+    await command('reject target on decline', { type: 'handoff.respond', ...actor, id, accept: false, target_agent: 'new_helper' });
+    const cancelled = await command('synthetic service leaf: cancellation queued, not receiver-confirmed', { type: 'handoff.cancel', ...actor, id });
+    expect(JSON.parse(cancelled.body.result.content[0].text).cancellation_pending).toBe(true);
   });
 
   it('every command type has a truthful request and receipt', () => {

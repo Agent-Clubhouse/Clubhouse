@@ -1,0 +1,89 @@
+{
+  "cases": [
+    {
+      "name": "synthetic service leaf: accept",
+      "request": {
+        "accept": true,
+        "agentId": "durable_sleepy",
+        "commandId": "cmd_251",
+        "epoch": "00000000-0000-4000-8000-000000000001",
+        "id": "00000000-0000-4000-8000-000000000016",
+        "type": "handoff.respond",
+        "version": 1
+      },
+      "response": {
+        "body": {
+          "commandId": "cmd_251",
+          "epoch": "00000000-0000-4000-8000-000000000001",
+          "result": {
+            "content": [
+              {
+                "text": "{\"id\":\"00000000-0000-4000-8000-000000000016\",\"state\":\"accepted\"}",
+                "type": "text"
+              }
+            ]
+          },
+          "status": "completed",
+          "version": 1
+        },
+        "status": 200
+      }
+    },
+    {
+      "name": "synthetic service leaf: decline",
+      "request": {
+        "accept": false,
+        "agentId": "durable_sleepy",
+        "commandId": "cmd_252",
+        "epoch": "00000000-0000-4000-8000-000000000001",
+        "id": "00000000-0000-4000-8000-000000000016",
+        "reason": "Keep the task here.",
+        "type": "handoff.respond",
+        "version": 1
+      },
+      "response": {
+        "body": {
+          "commandId": "cmd_252",
+          "epoch": "00000000-0000-4000-8000-000000000001",
+          "result": {
+            "content": [
+              {
+                "text": "{\"id\":\"00000000-0000-4000-8000-000000000016\",\"state\":\"declined\"}",
+                "type": "text"
+              }
+            ]
+          },
+          "status": "completed",
+          "version": 1
+        },
+        "status": 200
+      }
+    },
+    {
+      "name": "reject target on decline",
+      "request": {
+        "accept": false,
+        "agentId": "durable_sleepy",
+        "commandId": "cmd_253",
+        "epoch": "00000000-0000-4000-8000-000000000001",
+        "id": "00000000-0000-4000-8000-000000000016",
+        "target_agent": "new_helper",
+        "type": "handoff.respond",
+        "version": 1
+      },
+      "response": {
+        "body": {
+          "epoch": "00000000-0000-4000-8000-000000000001",
+          "error": {
+            "code": "invalid_command",
+            "message": "invalid_command"
+          },
+          "status": "rejected",
+          "version": 1
+        },
+        "status": 400
+      }
+    }
+  ],
+  "type": "handoff.respond"
+}
