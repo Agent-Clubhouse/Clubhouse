@@ -400,21 +400,9 @@ export function registerAgentHandlers(): void {
           return result ?? { ok: false, message: 'cancelled' };
         } catch (error) { return { ok: false, message: `${legacyPlainPatchRefusal(error).message} ${dispatched ? 'Deletion did not finish; its effects must be reconciled.' : 'Nothing was stopped or deleted.'}` }; }
       }
-      let savePath: string | undefined;
-      if (mode === 'save-patch') {
-        // Asked before anything changes, so a cancel leaves the helpers too.
-        const win = BrowserWindow.getFocusedWindow();
-        if (!win) return { ok: false, message: 'cancelled' };
-        const picked = await dialog.showSaveDialog(win, {
-          title: 'Save patch file',
-          defaultPath: `agent-${agentId}.patch`,
-          filters: [{ name: 'Patch files', extensions: ['patch'] }],
-        });
-        if (picked.canceled || !picked.filePath) return { ok: false, message: 'cancelled' };
-        savePath = picked.filePath;
-      }
+      if (mode === 'save-patch') return { ok: false, message: 'Refresh the original export preview before saving. Nothing was stopped or deleted.' };
       // The service records the clubhouse.agent.delete flow, as for a delete over MCP.
-      const result = await deleteAgent(projectPath, agentId, { mode, savePath, helpers: helperChoice as HelperDeleteChoice | undefined });
+      const result = await deleteAgent(projectPath, agentId, { mode, savePath: undefined, helpers: helperChoice as HelperDeleteChoice | undefined });
       // Disposed helpers leave every window even when the agent itself stayed.
       if (result.ok || (result.helpers?.helperIds?.length ?? 0) > 0) broadcastSnapshotRefresh();
       return result;
