@@ -1,5 +1,5 @@
 import { expect, it } from 'vitest';
-import { AGENT_PROVIDER_MCP_LIMITS, MISSING_PROVIDER_MCP_JSON, isAgentProviderMcpText, providerMcpMessageFits, isAgentProviderMcpView, isAgentProviderMcpChange, isAgentProviderMcpAdmission, isAgentProviderMcpReceipt } from './remote-agent-provider-mcp';
+import { AGENT_PROVIDER_MCP_LIMITS, MISSING_PROVIDER_MCP_JSON, isAgentProviderMcpText, providerMcpMessageFits, isAgentProviderMcpView, isAgentProviderMcpChange, isAgentProviderMcpChangeShape, isAgentProviderMcpAdmission, isAgentProviderMcpReceipt } from './remote-agent-provider-mcp';
 const target = { projectId: 'registered', agentId: 'selected' }, revision = 'a'.repeat(64), operation = '11111111-1111-4111-8111-111111111111';
 const source = { provider: 'copilot-cli', relative: '.github/mcp.json', scope: 'agent-worktree' as const, missing: true };
 it('allows complete text above 32 KiB while enforcing actual JSON encoding and UTF8, without truncation', () => {
@@ -33,4 +33,10 @@ it('preserves cleanup flags on a determinate refusal without claiming a primary 
   const receipt = { operation, subject: target, state: 'settled', applied: false, error: 'agent_provider_mcp_changed', result: { saved: false, directoriesCreated: false, fileWritten: false, cleanupFailed: true } };
   expect(isAgentProviderMcpReceipt(receipt, target, operation)).toBe(true);
   expect(isAgentProviderMcpReceipt({ ...receipt, result: { ...receipt.result, content: 'PRIVATE_VALUE' } }, target, operation)).toBe(false);
+});
+
+it('distinguishes oversized text from malformed change shape without accepting unknown host fields', () => {
+  const large = { target, revision, content: 'PRIVATE_VALUE' + 'x'.repeat(AGENT_PROVIDER_MCP_LIMITS.encodedBytes) };
+  expect(isAgentProviderMcpChangeShape(large)).toBe(true); expect(isAgentProviderMcpChange(large)).toBe(false);
+  for (const value of [null, [], { ...large, content: 1 }, { ...large, revision: 'PRIVATE_INVALID_REVISION' }, { ...large, target: { projectId: 'p', agentId: '../host' } }, { ...large, path: '/PRIVATE_CONFIG' }]) expect(isAgentProviderMcpChangeShape(value)).toBe(false);
 });

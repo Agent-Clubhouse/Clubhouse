@@ -33,7 +33,7 @@ import { isHostOperationCommit, isRevision } from '../../shared/remote-host-oper
 import { parsePairingRecoveryRequest } from '../../shared/annex-pairing-recovery';
 import { randomBytes } from 'crypto';
 import { isAgentInstructionsTarget, isAgentInstructionsChange } from '../../shared/remote-agent-instructions';
-import { isAgentProviderMcpTarget, isAgentProviderMcpChange } from '../../shared/remote-agent-provider-mcp';
+import { isAgentProviderMcpTarget, isAgentProviderMcpChange, isAgentProviderMcpChangeShape, providerMcpMessageFits } from '../../shared/remote-agent-provider-mcp';
 import { isAgentProviderSkillsAgent, isAgentProviderSkillsTarget, isAgentProviderSkillsChange } from '../../shared/remote-agent-provider-skills';
 
 /**
@@ -893,7 +893,9 @@ export function registerAnnexClientHandlers(): void {
     if (action === 'read' && isAgentProviderMcpTarget(raw)) result = await annexClient.requestAgentProviderMcp(host, raw, document);
     else if (action === 'review') {
       const input = record(raw, ['target', 'revision', 'content', 'readProof']), { readProof, ...change } = input;
-      if (!isAgentProviderMcpChange(change) || typeof readProof !== 'string' || !/^[a-f0-9]{64}$/.test(readProof)) throw new Error('agent_provider_mcp_invalid');
+      if (!isAgentProviderMcpChangeShape(change) || typeof readProof !== 'string' || !/^[a-f0-9]{64}$/.test(readProof)) throw new Error('agent_provider_mcp_invalid');
+      if (!providerMcpMessageFits({ revision: change.revision, content: change.content })) throw new Error('agent_provider_mcp_too_large');
+      if (!isAgentProviderMcpChange(change)) throw new Error('agent_provider_mcp_invalid');
       result = await annexClient.reviewAgentProviderMcp(host, { ...change, readProof }, document);
     } else {
       const input = record(raw, ['target', 'operation', 'admission']);

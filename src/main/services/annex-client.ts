@@ -121,7 +121,7 @@ import type { GroupProjectScope } from '../../shared/group-project-types';
 import { AGENT_INSTRUCTIONS_ERROR_PREFIX, AGENT_INSTRUCTIONS_LIMITS, isAgentInstructionsView, isAgentInstructionsChange, isAgentInstructionsTarget,
   isAgentInstructionsAdmission, isAgentInstructionsReceipt, sameAgentInstructionsTarget,
   type AgentInstructionsTarget, type LocalAgentInstructionsChange, type LocalAgentInstructionsView } from '../../shared/remote-agent-instructions';
-import { AGENT_PROVIDER_MCP_ERROR_PREFIX, AGENT_PROVIDER_MCP_LIMITS, isAgentProviderMcpView, isAgentProviderMcpChange, isAgentProviderMcpTarget, isAgentProviderMcpAdmission, isAgentProviderMcpReceipt, sameAgentProviderMcpTarget, type AgentProviderMcpTarget, type LocalAgentProviderMcpChange, type LocalAgentProviderMcpView } from '../../shared/remote-agent-provider-mcp';
+import { AGENT_PROVIDER_MCP_ERROR_PREFIX, AGENT_PROVIDER_MCP_LIMITS, isAgentProviderMcpView, isAgentProviderMcpChange, isAgentProviderMcpChangeShape, providerMcpMessageFits, isAgentProviderMcpTarget, isAgentProviderMcpAdmission, isAgentProviderMcpReceipt, sameAgentProviderMcpTarget, type AgentProviderMcpTarget, type LocalAgentProviderMcpChange, type LocalAgentProviderMcpView } from '../../shared/remote-agent-provider-mcp';
 import { AGENT_PROVIDER_SKILLS_ERROR_PREFIX, AGENT_PROVIDER_SKILLS_LIMITS, isAgentProviderSkillsAgent, isAgentProviderSkillsInventory,
   isAgentProviderSkillsView, isAgentProviderSkillsChange, isAgentProviderSkillsTarget, isAgentProviderSkillsAdmission, isAgentProviderSkillsReceipt, sameAgentProviderSkillsTarget,
   type AgentProviderSkillsAgent, type AgentProviderSkillsTarget, type LocalAgentProviderSkillsChange, type LocalAgentProviderSkillsView } from '../../shared/remote-agent-provider-skills';
@@ -4841,9 +4841,12 @@ export async function requestAgentProviderMcp(host: string, target: AgentProvide
   return { ...result, readProof: instructionReadProof(lease, document, target, result.revision) };
 }
 export async function reviewAgentProviderMcp(host: string, change: LocalAgentProviderMcpChange, document: InstructionDocumentScope) {
+  if (!change || typeof change !== 'object' || Array.isArray(change)) throw new Error('agent_provider_mcp_invalid');
   const { readProof, ...raw } = change;
-  if (!isAgentProviderMcpChange(raw) || typeof readProof !== 'string') throw new Error('agent_provider_mcp_invalid');
+  if (!isAgentProviderMcpChangeShape(raw) || typeof readProof !== 'string') throw new Error('agent_provider_mcp_invalid');
   const { target, ...body } = raw;
+  if (!providerMcpMessageFits(body)) throw new Error('agent_provider_mcp_too_large');
+  if (!isAgentProviderMcpChange(raw)) throw new Error('agent_provider_mcp_invalid');
   const result = await reviewHostOperation(host, AGENT_PROVIDER_MCP_ERROR_PREFIX, `projects/${encodeURIComponent(target.projectId)}/agents/${encodeURIComponent(target.agentId)}/mcp-config/reviews`, target, body,
     AGENT_PROVIDER_MCP_LIMITS.encodedBytes, (v): v is { operation: string; admission: string } => isAgentProviderMcpAdmission(v, raw),
     { document, readProof, target, revision: raw.revision });

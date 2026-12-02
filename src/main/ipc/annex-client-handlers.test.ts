@@ -970,6 +970,29 @@ describe('annex-client-handlers', () => {
       sender.emit('destroyed'); vi.mocked(BrowserWindow.fromWebContents).mockImplementation(previous!);
     }
   });
+  it('provider MCP IPC distinguishes complete wire-envelope oversize from malformed requests without dispatch or private error text', async () => {
+    const previous = vi.mocked(BrowserWindow.fromWebContents).getMockImplementation();
+    const sender = Object.assign(new EventEmitter(), { mainFrame: {}, isDestroyed: () => false });
+    vi.mocked(BrowserWindow.fromWebContents).mockReturnValue({ isDestroyed: () => false } as never);
+    const handler = handlers.get(IPC.ANNEX_CLIENT.AGENT_PROVIDER_MCP)!, event = { sender, senderFrame: sender.mainFrame };
+    const base = { target: { projectId: 'p', agentId: 'a' }, revision: 'a'.repeat(64), readProof: 'b'.repeat(64) };
+    const literal = JSON.stringify({ mcpServers: { fixture: { command: 'PRIVATE_MCP_PROPOSAL' } } });
+    const free = 256 * 1024 - Buffer.byteLength(JSON.stringify({ revision: base.revision, content: literal }));
+    const exact = JSON.stringify({ mcpServers: { fixture: { command: 'PRIVATE_MCP_PROPOSAL' + 'x'.repeat(free) } } });
+    try {
+      for (const content of [exact + ' ', 'PRIVATE_MCP_PROPOSAL' + 'x'.repeat(256 * 1024), JSON.stringify({ mcpServers: { fixture: { command: 'PRIVATE_MCP_PROPOSAL' + '"'.repeat(90 * 1024) } } })]) {
+        const error = await handler(event, 'host', 'review', { ...base, content }).catch(value => value);
+        expect(error).toMatchObject({ message: 'agent_provider_mcp_too_large' }); expect(String(error)).not.toContain('PRIVATE_MCP_PROPOSAL');
+      }
+      expect(annexClient.reviewAgentProviderMcp).not.toHaveBeenCalled();
+      for (const raw of [{ ...base, content: exact + ' ', revision: 'PRIVATE_INVALID_REVISION' }, { ...base, content: 1 }, { ...base, content: '\ud800' }, { ...base, content: exact + ' ', readProof: 'PRIVATE_BAD_PROOF' }, { ...base, content: exact + ' ', target: { projectId: 'p', agentId: '../PRIVATE_TARGET' } }]) {
+        const error = await handler(event, 'host', 'review', raw).catch(value => value); expect(error).toMatchObject({ message: 'agent_provider_mcp_invalid' }); expect(String(error)).not.toContain('PRIVATE_');
+      }
+      expect(annexClient.reviewAgentProviderMcp).not.toHaveBeenCalled();
+      await handler(event, 'host', 'review', { ...base, content: exact }); expect(annexClient.reviewAgentProviderMcp).toHaveBeenCalledOnce();
+      expect(vi.mocked(annexClient.reviewAgentProviderMcp).mock.calls[0][1].content).toBe(exact);
+    } finally { sender.emit('destroyed'); vi.mocked(BrowserWindow.fromWebContents).mockImplementation(previous!); }
+  });
   it('provider MCP IPC captures a main-owned document witness across all four operations without accepting a caller nonce', async () => {
     const previous = vi.mocked(BrowserWindow.fromWebContents).getMockImplementation();
     const window = { isDestroyed: () => false }, sender = Object.assign(new EventEmitter(), { mainFrame: {}, isDestroyed: () => false });
@@ -987,7 +1010,7 @@ describe('annex-client-handlers', () => {
       expect(annexClient.requestAgentProviderMcpOutcome).toHaveBeenCalledExactlyOnceWith('host', target, admission.operation, scope);
       await expect(handler({ ...event, senderFrame: {} }, 'host', 'read', target)).rejects.toThrow('agent_instructions_human_window_required');
       await expect(handler(event, 'host', 'review', { ...change, nonce: scope.nonce })).rejects.toThrow();
-      await expect(handler(event, 'host', 'review', { ...change, content: 'x'.repeat(256 * 1024 + 1) })).rejects.toThrow();
+      await expect(handler(event, 'host', 'review', { ...change, content: 'x'.repeat(256 * 1024 + 1) })).rejects.toThrow('agent_provider_mcp_too_large');
       expect(annexClient.reviewAgentProviderMcp).toHaveBeenCalledTimes(1);
       const otherSender = Object.assign(new EventEmitter(), { mainFrame: {}, isDestroyed: () => false });
       await handler({ sender: otherSender, senderFrame: otherSender.mainFrame }, 'host', 'read', target);

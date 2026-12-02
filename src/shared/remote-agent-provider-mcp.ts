@@ -45,8 +45,12 @@ export function isAgentProviderMcpView(v: unknown, target: AgentProviderMcpTarge
     && isAgentProviderMcpText(v.content) && source(v) && typeof v.editable === 'boolean' && providerMcpMessageFits(v)
     && (v.reason === undefined || v.reason === 'agent_running' && v.editable === false);
 }
+/** Shape only, so controller boundaries can distinguish a size refusal from malformed input. */
+export function isAgentProviderMcpChangeShape(v: unknown): v is AgentProviderMcpChange {
+  return object(v) && keys(v, ['target', 'revision', 'content']) && isAgentProviderMcpTarget(v.target) && isRevision(v.revision) && typeof v.content === 'string';
+}
 export function isAgentProviderMcpChange(v: unknown): v is AgentProviderMcpChange {
-  return object(v) && keys(v, ['target', 'revision', 'content']) && isAgentProviderMcpTarget(v.target) && isRevision(v.revision) && isAgentProviderMcpText(v.content);
+  return isAgentProviderMcpChangeShape(v) && isAgentProviderMcpText(v.content);
 }
 export function isAgentProviderMcpAdmission(v: unknown, change: AgentProviderMcpChange): v is AgentProviderMcpAdmission {
   return isHostOperationAdmission(v, (s): s is AgentProviderMcpSummary => object(s) && keys(s, ['provider', 'relative', 'scope', 'missing', 'warning', 'content'])

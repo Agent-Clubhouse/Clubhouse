@@ -6182,6 +6182,38 @@ describe('annex-client', () => {
       const read = async (scope: annexClient.InstructionDocumentScope) => {
         answers.push({ status: 200, body: view }); return annexClient.requestAgentProviderMcp(FP, target, scope);
       };
+      const maximumBody = () => {
+        const base = JSON.stringify({ mcpServers: { fixture: { command: 'PRIVATE_MCP_PROPOSAL' } } });
+        const free = 256 * 1024 - Buffer.byteLength(JSON.stringify({ revision: view.revision, content: base }));
+        return JSON.stringify({ mcpServers: { fixture: { command: 'PRIVATE_MCP_PROPOSAL' + 'x'.repeat(free) } } });
+      };
+      it.each(['raw', 'escaped', 'metadata'] as const)('classifies %s encoded oversize before any private review POST and emits only its bounded code', async kind => {
+        const doc = document(), source = await read(doc.scope);
+        const text = kind === 'metadata' ? maximumBody() + ' ' : JSON.stringify({ mcpServers: { fixture: { command: 'PRIVATE_MCP_PROPOSAL' + (kind === 'raw' ? 'x'.repeat(256 * 1024) : '"'.repeat(90 * 1024)) } } });
+        if (kind !== 'raw') expect(Buffer.byteLength(text)).toBeLessThan(256 * 1024);
+        expect(Buffer.byteLength(JSON.stringify({ revision: source.revision, content: text }))).toBeGreaterThan(256 * 1024);
+        const error = await annexClient.reviewAgentProviderMcp(FP, { target, revision: source.revision, readProof: source.readProof, content: text }, doc.scope).catch(value => value);
+        expect(error).toMatchObject({ message: 'agent_provider_mcp_too_large' }); expect(String(error)).not.toContain('PRIVATE_MCP_PROPOSAL');
+        expect(requests.map(request => request.method)).toEqual(['GET']);
+        const { appLog } = await import('./log-service'); expect(JSON.stringify(vi.mocked(appLog).mock.calls)).not.toContain('PRIVATE_MCP_PROPOSAL');
+      });
+      it('keeps exact-size review dispatch and smaller valid changes distinct from local oversize refusal', async () => {
+        const doc = document(), source = await read(doc.scope), text = maximumBody();
+        expect(Buffer.byteLength(JSON.stringify({ revision: source.revision, content: text }))).toBe(256 * 1024);
+        answers.push({ status: 413, body: { error: 'agent_provider_mcp_too_large' } }); // The host also bounds its larger review-response envelope.
+        await expect(annexClient.reviewAgentProviderMcp(FP, { target, revision: source.revision, readProof: source.readProof, content: text }, doc.scope)).rejects.toThrow('agent_provider_mcp_too_large');
+        expect(requests.map(request => request.method)).toEqual(['GET', 'POST']); expect(requests[1].body).toEqual({ revision: source.revision, content: text });
+        const small = ticket(); answers.push({ status: 200, body: small });
+        expect(await annexClient.reviewAgentProviderMcp(FP, { target, revision: source.revision, readProof: source.readProof, content }, doc.scope)).toEqual(small);
+      });
+      it('keeps invalid shapes invalid even alongside oversized text and never echoes private values or sends a POST', async () => {
+        const doc = document(), source = await read(doc.scope), base = { target, revision: source.revision, readProof: source.readProof, content: 'PRIVATE_MCP_PROPOSAL' + 'x'.repeat(256 * 1024) };
+        for (const change of [null, [], { ...base, target: { ...target, agentId: '../PRIVATE_TARGET' } }, { ...base, revision: 'PRIVATE_INVALID_REVISION' }, { ...base, content: 1 }, { ...base, content: '\ud800' }, { ...base, path: '/PRIVATE_CONFIG' }]) {
+          const error = await annexClient.reviewAgentProviderMcp(FP, change as never, doc.scope).catch(value => value);
+          expect(error).toMatchObject({ message: 'agent_provider_mcp_invalid' }); expect(String(error)).not.toContain('PRIVATE_');
+        }
+        expect(requests.map(request => request.method)).toEqual(['GET']);
+      });
       it('uses the same document for read/review/one submit/status and strips all local proof material from the wire', async () => {
         const doc = document(), source = await read(doc.scope), admission = ticket(), outcome = receipt(admission.operation);
         expect(source.readProof).toMatch(/^[a-f0-9]{64}$/); expect(source.readProof).not.toBe(source.revision);
@@ -6202,7 +6234,7 @@ describe('annex-client', () => {
         expect(JSON.stringify(vi.mocked(appLog).mock.calls)).not.toContain(source.readProof);
         expect(JSON.stringify(vi.mocked(appLog).mock.calls)).not.toContain(doc.scope.nonce);
       });
-      it('uses the skills-specific retired-read code before any copied-window review POST', async () => {
+      it('uses the MCP-specific retired-read code before any copied-window review POST', async () => {
         const doc = document(), source = await read(doc.scope), other = document('2'.repeat(32));
         await expect(annexClient.reviewAgentProviderMcp(FP, { target, revision: source.revision, readProof: source.readProof, content }, other.scope))
           .rejects.toThrow('agent_provider_mcp_read_retired');
