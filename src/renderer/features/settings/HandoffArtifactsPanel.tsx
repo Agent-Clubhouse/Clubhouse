@@ -92,6 +92,18 @@ export function HandoffArtifactsPanel({ devices, enabled }: { devices: AnnexDevi
     } catch { if (current(generation)) setMessage('The save outcome is unknown. Check status; do not save again.'); }
     finally { if (current(generation)) setSaving(undefined); }
   };
+  const decline = async (id: string) => {
+    const generation = lifetime.current; setSaving(id); setMessage('');
+    try {
+      const result = await window.clubhouse.project.saveHandoffArtifact({ action: 'decline', id });
+      if (current(generation)) {
+        if (result.ok === false) setMessage(failure(result, 'receive'));
+        else if (result.value.kind === 'declined') setMessage(result.value.cleanupFailed ? 'The file offer was declined; private temporary-file cleanup could not be confirmed.' : 'The file offer was declined.');
+        await refresh();
+      }
+    } catch { if (current(generation)) setMessage('Decline could not be confirmed. Refresh to check its status.'); }
+    finally { if (current(generation)) setSaving(undefined); }
+  };
   const cancel = async (id: string, activeSave: boolean) => {
     const generation = lifetime.current;
     try {
@@ -113,9 +125,9 @@ export function HandoffArtifactsPanel({ devices, enabled }: { devices: AnnexDevi
       </article>}
       {offers.map(({ direction, offer }) => <article key={offer.id} aria-label={`${direction === 'sent' ? 'Sent' : 'Received'} file offer: ${offer.manifest.file.name}`} className="space-y-2 border-t border-surface-0 py-3">
         <p className="text-sm break-all">{direction === 'sent' ? 'Sent' : 'Received'}: {offer.manifest.file.name}</p>
-        <p className="text-xs">{direction === 'sent' ? `To ${devices.find(peer => peer.fingerprint === offer.to.machine)?.alias ?? offer.to.machine}` : `From ${offer.from.name} (${offer.from.machine.slice(0, 11)})`} · {offer.state}</p>
+        <p className="text-xs">{direction === 'sent' ? `To ${devices.find(peer => peer.fingerprint === offer.to.machine)?.alias ?? offer.to.machine}` : `From ${offer.from.name} (${offer.from.machine.slice(0, 11)})`} · {offer.state === 'declined' ? direction === 'sent' ? 'Declined by the receiver' : 'You declined this file offer' : offer.state}</p>
         <Inspection manifest={offer.manifest} incoming={direction === 'received'} />
-        {direction === 'received' && ['offered', 'transferring', 'verified'].includes(offer.state) && <Button disabled={!enabled || !!saving} onClick={() => { void save(offer.id); }}>Choose folder and save</Button>}
+        {direction === 'received' && ['offered', 'transferring', 'verified'].includes(offer.state) && <><Button disabled={!enabled || !!saving} onClick={() => { void save(offer.id); }}>Choose folder and save</Button><Button kind="quiet" disabled={!!saving} onClick={() => { void decline(offer.id); }}>Decline</Button></>}
         {saving === offer.id && <Button kind="quiet" onClick={() => { void cancel(offer.id, true); }}>Cancel transfer</Button>}
         {direction === 'sent' && !['saved', 'cancelled', 'expired', 'failed', 'declined'].includes(offer.state) && <>
           <Button kind="quiet" onClick={() => { void refresh(offer.id); }}>Check receiver status</Button>

@@ -207,6 +207,34 @@ describe('original group write authority', () => {
       const gate = vi.fn(A.gate!.remoteGroupProjectGrantGate); h.groupProjectHost.setRemoteWriteGate(gate); return gate;
     });
 
+    it.each([false, true])('refuses authenticated self-loop batches before policy, membership or effects (authority=%s)', async guarded => {
+      const id = await sharedProject(), gate = await setup(id, 'builder');
+      const host = A.host!.groupProjectHost;
+      const discovery = vi.spyOn(host, 'resolveMembers');
+      const policy = vi.spyOn(A.grants!, 'getAgentGrantChanges');
+      const revision = vi.spyOn(A.grants!, 'getAgentGrantRevision');
+      const before = (await as(A, h => h.groupProjectHost.get(id)))!.seq;
+      const authors: QueuedWrite['author'][] = [
+        { agentId: 'builder', label: 'Builder' },
+        { agentId: `builder@${A.fp.toUpperCase()}`, label: 'Builder' },
+        { agentId: `builder@${B.fp}`, label: 'Forged qualifier' },
+        { label: 'user' }, { label: 'system' },
+      ];
+      const writes = authors.map((author, index) => ({
+        ...item(id, { op: 'update', fields: { name: 'self-loop must not mutate' } }, author), id: `self-loop-${index}`,
+      }));
+      const response = await as(A, h => h.groupProjectHost.applyRemoteWrites(A.fp.toUpperCase(), readWriteRequest(wire({ v: 1, writes })), guarded ? admission().authority : undefined));
+      expect(response).toEqual({ v: 1, results: writes.map(write => ({ id: write.id, status: 'refused', reason: 'A network group write cannot originate from this host. Use the local write path.' })) });
+      expect(gate).not.toHaveBeenCalled(); expect(discovery).not.toHaveBeenCalled();
+      expect(policy).not.toHaveBeenCalled(); expect(revision).not.toHaveBeenCalled();
+      expect(await as(A, async () => A.requests!.listGrantRequests())).toEqual([]);
+      expect(await as(A, h => h.groupProjectHost.get(id))).toMatchObject({ name: 'Launch', seq: before });
+      expect(await as(A, async () => fsp.access(A.paths!.networkAppliedPath()).then(() => true, () => false))).toBe(false);
+      // Own-host operations still use the local path without network admission.
+      await as(A, h => h.groupProjectHost.update(id, { name: 'local update' }));
+      expect((await as(A, h => h.groupProjectHost.get(id)))!.name).toBe('local update');
+    });
+
     it.each(authors)('%s author: normalized authenticated sender, gate and durable policy revision name the same foreign principal', async form => {
       const id = await sharedProject(), who = `builder@${B.fp}`, gate = await setup(id, who);
       const revision = await as(A, async () => A.grants!.getAgentGrantRevision(who));

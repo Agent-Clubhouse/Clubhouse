@@ -9,10 +9,17 @@ import type { GroupProject, GroupProjectCreateOptions, GroupProjectHost, GroupPr
 import { resolveGroupProjectScope } from '../../shared/group-project-scope';
 import { appLog } from './log-service';
 import { persist } from '../telemetry/persist';
-import { replaceFile } from './settings-store';
+import { replaceFile, type SettingsCommitPrecondition } from './settings-store';
 import * as projectStore from './project-store';
 import { groupProjectsDir, registryPath, tombstonesPath } from './group-project-paths';
 import { beforeGroupWriteEffect, withoutGroupWriteScope } from './group-project-write-authority';
+
+/** Main-owned scope transition only; never accepted from IPC or HTTP. */
+export interface ScopeRecordTransition {
+  record: GroupProject;
+  check(): void;
+  changed(): void;
+}
 
 /**
  * Ids with a delete tombstone (#3356, #3364). Read at load so every reader hides
@@ -194,9 +201,9 @@ class GroupProjectRegistry {
     this.loaded = true;
   }
 
-  private async writeSnapshot(data: string): Promise<void> {
+  private async writeSnapshot(data: string, precondition?: SettingsCommitPrecondition): Promise<void> {
     await ensureDir(groupProjectsDir());
-    await persist.timed('group_registry', () => replaceFile(registryPath(), data, undefined));
+    await persist.timed('group_registry', () => replaceFile(registryPath(), data, undefined, precondition));
   }
 
   private scheduleFlush(): void {
@@ -211,21 +218,21 @@ class GroupProjectRegistry {
   }
 
   /** Flush pending changes to disk. */
-  async flush(): Promise<void> {
+  async flush(precondition?: SettingsCommitPrecondition): Promise<void> {
     if (this.flushTimer) {
       clearTimeout(this.flushTimer);
       this.flushTimer = null;
     }
     if (this.pendingFlush) {
       await this.pendingFlush;
-      return this.flush();
+      return this.flush(precondition);
     }
     if (!this.dirty) return;
 
     const revision = this.revision;
     const data = serializeProjects(this.projects, this.inferredScopeIds, this.inferredScopeCandidates);
     const flushPromise = (async () => {
-      await this.writeSnapshot(data);
+      await this.writeSnapshot(data, precondition);
       if (this.revision === revision) this.dirty = false;
     })().finally(() => {
       if (this.pendingFlush === flushPromise) this.pendingFlush = null;
@@ -233,7 +240,7 @@ class GroupProjectRegistry {
 
     this.pendingFlush = flushPromise;
     await flushPromise;
-    if (this.dirty) await this.flush();
+    if (this.dirty) await this.flush(precondition);
   }
 
   private markDirty(): void {
@@ -305,24 +312,32 @@ class GroupProjectRegistry {
   }
 
   /** Record this machine's fingerprint as the host of a record that had none (sharing it with the network). */
-  async pinHost(id: string, machine: string): Promise<GroupProject | null> {
+  async pinHost(id: string, machine: string, transition?: ScopeRecordTransition): Promise<GroupProject | null> {
     await this.ensureLoaded();
     const project = this.projects.get(id);
     if (!project) return null;
     if (project.host?.machine && project.host.machine !== machine) throw new Error('A group project keeps its host.');
+    transition?.check();
+    if (transition && project !== transition.record) throw new Error('The original scope record was replaced.');
+    beforeGroupWriteEffect(id, 'record');
     project.host = { machine };
+    transition?.changed();
     this.markDirty();
     return project;
   }
 
   /** Change a record's scope (#3355). Only the host service calls this. */
-  async setScope(id: string, scope: GroupProjectScope): Promise<GroupProject | null> {
+  async setScope(id: string, scope: GroupProjectScope, transition?: ScopeRecordTransition): Promise<GroupProject | null> {
     await this.ensureLoaded();
     const project = this.projects.get(id);
     if (!project) return null;
+    transition?.check();
+    if (transition && project !== transition.record) throw new Error('The original scope record was replaced.');
+    beforeGroupWriteEffect(id, 'record');
     project.scope = scope;
     this.inferredScopeIds.delete(id);
     this.inferredScopeCandidates.delete(id);
+    transition?.changed();
     this.markDirty();
     return project;
   }

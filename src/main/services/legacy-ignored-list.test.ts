@@ -55,3 +55,18 @@ it.each(['incomplete', 'timeout', 'retired', 'duplicate', 'wrong-kind'] as const
   else if (mode === 'retired') { allowed = false; await expect(list.push(stream(['late']))).rejects.toThrow('original_retired'); }
   else await expect(list.push(stream(mode === 'duplicate' ? ['same', 'same'] : ['folder/']))).rejects.toThrow(LEGACY_IGNORED_LIST_REFUSAL);
 });
+it('renders control, bidi and separator file/folder labels visibly while retaining raw exclusion and digest identity', async () => {
+  const control = '\u007f\u0085\u009f\u061c\u200e\u200f\u2028\u2029\u202a\u202b\u202c\u202d\u202e\u2066\u2067\u2068\u2069';
+  const file = `.env${control}`, folder = `ignored${control}`, escaped = '\\u007f\\u0085\\u009f\\u061c\\u200e\\u200f\\u2028\\u2029\\u202a\\u202b\\u202c\\u202d\\u202e\\u2066\\u2067\\u2068\\u2069';
+  const inspect = vi.fn(async (name: string) => ({ folder: name === folder, size: 12n }));
+  const list = new LegacyIgnoredList({ inspect, current: () => {} }); await list.push(stream([file, `${folder}/`])); const result = list.finish();
+  expect(result.summary.namedFiles).toEqual([`.env${escaped}`]); expect(result.summary.folderNames).toEqual([`ignored${escaped}/`]);
+  expect(inspect.mock.calls).toEqual([[file], [folder]]); expect(result.excludes(file)).toBe(true); expect(result.excludes(`${folder}/nested/.env`)).toBe(true);
+  expect(result.excludes(`.env${escaped}`)).toBe(false); expect(result.excludes(`ignored${escaped}/nested/.env`)).toBe(false);
+  const repeated = new LegacyIgnoredList({ inspect, current: () => {} }); await repeated.push(stream([file, `${folder}/`])); expect(repeated.finish().digest).toBe(result.digest);
+});
+it('keeps ordinary Unicode and existing JSON escaping readable without allowing separators to hide qualifying nested names', async () => {
+  const names = ['normal-é-日本-😀', 'quote"back\\slash\nname', 'nested/config.\u2028local'];
+  const list = new LegacyIgnoredList({ inspect: async () => ({ folder: false, size: 12n }), current: () => {} }); await list.push(stream(names));
+  expect(list.finish().summary.namedFiles).toEqual(['normal-é-日本-😀', 'quote\\"back\\\\slash\\nname', 'nested/config.\\u2028local']);
+});

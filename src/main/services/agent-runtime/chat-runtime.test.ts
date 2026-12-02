@@ -1700,6 +1700,81 @@ describe('ChatAgentRuntime', () => {
     expect(driver.last.compactions).toBe(0); await runtime.stop();
   });
 
+  it.each(['before', 'close', 'emit', 'starting', 'submission'] as const)('guarded clear retires at %s without replacement submission', async boundary => {
+    const driver = new FakeChatDriver(); let live = true;
+    const startSession = vi.fn(async (_resumeId?: string, signal?: AbortSignal, check?: () => void) => {
+      if (boundary === 'submission' && check) live = false;
+      check?.();
+      return driver.start({ agentId: 'agent-1', provider: 'claude-code', cwd: '/repo', binaryPath: '/bin/claude', level: 'ask', signal });
+    });
+    const { runtime } = makeRuntime(driver, { startSession }); await runtime.start();
+    const old = driver.last, id = runtime.getSessionId();
+    const close = vi.spyOn(old, 'close');
+    if (boundary === 'before') live = false;
+    if (boundary === 'close') close.mockImplementationOnce(async () => { live = false; });
+    if (boundary === 'emit' || boundary === 'starting') vi.mocked(appendChatEvent).mockImplementation(async event => {
+      transcript.push(event);
+      if (boundary === 'emit' && event.type === 'notice' && event.data.code === 'context_cleared'
+        || boundary === 'starting' && event.type === 'session_state' && event.data.state === 'starting') live = false;
+    });
+    try {
+      await expect(runtime.clearContext(() => { if (!live) throw new Error('retired'); })).rejects.toThrow('retired');
+      expect(driver.sessions).toHaveLength(1);
+      expect(startSession).toHaveBeenCalledTimes(boundary === 'submission' ? 2 : 1);
+      if (boundary === 'before') { expect(close).not.toHaveBeenCalled(); expect(runtime.getSessionId()).toBe(id); }
+      if (boundary === 'close') expect(runtime.getSessionId()).toBe(id);
+    } finally { vi.mocked(appendChatEvent).mockImplementation(async event => { transcript.push(event); }); await runtime.stop(); }
+  });
+
+  it('guarded clear rechecks authority after the old emit chain before conversation marking', async () => {
+    const driver = new FakeChatDriver(), { runtime } = makeRuntime(driver); await runtime.start();
+    let entered!: () => void, release!: () => void;
+    const waiting = new Promise<void>(resolve => { entered = resolve; });
+    const held = new Promise<void>(resolve => { release = resolve; });
+    vi.mocked(appendChatEvent).mockImplementationOnce(async event => { transcript.push(event); entered(); await held; });
+    const notice = runtime.addNotice({ level: 'info', code: 'held', message: 'held' }); await waiting;
+    const mark = vi.spyOn(agentRegistry, 'markConversationStart'); let live = true;
+    const clearing = runtime.clearContext(() => { if (!live) throw new Error('retired'); });
+    await flush(); live = false; release(); await notice;
+    try {
+      await expect(clearing).rejects.toThrow('retired'); expect(mark).not.toHaveBeenCalled(); expect(driver.sessions).toHaveLength(1);
+    } finally { mark.mockRestore(); await runtime.stop(); }
+  });
+
+  it('guarded clear closes a late replacement after submission authority retires', async () => {
+    const driver = new FakeChatDriver(); let live = true;
+    const startSession = vi.fn(async (_resumeId?: string, _signal?: AbortSignal, check?: () => void) => {
+      check?.();
+      const session = await driver.start({ agentId: 'agent-1', provider: 'claude-code', cwd: '/repo', binaryPath: '/bin/claude', level: 'ask' });
+      if (check) live = false;
+      return session;
+    });
+    const { runtime } = makeRuntime(driver, { startSession }); await runtime.start();
+    await expect(runtime.clearContext(() => { if (!live) throw new Error('retired'); })).rejects.toThrow('retired');
+    expect(driver.sessions).toHaveLength(2); expect(driver.last.closed).toBe(true); expect(runtime.isRunning()).toBe(false);
+    await runtime.stop();
+  });
+
+  it('guarded clear owns its session-id change, passes the original cancellation signal and preserves zero-argument clear', async () => {
+    const driver = new FakeChatDriver();
+    const startSession = vi.fn(async (_resumeId?: string, signal?: AbortSignal, check?: () => void) => {
+      check?.(); expect(signal).toBeInstanceOf(AbortSignal);
+      return driver.start({ agentId: 'agent-1', provider: 'claude-code', cwd: '/repo', binaryPath: '/bin/claude', level: 'ask', signal });
+    });
+    const { runtime } = makeRuntime(driver, { startSession }); await runtime.start();
+    const id = runtime.getSessionId(); await runtime.clearContext(() => {});
+    expect(runtime.getSessionId()).not.toBe(id); expect(driver.sessions).toHaveLength(2);
+    expect(startSession.mock.calls[1][2]).toBeTypeOf('function');
+    await runtime.clearContext(); expect(driver.sessions).toHaveLength(3); await runtime.stop();
+  });
+
+  it('guarded clear preserves the work gate before closing the old session', async () => {
+    const driver = new FakeChatDriver(), { runtime } = makeRuntime(driver); await runtime.start();
+    const close = vi.spyOn(driver.last, 'close'); closeAgentWork();
+    try { await expect(runtime.clearContext(() => {})).rejects.toThrow('restarting'); expect(close).not.toHaveBeenCalled(); }
+    finally { reopenLaunches(); await runtime.stop(); }
+  });
+
   it('clearContext starts a new conversation with a fresh sequence', async () => {
     const driver = new FakeChatDriver();
     const { runtime } = makeRuntime(driver);

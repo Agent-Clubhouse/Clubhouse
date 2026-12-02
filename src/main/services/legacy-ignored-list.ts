@@ -7,8 +7,12 @@ export class LegacyIgnoredListError extends Error {
   constructor() { super(LEGACY_IGNORED_LIST_REFUSAL); }
 }
 const fail = (): never => { throw new LegacyIgnoredListError(); };
-const visible = (name: string) => JSON.stringify(name).slice(1, -1);
-const notable = (name: string) => !name.includes('/') || /^(?:\.env.*|.*\.(?:pem|key|p12|sqlite)|id_.*|.*\.local\..*|(?:config|secrets)\..*|credentials.*)$/i.test(name.slice(name.lastIndexOf('/') + 1));
+// Keep ordinary Unicode readable, but never let formatting controls visually
+// reorder or split a path in the same-confirmation disclosure. Raw identities
+// remain in the classifier/digest; these escapes are display text only.
+const visible = (name: string) => JSON.stringify(name).slice(1, -1)
+  .replace(/[\u007f-\u009f\u061c\u200e\u200f\u2028-\u202e\u2066-\u2069]/g, char => `\\u${char.charCodeAt(0).toString(16).padStart(4, '0')}`);
+const notable = (name: string) => !name.includes('/') || /^(?:\.env.*|.*\.(?:pem|key|p12|sqlite)|id_.*|.*\.local\..*|(?:config|secrets)\..*|credentials.*)$/is.test(name.slice(name.lastIndexOf('/') + 1));
 interface Ports {
   /** lstat metadata only, relative to the original host-resolved pinned root. Never follows a link or reads bytes. */
   inspect(name: string): Promise<{ folder: boolean; size: bigint }>;

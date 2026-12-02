@@ -1130,7 +1130,7 @@ export async function callTool(
   // A group project's lead and admin tools are refused by the grant check below
   // (#3360); a tool switched off on this wire was refused above (#3176).
 
-  const groupLifecycle = binding.targetKind === 'group-project' && ['sleep_agent', 'wake_agent', 'compact_agent'].includes(parsed.suffix);
+  const groupLifecycle = binding.targetKind === 'group-project' && ['sleep_agent', 'wake_agent', 'compact_agent', 'clear_agent'].includes(parsed.suffix);
   if (groupLifecycle && args.group_call_id !== undefined) {
     const refused = groupCallFollowUpRefusal(agentId, args.group_call_id);
     if (refused) return refuse('tool_denied', refused.message);

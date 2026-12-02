@@ -582,6 +582,7 @@ const hostPickFixture = vi.hoisted(() => ({
   providerSkills: { inventory: vi.fn(), read: vi.fn(), operations: { admit: vi.fn(), submit: vi.fn(), status: vi.fn() } },
   board: { read: vi.fn(), operations: { admit: vi.fn(), submit: vi.fn(), status: vi.fn() } },
   scope: { read: vi.fn() },
+  scopeApply: { read: vi.fn(), operations: { admit: vi.fn(), submit: vi.fn(), status: vi.fn() } },
 }));
 vi.mock('./annex-agent-icon-host', () => ({ createAnnexAgentIcons: () => hostPickFixture.icon }));
 vi.mock('./annex-folder-setting-host', () => ({ createAnnexFolderSettings: () => hostPickFixture.folder }));
@@ -591,8 +592,9 @@ vi.mock('./annex-agent-provider-skills-host', () => ({ createAnnexAgentProviderS
 vi.mock('./annex-agent-provider-mcp-host', () => ({ createAnnexAgentProviderMcp: () => hostPickFixture.providerMcp }));
 vi.mock('./annex-group-board-host', () => ({ createAnnexGroupBoard: () => hostPickFixture.board }));
 vi.mock('./annex-group-scope-host', () => ({ createAnnexGroupScope: () => hostPickFixture.scope }));
+vi.mock('./annex-group-scope-apply-host', () => ({ createAnnexGroupScopeApply: () => hostPickFixture.scopeApply }));
 function setupHostPickFixture() {
-  for (const f of [hostPickFixture.icon, hostPickFixture.folder, hostPickFixture.checkpoint, hostPickFixture.instructions, hostPickFixture.providerSkills, hostPickFixture.providerMcp, hostPickFixture.board]) {
+  for (const f of [hostPickFixture.icon, hostPickFixture.folder, hostPickFixture.checkpoint, hostPickFixture.instructions, hostPickFixture.providerSkills, hostPickFixture.providerMcp, hostPickFixture.board, hostPickFixture.scopeApply]) {
     f.read.mockReset(); f.operations.admit.mockReset(); f.operations.submit.mockReset(); f.operations.status.mockReset();
     f.read.mockResolvedValue({ version: 1 });
     f.operations.admit.mockImplementation(async (_owner, _raw, current) => { current(); return { operation: 'fixture', admission: 'inert', summary: {} }; });
@@ -623,6 +625,12 @@ function setupHostPickFixture() {
   });
   hostPickFixture.board.operations.admit.mockImplementation(async (_owner, _raw, current) => {
     current(); return { data: { operation: 'fixture', admission: 'inert', summary: { action: 'clear', remove: 3, topics: [{ topic: 'INERT_PRIVATE_TOPIC', remove: 3, remain: 0 }] } }, assertRecoveryCurrent: current };
+  });
+  hostPickFixture.scopeApply.read.mockImplementation(async (target, scope, _owner, _asker, current) => {
+    current(); return { data: { version: 1, target, scope, revision: 'a'.repeat(64), leaving: [{ address: 'a', name: 'PRIVATE_SCOPE_APPLY' }], returning: [] }, assertRecoveryCurrent: current };
+  });
+  hostPickFixture.scopeApply.operations.admit.mockImplementation(async (_owner, raw, current) => {
+    current(); return { data: { operation: 'fixture', admission: 'inert', summary: { scope: raw.scope, leaving: [{ name: 'PRIVATE_SCOPE_REVIEW' }] } }, assertRecoveryCurrent: current };
   });
   hostPickFixture.scope.read.mockReset();
   hostPickFixture.scope.read.mockImplementation(async (target, scope, _owner, _asker, current) => {
@@ -3835,6 +3843,38 @@ describe('annex-server', () => {
     });
   });
 
+  describe('group scope APPLY routes (#3999)', () => {
+    const route = '/api/v1/group-projects/gp_scope/scope-change';
+    beforeEach(setupHostPickFixture);
+    it('registers four literal rows, private view/review and guarded group writes without changing the legacy preview', async () => {
+      const { port } = await startAndPair();
+      const view = await request(port, 'GET', `${route}?level=app&reach=local`);
+      expect(view.status).toBe(200); expect(view.body).toContain('PRIVATE_SCOPE_APPLY');
+      expect(hostPickFixture.scopeApply.read).toHaveBeenCalledWith({ groupProjectId: 'gp_scope' }, { level: 'app', reach: 'local' }, expect.any(String), TEST_CONTROLLER.fingerprint, expect.any(Function));
+      const review = await request(port, 'POST', `${route}/reviews`, { revision: 'a'.repeat(64), scope: { level: 'app', reach: 'local' } });
+      expect(review.status).toBe(200); expect(review.body).toContain('PRIVATE_SCOPE_REVIEW');
+      expect((await request(port, 'POST', '/api/v1/group-scope/operations', { operation: 'fixture', admission: 'inert' })).status).toBe(202);
+      expect((await request(port, 'GET', '/api/v1/group-scope/operations/fixture')).status).toBe(200);
+      for (const [method, url] of [['GET', `${route}?level=app&reach=local`], ['POST', `${route}/reviews`]]) expect(annexServer.resolveAnnexHttpRoute(method, url)?.handler.privateRead).toBe(true);
+      for (const url of [`${route}/reviews`, '/api/v1/group-scope/operations']) expect(annexServer.resolveAnnexHttpRoute('POST', url)?.responseClass).toBe('guarded-group-write');
+      expect(hostPickFixture.scope.read).not.toHaveBeenCalled();
+    });
+    it('refuses malformed queries/bodies and original-pair retirement before publication', async () => {
+      const { port } = await startAndPair();
+      expect((await request(port, 'GET', `${route}?level=app&reach=local&level=app`)).status).toBe(400);
+      expect((await request(port, 'POST', `${route}/reviews`, { revision: 'a', scope: {}, agentId: 'forbidden' })).status).toBe(400);
+      expect(hostPickFixture.scopeApply.read).not.toHaveBeenCalled(); expect(hostPickFixture.scopeApply.operations.admit).not.toHaveBeenCalled();
+      let release!: () => void;
+      hostPickFixture.scopeApply.read.mockImplementationOnce(async (_target, _scope, _owner, _asker, current) => {
+        await new Promise<void>(resolve => { release = resolve; }); current(); return { data: { private: 'MUST_NOT_PUBLISH' }, assertRecoveryCurrent: current };
+      });
+      const pending = request(port, 'GET', `${route}?level=app&reach=local`);
+      await vi.waitFor(() => expect(release).toBeTypeOf('function'));
+      vi.mocked(annexPeers.getPeer).mockReturnValue({ ...TEST_CONTROLLER, pairedAt: 'renewed' }); release();
+      const result = await pending; expect(result.status).toBe(403); expect(result.body).not.toContain('MUST_NOT_PUBLISH');
+    });
+  });
+
   describe('group scope preview route (#3999)', () => {
     const route = '/api/v1/group-projects/gp_scope/scope-preview';
     beforeEach(setupHostPickFixture);
@@ -5868,6 +5908,29 @@ describe('annex-server', () => {
     asUnpaired();
     expect((await request(port, 'POST', '/api/v1/network/group-projects/sync', { v: 1, known: {} })).status).toBe(401);
     expect(vi.mocked(groupProjectNetwork.receiveGroupProjectSync).mock.calls.length).toBe(calls);
+  });
+
+  it('delivers an authenticated same-host desktop to the group write receiver for self-loop refusal (#4111)', async () => {
+    const network = await import('./group-project-network');
+    const member = { ...TEST_CONTROLLER, role: 'member' as const, kind: 'desktop' as const };
+    const identity = { ...annexIdentity.getOrCreateIdentity(), fingerprint: member.fingerprint };
+    vi.mocked(annexIdentity.getIdentity).mockReturnValue(identity);
+    vi.mocked(annexIdentity.getOrCreateIdentity).mockReturnValue(identity);
+    vi.mocked(annexPeers.getPeer).mockReturnValue(member);
+    vi.mocked(annexPeers.listPeers).mockReturnValue([member]);
+    // Keep the real agentCallPeer/isNetworkComputer checks: a saved, pinned
+    // desktop member is admitted even when its fingerprint is our own.
+    expect(agentCalls.isNetworkComputer(identity.fingerprint)).toBe(true);
+    const { port } = await startAndPair();
+    const body = { v: 1, writes: [] };
+    vi.mocked(network.receiveGroupProjectWrites).mockImplementationOnce(async (machine, _body, authority) => {
+      expect(machine).toBe(identity.fingerprint);
+      expect(authority).toBeDefined();
+      authority!.assertRequest();
+      return { v: 1, results: [] };
+    });
+    expect((await request(port, 'POST', '/api/v1/network/group-projects/write', body)).status).toBe(200);
+    expect(network.receiveGroupProjectWrites).toHaveBeenCalledWith(identity.fingerprint, body, expect.any(Object));
   });
 
   describe('original group write request authority', () => {
@@ -14540,6 +14603,31 @@ describe('annex-server', () => {
           expect(link.ws.sent.find(frame => frame.id === id)?.code).toBe('authorization_revoked');
           expect(JSON.stringify(link.ws.sent)).not.toContain('PRIVATE_GROUP_CALL_RESULT');
           expect(JSON.stringify(vi.mocked(appLog).mock.calls)).not.toMatch(/PRIVATE_GROUP_CALL_RESULT|PRIVATE_GROUP_CALL_GRANT/);
+        } finally { release?.(); selected.handler = original; }
+      });
+    });
+
+    describe('scope APPLY guarded duplicate_id inheritance (#4175)', () => {
+      beforeEach(setupHostPickFixture);
+      it.each([
+        ['recovery', 'review'], ['review', 'recovery'], ['recovery', 'submit'], ['submit', 'recovery'],
+      ] as const)('pending %s then %s gives duplicate_id, no second dispatch and no original bytes', async (first, second) => {
+        await startAndPair(); const link = targetLink();
+        const routes = { recovery: '/api/v1/annex/pairing/recovery', review: '/api/v1/group-projects/gp_scope/scope-change/reviews', submit: '/api/v1/group-scope/operations' };
+        const selected = annexServer.resolveAnnexHttpRoute('POST', routes[first])!, original = selected.handler;
+        let release!: () => void;
+        const handler = vi.spyOn(selected, 'handler').mockImplementationOnce(async ctx => {
+          await new Promise<void>(resolve => { release = resolve; });
+          ctx.res.setHeader('Content-Type', 'application/json'); ctx.res.end(JSON.stringify({ private: 'SCOPE_ORIGINAL_ONLY' }));
+        });
+        try {
+          const id = 'scope-cross-class-' + ++nextId;
+          link.send('POST', routes[first], {}, id);
+          await vi.waitFor(() => expect(release).toBeTypeOf('function'));
+          expect(await link.ask('POST', routes[second], {}, id)).toEqual({ error: 'duplicate_id' });
+          expect(handler).toHaveBeenCalledTimes(1); expect(JSON.stringify(link.ws.sent)).not.toContain('SCOPE_ORIGINAL_ONLY');
+          expect(hostPickFixture.scopeApply.operations.admit).not.toHaveBeenCalled(); expect(hostPickFixture.scopeApply.operations.submit).not.toHaveBeenCalled();
+          release(); await vi.waitFor(() => expect(link.ws.sent.filter(m => m.id === id && m.type === 'response')).toHaveLength(1));
         } finally { release?.(); selected.handler = original; }
       });
     });

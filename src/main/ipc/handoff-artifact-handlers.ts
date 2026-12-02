@@ -2,7 +2,7 @@
 import { BrowserWindow, dialog, ipcMain } from 'electron';
 import { IPC } from '../../shared/ipc-channels';
 import { isMachineFingerprint } from '../../shared/agent-address';
-import { isArtifactId, type ArtifactHumanResult, type ArtifactPickValue, type ArtifactSaveValue, type ArtifactOfferView } from '../../shared/handoff-artifacts';
+import { parseArtifactSaveRequest, isArtifactId, type ArtifactHumanResult, type ArtifactPickValue, type ArtifactSaveValue, type ArtifactOfferView } from '../../shared/handoff-artifacts';
 import type { artifactHost } from '../services/handoff-artifact-host';
 import { artifactFailure, HandoffArtifactError } from '../services/handoff-artifact-errors';
 import type { ArtifactHumanDocument } from '../services/handoff-artifact-selections';
@@ -77,8 +77,14 @@ export function registerHandoffArtifactHandlers(): void {
     const value = await host.list(document, refresh as string | undefined); document.current(); return value;
   }));
   ipcMain.handle(IPC.PROJECT.SAVE_HANDOFF_ARTIFACT, (event, raw: unknown) => result<ArtifactSaveValue>(async () => {
-    const { document, window, host } = await human(event), input = record(raw, ['action', 'id']);
-    if (Object.keys(input).length !== 2 || !isArtifactId(input.id)) return invalid();
+    const { document, window, host } = await human(event);
+    let input: ReturnType<typeof parseArtifactSaveRequest>;
+    try { input = parseArtifactSaveRequest(raw); } catch { return invalid(); }
+    if (input.action === 'decline') {
+      const declined = await host.decline(document, input.id);
+      try { document.current(); } catch { throw new HandoffArtifactError('outcome_unknown'); }
+      return { kind: 'declined', ...declined };
+    }
     if (input.action === 'cancel') { host.cancelSave(document, input.id); document.current(); return { kind: 'cancellation-requested' }; }
     if (input.action !== 'save') return invalid();
     const saved = await host.save(document, input.id, {

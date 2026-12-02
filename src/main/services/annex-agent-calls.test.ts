@@ -159,7 +159,7 @@ describe('distinct group-intent delivery', () => {
     expect(store.get().deliveries[0]).toHaveProperty('groupCall');
     const status = getDelivery('here', result.callId); expect(status).toBeDefined(); expect(status).not.toHaveProperty('groupCall');
   });
-  it.each(['sleep_agent', 'compact_agent'])('refuses an old host for %s without sending or adopting an agent-direction fallback', async tool => {
+  it.each(['sleep_agent', 'compact_agent', 'clear_agent'])('refuses an old host for %s without sending or adopting an agent-direction fallback', async tool => {
     await setConnectionLink({ agentId: 'here' }, { agentId: 'there', machineId: OTHER }, true, []);
     const result = await forwardGroupAgentCall('here', `there@${OTHER}`, group, tool, {}, { authorize: () => true });
     expect(JSON.parse(textOf(result))).toMatchObject({ status: 'not_sent', error: 'group_calls_unsupported' });
@@ -238,6 +238,19 @@ describe('distinct group-intent delivery', () => {
     expect(await receiveAgentCall(OTHER, { ...body, group: { ...group, id: 'other' } }, now, { ...authority(), key: 'replacement-pairing' })).toMatchObject({ error: 'group_authority_changed' });
     expect(effects).toBe(1);
   });
+  it('keeps a partially submitted group clear UNKNOWN and never repeats its durable identity', async () => {
+    let effects = 0;
+    const run = vi.fn(async () => { effects++; throw new Error('retired after old session close'); });
+    stop(); stop = startFixture(undefined, { groupReceiver: { capture: () => ({ current: () => {}, run }) } });
+    const body = groupBody({ tool: 'clear_agent', args: {}, callId: 'clear-partial' });
+    const first = await receiveAgentCall(OTHER, body, now, authority());
+    expect(first).toMatchObject({ delivery: { state: 'indeterminate' } });
+    if (!('result' in first)) throw new Error('result expected');
+    expect(JSON.parse(textOf(first.result))).toMatchObject({ status: 'unknown' });
+    expect(await receiveAgentCall(OTHER, body, now, authority())).toMatchObject({ delivery: { state: 'indeterminate' } });
+    expect(run).toHaveBeenCalledOnce(); expect(effects).toBe(1); expect(seen).toEqual([]);
+  });
+
   it('does not reapprove a persisted pending group intent after receiver restart', async () => {
     const store = createAnnexDeliveryStore('group-receiver.json'), run = vi.fn(async () => ({ kind: 'pending' as const, requestIds: ['opaque'], expiresAt: new Date(Date.now() + 60_000).toISOString() }));
     stop(); stop = startFixture(store, { groupReceiver: { capture: () => ({ current: () => {}, run }) } });

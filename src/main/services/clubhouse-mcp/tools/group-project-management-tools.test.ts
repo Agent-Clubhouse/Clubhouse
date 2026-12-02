@@ -350,6 +350,7 @@ it('keeps every Group Project UI IPC capability mapped or explicitly excluded, a
   const excluded: Record<string, string> = {
     DISMISS_UNKNOWN: 'Only a human in the host main window may dismiss an unknown operation.',
     REMOTE_BOARD_RETENTION: 'Only a human in a main window may trim or clear a board on another computer, after confirming its exact preview (#3999).',
+    REMOTE_SCOPE_APPLY: 'Only a human in a main window may apply a reviewed scope change on another computer (#3999). No MCP grant.',
     REMOTE_SCOPE_PREVIEW: 'Only a human in a main window may preview a scope change on the computer that holds the group project; read-only (#3999).',
   };
   const preload = fs.readFileSync(path.join(process.cwd(), 'src/preload/groupProject.ts'), 'utf8');

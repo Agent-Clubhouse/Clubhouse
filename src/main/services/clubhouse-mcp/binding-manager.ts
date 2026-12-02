@@ -166,17 +166,20 @@ class BindingManager {
   }
 
   /** Remove a specific binding from an agent. */
-  unbind(agentId: string, targetId: string): void {
+  unbind(agentId: string, targetId: string, observed?: (removed: McpBinding) => void): void {
     const agentBindings = this.bindings.get(agentId);
     if (!agentBindings) return;
 
     const idx = agentBindings.findIndex(b => b.targetId === targetId);
     if (idx === -1) return;
 
-    agentBindings.splice(idx, 1);
+    const [removed] = agentBindings.splice(idx, 1);
     if (agentBindings.length === 0) {
       this.bindings.delete(agentId);
     }
+    // A native caller may account for the actual removal before observers run
+    // (and can replace the binding). A void return proves nothing was removed.
+    observed?.(removed);
     this.notifyChange(agentId);
   }
 

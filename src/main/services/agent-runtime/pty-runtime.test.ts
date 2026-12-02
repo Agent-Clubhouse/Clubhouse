@@ -75,6 +75,26 @@ describe('PtyAgentRuntime', () => {
     expect(check).toHaveBeenCalledTimes(2); expect(pty.write.mock.calls.map(call => call[1])).toEqual(['/compact', '\r']);
   });
 
+  it.each(['revoked', 'missing', 'between-writes', 'after-cr'] as const)('guarded clear fences %s without replay or conversation marking', async mode => {
+    let live = mode !== 'revoked';
+    if (mode === 'missing') pty.processIdentity.mockReturnValueOnce(undefined);
+    if (mode === 'between-writes') pty.write.mockImplementationOnce(() => { live = false; });
+    if (mode === 'after-cr') pty.write.mockImplementationOnce(() => {}).mockImplementationOnce(() => { live = false; });
+    await expect(rt.clearContext(() => { if (!live) throw new Error('retired'); })).rejects.toThrow();
+    expect(pty.write.mock.calls.map(call => call[1])).toEqual(mode === 'between-writes' ? ['/clear'] : mode === 'after-cr' ? ['/clear', '\r'] : []);
+    expect(registry.markConversationStart).not.toHaveBeenCalled();
+  });
+
+  it('guarded clear pins the process through conversation marking and submits only once', async () => {
+    const check = vi.fn(); await rt.clearContext(check);
+    expect(check).toHaveBeenCalledTimes(3);
+    expect(pty.write.mock.calls.map(call => call[1])).toEqual(['/clear', '\r']);
+    expect(registry.markConversationStart).toHaveBeenCalledOnce();
+    pty.processIdentity.mockReturnValueOnce('old').mockReturnValueOnce('old').mockReturnValueOnce('replacement');
+    await expect(rt.clearContext(() => {})).rejects.toThrow('process changed');
+    expect(pty.write.mock.calls.map(call => call[1])).toEqual(['/clear', '\r', '/clear']);
+  });
+
   it('sends slash commands, interrupts and stops through the terminal', async () => {
     await rt.clearContext();
     await rt.compact();

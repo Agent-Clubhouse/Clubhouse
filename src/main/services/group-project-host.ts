@@ -28,7 +28,7 @@ import {
   PROJECT_CHANNELS, destroyBulletinBoard, ensureInboxChannel, ensureProjectChannels, flushAllBulletinBoards,
   getBulletinBoard, normalizeChannelName, resolveInboxChannel,
 } from './group-project-bulletin';
-import { emptyMembership, readMembershipFile, validateMembership, writeMembershipFile } from './group-project-membership-file';
+import { emptyMembership, readMembershipFile, validateMembership, writeMembershipFile, membershipRevisionWitness } from './group-project-membership-file';
 import * as fs from 'fs';
 import { AsyncLocalStorage } from 'async_hooks';
 import {
@@ -57,7 +57,28 @@ import { formatAgentAddress } from '../../shared/agent-address';
 import { callerGrants } from './clubhouse-mcp/grant-check';
 import { getAgentGrantRevision } from './agent-grants-store';
 import { ControlRequestError } from './annex-control';
-import { assertGroupWriteCurrent, currentGroupWriteScope, groupWritePrecondition, withGroupWriteScope, withoutGroupWriteScope, type GroupWriteAuthority, type GroupWriteScope } from './group-project-write-authority';
+import { assertGroupWriteCurrent, beforeGroupWriteEffect, currentGroupWriteScope, groupWritePrecondition, withGroupWriteScope, withoutGroupWriteScope, type GroupWriteAuthority, type GroupWriteScope } from './group-project-write-authority';
+import { projectLinksStore } from './project-links-store';
+import type { GroupScopeMemberOutcome } from '../../shared/remote-group-scope-apply';
+import type { ScopeRecordTransition } from './group-project-registry';
+import type { McpBinding } from './clubhouse-mcp/types';
+
+let scopeProjectRevision = 0;
+let watchingScopeProjects = false;
+const scopeRecordIds = new WeakMap<GroupProject, string>();
+/** Main-owned native witness; never serialized or accepted from a controller. */
+export interface GroupScopeApplyWitness {
+  key: string;
+  transition: ScopeRecordTransition;
+  membership: GroupProjectMembership;
+  preview: { scope: GroupProjectScope; leaving: GroupProjectMemberView[]; returning: GroupProjectMemberView[] };
+  saved: GroupProjectScope;
+  projects: Array<{ id: string; name: string }>;
+  options: GroupProjectScopeOptions;
+  check(): void;
+  membershipChanged(membership: GroupProjectMembership): void;
+  bindingRemoved(binding: McpBinding): void;
+}
 
 export type GroupProjectHostErrorCode =
   | 'not_found' | 'changed' | 'invalid' | 'network_unavailable' | 'out_of_scope'
@@ -869,6 +890,62 @@ class GroupProjectHostService {
     };
   }
 
+  /** The complete original input to a human's remote scope review. No admission or effect. */
+  async scopeApplyState(id: string, scope: GroupProjectScope): Promise<GroupScopeApplyWitness> {
+    if (!watchingScopeProjects) {
+      projectStore.onProjectsChanged(() => { scopeProjectRevision++; });
+      watchingScopeProjects = true;
+    }
+    const projectRevision = scopeProjectRevision;
+    const projects = await projectStore.list();
+    const next = await this.resolveScope(scope);
+    const project = await this.requireProject(id);
+    if (this.isReplica(project)) throw this.notHost(project, 'change the scope of');
+    if (!project.scope) throw new GroupProjectHostError('changed', 'The original scope is unavailable.');
+    let identity = scopeRecordIds.get(project);
+    if (!identity) { identity = randomUUID(); scopeRecordIds.set(project, identity); }
+    const link = this.link, generation = this.writeGeneration, self = this.selfMachine();
+    const links = projectLinksStore(), linked = canonical([links.view(), links.records()]);
+    let bindings = bindingManager.getAllBindings().filter(b => b.targetKind === 'group-project' && b.targetId === id);
+    let bindingContent = canonical(bindings);
+    let record = canonical(project), membershipRevision = membershipRevisionWitness(id);
+    const membership = await readMembershipFile(id, this.hostMachineOf(project));
+    const options = this.scopeOptions();
+    const check = () => {
+      const actualBindings = bindingManager.getAllBindings().filter(b => b.targetKind === 'group-project' && b.targetId === id);
+      if (groupProjectRegistry.getSync(id) !== project || canonical(project) !== record || this.isReplica(project)
+        || actualBindings.length !== bindings.length || actualBindings.some((b, i) => b !== bindings[i]) || canonical(actualBindings) !== bindingContent
+        || membershipRevisionWitness(id) !== membershipRevision || scopeProjectRevision !== projectRevision
+        || this.link !== link || this.writeGeneration !== generation || this.selfMachine() !== self
+        || canonical(this.scopeOptions()) !== canonical(options) || projectLinksStore() !== links
+        || canonical([links.view(), links.records()]) !== linked) {
+        throw new GroupProjectHostError('changed', 'The original scope review changed.');
+      }
+    };
+    check();
+    const leaving = await this.membersLeaving(project, next), returning = await this.returningWith(project, next);
+    check();
+    const labels = new Map(projects.map(p => [p.id, p.displayName || p.name]));
+    const named = (m: GroupProjectMemberView): GroupProjectMemberView => ({ ...m,
+      name: `${m.name}${m.projectId && labels.has(m.projectId) ? ` (${labels.get(m.projectId)})` : ''}` });
+    const preview = { scope: next, leaving: leaving.map(named), returning: returning.map(named) };
+    return { key: canonical([identity, record, projectRevision, projects, linked, membershipRevision, membership, bindingContent, next, preview]),
+      saved: structuredClone(project.scope), membership: structuredClone(membership), preview,
+      projects: projects.map(p => ({ id: p.id, name: p.displayName || p.name })), options,
+      transition: { record: project, check, changed: () => { record = canonical(project); } }, check,
+      bindingRemoved: removed => { bindings = bindings.filter(b => b !== removed); bindingContent = canonical(bindings); },
+      membershipChanged: saved => {
+        const leavingAddresses = new Set(leaving.map(m => m.address)), returningAddresses = new Set(returning.map(m => m.address));
+        const kept = membership.excluded.filter(e => !returningAddresses.has(e.address));
+        const expected = { ...membership, explicit: membership.explicit.filter(e => !leavingAddresses.has(e.address)), excluded: [
+          ...kept, ...[...leavingAddresses].filter(address => !kept.some(e => e.address === address)).map(address => ({ address, reason: 'scope' })),
+        ] };
+        const comparable = { ...saved, excluded: saved.excluded.map(e => kept.some(k => k.address === e.address) ? e : { address: e.address, reason: e.reason }) };
+        if (canonical(comparable) !== canonical(expected)) throw new Error('An unrelated membership transition replaced the scope review.');
+        membershipRevision = membershipRevisionWitness(id);
+      } };
+  }
+
   private async membersLeaving(project: GroupProject, next: GroupProjectScope): Promise<GroupProjectMemberView[]> {
     const members = await this.resolveMembers(project.id);
     if ((await this.getMembership(project.id)).membershipPolicy !== 'project-3546') return membersLeavingScope(next, members);
@@ -903,27 +980,43 @@ class GroupProjectHostService {
    * their live bindings and explicit entries.
    */
   async setScope(
-    id: string, scope: unknown, options: { confirmLeaving?: readonly string[]; withinExclusive?: boolean } = {},
+    id: string, scope: unknown, options: { confirmLeaving?: readonly string[]; withinExclusive?: boolean;
+      reviewed?: { witness: GroupScopeApplyWitness; outcomes: GroupScopeMemberOutcome[] } } = {},
   ): Promise<{ project: GroupProject; left: GroupProjectMemberView[] }> {
     const next = await this.resolveScope(scope);
     const replica = await this.replicaFor(id).catch((): null => null);
     if (replica) throw this.notHost(replica, 'change the scope of');
     return this.commit(id, 'record', async ({ project, reserve }) => {
       if (project.scope && sameGroupProjectScope(project.scope, next)) return { project: await this.view(project), left: [] };
-      // Shared with the network, a group project names its host by fingerprint: this computer.
-      const self = this.selfMachine();
-      if (next.reach === 'network' && !project.host?.machine && self) await groupProjectRegistry.pinHost(id, self);
+      const reviewed = options.reviewed;
+      reviewed?.witness.check();
       const leaving = await this.membersLeaving(project, next);
       const returning = new Set((await this.returningWith(project, next)).map((member) => member.address));
       requireExactLeavingReview(leaving.map((member) => member.address), options.confirmLeaving, 'scope change');
+      // The original input and BOTH reviewed sets must still hold, under the
+      // exclusive queue, before even a host pin or sequence reservation.
+      reviewed?.witness.check();
+      if (reviewed) {
+        if (project !== reviewed.witness.transition.record || !sameGroupProjectScope(next, reviewed.witness.preview.scope)) throw new GroupProjectHostError('changed', 'The reviewed target changed.');
+        requireExactLeavingReview([...returning], reviewed.witness.preview.returning.map(m => m.address), 'scope change');
+      }
+      const bindings = bindingManager.getAllBindings().filter(b => b.targetKind === 'group-project' && b.targetId === id
+        && leaving.some(m => m.address === this.addressOf(project, b.agentId)));
+      const remainingBindings = new Map<string, number>();
+      for (const b of bindings) { const address = this.addressOf(project, b.agentId); remainingBindings.set(address, (remainingBindings.get(address) ?? 0) + 1); }
+      // Shared with the network, a group project names its host by fingerprint: this computer.
+      const self = this.selfMachine();
+      if (next.reach === 'network' && !project.host?.machine && self) await groupProjectRegistry.pinHost(id, self, reviewed?.witness.transition);
       const seq = await reserve();
-      const updated = await groupProjectRegistry.setScope(id, next);
+      const updated = await groupProjectRegistry.setScope(id, next, reviewed?.witness.transition);
       const hostMachine = this.hostMachineOf(project);
       const leavingAddresses = new Set(leaving.map((member) => member.address));
       if (leaving.length > 0 || returning.size > 0) {
         // Leavers are excluded, so neither a restore nor auto-join brings them back.
         // Scope exclusions the new scope covers are lifted: those agents may join again.
         const membership = await readMembershipFile(id, hostMachine);
+        reviewed?.witness.check();
+        if (reviewed && canonical(membership) !== canonical(reviewed.witness.membership)) throw new GroupProjectHostError('changed', 'The reviewed membership changed.');
         const explicit = membership.explicit.filter((entry) => !leavingAddresses.has(entry.address));
         const kept = membership.excluded.filter((entry) => !returning.has(entry.address));
         const already = new Set(kept.map((entry) => entry.address));
@@ -933,13 +1026,31 @@ class GroupProjectHostService {
           ...[...leavingAddresses].filter((address) => !already.has(address)).map((address) => ({ address, excludedAt, reason: 'scope' })),
         ];
         await writeMembershipFile(id, validateMembership({ ...membership, explicit, excluded }, hostMachine));
+        if (reviewed) {
+          reviewed.witness.check();
+          for (const outcome of reviewed.outcomes) outcome.membership = 'saved';
+          for (const outcome of reviewed.outcomes) if (outcome.kind === 'leaving' && !bindings.some(b => this.addressOf(project, b.agentId) === outcome.address)) outcome.binding = 'no_applicable_binding';
+        }
         await this.revokeRemoteRoles(id, [...leavingAddresses].filter((address) => !!parseAgentAddress(address).machine));
-        for (const b of bindingManager.getAllBindings()) {
-          if (b.targetKind === 'group-project' && b.targetId === id && leavingAddresses.has(this.addressOf(project, b.agentId))) {
-            bindingManager.unbind(b.agentId, id);
-          }
+        for (const b of bindings) {
+          reviewed?.witness.check();
+          assertGroupWriteCurrent(id);
+          if (!bindingManager.getBindingsForAgent(b.agentId).includes(b)) throw new GroupProjectHostError('changed', 'The original member binding changed.');
+          const address = this.addressOf(project, b.agentId);
+          beforeGroupWriteEffect(id, 'binding');
+          // Observe the actual splice synchronously, before listener code can
+          // replace a binding. Listeners never inherit the write authority.
+          withoutGroupWriteScope(() => bindingManager.unbind(b.agentId, id, removed => {
+            if (removed !== b) throw new Error('The original member binding was not removed.');
+            reviewed?.witness.bindingRemoved(removed);
+            remainingBindings.set(address, (remainingBindings.get(address) ?? 1) - 1);
+            if (reviewed && remainingBindings.get(address) === 0) for (const outcome of reviewed.outcomes) if (outcome.address === address) outcome.binding = 'observed_unbound';
+          }));
         }
       }
+      reviewed?.witness.check();
+      if (reviewed) await groupProjectRegistry.flush(groupWritePrecondition(id, 'record-persist'));
+      reviewed?.witness.check();
       appLog('core:group-project', 'info', 'Group project scope changed', { meta: { id, seq, scope: next, left: leaving.length } });
       return { project: await this.view(updated ?? project), left: leaving };
     }, options.withinExclusive);
@@ -2143,6 +2254,12 @@ class GroupProjectHostService {
   /** Writes from another computer in the network, applied or refused here in order. */
   applyRemoteWrites(machine: string, request: WriteRequest, authority?: GroupWriteAuthority): Promise<WriteResponse> {
     const sender = machine.toLowerCase();
+    authority?.assertRequest();
+    // Own-host writes use the local path. A network self-loop must never turn
+    // a qualified policy subject into a bare host-relative membership subject.
+    if (sender === this.selfMachine()) return Promise.resolve({ v: 1, results: request.writes.map(item => ({
+      id: item.id, status: 'refused', reason: 'A network group write cannot originate from this host. Use the local write path.',
+    })) });
     const writes = authority ? structuredClone(request.writes) : request.writes;
     const admissions = authority ? writes.map(item => {
       authority.assertRequest();
