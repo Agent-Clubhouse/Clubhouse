@@ -14999,7 +14999,7 @@ describe('annex-server', () => {
         });
         Object.defineProperty(link.ws, 'bufferedAmount', { get: () => { if (retire) { retire = false; live = false; } return 0; } });
         const reply = await link.ask('GET', '/api/v1/projects/project/agents/agent/launch-catalog');
-        expect(reply.status).toBe(403); expect(JSON.stringify(reply)).not.toContain('PRIVATE_LAUNCH_CATALOG');
+        expect(reply).toEqual({ error: 'authorization_revoked' }); expect(JSON.stringify(reply)).not.toContain('PRIVATE_LAUNCH_CATALOG');
         expect(link.ws.sent.filter(frame => frame.type === 'bulk')).toEqual([]);
       });
       it('uses registered private view/review metadata, fresh GETs and spent review history without changing unrelated reads', async () => {
