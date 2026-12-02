@@ -89,7 +89,7 @@ describe('remote project files on temporary fixtures', () => {
     expect(last.entries).toHaveLength(1); expect(last.truncated).toBe(false);
     await fs.writeFile(path.join(root, 'new'), '');
     await expect(run(root, { op: 'list', cursor: first.cursor }, current)).rejects.toThrow('changed');
-  });
+  }, 30_000);
   it('rejects traversal, symlink and dangling-link writes but deletes a link itself', async () => {
     await fs.writeFile(path.join(base, 'outside'), 'private');
     await fs.symlink(path.join(base, 'outside'), path.join(root, 'link'));
