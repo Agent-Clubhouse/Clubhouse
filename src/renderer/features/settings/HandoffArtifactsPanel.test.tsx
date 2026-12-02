@@ -1,0 +1,74 @@
+import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
+import { HandoffArtifactsPanel } from './HandoffArtifactsPanel';
+import { ARTIFACT_ARCHIVE_DISCLOSURE, ARTIFACT_PATH_ONLY_DISCLOSURE, type ArtifactFileSelection, type ArtifactOfferView, type HandoffArtifactOffer } from '../../../shared/handoff-artifacts';
+import type { AnnexDevice } from '../../../shared/types';
+
+const machine = Array(32).fill('bb').join(':'), source = Array(32).fill('aa').join(':');
+const device = { fingerprint: machine, alias: 'Recipient laptop', role: 'member', kind: 'desktop', state: 'offline', pairedAt: 'original', sessionOnly: false } as AnnexDevice;
+const manifest = { v: 1 as const, kind: 'artifact' as const, file: { name: 'sample.zip', size: 2 * 1024 ** 2, sha256: 'a'.repeat(64) }, inspection: { detected: 'zip' as const, archive: true, coverage: 'path-only' as const }, manifest_sha256: 'b'.repeat(64) };
+const selected = (): ArtifactFileSelection => ({ reference: 'c'.repeat(64), expiresAt: Date.now() + 60000, manifest });
+const offer = (state: HandoffArtifactOffer['state'] = 'offered'): HandoffArtifactOffer => ({ v: 1, kind: 'artifact', id: '11111111-1111-4111-8111-111111111111', createdAt: 1000, expiresAt: Date.now() + 60000, from: { actor: 'human', name: 'Sender desktop', machine: source }, to: { machine }, state, manifest });
+let rows: ArtifactOfferView[];
+const pick = vi.fn(), list = vi.fn(), save = vi.fn();
+beforeEach(() => {
+  rows = []; list.mockImplementation(async () => ({ ok: true, value: rows }));
+  pick.mockImplementation(async raw => ({ ok: true, value: raw.action === 'pick' ? { kind: 'selection', selection: selected() } : raw.action === 'offer' ? { kind: 'offer', offer: offer() } : { kind: 'cancelled' } }));
+  save.mockResolvedValue({ ok: true, value: { kind: 'saved', offer: offer('saved'), cleanupFailed: false } });
+  Object.assign(window.clubhouse.project, { pickHandoffArtifact: pick, listHandoffArtifactOffers: list, saveHandoffArtifact: save });
+});
+afterEach(() => vi.useRealTimers());
+const mount = () => render(<HandoffArtifactsPanel devices={[device]} enabled />);
+async function choose() { fireEvent.click(screen.getByRole('button', { name: 'Choose a file to offer' })); return screen.findByRole('article', { name: 'Selected file offer' }); }
+it('shows the archive/path-only disclosure on both human offer cards and never sends on selection', async () => {
+  rows = [{ direction: 'received', offer: offer() }]; mount(); const card = await choose();
+  expect(pick).toHaveBeenCalledExactlyOnceWith({ action: 'pick' }); expect(save).not.toHaveBeenCalled();
+  expect(within(card).getByText(ARTIFACT_ARCHIVE_DISCLOSURE)).toBeInTheDocument(); expect(within(card).getByText(ARTIFACT_PATH_ONLY_DISCLOSURE)).toBeInTheDocument();
+  const incoming = await screen.findByRole('article', { name: 'Received file offer: sample.zip' });
+  expect(within(incoming).getByText(ARTIFACT_ARCHIVE_DISCLOSURE)).toBeInTheDocument(); expect(within(incoming).getByText(ARTIFACT_PATH_ONLY_DISCLOSURE)).toBeInTheDocument();
+  expect(incoming).toHaveTextContent('Reported type: zip'); expect(incoming).toHaveTextContent('verified here before saving');
+});
+it('offers once to the explicitly selected saved desktop, permits reverse-only reachability and never attaches an agent or path', async () => {
+  mount(); await choose(); fireEvent.change(screen.getByLabelText('Destination computer'), { target: { value: machine } });
+  fireEvent.click(screen.getByRole('button', { name: 'Send file offer' }));
+  await waitFor(() => expect(pick).toHaveBeenCalledWith({ action: 'offer', reference: 'c'.repeat(64), machine }));
+  expect(screen.queryByRole('button', { name: 'Send file offer' })).not.toBeInTheDocument();
+  expect(pick.mock.calls.filter(([raw]) => raw.action === 'offer')).toHaveLength(1); expect(JSON.stringify(pick.mock.calls)).not.toMatch(/agentId|sourcePath|destinationPath/);
+});
+it('does not restore a consumed send draft after an ambiguous response or refresh automatically into another offer', async () => {
+  pick.mockImplementation(async raw => raw.action === 'pick' ? { ok: true, value: { kind: 'selection', selection: selected() } } : { ok: false, error: { code: 'interrupted', indeterminate: true, findingClasses: [], cleanupFailed: false } });
+  rows = [{ direction: 'sent', offer: offer('unknown') }]; mount(); await choose(); fireEvent.change(screen.getByLabelText('Destination computer'), { target: { value: machine } }); fireEvent.click(screen.getByText('Send file offer'));
+  await screen.findByText(/The outcome is unknown/); fireEvent.click(screen.getByText('Check receiver status'));
+  await waitFor(() => expect(list).toHaveBeenCalledWith(offer().id)); expect(pick.mock.calls.filter(([raw]) => raw.action === 'offer')).toHaveLength(1);
+  expect(screen.queryByText('Send file offer')).not.toBeInTheDocument();
+});
+it('requires the save click, invokes no renderer folder/path or overwrite authority, and prevents a second pending save', async () => {
+  let release!: (value: unknown) => void; save.mockImplementationOnce(() => new Promise(resolve => { release = resolve; })); rows = [{ direction: 'received', offer: offer() }]; mount();
+  fireEvent.click(await screen.findByRole('button', { name: 'Choose folder and save' }));
+  await waitFor(() => expect(save).toHaveBeenCalledExactlyOnceWith({ action: 'save', id: offer().id }));
+  expect(screen.getByRole('button', { name: 'Choose folder and save' })).toBeDisabled();
+  fireEvent.click(screen.getByText('Cancel transfer')); await waitFor(() => expect(save).toHaveBeenCalledWith({ action: 'cancel', id: offer().id }));
+  await act(async () => { release({ ok: true, value: { kind: 'saved', offer: offer('saved'), cleanupFailed: false } }); });
+});
+it.each(['saved', 'unknown', 'saving', 'cancelled'] as const)('never offers a save retry for %s rows', async state => {
+  rows = [{ direction: 'received', offer: offer(state) }]; mount(); await screen.findByRole('article'); expect(screen.queryByText('Choose folder and save')).not.toBeInTheDocument(); expect(save).not.toHaveBeenCalled();
+});
+it('retires a draft when the selected peer pairing changes and rejects a late picker reply on unmount', async () => {
+  const view = mount(); await choose(); view.rerender(<HandoffArtifactsPanel devices={[{ ...device, pairedAt: 'replacement' }]} enabled />);
+  await waitFor(() => expect(pick).toHaveBeenCalledWith({ action: 'cancel', reference: 'c'.repeat(64) })); expect(screen.queryByText('Send file offer')).not.toBeInTheDocument();
+  let release!: (value: unknown) => void; pick.mockImplementationOnce(() => new Promise(resolve => { release = resolve; })); fireEvent.click(screen.getByText('Choose a file to offer')); view.unmount();
+  await act(async () => { release({ ok: true, value: { kind: 'selection', selection: { ...selected(), reference: 'd'.repeat(64) } } }); });
+  expect(pick).toHaveBeenCalledWith({ action: 'cancel', reference: 'd'.repeat(64) }); expect(pick.mock.calls.some(([raw]) => raw.action === 'offer')).toBe(false);
+});
+it('expires and cancels an unspent selection without network offer', async () => {
+  vi.useFakeTimers(); mount(); await act(async () => { fireEvent.click(screen.getByText('Choose a file to offer')); });
+  expect(screen.getByRole('article', { name: 'Selected file offer' })).toBeInTheDocument();
+  await act(async () => { await vi.advanceTimersByTimeAsync(60001); });
+  expect(screen.queryByText('Send file offer')).not.toBeInTheDocument(); expect(screen.getByText(/file selection expired/)).toBeInTheDocument();
+  expect(pick).toHaveBeenCalledWith({ action: 'cancel', reference: 'c'.repeat(64) }); expect(pick.mock.calls.some(([raw]) => raw.action === 'offer')).toBe(false);
+});
+it('shows bounded refusal classes without a matched value and keeps phone/session-only peers out of the destination picker', async () => {
+  pick.mockResolvedValueOnce({ ok: false, error: { code: 'secret_blocked', findingClasses: ['content.private_key'], indeterminate: false, cleanupFailed: false } });
+  render(<HandoffArtifactsPanel devices={[{ ...device, kind: 'phone' }, { ...device, sessionOnly: true }]} enabled />);
+  fireEvent.click(screen.getByText('Choose a file to offer')); await screen.findByText('Finding: content.private_key. This file cannot be sent as an artifact.');
+  expect(pick).toHaveBeenCalledTimes(1); expect(save).not.toHaveBeenCalled();
+});

@@ -1,5 +1,6 @@
 /** Safe failures shared by native artifact IO and its pinned transport adapter. */
-export type ArtifactFailure = 'invalid' | 'unsafe_entry' | 'bounds_exceeded' | 'secret_blocked' | 'changed' | 'busy' | 'hash_mismatch' | 'interrupted' | 'cancelled' | 'refused' | 'filesystem_failed' | 'outcome_unknown' | 'transport_retired';
+import type { ArtifactFailureCode } from '../../shared/handoff-artifacts';
+export type ArtifactFailure = ArtifactFailureCode;
 export class HandoffArtifactError extends Error {
   readonly findingClasses: string[];
   cleanupFailed = false;

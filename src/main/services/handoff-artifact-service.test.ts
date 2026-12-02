@@ -168,3 +168,42 @@ it('keeps a post-dispatch save ambiguous and refuses both replay and a false can
   await expect(service.save(document, offer.id, prompts())).rejects.toMatchObject({ code: 'refused' }); expect(calls).toHaveLength(count);
   expect(await service.network(authority, { op: 'cancel', offer })).toMatchObject({ state: 'unknown' });
 });
+it('refuses source findings and oversized selection with zero transport requests', async () => {
+  await fs.promises.writeFile(source, '-----BEGIN PRIVATE KEY-----\nSYNTHETIC_VALUE');
+  await expect(pick()).rejects.toMatchObject({ code: 'secret_blocked' }); expect(calls).toEqual([]);
+  const file = await fs.promises.open(source, 'w'); await file.truncate(HANDOFF_ARTIFACT_LIMITS.perFileBytes + 1); await file.close();
+  await expect(pick()).rejects.toMatchObject({ code: 'bounds_exceeded' }); expect(calls).toEqual([]); expect(await fs.promises.readdir(roots.sent)).toEqual([]);
+});
+it('restores a committed source for the same saved recipient without reoffering and refuses its replacement owner', async () => {
+  const selected = await pick(), offered = await service.offer(document, selected.reference, B), count = calls.length;
+  service = new HumanArtifactService({ ...options, store: new HandoffArtifactStore() });
+  const authority = { machine: B, owner: owners.get(B)!, current() {} };
+  const reply = await service.transfer(authority, { op: 'read', id: offered.id, file: 0, offset: 0 });
+  expect((reply.body as { data: string }).data).toBe(handoffArtifactZip().subarray(0, HANDOFF_CHUNK_BYTES).toString('base64')); expect(calls).toHaveLength(count);
+  owners.set(B, 'replacement'); expect(reply.current).toThrow('artifact_refused');
+  await expect(service.transfer({ ...authority, owner: 'replacement' }, { op: 'manifest', id: offered.id })).rejects.toMatchObject({ code: 'refused' });
+});
+it('resumes verified private partials only on a fresh explicit save under the same saved source and asks for a native destination after full verification', async () => {
+  const { offer, authority } = receiver(); await service.network(authority, { op: 'offer', offer });
+  const original = remote, native = prompts(); let interrupted = false;
+  remote = async (route, body) => {
+    if (body.op === 'read' && body.offset === HANDOFF_CHUNK_BYTES && !interrupted) { interrupted = true; return { status: 503, body: {} }; }
+    return original(route, body);
+  };
+  await expect(service.save(document, offer.id, native)).rejects.toMatchObject({ code: 'interrupted' }); expect(native.chooseFolder).not.toHaveBeenCalled(); expect(await fs.promises.readdir(target)).toEqual([]);
+  const before = calls.length; expect((await service.save(document, offer.id, native)).offer.state).toBe('saved');
+  const resumed = calls.slice(before).filter(value => value.body.op === 'read'); expect(resumed[0].body.offset).toBe(HANDOFF_CHUNK_BYTES);
+  expect(native.chooseFolder).toHaveBeenCalledOnce(); expect(await fs.promises.readFile(path.join(target, 'sample.zip'))).toEqual(handoffArtifactZip());
+});
+it('reconciles a lost source answer only by explicit status and never silently republishes its offer', async () => {
+  const selected = await pick(); let published!: unknown;
+  remote = async (_route, raw) => {
+    if (raw.op === 'capabilities') return { status: 200, body: cap };
+    if (raw.op === 'offer') { published = raw.offer; const error = new HandoffArtifactError('interrupted'); error.indeterminate = true; throw error; }
+    expect(raw.op).toBe('status'); return { status: 200, body: published };
+  };
+  await expect(service.offer(document, selected.reference, B)).rejects.toMatchObject({ indeterminate: true });
+  const [unknown] = await service.list(document); expect(unknown.offer.state).toBe('unknown'); expect(calls.map(value => value.body.op)).toEqual(['capabilities', 'offer']);
+  expect((await service.list(document, unknown.offer.id))[0].offer.state).toBe('offered');
+  expect(calls.map(value => value.body.op)).toEqual(['capabilities', 'offer', 'status']);
+});

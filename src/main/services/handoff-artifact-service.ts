@@ -129,6 +129,9 @@ export class HumanArtifactService {
       if (response.status !== 200) return fail('outcome_unknown');
       const reply = this.validateReply(response.body, offer);
       await this.store.transact(offer.id, check, old => ({ ...old!, offer: reply })); return reply;
+    } catch (error) {
+      const failure = artifactFailure(error); failure.indeterminate = active.posted;
+      throw failure;
     } finally {
       if (!active.posted && active.release) {
         try { if (active.registered && active.offer) await this.cleanupSource(active.offer.id); else await active.release(); }
@@ -178,6 +181,7 @@ export class HumanArtifactService {
     if (!object(raw) || typeof raw.op !== 'string') return fail('invalid');
     if (raw.op === 'capabilities' && Object.keys(raw).length === 1) return { v: 1, accepts: this.options.incomingAllowed(), perFileBytes: HANDOFF_ARTIFACT_LIMITS.perFileBytes };
     await this.init(); authority.current();
+    await this.maintain(); authority.current();
     if (this.owner(authority.machine) !== authority.owner) return fail('refused');
     if (raw.op === 'status' && Object.keys(raw).length === 2 && isArtifactId(raw.id)) {
       const value = this.store.get(raw.id); authority.current();
@@ -240,6 +244,7 @@ export class HumanArtifactService {
     const record = this.store.get(id);
     if (!record || record.direction !== 'received' || !['offered', 'transferring', 'verified'].includes(record.offer.state)) return fail('refused');
     const active = { document, controller: new AbortController() }; this.saving.set(id, active);
+    let applied = false;
     const check = this.guard(record, () => {
       document.current(); if (active.controller.signal.aborted) return fail('cancelled');
       if (!this.options.incomingAllowed()) return fail('refused');
@@ -267,13 +272,14 @@ export class HumanArtifactService {
       const destination = await reviewArtifactDestination(artifact, { authorize: async () => check(), current: check }, prompts);
       const result = await saveHandoffArtifact({ artifact, destination, authorize: async () => check(), current: check,
         beforeCommit: async () => { await this.store.transact(id, check, old => ({ ...old!, offer: { ...old!.offer, state: 'saving' } })); } });
+      applied = true;
       const saved = await this.store.transact(id, check, old => ({ ...old!, offer: { ...old!.offer, state: 'saved', result: result.receipt } }));
       let cleanupFailed = result.cleanupFailed;
       try { await artifact.cleanup(); this.received.delete(id); } catch { cleanupFailed = true; /* telemetry-exempt: known save and private-cache cleanup are separate outcomes */ }
       return { offer: saved.offer, cleanupFailed };
     } catch (error) {
       if (error instanceof HandoffTransferInterrupted) throw new HandoffArtifactError('interrupted');
-      const failure = artifactFailure(error);
+      const failure = applied ? new HandoffArtifactError('outcome_unknown') : artifactFailure(error);
       try { await this.remove(this.roots.received, id); this.received.delete(id); }
       catch { failure.cleanupFailed = true; /* telemetry-exempt: never follow a retired private cache path */ }
       throw failure;

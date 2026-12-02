@@ -48,6 +48,12 @@ it.each(['secret.txt', '.env', '.npmrc'])('refuses source secret findings in %s 
   expect(JSON.stringify(failed)).not.toContain('SYNTHETIC_PRIVATE_VALUE'); expect(String(failed)).not.toContain(name);
   expect(await fsp.readdir(staging)).toEqual([]);
 });
+it('checks native auth-directory context without disclosing a source parent path', async () => {
+  const parent = path.join(root, '.aws'); await fsp.mkdir(parent); source = path.join(parent, 'config'); await fsp.writeFile(source, 'innocent-looking bytes');
+  const error = await freeze().catch(value => value);
+  expect(error).toMatchObject({ code: 'secret_blocked', findingClasses: expect.arrayContaining(['path.aws']) });
+  expect(JSON.stringify(error)).not.toContain(root); expect(String(error)).not.toContain('.aws'); expect(await fsp.readdir(staging)).toEqual([]);
+});
 it('refuses oversized selection before staging or transfer calls', async () => {
   const handle = await fsp.open(source, 'wx'); await handle.truncate(HANDOFF_TRANSFER_DEFAULTS.perFileBytes + 1); await handle.close();
   const transfer = vi.fn();

@@ -2,7 +2,7 @@
 import * as fs from 'fs';
 import * as path from 'path';
 import { createHash } from 'crypto';
-import { HANDOFF_TRANSFER_DEFAULTS, validateHandoffBounds, type HandoffTransferBounds } from '../../shared/handoff-manifest';
+import { HANDOFF_TRANSFER_DEFAULTS, isSafeHandoffPath, validateHandoffBounds, type HandoffTransferBounds } from '../../shared/handoff-manifest';
 import { HANDOFF_CHUNK_BYTES } from '../../shared/handoff-transfer';
 import { HANDOFF_SECRET_CONTENT_MAX_BYTES, scanHandoffSecrets } from '../../shared/handoff-secrets';
 import { canonicalHandoffArtifactManifest, isArtifactId, isArtifactName, parseHandoffArtifactManifest, type HandoffArtifactManifest, type ArtifactDetectedType } from '../../shared/handoff-artifacts';
@@ -11,6 +11,10 @@ import { HandoffArtifactError, artifactFailure, type ArtifactFailure } from './h
 export { HandoffArtifactError, artifactFailure, type ArtifactFailure } from './handoff-artifact-errors';
 const fail = (code: ArtifactFailure): never => { throw new HandoffArtifactError(code); };
 const stamp = (value: fs.BigIntStats) => [value.dev, value.ino, value.mode, value.nlink, value.size, value.mtimeNs, value.ctimeNs].join(':');
+/** Keeps native auth-directory context in local policy only; OS-specific parent names never go on the wire. */
+function sourcePolicyPath(source: string): string {
+  return path.relative(path.parse(source).root, source).split(path.sep).map(part => isSafeHandoffPath(part) ? part : 'native-parent').join('/');
+}
 export function artifactInspection(name: string, sample: Uint8Array, size: number): HandoffArtifactManifest['inspection'] {
   const starts = (...prefix: number[]) => prefix.every((byte, index) => sample[index] === byte);
   let detected: ArtifactDetectedType = starts(0x50, 0x4b, 3, 4) || starts(0x50, 0x4b, 5, 6) || starts(0x50, 0x4b, 7, 8) ? 'zip'
@@ -114,6 +118,8 @@ export async function freezeHandoffArtifact(options: { source: string; stagingRo
   const before = fs.lstatSync(source, { bigint: true });
   if (!before.isFile() || before.isSymbolicLink() || before.nlink !== 1n) return fail('unsafe_entry');
   if (before.size > BigInt(Math.min(bounds.perFileBytes, bounds.totalBytes, HANDOFF_TRANSFER_DEFAULTS.perFileBytes))) return fail('bounds_exceeded');
+  const policyPath = sourcePolicyPath(source);
+  inspectArtifactSecrets(policyPath, new Uint8Array());
   options.admit?.(Number(before.size)); // main-only aggregate reservation, before content reads or staging
   const sourceCurrent = () => {
     options.current();
@@ -145,7 +151,7 @@ export async function freezeHandoffArtifact(options: { source: string; stagingRo
           offset += bytes.length;
         }
         sourceCurrent(); await output.sync(); sourceCurrent();
-        inspectArtifactSecrets(name, sample);
+        inspectArtifactSecrets(policyPath, sample);
         const manifest = sealArtifactManifest({ v: 1, kind: 'artifact', file: { name, size: Number(before.size), sha256: hash.digest('hex') }, inspection: artifactInspection(name, sample, Number(before.size)) });
         await options.authorize(); sourceCurrent(); await stage.check(); sourceCurrent();
         const stat = await output.stat({ bigint: true });

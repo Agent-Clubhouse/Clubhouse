@@ -2,13 +2,21 @@
 import { HANDOFF_TRANSFER_DEFAULTS, isSafeHandoffPath, validateHandoffBounds, type HandoffTransferBounds } from './handoff-manifest';
 import { HANDOFF_CHUNK_BYTES } from './handoff-transfer';
 import { isMachineFingerprint } from './agent-address';
-import { scanHandoffSecrets } from './handoff-secrets';
+import { HANDOFF_SECRET_CONTENT_MAX_BYTES, scanHandoffSecrets } from './handoff-secrets';
 
 export const HANDOFF_ARTIFACT_ROUTES = { offers: '/api/v1/network/handoffs/artifacts/offers', transfer: '/api/v1/network/handoffs/artifacts/transfer' } as const;
 export const HANDOFF_ARTIFACT_LIMITS = { ...HANDOFF_TRANSFER_DEFAULTS, files: 1, active: 8, perPeer: 2, records: 128, prepareMs: 15 * 60_000, retentionMs: 24 * 60 * 60_000, bodyBytes: 3 * 1024 ** 2 } as const;
 export const ARTIFACT_ARCHIVE_DISCLOSURE = 'The archive contents were not unpacked or scanned.';
 export const ARTIFACT_PATH_ONLY_DISCLOSURE = 'Only the file name/path was checked for secret rules. Binary, uninspectable and files over 1 MiB do not receive content checks.';
 export const ARTIFACT_DETECTED_TYPES = ['zip', 'gzip', 'tar', '7z', 'rar', 'text', 'binary'] as const;
+export type ArtifactFailureCode = 'invalid' | 'unsafe_entry' | 'bounds_exceeded' | 'secret_blocked' | 'changed' | 'busy' | 'hash_mismatch' | 'interrupted' | 'cancelled' | 'refused' | 'filesystem_failed' | 'outcome_unknown' | 'transport_retired';
+export type ArtifactHumanResult<T> = { ok: true; value: T } | { ok: false; error: { code: ArtifactFailureCode; findingClasses: string[]; indeterminate: boolean; cleanupFailed: boolean } };
+export interface ArtifactFileSelection { reference: string; expiresAt: number; manifest: HandoffArtifactManifest }
+export type ArtifactPickRequest = { action: 'pick' } | { action: 'offer'; reference: string; machine: string } | { action: 'cancel'; reference: string } | { action: 'cancel'; id: string };
+export type ArtifactPickValue = { kind: 'selection'; selection: ArtifactFileSelection } | { kind: 'offer'; offer: HandoffArtifactOffer } | { kind: 'cancelled'; offer?: HandoffArtifactOffer };
+export interface ArtifactOfferView { direction: 'sent' | 'received'; offer: HandoffArtifactOffer }
+export type ArtifactSaveRequest = { action: 'save' | 'cancel'; id: string };
+export type ArtifactSaveValue = { kind: 'saved'; offer: HandoffArtifactOffer; cleanupFailed: boolean } | { kind: 'cancellation-requested' };
 export type ArtifactDetectedType = typeof ARTIFACT_DETECTED_TYPES[number];
 export interface HandoffArtifactManifest {
   v: 1; kind: 'artifact';
@@ -47,6 +55,8 @@ export function parseHandoffArtifactManifest(raw: unknown, limits: HandoffTransf
     || !Number.isSafeInteger(raw.file.size) || Number(raw.file.size) < 0 || Number(raw.file.size) > Math.min(bounds.perFileBytes, bounds.totalBytes) || !sha(raw.file.sha256)
     || !object(raw.inspection) || !keys(raw.inspection, ['detected', 'archive', 'coverage']) || !ARTIFACT_DETECTED_TYPES.includes(raw.inspection.detected as ArtifactDetectedType)
     || typeof raw.inspection.archive !== 'boolean' || !['raw-text', 'path-only'].includes(String(raw.inspection.coverage)) || !sha(raw.manifest_sha256)) return invalid();
+  if (raw.inspection.coverage === 'raw-text' && (Number(raw.file.size) > HANDOFF_SECRET_CONTENT_MAX_BYTES || raw.inspection.detected === 'binary')
+    || !['text', 'binary'].includes(String(raw.inspection.detected)) && !raw.inspection.archive) return invalid();
   return structuredClone(raw) as unknown as HandoffArtifactManifest;
 }
 /** Fixed property order. The manifest digest is not included in its own input. */

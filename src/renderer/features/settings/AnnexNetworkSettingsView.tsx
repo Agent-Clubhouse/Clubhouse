@@ -19,6 +19,7 @@ const diagnosticPort: AnnexStatusReadPort = {
   peer: (fingerprint, debug) => window.clubhouse.annex.readPeerDiagnosticStatus(fingerprint, debug),
 };
 import { RemotePairingRecoveryPanel } from './RemotePairingRecoveryPanel';
+import { HandoffArtifactsPanel } from './HandoffArtifactsPanel';
 
 /**
  * Settings > Annex Network (#3067): one page for the whole network, in place
@@ -143,6 +144,7 @@ export function AnnexNetworkSettingsView({ statusPort = diagnosticPort }: { stat
       </div>
 
       <AnnexStatusSection {...diagnosticRead} debug={debugStatus} onDebug={setDebugStatus} onRefresh={diagnosticRead.refresh} />
+      <HandoffArtifactsPanel devices={devices} enabled={on} />
 
       <SettingsSection
         title="Devices"
