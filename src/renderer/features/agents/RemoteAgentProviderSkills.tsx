@@ -167,7 +167,7 @@ export function AgentProviderSkillsField({ host, target, generation, connected, 
     } finally { if (live(t)) { setBusyToken(undefined); onBusy(false); } }
   };
   return <section aria-label="Host skills" className="space-y-3 mt-5">
-    <h3 className="text-sm font-medium">Instructions on the host</h3>
+    <h3 className="text-sm font-medium">Skill file on the host</h3>
     {!connected ? <p className="text-xs text-ctp-subtext0">Reconnect and read skills from the selected host.</p>
       : !selected ? <p className="text-xs text-ctp-subtext0">{failedToken === token ? 'Complete skills are unavailable for this host or agent. Only existing files owned by ordinary agents can be edited here.' : 'Reading complete skills from the host…'}</p> : null}
     {selected && connected && <RemoteAgentProviderSkillsDraft key={selected.serial} source={selected.data}

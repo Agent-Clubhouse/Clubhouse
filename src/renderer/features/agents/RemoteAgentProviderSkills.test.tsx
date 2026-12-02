@@ -63,6 +63,7 @@ it('the selected-host controller sends the original full review/proof once and c
   const c = controller(); c.api.read.mockResolvedValueOnce(fullView()).mockResolvedValueOnce({ ...fullView('\uFEFFHuman proposal🙂'), revision: 'd'.repeat(64) });
   const proposed = { ...ticket, summary: { ...ticket.summary, content: '\uFEFFHuman proposal🙂' } }; c.api.review.mockResolvedValueOnce(proposed);
   render(<AgentProviderSkillsField {...c.props} />);
+  expect(screen.getByRole('heading', { name: 'Skill file on the host' })).toBeInTheDocument();
   expect(await screen.findByLabelText('Skill file')).toHaveValue('Host original skills'); expect(c.api.review).not.toHaveBeenCalled();
   fireEvent.change(screen.getByLabelText('Skill file'), { target: { value: '\uFEFFHuman proposal🙂' } });
   expect(c.dirty).toHaveBeenLastCalledWith(true); fireEvent.click(screen.getByRole('button', { name: 'Save skills' }));

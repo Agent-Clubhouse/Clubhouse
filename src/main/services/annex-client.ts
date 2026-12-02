@@ -4708,7 +4708,7 @@ async function reviewHostOperation(host: string, prefix: string, route: string, 
   if (instruction) {
     const proof = instruction.readProof;
     if (!([AGENT_INSTRUCTIONS_ERROR_PREFIX, AGENT_PROVIDER_SKILLS_ERROR_PREFIX] as string[]).includes(prefix) || !/^[a-f0-9]{64}$/.test(proof)
-      || !timingSafeEqual(Buffer.from(proof, 'hex'), Buffer.from(instructionReadProof(lease, instruction.document, instruction.target, instruction.revision), 'hex'))) throw new Error('agent_instructions_read_retired');
+      || !timingSafeEqual(Buffer.from(proof, 'hex'), Buffer.from(instructionReadProof(lease, instruction.document, instruction.target, instruction.revision), 'hex'))) throw new Error(`${prefix}_read_retired`);
   }
   const expires = performance.now() + HOST_OPERATION_LIMITS.admissionMs;
   hostOperationsPending++;

@@ -15,7 +15,7 @@ const change = { target, revision, content: 'Full proposed text' };
 const operation = 'a'.repeat(36), admission = { operation, admission: revision, summary: { provider: 'codex-cli', relative: '.agents/skills/review/SKILL.md', scope: 'agent-worktree', content: change.content } };
 it('accepts only a named ordinary registered target, full text, and a narrow change shape', () => {
   expect(isAgentProviderSkillsTarget(target)).toBe(true); expect(isAgentProviderSkillsChange(change)).toBe(true);
-  for (const bad of [{ ...target, projectId: 'dispatcher' }, { ...target, path: '/host' }, { ...target, agentId: '../agent' }]) expect(isAgentProviderSkillsTarget(bad)).toBe(false);
+  for (const bad of [{ ...target, projectId: 'dispatcher' }, { ...target, path: '/host' }, { ...target, agentId: '../agent' }, { ...target, name: 'foo.' }, { ...target, name: 'foo ' }]) expect(isAgentProviderSkillsTarget(bad)).toBe(false);
   for (const bad of [{ ...change, provider: 'claude-code' }, { ...change, revision: 'bad' }, { target, revision }, { ...change, content: '\uD800' }]) expect(isAgentProviderSkillsChange(bad)).toBe(false);
 });
 it('keeps full views bounded and target-specific without accepting prefixes or authority fields', () => {

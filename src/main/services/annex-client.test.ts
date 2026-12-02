@@ -5948,6 +5948,12 @@ describe('annex-client', () => {
         expect(JSON.stringify(vi.mocked(appLog).mock.calls)).not.toContain(source.readProof);
         expect(JSON.stringify(vi.mocked(appLog).mock.calls)).not.toContain(doc.scope.nonce);
       });
+      it('uses the skills-specific retired-read code before any copied-window review POST', async () => {
+        const doc = document(), source = await read(doc.scope), other = document('2'.repeat(32));
+        await expect(annexClient.reviewAgentProviderSkills(FP, { target, revision: source.revision, readProof: source.readProof, content }, other.scope))
+          .rejects.toThrow('agent_provider_skills_read_retired');
+        expect(requests.map(request => request.method)).toEqual(['GET']);
+      });
       it.each(['other-window', 'navigation', 'reconnect', 'same-id-transport', 'same-pin-renewal', 'other-target', 'other-file', 'other-host'] as const)('refuses a copied or retired %s view before any review POST', async kind => {
         const doc = document(), source = await read(doc.scope);
         let scope = doc.scope, selection = target, host = FP;

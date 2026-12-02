@@ -73,6 +73,7 @@ function reasonText(code?: string): string {
   if (code === 'checkpoint_too_large') return ' because the checkpoint result exceeds the host response limit';
   if (code === 'agent_instructions_too_large') return ' because complete instructions must fit the host limit of 32 KiB';
   if (code === 'agent_instructions_read_retired' || code === 'agent_instructions_transport_retired') return ' because the original host or document connection changed';
+  if (code === 'agent_provider_skills_read_retired' || code === 'agent_provider_skills_transport_retired') return ' because the original host or document connection changed';
   const reason = code.replace(/^(agent_icon|folder_setting|checkpoint|agent_instructions|agent_provider_skills)_/, '');
   return REASONS[reason] ?? '';
 }

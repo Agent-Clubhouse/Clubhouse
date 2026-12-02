@@ -15,10 +15,11 @@ import { captureAgentProviderSkills, captureAgentProviderSkillFile, type Provide
 import { createAnnexAgentProviderSkills } from './annex-agent-provider-skills-host';
 
 const real = await vi.importActual<typeof import('fs/promises')>('fs/promises');
-let root: string, folder: string, file: string, live: boolean, registered: boolean, running: boolean;
+let root: string, folder: string, file: string, external: string, live: boolean, registered: boolean, running: boolean;
 let deps: ProviderSkillsFileDeps;
 beforeEach(async () => {
   root = await real.realpath(await real.mkdtemp(path.join(os.tmpdir(), 'provider-skills-')));
+  external = root + '-external';
   folder = path.join(root, '.agents', 'skills'); file = path.join(folder, 'review', 'SKILL.md');
   await real.mkdir(path.dirname(file), { recursive: true }); await real.writeFile(file, '---\nname: Review\n---\nOriginal🙂');
   await real.mkdir(path.join(root, '.claude', 'skills', 'foreign'), { recursive: true });
@@ -29,7 +30,7 @@ beforeEach(async () => {
     running: vi.fn(() => running), transition: vi.fn(async (_id: string, run: () => Promise<unknown>) => run()) as ProviderSkillsFileDeps['transition'] };
   vi.mocked(fsp.writeFile).mockImplementation(real.writeFile); vi.mocked(fsp.rename).mockImplementation(real.rename); vi.clearAllMocks();
 });
-afterEach(async () => { await real.rm(root, { recursive: true, force: true }); });
+afterEach(async () => { await real.rm(root, { recursive: true, force: true }); await real.rm(external, { force: true }); });
 const authorized = () => { if (!live) throw new Error('authorization_retired'); };
 const capture = () => captureAgentProviderSkillFile('/registered-project', 'selected', 'review', authorized, deps);
 
@@ -97,6 +98,59 @@ it('refuses a managed folder and malformed manifest instead of editing delivered
   expect(list.rows).toEqual([{ name: 'review', managed: true }]); await list.close();
   await expect(capture()).rejects.toThrow('agent_provider_skills_managed');
   await real.writeFile(manifest, '{invalid'); await expect(capture()).rejects.toThrow();
+});
+it.each(['foo', 'Foo', 'foo.', 'foo '] as const)('refuses retained managed foo requested as %j without any write', async name => {
+  await real.mkdir(path.join(folder, 'foo')); await real.writeFile(path.join(folder, 'foo', 'SKILL.md'), 'Retained managed bytes');
+  await real.writeFile(path.join(folder, '.clubhouse-managed-skills.json'), JSON.stringify({ skills: ['foo'] }));
+  await expect(captureAgentProviderSkillFile('/registered-project', 'selected', name, authorized, deps)).rejects.toThrow(name.endsWith('.') || name.endsWith(' ') ? 'agent_provider_skills_invalid' : 'agent_provider_skills_managed');
+  expect(fsp.writeFile).not.toHaveBeenCalled(); expect(fsp.rename).not.toHaveBeenCalled();
+  expect(await real.readFile(path.join(folder, 'foo', 'SKILL.md'), 'utf8')).toBe('Retained managed bytes');
+});
+it('marks an actual Foo directory managed when an ordinary root retains a lowercase foo manifest', async () => {
+  await real.mkdir(path.join(folder, 'Foo')); await real.writeFile(path.join(folder, 'Foo', 'SKILL.md'), 'Retained managed bytes');
+  await real.writeFile(path.join(folder, '.clubhouse-managed-skills.json'), JSON.stringify({ skills: ['foo'] }));
+  const list = await captureAgentProviderSkills('/registered-project', 'selected', authorized, deps);
+  try { expect(list.rows.find(row => row.name === 'Foo')).toEqual({ name: 'Foo', managed: true }); }
+  finally { await list.close(); }
+  await expect(captureAgentProviderSkillFile('/registered-project', 'selected', 'Foo', authorized, deps)).rejects.toThrow('agent_provider_skills_managed');
+  expect(fsp.writeFile).not.toHaveBeenCalled(); expect(fsp.rename).not.toHaveBeenCalled();
+});
+it('keeps exact-name ordinary editing available with an unrelated retained manifest', async () => {
+  await real.writeFile(path.join(folder, '.clubhouse-managed-skills.json'), JSON.stringify({ skills: ['old-managed'] }));
+  const source = await capture(), effect = vi.fn();
+  try {
+    expect(await source.replace('Exact ordinary edit', effect)).toBe(true); expect(effect).toHaveBeenCalledOnce();
+    expect(await real.readFile(file, 'utf8')).toBe('Exact ordinary edit');
+  } finally { await source.close(); }
+});
+it('requires the exact actual directory-entry spelling instead of resolving an alias', async () => {
+  await expect(captureAgentProviderSkillFile('/registered-project', 'selected', 'REVIEW', authorized, deps)).rejects.toThrow('agent_provider_skills_name_changed');
+  expect(fsp.writeFile).not.toHaveBeenCalled(); expect(fsp.rename).not.toHaveBeenCalled();
+  expect(await real.readFile(file, 'utf8')).toContain('Original');
+});
+it('retires a captured directory name after a case-only rename before publication or write', async () => {
+  const source = await capture(), effect = vi.fn(), parent = path.dirname(file);
+  try {
+    await real.rename(parent, parent + '-moving'); await real.rename(parent + '-moving', path.join(folder, 'Review'));
+    expect(() => source.publicationCurrent()).toThrow(); await expect(source.replace('Never', effect)).rejects.toThrow();
+    expect(effect).not.toHaveBeenCalled(); expect(fsp.writeFile).not.toHaveBeenCalled(); expect(fsp.rename).not.toHaveBeenCalled();
+    expect(await real.readFile(path.join(folder, 'Review', 'SKILL.md'), 'utf8')).toContain('Original');
+  } finally { await source.close(); }
+});
+it('refuses an external hard-linked file before returning its contents or writing', async () => {
+  await real.writeFile(external, 'External private bytes'); await real.unlink(file); await real.link(external, file);
+  await expect(capture()).rejects.toThrow('agent_provider_skills_unavailable');
+  expect(fsp.writeFile).not.toHaveBeenCalled(); expect(fsp.rename).not.toHaveBeenCalled();
+  expect(await real.readFile(external, 'utf8')).toBe('External private bytes');
+});
+it('retires a file hard-linked after capture before final publication or replacement', async () => {
+  const source = await capture(), effect = vi.fn();
+  try {
+    await real.link(file, external);
+    expect(() => source.publicationCurrent()).toThrow(); await expect(source.replace('Never', effect)).rejects.toThrow();
+    expect(effect).not.toHaveBeenCalled(); expect(fsp.writeFile).not.toHaveBeenCalled(); expect(fsp.rename).not.toHaveBeenCalled();
+    expect(await real.readFile(external, 'utf8')).toBe(source.content);
+  } finally { await source.close(); }
 });
 it.skipIf(process.platform === 'win32')('refuses a linked manifest without treating its folders as ordinary', async () => {
   const other = path.join(root, 'manifest'); await real.writeFile(other, JSON.stringify({ skills: [] }));

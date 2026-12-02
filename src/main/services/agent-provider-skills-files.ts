@@ -19,12 +19,12 @@ const fail = (reason = 'unavailable'): never => { throw new Error(`agent_provide
 async function readFile(root: string, relative: string, maximum: number) {
   const witness = captureInstructionDisplayWitness(root, relative), file = path.join(root, relative);
   const before = fs.lstatSync(file, { bigint: true });
-  if (!before.isFile() || before.isSymbolicLink() || before.size > BigInt(maximum)) return fail();
+  if (!before.isFile() || before.isSymbolicLink() || before.nlink !== 1n || before.size > BigInt(maximum)) return fail();
   const handle = await fsp.open(file, fs.constants.O_RDONLY | fs.constants.O_NOFOLLOW | fs.constants.O_NONBLOCK);
   let content: string;
   try {
     const opened = await handle.stat({ bigint: true });
-    if (!opened.isFile() || opened.dev !== before.dev || opened.ino !== before.ino) return fail();
+    if (!opened.isFile() || opened.nlink !== 1n || opened.dev !== before.dev || opened.ino !== before.ino) return fail();
     const bytes = Buffer.alloc(maximum + 1);
     let size = 0;
     while (size < bytes.length) {
@@ -35,8 +35,12 @@ async function readFile(root: string, relative: string, maximum: number) {
     if (size > maximum) return fail();
     content = new TextDecoder('utf-8', { fatal: true, ignoreBOM: true }).decode(bytes.subarray(0, size));
   } finally { await handle.close(); }
-  if (!witness.current()) return fail('changed');
-  return { content, before, current: witness.current };
+  const current = () => {
+    try { return fs.lstatSync(file, { bigint: true }).nlink === 1n && witness.current(); }
+    catch { return false; }
+  };
+  if (!current()) return fail('changed');
+  return { content, before, current };
 }
 
 /** Missing manifest means ordinary files; an unreadable/malformed manifest never authorizes editing. */
@@ -51,7 +55,7 @@ async function managedFolders(root: string, folder: string) {
   if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return fail();
   const names = (parsed as { skills?: unknown }).skills;
   if (!Array.isArray(names) || names.length > 4096 || !names.every(isProviderSkillName)) return fail();
-  return { names: new Set(names as string[]), current: file.current };
+  return { names: new Set((names as string[]).map(name => name.toLowerCase())), current: file.current };
 }
 
 /** Injectable capture is for inert fixtures; production uses the existing registered ordinary target lease. */
@@ -83,7 +87,7 @@ export async function captureAgentProviderSkills(projectPath: string, agentId: s
       if (!absent.current() || !manifest.current() || signature !== JSON.stringify(entries())) return fail('changed');
     };
     current();
-    const rows = names.filter(isProviderSkillName).slice(0, MAX_LISTED_SKILLS).map(name => ({ name, managed: manifest.names.has(name) }));
+    const rows = names.filter(isProviderSkillName).slice(0, MAX_LISTED_SKILLS).map(name => ({ name, managed: manifest.names.has(name.toLowerCase()) }));
     return { projectId: native.project.id, provider: native.provider.id, scope: native.scope, relative: folder.replace(/\\/g, '/'), rows, total: names.length, omitted: names.length - rows.length,
       current, close: native.close };
   } catch (error) { await native.close(); throw error; }
@@ -98,12 +102,16 @@ export async function captureAgentProviderSkillFile(projectPath: string, agentId
     authorized(); native.current();
     const folder = skillsFolderOf(native.provider.conventions), relative = path.join(folder, name, 'SKILL.md');
     const manifest = await managedFolders(native.root, folder);
-    if (manifest.names.has(name)) return fail('managed');
+    if (manifest.names.has(name.toLowerCase())) return fail('managed');
+    // Filesystem lookup can accept aliases on case-insensitive/Windows volumes.
+    // Only an exact real directory entry is an editable skill selection.
+    const exactName = () => fs.readdirSync(path.join(native.root, folder), { withFileTypes: true }).some(entry => entry.isDirectory() && entry.name === name);
+    if (!exactName()) return fail('name_changed');
     const source = await readFile(native.root, relative, PROVIDER_SKILL_TEXT_BYTES);
     const file = path.join(native.root, relative), parents = captureInstructionParents(native.root, file);
     const check = (targetCurrent: () => void) => {
       authorized(); targetCurrent();
-      if (!source.current() || !manifest.current() || !parents()) return fail('changed');
+      if (!source.current() || !manifest.current() || !parents() || !exactName()) return fail('changed');
     };
     const current = () => check(native.current), publicationCurrent = () => check(native.publicationCurrent);
     current();
@@ -125,7 +133,7 @@ export async function captureAgentProviderSkillFile(projectPath: string, agentId
             const fd = fs.openSync(temporary, fs.constants.O_RDWR | fs.constants.O_NOFOLLOW | fs.constants.O_NONBLOCK);
             try {
               const staged = fs.fstatSync(fd, { bigint: true });
-              if (!staged.isFile() || staged.dev !== owned.dev || staged.ino !== owned.ino || staged.size !== owned.size
+              if (!staged.isFile() || staged.nlink !== 1n || staged.dev !== owned.dev || staged.ino !== owned.ino || staged.size !== owned.size
                 || staged.mtimeNs !== owned.mtimeNs || staged.ctimeNs !== owned.ctimeNs) return fail('changed');
               const expected = Buffer.from(content, 'utf8'), bytes = Buffer.alloc(expected.length + 1);
               let size = 0;

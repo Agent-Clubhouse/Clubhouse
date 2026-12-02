@@ -7,6 +7,7 @@ const fixture = vi.hoisted(() => ({ home: '', running: false, deny: vi.fn(() => 
 vi.mock('electron', () => ({ app: { getPath: () => fixture.home, isPackaged: false, on: vi.fn(), once: vi.fn() } }));
 vi.mock('child_process', () => ({ exec: fixture.deny, execSync: fixture.deny, execFile: fixture.deny, execFileSync: fixture.deny, spawn: fixture.deny }));
 vi.mock('fs', async original => ({ ...await original<typeof import('fs')>(), watch: vi.fn() }));
+vi.mock('fs/promises', async original => { const actual = await original<typeof import('fs/promises')>(); return { ...actual, writeFile: vi.fn(actual.writeFile) }; });
 vi.mock('./log-service', () => ({ appLog: vi.fn() }));
 vi.mock('./agent-system', async () => ({ resolveOrchestrator: vi.fn(async (_project: string, id?: string) => (await import('../orchestrators')).getProvider(id ?? 'claude-code')), isAgentRunning: () => fixture.running }));
 import { registerBuiltinProviders } from '../orchestrators';
@@ -77,4 +78,23 @@ it('actual same-scalar human renewal retires original source and reviewed owner 
     await expect(host.operations.admit(lifetimes.capture('human').key, proposal, () => {})).rejects.toThrow('agent_provider_skills_stale');
     expect(await fs.readFile(file, 'utf8')).toBe('Selected Codex skill');
   } finally { host.operations.close(); }
+});
+it.each([
+  ['agent-worktree', 'foo', 'Foo'], ['shared-project-root', 'foo', 'Foo'],
+  ['agent-worktree', 'Foo', 'Foo'], ['shared-project-root', 'Foo', 'Foo'],
+  ['agent-worktree', 'foo', 'foo.'], ['shared-project-root', 'foo', 'foo.'],
+] as const)('an ordinary %s with retained manifest entry foo refuses actual %s requested as %s without writes', async (scope, entry, requested) => {
+  const selectedRoot = scope === 'agent-worktree' ? worktree : root;
+  if (scope === 'shared-project-root') { row.worktreePath = root; await fs.writeFile(primary, JSON.stringify([row])); clearAgentConfigCache(); await getDurableConfig(root, 'selected'); }
+  const folder = path.join(selectedRoot, '.agents', 'skills');
+  await fs.mkdir(path.join(folder, entry), { recursive: true });
+  await fs.writeFile(path.join(folder, entry, 'SKILL.md'), 'Retained managed file');
+  await fs.writeFile(path.join(folder, '.clubhouse-managed-skills.json'), JSON.stringify({ skills: ['foo'] }));
+  const writes = vi.mocked(fs.writeFile); writes.mockClear();
+  try {
+    await expect(captureAgentProviderSkillFile(root, 'selected', requested, () => {})).rejects.toThrow(requested.endsWith('.') ? 'agent_provider_skills_invalid' : 'agent_provider_skills_managed');
+    expect(writes).not.toHaveBeenCalled();
+    expect(await fs.readFile(path.join(folder, entry, 'SKILL.md'), 'utf8')).toBe('Retained managed file');
+    expect(await fs.readdir(path.join(folder, entry))).toEqual(['SKILL.md']);
+  } finally { writes.mockClear(); }
 });

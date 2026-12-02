@@ -73,7 +73,7 @@ export interface AgentProviderSkillsInventory {
   rows: Array<{ name: string; managed: boolean }>; total: number; omitted: number;
 }
 export const isProviderSkillName = (value: unknown): value is string => typeof value === 'string'
-  && /^[a-zA-Z0-9_-][a-zA-Z0-9_.-]{0,199}$/.test(value) && value !== '.' && value !== '..';
+  && /^[a-zA-Z0-9_-][a-zA-Z0-9_.-]{0,199}$/.test(value) && !/[. ]$/.test(value) && value !== '.' && value !== '..';
 export const isAgentProviderSkillsAgent = (value: unknown): value is AgentProviderSkillsAgent => object(value)
   && keys(value, ['projectId', 'agentId']) && id(value.projectId) && id(value.agentId) && value.projectId !== 'dispatcher';
 export function isAgentProviderSkillsInventory(value: unknown, target: AgentProviderSkillsAgent): value is AgentProviderSkillsInventory {
