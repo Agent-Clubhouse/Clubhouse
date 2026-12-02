@@ -7,6 +7,7 @@
 
 import { GRANT_ACTION_LABELS } from '../../../shared/agent-grant-changes';
 import { noteAskOutcome } from './ask-outcome-observer';
+import { remoteAskOrigin } from './ask-origin';
 import { GRANT_REQUEST_DETAILS_MAX, GRANT_REQUEST_REASON_MAX, type GrantRequest } from '../../../shared/grant-requests';
 import { getDurableConfig } from '../agent-config';
 import { agentRegistry } from '../agent-registry';
@@ -86,7 +87,10 @@ async function askFirstOnce(agentId: string, toolName: string, args: Record<stri
   if (!projectPath) {
     return { kind: 'asked', text: 'This call needs the user\'s approval, and Clubhouse couldn\'t place your request. Ask the user directly.' };
   }
-  const described = description === undefined ? await describedArgs(toolName, args) : { detail: description, argumentsText: argsText(args) };
+  const plain = description === undefined ? await describedArgs(toolName, args) : { detail: description, argumentsText: argsText(args) };
+  // Run for another computer's Dispatcher (#4138): Needs you says so. Labelling only; the key and approval are unchanged.
+  const origin = remoteAskOrigin();
+  const described = origin ? { ...plain, detail: `Asked from another computer: ${origin.name} on ${origin.machineName}. ${plain.detail ?? ''}`.trim() } : plain;
   const details = [described.detail, described.argumentsText].filter(Boolean).join('\n\n') || undefined;
   if (details && details.length > GRANT_REQUEST_DETAILS_MAX) {
     return { kind: 'asked', text: 'This call needs the user\'s approval, and its arguments are too long for them to review. Make smaller calls, or ask the user directly.' };

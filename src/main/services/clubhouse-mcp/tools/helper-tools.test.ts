@@ -10,6 +10,8 @@ import { IPC } from '../../../../shared/ipc-channels';
 import { resolveHelperAccess, type AgentLaunchAccess } from '../../../../shared/orchestration-policy';
 import type { FederatedRequest } from '../../../../shared/dispatcher-federation-requests';
 import * as remoteProjectReads from '../../annex-agent-calls';
+import * as remoteSnapshots from './remote-snapshots';
+import { setDispatcherAgent as markDispatcher } from '../dispatcher-gate';
 import * as recipientGrantStore from '../../agent-grants-store';
 import { captureFederationInputs, prepareFederationInput, startFederationTurnTracking } from '../../dispatcher-federation-context';
 import { _setLocalWorkStoreForTesting, type LocalWorkFile } from '../../dispatcher-federation-local-work';
@@ -2296,6 +2298,25 @@ describe('helpers in another project', () => {
   });
 
   describe('list_projects', () => {
+    it('gives the Dispatcher every other computer\'s projects with their age, reachable or not; a read for another computer gets only its own (#4011)', async () => {
+      markDispatcher('orch', true);
+      const stale = { connection: 'disconnected', snapshot: { source: 'cached', as_of: null, age_seconds: null } };
+      const computers = vi.spyOn(remoteSnapshots, 'cachedComputers').mockReturnValue([
+        { machine: { fingerprint: 'aa', name: 'Mini' }, freshness: stale, data: null },
+        { machine: { fingerprint: 'bb', name: 'Studio' }, freshness: { connection: 'connected', snapshot: { source: 'connected', as_of: 'then', age_seconds: 4 } },
+          data: { projects: [{ id: 'p1', name: 'atlas', displayName: 'Atlas', path: '/far/atlas' }] } as never },
+      ]);
+      try {
+        const body = parse(await callTool('orch', 'list_projects', {}));
+        expect(body.other_computers).toEqual([
+          { machine: { fingerprint: 'aa', name: 'Mini' }, ...stale, projects: null },
+          { machine: { fingerprint: 'bb', name: 'Studio' }, connection: 'connected', snapshot: { source: 'connected', as_of: 'then', age_seconds: 4 }, projects: [{ id: 'p1', name: 'Atlas', path: '/far/atlas' }] },
+        ]);
+        vi.spyOn(remoteProjectReads, 'currentRemoteCaller').mockReturnValueOnce({ agentId: 'theirs', machineId: 'bb' } as never);
+        expect(parse(await callTool('orch', 'list_projects', {}))).not.toHaveProperty('other_computers');
+      } finally { computers.mockRestore(); markDispatcher('orch', false); }
+    });
+
     it('is listed and callable only with the cross-project gate open', async () => {
       expect(getScopedToolList('orch').map((t) => t.name)).not.toContain('list_projects');
       const refused = await callTool('orch', 'list_projects', {});

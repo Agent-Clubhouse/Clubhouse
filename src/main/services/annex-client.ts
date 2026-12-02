@@ -1,4 +1,5 @@
 import { CHECKPOINT_ERROR_PREFIX, CHECKPOINT_LIMITS, isCheckpointView, isCheckpointAdmission, isCheckpointReceipt, sameCheckpointTarget, type CheckpointTarget, type CheckpointChange } from '../../shared/remote-checkpoint-operation';
+import { notePairingRenewed } from './annex-pairing-renewal';
 import { isAgentSessionResumeResult, type AgentSessionResumeResult } from '../../shared/agent-session-resume';
 import { UPDATE_RECOVERY_PATH, isUpdateRecovery, isUpdateRecoveryAction, type UpdateRecovery, type UpdateRecoveryAction } from '../../shared/annex-update-recovery';
 import { OPERATION_REFUSAL_HEADER } from '../../shared/operation-receipt';
@@ -4249,6 +4250,8 @@ async function pairOverTls(target: {
   }, certContinuity)));
 
   probedCertificates.delete(fingerprint);
+  // A new pairing starts new read lifetimes on this side too (#4129); earlier pending reads end.
+  notePairingRenewed(fingerprint);
   if (myPairing) membership.adoptOwnPairing(myPairing);
   if (body.network === 1 && annexSettings.networkEnabled(localSettings)) membership.noteLocalJoin(fingerprint);
   if (discoveredServices.delete(fingerprint)) broadcastDiscoveredChanged();

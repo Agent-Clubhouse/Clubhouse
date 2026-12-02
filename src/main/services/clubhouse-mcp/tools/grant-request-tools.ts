@@ -15,6 +15,8 @@ import { listGrantRequests, recordGrantRequest } from '../../grant-requests';
 import { grantRequestPlaces } from '../../grant-request-places';
 import { grantRequestShown } from '../../mobile-grant-requests';
 import * as projectStore from '../../project-store';
+import { currentRemoteCaller } from '../../annex-agent-calls';
+import { cachedComputers } from './remote-snapshots';
 import { appLog } from '../../log-service';
 import { agentNameOf } from '../ask-first';
 import { callerGrants } from '../grant-check';
@@ -47,6 +49,21 @@ export function pendingApprovalRow(request: GrantRequest): Record<string, unknow
     ...(request.detail !== undefined && { detail: request.detail.length > PENDING_DETAIL_MAX ? `${request.detail.slice(0, PENDING_DETAIL_MAX)}…` : request.detail }),
     createdAt: request.createdAt, expiresAt: request.expiresAt,
   };
+}
+
+/** Each other computer's Needs you from its last snapshot (#4011): read only, labelled with the computer and its age. */
+function otherComputersApprovals(now = Date.now()): Array<Record<string, unknown>> {
+  return cachedComputers(now).map(({ machine, freshness, data }) => ({
+    machine, ...freshness,
+    approvals: data?.grantRequests === undefined ? null : data.grantRequests
+      .filter((row) => Date.parse(row.expiresAt) > now)
+      .map((row) => ({
+        requestId: row.requestId, kind: row.kind, agentName: row.agent.name, where: row.where, actions: [...row.actions],
+        ...(row.toolName && { toolName: row.toolName }),
+        ...(row.detail && { detail: row.detail.length > PENDING_DETAIL_MAX ? `${row.detail.slice(0, PENDING_DETAIL_MAX)}…` : row.detail }),
+        createdAt: row.requestedAt, expiresAt: row.expiresAt,
+      })),
+  }));
 }
 
 export function registerGrantRequestTools(): void {
@@ -121,13 +138,17 @@ export function registerGrantRequestTools(): void {
       description:
         'List the permission requests waiting for a person on this computer, oldest first: request id, kind, agent, where, permissions, tool and its plain-words line, and when it expires. '
         + 'Read-only: only a person answers them, in Needs you on any paired desktop or phone. '
+        + 'Without machine, other_computers adds what each other computer\'s Needs you showed in its last snapshot, with its age. '
         + 'With machine, that computer\'s Dispatcher lists its own, under its own permissions and approval.',
       inputSchema: { type: 'object', properties: { machine: { type: 'string', description: 'Optional paired computer name or fingerprint from list_other_dispatchers. That computer\'s Dispatcher runs this read under its own permissions and approval; its own list is returned.' } } },
     },
     async () => {
       // Only the requests Needs you shows, by the same rule as devices.
       const places = grantRequestPlaces(await projectStore.list());
-      return text(JSON.stringify({ approvals: listGrantRequests().filter((request) => grantRequestShown(places, request)).map(pendingApprovalRow) }));
+      const approvals = listGrantRequests().filter((request) => grantRequestShown(places, request)).map(pendingApprovalRow);
+      // Read for another computer's Dispatcher: only this computer's own requests (#4138).
+      const others = currentRemoteCaller() ? [] : otherComputersApprovals();
+      return text(JSON.stringify({ approvals, ...(others.length > 0 && { other_computers: others }) }));
     },
     { group: 'dispatcher', grant: { actions: ['agent.read'], target: 'app' } },
   );
