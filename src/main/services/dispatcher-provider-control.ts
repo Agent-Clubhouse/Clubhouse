@@ -30,7 +30,10 @@ export async function dispatcherProviderControl(callerId: string, targetId: stri
   let recipientConfig: string | undefined;
   const assertAuthorized = async () => {
     const syncCheck = () => {
-      if (recipient) { recipient.assertAuthorized(); return; }
+      if (recipient) recipient.assertAuthorized();
+      // A recipient control from another computer replaces the local checks. This computer's own Dispatcher
+      // acting for another computer (#4011) passes both: its token fence and every local check below.
+      if (recipient && !recipient.ownDispatcher) return;
       if (!isDispatcherAgent(callerId) || mcpCallAccess(callerId, agentRegistry.get(callerId)?.projectPath) !== 'open') refuse('not_dispatcher');
       if (callerId === targetId) refuse('self_target');
       const wire = wireOf();

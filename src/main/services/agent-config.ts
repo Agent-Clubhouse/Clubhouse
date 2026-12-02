@@ -1708,7 +1708,7 @@ export function commitPatchMembership(projectPath: string, originalRows: readonl
   const entry = configCache.get(projectPath);
   if (!entry || !entry.identity || entry.dirty || entry.pendingFlush || entry.flushTimer || entry.flushBarriers
     || originalRows.length > CACHED_DURABLE_CONFIGS_MAX_AGENTS) throw new Error('patch_membership_pristine_cache_required');
-  let expected = JSON.stringify(originalRows), revision = entry.revision, closed = false, retired = false;
+  let expected = JSON.stringify(originalRows), revision = entry.revision, closed = false, retired = false, targetHeld = false, timeoutExpired = false;
   if (Buffer.byteLength(expected) > CACHED_DURABLE_CONFIGS_MAX_BYTES || JSON.stringify(entry.agents) !== expected) throw new Error('patch_membership_pristine_cache_required');
   let expectedAgents = entry.agents, originalRowsByPosition = [...entry.agents];
   const sameRows = () => entry.agents === expectedAgents && entry.agents.length === originalRowsByPosition.length
@@ -1748,9 +1748,16 @@ export function commitPatchMembership(projectPath: string, originalRows: readonl
         current(); // A synchronous ordinary listener may itself change the cache; never adopt that newer revision.
       },
     });
-    // One fixed lifetime; successful scope commits do not extend a held reservation or strand normal flush barriers.
-    timer = setTimeout(() => writer.dispose(), 5 * 60_000); timer.unref?.();
-    return writer;
+    // Fixed expiry blocks a later admission. Only an already admitted target
+    // may finish with these original witnesses; its finally releases waiters.
+    timer = setTimeout(() => { timeoutExpired = true; if (!targetHeld) writer.dispose(); }, 5 * 60_000); timer.unref?.();
+    return { ...writer,
+      holdTarget() {
+        writer.current(); if (targetHeld || timeoutExpired) throw new Error('patch_membership_target_admission_expired'); targetHeld = true;
+        let held = true;
+        return () => { if (!held) return; held = false; targetHeld = false; if (timeoutExpired) writer.dispose(); };
+      },
+    };
   } catch (error) { release(); throw error; }
 }
 

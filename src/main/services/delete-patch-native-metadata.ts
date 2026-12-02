@@ -121,6 +121,16 @@ export function captureDeletePatchNativeMetadata(rawInventories: readonly PatchM
   };
   return {
     current,
+    /** All affected writers participate in current(); an idle sibling's timer
+     * must not indirectly retire the original admitted target mid-settlement. */
+    holdTarget(target: Readonly<PatchOutcomeTarget>) {
+      current(); selected(target);
+      const releases: Array<() => void> = [];
+      try { for (const writer of writers.values()) releases.push(writer.holdTarget()); current(); }
+      catch (error) { for (const release of releases) release(); throw error; }
+      let held = true;
+      return () => { if (!held) return; held = false; for (const release of releases) release(); };
+    },
     beforeEffect(target: Readonly<PatchOutcomeTarget>, raw: Reports) {
       try { current(); selected(target); if (reports(raw).get(key(target))?.removal) fail(); current(); } catch (error) { retired = true; throw error; }
     },

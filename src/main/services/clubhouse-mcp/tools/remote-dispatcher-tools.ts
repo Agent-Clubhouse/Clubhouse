@@ -49,6 +49,23 @@ export function registerRemoteDispatcherTools(): void {
     }, required: ['machine', 'agent'] },
   }, async () => text('This sleeps an agent on another computer. Locally, use that agent\'s own sleep_agent connection tool.'),
   { group: 'dispatcher', grant: 'called_tool' });
+  // #4011: forward only, like sleep_remote_agent. That computer's Dispatcher runs its own bound preview_provider or
+  // change_provider for the agent, under its own permission, Ask and disabled-tool switch. No local path here.
+  for (const change of [false, true]) {
+    registerGlobalTool(change ? 'change_remote_agent_provider' : 'preview_remote_agent_provider', {
+      description: change
+        ? 'Save the previewed CLI for a sleeping agent on another computer. That computer\'s Dispatcher uses its own connection to the agent, under its own permission and approval, as if it had called change_provider itself. Requires expectedState from preview_remote_agent_provider. Never stops or wakes the agent.'
+        : 'Preview a CLI change for an agent on another computer. That computer\'s Dispatcher uses its own connection to the agent, under its own permission and approval, as if it had called preview_provider itself, and returns an expectedState token for change_remote_agent_provider. Sleep the agent first.',
+      inputSchema: { type: 'object', properties: {
+        machine: { type: 'string', description: 'The computer, from list_other_dispatchers.' },
+        agent: { type: 'string', description: 'The agent\'s id or name on that computer.' },
+        provider: { type: 'string' },
+        ...(change && { expectedState: { type: 'string', description: 'From preview_remote_agent_provider for the same agent and provider.' } }),
+        idempotency_key: REMOTE_MANAGEMENT_PROPERTIES.idempotency_key,
+      }, required: ['machine', 'agent', 'provider', ...(change ? ['expectedState'] : [])] },
+    }, async () => text(`This works on another computer. Locally, use that agent's own ${change ? 'change_provider' : 'preview_provider'} connection tool.`),
+    { group: 'dispatcher', grant: 'called_tool' });
+  }
   registerGlobalTool('offer_handoff_to_remote_dispatcher', {
     description: 'Offer a Handoff agreement to the Dispatcher on a named computer. Uses offer_handoff with its normal permissions and Ask first approval. Never auto-accepts or creates a federated work request. Read get_handoff for its own agreement lifecycle.',
     inputSchema: { type: 'object', properties: { machine: { type: 'string' }, task: { type: 'string' }, brief: { type: 'string' }, mode: { type: 'string', enum: ['branch', 'worktree'] }, manifest: { type: 'object' } }, required: ['machine', 'task', 'brief', 'mode'] },

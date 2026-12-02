@@ -92,10 +92,11 @@ describe('tool grant declarations (#2967)', () => {
     expect(allowed.filter((v) => v !== 'other' && !names.has(v))).toEqual([]);
   });
 
-  it('only wire delegation, the remote Handoff alias and remote sleep pass through to a separately checked tool', () => {
+  it('only wire delegation, the remote Handoff alias and remote sleep and provider controls pass through to a separately checked tool', () => {
     const passThrough = registerAll().filter((t) => isToolGrantPassThrough(t.grant)).map((t) => `${t.name}: ${t.grant}`);
-    // sleep_remote_agent (#4011): the receiving Dispatcher runs its own bound sleep_agent, which its registry checks.
-    expect(passThrough).toEqual(['call_wire_tool: called_tool', 'sleep_remote_agent: called_tool', 'offer_handoff_to_remote_dispatcher: called_tool']);
+    // sleep_remote_agent and the provider pair (#4011): the receiving Dispatcher runs its own bound sleep_agent,
+    // preview_provider or change_provider, which its registry checks.
+    expect(passThrough).toEqual(['call_wire_tool: called_tool', 'sleep_remote_agent: called_tool', 'preview_remote_agent_provider: called_tool', 'change_remote_agent_provider: called_tool', 'offer_handoff_to_remote_dispatcher: called_tool']);
   });
 
   it('derives permission disclosures from every declaration, including conditional actions (#3275)', () => {
@@ -179,6 +180,8 @@ describe('tool grant declarations (#2967)', () => {
       message_remote_dispatcher: agent.message on remote_dispatcher
       send_file_to_remote_dispatcher: agent.message on remote_dispatcher
       sleep_remote_agent: (called_tool)
+      preview_remote_agent_provider: (called_tool)
+      change_remote_agent_provider: (called_tool)
       offer_handoff_to_remote_dispatcher: (called_tool)
       list_group_projects: settings.app.read on app
       open_group_project_directory: settings.app.read on app

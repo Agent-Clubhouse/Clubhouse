@@ -15,6 +15,7 @@ import { readDisplaySettings, ownDisplayValue, displayInput, agentDisplayInput, 
 import { normalizeGrantChanges, type AgentGrantChanges } from '../../shared/agent-grant-changes';
 import { notifyToolGateChange } from './clubhouse-mcp/orchestration-gate';
 import { randomUUID } from 'crypto';
+import { currentSettingsOrigin, type SettingsAuditSurface } from './settings-audit';
 
 interface AgentGrantsFile {
   agents: Record<string, AgentGrantChanges>;
@@ -33,6 +34,29 @@ export function getAgentGrantChanges(agentId: string): AgentGrantChanges | undef
 }
 export function getAgentGrantRevision(agentId: string): string { return store.get().revisions?.[agentId] ?? 'legacy'; }
 
+/** The surfaces a person answers from. Anything else (an agent, the Dispatcher, Clubhouse itself) is not a person's save. */
+const PERSON_SURFACES: ReadonlySet<SettingsAuditSurface> = new Set(['ui', 'annex_desktop', 'mobile']);
+const REVISION_TRAIL_LIMIT = 16;
+/** Per agent, the recent revisions in order with who made each, in this process only. Never saved. */
+const revisionTrail = new Map<string, { from: string; revision: string; person: boolean }[]>();
+
+/**
+ * Whether every change to an agent's permissions after revision `since` was a person saving them. False when
+ * the trail doesn't reach back to `since` (an unknown change is not a person's).
+ */
+export function grantChangesAllByPerson(agentId: string, since: string): boolean {
+  const current = getAgentGrantRevision(agentId);
+  if (current === since) return true;
+  const trail = revisionTrail.get(agentId) ?? [];
+  let at = since;
+  for (let steps = 0; at !== current && steps <= REVISION_TRAIL_LIMIT; steps++) {
+    const next = trail.find((entry) => entry.from === at);
+    if (!next || !next.person) return false;
+    at = next.revision;
+  }
+  return at === current;
+}
+
 /** Every agent with saved changes: for finding who holds a grant on one target (#3360). */
 export function listAgentsWithGrantChanges(): string[] {
   const agents = store.get().agents;
@@ -46,14 +70,18 @@ export async function updateAgentGrantChanges(
   precondition?: SettingsCommitPrecondition,
 ): Promise<AgentGrantChanges | undefined> {
   let next: AgentGrantChanges | undefined;
+  let recorded: { from: string; revision: string; person: boolean } | undefined;
   await store.update((file) => {
     const agents = { ...(file.agents ?? {}) };
     const current = Object.prototype.hasOwnProperty.call(agents, agentId) ? normalizeGrantChanges(agents[agentId]) : undefined;
     next = normalizeGrantChanges(fn(current));
     if (next) agents[agentId] = next;
     else delete agents[agentId];
-    return { agents, revisions: { ...file.revisions, [agentId]: randomUUID() } };
+    const revision = randomUUID();
+    recorded = { from: file.revisions?.[agentId] ?? 'legacy', revision, person: PERSON_SURFACES.has(currentSettingsOrigin().surface) };
+    return { agents, revisions: { ...file.revisions, [agentId]: revision } };
   }, precondition);
+  if (recorded) revisionTrail.set(agentId, [...(revisionTrail.get(agentId) ?? []), recorded].slice(-REVISION_TRAIL_LIMIT));
   // The next call is checked against it; the CLI lists its tools again.
   notifyToolGateChange(agentId);
   return next;

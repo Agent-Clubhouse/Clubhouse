@@ -12,7 +12,8 @@ import { getDispatcherAgentId, isDispatcherEnabled } from './dispatcher/dispatch
 import { buildToolName, callTool, refusalReasonOf, runAgentToolForRemoteCaller } from './clubhouse-mcp/tool-registry';
 import { bindingManager } from './clubhouse-mcp/binding-manager';
 import { observeAskOutcomes } from './clubhouse-mcp/ask-outcome-observer';
-import { runOwnDispatcherSleep } from './federation-own-sleep';
+import { runOwnDispatcherControl, type OwnControlTool } from './federation-own-control';
+import { agentRegistry } from './agent-registry';
 import { isForwardedNewsCall, receiveFollowerNews } from './dispatcher-follower-news';
 
 export const federationReceiver: DispatcherAgentCallReceiver = {
@@ -104,7 +105,8 @@ async function runManagement(targetId: string, tool: string, args: Record<string
     content: [{ type: 'text', text: 'That is not available on this computer\'s Dispatcher.' }], isError: true, annexDelivery: { state: 'refused', reason: 'not_dispatcher' },
   };
   const { machine: _machine, idempotency_key: _key, ...local } = args;
-  if (tool === 'sleep_remote_agent') return runOwnSleep(targetId, local, caller);
+  const own = OWN_CONTROLS[tool];
+  if (own) return runOwnControl(targetId, own, local, caller);
   const { value: result, outcomes } = await observeAskOutcomes(() => callTool(targetId, tool, local));
   // Refused by the registry before any handler ran: nothing changed, so say refused, not unknown.
   const refused = refusalReasonOf(result);
@@ -127,29 +129,56 @@ function stoppedAtAsk(tool: string, result: AgentToolRunResult, outcomes: Readon
 }
 
 /**
- * Sleep across computers (#4011): this Dispatcher runs its OWN bound sleep_agent wire tool for one of its
- * local agents, under its own grant, Ask and disabled-tool switch, inside a one-use token. No other wire
- * tool, no binding to an agent on a third computer, no argument beyond the agent and force.
+ * Dispatcher controls across computers (#4011): each remote tool runs exactly one of this Dispatcher's OWN
+ * bound wire tools, with exactly the local tool's arguments plus `agent`. Nothing else is reachable this way.
  */
-async function runOwnSleep(dispatcherId: string, args: Record<string, unknown>, caller: { agentId: string; machineId: string }): Promise<AgentToolRunResult> {
+const OWN_CONTROLS: Readonly<Record<string, { tool: OwnControlTool; args: Readonly<Record<string, 'string' | 'boolean'>>; required: readonly string[] }>> = {
+  sleep_remote_agent: { tool: 'sleep_agent', args: { force: 'boolean' }, required: [] },
+  preview_remote_agent_provider: { tool: 'preview_provider', args: { provider: 'string' }, required: ['provider'] },
+  change_remote_agent_provider: { tool: 'change_provider', args: { provider: 'string', expectedState: 'string' }, required: ['provider', 'expectedState'] },
+};
+
+/**
+ * This Dispatcher runs its OWN bound wire tool (sleep_agent, preview_provider or change_provider) for one of its
+ * local agents, under its own grant, Ask and disabled-tool switch, inside a one-use token for that exact tool.
+ * No other wire tool, no binding to an agent on a third computer, no argument beyond the local tool's own.
+ */
+async function runOwnControl(dispatcherId: string, own: (typeof OWN_CONTROLS)[string], args: Record<string, unknown>, caller: { agentId: string; machineId: string }): Promise<AgentToolRunResult> {
   const refused = (reason: string, text: string): AgentToolRunResult => ({ content: [{ type: 'text', text }], isError: true, annexDelivery: { state: 'refused', reason } });
-  if (Object.keys(args).some((key) => key !== 'agent' && key !== 'force') || typeof args.agent !== 'string' || !args.agent.trim()
-    || (args.force !== undefined && typeof args.force !== 'boolean')) return refused('invalid_args', 'Give agent, and optionally force, only.');
-  const ref = args.agent.trim();
+  const { agent, ...toolArgs } = args;
+  if (typeof agent !== 'string' || !agent.trim()
+    || Object.entries(toolArgs).some(([key, value]) => !Object.prototype.hasOwnProperty.call(own.args, key) || typeof value !== own.args[key] || (typeof value === 'string' && !value))
+    || own.required.some((key) => toolArgs[key] === undefined)) {
+    return refused('invalid_args', `Give agent${Object.keys(own.args).length ? ` and ${Object.keys(own.args).join(', ')}` : ''} only.`);
+  }
+  const ref = agent.trim();
   const wires = bindingManager.getBindingsForAgent(dispatcherId).filter((b) => b.targetKind === 'agent' && !remoteMachineOf(b.targetId));
   const exact = wires.filter((b) => b.targetId === ref);
   const named = exact.length ? exact : wires.filter((b) => b.label === ref || b.targetName === ref);
   if (named.length > 1) return refused('ambiguous_agent', 'More than one agent connected to this computer\'s Dispatcher has that name. Use its id.');
   const binding = named[0];
   if (!binding) return refused('not_connected', 'That agent is not connected to this computer\'s Dispatcher.');
+  const targetId = binding.targetId;
+  // A denied sleep control cannot be bypassed by a provider control, as locally.
+  const denied = own.tool === 'sleep_agent' ? ['sleep_agent'] : [own.tool, 'sleep_agent'];
   const publication = captureControllerPublication(caller.machineId);
-  const current = () => getDispatcherAgentId() === dispatcherId && isDispatcherEnabled()
-    && bindingManager.getBindingsForAgent(dispatcherId).includes(binding) && !binding.disabledTools?.includes('sleep_agent')
-    && remoteFederationController(caller.machineId)?.agentId === caller.agentId
-    && !!federationDirection({ agentId: caller.agentId, machineId: caller.machineId }, { agentId: dispatcherId }) && publication.current();
-  if (!current()) return refused('authorization_revoked', 'The connection changed before this sleep ran.');
-  const result = await runOwnDispatcherSleep({ dispatcherId, targetId: binding.targetId, machine: caller.machineId, callerAgentId: caller.agentId, current },
-    () => callTool(dispatcherId, buildToolName(binding, 'sleep_agent'), args.force === undefined ? {} : { force: args.force }));
+  const grantRevision = getAgentGrantRevision(dispatcherId);
+  const target = agentRegistry.get(targetId);
+  const targetNonce = target?.nonce;
+  // The same wire by its stable key (#4157), not object identity: a re-read binding is still this wire.
+  const wire = () => bindingManager.getBindingsForAgent(dispatcherId).filter((b) => b.targetKind === 'agent' && b.targetId === targetId);
+  const current = () => {
+    const live = wire();
+    return getDispatcherAgentId() === dispatcherId && isDispatcherEnabled()
+      && live.length === 1 && !live[0].disabledTools?.some((tool) => denied.includes(tool))
+      && getAgentGrantRevision(dispatcherId) === grantRevision
+      && agentRegistry.get(targetId) === target && agentRegistry.get(targetId)?.nonce === targetNonce
+      && remoteFederationController(caller.machineId)?.agentId === caller.agentId
+      && !!federationDirection({ agentId: caller.agentId, machineId: caller.machineId }, { agentId: dispatcherId }) && publication.current();
+  };
+  if (!current()) return refused('authorization_revoked', 'The connection changed before this call ran.');
+  const result = await runOwnDispatcherControl({ tool: own.tool, dispatcherId, targetId, machine: caller.machineId, callerAgentId: caller.agentId, current },
+    () => callTool(dispatcherId, buildToolName(binding, own.tool), toolArgs));
   const registryRefusal = refusalReasonOf(result);
   return registryRefusal ? { ...result, annexDelivery: { state: 'refused', reason: registryRefusal } } : result;
 }
