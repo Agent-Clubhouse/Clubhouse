@@ -3,9 +3,9 @@ import { promisify } from 'util';
 import * as path from 'path';
 
 const exec = promisify(execFile);
-// A cold PowerShell on a loaded runner can take well over 10 s; a killed verify
+// A cold PowerShell on a loaded runner can exceed 20 s; a killed verify
 // leaves the root half-initialized, so allow generous headroom.
-const VERIFY_TIMEOUT = 20_000;
+const VERIFY_TIMEOUT = 60_000;
 // Fixed script only. Paths and the initialization decision travel through the
 // environment, never PowerShell source or shell quoting (#2239).
 const SCRIPT = `
@@ -38,13 +38,13 @@ if ($rule.IdentityReference.Value -ne $sid.Value -or $rule.AccessControlType -ne
 
 /** Only a newly/exclusively created root may have its DACL initialized. Existing
  * roots must already have precisely the current SID's protected, inheritable ACL. */
-export async function verifyWindowsQuarantineRoot(directory: string, created: boolean): Promise<void> {
+export async function verifyWindowsQuarantineRoot(directory: string, created: boolean, verifyTimeoutMs = VERIFY_TIMEOUT): Promise<void> {
   const systemRoot = process.env.SystemRoot ?? 'C:\\Windows';
   if (!path.win32.isAbsolute(systemRoot)) throw new Error('Unverified Windows quarantine root.');
   const executable = path.win32.join(systemRoot, 'System32', 'WindowsPowerShell', 'v1.0', 'powershell.exe');
   const result = await exec(executable, ['-NoProfile', '-NonInteractive', '-EncodedCommand', Buffer.from(SCRIPT, 'utf16le').toString('base64')], {
     env: { ...process.env, CLUBHOUSE_QUARANTINE_PATH: directory, CLUBHOUSE_QUARANTINE_INITIALIZE: created ? '1' : '0' },
-    timeout: VERIFY_TIMEOUT, maxBuffer: 64 * 1024, windowsHide: true, shell: false,
+    timeout: verifyTimeoutMs, maxBuffer: 64 * 1024, windowsHide: true, shell: false,
   });
   if (result.stdout.trim() !== '{"verified":true}') throw new Error('Unverified Windows quarantine root.');
 }
@@ -68,14 +68,14 @@ if (@([System.IO.Directory]::EnumerateFileSystemEntries($target)).Count -ne 0) {
 /** A root that failed verification may be removed and re-created only if it is
  * provably ours and holds nothing: current-user owner, no reparse point in its
  * ancestor chain, and empty. Anything else stays failed closed. */
-export async function inspectWindowsQuarantineRoot(directory: string): Promise<boolean> {
+export async function inspectWindowsQuarantineRoot(directory: string, verifyTimeoutMs = VERIFY_TIMEOUT): Promise<boolean> {
   const systemRoot = process.env.SystemRoot ?? 'C:\\Windows';
   if (!path.win32.isAbsolute(systemRoot)) return false;
   const executable = path.win32.join(systemRoot, 'System32', 'WindowsPowerShell', 'v1.0', 'powershell.exe');
   try {
     const result = await exec(executable, ['-NoProfile', '-NonInteractive', '-EncodedCommand', Buffer.from(INSPECT_SCRIPT, 'utf16le').toString('base64')], {
       env: { ...process.env, CLUBHOUSE_QUARANTINE_PATH: directory },
-      timeout: VERIFY_TIMEOUT, maxBuffer: 64 * 1024, windowsHide: true, shell: false,
+      timeout: verifyTimeoutMs, maxBuffer: 64 * 1024, windowsHide: true, shell: false,
     });
     return result.stdout.trim() === '{"recoverable":true}';
   } catch { return false; /* telemetry-exempt: an uninspectable root is never recovered */ }
