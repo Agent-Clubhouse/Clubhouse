@@ -994,6 +994,7 @@ export const ATTR = {
   ipcChannel: enumAttr('clubhouse.ipc.channel', [...ipcChannelNames(), 'other']),
   annexRoute: enumAttr('clubhouse.annex.route', [
     'GET /api/v1/app/settings',
+    'GET /api/v1/app/other-preferences',
     'GET /api/v1/app/notification-settings',
     'GET /api/v1/app/managed-library',
     'GET /api/v1/app/agent-defaults',

@@ -276,6 +276,7 @@ import { GROUP_SCOPE_ERROR_PREFIX, GROUP_SCOPE_LIMITS, decodeGroupScopeQuery } f
 import { createAnnexNotificationSettingsRead } from './annex-notification-settings-host';
 import { createAnnexManagedLibraryRead } from './annex-managed-library-host';
 import { createAnnexAgentAppDefaultsRead } from './annex-agent-app-defaults-host';
+import { createAnnexOtherAppPreferencesRead } from './annex-other-app-preferences-host';
 import { combinePrivateReadAssertions, sendPrivateJson } from './annex-private-read';
 import { createAnnexAgentProviderMcp } from './annex-agent-provider-mcp-host';
 import { createAnnexAgentPermissions } from './annex-agent-permissions-host';
@@ -5049,6 +5050,27 @@ async function handleAgentAppDefaultsRoute(ctx: AnnexRouteContext): Promise<void
     sendPrivateJson(ctx.res, 403, { error: 'agent_app_defaults_unavailable' }, current);
   }
 }
+const otherAppPreferencesRead = createAnnexOtherAppPreferencesRead();
+async function handleOtherAppPreferencesRoute(ctx: AnnexRouteContext): Promise<void> {
+  ctx.res.setHeader('Cache-Control', 'no-store');
+  if (ctx.requireMtls()) return;
+  const principal = { ...ctx.principal }, server = tlsServer, generation = serverGeneration;
+  const pairing = humanPairings.capture(principal.fingerprint);
+  const current = combinePrivateReadAssertions(ctx.assertRecoveryCurrent, () => {
+    if (!server || server !== tlsServer || generation !== serverGeneration || !pairing.current()
+      || !stillAuthorized(principal, authorizerDeps) || !ctx.reauthorize().ok || !reverseRequestLive(ctx.req)
+      || ctx.req.aborted || ctx.res.destroyed || ctx.req.socket?.destroyed) throw new Error('other_app_preferences_authorization_revoked');
+  });
+  ctx.assertRecoveryCurrent = current;
+  try {
+    current(); const answer = otherAppPreferencesRead(current);
+    ctx.assertRecoveryCurrent = combinePrivateReadAssertions(current, answer.assertRecoveryCurrent);
+    sendPrivateJson(ctx.res, 200, answer.data, ctx.assertRecoveryCurrent);
+  } catch {
+    // telemetry-exempt: no path, command text, preference or raw error enters refusal/replay diagnostics.
+    sendPrivateJson(ctx.res, 403, { error: 'other_app_preferences_unavailable' }, current);
+  }
+}
 async function handleAgentActionsCatalogRoute(ctx: AnnexRouteContext): Promise<void> {
   ctx.res.setHeader('Cache-Control', 'no-store');
   if (ctx.requireMtls()) return;
@@ -7258,6 +7280,7 @@ const ANNEX_HTTP_ROUTE_TABLE: AnnexHttpRoute[] = [
   { method: 'GET', pattern: /^\/api\/v1\/app\/notification-settings$/, handler: Object.assign(handleNotificationSettingsRoute, { privateRead: true as const }) },
   { method: 'GET', pattern: /^\/api\/v1\/app\/managed-library(?:\?[^#]*)?$/, handler: Object.assign(handleManagedLibraryRoute, { privateRead: true as const }) },
   { method: 'GET', pattern: /^\/api\/v1\/app\/agent-defaults$/, handler: Object.assign(handleAgentAppDefaultsRoute, { privateRead: true as const }) },
+  { method: 'GET', pattern: /^\/api\/v1\/app\/other-preferences$/, handler: Object.assign(handleOtherAppPreferencesRoute, { privateRead: true as const }) },
   { method: 'GET', pattern: /^\/api\/v1\/network\/agent-actions-catalog(?:\?.*)?$/, handler: Object.assign(handleAgentActionsCatalogRoute, { privateRead: true as const }) },
   { method: 'GET', pattern: /^\/api\/v1\/network\/dispatcher-read(?:\?.*)?$/, handler: Object.assign(handleDispatcherReadRoute, { privateRead: true as const }) },
   { method: 'POST', pattern: /^\/api\/v1\/network\/project-links-capabilities$/, handler: (ctx) => handleReplicaNetworkRoute(ctx, PROJECT_LINKS_ROUTE, true) },

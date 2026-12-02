@@ -556,6 +556,7 @@ export const IPC = {
     UPDATE_RECOVERY: 'annex-client:update-recovery',
     MARKETPLACE: 'annex-client:marketplace',
     GET_APP_SETTINGS: 'annex-client:get-app-settings',
+    GET_OTHER_APP_PREFERENCES: 'annex-client:get-other-app-preferences',
     GET_NOTIFICATION_SETTINGS: 'annex-client:get-notification-settings',
     GET_MANAGED_LIBRARY: 'annex-client:get-managed-library',
     GET_AGENT_APP_DEFAULTS: 'annex-client:get-agent-app-defaults',

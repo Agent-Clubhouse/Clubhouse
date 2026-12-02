@@ -8,6 +8,7 @@ import type { RemoteMarketplaceCatalog, RemoteMarketplaceIntent, RemoteMarketpla
 import type { RemoteNotificationSnapshot } from '../shared/remote-notification-settings';
 import type { ManagedLibraryPage, ManagedLibraryQuery } from '../shared/remote-managed-library';
 import type { AgentAppDefaultsSnapshot } from '../shared/remote-agent-app-defaults';
+import type { OtherAppPreferences } from '../shared/remote-other-app-preferences';
 import type { RemoteAppSettings, RemoteAppSettingsPatch } from '../shared/remote-app-settings';
 import type { SelectedDispatcherDetails, SelectedDispatcherPageQuery } from '../shared/selected-dispatcher-details';
 import type { RemoteDetailsQuery } from '../shared/remote-details-query';
@@ -53,6 +54,7 @@ export const annexClient = {
   getNotificationSettings: (fingerprint: string): Promise<RemoteNotificationSnapshot> => ipcRenderer.invoke(IPC.ANNEX_CLIENT.GET_NOTIFICATION_SETTINGS, fingerprint),
   getManagedLibrary: (host: string, query: ManagedLibraryQuery): Promise<ManagedLibraryPage> => ipcRenderer.invoke(IPC.ANNEX_CLIENT.GET_MANAGED_LIBRARY, host, query),
   getAgentAppDefaults: (host: string): Promise<AgentAppDefaultsSnapshot> => ipcRenderer.invoke(IPC.ANNEX_CLIENT.GET_AGENT_APP_DEFAULTS, host),
+  getOtherAppPreferences: (host: string): Promise<OtherAppPreferences> => ipcRenderer.invoke(IPC.ANNEX_CLIENT.GET_OTHER_APP_PREFERENCES, host),
   getAppSettings: (fingerprint: string): Promise<RemoteAppSettings> => ipcRenderer.invoke(IPC.ANNEX_CLIENT.GET_APP_SETTINGS, fingerprint),
   patchAppSettings: (fingerprint: string, patch: RemoteAppSettingsPatch): Promise<RemoteAppSettings> => ipcRenderer.invoke(IPC.ANNEX_CLIENT.PATCH_APP_SETTINGS, fingerprint, patch),
   getSatellites: () =>

@@ -15,6 +15,7 @@ import type { RemoteMarketplaceCatalog, RemoteMarketplaceIntent, RemoteMarketpla
 import { isRemoteNotificationSnapshot, type RemoteNotificationSnapshot } from '../../shared/remote-notification-settings';
 import { isManagedLibraryQuery, isManagedLibraryPage, MANAGED_LIBRARY_LIMITS, type ManagedLibraryQuery, type ManagedLibraryPage } from '../../shared/remote-managed-library';
 import { isAgentAppDefaultsSnapshot, AGENT_APP_DEFAULTS_LIMITS, type AgentAppDefaultsSnapshot } from '../../shared/remote-agent-app-defaults';
+import { isOtherAppPreferences, OTHER_APP_PREFERENCES_LIMITS, type OtherAppPreferences } from '../../shared/remote-other-app-preferences';
 import { parseRemoteAppSettings, type RemoteAppSettings, type RemoteAppSettingsPatch } from '../../shared/remote-app-settings';
 import { isHostAvailability, type HostAvailability, type HostAvailabilityChange, type HostAvailabilityResult } from '../../shared/host-availability';
 import { receiveRemoteReorder, retireRemoteReorders } from './remote-reorder-commands';
@@ -4918,6 +4919,14 @@ export async function requestAgentAppDefaults(host: string, document: Instructio
   document.current();
   if (!satelliteRequestCurrent(lease)) throw new Error('agent_app_defaults_transport_retired');
   if (!isAgentAppDefaultsSnapshot(result)) throw new Error('agent_app_defaults_invalid_response');
+  return result;
+}
+export async function requestOtherAppPreferences(host: string, document: InstructionDocumentScope): Promise<OtherAppPreferences> {
+  const lease = instructionTransport(host); document.current();
+  const result = await hostOperationRequest(host, 'other_app_preferences', 'app/other-preferences', OTHER_APP_PREFERENCES_LIMITS.responseBytes, undefined, document);
+  document.current();
+  if (!satelliteRequestCurrent(lease)) throw new Error('other_app_preferences_transport_retired');
+  if (!isOtherAppPreferences(result)) throw new Error('other_app_preferences_invalid_response');
   return result;
 }
 export async function requestAgentInstructions(host: string, target: AgentInstructionsTarget, document: InstructionDocumentScope): Promise<LocalAgentInstructionsView> {
