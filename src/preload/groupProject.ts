@@ -1,3 +1,4 @@
+import { finishHumanGroupRoleChange, type HumanGroupRolesView, type HumanGroupRoleOutcome, type HumanGroupRoleChange } from '../shared/human-group-roles';
 import type { LocalGroupDeleteView, LocalGroupDeleteChange, GroupDeleteAdmission, GroupDeleteReceipt } from '../shared/remote-group-delete';
 import type { GroupScopeApplyAdmission, GroupScopeApplyReceipt, LocalGroupScopeApplyView, LocalGroupScopeApplyChange } from '../shared/remote-group-scope-apply';
 import type { GroupScopeTarget } from '../shared/remote-group-scope';
@@ -112,10 +113,16 @@ export const groupProject = {
     ipcRenderer.invoke(IPC.GROUP_PROJECT.EXCLUDE_MEMBER, projectId, agentId),
   answerAutoJoinOffer: (projectId: string, accept: boolean): Promise<GroupProjectMembershipView> =>
     ipcRenderer.invoke(IPC.GROUP_PROJECT.ANSWER_AUTO_JOIN_OFFER, projectId, accept),
-  getRoles: (projectId: string): Promise<GroupProjectRolesView> =>
+  getRoles: (projectId: string): Promise<HumanGroupRolesView> =>
     ipcRenderer.invoke(IPC.GROUP_PROJECT.GET_ROLES, projectId),
-  setRole: (projectId: string, agentId: string, role: 'lead' | 'admin', mode: 'allow' | 'ask' | 'off'): Promise<GroupProjectRolesView> =>
-    ipcRenderer.invoke(IPC.GROUP_PROJECT.SET_ROLE, projectId, agentId, role, mode),
+  getRoleOutcome: (projectId: string, operation: string): Promise<HumanGroupRoleOutcome> =>
+    ipcRenderer.invoke(IPC.GROUP_PROJECT.GET_ROLE_OUTCOME, projectId, operation),
+  setRole: (projectId: string, agentId: string, role: 'lead' | 'admin', mode: 'allow' | 'ask' | 'off', revision: string): Promise<HumanGroupRolesView> => {
+    const change: HumanGroupRoleChange = { version: 1, operation: crypto.randomUUID(), groupProjectId: projectId, agentId, role, mode, revision };
+    return finishHumanGroupRoleChange(change, () => ipcRenderer.invoke(IPC.GROUP_PROJECT.SET_ROLE, change),
+      () => ipcRenderer.invoke(IPC.GROUP_PROJECT.GET_ROLE_OUTCOME, projectId, change.operation),
+      () => ipcRenderer.invoke(IPC.GROUP_PROJECT.GET_ROLES, projectId));
+  },
   setOwnGrant: (projectId: string, grant: 'deliver' | 'wake' | 'actions', mode: 'allow' | 'off'): Promise<GroupProjectRolesView> =>
     ipcRenderer.invoke(IPC.GROUP_PROJECT.SET_OWN_GRANT, projectId, grant, mode),
   setAutomaticMembership: (projectId: string, options: GroupProjectMembershipOptions): Promise<GroupProjectMembershipView> =>

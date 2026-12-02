@@ -1,11 +1,11 @@
 import { act, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
-import type { GroupProjectRolesView } from '../../../shared/group-project-types';
+import type { HumanGroupRolesView } from '../../../shared/human-group-roles';
 import { useGroupProjectStore } from '../../stores/groupProjectStore';
 import { GroupProjectRolesSection } from './GroupProjectRolesSection';
 
-const roles = (extra: Partial<GroupProjectRolesView> = {}): GroupProjectRolesView => ({
-  groupProjectId: 'gp1', own: { deliver: 'allow', wake: 'off', actions: 'allow' }, holders: [{ agentId: 'lead', lead: 'allow', admin: 'off' }], ...extra,
+const roles = (extra: Partial<HumanGroupRolesView> = {}): HumanGroupRolesView => ({
+  version: 1, capability: 'human-group-roles-v1', revision: 'a'.repeat(64), groupProjectId: 'gp1', own: { deliver: 'allow', wake: 'off', actions: 'allow' }, holders: [{ agentId: 'lead', lead: 'allow', admin: 'off' }], ...extra,
 });
 
 describe('GroupProjectRolesSection', () => {
@@ -42,7 +42,7 @@ describe('GroupProjectRolesSection', () => {
     const setOwnGrant = vi.spyOn(window.clubhouse.groupProject, 'setOwnGrant').mockResolvedValue(roles({ own: { deliver: 'allow', wake: 'allow', actions: 'allow' } }));
     render(<GroupProjectRolesSection groupProjectId="gp1" />);
     fireEvent.change(await screen.findByLabelText('Lead for dev'), { target: { value: 'ask' } });
-    expect(setRole).toHaveBeenCalledWith('gp1', 'dev', 'lead', 'ask');
+    expect(setRole).toHaveBeenCalledWith('gp1', 'dev', 'lead', 'ask', 'a'.repeat(64));
     expect(await screen.findByLabelText('Lead for dev')).toHaveValue('ask');
     fireEvent.change(screen.getByLabelText('Wake sleeping members'), { target: { value: 'allow' } });
     expect(setOwnGrant).toHaveBeenCalledWith('gp1', 'wake', 'allow');

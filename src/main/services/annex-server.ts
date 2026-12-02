@@ -155,7 +155,8 @@ import { groupProjectHost } from './group-project-host';
 import { postLegacyGroupMessage } from './group-project-legacy-message';
 import * as groupProjectNetwork from './group-project-network';
 import type { GroupWriteAuthority } from './group-project-write-authority';
-import { describeGroupProjectRoles, grantGroupProjectRole, GroupProjectRoleError } from './group-project-roles';
+import { humanGroupRoles, HumanGroupRolesError } from './human-group-roles';
+import { HUMAN_GROUP_ROLES_CAPABILITY, HUMAN_GROUP_ROLES_LIMITS, isHumanGroupRoleChange } from '../../shared/human-group-roles';
 import { agentRegistry } from './agent-registry';
 import { bindingManager } from './clubhouse-mcp/binding-manager';
 import * as fileService from './file-service';
@@ -5158,45 +5159,44 @@ async function handleDispatcherReadRoute(ctx: AnnexRouteContext): Promise<void> 
   }
 }
 
-/** A group project's roles and own grants, and giving one, for a network desktop's card (#3360). */
+/** Human role changes on this desktop only. Network desktops retain their existing gate;
+ * a directly paired phone uses its original human pairing, never an agent or peer-selected host.
+ */
 async function handleGroupProjectRolesRoute(ctx: AnnexRouteContext, match: RegExpMatchArray): Promise<void> {
-  if (ctx.requireMtls()) return;
-  // Lead and admin are a person's grants: only from another desktop of this network, never a phone.
-  if (!isDesktopNetworkMember(ctx.mobilePrincipal)) {
-    recordControlDenied('rest');
-    sendJson(ctx.res, 403, { error: 'desktop_member_required', message: 'Only a desktop in this Annex Network can see or change group project roles.' });
-    return;
+  ctx.res.setHeader('Cache-Control', 'no-store');
+  if (ctx.requireMtls()) { ctx.req.resume(); return; }
+  const principal = { ...ctx.principal }, server = tlsServer, generation = serverGeneration;
+  const pairing = humanPairings.capture(principal.fingerprint);
+  const peer = findPairedPeer(principal.fingerprint);
+  const phone = peer?.kind === 'phone' && principal.via === 'direct';
+  const current = () => {
+    if (!server || server !== tlsServer || generation !== serverGeneration || !pairing.current()
+      || !stillAuthorized(principal, authorizerDeps) || !ctx.reauthorize().ok || !reverseRequestLive(ctx.req)
+      || !(phone ? findPairedPeer(principal.fingerprint)?.kind === 'phone' : isDesktopNetworkMember(principal.fingerprint))) throw new HumanGroupRolesError('group_roles_authorization_revoked');
+  };
+  const owner = JSON.stringify([principal.fingerprint, principal.pin, principal.role, pairing.key, generation]);
+  ctx.assertRecoveryCurrent = current;
+  const id = decodeURIComponent(match[1]);
+  try {
+    current(); let data: unknown;
+    if (ctx.method === 'GET') data = match[2] ? humanGroupRoles.outcome(owner, id, decodeURIComponent(match[2]), current) : await humanGroupRoles.read(owner, id, current);
+    else {
+      let raw: unknown;
+      try { raw = JSON.parse((await readCappedBody(ctx.req, HUMAN_GROUP_ROLES_LIMITS.bodyBytes)).toString('utf8')); }
+      catch (error) { current(); sendJson(ctx.res, isBodyTooLarge(error) ? 413 : 400, { error: 'group_roles_invalid' }); return; }
+      current();
+      if (!isHumanGroupRoleChange(raw) || raw.groupProjectId !== id) throw new HumanGroupRolesError('group_roles_invalid');
+      data = await withSettingsSurface(controllerSurface(peer!), principal.fingerprint, () => humanGroupRoles.submit(owner, raw, current, ctx.trackOperation));
+    }
+    current();
+    sendPrivateJson(ctx.res, ctx.method === 'POST' ? 202 : 200, data, current);
+  } catch (error) {
+    let code = error instanceof HumanGroupRolesError ? error.code : 'group_roles_unavailable';
+    try { current(); } catch { code = 'group_roles_authorization_revoked'; }
+    sendJson(ctx.res, code === 'group_roles_authorization_revoked' ? 403 : code === 'group_roles_invalid' ? 400
+      : code === 'group_roles_outcome_unknown' || code === 'group_roles_target_unavailable' ? 404 : code === 'group_roles_busy' ? 429 : 409, { error: code });
   }
-  const gpId = decodeURIComponent(match[1]);
-  if (ctx.req.method === 'GET') {
-    try {
-      sendJson(ctx.res, 200, await describeGroupProjectRoles(gpId));
-    } catch {
-      // telemetry-exempt: answered to the controller as not found
-      sendJson(ctx.res, 404, { error: 'group_project_not_found' });
-    }
-    return;
-  }
-  readJsonBody(ctx, async (body) => {
-    const { agentId, role, mode } = body as { agentId?: unknown; role?: unknown; mode?: unknown };
-    if (typeof agentId !== 'string' || !agentId || (role !== 'lead' && role !== 'admin') || (mode !== 'allow' && mode !== 'ask' && mode !== 'off')) {
-      sendJson(ctx.res, 400, { error: 'agentId, role (lead|admin) and mode (allow|ask|off) are required' });
-      return;
-    }
-    try {
-      await grantGroupProjectRole(gpId, agentId, role, mode);
-      sendJson(ctx.res, 200, await describeGroupProjectRoles(gpId));
-    } catch (err) {
-      if (err instanceof GroupProjectRoleError) {
-        sendJson(ctx.res, err.code === 'not_found' ? 404 : 409, { error: err.code === 'not_found' ? 'group_project_not_found' : 'not_a_member', message: err.message });
-        return;
-      }
-      sendJson(ctx.res, 500, { error: err instanceof Error ? err.message : 'set_role_failed' });
-    }
-  });
 }
-
-
 
 async function handleGroupProjectInjectRoute(ctx: AnnexRouteContext): Promise<void> {
   if (ctx.requireMtls()) return;
@@ -5807,6 +5807,7 @@ async function handleMobileCapabilitiesRoute(ctx: AnnexRouteContext): Promise<vo
     controlAvailable: !!ctx.mobilePrincipal, commands: MOBILE_COMMAND_TYPES.filter(type => type !== DELETE_PATCH_COMMAND || patchReady),
     ...(patchReady && { deleteSavePatch: DELETE_PATCH_CAPABILITY }),
     appSettings: { version: 1, path: '/api/v1/app/settings', writes: ['richChatContent', ...REMOTE_APP_SETTING_DEFINITIONS.map((row) => row.key)] },
+    groupRoles: { version: 1, capability: HUMAN_GROUP_ROLES_CAPABILITY, path: '/api/v1/group-projects/{groupProjectId}/roles', outcomePath: '/api/v1/group-projects/{groupProjectId}/roles/operations/{operation}', localDesktopOnly: true },
     commandReceipts: { version: 1, submitPath: '/api/v1/mobile/commands?receiptVersion=1', path: '/api/v1/mobile/command-receipt?epoch={epoch}&commandId={commandId}', pendingStatus: 202 },
     pairing: { sessionRevokePath: '/api/v1/mobile/pairing',
       selfRevoke: { version: 1, reviewPath: '/api/v1/mobile/pairing', method: 'DELETE', reviewTtlMs: 60_000 },
@@ -7438,10 +7439,11 @@ const ANNEX_HTTP_ROUTE_TABLE: AnnexHttpRoute[] = [
   { method: 'GET', pattern: /^\/api\/v1\/group-projects\/([^/]+)\/bulletin\/topics\/([^/?]+)(\?.*)?$/, handler: handleGroupProjectTopicRoute },
   { method: 'GET', pattern: /^\/api\/v1\/group-projects\/([^/]+)\/bulletin\/messages(\?.*)?$/, handler: handleGroupProjectAllMessagesRoute },
   { method: 'POST', pattern: /^\/api\/v1\/group-projects\/([^/]+)\/bulletin\/messages$/, handler: handleGroupProjectPostMessageRoute },
-  { method: 'GET', pattern: /^\/api\/v1\/group-projects\/([^/]+)\/roles$/, handler: handleGroupProjectRolesRoute },
+  { method: 'GET', pattern: /^\/api\/v1\/group-projects\/([^/]+)\/roles\/operations\/([^/?]+)$/, handler: Object.assign(handleGroupProjectRolesRoute, { privateRead: true as const }) },
+  { method: 'GET', pattern: /^\/api\/v1\/group-projects\/([^/]+)\/roles$/, handler: Object.assign(handleGroupProjectRolesRoute, { privateRead: true as const }) },
   { method: 'POST', pattern: /^\/api\/v1\/group-projects\/([^/]+)\/polling$/, handler: handleGroupProjectPollingRoute },
   { method: 'POST', pattern: /^\/api\/v1\/group-projects\/([^/]+)\/shoulder-tap$/, handler: handleGroupProjectShoulderTapRoute },
-  { method: 'POST', pattern: /^\/api\/v1\/group-projects\/([^/]+)\/roles$/, handler: handleGroupProjectRolesRoute },
+  { method: 'POST', pattern: /^\/api\/v1\/group-projects\/([^/]+)\/roles$/, handler: Object.assign(handleGroupProjectRolesRoute, { privateRead: true as const }) },
   { method: 'DELETE', pattern: /^\/api\/v1\/group-projects\/([^/]+)\/bulletin\/topics\/([^/]+)\/messages\/([^/]+)$/, handler: handleGroupProjectDeleteMessageRoute },
   { method: 'DELETE', pattern: /^\/api\/v1\/group-projects\/([^/]+)\/bulletin\/topics\/([^/?]+)$/, handler: handleGroupProjectDeleteTopicRoute },
   { method: 'PATCH', pattern: /^\/api\/v1\/group-projects\/([^/]+)\/bulletin\/topics\/([^/]+)\/protection$/, handler: handleGroupProjectBulletinProtectionRoute },

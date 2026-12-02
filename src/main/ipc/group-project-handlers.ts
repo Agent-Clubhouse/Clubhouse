@@ -1,3 +1,7 @@
+import { humanRoleWindow } from '../services/human-role-window';
+import { humanGroupRoles } from '../services/human-group-roles';
+import { isHumanGroupRoleChange } from '../../shared/human-group-roles';
+import { withSettingsSurface } from '../services/settings-audit';
 import { isGroupDeleteChange } from '../../shared/remote-group-delete';
 /**
  * IPC handlers for group project management.
@@ -8,7 +12,7 @@ import { IPC } from '../../shared/ipc-channels';
 import { groupProjectRegistry } from '../services/group-project-registry';
 import { groupProjectHost } from '../services/group-project-host';
 import { initGroupProjectLifecycle } from '../services/group-project-lifecycle';
-import { describeGroupProjectRoles, grantGroupProjectRole, setOwnGrant } from '../services/group-project-roles';
+import { describeGroupProjectRoles, setOwnGrant } from '../services/group-project-roles';
 import { addMember, answerAutoJoinOffer, describeMembership, excludeMember, onMembershipChanged, previewAutoJoin, setAutomaticMembership, confirmUnlinkedMembers } from '../services/group-project-membership';
 import { listCoverage } from '../services/group-project-coverage';
 import { groupProjectRoster } from '../services/group-project-roster';
@@ -108,16 +112,19 @@ export function registerGroupProjectHandlers(): void {
   ipcMain.handle(IPC.GROUP_PROJECT.ADD_MEMBER, withValidatedArgs([stringArg(), stringArg()], (_event, id, agentId) => addMember(id as string, agentId as string)));
   ipcMain.handle(IPC.GROUP_PROJECT.EXCLUDE_MEMBER, withValidatedArgs([stringArg(), stringArg()], (_event, id, agentId) => excludeMember(id as string, agentId as string)));
   // The group project as a principal (#3360): its own grants, and lead and admin as grants.
-  ipcMain.handle(IPC.GROUP_PROJECT.GET_ROLES, withValidatedArgs([stringArg()], (_event, id) => describeGroupProjectRoles(id as string)));
-  ipcMain.handle(IPC.GROUP_PROJECT.SET_ROLE, withValidatedArgs(
-    [stringArg(), stringArg(), stringArg(), stringArg()],
-    async (_event, id, agentId, role, mode) => {
-      if (role !== 'lead' && role !== 'admin') throw new Error('Role must be lead or admin.');
-      if (mode !== 'allow' && mode !== 'ask' && mode !== 'off') throw new Error('Mode must be allow, ask or off.');
-      await grantGroupProjectRole(id as string, agentId as string, role, mode);
-      return describeGroupProjectRoles(id as string);
-    },
-  ));
+  ipcMain.handle(IPC.GROUP_PROJECT.GET_ROLES, withValidatedArgs([stringArg()], (event, id) => {
+    const window = humanRoleWindow(event);
+    return humanGroupRoles.read(`local:${window.nonce}`, id as string, window.current);
+  }));
+  ipcMain.handle(IPC.GROUP_PROJECT.SET_ROLE, async (event, raw: unknown) => {
+    const window = humanRoleWindow(event);
+    if (!isHumanGroupRoleChange(raw)) throw new Error('group_roles_invalid');
+    return withSettingsSurface('ui', undefined, () => humanGroupRoles.submit(`local:${window.nonce}`, raw, window.current));
+  });
+  ipcMain.handle(IPC.GROUP_PROJECT.GET_ROLE_OUTCOME, withValidatedArgs([stringArg(), stringArg()], (event, id, operation) => {
+    const window = humanRoleWindow(event);
+    return humanGroupRoles.outcome(`local:${window.nonce}`, id as string, operation as string, window.current);
+  }));
   ipcMain.handle(IPC.GROUP_PROJECT.SET_OWN_GRANT, withValidatedArgs(
     [stringArg(), stringArg(), stringArg()],
     async (_event, id, grant, mode) => {

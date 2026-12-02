@@ -8805,6 +8805,13 @@
           "snapshotField": "grantRequests",
           "version": 1
         },
+        "groupRoles": {
+          "capability": "human-group-roles-v1",
+          "localDesktopOnly": true,
+          "outcomePath": "/api/v1/group-projects/{groupProjectId}/roles/operations/{operation}",
+          "path": "/api/v1/group-projects/{groupProjectId}/roles",
+          "version": 1
+        },
         "helperRequests": {
           "commands": [
             "helper.approve",

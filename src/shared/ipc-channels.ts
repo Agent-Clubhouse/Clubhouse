@@ -734,6 +734,7 @@ export const IPC = {
     GET_ROLES: 'group-project:get-roles',
     /** Give an agent lead or admin on it: Allow, Ask first or Off. */
     SET_ROLE: 'group-project:set-role',
+    GET_ROLE_OUTCOME: 'group-project:get-role-outcome',
     /** Turn one of its own grants on or off (deliver, wake). */
     SET_OWN_GRANT: 'group-project:set-own-grant',
     /** Main → renderer: a group project's membership changed (its id). */

@@ -38,7 +38,7 @@ vi.mock('./useGroupProjectContext', () => ({
     update,
     // Roles are read and set where the group project lives: here, the local IPC (#3360).
     getRoles: (id: string) => window.clubhouse.groupProject.getRoles(id),
-    setRole: (id: string, agentId: string, role: 'lead' | 'admin', mode: 'allow' | 'ask' | 'off') => window.clubhouse.groupProject.setRole(id, agentId, role, mode),
+    setRole: (id: string, agentId: string, role: 'lead' | 'admin', mode: 'allow' | 'ask' | 'off', revision: string) => window.clubhouse.groupProject.setRole(id, agentId, role, mode, revision),
     fetchDigest: vi.fn(async () => [{ topic: 'general', messageCount: 3, newMessageCount: 1, latestTimestamp: '2026-10-18T10:00:00.000Z' }]),
     fetchTopicMessages: vi.fn(async () => []),
     fetchAllMessages: vi.fn(async () => []),
@@ -91,7 +91,7 @@ function renderWidget(
 
 /** Leads hold the lead grant (#3360), read over IPC. */
 function rolesFor(leads: string[]) {
-  return { groupProjectId: 'gp1', own: { deliver: 'allow' as const, wake: 'off' as const, actions: 'allow' as const }, holders: leads.map((agentId) => ({ agentId, lead: 'allow' as const, admin: 'off' as const })) };
+  return { version: 1, capability: 'human-group-roles-v1', revision: 'a'.repeat(64), groupProjectId: 'gp1', own: { deliver: 'allow' as const, wake: 'off' as const, actions: 'allow' as const }, holders: leads.map((agentId) => ({ agentId, lead: 'allow' as const, admin: 'off' as const })) };
 }
 
 beforeEach(() => {
@@ -257,9 +257,23 @@ describe('group project card (compact)', () => {
     const setRole = vi.spyOn(window.clubhouse.groupProject, 'setRole').mockResolvedValue(rolesFor(['a2']));
     await userEvent.click(star);
     // The lead grant on this group project, not a role in its metadata (#3360).
-    expect(setRole).toHaveBeenCalledWith('gp1', 'a2', 'lead', 'allow');
+    expect(setRole).toHaveBeenCalledWith('gp1', 'a2', 'lead', 'allow', 'a'.repeat(64));
     expect(update).not.toHaveBeenCalled();
     await waitFor(() => expect(star).toHaveAttribute('aria-pressed', 'true'));
+  });
+
+  it('shows uncertainty after a refused role change and refreshes by read without resubmitting', async () => {
+    renderWidget();
+    const star = within(screen.getAllByTestId('group-project-member')[1]).getByRole('button', { name: 'Lead' });
+    const setRole = vi.spyOn(window.clubhouse.groupProject, 'setRole').mockRejectedValue(new Error('group_roles_stale'));
+    await userEvent.click(star);
+    expect(await screen.findByRole('alert')).toHaveTextContent('Role change not confirmed.');
+    expect(star).toHaveAttribute('aria-pressed', 'false');
+    const read = vi.spyOn(window.clubhouse.groupProject, 'getRoles').mockResolvedValue(rolesFor(['a2']));
+    read.mockClear();
+    await userEvent.click(screen.getByRole('button', { name: 'Refresh permissions' }));
+    await waitFor(() => expect(star).toHaveAttribute('aria-pressed', 'true'));
+    expect(read).toHaveBeenCalledTimes(1); expect(setRole).toHaveBeenCalledTimes(1);
   });
 
   it('keeps the star button\'s name fixed and says lead or not with aria-pressed', async () => {
