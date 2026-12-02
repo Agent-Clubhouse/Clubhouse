@@ -2,6 +2,7 @@ import * as fs from 'fs';
 import * as path from 'path';
 import * as https from 'https';
 import * as os from 'os';
+import { EventEmitter } from 'node:events';
 import { afterAll, expect, vi } from 'vitest';
 import { createHash } from 'crypto';
 import { execFileSync } from 'child_process';
@@ -37,7 +38,7 @@ const fixture = vi.hoisted(() => {
   process.env.CLAUDE_CONFIG_DIR = path.join(dir, '.claude');
   process.env.GIT_CONFIG_NOSYSTEM = '1';
   process.env.GIT_CONFIG_GLOBAL = path.join(dir, '.gitconfig');
-  return { dir, events: [] as Array<{ channel: string; payload: unknown }>, logs: [] as unknown[], ptys: [] as FixturePty[], lifecycleRoot: null as string | null };
+  return { dir, humanWindows: new WeakMap<object, { isDestroyed(): boolean }>(), events: [] as Array<{ channel: string; payload: unknown }>, logs: [] as unknown[], ptys: [] as FixturePty[], lifecycleRoot: null as string | null };
 });
 
 vi.mock('node-pty', () => ({
@@ -74,7 +75,7 @@ vi.mock('node-pty', () => ({
 }));
 vi.mock('electron', () => ({
   app: { getPath: () => fixture.dir, isPackaged: false, getVersion: () => '0.0.0-parity', getName: () => 'annex-parity', on() {} },
-  BrowserWindow: { getAllWindows: (): unknown[] => [] },
+  BrowserWindow: { getAllWindows: (): unknown[] => [], fromWebContents: (sender: object) => fixture.humanWindows.get(sender) },
   safeStorage: { isEncryptionAvailable: () => false },
   ipcMain: { handle() {}, on() {} },
   nativeImage: { createFromBuffer: () => ({ isEmpty: () => true }) },
@@ -153,6 +154,8 @@ import { effectiveAgentGrants, setAgentGrant } from '../../src/main/services/age
 import { dropGrantRequestsFor, listGrantRequests, recordGrantRequest, takeGrantRequest, finishGrantAnswer } from '../../src/main/services/grant-requests';
 import { dropStartRequestsFor, listStartRequests, recordStartRequest } from '../../src/main/services/helper-start-requests';
 import { grantGroupProjectRole } from '../../src/main/services/group-project-roles';
+import { humanRoleWindow } from '../../src/main/services/human-role-window';
+import type { HumanGroupRolesView } from '../../src/shared/human-group-roles';
 import { handoffHost, localHandoffAgent, startHandoffs, stopHandoffs } from '../../src/main/services/handoff-host';
 import { prepareCallerHandoff } from '../../src/main/services/handoff-preparations';
 import { registerHandoffTools } from '../../src/main/services/clubhouse-mcp/tools/handoff-tools';
@@ -191,6 +194,12 @@ afterAll(() => { fs.rmSync(fixture.dir, { recursive: true, force: true }); });
 
 /** Real server route table, stores, client and control; no Electron or provider process. */
 export async function createInventoryPeer(alias: string) {
+  // Inert human main-frame fixture; use the production IPC window guard and retain its lifetime.
+  let humanWindowDestroyed = false;
+  const humanSender = Object.assign(new EventEmitter(), { mainFrame: {}, isDestroyed: () => humanWindowDestroyed });
+  fixture.humanWindows.set(humanSender, { isDestroyed: () => humanWindowDestroyed });
+  const humanWindow = humanRoleWindow({ sender: humanSender, senderFrame: humanSender.mainFrame } as unknown as Electron.IpcMainInvokeEvent);
+  const roleViews = new Map<string, HumanGroupRolesView>();
   const listenerAudit = installAcceptAudit();
   let forwardPort: number | null = null;
   const policy = installDialPolicy((host, port) => forwardPort !== null && host === '127.0.0.1' && port === forwardPort);
@@ -693,8 +702,16 @@ export async function createInventoryPeer(alias: string) {
           return client.requestDeleteMessage(fp, id, 'controller-fixture', input.messageId);
         case 'delete-topic': return client.requestDeleteTopic(fp, id, 'controller-fixture');
         case 'protection': return client.requestSetTopicProtection(fp, id, 'controller-fixture', input.enabled === true);
-        case 'roles': return client.requestGroupProjectRoles(fp, id);
-        case 'set-role': return client.requestGroupProjectSetRole(fp, id, remote.agentId, 'lead', input.mode ?? 'off');
+        case 'roles': {
+          const view = await client.requestGroupProjectRoles(fp, id, humanWindow);
+          roleViews.set(id, view); return view;
+        }
+        case 'set-role': {
+          const displayed = roleViews.get(id);
+          if (!displayed) throw new Error('Read this human window’s role view before its click.');
+          const view = await client.requestGroupProjectSetRole(fp, id, remote.agentId, 'lead', input.mode ?? 'off', displayed.revision, humanWindow);
+          roleViews.set(id, view); return view;
+        }
         case 'polling': return client.requestGroupProjectSetPolling(fp, id, input.enabled === true);
         case 'tap': return client.requestShoulderTap(fp, id, remote.agentId, 'Controller shoulder tap');
         case 'inject': return client.requestInjectMessage(fp, remote.agentId, 'Controller injected input');
@@ -946,6 +963,7 @@ export async function createInventoryPeer(alias: string) {
       };
     },
     async close() {
+      humanWindowDestroyed = true; humanSender.emit('destroyed'); fixture.humanWindows.delete(humanSender); roleViews.clear();
       dropGrantRequestsFor(agent.id);
       dropStartRequestsFor(agent.id);
       await stopHandoffs();
