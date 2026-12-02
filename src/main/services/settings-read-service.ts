@@ -41,6 +41,7 @@ import * as dispatcherSettings from './dispatcher/dispatcher-settings';
 import * as freeAgentSettings from './free-agent-settings';
 import { appLog } from './log-service';
 import { peekStoredSettings } from './settings-store';
+import type { DisplayReceipt } from './display-settings';
 import { buildAgentSettings } from './mobile-agents';
 import * as orchestrationSettings from './orchestration-settings';
 import * as orchestratorSettings from './orchestrator-settings';
@@ -485,12 +486,14 @@ function shown({ stored, ...compact }: SettingValue, detail: boolean | undefined
 function readFields<C>(fields: Array<{ key: string; read: Field<C>[1] }>, ctx: C, detail: boolean | undefined, schemaVersion?: number, semanticsFor?: (key: string, value: SettingValue) => SettingsReadSemantics) {
   const settings: Record<string, ReturnType<typeof shown> & { semantics?: SettingsReadSemantics }> = {};
   const notApplicable: string[] = [];
+  const capReceipts: DisplayReceipt[] = [];
   for (const { key, read } of fields) {
     const idle = schemaVersion === 1 ? (ctx as AppContext).idleRead : undefined;
     const isIdle = key === 'app.defaults.idle_timeout_minutes' || key === 'agent.idle.idle_sleep';
     const projectSc = schemaVersion === 1 && key === 'project.defaults.source_control_provider' ? (ctx as ProjectContext).sourceControlRead : undefined;
     const mcp = schemaVersion === 1 && (key === 'project.defaults.default_mcps' || key === 'agent.mcp.mcp_ids') ? (ctx as AppContext).mcpRead : undefined;
-    const selected = idle && isIdle ? idle : projectSc ?? mcp;
+    const cap = schemaVersion === 1 && key === 'app.defaults.global_helper_cap' ? orchestrationSettings.readGlobalHelperCapForSettings({ receipts: capReceipts }) : undefined;
+    const selected = idle && isIdle ? idle : projectSc ?? mcp ?? cap;
     const projected: SettingValue | undefined = idle && isIdle ? {
       stored: idle.stored, effective: idle.effective, source: idle.source,
       ...(key === 'agent.idle.idle_sleep' && !(ctx as unknown as AgentContext).view.settings.idleSleep.applies ? { applies: false as const } : {}),
@@ -502,6 +505,10 @@ function readFields<C>(fields: Array<{ key: string; read: Field<C>[1] }>, ctx: C
         : selected ? { kind: selected.state === 'ok' ? 'configured-choice' : selected.state, provider_facts: 'not-reported' } as const
         : semanticsFor?.(key, value) ?? { kind: 'unclassified', provider_facts: 'not-reported' } as const }) };
     else notApplicable.push(key);
+  }
+  if (capReceipts.some(receipt => !receipt.current())) {
+    const key = 'app.defaults.global_helper_cap';
+    if (settings[key]) settings[key] = { ...settings[key], ...(detail && { stored: null }), effective: null, source: 'uncertain', semantics: { kind: 'uncertain', provider_facts: 'not-reported' } };
   }
   return { settings, ...(notApplicable.length > 0 && { not_applicable: notApplicable }) };
 }
