@@ -137,7 +137,7 @@ export function registerHandoffTools(): void {
 
   registerGlobalTool('list_handoffs', {
     description: 'List only your retained sent/received handoffs, optionally filtered by direction and state. Records survive restarts.',
-    inputSchema: { type: 'object', properties: { direction: { type: 'string', enum: ['sent', 'received'] }, state: { type: 'string', enum: [...HANDOFF_STATES] } } },
+    inputSchema: { type: 'object', properties: { direction: { type: 'string', enum: ['sent', 'received'] }, state: { type: 'string', enum: [...HANDOFF_STATES] }, machine: { type: 'string', description: 'Optional paired computer name or fingerprint from list_other_dispatchers. That computer\'s Dispatcher runs this read under its own permissions and approval; its own list is returned.' } } },
   }, async (agentId, args) => {
     if (!known(args, ['direction', 'state']) || args.direction !== undefined && !['sent', 'received'].includes(String(args.direction))
       || args.state !== undefined && !(HANDOFF_STATES as readonly unknown[]).includes(args.state)) return text('Give optional direction (sent/received) and a valid handoff state only.', true);

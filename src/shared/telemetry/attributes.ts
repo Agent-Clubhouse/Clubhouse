@@ -572,7 +572,7 @@ export const ATTR = {
     'list_project_links', 'link_projects', 'unlink_project', 'keep_projects_separate',
     'preview_repository_import', 'import_repository', 'get_repository_import', 'cancel_repository_import',
     // settings reads (#2653)
-    'list_settings', 'read_settings', 'read_helper_presets', 'set_helper_presets', 'request_grant',
+    'list_settings', 'read_settings', 'read_helper_presets', 'set_helper_presets', 'list_pending_approvals', 'request_grant',
     'probe_capacity', 'list_devices', 'rename_device', 'reconnect_device', 'remove_device', 'start_adding_device',
     'request_app_update',
     'check_handoff', 'prepare_handoff', 'offer_handoff', 'respond_to_handoff', 'get_handoff', 'list_handoffs', 'cancel_handoff',
@@ -1041,6 +1041,7 @@ export const ATTR = {
     'GET /api/v1/network/agent-call-receipt',
     'GET /api/v1/network/agent-project-catalog',
     'GET /api/v1/network/agent-actions-catalog',
+    'GET /api/v1/network/dispatcher-read',
     'GET /api/v1/network/dispatcher/controller/chat',
     'GET /api/v1/network/dispatcher/controller/chat/sessions',
     'POST /api/v1/network/agent-delivery-capabilities',

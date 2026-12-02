@@ -1049,6 +1049,71 @@ describe('annex-server', () => {
     });
   });
 
+  describe('controller Dispatcher read GET (#4011)', () => {
+    const machine = Array(16).fill('c1').join(':');
+    async function fixture() {
+      const membership = await import('./annex-network-membership');
+      vi.mocked(annexIdentity.getIdentity).mockReturnValue({ publicKey: 'fixture', privateKey: 'fixture', fingerprint: Array(16).fill('cd').join(':'), createdAt: '2026-01-01' });
+      let peer = { ...TEST_CONTROLLER, fingerprint: machine, role: 'member' as const, kind: 'desktop' as const, pairingId: 'read-source' };
+      vi.mocked(annexPeers.getPeer).mockImplementation(fp => fp === machine ? peer : undefined);
+      vi.mocked(annexPeers.listPeers).mockImplementation(() => [peer]);
+      vi.mocked(annexTls.extractPeerFingerprint).mockReturnValue(machine);
+      vi.mocked(membership.ownPairing).mockReturnValue({ id: 'read-recipient', joinedAt: 'fixture' });
+      let release: (() => void) | undefined, hold = false;
+      const reader = vi.fn(async (_request: import('./annex-agent-calls').DispatcherReadRequest, current: () => void) => {
+        if (hold) { hold = false; await new Promise<void>(resolve => { release = resolve; }); }
+        return { result: { content: [{ type: 'text' as const, text: 'PRIVATE-HELPERS' }] }, assertCurrent: current };
+      });
+      let file: import('./annex-delivery-store').DeliveryFile = { version: 1, inbox: [], outbox: [], deliveries: [] };
+      const stop = agentCalls.startAgentCalls({ transport: { connected: () => false, post: async () => { throw new Error('no mutation'); }, supportsDurableDelivery: async () => false, machineName: () => 'fixture', onConnected: () => () => {} },
+        runTool: async () => { throw new Error('no input'); }, describeLocalAgent: async () => undefined, dispatcherReader: reader,
+        deliveryStore: { get: () => structuredClone(file), update: async mutate => { const next = structuredClone(file); mutate(next); file = next; }, clearForTesting: async () => {} } });
+      const { port } = await startAndPair();
+      const query = (over: Record<string, string> = {}) => '/api/v1/network/dispatcher-read?' + new URLSearchParams({ callerId: 'controller', targetId: 'dispatcher', tool: 'list_helpers', args: '{}', sender: 'read-source', receiver: 'read-recipient', ...over });
+      return { port, query, reader, stop, ledger: () => file, hold: () => { hold = true; }, released: () => release, retire: () => { peer = { ...peer, pairingId: 'replacement' }; } };
+    }
+    it('is a private read route', () => {
+      const route = annexServer.resolveAnnexHttpRoute('GET', '/api/v1/network/dispatcher-read?x=1');
+      expect((route?.handler as { privateRead?: true } | undefined)?.privateRead).toBe(true);
+    });
+    it('returns the receiving Dispatcher read without no-store caching or a ledger entry', async () => {
+      const f = await fixture();
+      try {
+        const reply = await request(f.port, 'GET', f.query({ tool: 'list_handoffs', args: '{"state":"offered"}' }));
+        expect(reply.status).toBe(200); expect(reply.body).toContain('PRIVATE-HELPERS');
+        expect(f.reader).toHaveBeenCalledWith({ machine, callerId: 'controller', targetId: 'dispatcher', tool: 'list_handoffs', args: { state: 'offered' } }, expect.any(Function));
+        expect(f.ledger()).toEqual({ version: 1, inbox: [], outbox: [], deliveries: [] });
+      } finally { f.stop(); }
+    });
+    it.each([
+      ['malformed arguments', { args: '{' }],
+      ['arguments over 4 KiB', { args: JSON.stringify({ state: 'x'.repeat(4100) }) }],
+      ['a nested machine', { args: '{"machine":"elsewhere"}' }],
+      ['a tool outside the read set', { tool: 'start_helper' }],
+    ])('refuses %s before the reader runs', async (_name, over) => {
+      const f = await fixture();
+      try {
+        const reply = await request(f.port, 'GET', f.query(over));
+        expect(reply.status).toBe(400); expect(f.reader).not.toHaveBeenCalled();
+      } finally { f.stop(); }
+    });
+    it('refuses an extra query field', async () => {
+      const f = await fixture();
+      try {
+        expect((await request(f.port, 'GET', f.query() + '&extra=1')).status).toBe(400); expect(f.reader).not.toHaveBeenCalled();
+      } finally { f.stop(); }
+    });
+    it('discards a late result when the original pairing retires', async () => {
+      const f = await fixture();
+      try {
+        f.hold(); const pending = request(f.port, 'GET', f.query());
+        await vi.waitFor(() => expect(f.released()).toBeTypeOf('function'));
+        f.retire(); f.released()!(); const reply = await pending;
+        expect(reply.status).toBe(403); expect(reply.body).not.toContain('PRIVATE-HELPERS');
+      } finally { f.stop(); }
+    });
+  });
+
   describe('desktop controller conversation (#3474)', () => {
     const route = '/api/v1/network/dispatcher/controller/chat';
     const member = { ...TEST_CONTROLLER, role: 'member' as const, kind: 'desktop' as const };

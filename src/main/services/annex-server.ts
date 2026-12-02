@@ -4929,6 +4929,47 @@ async function handleAgentActionsCatalogRoute(ctx: AnnexRouteContext): Promise<v
   }
 }
 
+/** A controller's read-only tool on this computer's Dispatcher (#4011), outside mutation replay. */
+async function handleDispatcherReadRoute(ctx: AnnexRouteContext): Promise<void> {
+  ctx.res.setHeader('Cache-Control', 'no-store');
+  if (ctx.requireMtls()) return;
+  const machine = agentCallPeer(ctx);
+  if (!machine) { sendJson(ctx.res, 403, { error: 'not_a_computer' }); return; }
+  const originalPublication = ctx.assertRecoveryCurrent;
+  const server = tlsServer, generation = serverGeneration, principal = { ...ctx.principal };
+  const pairing = humanPairings.capture(principal.fingerprint), publication = agentCalls.captureControllerPublication(machine);
+  const operationCurrent = () => {
+    if (!server || tlsServer !== server || serverGeneration !== generation || !pairing.current() || !publication.current()
+      || !stillAuthorized(principal, authorizerDeps) || !ctx.reauthorize().ok || agentCallPeer(ctx) !== machine) throw new Error('dispatcher_read_retired');
+  };
+  const current = () => {
+    originalPublication?.(); operationCurrent();
+    if (ctx.req.aborted || ctx.res.destroyed || ctx.req.socket?.destroyed || !reverseRequestLive(ctx.req)) throw new Error('dispatcher_read_request_retired');
+  };
+  ctx.assertRecoveryCurrent = current;
+  const params = new URL(ctx.url, 'https://localhost').searchParams, fields = ['callerId', 'targetId', 'tool', 'args', 'sender', 'receiver'];
+  if (params.size !== fields.length || fields.some(key => params.getAll(key).length !== 1)) { sendJson(ctx.res, 400, { error: 'invalid_read' }); return; }
+  const rawArgs = params.get('args')!;
+  let args: unknown;
+  try { args = Buffer.byteLength(rawArgs, 'utf8') <= agentCalls.DISPATCHER_READ_ARGS_MAX_BYTES ? JSON.parse(rawArgs) : undefined; }
+  catch { /* telemetry-exempt: malformed arguments are refused below without echoing them. */ args = undefined; }
+  if (args === undefined) { sendJson(ctx.res, 400, { error: 'invalid_read' }); return; }
+  try {
+    current();
+    const read = await agentCalls.receiveDispatcherRead(machine, { callerId: params.get('callerId'), targetId: params.get('targetId'), tool: params.get('tool'), args,
+      epoch: { sender: params.get('sender'), receiver: params.get('receiver') } }, current, operationCurrent);
+    ctx.assertRecoveryCurrent = () => { current(); if ('result' in read) read.assertCurrent(); };
+    current(); if ('result' in read) read.assertCurrent();
+    const body = JSON.stringify('result' in read ? { result: read.result } : { error: read.error, message: read.message });
+    if (Buffer.byteLength(body) > agentCalls.AGENT_CALL_MAX_BYTES) { sendJson(ctx.res, 503, { error: 'read_too_large' }); return; }
+    current(); if ('result' in read) read.assertCurrent();
+    sendPrivateJson(ctx.res, 'result' in read ? 200 : read.status, 'result' in read ? { result: read.result } : { error: read.error, message: read.message }, ctx.assertRecoveryCurrent);
+  } catch {
+    // telemetry-exempt: retirement emits no private result or native error.
+    sendJson(ctx.res, 403, { error: 'authorization_revoked' });
+  }
+}
+
 /** A group project's roles and own grants, and giving one, for a network desktop's card (#3360). */
 async function handleGroupProjectRolesRoute(ctx: AnnexRouteContext, match: RegExpMatchArray): Promise<void> {
   if (ctx.requireMtls()) return;
@@ -7021,6 +7062,7 @@ const ANNEX_HTTP_ROUTE_TABLE: AnnexHttpRoute[] = [
   { method: 'POST', pattern: agentCallRoutePattern, handler: handleNetworkAgentCallRoute },
   { method: 'POST', pattern: /^\/api\/v1\/network\/agent-delivery-capabilities$/, handler: handleNetworkAgentDeliveryCapabilitiesRoute },
   { method: 'GET', pattern: /^\/api\/v1\/network\/agent-actions-catalog(?:\?.*)?$/, handler: Object.assign(handleAgentActionsCatalogRoute, { privateRead: true as const }) },
+  { method: 'GET', pattern: /^\/api\/v1\/network\/dispatcher-read(?:\?.*)?$/, handler: Object.assign(handleDispatcherReadRoute, { privateRead: true as const }) },
   { method: 'POST', pattern: /^\/api\/v1\/network\/project-links-capabilities$/, handler: (ctx) => handleReplicaNetworkRoute(ctx, PROJECT_LINKS_ROUTE, true) },
   { method: 'POST', pattern: /^\/api\/v1\/network\/project-links$/, handler: (ctx) => handleReplicaNetworkRoute(ctx, PROJECT_LINKS_ROUTE, false) },
   { method: 'POST', pattern: /^\/api\/v1\/network\/linked-project-state-capabilities$/, handler: (ctx) => handleReplicaNetworkRoute(ctx, LINKED_PROJECT_STATE_ROUTE, true) },

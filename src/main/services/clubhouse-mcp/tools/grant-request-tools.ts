@@ -8,10 +8,10 @@
 
 import { GRANT_ACTIONS, type GrantAction, type GrantTarget } from '../../../../shared/agent-grants';
 import { GRANT_ACTION_LABELS, grantKey, grantTargetLabel, isFixedGrant, normalizeGrantChanges } from '../../../../shared/agent-grant-changes';
-import { GRANT_REQUEST_REASON_MAX } from '../../../../shared/grant-requests';
+import { GRANT_REQUEST_REASON_MAX, type GrantRequest } from '../../../../shared/grant-requests';
 import { getDurableConfig } from '../../agent-config';
 import { agentRegistry } from '../../agent-registry';
-import { recordGrantRequest } from '../../grant-requests';
+import { listGrantRequests, recordGrantRequest } from '../../grant-requests';
 import { appLog } from '../../log-service';
 import { agentNameOf } from '../ask-first';
 import { callerGrants } from '../grant-check';
@@ -34,7 +34,29 @@ function targetOf(name: RequestTarget, actionId: unknown): GrantTarget | string 
   }
 }
 
+/** What Needs you shows, without arguments, reasons, caller context or reviews. Answering stays with a person. */
+export function pendingApprovalRow(request: GrantRequest): Record<string, unknown> {
+  return {
+    requestId: request.requestId, kind: request.kind, agentName: request.agentName, where: request.where, actions: [...request.actions],
+    ...(request.toolName !== undefined && { toolName: request.toolName }),
+    ...(request.detail !== undefined && { detail: request.detail }),
+    createdAt: request.createdAt, expiresAt: request.expiresAt,
+  };
+}
+
 export function registerGrantRequestTools(): void {
+  registerGlobalTool(
+    'list_pending_approvals',
+    {
+      description:
+        'List the permission requests waiting for a person on this computer, oldest first: request id, kind, agent, where, permissions, tool and its plain-words line, and when it expires. '
+        + 'Read-only: only a person answers them, in Needs you on any paired desktop or phone. '
+        + 'With machine, that computer\'s Dispatcher lists its own, under its own permissions and approval.',
+      inputSchema: { type: 'object', properties: { machine: { type: 'string', description: 'Optional paired computer name or fingerprint from list_other_dispatchers. That computer\'s Dispatcher runs this read under its own permissions and approval; its own list is returned.' } } },
+    },
+    async () => text(JSON.stringify({ approvals: listGrantRequests().map(pendingApprovalRow) })),
+    { group: 'dispatcher', grant: { actions: ['agent.read'], target: 'app' } },
+  );
   registerGlobalTool(
     'request_grant',
     {

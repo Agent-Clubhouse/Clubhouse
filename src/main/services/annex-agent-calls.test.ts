@@ -24,7 +24,7 @@ import {
   AGENT_CALL_VERSION, agentDeliveryCapabilities, LOOP_LIMIT, RATE_LIMIT, READINESS_RETRY_MS, currentRemoteCaller, captureRemoteCallAdmission, captureControllerPublication, receiveProjectCatalog, receiveActionsCatalog, forwardActionsRead, canContinueActionsRead, forwardProjectRead, forwardAgentCall, forwardPreparedAgentCall, receiveAgentCall, receiveDirections,
   remoteAgentName, shareForAnswer, startAgentCalls, _clearOutboxForTesting, syncDirectionsWith, federationExtraForShare, waitingFor, flushOutbox, isNetworkComputer, getDelivery, reconcileDirectCall, receiveDirectCallReceipt, DirectCallReceiptStoreError,
   type DirectCallReceiptQuery, type AgentCallTransport, type RemoteCaller, type StartAgentCallsOptions,
-  forwardGroupAgentCall,
+  forwardGroupAgentCall, forwardDispatcherRead, receiveDispatcherRead,
   groupCallFollowUpRefusal,
   guardedGroupAgentCallEnvelope,
 } from './annex-agent-calls';
@@ -2389,5 +2389,105 @@ describe('explicit nonretained Actions sender follow-ups', () => {
     connectedListener?.(OTHER); await flushOutbox(OTHER);
     expect((await forwardActionsRead('here', OTHER, () => true, followUp)).isError).toBe(true);
     expect(get).toHaveBeenCalledTimes(2); expect(posts.filter(post => post.path.includes('agent-call'))).toEqual([]);
+  });
+});
+
+describe('controller Dispatcher reads (#4011)', () => {
+  const query = (over: Record<string, unknown> = {}) => ({ callerId: 'controller', targetId: 'dispatcher', tool: 'list_helpers', args: {}, epoch: { sender: state.peerPairing, receiver: state.pairing }, ...over });
+  const get = vi.fn<NonNullable<AgentCallTransport['readDispatcher']>>();
+  let clearLookup: () => void = () => {};
+  beforeEach(() => {
+    transport.readDispatcher = get; get.mockReset();
+    clearLookup = setFederationLookup((from, to) => ({ from, to, disabledTools: [], updatedAt: '' }));
+  });
+  afterEach(() => { clearLookup(); delete transport.readDispatcher; });
+
+  it('runs the installed reader under the authenticated caller, outside the input ledger', async () => {
+    const store = createAnnexDeliveryStore(), before = store.get();
+    const reader = vi.fn(async (request: unknown, current: () => void) => {
+      expect(currentRemoteCaller()).toMatchObject({ agentId: 'controller', machineId: OTHER });
+      expect(request).toEqual({ machine: OTHER, callerId: 'controller', targetId: 'dispatcher', tool: 'list_handoffs', args: { direction: 'sent' } });
+      return { result: ok('helpers there'), assertCurrent: current };
+    });
+    stop(); stop = startFixture(store, { dispatcherReader: reader });
+    const read = await receiveDispatcherRead(OTHER, query({ tool: 'list_handoffs', args: { direction: 'sent' } }), () => {});
+    expect(read).toHaveProperty('result'); if ('result' in read) { read.assertCurrent(); expect(textOf(read.result)).toBe('helpers there'); }
+    expect(currentRemoteCaller()).toBeUndefined(); expect(store.get()).toEqual(before); expect(seen).toEqual([]);
+  });
+
+  it.each([
+    ['a tool outside the read set', { tool: 'start_helper' }],
+    ['a nested machine', { args: { machine: 'elsewhere' } }],
+    ['arguments over 4 KiB', { args: { direction: 'x'.repeat(4097) } }],
+    ['array arguments', { args: [] }],
+    ['an addressed caller', { callerId: 'controller@machine' }],
+    ['an addressed target', { targetId: 'dispatcher@machine' }],
+    ['an unknown field', { extra: 1 }],
+  ])('refuses %s before the reader runs', async (_name, over) => {
+    const reader = vi.fn();
+    stop(); stop = startFixture(createAnnexDeliveryStore(), { dispatcherReader: reader });
+    expect(await receiveDispatcherRead(OTHER, query(over), () => {})).toMatchObject({ status: 400, error: 'invalid_read' });
+    expect(reader).not.toHaveBeenCalled();
+  });
+
+  it('refuses another publication before the reader runs', async () => {
+    const reader = vi.fn();
+    stop(); stop = startFixture(createAnnexDeliveryStore(), { dispatcherReader: reader });
+    expect(await receiveDispatcherRead(OTHER, query({ epoch: { sender: 'old', receiver: state.pairing } }), () => {})).toMatchObject({ status: 403, error: 'pairing_changed' });
+    expect(reader).not.toHaveBeenCalled();
+  });
+
+  it.each(['publication', 'request'])('returns no private bytes when the %s retires during the read', async change => {
+    let active = true; const current = () => { if (!active) throw new Error('retired'); };
+    const reader = vi.fn(async (_request: unknown, assertAuthorized: () => void) => {
+      if (change === 'publication') state.peerPairing = 'replaced';
+      if (change === 'request') active = false;
+      return { result: ok('PRIVATE-ROW'), assertCurrent: assertAuthorized };
+    });
+    stop(); stop = startFixture(createAnnexDeliveryStore(), { dispatcherReader: reader });
+    const read = await receiveDispatcherRead(OTHER, query(), current);
+    expect(read).toMatchObject({ status: 403, error: 'authorization_revoked' }); expect(JSON.stringify(read)).not.toContain('PRIVATE-ROW');
+  });
+
+  it('passes a reader refusal through without a result', async () => {
+    stop(); stop = startFixture(createAnnexDeliveryStore(), { dispatcherReader: async () => ({ status: 403, error: 'dispatcher_off', message: 'off' }) });
+    expect(await receiveDispatcherRead(OTHER, query(), () => {})).toMatchObject({ status: 403, error: 'dispatcher_off' });
+  });
+
+  it.each(['list_helpers', 'list_handoffs', 'list_pending_approvals'])('refuses %s on the agent-call ledger, also when group-flagged', async tool => {
+    expect(await receiveAgentCall(OTHER, call({ tool, to: 'dispatcher', args: {} }))).toMatchObject({ status: 403, error: 'tool_not_allowed' });
+    const group = { version: 1 as const, id: 'gp_original', createdAt: 'original', host: SELF };
+    const grouped = call({ tool, to: 'dispatcher', args: {}, group, epoch: { sender: 'peer-epoch', receiver: 'self-epoch' }, groupIssuedAt: new Date().toISOString() });
+    expect(await receiveAgentCall(OTHER, grouped, now, { key: 'original-pairing', assertOperation: () => {}, assertRequest: () => {} })).toMatchObject({ status: 403, error: 'tool_not_allowed' });
+    expect(seen).toEqual([]);
+  });
+
+  it('sends one GET with the machine stripped and returns its result, never posting', async () => {
+    get.mockResolvedValueOnce({ status: 200, body: { result: ok('remote list') } });
+    const result = await forwardDispatcherRead('here', `dispatcher@${OTHER}`, 'list_handoffs', { machine: 'Studio', state: 'offered' }, () => true);
+    expect(textOf(result)).toBe('remote list');
+    expect(get).toHaveBeenCalledWith(OTHER, { callerId: 'here', targetId: 'dispatcher', tool: 'list_handoffs', args: { state: 'offered' }, epoch: { sender: state.pairing, receiver: state.peerPairing } }, expect.objectContaining({ signal: expect.any(AbortSignal) }));
+    expect(posts).toEqual([]);
+  });
+
+  it.each([
+    ['a tool outside the read set', 'start_helper', {}],
+    ['arguments over 4 KiB', 'list_handoffs', { state: 'x'.repeat(4097) }],
+  ])('refuses %s before sending', async (_name, tool, args) => {
+    expect((await forwardDispatcherRead('here', `dispatcher@${OTHER}`, tool, args, () => true)).isError).toBe(true);
+    expect(get).not.toHaveBeenCalled();
+  });
+
+  it('refuses without a controller direction to that Dispatcher', async () => {
+    clearLookup();
+    expect((await forwardDispatcherRead('here', `dispatcher@${OTHER}`, 'list_helpers', {}, () => true)).isError).toBe(true);
+    expect(get).not.toHaveBeenCalled();
+  });
+
+  it('withholds the result if the caller retires during the read', async () => {
+    let allowed = true;
+    get.mockImplementationOnce(async () => { allowed = false; return { status: 200, body: { result: ok('PRIVATE-ROW') } }; });
+    const result = await forwardDispatcherRead('here', `dispatcher@${OTHER}`, 'list_helpers', {}, () => allowed);
+    expect(result.isError).toBe(true); expect(JSON.stringify(result)).not.toContain('PRIVATE-ROW');
   });
 });

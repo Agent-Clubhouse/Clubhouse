@@ -440,6 +440,14 @@ clock, one-day skew limit, catch-up on connect and refusal of non-members.
   records stay for the other copies. An edit made while some copies' computers are offline applies here at
   once and reaches them when they reconnect.
 
+## Reading another computer's helpers, handoffs and pending approvals (#4011)
+
+`list_helpers`, `list_handoffs` and `list_pending_approvals` take an optional `machine` (a name or fingerprint from `list_other_dispatchers`). With it, the calling Dispatcher's tool registry forwards the call before any local lookup, so nothing on the calling computer resolves or answers it. The other computer's own Dispatcher runs the same tool through its ordinary registry, under its own saved grants and Ask first queue, exactly as if it had called it locally. A remote list therefore shows that Dispatcher's helpers and handoffs and that computer's waiting requests. An Ask first there raises an ordinary request, answerable by a person in Needs you on any paired desktop or phone. After Allow, the identical call returns the list once. No remote-only gate is added, and the call never carries or implies an approval.
+
+`list_pending_approvals` also works locally. It needs `agent.read` on the app and returns, oldest first, each waiting request's id, kind, agent, where, permissions, tool and plain-words line, creation and expiry. It omits arguments, reasons, caller context and reviews, and it answers nothing.
+
+The read uses pinned mTLS `GET /api/v1/network/dispatcher-read`, a private read outside the agent-call ledger: nothing is queued, retained, replayed or retried. The receiver accepts it only from a current member's authenticated federated Dispatcher controller, over its controller direction, while its own Dispatcher is on. Arguments are plain JSON of at most 4 KiB and may not name a further `machine`. The three tools are refused on `POST /api/v1/network/agent-call`. Pairing, publication, controller identity, the Dispatcher's grants and the request itself are checked again before the result is sent; a change withholds it. Results are capped at 512 KiB, and the caller gets an answer or a refusal within 10 seconds.
+
 ## Reading another agent's configuration
 
 `read_agent_config({agent, project?})` is an ordinary-agent MCP tool. An agent can name a local id or unique registered name (optionally scoped by project), or an `agentId@machine` address. Its `agent.read` grant is checked on that target: connected by default, or the Dispatcher's ANY. It returns desired managed instruction text and ordered instruction/skill/MCP parts with their content, revisions and provenance. Unmanaged agents expose only their own registered provider instruction file. Catalog source distinguishes built-ins, custom user/copy parts and imported/plugin library parts. This is configuration evidence, never proof that a running provider loaded it.
