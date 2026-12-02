@@ -13,31 +13,57 @@ const version = (s: fs.BigIntStats) => `${identity(s)}:${s.mode}:${s.size}:${s.m
 const digest = (bytes: Buffer) => createHash('sha256').update(bytes).digest('hex');
 const stale = (): never => { throw new Error('local_instructions_stale'); };
 
-/** Resolve components before '..', including links in parents and inside link expansions. */
-function walk(primary: string): Walk {
-  if (!path.isAbsolute(primary)) throw new Error('local_instructions_invalid_selection');
-  let pending = primary.split(path.sep).filter(Boolean).map(part => ({ part, required: false }));
-  let current = path.parse(primary).root, links = 0;
-  const rows: Row[] = [{ path: current, kind: 'directory', identity: identity(fs.lstatSync(current, { bigint: true })) }];
+interface WalkIo { lstat(file: string): fs.BigIntStats; readlink(file: string): string }
+const nativeWalkIo: WalkIo = {
+  lstat: file => fs.lstatSync(file, { bigint: true }),
+  readlink: file => fs.readlinkSync(file),
+};
+/** Resolve components before '..', including links in parents and inside link expansions.
+ * The path/fs seam lets every host exercise drive and UNC paths without a Windows disk.
+ */
+export function walkLocalInstructions(primary: string, paths: typeof path.win32 = path, io: WalkIo = nativeWalkIo): Walk {
+  const windows = paths.sep === '\\';
+  const components = (value: string) => {
+    const root = paths.parse(value).root;
+    // Strip the entire drive/UNC root before splitting; it is never a child component.
+    const tail = value.slice(root.length);
+    return { root, parts: (windows ? tail.replace(/\//g, '\\') : tail).split(paths.sep).filter(Boolean) };
+  };
+  const selected = components(primary);
+  if (!paths.isAbsolute(primary) || windows && selected.root.length === 1) throw new Error('local_instructions_invalid_selection');
+  let pending = selected.parts.map(part => ({ part, required: false }));
+  let current = selected.root, links = 0;
+  const rows: Row[] = [];
+  const witnessRoot = () => {
+    const stat = io.lstat(current);
+    if (!stat.isDirectory()) throw new Error('local_instructions_invalid_root');
+    rows.push({ path: current, kind: 'directory', identity: identity(stat) });
+  };
+  witnessRoot();
   while (pending.length) {
     const { part, required } = pending.shift()!;
     if (part === '.') continue;
-    if (part === '..') { current = path.dirname(current); continue; }
-    const next = path.join(current, part);
+    if (part === '..') { current = paths.dirname(current); continue; }
+    const next = paths.join(current, part);
     let stat: fs.BigIntStats;
-    try { stat = fs.lstatSync(next, { bigint: true }); }
+    try { stat = io.lstat(next); }
     catch (error) {
       if ((error as NodeJS.ErrnoException).code !== 'ENOENT' || required || pending.some(p => p.required || p.part === '..')) throw error;
-      return { rows, file: path.join(next, ...pending.map(p => p.part)), missing: true };
+      return { rows, file: paths.join(next, ...pending.map(p => p.part)), missing: true };
     }
     if (stat.isSymbolicLink()) {
       if (++links > 40) throw new Error('local_instructions_link_loop');
-      const link = fs.readlinkSync(next);
+      const link = io.readlink(next), target = components(link);
       rows.push({ path: next, kind: 'link', identity: version(stat), link });
-      const targetParts = link.split(path.sep).filter(Boolean);
-      if (link.endsWith(path.sep)) targetParts.push('.');
-      pending = [...targetParts.map(part => ({ part, required: true })), ...pending];
-      if (path.isAbsolute(link)) current = path.parse(link).root;
+      // Drive-relative links depend on an ambient per-drive working directory.
+      if (windows && /^[a-z]:/i.test(link) && !paths.isAbsolute(link)) throw new Error('local_instructions_invalid_link');
+      if (windows ? /[\\/]$/.test(link) : link.endsWith(paths.sep)) target.parts.push('.');
+      pending = [...target.parts.map(part => ({ part, required: true })), ...pending];
+      if (target.root) {
+        // A root-relative Windows link stays on the containing link's volume.
+        current = windows && target.root.length === 1 ? paths.parse(current).root : target.root;
+        witnessRoot();
+      }
       continue;
     }
     current = next;
@@ -61,9 +87,9 @@ function readRegular(file: string) {
   } finally { fs.closeSync(fd); }
 }
 export function captureLocalInstructions(primary: string) {
-  const original = walk(primary), source = original.missing ? undefined : readRegular(original.file);
+  const original = walkLocalInstructions(primary), source = original.missing ? undefined : readRegular(original.file);
   const current = (createdParents = false) => {
-    const now = walk(primary);
+    const now = walkLocalInstructions(primary);
     if (now.file !== original.file || now.missing !== original.missing) return stale();
     const oldRows = JSON.stringify(original.rows);
     if (createdParents && original.missing) {
@@ -85,7 +111,7 @@ export function captureLocalInstructions(primary: string) {
     parentsCurrent: () => {
       try {
         // Cleanup is permitted only in the originally selected directory namespace.
-        const now = walk(primary);
+        const now = walkLocalInstructions(primary);
         return now.file === original.file && JSON.stringify(now.rows) === JSON.stringify(original.rows);
       } catch {
         // telemetry-exempt: a failed namespace witness only withholds temp cleanup.

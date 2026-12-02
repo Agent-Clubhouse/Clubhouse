@@ -11,7 +11,7 @@ vi.mock('fs/promises', async original => {
   const actual = await original<typeof import('fs/promises')>();
   return { ...actual, writeFile: vi.fn(actual.writeFile), rename: vi.fn(actual.rename) };
 });
-import { createLocalInstructionsEditor } from './local-agent-instructions';
+import { walkLocalInstructions, createLocalInstructionsEditor } from './local-agent-instructions';
 import { replaceInstructionFileIfUnchanged } from '../orchestrators/instruction-file-replace';
 let root: string, file: string;
 let editor: ReturnType<typeof createLocalInstructionsEditor>;
@@ -230,4 +230,79 @@ it('creates a genuine missing primary through a directory link containing dotdot
   expect(await editor.save(owner, view.token, 'created')).toMatchObject({ status: 'saved' });
   expect(fs.readFileSync(path.join(root, 'new-parent', 'AGENTS.md'), 'utf8')).toBe('created');
   expect(fs.lstatSync(path.join(root, 'directory-link'), { bigint: true }).ino).toBe(linkBefore.ino);
+});
+
+/** Synthetic Windows namespace: these tests run on macOS/Linux as well as Windows. */
+function windowsNamespace(nodes: Record<string, 'directory' | 'file' | { link: string }>) {
+  const entries = new Map(Object.entries(nodes).map(([name, node], index) => [path.win32.normalize(name).toLowerCase(), { node, ino: BigInt(index + 1) }]));
+  const lookup = (name: string) => {
+    const entry = entries.get(path.win32.normalize(name).toLowerCase());
+    if (!entry) throw Object.assign(new Error(`missing fixture: ${name}`), { code: 'ENOENT' });
+    return entry;
+  };
+  return {
+    lstat: vi.fn((name: string) => {
+      const { node, ino } = lookup(name);
+      return { dev: 1n, ino, mode: 0n, size: 3n, mtimeNs: 1n, ctimeNs: 1n,
+        isDirectory: () => node === 'directory', isFile: () => node === 'file', isSymbolicLink: () => typeof node === 'object' } as fs.BigIntStats;
+    }),
+    readlink: (name: string) => {
+      const { node } = lookup(name);
+      if (typeof node !== 'object') throw new Error('fixture is not a link');
+      return node.link;
+    },
+  };
+}
+it.each([
+  ['C:\\', 'C:\\work\\AGENTS.md'],
+  ['C:/', 'C:/work/AGENTS.md'],
+  ['c:\\', 'c:\\WORK/AGENTS.md'],
+  ['\\\\server\\share\\', '\\\\server\\share\\work\\AGENTS.md'],
+  ['\\\\?\\C:\\', '\\\\?\\C:\\work\\AGENTS.md'],
+])('walks Windows root %s exactly once, without mistaking an existing file for absence', (anchor, primary) => {
+  const io = windowsNamespace({ [anchor]: 'directory', [path.win32.join(anchor, 'work')]: 'directory', [primary]: 'file' });
+  const result = walkLocalInstructions(primary, path.win32, io);
+  expect(result.missing).toBe(false);
+  expect(path.win32.normalize(result.file)).toBe(path.win32.normalize(primary));
+  expect(io.lstat.mock.calls.map(([file]) => path.win32.normalize(file).toLowerCase())).toEqual([
+    path.win32.normalize(anchor).toLowerCase(), path.win32.join(anchor, 'work').toLowerCase(), path.win32.normalize(primary).toLowerCase(),
+  ]);
+});
+it.each(['D:\\Target', 'D:/Target', '\\\\host\\share\\Target', '\\Target', '..\\Target'])('resolves Windows directory link %s from its proper root', target => {
+  const targetDir = path.win32.isAbsolute(target)
+    ? target.startsWith('\\') && !target.startsWith('\\\\') ? 'C:' + target : target
+    : path.win32.join('C:\\work', target);
+  const targetRoot = path.win32.parse(targetDir).root;
+  const io = windowsNamespace({
+    'C:\\': 'directory', 'C:\\work': 'directory', 'C:\\work\\link': { link: target },
+    [targetRoot]: 'directory', [targetDir]: 'directory', [path.win32.join(targetDir, 'AGENTS.md')]: 'file',
+  });
+  const result = walkLocalInstructions('C:\\work\\link\\AGENTS.md', path.win32, io);
+  expect(result.missing).toBe(false);
+  expect(result.file).toBe(path.win32.normalize(path.win32.join(targetDir, 'AGENTS.md')));
+  expect(result.rows).toContainEqual(expect.objectContaining({ path: 'C:\\work\\link', kind: 'link', link: target }));
+  expect(result.rows).toContainEqual(expect.objectContaining({ path: targetRoot, kind: 'directory' }));
+});
+it('distinguishes genuine Windows absence from a dangling link', () => {
+  const io = windowsNamespace({ 'C:\\': 'directory', 'C:\\work': 'directory', 'C:\\work\\link': { link: 'D:\\missing' }, 'D:\\': 'directory' });
+  expect(walkLocalInstructions('C:\\work\\absent.md', path.win32, io)).toMatchObject({ missing: true, file: 'C:\\work\\absent.md' });
+  expect(() => walkLocalInstructions('C:\\work\\link', path.win32, io)).toThrow(/missing fixture/);
+});
+it.each(['ENOENT', 'EACCES', 'EINVAL'])('never classifies an unresolvable Windows root (%s) as an absent file', code => {
+  const io = { lstat: () => { throw Object.assign(new Error(code), { code }); }, readlink: () => '' };
+  expect(() => walkLocalInstructions('C:\\work\\AGENTS.md', path.win32, io)).toThrow(code);
+});
+it('propagates Windows component read errors and refuses ambient drive-relative selections/links', () => {
+  const io = windowsNamespace({ 'C:\\': 'directory', 'C:\\work': 'directory', 'C:\\work\\link': { link: 'D:target' } });
+  expect(() => walkLocalInstructions('C:work\\AGENTS.md', path.win32, io)).toThrow('invalid_selection');
+  expect(() => walkLocalInstructions('\\work\\AGENTS.md', path.win32, io)).toThrow('invalid_selection');
+  expect(() => walkLocalInstructions('C:\\work\\link', path.win32, io)).toThrow('invalid_link');
+  const lstat = io.lstat.getMockImplementation()!;
+  io.lstat.mockImplementationOnce(lstat).mockImplementationOnce(() => { throw Object.assign(new Error('EACCES'), { code: 'EACCES' }); });
+  expect(() => walkLocalInstructions('C:\\work\\AGENTS.md', path.win32, io)).toThrow('EACCES');
+});
+
+it('fails a Windows chain loop rather than publishing absence', () => {
+  const io = windowsNamespace({ 'C:\\': 'directory', 'C:\\work': 'directory', 'C:\\work\\AGENTS.md': { link: 'AGENTS.md' } });
+  expect(() => walkLocalInstructions('C:\\work\\AGENTS.md', path.win32, io)).toThrow('link_loop');
 });

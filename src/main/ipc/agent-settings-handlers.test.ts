@@ -1,4 +1,5 @@
 import { describe, it, expect, beforeEach, vi } from 'vitest';
+import * as path from 'path';
 
 vi.mock('electron', () => ({
   ipcMain: { handle: vi.fn() },
@@ -34,7 +35,7 @@ vi.mock('../services/agent-system', () => ({
   resolveOrchestrator: vi.fn(async () => ({
     conventions: { configDir: '.claude', localInstructionsFile: 'CLAUDE.md' },
     id: 'claude-code',
-    instructionsPathOf: (folder: string) => `${folder}/CLAUDE.md`,
+    instructionsPathOf: (folder: string) => path.join(folder, 'CLAUDE.md'),
     readInstructions: vi.fn(() => 'provider instructions'),
     writeInstructions: vi.fn(),
   })),
@@ -160,9 +161,10 @@ describe('agent-settings-handlers', () => {
 
   // --- Instructions ---
 
-  it.each([undefined, '/project'])('pairs folder reads and token-only saves with project=%s', async project => {
+  it.each([false, true])('pairs folder reads and token-only saves with project=%s', async withProject => {
     const fs = await import('fs/promises'), os = await import('os'), path = await import('path');
     const folder = await fs.mkdtemp(path.join(os.tmpdir(), 'handler-instruction-'));
+    const project = withProject ? path.join(folder, 'project') : undefined;
     const event = { sender: { isDestroyed: () => false, on: vi.fn(), once: vi.fn() }, senderFrame: { processId: 1, routingId: 1 } };
     try {
       await fs.writeFile(path.join(folder, 'CLAUDE.md'), 'original');
@@ -175,7 +177,7 @@ describe('agent-settings-handlers', () => {
   });
   it('never treats a legacy save path as write authority', async () => {
     const event = { sender: { isDestroyed: () => false, on: vi.fn(), once: vi.fn() }, senderFrame: { processId: 1, routingId: 1 } };
-    expect(await handlers.get(IPC.AGENT.SAVE_INSTRUCTIONS)!(event, '/worktree', 'NEVER')).toEqual({ status: 'read_retired' });
+    expect(await handlers.get(IPC.AGENT.SAVE_INSTRUCTIONS)!(event, path.resolve('worktree'), 'NEVER')).toEqual({ status: 'read_retired' });
     expect(agentSettings.writeClaudeMd).not.toHaveBeenCalled();
   });
 
