@@ -5804,6 +5804,29 @@ describe('annex-server', () => {
     expect(vi.mocked(groupProjectNetwork.receiveGroupProjectSync).mock.calls.length).toBe(calls);
   });
 
+  it('delivers an authenticated same-host desktop to the group write receiver for self-loop refusal (#4111)', async () => {
+    const network = await import('./group-project-network');
+    const member = { ...TEST_CONTROLLER, role: 'member' as const, kind: 'desktop' as const };
+    const identity = { ...annexIdentity.getOrCreateIdentity(), fingerprint: member.fingerprint };
+    vi.mocked(annexIdentity.getIdentity).mockReturnValue(identity);
+    vi.mocked(annexIdentity.getOrCreateIdentity).mockReturnValue(identity);
+    vi.mocked(annexPeers.getPeer).mockReturnValue(member);
+    vi.mocked(annexPeers.listPeers).mockReturnValue([member]);
+    // Keep the real agentCallPeer/isNetworkComputer checks: a saved, pinned
+    // desktop member is admitted even when its fingerprint is our own.
+    expect(agentCalls.isNetworkComputer(identity.fingerprint)).toBe(true);
+    const { port } = await startAndPair();
+    const body = { v: 1, writes: [] };
+    vi.mocked(network.receiveGroupProjectWrites).mockImplementationOnce(async (machine, _body, authority) => {
+      expect(machine).toBe(identity.fingerprint);
+      expect(authority).toBeDefined();
+      authority!.assertRequest();
+      return { v: 1, results: [] };
+    });
+    expect((await request(port, 'POST', '/api/v1/network/group-projects/write', body)).status).toBe(200);
+    expect(network.receiveGroupProjectWrites).toHaveBeenCalledWith(identity.fingerprint, body, expect.any(Object));
+  });
+
   describe('original group write request authority', () => {
     it.each(['pairing', 'service', 'revocation'] as const)('retires %s during actual HTTP body I/O before any receiver effect', async mode => {
       const network = await import('./group-project-network');
