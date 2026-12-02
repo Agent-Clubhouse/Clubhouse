@@ -1,7 +1,7 @@
 /** Actual IPC registration/native prompt adapter, with inert Electron and service callbacks. */
 import { EventEmitter } from 'events';
 import { beforeEach, expect, it, vi } from 'vitest';
-const fixture = vi.hoisted(() => ({ identity: 'local-original', window: undefined as any, host: { pick: vi.fn(), offer: vi.fn(), cancel: vi.fn(), list: vi.fn(), save: vi.fn(), cancelSave: vi.fn(), retire: vi.fn() } }));
+const fixture = vi.hoisted(() => ({ identity: 'local-original', window: undefined as any, host: { pick: vi.fn(), offer: vi.fn(), cancel: vi.fn(), list: vi.fn(), save: vi.fn(), decline: vi.fn(), cancelSave: vi.fn(), retire: vi.fn() } }));
 vi.mock('electron', () => ({ BrowserWindow: { fromWebContents: vi.fn(() => fixture.window) }, ipcMain: { handle: vi.fn() }, dialog: { showOpenDialog: vi.fn(), showMessageBox: vi.fn() } }));
 vi.mock('../services/handoff-artifact-host', () => ({ artifactHost: () => fixture.host }));
 vi.mock('../services/annex-identity', () => ({ getIdentity: () => ({ fingerprint: fixture.identity }) }));
@@ -73,4 +73,19 @@ it('keeps refresh read-only and cancellation on the original document with no au
   expect(await invoke(IPC.PROJECT.SAVE_HANDOFF_ARTIFACT, { action: 'cancel', id })).toEqual({ ok: true, value: { kind: 'cancellation-requested' } });
   expect(fixture.host.cancelSave).toHaveBeenCalledWith(fixture.host.list.mock.calls[0][0], id); expect(fixture.host.save).not.toHaveBeenCalled(); expect(fixture.host.offer).not.toHaveBeenCalled();
   expect(BrowserWindow.fromWebContents).toHaveBeenCalledWith(sender);
+});
+
+it('declines strictly on the original human document without a picker or save', async () => {
+  fixture.host.decline.mockImplementationOnce(async (document, selected) => { document.current(); expect(selected).toBe(id); return { offer: { id, state: 'declined' }, cleanupFailed: true }; });
+  expect(await invoke(IPC.PROJECT.SAVE_HANDOFF_ARTIFACT, { action: 'decline', id })).toMatchObject({ ok: true, value: { kind: 'declined', cleanupFailed: true } });
+  expect(dialog.showOpenDialog).not.toHaveBeenCalled(); expect(fixture.host.save).not.toHaveBeenCalled();
+});
+it.each([{ action: 'decline', id, path: '/untrusted' }, { action: 'decline' }, { action: 'decline', id: 'bad' }])('refuses malformed decline %j', async raw => {
+  expect(await invoke(IPC.PROJECT.SAVE_HANDOFF_ARTIFACT, raw)).toMatchObject({ ok: false, error: { code: 'invalid' } });
+  expect(fixture.host.decline).not.toHaveBeenCalled();
+});
+it('refuses a foreign-frame decline before service access', async () => {
+  event.senderFrame = {};
+  expect(await invoke(IPC.PROJECT.SAVE_HANDOFF_ARTIFACT, { action: 'decline', id })).toMatchObject({ ok: false, error: { code: 'refused' } });
+  expect(fixture.host.decline).not.toHaveBeenCalled();
 });

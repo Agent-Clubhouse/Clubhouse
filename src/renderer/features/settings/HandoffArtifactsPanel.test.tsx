@@ -49,8 +49,8 @@ it('requires the save click, invokes no renderer folder/path or overwrite author
   fireEvent.click(screen.getByText('Cancel transfer')); await waitFor(() => expect(save).toHaveBeenCalledWith({ action: 'cancel', id: offer().id }));
   await act(async () => { release({ ok: true, value: { kind: 'saved', offer: offer('saved'), cleanupFailed: false } }); });
 });
-it.each(['saved', 'unknown', 'saving', 'cancelled'] as const)('never offers a save retry for %s rows', async state => {
-  rows = [{ direction: 'received', offer: offer(state) }]; mount(); await screen.findByRole('article'); expect(screen.queryByText('Choose folder and save')).not.toBeInTheDocument(); expect(save).not.toHaveBeenCalled();
+it.each(['saved', 'unknown', 'saving', 'cancelled', 'declined'] as const)('never offers a save retry for %s rows', async state => {
+  rows = [{ direction: 'received', offer: offer(state) }]; mount(); await screen.findByRole('article'); expect(screen.queryByText('Choose folder and save')).not.toBeInTheDocument(); expect(screen.queryByText('Decline')).not.toBeInTheDocument(); expect(save).not.toHaveBeenCalled();
 });
 it('retires a draft when the selected peer pairing changes and rejects a late picker reply on unmount', async () => {
   const view = mount(); await choose(); view.rerender(<HandoffArtifactsPanel devices={[{ ...device, pairedAt: 'replacement' }]} enabled />);
@@ -103,4 +103,19 @@ it('preserves simultaneous secret, uncertainty and cleanup flags on receive with
   expect(message).toHaveTextContent('The outcome is unknown. Check status; do not send or save again.');
   expect(message).toHaveTextContent('Private temporary-file cleanup could not be confirmed.');
   await waitFor(() => expect(screen.queryByText('Choose folder and save')).not.toBeInTheDocument()); expect(save).toHaveBeenCalledOnce();
+});
+
+it.each([false, true])('declines explicitly and shows cleanup failure=%s', async cleanupFailed => {
+  rows = [{ direction: 'received', offer: offer() }];
+  save.mockImplementationOnce(async raw => { expect(raw).toEqual({ action: 'decline', id: offer().id }); rows = [{ direction: 'received', offer: offer('declined') }]; return { ok: true, value: { kind: 'declined', offer: offer('declined'), cleanupFailed } }; });
+  mount(); fireEvent.click(await screen.findByRole('button', { name: 'Decline' }));
+  await screen.findByText('You declined this file offer', { exact: false });
+  const message = await screen.findByRole('status'); expect(message).toHaveTextContent('The file offer was declined');
+  expect(message.textContent.includes('cleanup could not be confirmed')).toBe(cleanupFailed);
+  expect(save).toHaveBeenCalledOnce(); expect(pick).not.toHaveBeenCalled(); expect(screen.queryByText('Choose folder and save')).not.toBeInTheDocument();
+});
+it('shows a declined sender status without withdrawal or another status action', async () => {
+  rows = [{ direction: 'sent', offer: offer('declined') }]; mount();
+  await screen.findByText(/Declined by the receiver/);
+  expect(screen.queryByText('Check receiver status')).not.toBeInTheDocument(); expect(screen.queryByText('Withdraw file offer')).not.toBeInTheDocument();
 });

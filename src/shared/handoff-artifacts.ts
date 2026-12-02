@@ -15,8 +15,8 @@ export interface ArtifactFileSelection { reference: string; expiresAt: number; m
 export type ArtifactPickRequest = { action: 'pick' } | { action: 'offer'; reference: string; machine: string } | { action: 'cancel'; reference: string } | { action: 'cancel'; id: string };
 export type ArtifactPickValue = { kind: 'selection'; selection: ArtifactFileSelection } | { kind: 'offer'; offer: HandoffArtifactOffer } | { kind: 'cancelled'; offer?: HandoffArtifactOffer };
 export interface ArtifactOfferView { direction: 'sent' | 'received'; offer: HandoffArtifactOffer }
-export type ArtifactSaveRequest = { action: 'save' | 'cancel'; id: string };
-export type ArtifactSaveValue = { kind: 'saved'; offer: HandoffArtifactOffer; cleanupFailed: boolean } | { kind: 'cancellation-requested' };
+export type ArtifactSaveRequest = { action: 'save'; id: string } | { action: 'cancel'; id: string } | { action: 'decline'; id: string };
+export type ArtifactSaveValue = { kind: 'saved'; offer: HandoffArtifactOffer; cleanupFailed: boolean } | { kind: 'declined'; offer: HandoffArtifactOffer; cleanupFailed: boolean } | { kind: 'cancellation-requested' };
 export type ArtifactDetectedType = typeof ARTIFACT_DETECTED_TYPES[number];
 export interface HandoffArtifactManifest {
   v: 1; kind: 'artifact';
@@ -88,4 +88,11 @@ export function decodeHandoffArtifactChunk(raw: unknown, offset: number, size: n
   const decoded = Uint8Array.from(atob(raw.data), char => char.charCodeAt(0));
   if (!decoded.length || decoded.length > HANDOFF_CHUNK_BYTES || offset + decoded.length > size || raw.eof !== (offset + decoded.length === size)) return invalid();
   return decoded; // The native receiver checks the chunk SHA256 before writing.
+}
+
+/** Human Save channel accepts one action and one opaque offer ID only. */
+export function parseArtifactSaveRequest(raw: unknown): ArtifactSaveRequest {
+  if (!object(raw) || Object.keys(raw).length !== 2 || !keys(raw, ['action', 'id'])
+    || typeof raw.action !== 'string' || !['save', 'cancel', 'decline'].includes(raw.action) || !isArtifactId(raw.id)) return invalid();
+  return { action: raw.action, id: raw.id } as ArtifactSaveRequest;
 }

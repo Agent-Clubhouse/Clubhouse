@@ -218,6 +218,33 @@ export class HumanArtifactService {
     value.cleanup = work;
     try { await work; } finally { if (value.cleanup === work) delete value.cleanup; }
   }
+  async decline(document: ArtifactHumanDocument, id: string): Promise<{ offer: HandoffArtifactOffer; cleanupFailed: boolean }> {
+    document.current(); await this.init(); document.current();
+    if (this.saving.has(id)) return fail('busy');
+    const record = this.store.get(id);
+    const pending = (value: StoredHandoffArtifact) => ['offered', 'transferring', 'verified', 'declined'].includes(value.offer.state);
+    if (!record || record.direction !== 'received' || !pending(record)) return fail('refused');
+    // Share the Save exclusion through journal publication and safe staging cleanup.
+    const active = { document, controller: new AbortController() }; this.saving.set(id, active);
+    const check = this.guard(record, () => {
+      document.current(); if (active.controller.signal.aborted) return fail('cancelled');
+      const original = this.store.get(id);
+      if (!original || original.direction !== 'received' || original.owner !== record.owner
+        || !isDeepStrictEqual(immutable(original.offer), immutable(record.offer)) || !pending(original)) return fail('refused');
+    });
+    try {
+      const declined = await this.store.transact(id, check, old => {
+        if (!old || old.direction !== record.direction || old.owner !== record.owner
+          || !isDeepStrictEqual(immutable(old.offer), immutable(record.offer)) || !pending(old)) return fail('refused');
+        return { ...old, offer: { ...old.offer, state: 'declined' } };
+      });
+      let cleanupFailed = false;
+      this.received.set(id, declined); // Retain the reservation if private staging cannot be safely removed.
+      try { await this.remove(this.roots.received, id); this.received.delete(id); }
+      catch { cleanupFailed = true; /* telemetry-exempt: declined receipt and private-cache cleanup are separate outcomes */ }
+      return { offer: declined.offer, cleanupFailed };
+    } finally { if (this.saving.get(id) === active) this.saving.delete(id); }
+  }
   cancelSave(document: ArtifactHumanDocument, id: string): void {
     document.current(); const active = this.saving.get(id);
     if (!active || active.document !== document) return fail('refused'); active.controller.abort();
