@@ -69,7 +69,13 @@ export function createManagedSetupTarget(overrides: Partial<ManagedSetupTargetDe
         if (now.pending || now.generation !== generation.generation || !registration.isCurrent()) return fail('stale');
       };
       const beforeAcceptance = () => { projectCurrent(); publicationCurrent(); };
-      return { revision, setup, parts, publicationCurrent, close: () => registration.close(),
+      // Main-only target carrier for guarded library edits; library receipts advance after their own commits.
+      const targetPublicationCurrent = () => {
+        const now = deps.generation(), latest = deps.cached(project.path, original.id);
+        if (now.pending || now.generation !== generation.generation || !witness.current() || latest && hash(latest) !== hash(original)) return fail('stale');
+      };
+      const targetCommitCurrent = () => { projectCurrent(); targetPublicationCurrent(); };
+      return { revision, setup, parts, publicationCurrent, targetPublicationCurrent, targetCommitCurrent, projectCurrent, projectPath: project.path, agent: structuredClone(original), close: () => registration.close(),
         async validate(next: ManagedSetupSelection) {
           // This slice edits the parts; selecting/changing a template has its own operation.
           if (next.templateId !== setup.templateId) return fail('invalid');

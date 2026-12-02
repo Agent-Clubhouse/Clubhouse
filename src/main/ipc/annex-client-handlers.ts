@@ -1,3 +1,4 @@
+import { isManagedPartTarget, isManagedPartChange } from '../../shared/remote-managed-parts';
 import { isManagedSetupTarget, isManagedSetupChange } from '../../shared/remote-managed-setup';
 import { isCheckpointTarget } from '../../shared/remote-checkpoint-operation';
 import { isUpdateRecoveryAction, type UpdateRecoveryAction } from '../../shared/annex-update-recovery';
@@ -925,6 +926,24 @@ export function registerAnnexClientHandlers(): void {
       if (action === 'submit' && isHostOperationCommit({ operation: input.operation, admission: input.admission })) result = await annexClient.submitManagedSetup(host, input.target, { operation: input.operation as string, admission: input.admission as string }, document);
       else if (action === 'status' && input.admission === undefined && typeof input.operation === 'string' && /^[a-f0-9-]{36}$/.test(input.operation)) result = await annexClient.requestManagedSetupOutcome(host, input.target, input.operation, document);
       else throw new Error('managed_setup_invalid');
+    }
+    document.current(); return result;
+  });
+  ipcMain.handle(IPC.ANNEX_CLIENT.MANAGED_PARTS, async (event, host: string, action: string, raw: unknown) => {
+    const document = instructionDocument(event);
+    stringArg({ minLength: 1, maxLength: 256 })(host, 'host');
+    let result: unknown;
+    if (action === 'read' && isManagedPartTarget(raw)) result = await annexClient.requestManagedParts(host, raw, document);
+    else if (action === 'review') {
+      const input = record(raw, ['target', 'revision', 'action', 'draft', 'readProof']), { readProof, ...change } = input;
+      if (!isManagedPartChange(change) || typeof readProof !== 'string' || !/^[a-f0-9]{64}$/.test(readProof)) throw new Error('managed_parts_invalid');
+      result = await annexClient.reviewManagedParts(host, { ...change, readProof }, document);
+    } else {
+      const input = record(raw, ['target', 'operation', 'admission']);
+      if (!isManagedPartTarget(input.target)) throw new Error('managed_parts_invalid');
+      if (action === 'submit' && isHostOperationCommit({ operation: input.operation, admission: input.admission })) result = await annexClient.submitManagedParts(host, input.target, { operation: input.operation as string, admission: input.admission as string }, document);
+      else if (action === 'status' && input.admission === undefined && typeof input.operation === 'string' && /^[a-f0-9-]{36}$/.test(input.operation)) result = await annexClient.requestManagedPartsOutcome(host, input.target, input.operation, document);
+      else throw new Error('managed_parts_invalid');
     }
     document.current(); return result;
   });

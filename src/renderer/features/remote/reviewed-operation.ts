@@ -11,7 +11,7 @@ export class ReviewedOperationError extends Error {
 }
 /** The host's coded refusal inside an IPC error message, or undefined. Nothing else from the message is kept. */
 export const refusalCode = (error: unknown): string | undefined =>
-  (error instanceof Error ? error.message : '').match(/\b(?:agent_icon|folder_setting|checkpoint|agent_instructions|agent_provider_skills|agent_provider_mcp|agent_permissions|managed_setup)_[a-z_]{1,80}\b/)?.[0];
+  (error instanceof Error ? error.message : '').match(/\b(?:agent_icon|folder_setting|checkpoint|agent_instructions|agent_provider_skills|agent_provider_mcp|agent_permissions|managed_setup|managed_parts)_[a-z_]{1,80}\b/)?.[0];
 
 export async function runReviewedOperation<A extends ReviewedAdmission, R extends ReviewedReceipt>(steps: {
   review(): Promise<A>;
@@ -81,6 +81,6 @@ function reasonText(code?: string): string {
   if (code === 'agent_permissions_too_large') return ' because the complete rules exceed the transport limit; edit them on that computer';
   if (code === 'agent_permissions_invalid_rules') return ' because allow and deny rules must be lists of strings';
   if (code === 'agent_permissions_read_retired' || code === 'agent_permissions_transport_retired') return ' because the original host or document connection changed';
-  const reason = code.replace(/^(agent_icon|folder_setting|checkpoint|agent_instructions|agent_provider_skills|agent_provider_mcp|agent_permissions|managed_setup)_/, '');
+  const reason = code.replace(/^(agent_icon|folder_setting|checkpoint|agent_instructions|agent_provider_skills|agent_provider_mcp|agent_permissions|managed_setup|managed_parts)_/, '');
   return REASONS[reason] ?? '';
 }
