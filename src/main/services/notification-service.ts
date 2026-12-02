@@ -1,3 +1,4 @@
+import { NOTIFICATION_SETTINGS_FILENAME, NOTIFICATION_SETTINGS_DEFAULTS } from '../../shared/remote-notification-settings';
 import { app, BrowserWindow, nativeImage, NativeImage, Notification } from 'electron';
 import { NotificationSettings } from '../../shared/types';
 import { IPC } from '../../shared/ipc-channels';
@@ -24,15 +25,7 @@ function getNotificationIcon(): NativeImage | undefined {
   return cachedIcon;
 }
 
-const store = createSettingsStore<NotificationSettings>('notification-settings.json', {
-  enabled: true,
-  permissionNeeded: true,
-  agentIdle: false,
-  agentStopped: false,
-  agentError: false,
-  agentRequestedAttention: true,
-  playSound: true,
-}, undefined, { audit: { key: 'notifications' } });
+const store = createSettingsStore<NotificationSettings>(NOTIFICATION_SETTINGS_FILENAME, { ...NOTIFICATION_SETTINGS_DEFAULTS }, undefined, { audit: { key: 'notifications' } });
 
 export const getSettings = store.get;
 export const saveSettings = store.save;
