@@ -18,7 +18,12 @@ including non-MCP settings, comments, unknown native MCP fields, key spelling an
 line endings, is copied byte-for-byte. Arrays containing comments are read-only;
 string contents resembling comments/table headers are correctly treated as values.
 Existing inline-table values, quoted keys and dotted assignments are supported
-when both parsers prove their exact path. Non-global/profile-scoped MCP fields,
+when both parsers prove their exact path. Each changed replacement must have the
+same meaning in the isolated value probe and the finished full document under both
+parsers. The finished document must also preserve every non-edited semantic path
+within each parser (without JSON coercion of native dates/bigints). Changed value
+text containing a raw CR is refused; escaped CR/LF strings and agreeing LF multiline
+values remain supported. Byte-identical existing CRLF array tokens can remain no-ops. Non-global/profile-scoped MCP fields,
 unknown fields, missing fields/servers, table deletion, additions, malformed input,
 ambiguous/dialect-disagreeing syntax and comments inside replacement values refuse.
 An unchanged patch preserves the entire original file and performs no temp write.
@@ -46,7 +51,8 @@ attempt is reported as unknown rather than retried or represented as a safe fail
 No rollback or automatic replay is performed.
 
 Limits: atomic rename is not cross-process compare-and-swap. A same-user process can
-still race pathname checks and the native rename syscall; no fd-relative atomic
+still race pathname checks and the native rename syscall, losing a concurrent
+same-length edit between the final content check and rename; no fd-relative atomic
 source/ancestor guarantee or power-loss/directory-fsync durability claim is made.
 Preserving mode does not claim preservation of every platform-specific ACL/xattr;
 Windows chmod bits do not establish POSIX owner-only privacy. The private-mode

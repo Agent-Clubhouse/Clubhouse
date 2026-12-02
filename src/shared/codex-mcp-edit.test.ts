@@ -65,3 +65,20 @@ it('bounds malformed, oversized and non-UTF8-representable proposals', () => {
   expect(() => plan.apply([{ id: id('dotted', 'command'), value: '"\ud800"' }])).toThrow('invalid');
   expect(() => plan.apply([{ id: id('dotted', 'command'), value: '"' + 'é'.repeat(1024 * 1024) + '"' }])).toThrow('too_large');
 });
+it.each([
+  "'''new\r\nline\r\n'''", "'''new\rline'''", '"""new\r\nline\r\n"""', '["one",\r\n"two"]',
+])('refuses changed replacement text containing literal CR/CRLF before any splice: %j', value => {
+  const raw = '[mcp_servers.s]\ncommand="node"\nenv = { X = "old" }\n';
+  const path = value.startsWith('[') ? ['s', 'args'] : ['s', 'env', 'X'];
+  const original = value.startsWith('[') ? raw.replace('command="node"', 'command="node"\nargs=["old"]') : raw;
+  expect(() => planCodexMcpEdits(original).apply([{ id: id(...path), value }])).toThrow('unsupported');
+});
+it.each(["'''new\nline\n'''", '"""new\nline\n"""', '"new\\r\\nline\\r\\n"'])('accepts only semantically agreeing multiline/escaped values: %j', value => {
+  const raw = '# untouched\r\nmodel="keep"\r\n[mcp_servers.s]\r\ncommand="node"\r\nenv = { X = "old" } # retain\r\nfuture={huge=9223372036854775807,date=1979-05-27}\r\n';
+  const next = planCodexMcpEdits(raw).apply([{ id: id('s', 'env', 'X'), value }]);
+  expect(next).toBe(raw.replace('"old"', value)); expect(() => planCodexMcpEdits(next)).not.toThrow();
+});
+it('allows byte-identical no-op tokens with existing CRLF array whitespace without introducing CR', () => {
+  const raw = '[mcp_servers.s]\r\ncommand="node"\r\nargs=[\r\n "one",\r\n "two"\r\n]\r\n';
+  const plan = planCodexMcpEdits(raw); expect(plan.apply(plan.values.map(value => ({ id: value.id, value: value.value })))).toBe(raw);
+});

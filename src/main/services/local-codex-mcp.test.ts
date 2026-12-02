@@ -130,3 +130,10 @@ it('keeps a withheld uncommitted temporary private if rename fails after origina
   if (process.platform !== 'win32') expect((await fsp.stat(temporary)).mode & 0o777).toBe(0o600);
   expect(await text()).toBe(initial);
 });
+it.each(["'''new\r\nline\r\n'''", '"""new\r\nline\r\n"""', "'''new\rline'''"])('review B1: refuses CR/multiline env replacement and preserves a readable original: %j', async value => {
+  const raw = '[mcp_servers.s]\ncommand="node"\nenv = { X = "old" }\n'; await fsp.writeFile(file, raw);
+  const view = await editor.read(owner, selection), before = await fsp.stat(file, { bigint: true });
+  expect(await editor.save(owner, view.token, [{ id: JSON.stringify(['mcp_servers', 's', 'env', 'X']), value }], selection)).toEqual({ status: 'not_applied' });
+  expect(await text()).toBe(raw); expect((await fsp.stat(file, { bigint: true })).mtimeNs).toBe(before.mtimeNs);
+  expect(await names()).toEqual(['config.toml']); expect((await editor.read(owner, selection)).values).toHaveLength(2);
+});
