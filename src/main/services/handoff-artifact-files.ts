@@ -103,7 +103,7 @@ export async function openFrozenHandoffArtifact(root: string, raw: unknown, auth
 }
 
 /** Size/type admission happens before any staging, source content read or transfer request. */
-export async function freezeHandoffArtifact(options: { source: string; stagingRoot: string; id: string; authorize(): Promise<void>; current(): void; bounds?: HandoffTransferBounds }): Promise<FrozenHandoffArtifact> {
+export async function freezeHandoffArtifact(options: { source: string; stagingRoot: string; id: string; authorize(): Promise<void>; current(): void; bounds?: HandoffTransferBounds; admit?(size: number): void }): Promise<FrozenHandoffArtifact> {
   if (!isArtifactId(options.id) || !path.isAbsolute(options.source)) return fail('invalid');
   const bounds = validateHandoffBounds(options.bounds ?? HANDOFF_TRANSFER_DEFAULTS), name = path.basename(options.source);
   if (!isArtifactName(name)) return fail('unsafe_entry');
@@ -112,6 +112,7 @@ export async function freezeHandoffArtifact(options: { source: string; stagingRo
   const before = fs.lstatSync(source, { bigint: true });
   if (!before.isFile() || before.isSymbolicLink() || before.nlink !== 1n) return fail('unsafe_entry');
   if (before.size > BigInt(Math.min(bounds.perFileBytes, bounds.totalBytes, HANDOFF_TRANSFER_DEFAULTS.perFileBytes))) return fail('bounds_exceeded');
+  options.admit?.(Number(before.size)); // main-only aggregate reservation, before content reads or staging
   const sourceCurrent = () => {
     options.current();
     const nowParent = fs.lstatSync(parent, { bigint: true });
