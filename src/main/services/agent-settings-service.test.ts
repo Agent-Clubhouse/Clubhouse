@@ -36,7 +36,7 @@ import {
   readClaudeMd, writeClaudeMd, readPermissions, writePermissions,
   readSkillContent, writeSkillContent, deleteSkill,
   listSkills,
-  readMcpRawJson, writeMcpRawJson, readMcpConfig,
+  readMcpRawJson, writeMcpRawJson, readMcpConfig, readCodexMcpConfig,
   readLaunchWrapper, readDefaultMcps,
   readProjectAgentDefaults, writeProjectAgentDefaults, projectSettingsMutationState, applyAgentDefaults,
   readWrapperCatalogSnapshot, writeWrapperCatalogSnapshot,
@@ -1071,5 +1071,21 @@ describe('readMcpConfigs', () => {
 
     const result = await readMcpConfigs(PROJECT);
     expect(result).toEqual(configs);
+  });
+});
+
+
+describe('passive native Codex MCP read', () => {
+  it('reads the fixed local TOML path without an editor or write operation', async () => {
+    vi.clearAllMocks(); const raw = '# native comment\n[mcp_servers.example]\ncommand="node"\n';
+    vi.mocked(fsp.readFile).mockResolvedValueOnce(Buffer.from(raw) as never);
+    expect(await readCodexMcpConfig(WORKTREE)).toMatchObject({ format: 'toml', raw, validation: { ok: true, servers: { example: { command: 'node' } } } });
+    expect(fsp.readFile).toHaveBeenCalledExactlyOnceWith(path.join(WORKTREE, '.codex', 'config.toml'));
+    expect(fsp.writeFile).not.toHaveBeenCalled(); expect(fsp.mkdir).not.toHaveBeenCalled(); expect(appLog).not.toHaveBeenCalled();
+  });
+  it('retains malformed original text with a bounded validation code', async () => {
+    vi.clearAllMocks(); vi.mocked(fsp.readFile).mockResolvedValueOnce(Buffer.from('secret="PRIVATE_INVALID') as never);
+    expect(await readCodexMcpConfig(WORKTREE)).toEqual({ format: 'toml', raw: 'secret="PRIVATE_INVALID', validation: { ok: false, code: 'invalid_toml' } });
+    expect(fsp.writeFile).not.toHaveBeenCalled(); expect(appLog).not.toHaveBeenCalled();
   });
 });
