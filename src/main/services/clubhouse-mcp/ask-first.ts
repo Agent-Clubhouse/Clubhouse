@@ -6,6 +6,7 @@
  */
 
 import { GRANT_ACTION_LABELS } from '../../../shared/agent-grant-changes';
+import { noteAskOutcome } from './ask-outcome-observer';
 import { GRANT_REQUEST_DETAILS_MAX, GRANT_REQUEST_REASON_MAX, type GrantRequest } from '../../../shared/grant-requests';
 import { getDurableConfig } from '../agent-config';
 import { agentRegistry } from '../agent-registry';
@@ -67,6 +68,12 @@ type CheckedAskFirstOutcome = AskFirstOutcome | { kind: 'refused'; refusal: AskF
 export function askFirst(agentId: string, toolName: string, args: Record<string, unknown>, asks: AskedAction[], context?: string, review?: Pick<GrantRequest, 'importReview' | 'agentReview'>, description?: string): Promise<AskFirstOutcome>;
 export function askFirst(agentId: string, toolName: string, args: Record<string, unknown>, asks: AskedAction[], context?: string, review?: Pick<GrantRequest, 'importReview' | 'agentReview'>, description?: string, finalCheck?: () => AskFirstRefusal | undefined): Promise<CheckedAskFirstOutcome>;
 export async function askFirst(agentId: string, toolName: string, args: Record<string, unknown>, asks: AskedAction[], context?: string, review?: Pick<GrantRequest, 'importReview' | 'agentReview'>, description?: string, finalCheck?: () => AskFirstRefusal | undefined): Promise<CheckedAskFirstOutcome> {
+  const outcome = await askFirstOnce(agentId, toolName, args, asks, context, review, description, finalCheck);
+  noteAskOutcome(outcome.kind);
+  return outcome;
+}
+
+async function askFirstOnce(agentId: string, toolName: string, args: Record<string, unknown>, asks: AskedAction[], context?: string, review?: Pick<GrantRequest, 'importReview' | 'agentReview'>, description?: string, finalCheck?: () => AskFirstRefusal | undefined): Promise<CheckedAskFirstOutcome> {
   const key = callKey(agentId, toolName, args);
   const scope: CallApprovalScope = { context: context ?? callKey(agentId, toolName, { args, asks }), asks: asks.map(({ action, where }) => ({ action, where })) };
   const approval = consumeCallApprovalScope(key);

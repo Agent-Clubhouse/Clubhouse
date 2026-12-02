@@ -377,6 +377,7 @@ const TOOL_ANNOTATIONS: Partial<Record<'global' | BindingTargetKind, Readonly<Re
     read_helper_presets: OPEN_READ,
     set_helper_presets: OPEN_WRITE,
     list_pending_approvals: INTERNAL_READ,
+    sleep_remote_agent: INTERNAL_WRITE,
     request_grant: INTERNAL_WRITE,
     update_my_card: INTERNAL_WRITE,
     check_handoff: INTERNAL_READ,
@@ -914,13 +915,20 @@ export function getScopedToolList(agentId: string): McpToolDefinition[] {
       if (groupActions.some((action) => !grants.some((g) => g.action === action && (g.target.kind === 'any' || g.target.kind === 'group_project')))) continue;
     }
     if (!isListable(checkToolGrant(agentId, tool.grant, {}, undefined, undefined, true))) continue;
-    tools.push(tool.definition);
+    tools.push(FEDERATION_MANAGEMENT_TOOLS.has(tool.definition.name) && !isDispatcherAgent(agentId) ? withoutRemoteArguments(tool.definition) : tool.definition);
   }
 
   // Cache the result
   toolListCache.set(agentId, { tools, bindingVersion: currentVersion, wakeKey: currentWakeKey, conditionsKey: currentConditions });
 
   return tools;
+}
+
+/** Only a Dispatcher reaches another computer (#4011): others are not offered machine or its key. */
+function withoutRemoteArguments(definition: McpToolDefinition): McpToolDefinition {
+  const properties = { ...(definition.inputSchema.properties as Record<string, unknown> | undefined) };
+  delete properties.machine; delete properties.idempotency_key;
+  return { ...definition, inputSchema: { ...definition.inputSchema, properties } };
 }
 
 /**

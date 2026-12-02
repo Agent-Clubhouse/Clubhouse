@@ -577,7 +577,7 @@ export const ATTR = {
     'request_app_update',
     'check_handoff', 'prepare_handoff', 'offer_handoff', 'respond_to_handoff', 'get_handoff', 'list_handoffs', 'cancel_handoff',
     'hand_off_request', 'list_remote_requests', 'triage_remote_request', 'report_remote_request',
-    'message_remote_dispatcher', 'send_file_to_remote_dispatcher', 'offer_handoff_to_remote_dispatcher',
+    'message_remote_dispatcher', 'send_file_to_remote_dispatcher', 'sleep_remote_agent', 'offer_handoff_to_remote_dispatcher',
     'fetch_annex_peer_report', 'get_annex_peer_report_cached',
     'get_annex_status', 'list_annex_peers', 'get_annex_peer', 'list_annex_links', 'get_annex_link_health', 'get_annex_versions', 'list_annex_discovered',
     'get_delivery', 'get_annex_network_settings', 'update_annex_network_settings', 'set_theme',
