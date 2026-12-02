@@ -5,11 +5,11 @@ import { federationTurnOpen, withFederationInput } from './dispatcher-federation
 import { countFederatedDuplicate, federatedRequests, receiveFederatedNewsCause, receiveFederatedRequest } from './dispatcher-federation-runtime';
 import { isNetworkComputer, validDispatcherReadArgs, type AgentCallRefusal, type AgentToolRunResult, type AuthorizedProjectCatalog, type DispatcherAgentCallReceiver, type DispatcherReadRequest } from './annex-agent-calls';
 import { remoteFederationController } from './dispatcher-federation';
-import { FEDERATION_READ_TOOLS, federationDirection, federationMessageDirection } from './dispatcher-federation-policy';
+import { FEDERATION_DISPATCHER_RUN_TOOLS, FEDERATION_MANAGEMENT_TOOLS, FEDERATION_READ_TOOLS, federationDirection, federationMessageDirection } from './dispatcher-federation-policy';
 import { callerGrants } from './clubhouse-mcp/grant-check';
 import { getAgentGrantRevision } from './agent-grants-store';
 import { getDispatcherAgentId, isDispatcherEnabled } from './dispatcher/dispatcher-service';
-import { callTool, runAgentToolForRemoteCaller } from './clubhouse-mcp/tool-registry';
+import { callTool, refusalReasonOf, runAgentToolForRemoteCaller } from './clubhouse-mcp/tool-registry';
 import { isForwardedNewsCall, receiveFollowerNews } from './dispatcher-follower-news';
 
 export const federationReceiver: DispatcherAgentCallReceiver = {
@@ -45,8 +45,9 @@ export const federationReceiver: DispatcherAgentCallReceiver = {
       try { input = await receiveFederatedNewsCause(request); }
       catch (err) { return { content: [{ type: 'text', text: err instanceof FederationRefusal ? JSON.stringify({ error: err.details() }) : err instanceof Error ? err.message : String(err) }], isError: true, annexDelivery: { state: 'refused', reason: err instanceof FederationRefusal ? err.code : 'controller_limit' } }; }
     }
+    if (FEDERATION_MANAGEMENT_TOOLS.has(request.tool)) return runManagement(request.targetId, request.tool, request.args);
     const run = (args: Record<string, unknown>) => {
-      const deliver = () => ['add_project', 'preview_close_project', 'close_project'].includes(request.tool)
+      const deliver = () => FEDERATION_DISPATCHER_RUN_TOOLS.has(request.tool)
         ? callTool(request.targetId, request.tool, Object.fromEntries(Object.entries(args).filter(([key]) => key !== 'machine')))
         : runAgentToolForRemoteCaller(request.tool, request.targetId, `${caller.agentId}@${caller.machineId}`, args);
       return input ? withFederationInput(input, deliver) : deliver();
@@ -87,4 +88,21 @@ export async function readForController(request: DispatcherReadRequest, assertAu
   const result = await callTool(dispatcherId, request.tool, structuredClone(request.args));
   current();
   return { result, assertCurrent: current };
+}
+
+/**
+ * A controller's management call on this computer (#4011): this computer's current Dispatcher runs the same
+ * tool itself, through its ordinary registry, under its own grants, Ask first and human review. Only the
+ * named tool runs, with the sender's arguments as given: machine and idempotency_key are removed before
+ * the registry, so an approval here covers exactly what the same local call would ask.
+ */
+async function runManagement(targetId: string, tool: string, args: Record<string, unknown>): Promise<AgentToolRunResult> {
+  if (!FEDERATION_MANAGEMENT_TOOLS.has(tool) || targetId !== getDispatcherAgentId() || !isDispatcherEnabled()) return {
+    content: [{ type: 'text', text: 'That is not available on this computer\'s Dispatcher.' }], isError: true, annexDelivery: { state: 'refused', reason: 'not_dispatcher' },
+  };
+  const { machine: _machine, idempotency_key: _key, ...local } = args;
+  const result = await callTool(targetId, tool, local);
+  // Refused by the registry before any handler ran: nothing changed, so say refused, not unknown.
+  const refused = refusalReasonOf(result);
+  return refused ? { ...result, annexDelivery: { state: 'refused', reason: refused } } : result;
 }
