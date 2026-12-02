@@ -108,7 +108,7 @@ import { AGENT_ICON_ERROR_PREFIX, isAgentIconAdmission, isAgentIconReceipt, isAg
 import { FOLDER_SETTING_ERROR_PREFIX, isFolderSettingAdmission, isFolderSettingReceipt, isFolderSettingsView, FOLDER_SETTING_LIMITS, sameFolderSettingTarget, type FolderSettingChange, type FolderSettingTarget } from '../../shared/remote-folder-setting';
 import { ANNEX_STREAM_SCOPE_FRAME, isAnnexStreamScope } from '../../shared/annex-stream-scope';
 import { TerminalDropClient, type LocalTerminalDropIntent } from './terminal-file-drop-client';
-import type { TerminalDropAdmission, TerminalDropManifest } from '../../shared/terminal-file-drop';
+import type { LocalTerminalDropOperation, TerminalDropManifest } from '../../shared/terminal-file-drop';
 import { RemoteFileWatchClient, readWatchResponse } from './remote-file-watch-client';
 import { GROUP_BOARD_ERROR_PREFIX, GROUP_BOARD_LIMITS, isGroupBoardAdmission, isGroupBoardChange, isGroupBoardReceipt, isGroupBoardTarget, isGroupBoardView, sameGroupBoardTarget,
   type GroupBoardAdmission, type GroupBoardReceipt, type GroupBoardTarget, type LocalGroupBoardChange, type LocalGroupBoardView } from '../../shared/remote-group-board';
@@ -4945,10 +4945,10 @@ export function captureTerminalDrop(window: number, host: string, terminal: stri
 export function beginTerminalDrop(window: number, host: string, terminal: string, intent: LocalTerminalDropIntent, manifest: TerminalDropManifest) {
   return terminalDropClient.begin(window, host, terminal, intent, manifest);
 }
-export function appendTerminalDrop(window: number, host: string, admission: TerminalDropAdmission, index: number, offset: number, data: string) {
+export function appendTerminalDrop(window: number, host: string, admission: LocalTerminalDropOperation, index: number, offset: number, data: string) {
   return terminalDropClient.chunk(window, host, admission, index, offset, data);
 }
-export function commitTerminalDrop(window: number, host: string, admission: TerminalDropAdmission) { return terminalDropClient.commit(window, host, admission); }
+export function commitTerminalDrop(window: number, host: string, admission: LocalTerminalDropOperation) { return terminalDropClient.commit(window, host, admission); }
 export function terminalDropStatus(window: number, host: string, operation: string) { return terminalDropClient.status(window, host, operation); }
 export function retireTerminalDropWindow(window: number) { terminalDropClient.retireWindow(window); }
 
