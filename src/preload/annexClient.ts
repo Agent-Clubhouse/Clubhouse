@@ -6,6 +6,7 @@ import type { UpdateRecovery, UpdateRecoveryAction } from '../shared/annex-updat
 import type { AgentRuntimeInfo, AgentRuntimeSwitchResult, RuntimeMode } from '../shared/agent-runtime-switch';
 import type { RemoteMarketplaceCatalog, RemoteMarketplaceIntent, RemoteMarketplaceOperation } from '../shared/annex-marketplace';
 import type { RemoteNotificationSnapshot } from '../shared/remote-notification-settings';
+import type { ManagedLibraryPage, ManagedLibraryQuery } from '../shared/remote-managed-library';
 import type { RemoteAppSettings, RemoteAppSettingsPatch } from '../shared/remote-app-settings';
 import type { SelectedDispatcherDetails, SelectedDispatcherPageQuery } from '../shared/selected-dispatcher-details';
 import type { RemoteDetailsQuery } from '../shared/remote-details-query';
@@ -49,6 +50,7 @@ export const annexClient = {
   marketplaceSubmit: (host: string, intent: RemoteMarketplaceIntent): Promise<RemoteMarketplaceOperation> => ipcRenderer.invoke(IPC.ANNEX_CLIENT.MARKETPLACE, host, 'submit', intent),
   marketplaceStatus: (host: string, operation: string): Promise<RemoteMarketplaceOperation> => ipcRenderer.invoke(IPC.ANNEX_CLIENT.MARKETPLACE, host, 'status', operation),
   getNotificationSettings: (fingerprint: string): Promise<RemoteNotificationSnapshot> => ipcRenderer.invoke(IPC.ANNEX_CLIENT.GET_NOTIFICATION_SETTINGS, fingerprint),
+  getManagedLibrary: (host: string, query: ManagedLibraryQuery): Promise<ManagedLibraryPage> => ipcRenderer.invoke(IPC.ANNEX_CLIENT.GET_MANAGED_LIBRARY, host, query),
   getAppSettings: (fingerprint: string): Promise<RemoteAppSettings> => ipcRenderer.invoke(IPC.ANNEX_CLIENT.GET_APP_SETTINGS, fingerprint),
   patchAppSettings: (fingerprint: string, patch: RemoteAppSettingsPatch): Promise<RemoteAppSettings> => ipcRenderer.invoke(IPC.ANNEX_CLIENT.PATCH_APP_SETTINGS, fingerprint, patch),
   getSatellites: () =>

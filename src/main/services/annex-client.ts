@@ -13,6 +13,7 @@ import { flushPeerObservations } from './annex-peer-store';
 import { DESKTOP_REMOTE_COMMANDS } from '../../shared/desktop-mobile-commands';
 import type { RemoteMarketplaceCatalog, RemoteMarketplaceIntent, RemoteMarketplaceOperation } from '../../shared/annex-marketplace';
 import { isRemoteNotificationSnapshot, type RemoteNotificationSnapshot } from '../../shared/remote-notification-settings';
+import { isManagedLibraryQuery, isManagedLibraryPage, MANAGED_LIBRARY_LIMITS, type ManagedLibraryQuery, type ManagedLibraryPage } from '../../shared/remote-managed-library';
 import { parseRemoteAppSettings, type RemoteAppSettings, type RemoteAppSettingsPatch } from '../../shared/remote-app-settings';
 import { isHostAvailability, type HostAvailability, type HostAvailabilityChange, type HostAvailabilityResult } from '../../shared/host-availability';
 import { receiveRemoteReorder, retireRemoteReorders } from './remote-reorder-commands';
@@ -4895,6 +4896,18 @@ export async function requestNotificationSettings(host: string, document: Instru
   document.current();
   if (!satelliteRequestCurrent(lease)) throw new Error('notification_settings_transport_retired');
   if (!isRemoteNotificationSnapshot(result)) throw new Error('notification_settings_invalid_response');
+  return result;
+}
+export async function requestManagedLibrary(host: string, query: ManagedLibraryQuery, document: InstructionDocumentScope): Promise<ManagedLibraryPage> {
+  if (!isManagedLibraryQuery(query)) throw new Error('managed_library_invalid');
+  const lease = instructionTransport(host); document.current();
+  const params = new URLSearchParams({ kind: query.kind });
+  if (query.offset !== undefined) params.set('offset', String(query.offset));
+  if (query.selection !== undefined) params.set('selection', query.selection);
+  const result = await hostOperationRequest(host, 'managed_library', `app/managed-library?${params}`, MANAGED_LIBRARY_LIMITS.responseBytes, undefined, document);
+  document.current();
+  if (!satelliteRequestCurrent(lease)) throw new Error('managed_library_transport_retired');
+  if (!isManagedLibraryPage(result) || result.state === 'recorded' && (result.kind !== query.kind || result.offset !== (query.offset ?? 0) || query.selection !== undefined && result.selection !== query.selection)) throw new Error('managed_library_invalid_response');
   return result;
 }
 export async function requestAgentInstructions(host: string, target: AgentInstructionsTarget, document: InstructionDocumentScope): Promise<LocalAgentInstructionsView> {

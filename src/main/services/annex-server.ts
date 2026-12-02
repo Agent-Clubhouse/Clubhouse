@@ -274,6 +274,7 @@ import { createAnnexGroupScopeApply } from './annex-group-scope-apply-host';
 import { GROUP_SCOPE_APPLY_PREFIX, GROUP_SCOPE_APPLY_LIMITS } from '../../shared/remote-group-scope-apply';
 import { GROUP_SCOPE_ERROR_PREFIX, GROUP_SCOPE_LIMITS, decodeGroupScopeQuery } from '../../shared/remote-group-scope';
 import { createAnnexNotificationSettingsRead } from './annex-notification-settings-host';
+import { createAnnexManagedLibraryRead } from './annex-managed-library-host';
 import { combinePrivateReadAssertions, sendPrivateJson } from './annex-private-read';
 import { createAnnexAgentProviderMcp } from './annex-agent-provider-mcp-host';
 import { AGENT_PROVIDER_MCP_ERROR_PREFIX, AGENT_PROVIDER_MCP_LIMITS } from '../../shared/remote-agent-provider-mcp';
@@ -4990,6 +4991,33 @@ async function handleNotificationSettingsRoute(ctx: AnnexRouteContext): Promise<
     sendPrivateJson(ctx.res, 403, { error: 'notification_settings_unavailable' }, current);
   }
 }
+const managedLibraryRead = createAnnexManagedLibraryRead();
+async function handleManagedLibraryRoute(ctx: AnnexRouteContext): Promise<void> {
+  ctx.res.setHeader('Cache-Control', 'no-store');
+  if (ctx.requireMtls()) return;
+  const principal = { ...ctx.principal }, server = tlsServer, generation = serverGeneration;
+  const pairing = humanPairings.capture(principal.fingerprint);
+  const current = combinePrivateReadAssertions(ctx.assertRecoveryCurrent, () => {
+    if (!server || server !== tlsServer || generation !== serverGeneration || !pairing.current()
+      || !stillAuthorized(principal, authorizerDeps) || !ctx.reauthorize().ok || !reverseRequestLive(ctx.req)
+      || ctx.req.aborted || ctx.res.destroyed || ctx.req.socket?.destroyed) throw new Error('managed_library_authorization_revoked');
+  });
+  ctx.assertRecoveryCurrent = current;
+  const params = new URL(ctx.url, 'https://localhost').searchParams;
+  if ([...params.keys()].some(k => !['kind', 'offset', 'selection'].includes(k) || params.getAll(k).length !== 1)
+    || params.has('offset') && !/^(0|[1-9][0-9]{0,3})$/.test(params.get('offset')!)) {
+    sendPrivateJson(ctx.res, 400, { error: 'managed_library_invalid' }, current); return;
+  }
+  const query = { kind: params.get('kind'), ...(params.has('offset') && { offset: Number(params.get('offset')) }), ...(params.has('selection') && { selection: params.get('selection') }) };
+  try {
+    current(); const answer = managedLibraryRead(query, current);
+    ctx.assertRecoveryCurrent = combinePrivateReadAssertions(current, answer.assertRecoveryCurrent);
+    sendPrivateJson(ctx.res, 200, answer.data, ctx.assertRecoveryCurrent);
+  } catch {
+    // telemetry-exempt: no native path, metadata or error is exposed on refusal.
+    sendPrivateJson(ctx.res, 403, { error: 'managed_library_unavailable' }, current);
+  }
+}
 async function handleAgentActionsCatalogRoute(ctx: AnnexRouteContext): Promise<void> {
   ctx.res.setHeader('Cache-Control', 'no-store');
   if (ctx.requireMtls()) return;
@@ -7197,6 +7225,7 @@ const ANNEX_HTTP_ROUTE_TABLE: AnnexHttpRoute[] = [
   { method: 'POST', pattern: agentCallRoutePattern, handler: handleNetworkAgentCallRoute },
   { method: 'POST', pattern: /^\/api\/v1\/network\/agent-delivery-capabilities$/, handler: handleNetworkAgentDeliveryCapabilitiesRoute },
   { method: 'GET', pattern: /^\/api\/v1\/app\/notification-settings$/, handler: Object.assign(handleNotificationSettingsRoute, { privateRead: true as const }) },
+  { method: 'GET', pattern: /^\/api\/v1\/app\/managed-library(?:\?[^#]*)?$/, handler: Object.assign(handleManagedLibraryRoute, { privateRead: true as const }) },
   { method: 'GET', pattern: /^\/api\/v1\/network\/agent-actions-catalog(?:\?.*)?$/, handler: Object.assign(handleAgentActionsCatalogRoute, { privateRead: true as const }) },
   { method: 'GET', pattern: /^\/api\/v1\/network\/dispatcher-read(?:\?.*)?$/, handler: Object.assign(handleDispatcherReadRoute, { privateRead: true as const }) },
   { method: 'POST', pattern: /^\/api\/v1\/network\/project-links-capabilities$/, handler: (ctx) => handleReplicaNetworkRoute(ctx, PROJECT_LINKS_ROUTE, true) },

@@ -2,6 +2,7 @@ import { isCheckpointTarget } from '../../shared/remote-checkpoint-operation';
 import { isUpdateRecoveryAction, type UpdateRecoveryAction } from '../../shared/annex-update-recovery';
 import type { RuntimeMode } from '../../shared/agent-runtime-switch';
 import type { RemoteMarketplaceIntent } from '../../shared/annex-marketplace';
+import { isManagedLibraryQuery } from '../../shared/remote-managed-library';
 import { parseRemoteAppSettingsPatch } from '../../shared/remote-app-settings';
 import { requestRemoteReorder } from '../services/remote-reorder-commands';
 import { requestRemoteShell } from '../services/remote-shell-commands';
@@ -853,6 +854,12 @@ export function registerAnnexClientHandlers(): void {
     const document = instructionDocument(event);
     stringArg({ minLength: 1, maxLength: 256 })(host, 'host');
     const result = await annexClient.requestNotificationSettings(host, document); document.current(); return result;
+  });
+  ipcMain.handle(IPC.ANNEX_CLIENT.GET_MANAGED_LIBRARY, async (event, host: string, query: unknown) => {
+    const document = instructionDocument(event);
+    stringArg({ minLength: 1, maxLength: 256 })(host, 'host');
+    if (!isManagedLibraryQuery(query)) throw new Error('managed_library_invalid');
+    const result = await annexClient.requestManagedLibrary(host, query, document); document.current(); return result;
   });
   ipcMain.handle(IPC.ANNEX_CLIENT.AGENT_INSTRUCTIONS, async (event, host: string, action: string, raw: unknown) => {
     const document = instructionDocument(event);
