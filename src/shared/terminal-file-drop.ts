@@ -6,6 +6,7 @@ export const TERMINAL_FILE_DROP_LIMITS = {
 } as const;
 export interface TerminalDropFile { name: string; bytes: number; digest: string }
 export interface TerminalDropManifest { version: 1; files: TerminalDropFile[] }
+export interface LocalTerminalDropOperation { operation: string }
 export interface TerminalDropAdmission { version: 1; operation: string; admission: string }
 export type TerminalDropState = 'receiving' | 'inserted' | 'refused' | 'unknown';
 export interface TerminalDropReceipt { version: 1; operation: string; state: TerminalDropState; files: number; error?: string }

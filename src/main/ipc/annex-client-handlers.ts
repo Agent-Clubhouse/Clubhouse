@@ -24,7 +24,7 @@ import type { RemoteFileRequest } from '../../shared/annex-files';
 import { parseRelationshipAction, parseRelationshipAdmission, parseRelationshipSelection } from '../../shared/remote-relationships';
 import { parseSoundPackImport } from '../services/sound-pack-import-model';
 import type { SoundPackImportCommit } from '../../shared/remote-sound-pack-import';
-import type { LocalTerminalDropIntent, TerminalDropManifest, TerminalDropAdmission } from '../../shared/terminal-file-drop';
+import type { LocalTerminalDropIntent, TerminalDropManifest, LocalTerminalDropOperation } from '../../shared/terminal-file-drop';
 import { parseAgentHelperTemplateChange } from '../services/annex-agent-helper-template';
 import { isAgentHelperTemplateTarget, isAgentHelperTemplateAdmission } from '../../shared/remote-agent-helper-template';
 import { isAgentIconTarget, AGENT_ICON_LIMITS } from '../../shared/remote-agent-icon';
@@ -758,16 +758,17 @@ export function registerAnnexClientHandlers(): void {
       if (!window || window.isDestroyed() || BrowserWindow.fromWebContents(event.sender) !== window
         || controller.signal.aborted || !frame || frame !== event.sender.mainFrame) throw new Error('pairing_recovery_human_window_required');
     };
+    const navigate = (_event: Electron.Event, _url: string, isSameDocument: boolean, isMainFrame: boolean) => { if (isMainFrame && !isSameDocument) retire(); };
     const retire = () => controller.abort();
     current(); stringArg({ minLength: 1, maxLength: 256 })(fingerprint, 'fingerprint');
     const request = parsePairingRecoveryRequest(raw);
     if (!request) throw new Error('invalid_pairing_recovery_request');
     event.sender.once('destroyed', retire);
-    event.sender.on('did-start-navigation', retire);
+    event.sender.on('did-start-navigation', navigate);
     try {
       const result = await annexClient.requestPairingRecovery(fingerprint as string, request, controller.signal);
       current(); return result;
-    } finally { event.sender.off('destroyed', retire); event.sender.off('did-start-navigation', retire); }
+    } finally { event.sender.off('destroyed', retire); event.sender.off('did-start-navigation', navigate); }
   });
 
   const terminalDropWindows = new WeakSet<Electron.WebContents>();
@@ -778,9 +779,10 @@ export function registerAnnexClientHandlers(): void {
     if (!terminalDropWindows.has(event.sender)) {
       terminalDropWindows.add(event.sender);
       const id = event.sender.id;
+      const navigate = (_event: Electron.Event, _url: string, isSameDocument: boolean, isMainFrame: boolean) => { if (isMainFrame && !isSameDocument) retire(); };
       const retire = () => annexClient.retireTerminalDropWindow(id);
       event.sender.once('destroyed', retire);
-      event.sender.on('did-start-navigation', retire);
+      event.sender.on('did-start-navigation', navigate);
     }
     return event.sender.id;
   };
@@ -792,9 +794,9 @@ export function registerAnnexClientHandlers(): void {
     const window = terminalDropWindow(event, host); stringArg({ minLength: 1, maxLength: 256 })(terminal, 'terminal');
     return annexClient.beginTerminalDrop(window, host, terminal, intent, manifest);
   });
-  ipcMain.handle(IPC.ANNEX_CLIENT.TERMINAL_DROP_CHUNK, (event, host: string, admission: TerminalDropAdmission, index: number, offset: number, data: string) =>
+  ipcMain.handle(IPC.ANNEX_CLIENT.TERMINAL_DROP_CHUNK, (event, host: string, admission: LocalTerminalDropOperation, index: number, offset: number, data: string) =>
     annexClient.appendTerminalDrop(terminalDropWindow(event, host), host, admission, index, offset, data));
-  ipcMain.handle(IPC.ANNEX_CLIENT.TERMINAL_DROP_COMMIT, (event, host: string, admission: TerminalDropAdmission) =>
+  ipcMain.handle(IPC.ANNEX_CLIENT.TERMINAL_DROP_COMMIT, (event, host: string, admission: LocalTerminalDropOperation) =>
     annexClient.commitTerminalDrop(terminalDropWindow(event, host), host, admission));
   ipcMain.handle(IPC.ANNEX_CLIENT.TERMINAL_DROP_STATUS, (event, host: string, operation: string) =>
     annexClient.terminalDropStatus(terminalDropWindow(event, host), host, operation));
@@ -806,8 +808,9 @@ export function registerAnnexClientHandlers(): void {
     const sender = event.sender, id = sender.id;
     if (!fileWatchWindows.has(sender)) {
       fileWatchWindows.add(sender);
+      const navigate = (_event: Electron.Event, _url: string, isSameDocument: boolean, isMainFrame: boolean) => { if (isMainFrame && !isSameDocument) retire(); };
       const retire = () => annexClient.retireRemoteFileWatchWindow(id);
-      sender.once('destroyed', retire); sender.on('did-start-navigation', retire);
+      sender.once('destroyed', retire); sender.on('did-start-navigation', navigate);
     }
     return { id, current: () => !sender.isDestroyed() && !window.isDestroyed() && BrowserWindow.fromWebContents(sender) === window && sender.mainFrame === frame };
   };
@@ -836,12 +839,13 @@ export function registerAnnexClientHandlers(): void {
         if (controller.signal.aborted || sender.isDestroyed() || window.isDestroyed() || frame !== sender.mainFrame
           || BrowserWindow.fromWebContents(sender) !== window) refuse();
       } };
+    const navigate = (_event: Electron.Event, _url: string, isSameDocument: boolean, isMainFrame: boolean) => { if (isMainFrame && !isSameDocument) retire(); };
     const retire = () => {
       controller.abort();
       if (instructionDocuments.get(sender) === scope) instructionDocuments.delete(sender);
-      sender.off('destroyed', retire); sender.off('did-start-navigation', retire);
+      sender.off('destroyed', retire); sender.off('did-start-navigation', navigate);
     };
-    sender.once('destroyed', retire); sender.on('did-start-navigation', retire);
+    sender.once('destroyed', retire); sender.on('did-start-navigation', navigate);
     instructionDocuments.set(sender, scope); return scope;
   };
   ipcMain.handle(IPC.ANNEX_CLIENT.AGENT_INSTRUCTIONS, async (event, host: string, action: string, raw: unknown) => {

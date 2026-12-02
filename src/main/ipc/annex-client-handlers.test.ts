@@ -334,7 +334,7 @@ describe('annex-client-handlers', () => {
     sender.mainFrame = {}; expect(args[5]()).toBe(false); args[4]({ watch: 'local-watch', state: 'closed', events: [] }); expect(sender.send).toHaveBeenCalledTimes(1);
     expect(() => start({ ...event, senderFrame: {} }, 'host', 'another', intent)).toThrow('watch_human_window_required');
     sender.mainFrame = frame; stop(event, 'local-watch'); expect(annexClient.stopRemoteFileWatch).toHaveBeenCalledExactlyOnceWith(93, 'local-watch');
-    sender.emit('did-start-navigation'); sender.emit('destroyed'); expect(annexClient.retireRemoteFileWatchWindow).toHaveBeenCalledTimes(2);
+    sender.emit('did-start-navigation', {}, 'https://host/', false, true); sender.emit('destroyed'); expect(annexClient.retireRemoteFileWatchWindow).toHaveBeenCalledTimes(2);
   });
 
   it('K captures only physical main-frame windows and retires their original intents on navigation/destruction', () => {
@@ -345,18 +345,22 @@ describe('annex-client-handlers', () => {
     expect(capture(event, 'host', 'shell')).toEqual({ version: 1, intent: 'opaque-local' });
     expect(annexClient.captureTerminalDrop).toHaveBeenCalledExactlyOnceWith(91, 'host', 'shell');
     expect(() => capture({ ...event, senderFrame: {} }, 'host', 'shell')).toThrow('human_window_required');
-    sender.emit('did-start-navigation'); expect(annexClient.retireTerminalDropWindow).toHaveBeenLastCalledWith(91);
+    sender.emit('did-start-navigation', {}, 'https://host/#hash', true, true);
+    sender.emit('did-start-navigation', {}, 'https://host/frame', false, false);
+    expect(annexClient.retireTerminalDropWindow).not.toHaveBeenCalled();
+    sender.emit('did-start-navigation', {}, 'https://host/', false, true); expect(annexClient.retireTerminalDropWindow).toHaveBeenLastCalledWith(91);
     sender.emit('destroyed'); expect(annexClient.retireTerminalDropWindow).toHaveBeenCalledTimes(2);
     vi.mocked(BrowserWindow.fromWebContents).mockReturnValue(null);
     expect(() => capture(event, 'host', 'shell')).toThrow('human_window_required');
     expect(annexClient.captureTerminalDrop).toHaveBeenCalledTimes(1);
   });
-  it('K forwards exact fixed-operation arguments with the original window and keeps status GET separate', () => {
+  it('K forwards only operation handles with the original window and keeps status GET separate', async () => {
     const frame = {}, sender = Object.assign(new EventEmitter(), { id: 92, mainFrame: frame });
     const event = { sender, senderFrame: frame };
     vi.mocked(BrowserWindow.fromWebContents).mockReturnValue({ isDestroyed: () => false } as never);
-    const intent = { version: 1, intent: 'opaque-local' }, manifest = { version: 1, files: [] }, admission = { version: 1, operation: 'operation', admission: 'token' };
-    handlers.get(IPC.ANNEX_CLIENT.TERMINAL_DROP_BEGIN)!(event, 'host', 'shell', intent, manifest);
+    const intent = { version: 1, intent: 'opaque-local' }, manifest = { version: 1, files: [] }, admission = { operation: 'operation' };
+    vi.mocked(annexClient.beginTerminalDrop).mockResolvedValueOnce(admission);
+    expect(await handlers.get(IPC.ANNEX_CLIENT.TERMINAL_DROP_BEGIN)!(event, 'host', 'shell', intent, manifest)).toEqual({ operation: 'operation' });
     handlers.get(IPC.ANNEX_CLIENT.TERMINAL_DROP_CHUNK)!(event, 'host', admission, 0, 4, 'eA==');
     handlers.get(IPC.ANNEX_CLIENT.TERMINAL_DROP_COMMIT)!(event, 'host', admission);
     handlers.get(IPC.ANNEX_CLIENT.TERMINAL_DROP_STATUS)!(event, 'host', 'operation');
@@ -892,7 +896,10 @@ describe('annex-client-handlers', () => {
       const pending = handler({ sender, senderFrame: sender.mainFrame }, 'host', 'read', { projectId: 'p', agentId: 'a' });
       const rejected = expect(pending).rejects.toThrow('agent_instructions_human_window_required');
       await vi.waitFor(() => expect(release).toBeTypeOf('function'));
-      destroyed = eventName === 'destroyed'; sender.emit(eventName); expect(original.signal.aborted).toBe(true); release(); await rejected;
+      sender.emit('did-start-navigation', {}, 'https://host/#hash', true, true);
+      sender.emit('did-start-navigation', {}, 'https://host/frame', false, false);
+      expect(original.signal.aborted).toBe(false);
+      destroyed = eventName === 'destroyed'; sender.emit(eventName, {}, 'https://host/', false, true); expect(original.signal.aborted).toBe(true); release(); await rejected;
       expect(sender.listenerCount('destroyed')).toBe(0); expect(sender.listenerCount('did-start-navigation')).toBe(0);
       if (destroyed) await expect(handler({ sender, senderFrame: sender.mainFrame }, 'host', 'read', { projectId: 'p', agentId: 'a' })).rejects.toThrow('agent_instructions_human_window_required');
       else {
@@ -947,7 +954,10 @@ describe('annex-client-handlers', () => {
       const pending = handler({ sender, senderFrame: sender.mainFrame }, 'host', 'read', { projectId: 'p', agentId: 'a', name: 'review' });
       const rejected = expect(pending).rejects.toThrow('agent_instructions_human_window_required');
       await vi.waitFor(() => expect(release).toBeTypeOf('function'));
-      destroyed = eventName === 'destroyed'; sender.emit(eventName); expect(original.signal.aborted).toBe(true); release(); await rejected;
+      sender.emit('did-start-navigation', {}, 'https://host/#hash', true, true);
+      sender.emit('did-start-navigation', {}, 'https://host/frame', false, false);
+      expect(original.signal.aborted).toBe(false);
+      destroyed = eventName === 'destroyed'; sender.emit(eventName, {}, 'https://host/', false, true); expect(original.signal.aborted).toBe(true); release(); await rejected;
       expect(sender.listenerCount('destroyed')).toBe(0); expect(sender.listenerCount('did-start-navigation')).toBe(0);
       if (destroyed) await expect(handler({ sender, senderFrame: sender.mainFrame }, 'host', 'read', { projectId: 'p', agentId: 'a', name: 'review' })).rejects.toThrow('agent_instructions_human_window_required');
       else {

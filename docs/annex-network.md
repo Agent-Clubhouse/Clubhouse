@@ -470,6 +470,24 @@ Provider changes across computers (#4011, 2026-12-01): `preview_remote_agent_pro
 
 The recipient Dispatcher-control deny (D232) still refuses every other remote caller path, including wake, a raw remote `sleep_agent`, `preview_provider` or `change_provider`, group paths and every other tool. Its one exception is a single-use token around exactly one of those three own-wire calls. The token names that exact tool, so a sleep token never admits a provider change or the reverse, and a preview token never admits a change. It is bound to the receiving Dispatcher, the target, the calling controller and its pairing, closed when the call returns, and re-checked right before the effect: the wire (by its target, not object identity) and its disabled switches, the Dispatcher's grant revision, the target agent's identity and nonce, the controller and its pairing. For a remote caller this path never returns no control and never skips that check; only a purely local call returns none and runs its local checks.
 
+### When the other computer's Dispatcher is off, asleep or offline (#4011)
+
+Reads, management calls and the sleep and provider controls answer at once and say which:
+
+- **Off** (`dispatcher_off`): "That computer's Dispatcher is off. A person turns it on there." Nothing ran. Locally a turned-off Dispatcher can't act either, and no remote call turns it on.
+- **Asleep** (`dispatcher_asleep`): it is on but not running. Wake it with its `wake_agent` tool, which already works across computers under the usual wake permission, then call again. Nothing is woken automatically.
+- **Offline**: the sending computer refuses at once with `status: "offline"` and `last_heard` (`as_of`, `age_seconds`, null when unknown). Nothing is sent or queued.
+
+A paused controller connection (a fixed cross-computer limit was reached) refuses management calls as it refuses news. The calling Dispatcher's identity and controller direction are checked again just before a management call runs.
+
+The "Asked from another computer" label in Needs you shows names as one short line (control characters removed, at most 64 characters each), so a crafted name can't pose as card text.
+
+Idempotency keys rely on the receiving computer's delivery records, which are kept for 8 days (`DELIVERY_RETENTION_MS`). Within that time a repeated key replays the first outcome; after it, the same key is a new call. A remote `image_path` for `update_agent`/`update_project` reads that image on the receiving computer, as a local call there would, stores it as the icon and shows it to that computer's paired devices. It is not restricted further: the same call from that computer's own Dispatcher could do the same.
+
+### Group lead sleep and wake across computers: after the final recheck (#4164)
+
+A group lead's sleep or wake for a member on another computer rechecks membership, the lead role and the member's disabled tools last of all, then runs the native stop or start outside the group project's queue so board and membership writes don't wait on an agent exit or start. A membership or tool switch that changes after that final recheck doesn't stop an effect already under way; the next call sees it.
+
 ## Reading another agent's configuration
 
 `read_agent_config({agent, project?})` is an ordinary-agent MCP tool. An agent can name a local id or unique registered name (optionally scoped by project), or an `agentId@machine` address. Its `agent.read` grant is checked on that target: connected by default, or the Dispatcher's ANY. It returns desired managed instruction text and ordered instruction/skill/MCP parts with their content, revisions and provenance. Unmanaged agents expose only their own registered provider instruction file. Catalog source distinguishes built-ins, custom user/copy parts and imported/plugin library parts. This is configuration evidence, never proof that a running provider loaded it.

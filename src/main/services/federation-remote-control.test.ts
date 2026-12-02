@@ -39,7 +39,7 @@ const ok = { content: [{ type: 'text' as const, text: '{"status":"sleeping"}' }]
 beforeEach(() => {
   state.call.mockReset(); state.call.mockResolvedValue(ok);
   state.refusal = undefined; state.outcomes = []; state.controller = 'sender-controller'; state.publication = true;
-  state.grantRevision = 'r1'; state.agents = new Map([['agent-1', { nonce: 'n1' }]]);
+  state.grantRevision = 'r1'; state.agents = new Map([['agent-1', { nonce: 'n1' }], ['receiving-controller', { nonce: 'd1' }]]);
   state.bindings = [
     { targetKind: 'agent', targetId: 'agent-1', label: 'Builder' },
     { targetKind: 'agent', targetId: 'agent-2', label: 'Twin' },
