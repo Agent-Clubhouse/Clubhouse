@@ -315,6 +315,7 @@ class GroupProjectHostService {
   private link: GroupProjectNetworkLink | null = null;
   private remoteWriteGate: RemoteWriteGate | null = null;
   private outbox: OutboxItem[] | null = null;
+  private outboxReadRequired = false;
   private refusals: GroupProjectNetworkRefusal[] | null = null;
   /** Forwarding and flushing to one host, in order (#3363). */
   private hostChains = new Map<string, Promise<unknown>>();
@@ -1455,7 +1456,13 @@ class GroupProjectHostService {
   }
 
   private async loadOutbox(): Promise<OutboxItem[]> {
-    if (!this.outbox) this.outbox = (await readJsonFile(networkOutboxPath(), (): StoredList<OutboxItem> => ({ version: 1, items: [] }), validateStoredList<OutboxItem>)).items;
+    if (!this.outbox) {
+      this.outbox = (await readJsonFile(networkOutboxPath(), (): StoredList<OutboxItem> => {
+        if (this.outboxReadRequired) throw outcomeUnknown();
+        return { version: 1, items: [] };
+      }, validateStoredList<OutboxItem>)).items;
+      this.outboxReadRequired = false;
+    }
     return this.outbox;
   }
 
@@ -1471,7 +1478,15 @@ class GroupProjectHostService {
       current?.();
       const { items, result } = fn([...(await this.loadOutbox())]);
       current?.();
-      await this.saveOutbox(items, current);
+      try {
+        await this.saveOutbox(items, current);
+      } catch (error) {
+        // The replacement may have committed before its await failed. Invalidate
+        // under the edit lock; no later flush/edit may trust the old unsent cache.
+        this.outboxReadRequired ||= (this.outbox?.length ?? 0) > 0;
+        this.outbox = null;
+        throw error;
+      }
       return result;
     });
   }
@@ -1775,9 +1790,16 @@ class GroupProjectHostService {
     try {
       await this.editOutbox(items => ({ items: items.map(item => ids.has(item.id) ? { ...item, attempt } : item), result: undefined }));
     } catch {
-      // telemetry-exempt: the durable enqueue remains pending and transport has not
-      // been called. Do not report Failed for work the existing queue may later send.
-      return { notSent: true };
+      // telemetry-exempt: no transport ran, but a committed attempt must remain
+      // unknown. Only an authoritative reload proving each original item unclaimed
+      // may report queued; an unavailable file must not resurrect the stale cache.
+      try {
+        const stored = await this.loadOutbox();
+        return { notSent: batch.every(item => stored.some(entry => entry.id === item.id && entry.attempt === undefined)) };
+      } catch {
+        // telemetry-exempt: the original durable intent remains uncertain, not failed.
+        return { notSent: false };
+      }
     }
     for (const item of batch) this.emitOperations(item.groupProjectId);
     try {
@@ -2469,6 +2491,7 @@ class GroupProjectHostService {
     this.link = null;
     this.remoteWriteGate = null;
     this.outbox = null;
+    this.outboxReadRequired = false;
     this.refusals = null;
     this.hostChains.clear();
     this.syncChains.clear();
