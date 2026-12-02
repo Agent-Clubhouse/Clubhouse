@@ -278,7 +278,9 @@ describe('full-server audit inventory over one A to B forward', () => {
       expect(rest.eof).toBe(true); expect(rest.version).toBe(first.version);
       const eligibility = await call<RemoteFileResults['saveCheck']>({ op: 'saveCheck', path: file });
       if (process.platform !== 'darwin') {
-        expect(eligibility).toMatchObject({ supported: false, reason: process.platform === 'win32' ? 'unsupported_file_ownership_or_special_mode' : 'unsupported_metadata_inspection_on_this_platform' });
+        const reason = process.platform === 'win32' ? 'unsupported_windows_native_save_guarantees'
+          : process.platform === 'linux' ? 'unsupported_linux_metadata_visibility' : 'unsupported_metadata_inspection_on_this_platform';
+        expect(eligibility).toMatchObject({ supported: false, reason });
         const unchanged = await call<RemoteFileChunk>({ op: 'read', path: file });
         expect(Buffer.from(unchanged.data, 'base64').toString('utf8')).toBe('original é\n');
         expect(unchanged.version).toBe(rest.version);
