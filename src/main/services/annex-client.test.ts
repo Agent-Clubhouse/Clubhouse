@@ -813,6 +813,17 @@ describe('annex-client', () => {
       expect(annexControl.request).not.toHaveBeenCalled();
     });
 
+    it.each(['aborted', 'no-route'] as const)('#4111 %s is typed definite non-dispatch with unchanged text and a diagnostic ID', async reason => {
+      const abort = new AbortController(); if (reason === 'aborted') abort.abort();
+      const attempt = () => annexClient.postToMachine(reason === 'aborted' ? fingerprint : 'missing', '/api/v1/network/group-projects/write', {}, { signal: abort.signal }).catch((error: unknown) => error);
+      const error = await attempt(), again = await attempt();
+      expect(error).toBeInstanceOf(annexControl.ControlRequestError);
+      expect(error).toMatchObject({ code: reason === 'aborted' ? 'cancelled' : 'transport_unavailable', indeterminate: false,
+        message: reason === 'aborted' ? 'Annex request aborted.' : 'Satellite not connected', requestId: expect.stringMatching(/^[0-9a-f-]{36}$/) });
+      expect((again as annexControl.ControlRequestError).requestId).not.toBe((error as annexControl.ControlRequestError).requestId);
+      expect(annexControl.request).not.toHaveBeenCalled(); expect(https.request).not.toHaveBeenCalled(); expect(https.get).not.toHaveBeenCalled();
+    });
+
     it('refuses a completed response from a replaced accepted link without sending again', async () => {
       let complete!: (result: annexControl.ControlResult) => void;
       vi.mocked(annexControl.request).mockImplementationOnce(() => new Promise((resolve) => { complete = resolve; }));

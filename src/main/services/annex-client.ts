@@ -3065,7 +3065,7 @@ function fixedUpdateRecoveryRequest(input: SatelliteRequest): boolean {
 }
 
 async function requestSatelliteRaw(fingerprint: string, input: SatelliteRequest): Promise<SatelliteResponse> {
-  if (input.signal?.aborted) throw new Error('Annex request aborted.');
+  if (input.signal?.aborted) throw Object.assign(new annexControl.ControlRequestError('cancelled', false, randomUUID()), { message: 'Annex request aborted.' });
   const sat = satelliteFor(fingerprint);
   const key = sat?.fingerprint ?? fingerprint.toLowerCase();
   if (input.updateRecovery && !fixedUpdateRecoveryRequest(input)) throw new Error('Unsupported update recovery request');
@@ -3075,7 +3075,7 @@ async function requestSatelliteRaw(fingerprint: string, input: SatelliteRequest)
     direct: input.privateWatchVia === 'reverse' ? null : sat?.state === 'connected' || recoveryDirect ? { fingerprint: key, host: sat.host, port: sat.mainPort, source: 'known' } : null,
     reverse: input.privateWatchVia !== 'direct' && reverseControllerReadReady(key),
   });
-  if (!route) throw new Error('Satellite not connected');
+  if (!route) throw Object.assign(new annexControl.ControlRequestError('transport_unavailable', false, randomUUID()), { message: 'Satellite not connected' });
   const lease: SatelliteRequestLease = {
     ...(recoveryDirect && route.via === 'direct' && { updateRecovery: { host: sat.host, port: sat.mainPort } }),
     fingerprint: key, via: route.via, trust: controllerReadTrust(key),
