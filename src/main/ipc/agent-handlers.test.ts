@@ -22,6 +22,8 @@ const configChange = vi.hoisted(() => ({ listener: null as ((projectPath: string
 vi.mock('../services/free-agent-settings');
 vi.mock('../services/agent-runtime-switch', () => ({ switchDurableAgentRuntime: vi.fn() }));
 vi.mock('../services/disposed-helper-cleanup', () => ({ removeDisposedHelpersOf: vi.fn(async () => 0) }));
+vi.mock('./legacy-patch-preview-handlers', () => ({ saveLegacyPatchFromPreview: vi.fn(async (_event, _project, _agent, _reference, save) => save('/tmp/agent.patch')) }));
+
 vi.mock('../services/agent-config', () => ({
   onAgentConfigChanged: (listener: (projectPath: string) => void) => { configChange.listener = listener; return () => {}; },
   listDurable: vi.fn(() => [{ id: 'a1', name: 'Bot' }]),
@@ -758,27 +760,14 @@ describe('agent-handlers', () => {
     expect(broadcastSnapshotRefresh).toHaveBeenCalled();
   });
 
-  it('DELETE_AGENT save-patch returns cancelled when no focused window, before anything changes', async () => {
-    vi.mocked(BrowserWindow.getFocusedWindow).mockReturnValueOnce(null);
-    const handler = handlers.get(IPC.AGENT.DELETE_AGENT)!;
-    const result = await handler({}, '/project', 'agent-1', 'save-patch', 'dispose');
-    expect(result).toEqual({ ok: false, message: 'cancelled' });
-    expect(dialog.showSaveDialog).not.toHaveBeenCalled();
-    expect(agentDelete.deleteAgent).not.toHaveBeenCalled();
+  it('DELETE_AGENT save-patch cannot bypass the original preview with the old wire shape', async () => {
+    const result = await handlers.get(IPC.AGENT.DELETE_AGENT)!({}, '/project', 'agent-1', 'save-patch', 'dispose');
+    expect(result).toEqual({ ok: false, message: 'Refresh the original export preview before saving. Nothing was stopped or deleted.' });
+    expect(dialog.showSaveDialog).not.toHaveBeenCalled(); expect(agentDelete.deleteAgent).not.toHaveBeenCalled();
   });
 
-  it('DELETE_AGENT save-patch returns cancelled when the dialog is canceled, before anything changes', async () => {
-    vi.mocked(dialog.showSaveDialog).mockResolvedValueOnce({ canceled: true, filePath: undefined } as any);
-    const handler = handlers.get(IPC.AGENT.DELETE_AGENT)!;
-    const result = await handler({}, '/project', 'agent-1', 'save-patch', 'dispose');
-    expect(result).toEqual({ ok: false, message: 'cancelled' });
-    expect(agentDelete.deleteAgent).not.toHaveBeenCalled();
-  });
-
-  it('DELETE_AGENT save-patch deletes with the chosen file', async () => {
-    vi.mocked(dialog.showSaveDialog).mockResolvedValueOnce({ canceled: false, filePath: '/tmp/agent.patch' } as any);
-    const handler = handlers.get(IPC.AGENT.DELETE_AGENT)!;
-    await handler({}, '/project', 'agent-1', 'save-patch');
+  it('DELETE_AGENT save-patch passes only the main-owned chosen file through the preview adapter', async () => {
+    await handlers.get(IPC.AGENT.DELETE_AGENT)!({}, '/project', 'agent-1', 'save-patch', undefined, 'opaque-reference');
     expect(agentDelete.deleteAgent).toHaveBeenCalledWith('/project', 'agent-1', { mode: 'save-patch', savePath: '/tmp/agent.patch', helpers: undefined });
   });
 

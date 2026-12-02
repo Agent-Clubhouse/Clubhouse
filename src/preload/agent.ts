@@ -78,8 +78,8 @@ export const agent = {
    * kept first, by `helperChoice`; one left over stops the delete. save-patch
    * asks where to save before anything changes.
    */
-  deleteAgent: (projectPath: string, agentId: string, mode: AgentDeleteMode, helperChoice?: HelperDeleteChoice): Promise<AgentDeleteResult> =>
-    ipcRenderer.invoke(IPC.AGENT.DELETE_AGENT, projectPath, agentId, mode, helperChoice),
+  deleteAgent: (projectPath: string, agentId: string, mode: AgentDeleteMode, helperChoice?: HelperDeleteChoice, previewReference?: string): Promise<AgentDeleteResult> =>
+    ipcRenderer.invoke(IPC.AGENT.DELETE_AGENT, projectPath, agentId, mode, helperChoice, ...(previewReference === undefined ? [] : [previewReference])),
   /**
    * Live helpers of a durable agent, or every one below it with `recursive`
    * (#2224), in every project, each with its own project (#2514). Disposed
@@ -398,6 +398,8 @@ export const agent = {
   listRecoveredPatches: (): Promise<LocalDeletePatchEntry[]> => ipcRenderer.invoke(IPC.AGENT.LIST_RECOVERED_PATCHES),
   readRecoveredPatch: (id: string, offset: number, length: number): Promise<DeletePatchArtifactChunk> => ipcRenderer.invoke(IPC.AGENT.READ_RECOVERED_PATCH, id, offset, length),
   saveRecoveredPatch: (reference: DeletePatchArtifactRef): Promise<LocalDeletePatchSaveResult> => ipcRenderer.invoke(IPC.AGENT.SAVE_RECOVERED_PATCH, reference),
+
+  previewDeletePatchExport: (projectPath: string, agentId: string): Promise<import('../shared/legacy-patch-export').LegacyPatchExportPreview> => ipcRenderer.invoke(IPC.AGENT.PREVIEW_DELETE_PATCH_EXPORT, projectPath, agentId),
 
   },
 };
