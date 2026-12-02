@@ -251,3 +251,17 @@ Discovery returns no setting values, target identities, source paths, provider f
 For a remote target, use `list_settings({agent: "agentId@machine", schema_version: 1})`. The existing transport sends the requested version to the receiving host. Its existing agent-read grant and single-target scope apply; local and remote use the same discovery service. An unsupported version, old host refusal, malformed response or legacy unversioned success remains an error. There is no local fallback and no automatic downgrade. Omit `schema_version` explicitly if names-only legacy discovery is desired.
 
 This first slice establishes version negotiation and truthful generic-operation coverage. Per-key types, defaults, lifecycle/provenance distinctions, specialized capability joins and approved scoped mutations remain separate work. No grants, approval scope or write capability changes are included. Static/unit evidence does not establish live desktop, phone, paired-host or provider acceptance.
+
+## Opt-in versioned read semantics (#4142, slice 2)
+
+`read_settings` accepts `schema_version: 1` locally and on the existing single-agent receiving-host path. Omit it to retain the ordinary response. The versioned result adds `schema_version: 1` and a `semantics` annotation to each returned setting; existing `effective`, `source`, optional `stored` and applicability/reason fields remain.
+
+This slice classifies only `agent.cli.provider`, `agent.cli.model` (and their aliases), and `agent.cli.runtime`:
+
+- Provider and model are `configured-choice`, not a claim about the provider/model currently serving a session. A model value of `default` has `resolution: provider-default-unresolved`.
+- Runtime is `next-start-resolution` without a registration, or `recorded-registration` when a consistent registration supports the returned runtime. A registration, including one still starting, is not proof that its provider is running. Changed/inconsistent records are `uncertain`; missing runtime evidence is `unavailable`.
+- Existing `source: uncertain` and `applies: false` take precedence as `uncertain` and `inapplicable`. Other keys remain `unclassified` in this read-semantics contract. This does not change whether those keys are readable.
+
+The existing `source` field retains its resolver-origin meaning; `recorded-registration` does not claim the current saved choice caused that registration. Every annotation says `provider_facts: not-reported`. No provider probe or enforcement inference is made. Per-key apply timing beyond these distinctions, running/provider model facts and Access/sandbox reporting remain separate work. Five-level Access behavior continues to be owned by #4141; provider-effective policy remains #3885.
+
+Scope, grants, aliases, unknown-key refusals, pagination and detail-only stored values are preserved. Versioned pages include annotations and their envelope within the 8,000-character bound; truncation removes a setting and its annotation together. Remote negotiation must return exactly one expected text block with a valid versioned envelope. Unknown/legacy/malformed/multi-block success is refused, with no downgrade or local fallback; host error responses remain errors. No mutation or approval-scope changes are introduced.

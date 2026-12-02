@@ -925,3 +925,78 @@ describe('opt-in versioned generic discovery (#4142)', () => {
     } finally { peek.mockRestore(); }
   });
 });
+
+
+describe('versioned read semantics (#4142 slice 2)', () => {
+  it('labels configured provider/model choices and unresolved provider defaults without changing ordinary bytes', async () => {
+    const ordinaryResult = await read(ordinary(), { select: ['agent.cli'], detail: true });
+    expect(ordinaryResult).not.toHaveProperty('schema_version');
+    const versioned = await read(ordinary(), { select: ['agent.cli', 'agent.cli.orchestrator'], detail: true, schemaVersion: 1 });
+    expect(versioned).toHaveProperty('schema_version', 1);
+    const settings = versioned.targets[0].settings;
+    expect(settings['agent.cli.model'].semantics).toEqual({ kind: 'configured-choice', provider_facts: 'not-reported', resolution: 'provider-default-unresolved' });
+    expect(settings['agent.cli.provider'].semantics).toEqual(settings['agent.cli.orchestrator'].semantics);
+    expect(settings['agent.cli.runtime'].semantics).toEqual({ kind: 'next-start-resolution', provider_facts: 'not-reported' });
+    for (const [key, value] of Object.entries(ordinaryResult.targets[0].settings)) {
+      const { semantics: _semantics, ...legacy } = settings[key];
+      expect(legacy).toEqual(value);
+    }
+  });
+  it('keeps saved model choices distinct from the recorded registered runtime, without claiming a running model', async () => {
+    writeAgents(one, [agent('a1', { model: 'saved-next-model', runtimeMode: 'chat' })]);
+    agentRegistry.register('a1', { projectPath: one, orchestrator: 'claude-code', runtime: 'pty' });
+    const result = await read(ordinary(), { select: ['agent.cli', 'agent.identity.name'], schemaVersion: 1 });
+    const settings = result.targets[0].settings;
+    expect(settings['agent.cli.model'].effective).toBe('saved-next-model');
+    expect(settings['agent.cli.model'].semantics).toEqual({ kind: 'configured-choice', provider_facts: 'not-reported' });
+    expect(settings['agent.cli.runtime'].effective).toBe('terminal');
+    expect(settings['agent.cli.runtime'].semantics).toEqual({ kind: 'recorded-registration', provider_facts: 'not-reported' });
+    expect(settings['agent.identity.name'].semantics.kind).toBe('unclassified');
+    expect(settings['agent.cli.model']).not.toHaveProperty('stored');
+  });
+  it('marks missing or inconsistent registration runtime evidence unavailable or uncertain', async () => {
+    agentRegistry.register('a1', { projectPath: one, orchestrator: 'claude-code' });
+    const result = await read(ordinary(), { select: ['agent.cli.runtime'], schemaVersion: 1 });
+    expect(result.targets[0].settings['agent.cli.runtime'].semantics.kind).toBe('unavailable');
+    agentRegistry.setRuntime('a1', 'chat'); // The mock actual runtime remains terminal: no claim on inconsistent evidence.
+    const mismatch = await read(ordinary(), { select: ['agent.cli.runtime'], schemaVersion: 1 });
+    expect(mismatch.targets[0].settings['agent.cli.runtime'].semantics.kind).toBe('uncertain');
+  });
+  it('preserves passive host parity, scope refusals and the versioned page bound', async () => {
+    const before = snapshot(root);
+    const request = { select: ['agent.cli'], schemaVersion: 1 };
+    expect(await readRemoteSettings('a1', 'read_settings', { select: ['agent.cli'], schema_version: 1 })).toEqual(await readSettings(ordinary(), request));
+    await expect(readSettings(ordinary(), { ...request, agentIds: ['peer'], schemaVersion: 99 })).rejects.toMatchObject({ code: 'out_of_scope' });
+    await expect(readSettings(ordinary(), { ...request, schemaVersion: 99 })).rejects.toMatchObject({ code: 'invalid' });
+    expect(snapshot(root)).toEqual(before);
+    expect(getModelOptions).not.toHaveBeenCalled(); expect(checkAvailability).not.toHaveBeenCalled(); expect(spawnAgent).not.toHaveBeenCalled();
+    const page = await readSettings(dispatcher, { select: ['agent.identity.name'], agentIds: Array.from({ length: 25 }, (_, i) => 'missing-' + i), schemaVersion: 1 });
+    expect(JSON.stringify(page).length).toBeLessThanOrEqual(MAX_PAGE_CHARS);
+  });
+});
+
+it('marks a replaced registration uncertain across the settings setup awaits', async () => {
+  agentRegistry.register('a1', { projectPath: one, orchestrator: 'claude-code', runtime: 'pty' });
+  const module = await import('./agent-settings-service');
+  const original = module.readProjectAgentDefaults;
+  const changed = vi.spyOn(module, 'readProjectAgentDefaults').mockImplementationOnce(async projectPath => {
+    agentRegistry.untrack('a1');
+    agentRegistry.register('a1', { projectPath: one, orchestrator: 'claude-code', runtime: 'pty' });
+    return original(projectPath);
+  });
+  try {
+    const result = await read(ordinary(), { select: ['agent.cli.runtime', 'agent.idle'], schemaVersion: 1 });
+    expect(result.targets[0].settings['agent.cli.runtime'].semantics.kind).toBe('uncertain');
+    expect(result.targets[0].settings['agent.idle.idle_sleep'].semantics.kind).toBe('inapplicable');
+  } finally { changed.mockRestore(); }
+});
+
+it('counts versioned annotations and envelope in the page bound, removing omitted annotations with their settings', async () => {
+  writeAgents(one, [agent('a1', { model: 'x'.repeat(10000) })]);
+  const result = await readSettings(ordinary(), { select: ['agent.cli'], detail: true, schemaVersion: 1 });
+  expect(JSON.stringify(result).length).toBeLessThanOrEqual(MAX_PAGE_CHARS);
+  const row = result.targets[0] as { settings: Record<string, unknown>; omitted: string[]; truncated: boolean };
+  expect(row.truncated).toBe(true);
+  expect(row.omitted).toContain('agent.cli.model');
+  expect(Object.keys(row.settings)).not.toContain('agent.cli.model');
+});

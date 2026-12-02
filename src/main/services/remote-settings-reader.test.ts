@@ -34,3 +34,11 @@ describe('read-only remote settings scope (#3656)', () => {
     expect(h.read).not.toHaveBeenCalled();
   });
 });
+
+it('forwards versioned reads through the same scoped service and rejects version/scope expansion', async () => {
+  await readRemoteSettings('target', 'read_settings', { select: ['agent.cli'], schema_version: 1 });
+  expect(h.read).toHaveBeenCalledWith({ scope: 'own', agentId: 'target', projectPath: '/host/project' }, expect.objectContaining({ schemaVersion: 1, select: ['agent.cli'] }));
+  h.read.mockClear();
+  for (const args of [{ schema_version: 2 }, { schema_version: 1, all_agents: true }]) await expect(readRemoteSettings('target', 'read_settings', { select: ['agent.cli'], ...args })).rejects.toThrow();
+  expect(h.read).not.toHaveBeenCalled();
+});

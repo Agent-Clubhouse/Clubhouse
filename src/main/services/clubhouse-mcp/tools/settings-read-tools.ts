@@ -7,6 +7,7 @@
  * different, and a Dispatcher turned off drops to its own scope at once.
  */
 
+import { isSettingsReadV1 } from '../../../../shared/settings-read-contract';
 import { isSettingsDiscoveryV1 } from '../../../../shared/settings-discovery';
 import { registerGlobalTool } from '../tool-registry';
 import type { McpToolResult } from '../types';
@@ -46,13 +47,22 @@ async function guarded(tool: string, agentId: string, run: () => unknown, forwar
   }
 }
 
-const READ_ARGS = ['select', 'agent_ids', 'project', 'all_agents', 'all_projects', 'limit', 'cursor', 'detail'];
+function requireVersionedText(result: McpToolResult, valid: (value: unknown) => boolean, message: string): void {
+  if (result.isError) return;
+  if (result.content.length !== 1 || result.content[0].type !== 'text') throw new McpArgError(message);
+  let value: unknown;
+  try { value = JSON.parse(result.content[0].text); }
+  catch { throw new McpArgError(message); }
+  if (!valid(value)) throw new McpArgError(message);
+}
+
+const READ_ARGS = ['select', 'agent_ids', 'project', 'all_agents', 'all_projects', 'limit', 'cursor', 'detail', 'schema_version'];
 
 export function registerSettingsReadTools(): void {
   registerGlobalTool(
     'list_settings',
     {
-      description: 'List readable settings sections and keys. Names only; schema_version:1 adds generic read capability metadata. agent may be agentId@machine for a single remote target.',
+      description: 'List readable sections and keys. Names only unless schema_version:1. agent may be agentId@machine for a remote target.',
       inputSchema: { type: 'object', properties: { agent: { type: 'string' }, schema_version: { type: 'number', enum: [1] } } },
     },
     (agentId, args) => guarded('list_settings', agentId, async () => {
@@ -62,13 +72,7 @@ export function registerSettingsReadTools(): void {
       if (target && !remoteMachineOf(target) && target !== agentId) throw new McpArgError('list_settings on this computer lists only your own key names. Omit agent, or use an agentId@machine for a remote Dispatcher read.');
       if (target && remoteMachineOf(target)) {
         const result = await forwardAgentCall(agentId, target, 'That agent', 'list_settings', args.schema_version === 1 ? { schema_version: 1 } : {});
-        if (args.schema_version === 1 && !result.isError) {
-          const block = result.content[0];
-          let discovery: unknown;
-          try { discovery = block?.type === 'text' ? JSON.parse(block.text) : undefined; }
-          catch { throw new McpArgError('Selected host did not return Settings discovery schema version 1.'); }
-          if (!isSettingsDiscoveryV1(discovery)) throw new McpArgError('Selected host did not return Settings discovery schema version 1.');
-        }
+        if (args.schema_version === 1) requireVersionedText(result, isSettingsDiscoveryV1, 'Selected host did not return Settings discovery schema version 1.');
         return result;
       }
       return args.schema_version === 1 ? listSettings(actorFor(agentId), 1) : listSettings(actorFor(agentId));
@@ -92,6 +96,7 @@ export function registerSettingsReadTools(): void {
           limit: { type: 'number', description: 'Targets per page: up to 25, default 10.' },
           cursor: { type: 'string', description: 'next_cursor from the last page.' },
           detail: { type: 'boolean', description: 'Add stored values.' },
+          schema_version: { type: 'number', enum: [1] },
         },
         required: ['select'],
       },
@@ -100,17 +105,22 @@ export function registerSettingsReadTools(): void {
       const ids = Array.isArray(args.agent_ids) ? args.agent_ids : [];
       if (ids.some((id) => typeof id === 'string' && remoteMachineOf(id))) {
         return guarded('read_settings', agentId, async () => {
-          if (ids.length !== 1 || typeof ids[0] !== 'string' || Object.keys(args).some((key) => !['agent_ids', 'select', 'detail', 'limit', 'cursor'].includes(key))) {
+          if (ids.length !== 1 || typeof ids[0] !== 'string' || Object.keys(args).some((key) => !['agent_ids', 'select', 'detail', 'limit', 'cursor', 'schema_version'].includes(key))) {
             throw new McpArgError('Remote settings reads take one agent_ids address and no project or bulk scope.');
           }
+          if (args.schema_version !== undefined && args.schema_version !== 1) throw new McpArgError('Unsupported Settings read schema_version. Supported: 1.');
           const { agent_ids: _ids, ...read } = args;
-          return forwardAgentCall(agentId, ids[0], 'That agent', 'read_settings', read);
+          const result = await forwardAgentCall(agentId, ids[0], 'That agent', 'read_settings', read);
+          if (args.schema_version === 1) requireVersionedText(result, value => isSettingsReadV1(value, args.detail === true), 'Selected host did not return Settings read schema version 1.');
+          return result;
         }, true);
       }
       return guarded('read_settings', agentId, () => {
         const unknown = Object.keys(args).filter((key) => !READ_ARGS.includes(key));
         if (unknown.length > 0) throw new McpArgError(`read_settings doesn't take ${unknown.join(', ')}.`);
+        if (args.schema_version !== undefined && args.schema_version !== 1) throw new McpArgError('Unsupported Settings read schema_version. Supported: 1.');
         return readSettings(actorFor(agentId), {
+          ...(args.schema_version === 1 && { schemaVersion: 1 }),
           select: stringList(args, 'select') ?? [],
           agentIds: stringList(args, 'agent_ids'),
           project: optionalString(args, 'project'),
