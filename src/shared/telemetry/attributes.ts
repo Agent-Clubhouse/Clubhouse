@@ -397,6 +397,7 @@ export const ATTR = {
     'more_menu_open', 'more_menu_pick',
     'row_menu_open', 'hover_card_action',
     'project_menu_open', 'agent_reorder', 'idle_toggle', 'needs_you_review',
+    'agent_cli_config_scopes',
     'agent_settings_page', 'agent_shell_toggle', 'sidebar_filter', 'filter_search_everything', 'new_agent_create', 'new_agent_start', 'quick_prompt_start', 'first_run_install',
     'dispatcher_open',
   ]),
@@ -404,7 +405,7 @@ export const ATTR = {
   uiAction: enumAttr('clubhouse.ui.action', [
     'add_project', 'reorder_projects', 'chrome_state_save', 'tab_order_save', 'agent_create', 'agent_start', 'shortcut_save', 'reorder_agents',
     'agent_stop', 'agent_wake',
-    'agent_settings_save',
+    'agent_settings_save', 'agent_cli_config_read',
     // Pins, marks and activity reaching main (#2458).
     'project_state_sync',
   ]),

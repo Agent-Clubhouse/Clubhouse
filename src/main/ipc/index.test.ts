@@ -1,6 +1,7 @@
 import { describe, it, expect, vi } from 'vitest';
 
 // Mock all handler registration functions
+vi.mock('./cli-config-scopes-handlers', () => ({ registerCliConfigScopesHandlers: vi.fn() }));
 vi.mock('./pty-handlers', () => ({ registerPtyHandlers: vi.fn() }));
 vi.mock('./project-handlers', () => ({ registerProjectHandlers: vi.fn() }));
 vi.mock('./file-handlers', () => ({ registerFileHandlers: vi.fn() }));
