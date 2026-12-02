@@ -1,3 +1,4 @@
+import { NOTIFICATION_SETTINGS_DEFAULTS } from '../../shared/remote-notification-settings';
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 
 // Use vi.hoisted so these are available when vi.mock factories run (which are hoisted)
@@ -39,10 +40,11 @@ vi.mock('electron', () => {
   };
 });
 
+const storeContract = vi.hoisted(() => ({ args: [] as unknown[] }));
 vi.mock('./settings-store', () => ({
-  createSettingsStore: vi.fn().mockReturnValue({
-    get: vi.fn().mockReturnValue({}),
-    save: vi.fn(),
+  createSettingsStore: vi.fn((...args: unknown[]) => {
+    storeContract.args = args;
+    return { get: vi.fn().mockReturnValue({}), save: vi.fn() };
   }),
 }));
 
@@ -190,4 +192,10 @@ describe('notification-service', () => {
       expect(mockClose).toHaveBeenCalledOnce();
     });
   });
+});
+
+it('retains the identical local notification filename, defaults and audit contract', () => {
+  const expected = { enabled: true, permissionNeeded: true, agentIdle: false, agentStopped: false, agentError: false, agentRequestedAttention: true, playSound: true };
+  expect(NOTIFICATION_SETTINGS_DEFAULTS).toEqual(expected);
+  expect(storeContract.args).toEqual(['notification-settings.json', expected, undefined, { audit: { key: 'notifications' } }]);
 });
