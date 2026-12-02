@@ -1,0 +1,116 @@
+/** Disposable files and inert native-prompt callbacks only; no real dialog or transfer. */
+import { afterEach, beforeEach, expect, it, vi } from 'vitest';
+import * as fs from 'fs';
+import * as fsp from 'fs/promises';
+import * as os from 'os';
+import * as path from 'path';
+import { randomUUID, createHash } from 'crypto';
+const processes = vi.hoisted(() => ({ deny: vi.fn(() => { throw new Error('No external process in artifact fixture'); }) }));
+vi.mock('child_process', () => ({ exec: processes.deny, execFile: processes.deny, execSync: processes.deny, execFileSync: processes.deny, spawn: processes.deny }));
+vi.mock('electron', () => ({ app: { getPath: () => os.tmpdir(), isPackaged: false, on: vi.fn() } }));
+vi.mock('./log-service', () => ({ appLog: vi.fn() }));
+import { freezeHandoffArtifact, HandoffArtifactError, type FrozenHandoffArtifact } from './handoff-artifact-files';
+import { reviewArtifactDestination, saveHandoffArtifact, type ArtifactDestinationReview } from './handoff-artifact-save';
+import { handoffArtifactZip } from '../../../test/fixtures/handoff-artifact-zip';
+
+let root: string, folder: string, staging: string, source: string, live: boolean, artifact: FrozenHandoffArtifact;
+beforeEach(async () => {
+  root = await fsp.realpath(await fsp.mkdtemp(path.join(os.tmpdir(), 'artifact-save-')));
+  folder = path.join(root, 'destination'); staging = path.join(root, 'received'); source = path.join(root, 'sample.zip');
+  await fsp.mkdir(folder); await fsp.mkdir(staging, { mode: 0o700 }); live = true;
+  await fsp.writeFile(source, handoffArtifactZip());
+  artifact = await freezeHandoffArtifact({ source, stagingRoot: staging, id: randomUUID(), authorize: async () => {}, current });
+});
+afterEach(async () => { vi.restoreAllMocks(); await fsp.rm(root, { recursive: true, force: true }); expect(processes.deny).not.toHaveBeenCalled(); });
+const current = () => { if (!live) throw new HandoffArtifactError('cancelled'); };
+const authority = { authorize: async () => current(), current };
+const prompts = (overwrite = false) => ({ chooseFolder: vi.fn(async () => folder), confirmOverwrite: vi.fn(async () => overwrite) });
+const target = () => path.join(folder, 'sample.zip');
+const save = (destination: ArtifactDestinationReview, beforeCommit = async () => {}) => saveHandoffArtifact({ artifact, destination, ...authority, beforeCommit });
+const staged = () => path.join(folder, fs.readdirSync(folder).find(name => name.startsWith('.clubhouse-artifact-'))!, 'payload');
+
+it('saves a verified 2 MiB ZIP in the locally picked folder without extraction or Git', async () => {
+  const native = prompts(); const destination = await reviewArtifactDestination(artifact, authority, native);
+  const intent = vi.fn(async () => {}); const result = await save(destination, intent);
+  expect(native.chooseFolder).toHaveBeenCalledOnce(); expect(native.confirmOverwrite).not.toHaveBeenCalled(); expect(intent).toHaveBeenCalledOnce();
+  expect(result).toMatchObject({ cleanupFailed: false, receipt: { disposition: 'created', size: 2 * 1024 ** 2, sha256: artifact.manifest.file.sha256 } });
+  expect(createHash('sha256').update(await fsp.readFile(target())).digest('hex')).toBe(artifact.manifest.file.sha256);
+  expect(await fsp.readdir(folder)).toEqual(['sample.zip']); expect(fs.lstatSync(target()).nlink).toBe(1);
+});
+it('cancels native folder selection without creating destination files', async () => {
+  await expect(reviewArtifactDestination(artifact, authority, { ...prompts(), chooseFolder: async () => undefined })).rejects.toMatchObject({ code: 'cancelled' });
+  expect(await fsp.readdir(folder)).toEqual([]);
+});
+it('requires explicit native confirmation before replacing the exact existing file', async () => {
+  await fsp.writeFile(target(), 'old'); const native = prompts(true);
+  const destination = await reviewArtifactDestination(artifact, authority, native);
+  expect(native.confirmOverwrite).toHaveBeenCalledExactlyOnceWith('sample.zip');
+  expect((await save(destination)).receipt.disposition).toBe('overwritten');
+  expect(createHash('sha256').update(await fsp.readFile(target())).digest('hex')).toBe(artifact.manifest.file.sha256);
+});
+it('preserves existing bytes when overwrite is declined', async () => {
+  await fsp.writeFile(target(), 'old');
+  await expect(reviewArtifactDestination(artifact, authority, prompts(false))).rejects.toMatchObject({ code: 'cancelled' });
+  expect(await fsp.readFile(target(), 'utf8')).toBe('old'); expect(await fsp.readdir(folder)).toEqual(['sample.zip']);
+});
+it('refuses a file changed while the human overwrite prompt was pending', async () => {
+  await fsp.writeFile(target(), 'old');
+  const native = { ...prompts(), confirmOverwrite: async () => { await fsp.writeFile(target(), 'changed during prompt'); return true; } };
+  await expect(reviewArtifactDestination(artifact, authority, native)).rejects.toMatchObject({ code: 'changed' });
+  expect(await fsp.readFile(target(), 'utf8')).toBe('changed during prompt');
+});
+it('refuses stale destination bytes at the last effect fence and consumes the review', async () => {
+  await fsp.writeFile(target(), 'old'); const destination = await reviewArtifactDestination(artifact, authority, prompts(true));
+  await expect(save(destination, async () => { await fsp.writeFile(target(), 'new external bytes'); })).rejects.toMatchObject({ code: 'changed', cleanupFailed: false });
+  expect(await fsp.readFile(target(), 'utf8')).toBe('new external bytes');
+  await expect(save(destination)).rejects.toMatchObject({ code: 'invalid' });
+  expect(await fsp.readdir(folder)).toEqual(['sample.zip']);
+});
+it('does not publish after original human authority retires during intent persistence', async () => {
+  const destination = await reviewArtifactDestination(artifact, authority, prompts());
+  await expect(save(destination, async () => { live = false; })).rejects.toMatchObject({ code: 'cancelled', cleanupFailed: false });
+  expect(await fsp.readdir(folder)).toEqual([]);
+});
+it('atomically refuses a new file appearing at no-overwrite publication', async () => {
+  const destination = await reviewArtifactDestination(artifact, authority, prompts()), link = fs.linkSync;
+  vi.spyOn(fs, 'linkSync').mockImplementation((from, to) => { fs.writeFileSync(to, 'intervening human file'); link(from, to); });
+  await expect(save(destination)).rejects.toMatchObject({ code: 'changed' });
+  expect(await fsp.readFile(target(), 'utf8')).toBe('intervening human file'); expect(await fsp.readdir(folder)).toEqual(['sample.zip']);
+});
+it('retains unknown after an actual replacement followed by an ambiguous syscall error', async () => {
+  await fsp.writeFile(target(), 'old'); const destination = await reviewArtifactDestination(artifact, authority, prompts(true)), rename = fs.renameSync;
+  const effect = vi.spyOn(fs, 'renameSync').mockImplementation((from, to) => { rename(from, to); throw Object.assign(new Error('ambiguous fixture'), { code: 'EIO' }); });
+  await expect(save(destination)).rejects.toMatchObject({ code: 'outcome_unknown' });
+  expect(createHash('sha256').update(await fsp.readFile(target())).digest('hex')).toBe(artifact.manifest.file.sha256);
+  await expect(save(destination)).rejects.toMatchObject({ code: 'invalid' }); expect(effect).toHaveBeenCalledOnce();
+});
+it('refuses staged-file drift before primary mutation', async () => {
+  await fsp.writeFile(target(), 'old'); const destination = await reviewArtifactDestination(artifact, authority, prompts(true));
+  await expect(save(destination, async () => { await fsp.writeFile(staged(), 'corrupted staged file'); })).rejects.toMatchObject({ code: 'changed' });
+  expect(await fsp.readFile(target(), 'utf8')).toBe('old'); expect(await fsp.readdir(folder)).toEqual(['sample.zip']);
+});
+it.skipIf(process.platform === 'win32')('refuses a target symlink without following it or prompting overwrite', async () => {
+  const outside = path.join(root, 'outside'); await fsp.writeFile(outside, 'private'); await fsp.symlink(outside, target()); const native = prompts(true);
+  await expect(reviewArtifactDestination(artifact, authority, native)).rejects.toMatchObject({ code: 'unsafe_entry' });
+  expect(native.confirmOverwrite).not.toHaveBeenCalled(); expect(await fsp.readFile(outside, 'utf8')).toBe('private');
+});
+it.skipIf(process.platform === 'win32')('refuses ancestor replacement and reports withheld cleanup without following it', async () => {
+  await fsp.writeFile(target(), 'old'); const destination = await reviewArtifactDestination(artifact, authority, prompts(true));
+  const moved = `${folder}-moved`, outside = path.join(root, 'outside'); await fsp.mkdir(outside); await fsp.writeFile(path.join(outside, 'sample.zip'), 'outside');
+  await expect(save(destination, async () => { await fsp.rename(folder, moved); await fsp.symlink(outside, folder); })).rejects.toMatchObject({ code: 'changed', cleanupFailed: true });
+  expect(await fsp.readFile(path.join(outside, 'sample.zip'), 'utf8')).toBe('outside'); expect(await fsp.readFile(path.join(moved, 'sample.zip'), 'utf8')).toBe('old');
+});
+it('does not accept a copied or forged native review object', async () => {
+  const destination = await reviewArtifactDestination(artifact, authority, prompts());
+  await expect(save({ ...destination })).rejects.toMatchObject({ code: 'invalid' }); expect(await fsp.readdir(folder)).toEqual([]);
+});
+it('does not reuse a native review for another artifact manifest', async () => {
+  const destination = await reviewArtifactDestination(artifact, authority, prompts()); await fsp.writeFile(source, 'different');
+  artifact = await freezeHandoffArtifact({ source, stagingRoot: staging, id: randomUUID(), ...authority });
+  await expect(save(destination)).rejects.toMatchObject({ code: 'invalid' }); expect(await fsp.readdir(folder)).toEqual([]);
+});
+it('refuses a staged hard link without changing its external link or the destination', async () => {
+  const destination = await reviewArtifactDestination(artifact, authority, prompts()), outside = path.join(root, 'outside');
+  await expect(save(destination, async () => { await fsp.link(staged(), outside); })).rejects.toMatchObject({ code: 'changed' });
+  expect(fs.existsSync(target())).toBe(false); expect(fs.lstatSync(outside).nlink).toBe(1);
+});
