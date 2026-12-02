@@ -241,3 +241,37 @@ it('the check timer does not keep the process alive and is cleared on dispose', 
   const spy = vi.spyOn(globalThis, 'setTimeout').mockImplementation((() => ({ unref })) as never);
   try { await uploaded(); expect(unref).toHaveBeenCalled(); } finally { spy.mockRestore(); service.dispose(); }
 });
+it('request traffic cannot postpone the look: refused begins less than a check apart still retire a stale target on time', async () => {
+  vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+  try {
+    await uploaded(); live = false;
+    for (let i = 0; i < 10; i++) {
+      await tick(STEP - 1000);
+      // Refused after its own sweep ran (which reschedules): the first check passes, the second does not.
+      let checks = 0;
+      const stale = { ...target, current: () => { if (++checks > 1) throw new Error('retired original terminal'); } };
+      await expect(service.begin('other', manifest(), stale)).rejects.toThrow('retired original terminal');
+      if (vi.mocked(stage.remove).mock.calls.length) break;
+    }
+    expect(stage.remove).toHaveBeenCalledTimes(1); expect(target.insert).not.toHaveBeenCalled();
+    // Ten rounds of 4 s would have been 40 s; the look is bounded to one period plus the last round.
+    expect(now).toBeLessThanOrEqual(STEP * 2);
+  } finally { vi.useRealTimers(); }
+});
+it('one record whose cleanup fails neither stops the others nor the next look, and is retried', async () => {
+  vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+  try {
+    const second: TerminalDropStage = { append: vi.fn(async () => {}), finish: vi.fn(), remove: vi.fn(async () => {}) } as never;
+    await uploaded();
+    create.mockImplementationOnce(async () => second);
+    await service.begin('second-owner', manifest(), target);
+    live = false;
+    vi.mocked(stage.remove).mockRejectedValueOnce(new Error('disk busy'));
+    await tick(STEP);
+    expect(stage.remove).toHaveBeenCalledTimes(1); expect(second.remove).toHaveBeenCalledTimes(1);
+    await tick(STEP);
+    expect(stage.remove).toHaveBeenCalledTimes(2); // retried by a later look, which still ran
+    await tick(STEP * 3); expect(stage.remove).toHaveBeenCalledTimes(2); expect(second.remove).toHaveBeenCalledTimes(1);
+    expect(target.insert).not.toHaveBeenCalled();
+  } finally { vi.useRealTimers(); }
+});
