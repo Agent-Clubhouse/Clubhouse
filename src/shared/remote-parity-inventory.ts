@@ -122,6 +122,9 @@ export const REMOTE_PARITY_INVENTORY: Readonly<Record<string, ParityEntry>> = {
   "project:set-handoff-transfer-bounds": legacy,
   "project:get-handoff-secret-settings": legacy,
   "project:set-handoff-secret-settings": legacy,
+  "project:pick-handoff-artifact": { kind: 'host-only', reason: 'Human local native file choice and document-owned review reference only; no agent arbitrary-path API. Paired computer offers use the separate artifact endpoints.' },
+  "project:list-handoff-artifact-offers": { kind: 'host-only', reason: 'Local human inbox spans senders. Network status reads remain restricted to the original paired sender and offer; no remote global inbox.' },
+  "project:save-handoff-artifact": { kind: 'host-only', reason: 'Requires this computer’s originating human window, native destination folder and explicit native overwrite choice; never a sender-selected path or agent apply operation.' },
   // AGENT
   "agent:create-durable": legacy,
   "agent:durable-creation-event": legacy,

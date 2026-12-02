@@ -10,6 +10,8 @@ export interface TerminalTarget {
   label: string;
   cwd: string;
   kind: 'project' | 'agent';
+  /** Remote agent identity; the host resolves its current directory. */
+  agentId?: string;
 }
 
 /**

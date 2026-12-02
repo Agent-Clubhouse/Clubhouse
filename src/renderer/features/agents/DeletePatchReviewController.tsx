@@ -2,6 +2,7 @@ import { useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'reac
 import type { DeletePatchArtifactRef, DeletePatchSelection } from '../../../shared/delete-patch-command';
 import type { LocalDeletePatchSaveResult } from '../../../shared/delete-patch-recovery';
 import { DeletePatchControllerSession, type DeletePatchControllerPort } from './delete-patch-controller';
+import { useDeletePatchReviewTime } from './use-delete-patch-review-time';
 import { DeleteAgentsReview } from './DeleteAgentsReview';
 import { RetainedDeletePatches, type RetainedDeletePatchPort } from './RetainedDeletePatches';
 export interface DeletePatchControllerFiles {
@@ -19,23 +20,19 @@ export function DeletePatchReviewController(props: Props) { return <MountedDelet
 function MountedDeletePatchReview({ hostName, hostLifetime, session, commands, files, choices, current }: Props) {
   const state = useSyncExternalStore(session.subscribe, session.getSnapshot), selected = state.records.find(record => record.preview.commandId === state.selected);
   const [view, setView] = useState<ReturnType<DeletePatchControllerSession['attach']>>(), [notice, setNotice] = useState('');
-  const [fileIntent, setFileIntent] = useState<string>(), [, tick] = useState(0);
+  const [fileIntent, setFileIntent] = useState<string>();
+  const remaining = useDeletePatchReviewTime(selected && session.reviewTime(selected.preview.commandId), !selected?.submitted);
   const mounted = useRef<ReturnType<DeletePatchControllerSession['attach']>>(undefined);
   useEffect(() => {
     const handle = session.attach(commands, current); mounted.current = handle; setView(handle);
     return () => { handle.detach(); if (mounted.current === handle) mounted.current = undefined; };
   }, [session, commands, current]);
-  useEffect(() => {
-    if (!selected || selected.submitted) return;
-    const remaining = Math.max(0, selected.preview.expiresAt - Date.now());
-    const timer = setTimeout(() => tick(value => value + 1), Math.min(2 ** 31 - 1, remaining)); return () => clearTimeout(timer);
-  }, [selected?.preview.commandId, selected?.preview.expiresAt, selected?.submitted]);
   const action = async (run: () => Promise<void>) => {
     const original = mounted.current; setNotice('');
     try { await run(); }
     catch { if (original && mounted.current === original) setNotice('The original host review is unavailable or requires an outcome check. No command was retried.'); }
   };
-  const expired = !!selected && selected.preview.expiresAt <= Date.now();
+  const expired = !!selected && remaining <= 0;
   const mustCheck = !!selected?.submitted && selected.outcome?.state === 'unknown' && (!selected.reconciled || selected.outcome.reason === 'delete_patch_disposition_pending');
   const fileRecord = state.records.find(record => record.preview.commandId === fileIntent) ?? selected;
   return <section aria-label={`Save as patch on ${hostName}`}>
@@ -45,6 +42,7 @@ function MountedDeletePatchReview({ hostName, hostLifetime, session, commands, f
       onClick={() => view && void action(() => view.review(choices))}>{selected ? 'Prepare a separate new review' : 'Prepare host review'}</button>
     {mustCheck && <p>Check the original outcome before preparing another intent. A fresh review never resubmits the old command.</p>}
     {selected && <>
+      {!selected.submitted && remaining > 0 && <p>Up to {Math.ceil(remaining / 1000)} seconds remain from the host response. The timestamp below is reported by {hostName}; this computer’s wall clock does not extend the review.</p>}
       <DeleteAgentsReview review={selected.preview.deleteReview} preparedPatch={{ expiresAt: selected.preview.expiresAt }} />
       {expired && !selected.submitted && <p role="status">This host review expired. Prepare a separate new review.</p>}
       <button type="button" disabled={!view || state.busy || selected.submitted || expired} onClick={() => view && void action(view.submit)}>Submit reviewed deletion</button>

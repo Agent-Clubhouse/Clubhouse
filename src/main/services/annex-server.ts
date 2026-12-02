@@ -291,6 +291,9 @@ import { TERMINAL_FILE_DROP_LIMITS } from '../../shared/terminal-file-drop';
 import { RemoteFileWatches, RemoteFileWatchError } from './remote-file-watches';
 import { fileWatchTarget } from './annex-file-watch-target';
 import { REMOTE_FILE_WATCH_LIMITS, REMOTE_FILE_WATCH_HEADER, isRemoteWatchUuid, parseRemoteWatchCredential, parseRemoteWatchIntent } from '../../shared/remote-file-watch';
+import { HANDOFF_ARTIFACT_LIMITS } from '../../shared/handoff-artifacts';
+import { artifactHost, artifactPeerOwner } from './handoff-artifact-host';
+import { artifactFailure } from './handoff-artifact-errors';
 
 // ---------------------------------------------------------------------------
 // Server state
@@ -5569,6 +5572,47 @@ async function handleNetworkHandoffTransferRoute(ctx: AnnexRouteContext): Promis
   }
 }
 
+/** Human file offers have separate storage/DTOs and never enter agent/code-handoff admission. */
+async function handleNetworkArtifactRoute(ctx: AnnexRouteContext, transfer: boolean): Promise<void> {
+  ctx.res.setHeader('Cache-Control', 'no-store');
+  if (ctx.requireMtls()) { ctx.req.resume(); return; }
+  const machine = agentCallPeer(ctx), principal = { ...ctx.principal };
+  const owner = machine && artifactPeerOwner(findPairedPeer(machine));
+  if (!machine || !owner) { ctx.req.resume(); sendJson(ctx.res, 403, { error: 'artifact_refused' }); return; }
+  const pairing = humanPairings.capture(machine), server = tlsServer, generation = serverGeneration, identity = annexIdentity.getIdentity()?.fingerprint;
+  const priorPublication = ctx.assertRecoveryCurrent;
+  const current = combinePrivateReadAssertions(priorPublication, () => {
+    if (!server || server !== tlsServer || generation !== serverGeneration || !pairing.current() || !identity || annexIdentity.getIdentity()?.fingerprint !== identity
+      || !stillAuthorized(principal, authorizerDeps) || agentCallPeer(ctx) !== machine || artifactPeerOwner(findPairedPeer(machine)) !== owner
+      || !reverseRequestLive(ctx.req) || ctx.req.aborted || ctx.req.socket?.destroyed || ctx.res.destroyed) throw new Error('artifact_authorization_retired');
+  });
+  ctx.assertRecoveryCurrent = current;
+  let body: unknown;
+  try {
+    current(); body = JSON.parse(new TextDecoder('utf-8', { fatal: true }).decode(await readCappedBody(ctx.req, HANDOFF_ARTIFACT_LIMITS.bodyBytes))); current();
+  } catch (error) {
+    if (isBodyTooLarge(error)) sendPrivateJson(ctx.res, 413, { error: 'artifact_bounds_exceeded' }, current);
+    else sendPrivateJson(ctx.res, 400, { error: 'artifact_invalid' }, current);
+    ctx.req.resume(); return;
+  }
+  try {
+    const authority = { machine, owner, current };
+    if (transfer) {
+      const result = await artifactHost().transfer(authority, body);
+      ctx.assertRecoveryCurrent = combinePrivateReadAssertions(current, result.current);
+      sendPrivateJson(ctx.res, 200, result.body, ctx.assertRecoveryCurrent);
+    } else {
+      const result = await artifactHost().network(authority, body); current();
+      sendPrivateJson(ctx.res, 200, result, current);
+    }
+  } catch (error) {
+    const failure = artifactFailure(error);
+    // No raw native error, filename, matched value, body or private pairing owner enters diagnostics.
+    sendPrivateJson(ctx.res, failure.code === 'busy' ? 503 : failure.code === 'outcome_unknown' ? 500 : 400,
+      { error: `artifact_${failure.code}`, ...(failure.code === 'secret_blocked' && { findingClasses: failure.findingClasses }) }, current);
+  }
+}
+
 async function handleNetworkConnectionsRoute(ctx: AnnexRouteContext): Promise<void> {
   const machine = agentCallPeer(ctx);
   if (!machine) { ctx.req.resume(); sendJson(ctx.res, 403, { error: 'not_a_computer', message: 'Only a computer in this Annex Network can share connections here.' }); return; }
@@ -7108,6 +7152,8 @@ const ANNEX_HTTP_ROUTE_TABLE: AnnexHttpRoute[] = [
   { method: 'POST', pattern: /^\/api\/v1\/network\/handoff-capacity$/, handler: handleNetworkCapacityRoute },
   { method: 'POST', pattern: /^\/api\/v1\/network\/handoffs$/, handler: handleNetworkHandoffsRoute },
   { method: 'POST', pattern: /^\/api\/v1\/network\/handoffs\/transfer$/, handler: handleNetworkHandoffTransferRoute },
+  { method: 'POST', pattern: /^\/api\/v1\/network\/handoffs\/artifacts\/offers$/, handler: Object.assign((ctx: AnnexRouteContext) => handleNetworkArtifactRoute(ctx, false), { privateRead: true as const }) },
+  { method: 'POST', pattern: /^\/api\/v1\/network\/handoffs\/artifacts\/transfer$/, handler: Object.assign((ctx: AnnexRouteContext) => handleNetworkArtifactRoute(ctx, true), { privateRead: true as const }) },
   { method: 'POST', pattern: /^\/api\/v1\/network\/connections$/, handler: handleNetworkConnectionsRoute },
   { method: 'POST', pattern: /^\/api\/v1\/network\/group-projects\/sync$/, handler: (ctx) => handleGroupProjectNetworkRoute(ctx, 'sync') },
   { method: 'POST', pattern: /^\/api\/v1\/network\/group-projects\/write$/, handler: (ctx) => handleGroupProjectNetworkRoute(ctx, 'write'), responseClass: 'guarded-group-write' },

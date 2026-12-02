@@ -1,6 +1,7 @@
 import React from 'react';
 import type { PluginContext, TerminalAPI, Disposable } from '../../shared/plugin-types';
-import { isRemoteProjectId, parseNamespacedId } from '../stores/remoteProjectStore';
+import { isRemoteProjectId, parseNamespacedId, useRemoteProjectStore } from '../stores/remoteProjectStore';
+import { remoteTerminalAgentId } from './remote-terminal-target';
 import { satellitePtyDataBus, satellitePtyExitBus, useAnnexClientStore } from '../stores/annexClientStore';
 import type { TerminalIO } from '../features/terminal/ShellTerminal';
 
@@ -65,8 +66,15 @@ export function createTerminalAPI(ctx: PluginContext): TerminalAPI {
   };
 
   return {
-    async spawn(sessionId: string, cwd?: string): Promise<void> {
+    async spawn(sessionId: string, cwd?: string, agentId?: string): Promise<void> {
       if (isRemote && remoteParts) {
+        if (agentId !== undefined) {
+          const agent = useRemoteProjectStore.getState().remoteAgents[agentId];
+          const original = agent?.id === agentId ? remoteTerminalAgentId(ctx.projectId!, agent) : undefined;
+          if (!original) throw new Error('The selected agent is no longer available in this remote project.');
+          await window.clubhouse.annexClient.ptySpawnShell(remoteParts.satelliteId, fullId(sessionId), remoteParts.agentId, original);
+          return;
+        }
         // Spawn shell on the satellite via annex client
         await window.clubhouse.annexClient.ptySpawnShell(
           remoteParts.satelliteId,

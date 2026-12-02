@@ -60,6 +60,13 @@ export class DeletePatchReviews {
     caller.current(); entry.caller.current();
     if (entry.key !== ownerKey(caller.owner) || entry.preview.epoch !== this.ports.epoch()) fail('delete_patch_original_scope_retired');
   }
+  private response(entry: Entry): DeletePatchPreview {
+    // Reproject the original deadline, never the stored response budget or wall clock.
+    const remainingMs = Math.min(entry.preview.remainingMs ?? 300_000, Math.max(0, Math.floor(entry.deadline - this.now())));
+    entry.preview.remainingMs = remainingMs;
+    if (!remainingMs) fail('delete_patch_review_expired');
+    return { ...structuredClone(entry.preview), remainingMs };
+  }
   private entryKey(caller: HumanPatchReviewCaller, commandId: string) { return JSON.stringify([this.ports.epoch(), ownerKey(caller.owner), commandId]); }
   private sweep() {
     for (const [id, entry] of this.entries) if (!entry.pending && (entry.receiptDeadline ?? entry.deadline) <= this.now()) { entry.batch.dispose(); this.entries.delete(id); }
@@ -94,8 +101,9 @@ export class DeletePatchReviews {
           || !Number.isSafeInteger(output.exact.bytes) || output.exact.bytes <= 0 || !Number.isSafeInteger(output.plain.bytes) || output.plain.bytes <= 0 || output.plain.bytes > 8 * 1024 ** 2)
         || preview.outputs.reduce((sum, output) => sum + output.exact.bytes + output.plain.bytes, 0) > DELETE_PATCH_PREPARATION_LIMITS.bytes) fail('delete_patch_outputs_unavailable');
       const digest = createHash('sha256').update(canonical).digest('hex');
-      this.entries.set(admission, { key, preview, digest, batch, caller: original, deadline, used: false, pending: false });
-      return structuredClone(preview);
+      const entry = { key, preview, digest, batch, caller: original, deadline, used: false, pending: false };
+      this.entries.set(admission, entry);
+      return this.response(entry);
     } catch (error) { batch.dispose(); throw error; }
   }
   preview(caller: HumanPatchReviewCaller, commandId: string): DeletePatchPreview {
@@ -103,7 +111,7 @@ export class DeletePatchReviews {
     if (!entry) fail('delete_patch_review_unknown');
     this.current(entry, caller);
     if (entry.used) fail('delete_patch_intent_status_only');
-    return structuredClone(entry.preview);
+    return this.response(entry);
   }
   async submit(caller: HumanPatchReviewCaller, commandId: string, input: DeletePatchSubmit): Promise<DeletePatchOutcome> {
     caller.current(); this.sweep(); const entry = this.entries.get(this.entryKey(caller, commandId));

@@ -34,6 +34,7 @@ function reviewTarget(raw: unknown): boolean {
 export function parseDeletePatchPreview(raw: unknown): DeletePatchPreview {
   bounded(raw);
   if (!object(raw) || raw.version !== 1 || !text(raw.commandId, 128) || !text(raw.epoch, 128) || !text(raw.reviewId, 128)
+    || raw.remainingMs !== undefined && (!Number.isSafeInteger(raw.remainingMs) || (raw.remainingMs as number) < 0 || (raw.remainingMs as number) > 300_000)
     || typeof raw.expiresAt !== 'number' || !Number.isFinite(raw.expiresAt) || raw.expiresAt <= 0 || raw.expiresAt > 8.64e15 || !object(raw.deleteReview) || !Array.isArray(raw.deleteReview.items) || raw.deleteReview.items.length !== 1
     || !Array.isArray(raw.outputs) || !raw.outputs.length || raw.outputs.length > 8) fail();
   const selection = parseDeletePatchSelection(raw.selection), item = raw.deleteReview.items[0];

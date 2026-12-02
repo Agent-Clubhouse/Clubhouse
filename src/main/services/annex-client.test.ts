@@ -978,6 +978,17 @@ describe('annex-client', () => {
       describe('pinned delete-patch original lifetime', () => {
         const capability = { epoch: 'patch-epoch', controlAvailable: true, commands: ['agent.deleteWithPatch'],
           deleteSavePatch: { version: 1, feature: 'delete-save-patch', reviewPath: '/api/v1/delete-with-patch/reviews', outcomePath: '/api/v1/delete-with-patch/operations', submitPath: '/api/v1/delete-with-patch/commands?receiptVersion=1', command: 'agent.deleteWithPatch' } };
+        it('allows bounded encoded artifact GETs while ordinary JSON retains its 512 KiB cap', async () => {
+          const raw = Buffer.alloc(4 * 1024 * 1024, 37);
+          const reference = { id: '22222222-2222-4222-8222-222222222222', bytes: raw.length, sha256: 'a'.repeat(64), expiresAt: Date.now() + 60000 };
+          vi.mocked(annexControl.request).mockResolvedValueOnce({ status: 200, headers: {}, body: Buffer.from(JSON.stringify({ version: 1, state: 'available', artifact: reference, data: raw.toString('base64'), offset: 0, eof: true })) });
+          const original = annexClient.captureDeletePatchControllerClient(fingerprint, () => {});
+          expect((await original.client.readArtifact(reference, 0, raw.length)).data).toBe(raw.toString('base64'));
+          expect(annexControl.request).toHaveBeenLastCalledWith(fingerprint, expect.objectContaining({ method: 'GET', path: `/api/v1/delete-patch-artifacts/${reference.id}?offset=0&length=${raw.length}` }), expect.objectContaining({ maxResponseBytes: 4 * Math.ceil(raw.length / 3) + 4096 }));
+          vi.mocked(annexControl.request).mockResolvedValueOnce({ status: 200, headers: {}, body: Buffer.from(JSON.stringify(capability)) });
+          await original.client.support();
+          expect(annexControl.request).toHaveBeenLastCalledWith(fingerprint, expect.anything(), expect.objectContaining({ maxResponseBytes: 512 * 1024 }));
+        });
         it('uses only the selected pinned direct endpoint and withholds late output after the original human retires', async () => {
           annexClient._addConnectedSatelliteForTesting(fingerprint); let humanLive = true;
           const original = annexClient.captureDeletePatchControllerClient(fingerprint, () => { if (!humanLive) throw new Error('retired'); });
@@ -1005,6 +1016,78 @@ describe('annex-client', () => {
           peer = copySavedPairing(peer, { ...peer, alias: 'Cosmetic', lastSeen: 'later' }); original.client.assertCurrent();
           const first = original.pairing; peer = freshSavedPairing(peer); expect(original.client.assertCurrent.bind(original.client)).toThrow('retired');
           const replacement = annexClient.captureDeletePatchControllerClient(fingerprint, () => {}); expect(replacement.pairing).not.toBe(first); replacement.client.assertCurrent();
+          expect(annexControl.request).not.toHaveBeenCalled(); expect(https.request).not.toHaveBeenCalled();
+        });
+      });
+      describe('pinned human artifact transport', () => {
+        const offers = '/api/v1/network/handoffs/artifacts/offers', transfer = '/api/v1/network/handoffs/artifacts/transfer';
+        it('posts only to the two exact selected pinned direct endpoints', async () => {
+          annexClient._addConnectedSatelliteForTesting(fingerprint);
+          const calls: Array<{ url: string; options: https.RequestOptions; body: string }> = [];
+          vi.mocked(https.request).mockImplementation(((url: string, options: https.RequestOptions, callback: (res: unknown) => void) => {
+            const call = { url, options, body: '' }; calls.push(call);
+            return Object.assign(new EventEmitter(), { setTimeout: vi.fn(), destroy: vi.fn(), write: (bytes: string) => { call.body += bytes; },
+              end: () => { const response = Object.assign(new EventEmitter(), { statusCode: 200, headers: {} }); callback(response); response.emit('data', Buffer.from('{"ok":true}')); response.emit('end'); } });
+          }) as never);
+          const original = annexClient.captureHandoffArtifactTransport(fingerprint, () => {});
+          expect(await original.post(offers, { op: 'offer' })).toEqual({ status: 200, body: { ok: true } });
+          expect(await original.post(transfer, { op: 'manifest', id: 'original' })).toEqual({ status: 200, body: { ok: true } });
+          expect(calls.map(call => new URL(call.url).pathname)).toEqual([offers, transfer]);
+          expect(calls.every(call => call.options.method === 'POST' && 'pinned' in call.options && call.options.pinned === true)).toBe(true);
+          expect(calls.map(call => JSON.parse(call.body))).toEqual([{ op: 'offer' }, { op: 'manifest', id: 'original' }]);
+          expect(annexControl.request).not.toHaveBeenCalled();
+        });
+        it.each([offers + '/', offers + '?retry=1', '/api/v1/network/handoffs/transfer', '/api/v1/mobile/commands'])(
+          'refuses unallocated route %s without a request', async route => {
+            const original = annexClient.captureHandoffArtifactTransport(fingerprint, () => {});
+            await expect(original.post(route, {})).rejects.toMatchObject({ code: 'invalid' }); expect(annexControl.request).not.toHaveBeenCalled(); expect(https.request).not.toHaveBeenCalled();
+          },
+        );
+        it('uses the original accepted reverse link with a bounded envelope and no private witness in its body', async () => {
+          peer = freshSavedPairing(peer);
+          vi.mocked(annexControl.request).mockResolvedValueOnce({ status: 200, headers: {}, body: Buffer.from('{"ok":true}') });
+          const original = annexClient.captureHandoffArtifactTransport(fingerprint, () => {});
+          await original.post(offers, { op: 'offer', id: 'original-intent' });
+          expect(annexControl.request).toHaveBeenCalledExactlyOnceWith(fingerprint, expect.objectContaining({ method: 'POST', path: offers,
+            body: '{"op":"offer","id":"original-intent"}', maxResponseBytes: 3 * 1024 ** 2, timeoutMs: 120_000 }), expect.any(Object));
+          expect(JSON.stringify(vi.mocked(annexControl.request).mock.calls)).not.toContain(savedPairingIncarnation(peer));
+          expect(https.request).not.toHaveBeenCalled();
+        });
+        it.each(['human', 'saved-repair', 'session-replacement', 'link-epoch'] as const)('withholds late reverse bytes after original %s retirement without re-POST', async kind => {
+          if (kind === 'saved-repair') peer = freshSavedPairing(peer); let live = true;
+          const original = annexClient.captureHandoffArtifactTransport(fingerprint, () => { if (!live) throw new Error('retired'); });
+          vi.mocked(annexControl.request).mockImplementationOnce(async () => {
+            if (kind === 'human') live = false;
+            else if (kind === 'link-epoch') epoch++;
+            else peer = kind === 'saved-repair' ? freshSavedPairing(peer) : { ...peer };
+            return { status: 200, headers: {}, body: Buffer.from('{"data":"PRIVATE_ARTIFACT_REPLY"}') };
+          });
+          await expect(original.post(transfer, { op: 'read', offset: 0 })).rejects.toThrow();
+          await expect(original.post(transfer, { op: 'read', offset: 0 })).rejects.toThrow();
+          expect(annexControl.request).toHaveBeenCalledOnce(); expect(https.request).not.toHaveBeenCalled();
+        });
+        it('withholds a direct reply after equal-scalar re-PIN and never falls back to reverse', async () => {
+          peer = freshSavedPairing(peer); annexClient._addConnectedSatelliteForTesting(fingerprint);
+          const original = annexClient.captureHandoffArtifactTransport(fingerprint, () => {});
+          vi.mocked(https.request).mockImplementation(((_url: string, _options: https.RequestOptions, callback: (res: unknown) => void) => Object.assign(new EventEmitter(), {
+            setTimeout: vi.fn(), destroy: vi.fn(), write() {}, end() {
+              peer = freshSavedPairing(peer); const response = Object.assign(new EventEmitter(), { statusCode: 200, headers: {} }); callback(response);
+              response.emit('data', Buffer.from('{"data":"PRIVATE_ARTIFACT_REPLY"}')); response.emit('end');
+            },
+          })) as never);
+          await expect(original.post(transfer, { op: 'manifest' })).rejects.toMatchObject({ code: 'transport_retired' });
+          expect(https.request).toHaveBeenCalledOnce(); expect(annexControl.request).not.toHaveBeenCalled();
+        });
+        it('does not resubmit an offer after an indeterminate timeout', async () => {
+          const original = annexClient.captureHandoffArtifactTransport(fingerprint, () => {}), failure = new annexControl.ControlRequestError('timeout', true, 'original-offer');
+          vi.mocked(annexControl.request).mockRejectedValueOnce(failure);
+          await expect(original.post(offers, { op: 'offer' })).rejects.toMatchObject({ code: 'interrupted', indeterminate: true });
+          expect(annexControl.request).toHaveBeenCalledOnce(); expect(https.request).not.toHaveBeenCalled();
+        });
+        it('refuses a cancelled or oversized offer before dispatch', async () => {
+          const controller = new AbortController(), original = annexClient.captureHandoffArtifactTransport(fingerprint, () => {}, controller.signal);
+          await expect(original.post(offers, { data: 'x'.repeat(3 * 1024 ** 2) })).rejects.toMatchObject({ code: 'bounds_exceeded' });
+          controller.abort(); await expect(original.post(offers, {})).rejects.toMatchObject({ code: 'cancelled' });
           expect(annexControl.request).not.toHaveBeenCalled(); expect(https.request).not.toHaveBeenCalled();
         });
       });

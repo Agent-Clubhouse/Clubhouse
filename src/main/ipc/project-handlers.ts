@@ -24,6 +24,7 @@ import { startLinkedProjectStateService } from '../services/linked-project-state
 import { parseProjectStateOp } from '../../shared/project-state';
 import { broadcastToAllWindows } from '../util/ipc-broadcast';
 import { registerProjectImportHandlers } from './project-import-handlers';
+import { registerHandoffArtifactHandlers } from './handoff-artifact-handlers';
 
 /** How long project list writes are gathered into one renderer event. */
 export const PROJECTS_CHANGE_DEBOUNCE_MS = 150;
@@ -301,4 +302,5 @@ export function registerProjectHandlers(): void {
       throw err;
     }
   }));
+  registerHandoffArtifactHandlers();
 }

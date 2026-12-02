@@ -130,6 +130,9 @@ export const IPC = {
     SET_HANDOFF_TRANSFER_BOUNDS: 'project:set-handoff-transfer-bounds',
     GET_HANDOFF_SECRET_SETTINGS: 'project:get-handoff-secret-settings',
     SET_HANDOFF_SECRET_SETTINGS: 'project:set-handoff-secret-settings',
+    PICK_HANDOFF_ARTIFACT: 'project:pick-handoff-artifact',
+    LIST_HANDOFF_ARTIFACT_OFFERS: 'project:list-handoff-artifact-offers',
+    SAVE_HANDOFF_ARTIFACT: 'project:save-handoff-artifact',
   },
   AGENT: {
     CREATE_DURABLE: 'agent:create-durable',

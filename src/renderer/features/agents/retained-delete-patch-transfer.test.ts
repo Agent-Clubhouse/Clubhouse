@@ -1,8 +1,9 @@
+import { DELETE_PATCH_ARTIFACT_RESPONSE_MAX_BYTES as CHUNK } from '../../../shared/delete-patch-recovery';
 import { beforeEach, expect, it, vi } from 'vitest';
 import { createHash, webcrypto } from 'crypto';
 import type { LocalDeletePatchEntry } from '../../../shared/delete-patch-recovery';
 import { downloadRetainedDeletePatch, retainedDeletePatchFilename, validateLocalDeletePatches } from './retained-delete-patch-transfer';
-const bytes = Buffer.from('plain binary-safe patch\n'.repeat(15000));
+const bytes = Buffer.alloc(CHUNK + 17, 37);
 const entry: LocalDeletePatchEntry = { artifact: { id: '11111111-1111-4111-8111-111111111111', bytes: bytes.length,
   sha256: createHash('sha256').update(bytes).digest('hex'), expiresAt: Date.now() + 86400000 }, output: { format: 'plain-patch', target: { projectId: 'project', agentId: 'agent' } } };
 const page = (offset: number, length: number) => ({ artifact: { ...entry.artifact }, data: bytes.subarray(offset, offset + length).toString('base64'), offset, eof: offset + length === bytes.length });
@@ -11,15 +12,16 @@ it('reads only bounded exact ranges, checks full bytes/digest, and returns no Sa
   const read = vi.fn(async (_id, offset, length) => page(offset, length));
   const result = await downloadRetainedDeletePatch({ read }, entry.artifact, new AbortController().signal, () => {});
   expect(Buffer.from(result)).toEqual(bytes); expect(read).toHaveBeenCalledTimes(2);
-  expect(read.mock.calls.map(call => call.slice(0, 3))).toEqual([[entry.artifact.id, 0, 262144], [entry.artifact.id, 262144, bytes.length - 262144]]);
+  expect(read.mock.calls.map(call => call.slice(0, 3))).toEqual([[entry.artifact.id, 0, CHUNK], [entry.artifact.id, CHUNK, bytes.length - CHUNK]]);
 });
-it.each(['id', 'digest', 'deadline', 'offset', 'short', 'eof', 'bytes'] as const)('refuses a changed %s chunk without returning partial bytes', async kind => {
+it.each(['id', 'digest', 'deadline', 'offset', 'short', 'over-cap', 'eof', 'bytes'] as const)('refuses a changed %s chunk without returning partial bytes', async kind => {
   const read = vi.fn(async (_id, offset, length) => {
     const answer = page(offset, length);
     if (kind === 'id') answer.artifact.id = '22222222-2222-4222-8222-222222222222';
     if (kind === 'digest') answer.artifact.sha256 = 'a'.repeat(64);
     if (kind === 'deadline') answer.artifact.expiresAt++;
     if (kind === 'offset') answer.offset++;
+    if (kind === 'over-cap') answer.data = Buffer.alloc(length + 1).toString('base64');
     if (kind === 'short') answer.data = Buffer.from('short').toString('base64');
     if (kind === 'eof') answer.eof = !answer.eof;
     if (kind === 'bytes') answer.data = Buffer.alloc(length, 0).toString('base64');

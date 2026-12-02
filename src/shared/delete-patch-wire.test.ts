@@ -41,3 +41,16 @@ it('projects only bounded known outcome fields, withholding private native extra
   value.targets![0].branch!.reason = '/private/branch-diagnostic';
   const output = JSON.stringify(parseDeletePatchOutcome(value, preview)); expect(output).not.toContain('/private'); expect(output).toContain('host_kept_branch');
 });
+
+it.each([0, 300_000])('accepts bounded host remaining %i independently of absolute wall expiry', remainingMs => {
+  const preview = deletePatchPreviewFixture('original', 1); preview.remainingMs = remainingMs;
+  expect(parseDeletePatchPreview(preview).remainingMs).toBe(remainingMs);
+});
+it.each([-1, 300001, 0.5, NaN, Infinity, '300000', null])('refuses invalid host remaining %s', remainingMs => {
+  const preview = { ...deletePatchPreviewFixture(), remainingMs }; expect(() => parseDeletePatchPreview(preview)).toThrow();
+});
+it('decodes missing timing evidence for original status without manufacturing a fresh budget', () => {
+  const preview = deletePatchPreviewFixture(); delete preview.remainingMs;
+  const original = parseDeletePatchPreview(preview); expect(original.remainingMs).toBeUndefined();
+  expect(parseDeletePatchOutcome(deletePatchOutcomeFixture(preview), original).state).toBe('completed');
+});

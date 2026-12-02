@@ -2,7 +2,7 @@
 import { createHash } from 'node:crypto';
 import { parseDeletePatchPreview, parseDeletePatchReference } from '../../shared/delete-patch-wire';
 import type { DeletePatchPreview, DeletePatchRetainedOutput } from '../../shared/delete-patch-command';
-import type { DeletePatchArtifactChunk, LocalDeletePatchSaveResult } from '../../shared/delete-patch-recovery';
+import { DELETE_PATCH_ARTIFACT_RESPONSE_MAX_BYTES, type DeletePatchArtifactChunk, type LocalDeletePatchSaveResult } from '../../shared/delete-patch-recovery';
 import { reserveDeletePatchSave } from './delete-patch-save-budget';
 interface Human {
   /** Exact original Electron WebContents, captured by the main-frame handler; never an IPC field. */
@@ -53,7 +53,7 @@ export async function saveRemoteDeletePatch(rawPreview: DeletePatchPreview, rawO
     if (typeof destination !== 'string' || !destination || destination.includes('\0')) fail();
     bytes = Buffer.alloc(expected.bytes); const digest = createHash('sha256');
     for (let offset = 0; offset < bytes.length;) {
-      const part = await read(offset, Math.min(256 * 1024, bytes.length - offset));
+      const part = await read(offset, Math.min(DELETE_PATCH_ARTIFACT_RESPONSE_MAX_BYTES, bytes.length - offset));
       try { part.copy(bytes, offset); digest.update(part); offset += part.length; } finally { part.fill(0); }
     }
     if (digest.digest('hex') !== expected.sha256) fail();
