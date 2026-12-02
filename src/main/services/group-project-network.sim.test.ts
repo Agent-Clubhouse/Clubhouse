@@ -566,6 +566,148 @@ describe('original group write authority', () => {
     await expect(send(write, admission().authority)).rejects.toMatchObject({ code: 'outcome_unknown' });
   });
 
+  it('write clock: retains an admissible future-skew receipt across TTL housekeeping and restart without another effect', async () => {
+    const ttl = 7 * 24 * 60 * 60_000, start = Date.now();
+    const id = await sharedProject();
+    const original = { ...item(id, { op: 'post', sender: 'user', topic: 'work', body: 'clock original effect' }), queuedAt: new Date(start + 30_000).toISOString() };
+    const clock = vi.spyOn(Date, 'now').mockReturnValue(start);
+    const read = () => as(A, async () => JSON.parse(await fsp.readFile(A.paths!.networkAppliedPath(), 'utf8')));
+    const tick = async (at: number, suffix: string) => {
+      clock.mockReturnValue(at);
+      const fresh = { ...item(id, { op: 'post', sender: 'user', topic: 'work', body: suffix }), id: suffix, queuedAt: new Date(at).toISOString() };
+      expect((await send(fresh, admission().authority)).results[0].status).toBe('applied');
+    };
+    try {
+      const first = await send(original, admission().authority); expect(first.results[0].status).toBe('applied');
+      await tick(start + ttl + 15_000, 'housekeeping-in-skew-gap');
+      expect((await read()).items.some((row: { id: string }) => row.id === original.id)).toBe(true);
+      expect(await send(original, admission().authority)).toEqual(first);
+      await as(A, async () => { A.host!.groupProjectHost._resetForTesting(); A.host!.groupProjectHost.setNetworkLink(linkFor(A)); });
+      expect(await send(original, admission().authority)).toEqual(first);
+      await tick(start + ttl + 59_999, 'before-safe-retention-boundary');
+      expect((await read()).items.some((row: { id: string }) => row.id === original.id)).toBe(true);
+      await tick(start + ttl + 60_000, 'at-safe-retention-boundary');
+      expect((await read()).items.some((row: { id: string }) => row.id === original.id)).toBe(false);
+      await expect(send(original, admission().authority)).rejects.toMatchObject({ code: 'outcome_unknown' });
+      expect((await as(A, h => h.groupProjectHost.readTopic(id, 'work'))).filter(post => post.body === 'clock original effect')).toHaveLength(1);
+    } finally { clock.mockRestore(); }
+  });
+
+  it.each([30_001, 60_000])('write clock: refuses sender ahead by %sms deterministically before a claim or native effect', async offset => {
+    const id = await sharedProject(), start = Date.now(), before = (await as(A, h => h.groupProjectHost.get(id)))!.seq;
+    const original = { ...item(id, { op: 'post', sender: 'user', topic: 'work', body: 'future not admitted' }), queuedAt: new Date(start + offset).toISOString() };
+    const clock = vi.spyOn(Date, 'now').mockReturnValue(start);
+    try {
+      const result = await send(original, admission().authority);
+      expect(result.results).toEqual([{ id: original.id, status: 'refused', reason: expect.stringContaining('clock') }]);
+      expect(await as(A, async () => fs.existsSync(A.paths!.networkAppliedPath()))).toBe(false);
+      expect((await as(A, h => h.groupProjectHost.get(id)))!.seq).toBe(before);
+      expect(await as(A, h => h.groupProjectHost.readTopic(id, 'work'))).toEqual([]);
+      expect(await as(A, async () => A.requests!.listGrantRequests())).toEqual([]);
+    } finally { clock.mockRestore(); }
+  });
+
+  it.each([-30_000, 0, 30_000])('write clock: preserves accepted %sms timestamp boundary and duplicate identity', async offset => {
+    const id = await sharedProject(), start = Date.now();
+    const original = { ...item(id, { op: 'post', sender: 'user', topic: 'work', body: 'accepted clock effect' }), queuedAt: new Date(start + offset).toISOString() };
+    const clock = vi.spyOn(Date, 'now').mockReturnValue(start);
+    try {
+      const first = await send(original, admission().authority); expect(first.results[0].status).toBe('applied');
+      expect(await send(original, admission().authority)).toEqual(first);
+      expect((await as(A, h => h.groupProjectHost.readTopic(id, 'work'))).filter(post => post.body === 'accepted clock effect')).toHaveLength(1);
+    } finally { clock.mockRestore(); }
+  });
+
+  it('write clock: keeps legacy admission and legacy receipt TTL behavior unchanged', async () => {
+    const id = await sharedProject(), start = Date.now(), ttl = 7 * 24 * 60 * 60_000;
+    const original = { ...item(id, { op: 'post', sender: 'user', topic: 'work', body: 'legacy clock effect' }), queuedAt: new Date(start + 60_000).toISOString() };
+    const legacy = (write: QueuedWrite) => as(A, h => h.groupProjectHost.applyRemoteWrites(B.fp, { v: 1, writes: [write] }));
+    const clock = vi.spyOn(Date, 'now').mockReturnValue(start);
+    try {
+      const first = await legacy(original); expect(first.results[0].status).toBe('applied'); expect(await legacy(original)).toEqual(first);
+      const initial = await as(A, async () => JSON.parse(await fsp.readFile(A.paths!.networkAppliedPath(), 'utf8')));
+      const retiredAt = Date.parse(initial.items[0].at) + ttl + 1;
+      clock.mockReturnValue(retiredAt);
+      const fresh = { ...item(id, { op: 'post', sender: 'user', topic: 'work', body: 'legacy housekeeping' }), id: 'legacy-fresh', queuedAt: new Date(retiredAt).toISOString() };
+      expect((await legacy(fresh)).results[0].status).toBe('applied');
+      const receipts = await as(A, async () => JSON.parse(await fsp.readFile(A.paths!.networkAppliedPath(), 'utf8')));
+      expect(receipts.items.some((row: { id: string }) => row.id === original.id)).toBe(false);
+      await expect(legacy(original)).rejects.toMatchObject({ code: 'outcome_unknown' });
+      expect((await as(A, h => h.groupProjectHost.readTopic(id, 'work'))).filter(post => post.body === 'legacy clock effect')).toHaveLength(1);
+    } finally { clock.mockRestore(); }
+  });
+
+  it.each(['invalid', 'expired'] as const)('write clock: keeps %s provenance uncertain instead of claiming a new write', async kind => {
+    const id = await sharedProject(), start = Date.now(), ttl = 7 * 24 * 60 * 60_000;
+    const write = { ...item(id, { op: 'post', sender: 'user', topic: 'work', body: 'not admitted' }), queuedAt: kind === 'invalid' ? 'not-a-time' : new Date(start - ttl).toISOString() };
+    const clock = vi.spyOn(Date, 'now').mockReturnValue(start);
+    try {
+      await expect(send(write, admission().authority)).rejects.toMatchObject({ code: 'outcome_unknown' });
+      expect(await as(A, async () => fs.existsSync(A.paths!.networkAppliedPath()))).toBe(false);
+      expect(await as(A, h => h.groupProjectHost.readTopic(id, 'work'))).toEqual([]);
+    } finally { clock.mockRestore(); }
+  });
+
+  it('write clock: a pre-claim skew refusal leaves later valid work in the same batch available', async () => {
+    const id = await sharedProject(), start = Date.now();
+    const bad = { ...item(id, { op: 'post', sender: 'user', topic: 'work', body: 'bad clock' }), queuedAt: new Date(start + 30_001).toISOString() };
+    const good = { ...item(id, { op: 'post', sender: 'user', topic: 'work', body: 'fresh valid clock' }), id: 'fresh-valid', queuedAt: new Date(start).toISOString() };
+    const clock = vi.spyOn(Date, 'now').mockReturnValue(start);
+    try {
+      const result = await as(A, h => h.groupProjectHost.applyRemoteWrites(B.fp, { v: 1, writes: [bad, good] }, admission().authority));
+      expect(result.results.map(row => row.status)).toEqual(['refused', 'applied']);
+      const receipts = await as(A, async () => JSON.parse(await fsp.readFile(A.paths!.networkAppliedPath(), 'utf8')));
+      expect(receipts.items.map((row: { id: string }) => row.id)).toEqual([good.id]);
+      expect((await as(A, h => h.groupProjectHost.readTopic(id, 'work'))).map(post => post.body)).toEqual(['fresh valid clock']);
+    } finally { clock.mockRestore(); }
+  });
+
+  it('write clock: the actual connected sender settles a host skew refusal without retaining an unknown claim', async () => {
+    const id = await sharedProject();
+    const sendWrites = vi.fn(async (_machine: string, writes: unknown[]) => {
+      const result = await as(A, h => h.groupProjectHost.applyRemoteWrites(B.fp, readWriteRequest(wire({ v: 1, writes })), admission().authority));
+      return readWriteResponse(wire(result));
+    });
+    B.host!.groupProjectHost.setNetworkLink({ ...linkFor(B), sendWrites });
+    // The sender uses a fresh Date; host admission reads Date.now. No process or live peer is involved.
+    const clock = vi.spyOn(Date, 'now').mockReturnValue(Date.now() - 60_000);
+    try {
+      await expect(as(B, h => h.groupProjectHost.post(id, 'user', 'work', 'not admitted for skew'))).rejects.toMatchObject({ code: 'refused', message: expect.stringContaining('clock') });
+      expect(sendWrites).toHaveBeenCalledOnce();
+      const operations = await as(B, h => h.groupProjectHost.operations(id));
+      expect(operations.operations).toHaveLength(1); expect(operations.operations[0].outcome.status).toBe('refused');
+      const outbox = await as(B, async () => JSON.parse(await fsp.readFile(B.paths!.networkOutboxPath(), 'utf8')));
+      expect(outbox.items).toEqual([]);
+      await as(B, h => h.groupProjectHost.flushOutbox(A.fp)); expect(sendWrites).toHaveBeenCalledOnce();
+      expect(await as(A, async () => fs.existsSync(A.paths!.networkAppliedPath()))).toBe(false);
+      expect(await as(A, h => h.groupProjectHost.readTopic(id, 'work'))).toEqual([]);
+    } finally { clock.mockRestore(); }
+  });
+
+  it('write clock: a host rollback cannot label an already-applied identity as a definite pre-claim refusal', async () => {
+    const id = await sharedProject(), start = Date.now();
+    const original = { ...item(id, { op: 'post', sender: 'user', topic: 'work', body: 'effect before rollback' }), queuedAt: new Date(start).toISOString() };
+    const clock = vi.spyOn(Date, 'now').mockReturnValue(start);
+    try {
+      const first = await send(original, admission().authority); expect(first.results[0].status).toBe('applied');
+      clock.mockReturnValue(start - 30_001);
+      await expect(send(original, admission().authority)).rejects.toMatchObject({ code: 'outcome_unknown', message: expect.stringContaining('may have been admitted') });
+      clock.mockReturnValue(start);
+      expect(await send(original, admission().authority)).toEqual(first);
+      // An evicted receipt's persisted barrier is also evidence of possible prior admission.
+      await as(A, async () => {
+        const file = A.paths!.networkAppliedPath(), saved = JSON.parse(await fsp.readFile(file, 'utf8'));
+        saved.items = saved.items.filter((row: { id: string }) => row.id !== original.id);
+        saved.watermarks = { [B.fp]: Date.parse(original.queuedAt) };
+        await fsp.writeFile(file, JSON.stringify(saved));
+        A.host!.groupProjectHost._resetForTesting(); A.host!.groupProjectHost.setNetworkLink(linkFor(A));
+      });
+      clock.mockReturnValue(start - 30_001);
+      await expect(send(original, admission().authority)).rejects.toMatchObject({ code: 'outcome_unknown', message: expect.stringContaining('may have been admitted') });
+      expect((await as(A, h => h.groupProjectHost.readTopic(id, 'work'))).filter(post => post.body === 'effect before rollback')).toHaveLength(1);
+    } finally { clock.mockRestore(); }
+  });
+
   it('evicts settled receipts atomically with sender watermarks, permits safe out-of-order/equal-time new work and retains uncertain claims', async () => {
     const id = await sharedProject(), old = Date.now() - 60_000;
     const first = { ...item(id, { op: 'post', sender: 'user', topic: 'work', body: 'old real effect' }), queuedAt: new Date(old).toISOString() };
