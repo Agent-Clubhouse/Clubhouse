@@ -62,7 +62,14 @@ export async function openRemoteFileWatch(root: string, glob: string, current: W
       for (const event of events) {
         check();
         const full = path.join(canonicalRoot, event.path);
-        const location = await (event.type === 'deleted' ? resolveLocation(full) : resolveRealPath(full)); check();
+        let location: string;
+        try { location = await (event.type === 'deleted' ? resolveLocation(full) : resolveRealPath(full)); }
+        catch {
+          // An unresolvable leaf (including a link loop) cannot poison its siblings.
+          // The final scope check still retires an invalid root or native base.
+          continue;
+        }
+        check();
         if (!isPathAllowed(location, [canonicalRoot])) continue;
         contained.push(event);
       }
@@ -77,7 +84,13 @@ export async function openRemoteFileWatch(root: string, glob: string, current: W
     if (Buffer.byteLength(name) > LIMIT.pathBytes || path.isAbsolute(name) || path.win32.isAbsolute(name) || /^[a-z]:/i.test(name) || name.includes('\0') || name.split(/[\\/]/).includes('..')) { stop(true); return; }
     const full = path.join(canonicalRoot, logicalBase, name);
     if (!matches(full)) return;
-    const real = await resolveRealPath(full); if (!live) return; check();
+    let real: string;
+    try { real = await resolveRealPath(full); }
+    catch {
+      // Refuse this leaf; a root/base resolution failure must still retire the watch.
+      await scope(); return;
+    }
+    if (!live) return; check();
     // Skipping one leaf must not mask retirement of the admitted root or native base.
     if (!isPathAllowed(real, [canonicalRoot])) { await scope(); return; }
     let type: RemoteFileWatchEvent['type'] = 'modified';

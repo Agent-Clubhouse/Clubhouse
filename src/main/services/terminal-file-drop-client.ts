@@ -1,6 +1,6 @@
 import { randomUUID } from 'node:crypto';
 import { parseTerminalDropManifest } from './terminal-file-drop';
-import { TERMINAL_FILE_DROP_LIMITS as LIMIT, type TerminalDropAdmission, type TerminalDropManifest, type TerminalDropReceipt, type LocalTerminalDropIntent } from '../../shared/terminal-file-drop';
+import { TERMINAL_FILE_DROP_LIMITS as LIMIT, type TerminalDropAdmission, type LocalTerminalDropOperation, type TerminalDropManifest, type TerminalDropReceipt, type LocalTerminalDropIntent } from '../../shared/terminal-file-drop';
 export type { LocalTerminalDropIntent } from '../../shared/terminal-file-drop';
 export interface TerminalDropClientPort {
   capture(host: string): { token: string; current(): boolean };
@@ -44,7 +44,7 @@ export class TerminalDropClient {
     const life = this.windows.get(window); if (life) { life.active = false; life.controller.abort(); }
     this.windows.delete(window); this.prune();
   }
-  async begin(window: number, host: string, terminal: string, local: LocalTerminalDropIntent, raw: TerminalDropManifest): Promise<TerminalDropAdmission> {
+  async begin(window: number, host: string, terminal: string, local: LocalTerminalDropIntent, raw: TerminalDropManifest): Promise<LocalTerminalDropOperation> {
     this.prune(); const record = this.intents.get(local?.intent);
     if (local?.version !== 1 || !record || record.window !== window || record.host !== host.toLowerCase() || record.terminal !== terminal) return fail('terminal_drop_intent_retired');
     this.current(record); const manifest = parseTerminalDropManifest(raw);
@@ -55,25 +55,25 @@ export class TerminalDropClient {
       this.current(record);
       if (!admission(result) || this.operations.has(result.operation)) return fail('terminal_drop_invalid_response');
       this.operations.set(result.operation, { ...record, token: result.admission, used: false });
-      return { version: 1, operation: result.operation, admission: result.admission };
+      return { operation: result.operation };
     } finally { this.pending--; }
   }
-  private operation(window: number, host: string, value: TerminalDropAdmission) {
+  private operation(window: number, host: string, value: LocalTerminalDropOperation) {
     this.prune(); const record = this.operations.get(value?.operation);
-    if (!admission(value) || !record || record.window !== window || record.host !== host.toLowerCase() || record.token !== value.admission) return fail('terminal_drop_intent_retired');
+    if (!value || typeof value.operation !== 'string' || !UUID.test(value.operation) || !record || record.window !== window || record.host !== host.toLowerCase()) return fail('terminal_drop_intent_retired');
     this.current(record); if (record.used) return fail('terminal_drop_already_submitted'); return record;
   }
-  async chunk(window: number, host: string, value: TerminalDropAdmission, index: number, offset: number, data: string): Promise<void> {
+  async chunk(window: number, host: string, value: LocalTerminalDropOperation, index: number, offset: number, data: string): Promise<void> {
     const record = this.operation(window, host, value);
     if (!Number.isSafeInteger(index) || index < 0 || index >= LIMIT.files || !Number.isSafeInteger(offset) || offset < 0 || offset > LIMIT.fileBytes
       || typeof data !== 'string' || data.length > Math.ceil(LIMIT.chunkBytes / 3) * 4) return fail('terminal_drop_invalid_chunk');
-    await this.port.request(host, 'POST', `/api/v1/terminal-file-drops/${value.operation}/chunks`, { version: 1, admission: value.admission, index, offset, data }, record.life.controller.signal); this.current(record);
+    await this.port.request(host, 'POST', `/api/v1/terminal-file-drops/${value.operation}/chunks`, { version: 1, admission: record.token, index, offset, data }, record.life.controller.signal); this.current(record);
   }
-  async commit(window: number, host: string, value: TerminalDropAdmission): Promise<TerminalDropReceipt> {
+  async commit(window: number, host: string, value: LocalTerminalDropOperation): Promise<TerminalDropReceipt> {
     const record = this.operation(window, host, value); record.used = true;
     // Retain only read-only recovery for a full receipt lifetime after the one attempted commit.
     record.expires = this.now() + this.seenTtlMs;
-    return receipt(await this.port.request(host, 'POST', `/api/v1/terminal-file-drops/${value.operation}/commit`, { version: 1, admission: value.admission }, record.life.controller.signal), value.operation);
+    return receipt(await this.port.request(host, 'POST', `/api/v1/terminal-file-drops/${value.operation}/commit`, { version: 1, admission: record.token }, record.life.controller.signal), value.operation);
   }
   async status(window: number, host: string, operation: string): Promise<TerminalDropReceipt> {
     this.prune(); const record = this.operations.get(operation);

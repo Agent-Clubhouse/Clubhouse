@@ -89,3 +89,15 @@ it.each(['main prune', 'window retirement'] as const)('B1 forgets only status ac
   await expect(f.client.status(1, 'host', admission.operation)).rejects.toThrow('outcome_unavailable');
   expect(f.request.mock.calls.map(call => call[1])).toEqual(['POST', 'POST']);
 });
+
+it('returns only the operation and keeps the admission bound to its original window and host', async () => {
+  const f = fixture(), intent = f.client.capture(1, 'host', 'terminal');
+  const operation = await f.client.begin(1, 'host', 'terminal', intent, manifest);
+  expect(operation).toEqual({ operation: f.admission.operation });
+  await expect(f.client.chunk(2, 'host', operation, 0, 0, 'eA==')).rejects.toThrow('intent_retired');
+  await expect(f.client.commit(1, 'other-host', operation)).rejects.toThrow('intent_retired');
+  await f.client.chunk(1, 'host', operation, 0, 0, 'eA==');
+  expect(f.request.mock.calls[1][3]).toEqual({ version: 1, admission: f.admission.admission, index: 0, offset: 0, data: 'eA==' });
+  await f.client.commit(1, 'host', operation);
+  expect(f.request.mock.calls[2][3]).toEqual({ version: 1, admission: f.admission.admission });
+});

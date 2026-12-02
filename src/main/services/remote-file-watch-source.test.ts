@@ -155,3 +155,20 @@ it('closes a real temporary native handle when its host lease expires, without a
   await service.start('original-pair', 'window', { version: 1, target: { projectId: 'project' }, glob: '**/*' }, { current: current.check, open: next => openRemoteFileWatch(root, '**/*', current, next, native) });
   now = LIMIT.leaseMs; await vi.advanceTimersByTimeAsync(LIMIT.leaseMs); expect(close).toHaveBeenCalledTimes(1);
 });
+
+it.each(['arrival', 'flush'] as const)('skips an ELOOP leaf at %s and flushes valid siblings', async phase => {
+  const alias = path.join(root, 'alias');
+  await fsp.symlink(path.join(root, 'src'), alias, 'junction'); await open();
+  if (phase === 'flush') await settledEvent('change', 'alias/a.txt');
+  await fsp.unlink(alias); await fsp.symlink(alias, alias);
+  await settledEvent('change', 'src/a.txt');
+  if (phase === 'arrival') {
+    const before = current.mock.calls.length; callback('change', 'alias/a.txt');
+    await until(() => current.mock.calls.length >= before + 2 || vi.mocked(sink.error).mock.calls.length > 0);
+    await nextTurn();
+  }
+  await vi.advanceTimersByTimeAsync(LIMIT.debounceMs);
+  await until(() => vi.mocked(sink.events).mock.calls.length === 1 || vi.mocked(sink.error).mock.calls.length > 0);
+  expect(sink.events).toHaveBeenCalledExactlyOnceWith([{ type: 'modified', path: 'src/a.txt' }]);
+  expect(sink.error).not.toHaveBeenCalled(); expect(watcher.close).not.toHaveBeenCalled();
+});
