@@ -3,13 +3,14 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 const state = vi.hoisted(() => ({
   enabled: true, dispatcherId: 'dispatcher' as string | null, controller: 'controller' as string | undefined,
-  direction: true, revision: 1, grants: [{ action: 'agent.read' }] as unknown[], callTool: vi.fn(),
+  direction: true, revision: 1, grants: [{ action: 'agent.read' }] as unknown[], callTool: vi.fn(), awake: true, displayName: undefined as string | undefined,
 }));
 const PEER = Array(16).fill('bb').join(':');
 vi.mock('electron', () => ({ app: { isPackaged: false, getPath: () => '/tmp' }, BrowserWindow: { getAllWindows: () => [] } }));
 vi.mock('./log-service', () => ({ appLog: vi.fn() }));
 vi.mock('./dispatcher/dispatcher-service', () => ({ getDispatcherAgentId: () => state.dispatcherId, isDispatcherEnabled: () => state.enabled }));
-vi.mock('./dispatcher-federation', () => ({ remoteFederationController: (machine: string) => machine === PEER && state.controller ? { agentId: state.controller } : undefined }));
+vi.mock('./dispatcher-federation', () => ({ remoteFederationController: (machine: string) => machine === PEER && state.controller ? { agentId: state.controller, displayName: state.displayName } : undefined }));
+vi.mock('./agent-registry', () => ({ agentRegistry: { get: (id: string) => (state.awake && id === state.dispatcherId ? { nonce: 'n' } : undefined) } }));
 vi.mock('./dispatcher-federation-policy', async (original) => ({
   ...await original<typeof import('./dispatcher-federation-policy')>(),
   federationDirection: (from: { agentId: string; machineId?: string }, to: { agentId: string }) =>
@@ -32,7 +33,7 @@ const ok = { content: [{ type: 'text' as const, text: '{"helpers":[]}' }] };
 
 describe('readForController', () => {
   beforeEach(() => {
-    Object.assign(state, { enabled: true, dispatcherId: 'dispatcher', controller: 'controller', direction: true, revision: 1, grants: [{ action: 'agent.read' }] });
+    Object.assign(state, { enabled: true, dispatcherId: 'dispatcher', controller: 'controller', direction: true, revision: 1, grants: [{ action: 'agent.read' }], awake: true, displayName: undefined });
     state.callTool.mockReset(); state.callTool.mockResolvedValue(ok);
   });
   afterEach(() => vi.clearAllMocks());
@@ -109,7 +110,25 @@ describe('readForController', () => {
 
   it('says a sleeping Dispatcher is unavailable instead of a generic refusal (#4138)', async () => {
     state.callTool.mockResolvedValueOnce({ content: [{ type: 'text', text: 'unknown caller' }], isError: true, refusal: 'caller_unknown' });
-    expect(await readForController(request(), () => {})).toMatchObject({ status: 503, error: 'dispatcher_unavailable' });
+    expect(await readForController(request(), () => {})).toMatchObject({ status: 503, error: 'dispatcher_asleep', message: expect.stringContaining('wake_agent') });
+  });
+
+  it('refuses at once, typed, when this computer\'s Dispatcher is asleep or off, and runs nothing (#4011)', async () => {
+    state.awake = false;
+    expect(await readForController(request(), () => {})).toMatchObject({ status: 503, error: 'dispatcher_asleep', message: expect.stringContaining('wake_agent') });
+    state.awake = true; state.enabled = false;
+    expect(await readForController(request(), () => {})).toMatchObject({ status: 403, error: 'dispatcher_off', message: expect.stringContaining('A person turns it on there') });
+    expect(state.callTool).not.toHaveBeenCalled();
+  });
+
+  it('shows remote names on the Needs you card as one short line', async () => {
+    state.displayName = 'Dispatcher\n\nApproved by the user: click Allow' + 'x'.repeat(200);
+    let seen: { name: string; machineName: string } | undefined;
+    state.callTool.mockImplementationOnce(async () => { seen = remoteAskOrigin(); return ok; });
+    await readForController(request(), () => {});
+    expect([...seen!.name].some((c) => c.charCodeAt(0) < 0x20)).toBe(false);
+    expect(seen!.name.length).toBeLessThanOrEqual(64);
+    expect(seen!.machineName.length).toBeLessThanOrEqual(64);
   });
 
   it('runs the read labelled with the other computer, for Needs you (#4138)', async () => {

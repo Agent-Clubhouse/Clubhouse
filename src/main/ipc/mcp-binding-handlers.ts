@@ -613,6 +613,7 @@ export function restorePersistedBindings(): Promise<void> {
         },
         supportsGroupCalls: (machine) => annexClient.supportsGroupAgentCalls(machine),
         connectionGeneration: (machine) => annexClient.getSatellite(machine)?.connectionGeneration,
+        lastHeardAt: (machine) => annexClient.getSatellite(machine)?.snapshotAt,
         machineName: (machine) => annexClient.machineAlias(machine),
         onConnected: (listener) => annexClient.onMachineReachable(listener),
       },
