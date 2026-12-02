@@ -218,8 +218,8 @@ export interface AgentRuntime {
   clearContext(): Promise<void>;
   /** Write a Clubhouse notice into the conversation (#3240). Chat runtimes only. */
   addNotice?(notice: ChatEventDataMap['notice']): Promise<void>;
-  /** Compact the context (Claude /compact, Codex thread/compact/start, ACP /compact). */
-  compact(): Promise<void>;
+  /** Submit compaction; optional main-process authority check is never supplied by wire input. ACP chat remains unsupported. */
+  compact(assertAuthorized?: () => void): Promise<void>;
 
   /**
    * Answer a pending permission request with one of its option ids. PTY

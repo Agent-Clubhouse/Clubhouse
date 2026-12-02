@@ -17,7 +17,7 @@ vi.mock('./dispatcher-federation-policy', async (original) => ({
 }));
 vi.mock('./clubhouse-mcp/grant-check', () => ({ callerGrants: () => state.grants }));
 vi.mock('./agent-grants-store', () => ({ getAgentGrantRevision: () => state.revision }));
-vi.mock('./clubhouse-mcp/tool-registry', () => ({ callTool: state.callTool, runAgentToolForRemoteCaller: vi.fn() }));
+vi.mock('./clubhouse-mcp/tool-registry', () => ({ callTool: state.callTool, runAgentToolForRemoteCaller: vi.fn(), refusalReasonOf: (r: unknown) => (r as { refusal?: string }).refusal }));
 vi.mock('./annex-agent-calls', async (original) => ({ ...await original<typeof import('./annex-agent-calls')>(), isNetworkComputer: () => true }));
 vi.mock('./agent-runtime', () => ({ getAgentRuntime: () => undefined }));
 vi.mock('./dispatcher-federation-context', () => ({ federationTurnOpen: () => false, withFederationInput: vi.fn() }));
@@ -25,6 +25,7 @@ vi.mock('./dispatcher-federation-runtime', () => ({ countFederatedDuplicate: vi.
 vi.mock('./dispatcher-follower-news', () => ({ isForwardedNewsCall: () => false, receiveFollowerNews: vi.fn() }));
 
 import { readForController } from './dispatcher-federation-receiver';
+import { remoteAskOrigin } from './clubhouse-mcp/ask-origin';
 
 const request = (over: Record<string, unknown> = {}) => ({ machine: PEER, callerId: 'controller', targetId: 'dispatcher', tool: 'list_agents', args: {}, ...over });
 const ok = { content: [{ type: 'text' as const, text: '{"helpers":[]}' }] };
@@ -104,5 +105,18 @@ describe('readForController', () => {
     const read = await readForController(request(), () => {});
     state.revision = 3;
     expect(() => 'result' in read && read.assertCurrent()).toThrow('dispatcher_read_retired');
+  });
+
+  it('says a sleeping Dispatcher is unavailable instead of a generic refusal (#4138)', async () => {
+    state.callTool.mockResolvedValueOnce({ content: [{ type: 'text', text: 'unknown caller' }], isError: true, refusal: 'caller_unknown' });
+    expect(await readForController(request(), () => {})).toMatchObject({ status: 503, error: 'dispatcher_unavailable' });
+  });
+
+  it('runs the read labelled with the other computer, for Needs you (#4138)', async () => {
+    let seen: unknown;
+    state.callTool.mockImplementationOnce(async () => { seen = remoteAskOrigin(); return ok; });
+    await readForController(request(), () => {});
+    expect(seen).toMatchObject({ name: expect.stringContaining('controller') });
+    expect(remoteAskOrigin()).toBeUndefined();
   });
 });

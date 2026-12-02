@@ -1676,6 +1676,30 @@ describe('ChatAgentRuntime', () => {
     expect(onEnded).toHaveBeenCalledWith('idle_timeout', 0);
   });
 
+  it('guarded compact refuses before driver submission on retired authority, preserving ordinary submission', async () => {
+    const driver = new FakeChatDriver(), { runtime } = makeRuntime(driver); await runtime.start();
+    await expect(runtime.compact(() => { throw new Error('retired'); })).rejects.toThrow('retired');
+    expect(driver.last.compactions).toBe(0);
+    await runtime.compact(() => {}); await runtime.compact(); expect(driver.last.compactions).toBe(2);
+    await runtime.stop();
+  });
+
+  it('guarded compact cannot adopt a changed session inside its final guard', async () => {
+    const driver = new FakeChatDriver(), { runtime } = makeRuntime(driver); await runtime.start();
+    await expect(runtime.compact(() => { (runtime as unknown as { session: unknown }).session = undefined; })).rejects.toThrow('session changed');
+    expect(driver.last.compactions).toBe(0); await runtime.stop();
+  });
+
+  it('guarded compact preserves the launch/work gate and unsupported driver refusal', async () => {
+    const driver = new FakeChatDriver(), { runtime } = makeRuntime(driver); await runtime.start();
+    closeAgentWork();
+    try { await expect(runtime.compact(() => {})).rejects.toThrow('restarting'); expect(driver.last.compactions).toBe(0); }
+    finally { reopenLaunches(); }
+    vi.spyOn(driver.last, 'compact').mockRejectedValueOnce(new Error('ACP has no compaction request'));
+    await expect(runtime.compact(() => {})).rejects.toThrow('ACP has no compaction request');
+    expect(driver.last.compactions).toBe(0); await runtime.stop();
+  });
+
   it('clearContext starts a new conversation with a fresh sequence', async () => {
     const driver = new FakeChatDriver();
     const { runtime } = makeRuntime(driver);
