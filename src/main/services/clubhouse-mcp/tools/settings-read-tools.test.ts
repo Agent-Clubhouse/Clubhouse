@@ -152,3 +152,33 @@ describe('settings read tools', () => {
     expect(text(ok)).toBe('{"targets":[],"total":0}');
   });
 });
+
+describe('versioned discovery through list_settings (#4142)', () => {
+  it('opts into the same scoped local service and rejects unsupported versions and write arguments', async () => {
+    await callTool('a1', 'list_settings', { schema_version: 1 });
+    expect(mocks.listSettings).toHaveBeenCalledWith({ scope: 'own', agentId: 'a1', projectPath: '/one' }, 1);
+    mocks.listSettings.mockClear();
+    for (const schema_version of [0, 2, '1', null]) expect((await callTool('a1', 'list_settings', { schema_version })).isError).toBe(true);
+    expect((await callTool('a1', 'list_settings', { schema_version: 1, value: 'write' })).isError).toBe(true);
+    expect(mocks.listSettings).not.toHaveBeenCalled();
+    expect(mocks.forward).not.toHaveBeenCalled();
+  });
+  it('forwards version negotiation, preserves host refusal and refuses legacy success without local fallback', async () => {
+    const target = `target@${Array(16).fill('ab').join(':')}`;
+    bindingManager.bind('a1', { targetId: target, targetKind: 'agent', label: 'Remote' });
+    const payload = { schema_version: 1, coverage: 'generic-read-catalog', sections: [], aliases: {},
+      operations: { read: { tool: 'read_settings', select: 'listed-sections-or-keys' }, preview: 'not-provided-by-generic-settings', write: 'not-provided-by-generic-settings', specialized: 'not-classified' } };
+    const response = { content: [{ type: 'text' as const, text: JSON.stringify(payload) }] };
+    mocks.forward.mockResolvedValueOnce(response);
+    expect(await callTool('a1', 'list_settings', { agent: target, schema_version: 1 })).toEqual(response);
+    expect(mocks.forward).toHaveBeenLastCalledWith('a1', target, 'That agent', 'list_settings', { schema_version: 1 });
+    const refusal = { isError: true, content: [{ type: 'text' as const, text: 'Unsupported schema_version on selected host.' }] };
+    mocks.forward.mockResolvedValueOnce(refusal as never);
+    expect(await callTool('a1', 'list_settings', { agent: target, schema_version: 1 })).toEqual(refusal);
+    mocks.forward.mockResolvedValueOnce({ content: [{ type: 'text', text: '{"sections":[]}' }] });
+    const legacy = await callTool('a1', 'list_settings', { agent: target, schema_version: 1 });
+    expect(legacy.isError).toBe(true);
+    expect(text(legacy)).toContain('did not return Settings discovery schema version 1');
+    expect(mocks.listSettings).not.toHaveBeenCalled();
+  });
+});

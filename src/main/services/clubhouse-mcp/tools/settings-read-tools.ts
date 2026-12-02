@@ -7,6 +7,7 @@
  * different, and a Dispatcher turned off drops to its own scope at once.
  */
 
+import { isSettingsDiscoveryV1 } from '../../../../shared/settings-discovery';
 import { registerGlobalTool } from '../tool-registry';
 import type { McpToolResult } from '../types';
 import { isDispatcherAgent } from '../dispatcher-gate';
@@ -51,14 +52,26 @@ export function registerSettingsReadTools(): void {
   registerGlobalTool(
     'list_settings',
     {
-      description: 'List readable settings sections and keys. Names only. agent may be agentId@machine for a single remote target.',
-      inputSchema: { type: 'object', properties: { agent: { type: 'string' } } },
+      description: 'List readable settings sections and keys. Names only; schema_version:1 adds generic read capability metadata. agent may be agentId@machine for a single remote target.',
+      inputSchema: { type: 'object', properties: { agent: { type: 'string' }, schema_version: { type: 'number', enum: [1] } } },
     },
-    (agentId, args) => guarded('list_settings', agentId, () => {
-      if (Object.keys(args).some((key) => key !== 'agent')) throw new McpArgError('list_settings takes only agent.');
+    (agentId, args) => guarded('list_settings', agentId, async () => {
+      if (Object.keys(args).some((key) => !['agent', 'schema_version'].includes(key))) throw new McpArgError('list_settings takes only agent and schema_version.');
+      if (args.schema_version !== undefined && args.schema_version !== 1) throw new McpArgError('Unsupported Settings discovery schema_version. Supported: 1.');
       const target = optionalString(args, 'agent');
       if (target && !remoteMachineOf(target) && target !== agentId) throw new McpArgError('list_settings on this computer lists only your own key names. Omit agent, or use an agentId@machine for a remote Dispatcher read.');
-      return target && remoteMachineOf(target) ? forwardAgentCall(agentId, target, 'That agent', 'list_settings', {}) : listSettings(actorFor(agentId));
+      if (target && remoteMachineOf(target)) {
+        const result = await forwardAgentCall(agentId, target, 'That agent', 'list_settings', args.schema_version === 1 ? { schema_version: 1 } : {});
+        if (args.schema_version === 1 && !result.isError) {
+          const block = result.content[0];
+          let discovery: unknown;
+          try { discovery = block?.type === 'text' ? JSON.parse(block.text) : undefined; }
+          catch { throw new McpArgError('Selected host did not return Settings discovery schema version 1.'); }
+          if (!isSettingsDiscoveryV1(discovery)) throw new McpArgError('Selected host did not return Settings discovery schema version 1.');
+        }
+        return result;
+      }
+      return args.schema_version === 1 ? listSettings(actorFor(agentId), 1) : listSettings(actorFor(agentId));
     }, typeof args.agent === 'string' && !!remoteMachineOf(args.agent)),
     { grant: [{ actions: ['agent.read'], target: 'agent_arg', ifArgs: ['agent'], allowRemote: true, strictTargets: true, from: { args: ['agent'], missing: 'caller', names: 'registered' } }, { actions: ['settings.app.read'], target: 'app' }] },
   );

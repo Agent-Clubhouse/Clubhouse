@@ -6,6 +6,7 @@ export const SETTINGS_CAPABILITY_INVENTORY = {
   "stage": "read-catalog-and-definition-foundation",
   "evidenceTest": "src/main/services/settings-capability-inventory.test.ts",
   "genericReadContract": {"service":"src/main/services/settings-read-service.ts","tools":["list_settings","read_settings"],"schema":"src/main/services/clubhouse-mcp/tools/settings-read-tools.ts","registration":"src/main/services/clubhouse-mcp/tools/register-all.ts","authority":"Own agent/project/app defaults; app.system and wider scope Dispatcher only. Remote targeting uses agent.read, project.read and settings.app.read grants as declared in the tool schema.","provenance":"SettingValue: effective and source; detail adds stored. Missing/unreadable/default/app/project/agent distinctions are resolved by the pinned reader, not by this inventory.","mutation":"No generic settings mutation tool is declared by this contract. Specialized mutation coverage awaits per-field review.","concurrency":"Read-only pagination; no snapshot transaction or revision guarantee.","audit":"Read-only; does not claim mutation-audit participation.","acceptance":"Static source/schema evidence only; live desktop/phone/paired-host/provider acceptance deferred."},
+  "genericDiscovery": {"schemaVersion":1,"optIn":"list_settings schema_version:1","wireContract":"src/shared/settings-discovery.ts","evidenceTest":"src/shared/settings-discovery.test.ts","coverage":"existing generic read catalog only; specialized capabilities remain unclassified"},
   "genericKeys": [
     {"id":"agent.identity.name","owner":"agent","section":"agent.identity","label":"name","readerSha256":"fd8a7c1beca89a97aa78011f519c0321c918a65c32b364c3549b6bc857f2aa5d","disposition":"generic-read-classified","valueContract":"Reader expression is pinned; type/default/inheritance and specialized mutation joins await field review."},
     {"id":"agent.identity.color","owner":"agent","section":"agent.identity","label":"color","readerSha256":"0955f82e0980738d76f710b235cf504959c0b36c78aa78535666e2c11e802d27","disposition":"generic-read-classified","valueContract":"Reader expression is pinned; type/default/inheritance and specialized mutation joins await field review."},
@@ -230,8 +231,9 @@ export const SETTINGS_CAPABILITY_INVENTORY = {
     {"file":"src/renderer/plugins/plugin-settings-renderer.tsx","sha256":"ce2132ec387df5a671ff10dbbb3b1186d2ca16bc83bf3c9f86519860b893d8e3"}
   ],
   "contractSources": [
-    {"file":"src/main/services/settings-read-service.ts","sha256":"d35c88abcf17fcd868ece70daee4c68937e82bb30788a1057e8cf70e72bb341b"},
-    {"file":"src/main/services/clubhouse-mcp/tools/settings-read-tools.ts","sha256":"da31f6cc7092ddae1199645a9770059216658f8516c815faa13530c6f9a5c6b4"},
+    {"file":"src/shared/settings-discovery.ts","sha256":"3d9aeebcf2a069f533df28c1dc3aa9aa038336b10b214aad6d9633b973818520"},
+    {"file":"src/main/services/settings-read-service.ts","sha256":"3a269f627376c9d9ddb25b57bccb0d5eef1c15954fc114f0bdb4b9176ebfb77a"},
+    {"file":"src/main/services/clubhouse-mcp/tools/settings-read-tools.ts","sha256":"67b04c0f46588a61c16917f68f10c2e25d5a3122b5420710d4231dc073f1b61b"},
     {"file":"src/main/services/clubhouse-mcp/tools/register-all.ts","sha256":"297e09b6ef38fab8914a4bf8d9412d7cd838514cf992b7b83607dbff4c357194"},
     {"file":"src/shared/settings-definitions.ts","sha256":"8bc6b19b670b2f042e0c7e5477f7f1881abe7af5597c2be77e4c7eaebd2480e9"},
     {"file":"src/shared/project-settings-ownership.ts","sha256":"10129f79698f3173f734f59c4351a59bcca1b68485f24d385d019638902e749a"},

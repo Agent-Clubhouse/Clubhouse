@@ -18,6 +18,7 @@
  * close the tool gate), and never asks a CLI for its models or availability.
  */
 
+import { isSettingsDiscoveryV1, type SettingsDiscoveryV1, type SettingsList } from '../../shared/settings-discovery';
 import { accessFromLegacy } from '../../shared/agent-access';
 import { isDisposedAgent } from '../../shared/agent-helpers';
 import { COPILOT_SDK_FLAG } from '../../shared/chat';
@@ -417,7 +418,8 @@ function visible<C>(sections: ReadonlyArray<Section<C>>, actor: SettingsActor): 
  * An agent with no saved config has no agent.* to read; one outside a
  * registered project has no project.*.
  */
-export async function listSettings(actor: SettingsActor): Promise<{ sections: Array<{ section: string; keys: string[] }> }> {
+export async function listSettings(actor: SettingsActor, schemaVersion?: number): Promise<SettingsList | SettingsDiscoveryV1> {
+  if (schemaVersion !== undefined && schemaVersion !== 1) throw new SettingsReadError('invalid', 'Unsupported Settings discovery schema_version. Supported: 1.');
   const describe = <C>(sections: ReadonlyArray<Section<C>>) =>
     visible(sections, actor).map((s) => ({ section: s.name, keys: s.fields.map(([name]) => `${s.name}.${name}`) }));
   let hasAgent = true;
@@ -426,9 +428,25 @@ export async function listSettings(actor: SettingsActor): Promise<{ sections: Ar
     hasAgent = (await agentConfig.peekDurableConfigs(actor.projectPath)).some((a) => a.id === actor.agentId && !isDisposedAgent(a));
     hasProject = !!await findOwnProject(await projectStore.peekProjects(), actor.projectPath);
   }
-  return {
+  const result: SettingsList = {
     sections: [...(hasAgent ? describe(AGENT_SECTIONS) : []), ...(hasProject ? describe(PROJECT_SECTIONS) : []), ...describe(APP_SECTIONS)],
   };
+  if (schemaVersion === undefined) return result;
+  const keys = new Set(result.sections.flatMap(section => section.keys));
+  const discovery: SettingsDiscoveryV1 = {
+    schema_version: 1,
+    coverage: 'generic-read-catalog',
+    ...result,
+    aliases: Object.fromEntries(Object.entries(KEY_ALIASES).filter(([, canonical]) => keys.has(canonical))),
+    operations: {
+      read: { tool: 'read_settings', select: 'listed-sections-or-keys' },
+      preview: 'not-provided-by-generic-settings',
+      write: 'not-provided-by-generic-settings',
+      specialized: 'not-classified',
+    },
+  };
+  if (!isSettingsDiscoveryV1(discovery)) throw new SettingsReadError('invalid', 'Settings discovery exceeds its version-1 contract.');
+  return discovery;
 }
 
 /**
