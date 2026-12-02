@@ -35,6 +35,11 @@ import { copilotTierEntry, type CopilotTierEntry } from '../../../shared/context
 import { safeMcpErrorLine } from '../../services/mcp-error-text';
 import { reportedCopilotSkillNames } from '../../../shared/chat/provider-inventory';
 
+export interface CopilotChatStartOptions extends ChatDriverStartOptions {
+  /** Main-process replacement authority, rechecked after the SDK handshake. */
+  assertAuthorized?: () => void;
+}
+
 type ModelInfo = Awaited<ReturnType<CopilotClient['listModels']>>[number];
 
 type ReasoningEffort = NonNullable<NonNullable<Parameters<CopilotSession['setModel']>[1]>['reasoningEffort']>;
@@ -299,7 +304,7 @@ export class CopilotSdkChatSession implements ChatDriverSession {
   constructor(
     private readonly client: CopilotClient,
     private readonly server: CopilotServer,
-    private readonly opts: ChatDriverStartOptions,
+    private readonly opts: CopilotChatStartOptions,
     log: Log,
     private readonly overrides: Partial<SessionOptionsBase> = {},
     private readonly logRedactor = new LogRedactor(),
@@ -373,7 +378,10 @@ export class CopilotSdkChatSession implements ChatDriverSession {
         this.resumeFallback = 'not_found';
       }
     }
-    this.sdk ??= await this.client.createSession(config);
+    if (this.sdk == null) {
+      this.opts.assertAuthorized?.();
+      this.sdk = await this.client.createSession(config);
+    }
     // Always sent, even if it looks right: a session opened on another driver or
     // an earlier process can be in any mode, and stale values cost us #2174.
     await this.sdk.rpc.mode.set({ mode: this.level === 'plan' ? 'plan' : 'interactive' }).catch((err: Error) => this.log('warn', 'Could not set the session mode', { error: err.message }));
@@ -1205,7 +1213,7 @@ export class CopilotSdkChatDriver implements ChatDriver {
     }
   }
 
-  async start(opts: ChatDriverStartOptions): Promise<ChatDriverSession> {
+  async start(opts: CopilotChatStartOptions): Promise<ChatDriverSession> {
     const logRedactor = new LogRedactor(opts.extraArgs);
     logRedactor.remember(opts);
     const server = await launchCopilotServer({

@@ -1,4 +1,4 @@
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import * as os from 'os';
 import * as path from 'path';
 import { pathToFileURL } from 'url';
@@ -588,5 +588,38 @@ describe('ACP driver: config and unknowns', () => {
     const offered = await open({ configOptions: MODEL_OPTIONS });
     await expect(offered.session.setModel('huge', 'high')).rejects.toThrow(/doesn't offer model "huge"/);
     expect([...effortOnly.agent.sentRequests('session/set_config_option'), ...offered.agent.sentRequests('session/set_config_option')]).toEqual([]);
+  });
+});
+
+describe('ACP replacement creation authority', () => {
+  it('preserves a rejected guard and closes the transport without creating', async () => {
+    const agent = new ScriptedAcpAgent({ initialize: FULL_INIT });
+    const close = vi.fn();
+    const driver = createAcpChatDriver(SPEC, { connect: () => (handlers) => {
+      const transport = agent.connector(handlers);
+      return { ...transport, close: async () => { close(); await transport.close(); } };
+    } });
+    const error = new Error('group_call_authority_retired');
+    const assertAuthorized = vi.fn(() => {
+      expect(agent.sentRequests('initialize')).toHaveLength(1);
+      throw error;
+    });
+    await expect(driver.start({ ...START, assertAuthorized })).rejects.toBe(error);
+    expect(assertAuthorized).toHaveBeenCalledOnce();
+    expect(agent.sentRequests('session/new')).toHaveLength(0);
+    expect(close).toHaveBeenCalledOnce();
+  });
+
+  it.each([false, true])('creates exactly once with optional guard (%s)', async guarded => {
+    const agent = new ScriptedAcpAgent({ initialize: FULL_INIT });
+    const driver = createAcpChatDriver(SPEC, { connect: () => agent.connector });
+    const assertAuthorized = vi.fn(() => {
+      expect(agent.sentRequests('initialize')).toHaveLength(1);
+      expect(agent.sentRequests('session/new')).toHaveLength(0);
+    });
+    const session = await driver.start({ ...START, ...(guarded && { assertAuthorized }) });
+    expect(assertAuthorized).toHaveBeenCalledTimes(guarded ? 1 : 0);
+    expect(agent.sentRequests('session/new')).toHaveLength(1);
+    await session.close();
   });
 });
