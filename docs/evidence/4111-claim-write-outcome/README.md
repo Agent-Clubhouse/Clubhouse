@@ -1,5 +1,7 @@
 # Durable queue / pre-send claim persistence outcome
 
+> Superseded for the post-commit acknowledgement/cache boundary by [correction-in-process](correction-in-process/README.md). The original 175-pass receipt remains attributed to 30d2b9062; its lost-ack fixture reset the host before the first flush and did not prove same-process safety.
+
 Part of #4111 (checkbox6 only). Part of #3997. Part of #4013. No full-issue closing claim.
 
 Separate branch mini/4111-claim-write-outcome from verified main370e0a345e363329c5aa495910bf554adf16a8c9. Tested product30d2b9062fa1d72f0904fc44ae2a0b0ed5f2fbb1, direct parent370e0a345. Final evidence child is src/test identical. The approved #4145 clock candidate4ceb2a860 and all prior worktrees/private evidence remain unchanged; this candidate does not contain its receiver clock/TTL hunks.
