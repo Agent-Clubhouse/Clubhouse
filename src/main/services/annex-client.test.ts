@@ -537,6 +537,62 @@ describe('annex-client', () => {
       expect(JSON.parse(String(calls[0][1].body))).toEqual({ ...command, version: 1, commandId: 'policy-id' });
       expect(calls[1][1].body).toBeUndefined(); expect(https.request).not.toHaveBeenCalled();
     });
+    describe('PHONE16 pending outcome and plain refusal (#4109)', () => {
+      const command = { type: 'agent.update', agentId: 'selected', sandbox: null, epoch: 'reviewed-policy', expectedState: 'a'.repeat(48) };
+      const receipt = (status: string) => ({ version: 1, epoch: 'reviewed-policy', commandId: 'policy-id', status });
+      const reply = (status: number, body: unknown) => ({ status, headers: {}, body: Buffer.from(JSON.stringify(body)) });
+      const methods = () => vi.mocked(annexControl.request).mock.calls.map(call => call[1].method);
+      afterEach(() => { vi.useRealTimers(); });
+
+      it('a pending receipt is read again, GET only with the same epoch and id, until it settles', async () => {
+        vi.useFakeTimers({ toFake: ['setTimeout'] });
+        vi.mocked(annexControl.request).mockResolvedValueOnce(reply(202, receipt('pending')));
+        vi.mocked(annexControl.request).mockResolvedValueOnce(reply(200, receipt('pending')));
+        vi.mocked(annexControl.request).mockResolvedValueOnce(reply(200, receipt('pending')));
+        vi.mocked(annexControl.request).mockResolvedValueOnce(reply(200, receipt('completed')));
+        const outcome = annexClient.sendChatCommand(fingerprint, command, 'policy-id');
+        await vi.advanceTimersByTimeAsync(10_000);
+        expect(await outcome).toEqual(receipt('completed'));
+        expect(methods()).toEqual(['POST', 'GET', 'GET', 'GET']);
+        for (const call of vi.mocked(annexControl.request).mock.calls.slice(1)) {
+          expect(call[1].path).toBe('/api/v1/mobile/command-receipt?epoch=reviewed-policy&commandId=policy-id'); expect(call[1].body).toBeUndefined();
+        }
+      });
+      it('a pending receipt that settles as rejected or failed is that outcome, not "not confirmed"', async () => {
+        for (const status of ['rejected', 'failed']) {
+          vi.mocked(annexControl.request).mockReset();
+          vi.mocked(annexControl.request).mockResolvedValueOnce(reply(202, receipt('pending')));
+          vi.mocked(annexControl.request).mockResolvedValueOnce(reply(200, { ...receipt(status), error: { code: 'x', message: 'x' } }));
+          expect(await annexClient.sendChatCommand(fingerprint, command, 'policy-id')).toMatchObject({ status });
+          expect(methods()).toEqual(['POST', 'GET']);
+        }
+      });
+      it('a receipt that stays pending stops after a bounded number of GETs and is unconfirmed, with no second POST', async () => {
+        vi.useFakeTimers({ toFake: ['setTimeout'] });
+        vi.mocked(annexControl.request).mockReset();
+        vi.mocked(annexControl.request).mockResolvedValueOnce(reply(202, receipt('pending')));
+        vi.mocked(annexControl.request).mockResolvedValue(reply(200, receipt('pending')));
+        const outcome = annexClient.sendChatCommand(fingerprint, command, 'policy-id');
+        const settled = expect(outcome).rejects.toThrow('not confirmed');
+        await vi.advanceTimersByTimeAsync(60_000);
+        await settled;
+        expect(methods()).toEqual(['POST', 'GET', 'GET', 'GET', 'GET', 'GET']);
+      });
+      it('a plain 400 invalid_command with no command id is a refusal, with no receipt read and no second POST', async () => {
+        vi.mocked(annexControl.request).mockReset();
+        vi.mocked(annexControl.request).mockResolvedValueOnce(reply(400, { version: 1, epoch: 'other-epoch', status: 'rejected', error: { code: 'invalid_command', message: 'invalid_command' } }));
+        expect(await annexClient.sendChatCommand(fingerprint, command, 'policy-id')).toEqual({
+          version: 1, epoch: 'reviewed-policy', commandId: 'policy-id', status: 'rejected', error: { code: 'invalid_command', message: 'invalid_command' } });
+        expect(methods()).toEqual(['POST']);
+      });
+      it('a 400 that is not the plain parse refusal still reads the receipt once and is not a refusal', async () => {
+        vi.mocked(annexControl.request).mockReset();
+        vi.mocked(annexControl.request).mockResolvedValueOnce(reply(400, { version: 1, epoch: 'reviewed-policy', status: 'rejected', error: { code: 'something_else', message: 'x' } }));
+        vi.mocked(annexControl.request).mockResolvedValueOnce(reply(404, {}));
+        await expect(annexClient.sendChatCommand(fingerprint, command, 'policy-id')).rejects.toThrow('not confirmed');
+        expect(methods()).toEqual(['POST', 'GET']);
+      });
+    });
     it('PHONE16 epoch mismatch never refreshes capabilities or repeats the write', async () => {
       vi.mocked(annexControl.request).mockResolvedValueOnce({ status: 409, headers: {}, body: Buffer.from(JSON.stringify({ version: 1, epoch: 'replacement', commandId: 'policy-id', status: 'rejected', error: { code: 'epoch_mismatch' } })) });
       vi.mocked(annexControl.request).mockResolvedValueOnce({ status: 404, headers: {}, body: Buffer.from('{}') });
