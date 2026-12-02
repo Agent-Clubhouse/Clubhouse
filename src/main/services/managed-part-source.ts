@@ -102,10 +102,11 @@ export function createManagedPartSource(overrides: Partial<ManagedPartSourceDeps
           || canonicalHash(payload.payload) !== heads[0].contentHash) return fail('unavailable');
         const meta = metaParts[target.partId] ?? {};
         if (!record(meta)) return fail('unavailable');
+        const origin = typeof meta.forkedFrom === 'string' ? index.assets[meta.forkedFrom] : undefined;
         part = { id: target.partId, name: entry.name as string, revision: entry.headRevision as number, builtin: entry.source.kind === 'builtin',
           description: entry.source.kind === 'builtin' ? builtinPart(target.partId)?.description ?? '' : (meta.description ?? '') as string,
           content: payload.payload.content,
-          ...(typeof meta.forkedFrom === 'string' && index.assets[meta.forkedFrom] && { forkedFrom: meta.forkedFrom }) };
+          ...(typeof meta.forkedFrom === 'string' && record(origin) && !origin.deletedAt && ['block', 'skill', 'mcp'].includes(String(origin.kind)) && { forkedFrom: meta.forkedFrom }) };
       }
       const consumers = target.partId ? (await deps.consumers(target.partId)).map(c => ({ name: c.agentName, project: c.projectName, running: c.running })) : [];
       const templates = target.partId ? [...builtinTemplates(), ...Object.values(state && record(state) ? (state.templates ?? {}) as Record<string, unknown> : {})].filter(t => record(t) && record(t.setup) && Array.isArray(t.setup.blocks) && t.setup.blocks.includes(target.partId)).map(t => (t as { name: string }).name) : [];

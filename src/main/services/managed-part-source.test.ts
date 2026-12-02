@@ -88,6 +88,15 @@ it('forks for this agent and returns it to shared through actual native selectio
   expect(await second.apply(change('back_to_shared', target(copy)), current)).toMatchObject({ applied: true, result: { complete: true, catalog: 'not_changed', metadata: 'not_changed', selection: 'observed' } });
   expect(peekCachedDurableConfig(root, id)?.managed?.blocks).toEqual([blockId]); expect((await catalog.read()).assets[copy]).toBeDefined();
 });
+it('matches local copy metadata when its retained origin is deleted', async () => {
+  const source = await prepare(), forked = await source.apply(change('fork'), current), copy = forked.result!.partId!;
+  await source.close();
+  const file = path.join(catalogDir, 'catalog.json'), index = JSON.parse(await fsp.readFile(file, 'utf8'));
+  index.assets[blockId].deletedAt = '2026-12-02T00:00:00.000Z'; await fsp.writeFile(file, JSON.stringify(index));
+  expect((await local.getPart(copy)).forkedFrom).toBeUndefined();
+  const fresh = await prepare(target(copy)); expect(fresh.part?.forkedFrom).toBeUndefined();
+  expect(() => fresh.validate(change('back_to_shared', target(copy)))).toThrow('managed_parts_invalid');
+});
 it('preserves a created library part and reports incomplete metadata without selecting or creating again', async () => {
   const create = vi.fn((...args: Parameters<typeof local.createPart>) => local.createPart(args[0], args[1], { ...args[2], metadata: { prepare: async () => { throw new Error('fixture metadata write failed'); }, check: args[2]!.metadata!.check } }));
   const selection = { projectId: 'project', agentId: id }, source = await prepare(selection, { service: () => ({ ...local, createPart: create }) });
