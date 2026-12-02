@@ -26,7 +26,8 @@ it('reclaims crash-orphaned staging and retained entries past their expiry, from
   for (const family of ['staging', 'retained']) await fsp.mkdir(path.join(root, family), { recursive: true, mode: 0o700 });
   const expired = [await orphan('staging', SEEN_TTL_MS + 60_000, true), await orphan('staging', SEEN_TTL_MS + 60_000, false),
     await orphan('retained', LIMIT.retainedMs + 60_000, true), await orphan('retained', LIMIT.retainedMs + 60_000, false)];
-  const recent = [await orphan('staging', 1_000, true), await orphan('retained', 1_000, false)];
+  // Empty, not with files: a young interrupted entry with files and no manifest makes the store's sweep refuse, by design.
+  const recent = [await orphan('staging', 1_000, false), await orphan('retained', 1_000, false)];
   const host = createTerminalDropHost(root, 'posix', SEEN_TTL_MS);
   try {
     await host.startExisting();
