@@ -94,7 +94,7 @@ export const REMOTE_PARITY_INVENTORY: Readonly<Record<string, ParityEntry>> = {
   "project:repo-keys": legacy,
   "project:git-init": legacy,
   "project:update": {"kind":"remote","equivalent":{"route":{"method":"POST","path":"/api/v1/mobile/projects/project/settings"}},"reason":"Registered host route for this control; normal host validation applies."},
-  "project:pick-icon": {"kind":"host-only","reason":"Native host file selection followed by icon application; remote project settings accepts uploaded icon bytes instead of choosing a host file."},
+  "project:pick-icon": {"kind":"host-only","reason":"The native host file chooser is host-only; icon-write parity remains open. Remote apply accepts PNG/JPEG/WebP up to 700 KiB; local selection accepts PNG/JPEG/GIF/WebP/SVG/ICO."},
   "project:reorder": legacy,
   "project:read-icon": legacy,
   "project:pick-image": {"kind":"host-only","reason":"Opens this desktop\u2019s native file chooser and reads the chosen image for its local crop UI."},
