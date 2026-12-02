@@ -44,9 +44,18 @@ beforeEach(() => {
 const show = () => render(<RemoteAgentSettingsView agent={agent} />);
 // The baseline form mounts before its child host reads clear sharedBusy.
 async function clickReadyButton(name: string) {
-  const button = screen.getByRole('button', { name });
+  const button = await screen.findByRole('button', { name });
   await waitFor(() => expect(button).toBeEnabled());
   fireEvent.click(button);
+}
+
+async function readyControl(label: string) {
+  const control = await screen.findByLabelText(label);
+  await waitFor(() => expect(control).toBeEnabled());
+  return control;
+}
+async function changeReadyControl(label: string, value: string) {
+  fireEvent.change(await readyControl(label), { target: { value } });
 }
 
 describe('remote agent settings edits', () => {
@@ -56,7 +65,7 @@ describe('remote agent settings edits', () => {
     window.clubhouse.annexClient.agentProviderMcpReview = vi.fn();
     const localRead = vi.spyOn(window.clubhouse.agentSettings, 'readMcpRawJson'), localWrite = vi.spyOn(window.clubhouse.agentSettings, 'writeMcpRawJson');
     show(); expect(await screen.findByLabelText('MCP JSON')).toHaveValue(content);
-    fireEvent.change(screen.getByLabelText('MCP JSON'), { target: { value: '{"mcpServers":{"fixture":{"command":"inert"}}}' } });
+    await changeReadyControl('MCP JSON', '{"mcpServers":{"fixture":{"command":"inert"}}}');
     expect(window.clubhouse.annexClient.agentProviderMcpRead).toHaveBeenCalledExactlyOnceWith('sat', target); expect(window.clubhouse.annexClient.agentProviderMcpReview).not.toHaveBeenCalled();
     expect(localRead).not.toHaveBeenCalled(); expect(localWrite).not.toHaveBeenCalled(); expect(screen.getByLabelText('CLI ID')).toBeDisabled();
     expect(useAgentSettingsPages.getState().dirtyPages).toContain('mcp'); await clickReadyButton('Close');
@@ -67,9 +76,9 @@ describe('remote agent settings edits', () => {
     window.clubhouse.annexClient.agentProviderSkillsInventory = vi.fn(async () => ({ version: 1, target, provider: 'codex-cli', relative: '.agents/skills', scope: 'agent-worktree', rows: [{ name: 'review', managed: false }], total: 1, omitted: 0 }));
     window.clubhouse.annexClient.agentProviderSkillsRead = vi.fn(async () => ({ version: 1, target: named, revision: 'a'.repeat(64), readProof: 'b'.repeat(64), provider: 'codex-cli', relative: '.agents/skills/review/SKILL.md', scope: 'agent-worktree', editable: true, content: 'Saved host skill' }));
     window.clubhouse.annexClient.agentProviderSkillsReview = vi.fn();
-    show(); fireEvent.click(await screen.findByRole('button', { name: 'review' }));
+    show(); await clickReadyButton('review');
     expect(await screen.findByLabelText('Skill file')).toHaveValue('Saved host skill');
-    fireEvent.change(screen.getByLabelText('Skill file'), { target: { value: 'Unsaved host skill' } });
+    await changeReadyControl('Skill file', 'Unsaved host skill');
     expect(window.clubhouse.annexClient.agentProviderSkillsInventory).toHaveBeenCalledExactlyOnceWith('sat', target);
     expect(window.clubhouse.annexClient.agentProviderSkillsRead).toHaveBeenCalledExactlyOnceWith('sat', named);
     expect(window.clubhouse.annexClient.agentProviderSkillsReview).not.toHaveBeenCalled();
@@ -88,7 +97,7 @@ describe('remote agent settings edits', () => {
     const localRead = vi.spyOn(window.clubhouse.agentSettings, 'readInstructions'), localWrite = vi.spyOn(window.clubhouse.agentSettings, 'saveInstructions');
     show(); await screen.findByLabelText('Instructions');
     expect(window.clubhouse.annexClient.agentInstructionsRead).toHaveBeenCalledWith('sat', target);
-    fireEvent.change(screen.getByLabelText('Instructions'), { target: { value: 'Human file edit' } });
+    await changeReadyControl('Instructions', 'Human file edit');
     expect(useAgentSettingsPages.getState().dirtyPages).toEqual(['instructions']); expect(screen.getByLabelText('CLI ID')).toBeDisabled();
     await clickReadyButton('Close');
     await screen.findByText('Leave with unsaved changes?'); await clickReadyButton('Cancel');
@@ -110,7 +119,7 @@ describe('remote agent settings edits', () => {
     expect(screen.getByLabelText('Context on next wake')).toHaveValue('');
     expect(read).toHaveBeenCalledWith('sat', 'agent-settings', 'a1');
     read.mockResolvedValue(settings('New name'));
-    fireEvent.change(screen.getByLabelText('Name'), { target: { value: 'New name' } });
+    await changeReadyControl('Name', 'New name');
     await clickReadyButton('Save settings');
     expect(await screen.findByText('Saved on Studio. Values below were read back from that computer.')).toBeInTheDocument();
     expect(command).toHaveBeenCalledWith('sat', { type: 'agent.update', agentId: 'a1', name: 'New name' });
@@ -124,7 +133,7 @@ describe('remote agent settings edits', () => {
   it.each(['rejected', 'failed'])('shows a host %s result and retains the edited values', async (status) => {
     command.mockResolvedValue({ status, error: { message: 'Host refused this edit' } });
     show();
-    fireEvent.change(await screen.findByLabelText('Name'), { target: { value: 'Keep my draft' } });
+    await changeReadyControl('Name', 'Keep my draft');
     await clickReadyButton('Save settings');
     expect(await screen.findByRole('alert')).toHaveTextContent('Host refused this edit');
     expect(screen.getByLabelText('Name')).toHaveValue('Keep my draft');
@@ -135,7 +144,7 @@ describe('remote agent settings edits', () => {
 
   it('keeps drafts when host completion cannot be verified by readback', async () => {
     show();
-    fireEvent.change(await screen.findByLabelText('Name'), { target: { value: 'New name' } });
+    await changeReadyControl('Name', 'New name');
     read.mockRejectedValue(new Error('Host disconnected'));
     await clickReadyButton('Save settings');
     expect(await screen.findByRole('alert')).toHaveTextContent('Host disconnected');
@@ -155,28 +164,37 @@ describe('remote agent settings edits', () => {
 
   it('uses the same unsaved Close guard as local settings and Cancel retains the draft', async () => {
     show();
-    fireEvent.change(await screen.findByLabelText('Name'), { target: { value: 'Unsaved remote name' } });
+    await changeReadyControl('Name', 'Unsaved remote name');
     expect(useAgentSettingsPages.getState().dirtyPages).toEqual(['settings']);
     await clickReadyButton('Close');
     expect(await screen.findByText('Leave with unsaved changes?')).toBeInTheDocument();
     expect(close).not.toHaveBeenCalled();
-    fireEvent.click(screen.getByTestId('confirm-destructive-cancel'));
+    await clickReadyButton('Cancel');
     expect(screen.getByLabelText('Name')).toHaveValue('Unsaved remote name');
     expect(useAgentSettingsPages.getState().dirtyPages).toEqual(['settings']);
     expect(useAgentSettingsPages.getState().pendingLeave).toBeNull();
   });
 
   it('guards navigation with a CLI-selection draft, and only confirmed discard runs its destination', async () => {
+    let finishMcpRead!: () => void;
+    window.clubhouse.annexClient.agentProviderMcpRead = vi.fn(() => new Promise<never>((_resolve, reject) => {
+      finishMcpRead = () => reject(new Error('agent_provider_mcp_not_supported_or_outcome_unknown'));
+    }));
     show();
-    fireEvent.change(await screen.findByLabelText('CLI ID'), { target: { value: 'codex-cli' } });
+    const cli = await screen.findByLabelText('CLI ID');
+    expect(cli).toBeDisabled();
+    const edit = changeReadyControl('CLI ID', 'codex-cli');
+    expect(cli).toHaveValue('claude-code');
+    await act(async () => finishMcpRead());
+    await edit;
     const destination = vi.fn();
     act(() => requestLeaveAgentSettings(destination));
     expect(await screen.findByText('Leave with unsaved changes?')).toBeInTheDocument();
     expect(destination).not.toHaveBeenCalled();
-    fireEvent.click(screen.getByTestId('confirm-destructive-cancel'));
+    await clickReadyButton('Cancel');
     expect(screen.getByLabelText('CLI ID')).toHaveValue('codex-cli');
     act(() => requestLeaveAgentSettings(destination));
-    fireEvent.click(screen.getByTestId('confirm-destructive-confirm'));
+    await clickReadyButton('Leave');
     expect(close).toHaveBeenCalledOnce();
     expect(destination).toHaveBeenCalledOnce();
     expect(useAgentSettingsPages.getState().dirtyPages).toEqual([]);
@@ -184,7 +202,7 @@ describe('remote agent settings edits', () => {
 
   it('clears the shared dirty registration when its editor unmounts', async () => {
     const view = show();
-    fireEvent.change(await screen.findByLabelText('Name'), { target: { value: 'Draft' } });
+    await changeReadyControl('Name', 'Draft');
     expect(useAgentSettingsPages.getState().dirtyPages).toEqual(['settings']);
     view.unmount();
     expect(useAgentSettingsPages.getState().dirtyPages).toEqual([]);
@@ -194,8 +212,8 @@ describe('remote agent settings edits', () => {
   it('uses host editability while running and leaves unavailable setup fields absent', async () => {
     read.mockResolvedValue({ ...settings(), sleeping: false });
     show();
-    expect(await screen.findByLabelText('Name')).toBeDisabled();
-    await waitFor(() => expect(screen.getByLabelText('Auto-sleep')).toBeEnabled());
+    await readyControl('Auto-sleep');
+    expect(screen.getByLabelText('Name')).toBeDisabled();
     expect(screen.getByLabelText('CLI ID')).toBeDisabled();
     expect(screen.getByText(/MCP definitions and rules have no remote edit command yet/)).toHaveTextContent('no remote edit command');
     expect(screen.getByRole('link', { name: 'Track the remaining settings in #3993' })).toHaveAttribute('href', 'https://github.com/Agent-Clubhouse/Clubhouse/issues/3993');
@@ -203,7 +221,7 @@ describe('remote agent settings edits', () => {
 
   it('saves a helper policy patch and reads back the host values without changing other overrides', async () => {
     show();
-    fireEvent.click(await screen.findByLabelText('Let this agent manage helpers'));
+    fireEvent.click(await readyControl('Let this agent manage helpers'));
     read.mockResolvedValue({ ...settings(), orchestration: { ...settings().orchestration, orchestrate: true } });
     await clickReadyButton('Save settings');
     await screen.findByText(/Saved on Studio/);
@@ -214,7 +232,7 @@ describe('remote agent settings edits', () => {
   it('shows a helper policy refusal and keeps the helper draft', async () => {
     command.mockResolvedValue({ status: 'rejected', error: { message: 'Helper limit exceeds host cap' } });
     show();
-    fireEvent.change(await screen.findByLabelText('Helpers at once'), { target: { value: '9' } });
+    await changeReadyControl('Helpers at once', '9');
     await clickReadyButton('Save settings');
     expect(await screen.findByRole('alert')).toHaveTextContent('Helper limit exceeds host cap');
     expect(screen.getByLabelText('Helpers at once')).toHaveValue(9);
@@ -235,11 +253,11 @@ describe('remote agent settings edits', () => {
 
   it('applies a provider selection only using the host preview token and confirms readback', async () => {
     show();
-    fireEvent.change(await screen.findByLabelText('CLI ID'), { target: { value: 'codex-cli' } });
+    await changeReadyControl('CLI ID', 'codex-cli');
     command.mockResolvedValueOnce({ status: 'completed', result: { agentId: 'a1', provider: 'codex-cli', expectedState: 'host-token', canSave: true, blocked: null, settingsReset: ['model'], nextStart: 'new_session' } });
     await clickReadyButton('Preview CLI change');
     expect(await screen.findByText('The host allows this selection.')).toBeInTheDocument();
-    expect(screen.getByRole('button', { name: 'Apply CLI change' })).toBeEnabled();
+    await waitFor(() => expect(screen.getByRole('button', { name: 'Apply CLI change' })).toBeEnabled());
     expect(command).toHaveBeenLastCalledWith('sat', { type: 'agent.providerPreview', contractVersion: 2, agentId: 'a1', provider: 'codex-cli' });
     read.mockResolvedValue(settings('Host name', 'codex-cli'));
     await clickReadyButton('Apply CLI change');
@@ -249,7 +267,7 @@ describe('remote agent settings edits', () => {
 
   it('shows a refused provider change and keeps the selected provider without claiming it saved', async () => {
     show();
-    fireEvent.change(await screen.findByLabelText('CLI ID'), { target: { value: 'codex-cli' } });
+    await changeReadyControl('CLI ID', 'codex-cli');
     command.mockResolvedValueOnce({ status: 'completed', result: { agentId: 'a1', provider: 'codex-cli', expectedState: 'token', canSave: true, settingsReset: [], nextStart: 'new_session' } });
     await clickReadyButton('Preview CLI change');
     await screen.findByText('The host allows this selection.');
@@ -279,7 +297,7 @@ describe('remote agent settings edits', () => {
 
   it('retains drafts when competing host edits differ from the requested readback', async () => {
     show();
-    fireEvent.change(await screen.findByLabelText('Name'), { target: { value: 'My draft' } });
+    await changeReadyControl('Name', 'My draft');
     await clickReadyButton('Save settings');
     expect(await screen.findByRole('alert')).toHaveTextContent('readback differs');
     expect(screen.getByLabelText('Name')).toHaveValue('My draft');
@@ -294,12 +312,12 @@ function policySettings(sandbox: string | null = 'read-only', approvalPolicy: st
 }
 describe('PHONE16 execution-policy fields', () => {
   it('hides policy controls for old hosts, even when legacy values are otherwise editable', async () => {
-    read.mockResolvedValue(settings()); show(); await screen.findByLabelText('Name');
+    read.mockResolvedValue(settings()); show(); await readyControl('Name');
     expect(screen.queryByLabelText('Sandbox')).not.toBeInTheDocument(); expect(screen.queryByLabelText('Approval policy')).not.toBeInTheDocument();
   });
   it('saves only the changed sandbox on its original reviewed epoch, independently of Access and approval', async () => {
     read.mockResolvedValueOnce(policySettings()).mockResolvedValue(policySettings('workspace-write')); show();
-    fireEvent.change(await screen.findByLabelText('Sandbox'), { target: { value: 'workspace-write' } });
+    await changeReadyControl('Sandbox', 'workspace-write');
     await clickReadyButton('Save settings');
     await screen.findByText('Saved on Studio. Values below were read back from that computer.');
     expect(command).toHaveBeenCalledExactlyOnceWith('sat', { type: 'agent.update', agentId: 'a1', sandbox: 'workspace-write', epoch: 'original-policy-epoch', expectedState: 'a'.repeat(48) });
@@ -307,15 +325,16 @@ describe('PHONE16 execution-policy fields', () => {
   });
   it('clears exactly the approval override and preserves the sandbox draft/readback', async () => {
     read.mockResolvedValueOnce(policySettings()).mockResolvedValue(policySettings('read-only', null)); show();
-    fireEvent.change(await screen.findByLabelText('Approval policy'), { target: { value: '' } }); await clickReadyButton('Save settings');
+    await changeReadyControl('Approval policy', ''); await clickReadyButton('Save settings');
     await screen.findByText('Saved on Studio. Values below were read back from that computer.');
     expect(command).toHaveBeenCalledExactlyOnceWith('sat', { type: 'agent.update', agentId: 'a1', approvalPolicy: null, epoch: 'original-policy-epoch', expectedState: 'a'.repeat(48) });
     expect(screen.getByLabelText('Sandbox')).toHaveValue('read-only');
   });
   it.each(['sleeping', 'always'])('obeys host %s editability while currently running', async editable => {
     read.mockResolvedValue({ ...policySettings('read-only', 'never', editable), sleeping: false }); show();
-    const sandbox = await screen.findByLabelText('Sandbox');
-    if (editable === 'always') await waitFor(() => expect(sandbox).toBeEnabled()); else expect(sandbox).toBeDisabled();
+    await readyControl('Auto-sleep');
+    const sandbox = screen.getByLabelText('Sandbox');
+    if (editable === 'always') expect(sandbox).toBeEnabled(); else expect(sandbox).toBeDisabled();
   });
   it('refuses malformed policy fields without substituting defaults or submitting a command', async () => {
     read.mockResolvedValue(policySettings('unknown-sandbox')); show(); await screen.findByRole('alert');
@@ -324,18 +343,18 @@ describe('PHONE16 execution-policy fields', () => {
   it('retires a policy draft and late write acknowledgement on same-host reconnection', async () => {
     let finish!: () => void; command.mockImplementationOnce(() => new Promise<void>(resolve => { finish = resolve; }));
     read.mockResolvedValue(policySettings()); show();
-    fireEvent.change(await screen.findByLabelText('Sandbox'), { target: { value: 'workspace-write' } });
+    await changeReadyControl('Sandbox', 'workspace-write');
     await clickReadyButton('Save settings');
     await waitFor(() => expect(command).toHaveBeenCalledOnce());
     await act(async () => { useAnnexClientStore.setState({ satellites: [{ id: 'sat', fingerprint: 'sat', alias: 'Studio', state: 'connected', connectionGeneration: 2 }] as never }); });
     await waitFor(() => expect(screen.getByLabelText('Sandbox')).toHaveValue('read-only'));
-    expect(screen.getByRole('button', { name: 'Save settings' })).toBeEnabled();
+    await waitFor(() => expect(screen.getByRole('button', { name: 'Save settings' })).toBeEnabled());
     const reads = read.mock.calls.length; await act(async () => finish());
     expect(read).toHaveBeenCalledTimes(reads); expect(screen.queryByText(/Saved on Studio/)).toBeNull();
   });
   it('keeps policy axes out of a legacy-only edit even when the host offers them', async () => {
     const view = policySettings(); read.mockResolvedValueOnce(view).mockResolvedValue({ ...view, settings: { ...view.settings, name: { value: 'Edited', editable: 'sleeping' } } }); show();
-    fireEvent.change(await screen.findByLabelText('Name'), { target: { value: 'Edited' } }); await clickReadyButton('Save settings');
+    await changeReadyControl('Name', 'Edited'); await clickReadyButton('Save settings');
     await screen.findByText('Saved on Studio. Values below were read back from that computer.');
     expect(command).toHaveBeenCalledExactlyOnceWith('sat', { type: 'agent.update', agentId: 'a1', name: 'Edited' });
   });
@@ -346,16 +365,15 @@ describe('PHONE16 execution-policy fields', () => {
     if (mode === 'unsupported-provider') value.executionPolicy.provider = 'claude-code';
     read.mockResolvedValue(value); show();
     if (mode === 'missing-handle') { await screen.findByRole('alert'); expect(screen.queryByLabelText('Sandbox')).toBeNull(); }
-    else { expect(await screen.findByLabelText('Sandbox')).toBeDisabled(); expect(screen.getByLabelText('Approval policy')).toBeDisabled(); }
+    else { await readyControl('Auto-sleep'); expect(screen.getByLabelText('Sandbox')).toBeDisabled(); expect(screen.getByLabelText('Approval policy')).toBeDisabled(); }
     expect(command).not.toHaveBeenCalled();
   });
   it('composes the landed real icon field with policy controls and locks it while a policy draft is dirty', async () => {
     read.mockResolvedValue(policySettings()); show();
-    const sandbox = await screen.findByLabelText('Sandbox');
     await waitFor(() => expect(screen.getByRole('button', { name: 'Choose image…' })).toBeEnabled());
-    fireEvent.change(sandbox, { target: { value: 'workspace-write' } });
+    await changeReadyControl('Sandbox', 'workspace-write');
     expect(screen.getByRole('button', { name: 'Choose image…' })).toBeDisabled();
-    expect(screen.getByRole('button', { name: 'Save settings' })).toBeEnabled();
+    await waitFor(() => expect(screen.getByRole('button', { name: 'Save settings' })).toBeEnabled());
     expect(command).not.toHaveBeenCalled();
   });
   it('refuses the same agent ID read from another registered project before offering policy edits', async () => {
