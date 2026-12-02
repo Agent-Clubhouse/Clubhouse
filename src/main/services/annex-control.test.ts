@@ -2747,3 +2747,50 @@ describe('guarded group call response non-retention', () => {
     expect(dispatch).toHaveBeenCalledTimes(2);
   });
 });
+
+describe('#4111 pending cross-class request ID outcome boundary', () => {
+  const recovery = { method: 'POST', path: '/api/v1/annex/pairing/recovery', body: '{"version":1,"action":"allow-pairing"}' };
+  const write = { method: 'POST', path: '/api/v1/network/group-projects/write', body: '{"v":1,"writes":[]}' };
+  const ordinary = { method: 'POST', path: '/ordinary-operation', body: '{}' };
+  const requests = { recovery, write, ordinary };
+  beforeEach(() => installServer({
+    isPairingRecoveryRequest: request => request.method === recovery.method && request.path === recovery.path,
+    isGuardedGroupWriteRequest: request => request.method === write.method && request.path === write.path,
+  }));
+
+  // Observed baseline, not the desired cross-class contract. The first two rows
+  // document the live defect; the remaining rows pin existing class controls.
+  it.each([
+    ['recovery', 'write', 'request_conflict'],
+    ['write', 'recovery', 'replay_unavailable'],
+    ['recovery', 'recovery', 'replay_unavailable'],
+    ['write', 'write', 'replay_unavailable'],
+    ['ordinary', 'recovery', 'duplicate_id'],
+    ['ordinary', 'write', 'duplicate_id'],
+    ['recovery', 'ordinary', 'duplicate_id'],
+    ['write', 'ordinary', 'duplicate_id'],
+    ['ordinary', 'ordinary', 'duplicate_id'],
+  ] as const)('observes pending %s then %s without a second dispatch: %s', async (first, second, expected) => {
+    const { targetWs } = await connected(); let release!: () => void, effects = 0;
+    handler = async () => {
+      await new Promise<void>(resolve => { release = resolve; }); effects++;
+      return first === 'ordinary' ? ok({ receipt: 'ordinary' })
+        : { ...ok({ value: 'INERT_PRIVATE_ORIGINAL_ONLY' }), assertRecoveryCurrent: () => {} };
+    };
+    const id = 'cross-class-pending';
+    targetWs.deliver({ v: 1, type: 'request', id, ...requests[first] }); await flush();
+    expect(dispatch).toHaveBeenCalledTimes(1); expect(effects).toBe(0);
+    targetWs.deliver({ v: 1, type: 'request', id, ...requests[second] }); await flush();
+    const replies = targetWs.sent.filter(message => message.id === id);
+    if (expected === 'request_conflict') {
+      expect(replies).toEqual([expect.objectContaining({ type: 'response', status: 409 })]);
+      expect(JSON.parse(replies[0].body as string).error).toBe(expected);
+    } else expect(replies).toEqual([{ v: 1, type: 'error', id, code: expected }]);
+    expect(JSON.stringify(replies)).not.toContain('INERT_PRIVATE_ORIGINAL_ONLY');
+    expect(dispatch).toHaveBeenCalledTimes(1); expect(effects).toBe(0);
+    release(); await flush();
+    expect(effects).toBe(1); expect(dispatch).toHaveBeenCalledTimes(1);
+    expect(targetWs.sent.filter(message => message.id === id && message.type === 'response' && message.status === 200)).toHaveLength(1);
+    expect(JSON.stringify(vi.mocked(appLog).mock.calls)).not.toContain('INERT_PRIVATE_ORIGINAL_ONLY');
+  });
+});
