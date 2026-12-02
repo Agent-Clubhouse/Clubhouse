@@ -684,6 +684,20 @@ describe('original group write authority', () => {
     } finally { clock.mockRestore(); }
   });
 
+  it('write clock: a host rollback cannot label an already-applied identity as a definite pre-claim refusal', async () => {
+    const id = await sharedProject(), start = Date.now();
+    const original = { ...item(id, { op: 'post', sender: 'user', topic: 'work', body: 'effect before rollback' }), queuedAt: new Date(start).toISOString() };
+    const clock = vi.spyOn(Date, 'now').mockReturnValue(start);
+    try {
+      const first = await send(original, admission().authority); expect(first.results[0].status).toBe('applied');
+      clock.mockReturnValue(start - 30_001);
+      await expect(send(original, admission().authority)).rejects.toMatchObject({ code: 'outcome_unknown', message: expect.stringContaining('already has a receipt') });
+      clock.mockReturnValue(start);
+      expect(await send(original, admission().authority)).toEqual(first);
+      expect((await as(A, h => h.groupProjectHost.readTopic(id, 'work'))).filter(post => post.body === 'effect before rollback')).toHaveLength(1);
+    } finally { clock.mockRestore(); }
+  });
+
   it('evicts settled receipts atomically with sender watermarks, permits safe out-of-order/equal-time new work and retains uncertain claims', async () => {
     const id = await sharedProject(), old = Date.now() - 60_000;
     const first = { ...item(id, { op: 'post', sender: 'user', topic: 'work', body: 'old real effect' }), queuedAt: new Date(old).toISOString() };

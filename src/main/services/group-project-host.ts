@@ -2196,7 +2196,14 @@ class GroupProjectHostService {
       const refused = (reason: string): WriteResult => ({ id: item.id, status: 'refused', reason });
       authority.assertRequest();
       const now = Date.now(), age = now - Date.parse(item.queuedAt);
-      if (Number.isFinite(age) && age < -WRITE_FUTURE_SKEW_MS) return refused('The sender clock is more than 30 seconds ahead of this host. No write was admitted.');
+      if (Number.isFinite(age) && age < -WRITE_FUTURE_SKEW_MS) {
+        // A clock rollback can make a previously admitted identity look future-dated.
+        // Only an absent receipt proves that this refusal precedes its first claim.
+        const known = (await this.loadApplied()).some(record => record.machine === machine && record.id === item.id);
+        authority.assertRequest();
+        if (known) throw outcomeUnknown('The sender clock is ahead, but this write already has a receipt. Its outcome was not resubmitted.');
+        return refused('The sender clock is more than 30 seconds ahead of this host. No write was admitted.');
+      }
       if (!Number.isFinite(age) || age >= APPLIED_TTL_MS) throw outcomeUnknown('The original write is expired or unavailable; it was not resubmitted.');
       const hash = (value: unknown) => createHash('sha256').update(canonical(value)).digest('hex');
       const payloadHash = hash(item);
