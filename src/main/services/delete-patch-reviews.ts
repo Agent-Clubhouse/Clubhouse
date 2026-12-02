@@ -12,6 +12,9 @@ export interface HumanPatchReviewCaller {
   /** Main-captured original pairing/host lifetime, independent of a healthy preview HTTP response closing. */
   current(): void;
 }
+/** Main-private execution admission; never serialized or supplied by a controller. */
+export interface AdmittedPatchReviewCaller extends HumanPatchReviewCaller { checkReviewAdmission(): void; admitFirstEffect(): void }
+export const DELETE_PATCH_TRANSACTION_MS = DELETE_PATCH_PREPARATION_LIMITS.transactionMs;
 interface RetainedBatch {
   artifacts: DeletePatchRetainedOutput[];
   assertBeforeFirstEffect(): Promise<void>;
@@ -28,7 +31,7 @@ interface Ports {
   epoch(): string;
   prepare(selection: DeletePatchSelection, original: HumanPatchReviewCaller, commandId: string): Promise<{ review: DeleteAgentsReview; batch: PreparedBatch }>;
   /** Main-owned execution adapter, reached once only after exact review and all-target retention. */
-  complete(selection: DeletePatchSelection, retained: RetainedBatch, original: HumanPatchReviewCaller): Promise<Omit<DeletePatchOutcome, 'artifacts'>>;
+  complete(selection: DeletePatchSelection, retained: RetainedBatch, original: AdmittedPatchReviewCaller): Promise<Omit<DeletePatchOutcome, 'artifacts'>>;
   monotonicNow?(): number;
   wallNow?(): number;
 }
@@ -109,10 +112,22 @@ export class DeletePatchReviews {
     if (entry.used) fail('delete_patch_intent_status_only');
     if (this.now() >= entry.deadline || input?.reviewId !== entry.preview.reviewId || input.reviewedDigest !== entry.digest || !sameSelection(input, entry.preview.selection)) fail('delete_patch_review_mismatch');
     entry.used = true; entry.pending = true; // A lost result can only be observed by this command ID.
-    const original = { owner: { ...entry.caller.owner }, current: () => { this.current(entry, caller); if (!entry.pending) fail('delete_patch_task_retired'); if (this.now() >= entry.deadline) fail('delete_patch_review_expired'); } };
+    let transactionDeadline: number | undefined;
+    const current = () => {
+      this.current(entry, caller); if (!entry.pending) fail('delete_patch_task_retired');
+      if (transactionDeadline !== undefined && this.now() >= transactionDeadline) fail('delete_patch_transaction_expired');
+    };
+    const checkReviewAdmission = () => { current(); if (transactionDeadline === undefined && this.now() >= entry.deadline) fail('delete_patch_review_expired'); };
+    const original: AdmittedPatchReviewCaller = { owner: { ...entry.caller.owner }, current, checkReviewAdmission,
+      admitFirstEffect: () => {
+        checkReviewAdmission(); if (transactionDeadline !== undefined) return;
+        transactionDeadline = this.now() + DELETE_PATCH_TRANSACTION_MS;
+      },
+    };
     let artifacts: DeletePatchRetainedOutput[] = [], started = false;
     try {
       const retained = await entry.batch.retain(entry.digest); artifacts = structuredClone(retained.artifacts); original.current();
+      if (this.now() >= entry.deadline) fail('delete_patch_review_expired');
       const expected = entry.preview.outputs.flatMap(output => [
         { format: 'exact-restore', target: output.target, bytes: output.exact.bytes, sha256: output.exact.sha256 },
         { format: 'plain-patch', target: output.target, bytes: output.plain.bytes, sha256: output.plain.sha256 },
@@ -122,7 +137,7 @@ export class DeletePatchReviews {
         && item.artifact.bytes === wanted.bytes && item.artifact.sha256 === wanted.sha256))) fail('delete_patch_outputs_unavailable');
       entry.retained = structuredClone(artifacts);
       await retained.assertBeforeFirstEffect(); original.current(); retained.assertBeforeFirstEffectSync(); original.current();
-      started = true;
+      original.checkReviewAdmission(); started = true;
       const observed = await this.ports.complete({ ...entry.preview.selection }, retained, original);
       entry.outcome = structuredClone({ ...observed, artifacts });
       this.current(entry, caller); return structuredClone(entry.outcome);

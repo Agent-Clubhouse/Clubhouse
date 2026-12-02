@@ -353,7 +353,7 @@ export const retainedPatchNativePort: RetainedPatchNativePort = {
             pin.stopping = true;
             try {
               await killAgent(pin.id, pin.projectPath, undefined, 'user', { waitForExit: true, throwOnFailure: true, beforeStop: () => {
-                current(); admission.checkBeforeRuntime(); current(); stopped.requested = true; stopped.state = 'unknown'; noteDeleteReviewEffect();
+                current(); admission.checkBeforeRuntime(); admission.beforeFirstEffect?.(); current(); stopped.requested = true; stopped.state = 'unknown'; noteDeleteReviewEffect();
               } });
             } catch { failure = true; stopped.stopError = 'stop_failed'; } // telemetry-exempt: report the bounded actual stop observation, never a private runtime error.
             finally {

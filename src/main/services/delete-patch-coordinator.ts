@@ -41,6 +41,8 @@ interface Ports {
   store: Pick<DeletePatchArtifacts, 'status' | 'assertAvailable'>;
   /** Original live mutation admission (deadline/task/pairing/host). Never the now-removed source's existence check. */
   current(): void;
+  /** Main-owned final admission at the first removal when no stop was needed. */
+  beforeFirstEffect?(): void;
   /** Production factory captures original row/cache/primary witnesses only AFTER all-target retention, before native effects. */
   metadata: Metadata | ((originalMutationCurrent: () => void) => Metadata);
   /** Main-owned local lifecycle entry, invoked exactly once per original target. Fixtures must keep effects inert. */
@@ -102,6 +104,7 @@ export async function prepareDeletePatchCoordinator(plan: Plan, rawSummaries: re
         if (firstEffect) synchronous(beforeFirstSync);
         synchronous(() => originalSequence.assertBeforeEffect(original));
         synchronous(() => originalMetadata.beforeEffect(structuredClone(selected), ledger.observations()));
+        if (firstEffect && ports.beforeFirstEffect) synchronous(ports.beforeFirstEffect);
         selectedCurrent(); firstEffect = false;
       },
       observed(original: Readonly<OriginalPatchRemovalTarget>) { selectedCurrent(); if (!equal(original, selected.original)) fail(); },
