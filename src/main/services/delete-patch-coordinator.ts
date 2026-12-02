@@ -29,6 +29,7 @@ interface Plan {
 interface Metadata {
   /** Original pristine cache/primary admission before runtime stops, distinct from later owned transitions. */
   current?(): void;
+  holdTarget?(target: Readonly<PatchOutcomeTarget>): () => void;
   beforeEffect(target: Readonly<PatchOutcomeTarget>, observations: Reports): void;
   beforeMembership(target: Readonly<PatchOutcomeTarget>, scope: Readonly<PatchMembershipTarget>, observations: Reports): void;
   beforeBranch?(target: Readonly<PatchOutcomeTarget>, observations: Reports): void;
@@ -41,6 +42,10 @@ interface Ports {
   store: Pick<DeletePatchArtifacts, 'status' | 'assertAvailable'>;
   /** Original live mutation admission (deadline/task/pairing/host). Never the now-removed source's existence check. */
   current(): void;
+  /** Main-owned final admission at the first removal when no stop was needed. */
+  beforeFirstEffect?(): void;
+  /** Fixed transaction admission for each later target, never its in-flight settlement. */
+  beforeTargetEffect?(): void;
   /** Production factory captures original row/cache/primary witnesses only AFTER all-target retention, before native effects. */
   metadata: Metadata | ((originalMutationCurrent: () => void) => Metadata);
   /** Main-owned local lifecycle entry, invoked exactly once per original target. Fixtures must keep effects inert. */
@@ -71,7 +76,7 @@ export async function prepareDeletePatchCoordinator(plan: Plan, rawSummaries: re
   const order = structuredClone(plan.removalOrder), artifacts = structuredClone(rawRetained.artifacts);
   const beforeFirst = rawRetained.assertBeforeFirstEffect.bind(rawRetained), beforeFirstSync = rawRetained.assertBeforeFirstEffectSync.bind(rawRetained);
   const store = { status: ports.store.status.bind(ports.store), assertAvailable: ports.store.assertAvailable.bind(ports.store) };
-  const bindMetadata = (value: Metadata): Metadata => ({ current: value.current?.bind(value), beforeEffect: value.beforeEffect.bind(value), beforeMembership: value.beforeMembership.bind(value),
+  const bindMetadata = (value: Metadata): Metadata => ({ current: value.current?.bind(value), holdTarget: value.holdTarget?.bind(value), beforeEffect: value.beforeEffect.bind(value), beforeMembership: value.beforeMembership.bind(value),
     beforeBranch: value.beforeBranch?.bind(value), commit: value.commit.bind(value), settle: value.settle.bind(value), publications: value.publications?.bind(value), dispose: value.dispose?.bind(value) });
   const createMetadata = typeof ports.metadata === 'function' ? ports.metadata.bind(ports) : undefined;
   let metadata = createMetadata ? undefined : bindMetadata(ports.metadata as Metadata);
@@ -87,7 +92,8 @@ export async function prepareDeletePatchCoordinator(plan: Plan, rawSummaries: re
   catch (error) { sequence?.dispose(); metadata?.dispose?.(); throw error; }
   const originalMetadata = metadata!;
   const originalSequence = sequence;
-  let started = false, closed = false, active: PatchOutcomeTarget | undefined, firstEffect = true;
+  let started = false, closed = false, active: PatchOutcomeTarget | undefined, firstEffect = true, targetAdmitted = false;
+  let releaseTarget: (() => void) | undefined;
   const retainedCurrent = () => { current(); for (const output of artifacts) synchronous(() => store.assertAvailable(intent.owner, output.artifact, current)); current(); };
   const activeCurrent = () => { if (closed || !active) fail(); retainedCurrent(); };
   const lookup = (projectPath: string, row: DurableAgentConfig) => {
@@ -102,6 +108,12 @@ export async function prepareDeletePatchCoordinator(plan: Plan, rawSummaries: re
         if (firstEffect) synchronous(beforeFirstSync);
         synchronous(() => originalSequence.assertBeforeEffect(original));
         synchronous(() => originalMetadata.beforeEffect(structuredClone(selected), ledger.observations()));
+        if (!targetAdmitted) {
+          if (firstEffect && ports.beforeFirstEffect) synchronous(ports.beforeFirstEffect);
+          else if (!firstEffect && ports.beforeTargetEffect) synchronous(ports.beforeTargetEffect);
+          releaseTarget = originalMetadata.holdTarget?.(structuredClone(selected));
+          targetAdmitted = true;
+        }
         selectedCurrent(); firstEffect = false;
       },
       observed(original: Readonly<OriginalPatchRemovalTarget>) { selectedCurrent(); if (!equal(original, selected.original)) fail(); },
@@ -138,16 +150,20 @@ export async function prepareDeletePatchCoordinator(plan: Plan, rawSummaries: re
       if (started || closed) fail(); started = true;
       try {
         for (const ref of order) {
+          targetAdmitted = false;
+          if (!firstEffect && ports.beforeTargetEffect) synchronous(ports.beforeTargetEffect);
           active = targets.find(target => key(target.target) === key(ref))!; activeCurrent();
-          await withPatchRemoval(lookup, () => run(structuredClone(active!)), activeCurrent); activeCurrent();
-          const report = ledger.observations().find(value => equal(value.original, active!.original));
-          if (report?.removal?.state !== 'observed' || report.membership !== 'writes_acknowledged'
-            || active.original.branch && !report.branch) break;
-          await originalMetadata.settle(structuredClone(active), ledger.observations()); activeCurrent();
-          // A lifecycle return/cache acknowledgment cannot advance the next destructive target.
-          const read = await ledger.reconcile(); activeCurrent();
-          const observed = read.targets.find(target => key(target.target) === key(active!.target));
-          if (observed?.membership !== 'observed' || read.artifacts.some(output => output.availability !== 'available')) break;
+          try {
+            await withPatchRemoval(lookup, () => run(structuredClone(active!)), activeCurrent); activeCurrent();
+            const report = ledger.observations().find(value => equal(value.original, active!.original));
+            if (report?.removal?.state !== 'observed' || report.membership !== 'writes_acknowledged'
+              || active.original.branch && !report.branch) break;
+            await originalMetadata.settle(structuredClone(active), ledger.observations()); activeCurrent();
+            // A lifecycle return/cache acknowledgment cannot advance the next destructive target.
+            const read = await ledger.reconcile(); activeCurrent();
+            const observed = read.targets.find(target => key(target.target) === key(active!.target));
+            if (observed?.membership !== 'observed' || read.artifacts.some(output => output.availability !== 'available')) break;
+          } finally { releaseTarget?.(); releaseTarget = undefined; }
         }
       } catch {
         // Keep the original private observations; no retry, fallback to legacy execution or invented success.
