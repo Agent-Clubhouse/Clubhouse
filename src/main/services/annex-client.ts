@@ -104,6 +104,8 @@ import type { HandoffPolicyChange, HandoffPolicyIntent } from '../../shared/remo
 import type { RelationshipAction, RelationshipAdmission, RelationshipSelection } from '../../shared/remote-relationships';
 import { AGENT_HELPER_TEMPLATE_LIMITS, isAgentHelperTemplateView, isAgentHelperTemplateAdmission, isAgentHelperTemplateReceipt, sameAgentHelperTemplateTarget, type AgentHelperTemplateTarget, type AgentHelperTemplateChange, type AgentHelperTemplateAdmission } from '../../shared/remote-agent-helper-template';
 import { HOST_OPERATION_LIMITS } from '../../shared/remote-host-operation';
+import { HANDOFF_ARTIFACT_LIMITS, HANDOFF_ARTIFACT_ROUTES } from '../../shared/handoff-artifacts';
+import { HandoffArtifactError } from './handoff-artifact-errors';
 import { AGENT_ICON_ERROR_PREFIX, isAgentIconAdmission, isAgentIconReceipt, isAgentIconView, sameAgentIconTarget, type AgentIconChange, type AgentIconTarget } from '../../shared/remote-agent-icon';
 import { FOLDER_SETTING_ERROR_PREFIX, isFolderSettingAdmission, isFolderSettingReceipt, isFolderSettingsView, FOLDER_SETTING_LIMITS, sameFolderSettingTarget, type FolderSettingChange, type FolderSettingTarget } from '../../shared/remote-folder-setting';
 import { ANNEX_STREAM_SCOPE_FRAME, isAnnexStreamScope } from '../../shared/annex-stream-scope';
@@ -4984,4 +4986,40 @@ export function captureDeletePatchControllerClient(host: string, humanCurrent: (
       headers: { ...headers, ...(body !== undefined && { 'content-type': 'application/json' }) }, ...(body !== undefined && { body: JSON.stringify(body) }),
     }),
   }) };
+}
+
+/** Human artifact actions retain their original document, paired host and transport through each await. */
+export function captureHandoffArtifactTransport(host: string, humanCurrent: () => void, signal?: AbortSignal) {
+  humanCurrent();
+  const satellite = satelliteFor(host), transportCurrent = satellite && captureDetailsRead(satellite);
+  const fingerprint = satellite?.fingerprint, peer = fingerprint && annexPeers.getPeer(fingerprint);
+  const identity = annexIdentity.getIdentity()?.fingerprint;
+  if (!satellite || !transportCurrent || !fingerprint || !peer || !identity) throw new HandoffArtifactError('transport_retired');
+  const pairing = savedPairingIncarnation(peer) ?? peer;
+  const current = () => {
+    try { humanCurrent(); } catch { throw new HandoffArtifactError('transport_retired'); }
+    if (signal?.aborted) throw new HandoffArtifactError('cancelled');
+    const now = annexPeers.getPeer(fingerprint), settings = annexSettings.getSettings();
+    if (!transportCurrent() || !settings.enableClient || !annexSettings.networkEnabled(settings)
+      || annexIdentity.getIdentity()?.fingerprint !== identity || !now || now.role !== 'member' || now.kind !== 'desktop' || now.networkPending
+      || (savedPairingIncarnation(now) ?? now) !== pairing) throw new HandoffArtifactError('transport_retired');
+  };
+  current();
+  return { machine: fingerprint, current, async post(route: string, body: Record<string, unknown>) {
+    if (route !== HANDOFF_ARTIFACT_ROUTES.offers && route !== HANDOFF_ARTIFACT_ROUTES.transfer) throw new HandoffArtifactError('invalid');
+    current(); const encoded = JSON.stringify(body);
+    if (Buffer.byteLength(encoded) > HANDOFF_ARTIFACT_LIMITS.bodyBytes) throw new HandoffArtifactError('bounds_exceeded');
+    try {
+      const reply = await requestSatelliteRaw(fingerprint, { method: 'POST', path: route, body: encoded,
+        headers: { 'content-type': 'application/json' }, signal, timeoutMs: 120_000, maxResponseBytes: HANDOFF_ARTIFACT_LIMITS.bodyBytes });
+      current();
+      let parsed: unknown;
+      try { parsed = JSON.parse(reply.body.toString('utf8')); } catch { throw new HandoffArtifactError('refused'); }
+      current(); return { status: reply.status, body: parsed };
+    } catch (error) {
+      const failure = error instanceof HandoffArtifactError ? error : new HandoffArtifactError('interrupted');
+      failure.indeterminate = error instanceof annexControl.ControlRequestError ? error.indeterminate : true;
+      throw failure; // bounded code only; native TLS errors and peer reply content never become UI/log text
+    }
+  } };
 }

@@ -1,0 +1,128 @@
+import { useEffect, useRef, useState } from 'react';
+import type { AnnexDevice } from '../../../shared/types';
+import { ARTIFACT_ARCHIVE_DISCLOSURE, ARTIFACT_PATH_ONLY_DISCLOSURE, type ArtifactFileSelection, type ArtifactHumanResult, type ArtifactOfferView, type HandoffArtifactManifest } from '../../../shared/handoff-artifacts';
+import { SettingsSection, settingsError, settingsInput } from './SettingsLayout';
+import { Button } from '../../components/Button';
+
+function failure(result: Extract<ArtifactHumanResult<unknown>, { ok: false }>, direction: 'send' | 'receive' = 'send'): string {
+  const { code, findingClasses, indeterminate, cleanupFailed } = result.error;
+  const unknown = 'The outcome is unknown. Check status; do not send or save again.';
+  const message = code === 'secret_blocked' ? `Finding: ${findingClasses.join(', ') || 'secret policy'}. ${direction === 'receive' ? 'This file cannot be saved from this artifact offer.' : 'This file cannot be sent as an artifact.'}`
+    : indeterminate || code === 'outcome_unknown' ? unknown
+    : code === 'bounds_exceeded' ? 'Choose one regular file no larger than 256 MiB.'
+      : code === 'cancelled' ? 'The action was cancelled.'
+        : code === 'transport_retired' ? 'The original connection changed. Reopen this page before another action.'
+          : 'The file action could not finish. Refresh to check its status before another action.';
+  return message + (code === 'secret_blocked' && indeterminate ? ` ${unknown}` : '')
+    + (cleanupFailed ? ' Private temporary-file cleanup could not be confirmed.' : '');
+}
+function Inspection({ manifest, incoming = false }: { manifest: HandoffArtifactManifest; incoming?: boolean }) {
+  return <div className="text-xs text-ctp-subtext0 space-y-1">
+    <p>{manifest.file.size.toLocaleString()} bytes · {incoming ? 'Reported type' : 'Detected type'}: {manifest.inspection.detected}</p>
+    {incoming && <p>The source reports this metadata. Bytes, size, hash and secret checks are verified here before saving.</p>}
+    <p>{manifest.inspection.coverage === 'path-only' ? ARTIFACT_PATH_ONLY_DISCLOSURE : 'Inspectable text was checked against the default secret rules; this is not a guarantee that the file contains no secrets.'}</p>
+    {manifest.inspection.archive && <p>{ARTIFACT_ARCHIVE_DISCLOSURE}</p>}
+    <p className="break-all font-mono">SHA256 {manifest.file.sha256}</p>
+  </div>;
+}
+
+/** Local human file picker/inbox. No agent delegation, extraction, install or automatic retry. */
+export function HandoffArtifactsPanel({ devices, enabled }: { devices: AnnexDevice[]; enabled: boolean }) {
+  const [selection, setSelection] = useState<ArtifactFileSelection>();
+  const [machine, setMachine] = useState('');
+  const [offers, setOffers] = useState<ArtifactOfferView[]>([]);
+  const [busy, setBusy] = useState(false), [saving, setSaving] = useState<string>();
+  const [message, setMessage] = useState('');
+  const lifetime = useRef(0), selected = useRef<ArtifactFileSelection | undefined>(undefined), mounted = useRef(false);
+  // A cosmetic alias/state update does not change the review. Pairing/role/enable changes do.
+  const scope = JSON.stringify([enabled, devices.map(peer => [peer.fingerprint, peer.pairedAt, peer.role, peer.kind, peer.sessionOnly])]);
+  const peers = devices.filter(peer => peer.role === 'member' && peer.kind === 'desktop' && !peer.sessionOnly);
+  const available = typeof window.clubhouse.project.listHandoffArtifactOffers === 'function';
+  const cancelReference = (reference: string) => { void window.clubhouse.project.pickHandoffArtifact({ action: 'cancel', reference }).catch(() => {}); };
+  useEffect(() => {
+    mounted.current = true; const generation = ++lifetime.current;
+    setSelection(undefined); setOffers([]); setBusy(false); setSaving(undefined); setMessage('');
+    if (available) void window.clubhouse.project.listHandoffArtifactOffers().then(result => {
+      if (!mounted.current || lifetime.current !== generation) return;
+      if (result.ok === false) setMessage(failure(result)); else setOffers(result.value);
+    }).catch(() => { if (mounted.current && lifetime.current === generation) setMessage('File offers are unavailable.'); });
+    return () => {
+      mounted.current = false; lifetime.current++;
+      if (selected.current) cancelReference(selected.current.reference);
+      selected.current = undefined;
+    };
+  }, [scope, available]);
+  useEffect(() => {
+    if (!selection) return;
+    const timer = setTimeout(() => {
+      if (selected.current?.reference === selection.reference) { cancelReference(selection.reference); selected.current = undefined; setSelection(undefined); setMessage('The file selection expired. Choose it again.'); }
+    }, Math.max(0, selection.expiresAt - Date.now()));
+    return () => clearTimeout(timer);
+  }, [selection]);
+  const current = (generation: number) => mounted.current && lifetime.current === generation;
+  const refresh = async (id?: string) => {
+    const generation = lifetime.current;
+    try { const result = await window.clubhouse.project.listHandoffArtifactOffers(id); if (current(generation)) { if (result.ok === false) setMessage(failure(result)); else setOffers(result.value); } }
+    catch { if (current(generation)) setMessage('Status could not be read. No file action was retried.'); }
+  };
+  const choose = async () => {
+    const generation = lifetime.current; setBusy(true); setMessage('');
+    try {
+      const result = await window.clubhouse.project.pickHandoffArtifact({ action: 'pick' });
+      if (!current(generation)) { if (result.ok && result.value.kind === 'selection') cancelReference(result.value.selection.reference); return; }
+      if (result.ok === false) setMessage(failure(result));
+      else if (result.value.kind === 'selection') { selected.current = result.value.selection; setSelection(result.value.selection); }
+    } catch { if (current(generation)) setMessage('The file picker did not finish.'); }
+    finally { if (current(generation)) setBusy(false); }
+  };
+  const send = async () => {
+    if (!selection || !peers.some(peer => peer.fingerprint === machine)) return;
+    const generation = lifetime.current, reference = selection.reference;
+    // Consume the UI draft before the one explicit offer; uncertainty never restores a Send button.
+    selected.current = undefined; setSelection(undefined); setBusy(true); setMessage('');
+    try { const result = await window.clubhouse.project.pickHandoffArtifact({ action: 'offer', reference, machine }); if (current(generation)) { if (result.ok === false) setMessage(failure(result)); await refresh(); } }
+    catch { if (current(generation)) setMessage('The offer outcome is unknown. Check status; do not send again.'); }
+    finally { if (current(generation)) setBusy(false); }
+  };
+  const save = async (id: string) => {
+    const generation = lifetime.current; setSaving(id); setMessage('');
+    try {
+      const result = await window.clubhouse.project.saveHandoffArtifact({ action: 'save', id });
+      if (current(generation)) { if (result.ok === false) setMessage(failure(result, 'receive')); else if (result.value.kind === 'saved') setMessage(result.value.cleanupFailed ? 'The file was saved; private temporary-file cleanup could not be confirmed.' : 'The verified file was saved.'); await refresh(); }
+    } catch { if (current(generation)) setMessage('The save outcome is unknown. Check status; do not save again.'); }
+    finally { if (current(generation)) setSaving(undefined); }
+  };
+  const cancel = async (id: string, activeSave: boolean) => {
+    const generation = lifetime.current;
+    try {
+      const result = activeSave ? await window.clubhouse.project.saveHandoffArtifact({ action: 'cancel', id }) : await window.clubhouse.project.pickHandoffArtifact({ action: 'cancel', id });
+      if (current(generation)) { if (result.ok === false) setMessage(failure(result, activeSave ? 'receive' : 'send')); else setMessage('Cancellation requested. A completed save cannot be undone.'); await refresh(); }
+    } catch { if (current(generation)) setMessage('Cancellation could not be confirmed. Check status.'); }
+  };
+  return <SettingsSection title="File offers" actions={<Button kind="quiet" onClick={() => { void refresh(); }} disabled={!available}>Refresh file offers</Button>}>
+    <p className="text-xs text-ctp-overlay1 py-2">Offer one file to a saved computer. A person there chooses a folder and confirms any replacement. Files are never unpacked, opened or installed.</p>
+    {!available ? <p>File offers are unavailable in this app version.</p> : <>
+      <Button onClick={() => { void choose(); }} disabled={!enabled || busy || !!selection}>Choose a file to offer</Button>
+      {selection && <article aria-label="Selected file offer" className="space-y-2 py-3">
+        <p className="text-sm break-all">{selection.manifest.file.name}</p><Inspection manifest={selection.manifest} />
+        <label>Destination computer <select aria-label="Destination computer" className={settingsInput} value={machine} disabled={busy} onChange={event => setMachine(event.target.value)}>
+          <option value="">Choose a computer</option>{peers.map(peer => <option key={peer.fingerprint} value={peer.fingerprint}>{peer.alias} ({peer.fingerprint.slice(0, 11)})</option>)}
+        </select></label>
+        <Button disabled={busy || !enabled || !peers.some(peer => peer.fingerprint === machine)} onClick={() => { void send(); }}>Send file offer</Button>
+        <Button kind="quiet" onClick={() => { cancelReference(selection.reference); selected.current = undefined; setSelection(undefined); }}>Discard selection</Button>
+      </article>}
+      {offers.map(({ direction, offer }) => <article key={offer.id} aria-label={`${direction === 'sent' ? 'Sent' : 'Received'} file offer: ${offer.manifest.file.name}`} className="space-y-2 border-t border-surface-0 py-3">
+        <p className="text-sm break-all">{direction === 'sent' ? 'Sent' : 'Received'}: {offer.manifest.file.name}</p>
+        <p className="text-xs">{direction === 'sent' ? `To ${devices.find(peer => peer.fingerprint === offer.to.machine)?.alias ?? offer.to.machine}` : `From ${offer.from.name} (${offer.from.machine.slice(0, 11)})`} · {offer.state}</p>
+        <Inspection manifest={offer.manifest} incoming={direction === 'received'} />
+        {direction === 'received' && ['offered', 'transferring', 'verified'].includes(offer.state) && <Button disabled={!enabled || !!saving} onClick={() => { void save(offer.id); }}>Choose folder and save</Button>}
+        {saving === offer.id && <Button kind="quiet" onClick={() => { void cancel(offer.id, true); }}>Cancel transfer</Button>}
+        {direction === 'sent' && !['saved', 'cancelled', 'expired', 'failed', 'declined'].includes(offer.state) && <>
+          <Button kind="quiet" onClick={() => { void refresh(offer.id); }}>Check receiver status</Button>
+          <Button kind="quiet" onClick={() => { void cancel(offer.id, false); }}>Withdraw file offer</Button>
+        </>}
+      </article>)}
+    </>}
+    {message && <p role="status" className={settingsError}>{message}</p>}
+  </SettingsSection>;
+}

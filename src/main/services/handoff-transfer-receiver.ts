@@ -22,12 +22,19 @@ const object = (raw: unknown): raw is Record<string, unknown> => !!raw && typeof
 const identity = (stat: fs.BigIntStats) => [stat.dev, stat.ino, stat.mode].join(':');
 
 /** Pins every app-owned staging parent. Leaf opens additionally reject links and hardlinks. */
-class Staging {
+export class Staging {
   private readonly directories = new Map<string, string>();
   constructor(readonly root: string) {}
   async check(): Promise<void> {
     for (const [name, expected] of this.directories) {
       const stat = await fs.promises.lstat(name, { bigint: true });
+      if (!stat.isDirectory() || stat.isSymbolicLink() || identity(stat) !== expected) throw new HandoffSnapshotError('unsafe_entry');
+    }
+  }
+  /** Artifact publication has a synchronous final effect fence after its last await. */
+  checkSync(): void {
+    for (const [name, expected] of this.directories) {
+      const stat = fs.lstatSync(name, { bigint: true });
       if (!stat.isDirectory() || stat.isSymbolicLink() || identity(stat) !== expected) throw new HandoffSnapshotError('unsafe_entry');
     }
   }

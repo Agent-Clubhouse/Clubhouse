@@ -24,6 +24,8 @@ const terminalDropHostFixture = vi.hoisted(() => ({
   operations: { begin: vi.fn(), chunk: vi.fn(), commit: vi.fn(), status: vi.fn(), abandon: vi.fn(async () => {}) }, startExisting: vi.fn(async () => {}), dispose: vi.fn(),
 }));
 vi.mock('./annex-terminal-file-drops', () => ({ createTerminalDropHost: () => terminalDropHostFixture }));
+const humanArtifactFixture = vi.hoisted(() => ({ network: vi.fn(), transfer: vi.fn(), owner: vi.fn() }));
+vi.mock('./handoff-artifact-host', () => ({ artifactHost: () => humanArtifactFixture, artifactPeerOwner: humanArtifactFixture.owner }));
 
 import * as annexStatusModel from './annex-status';
 import { parseAnnexClientHeader } from '../../shared/annex-client-info';
@@ -2113,6 +2115,95 @@ describe('annex-server', () => {
       const { port } = await startAndPair();
       const response = await request(port, 'GET', route);
       expect(response.status).toBe(403); expect(response.body).not.toContain('PRIVATE_LATE_PATCH');
+    });
+  });
+
+  describe('human-only artifact route publication (inert listeners)', () => {
+    const routes = ['/api/v1/network/handoffs/artifacts/offers', '/api/v1/network/handoffs/artifacts/transfer'];
+    let peer: typeof TEST_CONTROLLER & { role: 'member'; kind: 'desktop' } | any;
+    beforeEach(async () => {
+      // Actual server startup and route/control dispatch, with the existing no-bind listener model.
+      let port = 43000;
+      vi.spyOn(net.Server.prototype, 'listen').mockImplementation(function (this: net.Server, ...args: unknown[]) {
+        const assigned = port++; let listening = false;
+        Object.defineProperty(this, 'listening', { configurable: true, get: () => listening });
+        vi.spyOn(this, 'address').mockImplementation(() => listening ? { port: assigned, address: '127.0.0.1', family: 'IPv4' } : null);
+        vi.spyOn(this, 'close').mockImplementation(function (this: net.Server, callback?: () => void) { listening = false; this.emit('close'); callback?.(); return this; });
+        const callback = args.at(-1); if (typeof callback === 'function') this.once('listening', callback as () => void);
+        queueMicrotask(() => { listening = true; this.emit('listening'); }); return this;
+      });
+      peer = { ...TEST_CONTROLLER, role: 'member', kind: 'desktop' };
+      vi.mocked(annexPeers.getPeer).mockImplementation(fp => fp === peer?.fingerprint ? peer : undefined);
+      vi.mocked(annexPeers.listPeers).mockImplementation(() => peer ? [peer] : []);
+      vi.mocked(annexIdentity.getIdentity).mockReturnValue({ fingerprint: 'original-local-machine' } as never);
+      vi.spyOn(agentCalls, 'isNetworkComputer').mockImplementation(fp => fp === peer?.fingerprint && peer.role === 'member' && peer.kind === 'desktop');
+      humanArtifactFixture.owner.mockImplementation(value => value?.kind === 'desktop' ? 'private-saved-owner' : undefined);
+      humanArtifactFixture.network.mockImplementation(async (authority, _body) => { authority.current(); return { metadata: 'PRIVATE_ARTIFACT_METADATA' }; });
+      humanArtifactFixture.transfer.mockImplementation(async (authority, _body) => { authority.current(); return { body: { data: 'PRIVATE_ARTIFACT_BYTES' }, current: authority.current }; });
+      await startAndPair();
+    });
+    async function direct(path: string, body: unknown, onHeader?: (req: any) => void, beforeBody?: () => void) {
+      const bytes = Buffer.from(JSON.stringify(body));
+      const req = Object.assign(new PassThrough(), { method: 'POST', url: path, headers: { host: 'fixture', 'content-type': 'application/json', 'content-length': String(bytes.length) },
+        socket: Object.create(tlsLib.TLSSocket.prototype, { encrypted: { value: true }, remoteAddress: { value: '127.0.0.1' }, destroyed: { value: false, writable: true } }) });
+      const res = Object.assign(new EventEmitter(), { statusCode: 200, destroyed: false, writableEnded: false, headers: {} as Record<string, unknown>, body: '',
+        setHeader(name: string, value: unknown) { this.headers[name.toLowerCase()] = value; if (name.toLowerCase() === 'content-type') onHeader?.(req); return this; },
+        getHeader(name: string) { return this.headers[name.toLowerCase()]; },
+        writeHead(status: number, headers: Record<string, unknown>) { this.statusCode = status; for (const [key, value] of Object.entries(headers)) this.setHeader(key, value); return this; },
+        end(value: string | Buffer = '') { this.body += value.toString(); this.writableEnded = true; this.emit('finish'); return this; },
+      });
+      const handler = vi.mocked(createHttpsServer).mock.calls.at(-1)![1] as (req: unknown, res: unknown) => Promise<void>;
+      const pending = handler(req, res); beforeBody?.(); req.end(bytes); await pending; return res;
+    }
+    function link() {
+      const ws = Object.assign(new EventEmitter(), { readyState: 1, bufferedAmount: 0, sent: [] as any[],
+        send(raw: string, cb?: () => void) { this.sent.push(JSON.parse(raw)); cb?.(); }, ping() {}, close() {}, terminate() {} });
+      annexControl._attachForTesting(ws as never, peer.fingerprint, peer.tlsCertificateFingerprint, 'out'); annexControl._sendHelloForTesting(peer.fingerprint, ['request', 'bulk']);
+      ws.emit('message', Buffer.from(JSON.stringify({ v: 1, type: 'hello', features: ['request', 'bulk'] })), false);
+      const send = (path: string, id: string) => ws.emit('message', Buffer.from(JSON.stringify({ v: 1, type: 'request', id, method: 'POST', path, body: '{}', headers: { 'content-type': 'application/json' } })), false);
+      return { ws, send, async ask(path: string, id: string) { const count = ws.sent.filter(row => row.id === id).length; send(path, id); await vi.waitFor(() => expect(ws.sent.filter(row => row.id === id)).toHaveLength(count + 1)); return ws.sent.filter(row => row.id === id)[count]; } };
+    }
+    it.each(routes)('marks only the new exact %s route private and carries a healthy direct answer', async path => {
+      expect(annexServer.resolveAnnexHttpRoute('POST', path)?.handler.privateRead).toBe(true);
+      expect(annexServer.resolveAnnexHttpRoute('POST', '/api/v1/network/handoffs/transfer')?.handler.privateRead).toBeUndefined();
+      const reply = await direct(path, {}); expect(reply.statusCode).toBe(200); expect(reply.headers['cache-control']).toBe('no-store'); expect(reply.body).toContain('PRIVATE_ARTIFACT_');
+    });
+    it.each(['pairing', 'file', 'request'] as const)('withholds direct private bytes when %s retires after encoding but before first end', async kind => {
+      let live = true;
+      humanArtifactFixture.transfer.mockImplementationOnce(async authority => ({ body: { data: 'PRIVATE_DIRECT_BYTES' }, current: () => { authority.current(); if (!live) throw new Error('PRIVATE_SENTINEL_FAILURE'); } }));
+      const reply = await direct(routes[1], {}, req => { if (kind === 'pairing') peer = { ...peer, pairedAt: 'replacement' }; else if (kind === 'request') req.aborted = true; else live = false; });
+      expect(reply.statusCode).toBe(403); expect(reply.body).toBe('{"error":"authorization_revoked"}'); expect(JSON.stringify(vi.mocked(appLog).mock.calls)).not.toContain('PRIVATE_SENTINEL');
+    });
+    it.each(['pairing', 'file', 'request'] as const)('withholds reverse private bytes at final rawSend after %s retirement and retains no body', async kind => {
+      const connection = link(); let live = true, retire = true, request: any;
+      const selected = annexServer.resolveAnnexHttpRoute('POST', routes[1])!, original = selected.handler;
+      const wrapped = vi.spyOn(selected, 'handler').mockImplementation(async (ctx, match) => { request = ctx.req; await original(ctx, match); });
+      Object.assign(wrapped, { privateRead: true });
+      humanArtifactFixture.transfer.mockImplementationOnce(async authority => ({ body: { data: 'PRIVATE_REVERSE_BYTES' }, current: () => { authority.current(); if (!live) throw new Error('PRIVATE_LATE_SENTINEL'); } }));
+      Object.defineProperty(connection.ws, 'bufferedAmount', { get: () => { if (retire) { retire = false; if (kind === 'pairing') peer = { ...peer, pairedAt: 'replacement' }; else if (kind === 'request') request.aborted = true; else live = false; } return 0; } });
+      const answer = await connection.ask(routes[1], 'artifact-late'); expect(answer.code).toBe('authorization_revoked'); expect(JSON.stringify(connection.ws.sent)).not.toContain('PRIVATE_REVERSE_BYTES');
+      expect(connection.ws.sent.some(row => row.type === 'bulk')).toBe(false); expect(annexControl._activeRunsForTesting(TEST_CONTROLLER.fingerprint, TEST_CONTROLLER.tlsCertificateFingerprint)).toBe(0);
+      expect(JSON.stringify(vi.mocked(appLog).mock.calls)).not.toContain('PRIVATE_LATE_SENTINEL');
+      selected.handler = original;
+    });
+    it('refuses a replacement owner during body I/O before invoking any artifact service effect', async () => {
+      const reply = await direct(routes[0], {}, undefined, () => { peer = { ...peer, pairedAt: 'replacement-during-body' }; });
+      expect(reply.statusCode).toBe(403); expect(humanArtifactFixture.network).not.toHaveBeenCalled(); expect(reply.body).not.toContain('PRIVATE_ARTIFACT_');
+    });
+    it('gives concurrent/later duplicates no private metadata and permits fresh explicit request IDs', async () => {
+      const connection = link(); let release!: () => void;
+      humanArtifactFixture.network.mockImplementationOnce(async authority => { await new Promise<void>(resolve => { release = resolve; }); authority.current(); return { metadata: 'PRIVATE_OFFER_ORIGINAL_ONLY' }; });
+      connection.send(routes[0], 'artifact-original'); await vi.waitFor(() => expect(release).toBeTypeOf('function'));
+      expect((await connection.ask(routes[0], 'artifact-original')).code).toBe('replay_unavailable'); expect(JSON.stringify(connection.ws.sent)).not.toContain('PRIVATE_OFFER_ORIGINAL_ONLY');
+      release(); await vi.waitFor(() => expect(connection.ws.sent.filter(row => row.id === 'artifact-original' && row.type === 'response')).toHaveLength(1));
+      expect((await connection.ask(routes[0], 'artifact-original')).code).toBe('replay_unavailable'); expect(humanArtifactFixture.network).toHaveBeenCalledOnce();
+      expect(await annexControl._seenShapeForTesting({ fingerprint: peer.fingerprint, pin: peer.tlsCertificateFingerprint }, { method: 'POST', path: routes[0], body: '{}', headers: { 'content-type': 'application/json' } }, 'artifact-original')).toEqual(['kind']);
+      expect((await connection.ask(routes[0], 'artifact-fresh')).status).toBe(200); expect(humanArtifactFixture.network).toHaveBeenCalledTimes(2);
+    });
+    it('does not disclose private diagnostics or call the service for a phone or missing saved owner', async () => {
+      peer = { ...peer, kind: 'phone' }; expect((await direct(routes[0], {})).statusCode).toBe(403); expect(humanArtifactFixture.network).not.toHaveBeenCalled();
+      peer = { ...peer, kind: 'desktop' }; humanArtifactFixture.owner.mockReturnValue(undefined); expect((await direct(routes[0], {})).statusCode).toBe(403);
+      expect(humanArtifactFixture.network).not.toHaveBeenCalled();
     });
   });
 
