@@ -19,7 +19,7 @@
  */
 
 import { isSettingsDiscoveryV1, type SettingsDiscoveryV1, type SettingsList } from '../../shared/settings-discovery';
-import { accessFromLegacy } from '../../shared/agent-access';
+import { fiveLevelOf } from '../../shared/orchestration-policy';
 import { isDisposedAgent } from '../../shared/agent-helpers';
 import { COPILOT_SDK_FLAG } from '../../shared/chat';
 import { DISPATCHER_PROJECT_ID } from '../../shared/dispatcher-types';
@@ -247,12 +247,13 @@ const AGENT_SECTIONS: ReadonlyArray<Section<AgentContext>> = [
   {
     name: 'agent.access',
     fields: [
-      // Access (#2761): the saved level, and the level the running session started at.
+      // Access (#2761): the saved level and the recorded running level.
+      // This does not attest provider enforcement (#3885).
       ['access', ({ config, path }) => {
         const running = agentRegistry.get(config.id)?.launchAccess;
         return {
           stored: config.access ?? null,
-          effective: running ? accessFromLegacy(running.freeAgentMode, running.permissionMode) : freeAgentSettings.agentAccess(config, path),
+          effective: running ? fiveLevelOf(running) : freeAgentSettings.agentAccess(config, path),
           source: config.access === undefined && config.freeAgentMode === undefined ? 'default' : 'agent',
         };
       }],
