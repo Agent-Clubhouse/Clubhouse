@@ -16,6 +16,13 @@ beforeEach(() => {
 });
 const choose = (value: string) => fireEvent.change(screen.getByRole('combobox', { name: 'Computer for app settings' }), { target: { value } });
 describe('selected computer app settings', () => {
+  it('reads Other app preferences only for the selected host without writing', async () => {
+    window.clubhouse.annexClient.getOtherAppPreferences = vi.fn(async () => ({ version: 1, update: { version: 1, state: 'unavailable', reason: 'unreadable' }, clipboard: { version: 1, state: 'unavailable', reason: 'unreadable' }, editor: { version: 1, state: 'unavailable', reason: 'unreadable' } }));
+    render(<RemoteAppSettingsPanel />); expect(window.clubhouse.annexClient.getOtherAppPreferences).not.toHaveBeenCalled();
+    choose('host-b'); await waitFor(() => expect(window.clubhouse.annexClient.getOtherAppPreferences).toHaveBeenCalledExactlyOnceWith('host-b'));
+    expect(window.clubhouse.annexClient.patchAppSettings).not.toHaveBeenCalled();
+  });
+
   it('reads notification preferences only for the selected computer, with no write', async () => {
     window.clubhouse.annexClient.getNotificationSettings = vi.fn(async () => ({ version: 1, state: 'unavailable', reason: 'invalid' }));
     render(<RemoteAppSettingsPanel />);

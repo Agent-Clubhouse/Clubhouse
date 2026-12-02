@@ -867,6 +867,11 @@ export function registerAnnexClientHandlers(): void {
     stringArg({ minLength: 1, maxLength: 256 })(host, 'host');
     const result = await annexClient.requestAgentAppDefaults(host, document); document.current(); return result;
   });
+  ipcMain.handle(IPC.ANNEX_CLIENT.GET_OTHER_APP_PREFERENCES, async (event, host: string) => {
+    const document = instructionDocument(event);
+    stringArg({ minLength: 1, maxLength: 256 })(host, 'host');
+    const result = await annexClient.requestOtherAppPreferences(host, document); document.current(); return result;
+  });
   ipcMain.handle(IPC.ANNEX_CLIENT.AGENT_INSTRUCTIONS, async (event, host: string, action: string, raw: unknown) => {
     const document = instructionDocument(event);
     stringArg({ minLength: 1, maxLength: 256 })(host, 'host');
