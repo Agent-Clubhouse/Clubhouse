@@ -1,5 +1,7 @@
 /** One pinned selected-host lifetime. No controller-local deletion or retry path exists. */
 import { createHash } from 'node:crypto';
+import { performance } from 'node:perf_hooks';
+import { canonical } from '../../shared/canonical';
 import { DELETE_PATCH_COMMAND, DELETE_PATCH_VIEWER_FEATURE, deletePatchReviewCanonical, type DeletePatchPreview, type DeletePatchSelection, type DeletePatchOutcome, type DeletePatchArtifactRef } from '../../shared/delete-patch-command';
 import { DELETE_PATCH_CAPABILITY, DELETE_PATCH_OUTCOME_PATH, DELETE_PATCH_RESPONSE_BYTES, DELETE_PATCH_REVIEW_PATH, DELETE_PATCH_SUBMIT_PATH, parseDeletePatchPreview, parseDeletePatchSelection, parseDeletePatchOutcome, parseDeletePatchReference } from '../../shared/delete-patch-wire';
 import { DELETE_PATCH_ARTIFACT_RESPONSE_MAX_BYTES, type DeletePatchArtifactChunk } from '../../shared/delete-patch-recovery';
@@ -8,13 +10,15 @@ interface Transport {
   current(): boolean;
   request(method: 'GET' | 'POST', path: string, body?: unknown, headers?: Record<string, string>, artifactMaxResponseBytes?: number): Promise<{ status: number; body: Uint8Array }>;
   now?(): number;
+  monotonicNow?(): number;
 }
 const unknown = (): DeletePatchOutcome => ({ state: 'unknown', artifacts: [], reason: 'delete_patch_disposition_unknown' });
 export class RemoteDeletePatchClient {
   private readonly prepared = new Set<string>();
   private readonly submitted = new Set<string>();
+  private readonly reviewTimes = new Map<string, { preview: DeletePatchPreview; remaining: number; previous: number; retired: boolean }>();
   private readonly transport: Transport;
-  constructor(transport: Transport) { this.transport = { current: transport.current.bind(transport), request: transport.request.bind(transport), now: transport.now?.bind(transport) }; }
+  constructor(transport: Transport) { this.transport = { current: transport.current.bind(transport), request: transport.request.bind(transport), now: transport.now?.bind(transport), monotonicNow: transport.monotonicNow?.bind(transport) }; }
   private current() {
     const value: unknown = this.transport.current();
     if (value !== true) {
@@ -23,6 +27,26 @@ export class RemoteDeletePatchClient {
     }
   }
   private now() { return this.transport.now?.() ?? Date.now(); }
+  private monotonicNow() { return this.transport.monotonicNow?.() ?? performance.now(); }
+  private reviewIdentity(preview: DeletePatchPreview) {
+    return canonical([preview.commandId, preview.epoch, preview.reviewId, preview.expiresAt, preview.selection, preview.deleteReview, preview.outputs]);
+  }
+  private remaining(preview: DeletePatchPreview) {
+    this.current(); const time = this.reviewTimes.get(preview.commandId);
+    if (!time || this.reviewIdentity(time.preview) !== this.reviewIdentity(preview)) throw new Error('delete_patch_review_changed_or_expired');
+    const now = this.monotonicNow();
+    if (time.retired || !Number.isFinite(now) || now < time.previous) { time.retired = true; return 0; }
+    time.remaining = Math.max(0, time.remaining - (now - time.previous)); time.previous = now;
+    return Math.floor(time.remaining);
+  }
+  /** Main-private projection of the held ORIGINAL budget; callers cannot replace or renew it. */
+  projectReview(preview: DeletePatchPreview): DeletePatchPreview {
+    const remainingMs = this.remaining(preview), held = this.reviewTimes.get(preview.commandId)!;
+    return { ...structuredClone(held.preview), remainingMs };
+  }
+  assertReviewCurrent(preview: DeletePatchPreview) {
+    if (this.remaining(preview) <= 0) throw new Error('delete_patch_review_changed_or_expired');
+  }
   /** Main-only final local Save fence for the same pinned transport lifetime. */
   assertCurrent() { this.current(); }
   private id(raw: string) { if (typeof raw !== 'string' || !raw || raw.length > 128) throw new Error('invalid_delete_patch_intent'); return raw; }
@@ -51,16 +75,21 @@ export class RemoteDeletePatchClient {
     const result = await this.request('POST', DELETE_PATCH_REVIEW_PATH, { selection, commandId: id, epoch });
     if (result.status !== 200) throw new Error('delete_patch_review_unavailable');
     const preview = parseDeletePatchPreview(result.value);
-    if (preview.commandId !== id || preview.epoch !== epoch || JSON.stringify(preview.selection) !== JSON.stringify(selection) || preview.expiresAt <= this.now()) throw new Error('delete_patch_review_changed_or_expired');
-    return preview;
+    if (preview.commandId !== id || preview.epoch !== epoch || JSON.stringify(preview.selection) !== JSON.stringify(selection)) throw new Error('delete_patch_review_changed_or_expired');
+    if (!Number.isSafeInteger(preview.remainingMs) || preview.remainingMs! <= 0 || preview.remainingMs! > 300_000) throw new Error('delete_patch_review_changed_or_expired');
+    const previous = this.monotonicNow(); if (!Number.isFinite(previous)) throw new Error('delete_patch_review_changed_or_expired');
+    this.reviewTimes.set(id, { preview: structuredClone(preview), remaining: preview.remainingMs!, previous, retired: false });
+    this.assertReviewCurrent(preview); return this.projectReview(preview);
   }
   /** Only this separate human call can POST a mutation. Any reply lost after dispatch remains status-only. */
   async submit(raw: DeletePatchPreview): Promise<DeletePatchOutcome> {
     const preview = parseDeletePatchPreview(raw); this.current();
     const id = this.id(preview.commandId);
-    if (this.submitted.has(id) || this.submitted.size >= 128) throw new Error('delete_patch_intent_status_only'); this.submitted.add(id);
+    if (this.submitted.has(id) || this.submitted.size >= 128) throw new Error('delete_patch_intent_status_only');
+    this.assertReviewCurrent(preview); this.submitted.add(id);
     const { epoch } = await this.support();
-    if (epoch !== preview.epoch || preview.expiresAt <= this.now()) throw new Error('delete_patch_review_changed_or_expired');
+    if (epoch !== preview.epoch) throw new Error('delete_patch_review_changed_or_expired');
+    this.assertReviewCurrent(preview);
     const reviewedDigest = createHash('sha256').update(deletePatchReviewCanonical(preview)).digest('hex');
     this.current();
     try {

@@ -8,11 +8,11 @@ import { deletePatchPreviewFixture, deletePatchOutcomeFixture } from '../../../s
 import type { DeletePatchOutcome, DeletePatchPreview } from '../../../shared/delete-patch-command';
 const current = () => true, choices = { helpers: 'dispose' as const, force: true };
 const data = { 'plain-patch': Buffer.from('hi'), 'exact-restore': Buffer.from('abc') };
-function fixture() {
+function fixture(hostSkew = 0) {
   let id = 0, original!: DeletePatchPreview;
   const commands: DeletePatchControllerPort = {
     prepare: vi.fn(async (_selection, commandId) => {
-      original = deletePatchPreviewFixture(commandId);
+      original = deletePatchPreviewFixture(commandId, Date.now() + hostSkew + 300_000);
       for (const [format, field] of [['plain-patch', 'plain'], ['exact-restore', 'exact']] as const) original.outputs[0][field].sha256 = createHash('sha256').update(data[format]).digest('hex');
       return structuredClone(original);
     }),
@@ -24,7 +24,7 @@ function fixture() {
       const bytes = data[output.format].subarray(offset, offset + length); return { artifact: output.artifact, offset, data: bytes.toString('base64'), eof: offset + bytes.length === output.artifact.bytes };
     }), save: vi.fn(async () => ({ state: 'cancelled' })),
   };
-  const session = new DeletePatchControllerSession({ projectId: 'host-project', agentId: 'original' }, Date.now, () => `intent-${++id}`);
+  const session = new DeletePatchControllerSession({ projectId: 'host-project', agentId: 'original' }, () => performance.now(), () => `intent-${++id}`);
   return { commands, files, session, original: () => original };
 }
 beforeEach(() => { Object.defineProperty(crypto, 'subtle', { configurable: true, value: webcrypto.subtle }); });
@@ -71,3 +71,18 @@ it('mounted A→B→A ignores old completion/finally while the newer intent stay
   expect(vi.mocked(a.commands.status).mock.calls.at(-1)![0].commandId).toBe('intent-2'); expect(a.commands.submit).toHaveBeenCalledTimes(2);
 });
 function deferred<T>() { let resolve!: (value: T) => void; return { promise: new Promise<T>(done => { resolve = done; }), resolve: (value: T) => resolve(value) }; }
+
+it.each([-86400000, 86400000])('mounted original review expires and stays expired across rerender/remount with host skew %i', async skew => {
+  vi.useFakeTimers(); vi.setSystemTime(1_800_000_000_000);
+  try {
+    const value = fixture(skew), view = render(ui(value, 'clock-view'));
+    await act(async () => { fireEvent.click(screen.getByRole('button', { name: 'Prepare host review' })); });
+    expect(screen.getByRole('button', { name: 'Submit reviewed deletion' })).toBeEnabled(); const originalExpiry = value.original().expiresAt;
+    vi.setSystemTime(Date.now() - 2 * skew); view.rerender(ui(value, 'clock-view'));
+    expect(screen.getByRole('button', { name: 'Submit reviewed deletion' })).toBeEnabled();
+    await act(() => vi.advanceTimersByTimeAsync(300000)); expect(screen.getByRole('button', { name: 'Submit reviewed deletion' })).toBeDisabled();
+    expect(screen.getByRole('button', { name: 'Prepare a separate new review' })).toBeEnabled();
+    view.unmount(); render(ui(value, 'clock-remount')); expect(screen.getByRole('button', { name: 'Submit reviewed deletion' })).toBeDisabled();
+    expect(value.original().expiresAt).toBe(originalExpiry); expect(value.commands.prepare).toHaveBeenCalledOnce(); expect(value.commands.submit).not.toHaveBeenCalled(); expect(value.commands.status).not.toHaveBeenCalled();
+  } finally { vi.useRealTimers(); }
+});

@@ -2,6 +2,7 @@
 import { useEffect, useMemo, useState, useSyncExternalStore } from 'react';
 import type { DeletePatchArtifactRef } from '../../../shared/delete-patch-command';
 import type { DeletePatchControllerBridge, DeletePatchSupport } from '../../../shared/delete-patch-controller';
+import { useDeletePatchReviewTime } from './use-delete-patch-review-time';
 import { useAnnexClientStore } from '../../stores/annexClientStore';
 import { useAgentStore } from '../../stores/agentStore';
 import { DeletePatchControllerSession, type DeletePatchControllerPort } from './delete-patch-controller';
@@ -88,7 +89,8 @@ function PatchIntent({ session, hostName, binding, helpers, force, setHelpers, s
   helpers: 'keep' | 'dispose'; force: boolean; setHelpers(value: 'keep' | 'dispose'): void; setForce(value: boolean): void;
 }) {
   const state = useSyncExternalStore(session.subscribe, session.getSnapshot), selected = state.records.find(record => record.preview.commandId === state.selected);
-  const locked = state.busy || !!selected && !selected.submitted && selected.preview.expiresAt > Date.now();
+  const remaining = useDeletePatchReviewTime(selected && session.reviewTime(selected.preview.commandId), !selected?.submitted);
+  const locked = state.busy || !!selected && !selected.submitted && remaining > 0;
   return <>
     <p>The host must replay-check and retain both formats for every reviewed target before any removal. Limits: eight targets and 64 MiB of prepared outputs. Unsupported metadata, empty exports or changed sources are refused.</p>
     <label>Helpers <select aria-label="Patch helper choice" value={helpers} disabled={locked} onChange={event => setHelpers(event.target.value as 'keep' | 'dispose')}><option value="keep">Keep helpers</option><option value="dispose">Delete helpers and retain their work</option></select></label>

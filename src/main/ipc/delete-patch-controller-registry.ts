@@ -85,7 +85,7 @@ export class DeletePatchControllerRegistry {
     try {
       controller = await this.ports.prepare(event, host, chosen, id, scope.human); this.current(event, scope, row); controller.assertCurrent();
       const preview = parseDeletePatchPreview(controller.preview);
-      if (preview.commandId !== id || canonical(preview.selection) !== canonical(chosen) || Date.now() >= preview.expiresAt) refused();
+      if (preview.commandId !== id || canonical(preview.selection) !== canonical(chosen) || !Number.isSafeInteger(preview.remainingMs) || preview.remainingMs! <= 0) refused();
       row.controller = controller; this.publications.set(preview, { scope, row, prepared: true }); return preview;
     } catch { controller?.dispose(); refused(); } // telemetry-exempt: retain only the consumed intent ID, never native or transport diagnostics.
   }
@@ -121,7 +121,13 @@ export class DeletePatchControllerRegistry {
       const human = this.ports.capture(event); try { human.current(); } finally { human.release(); } return;
     }
     this.current(event, original.scope, original.row);
-    if (original.prepared) original.row.controller!.assertPrepared(); else original.row.controller!.assertPublication(body);
+    if (original.prepared) {
+      original.row.controller!.assertPrepared();
+      const held = original.row.controller!.preview, preview = body as import('../../shared/delete-patch-command').DeletePatchPreview;
+      // Never increase an already-projected response budget at final publication.
+      preview.remainingMs = Math.min(preview.remainingMs ?? 0, held.remainingMs ?? 0);
+      if (!Number.isSafeInteger(preview.remainingMs) || preview.remainingMs <= 0) refused();
+    } else original.row.controller!.assertPublication(body);
   }
   dispose() { if (this.timer) clearTimeout(this.timer); this.timer = undefined; for (const scope of this.scopes.values()) scope.retire(); }
 }

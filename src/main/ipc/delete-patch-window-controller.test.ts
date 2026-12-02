@@ -20,7 +20,7 @@ function host() {
   const readArtifact = vi.fn(async (ref, offset: number, length: number) => ({ artifact: ref, offset, data: bytes.subarray(offset, offset + length).toString('base64'), eof: offset + length === bytes.length }));
   f.capture.mockImplementation((host: string, human: () => void) => {
     expect(host).toBe('selected-host'); human(); const generation = state.generation, capturedPairing = state.pairing;
-    return { host, pairing: capturedPairing, client: { prepare, submit, status, readArtifact, assertCurrent() { human(); if (state.generation !== generation || state.pairing !== capturedPairing) throw new Error('retired'); } } };
+    return { host, pairing: capturedPairing, client: { prepare, submit, status, readArtifact, projectReview: (value: typeof preview) => structuredClone(value), assertReviewCurrent: (value: typeof preview) => { if (!value.remainingMs) throw new Error('review expired'); }, assertCurrent() { human(); if (state.generation !== generation || state.pairing !== capturedPairing) throw new Error('retired'); } } };
   });
   return { preview, bytes, outcome, state, prepare, submit, status, readArtifact };
 }

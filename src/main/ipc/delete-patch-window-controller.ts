@@ -61,9 +61,9 @@ export async function prepareDeletePatchWindowController(event: IpcMainInvokeEve
       if (!held || canonical(held.artifact) !== canonical(raw)) throw new Error('delete_patch_unknown_original_ref'); return structuredClone(held);
     };
     return {
-      host: original.host, preview: structuredClone(preview),
+      host: original.host, get preview() { human.current(); return original.client.projectReview(preview); },
       assertCurrent: human.current, reference,
-      assertPrepared: authorized(original.client, preview.expiresAt),
+      assertPrepared() { human.current(); original.client.assertReviewCurrent(preview); },
       assertPublication(body: object) { const current = publications.get(body); if (!current) throw new Error('delete_patch_unknown_publication'); current(); },
       async submit() {
         human.current(); if (used) throw new Error('delete_patch_intent_status_only');

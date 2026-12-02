@@ -14,6 +14,8 @@ export interface DeletePatchOutputSummary {
 }
 export interface DeletePatchPreview {
   version: 1; reviewId: string; commandId: string; epoch: string; expiresAt: number;
+  /** Informational original host-monotonic review budget. Missing supports old status decoding only. */
+  remainingMs?: number;
   selection: DeletePatchSelection; deleteReview: DeleteAgentsReview; outputs: DeletePatchOutputSummary[];
 }
 export interface DeletePatchSubmit extends DeletePatchSelection { reviewId: string; reviewedDigest: string }

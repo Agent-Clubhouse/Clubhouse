@@ -23,12 +23,12 @@ const events: IpcMainInvokeEvent[] = [];
 function event() { const sender = Object.assign(new EventEmitter(), { mainFrame: {}, isDestroyed: vi.fn(() => false) }), event = { sender, senderFrame: sender.mainFrame } as unknown as IpcMainInvokeEvent; events.push(event); return event; }
 function handle(channel: string) { return vi.mocked(ipcMain.handle).mock.calls.find(([name]) => name === channel)![1]; }
 const reply = (body: unknown, status = 200) => ({ status, body: Buffer.from(JSON.stringify(body)) });
-function host() {
-  let pairing: object = {}, generation = 1; const reviews = new Map<string, ReturnType<typeof deletePatchPreviewFixture>>(), bytes = { plain: Buffer.from('ab'), exact: Buffer.from('abc') };
+function host(reviewWallSkew = 0) {
+  let pairing: object = {}, generation = 1, reviewMono = 0; const reviews = new Map<string, ReturnType<typeof deletePatchPreviewFixture>>(), bytes = { plain: Buffer.from('ab'), exact: Buffer.from('abc') };
   const request = vi.fn(async (method: string, path: string, raw?: unknown) => {
     if (path === '/api/v1/mobile/capabilities') return reply({ epoch: 'host-epoch', controlAvailable: true, commands: ['agent.deleteWithPatch'], deleteSavePatch: DELETE_PATCH_CAPABILITY });
     if (path === DELETE_PATCH_REVIEW_PATH) {
-      const input = raw as { commandId: string; selection: ReturnType<typeof deletePatchPreviewFixture>['selection'] }, preview = deletePatchPreviewFixture(input.commandId);
+      const input = raw as { commandId: string; selection: ReturnType<typeof deletePatchPreviewFixture>['selection'] }, preview = deletePatchPreviewFixture(input.commandId, Date.now() + reviewWallSkew + 300_000);
       preview.selection = input.selection; Object.assign(preview.deleteReview.items[0], { helpers: input.selection.helpers, force: input.selection.force });
       for (const field of ['plain', 'exact'] as const) preview.outputs[0][field].sha256 = createHash('sha256').update(bytes[field]).digest('hex');
       reviews.set(preview.commandId, preview); return reply(preview);
@@ -44,9 +44,9 @@ function host() {
   });
   f.capture.mockImplementation((host, human) => {
     expect(host).toBe('selected-host'); human(); const original = pairing, epoch = generation;
-    return { host, pairing: original, client: new RemoteDeletePatchClient({ request, current: () => { try { human(); return original === pairing && epoch === generation; } catch { return false; } } }) };
+    return { host, pairing: original, client: new RemoteDeletePatchClient({ request, monotonicNow: () => reviewMono, current: () => { try { human(); return original === pairing && epoch === generation; } catch { return false; } } }) };
   });
-  return { reviews, bytes, request, replace: () => { pairing = {}; }, reconnect: () => { generation++; } };
+  return { reviews, bytes, request, advanceReview: (ms: number) => { reviewMono += ms; }, replace: () => { pairing = {}; }, reconnect: () => { generation++; } };
 }
 beforeEach(() => {
   vi.clearAllMocks(); vi.mocked(deletePatchExecutorEnabled).mockReturnValue(true); vi.mocked(peerAgreedFeature).mockReturnValue(true); f.window.isDestroyed.mockReturnValue(false); vi.mocked(BrowserWindow.fromWebContents).mockReturnValue(f.window as never); vi.mocked(BrowserWindow.getFocusedWindow).mockReturnValue(f.window as never);
@@ -108,4 +108,18 @@ it.each(['release', 'agreement'] as const)('does not request host capabilities w
   else vi.mocked(peerAgreedFeature).mockReturnValue(false);
   expect(await handle(channels.DELETE_PATCH_SUPPORT)(e, 'selected-host')).toEqual({ supported: false, reason: 'update_selected_host' });
   expect(f.capture).toHaveBeenCalledTimes(gate === 'release' ? 0 : 1); expect(h.request).not.toHaveBeenCalled(); expect(e.sender.eventNames()).toEqual([]);
+});
+
+it.each([-86400000, 86400000])('projects actual held review budget at final IPC publication despite host skew %i, with no renewal/status loss', async skew => {
+  const h = host(skew), e = event(), registry = new DeletePatchControllerRegistry();
+  try {
+    const visible = await registry.prepare(e, 'selected-host', deletePatchPreviewFixture().selection, 'clock-original'); expect(visible!.remainingMs).toBe(300_000);
+    const hostExpiry = visible!.expiresAt; h.advanceReview(60_000); registry.assertPublication(e, visible!);
+    expect(visible!.remainingMs).toBe(240_000); expect(visible!.expiresAt).toBe(hostExpiry);
+    visible!.remainingMs = 300_000; registry.assertPublication(e, visible!); expect(visible!.remainingMs).toBe(240_000);
+    h.advanceReview(240_000); expect(() => registry.assertPublication(e, visible!)).toThrow('changed_or_expired');
+    expect(h.request.mock.calls.filter(([, path]) => path.includes('/commands'))).toHaveLength(0);
+    h.request.mockResolvedValueOnce(reply({ state: 'unknown', artifacts: [], reason: 'delete_patch_review_unknown_or_expired' }));
+    expect((await registry.status(e, 'selected-host', 'clock-original')).state).toBe('unknown'); expect(h.request.mock.calls.at(-1)![0]).toBe('GET');
+  } finally { registry.dispose(); }
 });

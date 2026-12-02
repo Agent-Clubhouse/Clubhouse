@@ -1,5 +1,6 @@
 /** Original-intent controller state. A mounted view's lifetime can never become current again. */
 import type { DeletePatchOutcome, DeletePatchPreview, DeletePatchSelection } from '../../../shared/delete-patch-command';
+import { captureDeletePatchReviewTime, type DeletePatchReviewTime } from './delete-patch-review-time';
 import { parseDeletePatchOutcome, parseDeletePatchPreview } from '../../../shared/delete-patch-wire';
 export interface DeletePatchControllerPort {
   prepare(selection: DeletePatchSelection, commandId: string): Promise<DeletePatchPreview>;
@@ -29,8 +30,10 @@ export class DeletePatchControllerSession {
   private readonly listeners = new Set<() => void>();
   private retire?: () => void;
   private busy?: { token: symbol; view: symbol; id: string; kind: 'review' | 'submit' | 'status' };
+  private readonly reviewTimes = new Map<string, DeletePatchReviewTime>();
+  reviewTime = (commandId: string) => this.reviewTimes.get(commandId);
   private readonly target: Readonly<{ projectId: string; agentId: string }>;
-  constructor(target: Readonly<{ projectId: string; agentId: string }>, private readonly now = Date.now, private readonly id = () => crypto.randomUUID()) { this.target = Object.freeze({ ...target }); }
+  constructor(target: Readonly<{ projectId: string; agentId: string }>, private readonly now = () => performance.now(), private readonly id = () => crypto.randomUUID()) { this.target = Object.freeze({ ...target }); }
   getSnapshot = () => this.state;
   subscribe = (listener: () => void) => { this.listeners.add(listener); return () => { this.listeners.delete(listener); }; };
   private publish(change: Partial<DeletePatchControllerState>) { this.state = freeze({ ...this.state, ...change }); for (const listener of this.listeners) listener(); }
@@ -70,14 +73,17 @@ export class DeletePatchControllerSession {
         const chosen = { helpers: options.helpers, force: options.force };
         current(); const before = this.state.records.find(record => record.preview.commandId === this.state.selected);
         if (before?.submitted && before.outcome?.state === 'unknown' && (!before.reconciled || before.outcome.reason === 'delete_patch_disposition_pending')) throw new Error('delete_patch_check_original_outcome_first');
-        if (before && !before.submitted && before.preview.expiresAt > this.now()) throw new Error('delete_patch_review_already_prepared');
+        if (before && !before.submitted && (this.reviewTimes.get(before.preview.commandId)?.remainingMs() ?? 0) > 0) throw new Error('delete_patch_review_already_prepared');
         if (this.state.records.length >= 32) throw new Error('delete_patch_controller_history_full');
         const id = this.id(), token = begin(id, 'review');
         try {
           const preview = parseDeletePatchPreview(await original.prepare({ ...this.target, ...chosen }, id));
           if (!live(token, id)) return;
           if (preview.commandId !== id || preview.selection.projectId !== this.target.projectId || preview.selection.agentId !== this.target.agentId
-            || preview.selection.helpers !== chosen.helpers || preview.selection.force !== chosen.force || preview.expiresAt <= this.now()) throw new Error('delete_patch_review_changed');
+            || preview.selection.helpers !== chosen.helpers || preview.selection.force !== chosen.force) throw new Error('delete_patch_review_changed');
+          const clock = captureDeletePatchReviewTime(preview.remainingMs, this.now);
+          if (clock.remainingMs() <= 0) throw new Error('delete_patch_review_expired');
+          this.reviewTimes.set(id, clock);
           this.publish({ records: [...this.state.records, { preview, submitted: false, reconciled: false }], selected: id });
         } catch { if (live(token, id)) this.publish({ notice: 'Could not prepare this host review. No deletion was submitted.' }); }
         finally { finish(token, id); }
@@ -85,7 +91,7 @@ export class DeletePatchControllerSession {
       submit: async () => {
         const record = selected(), preview = structuredClone(record.preview), id = preview.commandId;
         if (record.submitted) throw new Error('delete_patch_intent_status_only');
-        if (preview.expiresAt <= this.now()) throw new Error('delete_patch_review_expired');
+        if ((this.reviewTimes.get(id)?.remainingMs() ?? 0) <= 0) throw new Error('delete_patch_review_expired');
         const token = begin(id, 'submit'); this.change(id, { submitted: true, reconciled: false, outcome: unknown() });
         try {
           const outcome = parseDeletePatchOutcome(await original.submit(preview), preview);

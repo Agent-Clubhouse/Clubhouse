@@ -10,15 +10,15 @@ const preview = () => deletePatchPreviewFixture();
 const reply = (value: unknown, status = 200) => ({ status, body: Buffer.from(JSON.stringify(value)) });
 const capabilities = () => ({ epoch: 'host-epoch', controlAvailable: true, commands: ['agent.deleteWithPatch'], deleteSavePatch: DELETE_PATCH_CAPABILITY });
 function setup() {
-  let live = true;
+  let live = true, monotonic = 0;
   const request = vi.fn(async (_method: string, path: string, _body?: unknown, _headers?: Record<string, string>) => {
     if (path === '/api/v1/mobile/capabilities') return reply(capabilities());
     if (path === DELETE_PATCH_REVIEW_PATH) return reply(preview());
     if (path.startsWith(DELETE_PATCH_OUTCOME_PATH)) return reply(deletePatchOutcomeFixture());
     return reply({ version: 1, epoch: 'host-epoch', commandId: 'intent-1', status: 'completed', result: deletePatchOutcomeFixture() });
   });
-  const client = new RemoteDeletePatchClient({ current: () => live, request });
-  return { client, request, retire: () => { live = false; } };
+  const client = new RemoteDeletePatchClient({ current: () => live, request, monotonicNow: () => monotonic });
+  return { client, request, retire: () => { live = false; }, advanceReview: (ms: number) => { monotonic += ms; } };
 }
 it('requires executor support before offer and submission, sends exactly the reviewed command once and uses GET-only status', async () => {
   const { client, request } = setup(); const visible = await client.prepare(preview().selection, 'intent-1');
@@ -39,13 +39,12 @@ it.each(['old-host', 'viewer-only', 'missing-command', 'wrong-route'] as const)(
   expect(request).toHaveBeenCalledOnce(); expect(request.mock.calls[0][0]).toBe('GET');
 });
 it.each(['epoch', 'expiry', 'retirement'] as const)('rechecks %s before the one mutation dispatch', async reason => {
-  const { client, request, retire } = setup(), original = preview();
-  if (reason === 'expiry') original.expiresAt = Date.now() - 1;
-  request.mockImplementationOnce(async () => { if (reason === 'retirement') retire(); return reply({ ...capabilities(), ...(reason === 'epoch' && { epoch: 'new-epoch' }) }); });
+  const { client, request, retire, advanceReview } = setup(); const original = await client.prepare(preview().selection, 'intent-1'); request.mockClear();
+  request.mockImplementationOnce(async () => { if (reason === 'retirement') retire(); if (reason === 'expiry') advanceReview(300_000); return reply({ ...capabilities(), ...(reason === 'epoch' && { epoch: 'new-epoch' }) }); });
   await expect(client.submit(original)).rejects.toThrow(); expect(request).toHaveBeenCalledOnce(); expect(request.mock.calls[0][0]).toBe('GET');
 });
 it.each(['disconnect', '403', '500', 'pending', 'generic-complete'] as const)('keeps post-dispatch %s unknown and never automatically resubmits or polls', async reason => {
-  const { client, request } = setup(), original = preview();
+  const { client, request } = setup(), original = await client.prepare(preview().selection, 'intent-1'); request.mockClear();
   request.mockResolvedValueOnce(reply(capabilities()));
   if (reason === 'disconnect') request.mockRejectedValueOnce(new Error('/private/transport-error'));
   else request.mockResolvedValueOnce(reason === 'pending' ? reply({ status: 'pending' }, 202) : reason === 'generic-complete'
@@ -64,12 +63,12 @@ it('turns a refused original receipt into an explicit unknown GET result, withou
   expect(request).toHaveBeenCalledExactlyOnceWith('GET', `${DELETE_PATCH_OUTCOME_PATH}/host-epoch/intent-1`, undefined, expect.any(Object));
 });
 it('shows a matching healthy pending receipt without confirmation, polling or another submission', async () => {
-  const { client, request } = setup(), original = preview();
+  const { client, request } = setup(), original = await client.prepare(preview().selection, 'intent-1'); request.mockClear();
   request.mockResolvedValueOnce(reply(capabilities())).mockResolvedValueOnce(reply({ version: 1, epoch: original.epoch, commandId: original.commandId, status: 'pending' }, 202));
   expect(await client.submit(original)).toEqual({ state: 'unknown', artifacts: [], reason: 'delete_patch_disposition_pending' }); expect(request).toHaveBeenCalledTimes(2);
 });
 it.each(['delete_patch_executor_unavailable', 'delete_patch_viewer_update_required'])('reports the exact pre-effect %s gate as refused without replay', async code => {
-  const { client, request } = setup(), original = preview(); request.mockResolvedValueOnce(reply(capabilities())).mockResolvedValueOnce(reply({ version: 1, epoch: original.epoch, commandId: original.commandId, status: 'rejected', error: { code } }, 409));
+  const { client, request } = setup(), original = await client.prepare(preview().selection, 'intent-1'); request.mockClear(); request.mockResolvedValueOnce(reply(capabilities())).mockResolvedValueOnce(reply({ version: 1, epoch: original.epoch, commandId: original.commandId, status: 'rejected', error: { code } }, 409));
   expect(await client.submit(original)).toEqual({ state: 'refused', artifacts: [], reason: code }); await expect(client.submit(original)).rejects.toThrow('status_only'); expect(request).toHaveBeenCalledTimes(2);
 });
 
