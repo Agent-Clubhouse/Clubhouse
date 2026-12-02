@@ -9,6 +9,7 @@ const legacy: ParityEntry = { kind: 'legacy-unclassified', reason: 'Existing cha
  * Route paths are concrete matching examples; IDs stand in for a host-resolved target.
  * Remote means an equivalent exists, not proof of device/runtime acceptance. */
 export const REMOTE_PARITY_INVENTORY: Readonly<Record<string, ParityEntry>> = {
+  "agent:read-cli-config-scopes": { kind: 'legacy-unclassified', reason: 'Read-only CLI file snapshots; remote integration and parity classification remain pending.' },
   // MANAGED
   "managed:list-parts": legacy,
   "managed:get-part": legacy,

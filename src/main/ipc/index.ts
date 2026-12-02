@@ -1,3 +1,4 @@
+import { registerCliConfigScopesHandlers } from './cli-config-scopes-handlers';
 import { registerContentContextMenu } from './content-context-menu-handlers';
 import { enableSettingsAudit } from '../services/settings-audit';
 import { registerPtyHandlers } from './pty-handlers';
@@ -83,6 +84,7 @@ export function registerAllHandlers(): void {
   registerLegacyPatchPreviewHandlers();
   registerChatHandlers();
   registerAgentSettingsHandlers();
+  registerCliConfigScopesHandlers();
   registerLegacyDefaultsHandlers();
   registerSkillBundleHandlers();
   registerManagedAgentsHandlers();

@@ -1,5 +1,6 @@
 import { permissionRulesFromLines } from '../../../shared/permission-rules';
 import { CodexMcpSection } from './CodexMcpSection';
+import { CliConfigScopesSection } from './CliConfigScopesSection';
 import { isLocalInstructionsView } from '../../../shared/local-agent-instructions';
 import { RemoteAgentSettingsView } from './RemoteAgentSettingsView';
 import { AgentConfigRecoveryNotice } from './AgentConfigRecoveryNotice';
@@ -1582,6 +1583,7 @@ function LocalAgentSettingsView({ agent }: Props) {
         <div className={`${(!pageMode || page === 'instructions' || page === 'preview') ? 'max-w-[1200px]' : 'max-w-[720px]'} ${pageMode ? 'px-4 @min-[700px]:px-10 pt-7 pb-10' : 'px-6 pt-4 pb-10'}`}>
           {runningLine}
           {body}
+          {(!pageMode || page === 'general') && <CliConfigScopesSection projectPath={projectPath} agentId={agent.id} refreshKey={refreshKey} />}
         </div>
       </div>
 

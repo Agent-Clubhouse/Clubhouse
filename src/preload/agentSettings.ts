@@ -6,6 +6,8 @@ import type { PluginAgentDefaultsParts } from '../shared/plugin-agent-defaults';
 
 export const agentSettings = {
   agentSettings: {
+  readCliConfigScopes: (projectPath: string, agentId: string): Promise<import('../shared/cli-config-scopes').CliConfigScopes> =>
+    ipcRenderer.invoke(IPC.AGENT.READ_CLI_CONFIG_SCOPES, projectPath, agentId),
   readInstructions: (worktreePath: string, projectPath?: string, agentId?: string): Promise<LocalInstructionsView> =>
     ipcRenderer.invoke(IPC.AGENT.READ_INSTRUCTIONS, worktreePath, projectPath, ...(agentId === undefined ? [] : [agentId])),
   saveInstructions: (token: string, content: string): Promise<LocalInstructionsSave> =>

@@ -192,6 +192,7 @@ vi.stubGlobal('clubhouse', {
     githubRef: async () => ({ ok: false, reason: 'unavailable' }),
   },
   agentSettings: {
+    readCliConfigScopes: async () => ({ status: 'ok', scopes: [] }),
     readInstructions: async () => '',
     saveInstructions: asyncNoop,
     readMcpConfig: async () => [],

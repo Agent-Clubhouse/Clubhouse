@@ -135,6 +135,7 @@ export const IPC = {
     SAVE_HANDOFF_ARTIFACT: 'project:save-handoff-artifact',
   },
   AGENT: {
+    READ_CLI_CONFIG_SCOPES: 'agent:read-cli-config-scopes',
     CREATE_DURABLE: 'agent:create-durable',
     DURABLE_CREATION_EVENT: 'agent:durable-creation-event',
     LIST_DURABLE: 'agent:list-durable',
