@@ -1,5 +1,6 @@
 import { auditChanged, projectAuditTarget } from '../services/settings-audit';
-import { ipcMain } from 'electron';
+import { ipcMain, type IpcMainInvokeEvent } from 'electron';
+import { createLocalInstructionsEditor } from '../services/local-agent-instructions';
 import { IPC } from '../../shared/ipc-channels';
 import type { ProjectAgentDefaultsPatch } from '../../shared/types';
 import { assertPluginAgentDefaultsParts, withPluginParts, type PluginAgentDefaultsParts } from '../../shared/plugin-agent-defaults';
@@ -9,8 +10,10 @@ import * as agentSettings from '../services/agent-settings-service';
 import { SettingsConventions } from '../services/agent-settings-service';
 import { resolveOrchestrator } from '../services/agent-system';
 import * as path from 'path';
+import * as fs from 'fs';
+import { getBaseDirPath } from '../services/base-dir';
 import { withAgentTransition } from '../services/agent-transition';
-import { peekDurableConfigs, getDurableConfig } from '../services/agent-config';
+import { peekDurableConfigs, getDurableConfig, peekCachedDurableConfig } from '../services/agent-config';
 import { getProjectConfigBreakdown, removePluginInjectionItem, saveProjectUserDefaults } from '../services/config-provenance-service';
 import { appLog } from '../services/log-service';
 import { withValidatedArgs, stringArg, objectArg, arrayArg } from './validation';
@@ -76,45 +79,84 @@ async function saveAgentMcp(worktreePath: string, content: string, projectPath?:
   return context.agentId ? withAgentTransition(context.agentId, () => save(context)) : save(context);
 }
 
-async function selectedInstructions(worktreePath: string, projectPath: string | undefined, agentId: string, content?: string) {
-  if (!projectPath) throw new Error('A project is required for agent instructions.');
-  const run = async () => {
-    // Local selection chooses the provider/file only. Strict registration/display,
-    // primary-file and publication witnesses belong to the remote adapter.
-    const agent = await getDurableConfig(projectPath, agentId);
-    const provider = agent?.orchestrator === undefined ? await resolveOrchestrator(projectPath) : await resolveOrchestrator(projectPath, agent.orchestrator);
-    if (content === undefined) return provider.readInstructions(worktreePath);
-    await auditChanged('agent', 'agent.instructions', projectAuditTarget(worktreePath));
-    await provider.writeInstructions(worktreePath, content);
+/** Passive scalar snapshot: missing/unregistered local metadata remains supported. */
+function instructionsSelectionMetadata(projectPath: string | undefined, agentId: string | undefined) {
+  if (!projectPath) return '';
+  const record = (raw: unknown): Record<string, unknown> | undefined => raw && typeof raw === 'object' ? raw as Record<string, unknown> : undefined;
+  const read = (file: string, pick: (raw: unknown) => unknown) => {
+    try { return pick(JSON.parse(fs.readFileSync(file, 'utf8'))); }
+    catch (error) {
+      // telemetry-exempt: preserve the local resolver's fallback, but witness its state.
+      return { unreadable: (error as NodeJS.ErrnoException).code ?? 'invalid' };
+    }
   };
-  return content === undefined ? run() : withAgentTransition(agentId, run);
+  const fields = (agent: unknown) => {
+    const row = record(agent);
+    return [row?.id, row?.createdAt, row?.orchestrator, row?.worktreePath, row?.creation, row?.disposedAt];
+  };
+  return JSON.stringify([
+    agentId && fields(peekCachedDurableConfig(projectPath, agentId)),
+    agentId && read(path.join(projectPath, '.clubhouse', 'agents.json'), raw => fields(Array.isArray(raw) ? raw.find(agent => record(agent)?.id === agentId) : undefined)),
+    read(path.join(projectPath, '.clubhouse', 'settings.json'), raw => record(raw)?.orchestrator),
+    read(path.join(getBaseDirPath(), 'projects.json'), raw => {
+      const projects = record(raw)?.projects;
+      return Array.isArray(projects) ? record(projects.find(project => record(project)?.path === projectPath))?.orchestrator : undefined;
+    }),
+  ]);
+}
+
+/** Resolve only the original local selection; no resolved target path is accepted from IPC. */
+async function selectedInstructions(worktreePath: string, projectPath?: string, agentId?: string) {
+  if (agentId && !projectPath) throw new Error('A project is required for agent instructions.');
+  const agent = agentId ? await getDurableConfig(projectPath!, agentId) : undefined;
+  const provider = projectPath ? (agent?.orchestrator === undefined
+    ? await resolveOrchestrator(projectPath) : await resolveOrchestrator(projectPath, agent.orchestrator)) : undefined;
+  const file = provider ? provider.instructionsPathOf?.(worktreePath) : path.join(worktreePath, 'CLAUDE.md');
+  if (!file) throw new Error('Instructions are unavailable for this provider.');
+  const admitted = instructionsSelectionMetadata(projectPath, agentId);
+  return { file, root: worktreePath, current: () => {
+    if (instructionsSelectionMetadata(projectPath, agentId) !== admitted) throw new Error('local_instructions_stale');
+  }, key: JSON.stringify([projectPath, agentId, worktreePath, provider?.id,
+    agent?.id, agent?.createdAt, agent?.orchestrator, agent?.worktreePath, agent?.creation, agent?.disposedAt]) };
 }
 
 export function registerAgentSettingsHandlers(): void {
+  const instructions = createLocalInstructionsEditor();
+  const documents = new WeakMap<object, Map<string, object>>();
+  const documentOwner = (event: IpcMainInvokeEvent) => {
+    if (!event.senderFrame || event.sender.isDestroyed()) throw new Error('Instructions document retired.');
+    let owners = documents.get(event.sender);
+    if (!owners) {
+      owners = new Map(); documents.set(event.sender, owners);
+      const retire = () => owners!.clear();
+      event.sender.on('did-start-navigation', retire);
+      event.sender.once('destroyed', retire);
+    }
+    const key = `${event.senderFrame.processId}:${event.senderFrame.routingId}`;
+    if (!owners.has(key)) owners.set(key, {});
+    return owners.get(key)!;
+  };
   ipcMain.handle(IPC.AGENT.READ_INSTRUCTIONS, withValidatedArgs(
     [stringArg(), stringArg({ optional: true }), stringArg({ optional: true })],
-    async (_event, worktreePath, projectPath, agentId) => {
-      if (agentId) return selectedInstructions(worktreePath, projectPath, agentId);
-      if (projectPath) {
-        const provider = await resolveOrchestrator(projectPath);
-        return await provider.readInstructions(worktreePath);
-      }
-      return agentSettings.readClaudeMd(worktreePath);
+    async (event, worktreePath, projectPath, agentId) => {
+      const owner = documentOwner(event);
+      const resolve = async () => {
+        if (documentOwner(event) !== owner) throw new Error('Instructions document retired.');
+        const selection = await selectedInstructions(worktreePath, projectPath, agentId);
+        const current = selection.current;
+        return { ...selection, current: () => {
+          if (documentOwner(event) !== owner) throw new Error('Instructions document retired.');
+          current();
+        } };
+      };
+      return instructions.read(owner, resolve,
+        run => agentId ? withAgentTransition(agentId, run) : run(),
+        () => auditChanged('agent', 'agent.instructions', projectAuditTarget(worktreePath)));
     },
   ));
-
   ipcMain.handle(IPC.AGENT.SAVE_INSTRUCTIONS, withValidatedArgs(
-    [stringArg(), stringArg({ minLength: 0 }), stringArg({ optional: true }), stringArg({ optional: true })],
-    async (_event, worktreePath, content, projectPath, agentId) => {
-      if (agentId) return selectedInstructions(worktreePath, projectPath, agentId, content);
-      await auditChanged('agent', 'agent.instructions', projectAuditTarget(worktreePath));
-      if (projectPath) {
-        const provider = await resolveOrchestrator(projectPath);
-        await provider.writeInstructions(worktreePath, content);
-      } else {
-        await agentSettings.writeClaudeMd(worktreePath, content);
-      }
-    },
+    [stringArg(), stringArg({ minLength: 0 })],
+    async (event, token, content) => instructions.save(documentOwner(event), token, content),
   ));
 
   ipcMain.handle(IPC.AGENT.READ_MCP_CONFIG, withValidatedArgs(

@@ -52,7 +52,7 @@ beforeEach(() => {
   window.clubhouse.project.readDefaultMcps = vi.fn(async () => ['github', 'linear']) as never;
   window.clubhouse.project.readLaunchWrapper = vi.fn(async () => ({ binary: 'wrap' })) as never;
   window.clubhouse.agentSettings.readMcpConfig = vi.fn(async () => [{ name: 'playwright' }]) as never;
-  window.clubhouse.agentSettings.readInstructions = vi.fn(async () => 'one\ntwo\nthree\n') as never;
+  window.clubhouse.agentSettings.readInstructions = vi.fn(async () => ({ text: 'one\ntwo\nthree\n', token: 'a'.repeat(64) })) as never;
 });
 
 afterEach(() => {

@@ -1,4 +1,5 @@
 import { describe, it, expect, beforeEach, vi } from 'vitest';
+import * as path from 'path';
 
 vi.mock('electron', () => ({
   ipcMain: { handle: vi.fn() },
@@ -33,6 +34,8 @@ vi.mock('../services/agent-settings-service', () => ({
 vi.mock('../services/agent-system', () => ({
   resolveOrchestrator: vi.fn(async () => ({
     conventions: { configDir: '.claude', localInstructionsFile: 'CLAUDE.md' },
+    id: 'claude-code',
+    instructionsPathOf: (folder: string) => path.join(folder, 'CLAUDE.md'),
     readInstructions: vi.fn(() => 'provider instructions'),
     writeInstructions: vi.fn(),
   })),
@@ -158,29 +161,24 @@ describe('agent-settings-handlers', () => {
 
   // --- Instructions ---
 
-  it('READ_INSTRUCTIONS uses provider when projectPath is given', async () => {
-    const handler = handlers.get(IPC.AGENT.READ_INSTRUCTIONS)!;
-    await handler({}, '/worktree', '/project');
-    expect(agentSystem.resolveOrchestrator).toHaveBeenCalledWith('/project');
+  it.each([false, true])('pairs folder reads and token-only saves with project=%s', async withProject => {
+    const fs = await import('fs/promises'), os = await import('os'), path = await import('path');
+    const folder = await fs.mkdtemp(path.join(os.tmpdir(), 'handler-instruction-'));
+    const project = withProject ? path.join(folder, 'project') : undefined;
+    const event = { sender: { isDestroyed: () => false, on: vi.fn(), once: vi.fn() }, senderFrame: { processId: 1, routingId: 1 } };
+    try {
+      await fs.writeFile(path.join(folder, 'CLAUDE.md'), 'original');
+      const view = await handlers.get(IPC.AGENT.READ_INSTRUCTIONS)!(event, folder, project);
+      expect(view).toMatchObject({ text: 'original', token: expect.any(String) });
+      expect(await handlers.get(IPC.AGENT.SAVE_INSTRUCTIONS)!(event, view.token, 'new content')).toMatchObject({ status: 'saved', view: { text: 'new content' } });
+      expect(agentSettings.writeClaudeMd).not.toHaveBeenCalled();
+      if (project) expect(agentSystem.resolveOrchestrator).toHaveBeenCalledWith(project);
+    } finally { await fs.rm(folder, { recursive: true, force: true }); }
   });
-
-  it('READ_INSTRUCTIONS falls back to readClaudeMd without projectPath', async () => {
-    const handler = handlers.get(IPC.AGENT.READ_INSTRUCTIONS)!;
-    const result = await handler({}, '/worktree');
-    expect(agentSettings.readClaudeMd).toHaveBeenCalledWith('/worktree');
-    expect(result).toBe('# Instructions');
-  });
-
-  it('SAVE_INSTRUCTIONS uses provider when projectPath given', async () => {
-    const handler = handlers.get(IPC.AGENT.SAVE_INSTRUCTIONS)!;
-    await handler({}, '/worktree', 'new content', '/project');
-    expect(agentSystem.resolveOrchestrator).toHaveBeenCalledWith('/project');
-  });
-
-  it('SAVE_INSTRUCTIONS falls back to writeClaudeMd without projectPath', async () => {
-    const handler = handlers.get(IPC.AGENT.SAVE_INSTRUCTIONS)!;
-    await handler({}, '/worktree', 'new content');
-    expect(agentSettings.writeClaudeMd).toHaveBeenCalledWith('/worktree', 'new content');
+  it('never treats a legacy save path as write authority', async () => {
+    const event = { sender: { isDestroyed: () => false, on: vi.fn(), once: vi.fn() }, senderFrame: { processId: 1, routingId: 1 } };
+    expect(await handlers.get(IPC.AGENT.SAVE_INSTRUCTIONS)!(event, path.resolve('worktree'), 'NEVER')).toEqual({ status: 'read_retired' });
+    expect(agentSettings.writeClaudeMd).not.toHaveBeenCalled();
   });
 
   // --- MCP ---

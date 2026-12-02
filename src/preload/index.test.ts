@@ -57,6 +57,16 @@ describe('preload IPC bridge', () => {
     invoke.mockResolvedValue('bridge-result');
   });
 
+  it('returns the paired local read and sends only its token and proposed text on save', async () => {
+    const view = { text: 'original', token: 'a'.repeat(64) };
+    invoke.mockResolvedValueOnce(view);
+    await expect(api.agentSettings.readInstructions('/folder', '/project', 'agent')).resolves.toEqual(view);
+    expect(invoke).toHaveBeenLastCalledWith('agent:read-instructions', '/folder', '/project', 'agent');
+    invoke.mockResolvedValueOnce({ status: 'stale' });
+    await expect(api.agentSettings.saveInstructions(view.token, 'draft')).resolves.toEqual({ status: 'stale' });
+    expect(invoke).toHaveBeenLastCalledWith('agent:save-instructions', view.token, 'draft');
+  });
+
   it('forwards checkpoint read, review, submit and status without hiding host refusal', async () => {
     const target = { projectId: 'project', agentId: 'agent' };
     const change = { target, revision: 'a'.repeat(64), action: 'revert' as const };

@@ -47,14 +47,38 @@ beforeEach(async () => {
   fixture.running = false; fixture.beforeAudit = undefined; fixture.handlers.clear(); clearAgentConfigCache(); registerBuiltinProviders(); registerAgentSettingsHandlers();
 });
 afterEach(async () => { for (const host of hosts.splice(0)) host.operations.close(); clearAgentConfigCache(); await fsp.rm(fixture.home, { recursive: true, force: true }); expect(fixture.deny).not.toHaveBeenCalled(); });
-const read = (folder = worktree) => fixture.handlers.get(IPC.AGENT.READ_INSTRUCTIONS)!({}, folder, root, 'selected');
-const save = (text = 'Human edit', folder = worktree) => fixture.handlers.get(IPC.AGENT.SAVE_INSTRUCTIONS)!({}, folder, text, root, 'selected');
+const sender = { isDestroyed: () => false, on: vi.fn(), once: vi.fn() };
+const event = { sender, senderFrame: { processId: 1, routingId: 1 } };
+const tokens = new Map<string, string>();
+const read = async (folder = worktree) => {
+  const view = await fixture.handlers.get(IPC.AGENT.READ_INSTRUCTIONS)!(event, folder, root, 'selected') as { text: string; token: string };
+  tokens.set(folder, view.token); return view.text;
+};
+const save = async (text = 'Human edit', folder = worktree) => {
+  const result = await fixture.handlers.get(IPC.AGENT.SAVE_INSTRUCTIONS)!(event, tokens.get(folder), text);
+  expect(result).toMatchObject({ status: 'saved' }); return result;
+};
+it('protects folder and Dispatcher saves without an agentId, and rejects another document', async () => {
+  const view = await fixture.handlers.get(IPC.AGENT.READ_INSTRUCTIONS)!(event, worktree, root) as { token: string; text: string };
+  expect(view.text).toBe('Claude custom text');
+  const other = { ...event, senderFrame: { processId: 1, routingId: 2 } };
+  expect(await fixture.handlers.get(IPC.AGENT.SAVE_INSTRUCTIONS)!(other, view.token, 'NEVER')).toEqual({ status: 'read_retired' });
+  expect(await fixture.handlers.get(IPC.AGENT.SAVE_INSTRUCTIONS)!(event, view.token, 'Dispatcher edit')).toMatchObject({ status: 'saved' });
+  expect(await fsp.readFile(path.join(worktree, 'CLAUDE.md'), 'utf8')).toBe('Dispatcher edit');
+});
+it('retires the local read when its document navigates', async () => {
+  await read();
+  const callback = sender.on.mock.calls.filter(([name]) => name === 'did-start-navigation').slice(-1)[0][1];
+  callback();
+  expect(await fixture.handlers.get(IPC.AGENT.SAVE_INSTRUCTIONS)!(event, tokens.get(worktree), 'NEVER')).toEqual({ status: 'read_retired' });
+  expect(await fsp.readFile(path.join(worktree, 'AGENTS.md'), 'utf8')).toBe('Codex custom text');
+});
 it('the actual local IPC uses selected Codex instead of the project default and leaves Claude bytes alone', async () => {
   const write = vi.spyOn(getProvider('codex-cli')!, 'writeInstructions');
   await getDurableConfig(root, 'selected');
   expect(await read()).toBe('Codex custom text'); await save();
   expect(resolveOrchestrator).toHaveBeenCalledWith(root, 'codex-cli');
-  expect(write).toHaveBeenCalledExactlyOnceWith(worktree, 'Human edit');
+  expect(write).not.toHaveBeenCalled(); // The editor now uses the shared strict writer.
   expect(auditChanged).toHaveBeenCalledWith('agent', 'agent.instructions', 'private-project-target');
   expect(await fsp.readFile(path.join(worktree, 'AGENTS.md'), 'utf8')).toBe('Human edit');
   expect(await fsp.readFile(path.join(worktree, 'CLAUDE.md'), 'utf8')).toBe('Claude custom text');
@@ -211,7 +235,7 @@ it.skipIf(process.platform === 'win32')('local Claude override follows CLAUDE.md
   await expect(captureAgentInstructionsFile(root, 'selected', () => {})).rejects.toThrow();
   expect(await read()).toBe('Codex custom text'); await save('Human linked file edit');
   expect(resolveOrchestrator).toHaveBeenCalledWith(root, 'claude-code');
-  expect(readProvider).toHaveBeenCalledExactlyOnceWith(worktree); expect(writeProvider).toHaveBeenCalledExactlyOnceWith(worktree, 'Human linked file edit');
+  expect(readProvider).not.toHaveBeenCalled(); expect(writeProvider).not.toHaveBeenCalled(); // Paired capture and strict target writer.
   expect(await fsp.readFile(path.join(worktree, 'AGENTS.md'), 'utf8')).toBe('Human linked file edit');
   expect((await fsp.lstat(file)).isSymbolicLink()).toBe(true); expect((await fsp.lstat(file)).ino).toBe(before.ino); expect(await fsp.readlink(file)).toBe('AGENTS.md');
 });

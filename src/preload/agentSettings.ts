@@ -1,14 +1,15 @@
 import { ipcRenderer } from 'electron';
 import { IPC } from '../shared/ipc-channels';
+import type { LocalInstructionsView, LocalInstructionsSave } from '../shared/local-agent-instructions';
 import type { ProjectAgentDefaultsPatch } from '../shared/types';
 import type { PluginAgentDefaultsParts } from '../shared/plugin-agent-defaults';
 
 export const agentSettings = {
   agentSettings: {
-  readInstructions: (worktreePath: string, projectPath?: string, agentId?: string) =>
+  readInstructions: (worktreePath: string, projectPath?: string, agentId?: string): Promise<LocalInstructionsView> =>
     ipcRenderer.invoke(IPC.AGENT.READ_INSTRUCTIONS, worktreePath, projectPath, ...(agentId === undefined ? [] : [agentId])),
-  saveInstructions: (worktreePath: string, content: string, projectPath?: string, agentId?: string) =>
-    ipcRenderer.invoke(IPC.AGENT.SAVE_INSTRUCTIONS, worktreePath, content, projectPath, ...(agentId === undefined ? [] : [agentId])),
+  saveInstructions: (token: string, content: string): Promise<LocalInstructionsSave> =>
+    ipcRenderer.invoke(IPC.AGENT.SAVE_INSTRUCTIONS, token, content),
   readMcpConfig: (worktreePath: string, projectPath?: string, agentId?: string) =>
     ipcRenderer.invoke(IPC.AGENT.READ_MCP_CONFIG, worktreePath, projectPath, agentId),
   listSkills: (worktreePath: string, projectPath?: string, agentId?: string) =>
