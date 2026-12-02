@@ -7,6 +7,8 @@ shows bounded ignored-file/folder metadata in the same explicit confirmation;
 zero ignored entries has no notice. Save passes an opaque reference, not a path
 or renderer authority. The original window, registered row, stopped runtime,
 worktree directory, repository, chosen base and classification remain pinned.
+The preview starts only after the selected target’s ordinary Git status query
+settles, so its index refresh cannot race the original preservation capture.
 The desktop Save IPC refuses a missing reference before opening the picker;
 main-private ordinary native callers retain their existing zero-ignore controls.
 A cancelled/refused Save cannot kill or hide a quick child. Other delete modes

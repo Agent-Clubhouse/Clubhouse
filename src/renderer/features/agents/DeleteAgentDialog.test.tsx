@@ -484,4 +484,12 @@ describe('local same-confirmation ignored preview', () => {
     fireEvent.click(screen.getByText('Save as patch')); await waitFor(() => expect(mockExecuteDelete).toHaveBeenCalledWith('save-patch', '/home/user/project', undefined, 'current-A'));
   });
 
+  it('captures the preservation preview only after ordinary selected-target Git status has settled', async () => {
+    let resolve!: (value: unknown) => void; vi.mocked(window.clubhouse.agent.getWorktreeStatus).mockReturnValue(new Promise(r => { resolve = r; }) as never);
+    render(<DeleteAgentDialog />); expect(window.clubhouse.agent.previewDeletePatchExport).not.toHaveBeenCalled();
+    await act(async () => { resolve({ isValid: true, uncommittedFiles: [{ path: 'tracked', status: 'M' }], unpushedCommits: [], hasRemote: true }); });
+    await screen.findByTestId('legacy-ignored-notice'); expect(window.clubhouse.agent.previewDeletePatchExport).toHaveBeenCalledOnce();
+    expect(mockExecuteDelete).not.toHaveBeenCalled();
+  });
+
 });

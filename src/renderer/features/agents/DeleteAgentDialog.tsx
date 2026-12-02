@@ -123,7 +123,11 @@ function SelectedDeleteAgentDialog({ retainedAgent }: { retainedAgent: import('.
   const [executing, setExecuting] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [patchActive, setPatchActive] = useState(false);
-  const localPreview = useLegacyPatchPreview(!isRemote ? activeProject?.path : undefined, !isRemote ? deleteDialogAgent ?? undefined : undefined, !!agent?.worktreePath);
+  const localSelection = useMemo(() => ({ path: activeProject?.path, agent: deleteDialogAgent }), [activeProject?.path, deleteDialogAgent]);
+  const [checkedSelection, setCheckedSelection] = useState<typeof localSelection>();
+  // Ordinary status may refresh Git's index. Capture the preservation witness
+  // after that read finishes, never concurrently against an older selection.
+  const localPreview = useLegacyPatchPreview(!isRemote ? activeProject?.path : undefined, !isRemote ? deleteDialogAgent ?? undefined : undefined, !!agent?.worktreePath && !loading && checkedSelection === localSelection && !!status?.isValid && !status.checkError);
 
   const fetchStatus = useCallback(async () => {
     if (!deleteDialogAgent) return;
@@ -147,6 +151,7 @@ function SelectedDeleteAgentDialog({ retainedAgent }: { retainedAgent: import('.
         setStatus(s);
         setHelperCount(helpers.length);
         setAllHelperCount(allHelpers.length);
+        setCheckedSelection(localSelection);
       }
     } catch (err) {
       // telemetry-exempt: the failure blocks deleting and reaches the user in the dialog.
@@ -157,7 +162,7 @@ function SelectedDeleteAgentDialog({ retainedAgent }: { retainedAgent: import('.
       });
     }
     setLoading(false);
-  }, [deleteDialogAgent, activeProject, isRemote, remoteParts, remoteProjectParts, remoteTargetValid, requestWorktreeStatus]);
+  }, [deleteDialogAgent, activeProject, isRemote, remoteParts, remoteProjectParts, remoteTargetValid, requestWorktreeStatus, localSelection]);
 
   useEffect(() => {
     fetchStatus();
