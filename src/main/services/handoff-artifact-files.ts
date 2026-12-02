@@ -7,18 +7,8 @@ import { HANDOFF_CHUNK_BYTES } from '../../shared/handoff-transfer';
 import { HANDOFF_SECRET_CONTENT_MAX_BYTES, scanHandoffSecrets } from '../../shared/handoff-secrets';
 import { canonicalHandoffArtifactManifest, isArtifactId, isArtifactName, parseHandoffArtifactManifest, type HandoffArtifactManifest, type ArtifactDetectedType } from '../../shared/handoff-artifacts';
 import { Staging } from './handoff-transfer-receiver';
-
-export type ArtifactFailure = 'invalid' | 'unsafe_entry' | 'bounds_exceeded' | 'secret_blocked' | 'changed' | 'busy' | 'hash_mismatch' | 'interrupted' | 'cancelled' | 'refused' | 'filesystem_failed' | 'outcome_unknown';
-export class HandoffArtifactError extends Error {
-  readonly findingClasses: string[];
-  cleanupFailed = false;
-  constructor(readonly code: ArtifactFailure, findings: readonly { rule: string }[] = []) {
-    super(`artifact_${code}`); this.findingClasses = [...new Set(findings.map(finding => finding.rule))].slice(0, 64);
-  }
-}
-export function artifactFailure(error: unknown): HandoffArtifactError {
-  return error instanceof HandoffArtifactError ? error : new HandoffArtifactError('filesystem_failed');
-}
+import { HandoffArtifactError, artifactFailure, type ArtifactFailure } from './handoff-artifact-errors';
+export { HandoffArtifactError, artifactFailure, type ArtifactFailure } from './handoff-artifact-errors';
 const fail = (code: ArtifactFailure): never => { throw new HandoffArtifactError(code); };
 const stamp = (value: fs.BigIntStats) => [value.dev, value.ino, value.mode, value.nlink, value.size, value.mtimeNs, value.ctimeNs].join(':');
 export function artifactInspection(name: string, sample: Uint8Array, size: number): HandoffArtifactManifest['inspection'] {
@@ -35,7 +25,7 @@ export function artifactInspection(name: string, sample: Uint8Array, size: numbe
   return { detected, archive: !['text', 'binary'].includes(detected) || /\.(?:zip|gz|tgz|tar|bz2|xz|zst|7z|rar)$/i.test(name), coverage };
 }
 export function inspectArtifactSecrets(name: string, bytes: Uint8Array): void {
-  const findings = scanHandoffSecrets(name, bytes);
+  const findings = [...scanHandoffSecrets(name, bytes), ...scanHandoffSecrets('artifact-metadata.json', Buffer.from(name))];
   if (findings.length) throw new HandoffArtifactError('secret_blocked', findings);
 }
 export function sealArtifactManifest(value: Omit<HandoffArtifactManifest, 'manifest_sha256'>, bounds: HandoffTransferBounds = HANDOFF_TRANSFER_DEFAULTS): HandoffArtifactManifest {
