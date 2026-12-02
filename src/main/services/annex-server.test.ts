@@ -4477,7 +4477,7 @@ describe('annex-server', () => {
       expect((await request(port, 'GET', '/api/v1/app/managed-templates/templates/operations')).status).toBe(200);
       expect(hostPickFixture.managedTemplates.read.mock.calls.at(-1)![0]).toEqual({ templateId: 'operations' });
       expect(hostPickFixture.managedTemplates.operations.status).toHaveBeenCalledTimes(1);
-      expect(annexServer.resolveAnnexHttpRoute('GET', '/api/v1/projects/project/agents/agent/managed-templates')).toBeNull();
+      expect(annexServer.resolveAnnexHttpRoute('GET', '/api/v1/projects/project/agents/agent/managed-templates')).toBeUndefined();
       const creator = '/api/v1/app/managed-templates/new';
       const empty = await request(port, 'GET', creator); expect(empty.status).toBe(200); expect(JSON.parse(empty.body).template).toBeNull();
       expect(hostPickFixture.managedTemplates.read.mock.calls.at(-1)![0]).toEqual({});
