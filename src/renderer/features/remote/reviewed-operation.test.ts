@@ -46,3 +46,10 @@ it('keeps instruction refusals coded and never repeats a submit after an uncerta
     .rejects.toMatchObject({ posted: true, admission: { operation: 'original', admission: 'private-token' } });
   expect(submit).toHaveBeenCalledTimes(1); expect(status).not.toHaveBeenCalled();
 });
+it.each(['agent_provider_skills_read_retired', 'agent_provider_skills_transport_retired'])('explains %s without exposing private skill errors', async code => {
+  const { refusalCode } = await import('./reviewed-operation');
+  expect(refusalCode(new Error(`${code}: PRIVATE_SKILL_ERROR`))).toBe(code);
+  const message = describeRefusal(code, 'skill file');
+  expect(message).toContain('original host or document connection changed');
+  expect(message).not.toContain('PRIVATE_SKILL_ERROR');
+});
