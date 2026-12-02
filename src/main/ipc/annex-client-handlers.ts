@@ -34,6 +34,7 @@ import { parsePairingRecoveryRequest } from '../../shared/annex-pairing-recovery
 import { randomBytes } from 'crypto';
 import { isAgentInstructionsTarget, isAgentInstructionsChange } from '../../shared/remote-agent-instructions';
 import { isAgentProviderMcpTarget, isAgentProviderMcpChange, isAgentProviderMcpChangeShape, providerMcpMessageFits } from '../../shared/remote-agent-provider-mcp';
+import { isAgentPermissionsTarget, isAgentPermissionsChange, isAgentPermissionsChangeShape, permissionsMessageFits } from '../../shared/remote-agent-permissions';
 import { isAgentProviderSkillsAgent, isAgentProviderSkillsTarget, isAgentProviderSkillsChange } from '../../shared/remote-agent-provider-skills';
 
 /**
@@ -903,6 +904,26 @@ export function registerAnnexClientHandlers(): void {
       if (action === 'submit' && isHostOperationCommit({ operation: input.operation, admission: input.admission })) result = await annexClient.submitAgentProviderMcp(host, input.target, { operation: input.operation as string, admission: input.admission as string }, document);
       else if (action === 'status' && input.admission === undefined && typeof input.operation === 'string' && /^[a-f0-9-]{36}$/.test(input.operation)) result = await annexClient.requestAgentProviderMcpOutcome(host, input.target, input.operation, document);
       else throw new Error('agent_provider_mcp_invalid');
+    }
+    document.current(); return result;
+  });
+  ipcMain.handle(IPC.ANNEX_CLIENT.AGENT_PERMISSIONS, async (event, host: string, action: string, raw: unknown) => {
+    const document = instructionDocument(event);
+    stringArg({ minLength: 1, maxLength: 256 })(host, 'host');
+    let result: unknown;
+    if (action === 'read' && isAgentPermissionsTarget(raw)) result = await annexClient.requestAgentPermissions(host, raw, document);
+    else if (action === 'review') {
+      const input = record(raw, ['target', 'revision', 'content', 'readProof']), { readProof, ...change } = input;
+      if (!isAgentPermissionsChangeShape(change) || typeof readProof !== 'string' || !/^[a-f0-9]{64}$/.test(readProof)) throw new Error('agent_permissions_invalid');
+      if (!permissionsMessageFits({ revision: change.revision, content: change.content })) throw new Error('agent_permissions_too_large');
+      if (!isAgentPermissionsChange(change)) throw new Error('agent_permissions_invalid');
+      result = await annexClient.reviewAgentPermissions(host, { ...change, readProof }, document);
+    } else {
+      const input = record(raw, ['target', 'operation', 'admission']);
+      if (!isAgentPermissionsTarget(input.target)) throw new Error('agent_permissions_invalid');
+      if (action === 'submit' && isHostOperationCommit({ operation: input.operation, admission: input.admission })) result = await annexClient.submitAgentPermissions(host, input.target, { operation: input.operation as string, admission: input.admission as string }, document);
+      else if (action === 'status' && input.admission === undefined && typeof input.operation === 'string' && /^[a-f0-9-]{36}$/.test(input.operation)) result = await annexClient.requestAgentPermissionsOutcome(host, input.target, input.operation, document);
+      else throw new Error('agent_permissions_invalid');
     }
     document.current(); return result;
   });

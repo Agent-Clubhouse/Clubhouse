@@ -27,6 +27,8 @@ beforeEach(() => {
   window.clubhouse.annexClient.agentIconRead = vi.fn(async (_host, target) => ({ version: 1, target, revision: 'b'.repeat(64), hasImage: false, emoji: null, editable: true }));
   window.clubhouse.annexClient.agentInstructionsRead = vi.fn().mockRejectedValue(new Error('agent_instructions_not_supported_or_outcome_unknown'));
   window.clubhouse.annexClient.agentInstructionsReview = vi.fn(); window.clubhouse.annexClient.agentInstructionsSubmit = vi.fn(); window.clubhouse.annexClient.agentInstructionsOutcome = vi.fn();
+  window.clubhouse.annexClient.agentPermissionsRead = vi.fn(async (_host, target) => ({ version: 1, target, revision: 'a'.repeat(64), readProof: 'b'.repeat(64), content: '{}', provider: 'claude-code', relative: '.claude/settings.local.json', scope: 'agent-worktree', missing: false, editable: true }));
+  window.clubhouse.annexClient.agentPermissionsReview = vi.fn(); window.clubhouse.annexClient.agentPermissionsSubmit = vi.fn(); window.clubhouse.annexClient.agentPermissionsOutcome = vi.fn();
   window.clubhouse.annexClient.agentProviderMcpRead = vi.fn().mockRejectedValue(new Error('agent_provider_mcp_not_supported_or_outcome_unknown'));
   window.clubhouse.annexClient.agentProviderMcpReview = vi.fn(); window.clubhouse.annexClient.agentProviderMcpSubmit = vi.fn(); window.clubhouse.annexClient.agentProviderMcpOutcome = vi.fn();
   window.clubhouse.annexClient.agentProviderSkillsInventory = vi.fn().mockRejectedValue(new Error('agent_provider_skills_not_supported_or_outcome_unknown'));
@@ -59,6 +61,15 @@ async function changeReadyControl(label: string, value: string) {
 }
 
 describe('remote agent settings edits', () => {
+  it('mounts selected-host permission rules with dirty-page/CLI/leave guards and no local permission access', async () => {
+    const localRead = vi.spyOn(window.clubhouse.agentSettings, 'readPermissions'), localWrite = vi.spyOn(window.clubhouse.agentSettings, 'savePermissions');
+    show(); const input = await screen.findByLabelText('Allowed tools, one per line');
+    expect(window.clubhouse.annexClient.agentPermissionsRead).toHaveBeenCalledExactlyOnceWith('sat', { projectId: 'p1', agentId: 'a1' });
+    fireEvent.change(input, { target: { value: 'Read(**)' } });
+    expect(useAgentSettingsPages.getState().dirtyPages).toContain('permissions'); expect(screen.getByLabelText('CLI ID')).toBeDisabled();
+    await clickReadyButton('Close'); expect(await screen.findByText('Leave with unsaved changes?')).toBeInTheDocument();
+    expect(localRead).not.toHaveBeenCalled(); expect(localWrite).not.toHaveBeenCalled();
+  });
   it('mounts only the selected-host MCP definition and protects its draft in the existing CLI/leave guard', async () => {
     const target = { projectId: 'p1', agentId: 'a1' }, content = '{"mcpServers":{}}';
     window.clubhouse.annexClient.agentProviderMcpRead = vi.fn(async () => ({ version: 1, target, revision: 'a'.repeat(64), readProof: 'b'.repeat(64), provider: 'copilot-cli', relative: '.github/mcp.json', scope: 'shared-project-root', missing: false, editable: true, content }));
@@ -215,7 +226,7 @@ describe('remote agent settings edits', () => {
     await readyControl('Auto-sleep');
     expect(screen.getByLabelText('Name')).toBeDisabled();
     expect(screen.getByLabelText('CLI ID')).toBeDisabled();
-    expect(screen.getByText(/MCP definitions and rules have no remote edit command yet/)).toHaveTextContent('no remote edit command');
+    expect(screen.getByText(/Skill creation, deletion and managed tool editing/)).toBeInTheDocument();
     expect(screen.getByRole('link', { name: 'Track the remaining settings in #3993' })).toHaveAttribute('href', 'https://github.com/Agent-Clubhouse/Clubhouse/issues/3993');
   });
 

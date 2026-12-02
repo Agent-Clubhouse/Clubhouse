@@ -1,4 +1,5 @@
 import { parseCodexMcpConfig, CodexMcpConfigError, type ParsedCodexMcpConfig } from '../../shared/codex-mcp-config';
+import { isPermissionRules } from '../../shared/permission-rules';
 import { parseMcpJson } from '../../shared/mcp-config';
 import { replaceWildcards, type WildcardContext } from '../../shared/wildcard-replacer';
 import { auditChanges, projectAuditTarget, type AuditKeyFormat } from './settings-audit';
@@ -490,20 +491,22 @@ export async function readPermissions(worktreePath: string, conv?: SettingsConve
   if (c.permissionRules === false) return {};
   // Non-JSON settings files (e.g. TOML) are not supported — return empty
   if (c.settingsFormat && c.settingsFormat !== 'json') return {};
-  const settingsPath = path.join(worktreePath, c.configDir, c.localSettingsFile);
+  const raw = await readPermissionSettings(worktreePath, c);
+  const perms = raw.permissions;
+  if (perms === undefined) return {};
+  if (!isPermissionRules(perms)) throw new Error('Permission rules are unavailable: invalid allow/deny rules.');
+  return { allow: perms.allow, deny: perms.deny };
+}
+
+/** Missing settings are empty; inaccessible, malformed and non-object settings are unavailable. */
+async function readPermissionSettings(worktreePath: string, c: SettingsConventions): Promise<Record<string, unknown>> {
   try {
-    const raw = JSON.parse(await fsp.readFile(settingsPath, 'utf-8'));
-    const perms = raw.permissions;
-    if (!perms || typeof perms !== 'object') return {};
-    return {
-      allow: Array.isArray(perms.allow) ? perms.allow : undefined,
-      deny: Array.isArray(perms.deny) ? perms.deny : undefined,
-    };
-  } catch (err) {
-    if (!isEnoent(err)) {
-      appLog(LOG_NS, 'warn', `Failed to read permissions from ${settingsPath}`, { meta: { error: err instanceof Error ? err.message : String(err) } });
-    }
-    return {};
+    const raw = JSON.parse(await fsp.readFile(path.join(worktreePath, c.configDir, c.localSettingsFile), 'utf-8'));
+    if (!raw || typeof raw !== 'object' || Array.isArray(raw)) throw new Error('Invalid settings object');
+    return raw;
+  } catch (error) {
+    if (isEnoent(error)) return {};
+    throw new Error('Permission rules are unavailable. Check the settings file and file access before editing.');
   }
 }
 
@@ -630,24 +633,18 @@ export function assertPermissionRulesSupported(permissions: PermissionsConfig, c
   }
 }
 
-export async function writePermissions(worktreePath: string, permissions: PermissionsConfig, conv?: SettingsConventions): Promise<void> {
+export async function writePermissions(worktreePath: string, permissions: PermissionsConfig, conv?: SettingsConventions, beforeEffect?: (effect: 'directory' | 'file') => void): Promise<void> {
   const c = conv || CLAUDE_CODE_CONVENTIONS;
+  if (!isPermissionRules(permissions)) throw new Error('Invalid allow/deny permission rules.');
   assertPermissionRulesSupported(permissions, c);
   if (c.permissionRules === false) return;
   // Non-JSON settings files (e.g. TOML) are not supported — skip write
   if (c.settingsFormat && c.settingsFormat !== 'json') return;
   const settingsPath = path.join(worktreePath, c.configDir, c.localSettingsFile);
   const settingsDir = path.dirname(settingsPath);
+  const existing = await readPermissionSettings(worktreePath, c);
+  beforeEffect?.('directory');
   await fsp.mkdir(settingsDir, { recursive: true });
-
-  let existing: Record<string, unknown> = {};
-  try {
-    existing = JSON.parse(await fsp.readFile(settingsPath, 'utf-8'));
-  } catch (err) {
-    if (!isEnoent(err)) {
-      appLog(LOG_NS, 'warn', `Failed to read existing settings at ${settingsPath}, starting fresh`, { meta: { error: err instanceof Error ? err.message : String(err) } });
-    }
-  }
 
   // Build the permissions object, omitting empty arrays
   const permsObj: Record<string, string[]> = {};
@@ -665,6 +662,7 @@ export async function writePermissions(worktreePath: string, permissions: Permis
     delete merged.permissions;
   }
 
+  beforeEffect?.('file');
   await fsp.writeFile(settingsPath, JSON.stringify(merged, null, 2), 'utf-8');
 }
 

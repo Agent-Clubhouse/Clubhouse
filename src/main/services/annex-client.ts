@@ -124,6 +124,7 @@ import { AGENT_INSTRUCTIONS_ERROR_PREFIX, AGENT_INSTRUCTIONS_LIMITS, isAgentInst
   isAgentInstructionsAdmission, isAgentInstructionsReceipt, sameAgentInstructionsTarget,
   type AgentInstructionsTarget, type LocalAgentInstructionsChange, type LocalAgentInstructionsView } from '../../shared/remote-agent-instructions';
 import { AGENT_PROVIDER_MCP_ERROR_PREFIX, AGENT_PROVIDER_MCP_LIMITS, isAgentProviderMcpView, isAgentProviderMcpChange, isAgentProviderMcpChangeShape, providerMcpMessageFits, isAgentProviderMcpTarget, isAgentProviderMcpAdmission, isAgentProviderMcpReceipt, sameAgentProviderMcpTarget, type AgentProviderMcpTarget, type LocalAgentProviderMcpChange, type LocalAgentProviderMcpView } from '../../shared/remote-agent-provider-mcp';
+import { AGENT_PERMISSIONS_ERROR_PREFIX, AGENT_PERMISSIONS_LIMITS, isAgentPermissionsView, isAgentPermissionsChange, isAgentPermissionsChangeShape, permissionsMessageFits, isAgentPermissionsTarget, isAgentPermissionsAdmission, isAgentPermissionsReceipt, sameAgentPermissionsTarget, type AgentPermissionsTarget, type LocalAgentPermissionsChange, type LocalAgentPermissionsView } from '../../shared/remote-agent-permissions';
 import { AGENT_PROVIDER_SKILLS_ERROR_PREFIX, AGENT_PROVIDER_SKILLS_LIMITS, isAgentProviderSkillsAgent, isAgentProviderSkillsInventory,
   isAgentProviderSkillsView, isAgentProviderSkillsChange, isAgentProviderSkillsTarget, isAgentProviderSkillsAdmission, isAgentProviderSkillsReceipt, sameAgentProviderSkillsTarget,
   type AgentProviderSkillsAgent, type AgentProviderSkillsTarget, type LocalAgentProviderSkillsChange, type LocalAgentProviderSkillsView } from '../../shared/remote-agent-provider-skills';
@@ -4862,7 +4863,7 @@ async function reviewHostOperation(host: string, prefix: string, route: string, 
     connectionEpoch: satellite ? connectionEpochs.get(satellite.id) ?? 0 : 0, linkEpoch: annexControl.getAcceptedLinkEpoch(fingerprint), controller: new AbortController() };
   if (instruction) {
     const proof = instruction.readProof;
-    if (!([AGENT_INSTRUCTIONS_ERROR_PREFIX, AGENT_PROVIDER_SKILLS_ERROR_PREFIX, AGENT_PROVIDER_MCP_ERROR_PREFIX] as string[]).includes(prefix) || !/^[a-f0-9]{64}$/.test(proof)
+    if (!([AGENT_INSTRUCTIONS_ERROR_PREFIX, AGENT_PROVIDER_SKILLS_ERROR_PREFIX, AGENT_PROVIDER_MCP_ERROR_PREFIX, AGENT_PERMISSIONS_ERROR_PREFIX] as string[]).includes(prefix) || !/^[a-f0-9]{64}$/.test(proof)
       || !timingSafeEqual(Buffer.from(proof, 'hex'), Buffer.from(instructionReadProof(lease, instruction.document, instruction.target, instruction.revision), 'hex'))) throw new Error(`${prefix}_read_retired`);
   }
   const expires = performance.now() + HOST_OPERATION_LIMITS.admissionMs;
@@ -4990,6 +4991,41 @@ export async function requestAgentProviderMcpOutcome(host: string, target: Agent
     || !sameAgentProviderMcpTarget(lease.subject as AgentProviderMcpTarget, target)) throw new Error('agent_provider_mcp_transport_retired');
   const result = await hostOperationRequest(host, AGENT_PROVIDER_MCP_ERROR_PREFIX, `agent-provider-mcp/operations/${encodeURIComponent(operation)}`, HOST_OPERATION_LIMITS.responseBytes, undefined, document);
   if (!lease.current() || !isAgentProviderMcpReceipt(result, target, operation)) throw new Error('agent_provider_mcp_invalid_response');
+  return result;
+}
+
+export async function requestAgentPermissions(host: string, target: AgentPermissionsTarget, document: InstructionDocumentScope): Promise<LocalAgentPermissionsView> {
+  if (!isAgentPermissionsTarget(target)) throw new Error('agent_permissions_invalid');
+  const lease = instructionTransport(host); document.current();
+  const result = await hostOperationRequest(host, AGENT_PERMISSIONS_ERROR_PREFIX, `projects/${encodeURIComponent(target.projectId)}/agents/${encodeURIComponent(target.agentId)}/permission-rules`, AGENT_PERMISSIONS_LIMITS.encodedBytes, undefined, document);
+  if (!isAgentPermissionsView(result, target)) throw new Error('agent_permissions_invalid_response');
+  return { ...result, readProof: instructionReadProof(lease, document, target, result.revision) };
+}
+export async function reviewAgentPermissions(host: string, change: LocalAgentPermissionsChange, document: InstructionDocumentScope) {
+  if (!change || typeof change !== 'object' || Array.isArray(change)) throw new Error('agent_permissions_invalid');
+  const { readProof, ...raw } = change;
+  if (!isAgentPermissionsChangeShape(raw) || typeof readProof !== 'string') throw new Error('agent_permissions_invalid');
+  const { target, ...body } = raw;
+  if (!permissionsMessageFits(body)) throw new Error('agent_permissions_too_large');
+  if (!isAgentPermissionsChange(raw)) throw new Error('agent_permissions_invalid');
+  const result = await reviewHostOperation(host, AGENT_PERMISSIONS_ERROR_PREFIX, `projects/${encodeURIComponent(target.projectId)}/agents/${encodeURIComponent(target.agentId)}/permission-rules/reviews`, target, body,
+    AGENT_PERMISSIONS_LIMITS.encodedBytes, (v): v is { operation: string; admission: string } => isAgentPermissionsAdmission(v, raw),
+    { document, readProof, target, revision: raw.revision });
+  if (!isAgentPermissionsAdmission(result, raw)) throw new Error('agent_permissions_invalid_response');
+  return result;
+}
+export async function submitAgentPermissions(host: string, target: AgentPermissionsTarget, commit: { operation: string; admission: string }, document: InstructionDocumentScope) {
+  const result = await submitHostOperation(host, AGENT_PERMISSIONS_ERROR_PREFIX, 'agent-permissions/operations', target, sameAgentPermissionsTarget, commit, document);
+  if (!isAgentPermissionsReceipt(result, target, commit.operation)) throw new Error('agent_permissions_invalid_response');
+  return result;
+}
+export async function requestAgentPermissionsOutcome(host: string, target: AgentPermissionsTarget, operation: string, document: InstructionDocumentScope) {
+  const lease = hostOperationLeases.get(operation);
+  if (!lease || lease.prefix !== AGENT_PERMISSIONS_ERROR_PREFIX || lease.host !== host.toLowerCase() || !lease.instructions || !lease.used
+    || lease.instructions.document !== document.nonce || !instructionDocumentCurrent(document) || !lease.current() || lease.instructions.statusExpires <= performance.now()
+    || !sameAgentPermissionsTarget(lease.subject as AgentPermissionsTarget, target)) throw new Error('agent_permissions_transport_retired');
+  const result = await hostOperationRequest(host, AGENT_PERMISSIONS_ERROR_PREFIX, `agent-permissions/operations/${encodeURIComponent(operation)}`, HOST_OPERATION_LIMITS.responseBytes, undefined, document);
+  if (!lease.current() || !isAgentPermissionsReceipt(result, target, operation)) throw new Error('agent_permissions_invalid_response');
   return result;
 }
 

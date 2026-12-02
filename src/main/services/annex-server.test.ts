@@ -579,6 +579,7 @@ const hostPickFixture = vi.hoisted(() => ({
   folder: { read: vi.fn(), operations: { admit: vi.fn(), submit: vi.fn(), status: vi.fn() } },
   instructions: { read: vi.fn(), operations: { admit: vi.fn(), submit: vi.fn(), status: vi.fn() } },
   providerMcp: { read: vi.fn(), operations: { admit: vi.fn(), submit: vi.fn(), status: vi.fn() } },
+  permissions: { read: vi.fn(), operations: { admit: vi.fn(), submit: vi.fn(), status: vi.fn() } },
   providerSkills: { inventory: vi.fn(), read: vi.fn(), operations: { admit: vi.fn(), submit: vi.fn(), status: vi.fn() } },
   board: { read: vi.fn(), operations: { admit: vi.fn(), submit: vi.fn(), status: vi.fn() } },
   scope: { read: vi.fn() },
@@ -591,12 +592,13 @@ vi.mock('./annex-checkpoint-host', () => ({ createAnnexCheckpoints: () => hostPi
 vi.mock('./annex-agent-instructions-host', () => ({ createAnnexAgentInstructions: () => hostPickFixture.instructions }));
 vi.mock('./annex-agent-provider-skills-host', () => ({ createAnnexAgentProviderSkills: () => hostPickFixture.providerSkills }));
 vi.mock('./annex-agent-provider-mcp-host', () => ({ createAnnexAgentProviderMcp: () => hostPickFixture.providerMcp }));
+vi.mock('./annex-agent-permissions-host', () => ({ createAnnexAgentPermissions: () => hostPickFixture.permissions }));
 vi.mock('./annex-group-board-host', () => ({ createAnnexGroupBoard: () => hostPickFixture.board }));
 vi.mock('./annex-group-scope-host', () => ({ createAnnexGroupScope: () => hostPickFixture.scope }));
 vi.mock('./annex-group-delete-host', () => ({ createAnnexGroupDelete: () => hostPickFixture.groupDelete }));
 vi.mock('./annex-group-scope-apply-host', () => ({ createAnnexGroupScopeApply: () => hostPickFixture.scopeApply }));
 function setupHostPickFixture() {
-  for (const f of [hostPickFixture.icon, hostPickFixture.folder, hostPickFixture.checkpoint, hostPickFixture.instructions, hostPickFixture.providerSkills, hostPickFixture.providerMcp, hostPickFixture.board, hostPickFixture.scopeApply, hostPickFixture.groupDelete]) {
+  for (const f of [hostPickFixture.icon, hostPickFixture.folder, hostPickFixture.checkpoint, hostPickFixture.instructions, hostPickFixture.providerSkills, hostPickFixture.providerMcp, hostPickFixture.permissions, hostPickFixture.board, hostPickFixture.scopeApply, hostPickFixture.groupDelete]) {
     f.read.mockReset(); f.operations.admit.mockReset(); f.operations.submit.mockReset(); f.operations.status.mockReset();
     f.read.mockResolvedValue({ version: 1 });
     f.operations.admit.mockImplementation(async (_owner, _raw, current) => { current(); return { operation: 'fixture', admission: 'inert', summary: {} }; });
@@ -619,6 +621,12 @@ function setupHostPickFixture() {
   });
   hostPickFixture.providerMcp.operations.admit.mockImplementation(async (_owner, _raw, current) => {
     current(); return { data: { operation: 'fixture', admission: 'inert', summary: { content: 'INERT_PRIVATE_MCP_PROPOSAL' } }, assertRecoveryCurrent: current };
+  });
+  hostPickFixture.permissions.read.mockImplementation(async (target, _owner, current) => {
+    current(); return { data: { version: 1, target, revision: 'a'.repeat(64), provider: 'copilot-cli', relative: '.github/mcp.json', scope: 'agent-worktree', missing: false, content: 'INERT_PRIVATE_PERMISSIONS', editable: true }, assertRecoveryCurrent: current };
+  });
+  hostPickFixture.permissions.operations.admit.mockImplementation(async (_owner, _raw, current) => {
+    current(); return { data: { operation: 'fixture', admission: 'inert', summary: { content: 'INERT_PRIVATE_PERMISSIONS_PROPOSAL' } }, assertRecoveryCurrent: current };
   });
   hostPickFixture.providerSkills.inventory.mockReset();
   hostPickFixture.providerSkills.inventory.mockImplementation(async (target, _owner, current) => { current(); return { data: { version: 1, target, provider: 'codex-cli', relative: '.agents/skills', scope: 'agent-worktree', rows: [{ name: 'review', managed: false }], total: 1, omitted: 0 }, assertRecoveryCurrent: current }; });
@@ -4066,6 +4074,64 @@ describe('annex-server', () => {
       const missing = await request(port, 'GET', route); expect(missing.status).toBe(403); expect(missing.body).not.toContain('PRIVATE_WITHOUT_ASSERTION');
       let release!: () => void;
       hostPickFixture.providerMcp.read.mockImplementationOnce(async () => {
+        await new Promise<void>(resolve => { release = resolve; }); return { data: { content: 'PRIVATE_OLD_PAIRING' }, assertRecoveryCurrent: () => {} };
+      });
+      const pending = request(port, 'GET', route);
+      await vi.waitFor(() => expect(release).toBeTypeOf('function'));
+      vi.mocked(annexPeers.getPeer).mockReturnValue({ ...TEST_CONTROLLER, pairedAt: 'same-pin-replacement' }); release();
+      const retired = await pending; expect(retired.status).toBe(403); expect(retired.body).not.toContain('PRIVATE_OLD_PAIRING');
+    });
+  });
+  describe('permission rules host operation routes and direct publication', () => {
+    const route = '/api/v1/projects/project/agents/agent/permission-rules';
+    beforeEach(setupHostPickFixture);
+    it('binds only view/review to private metadata and uses the host owner and exact URL target', async () => {
+      const { port } = await startAndPair();
+      const view = await request(port, 'GET', route); expect(view.status).toBe(200);
+      expect(JSON.parse(view.body).content).toBe('INERT_PRIVATE_PERMISSIONS');
+      expect(hostPickFixture.permissions.read).toHaveBeenCalledWith({ projectId: 'project', agentId: 'agent' }, expect.any(String), expect.any(Function));
+      const change = { revision: 'a'.repeat(64), content: '\uFEFFHuman proposal🙂' };
+      expect((await request(port, 'POST', route + '/reviews', change)).status).toBe(200);
+      const owner = hostPickFixture.permissions.read.mock.calls[0][1];
+      expect(hostPickFixture.permissions.operations.admit).toHaveBeenCalledWith(owner, { ...change, target: { projectId: 'project', agentId: 'agent' } }, expect.any(Function));
+      expect((await request(port, 'POST', '/api/v1/agent-permissions/operations', { operation: 'fixture', admission: 'inert' })).status).toBe(202);
+      expect((await request(port, 'GET', '/api/v1/agent-permissions/operations/fixture')).status).toBe(200);
+      expect(annexServer.resolveAnnexHttpRoute('GET', route)?.handler.privateRead).toBe(true);
+      expect(annexServer.resolveAnnexHttpRoute('POST', route + '/reviews')?.handler.privateRead).toBe(true);
+      for (const [method, path] of [['POST', '/api/v1/agent-permissions/operations'], ['GET', '/api/v1/agent-permissions/operations/fixture'], ['GET', '/api/v1/projects/project/agents/agent/icon'], ['POST', '/api/v1/checkpoint/operations']]) expect(annexServer.resolveAnnexHttpRoute(method, path)?.handler.privateRead).toBeUndefined();
+      expect((await request(port, 'GET', '/api/v1/projects/operations/agents/operations/permission-rules')).status).toBe(200);
+      expect(hostPickFixture.permissions.read.mock.calls.at(-1)![0]).toEqual({ projectId: 'operations', agentId: 'operations' });
+      expect(hostPickFixture.permissions.operations.status).toHaveBeenCalledTimes(1);
+    });
+    it('rejects caller scope/path/proof and oversize bodies before admitting and preserves legacy methods', async () => {
+      const { port } = await startAndPair();
+      for (const raw of [{ path: '/private/host/path' }, { target: { projectId: 'other', agentId: 'other' } }, { readProof: 'private-local-proof' }, { nonce: 'private-document' }]) {
+        expect((await request(port, 'POST', route + '/reviews', raw)).status).toBe(400);
+      }
+      expect((await request(port, 'POST', route + '/reviews', { content: 'x'.repeat(256 * 1024) })).status).toBe(413);
+      expect(hostPickFixture.permissions.operations.admit).not.toHaveBeenCalled();
+      vi.mocked(annexPeers.getPeer).mockReturnValue(undefined);
+      expect((await request(port, 'GET', route)).status).toBe(401);
+      expect(hostPickFixture.permissions.read).not.toHaveBeenCalled();
+    });
+    it.each(['pairing', 'file', 'ancestor'] as const)('asserts the original %s receipt after serialization immediately before the first direct body write', async kind => {
+      const { port } = await startAndPair(); let live = true, assertions = 0;
+      hostPickFixture.permissions.read.mockImplementationOnce(async (_target, _owner, current) => {
+        current();
+        return { data: { toJSON() { live = false; return { content: 'PRIVATE_RETIRED_' + kind }; } },
+          assertRecoveryCurrent: () => { assertions++; if (!live) throw new Error('PRIVATE_RECEIPT_ERROR_' + kind); } };
+      });
+      const result = await request(port, 'GET', route);
+      expect(result.status).toBe(403); expect(JSON.parse(result.body)).toEqual({ error: 'authorization_revoked' });
+      expect(result.body).not.toContain('PRIVATE_RETIRED'); expect(assertions).toBe(1);
+      expect(JSON.stringify(vi.mocked(appLog).mock.calls)).not.toContain('PRIVATE_RECEIPT_ERROR');
+    });
+    it('withholds malformed private answers and refuses original pairing replacement while read is pending', async () => {
+      const { port } = await startAndPair();
+      hostPickFixture.permissions.read.mockResolvedValueOnce({ data: { content: 'PRIVATE_WITHOUT_ASSERTION' } });
+      const missing = await request(port, 'GET', route); expect(missing.status).toBe(403); expect(missing.body).not.toContain('PRIVATE_WITHOUT_ASSERTION');
+      let release!: () => void;
+      hostPickFixture.permissions.read.mockImplementationOnce(async () => {
         await new Promise<void>(resolve => { release = resolve; }); return { data: { content: 'PRIVATE_OLD_PAIRING' }, assertRecoveryCurrent: () => {} };
       });
       const pending = request(port, 'GET', route);
@@ -14566,6 +14632,82 @@ describe('annex-server', () => {
         hostPickFixture.providerMcp.read.mockResolvedValueOnce({ data: { content: 'PRIVATE_NO_SOURCE_ASSERTION' } });
         const missing = await link.ask('GET', route); expect(missing.status).toBe(403); expect(JSON.stringify(missing)).not.toContain('PRIVATE_NO_SOURCE_ASSERTION');
         hostPickFixture.providerMcp.operations.admit.mockRejectedValueOnce(new Error('PRIVATE_INSTRUCTION_NATIVE_FAILURE'));
+        const failed = await link.ask('POST', route + '/reviews', proposal); expect(failed.status).toBe(503);
+        expect(JSON.stringify(failed)).not.toContain('PRIVATE_INSTRUCTION_NATIVE_FAILURE');
+        expect(JSON.stringify(vi.mocked(appLog).mock.calls)).not.toContain('PRIVATE_INSTRUCTION_NATIVE_FAILURE');
+      });
+    });
+
+    describe('permission rules private publication through the actual reverse dispatcher', () => {
+      const route = '/api/v1/projects/project/agents/agent/permission-rules', proposal = { revision: 'a'.repeat(64), content: 'Human proposal' };
+      beforeEach(setupHostPickFixture);
+      it('uses registered private view/review metadata, fresh GETs and spent review history without changing unrelated reads', async () => {
+        await startAndPair(); const link = targetLink(MEMBER.tlsCertificateFingerprint, MEMBER.fingerprint, ['request', 'bulk']);
+        const first = await link.ask('GET', route, undefined, 'instructions-read-' + ++nextId);
+        expect(first.status).toBe(200); expect(first.body.content).toBe('INERT_PRIVATE_PERMISSIONS'); expect(first.headers?.['cache-control']).toBe('no-store');
+        const reviewId = 'instructions-review-' + ++nextId;
+        expect((await link.ask('POST', route + '/reviews', proposal, reviewId)).body.summary.content).toBe('INERT_PRIVATE_PERMISSIONS_PROPOSAL');
+        expect(await link.ask('POST', route + '/reviews', proposal, reviewId)).toEqual({ error: 'replay_unavailable' });
+        expect(await annexControl._seenShapeForTesting({ fingerprint: MEMBER.fingerprint, pin: MEMBER.tlsCertificateFingerprint }, { method: 'POST', path: route + '/reviews', body: JSON.stringify(proposal), headers: { 'content-type': 'application/json' } }, reviewId)).toEqual(['kind']);
+        expect(hostPickFixture.permissions.operations.admit).toHaveBeenCalledTimes(1);
+        expect((await link.ask('GET', '/api/v1/folder-settings')).status).toBe(200);
+        expect(link.ws.sent.filter(frame => frame.type === 'bulk')).toEqual([]);
+      });
+      it('gives a concurrent review duplicate no private bytes while the original alone completes', async () => {
+        await startAndPair(); const link = targetLink(); let release!: () => void;
+        hostPickFixture.permissions.operations.admit.mockImplementationOnce(async (_owner, _raw, current) => {
+          current(); await new Promise<void>(resolve => { release = resolve; });
+          return { data: { summary: { content: 'PRIVATE_REVIEW_ONCE' } }, assertRecoveryCurrent: current };
+        });
+        const id = 'instructions-pending-' + ++nextId;
+        link.send('POST', route + '/reviews', proposal, id);
+        await vi.waitFor(() => expect(release).toBeTypeOf('function'));
+        expect(await link.ask('POST', route + '/reviews', proposal, id)).toEqual({ error: 'replay_unavailable' });
+        expect(JSON.stringify(link.ws.sent)).not.toContain('PRIVATE_REVIEW_ONCE');
+        release(); await vi.waitFor(() => expect(link.ws.sent.filter(frame => frame.id === id && frame.type === 'response')).toHaveLength(1));
+        expect(hostPickFixture.permissions.operations.admit).toHaveBeenCalledTimes(1);
+        expect(JSON.stringify(link.ws.sent.filter(frame => frame.type === 'response'))).toContain('PRIVATE_REVIEW_ONCE');
+      });
+      it.each(['pairing', 'file', 'ancestor'] as const)('carries the original %s assertion past handler end to final rawSend', async kind => {
+        await startAndPair(); const link = targetLink(); let live = true, retire = true;
+        hostPickFixture.permissions.read.mockImplementationOnce(async (_target, _owner, current) => {
+          current(); return { data: { content: 'PRIVATE_BEFORE_FINAL_SEND' }, assertRecoveryCurrent: () => { if (!live) throw new Error('PRIVATE_LATE_RECEIPT_ERROR'); } };
+        });
+        Object.defineProperty(link.ws, 'bufferedAmount', { get: () => {
+          if (retire) { retire = false; if (kind === 'pairing') current = { ...MEMBER, pairedAt: 'replacement-same-pin' }; else live = false; }
+          return 0;
+        } });
+        expect(await link.ask('GET', route)).toEqual({ error: 'authorization_revoked' });
+        expect(JSON.stringify(link.ws.sent)).not.toContain('PRIVATE_BEFORE_FINAL_SEND');
+        expect(JSON.stringify(vi.mocked(appLog).mock.calls)).not.toContain('PRIVATE_LATE_RECEIPT_ERROR');
+        expect(annexControl._activeRunsForTesting(MEMBER.fingerprint, MEMBER.tlsCertificateFingerprint)).toBe(0);
+      });
+      it('retires a fully buffered private answer on accepted same-scalar PIN renewal before socket publication', async () => {
+        const { port } = await startAndPair(); const link = targetLink();
+        const selected = annexServer.resolveAnnexHttpRoute('GET', route)!, original = selected.handler;
+        let release!: () => void, completed = false;
+        const wrapped = vi.spyOn(selected, 'handler').mockImplementation(async (...args) => {
+          await original(...args); completed = true; await new Promise<void>(resolve => { release = resolve; });
+        });
+        Object.assign(wrapped, { privateRead: true }); // Keep the real server-owned route classification during this inert pause.
+        const id = 'instructions-equal-pin-' + ++nextId;
+        try {
+          link.send('GET', route, undefined, id); await vi.waitFor(() => expect(completed).toBe(true));
+          vi.mocked(annexIdentity.computeFingerprint).mockReturnValue(MEMBER.fingerprint);
+          vi.mocked(annexTls.extractPeerCertificateDer).mockReturnValue(Buffer.from('inert presented certificate'));
+          const publicKey = nodeCrypto.generateKeyPairSync('ed25519').publicKey.export({ format: 'der', type: 'spki' }).toString('base64');
+          expect((await request(port, 'POST', '/pair', { publicKey, pin: annexServer.getStatus().pin })).status).toBe(200);
+          expect(annexPeers.getPeer(MEMBER.fingerprint)).toBe(MEMBER); // Fixture deliberately preserves every scalar.
+          release(); await vi.waitFor(() => expect(link.ws.sent.filter(frame => frame.id === id)).toHaveLength(1));
+          expect(link.ws.sent.find(frame => frame.id === id)?.code).toBe('authorization_revoked');
+          expect(JSON.stringify(link.ws.sent)).not.toContain('INERT_PRIVATE_PERMISSIONS');
+        } finally { release?.(); selected.handler = original; }
+      });
+      it('withholds a missing source assertion and sanitizes a private native rejection', async () => {
+        await startAndPair(); const link = targetLink();
+        hostPickFixture.permissions.read.mockResolvedValueOnce({ data: { content: 'PRIVATE_NO_SOURCE_ASSERTION' } });
+        const missing = await link.ask('GET', route); expect(missing.status).toBe(403); expect(JSON.stringify(missing)).not.toContain('PRIVATE_NO_SOURCE_ASSERTION');
+        hostPickFixture.permissions.operations.admit.mockRejectedValueOnce(new Error('PRIVATE_INSTRUCTION_NATIVE_FAILURE'));
         const failed = await link.ask('POST', route + '/reviews', proposal); expect(failed.status).toBe(503);
         expect(JSON.stringify(failed)).not.toContain('PRIVATE_INSTRUCTION_NATIVE_FAILURE');
         expect(JSON.stringify(vi.mocked(appLog).mock.calls)).not.toContain('PRIVATE_INSTRUCTION_NATIVE_FAILURE');

@@ -275,7 +275,9 @@ import { GROUP_SCOPE_APPLY_PREFIX, GROUP_SCOPE_APPLY_LIMITS } from '../../shared
 import { GROUP_SCOPE_ERROR_PREFIX, GROUP_SCOPE_LIMITS, decodeGroupScopeQuery } from '../../shared/remote-group-scope';
 import { combinePrivateReadAssertions, sendPrivateJson } from './annex-private-read';
 import { createAnnexAgentProviderMcp } from './annex-agent-provider-mcp-host';
+import { createAnnexAgentPermissions } from './annex-agent-permissions-host';
 import { AGENT_PROVIDER_MCP_ERROR_PREFIX, AGENT_PROVIDER_MCP_LIMITS } from '../../shared/remote-agent-provider-mcp';
+import { AGENT_PERMISSIONS_ERROR_PREFIX, AGENT_PERMISSIONS_LIMITS } from '../../shared/remote-agent-permissions';
 import { createAnnexFolderSettings } from './annex-folder-setting-host';
 import { captureDeletePatchArtifactRequester, respondDeletePatchArtifactRead } from './annex-delete-patch-artifacts';
 import { hostDeletePatchArtifacts } from './delete-patch-artifact-host';
@@ -3768,6 +3770,7 @@ const folderSettings = createAnnexFolderSettings((target, value) => {
 const agentInstructions = createAnnexAgentInstructions();
 const agentProviderSkills = createAnnexAgentProviderSkills();
 const agentProviderMcp = createAnnexAgentProviderMcp();
+const agentPermissions = createAnnexAgentPermissions();
 // The board's own windows poll; phones catch up from a refreshed snapshot.
 const groupBoard = createAnnexGroupBoard({}, { onSettled: receipt => { if (receipt.applied !== false) broadcastSnapshotRefresh(); } });
 // Read-only: a scope preview has no admission, submit or status; those refuse if anything reaches them.
@@ -3779,7 +3782,7 @@ const bodyRecord = (raw: unknown, keys: string[]): Record<string, unknown> => {
   if (!raw || typeof raw !== 'object' || Array.isArray(raw) || Object.keys(raw).some(k => !keys.includes(k))) throw new HostOperationError('invalid');
   return raw as Record<string, unknown>;
 };
-const HOST_OPERATION_FEATURES: Record<'agent-icon' | 'folder-settings' | 'checkpoint' | 'agent-instructions' | 'agent-provider-skills' | 'agent-provider-mcp' | 'group-board' | 'group-scope' | 'group-scope-apply' | 'group-delete', HostOperationFeature> = {
+const HOST_OPERATION_FEATURES: Record<'agent-icon' | 'folder-settings' | 'checkpoint' | 'agent-instructions' | 'agent-provider-skills' | 'agent-provider-mcp' | 'agent-permissions' | 'group-board' | 'group-scope' | 'group-scope-apply' | 'group-delete', HostOperationFeature> = {
   checkpoint: {
     prefix: CHECKPOINT_ERROR_PREFIX, reviewBytes: CHECKPOINT_LIMITS.bodyBytes, responseBytes: CHECKPOINT_LIMITS.responseBytes,
     operations: checkpoints.operations,
@@ -3818,6 +3821,12 @@ const HOST_OPERATION_FEATURES: Record<'agent-icon' | 'folder-settings' | 'checkp
     prefix: AGENT_PROVIDER_MCP_ERROR_PREFIX, reviewBytes: AGENT_PROVIDER_MCP_LIMITS.encodedBytes, responseBytes: AGENT_PROVIDER_MCP_LIMITS.encodedBytes,
     operations: agentProviderMcp.operations,
     read: (match, current, owner) => agentProviderMcp.read({ projectId: decodeURIComponent(match[1]), agentId: decodeURIComponent(match[2]) }, owner ?? '', current),
+    review: (match, raw) => ({ ...bodyRecord(raw, ['revision', 'content']), target: { projectId: decodeURIComponent(match[1]), agentId: decodeURIComponent(match[2]) } }),
+  },
+  'agent-permissions': {
+    prefix: AGENT_PERMISSIONS_ERROR_PREFIX, reviewBytes: AGENT_PERMISSIONS_LIMITS.encodedBytes, responseBytes: AGENT_PERMISSIONS_LIMITS.encodedBytes,
+    operations: agentPermissions.operations,
+    read: (match, current, owner) => agentPermissions.read({ projectId: decodeURIComponent(match[1]), agentId: decodeURIComponent(match[2]) }, owner ?? '', current),
     review: (match, raw) => ({ ...bodyRecord(raw, ['revision', 'content']), target: { projectId: decodeURIComponent(match[1]), agentId: decodeURIComponent(match[2]) } }),
   },
   'group-board': {
@@ -7242,9 +7251,13 @@ const ANNEX_HTTP_ROUTE_TABLE: AnnexHttpRoute[] = [
   { method: 'POST', pattern: /^\/api\/v1\/agent-provider-skills\/operations$/, handler: hostOperationRoute('agent-provider-skills', 'submit') },
   { method: 'GET', pattern: /^\/api\/v1\/agent-provider-skills\/operations\/([^/?]+)$/, handler: hostOperationRoute('agent-provider-skills', 'status') },
   { method: 'GET', pattern: /^\/api\/v1\/projects\/([^/?]+)\/agents\/([^/?]+)\/mcp-config$/, handler: hostOperationRoute('agent-provider-mcp', 'view', { privateRead: true }) },
+  { method: 'GET', pattern: /^\/api\/v1\/projects\/([^/?]+)\/agents\/([^/?]+)\/permission-rules$/, handler: hostOperationRoute('agent-permissions', 'view', { privateRead: true }) },
   { method: 'POST', pattern: /^\/api\/v1\/projects\/([^/?]+)\/agents\/([^/?]+)\/mcp-config\/reviews$/, handler: hostOperationRoute('agent-provider-mcp', 'review', { privateRead: true }) },
+  { method: 'POST', pattern: /^\/api\/v1\/projects\/([^/?]+)\/agents\/([^/?]+)\/permission-rules\/reviews$/, handler: hostOperationRoute('agent-permissions', 'review', { privateRead: true }) },
   { method: 'POST', pattern: /^\/api\/v1\/agent-provider-mcp\/operations$/, handler: hostOperationRoute('agent-provider-mcp', 'submit') },
+  { method: 'POST', pattern: /^\/api\/v1\/agent-permissions\/operations$/, handler: hostOperationRoute('agent-permissions', 'submit') },
   { method: 'GET', pattern: /^\/api\/v1\/agent-provider-mcp\/operations\/([^/?]+)$/, handler: hostOperationRoute('agent-provider-mcp', 'status') },
+  { method: 'GET', pattern: /^\/api\/v1\/agent-permissions\/operations\/([^/?]+)$/, handler: hostOperationRoute('agent-permissions', 'status') },
   { method: 'GET', pattern: /^\/api\/v1\/group-projects\/([^/?]+)\/board-retention$/, handler: hostOperationRoute('group-board', 'view', { privateRead: true }) },
   { method: 'POST', pattern: /^\/api\/v1\/group-projects\/([^/?]+)\/board-retention\/reviews$/, handler: hostOperationRoute('group-board', 'review', { privateRead: true }) },
   { method: 'GET', pattern: /^\/api\/v1\/group-projects\/([^/?]+)\/delete-impact$/, handler: hostOperationRoute('group-delete', 'view', { privateRead: true }) },
