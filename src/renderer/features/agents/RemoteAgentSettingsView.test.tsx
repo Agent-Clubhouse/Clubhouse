@@ -63,9 +63,9 @@ async function changeReadyControl(label: string, value: string) {
 describe('remote agent settings edits', () => {
   it('mounts selected-host permission rules with dirty-page/CLI/leave guards and no local permission access', async () => {
     const localRead = vi.spyOn(window.clubhouse.agentSettings, 'readPermissions'), localWrite = vi.spyOn(window.clubhouse.agentSettings, 'savePermissions');
-    show(); const input = await screen.findByLabelText('Allowed tools, one per line');
+    show(); await readyControl('Allowed tools, one per line');
     expect(window.clubhouse.annexClient.agentPermissionsRead).toHaveBeenCalledExactlyOnceWith('sat', { projectId: 'p1', agentId: 'a1' });
-    fireEvent.change(input, { target: { value: 'Read(**)' } });
+    await changeReadyControl('Allowed tools, one per line', 'Read(**)');
     expect(useAgentSettingsPages.getState().dirtyPages).toContain('permissions'); expect(screen.getByLabelText('CLI ID')).toBeDisabled();
     await clickReadyButton('Close'); expect(await screen.findByText('Leave with unsaved changes?')).toBeInTheDocument();
     expect(localRead).not.toHaveBeenCalled(); expect(localWrite).not.toHaveBeenCalled();

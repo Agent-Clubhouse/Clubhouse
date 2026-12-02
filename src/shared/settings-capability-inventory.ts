@@ -117,7 +117,7 @@ export const SETTINGS_CAPABILITY_INVENTORY = {
   ],
   "surfaceSources": [
     {"file":"src/renderer/features/agents/AgentGrantsSettings.tsx","sha256":"8485d77f5b234694014bbc851ccf52dae3958872ed1239aa94ea09fa3fe0aa5f"},
-    {"file":"src/renderer/features/agents/AgentSettingsView.tsx","sha256":"5bada6c1de648dc6dc5b7d05954ca635f3bb09af3dd2484dba6f6fb41a74bcc4"},
+    {"file":"src/renderer/features/agents/AgentSettingsView.tsx","sha256":"ea3017022b9b80430e41d1fcb2732324b31f569777935eebacdce08bc7d1ef84"},
     {"file":"src/renderer/features/agents/agentSettingsPages.ts","sha256":"0a31cbfce9452dcdc0c46de7e5631c77845b4f15f039da6e0ae13fdbfc20f99d"},
     {"file":"src/renderer/features/agents/helpers/AgentHelpersSettings.tsx","sha256":"8dc4d657c179b2c4b5ced64d0d2230d238bd0110b5fcf4454a4c435c926f4501"},
     {"file":"src/renderer/features/managed/BlockInstructionsPreview.tsx","sha256":"e5b16a6e31cc727b7462badd8c73ded08e380ad1729ea53b12358acee3ed1214"},
