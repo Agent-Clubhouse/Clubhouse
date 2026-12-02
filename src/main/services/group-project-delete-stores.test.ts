@@ -34,7 +34,7 @@ afterEach(async () => {
   await fs.rm(fixture.home, { recursive: true, force: true });
 });
 
-it('removes the host stores, bindings and references from every canvas while retaining other projects', async () => {
+it.each(['local', 'reviewed'])('%s deletion removes only the local cascade stores, bindings and canvas references', async mode => {
   const project = await groupProjectHost.create('Delete me');
   const other = await groupProjectHost.create('Keep me');
   const action = (id: string, groupProjectId: string) => ({ id, name: id, owner: { kind: 'group_project', groupProjectId }, enabled: true, trigger: { kind: 'once', at: Date.now() + 60_000 }, steps: [{ kind: 'group_post', topic: 'general', text: 'Ready' }], overlap: 'skip', createdAt: 1, updatedAt: 1 });
@@ -64,7 +64,11 @@ it('removes the host stores, bindings and references from every canvas while ret
   expect(preview.exclusions).toEqual(['other-agent']);
   expect(preview.actions).toEqual(['Delete action (Delete action)']);
   expect(preview.messages).toBeGreaterThanOrEqual(1);
-  await service.confirm(project.id, 1, preview.token);
+  if (mode === 'local') await service.confirm(project.id, 1, preview.token);
+  else {
+    const { token: _token, ...expected } = preview;
+    await service.executeReviewed(project.id, expected, { check() {}, started() {}, completed() {} });
+  }
   const storedActions = JSON.parse(await fs.readFile(path.join(fixture.home, 'actions.json'), 'utf8'));
   expect(storedActions.actions.map((entry: { id: string }) => entry.id)).toEqual(['Keep action']);
   for (const file of ['canvas-instances.json', 'canvas-instances.json.bak', 'canvas-wires.json', 'canvas-wires.json.bak']) {
