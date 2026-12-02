@@ -4,11 +4,13 @@ import * as path from 'node:path';
 import * as os from 'node:os';
 import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
-import { readFileSync } from 'node:fs';
+import { readFileSync, writeFileSync } from 'node:fs';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 const m = vi.hoisted(() => ({ root: '', worktree: '', failExports: false, failedReads: 0, effects: [] as string[], helpers: [] as unknown[],
   gone: false, replaced: false, gitSucceeds: false, fallbackSucceeds: false, checkEnv: false,
-  requirePatch: false, envChecks: 0, failSave: undefined as undefined | 'write' | 'sync',
+  requirePatch: false, envChecks: 0, failSave: undefined as undefined | 'write' | 'sync', hasGit: true,
+  corruptReadback: false, corruptedReads: 0, corruptReplay: false, corruptedReplays: 0,
+  beforeExistenceReturn: undefined as undefined | (() => void),
   beforeNative: undefined as undefined | (() => void), afterGit: undefined as undefined | (() => Promise<void>) }));
 vi.mock('electron', () => ({ app: { getPath: () => m.root, isPackaged: false, on: vi.fn(), once: vi.fn() } }));
 vi.mock('./base-dir', () => ({ getBaseDirPath: () => m.root }));
@@ -35,6 +37,14 @@ vi.mock('node:fs/promises', async original => {
   return { ...actual, open: async (...args: Parameters<typeof actual.open>) => {
     const handle = await actual.open(...args);
     if (String(args[0]) === path.join(m.root, 'chosen.patch')) {
+      if (m.corruptReadback) {
+        const read = handle.read.bind(handle);
+        handle.read = (async (...readArgs: Parameters<typeof handle.read>) => {
+          const result = await read(...readArgs);
+          if (result.bytesRead) { result.buffer[0] ^= 1; m.corruptedReads++; }
+          return result;
+        }) as typeof handle.read;
+      }
       if (m.failSave === 'sync') handle.sync = async () => { throw new Error('Injected chosen output sync failure'); };
       if (m.failSave === 'write') {
         const write = handle.writeFile.bind(handle);
@@ -43,6 +53,9 @@ vi.mock('node:fs/promises', async original => {
     }
     return handle;
   }, access: async (...args: Parameters<typeof actual.access>) => {
+    if (String(args[0]) === m.worktree && m.beforeExistenceReturn) {
+      const hook = m.beforeExistenceReturn; m.beforeExistenceReturn = undefined; hook();
+    }
     if (String(args[0]) === m.worktree && m.gone) throw Object.assign(new Error('Inert observed absence'), { code: 'ENOENT' });
     return actual.access(...args);
   }, rm: async (...args: Parameters<typeof actual.rm>) => {
@@ -78,7 +91,16 @@ vi.mock('child_process', async original => {
     const env = Object.fromEntries(Object.entries(options.env ?? process.env).filter(([key]) => !/^(GIT_|DYLD_|LD_)/i.test(key)));
     Object.assign(env, { GIT_CONFIG_NOSYSTEM: '1', GIT_CONFIG_SYSTEM: path.join(m.root, 'empty-config'), GIT_CONFIG_GLOBAL: path.join(m.root, 'empty-config'), GIT_TERMINAL_PROMPT: '0',
       GIT_AUTHOR_NAME: 'Fixture', GIT_AUTHOR_EMAIL: 'fixture@example.invalid', GIT_COMMITTER_NAME: 'Fixture', GIT_COMMITTER_EMAIL: 'fixture@example.invalid' });
-    return actual.execFile(file, ['-c', `core.hooksPath=${path.join(m.root, 'empty-hooks')}`, ...args], { ...options, env }, callback as never);
+    return actual.execFile(file, ['-c', `core.hooksPath=${path.join(m.root, 'empty-hooks')}`, ...args], { ...options, env }, (error, stdout, stderr) => {
+      // Change only the independently reconstructed working bytes, after the
+      // actual plain apply and before its real inventory/hash comparison.
+      if (!error && m.corruptReplay && args.includes('apply') && !args.includes('--check') && !args.includes('--cached')
+        && args.at(-1) === path.join(path.dirname(options.cwd), 'working.patch')
+        && options.cwd.startsWith(path.join(m.root, 'scratch', 'clubhouse-patch-proof-'))) {
+        writeFileSync(path.join(options.cwd, 'tracked'), 'wrong reconstructed bytes\n'); m.corruptedReplays++;
+      }
+      callback(error, stdout, stderr);
+    });
   }) as typeof actual.execFile;
   Object.defineProperty(wrapped, promisify.custom, { value: (file: string, args: string[], options: { cwd: string }) => {
     let child: ReturnType<typeof wrapped> | undefined;
@@ -98,7 +120,7 @@ vi.mock('./agent-runtime/chat-media-retention', () => ({ removeAgentChatMedia: v
 vi.mock('./grant-requests', () => ({ dropGrantRequestsFor: vi.fn() }));
 vi.mock('./helper-auto-state', () => ({ forgetAutoHelper: vi.fn() }));
 vi.mock('./helper-index', () => ({ listHelpersEverywhere: vi.fn(async () => m.helpers) }));
-vi.mock('./git-service', () => ({ isInsideGitRepo: async () => true }));
+vi.mock('./git-service', () => ({ isInsideGitRepo: async () => m.hasGit }));
 vi.mock('./dispatcher/dispatcher-service', () => ({ isDispatcherIdentityAgentId: () => false, isDispatcherPath: () => false }));
 vi.mock('./orchestration-policy', () => ({ withAgentLock: async (_project: string, _agent: string, run: () => unknown) => run(),
   settleHelpers: vi.fn(async () => { m.effects.push('settle-helpers'); return { ok: false, message: 'Inert helper refusal' }; }) }));
@@ -108,6 +130,7 @@ import { listHelpersEverywhere } from './helper-index';
 import { withDeleteReview } from './delete-review-guard';
 import { isAgentRunning, killAgent } from './agent-system';
 import { agentRegistry } from './agent-registry';
+import { appLog } from './log-service';
 const nativeIt = it.skipIf(process.platform === 'win32');
 const exec = promisify(execFile);
 let project: string, primary: string, output: string, index: string;
@@ -118,6 +141,7 @@ beforeEach(async () => {
   m.root = ''; m.root = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), 'legacy-patch-baseline-'))); m.effects = []; m.helpers = []; m.failExports = false; m.failedReads = 0;
   m.gone = false; m.replaced = false; m.gitSucceeds = false; m.fallbackSucceeds = false; m.checkEnv = false; m.beforeNative = undefined; m.afterGit = undefined;
   m.requirePatch = false; m.failSave = undefined; m.envChecks = 0;
+  m.hasGit = true; m.corruptReadback = false; m.corruptedReads = 0; m.corruptReplay = false; m.corruptedReplays = 0; m.beforeExistenceReturn = undefined;
   await fs.mkdir(path.join(m.root, 'scratch'));
   await fs.mkdir(path.join(m.root, 'empty-hooks')); await fs.writeFile(path.join(m.root, 'empty-config'), '');
   project = path.join(m.root, 'project'); m.worktree = path.join(m.root, 'worktree'); output = path.join(m.root, 'chosen.patch');
@@ -211,6 +235,44 @@ nativeIt.each(['dispatch', 'fallback', 'membership', 'ordinary-update'] as const
   await flushAllAgentConfigs();
   expect(JSON.parse(await fs.readFile(primary, 'utf8'))).toEqual([expect.objectContaining({ id: 'agent', name: 'Original',
     ...(['membership', 'ordinary-update'].includes(kind) && { helperTemplateId: kind === 'membership' ? 'later-cached-template' : 'later-ordinary-template' }) })]);
+});
+nativeIt('refuses actual working-file drift at final removal dispatch after verified preparation', async () => {
+  await fs.writeFile(path.join(m.worktree, 'tracked'), 'working\n'); const before = await fs.readFile(primary), originalIndex = await fs.readFile(index);
+  m.gitSucceeds = true; m.beforeNative = () => { writeFileSync(path.join(m.worktree, 'tracked'), 'newer working contents\n'); };
+  const result = await deleteSaveAsPatch(project, 'agent', output);
+  expect(result.ok).toBe(false); expect(result.message).toContain('Nothing was stopped or deleted'); expect(m.effects).toEqual([]);
+  expect(await fs.readFile(output, 'utf8')).toContain('+working'); expect(await fs.readFile(path.join(m.worktree, 'tracked'), 'utf8')).toBe('newer working contents\n');
+  expect(await fs.readFile(primary)).toEqual(before); expect(await fs.readFile(index)).toEqual(originalIndex);
+});
+nativeIt('refuses corrupted chosen-file readback at the actual post-save hash check', async () => {
+  await fs.writeFile(path.join(m.worktree, 'tracked'), 'working\n'); const before = await fs.readFile(primary), originalIndex = await fs.readFile(index);
+  m.corruptReadback = true; m.gitSucceeds = true;
+  const result = await deleteSaveAsPatch(project, 'agent', output);
+  expect(m.corruptedReads).toBe(1); expect(result.ok).toBe(false); expect(m.effects).toEqual([]);
+  expect(appLog).toHaveBeenCalledWith('core:agent-config', 'info', 'Plain patch deletion refused', { meta: { reason: 'legacy_patch_save_unconfirmed' } });
+  // Only the read response was damaged; the retained chosen file is still the
+  // actual verified export. Removing the readback hash must fail this case.
+  expect(await fs.readFile(output, 'utf8')).toContain('+working'); expect(await fs.readFile(primary)).toEqual(before); expect(await fs.readFile(index)).toEqual(originalIndex);
+});
+nativeIt('refuses reconstructed content mismatch at the actual independent plain comparison', async () => {
+  await fs.writeFile(path.join(m.worktree, 'tracked'), 'working\n'); const before = await fs.readFile(primary), originalIndex = await fs.readFile(index);
+  m.corruptReplay = true; m.gitSucceeds = true;
+  const result = await deleteSaveAsPatch(project, 'agent', output);
+  expect(m.corruptedReplays).toBe(1); expect(result.ok).toBe(false); expect(m.effects).toEqual([]);
+  expect(appLog).toHaveBeenCalledWith('core:agent-config', 'info', 'Plain patch deletion refused', { meta: { reason: 'patch_plain_round_trip_mismatch' } });
+  await expect(fs.stat(output)).rejects.toMatchObject({ code: 'ENOENT' });
+  expect(await fs.readFile(path.join(m.worktree, 'tracked'), 'utf8')).toBe('working\n'); expect(await fs.readFile(primary)).toEqual(before); expect(await fs.readFile(index)).toEqual(originalIndex);
+});
+nativeIt.each(['git-absent', 'partial-git'] as const)('refuses source drift before fallback rm after %s with truthful prior outcomes', async kind => {
+  await fs.writeFile(path.join(m.worktree, 'tracked'), 'working\n'); const before = await fs.readFile(primary), originalIndex = await fs.readFile(index);
+  const prepared = await prepareLegacySaveAsPatch(project, 'agent', output);
+  m.hasGit = kind !== 'git-absent';
+  if (kind === 'partial-git') m.afterGit = async () => { await fs.writeFile(path.join(m.worktree, 'tracked'), 'partial Git removal changed bytes\n'); };
+  else m.beforeExistenceReturn = () => { writeFileSync(path.join(m.worktree, 'tracked'), 'newer before fallback\n'); };
+  const result = await prepared.run(() => deleteSaveAsPatch(project, 'agent', output));
+  expect(result.ok).toBe(false); expect(m.effects).toEqual(kind === 'git-absent' ? [] : ['git-remove']);
+  expect(result.message).toContain(kind === 'git-absent' ? 'Nothing was stopped or deleted' : 'Removal was attempted; the original worktree disposition is unknown');
+  expect(await fs.readFile(primary)).toEqual(before); expect(await fs.readFile(index)).toEqual(originalIndex); expect(await fs.readFile(output, 'utf8')).toContain('+working');
 });
 nativeIt('keeps the ordinary no-option force path and result intact', async () => {
   m.gitSucceeds = true;
