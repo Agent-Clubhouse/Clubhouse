@@ -116,7 +116,7 @@ it.each([-86400000, 86400000])('projects actual held review budget at final IPC 
     const visible = await registry.prepare(e, 'selected-host', deletePatchPreviewFixture().selection, 'clock-original'); expect(visible!.remainingMs).toBe(300_000);
     const hostExpiry = visible!.expiresAt; h.advanceReview(60_000); registry.assertPublication(e, visible!);
     expect(visible!.remainingMs).toBe(240_000); expect(visible!.expiresAt).toBe(hostExpiry);
-    registry.assertPublication(e, visible!); expect(visible!.remainingMs).toBe(240_000);
+    visible!.remainingMs = 300_000; registry.assertPublication(e, visible!); expect(visible!.remainingMs).toBe(240_000);
     h.advanceReview(240_000); expect(() => registry.assertPublication(e, visible!)).toThrow('changed_or_expired');
     expect(h.request.mock.calls.filter(([, path]) => path.includes('/commands'))).toHaveLength(0);
     h.request.mockResolvedValueOnce(reply({ state: 'unknown', artifacts: [], reason: 'delete_patch_review_unknown_or_expired' }));

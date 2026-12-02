@@ -126,7 +126,7 @@ export class DeletePatchControllerRegistry {
       const held = original.row.controller!.preview, preview = body as import('../../shared/delete-patch-command').DeletePatchPreview;
       // Never increase an already-projected response budget at final publication.
       preview.remainingMs = Math.min(preview.remainingMs ?? 0, held.remainingMs ?? 0);
-      if (preview.remainingMs <= 0) refused();
+      if (!Number.isSafeInteger(preview.remainingMs) || preview.remainingMs <= 0) refused();
     } else original.row.controller!.assertPublication(body);
   }
   dispose() { if (this.timer) clearTimeout(this.timer); this.timer = undefined; for (const scope of this.scopes.values()) scope.retire(); }

@@ -1,4 +1,4 @@
-/** Red integration oracle against the original controller; inert host response/ports only. */
+/** Original clock-skew regression oracles; inert host response/ports only. */
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { DeletePatchControllerSession, type DeletePatchControllerPort } from './delete-patch-controller';
 import { deletePatchPreviewFixture, deletePatchOutcomeFixture } from '../../../shared/__test-utils__/delete-patch-fixture';
