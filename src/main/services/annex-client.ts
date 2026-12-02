@@ -3742,6 +3742,16 @@ async function postRestartCommand(fingerprint: string, command: Record<string, u
   throw new Error('Restart outcome is unknown. Check the host before retrying.');
 }
 
+/** A receipt GET after an accepted policy command: this many reads, this far apart (about 4 seconds in all). */
+const SETTINGS_RECEIPT_POLLS = 5;
+const SETTINGS_RECEIPT_POLL_MS = 1000;
+/** The host's invalid_command refusal: it answers 400 with no command id because it never read one. */
+function isPlainParseRefusal(body: unknown): boolean {
+  if (!body || typeof body !== 'object') return false;
+  const b = body as { commandId?: unknown; status?: unknown; error?: { code?: unknown } };
+  return b.commandId === undefined && b.status === 'rejected' && !!b.error && typeof b.error === 'object' && b.error.code === 'invalid_command';
+}
+
 async function postMobileCommand(fingerprint: string, command: Record<string, unknown>, commandId?: string): Promise<unknown> {
   // A caller that retries across connections (the lead's outbox, #3353) keeps one id, so the satellite takes it once.
   if (command.type === 'agent.spawn' && command.contractVersion === 2) {
@@ -3768,10 +3778,23 @@ async function postMobileCommand(fingerprint: string, command: Record<string, un
     if (!current()) throw new Error('The connection changed. Settings outcome is unconfirmed; reload before editing.');
     if (response && valid(response.body) && (response.status === 200 && response.body.status === 'completed'
       || response.status >= 400 && (response.body.status === 'rejected' || response.body.status === 'failed'))) return response.body;
-    // No new POST, host epoch, command id or transport authority after dispatch.
-    const status = await satelliteJson(fingerprint, 'GET', `/api/v1/mobile/command-receipt?epoch=${encodeURIComponent(epoch)}&commandId=${encodeURIComponent(originalCommandId)}`);
-    if (!current()) throw new Error('The connection changed. Settings outcome is unconfirmed; reload before editing.');
-    if (status.status === 200 && valid(status.body) && status.body.status === 'completed') return status.body;
+    // A plain parse refusal (no command id: the host refused before it read the command) never started anything, so it is a refusal.
+    if (response && response.status === 400 && isPlainParseRefusal(response.body)) {
+      const error = (response.body as { error: { code: string; message?: unknown } }).error;
+      return { version: 1, epoch, commandId: originalCommandId, status: 'rejected', error: { code: error.code, message: typeof error.message === 'string' ? error.message : error.code } };
+    }
+    // No new POST, host epoch, command id or transport authority after dispatch. A pending receipt is read again, GET only, for a few seconds.
+    const receiptPath = `/api/v1/mobile/command-receipt?epoch=${encodeURIComponent(epoch)}&commandId=${encodeURIComponent(originalCommandId)}`;
+    for (let attempt = 0; attempt < SETTINGS_RECEIPT_POLLS; attempt++) {
+      if (attempt > 0) await new Promise((resolve) => setTimeout(resolve, SETTINGS_RECEIPT_POLL_MS));
+      const status = await satelliteJson(fingerprint, 'GET', receiptPath);
+      if (!current()) throw new Error('The connection changed. Settings outcome is unconfirmed; reload before editing.');
+      if (status.status === 200 && valid(status.body)) {
+        if (status.body.status === 'completed' || status.body.status === 'rejected' || status.body.status === 'failed') return status.body;
+        continue; // pending
+      }
+      break;
+    }
     throw new Error('The host has not confirmed this settings command. Read settings before another explicit edit.');
   }
   const send = async (fresh: boolean) => {
