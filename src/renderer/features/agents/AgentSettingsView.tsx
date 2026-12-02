@@ -1,3 +1,4 @@
+import { isLocalInstructionsView } from '../../../shared/local-agent-instructions';
 import { RemoteAgentSettingsView } from './RemoteAgentSettingsView';
 import { AgentConfigRecoveryNotice } from './AgentConfigRecoveryNotice';
 import { ExecutionPolicyFields } from './ExecutionPolicyFields';
@@ -481,7 +482,11 @@ function LocalAgentSettingsView({ agent }: Props) {
   // so Discard can put it back.
   // Instructions state
   const [instructions, setInstructions] = useState('');
+  const instructionsValue = useRef('');
+  instructionsValue.current = instructions;
   const [instructionsBase, setInstructionsBase] = useState('');
+  const [instructionsToken, setInstructionsToken] = useState<string>();
+  const [instructionsSaveError, setInstructionsSaveError] = useState<string>();
   const [instructionsDirty, setInstructionsDirty] = useState(false);
   const [instructionsSaving, setInstructionsSaving] = useState(false);
   const [instructionsLoaded, setInstructionsLoaded] = useState(false);
@@ -721,6 +726,7 @@ function LocalAgentSettingsView({ agent }: Props) {
     if (!readPath || !projectPath) return;
     let current = true;
     ++instructionsGeneration.current; setInstructionsSaving(false);
+    setInstructionsToken(undefined); setInstructionsSaveError(undefined);
     setInstructionsLoaded(false); setInstructionsReadError(null); setInstructions(''); setInstructionsBase(''); setInstructionsDirty(false);
     (async () => {
       try {
@@ -728,7 +734,9 @@ function LocalAgentSettingsView({ agent }: Props) {
           ? window.clubhouse.agentSettings.readInstructions(readPath, projectPath)
           : window.clubhouse.agentSettings.readInstructions(readPath, projectPath, agent.id));
         if (!current) return;
-        setInstructions(content || ''); setInstructionsBase(content || '');
+        if (!isLocalInstructionsView(content)) throw new Error('Unsupported instructions read.');
+        setInstructionsToken(content.token);
+        setInstructions(content.text); setInstructionsBase(content.text);
         setInstructionsLoaded(true); setInstructionsDirty(false);
       } catch (error) {
         // telemetry-exempt: read failure is shown inline and cannot enable an empty-file edit.
@@ -760,15 +768,28 @@ function LocalAgentSettingsView({ agent }: Props) {
   const handleSaveInstructions = async () => {
     const writePath = worktreePath || projectPath;
     if (!writePath || !projectPath) return;
-    if (!instructionsLoaded || instructionsReadError) throw new Error('Read instructions successfully before saving.');
+    if (!instructionsLoaded || instructionsReadError || !instructionsToken) throw new Error('Read instructions successfully before saving.');
     const generation = instructionsGeneration.current;
     setInstructionsSaving(true);
     try {
-      if (isDispatcherAgent(agent)) await window.clubhouse.agentSettings.saveInstructions(writePath, instructions, projectPath);
-      else await window.clubhouse.agentSettings.saveInstructions(writePath, instructions, projectPath, agent.id);
+      const result = await window.clubhouse.agentSettings.saveInstructions(instructionsToken, instructions).catch(() => {
+        // telemetry-exempt: a lost IPC response cannot confirm whether the native effect happened.
+        return { status: 'unknown' as const };
+      });
       if (generation !== instructionsGeneration.current) return;
-      setInstructionsBase(instructions);
-      setInstructionsDirty(false);
+      if (result.status !== 'saved') {
+        setInstructionsToken(undefined);
+        const message = result.status === 'unknown'
+          ? 'The instructions outcome is unknown. Your draft is still here. Read current instructions before choosing again.'
+          : result.status === 'directory_created'
+            ? 'A directory was created, but instructions were not written. Your draft is still here. Read current instructions before choosing again.'
+            : 'Instructions were not saved. Your draft is still here. Read current instructions before choosing again.';
+        setInstructionsSaveError(message);
+        throw new Error(message);
+      }
+      setInstructionsToken(result.view.token); setInstructionsSaveError(undefined);
+      setInstructionsBase(result.view.text);
+      setInstructionsDirty(instructionsValue.current !== result.view.text);
     } finally {
       if (generation === instructionsGeneration.current) setInstructionsSaving(false);
     }
@@ -1220,6 +1241,7 @@ function LocalAgentSettingsView({ agent }: Props) {
 
   const instructionsEditor = instructionsLoaded && (
     <>
+      {instructionsSaveError && <div className="mb-2 text-xs text-ctp-error"><p role="alert">{instructionsSaveError}</p><Button kind="quiet" onClick={() => setInstructionsReadAttempt(value => value + 1)}>Read current instructions</Button></div>}
       {instructionsReadError && <div className="mb-2 text-xs text-ctp-error"><p role="alert">Could not read instructions: {instructionsReadError}</p><Button kind="quiet" onClick={() => setInstructionsReadAttempt(value => value + 1)}>Read instructions again</Button></div>}
       <InstructionEditor
         id="agent-settings-instructions"

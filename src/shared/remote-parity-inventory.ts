@@ -129,7 +129,7 @@ export const REMOTE_PARITY_INVENTORY: Readonly<Record<string, ParityEntry>> = {
   "agent:get-running-statuses": legacy,
   "agent:delete-durable": legacy,
   "agent:read-instructions": { kind: 'remote', equivalent: { route: { method: 'GET', path: '/api/v1/projects/project/agents/agent/instructions' } }, reason: 'Complete existing primary instructions for the selected ordinary registered agent/provider; legacy local folder/Dispatcher reads remain local.' },
-  "agent:save-instructions": { kind: 'remote', equivalent: { route: { method: 'POST', path: '/api/v1/agent-instructions/operations' } }, reason: 'Reviewed full-text replacement of that existing primary with original target/file and human-document fences; local missing-file creation remains local.' },
+  "agent:save-instructions": { kind: 'remote', equivalent: { route: { method: 'POST', path: '/api/v1/agent-instructions/operations' } }, reason: 'Reviewed full-text replacement of that existing primary with original target/file and human-document fences; local token-paired exclusive missing-file creation and witnessed symlink following remain local.' },
   "agent:read-mcp-config": legacy,
   "agent:list-skills": { kind: 'remote', equivalent: { route: { method: 'GET', path: '/api/v1/projects/project/agents/agent/skills' } }, reason: 'Ordinary selected provider disk inventory only, distinct from CLI-reported skills and managed configured-part pages.' },
   "agent:hook-event": legacy,

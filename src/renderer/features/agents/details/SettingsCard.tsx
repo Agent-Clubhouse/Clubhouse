@@ -259,7 +259,7 @@ function AgentSettingsCard({ agent, chat, projectPath, provider, autoSleep }: Se
   const readKey = open && local && loaded && folder ? `${agent.id}\n${folder}` : null;
   const mcpIds = config?.mcpIds;
   const mcp = useRead(readKey && `${readKey}\n${(mcpIds ?? []).join(',')}:${mcpIds === undefined}`, () => readMcpNames(folder!, projectPath!, agent.id, mcpIds));
-  const instructions = useRead(readKey, () => window.clubhouse.agentSettings.readInstructions(folder!, projectPath));
+  const instructions = useRead(readKey, async () => (await window.clubhouse.agentSettings.readInstructions(folder!, projectPath)).text);
 
   // Saved values once the config has loaded (main drops unset ones); the agent's own until then.
   const saved = loaded && config ? config : null;
