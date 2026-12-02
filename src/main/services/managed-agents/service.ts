@@ -1113,6 +1113,7 @@ export function createManagedAgentsService(deps: ManagedAgentsDeps) {
     async saveTemplate(
       input: Omit<ManagedTemplate, 'builtin' | 'updatedAt' | 'updatedBy' | 'id' | 'source' | 'projectHash' | 'projectKeptHash' | 'projectName'> & { id?: string; actor?: string },
       project?: { source: NonNullable<ManagedTemplate['source']>; projectHash: string },
+      precondition?: SettingsCommitPrecondition,
     ): Promise<ManagedTemplate> {
       if (input.id && BUILTIN_TEMPLATES.has(input.id)) throw new ManagedError('builtin_read_only', 'Built-in templates can\'t be edited. Make your copy instead.');
       const name = input.name.trim();
@@ -1142,7 +1143,7 @@ export function createManagedAgentsService(deps: ManagedAgentsDeps) {
         };
         s.templates[id] = t;
         return t;
-      });
+      }, precondition);
       await auditManaged('managed.template.saved', template.id);
       changed();
       return template;

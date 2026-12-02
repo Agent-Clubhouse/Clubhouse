@@ -1229,3 +1229,19 @@ describe('main-owned part write preconditions', () => {
     expect(selected.managed?.blocks).toEqual([BUILTIN_BLOCK_IDS.identity]); expect(selected).toMatchObject({ freeAgentMode: false, access: 'ask', sandbox: 'workspace-write', approvalPolicy: 'on-request' });
   });
 });
+
+describe('main-owned template write preconditions', () => {
+  it('refuses a stale template edit before changing its primary metadata', async () => {
+    const original = await user(() => service.saveTemplate({ name: 'Guarded template', description: 'Kept description', setup: { blocks: [], skills: [], mcps: [] }, settings: { access: 'ask', sandbox: 'workspace-write', approvalPolicy: 'on-request' } }));
+    await expect(user(() => service.saveTemplate({ ...original, description: 'Refused description' }, undefined,
+      { prepare: async () => {}, check: () => { throw new Error('template authority retired'); } }))).rejects.toThrow('template authority retired');
+    expect(await user(() => service.getTemplate(original.id))).toEqual(original);
+  });
+  it('rechecks after asynchronous template prepare and leaves the original settings/source intact', async () => {
+    const original = await user(() => service.saveTemplate({ name: 'Template async guard', description: 'Original', setup: { blocks: [], skills: [], mcps: [] }, settings: { access: 'ask' } }));
+    let current = true;
+    await expect(user(() => service.saveTemplate({ ...original, description: 'Not accepted' }, undefined,
+      { prepare: async () => { await Promise.resolve(); current = false; }, check: () => { if (!current) throw new Error('retired during template prepare'); } }))).rejects.toThrow('retired during template prepare');
+    expect(await user(() => service.getTemplate(original.id))).toEqual(original);
+  });
+});
