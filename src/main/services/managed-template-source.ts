@@ -42,7 +42,7 @@ export function createManagedTemplateSource(overrides: Partial<ManagedTemplateSo
     if (accessFile.value !== null && !record(accessFile.value)) return fail('unavailable');
     const rawMode = record(accessFile.value) ? accessFile.value.defaultMode : undefined;
     if (rawMode !== undefined && rawMode !== 'auto' && rawMode !== 'skip-all') return fail('unavailable');
-    const mode = rawMode ?? 'skip-all';
+    const mode = rawMode === 'auto' ? 'auto' : 'skip-all';
     const saved = state.value;
     if (saved !== null && (!record(saved) || saved.version !== 1 || saved.templates !== undefined && !record(saved.templates))) return fail('unavailable');
     const savedTemplates = record(saved) && record(saved.templates) ? saved.templates : {};
@@ -63,10 +63,8 @@ export function createManagedTemplateSource(overrides: Partial<ManagedTemplateSo
         registryFile = readTemplatePrimary(path.join(root, 'projects.json'));
         const registered = await deps.registry(); current();
         if (generation.pending || !registered.readable || new Set(registered.projects.map(p => p.id)).size !== registered.projects.length) throw new Error('unavailable');
-        let bytes = registryFile.size;
         for (const project of registered.projects) {
-          const file = readTemplatePrimary(path.join(project.path, '.clubhouse', 'agents.json'), true); bytes += file.size;
-          if (bytes > 8 * 1024 * 1024 || projectSources.length >= 32) throw new Error('unavailable');
+          const file = readTemplatePrimary(path.join(project.path, '.clubhouse', 'agents.json'), true);
           const raw = file.value ?? [];
           if (!Array.isArray(raw) || raw.some(a => !record(a) || typeof a.id !== 'string' || typeof a.name !== 'string') || new Set(raw.map(a => a.id)).size !== raw.length) throw new Error('unavailable');
           const cache = deps.cached(project.path); if (cache.state === 'too_large') throw new Error('unavailable');
@@ -131,10 +129,11 @@ export function createManagedTemplateSource(overrides: Partial<ManagedTemplateSo
         const requirements = rows.map(({ selected, project, agent }) => ({ projectId: selected.projectId, agentId: agent.id,
           access: authorizePolicy(agent, pushSettings(agent, template!.settings, checkTemplateSettings(change.draft.settings), preview.changes), project.project.path, authority) }));
         assertLive();
-        return { action: change.action, draft: structuredClone(change.draft), consumers: rows.map(r => r.selected), changes: preview.changes.map(c => JSON.stringify(c)), requiredAccess: requirements };
+        return { action: change.action, draft: structuredClone(change.draft), consumers: rows.map(r => r.selected), changes: preview.changes.map(c => c.kind === 'setting' ? `${c.label ?? c.key}: ${c.from} → ${c.to}` : c.kind === 'order' ? 'Reorder instruction blocks' : `${c.kind === 'add' ? 'Add' : 'Remove'} ${c.name}`), requiredAccess: requirements };
       },
       async apply(change: TemplateChange, fence: () => void, authority: (level: AccessLevel) => void) {
         const svc = deps.service(), records: TemplateResult['consumers'] = [], rows = change.action === 'push' ? selectedRows(change) : [];
+        let phase: 'setup' | 'settings' = 'setup';
         let attempted = false, committed = false, templateSaved = false, templateId = change.action === 'create' || change.action === 'copy' ? undefined : target.templateId;
         const check = () => { fence(); assertLive(); };
         const receive = (which: 'state' | 'grants', body: string) => {
@@ -150,16 +149,16 @@ export function createManagedTemplateSource(overrides: Partial<ManagedTemplateSo
             } else grants = observed;
           } catch { /* telemetry-exempt: possible native effects remain acknowledged; no adoption of a competing primary. */ healthy = false; }
         };
-        const metadataGuard: SettingsCommitPrecondition = { prepare: async () => { check(); attempted = true; }, check, committed: body => receive('state', body) };
-        const grantGuard: SettingsCommitPrecondition = { prepare: async () => { check(); attempted = true; }, check, committed: body => receive('grants', body) };
+        const metadataGuard: SettingsCommitPrecondition = { prepare: async () => { check(); attempted = true; }, check, atomicCommitted: body => receive('state', body) };
+        const grantGuard: SettingsCommitPrecondition = { prepare: async () => { check(); attempted = true; }, check, atomicCommitted: body => receive('grants', body) };
         const guard = (projectPath: string, agentId: string, patch: ManagedTemplateSettings): config.ManagedSetupCommitPrecondition => {
           const project = projectSources.find(p => p.project.path === projectPath), row = records.find(r => r.projectId === project?.project.id && r.agentId === agentId);
           if (!project || !row) return fail('invalid');
-          let checked = false;
+          let checked = false; const stage = phase;
           return { prepare: async () => check(), check: agent => { check(); const expected = project.expected.find(a => a.id === agentId); if (!expected || hash(agent) !== hash(expected)) return fail('stale'); authorizePolicy(agent, patch, projectPath, authority); checked = true; attempted = true; },
             accepted: snapshot => {
               if (!checked || snapshot.id !== agentId) { healthy = false; return; }
-              committed = true; project.accepted = true; project.expected = project.expected.map(a => a.id === agentId ? structuredClone(snapshot) : a);
+              committed = true; project.accepted = true; if (stage === 'setup') row.setup = 'saved'; row.persistence = 'unknown'; project.expected = project.expected.map(a => a.id === agentId ? structuredClone(snapshot) : a);
             } };
         };
         try {
@@ -172,9 +171,10 @@ export function createManagedTemplateSource(overrides: Partial<ManagedTemplateSo
           check();
           if (change.action === 'push') {
             const pushed = await svc.pushTemplate(template!.id, change.draft, rows.map(r => ({ projectPath: r.project.project.path, agentId: r.agent.id })), {
-              precondition: guard, templatePrecondition: metadataGuard, checkTemplateWrite: check,
+              precondition: (target, patch) => guard(target.projectPath, target.agentId, patch), templatePrecondition: metadataGuard, checkTemplateWrite: check,
               checkSettingsAccess: (target, agent, patch) => { check(); authorizePolicy(agent, patch, target.projectPath, authority); },
             });
+            phase = 'settings';
             for (const value of pushed) {
               const project = projectSources.find(p => p.project.path === value.projectPath)!, row = records.find(r => r.projectId === project.project.id && r.agentId === value.agentId)!;
               if (value.failed) { row.setup = 'unknown'; row.settings = 'unknown'; row.persistence = 'unknown'; continue; }

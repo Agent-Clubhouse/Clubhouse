@@ -4909,14 +4909,14 @@ async function reviewHostOperation(host: string, prefix: string, route: string, 
     return result;
   } finally { hostOperationsPending--; }
 }
-async function submitHostOperation(host: string, prefix: string, route: string, subject: unknown, same: (a: never, b: never) => boolean, commit: { operation: string; admission: string }, document?: InstructionDocumentScope) {
+async function submitHostOperation(host: string, prefix: string, route: string, subject: unknown, same: (a: never, b: never) => boolean, commit: { operation: string; admission: string }, document?: InstructionDocumentScope, maxResponseBytes: number = HOST_OPERATION_LIMITS.responseBytes) {
   const lease = hostOperationLeases.get(commit.operation);
   if (!lease || lease.used || lease.host !== host.toLowerCase() || lease.prefix !== prefix || lease.token !== commit.admission
     || !(same as (a: unknown, b: unknown) => boolean)(lease.subject, subject) || lease.expires <= performance.now() || !lease.current()
     || lease.instructions && (!document || document.nonce !== lease.instructions.document || !instructionDocumentCurrent(document))) throw new Error(`${prefix}_transport_retired`);
   lease.used = true; // Even a lost result permits only a GET, never a second POST from this admission.
   if (lease.instructions) lease.instructions.statusExpires = performance.now() + HOST_OPERATION_LIMITS.receiptMs;
-  return hostOperationRequest(host, prefix, route, HOST_OPERATION_LIMITS.responseBytes, { operation: commit.operation, admission: commit.admission }, document);
+  return hostOperationRequest(host, prefix, route, maxResponseBytes, { operation: commit.operation, admission: commit.admission }, document);
 }
 
 /** Read-only, original window/pair/transport-bound; never grants review or submit authority. */
@@ -5004,7 +5004,7 @@ export async function reviewManagedTemplates(host: string, change: LocalTemplate
   if (!isTemplateAdmission(result, raw)) throw new Error('managed_templates_invalid_response'); return result;
 }
 export async function submitManagedTemplates(host: string, target: TemplateTarget, commit: { operation: string; admission: string }, document: InstructionDocumentScope) {
-  const result = await submitHostOperation(host, MANAGED_TEMPLATES_PREFIX, 'managed-templates/operations', target, sameTemplateTarget, commit, document);
+  const result = await submitHostOperation(host, MANAGED_TEMPLATES_PREFIX, 'managed-templates/operations', target, sameTemplateTarget, commit, document, MANAGED_TEMPLATES_BYTES);
   if (!isTemplateReceipt(result, target, commit.operation)) throw new Error('managed_templates_invalid_response'); return result;
 }
 export async function requestManagedTemplatesOutcome(host: string, target: TemplateTarget, operation: string, document: InstructionDocumentScope) {
@@ -5012,7 +5012,7 @@ export async function requestManagedTemplatesOutcome(host: string, target: Templ
   if (!lease || lease.prefix !== MANAGED_TEMPLATES_PREFIX || lease.host !== host.toLowerCase() || !lease.instructions || !lease.used
     || lease.instructions.document !== document.nonce || !instructionDocumentCurrent(document) || !lease.current() || lease.instructions.statusExpires <= performance.now()
     || !sameTemplateTarget(lease.subject as TemplateTarget, target)) throw new Error('managed_templates_transport_retired');
-  const result = await hostOperationRequest(host, MANAGED_TEMPLATES_PREFIX, `managed-templates/operations/${encodeURIComponent(operation)}`, HOST_OPERATION_LIMITS.responseBytes, undefined, document);
+  const result = await hostOperationRequest(host, MANAGED_TEMPLATES_PREFIX, `managed-templates/operations/${encodeURIComponent(operation)}`, MANAGED_TEMPLATES_BYTES, undefined, document);
   if (!lease.current() || !isTemplateReceipt(result, target, operation)) throw new Error('managed_templates_invalid_response'); return result;
 }
 

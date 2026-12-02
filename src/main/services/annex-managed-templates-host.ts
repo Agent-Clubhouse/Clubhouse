@@ -1,6 +1,7 @@
 /** App-level human template operations. No agent MCP registration and no agent-addressed route. */
 import { createHmac, randomBytes, timingSafeEqual } from 'node:crypto';
 import { AnnexHostOperations, HostOperationError, type HostOperationAdapter } from './annex-host-operations';
+import { ManagedError } from './managed-agents/service';
 import { createManagedTemplateSource } from './managed-template-source';
 import { MANAGED_TEMPLATES_PREFIX as PREFIX, isTemplateChange, isTemplateTarget, isTemplateView, templateFits, type TemplateChange, type TemplateTarget, type TemplateSummary, type TemplateResult, type TemplateView } from '../../shared/remote-managed-templates';
 const fail = (reason: string): never => { throw new HostOperationError(`${PREFIX}_${reason}`); };
@@ -8,6 +9,10 @@ const ownerSlot = Symbol('human-template-owner');
 interface Slot { owner: string; assertion?: () => void }
 interface Request extends TemplateChange { slot: Slot }
 const noLease = async () => {};
+const validatePlan = async (source: Awaited<ReturnType<ReturnType<typeof createManagedTemplateSource>>>, change: TemplateChange, authority: (level: import('../../shared/agent-access').AccessLevel) => void) => {
+  try { return await source.plan(change, authority); }
+  catch (error) { if (error instanceof ManagedError) return fail(error.code === 'name_taken' ? 'name_taken' : 'invalid'); throw error; }
+};
 function applyIntent(capture: ReturnType<typeof createManagedTemplateSource>, change: TemplateChange, revision: string) {
   return async (current: () => void) => {
     const source = await capture(change.target, current);
@@ -16,7 +21,7 @@ function applyIntent(capture: ReturnType<typeof createManagedTemplateSource>, ch
       // The host route's original paired-human authority is the same full management authority as local Settings.
       // Recheck it for every resulting consumer requirement; no renderer supplies a ceiling or approval.
       const authority = (_required: import('../../shared/agent-access').AccessLevel) => current();
-      await source.plan(change, authority); current();
+      await validatePlan(source, change, authority); current();
       return await source.apply(change, current, authority);
     } finally { await source.close(); }
   };
@@ -33,7 +38,7 @@ export function createAnnexManagedTemplates(capture = createManagedTemplateSourc
       const source = await capture(request.target, current);
       try {
         if (!timingSafeEqual(Buffer.from(request.revision, 'hex'), Buffer.from(seal(request.slot.owner, request.target, source.revision), 'hex'))) return fail('stale');
-        const summary = await source.plan(request, () => current());
+        const summary = await validatePlan(source, request, () => current());
         if (!templateFits({ operation: '0'.repeat(36), admission: '0'.repeat(64), summary })) return fail('too_large');
         current(); source.publicationCurrent(); request.slot.assertion = source.publicationCurrent;
         const change: TemplateChange = { target: structuredClone(request.target), revision: request.revision, action: request.action, draft: structuredClone(request.draft), ...(request.consumers && { consumers: structuredClone(request.consumers) }) };

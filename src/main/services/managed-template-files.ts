@@ -32,6 +32,6 @@ export function readTemplatePrimary(file: string, missing = false) {
     } catch (error) { if (missing && (error as NodeJS.ErrnoException).code === 'ENOENT') return { signature: 'missing', value: null, size: 0 }; throw error; }
     finally { if (fd !== undefined) fs.closeSync(fd); }
   };
-  const original = read();
-  return { ...original, namespaceCurrent, current: () => { if (read().signature !== original.signature) throw new Error('template_source_changed'); } };
+  const original = read(), signature = original.signature;
+  return { ...original, namespaceCurrent, current: () => { if (read().signature !== signature) throw new Error('template_source_changed'); } };
 }
