@@ -1,4 +1,4 @@
-import { beforeEach, expect, it, vi } from 'vitest';
+import { beforeEach, describe, expect, it, vi } from 'vitest';
 const w = vi.hoisted(() => ({ enabled: true, access: 'open', version: 1, removed: false, disabled: [] as string[], control: 'hands-off', connected: true, helper: false, commits: 0, revoke: false, revokeBinding: false, census: vi.fn(), afterCensus: undefined as undefined | (() => void) }));
 vi.mock('./agent-provider-control', () => ({
   previewAgentProvider: async (_p: string, _t: string, _v: string, actor: any) => { await actor.assertAuthorized(); return { canSave: true }; },
@@ -101,4 +101,34 @@ it.each(['unregistered', 'unreadable', 'ask-everything', 'helper'] as const)('pr
   await expect(dispatcherProviderControl('dispatcher@peer', 'target', true, { provider: 'codex-cli', expectedState: 'token' },
     { key: 'original', assertAuthorized: () => {} })).rejects.toBeDefined();
   expect(w.commits).toBe(0);
+});
+
+// #4011: this computer's own Dispatcher acting for another computer passes its fence AND every local check.
+describe('own Dispatcher control for another computer', () => {
+  const ownRun = (assertAuthorized = vi.fn(), change = true) => dispatcherProviderControl('dispatcher', 'target', change,
+    change ? { provider: 'codex-cli', expectedState: 'token' } : { provider: 'codex-cli' }, { key: 'own', assertAuthorized, ownDispatcher: true });
+  it.each([true, false])('runs with the fence and the local checks (change=%s)', async (change) => {
+    const fence = vi.fn();
+    await expect(ownRun(fence, change)).resolves.toBeDefined();
+    expect(fence).toHaveBeenCalled();
+  });
+  it.each([
+    ['enabled', false, 'not_dispatcher'], ['access', 'report_only', 'not_dispatcher'], ['removed', true, 'permission_revoked'],
+    ['disabled', ['sleep_agent'], 'tool_denied'], ['disabled', ['change_provider'], 'tool_denied'], ['connected', false, 'not_connected_orchestrator'],
+    ['control', 'ask-everything', 'control_requires_user'],
+  ] as const)('still refuses %s=%s exactly as locally', async (key, value, code) => {
+    Object.assign(w, { [key]: value });
+    await expect(ownRun()).rejects.toMatchObject({ code });
+    expect(w.commits).toBe(0);
+  });
+  it('refuses when the fence closes before the commit', async () => {
+    w.revoke = false;
+    let open = true;
+    const control = await import('./agent-provider-control');
+    const spy = vi.spyOn(control, 'changeAgentProvider').mockImplementation(async (_p, _t, _v, _s, actor) => { open = false; await actor.assertAuthorized(); w.commits++; return { status: 'changed' } as never; });
+    try {
+      await expect(ownRun(vi.fn(() => { if (!open) throw Object.assign(new Error('permission_revoked'), { code: 'permission_revoked' }); }))).rejects.toThrow('permission_revoked');
+      expect(w.commits).toBe(0);
+    } finally { spy.mockRestore(); }
+  });
 });

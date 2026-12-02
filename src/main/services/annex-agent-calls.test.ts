@@ -2510,7 +2510,7 @@ describe('controller management calls (#4011)', () => {
   afterEach(() => clearLookup());
   const mgmt = (over: Record<string, unknown> = {}) => call({ to: 'controller', tool: 'update_agent', args: { agent_id: 'a1', color: 'red' }, epoch: { sender: 'peer-epoch', receiver: 'self-epoch' }, ...over });
 
-  it.each(['create_managed_agent', 'set_agent_setup', 'restart_agent', 'delete_agent', 'update_agent', 'update_project', 'sleep_remote_agent'])('admits %s only to this computer\'s Dispatcher over its controller direction', async (tool) => {
+  it.each(['create_managed_agent', 'set_agent_setup', 'restart_agent', 'delete_agent', 'update_agent', 'update_project', 'sleep_remote_agent', 'preview_remote_agent_provider', 'change_remote_agent_provider'])('admits %s only to this computer\'s Dispatcher over its controller direction', async (tool) => {
     expect(await receiveAgentCall(OTHER, mgmt({ tool }), now)).toHaveProperty('result');
     expect(receive).toHaveBeenCalledWith(expect.objectContaining({ tool, targetId: 'controller' }));
     expect(await receiveAgentCall(OTHER, mgmt({ tool, to: 'receiver' }), now)).toMatchObject({ status: 403, error: 'tool_not_allowed' });
@@ -2524,9 +2524,9 @@ describe('controller management calls (#4011)', () => {
     expect(receive).not.toHaveBeenCalled();
   });
 
-  it('rejects a group-flagged sleep_remote_agent before the group path', async () => {
+  it.each(['sleep_remote_agent', 'preview_remote_agent_provider', 'change_remote_agent_provider'])('rejects a group-flagged %s before the group path', async (tool) => {
     const group = { version: 1 as const, id: 'gp_original', createdAt: 'original', host: SELF };
-    const body = mgmt({ tool: 'sleep_remote_agent', args: { agent: 'a1' }, group, groupIssuedAt: new Date().toISOString() });
+    const body = mgmt({ tool, args: { agent: 'a1' }, group, groupIssuedAt: new Date().toISOString() });
     expect(await receiveAgentCall(OTHER, body, now, { key: 'original-pairing', assertOperation: () => {}, assertRequest: () => {} })).toMatchObject({ status: 403, error: 'tool_not_allowed' });
     expect(receive).not.toHaveBeenCalled();
   });
@@ -2545,6 +2545,13 @@ describe('controller management calls (#4011)', () => {
     expect(receive).toHaveBeenCalledTimes(1);
     expect(again).toMatchObject({ result: (first as { result: unknown }).result });
     expect(await receiveAgentCall(OTHER, { ...body, args: { agent_id: 'a1', color: 'blue' } }, now)).toMatchObject({ status: 400, error: 'idempotency_conflict' });
+  });
+
+  it('runs a keyed remote provider change once: a retry replays the first outcome', async () => {
+    const body = mgmt({ tool: 'change_remote_agent_provider', args: { agent: 'a1', provider: 'codex', expectedState: 's' }, callId: 'provider-once' });
+    const first = await receiveAgentCall(OTHER, body, now);
+    expect(await receiveAgentCall(OTHER, body, now)).toMatchObject({ result: (first as { result: unknown }).result });
+    expect(receive).toHaveBeenCalledTimes(1);
   });
 
   it('replays an Ask refusal for the same call id, while a new id is authorized afresh', async () => {

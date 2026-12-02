@@ -378,6 +378,8 @@ const TOOL_ANNOTATIONS: Partial<Record<'global' | BindingTargetKind, Readonly<Re
     set_helper_presets: OPEN_WRITE,
     list_pending_approvals: INTERNAL_READ,
     sleep_remote_agent: INTERNAL_WRITE,
+    preview_remote_agent_provider: INTERNAL_WRITE,
+    change_remote_agent_provider: INTERNAL_WRITE,
     request_grant: INTERNAL_WRITE,
     update_my_card: INTERNAL_WRITE,
     check_handoff: INTERNAL_READ,
