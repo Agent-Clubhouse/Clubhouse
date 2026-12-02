@@ -24,6 +24,12 @@ it('emits no names/counts for zero ignored entries and keeps detached summary da
   const result = list.finish(); expect(result.summary.files + result.summary.folders).toBe(0); expect(result.summary.namedFiles).toEqual([]); expect(result.summary.folderNames).toEqual([]);
   expect(result.excludes('nonignored')).toBe(false);
 });
+it('names every agreed nested sensitive pattern at the inclusive 64 KiB boundary', async () => {
+  const names = ['nested/.env', 'nested/.env.dev', 'nested/a.pem', 'nested/a.key', 'nested/a.p12', 'nested/id_key', 'nested/db.sqlite', 'nested/x.local.y', 'nested/config.prod', 'nested/secrets.prod', 'nested/credentials'];
+  const list = new LegacyIgnoredList({ inspect: async name => ({ folder: false, size: name.endsWith('too-large.pem') ? 65_537n : 65_536n }), current: () => {} });
+  await list.push(stream([...names, 'nested/ordinary.bin', 'nested/too-large.pem'])); const result = list.finish();
+  expect(result.summary.namedFiles).toEqual(names); expect(result.summary.otherFiles).toBe(2);
+});
 it('streams more than two MiB and charges no ignored bytes to preservation budgets', async () => {
   const names = Array.from({ length: 10_000 }, (_, i) => `ignored-${i}-${'x'.repeat(220)}`), bytes = stream(names);
   expect(bytes.length).toBeGreaterThan(2 * 1024 ** 2);
