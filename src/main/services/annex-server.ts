@@ -6949,10 +6949,13 @@ async function handleFileWatchRoute(ctx: AnnexRouteContext, match: RegExpMatchAr
       const check = () => { paired(); scope.current(); if (!projectWitness.current() || !selectedCurrent()) throw new RemoteFileWatchError('watch_target_retired'); };
       const current = Object.assign(async () => { check(); }, { check });
       const host = getFileWatchHost(), answer = await host.start(owner, raw.window, intent, fileWatchTarget(root, intent.glob, current, listener => scope.onRetired(listener)), JSON.stringify([principal.fingerprint, principal.pin, pairing.key]));
-      const abandon = () => { if (!ctx.res.writableFinished) { try { host.stop(owner, raw.window, answer); } catch { /* The original lease is already closed. */ } } };
-      ctx.res.once('close', abandon); ctx.res.once('finish', () => ctx.res.off('close', abandon));
+      const abandon = () => { try { host.stop(owner, raw.window, answer); } catch { /* telemetry-exempt: already retired original lease, never log a private credential. */ } };
+      const onClose = () => { if (!ctx.res.writableFinished) abandon(); };
+      // Reverse cancellation may arrive after the synthetic response finished but before its wire reply.
+      ctx.req.once('aborted', abandon);
+      ctx.res.once('close', onClose); ctx.res.once('finish', () => ctx.res.off('close', onClose));
       try { requestCurrent(); check(); sendJson(ctx.res, 200, answer); }
-      catch (error) { ctx.res.off('close', abandon); host.stop(owner, raw.window, answer); throw error; }
+      catch (error) { ctx.res.off('close', onClose); ctx.req.off('aborted', abandon); abandon(); throw error; }
       return;
     }
     let credential;
@@ -6970,8 +6973,9 @@ async function handleFileWatchRoute(ctx: AnnexRouteContext, match: RegExpMatchAr
     finally { ctx.req.off('aborted', abort); ctx.res.off('close', abort); }
   } catch (error) {
     if (isBodyTooLarge(error)) { refuseOversizedBody(ctx.req, ctx.res); return; }
-    const code = error instanceof AnnexStreamScopeError ? 'watch_transport_retired' : error instanceof RemoteFileWatchError ? error.code : error instanceof SyntaxError ? 'watch_invalid' : 'watch_unavailable';
-    sendJson(ctx.res, code.includes('revoked') || code.includes('retired') ? 403 : code === 'watch_busy' ? 429 : code === 'watch_unavailable' ? 404 : 400, { error: code });
+    const code = error instanceof AnnexStreamScopeError ? 'watch_transport_retired' : error instanceof RemoteFileWatchError
+      ? error.code === 'watch_unavailable' && ctx.method !== 'POST' ? 'watch_gone' : error.code : error instanceof SyntaxError ? 'watch_invalid' : 'watch_unavailable';
+    sendJson(ctx.res, code.includes('revoked') || code.includes('retired') ? 403 : code === 'watch_busy' ? 429 : code === 'watch_gone' ? 404 : code === 'watch_unavailable' ? 503 : 400, { error: code });
   }
 }
 

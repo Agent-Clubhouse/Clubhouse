@@ -108,7 +108,7 @@ import { FOLDER_SETTING_ERROR_PREFIX, isFolderSettingAdmission, isFolderSettingR
 import { ANNEX_STREAM_SCOPE_FRAME, isAnnexStreamScope } from '../../shared/annex-stream-scope';
 import { TerminalDropClient, type LocalTerminalDropIntent } from './terminal-file-drop-client';
 import type { TerminalDropAdmission, TerminalDropManifest } from '../../shared/terminal-file-drop';
-import { RemoteFileWatchClient } from './remote-file-watch-client';
+import { RemoteFileWatchClient, readWatchResponse } from './remote-file-watch-client';
 import { GROUP_BOARD_ERROR_PREFIX, GROUP_BOARD_LIMITS, isGroupBoardAdmission, isGroupBoardChange, isGroupBoardReceipt, isGroupBoardTarget, isGroupBoardView, sameGroupBoardTarget,
   type GroupBoardAdmission, type GroupBoardReceipt, type GroupBoardTarget, type LocalGroupBoardChange, type LocalGroupBoardView } from '../../shared/remote-group-board';
 import { GROUP_SCOPE_ERROR_PREFIX, GROUP_SCOPE_LIMITS, encodeGroupScopeQuery, isGroupScopePreview, isGroupScopeTarget, isGroupScopeValue,
@@ -4888,8 +4888,7 @@ const remoteFileWatchClient = new RemoteFileWatchClient({ capture: captureAnnexS
   async request(host, method, route, body, headers, signal, via) {
     const response = await requestSatelliteRaw(host, { method, path: route, signal, privateWatchVia: via, timeoutMs: 30_000, maxResponseBytes: 256 * 1024,
       headers: { ...headers, ...(body !== undefined && { 'content-type': 'application/json' }) }, ...(body !== undefined && { body: JSON.stringify(body) }) });
-    if (response.status !== 200) throw new Error(response.status === 404 ? 'watch_not_supported' : 'watch_unavailable');
-    try { return JSON.parse(new TextDecoder('utf-8', { fatal: true }).decode(response.body)); } catch { throw new Error('watch_invalid_response'); }
+    return readWatchResponse(method, response.status, response.body);
   },
 });
 export function startRemoteFileWatch(window: number, host: string, watch: string, intent: unknown, send: (update: RemoteFileWatchUpdate) => void, current: () => boolean) {

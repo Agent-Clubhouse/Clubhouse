@@ -13,6 +13,7 @@ vi.mock('./project-store', () => ({ list: vi.fn(async () => []) }));
 vi.mock('./log-service', () => ({ appLog: vi.fn() }));
 import * as projectStore from './project-store';
 import { appLog } from './log-service';
+import * as sandbox from './path-sandbox';
 let parent: string, root: string, outside: string, live: boolean;
 let current: WatchAuthority & ReturnType<typeof vi.fn>, sink: RemoteWatchSink;
 let callback: fs.WatchListener<string>, watcher: EventEmitter & { close: ReturnType<typeof vi.fn> }, factory: ReturnType<typeof vi.fn<NativeWatchFactory>>;
@@ -76,21 +77,42 @@ it('refuses an outside symlink watch base before constructing any native watcher
   await fsp.symlink(outside, path.join(root, 'escape'), 'junction');
   await expect(open('escape/**/*')).rejects.toThrow('watch_path_denied'); expect(factory).not.toHaveBeenCalled(); expect(appLog).not.toHaveBeenCalled();
 });
-it('refuses a callback through an outside symlink without exposing filename, native detail or absolute path', async () => {
-  await fsp.symlink(outside, path.join(root, 'escape'), 'junction'); await open(); callback('change', 'escape/private.txt');
-  await until(() => vi.mocked(sink.error).mock.calls.length > 0);
-  expect(sink.error).toHaveBeenCalledExactlyOnceWith('watch_failed'); expect(sink.events).not.toHaveBeenCalled(); expect(watcher.close).toHaveBeenCalledTimes(1); expect(appLog).not.toHaveBeenCalled();
+it('skips an individually escaping symlink event while the same native watch continues safely', async () => {
+  await fsp.symlink(outside, path.join(root, 'escape'), 'junction'); await open();
+  const before = current.mock.calls.length; callback('change', 'escape/private.txt'); callback('change', 'src/a.txt');
+  // Both the skipped leaf and valid sibling must finish their own asynchronous scope checks.
+  await until(() => current.mock.calls.length >= before + 4 || vi.mocked(sink.error).mock.calls.length > 0); await nextTurn();
+  expect(sink.error).not.toHaveBeenCalled(); expect(watcher.close).not.toHaveBeenCalled(); expect(appLog).not.toHaveBeenCalled(); await vi.advanceTimersByTimeAsync(LIMIT.debounceMs); await until(() => vi.mocked(sink.events).mock.calls.length === 1);
+  expect(sink.events).toHaveBeenCalledExactlyOnceWith([{ type: 'modified', path: 'src/a.txt' }]);
 });
 it('rechecks queued event containment at flush after a symlink changes target', async () => {
   const alias = path.join(root, 'alias'); await fsp.symlink(path.join(root, 'src'), alias, 'junction'); await open();
-  await settledEvent('change', 'alias/a.txt'); await fsp.unlink(alias); await fsp.symlink(outside, alias, 'junction');
-  await vi.advanceTimersByTimeAsync(LIMIT.debounceMs); await until(() => vi.mocked(sink.error).mock.calls.length > 0);
-  expect(sink.events).not.toHaveBeenCalled(); expect(sink.error).toHaveBeenCalledWith('watch_failed'); expect(appLog).not.toHaveBeenCalled();
+  await settledEvent('change', 'alias/a.txt'); await settledEvent('change', 'src/a.txt'); await fsp.unlink(alias); await fsp.symlink(outside, alias, 'junction');
+  await vi.advanceTimersByTimeAsync(LIMIT.debounceMs); await until(() => vi.mocked(sink.events).mock.calls.length === 1);
+  expect(sink.events).toHaveBeenCalledExactlyOnceWith([{ type: 'modified', path: 'src/a.txt' }]); expect(sink.error).not.toHaveBeenCalled(); expect(watcher.close).not.toHaveBeenCalled(); expect(appLog).not.toHaveBeenCalled();
 });
 it('retires an original root alias retargeted while the native handle still observes the old directory', async () => {
   const alias = path.join(parent, 'project-link'); await fsp.symlink(root, alias, 'junction');
   await open('**/*', alias); await fsp.unlink(alias); await fsp.symlink(outside, alias, 'junction'); callback('change', 'src/a.txt');
   await until(() => vi.mocked(sink.error).mock.calls.length > 0); expect(sink.events).not.toHaveBeenCalled(); expect(watcher.close).toHaveBeenCalledTimes(1);
+});
+it.each(['root', 'base'] as const)('retires an original %s replaced by an outside symlink before silently skipping a change', async selected => {
+  await open('src/**/*');
+  const directory = selected === 'root' ? root : path.join(root, 'src');
+  await fsp.rename(directory, path.join(parent, 'retained-original')); await fsp.symlink(outside, directory, 'junction');
+  callback('change', 'private.txt'); await until(() => vi.mocked(sink.error).mock.calls.length === 1);
+  expect(sink.error).toHaveBeenCalledExactlyOnceWith('watch_failed'); expect(sink.events).not.toHaveBeenCalled(); expect(watcher.close).toHaveBeenCalledTimes(1); expect(appLog).not.toHaveBeenCalled();
+});
+it.each(['root', 'base'] as const)('rechecks original %s after a deleted location escapes during resolution, rather than silently skipping it', async selected => {
+  await open('src/**/*'); await fsp.unlink(path.join(root, 'src', 'a.txt'));
+  const original = sandbox.resolveLocation;
+  vi.spyOn(sandbox, 'resolveLocation').mockImplementationOnce(async target => {
+    const directory = selected === 'root' ? root : path.join(root, 'src');
+    await fsp.rename(directory, path.join(parent, 'retained-original')); await fsp.symlink(outside, directory, 'junction');
+    return original(target);
+  });
+  callback('rename', 'a.txt'); await until(() => vi.mocked(sink.error).mock.calls.length === 1);
+  expect(sink.error).toHaveBeenCalledExactlyOnceWith('watch_failed'); expect(sink.events).not.toHaveBeenCalled(); expect(watcher.close).toHaveBeenCalledTimes(1); expect(appLog).not.toHaveBeenCalled();
 });
 it('preserves an admitted inside-root alias and deletion events as relative logical paths', async () => {
   await fsp.symlink(path.join(root, 'src'), path.join(root, 'alias'), 'junction'); await open('alias/**/*.txt');

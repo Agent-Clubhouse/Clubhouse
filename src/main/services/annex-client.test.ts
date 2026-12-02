@@ -1400,7 +1400,7 @@ describe('annex-client', () => {
       expect(annexControl.subscribe).toHaveBeenCalledTimes(3);
     });
 
-    it.each(['active', 'legacy', 'retired'] as const)('watch broker stays on the original reverse transport with private headers: %s', async mode => {
+    it.each(['active', 'legacy', 'retired', 'gone'] as const)('watch broker stays on the original reverse transport with private headers: %s', async mode => {
       subscriptionCapable = true; devicesChanged(); subscriptions[0].handlers.onFrame(iconSnapshot());
       const connection = '12345678-1234-4234-8234-123456789abc';
       subscriptions[0].handlers.onFrame({ type: 'annex:stream-scope', payload: { version: 1, token: connection } });
@@ -1413,6 +1413,7 @@ describe('annex-client', () => {
         watched.push({ method: request.method, path: request.path, headers: request.headers, signal: options?.signal });
         if (request.method === 'POST') return { status: mode === 'legacy' ? 404 : 200, headers: {}, body: Buffer.from(JSON.stringify(mode === 'legacy' ? { error: 'not_found' } : ticket)) };
         if (request.method === 'DELETE') return { status: 200, headers: {}, body: Buffer.from('{"version":1}') };
+        if (mode === 'gone') return { status: 404, headers: {}, body: Buffer.from('{"error":"watch_gone"}') };
         return new Promise((resolve, reject) => {
           finish = () => resolve({ status: 200, headers: {}, body: Buffer.from(JSON.stringify({ version: 1, watch: ticket.watch, generation: ticket.generation, sequence: 1, state: 'reset', events: [] })) });
           options?.signal?.addEventListener('abort', () => reject(new Error('retired')), { once: true });
@@ -1422,10 +1423,12 @@ describe('annex-client', () => {
       try {
         if (mode === 'legacy') { await expect(begin).rejects.toThrow('watch_not_supported'); expect(watched.map(call => call.method)).toEqual(['POST']); }
         else {
-          await begin; expect(watched.map(call => call.method)).toEqual(['POST', 'GET']);
+          await begin;
+          if (mode === 'gone') await vi.waitFor(() => expect(send).toHaveBeenCalledWith({ watch: 'local-watch', state: 'closed', events: [], error: 'watch_gone' }));
+          else expect(watched.map(call => call.method)).toEqual(['POST', 'GET']);
           expect(watched[1].headers).toHaveProperty('x-clubhouse-file-watch'); expect(watched[1].path).not.toContain(ticket.token);
           if (mode === 'retired') { epoch++; devicesChanged(); expect(watched[1].signal?.aborted).toBe(true); }
-          else { finish(); await vi.waitFor(() => expect(watched.map(call => call.method)).toEqual(['POST', 'GET', 'DELETE'])); }
+          else if (mode === 'active') { finish(); await vi.waitFor(() => expect(watched.map(call => call.method)).toEqual(['POST', 'GET', 'DELETE'])); }
         }
         expect(https.get).not.toHaveBeenCalled(); expect(https.request).not.toHaveBeenCalled();
         expect(JSON.stringify(send.mock.calls)).not.toContain(ticket.token); expect(JSON.stringify(send.mock.calls)).not.toContain(connection);
