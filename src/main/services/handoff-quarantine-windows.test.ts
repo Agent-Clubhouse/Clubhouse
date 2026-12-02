@@ -4,6 +4,7 @@ import * as fs from 'fs';
 import * as os from 'os';
 import * as path from 'path';
 import { afterEach, expect, it, vi } from 'vitest';
+import { createHandoffQuarantine } from './handoff-quarantine';
 import { inspectWindowsQuarantineRoot, verifyWindowsQuarantineRoot } from './handoff-quarantine-windows';
 
 const execution = vi.hoisted(() => ({ exec: vi.fn() }));
@@ -30,7 +31,7 @@ it('keeps hostile path characters in the environment, outside the fixed PowerShe
   expect(script).toContain('[System.IO.Directory]::GetAccessControl');
   expect(script).toContain('[System.IO.Directory]::SetAccessControl');
   expect(script).not.toContain('Write-Output injected');
-  expect(options).toMatchObject({ shell: false, windowsHide: true, timeout: 20_000, env: { CLUBHOUSE_QUARANTINE_PATH: hostile, CLUBHOUSE_QUARANTINE_INITIALIZE: '1' } });
+  expect(options).toMatchObject({ shell: false, windowsHide: true, timeout: 60_000, env: { CLUBHOUSE_QUARANTINE_PATH: hostile, CLUBHOUSE_QUARANTINE_INITIALIZE: '1' } });
   await verifyWindowsQuarantineRoot('C:\\Users\\other', false);
   expect(execution.exec.mock.calls[1][1]).toEqual(args);
   expect(execution.exec.mock.calls[1][2].env.CLUBHOUSE_QUARANTINE_INITIALIZE).toBe('0');
@@ -46,6 +47,30 @@ it('refuses failed or timed out ACL checks', async () => {
     execution.exec.mockRejectedValueOnce(error);
     await expect(verifyWindowsQuarantineRoot('C:\\Users\\me\\q', false)).rejects.toThrow();
   }
+});
+
+it('honours the ACL subprocess budget and still fails closed on timeout', async () => {
+  const timeout = Object.assign(new Error('timeout'), { code: 'ETIMEDOUT', killed: true });
+  execution.exec.mockRejectedValueOnce(timeout);
+  await expect(verifyWindowsQuarantineRoot('C:\\Users\\me\\q', true, 1234)).rejects.toBe(timeout);
+  expect(execution.exec.mock.calls.at(-1)![2]).toMatchObject({ timeout: 1234 });
+  execution.exec.mockRejectedValueOnce(timeout);
+  expect(await inspectWindowsQuarantineRoot('C:\\Users\\me\\q', 1234)).toBe(false);
+  expect(execution.exec.mock.calls.at(-1)![2]).toMatchObject({ timeout: 1234 });
+});
+
+it.skipIf(process.platform !== 'win32')('threads the root option into native verification and refuses a timed out root', async () => {
+  const parent = fs.mkdtempSync(path.join(os.tmpdir(), 'ch-q-budget-'));
+  const candidate = path.join(parent, 'q');
+  execution.exec.mockRejectedValue(Object.assign(new Error('timeout'), { code: 'ETIMEDOUT', killed: true }));
+  try {
+    await expect(createHandoffQuarantine(path.join(parent, 'x'.repeat(220)), {
+      roots: [candidate], windows: true, verifyTimeoutMs: 1234,
+    })).rejects.toMatchObject({ code: 'git_failed' });
+    expect(execution.exec).toHaveBeenCalledTimes(1);
+    expect(execution.exec.mock.calls[0][2]).toMatchObject({ timeout: 1234 });
+    expect(fs.existsSync(candidate)).toBe(false);
+  } finally { fs.rmSync(parent, { recursive: true, force: true }); }
 });
 
 it('inspects recoverability with a fixed script that checks owner, reparse points and emptiness, and never initializes', async () => {
