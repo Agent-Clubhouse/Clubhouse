@@ -1490,6 +1490,13 @@ describe('ToolRegistry', () => {
       agentRegistry.untrack('agent-1');
       expect(authorize()).toBe(false);
     });
+    it('offers machine and its key only to the Dispatcher', () => {
+      registerGlobalTool('update_agent', { description: 'u', inputSchema: { type: 'object', properties: { color: { type: 'string' }, machine: { type: 'string' }, idempotency_key: { type: 'string' } } } }, vi.fn());
+      const props = (id: string) => Object.keys(getScopedToolList(id).find((t) => t.name === 'update_agent')!.inputSchema.properties as object);
+      expect(props('agent-2')).toEqual(['color']);
+      setDispatcherAgent('agent-3', true);
+      expect(props('agent-3')).toEqual(['color', 'machine', 'idempotency_key']);
+    });
     it('refuses an unknown computer, and a key without machine, with no local fallback', async () => {
       const local = vi.fn();
       registerGlobalTool('update_agent', { description: 'u', inputSchema: { type: 'object', properties: { machine: { type: 'string' }, idempotency_key: { type: 'string' } } } }, local);

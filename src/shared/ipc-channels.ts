@@ -659,6 +659,7 @@ export const IPC = {
     DELETE_PATCH_STATUS: 'annex-client:delete-patch-status',
     DELETE_PATCH_READ: 'annex-client:delete-patch-read',
     DELETE_PATCH_SAVE: 'annex-client:delete-patch-save',
+    AGENT_PROVIDER_SKILLS: 'annex-client:agent-provider-skills',
   },
   GROUP_PROJECT: {
     CREATE: 'group-project:create',

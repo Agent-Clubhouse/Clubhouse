@@ -44,7 +44,7 @@ const DIRTY_OPTIONS: OptionCard[] = [
   {
     mode: 'save-patch',
     label: 'Save as patch',
-    description: 'Export all changes to a .patch file, then delete.',
+    description: 'Save working file contents to a .patch file, then delete. Commit history and staging are not preserved.',
     icon: '\u2913',
   },
   {

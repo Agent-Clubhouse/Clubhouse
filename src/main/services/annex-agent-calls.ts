@@ -775,11 +775,13 @@ export async function forwardPreparedAgentCall(callerId: string, targetId: strin
   const previous = QUEUED_TOOLS.has(tool) ? deliveries.get().deliveries.find((r) => r.callId === callId) : undefined;
   const retainedContext = previous?.context ?? deliveries.get().outbox.find((item) => item.id === callId)?.body.context
     ?? (previous ? { rootId: callId, depth: 0 } : undefined);
-  if (!retainedContext && !context) {
+  // A keyed management call keeps one fixed root (#4011), so the same key in a later turn is the same call.
+  const fixedRoot = FEDERATION_MANAGEMENT_TOOLS.has(tool) && args.idempotency_key !== undefined;
+  if (!retainedContext && !context && !fixedRoot) {
     try { context = resolveCause?.(); }
     catch (err) { return text(err instanceof FederationRefusal ? JSON.stringify({ error: err.details() }) : err instanceof Error ? err.message : String(err), true); } // telemetry-exempt: invalid ancestry selection is returned to the caller
   }
-  context = retainedContext ?? context ?? { rootId: callId, depth: 0 };
+  context = fixedRoot ? { rootId: callId, depth: 0 } : retainedContext ?? context ?? { rootId: callId, depth: 0 };
   delete args.caused_by; // Local selector is not remote task data or part of idempotent payload identity.
   const sender = await describe(callerId);
   const body: AgentCallBody = {
