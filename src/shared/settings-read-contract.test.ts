@@ -38,3 +38,9 @@ it('accepts null idle values with existing unavailable/uncertain/inapplicable st
     } }] })).toBe(true);
   }
 });
+
+it('describes an unset project source-control choice as configured null without a wire extension', () => {
+  expect(isSettingsReadV1({ schema_version: 1, total: 1, targets: [{ target: 'project', id: 'p', settings: {
+    'project.defaults.source_control_provider': { effective: null, source: 'default', semantics: { kind: 'configured-choice', provider_facts: 'not-reported' } },
+  } }] })).toBe(true);
+});

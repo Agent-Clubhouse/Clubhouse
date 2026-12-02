@@ -28,7 +28,7 @@ import { CHAT_IDLE_SETTINGS } from '../../shared/settings-definitions';
 import type { DurableAgentConfig, Project, ProjectAgentDefaults } from '../../shared/types';
 import * as agentConfig from './agent-config';
 import { agentRegistry, DEFAULT_ORCHESTRATOR, readProjectOrchestrator } from './agent-registry';
-import { readDefaultMcps, readProjectAgentDefaults } from './agent-settings-service';
+import { readDefaultMcps, readProjectAgentDefaults, readProjectSourceControlForSettings, type ProjectSourceControlRead } from './agent-settings-service';
 import { getAvailableOrchestrators } from './agent-system';
 import * as annexSettings from './annex-settings';
 import { annexNetworkProfile } from './annex-network-profile';
@@ -144,6 +144,7 @@ interface AgentContext extends AppContext {
 }
 
 interface ProjectContext extends AppContext {
+  sourceControlRead?: ProjectSourceControlRead;
   project: Project;
   defaults: ProjectAgentDefaults;
   defaultMcps: string[];
@@ -486,15 +487,17 @@ function readFields<C>(fields: Array<{ key: string; read: Field<C>[1] }>, ctx: C
   for (const { key, read } of fields) {
     const idle = schemaVersion === 1 ? (ctx as AppContext).idleRead : undefined;
     const isIdle = key === 'app.defaults.idle_timeout_minutes' || key === 'agent.idle.idle_sleep';
-    const projected = idle && isIdle ? {
+    const projectSc = schemaVersion === 1 && key === 'project.defaults.source_control_provider' ? (ctx as ProjectContext).sourceControlRead : undefined;
+    const selected = idle && isIdle ? idle : projectSc;
+    const projected: SettingValue | undefined = idle && isIdle ? {
       stored: idle.stored, effective: idle.effective, source: idle.source,
       ...(key === 'agent.idle.idle_sleep' && !(ctx as unknown as AgentContext).view.settings.idleSleep.applies ? { applies: false as const } : {}),
-    } : undefined;
+    } : projectSc ? { stored: projectSc.stored, effective: projectSc.effective, source: projectSc.source } : undefined;
     const value = projected ?? read(ctx);
     if (value) settings[key] = { ...shown(value, detail), ...(schemaVersion === 1 && { semantics: value.applies === false
       ? { kind: 'inapplicable', provider_facts: 'not-reported' } as const
       : value.source === 'uncertain' ? { kind: 'uncertain', provider_facts: 'not-reported' } as const
-        : idle && isIdle ? { kind: idle.state === 'ok' ? 'configured-choice' : idle.state, provider_facts: 'not-reported' } as const
+        : selected ? { kind: selected.state === 'ok' ? 'configured-choice' : selected.state, provider_facts: 'not-reported' } as const
         : semanticsFor?.(key, value) ?? { kind: 'unclassified', provider_facts: 'not-reported' } as const }) };
     else notApplicable.push(key);
   }
@@ -573,12 +576,19 @@ async function readAgentTarget({ project, config }: Located, fields: ReturnType<
 }
 
 async function readProjectTarget(project: Project, fields: ReturnType<typeof pick<ProjectContext>>, files: AppFiles, detail: boolean | undefined, schemaVersion?: number) {
+  // The selected-field path must not call permissive readers that recover from
+  // backups or consume an unbounded project file merely to report this choice.
+  if (schemaVersion === 1 && fields.every(field => field.key === 'project.defaults.source_control_provider')) {
+    const sourceControlRead = await readProjectSourceControlForSettings(project.path);
+    return { target: 'project' as const, id: project.id, ...readFields(fields, { files, project, defaults: {}, defaultMcps: [], projectOrchestrator: undefined, sourceControlRead } as ProjectContext, detail, schemaVersion) };
+  }
   const [defaults, defaultMcps, projectOrchestrator] = await Promise.all([
     readProjectAgentDefaults(project.path),
     readDefaultMcps(project.path),
     readProjectOrchestrator(project.path),
   ]);
-  return { target: 'project' as const, id: project.id, ...readFields(fields, { files, project, defaults, defaultMcps, projectOrchestrator }, detail, schemaVersion) };
+  const sourceControlRead = schemaVersion === 1 && fields.some(field => field.key === 'project.defaults.source_control_provider') ? await readProjectSourceControlForSettings(project.path) : undefined;
+  return { target: 'project' as const, id: project.id, ...readFields(fields, { files, project, defaults, defaultMcps, projectOrchestrator, sourceControlRead }, detail, schemaVersion) };
 }
 
 /** Whether `ref` names this project, by id, name or path. Never looks at any other project. */

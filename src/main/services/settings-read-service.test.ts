@@ -1087,3 +1087,44 @@ it('never consumes the NaN-derived idle resolution from the passive view as vers
     expect(minutes).not.toHaveBeenCalled(); expect(source).not.toHaveBeenCalled();
   } finally { view.mockRestore(); }
 });
+
+describe('versioned project source-control choice (#4142 slice 4)', () => {
+  it.each([undefined, 'github', 'azure-devops'])('classifies only the current project choice without resolving app/legacy values: %s', async sourceControlProvider => {
+    writeProjectSettings(one, { agentDefaults: sourceControlProvider ? { sourceControlProvider } : {} });
+    writeApp('source-control-settings.json', { provider: 'azure-devops' });
+    const request = { select: ['project.defaults.source_control_provider'], detail: true };
+    const before = snapshot(root);
+    const versioned = await read(ordinary(), { ...request, schemaVersion: 1 });
+    const value = versioned.targets[0].settings['project.defaults.source_control_provider'];
+    expect(value).toEqual({ stored: sourceControlProvider ?? null, effective: sourceControlProvider ?? null, source: sourceControlProvider ? 'project' : 'default', semantics: { kind: 'configured-choice', provider_facts: 'not-reported' } });
+    const { semantics: _semantics, ...plain } = value;
+    expect((await read(ordinary(), request)).targets[0].settings['project.defaults.source_control_provider']).toEqual(plain);
+    expect(snapshot(root)).toEqual(before);
+  });
+  it.each(['corrupt', 'invalid', 'backup-only'])('reports unavailable evidence without using permissive readers: %s', async kind => {
+    const file = path.join(one, '.clubhouse', 'settings.json');
+    if (kind === 'corrupt') { writeProjectSettings(one, {}); fs.writeFileSync(file, '{broken'); }
+    if (kind === 'invalid') writeProjectSettings(one, { agentDefaults: { sourceControlProvider: { token: CANARY } } });
+    if (kind === 'backup-only') fs.mkdirSync(path.dirname(file), { recursive: true });
+    fs.writeFileSync(file + '.bak', JSON.stringify({ agentDefaults: { sourceControlProvider: 'github' } }));
+    const module = await import('./agent-settings-service');
+    const defaults = vi.spyOn(module, 'readProjectAgentDefaults'), mcps = vi.spyOn(module, 'readDefaultMcps');
+    const before = snapshot(root);
+    try {
+      const result = await read(ordinary(), { select: ['project.defaults.source_control_provider'], schemaVersion: 1 });
+      const value = result.targets[0].settings['project.defaults.source_control_provider'];
+      expect(value.effective).toBeNull(); expect(value).not.toHaveProperty('stored'); expect(value.semantics.kind).toBe(kind === 'invalid' ? 'unavailable' : 'uncertain');
+      expect(JSON.stringify(result)).not.toContain(CANARY);
+      expect(defaults).not.toHaveBeenCalled(); expect(mcps).not.toHaveBeenCalled(); expect(snapshot(root)).toEqual(before);
+    } finally { defaults.mockRestore(); mcps.mockRestore(); }
+  });
+  it('uses the same receiving-host projection and preserves scope and response bounds', async () => {
+    writeProjectSettings(one, { agentDefaults: { sourceControlProvider: 'github' } });
+    const request = { select: ['project.defaults.source_control_provider'], schemaVersion: 1 };
+    const local = await readSettings(ordinary(), request);
+    expect(await readRemoteSettings('a1', 'read_settings', { select: request.select, schema_version: 1 })).toEqual(local);
+    await expect(readSettings(ordinary(), { ...request, project: 'p2' })).rejects.toMatchObject({ code: 'out_of_scope' });
+    expect(JSON.stringify(local).length).toBeLessThanOrEqual(MAX_PAGE_CHARS);
+    expect(getModelOptions).not.toHaveBeenCalled(); expect(checkAvailability).not.toHaveBeenCalled(); expect(spawnAgent).not.toHaveBeenCalled();
+  });
+});

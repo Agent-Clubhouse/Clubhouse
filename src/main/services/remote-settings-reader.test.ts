@@ -51,3 +51,8 @@ it('preserves unavailable idle results from the receiving service without fallba
   expect(await readRemoteSettings('target', 'read_settings', { select: ['agent.idle'], schema_version: 1 })).toEqual(response);
   expect(h.read).toHaveBeenCalledTimes(1);
 });
+
+it('forwards selected project source-control reads with no app fallback or broader scope', async () => {
+  await readRemoteSettings('target', 'read_settings', { select: ['project.defaults.source_control_provider'], schema_version: 1 });
+  expect(h.read).toHaveBeenCalledWith({ scope: 'own', agentId: 'target', projectPath: '/host/project' }, expect.objectContaining({ select: ['project.defaults.source_control_provider'], schemaVersion: 1 }));
+});

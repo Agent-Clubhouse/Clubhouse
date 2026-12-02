@@ -674,6 +674,60 @@ export async function readProjectAgentDefaults(projectPath: string, options: { s
   return settings.agentDefaults || {};
 }
 
+/** Passive selected-field evidence; deliberately separate from provider MCP file readers. */
+export interface ProjectSourceControlRead {
+  stored: 'github' | 'azure-devops' | null;
+  effective: 'github' | 'azure-devops' | null;
+  source: 'project' | 'default' | 'uncertain';
+  state: 'ok' | 'unavailable' | 'uncertain';
+}
+const PROJECT_SOURCE_CONTROL_MAX_BYTES = 256 * 1024;
+
+/** Caller supplies its already scoped project. Never recovers, migrates or reads backup contents. */
+export async function readProjectSourceControlForSettings(projectPath: string): Promise<ProjectSourceControlRead> {
+  const file = path.join(projectPath, '.clubhouse', 'settings.json');
+  const uncertain: ProjectSourceControlRead = { stored: null, effective: null, source: 'uncertain', state: 'uncertain' };
+  const unset: ProjectSourceControlRead = { stored: null, effective: null, source: 'default', state: 'ok' };
+  let handle: Awaited<ReturnType<typeof fsp.open>> | undefined;
+  try {
+    try { handle = await fsp.open(file, fsConstants.O_RDONLY | (fsConstants.O_NOFOLLOW ?? 0) | (fsConstants.O_NONBLOCK ?? 0)); }
+    catch (error) {
+      // telemetry-exempt: selected-field uncertainty must not log private paths or payloads.
+      if (!isEnoent(error)) return uncertain;
+      try { await fsp.stat(file + '.bak'); return uncertain; }
+      catch (backupError) {
+        // telemetry-exempt: report opaque uncertainty instead of private backup details.
+        return isEnoent(backupError) ? unset : uncertain;
+      }
+    }
+    const before = await handle.stat();
+    if (!before.isFile() || before.size > PROJECT_SOURCE_CONTROL_MAX_BYTES) return uncertain;
+    const buffer = Buffer.alloc(PROJECT_SOURCE_CONTROL_MAX_BYTES + 1);
+    let length = 0;
+    while (length < buffer.length) {
+      const { bytesRead } = await handle.read(buffer, length, buffer.length - length, length);
+      if (!bytesRead) break;
+      length += bytesRead;
+    }
+    if (length > PROJECT_SOURCE_CONTROL_MAX_BYTES) return uncertain;
+    const after = await handle.stat(), current = await fsp.stat(file);
+    if (before.dev !== after.dev || before.ino !== after.ino || before.size !== after.size || before.mtimeMs !== after.mtimeMs
+      || current.dev !== after.dev || current.ino !== after.ino || current.size !== after.size || current.mtimeMs !== after.mtimeMs) return uncertain;
+    const raw: unknown = JSON.parse(new TextDecoder('utf-8', { fatal: true }).decode(buffer.subarray(0, length)));
+    const record = (value: unknown): value is Record<string, unknown> => !!value && typeof value === 'object' && !Array.isArray(value);
+    if (!record(raw)) return uncertain;
+    if (!Object.prototype.hasOwnProperty.call(raw, 'agentDefaults')) return unset;
+    if (!record(raw.agentDefaults)) return { ...uncertain, state: 'unavailable' };
+    if (!Object.prototype.hasOwnProperty.call(raw.agentDefaults, 'sourceControlProvider')) return unset;
+    const value = raw.agentDefaults.sourceControlProvider;
+    if (value !== 'github' && value !== 'azure-devops') return { stored: null, effective: null, source: 'project', state: 'unavailable' };
+    return { stored: value, effective: value, source: 'project', state: 'ok' };
+  } catch {
+    // telemetry-exempt: opaque unavailable metadata is returned without private paths or file payloads.
+    return uncertain;
+  } finally { await handle?.close(); }
+}
+
 /**
  * What the audit keeps of a project's defaults (#2671). A key missing here doesn't
  * compile, so a new one is a decision. Most can hold commands, env or text.
