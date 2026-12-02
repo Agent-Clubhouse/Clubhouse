@@ -24,6 +24,8 @@ const close = vi.fn(() => useAgentStore.setState({ agentSettingsOpenFor: null })
 beforeEach(() => {
   vi.clearAllMocks();
   clearAgentIconIntentsForTesting();
+  window.clubhouse.annexClient.managedPartsRead = vi.fn().mockRejectedValue(new Error('managed_parts_not_supported_or_outcome_unknown'));
+  window.clubhouse.annexClient.managedPartsReview = vi.fn(); window.clubhouse.annexClient.managedPartsSubmit = vi.fn(); window.clubhouse.annexClient.managedPartsOutcome = vi.fn();
   window.clubhouse.annexClient.managedSetupRead = vi.fn().mockRejectedValue(new Error('managed_setup_not_supported_or_outcome_unknown'));
   window.clubhouse.annexClient.managedSetupReview = vi.fn(); window.clubhouse.annexClient.managedSetupSubmit = vi.fn(); window.clubhouse.annexClient.managedSetupOutcome = vi.fn();
   window.clubhouse.annexClient.agentIconRead = vi.fn(async (_host, target) => ({ version: 1, target, revision: 'b'.repeat(64), hasImage: false, emoji: null, editable: true }));
@@ -71,6 +73,20 @@ describe('remote agent settings edits', () => {
     expect(useAgentSettingsPages.getState().dirtyPages).toContain('permissions'); expect(screen.getByLabelText('CLI ID')).toBeDisabled();
     await clickReadyButton('Close'); expect(await screen.findByText('Leave with unsaved changes?')).toBeInTheDocument();
     expect(localRead).not.toHaveBeenCalled(); expect(localWrite).not.toHaveBeenCalled();
+  });
+  it('edits a host library block without mounting local part hooks and protects its draft through the existing guard', async () => {
+    const target = { projectId: 'p1', agentId: 'a1' }, part = { id: 'block', kind: 'block' as const, name: 'Host block', revision: 1, builtin: false };
+    window.clubhouse.annexClient.managedSetupRead = vi.fn(async () => ({ version: 1, target, revision: 'a'.repeat(64), readProof: 'b'.repeat(64), setup: { blocks: ['block'], skills: [], mcps: [] }, parts: [part] }));
+    window.clubhouse.annexClient.managedPartsRead = vi.fn(async () => ({ version: 1, target: { ...target, partId: 'block' }, revision: 'c'.repeat(64), readProof: 'd'.repeat(64),
+      part: { id: 'block', name: 'Host block', revision: 1, builtin: false, description: '', content: 'Host literal text' }, selected: true, consumers: [], templates: [] }));
+    const localRead = vi.spyOn(window.clubhouse.managed, 'getPart'), localWrite = vi.spyOn(window.clubhouse.managed, 'updatePart');
+    show(); await screen.findByRole('button', { name: 'Edit block' }); await waitFor(() => expect(screen.getByRole('button', { name: 'Edit block' })).toBeEnabled());
+    fireEvent.click(screen.getByRole('button', { name: 'Edit block' })); await screen.findByLabelText('Block instructions'); await waitFor(() => expect(screen.getByLabelText('Block instructions')).toBeEnabled());
+    fireEvent.change(screen.getByLabelText('Block instructions'), { target: { value: 'Unsaved host block' } });
+    expect(window.clubhouse.annexClient.managedPartsRead).toHaveBeenCalledExactlyOnceWith('sat', { ...target, partId: 'block' });
+    expect(window.clubhouse.annexClient.managedPartsReview).not.toHaveBeenCalled(); expect(localRead).not.toHaveBeenCalled(); expect(localWrite).not.toHaveBeenCalled();
+    expect(screen.getByLabelText('CLI ID')).toBeDisabled(); expect(screen.getByRole('button', { name: 'Save settings' })).toBeDisabled();
+    act(() => requestLeaveAgentSettings(vi.fn())); expect(await screen.findByText('Leave with unsaved changes?')).toBeInTheDocument();
   });
   it('mounts the host managed Builder with the existing leave guard and fences sibling settings while dirty', async () => {
     const target = { projectId: 'p1', agentId: 'a1' };

@@ -669,6 +669,7 @@ export const IPC = {
     DELETE_PATCH_SAVE: 'annex-client:delete-patch-save',
     AGENT_PROVIDER_SKILLS: 'annex-client:agent-provider-skills',
     MANAGED_SETUP: 'annex-client:managed-setup',
+    MANAGED_PARTS: 'annex-client:managed-parts',
     AGENT_PROVIDER_MCP: 'annex-client:agent-provider-mcp',
     AGENT_PERMISSIONS: 'annex-client:agent-permissions',
   },

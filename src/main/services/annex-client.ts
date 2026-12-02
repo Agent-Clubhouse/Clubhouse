@@ -1,4 +1,5 @@
 import { GROUP_DELETE_PREFIX as DELETE_PREFIX, GROUP_DELETE_LIMITS as DELETE_LIMITS, isGroupDeleteView, isGroupDeleteChange, isGroupDeleteAdmission, isGroupDeleteReceipt, type LocalGroupDeleteView, type LocalGroupDeleteChange, type GroupDeleteAdmission, type GroupDeleteReceipt, type GroupDeleteSummary } from '../../shared/remote-group-delete';
+import { MANAGED_PARTS_PREFIX, MANAGED_PARTS_LIMITS, isManagedPartTarget, sameManagedPartTarget, isManagedPartView, isManagedPartChange, isManagedPartAdmission, isManagedPartReceipt, type ManagedPartTarget, type LocalManagedPartView, type LocalManagedPartChange } from '../../shared/remote-managed-parts';
 import { MANAGED_SETUP_PREFIX, MANAGED_SETUP_LIMITS, isManagedSetupTarget, sameManagedSetupTarget, isManagedSetupView, isManagedSetupChange, isManagedSetupAdmission, isManagedSetupReceipt, type ManagedSetupTarget, type LocalManagedSetupView, type LocalManagedSetupChange } from '../../shared/remote-managed-setup';
 import { DELETE_PATCH_ARTIFACT_RESPONSE_MAX_BYTES } from '../../shared/delete-patch-recovery';
 import { CHECKPOINT_ERROR_PREFIX, CHECKPOINT_LIMITS, isCheckpointView, isCheckpointAdmission, isCheckpointReceipt, sameCheckpointTarget, type CheckpointTarget, type CheckpointChange } from '../../shared/remote-checkpoint-operation';
@@ -4868,7 +4869,7 @@ async function reviewHostOperation(host: string, prefix: string, route: string, 
     connectionEpoch: satellite ? connectionEpochs.get(satellite.id) ?? 0 : 0, linkEpoch: annexControl.getAcceptedLinkEpoch(fingerprint), controller: new AbortController() };
   if (instruction) {
     const proof = instruction.readProof;
-    if (!([AGENT_INSTRUCTIONS_ERROR_PREFIX, AGENT_PROVIDER_SKILLS_ERROR_PREFIX, AGENT_PROVIDER_MCP_ERROR_PREFIX, AGENT_PERMISSIONS_ERROR_PREFIX, MANAGED_SETUP_PREFIX] as string[]).includes(prefix) || !/^[a-f0-9]{64}$/.test(proof)
+    if (!([AGENT_INSTRUCTIONS_ERROR_PREFIX, AGENT_PROVIDER_SKILLS_ERROR_PREFIX, AGENT_PROVIDER_MCP_ERROR_PREFIX, AGENT_PERMISSIONS_ERROR_PREFIX, MANAGED_SETUP_PREFIX, MANAGED_PARTS_PREFIX] as string[]).includes(prefix) || !/^[a-f0-9]{64}$/.test(proof)
       || !timingSafeEqual(Buffer.from(proof, 'hex'), Buffer.from(instructionReadProof(lease, instruction.document, instruction.target, instruction.revision), 'hex'))) throw new Error(`${prefix}_read_retired`);
   }
   const expires = performance.now() + HOST_OPERATION_LIMITS.admissionMs;
@@ -4990,6 +4991,41 @@ export async function requestManagedSetupOutcome(host: string, target: ManagedSe
     || !sameManagedSetupTarget(lease.subject as ManagedSetupTarget, target)) throw new Error('managed_setup_transport_retired');
   const result = await hostOperationRequest(host, MANAGED_SETUP_PREFIX, `managed-setup/operations/${encodeURIComponent(operation)}`, HOST_OPERATION_LIMITS.responseBytes, undefined, document);
   if (!lease.current() || !isManagedSetupReceipt(result, target, operation)) throw new Error('managed_setup_invalid_response');
+  return result;
+}
+
+/** Main-only proof dimension, never sent in an HTTP body or supplied as a nonce by page code. */
+const managedPartsProofTarget = (target: ManagedPartTarget) => ({ ...target, name: JSON.stringify(['block', target.partId ?? null]) });
+const managedPartsRoute = (target: ManagedPartTarget) => `projects/${encodeURIComponent(target.projectId)}/agents/${encodeURIComponent(target.agentId)}/managed-blocks/${target.partId ? `parts/${encodeURIComponent(target.partId)}` : 'new'}`;
+export async function requestManagedParts(host: string, target: ManagedPartTarget, document: InstructionDocumentScope): Promise<LocalManagedPartView> {
+  if (!isManagedPartTarget(target)) throw new Error('managed_parts_invalid');
+  const lease = instructionTransport(host); document.current();
+  const result = await hostOperationRequest(host, MANAGED_PARTS_PREFIX, managedPartsRoute(target), MANAGED_PARTS_LIMITS.encodedBytes, undefined, document);
+  if (!isManagedPartView(result, target)) throw new Error('managed_parts_invalid_response');
+  return { ...result, readProof: instructionReadProof(lease, document, managedPartsProofTarget(target), result.revision) };
+}
+export async function reviewManagedParts(host: string, change: LocalManagedPartChange, document: InstructionDocumentScope) {
+  const { readProof, ...raw } = change;
+  if (!isManagedPartChange(raw) || typeof readProof !== 'string') throw new Error('managed_parts_invalid');
+  const { target, ...body } = raw;
+  const result = await reviewHostOperation(host, MANAGED_PARTS_PREFIX, managedPartsRoute(target) + '/reviews', target, body,
+    MANAGED_PARTS_LIMITS.encodedBytes, (v): v is { operation: string; admission: string } => isManagedPartAdmission(v, raw),
+    { document, readProof, target: managedPartsProofTarget(target), revision: raw.revision });
+  if (!isManagedPartAdmission(result, raw)) throw new Error('managed_parts_invalid_response');
+  return result;
+}
+export async function submitManagedParts(host: string, target: ManagedPartTarget, commit: { operation: string; admission: string }, document: InstructionDocumentScope) {
+  const result = await submitHostOperation(host, MANAGED_PARTS_PREFIX, 'managed-parts/operations', target, sameManagedPartTarget, commit, document);
+  if (!isManagedPartReceipt(result, target, commit.operation)) throw new Error('managed_parts_invalid_response');
+  return result;
+}
+export async function requestManagedPartsOutcome(host: string, target: ManagedPartTarget, operation: string, document: InstructionDocumentScope) {
+  const lease = hostOperationLeases.get(operation);
+  if (!lease || lease.prefix !== MANAGED_PARTS_PREFIX || lease.host !== host.toLowerCase() || !lease.instructions || !lease.used
+    || lease.instructions.document !== document.nonce || !instructionDocumentCurrent(document) || !lease.current() || lease.instructions.statusExpires <= performance.now()
+    || !sameManagedPartTarget(lease.subject as ManagedPartTarget, target)) throw new Error('managed_parts_transport_retired');
+  const result = await hostOperationRequest(host, MANAGED_PARTS_PREFIX, `managed-parts/operations/${encodeURIComponent(operation)}`, HOST_OPERATION_LIMITS.responseBytes, undefined, document);
+  if (!lease.current() || !isManagedPartReceipt(result, target, operation)) throw new Error('managed_parts_invalid_response');
   return result;
 }
 

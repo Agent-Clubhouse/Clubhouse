@@ -1,5 +1,7 @@
 import { createAnnexGroupDelete } from './annex-group-delete-host';
 import { GROUP_DELETE_PREFIX, GROUP_DELETE_LIMITS } from '../../shared/remote-group-delete';
+import { createAnnexManagedParts } from './annex-managed-parts-host';
+import { MANAGED_PARTS_PREFIX, MANAGED_PARTS_LIMITS } from '../../shared/remote-managed-parts';
 import { createAnnexCheckpoints } from './annex-checkpoint-host';
 import { CHECKPOINT_ERROR_PREFIX, CHECKPOINT_LIMITS } from '../../shared/remote-checkpoint-operation';
 import { AgentSessionResumeError, listAgentResumeSessions, resumeSelectedAgentSession, validSelectedSessionId } from './agent-session-resume';
@@ -3776,6 +3778,7 @@ const folderSettings = createAnnexFolderSettings((target, value) => {
 const agentInstructions = createAnnexAgentInstructions();
 const agentProviderSkills = createAnnexAgentProviderSkills();
 const managedSetup = createAnnexManagedSetup();
+const managedParts = createAnnexManagedParts();
 const agentProviderMcp = createAnnexAgentProviderMcp();
 const agentPermissions = createAnnexAgentPermissions();
 // The board's own windows poll; phones catch up from a refreshed snapshot.
@@ -3789,7 +3792,7 @@ const bodyRecord = (raw: unknown, keys: string[]): Record<string, unknown> => {
   if (!raw || typeof raw !== 'object' || Array.isArray(raw) || Object.keys(raw).some(k => !keys.includes(k))) throw new HostOperationError('invalid');
   return raw as Record<string, unknown>;
 };
-const HOST_OPERATION_FEATURES: Record<'managed-setup' | 'agent-icon' | 'folder-settings' | 'checkpoint' | 'agent-instructions' | 'agent-provider-skills' | 'agent-provider-mcp' | 'agent-permissions' | 'group-board' | 'group-scope' | 'group-scope-apply' | 'group-delete', HostOperationFeature> = {
+const HOST_OPERATION_FEATURES: Record<'managed-parts' | 'managed-setup' | 'agent-icon' | 'folder-settings' | 'checkpoint' | 'agent-instructions' | 'agent-provider-skills' | 'agent-provider-mcp' | 'agent-permissions' | 'group-board' | 'group-scope' | 'group-scope-apply' | 'group-delete', HostOperationFeature> = {
   checkpoint: {
     prefix: CHECKPOINT_ERROR_PREFIX, reviewBytes: CHECKPOINT_LIMITS.bodyBytes, responseBytes: CHECKPOINT_LIMITS.responseBytes,
     operations: checkpoints.operations,
@@ -3813,6 +3816,12 @@ const HOST_OPERATION_FEATURES: Record<'managed-setup' | 'agent-icon' | 'folder-s
     operations: agentInstructions.operations,
     read: (match, current, owner) => agentInstructions.read({ projectId: decodeURIComponent(match[1]), agentId: decodeURIComponent(match[2]) }, owner ?? '', current),
     review: (match, raw) => ({ ...bodyRecord(raw, ['revision', 'content']), target: { projectId: decodeURIComponent(match[1]), agentId: decodeURIComponent(match[2]) } }),
+  },
+  'managed-parts': {
+    prefix: MANAGED_PARTS_PREFIX, reviewBytes: MANAGED_PARTS_LIMITS.encodedBytes, responseBytes: MANAGED_PARTS_LIMITS.encodedBytes,
+    operations: managedParts.operations,
+    read: (match, current, owner) => managedParts.read({ projectId: decodeURIComponent(match[1]), agentId: decodeURIComponent(match[2]), ...(match[3] && { partId: decodeURIComponent(match[3]) }) }, owner ?? '', current),
+    review: (match, raw) => ({ ...bodyRecord(raw, ['revision', 'action', 'draft']), target: { projectId: decodeURIComponent(match[1]), agentId: decodeURIComponent(match[2]), ...(match[3] && { partId: decodeURIComponent(match[3]) }) } }),
   },
   'managed-setup': {
     prefix: MANAGED_SETUP_PREFIX, reviewBytes: MANAGED_SETUP_LIMITS.encodedBytes, responseBytes: MANAGED_SETUP_LIMITS.encodedBytes,
@@ -7352,6 +7361,12 @@ const ANNEX_HTTP_ROUTE_TABLE: AnnexHttpRoute[] = [
   { method: 'POST', pattern: /^\/api\/v1\/projects\/([^/?]+)\/agents\/([^/?]+)\/instructions\/reviews$/, handler: hostOperationRoute('agent-instructions', 'review', { privateRead: true }) },
   { method: 'POST', pattern: /^\/api\/v1\/agent-instructions\/operations$/, handler: hostOperationRoute('agent-instructions', 'submit') },
   { method: 'GET', pattern: /^\/api\/v1\/agent-instructions\/operations\/([^/?]+)$/, handler: hostOperationRoute('agent-instructions', 'status') },
+  { method: 'GET', pattern: /^\/api\/v1\/projects\/([^/?]+)\/agents\/([^/?]+)\/managed-blocks\/new$/, handler: hostOperationRoute('managed-parts', 'view', { privateRead: true }) },
+  { method: 'POST', pattern: /^\/api\/v1\/projects\/([^/?]+)\/agents\/([^/?]+)\/managed-blocks\/new\/reviews$/, handler: hostOperationRoute('managed-parts', 'review', { privateRead: true }) },
+  { method: 'GET', pattern: /^\/api\/v1\/projects\/([^/?]+)\/agents\/([^/?]+)\/managed-blocks\/parts\/([^/?]+)$/, handler: hostOperationRoute('managed-parts', 'view', { privateRead: true }) },
+  { method: 'POST', pattern: /^\/api\/v1\/projects\/([^/?]+)\/agents\/([^/?]+)\/managed-blocks\/parts\/([^/?]+)\/reviews$/, handler: hostOperationRoute('managed-parts', 'review', { privateRead: true }) },
+  { method: 'POST', pattern: /^\/api\/v1\/managed-parts\/operations$/, handler: hostOperationRoute('managed-parts', 'submit') },
+  { method: 'GET', pattern: /^\/api\/v1\/managed-parts\/operations\/([^/?]+)$/, handler: hostOperationRoute('managed-parts', 'status') },
   { method: 'GET', pattern: /^\/api\/v1\/projects\/([^/?]+)\/agents\/([^/?]+)\/managed-setup$/, handler: hostOperationRoute('managed-setup', 'view', { privateRead: true }) },
   { method: 'POST', pattern: /^\/api\/v1\/projects\/([^/?]+)\/agents\/([^/?]+)\/managed-setup\/reviews$/, handler: hostOperationRoute('managed-setup', 'review', { privateRead: true }) },
   { method: 'POST', pattern: /^\/api\/v1\/managed-setup\/operations$/, handler: hostOperationRoute('managed-setup', 'submit') },
