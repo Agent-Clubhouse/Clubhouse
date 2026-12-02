@@ -1,7 +1,7 @@
 /** Inert controller DTOs only; no byte producer, storage, native deletion or grant behavior is modeled here. */
 import type { DeletePatchPreview, DeletePatchOutcome } from '../delete-patch-command';
 export function deletePatchPreviewFixture(commandId = 'intent-1', expiresAt = Date.now() + 300_000): DeletePatchPreview {
-  return { version: 1, commandId, epoch: 'host-epoch', reviewId: `review-${commandId}`, expiresAt,
+  return { version: 1, commandId, epoch: 'host-epoch', reviewId: `review-${commandId}`, expiresAt, remainingMs: 300_000,
     selection: { projectId: 'host-project', agentId: 'original', helpers: 'dispose', force: true },
     deleteReview: { items: [{ index: 0, requestedProject: 'Host project', requestedAgent: 'Original', status: 'ready', mode: 'save-patch', worktree: 'delete', helpers: 'dispose', force: true,
       target: { project: '/host/registered', agentId: 'original', name: 'Original', worktreePath: '/host/worktree', branch: 'original',
