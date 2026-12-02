@@ -2794,3 +2794,43 @@ describe('#4111 pending cross-class request ID outcome boundary', () => {
     expect(JSON.stringify(vi.mocked(appLog).mock.calls)).not.toContain('INERT_PRIVATE_ORIGINAL_ONLY');
   });
 });
+
+describe('#4111 unrelated guarded cross-class baseline controls', () => {
+  const requests = {
+    recovery: { method: 'POST', path: '/api/v1/annex/pairing/recovery', body: '{"version":1,"action":"allow-pairing"}' },
+    groupCall: { method: 'POST', path: '/api/v1/network/agent-call', body: '{"group":{"version":1}}' },
+    privateRead: { method: 'GET', path: '/api/v1/network/agent-actions-catalog' },
+  };
+  beforeEach(() => installServer({
+    isPairingRecoveryRequest: request => request.method === 'POST' && request.path === requests.recovery.path,
+    isGuardedGroupCallRequest: request => request.method === 'POST' && request.path === requests.groupCall.path,
+    isGuardedPrivateReadRequest: request => request.method === 'GET' && request.path === requests.privateRead.path,
+  }));
+  // This is a control fixture for request-class outcomes, not group body parsing.
+  // Preserve these unrelated outcomes when fixing only actual group-write/P pairs.
+  it.each([
+    ['recovery', 'groupCall', 'request_conflict'],
+    ['groupCall', 'recovery', 'replay_unavailable'],
+    ['recovery', 'privateRead', 'replay_unavailable'],
+    ['privateRead', 'recovery', 'replay_unavailable'],
+  ] as const)('pins pending %s then %s without disclosure or a second effect: %s', async (first, second, expected) => {
+    const { targetWs } = await connected(); let release!: () => void, effects = 0;
+    handler = async () => {
+      await new Promise<void>(resolve => { release = resolve; }); effects++;
+      return { ...ok({ value: 'INERT_UNRELATED_GUARDED_ORIGINAL' }), assertRecoveryCurrent: () => {} };
+    };
+    const id = 'unrelated-pending';
+    targetWs.deliver({ v: 1, type: 'request', id, ...requests[first] }); await flush();
+    targetWs.deliver({ v: 1, type: 'request', id, ...requests[second] }); await flush();
+    const replies = targetWs.sent.filter(message => message.id === id);
+    if (expected === 'request_conflict') {
+      expect(replies).toEqual([expect.objectContaining({ type: 'response', status: 409 })]);
+      expect(JSON.parse(replies[0].body as string).error).toBe(expected);
+    } else expect(replies).toEqual([{ v: 1, type: 'error', id, code: expected }]);
+    expect(JSON.stringify(replies)).not.toContain('INERT_UNRELATED_GUARDED_ORIGINAL');
+    expect(dispatch).toHaveBeenCalledTimes(1); expect(effects).toBe(0);
+    release(); await flush(); expect(effects).toBe(1); expect(dispatch).toHaveBeenCalledTimes(1);
+    expect(targetWs.sent.filter(message => message.id === id && message.type === 'response' && message.status === 200)).toHaveLength(1);
+    expect(JSON.stringify(vi.mocked(appLog).mock.calls)).not.toContain('INERT_UNRELATED_GUARDED_ORIGINAL');
+  });
+});
