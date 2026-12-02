@@ -37,6 +37,8 @@ import { ATTR } from '../../shared/telemetry/attributes';
 import type { AgentDeleteResult, DeleteResult, HelperDeleteChoice, HelperDisposeChecks, HelperInProject, Project, RemoveDisposedManyResult } from '../../shared/types';
 import { removeDisposedHelpersOf } from '../services/disposed-helper-cleanup';
 import { deleteAgent, isAgentDeleteMode } from '../services/agent-delete';
+import { saveLegacyPatchFromPreview } from './legacy-patch-preview-handlers';
+import { legacyPlainPatchRefusal } from '../services/legacy-plain-patch';
 import { disposeHelperForUser, reportDisposeDecision } from '../services/helper-dispose-decisions';
 import { listStartRequests } from '../services/helper-start-requests';
 import { approveHelperStart, declineHelperStart } from '../services/clubhouse-mcp/tools/helper-tools';
@@ -381,12 +383,22 @@ export function registerAgentHandlers(): void {
   // One delete for every mode (#3182): main settles the helpers, stops the
   // agent and deletes it, so a dispose choice can't be lost between steps.
   ipcMain.handle(IPC.AGENT.DELETE_AGENT, withValidatedArgs(
-    [stringArg(), stringArg(), stringArg(), stringArg({ optional: true })],
-    async (_event, projectPath, agentId, mode, helperChoice): Promise<AgentDeleteResult> => {
+    [stringArg(), stringArg(), stringArg(), stringArg({ optional: true }), stringArg({ optional: true })],
+    async (_event, projectPath, agentId, mode, helperChoice, previewReference): Promise<AgentDeleteResult> => {
       assertNotDispatcher(projectPath, agentId, 'deleted');
       if (!isAgentDeleteMode(mode)) throw tagError(new Error(`Unknown delete mode: ${mode}`), 'validation');
       if (helperChoice !== undefined && helperChoice !== 'dispose' && helperChoice !== 'keep') {
         throw tagError(new Error(`Unknown helper choice: ${helperChoice}`), 'validation');
+      }
+      if (previewReference !== undefined) {
+        if (mode !== 'save-patch') throw tagError(new Error('Unexpected export preview'), 'validation');
+        let dispatched = false;
+        try {
+          const result = await saveLegacyPatchFromPreview(_event, projectPath, agentId, previewReference, savePath => {
+            dispatched = true; return deleteAgent(projectPath, agentId, { mode, savePath, helpers: helperChoice as HelperDeleteChoice | undefined }); });
+          if (result?.ok || (result?.helpers?.helperIds?.length ?? 0) > 0) broadcastSnapshotRefresh();
+          return result ?? { ok: false, message: 'cancelled' };
+        } catch (error) { return { ok: false, message: `${legacyPlainPatchRefusal(error).message} ${dispatched ? 'Deletion did not finish; its effects must be reconciled.' : 'Nothing was stopped or deleted.'}` }; }
       }
       let savePath: string | undefined;
       if (mode === 'save-patch') {

@@ -361,7 +361,7 @@ export function createLifecycleSlice(set: SetAgentState, get: GetAgentState): Ag
       });
     },
 
-    executeDelete: async (mode, projectPath, helperChoice) => {
+    executeDelete: async (mode, projectPath, helperChoice, previewReference) => {
       const agentId = get().deleteDialogAgent;
       if (!agentId) return { ok: false, message: 'No agent selected' };
 
@@ -395,7 +395,7 @@ export function createLifecycleSlice(set: SetAgentState, get: GetAgentState): Ag
 
       // Main disposes or keeps the helpers (stopping running ones in every
       // project), stops the agent and deletes it, in one call (#3182).
-      const result: AgentDeleteResult = await window.clubhouse.agent.deleteAgent(projectPath, agentId, mode, helperChoice);
+      const result: AgentDeleteResult = await window.clubhouse.agent.deleteAgent(projectPath, agentId, mode, helperChoice, ...(previewReference === undefined ? [] : [previewReference]));
       // A disposed helper keeps its config row but leaves the rail, even
       // when another helper's disposal failed.
       if (helperChoice === 'dispose') {

@@ -3,12 +3,16 @@ import { constants, lstatSync, type BigIntStats } from 'node:fs';
 import * as fs from 'node:fs/promises';
 import * as path from 'node:path';
 import { createHash } from 'node:crypto';
-import { generateDeletePatch, readDeletePatchSequenceMetadata, DeletePatchSourceError } from './delete-patch-generator';
+import { generateDeletePatch, generateLegacyNonignoredPatch, readDeletePatchSequenceMetadata, DeletePatchSourceError } from './delete-patch-generator';
 import { DELETE_PATCH_SOURCE_LIMITS } from './delete-patch-package';
 import { readOnlyGit, ReadOnlyGitError } from './read-only-repository-changes';
+import type { captureLegacyIgnoredSource } from './legacy-ignored-source';
+import { LegacyIgnoredListError } from './legacy-ignored-list';
+import { LEGACY_IGNORED_LIST_REFUSAL } from '../../shared/legacy-patch-export';
 
 export class LegacyPlainPatchError extends Error { constructor(readonly code: string) { super(code); } }
 export function legacyPlainPatchRefusal(error: unknown): { code: string; message: string } {
+  if (error instanceof LegacyIgnoredListError) return { code: 'legacy_patch_ignored_list_refused', message: LEGACY_IGNORED_LIST_REFUSAL };
   const code = error instanceof LegacyPlainPatchError || error instanceof DeletePatchSourceError ? error.code
     : error instanceof ReadOnlyGitError ? 'legacy_patch_git_read_failed' : 'legacy_patch_export_or_save_failed';
   const messages: Record<string, string> = {
@@ -21,7 +25,7 @@ export function legacyPlainPatchRefusal(error: unknown): { code: string; message
     legacy_patch_destination_inside_source: 'Choose a destination outside the registered projects, original worktree and Git metadata.',
     legacy_patch_platform_unsupported: 'This protected plain exporter is not supported on Windows.',
     patch_no_changes_to_preserve: 'There are no working-file changes to export.',
-    patch_no_net_working_patch: 'There are no net working-file changes to export.',
+    patch_no_net_working_patch: 'There are no working-file changes to export.',
     legacy_patch_git_read_failed: 'Repository evidence could not be read; export was refused.',
   };
   return { code, message: messages[code] ?? 'The complete working-file contents could not be independently verified and saved as a plain patch.' };
@@ -32,7 +36,7 @@ const stamp = (stat: BigIntStats) => `${stat.dev}:${stat.ino}:${stat.size}:${sta
 const inside = (root: string, target: string) => { const relative = path.relative(root, target); return !relative || relative !== '..' && !relative.startsWith(`..${path.sep}`) && !path.isAbsolute(relative); };
 
 /** The caller supplies the original main-owned authority/registration/row fence, never a renderer function. */
-export async function prepareLegacyPlainPatch(root: string, base: string, originalCurrent: () => void, protectedRoots: readonly string[] = []) {
+export async function prepareLegacyPlainPatch(root: string, base: string, originalCurrent: () => void, protectedRoots: readonly string[] = [], ignored?: Awaited<ReturnType<typeof captureLegacyIgnoredSource>>) {
   const current = () => {
     const result = originalCurrent() as unknown;
     if (result && typeof (result as { then?: unknown }).then === 'function') {
@@ -48,8 +52,8 @@ export async function prepareLegacyPlainPatch(root: string, base: string, origin
   const gitDirectories = (await readOnlyGit(canonicalRoot, ['rev-parse', '--path-format=absolute', '--git-common-dir', '--absolute-git-dir'])).toString().trim().split('\n'); current();
   if (gitDirectories.length !== 2) fail('legacy_patch_git_identity_unsupported');
   for (const gitDirectory of gitDirectories) { protectedDirectories.push(await fs.realpath(gitDirectory)); current(); }
-  const generated = await generateDeletePatch(canonicalRoot, current, base, 'working-only'); current();
-  const original = await readDeletePatchSequenceMetadata(canonicalRoot, generated.version, current); current();
+  const generated = ignored ? await generateLegacyNonignoredPatch(canonicalRoot, current, base, ignored) : await generateDeletePatch(canonicalRoot, current, base, 'working-only'); current();
+  const original = await readDeletePatchSequenceMetadata(canonicalRoot, generated.version, current, ignored); current();
   // The producer independently applies the net plain patch to a clean base and
   // checks its complete represented file inventory/bytes/modes. Exact history
   // and index replay are transient proof inputs, never a second saved output.

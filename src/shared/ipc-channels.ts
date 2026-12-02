@@ -254,6 +254,7 @@ export const IPC = {
     LIST_RECOVERED_PATCHES: 'agent:list-recovered-patches',
     READ_RECOVERED_PATCH: 'agent:read-recovered-patch',
     SAVE_RECOVERED_PATCH: 'agent:save-recovered-patch',
+    PREVIEW_DELETE_PATCH_EXPORT: 'agent:preview-delete-patch-export',
   },
   CHAT: {
     EVENT: 'chat:event',                                       // Main → Renderer

@@ -135,6 +135,7 @@ export const REMOTE_PARITY_INVENTORY: Readonly<Record<string, ParityEntry>> = {
   "agent:hook-event": legacy,
   "agent:get-worktree-status": legacy,
   "agent:delete-agent": legacy,
+  "agent:preview-delete-patch-export": { kind: "host-only", reason: "Read-only original desktop window preview for the local chosen plain patch; no remote export or mutation authority." },
   "agent:list-helpers": legacy,
   "agent:resolve-helpers-for-delete": legacy,
   "agent:helper-dispose-request": legacy,

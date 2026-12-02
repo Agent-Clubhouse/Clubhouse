@@ -124,7 +124,7 @@ vi.mock('./git-service', () => ({ isInsideGitRepo: async () => m.hasGit }));
 vi.mock('./dispatcher/dispatcher-service', () => ({ isDispatcherIdentityAgentId: () => false, isDispatcherPath: () => false }));
 vi.mock('./orchestration-policy', () => ({ withAgentLock: async (_project: string, _agent: string, run: () => unknown) => run(),
   settleHelpers: vi.fn(async () => { m.effects.push('settle-helpers'); return { ok: false, message: 'Inert helper refusal' }; }) }));
-import { clearAgentConfigCache, deleteSaveAsPatch, flushAllAgentConfigs, updateDurableConfig, prepareLegacySaveAsPatch, beginDurableCreation, isDurableCreationActive, getDurableConfig, reorderDurable, deleteForce } from './agent-config';
+import { captureLegacySavePreviewSource, withLegacySavePreview, clearAgentConfigCache, deleteSaveAsPatch, flushAllAgentConfigs, updateDurableConfig, prepareLegacySaveAsPatch, beginDurableCreation, isDurableCreationActive, getDurableConfig, reorderDurable, deleteForce } from './agent-config';
 import { deleteAgent } from './agent-delete';
 import { listHelpersEverywhere } from './helper-index';
 import { withDeleteReview } from './delete-review-guard';
@@ -369,4 +369,35 @@ nativeIt('keeps both source and foreign indices intact under inherited Git conte
 it.runIf(process.platform === 'win32')('refuses unsupported Windows before any export or delete I/O', async () => {
   const result = await deleteSaveAsPatch('Z:\\uncreated-fixture', 'absent', 'Z:\\uncreated-fixture.patch');
   expect(result.ok).toBe(false); expect(result.message).toContain('not supported on Windows'); expect(m.effects).toEqual([]);
+});
+
+nativeIt('binds the read-only ignored preview to the same saved output and original native effect', async () => {
+  await fs.writeFile(path.join(m.worktree, '.gitignore'), '.env\nnode_modules/\n'); await fs.writeFile(path.join(m.worktree, '.env'), 'ignored private');
+  await fs.mkdir(path.join(m.worktree, 'node_modules')); await fs.writeFile(path.join(m.worktree, 'node_modules/bulk'), Buffer.alloc(9 * 1024 ** 2));
+  await fs.writeFile(path.join(m.worktree, 'tracked'), 'working nonignored\n');
+  const before = await fs.readFile(primary), originalIndex = await fs.readFile(index);
+  const source = await captureLegacySavePreviewSource(project, 'agent');
+  expect(source.ignored.summary).toMatchObject({ files: 1, folders: 1, namedFiles: ['.env'], folderNames: ['node_modules/'] });
+  expect(await fs.readFile(primary)).toEqual(before); expect(await fs.readFile(index)).toEqual(originalIndex); expect(m.effects).toEqual([]); await expect(fs.access(output)).rejects.toThrow();
+  m.gitSucceeds = true; m.requirePatch = true;
+  const result = await withLegacySavePreview(source, () => {}, () => deleteAgent(project, 'agent', { mode: 'save-patch', savePath: output }));
+  expect(result.ok).toBe(true); expect(m.effects).toEqual(['git-remove']);
+  expect(await fs.readFile(index)).toEqual(originalIndex); const saved = await fs.readFile(output, 'utf8'); expect(saved).not.toContain('ignored private'); expect(saved).not.toContain('diff --git a/.env');
+});
+nativeIt.each(['rule', 'window', 'unconfirmed'] as const)('refuses %s preview before output or native effects', async kind => {
+  await fs.writeFile(path.join(m.worktree, '.gitignore'), '.env\n'); await fs.writeFile(path.join(m.worktree, '.env'), 'ignored'); await fs.writeFile(path.join(m.worktree, 'tracked'), 'changed\n');
+  const before = await fs.readFile(primary); let current = true;
+  const source = await captureLegacySavePreviewSource(project, 'agent', () => { if (!current) throw new Error('original_window_retired'); });
+  if (kind === 'rule') await fs.writeFile(path.join(m.worktree, '.gitignore'), 'other\n');
+  if (kind === 'window') current = false;
+  if (kind === 'unconfirmed') expect((await deleteAgent(project, 'agent', { mode: 'save-patch', savePath: output })).ok).toBe(false);
+  else expect(() => withLegacySavePreview(source, () => {}, () => deleteAgent(project, 'agent', { mode: 'save-patch', savePath: output }))).toThrow();
+  expect(m.effects).toEqual([]); expect(await fs.readFile(primary)).toEqual(before); await expect(fs.access(output)).rejects.toThrow();
+});
+nativeIt('rule drift at actual native dispatch preserves saved output and refuses destruction', async () => {
+  await fs.writeFile(path.join(m.worktree, '.gitignore'), '.env\n'); await fs.writeFile(path.join(m.worktree, '.env'), 'ignored'); await fs.writeFile(path.join(m.worktree, 'tracked'), 'working\n');
+  const source = await captureLegacySavePreviewSource(project, 'agent'), before = await fs.readFile(primary);
+  m.beforeNative = () => { writeFileSync(path.join(m.worktree, '.gitignore'), 'different\n'); }; m.gitSucceeds = true;
+  const result = await withLegacySavePreview(source, () => {}, () => deleteAgent(project, 'agent', { mode: 'save-patch', savePath: output }));
+  expect(result.ok).toBe(false); expect(m.effects).toEqual([]); expect(await fs.readFile(primary)).toEqual(before); expect((await fs.readFile(output)).length).toBeGreaterThan(0);
 });

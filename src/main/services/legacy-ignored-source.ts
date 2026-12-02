@@ -169,7 +169,7 @@ async function capture(worktree: string, originalCurrent: () => void) {
       /** Called for each nonignored source directory, without entering collapsed ignored folders. */
       async observeDirectory(directory: string) {
         const relative = path.relative(root, directory); if (relative === '..' || relative.startsWith(`..${path.sep}`) || path.isAbsolute(relative)) fail();
-        await rules.add(path.join(directory, '.gitignore'), now() + LIMITS.wallMs); assertCurrentSync();
+        await rules.add(path.join(directory, '.gitignore'), now() + LIMITS.wallMs); current();
       },
       /** Each preparation re-lists under the original witnesses; it cannot silently adopt changed exclusions. */
       async recheck() {
@@ -195,4 +195,29 @@ export async function captureLegacyIgnoredSource(worktree: string, originalCurre
       async recheck() { try { await result.recheck(); } catch { refuse(); } },
     };
   } catch { refuse(); }
+}
+
+/** Stream base metadata as well: a collapsed ignored folder can contain many
+ * historical paths, which must never consume the nonignored file/byte budgets. */
+export async function streamLegacyBaseTree(root: string, base: string, current: () => void, accept: (record: string) => void) {
+  current(); if (!/^[a-f0-9]{40}$/.test(base)) fail();
+  const child = spawn('git', gitArgs(root, ['ls-tree', '-rz', '--full-tree', base]), { cwd: root, env: gitEnv(), stdio: ['ignore', 'pipe', 'ignore'], windowsHide: true });
+  let expired = false;
+  const completion = new Promise<void>((resolve, reject) => { child.once('error', reject); child.once('close', code => code === 0 && !expired ? resolve() : reject(new LegacyIgnoredListError())); });
+  void completion.catch(() => {}); // telemetry-exempt: sanitized refusal only.
+  const timer = setTimeout(() => { expired = true; child.kill('SIGKILL'); child.stdout.destroy(); }, LIMITS.wallMs);
+  try {
+    let pending = Buffer.alloc(0);
+    for await (const chunk of child.stdout) {
+      current(); if (expired) fail(); pending = Buffer.concat([pending, chunk]);
+      let offset = 0, end: number;
+      while ((end = pending.indexOf(0, offset)) >= 0) { current(); accept(decode(pending.subarray(offset, end))); offset = end + 1; }
+      pending = Buffer.from(pending.subarray(offset));
+      // A single path cannot be an unbounded buffer; this exceeds Git's own
+      // filesystem path bounds without imposing a whole-tree/list byte cap.
+      if (pending.length > 1024 * 1024) fail();
+    }
+    await completion; current(); if (expired || pending.length) fail();
+  } catch (error) { child.kill('SIGKILL'); child.stdout.destroy(); await completion.catch(() => {}); throw error; }
+  finally { clearTimeout(timer); }
 }

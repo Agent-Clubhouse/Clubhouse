@@ -1,4 +1,4 @@
-import { render, screen, fireEvent, waitFor } from '@testing-library/react';
+import { act, render, screen, fireEvent, waitFor } from '@testing-library/react';
 import { DeleteAgentDialog } from './DeleteAgentDialog';
 import { useAgentStore } from '../../stores/agentStore';
 import { useProjectStore } from '../../stores/projectStore';
@@ -35,6 +35,7 @@ describe('DeleteAgentDialog', () => {
   beforeEach(() => {
     vi.clearAllMocks();
     resetStores();
+    window.clubhouse.agent.previewDeletePatchExport = vi.fn().mockResolvedValue({ reference: 'original-preview', ignored: { files: 0, folders: 0, namedFiles: [], moreNamedFiles: 0, folderNames: [], moreFolders: 0, otherFiles: 0 } });
     window.clubhouse.agent.getWorktreeStatus = vi.fn().mockResolvedValue({
       isValid: true,
       uncommittedFiles: [],
@@ -451,4 +452,36 @@ describe('DeleteAgentDialog', () => {
       expect(screen.queryByText(/Error invoking remote method/)).not.toBeInTheDocument();
     });
   });
+});
+
+describe('local same-confirmation ignored preview', () => {
+  beforeEach(() => {
+    vi.clearAllMocks(); resetStores();
+    window.clubhouse.agent.getWorktreeStatus = vi.fn().mockResolvedValue({ isValid: true, uncommittedFiles: [{ path: 'tracked', status: 'M' }], unpushedCommits: [], hasRemote: true });
+    window.clubhouse.agent.previewDeletePatchExport = vi.fn().mockResolvedValue({ reference: 'original-preview', ignored: { files: 2, folders: 1, namedFiles: ['.env'], moreNamedFiles: 0, folderNames: ['node_modules/'], moreFolders: 0, otherFiles: 1 } });
+  });
+  it('discloses plain names/counts in the existing Save confirmation and sends only its opaque reference', async () => {
+    render(<DeleteAgentDialog />); await screen.findByTestId('legacy-ignored-notice');
+    expect(screen.getByText('.env')).toBeInTheDocument(); expect(screen.getByText('node_modules/')).toBeInTheDocument(); expect(screen.getByText('folders listed are not saved, including everything inside them')).toBeInTheDocument();
+    expect(screen.queryAllByRole('link')).toHaveLength(0); expect(mockExecuteDelete).not.toHaveBeenCalled();
+    fireEvent.click(screen.getByText('Save as patch')); await waitFor(() => expect(mockExecuteDelete).toHaveBeenCalledWith('save-patch', '/home/user/project', undefined, 'original-preview'));
+  });
+  it('has no ignored notice for zero and refuses to offer Save while preview is incomplete', async () => {
+    let resolve!: (value: unknown) => void; vi.mocked(window.clubhouse.agent.previewDeletePatchExport).mockReturnValue(new Promise(r => { resolve = r; }) as never);
+    render(<DeleteAgentDialog />); const save = await screen.findByRole('button', { name: /Save as patch/ }); expect(save).toBeDisabled(); fireEvent.click(save); expect(mockExecuteDelete).not.toHaveBeenCalled();
+    resolve({ reference: 'zero', ignored: { files: 0, folders: 0, namedFiles: [], moreNamedFiles: 0, folderNames: [], moreFolders: 0, otherFiles: 0 } });
+    await waitFor(() => expect(save).toBeEnabled()); expect(screen.queryByTestId('legacy-ignored-notice')).toBeNull();
+  });
+  it('retires every old local preview across A to B to A without enabling Save or reusing its reference', async () => {
+    const requests: Array<(value: unknown) => void> = []; vi.mocked(window.clubhouse.agent.previewDeletePatchExport).mockImplementation(() => new Promise(resolve => { requests.push(resolve as (value: unknown) => void); }));
+    render(<DeleteAgentDialog />); await waitFor(() => expect(requests).toHaveLength(1));
+    act(() => useAgentStore.setState(state => ({ deleteDialogAgent: 'agent-2', agents: { ...state.agents, 'agent-2': { ...state.agents['agent-1'], id: 'agent-2', name: 'Second' } } })));
+    await waitFor(() => expect(requests).toHaveLength(2)); act(() => useAgentStore.setState({ deleteDialogAgent: 'agent-1' })); await waitFor(() => expect(requests).toHaveLength(3));
+    const empty = { files: 0, folders: 0, namedFiles: [], moreNamedFiles: 0, folderNames: [], moreFolders: 0, otherFiles: 0 };
+    await act(async () => { requests[0]({ reference: 'retired-A', ignored: empty }); requests[1]({ reference: 'retired-B', ignored: empty }); });
+    expect(screen.getByRole('button', { name: /Save as patch/ })).toBeDisabled(); expect(mockExecuteDelete).not.toHaveBeenCalled();
+    await act(async () => { requests[2]({ reference: 'current-A', ignored: empty }); });
+    fireEvent.click(screen.getByText('Save as patch')); await waitFor(() => expect(mockExecuteDelete).toHaveBeenCalledWith('save-patch', '/home/user/project', undefined, 'current-A'));
+  });
+
 });
