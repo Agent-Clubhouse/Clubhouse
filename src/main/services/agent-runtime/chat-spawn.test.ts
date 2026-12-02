@@ -61,7 +61,7 @@ vi.mock('./chat-version-policy', async (importActual) => {
 });
 
 import { levelForFreeAgent, findChatSessionFor, tryStartChatAgent, isLoginRequiredError, cancelChatStart, hasChatStartInFlight, stopAllChatAgents, type ChatStartFacts } from './chat-spawn';
-import { whenSessionCapturesSettled } from '../session-capture-barrier';
+import { whenSessionCapturesSettled, sessionCaptureFor } from '../session-capture-barrier';
 import { takeChatStartFailure } from './stale-session';
 import { untrackAgent } from '../agent-registry';
 import { appLog } from '../log-service';
@@ -119,6 +119,24 @@ beforeEach(() => {
 });
 
 describe('chat spawn', () => {
+  it.each(['success', 'failure'] as const)('tracks pending chat sleep persistence %s without delaying visible exit', async disposition => {
+    registerChatDriver(new FakeChatDriver());
+    await tryStartChatAgent(params, provider, undefined, null); await whenSessionCapturesSettled();
+    let finish!: () => void, reject!: (error: Error) => void;
+    agentConfig.updateDurableConfig.mockImplementationOnce(() => new Promise<void>((done, fail) => { finish = done; reject = fail; }));
+    noteKillRequest(params.agentId, { trigger: 'user' });
+    await getAgentRuntime(params.agentId)!.stop();
+    await new Promise<void>(done => setImmediate(done));
+    expect(isChatAgent(params.agentId)).toBe(false); expect(untrackAgent).toHaveBeenCalledWith(params.agentId);
+    expect(exitBroadcast.broadcastAgentExit).toHaveBeenCalledWith(params.agentId, 0);
+    const pending = sessionCaptureFor(params.agentId); expect(pending).toBeDefined();
+    let settled = false; void pending?.then(() => { settled = true; }); await Promise.resolve(); expect(settled).toBe(false);
+    expect(agentConfig.updateDurableConfig).toHaveBeenCalledWith('/p', 'agent-1', { lastSleep: { reason: 'user', at: expect.any(String) } });
+    if (disposition === 'success') finish(); else reject(new Error('fixture sleep persistence failure'));
+    await pending;
+    expect(agentConfig.touchSessionEntry).toHaveBeenCalledWith('/p', 'agent-1', 'native-1', 'claude-code');
+    if (disposition === 'failure') expect(appLog).toHaveBeenCalledWith('core:agent', 'warn', 'Failed to save sleep reason', expect.any(Object));
+  });
   it('observes the specific newly started chat runtime while keeping observation failures out of launch behavior', async () => {
     const driver = new FakeChatDriver(); registerChatDriver(driver);
     const observed = vi.fn(() => { throw new Error('display failure'); });

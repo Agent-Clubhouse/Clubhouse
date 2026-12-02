@@ -1634,8 +1634,15 @@ export async function killAgent(
     if (tracked?.runtime === 'chat' || isChatAgent(agentId)) {
       const runtime = getAgentRuntime(agentId);
       opts.beforeStop?.();
+      // Subscribe before stop: an already-ending chat can resolve stop before
+      // its onEnded cleanup registers sleep/history writes and broadcasts exit.
+      const exited = opts.waitForExit && runtime ? waitForAgentExit(agentId) : undefined;
       if (opts.throwOnFailure) await runtime?.stop({ throwOnFailure: true });
       else await runtime?.stop();
+      if (exited) {
+        const didExit = await settleKill(agentId, exited);
+        if (!didExit && opts.throwOnFailure) throw new Error('Timed out waiting for agent exit');
+      }
       return;
     }
     if (tracked?.runtime === 'headless' || (!tracked && headlessManager.isHeadless(agentId))) {

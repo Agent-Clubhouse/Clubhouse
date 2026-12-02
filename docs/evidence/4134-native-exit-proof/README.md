@@ -20,7 +20,11 @@ revision/content/global-generation semantics. Ordinary writers, unloaded and
 too_large snapshots and global config generation are unchanged.
 
 After every represented stop has settled, the host creates its coordinator and
-membership readers from the accepted bookkeeping rows. Metadata reservations
+membership readers from the accepted bookkeeping rows. A positively stopped
+original target may also clear its resume pointer, or advance it to the ID of a
+new history entry or an entry with strictly later lastActiveAt. An unchanged or
+unrelated history entry cannot explain a changed pointer, and quarantined IDs
+and every unrelated field remain exact. Metadata reservations
 cover transition projects only. Unchanged projects retain read-only cache and
 file checks: their normal writers can flush, and their drift retires the old
 admission rather than blocking the ordinary write. Observed stop/partial or
@@ -29,8 +33,12 @@ before a coordinator exists. No native mutation is automatically replayed.
 
 The only shared terminal-exit edit passes the existing recordSleep promise to
 the existing per-agent session-capture barrier before retaining the existing
-session-capture promise. It adds no await to the callback, no status delay and
-no chat lifecycle change. The existing caught/logged sleep-persistence failure
+session-capture promise. It adds no await to the callback or status delay. The
+bounded review correction also tracks the existing chat onEnded sleep write.
+Explicit chat waitForExit subscribes before stop and joins exit publication plus
+the original bookkeeping barrier: an already-ending chat may resolve stop before
+its cleanup has registered those writes. Ordinary chat stops without waitForExit
+and visible exit/status publication retain their timing. The caught/logged sleep-persistence failure
 behavior is preserved. Barrier settlement does not prove persistence: the L
 adapter separately flushes and verifies both cache and protected primary.
 
@@ -47,7 +55,7 @@ Proof sources are separated:
   independently replayed/durable outputs precede that first stop and every
   modeled removal. Helper then root membership and cache/primary converge;
   original indices and worktree bytes remain intact.
-- Equal-byte cache replacement, same-entry unrelated row changes, a changed
+- Equal-byte cache replacement, same-entry unrelated row changes, an unevidenced
   native session pointer and original runtime replacement stop the sequence
   before any destructive primitive. Known stops and artifacts remain visible;
   inability to restore an original gate remains unknown rather than success.
@@ -62,8 +70,8 @@ user-worktree removal, OS Save, device action, PR or new review in this task.
 
 Limits: author execution is macOS on disposable fixtures, with a conditional
 Windows-only case unexecuted. N2's mid-execution deadline remains unchanged.
-A new lastSessionId, metadata other than the two named bookkeeping fields,
+An unevidenced new lastSessionId, metadata other than the named exit fields,
 unsettled/failed flush, cache replacement, unknown stop or source/authority drift
-refuses conservatively. Chat exit bookkeeping is outside this allocation. The
+refuses conservatively. Chat start cancellation and other lifecycle paths are unchanged. The
 prior OS metadata, same-UID/external-writer, physical crash and stage limits
 remain. This is source/proof for B1/N3, not a production activation claim.

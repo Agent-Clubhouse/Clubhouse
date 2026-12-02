@@ -250,7 +250,7 @@ nativeIt('reads the retained original branch tip under inherited foreign Git con
     expect(await fs.readFile(path.join(foreign, '.git/index'))).toEqual(foreignIndex); expect(m.native).not.toHaveBeenCalled();
   } finally { vi.unstubAllEnvs(); }
 });
-nativeIt.each(['sleeping', 'running', 'clear-reload', 'unrelated-row', 'runtime-replacement', 'session-pointer'] as const)('uses actual typed receipt dispatch and retained outputs across %s exit bookkeeping', async mode => {
+nativeIt.each(['sleeping', 'running', 'clear-reload', 'unrelated-row', 'runtime-replacement', 'session-pointer', 'clear-pointer'] as const)('uses actual typed receipt dispatch and retained outputs across %s exit bookkeeping', async mode => {
   const running = mode !== 'sleeping';
   const helper = path.join(m.root, 'helper-worktree'); await git(project, 'worktree', 'add', '-b', 'helper', helper, base);
   await fs.writeFile(path.join(helper, 'tracked'), 'helper working\n');
@@ -270,6 +270,7 @@ nativeIt.each(['sleeping', 'running', 'clear-reload', 'unrelated-row', 'runtime-
       runningIds.delete(id); agentRegistry.untrack(id); // Inert runtime stop, same original registration.
       await Promise.all([recordSleep(root, id, { reason: 'user', at: '2026-12-01T00:00:00.000Z' }),
         addSessionEntry(root, id, { sessionId: mode === 'session-pointer' ? `new-${id}-session` : `original-${id}-session`, startedAt: '2026-12-01T00:00:00.000Z', lastActiveAt: '2026-12-01T00:01:00.000Z', orchestrator: 'claude-code' })]);
+      if (mode === 'clear-pointer') await updateDurableConfig(root, id, { lastSessionId: null });
     });
     m.beforeRename = async destination => {
       if (!waiting && destination === primary) { waiting = true; await new Promise<void>(done => { releaseFlush = done; }); }
@@ -315,7 +316,7 @@ nativeIt.each(['sleeping', 'running', 'clear-reload', 'unrelated-row', 'runtime-
   const [receipt, duplicate] = await receipts;
   expect(duplicate).toEqual(receipt); expect(receipt.statusCode).toBe(200); expect(receipt.body.status).toBe('completed'); expect(run).toHaveBeenCalledOnce(); expect(around).toHaveBeenCalledOnce();
   const result = receipt.body.result as import('../../shared/delete-patch-command').DeletePatchOutcome;
-  if (!['running', 'sleeping'].includes(mode)) {
+  if (!['running', 'sleeping', 'session-pointer', 'clear-pointer'].includes(mode)) {
     expect(result.state).toBe(mode === 'runtime-replacement' ? 'unknown' : 'partial'); expect(order).toEqual([]); expect(m.effects).toBe(0); expect(result.artifacts).toHaveLength(4);
     expect(result.lifecycle?.stops).toEqual([{ agentId: 'helper', kind: 'helper', requested: true, state: 'stopped' }]);
     for (const output of result.artifacts) expect((await store.status(owner, output.artifact.id, current)).state).toBe('available');
@@ -333,8 +334,11 @@ nativeIt.each(['sleeping', 'running', 'clear-reload', 'unrelated-row', 'runtime-
   const saved = JSON.parse(await fs.readFile(primary, 'utf8'));
   expect(saved).toEqual([expect.objectContaining({ id: 'helper', disposedAt: expect.any(String) })]);
   if (running) {
-    expect(saved[0]).toMatchObject({ lastSleep: { reason: 'user', at: '2026-12-01T00:00:00.000Z' }, lastSessionId: 'original-helper-session',
-      sessionHistory: [{ sessionId: 'original-helper-session', startedAt: '2026-12-01T00:00:00.000Z', lastActiveAt: '2026-12-01T00:01:00.000Z', orchestrator: 'claude-code' }] });
+    const nativeId = mode === 'session-pointer' ? 'new-helper-session' : 'original-helper-session';
+    expect(saved[0]).toMatchObject({ lastSleep: { reason: 'user', at: '2026-12-01T00:00:00.000Z' },
+      sessionHistory: [{ sessionId: nativeId, startedAt: '2026-12-01T00:00:00.000Z', lastActiveAt: '2026-12-01T00:01:00.000Z', orchestrator: 'claude-code' }] });
+    if (mode === 'clear-pointer') expect(saved[0]).not.toHaveProperty('lastSessionId');
+    else expect(saved[0].lastSessionId).toBe(nativeId);
     const cached = peekCachedDurableConfigs(project); expect(cached.state === 'loaded' && cached.agents).toEqual(saved);
   }
   expect(result.targets?.every(value => value.removal === 'observed' && value.membership === 'observed' && value.metadata?.[0].cache === 'accepted')).toBe(true);

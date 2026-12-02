@@ -1,4 +1,4 @@
-import { sessionCaptureOutcome, noteSessionCaptureOutcome, sessionCaptureFor } from './session-capture-barrier';
+import { sessionCaptureOutcome, noteSessionCaptureOutcome, sessionCaptureFor, trackSessionCapture } from './session-capture-barrier';
 import { beginProviderAttempt, getProviderRecovery, noteProviderRecovery } from './provider-recovery';
 import { managedProviderPlatformCapability } from './managed-provider-platform';
 import { federationTurnInputs, startFederationTurnTracking, withFederationInput } from './dispatcher-federation-context';
@@ -2152,9 +2152,25 @@ describe('agent-system', () => {
         expect(stop).toHaveBeenCalledWith({ throwOnFailure: true });
         expect(settled).toBe(false);
         expect(mockPtyGracefulKill).not.toHaveBeenCalled();
-        finish();
+        finish(); broadcastAgentExit('chat-stop', 0);
         await killed;
       } finally { clearChatRuntimes(); }
+    });
+
+    it('does not miss chat exit bookkeeping registered after stop resolves', async () => {
+      const { registerChatRuntime, clearChatRuntimes } = await import('./agent-runtime');
+      const stop = vi.fn(async () => {}); let release!: () => void;
+      registerChatRuntime({ agentId: 'chat-late-exit', kind: 'chat', isRunning: () => true, stop } as never);
+      try {
+        let settled = false;
+        const killed = killAgent('chat-late-exit', '/project', undefined, 'user', { waitForExit: true, throwOnFailure: true }).then(() => { settled = true; });
+        await vi.waitFor(() => expect(stop).toHaveBeenCalledOnce());
+        await Promise.resolve(); expect(settled).toBe(false); expect(sessionCaptureFor('chat-late-exit')).toBeUndefined();
+        trackSessionCapture('chat-late-exit', new Promise<void>(done => { release = done; }));
+        broadcastAgentExit('chat-late-exit', 0);
+        await Promise.resolve(); expect(settled).toBe(false);
+        release(); await killed; expect(settled).toBe(true);
+      } finally { release?.(); clearChatRuntimes(); }
     });
 
     it('waits for a headless exit before confirming a strict stop', async () => {
