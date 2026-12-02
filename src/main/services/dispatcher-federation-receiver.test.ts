@@ -219,7 +219,7 @@ describe('production sleeping-controller delivery (#3345)', () => {
     forgetHookTurn('controller');
   state.runtime = 'chat';
   state.running = false; state.enabled = false;
-    expect(await receiveAgentCall(PEER, call('off'))).toMatchObject({ error: 'dispatcher_unavailable' });
+    expect(await receiveAgentCall(PEER, call('off'))).toMatchObject({ error: 'dispatcher_off' });
     state.enabled = true;
     expect(await receiveAgentCall(PEER, call('explicit-wake', 'wake_agent'))).toMatchObject({ error: 'tool_not_allowed' });
     expect(state.spawn).not.toHaveBeenCalled();

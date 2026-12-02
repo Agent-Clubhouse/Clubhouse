@@ -153,6 +153,8 @@ export interface AgentCallTransport {
   readDispatcher?(machine: string, query: DispatcherReadQuery, options: { signal: AbortSignal; maxResponseBytes: number }): Promise<{ status: number; body: unknown }>;
   /** Negotiated on the pinned peer before sending input; an old peer must not execute a retried durable call. */
   supportsDurableDelivery(machine: string): Promise<boolean>;
+  /** When this computer last heard from `machine` (epoch ms, #3961), for an honest offline answer. Absent when unknown. */
+  lastHeardAt?(machine: string): number | undefined;
   /** The current pinned connection's generation (#4131): a capability answer holds only for the connection that gave it. */
   connectionGeneration?(machine: string): number | undefined;
   /** A distinct pinned receiver contract; absence never falls back to an agent connection. */
@@ -662,6 +664,14 @@ export function renewAgentReadPairings(machine: string): void {
   dispatcherReadPairings.renew(fingerprint);
 }
 
+/** An offline computer, answered at once with how long ago it was last heard from (#4011, #3961). Nothing was sent. */
+function offlineAnswer(owner: AgentCallTransport, machine: string, now = Date.now()): McpToolResult {
+  const at = owner.lastHeardAt?.(machine);
+  const age = typeof at === 'number' && Number.isFinite(at) && at <= now ? Math.round((now - at) / 1000) : null;
+  return text(JSON.stringify({ status: 'offline', machine: { fingerprint: machine, name: owner.machineName(machine) ?? machine },
+    last_heard: { as_of: age === null ? null : new Date(at!).toISOString(), age_seconds: age }, message: 'That computer is offline. Nothing was sent or queued.' }), true);
+}
+
 // ── Controller reads (#4011 MCP-13) ─────────────────────────────────────────
 // A controller's read-only Dispatcher tool, run on the paired computer by its
 // own Dispatcher under that Dispatcher's own grants and Ask queue. A dedicated
@@ -712,6 +722,7 @@ export async function forwardDispatcherRead(callerId: string, targetAddress: str
   const status = federationStatus({ agentId: callerId }, { agentId: targetId, machineId: machine });
   if (status && status.state === 'unavailable') return text(status.reason, true);
   if (!owner.readDispatcher) return text('This connection does not support reads on another computer.', true);
+  if (!owner.connected(machine)) return offlineAnswer(owner, machine);
   const publication = captureControllerPublication(machine), pairing = dispatcherReadPairings.capture(machine);
   const trust = () => { const peer = annexPeers.listPeers().find(p => p.fingerprint.toLowerCase() === machine); return peer && JSON.stringify([annexPeers.trustOf(peer), peer.kind]); };
   const originalTrust = trust(), runOriginal = AsyncLocalStorage.snapshot(), stableArgs = structuredClone(args);
@@ -847,6 +858,7 @@ export async function forwardPreparedAgentCall(callerId: string, targetId: strin
       : queuedResult(body.callId, `${targetName} is on ${machineName}, which is offline. The message waits here until ${machineName} is back.${taskId}`);
   } else if (!transport.connected(machine)) {
     if (READ_TOOLS.has(tool)) return text(JSON.stringify({ status: 'offline', running: false, message: `${targetName} is on ${machineName}, which is offline.` }, null, 2));
+    if (FEDERATION_MANAGEMENT_TOOLS.has(tool)) return offlineAnswer(transport, machine);
     return text(`${targetName} is on ${machineName}, which is offline, so this can't be done now.`, true);
   }
   return send(machine, body, machineName, authorize);
@@ -1676,7 +1688,7 @@ export async function receiveAgentCall(senderMachine: string, raw: unknown, now 
   }
   const dispatcher = remoteDispatcher?.isTarget(to.agentId) ? remoteDispatcher : undefined;
   if (!(dispatcher ? DISPATCHER_CALL_TOOLS : AGENT_CALL_TOOLS).has(body.tool)) return { status: 403, error: 'tool_not_allowed', message: `${body.tool} can't be used from another computer for that target.` };
-  if (dispatcher && !dispatcher.isAvailable(to.agentId)) return { status: 403, error: 'dispatcher_unavailable', message: 'That Dispatcher is not available for federation calls.' };
+  if (dispatcher && !dispatcher.isAvailable(to.agentId)) return { status: 403, error: 'dispatcher_off', message: 'That computer\'s Dispatcher is off. A person turns it on there. Nothing ran.' };
   const from: ConnectionEnd = { agentId: body.from.agentId, machineId: machine };
   const direction = getConnectionDirection(from, { agentId: to.agentId });
   // The same answer whether or not the agent exists, as for local wires.

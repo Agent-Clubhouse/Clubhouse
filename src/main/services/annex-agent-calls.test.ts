@@ -1784,7 +1784,7 @@ describe('durable receipts and crash boundaries (#3334)', () => {
       expect(await receiveAgentCall(OTHER, { ...body, callId: `unsafe-${tool}`, tool }, now)).toMatchObject({ error: 'tool_not_allowed' });
     }
     available = false;
-    expect(await receiveAgentCall(OTHER, body, now)).toMatchObject({ error: 'dispatcher_unavailable' });
+    expect(await receiveAgentCall(OTHER, body, now)).toMatchObject({ error: 'dispatcher_off' });
     expect(receive).toHaveBeenCalledTimes(1);
     expect(await receiveAgentCall(OTHER, { ...body, to: 'receiver' }, now)).toMatchObject({ error: 'tool_not_allowed' });
     expect(await receiveAgentCall(OTHER, { ...body, context: { rootId: 'real', depth: -1 } }, now)).toMatchObject({ error: 'invalid_call' });
@@ -2648,5 +2648,29 @@ describe('read pairing renewal and capability binding (#4129, #4131)', () => {
       expect(status).toBeDefined();
       expect(getDelivery('receiver', status.id)).toMatchObject({ state: 'retry_later', reason: 'connection_changed', attempts: 0 });
     } finally { negotiate.mockRestore(); delete transport.connectionGeneration; }
+  });
+});
+
+describe('offline answers with the last-heard age (#4011)', () => {
+  it('refuses a read and a management call at once, sends and queues nothing, and says how old the last word is', async () => {
+    const clear = setFederationLookup((from, to) => ({ from, to, disabledTools: [], updatedAt: '' }));
+    const read = vi.fn();
+    transport.readDispatcher = read;
+    transport.lastHeardAt = () => Date.now() - 120_000;
+    connected = false;
+    try {
+      for (const result of [
+        await forwardDispatcherRead('here', `dispatcher@${OTHER}`, 'list_agents', {}, () => true),
+        await forwardAgentCall('here', `controller@${OTHER}`, 'Dispatcher', 'update_agent', { color: 'red' }, now),
+      ]) {
+        expect(result.isError).toBe(true);
+        const body = JSON.parse(textOf(result));
+        expect(body).toMatchObject({ status: 'offline', machine: { fingerprint: OTHER } });
+        expect(body.last_heard.age_seconds).toBeGreaterThanOrEqual(119);
+      }
+      transport.lastHeardAt = () => undefined;
+      expect(JSON.parse(textOf(await forwardDispatcherRead('here', `dispatcher@${OTHER}`, 'list_agents', {}, () => true))).last_heard).toEqual({ as_of: null, age_seconds: null });
+      expect(read).not.toHaveBeenCalled(); expect(posts).toEqual([]); expect(waitingFor(OTHER)).toEqual([]);
+    } finally { clear(); delete transport.readDispatcher; delete transport.lastHeardAt; }
   });
 });
