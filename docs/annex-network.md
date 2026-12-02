@@ -77,6 +77,10 @@ Both desktops need delivery protocol version 1 (atomic claim/receipt, boundary `
 
 A `POST /api/v1/network/agent-call` body the receiver cannot classify is treated as guarded (#4131). A body that is not a JSON object, is over the size limit, does not parse as an agent call, or carries any `group` field gets no replayable answer: a retry gets `replay_unavailable`, it is never part of a bulk response, and its reply goes out as a private JSON response. Unclassifiable means guarded, so such a body never becomes a replayable answer. This is by design.
 
+## Group-project write recovery
+
+Legacy group-project write receipts with no provenance become **UNKNOWN**, including `needs_approval` entries that were pending across an upgrade. They are never automatically resent: the host cannot prove the original authority or outcome. Inspect the original host before making a new request.
+
 ## Agent access to Network settings (#3332)
 
 `get_annex_network_settings` requires `settings.app.read` and exposes only switches, effective listener scope, discovery policy and an `expected_state` token. `update_annex_network_settings` changes only `loopback_only`, requires `settings.app.write`, and always asks the person to approve the exact change even when its grant is Allow. Read the current token first; changed settings invalidate pending approval. Expanding exposure is explicitly identified as sensitive. An isolated process profile cannot be broadened by MCP, and application failures are returned explicitly. No device identities, addresses, ports, PINs, fingerprints or peer secrets are returned. The existing settings audit records successful changes.
