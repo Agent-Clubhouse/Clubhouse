@@ -1,3 +1,4 @@
+import { activeHelperAutoRule, type HelperAutoRule } from '../../shared/helper-auto-rules';
 /**
  * How Auto picks a provider for a fresh helper (#2887, epic #2886,
  * docs/helper-auto-routing.md). Pure and deterministic, with the clock and the
@@ -44,6 +45,7 @@ export const AUTO_USE_BURN_FORECASTS = false;
 export type AutoScoreBasis = 'weekly_used' | 'reset_schedule';
 
 export interface AutoPolicyOptions {
+  providerRules?: readonly HelperAutoRule[];
   basis?: AutoScoreBasis;
   tieBandBp?: number;
   useBurnForecasts?: boolean;
@@ -131,7 +133,7 @@ export interface AutoTie {
 }
 
 export type AutoDecision =
-  | { ok: true; key: string; provider: string; reason: HelperRoutingReason; basis: AutoScoreBasis; tier: AutoTier; evaluations: AutoEvaluation[]; tie: AutoTie }
+  | { ok: true; appliedRule?: HelperAutoRule; key: string; provider: string; reason: HelperRoutingReason; basis: AutoScoreBasis; tier: AutoTier; evaluations: AutoEvaluation[]; tie: AutoTie }
   | { ok: false; basis: AutoScoreBasis; evaluations: AutoEvaluation[] };
 
 /** The rotation state's key for a set of tied candidates: the same set always gets the same key. */
@@ -180,7 +182,19 @@ function scoreOf(c: AutoCandidate, now: number, basis: AutoScoreBasis, useForeca
  * same set chose last, in sorted order.
  */
 export function decideAutoProvider(input: AutoPolicyInput): AutoDecision {
-  return input.options?.budget ? decideBudgetAutoProvider(input, input.options.budget) : decideLegacyAutoProvider(input);
+  const decision = input.options?.budget ? decideBudgetAutoProvider(input, input.options.budget) : decideLegacyAutoProvider(input);
+  if (!decision.ok) return decision;
+  const rule = activeHelperAutoRule(input.options?.providerRules ?? [], input.now);
+  if (!rule) return decision;
+  const eligible = decision.evaluations.filter((e) => !e.excluded && e.provider === rule.provider);
+  if (!eligible.length) return decision;
+  // Reuse the ordinary comparison only within admitted candidates of the preferred provider.
+  const keys = new Set(eligible.map((e) => e.key));
+  const preferred = decideLegacyAutoProvider({ ...input, candidates: input.candidates.filter((c) => keys.has(c.key)).map((c) => ({ ...c,
+    quotaState: eligible.find((e) => e.key === c.key)!.tier === 'low' ? 'low' : c.quotaState === 'near_limit' ? 'known' : c.quotaState })),
+    options: { ...input.options, useBurnForecasts: false } });
+  if (!preferred.ok) return decision;
+  return { ...preferred, evaluations: decision.evaluations, reason: 'scheduled_provider', appliedRule: { ...rule } };
 }
 
 function decideLegacyAutoProvider(input: AutoPolicyInput): AutoDecision {

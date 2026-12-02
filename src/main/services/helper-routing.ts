@@ -746,7 +746,7 @@ export function decideAutoPlan(plan: StartPlan, load: Readonly<Record<string, Au
       load: total(o.provider),
     };
   });
-  const decision = decideAutoProvider({ now, candidates, cursors: rotationCursors(), options: { useBurnForecasts: true, budget: orchestrationSettings.getAutoBudgetRules() } });
+  const decision = decideAutoProvider({ now, candidates, cursors: rotationCursors(), options: { useBurnForecasts: true, budget: orchestrationSettings.getAutoBudgetRules(), providerRules: orchestrationSettings.getHelperAutoRules() } });
   if (decision.ok === false) return noCandidate(difficulty, skipped, options, orchestratorCli, { now, load, decision });
   const chosen = options.find((o) => o.key === decision.key)!;
   const allSkipped: Record<string, HelperRoutingSkip> = { ...skipped };
@@ -763,6 +763,7 @@ export function decideAutoPlan(plan: StartPlan, load: Readonly<Record<string, Au
     resolved: { provider: decision.provider, model: cell.cell.model, effort: effort ?? null, difficulty },
     source: { provider: 'auto', model: cell.source, effort: effort ? cell.source : 'cli_default' },
     reason: decision.reason,
+    ...(decision.appliedRule && { appliedRule: decision.appliedRule }),
     ...(decision.evaluations.find((e) => e.key === decision.key)?.budget && {
       autoBudget: decision.evaluations.find((e) => e.key === decision.key)!.budget,
     }),

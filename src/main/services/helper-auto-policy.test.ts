@@ -160,3 +160,42 @@ describe('decideAutoProvider', () => {
     expect(decide([cand(A, 50)])).toMatchObject({ ok: true, key: A, reason: 'only_candidate' });
   });
 });
+
+describe('scheduled provider preferences', () => {
+  const rule = { id: 'r1', provider: 'codex-cli' as const, startMs: NOW, endMs: NOW + 1000, createdAtMs: NOW - 1000, zone: 'America/Los_Angeles' };
+  const candidates = [cand(A, 10), cand(B, 40)];
+  const scheduled = (now: number, rules = [rule], cs = candidates) => decide(cs, { now, options: { providerRules: rules } });
+  it('includes the start, excludes the end, and expires without a cleanup write', () => {
+    expect(scheduled(NOW - 1)).toMatchObject({ key: A });
+    expect(scheduled(NOW)).toMatchObject({ key: B, reason: 'scheduled_provider', appliedRule: rule });
+    expect(scheduled(NOW + 999)).toMatchObject({ key: B });
+    expect(scheduled(NOW + 1000)).toMatchObject({ key: A });
+    expect(scheduled(NOW + 10000)).toMatchObject({ key: A });
+  });
+  it('uses UTC instants regardless of display zone, including DST transitions', () => {
+    for (const zone of ['America/Los_Angeles', 'America/New_York', 'UTC']) {
+      const startMs = Date.parse('2026-11-01T09:00:00Z');
+      const r = { ...rule, zone, startMs, endMs: startMs + 3600000 };
+      expect(scheduled(startMs, [r])).toMatchObject({ key: B });
+      expect(scheduled(r.endMs, [r])).toMatchObject({ key: A });
+    }
+  });
+  it('uses newest creation time then stable ID, independent of array order', () => {
+    const newer = { ...rule, id: 'r2', provider: 'claude-code' as const, createdAtMs: NOW };
+    for (const rs of [[rule, newer], [newer, rule]]) expect(scheduled(NOW, rs)).toMatchObject({ key: A, appliedRule: newer });
+    const tied = { ...newer, createdAtMs: rule.createdAtMs };
+    expect(scheduled(NOW, [rule, tied])).toMatchObject({ key: A, appliedRule: tied });
+  });
+  it('ignores an ineligible winner without falling through to older rules', () => {
+    const old = { ...rule, provider: 'claude-code' as const, createdAtMs: NOW - 2000 };
+    const result = scheduled(NOW, [old, rule], [cand(A, 10), cand(B, 99)]);
+    expect(result).toMatchObject({ key: A });
+    expect(result).not.toHaveProperty('appliedRule');
+  });
+  it('does not admit a provider excluded by forecast pressure', () => {
+    const result = decide([cand(A, 10), cand(B, 40, { remainingPressure: [{ usedBp: 4000, upperBp: 6000 }] })],
+      { options: { providerRules: [rule], useBurnForecasts: true } });
+    expect(result).toMatchObject({ key: A });
+    expect(result).not.toHaveProperty('appliedRule');
+  });
+});

@@ -1,3 +1,4 @@
+import type { HelperAutoRule } from './helper-auto-rules';
 import type { AutoBudgetPolicy, AutoBudgetReceipt } from './helper-auto-budget';
 import type { QuotaCalibrationPlan } from './helper-burn-pressure';
 /**
@@ -155,7 +156,7 @@ export function normalizeSavedPresets(raw: unknown): SavedPresets {
 
 export type HelperRoutingMode = 'explicit' | 'preset' | 'auto';
 /** `sticky` and `default_order` are policy 1's, and `persona_pinned` is from before personas were retired (#2901), kept so an older saved decision still reads. */
-export type HelperRoutingReason = 'explicit_request' | 'persona_pinned' | 'preset_on_cli' | 'only_candidate' | 'lower_pressure' | 'lower_load' | 'fair_rotation' | 'better_quota_tier' | 'unknown_fallback' | 'last_resort_unmeasured' | 'sticky' | 'default_order' | 'reset_urgency';
+export type HelperRoutingReason = 'explicit_request' | 'persona_pinned' | 'preset_on_cli' | 'only_candidate' | 'lower_pressure' | 'lower_load' | 'fair_rotation' | 'better_quota_tier' | 'unknown_fallback' | 'last_resort_unmeasured' | 'sticky' | 'default_order' | 'reset_urgency' | 'scheduled_provider';
 export type HelperRoutingFallback = 'none' | 'builtin_preset' | 'candidate_skipped' | 'model_unverified';
 /** `persona` is from before personas were retired (#2901), kept so an older saved decision still reads. */
 export type HelperRoutingFieldSource = 'request' | 'persona' | 'orchestrator' | 'auto' | 'custom_mapping' | 'builtin_mapping' | 'cli_default';
@@ -167,7 +168,7 @@ export type HelperContextStatus = 'none' | 'applied' | 'reset' | 'not_applied';
 
 /** What the desktop advertises at this stage. A client keys on these, so nothing is listed before it works. */
 export const HELPER_ROUTING_MODES: readonly HelperRoutingMode[] = ['explicit', 'preset', 'auto'];
-export const HELPER_ROUTING_REASONS: readonly HelperRoutingReason[] = ['explicit_request', 'persona_pinned', 'preset_on_cli', 'only_candidate', 'lower_pressure', 'lower_load', 'fair_rotation', 'better_quota_tier', 'unknown_fallback', 'last_resort_unmeasured', 'sticky', 'default_order', 'reset_urgency'];
+export const HELPER_ROUTING_REASONS: readonly HelperRoutingReason[] = ['explicit_request', 'persona_pinned', 'preset_on_cli', 'only_candidate', 'lower_pressure', 'lower_load', 'fair_rotation', 'better_quota_tier', 'unknown_fallback', 'last_resort_unmeasured', 'sticky', 'default_order', 'reset_urgency', 'scheduled_provider'];
 export const HELPER_ROUTING_FALLBACKS: readonly HelperRoutingFallback[] = ['none', 'builtin_preset', 'candidate_skipped', 'model_unverified'];
 export const HELPER_ROUTING_SKIPS: readonly HelperRoutingSkip[] = ['cli_disabled', 'cli_unavailable', 'auto_disabled', 'auto_not_supported', 'no_valid_mapping', 'mapping_changed', 'cooling_down', 'quota_near_limit', 'quota_exhausted', 'auto_reserve', 'quota_incomplete', 'auto_budget_invalid'];
 export const HELPER_AUTO_OFF_REASONS: readonly HelperAutoOffReason[] = ['not_enabled', 'project_off', 'orchestration_off', 'mcp_off', 'dispatcher_locked'];
@@ -182,6 +183,7 @@ export const HELPER_ROUTING_LABELS = {
     explicit_request: 'You or the orchestrator chose this',
     persona_pinned: 'Set by the persona',
     preset_on_cli: 'From the helper settings for this difficulty',
+    scheduled_provider: 'Preferred by an active provider rule',
     reset_urgency: 'Preferred usable weekly budget before its reset',
     only_candidate: 'The only provider available',
     lower_pressure: 'Less of this provider’s weekly limit is used',
@@ -291,6 +293,8 @@ export interface HelperRouting {
   quotaBasis?: 'known' | 'unknown_fallback' | 'unknown_scored_as_healthy';
   /** The decision's id, for an Auto choice. It names the decision and its reservation, never the helper. */
   decisionId?: string;
+  /** Decision-time provider preference, preserved after expiry or deletion. */
+  appliedRule?: HelperAutoRule;
   /** Decision-time reserve/urgency snapshot; running or outside work may still use more. */
   autoBudget?: AutoBudgetReceipt;
   skipped?: Record<string, HelperRoutingSkip>;
@@ -328,7 +332,8 @@ export function describeRouting(routing: HelperRouting): string {
   const what = [resolved.model ?? 'its default model', resolved.effort && `${resolved.effort} effort`].filter(Boolean).join(', ');
   const reserve = routing.autoBudget?.retainedPercent;
   const budget = reserve === undefined ? '' : ` Auto admission reserve: ${reserve}%. Running or outside work may still use more. Burn pace was not measured.`;
-  return `${what}. ${routingLabel('reason', reason)}.${budget}`;
+  const rule = routing.appliedRule ? ` Rule ${routing.appliedRule.id} preferred ${routing.appliedRule.provider} until ${new Date(routing.appliedRule.endMs).toISOString()}.` : '';
+  return `${what}. ${routingLabel('reason', reason)}.${budget}${rule}`;
 }
 
 // ── The settings ─────────────────────────────────────────────────────────

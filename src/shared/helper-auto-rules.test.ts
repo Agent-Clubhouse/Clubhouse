@@ -1,0 +1,18 @@
+import { describe, expect, it } from 'vitest';
+import { activeHelperAutoRule, helperAutoRuleStatus, isHelperAutoRule } from './helper-auto-rules';
+
+const rule = { id: 'r1', provider: 'codex-cli' as const, startMs: 1000, endMs: 2000, createdAtMs: 500, zone: 'UTC' };
+describe('Auto rule contract', () => {
+  it('validates instants, provider, identity and display zone', () => {
+    expect(isHelperAutoRule(rule)).toBe(true);
+    for (const change of [{ startMs: 2000 }, { endMs: Infinity }, { createdAtMs: NaN }, { provider: 'auto' }, { id: '' }, { zone: 'invalid/zone' }]) {
+      expect(isHelperAutoRule({ ...rule, ...change })).toBe(false);
+    }
+  });
+  it('reports status using only UTC bounds', () => {
+    expect(helperAutoRuleStatus(rule, 999)).toBe('Scheduled');
+    expect(helperAutoRuleStatus(rule, 1000)).toBe('Active');
+    expect(helperAutoRuleStatus(rule, 2000)).toBe('Expired');
+    expect(activeHelperAutoRule([rule], 2000)).toBeUndefined();
+  });
+});

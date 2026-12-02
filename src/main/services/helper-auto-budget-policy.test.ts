@@ -137,3 +137,13 @@ describe('opt-in reset-aware Auto admission and selection', () => {
       .toMatchObject({ ok: true, key: B });
   });
 });
+
+it('provider rules cannot bypass observed or predicted reserves', () => {
+  const preference = { id: 'reserve', provider: 'claude-code' as const, startMs: NOW, endMs: NOW + HOUR, createdAtMs: NOW, zone: 'UTC' };
+  for (const a of [candidate(A, 95), forecast(candidate(A, 90), 100, 600)]) {
+    const result = decideAutoProvider({ now: NOW, candidates: [a, candidate(B, 20, 144)], cursors: {},
+      options: { budget: rules(), providerRules: [preference], useBurnForecasts: true } });
+    expect(result).toMatchObject({ ok: true, provider: B });
+    expect(result).not.toHaveProperty('appliedRule');
+  }
+});

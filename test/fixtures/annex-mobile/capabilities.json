@@ -305,7 +305,8 @@
           "last_resort_unmeasured",
           "sticky",
           "default_order",
-          "reset_urgency"
+          "reset_urgency",
+          "scheduled_provider"
         ],
         "resetAwareBudget": 1,
         "scopes": [

@@ -716,6 +716,7 @@ vi.mock('./orchestration-settings', () => ({
   getSettings: () => ({ globalHelperCap: 20 }),
   getGlobalHelperCap: () => 20,
   getAutoBudgetSetting: () => undefined,
+  getHelperAutoRules: () => [],
   getAutoBudgetRules: () => undefined,
   stageAutoBudgetRestriction: () => () => undefined,
   getPresets: () => W.presets,

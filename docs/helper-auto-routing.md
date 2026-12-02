@@ -546,3 +546,20 @@ One PR each.
 3. Built. Quota service: read-only, shown in Settings and on the phone. Routing doesn't use it yet.
 4. Built. `cli: "auto"`: routing, load, sticky, reservations, cooldowns, retry, tool and persona guidance. Sticky and the anchor were replaced by policy 2 (#2887).
 5. Built. Wider audit.
+
+### Scheduled provider preferences (engine, #4090)
+
+Helper Auto accepts persisted provider rules with UTC epoch millisecond bounds
+`[startMs, endMs)`. The saved IANA `zone` is display metadata only. Among active
+rules, greatest `createdAtMs` wins, then lexicographically greatest stable `id`.
+If that rule's provider is not admitted, ordinary Auto selection continues;
+older rules do not become fallbacks. Admission includes quotas, reserves and
+qualified pressure guards. The rule changes only provider preference and leaves
+the difficulty's model mapping intact. Explicit provider and model requests use
+their existing path and never apply these rules.
+
+A routing snapshot includes `appliedRule` and the `scheduled_provider` reason,
+including when Auto would already have selected that provider. Expiry needs no
+cleanup write. This engine slice adds settings persistence but does not expose
+rule editing yet. Helper presets rows and MCP CRUD under the existing Auto
+settings grant are follow-up work.
