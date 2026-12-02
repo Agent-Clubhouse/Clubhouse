@@ -15,7 +15,7 @@ import { nameIssues } from '../asset-catalog/validation';
 import { ACCESS_LEVELS, accessLabel, isAccessLevel, withAccess } from '../../../shared/agent-access';
 import { agentAccess, getDefaultAccess, getPermissionMode } from '../free-agent-settings';
 import { canonicalHash } from '../asset-catalog/planner';
-import { AssetCatalogError, installBuiltinAsset, removeBuiltinAsset, type AssetCatalogStore } from '../asset-catalog/store';
+import { AssetCatalogError, installBuiltinAsset, removeBuiltinAsset, type AssetCatalogStore, type AssetCatalogWritePrecondition } from '../asset-catalog/store';
 import { auditChanged, auditChanges, currentSettingsOrigin, withSettingsSurface } from '../settings-audit';
 import { appLog } from '../log-service';
 import type { AssetPayload, AssetSource, BlockAssetPayload, CatalogEntry, McpAssetPayload, SkillAssetPayload } from '../../../shared/asset-catalog-types';
@@ -57,6 +57,13 @@ export class ManagedError extends Error {
   constructor(readonly code: ManagedErrorCode, message?: string) {
     super(message ?? code);
   }
+}
+
+/** Optional main-owned guards for the catalogue, metadata and a fork's agent selection. */
+export interface ManagedPartWritePrecondition {
+  catalog?: AssetCatalogWritePrecondition;
+  metadata?: SettingsCommitPrecondition;
+  setup?: import('../agent-config').ManagedSetupCommitPrecondition;
 }
 
 export interface ManagedPartCreationReceipt {
@@ -728,7 +735,7 @@ export function createManagedAgentsService(deps: ManagedAgentsDeps) {
       source?: Extract<AssetSource, { kind: 'import' | 'plugin' | 'project' }>;
       /** A project part: the repository copy's hash it was made from. */
       projectHash?: string;
-    }, beforeCommit?: () => Promise<void>): Promise<ManagedPartSummary> {
+    }, beforeCommit?: () => Promise<void>, precondition?: ManagedPartWritePrecondition): Promise<ManagedPartSummary> {
       const kind = input.content.kind;
       const name = input.name.trim();
       if (!name) throw new ManagedError('invalid', 'Give it a name.');
@@ -739,7 +746,7 @@ export function createManagedAgentsService(deps: ManagedAgentsDeps) {
       }
       let entry: CatalogEntry;
       try {
-        entry = await catalog.createAsset({ kind, name, payload: contentToPayload(input.content), ...(input.source && { source: input.source }) }, beforeCommit);
+        entry = await catalog.createAsset({ kind, name, payload: contentToPayload(input.content), ...(input.source && { source: input.source }) }, beforeCommit, precondition?.catalog);
       } catch (err) {
         // telemetry-exempt: rethrown as a ManagedError with a code the caller shows.
         mapCatalogError(err);
@@ -756,7 +763,7 @@ export function createManagedAgentsService(deps: ManagedAgentsDeps) {
             ...(input.description?.trim() && { description: input.description.trim() }), ...(actor && { updatedBy: actor }),
             ...(input.projectHash && { projectHash: input.projectHash }),
           };
-        });
+        }, precondition?.metadata);
       } catch {
         await auditManaged('managed.part.created', entry.id);
         changed();
@@ -781,7 +788,7 @@ export function createManagedAgentsService(deps: ManagedAgentsDeps) {
       name?: string; description?: string; content?: ManagedPartContent; actor?: string;
       /** A project part updated from its repository: the repository copy's hash. */
       projectHash?: string;
-    }): Promise<ManagedPartSummary> {
+    }, precondition?: ManagedPartWritePrecondition): Promise<ManagedPartSummary> {
       let entry = await entryOf(input.id);
       if (entry.source.kind === 'builtin') throw new ManagedError('builtin_read_only', 'Built-in parts can\'t be edited. Make your copy instead.');
       if (entry.headRevision !== input.expectedRevision) throw new ManagedError('stale', 'It changed since you opened it.');
@@ -807,9 +814,9 @@ export function createManagedAgentsService(deps: ManagedAgentsDeps) {
             const current = await catalog.readRevision(entry.id, entry.headRevision) as McpAssetPayload;
             payload = { ...(current.auth && { auth: current.auth }), ...(current.upstream && { upstream: current.upstream }), ...payload } as McpAssetPayload;
           }
-          entry = await catalog.saveRevision({ assetId: entry.id, expectedRevision: input.expectedRevision, payload });
+          entry = await catalog.saveRevision({ assetId: entry.id, expectedRevision: input.expectedRevision, payload }, precondition?.catalog);
         }
-        if (newName) entry = await catalog.renameAsset({ assetId: entry.id, expectedName: entry.name, name: newName });
+        if (newName) entry = await catalog.renameAsset({ assetId: entry.id, expectedName: entry.name, name: newName }, precondition?.catalog);
       } catch (err) {
         // telemetry-exempt: rethrown as a ManagedError with a code the caller shows.
         mapCatalogError(err);
@@ -825,7 +832,7 @@ export function createManagedAgentsService(deps: ManagedAgentsDeps) {
         else delete meta.updatedBy;
         if (input.projectHash) { meta.projectHash = input.projectHash; delete meta.projectKeptHash; }
         s.parts[entry.id] = meta;
-      });
+      }, precondition?.metadata);
       await auditManaged('managed.part.updated', entry.id);
       changed();
       return summarize(entry);
@@ -835,7 +842,7 @@ export function createManagedAgentsService(deps: ManagedAgentsDeps) {
      * A custom copy in the library. With an agent, that agent switches to the
      * copy and the copy is named after it. Forks don't follow their source.
      */
-    async forkPart(input: { id: string; agent?: { projectPath: string; agentId: string }; name?: string; actor?: string }): Promise<ManagedPartSummary> {
+    async forkPart(input: { id: string; agent?: { projectPath: string; agentId: string }; name?: string; actor?: string }, precondition?: ManagedPartWritePrecondition): Promise<ManagedPartSummary> {
       if (input.id === CLUBHOUSE_MCP_PART_ID) throw new ManagedError('invalid', CLUBHOUSE_PART_ALWAYS_ON);
       const entry = await entryOf(input.id);
       const content = await contentOf(entry);
@@ -853,7 +860,7 @@ export function createManagedAgentsService(deps: ManagedAgentsDeps) {
       }
       let copy: CatalogEntry;
       try {
-        copy = await catalog.createAsset({ kind, name, payload: contentToPayload(content) });
+        copy = await catalog.createAsset({ kind, name, payload: contentToPayload(content) }, undefined, precondition?.catalog);
       } catch (err) {
         // telemetry-exempt: rethrown as a ManagedError with a code the caller shows.
         mapCatalogError(err);
@@ -863,24 +870,24 @@ export function createManagedAgentsService(deps: ManagedAgentsDeps) {
       await state.update((s) => {
         const actor = actorOf(input.actor);
         s.parts[copy.id] = { ...(description && { description }), forkedFrom: entry.id, ...(actor && { updatedBy: actor }) };
-      });
+      }, precondition?.metadata);
       await auditManaged('managed.part.created', copy.id);
       if (agent && input.agent) {
-        await writeAgentSetup(input.agent.projectPath, input.agent.agentId, replaceIn(agent.managed!, entry.id, copy.id), { before: agent, actor: input.actor });
+        await writeAgentSetup(input.agent.projectPath, input.agent.agentId, replaceIn(agent.managed!, entry.id, copy.id), { before: agent, actor: input.actor, ...(precondition?.setup && { precondition: precondition.setup }) });
       }
       changed();
       return summarize(copy);
     },
 
     /** Put an agent back on the part a fork came from. The fork stays in the library. */
-    async backToShared(input: { projectPath: string; agentId: string; id: string }): Promise<void> {
+    async backToShared(input: { projectPath: string; agentId: string; id: string }, precondition?: ManagedPartWritePrecondition): Promise<void> {
       const agent = await deps.getAgent(input.projectPath, input.agentId);
       if (!agent?.managed) throw new ManagedError('not_managed');
       const s = await state.read();
       const origin = s.parts[input.id]?.forkedFrom;
       const live = await liveEntries();
       if (!origin || !live[origin]) throw new ManagedError('not_found', 'The part it was copied from is gone.');
-      await writeAgentSetup(input.projectPath, input.agentId, replaceIn(agent.managed, input.id, origin), { before: agent });
+      await writeAgentSetup(input.projectPath, input.agentId, replaceIn(agent.managed, input.id, origin), { before: agent, ...(precondition?.setup && { precondition: precondition.setup }) });
       changed();
     },
 

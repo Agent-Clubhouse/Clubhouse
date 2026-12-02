@@ -1183,3 +1183,49 @@ describe('duplicate persona copies (#3579)', () => {
     await expectCode(user(() => service.removePersonaCopies({ projectPath: '/p', agentId: 'bison', id: 'not-in-setup', expectedRevision: 1, expectedRemoved: 1 })), 'not_found');
   });
 });
+
+describe('main-owned part write preconditions', () => {
+  const metadataRefusal = () => ({ prepare: async () => undefined, check: () => { throw new Error('metadata authority retired'); } });
+  it('keeps a committed new part and reports its existing partial receipt when metadata authority retires', async () => {
+    const committed = vi.fn();
+    const outcome = await user(() => service.createPart({ name: 'Guarded new part', description: 'Not saved', content: { kind: 'block', content: 'Custom body' } }, undefined,
+      { catalog: { check: () => {}, committed }, metadata: metadataRefusal() })).catch(error => error);
+    expect(outcome.receipt).toMatchObject({ metadata: 'not_saved', unfinishedStage: 'metadata', revision: 1 });
+    expect(committed).toHaveBeenCalledTimes(1); expect(committed.mock.calls[0][0].id).toBe(outcome.receipt.partId);
+    expect(await user(() => service.getPart(outcome.receipt.partId))).toMatchObject({ name: 'Guarded new part', description: '', content: { content: 'Custom body' } });
+  });
+  it('refuses metadata-only updates without changing the saved description or catalogue head', async () => {
+    const original = await user(() => service.createPart({ name: 'Metadata guarded', description: 'Original description', content: { kind: 'block', content: 'Body' } }));
+    await expect(user(() => service.updatePart({ id: original.id, expectedRevision: original.revision, description: 'Refused description' }, { metadata: metadataRefusal() }))).rejects.toThrow('metadata authority retired');
+    expect(await user(() => service.getPart(original.id))).toMatchObject({ revision: original.revision, description: 'Original description' });
+  });
+  it('observes accepted content separately when the later metadata stage refuses, without rollback or replay', async () => {
+    const original = await user(() => service.createPart({ name: 'Partial guarded', description: 'Original description', content: { kind: 'block', content: 'Old body' } }));
+    const committed = vi.fn();
+    await expect(user(() => service.updatePart({ id: original.id, expectedRevision: original.revision, description: 'Not saved', content: { kind: 'block', content: 'Accepted body' } },
+      { catalog: { check: () => {}, committed }, metadata: metadataRefusal() }))).rejects.toThrow('metadata authority retired');
+    expect(committed).toHaveBeenCalledTimes(1); expect(committed.mock.calls[0][0]).toMatchObject({ id: original.id, headRevision: original.revision + 1 });
+    expect(await user(() => service.getPart(original.id))).toMatchObject({ revision: original.revision + 1, description: 'Original description', content: { content: 'Accepted body' } });
+  });
+  it('refuses a fork before native catalogue writes when its original authority retires', async () => {
+    const before = await user(() => service.listParts('block'));
+    await expect(user(() => service.forkPart({ id: BUILTIN_BLOCK_IDS.identity }, { catalog: { check: () => { throw new Error('catalog authority retired'); } } }))).rejects.toThrow('catalog authority retired');
+    expect(await user(() => service.listParts('block'))).toEqual(before);
+  });
+  it('passes the native setup precondition through fork and back-to-shared without changing other agent settings', async () => {
+    const selected = agent('guarded-agent', { blocks: [BUILTIN_BLOCK_IDS.identity] });
+    selected.freeAgentMode = false; selected.access = 'ask'; selected.sandbox = 'workspace-write'; selected.approvalPolicy = 'on-request';
+    const setter = vi.fn(async (_p: string, id: string, next: ManagedAgentSetup | null, precondition?: import('../agent-config').ManagedSetupCommitPrecondition) => {
+      await precondition?.prepare(); precondition?.check(agents.get(id)!); agents.get(id)!.managed = next ?? undefined;
+    });
+    const guarded = createManagedAgentsService({ catalog: createAssetCatalogStore({ dir: path.join(root, 'catalog') }), state: createManagedStateStore(path.join(root, 'managed')),
+      listProjects: async () => [{ path: '/p', name: 'Project' }], listAgents: async () => [...agents.values()], getAgent: async (_p, id) => agents.get(id) ?? null, setManagedSetup: setter, isRunning: () => false });
+    const setupGuard = { prepare: vi.fn(async () => {}), check: vi.fn() };
+    const copy = await user(() => guarded.forkPart({ id: BUILTIN_BLOCK_IDS.identity, agent: { projectPath: '/p', agentId: selected.id } }, { setup: setupGuard }));
+    expect(setter.mock.calls[0][3]).toBe(setupGuard); expect(setupGuard.check).toHaveBeenCalledTimes(1);
+    expect(selected.managed?.blocks).toEqual([copy.id]);
+    await user(() => guarded.backToShared({ projectPath: '/p', agentId: selected.id, id: copy.id }, { setup: setupGuard }));
+    expect(setter.mock.calls[1][3]).toBe(setupGuard); expect(setupGuard.check).toHaveBeenCalledTimes(2);
+    expect(selected.managed?.blocks).toEqual([BUILTIN_BLOCK_IDS.identity]); expect(selected).toMatchObject({ freeAgentMode: false, access: 'ask', sandbox: 'workspace-write', approvalPolicy: 'on-request' });
+  });
+});
