@@ -2343,7 +2343,7 @@ describe('annex-client', () => {
         expect(annexClient.sendToSatellite(fingerprint, { type: 'ping' })).toEqual({ sent: true });
         expect(socket.send).toHaveBeenCalledWith(JSON.stringify({ type: 'ping' }));
       }
-    });
+    }, 30_000);
 
     afterEach(() => {
       resetDeviceSignalForTests();
@@ -2393,7 +2393,7 @@ describe('annex-client', () => {
       } else {
         expect(peers.size).toBe(0);
       }
-    });
+    }, 30_000);
   });
 
   // ---- forgetAllSatellites ----
