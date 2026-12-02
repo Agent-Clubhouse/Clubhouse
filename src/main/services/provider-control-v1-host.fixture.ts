@@ -1,7 +1,7 @@
 /** Test-only frozen validator/service from supplied base cab7f509564c395df1c0fd7869bd04812c91cb97.
  * Body from MobileControlError through MobileCommandService is unchanged; unused imports removed.
  * Body SHA256: 5fc7b4a7394ec0ef9c559970c98065c44ecba2625d97158020456b9a52743bfa
- * Later restart/deleteWithPatch commands are excluded at the import boundary; the frozen body below is unchanged. No legacy host binary is run. */
+ * Later restart/deleteWithPatch/handoff commands are excluded at the import boundary; the frozen body below is unchanged. No legacy host binary is run. */
 import { AgentResumeError, AgentTransitionError } from './agent-transition';
 import { withSettingsSurface, type SettingsAuditSurface } from './settings-audit';
 import { createHash, randomUUID } from 'crypto';
@@ -9,8 +9,8 @@ import { CHAT_ATTACHMENTS_MAX, PERMISSION_LEVELS } from '../../shared/chat';
 import { MOBILE_COMMAND_TYPES as CURRENT_COMMAND_TYPES, MOBILE_GRANT_ANSWERS, type MobileCommand as CurrentMobileCommand, type MobileResponse } from '../../shared/mobile-control';
 import { AGENT_IDLE_SLEEP_MINUTES } from '../../shared/idle-sleep';
 
-type MobileCommand = Exclude<CurrentMobileCommand, { type: 'agent.restart' | 'dispatcher.restart' | 'agent.deleteWithPatch' }>;
-const MOBILE_COMMAND_TYPES = CURRENT_COMMAND_TYPES.filter((type): type is MobileCommand['type'] => type !== 'agent.restart' && type !== 'dispatcher.restart' && type !== 'agent.deleteWithPatch');
+type MobileCommand = Exclude<CurrentMobileCommand, { type: 'agent.restart' | 'dispatcher.restart' | 'agent.deleteWithPatch' | 'handoff.offer' | 'handoff.respond' | 'handoff.cancel' }>;
+const MOBILE_COMMAND_TYPES = CURRENT_COMMAND_TYPES.filter((type): type is MobileCommand['type'] => type !== 'agent.restart' && type !== 'dispatcher.restart' && type !== 'agent.deleteWithPatch' && type !== 'handoff.offer' && type !== 'handoff.respond' && type !== 'handoff.cancel');
 
 export class MobileControlError extends Error {
   /** `detail` is a sentence for the user (e.g. why a name was refused); the receipt's message falls back to the code. */
