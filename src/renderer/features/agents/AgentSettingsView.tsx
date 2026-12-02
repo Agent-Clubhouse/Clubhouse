@@ -1,4 +1,5 @@
 import { permissionRulesFromLines } from '../../../shared/permission-rules';
+import { CodexMcpSection } from './CodexMcpSection';
 import { isLocalInstructionsView } from '../../../shared/local-agent-instructions';
 import { RemoteAgentSettingsView } from './RemoteAgentSettingsView';
 import { AgentConfigRecoveryNotice } from './AgentConfigRecoveryNotice';
@@ -1275,7 +1276,11 @@ function LocalAgentSettingsView({ agent }: Props) {
 
   const mcpSections = (
     <>
-      <McpJsonSection
+      {agentOrchestrator === 'codex-cli' ? <CodexMcpSection
+        worktreePath={worktreePath} projectPath={projectPath} agentId={agent.id} disabled={isRunning}
+        refreshKey={refreshKey} pathLabel={mcpPathLabel} hideTitle={pageMode}
+        onDirtyChange={sectionCallbacks.mcpDirty} onRegisterSave={sectionCallbacks.mcpRegister} onCountChange={sectionCallbacks.mcpCount}
+      /> : <McpJsonSection
         worktreePath={worktreePath}
         projectPath={projectPath}
         agentId={agent.id}
@@ -1286,7 +1291,7 @@ function LocalAgentSettingsView({ agent }: Props) {
         onDirtyChange={sectionCallbacks.mcpDirty}
         onRegisterSave={sectionCallbacks.mcpRegister}
         onCountChange={sectionCallbacks.mcpCount}
-      />
+      />}
       {mcpLoaded && mcpCatalog.length > 0 && (
         <div data-testid="agent-settings-launch-wrapper">
           <SectionHeading title="Launch wrapper" />

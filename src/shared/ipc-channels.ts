@@ -224,6 +224,8 @@ export const IPC = {
     READ_SKILL_CONTENT: 'agent:read-skill-content',
     WRITE_SKILL_CONTENT: 'agent:write-skill-content',
     DELETE_SKILL: 'agent:delete-skill',
+    READ_CODEX_MCP_VALUES: 'agent:read-codex-mcp-values',
+    SAVE_CODEX_MCP_VALUES: 'agent:save-codex-mcp-values',
     READ_MCP_RAW_JSON: 'agent:read-mcp-raw-json',
     GET_MCP_SHADOW_WARNING: 'agent:get-mcp-shadow-warning',
     WRITE_MCP_RAW_JSON: 'agent:write-mcp-raw-json',

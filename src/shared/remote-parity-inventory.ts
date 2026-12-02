@@ -203,6 +203,8 @@ export const REMOTE_PARITY_INVENTORY: Readonly<Record<string, ParityEntry>> = {
   "agent:read-skill-content": { kind: 'remote', equivalent: { route: { method: 'GET', path: '/api/v1/projects/project/agents/agent/skills/skill' } }, reason: 'Full bounded existing ordinary SKILL.md only; no managed tool content.' },
   "agent:write-skill-content": { kind: 'remote', equivalent: { route: { method: 'POST', path: '/api/v1/agent-provider-skills/operations' } }, reason: 'Reviewed replacement of existing ordinary SKILL.md only; local creation remains outside this partial equivalent.' },
   "agent:delete-skill": legacy,
+  "agent:read-codex-mcp-values": { kind: 'legacy-unclassified', reason: 'Native Codex MCP values; remote read parity remains pending in #3993.' },
+  "agent:save-codex-mcp-values": { kind: 'legacy-unclassified', reason: 'Owner-bound native value splices; remote reviewed-write parity remains pending in #3993.' },
   "agent:read-mcp-raw-json": { kind: 'remote', equivalent: { route: { method: 'GET', path: '/api/v1/projects/:id/agents/:id/mcp-config' } }, reason: 'Provider-local ordinary JSON only, including invalid text for repair; global/managed/TOML and linked files remain outside this partial.' },
   "agent:get-mcp-shadow-warning": { kind: 'remote', equivalent: { route: { method: 'GET', path: '/api/v1/projects/:id/agents/:id/mcp-config' } }, reason: 'Carries the existing Copilot shadow warning for the selected provider file.' },
   "agent:write-mcp-raw-json": { kind: 'remote', equivalent: { route: { method: 'POST', path: '/api/v1/agent-provider-mcp/operations' } }, reason: 'Reviewed ordinary provider-local JSON replacement or guarded creation; no links, global/managed/TOML or activation.' },
