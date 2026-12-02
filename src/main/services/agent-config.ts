@@ -1665,7 +1665,7 @@ export const CACHED_DURABLE_CONFIGS_MAX_AGENTS = 5_000;
 export const CACHED_DURABLE_CONFIGS_MAX_BYTES = 4 * 1024 * 1024;
 export type CachedDurableConfigsSnapshot = { state: 'unloaded'; current(): boolean }
   | { state: 'too_large' }
-  | { state: 'loaded'; agents: readonly DurableAgentConfig[]; current(): boolean };
+  | { state: 'loaded'; agents: readonly DurableAgentConfig[]; current(): boolean; sameEntry(): boolean };
 function cachedInventoryFingerprint(entry: CacheEntry): string | null {
   if (entry.agents.length > CACHED_DURABLE_CONFIGS_MAX_AGENTS) return null;
   const bytes = JSON.stringify(entry.agents);
@@ -1689,7 +1689,15 @@ export function peekCachedDurableConfigs(projectPath: string): CachedDurableConf
   // Count and byte admission precede the detached deep copy. Refusal never returns partial rows.
   const fingerprint = cachedInventoryFingerprint(entry);
   if (fingerprint === null) return { state: 'too_large' };
-  return { state: 'loaded', agents: structuredClone(entry.agents), current: cachedInventoryCurrent(projectPath, entry, entry.revision, generation, fingerprint) };
+  const identity = entry.identity;
+  let entryRetired = false;
+  const sameEntry = () => {
+    if (entryRetired) return false;
+    const actual = configCache.get(projectPath);
+    if (!identity || actual !== entry || actual.identity !== identity) entryRetired = true;
+    return !entryRetired;
+  };
+  return { state: 'loaded', agents: structuredClone(entry.agents), current: cachedInventoryCurrent(projectPath, entry, entry.revision, generation, fingerprint), sameEntry };
 }
 
 /**

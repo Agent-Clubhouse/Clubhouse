@@ -3,13 +3,16 @@ import { FederationRefusal } from '../../shared/dispatcher-federation-requests';
 import { getAgentRuntime } from './agent-runtime';
 import { federationTurnOpen, withFederationInput } from './dispatcher-federation-context';
 import { countFederatedDuplicate, federatedRequests, receiveFederatedNewsCause, receiveFederatedRequest } from './dispatcher-federation-runtime';
-import { isNetworkComputer, validDispatcherReadArgs, type AgentCallRefusal, type AgentToolRunResult, type AuthorizedProjectCatalog, type DispatcherAgentCallReceiver, type DispatcherReadRequest } from './annex-agent-calls';
+import { captureControllerPublication, isNetworkComputer, remoteMachineOf, validDispatcherReadArgs, type AgentCallRefusal, type AgentToolRunResult, type AuthorizedProjectCatalog, type DispatcherAgentCallReceiver, type DispatcherReadRequest } from './annex-agent-calls';
 import { remoteFederationController } from './dispatcher-federation';
-import { FEDERATION_READ_TOOLS, federationDirection, federationMessageDirection } from './dispatcher-federation-policy';
+import { FEDERATION_DISPATCHER_RUN_TOOLS, FEDERATION_MANAGEMENT_TOOLS, FEDERATION_READ_TOOLS, federationDirection, federationMessageDirection } from './dispatcher-federation-policy';
 import { callerGrants } from './clubhouse-mcp/grant-check';
 import { getAgentGrantRevision } from './agent-grants-store';
 import { getDispatcherAgentId, isDispatcherEnabled } from './dispatcher/dispatcher-service';
-import { callTool, runAgentToolForRemoteCaller } from './clubhouse-mcp/tool-registry';
+import { buildToolName, callTool, refusalReasonOf, runAgentToolForRemoteCaller } from './clubhouse-mcp/tool-registry';
+import { bindingManager } from './clubhouse-mcp/binding-manager';
+import { observeAskOutcomes } from './clubhouse-mcp/ask-outcome-observer';
+import { runOwnDispatcherSleep } from './federation-own-sleep';
 import { isForwardedNewsCall, receiveFollowerNews } from './dispatcher-follower-news';
 
 export const federationReceiver: DispatcherAgentCallReceiver = {
@@ -45,8 +48,9 @@ export const federationReceiver: DispatcherAgentCallReceiver = {
       try { input = await receiveFederatedNewsCause(request); }
       catch (err) { return { content: [{ type: 'text', text: err instanceof FederationRefusal ? JSON.stringify({ error: err.details() }) : err instanceof Error ? err.message : String(err) }], isError: true, annexDelivery: { state: 'refused', reason: err instanceof FederationRefusal ? err.code : 'controller_limit' } }; }
     }
+    if (FEDERATION_MANAGEMENT_TOOLS.has(request.tool)) return runManagement(request.targetId, request.tool, request.args, caller as { agentId: string; machineId: string });
     const run = (args: Record<string, unknown>) => {
-      const deliver = () => ['add_project', 'preview_close_project', 'close_project'].includes(request.tool)
+      const deliver = () => FEDERATION_DISPATCHER_RUN_TOOLS.has(request.tool)
         ? callTool(request.targetId, request.tool, Object.fromEntries(Object.entries(args).filter(([key]) => key !== 'machine')))
         : runAgentToolForRemoteCaller(request.tool, request.targetId, `${caller.agentId}@${caller.machineId}`, args);
       return input ? withFederationInput(input, deliver) : deliver();
@@ -87,4 +91,65 @@ export async function readForController(request: DispatcherReadRequest, assertAu
   const result = await callTool(dispatcherId, request.tool, structuredClone(request.args));
   current();
   return { result, assertCurrent: current };
+}
+
+/**
+ * A controller's management call on this computer (#4011): this computer's current Dispatcher runs the same
+ * tool itself, through its ordinary registry, under its own grants, Ask first and human review. Only the
+ * named tool runs, with the sender's arguments as given: machine and idempotency_key are removed before
+ * the registry, so an approval here covers exactly what the same local call would ask.
+ */
+async function runManagement(targetId: string, tool: string, args: Record<string, unknown>, caller: { agentId: string; machineId: string }): Promise<AgentToolRunResult> {
+  if (!FEDERATION_MANAGEMENT_TOOLS.has(tool) || targetId !== getDispatcherAgentId() || !isDispatcherEnabled()) return {
+    content: [{ type: 'text', text: 'That is not available on this computer\'s Dispatcher.' }], isError: true, annexDelivery: { state: 'refused', reason: 'not_dispatcher' },
+  };
+  const { machine: _machine, idempotency_key: _key, ...local } = args;
+  if (tool === 'sleep_remote_agent') return runOwnSleep(targetId, local, caller);
+  const { value: result, outcomes } = await observeAskOutcomes(() => callTool(targetId, tool, local));
+  // Refused by the registry before any handler ran: nothing changed, so say refused, not unknown.
+  const refused = refusalReasonOf(result);
+  if (refused) return { ...result, annexDelivery: { state: 'refused', reason: refused } };
+  return stoppedAtAsk(tool, result, outcomes) ? { ...result, annexDelivery: { state: 'refused', reason: 'ask_first' } } : result;
+}
+
+/**
+ * Tools that ask inside their handler, before any effect. Only a call that asked, was never approved,
+ * and reports no created agent stopped at Ask first; anything else stays unknown.
+ */
+function stoppedAtAsk(tool: string, result: AgentToolRunResult, outcomes: ReadonlyArray<string>): boolean {
+  if (!['set_agent_setup', 'create_managed_agent'].includes(tool) || !outcomes.includes('asked') || outcomes.includes('approved')) return false;
+  if (tool === 'set_agent_setup') return result.isError === true;
+  const first = result.content[0];
+  try {
+    const parsed = first?.type === 'text' ? JSON.parse(first.text) as { agentCreated?: unknown; status?: unknown } : undefined;
+    return !!parsed && parsed.agentCreated !== true && (result.isError === true || parsed.status === 'needs_approval');
+  } catch { /* telemetry-exempt: an unreadable result stays unknown. */ return false; }
+}
+
+/**
+ * Sleep across computers (#4011): this Dispatcher runs its OWN bound sleep_agent wire tool for one of its
+ * local agents, under its own grant, Ask and disabled-tool switch, inside a one-use token. No other wire
+ * tool, no binding to an agent on a third computer, no argument beyond the agent and force.
+ */
+async function runOwnSleep(dispatcherId: string, args: Record<string, unknown>, caller: { agentId: string; machineId: string }): Promise<AgentToolRunResult> {
+  const refused = (reason: string, text: string): AgentToolRunResult => ({ content: [{ type: 'text', text }], isError: true, annexDelivery: { state: 'refused', reason } });
+  if (Object.keys(args).some((key) => key !== 'agent' && key !== 'force') || typeof args.agent !== 'string' || !args.agent.trim()
+    || (args.force !== undefined && typeof args.force !== 'boolean')) return refused('invalid_args', 'Give agent, and optionally force, only.');
+  const ref = args.agent.trim();
+  const wires = bindingManager.getBindingsForAgent(dispatcherId).filter((b) => b.targetKind === 'agent' && !remoteMachineOf(b.targetId));
+  const exact = wires.filter((b) => b.targetId === ref);
+  const named = exact.length ? exact : wires.filter((b) => b.label === ref || b.targetName === ref);
+  if (named.length > 1) return refused('ambiguous_agent', 'More than one agent connected to this computer\'s Dispatcher has that name. Use its id.');
+  const binding = named[0];
+  if (!binding) return refused('not_connected', 'That agent is not connected to this computer\'s Dispatcher.');
+  const publication = captureControllerPublication(caller.machineId);
+  const current = () => getDispatcherAgentId() === dispatcherId && isDispatcherEnabled()
+    && bindingManager.getBindingsForAgent(dispatcherId).includes(binding) && !binding.disabledTools?.includes('sleep_agent')
+    && remoteFederationController(caller.machineId)?.agentId === caller.agentId
+    && !!federationDirection({ agentId: caller.agentId, machineId: caller.machineId }, { agentId: dispatcherId }) && publication.current();
+  if (!current()) return refused('authorization_revoked', 'The connection changed before this sleep ran.');
+  const result = await runOwnDispatcherSleep({ dispatcherId, targetId: binding.targetId, machine: caller.machineId, callerAgentId: caller.agentId, current },
+    () => callTool(dispatcherId, buildToolName(binding, 'sleep_agent'), args.force === undefined ? {} : { force: args.force }));
+  const registryRefusal = refusalReasonOf(result);
+  return registryRefusal ? { ...result, annexDelivery: { state: 'refused', reason: registryRefusal } } : result;
 }

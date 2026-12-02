@@ -411,6 +411,15 @@ function getTerminalDropHost() {
   return terminalDropHost ??= createTerminalDropHost(path.join(app.getPath('userData'), 'terminal-file-drops'), process.platform === 'win32' ? 'cmd' : 'posix', annexControl.SEEN_TTL_MS);
 }
 
+/**
+ * Reclaims what a crash left in the terminal file-drop storage: staging and retained files past their bounded
+ * expiry. Called at app ready (#4107), so it runs even if Annex is never opened, and again on every Annex start.
+ * A missing storage directory is a no-op; it never creates one. A failure is logged and never thrown.
+ */
+export function reclaimTerminalDropStorage(): void {
+  void Promise.resolve().then(() => getTerminalDropHost().startExisting()).catch(() => { appLog('core:annex', 'warn', 'Terminal drop storage cleanup unavailable', { meta: { code: 'terminal_drop_cleanup_unavailable' } }); });
+}
+
 function issuePrivateStreamScope(ws: WebSocket): void {
   if (wsAuthTypes.get(ws) !== 'mtls' || !streamScopeRequested.has(ws) || privateStreamScopes.tokenFor(ws)) return;
   const fingerprint = wsPeerFingerprints.get(ws); if (!fingerprint) return;
@@ -6949,10 +6958,13 @@ async function handleFileWatchRoute(ctx: AnnexRouteContext, match: RegExpMatchAr
       const check = () => { paired(); scope.current(); if (!projectWitness.current() || !selectedCurrent()) throw new RemoteFileWatchError('watch_target_retired'); };
       const current = Object.assign(async () => { check(); }, { check });
       const host = getFileWatchHost(), answer = await host.start(owner, raw.window, intent, fileWatchTarget(root, intent.glob, current, listener => scope.onRetired(listener)), JSON.stringify([principal.fingerprint, principal.pin, pairing.key]));
-      const abandon = () => { if (!ctx.res.writableFinished) { try { host.stop(owner, raw.window, answer); } catch { /* The original lease is already closed. */ } } };
-      ctx.res.once('close', abandon); ctx.res.once('finish', () => ctx.res.off('close', abandon));
+      const abandon = () => { try { host.stop(owner, raw.window, answer); } catch { /* telemetry-exempt: already retired original lease, never log a private credential. */ } };
+      const onClose = () => { if (!ctx.res.writableFinished) abandon(); };
+      // Reverse cancellation may arrive after the synthetic response finished but before its wire reply.
+      ctx.req.once('aborted', abandon);
+      ctx.res.once('close', onClose); ctx.res.once('finish', () => ctx.res.off('close', onClose));
       try { requestCurrent(); check(); sendJson(ctx.res, 200, answer); }
-      catch (error) { ctx.res.off('close', abandon); host.stop(owner, raw.window, answer); throw error; }
+      catch (error) { ctx.res.off('close', onClose); ctx.req.off('aborted', abandon); abandon(); throw error; }
       return;
     }
     let credential;
@@ -6970,8 +6982,9 @@ async function handleFileWatchRoute(ctx: AnnexRouteContext, match: RegExpMatchAr
     finally { ctx.req.off('aborted', abort); ctx.res.off('close', abort); }
   } catch (error) {
     if (isBodyTooLarge(error)) { refuseOversizedBody(ctx.req, ctx.res); return; }
-    const code = error instanceof AnnexStreamScopeError ? 'watch_transport_retired' : error instanceof RemoteFileWatchError ? error.code : error instanceof SyntaxError ? 'watch_invalid' : 'watch_unavailable';
-    sendJson(ctx.res, code.includes('revoked') || code.includes('retired') ? 403 : code === 'watch_busy' ? 429 : code === 'watch_unavailable' ? 404 : 400, { error: code });
+    const code = error instanceof AnnexStreamScopeError ? 'watch_transport_retired' : error instanceof RemoteFileWatchError
+      ? error.code === 'watch_unavailable' && ctx.method !== 'POST' ? 'watch_gone' : error.code : error instanceof SyntaxError ? 'watch_invalid' : 'watch_unavailable';
+    sendJson(ctx.res, code.includes('revoked') || code.includes('retired') ? 403 : code === 'watch_busy' ? 429 : code === 'watch_gone' ? 404 : code === 'watch_unavailable' ? 503 : 400, { error: code });
   }
 }
 
@@ -8216,7 +8229,7 @@ export async function startVerifiedWithReceipt(expectedHost: string): Promise<()
 }
 
 function startServer(strict = false): Promise<void> {
-  void Promise.resolve().then(() => getTerminalDropHost().startExisting()).catch(() => { appLog('core:annex', 'warn', 'Terminal drop storage cleanup unavailable', { meta: { code: 'terminal_drop_cleanup_unavailable' } }); });
+  reclaimTerminalDropStorage();
   if (tlsServer || httpServer) {
     appLog('core:annex', 'debug', 'Annex server start() called but already running');
     if (strict) throw new Error('Annex is already starting or running; secure readiness for this change cannot be confirmed.');

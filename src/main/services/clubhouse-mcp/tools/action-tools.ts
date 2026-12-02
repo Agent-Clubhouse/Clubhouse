@@ -624,7 +624,9 @@ export function registerActionTools(): void {
     {
       description:
         'List the actions you can manage, each with its trigger, steps, on or off state (with the reason when Clubhouse turned it off), ' +
-        'any problem from its last run, next run time and last run, and optional endsAt, maxRuns and lifetime runsUsed. You see every action; you can change and run only those you made. ' + RESULT_NOTE,
+        'any problem from its last run, next run time and last run, and optional endsAt, maxRuns and lifetime runsUsed. You see every action; you can change and run only those you made. ' +
+        'With machine set, it reads that paired computer\'s actions instead. That read is read-only, and the other computer may ask its owner to approve it; ' +
+        'if it does, the result carries an operationId and requestId, and you call list_actions again with both and the same machine once the owner has answered. ' + RESULT_NOTE,
       inputSchema: schema({ machine: { type: 'string', description: 'Optional paired computer alias or full fingerprint. Follow-ups require the original returned fingerprint.' },
         operationId: { type: 'string', description: 'Opaque original Actions read operation; requires requestId and machine.' },
         requestId: { type: 'string', description: 'Opaque original host approval; requires operationId and machine.' } }),

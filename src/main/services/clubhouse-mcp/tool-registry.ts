@@ -31,7 +31,7 @@ import { CONNECTION_TOOLS, WAKE_TOOL } from '../../../shared/connection-grants';
 import { getConnectionDirection, localConnectionWakeOn } from '../connection-grants-store';
 import { localizeAgentArgs } from './agent-addresses';
 import { forwardAgentCall, forwardDispatcherRead, forwardGroupAgentCall, groupCallFollowUpRefusal, remoteMachineOf } from '../annex-agent-calls';
-import { FEDERATION_READ_TOOLS, federationDirection } from '../dispatcher-federation-policy';
+import { FEDERATION_MANAGEMENT_TOOLS, FEDERATION_READ_TOOLS, federationDirection } from '../dispatcher-federation-policy';
 import { getProvider } from '../../orchestrators';
 import { formatAgentAddress, parseAgentAddress } from '../../../shared/agent-address';
 import { remoteFederationController } from '../dispatcher-federation';
@@ -377,6 +377,7 @@ const TOOL_ANNOTATIONS: Partial<Record<'global' | BindingTargetKind, Readonly<Re
     read_helper_presets: OPEN_READ,
     set_helper_presets: OPEN_WRITE,
     list_pending_approvals: INTERNAL_READ,
+    sleep_remote_agent: INTERNAL_WRITE,
     request_grant: INTERNAL_WRITE,
     update_my_card: INTERNAL_WRITE,
     check_handoff: INTERNAL_READ,
@@ -914,13 +915,20 @@ export function getScopedToolList(agentId: string): McpToolDefinition[] {
       if (groupActions.some((action) => !grants.some((g) => g.action === action && (g.target.kind === 'any' || g.target.kind === 'group_project')))) continue;
     }
     if (!isListable(checkToolGrant(agentId, tool.grant, {}, undefined, undefined, true))) continue;
-    tools.push(tool.definition);
+    tools.push(FEDERATION_MANAGEMENT_TOOLS.has(tool.definition.name) && !isDispatcherAgent(agentId) ? withoutRemoteArguments(tool.definition) : tool.definition);
   }
 
   // Cache the result
   toolListCache.set(agentId, { tools, bindingVersion: currentVersion, wakeKey: currentWakeKey, conditionsKey: currentConditions });
 
   return tools;
+}
+
+/** Only a Dispatcher reaches another computer (#4011): others are not offered machine or its key. */
+function withoutRemoteArguments(definition: McpToolDefinition): McpToolDefinition {
+  const properties = { ...(definition.inputSchema.properties as Record<string, unknown> | undefined) };
+  delete properties.machine; delete properties.idempotency_key;
+  return { ...definition, inputSchema: { ...definition.inputSchema, properties } };
 }
 
 /**
@@ -982,6 +990,20 @@ export async function callTool(
         && (!tool.group || groupAllows(tool.group, agentId)) && getScopedToolList(agentId).some((t) => t.name === toolName);
       return forwardDispatcherRead(agentId, peer.address!, toolName, args, authorize);
     }
+    // Before any local resolution: another computer's Dispatcher runs the same tool itself (#4011).
+    if (FEDERATION_MANAGEMENT_TOOLS.has(toolName) && args.machine !== undefined) {
+      const { resolveRemoteDispatcher } = await import('./tools/remote-dispatcher-tools');
+      let peer: ReturnType<typeof resolveRemoteDispatcher>;
+      try { peer = resolveRemoteDispatcher(args.machine); }
+      catch (err) { /* telemetry-exempt: the refusal is returned to the caller. */ return refuse('other_machine', err instanceof Error ? err.message : String(err)); }
+      const { machine: _machine, ...remoteArgs } = args;
+      const tool = globalTool;
+      const authorize = () => agentRegistry.get(agentId) === originalCaller && originalCaller?.nonce === originalNonce
+        && mcpCallAccess(agentId, originalCaller?.projectPath) === 'open' && globalTools.get(toolName) === tool
+        && (!tool.group || groupAllows(tool.group, agentId)) && getScopedToolList(agentId).some((t) => t.name === toolName);
+      return forwardAgentCall(agentId, peer.address!, peer.label, toolName, remoteArgs, Date.now(), undefined, authorize);
+    }
+    if (FEDERATION_MANAGEMENT_TOOLS.has(toolName) && args.idempotency_key !== undefined) return refuse('invalid_args', 'idempotency_key applies only with machine.');
     const localized = localizeAgentArgs(globalTool.grant, args);
     if ('message' in localized) return refuse('other_machine', localized.message);
     args = localized.args;

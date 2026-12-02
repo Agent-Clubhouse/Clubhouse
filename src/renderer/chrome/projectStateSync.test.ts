@@ -92,6 +92,8 @@ describe('chromeStore with the main-process sync (#2458)', () => {
 
   it('hands main the localStorage copy, then shows main\'s state and keeps the cache current', async () => {
     localStorage.setItem(CHROME_STORAGE_KEY, JSON.stringify({ version: 2, sidebarWidth: 300, pinnedProjectIds: ['saved'], inactiveProjectIds: ['gone'], projectActivity: { saved: 5 }, idleDays: 14 }));
+    // The new layout reads its saved width when the store loads, before this test wrote it.
+    useChromeStore.setState({ sidebarWidth: 300 });
     const main = fakeMain();
     connectProjectStateSync(main.api);
     expect(main.hydrates[0].legacy).toEqual({ pinnedProjectIds: ['saved'], inactiveProjectIds: ['gone'], projectActivity: { saved: 5 }, idleDays: 14 });

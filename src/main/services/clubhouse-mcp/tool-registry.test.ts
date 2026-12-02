@@ -1472,6 +1472,41 @@ describe('ToolRegistry', () => {
     });
   });
 
+  describe('controller management on another computer (#4011)', () => {
+    const machine = Array(16).fill('cd').join(':');
+    afterEach(() => { agentRegistry.untrack('agent-1'); });
+    it.each(['create_managed_agent', 'set_agent_setup', 'restart_agent', 'delete_agent', 'update_agent', 'update_project'])('forwards %s with machine before any local handler, localization or grant check', async (tool) => {
+      const local = vi.fn().mockResolvedValue({ content: [{ type: 'text', text: 'LOCAL' }] });
+      registerGlobalTool(tool, { description: tool, inputSchema: { type: 'object', properties: { machine: { type: 'string' }, idempotency_key: { type: 'string' } } } }, local,
+        { grant: { actions: ['agent.dispose'], target: 'agent_arg' } });
+      agentRegistry.register('agent-1', { runtime: 'pty', projectPath: '/test', orchestrator: 'claude-code' });
+      presence.remotes = [{ machineId: machine, machineName: 'Studio', address: `their-dispatcher@${machine}`, label: 'Dispatcher on Studio', state: 'on' }];
+      const result = await callTool('agent-1', tool, { machine: 'Studio', agent: 'name-with-a-local-twin', idempotency_key: 'k' });
+      expect((result.content[0] as { text: string }).text).toBe('sent there');
+      expect(local).not.toHaveBeenCalled();
+      expect(forwarded.calls[0].slice(0, 5)).toEqual(['agent-1', `their-dispatcher@${machine}`, 'Dispatcher on Studio', tool, { agent: 'name-with-a-local-twin', idempotency_key: 'k' }]);
+      const authorize = forwarded.calls[0][7] as () => boolean;
+      expect(authorize()).toBe(true);
+      agentRegistry.untrack('agent-1');
+      expect(authorize()).toBe(false);
+    });
+    it('offers machine and its key only to the Dispatcher', () => {
+      registerGlobalTool('update_agent', { description: 'u', inputSchema: { type: 'object', properties: { color: { type: 'string' }, machine: { type: 'string' }, idempotency_key: { type: 'string' } } } }, vi.fn());
+      const props = (id: string) => Object.keys(getScopedToolList(id).find((t) => t.name === 'update_agent')!.inputSchema.properties as object);
+      expect(props('agent-2')).toEqual(['color']);
+      setDispatcherAgent('agent-3', true);
+      expect(props('agent-3')).toEqual(['color', 'machine', 'idempotency_key']);
+    });
+    it('refuses an unknown computer, and a key without machine, with no local fallback', async () => {
+      const local = vi.fn();
+      registerGlobalTool('update_agent', { description: 'u', inputSchema: { type: 'object', properties: { machine: { type: 'string' }, idempotency_key: { type: 'string' } } } }, local);
+      agentRegistry.register('agent-1', { runtime: 'pty', projectPath: '/test', orchestrator: 'claude-code' });
+      expect((await callTool('agent-1', 'update_agent', { machine: 'Nowhere' })).isError).toBe(true);
+      expect((await callTool('agent-1', 'update_agent', { idempotency_key: 'k' })).isError).toBe(true);
+      expect(local).not.toHaveBeenCalled(); expect(forwarded.calls).toEqual([]);
+    });
+  });
+
   describe('global tools', () => {
     it('global tools appear for agents with no bindings', () => {
       registerGlobalTool('my_global_tool', {

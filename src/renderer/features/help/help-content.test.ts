@@ -206,7 +206,7 @@ describe('Antigravity CLI help (#3801)', () => {
 });
 
 describe('help-content in the new shell', () => {
-  afterEach(() => useChromeFlagStore.setState({ enabled: false }));
+  afterEach(() => useChromeFlagStore.setState({ enabled: true }));
 
   const topics = () => CHROME_HELP_SECTIONS.flatMap((s) => s.topics);
   // Personas are prompts, not descriptions of the app.
@@ -215,6 +215,7 @@ describe('help-content in the new shell', () => {
   const RETIRED = /Project Rail|Explorer Rail|Accessory Panel|Dashboard|Home icon|Cmd\+Shift\+H|ghost card/i;
 
   it('getHelpSections follows the shell flag', () => {
+    useChromeFlagStore.setState({ enabled: false });
     expect(getHelpSections()).toBe(HELP_SECTIONS);
     useChromeFlagStore.setState({ enabled: true });
     expect(getHelpSections().map((s) => s.id)).toEqual(CHROME_HELP_SECTIONS.map((s) => s.id));

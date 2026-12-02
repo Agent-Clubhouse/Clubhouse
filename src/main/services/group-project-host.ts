@@ -191,11 +191,15 @@ function protectedReceipt(record: AppliedWrite, now: number): boolean {
 function receiptQueueTime(record: AppliedWrite): number {
   const queued = Date.parse(record.queuedAt ?? '');
   // Older private records lack queuedAt. Admission allowed at most 30s future skew.
-  return Number.isFinite(queued) ? queued : Date.parse(record.at) + 30_000;
+  return Number.isFinite(queued) ? queued : Date.parse(record.at) + WRITE_FUTURE_SKEW_MS;
 }
 
 const APPLIED_MAX = 2000;
 const APPLIED_TTL_MS = 7 * 24 * 60 * 60 * 1000;
+const WRITE_FUTURE_SKEW_MS = 30_000;
+// Admission uses sender queuedAt; receipts use host admission time. Retain beyond
+// the latest accepted future timestamp's entire request window before pruning.
+const APPLIED_RETENTION_MS = APPLIED_TTL_MS + 2 * WRITE_FUTURE_SKEW_MS;
 
 const OUTBOX_MAX_PER_PROJECT = 200;
 const OUTBOX_MAX_TOTAL = 1000;
@@ -315,6 +319,7 @@ class GroupProjectHostService {
   private link: GroupProjectNetworkLink | null = null;
   private remoteWriteGate: RemoteWriteGate | null = null;
   private outbox: OutboxItem[] | null = null;
+  private outboxReadRequired = false;
   private refusals: GroupProjectNetworkRefusal[] | null = null;
   /** Forwarding and flushing to one host, in order (#3363). */
   private hostChains = new Map<string, Promise<unknown>>();
@@ -1455,7 +1460,13 @@ class GroupProjectHostService {
   }
 
   private async loadOutbox(): Promise<OutboxItem[]> {
-    if (!this.outbox) this.outbox = (await readJsonFile(networkOutboxPath(), (): StoredList<OutboxItem> => ({ version: 1, items: [] }), validateStoredList<OutboxItem>)).items;
+    if (!this.outbox) {
+      this.outbox = (await readJsonFile(networkOutboxPath(), (): StoredList<OutboxItem> => {
+        if (this.outboxReadRequired) throw outcomeUnknown();
+        return { version: 1, items: [] };
+      }, validateStoredList<OutboxItem>)).items;
+      this.outboxReadRequired = false;
+    }
     return this.outbox;
   }
 
@@ -1471,7 +1482,15 @@ class GroupProjectHostService {
       current?.();
       const { items, result } = fn([...(await this.loadOutbox())]);
       current?.();
-      await this.saveOutbox(items, current);
+      try {
+        await this.saveOutbox(items, current);
+      } catch (error) {
+        // The replacement may have committed before its await failed. Invalidate
+        // under the edit lock; no later flush/edit may trust the old unsent cache.
+        this.outboxReadRequired ||= (this.outbox?.length ?? 0) > 0;
+        this.outbox = null;
+        throw error;
+      }
       return result;
     });
   }
@@ -1765,14 +1784,27 @@ class GroupProjectHostService {
     }), result: undefined }));
   }
 
-  /** The durable claim precedes BOTH connected sends and queued flushes. No exception implies non-dispatch. */
+  /** The durable claim precedes BOTH send paths. Transport exceptions never prove non-dispatch. */
   private async sendClaimed(host: string, batch: OutboxItem[], writes: QueuedWrite[]): Promise<{ response?: WriteResponse; notSent: boolean }> {
     const ids = new Set(batch.map(item => item.id));
     const link = this.link, sourceMachine = this.selfMachine();
     if (!link || !sourceMachine) return { notSent: true };
     const attempt: OutboxAttempt = { version: 1, batchId: randomUUID(), since: new Date().toISOString(),
       sourceMachine, host, payloadHash: createHash('sha256').update(canonical(writes)).digest('hex') };
-    await this.editOutbox(items => ({ items: items.map(item => ids.has(item.id) ? { ...item, attempt } : item), result: undefined }));
+    try {
+      await this.editOutbox(items => ({ items: items.map(item => ids.has(item.id) ? { ...item, attempt } : item), result: undefined }));
+    } catch {
+      // telemetry-exempt: no transport ran, but a committed attempt must remain
+      // unknown. Only an authoritative reload proving each original item unclaimed
+      // may report queued; an unavailable file must not resurrect the stale cache.
+      try {
+        const stored = await this.loadOutbox();
+        return { notSent: batch.every(item => stored.some(entry => entry.id === item.id && entry.attempt === undefined)) };
+      } catch {
+        // telemetry-exempt: the original durable intent remains uncertain, not failed.
+        return { notSent: false };
+      }
+    }
     for (const item of batch) this.emitOperations(item.groupProjectId);
     try {
       if (this.link !== link || !link.connected(host) || !link.isMember(host)) { await this.clearAttempts(batch); return { notSent: true }; }
@@ -2161,7 +2193,7 @@ class GroupProjectHostService {
       };
       const items = current.filter(item => {
         if (item.machine === record.machine && item.id === record.id) return false;
-        if (!protectedReceipt(item, now) && now - Date.parse(item.at) >= APPLIED_TTL_MS) { advance(item); return false; }
+        if (!protectedReceipt(item, now) && now - Date.parse(item.at) >= (item.provenance ? APPLIED_RETENTION_MS : APPLIED_TTL_MS)) { advance(item); return false; }
         return true;
       });
       while (items.length >= APPLIED_MAX) {
@@ -2175,7 +2207,7 @@ class GroupProjectHostService {
       }
       if (!replacing && receiptQueueTime(record) <= (marks[record.machine] ?? -Infinity)) throw outcomeUnknown('This request predates the sender replay watermark. It was not repeated; its old outcome is unavailable.');
       // Once a watermark's entire original request window is expired, the age fence suffices.
-      for (const [machine, time] of Object.entries(marks)) if (now - time > APPLIED_TTL_MS + 30_000) delete marks[machine];
+      for (const [machine, time] of Object.entries(marks)) if (now - time > APPLIED_TTL_MS + WRITE_FUTURE_SKEW_MS) delete marks[machine];
       const precondition = check ? { prepare: async () => { check(); }, check } : undefined;
       await writeJsonFile(networkAppliedPath(), { version: 1, items: [...items, record], watermarks: marks } satisfies AppliedStore, precondition ? { precondition } : {});
       this.appliedWrites = [...items, record]; this.appliedWatermarks = marks;
@@ -2192,7 +2224,15 @@ class GroupProjectHostService {
       const refused = (reason: string): WriteResult => ({ id: item.id, status: 'refused', reason });
       authority.assertRequest();
       const now = Date.now(), age = now - Date.parse(item.queuedAt);
-      if (!Number.isFinite(age) || age < -30_000 || age >= APPLIED_TTL_MS) throw outcomeUnknown('The original write is expired or unavailable; it was not resubmitted.');
+      if (Number.isFinite(age) && age < -WRITE_FUTURE_SKEW_MS) {
+        // A clock rollback can make a previously admitted identity look future-dated.
+        // Only an absent receipt proves that this refusal precedes its first claim.
+        const known = (await this.loadApplied()).some(record => record.machine === machine && record.id === item.id);
+        authority.assertRequest();
+        if (known || Date.parse(item.queuedAt) <= (this.appliedWatermarks[machine] ?? -Infinity)) throw outcomeUnknown('The sender clock is ahead and the original write may have been admitted. No effects were repeated.');
+        return refused('The sender clock is more than 30 seconds ahead of this host. No write was admitted.');
+      }
+      if (!Number.isFinite(age) || age >= APPLIED_TTL_MS) throw outcomeUnknown('The original write is expired or unavailable; it was not resubmitted.');
       const hash = (value: unknown) => createHash('sha256').update(canonical(value)).digest('hex');
       const payloadHash = hash(item);
       const address = item.author.agentId ? formatAgentAddress({ agentId: parseAgentAddress(item.author.agentId).agentId, machine }) : undefined;
@@ -2463,6 +2503,7 @@ class GroupProjectHostService {
     this.link = null;
     this.remoteWriteGate = null;
     this.outbox = null;
+    this.outboxReadRequired = false;
     this.refusals = null;
     this.hostChains.clear();
     this.syncChains.clear();

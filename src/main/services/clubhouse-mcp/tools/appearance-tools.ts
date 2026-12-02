@@ -5,6 +5,7 @@
  */
 
 import { registerGlobalTool } from '../tool-registry';
+import { REMOTE_MANAGEMENT_PROPERTIES } from '../../dispatcher-federation-policy';
 import type { McpToolResult } from '../types';
 import { isDispatcherAgent } from '../dispatcher-gate';
 import { agentRegistry, getAgentCwd } from '../../agent-registry';
@@ -71,6 +72,7 @@ export function registerAppearanceTools(): void {
           color: { type: 'string', enum: [...COLOR_IDS, ''], description: 'The project color. Empty removes it.' },
           emoji: { type: 'string', description: EMOJI_DESCRIPTION },
           image_path: { type: 'string', description: IMAGE_DESCRIPTION },
+          ...REMOTE_MANAGEMENT_PROPERTIES,
         },
       },
     },
@@ -101,6 +103,7 @@ export function registerAppearanceTools(): void {
           color: { type: 'string', enum: [...COLOR_IDS], description: 'The agent color.' },
           emoji: { type: 'string', description: EMOJI_DESCRIPTION },
           image_path: { type: 'string', description: IMAGE_DESCRIPTION },
+          ...REMOTE_MANAGEMENT_PROPERTIES,
         },
       },
     },

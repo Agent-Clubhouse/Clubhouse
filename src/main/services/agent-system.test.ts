@@ -1,4 +1,4 @@
-import { sessionCaptureOutcome, noteSessionCaptureOutcome } from './session-capture-barrier';
+import { sessionCaptureOutcome, noteSessionCaptureOutcome, sessionCaptureFor, trackSessionCapture } from './session-capture-barrier';
 import { beginProviderAttempt, getProviderRecovery, noteProviderRecovery } from './provider-recovery';
 import { managedProviderPlatformCapability } from './managed-provider-platform';
 import { federationTurnInputs, startFederationTurnTracking, withFederationInput } from './dispatcher-federation-context';
@@ -1937,6 +1937,24 @@ describe('agent-system', () => {
         return mockPtySpawn.mock.calls[0][5] as (id: string, code: number, buffer?: string, killed?: boolean) => void;
       }
 
+      it.each(['success', 'failure'] as const)('returns from a durable PTY exit before pending sleep persistence %s while the stop barrier waits', async disposition => {
+        const onExit = await spawnDurable();
+        let finish!: () => void, reject!: (error: Error) => void;
+        mockUpdateDurableConfig.mockReturnValueOnce(new Promise<void>((done, fail) => { finish = done; reject = fail; }));
+        // The PTY has exited already. Neither observable status nor callback return waits for bookkeeping.
+        mockPtyIsRunning.mockReturnValue(false);
+        expect(onExit('agent-1', 0)).toBeUndefined();
+        expect(getAgentProjectPath('agent-1')).toBeUndefined();
+        expect(isAgentRunning('agent-1')).toBe(false);
+        const pending = sessionCaptureFor('agent-1'); expect(pending).toBeDefined();
+        let settled = false; void pending!.then(() => { settled = true; }); await Promise.resolve(); expect(settled).toBe(false);
+        expect(mockUpdateDurableConfig).toHaveBeenCalledWith('/project', 'agent-1', { lastSleep: { reason: 'exited', at: expect.any(String) } });
+        if (disposition === 'success') finish(); else reject(new Error('fixture sleep persistence failure'));
+        await pending;
+        expect(mockAddSessionEntry).toHaveBeenCalledWith('/project', 'agent-1', expect.objectContaining({ sessionId: 'sess-1' }));
+        if (disposition === 'failure') expect(mockAppLog).toHaveBeenCalledWith('core:agent', 'warn', 'Failed to save sleep reason', expect.any(Object));
+      });
+
       it('resolves only after the PTY exited and its session id was persisted', async () => {
         const onExit = await spawnDurable();
         let persist!: () => void;
@@ -2124,8 +2142,9 @@ describe('agent-system', () => {
     it('awaits the chat runtime stop instead of falling through to PTY shutdown', async () => {
       const { registerChatRuntime, clearChatRuntimes } = await import('./agent-runtime');
       let finish!: () => void;
+      let exit!: () => void;
       const stop = vi.fn(() => new Promise<void>(resolve => { finish = resolve; }));
-      registerChatRuntime({ agentId: 'chat-stop', kind: 'chat', isRunning: () => true, stop } as never);
+      registerChatRuntime({ agentId: 'chat-stop', kind: 'chat', isRunning: () => true, stop, onExit: (listener: () => void) => { exit = listener; return () => {}; } } as never);
       try {
         let settled = false;
         const killed = killAgent('chat-stop', '/project', undefined, 'user', { waitForExit: true, throwOnFailure: true })
@@ -2134,8 +2153,36 @@ describe('agent-system', () => {
         expect(stop).toHaveBeenCalledWith({ throwOnFailure: true });
         expect(settled).toBe(false);
         expect(mockPtyGracefulKill).not.toHaveBeenCalled();
-        finish();
+        finish(); exit(); broadcastAgentExit('chat-stop', 0);
         await killed;
+      } finally { clearChatRuntimes(); }
+    });
+
+    it('does not miss chat exit bookkeeping registered after stop resolves', async () => {
+      const { registerChatRuntime, clearChatRuntimes } = await import('./agent-runtime');
+      const stop = vi.fn(async () => {}); let release!: () => void;
+      let exit!: () => void;
+      registerChatRuntime({ agentId: 'chat-late-exit', kind: 'chat', isRunning: () => true, stop, onExit: (listener: () => void) => { exit = listener; return () => {}; } } as never);
+      try {
+        let settled = false;
+        const killed = killAgent('chat-late-exit', '/project', undefined, 'user', { waitForExit: true, throwOnFailure: true }).then(() => { settled = true; });
+        await vi.waitFor(() => expect(stop).toHaveBeenCalledOnce());
+        await Promise.resolve(); expect(settled).toBe(false); expect(sessionCaptureFor('chat-late-exit')).toBeUndefined();
+        broadcastAgentExit('chat-late-exit', 0); await Promise.resolve(); expect(settled).toBe(false);
+        trackSessionCapture('chat-late-exit', new Promise<void>(done => { release = done; }));
+        exit();
+        await Promise.resolve(); expect(settled).toBe(false);
+        release(); await killed; expect(settled).toBe(true);
+      } finally { release?.(); clearChatRuntimes(); }
+    });
+
+    it('releases the original chat exit subscription immediately when a strict stop fails', async () => {
+      const { registerChatRuntime, clearChatRuntimes } = await import('./agent-runtime');
+      const off = vi.fn(), stop = vi.fn(async () => { throw new Error('original stop failed'); });
+      registerChatRuntime({ agentId: 'chat-stop-failure', kind: 'chat', isRunning: () => true, stop, onExit: () => off } as never);
+      try {
+        await expect(killAgent('chat-stop-failure', '/project', undefined, 'user', { waitForExit: true, throwOnFailure: true })).rejects.toThrow('original stop failed');
+        expect(off).toHaveBeenCalledOnce(); expect(mockPtyGracefulKill).not.toHaveBeenCalled();
       } finally { clearChatRuntimes(); }
     });
 

@@ -1,5 +1,11 @@
 import { describe, it, expect, beforeEach, vi } from 'vitest';
 
+// The shortcut set is chosen once, when the store loads. These tests cover the
+// classic defaults, so classic is chosen before the import below.
+vi.hoisted(() => {
+  (globalThis as { clubhouse?: { newChromeLayout?: boolean } }).clubhouse!.newChromeLayout = false;
+});
+
 // Mock localStorage
 const storage: Record<string, string> = {};
 Object.defineProperty(globalThis, 'window', {

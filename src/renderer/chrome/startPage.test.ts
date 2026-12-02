@@ -13,10 +13,11 @@ beforeEach(() => {
   useQuickAgentStore.setState({ selectedCompletedId: 'q1' });
 });
 
-afterEach(() => useChromeFlagStore.setState({ enabled: false }));
+afterEach(() => useChromeFlagStore.setState({ enabled: true }));
 
 describe('openNewAgentFromShortcut (⌘⇧N)', () => {
   it('opens the Quick Agent dialog in the legacy shell', () => {
+    useChromeFlagStore.setState({ enabled: false });
     openNewAgentFromShortcut();
     expect(useUIStore.getState().quickAgentDialogOpen).toBe(true);
     expect(useChromeStore.getState().newAgent).toBeNull();
@@ -80,6 +81,7 @@ describe('openNewAgentPage', () => {
 
   it('returns false and does nothing where the page cannot open', () => {
     // Legacy shell.
+    useChromeFlagStore.setState({ enabled: false });
     expect(openNewAgentPage('quick', 'p1', { onCreated: () => {} })).toBe(false);
     expect(useChromeStore.getState().newAgent).toBeNull();
     expect(useUIStore.getState().quickAgentDialogOpen).toBe(false);

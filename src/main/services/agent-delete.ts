@@ -387,6 +387,9 @@ export const retainedPatchNativePort: RetainedPatchNativePort = {
               stopped.state = !same ? 'unknown' : stopped.requested ? (running ? 'still_running' : 'stopped') : (running ? 'not_requested' : 'unknown'); report();
             }
             current(); if (failure || !pin.stopped) retainedFail();
+            // The existing stop waits for exit bookkeeping. Flush/compare under the
+            // same original plan before any further stop or destructive admission.
+            if (pin.kind !== 'quick') { await admission.stopped?.({ projectPath: pin.projectPath, agentId: pin.id }); current(); }
           }
           current(); admission.checkBeforeRuntime(); current();
           scope.executing = true; attempted = true; result = await admission.execute(); current();

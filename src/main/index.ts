@@ -258,6 +258,8 @@ const startupLifetime = new AbortController();
 app.on('ready', async () => {
   void cleanupTranscriptStaging();
   void sweepHandoffQuarantines();
+  // Crash-orphaned terminal file drops are reclaimed here, not only when Annex starts (#4107).
+  annexServer.reclaimTerminalDropStorage();
   // Chat media is capped across agents (#2828); check once a few minutes after startup.
   scheduleChatMediaPrune(5 * 60_000);
   // Pre-warm the shell environment cache in background so the first agent

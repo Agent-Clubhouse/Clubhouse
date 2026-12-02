@@ -6,6 +6,7 @@ import { captureRemoteCallAdmission, currentRemoteCaller, isNetworkComputer } fr
 import { agentRegistry } from './agent-registry';
 import { getConnectionDirection } from './connection-grants-store';
 import { remoteFederationController } from './dispatcher-federation';
+import { takeOwnDispatcherSleep } from './federation-own-sleep';
 import { MobileControlError } from './mobile-control';
 import { projectRegistryMutationState } from './project-store';
 
@@ -25,6 +26,18 @@ export function captureRecipientDispatcherControl(callerId: string, targetId: st
   tool: RecipientDispatcherTool, args: Record<string, unknown>): RecipientDispatcherControl | undefined {
   const caller = currentRemoteCaller();
   if (!caller) return undefined;
+  // #4011: this computer's own Dispatcher sleeping its own bound agent for the other computer's Dispatcher.
+  // Only inside the federation receiver's one-use token, for sleep_agent only. Everything else is denied below.
+  const own = tool === 'sleep_agent' ? takeOwnDispatcherSleep(callerId, targetId) : undefined;
+  if (own) {
+    const assertOwn = () => {
+      const current = currentRemoteCaller();
+      if (!own.open() || current?.machineId !== own.machine || current.agentId !== own.callerAgentId
+        || caller.machineId !== own.machine || caller.agentId !== own.callerAgentId) throw new MobileControlError('permission_revoked', 403);
+    };
+    assertOwn();
+    return { key: canonical(['federation-own-sleep', own.machine, own.callerAgentId, own.dispatcherId, own.targetId]), assertAuthorized: assertOwn };
+  }
   const address = formatAgentAddress({ agentId: caller.agentId, machine: caller.machineId });
   const admission = captureRemoteCallAdmission(targetId, tool, args);
   const controller = () => remoteFederationController(caller.machineId);

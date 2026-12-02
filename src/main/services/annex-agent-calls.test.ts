@@ -2496,3 +2496,119 @@ describe('controller Dispatcher reads (#4011)', () => {
     expect(result.isError).toBe(true); expect(JSON.stringify(result)).not.toContain('PRIVATE-ROW');
   });
 });
+
+describe('controller management calls (#4011)', () => {
+  let clearLookup: () => void = () => {};
+  const receive = vi.fn(async () => ok('managed there'));
+  let store: AnnexDeliveryStore;
+  beforeEach(() => {
+    receive.mockClear();
+    clearLookup = setFederationLookup((from, to) => ({ from, to, disabledTools: [], updatedAt: '' }));
+    store = createAnnexDeliveryStore();
+    stop(); stop = startFixture(store, { remoteDispatcher: { isTarget: (id) => id === 'controller', isAvailable: () => true, receive } });
+  });
+  afterEach(() => clearLookup());
+  const mgmt = (over: Record<string, unknown> = {}) => call({ to: 'controller', tool: 'update_agent', args: { agent_id: 'a1', color: 'red' }, epoch: { sender: 'peer-epoch', receiver: 'self-epoch' }, ...over });
+
+  it.each(['create_managed_agent', 'set_agent_setup', 'restart_agent', 'delete_agent', 'update_agent', 'update_project', 'sleep_remote_agent'])('admits %s only to this computer\'s Dispatcher over its controller direction', async (tool) => {
+    expect(await receiveAgentCall(OTHER, mgmt({ tool }), now)).toHaveProperty('result');
+    expect(receive).toHaveBeenCalledWith(expect.objectContaining({ tool, targetId: 'controller' }));
+    expect(await receiveAgentCall(OTHER, mgmt({ tool, to: 'receiver' }), now)).toMatchObject({ status: 403, error: 'tool_not_allowed' });
+    clearLookup();
+    expect(await receiveAgentCall(OTHER, mgmt({ tool }), now)).toMatchObject({ status: 403, error: 'tool_not_allowed' });
+    expect(receive).toHaveBeenCalledTimes(1);
+  });
+
+  it.each(['wake_agent', 'sleep_agent', 'preview_provider', 'change_provider'])('still refuses %s to the Dispatcher from another computer', async (tool) => {
+    expect(await receiveAgentCall(OTHER, mgmt({ tool, args: {} }), now)).toMatchObject({ status: 403 });
+    expect(receive).not.toHaveBeenCalled();
+  });
+
+  it('rejects a group-flagged sleep_remote_agent before the group path', async () => {
+    const group = { version: 1 as const, id: 'gp_original', createdAt: 'original', host: SELF };
+    const body = mgmt({ tool: 'sleep_remote_agent', args: { agent: 'a1' }, group, groupIssuedAt: new Date().toISOString() });
+    expect(await receiveAgentCall(OTHER, body, now, { key: 'original-pairing', assertOperation: () => {}, assertRequest: () => {} })).toMatchObject({ status: 403, error: 'tool_not_allowed' });
+    expect(receive).not.toHaveBeenCalled();
+  });
+
+  it('rejects a group-flagged management call before the group path', async () => {
+    const group = { version: 1 as const, id: 'gp_original', createdAt: 'original', host: SELF };
+    const body = mgmt({ group, groupIssuedAt: new Date().toISOString() });
+    expect(await receiveAgentCall(OTHER, body, now, { key: 'original-pairing', assertOperation: () => {}, assertRequest: () => {} })).toMatchObject({ status: 403, error: 'tool_not_allowed' });
+    expect(receive).not.toHaveBeenCalled();
+  });
+
+  it('runs one call id once: a repeat replays the first outcome, changed content conflicts', async () => {
+    const body = mgmt({ callId: 'keyed-once' });
+    const first = await receiveAgentCall(OTHER, body, now);
+    const again = await receiveAgentCall(OTHER, body, now);
+    expect(receive).toHaveBeenCalledTimes(1);
+    expect(again).toMatchObject({ result: (first as { result: unknown }).result });
+    expect(await receiveAgentCall(OTHER, { ...body, args: { agent_id: 'a1', color: 'blue' } }, now)).toMatchObject({ status: 400, error: 'idempotency_conflict' });
+  });
+
+  it('replays an Ask refusal for the same call id, while a new id is authorized afresh', async () => {
+    receive.mockResolvedValueOnce({ ...ok('{"code":"ask_first"}'), isError: true, annexDelivery: { state: 'refused', reason: 'ask_first' } } as never);
+    const asked = mgmt({ callId: 'asked-once' });
+    expect(await receiveAgentCall(OTHER, asked, now)).toMatchObject({ delivery: { state: 'refused', reason: 'ask_first' } });
+    expect(await receiveAgentCall(OTHER, asked, now)).toMatchObject({ delivery: { state: 'refused', reason: 'ask_first' } });
+    expect(receive).toHaveBeenCalledTimes(1);
+    expect(await receiveAgentCall(OTHER, mgmt({ callId: 'after-approval' }), now)).toMatchObject({ result: ok('managed there') });
+    expect(receive).toHaveBeenCalledTimes(2);
+    // The same arguments both times: the receiver's registry sees one Ask identity.
+    expect((receive.mock.calls[1] as unknown[])[0]).toMatchObject({ args: (receive.mock.calls[0] as unknown as [{ args: unknown }])[0].args });
+  });
+
+  describe('sender', () => {
+    const sent = () => posts.filter((p) => p.path === '/api/v1/network/agent-call').map((p) => p.body);
+    it('derives one call id from the key, sender, target, tool and epoch; without a key each call is new', async () => {
+      await forwardAgentCall('here', `controller@${OTHER}`, 'Dispatcher', 'update_agent', { color: 'red', idempotency_key: 'k1' }, now);
+      await forwardAgentCall('here', `controller@${OTHER}`, 'Dispatcher', 'update_agent', { color: 'red', idempotency_key: 'k1' }, now);
+      await forwardAgentCall('here', `controller@${OTHER}`, 'Dispatcher', 'update_project', { color: 'red', idempotency_key: 'k1' }, now);
+      await forwardAgentCall('here', `controller@${OTHER}`, 'Dispatcher', 'update_agent', { color: 'red' }, now);
+      await forwardAgentCall('here', `controller@${OTHER}`, 'Dispatcher', 'update_agent', { color: 'red' }, now);
+      const ids = sent().map((b) => b.callId);
+      expect(ids[0]).toBe(ids[1]);
+      expect(new Set(ids).size).toBe(4);
+      const records = store.get().deliveries.filter((r) => r.callId === ids[0]);
+      expect(records).toHaveLength(1); expect(records[0]).toMatchObject({ attempts: 2 });
+      state.pairing = 'self-epoch-2';
+      await forwardAgentCall('here', `controller@${OTHER}`, 'Dispatcher', 'update_agent', { color: 'red', idempotency_key: 'k1' }, now);
+      expect(sent().at(-1)!.callId).not.toBe(ids[0]);
+    });
+    it('keeps one fixed root for a keyed call, so the same key in a later turn is the same call', async () => {
+      let turn = 0;
+      const clearRouter = setFederationRequestRouter({ offer: vi.fn(), allowed: () => true, before: async () => {}, cause: () => ({ rootId: `turn-${++turn}`, depth: 1 }) } as never);
+      try {
+        const first = await forwardAgentCall('here', `controller@${OTHER}`, 'Dispatcher', 'update_agent', { color: 'red', idempotency_key: 'k-turns' }, now);
+        const second = await forwardAgentCall('here', `controller@${OTHER}`, 'Dispatcher', 'update_agent', { color: 'red', idempotency_key: 'k-turns' }, now);
+        expect(first.isError).toBeFalsy(); expect(second.isError).toBeFalsy();
+        const bodies = sent().slice(-2);
+        expect(bodies[0].callId).toBe(bodies[1].callId);
+        expect(bodies[0].context).toEqual({ rootId: bodies[0].callId, depth: 0 });
+        expect(bodies[1].context).toEqual(bodies[0].context);
+      } finally { clearRouter(); }
+    });
+    it('refuses the same key with different content without sending', async () => {
+      await forwardAgentCall('here', `controller@${OTHER}`, 'Dispatcher', 'update_agent', { color: 'red', idempotency_key: 'k2' }, now);
+      const result = await forwardAgentCall('here', `controller@${OTHER}`, 'Dispatcher', 'update_agent', { color: 'blue', idempotency_key: 'k2' }, now);
+      expect(JSON.parse(textOf(result))).toMatchObject({ status: 'not_sent', error: 'idempotency_conflict' });
+      expect(sent()).toHaveLength(1);
+    });
+    it('reports an unknown outcome honestly when no receipt arrives', async () => {
+      respond = () => { throw new Error('socket closed'); };
+      const result = await forwardAgentCall('here', `controller@${OTHER}`, 'Dispatcher', 'delete_agent', { agent: 'a1', worktree: 'keep', idempotency_key: 'k3' }, now);
+      expect(JSON.parse(textOf(result))).toMatchObject({ status: 'indeterminate' });
+    });
+    it('never queues: an offline computer refuses at once', async () => {
+      connected = false;
+      const result = await forwardAgentCall('here', `controller@${OTHER}`, 'Dispatcher', 'restart_agent', { agent: 'a1', idempotency_key: 'k4' }, now);
+      expect(result.isError).toBe(true); expect(waitingFor(OTHER)).toEqual([]); expect(sent()).toEqual([]);
+    });
+    it('requires the controller connection', async () => {
+      clearLookup();
+      expect((await forwardAgentCall('here', `controller@${OTHER}`, 'Dispatcher', 'update_agent', { color: 'red' }, now)).isError).toBe(true);
+      expect(sent()).toEqual([]);
+    });
+  });
+});

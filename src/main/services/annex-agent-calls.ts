@@ -23,7 +23,7 @@ import { federationRequestRouter } from './dispatcher-federation-policy';
  *   back; reads say it's offline; other calls are refused (D235).
  */
 
-import { FEDERATION_READ_TOOLS, FEDERATION_TOOLS, federationDirection, federationMessageDirection, federationStatus, type FederationPublicationGuard } from './dispatcher-federation-policy';
+import { FEDERATION_MANAGEMENT_TOOLS, FEDERATION_READ_TOOLS, FEDERATION_TOOLS, federationCallable, federationDirection, federationMessageDirection, federationStatus, type FederationPublicationGuard } from './dispatcher-federation-policy';
 import { AsyncLocalStorage } from 'async_hooks';
 import { HANDOFF_STATES } from '../../shared/handoffs';
 import { randomUUID } from 'crypto';
@@ -84,7 +84,7 @@ const NAMES_MAX = 2000;
 const CLOCK_SKEW_MS = 5 * 60_000;
 /** How long a queued message refused as "not connected" is tried again, in case the link hasn't arrived there yet. */
 const NOT_CONNECTED_GRACE_MS = 10 * 60_000;
-const DISPATCHER_CALL_TOOLS = FEDERATION_TOOLS;
+const DISPATCHER_CALL_TOOLS: ReadonlySet<string> = new Set([...FEDERATION_TOOLS, ...FEDERATION_MANAGEMENT_TOOLS]);
 
 // ── Who is calling ──────────────────────────────────────────────────────────
 
@@ -353,7 +353,7 @@ function directPermission(machine: string, caller: string, target: string, tool:
   // Dispatcher policy cannot be inferred from its earlier successful call.
   if (!direction?.link && !direction?.cardLink && !activeAgentLinks(direction).length) return false;
   if (direction?.disabledTools.includes(tool)) return false;
-  if (federationDirection(from, to) && !FEDERATION_TOOLS.has(tool)) return false;
+  if (federationDirection(from, to) && !federationCallable(tool)) return false;
   if (incoming && remoteDispatcher?.isTarget(target) && !remoteDispatcher.isAvailable(target)) return false;
   return true;
 }
@@ -755,7 +755,8 @@ export async function forwardPreparedAgentCall(callerId: string, targetId: strin
   const controllerLink = federationDirection({ agentId: callerId }, { agentId: to, machineId: machine })
     ?? (direct && ['send_message', 'send_file'].includes(tool) ? federationMessageDirection({ agentId: callerId }, { agentId: to, machineId: machine }) : undefined);
   if (direct && (!controllerLink || !direct.current())) return text('The remote Dispatcher or sender permission changed before delivery.', true);
-  if (controllerLink && !FEDERATION_TOOLS.has(tool) && !SETUP_READ_TOOLS.has(tool)) return text('That tool is fixed off on controller connections.', true);
+  if (controllerLink && !federationCallable(tool) && !SETUP_READ_TOOLS.has(tool)) return text('That tool is fixed off on controller connections.', true);
+  if (FEDERATION_MANAGEMENT_TOOLS.has(tool) && !controllerLink) return text('Management on another computer uses this Dispatcher\'s controller connection to it, which is not set up.', true);
   const controllerStatus = controllerLink && federationStatus({ agentId: callerId }, { agentId: to, machineId: machine });
   if (controllerStatus && controllerStatus.state === 'unavailable') return text(controllerStatus.reason, true);
   if (args.idempotency_key !== undefined && (typeof args.idempotency_key !== 'string' || !args.idempotency_key.trim() || args.idempotency_key.length > 200)) {
@@ -767,15 +768,20 @@ export async function forwardPreparedAgentCall(callerId: string, targetId: strin
   // Keep the first context in the ledger even after its outbox entry is removed.
   const callId = QUEUED_TOOLS.has(tool) && (args.idempotency_key !== undefined || args.task_id !== undefined)
     ? deliveryHash([self, callerId, machine, to, tool, args.idempotency_key ?? args.task_id, undefined, epoch])
-    : randomUUID();
+    // A keyed management call (#4011): scoped to sender, target, tool and epoch; never queued or replayed from an outbox.
+    : FEDERATION_MANAGEMENT_TOOLS.has(tool) && args.idempotency_key !== undefined
+      ? deliveryHash(['federation-management', self, callerId, machine, to, tool, args.idempotency_key, epoch])
+      : randomUUID();
   const previous = QUEUED_TOOLS.has(tool) ? deliveries.get().deliveries.find((r) => r.callId === callId) : undefined;
   const retainedContext = previous?.context ?? deliveries.get().outbox.find((item) => item.id === callId)?.body.context
     ?? (previous ? { rootId: callId, depth: 0 } : undefined);
-  if (!retainedContext && !context) {
+  // A keyed management call keeps one fixed root (#4011), so the same key in a later turn is the same call.
+  const fixedRoot = FEDERATION_MANAGEMENT_TOOLS.has(tool) && args.idempotency_key !== undefined;
+  if (!retainedContext && !context && !fixedRoot) {
     try { context = resolveCause?.(); }
     catch (err) { return text(err instanceof FederationRefusal ? JSON.stringify({ error: err.details() }) : err instanceof Error ? err.message : String(err), true); } // telemetry-exempt: invalid ancestry selection is returned to the caller
   }
-  context = retainedContext ?? context ?? { rootId: callId, depth: 0 };
+  context = fixedRoot ? { rootId: callId, depth: 0 } : retainedContext ?? context ?? { rootId: callId, depth: 0 };
   delete args.caused_by; // Local selector is not remote task data or part of idempotent payload identity.
   const sender = await describe(callerId);
   const body: AgentCallBody = {
@@ -845,8 +851,19 @@ async function send(machine: string, body: AgentCallBody, machineName: string, a
     const createdAt = new Date().toISOString();
     const directCall: DirectCallProvenance = { version: 1, localMachine: self, machine, callerId: body.from.agentId, targetId: body.to, tool: body.tool,
       epoch: { ...body.epoch }, createdAt };
+    const prior = store.get().deliveries.find((r) => r.callId === body.callId);
+    if (prior && prior.payloadHash !== payloadHash(body)) {
+      return text(JSON.stringify({ status: 'not_sent', callId: body.callId, error: 'idempotency_conflict', message: 'This key already names a different call. Use a new key for a new call.' }), true);
+    }
     try {
       await store.update((file) => {
+        // Only a keyed management retry reuses an id (#4011): keep one record, never a duplicate.
+        const existing = file.deliveries.find((r) => r.callId === body.callId);
+        if (existing) {
+          if (existing.payloadHash !== payloadHash(body)) throw new Error('idempotency_conflict');
+          existing.attempts += 1; existing.updatedAt = createdAt;
+          return;
+        }
         const record: DirectSenderDelivery = {
           callId: body.callId, callerId: body.from.agentId, targetId: formatAgentAddress({ agentId: body.to, machine }), tool: body.tool,
           state: 'indeterminate', queuedAt: createdAt, updatedAt: createdAt, attempts: 1, payloadHash: payloadHash(body), directCall,
@@ -1605,6 +1622,7 @@ export async function receiveAgentCall(senderMachine: string, raw: unknown, now 
   if (!self || !routeOf(to, self).local) return { status: 404, error: 'wrong_machine', message: 'That agent is not on this computer.' };
   if (body.tool === 'list_actions') return { status: 403, error: 'tool_not_allowed', message: 'Actions inventories require the dedicated read route.' };
   if (FEDERATION_READ_TOOLS.has(body.tool)) return { status: 403, error: 'tool_not_allowed', message: 'Dispatcher reads require the dedicated read route.' };
+  if (body.group && FEDERATION_MANAGEMENT_TOOLS.has(body.tool)) return { status: 403, error: 'tool_not_allowed', message: 'Management calls are never group calls.' };
   if (body.group) return receiveGroupAgentCall(machine, body, groupAuthority);
   if (body.tool === 'list_projects') return { status: 403, error: 'tool_not_allowed', message: 'Project catalogs require the dedicated read route.' };
   // Config reads use the same pinned member transport, but never the input/delivery ledger.
@@ -1636,7 +1654,8 @@ export async function receiveAgentCall(senderMachine: string, raw: unknown, now 
   if (!dispatcher && body.tool === WAKE_TOOL && body.args.message !== undefined && body.args.message !== null && direction?.disabledTools.includes('send_message')) {
     return { status: 403, error: 'tool_denied', message: 'Sending a first prompt is turned off on this connection.' };
   }
-  if (federationDirection(from, { agentId: to.agentId }) && !FEDERATION_TOOLS.has(body.tool)) return { status: 403, error: 'tool_denied', message: 'That tool is fixed off on controller connections.' };
+  if (federationDirection(from, { agentId: to.agentId }) && !federationCallable(body.tool)) return { status: 403, error: 'tool_denied', message: 'That tool is fixed off on controller connections.' };
+  if (FEDERATION_MANAGEMENT_TOOLS.has(body.tool) && (!dispatcher || !federationDirection(from, { agentId: to.agentId }))) return { status: 403, error: 'tool_not_allowed', message: 'Management runs only on this computer\'s Dispatcher, over its controller connection.' };
   // Keep the admitted authority, rather than recapturing it in the handler after I/O.
   const admission = !dispatcher && body.tool === WAKE_TOOL ? receiveWakeAdmission(machine, body.from.agentId, to.agentId, body.args) : undefined;
   const key = `${machine}/${deliveryHash(currentEpoch)}/${body.callId}`;

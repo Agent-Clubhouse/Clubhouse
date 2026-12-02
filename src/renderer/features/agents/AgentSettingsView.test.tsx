@@ -129,9 +129,12 @@ describe('AgentSettingsView', () => {
     expect(window.clubhouse.agent.restoreFromBackup).not.toHaveBeenCalled();
   });
 
+  // Most of this file covers the single-page (classic) editor, which has no
+  // page nav. The 'new chrome pages' block turns the new layout on itself.
   beforeEach(() => {
     vi.clearAllMocks();
     resetStores();
+    useChromeFlagStore.setState({ enabled: false });
     useToastStore.setState({ toasts: [] });
 
     // Setup IPC mocks
@@ -145,6 +148,10 @@ describe('AgentSettingsView', () => {
     (window.clubhouse.agent as any).updateDurableConfig = vi.fn().mockResolvedValue(undefined);
     (window.clubhouse.agent as any).getModelOptions = vi.fn().mockResolvedValue(MODEL_OPTION_LIST);
     (window.clubhouse.agent as any).getContextWindowOptions = vi.fn().mockResolvedValue({ configurable: false, state: 'unsupported', label: 'Context', reason: 'No context setting.' });
+  });
+
+  afterEach(() => {
+    useChromeFlagStore.setState({ enabled: true });
   });
 
   describe('context choice (#2660)', () => {
@@ -935,7 +942,7 @@ describe('AgentSettingsView', () => {
       useToastStore.setState({ toasts: [] });
     });
     afterEach(() => {
-      useChromeFlagStore.setState({ enabled: false });
+      useChromeFlagStore.setState({ enabled: true });
     });
 
     const visiblePage = () => screen.getAllByTestId(/^agent-settings-page-/).filter((el) => !el.hidden);
