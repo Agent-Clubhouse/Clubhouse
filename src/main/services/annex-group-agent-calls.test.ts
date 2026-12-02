@@ -8,7 +8,8 @@ const fx = vi.hoisted(() => ({ base: '', group: undefined as any, target: undefi
   registration: { pending: false, generation: 1 }, members: [] as { address: string }[], membership: 'original', effects: 0,
   discover: undefined as (() => Promise<void>) | undefined, prepare: undefined as (() => Promise<void>) | undefined,
   late: undefined as undefined | (() => boolean), queueScope: undefined as undefined | import('async_hooks').AsyncLocalStorage<boolean>, inheritedQueue: undefined as boolean | undefined,
-  nextProject: '/project', nextCwd: '/project', registrationListeners: new Set<() => void>() }));
+  nextProject: '/project', nextCwd: '/project', registrationListeners: new Set<() => void>(),
+  queueHeld: 0, queueTail: Promise.resolve() as Promise<unknown>, heldAtEffect: undefined as number | undefined, membershipReads: 0, onMembershipRead: undefined as undefined | ((read: number) => void) }));
 vi.mock('electron', () => ({ app: { isPackaged: false, getPath: () => fx.base } }));
 vi.mock('./log-service', () => ({ appLog: vi.fn() }));
 vi.mock('./group-project-registry', () => ({ groupProjectRegistry: { getSync: () => fx.group,
@@ -16,15 +17,20 @@ vi.mock('./group-project-registry', () => ({ groupProjectRegistry: { getSync: ()
 } }));
 vi.mock('./group-project-host', () => ({ groupProjectHost: {
   selfMachine: () => LOCAL, addressOf: (_group: unknown, id: string) => id,
-  exclusive: async (_id: string, run: () => Promise<unknown>) => fx.queueScope!.run(true, run),
-  getMembership: async () => ({ value: fx.membership }),
+  // One run at a time, as the real group queue does, so a write behind a held queue really waits.
+  exclusive: (_id: string, run: () => Promise<unknown>) => {
+    const turn = fx.queueTail.then(() => { fx.queueHeld++; return fx.queueScope!.run(true, run); }).finally(() => { fx.queueHeld--; });
+    fx.queueTail = turn.catch(() => undefined);
+    return turn;
+  },
+  getMembership: async () => { const value = fx.membership; fx.onMembershipRead?.(++fx.membershipReads); return { value }; },
   resolveMembers: async () => { await fx.discover?.(); return fx.members; },
 } }));
 vi.mock('./agent-registry', () => ({ agentRegistry: { get: () => fx.target } }));
 vi.mock('./project-store', () => ({ projectRegistryMutationState: () => fx.registration }));
 vi.mock('./clubhouse-mcp/tools/agent-lifecycle', () => ({
   findDurableAgentConfig: async () => ({ projectPath: '/project', agentConfig: { id: 'target' } }),
-  sleepAgent: vi.fn(async (input: { assertAuthorized(): void }) => { fx.inheritedQueue = fx.queueScope?.getStore(); await fx.prepare?.(); input.assertAuthorized(); fx.effects++; return { content: [{ type: 'text', text: 'slept' }] }; }),
+  sleepAgent: vi.fn(async (input: { assertAuthorized(): void }) => { fx.inheritedQueue = fx.queueScope?.getStore(); fx.heldAtEffect = fx.queueHeld; await fx.prepare?.(); input.assertAuthorized(); fx.effects++; return { content: [{ type: 'text', text: 'slept' }] }; }),
   wakeWiredAgent: vi.fn(async (input: { admission(): boolean; groupWakeRegistration?: import('./group-wake-registration').GroupWakeRegistrationFence }) => {
     fx.inheritedQueue = fx.queueScope?.getStore();
     const { registerGroupWake } = await import('./group-wake-registration');
@@ -40,6 +46,8 @@ import { _resetGrantRequestsForTesting, listGrantRequests, takeGrantRequest, fin
 import { resetAllSettingsStoresForTests } from './settings-store';
 import type { DurableAgentCall } from './annex-delivery-store';
 import { sleepAgent } from './clubhouse-mcp/tools/agent-lifecycle';
+import { withSettingsSurface } from './settings-audit';
+import { groupProjectHost as groupProjectHostForTest } from './group-project-host';
 import { resetGroupCallRegistrationsForTesting } from './group-call-registration';
 
 const LOCAL = Array(16).fill('cd').join(':');
@@ -58,6 +66,7 @@ beforeEach(() => {
   fx.target = { nonce: 'original', projectPath: '/project' }; fx.registration = { pending: false, generation: 1 };
   fx.members = [{ address }, { address: 'target' }]; fx.membership = 'original'; fx.discover = undefined; fx.prepare = undefined; fx.late = undefined;
   fx.queueScope = new AsyncLocalStorage(); fx.inheritedQueue = undefined;
+  fx.queueHeld = 0; fx.queueTail = Promise.resolve(); fx.heldAtEffect = undefined; fx.membershipReads = 0; fx.onMembershipRead = undefined;
   fx.nextProject = '/project'; fx.nextCwd = '/project';
   _resetGrantRequestsForTesting();
 });
@@ -239,4 +248,81 @@ it.each(['preview_provider', 'change_provider'])('does not enable recipient %s t
   const result = await nativeGroupCallReceiver.capture(machine, { ...body(), tool, args: {} }, () => {}).run(() => {});
   expect(result).toEqual({ kind: 'refused', code: 'group_tool_unsupported' });
   expect(fx.effects).toBe(0); expect(listGrantRequests()).toEqual([]);
+});
+// A person answering Ask by saving the caller's permissions (Allow always) moves the revision this call was
+// captured under. Only that, and only for the pending call it answers.
+const asPerson = <T>(run: () => Promise<T>) => withSettingsSurface('ui', 'person', run);
+async function answeredAsk() {
+  await grants('agent.sleep', 'ask');
+  const admission = nativeGroupCallReceiver.capture(machine, body(), () => {});
+  const first = await admission.run(() => {}); if (first.kind !== 'pending') throw new Error('pending expected');
+  takeGrantRequest(first.requestIds[0], true); finishGrantAnswer(first.requestIds[0]);
+  return { admission, ids: first.requestIds };
+}
+it("lets the pending call's follow-up run after the person saves an Allow always grant", async () => {
+  const { admission, ids } = await answeredAsk();
+  await asPerson(() => grants('agent.sleep', 'allow'));
+  expect(await admission.run(() => {}, ids)).toMatchObject({ kind: 'completed' });
+  expect(fx.effects).toBe(1);
+});
+it('does not let a person turning the permission off be overtaken by the earlier approval', async () => {
+  const { admission, ids } = await answeredAsk();
+  await asPerson(() => grants('agent.sleep', 'off'));
+  expect(await admission.run(() => {}, ids)).toMatchObject({ kind: 'refused' });
+  expect(fx.effects).toBe(0);
+});
+it('still retires the pending call when the same change did not come from a person', async () => {
+  const { admission, ids } = await answeredAsk();
+  await grants('agent.sleep', 'allow');
+  await expect(admission.run(() => {}, ids)).rejects.toThrow('group_call_authorization_retired');
+  expect(fx.effects).toBe(0);
+});
+it('still retires the pending call when another change followed the person\'s save', async () => {
+  const { admission, ids } = await answeredAsk();
+  await asPerson(() => grants('agent.sleep', 'allow'));
+  await withSettingsSurface('mcp', 'agent', () => grants('agent.sleep', 'allow'));
+  await expect(admission.run(() => {}, ids)).rejects.toThrow('group_call_authorization_retired');
+  expect(fx.effects).toBe(0);
+});
+it('does not move the basis of another call that has no pending answer', async () => {
+  await grants('agent.sleep', 'ask');
+  const other = nativeGroupCallReceiver.capture(machine, { ...body(), callId: 'another-operation' }, () => {});
+  await asPerson(() => grants('agent.sleep', 'allow'));
+  await expect(other.run(() => {})).rejects.toThrow('group_call_authorization_retired');
+  expect(fx.effects).toBe(0);
+});
+
+// The group queue covers the membership read and the approvals, not the native stop or start (#4131).
+it('releases the group queue before the native stop, so a board or membership write is not held behind it', async () => {
+  await grants('agent.sleep', 'allow');
+  const admission = nativeGroupCallReceiver.capture(machine, body(), () => {});
+  let written = false;
+  fx.prepare = async () => {
+    const write = (async () => { await groupProjectHostForTest.exclusive('gp', async () => { written = true; }); })();
+    await Promise.race([write, new Promise(resolve => setTimeout(resolve, 500))]);
+  };
+  expect(await admission.run(() => {})).toMatchObject({ kind: 'completed' });
+  expect(fx.heldAtEffect).toBe(0); expect(written).toBe(true); expect(fx.effects).toBe(1);
+});
+it.each(['sleep_agent', 'wake_agent'] as const)('releases the group queue before native %s too', async tool => {
+  await grants(tool === 'sleep_agent' ? 'agent.sleep' : 'agent.wake', 'allow');
+  const admission = nativeGroupCallReceiver.capture(machine, { ...body(), tool, args: {} }, () => {});
+  fx.prepare = async () => { fx.heldAtEffect = fx.queueHeld; };
+  expect(await admission.run(() => {})).toMatchObject({ kind: 'completed' });
+  expect(fx.heldAtEffect).toBe(0);
+});
+it.each(['sleep_agent', 'wake_agent'] as const)('refuses the %s effect when membership changes between the read and the effect', async tool => {
+  await grants(tool === 'sleep_agent' ? 'agent.sleep' : 'agent.wake', 'allow');
+  const admission = nativeGroupCallReceiver.capture(machine, { ...body(), tool, args: {} }, () => {});
+  fx.onMembershipRead = read => { if (read === 1) fx.membership = 'changed after the read'; };
+  await expect(admission.run(() => {})).rejects.toThrow('group_call_membership_retired');
+  expect(fx.effects).toBe(0);
+});
+it('refuses the effect when the member is removed between the read and the effect', async () => {
+  await grants('agent.sleep', 'allow');
+  const admission = nativeGroupCallReceiver.capture(machine, body(), () => {});
+  // The first membership read (inside the queue) still lists both; the read before the effect does not.
+  fx.onMembershipRead = read => { if (read === 2) fx.members = fx.members.filter(row => row.address !== 'target'); };
+  await expect(admission.run(() => {})).rejects.toThrow('group_call_membership_retired');
+  expect(fx.effects).toBe(0);
 });

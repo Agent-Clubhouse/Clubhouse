@@ -927,6 +927,23 @@ describe('GroupProjectTools', () => {
     expect(suffixes).not.toContain('stop_polling');
   });
 
+  it.each(['wake_agent', 'sleep_agent'] as const)('%s refuses the remote follow-up fields for a member on this computer', async suffix => {
+    const project = await groupProjectRegistry.create('LocalFollowUp');
+    grantLead('agent-1', project.id);
+    agentRegistry.register('agent-2', { projectPath: '/test/proj', orchestrator: 'claude-code', runtime: 'pty' });
+    bindingManager.bind('agent-1', { targetId: project.id, targetKind: 'group-project', label: 'LF', agentName: 'robin', targetName: 'LocalFollowUp' });
+    bindingManager.bind('agent-2', { targetId: project.id, targetKind: 'group-project', label: 'LF', agentName: 'falcon', targetName: 'LocalFollowUp' });
+    const toolName = groupToolName(makeBinding({ agentId: 'agent-1', targetId: project.id, targetName: 'LocalFollowUp' }), suffix);
+    mockKillAgent.mockClear(); mockSpawnAgent.mockClear();
+    // The registry already refuses a group_call_id for a local member; the tool itself refuses either field.
+    expect((await callTool('agent-1', toolName, { target_agent_id: 'agent-2', group_call_id: 'original' })).isError).toBe(true);
+    const result = await callTool('agent-1', toolName, { target_agent_id: 'agent-2', approval_request_ids: ['opaque'] });
+    expect(result.isError).toBe(true);
+    expect(result.content[0].text).toContain('another computer');
+    expect(mockKillAgent).not.toHaveBeenCalled(); expect(mockSpawnAgent).not.toHaveBeenCalled();
+    agentRegistry.untrack('agent-2');
+  });
+
   it('wake_agent returns error for non-member agent', async () => {
     const project = await groupProjectRegistry.create('WakeProj');
     grantLead('agent-1', project.id);
