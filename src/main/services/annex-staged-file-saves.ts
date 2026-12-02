@@ -13,9 +13,18 @@ const exec = promisify(execFile);
 const identity = (s: Stats) => `${s.dev}:${s.ino}:${s.birthtimeMs}`;
 const token = (value: unknown): value is string => typeof value === 'string' && /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/.test(value);
 
-/** Fail closed: portable Node cannot inspect ACLs/xattrs. The first supported host is macOS. */
-export async function inspectSaveMetadata(target: string): Promise<string> {
+/** Node's POSIX witnesses cannot stand in for native Windows identity/security/durability.
+ * Linux listxattr may omit inaccessible trusted.* metadata, so an empty listing is not proof.
+ * Keep the current unprivileged runtime closed until a complete native backend is available. */
+function assertSavePlatform(): void {
+  if (process.platform === 'linux') throw new RemoteFileError('unsupported_linux_metadata_visibility');
+  if (process.platform === 'win32') throw new RemoteFileError('unsupported_windows_native_save_guarantees');
   if (process.platform !== 'darwin') throw new RemoteFileError('unsupported_metadata_inspection_on_this_platform');
+}
+
+/** macOS metadata witness; unsupported platforms never reach the tool invocations. */
+export async function inspectSaveMetadata(target: string): Promise<string> {
+  assertSavePlatform();
   const [attrs, acl, flags] = await Promise.all([
     exec('/usr/bin/xattr', [target], { timeout: 3000, maxBuffer: 65536 }),
     exec('/bin/ls', ['-lde', target], { timeout: 3000, maxBuffer: 65536 }),
@@ -197,6 +206,7 @@ export class StagedFileSaves {
   }
   private disposition(r: RecordState): RemoteSaveDisposition { return { session: r.session, state: r.state, offset: r.offset, reason: r.reason, version: r.version, readToken: r.readToken }; }
   private async supported(target: string) {
+    if (!this.options.inspect) assertSavePlatform();
     const s = await fs.lstat(target);
     if (!s.isFile() || s.isSymbolicLink()) throw new RemoteFileError('unsupported_not_regular_file');
     if (s.nlink !== 1) throw new RemoteFileError('unsupported_hardlinked_file');
@@ -215,6 +225,9 @@ export class StagedFileSaves {
       try { await this.supported(target); await current(); return { supported: true, maximumBytes: LIMIT.stagedWriteBytes }; }
       catch (error) { if (!(error instanceof RemoteFileError) || !error.code.startsWith('unsupported_')) throw error; return { supported: false, reason: error.code, maximumBytes: LIMIT.stagedWriteBytes }; }
     }
+    // Refuse before recovery can mkdir/write/clean a journal or reserve a stage.
+    // The inspector override is an existing main-only test seam, never wire input.
+    if (!this.options.inspect) assertSavePlatform();
     await this.init();
     if (!token(req.session)) throw new RemoteFileError('invalid_save_session');
     return this.serialize(req.op === 'saveBegin' ? '@admission' : target, async () => {

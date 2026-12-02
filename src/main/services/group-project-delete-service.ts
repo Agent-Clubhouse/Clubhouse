@@ -8,6 +8,15 @@ import { purgeGroupProjectGuidance } from './connection-guidance';
 import { purgeGroupProjectRoles } from './group-project-roles';
 import { appLog } from './log-service';
 import { tel } from '../telemetry/facade';
+import type { GroupProjectDeletionInventory } from './group-project-deletion';
+
+export type GroupProjectDeleteStage = 'tombstone' | 'canvases' | 'guidance' | 'roles' | 'bindings' | 'actions' | 'stores';
+/** Main-owned hooks for an already reviewed execution; never accepted from an IPC or wire body. */
+export interface ReviewedGroupProjectDeleteExecution {
+  check(): void;
+  started(stage: GroupProjectDeleteStage): void;
+  completed(stage: GroupProjectDeleteStage): void;
+}
 
 const journal = groupProjectHost;
 
@@ -26,31 +35,51 @@ export async function purgeGroupProjectViews(id: string): Promise<void> {
 
 /** Build the local cascade; release is supplied by the durable membership source. */
 export function createLocalGroupProjectDeleteService(releaseBindings: (id: string) => void) {
-  const cleanup = async (id: string) => {
-    const canvas = await readGroupProjectCanvasInventory(id);
-    await removeGroupProjectFromCanvasInventory(canvas, id, writeKeyWithinCanvasBarrier);
-    await purgeGroupProjectGuidance(id);
-    // Lead and admin grants on it (#3360): the agent grants store, not a host write; safe to rerun.
-    await purgeGroupProjectRoles(id);
-    releaseBindings(id);
-    const { purgeGroupProjectActions } = await import('./actions');
-    await purgeGroupProjectActions(id);
-    await journal.finishDelete(id, { withinExclusive: true });
+  const stage = async (execution: ReviewedGroupProjectDeleteExecution | undefined, name: GroupProjectDeleteStage, run: () => void | Promise<unknown>) => {
+    execution?.check(); execution?.started(name);
+    await run();
+    execution?.completed(name);
   };
-  const service = createGroupProjectDeletionService({
-    inventory: readGroupProjectDeletionInventory,
-    cascade: async (id, expected) => withCanvasWriteBarrier(() => groupProjectHost.exclusive(id, async ({ seq }) => {
-      if (String(seq) !== expected.revisions[0]) throw new Error('The group project changed. Refresh the impact check before deleting.');
-      const current = await readGroupProjectDeletionInventory(id);
-      if (JSON.stringify(current) !== JSON.stringify(expected)) throw new Error('The impact changed. Refresh the impact check before deleting.');
-      const canvas = await readGroupProjectCanvasInventory(id);
-      if (canvas.revision !== expected.revisions[1]) throw new Error('The canvases changed. Refresh the impact check before deleting.');
-      await journal.beginDelete(id, { expectedSeq: seq, withinExclusive: true });
-      try { tel.event('clubhouse.group_project.deleted', []); }
-      catch { /* telemetry-exempt: telemetry must not interrupt the confirmed cascade. */ }
-      await cleanup(id);
-    })),
-  });
+  const cleanup = async (id: string, execution?: ReviewedGroupProjectDeleteExecution) => {
+    const canvas = await readGroupProjectCanvasInventory(id);
+    if (execution) {
+      await stage(execution, 'canvases', () => removeGroupProjectFromCanvasInventory(canvas, id, writeKeyWithinCanvasBarrier));
+      await stage(execution, 'guidance', () => purgeGroupProjectGuidance(id));
+    } else {
+      await removeGroupProjectFromCanvasInventory(canvas, id, writeKeyWithinCanvasBarrier);
+      await purgeGroupProjectGuidance(id);
+    }
+    // Lead and admin grants on it (#3360): the agent grants store, not a host write; safe to rerun.
+    if (execution) {
+      await stage(execution, 'roles', () => purgeGroupProjectRoles(id));
+      await stage(execution, 'bindings', () => releaseBindings(id));
+    } else {
+      await purgeGroupProjectRoles(id);
+      releaseBindings(id);
+    }
+    const { purgeGroupProjectActions } = await import('./actions');
+    if (execution) {
+      await stage(execution, 'actions', () => purgeGroupProjectActions(id));
+      await stage(execution, 'stores', () => journal.finishDelete(id, { withinExclusive: true }));
+    } else {
+      await purgeGroupProjectActions(id);
+      await journal.finishDelete(id, { withinExclusive: true });
+    }
+  };
+  const execute = async (id: string, expected: GroupProjectDeletionInventory, execution?: ReviewedGroupProjectDeleteExecution) => withCanvasWriteBarrier(() => groupProjectHost.exclusive(id, async ({ seq }) => {
+    execution?.check();
+    if (expected.groupProjectId !== id || String(seq) !== expected.revisions[0]) throw new Error('The group project changed. Refresh the impact check before deleting.');
+    const current = await readGroupProjectDeletionInventory(id);
+    if (JSON.stringify(current) !== JSON.stringify(expected)) throw new Error('The impact changed. Refresh the impact check before deleting.');
+    const canvas = await readGroupProjectCanvasInventory(id);
+    if (canvas.revision !== expected.revisions[1]) throw new Error('The canvases changed. Refresh the impact check before deleting.');
+    if (execution) await stage(execution, 'tombstone', () => journal.beginDelete(id, { expectedSeq: seq, withinExclusive: true }));
+    else await journal.beginDelete(id, { expectedSeq: seq, withinExclusive: true });
+    try { tel.event('clubhouse.group_project.deleted', []); }
+    catch { /* telemetry-exempt: telemetry must not interrupt the confirmed cascade. */ }
+    await cleanup(id, execution);
+  }));
+  const service = createGroupProjectDeletionService({ inventory: readGroupProjectDeletionInventory, cascade: execute });
   const recoverPending = async () => {
       const errors: unknown[] = [];
       for (const tombstone of await journal.listPendingDeletes()) {
@@ -63,6 +92,11 @@ export function createLocalGroupProjectDeleteService(releaseBindings: (id: strin
   return {
     ...service,
     recoverPending,
+    /** Host-operation admission supplies the exact private inventory. No token minting,
+     * network retry or automatic recovery here: the caller retains partial evidence. */
+    executeReviewed(id: string, expected: GroupProjectDeletionInventory, execution: ReviewedGroupProjectDeleteExecution) {
+      return execute(id, expected, execution);
+    },
     async confirm(id: string, caller: number | string, token: string) {
       try { await service.confirm(id, caller, token); }
       catch (error) {

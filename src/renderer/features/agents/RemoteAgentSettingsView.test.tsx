@@ -42,6 +42,12 @@ beforeEach(() => {
   vi.spyOn(window.clubhouse.agent, 'getDurableConfig');
 });
 const show = () => render(<RemoteAgentSettingsView agent={agent} />);
+// The baseline form mounts before its child host reads clear sharedBusy.
+async function clickReadyButton(name: string) {
+  const button = screen.getByRole('button', { name });
+  await waitFor(() => expect(button).toBeEnabled());
+  fireEvent.click(button);
+}
 
 describe('remote agent settings edits', () => {
   it('mounts only the selected-host MCP definition and protects its draft in the existing CLI/leave guard', async () => {
@@ -53,7 +59,7 @@ describe('remote agent settings edits', () => {
     fireEvent.change(screen.getByLabelText('MCP JSON'), { target: { value: '{"mcpServers":{"fixture":{"command":"inert"}}}' } });
     expect(window.clubhouse.annexClient.agentProviderMcpRead).toHaveBeenCalledExactlyOnceWith('sat', target); expect(window.clubhouse.annexClient.agentProviderMcpReview).not.toHaveBeenCalled();
     expect(localRead).not.toHaveBeenCalled(); expect(localWrite).not.toHaveBeenCalled(); expect(screen.getByLabelText('CLI ID')).toBeDisabled();
-    expect(useAgentSettingsPages.getState().dirtyPages).toContain('mcp'); fireEvent.click(screen.getByRole('button', { name: 'Close' }));
+    expect(useAgentSettingsPages.getState().dirtyPages).toContain('mcp'); await clickReadyButton('Close');
     expect(await screen.findByText('Leave with unsaved changes?')).toBeInTheDocument();
   });
   it('mounts only the selected host disk-skill editor and keeps its draft in the existing leave/provider guard', async () => {
@@ -69,7 +75,7 @@ describe('remote agent settings edits', () => {
     expect(window.clubhouse.annexClient.agentProviderSkillsReview).not.toHaveBeenCalled();
     expect(screen.getByLabelText('CLI ID')).toBeDisabled();
     expect(useAgentSettingsPages.getState().dirtyPages).toContain('skills');
-    fireEvent.click(screen.getByRole('button', { name: 'Close' }));
+    await clickReadyButton('Close');
     expect(await screen.findByText('Leave with unsaved changes?')).toBeInTheDocument();
   });
   it('mounts the selected-host instruction controller with the normal unsaved-changes guard and preserves other setting paths', async () => {
@@ -84,11 +90,11 @@ describe('remote agent settings edits', () => {
     expect(window.clubhouse.annexClient.agentInstructionsRead).toHaveBeenCalledWith('sat', target);
     fireEvent.change(screen.getByLabelText('Instructions'), { target: { value: 'Human file edit' } });
     expect(useAgentSettingsPages.getState().dirtyPages).toEqual(['instructions']); expect(screen.getByLabelText('CLI ID')).toBeDisabled();
-    fireEvent.click(screen.getByRole('button', { name: 'Close' }));
-    await screen.findByText('Leave with unsaved changes?'); fireEvent.click(screen.getByRole('button', { name: 'Cancel' }));
+    await clickReadyButton('Close');
+    await screen.findByText('Leave with unsaved changes?'); await clickReadyButton('Cancel');
     expect(screen.getByLabelText('Instructions')).toHaveValue('Human file edit'); expect(close).not.toHaveBeenCalled();
     vi.mocked(window.clubhouse.annexClient.agentInstructionsRead).mockResolvedValue({ ...source, revision: 'd'.repeat(64), content: 'Human file edit' });
-    fireEvent.click(screen.getByRole('button', { name: 'Save instructions' }));
+    await clickReadyButton('Save instructions');
     await screen.findByText('The host applied the instructions change.');
     await waitFor(() => expect(useAgentSettingsPages.getState().dirtyPages).toEqual([]));
     expect(window.clubhouse.annexClient.agentInstructionsReview).toHaveBeenCalledExactlyOnceWith('sat', { target, revision: source.revision, readProof: source.readProof, content: 'Human file edit' });
@@ -105,12 +111,12 @@ describe('remote agent settings edits', () => {
     expect(read).toHaveBeenCalledWith('sat', 'agent-settings', 'a1');
     read.mockResolvedValue(settings('New name'));
     fireEvent.change(screen.getByLabelText('Name'), { target: { value: 'New name' } });
-    fireEvent.click(screen.getByRole('button', { name: 'Save settings' }));
+    await clickReadyButton('Save settings');
     expect(await screen.findByText('Saved on Studio. Values below were read back from that computer.')).toBeInTheDocument();
     expect(command).toHaveBeenCalledWith('sat', { type: 'agent.update', agentId: 'a1', name: 'New name' });
     expect(window.clubhouse.agent.getDurableConfig).not.toHaveBeenCalled();
     expect(useAgentSettingsPages.getState().dirtyPages).toEqual([]);
-    fireEvent.click(screen.getByRole('button', { name: 'Close' }));
+    await clickReadyButton('Close');
     expect(close).toHaveBeenCalledOnce();
     expect(screen.queryByText('Leave with unsaved changes?')).not.toBeInTheDocument();
   });
@@ -119,7 +125,7 @@ describe('remote agent settings edits', () => {
     command.mockResolvedValue({ status, error: { message: 'Host refused this edit' } });
     show();
     fireEvent.change(await screen.findByLabelText('Name'), { target: { value: 'Keep my draft' } });
-    fireEvent.click(screen.getByRole('button', { name: 'Save settings' }));
+    await clickReadyButton('Save settings');
     expect(await screen.findByRole('alert')).toHaveTextContent('Host refused this edit');
     expect(screen.getByLabelText('Name')).toHaveValue('Keep my draft');
     expect(screen.queryByText(/Saved on Studio/)).not.toBeInTheDocument();
@@ -131,7 +137,7 @@ describe('remote agent settings edits', () => {
     show();
     fireEvent.change(await screen.findByLabelText('Name'), { target: { value: 'New name' } });
     read.mockRejectedValue(new Error('Host disconnected'));
-    fireEvent.click(screen.getByRole('button', { name: 'Save settings' }));
+    await clickReadyButton('Save settings');
     expect(await screen.findByRole('alert')).toHaveTextContent('Host disconnected');
     expect(screen.getByLabelText('Name')).toHaveValue('New name');
     expect(screen.queryByText(/Saved on Studio/)).not.toBeInTheDocument();
@@ -143,7 +149,7 @@ describe('remote agent settings edits', () => {
     expect(await screen.findByRole('alert')).toHaveTextContent('incomplete');
     expect(screen.queryByLabelText('Name')).not.toBeInTheDocument();
     read.mockResolvedValue(settings());
-    fireEvent.click(screen.getByRole('button', { name: 'Read settings again' }));
+    await clickReadyButton('Read settings again');
     expect(await screen.findByLabelText('Name')).toHaveValue('Host name');
   });
 
@@ -151,7 +157,7 @@ describe('remote agent settings edits', () => {
     show();
     fireEvent.change(await screen.findByLabelText('Name'), { target: { value: 'Unsaved remote name' } });
     expect(useAgentSettingsPages.getState().dirtyPages).toEqual(['settings']);
-    fireEvent.click(screen.getByRole('button', { name: 'Close' }));
+    await clickReadyButton('Close');
     expect(await screen.findByText('Leave with unsaved changes?')).toBeInTheDocument();
     expect(close).not.toHaveBeenCalled();
     fireEvent.click(screen.getByTestId('confirm-destructive-cancel'));
@@ -189,7 +195,7 @@ describe('remote agent settings edits', () => {
     read.mockResolvedValue({ ...settings(), sleeping: false });
     show();
     expect(await screen.findByLabelText('Name')).toBeDisabled();
-    expect(screen.getByLabelText('Auto-sleep')).toBeEnabled();
+    await waitFor(() => expect(screen.getByLabelText('Auto-sleep')).toBeEnabled());
     expect(screen.getByLabelText('CLI ID')).toBeDisabled();
     expect(screen.getByText(/MCP definitions and rules have no remote edit command yet/)).toHaveTextContent('no remote edit command');
     expect(screen.getByRole('link', { name: 'Track the remaining settings in #3993' })).toHaveAttribute('href', 'https://github.com/Agent-Clubhouse/Clubhouse/issues/3993');
@@ -199,7 +205,7 @@ describe('remote agent settings edits', () => {
     show();
     fireEvent.click(await screen.findByLabelText('Let this agent manage helpers'));
     read.mockResolvedValue({ ...settings(), orchestration: { ...settings().orchestration, orchestrate: true } });
-    fireEvent.click(screen.getByRole('button', { name: 'Save settings' }));
+    await clickReadyButton('Save settings');
     await screen.findByText(/Saved on Studio/);
     expect(command).toHaveBeenCalledWith('sat', { type: 'agent.update', agentId: 'a1', orchestration: { orchestrate: true } });
     expect(screen.getByLabelText('Let this agent manage helpers')).toBeChecked();
@@ -209,7 +215,7 @@ describe('remote agent settings edits', () => {
     command.mockResolvedValue({ status: 'rejected', error: { message: 'Helper limit exceeds host cap' } });
     show();
     fireEvent.change(await screen.findByLabelText('Helpers at once'), { target: { value: '9' } });
-    fireEvent.click(screen.getByRole('button', { name: 'Save settings' }));
+    await clickReadyButton('Save settings');
     expect(await screen.findByRole('alert')).toHaveTextContent('Helper limit exceeds host cap');
     expect(screen.getByLabelText('Helpers at once')).toHaveValue(9);
     expect(screen.queryByText(/Saved on Studio/)).not.toBeInTheDocument();
@@ -218,11 +224,11 @@ describe('remote agent settings edits', () => {
   it('resets helpers through the existing host command and reports a failed reset honestly', async () => {
     show();
     await screen.findByLabelText('Helpers at once');
-    fireEvent.click(screen.getByRole('button', { name: 'Use host helper defaults' }));
+    await clickReadyButton('Use host helper defaults');
     await screen.findByText(/Helper defaults saved on Studio/);
     expect(command).toHaveBeenCalledWith('sat', { type: 'agent.update', agentId: 'a1', orchestration: null });
     command.mockResolvedValue({ status: 'failed', error: { message: 'Storage is read-only' } });
-    fireEvent.click(screen.getByRole('button', { name: 'Use host helper defaults' }));
+    await clickReadyButton('Use host helper defaults');
     expect(await screen.findByRole('alert')).toHaveTextContent('Storage is read-only');
     expect(screen.queryByText(/Helper defaults saved/)).not.toBeInTheDocument();
   });
@@ -231,12 +237,12 @@ describe('remote agent settings edits', () => {
     show();
     fireEvent.change(await screen.findByLabelText('CLI ID'), { target: { value: 'codex-cli' } });
     command.mockResolvedValueOnce({ status: 'completed', result: { agentId: 'a1', provider: 'codex-cli', expectedState: 'host-token', canSave: true, blocked: null, settingsReset: ['model'], nextStart: 'new_session' } });
-    fireEvent.click(screen.getByRole('button', { name: 'Preview CLI change' }));
+    await clickReadyButton('Preview CLI change');
     expect(await screen.findByText('The host allows this selection.')).toBeInTheDocument();
     expect(screen.getByRole('button', { name: 'Apply CLI change' })).toBeEnabled();
     expect(command).toHaveBeenLastCalledWith('sat', { type: 'agent.providerPreview', contractVersion: 2, agentId: 'a1', provider: 'codex-cli' });
     read.mockResolvedValue(settings('Host name', 'codex-cli'));
-    fireEvent.click(screen.getByRole('button', { name: 'Apply CLI change' }));
+    await clickReadyButton('Apply CLI change');
     expect(await screen.findByText('CLI saved on Studio. It has not been started.')).toBeInTheDocument();
     expect(command).toHaveBeenLastCalledWith('sat', { type: 'agent.providerChange', contractVersion: 2, agentId: 'a1', provider: 'codex-cli', expectedState: 'host-token' });
   });
@@ -245,10 +251,10 @@ describe('remote agent settings edits', () => {
     show();
     fireEvent.change(await screen.findByLabelText('CLI ID'), { target: { value: 'codex-cli' } });
     command.mockResolvedValueOnce({ status: 'completed', result: { agentId: 'a1', provider: 'codex-cli', expectedState: 'token', canSave: true, settingsReset: [], nextStart: 'new_session' } });
-    fireEvent.click(screen.getByRole('button', { name: 'Preview CLI change' }));
+    await clickReadyButton('Preview CLI change');
     await screen.findByText('The host allows this selection.');
     command.mockResolvedValueOnce({ status: 'rejected', error: { message: 'The agent changed state' } });
-    fireEvent.click(screen.getByRole('button', { name: 'Apply CLI change' }));
+    await clickReadyButton('Apply CLI change');
     expect(await screen.findByRole('alert')).toHaveTextContent('The agent changed state');
     expect(screen.getByLabelText('CLI ID')).toHaveValue('codex-cli');
     expect(screen.queryByText(/CLI saved/)).not.toBeInTheDocument();
@@ -256,17 +262,25 @@ describe('remote agent settings edits', () => {
 
   it('shows a preview refusal and never offers an apply action for it', async () => {
     command.mockResolvedValue({ status: 'rejected', error: { message: 'Provider unavailable on host' } });
+    let finishMcpRead!: () => void;
+    window.clubhouse.annexClient.agentProviderMcpRead = vi.fn(() => new Promise<never>((_resolve, reject) => {
+      finishMcpRead = () => reject(new Error('agent_provider_mcp_not_supported_or_outcome_unknown'));
+    }));
     show();
     await screen.findByLabelText('CLI ID');
-    fireEvent.click(screen.getByRole('button', { name: 'Preview CLI change' }));
+    expect(screen.getByRole('button', { name: 'Preview CLI change' })).toBeDisabled();
+    expect(command).not.toHaveBeenCalled();
+    await act(async () => finishMcpRead());
+    await clickReadyButton('Preview CLI change');
     expect(await screen.findByRole('alert')).toHaveTextContent('Provider unavailable on host');
+    expect(command).toHaveBeenCalledExactlyOnceWith('sat', { type: 'agent.providerPreview', contractVersion: 2, agentId: 'a1', provider: 'claude-code' });
     expect(screen.queryByRole('button', { name: 'Apply CLI change' })).not.toBeInTheDocument();
   });
 
   it('retains drafts when competing host edits differ from the requested readback', async () => {
     show();
     fireEvent.change(await screen.findByLabelText('Name'), { target: { value: 'My draft' } });
-    fireEvent.click(screen.getByRole('button', { name: 'Save settings' }));
+    await clickReadyButton('Save settings');
     expect(await screen.findByRole('alert')).toHaveTextContent('readback differs');
     expect(screen.getByLabelText('Name')).toHaveValue('My draft');
     expect(screen.queryByText(/Saved on Studio/)).not.toBeInTheDocument();
@@ -286,14 +300,14 @@ describe('PHONE16 execution-policy fields', () => {
   it('saves only the changed sandbox on its original reviewed epoch, independently of Access and approval', async () => {
     read.mockResolvedValueOnce(policySettings()).mockResolvedValue(policySettings('workspace-write')); show();
     fireEvent.change(await screen.findByLabelText('Sandbox'), { target: { value: 'workspace-write' } });
-    fireEvent.click(screen.getByRole('button', { name: 'Save settings' }));
+    await clickReadyButton('Save settings');
     await screen.findByText('Saved on Studio. Values below were read back from that computer.');
     expect(command).toHaveBeenCalledExactlyOnceWith('sat', { type: 'agent.update', agentId: 'a1', sandbox: 'workspace-write', epoch: 'original-policy-epoch', expectedState: 'a'.repeat(48) });
     expect(screen.getByLabelText('Approval policy')).toHaveValue('never');
   });
   it('clears exactly the approval override and preserves the sandbox draft/readback', async () => {
     read.mockResolvedValueOnce(policySettings()).mockResolvedValue(policySettings('read-only', null)); show();
-    fireEvent.change(await screen.findByLabelText('Approval policy'), { target: { value: '' } }); fireEvent.click(screen.getByRole('button', { name: 'Save settings' }));
+    fireEvent.change(await screen.findByLabelText('Approval policy'), { target: { value: '' } }); await clickReadyButton('Save settings');
     await screen.findByText('Saved on Studio. Values below were read back from that computer.');
     expect(command).toHaveBeenCalledExactlyOnceWith('sat', { type: 'agent.update', agentId: 'a1', approvalPolicy: null, epoch: 'original-policy-epoch', expectedState: 'a'.repeat(48) });
     expect(screen.getByLabelText('Sandbox')).toHaveValue('read-only');
@@ -301,7 +315,7 @@ describe('PHONE16 execution-policy fields', () => {
   it.each(['sleeping', 'always'])('obeys host %s editability while currently running', async editable => {
     read.mockResolvedValue({ ...policySettings('read-only', 'never', editable), sleeping: false }); show();
     const sandbox = await screen.findByLabelText('Sandbox');
-    if (editable === 'always') expect(sandbox).toBeEnabled(); else expect(sandbox).toBeDisabled();
+    if (editable === 'always') await waitFor(() => expect(sandbox).toBeEnabled()); else expect(sandbox).toBeDisabled();
   });
   it('refuses malformed policy fields without substituting defaults or submitting a command', async () => {
     read.mockResolvedValue(policySettings('unknown-sandbox')); show(); await screen.findByRole('alert');
@@ -311,7 +325,7 @@ describe('PHONE16 execution-policy fields', () => {
     let finish!: () => void; command.mockImplementationOnce(() => new Promise<void>(resolve => { finish = resolve; }));
     read.mockResolvedValue(policySettings()); show();
     fireEvent.change(await screen.findByLabelText('Sandbox'), { target: { value: 'workspace-write' } });
-    fireEvent.click(screen.getByRole('button', { name: 'Save settings' }));
+    await clickReadyButton('Save settings');
     await waitFor(() => expect(command).toHaveBeenCalledOnce());
     await act(async () => { useAnnexClientStore.setState({ satellites: [{ id: 'sat', fingerprint: 'sat', alias: 'Studio', state: 'connected', connectionGeneration: 2 }] as never }); });
     await waitFor(() => expect(screen.getByLabelText('Sandbox')).toHaveValue('read-only'));
@@ -321,7 +335,7 @@ describe('PHONE16 execution-policy fields', () => {
   });
   it('keeps policy axes out of a legacy-only edit even when the host offers them', async () => {
     const view = policySettings(); read.mockResolvedValueOnce(view).mockResolvedValue({ ...view, settings: { ...view.settings, name: { value: 'Edited', editable: 'sleeping' } } }); show();
-    fireEvent.change(await screen.findByLabelText('Name'), { target: { value: 'Edited' } }); fireEvent.click(screen.getByRole('button', { name: 'Save settings' }));
+    fireEvent.change(await screen.findByLabelText('Name'), { target: { value: 'Edited' } }); await clickReadyButton('Save settings');
     await screen.findByText('Saved on Studio. Values below were read back from that computer.');
     expect(command).toHaveBeenCalledExactlyOnceWith('sat', { type: 'agent.update', agentId: 'a1', name: 'Edited' });
   });

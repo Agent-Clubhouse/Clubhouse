@@ -189,7 +189,7 @@ function patchForMachine(patch: MembershipPatch, machine: string, current: Group
 
 /** Private durable pre-POST claim. Presence, even after interrupted settlement, forbids automatic resend. */
 interface OutboxAttempt { version: 1; batchId: string; since: string; sourceMachine: string; host: string; payloadHash: string }
-type OutboxItem = QueuedWrite & { host: string; attempt?: OutboxAttempt };
+type OutboxItem = QueuedWrite & { host: string; attempt?: OutboxAttempt; membershipQualified?: true; unattributed?: string[] };
 const UNKNOWN_WRITE = 'The host may have applied this change. Check its current state before making a new change; this operation will not be sent again automatically.';
 const outcomeUnknown = (reason = UNKNOWN_WRITE) => new GroupProjectHostError('outcome_unknown', reason);
 interface StoredList<T> { version: 1; items: T[] }
@@ -1726,7 +1726,7 @@ class GroupProjectHostService {
           && !(i.attempt !== undefined && !item.author.agentId && item.author.label === 'user'));
         await this.enqueue(project, item);
         if (this.link?.connected(host) && !waiting) {
-          const sent = await this.sendClaimed(host, [item], [stripHost(item)]);
+          const sent = await this.sendClaimed(host, [item]);
           const result = sent.response?.results.find((r) => r.id === item.id);
           if (!result) {
             if (!sent.notSent) throw outcomeUnknown();
@@ -1745,6 +1745,7 @@ class GroupProjectHostService {
     if (outcome.result?.status === 'applied') {
       if (write.op === 'post') noteLocalGroupRequestResult(item.id, project.id, (outcome.result.result as BulletinMessage).id);
       if (await this.settle(item, { status: 'applied' })) await this.removeFromOutbox(new Set([item.id]));
+      if (item.unattributed?.length) await this.recordRefusal(item, `A saved change for ${item.unattributed.join(', ')} couldn't be applied: it wasn't clear which computer's agent it was for.`, { settle: false });
       await this.syncFrom(host).catch((err: unknown) => {
         // telemetry-exempt: the copy catches up on the host's next notice
         appLog('core:group-project', 'warn', 'Could not catch up after a write', { meta: { id: project.id, error: err instanceof Error ? err.message : String(err) } });
@@ -1896,14 +1897,24 @@ class GroupProjectHostService {
   }
 
   /** The durable claim precedes BOTH send paths. Transport exceptions never prove non-dispatch. */
-  private async sendClaimed(host: string, batch: OutboxItem[], writes: QueuedWrite[]): Promise<{ response?: WriteResponse; notSent: boolean }> {
+  private async sendClaimed(host: string, batch: OutboxItem[]): Promise<{ response?: WriteResponse; notSent: boolean }> {
+    // Freeze qualification before dispatch, including legacy outbox entries. A pending
+    // approval must always see precisely the payload used on its first attempt.
+    for (const item of batch) {
+      if (item.write.op !== 'membership' || item.membershipQualified) continue;
+      const qualified = await this.qualifiedForReplay(stripHost(item));
+      item.write = qualified.item.write;
+      item.membershipQualified = true;
+      item.unattributed = qualified.unattributed;
+    }
+    const writes = batch.map(stripHost);
     const ids = new Set(batch.map(item => item.id));
     const link = this.link, sourceMachine = this.selfMachine();
     if (!link || !sourceMachine) return { notSent: true };
     const attempt: OutboxAttempt = { version: 1, batchId: randomUUID(), since: new Date().toISOString(),
       sourceMachine, host, payloadHash: createHash('sha256').update(canonical(writes)).digest('hex') };
     try {
-      await this.editOutbox(items => ({ items: items.map(item => ids.has(item.id) ? { ...item, attempt } : item), result: undefined }));
+      await this.editOutbox(items => ({ items: items.map(item => ids.has(item.id) ? { ...item, ...batch.find(entry => entry.id === item.id)!, attempt } : item), result: undefined }));
     } catch {
       // telemetry-exempt: no transport ran, but a committed attempt must remain
       // unknown. Only an authoritative reload proving each original item unclaimed
@@ -1954,8 +1965,7 @@ class GroupProjectHostService {
           return i.host === host && i.attempt === undefined && !blocked.has(lane) && !closed.has(lane);
         }).slice(0, FLUSH_BATCH);
         if (batch.length === 0 || !this.link?.connected(host)) break;
-        const replay = await Promise.all(batch.map(item => this.qualifiedForReplay(stripHost(item))));
-        const { response } = await this.sendClaimed(host, batch, replay.map(r => r.item));
+        const { response } = await this.sendClaimed(host, batch);
         if (!response) break;
         const answered = new Set<string>();
         const awaitingApproval = new Set<string>();
@@ -1976,7 +1986,7 @@ class GroupProjectHostService {
           } else if (result.status === 'applied') {
             if (item.write.op === 'post') noteLocalGroupRequestResult(item.id, item.groupProjectId, (result.result as BulletinMessage).id);
             if (await this.settle(item, { status: 'applied' })) answered.add(item.id);
-            const unattributed = replay[batch.indexOf(item)].unattributed;
+            const unattributed = item.unattributed ?? [];
             if (unattributed.length) await this.recordRefusal(item, `A saved change for ${unattributed.join(', ')} couldn't be applied: it wasn't clear which computer's agent it was for.`, { settle: false });
           }
         }
@@ -2006,17 +2016,18 @@ class GroupProjectHostService {
    */
   private async qualifiedForReplay(item: QueuedWrite): Promise<{ item: QueuedWrite; unattributed: string[] }> {
     const self = this.selfMachine();
-    if (item.write.op !== 'membership' || !self) return { item, unattributed: [] };
+    if (item.write.op !== 'membership') return { item, unattributed: [] };
+    if (!self) throw new Error('Membership qualification needs this computer’s identity.');
     try {
       const replica = await this.replicaFor(item.groupProjectId);
-      if (!replica) return { item, unattributed: [] };
+      if (!replica) throw new Error('Membership qualification needs its replica.');
       const [current, facts] = await Promise.all([readMembershipFile(item.groupProjectId, this.hostMachineOf(replica)), this.agentFacts()]);
       const { patch, unattributed } = qualifyQueuedPatch(item.write.patch, self, current, (id) => facts.has(id));
       return { item: { ...item, write: { op: 'membership', patch } }, unattributed };
     } catch (err) {
-      // telemetry-exempt: sent as queued; the host refuses or drops what it can't read
+      // telemetry-exempt: leave the intent unsent until qualification can be preserved
       appLog('core:group-project', 'warn', 'Could not rekey a waiting membership write', { meta: { id: item.groupProjectId, error: err instanceof Error ? err.message : String(err) } });
-      return { item, unattributed: [] };
+      throw err;
     }
   }
 

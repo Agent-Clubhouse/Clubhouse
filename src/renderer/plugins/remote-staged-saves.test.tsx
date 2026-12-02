@@ -156,3 +156,31 @@ it('keeps an unsupported-ownership large draft dirty without upload or publicati
     else Reflect.deleteProperty(process, 'getuid');
   }
 });
+
+it.each([
+  ['linux', 'This Linux host cannot verify all file permissions and attributes'],
+  ['win32', 'This Windows host cannot yet verify file identity, preserve security metadata'],
+] as const)('keeps a refused %s large-save draft dirty and sends no mutation', async (platform, message) => {
+  const descriptor = Object.getOwnPropertyDescriptor(process, 'platform')!;
+  saves = new StagedFileSaves({ journalRoot: () => path.join(root, 'journal') });
+  try {
+    Object.defineProperty(process, 'platform', { ...descriptor, value: platform });
+    const api = mount();
+    await waitFor(() => expect(onSave).toBeTypeOf('function'));
+    expect(screen.getByRole('note')).toHaveTextContent(message);
+    const tab = fileState.getTabByPath('draft.txt')!;
+    act(() => { setDraft!(draft); fileState.setTabDirty(tab.id, true); });
+    let outcome: boolean | undefined;
+    await act(async () => { outcome = await onSave!(draft); });
+    expect(outcome).toBe(false);
+    expect(screen.getByRole('textbox', { name: 'Current draft' })).toHaveValue(draft);
+    expect(fileState.getTab(tab.id)?.isDirty).toBe(true);
+    expect(api.ui.showError).toHaveBeenCalledWith(expect.stringContaining(message));
+    expect(api.ui.showError).toHaveBeenCalledWith(expect.stringContaining('Host file unchanged; draft retained'));
+    const requests = vi.mocked(window.clubhouse.annexClient.fileOperation).mock.calls.map(([, , request]) => request.op);
+    expect(requests.filter(op => ['write', 'saveBegin', 'saveChunk', 'saveCommit', 'saveAbort'].includes(op))).toEqual([]);
+    expect(commits).toBe(0);
+  } finally { Object.defineProperty(process, 'platform', descriptor); }
+  expect(await fs.readFile(target, 'utf8')).toBe(original);
+  expect(await fs.readdir(root)).toEqual(['draft.txt']);
+});
