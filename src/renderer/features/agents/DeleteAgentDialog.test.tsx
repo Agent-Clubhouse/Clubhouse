@@ -192,6 +192,8 @@ describe('DeleteAgentDialog', () => {
     expect(screen.getByText('Commit & push')).toBeInTheDocument();
     expect(screen.getByText('Cleanup branch')).toBeInTheDocument();
     expect(screen.getByText('Save as patch')).toBeInTheDocument();
+    expect(screen.getByText('Save working file contents to a .patch file, then delete. Commit history and staging are not preserved.')).toBeInTheDocument();
+    expect(screen.queryByText('Export all changes to a .patch file, then delete.')).not.toBeInTheDocument();
     expect(screen.getByText('Force delete')).toBeInTheDocument();
     expect(screen.getByText('Leave files')).toBeInTheDocument();
   });
