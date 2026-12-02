@@ -691,9 +691,19 @@ describe('original group write authority', () => {
     try {
       const first = await send(original, admission().authority); expect(first.results[0].status).toBe('applied');
       clock.mockReturnValue(start - 30_001);
-      await expect(send(original, admission().authority)).rejects.toMatchObject({ code: 'outcome_unknown', message: expect.stringContaining('already has a receipt') });
+      await expect(send(original, admission().authority)).rejects.toMatchObject({ code: 'outcome_unknown', message: expect.stringContaining('may have been admitted') });
       clock.mockReturnValue(start);
       expect(await send(original, admission().authority)).toEqual(first);
+      // An evicted receipt's persisted barrier is also evidence of possible prior admission.
+      await as(A, async () => {
+        const file = A.paths!.networkAppliedPath(), saved = JSON.parse(await fsp.readFile(file, 'utf8'));
+        saved.items = saved.items.filter((row: { id: string }) => row.id !== original.id);
+        saved.watermarks = { [B.fp]: Date.parse(original.queuedAt) };
+        await fsp.writeFile(file, JSON.stringify(saved));
+        A.host!.groupProjectHost._resetForTesting(); A.host!.groupProjectHost.setNetworkLink(linkFor(A));
+      });
+      clock.mockReturnValue(start - 30_001);
+      await expect(send(original, admission().authority)).rejects.toMatchObject({ code: 'outcome_unknown', message: expect.stringContaining('may have been admitted') });
       expect((await as(A, h => h.groupProjectHost.readTopic(id, 'work'))).filter(post => post.body === 'effect before rollback')).toHaveLength(1);
     } finally { clock.mockRestore(); }
   });

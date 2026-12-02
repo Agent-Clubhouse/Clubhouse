@@ -2201,7 +2201,7 @@ class GroupProjectHostService {
         // Only an absent receipt proves that this refusal precedes its first claim.
         const known = (await this.loadApplied()).some(record => record.machine === machine && record.id === item.id);
         authority.assertRequest();
-        if (known) throw outcomeUnknown('The sender clock is ahead, but this write already has a receipt. Its outcome was not resubmitted.');
+        if (known || Date.parse(item.queuedAt) <= (this.appliedWatermarks[machine] ?? -Infinity)) throw outcomeUnknown('The sender clock is ahead and the original write may have been admitted. No effects were repeated.');
         return refused('The sender clock is more than 30 seconds ahead of this host. No write was admitted.');
       }
       if (!Number.isFinite(age) || age >= APPLIED_TTL_MS) throw outcomeUnknown('The original write is expired or unavailable; it was not resubmitted.');
