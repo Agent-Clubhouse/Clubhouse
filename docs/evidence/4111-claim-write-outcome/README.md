@@ -1,6 +1,6 @@
 # Durable queue / pre-send claim persistence outcome
 
-> Superseded for the post-commit acknowledgement/cache boundary by [correction-in-process](correction-in-process/README.md). The original 175-pass receipt remains attributed to 30d2b9062; its lost-ack fixture reset the host before the first flush and did not prove same-process safety.
+> Superseded for the post-commit acknowledgement/cache boundary by [correction-in-process](correction-in-process/README.md), then composed with landed #4145 in [composed-main](composed-main/README.md). The original 175-pass receipt remains attributed to 30d2b9062; its lost-ack fixture reset the host before the first flush and did not prove same-process safety.
 
 Part of #4111 (checkbox6 only). Part of #3997. Part of #4013. No full-issue closing claim.
 
