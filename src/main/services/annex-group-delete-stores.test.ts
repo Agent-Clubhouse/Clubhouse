@@ -1,3 +1,5 @@
+import * as syncFs from 'fs';
+import { writeMembershipFile } from './group-project-membership-file';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import * as fs from 'fs/promises';
 import * as os from 'os';
@@ -147,4 +149,50 @@ it.each(['record', 'authority'])('a late %s change during native tombstone prepa
   expect(e.operations.status(owner, admission.operation, () => {}).applied).toBe(false);
   expect(release).not.toHaveBeenCalled(); expect(await groupProjectHost.listPendingDeletes()).toEqual([]);
   expect(await groupProjectHost.get(project.id)).not.toBeNull(); expect(fixture.bindings).toHaveLength(1);
+});
+
+it.each(['membership', 'group authority', 'binding'])('a %s change during the tombstone temp write is rechecked before rename', async kind => {
+  const project = await groupProjectHost.create('Keep until final rename');
+  await groupProjectHost.post(project.id, 'Ada', 'general', 'Keep the board');
+  fixture.bindings = [{ agentId: 'ada', agentName: 'Ada', targetId: project.id, targetKind: 'group-project' }];
+  const release = vi.fn(), e = engine(release), admission = await review(e, project.id);
+  const tombstone = path.join(fixture.home, '.clubhouse-dev', 'group-projects', 'tombstones.json');
+  const originalOpen = syncFs.promises.open.bind(syncFs.promises);
+  const rename = vi.spyOn(syncFs.promises, 'rename');
+  let injected = false;
+  const open = vi.spyOn(syncFs.promises, 'open').mockImplementation(async (...args) => {
+    const handle = await originalOpen(...args);
+    if (String(args[0]).startsWith(path.join(path.dirname(tombstone), '.tombstones.json.tmp-'))) {
+      const write = handle.writeFile.bind(handle);
+      vi.spyOn(handle, 'writeFile').mockImplementation(async (...writeArgs) => {
+        await write(...writeArgs);
+        injected = true;
+        await withoutGroupWriteScope(async () => {
+          if (kind === 'membership') {
+            const membership = await groupProjectHost.getMembership(project.id);
+            membership.explicit.push({ address: 'new-member', kind: 'durable', addedAt: 'during temp write' });
+            await writeMembershipFile(project.id, membership);
+          } else if (kind === 'group authority') {
+            await groupProjectRegistry.setScope(project.id, { ...project.scope!, reach: 'network' });
+          } else {
+            fixture.bindings.push({ agentId: 'new-member', agentName: 'Unreviewed member', targetId: project.id, targetKind: 'group-project' });
+          }
+        });
+      });
+    }
+    return handle;
+  });
+  try {
+    const result = await e.operations.submit(owner, { operation: admission.operation, admission: admission.admission }, () => {});
+    expect(injected).toBe(true);
+    // The generic writer records attempted IO conservatively; no success or rollback is invented.
+    expect(result.applied).toBeNull(); expect(result.error).toBe('group_delete_outcome_unknown');
+    expect(rename.mock.calls.some(([, to]) => String(to) === tombstone)).toBe(false);
+    expect(release).not.toHaveBeenCalled();
+    expect(await groupProjectHost.listPendingDeletes()).toEqual([]);
+    expect(await groupProjectHost.get(project.id)).not.toBeNull();
+    expect((await groupProjectHost.readTopic(project.id, 'general')).some(m => m.body === 'Keep the board')).toBe(true);
+    expect((await fs.readdir(path.dirname(tombstone))).some(name => name.startsWith('.tombstones.json.tmp-'))).toBe(false);
+    expect(fixture.bindings.map(b => b.agentId)).toEqual(kind === 'binding' ? ['ada', 'new-member'] : ['ada']);
+  } finally { open.mockRestore(); rename.mockRestore(); }
 });

@@ -81,16 +81,22 @@ export function createAnnexGroupDelete(overrides: Partial<GroupDeleteHostDeps> =
           const result: GroupDeleteResult = { stages: GROUP_DELETE_STAGES.map(stage => ({ stage, state: 'not_started' })), members: reviewed.members.map(m => ({ address: m.address, binding: 'unresolved' })) };
           const before = new Set(state.bindings());
           const effects = new Set<string>();
+          let tombstoneCompleted = false;
           try {
             fence(); state.check();
             if (!await deps.allowed(slot.asker, change.target.groupProjectId)) return reject('target_unavailable');
             const latest = await deps.state(change.target.groupProjectId); fence(); state.check(); latest.check();
             if (latest.key !== state.key) return reject('stale');
             await withGroupWriteScope({ groupProjectId: change.target.groupProjectId, active: true, effects,
-              check: () => { fence(); if (effects.size === 0) state.check(); } }, () => deps.execute(change.target.groupProjectId, state.inventory, {
-                check: () => { fence(); if (effects.size === 0) state.check(); },
+              check: () => { fence(); if (!tombstoneCompleted) state.check(); } }, () => deps.execute(change.target.groupProjectId, state.inventory, {
+                check: () => { fence(); if (!tombstoneCompleted) state.check(); },
                 started(stage) { result.stages.find(s => s.stage === stage)!.state = 'unresolved'; },
-                completed(stage) { result.stages.find(s => s.stage === stage)!.state = 'completed'; },
+                completed(stage) {
+                  // An attempted temp write is not publication. Keep the full original
+                  // witness live through every check until beginDelete has completed.
+                  if (stage === 'tombstone') tombstoneCompleted = true;
+                  result.stages.find(s => s.stage === stage)!.state = 'completed';
+                },
               }));
             const after = new Set(state.bindings());
             for (const member of result.members) member.binding = after.has(member.address) ? 'unresolved' : before.has(member.address) ? 'observed_unbound' : 'no_applicable_binding_on_host';
