@@ -85,3 +85,49 @@ it.each(['preview_provider', 'change_provider'] as const)('cannot bypass a disab
 it('keeps the actor key stable between preview and apply without binding a display alias', () => {
   expect(capture('preview_provider')!.key).toBe(capture('change_provider')!.key);
 });
+
+// #4011: this computer's own Dispatcher sleeping its own bound agent for the other computer's Dispatcher.
+import { runOwnDispatcherSleep } from './federation-own-sleep';
+const own = (current = () => true, over: Record<string, unknown> = {}) => ({ dispatcherId: 'local-dispatcher', targetId: 'target', machine, callerAgentId: 'dispatcher', current, ...over });
+const captureOwn = (tool: 'sleep_agent' | 'preview_provider' | 'change_provider' = 'sleep_agent', targetId = 'target') =>
+  captureRecipientDispatcherControl('local-dispatcher', targetId, tool, {});
+
+it('admits only sleep_agent for the exact own Dispatcher and target inside the token, with a live fence', async () => {
+  let live = true;
+  await runOwnDispatcherSleep(own(() => live), async () => {
+    const control = captureOwn()!;
+    expect(control).toBeDefined();
+    expect(() => control.assertAuthorized()).not.toThrow();
+    live = false;
+    expect(() => control.assertAuthorized()).toThrow('permission_revoked');
+  });
+  expect(state.capture).not.toHaveBeenCalled();
+});
+
+it('is single use: a second, parallel or late capture from the same caller and target is denied', async () => {
+  let held: ReturnType<typeof captureOwn>;
+  await runOwnDispatcherSleep(own(), async () => {
+    held = captureOwn();
+    expect(() => captureOwn()).toThrow('permission_revoked');
+  });
+  await runOwnDispatcherSleep(own(), async () => {
+    const results = await Promise.allSettled([Promise.resolve().then(() => captureOwn()), Promise.resolve().then(() => captureOwn())]);
+    expect(results.filter((r) => r.status === 'fulfilled')).toHaveLength(1);
+    expect(results.filter((r) => r.status === 'rejected')).toHaveLength(1);
+  });
+  let late: Promise<unknown> | undefined;
+  await runOwnDispatcherSleep(own(), async () => { late = new Promise((resolve) => setTimeout(resolve, 5)).then(() => captureOwn()); });
+  await expect(late).rejects.toThrow('permission_revoked');
+  expect(() => held!.assertAuthorized()).toThrow('permission_revoked');
+  expect(() => captureOwn()).toThrow('permission_revoked');
+});
+
+it.each(['preview_provider', 'change_provider'] as const)('keeps the deny for %s inside the token', async (tool) => {
+  await runOwnDispatcherSleep(own(), async () => { expect(() => captureOwn(tool)).toThrow('permission_revoked'); });
+});
+
+it('keeps the deny for another target, another Dispatcher or another remote caller', async () => {
+  await runOwnDispatcherSleep(own(), async () => { expect(() => captureOwn('sleep_agent', 'other-target')).toThrow('permission_revoked'); });
+  await runOwnDispatcherSleep(own(() => true, { dispatcherId: 'other-dispatcher' }), async () => { expect(() => captureOwn()).toThrow('permission_revoked'); });
+  await runOwnDispatcherSleep(own(() => true, { callerAgentId: 'someone-else' }), async () => { expect(() => captureOwn()).toThrow('permission_revoked'); });
+});

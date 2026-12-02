@@ -2,7 +2,7 @@ import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { SEEN_TTL_MS } from './annex-control';
 import { createHash } from 'node:crypto';
 import { TERMINAL_FILE_DROP_LIMITS as LIMIT } from '../../shared/terminal-file-drop';
-import { parseTerminalDropManifest, TerminalFileDrops, type TerminalDropStage, type TerminalDropTarget } from './terminal-file-drop';
+import { parseTerminalDropManifest, TERMINAL_DROP_REVALIDATE_MS, TerminalFileDrops, type TerminalDropStage, type TerminalDropTarget } from './terminal-file-drop';
 let service: TerminalFileDrops, stage: TerminalDropStage, target: TerminalDropTarget, create: ReturnType<typeof vi.fn>, now: number, live: boolean;
 let retired: () => void;
 const bytes = Buffer.from('inert binary\0é');
@@ -155,4 +155,123 @@ it('B1 retirement in the final pre-write fence is refused before the native inse
   vi.mocked(target.insert).mockImplementation((text, current) => { live = false; current(); nativeWrite(text); });
   expect(await service.commit('original-pair/pty', a, () => {})).toMatchObject({ state: 'refused' });
   expect(nativeWrite).not.toHaveBeenCalled(); expect(stage.remove).toHaveBeenCalledTimes(1);
+});
+
+// #4107: a receiving admission whose original target has gone is retired by a bounded check, with no request arriving.
+const STEP = TERMINAL_DROP_REVALIDATE_MS;
+async function tick(ms: number) { now += ms; await vi.advanceTimersByTimeAsync(ms); }
+it('a stale target retires at the next bounded check without any request, releasing staging and the reservation once, with no insertion', async () => {
+  vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+  try {
+    const a = await uploaded();
+    await tick(STEP); expect(stage.remove).not.toHaveBeenCalled(); // healthy: untouched
+    live = false;
+    await tick(STEP);
+    expect(stage.remove).toHaveBeenCalledTimes(1); expect(target.insert).not.toHaveBeenCalled();
+    await tick(STEP * 4); expect(stage.remove).toHaveBeenCalledTimes(1);
+    // The reservation is back: a batch that needs all of it is admitted.
+    const huge = { version: 1, files: Array.from({ length: 4 }, (_, i) => ({ name: `${i}.bin`, bytes: LIMIT.reservedBytes / 4, digest: 'a'.repeat(64) })) };
+    await service.begin('fresh', huge, { ...target, current: () => {} });
+    // The owner still reads a retained refusal, and commit can never insert.
+    expect(await service.status('original-pair/pty', a.operation, () => {})).toMatchObject({ state: 'refused', error: 'terminal_drop_not_inserted' });
+    expect(await service.commit('original-pair/pty', a, () => {})).toMatchObject({ state: 'refused' });
+    expect(target.insert).not.toHaveBeenCalled(); expect(stage.remove).toHaveBeenCalledTimes(1);
+  } finally { vi.useRealTimers(); }
+});
+it('a stale target and a request arriving together release once and never insert', async () => {
+  vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+  try {
+    const a = await uploaded(); live = false;
+    let gate!: () => void;
+    vi.mocked(stage.remove).mockImplementation(() => new Promise<void>(resolve => { gate = resolve; }));
+    const timerCheck = tick(STEP);
+    await vi.waitFor(() => expect(gate).toBeTypeOf('function'));
+    const commit = service.commit('original-pair/pty', a, () => {});
+    const status = service.status('original-pair/pty', a.operation, () => {});
+    gate(); await timerCheck;
+    expect(await commit).toMatchObject({ state: 'refused' }); expect(await status).toMatchObject({ state: 'refused' });
+    expect(stage.remove).toHaveBeenCalledTimes(1); expect(target.insert).not.toHaveBeenCalled();
+  } finally { vi.useRealTimers(); }
+});
+it('a request already in flight when the check fires finishes first, then the check sees what it left', async () => {
+  vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+  try {
+    const a = await uploaded(); let resume!: () => void;
+    vi.mocked(stage.finish).mockImplementation(async () => { await new Promise<void>(resolve => { resume = resolve; }); return { text: 'safe text', check: vi.fn() }; });
+    const work = service.commit('original-pair/pty', a, () => {}); await vi.waitFor(() => expect(resume).toBeTypeOf('function'));
+    live = false; const check = tick(STEP); resume();
+    expect(await work).toMatchObject({ state: 'refused' }); await check;
+    expect(stage.remove).toHaveBeenCalledTimes(1); expect(target.insert).not.toHaveBeenCalled();
+  } finally { vi.useRealTimers(); }
+});
+it('healthy and settled drops keep their TTL, receipt and retention: the check retires nothing it should not', async () => {
+  vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+  try {
+    const healthy = await uploaded();
+    for (let i = 0; i < 5; i++) await tick(STEP);
+    expect(stage.remove).not.toHaveBeenCalled();
+    const inserted = await service.commit('original-pair/pty', healthy, () => {});
+    expect(inserted.state).toBe('inserted');
+    live = false; await tick(STEP * 3);
+    // A settled insertion is never retired or removed by a stale target; its receipt stays readable.
+    expect(stage.remove).not.toHaveBeenCalled(); expect(target.insert).toHaveBeenCalledTimes(1);
+    expect(await service.status('original-pair/pty', inserted.operation, () => {})).toMatchObject({ state: 'inserted' });
+  } finally { vi.useRealTimers(); }
+});
+it('a receiving drop that stays healthy still expires at its TTL as before', async () => {
+  vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+  try {
+    const a = await uploaded();
+    for (let waited = 0; waited <= SEEN_TTL_MS; waited += STEP) await tick(STEP);
+    await tick(STEP);
+    expect(stage.remove).toHaveBeenCalledTimes(1);
+    await expect(service.commit('original-pair/pty', a, () => {})).rejects.toThrow('outcome_unavailable');
+  } finally { vi.useRealTimers(); }
+});
+it('the check timer does not keep the process alive and is cleared on dispose', async () => {
+  vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+  try {
+    await uploaded();
+    expect(vi.getTimerCount()).toBe(1);
+    service.dispose(); expect(vi.getTimerCount()).toBe(0);
+    live = false; await tick(STEP * 4); expect(stage.remove).not.toHaveBeenCalled();
+  } finally { vi.useRealTimers(); }
+  live = true;
+  const unref = vi.fn();
+  const spy = vi.spyOn(globalThis, 'setTimeout').mockImplementation((() => ({ unref })) as never);
+  try { await uploaded(); expect(unref).toHaveBeenCalled(); } finally { spy.mockRestore(); service.dispose(); }
+});
+it('request traffic cannot postpone the look: refused begins less than a check apart still retire a stale target on time', async () => {
+  vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+  try {
+    await uploaded(); live = false;
+    for (let i = 0; i < 10; i++) {
+      await tick(STEP - 1000);
+      // Refused after its own sweep ran (which reschedules): the first check passes, the second does not.
+      let checks = 0;
+      const stale = { ...target, current: () => { if (++checks > 1) throw new Error('retired original terminal'); } };
+      await expect(service.begin('other', manifest(), stale)).rejects.toThrow('retired original terminal');
+      if (vi.mocked(stage.remove).mock.calls.length) break;
+    }
+    expect(stage.remove).toHaveBeenCalledTimes(1); expect(target.insert).not.toHaveBeenCalled();
+    // Ten rounds of 4 s would have been 40 s; the look is bounded to one period plus the last round.
+    expect(now).toBeLessThanOrEqual(STEP * 2);
+  } finally { vi.useRealTimers(); }
+});
+it('one record whose cleanup fails neither stops the others nor the next look, and is retried', async () => {
+  vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+  try {
+    const second: TerminalDropStage = { append: vi.fn(async () => {}), finish: vi.fn(), remove: vi.fn(async () => {}) } as never;
+    await uploaded();
+    create.mockImplementationOnce(async () => second);
+    await service.begin('second-owner', manifest(), target);
+    live = false;
+    vi.mocked(stage.remove).mockRejectedValueOnce(new Error('disk busy'));
+    await tick(STEP);
+    expect(stage.remove).toHaveBeenCalledTimes(1); expect(second.remove).toHaveBeenCalledTimes(1);
+    await tick(STEP);
+    expect(stage.remove).toHaveBeenCalledTimes(2); // retried by a later look, which still ran
+    await tick(STEP * 3); expect(stage.remove).toHaveBeenCalledTimes(2); expect(second.remove).toHaveBeenCalledTimes(1);
+    expect(target.insert).not.toHaveBeenCalled();
+  } finally { vi.useRealTimers(); }
 });

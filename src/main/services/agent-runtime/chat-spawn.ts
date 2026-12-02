@@ -716,7 +716,7 @@ async function runChatStart(
       untrackAgent(params.agentId);
       appLog('core:chat', 'info', 'Chat session ended', { meta: { agentId: params.agentId, reason, exitCode } });
       const sleep = chatSleepInfo(reason, exitCode, takeKillRequest(params.agentId), runtime.idleSleptAfterMs);
-      if (sleep) void recordSleep(params.projectPath, params.agentId, sleep);
+      if (sleep) trackSessionCapture(params.agentId, recordSleep(params.projectPath, params.agentId, sleep));
       recordBreadcrumb(exitCode === 0 ? 'event' : 'error', `chat.ended.${codePart(reason)}`, exitCode);
       broadcastAgentExit(params.agentId, exitCode);
     };

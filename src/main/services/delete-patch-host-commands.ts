@@ -21,7 +21,7 @@ export interface RetainedPatchLifecycleInput {
 }
 export interface RetainedPatchNativePort {
   /** Actual root lock/gates/checks/stops; invokes admission before any helper effect and awaits its execute at most once. */
-  around(input: RetainedPatchLifecycleInput, admit: (runtimeCurrent: () => void) => Promise<Pick<Coordinator, 'checkBeforeRuntime' | 'execute' | 'dispose'>>,
+  around(input: RetainedPatchLifecycleInput, admit: (runtimeCurrent: () => void) => Promise<Pick<Coordinator, 'checkBeforeRuntime' | 'execute' | 'dispose'> & { stopped?(target: { projectPath: string; agentId: string }): Promise<void> }>,
     observe: (progress: DeletePatchLifecycleOutcome) => void): Promise<void>;
   /** Bound local lifecycle primitive, reached only inside the original native scope/coordinator. */
   runTarget(target: Readonly<PatchOutcomeTarget>, selection: Readonly<DeletePatchSelection>, current: () => void): Promise<unknown>;
@@ -114,14 +114,31 @@ export class HostDeletePatchCommands {
             async (runtimeCurrent: () => void) => {
               mutation(); if (context.admitted) fail('delete_patch_intent_status_only'); context.admitted = true;
               const current = () => { mutation(); synchronous(runtimeCurrent); };
-              const coordinator = await prepareDeletePatchCoordinator(prepared.plan, prepared.batch.summary, retained, {
-                owner: context.original.owner, epoch: context.epoch, id: context.commandId, current: context.original.current,
-              }, { store, current, metadata: current => prepared.plan.createNativeMetadata(prepared.batch.summary, current),
-                run: target => native.runTarget(target, context.selection, current) });
-              context.coordinator = coordinator; current();
-              return { checkBeforeRuntime: coordinator.checkBeforeRuntime, dispose: coordinator.dispose,
-                execute: () => { current(); if (context.started) fail('delete_patch_intent_status_only'); context.started = true;
-                  work = coordinator.execute(); return work.then(value => { context.outcome = value; return value; }); },
+              const checkBeforeRuntime = () => {
+                current(); prepared.plan.assertBeforeStops(); retained.assertBeforeFirstEffectSync(); current();
+              };
+              checkBeforeRuntime();
+              return { checkBeforeRuntime,
+                async stopped(target: { projectPath: string; agentId: string }) {
+                  current();
+                  if (!context.progress.stops.some(stop => stop.agentId === target.agentId && stop.requested && stop.state === 'stopped' && stop.kind !== 'quick')
+                    || !context.participants.some(participant => participant.projectPath === target.projectPath && participant.agentId === target.agentId)) fail('delete_patch_original_scope_retired');
+                  await prepared.plan.acceptStoppedTarget(target); current(); checkBeforeRuntime();
+                },
+                dispose: () => context.coordinator?.dispose(),
+                execute: () => {
+                  current(); if (context.started) fail('delete_patch_intent_status_only'); context.started = true;
+                  work = (async () => {
+                    checkBeforeRuntime();
+                    const coordinator = await prepareDeletePatchCoordinator(prepared.plan, prepared.batch.summary, retained, {
+                      owner: context.original.owner, epoch: context.epoch, id: context.commandId, current: context.original.current,
+                    }, { store, current, metadata: current => prepared.plan.createNativeMetadata(prepared.batch.summary, current),
+                      run: target => native.runTarget(target, context.selection, current) });
+                    context.coordinator = coordinator; current();
+                    const value = await coordinator.execute(); context.outcome = value; return value;
+                  })();
+                  return work;
+                },
               };
             }, (progress: DeletePatchLifecycleOutcome) => this.observe(context, progress));
           if (work) await work;

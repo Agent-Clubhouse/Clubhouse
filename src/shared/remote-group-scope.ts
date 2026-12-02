@@ -7,7 +7,9 @@ import { isGroupBoardTarget, sameGroupBoardTarget, type GroupBoardTarget } from 
  * join again. Nothing is admitted, submitted or changed.
  */
 export const GROUP_SCOPE_ERROR_PREFIX = 'group_scope';
-export const GROUP_SCOPE_LIMITS = { queryChars: 512, responseBytes: 64 * 1024, members: 500, textChars: 500 } as const;
+export const GROUP_SCOPE_LIMITS = { queryChars: 512, responseBytes: 64 * 1024, members: 500, textChars: 500,
+  /** Previews in flight for one asker, and for the host: the host-operation per-owner and host-wide caps. */
+  perAsker: 8, inFlight: 64 } as const;
 
 export type GroupScopeTarget = GroupBoardTarget;
 export interface GroupScopePreview {

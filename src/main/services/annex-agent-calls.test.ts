@@ -2510,13 +2510,25 @@ describe('controller management calls (#4011)', () => {
   afterEach(() => clearLookup());
   const mgmt = (over: Record<string, unknown> = {}) => call({ to: 'controller', tool: 'update_agent', args: { agent_id: 'a1', color: 'red' }, epoch: { sender: 'peer-epoch', receiver: 'self-epoch' }, ...over });
 
-  it.each(['create_managed_agent', 'set_agent_setup', 'restart_agent', 'delete_agent', 'update_agent', 'update_project'])('admits %s only to this computer\'s Dispatcher over its controller direction', async (tool) => {
+  it.each(['create_managed_agent', 'set_agent_setup', 'restart_agent', 'delete_agent', 'update_agent', 'update_project', 'sleep_remote_agent'])('admits %s only to this computer\'s Dispatcher over its controller direction', async (tool) => {
     expect(await receiveAgentCall(OTHER, mgmt({ tool }), now)).toHaveProperty('result');
     expect(receive).toHaveBeenCalledWith(expect.objectContaining({ tool, targetId: 'controller' }));
     expect(await receiveAgentCall(OTHER, mgmt({ tool, to: 'receiver' }), now)).toMatchObject({ status: 403, error: 'tool_not_allowed' });
     clearLookup();
     expect(await receiveAgentCall(OTHER, mgmt({ tool }), now)).toMatchObject({ status: 403, error: 'tool_not_allowed' });
     expect(receive).toHaveBeenCalledTimes(1);
+  });
+
+  it.each(['wake_agent', 'sleep_agent', 'preview_provider', 'change_provider'])('still refuses %s to the Dispatcher from another computer', async (tool) => {
+    expect(await receiveAgentCall(OTHER, mgmt({ tool, args: {} }), now)).toMatchObject({ status: 403 });
+    expect(receive).not.toHaveBeenCalled();
+  });
+
+  it('rejects a group-flagged sleep_remote_agent before the group path', async () => {
+    const group = { version: 1 as const, id: 'gp_original', createdAt: 'original', host: SELF };
+    const body = mgmt({ tool: 'sleep_remote_agent', args: { agent: 'a1' }, group, groupIssuedAt: new Date().toISOString() });
+    expect(await receiveAgentCall(OTHER, body, now, { key: 'original-pairing', assertOperation: () => {}, assertRequest: () => {} })).toMatchObject({ status: 403, error: 'tool_not_allowed' });
+    expect(receive).not.toHaveBeenCalled();
   });
 
   it('rejects a group-flagged management call before the group path', async () => {
@@ -2563,6 +2575,19 @@ describe('controller management calls (#4011)', () => {
       state.pairing = 'self-epoch-2';
       await forwardAgentCall('here', `controller@${OTHER}`, 'Dispatcher', 'update_agent', { color: 'red', idempotency_key: 'k1' }, now);
       expect(sent().at(-1)!.callId).not.toBe(ids[0]);
+    });
+    it('keeps one fixed root for a keyed call, so the same key in a later turn is the same call', async () => {
+      let turn = 0;
+      const clearRouter = setFederationRequestRouter({ offer: vi.fn(), allowed: () => true, before: async () => {}, cause: () => ({ rootId: `turn-${++turn}`, depth: 1 }) } as never);
+      try {
+        const first = await forwardAgentCall('here', `controller@${OTHER}`, 'Dispatcher', 'update_agent', { color: 'red', idempotency_key: 'k-turns' }, now);
+        const second = await forwardAgentCall('here', `controller@${OTHER}`, 'Dispatcher', 'update_agent', { color: 'red', idempotency_key: 'k-turns' }, now);
+        expect(first.isError).toBeFalsy(); expect(second.isError).toBeFalsy();
+        const bodies = sent().slice(-2);
+        expect(bodies[0].callId).toBe(bodies[1].callId);
+        expect(bodies[0].context).toEqual({ rootId: bodies[0].callId, depth: 0 });
+        expect(bodies[1].context).toEqual(bodies[0].context);
+      } finally { clearRouter(); }
     });
     it('refuses the same key with different content without sending', async () => {
       await forwardAgentCall('here', `controller@${OTHER}`, 'Dispatcher', 'update_agent', { color: 'red', idempotency_key: 'k2' }, now);

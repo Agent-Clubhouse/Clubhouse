@@ -1,4 +1,4 @@
-import { describe, it, expect, vi, beforeEach } from 'vitest';
+import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 
 // Stub stores before importing command-actions
 const mockToggle = vi.fn();
@@ -46,8 +46,16 @@ function findAction(id: string): CommandAction | undefined {
 }
 
 describe('command-actions', () => {
-  beforeEach(() => {
+  // The tests below that don't turn the new layout on are about the classic
+  // layout's panels. Each test leaves classic selected, as it found it here.
+  beforeEach(async () => {
     vi.clearAllMocks();
+    const { useChromeFlagStore } = await import('../../chrome/chromeFlag');
+    useChromeFlagStore.setState({ enabled: false });
+  });
+  afterEach(async () => {
+    const { useChromeFlagStore } = await import('../../chrome/chromeFlag');
+    useChromeFlagStore.setState({ enabled: true });
   });
 
   it('returns all expected actions', () => {
@@ -94,9 +102,15 @@ describe('command-actions', () => {
     expect(mockToggleHelp).toHaveBeenCalled();
   });
 
-  it('toggle-sidebar calls toggleExplorerCollapse', () => {
-    findAction('toggle-sidebar')?.execute();
-    expect(mockToggleExplorerCollapse).toHaveBeenCalled();
+  it('toggle-sidebar calls toggleExplorerCollapse in the classic layout', async () => {
+    const { useChromeFlagStore } = await import('../../chrome/chromeFlag');
+    useChromeFlagStore.setState({ enabled: false });
+    try {
+      findAction('toggle-sidebar')?.execute();
+      expect(mockToggleExplorerCollapse).toHaveBeenCalled();
+    } finally {
+      useChromeFlagStore.setState({ enabled: false });
+    }
   });
 
   it('toggle-accessory is a no-op in the new layout', async () => {

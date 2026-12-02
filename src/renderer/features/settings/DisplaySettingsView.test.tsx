@@ -80,6 +80,7 @@ describe('DisplaySettingsView', () => {
   });
 
   it('has no Views section in the classic layout, since Home was removed', () => {
+    useChromeFlagStore.setState({ enabled: false });
     render(<DisplaySettingsView />);
     expect(screen.queryByText('Views')).toBeNull();
     expect(screen.queryByText('Home')).toBeNull();
@@ -99,7 +100,7 @@ describe('DisplaySettingsView', () => {
       expect(useChromeStore.getState()).toMatchObject({ projectSort: 'recent', agentSort: 'recent' });
       useChromeStore.setState({ projectSort: 'manual', agentSort: 'manual' });
     } finally {
-      useChromeFlagStore.setState({ enabled: false });
+      useChromeFlagStore.setState({ enabled: true });
     }
   });
 
@@ -118,7 +119,7 @@ describe('DisplaySettingsView', () => {
     });
 
     afterEach(() => {
-      useChromeFlagStore.setState({ enabled: false });
+      useChromeFlagStore.setState({ enabled: true });
     });
 
     async function renderIn(enabled: boolean, saved: Record<string, boolean>) {

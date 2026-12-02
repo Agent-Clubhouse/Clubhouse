@@ -44,6 +44,8 @@ const asyncNoop = async () => {};
 
 vi.stubGlobal('clubhouse', {
   platform: process.platform,
+  // The new layout is the 1.0 default. A test about classic sets this to false itself.
+  newChromeLayout: true,
   getPathForFile: (_file: File) => '',
   settings: {
     get: async () => null,

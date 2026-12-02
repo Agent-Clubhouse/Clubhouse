@@ -15025,9 +15025,40 @@ describe('annex-server', () => {
           expect(wrong).toMatchObject({ status: 400, body: { error: 'watch_invalid' } }); expect(f.closes[1]).not.toHaveBeenCalled();
           current = { ...MEMBER, pairedAt: 'same-pin-renewed-pairing' };
           const retired = await f.sub.ask('DELETE', url, undefined, id, header);
-          expect(retired).toMatchObject({ status: 404, body: { error: 'watch_unavailable' } });
+          expect(retired).toMatchObject({ status: 404, body: { error: 'watch_gone' } });
           expect(JSON.stringify(retired)).not.toContain(first.token); expect(JSON.stringify(retired)).not.toContain(f.project.path);
           expect(f.closes[0]).toHaveBeenCalledTimes(1);
+        } finally { await f.close(); }
+      });
+      it('watch route abort after finished admission reply closes only its original native lease immediately', async () => {
+        const f = await privateWatchFixture();
+        try {
+          const healthy = (await f.begin()).body, id = `watch-aborted-after-answer-${++nextId}`;
+          const send = f.sub.ws.send; let ticket: Record<string, unknown> | undefined;
+          vi.spyOn(f.sub.ws, 'send').mockImplementation(function (data: string, callback?: () => void) {
+            const frame = JSON.parse(data);
+            if (frame.type === 'response' && frame.id === id && frame.status === 200) {
+              ticket = JSON.parse(Buffer.from(frame.body, frame.encoding === 'base64' ? 'base64' : 'utf8').toString());
+              f.sub.cancel(id); // Handler response finished; original control reply has not completed its send callback.
+            }
+            send.call(f.sub.ws, data, callback);
+          });
+          f.sub.send('POST', `/api/v1/projects/${f.project.id}/files/watches`, f.body, id);
+          await vi.waitFor(() => expect(ticket).toHaveProperty('watch'));
+          await vi.waitFor(() => expect(f.closes[1]).toHaveBeenCalledTimes(1)); expect(f.closes[0]).not.toHaveBeenCalled();
+          const answer = await f.sub.ask('GET', `/api/v1/file-watches/${ticket!.watch}/events?after=0`, undefined, undefined, f.credential(ticket!));
+          expect(answer).toMatchObject({ status: 200, body: { state: 'closed', events: [] } });
+          expect(await f.sub.ask('DELETE', `/api/v1/file-watches/${healthy.watch}`, undefined, undefined, f.credential(healthy))).toMatchObject({ status: 200 });
+        } finally { await f.close(); }
+      });
+      it.each(['GET', 'DELETE'])('watch route returns a typed gone404 for an unavailable ticket on %s, retaining private no-store behavior', async method => {
+        const f = await privateWatchFixture();
+        try {
+          const absent = { version: 1, watch: nodeCrypto.randomUUID(), generation: nodeCrypto.randomUUID(), token: 'f'.repeat(64) };
+          const suffix = method === 'GET' ? '/events?after=0' : '';
+          const answer = await f.sub.ask(method, `/api/v1/file-watches/${absent.watch}${suffix}`, undefined, undefined, f.credential(absent));
+          expect(answer).toMatchObject({ status: 404, headers: { 'cache-control': 'no-store' }, body: { error: 'watch_gone' } });
+          expect(JSON.stringify(answer)).not.toContain(absent.token); expect(f.closes).toHaveLength(0);
         } finally { await f.close(); }
       });
       it('watch route independently refuses a valid credential presented by a different effective pairing', async () => {
@@ -15038,8 +15069,8 @@ describe('annex-server', () => {
           vi.mocked(annexPeers.getPeer).mockImplementation(fp => (fp === MEMBER.fingerprint ? current : fp === other.fingerprint ? other : undefined) as never);
           const stranger = targetLink(other.tlsCertificateFingerprint, other.fingerprint);
           const url = `/api/v1/file-watches/${ticket.watch}`, header = f.credential(ticket);
-          expect(await stranger.ask('GET', `${url}/events?after=0`, undefined, undefined, header)).toMatchObject({ status: 404, body: { error: 'watch_unavailable' } });
-          expect(await stranger.ask('DELETE', url, undefined, undefined, header)).toMatchObject({ status: 404, body: { error: 'watch_unavailable' } });
+          expect(await stranger.ask('GET', `${url}/events?after=0`, undefined, undefined, header)).toMatchObject({ status: 404, body: { error: 'watch_gone' } });
+          expect(await stranger.ask('DELETE', url, undefined, undefined, header)).toMatchObject({ status: 404, body: { error: 'watch_gone' } });
           expect(f.closes[0]).not.toHaveBeenCalled();
           expect(await f.sub.ask('DELETE', url, undefined, undefined, header)).toMatchObject({ status: 200, body: { version: 1 } });
           expect(f.closes[0]).toHaveBeenCalledTimes(1);

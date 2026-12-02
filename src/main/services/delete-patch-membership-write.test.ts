@@ -203,3 +203,20 @@ nativeIt('bounds repeated scope commits at eight and does not extend the reserva
 it.skipIf(process.platform !== 'win32')('refuses the unsupported native metadata publication platform', () => {
   expect(() => capturePatchMembershipStorage(project, original, current, { current, accept: () => {}, release: () => {} })).toThrow('platform_unsupported');
 });
+
+nativeIt('sameEntry retains only the original namespace while ordinary current still retires on content change', async () => {
+  await warm(); const before = peekCachedDurableConfigs(project); expect(before.state).toBe('loaded'); if (before.state !== 'loaded') throw new Error('fixture');
+  expect(before.sameEntry()).toBe(true); expect(before.current()).toBe(true);
+  await updateDurableConfig(project, 'other', { helperTemplateId: 'human-edit' });
+  expect(before.sameEntry()).toBe(true); expect(before.current()).toBe(false);
+  expect(before.agents.find(row => row.id === 'other')).not.toHaveProperty('helperTemplateId');
+  await flushAllAgentConfigs(); expect((await read()).find(row => row.id === 'other')?.helperTemplateId).toBe('human-edit');
+});
+nativeIt('sameEntry never revives after equal-byte clear/reload or after observing absence', async () => {
+  await warm(); const before = peekCachedDurableConfigs(project); if (before.state !== 'loaded') throw new Error('fixture');
+  clearAgentConfigCache(project); expect(before.sameEntry()).toBe(false); await warm();
+  const after = peekCachedDurableConfigs(project); expect(after.state === 'loaded' && after.agents).toEqual(before.agents);
+  expect(before.sameEntry()).toBe(false); expect(before.current()).toBe(false); expect(after.state === 'loaded' && after.sameEntry()).toBe(true);
+  if (after.state !== 'loaded') throw new Error('fixture'); clearAgentConfigCache(project); await warm();
+  expect(after.sameEntry()).toBe(false); // Replacement is refused even if absence was never sampled.
+});

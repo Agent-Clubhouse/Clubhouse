@@ -5,7 +5,7 @@ import * as os from 'node:os';
 import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
-const m = vi.hoisted(() => ({ root: '', present: true, effects: 0, afterEffect: undefined as undefined | (() => Promise<void>), native: vi.fn(() => { throw new Error('Native effect forbidden'); }) }));
+const m = vi.hoisted(() => ({ root: '', present: true, effects: 0, afterEffect: undefined as undefined | (() => Promise<void>), beforeRename: undefined as undefined | ((destination: string) => Promise<void>), native: vi.fn(() => { throw new Error('Native effect forbidden'); }) }));
 vi.mock('electron', () => ({ app: { getPath: () => m.root, isPackaged: false, on: vi.fn(), once: vi.fn() } }));
 vi.mock('./base-dir', () => ({ getBaseDirPath: () => m.root }));
 vi.mock('./project-store', () => ({ projectRegistryMutationState: () => ({ generation: 0, pending: false }) }));
@@ -28,7 +28,12 @@ vi.mock('child_process', async original => {
     execFile: wrapped,
   };
 });
-vi.mock('./agent-system', () => ({ resolveOrchestrator: m.native, isAgentRunning: vi.fn(() => false), killAgent: m.native }));
+vi.mock('./agent-system', () => ({ resolveOrchestrator: m.native, isAgentRunning: vi.fn(() => false), killAgent: vi.fn(async () => { throw new Error('Unmodeled stop forbidden'); }) }));
+vi.mock('../util/ipc-broadcast', () => ({ broadcastToAllWindows: vi.fn() }));
+vi.mock('node:fs/promises', async original => {
+  const actual = await original<typeof import('node:fs/promises')>();
+  return { ...actual, rename: async (...args: Parameters<typeof actual.rename>) => { await m.beforeRename?.(String(args[1])); return actual.rename(...args); } };
+});
 vi.mock('./orchestration-policy', () => ({ withAgentLock: async (_project: string, _agent: string, run: () => Promise<unknown>) => run(), settleHelpers: m.native }));
 vi.mock('./free-agent-settings', () => ({ accessForNewAgent: m.native, agentAccess: m.native, getPermissionMode: m.native }));
 vi.mock('./log-service', () => ({ appLog: vi.fn() }));
@@ -42,7 +47,7 @@ vi.mock('./helper-auto-state', () => ({ forgetAutoHelper: vi.fn() }));
 vi.mock('./helper-index', () => ({ listHelpersEverywhere: vi.fn(async () => []) }));
 vi.mock('./git-service', () => ({ isInsideGitRepo: vi.fn(async () => true) }));
 vi.mock('./delete-patch-native-effects', () => ({ patchRemovalEffects: vi.fn(), runPatchBranchDeletion: m.native }));
-import { clearAgentConfigCache, deleteDurable, deleteAgentBranch, flushAllAgentConfigs, updateDurableConfig } from './agent-config';
+import { clearAgentConfigCache, deleteDurable, deleteAgentBranch, flushAllAgentConfigs, addSessionEntry, peekCachedDurableConfigs, updateDurableConfig } from './agent-config';
 import { prepareHostDeletePatchPlan } from './delete-patch-plan';
 import { DeletePatchPreparation } from './delete-patch-preparation';
 import { DeletePatchArtifacts } from './delete-patch-artifacts';
@@ -52,6 +57,9 @@ import { HostDeletePatchCommands } from './delete-patch-host-commands';
 import { createHash } from 'node:crypto';
 import { deletePatchReviewCanonical, type DeletePatchPreview } from '../../shared/delete-patch-command';
 import { selectedPatchRemoval } from './delete-patch-removal';
+import { recordSleep } from './agent-runtime/sleep-reason';
+import { isAgentRunning, killAgent } from './agent-system';
+import { agentRegistry } from './agent-registry';
 import { retainedPatchNativePort } from './agent-delete';
 import { parseDeletePatchPreview, parseDeletePatchOutcome } from '../../shared/delete-patch-wire';
 import { DeletePatchReceiptDispatcher, DeletePatchReceiptError } from './delete-patch-receipt';
@@ -71,6 +79,7 @@ async function git(root: string, ...args: string[]) {
 beforeEach(async () => {
   clearAgentConfigCache(); m.root = ''; m.root = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), 'patch-host-chain-'))); await fs.mkdir(path.join(m.root, 'scratch'));
   project = path.join(m.root, 'project'); worktree = path.join(m.root, 'original-worktree'); primary = path.join(project, '.clubhouse/agents.json');
+  m.beforeRename = undefined; vi.mocked(isAgentRunning).mockReturnValue(false); vi.mocked(killAgent).mockClear(); agentRegistry.untrack('agent'); agentRegistry.untrack('helper');
   m.present = true; m.effects = 0; m.afterEffect = undefined; handles = []; m.native.mockClear();
   await fs.mkdir(project); await git(project, 'init', '--template=', '-b', 'main'); await fs.writeFile(path.join(project, 'tracked'), 'base\n');
   await git(project, 'add', '.'); await git(project, 'commit', '-m', 'fixture base'); base = await git(project, 'rev-parse', 'HEAD');
@@ -84,7 +93,7 @@ beforeEach(async () => {
   await fs.writeFile(path.join(m.root, 'projects.json'), JSON.stringify({ version: 1, projects: [{ id: 'project', name: 'Registered', path: project }] }));
   store = new DeletePatchArtifacts({ root: path.join(m.root, 'retained') });
 });
-afterEach(async () => { vi.unstubAllEnvs(); m.afterEffect = undefined; for (const handle of handles) handle.dispose(); await flushAllAgentConfigs(); clearAgentConfigCache(); await store?.close(); await fs.rm(m.root, { recursive: true, force: true }); });
+afterEach(async () => { vi.unstubAllEnvs(); m.beforeRename = undefined; agentRegistry.untrack('agent'); agentRegistry.untrack('helper'); m.afterEffect = undefined; for (const handle of handles) handle.dispose(); await flushAllAgentConfigs(); clearAgentConfigCache(); await store?.close(); await fs.rm(m.root, { recursive: true, force: true }); });
 async function prepare() {
   const plan = await prepareHostDeletePatchPlan({ projectId: 'project', agentId: 'agent', helpers: 'dispose', force: false }, current);
   const owner = { host: 'host', requester: 'desktop', pairing: 'original' };
@@ -241,14 +250,32 @@ nativeIt('reads the retained original branch tip under inherited foreign Git con
     expect(await fs.readFile(path.join(foreign, '.git/index'))).toEqual(foreignIndex); expect(m.native).not.toHaveBeenCalled();
   } finally { vi.unstubAllEnvs(); }
 });
-nativeIt('uses actual typed receipt dispatch and retained lifecycle/private helper disposal after four durable/replayed outputs, then reconciles real membership without replay', async () => {
+nativeIt.each(['sleeping', 'running', 'clear-reload', 'unrelated-row', 'runtime-replacement', 'session-pointer', 'clear-pointer'] as const)('uses actual typed receipt dispatch and retained outputs across %s exit bookkeeping', async mode => {
+  const running = mode !== 'sleeping';
   const helper = path.join(m.root, 'helper-worktree'); await git(project, 'worktree', 'add', '-b', 'helper', helper, base);
   await fs.writeFile(path.join(helper, 'tracked'), 'helper working\n');
   const helperIndex = path.resolve(helper, await git(helper, 'rev-parse', '--git-path', 'index')), originalHelperIndex = await fs.readFile(helperIndex);
   const rows = JSON.parse(await fs.readFile(primary, 'utf8')); rows.push({ id: 'helper', name: 'Original helper', color: 'blue', createdAt: 'original-helper',
     worktreePath: helper, branch: 'helper', branchStartSha: base, parentAgentId: 'agent' });
+  if (running) for (const row of rows) { row.orchestrator = 'claude-code'; row.lastSessionId = `original-${row.id}-session`; }
   await fs.writeFile(primary, JSON.stringify(rows)); clearAgentConfigCache(project); await updateDurableConfig(project, 'missing', {});
   const owner = { host: 'host', requester: 'desktop', pairing: 'original' }, caller = { owner, current };
+  let releaseFlush!: () => void, waiting = false;
+  const runningIds = new Set(running ? ['agent', 'helper'] : []);
+  if (running) {
+    for (const row of rows) agentRegistry.register(row.id, { projectPath: project, cwd: row.worktreePath, orchestrator: 'claude-code', runtime: 'pty', nonce: `original-${row.id}` });
+    vi.mocked(isAgentRunning).mockImplementation(id => runningIds.has(id));
+    vi.mocked(killAgent).mockImplementation(async (id, root, _provider, _trigger, options) => {
+      options?.beforeStop?.();
+      runningIds.delete(id); agentRegistry.untrack(id); // Inert runtime stop, same original registration.
+      await Promise.all([recordSleep(root, id, { reason: 'user', at: '2026-12-01T00:00:00.000Z' }),
+        addSessionEntry(root, id, { sessionId: mode === 'session-pointer' ? `new-${id}-session` : `original-${id}-session`, startedAt: '2026-12-01T00:00:00.000Z', lastActiveAt: '2026-12-01T00:01:00.000Z', orchestrator: 'claude-code' })]);
+      if (mode === 'clear-pointer') await updateDurableConfig(root, id, { lastSessionId: null });
+    });
+    m.beforeRename = async destination => {
+      if (!waiting && destination === primary) { waiting = true; await new Promise<void>(done => { releaseFlush = done; }); }
+    };
+  }
   const retained = vi.spyOn(store, 'publish'), remaining = new Set([worktree, helper]), order: string[] = [];
   const originalProjectIndex = await fs.readFile(path.join(project, '.git/index'));
   vi.stubEnv('GIT_DIR', path.join(project, '.git')); vi.stubEnv('GIT_WORK_TREE', project); vi.stubEnv('GIT_INDEX_FILE', path.join(project, '.git/index'));
@@ -273,13 +300,47 @@ nativeIt('uses actual typed receipt dispatch and retained lifecycle/private help
   const dispatcher = new DeletePatchReceiptDispatcher({ host: service, epoch: () => ledger.epoch, enabled: () => true });
   const command: DeletePatchReceiptCommand = { ...submission, version: 1, type: 'agent.deleteWithPatch', epoch: preview.epoch, commandId: preview.commandId };
   const run = vi.fn((value: import('../../shared/mobile-control').MobileCommand) => dispatcher.submit(caller, value as DeletePatchReceiptCommand, ['delete-review-mode'], current));
-  const [receipt, duplicate] = await Promise.all([ledger.execute(owner.requester, command, run, 'mobile', 'original-pin', owner.pairing), ledger.execute(owner.requester, command, run, 'mobile', 'original-pin', owner.pairing)]);
+  const receipts = Promise.all([ledger.execute(owner.requester, command, run, 'mobile', 'original-pin', owner.pairing), ledger.execute(owner.requester, command, run, 'mobile', 'original-pin', owner.pairing)]);
+  if (running) {
+    await vi.waitFor(() => expect(waiting).toBe(true)); expect(order).toEqual([]); expect(retained).toHaveBeenCalledTimes(4);
+    const cached = peekCachedDurableConfigs(project); expect(cached.state).toBe('loaded');
+    if (cached.state === 'loaded') expect(cached.agents.find(row => row.id === 'helper')?.lastSleep?.reason).toBe('user');
+    if (mode === 'clear-reload') {
+      clearAgentConfigCache(project); await updateDurableConfig(project, 'missing', {});
+      const equalBytes = peekCachedDurableConfigs(project); expect(equalBytes.state === 'loaded' && equalBytes.agents).toEqual(rows);
+    }
+    if (mode === 'unrelated-row') await updateDurableConfig(project, 'agent', { helperTemplateId: 'later-human-choice' });
+    if (mode === 'runtime-replacement') agentRegistry.register('helper', { projectPath: project, cwd: helper, orchestrator: 'claude-code', runtime: 'pty', nonce: 'replacement' });
+    releaseFlush();
+  }
+  const [receipt, duplicate] = await receipts;
   expect(duplicate).toEqual(receipt); expect(receipt.statusCode).toBe(200); expect(receipt.body.status).toBe('completed'); expect(run).toHaveBeenCalledOnce(); expect(around).toHaveBeenCalledOnce();
-  const result = receipt.body.result as import('../../shared/delete-patch-command').DeletePatchOutcome; expect(result.state).toBe('completed'); expect(order).toEqual(['helper', 'agent']);
+  const result = receipt.body.result as import('../../shared/delete-patch-command').DeletePatchOutcome;
+  if (!['running', 'sleeping', 'session-pointer', 'clear-pointer'].includes(mode)) {
+    expect(result.state).toBe(mode === 'runtime-replacement' ? 'unknown' : 'partial'); expect(order).toEqual([]); expect(m.effects).toBe(0); expect(result.artifacts).toHaveLength(4);
+    expect(result.lifecycle?.stops).toEqual([{ agentId: 'helper', kind: 'helper', requested: true, state: 'stopped' }]);
+    for (const output of result.artifacts) expect((await store.status(owner, output.artifact.id, current)).state).toBe('available');
+    const persisted = JSON.parse(await fs.readFile(primary, 'utf8'));
+    expect(persisted.map((row: { id: string }) => row.id)).toEqual(['agent', 'helper']);
+    expect(persisted[1]).toMatchObject({ lastSleep: { reason: 'user' }, sessionHistory: [{ sessionId: mode === 'session-pointer' ? 'new-helper-session' : 'original-helper-session' }] });
+    if (mode === 'unrelated-row') expect(persisted[0].helperTemplateId).toBe('later-human-choice');
+    expect(await fs.readFile(index)).toEqual(originalIndex); expect(await fs.readFile(helperIndex)).toEqual(originalHelperIndex);
+    expect((await service.status(caller, preview.commandId)).state).toBe(mode === 'runtime-replacement' ? 'unknown' : 'partial'); return;
+  }
+  expect(result.state, JSON.stringify({ lifecycle: result.lifecycle, targets: result.targets, order })).toBe('completed'); expect(order).toEqual(['helper', 'agent']);
   expect(parseDeletePatchOutcome(result, preview)).toEqual(result);
   expect(result.artifacts).toHaveLength(4); expect(result.lifecycle?.stops).toEqual([
-    { agentId: 'helper', kind: 'helper', requested: false, state: 'already_stopped' }, { agentId: 'agent', kind: 'root', requested: false, state: 'already_stopped' }]);
-  expect(JSON.parse(await fs.readFile(primary, 'utf8'))).toEqual([expect.objectContaining({ id: 'helper', disposedAt: expect.any(String) })]);
+    { agentId: 'helper', kind: 'helper', requested: running, state: running ? 'stopped' : 'already_stopped' }, { agentId: 'agent', kind: 'root', requested: running, state: running ? 'stopped' : 'already_stopped' }]);
+  const saved = JSON.parse(await fs.readFile(primary, 'utf8'));
+  expect(saved).toEqual([expect.objectContaining({ id: 'helper', disposedAt: expect.any(String) })]);
+  if (running) {
+    const nativeId = mode === 'session-pointer' ? 'new-helper-session' : 'original-helper-session';
+    expect(saved[0]).toMatchObject({ lastSleep: { reason: 'user', at: '2026-12-01T00:00:00.000Z' },
+      sessionHistory: [{ sessionId: nativeId, startedAt: '2026-12-01T00:00:00.000Z', lastActiveAt: '2026-12-01T00:01:00.000Z', orchestrator: 'claude-code' }] });
+    if (mode === 'clear-pointer') expect(saved[0]).not.toHaveProperty('lastSessionId');
+    else expect(saved[0].lastSessionId).toBe(nativeId);
+    const cached = peekCachedDurableConfigs(project); expect(cached.state === 'loaded' && cached.agents).toEqual(saved);
+  }
   expect(result.targets?.every(value => value.removal === 'observed' && value.membership === 'observed' && value.metadata?.[0].cache === 'accepted')).toBe(true);
   expect((await service.status(caller, preview.commandId)).state).toBe('completed'); expect(order).toEqual(['helper', 'agent']);
   expect(ledger.lookup(owner.requester, ledger.epoch, command.commandId, 'original-pin', owner.pairing).body).toMatchObject({ error: { code: 'receipt_unknown' } });
