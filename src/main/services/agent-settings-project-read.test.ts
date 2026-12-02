@@ -61,3 +61,8 @@ it.skipIf(process.platform === 'win32' || !fs.constants.O_NOFOLLOW)('refuses a s
   expect(fs.lstatSync(file()).isSymbolicLink()).toBe(true);
   expect(fs.readFileSync(target, 'utf8')).toBe(before);
 });
+
+it('keeps source-control classification independent of malformed MCP siblings after sharing the bounded reader', async () => {
+  write({ defaultMcps: { secret: 'CANARY' }, agentDefaults: { sourceControlProvider: 'azure-devops' } });
+  expect(await readProjectSourceControlForSettings(root)).toEqual({ stored: 'azure-devops', effective: 'azure-devops', source: 'project', state: 'ok' });
+});

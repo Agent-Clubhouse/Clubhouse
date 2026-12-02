@@ -28,7 +28,7 @@ import { CHAT_IDLE_SETTINGS } from '../../shared/settings-definitions';
 import type { DurableAgentConfig, Project, ProjectAgentDefaults } from '../../shared/types';
 import * as agentConfig from './agent-config';
 import { agentRegistry, DEFAULT_ORCHESTRATOR, readProjectOrchestrator } from './agent-registry';
-import { readDefaultMcps, readProjectAgentDefaults, readProjectSourceControlForSettings, type ProjectSourceControlRead } from './agent-settings-service';
+import { readDefaultMcps, readProjectAgentDefaults, readProjectSourceControlForSettings, type ProjectSourceControlRead, readProjectMcpIdsForSettings, readAgentMcpIdsForSettings, type McpIdsSettingsRead } from './agent-settings-service';
 import { getAvailableOrchestrators } from './agent-system';
 import * as annexSettings from './annex-settings';
 import { annexNetworkProfile } from './annex-network-profile';
@@ -132,6 +132,7 @@ function savedLevel(file: AppFiles[keyof AppFiles], ...keys: string[]): { stored
 interface AppContext {
   files: AppFiles;
   idleRead?: IdleSettingsRead;
+  mcpRead?: McpIdsSettingsRead;
 }
 
 interface AgentContext extends AppContext {
@@ -488,11 +489,12 @@ function readFields<C>(fields: Array<{ key: string; read: Field<C>[1] }>, ctx: C
     const idle = schemaVersion === 1 ? (ctx as AppContext).idleRead : undefined;
     const isIdle = key === 'app.defaults.idle_timeout_minutes' || key === 'agent.idle.idle_sleep';
     const projectSc = schemaVersion === 1 && key === 'project.defaults.source_control_provider' ? (ctx as ProjectContext).sourceControlRead : undefined;
-    const selected = idle && isIdle ? idle : projectSc;
+    const mcp = schemaVersion === 1 && (key === 'project.defaults.default_mcps' || key === 'agent.mcp.mcp_ids') ? (ctx as AppContext).mcpRead : undefined;
+    const selected = idle && isIdle ? idle : projectSc ?? mcp;
     const projected: SettingValue | undefined = idle && isIdle ? {
       stored: idle.stored, effective: idle.effective, source: idle.source,
       ...(key === 'agent.idle.idle_sleep' && !(ctx as unknown as AgentContext).view.settings.idleSleep.applies ? { applies: false as const } : {}),
-    } : projectSc ? { stored: projectSc.stored, effective: projectSc.effective, source: projectSc.source } : undefined;
+    } : selected ? { stored: selected.stored, effective: selected.effective, source: selected.source } : undefined;
     const value = projected ?? read(ctx);
     if (value) settings[key] = { ...shown(value, detail), ...(schemaVersion === 1 && { semantics: value.applies === false
       ? { kind: 'inapplicable', provider_facts: 'not-reported' } as const
@@ -537,6 +539,11 @@ export interface ReadSettingsRequest {
 interface Located { project: { id: string; path: string }; config: DurableAgentConfig }
 
 async function readAgentTarget({ project, config }: Located, fields: ReturnType<typeof pick<AgentContext>>, files: AppFiles, detail: boolean | undefined, schemaVersion?: number) {
+  if (schemaVersion === 1 && fields.every(field => field.key === 'agent.mcp.mcp_ids')) {
+    const mcpRead = readAgentMcpIdsForSettings(config.mcpIds, await readProjectMcpIdsForSettings(project.path));
+    return { target: 'agent' as const, id: config.id, ...(detail && { name: config.name, project_id: project.id }),
+      ...readFields(fields, { files, mcpRead } as AgentContext, detail, schemaVersion) };
+  }
   const appIdle = schemaVersion === 1 ? readAppIdleSettings() : undefined;
   let idleRead = appIdle ? readAgentIdleSettings(config.idleSleep, appIdle) : undefined;
   const dispatcher = isDispatcherIdentityAgentId(config.id);
@@ -545,12 +552,13 @@ async function readAgentTarget({ project, config }: Located, fields: ReturnType<
   const [view, defaults, defaultMcps, projectOrchestrator] = await Promise.all([
     buildAgentSettings(project, config, agentRegistry.get(config.id) ? 'running' : undefined, { dispatcher, ...(appIdle && { passiveIdle: { minutes: appIdle.effective } }) }),
     readProjectAgentDefaults(project.path),
-    readDefaultMcps(project.path),
+    schemaVersion === 1 ? Promise.resolve([]) : readDefaultMcps(project.path),
     readProjectOrchestrator(project.path),
   ]);
   if (idleRead && JSON.stringify(idleRead) !== JSON.stringify(readAgentIdleSettings(config.idleSleep, readAppIdleSettings()))) {
     idleRead = { stored: null, effective: null, source: 'uncertain', state: 'uncertain' };
   }
+  const mcpRead = schemaVersion === 1 && fields.some(field => field.key === 'agent.mcp.mcp_ids') ? readAgentMcpIdsForSettings(config.mcpIds, await readProjectMcpIdsForSettings(project.path)) : undefined;
   const semanticsFor = (requestedKey: string, value: SettingValue): SettingsReadSemantics => {
     const key = KEY_ALIASES[requestedKey] ?? requestedKey;
     const provider_facts = 'not-reported' as const;
@@ -571,24 +579,26 @@ async function readAgentTarget({ project, config }: Located, fields: ReturnType<
   return {
     target: 'agent' as const, id: config.id,
     ...(detail && { name: config.name, project_id: project.id }),
-    ...readFields(fields, { files, idleRead, path: project.path, config, view, defaults, defaultMcps, projectOrchestrator }, detail, schemaVersion, semanticsFor),
+    ...readFields(fields, { files, idleRead, mcpRead, path: project.path, config, view, defaults, defaultMcps, projectOrchestrator }, detail, schemaVersion, semanticsFor),
   };
 }
 
 async function readProjectTarget(project: Project, fields: ReturnType<typeof pick<ProjectContext>>, files: AppFiles, detail: boolean | undefined, schemaVersion?: number) {
   // The selected-field path must not call permissive readers that recover from
   // backups or consume an unbounded project file merely to report this choice.
-  if (schemaVersion === 1 && fields.every(field => field.key === 'project.defaults.source_control_provider')) {
-    const sourceControlRead = await readProjectSourceControlForSettings(project.path);
-    return { target: 'project' as const, id: project.id, ...readFields(fields, { files, project, defaults: {}, defaultMcps: [], projectOrchestrator: undefined, sourceControlRead } as ProjectContext, detail, schemaVersion) };
+  if (schemaVersion === 1 && fields.every(field => ['project.defaults.source_control_provider', 'project.defaults.default_mcps'].includes(field.key))) {
+    const sourceControlRead = fields.some(field => field.key === 'project.defaults.source_control_provider') ? await readProjectSourceControlForSettings(project.path) : undefined;
+    const mcpRead = fields.some(field => field.key === 'project.defaults.default_mcps') ? await readProjectMcpIdsForSettings(project.path) : undefined;
+    return { target: 'project' as const, id: project.id, ...readFields(fields, { files, project, defaults: {}, defaultMcps: [], projectOrchestrator: undefined, sourceControlRead, mcpRead } as ProjectContext, detail, schemaVersion) };
   }
   const [defaults, defaultMcps, projectOrchestrator] = await Promise.all([
     readProjectAgentDefaults(project.path),
-    readDefaultMcps(project.path),
+    schemaVersion === 1 ? Promise.resolve([]) : readDefaultMcps(project.path),
     readProjectOrchestrator(project.path),
   ]);
   const sourceControlRead = schemaVersion === 1 && fields.some(field => field.key === 'project.defaults.source_control_provider') ? await readProjectSourceControlForSettings(project.path) : undefined;
-  return { target: 'project' as const, id: project.id, ...readFields(fields, { files, project, defaults, defaultMcps, projectOrchestrator, sourceControlRead }, detail, schemaVersion) };
+  const mcpRead = schemaVersion === 1 && fields.some(field => field.key === 'project.defaults.default_mcps') ? await readProjectMcpIdsForSettings(project.path) : undefined;
+  return { target: 'project' as const, id: project.id, ...readFields(fields, { files, project, defaults, defaultMcps, projectOrchestrator, sourceControlRead, mcpRead }, detail, schemaVersion) };
 }
 
 /** Whether `ref` names this project, by id, name or path. Never looks at any other project. */

@@ -211,7 +211,7 @@ export async function listSkills(worktreePath: string, conv?: SettingsConvention
 function assertStrictProjectSettings(value: unknown): asserts value is ProjectSettings {
   const record = (v: unknown): v is Record<string, unknown> => !!v && typeof v === 'object' && !Array.isArray(v);
   const text = (v: unknown) => typeof v === 'string' && v.length <= 65_536;
-  const names = (v: unknown) => Array.isArray(v) && v.length <= 1000 && v.every((s) => typeof s === 'string' && s.length > 0 && s.length <= 1024);
+  const names = validSettingsMcpIds;
   const invalid = () => { throw new Error('Project settings have an unsupported shape.'); };
   if (!record(value)) return invalid();
   for (const key of ['defaults', 'quickOverrides']) if (value[key] !== undefined && !record(value[key])) return invalid();
@@ -681,13 +681,15 @@ export interface ProjectSourceControlRead {
   source: 'project' | 'default' | 'uncertain';
   state: 'ok' | 'unavailable' | 'uncertain';
 }
-const PROJECT_SOURCE_CONTROL_MAX_BYTES = 256 * 1024;
+const PROJECT_SETTINGS_METADATA_MAX_BYTES = 256 * 1024;
+type ProjectSettingsMetadata = { state: 'ok'; raw: Readonly<Record<string, unknown>> } | { state: 'missing' } | { state: 'uncertain' };
+const projectSettingsRecord = (value: unknown): value is Record<string, unknown> => !!value && typeof value === 'object' && !Array.isArray(value);
 
-/** Caller supplies its already scoped project. Never recovers, migrates or reads backup contents. */
-export async function readProjectSourceControlForSettings(projectPath: string): Promise<ProjectSourceControlRead> {
+/** Private bounded primary snapshot shared by selected projections; never a raw-config API. */
+async function readProjectSettingsMetadata(projectPath: string): Promise<ProjectSettingsMetadata> {
   const file = path.join(projectPath, '.clubhouse', 'settings.json');
-  const uncertain: ProjectSourceControlRead = { stored: null, effective: null, source: 'uncertain', state: 'uncertain' };
-  const unset: ProjectSourceControlRead = { stored: null, effective: null, source: 'default', state: 'ok' };
+  const uncertain: ProjectSettingsMetadata = { state: 'uncertain' };
+  const unset: ProjectSettingsMetadata = { state: 'missing' };
   let handle: Awaited<ReturnType<typeof fsp.open>> | undefined;
   try {
     try { handle = await fsp.open(file, fsConstants.O_RDONLY | (fsConstants.O_NOFOLLOW ?? 0) | (fsConstants.O_NONBLOCK ?? 0)); }
@@ -701,31 +703,68 @@ export async function readProjectSourceControlForSettings(projectPath: string): 
       }
     }
     const before = await handle.stat();
-    if (!before.isFile() || before.size > PROJECT_SOURCE_CONTROL_MAX_BYTES) return uncertain;
-    const buffer = Buffer.alloc(PROJECT_SOURCE_CONTROL_MAX_BYTES + 1);
+    if (!before.isFile() || before.size > PROJECT_SETTINGS_METADATA_MAX_BYTES) return uncertain;
+    const buffer = Buffer.alloc(PROJECT_SETTINGS_METADATA_MAX_BYTES + 1);
     let length = 0;
     while (length < buffer.length) {
       const { bytesRead } = await handle.read(buffer, length, buffer.length - length, length);
       if (!bytesRead) break;
       length += bytesRead;
     }
-    if (length > PROJECT_SOURCE_CONTROL_MAX_BYTES) return uncertain;
+    if (length > PROJECT_SETTINGS_METADATA_MAX_BYTES) return uncertain;
     const after = await handle.stat(), current = await fsp.stat(file);
     if (before.dev !== after.dev || before.ino !== after.ino || before.size !== after.size || before.mtimeMs !== after.mtimeMs
       || current.dev !== after.dev || current.ino !== after.ino || current.size !== after.size || current.mtimeMs !== after.mtimeMs) return uncertain;
     const raw: unknown = JSON.parse(new TextDecoder('utf-8', { fatal: true }).decode(buffer.subarray(0, length)));
-    const record = (value: unknown): value is Record<string, unknown> => !!value && typeof value === 'object' && !Array.isArray(value);
-    if (!record(raw)) return uncertain;
-    if (!Object.prototype.hasOwnProperty.call(raw, 'agentDefaults')) return unset;
-    if (!record(raw.agentDefaults)) return { ...uncertain, state: 'unavailable' };
-    if (!Object.prototype.hasOwnProperty.call(raw.agentDefaults, 'sourceControlProvider')) return unset;
-    const value = raw.agentDefaults.sourceControlProvider;
-    if (value !== 'github' && value !== 'azure-devops') return { stored: null, effective: null, source: 'project', state: 'unavailable' };
-    return { stored: value, effective: value, source: 'project', state: 'ok' };
+    if (!projectSettingsRecord(raw)) return uncertain;
+    return { state: 'ok', raw };
   } catch {
-    // telemetry-exempt: opaque unavailable metadata is returned without private paths or file payloads.
-    return uncertain;
+    // telemetry-exempt: opaque uncertainty replaces private paths or file payloads.
+    return { state: 'uncertain' };
   } finally { await handle?.close(); }
+}
+
+/** Caller supplies its already scoped project. Never recovers or reads backup contents. */
+export async function readProjectSourceControlForSettings(projectPath: string): Promise<ProjectSourceControlRead> {
+  const evidence = await readProjectSettingsMetadata(projectPath);
+  const uncertain: ProjectSourceControlRead = { stored: null, effective: null, source: 'uncertain', state: 'uncertain' };
+  const unset: ProjectSourceControlRead = { stored: null, effective: null, source: 'default', state: 'ok' };
+  if (evidence.state === 'missing') return unset;
+  if (evidence.state !== 'ok') return uncertain;
+  const raw = evidence.raw;
+  if (!Object.prototype.hasOwnProperty.call(raw, 'agentDefaults')) return unset;
+  if (!projectSettingsRecord(raw.agentDefaults)) return { ...uncertain, state: 'unavailable' };
+  if (!Object.prototype.hasOwnProperty.call(raw.agentDefaults, 'sourceControlProvider')) return unset;
+  const value = raw.agentDefaults.sourceControlProvider;
+  if (value !== 'github' && value !== 'azure-devops') return { stored: null, effective: null, source: 'project', state: 'unavailable' };
+  return { stored: value, effective: value, source: 'project', state: 'ok' };
+}
+
+export interface McpIdsSettingsRead {
+  stored: string[] | null;
+  effective: string[] | null;
+  source: 'agent' | 'project' | 'default' | 'uncertain';
+  state: 'ok' | 'unavailable' | 'uncertain';
+}
+// Shared with assertStrictProjectSettings; no live catalog lookup.
+function validSettingsMcpIds(value: unknown): value is string[] {
+  return Array.isArray(value) && value.length <= 1000 && value.every(id => typeof id === 'string' && id.length > 0 && id.length <= 1024);
+}
+
+export async function readProjectMcpIdsForSettings(projectPath: string): Promise<McpIdsSettingsRead> {
+  const evidence = await readProjectSettingsMetadata(projectPath);
+  if (evidence.state === 'uncertain') return { stored: null, effective: null, source: 'uncertain', state: 'uncertain' };
+  if (evidence.state === 'missing' || !Object.prototype.hasOwnProperty.call(evidence.raw, 'defaultMcps')) return { stored: null, effective: [], source: 'default', state: 'ok' };
+  const value = evidence.raw.defaultMcps;
+  if (!validSettingsMcpIds(value)) return { stored: null, effective: null, source: 'project', state: 'unavailable' };
+  return { stored: value.slice(), effective: value.slice(), source: 'project', state: 'ok' };
+}
+
+/** Existing configured IDs only, independent of loaded/running MCP servers. */
+export function readAgentMcpIdsForSettings(value: unknown, project: McpIdsSettingsRead): McpIdsSettingsRead {
+  if (value === undefined) return { ...project, stored: null, effective: project.effective?.slice() ?? null };
+  if (!validSettingsMcpIds(value)) return { stored: null, effective: null, source: 'agent', state: 'unavailable' };
+  return { stored: value.slice(), effective: value.slice(), source: 'agent', state: 'ok' };
 }
 
 /**

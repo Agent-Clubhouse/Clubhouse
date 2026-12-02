@@ -1128,3 +1128,52 @@ describe('versioned project source-control choice (#4142 slice 4)', () => {
     expect(getModelOptions).not.toHaveBeenCalled(); expect(checkAvailability).not.toHaveBeenCalled(); expect(spawnAgent).not.toHaveBeenCalled();
   });
 });
+
+describe('versioned configured MCP ID projections (#4142 slice 5)', () => {
+  it.each([undefined, [], ['one', 'two']])('distinguishes absent, saved empty and inherited project IDs: %j', async defaultMcps => {
+    writeProjectSettings(one, defaultMcps === undefined ? {} : { defaultMcps });
+    const result = await read(ordinary(), { select: ['project.defaults.default_mcps', 'agent.mcp'], schemaVersion: 1, detail: true });
+    const project = result.targets.find(row => row.target === 'project')!.settings['project.defaults.default_mcps'];
+    const own = result.targets.find(row => row.target === 'agent')!.settings['agent.mcp.mcp_ids'];
+    expect(project).toEqual({ stored: defaultMcps ?? null, effective: defaultMcps ?? [], source: defaultMcps === undefined ? 'default' : 'project', semantics: { kind: 'configured-choice', provider_facts: 'not-reported' } });
+    expect(own).toEqual({ ...project, stored: null });
+  });
+  it.each([{ mcpIds: [] }, { mcpIds: ['own'] }])('preserves explicit own IDs independently of unreadable project defaults: %j', async ({ mcpIds }) => {
+    writeProjectSettings(one, {}); fs.writeFileSync(path.join(one, '.clubhouse', 'settings.json'), '{broken');
+    writeAgents(one, [agent('a1', { mcpIds })]);
+    const module = await import('./agent-settings-service'); const viewModule = await import('./mobile-agents');
+    const defaults = vi.spyOn(module, 'readDefaultMcps'), settings = vi.spyOn(module, 'readProjectAgentDefaults'), view = vi.spyOn(viewModule, 'buildAgentSettings');
+    const before = snapshot(root);
+    try {
+      const result = await read(ordinary(), { select: ['agent.mcp'], schemaVersion: 1, detail: true });
+      expect(result.targets[0].settings['agent.mcp.mcp_ids']).toEqual({ stored: mcpIds, effective: mcpIds, source: 'agent', semantics: { kind: 'configured-choice', provider_facts: 'not-reported' } });
+      expect(defaults).not.toHaveBeenCalled(); expect(settings).not.toHaveBeenCalled(); expect(view).not.toHaveBeenCalled(); expect(snapshot(root)).toEqual(before);
+    } finally { defaults.mockRestore(); settings.mockRestore(); view.mockRestore(); }
+  });
+  it('reports malformed inherited IDs unavailable instead of falling back or leaking sibling payloads', async () => {
+    writeProjectSettings(one, { defaultMcps: ['valid', { token: CANARY }], mcpConfigs: { private: CANARY } });
+    const result = await read(ordinary(), { select: ['project.defaults.default_mcps', 'agent.mcp'], schemaVersion: 1 });
+    for (const row of result.targets) for (const value of Object.values(row.settings)) {
+      expect(value.effective).toBeNull(); expect(value.semantics.kind).toBe('unavailable'); expect(value).not.toHaveProperty('stored');
+    }
+    expect(JSON.stringify(result)).not.toContain(CANARY);
+  });
+  it('retains ordinary values and aliases and shares receiving-host scope without probes', async () => {
+    writeProjectSettings(one, { defaultMcps: ['configured'] });
+    const selection = ['project.defaults.default_mcps', 'agent.mcp'];
+    const legacy = await read(ordinary(), { select: selection, detail: true });
+    const versioned = await read(ordinary(), { select: selection, detail: true, schemaVersion: 1 });
+    for (let i = 0; i < legacy.targets.length; i++) for (const [key, value] of Object.entries(legacy.targets[i].settings)) {
+      const { semantics: _semantics, ...plain } = versioned.targets[i].settings[key]; expect(plain).toEqual(value);
+    }
+    expect(await readRemoteSettings('a1', 'read_settings', { select: selection, detail: true, schema_version: 1 })).toEqual(versioned);
+    await expect(readSettings(ordinary(), { select: selection, schemaVersion: 1, project: 'p2' })).rejects.toMatchObject({ code: 'out_of_scope' });
+    expect(getModelOptions).not.toHaveBeenCalled(); expect(checkAvailability).not.toHaveBeenCalled(); expect(spawnAgent).not.toHaveBeenCalled();
+  });
+  it('keeps large configured ID lists inside the existing page bound without partial list claims', async () => {
+    writeProjectSettings(one, { defaultMcps: Array(1000).fill('x'.repeat(30)) });
+    const result = await readSettings(ordinary(), { select: ['project.defaults.default_mcps'], schemaVersion: 1, detail: true });
+    expect(JSON.stringify(result).length).toBeLessThanOrEqual(MAX_PAGE_CHARS);
+    expect(result.targets[0]).toMatchObject({ truncated: true, omitted: ['project.defaults.default_mcps'], settings: {} });
+  });
+});
