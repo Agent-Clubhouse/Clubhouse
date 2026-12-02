@@ -32,6 +32,7 @@
     "agent:list-helpers",
     "agent:list-pending-permissions",
     "agent:list-sessions",
+    "agent:read-cli-config-scopes",
     "agent:read-codex-mcp-values",
     "agent:read-mcp-config",
     "agent:read-plugin-managed-parts",

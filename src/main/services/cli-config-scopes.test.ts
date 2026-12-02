@@ -5,6 +5,7 @@ import * as path from 'path';
 import { CLI_CONFIG_MAX_BYTES, cliConfigSources, projectCliConfig, readCliConfigFile, readCliConfigScopes } from './cli-config-scopes';
 import type { CliConfigProvider } from '../../shared/cli-config-scopes';
 vi.mock('../orchestrators/shared', () => ({ cliStateDir: (_key: string, fallback: string) => path.join(root, fallback), launchEnvValue: () => undefined }));
+vi.mock('../util/shell', () => ({ isShellEnvironmentCached: () => true }));
 vi.mock('fs/promises', async original => ({ ...await original<typeof import('fs/promises')>() }));
 let root: string;
 beforeEach(async () => { root = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), 'cli-scopes-'))); });
@@ -32,6 +33,9 @@ it('never traverses complex values even at allowed keys, or inherited/unknown ke
   const object = Object.assign(Object.create({ model: 'INHERITED' }), { theme: { auth: 'NESTED' }, unknown: 'UNKNOWN', env: 'ENV' });
   expect(projectCliConfig('claude-code', object)).toEqual([]);
   expect(projectCliConfig('codex-cli', { allowed_sandbox_modes: ['read-only', 'secret-canary'] })).toEqual([{ key: 'allowed_sandbox_modes', value: '[redacted]' }]);
+});
+it.each(['read-only\nprivate', 'read-only\rprivate', 'read-only\tprivate', 'read-only\u007fprivate'])('redacts controls in each original array string before serialization: %j', value => {
+  expect(projectCliConfig('codex-cli', { allowed_sandbox_modes: [value] })).toEqual([{ key: 'allowed_sandbox_modes', value: '[redacted]' }]);
 });
 it.each(['claude-code', 'codex-cli', 'copilot-cli'] as const)('%s source inventory separates scopes and never selects credentials', provider => {
   for (const platform of ['darwin', 'linux', 'win32']) {

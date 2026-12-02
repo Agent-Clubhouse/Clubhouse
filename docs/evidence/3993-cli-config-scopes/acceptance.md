@@ -13,6 +13,8 @@ The CLI environment's configured CLAUDE_CONFIG_DIR, CODEX_HOME and COPILOT_HOME
 are resolved using the same main-owned directory convention as existing providers.
 Relative homes are refused instead of interpreted against an arbitrary cwd. The
 view observes host environment locations, not per-session/profile overrides.
+A cold POSIX shell environment cache refuses immediately with unavailable status,
+without warming it or starting a shell; Windows retains passive process-env resolution.
 No CLI, hook, policy helper or credential command runs; no directory/file is created,
 recovered, migrated, backed up or written. Launch/chat preparation is unchanged.
 
@@ -49,7 +51,7 @@ and bounded scalar arrays can leave main. Unknown keys and nested objects are
 omitted, including env, auth, MCP, hooks, providers, executable commands and URLs
 outside those allowlists. Comments and raw file text are never sent over IPC.
 Secret-looking values in allowed keys are replaced with `[redacted]`; oversize or
-control-bearing strings are also redacted. Heuristics cannot identify every possible
+control-bearing strings are also redacted, including each original array string before serialization. Heuristics cannot identify every possible
 secret disguised as an ordinary short preference; the closed allowlist is the first
 boundary. This is no general configuration browser or raw-file preview.
 
@@ -83,8 +85,9 @@ selection. The saved provider fallback uses bounded project-primary evidence and
 refuses invalid sources; it never invokes permissive runtime configuration readers.
 Navigation, destruction or target/provider drift withholds pending results. The
 renderer withholds old selection/unmounted results and offers explicit retries.
-No write IPC, edit control, grant change or remote/Annex route exists. A host-only
-parity row records deferred remote integration, without claiming parity acceptance.
+No write IPC, edit control, grant change or remote/Annex route exists. The new read
+remains legacy-unclassified by explicit review direction; its one baseline addition
+records pending remote integration without claiming it is intrinsically host-only.
 
 Tests use disposable files, inert metadata/provider state and synthetic UI/documents.
 Existing Settings, descriptor-reader, IPC sync, source-pin, parity and telemetry suites

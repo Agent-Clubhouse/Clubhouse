@@ -5,6 +5,7 @@ import { parse as parseJsonc, type ParseError } from 'jsonc-parser';
 import type { CliConfigProvider, CliConfigScope, CliConfigScopes } from '../../shared/cli-config-scopes';
 import { cliStateDir, launchEnvValue } from '../orchestrators/shared';
 import { readOnlyWorktreeFile } from './read-only-worktree-file';
+import { isShellEnvironmentCached } from '../util/shell';
 
 export const CLI_CONFIG_MAX_BYTES = 256 * 1024;
 /** Closed projection: no arbitrary keys, nested blocks, commands, env, auth, MCP or hooks. */
@@ -49,7 +50,8 @@ export function projectCliConfig(provider: CliConfigProvider, parsed: unknown): 
     const safeScalar = (v: unknown): v is string | boolean | number => typeof v === 'string' || typeof v === 'boolean' || typeof v === 'number' && Number.isFinite(v);
     if (!safeScalar(value) && !(Array.isArray(value) && value.length <= 16 && value.every(safeScalar))) continue;
     const text = JSON.stringify(value);
-    const controls = Array.from(typeof value === 'string' ? value : text).some(char => char.charCodeAt(0) < 32 || char.charCodeAt(0) === 127);
+    const controls = (Array.isArray(value) ? value : [value]).some(item => typeof item === 'string'
+      && Array.from(item).some(char => char.charCodeAt(0) < 32 || char.charCodeAt(0) === 127));
     values.push({ key, value: text.length > 256 || secret.test(text) || controls ? '[redacted]' : text });
   }
   return values;
@@ -87,6 +89,9 @@ export async function readCliConfigFile(provider: CliConfigProvider, source: Sou
 }
 
 export async function readCliConfigScopes(provider: CliConfigProvider): Promise<CliConfigScopes> {
+  // No await separates readiness from root resolution: a cold POSIX display read must
+  // never execute a login shell or join/initialize a pending warm-up. Windows is passive.
+  if (!isShellEnvironmentCached()) return { status: 'unavailable', scopes: [] };
   const sources = cliConfigSources(provider, { platform: process.platform,
     claudeHome: cliStateDir('CLAUDE_CONFIG_DIR', '.claude'), codexHome: cliStateDir('CODEX_HOME', '.codex'), copilotHome: cliStateDir('COPILOT_HOME', '.copilot'),
     programFiles: launchEnvValue('ProgramFiles') || 'C:\\Program Files', programData: launchEnvValue('ProgramData') || 'C:\\ProgramData' });

@@ -38,7 +38,7 @@ it('does not try another provider for unsupported agents', async () => {
 });
 it.each(['navigation', 'provider-drift'])('withholds a pending snapshot after %s', async kind => {
   let release!: (value: unknown) => void; state.read.mockReturnValueOnce(new Promise(r => { release = r; }));
-  const pending = invoke(event, project, 'agent'); await vi.waitFor(() => expect(release).toBeTypeOf('function'));
+  const pending = invoke(event, project, 'agent'); await vi.waitFor(() => expect(state.read).toHaveBeenCalledOnce());
   if (kind === 'navigation') sender.emit('did-start-navigation');
   else { const rows = JSON.parse(await fs.readFile(primary, 'utf8')); rows[0].orchestrator = 'claude-code'; await fs.writeFile(primary, JSON.stringify(rows)); }
   release({ status: 'ok', scopes: [{ private: 'OLD_SOURCE' }] }); expect(await pending).toEqual({ status: 'unavailable', scopes: [] });
