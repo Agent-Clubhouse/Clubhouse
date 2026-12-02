@@ -18,7 +18,7 @@ beforeEach(async () => {
   owner = { current() { if (!live) throw new HandoffArtifactError('cancelled'); } };
 });
 afterEach(async () => { await fs.rm(root, { recursive: true, force: true }); expect(external.deny).not.toHaveBeenCalled(); });
-const destination = () => ({ machine: 'ab'.repeat(32), current: vi.fn() });
+const destination = () => ({ machine: Array(32).fill('ab').join(':'), current: vi.fn() });
 const pick = () => selections.pick(owner, async () => source);
 
 it('exposes bounded review metadata and an opaque reference, without a path, actor or bytes', async () => {
@@ -63,7 +63,7 @@ it('checks retirement after a native picker await before freezing anything', asy
 });
 it('carries the original document and captured destination witness through deferred publication', async () => {
   const result = await pick(); let connected = true;
-  const held = selections.take(owner, result.reference, { machine: 'ab'.repeat(32), current() { if (!connected) throw new HandoffArtifactError('refused'); } });
+  const held = selections.take(owner, result.reference, { machine: Array(32).fill('ab').join(':'), current() { if (!connected) throw new HandoffArtifactError('refused'); } });
   connected = false; expect(held.current).toThrow('artifact_refused'); connected = true;
   live = false; expect(held.current).toThrow('artifact_cancelled'); await held.release();
 });
