@@ -6,7 +6,7 @@ import type { McpToolResult } from './clubhouse-mcp/types';
 import { groupProjectRegistry } from './group-project-registry';
 import { groupProjectHost } from './group-project-host';
 import { callerGrants } from './clubhouse-mcp/grant-check';
-import { getAgentGrantRevision } from './agent-grants-store';
+import { getAgentGrantRevision, grantChangesAllByPerson } from './agent-grants-store';
 import { agentRegistry } from './agent-registry';
 import { projectRegistryMutationState } from './project-store';
 import { authorizeRemoteGrant, remoteGrantCallerContext } from './remote-grant-approval';
@@ -37,7 +37,7 @@ export const nativeGroupCallReceiver: GroupCallReceiver = {
     const registrationCurrent = captureGroupCallRegistration(group.id);
     const basis = canonical([original?.id, original?.host, original?.scope, original?.createdAt]);
     const address = formatAgentAddress({ agentId: body.from.agentId, machine });
-    const policy = canonical(callerGrants(address)), revision = getAgentGrantRevision(address);
+    let policy = canonical(callerGrants(address)), revision = getAgentGrantRevision(address);
     const target = agentRegistry.get(body.to), nonce = target?.nonce;
     let expectedTarget = target, ownsRegistration = false, ownsRemoval = false;
     let expectedLocation = canonical([target?.projectPath, target?.cwd]);
@@ -56,6 +56,15 @@ export const nativeGroupCallReceiver: GroupCallReceiver = {
         || registration.pending || projectRegistryMutationState().pending
         || projectRegistryMutationState().generation !== registration.generation) throw new Error('group_call_authorization_retired');
     };
+    // A person who answers this call's Ask by saving the caller's permissions (Allow always) changes the revision
+    // this call was captured under. That one case moves the basis, for this call's own follow-up only. Any other
+    // change still retires it. Actions already approved are asked again against the saved permissions, so a
+    // person who turned one off cannot be overtaken by an older one-shot approval.
+    const acceptPersonGrantChange = () => {
+      const now = getAgentGrantRevision(address);
+      if (now === revision || !grantChangesAllByPerson(address, revision)) return;
+      revision = now; policy = canonical(callerGrants(address)); approved.clear();
+    };
     const current = () => {
       independent();
       if (agentRegistry.get(body.to) !== expectedTarget && !(ownsRemoval && agentRegistry.get(body.to) === undefined) || canonical([expectedTarget?.projectPath, expectedTarget?.cwd]) !== expectedLocation
@@ -69,6 +78,7 @@ export const nativeGroupCallReceiver: GroupCallReceiver = {
       const outsideGroupQueue = AsyncLocalStorage.snapshot();
       const check = () => { if (!active) throw new Error('group_call_scope_retired'); current(); assertRequest(); };
       try {
+        if (requestIds && pending.size && canonical([...requestIds].sort()) === canonical([...pending.values()].map(p => p.id).sort())) acceptPersonGrantChange();
         check();
         if (!GROUP_AGENT_CALL_TOOLS.includes(body.tool as typeof GROUP_AGENT_CALL_TOOLS[number])) return { kind: 'refused', code: 'group_tool_unsupported' };
         // Prompt delivery has another native input boundary. It is not enabled by this slice.
@@ -76,7 +86,9 @@ export const nativeGroupCallReceiver: GroupCallReceiver = {
         if (Object.keys(body.args).some(key => !fields.includes(key)) || body.args.force !== undefined && typeof body.args.force !== 'boolean'
           || body.args.resume !== undefined && typeof body.args.resume !== 'boolean') return { kind: 'refused', code: 'invalid_group_args' };
         if (requestIds && canonical([...requestIds].sort()) !== canonical([...pending.values()].map(p => p.id).sort())) return { kind: 'refused', code: 'approval_changed' };
-        return await groupProjectHost.exclusive(group.id, async () => {
+        // Membership is read and the approvals are settled under the group's queue. The native stop or start runs
+        // after it is released, so board and membership writes never wait behind an agent exit or start.
+        const planned = await groupProjectHost.exclusive(group.id, async (): Promise<GroupCallResult | { ready: { recipientPath: string; recipientCwd: string; caller: string; member: string } }> => {
           check();
           const membershipRecord = await groupProjectHost.getMembership(group.id);
           const saved = canonical(membershipRecord);
@@ -120,38 +132,50 @@ export const nativeGroupCallReceiver: GroupCallReceiver = {
           }
           if (pending.size) return { kind: 'pending', requestIds: [...pending.values()].map(p => p.id), expiresAt: [...pending.values()].map(p => p.expiresAt).sort()[0] };
           check();
-          const groupWakeRegistration = body.tool === 'wake_agent' ? createGroupWakeRegistrationFence(next => {
-            check();
-            if (next.projectPath !== recipientPath || next.cwd !== recipientCwd) throw new Error('group_call_target_moved');
-          }, record => {
-            if (!active) throw new Error('group_call_scope_retired'); independent(); assertRequest();
-            if (agentRegistry.get(body.to) !== record || record.projectPath !== recipientPath) throw new Error('group_call_registration_changed');
-            // The capability is called synchronously by spawnAgent for this call's own registration.
-            expectedTarget = record; expectedLocation = canonical([record.projectPath, record.cwd]); ownsRegistration = true;
-          }) : undefined;
-          const result = await outsideGroupQueue(() => body.tool === 'sleep_agent'
-            ? sleepAgent({ callerId: address, targetId: body.to, targetName: body.to, force: body.args.force === true, assertAuthorized: check })
-            : wakeWiredAgent({ callerId: address, targetId: body.to, targetName: body.to, resume: body.args.resume === true,
-              groupWakeRegistration,
-              admission: () => { try { check(); return true; } catch { return false; } } }));
-          let nativeStatus: unknown, nativeReason: unknown;
-          try {
-            const known = JSON.parse((result.content[0] as { text: string }).text);
-            nativeStatus = known.status; nativeReason = known.reason;
-          } catch { /* telemetry-exempt: native text never enters error diagnostics or a refusal response. */ }
-          if (body.tool === 'sleep_agent' && !result.isError && (nativeStatus === 'sleeping' || nativeStatus === 'already_sleeping')) {
-            // Only this completed sleep may own the absence of its original registration.
-            // A different record is still rejected by current(), including a replacement after sleep.
-            ownsRemoval = agentRegistry.get(body.to) === undefined;
-          }
-          current(); assertRequest();
-          if (result.isError) {
-            const beforeEffect = body.tool === 'sleep_agent' && nativeStatus === 'refused' && (nativeReason === 'mid_turn' || nativeReason === 'turn_state_unknown');
-            const code = beforeEffect ? `group_sleep_${nativeReason}` : 'group_native_failed';
-            return { kind: 'completed', result: { content: [{ type: 'text', text: JSON.stringify({ status: beforeEffect ? 'refused' : 'unknown', code }) }], isError: true }, ...(beforeEffect && { refusedBeforeEffect: true as const }) };
-          }
-          return { kind: 'completed', result };
+          return { ready: { recipientPath, recipientCwd, caller, member } };
         });
+        if ('kind' in planned) return planned;
+        const { recipientPath, recipientCwd, caller, member } = planned.ready;
+        // Same fences, again, just before the effect: the queue is no longer held, so a write may have landed since the read.
+        check();
+        const recheckedRecord = await groupProjectHost.getMembership(group.id);
+        check();
+        if (canonical(recheckedRecord) !== membership) throw new Error('group_call_membership_retired');
+        const rechecked = await groupProjectHost.resolveMembers(group.id);
+        check();
+        if (rechecked.filter(row => row.address === caller).length !== 1 || rechecked.filter(row => row.address === member).length !== 1) return { kind: 'refused', code: 'not_group_member' };
+        if (recheckedRecord.disabledTools?.[caller]?.includes(body.tool)) return { kind: 'refused', code: 'group_tool_disabled' };
+        const groupWakeRegistration = body.tool === 'wake_agent' ? createGroupWakeRegistrationFence(next => {
+          check();
+          if (next.projectPath !== recipientPath || next.cwd !== recipientCwd) throw new Error('group_call_target_moved');
+        }, record => {
+          if (!active) throw new Error('group_call_scope_retired'); independent(); assertRequest();
+          if (agentRegistry.get(body.to) !== record || record.projectPath !== recipientPath) throw new Error('group_call_registration_changed');
+          // The capability is called synchronously by spawnAgent for this call's own registration.
+          expectedTarget = record; expectedLocation = canonical([record.projectPath, record.cwd]); ownsRegistration = true;
+        }) : undefined;
+        const result = await outsideGroupQueue(() => body.tool === 'sleep_agent'
+          ? sleepAgent({ callerId: address, targetId: body.to, targetName: body.to, force: body.args.force === true, assertAuthorized: check })
+          : wakeWiredAgent({ callerId: address, targetId: body.to, targetName: body.to, resume: body.args.resume === true,
+            groupWakeRegistration,
+            admission: () => { try { check(); return true; } catch { return false; } } }));
+        let nativeStatus: unknown, nativeReason: unknown;
+        try {
+          const known = JSON.parse((result.content[0] as { text: string }).text);
+          nativeStatus = known.status; nativeReason = known.reason;
+        } catch { /* telemetry-exempt: native text never enters error diagnostics or a refusal response. */ }
+        if (body.tool === 'sleep_agent' && !result.isError && (nativeStatus === 'sleeping' || nativeStatus === 'already_sleeping')) {
+          // Only this completed sleep may own the absence of its original registration.
+          // A different record is still rejected by current(), including a replacement after sleep.
+          ownsRemoval = agentRegistry.get(body.to) === undefined;
+        }
+        current(); assertRequest();
+        if (result.isError) {
+          const beforeEffect = body.tool === 'sleep_agent' && nativeStatus === 'refused' && (nativeReason === 'mid_turn' || nativeReason === 'turn_state_unknown');
+          const code = beforeEffect ? `group_sleep_${nativeReason}` : 'group_native_failed';
+          return { kind: 'completed', result: { content: [{ type: 'text', text: JSON.stringify({ status: beforeEffect ? 'refused' : 'unknown', code }) }], isError: true }, ...(beforeEffect && { refusedBeforeEffect: true as const }) };
+        }
+        return { kind: 'completed', result };
       } finally { active = false; }
     } };
   },
