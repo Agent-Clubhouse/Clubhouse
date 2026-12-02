@@ -191,11 +191,15 @@ function protectedReceipt(record: AppliedWrite, now: number): boolean {
 function receiptQueueTime(record: AppliedWrite): number {
   const queued = Date.parse(record.queuedAt ?? '');
   // Older private records lack queuedAt. Admission allowed at most 30s future skew.
-  return Number.isFinite(queued) ? queued : Date.parse(record.at) + 30_000;
+  return Number.isFinite(queued) ? queued : Date.parse(record.at) + WRITE_FUTURE_SKEW_MS;
 }
 
 const APPLIED_MAX = 2000;
 const APPLIED_TTL_MS = 7 * 24 * 60 * 60 * 1000;
+const WRITE_FUTURE_SKEW_MS = 30_000;
+// Admission uses sender queuedAt; receipts use host admission time. Retain beyond
+// the latest accepted future timestamp's entire request window before pruning.
+const APPLIED_RETENTION_MS = APPLIED_TTL_MS + 2 * WRITE_FUTURE_SKEW_MS;
 
 const OUTBOX_MAX_PER_PROJECT = 200;
 const OUTBOX_MAX_TOTAL = 1000;
@@ -2161,7 +2165,7 @@ class GroupProjectHostService {
       };
       const items = current.filter(item => {
         if (item.machine === record.machine && item.id === record.id) return false;
-        if (!protectedReceipt(item, now) && now - Date.parse(item.at) >= APPLIED_TTL_MS) { advance(item); return false; }
+        if (!protectedReceipt(item, now) && now - Date.parse(item.at) >= (item.provenance ? APPLIED_RETENTION_MS : APPLIED_TTL_MS)) { advance(item); return false; }
         return true;
       });
       while (items.length >= APPLIED_MAX) {
@@ -2175,7 +2179,7 @@ class GroupProjectHostService {
       }
       if (!replacing && receiptQueueTime(record) <= (marks[record.machine] ?? -Infinity)) throw outcomeUnknown('This request predates the sender replay watermark. It was not repeated; its old outcome is unavailable.');
       // Once a watermark's entire original request window is expired, the age fence suffices.
-      for (const [machine, time] of Object.entries(marks)) if (now - time > APPLIED_TTL_MS + 30_000) delete marks[machine];
+      for (const [machine, time] of Object.entries(marks)) if (now - time > APPLIED_TTL_MS + WRITE_FUTURE_SKEW_MS) delete marks[machine];
       const precondition = check ? { prepare: async () => { check(); }, check } : undefined;
       await writeJsonFile(networkAppliedPath(), { version: 1, items: [...items, record], watermarks: marks } satisfies AppliedStore, precondition ? { precondition } : {});
       this.appliedWrites = [...items, record]; this.appliedWatermarks = marks;
@@ -2192,7 +2196,8 @@ class GroupProjectHostService {
       const refused = (reason: string): WriteResult => ({ id: item.id, status: 'refused', reason });
       authority.assertRequest();
       const now = Date.now(), age = now - Date.parse(item.queuedAt);
-      if (!Number.isFinite(age) || age < -30_000 || age >= APPLIED_TTL_MS) throw outcomeUnknown('The original write is expired or unavailable; it was not resubmitted.');
+      if (Number.isFinite(age) && age < -WRITE_FUTURE_SKEW_MS) return refused('The sender clock is more than 30 seconds ahead of this host. No write was admitted.');
+      if (!Number.isFinite(age) || age >= APPLIED_TTL_MS) throw outcomeUnknown('The original write is expired or unavailable; it was not resubmitted.');
       const hash = (value: unknown) => createHash('sha256').update(canonical(value)).digest('hex');
       const payloadHash = hash(item);
       const address = item.author.agentId ? formatAgentAddress({ agentId: parseAgentAddress(item.author.agentId).agentId, machine }) : undefined;
