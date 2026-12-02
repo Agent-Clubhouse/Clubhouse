@@ -1145,7 +1145,7 @@ export const ATTR = {
     'POST /api/v1/group-projects/:id/polling',
     'GET /api/v1/group-projects/:id/roles',
     'POST /api/v1/group-projects/:id/roles',
-    'GET /api/v1/group-projects/:id/roles/operations/:operation',
+    'GET /api/v1/group-projects/:id/roles/operations/:id',
     'DELETE /api/v1/group-projects/:id/bulletin/topics/:id/messages/:id',
     'DELETE /api/v1/group-projects/:id/bulletin/topics/:id',
     'PATCH /api/v1/group-projects/:id/bulletin/topics/:id/protection',
