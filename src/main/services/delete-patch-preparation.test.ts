@@ -157,13 +157,15 @@ nativeIt('refuses more targets than the two-output capacity permits before readi
   await expect(preparation.prepare(many, intent())).rejects.toThrow('patch_plan_invalid'); expect(publish).not.toHaveBeenCalled();
 });
 
-nativeIt('first-effect preparation promotion has a fixed independent bound and never renews it', async () => {
+nativeIt('defers the fixed preparation timer through active execution without renewing it', async () => {
   vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
   try {
-    const batch = await prepare('phase-bound'); const retained = await batch.retain(review);
+    const batch = await prepare('phase-bound'); const retained = await batch.retain(review), release = batch.holdExecution();
     elapsed = 299_000; await vi.advanceTimersByTimeAsync(299_000); batch.beginExecution();
     elapsed = 301_000; await vi.advanceTimersByTimeAsync(2_000); retained.assertBeforeFirstEffectSync(); batch.beginExecution();
     elapsed = 599_000; await vi.advanceTimersByTimeAsync(298_000);
+    retained.assertBeforeFirstEffectSync(); // Time cannot interrupt an admitted target's settlement.
+    release(); release(); // Exactly one cleanup; repeated admission never moved the original timer.
     expect(() => retained.assertBeforeFirstEffectSync()).toThrow('patch_preparation_expired');
     for (const output of retained.artifacts) expect((await store.status(owner, output.artifact.id, current)).state).toBe('available');
   } finally { vi.useRealTimers(); }

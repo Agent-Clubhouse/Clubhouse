@@ -93,7 +93,7 @@ beforeEach(async () => {
   await fs.writeFile(path.join(m.root, 'projects.json'), JSON.stringify({ version: 1, projects: [{ id: 'project', name: 'Registered', path: project }] }));
   store = new DeletePatchArtifacts({ root: path.join(m.root, 'retained') });
 });
-afterEach(async () => { vi.unstubAllEnvs(); m.beforeRename = undefined; agentRegistry.untrack('agent'); agentRegistry.untrack('helper'); m.afterEffect = undefined; for (const handle of handles) handle.dispose(); await flushAllAgentConfigs(); clearAgentConfigCache(); await store?.close(); await fs.rm(m.root, { recursive: true, force: true }); });
+afterEach(async () => { vi.unstubAllEnvs(); m.beforeRename = undefined; agentRegistry.untrack('agent'); agentRegistry.untrack('helper'); m.afterEffect = undefined; for (const handle of handles) handle.dispose(); vi.useRealTimers(); await flushAllAgentConfigs(); clearAgentConfigCache(); await store?.close(); await fs.rm(m.root, { recursive: true, force: true }); });
 async function prepare() {
   const plan = await prepareHostDeletePatchPlan({ projectId: 'project', agentId: 'agent', helpers: 'dispose', force: false }, current);
   const owner = { host: 'host', requester: 'desktop', pairing: 'original' };
@@ -252,7 +252,7 @@ nativeIt('reads the retained original branch tip under inherited foreign Git con
 });
 nativeIt.each(['sleeping', 'running', 'clear-reload', 'unrelated-row', 'runtime-replacement', 'session-pointer', 'clear-pointer', 'expired-before-stop', 'expired-at-stop', 'expired-after-stop', 'expired-first-removal', 'expired-after-removal', 'expired-transaction'] as const)('uses actual typed receipt dispatch and retained outputs across %s exit bookkeeping', async mode => {
   const running = !['sleeping', 'expired-first-removal', 'expired-after-removal'].includes(mode);
-  let elapsed = 0;
+  let elapsed = mode === 'expired-before-stop' ? 1_000 : 0;
   const helper = path.join(m.root, 'helper-worktree'); await git(project, 'worktree', 'add', '-b', 'helper', helper, base);
   await fs.writeFile(path.join(helper, 'tracked'), 'helper working\n');
   const helperIndex = path.resolve(helper, await git(helper, 'rev-parse', '--git-path', 'index')), originalHelperIndex = await fs.readFile(helperIndex);
@@ -299,7 +299,9 @@ nativeIt.each(['sleeping', 'running', 'clear-reload', 'unrelated-row', 'runtime-
     return actualAround(...args);
   });
   const ledger = new MobileCommandService();
-  const service = new HostDeletePatchCommands({ store, artifactRoot: path.join(m.root, 'retained'), epoch: () => ledger.epoch, monotonicNow: () => elapsed, native: retainedPatchNativePort }); handles.push(service);
+  let firstClock = true;
+  const service = new HostDeletePatchCommands({ store, artifactRoot: path.join(m.root, 'retained'), epoch: () => ledger.epoch,
+    monotonicNow: () => { if (firstClock) { firstClock = false; return 0; } return elapsed; }, native: retainedPatchNativePort }); handles.push(service);
   const selection = { projectId: 'project', agentId: 'agent', helpers: 'dispose' as const, force: true };
   const preview = await service.prepare(caller, selection, 'actual-retained-entry');
   expect(parseDeletePatchPreview(preview)).toEqual(preview);
@@ -337,7 +339,7 @@ nativeIt.each(['sleeping', 'running', 'clear-reload', 'unrelated-row', 'runtime-
     expect(await fs.readFile(index)).toEqual(originalIndex); expect(await fs.readFile(helperIndex)).toEqual(originalHelperIndex); return;
   }
   if (!['running', 'sleeping', 'session-pointer', 'clear-pointer', 'expired-after-stop', 'expired-after-removal'].includes(mode)) {
-    expect(result.state).toBe(['runtime-replacement', 'expired-transaction'].includes(mode) ? 'unknown' : 'partial'); expect(order).toEqual([]); expect(m.effects).toBe(0); expect(result.artifacts).toHaveLength(4);
+    expect(result.state).toBe(mode === 'runtime-replacement' ? 'unknown' : 'partial'); expect(order).toEqual([]); expect(m.effects).toBe(0); expect(result.artifacts).toHaveLength(4);
     expect(result.lifecycle?.stops).toEqual([{ agentId: 'helper', kind: 'helper', requested: true, state: 'stopped' }]);
     for (const output of result.artifacts) expect((await store.status(owner, output.artifact.id, current)).state).toBe('available');
     await flushAllAgentConfigs();
@@ -346,7 +348,7 @@ nativeIt.each(['sleeping', 'running', 'clear-reload', 'unrelated-row', 'runtime-
     expect(persisted[1]).toMatchObject({ lastSleep: { reason: 'user' }, sessionHistory: [{ sessionId: mode === 'session-pointer' ? 'new-helper-session' : 'original-helper-session' }] });
     if (mode === 'unrelated-row') expect(persisted[0].helperTemplateId).toBe('later-human-choice');
     expect(await fs.readFile(index)).toEqual(originalIndex); expect(await fs.readFile(helperIndex)).toEqual(originalHelperIndex);
-    expect((await service.status(caller, preview.commandId)).state).toBe(['runtime-replacement', 'expired-transaction'].includes(mode) ? 'unknown' : 'partial'); return;
+    expect((await service.status(caller, preview.commandId)).state).toBe(mode === 'runtime-replacement' ? 'unknown' : 'partial'); return;
   }
   expect(result.state, JSON.stringify({ lifecycle: result.lifecycle, targets: result.targets, order })).toBe('completed'); expect(order).toEqual(['helper', 'agent']);
   expect(parseDeletePatchOutcome(result, preview)).toEqual(result);
@@ -368,6 +370,42 @@ nativeIt.each(['sleeping', 'running', 'clear-reload', 'unrelated-row', 'runtime-
   await expect(service.submit(caller, preview.commandId, submission)).rejects.toThrow('status_only');
   expect(await fs.readFile(index)).toEqual(originalIndex); expect(await fs.readFile(helperIndex)).toEqual(originalHelperIndex); expect(m.native).not.toHaveBeenCalled();
   expect(await fs.readFile(path.join(project, '.git/index'))).toEqual(originalProjectIndex);
+});
+nativeIt.each([false, true])('settles an admitted target across transaction expiry before refusing the next target (timers=%s)', async timers => {
+  const helper = path.join(m.root, 'helper-worktree'); await git(project, 'worktree', 'add', '-b', 'helper', helper, base);
+  await fs.writeFile(path.join(helper, 'tracked'), 'helper working\n');
+  const helperIndex = path.resolve(helper, await git(helper, 'rev-parse', '--git-path', 'index')), originalHelperIndex = await fs.readFile(helperIndex);
+  const rows = JSON.parse(await fs.readFile(primary, 'utf8')); rows.push({ id: 'helper', name: 'Original helper', color: 'blue', createdAt: 'original-helper',
+    worktreePath: helper, branch: 'helper', branchStartSha: base, parentAgentId: 'agent' });
+  await fs.writeFile(primary, JSON.stringify(rows)); clearAgentConfigCache(project); await updateDurableConfig(project, 'missing', {});
+  if (timers) vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+  let elapsed = 0;
+  const owner = { host: 'host', requester: 'desktop', pairing: 'original' }, caller = { owner, current }, remaining = new Set([worktree, helper]);
+  const retained = vi.spyOn(store, 'publish'), order: string[] = [];
+  vi.mocked(patchRemovalEffects).mockReturnValue({ exists: async original => remaining.has(original.path),
+    gitRemove: async (original, before) => {
+      expect(retained).toHaveBeenCalledTimes(4); before();
+      order.push(original.agentId); remaining.delete(original.path); m.effects++;
+      // Cross the fixed transaction deadline immediately after the actual
+      // first target's effect admission, before observation/branch/membership.
+      elapsed = 599_000;
+      if (timers) await vi.advanceTimersByTimeAsync(300_000);
+    }, removeFolder: m.native });
+  const service = new HostDeletePatchCommands({ store, artifactRoot: path.join(m.root, 'retained'), epoch: () => 'epoch', monotonicNow: () => elapsed, native: retainedPatchNativePort }); handles.push(service);
+  const selection = { projectId: 'project', agentId: 'agent', helpers: 'dispose' as const, force: true };
+  const preview = await service.prepare(caller, selection, `mid-target-${timers}`);
+  elapsed = 299_000; if (timers) await vi.advanceTimersByTimeAsync(299_000);
+  const result = await service.submit(caller, preview.commandId, { ...selection, reviewId: preview.reviewId, reviewedDigest: createHash('sha256').update(deletePatchReviewCanonical(preview)).digest('hex') });
+  expect(result.state).toBe('partial'); expect(order).toEqual(['helper']); expect(m.effects).toBe(1);
+  expect(result.targets?.find(target => target.target.agentId === 'helper')).toMatchObject({ removal: 'observed', membership: 'observed',
+    branch: { status: 'kept', reason: 'Clubhouse did not create it' }, metadata: [{ disk: 'observed', cache: 'accepted' }] });
+  const persisted = JSON.parse(await fs.readFile(primary, 'utf8'));
+  expect(persisted).toEqual([rows[0], expect.objectContaining({ id: 'helper', disposedAt: expect.any(String) })]);
+  const cached = peekCachedDurableConfigs(project); expect(cached.state === 'loaded' && cached.agents).toEqual(persisted);
+  expect(result.artifacts).toHaveLength(4); for (const output of result.artifacts) expect((await store.status(owner, output.artifact.id, current)).state).toBe('available');
+  expect(await fs.readFile(index)).toEqual(originalIndex); expect(await fs.readFile(helperIndex)).toEqual(originalHelperIndex);
+  expect((await service.status(caller, preview.commandId)).state).toBe('partial'); expect(order).toEqual(['helper']);
+  await expect(service.submit(caller, preview.commandId, { ...selection, reviewId: preview.reviewId, reviewedDigest: createHash('sha256').update(deletePatchReviewCanonical(preview)).digest('hex') })).rejects.toThrow('status_only');
 });
 nativeIt('refuses actual ordinary cache drift after retained admission before gates or runtime/native effects and preserves the ordinary write', async () => {
   const owner = { host: 'host', requester: 'desktop', pairing: 'original' }, caller = { owner, current };

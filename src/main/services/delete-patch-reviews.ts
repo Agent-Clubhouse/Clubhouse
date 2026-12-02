@@ -115,9 +115,15 @@ export class DeletePatchReviews {
     let transactionDeadline: number | undefined;
     const current = () => {
       this.current(entry, caller); if (!entry.pending) fail('delete_patch_task_retired');
-      if (transactionDeadline !== undefined && this.now() >= transactionDeadline) fail('delete_patch_transaction_expired');
     };
-    const checkReviewAdmission = () => { current(); if (transactionDeadline === undefined && this.now() >= entry.deadline) fail('delete_patch_review_expired'); };
+    // Time bounds admit new stops/targets; they cannot interrupt observation,
+    // branch disposition or membership settlement of an admitted target.
+    const checkReviewAdmission = () => {
+      current();
+      if (transactionDeadline === undefined ? this.now() >= entry.deadline : this.now() >= transactionDeadline) {
+        fail(transactionDeadline === undefined ? 'delete_patch_review_expired' : 'delete_patch_transaction_expired');
+      }
+    };
     const original: AdmittedPatchReviewCaller = { owner: { ...entry.caller.owner }, current, checkReviewAdmission,
       admitFirstEffect: () => {
         checkReviewAdmission(); if (transactionDeadline !== undefined) return;

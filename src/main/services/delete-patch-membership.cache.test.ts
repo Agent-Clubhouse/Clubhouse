@@ -74,6 +74,14 @@ nativeIt('requires actual disk convergence after actual cache acknowledgement, w
   expect(peekCachedDurableConfigs(project)).toMatchObject({ state: 'loaded', agents: [{ id: 'unrelated' }] });
   expect(m.native).not.toHaveBeenCalled(); expect(patchRemovalEffects).toHaveBeenCalledOnce();
 });
+nativeIt('keeps idle membership expiry fixed and releases its normal flush barrier', async () => {
+  const snapshot = peekCachedDurableConfigs(project); if (snapshot.state !== 'loaded') throw new Error('fixture_cache_missing');
+  const writer = commitPatchMembership(project, snapshot.agents, current);
+  await vi.advanceTimersByTimeAsync(5 * 60_000);
+  expect(() => writer.current()).toThrow(); expect(() => writer.holdTarget()).toThrow(); writer.dispose();
+  await updateDurableConfig(project, 'unrelated', { helperTemplateId: 'ordinary-after-idle-expiry' }); await flushAllAgentConfigs();
+  expect(JSON.parse(await fs.readFile(file, 'utf8')).find((row: { id: string }) => row.id === 'unrelated').helperTemplateId).toBe('ordinary-after-idle-expiry');
+});
 nativeIt('uses the actual staged native root commit only after all retained outputs and observes primary/cache without a legacy flush', async () => {
   const before = peekCachedDurableConfigs(project); expect(before.state).toBe('loaded');
   if (before.state !== 'loaded') throw new Error('fixture_cache_missing');

@@ -176,7 +176,9 @@ it('review expiry after admitted first stop does not retire cleanup, but the ind
   const preview = await model.prepare(caller(), selection, 'after-stop'); elapsed = 299_000;
   complete.mockImplementationOnce(async (_selection, _retained, original) => {
     original.admitFirstEffect(); effects++; elapsed = 301_000; original.current(); original.admitFirstEffect();
-    elapsed = 598_999; original.current(); elapsed = 599_000; expect(() => original.current()).toThrow('delete_patch_transaction_expired');
+    elapsed = 598_999; original.checkReviewAdmission(); elapsed = 599_000; original.current();
+    expect(() => original.checkReviewAdmission()).toThrow('delete_patch_transaction_expired');
+    expect(() => original.admitFirstEffect()).toThrow('delete_patch_transaction_expired');
     return { state: 'partial' };
   });
   expect((await model.submit(caller(), 'after-stop', submit(preview))).state).toBe('partial'); expect(effects).toBe(1);

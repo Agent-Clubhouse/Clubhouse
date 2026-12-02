@@ -62,8 +62,9 @@ export class DeletePatchPreparation {
     const started = now();
     let deadline = started + DELETE_PATCH_PREPARATION_LIMITS.lifetimeMs, executionAdmitted = false;
     const rows: PreparedRow[] = [], retained: RetainedTargetPatch[] = [];
-    let bytes = 0, released = false, retentionStarted = false;
+    let bytes = 0, released = false, retentionStarted = false, executing = false, disposalPending = false;
     const dispose = () => {
+      if (executing) { disposalPending = true; clearTimeout(timer); return; }
       released = true; clearTimeout(timer);
       for (const row of rows) { row.generated.bytes.fill(0); row.generated.plainPatch.bytes.fill(0); }
       rows.length = 0;
@@ -71,7 +72,7 @@ export class DeletePatchPreparation {
     };
     const check = () => {
       const elapsed = (this.ports.monotonicNow?.() ?? performance.now()) - started;
-      if (released || this.active !== token || elapsed < 0 || started + elapsed >= deadline) throw new PatchPreparationError('patch_preparation_expired');
+      if (released || this.active !== token || elapsed < 0 || !executionAdmitted && started + elapsed >= deadline) throw new PatchPreparationError('patch_preparation_expired');
       intent.current();
       for (const row of rows) row.registered.current();
     };
@@ -141,6 +142,12 @@ export class DeletePatchPreparation {
         plain: { bytes: row.generated.plainPatch.bytes.length, sha256: row.generated.plainPatch.sha256, scope: row.generated.plainPatch.scope } }));
       return {
         summary, dispose,
+        /** Keep timer cleanup out of an active stop/target's settlement. Authority still fences every call. */
+        holdExecution() {
+          check(); if (executing) throw new PatchPreparationError('patch_execution_already_held'); executing = true;
+          let held = true;
+          return () => { if (!held) return; held = false; executing = false; if (disposalPending) dispose(); };
+        },
         /** One fixed execution budget replaces the preparation budget only at the first effect. */
         beginExecution() {
           check(); if (executionAdmitted) return; executionAdmitted = true;
