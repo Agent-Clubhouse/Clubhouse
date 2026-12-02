@@ -777,7 +777,7 @@ async function runChatStart(
         ...(params.preapprovedClubhouseTools?.length ? { preapprovedClubhouseTools: params.preapprovedClubhouseTools } : {}),
         ...(params.loadAllTools ? { loadAllTools: true } : {}),
         ...(startSignal ? { signal: startSignal } : {}),
-        ...(driver.id === 'codex_app_server' && assertAuthorized ? { assertAuthorized } : {}),
+        ...(['codex_app_server', 'antigravity_acp', 'copilot_sdk'].includes(driver.id) && assertAuthorized ? { assertAuthorized } : {}),
         });
         if (params.strictResume && resumeId && (session.nativeSessionId !== resumeId || session.resumeFallback)) {
           await session.close();

@@ -126,7 +126,12 @@ const MAX_HELD = 1000;
 
 const DEFAULT_TIMEOUTS: AcpTimeouts = { initializeMs: 30_000, requestMs: 60_000, loadMs: 120_000, closeMs: 5_000 };
 
-export function createAcpChatDriver(spec: AcpLaunchSpec, deps: AcpDriverDeps = {}): ChatDriver {
+export interface AcpChatStartOptions extends ChatDriverStartOptions {
+  /** Main-process replacement authority, rechecked after the ACP handshake. */
+  assertAuthorized?: () => void;
+}
+
+export function createAcpChatDriver(spec: AcpLaunchSpec, deps: AcpDriverDeps = {}): AcpChatDriver {
   return new AcpChatDriver(spec, deps);
 }
 
@@ -173,7 +178,7 @@ class AcpChatDriver implements ChatDriver {
     }
   }
 
-  async start(opts: ChatDriverStartOptions): Promise<ChatDriverSession> {
+  async start(opts: AcpChatStartOptions): Promise<ChatDriverSession> {
     throwIfStartAborted(opts.signal);
     const command = resolveStructuredSpawn(opts.binaryPath, this.spec.args({ extraArgs: opts.extraArgs ?? [], level: opts.level }), opts.commandPrefix);
     const session = new AcpDriverSession(this.id, this.spec, this.timeouts, this.deps.log ?? (() => undefined));
@@ -314,7 +319,7 @@ class AcpDriverSession implements ChatDriverSession {
     });
   }
 
-  async open(opts: ChatDriverStartOptions, init: InitializeRequest): Promise<void> {
+  async open(opts: AcpChatStartOptions, init: InitializeRequest): Promise<void> {
     const response = await this.conn.request<InitializeResponse>(ACP_AGENT_METHODS.initialize, init, { timeoutMs: this.timeouts.initializeMs });
     checkProtocolVersion(response);
     const n = negotiate(response, true);
@@ -356,7 +361,7 @@ class AcpDriverSession implements ChatDriverSession {
     for (const draft of this.heldDrafts.splice(0)) this.push(draft);
   }
 
-  private async setUp(opts: ChatDriverStartOptions, setup: SessionSetup, n: AcpNegotiated): Promise<void> {
+  private async setUp(opts: AcpChatStartOptions, setup: SessionSetup, n: AcpNegotiated): Promise<void> {
     const resumeId = opts.resumeNativeSessionId;
     let setupResponse: SessionSetupResponse | undefined;
     if (resumeId && (n.resume || n.loadSession)) {
@@ -372,6 +377,7 @@ class AcpDriverSession implements ChatDriverSession {
       this.startFresh('This agent can\'t reopen sessions, so it continues in a new one without the earlier context.');
     }
     if (!this.sessionId) {
+      opts.assertAuthorized?.();
       setupResponse = await this.conn.request<SessionSetupResponse>(ACP_AGENT_METHODS.sessionNew, setup, { timeoutMs: this.timeouts.requestMs });
       if (typeof setupResponse?.sessionId !== 'string') throw new Error('ACP session/new answered without a sessionId');
       this.sessionId = setupResponse.sessionId;

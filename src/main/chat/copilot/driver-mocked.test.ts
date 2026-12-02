@@ -3,7 +3,7 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 import * as path from 'path';
 import type { ChatEventDraft } from '../../../shared/chat';
 
-const fake = vi.hoisted(() => ({ configs: [] as any[], clients: [] as unknown[], launch: vi.fn(), create: vi.fn(), resume: vi.fn() }));
+const fake = vi.hoisted(() => ({ configs: [] as any[], clients: [] as unknown[], launch: vi.fn(), create: vi.fn(), resume: vi.fn(), forceStop: vi.fn(), kill: vi.fn(), status: vi.fn(), auth: vi.fn() }));
 vi.mock('./launch', () => ({
   CopilotLaunchError: class extends Error {},
   launchCopilotServer: fake.launch,
@@ -14,13 +14,13 @@ vi.mock('./sdk-loader', () => ({
     CopilotClient: class {
       constructor(options: unknown) { fake.clients.push(options); }
       start = async () => {};
-      getStatus = async () => ({ version: 'fixture' });
-      getAuthStatus = async () => ({ isAuthenticated: true });
+      getStatus = fake.status;
+      getAuthStatus = fake.auth;
       listModels = async () => [];
       createSession = fake.create;
       resumeSession = fake.resume;
       stop = async () => {};
-      forceStop = async () => {};
+      forceStop = fake.forceStop;
     },
   }),
 }));
@@ -34,12 +34,16 @@ const sdkSession = () => ({
 });
 
 beforeEach(() => {
+  fake.forceStop.mockReset().mockResolvedValue(undefined);
+  fake.kill.mockReset();
+  fake.status.mockReset().mockResolvedValue({ version: 'fixture' });
+  fake.auth.mockReset().mockResolvedValue({ isAuthenticated: true });
   fake.configs.length = 0;
   fake.clients.length = 0;
   fake.launch.mockReset().mockImplementation(() => {
     let exit!: () => void;
     const exited = new Promise<void>((resolve) => { exit = resolve; });
-    return { host: '127.0.0.1', port: 12345, connectionToken: 'fake', exited, kill: async () => exit(), stderrTail: () => '', exitCode: () => null };
+    return { host: '127.0.0.1', port: 12345, connectionToken: 'fake', exited, kill: fake.kill.mockImplementation(async () => exit()), stderrTail: () => '', exitCode: () => null };
   });
   fake.create.mockReset().mockImplementation(async (config) => { fake.configs.push(config); return sdkSession(); });
   fake.resume.mockReset().mockImplementation(async (_id, config) => { fake.configs.push(config); return sdkSession(); });
@@ -133,7 +137,7 @@ describe('Copilot SDK callback wiring with fake transport', () => {
     const prompt = `COPILOT-${errorType}-PRIVATE-TURN-1919`;
     const system = `COPILOT-${errorType}-PRIVATE-SYSTEM-1919`;
     let exit!: () => void;
-    fake.launch.mockResolvedValue({ host: '127.0.0.1', port: 12345, connectionToken: 'fake', exited: new Promise<void>((r) => { exit = r; }), kill: async () => exit(), stderrTail: () => `warning: ${system} ${prompt}`, exitCode: () => 1 });
+    fake.launch.mockResolvedValue({ host: '127.0.0.1', port: 12345, connectionToken: 'fake', exited: new Promise<void>((r) => { exit = r; }), kill: fake.kill.mockImplementation(async () => exit()), stderrTail: () => `warning: ${system} ${prompt}`, exitCode: () => 1 });
     const send = vi.fn(async () => 'message-1');
     fake.create.mockImplementationOnce(async (config) => { fake.configs.push(config); return { ...sdkSession(), send }; });
     const log = vi.fn();
@@ -347,5 +351,36 @@ describe('Copilot SDK callback wiring with fake transport', () => {
     expect(usage.map((u) => [u.scope, u.coverage])).toEqual([['turn', 'inclusive'], ['session', 'inclusive']]);
     expect(usage[0].tokens).toMatchObject({ input: 150, output: 15, cachedInput: 0, total: 165 });
     expect(usage[0].tokens).not.toHaveProperty('reasoning');
+  });
+});
+
+describe('Copilot replacement creation authority', () => {
+  const opts = { agentId: 'fixture', provider: 'copilot-cli', cwd: '/synthetic', binaryPath: 'installed-copilot', level: 'ask' as const };
+  it('preserves a rejected guard and cleans up without creating', async () => {
+    const error = new Error('group_call_authority_retired');
+    const assertAuthorized = vi.fn(() => {
+      expect(fake.status).toHaveBeenCalledOnce();
+      expect(fake.auth).toHaveBeenCalledOnce();
+      throw error;
+    });
+    await expect(new CopilotSdkChatDriver().start({ ...opts, assertAuthorized })).rejects.toBe(error);
+    expect(assertAuthorized).toHaveBeenCalledOnce();
+    expect(fake.create).not.toHaveBeenCalled();
+    expect(fake.forceStop).toHaveBeenCalledOnce();
+    expect(fake.kill).toHaveBeenCalledOnce();
+  });
+  it.each([false, true])('creates exactly once with optional guard (%s)', async guarded => {
+    const assertAuthorized = vi.fn(() => {
+      expect(fake.status).toHaveBeenCalledOnce();
+      expect(fake.auth).toHaveBeenCalledOnce();
+      expect(fake.create).not.toHaveBeenCalled();
+    });
+    fake.create.mockImplementationOnce(async () => {
+      expect(assertAuthorized).toHaveBeenCalledTimes(guarded ? 1 : 0);
+      return sdkSession();
+    });
+    const session = await new CopilotSdkChatDriver().start({ ...opts, ...(guarded && { assertAuthorized }) });
+    expect(fake.create).toHaveBeenCalledOnce();
+    await session.close();
   });
 });
