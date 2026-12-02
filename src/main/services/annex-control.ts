@@ -881,12 +881,18 @@ function toWire(result: ControlResult): ControlHttpResponse {
 }
 
 const guardedReplies = new WeakSet<AbortController>();
+const recoveryOrGroupWriteReplies = new WeakMap<AbortController, 'recovery' | 'group-write'>();
 async function onRequest(link: Link, message: Extract<ControlMessage, { type: 'request' }>, fromBulk = false): Promise<void> {
   const { id } = message;
   if (!fromBulk && link.features?.has('bulk') && binaryPath(message.path) && message.body !== undefined) { refuseLink(link, CONTROL_CLOSE_PROTOCOL, 'protocol', 'binary body outside bulk'); return; }
   if (!link.features?.has('request')) { sendError(link, id, 'not_supported'); return; }
   const pendingReply = link.replying.get(id);
   if (pendingReply) {
+    const original = recoveryOrGroupWriteReplies.get(pendingReply);
+    if (original === 'recovery' && target?.isGuardedGroupWriteRequest?.(message) === true
+      || original === 'group-write' && target?.isPairingRecoveryRequest?.(message) === true) {
+      sendError(link, id, 'duplicate_id'); return;
+    }
     const groupWrite = target?.isGuardedGroupWriteRequest?.(message) === true || target?.isGuardedGroupCallRequest?.(message) === true;
     if (groupWrite && guardedReplies.has(pendingReply)
       && seen.peek(SeenCache.key({ fingerprint: link.fingerprint, pin: link.pin }, id), requestDigest(message)).kind === 'conflict') {
@@ -914,6 +920,8 @@ async function onRequest(link: Link, message: Extract<ControlMessage, { type: 'r
   const recovery = server.isPairingRecoveryRequest?.(request) === true;
   const guarded = recovery || server.isGuardedGroupWriteRequest?.(request) === true || server.isGuardedPrivateReadRequest?.(request) === true || server.isGuardedGroupCallRequest?.(request) === true;
   if (guarded) guardedReplies.add(reply);
+  if (recovery) recoveryOrGroupWriteReplies.set(reply, 'recovery');
+  else if (server.isGuardedGroupWriteRequest?.(request) === true) recoveryOrGroupWriteReplies.set(reply, 'group-write');
   link.replying.set(id, reply);
   // The slot is held until the answer has been written out, not just queued.
   const release = () => { if (link.replying.get(id) === reply) link.replying.delete(id); };
