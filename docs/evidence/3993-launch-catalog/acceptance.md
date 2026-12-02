@@ -36,3 +36,11 @@ Deferred acceptance: live paired desktop/phone (including disconnection and host
 failure) and platform acceptance remain unverified. Reviewed edits of launch catalog,
 wrapper configuration, configured arguments and MCP selections are outside this
 read-only slice; existing project maintenance paths are not redesigned here.
+
+Rebase follow-up: rebased after #4204/#4205 and subsequent Settings/CI changes onto main f335f413, keeping
+managed setup/parts, permission rules, provider skills and the reviewed read-only catalog
+side by side. Shared route/IPC/preload/test wiring retains both main additions and
+the catalog additions. Refreshed the LF-normalized agent-settings-service source pin
+and pinned RemoteAgentSettingsView/RemoteAgentLaunchCatalog. The bounded catalog GET
+telemetry route remains registered. Regenerating the parity baseline from the rebased
+inventory leaves 375 unclassified entries, with no additions or ratchet changes.
