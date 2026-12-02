@@ -20,7 +20,7 @@ export class HandoffArtifactSelections {
   private readonly retired = new WeakSet<ArtifactHumanDocument>();
   private readonly now: () => number;
   private readonly freeze: typeof freezeHandoffArtifact;
-  constructor(private readonly options: { stagingRoot: string; now?: () => number; freeze?: typeof freezeHandoffArtifact }) {
+  constructor(private readonly options: { stagingRoot: string; now?: () => number; freeze?: typeof freezeHandoffArtifact; externalResources?(): { count: number; bytes: number } }) {
     this.now = options.now ?? Date.now; this.freeze = options.freeze ?? freezeHandoffArtifact;
   }
   private current(owner: ArtifactHumanDocument): void {
@@ -49,7 +49,7 @@ export class HandoffArtifactSelections {
   }
   async pick(owner: ArtifactHumanDocument, chooseFile: () => Promise<string | undefined>): Promise<ArtifactPickedFile> {
     this.current(owner); await this.sweep(); this.current(owner);
-    if (this.entries.size >= HANDOFF_ARTIFACT_LIMITS.active || [...this.entries].filter(entry => entry.owner === owner).length >= HANDOFF_ARTIFACT_LIMITS.perPeer) return fail('busy');
+    if (this.entries.size + (this.options.externalResources?.().count ?? 0) >= HANDOFF_ARTIFACT_LIMITS.active || [...this.entries].filter(entry => entry.owner === owner).length >= HANDOFF_ARTIFACT_LIMITS.perPeer) return fail('busy');
     const entry: Selection = { id: randomUUID(), owner, bytes: 0, expiresAt: this.now() + HANDOFF_ARTIFACT_LIMITS.prepareMs, adopted: false };
     this.entries.add(entry);
     const current = () => { this.current(owner); if (entry.expiresAt <= this.now()) return fail('cancelled'); };
@@ -60,7 +60,7 @@ export class HandoffArtifactSelections {
         admit: size => {
           current();
           if (!Number.isSafeInteger(size) || size < 0 || size > HANDOFF_ARTIFACT_LIMITS.perFileBytes
-            || [...this.entries].reduce((total, value) => total + value.bytes, 0) + size > HANDOFF_ARTIFACT_LIMITS.totalBytes) return fail('bounds_exceeded');
+            || [...this.entries].reduce((total, value) => total + value.bytes, 0) + (this.options.externalResources?.().bytes ?? 0) + size > HANDOFF_ARTIFACT_LIMITS.totalBytes) return fail('bounds_exceeded');
           entry.bytes = size;
         } });
       current(); entry.artifact.assertCurrent();
@@ -75,6 +75,12 @@ export class HandoffArtifactSelections {
       } else if (!failure.cleanupFailed) this.entries.delete(entry);
       throw failure;
     }
+  }
+  /** Local preflight only, so copied/spent references cannot even probe a different host. */
+  assertAvailable(owner: ArtifactHumanDocument, reference: string): void {
+    this.current(owner); const entry = this.references.get(reference);
+    if (!entry || entry.owner !== owner || !entry.artifact || entry.expiresAt <= this.now()) return fail('refused');
+    entry.artifact.assertCurrent();
   }
   /** Consumes before returning any publication authority. The service owns cleanup after adoption. */
   take(owner: ArtifactHumanDocument, reference: string, destination: ArtifactOfferDestination) {

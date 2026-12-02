@@ -2,6 +2,7 @@
 import { HANDOFF_TRANSFER_DEFAULTS, isSafeHandoffPath, validateHandoffBounds, type HandoffTransferBounds } from './handoff-manifest';
 import { HANDOFF_CHUNK_BYTES } from './handoff-transfer';
 import { isMachineFingerprint } from './agent-address';
+import { scanHandoffSecrets } from './handoff-secrets';
 
 export const HANDOFF_ARTIFACT_ROUTES = { offers: '/api/v1/network/handoffs/artifacts/offers', transfer: '/api/v1/network/handoffs/artifacts/transfer' } as const;
 export const HANDOFF_ARTIFACT_LIMITS = { ...HANDOFF_TRANSFER_DEFAULTS, files: 1, active: 8, perPeer: 2, records: 128, prepareMs: 15 * 60_000, retentionMs: 24 * 60 * 60_000, bodyBytes: 3 * 1024 ** 2 } as const;
@@ -15,7 +16,12 @@ export interface HandoffArtifactManifest {
   inspection: { detected: ArtifactDetectedType; archive: boolean; coverage: 'raw-text' | 'path-only' };
   manifest_sha256: string;
 }
-export type ArtifactState = 'offered' | 'transferring' | 'verified' | 'saving' | 'saved' | 'cancelled' | 'declined' | 'expired' | 'failed' | 'unknown';
+/** Metadata checks can refuse early; the receiver still recomputes coverage and scans the real bytes. */
+export function artifactMetadataFindings(manifest: HandoffArtifactManifest) {
+  return [...scanHandoffSecrets(manifest.file.name, manifest.inspection.coverage === 'raw-text' ? new Uint8Array() : undefined),
+    ...scanHandoffSecrets('artifact-metadata.json', new TextEncoder().encode(manifest.file.name))];
+}
+export type ArtifactState = 'sending' | 'offered' | 'transferring' | 'verified' | 'saving' | 'saved' | 'cancelled' | 'declined' | 'expired' | 'failed' | 'unknown';
 export interface HandoffArtifactOffer {
   v: 1; kind: 'artifact'; id: string; createdAt: number; expiresAt: number;
   /** The sending app stamps the human action and its authenticated machine. No agent delegation. */
@@ -55,7 +61,7 @@ export function parseHandoffArtifactOffer(raw: unknown): HandoffArtifactOffer {
     || !Number.isSafeInteger(raw.expiresAt) || Number(raw.expiresAt) <= Number(raw.createdAt) || Number(raw.expiresAt) > Number(raw.createdAt) + HANDOFF_ARTIFACT_LIMITS.retentionMs
     || !object(raw.from) || !keys(raw.from, ['machine', 'actor', 'name']) || !machine(raw.from.machine) || raw.from.actor !== 'human' || !text(raw.from.name, 256)
     || !object(raw.to) || !keys(raw.to, ['machine']) || !machine(raw.to.machine)
-    || !['offered', 'transferring', 'verified', 'saving', 'saved', 'cancelled', 'declined', 'expired', 'failed', 'unknown'].includes(String(raw.state))) return invalid();
+    || !['sending', 'offered', 'transferring', 'verified', 'saving', 'saved', 'cancelled', 'declined', 'expired', 'failed', 'unknown'].includes(String(raw.state))) return invalid();
   const manifest = parseHandoffArtifactManifest(raw.manifest);
   if (raw.result !== undefined && (!object(raw.result) || !keys(raw.result, ['size', 'sha256', 'disposition', 'savedAt']) || raw.state !== 'saved'
     || raw.result.size !== manifest.file.size || raw.result.sha256 !== manifest.file.sha256 || !['created', 'overwritten'].includes(String(raw.result.disposition))

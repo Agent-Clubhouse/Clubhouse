@@ -4964,11 +4964,17 @@ export function captureHandoffArtifactTransport(host: string, humanCurrent: () =
     if (route !== HANDOFF_ARTIFACT_ROUTES.offers && route !== HANDOFF_ARTIFACT_ROUTES.transfer) throw new HandoffArtifactError('invalid');
     current(); const encoded = JSON.stringify(body);
     if (Buffer.byteLength(encoded) > HANDOFF_ARTIFACT_LIMITS.bodyBytes) throw new HandoffArtifactError('bounds_exceeded');
-    const reply = await requestSatelliteRaw(fingerprint, { method: 'POST', path: route, body: encoded,
-      headers: { 'content-type': 'application/json' }, signal, timeoutMs: 120_000, maxResponseBytes: HANDOFF_ARTIFACT_LIMITS.bodyBytes });
-    current();
-    let parsed: unknown;
-    try { parsed = JSON.parse(reply.body.toString('utf8')); } catch { throw new HandoffArtifactError('refused'); }
-    current(); return { status: reply.status, body: parsed };
+    try {
+      const reply = await requestSatelliteRaw(fingerprint, { method: 'POST', path: route, body: encoded,
+        headers: { 'content-type': 'application/json' }, signal, timeoutMs: 120_000, maxResponseBytes: HANDOFF_ARTIFACT_LIMITS.bodyBytes });
+      current();
+      let parsed: unknown;
+      try { parsed = JSON.parse(reply.body.toString('utf8')); } catch { throw new HandoffArtifactError('refused'); }
+      current(); return { status: reply.status, body: parsed };
+    } catch (error) {
+      const failure = error instanceof HandoffArtifactError ? error : new HandoffArtifactError('interrupted');
+      failure.indeterminate = error instanceof annexControl.ControlRequestError ? error.indeterminate : true;
+      throw failure; // bounded code only; native TLS errors and peer reply content never become UI/log text
+    }
   } };
 }

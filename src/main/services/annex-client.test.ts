@@ -1059,7 +1059,7 @@ describe('annex-client', () => {
         it('does not resubmit an offer after an indeterminate timeout', async () => {
           const original = annexClient.captureHandoffArtifactTransport(fingerprint, () => {}), failure = new annexControl.ControlRequestError('timeout', true, 'original-offer');
           vi.mocked(annexControl.request).mockRejectedValueOnce(failure);
-          await expect(original.post(offers, { op: 'offer' })).rejects.toBe(failure);
+          await expect(original.post(offers, { op: 'offer' })).rejects.toMatchObject({ code: 'interrupted', indeterminate: true });
           expect(annexControl.request).toHaveBeenCalledOnce(); expect(https.request).not.toHaveBeenCalled();
         });
         it('refuses a cancelled or oversized offer before dispatch', async () => {

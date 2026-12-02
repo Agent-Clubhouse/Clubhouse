@@ -4,7 +4,7 @@ import { createHash } from 'crypto';
 import * as fs from 'fs';
 import * as path from 'path';
 import { app } from 'electron';
-import { canonicalHandoffArtifactManifest, HANDOFF_ARTIFACT_LIMITS, parseHandoffArtifactOffer, type HandoffArtifactOffer } from '../../shared/handoff-artifacts';
+import { artifactMetadataFindings, canonicalHandoffArtifactManifest, HANDOFF_ARTIFACT_LIMITS, parseHandoffArtifactOffer, type HandoffArtifactOffer } from '../../shared/handoff-artifacts';
 import { scanHandoffSecrets } from '../../shared/handoff-secrets';
 import { peekStoredSettingsSync, replaceFile } from './settings-store';
 import { HandoffArtifactError } from './handoff-artifact-errors';
@@ -19,7 +19,7 @@ function record(raw: unknown): StoredHandoffArtifact {
   let offer: HandoffArtifactOffer;
   try { offer = parseHandoffArtifactOffer(raw.offer); } catch { return invalid(); }
   if (createHash('sha256').update(canonicalHandoffArtifactManifest(offer.manifest)).digest('hex') !== offer.manifest.manifest_sha256) return invalid();
-  const findings = [...scanHandoffSecrets(offer.manifest.file.name, new Uint8Array()), ...scanHandoffSecrets('artifact-offer.json', Buffer.from(JSON.stringify(offer)))];
+  const findings = [...artifactMetadataFindings(offer.manifest), ...scanHandoffSecrets('artifact-offer.json', Buffer.from(JSON.stringify(offer)))];
   if (findings.length) throw new HandoffArtifactError('secret_blocked', findings);
   return { offer, direction: raw.direction as StoredHandoffArtifact['direction'], owner: raw.owner };
 }
@@ -62,7 +62,7 @@ export class HandoffArtifactStore {
       catch { this.blocked = true; throw new HandoffArtifactError('refused'); }
       this.committed = this.source.value === 'missing' ? { v: 1, records: [] } : structuredClone(this.source.value);
       // A previous process cannot prove whether a dispatched native save happened.
-      for (const value of this.committed.records) if (value.offer.state === 'saving') value.offer.state = 'unknown';
+      for (const value of this.committed.records) if (value.offer.state === 'saving' || value.offer.state === 'sending') value.offer.state = 'unknown';
     }
     return this.committed;
   }

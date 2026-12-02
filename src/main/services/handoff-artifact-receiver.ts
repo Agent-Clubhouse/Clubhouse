@@ -3,7 +3,7 @@ import * as fs from 'fs';
 import * as path from 'path';
 import { createHash } from 'crypto';
 import { HANDOFF_TRANSFER_DEFAULTS, type HandoffTransferBounds } from '../../shared/handoff-manifest';
-import { isArtifactId, canonicalHandoffArtifactManifest, decodeHandoffArtifactChunk, type HandoffArtifactManifest } from '../../shared/handoff-artifacts';
+import { isArtifactId, canonicalHandoffArtifactManifest, decodeHandoffArtifactChunk, artifactMetadataFindings, type HandoffArtifactManifest } from '../../shared/handoff-artifacts';
 import type { HandoffTransferRequest } from '../../shared/handoff-transfer';
 import { HandoffTransferInterrupted, HandoffTransferRefused, Staging } from './handoff-transfer-receiver';
 import { HandoffArtifactError, artifactFailure, verifyArtifactManifest, openFrozenHandoffArtifact } from './handoff-artifact-files';
@@ -21,6 +21,8 @@ const identity = (stat: fs.BigIntStats) => `${stat.dev}:${stat.ino}:${stat.mode}
 export async function receiveHandoffArtifact(options: ReceiveHandoffArtifactOptions) {
   if (!isArtifactId(options.id)) return fail('invalid');
   const manifest = verifyArtifactManifest(options.manifest, options.bounds ?? HANDOFF_TRANSFER_DEFAULTS);
+  const findings = artifactMetadataFindings(manifest);
+  if (findings.length) throw new HandoffArtifactError('secret_blocked', findings); // path/metadata refusal needs no transfer
   const parent = await fs.promises.realpath(options.stagingRoot), stage = new Staging(path.join(parent, options.id));
   await stage.directory(parent, false); options.current();
   const check = async () => { await options.authorize(); options.current(); await stage.check(); options.current(); };
@@ -60,7 +62,9 @@ export async function receiveHandoffArtifact(options: ReceiveHandoffArtifactOpti
       if (!Number.isSafeInteger(offset) || offset < 0 || offset > manifest.file.size) return fail('hash_mismatch');
       while (offset < manifest.file.size) {
         const raw = await request({ op: 'read', id: options.id, file: 0, offset });
-        const bytes = decodeHandoffArtifactChunk(raw, offset, manifest.file.size);
+        let bytes: Uint8Array;
+        try { bytes = decodeHandoffArtifactChunk(raw, offset, manifest.file.size); }
+        catch { return fail('hash_mismatch'); }
         if (createHash('sha256').update(bytes).digest('hex') !== (raw as { sha256: string }).sha256
           || Buffer.from(bytes).toString('base64') !== (raw as { data: string }).data) return fail('hash_mismatch');
         await check();
@@ -80,8 +84,8 @@ export async function receiveHandoffArtifact(options: ReceiveHandoffArtifactOpti
     await check(); verified.assertCurrent(); return verified;
   } catch (failure) {
     if (failure instanceof HandoffTransferInterrupted) throw failure;
-    if (allocated) { try { await stage.remove(); } catch { /* telemetry-exempt: never follow a retired staging parent during cleanup */ } }
-    if (failure instanceof HandoffTransferRefused) return fail('refused');
-    throw artifactFailure(failure);
+    const error = failure instanceof HandoffTransferRefused ? new HandoffArtifactError('refused') : artifactFailure(failure);
+    if (allocated) { try { await stage.remove(); } catch { error.cleanupFailed = true; /* telemetry-exempt: never follow a retired staging parent during cleanup */ } }
+    throw error;
   }
 }

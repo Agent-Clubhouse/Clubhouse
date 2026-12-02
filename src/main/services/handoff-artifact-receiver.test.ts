@@ -53,9 +53,11 @@ it('resumes a disconnected 2 MiB ZIP and independently verifies the complete exa
 it.each(['secret.txt', '.env', '.npmrc'])('independently refuses a bypassed sender secret in %s and removes its partial', async name => {
   const data = name === '.npmrc' ? Buffer.from([0, 0xff]) : Buffer.from('-----BEGIN PRIVATE KEY-----\nSYNTHETIC_RECEIVER_SECRET');
   const manifest = sealArtifactManifest({ v: 1, kind: 'artifact', file: { name, size: data.length, sha256: createHash('sha256').update(data).digest('hex') }, inspection: artifactInspection(name, data, data.length) });
-  const failed = await receiveHandoffArtifact({ id: randomUUID(), stagingRoot: receiver, manifest, current, authorize, request: requestFor(manifest, data) }).then(() => undefined, error => error);
+  const transport = requestFor(manifest, data);
+  const failed = await receiveHandoffArtifact({ id: randomUUID(), stagingRoot: receiver, manifest, current, authorize, request: transport }).then(() => undefined, error => error);
   expect(failed).toMatchObject({ code: 'secret_blocked' }); expect(failed.findingClasses.length).toBeGreaterThan(0);
   expect(JSON.stringify(failed)).not.toContain('SYNTHETIC_RECEIVER_SECRET'); expect(await fs.readdir(receiver)).toEqual([]);
+  if (name === '.env' || name === '.npmrc') expect(transport).not.toHaveBeenCalled();
 });
 it.each(['chunk-hash', 'complete-hash', 'offset', 'overrun', 'inspection'] as const)('refuses %s corruption before publication and removes the partial', async kind => {
   const data = bytes(), frozen = await source(data), base = frozen.manifest;

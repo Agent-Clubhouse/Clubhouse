@@ -75,6 +75,16 @@ it('does not publish after original human authority retires during intent persis
   await expect(save(destination, async () => { live = false; })).rejects.toMatchObject({ code: 'cancelled', cleanupFailed: false });
   expect(await fsp.readdir(folder)).toEqual([]);
 });
+it('cleans its own empty staging directory if authority retires during destination mkdir', async () => {
+  const destination = await reviewArtifactDestination(artifact, authority, prompts()), mkdir = fs.promises.mkdir;
+  vi.spyOn(fs.promises, 'mkdir').mockImplementation(async (...args) => {
+    const result = await mkdir(...args);
+    if (path.basename(String(args[0])).startsWith('.clubhouse-artifact-')) live = false;
+    return result;
+  });
+  await expect(save(destination)).rejects.toMatchObject({ code: 'cancelled', cleanupFailed: false });
+  expect(await fsp.readdir(folder)).toEqual([]);
+});
 it('atomically refuses a new file appearing at no-overwrite publication', async () => {
   const destination = await reviewArtifactDestination(artifact, authority, prompts()), link = (await vi.importActual<typeof import('fs')>('fs')).linkSync;
   vi.mocked(fs.linkSync).mockImplementation((from, to) => { fs.writeFileSync(to, 'intervening human file'); link(from, to); });

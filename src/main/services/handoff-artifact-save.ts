@@ -107,10 +107,11 @@ export async function saveHandoffArtifact(options: ArtifactSaveAuthority & {
     await options.artifact.verify(options.authorize, current); current();
     const temporary = path.join(destination.folder, `.clubhouse-artifact-${randomUUID()}`);
     await fs.promises.mkdir(temporary, { mode: 0o700 });
-    allocated = temporary; current();
+    allocated = temporary;
     const directory = fs.lstatSync(temporary, { bigint: true });
     if (!directory.isDirectory() || directory.isSymbolicLink()) return fail('changed');
     ownedIdentity = identity(directory);
+    current();
     const outputName = path.join(temporary, 'payload');
     const output = await fs.promises.open(outputName, fs.constants.O_RDWR | fs.constants.O_CREAT | fs.constants.O_EXCL | fs.constants.O_NOFOLLOW | fs.constants.O_NONBLOCK, 0o600);
     let expected: string;

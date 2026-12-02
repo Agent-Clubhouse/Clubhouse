@@ -42,9 +42,11 @@ export function verifyArtifactManifest(raw: unknown, bounds: HandoffTransferBoun
 /** Retains only app-owned frozen-file metadata, not the ended picker/caller request. */
 export class FrozenHandoffArtifact {
   readonly manifest: HandoffArtifactManifest;
+  private readonly parentIdentity: string;
   constructor(readonly root: string, manifest: HandoffArtifactManifest, private readonly stage: Staging, private readonly expected: string) {
     const copy = structuredClone(manifest);
     Object.freeze(copy.file); Object.freeze(copy.inspection); this.manifest = Object.freeze(copy);
+    const parent = fs.lstatSync(path.dirname(root), { bigint: true }); this.parentIdentity = [parent.dev, parent.ino, parent.mode].join(':');
   }
   assertCurrent(): void {
     this.stage.checkSync();
@@ -65,7 +67,17 @@ export class FrozenHandoffArtifact {
       current(); this.assertCurrent(); return bytes;
     } finally { await file.close(); current(); this.assertCurrent(); }
   }
-  async cleanup(): Promise<void> { await this.stage.remove(); }
+  async cleanup(): Promise<void> {
+    try { await this.stage.remove(); }
+    catch (error) {
+      if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error;
+      const parent = fs.lstatSync(path.dirname(this.root), { bigint: true });
+      if (!parent.isDirectory() || parent.isSymbolicLink() || [parent.dev, parent.ino, parent.mode].join(':') !== this.parentIdentity) throw error;
+      try { fs.lstatSync(this.root); }
+      catch (missing) { if ((missing as NodeJS.ErrnoException).code === 'ENOENT') return; throw missing; }
+      throw error;
+    }
+  }
   async verify(authorize: () => Promise<void>, current: () => void): Promise<void> {
     verifyArtifactManifest(this.manifest);
     const hash = createHash('sha256'), sample = Buffer.alloc(Math.min(this.manifest.file.size, HANDOFF_SECRET_CONTENT_MAX_BYTES + 1));
