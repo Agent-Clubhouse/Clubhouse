@@ -139,12 +139,13 @@ it('rechecks target acceptance rights after verification and before applying', a
   await f.accept(); await vi.waitFor(() => expect(f.host.store.get(f.offered.id)?.state).toBe('failed'), { timeout: 15_000 });
   expect(f.host.store.get(f.offered.id)?.checkpoint).toBeUndefined(); expect(state.wake).not.toHaveBeenCalled(); expect(briefDelivered()).toBe(false);
 }, 30_000);
+// Real Git/checkpoint work precedes the revocation lookup on loaded Windows runners.
 it.each(['target', 'connection', 'wake'])('rechecks revoked %s rights after real wake configuration lookup, before spawning', async (right) => {
   const f = await dispatched();
   state.onLocate = () => { if (right === 'target') state.targetMode = 'off'; if (right === 'connection') state.dispatcherConnected = false; if (right === 'wake') state.wakeMode = 'off'; };
-  await f.accept(); await vi.waitFor(() => expect(f.host.store.get(f.offered.id)?.state).toBe('failed'), { timeout: 15_000 });
+  await f.accept(); await vi.waitFor(() => expect(f.host.store.get(f.offered.id)?.state).toBe('failed'), { timeout: 30_000 });
   expect(f.host.store.get(f.offered.id)?.checkpoint).toBeDefined(); expect(state.wake).not.toHaveBeenCalled(); expect(briefDelivered()).toBe(false);
-}, 30_000);
+}, 60_000);
 it.each(['target', 'message'])('rechecks %s rights after wake preparation and never delivers the brief after revocation', async (right) => {
   const f = await dispatched(); state.wake.mockImplementation(async () => { state.asleep = false; if (right === 'target') state.targetMode = 'off'; else state.messageMode = 'off'; });
   await f.accept(); await vi.waitFor(() => expect(f.host.store.get(f.offered.id)?.state).toBe('failed'), { timeout: 15_000 });

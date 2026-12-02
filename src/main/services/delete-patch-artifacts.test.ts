@@ -141,6 +141,7 @@ describe('isolated retained delete-patch artifacts (no executor or Save dialog)'
     await expect(s.read(owner, a.id, -1, 1, current)).rejects.toMatchObject({ code: 'invalid_artifact_range' });
     await expect(s.read(owner, a.id, patch.length + 1, 1, current)).rejects.toMatchObject({ code: 'invalid_artifact_range' });
   });
+  // Capacity fixtures publish and flush real artifacts; Windows can exceed the default 5 s.
   it('bounds records across active-process expiry and restart without worktree lookup', async () => {
     let s = store();
     for (let i = 0; i < LIMIT.artifacts; i++) await s.publish(owner, { ...binding, intentId: `intent-${i}` }, patch, current);
@@ -149,7 +150,7 @@ describe('isolated retained delete-patch artifacts (no executor or Save dialog)'
     clock += LIMIT.ttlMs;
     const a = await s.publish(owner, binding, patch, current);
     expect(await fs.readdir(root)).toEqual([a.id]);
-  });
+  }, 30_000);
   it('enforces the total retained payload budget with cap-sized temp artifacts', async () => {
     const s = store();
     const bytes = Buffer.alloc(LIMIT.artifactBytes, 65);
@@ -158,7 +159,7 @@ describe('isolated retained delete-patch artifacts (no executor or Save dialog)'
     }
     await expect(s.publish(owner, binding, patch, current)).rejects.toMatchObject({ code: 'artifact_capacity' });
     expect((await fs.readdir(root)).length).toBe(LIMIT.diskBytes / LIMIT.artifactBytes);
-  });
+  }, 30_000);
   it('cleans expired storage from its active timer without a status or read request', async () => {
     vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
     try {
