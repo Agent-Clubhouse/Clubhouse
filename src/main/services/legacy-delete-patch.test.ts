@@ -106,7 +106,7 @@ import { clearAgentConfigCache, deleteSaveAsPatch, flushAllAgentConfigs, updateD
 import { deleteAgent } from './agent-delete';
 import { listHelpersEverywhere } from './helper-index';
 import { withDeleteReview } from './delete-review-guard';
-import { isAgentRunning } from './agent-system';
+import { isAgentRunning, killAgent } from './agent-system';
 import { agentRegistry } from './agent-registry';
 const nativeIt = it.skipIf(process.platform === 'win32');
 const exec = promisify(execFile);
@@ -245,6 +245,7 @@ nativeIt.each(['desktop-service', 'direct-save'] as const)('refuses %s in a revi
   const result = await withDeleteReview(async () => {}, () => kind === 'direct-save' ? deleteSaveAsPatch(project, 'agent', output)
     : deleteAgent(project, 'agent', { mode: 'save-patch', savePath: output }));
   expect(result.ok).toBe(false); expect(result.message).toContain('reviewed deletion cannot use'); expect(m.effects).toEqual([]);
+  expect(killAgent).not.toHaveBeenCalled();
   expect(vi.mocked(listHelpersEverywhere).mock.calls.length).toBe(helperReads);
   expect(await fs.readFile(primary)).toEqual(before); expect(await fs.readFile(index)).toEqual(beforeIndex);
   expect(await fs.readdir(path.join(m.root, 'scratch'))).toEqual([]); await expect(fs.stat(output)).rejects.toMatchObject({ code: 'ENOENT' });
