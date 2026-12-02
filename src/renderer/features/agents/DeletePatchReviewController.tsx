@@ -4,6 +4,7 @@ import type { LocalDeletePatchSaveResult } from '../../../shared/delete-patch-re
 import { DeletePatchControllerSession, type DeletePatchControllerPort } from './delete-patch-controller';
 import { useDeletePatchReviewTime } from './use-delete-patch-review-time';
 import { DeleteAgentsReview } from './DeleteAgentsReview';
+import { Button } from '../../components/Button';
 import { RetainedDeletePatches, type RetainedDeletePatchPort } from './RetainedDeletePatches';
 export interface DeletePatchControllerFiles {
   read: RetainedDeletePatchPort['read'];
@@ -35,21 +36,21 @@ function MountedDeletePatchReview({ hostName, hostLifetime, session, commands, f
   const expired = !!selected && remaining <= 0;
   const mustCheck = !!selected?.submitted && selected.outcome?.state === 'unknown' && (!selected.reconciled || selected.outcome.reason === 'delete_patch_disposition_pending');
   const fileRecord = state.records.find(record => record.preview.commandId === fileIntent) ?? selected;
-  return <section aria-label={`Save as patch on ${hostName}`}>
-    <h3>Save as patch on {hostName}</h3>
+  return <section aria-label={`Save as patch on ${hostName}`} className="flex flex-col gap-3 text-xs text-ctp-subtext1">
+    <h3 className="text-sm font-semibold text-ctp-text">Save as patch on {hostName}</h3>
     <p>The host retains both recovery formats before deletion. Choose Save separately on this computer. Cancelling or failing Save does not undo a deletion or remove the host copy.</p>
-    <button type="button" disabled={!view || state.busy || mustCheck || !!selected && !selected.submitted && !expired}
-      onClick={() => view && void action(() => view.review(choices))}>{selected ? 'Prepare a separate new review' : 'Prepare host review'}</button>
+    <Button disabled={!view || state.busy || mustCheck || !!selected && !selected.submitted && !expired}
+      onClick={() => view && void action(() => view.review(choices))}>{selected ? 'Prepare a separate new review' : 'Prepare host review'}</Button>
     {mustCheck && <p>Check the original outcome before preparing another intent. A fresh review never resubmits the old command.</p>}
     {selected && <>
       {!selected.submitted && remaining > 0 && <p>Up to {Math.ceil(remaining / 1000)} seconds remain from the host response. The timestamp below is reported by {hostName}; this computer’s wall clock does not extend the review.</p>}
       <DeleteAgentsReview review={selected.preview.deleteReview} preparedPatch={{ expiresAt: selected.preview.expiresAt }} />
       {expired && !selected.submitted && <p role="status">This host review expired. Prepare a separate new review.</p>}
-      <button type="button" disabled={!view || state.busy || selected.submitted || expired} onClick={() => view && void action(view.submit)}>Submit reviewed deletion</button>
+      <Button kind="danger-solid" disabled={!view || state.busy || selected.submitted || expired} onClick={() => view && void action(view.submit)}>Submit reviewed deletion</Button>
       {selected.submitted && <>
         <p role="status">Deletion outcome: {selected.outcome?.state ?? 'unknown'}. This does not mean a recovery file was saved on this computer.</p>
         {selected.outcome?.reason === 'delete_patch_disposition_pending' && <p>The host is still processing this original command. Check its outcome; do not submit another deletion.</p>}
-        <button type="button" disabled={!view || state.busy} onClick={() => view && void action(() => view.check())}>Check original outcome</button>
+        <Button disabled={!view || state.busy} onClick={() => view && void action(() => view.check())}>Check original outcome</Button>
         {selected.outcome?.lifecycle?.stops.map(stop => <p key={stop.agentId}>Last stop observation: {stop.kind} {stop.agentId}: {stop.state}{stop.stopError ? ' (stop reply failed)' : ''}.</p>)}
         {selected.outcome?.targets?.map(target => <p key={`${target.target.projectId}:${target.target.agentId}`}>
           Last host observation for {target.target.agentId}: worktree removal {target.removal}; membership {target.membership}.
@@ -58,10 +59,10 @@ function MountedDeletePatchReview({ hostName, hostLifetime, session, commands, f
       </>}
     </>}
     {(state.notice || notice) && <p role="status">{state.notice || notice}</p>}
-    <details><summary>Original command history</summary><ol>{state.records.map((record, index) => <li key={record.preview.commandId}>
+    <details className="rounded-md border border-surface-0 p-2"><summary className="cursor-pointer text-xs font-medium text-ctp-subtext0">Original command history</summary><ol className="mt-2 flex flex-col gap-2">{state.records.map((record, index) => <li key={record.preview.commandId} className="flex flex-wrap items-center gap-2 border-t border-surface-0 pt-2">
       Review {index + 1}: {record.submitted ? record.outcome?.state ?? 'unknown' : 'not submitted'}.
-      {record.submitted && <button type="button" disabled={!view || state.busy} onClick={() => view && void action(() => view.check(record.preview.commandId))}>Check review {index + 1}</button>}
-      {!!record.outcome?.artifacts.length && <button type="button" onClick={() => setFileIntent(record.preview.commandId)}>View files for review {index + 1}</button>}
+      {record.submitted && <Button kind="quiet" disabled={!view || state.busy} onClick={() => view && void action(() => view.check(record.preview.commandId))}>Check review {index + 1}</Button>}
+      {!!record.outcome?.artifacts.length && <Button kind="quiet" onClick={() => setFileIntent(record.preview.commandId)}>View files for review {index + 1}</Button>}
     </li>)}</ol></details>
     {fileRecord?.outcome?.artifacts.length ? <CommandFiles key={fileRecord.preview.commandId} session={session} commandId={fileRecord.preview.commandId} files={files} hostLifetime={hostLifetime} /> : null}
   </section>;
