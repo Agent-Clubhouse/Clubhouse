@@ -326,3 +326,27 @@ it('refuses the effect when the member is removed between the read and the effec
   await expect(admission.run(() => {})).rejects.toThrow('group_call_membership_retired');
   expect(fx.effects).toBe(0);
 });
+
+it.each(['allow', 'ask', 'off'] as const)('#4164 consumed lead then member Allow-always rechecks the current lead mode: %s', async leadMode => {
+  const save = (lead: 'allow' | 'ask' | 'off', member: 'allow' | 'ask') => updateAgentGrantChanges(address, () => ({ changes: [
+    { action: 'group_project.lead', target: { kind: 'group_project', id: 'gp' }, mode: lead },
+    { action: 'agent.sleep', target: { kind: 'group_members' }, mode: member },
+  ] }));
+  await save('ask', 'ask');
+  const admission = nativeGroupCallReceiver.capture(machine, body(), () => {});
+  const first = await admission.run(() => {}); if (first.kind !== 'pending') throw new Error('two original requests expected');
+  expect(first.requestIds).toHaveLength(2);
+  takeGrantRequest(first.requestIds[0], true); finishGrantAnswer(first.requestIds[0]);
+  const remaining = await admission.run(() => {}, first.requestIds); if (remaining.kind !== 'pending') throw new Error('original member request expected');
+  expect(remaining.requestIds).toEqual([first.requestIds[1]]);
+  takeGrantRequest(remaining.requestIds[0], true); finishGrantAnswer(remaining.requestIds[0]);
+  await asPerson(() => save(leadMode, 'allow'));
+  const result = await admission.run(() => {}, remaining.requestIds);
+  expect(result.kind).toBe(leadMode === 'allow' ? 'completed' : leadMode === 'ask' ? 'pending' : 'refused');
+  expect(fx.effects).toBe(leadMode === 'allow' ? 1 : 0);
+  const requests = listGrantRequests(); expect(requests).toHaveLength(leadMode === 'ask' ? 1 : 0);
+  if (leadMode === 'ask') {
+    expect(requests[0].actions).toEqual(['group_project.lead']);
+    expect(requests[0].requestId).not.toBe(first.requestIds[0]);
+  }
+});
