@@ -766,6 +766,16 @@ describe('AgentSettingsView', () => {
       useToastStore.setState({ toasts: [] });
     });
 
+    it('shows unavailable permission rules without presenting empty editable lists after a failed read', async () => {
+      vi.mocked(window.clubhouse.agentSettings.readPermissions).mockRejectedValueOnce(new Error('PRIVATE_SETTINGS_ERROR'));
+      renderSettings();
+      expect(await screen.findByRole('alert')).toHaveTextContent('Permission rules are unavailable');
+      expect(screen.queryByLabelText('Allowed tools, one per line', { selector: '#agent-settings-perm-allow' })).not.toBeInTheDocument();
+      expect(screen.queryByLabelText('Denied tools, one per line')).not.toBeInTheDocument();
+      expect(document.body).not.toHaveTextContent('PRIVATE_SETTINGS_ERROR');
+      expect(window.clubhouse.agentSettings.savePermissions).not.toHaveBeenCalled();
+    });
+
     it('shows a failed instruction read, disables editing and never dispatches an instruction save', async () => {
       vi.mocked(window.clubhouse.agentSettings.readInstructions).mockRejectedValueOnce(new Error('EACCES reading the existing instructions'));
       renderSettings();

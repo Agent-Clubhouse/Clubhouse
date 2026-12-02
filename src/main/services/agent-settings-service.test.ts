@@ -893,15 +893,10 @@ describe('error logging in catch blocks', () => {
     expect(appLog).not.toHaveBeenCalled();
   });
 
-  it('readPermissions logs warning on parse failure', async () => {
+  it('readPermissions explicitly rejects parse failure instead of returning empty rules', async () => {
     vi.mocked(fsp.readFile).mockResolvedValue('corrupt json');
-    const result = await readPermissions(WORKTREE);
-    expect(result).toEqual({});
-    expect(appLog).toHaveBeenCalledWith(
-      'core:agent-settings', 'warn',
-      expect.stringContaining('Failed to read permissions'),
-      expect.objectContaining({ meta: expect.objectContaining({ error: expect.any(String) }) }),
-    );
+    await expect(readPermissions(WORKTREE)).rejects.toThrow('Permission rules are unavailable');
+    expect(appLog).not.toHaveBeenCalled();
   });
 
   it('readSkillContent logs warning on read failure', async () => {
@@ -949,18 +944,11 @@ describe('error logging in catch blocks', () => {
     expect(fsp.writeFile).toHaveBeenCalled();
   });
 
-  it('writePermissions logs warning when existing settings are corrupt', async () => {
+  it('writePermissions preserves corrupt existing settings and refuses a destructive fresh merge', async () => {
     vi.mocked(fsp.readFile).mockResolvedValue('not json');
-
-    await writePermissions(WORKTREE, { allow: ['Read'] });
-
-    expect(appLog).toHaveBeenCalledWith(
-      'core:agent-settings', 'warn',
-      expect.stringContaining('Failed to read existing settings'),
-      expect.objectContaining({ meta: expect.objectContaining({ error: expect.any(String) }) }),
-    );
-    // Should still write permissions despite corrupt existing file
-    expect(fsp.writeFile).toHaveBeenCalled();
+    await expect(writePermissions(WORKTREE, { allow: ['Read'] })).rejects.toThrow('Permission rules are unavailable');
+    expect(fsp.writeFile).not.toHaveBeenCalled(); expect(fsp.mkdir).not.toHaveBeenCalled();
+    expect(appLog).not.toHaveBeenCalled();
   });
 });
 

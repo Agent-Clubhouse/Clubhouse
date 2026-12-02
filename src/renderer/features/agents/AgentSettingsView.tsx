@@ -1,3 +1,4 @@
+import { permissionRulesFromLines } from '../../../shared/permission-rules';
 import { isLocalInstructionsView } from '../../../shared/local-agent-instructions';
 import { RemoteAgentSettingsView } from './RemoteAgentSettingsView';
 import { AgentConfigRecoveryNotice } from './AgentConfigRecoveryNotice';
@@ -501,6 +502,7 @@ function LocalAgentSettingsView({ agent }: Props) {
   const [permDirty, setPermDirty] = useState(false);
   const [permSaving, setPermSaving] = useState(false);
   const [permLoaded, setPermLoaded] = useState(false);
+  const [permReadError, setPermReadError] = useState(false);
 
   // Access (#2761): the level the agent starts at. A record without one reads as Ask first until its config loads.
   const [executionPolicy, setExecutionPolicy] = useState<ExecutionPolicy>({});
@@ -746,23 +748,20 @@ function LocalAgentSettingsView({ agent }: Props) {
     return () => { current = false; ++instructionsGeneration.current; };
   }, [worktreePath, projectPath, agent.id, agentOrchestrator, refreshKey, instructionsReadAttempt]);
 
-  // Load permissions from settings file (convention-aware)
+  // Missing rules are empty; a failed read never enables an empty edit.
   useEffect(() => {
     const readPath = worktreePath || projectPath;
+    let current = true; setPermLoaded(false); setPermReadError(false); setPermDirty(false);
     if (!readPath) return;
-    (async () => {
-      try {
-        const perms = await window.clubhouse.agentSettings.readPermissions(readPath, projectPath);
-        const base = { allow: (perms.allow || []).join('\n'), deny: (perms.deny || []).join('\n') };
-        setPermAllow(base.allow);
-        setPermDeny(base.deny);
-        setPermBase(base);
-        setPermLoaded(true);
-        setPermDirty(false);
-      } catch {
-        setPermLoaded(true);
-      }
-    })();
+    window.clubhouse.agentSettings.readPermissions(readPath, projectPath).then(perms => {
+      if (!current) return;
+      const base = { allow: (perms.allow || []).join('\n'), deny: (perms.deny || []).join('\n') };
+      setPermAllow(base.allow); setPermDeny(base.deny); setPermBase(base); setPermLoaded(true);
+    }).catch(() => {
+      // telemetry-exempt: unavailable state shown inline, without settings file details.
+      if (current) setPermReadError(true);
+    });
+    return () => { current = false; };
   }, [worktreePath, projectPath, refreshKey]);
 
   const handleSaveInstructions = async () => {
@@ -797,15 +796,11 @@ function LocalAgentSettingsView({ agent }: Props) {
 
   const handleSavePermissions = async () => {
     const writePath = worktreePath || projectPath;
-    if (!writePath) return;
+    if (!writePath || !permLoaded || permReadError) return;
     setPermSaving(true);
-    const allow = permAllow.split('\n').map((l) => l.trim()).filter(Boolean);
-    const deny = permDeny.split('\n').map((l) => l.trim()).filter(Boolean);
+    const permissions = permissionRulesFromLines(permAllow, permDeny);
     try {
-      await window.clubhouse.agentSettings.savePermissions(writePath, {
-        allow: allow.length > 0 ? allow : undefined,
-        deny: deny.length > 0 ? deny : undefined,
-      }, projectPath);
+      await window.clubhouse.agentSettings.savePermissions(writePath, permissions, projectPath);
       setPermBase({ allow: permAllow, deny: permDeny });
       setPermDirty(false);
     } finally {
@@ -1316,7 +1311,7 @@ function LocalAgentSettingsView({ agent }: Props) {
 
   const permissionsEditor = conventions?.permissionRules === false ? (
     <p>Allow and deny rules are not supported by this CLI. Use its native access controls.</p>
-  ) : permLoaded && (
+  ) : permReadError ? <p role="alert">Permission rules are unavailable. Check the settings file and file access, then refresh before editing.</p> : permLoaded && (
     <div className="mt-1.5">
       <FieldLabel htmlFor="agent-settings-perm-allow">Allowed tools, one per line</FieldLabel>
       <textarea

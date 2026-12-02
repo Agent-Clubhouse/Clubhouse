@@ -6354,6 +6354,138 @@ describe('annex-client', () => {
       });
     });
 
+    describe('document-bound permission rules transport', () => {
+      const target = { projectId: 'project', agentId: 'agent' };
+      const view = { version: 1, target, revision: 'a'.repeat(64), content: '{"allow":["Read"]}', provider: 'claude-code', relative: '.claude/settings.local.json', scope: 'agent-worktree', missing: false, editable: true };
+      const content = JSON.stringify({ allow: ['Read(🙂)'] });
+      const ticket = () => ({ operation: crypto.randomUUID(), admission: 'b'.repeat(64), summary: { provider: view.provider, relative: view.relative, scope: view.scope, missing: false, content } });
+      const receipt = (operation: string) => ({ operation, subject: target, state: 'settled', applied: true, result: { saved: true } });
+      const document = (nonce = '1'.repeat(32)) => {
+        const controller = new AbortController();
+        const scope: annexClient.InstructionDocumentScope = { nonce, signal: controller.signal, current() { if (controller.signal.aborted) throw new Error('agent_permissions_human_window_required'); } };
+        return { scope, retire: () => controller.abort() };
+      };
+      beforeEach(() => { vi.mocked(annexPeers.getPeer).mockReturnValue({ fingerprint: FP, role: 'satellite', kind: 'desktop', tlsCertificateFingerprint: 'pin', pairingId: 'original' } as never); });
+      const read = async (scope: annexClient.InstructionDocumentScope) => {
+        answers.push({ status: 200, body: view }); return annexClient.requestAgentPermissions(FP, target, scope);
+      };
+      const maximumBody = () => {
+        const base = JSON.stringify({ allow: ['PRIVATE_PERMISSIONS_PROPOSAL'] });
+        const free = 256 * 1024 - Buffer.byteLength(JSON.stringify({ revision: view.revision, content: base }));
+        return JSON.stringify({ allow: ['PRIVATE_PERMISSIONS_PROPOSAL' + 'x'.repeat(free)] });
+      };
+      it.each(['raw', 'escaped', 'metadata'] as const)('classifies %s encoded oversize before any private review POST and emits only its bounded code', async kind => {
+        const doc = document(), source = await read(doc.scope);
+        const text = kind === 'metadata' ? maximumBody() + ' ' : JSON.stringify({ allow: ['PRIVATE_PERMISSIONS_PROPOSAL' + (kind === 'raw' ? 'x'.repeat(256 * 1024) : '"'.repeat(90 * 1024))] });
+        if (kind !== 'raw') expect(Buffer.byteLength(text)).toBeLessThan(256 * 1024);
+        expect(Buffer.byteLength(JSON.stringify({ revision: source.revision, content: text }))).toBeGreaterThan(256 * 1024);
+        const error = await annexClient.reviewAgentPermissions(FP, { target, revision: source.revision, readProof: source.readProof, content: text }, doc.scope).catch(value => value);
+        expect(error).toMatchObject({ message: 'agent_permissions_too_large' }); expect(String(error)).not.toContain('PRIVATE_PERMISSIONS_PROPOSAL');
+        expect(requests.map(request => request.method)).toEqual(['GET']);
+        const { appLog } = await import('./log-service'); expect(JSON.stringify(vi.mocked(appLog).mock.calls)).not.toContain('PRIVATE_PERMISSIONS_PROPOSAL');
+      });
+      it('keeps exact-size review dispatch and smaller valid changes distinct from local oversize refusal', async () => {
+        const doc = document(), source = await read(doc.scope), text = maximumBody();
+        expect(Buffer.byteLength(JSON.stringify({ revision: source.revision, content: text }))).toBe(256 * 1024);
+        answers.push({ status: 413, body: { error: 'agent_permissions_too_large' } }); // The host also bounds its larger review-response envelope.
+        await expect(annexClient.reviewAgentPermissions(FP, { target, revision: source.revision, readProof: source.readProof, content: text }, doc.scope)).rejects.toThrow('agent_permissions_too_large');
+        expect(requests.map(request => request.method)).toEqual(['GET', 'POST']); expect(requests[1].body).toEqual({ revision: source.revision, content: text });
+        const small = ticket(); answers.push({ status: 200, body: small });
+        expect(await annexClient.reviewAgentPermissions(FP, { target, revision: source.revision, readProof: source.readProof, content }, doc.scope)).toEqual(small);
+      });
+      it('keeps invalid shapes invalid even alongside oversized text and never echoes private values or sends a POST', async () => {
+        const doc = document(), source = await read(doc.scope), base = { target, revision: source.revision, readProof: source.readProof, content: 'PRIVATE_PERMISSIONS_PROPOSAL' + 'x'.repeat(256 * 1024) };
+        for (const change of [null, [], { ...base, target: { ...target, agentId: '../PRIVATE_TARGET' } }, { ...base, revision: 'PRIVATE_INVALID_REVISION' }, { ...base, content: 1 }, { ...base, content: '\ud800' }, { ...base, path: '/PRIVATE_CONFIG' }]) {
+          const error = await annexClient.reviewAgentPermissions(FP, change as never, doc.scope).catch(value => value);
+          expect(error).toMatchObject({ message: 'agent_permissions_invalid' }); expect(String(error)).not.toContain('PRIVATE_');
+        }
+        expect(requests.map(request => request.method)).toEqual(['GET']);
+      });
+      it('uses the same document for read/review/one submit/status and strips all local proof material from the wire', async () => {
+        const doc = document(), source = await read(doc.scope), admission = ticket(), outcome = receipt(admission.operation);
+        expect(source.readProof).toMatch(/^[a-f0-9]{64}$/); expect(source.readProof).not.toBe(source.revision);
+        answers.push({ status: 200, body: admission }, { status: 202, body: outcome }, { status: 200, body: outcome });
+        const change = { target, revision: source.revision, readProof: source.readProof, content };
+        expect(await annexClient.reviewAgentPermissions(FP, change, doc.scope)).toEqual(admission);
+        expect(await annexClient.submitAgentPermissions(FP, target, admission, doc.scope)).toEqual(outcome);
+        await expect(annexClient.submitAgentPermissions(FP, target, admission, doc.scope)).rejects.toThrow('agent_permissions_transport_retired');
+        expect(await annexClient.requestAgentPermissionsOutcome(FP, target, admission.operation, doc.scope)).toEqual(outcome);
+        expect(requests.map(request => [request.method, new URL(request.url).pathname])).toEqual([
+          ['GET', '/api/v1/projects/project/agents/agent/permission-rules'], ['POST', '/api/v1/projects/project/agents/agent/permission-rules/reviews'],
+          ['POST', '/api/v1/agent-permissions/operations'], ['GET', `/api/v1/agent-permissions/operations/${admission.operation}`],
+        ]);
+        expect(requests[1].body).toEqual({ revision: source.revision, content });
+        expect(requests[2].body).toEqual({ operation: admission.operation, admission: admission.admission });
+        expect(JSON.stringify(requests)).not.toContain(source.readProof); expect(JSON.stringify(requests)).not.toContain(doc.scope.nonce);
+        const { appLog } = await import('./log-service');
+        expect(JSON.stringify(vi.mocked(appLog).mock.calls)).not.toContain(source.readProof);
+        expect(JSON.stringify(vi.mocked(appLog).mock.calls)).not.toContain(doc.scope.nonce);
+      });
+      it('uses the permissions-specific retired-read code before any copied-window review POST', async () => {
+        const doc = document(), source = await read(doc.scope), other = document('2'.repeat(32));
+        await expect(annexClient.reviewAgentPermissions(FP, { target, revision: source.revision, readProof: source.readProof, content }, other.scope))
+          .rejects.toThrow('agent_permissions_read_retired');
+        expect(requests.map(request => request.method)).toEqual(['GET']);
+      });
+      it.each(['other-window', 'navigation', 'reconnect', 'same-id-transport', 'same-pin-renewal', 'other-target', 'other-host'] as const)('refuses a copied or retired %s view before any review POST', async kind => {
+        const doc = document(), source = await read(doc.scope);
+        let scope = doc.scope, selection = target, host = FP;
+        if (kind === 'other-window') scope = document('2'.repeat(32)).scope;
+        if (kind === 'navigation') { doc.retire(); scope = document('3'.repeat(32)).scope; }
+        if (kind === 'reconnect') { annexClient._receiveSatelliteDisconnectForTesting(FP); annexClient._addConnectedSatelliteForTesting(FP); }
+        if (kind === 'same-id-transport') annexClient._addConnectedSatelliteForTesting(FP);
+        if (kind === 'same-pin-renewal') vi.mocked(annexPeers.getPeer).mockReturnValue({ fingerprint: FP, role: 'satellite', kind: 'desktop', tlsCertificateFingerprint: 'pin', pairingId: 'renewed' } as never);
+        if (kind === 'other-target') selection = { ...target, agentId: 'replacement' };
+        if (kind === 'other-host') { host = 'dd:05:dd:05'; annexClient._addConnectedSatelliteForTesting(host); }
+        await expect(annexClient.reviewAgentPermissions(host, { target: selection, revision: source.revision, readProof: source.readProof, content }, scope)).rejects.toThrow();
+        expect(requests).toHaveLength(1); expect(requests.filter(request => request.method === 'POST')).toHaveLength(0);
+      });
+      it.each(['document', 'transport'] as const)('withholds a deferred private read after original %s retirement', async kind => {
+        const doc = document(); let release!: () => void;
+        answers.push({ status: 200, body: view, hold: done => { release = done; } });
+        const pending = annexClient.requestAgentPermissions(FP, target, doc.scope), rejected = expect(pending).rejects.toThrow();
+        await vi.waitFor(() => expect(release).toBeTypeOf('function'));
+        if (kind === 'document') doc.retire(); else annexClient._addConnectedSatelliteForTesting(FP);
+        release(); await rejected; expect(requests.map(request => request.method)).toEqual(['GET']);
+      });
+      it('binds the admission and status to the original document and sends no second POST after uncertainty', async () => {
+        const doc = document(), source = await read(doc.scope), admission = ticket(), foreign = document('2'.repeat(32));
+        answers.push({ status: 200, body: admission });
+        await annexClient.reviewAgentPermissions(FP, { target, revision: source.revision, readProof: source.readProof, content }, doc.scope);
+        await expect(annexClient.submitAgentPermissions(FP, target, admission, foreign.scope)).rejects.toThrow('agent_permissions_transport_retired');
+        expect(requests).toHaveLength(2);
+        answers.push({ status: 202, body: { invalid: 'uncertain original reply' } });
+        await expect(annexClient.submitAgentPermissions(FP, target, admission, doc.scope)).rejects.toThrow('agent_permissions_invalid_response');
+        await expect(annexClient.submitAgentPermissions(FP, target, admission, doc.scope)).rejects.toThrow('agent_permissions_transport_retired');
+        await expect(annexClient.requestAgentPermissionsOutcome(FP, target, admission.operation, foreign.scope)).rejects.toThrow('agent_permissions_transport_retired');
+        answers.push({ status: 200, body: receipt(admission.operation) });
+        expect(await annexClient.requestAgentPermissionsOutcome(FP, target, admission.operation, doc.scope)).toMatchObject({ applied: true });
+        doc.retire(); await expect(annexClient.requestAgentPermissionsOutcome(FP, target, admission.operation, doc.scope)).rejects.toThrow();
+        expect(requests.map(request => request.method)).toEqual(['GET', 'POST', 'POST', 'GET']);
+      });
+      it('does not accept a malformed host view or leak arbitrary host error text', async () => {
+        const doc = document(); answers.push({ status: 200, body: { ...view, readProof: 'host supplied proof' } }, { status: 404, body: { error: 'PRIVATE_HOST_INSTRUCTION_ERROR' } });
+        await expect(annexClient.requestAgentPermissions(FP, target, doc.scope)).rejects.toThrow('agent_permissions_invalid_response');
+        await expect(annexClient.requestAgentPermissions(FP, target, doc.scope)).rejects.toThrow('agent_permissions_not_supported_or_outcome_unknown');
+        expect(requests).toHaveLength(2);
+      });
+      it('charges permission rules annotations to the existing shared admission cap before any further POST', async () => {
+        const { HOST_OPERATION_LIMITS } = await import('../../shared/remote-host-operation');
+        const doc = document(), source = await read(doc.scope), change = { target, revision: source.revision, readProof: source.readProof, content };
+        let accepted = 0, rejected = false;
+        for (let index = 0; index <= HOST_OPERATION_LIMITS.records; index++) {
+          answers.push({ status: 200, body: ticket() });
+          const before = requests.length;
+          try { await annexClient.reviewAgentPermissions(FP, change, doc.scope); accepted++; }
+          catch (error) { expect(error).toMatchObject({ message: 'agent_permissions_busy' }); expect(requests).toHaveLength(before); rejected = true; break; }
+        }
+        expect(rejected).toBe(true); expect(accepted).toBeGreaterThan(0); expect(accepted).toBeLessThanOrEqual(HOST_OPERATION_LIMITS.records);
+        const before = requests.length;
+        await expect(annexClient.reviewAgentIcon(FP, { target, revision: view.revision, action: 'remove' })).rejects.toThrow('agent_icon_busy');
+        expect(requests).toHaveLength(before);
+      });
+    });
+
     describe('window-bound group board transport (#3999)', () => {
       const target = { groupProjectId: 'gp_board' };
       const view = { version: 1, target, revision: 'a'.repeat(64), maxPerTopic: 500, maxTotal: 2500, messageCount: 12, topicCount: 4 };
