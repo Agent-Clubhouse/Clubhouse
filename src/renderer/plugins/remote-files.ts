@@ -6,7 +6,7 @@ import { useChromeStore } from '../chrome/chromeStore';
 import { useRemoteProjectStore } from '../stores/remoteProjectStore';
 import type { FileNode } from '../../shared/types';
 import type { FilesAPI } from '../../shared/plugin-types';
-import { ANNEX_FILE_LIMITS as LIMIT, type RemoteFileRequest, type RemoteFileResults, type RemoteSaveDisposition } from '../../shared/annex-files';
+import { ANNEX_FILE_LIMITS as LIMIT, remoteLargeSaveUnavailableReason, type RemoteFileRequest, type RemoteFileResults, type RemoteSaveDisposition } from '../../shared/annex-files';
 
 const SAVE_REVIEW = Symbol('remote-save-review');
 export interface HostSaveReview { session: string; text: string; confirmNewIntent(): void; }
@@ -88,7 +88,7 @@ export function remoteFiles(satelliteId: string, projectId: string, root?: strin
       const noticeKey = JSON.stringify([`remote||${satelliteId}||${projectId}`, displayRoot, path]);
       try {
         const eligibility = await request({ op: 'saveCheck', path });
-        saveNotices.set(noticeKey, eligibility?.supported ? LARGE_SAVE_NOTICE : `${LARGE_SAVE_NOTICE} Large save unavailable: ${eligibility?.reason ?? 'host capability unavailable'}.`);
+        saveNotices.set(noticeKey, eligibility?.supported ? LARGE_SAVE_NOTICE : `${LARGE_SAVE_NOTICE} Large save unavailable: ${remoteLargeSaveUnavailableReason(eligibility?.reason)}.`);
       } catch { saveNotices.set(noticeKey, `${LARGE_SAVE_NOTICE} Large save eligibility is unavailable.`); }
       return text;
     },
@@ -123,7 +123,7 @@ export function remoteFiles(satelliteId: string, projectId: string, root?: strin
       const original = readVersions.get(key);
       if (!original?.readToken) throw new Error('Reopen this host file to bind a large save to its original version. Your draft remains open.');
       const eligibility = await request({ op: 'saveCheck', path });
-      if (!eligibility?.supported) throw new Error(`Large save unavailable: ${eligibility?.reason ?? 'host capability unavailable'}. Host file unchanged; draft retained.`);
+      if (!eligibility?.supported) throw new Error(`Large save unavailable: ${remoteLargeSaveUnavailableReason(eligibility?.reason)}. Host file unchanged; draft retained.`);
       if (pendingSaves.size >= 128) throw new Error('Too many unresolved saves. Query or resolve earlier saves before starting another upload.');
       const session = crypto.randomUUID();
       const digest = Array.from(new Uint8Array(await crypto.subtle.digest('SHA-256', data))).map(n => n.toString(16).padStart(2, '0')).join('');

@@ -69,3 +69,10 @@ export interface RemoteFileResults {
   write: null; mkdir: null; delete: null; rename: null; copy: null;
   search: FileSearchResult;
 }
+
+/** Bounded platform diagnostics for editor notices and save refusals. Unknown host reasons keep legacy wording. */
+export function remoteLargeSaveUnavailableReason(reason: string | undefined): string {
+  if (reason === 'unsupported_linux_metadata_visibility') return 'This Linux host cannot verify all file permissions and attributes needed for a safe large save';
+  if (reason === 'unsupported_windows_native_save_guarantees') return 'This Windows host cannot yet verify file identity, preserve security metadata, and confirm durable large-save publication';
+  return reason ?? 'host capability unavailable';
+}
