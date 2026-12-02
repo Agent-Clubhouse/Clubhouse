@@ -10,6 +10,11 @@ import { membershipPath } from './group-project-paths';
 import { readJsonFile, writeJsonFile } from './group-project-json-file';
 import { currentGroupWriteScope, groupWritePrecondition } from './group-project-write-authority';
 
+// Synchronous identity/revision fence for a reviewed scope change, including a
+// change away and back to the same contents. Not an admission or replay ledger.
+const revisions = new Map<string, number>();
+export const membershipRevisionWitness = (id: string): number => revisions.get(id) ?? 0;
+
 export function emptyMembership(): GroupProjectMembership {
   return { version: 1, autoJoin: false, explicit: [], excluded: [] };
 }
@@ -67,5 +72,6 @@ export async function writeMembershipFile(id: string, membership: GroupProjectMe
   const precondition = groupWritePrecondition(id, 'membership');
   if (precondition) await writeJsonFile(membershipPath(id), membership, { precondition });
   else await writeJsonFile(membershipPath(id), membership);
+  revisions.set(id, membershipRevisionWitness(id) + 1);
   currentGroupWriteScope(id)?.membershipChanged?.(membership);
 }

@@ -10,6 +10,8 @@ vi.mock('../services/canvas-flush', () => ({ flushOpenCanvases: vi.fn(async () =
 vi.mock('../services/annex-client', () => ({
   requestGroupBoard: vi.fn(async () => ({ revision: 'a'.repeat(64) })), reviewGroupBoard: vi.fn(async () => ({ operation: 'op' })),
   submitGroupBoard: vi.fn(async () => ({ state: 'settled', applied: true })), requestGroupBoardOutcome: vi.fn(async () => ({ state: 'settled', applied: true })),
+  requestGroupScopeApply: vi.fn(async () => ({ revision: 'a'.repeat(64) })), reviewGroupScopeApply: vi.fn(async () => ({ operation: 'op' })),
+  submitGroupScopeApply: vi.fn(async () => ({ state: 'pending', applied: null })), requestGroupScopeApplyOutcome: vi.fn(async () => ({ state: 'settled', applied: true })),
   requestGroupScopePreview: vi.fn(async () => ({ version: 1, leaving: [], returning: [] })),
 }));
 vi.mock('electron', () => ({
@@ -207,6 +209,26 @@ describe('group-project-handlers', () => {
     });
   });
 
+  it('keeps scope APPLY human-only and bound to the original window through read/review/submit/status', async () => {
+    const sender = Object.assign(new EventEmitter(), { mainFrame: {}, isDestroyed: () => false });
+    const win = { isDestroyed: () => false };
+    vi.mocked(BrowserWindow.fromWebContents).mockImplementation(contents => contents === sender as unknown ? win as never : null);
+    const handler = getHandler(IPC.GROUP_PROJECT.REMOTE_SCOPE_APPLY), target = { groupProjectId: 'gp_scope' }, scope = { level: 'app', reach: 'local' };
+    const operation = '00000000-0000-4000-8000-000000000000';
+    await expect(handler({ sender, senderFrame: {} }, 'aa', 'read', { target, scope })).rejects.toThrow('human_window_required');
+    expect(annexClient.requestGroupScopeApply).not.toHaveBeenCalled();
+    const event = { sender, senderFrame: sender.mainFrame };
+    await handler(event, 'aa', 'read', { target, scope });
+    await handler(event, 'aa', 'review', { target, scope, revision: 'a'.repeat(64), readProof: 'b'.repeat(64) });
+    await handler(event, 'aa', 'submit', { target, operation, admission: 'c'.repeat(64) });
+    await handler(event, 'aa', 'status', { target, operation });
+    const scopes = [vi.mocked(annexClient.requestGroupScopeApply).mock.calls[0][3], vi.mocked(annexClient.reviewGroupScopeApply).mock.calls[0][2],
+      vi.mocked(annexClient.submitGroupScopeApply).mock.calls[0][3], vi.mocked(annexClient.requestGroupScopeApplyOutcome).mock.calls[0][3]];
+    expect(new Set(scopes).size).toBe(1);
+    sender.emit('did-start-navigation'); expect(() => scopes[0].current()).toThrow('human_window_required');
+    await expect(handler(event, 'aa', 'status', { target, operation, admission: 'c'.repeat(64) })).rejects.toThrow();
+  });
+
   describe('remote scope preview (#3999)', () => {
     const humanWindow = () => {
       const sender = Object.assign(new EventEmitter(), { mainFrame: {}, isDestroyed: () => false });
@@ -264,6 +286,7 @@ describe('group-project-handlers', () => {
       IPC.GROUP_PROJECT.SAVE_RETENTION_CONFIG,
       IPC.GROUP_PROJECT.REMOTE_BOARD_RETENTION,
       IPC.GROUP_PROJECT.REMOTE_SCOPE_PREVIEW,
+      IPC.GROUP_PROJECT.REMOTE_SCOPE_APPLY,
       IPC.GROUP_PROJECT.INJECT_MESSAGE,
     ];
     for (const channel of expectedChannels) {

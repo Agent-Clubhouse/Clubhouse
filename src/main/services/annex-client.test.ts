@@ -6238,6 +6238,43 @@ describe('annex-client', () => {
       });
     });
 
+    describe('window-bound scope APPLY transport (#3999)', () => {
+      const target = { groupProjectId: 'gp_scope_apply' }, scope = { level: 'app' as const, reach: 'local' as const };
+      const summary = { version: 1, target, scope, leaving: [{ address: 'leaver', name: 'Host supplied name' }], returning: [] };
+      const view = { ...summary, revision: 'a'.repeat(64), saved: { level: 'app', reach: 'network' }, projects: [{ id: 'host-project', name: 'Host project' }], options: { network: { available: true } } };
+      const win = (nonce = '1'.repeat(32)) => {
+        const controller = new AbortController();
+        return { controller, scope: { nonce, signal: controller.signal, current() { if (controller.signal.aborted) throw new Error('window_retired'); } } };
+      };
+      beforeEach(() => { vi.mocked(annexPeers.getPeer).mockReturnValue({ fingerprint: FP, role: 'satellite', kind: 'desktop', tlsCertificateFingerprint: 'pin', pairingId: 'original' } as never); });
+      const read = async (window: annexClient.GroupBoardWindowScope) => { answers.push({ status: 200, body: view }); return annexClient.requestGroupScopeApply(FP, target, scope, window); };
+      it('consumes once before an uncertain POST and keeps only original-owner GET recovery after a reach change', async () => {
+        const window = win(), source = await read(window.scope), admission = { operation: crypto.randomUUID(), admission: 'b'.repeat(64), summary };
+        answers.push({ status: 200, body: admission });
+        await annexClient.reviewGroupScopeApply(FP, { target, scope, revision: source.revision, readProof: source.readProof }, window.scope);
+        answers.push({ status: 202, body: { uncertain: true } });
+        await expect(annexClient.submitGroupScopeApply(FP, target, admission, window.scope)).rejects.toThrow('invalid_response');
+        await expect(annexClient.submitGroupScopeApply(FP, target, admission, window.scope)).rejects.toThrow('transport_retired');
+        // Scope availability is not a condition of the owner's retained status.
+        const result = { operation: admission.operation, subject: target, state: 'settled', applied: null, error: 'group_scope_apply_outcome_unknown', result: { members: [{ address: 'leaver', kind: 'leaving', membership: 'saved', binding: 'unresolved' }] } };
+        answers.push({ status: 200, body: result });
+        expect(await annexClient.requestGroupScopeApplyOutcome(FP, target, admission.operation, window.scope)).toEqual(result);
+        expect(requests.map(r => [r.method, new URL(r.url).pathname])).toEqual([
+          ['GET', '/api/v1/group-projects/gp_scope_apply/scope-change'], ['POST', '/api/v1/group-projects/gp_scope_apply/scope-change/reviews'],
+          ['POST', '/api/v1/group-scope/operations'], ['GET', `/api/v1/group-scope/operations/${admission.operation}`],
+        ]);
+        expect(requests[1].body).toEqual({ scope, revision: source.revision });
+        expect(JSON.stringify(requests)).not.toContain(source.readProof); expect(JSON.stringify(requests)).not.toContain(window.scope.nonce);
+      });
+      it.each(['window', 'navigation', 'target', 'pair'] as const)('a changed %s invalidates the original read before review POST', async kind => {
+        const window = win(), source = await read(window.scope);
+        if (kind === 'navigation') window.controller.abort();
+        if (kind === 'pair') vi.mocked(annexPeers.getPeer).mockReturnValue({ fingerprint: FP, role: 'satellite', kind: 'desktop', tlsCertificateFingerprint: 'pin', pairingId: 'renewed' } as never);
+        await expect(annexClient.reviewGroupScopeApply(FP, { target: kind === 'target' ? { groupProjectId: 'gp_other' } : target, scope, revision: source.revision, readProof: source.readProof }, kind === 'window' ? win('2'.repeat(32)).scope : window.scope)).rejects.toThrow();
+        expect(requests.filter(r => r.method === 'POST')).toHaveLength(0);
+      });
+    });
+
     describe('read-only group scope preview transport (#3999)', () => {
       const target = { groupProjectId: 'gp_scope' };
       const scope = { level: 'project' as const, projectId: 'host-proj', reach: 'network' as const };

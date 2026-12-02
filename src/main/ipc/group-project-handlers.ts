@@ -27,6 +27,7 @@ import { randomBytes } from 'crypto';
 import * as annexClient from '../services/annex-client';
 import { isHostOperationCommit, isOperationId } from '../../shared/remote-host-operation';
 import { isGroupBoardChange, isGroupBoardTarget } from '../../shared/remote-group-board';
+import { isGroupScopeApplyChange } from '../../shared/remote-group-scope-apply';
 import { isGroupScopeTarget, isGroupScopeValue } from '../../shared/remote-group-scope';
 
 /**
@@ -387,6 +388,31 @@ export function registerGroupProjectHandlers(): void {
     if (!isGroupScopeTarget(target) || !isGroupScopeValue(scope)) throw new Error('group_scope_invalid');
     const result = await annexClient.requestGroupScopePreview(host as string, target, scope, window).catch((error: unknown) => human(() => { throw error; }));
     human(() => window.current()); return result;
+  });
+
+  ipcMain.handle(IPC.GROUP_PROJECT.REMOTE_SCOPE_APPLY, async (event, host: unknown, action: unknown, raw: unknown) => {
+    const window = boardWindow(event);
+    stringArg({ minLength: 1, maxLength: 256 })(host, 'host');
+    const fingerprint = host as string;
+    let result: unknown;
+    if (action === 'read') {
+      const input = boardRecord(raw, ['target', 'scope']);
+      if (!isGroupScopeTarget(input.target) || !isGroupScopeValue(input.scope)) throw new Error('group_scope_apply_invalid');
+      result = await annexClient.requestGroupScopeApply(fingerprint, input.target, input.scope, window);
+    } else if (action === 'review') {
+      const { readProof, ...change } = boardRecord(raw, ['target', 'revision', 'scope', 'readProof']);
+      if (!isGroupScopeApplyChange(change) || typeof readProof !== 'string' || !/^[a-f0-9]{64}$/.test(readProof)) throw new Error('group_scope_apply_invalid');
+      result = await annexClient.reviewGroupScopeApply(fingerprint, { ...change, readProof }, window);
+    } else {
+      const input = boardRecord(raw, ['target', 'operation', 'admission']);
+      if (!isGroupScopeTarget(input.target)) throw new Error('group_scope_apply_invalid');
+      if (action === 'submit' && isHostOperationCommit({ operation: input.operation, admission: input.admission })) {
+        result = await annexClient.submitGroupScopeApply(fingerprint, input.target, { operation: input.operation as string, admission: input.admission as string }, window);
+      } else if (action === 'status' && input.admission === undefined && isOperationId(input.operation)) {
+        result = await annexClient.requestGroupScopeApplyOutcome(fingerprint, input.target, input.operation, window);
+      } else throw new Error('group_scope_apply_invalid');
+    }
+    window.current(); return result;
   });
 
   ipcMain.handle(IPC.GROUP_PROJECT.GET_MESSAGE, withValidatedArgs(
