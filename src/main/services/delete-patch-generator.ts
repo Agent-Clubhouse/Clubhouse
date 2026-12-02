@@ -190,7 +190,7 @@ export async function readDeletePatchReviewSource(worktreeRoot: string, current:
 }
 
 /** Only called for this process's just-produced bundle AFTER source object expansion preflight. */
-async function verifyProducedRoundTrip(encoded: Buffer, original: Snapshot, reachable: string[], objectIds: string[], objectRows: string[], current: () => void) {
+async function verifyProducedRoundTrip(encoded: Buffer, original: Snapshot, reachable: string[], objectIds: string[], objectRows: string[], current: () => void, presentation: 'companion-json' | 'working-only') {
   if (process.platform === 'win32') refuse('patch_private_replay_unsupported_on_this_platform');
   const payload = parseDeletePatchPackage(encoded);
   const temporary = await fs.mkdtemp(path.join(os.tmpdir(), 'clubhouse-patch-proof-'));
@@ -260,7 +260,9 @@ async function verifyProducedRoundTrip(encoded: Buffer, original: Snapshot, reac
     try { diff = await git(['diff', '--binary', '--full-index', '--no-ext-diff', '--no-textconv', payload.base, tree, '--'], undefined, DELETE_PATCH_SOURCE_LIMITS.plainPatchBytes); }
     catch (error) { if ((error as NodeJS.ErrnoException).code === 'ERR_CHILD_PROCESS_STDIO_MAXBUFFER') refuse('patch_plain_bytes_exceeded'); throw error; }
     if (!diff.length) refuse('patch_no_net_working_patch');
-    const plainPatch = Buffer.concat([Buffer.from(`# Clubhouse patch: apply to ${payload.base}\n# Scope: net raw working bytes; exact commits and staged state require the companion JSON.\n`), diff]);
+    const scope = presentation === 'working-only' ? 'working-file contents are preserved; commit history and staging are not preserved'
+      : 'net raw working bytes; exact commits and staged state require the companion JSON.';
+    const plainPatch = Buffer.concat([Buffer.from(`# Clubhouse patch: apply to ${payload.base}\n# Scope: ${scope}\n`), diff]);
     if (plainPatch.length > DELETE_PATCH_SOURCE_LIMITS.plainPatchBytes || encoded.length + plainPatch.length > DELETE_PATCH_LIMITS.artifactBytes) refuse('patch_outputs_bytes_exceeded');
     const plainFile = path.join(temporary, 'working.patch');
     await fs.writeFile(plainFile, plainPatch, { flag: 'wx', mode: 0o600 }); current(); await disk();
@@ -303,8 +305,9 @@ async function verifyProducedRoundTrip(encoded: Buffer, original: Snapshot, reac
 }
 
 /** Includes ignored regular files too; nothing is silently dropped to make the package fit. */
-export async function generateDeletePatch(worktreeRoot: string, current: () => void, reviewedBase: string) {
+export async function generateDeletePatch(worktreeRoot: string, current: () => void, reviewedBase: string, presentation: 'companion-json' | 'working-only' = 'companion-json') {
   current();
+  if (presentation !== 'companion-json' && presentation !== 'working-only') refuse('patch_presentation_unsupported');
   if (!/^[a-f0-9]{40}$/.test(reviewedBase)) refuse('patch_reviewed_base_required');
   if (process.platform === 'win32') refuse('patch_private_replay_unsupported_on_this_platform');
   const root = await readOnlyRepositoryRoot(worktreeRoot); current();
@@ -351,7 +354,7 @@ export async function generateDeletePatch(worktreeRoot: string, current: () => v
   if (encoded.length > DELETE_PATCH_LIMITS.artifactBytes) refuse('patch_artifact_bytes_exceeded');
   const assertCurrent = async () => { current(); if ((await sourceSnapshot(root, current)).version !== original.version) refuse('patch_source_changed'); original.assertCurrentSync(); };
   await assertCurrent();
-  const { plainPatch, ...roundTrip } = await verifyProducedRoundTrip(encoded, original, reachable, objectIds, objectRows, current);
+  const { plainPatch, ...roundTrip } = await verifyProducedRoundTrip(encoded, original, reachable, objectIds, objectRows, current, presentation);
   await assertCurrent();
   return { roundTrip, plainPatch: { bytes: plainPatch, base: reviewedBase, scope: 'base-to-working' as const, sha256: hash(plainPatch) }, bytes: encoded, version: original.version, head: original.head, assertCurrent, assertCurrentSync: original.assertCurrentSync };
 }
