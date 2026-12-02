@@ -24,6 +24,7 @@ interface Machine {
   origins?: typeof import('./group-project-local-origin');
   host?: typeof import('./group-project-host');
   roles?: typeof import('./group-project-roles');
+  grants?: typeof import('./agent-grants-store');
   requests?: typeof import('./grant-requests');
   authority?: typeof import('./group-project-write-authority');
   events?: typeof import('./app-event-bus');
@@ -133,6 +134,7 @@ beforeEach(async () => {
     m.persisted = await import('./persisted-bindings');
     m.bindings = await import('./clubhouse-mcp/binding-manager');
     m.roles = await import('./group-project-roles');
+    m.grants = await import('./agent-grants-store');
     m.requests = await import('./grant-requests');
     m.authority = await import('./group-project-write-authority');
     m.events = await import('./app-event-bus');
@@ -194,6 +196,67 @@ describe('original group write authority', () => {
     expect(saved).toContain('authorityKey');
     expect(saved).not.toContain('assertRequest');
     expect(JSON.stringify(first)).not.toContain('authorityKey');
+  });
+
+  describe('foreign address policy/membership boundary (#4111 item 8)', () => {
+    const authors = ['bare', 'qualified'] as const;
+    const authorFor = (form: typeof authors[number]) => ({ agentId: form === 'bare' ? 'builder' : `builder@${B.fp.toUpperCase()}`, label: 'Builder' });
+    const setup = async (id: string, address: string) => as(A, async h => {
+      await h.groupProjectHost.updateMembership(id, draft => { draft.explicit.push({ address, kind: 'durable', addedAt: 'original' }); });
+      await A.roles!.setGroupProjectRole(id, address, 'admin', 'allow');
+      const gate = vi.fn(A.gate!.remoteGroupProjectGrantGate); h.groupProjectHost.setRemoteWriteGate(gate); return gate;
+    });
+
+    it.each(authors)('%s author: normalized authenticated sender, gate and durable policy revision name the same foreign principal', async form => {
+      const id = await sharedProject(), who = `builder@${B.fp}`, gate = await setup(id, who);
+      const revision = await as(A, async () => A.grants!.getAgentGrantRevision(who));
+      expect(revision).not.toBe('legacy');
+      const write = item(id, { op: 'post', sender: 'builder', topic: 'work', body: 'one foreign effect' }, authorFor(form));
+      const sendValidated = () => as(A, h => h.groupProjectHost.applyRemoteWrites(B.fp.toUpperCase(), readWriteRequest(wire({ v: 1, writes: [write] })), admission().authority));
+      const first = await sendValidated(); expect(first.results[0].status).toBe('applied');
+      expect(await sendValidated()).toEqual(first);
+      expect(gate).toHaveBeenCalledOnce(); expect(gate.mock.calls[0][0]).toMatchObject({ machine: B.fp, address: who, isMember: true });
+      const saved = JSON.parse(await as(A, async () => fsp.readFile(A.paths!.networkAppliedPath(), 'utf8')));
+      expect(saved.items[0]).toMatchObject({ machine: B.fp, provenance: { policyRevision: revision, phase: 'settled' } });
+      expect((await as(A, h => h.groupProjectHost.readTopic(id, 'work'))).filter(post => post.body === 'one foreign effect')).toHaveLength(1);
+      expect(await as(A, async () => A.requests!.listGrantRequests())).toEqual([]);
+    });
+
+    it.each(authors)('%s author: a host-local same-id member/grant cannot authorize the foreign principal', async form => {
+      const id = await sharedProject(), gate = await setup(id, 'builder');
+      const write = item(id, { op: 'post', sender: 'builder', topic: 'work', body: 'not local' }, authorFor(form));
+      expect((await send(write, admission().authority)).results[0].status).toBe('refused');
+      expect(gate.mock.calls[0][0]).toMatchObject({ address: `builder@${B.fp}`, isMember: false });
+      expect(await as(A, h => h.groupProjectHost.readTopic(id, 'work'))).toEqual([]);
+      expect(await as(A, async () => A.requests!.listGrantRequests())).toEqual([]);
+    });
+
+    it.each(authors.flatMap(form => ['local', 'foreign'].map(changed => ({ form, changed }))))('$form author: deferred discovery checks the $changed revision independently', async ({ form, changed }) => {
+      const id = await sharedProject(), who = `builder@${B.fp}`, gate = await setup(id, who);
+      const host = A.host!.groupProjectHost, resolve = host.resolveMembers.bind(host);
+      const write = item(id, { op: 'post', sender: 'builder', topic: 'work', body: 'revision boundary' }, authorFor(form));
+      const before = (await as(A, h => h.groupProjectHost.get(id)))!.seq;
+      const spy = vi.spyOn(host, 'resolveMembers').mockImplementationOnce(async group => {
+        const rows = await resolve(group);
+        // Reapply identical scalar policy: only this principal's revision changes.
+        await as(A, async () => A.grants!.updateAgentGrantChanges(changed === 'foreign' ? who : 'builder', old => old));
+        return rows;
+      });
+      try { expect((await send(write, admission().authority)).results[0].status).toBe(changed === 'foreign' ? 'refused' : 'applied'); }
+      finally { spy.mockRestore(); }
+      expect(gate).toHaveBeenCalledTimes(changed === 'foreign' ? 0 : 1);
+      expect((await as(A, h => h.groupProjectHost.readTopic(id, 'work'))).length).toBe(changed === 'foreign' ? 0 : 1);
+      if (changed === 'foreign') expect((await as(A, h => h.groupProjectHost.get(id)))!.seq).toBe(before);
+      expect(await as(A, async () => A.requests!.listGrantRequests())).toEqual([]);
+    });
+
+    it('cannot substitute the receiver-qualified id for the authenticated foreign author', async () => {
+      const id = await sharedProject(), gate = await setup(id, 'builder');
+      const write = item(id, { op: 'post', sender: 'builder', topic: 'work', body: 'forged host identity' }, { agentId: `builder@${A.fp}`, label: 'Builder' });
+      expect((await send(write, admission().authority)).results[0]).toMatchObject({ status: 'refused', reason: 'An agent author must belong to the authenticated computer.' });
+      expect(gate).not.toHaveBeenCalled(); expect(await as(A, h => h.groupProjectHost.readTopic(id, 'work'))).toEqual([]);
+      expect(await as(A, async () => A.requests!.listGrantRequests())).toEqual([]);
+    });
   });
 
   it('retires during actual member discovery before approval or sequence reservation', async () => {
