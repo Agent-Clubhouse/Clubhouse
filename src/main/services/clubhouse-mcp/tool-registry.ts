@@ -917,7 +917,9 @@ export function getScopedToolList(agentId: string): McpToolDefinition[] {
       if (groupActions.some((action) => !grants.some((g) => g.action === action && (g.target.kind === 'any' || g.target.kind === 'group_project')))) continue;
     }
     if (!isListable(checkToolGrant(agentId, tool.grant, {}, undefined, undefined, true))) continue;
-    tools.push(FEDERATION_MANAGEMENT_TOOLS.has(tool.definition.name) && !isDispatcherAgent(agentId) ? withoutRemoteArguments(tool.definition) : tool.definition);
+    // Only a Dispatcher reaches another computer's Dispatcher (#4138); list_projects keeps its own catalog read for others.
+    const remoteOnlyForDispatcher = FEDERATION_MANAGEMENT_TOOLS.has(tool.definition.name) || (FEDERATION_READ_TOOLS.has(tool.definition.name) && tool.definition.name !== 'list_projects');
+    tools.push(remoteOnlyForDispatcher && !isDispatcherAgent(agentId) ? withoutRemoteArguments(tool.definition) : tool.definition);
   }
 
   // Cache the result
@@ -981,7 +983,9 @@ export async function callTool(
       return forwardAgentCall(agentId, peer.address!, peer.label, toolName, remoteArgs);
     }
     // Before any local resolution: another computer's Dispatcher runs its own read, under its own grants and Ask (#4011).
-    if (FEDERATION_READ_TOOLS.has(toolName) && args.machine !== undefined) {
+    // list_projects keeps its own catalog read for other callers and for an existing follow-up.
+    if (FEDERATION_READ_TOOLS.has(toolName) && args.machine !== undefined
+      && (toolName !== 'list_projects' || (isDispatcherAgent(agentId) && args.operationId === undefined && args.requestId === undefined))) {
       const { resolveRemoteDispatcher } = await import('./tools/remote-dispatcher-tools');
       let peer: ReturnType<typeof resolveRemoteDispatcher>;
       try { peer = resolveRemoteDispatcher(args.machine); }
