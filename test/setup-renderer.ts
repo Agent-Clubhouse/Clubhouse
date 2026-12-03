@@ -405,6 +405,10 @@ vi.stubGlobal('clubhouse', {
     purgeServerConfig: asyncNoop,
   },
   annexClient: {
+    managedSkillsRead: async () => { throw new Error('managed_skills_not_supported_or_outcome_unknown'); },
+    managedSkillsReview: async () => { throw new Error('managed_skills_not_supported_or_outcome_unknown'); },
+    managedSkillsSubmit: async () => { throw new Error('managed_skills_not_supported_or_outcome_unknown'); },
+    managedSkillsOutcome: async () => { throw new Error('managed_skills_not_supported_or_outcome_unknown'); },
     getOtherAppPreferences: vi.fn(async () => ({ version: 1, update: { version: 1, state: 'unavailable', reason: 'unreadable' }, clipboard: { version: 1, state: 'unavailable', reason: 'unreadable' }, editor: { version: 1, state: 'unavailable', reason: 'unreadable' } })),
     getNotificationSettings: vi.fn(async () => projectNotificationSnapshot(null, true)),
     getManagedLibrary: vi.fn(async () => ({ version: 1, state: 'unavailable', reason: 'missing' })),

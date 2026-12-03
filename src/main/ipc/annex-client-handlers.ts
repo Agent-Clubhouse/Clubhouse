@@ -1,3 +1,4 @@
+import { isLocalManagedSkillChange } from '../../shared/remote-managed-payloads';
 import { isManagedPartTarget, isManagedPartChange } from '../../shared/remote-managed-parts';
 import { isTemplateTarget, isTemplateChange } from '../../shared/remote-managed-templates';
 import { isManagedSetupTarget, isManagedSetupChange } from '../../shared/remote-managed-setup';
@@ -947,6 +948,24 @@ export function registerAnnexClientHandlers(): void {
       if (action === 'submit' && isHostOperationCommit({ operation: input.operation, admission: input.admission })) result = await annexClient.submitManagedParts(host, input.target, { operation: input.operation as string, admission: input.admission as string }, document);
       else if (action === 'status' && input.admission === undefined && typeof input.operation === 'string' && /^[a-f0-9-]{36}$/.test(input.operation)) result = await annexClient.requestManagedPartsOutcome(host, input.target, input.operation, document);
       else throw new Error('managed_parts_invalid');
+    }
+    document.current(); return result;
+  });
+  ipcMain.handle(IPC.ANNEX_CLIENT.MANAGED_SKILLS, async (event, host: string, action: string, raw: unknown) => {
+    const document = instructionDocument(event);
+    stringArg({ minLength: 1, maxLength: 256 })(host, 'host');
+    let result: unknown;
+    if (action === 'read' && isManagedPartTarget(raw)) result = await annexClient.requestManagedSkills(host, raw, document);
+    else if (action === 'review') {
+      const change = record(raw, ['target', 'revision', 'action', 'draft', 'readProof']);
+      if (!isLocalManagedSkillChange(change)) throw new Error('managed_skills_invalid');
+      result = await annexClient.reviewManagedSkills(host, change, document);
+    } else {
+      const input = record(raw, ['target', 'operation', 'admission']);
+      if (!isManagedPartTarget(input.target)) throw new Error('managed_skills_invalid');
+      if (action === 'submit' && isHostOperationCommit({ operation: input.operation, admission: input.admission })) result = await annexClient.submitManagedSkills(host, input.target, { operation: input.operation as string, admission: input.admission as string }, document);
+      else if (action === 'status' && input.admission === undefined && typeof input.operation === 'string' && /^[a-f0-9-]{36}$/.test(input.operation)) result = await annexClient.requestManagedSkillsOutcome(host, input.target, input.operation, document);
+      else throw new Error('managed_skills_invalid');
     }
     document.current(); return result;
   });

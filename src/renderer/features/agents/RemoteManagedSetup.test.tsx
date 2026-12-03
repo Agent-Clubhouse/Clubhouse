@@ -3,6 +3,8 @@ import { expect, it, vi } from 'vitest';
 import { ManagedSetupDraft, ManagedSetupField } from './RemoteManagedSetup';
 import { CLUBHOUSE_MCP_PART_ID } from '../../../shared/managed-agents-types';
 import type { ManagedSetupSelection, ManagedSetupView } from '../../../shared/remote-managed-setup';
+vi.mock('../../components/SettingsMonacoEditor', () => ({ SettingsMonacoEditor: ({ value, onChange, readOnly }: { value: string; onChange(value: string): void; readOnly: boolean }) =>
+  <textarea aria-label="Text content" value={value} readOnly={readOnly} onChange={event => onChange(event.target.value)} /> }));
 const target = { projectId: 'project', agentId: 'agent' };
 const setup: ManagedSetupSelection = { blocks: ['first', 'second'], skills: [], mcps: [CLUBHOUSE_MCP_PART_ID], templateId: 'retained-template' };
 const proposal = { ...setup, blocks: ['second', 'first'] };
@@ -91,4 +93,22 @@ it('confirms local normalization against the host-reviewed setup rather than an 
   fireEvent.click(screen.getByRole('button', { name: 'Save managed setup' }));
   await screen.findByText('The host applied the setup change.'); await waitFor(() => expect(c.dirty).toHaveBeenLastCalledWith(false));
   expect(screen.queryByRole('alert')).not.toBeInTheDocument();
+});
+it('opens the selected host skill with its original target and locks setup/other editors around a private skill draft', async () => {
+  const c = controller(), previous = window.clubhouse.annexClient.managedSkillsRead;
+  const read = vi.fn(async (_host: string, selection: { projectId: string; agentId: string; partId?: string }) => ({ version: 1 as const, target: selection, revision: 'c'.repeat(64), readProof: 'd'.repeat(64),
+    part: { id: 'skill', name: 'Host skill', description: 'Original skill', revision: 3, builtin: false, content: { skillName: 'review', files: [{ path: 'SKILL.md', content: 'Host literal' }] } }, selected: false, consumers: [], templates: [] }));
+  window.clubhouse.annexClient.managedSkillsRead = read;
+  try {
+    const ui = render(<ManagedSetupField {...c.props} />);
+    await waitFor(() => expect(screen.getByRole('button', { name: 'Inspect Host skill' })).toBeEnabled()); fireEvent.click(screen.getByRole('button', { name: 'Inspect Host skill' }));
+    await screen.findByLabelText('Skill description'); await waitFor(() => expect(screen.getByLabelText('Skill description')).toBeEnabled());
+    expect(read).toHaveBeenCalledExactlyOnceWith('host', { ...target, partId: 'skill' });
+    fireEvent.change(screen.getByLabelText('Skill description'), { target: { value: 'Private skill draft' } });
+    await waitFor(() => expect(screen.getByRole('button', { name: 'Read current setup' })).toBeDisabled());
+    expect(screen.getByRole('button', { name: 'Write a new block' })).toBeDisabled(); expect(screen.getByRole('button', { name: 'Close skill editor' })).toBeDisabled();
+    expect(c.api.review).not.toHaveBeenCalled();
+    ui.rerender(<ManagedSetupField {...c.props} generation="retired" connected={false} />);
+    expect(screen.queryByDisplayValue('Private skill draft')).not.toBeInTheDocument();
+  } finally { window.clubhouse.annexClient.managedSkillsRead = previous; }
 });

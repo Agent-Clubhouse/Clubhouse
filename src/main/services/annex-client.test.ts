@@ -1,3 +1,4 @@
+import { canonicalHash } from './asset-catalog/planner';
 import { createHash } from 'node:crypto';
 import { DESKTOP_HUMAN_ANSWER_COMMANDS, DESKTOP_REVIEWED_MUTATION_COMMANDS } from '../../shared/desktop-mobile-commands';
 import { copySavedPairing, freshSavedPairing, savedPairingIncarnation } from './annex-pairing-incarnation';
@@ -6551,6 +6552,85 @@ describe('annex-client', () => {
         const foreign = await annexClient.requestManagedSetup(FP, agent, doc.scope);
         await expect(annexClient.reviewManagedTemplates(FP, { target, revision: view.revision, readProof: foreign.readProof, action: 'save', draft: proposal }, doc.scope)).rejects.toThrow('managed_templates_read_retired');
         expect(requests.filter(r => r.method === 'POST')).toHaveLength(0);
+      });
+    });
+
+    describe('document-bound staged managed skill transport', () => {
+      const target = { projectId: 'project', agentId: 'agent', partId: 'skill' };
+      const draft = { name: 'Skill', description: 'Description', content: { skillName: 'skill', files: [{ path: 'SKILL.md', content: 'Host literal\r\n🙂' }] } };
+      const bytes = Buffer.from(JSON.stringify(draft)), digest = createHash('sha256').update(bytes).digest('hex'), session = '12345678-1234-4000-8000-123456789abc';
+      const stage = { session, mode: 'read', state: 'sealed', bytes: bytes.length, offset: bytes.length, digest, expiresInMs: 30_000 };
+      const header = { version: 1, target, revision: 'a'.repeat(64), part: { id: 'skill', name: draft.name, description: draft.description, revision: 1, builtin: false }, selected: true, consumers: [], templates: [], payload: stage };
+      const document = (nonce = '1'.repeat(32)) => {
+        const controller = new AbortController(); return { scope: { nonce, signal: controller.signal, current() { if (controller.signal.aborted) throw new Error('managed_skills_human_window_required'); } }, retire: () => controller.abort() };
+      };
+      const read = async (scope: annexClient.InstructionDocumentScope) => {
+        answers.push({ status: 200, body: header }, { status: 200, body: { offset: 0, next: bytes.length, total: bytes.length, data: bytes.toString('base64'), digest } });
+        return annexClient.requestManagedSkills(FP, target, scope);
+      };
+      const ticket = () => ({ operation: crypto.randomUUID(), admission: 'b'.repeat(64), summary: { action: 'update', name: draft.name, description: draft.description, skillName: 'skill', files: 1, bytes: Buffer.byteLength(draft.content.files[0].content), payloadHash: canonicalHash(draft.content), shared: true, stageDigest: digest } });
+      const uploadAnswers = () => answers.push({ status: 200, body: { ...stage, mode: 'write', state: 'receiving', offset: 0 } }, { status: 200, body: { ...stage, mode: 'write', state: 'receiving' } }, { status: 200, body: { ...stage, mode: 'write' } });
+      it('verifies private chunks, uploads once, reviews the exact sealed digest and permits only original GET recovery after submit', async () => {
+        const doc = document(), source = await read(doc.scope), admission = ticket(), outcome = { operation: admission.operation, subject: target, state: 'settled', applied: true, result: { partId: 'skill', complete: true, catalog: 'committed', metadata: 'saved', selection: 'not_requested' } };
+        expect(source.part?.content).toEqual(draft.content); uploadAnswers();
+        answers.push({ status: 200, body: admission }, { status: 202, body: outcome }, { status: 200, body: outcome });
+        expect(await annexClient.reviewManagedSkills(FP, { target, revision: source.revision, readProof: source.readProof, action: 'update', draft }, doc.scope)).toEqual(admission);
+        expect(await annexClient.submitManagedSkills(FP, target, admission, doc.scope)).toEqual(outcome);
+        await expect(annexClient.submitManagedSkills(FP, target, admission, doc.scope)).rejects.toThrow('managed_skills_transport_retired');
+        expect(await annexClient.requestManagedSkillsOutcome(FP, target, admission.operation, doc.scope)).toEqual(outcome);
+        expect(requests.map(r => r.method)).toEqual(['GET', 'GET', 'POST', 'POST', 'POST', 'POST', 'POST', 'GET']);
+        expect(requests[5].body).toEqual({ revision: source.revision, action: 'update', stage: { session, digest } });
+        expect(JSON.stringify(requests)).not.toContain(source.readProof); expect(JSON.stringify(requests)).not.toContain(doc.scope.nonce);
+      });
+      it('uploads a native multi-file bundle larger than one control frame using bounded chunks without shortening it', async () => {
+        const doc = document(), source = await read(doc.scope), text = 'x'.repeat(4 * 1024 * 1024), binary = Buffer.alloc(5 * 1024 * 1024).toString('base64');
+        const value = { ...draft, content: { skillName: 'skill', files: [{ path: 'SKILL.md', content: text }, { path: 'assets/data.bin', content: binary, encoding: 'base64' as const }] } };
+        const body = Buffer.from(JSON.stringify(value)), sha = createHash('sha256').update(body).digest('hex'), receiving = { ...stage, mode: 'write', state: 'receiving', bytes: body.length, offset: 0, digest: sha };
+        answers.push({ status: 200, body: receiving });
+        for (let offset = 0; offset < body.length; offset += 256 * 1024) answers.push({ status: 200, body: { ...receiving, offset: Math.min(body.length, offset + 256 * 1024) } });
+        answers.push({ status: 200, body: { ...receiving, state: 'sealed', offset: body.length } });
+        const admission = ticket(); admission.summary = { ...admission.summary, files: 2, bytes: 9 * 1024 * 1024, stageDigest: sha, payloadHash: canonicalHash(value.content) };
+        answers.push({ status: 200, body: admission });
+        expect(await annexClient.reviewManagedSkills(FP, { target, revision: source.revision, readProof: source.readProof, action: 'update', draft: value }, doc.scope)).toEqual(admission);
+        const chunks = requests.filter(r => r.method === 'POST' && new URL(r.url).pathname.endsWith('/chunks'));
+        expect(chunks.length).toBeGreaterThan(32); expect(chunks.every(r => Buffer.byteLength(JSON.stringify(r.body)) < 512 * 1024)).toBe(true);
+        expect(Buffer.concat(chunks.map(r => Buffer.from(r.body.data, 'base64')))).toEqual(body);
+      });
+      it.each(['other-window', 'navigation', 'reconnect', 'same-id-transport', 'same-pin-renewal', 'other-target', 'other-part', 'other-host'] as const)('refuses a copied or retired %s proof before the first upload POST', async kind => {
+        const doc = document(), source = await read(doc.scope); let scope = doc.scope, selection = target, host = FP;
+        if (kind === 'other-window') scope = document('2'.repeat(32)).scope;
+        if (kind === 'navigation') { doc.retire(); scope = document('3'.repeat(32)).scope; }
+        if (kind === 'reconnect') { annexClient._receiveSatelliteDisconnectForTesting(FP); annexClient._addConnectedSatelliteForTesting(FP); }
+        if (kind === 'same-id-transport') annexClient._addConnectedSatelliteForTesting(FP);
+        if (kind === 'same-pin-renewal') vi.mocked(annexPeers.getPeer).mockReturnValue({ fingerprint: FP, role: 'satellite', kind: 'desktop', tlsCertificateFingerprint: 'pin', pairingId: 'renewed' } as never);
+        if (kind === 'other-target') selection = { ...target, agentId: 'replacement' };
+        if (kind === 'other-part') selection = { ...target, partId: 'replacement' };
+        if (kind === 'other-host') { host = 'dd:05:dd:05'; annexClient._addConnectedSatelliteForTesting(host); }
+        await expect(annexClient.reviewManagedSkills(host, { target: selection, revision: source.revision, readProof: source.readProof, action: 'update', draft }, scope)).rejects.toThrow();
+        expect(requests.filter(r => r.method === 'POST')).toHaveLength(0);
+      });
+      it('withholds a corrupted chunk and never provides a usable read proof', async () => {
+        answers.push({ status: 200, body: header }, { status: 200, body: { offset: 0, next: bytes.length, total: bytes.length, data: Buffer.alloc(bytes.length).toString('base64'), digest } });
+        await expect(annexClient.requestManagedSkills(FP, target, document().scope)).rejects.toThrow('managed_skills_invalid_response'); expect(requests).toHaveLength(2);
+      });
+      it('refuses a block-domain proof for the identical target and revision before any stage POST', async () => {
+        const doc = document(); answers.push({ status: 200, body: { version: 1, target, revision: header.revision, part: { ...header.part, content: 'Block text' }, selected: true, consumers: [], templates: [] } });
+        const block = await annexClient.requestManagedParts(FP, target, doc.scope);
+        await expect(annexClient.reviewManagedSkills(FP, { target, revision: block.revision, readProof: block.readProof, action: 'update', draft }, doc.scope)).rejects.toThrow('managed_skills_read_retired');
+        expect(requests.filter(r => r.method === 'POST')).toHaveLength(0);
+      });
+      it('stops a retired document after a delayed begin response without sending a chunk, review or native submit', async () => {
+        const doc = document(), source = await read(doc.scope); let finish!: () => void;
+        answers.push({ status: 200, body: { ...stage, mode: 'write', state: 'receiving', offset: 0 }, hold: done => { finish = done; } });
+        const pending = annexClient.reviewManagedSkills(FP, { target, revision: source.revision, readProof: source.readProof, action: 'update', draft }, doc.scope), rejection = expect(pending).rejects.toThrow();
+        await vi.waitFor(() => expect(finish).toBeDefined()); doc.retire(); finish(); await rejection;
+        expect(requests.filter(r => r.method === 'POST')).toHaveLength(1);
+      });
+      it('does not retry an uncertain chunk POST and never reaches native admission', async () => {
+        const doc = document(), source = await read(doc.scope);
+        answers.push({ status: 200, body: { ...stage, mode: 'write', state: 'receiving', offset: 0 } }, { status: 503, body: { error: 'managed_skills_unavailable' } });
+        await expect(annexClient.reviewManagedSkills(FP, { target, revision: source.revision, readProof: source.readProof, action: 'update', draft }, doc.scope)).rejects.toThrow('managed_skills_unavailable');
+        expect(requests.filter(r => r.method === 'POST')).toHaveLength(2); expect(requests.some(r => r.url.endsWith('/reviews') || r.url.endsWith('/operations'))).toBe(false);
       });
     });
 

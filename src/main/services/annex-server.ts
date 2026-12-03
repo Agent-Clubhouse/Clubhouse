@@ -3,6 +3,9 @@ import { MANAGED_TEMPLATES_PREFIX, MANAGED_TEMPLATES_BYTES } from '../../shared/
 import { createAnnexGroupDelete } from './annex-group-delete-host';
 import { GROUP_DELETE_PREFIX, GROUP_DELETE_LIMITS } from '../../shared/remote-group-delete';
 import { createAnnexManagedParts } from './annex-managed-parts-host';
+import { createAnnexManagedSkills } from './annex-managed-skills-host';
+import { dispatchManagedSkillStagingRoute, type ManagedSkillStageAction } from './annex-managed-skills-staging-routes';
+import { MANAGED_SKILLS_PREFIX, MANAGED_SKILL_CONTROL_BYTES } from '../../shared/remote-managed-payloads';
 import { MANAGED_PARTS_PREFIX, MANAGED_PARTS_LIMITS } from '../../shared/remote-managed-parts';
 import { runMobileHandoff } from './mobile-handoffs';
 import { createAnnexAgentLaunchCatalog } from './annex-agent-launch-catalog-host';
@@ -3786,6 +3789,7 @@ const agentProviderSkills = createAnnexAgentProviderSkills();
 const managedSetup = createAnnexManagedSetup();
 const managedParts = createAnnexManagedParts();
 const managedTemplates = createAnnexManagedTemplates();
+const managedSkills = createAnnexManagedSkills();
 const agentProviderMcp = createAnnexAgentProviderMcp();
 const agentPermissions = createAnnexAgentPermissions();
 const agentLaunchCatalog = createAnnexAgentLaunchCatalog();
@@ -3800,7 +3804,7 @@ const bodyRecord = (raw: unknown, keys: string[]): Record<string, unknown> => {
   if (!raw || typeof raw !== 'object' || Array.isArray(raw) || Object.keys(raw).some(k => !keys.includes(k))) throw new HostOperationError('invalid');
   return raw as Record<string, unknown>;
 };
-const HOST_OPERATION_FEATURES: Record<'agent-launch-catalog' | 'managed-templates' | 'managed-parts' | 'managed-setup' | 'agent-icon' | 'folder-settings' | 'checkpoint' | 'agent-instructions' | 'agent-provider-skills' | 'agent-provider-mcp' | 'agent-permissions' | 'group-board' | 'group-scope' | 'group-scope-apply' | 'group-delete', HostOperationFeature> = {
+const HOST_OPERATION_FEATURES: Record<'managed-skills' | 'agent-launch-catalog' | 'managed-templates' | 'managed-parts' | 'managed-setup' | 'agent-icon' | 'folder-settings' | 'checkpoint' | 'agent-instructions' | 'agent-provider-skills' | 'agent-provider-mcp' | 'agent-permissions' | 'group-board' | 'group-scope' | 'group-scope-apply' | 'group-delete', HostOperationFeature> = {
   checkpoint: {
     prefix: CHECKPOINT_ERROR_PREFIX, reviewBytes: CHECKPOINT_LIMITS.bodyBytes, responseBytes: CHECKPOINT_LIMITS.responseBytes,
     operations: checkpoints.operations,
@@ -3830,6 +3834,12 @@ const HOST_OPERATION_FEATURES: Record<'agent-launch-catalog' | 'managed-template
     operations: managedParts.operations,
     read: (match, current, owner) => managedParts.read({ projectId: decodeURIComponent(match[1]), agentId: decodeURIComponent(match[2]), ...(match[3] && { partId: decodeURIComponent(match[3]) }) }, owner ?? '', current),
     review: (match, raw) => ({ ...bodyRecord(raw, ['revision', 'action', 'draft']), target: { projectId: decodeURIComponent(match[1]), agentId: decodeURIComponent(match[2]), ...(match[3] && { partId: decodeURIComponent(match[3]) }) } }),
+  },
+  'managed-skills': {
+    prefix: MANAGED_SKILLS_PREFIX, reviewBytes: MANAGED_SKILL_CONTROL_BYTES, responseBytes: 2 * 1024 * 1024,
+    operations: managedSkills.operations,
+    read: (match, current, owner) => managedSkills.read({ projectId: decodeURIComponent(match[1]), agentId: decodeURIComponent(match[2]), ...(match[3] && { partId: decodeURIComponent(match[3]) }) }, owner ?? '', current),
+    review: (match, raw) => ({ ...bodyRecord(raw, ['revision', 'action', 'stage']), target: { projectId: decodeURIComponent(match[1]), agentId: decodeURIComponent(match[2]), ...(match[3] && { partId: decodeURIComponent(match[3]) }) } }),
   },
   'managed-templates': {
     prefix: MANAGED_TEMPLATES_PREFIX, reviewBytes: MANAGED_TEMPLATES_BYTES, responseBytes: MANAGED_TEMPLATES_BYTES,
@@ -3985,6 +3995,33 @@ const HOST_OPERATION_ACTIONS: readonly HostOperationAction[] = ['view', 'review'
 const hostOperationRoute = (kind: HostOperationKind, action: HostOperationAction, options: { privateRead?: true } = {}) =>
   Object.assign((ctx: AnnexRouteContext, match: RegExpMatchArray): Promise<void> => handleHostOperationRoute(ctx, match, { kind, action, ...options }),
     options.privateRead ? { privateRead: true as const } : {});
+
+/** Private ephemeral chunks share the original paired human owner, never a native submit route. */
+const managedSkillStageRoute = (action: ManagedSkillStageAction) => Object.assign(async (ctx: AnnexRouteContext, match: RegExpMatchArray): Promise<void> => {
+  ctx.res.setHeader('Cache-Control', 'no-store');
+  if (ctx.requireMtls()) { ctx.req.resume(); return; }
+  const principal = ctx.principal, server = tlsServer, generation = serverGeneration;
+  const pairing = humanPairings.capture(principal.fingerprint);
+  const owner = JSON.stringify([principal.fingerprint, principal.pin, principal.role, pairing.key, generation]);
+  const current = () => {
+    if (!server || server !== tlsServer || generation !== serverGeneration || !pairing.current() || !stillAuthorized(principal, authorizerDeps)
+      || !reverseRequestLive(ctx.req) || ctx.req.aborted || ctx.res.destroyed || ctx.req.socket?.destroyed) throw new HostOperationError('managed_skills_authorization_revoked');
+  };
+  try {
+    const answer = await dispatchManagedSkillStagingRoute(managedSkills, {
+      action, target: { projectId: decodeURIComponent(match[1]), agentId: decodeURIComponent(match[2]), ...(match[3] && { partId: decodeURIComponent(match[3]) }) },
+      ...(match[4] && { session: decodeURIComponent(match[4]) }), ...(match[5] && { offset: match[5] }), readBody: limit => readCappedBody(ctx.req, limit),
+    }, owner, current);
+    current(); ctx.assertRecoveryCurrent = combinePrivateReadAssertions(ctx.assertRecoveryCurrent, current, answer.assertRecoveryCurrent);
+    if (Buffer.byteLength(JSON.stringify(answer.data)) > MANAGED_SKILL_CONTROL_BYTES) throw new HostOperationError('managed_skills_unavailable');
+    sendPrivateJson(ctx.res, 200, answer.data, ctx.assertRecoveryCurrent);
+  } catch (error) {
+    // telemetry-exempt: only bounded refusals; never publish native paths, payloads or requester metadata.
+    const code = error instanceof HostOperationError && error.code.startsWith('managed_skills_') ? error.code : isBodyTooLarge(error) ? 'managed_skills_too_large' : 'managed_skills_unavailable';
+    if (ctx.method === 'POST') sendJsonAndDrain(ctx.req, ctx.res, hostOperationStatus(code), { error: code });
+    else sendJson(ctx.res, hostOperationStatus(code), { error: code });
+  }
+}, { privateRead: true as const });
 
 /** Only the selected host's three existing helper defaults; no generic app/orchestration writer. */
 async function handleHumanHelperSettingsRoute(ctx: AnnexRouteContext, match: RegExpMatchArray): Promise<void> {
@@ -7391,6 +7428,16 @@ const ANNEX_HTTP_ROUTE_TABLE: AnnexHttpRoute[] = [
   { method: 'POST', pattern: /^\/api\/v1\/projects\/([^/?]+)\/agents\/([^/?]+)\/managed-blocks\/parts\/([^/?]+)\/reviews$/, handler: hostOperationRoute('managed-parts', 'review', { privateRead: true }) },
   { method: 'POST', pattern: /^\/api\/v1\/managed-parts\/operations$/, handler: hostOperationRoute('managed-parts', 'submit') },
   { method: 'GET', pattern: /^\/api\/v1\/managed-parts\/operations\/([^/?]+)$/, handler: hostOperationRoute('managed-parts', 'status') },
+  { method: 'GET', pattern: /^\/api\/v1\/projects\/([^/?]+)\/agents\/([^/?]+)\/managed-skills\/(?:new|parts\/([^/?]+))$/, handler: hostOperationRoute('managed-skills', 'view', { privateRead: true }) },
+  { method: 'POST', pattern: /^\/api\/v1\/projects\/([^/?]+)\/agents\/([^/?]+)\/managed-skills\/(?:new|parts\/([^/?]+))\/reviews$/, handler: hostOperationRoute('managed-skills', 'review', { privateRead: true }) },
+  { method: 'POST', pattern: /^\/api\/v1\/projects\/([^/?]+)\/agents\/([^/?]+)\/managed-skills\/(?:new|parts\/([^/?]+))\/stages$/, handler: managedSkillStageRoute('begin') },
+  { method: 'GET', pattern: /^\/api\/v1\/projects\/([^/?]+)\/agents\/([^/?]+)\/managed-skills\/(?:new|parts\/([^/?]+))\/stages\/([^/?]+)\/chunks\?offset=([0-9]+)$/, handler: managedSkillStageRoute('chunk') },
+  { method: 'POST', pattern: /^\/api\/v1\/projects\/([^/?]+)\/agents\/([^/?]+)\/managed-skills\/(?:new|parts\/([^/?]+))\/stages\/([^/?]+)\/chunks$/, handler: managedSkillStageRoute('append') },
+  { method: 'POST', pattern: /^\/api\/v1\/projects\/([^/?]+)\/agents\/([^/?]+)\/managed-skills\/(?:new|parts\/([^/?]+))\/stages\/([^/?]+)\/seal$/, handler: managedSkillStageRoute('seal') },
+  { method: 'GET', pattern: /^\/api\/v1\/projects\/([^/?]+)\/agents\/([^/?]+)\/managed-skills\/(?:new|parts\/([^/?]+))\/stages\/([^/?]+)$/, handler: managedSkillStageRoute('status') },
+  { method: 'POST', pattern: /^\/api\/v1\/projects\/([^/?]+)\/agents\/([^/?]+)\/managed-skills\/(?:new|parts\/([^/?]+))\/stages\/([^/?]+)\/discard$/, handler: managedSkillStageRoute('discard') },
+  { method: 'POST', pattern: /^\/api\/v1\/managed-skills\/operations$/, handler: hostOperationRoute('managed-skills', 'submit') },
+  { method: 'GET', pattern: /^\/api\/v1\/managed-skills\/operations\/([^/?]+)$/, handler: hostOperationRoute('managed-skills', 'status') },
   { method: 'GET', pattern: /^\/api\/v1\/app\/managed-templates\/new$/, handler: hostOperationRoute('managed-templates', 'view', { privateRead: true }) },
   { method: 'POST', pattern: /^\/api\/v1\/app\/managed-templates\/new\/reviews$/, handler: hostOperationRoute('managed-templates', 'review', { privateRead: true }) },
   { method: 'GET', pattern: /^\/api\/v1\/app\/managed-templates\/templates\/([^/?]+)$/, handler: hostOperationRoute('managed-templates', 'view', { privateRead: true }) },
