@@ -14,7 +14,7 @@ const createDurableAgent = vi.fn();
 vi.mock('../../features/agents/create-agent', () => ({ createDurableAgent: (...args: unknown[]) => createDurableAgent(...args) }));
 
 import { NewAgentPage, quickTemplateHelp } from './NewAgentPage';
-import { templateSummary } from './NewManagedAgentSteps';
+import { builderSettings, copySeed, draftFromSeed, templateSummary } from './NewManagedAgentSteps';
 import { useAgentStore } from '../../stores/agentStore';
 import { useRemoteProjectStore } from '../../stores/remoteProjectStore';
 import { useAnnexClientStore } from '../../stores/annexClientStore';
@@ -205,6 +205,7 @@ describe('NewAgentPage with Clubhouse-managed agents (#2893)', () => {
     vi.spyOn(m(), 'listTemplates').mockResolvedValue({ ok: true, value: [builtinTemplate, customTemplate] } as never);
     vi.spyOn(m(), 'modelEfforts').mockResolvedValue({ ok: true, value: { default: ['low', 'high'], opus: ['low', 'medium', 'high', 'xhigh'] } } as never);
     const create = vi.spyOn(m(), 'createAgent').mockResolvedValue({ ok: true, value: { id: 'm-new' } } as never);
+    vi.spyOn(window.clubhouse.agent, 'getContextWindowOptions').mockResolvedValue({ configurable: true, kind: 'tier', label: 'Context', description: 'Catalog tier', defaultLabel: 'CLI default', choices: [{ id: 'long_context', label: 'Long context' }], defaultTokens: null, maxTokens: null, costNote: '', applies: ['launch', 'resume'] });
     openWith();
     await managedSwitch();
     fireEvent.change(screen.getByTestId('new-agent-name'), { target: { value: 'keen-heron' } });
@@ -215,6 +216,7 @@ describe('NewAgentPage with Clubhouse-managed agents (#2893)', () => {
     const effort = screen.getByLabelText('Effort') as HTMLSelectElement;
     await waitFor(() => expect([...effort.options].map((o) => o.textContent)).toEqual(['CLI default', 'Low', 'Medium', 'High', 'Extra high']));
     fireEvent.change(effort, { target: { value: 'xhigh' } });
+    fireEvent.change(await screen.findByLabelText('Context'), { target: { value: 'long_context' } });
     expect(screen.getByText('Its own worktree and branch')).toBeTruthy();
     fireEvent.change(screen.getByLabelText('Helper selection'), { target: { value: 'smart' } });
     const helperTemplate = screen.getByLabelText('Helper template') as HTMLSelectElement;
@@ -229,6 +231,7 @@ describe('NewAgentPage with Clubhouse-managed agents (#2893)', () => {
         orchestrator: 'claude-code',
         model: 'opus',
         effort: 'xhigh',
+        contextWindow: 'long_context',
         access: 'ask',
         orchestration: { orchestrate: true, maxHelpers: 3, access: 'same', autoHelpers: true, control: 'ask-before-start' },
         idleSleep: 'never',
@@ -754,4 +757,15 @@ describe('quickTemplateHelp', () => {
     );
     expect(quickTemplateHelp(undefined, opts)).toBe('Optional. Starts the agent with a template’s instructions and MCP servers.');
   });
+});
+
+
+it('carries copied Context into Create/Preview and explicitly resets it when the draft changes model (#4273)', () => {
+  const seed = copySeed({ agent: { id: 'source', name: 'Source', orchestrator: 'copilot-cli', model: 'exact-model' } as never, setup: { blocks: [], skills: [], mcps: [] }, config: { contextWindow: 'long_context' } });
+  const draft = draftFromSeed(seed);
+  expect(draft.contextWindow).toBe('long_context');
+  const options = { orchestrator: 'copilot-cli', supportsPermissions: true, defaultAccess: 'ask' as const, limit: 2 };
+  expect(builderSettings(draft, seed, options).contextWindow).toBe('long_context');
+  expect(builderSettings({ ...draft, model: 'other', contextWindow: '' }, seed, options).contextWindow).toBeNull();
+  expect(builderSettings({ ...draft, model: 'default', contextWindow: '' }, seed, options)).toMatchObject({ model: 'default', contextWindow: null });
 });

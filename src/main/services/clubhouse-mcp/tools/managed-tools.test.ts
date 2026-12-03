@@ -33,6 +33,10 @@ vi.mock('../../log-service', () => ({ appLog: vi.fn() }));
 vi.mock('../../project-import/service', () => ({
   projectImportService: { importForProject: vi.fn(async () => undefined) },
 }));
+// Controller contract tests control the catalog verdict; context-window.test and
+// managed-agents/agents.test exercise real catalog validation independently.
+const controllerContextCheck = vi.hoisted(() => vi.fn(async () => ({ state: 'ok' } as import('../../context-window').ContextWindowCheck)));
+vi.mock('../../context-window', () => ({ contextWindowCheck: controllerContextCheck }));
 vi.mock('../../agent-system', async (original) => ({
   ...await original<typeof import('../../agent-system')>(),
   resolveOrchestrator: vi.fn(async (_projectPath: string, cli?: string) => ({
@@ -53,12 +57,15 @@ vi.mock('../../project-store', () => ({
 }));
 vi.mock('../../agent-config', () => ({
   listDurable: async () => [...state.agents.values()],
+  flushAgentConfig: async () => {},
+  peekDurableConfigsChecked: async () => ({ readable: true, agents: [...state.agents.values()] }),
   peekDurableConfigs: async () => [...state.agents.values()].filter((a) => !state.hiddenFromPeek.has(a.id)),
   getDurableConfig: async (_p: string, id: string) => state.agents.get(id) ?? null,
   getWorktreeStatus: async (_p: string, id: string) => state.work.get(id) ?? { isValid: false, branch: '', uncommittedFiles: [], unpushedCommits: [], hasRemote: false },
   createDurable: async (_p: string, name: string, color: string, model?: string, _worktree?: boolean, orchestrator?: string,
-    _access?: unknown, _mcpIds?: unknown, _mcpConfigs?: unknown, _worktreeOptions?: unknown, options?: { connectToDispatcher?: false }) => {
+    _access?: unknown, _mcpIds?: unknown, _mcpConfigs?: unknown, _worktreeOptions?: unknown, options?: { connectToDispatcher?: false; contextWindow?: string }) => {
     const a: DurableAgentConfig = { id: `new-${name}`, name, color, createdAt: '', worktreePath: `/w/${name}`, ...(model && { model }), ...(orchestrator && { orchestrator: orchestrator as never }),
+      ...(options?.contextWindow && { contextWindow: options.contextWindow }),
       ...(options?.connectToDispatcher === false && { orchestration: { connectToDispatcher: false } }) };
     state.agents.set(a.id, a);
     return a;
@@ -2197,4 +2204,19 @@ describe('delete_agents exact batch approval', () => {
     expect((await call('delete_agents', args)).json.items[0]).toMatchObject({ status: 'refused', reason: expect.stringContaining('helper') });
     expect(deleteAgent).not.toHaveBeenCalled();
   });
+});
+
+
+it('controller creation preserves a declared catalog Context and refuses unconfirmed evidence before creation (#4273)', async () => {
+  controllerContextCheck.mockResolvedValue({ state: 'ok' });
+  const result = await call('create_managed_agent', { project: 'Clubhouse', name: 'controller-context', settings: { orchestrator: 'copilot-cli', model: 'exact', contextWindow: 'long_context', access: 'ask' } });
+  expect(result.isError, JSON.stringify(result)).toBeFalsy();
+  expect(state.agents.get('new-controller-context')?.contextWindow).toBe('long_context');
+  expect(controllerContextCheck).toHaveBeenCalledWith('/proj', 'copilot-cli', 'exact', 'long_context');
+  controllerContextCheck.mockResolvedValueOnce({ state: 'refused', message: 'not an offered choice' });
+  const invalid = await call('create_managed_agent', { project: 'Clubhouse', name: 'guessed-context', settings: { orchestrator: 'copilot-cli', model: 'exact', contextWindow: '1000000', access: 'ask' } });
+  expect(invalid.isError).toBe(true); expect(state.agents.has('new-guessed-context')).toBe(false);
+  controllerContextCheck.mockResolvedValueOnce({ state: 'unknown', message: 'catalog unavailable' });
+  const unavailable = await call('create_managed_agent', { project: 'Clubhouse', name: 'unavailable-context', settings: { orchestrator: 'copilot-cli', model: 'exact', contextWindow: 'long_context', access: 'ask' } });
+  expect(unavailable.isError).toBe(true); expect(state.agents.has('new-unavailable-context')).toBe(false);
 });

@@ -13,7 +13,7 @@ import { createAssetCatalogStore, installBuiltinAsset } from '../asset-catalog/s
 import { withSettingsSurface, _resetSettingsAuditForTesting } from '../settings-audit';
 import * as audit from '../settings-audit';
 import { createManagedStateStore } from './state-store';
-import { createManagedAgentsService, diffTemplates, ManagedError, type ManagedAgentsService } from './service';
+import { createManagedAgentsService, diffTemplates, pushSettings, settingsOf, checkTemplateSettings, ManagedError, type ManagedAgentsService } from './service';
 import { updateAgentGrantChanges } from '../agent-grants-store';
 import { BUILTIN_BLOCK_IDS, BUILTIN_MANIFEST, BUILTIN_SKILL_IDS, builtinParts, builtinTemplates, DEFAULT_HELPER_TEMPLATE_ID } from './builtins';
 import { BUILTIN_SKILL_TEXT, BUILTIN_TEXT } from './builtin-text/index';
@@ -1243,5 +1243,40 @@ describe('main-owned template write preconditions', () => {
     await expect(user(() => service.saveTemplate({ ...original, description: 'Not accepted' }, undefined,
       { prepare: async () => { await Promise.resolve(); current = false; }, check: () => { if (!current) throw new Error('retired during template prepare'); } }))).rejects.toThrow('retired during template prepare');
     expect(await user(() => service.getTemplate(original.id))).toEqual(original);
+  });
+});
+
+
+describe('template Context retention and scoped pushes (#4273)', () => {
+  const empty = { blocks: [], skills: [], mcps: [] };
+  it('retains and copies a saved desired choice and diffs an explicit reset', async () => {
+    const a = agent('context-owner', {}); Object.assign(a, { orchestrator: 'copilot-cli', model: 'exact', contextWindow: 'long_context' });
+    const t = await user(() => service.saveTemplate({ name: 'Context template', description: '', setup: empty, settings: settingsOf(a) }));
+    expect(t.settings.contextWindow).toBe('long_context');
+    expect((await service.setupFromTemplate(t.id)).settings.contextWindow).toBe('long_context');
+    const changes = diffTemplates(t, { setup: empty, settings: { orchestrator: 'copilot-cli', model: 'exact' } }, id => id);
+    expect(changes).toContainEqual(expect.objectContaining({ key: 'contextWindow' }));
+    expect(pushSettings(a, t.settings, { orchestrator: 'copilot-cli', model: 'exact' }, changes).contextWindow).toBeNull();
+  });
+  it('sends an edited choice only to consumers running its CLI/model', () => {
+    const before = { orchestrator: 'copilot-cli' as const, model: 'exact' };
+    const next = { ...before, contextWindow: 'long_context' };
+    const changes = diffTemplates({ setup: empty, settings: before }, { setup: empty, settings: next }, id => id);
+    const same = agent('same-context', {}); Object.assign(same, before);
+    const other = agent('other-context', {}); Object.assign(other, { ...before, model: 'other', contextWindow: 'default' });
+    expect(pushSettings(same, before, next, changes)).toEqual({ contextWindow: 'long_context' });
+    expect(pushSettings(other, before, next, changes)).toEqual({});
+  });
+  it('sends an unchanged template Context along with a newly pushed model', async () => {
+    const settings = { orchestrator: 'copilot-cli' as const, model: 'old', contextWindow: 'long_context' };
+    const t = await user(() => service.saveTemplate({ name: 'Model context', description: '', setup: empty, settings }));
+    const a = agent('new-model', {}); Object.assign(a, settings);
+    const next = { setup: empty, settings: { ...settings, model: 'new' } };
+    const preview = await service.previewTemplatePush(t.id, next);
+    expect(preview.changes).toContainEqual(expect.objectContaining({ key: 'contextWindow', followsModel: true }));
+    expect(pushSettings(a, settings, next.settings, preview.changes)).toMatchObject({ model: 'new', contextWindow: 'long_context' });
+  });
+  it('refuses malformed Context rather than silently accepting it', () => {
+    expect(() => checkTemplateSettings({ contextWindow: 1000000 })).toThrow('Context choice');
   });
 });

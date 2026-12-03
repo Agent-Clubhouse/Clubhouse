@@ -9,6 +9,7 @@ const SETTING_NAMES: Record<string, string> = {
   orchestrator: 'CLI',
   model: 'Model',
   effort: 'Effort',
+  contextWindow: 'Context',
   access: 'Access',
   idleSleep: 'Auto-sleep',
   helperTemplateId: 'Helper template',
@@ -35,6 +36,7 @@ export function changeText(c: ManagedTemplateChange): string {
   if (c.kind === 'remove') return `− ${partKindLabel(c.part)} ${c.name}`;
   if (c.kind === 'order') return '~ Instruction block order';
   // What a new model or CLI does to the effort, which is for one model.
+  if (c.followsModel && c.key === 'contextWindow') return `~ Context ${c.to} goes with the new CLI/model`;
   if (c.followsModel) return c.to === 'CLI default' ? '~ Effort goes back to the CLI default with the new model' : `~ Effort ${c.to} goes with the new model`;
   // A Clubhouse permission (#2971) carries its own name.
   return `~ ${c.label ?? settingName(c.key)} ${valueText(c.from)} → ${valueText(c.to)}`;

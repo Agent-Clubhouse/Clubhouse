@@ -1,5 +1,5 @@
 import type { ContextWindowOptions } from '../../../shared/context-window';
-import { CONTEXT_WINDOW_NEXT_START, COPILOT_DEFAULT_TIER, COPILOT_LONG_CONTEXT, formatContextTokens, type ContextLimits } from '../../../shared/context-window';
+import { CONTEXT_WINDOW_NEXT_START, formatContextChoice, formatContextTokens, type ContextLimits } from '../../../shared/context-window';
 
 /** The select's value for no saved choice. */
 const NO_CHOICE = '';
@@ -39,12 +39,7 @@ export function contextWindowHelp(options: ContextWindowOptions | null): string 
 }
 
 /** A saved choice without its catalog (the catalog isn't read for an awake agent): "500K", "Long context". */
-export function formatContextChoice(value: string): string {
-  if (value === COPILOT_LONG_CONTEXT) return 'Long context';
-  if (value === COPILOT_DEFAULT_TIER) return 'Standard';
-  const tokens = Number(value);
-  return tokens > 0 ? formatContextTokens(tokens) : value;
-}
+export { formatContextChoice } from '../../../shared/context-window';
 
 /**
  * What applies now, and what's saved for the next start when that differs

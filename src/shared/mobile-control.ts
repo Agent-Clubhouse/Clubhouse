@@ -97,6 +97,8 @@ export type MobileCommand = CommandBase & (
 export interface MobileAgentCreate {
   /** Managed create v1: exactly one of templateId or blank: true. */
   managed?: boolean; templateId?: string; blank?: boolean;
+  /** Managed creation: exact CLI/model Context choice id, null uses its default. Saved before first start. */
+  contextWindow?: string | null;
   projectId: string; name: string; color: string; orchestrator?: string; model?: string; persona?: string;
   freeAgentMode?: boolean; useWorktree?: boolean; mcpIds?: string[]; branchName?: string; branchFrom?: string; folderName?: string;
   /** Access (#3207): the level it starts at. Wins over `freeAgentMode`; neither gives the desktop's Default access. */
