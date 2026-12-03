@@ -1,7 +1,7 @@
 import type { ManagedResult } from '../../shared/managed-agents-types';
 
 /** Route only explicit remote ids; never treat a remote project path as local. */
-export async function remoteManaged<T>(agentId: string, operation: 'status' | 'working' | 'restart', options?: { fresh?: boolean; whenTurnEnds?: boolean }): Promise<ManagedResult<T> | null> {
+export async function remoteManaged<T>(agentId: string, operation: 'status' | 'working' | 'restart' | 'restart-status', options?: { fresh?: boolean; whenTurnEnds?: boolean }): Promise<ManagedResult<T> | null> {
   if (!agentId.startsWith('remote||')) return null;
   const match = /^remote\|\|([^|]+)\|\|([^|]+)$/.exec(agentId);
   if (!match) throw new Error('Invalid remote agent address');

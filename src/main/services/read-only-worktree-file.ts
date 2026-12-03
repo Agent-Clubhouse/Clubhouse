@@ -5,13 +5,17 @@ import * as path from 'path';
 export type WorktreeFile = { state: 'ok'; bytes: Buffer; mode: '100644' | '100755'; truncated?: boolean } | { state: 'missing' | 'unsafe' | 'too-large' | 'directory' | 'unreadable' };
 
 /** One selected file beneath a trusted root. Pin ancestors and the no-follow descriptor before/after reading.
+ * Strict missing mode distinguishes initial absence from a disappearing observed source.
  * Prefix mode is explicit; its consumer must verify framing before calling any section complete. */
-export async function readOnlyWorktreeFile(root: string, relative: string, maxBytes = 1024 * 1024, options: { prefix?: boolean } = {}): Promise<WorktreeFile> {
+export async function readOnlyWorktreeFile(root: string, relative: string, maxBytes = 1024 * 1024, options: { prefix?: boolean; strictMissing?: boolean } = {}): Promise<WorktreeFile> {
   if (!relative || path.isAbsolute(relative) || relative.includes('\\') || relative.includes('\0') || relative.split('/').some((s) => !s || s === '.' || s === '..' || s === '.git')) return { state: 'unsafe' };
   let handle: Awaited<ReturnType<typeof fs.open>> | undefined;
+  const expected = new Map<string, BigIntStats>();
+  let rootResolved = false, leafObserved = false;
   try {
     const anchor = await fs.realpath(root);
-    const expected = new Map<string, BigIntStats>([[anchor, await fs.lstat(anchor, { bigint: true })]]);
+    rootResolved = true;
+    expected.set(anchor, await fs.lstat(anchor, { bigint: true }));
     let file = anchor;
     for (const segment of relative.split('/')) {
       file = path.join(file, segment);
@@ -19,6 +23,7 @@ export async function readOnlyWorktreeFile(root: string, relative: string, maxBy
       if (stat.isSymbolicLink()) return { state: 'unsafe' };
       expected.set(file, stat);
     }
+    leafObserved = true;
     const leaf = expected.get(file)!;
     if (!leaf.isFile()) return { state: leaf.isDirectory() ? 'directory' : 'unsafe' };
     if (!options.prefix && leaf.size > BigInt(maxBytes)) return { state: 'too-large' };
@@ -48,6 +53,19 @@ export async function readOnlyWorktreeFile(root: string, relative: string, maxBy
     return size > maxBytes && !options.prefix ? { state: 'too-large' } : { state: 'ok', bytes: bytes.subarray(0, options.prefix ? Math.min(size, maxBytes) : size), mode: (opened.mode & BigInt(0o111)) !== BigInt(0) ? '100755' : '100644',
       ...(options.prefix && { truncated: size > maxBytes || opened.size > BigInt(maxBytes) }) };
   } catch (error) {
-    return { state: (error as NodeJS.ErrnoException).code === 'ENOENT' && !handle ? 'missing' : 'unreadable' };
+    const missing = (error as NodeJS.ErrnoException).code === 'ENOENT' && !handle;
+    if (missing && options.strictMissing) {
+      // Once observed, disappearance cannot establish initial absence. A leaf
+      // never observed is missing only while its observed ancestors remain pinned.
+      if (leafObserved || rootResolved && expected.size === 0) return { state: 'unreadable' };
+      try {
+        for (const [member, prior] of expected) {
+          const current = await fs.lstat(member, { bigint: true });
+          if (current.isSymbolicLink() || current.dev !== prior.dev || current.ino !== prior.ino
+            || current.mtimeNs !== prior.mtimeNs || current.ctimeNs !== prior.ctimeNs) return { state: 'unreadable' };
+        }
+      } catch { return { state: 'unreadable' }; } // telemetry-exempt: caller reports uncertain evidence
+    }
+    return { state: missing ? 'missing' : 'unreadable' };
   } finally { await handle?.close(); }
 }

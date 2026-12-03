@@ -43,6 +43,46 @@ describe('selected worktree passive file evidence', () => {
     expect.soft(JSON.stringify(result)).not.toContain('PRIVATE_OUTSIDE_SECRET');
     expect.soft(result.state === 'ok' ? result.bytes.toString('utf8') : '').not.toContain('PRIVATE_OUTSIDE_SECRET');
   });
+  it.each([false, true])('keeps default missing semantics and opts strict readers into disappearance refusal, strict=%s', async strictMissing => {
+    await fs.writeFile(path.join(folder, 'history.json'), 'observed');
+    const open = vi.mocked(fs.open).getMockImplementation()!;
+    vi.mocked(fs.open).mockImplementationOnce(async (...args: Parameters<typeof fs.open>) => {
+      await fs.rename(path.join(folder, 'history.json'), path.join(folder, 'retained.json'));
+      return open(...args);
+    });
+    expect(await readOnlyWorktreeFile(folder, 'history.json', 1024, { strictMissing })).toEqual({ state: strictMissing ? 'unreadable' : 'missing' });
+  });
+  it('allows genuine initial absence in strict mode without creating files', async () => {
+    expect(await readOnlyWorktreeFile(folder, 'initially-absent', 1024, { strictMissing: true })).toEqual({ state: 'missing' });
+    expect(await fs.readdir(folder)).toEqual([]);
+  });
+  it('refuses ambiguous absence when directory contents changed after the ancestor witness', async () => {
+    await fs.writeFile(path.join(folder, 'history'), 'requested');
+    const actual = await vi.importActual<typeof import('fs/promises')>('fs/promises');
+    const stat = vi.spyOn(fs, 'lstat').mockImplementationOnce(async (...args: Parameters<typeof fs.lstat>) => {
+      const prior = await actual.lstat(...args);
+      await fs.rename(path.join(folder, 'history'), path.join(folder, 'retained'));
+      await fs.utimes(folder, new Date('2000-01-01T00:00:00Z'), new Date('2000-01-01T00:00:00Z'));
+      return prior;
+    });
+    try {
+      expect(await readOnlyWorktreeFile(folder, 'history', 1024, { strictMissing: true })).toEqual({ state: 'unreadable' });
+    } finally { stat.mockRestore(); }
+  });
+
+  it('refuses a disappearing observed ancestor before leaf inspection in strict mode', async () => {
+    await fs.mkdir(path.join(folder, 'sub'));
+    const actual = await vi.importActual<typeof import('fs/promises')>('fs/promises');
+    const stat = vi.spyOn(fs, 'lstat').mockImplementationOnce(async (...args: Parameters<typeof fs.lstat>) => {
+      const rootStat = await actual.lstat(...args);
+      await fs.rename(folder, folder + '-retained');
+      return rootStat;
+    });
+    try {
+      expect(await readOnlyWorktreeFile(folder, 'sub/history', 1024, { strictMissing: true })).toEqual({ state: 'unreadable' });
+    } finally { stat.mockRestore(); await fs.rename(folder + '-retained', folder); }
+  });
+
   it('admits an explicitly requested bounded prefix without changing full-file comparison limits', async () => {
     const file = path.join(folder, 'large'); await fs.writeFile(file, 'visible-prefix-' + 'PRIVATE_NOTES'.repeat(10000));
     const before = await fs.stat(file); let bytes = 0;

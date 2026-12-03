@@ -9,7 +9,7 @@ import { ManagedBuilder, PreviewPane } from './ManagedBuilder';
 import { PartDialog } from './PartDialog';
 import { ManagedGeneralSection, convertSummary } from './ManagedGeneralSection';
 import { useToastStore } from '../../stores/toastStore';
-import { NO_SESSION_NOTE, requestManagedRestart, resetPendingRestarts } from './restart';
+import { NO_SESSION_NOTE, RESTART_FAILURE_NOTICE, requestManagedRestart, resetPendingRestarts } from './restart';
 
 const consumer = (agentId: string, running = false): ManagedPartConsumer => ({
   projectPath: '/p', projectName: 'Clubhouse', agentId, agentName: agentId, color: 'indigo', running,
@@ -134,7 +134,7 @@ describe('BlockList', () => {
     const dialog = await screen.findByTestId('managed-impact-dialog');
     fireEvent.click(within(dialog).getByRole('checkbox', { name: 'Restart release-lead' }));
     fireEvent.click(within(dialog).getByTestId('managed-impact-save'));
-    await waitFor(() => expect(toasts()).toContain("error: Couldn't restart release-lead. The CLI did not stop."));
+    await waitFor(() => expect(toasts()).toContain(`error: Couldn't restart release-lead. ${RESTART_FAILURE_NOTICE}`));
     expect(screen.queryByRole('textbox')).toBeNull();
     expect(screen.queryByRole('alert')).toBeNull();
   });

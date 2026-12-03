@@ -59,6 +59,8 @@ export const IPC = {
     KEEP_PROJECT_TEMPLATE: 'managed:keep-project-template',
     /** Main to renderer: parts, templates or setups changed; refetch what's shown. */
     CHANGED: 'managed:changed',
+    /** Content-free restart inspection, shared with the existing managed host transport (#4260). */
+    RESTART_STATUS: 'managed:restart-status',
   },
   /** The project's legacy agent defaults (#3245): read-only, imported as parts or copied into a plain agent when asked. */
   LEGACY_DEFAULTS: {

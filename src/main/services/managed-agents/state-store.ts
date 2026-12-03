@@ -8,6 +8,7 @@ import * as fsp from 'fs/promises';
 import * as path from 'path';
 import { randomUUID } from 'crypto';
 import { peekMetadataFileForDisplay, peekMetadataFileForDisplaySync, replaceFile, type PeekedSettings, type SettingsCommitPrecondition } from '../settings-store';
+import { readOnlyWorktreeFile } from '../read-only-worktree-file';
 import { getBaseDirPath } from '../base-dir';
 import type { ManagedTemplate } from '../../../shared/managed-agents-types';
 import { readRestartReceipt, type ManagedRestartReceipt } from './activation-receipts';
@@ -134,4 +135,20 @@ export function createManagedStateStore(dir: string = managedStateDir()): Manage
       return result;
     }),
   };
+}
+
+/** Strict inspection only: malformed history is unavailable, never evidence of no prior restart. */
+export async function readRestartReceiptForDisplay(agentId: string, dir: string = managedStateDir()): Promise<ManagedRestartReceipt | null> {
+  const source = await readOnlyWorktreeFile(dir, 'state.json', 512 * 1024, { strictMissing: true });
+  if (source.state === 'missing') return null;
+  if (source.state !== 'ok') throw new Error('Restart history unavailable.');
+  let parsed: unknown;
+  try { parsed = JSON.parse(new TextDecoder('utf-8', { fatal: true }).decode(source.bytes)); }
+  catch { throw new Error('Restart history unavailable.'); } // telemetry-exempt: caller shows uncertainty, never source content
+  if (!isRecord(parsed) || parsed.version !== 1 || parsed.restarts !== undefined && (!Array.isArray(parsed.restarts) || parsed.restarts.length > 100)) throw new Error('Restart history unavailable.');
+  const receipts = (parsed.restarts ?? []) as unknown[];
+  const checked = receipts.map(readRestartReceipt);
+  if (checked.some(receipt => receipt === null)) throw new Error('Restart history unavailable.');
+  const mine = checked.filter((receipt): receipt is ManagedRestartReceipt => receipt !== null && receipt.agentId === agentId);
+  return mine[mine.length - 1] ?? null;
 }

@@ -11,7 +11,7 @@ import { useToastStore } from '../../stores/toastStore';
 import { useRemoteProjectStore, isRemoteAgentId, parseNamespacedId } from '../../stores/remoteProjectStore';
 import { wakeDurableAgent, type WakeMode } from './wake-durable-agent';
 import { useManagedStatus } from '../managed/managedApi';
-import { requestManagedRestart } from '../managed/restart';
+import { openRestartStatus, requestManagedRestart } from '../managed/restart';
 import { openAgentSettingsOn } from './agentSettingsPages';
 import { MoonIcon } from './chat/icons';
 
@@ -326,6 +326,13 @@ export function useAgentRowActions(agent: Agent, { onSpawnQuickChild }: { onSpaw
       });
     }
 
+    // Available after an app reopen, including when a failed restart left a durable agent stopped.
+    if (isDurable && !isRestartDispatcher && (isRemote || activeProject)) list.push({
+      id: 'restart-status', label: 'Restart status', icon: <span aria-hidden="true">i</span>,
+      hoverColor: 'hover:text-ctp-text', visible: true,
+      handler: () => openRestartStatus({ projectPath: isRemote ? '__remote__' : activeProject!.path, agentId: agent.id, agentName: agent.name }),
+    });
+
     // Its setup (#3047): name, look, Behavior and personality, opened again in its view.
     if (isDispatcher && !isRemote) {
       list.push({
@@ -426,7 +433,7 @@ export function useAgentRowActions(agent: Agent, { onSpawnQuickChild }: { onSpaw
     }
 
     return list;
-  }, [agent.status, agent.kind, agent.creationFailed, isDurable, isRemote, isDispatcher, isRestartDispatcher, isCreating, onSpawnQuickChild, handleStopOrRemove, handleWake, handleWakeNewSession, handlePopOut, handleSpawnChild, handleSettings, handleChangeCli, handleClearChat, handleStartFresh, handleSetUp, canRestartManaged, handleRestart, handleRestartFresh, handleDelete]);
+  }, [agent.id, agent.name, activeProject, agent.status, agent.kind, agent.creationFailed, isDurable, isRemote, isDispatcher, isRestartDispatcher, isCreating, onSpawnQuickChild, handleStopOrRemove, handleWake, handleWakeNewSession, handlePopOut, handleSpawnChild, handleSettings, handleChangeCli, handleClearChat, handleStartFresh, handleSetUp, canRestartManaged, handleRestart, handleRestartFresh, handleDelete]);
 
   return actions;
 }

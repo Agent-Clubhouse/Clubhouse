@@ -10,6 +10,7 @@ const legacy: ParityEntry = { kind: 'legacy-unclassified', reason: 'Existing cha
  * Remote means an equivalent exists, not proof of device/runtime acceptance. */
 export const REMOTE_PARITY_INVENTORY: Readonly<Record<string, ParityEntry>> = {
   "agent:read-cli-config-scopes": { kind: 'legacy-unclassified', reason: 'Read-only CLI file snapshots; remote integration and parity classification remain pending.' },
+  "managed:restart-status": { kind: 'remote', equivalent: { route: { method: 'POST', path: '/api/v1/agents/agent/managed' } }, reason: 'The authenticated managed host transport reads the same closed restart-status projection with operation restart-status; no lifecycle action is added.' },
   // MANAGED
   "managed:list-parts": legacy,
   "managed:get-part": legacy,

@@ -25,3 +25,11 @@ describe('remote managed routing', () => {
     await expect(remoteManaged('remote||host||agent', 'restart')).rejects.toThrow('did not confirm');
   });
 });
+
+
+it('uses the existing selected-host managed transport for read-only restart inspection', async () => {
+  h.post.mockResolvedValue({ status: 200, body: { ok: true, value: { version: 1, observation: 'current' } } });
+  expect(await remoteManaged('remote||host||agent', 'restart-status')).toEqual({ ok: true, value: { version: 1, observation: 'current' } });
+  expect(h.post).toHaveBeenCalledWith('host', '/api/v1/agents/agent/managed', { operation: 'restart-status' });
+  expect(h.command).not.toHaveBeenCalled();
+});

@@ -3,6 +3,7 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 /** A window can't claim to be the Dispatcher: the part and template handlers drop `actor` (#2900, D90). */
 
 const h = vi.hoisted(() => ({
+  readRestart: vi.fn(),
   handlers: new Map<string, (...args: unknown[]) => Promise<unknown>>(),
   service: {
     createPart: vi.fn(async (input: unknown) => input),
@@ -11,6 +12,7 @@ const h = vi.hoisted(() => ({
   },
 }));
 
+vi.mock('../services/managed-agents/restart-status', () => ({ readRestartStatus: h.readRestart }));
 vi.mock('electron', () => ({ ipcMain: { handle: (channel: string, fn: (...args: unknown[]) => Promise<unknown>) => { h.handlers.set(channel, fn); } } }));
 vi.mock('../services/managed-agents', () => ({
   managedAgents: () => h.service, dismissMigrationNotice: vi.fn(), restartManagedAgent: vi.fn(), statusFor: vi.fn(), isAgentWorking: vi.fn(),
@@ -47,5 +49,18 @@ describe('the window never sets who made a change', () => {
   it('withoutActor leaves everything else as it was', () => {
     expect(withoutActor({ a: 1, actor: 'x' })).toEqual({ a: 1 });
     expect(withoutActor({ a: 1 })).toEqual({ a: 1 });
+  });
+});
+
+
+describe('closed restart inspection IPC', () => {
+  it('reads the addressed target without a lifecycle call', async () => {
+    h.readRestart.mockResolvedValue({ version: 1, observation: 'current' });
+    expect(await call(IPC.MANAGED.RESTART_STATUS, '/fixture', 'a')).toEqual({ ok: true, value: { version: 1, observation: 'current' } });
+    expect(h.readRestart).toHaveBeenCalledWith('/fixture', 'a');
+  });
+  it('never returns a private native/provider exception', async () => {
+    h.readRestart.mockRejectedValue(new Error('/private/REVIEW_SECRET'));
+    expect(await call(IPC.MANAGED.RESTART_STATUS, '/fixture', 'a')).toEqual({ ok: false, code: 'failed', message: 'Restart status is unavailable. No lifecycle action was taken.' });
   });
 });

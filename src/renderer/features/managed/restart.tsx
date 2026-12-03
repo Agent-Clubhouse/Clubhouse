@@ -19,7 +19,8 @@ import { create } from 'zustand';
 import { Button } from '../../components/Button';
 import { Modal } from '../../components/Modal';
 import { useToastStore } from '../../stores/toastStore';
-import { errorText, managed, unwrap } from './managedApi';
+import { RestartStatusDialog } from './RestartStatus';
+import { managed, unwrap } from './managedApi';
 
 export interface RestartTarget {
   projectPath: string;
@@ -47,6 +48,8 @@ function cleanOptions({ fresh, whenTurnEnds }: RestartOptions): RestartOptions {
   return { ...(fresh ? { fresh: true } : {}), ...(whenTurnEnds ? { whenTurnEnds: true } : {}) };
 }
 
+export const RESTART_FAILURE_NOTICE = 'Restart was not confirmed. Inspect restart status before another action. Provider loading is not confirmed.';
+
 export const NO_SESSION_NOTE = 'No session to resume, so it started a new one.';
 
 /** Restart, returning an error to show, or null. A restart that had nothing to resume says so, since the person asked to resume. */
@@ -55,9 +58,10 @@ async function runRestart(target: RestartTarget, options: RestartOptions): Promi
     const result = await unwrap(managed().restart(target.projectPath, target.agentId, cleanOptions(options)));
     if (result.noSession && !options.fresh) toast(NO_SESSION_NOTE, 'info');
     return null;
-  } catch (err) {
-    // telemetry-exempt: the caller shows the reason where the person asked to restart.
-    return errorText(err);
+  } catch {
+    // telemetry-exempt: the caller shows fixed copy and the closed inspection, never provider/native errors.
+    openRestartStatus(target);
+    return RESTART_FAILURE_NOTICE;
   }
 }
 
@@ -84,6 +88,7 @@ export function isRestartPending(agentId: string): boolean {
 /** Tests only. */
 export function resetPendingRestarts(): void {
   usePendingRestarts.setState({ byAgent: {} });
+  useRestartInspection.setState({ target: null });
 }
 
 /** Ask main to restart once the turn ends, marked pending until main answers. */
@@ -185,7 +190,7 @@ export function useManagedRestart(target: RestartTarget | null): {
 } {
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
-  const [confirm, setConfirm] = useState<{ fresh: boolean } | null>(null);
+  const [confirm, setConfirm] = useState<{ fresh: boolean; target: RestartTarget } | null>(null);
   const busyRef = useRef(false);
   const targetRef = useRef(target);
   targetRef.current = target;
@@ -196,8 +201,8 @@ export function useManagedRestart(target: RestartTarget | null): {
     return () => { mounted.current = false; };
   }, []);
 
-  const run = useCallback(async (options: RestartOptions) => {
-    const t = targetRef.current;
+  const run = useCallback(async (options: RestartOptions, selected?: RestartTarget) => {
+    const t = selected ?? targetRef.current;
     if (!t) return;
     setConfirm(null);
     setError(null);
@@ -205,7 +210,7 @@ export function useManagedRestart(target: RestartTarget | null): {
       // The wait can take the whole turn: nothing stays open meanwhile.
       const failed = await restartWhenTurnEnds(t, options);
       if (!failed) return;
-      if (mounted.current) setError(failed);
+      if (mounted.current && targetRef.current?.agentId === t.agentId && targetRef.current?.projectPath === t.projectPath) setError(failed);
       else toast(`Couldn't restart ${t.agentName}. ${failed}`, 'error');
       return;
     }
@@ -218,7 +223,7 @@ export function useManagedRestart(target: RestartTarget | null): {
       return;
     }
     setBusy(false);
-    setError(failed);
+    if (targetRef.current?.agentId === t.agentId && targetRef.current?.projectPath === t.projectPath) setError(failed);
   }, []);
 
   const restart = useCallback((options: { fresh?: boolean } = {}) => {
@@ -229,30 +234,35 @@ export function useManagedRestart(target: RestartTarget | null): {
     setBusy(true);
     setError(null);
     void isWorking(t.agentId).then((working) => {
+      if (targetRef.current?.agentId !== t.agentId || targetRef.current?.projectPath !== t.projectPath) { busyRef.current = false; if (mounted.current) setBusy(false); return; }
       if (working) {
         busyRef.current = false;
         setBusy(false);
-        setConfirm({ fresh: !!options.fresh });
+        setConfirm({ fresh: !!options.fresh, target: t });
       } else {
         busyRef.current = false;
-        void run({ fresh: options.fresh });
+        void run({ fresh: options.fresh }, t);
       }
     });
   }, [run]);
 
   const dialog = confirm && target ? (
     <RestartConfirmDialog
-      agentName={target.agentName}
+      agentName={confirm.target.agentName}
       fresh={confirm.fresh}
       busy={busy}
-      onWhenTurnEnds={() => void run({ fresh: confirm.fresh, whenTurnEnds: true })}
-      onNow={() => void run({ fresh: confirm.fresh })}
+      onWhenTurnEnds={() => void run({ fresh: confirm.fresh, whenTurnEnds: true }, confirm.target)}
+      onNow={() => void run({ fresh: confirm.fresh }, confirm.target)}
       onCancel={() => setConfirm(null)}
     />
   ) : null;
 
   return { restart, busy, pending, error, dialog };
 }
+
+/** Kept apart from restart confirmation; inspection grants no lifecycle action. */
+export const useRestartInspection = create<{ target: RestartTarget | null }>(() => ({ target: null }));
+export function openRestartStatus(target: RestartTarget): void { useRestartInspection.setState({ target: { ...target } }); }
 
 // ── The ⋯ menu's restart ────────────────────────────────────────────
 
@@ -299,8 +309,11 @@ export async function requestManagedRestart(target: RestartTarget, options: { fr
 
 /** Draws the ⋯ menu's restart confirm. Mounted with the other agent dialogs, in both shells. */
 export function ManagedRestartHost() {
+  const inspection = useRestartInspection(s => s.target);
   const confirm = useManagedRestartRequests((s) => s.confirm);
   const busy = useManagedRestartRequests((s) => s.busy);
+  if (inspection) return <RestartStatusDialog key={`${inspection.projectPath}\n${inspection.agentId}`} target={inspection}
+    onClose={() => useRestartInspection.setState({ target: null })} onRetry={(fresh) => { void requestManagedRestart(inspection, { fresh }); }} />;
   if (!confirm) return null;
   return (
     <RestartConfirmDialog
