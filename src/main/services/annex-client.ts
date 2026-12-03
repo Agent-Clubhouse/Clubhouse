@@ -3429,6 +3429,22 @@ export async function supportsAgentWakeGrants(machine: string): Promise<boolean>
   return !!body && body.deliveryVersion === 1 && body.receiptBoundary === 'runtime-accepted' && body.wakeGrantVersion === 1;
 }
 
+export async function supportsHeldAgentMessages(machine: string): Promise<boolean> {
+  const response = await postToMachine(machine, '/api/v1/network/agent-delivery-capabilities', {}, { maxResponseBytes: 4096 });
+  if (response.status === 404) return false;
+  if (response.status !== 200) throw new Error('held_message_negotiation_unavailable');
+  const body = response.body as Record<string, unknown> | null;
+  return !!body && body.deliveryVersion === 1 && body.receiptBoundary === 'runtime-accepted' && body.heldMessageVersion === 1;
+}
+
+/** Rechecks only a retained source admission; no approval or execution is requested. */
+export async function requestHeldMessageCheck(machine: string, query: import('./annex-agent-calls').DirectCallReceiptQuery): Promise<{ status: number; body: unknown }> {
+  const params = new URLSearchParams({ callId: query.callId, callerId: query.callerId, targetId: query.targetId,
+    sender: query.epoch.sender, receiver: query.epoch.receiver, payloadHash: query.payloadHash });
+  const response = await requestSatelliteRaw(machine, { method: 'GET', path: `/api/v1/network/held-message-check?${params}`, timeoutMs: 10_000, maxResponseBytes: 4096 });
+  return { status: response.status, body: JSON.parse(response.body.toString('utf8')) };
+}
+
 /** Pinned, cancellable, non-retained MCP Actions read. Never uses the human catalog. */
 export async function requestAgentActionsCatalog(machine: string, query: import('./annex-agent-calls').ProjectCatalogQuery,
   options: { signal: AbortSignal; maxResponseBytes: number }): Promise<{ status: number; body: unknown }> {

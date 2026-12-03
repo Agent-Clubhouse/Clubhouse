@@ -27,11 +27,18 @@ import { captureReadOnlyProjectWitness } from './read-only-agent-target-witness'
 import { ProjectReadApprovalStore, type ProjectReadApprovalHandle } from './annex-project-read-approval';
 import { getAgentGrantRevision } from './agent-grants-store';
 import { authorizeRemoteGrant } from './remote-grant-approval';
+import { readHeldAgentIdentity } from './held-agent-identity';
+import { canonical } from '../../shared/canonical';
 
 /** Recovered work uses saved grants too: a sleeping sender is not revoked. */
 export async function authorizeQueuedAnnexCall(item: DeliveryOutboxItem): Promise<{ allowed: true } | { allowed: false; reason: string; notReady?: true }> {
   const callerId = item.body.from.agentId;
   const refuse = (reason: string) => ({ allowed: false as const, reason });
+  if (item.body.heldMessage) {
+    try {
+      if (!item.heldSender || canonical(readHeldAgentIdentity(item.heldSender.projectPath, callerId)) !== canonical(item.heldSender)) return refuse('The saved sender changed after this held message was admitted.');
+    } catch { /* telemetry-exempt: unreadable saved identity refuses delivery without recovery. */ return refuse('The saved sender is unavailable.'); }
+  }
   if (isDispatcherChatAgentId(callerId)) return refuse('The Dispatcher chat cannot deliver controller messages.');
   let projectPath = agentRegistry.get(callerId)?.projectPath;
   if (isDispatcherAgentId(callerId)) {
@@ -58,9 +65,15 @@ export async function authorizeQueuedAnnexCall(item: DeliveryOutboxItem): Promis
     }
   }
   if (!projectPath) return refuse('The sending agent no longer has saved permissions.');
+  if (item.body.heldMessage && projectPath !== item.heldSender?.projectPath) return refuse('The held message belongs to a different saved sender project.');
   const config = await getDurableConfig(projectPath, callerId);
   if (!config || isDisposedAgent(config)) return refuse('The sending agent was removed.');
   const grants = await effectiveAgentGrants(projectPath, callerId);
+  if (item.body.heldMessage) {
+    try {
+      if (!item.heldSender || canonical(readHeldAgentIdentity(item.heldSender.projectPath, callerId)) !== canonical(item.heldSender)) return refuse('The saved sender changed while checking this held message.');
+    } catch { /* telemetry-exempt: unreadable saved identity refuses delivery without recovery. */ return refuse('The saved sender is unavailable.'); }
+  }
   if (item.remoteDispatcherAuthorization) {
     if (!['send_message', 'send_file'].includes(item.body.tool)
       || federationRequestRouter()?.allowed(item.machine, item.body.args, item.body.tool) === false) return refuse('The receiving Dispatcher or its controller connection is unavailable.');
@@ -99,6 +112,13 @@ export async function authorizeQueuedAnnexCall(item: DeliveryOutboxItem): Promis
 }
 
 const FAILURE_REASONS: Record<string, string> = {
+  held_message_expired: 'Not delivered: expired after 24 hours.',
+  held_message_capacity: 'The held-message queue is full. No older message was dropped.',
+  sender_cancelled: 'Not delivered: cancelled by the sender.',
+  cancellation_unconfirmed: 'Cancellation could not confirm whether earlier input was accepted. No new attempt will be sent.',
+  held_delivery_unconfirmed: 'Input acceptance is unknown; this held message will not be retried.',
+  held_source_unavailable: 'Not delivered: current sender authorization could not be confirmed.',
+  held_revocation_pending: 'Authorization was withdrawn. Cancellation is pending; prior input acceptance is not yet confirmed. No new input will be sent.',
   target_sleeping: 'The recipient is sleeping. Wake it first, then send new work. This delivery will not retry.',
   expired: 'No receiving-tool receipt arrived within seven days.',
   authorization_revoked: 'The sender connection or permission was revoked.',

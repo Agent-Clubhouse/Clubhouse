@@ -812,6 +812,23 @@ describe('annex-client', () => {
       expect(https.request).not.toHaveBeenCalled();
     });
 
+    it.each([
+      [{ deliveryVersion: 1, receiptBoundary: 'runtime-accepted', heldMessageVersion: 1 }, true],
+      [{ deliveryVersion: 1, receiptBoundary: 'runtime-accepted', heldMessageVersion: '1' }, false],
+      [{ deliveryVersion: 1, receiptBoundary: 'runtime-accepted' }, false],
+    ])('negotiates the held-message contract without a transport fallback: %j', async (body, expected) => {
+      vi.mocked(annexControl.request).mockResolvedValueOnce({ status: 200, headers: {}, body: Buffer.from(JSON.stringify(body)) });
+      await expect(annexClient.supportsHeldAgentMessages(fingerprint)).resolves.toBe(expected);
+      expect(https.request).not.toHaveBeenCalled();
+    });
+    it('rechecks a held admission with a bounded pinned GET and no mutation replay', async () => {
+      const query = { callId: 'held-call', callerId: 'source', targetId: 'recipient', epoch: { sender: 's', receiver: 'r' }, payloadHash: 'a'.repeat(64) };
+      vi.mocked(annexControl.request).mockResolvedValueOnce({ status: 200, headers: {}, body: Buffer.from(JSON.stringify({ version: 1, allowed: true })) });
+      await expect(annexClient.requestHeldMessageCheck(fingerprint, query)).resolves.toEqual({ status: 200, body: { version: 1, allowed: true } });
+      expect(annexControl.request).toHaveBeenCalledExactlyOnceWith(fingerprint, expect.objectContaining({ method: 'GET', path: expect.stringContaining('/api/v1/network/held-message-check?') }), expect.objectContaining({ maxResponseBytes: 4096 }));
+      expect(https.request).not.toHaveBeenCalled();
+    });
+
     it('retains the original indeterminate write failure without a route fallback', async () => {
       const error = new annexControl.ControlRequestError('timeout', true, 'original-write');
       vi.mocked(annexControl.request).mockRejectedValueOnce(error);

@@ -45,6 +45,7 @@ vi.mock('./git-service', () => ({ getDefaultBranch: mocks.branch }));
 vi.mock('./annex-identity', () => ({ getIdentity: () => ({ fingerprint: 'host' }) }));
 vi.mock('./annex-settings', () => ({ peekStatusSettings: () => ({ alias: 'Recipient computer' }) }));
 import { callerGrants } from './clubhouse-mcp/grant-check';
+import { readHeldAgentIdentity } from './held-agent-identity';
 import { peekProjects, peekProjectsChecked } from './project-store';
 import { isConfigDispatcher, readConfigForRemoteCaller, readProjectsForRemoteCaller, authorizeQueuedAnnexCall, reportAnnexDeliveryFailure } from './annex-agent-call-host';
 
@@ -69,6 +70,21 @@ beforeEach(() => {
 });
 
 describe('durable Annex host integration', () => {
+  it('reauthorizes held work under its original saved project, with Allow only', async () => {
+    const root = await fs.mkdtemp(path.join(os.tmpdir(), 'held-source-policy-'));
+    try {
+      await fs.mkdir(path.join(root, '.clubhouse'));
+      await fs.writeFile(path.join(root, '.clubhouse', 'agents.json'), JSON.stringify([{ id: 'sender', name: 'Sender', createdAt: 'original', worktreePath: root }]));
+      mocks.projects = [{ id: 'source', name: 'Source', path: root }];
+      const held: DeliveryOutboxItem = { ...item, heldSender: readHeldAgentIdentity(root, 'sender')!, body: { ...item.body, heldMessage: { version: 1, issuedAt: new Date().toISOString() } } };
+      expect(await authorizeQueuedAnnexCall(held)).toEqual({ allowed: true });
+      mocks.grants[0].mode = 'ask'; expect(await authorizeQueuedAnnexCall(held)).toMatchObject({ allowed: false });
+      mocks.grants[0].mode = 'off'; expect(await authorizeQueuedAnnexCall(held)).toMatchObject({ allowed: false });
+      mocks.grants[0].mode = 'allow';
+      mocks.projects = [{ id: 'other', name: 'Other', path: '/another-project' }];
+      expect(await authorizeQueuedAnnexCall(held)).toMatchObject({ allowed: false });
+    } finally { await fs.rm(root, { recursive: true, force: true }); }
+  });
   it('authorizes a saved sleeping Dispatcher while its identity cache is unloaded', async () => {
     mocks.savedDispatcher = true;
     const controller = { ...item, body: { ...item.body, from: { agentId: 'saved-controller', name: 'Controller' } } };

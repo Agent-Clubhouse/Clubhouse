@@ -5622,7 +5622,7 @@ async function handleNetworkAgentCallRoute(ctx: AnnexRouteContext): Promise<void
   if (ctx.requireMtls()) return;
   const protectedEnvelope = agentCalls.guardedGroupAgentCallEnvelope(JSON.stringify(body));
   if (!protectedEnvelope) ctx.assertRecoveryCurrent = priorPublication;
-  const group = !!body && typeof body === 'object' && ('group' in body || 'tool' in body && body.tool === 'wake_agent');
+  const group = !!body && typeof body === 'object' && ('group' in body || 'heldMessage' in body || 'tool' in body && body.tool === 'wake_agent');
   if (group) {
     try { assertRequest(); } catch { sendJson(ctx.res, 403, { error: 'authorization_revoked', message: 'The original group call authorization changed.' }); return; }
   }
@@ -5684,6 +5684,43 @@ async function handleNetworkAgentDeliveryCapabilitiesRoute(ctx: AnnexRouteContex
     tel.exception(Object.assign(new Error('annex_delivery_capabilities_unavailable'), { stack: undefined }), { origin: 'main', handled: true });
     appLog('core:annex', 'warn', 'Durable delivery capabilities are unavailable', { meta: { error: err instanceof Error ? err.message : String(err) } });
     sendJson(ctx.res, 503, { error: 'delivery_store_unavailable' });
+  }
+}
+
+async function handleHeldMessageRoute(ctx: AnnexRouteContext): Promise<void> {
+  ctx.res.setHeader('Cache-Control', 'no-store');
+  if (ctx.requireMtls()) { if (ctx.method === 'POST') ctx.req.resume(); return; }
+  const machine = agentCallPeer(ctx);
+  if (!machine) { if (ctx.method === 'POST') ctx.req.resume(); sendJson(ctx.res, 403, { error: 'held_message_unavailable' }); return; }
+  const principal = { ...ctx.principal }, pairing = humanPairings.capture(machine), server = tlsServer, generation = serverGeneration, prior = ctx.assertRecoveryCurrent;
+  const current = () => {
+    prior?.();
+    if (!server || server !== tlsServer || generation !== serverGeneration || !pairing.current() || !stillAuthorized(principal, authorizerDeps)
+      || agentCallPeer(ctx) !== machine || !reverseRequestLive(ctx.req) || ctx.req.aborted || ctx.req.socket?.destroyed || ctx.res.destroyed) throw new Error('held_message_request_retired');
+  };
+  ctx.assertRecoveryCurrent = current;
+  try {
+    current();
+    let raw: unknown;
+    if (ctx.method === 'GET') {
+      const params = new URL(ctx.url, 'https://localhost').searchParams, fields = ['callId', 'callerId', 'targetId', 'sender', 'receiver', 'payloadHash'];
+      if (params.size !== fields.length || fields.some(field => params.getAll(field).length !== 1)) { sendJson(ctx.res, 400, { error: 'invalid_held_message' }); return; }
+      raw = { callId: params.get('callId'), callerId: params.get('callerId'), targetId: params.get('targetId'), payloadHash: params.get('payloadHash'), epoch: { sender: params.get('sender'), receiver: params.get('receiver') } };
+    } else raw = JSON.parse((await readCappedBody(ctx.req, 4096)).toString('utf8'));
+    current(); const query = agentCalls.parseHeldMessageQuery(raw);
+    if (!query) { sendJson(ctx.res, 400, { error: 'invalid_held_message' }); return; }
+    if (ctx.method === 'GET') {
+      let publication = current;
+      const allowed = await agentCalls.checkHeldMessageForPeer(machine, query, current, check => { publication = combinePrivateReadAssertions(current, check); ctx.assertRecoveryCurrent = publication; }); current();
+      sendPrivateJson(ctx.res, allowed ? 200 : 403, allowed ? { version: 1, allowed: true, callId: query.callId, payloadHash: query.payloadHash } : { error: 'held_message_unavailable' }, publication);
+    } else {
+      const state = await agentCalls.cancelHeldMessageFromPeer(machine, query, current); current();
+      const delivery = agentCalls.heldMessageReceiptForPeer(machine, query);
+      sendPrivateJson(ctx.res, 200, { version: 1, state, ...(delivery && { delivery }) }, current);
+    }
+  } catch {
+    let authorized = false; try { current(); ctx.assertRecoveryCurrent?.(); authorized = true; } catch { /* telemetry-exempt: opaque authority refusal. */ }
+    sendJson(ctx.res, authorized ? 503 : 403, { error: 'held_message_unavailable' });
   }
 }
 
@@ -7482,6 +7519,8 @@ const ANNEX_HTTP_ROUTE_TABLE: AnnexHttpRoute[] = [
   { method: 'GET', pattern: /^\/api\/v1\/mobile\/network$/, handler: handleMobileNetworkRoute },
   { method: 'POST', pattern: /^\/api\/v1\/mobile\/network\/members$/, handler: handleMobileNetworkMembersRoute },
   { method: 'GET', pattern: /^\/api\/v1\/network\/agent-call-receipt(?:\?.*)?$/, handler: handleNetworkAgentReceiptRoute },
+  { method: 'GET', pattern: /^\/api\/v1\/network\/held-message-check(?:\?.*)?$/, handler: Object.assign((ctx: AnnexRouteContext) => handleHeldMessageRoute(ctx), { privateRead: true as const }) },
+  { method: 'POST', pattern: /^\/api\/v1\/network\/held-message-cancel$/, handler: handleHeldMessageRoute, responseClass: 'guarded-group-write' },
   { method: 'GET', pattern: /^\/api\/v1\/network\/agent-project-catalog(?:\?.*)?$/, handler: handleAgentProjectCatalogRoute },
   { method: 'POST', pattern: agentCallRoutePattern, handler: handleNetworkAgentCallRoute },
   { method: 'POST', pattern: /^\/api\/v1\/network\/agent-delivery-capabilities$/, handler: handleNetworkAgentDeliveryCapabilitiesRoute },

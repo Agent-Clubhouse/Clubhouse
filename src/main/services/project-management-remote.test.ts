@@ -3,7 +3,7 @@ const state = vi.hoisted(() => ({ call: vi.fn(), wire: vi.fn(), refusal: undefin
 vi.mock('./agent-registry', () => ({ agentRegistry: { onAuthChange: () => () => {}, get: (id: string) => (state.awake && id === state.dispatcherId ? state.registration : undefined) } }));
 vi.mock('./clubhouse-mcp/tool-registry', () => ({ callTool: state.call, runAgentToolForRemoteCaller: state.wire, refusalReasonOf: () => state.refusal }));
 vi.mock('./agent-runtime', () => ({ getAgentRuntime: vi.fn() }));
-vi.mock('./dispatcher-federation-context', () => ({ federationTurnOpen: () => false, withFederationInput: (_input: unknown, run: () => unknown) => run() }));
+vi.mock('./dispatcher-federation-context', () => ({ onFederationTurnInput: vi.fn(), federationTurnOpen: () => false, withFederationInput: (_input: unknown, run: () => unknown) => run() }));
 const router = vi.hoisted(() => ({ allowed: () => !state.paused }));
 vi.mock('./dispatcher-federation-runtime', () => ({ countFederatedDuplicate: vi.fn(), federatedRequests: () => router, receiveFederatedNewsCause: vi.fn(), receiveFederatedRequest: vi.fn() }));
 vi.mock('./annex-agent-calls', () => ({ isNetworkComputer: () => true, captureControllerPublication: () => ({ current: () => state.publication }) }));

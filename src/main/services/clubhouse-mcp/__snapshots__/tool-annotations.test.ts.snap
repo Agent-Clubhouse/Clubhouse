@@ -167,6 +167,7 @@ global:import_repository readOnly=false destructive=false openWorld=true
 global:get_repository_import readOnly=true destructive=false openWorld=false
 global:cancel_repository_import readOnly=false destructive=false openWorld=false
 global:request_app_update readOnly=false destructive=false openWorld=false
+global:cancel_delivery readOnly=false destructive=false openWorld=false
 global:get_delivery readOnly=true destructive=false openWorld=false
 global:get_annex_network_settings readOnly=true destructive=false openWorld=false
 global:update_annex_network_settings readOnly=false destructive=true openWorld=false

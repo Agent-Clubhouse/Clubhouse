@@ -83,6 +83,11 @@ beforeEach(() => {
 });
 
 describe('the Dispatcher\'s chat', () => {
+  it('cannot cancel delivery through a stale tool list', async () => {
+    const result = await callTool('chat', 'cancel_delivery', { delivery_id: 'another-delivery' });
+    expect(result.isError).toBe(true);
+    expect(result.content[0].text).toContain('Dispatcher chat reads delivery status only');
+  });
   it('is offered reading tools and start_work, and nothing that acts', () => {
     // update_agent and update_project name their target in the arguments, so a listing can't
     // check it; the call is refused (below: the chat holds no agent.display or project.display).

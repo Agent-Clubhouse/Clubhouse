@@ -120,7 +120,7 @@ function matchesJsonSchemaType(value: unknown, schemaType: string): boolean {
  *
  * A tool may name several groups; it is available when any of them is on.
  */
-export type ToolGroup = 'agentConfiguration' | 'orchestration' | 'crossProject' | 'dispatcher' | 'dispatcherChat' | 'fixedToolList' | 'actions' | 'groupProjects' | 'connections' | 'dispatcherConnected' | 'handoffs' | 'annexPeerFetch';
+export type ToolGroup = 'agentConfiguration' | 'orchestration' | 'crossProject' | 'dispatcher' | 'dispatcherChat' | 'fixedToolList' | 'actions' | 'groupProjects' | 'connections' | 'dispatcherConnected' | 'handoffs' | 'annexPeerFetch' | 'agentDelivery';
 
 /**
  * Whether an agent has its wire to the Dispatcher. Set by the agent card tools
@@ -145,6 +145,10 @@ interface ToolGroupGate {
 }
 
 const toolGroupGates: Record<ToolGroup, ToolGroupGate> = {
+  agentDelivery: {
+    isEnabled: agentId => !isTrackedDispatcherChat(agentId),
+    refusal: 'Dispatcher chat reads delivery status only. Hand delivery changes to the controller.',
+  },
   orchestration: {
     isEnabled: (agentId) => !isTrackedDispatcher(agentId) && isOrchestrationEnabled(agentId),
     refusal: ORCHESTRATION_OFF_MESSAGE,
@@ -418,6 +422,7 @@ const TOOL_ANNOTATIONS: Partial<Record<'global' | BindingTargetKind, Readonly<Re
     cancel_repository_import: INTERNAL_WRITE,
     request_app_update: INTERNAL_WRITE,
     get_delivery: INTERNAL_READ,
+    cancel_delivery: INTERNAL_WRITE,
     list_remote_requests: INTERNAL_READ,
     message_remote_dispatcher: INTERNAL_WRITE,
     send_file_to_remote_dispatcher: INTERNAL_WRITE,
@@ -701,7 +706,7 @@ export function grantToolMap(): GrantToolMap {
 }
 
 /** The groups whose tools the Dispatcher can call, through its controller or its chat, as toolGroupGates opens them. */
-const DISPATCHER_TOOL_GROUPS: ReadonlySet<ToolGroup> = new Set(['agentConfiguration', 'dispatcher', 'dispatcherChat', 'actions', 'groupProjects', 'handoffs', 'annexPeerFetch']);
+const DISPATCHER_TOOL_GROUPS: ReadonlySet<ToolGroup> = new Set(['agentConfiguration', 'dispatcher', 'dispatcherChat', 'actions', 'groupProjects', 'handoffs', 'annexPeerFetch', 'agentDelivery']);
 
 /**
  * The grant actions a registered tool lets the running Dispatcher use (#3238):
@@ -909,6 +914,11 @@ export function getScopedToolList(agentId: string): McpToolDefinition[] {
       seenNames.add(name);
       tools.push({
         ...template.definition,
+        ...(binding.targetKind === 'agent' && remoteMachineOf(binding.targetId) && template.nameSuffix === 'send_message' && !isRemoteDispatcherWire(binding) && {
+          inputSchema: { ...template.definition.inputSchema, properties: { ...template.definition.inputSchema.properties,
+            hold_if_sleeping: { type: 'boolean', description: 'Optional: hold for the recipient’s next ordinary wake, without waking it. Expires after 24 hours; currently requires Allow. Use cancel_delivery with the returned deliveryId to cancel before delivery.' },
+          } },
+        }),
         ...(binding.targetKind === 'agent' && remoteMachineOf(binding.targetId) && template.nameSuffix === WAKE_TOOL && !isRemoteDispatcherWire(binding) && {
           inputSchema: { ...template.definition.inputSchema, properties: { ...template.definition.inputSchema.properties,
             wake_call_id: { type: 'string', description: 'Only after a known needs_approval reply and a human answer on the recipient: its original opaque callId. Never resubmit unknown outcomes.' },
@@ -1215,6 +1225,12 @@ export async function callTool(
       args = members.args; targets = members.targets;
     }
     const granted = checkToolGrant(agentId, template.grant, args, wireOf(binding), targets);
+    if (args.hold_if_sleeping !== undefined) {
+      if (parsed.suffix !== 'send_message' || binding.targetKind !== 'agent' || !remoteMachineOf(binding.targetId)
+        || isRemoteDispatcherWire(binding) || typeof args.hold_if_sleeping !== 'boolean') return refuse('invalid_args', 'Held delivery is an optional boolean on an ordinary remote send_message.');
+      if (args.hold_if_sleeping && granted.ok === false) return refuse('tool_denied', 'Held delivery currently requires an Allow grant for agent.message on this bound target. Ask first cannot be retained by this version; no approval was requested.');
+    }
+
     if (remoteGroup) { const refused = groupFinalRefusal(); if (refused) return refuse('tool_denied', refused.message); }
     let wireApproval: ConsumedCallApproval | undefined;
     if (granted.ok === false) {
@@ -1273,6 +1289,17 @@ export async function callTool(
           return forwardWakeAgentCall(agentId, binding.targetId, display, stableArgs, { authorize, current: currentWakeSource, dispose: releaseWakeLifetime });
         }
         return forwardAgentCall(agentId, binding.targetId, display, parsed.suffix, stableArgs, undefined, undefined, authorize);
+      }
+      if (args.hold_if_sleeping === true) {
+        const policy = canonical(callerGrants(agentId)), revision = getAgentGrantRevision(agentId);
+        const stableArgs = structuredClone(args);
+        const current = () => agentRegistry.get(agentId) === originalCaller && originalCaller?.nonce === originalNonce
+          && getAgentGrantRevision(agentId) === revision && canonical(callerGrants(agentId)) === policy
+          && mcpCallAccess(agentId, originalCaller?.projectPath) !== 'closed'
+          && bindingManager.getBindingsForAgent(agentId).find(value => value.targetKind === binding.targetKind && value.targetId === binding.targetId) === binding
+          && !binding.disabledTools?.includes('send_message')
+          && checkToolGrant(agentId, template.grant, stableArgs, wireOf(binding), targets).ok;
+        return forwardAgentCall(agentId, binding.targetId, display, parsed.suffix, stableArgs, undefined, undefined, current);
       }
       return forwardAgentCall(agentId, binding.targetId, display, parsed.suffix, args);
     }
