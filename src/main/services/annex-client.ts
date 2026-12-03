@@ -5379,13 +5379,13 @@ export function captureHandoffArtifactTransport(host: string, humanCurrent: () =
       || (savedPairingIncarnation(now) ?? now) !== pairing) throw new HandoffArtifactError('transport_retired');
   };
   current();
-  return { machine: fingerprint, current, async post(route: string, body: Record<string, unknown>) {
+  return { machine: fingerprint, current, async post(route: string, body: Record<string, unknown>, requestSignal?: AbortSignal) {
     if (route !== HANDOFF_ARTIFACT_ROUTES.offers && route !== HANDOFF_ARTIFACT_ROUTES.transfer) throw new HandoffArtifactError('invalid');
     current(); const encoded = JSON.stringify(body);
     if (Buffer.byteLength(encoded) > HANDOFF_ARTIFACT_LIMITS.bodyBytes) throw new HandoffArtifactError('bounds_exceeded');
     try {
       const reply = await requestSatelliteRaw(fingerprint, { method: 'POST', path: route, body: encoded,
-        headers: { 'content-type': 'application/json' }, signal, timeoutMs: 120_000, maxResponseBytes: HANDOFF_ARTIFACT_LIMITS.bodyBytes });
+        headers: { 'content-type': 'application/json' }, signal: requestSignal ? AbortSignal.any([...(signal ? [signal] : []), requestSignal]) : signal, timeoutMs: 120_000, maxResponseBytes: HANDOFF_ARTIFACT_LIMITS.bodyBytes });
       current();
       let parsed: unknown;
       try { parsed = JSON.parse(reply.body.toString('utf8')); } catch { throw new HandoffArtifactError('refused'); }

@@ -5,7 +5,7 @@ import * as path from 'path';
 import { createHash } from 'crypto';
 import { canonicalHandoffManifest, parseHandoffManifest, summarizeHandoffManifest, validateHandoffBounds, type HandoffTransferBounds } from '../../shared/handoff-manifest';
 import type { HandoffManifestSummary } from '../../shared/handoffs';
-import { HANDOFF_CHUNK_BYTES, parseHandoffTransferRequest, type HandoffTransferRequest } from '../../shared/handoff-transfer';
+import { HANDOFF_CHUNK_BYTES, isHandoffBase64, parseHandoffTransferRequest, type HandoffTransferRequest } from '../../shared/handoff-transfer';
 import { scanHandoffSecrets } from '../../shared/handoff-secrets';
 import type { HandoffSecretPolicy } from './handoff-secret-settings';
 import { HandoffSnapshotError, verifyHandoffSnapshot } from './handoff-snapshot';
@@ -134,7 +134,7 @@ export async function receiveHandoffSnapshot(options: ReceiveHandoffSnapshotOpti
           const reply = await request({ op: 'read', id: options.id, file: artifact.file, offset });
           if (!object(reply) || Object.keys(reply).sort().join(',') !== 'data,eof,offset,sha256,totalBytes'
             || reply.offset !== offset || reply.totalBytes !== artifact.size || typeof reply.data !== 'string'
-            || reply.data.length > Math.ceil(HANDOFF_CHUNK_BYTES / 3) * 4 || !/^(?:[A-Za-z0-9+/]{4})*(?:[A-Za-z0-9+/]{2}==|[A-Za-z0-9+/]{3}=)?$/.test(reply.data)
+            || reply.data.length > Math.ceil(HANDOFF_CHUNK_BYTES / 3) * 4 || !isHandoffBase64(reply.data)
             || typeof reply.sha256 !== 'string' || !/^[0-9a-f]{64}$/.test(reply.sha256)) throw new HandoffSnapshotError('hash_mismatch');
           const bytes = Buffer.from(reply.data, 'base64');
           if (!bytes.length || bytes.length > HANDOFF_CHUNK_BYTES || offset + bytes.length > artifact.size || bytes.toString('base64') !== reply.data

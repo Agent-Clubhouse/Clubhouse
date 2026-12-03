@@ -9,7 +9,8 @@ function failure(result: Extract<ArtifactHumanResult<unknown>, { ok: false }>, d
   const unknown = 'The outcome is unknown. Check status; do not send or save again.';
   const message = code === 'secret_blocked' ? `Finding: ${findingClasses.join(', ') || 'secret policy'}. ${direction === 'receive' ? 'This file cannot be saved from this artifact offer.' : 'This file cannot be sent as an artifact.'}`
     : indeterminate || code === 'outcome_unknown' ? unknown
-    : code === 'bounds_exceeded' ? 'Choose one regular file no larger than 256 MiB.'
+    : code === 'bounds_exceeded' ? 'Choose one regular file no larger than 8 GiB.'
+      : code === 'incompatible_peer' ? 'Update Clubhouse on both computers before transferring this file.'
       : code === 'cancelled' ? 'The action was cancelled.'
         : code === 'transport_retired' ? 'The original connection changed. Reopen this page before another action.'
           : 'The file action could not finish. Refresh to check its status before another action.';

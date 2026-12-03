@@ -29,6 +29,8 @@ export class HandoffArtifactSelections {
   constructor(private readonly options: { stagingRoot: string; now?: () => number; freeze?: typeof freezeHandoffArtifact; externalResources?(): { count: number; bytes: number } }) {
     this.now = options.now ?? Date.now; this.freeze = options.freeze ?? freezeHandoffArtifact;
   }
+  /** Includes drafts, adopted sources and failed-cleanup reservations. */
+  reservedBytes(): number { return [...this.entries].reduce((sum, entry) => sum + entry.bytes, 0); }
   private current(owner: ArtifactHumanDocument): void {
     if (this.retired.has(owner)) return fail('cancelled'); owner.current();
   }

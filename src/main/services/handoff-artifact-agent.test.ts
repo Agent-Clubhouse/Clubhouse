@@ -22,7 +22,7 @@ vi.mock('../telemetry/persist', () => ({ persist: { recovery: vi.fn(), timed: (_
 import { HumanArtifactService as Service } from './handoff-artifact-service';
 import { HandoffArtifactStore } from './handoff-artifact-store';
 import { HandoffArtifactError } from './handoff-artifact-errors';
-import { HANDOFF_ARTIFACT_LIMITS } from '../../shared/handoff-artifacts';
+import { HANDOFF_ARTIFACT_LIMITS, HANDOFF_ARTIFACT_TRANSFER } from '../../shared/handoff-artifacts';
 import { captureArtifactAgentAuthority, isArtifactSourcePath, resolveArtifactComputer } from './handoff-artifact-agent';
 import { registerHandoffArtifactTools } from './clubhouse-mcp/tools/handoff-artifact-tools';
 import { callTool, _resetForTesting } from './clubhouse-mcp/tool-registry';
@@ -55,7 +55,7 @@ beforeEach(async () => {
     peerOwner: machine => `saved-owner-${machine}`, roots: async () => ({ sent, received: path.join(state.root, 'received') }),
     captureTransport: (machine, current) => ({ machine, current, async post(_route, body) {
       current(); state.calls.push(structuredClone(body));
-      return { status: 200, body: body.op === 'capabilities' ? { v: 1, accepts: true, perFileBytes: HANDOFF_ARTIFACT_LIMITS.perFileBytes } : body.offer };
+      return { status: 200, body: body.op === 'capabilities' ? { v: 2, accepts: true, perFileBytes: HANDOFF_ARTIFACT_LIMITS.perFileBytes, transfer: HANDOFF_ARTIFACT_TRANSFER } : body.offer };
     } }),
   });
   registerHandoffArtifactTools();
