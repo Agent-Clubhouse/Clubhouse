@@ -10,6 +10,9 @@ vi.mock('./agent-grants-store', () => ({ getAgentGrantRevision: () => fx.revisio
 vi.mock('./agent-registry', () => ({ agentRegistry: { get: () => fx.registered } }));
 vi.mock('./project-store', () => ({ peekProjects: async () => [{ path: '/project' }], projectRegistryMutationState: () => ({ pending: false, generation: fx.generation }) }));
 vi.mock('./agent-config', () => ({ getDurableConfig: fx.launchLookup, peekDurableConfigs: fx.locate, peekCachedDurableConfig: () => ({ id: 'recipient', createdAt: fx.createdAt, worktreePath: fx.worktree }) }));
+vi.mock('./read-only-agent-target-witness', () => ({ createReadOnlyMetadataBudget: () => ({}), readReadOnlyPrimaryMetadata: () => ({
+  missing: false, rootNamespace: 'original-project', raw: [{ id: 'recipient', name: 'Recipient', createdAt: fx.createdAt, worktreePath: fx.worktree }],
+}) }));
 vi.mock('./clubhouse-mcp/tools/agent-lifecycle', () => ({ findDurableAgentConfig: fx.launchLookup }));
 vi.mock('./log-service', () => ({ appLog: vi.fn() }));
 vi.mock('./grant-telemetry', () => ({ recordGrantRequest: vi.fn() }));

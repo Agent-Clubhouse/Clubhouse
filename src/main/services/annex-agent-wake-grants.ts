@@ -12,6 +12,7 @@ import type { DurableAgentLocation } from './clubhouse-mcp/tools/agent-lifecycle
 import { peekProjects, projectRegistryMutationState, onProjectsChanged } from './project-store';
 import { authorizeRemoteGrant, remoteGrantCallerContext } from './remote-grant-approval';
 import { retireGrantRequest, callApprovalVersion, onGrantRequestsChanged } from './grant-requests';
+import { createReadOnlyMetadataBudget, readReadOnlyPrimaryMetadata } from './read-only-agent-target-witness';
 
 export type WakeGrantResult = { kind: 'approved' }
   | { kind: 'pending'; requestIds: string[]; expiresAt: string }
@@ -37,7 +38,7 @@ export const nativeWakeGrantReceiver: WakeGrantReceiver = {
     const policy = canonical(callerGrants(address)), revision = getAgentGrantRevision(address), approvalVersion = callApprovalVersion(address);
     const registration = { ...projectRegistryMutationState() };
     let pending: { id: string; expiresAt: string } | undefined, approved = false;
-    let recipientPath: string | undefined, identity: string | undefined, quickRegistration: ReturnType<typeof agentRegistry.get>, live = true, needsApproval = false;
+    let recipientPath: string | undefined, identity: string | undefined, primaryNamespace: string | undefined, quickRegistration: ReturnType<typeof agentRegistry.get>, live = true, needsApproval = false;
     const savedIdentity = (config: Readonly<DurableAgentConfig>) => canonical([config.id, config.createdAt, config.worktreePath, config.creation, config.disposedAt]);
     const current = (location?: DurableAgentLocation) => {
       assertOperation();
@@ -53,6 +54,22 @@ export const nativeWakeGrantReceiver: WakeGrantReceiver = {
         || recipientPath && registered?.projectPath && registered.projectPath !== recipientPath) {
         live = false;
         throw new Error('wake_authorization_retired');
+      }
+      // The scoped native fence must observe the saved primary itself. Cache
+      // invalidation is asynchronous, and the supplied launch location is an
+      // earlier snapshot. This read never repairs or prepares a launch.
+      if (recipientPath && identity !== undefined) {
+        try {
+          const read = readReadOnlyPrimaryMetadata(recipientPath, '.clubhouse/agents.json', { budget: createReadOnlyMetadataBudget() });
+          const rows = read.raw;
+          if (read.missing || !read.rootNamespace || !Array.isArray(rows)
+            || rows.some(row => !row || typeof row !== 'object' || Array.isArray(row) || typeof row.id !== 'string' || typeof row.name !== 'string')
+            || new Set(rows.map(row => row.id)).size !== rows.length) throw new Error('wake_target_unavailable');
+          const selected = rows.filter(row => row.id === body.to);
+          if (selected.length !== 1 || selected[0].disposedAt || savedIdentity(selected[0]) !== identity
+            || primaryNamespace !== undefined && primaryNamespace !== read.rootNamespace) throw new Error('wake_target_retired');
+          primaryNamespace ??= read.rootNamespace;
+        } catch { live = false; throw new Error('wake_authorization_retired'); }
       }
     };
     current();
