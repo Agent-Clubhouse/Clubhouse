@@ -12,6 +12,7 @@ import { DISPATCHER_OFF, DISPATCHER_PROJECT_ID } from '../../../../../shared/dis
 import { useDispatcherStore } from '../../../dispatcher/dispatcherStore';
 import { FileChipProvider, clearFileChipCache } from './FileChips';
 import { resetRichChatContentFlag } from './rich-flag';
+import { PdfPreviewFailure } from './pdf-errors';
 
 vi.mock('../../../../plugins/builtin/canvas/ReadOnlyMonacoEditor', async (importOriginal) => ({
   ...await importOriginal<typeof import('../../../../plugins/builtin/canvas/ReadOnlyMonacoEditor')>(),
@@ -326,6 +327,17 @@ describe('PDF previews (#2478)', () => {
     await screen.findByText('Page 1 of 3');
     fireEvent.keyDown(window, { key: 'Escape' });
     await waitFor(() => expect(pdfjs.close).toHaveBeenCalled());
+  });
+
+  it.each(['timeout', 'worker', 'parse', 'load'] as const)('exposes the bounded %s class without changing the unreadable message', async errorClass => {
+    if (errorClass === 'load') pdfjs.loadPdfDocument.mockRejectedValueOnce(new Error('/private/report.pdf secret content'));
+    else pdfjs.openPdf.mockRejectedValueOnce(new PdfPreviewFailure(errorClass));
+    await openPdfChip('/elsewhere/report.pdf');
+    const error = await screen.findByTestId('chat-file-preview-pdf-error');
+    expect(error.textContent).toBe("Couldn't read this PDF.");
+    expect(error.getAttribute('data-pdf-error-class')).toBe(errorClass);
+    expect(error.outerHTML).not.toContain('/private');
+    expect(error.outerHTML).not.toContain('secret content');
   });
 
   it('says when a PDF is password protected or unreadable', async () => {

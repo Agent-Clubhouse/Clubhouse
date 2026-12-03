@@ -9,6 +9,7 @@
 
 import { GlobalWorkerOptions, getDocument, type PDFDocumentProxy, type RenderTask } from 'pdfjs-dist';
 import { createPdfWorker } from './pdf-loader';
+import { PdfPreviewFailure } from './pdf-errors';
 
 /** A page is drawn at most this many device pixels: its own size can be anything. */
 const MAX_CANVAS_PIXELS = 4096 * 4096;
@@ -17,12 +18,14 @@ const MAX_CANVAS_PIXELS = 4096 * 4096;
 const OPEN_TIMEOUT_MS = 20_000;
 
 let worker: Worker | undefined;
+const failedWorkers = new WeakSet<Worker>();
 
 /** One worker for every preview: starting one costs more than parsing a small PDF. One that fails is replaced next time. */
-function ensureWorker(): void {
-  if (worker) return;
+function ensureWorker(): Worker {
+  if (worker) return worker;
   const started = createPdfWorker();
   started.addEventListener('error', () => {
+    failedWorkers.add(started);
     if (worker !== started) return;
     worker = undefined;
     GlobalWorkerOptions.workerPort = null;
@@ -30,6 +33,7 @@ function ensureWorker(): void {
   });
   worker = started;
   GlobalWorkerOptions.workerPort = started;
+  return started;
 }
 
 export type PdfOpenError = 'password' | 'invalid';
@@ -43,17 +47,21 @@ export interface OpenedPdf {
 
 /** Open PDF bytes. Rejects with an Error whose message is a PdfOpenError. */
 export async function openPdf(data: Uint8Array): Promise<OpenedPdf> {
-  ensureWorker();
-  // pdf.js moves the buffer to its worker: give it a copy, the caller keeps theirs.
-  const task = getDocument({ data: data.slice(), isOffscreenCanvasSupported: false, enableXfa: false, stopAtErrors: false });
+  let activeWorker: Worker;
+  try { activeWorker = ensureWorker(); }
+  catch { throw new PdfPreviewFailure('worker'); } // telemetry-exempt: bounded class is shown in the preview attribute.
+  let task: ReturnType<typeof getDocument>;
   let doc: PDFDocumentProxy;
   let timer: ReturnType<typeof setTimeout> | undefined;
   try {
-    doc = await Promise.race([task.promise, new Promise<never>((_, reject) => { timer = setTimeout(() => reject(new Error('timeout')), OPEN_TIMEOUT_MS); })]);
+    // pdf.js moves the buffer to its worker: give it a copy, the caller keeps theirs.
+    task = getDocument({ data: data.slice(), isOffscreenCanvasSupported: false, enableXfa: false, stopAtErrors: false });
+    doc = await Promise.race([task.promise, new Promise<never>((_, reject) => { timer = setTimeout(() => reject(new PdfPreviewFailure('timeout')), OPEN_TIMEOUT_MS); })]);
   } catch (err) {
-    void task.destroy();
+    void task?.destroy();
     // With no onPassword handler pdf.js rejects a protected file: a prompt would need a UI of its own.
-    throw new Error(err instanceof Error && err.name === 'PasswordException' ? 'password' : 'invalid');
+    const errorClass = failedWorkers.has(activeWorker) ? 'worker' : err instanceof PdfPreviewFailure ? err.errorClass : 'parse';
+    throw new PdfPreviewFailure(errorClass, err instanceof Error && err.name === 'PasswordException');
   } finally {
     clearTimeout(timer);
   }
