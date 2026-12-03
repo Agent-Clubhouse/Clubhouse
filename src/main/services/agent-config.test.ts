@@ -2719,6 +2719,43 @@ describe('write-back cache', () => {
     vi.clearAllMocks();
   });
 
+  it('rejects an Access save when its canonical disk flush fails, before acknowledging cached readback (#4259 B1)', async () => {
+    const disk = setupCacheTest([{ id: 'durable_1', name: 'agent-1', color: 'indigo', createdAt: '2024-01-01', access: 'ask' }]);
+    vi.mocked(fsp.writeFile).mockRejectedValue(new Error('synthetic disk full'));
+    try {
+      await expect(updateDurableConfig(PROJECT_PATH, 'durable_1', { access: 'auto' })).rejects.toThrow('synthetic disk full');
+      expect((await getDurableConfig(PROJECT_PATH, 'durable_1'))?.access).toBe('ask');
+      expect(JSON.parse(disk[agentsJsonPath])[0].access).toBe('ask');
+    } finally { clearAgentConfigCache(); }
+  });
+
+  it('rejects a Context save and restores the confirmed choice when the flush fails (#4259 B1)', async () => {
+    const disk = setupCacheTest([{ id: 'durable_1', name: 'agent-1', color: 'indigo', createdAt: '2024-01-01', contextWindow: '500000' }]);
+    vi.mocked(fsp.writeFile).mockRejectedValue(new Error('synthetic disk full'));
+    try {
+      await expect(updateDurableConfig(PROJECT_PATH, 'durable_1', { contextWindow: null })).rejects.toThrow('synthetic disk full');
+      expect((await getDurableConfig(PROJECT_PATH, 'durable_1'))?.contextWindow).toBe('500000');
+      expect(JSON.parse(disk[agentsJsonPath])[0].contextWindow).toBe('500000');
+    } finally { clearAgentConfigCache(); }
+  });
+
+  it('does not acknowledge Access before its pending native flush has reached disk (#4259 B1)', async () => {
+    const disk = setupCacheTest([{ id: 'durable_1', name: 'agent-1', color: 'indigo', createdAt: '2024-01-01', access: 'ask' }]);
+    let release!: () => void;
+    const pending = new Promise<void>(resolve => { release = resolve; });
+    const write = vi.mocked(fsp.writeFile).getMockImplementation()!;
+    vi.mocked(fsp.writeFile).mockImplementation(async (...args: any[]) => { await pending; return (write as any)(...args); });
+    let acknowledged = false;
+    const save = updateDurableConfig(PROJECT_PATH, 'durable_1', { access: 'auto' }).then(() => { acknowledged = true; });
+    try {
+      await vi.waitFor(() => expect(fsp.writeFile).toHaveBeenCalled());
+      expect(acknowledged).toBe(false);
+      expect(JSON.parse(disk[agentsJsonPath])[0].access).toBe('ask');
+      release(); await save;
+      expect(JSON.parse(disk[agentsJsonPath])[0]).toMatchObject({ access: 'auto', freeAgentMode: true });
+    } finally { release(); await save; clearAgentConfigCache(); }
+  });
+
   it('does not populate mutable cache from passive lists', async () => {
     setupCacheTest([
       { id: 'durable_1', name: 'agent-1', color: 'indigo', createdAt: '2024-01-01' },

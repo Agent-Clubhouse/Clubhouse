@@ -69,6 +69,20 @@ describe('explicit chat Access scope', () => {
     expect(ui.live).toHaveBeenCalledTimes(1);
     expect(window.clubhouse.agent.updateDurableConfig).toHaveBeenCalledTimes(2);
   });
+  it('does not call a rejected persisted flush saved even if ordinary cached readback would match (#4259 B1)', async () => {
+    const ui = setup(); await open();
+    const readsBefore = vi.mocked(window.clubhouse.agent.getDurableConfig).mock.calls.length;
+    vi.mocked(window.clubhouse.agent.updateDurableConfig).mockImplementationOnce(async () => {
+      config.access = 'auto'; // A normal cache read would now falsely match the request.
+      throw new Error('synthetic disk full from flushAgentConfig');
+    });
+    choose('Auto'); await screen.findByText(/Default save not confirmed/);
+    ui.report({ level: 'auto' });
+    expect(screen.queryByText('Default saved.')).not.toBeInTheDocument();
+    expect(screen.getByTestId('chat-access-control')).toHaveTextContent('Current session: Auto. Saved default: Ask first');
+    expect(window.clubhouse.agent.getDurableConfig).toHaveBeenCalledTimes(readsBefore);
+  });
+
   it('keeps a successful durable save after live refusal and retries only the session', async () => {
     const live = vi.fn(async () => false); const ui = setup({}, live); await open(); choose('Auto');
     await screen.findByText('Default saved.');

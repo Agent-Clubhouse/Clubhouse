@@ -199,6 +199,19 @@ describe('AgentSettingsView', () => {
       await waitFor(() => expect(picker).toHaveValue('auto'));
       expect(screen.getByTestId('agent-settings-access')).toHaveTextContent('Saved for the next start');
     });
+    it('does not confirm Settings Access after a flush rejection even when the cache would match (#4259 B1)', async () => {
+      let stored = { id: 'agent-1', access: 'ask' };
+      window.clubhouse.agent.getDurableConfig = vi.fn(async () => stored as any);
+      window.clubhouse.agent.updateDurableConfig = vi.fn(async () => { stored = { ...stored, access: 'auto' }; throw new Error('synthetic disk full from flushAgentConfig'); });
+      renderSettings();
+      const picker = screen.getByRole('combobox', { name: 'Access' });
+      await waitFor(() => expect(window.clubhouse.agent.getDurableConfig).toHaveBeenCalled());
+      fireEvent.change(picker, { target: { value: 'auto' } });
+      await screen.findByText(/Save not confirmed/);
+      expect(picker).toHaveValue('ask');
+      expect(screen.queryByText('Saved for the next start.')).not.toBeInTheDocument();
+    });
+
     it('handles a rejected Context save without a false selection or unhandled rejection', async () => {
       window.clubhouse.agent.getDurableConfig = vi.fn().mockResolvedValue({ id: 'agent-1', contextWindow: '500000' });
       window.clubhouse.agent.getContextWindowOptions = vi.fn().mockResolvedValue(claudeContextWindowOptions('opus'));

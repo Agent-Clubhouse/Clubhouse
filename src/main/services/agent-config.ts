@@ -2329,7 +2329,10 @@ async function updateDurableConfigInner(
       || marker.delivery !== 'read_only_managed' || marker.provider !== (updates.orchestrator ?? agent.orchestrator)
       || !/^[a-f0-9]{64}$/.test(marker.composition) || !/^[a-f0-9]{64}$/.test(marker.nativeFingerprint)) throw new Error('Invalid provider transition');
   }
-  const importedBefore = currentCreationGit() ? cloneAgent(agent) : undefined;
+  // Access/Context acknowledgements are durable save results (#4259), not cache acceptance.
+  // Reuse the canonical flush and field-wise rollback path used for creation mutations.
+  const persistedChoice = updates.access !== undefined || updates.contextWindow !== undefined;
+  const importedBefore = currentCreationGit() || persistedChoice ? cloneAgent(agent) : undefined;
   const persistenceBefore = precondition?.persistence ? cloneAgent(agent) : undefined;
   const rollbackProvider = beforeCommit && updates.orchestrator !== undefined ? structuredClone(agent) : undefined;
   const auditBefore = pickAudited(agent, AGENT_AUDIT_CATALOG);
@@ -2532,6 +2535,10 @@ async function updateDurableConfigInner(
         current.dirty = true;
         scheduleFlush(projectPath, current);
       }
+    }
+    if (persistedChoice) {
+      notifyAgentConfigChanged(projectPath);
+      if (agent.managed) noteManagedSettingsChanged();
     }
     throw err;
   }

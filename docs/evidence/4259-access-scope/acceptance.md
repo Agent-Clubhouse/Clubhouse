@@ -28,3 +28,9 @@ Remote persistence preserves all existing host grants and state gates. In partic
 Light self-review checks: no effect writes settings or applies Access; no temporary operation writes a durable value; no remote path calls local config APIs; original session and host lifetime retire stale feedback; independent outcomes do not roll back a successful other half; all native/host gates remain in the canonical services. Independent review is required before merge because this control invokes write paths.
 
 The Settings source pin is refreshed with LF-normalized SHA-256. No IPC channel or remote command is added, so telemetry keeps the existing templates and the parity baseline has no additions.
+
+## Independent-review B1: persisted acknowledgement
+
+Ordinary `updateDurableConfig` previously acknowledged cache acceptance; a matching readback could precede a failed debounced disk flush. Explicit Access and Context updates now take the canonical writer's existing snapshot/flush/field-rollback path. Its promise resolves after the native flush, or rejects on failure. This applies equally to local IPC and the existing remote `agent.update` host invocation; there is no new writer or transport. A failed mutation notifies existing readers after field rollback. Other ordinary settings retain their existing batching behavior.
+
+The review characterization is flipped in `agent-config.test.ts`: disk-full rejects the Access update, disk and cached Access remain Ask, and a held native write cannot be acknowledged before disk completion. Context flush failure similarly retains its prior choice. Composer/Settings regressions supply a failed flush with an otherwise matching cache and require failure rather than saved success; live Access remains separate. The host regression verifies that canonical flush rejection prevents a completed settings readback. Existing cache-persistence, guided provider and managed-template suites cover the shared canonical path.
