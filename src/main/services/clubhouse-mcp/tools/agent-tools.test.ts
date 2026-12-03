@@ -55,6 +55,7 @@ vi.mock('../../dispatcher/dispatcher-settings', () => ({
 }));
 
 const lifecycle = vi.hoisted(() => ({
+  agentInputReadiness: vi.fn((): 'sleeping' | 'starting' | 'stopping' | 'running' => 'running'),
   sleepAgent: vi.fn(),
   wakeWiredAgent: vi.fn(),
 }));
@@ -126,6 +127,7 @@ describe('AgentTools', () => {
     mcpAdapter._resetForTesting();
     bindingManager._resetForTesting();
     mockAgentRegistryGet.mockReset();
+    lifecycle.agentInputReadiness.mockReset().mockReturnValue('running');
     mockPtyWrite.mockReset();
     mockPtyGetBuffer.mockReset();
     mockGetProvider.mockReset();
@@ -209,6 +211,47 @@ describe('AgentTools', () => {
     });
 
     describe('remote native input receipts (#3334)', () => {
+      it.each(['send_message', 'send_file'] as const)('refuses %s to a confirmed sleeping recipient without input, file or wake effects', async (tool) => {
+        mockAgentRegistryGet.mockReturnValue(undefined);
+        lifecycle.agentInputReadiness.mockReturnValue('sleeping');
+        const lookup = vi.spyOn(runtimes, 'getAgentRuntime').mockReturnValue(undefined);
+        remoteCaller.value = { name: 'Scout', machineName: 'Studio' };
+        lifecycle.wakeWiredAgent.mockClear();
+        try {
+          const result = await runAgentToolForRemoteCaller(tool, 'agent-2', 'sender@peer', { message: 'hi', content: 'hi' });
+          expect(result).toMatchObject({ isError: true, annexDelivery: { state: 'refused', reason: 'target_sleeping' } });
+          expect(result.content[0].text).toContain('is sleeping. Wake it first');
+          expect(result.content[0].text).toContain('new idempotency_key');
+          expect(mockPtyWrite).not.toHaveBeenCalled();
+          expect(mockWriteFile).not.toHaveBeenCalled();
+          expect(lifecycle.wakeWiredAgent).not.toHaveBeenCalled();
+        } finally { lookup.mockRestore(); remoteCaller.value = undefined; }
+      });
+
+      it.each(['send_message', 'send_file'] as const)('keeps %s retryable during a launch before runtime registration', async (tool) => {
+        mockAgentRegistryGet.mockReturnValue(undefined);
+        lifecycle.agentInputReadiness.mockReturnValue('starting');
+        const lookup = vi.spyOn(runtimes, 'getAgentRuntime').mockReturnValue(undefined);
+        remoteCaller.value = { name: 'Scout', machineName: 'Studio' };
+        try {
+          expect(await runAgentToolForRemoteCaller(tool, 'agent-2', 'sender@peer', { message: 'hi', content: 'hi' })).toMatchObject({ isError: true, annexDelivery: { state: 'retry_later', reason: 'target_not_ready' } });
+          expect(mockPtyWrite).not.toHaveBeenCalled();
+          expect(mockWriteFile).not.toHaveBeenCalled();
+        } finally { lookup.mockRestore(); remoteCaller.value = undefined; }
+      });
+
+      it.each(['starting', 'stopping'] as const)('does not write remote input through a registered PTY that is still %s', async (state) => {
+        lifecycle.agentInputReadiness.mockReturnValue(state);
+        remoteCaller.value = { name: 'Scout', machineName: 'Studio' };
+        try {
+          for (const tool of ['send_message', 'send_file']) {
+            expect(await runAgentToolForRemoteCaller(tool, 'agent-2', 'sender@peer', { message: 'hi', content: 'hi' })).toMatchObject({ isError: true, annexDelivery: { state: 'retry_later', reason: 'target_not_ready' } });
+          }
+          expect(mockPtyWrite).not.toHaveBeenCalled();
+          expect(mockWriteFile).not.toHaveBeenCalled();
+        } finally { remoteCaller.value = undefined; }
+      });
+
       function runtime(state: ChatSessionState, queued = false): AgentRuntime {
         return {
           kind: 'chat', agentId: 'agent-2', isRunning: () => true, getState: () => state,

@@ -180,6 +180,14 @@ describe('durable Annex host integration', () => {
     expect(JSON.stringify([...mocks.records.values()])).not.toContain('SECRET_REMOTE_ERROR');
   });
 
+  it('records an actionable sleeping refusal for an offline delivery without exposing remote text', async () => {
+    await reportAnnexDeliveryFailure({ ...notice, state: 'refused', reason: 'target_sleeping' });
+    const record = JSON.stringify(mocks.records.get('annex-delivery:call'));
+    expect(record).toContain('recipient is sleeping. Wake it first, then send new work');
+    expect(record).toContain('This delivery will not retry');
+    expect(record).not.toContain('SECRET_PAYLOAD');
+  });
+
   it('does not re-inject a native notice already persisted under its correlation after a restart', async () => {
     mocks.runtime = {
       kind: 'chat', isRunning: () => true, getState: () => 'idle',

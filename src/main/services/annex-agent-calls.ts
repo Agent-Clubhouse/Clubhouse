@@ -278,7 +278,7 @@ const queuedResult = (callId: string, message: string): McpToolResult => {
   const expiresAt = delivery ? new Date(Date.parse(delivery.queuedAt) + DELIVERY_MAX_AGE_MS).toISOString() : undefined;
   return text(JSON.stringify({
     status: 'queued', delivery_id: callId, expires_at: expiresAt,
-    message: `${message} Retained for up to 7 days from the original queue time. Delivery is retried when the computer is reachable and the recipient can accept input, with authorization checked again. A sleeping recipient must be running before delivery; this queue does not wake it. This confirms stored work, not delivery or model execution.`,
+    message: `${message} Retained for up to 7 days from the original queue time. Delivery is retried when the computer is reachable and the recipient can accept input, with authorization checked again. A sleeping recipient must be running before delivery; this queue does not wake it. If the receiver confirms the recipient is sleeping, this attempt is refused: wake it first, then send new work. This confirms stored work, not delivery or model execution.`,
   }));
 };
 const deliveryLane = (body: AgentCallBody) => JSON.stringify([body.from.agentId, body.to]);

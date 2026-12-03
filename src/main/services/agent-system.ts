@@ -225,11 +225,16 @@ export function getRunningAgentIds(agentIds: string[]): string[] {
 }
 
 /** Spawns in progress; shutdown lets them settle before stopping runtimes (#2053). */
-const inflightSpawns = new Set<Promise<void>>();
+const inflightSpawns = new Map<Promise<void>, string>();
+
+/** Includes launch preflights, before a runtime or registry entry exists. */
+export function isAgentStarting(agentId: string): boolean {
+  return [...inflightSpawns.values()].includes(agentId);
+}
 
 /** Resolves once every spawn in progress, including ones started meanwhile, has settled. */
 export async function whenSpawnsSettled(): Promise<void> {
-  while (inflightSpawns.size) await Promise.allSettled([...inflightSpawns]);
+  while (inflightSpawns.size) await Promise.allSettled(inflightSpawns.keys());
 }
 
 /** Why a helper didn't start: without the bridge it couldn't report to its parent (#2610). */
@@ -337,7 +342,7 @@ export async function spawnAgent(params: SpawnAgentParams): Promise<void> {
   // Register before calling preflight: even its synchronous callbacks may drain.
   let complete!: () => void; let fail!: (error: unknown) => void;
   const spawn = new Promise<void>((resolve, reject) => { complete = resolve; fail = reject; });
-  inflightSpawns.add(spawn);
+  inflightSpawns.set(spawn, params.agentId);
   const launch = async () => {
     if (params.kind === 'durable' && !managedProviderPlatformCapability().supported) {
       let config: DurableAgentConfig | null;

@@ -676,7 +676,7 @@ describe('agent-system', () => {
       const platform = Object.getOwnPropertyDescriptor(process, 'platform')!;
       Object.defineProperty(process, 'platform', { ...platform, value: hostPlatform });
       const { closeLaunches, reopenLaunches, LaunchesClosedError } = await import('./launch-gate');
-      const { whenSpawnsSettled } = await import('./agent-system');
+      const { isAgentStarting, whenSpawnsSettled } = await import('./agent-system');
       let release!: () => void;
       const gate = new Promise<void>((r) => { release = r; });
       // Quit lands while the spawn reads the agent's config.
@@ -686,12 +686,15 @@ describe('agent-system', () => {
       let settled = false;
       const drained = whenSpawnsSettled().then(() => { settled = true; });
       try {
+        expect(isAgentStarting('agent-1')).toBe(true);
+        expect(isAgentStarting('another-agent')).toBe(false);
         closeLaunches('quitting');
         await new Promise((r) => setTimeout(r, 0));
         expect(settled).toBe(false);
         release();
         await expect(spawn).rejects.toBeInstanceOf(LaunchesClosedError);
         await drained;
+        expect(isAgentStarting('agent-1')).toBe(false);
         expect(mockPtySpawn).not.toHaveBeenCalled();
       } finally {
         release(); await spawn.catch(() => {}); await drained;
