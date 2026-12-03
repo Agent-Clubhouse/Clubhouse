@@ -187,3 +187,17 @@ describe('explicit chat Access scope', () => {
     expect(window.clubhouse.agent.updateDurableConfig).not.toHaveBeenCalled();
   });
 });
+
+it('keeps scope detail and save feedback out of the composer toolbar flow', async () => {
+  setup(); await open();
+  const control = screen.getByTestId('chat-access-control');
+  const pill = screen.getByTestId('chat-level-pill');
+  expect(pill).toHaveClass('h-[26px]', 'whitespace-nowrap');
+  expect(pill).toHaveTextContent('Saved Ask first');
+  const summary = Array.from(control.children).find(child => child.textContent?.startsWith('Persist for this agent. Current session:'));
+  expect(summary).toHaveClass('sr-only');
+  choose('Full access');
+  await screen.findByText('Default saved.');
+  expect(screen.getByRole('dialog', { name: 'Access scope' })).toContainElement(screen.getByRole('status'));
+  expect(screen.getByRole('dialog', { name: 'Access scope' })).toHaveClass('absolute');
+});

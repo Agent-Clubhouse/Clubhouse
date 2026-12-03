@@ -136,12 +136,14 @@ function AccessControl({ agent, state, actions, disabled, path }: Props & { path
   const label = (value: AccessLevel | null) => value ? accessLabel(value) : 'Unknown';
   return <div className="relative max-w-full text-xs text-ctp-subtext1" data-testid="chat-access-control">
     <button type="button" data-testid="chat-level-pill" aria-label="Access" aria-haspopup="dialog" aria-expanded={open}
-      disabled={disabled || !persistable && !choices.length} onClick={() => setOpen(v => !v)} className="h-[26px] px-2 rounded-md bg-surface-0 disabled:opacity-60">
-      {label(state.level)}
+      disabled={disabled || !persistable && !choices.length} onClick={() => setOpen(v => !v)} title={`${scope === 'persist' ? 'Persist for this agent' : 'Just this session'}. Current session: ${label(state.level)}. Saved default: ${label(saved?.access ?? null)}.`}
+      className="h-[26px] px-2 rounded-md bg-surface-0 disabled:opacity-60 whitespace-nowrap">
+      {label(state.level)} <span className="text-ctp-overlay1">· Saved {label(saved?.access ?? null)}</span>
     </button>
-    <span className="block text-xs">{scope === 'persist' ? 'Persist for this agent' : 'Just this session'}. Current session: {label(state.level)}. Saved default: {label(saved?.access ?? null)}.</span>
-    {requested && <div role="status"><p>{saveNote}</p><p>{state.level === requested ? 'Session reports the requested Access.' : liveNote}</p></div>}
+    <span className="sr-only">{scope === 'persist' ? 'Persist for this agent' : 'Just this session'}. Current session: {label(state.level)}. Saved default: {label(saved?.access ?? null)}.</span>
     {open && <div role="dialog" aria-label="Access scope" onMouseDown={e => e.stopPropagation()} onKeyDown={e => { if (e.key === 'Escape') { e.stopPropagation(); setOpen(false); } }} className="absolute bottom-9 left-0 w-[340px] max-w-[calc(100vw-24px)] rounded-lg border border-surface-1 bg-ctp-crust p-3 z-dropdown flex flex-col gap-2">
+      {/* Detailed feedback belongs in the overlay, not the fixed-height composer toolbar. */}
+    {requested && <div role="status"><p>{saveNote}</p><p>{state.level === requested ? 'Session reports the requested Access.' : liveNote}</p></div>}
       <label>Apply Access <select aria-label="Access scope" disabled={busy} value={scope} onChange={e => setScope(e.target.value as typeof scope)} className="bg-surface-0">
         {persistable && <option value="persist">Persist for this agent</option>}
         <option value="session">Just this session</option>
