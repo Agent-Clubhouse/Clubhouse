@@ -322,8 +322,10 @@ function retireRefusedAgentChanges(projectPath: string, entry: CacheEntry): void
   for (const row of refused.reverse()) {
     const agent = entry.agentsById.get(row.agentId), fields = state.fields.get(row.agentId);
     if (!agent || agent.createdAt !== row.createdAt || !fields) continue;
+    let retiredFields = false;
     for (const [name, writer] of row.fields) {
       if (writer.committed || fields.get(name) !== writer) continue;
+      retiredFields = true;
       let value = writer.before, previous = writer.previous;
       // An overwritten, refused ancestor must not resurrect when its later guarded writer retires.
       while (previous?.retired) { value = previous.before; previous = previous.previous; }
@@ -332,6 +334,14 @@ function retireRefusedAgentChanges(projectPath: string, entry: CacheEntry): void
       if (JSON.stringify(agent[key]) !== JSON.stringify(value)) changed = true;
       if (value === undefined) Reflect.deleteProperty(agent, name);
       else Reflect.set(agent, name, structuredClone(value));
+    }
+    if (retiredFields) {
+      // Display receipts pin the cached object identity. Retiring a write must
+      // invalidate that observation, while retaining every later writer's fields.
+      const restored = cloneAgent(agent);
+      entry.agents[entry.agents.indexOf(agent)] = restored;
+      entry.agentsById.set(agent.id, restored);
+      changed = true;
     }
   }
   state.snapshot = new Map(cloneAgents(entry.agents).map(agent => [agent.id, agent]));
