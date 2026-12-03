@@ -133,7 +133,7 @@ OwnedHandle open_relative(HANDLE parent, const std::wstring& name, ACCESS_MASK a
   OBJECT_ATTRIBUTES attributes{}; attributes.Length = sizeof(attributes); attributes.RootDirectory = parent; attributes.ObjectName = &unicode; attributes.Attributes = 0x40; attributes.SecurityDescriptor = descriptor;
   IO_STATUS_BLOCK status{}; HANDLE result = INVALID_HANDLE_VALUE;
   // A new directory uses exclusive creation, so no existing reparse point can be followed.
-  const ULONG options = 0x20 | (create && directory ? 0x1 : 0x200000);
+  const ULONG options = 0x20 | (directory ? 0x1 : 0) | (create && directory ? 0 : 0x200000);
   const ULONG share = exclusive ? 0 : FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE;
   auto call = [&](ACCESS_MASK requested) { return nt<NtCreate>("NtCreateFile")(&result, requested | SYNCHRONIZE, &attributes, &status, nullptr, directory ? FILE_ATTRIBUTE_DIRECTORY : FILE_ATTRIBUTE_NORMAL, share, create ? 2 : 1, options, nullptr, 0); };
   auto code = call(access | (readSacl ? ACCESS_SYSTEM_SECURITY : 0)); bool sacl = readSacl;
@@ -292,8 +292,9 @@ SAVE_NATIVE_CALLBACK(renameHandle, 5,
   auto newParentIdentity = destination.identity;
   // The kernel opens the rename destination itself. A DELETE/data-access root
   // handle can conflict with that internal open even when it shares DELETE.
+  // An empty relative name reopens that held object; NT does not accept "." here.
   // Pin a separate, minimum-rights directory handle without asking for SACL access.
-  const auto root = open_relative(directory, L".", FILE_TRAVERSE | FILE_READ_ATTRIBUTES, false, true, false, nullptr, false);
+  const auto root = open_relative(directory, L"", FILE_TRAVERSE | FILE_READ_ATTRIBUTES, false, true, false, nullptr, false);
   std::unique_ptr<void, CloseHandleDeleter> rootLease(root.value);
   if (observe(root.value).identity != destination.identity) throw Failure{"EACCES", "rename_directory_changed"};
   napi_valuetype type; check(napi_typeof(env, a[4], &type)); const bool absent = type == napi_null; std::wstring expectedAlias;
