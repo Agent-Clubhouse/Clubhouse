@@ -28,7 +28,9 @@ function read(): Preferences | undefined {
   const raw = peekStoredSettingsSync(FILE, { maxBytes: 256 * 1024 });
   if (raw === 'missing') return { version: 1, choices: [] };
   if (
-    raw === 'unreadable' ||
+    !raw ||
+    typeof raw !== 'object' ||
+    Array.isArray(raw) ||
     raw.version !== 1 ||
     !Array.isArray(raw.choices) ||
     raw.choices.length > HTML_PREVIEW_LIMITS.permissions

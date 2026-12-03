@@ -4,6 +4,7 @@ import * as path from 'path';
 import { launchApp, type ElectronApp } from './launch';
 import { assertRunLayout, clickExplorerTab } from './smoke-helpers';
 import manifest from '../test/html-preview/manifest.json';
+import { classifyHtmlPreviewNetlog } from './html-preview-netlog';
 
 type App = Awaited<ReturnType<typeof launchApp>>;
 async function start(): Promise<App> {
@@ -141,38 +142,38 @@ async function beginEvidence(app: App) {
   });
 }
 async function endEvidence(app: App) {
-  return app.electronApp.evaluate(async ({ app: electron, webContents }) => {
+  const captured = await app.electronApp.evaluate(async ({ app: electron, webContents }) => {
     const { evidence, created, originalLookup } = (globalThis as any).__htmlEvidence;
     electron.off('web-contents-created', created);
     process.getBuiltinModule('dns/promises').lookup = originalLookup;
     const fs = process.getBuiltinModule('fs');
-    let dns = 0,
-      sockets = 0;
+    const logs = [];
     for (const record of evidence.records) {
       await record.session.netLog.stopLogging();
       try {
-        const log = JSON.parse(await fs.promises.readFile(record.file, 'utf8'));
-        const names = new Map(Object.entries(log.constants.logEventTypes).map(([name, id]) => [id, name]));
-        for (const event of log.events) {
-          const synthetic = JSON.stringify(event.params || {}).includes('.html-preview-test.invalid');
-          if (!synthetic) continue;
-          const name = (names.get(event.type) as string) || '';
-          if (/HOST_RESOLVER.*(?:REQUEST|JOB|DNS)/.test(name)) dns++;
-          if (/TCP_CONNECT|UDP_CONNECT|SOCKET_ALIVE/.test(name)) sockets++;
-        }
+        logs.push(JSON.parse(await fs.promises.readFile(record.file, 'utf8')));
       } finally {
         await fs.promises.unlink(record.file).catch(() => {});
       }
     }
     delete (globalThis as any).__htmlEvidence;
     return {
-      dns,
+      logs,
       nodeDns: evidence.nodeDns,
-      sockets,
       extraWindows:
         webContents.getAllWebContents().filter((value) => value.getType() === 'window').length - evidence.windows,
     };
   });
+  const classification = captured.logs.map(classifyHtmlPreviewNetlog);
+  return {
+    classification,
+    nodeDns: captured.nodeDns,
+    extraWindows: captured.extraWindows,
+    dnsTransactions: classification.reduce((sum, row) => sum + row.dnsTransactions, 0),
+    hostileDnsTasks: classification.reduce((sum, row) => sum + row.hostileDnsTasks, 0),
+    unattributedDnsTasks: classification.reduce((sum, row) => sum + row.unattributedDnsTasks, 0),
+    sockets: classification.reduce((sum, row) => sum + row.sockets, 0),
+  };
 }
 
 test('hostile fixtures keep an opaque origin and deny navigation, nested frames, alternate transports and speculative DNS', async () => {
@@ -269,7 +270,14 @@ test('hostile fixtures keep an opaque origin and deny navigation, nested frames,
       body: JSON.stringify({ notes, native }, null, 2),
       contentType: 'application/json',
     });
-    expect(native).toEqual({ dns: 0, nodeDns: 0, sockets: 0, extraWindows: 0 });
+    expect(native).toMatchObject({
+      dnsTransactions: 0,
+      hostileDnsTasks: 0,
+      unattributedDnsTasks: 0,
+      nodeDns: 0,
+      sockets: 0,
+      extraWindows: 0,
+    });
   }
 });
 
@@ -277,13 +285,22 @@ test('busy-loop and memory-bomb guests are retired while the app renderer and ma
   const app = suiteApp;
   for (const file of ['busy-loop.html', 'memory-bomb.html']) {
     await open(app, file);
-    const pids = await app.electronApp.evaluate(({ webContents }) => {
-      const child = webContents
-        .getAllWebContents()
-        .find((value) => value.getType() === 'webview' && value.getURL().includes('.html-preview.invalid/'));
-      const owner = webContents.getAllWebContents().find((value) => value.getType() === 'window');
-      return { child: child?.getOSProcessId(), owner: owner?.getOSProcessId() };
-    });
+    let pids: { child?: number; owner?: number } = {};
+    await expect
+      .poll(
+        async () => {
+          pids = await app.electronApp.evaluate(({ webContents }) => {
+            const child = webContents
+              .getAllWebContents()
+              .find((value) => value.getType() === 'webview' && value.getURL().includes('.html-preview.invalid/'));
+            const owner = webContents.getAllWebContents().find((value) => value.getType() === 'window');
+            return { child: child?.getOSProcessId(), owner: owner?.getOSProcessId() };
+          });
+          return (pids.child ?? 0) > 0;
+        },
+        { timeout: 5_000, message: 'Waiting for isolated guest creation' },
+      )
+      .toBe(true);
     expect(pids.child).toBeGreaterThan(0);
     expect(pids.child).not.toBe(pids.owner);
     // This executes in the app renderer while the other process is busy.

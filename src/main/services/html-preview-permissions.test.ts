@@ -73,3 +73,16 @@ it('serializes concurrent file/project choices without losing either and never g
   expect(listHtmlPreviewPermissions().choices).toHaveLength(2);
   await expect(rememberHtmlPreview({ fileLabel: 'unknown' }, 'project')).rejects.toThrow('identity');
 });
+
+it.each(['null', 'true', '42', '"text"', '[]'])(
+  'treats non-object settings %s as unreadable without writes',
+  async (raw) => {
+    const file = path.join(f.root, 'html-preview-settings.json');
+    await fs.writeFile(file, raw);
+    expect(htmlRememberedChoice(scope)).toBeUndefined();
+    expect(listHtmlPreviewPermissions()).toEqual({ choices: [], unavailable: true });
+    await expect(rememberHtmlPreview(scope, 'file')).rejects.toThrow('unreadable');
+    expect(await fs.readFile(file, 'utf8')).toBe(raw);
+    expect(await fs.readdir(f.root)).toEqual(['html-preview-settings.json']);
+  },
+);

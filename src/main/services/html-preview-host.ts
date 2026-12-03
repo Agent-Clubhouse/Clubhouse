@@ -120,7 +120,7 @@ function dispose(view: View): void {
   view.disposed = true;
   view.unlisten?.();
   views.delete(view.id);
-  void sessions.release(view.slot, view.terminated || Promise.resolve(true));
+  void sessions.release(view.slot, view.terminated || Promise.resolve(!view.attached));
   if (!views.size && sampleTimer) {
     clearInterval(sampleTimer);
     sampleTimer = undefined;
@@ -211,9 +211,7 @@ function requestAllowed(view: View, details: Electron.OnBeforeRequestListenerDet
     return ['image', 'font', 'media'].includes(details.resourceType);
   if (!view.remote || !htmlPreviewNetworkUrl(details.url) || details.url.startsWith(view.base)) return false;
   const types = ['script', 'stylesheet', 'image', 'font', 'media', 'xhr'];
-  // Our private-session net.request is the only main-initiated forwarding path.
-  if (!types.includes(details.resourceType) && !(details.resourceType === 'other' && !details.webContentsId))
-    return false;
+  if (!types.includes(details.resourceType)) return false;
   const now = Date.now();
   if (now - view.requestsAt > 60_000) {
     view.requestsAt = now;
@@ -277,6 +275,7 @@ export async function openHtmlPreview(owner: WebContents, input: HtmlPreviewOpen
   if (opening + views.size >= LIMIT.active)
     throw new Error('Close another HTML preview before opening this one. Source remains available.');
   opening++;
+  let acquiredSlot: HtmlPreviewSlot | undefined;
   try {
     const ownerFrame = owner.mainFrame,
       ownerPid = owner.getOSProcessId();
@@ -284,6 +283,7 @@ export async function openHtmlPreview(owner: WebContents, input: HtmlPreviewOpen
     if (owner.isDestroyed() || owner.mainFrame !== ownerFrame || owner.getOSProcessId() !== ownerPid)
       throw new Error('The file view changed before HTML Preview opened.');
     const slot = sessions.acquire();
+    acquiredSlot = slot;
     const id = randomUUID(),
       partition = slot.partition,
       base = `https://${id}.html-preview.invalid/`;
@@ -332,7 +332,6 @@ export async function openHtmlPreview(owner: WebContents, input: HtmlPreviewOpen
     } catch {
       // telemetry-exempt: private HTML/source/identity errors are represented by bounded UI reasons.
       proxy.close();
-      void sessions.release(slot, Promise.resolve(true));
       throw new Error('An isolated HTML Preview session could not be created. Source remains available.');
     }
     views.set(id, view);
@@ -345,6 +344,13 @@ export async function openHtmlPreview(owner: WebContents, input: HtmlPreviewOpen
       owner.off('render-process-gone', gone);
     };
     return summary(view);
+  } catch (error) {
+    if (acquiredSlot) {
+      const view = [...views.values()].find((view) => view.slot === acquiredSlot);
+      if (view) dispose(view);
+      else void sessions.release(acquiredSlot, Promise.resolve(true));
+    }
+    throw error;
   } finally {
     opening--;
   }
@@ -418,9 +424,22 @@ export function prepareHtmlPreviewAttachment(
 }
 export function attachHtmlPreview(owner: WebContents, guest: WebContents): boolean {
   const view = [...views.values()].find(
-    (view) => !view.disposed && view.state !== 'unavailable' && view.owner === owner && view.session === guest.session,
+    (view) =>
+      !view.disposed &&
+      view.state !== 'unavailable' &&
+      live(view) &&
+      !view.guest &&
+      view.owner === owner &&
+      view.session === guest.session,
   );
-  if (!view) return false;
+  if (!view) {
+    if (!sessions.slots.some((slot) => slot.session === guest.session)) return false;
+    if (!guest.isDestroyed()) {
+      guest.stop();
+      guest.close({ waitForBeforeUnload: false });
+    }
+    return true;
+  }
   view.guest = guest;
   guest.setWebRTCIPHandlingPolicy('disable_non_proxied_udp');
   const loadURL = guest.loadURL.bind(guest);

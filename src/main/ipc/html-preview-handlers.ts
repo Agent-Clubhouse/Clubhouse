@@ -10,7 +10,6 @@ import {
 import { openHtmlFullView, sweepHtmlFullViews } from '../services/html-preview-full-view';
 import { listHtmlPreviewPermissions, revokeHtmlPreviewPermission } from '../services/html-preview-permissions';
 import { stringArg, withValidatedArgs, type ArgValidator } from './validation';
-const C = IPC.HTML_PREVIEW;
 function owner(event: IpcMainInvokeEvent) {
   if (
     !BrowserWindow.fromWebContents(event.sender) ||
@@ -48,39 +47,39 @@ export function registerHtmlPreviewHandlers(): void {
   void sweepHtmlFullViews().catch(() => {}); // telemetry-exempt: only owned expired copies are considered; unsafe or locked files are retained.
   // Human app-window bridge only. There is no Annex, tool, plugin or Browser grant route.
   ipcMain.handle(
-    C.OPEN,
+    IPC.HTML_PREVIEW.OPEN,
     withValidatedArgs([input], (event, snapshot) => openHtmlPreview(owner(event as IpcMainInvokeEvent), snapshot)),
   );
   ipcMain.handle(
-    C.STATUS,
+    IPC.HTML_PREVIEW.STATUS,
     withValidatedArgs([id], (event, key) => htmlPreviewState(owner(event as IpcMainInvokeEvent), key)),
   );
   ipcMain.handle(
-    C.ALLOW_REMOTE,
+    IPC.HTML_PREVIEW.ALLOW_REMOTE,
     withValidatedArgs([id, remember], (event, key, scope) =>
       allowHtmlPreviewRemote(owner(event as IpcMainInvokeEvent), key, scope),
     ),
   );
   ipcMain.handle(
-    C.CLOSE,
+    IPC.HTML_PREVIEW.CLOSE,
     withValidatedArgs([id], (event, key) => closeHtmlPreview(owner(event as IpcMainInvokeEvent), key)),
   );
   ipcMain.handle(
-    C.FULL_VIEW,
+    IPC.HTML_PREVIEW.FULL_VIEW,
     withValidatedArgs([input], (event, snapshot) => {
       owner(event as IpcMainInvokeEvent);
       return openHtmlFullView(snapshot.source);
     }),
   );
   ipcMain.handle(
-    C.PERMISSIONS,
+    IPC.HTML_PREVIEW.PERMISSIONS,
     withValidatedArgs([], (event) => {
       owner(event as IpcMainInvokeEvent);
       return listHtmlPreviewPermissions();
     }),
   );
   ipcMain.handle(
-    C.REVOKE,
+    IPC.HTML_PREVIEW.REVOKE,
     withValidatedArgs([id], (event, key) => {
       owner(event as IpcMainInvokeEvent);
       return revokeHtmlPreviewPermission(key);

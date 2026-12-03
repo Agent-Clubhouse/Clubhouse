@@ -46,7 +46,7 @@ vi.mock('./html-preview-identity', () => ({
   })),
 }));
 vi.mock('./html-preview-permissions', () => ({
-  htmlRememberedChoice: () => f.remembered,
+  htmlRememberedChoice: vi.fn(() => f.remembered),
   onHtmlPermissionRevoked: (fn: typeof f.revoked) => {
     f.revoked = fn;
   },
@@ -70,6 +70,7 @@ import {
   prepareHtmlPreviewAttachment,
 } from './html-preview-host';
 import { session } from 'electron';
+import { htmlRememberedChoice } from './html-preview-permissions';
 function owner(pid = 1, id = 1): any {
   return Object.assign(new EventEmitter(), { id, mainFrame: {}, isDestroyed: () => false, getOSProcessId: () => pid });
 }
@@ -159,7 +160,7 @@ it('enforces one issued navigation, default request denial, remote type limits a
   expect(request('data:image/png;base64,AA==', 'image')).toBe(true);
   await allowHtmlPreviewRemote(own, state.id);
   expect(request('https://example.com/a', 'script')).toBe(true);
-  for (const type of ['mainFrame', 'subFrame', 'webSocket', 'ping', 'object', 'cspReport'])
+  for (const type of ['mainFrame', 'subFrame', 'webSocket', 'ping', 'object', 'cspReport', 'other'])
     expect(request('https://example.com/a', type)).toBe(false);
   for (const url of [
     'file:///tmp/a',
@@ -242,4 +243,54 @@ it('bounds RSS before executing source and cleans owner listeners and state on c
   closeHtmlPreview(own, state.id);
   expect(t.views.has(state.id)).toBe(false);
   expect(own.listenerCount('destroyed')).toBe(0);
+});
+
+it('fences a closed pending attachment from the next view and consumes its late guest', async () => {
+  const own = owner(),
+    first = await openHtmlPreview(own, input);
+  const firstView = t.views.get(first.id)!;
+  expect(prepareHtmlPreviewAttachment(own, {}, { partition: first.partition, src: first.url })).toBe(true);
+  closeHtmlPreview(own, first.id);
+  const second = await openHtmlPreview(own, { ...input, target: { path: 'second.html' } });
+  await firstView.slot.clearing;
+  expect(firstView.slot.state).toBe('retired');
+  expect(second.partition).not.toBe(first.partition);
+  const late = guest(firstView.session, 3);
+  expect(attachHtmlPreview(own, late)).toBe(true);
+  expect(late.close).toHaveBeenCalledWith({ waitForBeforeUnload: false });
+  expect(late.setWebRTCIPHandlingPolicy).not.toHaveBeenCalled();
+  expect(t.views.get(second.id)!.guest).toBeUndefined();
+  const child = guest(t.views.get(second.id)!.session, 4);
+  expect(attachHtmlPreview(own, child)).toBe(true);
+  expect(t.views.get(second.id)!.guest).toBe(child);
+  expect(child.close).not.toHaveBeenCalled();
+});
+it('never adopts a second guest for an already attached view or gives it Browser guards', async () => {
+  const own = owner(),
+    state = await openHtmlPreview(own, input),
+    view = t.views.get(state.id)!;
+  const child = guest(view.session, 2),
+    duplicate = guest(view.session, 3);
+  expect(attachHtmlPreview(own, child)).toBe(true);
+  expect(attachHtmlPreview(own, duplicate)).toBe(true);
+  expect(duplicate.close).toHaveBeenCalledWith({ waitForBeforeUnload: false });
+  expect(duplicate.setWebRTCIPHandlingPolicy).not.toHaveBeenCalled();
+  expect(view.guest).toBe(child);
+  expect(child.close).not.toHaveBeenCalled();
+  expect(attachHtmlPreview(own, guest({}, 4))).toBe(false);
+});
+it('releases each acquired slot when preparation throws before session setup', async () => {
+  const own = owner();
+  for (let index = 0; index < 4; index++) {
+    vi.mocked(htmlRememberedChoice).mockImplementationOnce(() => {
+      throw new Error('fixture early throw');
+    });
+    await expect(openHtmlPreview(own, input)).rejects.toThrow('fixture early throw');
+    await Promise.all(t.sessions.slots.map((slot) => slot.clearing));
+    expect(t.sessions.slots.every((slot) => slot.state === 'available')).toBe(true);
+    expect(t.views.size).toBe(0);
+  }
+  const state = await openHtmlPreview(own, input);
+  expect(state.state).toBe('starting');
+  expect(t.sessions.slots).toHaveLength(1);
 });
