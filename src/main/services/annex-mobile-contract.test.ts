@@ -4509,6 +4509,7 @@ describe('Annex mobile contract fixtures', { timeout: TEST_TIMEOUT_MS }, () => {
       commands: Object.fromEntries(MOBILE_COMMAND_TYPES.map((type) => [type, {
         fields: [...MOBILE_COMMAND_FIELDS[type]],
         required: MOBILE_COMMAND_FIELDS[type].filter((k) => !isOptionalCommandField(type, k)),
+        ...(type === 'agent.create' && { nullable: ['contextWindow'] }),
         ...(type === 'agent.update' && { nullable: [...NULLABLE_ON_UPDATE], atLeastOne: MOBILE_COMMAND_FIELDS[type].filter((k) => k !== 'agentId') }),
       }])),
     });

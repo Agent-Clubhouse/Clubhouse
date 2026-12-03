@@ -10,6 +10,7 @@ describe('managedSettingsSummary', () => {
       ['CLI', 'The project\'s CLI'],
       ['Model', 'CLI default'],
       ['Effort', 'CLI default'],
+      ['Context (saved)', 'CLI default'],
       ['Access', 'Ask first'],
       ['Orchestration', 'Off'],
       ['Dispatcher', 'Not connected'],
@@ -40,4 +41,8 @@ describe('managedSettingsSummary', () => {
     expect(value(managedSettingsSummary({ access: 'auto', accessStartsAt: { level: 'ask', runtime: 'chat' } }), 'access')).toBe('Auto, starts at Ask first in chat');
     expect(value(managedSettingsSummary({ access: 'full_access', helper: true }), 'access')).toBe('Full access, never above its orchestrator');
   });
+});
+
+it('labels desired Context without claiming provider activation (#4273)', () => {
+  expect(managedSettingsSummary({ contextWindow: 'long_context' })).toContainEqual({ key: 'contextWindow', label: 'Context (saved)', value: 'Long context; checked at next start' });
 });

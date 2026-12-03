@@ -1,3 +1,4 @@
+import { formatContextChoice } from './context-window';
 import { SANDBOX_LABELS, APPROVAL_LABELS, type ExecutionPolicy } from './execution-policy';
 /**
  * Preview's settings summary for a managed agent (#2895): the settings that
@@ -19,6 +20,7 @@ export interface ManagedSettingsSummaryInput extends ExecutionPolicy {
   cliName?: string;
   model?: string;
   effort?: string;
+  contextWindow?: string;
   /** Access (#2761). Unset reads as Ask first. */
   access?: AccessLevel;
   /** The lower level the agent starts at, when its CLI has no start for `access` in that runtime (#3004). */
@@ -45,6 +47,7 @@ export function managedSettingsSummary(input: ManagedSettingsSummaryInput): Mana
     { key: 'cli', label: 'CLI', value: input.cliName || 'The project\'s CLI' },
     { key: 'model', label: 'Model', value: input.model && input.model !== 'default' ? input.model : 'CLI default' },
     { key: 'effort', label: 'Effort', value: input.effort || 'CLI default' },
+    { key: 'contextWindow', label: 'Context (saved)', value: input.contextWindow ? `${formatContextChoice(input.contextWindow)}; checked at next start` : 'CLI default' },
     { key: 'access', label: 'Access', value: accessValue(input) },
     ...(input.sandbox ? [{ key: 'sandbox', label: 'Sandbox', value: SANDBOX_LABELS[input.sandbox] }] : []),
     ...(input.approvalPolicy ? [{ key: 'approvalPolicy', label: 'Approval policy', value: APPROVAL_LABELS[input.approvalPolicy] }] : []),

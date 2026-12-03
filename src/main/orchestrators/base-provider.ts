@@ -267,7 +267,7 @@ export abstract class BaseProvider implements OrchestratorProvider {
   protected cachedContextCatalog<T>(opts: ListModelsOptions | undefined, read: () => Promise<T | null>): Promise<T | null> {
     const key = JSON.stringify(Object.entries(opts?.env ?? {}).sort());
     const cached = this.contextCatalogCache.get(key);
-    if (cached && cached.expires > Date.now()) return Promise.resolve(cached.value as T | null);
+    if (!opts?.refresh && cached && cached.expires > Date.now()) return Promise.resolve(cached.value as T | null);
     let load = this.contextCatalogLoads.get(key);
     if (!load) {
       load = read().catch((err: unknown): null => {
