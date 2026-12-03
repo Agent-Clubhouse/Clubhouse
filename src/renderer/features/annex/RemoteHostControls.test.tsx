@@ -24,7 +24,7 @@ const withBudget = () => ({ ...routing(), serverTime: '2026-12-03T12:00:00.000Z'
   version: 1, enabled: true, reserves: { 'claude-code': 30, 'codex-cli': 0 },
 } }, providers: { 'codex-cli': { ...routing().providers['codex-cli'], enabled: true, available: false, autoCandidate: false } } });
 const update = { state: 'ready', currentVersion: '1', availableVersion: '2', reason: null, downloadProgress: 100, request: null };
-function open() { render(<RemoteHostControls satelliteId="host" />); fireEvent.click(screen.getByRole('button', { name: 'Computer settings' })); }
+function open() { render(<RemoteHostControls satelliteId="host" />); fireEvent.click(screen.getByRole('button', { name: 'Settings on Office' })); }
 
 beforeEach(() => {
   vi.clearAllMocks();
@@ -33,6 +33,34 @@ beforeEach(() => {
 });
 
 describe('remote host controls', () => {
+  it('labels an unavailable or missing remote target without a local fallback', () => {
+    useAnnexClientStore.setState(state => ({ satellites: state.satellites.map(s => ({ ...s, state: 'disconnected' as const })) }));
+    const view = render(<RemoteHostControls satelliteId="host" />);
+    expect(screen.getByRole('button', { name: 'Settings on Office (unavailable)' })).toBeInTheDocument();
+    fireEvent.click(screen.getByTestId('remote-host-controls'));
+    expect(screen.getByRole('dialog', { name: 'Office settings' })).toBeInTheDocument();
+    expect(remoteRead).not.toHaveBeenCalled(); expect(remoteCommand).not.toHaveBeenCalled();
+    view.unmount();
+    useAnnexClientStore.setState({ satellites: [] });
+    render(<RemoteHostControls satelliteId="missing" />);
+    expect(screen.getByRole('button', { name: 'Remote computer unavailable' })).toBeDisabled();
+    expect(remoteRead).not.toHaveBeenCalled();
+  });
+
+  it('updates the entry target while retaining the open modal target and unsaved draft', async () => {
+    useAnnexClientStore.setState(state => ({ satellites: [...state.satellites, { ...state.satellites[0], id: 'lab', alias: 'Lab' }] }));
+    const view = render(<RemoteHostControls satelliteId="host" />);
+    fireEvent.click(screen.getByTestId('remote-host-controls'));
+    const name = await screen.findByRole('textbox', { name: 'Dispatcher name' });
+    fireEvent.change(name, { target: { value: 'Unsaved Office draft' } });
+    view.rerender(<RemoteHostControls satelliteId="lab" />);
+    expect(screen.getByTestId('remote-host-controls')).toHaveAccessibleName('Settings on Lab');
+    expect(screen.getByRole('dialog', { name: 'Office settings' })).toBeInTheDocument();
+    expect(name).toHaveValue('Unsaved Office draft');
+    expect(vi.mocked(remoteRead).mock.calls.every(([id]) => id === 'host')).toBe(true);
+    expect(remoteCommand).not.toHaveBeenCalled();
+  });
+
   it('uses the existing selected-host settings read for usage without local usage reads or commands', async () => {
     const local = vi.spyOn(window.clubhouse.dispatcher, 'getUsage');
     open(); await screen.findByRole('table', { name: 'Dispatcher usage on Office' });
@@ -219,7 +247,7 @@ describe('remote host controls', () => {
   it('opens only after a person chooses settings, reads the selected host, and retains a refused draft before a successful save', async () => {
     render(<RemoteHostControls satelliteId="host" />);
     expect(remoteRead).not.toHaveBeenCalled();
-    fireEvent.click(screen.getByRole('button', { name: 'Computer settings' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Settings on Office' }));
     const name = await screen.findByRole('textbox', { name: 'Dispatcher name' });
     expect(name).toHaveValue('Host Dispatcher');
     expect(screen.getByRole('textbox', { name: 'Dispatcher personality' })).toHaveValue('Keep custom host text.');

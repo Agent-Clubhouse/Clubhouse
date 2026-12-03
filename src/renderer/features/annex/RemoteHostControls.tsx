@@ -4,7 +4,7 @@ import type { MobileDispatcherSettings } from '../../../main/services/mobile-dis
 import type { AutoLevel, HelperRoutingSettings } from '../../../shared/helper-routing';
 import type { AppUpdateRequest, AppUpdateStatus } from '../../../shared/app-update';
 import { useAnnexClientStore } from '../../stores/annexClientStore';
-import { useSatelliteName } from '../../hooks/useSatelliteName';
+import { satelliteName, useSatelliteName } from '../../hooks/useSatelliteName';
 import { remoteCommand, remoteRead } from '../../services/remote-commands';
 import { Modal } from '../../components/Modal';
 import { Button } from '../../components/Button';
@@ -49,8 +49,10 @@ const validRouting = (value: unknown): value is HelperRoutingSettings => {
 export function RemoteHostControls({ satelliteId }: { satelliteId: string }) {
   const [openHost, setOpenHost] = useState<string | null>(null);
   const host = useSatelliteName(openHost ?? satelliteId) || 'Other computer';
+  const target = useAnnexClientStore(state => state.satellites.find(item => item.id === satelliteId));
+  const targetLabel = target ? `Settings on ${satelliteName(target) || 'Other computer'}${target.state === 'connected' && !target.needsPairing ? '' : ' (unavailable)'}` : 'Remote computer unavailable';
   return <>
-    <Button kind="ghost" onClick={() => setOpenHost(satelliteId)} data-testid="remote-host-controls">Computer settings</Button>
+    <Button kind="ghost" className="max-w-full" disabled={!target} title={targetLabel} aria-label={targetLabel} onClick={() => setOpenHost(satelliteId)} data-testid="remote-host-controls"><span className="truncate">{targetLabel}</span></Button>
     {openHost && <RemoteHostForm key={openHost} satelliteId={openHost} host={host} onClose={() => setOpenHost(null)} />}
   </>;
 }
