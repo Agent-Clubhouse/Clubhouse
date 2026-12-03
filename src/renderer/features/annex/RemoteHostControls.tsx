@@ -11,6 +11,7 @@ import { Button } from '../../components/Button';
 import { ConfirmDestructiveAction } from '../../components/ConfirmDestructiveAction';
 import { RemoteHelperRequests } from './RemoteHelperRequests';
 import { RemoteHelperQuota, useHelperQuotaObservation } from './RemoteHelperQuota';
+import { RemoteHelperRules } from './RemoteHelperRules';
 
 const inputClass = 'w-full rounded border border-surface-1 bg-ctp-base px-2 py-1 text-sm text-ctp-text';
 const messageOf = (error: unknown) => error instanceof Error ? error.message : String(error);
@@ -61,6 +62,7 @@ function RemoteHostForm({ satelliteId, host, onClose }: { satelliteId: string; h
   if (usageOwner.current.context !== usageContext) usageOwner.current = { context: usageContext, token: Symbol() };
   const usageAttempt = useRef(0);
   const [usageRead, setUsageRead] = useState<{ owner: symbol; value?: unknown; loading: boolean }>();
+  const [rulesRead, setRulesRead] = useState<{ owner: symbol; value?: unknown; loading: boolean }>();
   const [enabled, setEnabled] = useState(satellite?.snapshot?.dispatcher?.enabled === true);
   const [settings, setSettings] = useState<MobileDispatcherSettings | null>(null);
   const [draft, setDraft] = useState<DispatcherDraft | null>(null);
@@ -105,6 +107,7 @@ function RemoteHostForm({ satelliteId, host, onClose }: { satelliteId: string; h
   const load = async () => {
     const attempt = ++usageAttempt.current, owner = usageOwner.current.token;
     setUsageRead({ owner, loading: true });
+    setRulesRead({ owner, loading: true });
     setDispatcherError(null); setRoutingError(null);
     await Promise.allSettled([
       remoteRead(satelliteId, 'dispatcher-settings').then((value) => {
@@ -117,12 +120,13 @@ function RemoteHostForm({ satelliteId, host, onClose }: { satelliteId: string; h
       }).catch((e) => { setDispatcherError(messageOf(e)); if (attempt === usageAttempt.current) setUsageRead({ owner, loading: false }); }),
       readRouting().then((value) => {
         if (!validRouting(value)) throw new Error('The host did not share editable helper presets.');
+        if (attempt === usageAttempt.current) setRulesRead({ owner, value: { serverTime: value.serverTime, autoRules: value.autoRules }, loading: false });
         if (!routingDirty) takeRouting(value); else {
           setRouting(value);
           if (!routingChanges.auto) setAuto(value.auto.scopes.app.value);
           if (!routingChanges.copilotAuto) setCopilotAuto(value.copilotAuto ?? true);
         }
-      }).catch((e) => setRoutingError(messageOf(e))),
+      }).catch((e) => { setRoutingError(messageOf(e)); if (attempt === usageAttempt.current) setRulesRead({ owner, loading: false }); }),
     ]);
   };
   useEffect(() => { if (connected) void load(); }, [satelliteId, connected]); // Reads never run against local settings.
@@ -242,6 +246,7 @@ function RemoteHostForm({ satelliteId, host, onClose }: { satelliteId: string; h
         </>}
       </fieldset>
       <RemoteHelperQuota host={host} connected={connected && !satellite?.needsPairing} loading={quota.loading} value={quota.value} />
+      <RemoteHelperRules host={host} connected={connected && !satellite?.needsPairing} loading={rulesRead?.owner === usageOwner.current.token && rulesRead.loading} value={rulesRead?.owner === usageOwner.current.token ? rulesRead.value : undefined} />
       <fieldset disabled={busy || !connected} className="space-y-3">
         <legend className="font-medium">Clubhouse update</legend>
         {update && <p className="text-sm">Current {update.currentVersion}{update.availableVersion ? `; available ${update.availableVersion}` : ''}. {update.reason}</p>}
