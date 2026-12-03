@@ -1,3 +1,5 @@
+import * as path from 'path';
+import { assertRemoteManagementAuthority, withRemoteManagementAuthority } from '../remote-management-authority';
 import { describe, it, expect, vi, beforeEach } from 'vitest';
 
 const mockUpdateDurableConfig = vi.fn(async () => {});
@@ -48,4 +50,21 @@ describe('sleep reasons (#2104)', () => {
     mockUpdateDurableConfig.mockRejectedValueOnce(new Error('disk full'));
     await expect(recordSleep('/p', 'a1', { reason: 'user', at: AT.toISOString() })).resolves.toBeUndefined();
   });
+});
+
+it('records an observed sleep after the originating remote scope closes', async () => {
+  let release!: () => void, recorded: Promise<void> | undefined;
+  let persisted = false;
+  const event = new Promise<void>(resolve => { release = resolve; });
+  const info = { reason: 'user' as const, at: AT.toISOString() };
+  mockUpdateDurableConfig.mockImplementationOnce(async () => { assertRemoteManagementAuthority(); persisted = true; });
+  await withRemoteManagementAuthority(() => {}, async () => {
+    recorded = event.then(() => {
+      expect(() => assertRemoteManagementAuthority()).toThrow('No further management effect');
+      return recordSleep(path.resolve('project'), 'a1', info);
+    });
+  });
+  release(); await recorded;
+  expect(persisted).toBe(true);
+  expect(mockUpdateDurableConfig).toHaveBeenCalledWith(path.resolve('project'), 'a1', { lastSleep: info });
 });

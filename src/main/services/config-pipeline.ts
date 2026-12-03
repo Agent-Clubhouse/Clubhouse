@@ -1,3 +1,4 @@
+import { assertRemoteManagementAuthority, outsideRemoteManagementCall } from './remote-management-authority';
 import { isCopilotHooksDocument, isCopilotClubhouseHookEntry, hasUnrecognizedCopilotCallback } from '../orchestrators/copilot-hooks-document';
 import * as fsp from 'fs/promises';
 import * as path from 'path';
@@ -23,6 +24,7 @@ export async function removeEmptyCodexHooksDirectory(file: string): Promise<void
   if (!file.endsWith(path.join('.codex', 'hooks.json'))) return;
   try {
     // rmdir only removes an empty directory, preserving every user config file.
+    assertRemoteManagementAuthority();
     await fsp.rmdir(path.dirname(file));
   } catch (err) {
     const code = (err as NodeJS.ErrnoException).code;
@@ -69,6 +71,7 @@ async function cleanupCopilotHooksFile(file: string, options?: ConfigCleanupOpti
     if (kept.length || entries.length === 0) hooks[event] = kept;
   }
   try {
+    assertRemoteManagementAuthority();
     await fsp.writeFile(file, JSON.stringify({ ...current, hooks }, null, 2), 'utf-8');
     return true;
   } catch {
@@ -156,7 +159,7 @@ export function snapshotFile(agentId: string, filePath: string): Promise<void> {
  * Decrements refCount; when it hits 0, restores the original file.
  */
 export function restoreForAgent(agentId: string, options?: ConfigCleanupOptions): Promise<void> {
-  return withMutex(async () => {
+  return outsideRemoteManagementCall(() => withMutex(async () => {
     const files = agentFiles.get(agentId);
     if (!files) return;
 
@@ -174,21 +177,21 @@ export function restoreForAgent(agentId: string, options?: ConfigCleanupOptions)
         await removeEmptyCodexHooksDirectory(absPath);
       }
     }
-  });
+  }));
 }
 
 /**
  * Restore all snapshots immediately (for app quit).
  */
 export function restoreAll(options?: ConfigCleanupOptions): Promise<void> {
-  return withMutex(async () => {
+  return outsideRemoteManagementCall(() => withMutex(async () => {
     for (const [absPath, snapshot] of snapshots) {
       await restoreSnapshot(absPath, snapshot, options);
       await removeEmptyCodexHooksDirectory(absPath);
     }
     snapshots.clear();
     agentFiles.clear();
-  });
+  }));
 }
 
 /**
@@ -334,12 +337,14 @@ export function stripClubhouseHooksFromFile(filePath: string, options?: ConfigCl
     const cleaned = stripClubhouseHooks(settings);
     try {
       if (Object.keys(cleaned).length === 0) {
+        assertRemoteManagementAuthority();
         await fsp.unlink(absPath);
         await removeEmptyCodexHooksDirectory(absPath);
         appLog('core:config-pipeline', 'info', 'Stripped Clubhouse hooks from stopped agent (deleted, no remaining settings)', {
           meta: { filePath: absPath },
         });
       } else {
+        assertRemoteManagementAuthority();
         await fsp.writeFile(absPath, JSON.stringify(cleaned, null, 2), 'utf-8');
         appLog('core:config-pipeline', 'info', 'Stripped Clubhouse hooks from stopped agent', {
           meta: { filePath: absPath },
@@ -487,13 +492,16 @@ async function restoreJsonSnapshot(absPath: string, originalContent: string | nu
         delete cleaned.mcpServers;
       }
       if (Object.keys(cleaned).length === 0) {
+        assertRemoteManagementAuthority();
         await fsp.unlink(absPath);
         appLog('core:config-pipeline', 'info', `Restored (deleted, no remaining settings)`, { meta: { filePath: absPath } });
       } else {
+        assertRemoteManagementAuthority();
         await fsp.writeFile(absPath, JSON.stringify(cleaned, null, 2), 'utf-8');
         appLog('core:config-pipeline', 'info', `Restored (stripped Clubhouse hooks, preserved other settings)`, { meta: { filePath: absPath } });
       }
     } catch {
+      assertRemoteManagementAuthority();
       await fsp.unlink(absPath);
       appLog('core:config-pipeline', 'info', `Restored (deleted, not valid JSON)`, { meta: { filePath: absPath } });
     }
@@ -501,9 +509,11 @@ async function restoreJsonSnapshot(absPath: string, originalContent: string | nu
     try {
       const current = JSON.parse(await fsp.readFile(absPath, 'utf-8'));
       const cleaned = scrubClubhouseNonce(stripClubhouseMcp(stripClubhouseHooks(current)));
+      assertRemoteManagementAuthority();
       await fsp.writeFile(absPath, JSON.stringify(cleaned, null, 2), 'utf-8');
       appLog('core:config-pipeline', 'info', `Restored (stripped Clubhouse hooks)`, { meta: { filePath: absPath } });
     } catch {
+      assertRemoteManagementAuthority();
       await fsp.writeFile(absPath, cleanJsonSnapshotText(originalContent), 'utf-8');
       appLog('core:config-pipeline', 'info', `Restored original (current file corrupt)`, { meta: { filePath: absPath } });
     }
@@ -517,15 +527,17 @@ async function restoreTomlSnapshot(absPath: string, originalContent: string | nu
       const current = await fsp.readFile(absPath, 'utf-8');
       const cleaned = scrubClubhouseNonceToml(stripClubhouseMcpToml(current)).trim();
       if (cleaned.length === 0) {
+        assertRemoteManagementAuthority();
         await fsp.unlink(absPath);
         appLog('core:config-pipeline', 'info', `Restored TOML (deleted, no remaining config)`, { meta: { filePath: absPath } });
       } else {
+        assertRemoteManagementAuthority();
         await fsp.writeFile(absPath, cleaned + '\n', 'utf-8');
         appLog('core:config-pipeline', 'info', `Restored TOML (stripped Clubhouse MCP, preserved other config)`, { meta: { filePath: absPath } });
       }
     } catch {
       // File can't be read — try to delete
-      try { await fsp.unlink(absPath); } catch { /* already gone */ }
+      try { assertRemoteManagementAuthority(); await fsp.unlink(absPath); } catch { /* already gone */ }
       appLog('core:config-pipeline', 'info', `Restored TOML (deleted, unreadable)`, { meta: { filePath: absPath } });
     }
   } else {
@@ -533,9 +545,11 @@ async function restoreTomlSnapshot(absPath: string, originalContent: string | nu
     try {
       const current = await fsp.readFile(absPath, 'utf-8');
       const cleaned = scrubClubhouseNonceToml(stripClubhouseMcpToml(current));
+      assertRemoteManagementAuthority();
       await fsp.writeFile(absPath, cleaned, 'utf-8');
       appLog('core:config-pipeline', 'info', `Restored TOML (stripped Clubhouse MCP)`, { meta: { filePath: absPath } });
     } catch {
+      assertRemoteManagementAuthority();
       await fsp.writeFile(absPath, scrubClubhouseNonceToml(originalContent), 'utf-8');
       appLog('core:config-pipeline', 'info', `Restored TOML original (current file unreadable)`, { meta: { filePath: absPath } });
     }

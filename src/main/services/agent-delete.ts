@@ -1,3 +1,4 @@
+import { assertRemoteManagementAuthority } from './remote-management-authority';
 /**
  * Deleting a durable agent with its helpers (#3182). The delete dialog and the
  * delete_agent MCP tool both come here, so an orchestrator's helpers are
@@ -134,6 +135,7 @@ export async function deleteAgent(projectPath: string, agentId: string, request:
 
 /** Its orchestration gate as it is, to close while helpers settle and open again if the agent stays. */
 function closeGate(agentId: string): () => void {
+  assertRemoteManagementAuthority();
   if (!isOrchestrationEnabled(agentId)) return () => {};
   const crossProject = isCrossProjectEnabled(agentId);
   const control = orchestrationControl(agentId);

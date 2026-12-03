@@ -14,7 +14,7 @@ vi.mock('./clubhouse-mcp/binding-manager', () => ({ bindingManager: { getBinding
 vi.mock('./clubhouse-mcp/ask-outcome-observer', () => ({ observeAskOutcomes: async (run: () => Promise<unknown>) => ({ value: await run(), outcomes: state.outcomes }) }));
 vi.mock('./clubhouse-mcp/grant-check', () => ({ callerGrants: () => [] }));
 vi.mock('./agent-grants-store', () => ({ getAgentGrantRevision: () => state.grantRevision }));
-vi.mock('./agent-registry', () => ({ agentRegistry: { get: (id: string) => state.agents.get(id) } }));
+vi.mock('./agent-registry', () => ({ agentRegistry: { onAuthChange: () => () => {}, get: (id: string) => state.agents.get(id) } }));
 vi.mock('./agent-runtime', () => ({ getAgentRuntime: vi.fn() }));
 vi.mock('./dispatcher-federation-context', () => ({ federationTurnOpen: () => false, withFederationInput: (_input: unknown, run: () => unknown) => run() }));
 vi.mock('./dispatcher-federation-runtime', () => ({ countFederatedDuplicate: vi.fn(), federatedRequests: () => undefined, receiveFederatedNewsCause: vi.fn(), receiveFederatedRequest: vi.fn() }));
@@ -23,9 +23,9 @@ vi.mock('./annex-agent-calls', () => ({
   captureControllerPublication: () => ({ current: () => state.publication }),
   remoteMachineOf: (id: string) => (id.includes('@') ? id.slice(id.indexOf('@') + 1) : null),
 }));
-vi.mock('./dispatcher-federation', () => ({ remoteFederationController: () => (state.controller ? { agentId: state.controller } : undefined) }));
+vi.mock('./dispatcher-federation', () => ({ onFederationControllersChanged: () => () => {}, remoteFederationController: () => (state.controller ? { agentId: state.controller } : undefined) }));
 vi.mock('./dispatcher-federation-policy', async (original) => ({ ...await original<typeof import('./dispatcher-federation-policy')>(), federationDirection: () => ({}), federationMessageDirection: () => undefined }));
-vi.mock('./dispatcher/dispatcher-service', () => ({ getDispatcherAgentId: () => 'receiving-controller', isDispatcherEnabled: () => true }));
+vi.mock('./dispatcher/dispatcher-service', () => ({ onDispatcherChanged: () => () => {}, getDispatcherAgentId: () => 'receiving-controller', isDispatcherEnabled: () => true }));
 vi.mock('./dispatcher-follower-news', () => ({ isForwardedNewsCall: () => false, receiveFollowerNews: vi.fn() }));
 
 import { federationReceiver } from './dispatcher-federation-receiver';

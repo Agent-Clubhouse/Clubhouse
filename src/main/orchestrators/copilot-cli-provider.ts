@@ -1,3 +1,4 @@
+import { assertRemoteManagementAuthority } from '../services/remote-management-authority';
 import { readCopilotHooksConfig } from './copilot-hooks-config';
 import * as fsp from 'fs/promises';
 import * as path from 'path';
@@ -318,6 +319,7 @@ export class CopilotCliProvider extends BaseProvider implements HookCapable, Hea
 
     const githubDir = path.join(cwd, '.github');
     const hooksDir = path.join(githubDir, 'hooks');
+    assertRemoteManagementAuthority();
     await fsp.mkdir(hooksDir, { recursive: true });
 
     const settingsPath = path.join(hooksDir, 'hooks.json');
@@ -327,6 +329,7 @@ export class CopilotCliProvider extends BaseProvider implements HookCapable, Hea
     const mergedHooks = mergeHookEntries(existing, ourHooks, isCopilotClubhouseHookEntry);
     const merged = { ...existing, hooks: mergedHooks };
     if (!isDeepStrictEqual(existing, merged)) {
+      assertRemoteManagementAuthority();
       await fsp.writeFile(settingsPath, JSON.stringify(merged, null, 2), 'utf-8');
     }
   }

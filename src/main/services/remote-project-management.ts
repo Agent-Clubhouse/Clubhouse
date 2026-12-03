@@ -148,7 +148,7 @@ export async function manageRemoteProject(principal: AnnexPrincipal, operation: 
     const changes: Record<string, string | undefined> = {};
     for (const field of ['displayName', 'color', 'orchestrator']) if (input[field] !== undefined) changes[field] = input[field] === null ? undefined : String(input[field]).trim();
     if (typeof input.icon === 'string') changes.icon = await projects.saveCroppedIcon(projectId!, input.icon);
-    if (input.icon === null) { await projects.removeIconFile(projectId!); changes.icon = undefined; }
+    if (input.icon === null) changes.icon = '';
     const updated = await projects.update(projectId!, changes as Parameters<typeof projects.update>[1]);
     return completed({ status: 'completed', computer, project: updated.find(p => p.id === projectId), message: 'Project settings saved.' });
   } finally { locks.delete(key); }

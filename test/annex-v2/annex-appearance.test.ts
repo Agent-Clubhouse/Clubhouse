@@ -175,6 +175,9 @@ describe('every appearance change reaches a phone as a snapshot', () => {
     return file;
   };
   const agentIconFile = async (name: string) => (await agentConfig.agentIconFilePath(name))!;
+  // Upload names include a UUID (#4149); direct edits must target the registered image.
+  const currentAgentIconFile = async () => agentIconFile((await agentConfig.getDurableConfig(projectPath, agentId))!.icon!);
+  const currentProjectIconFile = async () => (await projectStore.iconFilePath((await projectStore.list()).find(p => p.id === projectId)!.icon!))!;
 
   beforeAll(async () => {
     registerAgentHandlers();
@@ -245,7 +248,7 @@ describe('every appearance change reaches a phone as a snapshot', () => {
       expect(agentIn(snapshot)).toBeDefined();
     }, 30_000);
 
-    it('a second crop, under the same file name', async () => {
+    it('a second crop replaces the first image', async () => {
       const bytes = png(2);
       await expectSnapshotAfter(
         () => ipc(IPC.AGENT.SAVE_ICON, projectPath, agentId, dataUrl(bytes)),
@@ -323,7 +326,7 @@ describe('every appearance change reaches a phone as a snapshot', () => {
       const before = snapshots().length;
 
       const replaced = png(6, 48);
-      fs.writeFileSync(await agentIconFile(`${agentId}.png`), replaced);
+      fs.writeFileSync(await currentAgentIconFile(), replaced);
       await settle();
       expect(snapshots()).toHaveLength(before);
       expect(snapshots().at(-1).agentIcons[agentId]).toBe(dataUrl(first));
@@ -332,7 +335,7 @@ describe('every appearance change reaches a phone as a snapshot', () => {
 
       // The same size counts too, as long as the time differs.
       const sameSize = png(7, 48);
-      const file = await agentIconFile(`${agentId}.png`);
+      const file = await currentAgentIconFile();
       fs.writeFileSync(file, sameSize);
       fs.utimesSync(file, new Date(), new Date(Date.now() + 5000));
       await expectSnapshotAfter(() => annexServer.broadcastSnapshotRefresh(), (p) => p.agentIcons[agentId] === dataUrl(sameSize));
@@ -340,7 +343,7 @@ describe('every appearance change reaches a phone as a snapshot', () => {
   });
 
   describe('a project', () => {
-    it('image through the Settings crop, and again under the same file name', async () => {
+    it('image through the Settings crop, and a replacement crop', async () => {
       for (const fill of [10, 11]) {
         const bytes = png(fill);
         await expectSnapshotAfter(
@@ -384,7 +387,7 @@ describe('every appearance change reaches a phone as a snapshot', () => {
       const before = snapshots().length;
 
       const replaced = png(15, 48);
-      fs.writeFileSync((await projectStore.iconFilePath(`${projectId}.png`))!, replaced);
+      fs.writeFileSync(await currentProjectIconFile(), replaced);
       await settle();
       expect(snapshots()).toHaveLength(before);
 
@@ -412,7 +415,7 @@ describe('every appearance change reaches a phone as a snapshot', () => {
       expect(refSnapshots().at(-1).projectIcons).toEqual({});
     };
 
-    it('an agent crop, another under the same file name, a direct replacement, then removal', async () => {
+    it('an agent crop, a replacement crop, a direct edit, then removal', async () => {
       await quiet();
       for (const fill of [30, 31]) {
         const bytes = png(fill);
@@ -421,7 +424,7 @@ describe('every appearance change reaches a phone as a snapshot', () => {
 
       const replaced = png(32, 48);
       const before = refSnapshots().length;
-      fs.writeFileSync(await agentIconFile(`${agentId}.png`), replaced);
+      fs.writeFileSync(await currentAgentIconFile(), replaced);
       await settle();
       expect(refSnapshots()).toHaveLength(before);
       await refsShow(() => annexServer.broadcastSnapshotRefresh(), (r) => r.agents[agentId]?.version === version(replaced));
@@ -429,7 +432,7 @@ describe('every appearance change reaches a phone as a snapshot', () => {
       await refsShow(() => ipc(IPC.AGENT.REMOVE_ICON, projectPath, agentId), (r) => !!r && r.agents[agentId] === undefined);
     }, 60_000);
 
-    it('a project crop, another under the same file name, then removal', async () => {
+    it('a project crop, a replacement crop, then removal', async () => {
       for (const fill of [33, 34]) {
         const bytes = png(fill);
         await refsShow(() => ipc(IPC.PROJECT.SAVE_CROPPED_ICON, projectId, dataUrl(bytes)), (r) => r.projects[projectId]?.version === version(bytes));
@@ -462,7 +465,7 @@ describe('every appearance change reaches a phone as a snapshot', () => {
       await expectSnapshotAfter(() => callTool(dispatcherId, 'update_agent', { emoji: '🛰️' }), (p) => shown(p)?.emoji === '🛰️');
     }, 30_000);
 
-    it('image through the Settings crop, again under the same file name, then removed', async () => {
+    it('image through the Settings crop, a replacement crop, then removed', async () => {
       for (const fill of [20, 21]) {
         const bytes = png(fill);
         await expectSnapshotAfter(

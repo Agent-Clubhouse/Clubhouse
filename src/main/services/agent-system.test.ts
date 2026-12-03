@@ -1,3 +1,4 @@
+import { captureRemoteManagementAuthority, RemoteManagementAuthorityError, withRemoteManagementAuthority } from './remote-management-authority';
 import { sessionCaptureOutcome, noteSessionCaptureOutcome, sessionCaptureFor, trackSessionCapture } from './session-capture-barrier';
 import { beginProviderAttempt, getProviderRecovery, noteProviderRecovery } from './provider-recovery';
 import { managedProviderPlatformCapability } from './managed-provider-platform';
@@ -1911,6 +1912,42 @@ describe('agent-system', () => {
   });
 
   describe('killAgent', () => {
+    it('gives an accepted runtime independent event resources after its creation fence', async () => {
+      let release!: () => void, later: Promise<unknown> | undefined;
+      const event = new Promise<void>(resolve => { release = resolve; });
+      mockGetSpawnMode.mockReturnValue('interactive');
+      mockPtySpawn.mockImplementationOnce(async (...args) => {
+        args[7].beforeCreate();
+        later = event.then(() => captureRemoteManagementAuthority());
+      });
+      const projectPath = path.resolve('project');
+      await withRemoteManagementAuthority(() => {},
+        () => spawnAgent({ agentId: 'accepted-remote', projectPath, cwd: projectPath, kind: 'quick' }));
+      release();
+      expect(await later).toBeUndefined();
+    });
+    it('carries remote authority to the final PTY creation callback after native preparation', async () => {
+      let live = true;
+      mockGetSpawnMode.mockReturnValue('interactive');
+      mockPtySpawn.mockImplementationOnce(async (...args) => {
+        await Promise.resolve(); live = false;
+        expect(args[7]?.beforeCreate).toBeTypeOf('function');
+        args[7].beforeCreate();
+      });
+      const projectPath = path.resolve('project');
+      await expect(withRemoteManagementAuthority(() => { if (!live) throw new RemoteManagementAuthorityError(); },
+        () => spawnAgent({ agentId: 'remote-create', projectPath, cwd: projectPath, kind: 'quick' }))).rejects.toThrow('No further management effect');
+    });
+
+    it.each(['cancel', 'provider'] as const)('refuses revoked remote authority after the %s await without a local stop override', async stage => {
+      let live = true;
+      if (stage === 'cancel') mockCancelChatStart.mockImplementationOnce(async () => { await Promise.resolve(); live = false; return false; });
+      else mockPeekProjects.mockImplementationOnce(async () => { await Promise.resolve(); live = false; return []; });
+      await expect(withRemoteManagementAuthority(() => { if (!live) throw new RemoteManagementAuthorityError(); },
+        () => killAgent('agent-1', path.resolve('project')))).rejects.toThrow('No further management effect');
+      expect(mockPtyGracefulKill).not.toHaveBeenCalled();
+    });
+
     it('refuses a strict stop at entry before cancelling a chat start', async () => {
       await expect(killAgent('agent-1', '/project', undefined, 'user', {
         throwOnFailure: true, beforeStop: () => { throw new Error('restart authority changed'); },

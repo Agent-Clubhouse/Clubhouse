@@ -143,8 +143,8 @@ describe('updateAgentAppearance', () => {
   it('changes an agent\'s color and emoji, itself by default', async () => {
     const result = await updateAgentAppearance(SELF, undefined, { color: 'teal', emoji: '🦊' });
     expect(agentConfig.updateDurable).toHaveBeenCalledWith('/one', 'a1', { color: 'teal', emoji: '🦊' });
-    // The emoji replaces any image, so its file goes.
-    expect(agentConfig.removeAgentIconFile).toHaveBeenCalledWith('a1');
+    // Native metadata publication owns cleanup after the durable commit.
+    expect(agentConfig.removeAgentIconFile).not.toHaveBeenCalled();
     expect(result.id).toBe('a1');
   });
 
@@ -158,7 +158,7 @@ describe('updateAgentAppearance', () => {
   it('removes the image and the emoji with empty strings', async () => {
     await updateAgentAppearance(SELF, undefined, { emoji: '', imagePath: '' });
     expect(agentConfig.updateDurable).toHaveBeenCalledWith('/one', 'a1', { emoji: null, icon: null });
-    expect(agentConfig.removeAgentIconFile).toHaveBeenCalledWith('a1');
+    expect(agentConfig.removeAgentIconFile).not.toHaveBeenCalled();
   });
 
   it('never renames: a name in the updates isn\'t written', async () => {

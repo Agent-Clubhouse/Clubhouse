@@ -2,10 +2,16 @@ import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import * as fsp from 'fs/promises';
 import * as path from 'path';
 import * as os from 'os';
+import { withRemoteManagementAuthority } from '../remote-management-authority';
 
 vi.mock('electron', () => ({
   app: { getPath: () => '/tmp/clubhouse-test' },
 }));
+
+vi.mock('fs/promises', async original => {
+  const actual = await original<typeof import('fs/promises')>();
+  return { ...actual, writeFile: vi.fn(actual.writeFile), rename: vi.fn(actual.rename) };
+});
 
 vi.mock('../log-service', () => ({
   appLog: vi.fn(),
@@ -41,6 +47,26 @@ describe('MCP Injection', () => {
 
   afterEach(async () => {
     await fsp.rm(tmpDir, { recursive: true, force: true });
+  });
+
+  it.each(['json', 'toml'] as const)('independent review: remote MCP %s injection refuses after staged bytes when authority is revoked', async format => {
+    const file = path.join(tmpDir, format === 'json' ? '.mcp.json' : path.join('.codex', 'config.toml'));
+    const original = format === 'json' ? '{"mcpServers":{"personal":{"command":"mine"}}}' : 'model = "mine"\n';
+    await fsp.mkdir(path.dirname(file), { recursive: true }); await fsp.writeFile(file, original);
+    const actual = await vi.importActual<typeof import('fs/promises')>('fs/promises');
+    let live = true, staged = false;
+    const write = vi.spyOn(fsp, 'writeFile').mockImplementation(async (...args) => {
+      await actual.writeFile(...args);
+      if (String(args[0]).startsWith(file + '.tmp.')) { staged = true; live = false; }
+    });
+    const rename = vi.spyOn(fsp, 'rename');
+    try {
+      const outcome = await withRemoteManagementAuthority(() => { if (!live) throw new Error('review authority revoked'); }, () => injectClubhouseMcp(tmpDir, 'review-agent', 12345, format === 'toml' ? { configDir: '.codex', mcpConfigFile: path.join('.codex', 'config.toml'), settingsFormat: 'toml' } : undefined)).then(() => 'completed', error => error instanceof Error ? error.message : String(error));
+      expect(staged).toBe(true);
+      expect.soft(outcome).toBe('review authority revoked');
+      expect.soft(rename).not.toHaveBeenCalled();
+      expect(await fsp.readFile(file, 'utf8')).toBe(original);
+    } finally { write.mockRestore(); rename.mockRestore(); }
   });
 
   describe('injectClubhouseMcp', () => {
