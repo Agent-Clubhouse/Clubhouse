@@ -1,3 +1,5 @@
+import { setChatFileExpiryCheck } from './services/agent-runtime/chat-files';
+import { isExpiredMessageFile } from './services/clubhouse-mcp/tools/message-file-store';
 import { nativeFileSaveRuntime } from './services/native-file-save-binding';
 import { initializeDurableProjects } from './services/agent-config';
 import * as path from 'path';
@@ -300,6 +302,7 @@ app.on('ready', async () => {
     activeWatchCount: getActiveWatchCount,
   });
 
+  setChatFileExpiryCheck(isExpiredMessageFile);
   markStartup('register_ipc_start');
   registerAllHandlers();
   markStartup('register_ipc_end');
