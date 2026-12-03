@@ -338,7 +338,8 @@ export class HumanArtifactService {
       let cleanupFailed = result.cleanupFailed;
       try { await artifact.cleanup(); this.received.delete(id); } catch { cleanupFailed = true; /* telemetry-exempt: known save and private-cache cleanup are separate outcomes */ }
       return { offer: saved.offer, cleanupFailed };
-    } catch (error) {
+    } catch (caught) {
+      let error = caught;
       if (error instanceof HandoffTransferInterrupted) {
         // A cancel/retirement after receiver teardown must still release owned staging.
         try { check(); }

@@ -107,7 +107,8 @@ export async function receiveHandoffArtifact(options: ReceiveHandoffArtifactOpti
     }
     const verified = await openFrozenHandoffArtifact(stage.root, manifest, options.authorize, options.current);
     await check(); verified.assertCurrent(); return verified;
-  } catch (failure) {
+  } catch (caught) {
+    let failure = caught;
     if (failure instanceof HandoffTransferInterrupted) {
       // The pipeline's own abort drains reads; only the original save can authorize resume.
       try {
