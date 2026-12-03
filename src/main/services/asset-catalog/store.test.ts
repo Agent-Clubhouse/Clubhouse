@@ -1417,6 +1417,19 @@ describe('the Dispatcher builder grant (#2900)', { timeout: REAL_IO_TIMEOUT_MS }
   });
 });
 
+describe('paired desktop catalog actor (#4280)', { timeout: REAL_IO_TIMEOUT_MS }, () => {
+  it('accepts the authenticated desktop peer actor and retains its audit attribution without a Dispatcher grant', async () => {
+    const peer = 'a'.repeat(64);
+    await withSettingsSurface('annex_desktop', peer, async () => {
+      const made = await store.createAsset({ kind: 'block', name: 'From paired desktop', payload: doc() });
+      await store.saveRevision({ assetId: made.id, expectedRevision: 1, payload: doc('Paired human edit') });
+      expect((await store.read()).assets[made.id].headRevision).toBe(2);
+      expect((await readSettingsAudit(50)).some(row => row.surface === 'annex_desktop' && row.actorId === peer && row.outcome === 'ok')).toBe(true);
+      expect(await code(installBuiltinAsset(store, { assetId: 'builtin-peer', builtinId: 'builtin-peer', kind: 'block', name: 'Peer cannot install builtins', expectedRevision: 0, payload: doc() }))).toBe('agent_not_permitted');
+    });
+  });
+});
+
 describe('agents can only read', { timeout: REAL_IO_TIMEOUT_MS }, () => {
   it.each([
     ['the MCP surface', 'mcp', 'agent-9'],

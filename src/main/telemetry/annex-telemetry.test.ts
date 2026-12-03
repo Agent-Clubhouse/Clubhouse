@@ -66,6 +66,16 @@ describe('helpers', () => {
 });
 
 describe('REST route templates', () => {
+  it.each([
+    ['GET', /^\/api\/v1\/projects\/([^/?]+)\/agents\/([^/?]+)\/managed-skills\/(?:new|parts\/([^/?]+))$/, 'GET /api/v1/projects/:id/agents/:id/managed-skills/:part'],
+    ['POST', /^\/api\/v1\/projects\/([^/?]+)\/agents\/([^/?]+)\/managed-skills\/(?:new|parts\/([^/?]+))\/reviews$/, 'POST /api/v1/projects/:id/agents/:id/managed-skills/:part/reviews'],
+    ['GET', /^\/api\/v1\/projects\/([^/?]+)\/agents\/([^/?]+)\/managed-skills\/(?:new|parts\/([^/?]+))\/stages\/([^/?]+)\/chunks\?offset=([0-9]+)$/, 'GET /api/v1/projects/:id/agents/:id/managed-skills/:part/stages/:id/chunks'],
+  ])('templates the staged skill %s route without part identity or offset query', (method, pattern, expected) => {
+    const template = routeTemplate(method as string, pattern as RegExp);
+    expect(template).toBe(expected);
+    expect(getAttributeSpec('clubhouse.annex.route')?.values).toContain(template);
+  });
+
   it('classifies the dedicated MCP Actions GET without retaining caller query or human-catalog identity', () => {
     const template = routeTemplate('GET', /^\/api\/v1\/network\/agent-actions-catalog(?:\?.*)?$/);
     expect(template).toBe('GET /api/v1/network/agent-actions-catalog');

@@ -192,7 +192,7 @@ function isCompositionShape(composition: unknown): boolean {
     && Array.isArray(composition.additions) && Array.isArray(composition.removals) && isRecord(composition.floors);
 }
 
-/** Agent-facing ways in. A user's are `ui` and `mobile`; `persona` and `system` are Clubhouse acting for one. */
+/** Agent-facing ways in. A user's include `ui`, `mobile` and `annex_desktop`; `persona` and `system` are Clubhouse acting for one. */
 const AGENT_SURFACES = new Set(['mcp', 'cli', 'dispatcher']);
 
 /**
@@ -210,6 +210,8 @@ export function withDispatcherCatalogWrites<T>(dispatcherId: string, fn: () => T
 function isUserWritePermitted(): boolean {
   const { surface, actorId } = currentSettingsOrigin();
   if (surface === 'dispatcher' && actorId && dispatcherGrant.getStore() === actorId) return true;
+  // The paired desktop's actor is its host-authenticated peer fingerprint, not an agent id.
+  if (surface === 'annex_desktop') return true;
   return !actorId && !AGENT_SURFACES.has(surface);
 }
 

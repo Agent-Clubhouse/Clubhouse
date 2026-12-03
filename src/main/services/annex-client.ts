@@ -1,6 +1,9 @@
 import { finishHumanGroupRoleChange, isHumanGroupRolesView, isHumanGroupRoleChange, HUMAN_GROUP_ROLES_LIMITS, type HumanGroupRolesView, type HumanGroupRoleChange } from '../../shared/human-group-roles';
 import { MANAGED_TEMPLATES_PREFIX, MANAGED_TEMPLATES_BYTES, isTemplateTarget, isTemplateView, isTemplateChange, isTemplateAdmission, isTemplateReceipt, sameTemplateTarget, type TemplateTarget, type LocalTemplateView, type LocalTemplateChange } from '../../shared/remote-managed-templates';
 import { GROUP_DELETE_PREFIX as DELETE_PREFIX, GROUP_DELETE_LIMITS as DELETE_LIMITS, isGroupDeleteView, isGroupDeleteChange, isGroupDeleteAdmission, isGroupDeleteReceipt, type LocalGroupDeleteView, type LocalGroupDeleteChange, type GroupDeleteAdmission, type GroupDeleteReceipt, type GroupDeleteSummary } from '../../shared/remote-group-delete';
+import { MANAGED_SKILLS_PREFIX, MANAGED_SKILL_CONTROL_BYTES, MANAGED_PAYLOAD_LIMITS, isManagedSkillHeader, isManagedPayloadChunk, isManagedPayloadDescriptor, isLocalManagedSkillChange, isManagedSkillAdmission, isManagedSkillReceipt, type LocalManagedSkillView, type LocalManagedSkillChange, type ManagedSkillChange } from '../../shared/remote-managed-payloads';
+import { parseManagedSkillDraft } from './managed-skill-payload';
+import { canonicalHash } from './asset-catalog/planner';
 import { MANAGED_PARTS_PREFIX, MANAGED_PARTS_LIMITS, isManagedPartTarget, sameManagedPartTarget, isManagedPartView, isManagedPartChange, isManagedPartAdmission, isManagedPartReceipt, type ManagedPartTarget, type LocalManagedPartView, type LocalManagedPartChange } from '../../shared/remote-managed-parts';
 import { MANAGED_SETUP_PREFIX, MANAGED_SETUP_LIMITS, isManagedSetupTarget, sameManagedSetupTarget, isManagedSetupView, isManagedSetupChange, isManagedSetupAdmission, isManagedSetupReceipt, type ManagedSetupTarget, type LocalManagedSetupView, type LocalManagedSetupChange } from '../../shared/remote-managed-setup';
 import { isAgentLaunchCatalogTarget, isAgentLaunchCatalogView, LAUNCH_CATALOG_PREFIX, LAUNCH_CATALOG_LIMITS, type AgentLaunchCatalogTarget } from '../../shared/remote-agent-launch-catalog';
@@ -4904,7 +4907,7 @@ async function reviewHostOperation(host: string, prefix: string, route: string, 
     connectionEpoch: satellite ? connectionEpochs.get(satellite.id) ?? 0 : 0, linkEpoch: annexControl.getAcceptedLinkEpoch(fingerprint), controller: new AbortController() };
   if (instruction) {
     const proof = instruction.readProof;
-    if (!([AGENT_INSTRUCTIONS_ERROR_PREFIX, AGENT_PROVIDER_SKILLS_ERROR_PREFIX, AGENT_PROVIDER_MCP_ERROR_PREFIX, AGENT_PERMISSIONS_ERROR_PREFIX, MANAGED_SETUP_PREFIX, MANAGED_PARTS_PREFIX, MANAGED_TEMPLATES_PREFIX] as string[]).includes(prefix) || !/^[a-f0-9]{64}$/.test(proof)
+    if (!([AGENT_INSTRUCTIONS_ERROR_PREFIX, AGENT_PROVIDER_SKILLS_ERROR_PREFIX, AGENT_PROVIDER_MCP_ERROR_PREFIX, AGENT_PERMISSIONS_ERROR_PREFIX, MANAGED_SETUP_PREFIX, MANAGED_PARTS_PREFIX, MANAGED_TEMPLATES_PREFIX, MANAGED_SKILLS_PREFIX] as string[]).includes(prefix) || !/^[a-f0-9]{64}$/.test(proof)
       || !timingSafeEqual(Buffer.from(proof, 'hex'), Buffer.from(instructionReadProof(lease, instruction.document, instruction.target, instruction.revision), 'hex'))) throw new Error(`${prefix}_read_retired`);
   }
   const expires = performance.now() + HOST_OPERATION_LIMITS.admissionMs;
@@ -5091,6 +5094,77 @@ export async function requestManagedPartsOutcome(host: string, target: ManagedPa
   const result = await hostOperationRequest(host, MANAGED_PARTS_PREFIX, `managed-parts/operations/${encodeURIComponent(operation)}`, HOST_OPERATION_LIMITS.responseBytes, undefined, document);
   if (!lease.current() || !isManagedPartReceipt(result, target, operation)) throw new Error('managed_parts_invalid_response');
   return result;
+}
+
+/** Main-only skills proof domain; page code never supplies a transport/document nonce. */
+const managedSkillsProofTarget = (target: ManagedPartTarget) => ({ ...target, name: JSON.stringify(['skill', target.partId ?? null]) });
+const managedSkillsRoute = (target: ManagedPartTarget) => `projects/${encodeURIComponent(target.projectId)}/agents/${encodeURIComponent(target.agentId)}/managed-skills/${target.partId ? `parts/${encodeURIComponent(target.partId)}` : 'new'}`;
+export async function requestManagedSkills(host: string, target: ManagedPartTarget, document: InstructionDocumentScope): Promise<LocalManagedSkillView> {
+  if (!isManagedPartTarget(target)) throw new Error('managed_skills_invalid');
+  const lease = instructionTransport(host), route = managedSkillsRoute(target);
+  const current = () => { document.current(); if (!satelliteRequestCurrent(lease)) throw new Error('managed_skills_transport_retired'); };
+  current(); const header = await hostOperationRequest(host, MANAGED_SKILLS_PREFIX, route, 2 * 1024 * 1024, undefined, document); current();
+  if (!isManagedSkillHeader(header, target)) throw new Error('managed_skills_invalid_response');
+  const { payload, ...view } = header;
+  if (!payload || !header.part) return { ...view, part: null, readProof: instructionReadProof(lease, document, managedSkillsProofTarget(target), header.revision) };
+  const chunks: Buffer[] = []; let offset = 0;
+  do {
+    const chunk = await hostOperationRequest(host, MANAGED_SKILLS_PREFIX, `${route}/stages/${encodeURIComponent(payload.session)}/chunks?offset=${offset}`, MANAGED_SKILL_CONTROL_BYTES, undefined, document); current();
+    if (!isManagedPayloadChunk(chunk) || chunk.offset !== offset || chunk.total !== payload.bytes || chunk.digest !== payload.digest) throw new Error('managed_skills_invalid_response');
+    const bytes = Buffer.from(chunk.data, 'base64');
+    if (bytes.toString('base64') !== chunk.data || bytes.length !== chunk.next - offset || chunk.next < payload.bytes && chunk.next <= offset) throw new Error('managed_skills_invalid_response');
+    chunks.push(bytes); offset = chunk.next;
+  } while (offset < payload.bytes);
+  const bytes = Buffer.concat(chunks, payload.bytes);
+  if (createHash('sha256').update(bytes).digest('hex') !== payload.digest) throw new Error('managed_skills_invalid_response');
+  const draft = parseManagedSkillDraft(bytes, { builtin: header.part.builtin, preserve: true }); current();
+  if (draft.name !== header.part.name || draft.description !== header.part.description) throw new Error('managed_skills_invalid_response');
+  return { ...view, part: { ...header.part, content: draft.content }, readProof: instructionReadProof(lease, document, managedSkillsProofTarget(target), header.revision) };
+}
+export async function reviewManagedSkills(host: string, change: LocalManagedSkillChange, document: InstructionDocumentScope) {
+  if (!isLocalManagedSkillChange(change)) throw new Error('managed_skills_invalid');
+  const lease = instructionTransport(host), { target, revision, readProof, action } = change, route = managedSkillsRoute(target);
+  const current = () => { document.current(); if (!satelliteRequestCurrent(lease)) throw new Error('managed_skills_transport_retired'); };
+  const proof = () => {
+    current(); if (!timingSafeEqual(Buffer.from(readProof, 'hex'), Buffer.from(instructionReadProof(lease, document, managedSkillsProofTarget(target), revision), 'hex'))) throw new Error('managed_skills_read_retired');
+  };
+  proof(); const raw: ManagedSkillChange = { target, revision, action };
+  let expected: ReturnType<typeof parseManagedSkillDraft> | undefined;
+  if (change.draft) {
+    const bytes = Buffer.from(JSON.stringify(change.draft)); expected = parseManagedSkillDraft(bytes); proof();
+    const digest = createHash('sha256').update(bytes).digest('hex');
+    let stage = await hostOperationRequest(host, MANAGED_SKILLS_PREFIX, route + '/stages', MANAGED_SKILL_CONTROL_BYTES, { revision, bytes: bytes.length, digest }, document); proof();
+    if (!isManagedPayloadDescriptor(stage) || stage.mode !== 'write' || stage.state !== 'receiving' || stage.offset !== 0 || stage.bytes !== bytes.length || stage.digest !== digest) throw new Error('managed_skills_invalid_response');
+    const session = stage.session;
+    for (let offset = 0; offset < bytes.length; offset += MANAGED_PAYLOAD_LIMITS.chunkBytes) {
+      const next = Math.min(bytes.length, offset + MANAGED_PAYLOAD_LIMITS.chunkBytes);
+      stage = await hostOperationRequest(host, MANAGED_SKILLS_PREFIX, `${route}/stages/${encodeURIComponent(session)}/chunks`, MANAGED_SKILL_CONTROL_BYTES, { offset, data: bytes.subarray(offset, next).toString('base64') }, document); proof();
+      if (!isManagedPayloadDescriptor(stage) || stage.session !== session || stage.state !== 'receiving' || stage.mode !== 'write' || stage.bytes !== bytes.length || stage.offset !== next || stage.digest !== digest) throw new Error('managed_skills_invalid_response');
+    }
+    stage = await hostOperationRequest(host, MANAGED_SKILLS_PREFIX, `${route}/stages/${encodeURIComponent(session)}/seal`, MANAGED_SKILL_CONTROL_BYTES, {}, document); proof();
+    if (!isManagedPayloadDescriptor(stage) || stage.session !== session || stage.mode !== 'write' || stage.state !== 'sealed' || stage.bytes !== bytes.length || stage.offset !== bytes.length || stage.digest !== digest) throw new Error('managed_skills_invalid_response');
+    raw.stage = { session, digest };
+  }
+  const { target: _target, ...body } = raw;
+  const expectedBytes = expected?.content.files.reduce((n, f) => n + (f.encoding === 'base64' ? Buffer.from(f.content, 'base64').length : Buffer.byteLength(f.content)), 0);
+  const result = await reviewHostOperation(host, MANAGED_SKILLS_PREFIX, route + '/reviews', target, body, MANAGED_SKILL_CONTROL_BYTES,
+    (v): v is { operation: string; admission: string } => isManagedSkillAdmission(v, raw) && (!expected || v.summary.name === expected.name
+      && v.summary.description === expected.description && v.summary.skillName === expected.content.skillName && v.summary.files === expected.content.files.length
+      && v.summary.bytes === expectedBytes && v.summary.payloadHash === canonicalHash(expected.content)), { document, readProof, target: managedSkillsProofTarget(target), revision });
+  if (!isManagedSkillAdmission(result, raw)) throw new Error('managed_skills_invalid_response');
+  return result;
+}
+export async function submitManagedSkills(host: string, target: ManagedPartTarget, commit: { operation: string; admission: string }, document: InstructionDocumentScope) {
+  const result = await submitHostOperation(host, MANAGED_SKILLS_PREFIX, 'managed-skills/operations', target, sameManagedPartTarget, commit, document);
+  if (!isManagedSkillReceipt(result, target, commit.operation)) throw new Error('managed_skills_invalid_response'); return result;
+}
+export async function requestManagedSkillsOutcome(host: string, target: ManagedPartTarget, operation: string, document: InstructionDocumentScope) {
+  const lease = hostOperationLeases.get(operation);
+  if (!lease || lease.prefix !== MANAGED_SKILLS_PREFIX || lease.host !== host.toLowerCase() || !lease.instructions || !lease.used
+    || lease.instructions.document !== document.nonce || !instructionDocumentCurrent(document) || !lease.current() || lease.instructions.statusExpires <= performance.now()
+    || !sameManagedPartTarget(lease.subject as ManagedPartTarget, target)) throw new Error('managed_skills_transport_retired');
+  const result = await hostOperationRequest(host, MANAGED_SKILLS_PREFIX, `managed-skills/operations/${encodeURIComponent(operation)}`, HOST_OPERATION_LIMITS.responseBytes, undefined, document);
+  if (!lease.current() || !isManagedSkillReceipt(result, target, operation)) throw new Error('managed_skills_invalid_response'); return result;
 }
 
 export async function requestAgentProviderSkillsInventory(host: string, target: AgentProviderSkillsAgent, document: InstructionDocumentScope) {
