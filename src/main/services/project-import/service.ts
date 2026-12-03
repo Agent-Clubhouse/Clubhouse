@@ -524,7 +524,7 @@ export class ProjectImportService {
       // A committed retirement intent takes precedence even after a postcommit-close error.
       // Status can still report an in-memory terminal failure when history is unavailable.
       const durable = stored
-        ? await this.deps.store.get().then(state => state.receipts.find(r => r.id === importId)).catch(() => undefined)
+        ? await this.deps.store.get().then(state => state.receipts.find(r => r.id === importId)).catch((): undefined => undefined)
         : (await this.deps.store.get()).receipts.find(r => r.id === importId);
       if (!stored || durable?.retirement) stored = durable;
     }
