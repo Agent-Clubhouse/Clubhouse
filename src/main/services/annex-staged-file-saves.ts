@@ -327,7 +327,17 @@ export class StagedFileSaves {
           const initialStage = await this.supported(r.stage);
           if (this.windows ? !this.windows.privateAccess(initialStage) : initialStage.saveMetadata !== r.metadata) throw new RemoteFileError('unsupported_inherited_stage_metadata');
           await this.persist(r); this.schedule(r);
-        } catch (cause) { const error = this.nativeError(cause); await this.cleanup(r); r.state = 'failed'; r.reason = error instanceof RemoteFileError ? error.code : 'staging_failed'; r.expires = this.now() + LIMIT.sessionTtlMs; await this.persist(r); this.schedule(r); throw error; }
+        } catch (cause) {
+          const error = this.nativeError(cause);
+          try {
+            await this.cleanup(r);
+            r.state = 'failed'; r.reason = error instanceof RemoteFileError ? error.code : 'staging_failed'; r.expires = this.now() + LIMIT.sessionTtlMs;
+            await this.persist(r); this.schedule(r);
+          } catch {
+            // telemetry-exempt: preserve the admission failure; a secondary cleanup/journal failure leaves durable recovery in control.
+          }
+          throw error;
+        }
         return this.disposition(r);
       }
       if (!r || r.owner !== owner || r.target !== target) throw new RemoteFileError('save_session_not_owned');

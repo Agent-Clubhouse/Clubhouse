@@ -75,6 +75,22 @@ describe.skipIf(process.platform === 'win32')('bounded staged editor saves on te
     expect(await call({ op: 'saveCommit', session: id })).toMatchObject({ state: 'failed' });
     expect(prepare).toHaveBeenCalledTimes(2); expect(await fs.readFile(target)).toEqual(original); await noStage();
   });
+  it('keeps the original admission error when catch-path persistence fails, after cleaning the stage', async () => {
+    const admission = new RemoteFileError('unsupported_linux_metadata_restore_failed'); let refused = false;
+    saves = new StagedFileSaves({ journalRoot: () => path.join(root, 'journal'), inspect, metadataBackend: {
+      inspect: async () => 'fingerprint', prepare: async () => { refused = true; throw admission; },
+    } });
+    const rename = (await vi.importActual<typeof import('fs/promises')>('fs/promises')).rename;
+    const secondary = Object.assign(new Error('catch-path journal failure'), { code: 'EIO' });
+    const spy = vi.mocked(fs.rename).mockImplementation(async (from, to) => { if (refused) throw secondary; return rename(from, to); });
+    const id = randomUUID();
+    try {
+      await expect(begin(Buffer.from('draft'), id)).rejects.toBe(admission);
+      expect(refused).toBe(true); expect(spy.mock.calls.filter(([from]) => String(from).endsWith('.json.next'))).toHaveLength(2);
+      await noStage(); expect(await fs.readFile(target)).toEqual(original);
+      expect(await call({ op: 'saveStatus', session: id })).toMatchObject({ state: 'failed', reason: admission.code });
+    } finally { spy.mockRestore(); }
+  });
   it('recovers a committing metadata-backed journal as unknown without restoring or replaying', async () => {
     const prepare = vi.fn(async () => {});
     const options = { journalRoot: () => path.join(root, 'journal'), inspect, metadataBackend: { inspect: async () => 'fingerprint', prepare } };

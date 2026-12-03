@@ -46,6 +46,23 @@ describe.skipIf(process.platform !== 'win32' || !native)('real Windows native la
     expect(await fs.readdir(directory)).toEqual([path.basename(primary)]);
     io.checkDirectorySync(directory);
   });
+  it('renames a held source over an existing name in the same held directory', async () => {
+    const source = path.join(root, 'rename-source.tmp'); await fs.writeFile(source, draft);
+    const before = io.rawStat(source).identity;
+    withFile(source, handle => withFile(root, directory => api.rename(handle, directory, path.basename(target), api.stat(handle).witness, io.rawStat(target).witness), 'directoryWrite'), 'write');
+    expect(io.rawStat(target).identity).toBe(before); expect(await fs.readFile(target)).toEqual(draft);
+    await expect(fs.stat(source)).rejects.toMatchObject({ code: 'ENOENT' });
+  });
+  it.each(['sibling', 'reparse'] as const)('refuses an unrelated %s target directory without moving either file', async kind => {
+    const source = path.join(root, 'rename-source.tmp'), other = path.join(root, 'other'); await fs.writeFile(source, draft); await fs.mkdir(other);
+    const destination = path.join(other, 'file.txt'); await fs.writeFile(destination, original);
+    const directory = kind === 'sibling' ? other : path.join(root, 'redirect');
+    if (kind === 'reparse') await fs.symlink(other, directory, 'junction');
+    const before = io.rawStat(source).identity, targetBefore = io.rawStat(destination).identity;
+    expect(() => withFile(source, handle => withFile(directory, parent => api.rename(handle, parent, 'file.txt', api.stat(handle).witness, io.rawStat(destination).witness), 'directoryWrite'), 'write')).toThrow(kind === 'sibling' ? 'rename_directory_boundary' : 'reparse_point');
+    expect(io.rawStat(source).identity).toBe(before); expect(io.rawStat(destination).identity).toBe(targetBefore);
+    expect(await fs.readFile(source)).toEqual(draft); expect(await fs.readFile(destination)).toEqual(original);
+  });
   it('saves with an ordinary token, preserving visible metadata without requesting a SACL write', async () => {
     const source = withFile(target, h => api.security(h, 256 * 1024));
     // This is ordinary-token evidence only when the OS actually denies SACL access. Never enable a privilege.

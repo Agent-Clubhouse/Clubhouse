@@ -34,7 +34,7 @@ The original read token is bound to the full native volume/file-ID, creation,
 change/write time, attributes, links and size witness. Stage bytes are checked
 against the approved upload digest, and visible metadata fingerprints must still
 match the original. The final synchronous authority check precedes one native
-same-volume `SetFileInformationByHandle(FileRenameInfo)` operation relative to a
+same-volume `NtSetInformationFile(FileRenameInformation)` operation relative to a
 held directory handle. ACL errors cannot be ignored; copy/delete is not a
 fallback. File and directory flushes and the resulting inode, metadata and bytes
 must be observed. Every failure after admission to publication remains unknown;
@@ -66,6 +66,6 @@ those operations. Journal recovery on the next staged save removes only pinned,
 owned stages; ambiguous artifacts refuse recovery rather than risking another
 file. Delete-on-close is not used for publication.
 The full volume/file-ID witness is retained through actual journal publication. Windows creation time is mutable and is restored; it belongs to the changed-original witness, not the immutable stage identity. NTFS EAs, object IDs, named streams and unsupported attribute policies currently refuse rather than being silently discarded. A file is not refused just because it has an 8.3 alias. The requested leaf must match its actual primary name, using Windows ordinal case-insensitive comparison; alias-only requests refuse. The primary name is read from the held handle and its actual casing is kept for the relative rename. Publication verifies that the primary name and existing short alias survive the rename; the real kernel suite must prove this, including NTFS name tunneling for long names. Directory durability must succeed with the existing token; there is no volume flush or elevation fallback.
-See [the actual rename structure](https://learn.microsoft.com/en-us/windows/win32/api/winbase/ns-winbase-file_rename_info) and [handle-based publication API](https://learn.microsoft.com/en-us/windows/win32/api/fileapi/nf-fileapi-setfileinformationbyhandle).
+The native call uses an aligned FILE_RENAME_INFORMATION buffer with an explicit byte length, resolved through ntdll, and maps NTSTATUS through the existing refusal codes. It accepts the recorded source parent for journal renames, or the publication parent recorded only on exclusive content creation in an owned private stage. Other target directories refuse. See [the rename structure](https://learn.microsoft.com/en-us/windows-hardware/drivers/ddi/ntifs/ns-ntifs-_file_rename_information) and [handle-based publication API](https://learn.microsoft.com/en-us/windows-hardware/drivers/ddi/ntifs/nf-ntifs-ntsetinformationfile).
 Neither the syscall fake nor the portable macOS test fixtures provide Windows
 OS-level security, atomicity or durability evidence.
