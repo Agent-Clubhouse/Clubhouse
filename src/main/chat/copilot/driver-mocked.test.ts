@@ -1,6 +1,7 @@
 /** Contract test: no CLI, socket, model, auth service, or real SDK is started. */
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import * as path from 'path';
+import { COPILOT_QUESTION_BOUNDARY as boundary } from '../../../../test/copilot-question-boundary';
 import type { ChatEventDraft } from '../../../shared/chat';
 
 const fake = vi.hoisted(() => ({ configs: [] as any[], clients: [] as unknown[], launch: vi.fn(), create: vi.fn(), resume: vi.fn(), forceStop: vi.fn(), kill: vi.fn(), status: vi.fn(), auth: vi.fn() }));
@@ -351,6 +352,61 @@ describe('Copilot SDK callback wiring with fake transport', () => {
     expect(usage.map((u) => [u.scope, u.coverage])).toEqual([['turn', 'inclusive'], ['session', 'inclusive']]);
     expect(usage[0].tokens).toMatchObject({ input: 150, output: 15, cachedInput: 0, total: 165 });
     expect(usage[0].tokens).not.toHaveProperty('reasoning');
+  });
+});
+
+describe('Copilot question/reasoning boundary investigation (#4251)', () => {
+  it.each([
+    { choices: true, finalFirst: true }, { choices: true, finalFirst: false },
+    { choices: false, finalFirst: true }, { choices: false, finalFirst: false },
+  ])('preserves explicit callback fields independently of reasoning order (%o)', async ({ choices, finalFirst }) => {
+    const session = await new CopilotSdkChatDriver().start({ agentId: 'fixture', provider: 'copilot-cli', cwd: path.resolve('synthetic'), binaryPath: 'fake', level: 'ask' });
+    const events: ChatEventDraft[] = [];
+    const reading = (async () => { for await (const event of session.events) events.push(event); })();
+    try {
+      const config = fake.configs[0];
+      await session.send([{ type: 'text', text: 'Synthetic boundary request' }], 'prompt');
+      config.events.onEvent({ type: 'assistant.reasoning_delta', data: { reasoningId: 'synthetic-thought', deltaContent: boundary.thoughtChunk } });
+      const final = { type: 'assistant.reasoning', data: { reasoningId: 'synthetic-thought', content: boundary.thoughtFinal } };
+      if (finalFirst) config.events.onEvent(final);
+      config.events.onEvent({ type: 'tool.execution_start', data: { toolCallId: 'synthetic-tool', toolName: 'ask_user', arguments: {} } });
+      let answered = false;
+      const native = Promise.resolve(config.interaction.onUserInputRequest({
+        question: boundary.prompt, ...(choices && { choices: [...boundary.choices] }), allowFreeform: !choices,
+      })).then(value => { answered = true; return value; });
+      if (!finalFirst) config.events.onEvent(final);
+      await vi.waitFor(() => expect(events.some(event => event.type === 'question')).toBe(true));
+      expect(answered).toBe(false);
+      const questions = events.filter(event => event.type === 'question');
+      expect(questions).toHaveLength(1);
+      const question = questions[0];
+      expect(question.data).toMatchObject({ toolCallId: 'synthetic-tool', questions: [{ prompt: boundary.prompt, allowFreeText: !choices }] });
+      expect(question.data.questions[0].options).toEqual(choices ? boundary.choices.map(value => ({ id: value, label: value })) : undefined);
+      expect(events.filter(event => event.type === 'agent_thought_chunk')).toMatchObject([{ data: { text: boundary.thoughtChunk } }]);
+      expect(events.filter(event => event.type === 'agent_thought')).toMatchObject([{ data: { text: boundary.thoughtFinal } }]);
+      // Only this explicit answer call resolves the SDK callback; reasoning never does.
+      const answer = choices ? boundary.choices[1] : boundary.freeAnswer;
+      await session.answerQuestion(question.data.requestId, { [question.data.questions[0].id]: answer });
+      await expect(native).resolves.toEqual({ answer, wasFreeform: !choices });
+    } finally { await session.close(); await reading; }
+    expect(events.filter(event => event.type === 'question_resolved' && !event.data.cancelled)).toHaveLength(1);
+  });
+
+  it('keeps a prose question without a callback as prose and never invents options from reasoning', async () => {
+    const session = await new CopilotSdkChatDriver().start({ agentId: 'fixture', provider: 'copilot-cli', cwd: path.resolve('synthetic'), binaryPath: 'fake', level: 'ask' });
+    const events: ChatEventDraft[] = [];
+    const reading = (async () => { for await (const event of session.events) events.push(event); })();
+    try {
+      const config = fake.configs[0];
+      await session.send([{ type: 'text', text: 'Synthetic prose case' }], 'prompt');
+      config.events.onEvent({ type: 'assistant.reasoning_delta', data: { reasoningId: 'synthetic-thought', deltaContent: boundary.thoughtChunk } });
+      config.events.onEvent({ type: 'assistant.reasoning', data: { reasoningId: 'synthetic-thought', content: boundary.thoughtFinal } });
+      config.events.onEvent({ type: 'assistant.message', data: { messageId: 'synthetic-prose', content: boundary.prose } });
+      config.events.onEvent({ type: 'session.idle', data: {} });
+    } finally { await session.close(); await reading; }
+    expect(events.filter(event => event.type === 'question' || event.type === 'question_resolved')).toEqual([]);
+    expect(events.filter(event => event.type === 'agent_message')).toMatchObject([{ data: { text: boundary.prose } }]);
+    expect(events.filter(event => event.type === 'agent_thought')).toMatchObject([{ data: { text: boundary.thoughtFinal } }]);
   });
 });
 
