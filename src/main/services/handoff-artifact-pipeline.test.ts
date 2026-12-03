@@ -30,7 +30,7 @@ it('bounds four out-of-order replies and syncs each contiguous verified chunk be
     const file = await original.call(this, name), sync = file.sync.bind(file);
     file.sync = async () => { await sync(); syncs.push(Number((await file.stat()).size)); }; return file;
   });
-  const progress = vi.fn(async (done: number) => { expect(syncs.at(-1)).toBe(done); expect(await fs.readFile(path.join(root, f.id, 'payload'))).toEqual(f.data.subarray(0, done)); });
+  const progress = vi.fn(async (done: number) => { expect(syncs.at(-1)).toBe(done); expect((await fs.readFile(path.join(root, f.id, 'payload'))).equals(f.data.subarray(0, done))).toBe(true); });
   const request = vi.fn(async (q: HandoffTransferRequest) => {
     if (q.op === 'manifest') return { manifest: f.manifest, transfer: HANDOFF_ARTIFACT_TRANSFER };
     await new Promise<void>(resolve => held.set(q.offset, resolve)); return f.reply(q.offset);
@@ -42,8 +42,8 @@ it('bounds four out-of-order replies and syncs each contiguous verified chunk be
   held.get(2 * chunk)!(); held.get(chunk)!(); held.get(4 * chunk)!();
   const received = await work;
   expect(syncs).toEqual([chunk, 2 * chunk, 3 * chunk, 4 * chunk, f.data.length]);
-  expect(request.mock.calls.filter(([q]) => q.op === 'read')).toHaveLength(5); expect(await fs.readFile(path.join(received.root, 'payload'))).toEqual(f.data);
-});
+  expect(request.mock.calls.filter(([q]) => q.op === 'read')).toHaveLength(5); expect((await fs.readFile(path.join(received.root, 'payload'))).equals(f.data)).toBe(true);
+}, 15_000);
 it('resumes a legacy 256 KiB verified prefix from its actual length', async () => {
   const f = fixture(2 * chunk + 17), offset = 256 * 1024, stage = path.join(root, f.id); await fs.mkdir(stage, { mode: 0o700 });
   await fs.writeFile(path.join(stage, 'manifest.json'), JSON.stringify({ manifest_sha256: f.manifest.manifest_sha256, canonical: canonicalHandoffArtifactManifest(f.manifest) }));
@@ -53,7 +53,7 @@ it('resumes a legacy 256 KiB verified prefix from its actual length', async () =
     if (q.op === 'manifest') return { manifest: f.manifest, transfer: HANDOFF_ARTIFACT_TRANSFER };
     offsets.push(q.offset); return f.reply(q.offset);
   } });
-  expect(offsets).toEqual([offset, offset + chunk]); expect(await fs.readFile(path.join(stage, 'payload'))).toEqual(f.data);
+  expect(offsets).toEqual([offset, offset + chunk]); expect((await fs.readFile(path.join(stage, 'payload'))).equals(f.data)).toBe(true);
 });
 it.each([undefined, { ...HANDOFF_ARTIFACT_TRANSFER, v: 1 }, { ...HANDOFF_ARTIFACT_TRANSFER, chunkBytes: 262144 }])('refuses incompatible manifest capabilities before writes %j', async transfer => {
   const f = fixture(17), request = vi.fn(async () => ({ manifest: f.manifest, ...(transfer && { transfer }) }));

@@ -9,6 +9,7 @@ const leaves = vi.hoisted(() => ({ deny: vi.fn(() => { throw new Error('No exter
 vi.mock('child_process', () => ({ exec: leaves.deny, execFile: leaves.deny, execSync: leaves.deny, execFileSync: leaves.deny, spawn: leaves.deny }));
 vi.mock('electron', () => ({ app: { getPath: () => os.tmpdir(), isPackaged: false, on: vi.fn() } }));
 vi.mock('./log-service', () => ({ appLog: vi.fn() }));
+vi.mock('fs', async original => ({ ...await original<typeof import('fs')>() }));
 import { freezeHandoffArtifact, artifactInspection, verifyArtifactManifest, HandoffArtifactError } from './handoff-artifact-files';
 import { HANDOFF_ARTIFACT_BOUNDS } from '../../shared/handoff-artifacts';
 import { HANDOFF_ARTIFACT_CHUNK_BYTES } from '../../shared/handoff-artifacts';
