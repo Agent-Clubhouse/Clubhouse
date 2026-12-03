@@ -456,6 +456,27 @@ describe('CodexChatDriver', () => {
     expect(server.requests('turn/start')[0].params).toMatchObject({ input: [{ type: 'text', text: 'late', text_elements: [] }] });
   });
 
+  it('rechecks scoped authority before a failed steer can start a new turn', async () => {
+    let live = true;
+    useServer({
+      'turn/steer': () => {
+        live = false;
+        server.send(fx.interruptedTurnCompleted);
+        return { error: { code: -32600, message: 'expected turn mismatch' } };
+      },
+    });
+    const { session } = await startSession();
+    server.send(fx.completedTurnNotifications[1]);
+    const fence = vi.fn(() => { if (!live) throw new Error('authority retired'); });
+    await expect(session.send([{ type: 'text', text: 'scoped' }], 'steer', fence)).rejects.toThrow('authority retired');
+    expect(server.requests('turn/steer')).toHaveLength(1);
+    expect(server.requests('turn/start')).toHaveLength(0);
+    const calls = fence.mock.calls.length;
+    await session.send([{ type: 'text', text: 'local' }], 'prompt');
+    expect(server.requests('turn/start')).toHaveLength(1);
+    expect(fence).toHaveBeenCalledTimes(calls);
+  });
+
   it('a steer rejected while the turn is still running is surfaced', async () => {
     useServer({ 'turn/steer': () => ({ error: { code: -32600, message: 'activeTurnNotSteerable' } }) });
     const { session } = await startSession();

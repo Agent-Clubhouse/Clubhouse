@@ -78,6 +78,15 @@ export class PtyAgentRuntime implements AgentRuntime {
   }
 
   async sendMessage(content: string | ContentBlock[], opts: RuntimeSendOptions): Promise<RuntimeSendResult> {
+    if (opts.beforeInput) {
+      const check = opts.beforeInput;
+      check();
+      const originalProcess = ptyManager.processIdentity(this.agentId);
+      opts = { ...opts, beforeInput: () => {
+        check();
+        if (!originalProcess || ptyManager.processIdentity(this.agentId) !== originalProcess) throw new Error('The terminal process changed before input.');
+      } };
+    }
     return withLocalCausalInput(this.agentId, opts.taskId, content, () => runAgentWork(this.agentId, () => this.deliverMessage(content, opts)));
   }
 
@@ -91,12 +100,15 @@ export class PtyAgentRuntime implements AgentRuntime {
     const timing = this.timing();
     try {
     if (text.includes('\n')) {
-      await writeChunkedBracketedPaste(this.agentId, text, timing.chunkSize, timing.chunkDelayMs, timing.postEndMarkerDelayMs);
+      if (opts.beforeInput) await writeChunkedBracketedPaste(this.agentId, text, timing.chunkSize, timing.chunkDelayMs, timing.postEndMarkerDelayMs, opts.beforeInput);
+      else await writeChunkedBracketedPaste(this.agentId, text, timing.chunkSize, timing.chunkDelayMs, timing.postEndMarkerDelayMs);
     } else {
+      opts.beforeInput?.();
       ptyManager.write(this.agentId, text);
     }
     if (opts.submit !== false) {
-      await submitAfterPaste(this.agentId, timing);
+      if (opts.beforeInput) await submitAfterPaste(this.agentId, timing, opts.beforeInput);
+      else await submitAfterPaste(this.agentId, timing);
     }
     for (const context of contexts) context?.accepted('prompt');
     return { delivery: 'prompt' };

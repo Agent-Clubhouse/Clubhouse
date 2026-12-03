@@ -51,6 +51,23 @@ beforeEach(() => {
 });
 
 describe('Copilot SDK callback wiring with fake transport', () => {
+  it('refuses scoped input after command preparation without fencing later local input', async () => {
+    const send = vi.fn(async () => 'message-1');
+    fake.create.mockResolvedValueOnce({ ...sdkSession(), send });
+    const session = await new CopilotSdkChatDriver().start({ agentId: 'fixture', provider: 'copilot-cli', cwd: '/synthetic', binaryPath: 'installed-copilot', level: 'ask' });
+    let live = true;
+    const fence = vi.fn(() => { if (!live) throw new Error('authority retired'); });
+    const pending = session.send([{ type: 'text', text: 'scoped' }], 'prompt', fence);
+    live = false;
+    await expect(pending).rejects.toThrow('authority retired');
+    expect(send).not.toHaveBeenCalled();
+    const calls = fence.mock.calls.length;
+    await session.send([{ type: 'text', text: 'local' }], 'prompt');
+    expect(send).toHaveBeenCalledTimes(1);
+    expect(fence).toHaveBeenCalledTimes(calls);
+    await session.close();
+  });
+
   it('uses explicit TCP and coding-agent mode even when ambient SDK defaults request native hosting', async () => {
     const prior = process.env.COPILOT_SDK_DEFAULT_CONNECTION;
     process.env.COPILOT_SDK_DEFAULT_CONNECTION = 'inprocess';

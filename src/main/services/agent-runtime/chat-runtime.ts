@@ -106,6 +106,8 @@ export interface ChatAgentRuntimeOptions {
    * clearContext(). `signal` aborts when stop() or abandon() cancels the start.
    */
   startSession: (resumeNativeSessionId?: string, signal?: AbortSignal, assertAuthorized?: () => void) => Promise<ChatDriverSession>;
+  /** Main-only scoped wake admission for the initial mission, not later user sends. */
+  beforeInput?: () => void;
   /** Continue this native session on start. */
   resumeNativeSessionId?: string;
   /** Clubhouse chat session to continue (keeps the transcript's sequence going). */
@@ -302,7 +304,7 @@ export class ChatAgentRuntime implements AgentRuntime {
     }
     await this.openSession(this.opts.resumeNativeSessionId);
     if (mission && (typeof mission !== 'string' || mission.trim() !== '')) {
-      await this.sendMessage(mission, { source: 'mission', delivery: 'prompt', ...(routed && { routed }) });
+      await this.sendMessage(mission, { source: 'mission', delivery: 'prompt', ...(routed && { routed }), ...(this.opts.beforeInput && { beforeInput: this.opts.beforeInput }) });
     }
   }
 
@@ -785,15 +787,15 @@ export class ChatAgentRuntime implements AgentRuntime {
     return token;
   }
 
-  private async submit(session: ChatDriverSession, content: ContentBlock[], delivery: MessageDelivery, owner: symbol, pending?: symbol): Promise<MessageDelivery> {
-    if (!session.sendWithReceipt) return session.send(content, delivery);
+  private async submit(session: ChatDriverSession, content: ContentBlock[], delivery: MessageDelivery, owner: symbol, pending?: symbol, beforeInput?: () => void): Promise<MessageDelivery> {
+    if (!session.sendWithReceipt) return beforeInput ? session.send(content, delivery, beforeInput) : session.send(content, delivery);
     // Supplied tokens were registered by the caller before activation. Never
     // re-grant a removed token; fallback steer creates one under the same owner.
     const token = pending ?? this.reserveTurn(session, owner);
     const submissions = this.submissionsFor(session);
     submissions.inFlight++;
     try {
-      const receipt = await session.sendWithReceipt(content, delivery);
+      const receipt = await (beforeInput ? session.sendWithReceipt(content, delivery, beforeInput) : session.sendWithReceipt(content, delivery));
       const turn = receipt.nativeTurn;
       // Strict close temporarily detaches this pointer and may restore the
       // same live session. Clear revokes ownership even if registration or
@@ -830,6 +832,7 @@ export class ChatAgentRuntime implements AgentRuntime {
   }
 
   private async deliverMessage(content: string | ContentBlock[], opts: RuntimeSendOptions): Promise<RuntimeSendResult> {
+    opts.beforeInput?.();
     const session = this.requireSession();
     const owner = this.submissionOwner;
     const federationInputs = captureFederationInputs();
@@ -877,6 +880,7 @@ export class ChatAgentRuntime implements AgentRuntime {
       // item at the tail, so a burst becomes one turn. Never a user's message.
       const tail = this.queued[this.queued.length - 1];
       if (opts.source === 'mcp' && tail?.source === 'mcp') {
+        opts.beforeInput?.();
         tail.parts.push(blocks);
         if (federationInputs.length) (tail.federationInputs ??= []).push(...federationInputs);
         this.logQueueChange('queued', tail);
@@ -894,6 +898,7 @@ export class ChatAgentRuntime implements AgentRuntime {
         ...(opts.actionQueue && { actionQueue: { ...opts.actionQueue } }),
         ...(opts.actionQueue?.maxWaitMs !== undefined && { expiresAt: this.now() + opts.actionQueue.maxWaitMs }),
       };
+      opts.beforeInput?.();
       this.queued.push(item);
       this.logQueueChange('queued', item);
       this.armHeldWarning();
@@ -924,7 +929,7 @@ export class ChatAgentRuntime implements AgentRuntime {
     const pending = wanted === 'prompt' || wanted === 'queued' ? this.reserveTurn(session, owner) : undefined;
     const rollbackAssignment = wanted === 'queued' ? async () => {} : await activateLocalCausalInput(this.agentId, wanted === 'steer' ? [...federationTurnInputs(this.agentId), ...federationInputs] : federationInputs);
     const federation = prepareFederationInputs(this.agentId, federationInputs, wanted);
-    try { delivered = await this.submit(session, outgoing, wanted, owner, pending); }
+    try { opts.beforeInput?.(); delivered = await this.submit(session, outgoing, wanted, owner, pending, opts.beforeInput); }
     catch (error) {
       for (const context of federation) context?.refused();
       await rollbackAssignment();

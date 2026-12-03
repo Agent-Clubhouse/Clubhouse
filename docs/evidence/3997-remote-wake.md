@@ -7,8 +7,8 @@ is present, on the same concrete bound agent. Off wins before a review is opened
 Allow runs without a new confirmation. Ask uses the existing human grant queue.
 
 Local parity is the bound-target/conditional-action collection in
-`clubhouse-mcp/grant-check.ts` and the `wake_agent` declarations in
-`clubhouse-mcp/tools/agent-tools.ts`. Wake and its first message use one card and
+`clubhouse-mcp/grant-check.ts:242–292` and the `wake_agent` declarations in
+`clubhouse-mcp/tools/agent-tools.ts:701–704`. Wake and its first message use one card and
 one human click, including when only one action is Ask. The card names both
 actions, recipient and exact first message. No production code answers a request.
 
@@ -40,6 +40,15 @@ saved configurations passively. Only after permission is settled can the locator
 prepare a launch, restricted to the approved project and agent. The native
 `beforeCreate` check receives and verifies the actual saved agent/location again.
 No foreign caller is registered or synthesized as a local MCP identity.
+
+An optional main-owned input fence retains that authority until the first
+message is accepted by the running runtime or its queue. Chat drivers check it
+after preparation awaits and at native input publication; terminal delivery
+checks it before every delayed write. An accepted chat queue item does not retain
+a call-lifetime callback. Ordinary local sends keep their existing arguments and
+bytes. If a terminal paste is interrupted, already-written text may remain;
+subsequent chunks and Enter are refused and the uncertain operation is not
+replayed. This does not add an approval or change its scope.
 
 Each host admits at most 200 continuations. Their fixed lifetime is bounded by
 the existing grant-request TTL (24 hours), shortened by the returned expiry;

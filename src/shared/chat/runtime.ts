@@ -129,6 +129,8 @@ export interface RuntimeActionQueue {
 
 export interface RuntimeSendOptions {
   source: MessageSource;
+  /** Main-only scoped wake fence, checked before input/queue acceptance; never retained by an accepted queue item. */
+  beforeInput?: () => void;
   /** Optional remote command correlation, echoed in the authoritative user_message event. */
   clientCommandId?: string;
   /**
@@ -391,15 +393,19 @@ export interface ChatDriverSession {
    */
   readonly events: AsyncIterable<ChatEventDraft>;
 
-  /** Send content. Returns how it was delivered (a driver without steer reports 'queued' or 'prompt'). */
-  send(content: ContentBlock[], delivery: MessageDelivery): Promise<MessageDelivery>;
+  /**
+   * Send content. Returns how it was delivered (a driver without steer reports 'queued' or 'prompt').
+   * The optional main-owned fence runs after preparation awaits, immediately before native input acceptance.
+   * It is scoped to this submission and is never retained after acceptance.
+   */
+  send(content: ContentBlock[], delivery: MessageDelivery, beforeInput?: () => void): Promise<MessageDelivery>;
   /**
    * When available, identifies the native operation instead of assuming one
    * new turn per prompt. Notifications may precede this receipt, and multiple
    * submissions may share a turn. A resolved receipt still reports delivery
    * even if this session was replaced while the provider was answering.
    */
-  sendWithReceipt?(content: ContentBlock[], delivery: MessageDelivery): Promise<ChatSendReceipt>;
+  sendWithReceipt?(content: ContentBlock[], delivery: MessageDelivery, beforeInput?: () => void): Promise<ChatSendReceipt>;
   /**
    * True once the transport has ended or is ending (the process exited, the
    * stream closed), so nothing more can reach the provider. In-process only,

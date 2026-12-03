@@ -120,6 +120,14 @@ beforeEach(() => {
 });
 
 describe('chat spawn', () => {
+  it('refuses an initial mission after creation when its scoped input authority retires, with no fallback replay', async () => {
+    const driver = new FakeChatDriver(), fallback = new FakeChatDriver('claude_agent_sdk');
+    registerChatDriver(driver); registerChatDriver(fallback); mode.value = { mode: 'chat', driver: driver.id };
+    const fallbackStart = vi.spyOn(fallback, 'start');
+    await expect(tryStartChatAgent({ ...params, beforeInput: () => { throw new Error('initial input authority retired'); } }, provider, undefined, null)).rejects.toThrow('initial input authority retired');
+    expect(driver.last.sent).toEqual([]); expect(fallbackStart).not.toHaveBeenCalled();
+    expect(getAgentRuntime(params.agentId)).toBeUndefined(); expect(hasChatStartInFlight(params.agentId)).toBe(false);
+  });
   it.each(['success', 'failure'] as const)('tracks pending chat sleep persistence %s without delaying visible exit', async disposition => {
     registerChatDriver(new FakeChatDriver());
     await tryStartChatAgent(params, provider, undefined, null); await whenSessionCapturesSettled();

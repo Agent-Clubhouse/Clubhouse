@@ -302,8 +302,17 @@ describe('agent-lifecycle', () => {
       expect(system.spawnAgent.mock.calls[0][0].beforeCreate).toEqual(expect.any(Function));
     });
     it('MCP05 never adds a creation fence to an unchanged local caller', async () => {
-      await wakeWiredAgent(request);
+      await wakeWiredAgent({ ...request, mission: 'local message' });
       expect(system.spawnAgent.mock.calls[0][0]).not.toHaveProperty('beforeCreate');
+      expect(system.spawnAgent.mock.calls[0][0]).not.toHaveProperty('beforeInput');
+    });
+    it('MCP05 retains message authority when delivering to an already-running recipient', async () => {
+      running = true;
+      let live = true;
+      mocks.deliverNow.mockImplementationOnce(async (_id, _text, _routed, _task, beforeInput) => {
+        await Promise.resolve(); live = false; beforeInput(); return 'delivered';
+      });
+      await expect(wakeWiredAgent({ ...request, mission: 'scoped message', admission: () => live })).rejects.toThrow('revoked before input');
     });
     it('starts a sleeping agent with its own saved access and no permission mode', async () => {
       const result = await wakeWiredAgent({ ...request, mission: '[FROM:Dispatcher] go' });

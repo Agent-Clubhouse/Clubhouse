@@ -17,6 +17,17 @@ function pair() {
 const tick = () => new Promise((r) => setTimeout(r, 0));
 
 describe('AcpConnection', () => {
+  it('rolls back a request refused immediately before its native write', async () => {
+    const { conn, sent, deliver } = pair();
+    expect(() => conn.request('scoped', {}, { beforeWrite: () => { throw new Error('authority retired'); } })).toThrow('authority retired');
+    expect(sent).toEqual([]);
+    const local = conn.request('local', {});
+    expect(sent).toEqual([{ jsonrpc: '2.0', id: 2, method: 'local', params: {} }]);
+    deliver({ jsonrpc: '2.0', id: 2, result: 'accepted' });
+    await expect(local).resolves.toBe('accepted');
+    await conn.close();
+  });
+
   it('matches responses by id, string and number ids apart', async () => {
     const { conn, sent, deliver } = pair();
     const a = conn.request('a', {});
