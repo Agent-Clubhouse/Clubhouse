@@ -6797,7 +6797,7 @@ describe('annex-server', () => {
       if (previousProvider) vi.mocked(agentSystem.resolveOrchestrator).mockImplementation(previousProvider); else vi.mocked(agentSystem.resolveOrchestrator).mockReset();
       if (previousProjects) vi.mocked(projectStore.list).mockImplementation(previousProjects); else vi.mocked(projectStore.list).mockReset();
       if (previousAgents) vi.mocked(agentConfigModule.listDurable).mockImplementation(previousAgents); else vi.mocked(agentConfigModule.listDurable).mockReset();
-      native.clearAgentConfigCache(); await fsp.rm(root, { recursive: true, force: true });
+      native.clearAgentConfigCache(); await fsp.rm(root, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
     }
   });
 
