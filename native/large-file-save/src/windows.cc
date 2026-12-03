@@ -127,7 +127,7 @@ Observation observe(HANDLE h) {
 }
 bool reparse(const Observation& s) { return (s.basic.FileAttributes & FILE_ATTRIBUTE_REPARSE_POINT) || s.tag.ReparseTag; }
 void no_reparse(HANDLE h) { if (reparse(observe(h))) throw Failure{"ELOOP", "reparse_point"}; }
-OwnedHandle open_relative(HANDLE parent, const std::wstring& name, ACCESS_MASK access, bool create, bool directory, bool exclusive, PSECURITY_DESCRIPTOR descriptor = nullptr) {
+OwnedHandle open_relative(HANDLE parent, const std::wstring& name, ACCESS_MASK access, bool create, bool directory, bool exclusive, PSECURITY_DESCRIPTOR descriptor = nullptr, bool readSacl = true) {
   const auto parentIdentity = parent ? observe(parent).identity : std::string{};
   UNICODE_STRING unicode{static_cast<USHORT>(name.size() * sizeof(wchar_t)), static_cast<USHORT>(name.size() * sizeof(wchar_t)), const_cast<PWSTR>(name.data())};
   OBJECT_ATTRIBUTES attributes{}; attributes.Length = sizeof(attributes); attributes.RootDirectory = parent; attributes.ObjectName = &unicode; attributes.Attributes = 0x40; attributes.SecurityDescriptor = descriptor;
@@ -136,8 +136,8 @@ OwnedHandle open_relative(HANDLE parent, const std::wstring& name, ACCESS_MASK a
   const ULONG options = 0x20 | (create && directory ? 0x1 : 0x200000);
   const ULONG share = exclusive ? 0 : FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE;
   auto call = [&](ACCESS_MASK requested) { return nt<NtCreate>("NtCreateFile")(&result, requested | SYNCHRONIZE, &attributes, &status, nullptr, directory ? FILE_ATTRIBUTE_DIRECTORY : FILE_ATTRIBUTE_NORMAL, share, create ? 2 : 1, options, nullptr, 0); };
-  auto code = call(access | ACCESS_SYSTEM_SECURITY); bool sacl = true;
-  if (code == static_cast<NTSTATUS>(0xc0000061L) || code == static_cast<NTSTATUS>(0xc0000022L)) { sacl = false; code = call(access); }
+  auto code = call(access | (readSacl ? ACCESS_SYSTEM_SECURITY : 0)); bool sacl = readSacl;
+  if (readSacl && (code == static_cast<NTSTATUS>(0xc0000061L) || code == static_cast<NTSTATUS>(0xc0000022L))) { sacl = false; code = call(access); }
   nt_check(code, "open_relative");
   try { no_reparse(result); if (directory && !observe(result).standard.Directory) throw Failure{"ENOTDIR", "open_directory"}; return {result, sacl, access, name, parentIdentity, {}}; } catch (...) { CloseHandle(result); throw; }
 }
@@ -290,12 +290,18 @@ SAVE_NATIVE_CALLBACK(renameHandle, 5,
   const auto destination = observe(directory); if (!destination.standard.Directory || reparse(destination)) throw Failure{"ELOOP", "rename_directory"};
   if (handle.parentIdentity != destination.identity && (handle.publicationDirectoryIdentity.empty() || handle.publicationDirectoryIdentity != destination.identity)) throw Failure{"EACCES", "rename_directory_boundary"};
   auto newParentIdentity = destination.identity;
+  // The kernel opens the rename destination itself. A DELETE/data-access root
+  // handle can conflict with that internal open even when it shares DELETE.
+  // Pin a separate, minimum-rights directory handle without asking for SACL access.
+  const auto root = open_relative(directory, L".", FILE_TRAVERSE | FILE_READ_ATTRIBUTES, false, true, false, nullptr, false);
+  std::unique_ptr<void, CloseHandleDeleter> rootLease(root.value);
+  if (observe(root.value).identity != destination.identity) throw Failure{"EACCES", "rename_directory_changed"};
   napi_valuetype type; check(napi_typeof(env, a[4], &type)); const bool absent = type == napi_null; std::wstring expectedAlias;
   if (!absent) { const auto target = open_relative(directory, name, FILE_READ_ATTRIBUTES, false, false, false); try { const auto seen = observe(target.value); if (seen.witness != string(env, a[4]) || seen.standard.Directory || seen.standard.NumberOfLinks != 1 || reparse(seen)) throw Failure{"EACCES", "rename_target_changed"}; name = primary_name(target.value); expectedAlias = short_name(target.value); CloseHandle(target.value); } catch (...) { CloseHandle(target.value); throw; } }
   // The NT structure is naturally aligned; length is in bytes, with no terminator assumption.
   const auto bytes = sizeof(RelativeRenameInformation) + name.size() * sizeof(wchar_t);
   std::vector<uint64_t> data((bytes + sizeof(uint64_t) - 1) / sizeof(uint64_t)); auto info = reinterpret_cast<RelativeRenameInformation*>(data.data());
-  info->replace = !absent; info->directory = directory; info->nameBytes = static_cast<ULONG>(name.size() * sizeof(wchar_t)); memcpy(info->name, name.data(), info->nameBytes);
+  info->replace = !absent; info->directory = root.value; info->nameBytes = static_cast<ULONG>(name.size() * sizeof(wchar_t)); memcpy(info->name, name.data(), info->nameBytes);
   IO_STATUS_BLOCK status{};
   nt_check(nt<NtSet>("NtSetInformationFile")(h, &status, info, static_cast<ULONG>(bytes), static_cast<FILE_INFORMATION_CLASS>(10)), "rename");
   handle.parentIdentity = std::move(newParentIdentity); handle.publicationDirectoryIdentity.clear(); handle.openedName = std::move(name);

@@ -60,6 +60,7 @@ class FakeKernel implements NativeWindowsSyscalls {
   readDirectory(handle: number) { const h = this.effect(handle, 'readdir'); return [...this.nodes.keys()].filter(name => name !== h.name && path.dirname(name) === h.name).map(name => path.basename(name)); }
   rename(handle: number, parent: number, name: string, expectedSource: string, expectedTarget: string | null) {
     const h = this.effect(handle, 'rename'), targetName = path.join(this.held(parent).name, name), target = this.nodes.get(targetName);
+    expect(this.held(parent).access).toBe('inspect'); expect(h.access).toBe('write');
     if (this.value(h.node).witness !== expectedSource || (target ? this.value(target).witness : null) !== expectedTarget) denied('EACCES');
     const old = h.name; this.nodes.delete(old); this.nodes.set(targetName, h.node); this.touchParent(old); this.touchParent(targetName); h.name = targetName; this.change(h.node); if (targetName === targetPath) this.publications++;
     this.hook?.('renamed', targetName);

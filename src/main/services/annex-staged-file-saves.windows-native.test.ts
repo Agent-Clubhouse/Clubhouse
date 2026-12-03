@@ -49,7 +49,7 @@ describe.skipIf(process.platform !== 'win32' || !native)('real Windows native la
   it('renames a held source over an existing name in the same held directory', async () => {
     const source = path.join(root, 'rename-source.tmp'); await fs.writeFile(source, draft);
     const before = io.rawStat(source).identity;
-    withFile(source, handle => withFile(root, directory => api.rename(handle, directory, path.basename(target), api.stat(handle).witness, io.rawStat(target).witness), 'directoryWrite'), 'write');
+    withFile(source, handle => withFile(root, directory => api.rename(handle, directory, path.basename(target), api.stat(handle).witness, io.rawStat(target).witness), 'inspect'), 'write');
     expect(io.rawStat(target).identity).toBe(before); expect(await fs.readFile(target)).toEqual(draft);
     await expect(fs.stat(source)).rejects.toMatchObject({ code: 'ENOENT' });
   });
@@ -59,7 +59,7 @@ describe.skipIf(process.platform !== 'win32' || !native)('real Windows native la
     const directory = kind === 'sibling' ? other : path.join(root, 'redirect');
     if (kind === 'reparse') await fs.symlink(other, directory, 'junction');
     const before = io.rawStat(source).identity, targetBefore = io.rawStat(destination).identity;
-    expect(() => withFile(source, handle => withFile(directory, parent => api.rename(handle, parent, 'file.txt', api.stat(handle).witness, io.rawStat(destination).witness), 'directoryWrite'), 'write')).toThrow(kind === 'sibling' ? 'rename_directory_boundary' : 'reparse_point');
+    expect(() => withFile(source, handle => withFile(directory, parent => api.rename(handle, parent, 'file.txt', api.stat(handle).witness, io.rawStat(destination).witness), 'inspect'), 'write')).toThrow(kind === 'sibling' ? 'rename_directory_boundary' : 'reparse_point');
     expect(io.rawStat(source).identity).toBe(before); expect(io.rawStat(destination).identity).toBe(targetBefore);
     expect(await fs.readFile(source)).toEqual(draft); expect(await fs.readFile(destination)).toEqual(original);
   });
