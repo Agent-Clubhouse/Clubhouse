@@ -85,5 +85,5 @@ export function registerAgentContextTools(): void {
       // telemetry-exempt: the closed refusal never copies provider, configuration or filesystem errors.
       return { content: [{ type: 'text', text: 'Context save not confirmed. Check the target, its offered Context choices and permissions, then read saved settings before retrying.' }], isError: true };
     }
-  }, { grant: GRANT });
+  }, { group: 'agentConfiguration', grant: GRANT });
 }
