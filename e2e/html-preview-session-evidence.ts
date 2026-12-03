@@ -1,6 +1,8 @@
 /** CI-only observations. These helpers call through to the application's actual guards. */
 export interface HtmlPreviewSessionCounters {
   fixedProxy: boolean;
+  proxyChecks: number;
+  unknownPolicy: number;
   documents: number;
   defaultExternalAllowed: number;
   defaultProtocolSuccess: number;
@@ -18,10 +20,10 @@ export function htmlPreviewSessionEvidenceFailures(rows: HtmlPreviewSessionCount
   const failures: string[] = [];
   if (!rows.length) failures.push('no-preview-session-observations');
   for (const [index, row] of rows.entries()) {
-    if (row.fixedProxy !== true) failures.push(`${index}:proxy-not-verified`);
+    if (row.fixedProxy !== true || !(row.proxyChecks > 0)) failures.push(`${index}:proxy-not-verified`);
     if (!(row.documents > 0)) failures.push(`${index}:no-owned-document`);
     if (!(row.nativeProbeDenied > 0 && row.nativeProbeRejected > 0)) failures.push(`${index}:no-native-cancellation-control`);
-    for (const key of ['defaultExternalAllowed', 'defaultProtocolSuccess', 'nativeProbeAllowed', 'defaultLookups', 'defaultRequests', 'defaultConnects'] as const)
+    for (const key of ['unknownPolicy', 'defaultExternalAllowed', 'defaultProtocolSuccess', 'nativeProbeAllowed', 'defaultLookups', 'defaultRequests', 'defaultConnects'] as const)
       if (row[key] !== 0) failures.push(`${index}:${key}`);
   }
   // This exercises the real production broker and every observation hook across awaits.
@@ -42,6 +44,7 @@ export async function installHtmlPreviewEvidence(
   type Record = {
     session: Electron.Session; file: string; started: Promise<void>; seen: boolean;
     fixtureProof: Array<{ attempted: string; static: string; dynamic: string }>;
+    mode: 'default' | 'remote';
     counters: HtmlPreviewSessionCounters; restore: Array<() => void>;
   };
   const scoped = new AsyncLocalStorage<{ record: Record; mode: 'default' | 'remote' }>();
@@ -49,7 +52,6 @@ export async function installHtmlPreviewEvidence(
   const originalConnect = net.Socket.prototype.connect;
   const prototype = Object.getPrototypeOf(session.defaultSession), originalSetProxy = prototype.setProxy;
   const evidence = {
-    mode: 'default' as 'default' | 'remote',
     records: [] as Record[], seenSessions: new Set<Electron.Session>(),
     windows: webContents.getAllWebContents().filter((value) => value.getType() === 'window').length,
   };
@@ -91,8 +93,8 @@ export async function installHtmlPreviewEvidence(
       const file = path.join(app.getPath('temp'), `html-preview-netlog-${crypto.randomUUID()}.json`);
       const started = this.netLog.startLogging(file, { captureMode: 'default' });
       void started.catch(() => {});
-      record = { session: this, file, started, seen: false, fixtureProof: [], restore: [], counters: {
-        fixedProxy: false, documents: 0, defaultExternalAllowed: 0, defaultProtocolSuccess: 0,
+      record = { session: this, file, started, seen: false, fixtureProof: [], restore: [], mode: 'default', counters: {
+        fixedProxy: true, proxyChecks: 0, unknownPolicy: 0, documents: 0, defaultExternalAllowed: 0, defaultProtocolSuccess: 0,
         nativeProbeDenied: 0, nativeProbeAllowed: 0, nativeProbeRejected: 0,
         defaultLookups: 0, defaultRequests: 0, defaultConnects: 0,
         remoteLookups: 0, remoteRequests: 0, remoteConnects: 0,
@@ -106,7 +108,7 @@ export async function installHtmlPreviewEvidence(
         const listener = args[args.length - 1];
         if (typeof listener !== 'function') return Reflect.apply(before, this, args);
         const wrapped = (details: Electron.OnBeforeRequestListenerDetails, callback: (result: Electron.CallbackResponse) => void) => {
-          const mode = evidence.mode;
+          const mode = own.mode;
           listener(details, (result: Electron.CallbackResponse) => {
             if (details.url === 'https://native-probe.html-preview-test.invalid/probe')
               own.counters[result.cancel ? 'nativeProbeDenied' : 'nativeProbeAllowed']++;
@@ -118,11 +120,17 @@ export async function installHtmlPreviewEvidence(
       } as typeof before;
       const protocol = this.protocol, handle = protocol.handle;
       protocol.handle = (scheme, handler) => handle.call(protocol, scheme, (request) =>
-        scoped.run({ record: own, mode: evidence.mode }, async () => {
-          const mode = evidence.mode;
+        scoped.run({ record: own, mode: own.mode }, async () => {
+          const mode = own.mode;
           const response = await handler(request);
-          if (!external(request.url) && /\.html-preview\.invalid\/(?:bootstrap|document\?)/.test(request.url) && response.status === 200)
+          if (!external(request.url) && /\.html-preview\.invalid\/(?:bootstrap|document\?)/.test(request.url) && response.status === 200) {
             own.counters.documents++;
+            // Derive permission from the app-owned response, never the fixture/test phase.
+            const csp = response.headers.get('content-security-policy') || '';
+            if (csp.includes("connect-src 'none'")) own.mode = 'default';
+            else if (csp.includes('connect-src https: http:')) own.mode = 'remote';
+            else own.counters.unknownPolicy++;
+          }
           if (mode === 'default' && external(request.url) && response.status >= 200 && response.status < 300)
             own.counters.defaultProtocolSuccess++;
           return response;
@@ -136,7 +144,9 @@ export async function installHtmlPreviewEvidence(
     }
     await record.started;
     const port = /http=127\.0\.0\.1:(\d+)/.exec(config.proxyRules!)![1];
-    record.counters.fixedProxy = (await this.resolveProxy('https://route-control.html-preview-test.invalid')) === `PROXY 127.0.0.1:${port}`;
+    const verified = (await this.resolveProxy('https://route-control.html-preview-test.invalid')) === `PROXY 127.0.0.1:${port}`;
+    record.counters.proxyChecks++;
+    record.counters.fixedProxy = record.counters.fixedProxy && verified;
     await this.resolveHost('127.0.0.1', { source: 'localOnly' });
     await this.resolveHost(controlHost, { source: 'localOnly' }).catch(() => {});
   };

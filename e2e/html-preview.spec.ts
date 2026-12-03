@@ -154,7 +154,6 @@ test('hostile fixtures keep an opaque origin and deny navigation, nested frames,
   try {
     await beginEvidence(app);
     for (const mode of ['default', 'remote'] as const) {
-      await app.electronApp.evaluate((_electron, next) => { (globalThis as any).__htmlEvidence.evidence.mode = next; }, mode);
       if (mode === 'remote') {
         // Human project consent is established on a benign page before a hostile
         // page can retire itself. Thus every hostile case actually loads in both policies.

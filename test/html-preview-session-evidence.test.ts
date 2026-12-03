@@ -2,7 +2,7 @@ import { expect, it } from 'vitest';
 import { htmlPreviewSessionEvidenceFailures, type HtmlPreviewSessionCounters } from '../e2e/html-preview-session-evidence';
 import { classifyHtmlPreviewNetlog } from '../e2e/html-preview-netlog';
 const observed = (): HtmlPreviewSessionCounters => ({
-  fixedProxy: true, documents: 2, defaultExternalAllowed: 0, defaultProtocolSuccess: 0,
+  fixedProxy: true, proxyChecks: 1, unknownPolicy: 0, documents: 2, defaultExternalAllowed: 0, defaultProtocolSuccess: 0,
   nativeProbeDenied: 1, nativeProbeAllowed: 0, nativeProbeRejected: 1,
   defaultLookups: 0, defaultRequests: 0, defaultConnects: 0,
   remoteLookups: 1, remoteRequests: 1, remoteConnects: 1,
@@ -12,7 +12,7 @@ it('requires real session observations rather than accepting no traffic as proof
   const row = { ...observed(), documents: 0, nativeProbeDenied: 0, nativeProbeRejected: 0 };
   expect(htmlPreviewSessionEvidenceFailures([row])).toEqual(['0:no-owned-document', '0:no-native-cancellation-control']);
 });
-it.each(['defaultExternalAllowed', 'defaultProtocolSuccess', 'nativeProbeAllowed', 'defaultLookups', 'defaultRequests', 'defaultConnects'] as const)(
+it.each(['unknownPolicy', 'defaultExternalAllowed', 'defaultProtocolSuccess', 'nativeProbeAllowed', 'defaultLookups', 'defaultRequests', 'defaultConnects'] as const)(
   'rejects even one %s event in a preview session', (key) => {
     expect(htmlPreviewSessionEvidenceFailures([{ ...observed(), [key]: 1 }])).toContain(`0:${key}`);
     expect(htmlPreviewSessionEvidenceFailures([{ ...observed(), [key]: undefined }])).toContain(`0:${key}`);
@@ -56,4 +56,8 @@ it('still counts DNS and OS resolver tasks linked to an executed hostile fixture
   ] });
   expect(log.fixtureDnsTransactions).toBe(1);
   expect(log.hostileDnsTasks).toBe(2);
+});
+
+it('rejects a route flag without an actual proxy verification', () => {
+  expect(htmlPreviewSessionEvidenceFailures([{ ...observed(), proxyChecks: 0 }])).toContain('0:proxy-not-verified');
 });
