@@ -53,13 +53,14 @@ const APPROVAL: ScriptApproval = {
 const DOCK_PARTS = ['[data-testid="chat-pinned-approval"]', '[data-testid="chat-composer"]'];
 
 /** A short window: the default minimum is 900x600, which is roomier than a laptop split. */
-async function shrinkWindow(s: RichChat): Promise<void> {
-  await s.electronApp.evaluate(({ BrowserWindow }) => {
+async function shrinkWindow(s: RichChat, width = 820, height = 520): Promise<void> {
+  await s.electronApp.evaluate(({ BrowserWindow }, size) => {
     const win = BrowserWindow.getAllWindows()[0];
     win?.setMinimumSize(320, 320);
-    win?.setSize(820, 520);
-  });
-  await expect.poll(() => s.window.evaluate(() => window.innerHeight)).toBeLessThan(560);
+    win?.setSize(size.width, size.height);
+  }, { width, height });
+  await expect.poll(() => s.window.evaluate(() => window.innerWidth)).toBeLessThanOrEqual(width);
+  await expect.poll(() => s.window.evaluate(() => window.innerHeight)).toBeLessThan(height + 40);
 }
 
 /** Nothing between the dock and the document scrolled: not the pane's column, the pane, the app shell or the page. */
@@ -256,6 +257,26 @@ test.describe('claude: questions, then an approval, in one session', () => {
     await expect(dom.questionCurrent.locator('button[aria-pressed]').nth(PICKS[0][0])).toHaveAttribute('aria-pressed', 'true');
     await expectNothingAroundScrolled(window);
     await expectDockBounded(window);
+
+    // The transcript navigates to the one form, retaining choices and a composer draft
+    // in a narrow, short window. It never renders another set of answer controls.
+    const message = dom.composer.getByRole('textbox', { name: 'Message', exact: true });
+    await message.fill('Unsent composer draft');
+    await shrinkWindow(session, 520, 420);
+    const history = window.locator('[data-testid="chat-inline-approval"]').filter({ has: window.locator('[data-testid="chat-question-row"]') });
+    await expect(history.locator('[data-testid="chat-question"]')).toHaveCount(0);
+    const go = history.getByRole('button', { name: 'Go to question', exact: true });
+    await go.scrollIntoViewIfNeeded();
+    await go.click();
+    await expect(dom.question).toHaveCount(1);
+    await expect(dom.question).toBeFocused();
+    await expect(dom.questionStep).toHaveText('1 of 8');
+    await expect(dom.questionCurrent.locator('button[aria-pressed]').nth(PICKS[0][0])).toHaveAttribute('aria-pressed', 'true');
+    await expect(message).toHaveText('Unsent composer draft');
+    await expectDockBounded(window);
+    await expectNothingAroundScrolled(window);
+    await shrinkWindow(session);
+    await message.fill('');
 
     // Every question answered: send is enabled and reachable by scrolling the pinned card.
     await expect(send).toBeEnabled();

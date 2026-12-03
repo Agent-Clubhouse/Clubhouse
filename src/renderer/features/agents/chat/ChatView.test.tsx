@@ -592,25 +592,160 @@ describe('ChatView approvals', () => {
     expect(promptSource(input)).toBe('Still writing');
   });
 
-  it('unlocks both question cards after a failed answer, then guards a successful inline answer', async () => {
+  it('keeps one answer form, navigates from its history, and retries the same request after failure', async () => {
     const actions = makeActions();
     actions.answerQuestion.mockResolvedValueOnce(false);
     const events = extend(chatFixture('codex', 'conversation'), { type: 'question', data: { requestId: 'q-retry', questions: [{ id: 'q', prompt: 'Pick one', options: [{ id: 'a', label: 'A' }], allowFreeText: false }] } });
-    renderState(fold(events), actions);
+    const { rerender } = renderState(fold(events), actions);
     const inline = screen.getByTestId('chat-inline-approval');
-    fireEvent.click(within(inline).getByText('Answer here'));
-    const pinnedOption = within(screen.getByTestId('chat-pinned-approval')).getByRole('button', { name: /^1\s*A$/ });
-    const inlineOption = within(inline).getByRole('button', { name: /^1\s*A$/ });
-    fireEvent.click(pinnedOption);
-    expect(inlineOption).toBeDisabled();
-    await waitFor(() => expect(pinnedOption).not.toBeDisabled());
-    expect(inlineOption).not.toBeDisabled();
-    fireEvent.click(inlineOption);
-    await act(async () => { await Promise.resolve(); });
-    expect(pinnedOption).toBeDisabled();
-    fireEvent.click(pinnedOption);
+    expect(within(inline).queryByText('Answer here')).not.toBeInTheDocument();
+    fireEvent.click(within(inline).getByText('Go to question'));
+    const card = screen.getByTestId('chat-question');
+    expect(card).toHaveFocus();
+    expect(screen.getAllByTestId('chat-question')).toHaveLength(1);
+    expect(inline).not.toContainElement(card);
+    expect(within(inline).getByText('Go to question')).toHaveAttribute('aria-controls', screen.getByTestId('chat-pinned-approval').id);
+    expect(actions.answerQuestion).not.toHaveBeenCalled();
+    const option = within(card).getByRole('button', { name: /^1\s*A$/ });
+    fireEvent.click(option);
+    expect(option).toBeDisabled();
+    await waitFor(() => expect(option).not.toBeDisabled());
+    fireEvent.click(within(inline).getByText('Go to question'));
+    expect(screen.getByTestId('chat-question')).toBe(card);
+    fireEvent.click(option);
+    await act(async () => {});
+    fireEvent.click(option, { detail: 2 });
+    fireEvent.keyDown(card, { key: '1', repeat: true });
     expect(actions.answerQuestion).toHaveBeenCalledTimes(2);
     expect(actions.answerQuestion).toHaveBeenLastCalledWith('q-retry', { q: 'a' });
+    rerender(<ChatViewBody agent={agent} state={fold(extend(events, { type: 'question_resolved', data: { requestId: 'q-retry', answers: { q: 'a' } } }))} actions={actions} />);
+    expect(screen.queryByTestId('chat-question')).not.toBeInTheDocument();
+    expect(inline).toHaveTextContent('Answered');
+    expect(within(inline).queryByText('Go to question')).not.toBeInTheDocument();
+  });
+
+  it('retains multi-select, free text, stepper and description drafts when navigating distinct requests with identical prompts', () => {
+    const question = (requestId: string) => ({ type: 'question' as const, data: { requestId, questions: [
+      { id: 'many', prompt: 'Same prompt', multiSelect: true, options: [{ id: 'a', label: 'A', description: 'Long provider description. '.repeat(12) }, { id: 'b', label: 'B' }], allowFreeText: false },
+      { id: 'free', prompt: 'Explain', options: [], allowFreeText: true },
+    ] } });
+    const events = extend(chatFixture('codex', 'conversation'), question('first'), question('second'));
+    const { actions } = renderState(fold(events));
+    let card = screen.getByTestId('chat-question');
+    fireEvent.click(within(card).getByRole('button', { name: /^1\s*A/ }));
+    fireEvent.click(within(card).getByText('Show more'));
+    fireEvent.click(within(card).getByText('Next'));
+    fireEvent.change(within(card).getByLabelText('Answer: Explain'), { target: { value: 'Keep this unsent answer' } });
+    fireEvent.click(screen.getByText('Next request'));
+    card = screen.getByTestId('chat-question');
+    expect(screen.getByTestId('chat-pinned-approval')).toHaveTextContent('showing 2 of 2');
+    expect(within(card).getByTestId('chat-question-step')).toHaveTextContent('1 of 2');
+    expect(within(card).getByRole('button', { name: /^1\s*A/ })).toHaveAttribute('aria-pressed', 'false');
+    // The first transcript entry selects its own request, not the equal prompt.
+    const firstHistory = screen.getAllByTestId('chat-inline-approval')[0];
+    fireEvent.click(within(firstHistory).getByText('Go to question'));
+    card = screen.getByTestId('chat-question');
+    expect(card).toHaveFocus();
+    expect(within(card).getByTestId('chat-question-step')).toHaveTextContent('2 of 2');
+    expect(within(card).getByLabelText('Answer: Explain')).toHaveValue('Keep this unsent answer');
+    fireEvent.click(within(card).getByText('Previous'));
+    expect(within(card).getByRole('button', { name: /^1\s*A/ })).toHaveAttribute('aria-pressed', 'true');
+    expect(within(card).getByText('Show less')).toBeInTheDocument();
+    expect(screen.getAllByTestId('chat-question')).toHaveLength(1);
+    expect(actions.answerQuestion).not.toHaveBeenCalled();
+  });
+
+  it('consumes explicit question navigation so remote resolution does not steal composer focus later', () => {
+    const events = extend(chatFixture('codex', 'approval'), { type: 'question', data: { requestId: 'question-focus', questions: [{ id: 'q', prompt: 'Choose', allowFreeText: true }] } });
+    const { rerender, actions } = renderState(fold(events));
+    fireEvent.click(screen.getByText('Go to question'));
+    expect(screen.getByTestId('chat-question')).toHaveFocus();
+    fireEvent.click(screen.getByText('Previous request'));
+    const composer = screen.getByLabelText('Message');
+    composer.focus();
+    rerender(<ChatViewBody agent={agent} state={fold(extend(events, { type: 'permission_resolved', data: { requestId: 'perm-1', decision: 'deny', by: 'user' } }))} actions={actions} />);
+    expect(screen.getByTestId('chat-question')).toBeInTheDocument();
+    expect(composer).toHaveFocus();
+    expect(actions.answerQuestion).not.toHaveBeenCalled();
+  });
+
+  it('retains the one form and its unsent text when a reloaded transcript replaces the same pending request', () => {
+    const events = extend(chatFixture('codex', 'conversation'), { type: 'question', data: { requestId: 'reload', questions: [{ id: 'q', prompt: 'Explain', allowFreeText: true }] } });
+    const { rerender, actions } = renderState(fold(events));
+    fireEvent.change(screen.getByLabelText('Answer: Explain'), { target: { value: 'Unsent draft' } });
+    const reloaded = fold(JSON.parse(JSON.stringify(events)));
+    rerender(<ChatViewBody agent={agent} state={reloaded} actions={actions} />);
+    fireEvent.click(screen.getByText('Go to question'));
+    expect(screen.getAllByTestId('chat-question')).toHaveLength(1);
+    expect(screen.getByLabelText('Answer: Explain')).toHaveValue('Unsent draft');
+    expect(actions.answerQuestion).not.toHaveBeenCalled();
+  });
+
+  it('shares the submission guard between views while keeping one question form in each view', async () => {
+    const events = extend(chatFixture('codex', 'conversation'), { type: 'question', data: { requestId: 'shared', questions: [{ id: 'q', prompt: 'Choose', options: [{ id: 'a', label: 'A' }], allowFreeText: false }] } });
+    const state = fold(events);
+    useChatStore.setState({ agents: { [agent.id]: state }, answering: {} });
+    const { result } = renderHook(() => useChatActions(agent.id));
+    let finish!: () => void;
+    const answer = vi.spyOn(window.clubhouse.chat, 'answerQuestion').mockImplementation(() => new Promise(resolve => { finish = resolve; }));
+    const { rerender } = render(<><ChatViewBody agent={agent} state={state} actions={result.current} /><ChatViewBody agent={agent} state={state} actions={result.current} /></>);
+    const cards = screen.getAllByTestId('chat-question');
+    const buttons = cards.map(card => within(card).getByRole('button', { name: /^1\s*A/ }));
+    fireEvent.click(buttons[0]);
+    expect(buttons[1]).toBeDisabled();
+    fireEvent.click(buttons[1]);
+    expect(answer).toHaveBeenCalledExactlyOnceWith(agent.id, 'shared', { q: 'a' });
+    await act(async () => finish());
+    const resolved = fold(extend(events, { type: 'question_resolved', data: { requestId: 'shared', answers: { q: 'a' } } }));
+    act(() => useChatStore.setState({ agents: { [agent.id]: resolved } }));
+    rerender(<><ChatViewBody agent={agent} state={resolved} actions={result.current} /><ChatViewBody agent={agent} state={resolved} actions={result.current} /></>);
+    expect(screen.queryByTestId('chat-question')).not.toBeInTheDocument();
+    expect(screen.getAllByTestId('chat-question-row')).toHaveLength(2);
+  });
+
+  it.each(['cancelled', 'expired'] as const)('keeps %s question history without an answer form or navigation', kind => {
+    const events = extend(chatFixture('codex', 'conversation'), { type: 'question', data: { requestId: 'old', questions: [{ id: 'q', prompt: 'Keep this history', allowFreeText: true }] } });
+    const state = fold(events);
+    const items = state.items.map(item => item.kind === 'question' ? { ...item, [kind]: true } : item);
+    renderState({ ...state, items, pendingQuestions: [] });
+    expect(screen.getByTestId('chat-question-row')).toHaveAttribute('data-state', kind);
+    expect(screen.getByTestId('chat-question-row')).toHaveTextContent('Not answered');
+    expect(screen.queryByTestId('chat-question')).not.toBeInTheDocument();
+    expect(screen.queryByText('Go to question')).not.toBeInTheDocument();
+  });
+
+  it('does not let a late failed old-session answer unlock a new session with the same request id', async () => {
+    const events = extend(chatFixture('codex', 'conversation'), { type: 'question', data: { requestId: 'reused', questions: [{ id: 'q', prompt: 'Choose', options: [{ id: 'a', label: 'A' }], allowFreeText: false }] } });
+    const state = fold(events);
+    const actions = makeActions();
+    let fail!: (ok: boolean) => void;
+    actions.answerQuestion.mockImplementationOnce(() => new Promise(resolve => { fail = resolve; }));
+    let finishNew!: (ok: boolean) => void;
+    actions.answerQuestion.mockImplementationOnce(() => new Promise(resolve => { finishNew = resolve; }));
+    const { rerender } = renderState(state, actions);
+    fireEvent.click(within(screen.getByTestId('chat-question')).getByRole('button', { name: /^1\s*A/ }));
+    rerender(<ChatViewBody agent={agent} state={{ ...state, sessionId: 'replacement-session' }} actions={actions} />);
+    const option = within(screen.getByTestId('chat-question')).getByRole('button', { name: /^1\s*A/ });
+    expect(option).not.toBeDisabled();
+    fireEvent.click(option);
+    await act(async () => fail(false));
+    expect(option).toBeDisabled();
+    fireEvent.click(option);
+    expect(actions.answerQuestion).toHaveBeenCalledTimes(2);
+    await act(async () => finishNew(true));
+  });
+
+  it('rejects an old rendered question if the authoritative session replaced its reused id before redraw', async () => {
+    const events = extend(chatFixture('codex', 'conversation'), { type: 'question', data: { requestId: 'reused', questions: [{ id: 'q', prompt: 'Choose', options: [{ id: 'a', label: 'A' }], allowFreeText: false }] } });
+    const state = fold(events);
+    useChatStore.setState({ agents: { [agent.id]: state }, answering: {} });
+    const { result } = renderHook(() => useChatActions(agent.id));
+    const answer = vi.spyOn(window.clubhouse.chat, 'answerQuestion').mockResolvedValue(undefined);
+    render(<ChatViewBody agent={agent} state={state} actions={result.current} />);
+    act(() => useChatStore.setState({ agents: { [agent.id]: { ...state, sessionId: 'replacement-session' } } }));
+    fireEvent.click(within(screen.getByTestId('chat-question')).getByRole('button', { name: /^1\s*A/ }));
+    expect(answer).not.toHaveBeenCalled();
+    await act(async () => {});
   });
 
   it('clears the selected request when the view switches agents', () => {
