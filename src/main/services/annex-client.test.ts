@@ -1084,6 +1084,15 @@ describe('annex-client', () => {
           await expect(original.post(offers, { op: 'offer' })).rejects.toMatchObject({ code: 'interrupted', indeterminate: true });
           expect(annexControl.request).toHaveBeenCalledOnce(); expect(https.request).not.toHaveBeenCalled();
         });
+        it('cancels one pipeline read without retiring the captured human transport', async () => {
+          const human = new AbortController(), read = new AbortController();
+          const original = annexClient.captureHandoffArtifactTransport(fingerprint, () => {}, human.signal);
+          read.abort();
+          await expect(original.post(transfer, { op: 'read', offset: 0 }, read.signal)).rejects.toMatchObject({ code: 'interrupted' });
+          expect(annexControl.request).not.toHaveBeenCalled(); expect(human.signal.aborted).toBe(false);
+          vi.mocked(annexControl.request).mockResolvedValueOnce({ status: 200, headers: {}, body: Buffer.from('{"ok":true}') });
+          expect(await original.post(transfer, { op: 'manifest' })).toEqual({ status: 200, body: { ok: true } });
+        });
         it('refuses a cancelled or oversized offer before dispatch', async () => {
           const controller = new AbortController(), original = annexClient.captureHandoffArtifactTransport(fingerprint, () => {}, controller.signal);
           await expect(original.post(offers, { data: 'x'.repeat(3 * 1024 ** 2) })).rejects.toMatchObject({ code: 'bounds_exceeded' });
