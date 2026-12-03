@@ -111,7 +111,7 @@ export function remoteFiles(satelliteId: string, projectId: string, root?: strin
         const status = await request({ op: 'saveStatus', path, session: pending.session });
         if (status.state !== 'committed') {
           if (status.state === 'failed' || status.state === 'aborted') { pendingSaves.delete(key); notifyPending(); }
-          throw new Error(`Save ${pending.session}: ${status.state} (${status.reason ?? 'query again after reconnecting'}). Draft retained; no save was repeated.`);
+          throw new Error(`Save ${pending.session}: ${status.state} (${status.reason === undefined ? 'query again after reconnecting' : remoteLargeSaveUnavailableReason(status.reason)}). Draft retained; no save was repeated.`);
         }
         const digest = Array.from(new Uint8Array(await crypto.subtle.digest('SHA-256', data))).map(n => n.toString(16).padStart(2, '0')).join('');
         if (status.version) readVersions.set(key, { version: status.version, readToken: status.readToken ?? '' });
@@ -146,7 +146,7 @@ export function remoteFiles(satelliteId: string, projectId: string, root?: strin
       }
       if (status.state !== 'committed') {
         if (status.state === 'failed' || status.state === 'aborted') { pendingSaves.delete(key); notifyPending(); }
-        throw new Error(`Save ${session}: ${status.state} (${status.reason ?? 'not committed'}). Draft retained; no save was repeated.`);
+        throw new Error(`Save ${session}: ${status.state} (${status.reason === undefined ? 'not committed' : remoteLargeSaveUnavailableReason(status.reason)}). Draft retained; no save was repeated.`);
       }
       pendingSaves.delete(key); notifyPending();
       if (status.version && status.readToken) readVersions.set(key, { version: status.version, readToken: status.readToken });

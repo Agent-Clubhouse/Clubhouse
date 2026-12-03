@@ -348,6 +348,15 @@ jobs:
           sudo chown root:root "$sandbox"
           sudo chmod 4755 "$sandbox"
           xvfb-run --auto-servernum node scripts/ci/smoke-packaged.mjs
+      - name: Verify real Linux native large saves
+        if: runner.os == 'Linux'
+        shell: bash
+        env:
+          CLUBHOUSE_REQUIRE_LINUX_NATIVE_SAVE: '1'
+        run: |
+          node scripts/native-file-save-artifact.js
+          node scripts/ci/require-linux-save-native.js
+          npx vitest run src/main/services/annex-staged-file-saves.linux-native.test.ts --maxWorkers=2
       - name: Verify actual packaged Windows runtime
         if: runner.os == 'Windows'
         run: node scripts/ci/smoke-packaged.mjs

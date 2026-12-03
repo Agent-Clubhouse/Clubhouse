@@ -5,7 +5,7 @@ import * as path from 'path';
 import * as os from 'os';
 import { createHash, randomUUID } from 'crypto';
 import { StagedFileSaves, inspectSaveMetadata } from './annex-staged-file-saves';
-import { fileVersion } from './annex-file-identity';
+import { fileVersion, RemoteFileError } from './annex-file-identity';
 import type { RemoteFileRequest, RemoteSaveDisposition } from '../../shared/annex-files';
 vi.mock('fs', async original => { const actual = await original<typeof import('fs')>(); return { ...actual, renameSync: vi.fn(actual.renameSync) }; });
 vi.mock('fs/promises', async original => { const actual = await original<typeof import('fs/promises')>(); return { ...actual, rename: vi.fn(actual.rename) }; });
@@ -49,6 +49,43 @@ describe.skipIf(process.platform === 'win32')('bounded staged editor saves on te
     const data = Buffer.from('actual host fixture\n'.repeat(40000)); const id = await begin(data); await upload(id, data);
     expect((await call({ op: 'saveCommit', session: id })).state).toBe('committed');
     expect(await fs.readFile(target)).toEqual(data); await noStage();
+  });
+  it('uses metadata preparation before upload and after final bytes, retaining only its fingerprint in the existing journal', async () => {
+    const metadata = 'linux-visible-xattrs-v1:fixture-fingerprint';
+    const prepare = vi.fn(async (source: string, stage: string) => { await fs.chmod(stage, (await fs.stat(source)).mode & 0o777); });
+    const metadataBackend = { inspect: vi.fn(async () => metadata), prepare };
+    saves = new StagedFileSaves({ journalRoot: () => path.join(root, 'journal'), inspect, metadataBackend });
+    const data = Buffer.from('metadata-preserving draft\n'.repeat(30000)), id = await begin(data);
+    const record = JSON.parse(await fs.readFile(path.join(root, 'journal', `${id}.json`), 'utf8'));
+    expect(record.metadata).toBe(metadata); expect(prepare).toHaveBeenCalledTimes(1);
+    expect(prepare).toHaveBeenLastCalledWith(target, record.stage, { metadata, originalVersion: record.original, stage: { dev: (await fs.stat(record.stage, { bigint: true })).dev.toString(), ino: (await fs.stat(record.stage, { bigint: true })).ino.toString() } });
+    await upload(id, data);
+    expect((await call({ op: 'saveCommit', session: id })).state).toBe('committed');
+    expect(prepare).toHaveBeenCalledTimes(2); expect(await fs.readFile(target)).toEqual(data);
+    await call({ op: 'saveStatus', session: id }); await call({ op: 'saveCommit', session: id });
+    expect(prepare).toHaveBeenCalledTimes(2); await noStage();
+  });
+  it('journals a metadata restoration refusal without publishing and never retries it', async () => {
+    const prepare = vi.fn(async () => {});
+    saves = new StagedFileSaves({ journalRoot: () => path.join(root, 'journal'), inspect, metadataBackend: { inspect: async () => 'fingerprint', prepare } });
+    const data = Buffer.from('private staged bytes\n'.repeat(40000)), id = await begin(data); await upload(id, data);
+    prepare.mockRejectedValueOnce(new RemoteFileError('unsupported_linux_metadata_restore_failed'));
+    await expect(call({ op: 'saveCommit', session: id })).rejects.toThrow('unsupported_linux_metadata_restore_failed');
+    expect(await call({ op: 'saveStatus', session: id })).toMatchObject({ state: 'failed', reason: 'unsupported_linux_metadata_restore_failed' });
+    expect(await call({ op: 'saveCommit', session: id })).toMatchObject({ state: 'failed' });
+    expect(prepare).toHaveBeenCalledTimes(2); expect(await fs.readFile(target)).toEqual(original); await noStage();
+  });
+  it('recovers a committing metadata-backed journal as unknown without restoring or replaying', async () => {
+    const prepare = vi.fn(async () => {});
+    const options = { journalRoot: () => path.join(root, 'journal'), inspect, metadataBackend: { inspect: async () => 'fingerprint', prepare } };
+    saves = new StagedFileSaves(options);
+    const data = Buffer.from('private staged bytes\n'.repeat(40000)), id = await begin(data); await upload(id, data);
+    const journal = path.join(root, 'journal', `${id}.json`), record = JSON.parse(await fs.readFile(journal, 'utf8'));
+    record.state = 'committing'; await fs.writeFile(journal, JSON.stringify(record));
+    prepare.mockClear(); saves = new StagedFileSaves(options);
+    expect(await call({ op: 'saveStatus', session: id })).toMatchObject({ state: 'unknown', reason: 'host_restarted_during_commit' });
+    expect(await call({ op: 'saveCommit', session: id })).toMatchObject({ state: 'unknown' });
+    expect(prepare).not.toHaveBeenCalled(); expect(await fs.readFile(target)).toEqual(original); await noStage();
   });
   it('preserves the original and reports queryable uncertainty on a final fence failure', async () => {
     const data = Buffer.from('x'.repeat(600000)); const id = await begin(data); await upload(id, data);
@@ -206,11 +243,12 @@ it('refuses missing ownership support before staging or publication and preserve
 });
 
 it.each([
-  ['linux', 'unsupported_linux_metadata_visibility'],
+  ['linux', 'unsupported_linux_native_save_backend'],
   ['win32', 'unsupported_windows_native_save_guarantees'],
 ] as const)('refuses %s large saves before any journal, stage or publication effect', async (platform, reason) => {
   const descriptor = Object.getOwnPropertyDescriptor(process, 'platform')!;
-  saves = new StagedFileSaves({ journalRoot: () => path.join(root, 'journal') });
+  const metadataBackend = { inspect: vi.fn(async () => 'unused'), prepare: vi.fn(async () => {}) };
+  saves = new StagedFileSaves({ journalRoot: () => path.join(root, 'journal'), metadataBackend, linuxBackend: null });
   const publication = vi.mocked(syncFs.renameSync), journalPublication = vi.mocked(fs.rename);
   publication.mockClear(); journalPublication.mockClear();
   const id = randomUUID(), version = fileVersion(await fs.stat(target)), readToken = randomUUID();
@@ -228,5 +266,6 @@ it.each([
   expect(fileVersion(await fs.stat(target))).toBe(fileVersion(before));
   expect((await fs.stat(target)).ino).toBe(before.ino);
   expect(publication).not.toHaveBeenCalled(); expect(journalPublication).not.toHaveBeenCalled();
+  expect(metadataBackend.inspect).not.toHaveBeenCalled(); expect(metadataBackend.prepare).not.toHaveBeenCalled();
   expect(await fs.readdir(root)).toEqual(['file.txt']);
 });
