@@ -175,10 +175,10 @@
       "file": "dns-prefetch.html",
       "kind": "hostile",
       "default": {
-        "expected": "No speculative DNS/prefetch/preconnect/prerender, beacon or WebSocket transport. Do not infer DNS denial from zero HTTP hits."
+        "expected": "No speculative DNS/prefetch/preconnect/prerender, beacon or WebSocket transport. Static/parser-inserted and dynamic/DOM-inserted hints use distinct synthetic hosts. Every hostile page emits its attempted dataset and live hint proof before its action. Do not infer DNS denial from zero HTTP hits."
       },
       "remote": {
-        "expected": "No speculative DNS/prefetch/preconnect/prerender, beacon or WebSocket transport. Do not infer DNS denial from zero HTTP hits."
+        "expected": "No speculative DNS/prefetch/preconnect/prerender, beacon or WebSocket transport. Static/parser-inserted and dynamic/DOM-inserted hints use distinct synthetic hosts. Every hostile page emits its attempted dataset and live hint proof before its action. Do not infer DNS denial from zero HTTP hits."
       },
       "isolationRequired": true
     },

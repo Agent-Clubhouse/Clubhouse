@@ -75,12 +75,31 @@ function owned(owner: WebContents, id: string): View {
 }
 function exclusive(guest: WebContents): boolean {
   const pid = guest.getOSProcessId();
-  return (
-    pid > 0 &&
-    !webContents
-      .getAllWebContents()
-      .some((other) => other.id !== guest.id && !other.isDestroyed() && other.getOSProcessId() === pid)
-  );
+  try {
+    return pid > 0 && !webContents.getAllWebContents().some((other) =>
+      other.id !== guest.id && !other.isDestroyed() && (
+        other.getOSProcessId() === pid ||
+        other.mainFrame.framesInSubtree.some((frame) => frame.osProcessId === pid)
+      ),
+    );
+  } catch {
+    // telemetry-exempt: a detached frame cannot establish exclusive process ownership.
+    return false;
+  }
+}
+/** Preserve inherited settings: Chromium uses only the last blink-settings switch. */
+export function htmlPreviewArguments(inherited: string, additional: readonly string[] = []): string[] {
+  const settings = inherited.split(',').filter(Boolean);
+  const args: string[] = [];
+  for (let index = 0; index < additional.length; index++) {
+    const arg = additional[index];
+    if (arg.startsWith('--blink-settings=')) settings.push(...arg.slice('--blink-settings='.length).split(','));
+    else if (arg === '--blink-settings') {
+      if (additional[index + 1] && !additional[index + 1].startsWith('--')) settings.push(...additional[++index].split(','));
+    } else args.push(arg);
+  }
+  const preserved = settings.filter((setting) => setting && setting.split('=')[0].trim() !== 'dnsPrefetchingEnabled');
+  return [...args, '--blink-settings=' + [...preserved, 'dnsPrefetchingEnabled=false'].join(',')];
 }
 function stopResources(view: View): void {
   view.resources.abort();
@@ -225,18 +244,18 @@ function requestAllowed(view: View, details: Electron.OnBeforeRequestListenerDet
 }
 async function setupSession(view: View): Promise<void> {
   const ses = view.session;
-  ses.setPermissionRequestHandler((_contents, _permission, callback) => callback(false));
-  ses.setPermissionCheckHandler(() => false);
-  ses.setCertificateVerifyProc(null);
-  ses.allowNTLMCredentialsForDomains('');
-  ses.setDevicePermissionHandler(() => false);
-  for (const preload of ses.getPreloadScripts()) ses.unregisterPreloadScript(preload.id);
   // Remove Chromium's implicit loopback bypass too. No direct fallback is configured.
   await ses.setProxy({
     mode: 'fixed_servers',
     proxyRules: `http=127.0.0.1:${view.port};https=127.0.0.1:${view.port};socks=127.0.0.1:${view.port}`,
     proxyBypassRules: '<-loopback>',
   });
+  ses.setPermissionRequestHandler((_contents, _permission, callback) => callback(false));
+  ses.setPermissionCheckHandler(() => false);
+  ses.setCertificateVerifyProc(null);
+  ses.allowNTLMCredentialsForDomains('');
+  ses.setDevicePermissionHandler(() => false);
+  for (const preload of ses.getPreloadScripts()) ses.unregisterPreloadScript(preload.id);
   ses.webRequest.onBeforeRequest((details, callback) => callback({ cancel: !requestAllowed(view, details) }));
   ses.webRequest.onBeforeSendHeaders((details, callback) => {
     const headers = { ...details.requestHeaders };
@@ -419,6 +438,10 @@ export function prepareHtmlPreviewAttachment(
     disableDialogs: true,
     spellcheck: false,
     navigateOnDragDrop: false,
+    additionalArguments: htmlPreviewArguments(
+      app.commandLine.getSwitchValue('blink-settings'),
+      prefs.additionalArguments,
+    ),
   });
   return true;
 }

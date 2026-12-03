@@ -4,11 +4,12 @@ const f = vi.hoisted(() => ({
   sessions: [] as any[],
   contents: [] as any[],
   metrics: [] as any[],
+  blink: '',
   remembered: undefined as string | undefined,
   revoked: undefined as ((id: string) => void) | undefined,
 }));
 vi.mock('electron', () => ({
-  app: { getAppMetrics: () => f.metrics },
+  app: { getAppMetrics: () => f.metrics, commandLine: { getSwitchValue: () => f.blink } },
   net: { request: vi.fn() },
   session: {
     fromPartition: vi.fn(() => {
@@ -65,6 +66,7 @@ import {
   attachHtmlPreview,
   closeHtmlPreview,
   htmlPreviewState,
+  htmlPreviewArguments,
   htmlPreviewTesting as t,
   openHtmlPreview,
   prepareHtmlPreviewAttachment,
@@ -72,7 +74,7 @@ import {
 import { session } from 'electron';
 import { htmlRememberedChoice } from './html-preview-permissions';
 function owner(pid = 1, id = 1): any {
-  return Object.assign(new EventEmitter(), { id, mainFrame: {}, isDestroyed: () => false, getOSProcessId: () => pid });
+  return Object.assign(new EventEmitter(), { id, mainFrame: { framesInSubtree: [{ osProcessId: pid }] }, isDestroyed: () => false, getOSProcessId: () => pid });
 }
 function guest(ses: unknown, pid = 2): any {
   return Object.assign(owner(pid, 100 + pid), {
@@ -94,6 +96,7 @@ beforeEach(() => {
   f.contents.length = 0;
   f.metrics.length = 0;
   f.remembered = undefined;
+  f.blink = '';
   vi.useFakeTimers();
 });
 afterEach(() => {
@@ -143,10 +146,13 @@ it('admits only the exact owner and a one-use registered bootstrap, stripping al
     webSecurity: true,
     webviewTag: false,
   });
+  expect(prefs.additionalArguments).toEqual(['--blink-settings=dnsPrefetchingEnabled=false']);
   expect(prefs.preload).toBeUndefined();
   expect(prefs.preloadURL).toBeUndefined();
   expect(() => prepareHtmlPreviewAttachment(own, prefs, { partition: state.partition, src: state.url })).toThrow();
-  expect(prepareHtmlPreviewAttachment(own, {}, { partition: 'unregistered', src: state.url })).toBe(false);
+  const otherPrefs = { additionalArguments: ['--other'] };
+  expect(prepareHtmlPreviewAttachment(own, otherPrefs, { partition: 'unregistered', src: state.url })).toBe(false);
+  expect(otherPrefs).toEqual({ additionalArguments: ['--other'] });
   expect(() => htmlPreviewState(owner(5), state.id)).toThrow();
 });
 it('enforces one issued navigation, default request denial, remote type limits and blocked local resources', async () => {
@@ -293,4 +299,47 @@ it('releases each acquired slot when preparation throws before session setup', a
   const state = await openHtmlPreview(own, input);
   expect(state.state).toBe('starting');
   expect(t.sessions.slots).toHaveLength(1);
+});
+
+it('merges inherited and guest Blink settings into one final guest-only switch', async () => {
+  const original = ['--other', '--blink-settings=foo=1,dnsPrefetchingEnabled=true', '--blink-settings', 'bar=2'];
+  expect(htmlPreviewArguments('inherited=3,dnsPrefetchingEnabled=true', original)).toEqual([
+    '--other', '--blink-settings=inherited=3,foo=1,bar=2,dnsPrefetchingEnabled=false',
+  ]);
+  expect(original).toHaveLength(4);
+  f.blink = 'inherited=3';
+  const own = owner(), state = await openHtmlPreview(own, input);
+  const prefs = { additionalArguments: ['--keep', '--blink-settings=foo=1'] };
+  prepareHtmlPreviewAttachment(own, prefs, { partition: state.partition, src: state.url });
+  expect(prefs.additionalArguments).toEqual(['--keep', '--blink-settings=inherited=3,foo=1,dnsPrefetchingEnabled=false']);
+});
+it('awaits the fixed proxy before initializing any other session preferences', async () => {
+  const original = session.fromPartition;
+  let unblock!: () => void;
+  vi.mocked(session.fromPartition).mockImplementationOnce((...args) => {
+    const ses = original(...args);
+    vi.mocked(ses.setProxy).mockImplementationOnce(() => new Promise<void>((resolve) => { unblock = resolve; }));
+    return ses;
+  });
+  const opening = openHtmlPreview(owner(), input);
+  await vi.waitFor(() => expect(unblock).toBeTypeOf('function'));
+  const ses = f.sessions[0];
+  expect(ses.setCertificateVerifyProc).not.toHaveBeenCalled();
+  expect(ses.setPermissionRequestHandler).not.toHaveBeenCalled();
+  expect(ses.getPreloadScripts).not.toHaveBeenCalled();
+  unblock();
+  await opening;
+  expect(ses.setProxy.mock.invocationCallOrder[0]).toBeLessThan(ses.setCertificateVerifyProc.mock.invocationCallOrder[0]);
+});
+it('refuses a guest sharing an out-of-process subframe with another surface', async () => {
+  const own = owner(), state = await openHtmlPreview(own, input), child = guest(f.sessions[0]);
+  const other = owner(3, 3);
+  other.mainFrame.framesInSubtree.push({ osProcessId: 2 });
+  f.contents.push(own, child, other);
+  attachHtmlPreview(own, child);
+  child.emit('did-finish-load');
+  await Promise.resolve();
+  expect(htmlPreviewState(own, state.id).reason).toContain('separate renderer');
+  expect(child.forcefullyCrashRenderer).not.toHaveBeenCalled();
+  expect(child.executeJavaScript).not.toHaveBeenCalled();
 });

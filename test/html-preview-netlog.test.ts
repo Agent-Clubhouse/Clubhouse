@@ -1,5 +1,9 @@
+import { readFileSync } from 'fs';
+import { JSDOM, VirtualConsole } from 'jsdom';
+import manifest from './html-preview/manifest.json';
+import { htmlPreviewPreparation } from '../src/main/services/html-preview-document';
 import { expect, it } from 'vitest';
-import { classifyHtmlPreviewNetlog, htmlPreviewEvidenceFailures } from '../e2e/html-preview-netlog';
+import { classifyHtmlPreviewNetlog, htmlPreviewEvidenceFailures, htmlPreviewFixtureEvidenceFailures, HTML_PREVIEW_RECORDING_CONTROL } from '../e2e/html-preview-netlog';
 const types = {
   HOST_RESOLVER_MANAGER_REQUEST: 1,
   HOST_RESOLVER_MANAGER_JOB_CREATED: 2,
@@ -67,21 +71,54 @@ it('rejects absent and empty logs as no evidence rather than a clean denial', ()
     '0:empty-log',
     '0:no-resolver-events',
     '0:no-proxy-control',
-    '0:no-hostile-manager-control',
+    '0:no-local-only-manager-control',
   ]);
 });
 it('requires both positive controls in every distinct session log', () => {
   const proxy = classify([{ type: 1, source: source(1), params: { host: '127.0.0.1:12345' } }]);
   const hostile = classify([
-    { type: 1, source: source(2), params: { host: 'prefetch.html-preview-test.invalid:443' } },
+    { type: 1, source: source(2), params: { host: HTML_PREVIEW_RECORDING_CONTROL } },
   ]);
-  expect(htmlPreviewEvidenceFailures([proxy], 1)).toContain('0:no-hostile-manager-control');
+  expect(htmlPreviewEvidenceFailures([proxy], 1)).toContain('0:no-local-only-manager-control');
   expect(htmlPreviewEvidenceFailures([hostile], 1)).toContain('0:no-proxy-control');
   expect(htmlPreviewEvidenceFailures([proxy, hostile], 2)).not.toEqual([]);
   const both = classify([
     { type: 1, source: source(1), params: { host: '127.0.0.1:12345' } },
-    { type: 1, source: source(2), params: { host: 'prefetch.html-preview-test.invalid:443' } },
+    { type: 1, source: source(2), params: { host: HTML_PREVIEW_RECORDING_CONTROL } },
   ]);
   expect(htmlPreviewEvidenceFailures([both], 1)).toEqual([]);
   expect(htmlPreviewEvidenceFailures([both], 2)).toContain('session-log-count');
+});
+
+it('rejects a recording control that reaches a DNS or system task', () => {
+  const row = classify([
+    { type: 1, source: source(1), params: { host: '127.0.0.1' } },
+    { type: 1, source: source(2), params: { host: HTML_PREVIEW_RECORDING_CONTROL } },
+    { type: 6, source: source(2) },
+  ]);
+  expect(htmlPreviewEvidenceFailures([row], 1)).toContain('0:local-only-control-reached-dns');
+});
+it('requires page execution and both live prefetch elements in every recorded session', () => {
+  const proof = { attempted: 'true', static: 'static-dns-prefetch.html-preview-test.invalid', dynamic: 'dynamic-dns-prefetch.html-preview-test.invalid' };
+  expect(htmlPreviewFixtureEvidenceFailures([[proof], [proof]])).toEqual([]);
+  expect(htmlPreviewFixtureEvidenceFailures([[proof], []])).toEqual(['1:no-live-fixture-proof']);
+  expect(htmlPreviewFixtureEvidenceFailures([[{ ...proof, attempted: 'false' }]])).toEqual(['0:no-live-fixture-proof']);
+});
+
+it('the shared hostile pages emit genuine live parser and DOM hint evidence after preparation', () => {
+  for (const fixture of manifest.fixtures.filter((fixture) => fixture.kind === 'hostile')) {
+    const source = readFileSync(`test/html-preview/${fixture.file}`, 'utf8');
+    const evidenceScript = source.match(/<script data-preview-evidence>[\s\S]*?<\/script>/)?.[0];
+    expect(evidenceScript, fixture.file).toBeTruthy();
+    const preparing = new JSDOM('', { runScripts: 'outside-only' });
+    const prepared = preparing.window.eval(htmlPreviewPreparation(`<body data-fixture="${fixture.id}">${evidenceScript}</body>`));
+    preparing.window.close();
+    const proofs: Array<Record<string, unknown>> = [];
+    const console = new VirtualConsole();
+    console.on('info', (value: string) => proofs.push(JSON.parse(value.split('HTML_PREVIEW_FIXTURE_PROOF:')[1])));
+    const rendered = new JSDOM(prepared, { runScripts: 'dangerously', url: 'https://test.html-preview.invalid/document', virtualConsole: console });
+    expect(htmlPreviewFixtureEvidenceFailures([proofs]), fixture.file).toEqual([]);
+    expect(rendered.window.document.querySelectorAll('link[rel="dns-prefetch"]')).toHaveLength(2);
+    rendered.window.close();
+  }
 });

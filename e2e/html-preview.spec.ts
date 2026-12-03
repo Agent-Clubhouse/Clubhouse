@@ -1,10 +1,11 @@
 /** #3634: real Electron isolation and visual acceptance. CI only; never run locally. */
 import { test, expect } from '@playwright/test';
 import * as path from 'path';
+import { promises as fs } from 'fs';
 import { launchApp, type ElectronApp } from './launch';
 import { assertRunLayout, clickExplorerTab } from './smoke-helpers';
 import manifest from '../test/html-preview/manifest.json';
-import { classifyHtmlPreviewNetlog, htmlPreviewEvidenceFailures } from './html-preview-netlog';
+import { classifyHtmlPreviewNetlog, htmlPreviewEvidenceFailures, htmlPreviewFixtureEvidenceFailures, HTML_PREVIEW_RECORDING_CONTROL } from './html-preview-netlog';
 
 type App = Awaited<ReturnType<typeof launchApp>>;
 async function start(): Promise<App> {
@@ -37,8 +38,13 @@ async function guest(app: ElectronApp, expression: string) {
     return child.executeJavaScript(code);
   }, expression);
 }
+async function output(name: string, body: string | Buffer, contentType: string) {
+  const file = test.info().outputPath(name);
+  await fs.writeFile(file, body);
+  await test.info().attach(name, { path: file, contentType });
+}
 async function shot(app: App, name: string) {
-  await test.info().attach(name + '-app.png', { body: await app.window.screenshot(), contentType: 'image/png' });
+  await output(name + '-app.png', await app.window.screenshot(), 'image/png');
   const bytes = await app.electronApp.evaluate(async ({ webContents }) => {
     const child = webContents
       .getAllWebContents()
@@ -47,7 +53,7 @@ async function shot(app: App, name: string) {
     return (await child.capturePage()).toPNG().toString('base64');
   });
   if (bytes)
-    await test.info().attach(name + '-page.png', { body: Buffer.from(bytes, 'base64'), contentType: 'image/png' });
+    await output(name + '-page.png', Buffer.from(bytes, 'base64'), 'image/png');
 }
 
 // Reuse one disposable app while the worker is healthy. A failure/retry gets
@@ -105,16 +111,13 @@ test('real-world a–d pages render in default and remote modes with screenshots
       }
     }
   } finally {
-    await test.info().attach('html-acceptance-expected-actual.json', {
-      body: JSON.stringify(notes, null, 2),
-      contentType: 'application/json',
-    });
+    await output('html-acceptance-expected-actual.json', JSON.stringify(notes, null, 2), 'application/json');
   }
 });
 
 /** Start native NetLog before new guests. Only synthetic-host counters leave CI; raw logs are removed. */
 async function beginEvidence(app: App) {
-  await app.electronApp.evaluate(({ app: electron, webContents, session }) => {
+  await app.electronApp.evaluate(({ app: electron, webContents, session }, controlHost) => {
     const path = process.getBuiltinModule('path'),
       crypto = process.getBuiltinModule('crypto');
     const dns = process.getBuiltinModule('dns/promises');
@@ -123,7 +126,7 @@ async function beginEvidence(app: App) {
     const originalSetProxy = prototype.setProxy;
     const evidence = {
       nodeDns: 0,
-      records: [] as Array<{ session: Electron.Session; file: string; started: Promise<void>; seen: boolean }>,
+      records: [] as Array<{ session: Electron.Session; file: string; started: Promise<void>; seen: boolean; fixtureProof: Array<Record<string, unknown>> }>,
       seenSessions: new Set<Electron.Session>(),
       windows: webContents.getAllWebContents().filter((value) => value.getType() === 'window').length,
     };
@@ -140,20 +143,22 @@ async function beginEvidence(app: App) {
         config.proxyBypassRules === '<-loopback>' &&
         /^http=127\.0\.0\.1:\d+;https=127\.0\.0\.1:\d+;socks=127\.0\.0\.1:\d+$/.test(config.proxyRules || '')
       ) {
+        await originalSetProxy.call(this, config);
         let record = evidence.records.find((record) => record.session === this);
         if (!record) {
           const file = path.join(electron.getPath('temp'), `html-preview-netlog-${crypto.randomUUID()}.json`);
           const started = this.netLog.startLogging(file, { captureMode: 'default' });
           // Preserve rejection for the awaited admission and final evidence checks.
           void started.catch(() => {});
-          record = { session: this, file, started, seen: false };
+          record = { session: this, file, started, seen: false, fixtureProof: [] };
           evidence.records.push(record);
         }
         await record.started;
-        await originalSetProxy.call(this, config);
         // A literal, local-only lookup is a deterministic recording control. It
         // cannot issue a DNS transaction or change the preview's request policy.
         await this.resolveHost('127.0.0.1', { source: 'localOnly' });
+        // Synthetic recording control only: localOnly cannot create DNS work.
+        await this.resolveHost(controlHost, { source: 'localOnly' }).catch(() => {});
         return;
       }
       return originalSetProxy.call(this, config);
@@ -162,11 +167,21 @@ async function beginEvidence(app: App) {
       if (child.getType() !== 'webview') return;
       evidence.seenSessions.add(child.session);
       const record = evidence.records.find((record) => record.session === child.session);
-      if (record) record.seen = true;
+      if (record) {
+        record.seen = true;
+        child.on('console-message', (details) => {
+          const prefix = 'HTML_PREVIEW_FIXTURE_PROOF:';
+          if (!details.message.startsWith(prefix) || details.message.length > 1024) return;
+          try {
+            const proof = JSON.parse(details.message.slice(prefix.length));
+            if (proof && typeof proof === 'object') record.fixtureProof.push(proof);
+          } catch { /* Malformed fixture proof fails the final coverage assertion. */ }
+        });
+      }
     };
     electron.on('web-contents-created', created);
     (globalThis as any).__htmlEvidence = { evidence, created, originalLookup, prototype, originalSetProxy };
-  });
+  }, HTML_PREVIEW_RECORDING_CONTROL);
 }
 async function endEvidence(app: App) {
   const captured = await app.electronApp.evaluate(async ({ app: electron, webContents }) => {
@@ -188,6 +203,7 @@ async function endEvidence(app: App) {
     delete (globalThis as any).__htmlEvidence;
     return {
       logs,
+      fixtureProof: evidence.records.map((record: any) => record.fixtureProof),
       distinctSessions: evidence.seenSessions.size,
       unobservedRecords: evidence.records.filter((record: any) => !record.seen).length,
       nodeDns: evidence.nodeDns,
@@ -200,7 +216,11 @@ async function endEvidence(app: App) {
     classification,
     distinctSessions: captured.distinctSessions,
     unobservedRecords: captured.unobservedRecords,
-    coverageFailures: htmlPreviewEvidenceFailures(classification, captured.distinctSessions),
+    fixtureProof: captured.fixtureProof,
+    coverageFailures: [
+      ...htmlPreviewEvidenceFailures(classification, captured.distinctSessions),
+      ...htmlPreviewFixtureEvidenceFailures(captured.fixtureProof),
+    ],
     nodeDns: captured.nodeDns,
     extraWindows: captured.extraWindows,
     dnsTransactions: classification.reduce((sum, row) => sum + row.dnsTransactions, 0),
@@ -273,6 +293,8 @@ test('hostile fixtures keep an opaque origin and deny navigation, nested frames,
             probe,
             nativeDenied,
             separate: child.getOSProcessId() !== owner.getOSProcessId(),
+            allFramesSeparate: webContents.getAllWebContents().filter((other) => other !== child && !other.isDestroyed())
+              .every((other) => other.mainFrame.framesInSubtree.every((frame) => frame.osProcessId !== child.getOSProcessId())),
             url: child.getURL(),
             cookies: (await child.session.cookies.get({})).length,
             proxy: await child.session.resolveProxy('https://example.com'),
@@ -280,6 +302,7 @@ test('hostile fixtures keep an opaque origin and deny navigation, nested frames,
         }, mode === 'default');
         if (mode === 'default') expect(result.nativeDenied).toBe(true);
         expect(result.separate).toBe(true);
+        expect(result.allFramesSeparate).toBe(true);
         expect(result.probe).toMatchObject({
           origin: 'null',
           bridge: 'undefined',
@@ -300,10 +323,7 @@ test('hostile fixtures keep an opaque origin and deny navigation, nested frames,
     }
   } finally {
     const native = await endEvidence(app);
-    await test.info().attach('html-hostile-native-evidence.json', {
-      body: JSON.stringify({ notes, native }, null, 2),
-      contentType: 'application/json',
-    });
+    await output('html-hostile-native-evidence.json', JSON.stringify({ notes, native }, null, 2), 'application/json');
     expect(native.classification.length).toBeGreaterThanOrEqual(1);
     expect(native.classification).toHaveLength(native.distinctSessions);
     expect(native.coverageFailures).toEqual([]);
@@ -361,8 +381,6 @@ test('busy-loop and memory-bomb guests are retired while the app renderer and ma
         ),
       )
       .toBe(0);
-    await test
-      .info()
-      .attach(file + '-app-responsive.png', { body: await app.window.screenshot(), contentType: 'image/png' });
+    await output(file + '-app-responsive.png', await app.window.screenshot(), 'image/png');
   }
 });

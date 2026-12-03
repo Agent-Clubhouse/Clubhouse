@@ -1,3 +1,4 @@
+export const HTML_PREVIEW_RECORDING_CONTROL = 'recording-control.html-preview-test.invalid';
 /** Pure classifier for CI's private-session NetLog evidence; never used by the app. */
 interface NetEvent {
   type: number;
@@ -134,14 +135,18 @@ export function htmlPreviewEvidenceFailures(
       )
     )
       failures.push(`${index}:no-proxy-control`);
-    if (
-      !hosts.some(
-        (host) =>
-          host.category === 'hostile' &&
-          Object.keys(host.events).some((name) => /^HOST_RESOLVER_(?:MANAGER|IMPL)_REQUEST$/.test(name)),
-      )
-    )
-      failures.push(`${index}:no-hostile-manager-control`);
+    const control = row.byHost[HTML_PREVIEW_RECORDING_CONTROL];
+    if (!control || !Object.keys(control.events).some((name) => /^HOST_RESOLVER_(?:MANAGER|IMPL)_REQUEST$/.test(name)))
+      failures.push(`${index}:no-local-only-manager-control`);
+    if (control?.reachesDnsTask) failures.push(`${index}:local-only-control-reached-dns`);
   }
   return failures;
+}
+
+/** Console proof is emitted by the shared fixture before any hostile action can retire it. */
+export function htmlPreviewFixtureEvidenceFailures(proofs: Array<Array<Record<string, unknown>>>): string[] {
+  return proofs.flatMap((rows, index) => rows.some((row) =>
+    row.attempted === 'true' && row.static === 'static-dns-prefetch.html-preview-test.invalid' &&
+    row.dynamic === 'dynamic-dns-prefetch.html-preview-test.invalid'
+  ) ? [] : [`${index}:no-live-fixture-proof`]);
 }
