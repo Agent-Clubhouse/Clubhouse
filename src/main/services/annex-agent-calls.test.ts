@@ -3332,7 +3332,7 @@ describe('held messages: pinned receiver queue and source recovery', () => {
       it('holds without input, consumes exactly once concurrently, then polls state across restart without reposting', async () => {
         const { item, query } = await approvedSend();
         expect(item.heldApprovalReceipt).toBeDefined(); expect(seen).toEqual([]);
-        expect(await Promise.all([checkHeldMessageForPeer(OTHER, query, () => {}), checkHeldMessageForPeer(OTHER, query, () => {})])).toEqual([true, false]);
+        expect((await Promise.all([checkHeldMessageForPeer(OTHER, query, () => {}), checkHeldMessageForPeer(OTHER, query, () => {})])).sort()).toEqual([false, true]);
         expect(waitingFor(OTHER)[0].heldApprovalReceipt).toBeUndefined(); expect(waitingFor(OTHER)[0].heldApprovalSpent).toBe(true);
         expect(await checkHeldMessageForPeer(OTHER, query, () => {})).toBe(false);
         stop(); stop = startFixture(createAnnexDeliveryStore(), { authorizeQueuedCall: authorizeQueuedAnnexCall });
