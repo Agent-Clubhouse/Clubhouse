@@ -10,6 +10,7 @@ import { Modal } from '../../components/Modal';
 import { Button } from '../../components/Button';
 import { ConfirmDestructiveAction } from '../../components/ConfirmDestructiveAction';
 import { RemoteHelperRequests } from './RemoteHelperRequests';
+import { RemoteHelperQuota, useHelperQuotaObservation } from './RemoteHelperQuota';
 
 const inputClass = 'w-full rounded border border-surface-1 bg-ctp-base px-2 py-1 text-sm text-ctp-text';
 const messageOf = (error: unknown) => error instanceof Error ? error.message : String(error);
@@ -86,6 +87,7 @@ function RemoteHostForm({ satelliteId, host, onClose }: { satelliteId: string; h
   const [dispatcherError, setDispatcherError] = useState<string | null>(null);
   const [routingError, setRoutingError] = useState<string | null>(null);
   const [confirm, setConfirm] = useState<'clearChat' | 'forgetEverything' | 'resetPresets' | null>(null);
+  const quota = useHelperQuotaObservation(JSON.stringify([satelliteId, satellite?.id, satellite?.fingerprint, satellite?.state, satellite?.connectionGeneration, satellite?.needsPairing === true]));
 
   const pickRole = (value: MobileDispatcherSettings, id: string) => {
     const pick = value.models.roles.find((item) => item.id === id)?.pick;
@@ -95,6 +97,10 @@ function RemoteHostForm({ satelliteId, host, onClose }: { satelliteId: string; h
   };
   const takeRouting = (value: HelperRoutingSettings) => {
     setRouting(value); setAuto(value.auto.scopes.app.value); setCopilotAuto(value.copilotAuto ?? true); setRoutingDirty(false); setRoutingChanges({ auto: false, copilotAuto: false });
+  };
+  const readRouting = () => {
+    const observation = quota.begin();
+    return remoteRead(satelliteId, 'helper-routing').then(value => { observation.accept(value); return value; }, error => { observation.reject(); throw error; });
   };
   const load = async () => {
     const attempt = ++usageAttempt.current, owner = usageOwner.current.token;
@@ -109,7 +115,7 @@ function RemoteHostForm({ satelliteId, host, onClose }: { satelliteId: string; h
         setDraft((previous) => previous ? Object.fromEntries(Object.entries(fresh).map(([field, text]) => [field, changedFields.has(field as keyof DispatcherDraft) ? previous[field as keyof DispatcherDraft] : text])) as DispatcherDraft : fresh);
         if (!modelDirty) { setByHand(value.models.byHand); pickRole(value, role); }
       }).catch((e) => { setDispatcherError(messageOf(e)); if (attempt === usageAttempt.current) setUsageRead({ owner, loading: false }); }),
-      remoteRead(satelliteId, 'helper-routing').then((value) => {
+      readRouting().then((value) => {
         if (!validRouting(value)) throw new Error('The host did not share editable helper presets.');
         if (!routingDirty) takeRouting(value); else {
           setRouting(value);
@@ -235,6 +241,7 @@ function RemoteHostForm({ satelliteId, host, onClose }: { satelliteId: string; h
           <Button kind="ghost" onClick={() => setConfirm('resetPresets')}>Reset helper presets</Button>
         </>}
       </fieldset>
+      <RemoteHelperQuota host={host} connected={connected && !satellite?.needsPairing} loading={quota.loading} value={quota.value} />
       <fieldset disabled={busy || !connected} className="space-y-3">
         <legend className="font-medium">Clubhouse update</legend>
         {update && <p className="text-sm">Current {update.currentVersion}{update.availableVersion ? `; available ${update.availableVersion}` : ''}. {update.reason}</p>}
