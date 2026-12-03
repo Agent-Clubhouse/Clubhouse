@@ -46,7 +46,7 @@ class FakeKernel implements NativeWindowsSyscalls {
   statRelative(parent: number, name: string) { const node = this.nodes.get(path.join(this.held(parent).name, name)); if (!node) denied('ENOENT'); if (node.attributes & 0x400) denied('ELOOP'); return this.value(node); }
   security(handle: number) { return securityCopy(this.effect(handle, 'security').node.security); }
   streams(handle: number) { return { complete: true, names: [...this.effect(handle, 'streams').node.streams] }; }
-  extras() { return { eaBytes: 0, shortName: '', objectId: false }; }
+  extras(handle: number) { return { eaBytes: 0, shortName: '', objectId: false, primaryName: path.basename(this.held(handle).name), requestedPrimary: true }; }
   setSecurity(handle: number, value: WindowsSaveSecurity) { const h = this.effect(handle, 'setSecurity'), hidden = h.node.security.sacl; h.node.security = securityCopy(value); if (!value.saclVisible) { expect(value.sacl).toBeNull(); h.node.security.sacl = hidden; } this.change(h.node); }
   setBasicInfo(handle: number, attributes: number, times: Pick<WindowsSaveTimes, 'creation' | 'access' | 'write'>) { const h = this.effect(handle, 'setBasicInfo'); Object.assign(h.node.times, times); h.node.attributes = attributes; this.change(h.node); }
   read(handle: number, offset: number, maximum: number) { const h = this.effect(handle, 'read'); if (!['read', 'write', 'directoryWrite'].includes(h.access)) denied('EACCES'); return Buffer.from(h.node.bytes.subarray(offset, offset + maximum)); }

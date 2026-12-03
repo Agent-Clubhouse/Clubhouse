@@ -49,7 +49,7 @@ class FakeWindows implements WindowsSaveSyscalls {
   }
   security(handle: number, maximumBytes: number) { expect(maximumBytes).toBe(256 * 1024); return cloneSecurity(this.effect(handle, 'security').node.security); }
   streams(handle: number, maximumCount: number) { expect(maximumCount).toBe(256); return structuredClone(this.effect(handle, 'streams').node.streams); }
-  extras(handle: number) { this.effect(handle, 'extras'); return { eaBytes: 0, shortName: '', objectId: false }; }
+  extras(handle: number) { this.effect(handle, 'extras'); return { eaBytes: 0, shortName: '', objectId: false, primaryName: this.held(handle).name.split('\\').pop()!, requestedPrimary: true }; }
   setSecurity(handle: number, security: WindowsSaveSecurity) {
     const node = this.effect(handle, 'setSecurity').node, before = node.security;
     node.security = cloneSecurity(security);
@@ -121,15 +121,26 @@ describe('Windows metadata restoration through handle syscalls', () => {
     expect(sys.events.some(([op]) => op === 'setSecurity' || op === 'replaceFile')).toBe(false); expect(sys.handles.size).toBe(0);
   });
   it.each([
-    [{ eaBytes: 4, shortName: '', objectId: false }, 'unsupported_windows_extended_attributes'],
-    [{ eaBytes: 0, shortName: 'ORIGIN~1', objectId: false }, 'unsupported_windows_short_name'],
-    [{ eaBytes: 0, shortName: '', objectId: true }, 'unsupported_windows_object_id'],
+    [{ eaBytes: 4, shortName: '', objectId: false, primaryName: 'original', requestedPrimary: true }, 'unsupported_windows_extended_attributes'],
+    [{ eaBytes: 0, shortName: 'ORIGIN~1', objectId: false, primaryName: 'original', requestedPrimary: false }, 'unsupported_windows_short_name'],
+    [{ eaBytes: 0, shortName: '', objectId: true, primaryName: 'original', requestedPrimary: true }, 'unsupported_windows_object_id'],
   ] as const)('refuses visible NTFS metadata it cannot preserve (%s)', async (extras, code) => {
     const { sys, backend, source, expected } = await fixture(), before = copy(source);
     sys.extras = () => extras;
     await expect(backend.prepare(original, stage, expected)).rejects.toThrow(code);
     expect(source).toEqual(before); expect(sys.events.some(([op]) => op === 'setSecurity' || op === 'replaceFile')).toBe(false);
     expect(sys.handles.size).toBe(0);
+  });
+  it('accepts a primary-name request when the file also has a distinct DOS alias', async () => {
+    const { sys, backend, expected } = await fixture();
+    sys.extras = handle => ({ eaBytes: 0, shortName: 'ORIGIN~1', objectId: false, primaryName: sys.handles.get(handle)!.name.split('\\').pop()!, requestedPrimary: true });
+    await expect(backend.prepare(original, stage, expected)).resolves.toBeUndefined(); expect(sys.handles.size).toBe(0);
+  });
+  it('refuses a stale native name result before metadata writes', async () => {
+    const { sys, backend, source, expected } = await fixture(), before = copy(source);
+    sys.extras = () => ({ eaBytes: 0, shortName: '', objectId: false }) as ReturnType<FakeWindows['extras']>;
+    await expect(backend.prepare(original, stage, expected)).rejects.toThrow('unsupported_windows_metadata_capture_failed');
+    expect(source).toEqual(before); expect(sys.events.some(([op]) => op === 'setSecurity')).toBe(false); expect(sys.handles.size).toBe(0);
   });
   it('refuses an incomplete or failed stream enumeration, including on the private stage', async () => {
     for (const name of [original, stage]) {

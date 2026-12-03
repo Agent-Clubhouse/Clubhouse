@@ -33,7 +33,7 @@ export interface WindowsSaveSyscalls {
   statRelative(directory: number, name: string): WindowsSaveStat; // no reparse following
   security(handle: number, maximumBytes: number): WindowsSaveSecurity;
   streams(handle: number, maximumCount: number): { complete: boolean; names: string[] };
-  extras(handle: number): { eaBytes: number; shortName: string; objectId: boolean };
+  extras(handle: number): { eaBytes: number; shortName: string; objectId: boolean; primaryName: string; requestedPrimary: boolean };
   setSecurity(handle: number, security: WindowsSaveSecurity): void;
   setBasicInfo(handle: number, attributes: number, times: Pick<WindowsSaveTimes, 'creation' | 'access' | 'write'>): void;
   read(handle: number, offset: number, maximumBytes: number): Buffer;
@@ -134,7 +134,8 @@ export class WindowsStagedSaveMetadata implements StagedSaveMetadataBackend {
     if (stat.kind === 'file') {
       const extras = this.sys.extras(file.handle);
       if (extras.eaBytes !== 0) fail('unsupported_windows_extended_attributes');
-      if (extras.shortName) fail('unsupported_windows_short_name');
+      if (typeof extras.primaryName !== 'string' || !extras.primaryName || typeof extras.requestedPrimary !== 'boolean') fail('unsupported_windows_metadata_capture_failed');
+      if (!extras.requestedPrimary) fail('unsupported_windows_short_name');
       if (extras.objectId) fail('unsupported_windows_object_id');
       const streams = this.sys.streams(file.handle, 256);
       if (!streams.complete || streams.names.length > 256 || new Set(streams.names).size !== streams.names.length) fail('unsupported_windows_stream_enumeration');

@@ -45,6 +45,33 @@ describe.skipIf(process.platform !== 'win32' || !native)('real Windows native la
     expect(await fs.readFile(target)).toEqual(draft); const identity = io.rawStat(target).identity;
     expect(await call({ op: 'saveCommit', session })).toMatchObject({ state: 'committed' }); expect(io.rawStat(target).identity).toBe(identity);
   });
+  it('preserves primary filename casing when the request differs only by case', async () => {
+    const actual = target; target = path.join(root, 'FILE.TXT');
+    const session = await begin(); await upload(session);
+    expect(await call({ op: 'saveCommit', session })).toMatchObject({ state: 'committed' });
+    expect(await fs.readdir(root)).toContain('file.txt'); expect(await fs.readdir(root)).not.toContain('FILE.TXT');
+    expect(await fs.readFile(actual)).toEqual(draft);
+  });
+  it('saves a primary long name with a real 8.3 alias and preserves that alias', async () => {
+    const long = path.join(root, 'Quarterly Report.docx'); await fs.rename(target, long); target = long;
+    const names = withFile(target, handle => api.extras(handle));
+    expect(names.primaryName).toBe('Quarterly Report.docx'); expect(names.requestedPrimary).toBe(true);
+    expect(names.shortName.length, 'kernel alias fixture must contain a real 8.3 alias').toBeGreaterThan(0);
+    expect(names.shortName.toUpperCase()).not.toBe(names.primaryName.toUpperCase());
+    const alias = path.join(root, names.shortName), session = await begin(); await upload(session);
+    expect(await call({ op: 'saveCommit', session })).toMatchObject({ state: 'committed' });
+    expect(withFile(target, handle => api.extras(handle)).shortName).toBe(names.shortName);
+    expect(io.rawStat(alias).identity).toBe(io.rawStat(target).identity); expect(await fs.readFile(alias)).toEqual(draft);
+  });
+  it('refuses an alias-only request before journal or stage allocation', async () => {
+    const long = path.join(root, 'Quarterly Report.docx'); await fs.rename(target, long); target = long;
+    const names = withFile(target, handle => api.extras(handle));
+    expect(names.shortName.length, 'kernel alias fixture must contain a real 8.3 alias').toBeGreaterThan(0);
+    expect(names.shortName.toUpperCase()).not.toBe(names.primaryName.toUpperCase());
+    target = path.join(root, names.shortName);
+    expect(await saves.operation(target, { op: 'saveCheck' }, owner, current)).toMatchObject({ supported: false, reason: 'unsupported_windows_short_name' });
+    expect(await fs.readdir(root)).toEqual(['Quarterly Report.docx']); expect(await fs.readFile(long)).toEqual(original);
+  });
   it('keeps an owner-only stage throughout upload and excludes competing data opens', async () => {
     const session = await begin(), stage = path.join(root, `.clubhouse-save-${session}`, 'content');
     expect(io.rawStat(stage).privateAccess).toBe(true);
